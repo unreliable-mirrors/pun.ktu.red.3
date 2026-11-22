@@ -1,0 +1,3 @@
+# pun.ktu.red.3
+
+pun.ktu.red.3 is a sampler and musical instrument built to be played live, written in C++20 with CMake and JUCE 8 (the real-time engine itself stays JUCE-free). Design, decisions (ADRs) and the working procedure live in the docs repo, [unreliable-mirrors/pun.ktu.red.3-docs](https://github.com/unreliable-mirrors/pun.ktu.red.3-docs). The planned layout, per [ADR 0001](https://github.com/unreliable-mirrors/pun.ktu.red.3-docs/blob/main/decisions/0001-workspace-and-module-layout.md), is `engine/` (portable real-time core, no JUCE), `platform/` (audio device, MIDI, file and input adapters), `app/` (the Windows desktop application) and `tests/` (headless tests and benchmarks), with dependencies pointing `app → platform → engine`. Nothing is built yet.
