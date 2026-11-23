@@ -12,6 +12,7 @@ add_library(engine STATIC
     src/listen_buffer.cpp
     src/played_notes.cpp
     src/add_last.cpp
+    src/engine_record.cpp
     src/take.cpp
     src/internal_clock.cpp
     src/sample.cpp

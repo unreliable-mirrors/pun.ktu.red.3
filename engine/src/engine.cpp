@@ -69,6 +69,9 @@ Engine::Engine(const EngineConfig& config)
     voice_position_hz_ = config.voice_position_hz;
     played_notes_bars_ = config.played_notes_bars;
     track_clips_ = std::make_unique<SharedTrackClip[]>(track_count_); // issue #35
+    rec_arms_.assign(track_count_, RecArm{}); // issue #36
+    shared_recs_ = std::make_unique<SharedRec[]>(track_count_);
+    rec_controls_.resize(track_count_);
     played_.reserve(track_count_);
     for (std::size_t t = 0; t < track_count_; ++t) {
         played_.push_back(std::make_unique<PlayedNotesBuffer>(std::max<std::size_t>(config.played_notes_capacity, 2)));
@@ -145,6 +148,7 @@ void Engine::prepare(double sample_rate, std::uint32_t max_block_size)
     if (!(sample_rate > 0.0) || max_block_size == 0) {
         throw std::invalid_argument("Engine::prepare: sample rate and maximum block size must be positive");
     }
+    const double grid_before = grid_beat_position(); // where a REC pass ends (issue #36)
     mix_left_.assign(max_block_size, 0.0f);
     mix_right_.assign(max_block_size, 0.0f);
     clock_->prepare(sample_rate);
@@ -164,6 +168,15 @@ void Engine::prepare(double sample_rate, std::uint32_t max_block_size)
     keys_not_cached_ = 0;
     take_arms_.assign(take_arms_.size(), TakeArm{});
     armed_count_ = 0;
+    for (std::size_t t = 0; t < rec_arms_.size(); ++t) { // issue #36: a pass ends here (not on the audio thread)
+        if (rec_arms_[t].phase != RecPhase::idle) {
+            const bool started = rec_arms_[t].phase != RecPhase::armed;
+            rec_arms_[t].phase = RecPhase::idle;
+            publish_rec_ended(t, started ? grid_before : rec_arms_[t].start_beat, started);
+        }
+    }
+    rec_counting_ = 0;
+    rec_active_ = 0;
     bar_line_count_ = 0;
     take_limit_frames_ = static_cast<std::int64_t>(std::max(1.0, std::round(listen_seconds_ * sample_rate)));
     swallowed_.fill(false);
@@ -1232,6 +1245,9 @@ void Engine::apply(const Command& command, std::int64_t now) noexcept
                 park_player(t, players_[t], now);
             }
         }
+        if (changed && command.payload.transport.action == TransportAction::stop && rec_active_ > 0) {
+            rec_transport_stopped(now); // issue #36: a pass stops here; an armed REC disarms
+        }
         break;
     }
     case CommandType::set_tempo:
@@ -1241,6 +1257,9 @@ void Engine::apply(const Command& command, std::int64_t now) noexcept
         break;
     case CommandType::stop_take:
         stop_pressed(command.payload.stop_take.track, command.payload.stop_take.into, now);
+        break;
+    case CommandType::rec:
+        rec_pressed(command.payload.rec.track, now);
         break;
     case CommandType::play_clip:
         if (command.payload.play_clip.track < players_.size()) {
@@ -1282,6 +1301,9 @@ void Engine::advance_clock(std::uint32_t pos, std::uint32_t end) noexcept
         }
         if (armed_count_ > 0) {
             take_beat(g, sample_time_ + at); // the countdown, and the keep at the bar line
+        }
+        if (rec_counting_ > 0) {
+            rec_beat(g, sample_time_ + at); // issue #36: REC's countdown, its start and its stop at the bar line
         }
         // An armed transport starts on a bar line (issue #30): reported at its frame, after the beat.
         const bool armed = g.next_beat_in_bar() == 0 && clock_->state().armed;

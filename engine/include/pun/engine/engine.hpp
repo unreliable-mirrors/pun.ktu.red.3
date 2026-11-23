@@ -234,6 +234,16 @@
 // playing on it, else the one waiting to), as one new clip version, on the
 // control thread. The audio thread publishes each track's current clip and
 // the grid beat its tick 0 last started at (track_clip()) when they change.
+//
+// ● REC (issue #36, ADR 0069; record.hpp): press_rec() arms the track (with
+// no clip it makes one and launches it at the bar; with the transport
+// stopped it starts the transport too, so both start on the bar line). The
+// audio thread counts down like STOP (rec_armed events), starts the pass on
+// the grid's bar line (rec_started) and stops it on a bar line or at once
+// (rec_stopped); it publishes the track's REC phase and pass through a
+// seqlock. update_recording(), on the control thread, reads the pass from
+// the played notes and publishes clip versions as it goes; a pass is one
+// undo step (RecordResult::previous).
 
 #include <pun/engine/add_last.hpp>
 #include <pun/engine/audio_thread_guard.hpp>
@@ -246,6 +256,7 @@
 #include <pun/engine/played_notes.hpp>
 #include <pun/engine/pitch_cache.hpp>
 #include <pun/engine/project_snapshot.hpp>
+#include <pun/engine/record.hpp>
 #include <pun/engine/snapshot_exchange.hpp>
 #include <pun/engine/sound_shaper.hpp>
 #include <pun/engine/take.hpp>
@@ -261,6 +272,7 @@
 #include <cstdint>
 #include <memory>
 #include <span>
+#include <utility>
 #include <vector>
 
 namespace pun::engine {
@@ -675,6 +687,27 @@ public:
     // grid_beat_position(). Reads at most played_window_beats() back.
     AddLastResult add_last(std::size_t track, const AddLastOptions& options = {});
 
+    // ● REC (issue #36; record.hpp). Control thread. Idle: arms the track
+    // with `options` (kept for the pass). The pass records into the track's
+    // current clip; with none it first makes a clip of options.new_bars /
+    // new_step and launches it at the bar line. With the transport stopped it
+    // also starts it (it arms, and starts on the same bar line). Otherwise
+    // (options ignored): armed, disarms; recording, stops at the next bar
+    // line; stopping, stops at once. False if the queue is full or the track
+    // is out of range.
+    bool press_rec(std::size_t track, const RecordOptions& options = {});
+    // Any thread but the audio thread: the track's REC phase as of the last
+    // change the audio thread made (a seqlock it writes; never blocks it).
+    [[nodiscard]] RecStatus rec_status(std::size_t track) const noexcept;
+    // Control thread, often (the app: its UI timer; at least once a bar).
+    // Takes up passes the audio thread started, places what was played in
+    // them into their clips and publishes a new clip version where that
+    // changed the clip (REPL clears a beat ahead of the playhead); finishes
+    // the passes that ended. Returns the passes finished by this call.
+    std::vector<RecordResult> update_recording();
+    // Control thread: the track's last finished pass (pass 0: none yet).
+    [[nodiscard]] RecordResult last_record(std::size_t track) const;
+
     // Control thread. Keys the pitch cache renders after the keys being
     // played (a stand-in for the keys in the track's clips; issue #9). B's
     // cache gets the notes B plays for them (+ the zone's B offset as last
@@ -911,6 +944,72 @@ private:
     [[nodiscard]] std::int64_t bar_span(std::uint32_t bars, double frames_per_bar) const noexcept;
     [[nodiscard]] std::uint32_t take_bars_now(std::size_t track, double frames_per_bar,
                                               std::int64_t* span) const noexcept;
+    // ● REC (issue #36). Audio thread: a track's phase.
+    struct RecArm {
+        RecPhase phase = RecPhase::idle;
+        std::uint32_t beats_left = 0;
+        std::uint32_t pass = 0;  // passes armed so far
+        double start_beat = 0.0; // the pass's bar line
+    };
+    // For other threads: a seqlock the audio thread writes (odd seq: being
+    // written). The last pass that ended is kept beside the current one, so
+    // update_recording() never misses an end.
+    struct SharedRec {
+        std::atomic<std::uint32_t> seq{0};
+        std::atomic<std::uint8_t> phase{0};
+        std::atomic<std::uint32_t> pass{0};
+        std::atomic<double> start_beat{0.0};
+        std::atomic<std::uint32_t> ended_pass{0};
+        std::atomic<double> ended_start{0.0};
+        std::atomic<double> ended_stop{0.0};
+        std::atomic<bool> ended_started{false};
+    };
+    struct RecShot {
+        RecStatus status;
+        std::uint32_t ended_pass = 0;
+        double ended_start = 0.0;
+        double ended_stop = 0.0;
+        bool ended_started = false;
+    };
+    // Control thread: a pass being collected, per track.
+    struct RecPass {
+        bool active = false;
+        std::uint32_t pass = 0; // the last pass taken up
+        RecordOptions options;
+        ClipId clip = no_clip;
+        bool created = false;
+        std::shared_ptr<const Clip> base; // the version before the pass
+        double start_beat = 0.0;
+        double origin_beat = 0.0;         // grid beat of the clip's tick 0
+        // Notes placed for good (their note off was in), with their note on's
+        // sample time: kept even once the played-notes buffer forgets them.
+        std::vector<std::pair<std::int64_t, ClipNote>> fixed;
+        std::vector<std::pair<std::int64_t, std::uint8_t>> fixed_keys; // (on time, pitch), sorted
+        ClipContents published; // the last version this pass published (normalised)
+        bool any_published = false;
+        std::size_t cleared = 0;
+    };
+    struct RecControl {
+        RecordOptions next;          // the press that armed
+        ClipId next_clip = no_clip;  // the clip it records into
+        bool next_created = false;
+        RecPass pass;
+        RecordResult last;
+    };
+    // Audio thread.
+    void rec_pressed(std::uint32_t track, std::int64_t now) noexcept;
+    void rec_beat(const GridState& grid, std::int64_t at) noexcept;
+    void rec_end(std::size_t track, std::int64_t at, double stop_beat) noexcept; // the pass stops
+    void rec_disarm(std::size_t track, std::int64_t at) noexcept;                // armed, cancelled
+    void rec_transport_stopped(std::int64_t now) noexcept;
+    void post_rec(EventType type, std::size_t track, std::int64_t at, bool stopping = false) noexcept;
+    void publish_rec(std::size_t track) noexcept;
+    void publish_rec_ended(std::size_t track, double stop_beat, bool started) noexcept;
+    [[nodiscard]] RecShot read_rec(std::size_t track) const noexcept;
+    // Control thread.
+    void rec_begin(std::size_t track, RecControl& c, std::uint32_t pass, double start_beat);
+    void rec_collect(std::size_t track, RecControl& c, double end_beat, bool final, bool started);
+
     // Copier side; with take_mutex_ held.
     struct PendingTake {
         TakeMark mark;
@@ -1038,6 +1137,13 @@ private:
     const ClipSet* clips_now_ = nullptr; // this block's
     std::uint32_t players_with_clip_ = 0; // tracks with a clip playing or a launch pending (issue #33)
     std::atomic<std::uint8_t> launch_quantize_{static_cast<std::uint8_t>(LaunchQuantize::bar)};
+
+    // ● REC (issue #36).
+    std::vector<RecArm> rec_arms_;              // audio thread, one per track
+    std::unique_ptr<SharedRec[]> shared_recs_;  // one per track
+    std::uint32_t rec_counting_ = 0;            // tracks armed or stopping (audio thread)
+    std::uint32_t rec_active_ = 0;              // tracks not idle (audio thread)
+    std::vector<RecControl> rec_controls_;      // control thread, one per track
 
     std::vector<float> mix_left_;  // one block of stereo mix, sized in prepare()
     std::vector<float> mix_right_;

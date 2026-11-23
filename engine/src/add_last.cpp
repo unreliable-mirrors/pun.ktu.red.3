@@ -39,12 +39,18 @@ AddLastWindow add_last_window(double press_beat, std::uint32_t bars, bool playin
 std::vector<ClipNote> place_played_notes(std::span<const PlayedNote> played, const AddLastWindow& window,
                                          ClipTick clip_length, StepLength step)
 {
+    return place_played_notes(played, window, clip_length, ticks_per_step(step));
+}
+
+std::vector<ClipNote> place_played_notes(std::span<const PlayedNote> played, const AddLastWindow& window,
+                                         ClipTick clip_length, ClipTick quantum)
+{
     std::vector<ClipNote> out;
     if (clip_length == 0) {
         return out;
     }
     const auto len = static_cast<std::int64_t>(clip_length);
-    const auto t = static_cast<std::int64_t>(ticks_per_step(step));
+    const auto t = static_cast<std::int64_t>(std::max<ClipTick>(quantum, 1));
     const double tpb = static_cast<double>(ticks_per_beat);
     const double window_ticks = (window.to_beat - window.from_beat) * tpb;
     // The window's end in clip ticks: a whole number of bars from the anchor.

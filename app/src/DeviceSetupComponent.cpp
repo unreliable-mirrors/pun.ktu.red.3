@@ -270,6 +270,25 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
         addAndMakeVisible(*c);
     }
 
+    // ● REC (issue #36): arms the selected track; the pass starts on the bar
+    // line (the transport too, if stopped) and REC again stops on the bar line,
+    // twice at once. With no clip the pass makes one of the ADD LAST length.
+    rec_.setButtonText(juce::String::fromUTF8("\xe2\x97\x8f REC"));
+    rec_mode_.addItem("ODUB", 1);
+    rec_mode_.addItem("REPL", 2);
+    rec_mode_.setSelectedId(1, juce::dontSendNotification);
+    rec_quantize_.setToggleState(true, juce::dontSendNotification);
+    rec_.onClick = [this] {
+        engine::RecordOptions options;
+        options.mode = rec_mode_.getSelectedId() == 2 ? engine::RecordMode::replace : engine::RecordMode::overdub;
+        options.quantize = rec_quantize_.getToggleState();
+        options.new_bars = static_cast<std::uint32_t>(std::max(1, add_last_bars_.getSelectedId()));
+        (void)engine_.press_rec(instrument_, options);
+    };
+    for (auto* c : std::initializer_list<juce::Component*>{&rec_, &rec_mode_, &rec_quantize_, &rec_readout_}) {
+        addAndMakeVisible(*c);
+    }
+
     // STOP (issue #14): arms; at the bar line the selected track keeps its
     // last N bars. A length that does not fit at the tempo is disabled, with
     // its reason.
@@ -519,6 +538,13 @@ void DeviceSetupComponent::resized()
         b_readout_.setBounds(row.reduced(4, 0));
     }
     {
+        auto row = area.removeFromBottom(26); // ● REC (issue #36)
+        rec_.setBounds(row.removeFromLeft(100).reduced(2, 0));
+        rec_mode_.setBounds(row.removeFromLeft(90).reduced(2, 0));
+        rec_quantize_.setBounds(row.removeFromLeft(100).reduced(2, 0));
+        rec_readout_.setBounds(row.reduced(4, 0));
+    }
+    {
         auto row = area.removeFromBottom(26);
         stop_.setBounds(row.removeFromLeft(100).reduced(2, 0));
         take_length_.setBounds(row.removeFromLeft(240).reduced(2, 0));
@@ -699,6 +725,13 @@ void DeviceSetupComponent::drain_events()
             }
             break;
         }
+        case engine::EventType::rec_armed:
+            if (e.payload.rec.track < EngineReadout::max_tracks) {
+                rec_beats_left_[e.payload.rec.track] = e.payload.rec.beats_left;
+            }
+            break;
+        case engine::EventType::rec_started: // the readout polls rec_status()
+        case engine::EventType::rec_stopped:
         case engine::EventType::playhead:
         case engine::EventType::transport:
         case engine::EventType::key_not_cached:
@@ -751,6 +784,7 @@ void DeviceSetupComponent::timerCallback()
     }
     update_grid_text();
     update_track_text(); // before the fall-back below
+    update_rec_text();
     update_take_controls(); // the tempo may have moved a length in or out of the buffer
     update_take_text();
     update_b_text();
@@ -939,6 +973,51 @@ void DeviceSetupComponent::apply_tempo()
     if (bpm != engine_.tempo_bpm()) {
         (void)engine_.push_command(engine::Command::make_set_tempo(bpm));
     }
+}
+
+void DeviceSetupComponent::update_rec_text()
+{
+    // ● REC (issue #36): the pass's notes go into the clip as it loops.
+    for (const engine::RecordResult& r : engine_.update_recording()) {
+        if (r.track != instrument_) {
+            continue;
+        }
+        const auto clip = engine_.clip_store().get(r.clip);
+        const juce::String name = clip ? juce::String(clip->name()) : juce::String("no clip");
+        if (!r.started) {
+            rec_last_ = "cancelled";
+        } else if (!r.changed) {
+            rec_last_ = "nothing recorded into " + name;
+        } else {
+            rec_last_ = juce::String(r.mode == engine::RecordMode::replace ? "REPL " : "ODUB ") + "+" +
+                        juce::String(static_cast<int>(r.added)) +
+                        (r.cleared > 0 ? " -" + juce::String(static_cast<int>(r.cleared)) : juce::String()) +
+                        " into " + name + " v" + juce::String(static_cast<juce::int64>(r.version)) +
+                        " (undo: v" + juce::String(static_cast<juce::int64>(r.previous_version)) + ")" +
+                        (r.created ? " (new)" : "");
+        }
+    }
+    const engine::RecStatus s = engine_.rec_status(instrument_);
+    const std::uint32_t beats = rec_beats_left_[std::min(instrument_, EngineReadout::max_tracks - 1)];
+    const bool blink = (juce::Time::getMillisecondCounter() / 250u) % 2u == 0u;
+    juce::String text;
+    switch (s.phase) {
+    case engine::RecPhase::idle: text << "REC off"; break;
+    case engine::RecPhase::armed:
+        text << "ARMED " << juce::String::repeatedString(juce::String::fromUTF8("\xe2\x96\xa0"), static_cast<int>(beats));
+        break;
+    case engine::RecPhase::recording: text << juce::String::fromUTF8("\xe2\x97\x8f RECORDING"); break;
+    case engine::RecPhase::stopping:
+        text << juce::String::fromUTF8("\xe2\x97\x8f STOPPING ")
+             << juce::String::repeatedString(juce::String::fromUTF8("\xe2\x96\xa0"), static_cast<int>(beats));
+        break;
+    }
+    if (rec_last_.isNotEmpty()) {
+        text << "    last: " << rec_last_;
+    }
+    rec_.setToggleState(s.phase == engine::RecPhase::armed ? blink : s.phase != engine::RecPhase::idle,
+                        juce::dontSendNotification);
+    rec_readout_.setText(text, juce::dontSendNotification);
 }
 
 void DeviceSetupComponent::update_grid_text()

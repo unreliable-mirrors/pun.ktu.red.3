@@ -92,5 +92,9 @@ struct AddLastWindow {
 // rounded start is outside the window are left out.
 [[nodiscard]] std::vector<ClipNote> place_played_notes(std::span<const PlayedNote> played, const AddLastWindow& window,
                                                        ClipTick clip_length, StepLength step);
+// The same, rounding to a grid of `quantum` ticks (at least 1) instead of
+// the step length (● REC with quantize off, issue #36: quantum 1, a tick).
+[[nodiscard]] std::vector<ClipNote> place_played_notes(std::span<const PlayedNote> played, const AddLastWindow& window,
+                                                       ClipTick clip_length, ClipTick quantum);
 
 } // namespace pun::engine

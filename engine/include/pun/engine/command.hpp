@@ -25,6 +25,7 @@ enum class CommandType : std::uint8_t {
     stop_take, // STOP on a track: arm, or keep at once while armed (issue #14)
     play_clip, // the clip a track plays, or none (issue #32)
     launch_clip, // launch or stop a clip on a track, quantized (issue #33)
+    rec,       // ● REC on a track: arm, stop at the bar line, stop at once, or disarm (issue #36)
 };
 
 enum class TransportAction : std::uint8_t {
@@ -88,6 +89,12 @@ struct LaunchClipCommand {
     std::uint8_t quantize;  // LaunchQuantize
 };
 
+// ● REC on a track (issue #36; record.hpp): what it does depends on the
+// track's REC phase when it is due.
+struct RecCommand {
+    std::uint32_t track;
+};
+
 struct Command {
     CommandType type;
     // Sample-accurate timing (ADR 0003, 0016): delay in samples from the start
@@ -106,6 +113,7 @@ struct Command {
         StopTakeCommand stop_take;
         PlayClipCommand play_clip;
         LaunchClipCommand launch_clip;
+        RecCommand rec;
     } payload;
 
     [[nodiscard]] static constexpr Command make_note_on(std::uint8_t note, float velocity,
@@ -171,6 +179,13 @@ struct Command {
     {
         Command c{CommandType::launch_clip, sample_offset, {}};
         c.payload.launch_clip = LaunchClipCommand{clip, track, static_cast<std::uint8_t>(quantize)};
+        return c;
+    }
+
+    [[nodiscard]] static constexpr Command make_rec(std::uint32_t track, std::uint32_t sample_offset = 0) noexcept
+    {
+        Command c{CommandType::rec, sample_offset, {}};
+        c.payload.rec = RecCommand{track};
         return c;
     }
 };

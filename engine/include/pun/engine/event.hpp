@@ -41,6 +41,9 @@ enum class EventType : std::uint8_t {
     clip_note,      // a playing clip sent a note on or off to its track, at its exact frame (issue #32)
     clip_step,      // a playing clip entered a step, or stopped playing (issue #32)
     clip_launch,    // a clip launch or stop is pending, took effect, or was cancelled (issue #33)
+    rec_armed,      // ● REC armed (to start or to stop), a beat of its countdown, or disarmed (issue #36)
+    rec_started,    // a REC pass started on its bar line (issue #36)
+    rec_stopped,    // a REC pass stopped (issue #36)
 };
 
 struct VoiceCountEvent {
@@ -253,6 +256,24 @@ struct ClipLaunchEvent {
     std::uint8_t quantize; // LaunchQuantize (clip.hpp) it waits for (pending; else 0)
 };
 
+// ● REC (issue #36). Per track, at the frame it happens:
+//   rec_armed:   at the press that arms (to start, or `stopping`: to stop at
+//                the bar line), at every beat boundary of the countdown and
+//                at the disarm (armed false: the bar line came, or a press
+//                while armed cancelled the pass). `beats_left` counts the
+//                boundaries still to come, the bar line included (as
+//                take_armed).
+//   rec_started: the pass started, on its bar line.
+//   rec_stopped: the pass stopped (at the bar line, at once on a second
+//                press, or when the transport stopped).
+struct RecEvent {
+    std::uint32_t pass;       // the track's pass number (RecStatus::pass)
+    std::uint32_t beats_left; // rec_armed while armed; else 0
+    std::uint8_t track;
+    bool armed;    // rec_armed: armed (false: disarmed)
+    bool stopping; // rec_armed: the countdown is to the stop
+};
+
 struct Event {
     EventType type;
     std::int64_t sample_time;
@@ -273,6 +294,7 @@ struct Event {
         ClipNoteEvent clip_note;
         ClipStepEvent clip_step;
         ClipLaunchEvent clip_launch;
+        RecEvent rec;
     } payload;
 
     [[nodiscard]] static constexpr Event make_input_level(std::uint32_t channel, float peak,
@@ -389,6 +411,15 @@ struct Event {
     {
         Event e{EventType::clip_launch, sample_time, {}};
         e.payload.clip_launch = launch;
+        return e;
+    }
+
+    // type: rec_armed, rec_started or rec_stopped (issue #36).
+    [[nodiscard]] static constexpr Event make_rec(EventType type, const RecEvent& rec,
+                                                  std::int64_t sample_time = 0) noexcept
+    {
+        Event e{type, sample_time, {}};
+        e.payload.rec = rec;
         return e;
     }
 

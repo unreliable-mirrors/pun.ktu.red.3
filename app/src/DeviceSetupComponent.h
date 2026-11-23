@@ -223,6 +223,15 @@ private:
     juce::TextButton add_last_{"+ ADD LAST"};
     juce::ComboBox add_last_bars_; // a new clip's length, in bars
     juce::String add_last_last_;   // what the last press did
+    // ● REC (issue #36): records a pass into the selected track's clip (or a new
+    // clip of the ADD LAST length): ODUB or REPL, quantized or not.
+    juce::TextButton rec_{"REC"};
+    juce::ComboBox rec_mode_;
+    juce::ToggleButton rec_quantize_{"QUANTIZE"};
+    juce::Label rec_readout_;
+    std::array<std::uint32_t, EngineReadout::max_tracks> rec_beats_left_{}; // from rec_armed events
+    juce::String rec_last_; // the last pass
+    void update_rec_text();
 
     // STOP (issue #14): for the selected track.
     juce::TextButton stop_{"STOP"};
