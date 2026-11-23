@@ -26,6 +26,7 @@ enum class CommandType : std::uint8_t {
     play_clip, // the clip a track plays, or none (issue #32)
     launch_clip, // launch or stop a clip on a track, quantized (issue #33)
     rec,       // ● REC on a track: arm, stop at the bar line, stop at once, or disarm (issue #36)
+    repoint_clip, // a track's clip id becomes another, seamlessly (shared clips, issue #39)
 };
 
 enum class TransportAction : std::uint8_t {
@@ -95,6 +96,17 @@ struct RecCommand {
     std::uint32_t track;
 };
 
+// A track's clip `from` becomes `to` (issue #39): the clip it plays, or the
+// launch it has pending, keeps its position, its sounding notes and its
+// phase; only the id it looks up changes (the copy an edit of a shared clip
+// made, or the original again on undo). Ids above 2^24 - 1 can't be sent
+// (Engine::repoint refuses them).
+struct RepointClipCommand {
+    std::uint32_t from;          // ClipId
+    std::uint32_t to : 24;       // ClipId
+    std::uint32_t track : 8;
+};
+
 struct Command {
     CommandType type;
     // Sample-accurate timing (ADR 0003, 0016): delay in samples from the start
@@ -114,6 +126,7 @@ struct Command {
         PlayClipCommand play_clip;
         LaunchClipCommand launch_clip;
         RecCommand rec;
+        RepointClipCommand repoint_clip;
     } payload;
 
     [[nodiscard]] static constexpr Command make_note_on(std::uint8_t note, float velocity,
@@ -186,6 +199,14 @@ struct Command {
     {
         Command c{CommandType::rec, sample_offset, {}};
         c.payload.rec = RecCommand{track};
+        return c;
+    }
+
+    [[nodiscard]] static constexpr Command make_repoint_clip(std::uint8_t track, std::uint32_t from,
+                                                             std::uint32_t to) noexcept
+    {
+        Command c{CommandType::repoint_clip, 0, {}};
+        c.payload.repoint_clip = RepointClipCommand{from, to & 0xFFFFFFu, track};
         return c;
     }
 };

@@ -30,6 +30,12 @@ namespace pun::engine {
 struct ClipHistoryStep {
     std::shared_ptr<const Clip> before; // the version before the gesture
     std::shared_ptr<const Clip> after;  // the version it made
+    // A copy step (issue #39): the gesture copied a shared clip for one use.
+    // `before` is then the original's version (another clip id), `after`
+    // the copy's, and `track` the use that was repointed to the copy.
+    // Undoing it repoints that use back to the original (Engine::undo_clip).
+    ClipId copied_from = no_clip;
+    std::size_t track = 0;
 };
 
 class ClipHistory {
@@ -42,6 +48,14 @@ public:
     // non-null; otherwise ignored). Clears the clip's redo steps; drops the
     // oldest step past the depth.
     void push(std::shared_ptr<const Clip> before, std::shared_ptr<const Clip> after);
+
+    // A gesture that copied `original` into `copy` for `track` (issue #39):
+    // a copy step on the copy's id (both non-null, different ids; otherwise
+    // ignored). The copy's later edits stack on it; a drag continuing it
+    // (extend) folds into it and keeps it a copy step.
+    void push_copy(std::shared_ptr<const Clip> original, std::shared_ptr<const Clip> copy, std::size_t track);
+    // Drops the clip's last redo step (an undone copy step has no redo).
+    void discard_redo(ClipId clip);
 
     // The same gesture going on (a drag): if the clip's last undo step made
     // `before` (the same version object) and nothing was undone since, its

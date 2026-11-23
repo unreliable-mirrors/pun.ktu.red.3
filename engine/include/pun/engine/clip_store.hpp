@@ -29,6 +29,7 @@
 #include <cstdint>
 #include <map>
 #include <memory>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -76,6 +77,18 @@ public:
     [[nodiscard]] std::shared_ptr<const Clip> get(ClipId id) const;
     [[nodiscard]] std::size_t size() const noexcept { return clips_.size(); }
 
+    // Shared clips (issue #39, ADR 0056). A copy of `of` for one use: a new
+    // clip (version 1) with `contents`. Unless `contents` renames it, it is
+    // named after the original plus the first free letter B..Z (CLIP_012 ->
+    // CLIP_012B, CLIP_012C; a copy of CLIP_012B -> CLIP_012C; past Z:
+    // CLIP_012+26 ...). A copy is never LINKED. no_clip if there is no `of`.
+    ClipId duplicate(ClipId of, ClipContents contents);
+    // LINKED (issue #39): edits change every use of the clip, never copy.
+    // Not part of the contents (not undone with them; not in the snapshot:
+    // the audio thread never needs it). False if there is no such clip.
+    bool set_linked(ClipId id, bool linked);
+    [[nodiscard]] bool linked(ClipId id) const;
+
     // --- audio thread ---
 
     // At block start: the snapshot to use for this block (nullptr before the
@@ -91,7 +104,13 @@ public:
 private:
     void publish();
 
+    struct Meta {
+        bool linked = false;
+        std::string copy_base; // a copy: the name its copies are named after
+    };
+
     std::map<ClipId, std::shared_ptr<const Clip>> clips_;
+    std::map<ClipId, Meta> meta_; // only clips with something set
     ClipId next_id_ = 1;
     SnapshotExchange<ClipSet> exchange_;
 };

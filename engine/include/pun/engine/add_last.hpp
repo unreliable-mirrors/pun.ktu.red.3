@@ -51,6 +51,7 @@ struct TrackClip {
     ClipId playing = no_clip;  // the clip playing on the track (no_clip: none)
     double origin_beat = 0.0;  // playing: the grid beat its tick 0 last started at
     ClipId pending = no_clip;  // a launch waiting (a parked clip waits for the transport)
+    std::uint32_t repoints = 0; // clip repoints the audio thread has resolved on the track (issue #39)
 
     // What + ADD LAST adds to: the clip playing, else the one waiting.
     [[nodiscard]] ClipId current() const noexcept { return playing != no_clip ? playing : pending; }
@@ -72,6 +73,11 @@ struct AddLastResult {
     std::size_t added = 0;         // notes placed
     double from_beat = 0.0;        // the window (grid beats)
     double to_beat = 0.0;
+    // Shared clips (issue #39): the clip was used elsewhere and not LINKED,
+    // so the notes went into a copy (`clip`, version 1) of `copied_from`
+    // (`previous` is the original's version), kept by `kept_by`.
+    ClipId copied_from = no_clip;
+    std::vector<std::uint32_t> kept_by;
 };
 
 // Grid beats.

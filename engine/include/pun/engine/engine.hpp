@@ -244,6 +244,21 @@
 // seqlock. update_recording(), on the control thread, reads the pass from
 // the played notes and publishes clip versions as it goes; a pass is one
 // undo step (RecordResult::previous).
+//
+// Shared clips (issue #39, ADR 0056): a track points at a clip by id, and
+// one clip may be used by several tracks (clip_usage(): the tracks whose
+// current clip, playing or pending, it is; scene slots will join). An edit,
+// + ADD LAST or ● REC from a track into a clip that has another use and
+// is not LINKED goes into a copy (ClipStore::duplicate: CLIP_012B) for that
+// track, with no prompt: the copy is published first, then a repoint
+// command makes the track's player look up the copy's id instead, at the
+// block it is taken (or as soon as the copy is in the snapshot). Position,
+// phase and sounding notes stay; the sounding notes are checked against
+// the copy as after an edit, so the swap is seamless. The original is
+// untouched for its other uses. The copy step is the copy's first undo
+// step: undoing it repoints the track back to the original, and the copy
+// is removed once nothing uses it (no redo). A LINKED clip is edited in
+// place for every use.
 
 #include <pun/engine/add_last.hpp>
 #include <pun/engine/audio_thread_guard.hpp>
@@ -278,6 +293,29 @@
 #include <vector>
 
 namespace pun::engine {
+
+// A shared clip's uses (issue #39, ADR 0056): which tracks use it now.
+// Scene slots (ADR 0074) will join as a second list beside `tracks`; the
+// copy-on-edit rule counts every use in both.
+inline constexpr std::size_t no_track = static_cast<std::size_t>(-1);
+
+struct ClipUsage {
+    std::vector<std::uint32_t> tracks; // ascending
+    bool linked = false;
+
+    [[nodiscard]] std::size_t uses() const noexcept { return tracks.size(); }
+    [[nodiscard]] bool shared() const noexcept { return uses() > 1; }
+    // A use other than `track` (no_track: any use).
+    [[nodiscard]] bool used_besides(std::size_t track) const noexcept
+    {
+        for (const std::uint32_t t : tracks) {
+            if (t != track) {
+                return true;
+            }
+        }
+        return false;
+    }
+};
 
 struct EngineConfig {
     std::size_t command_capacity = 1024;  // UI -> audio queue
@@ -719,14 +757,38 @@ public:
     // overwrite the edit; ADR 0072). Undo / redo republish the version from
     // before / after the step as a new version. + ADD LAST and a REC pass
     // are one step each (taken from their `previous`).
-    ClipEditResult edit_clip(ClipId clip, const ClipEdit& edit, bool continues_gesture = false);
+    //
+    // Shared clips (issue #39; see the top of this file): `track` names the
+    // use the edit comes from (no_track: the clip itself, every use, as a
+    // LINKED clip). When the clip has a use other than `track` and is not
+    // LINKED, the edit goes into a copy (result.clip, copied, kept_by) and
+    // `track`, if it uses the clip, is repointed to the copy; the original
+    // is untouched. Undo of that first step goes back to the original.
+    ClipEditResult edit_clip(ClipId clip, const ClipEdit& edit, bool continues_gesture = false,
+                             std::size_t track = no_track);
     // Any change to the contents, as one gesture.
-    ClipEditResult edit_clip_contents(ClipId clip, ClipContents contents, bool continues_gesture = false);
+    ClipEditResult edit_clip_contents(ClipId clip, ClipContents contents, bool continues_gesture = false,
+                                      std::size_t track = no_track);
     ClipEditResult undo_clip(ClipId clip);
     ClipEditResult redo_clip(ClipId clip);
     // A REC pass is armed or recording into the clip.
     [[nodiscard]] bool clip_recording(ClipId clip) const;
     [[nodiscard]] const ClipHistory& clip_history() const noexcept { return clip_history_; }
+
+    // Shared clips (issue #39). Control thread. Who uses the clip now: the
+    // tracks whose current clip (playing or pending) it is, counting
+    // repoints sent but not yet taken by the audio thread.
+    [[nodiscard]] ClipUsage clip_usage(ClipId clip) const;
+    // LINKED: edits change every use (no copy). False if there is no clip.
+    bool set_clip_linked(ClipId clip, bool linked) { return clip_store_.set_linked(clip, linked); }
+    [[nodiscard]] bool clip_linked(ClipId clip) const { return clip_store_.linked(clip); }
+    // The track's clip as the control thread will see it: track_clip() with
+    // the repoints sent but not yet taken applied.
+    [[nodiscard]] TrackClip current_track_clip(std::size_t track) const;
+    // Removes the copies an undo let go of once the audio thread no longer
+    // plays them (also done by update_recording(), edits, undo and redo).
+    // Returns how many it removed.
+    std::size_t drop_unused_copies();
 
     // Control thread. Keys the pitch cache renders after the keys being
     // played (a stand-in for the keys in the track's clips; issue #9). B's
@@ -912,6 +974,11 @@ private:
         LaunchQuantize pending_quantize = LaunchQuantize::bar;
         ClipId pending_clip = no_clip;
         double origin_beat = 0.0;   // grid beat of the clip's tick 0 (issue #35), set when it joins
+        // A repoint (issue #39) waiting for its clip to reach the snapshot.
+        ClipId repoint_from = no_clip;
+        ClipId repoint_to = no_clip;
+        std::uint32_t repoint_count = 0; // commands folded into it (0: none waiting)
+        std::uint32_t repoints_done = 0; // repoint commands resolved (published)
     };
     // A track's current clip for other threads (issue #35): a seqlock the
     // audio thread writes (odd seq: being written).
@@ -920,9 +987,15 @@ private:
         std::atomic<std::uint32_t> playing{no_clip};
         std::atomic<std::uint32_t> pending{no_clip};
         std::atomic<double> origin_beat{0.0};
+        std::atomic<std::uint32_t> repoints{0}; // issue #39
     };
     // Audio thread (and prepare()): publishes players_[track]'s current clip.
     void publish_track_clip(std::size_t track) noexcept;
+    // Shared clips (issue #39). Audio thread: a repoint command, and a
+    // waiting repoint tried again (applied once its clip is in the snapshot;
+    // resolved at once if the track no longer holds `from`).
+    void repoint_command(const RepointClipCommand& r) noexcept;
+    void try_repoint(std::size_t track, bool force = false) noexcept;
     // Plays every track's clip at block frame `pos` (after its commands);
     // returns the frame (<= end) of the next clip event, where the render
     // must split.
@@ -999,6 +1072,7 @@ private:
         ClipId clip = no_clip;
         bool created = false;
         std::shared_ptr<const Clip> base; // the version before the pass
+        std::shared_ptr<const Clip> copied_from; // `clip` is a copy of this shared clip (issue #39)
         double start_beat = 0.0;
         double origin_beat = 0.0;         // grid beat of the clip's tick 0
         // Notes placed for good (their note off was in), with their note on's
@@ -1013,6 +1087,7 @@ private:
         RecordOptions next;          // the press that armed
         ClipId next_clip = no_clip;  // the clip it records into
         bool next_created = false;
+        std::shared_ptr<const Clip> next_copied_from; // next_clip is a copy of this shared clip (issue #39)
         RecPass pass;
         RecordResult last;
     };
@@ -1029,6 +1104,22 @@ private:
     // Control thread.
     void rec_begin(std::size_t track, RecControl& c, std::uint32_t pass, double start_beat);
     void rec_collect(std::size_t track, RecControl& c, double end_beat, bool final, bool started);
+    // Shared clips (issue #39). Control thread.
+    // The tracks using the clip (current_track_clip()).
+    [[nodiscard]] std::vector<std::uint32_t> clip_tracks(ClipId clip) const;
+    // Sends a repoint of the track from `from` to `to` (and records it as in
+    // flight). False if the queue is full or an id is too large.
+    bool repoint(std::size_t track, ClipId from, ClipId to);
+    // Copy on edit: `contents` into a copy of `original` for `track`
+    // (repointed if it holds the original); with `step`, one copy step.
+    // no_clip if the repoint could not be sent (nothing changed).
+    ClipId copy_for(std::size_t track, const std::shared_ptr<const Clip>& original, ClipContents contents,
+                    bool step);
+    // Goes back from `copy` to `original` on the track (if it holds the
+    // copy) and drops the copy once unused. False if the repoint could not
+    // be sent.
+    bool back_to_original(std::size_t track, ClipId copy, ClipId original);
+    void prune_repoints();
 
     // Copier side; with take_mutex_ held.
     struct PendingTake {
@@ -1153,6 +1244,19 @@ private:
     // Clips (issue #32).
     ClipStore clip_store_;
     ClipHistory clip_history_; // control thread (issue #37)
+    // Shared clips (issue #39), control thread: per track, the repoints sent
+    // (numbered from 1) that the audio thread may not have resolved yet.
+    struct RepointSent {
+        std::uint32_t seq = 0;
+        ClipId from = no_clip;
+        ClipId to = no_clip;
+    };
+    struct RepointControl {
+        std::uint32_t sent = 0;
+        std::vector<RepointSent> in_flight; // oldest first
+    };
+    std::vector<RepointControl> repoint_controls_;
+    std::vector<ClipId> dropping_; // copies an undo let go of, removed once unused
     std::vector<ClipPlayer> players_; // one per track, made at construction (audio thread)
     std::unique_ptr<SharedTrackClip[]> track_clips_; // one per track (issue #35)
     const ClipSet* clips_now_ = nullptr; // this block's

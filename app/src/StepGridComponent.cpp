@@ -39,16 +39,33 @@ StepGridComponent::StepGridComponent(engine::Engine& engine) : engine_(engine)
         }
         edit(engine::ClipEdit::clear());
     };
+    link_.setClickingTogglesState(false);
+    link_.onClick = [this] {
+        if (shown_ != nullptr) {
+            (void)engine_.set_clip_linked(clip_, !engine_.clip_linked(clip_)); // issue #39
+            update_info();
+        }
+    };
     for (auto* b : {&prev_, &next_, &undo_, &redo_, &double_, &shift_left_, &shift_right_, &trans_down_, &trans_up_,
-                    &clear_}) {
+                    &clear_, &link_}) {
         addAndMakeVisible(*b);
     }
     info_.setFont(juce::FontOptions(13.0f));
     addAndMakeVisible(info_);
+    usage_.setFont(juce::FontOptions(13.0f));
+    addAndMakeVisible(usage_);
 }
 
-void StepGridComponent::show(engine::ClipId clip)
+void StepGridComponent::show(engine::ClipId clip, std::size_t track)
 {
+    track_ = track;
+    if (follow_ != engine::no_clip) {
+        if (clip == follow_from_ && engine_.clip_store().get(follow_) != nullptr) {
+            clip = follow_; // the copy an edit made stays in the grid (issue #39)
+        } else if (clip != follow_) {
+            follow_from_ = follow_ = engine::no_clip;
+        }
+    }
     const std::shared_ptr<const engine::Clip> now = engine_.clip_store().get(clip);
     if (clip == clip_ && now == shown_) {
         update_info(); // the REC lock may have changed
@@ -100,8 +117,21 @@ int StepGridComponent::visible_rows() const
 void StepGridComponent::edit(const engine::ClipEdit& e)
 {
     clear_armed_ = false;
-    report(engine_.edit_clip(clip_, e), "edit");
+    report(engine_.edit_clip(clip_, e, false, track_), "edit");
 }
+
+namespace {
+
+juce::String track_list(const std::vector<std::uint32_t>& tracks)
+{
+    juce::String s;
+    for (const std::uint32_t t : tracks) {
+        s << (s.isEmpty() ? "" : " ") << "T" << juce::String(static_cast<int>(t + 1)).paddedLeft('0', 2);
+    }
+    return s;
+}
+
+} // namespace
 
 void StepGridComponent::report(const engine::ClipEditResult& r, const juce::String& what)
 {
@@ -111,6 +141,22 @@ void StepGridComponent::report(const engine::ClipEditResult& r, const juce::Stri
     case engine::ClipEditStatus::no_clip: last_ = "no clip"; break;
     case engine::ClipEditStatus::recording: last_ = "REC into this clip: locked"; break;
     case engine::ClipEditStatus::nothing: last_ = "nothing to " + what; break;
+    case engine::ClipEditStatus::busy: last_ = "busy: try again"; break;
+    }
+    // Shared clips (issue #39): the grid follows the clip the gesture landed in.
+    const auto* original = r.original != engine::no_clip ? engine_.clip_store().get(r.original).get() : nullptr;
+    const juce::String name = original != nullptr ? juce::String(original->name()) : juce::String("original");
+    if (r.copied) {
+        follow_from_ = r.original;
+        follow_ = r.clip;
+        last_ = "copy; " + name + (r.kept_by.empty() ? juce::String(" kept") : " kept by " + track_list(r.kept_by));
+    } else if (r.relinked) {
+        follow_from_ = follow_ = engine::no_clip;
+        last_ = "undo: back to " + name;
+    }
+    if (r.clip != engine::no_clip && r.clip != clip_ && engine_.clip_store().get(r.clip) != nullptr) {
+        clip_ = r.clip;
+        page_ = std::min(page_, pages() - 1);
     }
     reload();
 }
@@ -121,7 +167,17 @@ void StepGridComponent::update_info()
     clear_.setToggleState(clear_armed_, juce::dontSendNotification);
     if (shown_ == nullptr) {
         info_.setText("STEP GRID: no clip", juce::dontSendNotification);
+        usage_.setText({}, juce::dontSendNotification);
         return;
+    }
+    {
+        // Who uses it (issue #39): "USED BY T01 T03 · COPY" or "· LINKED".
+        const engine::ClipUsage u = engine_.clip_usage(clip_);
+        juce::String line = u.tracks.empty() ? juce::String("NOT ON A TRACK") : "USED BY " + track_list(u.tracks);
+        line << juce::String::fromUTF8(" \xc2\xb7 ") << (u.linked ? "LINKED" : "COPY");
+        usage_.setText(line, juce::dontSendNotification);
+        link_.setToggleState(u.linked, juce::dontSendNotification);
+        link_.setButtonText(u.linked ? "LINKED" : "LINK");
     }
     const engine::ClipHistory& h = engine_.clip_history();
     juce::String text;
@@ -150,6 +206,11 @@ void StepGridComponent::resized()
         }
     }
     info_.setBounds(area.removeFromBottom(20));
+    {
+        auto row = area.removeFromBottom(20); // issue #39
+        link_.setBounds(row.removeFromRight(70).reduced(1, 0));
+        usage_.setBounds(row);
+    }
     area.removeFromTop(2);
     grid_ = area;
     reload();

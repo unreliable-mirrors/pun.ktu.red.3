@@ -792,7 +792,7 @@ void DeviceSetupComponent::timerCallback()
     update_grid_text();
     update_track_text(); // before the fall-back below
     update_rec_text();
-    step_grid_.show(shown_clip());
+    step_grid_.show(shown_clip(), instrument_); // edits come from the selected track (issue #39)
     recent_clips_.update();
     update_take_controls(); // the tempo may have moved a length in or out of the buffer
     update_take_text();
@@ -1476,8 +1476,17 @@ void DeviceSetupComponent::update_play_text()
 
 engine::ClipId DeviceSetupComponent::shown_clip() const
 {
-    const engine::ClipId current = engine_.track_clip(instrument_).current();
-    return current != engine::no_clip ? current : test_clip_;
+    // With repoints in flight (issue #39). A track with no clip keeps the
+    // last clip shown (the CLIP BAR keeps its clip when you change track).
+    const engine::ClipId current = engine_.current_track_clip(instrument_).current();
+    if (current != engine::no_clip) {
+        last_shown_ = current;
+        return current;
+    }
+    if (last_shown_ != engine::no_clip && engine_.clip_store().get(last_shown_) != nullptr) {
+        return last_shown_;
+    }
+    return test_clip_;
 }
 
 // ---- RECENT SOUNDS (issue #20) ------------------------------------------------

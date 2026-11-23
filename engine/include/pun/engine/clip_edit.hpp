@@ -121,11 +121,23 @@ enum class ClipEditStatus : std::uint8_t {
     no_clip,   // no such clip
     recording, // a ● REC pass is armed or recording into the clip: refused
     nothing,   // undo / redo: no step to take
+    busy,      // a shared clip's copy could not be pointed at (command queue full): nothing changed
 };
 
 struct ClipEditResult {
     ClipEditStatus status = ClipEditStatus::no_clip;
-    std::uint64_t version = 0; // the clip's version now (0: no clip)
+    std::uint64_t version = 0; // `clip`'s version now (0: no clip)
+    // Shared clips (issue #39). The clip the gesture landed in: the clip
+    // asked for, or the copy an edit made (the CLIP BAR shows it from
+    // then), or the original an undo of that copy went back to.
+    ClipId clip = no_clip;
+    // An edit that copied: the original (`copied` true), kept by `kept_by`.
+    // An undo of the copy step: the original it went back to (`relinked`
+    // true); `clip` is that original.
+    ClipId original = no_clip;
+    bool copied = false;
+    bool relinked = false;
+    std::vector<std::uint32_t> kept_by; // tracks that keep the original (ascending)
 
     [[nodiscard]] explicit operator bool() const noexcept { return status == ClipEditStatus::done; }
 };

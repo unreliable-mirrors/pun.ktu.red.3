@@ -72,6 +72,7 @@ Engine::Engine(const EngineConfig& config)
     rec_arms_.assign(track_count_, RecArm{}); // issue #36
     shared_recs_ = std::make_unique<SharedRec[]>(track_count_);
     rec_controls_.resize(track_count_);
+    repoint_controls_.resize(track_count_); // issue #39
     played_.reserve(track_count_);
     for (std::size_t t = 0; t < track_count_; ++t) {
         played_.push_back(std::make_unique<PlayedNotesBuffer>(std::max<std::size_t>(config.played_notes_capacity, 2)));
@@ -183,6 +184,17 @@ void Engine::prepare(double sample_rate, std::uint32_t max_block_size)
     note_track_.fill(0);
     for (const auto& p : played_) {
         p->clear(); // sample times start over (issue #34)
+    }
+    // Repoints (issue #39) the schedule still holds, or waiting for their
+    // clip: taken now (the copy is published before its repoint is sent),
+    // so none is lost with the schedule below.
+    for (std::size_t i = schedule_count_; i-- > 0;) {
+        if (schedule_[i].command.type == CommandType::repoint_clip) {
+            repoint_command(schedule_[i].command.payload.repoint_clip);
+        }
+    }
+    for (std::size_t t = 0; t < players_.size(); ++t) {
+        try_repoint(t, true);
     }
     for (ClipPlayer& p : players_) { // the voices are reset: every clip waits, and starts with the transport
         if (p.clip != no_clip && !p.pending) {
@@ -1273,6 +1285,9 @@ void Engine::apply(const Command& command, std::int64_t now) noexcept
                    static_cast<LaunchQuantize>(command.payload.launch_clip.quantize), false, now);
         }
         break;
+    case CommandType::repoint_clip:
+        repoint_command(command.payload.repoint_clip);
+        break;
     }
 }
 
@@ -1378,7 +1393,8 @@ void Engine::publish_track_clip(std::size_t track) noexcept
     const ClipId playing = p.clip != no_clip && p.started ? p.clip : no_clip;
     const ClipId pending = p.pending ? p.pending_clip : (p.clip != no_clip && !p.started ? p.clip : no_clip);
     if (s.playing.load(std::memory_order_relaxed) == playing && s.pending.load(std::memory_order_relaxed) == pending &&
-        s.origin_beat.load(std::memory_order_relaxed) == p.origin_beat) {
+        s.origin_beat.load(std::memory_order_relaxed) == p.origin_beat &&
+        s.repoints.load(std::memory_order_relaxed) == p.repoints_done) {
         return; // unchanged
     }
     // Seqlock writer (one writer: never waits).
@@ -1388,6 +1404,7 @@ void Engine::publish_track_clip(std::size_t track) noexcept
     s.playing.store(playing, std::memory_order_relaxed);
     s.pending.store(pending, std::memory_order_relaxed);
     s.origin_beat.store(p.origin_beat, std::memory_order_relaxed);
+    s.repoints.store(p.repoints_done, std::memory_order_relaxed);
     s.seq.store(seq + 2, std::memory_order_release);
 }
 
@@ -1407,11 +1424,64 @@ TrackClip Engine::track_clip(std::size_t track) const noexcept
         c.playing = s.playing.load(std::memory_order_relaxed);
         c.pending = s.pending.load(std::memory_order_relaxed);
         c.origin_beat = s.origin_beat.load(std::memory_order_relaxed);
+        c.repoints = s.repoints.load(std::memory_order_relaxed);
         std::atomic_thread_fence(std::memory_order_acquire);
         if (s.seq.load(std::memory_order_relaxed) == before) {
             return c;
         }
     }
+}
+
+void Engine::repoint_command(const RepointClipCommand& r) noexcept
+{
+    const std::size_t track = r.track;
+    if (track >= players_.size()) {
+        return;
+    }
+    ClipPlayer& p = players_[track];
+    const ClipId from = r.from;
+    const ClipId to = r.to;
+    if (p.repoint_count > 0) {
+        if (from == p.repoint_to) { // a chain (an undo right after the copy): one repoint, from the first to the last
+            p.repoint_to = to;
+            ++p.repoint_count;
+            try_repoint(track);
+            return;
+        }
+        p.repoints_done += p.repoint_count; // superseded: left as it is
+        p.repoint_count = 0;
+    }
+    p.repoint_from = from;
+    p.repoint_to = to;
+    p.repoint_count = 1;
+    try_repoint(track);
+}
+
+void Engine::try_repoint(std::size_t track, bool force) noexcept
+{
+    ClipPlayer& p = players_[track];
+    if (p.repoint_count == 0) {
+        return;
+    }
+    const bool holds = p.clip == p.repoint_from || (p.pending && p.pending_clip == p.repoint_from);
+    if (holds && p.repoint_from != p.repoint_to) {
+        if (!force && (clips_now_ == nullptr || clips_now_->find(p.repoint_to) == nullptr)) {
+            return; // its clip isn't in this block's snapshot yet: it keeps playing `from` meanwhile
+        }
+        // Only the id changes: the position, the phase, the sounding notes
+        // and the step stay. The version check finds the sounding notes
+        // again in the new clip at once (as after an edit).
+        if (p.clip == p.repoint_from) {
+            p.clip = p.repoint_to;
+            p.version = 0; // versions start at 1: always checked
+        }
+        if (p.pending && p.pending_clip == p.repoint_from) {
+            p.pending_clip = p.repoint_to;
+        }
+    }
+    p.repoints_done += p.repoint_count;
+    p.repoint_count = 0;
+    publish_track_clip(track);
 }
 
 AddLastResult Engine::add_last(std::size_t track, const AddLastOptions& options)
@@ -1420,7 +1490,7 @@ AddLastResult Engine::add_last(std::size_t track, const AddLastOptions& options)
     if (track >= players_.size()) {
         return result;
     }
-    const TrackClip now = track_clip(track);
+    const TrackClip now = current_track_clip(track); // with repoints in flight (issue #39)
     const ClipId target = options.clip != no_clip ? options.clip : now.current();
     std::shared_ptr<const Clip> clip = target != no_clip ? clip_store_.get(target) : nullptr;
     const std::uint32_t bars = clip ? clip->bars() : std::clamp<std::uint32_t>(options.new_bars, 1, ClipContents::max_bars);
@@ -1442,6 +1512,26 @@ AddLastResult Engine::add_last(std::size_t track, const AddLastOptions& options)
         ClipContents contents = clip->contents();
         // Overdub: the new notes after the old, so a new note on an old one's tick wins.
         contents.notes.insert(contents.notes.end(), notes.begin(), notes.end());
+        if (!clip_store_.linked(clip->id())) {
+            std::vector<std::uint32_t> tracks = clip_tracks(clip->id());
+            if (ClipUsage{tracks, false}.used_besides(track)) {
+                // Used elsewhere (issue #39): into a copy for this track, one copy step.
+                const ClipId copy = copy_for(track, clip, normalize(std::move(contents)), true);
+                if (copy == no_clip) {
+                    return AddLastResult{};
+                }
+                result.clip = copy;
+                result.copied_from = clip->id();
+                tracks.erase(std::remove(tracks.begin(), tracks.end(), static_cast<std::uint32_t>(track)),
+                             tracks.end());
+                result.kept_by = std::move(tracks);
+                result.previous_version = clip->version();
+                result.previous = std::move(clip);
+                const std::shared_ptr<const Clip> made = clip_store_.get(result.clip);
+                result.version = made ? made->version() : 0;
+                return result;
+            }
+        }
         if (!clip_store_.update(clip->id(), std::move(contents))) {
             return AddLastResult{};
         }
@@ -1574,6 +1664,11 @@ std::int64_t clip_mod(std::int64_t tick, std::int64_t length) noexcept
 std::uint32_t Engine::play_clips(std::uint32_t pos, std::uint32_t end) noexcept
 {
     const std::int64_t now = sample_time_ + pos;
+    for (std::size_t t = 0; t < players_.size(); ++t) {
+        if (players_[t].repoint_count > 0) {
+            try_repoint(t); // waiting for its clip to reach the snapshot (issue #39)
+        }
+    }
     const GridState g = clock_->grid();
     const TransportState s = clock_->state();
     const bool at_beat = g.frames_to_next_beat == 0; // this frame is a beat boundary

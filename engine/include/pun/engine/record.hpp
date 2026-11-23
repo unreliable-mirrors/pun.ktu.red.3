@@ -31,6 +31,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <vector>
 
 namespace pun::engine {
 
@@ -77,6 +78,12 @@ struct RecordResult {
     std::size_t cleared = 0; // REPL: notes of `previous` removed
     double from_beat = 0.0;  // the pass (grid beats)
     double to_beat = 0.0;
+    // Shared clips (issue #39): the track's clip was used elsewhere and not
+    // LINKED, so the press recorded into a copy (`clip`) of `copied_from`.
+    // A pass that changed nothing goes back to the original (`clip` is then
+    // the original and `copied_from` no_clip; the copy is dropped).
+    ClipId copied_from = no_clip;
+    std::vector<std::uint32_t> kept_by;
 };
 
 // REPL: `contents` with the notes starting in ticks [from, from + length)

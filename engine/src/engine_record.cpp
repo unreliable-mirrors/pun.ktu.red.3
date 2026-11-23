@@ -274,7 +274,20 @@ bool Engine::press_rec(std::size_t track, const RecordOptions& options)
         // This press arms: the clip the pass records into, and the transport.
         RecControl& c = rec_controls_[track];
         c.next = options;
-        ClipId clip = track_clip(track).current();
+        ClipId clip = current_track_clip(track).current();
+        c.next_copied_from.reset();
+        if (const std::shared_ptr<const Clip> shared = clip_store_.get(clip);
+            shared != nullptr && !clip_store_.linked(clip) &&
+            ClipUsage{clip_tracks(clip), false}.used_besides(track)) {
+            // Used elsewhere (issue #39): the pass records into a copy for
+            // this track; the others keep the original.
+            const ClipId copy = copy_for(track, shared, shared->contents(), false);
+            if (copy == no_clip) {
+                return false;
+            }
+            clip = copy;
+            c.next_copied_from = shared;
+        }
         if (clip == no_clip || clip_store_.get(clip) == nullptr) {
             ClipContents contents;
             contents.bars = std::clamp<std::uint32_t>(options.new_bars, 1, ClipContents::max_bars);
@@ -294,7 +307,14 @@ bool Engine::press_rec(std::size_t track, const RecordOptions& options)
         return true;
     }
     if (arming) {
-        rec_controls_[track].next_clip = no_clip; // not armed after all: its clip is free to edit (issue #37)
+        RecControl& c = rec_controls_[track];
+        if (c.next_copied_from != nullptr) { // not armed after all: back to the shared clip (issue #39)
+            const ClipId copy = c.next_clip;
+            c.next_clip = no_clip;
+            (void)back_to_original(track, copy, c.next_copied_from->id());
+            c.next_copied_from.reset();
+        }
+        c.next_clip = no_clip; // not armed after all: its clip is free to edit (issue #37)
     }
     return false;
 }
@@ -307,6 +327,7 @@ RecordResult Engine::last_record(std::size_t track) const
 std::vector<RecordResult> Engine::update_recording()
 {
     std::vector<RecordResult> done;
+    (void)drop_unused_copies(); // copies an undo let go of (issue #39)
     for (std::size_t t = 0; t < rec_controls_.size(); ++t) {
         RecControl& c = rec_controls_[t];
         const RecShot s = read_rec(t);
@@ -337,8 +358,12 @@ void Engine::rec_begin(std::size_t track, RecControl& c, std::uint32_t pass, dou
     p.active = true;
     p.pass = pass;
     p.options = c.next;
-    p.clip = c.next_clip != no_clip ? c.next_clip : track_clip(track).current();
+    p.clip = c.next_clip != no_clip ? c.next_clip : current_track_clip(track).current();
     p.created = c.next_clip != no_clip && c.next_created;
+    if (c.next_clip != no_clip) {
+        p.copied_from = std::move(c.next_copied_from); // issue #39
+    }
+    c.next_copied_from.reset();
     p.base = p.clip != no_clip ? clip_store_.get(p.clip) : nullptr;
     p.start_beat = start_beat;
     p.origin_beat = start_beat; // until the clip plays: it starts on the pass's bar line
@@ -357,7 +382,7 @@ void Engine::rec_collect(std::size_t track, RecControl& c, double end_beat, bool
         const auto len = static_cast<std::int64_t>(p.base->length_ticks());
         const ClipTick quantum = p.options.quantize ? ticks_per_step(p.base->step()) : ClipTick{1};
         const double tpb = static_cast<double>(ticks_per_beat);
-        const TrackClip tc = track_clip(track);
+        const TrackClip tc = current_track_clip(track);
         if (tc.playing == p.clip) {
             p.origin_beat = tc.origin_beat; // the clip's own loop (ADR 0068)
         }
@@ -450,7 +475,23 @@ void Engine::rec_collect(std::size_t track, RecControl& c, double end_beat, bool
         r.previous_version = p.base->version();
         const std::shared_ptr<const Clip> now = clip_store_.get(p.clip);
         r.version = now != nullptr ? now->version() : 0;
-        if (changed && now != nullptr) {
+        if (p.copied_from != nullptr) {
+            // Into a copy of a shared clip (issue #39).
+            if (changed && now != nullptr) {
+                clip_history_.push_copy(p.copied_from, now, track); // undo goes back to the shared clip
+                r.copied_from = p.copied_from->id();
+                std::vector<std::uint32_t> tracks = clip_tracks(r.copied_from);
+                tracks.erase(std::remove(tracks.begin(), tracks.end(), static_cast<std::uint32_t>(track)),
+                             tracks.end());
+                r.kept_by = std::move(tracks);
+            } else {
+                // Nothing recorded: the track goes back to the shared clip, the copy goes.
+                (void)back_to_original(track, p.clip, p.copied_from->id());
+                r.clip = p.copied_from->id();
+                const std::shared_ptr<const Clip> original = clip_store_.get(r.clip);
+                r.version = original != nullptr ? original->version() : 0;
+            }
+        } else if (changed && now != nullptr) {
             clip_history_.push(p.base, now); // the whole pass: one undo step (issue #37)
         }
         r.previous = std::move(p.base);

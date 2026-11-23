@@ -221,6 +221,8 @@ private:
     juce::TextButton clip_play_{"LAUNCH CLIP"}; // quantized (issue #33)
     juce::TextButton clip_stop_{"STOP CLIP"};
     engine::ClipId test_clip_ = engine::no_clip;
+    // The CLIP BAR's clip stays when the selected track has none (issue #39).
+    mutable engine::ClipId last_shown_ = engine::no_clip;
     juce::ComboBox launch_quantize_; // the project's launch quantize (issue #33)
     // + ADD LAST (issue #35): keeps what was played over the last clip length into
     // the selected track's current clip, or a new clip of the chosen length.

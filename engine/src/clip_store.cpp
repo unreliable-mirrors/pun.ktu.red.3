@@ -45,8 +45,63 @@ bool ClipStore::remove(ClipId id)
     if (clips_.erase(id) == 0) {
         return false;
     }
+    meta_.erase(id);
     publish();
     return true;
+}
+
+ClipId ClipStore::duplicate(ClipId of, ClipContents contents)
+{
+    const auto it = clips_.find(of);
+    if (it == clips_.end()) {
+        return no_clip;
+    }
+    const auto m = meta_.find(of);
+    const std::string base = m != meta_.end() && !m->second.copy_base.empty() ? m->second.copy_base : it->second->name();
+    const bool renamed = contents.name != it->second->name();
+    if (!renamed) {
+        const auto taken = [this](const std::string& name) {
+            for (const auto& [id, clip] : clips_) {
+                if (clip->name() == name) {
+                    return true;
+                }
+            }
+            return false;
+        };
+        std::string name;
+        for (char letter = 'B'; letter <= 'Z'; ++letter) {
+            if (!taken(base + letter)) {
+                name = base + letter;
+                break;
+            }
+        }
+        for (int n = 26; name.empty(); ++n) {
+            if (!taken(base + "+" + std::to_string(n))) {
+                name = base + "+" + std::to_string(n);
+            }
+        }
+        contents.name = std::move(name);
+    }
+    const ClipId id = create(std::move(contents));
+    if (!renamed) {
+        meta_[id].copy_base = base;
+    }
+    return id;
+}
+
+bool ClipStore::set_linked(ClipId id, bool linked)
+{
+    if (clips_.find(id) == clips_.end()) {
+        return false;
+    }
+    meta_[id].linked = linked;
+    return true;
+}
+
+bool ClipStore::linked(ClipId id) const
+{
+    const auto it = meta_.find(id);
+    return it != meta_.end() && it->second.linked;
 }
 
 std::shared_ptr<const Clip> ClipStore::get(ClipId id) const

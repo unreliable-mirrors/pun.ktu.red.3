@@ -7,7 +7,9 @@
 // plus one empty row above them (to start a new pitch); 16 steps per page,
 // < > to page. A tap toggles a step. The tools: UNDO, REDO, x2, SHIFT < >,
 // TRANS - +, and CLEAR ALL (two presses). The mouse wheel scrolls rows.
-// Message thread only; every edit goes through Engine::edit_clip.
+// Message thread only; every edit goes through Engine::edit_clip. Issue
+// #39: a usage line ("USED BY T01 T03 · COPY" or "· LINKED") and a LINK
+// toggle.
 
 #include <pun/engine/engine.hpp>
 
@@ -26,7 +28,9 @@ public:
 
     // The clip to show (no_clip: none). Cheap: call it from a timer; it
     // repaints only when the clip or its version changed.
-    void show(engine::ClipId clip);
+    // `track`: the use edits come from (issue #39: editing a clip another
+    // track uses makes a copy for this one; the grid then shows the copy).
+    void show(engine::ClipId clip, std::size_t track = engine::no_track);
 
     void resized() override;
     void paint(juce::Graphics& g) override;
@@ -43,6 +47,11 @@ private:
 
     engine::Engine& engine_;
     engine::ClipId clip_ = engine::no_clip;
+    std::size_t track_ = engine::no_track;
+    // A copy an edit made of follow_from_ (issue #39): shown instead of it
+    // (a track that did not use the clip is not repointed to the copy).
+    engine::ClipId follow_from_ = engine::no_clip;
+    engine::ClipId follow_ = engine::no_clip;
     std::shared_ptr<const engine::Clip> shown_; // the version on screen
     std::vector<std::uint8_t> rows_;             // high to low, the empty row first
     bool empty_row_ = false;                     // rows_ starts with the empty row
@@ -61,6 +70,8 @@ private:
     juce::TextButton trans_down_{"TR -"};
     juce::TextButton trans_up_{"TR +"};
     juce::TextButton clear_{"CLEAR"};
+    juce::TextButton link_{"LINK"}; // issue #39
+    juce::Label usage_;
     juce::Label info_;
     juce::Rectangle<int> grid_;
 
