@@ -28,7 +28,7 @@ std::unique_ptr<engine::ProjectSnapshot> make_test_tone_snapshot()
 
     auto snapshot = std::make_unique<engine::ProjectSnapshot>();
     snapshot->zone.sample = engine::Sample::make_mono(rate, audio);
-    snapshot->zone.root_key = test_tone_note;
+    snapshot->zone.root_key = test_tone_root_key;
     snapshot->zone.amp.attack_seconds = 0.005;
     snapshot->zone.amp.release_seconds = 0.1;
     return snapshot;

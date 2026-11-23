@@ -203,16 +203,16 @@ TEST_CASE("the device callback renders the engine with no added latency", "[plat
     const int frames = device.getCurrentBufferSizeSamples();
 
     // Nothing plays until a snapshot with a sample is published.
-    REQUIRE(engine.push_command(Command::make_note_on(pun::platform::test_tone_note, 0.8f)));
+    REQUIRE(engine.push_command(Command::make_note_on(pun::platform::test_tone_root_key, 0.8f)));
     CHECK(peak(device.process(frames)) == 0.0f);
-    REQUIRE(engine.push_command(Command::make_note_off(pun::platform::test_tone_note)));
+    REQUIRE(engine.push_command(Command::make_note_off(pun::platform::test_tone_root_key)));
     CHECK(peak(device.process(frames)) == 0.0f);
 
     engine.publish(pun::platform::make_test_tone_snapshot());
     CHECK(peak(device.process(frames)) == 0.0f); // picks up the snapshot, still silent
 
     // A command posted before a callback is heard in that callback.
-    REQUIRE(engine.push_command(Command::make_note_on(pun::platform::test_tone_note, 0.8f, 0)));
+    REQUIRE(engine.push_command(Command::make_note_on(pun::platform::test_tone_root_key, 0.8f, 0)));
     const auto out = device.process(frames);
     REQUIRE(out.size() == 2);
     const std::vector<std::vector<float>> first_frames{{out[0].begin(), out[0].begin() + 4}};
@@ -472,7 +472,7 @@ TEST_CASE("the test tone is a quiet pitched sample at the test note", "[platform
 {
     const auto snapshot = pun::platform::make_test_tone_snapshot();
     REQUIRE(snapshot->zone.sample != nullptr);
-    CHECK(snapshot->zone.root_key == pun::platform::test_tone_note);
+    CHECK(snapshot->zone.root_key == pun::platform::test_tone_root_key);
     const auto& sample = *snapshot->zone.sample;
     float p = 0.0f;
     for (std::int64_t i = 0; i < sample.frames(); ++i) {

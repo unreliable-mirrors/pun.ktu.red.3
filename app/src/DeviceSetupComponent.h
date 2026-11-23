@@ -1,13 +1,15 @@
 #pragma once
 
-// The device setup and diagnostics window's content (issue #5). A plain
+// The device setup and diagnostics window's content (issues #5, #6). A plain
 // utility window, not product UI: JUCE's device selector (driver type,
 // devices, rate, buffer size, input and output channels), the reported
-// latency, the engine's CPU load, an input level meter and a test-note
-// button. Message thread only; it drains the engine's events.
+// latency, the engine's CPU load, an input level meter, the MIDI inputs
+// and what the computer keyboard plays. Message thread only; it drains the
+// engine's events.
 
 #include <pun/engine/engine.hpp>
 #include <pun/platform/audio_device_adapter.hpp>
+#include <pun/platform/input_manager.hpp>
 
 #include <juce_audio_utils/juce_audio_utils.h>
 
@@ -44,15 +46,13 @@ private:
 
 class DeviceSetupComponent final : public juce::Component, private juce::Timer {
 public:
-    DeviceSetupComponent(engine::Engine& engine, platform::AudioDeviceAdapter& adapter);
+    DeviceSetupComponent(engine::Engine& engine, platform::AudioDeviceAdapter& adapter,
+                         platform::InputManager& inputs);
     ~DeviceSetupComponent() override;
 
     void resized() override;
 
     [[nodiscard]] const EngineReadout& readout() const noexcept { return readout_; }
-
-    // Plays / releases the test note (offset 0: as soon as possible).
-    void play_test_note(bool down);
 
     // Called after each timer tick with the readout (for the app's log).
     std::function<void()> on_tick;
@@ -61,17 +61,18 @@ private:
     void timerCallback() override;
     void drain_events();
     void update_status();
+    void update_play_text();
 
     engine::Engine& engine_;
     platform::AudioDeviceAdapter& adapter_;
+    platform::InputManager& inputs_;
     EngineReadout readout_;
-    bool note_down_ = false;
     double window_start_ms_ = 0.0;
 
     juce::AudioDeviceSelectorComponent selector_;
     juce::Label status_;
     InputMeter meter_;
-    juce::TextButton test_note_{"Hold to play the test note"};
+    juce::Label play_;
 };
 
 } // namespace pun::app

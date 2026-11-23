@@ -1,0 +1,174 @@
+#pragma once
+
+// The mapping layer (ADR 0005, issue #6): bindings from a control id to an
+// action, as data, and the InputMapper that turns control events into
+// engine commands. Device-agnostic and JUCE-free: it only sees control ids.
+//
+// Bindings:
+//   - `control` is an exact id (`key:A`) or a pattern in which a `*`
+//     segment matches any one segment (`midi:*:note:*`). An exact binding
+//     wins over every pattern; among patterns the first in the list wins.
+//     A control with no binding is ignored.
+//   - Actions (Phase 1): play a note on the selected layer (there is one
+//     sampler zone so far), shift the octave, set a parameter (a placeholder:
+//     the engine accepts and ignores set_parameter), launch a scene
+//     (reserved, does nothing yet).
+//
+// Held notes: the mapper remembers which note each pressed control started,
+// per (source, device, control), so a release always ends the note its
+// press started, even after an octave shift or a mapping change. When two
+// controls hold the same note, the note off goes out when the last of them
+// is released (the engine's note off releases every voice of a key).
+//
+// Threads: one thread (the control/message thread) owns an InputMapper.
+// Loading or replacing a mapping happens there too, never on the audio
+// thread; the mapper never touches the engine except through the commands
+// it emits.
+
+#include <pun/engine/command.hpp>
+#include <pun/engine/control_event.hpp>
+
+#include <cstdint>
+#include <functional>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <unordered_map>
+#include <vector>
+
+namespace pun::engine {
+
+// Placeholder parameter ids for MIDI controllers until real parameters
+// exist (the engine ignores set_parameter).
+inline constexpr ParameterId midi_cc_parameter_base = 0x1000; // + controller number
+inline constexpr ParameterId midi_pitch_parameter = 0x1100;
+inline constexpr ParameterId midi_pressure_parameter = 0x1101;
+
+enum class ActionType : std::uint8_t {
+    play_note,
+    octave_shift,
+    set_parameter,
+    launch_scene,
+};
+
+struct Action {
+    ActionType type = ActionType::play_note;
+
+    // play_note: the note, or -1 to take it from the control id's last
+    // segment (MIDI pass-through: `midi:ch1:note:60` plays 60).
+    int note = -1;
+    // play_note: a fixed velocity 1..127, or 0 to use the event's.
+    int velocity = 0;
+    // play_note: add 12 x the mapper's octave shift.
+    bool follows_octave = false;
+
+    // octave_shift: octaves to add (clamped to the mapping's range).
+    int octave_delta = 0;
+
+    // set_parameter: the parameter; with add_control_number, plus the
+    // control id's last segment (`midi:ch1:cc:7` -> parameter + 7).
+    ParameterId parameter = 0;
+    bool add_control_number = false;
+
+    // launch_scene: the scene number (reserved; no action yet).
+    int scene = 0;
+
+    friend bool operator==(const Action&, const Action&) = default;
+};
+
+struct Binding {
+    std::string control;
+    Action action;
+
+    friend bool operator==(const Binding&, const Binding&) = default;
+};
+
+struct Mapping {
+    std::string name;
+    std::vector<Binding> bindings;
+    int octave_min = -4; // octave shift range
+    int octave_max = 4;
+
+    friend bool operator==(const Mapping&, const Mapping&) = default;
+};
+
+// Factory helpers for building mappings in code.
+[[nodiscard]] Action play_note_action(int note, int velocity = 0, bool follows_octave = false);
+[[nodiscard]] Action octave_action(int delta);
+[[nodiscard]] Action parameter_action(ParameterId parameter, bool add_control_number = false);
+[[nodiscard]] Action scene_action(int scene);
+
+// The computer keys of one octave, C to B (the original pun.ktu.red's
+// layout, ADR 0019): A W S E D F T G Y H U J.
+inline constexpr std::string_view default_keyboard_keys = "AWSEDFTGYHUJ";
+inline constexpr int default_keyboard_base_note = 60; // key A = C4 at octave shift 0
+inline constexpr int default_keyboard_velocity = 100;  // of 127
+
+// The built-in mapping:
+//   key:A .. key:J (above) -> notes 60..71, velocity 100, follow the octave;
+//   key:Up / key:Down      -> octave +1 / -1 (range -4..+4);
+//   key:1 .. key:9, key:0  -> scenes 1..10 (reserved, no action yet);
+//   midi:*:note:*          -> that note, the device's velocity;
+//   midi:*:cc:*            -> set_parameter(midi_cc_parameter_base + cc);
+//   midi:*:pitch           -> set_parameter(midi_pitch_parameter, -1..1);
+//   midi:*:pressure        -> set_parameter(midi_pressure_parameter).
+[[nodiscard]] Mapping default_mapping();
+
+// True if `pattern` (segments, `*` = any one segment) matches `control`.
+[[nodiscard]] bool control_matches(std::string_view pattern, std::string_view control) noexcept;
+
+// The control id's last segment as a number, if it is one.
+[[nodiscard]] std::optional<int> last_number(std::string_view control) noexcept;
+
+class InputMapper {
+public:
+    explicit InputMapper(Mapping mapping = default_mapping());
+
+    // Replaces the bindings. Held notes keep releasing the notes they
+    // started; the octave shift is kept, clamped to the new range.
+    void set_mapping(Mapping mapping);
+    [[nodiscard]] const Mapping& mapping() const noexcept { return mapping_; }
+
+    // Appends the commands for one event to `out` (sample offset 0, "as
+    // soon as possible"; ADR 0016).
+    void handle(const ControlEvent& event, std::vector<Command>& out);
+
+    // Note offs for every note held by one device / one source / anything.
+    void release_device(std::uint32_t source, std::uint32_t device, std::vector<Command>& out);
+    void release_source(std::uint32_t source, std::vector<Command>& out);
+    void release_all(std::vector<Command>& out);
+
+    [[nodiscard]] int octave() const noexcept { return octave_; }
+    [[nodiscard]] std::size_t held_count() const noexcept { return held_.size(); }
+
+    // The binding a control resolves to, or nullptr.
+    [[nodiscard]] const Binding* find(std::string_view control) const;
+
+private:
+    struct Held {
+        std::uint32_t source;
+        std::uint32_t device;
+        ControlId control;
+        std::uint8_t note;
+    };
+
+    struct StringHash {
+        using is_transparent = void;
+        std::size_t operator()(std::string_view s) const noexcept { return std::hash<std::string_view>{}(s); }
+    };
+
+    void index();
+    void press_note(const ControlEvent& event, const Action& action, std::vector<Command>& out);
+    void release_note(const ControlEvent& event, std::vector<Command>& out);
+    template <typename Predicate>
+    void release_where(Predicate predicate, std::vector<Command>& out);
+
+    Mapping mapping_;
+    std::unordered_map<std::string, std::size_t, StringHash, std::equal_to<>> exact_;
+    std::vector<std::size_t> patterns_;
+    std::vector<Held> held_;
+    std::uint16_t holders_[128] = {}; // controls holding each note
+    int octave_ = 0;
+};
+
+} // namespace pun::engine

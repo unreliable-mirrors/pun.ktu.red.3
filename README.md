@@ -20,7 +20,11 @@ The `debug-asan` preset builds the engine and tests only (no JUCE) with AddressS
 
 ## Audio devices and ASIO
 
-The app opens a device setup and diagnostics window (driver type, devices, rate, buffer size, input and output channels, reported latency, engine CPU load, an input meter and a hold-to-play test note). Without saved settings it tries ASIO, then WASAPI exclusive, then WASAPI shared; what you pick is saved in `%APPDATA%\pun.ktu.red.3\audio-device.xml`, with a log next to it (`pun.ktu.red.3.log`). Diagnostic options: `--settings=<file>`, `--driver=<type>` (e.g. `"--driver=Windows Audio"`), `--play-test-note`, `--quit-after=<seconds>`.
+The app opens a device setup and diagnostics window (driver type, devices, rate, buffer size, input and output channels, reported latency, engine CPU load, an input meter, MIDI inputs and what the keyboard plays). Without saved settings it tries ASIO, then WASAPI exclusive, then WASAPI shared; what you pick is saved in `%APPDATA%\pun.ktu.red.3\audio-device.xml`, with a log next to it (`pun.ktu.red.3.log`). Diagnostic options: `--settings=<file>`, `--driver=<type>` (e.g. `"--driver=Windows Audio"`), `--mapping=<file>`, `--write-default-mapping=<file>`, `--play-test-note`, `--quit-after=<seconds>`.
+
+## Playing
+
+The computer keyboard and MIDI play the test sample across the keyboard (repitched). Computer keys A W S E D F T G Y H U J are C to B (C4 to B4 at first), Up and Down shift the octave (-4 to +4), number keys are reserved for scenes; while a text field has focus the keys type instead. MIDI: tick the inputs under "Active MIDI inputs" in the window (saved with the device settings); devices plugged in while running show up there, and an enabled device that is unplugged releases its notes and is reopened when it comes back. What controls do is a mapping file, `%APPDATA%\pun.ktu.red.3\input-mapping.json` (JSON; the built-in default when it doesn't exist; `--write-default-mapping=<file>` writes the default as a starting point).
 
 ASIO needs the Steinberg ASIO SDK, which is **not** in this repo (it is dual-licensed, Steinberg's proprietary licence or GPLv3, and the choice is the project owner's). Without it the build is WASAPI only. To enable ASIO:
 

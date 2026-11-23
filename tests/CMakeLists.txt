@@ -30,6 +30,7 @@ pun_add_test_suite(tests_fast fast
     fast/engine_render_test.cpp
     fast/engine_input_test.cpp
     fast/engine_isolation_test.cpp
+    fast/input_mapping_test.cpp
     fast/offline_harness_test.cpp
     fast/sampler_test.cpp
     fast/snapshot_exchange_test.cpp
@@ -56,13 +57,19 @@ add_test(NAME "fast.offline render tool writes a WAV file"
             --out "${CMAKE_CURRENT_BINARY_DIR}/offline_render_smoke.wav")
 set_tests_properties("fast.offline render tool writes a WAV file" PROPERTIES LABELS fast)
 
-# Platform tests (issue #5): the audio device adapter against a fake JUCE
-# driver. These link platform (and so JUCE), so they are a separate
+# Platform tests (issues #5, #6): the audio device adapter against a fake JUCE
+# driver, and the input sources, manager and mapping files. These link
+# platform (and so JUCE), so they are a separate
 # executable outside the engine isolation check, built only with JUCE. Same
 # "fast" label and test-name prefix as tests_fast.
 if(TARGET platform)
     add_executable(tests_platform_fast
-        fast/audio_device_adapter_test.cpp)
+        fast/audio_device_adapter_test.cpp
+        fast/computer_keyboard_source_test.cpp
+        fast/input_manager_test.cpp
+        fast/mapping_file_test.cpp
+        fast/midi_input_source_test.cpp
+        support/pump_messages.cpp)
     target_link_libraries(tests_platform_fast PRIVATE platform engine_alloc_hook Catch2::Catch2WithMain)
     target_include_directories(tests_platform_fast PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
     pun_target_defaults(tests_platform_fast)

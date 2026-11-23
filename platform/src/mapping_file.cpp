@@ -1,0 +1,222 @@
+#include <pun/platform/mapping_file.hpp>
+
+#include <cmath>
+
+namespace pun::platform {
+
+namespace {
+
+const char* action_name(engine::ActionType type)
+{
+    switch (type) {
+    case engine::ActionType::play_note: return "note";
+    case engine::ActionType::octave_shift: return "octave";
+    case engine::ActionType::set_parameter: return "parameter";
+    case engine::ActionType::launch_scene: return "scene";
+    }
+    return "";
+}
+
+juce::var binding_to_var(const engine::Binding& b)
+{
+    auto* o = new juce::DynamicObject();
+    o->setProperty("control", juce::String(b.control));
+    const engine::Action& a = b.action;
+    o->setProperty("action", action_name(a.type));
+    switch (a.type) {
+    case engine::ActionType::play_note:
+        if (a.note >= 0) {
+            o->setProperty("note", a.note);
+        }
+        if (a.velocity > 0) {
+            o->setProperty("velocity", a.velocity);
+        }
+        if (a.follows_octave) {
+            o->setProperty("follows_octave", true);
+        }
+        break;
+    case engine::ActionType::octave_shift: o->setProperty("delta", a.octave_delta); break;
+    case engine::ActionType::set_parameter:
+        o->setProperty("parameter", static_cast<juce::int64>(a.parameter));
+        if (a.add_control_number) {
+            o->setProperty("add_control_number", true);
+        }
+        break;
+    case engine::ActionType::launch_scene: o->setProperty("scene", a.scene); break;
+    }
+    return juce::var(o);
+}
+
+// An integer property in [min, max], or `fallback` when absent. Sets
+// `error` if present but not a whole number in range.
+int int_property(const juce::var& object, const char* name, int min, int max, int fallback, juce::String& error)
+{
+    const juce::var v = object.getProperty(name, juce::var());
+    if (v.isVoid()) {
+        return fallback;
+    }
+    if (!(v.isInt() || v.isInt64() || v.isDouble())) {
+        error = juce::String("\"") + name + "\" is not a number";
+        return fallback;
+    }
+    const double d = static_cast<double>(v);
+    if (d != std::floor(d) || d < min || d > max) {
+        error = juce::String("\"") + name + "\" must be a whole number from " + juce::String(min) + " to "
+                + juce::String(max);
+        return fallback;
+    }
+    return static_cast<int>(d);
+}
+
+bool bool_property(const juce::var& object, const char* name)
+{
+    const juce::var v = object.getProperty(name, juce::var());
+    return v.isBool() ? static_cast<bool>(v) : false;
+}
+
+std::optional<engine::Binding> binding_from_var(const juce::var& v, juce::String& error)
+{
+    if (!v.isObject()) {
+        error = "not an object";
+        return std::nullopt;
+    }
+    const juce::String control = v.getProperty("control", juce::var()).toString();
+    if (control.isEmpty() || control.length() > static_cast<int>(engine::ControlId::max_length)) {
+        error = "\"control\" must be a control id of 1 to " + juce::String(engine::ControlId::max_length)
+                + " characters";
+        return std::nullopt;
+    }
+    const juce::String action = v.getProperty("action", juce::var()).toString();
+    engine::Binding b;
+    b.control = control.toStdString();
+    if (action == "note") {
+        const int note = int_property(v, "note", 0, 127, -1, error);
+        const int velocity = int_property(v, "velocity", 1, 127, 0, error);
+        b.action = engine::play_note_action(note, velocity, bool_property(v, "follows_octave"));
+    } else if (action == "octave") {
+        if (v.getProperty("delta", juce::var()).isVoid()) {
+            error = "\"octave\" needs \"delta\"";
+        }
+        b.action = engine::octave_action(int_property(v, "delta", -10, 10, 0, error));
+    } else if (action == "parameter") {
+        if (v.getProperty("parameter", juce::var()).isVoid()) {
+            error = "\"parameter\" needs \"parameter\"";
+        }
+        const int parameter = int_property(v, "parameter", 0, 0x7fffffff, 0, error);
+        b.action = engine::parameter_action(static_cast<engine::ParameterId>(parameter),
+                                            bool_property(v, "add_control_number"));
+    } else if (action == "scene") {
+        b.action = engine::scene_action(int_property(v, "scene", 0, 9999, 0, error));
+    } else {
+        error = "unknown action \"" + action + "\"";
+    }
+    if (error.isNotEmpty()) {
+        return std::nullopt;
+    }
+    return b;
+}
+
+} // namespace
+
+juce::String mapping_to_json(const engine::Mapping& mapping)
+{
+    auto* root = new juce::DynamicObject();
+    root->setProperty("format", mapping_format_name);
+    root->setProperty("version", mapping_format_version);
+    root->setProperty("name", juce::String(mapping.name));
+    auto* range = new juce::DynamicObject();
+    range->setProperty("min", mapping.octave_min);
+    range->setProperty("max", mapping.octave_max);
+    root->setProperty("octave_range", juce::var(range));
+    juce::Array<juce::var> bindings;
+    for (const auto& b : mapping.bindings) {
+        bindings.add(binding_to_var(b));
+    }
+    root->setProperty("bindings", bindings);
+    return juce::JSON::toString(juce::var(root));
+}
+
+MappingLoadResult mapping_from_json(const juce::String& json)
+{
+    MappingLoadResult result;
+    juce::var root;
+    const juce::Result parsed = juce::JSON::parse(json, root);
+    if (parsed.failed()) {
+        result.problems.add("not valid JSON: " + parsed.getErrorMessage());
+        return result;
+    }
+    if (!root.isObject()) {
+        result.problems.add("not a mapping (the top level is not an object)");
+        return result;
+    }
+    const juce::String format = root.getProperty("format", juce::var()).toString();
+    if (format.isNotEmpty() && format != mapping_format_name) {
+        result.problems.add("not a mapping (format \"" + format + "\")");
+        return result;
+    }
+    const int version = static_cast<int>(root.getProperty("version", mapping_format_version));
+    if (version > mapping_format_version) {
+        result.problems.add("version " + juce::String(version) + " is newer than this build reads ("
+                            + juce::String(mapping_format_version) + "); reading what it can");
+    }
+    const juce::var bindings = root.getProperty("bindings", juce::var());
+    if (!bindings.isArray()) {
+        result.problems.add("no \"bindings\" list");
+        return result;
+    }
+
+    engine::Mapping m;
+    m.name = root.getProperty("name", juce::var("")).toString().toStdString();
+    const juce::var range = root.getProperty("octave_range", juce::var());
+    if (range.isObject()) {
+        juce::String error;
+        m.octave_min = int_property(range, "min", -10, 0, m.octave_min, error);
+        m.octave_max = int_property(range, "max", 0, 10, m.octave_max, error);
+        if (error.isNotEmpty()) {
+            result.problems.add("octave_range: " + error);
+        }
+    }
+    int index = 0;
+    for (const juce::var& v : *bindings.getArray()) {
+        juce::String error;
+        if (auto b = binding_from_var(v, error)) {
+            m.bindings.push_back(std::move(*b));
+        } else {
+            result.problems.add("binding " + juce::String(index) + " skipped: " + error);
+        }
+        ++index;
+    }
+    result.mapping = std::move(m);
+    return result;
+}
+
+MappingLoadResult load_mapping_file(const juce::File& file)
+{
+    if (!file.existsAsFile()) {
+        MappingLoadResult result;
+        result.problems.add("no file " + file.getFullPathName());
+        return result;
+    }
+    return mapping_from_json(file.loadFileAsString());
+}
+
+bool save_mapping_file(const engine::Mapping& mapping, const juce::File& file)
+{
+    if (!file.getParentDirectory().createDirectory()) {
+        return false;
+    }
+    juce::TemporaryFile temp(file);
+    if (!temp.getFile().replaceWithText(mapping_to_json(mapping) + "\n")) {
+        return false;
+    }
+    return temp.overwriteTargetFileWithTemporary();
+}
+
+juce::File default_mapping_location()
+{
+    return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
+        .getChildFile("pun.ktu.red.3")
+        .getChildFile("input-mapping.json");
+}
+
+} // namespace pun::platform

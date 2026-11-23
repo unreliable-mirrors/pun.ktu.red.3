@@ -10,7 +10,8 @@ add_library(engine STATIC
     src/engine.cpp
     src/internal_clock.cpp
     src/sample.cpp
-    src/voice_pool.cpp)
+    src/voice_pool.cpp
+    src/input_mapping.cpp)
 add_library(pun::engine ALIAS engine)
 
 target_include_directories(engine PUBLIC

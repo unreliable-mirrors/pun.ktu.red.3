@@ -1,6 +1,6 @@
 #include "DeviceSetupComponent.h"
 
-#include <pun/platform/test_tone.hpp>
+#include <pun/engine/input_mapping.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -33,6 +33,28 @@ juce::StringArray active_input_names(juce::AudioDeviceManager& manager)
         }
     }
     return names;
+}
+
+juce::String note_name(int note)
+{
+    static const char* const names[] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
+    if (note < 0 || note > 127) {
+        return "-";
+    }
+    return juce::String(names[note % 12]) + juce::String(note / 12 - 1);
+}
+
+juce::String describe(const engine::ControlEvent& e)
+{
+    juce::String text(e.control.view().data(), e.control.view().size());
+    switch (e.type) {
+    case engine::ControlEventType::press: text << " press " << juce::String(e.value, 2); break;
+    case engine::ControlEventType::release: text << " release"; break;
+    case engine::ControlEventType::axis: text << " axis " << juce::String(e.value, 2); break;
+    case engine::ControlEventType::pitch: text << " pitch " << juce::String(e.value, 2); break;
+    case engine::ControlEventType::aftertouch: text << " aftertouch " << juce::String(e.value, 2); break;
+    }
+    return text;
 }
 
 } // namespace
@@ -72,27 +94,35 @@ void InputMeter::paint(juce::Graphics& g)
     }
 }
 
-DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::AudioDeviceAdapter& adapter)
+DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::AudioDeviceAdapter& adapter,
+                                           platform::InputManager& inputs)
     : engine_(engine),
       adapter_(adapter),
+      inputs_(inputs),
       selector_(adapter.manager(),
                 0, 256,  // inputs: none to all
                 1, 256,  // outputs
-                false,   // MIDI inputs: issue #6
+                true,    // MIDI inputs (issue #6; saved with the device settings)
                 false,   // MIDI output
                 true,    // channels as stereo pairs (mono when the device has an odd one)
                 false)   // advanced options always shown
 {
     addAndMakeVisible(selector_);
 
+    const auto mono = juce::FontOptions(juce::Font::getDefaultMonospacedFontName(), 14.0f, juce::Font::plain);
     status_.setJustificationType(juce::Justification::topLeft);
-    status_.setFont(juce::FontOptions(juce::Font::getDefaultMonospacedFontName(), 14.0f, juce::Font::plain));
+    status_.setFont(mono);
     addAndMakeVisible(status_);
 
     addAndMakeVisible(meter_);
 
-    test_note_.onStateChange = [this] { play_test_note(test_note_.isDown()); };
-    addAndMakeVisible(test_note_);
+    play_.setJustificationType(juce::Justification::topLeft);
+    play_.setFont(mono);
+    addAndMakeVisible(play_);
+
+    // Clicking the window's background takes keyboard focus back from the
+    // selector's lists, so the arrow keys shift the octave again.
+    setWantsKeyboardFocus(true);
 
     window_start_ms_ = juce::Time::getMillisecondCounterHiRes();
     startTimerHz(30);
@@ -107,23 +137,12 @@ DeviceSetupComponent::~DeviceSetupComponent()
 void DeviceSetupComponent::resized()
 {
     auto area = getLocalBounds().reduced(8);
-    test_note_.setBounds(area.removeFromBottom(32).removeFromLeft(260));
+    play_.setBounds(area.removeFromBottom(80));
     area.removeFromBottom(8);
     meter_.setBounds(area.removeFromBottom(64));
     area.removeFromBottom(8);
     status_.setBounds(area.removeFromBottom(130));
     selector_.setBounds(area);
-}
-
-void DeviceSetupComponent::play_test_note(bool down)
-{
-    if (down == note_down_) {
-        return;
-    }
-    note_down_ = down;
-    const auto command = down ? engine::Command::make_note_on(platform::test_tone_note, 0.8f, 0)
-                              : engine::Command::make_note_off(platform::test_tone_note, 0);
-    (void)engine_.push_command(command);
 }
 
 void DeviceSetupComponent::drain_events()
@@ -210,6 +229,41 @@ void DeviceSetupComponent::update_status()
         text << "Problem: " << s.problem << "\n";
     }
     status_.setText(text, juce::dontSendNotification);
+    update_play_text();
+}
+
+void DeviceSetupComponent::update_play_text()
+{
+    const auto& mapper = inputs_.mapper();
+    const int low = engine::default_keyboard_base_note + 12 * mapper.octave();
+    juce::String text;
+    text << "Play (mapping \"" << juce::String(mapper.mapping().name) << "\"): keys A W S E D F T G Y H U J = "
+         << note_name(low) << ".." << note_name(low + 11) << ", Up/Down = octave (" << (mapper.octave() >= 0 ? "+" : "")
+         << mapper.octave() << ")\n";
+    juce::StringArray midi;
+    for (const auto& d : inputs_.devices()) {
+        midi.add(d.name);
+    }
+    text << "MIDI inputs on: " << (midi.isEmpty() ? juce::String("none (tick them above)") : midi.joinIntoString(", "))
+         << "\n";
+    text << "Held notes: " << static_cast<int>(mapper.held_count());
+    if (const auto e = inputs_.last_event()) {
+        text << "    Last: " << describe(*e) << " (" << inputs_.source_name(e->source) << ")";
+    }
+    text << "\n";
+    for (auto* source : inputs_.sources()) {
+        const auto l = inputs_.latency(*source);
+        if (l.count > 0) {
+            text << source->name() << " event->command: " << juce::String(l.mean_ms(), 3) << " ms mean, "
+                 << juce::String(l.max_ms, 3) << " ms max    ";
+        }
+    }
+    const auto stats = inputs_.stats();
+    if (stats.dropped_commands + stats.dropped_events > 0) {
+        text << "Dropped input: " << static_cast<juce::int64>(stats.dropped_events) << " events, "
+             << static_cast<juce::int64>(stats.dropped_commands) << " commands";
+    }
+    play_.setText(text, juce::dontSendNotification);
 }
 
 } // namespace pun::app

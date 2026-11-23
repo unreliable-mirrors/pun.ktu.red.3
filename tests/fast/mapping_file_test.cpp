@@ -1,0 +1,91 @@
+// Input mappings as JSON files (issue #6, ADR 0005, 0020): round-trips,
+// the default mapping, hand-written files, bad input. Platform test.
+
+#include <pun/engine/input_mapping.hpp>
+#include <pun/platform/mapping_file.hpp>
+
+#include <catch2/catch_test_macros.hpp>
+
+using pun::engine::ActionType;
+using pun::engine::Mapping;
+using pun::platform::mapping_from_json;
+using pun::platform::mapping_to_json;
+
+TEST_CASE("the default mapping round-trips through JSON and a file", "[input][mapping][file]")
+{
+    const Mapping m = pun::engine::default_mapping();
+    const auto text = mapping_to_json(m);
+    CHECK(text.contains("\"key:A\""));
+    CHECK(text.contains(pun::platform::mapping_format_name));
+    const auto back = mapping_from_json(text);
+    CHECK(back.problems.isEmpty());
+    REQUIRE(back.mapping.has_value());
+    CHECK(*back.mapping == m);
+
+    juce::TemporaryFile temp(".json");
+    REQUIRE(pun::platform::save_mapping_file(m, temp.getFile()));
+    const auto loaded = pun::platform::load_mapping_file(temp.getFile());
+    REQUIRE(loaded.mapping.has_value());
+    CHECK(*loaded.mapping == m);
+}
+
+TEST_CASE("a hand-written mapping file is read; unknown fields are ignored", "[input][mapping][file]")
+{
+    const auto result = mapping_from_json(R"({
+        "name": "Drums",
+        "octave_range": { "min": -2, "max": 1 },
+        "comment": "anything",
+        "bindings": [
+            { "control": "key:Z", "action": "note", "note": 36, "velocity": 127 },
+            { "control": "key:X", "action": "note", "note": 38, "follows_octave": true, "colour": "red" },
+            { "control": "midi:*:note:*", "action": "note" },
+            { "control": "key:Up", "action": "octave", "delta": 2 },
+            { "control": "midi:ch1:cc:1", "action": "parameter", "parameter": 7 },
+            { "control": "key:5", "action": "scene", "scene": 5 }
+        ]
+    })");
+    CHECK(result.problems.isEmpty());
+    REQUIRE(result.mapping.has_value());
+    const Mapping& m = *result.mapping;
+    CHECK(m.name == "Drums");
+    CHECK(m.octave_min == -2);
+    CHECK(m.octave_max == 1);
+    REQUIRE(m.bindings.size() == 6);
+    CHECK(m.bindings[0].action == pun::engine::play_note_action(36, 127, false));
+    CHECK(m.bindings[1].action == pun::engine::play_note_action(38, 0, true));
+    CHECK(m.bindings[2].action == pun::engine::play_note_action(-1));
+    CHECK(m.bindings[3].action == pun::engine::octave_action(2));
+    CHECK(m.bindings[4].action == pun::engine::parameter_action(7, false));
+    CHECK(m.bindings[5].action == pun::engine::scene_action(5));
+}
+
+TEST_CASE("bad bindings are skipped and reported; a bad file gives no mapping", "[input][mapping][file]")
+{
+    const auto result = mapping_from_json(R"({
+        "bindings": [
+            { "control": "key:A", "action": "note", "note": 60 },
+            { "control": "key:B", "action": "fly" },
+            { "control": "key:C", "action": "note", "note": 200 },
+            { "control": "key:D", "action": "note", "velocity": "loud" },
+            { "action": "note" },
+            { "control": "this:control:id:is:far:too:long:to:fit", "action": "note" },
+            { "control": "key:Up", "action": "octave" },
+            42
+        ]
+    })");
+    REQUIRE(result.mapping.has_value());
+    CHECK(result.mapping->bindings.size() == 1);
+    CHECK(result.problems.size() == 7);
+
+    CHECK_FALSE(mapping_from_json("{ not json").mapping.has_value());
+    CHECK_FALSE(mapping_from_json("[1, 2]").mapping.has_value());
+    CHECK_FALSE(mapping_from_json(R"({ "name": "no bindings" })").mapping.has_value());
+    CHECK_FALSE(mapping_from_json(R"({ "format": "something else", "bindings": [] })").mapping.has_value());
+    CHECK_FALSE(pun::platform::load_mapping_file(juce::File::getCurrentWorkingDirectory().getChildFile(
+                                                     "definitely-not-a-mapping-file.json"))
+                    .mapping.has_value());
+
+    const auto newer = mapping_from_json(R"({ "version": 99, "bindings": [] })");
+    CHECK(newer.mapping.has_value());
+    CHECK(newer.problems.size() == 1);
+}

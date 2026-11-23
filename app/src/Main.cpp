@@ -1,18 +1,27 @@
-// pun.ktu.red.3 desktop app. For now (issue #5) a device setup and
-// diagnostics window around the engine and the audio device adapter; the
-// product UI comes later.
+// pun.ktu.red.3 desktop app. For now (issues #5, #6) a device setup and
+// diagnostics window around the engine, the audio device adapter and the
+// input sources (computer keyboard, MIDI) that play the test sample across
+// the keyboard; the product UI comes later.
 //
 // Command line (for diagnostics and automated smoke runs):
 //   --settings=<file>    device settings file (default %APPDATA%/pun.ktu.red.3/audio-device.xml);
 //                        the log goes next to it (pun.ktu.red.3.log)
 //   --driver=<type>      offer only this driver type, e.g. "Windows Audio", and ignore saved settings
-//   --play-test-note     hold the test note from 0.5 s to 1.5 s after start
+//   --mapping=<file>     input mapping (default input-mapping.json next to the settings; the
+//                        built-in default mapping when that file does not exist)
+//   --write-default-mapping=<file>  write the built-in mapping as JSON (a starting point to edit)
+//   --play-test-note     press key H (A4 in the default mapping) through the keyboard source
+//                        from 0.5 s to 1.5 s after start
 //   --quit-after=<s>     quit after s seconds, logging a summary
 
 #include "DeviceSetupComponent.h"
 
 #include <pun/engine/engine.hpp>
 #include <pun/platform/audio_device_adapter.hpp>
+#include <pun/platform/computer_keyboard_source.hpp>
+#include <pun/platform/input_manager.hpp>
+#include <pun/platform/mapping_file.hpp>
+#include <pun/platform/midi_input_source.hpp>
 #include <pun/platform/platform.hpp>
 #include <pun/platform/settings_file.hpp>
 #include <pun/platform/test_tone.hpp>
@@ -49,18 +58,20 @@ juce::String describe(const platform::DeviceStatus& s)
 
 class MainWindow final : public juce::DocumentWindow {
 public:
-    MainWindow(const juce::String& name, engine::Engine& engine, platform::AudioDeviceAdapter& adapter)
+    MainWindow(const juce::String& name, engine::Engine& engine, platform::AudioDeviceAdapter& adapter,
+               platform::InputManager& inputs)
         : juce::DocumentWindow(name,
                                juce::Desktop::getInstance().getDefaultLookAndFeel().findColour(
                                    juce::ResizableWindow::backgroundColourId),
                                juce::DocumentWindow::allButtons)
     {
         setUsingNativeTitleBar(true);
-        content_ = new DeviceSetupComponent(engine, adapter);
+        content_ = new DeviceSetupComponent(engine, adapter, inputs);
         setContentOwned(content_, false);
         setResizable(true, true);
-        centreWithSize(720, 760);
+        centreWithSize(760, 900);
         setVisible(true);
+        content_->grabKeyboardFocus();
     }
 
     void closeButtonPressed() override { juce::JUCEApplication::getInstance()->systemRequestedQuit(); }
@@ -127,19 +138,43 @@ public:
         }
         log(describe(adapter_->status()));
 
-        main_window_ = std::make_unique<MainWindow>(getApplicationName(), *engine_, *adapter_);
+        // Inputs (issue #6): the input manager is the engine's only command
+        // producer, on this (the message) thread.
+        const juce::String write_mapping = args.getValueForOption("--write-default-mapping");
+        if (write_mapping.isNotEmpty()) {
+            const auto file = juce::File::getCurrentWorkingDirectory().getChildFile(write_mapping);
+            log((platform::save_mapping_file(engine::default_mapping(), file) ? "wrote the default mapping to "
+                                                                              : "could not write the default mapping to ")
+                + file.getFullPathName());
+        }
+        const juce::String mapping_arg = args.getValueForOption("--mapping");
+        const juce::File mapping_file = mapping_arg.isNotEmpty()
+                                            ? juce::File::getCurrentWorkingDirectory().getChildFile(mapping_arg)
+                                            : settings_->file().getSiblingFile("input-mapping.json");
+        inputs_ = std::make_unique<platform::InputManager>(
+            [engine = engine_.get()](const engine::Command& c) { return engine->push_command(c); },
+            load_mapping(mapping_file));
+
+        main_window_ = std::make_unique<MainWindow>(getApplicationName(), *engine_, *adapter_, *inputs_);
+
+        inputs_->register_factory("keyboard", [this] {
+            return std::make_unique<platform::ComputerKeyboardSource>(main_window_.get());
+        });
+        inputs_->register_factory("midi", [this] {
+            return std::make_unique<platform::MidiInputSource>(
+                std::make_unique<platform::DeviceManagerMidi>(adapter_->manager()));
+        });
+        keyboard_ = inputs_->add_source("keyboard");
+        (void)inputs_->add_source("midi");
+        juce::StringArray midi_inputs;
+        for (const auto& info : juce::MidiInput::getAvailableDevices()) {
+            midi_inputs.add(info.name + (adapter_->manager().isMidiInputDeviceEnabled(info.identifier) ? " (on)" : " (off)"));
+        }
+        log("MIDI inputs: " + (midi_inputs.isEmpty() ? juce::String("none") : midi_inputs.joinIntoString(", ")));
 
         if (args.containsOption("--play-test-note")) {
-            juce::Timer::callAfterDelay(500, [this] {
-                if (main_window_ != nullptr) {
-                    main_window_->content().play_test_note(true);
-                }
-            });
-            juce::Timer::callAfterDelay(1500, [this] {
-                if (main_window_ != nullptr) {
-                    main_window_->content().play_test_note(false);
-                }
-            });
+            juce::Timer::callAfterDelay(500, [this] { press_test_key(true); });
+            juce::Timer::callAfterDelay(1500, [this] { press_test_key(false); });
         }
         const double quit_after = args.getValueForOption("--quit-after").getDoubleValue();
         if (quit_after > 0.0) {
@@ -153,6 +188,8 @@ public:
     void shutdown() override
     {
         save_settings();
+        inputs_.reset();      // stops the sources (key listener, MIDI callback) and releases held notes
+        keyboard_ = nullptr;
         main_window_.reset(); // stops draining events
         adapter_.reset();     // closes the device: no more callbacks
         engine_.reset();
@@ -163,6 +200,37 @@ public:
     void systemRequestedQuit() override { quit(); }
 
 private:
+    static engine::Mapping load_mapping(const juce::File& file)
+    {
+        if (!file.existsAsFile()) {
+            log("input mapping: built-in default (" + file.getFullPathName() + " does not exist)");
+            return engine::default_mapping();
+        }
+        auto result = platform::load_mapping_file(file);
+        for (const auto& problem : result.problems) {
+            log("input mapping " + file.getFullPathName() + ": " + problem);
+        }
+        if (!result.mapping) {
+            log("input mapping: built-in default (could not read " + file.getFullPathName() + ")");
+            return engine::default_mapping();
+        }
+        log("input mapping: " + file.getFullPathName() + " (" + juce::String(result.mapping->bindings.size())
+            + " bindings)");
+        return std::move(*result.mapping);
+    }
+
+    // A synthetic press of key H through the keyboard source's own path
+    // (mapping included), for smoke runs.
+    void press_test_key(bool down)
+    {
+        if (inputs_ == nullptr || keyboard_ == nullptr) {
+            return;
+        }
+        const double now = platform::input_clock_seconds();
+        inputs_->post(*keyboard_, down ? engine::ControlEvent::press("key:H", 1.0f, now)
+                                       : engine::ControlEvent::release("key:H", now));
+    }
+
     void device_changed()
     {
         log(describe(adapter_->status()));
@@ -196,6 +264,23 @@ private:
             + "% input_events=" + juce::String(static_cast<juce::int64>(r.input_events))
             + " input_peak_max[0..3]=" + levels + " voices_max=" + juce::String(static_cast<int>(r.voices_max))
             + " dropped_events=" + juce::String(static_cast<juce::int64>(engine_->dropped_events())));
+        const auto in = inputs_->stats();
+        juce::String input_line;
+        input_line << "inputs: events=" << static_cast<juce::int64>(in.events)
+                   << " commands=" << static_cast<juce::int64>(in.commands)
+                   << " dropped_commands=" << static_cast<juce::int64>(in.dropped_commands)
+                   << " dropped_events=" << static_cast<juce::int64>(in.dropped_events)
+                   << " held=" << static_cast<int>(inputs_->mapper().held_count());
+        for (auto* source : inputs_->sources()) {
+            const auto l = inputs_->latency(*source);
+            input_line << " | " << source->name() << ": n=" << static_cast<juce::int64>(l.count)
+                       << " event->command mean=" << juce::String(l.mean_ms(), 4)
+                       << " ms max=" << juce::String(l.max_ms, 4) << " ms";
+        }
+        for (const auto& d : inputs_->devices()) {
+            input_line << " | device: " << d.source << " \"" << d.name << "\"";
+        }
+        log(input_line);
         log(describe(adapter_->status()));
     }
 
@@ -204,6 +289,8 @@ private:
     std::unique_ptr<engine::Engine> engine_;
     std::unique_ptr<platform::AudioDeviceAdapter> adapter_;
     std::unique_ptr<MainWindow> main_window_;
+    std::unique_ptr<platform::InputManager> inputs_; // destroyed first (see shutdown)
+    platform::InputSource* keyboard_ = nullptr;      // owned by inputs_
 };
 
 } // namespace

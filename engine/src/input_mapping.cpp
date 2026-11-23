@@ -1,0 +1,256 @@
+#include <pun/engine/input_mapping.hpp>
+
+#include <algorithm>
+#include <charconv>
+
+namespace pun::engine {
+
+Action play_note_action(int note, int velocity, bool follows_octave)
+{
+    Action a;
+    a.type = ActionType::play_note;
+    a.note = note;
+    a.velocity = velocity;
+    a.follows_octave = follows_octave;
+    return a;
+}
+
+Action octave_action(int delta)
+{
+    Action a;
+    a.type = ActionType::octave_shift;
+    a.octave_delta = delta;
+    return a;
+}
+
+Action parameter_action(ParameterId parameter, bool add_control_number)
+{
+    Action a;
+    a.type = ActionType::set_parameter;
+    a.parameter = parameter;
+    a.add_control_number = add_control_number;
+    return a;
+}
+
+Action scene_action(int scene)
+{
+    Action a;
+    a.type = ActionType::launch_scene;
+    a.scene = scene;
+    return a;
+}
+
+Mapping default_mapping()
+{
+    Mapping m;
+    m.name = "Default";
+    int note = default_keyboard_base_note;
+    for (char key : default_keyboard_keys) {
+        m.bindings.push_back({std::string("key:") + key, play_note_action(note++, default_keyboard_velocity, true)});
+    }
+    m.bindings.push_back({"key:Up", octave_action(1)});
+    m.bindings.push_back({"key:Down", octave_action(-1)});
+    for (int scene = 1; scene <= 10; ++scene) {
+        m.bindings.push_back({"key:" + std::to_string(scene % 10), scene_action(scene)});
+    }
+    m.bindings.push_back({"midi:*:note:*", play_note_action(-1)});
+    m.bindings.push_back({"midi:*:cc:*", parameter_action(midi_cc_parameter_base, true)});
+    m.bindings.push_back({"midi:*:pitch", parameter_action(midi_pitch_parameter)});
+    m.bindings.push_back({"midi:*:pressure", parameter_action(midi_pressure_parameter)});
+    return m;
+}
+
+bool control_matches(std::string_view pattern, std::string_view control) noexcept
+{
+    if (control.empty()) {
+        return false;
+    }
+    for (;;) {
+        const auto p_end = pattern.find(':');
+        const auto c_end = control.find(':');
+        const auto p = pattern.substr(0, p_end);
+        const auto c = control.substr(0, c_end);
+        if (p != "*" && p != c) {
+            return false;
+        }
+        const bool p_last = p_end == std::string_view::npos;
+        const bool c_last = c_end == std::string_view::npos;
+        if (p_last || c_last) {
+            return p_last && c_last;
+        }
+        pattern.remove_prefix(p_end + 1);
+        control.remove_prefix(c_end + 1);
+    }
+}
+
+std::optional<int> last_number(std::string_view control) noexcept
+{
+    const auto colon = control.rfind(':');
+    const auto tail = colon == std::string_view::npos ? control : control.substr(colon + 1);
+    int value = 0;
+    const auto [end, error] = std::from_chars(tail.data(), tail.data() + tail.size(), value);
+    if (error != std::errc{} || end != tail.data() + tail.size() || tail.empty()) {
+        return std::nullopt;
+    }
+    return value;
+}
+
+InputMapper::InputMapper(Mapping mapping) : mapping_(std::move(mapping))
+{
+    index();
+}
+
+void InputMapper::set_mapping(Mapping mapping)
+{
+    mapping_ = std::move(mapping);
+    index();
+    octave_ = std::clamp(octave_, std::min(mapping_.octave_min, 0), std::max(mapping_.octave_max, 0));
+}
+
+void InputMapper::index()
+{
+    exact_.clear();
+    patterns_.clear();
+    for (std::size_t i = 0; i < mapping_.bindings.size(); ++i) {
+        const std::string& control = mapping_.bindings[i].control;
+        if (control.find('*') == std::string::npos) {
+            exact_.try_emplace(control, i); // the first exact binding of an id wins
+        } else {
+            patterns_.push_back(i);
+        }
+    }
+}
+
+const Binding* InputMapper::find(std::string_view control) const
+{
+    if (control.empty()) {
+        return nullptr;
+    }
+    if (const auto it = exact_.find(control); it != exact_.end()) {
+        return &mapping_.bindings[it->second];
+    }
+    for (std::size_t i : patterns_) {
+        if (control_matches(mapping_.bindings[i].control, control)) {
+            return &mapping_.bindings[i];
+        }
+    }
+    return nullptr;
+}
+
+void InputMapper::handle(const ControlEvent& event, std::vector<Command>& out)
+{
+    // A release ends whatever its press started, whatever it is bound to now.
+    if (event.type == ControlEventType::release) {
+        release_note(event, out);
+        return;
+    }
+    const Binding* binding = find(event.control.view());
+    if (binding == nullptr) {
+        return;
+    }
+    const Action& action = binding->action;
+    switch (action.type) {
+    case ActionType::play_note:
+        if (event.type == ControlEventType::press) {
+            press_note(event, action, out);
+        }
+        break;
+    case ActionType::octave_shift:
+        if (event.type == ControlEventType::press) {
+            octave_ = std::clamp(octave_ + action.octave_delta, std::min(mapping_.octave_min, 0),
+                                 std::max(mapping_.octave_max, 0));
+        }
+        break;
+    case ActionType::set_parameter: {
+        ParameterId parameter = action.parameter;
+        if (action.add_control_number) {
+            const auto number = last_number(event.control.view());
+            if (!number || *number < 0) {
+                return;
+            }
+            parameter += static_cast<ParameterId>(*number);
+        }
+        out.push_back(Command::make_set_parameter(parameter, event.value, 0));
+        break;
+    }
+    case ActionType::launch_scene:
+        break; // reserved for scenes (ADR 0004); nothing to launch yet
+    }
+}
+
+void InputMapper::press_note(const ControlEvent& event, const Action& action, std::vector<Command>& out)
+{
+    for (const Held& h : held_) {
+        if (h.source == event.source && h.device == event.device && h.control == event.control) {
+            // Pressed again without a release (a repeated MIDI note on):
+            // retrigger the note it holds.
+            const float velocity = action.velocity > 0 ? static_cast<float>(action.velocity) / 127.0f : event.value;
+            out.push_back(Command::make_note_on(h.note, std::clamp(velocity, 0.0f, 1.0f), 0));
+            return;
+        }
+    }
+    int note = action.note;
+    if (note < 0) {
+        const auto number = last_number(event.control.view());
+        if (!number) {
+            return;
+        }
+        note = *number;
+    }
+    if (action.follows_octave) {
+        note += 12 * octave_;
+    }
+    if (note < 0 || note > 127) {
+        return;
+    }
+    float velocity = action.velocity > 0 ? static_cast<float>(std::min(action.velocity, 127)) / 127.0f : event.value;
+    velocity = std::clamp(velocity, 0.0f, 1.0f);
+    if (velocity <= 0.0f) {
+        return; // a press with no velocity plays nothing (MIDI note on 0 arrives as a release)
+    }
+    held_.push_back({event.source, event.device, event.control, static_cast<std::uint8_t>(note)});
+    ++holders_[note];
+    out.push_back(Command::make_note_on(static_cast<std::uint8_t>(note), velocity, 0));
+}
+
+void InputMapper::release_note(const ControlEvent& event, std::vector<Command>& out)
+{
+    release_where(
+        [&](const Held& h) {
+            return h.source == event.source && h.device == event.device && h.control == event.control;
+        },
+        out);
+}
+
+template <typename Predicate>
+void InputMapper::release_where(Predicate predicate, std::vector<Command>& out)
+{
+    for (std::size_t i = 0; i < held_.size();) {
+        if (predicate(held_[i])) {
+            const std::uint8_t note = held_[i].note;
+            held_.erase(held_.begin() + static_cast<std::ptrdiff_t>(i));
+            if (--holders_[note] == 0) {
+                out.push_back(Command::make_note_off(note, 0));
+            }
+        } else {
+            ++i;
+        }
+    }
+}
+
+void InputMapper::release_device(std::uint32_t source, std::uint32_t device, std::vector<Command>& out)
+{
+    release_where([&](const Held& h) { return h.source == source && h.device == device; }, out);
+}
+
+void InputMapper::release_source(std::uint32_t source, std::vector<Command>& out)
+{
+    release_where([&](const Held& h) { return h.source == source; }, out);
+}
+
+void InputMapper::release_all(std::vector<Command>& out)
+{
+    release_where([](const Held&) { return true; }, out);
+}
+
+} // namespace pun::engine

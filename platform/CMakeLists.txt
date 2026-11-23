@@ -7,7 +7,11 @@ add_library(platform STATIC
     src/platform.cpp
     src/audio_device_adapter.cpp
     src/settings_file.cpp
-    src/test_tone.cpp)
+    src/test_tone.cpp
+    src/input_manager.cpp
+    src/midi_input_source.cpp
+    src/computer_keyboard_source.cpp
+    src/mapping_file.cpp)
 add_library(pun::platform ALIAS platform)
 
 target_include_directories(platform PUBLIC
