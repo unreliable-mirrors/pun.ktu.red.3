@@ -365,6 +365,41 @@ std::uint64_t expect_reloaded_take(engine::Engine& engine, TakeLibrary* library,
     return id;
 }
 
+std::uint64_t publish_reconverted(engine::Engine& engine, TakeLibrary* library, engine::ProjectSnapshot& project,
+                                  engine::SoundSlot slot, const LoadedSound& converted, std::uint64_t previous)
+{
+    if (!converted.ok || converted.sound == nullptr) {
+        return 0;
+    }
+    // A new source starts its root over: a root by hand is taken over below.
+    const engine::Engine::KeyStatus key = engine.key_status(slot);
+    const bool by_hand = key.keyed && key.origin == engine::RootOrigin::by_hand;
+    const std::uint64_t id = expect_reloaded_take(engine, library, converted, previous);
+    engine::SamplerSound sound = engine::sound_of(project.zone, slot);
+    // The loop, like S and E (reconvert_sound), scaled to the new length.
+    const std::int64_t before = sound.source != nullptr ? sound.source->frames() : 0;
+    const std::int64_t after = converted.sound->frames();
+    const auto scale = [&](std::int64_t f) {
+        if (f < 0 || before <= 0) {
+            return f; // the end of the source stays the end
+        }
+        return std::clamp<std::int64_t>(
+            std::llround(static_cast<double>(f) * static_cast<double>(after) / static_cast<double>(before)), 0, after);
+    };
+    sound.loop.start = scale(sound.loop.start);
+    sound.loop.end = scale(sound.loop.end);
+    sound.source = converted.sound;
+    sound.sample = converted.sound;
+    sound.shape = converted.shape;
+    sound.shape_readout = engine::ShapeReadout{};
+    engine::set_sound(project.zone, slot, sound);
+    engine.publish(std::make_unique<engine::ProjectSnapshot>(project));
+    if (by_hand && engine.key_status(slot).origin != engine::RootOrigin::by_hand) {
+        (void)engine.set_root(key.root_note, key.root_cents, slot); // a file (a take keeps it through its link)
+    }
+    return id;
+}
+
 void RecentSounds::take_written(const TakeWrite& write)
 {
     if (!write.ok) {

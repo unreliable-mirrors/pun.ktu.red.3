@@ -111,6 +111,20 @@ struct RecentSoundsOpen {
 std::uint64_t expect_reloaded_take(engine::Engine& engine, TakeLibrary* library, const LoadedSound& loaded,
                                    std::uint64_t previous = 0);
 
+// After a device rate change (issues #21, #27; ADR 0041, 0049): publishes
+// `converted` (reconvert_sound() of what the project's sound `slot`, A or B,
+// holds) in its place, and keeps `project` as published. The sound's source
+// and sample become the converted sound, its shape the converted shape (S
+// and E scaled), and its loop points are scaled to the new length as S and E
+// are; its root, the other sound and the rest of the zone stay. A reloaded
+// take stays linked to its sidecar (expect_reloaded_take with `previous`, the
+// id its former copy was linked under), and a root set by hand on the former
+// copy, take or file, is set again on the new one. Returns the take's new id
+// (0 for a file); nothing done and 0 if `converted` is not ok. Not the audio
+// thread.
+std::uint64_t publish_reconverted(engine::Engine& engine, TakeLibrary* library, engine::ProjectSnapshot& project,
+                                  engine::SoundSlot slot, const LoadedSound& converted, std::uint64_t previous = 0);
+
 class RecentSounds {
 public:
     static constexpr const char* index_file_name = "recent-sounds-index.json";

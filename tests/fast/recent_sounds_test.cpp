@@ -788,3 +788,193 @@ TEST_CASE("recent sounds: 1000 entries open in under 500 ms from the index, 3 s 
     CHECK(rebuild_ms < 3000.0);
     CHECK(update_ms < 500.0);
 }
+
+// ---- B follows device rate changes (issue #27, ADR 0041, 0049) ---------------
+
+namespace {
+
+// A file at 44.1 kHz (one second of A2), loaded at the engine's 48 kHz.
+LoadedSound file_at_48k()
+{
+    std::vector<float> a(44100);
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        a[i] = 0.5f * static_cast<float>(std::sin(2.0 * 3.14159265358979 * 220.0 * static_cast<double>(i) / 44100.0));
+    }
+    LoadedSound loaded;
+    loaded.ok = true;
+    loaded.name = "tone-44k.wav";
+    loaded.origin = pun::platform::SoundOrigin::file;
+    loaded.format = "WAV";
+    loaded.bits = 24;
+    loaded.original = pun::engine::Sample::make_mono(44100.0, a);
+    loaded.file_rate = 44100.0;
+    loaded.sound = pun::platform::detail::convert_to_rate(loaded.original, rate);
+    loaded.resampled = true;
+    loaded.snap = pun::engine::TrimSnap::zero_x;
+    return loaded;
+}
+
+} // namespace
+
+TEST_CASE("recent sounds: a rate change converts B again from its original, S/E and loop scaled, root by hand kept",
+          "[recent][platform][ab]")
+{
+    using pun::engine::SoundSlot;
+    Engine engine(manual_config());
+    engine.prepare(rate, block);
+
+    // A: a plain sound, untouched by B's conversions.
+    std::vector<float> plain(4800, 0.25f);
+    pun::engine::ProjectSnapshot project;
+    project.zone.sample = pun::engine::Sample::make_mono(rate, plain);
+    const auto a_sample = project.zone.sample;
+
+    // B: the file, trimmed and looped at 48 kHz.
+    const LoadedSound at48 = file_at_48k();
+    REQUIRE(at48.sound->frames() == 48000);
+    at48.apply_to(project.zone, SoundSlot::b);
+    project.zone.b.shape.start = 4800;
+    project.zone.b.shape.end = 24000;
+    project.zone.b.loop.on = true;
+    project.zone.b.loop.start = 9600;
+    project.zone.b.loop.end = 19200;
+    project.zone.b.loop.crossfade_ms = 25.0;
+    engine.publish(std::make_unique<pun::engine::ProjectSnapshot>(project));
+    while (engine.render_shape_next(SoundSlot::b)) {
+    }
+    REQUIRE(engine.analyze_key_next());
+    REQUIRE(engine.set_root(62, 25.0, SoundSlot::b)); // B's root by hand
+    REQUIRE(engine.key_status(SoundSlot::b).origin == pun::engine::RootOrigin::by_hand);
+
+    // The device goes to 96 kHz: B converted from the 44.1 kHz original.
+    const LoadedSound at96 = pun::platform::reconvert_sound(at48, project.zone.b.shape, 96000.0);
+    REQUIRE(at96.ok);
+    CHECK(pun::platform::publish_reconverted(engine, nullptr, project, SoundSlot::b, at96) == 0); // a file
+    CHECK(project.zone.b.source == at96.sound);
+    CHECK(project.zone.b.sample == at96.sound);
+    CHECK(project.zone.b.source->frames() == 96000);
+    CHECK(project.zone.b.shape.start == 9600);
+    CHECK(project.zone.b.shape.end == 48000);
+    CHECK(project.zone.b.loop.on);
+    CHECK(project.zone.b.loop.start == 19200);
+    CHECK(project.zone.b.loop.end == 38400);
+    CHECK(project.zone.b.loop.crossfade_ms == 25.0);
+    CHECK(project.zone.sample == a_sample); // A stays
+    CHECK(project.zone.source == nullptr);
+    auto key = engine.key_status(SoundSlot::b);
+    CHECK(key.origin == pun::engine::RootOrigin::by_hand);
+    CHECK(key.root_note == 62);
+    CHECK(key.root_cents == Catch::Approx(25.0));
+    while (engine.render_shape_next(SoundSlot::b)) {
+    }
+    const auto playing = engine.playing_sound(SoundSlot::b);
+    REQUIRE(playing != nullptr);
+    CHECK(playing->frames() == 48000 - 9600); // S..E of the 96 kHz sound
+    CHECK(playing->sample_rate() == 96000.0);
+    (void)engine.analyze_key_next(); // detection lands; the root by hand stays
+    key = engine.key_status(SoundSlot::b);
+    CHECK(key.origin == pun::engine::RootOrigin::by_hand);
+    CHECK(key.root_note == 62);
+
+    // Back to the file's own rate: the original itself, bit-exact; the points as at 44.1 kHz.
+    const LoadedSound back = pun::platform::reconvert_sound(at96, project.zone.b.shape, 44100.0);
+    REQUIRE(back.ok);
+    CHECK_FALSE(back.resampled);
+    (void)pun::platform::publish_reconverted(engine, nullptr, project, SoundSlot::b, back);
+    CHECK(project.zone.b.source == at48.original);
+    CHECK(project.zone.b.shape.start == 4410);
+    CHECK(project.zone.b.shape.end == 22050);
+    CHECK(project.zone.b.loop.start == 8820);
+    CHECK(project.zone.b.loop.end == 17640);
+    CHECK(engine.key_status(SoundSlot::b).origin == pun::engine::RootOrigin::by_hand);
+    CHECK(engine.key_status(SoundSlot::b).root_note == 62);
+
+    // And to 48 kHz again: the same samples and points as the first load
+    // (converted from the original each time, never from a copy).
+    const LoadedSound again = pun::platform::reconvert_sound(back, project.zone.b.shape, rate);
+    REQUIRE(again.ok);
+    (void)pun::platform::publish_reconverted(engine, nullptr, project, SoundSlot::b, again);
+    REQUIRE(project.zone.b.source->frames() == at48.sound->frames());
+    CHECK(std::memcmp(project.zone.b.source->channel(0), at48.sound->channel(0),
+                      static_cast<std::size_t>(at48.sound->frames()) * sizeof(float)) == 0);
+    CHECK(project.zone.b.shape.start == 4800);
+    CHECK(project.zone.b.shape.end == 24000);
+    CHECK(project.zone.b.loop.start == 9600);
+    CHECK(project.zone.b.loop.end == 19200);
+
+    // Not ok: nothing changes.
+    const auto before = project.zone.b.source;
+    CHECK(pun::platform::publish_reconverted(engine, nullptr, project, SoundSlot::b, LoadedSound{}) == 0);
+    CHECK(project.zone.b.source == before);
+}
+
+TEST_CASE("recent sounds: a reloaded take in B stays linked to its sidecar through a rate change",
+          "[recent][library][platform][ab]")
+{
+    using pun::engine::SoundSlot;
+    TempFolder folder;
+    fs::path sidecar;
+    {
+        // A take, set by hand to D3 +12.5 ct.
+        TakeLibrary library(manual_library(folder.path));
+        Engine engine(manual_config());
+        engine.set_take_sink(&library);
+        const TakeInfo take = keep_a_take(engine);
+        REQUIRE(library.process());
+        REQUIRE(engine.analyze_key_next());
+        REQUIRE(engine.set_root(62, 12.5));
+        REQUIRE(library.process());
+        sidecar = library.files(take.id).metadata;
+        engine.set_take_sink(nullptr);
+    }
+    TakeLibrary library(manual_library(folder.path));
+    RecentSounds recent(manual_index(folder.path));
+    REQUIRE(recent.process());
+    REQUIRE(recent.size() == 1);
+    Engine engine(manual_config());
+    engine.prepare(rate, block);
+    engine.set_take_sink(&library);
+
+    // Loaded into B.
+    const LoadedSound loaded = pun::platform::load_recent_sound(recent.entries()[0], rate);
+    REQUIRE(loaded.ok);
+    const std::uint64_t id = pun::platform::expect_reloaded_take(engine, &library, loaded);
+    REQUIRE(id != 0);
+    pun::engine::ProjectSnapshot project;
+    loaded.apply_to(project.zone, SoundSlot::b);
+    engine.publish(std::make_unique<pun::engine::ProjectSnapshot>(project));
+    CHECK(engine.key_status(SoundSlot::b).origin == pun::engine::RootOrigin::by_hand);
+    CHECK(engine.key_status(SoundSlot::b).root_note == 62);
+    while (engine.render_shape_next()) {
+    }
+    REQUIRE(engine.nudge_root(+1, SoundSlot::b)); // D#3 by hand, on the 48 kHz copy
+    REQUIRE(library.process());
+    auto now = pun::platform::read_take_metadata(sidecar);
+    REQUIRE(now);
+    CHECK(now->root_note == 63);
+
+    // The device goes to 44.1 kHz: B converted from the take as read, still linked.
+    const LoadedSound converted = pun::platform::reconvert_sound(loaded, project.zone.b.shape, 44100.0);
+    REQUIRE(converted.ok);
+    const std::uint64_t id2 = pun::platform::publish_reconverted(engine, &library, project, SoundSlot::b, converted, id);
+    CHECK(id2 != 0);
+    CHECK(id2 != id);
+    CHECK(project.zone.b.source == converted.sound);
+    auto key = engine.key_status(SoundSlot::b);
+    CHECK(key.origin == pun::engine::RootOrigin::by_hand);
+    CHECK(key.root_note == 63);
+    CHECK(key.root_cents == Catch::Approx(12.5));
+
+    // A later root on the converted copy rewrites the same sidecar; never a new take.
+    while (engine.render_shape_next()) {
+    }
+    REQUIRE(engine.nudge_root(+1, SoundSlot::b));
+    REQUIRE(library.process());
+    now = pun::platform::read_take_metadata(sidecar);
+    REQUIRE(now);
+    CHECK(now->root_state == "by hand");
+    CHECK(now->root_note == 64);
+    CHECK(library.stats().takes_written == 0);
+    CHECK(count_files(folder.path, ".wav") == 1);
+    engine.set_take_sink(nullptr);
+}

@@ -127,8 +127,11 @@ private:
     void sound_loaded(const platform::LoadedSound& loaded);
     void open_file();
     void load_file(const juce::File& file);
-    void sound_reconverted(const platform::LoadedSound& converted);
-    void check_rate(); // the device rate moved away from the loaded sound: convert it again
+    // The device rate moved away from a loaded sound, A or B (issue #27):
+    // convert it again from its original.
+    void check_rate();
+    void check_rate(engine::SoundSlot slot);
+    void sound_reconverted(engine::SoundSlot slot, const platform::LoadedSound& converted);
     // A/B dual sample (issue #17), minimal: STOP INTO B, the next load into
     // B, the A/B balance, B's note offset, and B's S and E (source frames,
     // on B's snap unless Free; B's time keeps the setting it came with).
@@ -218,12 +221,19 @@ private:
     std::unique_ptr<juce::FileChooser> chooser_;
     bool dragging_file_ = false; // a sound file is over the window: outlined
 
-    // The loaded sound (a recent take or a file), kept with its original for
-    // a later device rate change; not ok for the test tone or a fresh take.
-    platform::LoadedSound loaded_;
-    std::uint64_t loaded_take_id_ = 0; // a reloaded take: its link to the library (issue #25)
-    std::uint64_t load_serial_ = 0;  // a newer load or a take makes older results stale
-    bool reconverting_ = false;
+    // The sound loaded into A or B (a recent take or a file), kept with its
+    // original for a later device rate change (issue #27); not ok for the
+    // test tone or a fresh take.
+    struct LoadedSlot {
+        platform::LoadedSound loaded;
+        std::uint64_t take_id = 0;    // a reloaded take: its link to the library (issue #25)
+        std::uint64_t generation = 0; // bumped when the slot gets another sound: older conversions are stale
+        bool reconverting = false;
+    };
+    std::array<LoadedSlot, 2> loaded_slots_;
+    [[nodiscard]] LoadedSlot& loaded_slot(engine::SoundSlot slot) { return loaded_slots_[static_cast<std::size_t>(slot)]; }
+    void replace_loaded(engine::SoundSlot slot, const platform::LoadedSound& loaded, std::uint64_t take_id);
+    std::uint64_t load_serial_ = 0;  // a newer load or a take makes older load results stale
 
     // Where S and E land (ADR 0025): BAR for takes, ZERO-X for files; free
     // with the toggle (SHIFT while dragging, in the product UI).

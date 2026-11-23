@@ -1022,8 +1022,7 @@ void DeviceSetupComponent::take_kept(std::size_t track)
     sound_.zone.root_key = 60;
     sound_.zone.fine_tune_cents = 0.0;
     reset_loop(); // the engine published the take with the loop off
-    loaded_ = platform::LoadedSound{}; // a fresh take is at the engine's rate; a pending load is stale
-    loaded_take_id_ = 0;
+    replace_loaded(engine::SoundSlot::a, platform::LoadedSound{}, 0); // a fresh take is at the engine's rate
     ++load_serial_;
     snap_ = engine::TrimSnap::bar;
     start_.setText("0", false);
@@ -1223,12 +1222,11 @@ void DeviceSetupComponent::sound_loaded(const platform::LoadedSound& loaded)
     // The zone's source, with its shape and root as the given one; the engine
     // shapes it and detects its key, as for a fresh take. A take keeps a root
     // set by hand and stays linked to its sidecar (issue #25).
-    loaded_take_id_ = platform::expect_reloaded_take(engine_, library_, loaded);
+    const std::uint64_t take_id = platform::expect_reloaded_take(engine_, library_, loaded);
     loaded.apply_to(sound_.zone);
     reset_loop();
     engine_.publish(std::make_unique<engine::ProjectSnapshot>(sound_));
-    loaded_ = loaded;
-    reconverting_ = false;
+    replace_loaded(engine::SoundSlot::a, loaded, take_id);
     snap_ = loaded.snap;
     const bool file = loaded.origin == platform::SoundOrigin::file;
     start_.setText("0", false);
@@ -1254,63 +1252,75 @@ void DeviceSetupComponent::sound_loaded(const platform::LoadedSound& loaded)
     recent_status_.setText(text, juce::dontSendNotification);
 }
 
+void DeviceSetupComponent::replace_loaded(engine::SoundSlot slot, const platform::LoadedSound& loaded,
+                                          std::uint64_t take_id)
+{
+    LoadedSlot& s = loaded_slot(slot);
+    s.loaded = loaded;
+    s.take_id = take_id;
+    ++s.generation; // a conversion of the sound it held is stale
+    s.reconverting = false;
+}
+
 void DeviceSetupComponent::check_rate()
 {
+    check_rate(engine::SoundSlot::a);
+    check_rate(engine::SoundSlot::b); // issue #27
+}
+
+void DeviceSetupComponent::check_rate(engine::SoundSlot slot)
+{
     const double rate = engine_.sample_rate();
-    if (recent_ == nullptr || reconverting_ || !loaded_.ok || loaded_.original == nullptr || !(rate > 0.0) ||
-        sound_.zone.source != loaded_.sound || std::abs(loaded_.sound->sample_rate() - rate) <= 1e-6) {
+    LoadedSlot& s = loaded_slot(slot);
+    const engine::SamplerSound sound = engine::sound_of(sound_.zone, slot);
+    if (recent_ == nullptr || s.reconverting || !s.loaded.ok || s.loaded.original == nullptr || !(rate > 0.0) ||
+        sound.source != s.loaded.sound || std::abs(s.loaded.sound->sample_rate() - rate) <= 1e-6) {
         return;
     }
     // The device rate changed under a loaded sound: convert it again from
     // its original, off this thread, keeping the shape as set.
-    reconverting_ = true;
+    s.reconverting = true;
+    const juce::String name = juce::String(slot == engine::SoundSlot::b ? "B: " : "") + juce::String(s.loaded.name);
     recent_status_.setColour(juce::Label::textColourId, juce::Colours::white);
-    recent_status_.setText("CONVERTING " + juce::String(loaded_.name) + " TO " + juce::String(rate, 0) + " Hz...",
-                           juce::dontSendNotification);
-    const std::uint64_t serial = load_serial_;
-    recent_->reconvert(loaded_, sound_.zone.shape, rate,
-                       [safe = juce::Component::SafePointer<DeviceSetupComponent>(this), serial](const platform::LoadedSound& s) {
-                           juce::MessageManager::callAsync([safe, s, serial] {
-                               if (safe != nullptr && safe->load_serial_ == serial) {
-                                   safe->sound_reconverted(s);
+    recent_status_.setText("CONVERTING " + name + " TO " + juce::String(rate, 0) + " Hz...", juce::dontSendNotification);
+    const std::uint64_t generation = s.generation;
+    recent_->reconvert(s.loaded, sound.shape, rate,
+                       [safe = juce::Component::SafePointer<DeviceSetupComponent>(this), slot,
+                        generation](const platform::LoadedSound& converted) {
+                           juce::MessageManager::callAsync([safe, slot, generation, converted] {
+                               if (safe != nullptr && safe->loaded_slot(slot).generation == generation) {
+                                   safe->sound_reconverted(slot, converted);
                                }
                            });
                        });
 }
 
-void DeviceSetupComponent::sound_reconverted(const platform::LoadedSound& converted)
+void DeviceSetupComponent::sound_reconverted(engine::SoundSlot slot, const platform::LoadedSound& converted)
 {
-    reconverting_ = false;
+    LoadedSlot& s = loaded_slot(slot);
+    s.reconverting = false;
+    const bool b = slot == engine::SoundSlot::b;
     if (!converted.ok) {
-        loaded_ = platform::LoadedSound{}; // not tried again
+        s.loaded = platform::LoadedSound{}; // not tried again
         recent_status_.setColour(juce::Label::textColourId, juce::Colours::red);
-        recent_status_.setText(juce::String(converted.error), juce::dontSendNotification);
+        recent_status_.setText(juce::String(b ? "B: " : "") + juce::String(converted.error), juce::dontSendNotification);
         return;
     }
-    // The same sound and shape, at the new rate; the root as it stands. A
-    // reloaded take stays linked, and keeps its last root if set by hand.
-    loaded_take_id_ = platform::expect_reloaded_take(engine_, library_, converted, loaded_take_id_);
-    // The loop, like S and E, scaled to the new length.
-    if (sound_.zone.source != nullptr && sound_.zone.source->frames() > 0) {
-        const double scale = static_cast<double>(converted.sound->frames()) / static_cast<double>(sound_.zone.source->frames());
-        engine::ZoneLoop& loop = sound_.zone.loop;
-        loop.start = static_cast<std::int64_t>(std::llround(static_cast<double>(loop.start) * scale));
-        if (loop.end >= 0) {
-            loop.end = static_cast<std::int64_t>(std::llround(static_cast<double>(loop.end) * scale));
-        }
+    // The same sound and shape, at the new rate, S/E and loop scaled; the
+    // root as it stands (a root by hand kept). A reloaded take stays linked.
+    s.take_id = platform::publish_reconverted(engine_, library_, sound_, slot, converted, s.take_id);
+    s.loaded = converted;
+    const std::int64_t end = converted.shape.end >= 0 ? converted.shape.end : converted.sound->frames();
+    if (b) {
+        b_start_.setText(juce::String(static_cast<juce::int64>(converted.shape.start)), false);
+        b_end_.setText(juce::String(static_cast<juce::int64>(end)), false);
+        update_b_text();
+    } else {
+        update_loop_controls();
+        start_.setText(juce::String(static_cast<juce::int64>(converted.shape.start)), false);
+        end_.setText(juce::String(static_cast<juce::int64>(end)), false);
     }
-    sound_.zone.source = converted.sound;
-    sound_.zone.sample = converted.sound;
-    sound_.zone.shape = converted.shape;
-    sound_.zone.shape_readout = engine::ShapeReadout{};
-    engine_.publish(std::make_unique<engine::ProjectSnapshot>(sound_));
-    loaded_ = converted;
-    update_loop_controls();
-    start_.setText(juce::String(static_cast<juce::int64>(converted.shape.start)), false);
-    end_.setText(juce::String(static_cast<juce::int64>(converted.shape.end >= 0 ? converted.shape.end
-                                                                                : converted.sound->frames())),
-                 false);
-    recent_status_.setText("CONVERTED " + juce::String(converted.name) + " TO " +
+    recent_status_.setText("CONVERTED " + juce::String(b ? "B: " : "") + juce::String(converted.name) + " TO " +
                                juce::String(converted.sound->sample_rate(), 0) + " Hz (" +
                                juce::String(converted.milliseconds, 0) + " ms)",
                            juce::dontSendNotification);
@@ -1390,6 +1400,7 @@ void DeviceSetupComponent::take_kept_into_b(const engine::TakeInfo& info)
     b.sample = info.sound;
     b.shape = info.shape;
     sound_.zone.b = b;
+    replace_loaded(engine::SoundSlot::b, platform::LoadedSound{}, 0); // a fresh take is at the engine's rate
     b_snap_ = engine::TrimSnap::bar;
     b_start_.setText("0", false);
     b_end_.setText(juce::String(static_cast<juce::int64>(info.sound->frames())), false);
@@ -1400,9 +1411,10 @@ void DeviceSetupComponent::sound_loaded_into_b(const platform::LoadedSound& load
 {
     // B's source, shaped and analysed on its own; a reloaded take stays
     // linked to its sidecar (the engine matches it in either sound).
-    (void)platform::expect_reloaded_take(engine_, library_, loaded);
+    const std::uint64_t take_id = platform::expect_reloaded_take(engine_, library_, loaded);
     loaded.apply_to(sound_.zone, engine::SoundSlot::b);
     engine_.publish(std::make_unique<engine::ProjectSnapshot>(sound_));
+    replace_loaded(engine::SoundSlot::b, loaded, take_id); // converted again at a rate change (issue #27)
     b_snap_ = loaded.snap;
     b_start_.setText("0", false);
     b_end_.setText(juce::String(static_cast<juce::int64>(loaded.sound->frames())), false);
