@@ -44,6 +44,7 @@ pun_add_test_suite(tests_fast fast
     fast/key_detect_test.cpp
     fast/loop_test.cpp
     fast/offline_harness_test.cpp
+    fast/played_notes_test.cpp
     fast/pitch_shift_test.cpp
     fast/resampler_test.cpp
     fast/sampler_test.cpp

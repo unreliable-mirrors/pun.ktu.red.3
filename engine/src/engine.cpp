@@ -66,6 +66,11 @@ Engine::Engine(const EngineConfig& config)
       key_events_(64)
 {
     voice_position_hz_ = config.voice_position_hz;
+    played_notes_bars_ = config.played_notes_bars;
+    played_.reserve(track_count_);
+    for (std::size_t t = 0; t < track_count_; ++t) {
+        played_.push_back(std::make_unique<PlayedNotesBuffer>(std::max<std::size_t>(config.played_notes_capacity, 2)));
+    }
     // Shared background threads (issue #29): a few for every track, not a
     // thread per sound per track.
     pitch_workers_ = std::make_unique<WorkerPool>(config.pitch_workers, config.pitch_cache.idle_poll);
@@ -161,6 +166,9 @@ void Engine::prepare(double sample_rate, std::uint32_t max_block_size)
     take_limit_frames_ = static_cast<std::int64_t>(std::max(1.0, std::round(listen_seconds_ * sample_rate)));
     swallowed_.fill(false);
     note_track_.fill(0);
+    for (const auto& p : played_) {
+        p->clear(); // sample times start over (issue #34)
+    }
     for (ClipPlayer& p : players_) { // the voices are reset: every clip waits, and starts with the transport
         if (p.clip != no_clip && !p.pending) {
             p.pending = true;
@@ -1131,6 +1139,33 @@ void Engine::note_on(std::uint32_t track, std::uint8_t note, float velocity, std
     }
 }
 
+void Engine::record_played(std::size_t track, std::uint8_t note, float velocity, bool on, std::int64_t now) noexcept
+{
+    // The clock is at `now` here: the render advances it up to each command's frame.
+    const GridState g = clock_->grid();
+    const TransportState s = clock_->state();
+    PlayedEvent e;
+    e.sample_time = now;
+    e.beat = g.beat_position;
+    e.playing = s.playing;
+    e.song_beat = s.playing ? s.beat_position : 0.0;
+    e.velocity = on ? velocity : 0.0f;
+    e.pitch = note;
+    e.on = on;
+    played_[track]->write(e);
+}
+
+std::vector<PlayedNote> Engine::notes_played(std::size_t track, double from_beat, double to_beat) const
+{
+    if (track >= played_.size()) {
+        return {};
+    }
+    std::vector<PlayedEvent> events;
+    played_[track]->read(events);
+    from_beat = std::max(from_beat, grid_beat_position() - played_window_beats());
+    return pair_played_notes(events, from_beat, to_beat);
+}
+
 void Engine::apply(const Command& command, std::int64_t now) noexcept
 {
     switch (command.type) {
@@ -1169,6 +1204,7 @@ void Engine::apply(const Command& command, std::int64_t now) noexcept
             if (to == to_selected_track) {
                 note_track_[note] = static_cast<std::uint8_t>(track);
             }
+            record_played(track, note, command.payload.note_on.velocity, true, now); // issue #34
             note_on(static_cast<std::uint32_t>(track), note, command.payload.note_on.velocity, now);
             break;
         }
@@ -1176,6 +1212,7 @@ void Engine::apply(const Command& command, std::int64_t now) noexcept
             swallowed_[note] = false; // the SET ROOT note's own note off
             break;
         }
+        record_played(track, note, 0.0f, false, now); // issue #34
         pool_.note_off(track, note, now);
         break;
     }

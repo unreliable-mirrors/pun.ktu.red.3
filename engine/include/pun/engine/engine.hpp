@@ -219,6 +219,15 @@
 // so the next PLAY starts it from bar 1 (ADR 0063). play_clip() is the
 // direct set of issue #32: at once, at the transport's phase; it replaces a
 // pending launch. Events: clip_launch (pending, started, stopped, cancelled).
+//
+// MIDI always listening (issue #34, ADR 0056; played_notes.hpp): every
+// track keeps the live notes played on it, as played (before MIDI FX, ADR
+// 0059), in a preallocated ring the audio thread writes when it applies a
+// note command: the track the note went to, its exact frame, pitch,
+// velocity, grid beat and (while playing) transport beat. Clip notes are not
+// recorded, nor a note SET ROOT takes. notes_played() reads it from another
+// thread without blocking the audio thread. prepare() forgets the notes
+// (sample times start over).
 
 #include <pun/engine/audio_thread_guard.hpp>
 #include <pun/engine/clip_store.hpp>
@@ -227,6 +236,7 @@
 #include <pun/engine/event.hpp>
 #include <pun/engine/housekeeping_thread.hpp>
 #include <pun/engine/key_analyzer.hpp>
+#include <pun/engine/played_notes.hpp>
 #include <pun/engine/pitch_cache.hpp>
 #include <pun/engine/project_snapshot.hpp>
 #include <pun/engine/snapshot_exchange.hpp>
@@ -297,6 +307,12 @@ struct EngineConfig {
     // The housekeeping thread runs the take copier every period; off: only
     // Engine::copy_takes() does (tests, offline renders).
     bool take_copier_background = true;
+
+    // MIDI always listening (issue #34): each track's played-notes ring
+    // (events; the oldest is dropped when it is full), and the window
+    // notes_played() looks back over, in bars of the grid.
+    std::size_t played_notes_capacity = PlayedNotesBuffer::default_capacity;
+    std::uint32_t played_notes_bars = 8;
 
     // Transport clock to follow instead of the engine's own InternalClock
     // (a host or external sync clock). Not owned; must outlive the engine.
@@ -582,6 +598,25 @@ public:
     [[nodiscard]] TransportMode transport_mode() const noexcept
     {
         return static_cast<TransportMode>(transport_mode_.load(std::memory_order_relaxed));
+    }
+
+    // MIDI always listening (issue #34; see the top of this file). Any thread
+    // but the audio thread; never blocks it. The notes played on the track
+    // that sound within grid beats [from_beat, to_beat) (pair_played_notes():
+    // ordered by note on, a note still held is marked held), looking back at
+    // most played_window_beats() from grid_beat_position(): older notes are
+    // dropped. Empty for a track out of range.
+    [[nodiscard]] std::vector<PlayedNote> notes_played(std::size_t track, double from_beat, double to_beat) const;
+    // The window: EngineConfig::played_notes_bars bars of the grid.
+    [[nodiscard]] double played_window_beats() const noexcept
+    {
+        return static_cast<double>(played_notes_bars_) * static_cast<double>(beats_per_bar());
+    }
+    // The track's ring (nullptr for a track out of range): every event held,
+    // the count written (diagnostics, tests).
+    [[nodiscard]] const PlayedNotesBuffer* played_notes(std::size_t track) const noexcept
+    {
+        return track < played_.size() ? played_[track].get() : nullptr;
     }
 
     // Clips (issue #32; see the top of this file). Control thread: the
@@ -953,6 +988,10 @@ private:
     // Audio thread: the track each live note (sent to the selected track)
     // went to, so its note off follows it (issue #29).
     std::array<std::uint8_t, 128> note_track_{};
+    // MIDI always listening (issue #34): one ring per track, made at construction.
+    std::vector<std::unique_ptr<PlayedNotesBuffer>> played_;
+    std::uint32_t played_notes_bars_ = 8;
+    void record_played(std::size_t track, std::uint8_t note, float velocity, bool on, std::int64_t now) noexcept;
     std::uint64_t keys_not_cached_ = 0;
     std::uint32_t posted_voice_count_ = 0;
     double voice_position_hz_ = 0.0;
