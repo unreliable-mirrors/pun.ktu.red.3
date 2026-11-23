@@ -98,10 +98,11 @@ void InputMeter::paint(juce::Graphics& g)
 }
 
 DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::AudioDeviceAdapter& adapter,
-                                           platform::InputManager& inputs)
+                                           platform::InputManager& inputs, const platform::TakeLibrary* library)
     : engine_(engine),
       adapter_(adapter),
       inputs_(inputs),
+      library_(library),
       selector_(adapter.manager(),
                 0, 256,  // inputs: none to all
                 1, 256,  // outputs
@@ -216,7 +217,8 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
         update_take_controls();
     };
     take_readout_.setFont(mono);
-    for (auto* c : std::initializer_list<juce::Component*>{&stop_, &take_length_, &take_readout_}) {
+    library_readout_.setFont(mono);
+    for (auto* c : std::initializer_list<juce::Component*>{&stop_, &take_length_, &take_readout_, &library_readout_}) {
         addAndMakeVisible(*c);
     }
     update_take_controls();
@@ -269,6 +271,7 @@ void DeviceSetupComponent::resized()
         monitor_.setBounds(row.removeFromLeft(90).reduced(2, 0));
         track_readout_.setBounds(row.reduced(4, 0));
     }
+    library_readout_.setBounds(area.removeFromBottom(22).reduced(4, 0));
     {
         auto row = area.removeFromBottom(26);
         stop_.setBounds(row.removeFromLeft(100).reduced(2, 0));
@@ -664,6 +667,21 @@ void DeviceSetupComponent::update_take_text()
         text << "    refused: " << take_refused_;
     }
     take_readout_.setText(text, juce::dontSendNotification);
+
+    // Kept takes on disk (issue #15): the last write, or where they go.
+    juce::String disk = "Takes to disk: ";
+    if (library_ == nullptr) {
+        disk << "off";
+    } else if (const auto w = library_->last_write()) {
+        disk << juce::String(w->describe());
+    } else {
+        disk << juce::String(library_->folder().wstring().c_str());
+    }
+    if (library_readout_.getText() != disk) {
+        library_readout_.setText(disk, juce::dontSendNotification);
+        library_readout_.setColour(juce::Label::textColourId,
+                                   disk.contains("NOT SAVED") ? juce::Colours::red : juce::Colours::white);
+    }
 }
 
 void DeviceSetupComponent::take_kept(std::size_t track)

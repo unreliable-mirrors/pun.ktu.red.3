@@ -12,6 +12,7 @@
 #include <pun/engine/engine.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <mutex>
 #include <utility>
@@ -174,6 +175,46 @@ TakeInfo Engine::last_take(std::size_t track) const
     return track < last_takes_.size() ? last_takes_[track] : TakeInfo{};
 }
 
+void Engine::set_take_sink(TakeSink* sink)
+{
+    // The copier calls it under take_mutex_, the root under shape_mutex_:
+    // with both held, neither is in a call to the old sink.
+    std::lock_guard take_lock(take_mutex_);
+    std::lock_guard shape_lock(shape_mutex_);
+    take_sink_ = sink;
+    take_root_posted_ = false; // a new sink hears the root of the take playing
+    if (sink != nullptr && base_ != nullptr) {
+        post_take_root_locked(root_locked());
+    }
+}
+
+void Engine::post_take_root_locked(const Root& root) noexcept
+{
+    if (take_sink_ == nullptr || take_source_ == nullptr || base_ == nullptr ||
+        base_->zone.source != take_source_ || playing_source_ != take_source_) {
+        return;
+    }
+    // The take's own root: the shaped sound is moved by the varispeed's semitones.
+    const double pitch = static_cast<double>(root.note) + root.cents / 100.0 - playing_shape_.semitones;
+    const double note = std::clamp(std::round(pitch), 0.0, 127.0);
+    TakeRoot r;
+    r.note = static_cast<std::uint8_t>(note);
+    r.cents = std::round((pitch - note) * 100.0 * 100.0) / 100.0; // to a hundredth of a cent
+    r.origin = root.origin;
+    r.analyzing = analyzing_;
+    if (take_root_posted_ && r.note == posted_take_root_.note && r.cents == posted_take_root_.cents &&
+        r.origin == posted_take_root_.origin && r.analyzing == posted_take_root_.analyzing) {
+        return;
+    }
+    posted_take_root_ = r;
+    take_root_posted_ = true;
+    try {
+        take_sink_->take_root(take_source_id_, r);
+    } catch (...) {
+        // Lost; the next change is posted.
+    }
+}
+
 // ---- The copier ---------------------------------------------------------------
 
 std::size_t Engine::copy_takes()
@@ -297,11 +338,36 @@ bool Engine::try_copy_locked(const PendingTake& take)
     shape.seconds = static_cast<double>(n) / rate;
     info.shape = shape;
     info.result = TakeResult::kept;
+    info.id = next_take_id_++;
+
+    // To disk (issue #15): the sink queues it, before any root for it.
+    if (take_sink_ != nullptr) {
+        KeptTake kept;
+        kept.id = info.id;
+        kept.track = m.track;
+        kept.sound = info.sound;
+        kept.take_bars = m.bars;
+        kept.bars = shape.bars;
+        kept.tempo_bpm = m.tempo_bpm;
+        kept.beats_per_bar = m.beats_per_bar;
+        kept.at_press = m.at_press;
+        kept.padded_frames = info.padded_frames;
+        kept.kept_at = std::chrono::system_clock::now();
+        try {
+            take_sink_->take_kept(kept);
+        } catch (...) {
+            // The sink could not queue it: the take still becomes the sound.
+        }
+    }
 
     std::unique_ptr<ProjectSnapshot> snapshot;
     {
         std::lock_guard shape_lock(shape_mutex_);
         snapshot = std::make_unique<ProjectSnapshot>(given_);
+        // Its roots go to the sink while it is the zone's source (post_take_root_locked).
+        take_source_ = info.sound;
+        take_source_id_ = info.id;
+        take_root_posted_ = false;
     }
     snapshot->zone.source = info.sound;
     snapshot->zone.sample = info.sound;

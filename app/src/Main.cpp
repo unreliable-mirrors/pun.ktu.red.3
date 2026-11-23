@@ -16,6 +16,7 @@
 //   --play-test-note     press key H (A4 in the default mapping) through the keyboard source
 //                        from 0.5 s to 1.5 s after start
 //   --quit-after=<s>     quit after s seconds, logging a summary
+//   --take-library=<dir> where kept takes are written (default %APPDATA%/pun.ktu.red.3/recent-sounds)
 
 #include "DeviceSetupComponent.h"
 
@@ -27,6 +28,7 @@
 #include <pun/platform/midi_input_source.hpp>
 #include <pun/platform/platform.hpp>
 #include <pun/platform/settings_file.hpp>
+#include <pun/platform/take_library.hpp>
 #include <pun/platform/test_tone.hpp>
 
 #include <juce_gui_basics/juce_gui_basics.h>
@@ -92,18 +94,19 @@ juce::String describe(const platform::DeviceStatus& s)
 class MainWindow final : public juce::DocumentWindow {
 public:
     MainWindow(const juce::String& name, engine::Engine& engine, platform::AudioDeviceAdapter& adapter,
-               platform::InputManager& inputs, std::function<void()> on_first_paint)
+               platform::InputManager& inputs, const platform::TakeLibrary* library,
+               std::function<void()> on_first_paint)
         : juce::DocumentWindow(name,
                                juce::Desktop::getInstance().getDefaultLookAndFeel().findColour(
                                    juce::ResizableWindow::backgroundColourId),
                                juce::DocumentWindow::allButtons)
     {
         setUsingNativeTitleBar(true);
-        content_ = new DeviceSetupComponent(engine, adapter, inputs);
+        content_ = new DeviceSetupComponent(engine, adapter, inputs, library);
         content_->on_first_paint = std::move(on_first_paint);
         setContentOwned(content_, false);
         setResizable(true, true);
-        centreWithSize(760, 930);
+        centreWithSize(760, 952);
         setVisible(true);
         content_->grabKeyboardFocus();
     }
@@ -145,6 +148,19 @@ public:
         // sample is published.
         engine_ = std::make_unique<engine::Engine>();
         engine_->publish(platform::make_test_tone_snapshot());
+
+        // Kept takes are written to the library folder (issue #15), on the
+        // library's own thread.
+        const juce::String library_arg = args.getValueForOption("--take-library");
+        platform::TakeLibrarySettings library_settings;
+        library_settings.folder =
+            library_arg.isNotEmpty()
+                ? std::filesystem::path(
+                      juce::File::getCurrentWorkingDirectory().getChildFile(library_arg).getFullPathName().toWideCharPointer())
+                : platform::TakeLibrary::default_location();
+        library_ = std::make_unique<platform::TakeLibrary>(std::move(library_settings));
+        engine_->set_take_sink(library_.get());
+        log("kept takes go to " + juce::String(library_->folder().wstring().c_str()));
 
         platform::AudioDeviceAdapter::Options options;
         const juce::String only_driver = args.getValueForOption("--driver");
@@ -189,7 +205,7 @@ public:
             [engine = engine_.get()](const engine::Command& c) { return engine->push_command(c); },
             load_mapping(mapping_file));
 
-        main_window_ = std::make_unique<MainWindow>(getApplicationName(), *engine_, *adapter_, *inputs_,
+        main_window_ = std::make_unique<MainWindow>(getApplicationName(), *engine_, *adapter_, *inputs_, library_.get(),
                                                     [] { log("window painted at " + since_start()); });
         log("window shown at " + since_start());
 
@@ -231,6 +247,12 @@ public:
         main_window_.reset(); // stops draining events
         adapter_.reset();     // closes the device: no more callbacks
         engine_.reset();
+        if (library_ != nullptr) {
+            if (const auto w = library_->last_write()) {
+                log("last take write: " + juce::String(w->describe()));
+            }
+            library_.reset(); // writes what is still queued
+        }
         juce::Logger::setCurrentLogger(nullptr);
         logger_.reset();
     }
@@ -351,6 +373,7 @@ private:
 
     std::unique_ptr<platform::SettingsFile> settings_;
     std::unique_ptr<juce::FileLogger> logger_;
+    std::unique_ptr<platform::TakeLibrary> library_; // outlives the engine (its take sink)
     std::unique_ptr<engine::Engine> engine_;
     std::unique_ptr<platform::AudioDeviceAdapter> adapter_;
     std::unique_ptr<MainWindow> main_window_;

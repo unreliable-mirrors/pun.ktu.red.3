@@ -78,6 +78,7 @@ struct TakeLengthCheck {
 struct TakeInfo {
     TakeResult result = TakeResult::nothing_to_keep;
     bool taken = false;           // a take has been copied (or refused) on this track
+    std::uint64_t id = 0;         // kept: its KeptTake::id (issue #15); else 0
     bool at_press = false;        // cut at a second press, not at the bar line
     std::uint32_t bars = 0;       // the length kept (after any fallback)
     std::int64_t start = 0;       // its range in engine sample time, before the latency shift

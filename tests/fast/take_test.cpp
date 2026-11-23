@@ -19,7 +19,9 @@
 #include <cmath>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <thread>
+#include <utility>
 #include <vector>
 
 using pun::engine::Command;
@@ -509,4 +511,132 @@ TEST_CASE("take: the housekeeping thread copies the take on its own", "[take][en
     CHECK(take.result == TakeResult::kept);
     CHECK(take.end == 96000);
     CHECK(take.padded_frames == 0);
+}
+
+// ---- Kept takes leave the engine (issue #15; take_sink.hpp) -----------------
+
+namespace {
+
+// Records what the engine hands its take sink.
+struct RecordingSink final : pun::engine::TakeSink {
+    std::vector<pun::engine::KeptTake> kept;
+    std::vector<std::pair<std::uint64_t, pun::engine::TakeRoot>> roots;
+    void take_kept(const pun::engine::KeptTake& take) override { kept.push_back(take); }
+    void take_root(std::uint64_t id, const pun::engine::TakeRoot& root) override { roots.emplace_back(id, root); }
+};
+
+float tone_220(std::uint32_t, std::int64_t f)
+{
+    return 0.5f * static_cast<float>(std::sin(2.0 * 3.14159265358979 * 220.0 * static_cast<double>(f) / rate));
+}
+
+} // namespace
+
+TEST_CASE("take: a kept take goes to the take sink, then its root as it lands", "[take][engine][library]")
+{
+    using pun::engine::RootOrigin;
+    Engine engine(manual_config());
+    RecordingSink sink;
+    engine.set_take_sink(&sink);
+    engine.prepare(rate, block);
+    REQUIRE(engine.set_track_source(0, TrackSource::mono(0)));
+    REQUIRE(engine.set_take_length(0, 1).fits);
+    set_tempo_now(engine, 130.0);
+    Feeder feed{engine, tone_220};
+    feed.stop_at(0, bar_frame(1, 130.0) + 5000);
+    feed.run_to(bar_frame(2, 130.0) + block);
+
+    const TakeInfo take = engine.last_take(0);
+    REQUIRE(take.result == TakeResult::kept);
+    CHECK(take.id == 1);
+    REQUIRE(sink.kept.size() == 1);
+    const auto& k = sink.kept[0];
+    CHECK(k.id == take.id);
+    CHECK(k.track == 0);
+    CHECK(k.sound == take.sound);
+    CHECK(k.take_bars == 1);
+    CHECK(k.bars == take.shape.bars);
+    CHECK(k.bars == Catch::Approx(1.0).margin(1e-5));
+    CHECK(k.tempo_bpm == 130.0);
+    CHECK(k.beats_per_bar == 4);
+    CHECK_FALSE(k.at_press);
+    CHECK(k.kept_at.time_since_epoch().count() != 0);
+
+    // Published as is: its root starts as given, analysing.
+    REQUIRE(sink.roots.size() == 1);
+    CHECK(sink.roots[0].first == take.id);
+    CHECK(sink.roots[0].second.analyzing);
+    CHECK(sink.roots[0].second.origin == RootOrigin::given);
+    // Detection lands.
+    REQUIRE(engine.analyze_key_next());
+    REQUIRE(sink.roots.size() == 2);
+    CHECK_FALSE(sink.roots[1].second.analyzing);
+    CHECK(sink.roots[1].second.origin == RootOrigin::detected);
+    CHECK(sink.roots[1].second.note == 57);
+    // A root by hand.
+    REQUIRE(engine.set_root(50));
+    REQUIRE(sink.roots.size() == 3);
+    CHECK(sink.roots[2].second.origin == RootOrigin::by_hand);
+    CHECK(sink.roots[2].second.note == 50);
+    REQUIRE(engine.clear_root());
+    REQUIRE(sink.roots.size() == 4);
+    CHECK(sink.roots[3].second.note == 57);
+
+    // Played an octave up (speed 2): the take's own root is still A2.
+    auto faster = std::make_unique<pun::engine::ProjectSnapshot>();
+    faster->zone.source = take.sound;
+    faster->zone.sample = take.sound;
+    faster->zone.shape.mode = pun::engine::TimeMode::speed;
+    faster->zone.shape.speed = 2.0;
+    engine.publish(std::move(faster));
+    REQUIRE(engine.render_shape_next());
+    REQUIRE(engine.analyze_key_next());
+    CHECK(engine.key_status().root_note == 69); // the shaped sound
+    for (const auto& [id, root] : sink.roots) {
+        CHECK(id == take.id);
+        if (!root.analyzing) {
+            CHECK(root.note == (root.origin == RootOrigin::by_hand ? 50 : 57));
+        }
+    }
+    CHECK(sink.roots.back().second.note == 57);
+    CHECK(sink.roots.back().second.cents == Catch::Approx(0.0).margin(20.0));
+
+    // Another sound: the take's root is no longer followed.
+    const std::size_t before = sink.roots.size();
+    auto other = std::make_unique<pun::engine::ProjectSnapshot>();
+    std::vector<float> audio(4800, 0.25f);
+    other->zone.source = pun::engine::Sample::make_mono(rate, audio);
+    other->zone.sample = other->zone.source;
+    engine.publish(std::move(other));
+    (void)engine.analyze_key_next();
+    REQUIRE(engine.set_root(40));
+    CHECK(sink.roots.size() == before);
+
+    // A second take has the next id; unset, the sink hears nothing more.
+    feed.stop_at(0, bar_frame(3, 130.0) + 5000);
+    feed.run_to(bar_frame(4, 130.0) + block);
+    REQUIRE(sink.kept.size() == 2);
+    CHECK(sink.kept[1].id == 2);
+    engine.set_take_sink(nullptr);
+    feed.stop_at(0, bar_frame(5, 130.0) + 5000);
+    feed.run_to(bar_frame(6, 130.0) + block);
+    CHECK(engine.last_take(0).id == 3);
+    CHECK(sink.kept.size() == 2);
+}
+
+TEST_CASE("take: silence and lost takes don't go to the take sink", "[take][engine][library]")
+{
+    Engine engine(manual_config());
+    RecordingSink sink;
+    engine.set_take_sink(&sink);
+    engine.prepare(rate, block);
+    REQUIRE(engine.set_track_source(0, TrackSource::mono(0)));
+    REQUIRE(engine.set_take_length(0, 1).fits);
+    Feeder feed{engine, [](std::uint32_t, std::int64_t) { return 0.0f; }};
+    feed.stop_at(0, bar_frame(1, 120.0) + 1000);
+    feed.run_to(bar_frame(2, 120.0) + block);
+    CHECK(engine.last_take(0).result == TakeResult::nothing_to_keep);
+    CHECK(engine.last_take(0).id == 0);
+    CHECK(sink.kept.empty());
+    CHECK(sink.roots.empty());
 }

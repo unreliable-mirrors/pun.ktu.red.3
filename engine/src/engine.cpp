@@ -195,6 +195,10 @@ void Engine::publish(std::unique_ptr<const ProjectSnapshot> snapshot)
     if (base_ == nullptr || base_->zone.source != source) {
         reset_key_locked(); // a new sound: its root starts over (a root by hand too)
     }
+    if (take_source_ != nullptr && source != take_source_) {
+        take_source_ = nullptr; // another sound: the kept take's root no longer follows the zone's
+        take_source_id_ = 0;
+    }
     if (source == nullptr) {
         replaced = std::move(base_);
         shaper_->cancel();
@@ -320,6 +324,7 @@ void Engine::post_key_locked() noexcept
         return;
     }
     const Root root = root_locked();
+    post_take_root_locked(root);
     KeyEvent k{};
     k.root_note = root.note;
     k.origin = root.origin;

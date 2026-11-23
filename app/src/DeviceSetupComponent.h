@@ -9,12 +9,14 @@
 // root (issue #12: readout, - / +, fine, SET ROOT), and a track's source,
 // monitor switch and source level (issue #13), and the tempo with a
 // bar.beat readout of the bar grid (issue #19), and STOP with the take
-// length and an armed / countdown readout (issue #14). Message
+// length and an armed / countdown readout (issue #14), and the last write
+// of a kept take to the library folder (issue #15). Message
 // thread only; it drains the engine's events.
 
 #include <pun/engine/engine.hpp>
 #include <pun/platform/audio_device_adapter.hpp>
 #include <pun/platform/input_manager.hpp>
+#include <pun/platform/take_library.hpp>
 #include <pun/engine/project_snapshot.hpp>
 
 #include <juce_audio_utils/juce_audio_utils.h>
@@ -63,7 +65,7 @@ private:
 class DeviceSetupComponent final : public juce::Component, private juce::Timer {
 public:
     DeviceSetupComponent(engine::Engine& engine, platform::AudioDeviceAdapter& adapter,
-                         platform::InputManager& inputs);
+                         platform::InputManager& inputs, const platform::TakeLibrary* library = nullptr);
     ~DeviceSetupComponent() override;
 
     void resized() override;
@@ -101,6 +103,7 @@ private:
     engine::Engine& engine_;
     platform::AudioDeviceAdapter& adapter_;
     platform::InputManager& inputs_;
+    const platform::TakeLibrary* library_; // may be null
     EngineReadout readout_;
     double window_start_ms_ = 0.0;
     bool painted_ = false;
@@ -143,6 +146,7 @@ private:
     juce::TextButton stop_{"STOP"};
     juce::ComboBox take_length_;
     juce::Label take_readout_;
+    juce::Label library_readout_; // the last write to the take library (issue #15)
     juce::String take_refused_; // why the last length picked was refused (cleared at the next pick)
 };
 

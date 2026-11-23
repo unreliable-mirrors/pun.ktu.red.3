@@ -131,6 +131,11 @@
 // zone's source with a duration in bars (shaping, then key detection), or
 // keeps nothing if it is silent; either way it posts a take event (on the
 // key event queue, which is not the audio thread's).
+//
+// Kept takes to disk (issue #15; take_sink.hpp): with a TakeSink set
+// (set_take_sink), the copier hands it each kept take before publishing it,
+// and the root of that take (at speed 1) every time it changes while the take
+// is the zone's source. The engine does no file I/O itself.
 
 #include <pun/engine/audio_thread_guard.hpp>
 #include <pun/engine/clock.hpp>
@@ -143,6 +148,7 @@
 #include <pun/engine/snapshot_exchange.hpp>
 #include <pun/engine/sound_shaper.hpp>
 #include <pun/engine/take.hpp>
+#include <pun/engine/take_sink.hpp>
 #include <pun/engine/track.hpp>
 #include <pun/engine/voice_pool.hpp>
 
@@ -376,6 +382,11 @@ public:
     // Any thread but the audio thread. The track's last take (TakeInfo::taken
     // false if none yet, or a track out of range).
     [[nodiscard]] TakeInfo last_take(std::size_t track) const;
+    // Any thread but the audio thread (issue #15; take_sink.hpp). Where kept
+    // takes go; nullptr (the default): nowhere. The sink must stay alive
+    // until it is replaced, or the engine is destroyed: once this returns,
+    // the old sink is not called again.
+    void set_take_sink(TakeSink* sink);
 
     // Any thread: the transport tempo as last seen by the audio thread (for
     // a duration in bars, which records the tempo when it is set; ADR 0026).
@@ -526,6 +537,7 @@ private:
     bool set_root_locked(double pitch);
     void republish_root_locked();
     void post_key_locked() noexcept;
+    void post_take_root_locked(const Root& root) noexcept; // to the take sink, if the zone plays a kept take
     void key_analysed(const KeyAnalyzer::Job& job, const PitchDetection& result); // takes the lock
 
     AudioThreadGuard guard_;
@@ -569,6 +581,8 @@ private:
     mutable Mutex take_mutex_;
     std::vector<PendingTake> pending_takes_;
     std::vector<TakeInfo> last_takes_;  // one per track
+    std::uint64_t next_take_id_ = 1;    // KeptTake::id
+    TakeSink* take_sink_ = nullptr;     // written with take_mutex_ and shape_mutex_ held, read with either
     PitchCache cache_;
     // After exchange_ and cache_: destroyed first, so its last collect() sees them alive.
     std::unique_ptr<HousekeepingThread> housekeeping_;
@@ -623,6 +637,11 @@ private:
     double published_fine_ = 0.0;
     KeyEvent posted_key_{};                        // the last key event
     bool key_posted_ = false;
+    // Kept takes to disk (issue #15): the kept take the zone's source is, if it is one.
+    std::shared_ptr<const Sample> take_source_;
+    std::uint64_t take_source_id_ = 0;
+    TakeRoot posted_take_root_{};                  // the last root given to the sink for it
+    bool take_root_posted_ = false;
     std::atomic<bool> set_root_armed_{false};
     std::atomic<int> pending_root_note_{-1};       // taken by SET ROOT, not applied yet
     std::atomic<bool> closing_{false};
