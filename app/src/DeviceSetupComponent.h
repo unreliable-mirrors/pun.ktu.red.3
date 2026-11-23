@@ -129,6 +129,14 @@ private:
     void load_file(const juce::File& file);
     void sound_reconverted(const platform::LoadedSound& converted);
     void check_rate(); // the device rate moved away from the loaded sound: convert it again
+    // A/B dual sample (issue #17), minimal: STOP INTO B, the next load into
+    // B, the A/B balance, B's note offset, and B's S and E (source frames,
+    // on B's snap unless Free; B's time keeps the setting it came with).
+    // The shape, root and loop controls above edit A.
+    void apply_b();
+    void update_b_text();
+    void take_kept_into_b(const engine::TakeInfo& info);
+    void sound_loaded_into_b(const platform::LoadedSound& loaded);
 
     // juce::ListBoxModel: the RECENT SOUNDS rows.
     int getNumRows() override;
@@ -183,6 +191,19 @@ private:
     juce::Label take_readout_;
     juce::Label library_readout_; // the last write to the take library (issue #15)
     juce::String take_refused_; // why the last length picked was refused (cleared at the next pick)
+
+    // A/B (issue #17).
+    juce::TextButton stop_b_{"STOP INTO B"};
+    juce::ToggleButton load_into_b_{"Load into B"};
+    juce::Label balance_label_;
+    juce::TextEditor balance_;
+    juce::Label b_offset_label_;
+    juce::TextEditor b_offset_;
+    juce::Label b_trim_label_;
+    juce::TextEditor b_start_;
+    juce::TextEditor b_end_;
+    juce::Label b_readout_;
+    engine::TrimSnap b_snap_ = engine::TrimSnap::free;
 
     // RECENT SOUNDS (issue #20): a plain scrolling list; a click loads the row.
     platform::RecentSounds* recent_; // may be null

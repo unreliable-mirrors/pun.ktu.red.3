@@ -283,6 +283,22 @@ void LoadedSound::apply_to(engine::SamplerZone& zone) const
     zone.fine_tune_cents = root_cents == 0.0 ? 0.0 : -root_cents; // the sound is root_cents above it
 }
 
+
+void LoadedSound::apply_to(engine::SamplerZone& zone, engine::SoundSlot slot) const
+{
+    if (!ok || sound == nullptr) {
+        return;
+    }
+    engine::SamplerSound s;
+    s.source = sound;
+    s.sample = sound;
+    s.shape = shape;
+    s.loop = engine::ZoneLoop{};                           // a loop is frames of the old sound
+    s.root_key = root_note;                                // the given root until detection lands
+    s.fine_tune_cents = root_cents == 0.0 ? 0.0 : -root_cents; // the sound is root_cents above it
+    engine::set_sound(zone, slot, s);
+}
+
 bool is_sound_file(const fs::path& path) { return kind_of(path) != Kind::none; }
 
 LoadedSound load_sound_file(const fs::path& path, double engine_rate, double tempo_bpm, std::uint32_t beats_per_bar)

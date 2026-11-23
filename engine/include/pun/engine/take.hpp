@@ -28,6 +28,7 @@
 // longer fits after a tempo change falls back to the longest one that fits
 // (fitting_take_bars) and returns when the tempo allows: the choice is kept.
 
+#include <pun/engine/project_snapshot.hpp>
 #include <pun/engine/sample.hpp>
 #include <pun/engine/sound_shape.hpp>
 #include <pun/engine/event.hpp>
@@ -92,6 +93,7 @@ struct TakeInfo {
     float peak = 0.0f;            // of the copied audio
     std::shared_ptr<const Sample> sound; // kept: the take (the zone's source)
     SoundShape shape;             // kept: the shape it was published with (bars, at the take's tempo)
+    SoundSlot into = SoundSlot::a; // the sound it was kept into: A (STOP) or B (STOP INTO B, issue #17)
 };
 
 

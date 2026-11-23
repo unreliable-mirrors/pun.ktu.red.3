@@ -23,7 +23,8 @@ add_library(engine STATIC
     src/loop.cpp
     src/pitch_detect.cpp
     src/key_analyzer.cpp
-    src/input_mapping.cpp)
+    src/input_mapping.cpp
+    src/project_snapshot.cpp)
 add_library(pun::engine ALIAS engine)
 
 target_include_directories(engine PUBLIC

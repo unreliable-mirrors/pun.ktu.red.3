@@ -29,6 +29,7 @@ Engine::Engine(const EngineConfig& config)
       pending_takes_(),
       last_takes_(config.tracks),
       cache_(config.pitch_cache),
+      cache_b_(config.pitch_cache),
       pool_(config.voices, config.steal_fade_slots, config.live_shifters, config.pitch_shifter),
       // One per voice slot (each slot pins at most one snapshot) plus room
       // for a couple that wait on a full retire queue.
@@ -37,40 +38,55 @@ Engine::Engine(const EngineConfig& config)
 {
     voice_position_hz_ = config.voice_position_hz;
     held_ = std::make_unique<const ProjectSnapshot*[]>(held_capacity_);
-    held_sets_ = std::make_unique<const PitchSet*[]>(held_capacity_);
-    analyzer_ = std::make_unique<KeyAnalyzer>(
-        [this](const KeyAnalyzer::Job& job, const PitchDetection& result) { key_analysed(job, result); },
-        config.key_analyzer);
+    for (auto& held : held_sets_) {
+        held = std::make_unique<const PitchSet*[]>(held_capacity_);
+    }
+    for (const SoundSlot sound : {SoundSlot::a, SoundSlot::b}) {
+        analyzers_[index(sound)] = std::make_unique<KeyAnalyzer>(
+            [this, sound](const KeyAnalyzer::Job& job, const PitchDetection& result) {
+                key_analysed(sound, job, result);
+            },
+            config.key_analyzer);
+    }
     housekeeping_ = std::make_unique<HousekeepingThread>(
         [this] {
             exchange_.collect();
             listen_exchange_.collect(); // replaced ListenSets, and buffers no one holds
             cache_.collect();
+            cache_b_.collect();
             (void)apply_pending_root(); // a note taken by SET ROOT
             if (take_copier_background_) {
                 (void)copy_takes(); // marked takes whose range is written
             }
         },
                                                          config.housekeeping_period);
-    shaper_ = std::make_unique<SoundShaper>(
-        pool_.sinc_table(),
-        [this](const SoundShaper::Job& job, std::shared_ptr<const Sample> rendered) {
-            shape_rendered(job, std::move(rendered));
-        },
-        config.sound_shaper);
+    for (const SoundSlot sound : {SoundSlot::a, SoundSlot::b}) {
+        shapers_[index(sound)] = std::make_unique<SoundShaper>(
+            pool_.sinc_table(),
+            [this, sound](const SoundShaper::Job& job, std::shared_ptr<const Sample> rendered) {
+                shape_rendered(sound, job, std::move(rendered));
+            },
+            config.sound_shaper);
+    }
 }
 
 Engine::~Engine()
 {
-    closing_.store(true); // no more roots applied from the analyser or housekeeping
-    shaper_.reset(); // no more publishes from its thread
-    analyzer_.reset();
+    closing_.store(true); // no more roots applied from the analysers or housekeeping
+    for (auto& s : shapers_) {
+        s.reset(); // no more publishes from their threads
+    }
+    for (auto& a : analyzers_) {
+        a.reset();
+    }
     housekeeping_.reset(); // stop and run the last collect() before exchange_ goes
     for (std::size_t i = 0; i < held_count_; ++i) {
         delete held_[i];
     }
-    for (std::size_t i = 0; i < held_sets_count_; ++i) {
-        delete held_sets_[i];
+    for (std::size_t c = 0; c < 2; ++c) {
+        for (std::size_t i = 0; i < held_sets_count_[c]; ++i) {
+            delete held_sets_[c][i];
+        }
     }
 }
 
@@ -193,232 +209,269 @@ void Engine::publish(std::unique_ptr<const ProjectSnapshot> snapshot)
     if (!snapshot) {
         return;
     }
-    std::unique_ptr<const ProjectSnapshot> replaced; // freed after the lock
     std::lock_guard lock(shape_mutex_);
+    const std::shared_ptr<const Sample> old_sources[2] = {given_set_ ? given_.zone.source : nullptr,
+                                                          given_set_ ? given_.zone.b.source : nullptr};
     given_ = *snapshot;
-    const std::shared_ptr<const Sample>& source = snapshot->zone.source;
-    const bool new_source = base_ == nullptr || base_->zone.source != source;
-    if (new_source) {
-        reset_key_locked(); // a new sound: its root starts over (a root by hand too)
+    given_set_ = true;
+    for (const SoundSlot sound : {SoundSlot::a, SoundSlot::b}) {
+        update_sound_locked(sound, old_sources[index(sound)]);
     }
-    if (take_source_ != nullptr && source != take_source_) {
-        take_source_ = nullptr; // another sound: the kept take's root no longer follows the zone's
-        take_source_id_ = 0;
+    (void)publish_current_locked();
+}
+
+void Engine::update_sound_locked(SoundSlot sound, const std::shared_ptr<const Sample>& old_source)
+{
+    SoundState& s = sounds_[index(sound)];
+    const std::shared_ptr<const Sample>& source = given_source(sound);
+    const bool new_source = source == nullptr || old_source != source;
+    if (new_source) {
+        reset_key_locked(sound); // a new sound: its root starts over (a root by hand too)
+    }
+    if (s.take_source != nullptr && source != s.take_source) {
+        s.take_source = nullptr; // another sound: the kept take's root no longer follows the sound's
+        s.take_source_id = 0;
     }
     if (new_source && source != nullptr && source == reloaded_.source) {
-        take_up_reloaded_locked(); // a take read back from disk (issue #25)
+        take_up_reloaded_locked(sound); // a take read back from disk (issue #25)
     }
     if (source == nullptr) {
-        replaced = std::move(base_);
-        shaper_->cancel();
-        rendered_source_ = nullptr;
-        rendered_ = nullptr;
-        playing_source_ = nullptr;
-        playing_shape_ = ShapeReadout{};
-        playing_ = snapshot->zone.sample;
-        publish_locked(std::move(snapshot));
+        shaper(sound).cancel();
+        s.rendered_source = nullptr;
+        s.rendered = nullptr;
+        s.playing_source = nullptr;
+        s.playing_shape = ShapeReadout{};
+        s.playing = sound == SoundSlot::b ? given_.zone.b.sample : given_.zone.sample;
         return;
     }
-
-    requested_ = read_shape(*source, snapshot->zone.shape);
-    replaced = std::exchange(base_, std::move(snapshot));
-    if (requested_.as_is) {
-        shaper_->cancel();
-        publish_shaped_locked(source, requested_);
+    const SoundShape& shape = sound == SoundSlot::b ? given_.zone.b.shape : given_.zone.shape;
+    s.requested = read_shape(*source, shape);
+    if (s.requested.as_is) {
+        shaper(sound).cancel();
+        set_playing_locked(sound, source, s.requested);
         return;
     }
-    if (rendered_ != nullptr && rendered_source_ == source && rendered_shape_.same_render(requested_)) {
-        shaper_->cancel();
-        publish_shaped_locked(rendered_, rendered_shape_);
+    if (s.rendered != nullptr && s.rendered_source == source && s.rendered_shape.same_render(s.requested)) {
+        shaper(sound).cancel();
+        set_playing_locked(sound, s.rendered, s.rendered_shape);
         return;
     }
-    shaper_->request(SoundShaper::Job{source, requested_});
-    if (playing_ != nullptr && playing_source_ == source) {
-        publish_shaped_locked(playing_, playing_shape_); // the snapshot's other changes, now
-    }
-    // else: a new source; published when its render lands (shape_rendered).
+    shaper(sound).request(SoundShaper::Job{source, s.requested});
+    // The same source: what plays stays (with the snapshot's other changes,
+    // now). A new source: published when its render lands (shape_rendered).
 }
 
-void Engine::publish_locked(std::unique_ptr<const ProjectSnapshot> snapshot)
+void Engine::set_playing_locked(SoundSlot sound, std::shared_ptr<const Sample> playing, const ShapeReadout& shape)
 {
-    const SamplerZone& zone = snapshot->zone;
-    cache_.set_sound(zone.sample, zone.root_key, zone.fine_tune_cents);
+    SoundState& s = sounds_[index(sound)];
+    s.playing_source = given_source(sound);
+    s.playing_shape = shape;
+    s.playing = std::move(playing);
+    if (s.playing != s.analysed) {
+        s.analysed = s.playing; // a new sound: find its key (the root in effect stays until then)
+        s.analyzing = true;
+        analyzer(sound).request(KeyAnalyzer::Job{s.playing, s.playing_source, shape.semitones});
+    }
+}
+
+bool Engine::publish_current_locked()
+{
+    if (!given_set_) {
+        return false;
+    }
+    for (const SoundSlot sound : {SoundSlot::a, SoundSlot::b}) {
+        const SoundState& s = sounds_[index(sound)];
+        if (given_source(sound) != nullptr && (s.playing == nullptr || s.playing_source != given_source(sound))) {
+            return false; // a new source waits for its render
+        }
+    }
+    auto snapshot = std::make_unique<ProjectSnapshot>(given_);
+    for (const SoundSlot sound : {SoundSlot::a, SoundSlot::b}) {
+        SoundState& s = sounds_[index(sound)];
+        SamplerSound shaped = sound_of(snapshot->zone, sound);
+        if (shaped.source != nullptr) {
+            shaped.sample = s.playing;
+            shaped.shape_readout = s.playing_shape;
+            const Root root = root_locked(sound);
+            shaped.root_key = root.note;
+            shaped.fine_tune_cents = root.cents == 0.0 ? 0.0 : -root.cents;
+            s.published_note = shaped.root_key;
+            s.published_fine = shaped.fine_tune_cents;
+            set_sound(snapshot->zone, sound, shaped);
+        }
+        pitch_cache(sound).set_sound(shaped.sample, shaped.root_key, shaped.fine_tune_cents);
+    }
     exchange_.publish(std::move(snapshot));
-}
-
-void Engine::publish_shaped_locked(std::shared_ptr<const Sample> sound, const ShapeReadout& shape)
-{
-    auto snapshot = std::make_unique<ProjectSnapshot>(*base_);
-    snapshot->zone.sample = sound;
-    snapshot->zone.shape_readout = shape;
-    playing_source_ = base_->zone.source;
-    playing_shape_ = shape;
-    playing_ = std::move(sound);
-    const Root root = root_locked();
-    snapshot->zone.root_key = root.note;
-    snapshot->zone.fine_tune_cents = root.cents == 0.0 ? 0.0 : -root.cents;
-    published_note_ = snapshot->zone.root_key;
-    published_fine_ = snapshot->zone.fine_tune_cents;
-    if (playing_ != analysed_) {
-        analysed_ = playing_; // a new sound: find its key (the root above stays until then)
-        analyzing_ = true;
-        analyzer_->request(KeyAnalyzer::Job{playing_, playing_source_, shape.semitones});
+    for (const SoundSlot sound : {SoundSlot::a, SoundSlot::b}) {
+        post_key_locked(sound);
     }
-    publish_locked(std::move(snapshot));
-    post_key_locked();
+    return true;
 }
 
-Engine::Root Engine::root_locked() const noexcept
+Engine::Root Engine::root_locked(SoundSlot sound) const noexcept
 {
-    if (by_hand_) {
+    const SoundState& s = sounds_[index(sound)];
+    if (s.by_hand) {
         // Varispeed moves the pitch by exactly its semitones.
-        const double pitch = hand_pitch_ + (playing_shape_.semitones - hand_semitones_);
+        const double pitch = s.hand_pitch + (s.playing_shape.semitones - s.hand_semitones);
         const double note = std::clamp(std::round(pitch), 0.0, 127.0);
         return {static_cast<std::uint8_t>(note), (pitch - note) * 100.0, RootOrigin::by_hand};
     }
-    if (detected_) {
-        if (detection_.known) {
+    if (s.detected) {
+        if (s.detection.known) {
             // Whole cents: a perfectly tuned sound keeps its root playing as is.
-            return {detection_.note, std::round(detection_.cents), RootOrigin::detected};
+            return {s.detection.note, std::round(s.detection.cents), RootOrigin::detected};
         }
         return {60, 0.0, RootOrigin::unknown}; // plays at its own pitch on C3
     }
-    if (base_ != nullptr) {
-        return {static_cast<std::uint8_t>(base_->zone.root_key & 127), -base_->zone.fine_tune_cents,
-                RootOrigin::given};
+    if (given_set_) {
+        const std::uint8_t note = sound == SoundSlot::b ? given_.zone.b.root_key : given_.zone.root_key;
+        const double fine = sound == SoundSlot::b ? given_.zone.b.fine_tune_cents : given_.zone.fine_tune_cents;
+        return {static_cast<std::uint8_t>(note & 127), -fine, RootOrigin::given};
     }
     return {60, 0.0, RootOrigin::given};
 }
 
-void Engine::reset_key_locked()
+void Engine::reset_key_locked(SoundSlot sound)
 {
-    analyzer_->cancel();
-    analysed_ = nullptr;
-    analyzing_ = false;
-    detected_ = false;
-    detection_ = PitchDetection{};
-    by_hand_ = false;
-    key_posted_ = false;
+    SoundState& s = sounds_[index(sound)];
+    analyzer(sound).cancel();
+    s.analysed = nullptr;
+    s.analyzing = false;
+    s.detected = false;
+    s.detection = PitchDetection{};
+    s.by_hand = false;
+    s.key_posted = false;
 }
 
-void Engine::republish_root_locked()
+void Engine::republish_root_locked(SoundSlot sound)
 {
-    if (base_ == nullptr || playing_ == nullptr || playing_source_ != base_->zone.source) {
+    const SoundState& s = sounds_[index(sound)];
+    if (!keyed_locked(sound) || s.playing == nullptr || s.playing_source != given_source(sound)) {
         return;
     }
-    const Root root = root_locked();
+    const Root root = root_locked(sound);
     const double fine = root.cents == 0.0 ? 0.0 : -root.cents;
-    if (root.note == published_note_ && fine == published_fine_) {
-        post_key_locked(); // the origin may have changed
+    if (root.note == s.published_note && fine == s.published_fine) {
+        post_key_locked(sound); // the origin may have changed
         return;
     }
-    publish_shaped_locked(playing_, playing_shape_);
+    if (!publish_current_locked()) {
+        post_key_locked(sound); // the other sound waits for its render: published with it
+    }
 }
 
-bool Engine::set_root_locked(double pitch)
+bool Engine::set_root_locked(SoundSlot sound, double pitch)
 {
-    if (base_ == nullptr || playing_ == nullptr || !std::isfinite(pitch)) {
+    SoundState& s = sounds_[index(sound)];
+    if (!keyed_locked(sound) || s.playing == nullptr || !std::isfinite(pitch)) {
         return false;
     }
-    by_hand_ = true;
-    hand_pitch_ = std::clamp(pitch, 0.0, 127.0);
-    hand_semitones_ = playing_shape_.semitones;
-    republish_root_locked();
+    s.by_hand = true;
+    s.hand_pitch = std::clamp(pitch, 0.0, 127.0);
+    s.hand_semitones = s.playing_shape.semitones;
+    republish_root_locked(sound);
     return true;
 }
 
-void Engine::post_key_locked() noexcept
+void Engine::post_key_locked(SoundSlot sound) noexcept
 {
-    if (base_ == nullptr) {
+    if (!keyed_locked(sound)) {
         return;
     }
-    const Root root = root_locked();
-    post_take_root_locked(root);
+    SoundState& s = sounds_[index(sound)];
+    const Root root = root_locked(sound);
+    post_take_root_locked(sound, root);
     KeyEvent k{};
     k.root_note = root.note;
     k.origin = root.origin;
-    k.analyzing = analyzing_;
-    k.detected = detected_ && detection_.known;
+    k.analyzing = s.analyzing;
+    k.detected = s.detected && s.detection.known;
     k.root_cents = static_cast<float>(root.cents);
-    k.confidence = detected_ ? static_cast<float>(detection_.confidence) : 0.0f;
-    if (key_posted_ && k.root_note == posted_key_.root_note && k.origin == posted_key_.origin &&
-        k.analyzing == posted_key_.analyzing && k.detected == posted_key_.detected &&
-        k.root_cents == posted_key_.root_cents && k.confidence == posted_key_.confidence) {
+    k.confidence = s.detected ? static_cast<float>(s.detection.confidence) : 0.0f;
+    k.sound = static_cast<std::uint8_t>(index(sound));
+    const KeyEvent& p = s.posted_key;
+    if (s.key_posted && k.root_note == p.root_note && k.origin == p.origin && k.analyzing == p.analyzing &&
+        k.detected == p.detected && k.root_cents == p.root_cents && k.confidence == p.confidence) {
         return;
     }
-    posted_key_ = k;
-    key_posted_ = true;
+    s.posted_key = k;
+    s.key_posted = true;
     if (!key_events_.try_push(Event::make_key(k))) {
         dropped_events_.fetch_add(1, std::memory_order_relaxed);
     }
 }
 
-void Engine::key_analysed(const KeyAnalyzer::Job& job, const PitchDetection& result)
+void Engine::key_analysed(SoundSlot sound, const KeyAnalyzer::Job& job, const PitchDetection& result)
 {
     std::lock_guard lock(shape_mutex_);
-    if (closing_.load() || base_ == nullptr || base_->zone.source != job.source) {
-        return; // the zone plays another sound now
+    if (closing_.load() || !keyed_locked(sound) || given_source(sound) != job.source) {
+        return; // the sound is another one now
     }
     // A result for an older render of the same source is still applied
     // (closer than what plays); the newer one follows.
-    detected_ = true;
-    detection_ = result;
-    analyzing_ = job.sound != analysed_;
-    if (by_hand_) {
-        post_key_locked(); // the root by hand stays
+    SoundState& s = sounds_[index(sound)];
+    s.detected = true;
+    s.detection = result;
+    s.analyzing = job.sound != s.analysed;
+    if (s.by_hand) {
+        post_key_locked(sound); // the root by hand stays
         return;
     }
-    republish_root_locked();
+    republish_root_locked(sound);
 }
 
-Engine::KeyStatus Engine::key_status() const
+Engine::KeyStatus Engine::key_status(SoundSlot sound) const
 {
     KeyStatus s;
-    s.analyses = analyzer_->stats();
-    s.set_root_armed = set_root_armed_.load(std::memory_order_acquire);
+    s.analyses = analyzer(sound).stats();
+    s.set_root_armed = set_root_armed_.load(std::memory_order_acquire) &&
+                       static_cast<std::size_t>(set_root_sound_.load(std::memory_order_relaxed)) == index(sound);
     std::lock_guard lock(shape_mutex_);
-    if (base_ == nullptr) {
+    if (!keyed_locked(sound)) {
         return s;
     }
-    const Root root = root_locked();
+    const SoundState& state = sounds_[index(sound)];
+    const Root root = root_locked(sound);
     s.keyed = true;
-    s.analyzing = analyzing_;
+    s.analyzing = state.analyzing;
     s.origin = root.origin;
     s.root_note = root.note;
     s.root_cents = root.cents;
-    s.detected = detected_;
-    s.detection = detection_;
+    s.detected = state.detected;
+    s.detection = state.detection;
     return s;
 }
 
-bool Engine::set_root(std::uint8_t note, double cents)
+bool Engine::set_root(std::uint8_t note, double cents, SoundSlot sound)
 {
     std::lock_guard lock(shape_mutex_);
-    return set_root_locked(static_cast<double>(note & 127) + cents / 100.0);
+    return set_root_locked(sound, static_cast<double>(note & 127) + cents / 100.0);
 }
 
-bool Engine::nudge_root(int semitones)
+bool Engine::nudge_root(int semitones, SoundSlot sound)
 {
     std::lock_guard lock(shape_mutex_);
-    const Root root = root_locked();
-    return set_root_locked(static_cast<double>(root.note + semitones) + root.cents / 100.0);
+    const Root root = root_locked(sound);
+    return set_root_locked(sound, static_cast<double>(root.note + semitones) + root.cents / 100.0);
 }
 
-bool Engine::set_root_cents(double cents)
+bool Engine::set_root_cents(double cents, SoundSlot sound)
 {
     std::lock_guard lock(shape_mutex_);
-    const Root root = root_locked();
-    return set_root_locked(static_cast<double>(root.note) + cents / 100.0);
+    const Root root = root_locked(sound);
+    return set_root_locked(sound, static_cast<double>(root.note) + cents / 100.0);
 }
 
-bool Engine::clear_root()
+bool Engine::clear_root(SoundSlot sound)
 {
     std::lock_guard lock(shape_mutex_);
-    if (!by_hand_) {
+    SoundState& s = sounds_[index(sound)];
+    if (!s.by_hand) {
         return false;
     }
-    by_hand_ = false;
-    republish_root_locked();
+    s.by_hand = false;
+    republish_root_locked(sound);
     return true;
 }
 
@@ -431,43 +484,66 @@ bool Engine::apply_pending_root()
     if (note < 0) {
         return false;
     }
+    const SoundSlot sound = pending_root_sound_.load(std::memory_order_relaxed) == 1 ? SoundSlot::b : SoundSlot::a;
     std::lock_guard lock(shape_mutex_);
-    const Root root = root_locked();
-    return set_root_locked(static_cast<double>(note) + root.cents / 100.0);
+    const Root root = root_locked(sound);
+    return set_root_locked(sound, static_cast<double>(note) + root.cents / 100.0);
 }
 
-void Engine::shape_rendered(const SoundShaper::Job& job, std::shared_ptr<const Sample> rendered)
+void Engine::shape_rendered(SoundSlot sound, const SoundShaper::Job& job, std::shared_ptr<const Sample> rendered)
 {
     std::lock_guard lock(shape_mutex_);
-    if (base_ == nullptr || base_->zone.source != job.source) {
-        return; // the zone plays something else now: dropped (freed here)
+    if (!keyed_locked(sound) || given_source(sound) != job.source) {
+        return; // the sound is something else now: dropped (freed here)
     }
-    rendered_source_ = job.source;
-    rendered_shape_ = job.shape;
-    rendered_ = std::move(rendered);
-    if (playing_ != nullptr && playing_source_ == job.source && playing_shape_.same_render(requested_)) {
+    SoundState& s = sounds_[index(sound)];
+    s.rendered_source = job.source;
+    s.rendered_shape = job.shape;
+    s.rendered = std::move(rendered);
+    if (s.playing != nullptr && s.playing_source == job.source && s.playing_shape.same_render(s.requested)) {
         return; // what plays already is what was asked for (e.g. back to an earlier setting)
     }
-    publish_shaped_locked(rendered_, rendered_shape_);
+    set_playing_locked(sound, s.rendered, s.rendered_shape);
+    (void)publish_current_locked();
 }
 
-Engine::ShapeStatus Engine::shape_status() const
+Engine::ShapeStatus Engine::shape_status(SoundSlot sound) const
 {
     ShapeStatus s;
-    s.renders = shaper_->stats();
+    s.renders = shapers_[index(sound)]->stats();
     std::lock_guard lock(shape_mutex_);
-    s.shaping = base_ != nullptr;
-    s.requested = requested_;
-    s.playing = playing_shape_;
-    s.up_to_date = s.shaping && playing_ != nullptr && playing_source_ == base_->zone.source &&
-                   playing_shape_.same_render(requested_);
+    const SoundState& state = sounds_[index(sound)];
+    s.shaping = keyed_locked(sound);
+    s.requested = state.requested;
+    s.playing = state.playing_shape;
+    s.up_to_date = s.shaping && state.playing != nullptr && state.playing_source == given_source(sound) &&
+                   state.playing_shape.same_render(state.requested);
     return s;
 }
 
-std::shared_ptr<const Sample> Engine::playing_sound() const
+std::shared_ptr<const Sample> Engine::playing_sound(SoundSlot sound) const
 {
     std::lock_guard lock(shape_mutex_);
-    return playing_;
+    return sounds_[index(sound)].playing;
+}
+
+void Engine::request_pitch_keys(std::span<const std::uint8_t> notes)
+{
+    cache_.request_keys(notes);
+    int offset = 0;
+    {
+        std::lock_guard lock(shape_mutex_);
+        offset = std::clamp(given_.zone.b_offset_semitones, -SamplerZone::max_b_offset, SamplerZone::max_b_offset);
+    }
+    std::vector<std::uint8_t> b;
+    b.reserve(notes.size());
+    for (const std::uint8_t n : notes) {
+        const int note = static_cast<int>(n) + offset;
+        if (note >= 0 && note <= 127) {
+            b.push_back(static_cast<std::uint8_t>(note));
+        }
+    }
+    cache_b_.request_keys(b);
 }
 
 void Engine::render(float* const* outputs, std::uint32_t channels, std::uint32_t frames) noexcept
@@ -519,16 +595,16 @@ void Engine::post_input_levels(const float* const* inputs, std::uint32_t in_chan
     }
 }
 
-const PitchSet* Engine::acquire_pitch_set() noexcept
+const PitchSet* Engine::acquire_pitch_set(std::size_t cache) noexcept
 {
-    SnapshotExchange<PitchSet>& sets = cache_.exchange();
-    if (held_sets_count_ == held_capacity_) {
+    SnapshotExchange<PitchSet>& sets = (cache == 0 ? cache_ : cache_b_).exchange();
+    if (held_sets_count_[cache] == held_capacity_) {
         return sets.current(); // no room to hold the one we'd replace: swap later
     }
     const PitchSet* replaced = nullptr;
     const PitchSet* set = sets.acquire_keeping_replaced(replaced);
     if (replaced != nullptr) {
-        held_sets_[held_sets_count_++] = replaced;
+        held_sets_[cache][held_sets_count_[cache]++] = replaced;
     }
     return set;
 }
@@ -556,12 +632,15 @@ void Engine::retire_unused_snapshots() noexcept
             ++i;
         }
     }
-    i = 0;
-    while (i < held_sets_count_) {
-        if (!pool_.uses(held_sets_[i]) && cache_.exchange().retire(held_sets_[i])) {
-            held_sets_[i] = held_sets_[--held_sets_count_];
-        } else {
-            ++i;
+    for (std::size_t c = 0; c < 2; ++c) {
+        SnapshotExchange<PitchSet>& sets = (c == 0 ? cache_ : cache_b_).exchange();
+        i = 0;
+        while (i < held_sets_count_[c]) {
+            if (!pool_.uses(held_sets_[c][i]) && sets.retire(held_sets_[c][i])) {
+                held_sets_[c][i] = held_sets_[c][--held_sets_count_[c]];
+            } else {
+                ++i;
+            }
         }
     }
 }
@@ -570,11 +649,13 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
                           std::uint32_t channels, std::uint32_t out_offset, std::uint32_t frames) noexcept
 {
     const ProjectSnapshot* snapshot = acquire_snapshot();
-    const PitchSet* pitches = acquire_pitch_set();
+    const PitchSet* pitches = acquire_pitch_set(0);
+    const PitchSet* pitches_b = acquire_pitch_set(1);
     const float gain = snapshot != nullptr ? snapshot->master_gain : 1.0f;
     if (snapshot != nullptr) {
         pool_.set_direction(snapshot->zone.direction); // a change turns sounding notes around (issue #16)
         pool_.set_loop(snapshot->zone);                // a moved loop moves under sounding notes (issue #22)
+        pool_.set_balance(snapshot->zone);             // the voices glide to a moved A/B balance (issue #17)
     }
 
     clock_->begin_block(frames);
@@ -600,7 +681,7 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
         const std::int64_t now = sample_time_ + pos;
         while (schedule_count_ > 0 && schedule_[schedule_count_ - 1].due <= now) {
             --schedule_count_;
-            apply(schedule_[schedule_count_].command, snapshot, pitches, now);
+            apply(schedule_[schedule_count_].command, snapshot, pitches, pitches_b, now);
         }
         post_voice_count(now);
         std::uint32_t end = frames;
@@ -731,9 +812,13 @@ void Engine::post_voice_positions() noexcept
     }
     // The next round on the rate's grid after this block's start.
     next_voice_positions_ = (sample_time_ / voice_position_interval_ + 1) * voice_position_interval_;
+    // One event per sounding layer (issue #17: A and B of a voice each have
+    // a playhead), A's first.
     std::uint32_t count = 0;
     for (std::size_t s = 0; s < pool_.voice_count(); ++s) {
-        count += pool_.info(s).stage != AmpEnvelope::Stage::idle ? 1u : 0u;
+        for (const SoundSlot layer : {SoundSlot::a, SoundSlot::b}) {
+            count += pool_.info(s, layer).stage != AmpEnvelope::Stage::idle ? 1u : 0u;
+        }
     }
     count = std::min<std::uint32_t>(count, VoicePositionEvent::max_count);
     if (count == 0) {
@@ -746,21 +831,24 @@ void Engine::post_voice_positions() noexcept
     }
     std::uint32_t index = 0;
     for (std::size_t s = 0; s < pool_.voice_count() && index < count; ++s) {
-        const VoiceInfo v = pool_.info(s);
-        if (v.stage == AmpEnvelope::Stage::idle) {
-            continue;
+        for (const SoundSlot layer : {SoundSlot::a, SoundSlot::b}) {
+            const VoiceInfo v = pool_.info(s, layer);
+            if (v.stage == AmpEnvelope::Stage::idle || index >= count) {
+                continue;
+            }
+            // Tape left (issue #23), in milliseconds of real time.
+            std::uint16_t tape = VoicePositionEvent::no_tape;
+            if (v.tape_left >= 0) {
+                const double ms = std::round(static_cast<double>(v.tape_left) * 1000.0 / sample_rate_);
+                tape = static_cast<std::uint16_t>(std::min(ms, static_cast<double>(VoicePositionEvent::no_tape - 1)));
+            }
+            const auto voice = static_cast<std::uint16_t>(s | (layer == SoundSlot::b ? VoicePositionEvent::b_voice : 0u));
+            post(Event::make_voice_position(VoicePositionEvent{v.position, voice,
+                                                               static_cast<std::uint8_t>(index++),
+                                                               static_cast<std::uint8_t>(count), tape, v.note,
+                                                               v.rate < 0.0},
+                                            sample_time_));
         }
-        // Tape left (issue #23), in milliseconds of real time.
-        std::uint16_t tape = VoicePositionEvent::no_tape;
-        if (v.tape_left >= 0) {
-            const double ms = std::round(static_cast<double>(v.tape_left) * 1000.0 / sample_rate_);
-            tape = static_cast<std::uint16_t>(std::min(ms, static_cast<double>(VoicePositionEvent::no_tape - 1)));
-        }
-        post(Event::make_voice_position(VoicePositionEvent{v.position, static_cast<std::uint16_t>(s),
-                                                           static_cast<std::uint8_t>(index++),
-                                                           static_cast<std::uint8_t>(count), tape, v.note,
-                                                           v.rate < 0.0},
-                                        sample_time_));
     }
     posted_positions_ = count;
 }
@@ -795,7 +883,7 @@ void Engine::drain_commands() noexcept
 }
 
 void Engine::apply(const Command& command, const ProjectSnapshot* snapshot, const PitchSet* pitches,
-                   std::int64_t now) noexcept
+                   const PitchSet* pitches_b, std::int64_t now) noexcept
 {
     switch (command.type) {
     case CommandType::note_on:
@@ -805,20 +893,31 @@ void Engine::apply(const Command& command, const ProjectSnapshot* snapshot, cons
             // and is not sounded; nor is its note off.
             const auto note = static_cast<std::uint8_t>(command.payload.note_on.note & 127);
             swallowed_[note] = true;
+            pending_root_sound_.store(set_root_sound_.load(std::memory_order_relaxed), std::memory_order_relaxed);
             pending_root_note_.store(note, std::memory_order_release);
             post(Event::make_root_set(note, now));
             break;
         }
         if (snapshot != nullptr) {
             const std::uint8_t note = command.payload.note_on.note;
-            const KeySource source =
-                pool_.note_on(snapshot->zone, snapshot, pitches, note, command.payload.note_on.velocity, now);
+            const KeySource source = pool_.note_on(snapshot->zone, snapshot, pitches, pitches_b, note,
+                                                   command.payload.note_on.velocity, now);
             if (source == KeySource::live || source == KeySource::stale || source == KeySource::not_cached) {
                 cache_.note_played(note); // no current copy: render it next
             }
             if (source == KeySource::not_cached) {
                 ++keys_not_cached_;
                 post(Event::make_key_not_cached(note, now));
+            }
+            // B (issue #17), at its own note, in its own cache.
+            const KeySource b = pool_.last_b_source();
+            const std::uint8_t b_note = pool_.last_b_note();
+            if (b == KeySource::live || b == KeySource::stale || b == KeySource::not_cached) {
+                cache_b_.note_played(b_note);
+            }
+            if (b == KeySource::not_cached) {
+                ++keys_not_cached_;
+                post(Event::make_key_not_cached(b_note, now, 1));
             }
         }
         break;
@@ -847,7 +946,7 @@ void Engine::apply(const Command& command, const ProjectSnapshot* snapshot, cons
         }
         break;
     case CommandType::stop_take:
-        stop_pressed(command.payload.stop_take.track, now);
+        stop_pressed(command.payload.stop_take.track, command.payload.stop_take.into, now);
         break;
     }
 }

@@ -52,6 +52,38 @@ struct TapeLength {
     double rewind_seconds = 0.0;
 };
 
+// A/B dual sample (issue #17, ADR 0006, 0025, 0028, 0029): which of a zone's
+// two sounds.
+enum class SoundSlot : std::uint8_t {
+    a = 0,
+    b = 1,
+};
+
+// The B sound of a zone (issue #17): everything that is per sound, as the
+// zone's own fields are for A. Shaped and analysed on its own (its S/E,
+// time, detected root, pitch cache) and looped with its own points, in its
+// own source frames.
+struct SamplerSound {
+    std::shared_ptr<const Sample> sample; // the playable sound; nullptr: B is empty (A only)
+    std::shared_ptr<const Sample> source; // as recorded or loaded (nullptr: no shaping)
+    SoundShape shape;
+    ShapeReadout shape_readout;           // set by the Engine
+    std::uint8_t root_key = 60;           // set by the Engine from B's key detection, as for A
+    double fine_tune_cents = 0.0;
+    ZoneLoop loop;
+};
+
+// A read-only view of one of a zone's sounds, for the audio thread (no
+// shared_ptr is copied).
+struct SoundView {
+    const Sample* sample = nullptr;
+    const Sample* source = nullptr;
+    const ShapeReadout* shape_readout = nullptr;
+    const ZoneLoop* loop = nullptr;
+    std::uint8_t root_key = 60;
+    double fine_tune_cents = 0.0;
+};
+
 // One sample mapped to every key (ADR 0006, 0024, 0027). The root key (with
 // no fine tune) plays the sample as is, at
 //   rate = sample's sample rate / engine sample rate.
@@ -96,6 +128,21 @@ struct SamplerZone {
     // Tape length (issue #23): taken at each note on; a sounding note keeps
     // the tape it started with.
     TapeLength tape;
+
+    // A/B dual sample (issue #17). The fields above (sample, source, shape,
+    // shape_readout, root_key, fine_tune_cents, loop) are sound A's; `b` is
+    // sound B's. Every key plays A at the key and B at the key + b_offset
+    // (ADR 0028), each pitched from its own root (ADR 0029). Direction,
+    // tape, envelope, resampler and may_play_uncached are the zone's and
+    // apply to both.
+    SamplerSound b;
+    static constexpr int max_b_offset = 24;
+    int b_offset_semitones = 0; // -24..+24 (clamped); B plays at key + this
+    // A/B balance, 0 = A only, 1 = B only, equal-power in between
+    // (balance_gains). A zone with one sound plays it at full level, whatever
+    // the balance. Read by the voices every block, so it can be moved (and
+    // later modulated) while notes sound; the voices glide to it over ~5 ms.
+    float balance = 0.5f;
 };
 
 // Why the zone's direction cannot be used as set (ADR 0025), or nullptr:
@@ -103,6 +150,33 @@ struct SamplerZone {
 [[nodiscard]] inline const char* direction_refusal(const SamplerZone& zone) noexcept
 {
     return zone.direction == PlayDirection::ping_pong && !zone.loop.on ? "P-P NEEDS LOOP" : nullptr;
+}
+
+// The zone's sound in `slot`, as the audio thread reads it.
+[[nodiscard]] inline SoundView view_of(const SamplerZone& zone, SoundSlot slot) noexcept
+{
+    if (slot == SoundSlot::a) {
+        return {zone.sample.get(), zone.source.get(), &zone.shape_readout, &zone.loop, zone.root_key,
+                zone.fine_tune_cents};
+    }
+    const SamplerSound& b = zone.b;
+    return {b.sample.get(), b.source.get(), &b.shape_readout, &b.loop, b.root_key, b.fine_tune_cents};
+}
+
+// Control side: a copy of the zone's sound in `slot`, and setting it.
+[[nodiscard]] SamplerSound sound_of(const SamplerZone& zone, SoundSlot slot);
+void set_sound(SamplerZone& zone, SoundSlot slot, const SamplerSound& sound);
+
+// The A/B balance's gains (issue #17): equal power, A = cos(balance * pi/2),
+// B = sin(balance * pi/2) (0.5: both -3 dB). A sound alone plays at 1.
+struct BalanceGains {
+    float a = 1.0f;
+    float b = 0.0f;
+};
+[[nodiscard]] BalanceGains balance_gains(float balance, bool has_a, bool has_b) noexcept;
+[[nodiscard]] inline BalanceGains balance_gains(const SamplerZone& zone) noexcept
+{
+    return balance_gains(zone.balance, zone.sample != nullptr, zone.b.sample != nullptr);
 }
 
 struct ProjectSnapshot {

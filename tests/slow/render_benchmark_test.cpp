@@ -15,7 +15,10 @@
 // cache (rendered before the row, on this thread, not timed); "live" plays
 // them through live shifters (no cache); "c+N" is 64 cached voices plus N
 // live ones at once: the live pool size that fits the gate alongside a full
-// cached pool.
+// cached pool. A/B rows (issue #17; "ab-r", "ab-c"): every voice plays A and
+// B, at balance 0.5; ab-r both on their roots, ab-c A from its cache and B
+// an octave down from B's own cache. Reported with both caches' memory, not
+// gated.
 //
 // Gate (release builds only; debug builds report): for 64 voices at 128
 // frames / 48 kHz, "worst" must be under 50% of the block duration
@@ -147,6 +150,7 @@ struct Row {
     Keys keys = Keys::cached;
     std::uint32_t voices = 64;
     std::uint32_t live = 0; // sustained, cached keys: live voices on top of `voices`
+    bool ab = false;        // A/B dual sample (issue #17): every voice plays A and B (B offset -12 for cached keys)
     std::uint32_t block = 128;
     double rate = 48000.0;
 
@@ -154,10 +158,13 @@ struct Row {
     // Gated: 64 root or cached voices, and 64 cached + the default live pool.
     [[nodiscard]] bool gated() const noexcept
     {
-        return gate_setting() && keys != Keys::live && (live == 0 || live == VoicePool::default_live_shifters);
+        return gate_setting() && !ab && keys != Keys::live && (live == 0 || live == VoicePool::default_live_shifters);
     }
     [[nodiscard]] std::string keys_label() const
     {
+        if (ab) {
+            return keys == Keys::root ? "ab-r" : "ab-c";
+        }
         return live > 0 ? "c+" + std::to_string(live) : keys_name(keys);
     }
 };
@@ -280,6 +287,23 @@ std::unique_ptr<ProjectSnapshot> snapshot_for(std::shared_ptr<const Sample> samp
     return s;
 }
 
+// A/B rows (issue #17): B is the other sound of the layout, rooted at C3
+// too, at the balance's middle; cached keys play B an octave down (B notes
+// 16-47, cached in B's own cache), root keys play B at its root.
+constexpr int ab_cached_offset = -12;
+
+std::unique_ptr<ProjectSnapshot> snapshot_for(const Row& row, const Samples& samples, bool may_play_uncached)
+{
+    auto s = snapshot_for(row.stereo ? samples.stereo : samples.mono, row.resampler.kind, may_play_uncached);
+    if (row.ab) {
+        s->zone.b.sample = row.stereo ? samples.stereo_alt : samples.mono_alt;
+        s->zone.b.root_key = root_key;
+        s->zone.b_offset_semitones = row.keys == Keys::root ? 0 : ab_cached_offset;
+        s->zone.balance = 0.5f;
+    }
+    return s;
+}
+
 // One engine per sample layout and kind of row, reused across rows
 // (prepare() before every run resets it):
 // - cached (root and cached rows): 64 voices, the default live pool, every
@@ -291,11 +315,32 @@ struct Engines {
     std::unique_ptr<Engine> cached[2];
     std::unique_ptr<Engine> pool[2];
     std::unique_ptr<Engine> live[2];
+    // A/B (issue #17): A's keys 28-59 cached in A's cache, B's (16-47) in
+    // B's; one engine per layout and keys (root rows play B at offset 0).
+    std::unique_ptr<Engine> ab[2][2];
     double fill_seconds[2] = {0.0, 0.0}; // of `cached`
 
     Engine& get(const Row& row, const Samples& samples)
     {
         const int s = row.stereo ? 1 : 0;
+        if (row.ab) {
+            auto& slot = ab[s][row.keys == Keys::root ? 0 : 1];
+            if (!slot) {
+                EngineConfig config = pun::test::manual_pitch_cache({}, 0);
+                config.command_capacity = 4096;
+                slot = std::make_unique<Engine>(config);
+                slot->prepare(48000.0, 128);
+                slot->publish(snapshot_for(row, samples, true));
+                std::vector<std::uint8_t> keys;
+                for (int k = first_shifted; k < first_shifted + 32; ++k) {
+                    keys.push_back(static_cast<std::uint8_t>(k));
+                }
+                slot->request_pitch_keys(keys); // B's cache gets the notes B plays (key - 12)
+                (void)slot->pitch_cache(pun::engine::SoundSlot::a).render_all();
+                (void)slot->pitch_cache(pun::engine::SoundSlot::b).render_all();
+            }
+            return *slot;
+        }
         auto& slot = row.keys == Keys::live ? live[s] : row.live > 0 ? pool[s] : cached[s];
         if (slot) {
             return *slot;
@@ -346,7 +391,7 @@ Result run_row(const Row& row, const Plan& plan, const Samples& samples, Engine&
     // Swaps change the sound every few blocks: the cache is invalidated, and
     // the zone (not the selected track) plays the old copies.
     const bool flagged = row.kind != Kind::swaps;
-    engine.publish(snapshot_for(sample, row.resampler.kind, flagged));
+    engine.publish(snapshot_for(row, samples, flagged));
     const Script script = sustained ? sustained_script(row) : churn_script(row.rate, frames, 7);
 
     // The device adapter's default layout: 2 inputs (quiet noise), 2 outputs.
@@ -502,6 +547,13 @@ std::vector<Row> benchmark_rows()
                     add(Kind::sustained, keys, voices, 128, 48000.0);
                 }
             }
+            // A/B (issue #17): every voice plays A and B (reported, not gated).
+            for (const Keys keys : {Keys::root, Keys::cached}) {
+                for (const std::uint32_t voices : {32u, 64u}) {
+                    add(Kind::sustained, keys, voices, 128, 48000.0);
+                    rows.back().ab = true;
+                }
+            }
             // 64 cached voices and a live pool on top.
             for (const std::uint32_t live : {4u, 8u, 12u, 16u, 24u}) {
                 add(Kind::sustained, Keys::cached, 64, 128, 48000.0, live);
@@ -537,7 +589,7 @@ Fit fit_curve(const std::vector<Result>& results, bool stereo, const char* resam
     double n = 0, sx = 0, sy = 0, sxx = 0, sxy = 0;
     for (const Result& r : results) {
         if (r.row.kind != Kind::sustained || r.row.stereo != stereo || r.row.block != 128 || r.row.rate != 48000.0 ||
-            r.row.keys != keys || r.row.live != 0 || std::string(r.row.resampler.name) != resampler) {
+            r.row.keys != keys || r.row.live != 0 || r.row.ab || std::string(r.row.resampler.name) != resampler) {
             continue;
         }
         const double x = r.row.voices;
@@ -632,6 +684,19 @@ TEST_CASE("render benchmark: CPU per voice and worst-case block time", "[benchma
                         static_cast<double>(stats.cached_bytes) / 1e6);
         }
     }
+    for (int s = 0; s < 2; ++s) {
+        if (engines.ab[s][1]) {
+            const auto a = engines.ab[s][1]->pitch_cache(pun::engine::SoundSlot::a).stats();
+            const auto b = engines.ab[s][1]->pitch_cache(pun::engine::SoundSlot::b).stats();
+            std::printf("cache:    A/B %s 6 s at 44.1 kHz, 32 keys each: A %zu keys %.1f MB + B %zu keys %.1f MB = "
+                        "%.1f MB (issue #17)\n",
+                        s == 1 ? "stereo" : "mono", a.cached_keys, static_cast<double>(a.cached_bytes) / 1e6,
+                        b.cached_keys, static_cast<double>(b.cached_bytes) / 1e6,
+                        static_cast<double>(a.cached_bytes + b.cached_bytes) / 1e6);
+        }
+    }
+    std::printf("keys:     ab-r = A and B on their roots; ab-c = A from its cache, B an octave down from its own "
+                "cache; vox counts A/B pairs (issue #17)\n");
     std::printf("\n%-9s %-6s %-6s %-5s %3s %4s %6s | %7s %7s %7s %7s %7s %7s | %6s %6s %6s %6s | %5s %6s | %7s %6s | "
                 "%6s %5s\n",
                 "scenario", "sample", "interp", "keys", "vox", "blk", "rate", "mean", "p50", "p99", "p99.9", "max", "worst",
@@ -697,13 +762,13 @@ TEST_CASE("render benchmark: CPU per voice and worst-case block time", "[benchma
                           "p99_us,p999_us,max_us,worst_us,worst_pct,p999_pct,max_pct,ns_per_voice_frame,realtime_x,"
                           "run_max_median_us,run_mean_spread_pct,average_voices,steals_per_run,publishes_per_run,"
                           "gated,worst_block,build,machine,keys,live_voices,best_run_max_us,best_run_max_pct,"
-                          "best_run_block,gate_window_blocks\n");
+                          "best_run_block,gate_window_blocks,ab\n");
         const std::string build = pun::test::build_description();
         const std::string machine = pun::test::machine_description();
         for (const Result& r : results) {
             std::fprintf(csv,
                          "%s,%s,%s,%u,%u,%.0f,%d,%zu,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.2f,%.2f,%.2f,%.3f,%.1f,"
-                         "%.3f,%.2f,%.2f,%.1f,%.1f,%d,%zu,\"%s\",\"%s\",%s,%u,%.3f,%.2f,%zu,%zu\n",
+                         "%.3f,%.2f,%.2f,%.1f,%.1f,%d,%zu,\"%s\",\"%s\",%s,%u,%.3f,%.2f,%zu,%zu,%d\n",
                          kind_name(r.row.kind), r.row.stereo ? "stereo" : "mono", r.row.resampler.name, r.row.voices,
                          r.row.block, r.row.rate, r.runs, r.blocks_per_run, r.budget_us, r.mean_us, r.p50_us,
                          r.p99_us, r.p999_us, r.max_us, r.worst_us, r.pct(r.worst_us), r.pct(r.p999_us),
@@ -711,7 +776,7 @@ TEST_CASE("render benchmark: CPU per voice and worst-case block time", "[benchma
                          r.run_mean_spread_pct, r.average_voices, r.steals_per_run, r.publishes_per_run,
                          r.row.gated() ? 1 : 0, r.worst_block, build.c_str(), machine.c_str(),
                          keys_name(r.row.keys), r.row.live, r.best_run_max_us, r.pct(r.best_run_max_us),
-                         r.best_run_block, gate_window_blocks);
+                         r.best_run_block, gate_window_blocks, r.row.ab ? 1 : 0);
         }
         std::fclose(csv);
     }

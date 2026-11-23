@@ -76,6 +76,12 @@ struct PitchSet {
         return generation != 0 && source.get() == zone.sample.get() && root_key == zone.root_key &&
                fine_tune_cents == zone.fine_tune_cents;
     }
+    // The same for one of the zone's sounds (A or B, issue #17).
+    [[nodiscard]] bool matches(const SoundView& sound) const noexcept
+    {
+        return generation != 0 && source.get() == sound.sample && root_key == sound.root_key &&
+               fine_tune_cents == sound.fine_tune_cents;
+    }
     // A copy of the current sound for `note`, or nullptr.
     [[nodiscard]] const Sample* current(std::uint8_t note) const noexcept
     {

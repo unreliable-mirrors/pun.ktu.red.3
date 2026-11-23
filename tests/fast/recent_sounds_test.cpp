@@ -430,6 +430,32 @@ TEST_CASE("recent sounds: picking an entry makes it the zone's source, shaped an
         CHECK(key.origin == pun::engine::RootOrigin::detected);
         CHECK(key.root_note == 57);
     }
+    SECTION("into B (issue #17): B's source, shaped and analysed on its own; A stays")
+    {
+        const LoadedSound loaded = pun::platform::load_recent_sound(entry, rate);
+        REQUIRE(loaded.ok);
+        Engine player(manual_config());
+        player.prepare(rate, block);
+        auto snapshot = std::make_unique<pun::engine::ProjectSnapshot>();
+        const auto a = pun::engine::Sample::make_mono(rate, std::vector<float>(4800, 0.1f));
+        snapshot->zone.sample = a;
+        loaded.apply_to(snapshot->zone, pun::engine::SoundSlot::b);
+        CHECK(snapshot->zone.sample == a);
+        CHECK(snapshot->zone.source == nullptr);
+        CHECK(snapshot->zone.b.source == loaded.sound);
+        CHECK(snapshot->zone.b.root_key == 57);
+        player.publish(std::move(snapshot));
+        CHECK(player.playing_sound(pun::engine::SoundSlot::a) == a);
+        CHECK(player.playing_sound(pun::engine::SoundSlot::b) == loaded.sound);
+        CHECK_FALSE(player.key_status().keyed);
+        auto key = player.key_status(pun::engine::SoundSlot::b);
+        CHECK(key.keyed);
+        CHECK(key.root_note == 57); // the stored root, given
+        REQUIRE(player.analyze_key_next(pun::engine::SoundSlot::b));
+        key = player.key_status(pun::engine::SoundSlot::b);
+        CHECK(key.origin == pun::engine::RootOrigin::detected);
+        CHECK(key.root_note == 57);
+    }
     SECTION("at another engine rate: converted with the sinc resampler")
     {
         const LoadedSound loaded = pun::platform::load_recent_sound(entry, 44100.0);

@@ -73,6 +73,25 @@
 // exactly there. A key with no tape left does not sound. With the tape off a
 // note has no limit and its key's tape is whole again.
 //
+// A/B dual sample (issue #17, ADR 0006, 0025, 0028, 0029). A voice is a pair
+// of layers in one slot: layer A plays the zone's sound A at the key, layer
+// B its sound B at the key + the zone's B offset, each from its own root,
+// pitch cache (its own PitchSet), copy or live shifter, and loop. Each layer
+// is decided (KeySource) and started like a single-sound voice; one of them
+// may not sound (no sound, no copy, or B's note off the keyboard) while the
+// other does. The pair shares everything per note: the key (note_off
+// releases both), velocity, the envelope settings (each layer runs its own
+// envelope, started and released at the same frames), the tape (both end at
+// the key's tape end), direction (both turn), the note-on order and the
+// slot: stealing takes the whole pair (to one fade slot, both layers
+// fading), a slot is free when both layers are, and active_voices() counts
+// pairs. A layer whose sound ends first (a shorter sound, other S/E) frees
+// itself; the pair ends with the last. Each layer is scaled by its share of
+// the zone's A/B balance (balance_gains), set per block (set_balance) and
+// glided to per frame (~5 ms one-pole, so a moved or modulated balance does
+// not zipper); a note starts at the balance as it is. A zone with no B is
+// exactly the single-sound voice (B's gain 0, A's exactly 1).
+//
 // Voice stealing, when note_on finds no free voice:
 //   1. if any voice is released (in its release ramp), the quietest of them
 //      (envelope level x velocity; ties go to the oldest);
@@ -105,6 +124,7 @@
 #include <pun/engine/resampler.hpp>
 #include <pun/engine/sample.hpp>
 
+#include <cmath>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
@@ -150,6 +170,8 @@ struct VoiceInfo {
     double shift_semitones = 0.0;
     const Sample* sample = nullptr; // what the voice reads: the zone's sample, or a copy
     const void* owner = nullptr;
+    SoundSlot sound = SoundSlot::a; // the layer (issue #17): A, or B
+    float mix = 1.0f;               // the layer's balance gain now (issue #17)
 };
 
 class VoicePool {
@@ -186,7 +208,19 @@ public:
     // convention). Returns where the sound comes from; for none and
     // not_cached nothing plays and no voice is taken.
     KeySource note_on(const SamplerZone& zone, const void* owner, const PitchSet* pitches, std::uint8_t note,
-                      float velocity, std::int64_t now) noexcept;
+                      float velocity, std::int64_t now) noexcept
+    {
+        return note_on(zone, owner, pitches, nullptr, note, velocity, now);
+    }
+    // A/B (issue #17): `pitches_b` is B's pitch cache's set. Returns A's
+    // source; B's is last_b_source(). Nothing plays (and no voice is taken)
+    // unless one of them sounds.
+    KeySource note_on(const SamplerZone& zone, const void* owner, const PitchSet* pitches,
+                      const PitchSet* pitches_b, std::uint8_t note, float velocity, std::int64_t now) noexcept;
+    // Where the last note on's B came from (none: no B, or B's note is off
+    // the keyboard), and the note B played (key + offset).
+    [[nodiscard]] KeySource last_b_source() const noexcept { return last_b_source_; }
+    [[nodiscard]] std::uint8_t last_b_note() const noexcept { return last_b_note_; }
 
     // Audio thread. Releases every held voice playing `note`, at engine
     // sample time `now` (the key's tape starts rewinding there).
@@ -208,10 +242,28 @@ public:
     // voices playing zone.sample take when they are next rendered (see the
     // top of this file); a note on sets it to its zone's too. The engine
     // calls it once per block.
+    // Sets both sounds' loops (A's and B's, each onto its own sound).
     void set_loop(const SamplerZone& zone) noexcept;
-    // The loop as last set, in frames of loop_sound().
-    [[nodiscard]] const LoopPoints& loop() const noexcept { return loop_; }
-    [[nodiscard]] const Sample* loop_sound() const noexcept { return loop_sound_; }
+    // The loop as last set, in frames of loop_sound() (A's, or B's).
+    [[nodiscard]] const LoopPoints& loop(SoundSlot sound = SoundSlot::a) const noexcept
+    {
+        return loops_[static_cast<std::size_t>(sound)];
+    }
+    [[nodiscard]] const Sample* loop_sound(SoundSlot sound = SoundSlot::a) const noexcept
+    {
+        return loop_sounds_[static_cast<std::size_t>(sound)];
+    }
+
+    // Audio thread (issue #17). Sets the A/B balance every voice glides to
+    // (balance_gains(zone)); a note on sets it to its zone's too. The engine
+    // calls it once per block.
+    void set_balance(const SamplerZone& zone) noexcept { set_balance(balance_gains(zone)); }
+    void set_balance(BalanceGains gains) noexcept
+    {
+        mix_target_[0] = gains.a;
+        mix_target_[1] = gains.b;
+    }
+    [[nodiscard]] BalanceGains balance() const noexcept { return {mix_target_[0], mix_target_[1]}; }
 
     // Audio thread. Adds `frames` frames of every sounding voice into
     // left[0..frames) and right[0..frames); `start` is the engine sample
@@ -236,7 +288,11 @@ public:
     [[nodiscard]] std::size_t voice_count() const noexcept { return voices_; }
     [[nodiscard]] std::size_t fade_slot_count() const noexcept { return slots_ - voices_; }
     // Slots [0, voice_count()) are the voices, then the fade slots.
+    // A slot's layer A, or its layer B when A is not sounding (so stage is
+    // idle only for a free slot).
     [[nodiscard]] VoiceInfo info(std::size_t slot) const noexcept;
+    // One layer of a slot (issue #17).
+    [[nodiscard]] VoiceInfo info(std::size_t slot, SoundSlot layer) const noexcept;
 
     // Notes that stole a voice since prepare().
     [[nodiscard]] std::uint64_t steals() const noexcept { return steals_; }
@@ -315,6 +371,8 @@ private:
         LoopPoints loop;
         const Sample* loop_sound = nullptr;
         double shift = 0.0;         // semitones
+        float mix = 1.0f;           // the layer's balance gain now (issue #17), gliding to mix_target_[layer]
+        std::uint8_t layer = 0;     // 0: A, 1: B
         ShifterState* shifter = nullptr; // live voices only
         KeySource source = KeySource::none;
         float velocity = 0.0f;
@@ -372,6 +430,41 @@ private:
     template <Resampler R, bool Stereo>
     void feed_any(Voice& v, R& resampler, std::uint32_t frames, std::int64_t played) noexcept;
     std::uint32_t render_voice(Voice& v, float* left, float* right, std::uint32_t frames) noexcept;
+    // One layer for a block, with its tape: the frame it ended at, or still_sounding.
+    std::uint32_t render_layer(Voice& v, float* left, float* right, std::uint32_t frames, bool& tape_counted) noexcept;
+
+    // The layer's balance gain for this frame (issue #17), gliding to its target.
+    [[nodiscard]] float next_mix(Voice& v) noexcept
+    {
+        const float target = mix_target_[v.layer];
+        if (v.mix != target) {
+            const float next = v.mix + (target - v.mix) * mix_coeff_;
+            // Lands on the target within -100 dB (or where float steps stop).
+            v.mix = next == v.mix || std::fabs(target - next) < 1e-5f ? target : next;
+        }
+        return v.mix;
+    }
+
+    // Where one layer's sound comes from (issue #17: A, or B at its note).
+    struct Pick {
+        KeySource source = KeySource::none;
+        const Sample* sample = nullptr;
+        const void* owner = nullptr;
+        double shift = 0.0;
+        std::uint8_t note = 0; // the note the layer plays
+    };
+    [[nodiscard]] Pick pick(const SoundView& sound, const void* owner, const PitchSet* pitches, std::uint8_t note,
+                            bool may_play_uncached, std::size_t free_shifters) const noexcept;
+    // Starts layer v of a note (its slot is taken).
+    void start_layer(Voice& v, const Pick& p, const SamplerZone& zone, std::uint8_t layer, std::uint8_t key,
+                     float velocity, std::int64_t now, std::int64_t tape) noexcept;
+    [[nodiscard]] bool slot_idle(std::size_t s) const noexcept
+    {
+        return slots_array_[s].envelope.idle() && b_array_[s].envelope.idle();
+    }
+    // The louder layer's envelope level x velocity.
+    [[nodiscard]] float slot_level(std::size_t s) const noexcept;
+    [[nodiscard]] VoiceInfo layer_info(const Voice& v) const noexcept;
 
     // The loop (issue #22). P-P: v plays the loop as ping-pong.
     [[nodiscard]] bool ping_pong(const Voice& v) const noexcept
@@ -385,7 +478,7 @@ private:
     // True if the pool has a different loop for v's sound than v reads.
     [[nodiscard]] bool loop_pending(const Voice& v) const noexcept
     {
-        return v.loop_sound != nullptr && v.loop_sound == loop_sound_ && !(v.loop == loop_);
+        return v.loop_sound != nullptr && v.loop_sound == loop_sounds_[v.layer] && !(v.loop == loops_[v.layer]);
     }
     // Takes the pool's loop if v plays its sound and it is safe to (see the
     // top of this file). `position`, `rate`: v's read (a live voice's feed).
@@ -422,7 +515,8 @@ private:
     // voice reads through the one stateless SincResampler over it.
     std::unique_ptr<const SincTable> sinc_table_;
     SincResampler sinc_;
-    std::unique_ptr<Voice[]> slots_array_;
+    std::unique_ptr<Voice[]> slots_array_; // layer A of every slot
+    std::unique_ptr<Voice[]> b_array_;     // layer B of every slot (issue #17)
     std::size_t voices_;
     std::size_t slots_;
     std::unique_ptr<std::int64_t[]> finished_;
@@ -443,8 +537,12 @@ private:
     double inv_turn_ = 1.0 / 240.0;
     std::uint32_t shifter_lead_ = 0; // frames from feeding a live shifter a frame to hearing it
     PlayDirection direction_ = PlayDirection::forward; // the last set_direction()
-    LoopPoints loop_;                   // the last set_loop(), in frames of loop_sound_
-    const Sample* loop_sound_ = nullptr;
+    LoopPoints loops_[2];               // the last set_loop(), A and B, in frames of loop_sounds_
+    const Sample* loop_sounds_[2] = {nullptr, nullptr};
+    float mix_target_[2] = {1.0f, 0.0f}; // the last set_balance(): A, B (issue #17)
+    float mix_coeff_ = 1.0f;             // the glide per frame (~5 ms)
+    KeySource last_b_source_ = KeySource::none;
+    std::uint8_t last_b_note_ = 0;
     std::uint32_t active_ = 0;
     std::uint64_t next_serial_ = 0;
     std::uint64_t steals_ = 0;

@@ -17,6 +17,7 @@ VoicePool::VoicePool(std::size_t voices, std::size_t fade_slots, std::size_t liv
       shifter_settings_(shifter)
 {
     slots_array_ = std::make_unique<Voice[]>(slots_);
+    b_array_ = std::make_unique<Voice[]>(slots_);
     finished_ = std::make_unique<std::int64_t[]>(voices_);
     shifter_states_ = std::make_unique<ShifterState[]>(std::max<std::size_t>(live_shifters_, 1));
     free_shifters_ = std::make_unique<ShifterState*[]>(std::max<std::size_t>(live_shifters_, 1));
@@ -46,6 +47,8 @@ void VoicePool::prepare(double sample_rate)
     inv_declick_ = 1.0 / static_cast<double>(declick_frames_);
     turn_frames_ = std::max<std::uint32_t>(1, static_cast<std::uint32_t>(std::lround(sample_rate * 0.005)));
     inv_turn_ = 1.0 / static_cast<double>(turn_frames_);
+    // The balance glide (issue #17): a one-pole with a 5 ms time constant.
+    mix_coeff_ = static_cast<float>(1.0 - std::exp(-1.0 / (0.005 * sample_rate)));
     steals_ = 0;
     fade_cuts_ = 0;
     tape_ends_ = 0;
@@ -56,6 +59,8 @@ void VoicePool::reset() noexcept
 {
     for (std::size_t i = 0; i < slots_; ++i) {
         slots_array_[i] = Voice{};
+        b_array_[i] = Voice{};
+        b_array_[i].layer = 1;
     }
     // The stack pops from the back: shifter 0 is used first.
     free_count_ = live_shifters_;
@@ -66,8 +71,14 @@ void VoicePool::reset() noexcept
     finished_count_ = 0;
     next_serial_ = 0;
     direction_ = PlayDirection::forward;
-    loop_ = {};
-    loop_sound_ = nullptr;
+    for (std::size_t l = 0; l < 2; ++l) {
+        loops_[l] = {};
+        loop_sounds_[l] = nullptr;
+    }
+    mix_target_[0] = 1.0f;
+    mix_target_[1] = 0.0f;
+    last_b_source_ = KeySource::none;
+    last_b_note_ = 0;
     for (KeyTape& k : keys_) {
         k = KeyTape{};
     }
@@ -87,9 +98,43 @@ void VoicePool::free_slot(Voice& v) noexcept
     }
 }
 
-KeySource VoicePool::note_on(const SamplerZone& zone, const void* owner, const PitchSet* pitches, std::uint8_t note,
-                             float velocity, std::int64_t now) noexcept
+VoicePool::Pick VoicePool::pick(const SoundView& sound, const void* owner, const PitchSet* pitches,
+                                std::uint8_t note, bool may_play_uncached, std::size_t free_shifters) const noexcept
 {
+    Pick p;
+    p.note = note;
+    if (sound.sample == nullptr) {
+        return p;
+    }
+    // Where the sound comes from (see the top of voice_pool.hpp), decided
+    // before a voice is stolen for it.
+    p.shift = static_cast<double>(note) - static_cast<double>(sound.root_key) + sound.fine_tune_cents / 100.0;
+    p.sample = sound.sample;
+    p.owner = owner;
+    if (p.shift == 0.0) {
+        p.source = KeySource::root;
+    } else if (pitches != nullptr && pitches->matches(sound) && pitches->current(note) != nullptr) {
+        p.source = KeySource::cached;
+        p.sample = pitches->current(note);
+        p.owner = pitches;
+    } else if (may_play_uncached && free_shifters > 0) {
+        p.source = KeySource::live;
+    } else if (pitches != nullptr && pitches->any(note) != nullptr) {
+        p.source = KeySource::stale;
+        p.sample = pitches->any(note);
+        p.owner = pitches;
+    } else {
+        p.source = KeySource::not_cached;
+        p.sample = nullptr;
+        p.owner = nullptr;
+    }
+    return p;
+}
+
+KeySource VoicePool::note_on(const SamplerZone& zone, const void* owner, const PitchSet* pitches,
+                             const PitchSet* pitches_b, std::uint8_t note, float velocity, std::int64_t now) noexcept
+{
+    last_b_source_ = KeySource::none;
     if (note > 127) {
         return KeySource::none;
     }
@@ -97,32 +142,22 @@ KeySource VoicePool::note_on(const SamplerZone& zone, const void* owner, const P
         note_off(note, now);
         return KeySource::none;
     }
-    const Sample* zone_sample = zone.sample.get();
-    if (zone_sample == nullptr) {
-        return KeySource::none;
+    const SoundView sound_a = view_of(zone, SoundSlot::a);
+    const SoundView sound_b = view_of(zone, SoundSlot::b);
+    const Pick a = pick(sound_a, owner, pitches, note, zone.may_play_uncached, free_count_);
+    // B at the key + its offset (ADR 0028), from its own root (ADR 0029).
+    // A takes a live shifter first; B gets one if another is free.
+    Pick b;
+    const int offset = std::clamp(zone.b_offset_semitones, -SamplerZone::max_b_offset, SamplerZone::max_b_offset);
+    const int b_note = static_cast<int>(note) + offset;
+    if (sound_b.sample != nullptr && b_note >= 0 && b_note <= 127) {
+        b = pick(sound_b, owner, pitches_b, static_cast<std::uint8_t>(b_note), zone.may_play_uncached,
+                 free_count_ - (a.source == KeySource::live ? 1u : 0u));
     }
-
-    // Where the sound comes from (see the top of voice_pool.hpp), decided
-    // before a voice is stolen for it.
-    const double semitones =
-        static_cast<double>(note) - static_cast<double>(zone.root_key) + zone.fine_tune_cents / 100.0;
-    KeySource source = KeySource::not_cached;
-    const Sample* sample = zone_sample;
-    const void* voice_owner = owner;
-    if (semitones == 0.0) {
-        source = KeySource::root;
-    } else if (pitches != nullptr && pitches->matches(zone) && pitches->current(note) != nullptr) {
-        source = KeySource::cached;
-        sample = pitches->current(note);
-        voice_owner = pitches;
-    } else if (zone.may_play_uncached && free_count_ > 0) {
-        source = KeySource::live;
-    } else if (pitches != nullptr && pitches->any(note) != nullptr) {
-        source = KeySource::stale;
-        sample = pitches->any(note);
-        voice_owner = pitches;
-    } else {
-        return KeySource::not_cached;
+    last_b_source_ = b.source;
+    last_b_note_ = static_cast<std::uint8_t>(std::clamp(b_note, 0, 127));
+    if (!sounds(a.source) && !sounds(b.source)) {
+        return a.source;
     }
 
     // Tape length (issue #23): the key goes down with the tape it has left.
@@ -139,7 +174,7 @@ KeySource VoicePool::note_on(const SamplerZone& zone, const void* owner, const P
         key.down = true;
         tape = static_cast<std::int64_t>(std::floor(tape_length_ - used));
         if (tape <= 0) {
-            return source; // no tape left: not sounded
+            return a.source; // no tape left: not sounded
         }
     } else {
         tape_length_ = 0.0;
@@ -148,39 +183,68 @@ KeySource VoicePool::note_on(const SamplerZone& zone, const void* owner, const P
 
     std::size_t slot = voices_;
     for (std::size_t i = 0; i < voices_; ++i) {
-        if (slots_array_[i].envelope.idle()) {
+        if (slot_idle(i)) {
             slot = i;
             break;
         }
     }
     if (slot == voices_) {
         slot = choose_victim();
-        Voice& victim = slots_array_[slot];
-        if (slots_ > voices_) {
-            Voice& fading = slots_array_[free_fade_slot()];
-            free_slot(fading); // a fade slot that was cut gives back its shifter
-            fading = victim;   // takes the victim's shifter and its pending output with it
-            victim.shifter = nullptr;
-            fading.tape_fade = 0; // it fades out anyway
-            fading.envelope.fade(declick_frames_);
-            if (fading.envelope.idle()) {
-                free_slot(fading);
+        // The whole pair is stolen: both layers fade out in one fade slot.
+        const std::size_t fade = slots_ > voices_ ? free_fade_slot() : slots_;
+        for (Voice* layers : {slots_array_.get(), b_array_.get()}) {
+            Voice& victim = layers[slot];
+            if (fade < slots_) {
+                Voice& fading = layers[fade];
+                free_slot(fading); // a fade slot that was cut gives back its shifter
+                fading = victim;   // takes the victim's shifter and its pending output with it
+                victim.shifter = nullptr;
+                fading.tape_fade = 0; // it fades out anyway
+                if (!fading.envelope.idle()) {
+                    fading.envelope.fade(declick_frames_);
+                }
+                if (fading.envelope.idle()) {
+                    free_slot(fading);
+                }
             }
+            free_slot(victim);
         }
-        free_slot(victim);
         --active_;
         ++steals_;
     }
 
-    Voice& v = slots_array_[slot];
+    direction_ = zone.direction; // one zone: its direction is the pool's
+    set_loop(zone);
+    set_balance(zone);
+    const std::uint64_t serial = next_serial_++;
+    if (sounds(a.source)) {
+        start_layer(slots_array_[slot], a, zone, 0, note, velocity, now, tape);
+    }
+    if (sounds(b.source)) {
+        start_layer(b_array_[slot], b, zone, 1, note, velocity, now, tape);
+    }
+    slots_array_[slot].serial = serial;
+    b_array_[slot].serial = serial;
+    if (slot_idle(slot)) { // e.g. attack 0, decay 0, sustain 0: nothing to play
+        return a.source;
+    }
+    ++active_;
+    return a.source;
+}
+
+void VoicePool::start_layer(Voice& v, const Pick& p, const SamplerZone& zone, std::uint8_t layer, std::uint8_t key,
+                            float velocity, std::int64_t now, std::int64_t tape) noexcept
+{
+    const Sample* sample = p.sample;
+    v.layer = layer;
     v.sample = sample;
-    v.owner = voice_owner;
-    v.shift = semitones;
-    v.source = source;
+    v.owner = p.owner;
+    v.shift = p.shift;
+    v.source = p.source;
+    v.mix = mix_target_[layer]; // starts at the balance as it is
     // Every source but live reads its sample (the zone's, or a copy at the
     // same rate) at the sample's own rate: issue #4's voice at 2^0.
     // Reverse (issue #16): the same rate, negative, from the last frame.
-    direction_ = zone.direction; // one zone: its direction is the pool's
     const bool reverse = zone.direction == PlayDirection::reverse;
     const double rate = sample->sample_rate() / sample_rate_;
     v.rate = reverse ? -rate : rate;
@@ -189,31 +253,27 @@ KeySource VoicePool::note_on(const SamplerZone& zone, const void* owner, const P
     v.position = reverse ? static_cast<double>(sample->frames() - 1) : 0.0;
     v.turn_left = 0;
     v.turn_looped = false;
-    // The loop (issue #22): the zone's, resolved onto its sound. A stale copy
-    // (an older sound) keeps it, clamped to its length.
-    set_loop(zone);
-    v.loop_sound = source == KeySource::stale ? nullptr : zone_sample;
-    v.loop = source == KeySource::stale ? clamp_loop(loop_, sample->frames()) : loop_;
+    // The loop (issue #22): the sound's, resolved onto it. A stale copy (an
+    // older sound) keeps it, clamped to its length.
+    const LoopPoints& loop = loops_[layer];
+    v.loop_sound = p.source == KeySource::stale ? nullptr : loop_sounds_[layer];
+    v.loop = p.source == KeySource::stale ? clamp_loop(loop, sample->frames()) : loop;
     v.velocity = std::min(velocity, 1.0f);
-    v.note = note;
+    v.note = key; // the key (note_off, tape); the layer plays p.note
     v.resampler = zone.resampler;
     v.linear.reset();
-    if (source == KeySource::live) {
+    if (p.source == KeySource::live) {
         v.shifter = free_shifters_[--free_count_];
         start_shifter(v);
     }
-    v.serial = next_serial_++;
     v.start_time = now;
     v.frames_played = 0;
     v.tape_end = tape;
     v.tape_fade = tape < 0 ? 0u : static_cast<std::uint32_t>(std::min<std::int64_t>(tape, declick_frames_));
     v.envelope.start(zone.amp, sample_rate_);
-    if (v.envelope.idle()) { // e.g. attack 0, decay 0, sustain 0: nothing to play
+    if (v.envelope.idle()) {
         free_slot(v);
-        return source;
     }
-    ++active_;
-    return source;
 }
 
 double VoicePool::tape_used(const KeyTape& k, std::int64_t now) const noexcept
@@ -248,13 +308,20 @@ void VoicePool::note_off(std::uint8_t note, std::int64_t now) noexcept
         key.down = false;
     }
     for (std::size_t i = 0; i < voices_; ++i) {
-        Voice& v = slots_array_[i];
-        if (v.note == note && v.envelope.held()) {
-            v.envelope.release();
-            if (v.envelope.idle()) { // release time 0
-                free_slot(v);
-                --active_;
+        if (slot_idle(i)) {
+            continue;
+        }
+        for (Voice* layers : {slots_array_.get(), b_array_.get()}) {
+            Voice& v = layers[i];
+            if (v.note == note && v.envelope.held()) {
+                v.envelope.release();
+                if (v.envelope.idle()) { // release time 0
+                    free_slot(v);
+                }
             }
+        }
+        if (slot_idle(i)) {
+            --active_;
         }
     }
 }
@@ -268,14 +335,16 @@ void VoicePool::set_direction(PlayDirection direction) noexcept
 
 void VoicePool::set_loop(const SamplerZone& zone) noexcept
 {
-    const Sample* sound = zone.sample.get();
-    if (sound == nullptr) {
-        loop_ = {};
-        loop_sound_ = nullptr;
-        return;
+    for (std::size_t l = 0; l < 2; ++l) {
+        const SoundView sound = view_of(zone, l == 0 ? SoundSlot::a : SoundSlot::b);
+        if (sound.sample == nullptr) {
+            loops_[l] = {};
+            loop_sounds_[l] = nullptr;
+            continue;
+        }
+        loops_[l] = resolve_loop(*sound.loop, *sound.sample, *sound.shape_readout, sound.source != nullptr);
+        loop_sounds_[l] = sound.sample;
     }
-    loop_ = resolve_loop(zone.loop, *sound, zone.shape_readout, zone.source != nullptr);
-    loop_sound_ = sound;
 }
 
 bool VoicePool::wants_turn(const Voice& v) const noexcept
@@ -312,13 +381,14 @@ bool VoicePool::in_seam(const LoopPoints& loop, double position, double rate) co
 
 void VoicePool::adopt_loop(Voice& v, double position, double rate) noexcept
 {
-    if (v.loop_sound != loop_sound_ || v.loop == loop_ || v.turn_left > 0) {
+    const LoopPoints& target = loops_[v.layer];
+    if (v.loop_sound != loop_sounds_[v.layer] || v.loop == target || v.turn_left > 0) {
         return;
     }
-    if (in_seam(v.loop, position, rate) || in_seam(loop_, position, rate)) {
+    if (in_seam(v.loop, position, rate) || in_seam(target, position, rate)) {
         return; // within a seam's crossfade: wait until it is passed
     }
-    v.loop = loop_;
+    v.loop = target;
 }
 
 void VoicePool::loop_step(Voice& v, std::int64_t played) noexcept
@@ -397,19 +467,35 @@ void VoicePool::jump(Voice& v, double target, std::int64_t played) noexcept
     }
 }
 
+float VoicePool::slot_level(std::size_t s) const noexcept
+{
+    float level = 0.0f;
+    for (const Voice* layers : {slots_array_.get(), b_array_.get()}) {
+        const Voice& v = layers[s];
+        if (!v.envelope.idle()) {
+            level = std::max(level, v.envelope.level() * v.velocity);
+        }
+    }
+    return level;
+}
+
 std::size_t VoicePool::choose_victim() const noexcept
 {
-    // 1. The quietest released voice (ties: the oldest).
+    // 1. The quietest released voice (ties: the oldest). A pair is released
+    // when neither of its layers is held.
     std::size_t best = voices_;
     float best_level = 0.0f;
     for (std::size_t i = 0; i < voices_; ++i) {
-        const Voice& v = slots_array_[i];
-        if (v.envelope.stage() != AmpEnvelope::Stage::release) {
+        const Voice& a = slots_array_[i];
+        const Voice& b = b_array_[i];
+        const bool released = (a.envelope.stage() == AmpEnvelope::Stage::release ||
+                               b.envelope.stage() == AmpEnvelope::Stage::release) &&
+                              !a.envelope.held() && !b.envelope.held();
+        if (!released) {
             continue;
         }
-        const float level = v.envelope.level() * v.velocity;
-        if (best == voices_ || level < best_level ||
-            (level == best_level && v.serial < slots_array_[best].serial)) {
+        const float level = slot_level(i);
+        if (best == voices_ || level < best_level || (level == best_level && a.serial < slots_array_[best].serial)) {
             best = i;
             best_level = level;
         }
@@ -432,11 +518,10 @@ std::size_t VoicePool::free_fade_slot() noexcept
     std::size_t best = voices_;
     float best_level = 0.0f;
     for (std::size_t i = voices_; i < slots_; ++i) {
-        const Voice& v = slots_array_[i];
-        if (v.envelope.idle()) {
+        if (slot_idle(i)) {
             return i;
         }
-        const float level = v.envelope.level() * v.velocity;
+        const float level = slot_level(i);
         if (i == voices_ || level < best_level) {
             best = i;
             best_level = level;
@@ -449,19 +534,16 @@ std::size_t VoicePool::free_fade_slot() noexcept
 bool VoicePool::uses(const void* owner) const noexcept
 {
     for (std::size_t i = 0; i < slots_; ++i) {
-        if (slots_array_[i].owner == owner && !slots_array_[i].envelope.idle()) {
+        if ((slots_array_[i].owner == owner && !slots_array_[i].envelope.idle()) ||
+            (b_array_[i].owner == owner && !b_array_[i].envelope.idle())) {
             return true;
         }
     }
     return false;
 }
 
-VoiceInfo VoicePool::info(std::size_t slot) const noexcept
+VoiceInfo VoicePool::layer_info(const Voice& v) const noexcept
 {
-    if (slot >= slots_) {
-        return {};
-    }
-    const Voice& v = slots_array_[slot];
     VoiceInfo info;
     info.stage = v.envelope.stage();
     info.note = v.note;
@@ -478,7 +560,27 @@ VoiceInfo VoicePool::info(std::size_t slot) const noexcept
     info.shift_semitones = v.shift;
     info.sample = v.sample;
     info.owner = v.owner;
+    info.sound = v.layer == 0 ? SoundSlot::a : SoundSlot::b;
+    info.mix = v.mix;
     return info;
+}
+
+VoiceInfo VoicePool::info(std::size_t slot) const noexcept
+{
+    if (slot >= slots_) {
+        return {};
+    }
+    const Voice& a = slots_array_[slot];
+    const Voice& b = b_array_[slot];
+    return layer_info(a.envelope.idle() && !b.envelope.idle() ? b : a);
+}
+
+VoiceInfo VoicePool::info(std::size_t slot, SoundSlot layer) const noexcept
+{
+    if (slot >= slots_) {
+        return {};
+    }
+    return layer_info(layer == SoundSlot::a ? slots_array_[slot] : b_array_[slot]);
 }
 
 namespace {
@@ -644,7 +746,7 @@ VoicePool::Rendered VoicePool::render_plain(Voice& v, R& resampler, float* left,
         // read fades only when it heads out of the sound past the loop.
         const double distance = rate >= 0.0 ? end - position : position + 1.0;
         const double remaining = distance * v.inv_abs_rate;
-        float gain = env * v.velocity;
+        float gain = env * v.velocity * next_mix(v);
         bool fade_end = true;
         if constexpr (Looped) {
             fade_end = heads_out(position, rate, loop);
@@ -946,7 +1048,7 @@ std::uint32_t VoicePool::render_shifted(Voice& v, R& resampler, float* left, flo
         const bool looping = v.loop.on || state.moves > 0;
         const double distance = rate >= 0.0 ? end - position : position + 1.0;
         const double remaining = distance * v.inv_abs_rate;
-        float gain = env * v.velocity;
+        float gain = env * v.velocity * next_mix(v);
         if (!looping && remaining < declick) {
             gain *= static_cast<float>(remaining * inv_declick_);
         }
@@ -1015,53 +1117,85 @@ std::uint32_t VoicePool::render_voice(Voice& v, float* left, float* right, std::
     return 0;
 }
 
+std::uint32_t VoicePool::render_layer(Voice& v, float* left, float* right, std::uint32_t frames,
+                                     bool& tape_counted) noexcept
+{
+    std::uint32_t ended = still_sounding;
+    const std::int64_t fade_at = v.tape_end - static_cast<std::int64_t>(v.tape_fade);
+    if (v.tape_fade > 0 && v.frames_played + static_cast<std::int64_t>(frames) > fade_at) {
+        // The tape runs out (issue #23): render up to the fade, then fade
+        // out (whatever the envelope is doing) to end at the tape's end.
+        const auto before = static_cast<std::uint32_t>(std::max<std::int64_t>(0, fade_at - v.frames_played));
+        if (before > 0) {
+            ended = render_voice(v, left, right, before);
+        }
+        if (ended == still_sounding) {
+            const std::uint32_t fade = v.tape_fade;
+            v.tape_fade = 0; // fading: once
+            if (!tape_counted) { // one tape end per note, not per layer
+                ++tape_ends_;
+                tape_counted = true;
+            }
+            v.envelope.fade(fade);
+            if (v.envelope.idle()) {
+                ended = before;
+            } else if (before < frames) {
+                const std::uint32_t rest = render_voice(v, left + before, right + before, frames - before);
+                ended = rest == still_sounding ? still_sounding : before + rest;
+            }
+        }
+    } else {
+        ended = render_voice(v, left, right, frames);
+    }
+    return ended;
+}
+
 void VoicePool::render(float* left, float* right, std::uint32_t frames, std::int64_t start) noexcept
 {
     finished_count_ = 0;
     for (std::size_t s = 0; s < slots_; ++s) {
-        Voice& v = slots_array_[s];
-        if (v.envelope.idle()) {
+        Voice& a = slots_array_[s];
+        Voice& b = b_array_[s];
+        const bool a_on = !a.envelope.idle();
+        const bool b_on = !b.envelope.idle();
+        if (!a_on && !b_on) {
             continue;
         }
-        std::uint32_t ended = still_sounding;
-        const std::int64_t fade_at = v.tape_end - static_cast<std::int64_t>(v.tape_fade);
-        if (v.tape_fade > 0 && v.frames_played + static_cast<std::int64_t>(frames) > fade_at) {
-            // The tape runs out (issue #23): render up to the fade, then fade
-            // out (whatever the envelope is doing) to end at the tape's end.
-            const auto before = static_cast<std::uint32_t>(std::max<std::int64_t>(0, fade_at - v.frames_played));
-            if (before > 0) {
-                ended = render_voice(v, left, right, before);
+        // The pair ends with its last layer (issue #17). Both layers of a
+        // note reach its tape's end at the same frame, so in the same block.
+        bool tape_counted = false;
+        std::uint32_t ended = 0;
+        bool sounding = false;
+        if (a_on) {
+            const std::uint32_t e = render_layer(a, left, right, frames, tape_counted);
+            if (e == still_sounding) {
+                sounding = true;
+            } else {
+                free_slot(a);
+                ended = std::max(ended, e);
             }
-            if (ended == still_sounding) {
-                const std::uint32_t fade = v.tape_fade;
-                v.tape_fade = 0; // fading: once
-                ++tape_ends_;
-                v.envelope.fade(fade);
-                if (v.envelope.idle()) {
-                    ended = before;
-                } else if (before < frames) {
-                    const std::uint32_t rest = render_voice(v, left + before, right + before, frames - before);
-                    ended = rest == still_sounding ? still_sounding : before + rest;
-                }
-            }
-        } else {
-            ended = render_voice(v, left, right, frames);
         }
-        if (ended == still_sounding) {
+        if (b_on) {
+            const std::uint32_t e = render_layer(b, left, right, frames, tape_counted);
+            if (e == still_sounding) {
+                sounding = true;
+            } else {
+                free_slot(b);
+                ended = std::max(ended, e);
+            }
+        }
+        if (sounding || s >= voices_) {
             continue;
         }
-        free_slot(v);
-        if (s < voices_) {
-            --active_;
-            // Keep finished_ sorted ascending (insertion; at most voices_ entries).
-            const std::int64_t t = start + ended;
-            std::size_t j = finished_count_++;
-            while (j > 0 && finished_[j - 1] > t) {
-                finished_[j] = finished_[j - 1];
-                --j;
-            }
-            finished_[j] = t;
+        --active_;
+        // Keep finished_ sorted ascending (insertion; at most voices_ entries).
+        const std::int64_t t = start + ended;
+        std::size_t j = finished_count_++;
+        while (j > 0 && finished_[j - 1] > t) {
+            finished_[j] = finished_[j - 1];
+            --j;
         }
+        finished_[j] = t;
     }
 }
 

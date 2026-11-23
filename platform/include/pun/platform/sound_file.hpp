@@ -79,6 +79,8 @@ struct LoadedSound {
     // Makes it the zone's source (and, until shaping, its sound) with its
     // shape and root as the given root. Nothing if !ok: the zone stays.
     void apply_to(engine::SamplerZone& zone) const;
+    // The same into one of the zone's sounds, A or B (issue #17): the other stays.
+    void apply_to(engine::SamplerZone& zone, engine::SoundSlot sound) const;
 };
 
 // The longest file loaded, in minutes at its own rate (a 10 min stereo

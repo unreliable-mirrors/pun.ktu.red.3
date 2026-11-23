@@ -56,6 +56,7 @@ struct SetTempoCommand {
 // the sample this command is due.
 struct StopTakeCommand {
     std::uint32_t track;
+    std::uint8_t into; // the sound the take goes into: 0 A (STOP), 1 B (STOP INTO B, issue #17)
 };
 
 struct Command {
@@ -115,10 +116,11 @@ struct Command {
         return c;
     }
 
-    [[nodiscard]] static constexpr Command make_stop_take(std::uint32_t track, std::uint32_t sample_offset = 0) noexcept
+    [[nodiscard]] static constexpr Command make_stop_take(std::uint32_t track, std::uint32_t sample_offset = 0,
+                                                          std::uint8_t into = 0) noexcept
     {
         Command c{CommandType::stop_take, sample_offset, {}};
-        c.payload.stop_take = StopTakeCommand{track};
+        c.payload.stop_take = StopTakeCommand{track, into};
         return c;
     }
 };

@@ -225,6 +225,29 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
     }
     update_take_controls();
 
+    // A/B (issue #17): STOP INTO B keeps the take into B (A stays); with
+    // "Load into B" ticked, the next RECENT SOUNDS pick, file or drop goes
+    // into B. Balance 0 = A only .. 1 = B only; B offset in semitones.
+    stop_b_.onClick = [this] {
+        (void)engine_.press_stop(static_cast<std::size_t>(track_.getSelectedId() - 1), engine::SoundSlot::b);
+    };
+    balance_label_.setText("A/B bal", juce::dontSendNotification);
+    balance_.setText(juce::String(sound_.zone.balance, 2), false);
+    b_offset_label_.setText("B ST", juce::dontSendNotification);
+    b_offset_.setText(juce::String(sound_.zone.b_offset_semitones), false);
+    b_trim_label_.setText("B S, E", juce::dontSendNotification);
+    b_readout_.setFont(mono);
+    for (auto* e : {&balance_, &b_offset_, &b_start_, &b_end_}) {
+        e->setFont(mono);
+        e->onReturnKey = [this] { apply_b(); };
+        e->onFocusLost = [this] { apply_b(); };
+    }
+    for (auto* c : std::initializer_list<juce::Component*>{&stop_b_, &load_into_b_, &balance_label_, &balance_,
+                                                            &b_offset_label_, &b_offset_, &b_trim_label_, &b_start_,
+                                                            &b_end_, &b_readout_}) {
+        addAndMakeVisible(*c);
+    }
+
     // RECENT SOUNDS (issue #20): the take library's index, newest first.
     recent_title_.setFont(mono);
     recent_title_.setText(recent_ != nullptr ? "RECENT SOUNDS: opening..." : "RECENT SOUNDS: off", juce::dontSendNotification);
@@ -361,6 +384,19 @@ void DeviceSetupComponent::resized()
     library_readout_.setBounds(area.removeFromBottom(22).reduced(4, 0));
     {
         auto row = area.removeFromBottom(26);
+        stop_b_.setBounds(row.removeFromLeft(110).reduced(2, 0));
+        load_into_b_.setBounds(row.removeFromLeft(110).reduced(2, 0));
+        balance_label_.setBounds(row.removeFromLeft(64));
+        balance_.setBounds(row.removeFromLeft(50).reduced(2, 0));
+        b_offset_label_.setBounds(row.removeFromLeft(40));
+        b_offset_.setBounds(row.removeFromLeft(44).reduced(2, 0));
+        b_trim_label_.setBounds(row.removeFromLeft(56));
+        b_start_.setBounds(row.removeFromLeft(80).reduced(2, 0));
+        b_end_.setBounds(row.removeFromLeft(80).reduced(2, 0));
+        b_readout_.setBounds(row.reduced(4, 0));
+    }
+    {
+        auto row = area.removeFromBottom(26);
         stop_.setBounds(row.removeFromLeft(100).reduced(2, 0));
         take_length_.setBounds(row.removeFromLeft(240).reduced(2, 0));
         take_readout_.setBounds(row.reduced(4, 0));
@@ -473,7 +509,11 @@ void DeviceSetupComponent::drain_events()
                         take.last << " (padded " << juce::String(static_cast<double>(r.padded_frames) / engine_.sample_rate(), 2)
                                   << " s)";
                     }
-                    take_kept(r.track);
+                    if (r.sound == 1) {
+                        take_kept_into_b(engine_.last_take(r.track)); // STOP INTO B (issue #17)
+                    } else {
+                        take_kept(r.track);
+                    }
                     break;
                 case engine::TakeResult::nothing_to_keep: take.last = "NOTHING TO KEEP"; break;
                 case engine::TakeResult::lost: take.last = "TAKE LOST"; break;
@@ -494,7 +534,7 @@ void DeviceSetupComponent::drain_events()
             if (p.index == 0) {
                 tape_round_count_ = 0;
             }
-            if (p.count > 0 && p.tape_left_ms != engine::VoicePositionEvent::no_tape &&
+            if (p.count > 0 && !p.is_b() && p.tape_left_ms != engine::VoicePositionEvent::no_tape &&
                 tape_round_count_ < tape_round_.size()) {
                 tape_round_[tape_round_count_++] = TapeLeft{p.note, p.tape_left_ms};
             }
@@ -534,6 +574,7 @@ void DeviceSetupComponent::timerCallback()
     update_track_text(); // before the fall-back below
     update_take_controls(); // the tempo may have moved a length in or out of the buffer
     update_take_text();
+    update_b_text();
     update_recent();
     check_rate();
     for (auto& peak : readout_.track_peak) {
@@ -1166,6 +1207,10 @@ void DeviceSetupComponent::sound_loaded(const platform::LoadedSound& loaded)
         recent_status_.setText("LOAD FAILED: " + juce::String(loaded.error), juce::dontSendNotification);
         return;
     }
+    if (load_into_b_.getToggleState()) {
+        sound_loaded_into_b(loaded); // issue #17
+        return;
+    }
     // The zone's source, with its shape and root as the given one; the engine
     // shapes it and detects its key, as for a fresh take. A take keeps a root
     // set by hand and stays linked to its sidecar (issue #25).
@@ -1260,6 +1305,101 @@ void DeviceSetupComponent::sound_reconverted(const platform::LoadedSound& conver
                                juce::String(converted.sound->sample_rate(), 0) + " Hz (" +
                                juce::String(converted.milliseconds, 0) + " ms)",
                            juce::dontSendNotification);
+}
+
+// ---- A/B dual sample (issue #17) ----------------------------------------------
+
+void DeviceSetupComponent::apply_b()
+{
+    engine::SamplerZone& zone = sound_.zone;
+    const float balance = static_cast<float>(std::clamp(balance_.getText().getDoubleValue(), 0.0, 1.0));
+    const int offset = std::clamp(b_offset_.getText().getIntValue(), -engine::SamplerZone::max_b_offset,
+                                  engine::SamplerZone::max_b_offset);
+    balance_.setText(juce::String(balance, 2), false);
+    b_offset_.setText(juce::String(offset), false);
+    bool changed = balance != zone.balance || offset != zone.b_offset_semitones;
+    zone.balance = balance;
+    zone.b_offset_semitones = offset;
+    if (zone.b.source != nullptr) {
+        // B's S and E, on B's snap unless Free (as A's).
+        engine::SoundShape shape = zone.b.shape;
+        const auto& source = *zone.b.source;
+        const engine::TrimSnap snap = free_snap_.getToggleState() ? engine::TrimSnap::free : b_snap_;
+        shape.start = engine::snap_trim_point(source, b_start_.getText().getLargeIntValue(), snap, shape.tempo_bpm,
+                                              shape.beats_per_bar);
+        const std::int64_t end = b_end_.getText().getLargeIntValue();
+        shape.end = end >= 0 ? engine::snap_trim_point(source, end, snap, shape.tempo_bpm, shape.beats_per_bar) : -1;
+        b_start_.setText(juce::String(static_cast<juce::int64>(shape.start)), false);
+        b_end_.setText(juce::String(static_cast<juce::int64>(shape.end >= 0 ? shape.end : source.frames())), false);
+        if (!(shape == zone.b.shape)) {
+            zone.b.shape = shape;
+            zone.b.loop = engine::ZoneLoop{}; // B's loop is off here (not editable in this window)
+            changed = true;
+        }
+    }
+    if (changed) {
+        engine_.publish(std::make_unique<engine::ProjectSnapshot>(sound_));
+    }
+    update_b_text();
+}
+
+void DeviceSetupComponent::update_b_text()
+{
+    juce::String text;
+    if (sound_.zone.b.sample == nullptr) {
+        text << "B: empty (A only)";
+    } else {
+        const auto k = engine_.key_status(engine::SoundSlot::b);
+        const auto s = engine_.shape_status(engine::SoundSlot::b);
+        text << "B: ";
+        if (k.keyed) {
+            const int cents = static_cast<int>(std::lround(k.root_cents));
+            text << "ROOT " << note_name(k.root_note) << " " << (cents >= 0 ? "+" : "-")
+                 << juce::String(std::abs(cents)).paddedLeft('0', 2) << " CT" << (k.analyzing ? " (analyzing)" : "");
+        }
+        if (s.shaping) {
+            text << "  " << juce::String(s.requested.seconds, 2) << " s, " << juce::String(s.requested.bars, 2)
+                 << " bars  " << (s.up_to_date ? "ready" : "rendering");
+        }
+        const auto cache = engine_.pitch_cache(engine::SoundSlot::b).stats();
+        text << "  cache " << static_cast<int>(cache.cached_keys) << " keys, "
+             << juce::String(static_cast<double>(cache.cached_bytes) / 1e6, 1) << " MB";
+    }
+    if (b_readout_.getText() != text) {
+        b_readout_.setText(text, juce::dontSendNotification);
+    }
+}
+
+void DeviceSetupComponent::take_kept_into_b(const engine::TakeInfo& info)
+{
+    // The engine made the take sound B (A untouched); B's S and E now edit it.
+    if (info.sound == nullptr) {
+        return;
+    }
+    engine::SamplerSound b;
+    b.source = info.sound;
+    b.sample = info.sound;
+    b.shape = info.shape;
+    sound_.zone.b = b;
+    b_snap_ = engine::TrimSnap::bar;
+    b_start_.setText("0", false);
+    b_end_.setText(juce::String(static_cast<juce::int64>(info.sound->frames())), false);
+    update_b_text();
+}
+
+void DeviceSetupComponent::sound_loaded_into_b(const platform::LoadedSound& loaded)
+{
+    // B's source, shaped and analysed on its own; a reloaded take stays
+    // linked to its sidecar (the engine matches it in either sound).
+    (void)platform::expect_reloaded_take(engine_, library_, loaded);
+    loaded.apply_to(sound_.zone, engine::SoundSlot::b);
+    engine_.publish(std::make_unique<engine::ProjectSnapshot>(sound_));
+    b_snap_ = loaded.snap;
+    b_start_.setText("0", false);
+    b_end_.setText(juce::String(static_cast<juce::int64>(loaded.sound->frames())), false);
+    recent_status_.setColour(juce::Label::textColourId, juce::Colours::white);
+    recent_status_.setText("LOADED INTO B: " + juce::String(loaded.name), juce::dontSendNotification);
+    update_b_text();
 }
 
 } // namespace pun::app
