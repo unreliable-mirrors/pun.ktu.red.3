@@ -20,13 +20,19 @@
 // Gate (release builds only; debug builds report): for 64 voices at 128
 // frames / 48 kHz, "worst" must be under 50% of the block duration
 // (2.67 ms), for root and cached keys and for 64 cached + the default live
-// pool (VoicePool::default_live_shifters). worst = the smallest of the
-// per-run maximum block times. Each run plays exactly the same notes, so a
-// slow block caused by the engine shows up in every run's maximum, while a
-// preemption or interrupt from the OS lands in a random run; the best run's
-// maximum keeps the first and drops the second (ADR 0022). The pooled max
-// and p99.9 are reported next to it. 64 live voices are reported, not gated
-// (ADR 0027: they don't fit).
+// pool (VoicePool::default_live_shifters). Each run plays exactly the same
+// notes from a fresh prepare(), so a block that is slow because of the
+// engine is slow at the same place in every run, while a stall from the
+// machine (on the development laptop: ~1-1.5 ms, several a second, on every
+// core at once, charged to the thread's own cycles) lands at a random
+// place. worst = for each window of gate_window_blocks blocks, the
+// smallest over the runs of that window's slowest block; then the largest
+// of those (ADR 0044). An engine spike is in its window in every run and is
+// kept; a stall would have to hit the same window in all runs. ADR 0022's
+// statistic (the smallest per-run maximum, which a long enough run can no
+// longer get clear of the stalls) is reported as "best run". The pooled
+// max and p99.9 are reported next to it. 64 live voices are reported, not
+// gated (ADR 0027: they don't fit).
 //
 // The report goes to stdout (run with `ctest -V` or tests_slow.exe
 // "[benchmark]" to see it) and to render_benchmark.csv / input_benchmark.csv
@@ -58,6 +64,7 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <limits>
 #include <memory>
 #include <random>
 #include <string>
@@ -124,6 +131,12 @@ const char* keys_name(Keys k)
     return "?";
 }
 
+// The gate statistic's window (ADR 0044): 8 blocks, 21 ms of audio at 128 /
+// 48 kHz. Wide enough that an engine spike which moves by a block or two
+// between runs stays in one window; narrow enough (a few ms of wall time)
+// that a machine stall hits the same window in all 9 runs essentially never.
+constexpr std::size_t gate_window_blocks = 8;
+
 // The most live voices a "c+N" row plays next to 64 cached ones.
 constexpr std::uint32_t max_live_pool = 24;
 
@@ -164,8 +177,10 @@ struct Result {
     double p99_us = 0.0;
     double p999_us = 0.0;
     double max_us = 0.0;   // pooled over every measured run
-    double worst_us = 0.0; // gate statistic: smallest per-run maximum
-    std::size_t worst_block = 0; // which block of the run that gives worst_us (0: the first, with the note ons)
+    double worst_us = 0.0;       // gate statistic: max over windows of the min over runs of the window's max
+    std::size_t worst_block = 0; // the block that gives worst_us (0: the first, with the note ons)
+    double best_run_max_us = 0.0;     // ADR 0022's statistic: smallest per-run maximum (reported)
+    std::size_t best_run_block = 0;   // which block of that run
     double run_max_median_us = 0.0;
     double run_mean_spread_pct = 0.0; // (slowest run mean / fastest run mean - 1)
     double average_voices = 0.0;      // active voices after each block, averaged
@@ -420,15 +435,36 @@ Result run_row(const Row& row, const Plan& plan, const Samples& samples, Engine&
         total += t;
     }
     r.mean_us = total / n;
+
+    // The gate statistic (ADR 0044). `times` holds run after run, each in
+    // block order.
+    for (std::size_t w = 0; w < blocks; w += gate_window_blocks) {
+        const std::size_t end = std::min(blocks, w + gate_window_blocks);
+        double window = std::numeric_limits<double>::infinity();
+        std::size_t window_block = w;
+        for (std::size_t run = 0; run < run_max.size(); ++run) {
+            const double* t = times.data() + run * blocks;
+            const double* slowest = std::max_element(t + w, t + end);
+            if (*slowest < window) {
+                window = *slowest;
+                window_block = static_cast<std::size_t>(slowest - t);
+            }
+        }
+        if (window > r.worst_us) {
+            r.worst_us = window;
+            r.worst_block = window_block;
+        }
+    }
+
     std::sort(times.begin(), times.end());
     r.p50_us = pun::test::percentile_sorted(times, 0.50);
     r.p99_us = pun::test::percentile_sorted(times, 0.99);
     r.p999_us = pun::test::percentile_sorted(times, 0.999);
     r.max_us = times.back();
     const auto best_run = std::min_element(run_max.begin(), run_max.end()) - run_max.begin();
-    r.worst_block = run_worst_block[static_cast<std::size_t>(best_run)];
+    r.best_run_block = run_worst_block[static_cast<std::size_t>(best_run)];
     std::sort(run_max.begin(), run_max.end());
-    r.worst_us = run_max.front();
+    r.best_run_max_us = run_max.front();
     r.run_max_median_us = run_max[run_max.size() / 2];
     const auto [lo, hi] = std::minmax_element(run_mean.begin(), run_mean.end());
     r.run_mean_spread_pct = 100.0 * (*hi / *lo - 1.0);
@@ -574,9 +610,11 @@ TEST_CASE("render benchmark: CPU per voice and worst-case block time", "[benchma
     std::printf("method:   per row 1 warm-up + %d measured runs of %.1f s audio; every Engine::render (2 in, 2 out) "
                 "timed with the high-resolution counter\n",
                 plan.runs, plan.seconds);
-    std::printf("columns:  block times in us; worst = smallest per-run max (gate statistic); %% = of the block "
-                "duration; ns/vf = mean ns per voice per frame; xRT = times faster than real time; "
-                "run max med = median per-run max; spread = slowest/fastest run mean - 1\n");
+    std::printf("columns:  block times in us; worst = gate statistic: per window of %zu blocks the smallest over the "
+                "runs of the window's slowest block, then the largest window (ADR 0044); best run = smallest per-run "
+                "max (ADR 0022, reported); %% = of the block duration; ns/vf = mean ns per voice per frame; xRT = "
+                "times faster than real time; run max med = median per-run max; spread = slowest/fastest run mean - 1\n",
+                gate_window_blocks);
     std::printf("keys:     root = every note on the root; cache = other keys from the pitch cache; live = other keys "
                 "through live shifters; c+N = 64 cached voices + N live (issue #9, ADR 0027)\n");
     std::printf("shifter:  live: block %u, interval %u frames at 48 kHz, split computation %s, pre-roll %s; a live "
@@ -594,15 +632,17 @@ TEST_CASE("render benchmark: CPU per voice and worst-case block time", "[benchma
                         static_cast<double>(stats.cached_bytes) / 1e6);
         }
     }
-    std::printf("\n%-9s %-6s %-6s %-5s %3s %4s %6s | %7s %7s %7s %7s %7s %7s | %6s %6s %6s | %5s %6s | %7s %6s | %6s %5s\n",
+    std::printf("\n%-9s %-6s %-6s %-5s %3s %4s %6s | %7s %7s %7s %7s %7s %7s | %6s %6s %6s %6s | %5s %6s | %7s %6s | "
+                "%6s %5s\n",
                 "scenario", "sample", "interp", "keys", "vox", "blk", "rate", "mean", "p50", "p99", "p99.9", "max", "worst",
-                "worst%", "p999%", "max%", "ns/vf", "xRT", "run max", "spread", "voices", "steal");
+                "worst%", "brun%", "p999%", "max%", "ns/vf", "xRT", "run max", "spread", "voices", "steal");
     for (const Result& r : results) {
-        std::printf("%-9s %-6s %-6s %-5s %3u %4u %6.0f | %7.1f %7.1f %7.1f %7.1f %7.1f %7.1f | %5.1f%% %5.1f%% %5.1f%% | "
-                    "%5.2f %6.0f | %7.1f %5.1f%% | %6.1f %5.0f%s\n",
+        std::printf("%-9s %-6s %-6s %-5s %3u %4u %6.0f | %7.1f %7.1f %7.1f %7.1f %7.1f %7.1f | %5.1f%% %5.1f%% %5.1f%% "
+                    "%5.1f%% | %5.2f %6.0f | %7.1f %5.1f%% | %6.1f %5.0f%s\n",
                     kind_name(r.row.kind), r.row.stereo ? "stereo" : "mono", r.row.resampler.name,
                     r.row.keys_label().c_str(), r.row.voices, r.row.block, r.row.rate, r.mean_us, r.p50_us, r.p99_us,
-                    r.p999_us, r.max_us, r.worst_us, r.pct(r.worst_us), r.pct(r.p999_us), r.pct(r.max_us),
+                    r.p999_us, r.max_us, r.worst_us, r.pct(r.worst_us), r.pct(r.best_run_max_us), r.pct(r.p999_us),
+                    r.pct(r.max_us),
                     r.ns_per_voice_frame(), r.realtime_factor(), r.run_max_median_us, r.run_mean_spread_pct,
                     r.average_voices, r.steals_per_run, r.row.gated() ? "  [gate]" : "");
     }
@@ -630,10 +670,11 @@ TEST_CASE("render benchmark: CPU per voice and worst-case block time", "[benchma
             gate_ok = gate_ok && ok;
         }
         std::printf("  %-9s %-6s %-6s %-5s worst %.1f us = %.1f%% of %.0f us at block %zu "
-                    "(pooled max %.1f%%, p99.9 %.1f%%): %s%s\n",
+                    "(best run %.1f%% at block %zu, pooled max %.1f%%, p99.9 %.1f%%): %s%s\n",
                     kind_name(r.row.kind), r.row.stereo ? "stereo" : "mono", r.row.resampler.name,
                     r.row.keys_label().c_str(), r.worst_us, r.pct(r.worst_us), r.budget_us, r.worst_block,
-                    r.pct(r.max_us), r.pct(r.p999_us), ok ? "pass" : "FAIL", r.row.gated() ? "" : " (reported)");
+                    r.pct(r.best_run_max_us), r.best_run_block, r.pct(r.max_us), r.pct(r.p999_us), ok ? "pass" : "FAIL",
+                    r.row.gated() ? "" : " (reported)");
     }
     // The live pool: the most live voices next to 64 cached ones that pass,
     // for each layout (the default must be at most the smaller).
@@ -655,20 +696,22 @@ TEST_CASE("render benchmark: CPU per voice and worst-case block time", "[benchma
         std::fprintf(csv, "scenario,sample,resampler,voices,block,rate,runs,blocks_per_run,budget_us,mean_us,p50_us,"
                           "p99_us,p999_us,max_us,worst_us,worst_pct,p999_pct,max_pct,ns_per_voice_frame,realtime_x,"
                           "run_max_median_us,run_mean_spread_pct,average_voices,steals_per_run,publishes_per_run,"
-                          "gated,worst_block,build,machine,keys,live_voices\n");
+                          "gated,worst_block,build,machine,keys,live_voices,best_run_max_us,best_run_max_pct,"
+                          "best_run_block,gate_window_blocks\n");
         const std::string build = pun::test::build_description();
         const std::string machine = pun::test::machine_description();
         for (const Result& r : results) {
             std::fprintf(csv,
                          "%s,%s,%s,%u,%u,%.0f,%d,%zu,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.2f,%.2f,%.2f,%.3f,%.1f,"
-                         "%.3f,%.2f,%.2f,%.1f,%.1f,%d,%zu,\"%s\",\"%s\",%s,%u\n",
+                         "%.3f,%.2f,%.2f,%.1f,%.1f,%d,%zu,\"%s\",\"%s\",%s,%u,%.3f,%.2f,%zu,%zu\n",
                          kind_name(r.row.kind), r.row.stereo ? "stereo" : "mono", r.row.resampler.name, r.row.voices,
                          r.row.block, r.row.rate, r.runs, r.blocks_per_run, r.budget_us, r.mean_us, r.p50_us,
                          r.p99_us, r.p999_us, r.max_us, r.worst_us, r.pct(r.worst_us), r.pct(r.p999_us),
                          r.pct(r.max_us), r.ns_per_voice_frame(), r.realtime_factor(), r.run_max_median_us,
                          r.run_mean_spread_pct, r.average_voices, r.steals_per_run, r.publishes_per_run,
                          r.row.gated() ? 1 : 0, r.worst_block, build.c_str(), machine.c_str(),
-                         keys_name(r.row.keys), r.row.live);
+                         keys_name(r.row.keys), r.row.live, r.best_run_max_us, r.pct(r.best_run_max_us),
+                         r.best_run_block, gate_window_blocks);
         }
         std::fclose(csv);
     }
