@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <mutex>
 #include <stdexcept>
 #include <utility>
 
@@ -29,10 +30,17 @@ Engine::Engine(const EngineConfig& config)
             cache_.collect();
         },
                                                          config.housekeeping_period);
+    shaper_ = std::make_unique<SoundShaper>(
+        pool_.sinc_table(),
+        [this](const SoundShaper::Job& job, std::shared_ptr<const Sample> rendered) {
+            shape_rendered(job, std::move(rendered));
+        },
+        config.sound_shaper);
 }
 
 Engine::~Engine()
 {
+    shaper_.reset(); // no more publishes from its thread
     housekeeping_.reset(); // stop and run the last collect() before exchange_ goes
     for (std::size_t i = 0; i < held_count_; ++i) {
         delete held_[i];
@@ -54,6 +62,8 @@ void Engine::prepare(double sample_rate, std::uint32_t max_block_size)
         internal_clock_.prepare(sample_rate);
     }
     pool_.prepare(sample_rate); // held snapshots are no longer used: retired at the next block
+    tempo_bpm_.store(clock_->state().tempo_bpm, std::memory_order_relaxed);
+    beats_per_bar_.store(clock_->state().beats_per_bar, std::memory_order_relaxed);
     posted_voice_count_ = 0;
     keys_not_cached_ = 0;
     schedule_count_ = 0;
@@ -68,9 +78,90 @@ void Engine::publish(std::unique_ptr<const ProjectSnapshot> snapshot)
     if (!snapshot) {
         return;
     }
+    std::unique_ptr<const ProjectSnapshot> replaced; // freed after the lock
+    std::lock_guard lock(shape_mutex_);
+    const std::shared_ptr<const Sample>& source = snapshot->zone.source;
+    if (source == nullptr) {
+        replaced = std::move(base_);
+        shaper_->cancel();
+        rendered_source_ = nullptr;
+        rendered_ = nullptr;
+        playing_source_ = nullptr;
+        playing_shape_ = ShapeReadout{};
+        playing_ = snapshot->zone.sample;
+        publish_locked(std::move(snapshot));
+        return;
+    }
+
+    requested_ = read_shape(*source, snapshot->zone.shape);
+    replaced = std::exchange(base_, std::move(snapshot));
+    if (requested_.as_is) {
+        shaper_->cancel();
+        publish_shaped_locked(source, requested_);
+        return;
+    }
+    if (rendered_ != nullptr && rendered_source_ == source && rendered_shape_.same_render(requested_)) {
+        shaper_->cancel();
+        publish_shaped_locked(rendered_, rendered_shape_);
+        return;
+    }
+    shaper_->request(SoundShaper::Job{source, requested_});
+    if (playing_ != nullptr && playing_source_ == source) {
+        publish_shaped_locked(playing_, playing_shape_); // the snapshot's other changes, now
+    }
+    // else: a new source; published when its render lands (shape_rendered).
+}
+
+void Engine::publish_locked(std::unique_ptr<const ProjectSnapshot> snapshot)
+{
     const SamplerZone& zone = snapshot->zone;
     cache_.set_sound(zone.sample, zone.root_key, zone.fine_tune_cents);
     exchange_.publish(std::move(snapshot));
+}
+
+void Engine::publish_shaped_locked(std::shared_ptr<const Sample> sound, const ShapeReadout& shape)
+{
+    auto snapshot = std::make_unique<ProjectSnapshot>(*base_);
+    snapshot->zone.sample = sound;
+    snapshot->zone.shape_readout = shape;
+    playing_source_ = base_->zone.source;
+    playing_shape_ = shape;
+    playing_ = std::move(sound);
+    publish_locked(std::move(snapshot));
+}
+
+void Engine::shape_rendered(const SoundShaper::Job& job, std::shared_ptr<const Sample> rendered)
+{
+    std::lock_guard lock(shape_mutex_);
+    if (base_ == nullptr || base_->zone.source != job.source) {
+        return; // the zone plays something else now: dropped (freed here)
+    }
+    rendered_source_ = job.source;
+    rendered_shape_ = job.shape;
+    rendered_ = std::move(rendered);
+    if (playing_ != nullptr && playing_source_ == job.source && playing_shape_.same_render(requested_)) {
+        return; // what plays already is what was asked for (e.g. back to an earlier setting)
+    }
+    publish_shaped_locked(rendered_, rendered_shape_);
+}
+
+Engine::ShapeStatus Engine::shape_status() const
+{
+    ShapeStatus s;
+    s.renders = shaper_->stats();
+    std::lock_guard lock(shape_mutex_);
+    s.shaping = base_ != nullptr;
+    s.requested = requested_;
+    s.playing = playing_shape_;
+    s.up_to_date = s.shaping && playing_ != nullptr && playing_source_ == base_->zone.source &&
+                   playing_shape_.same_render(requested_);
+    return s;
+}
+
+std::shared_ptr<const Sample> Engine::playing_sound() const
+{
+    std::lock_guard lock(shape_mutex_);
+    return playing_;
 }
 
 void Engine::render(float* const* outputs, std::uint32_t channels, std::uint32_t frames) noexcept
@@ -180,6 +271,8 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
     drain_commands();
 
     const TransportState at_start = clock_->state();
+    tempo_bpm_.store(at_start.tempo_bpm, std::memory_order_relaxed);
+    beats_per_bar_.store(at_start.beats_per_bar, std::memory_order_relaxed);
     post(Event::make_playhead(at_start.sample_position, at_start.beat_position, sample_time_));
     post_input_levels(inputs, in_channels, out_offset, frames);
 

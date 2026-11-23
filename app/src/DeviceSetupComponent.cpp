@@ -1,6 +1,8 @@
 #include "DeviceSetupComponent.h"
 
 #include <pun/engine/input_mapping.hpp>
+#include <pun/engine/sound_shape.hpp>
+#include <pun/platform/test_tone.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -120,6 +122,36 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
     play_.setFont(mono);
     addAndMakeVisible(play_);
 
+    // Shape (issue #11): the test sound the app published, kept here whole;
+    // a change republishes it with source + shape (the engine renders).
+    sound_ = *platform::make_test_tone_snapshot();
+    sound_.zone.source = sound_.zone.sample;
+    const auto source_frames = sound_.zone.source->frames();
+    shape_title_.setText("Shape (test sound): S, E (frames), time", juce::dontSendNotification);
+    shape_title_.setFont(mono);
+    addAndMakeVisible(shape_title_);
+    start_.setText("0", false);
+    end_.setText(juce::String(static_cast<juce::int64>(source_frames)), false);
+    time_mode_.addItem("Bars", 1);
+    time_mode_.addItem("Seconds", 2);
+    time_mode_.addItem("Speed x", 3);
+    time_mode_.setSelectedId(1, juce::dontSendNotification); // bars by default (ADR 0026)
+    const double length_seconds = static_cast<double>(source_frames) / sound_.zone.source->sample_rate();
+    time_value_.setText(
+        juce::String(length_seconds * engine_.tempo_bpm() / 60.0 / static_cast<double>(engine_.beats_per_bar()), 3),
+        false);
+    for (auto* editor : {&start_, &end_, &time_value_}) {
+        editor->setFont(mono);
+        editor->onReturnKey = [this] { apply_shape(); };
+        editor->onFocusLost = [this] { apply_shape(); };
+        addAndMakeVisible(*editor);
+    }
+    time_mode_.onChange = [this] { apply_shape(); };
+    addAndMakeVisible(time_mode_);
+    shape_readout_.setFont(mono);
+    shape_readout_.setJustificationType(juce::Justification::topLeft);
+    addAndMakeVisible(shape_readout_);
+
     // Clicking the window's background takes keyboard focus back from the
     // selector's lists, so the arrow keys shift the octave again.
     setWantsKeyboardFocus(true);
@@ -148,6 +180,16 @@ void DeviceSetupComponent::resized()
 {
     auto area = getLocalBounds().reduced(8);
     play_.setBounds(area.removeFromBottom(80));
+    area.removeFromBottom(8);
+    shape_readout_.setBounds(area.removeFromBottom(22));
+    {
+        auto row = area.removeFromBottom(26);
+        shape_title_.setBounds(row.removeFromLeft(340));
+        start_.setBounds(row.removeFromLeft(80).reduced(2, 0));
+        end_.setBounds(row.removeFromLeft(80).reduced(2, 0));
+        time_mode_.setBounds(row.removeFromLeft(100).reduced(2, 0));
+        time_value_.setBounds(row.removeFromLeft(80).reduced(2, 0));
+    }
     area.removeFromBottom(8);
     meter_.setBounds(area.removeFromBottom(64));
     area.removeFromBottom(8);
@@ -248,6 +290,43 @@ void DeviceSetupComponent::update_status()
     }
     status_.setText(text, juce::dontSendNotification);
     update_play_text();
+    update_shape_text();
+}
+
+void DeviceSetupComponent::apply_shape()
+{
+    engine::SoundShape shape = sound_.zone.shape;
+    shape.start = start_.getText().getLargeIntValue();
+    shape.end = end_.getText().getLargeIntValue();
+    const double value = time_value_.getText().getDoubleValue();
+    const int mode = time_mode_.getSelectedId();
+    shape.mode = mode == 1 ? engine::TimeMode::bars : mode == 2 ? engine::TimeMode::seconds : engine::TimeMode::speed;
+    (mode == 1 ? shape.bars : mode == 2 ? shape.seconds : shape.speed) = value;
+    // A duration in bars is taken at the tempo now (ADR 0026).
+    shape.tempo_bpm = engine_.tempo_bpm();
+    shape.beats_per_bar = engine_.beats_per_bar();
+    if (shape == sound_.zone.shape) {
+        return;
+    }
+    sound_.zone.shape = shape;
+    engine_.publish(std::make_unique<engine::ProjectSnapshot>(sound_));
+}
+
+void DeviceSetupComponent::update_shape_text()
+{
+    const auto s = engine_.shape_status();
+    const engine::ShapeReadout r = s.shaping ? s.requested : engine::read_shape(*sound_.zone.source, sound_.zone.shape);
+    juce::String text;
+    text << "Speed " << juce::String(r.speed, 3) << "x    Duration " << juce::String(r.bars, 2) << " bars, "
+         << juce::String(r.seconds, 2) << " s    Pitch " << (r.semitones >= 0.0 ? "+" : "")
+         << juce::String(r.semitones, 2) << " ST    ";
+    if (s.shaping) {
+        text << (s.up_to_date ? "ready" : "rendering") << " (last render "
+             << juce::String(1000.0 * s.renders.last_render_seconds, 1) << " ms, "
+             << static_cast<juce::int64>(s.renders.renders) << " renders, "
+             << static_cast<juce::int64>(s.renders.coalesced) << " coalesced)";
+    }
+    shape_readout_.setText(text, juce::dontSendNotification);
 }
 
 void DeviceSetupComponent::update_play_text()

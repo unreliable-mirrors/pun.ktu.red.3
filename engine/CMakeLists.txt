@@ -14,6 +14,8 @@ add_library(engine STATIC
     src/voice_pool.cpp
     src/pitch_shifter.cpp
     src/pitch_cache.cpp
+    src/sound_shape.cpp
+    src/sound_shaper.cpp
     src/input_mapping.cpp)
 add_library(pun::engine ALIAS engine)
 

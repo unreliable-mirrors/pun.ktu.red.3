@@ -57,6 +57,21 @@
 // holds the same way while a voice plays a copy from one. A note on a key
 // that has no current copy is reported to the cache (rendered next); if it
 // is not sounded either, a key_not_cached event is posted.
+//
+// Shaping (issue #11, ADR 0024): a zone with a `source` plays it trimmed and
+// varispeeded by its SoundShape. publish() resolves the shape (read_shape);
+// if it needs a render it is handed to the SoundShaper, which renders on its
+// own thread, coalescing (only the latest setting is rendered), and the
+// engine then publishes the snapshot again with the rendered sound as
+// `zone.sample`. Until then the zone keeps playing the last render of the
+// same source (with the snapshot's other changes live at once); a new
+// source with a shape is published only once its render is ready. A render
+// that lands after newer settings is still published (closer to them than
+// what plays), unless what plays already is what was asked for. Sounding
+// notes keep their sample (held snapshots, as above); new notes use the new
+// one, and the pitch cache starts over for it (a new sound). Snapshots are
+// published from the control thread and the shaper's thread, one at a time
+// (a lock on the writer side; never the audio thread).
 
 #include <pun/engine/audio_thread_guard.hpp>
 #include <pun/engine/clock.hpp>
@@ -66,6 +81,7 @@
 #include <pun/engine/pitch_cache.hpp>
 #include <pun/engine/project_snapshot.hpp>
 #include <pun/engine/snapshot_exchange.hpp>
+#include <pun/engine/sound_shaper.hpp>
 #include <pun/engine/voice_pool.hpp>
 
 #include <atomic>
@@ -96,6 +112,8 @@ struct EngineConfig {
     // The pitch cache (issue #9, ADR 0027): background thread, range, render
     // quality.
     PitchCacheSettings pitch_cache;
+    // The shaped-sound renderer (issue #11): background thread or manual.
+    SoundShaperSettings sound_shaper;
 
     // Transport clock to follow instead of the engine's own InternalClock
     // (a host or external sync clock). Not owned; must outlive the engine.
@@ -160,6 +178,34 @@ public:
     // Control thread. The engine picks it up at the start of a block. Tells
     // the pitch cache the zone's sound first (a change invalidates it).
     void publish(std::unique_ptr<const ProjectSnapshot> snapshot);
+
+    // Shaping (issue #11). What was asked for and what plays.
+    struct ShapeStatus {
+        bool shaping = false;         // the last published zone has a source
+        ShapeReadout requested;       // its shape, resolved (the readouts to show)
+        ShapeReadout playing;         // the shape of the sound last published to the voices
+        bool up_to_date = false;      // playing is what was requested
+        SoundShaper::Stats renders;   // renders, coalesced requests, render times
+    };
+    // Control thread.
+    [[nodiscard]] ShapeStatus shape_status() const;
+    // Control thread: the sound last published to the voices (diagnostics,
+    // tests). Holding it keeps it alive.
+    [[nodiscard]] std::shared_ptr<const Sample> playing_sound() const;
+    // Not the audio thread; only with SoundShaperSettings::background off:
+    // renders the waiting shape on this thread and publishes it. False if
+    // there was none.
+    bool render_shape_next() { return shaper_->render_next(); }
+    // Control thread: waits until no shape waits or renders; true if idle.
+    bool wait_for_shape(std::chrono::milliseconds timeout) { return shaper_->wait_until_idle(timeout); }
+
+    // Any thread: the transport tempo as last seen by the audio thread (for
+    // a duration in bars, which records the tempo when it is set; ADR 0026).
+    [[nodiscard]] double tempo_bpm() const noexcept { return tempo_bpm_.load(std::memory_order_relaxed); }
+    [[nodiscard]] std::uint32_t beats_per_bar() const noexcept
+    {
+        return beats_per_bar_.load(std::memory_order_relaxed);
+    }
 
     // Control thread. Keys the pitch cache renders after the keys being
     // played (a stand-in for the keys in the track's clips; issue #9).
@@ -234,6 +280,11 @@ private:
     void post(const Event& event) noexcept;
     void post_transport(std::int64_t now) noexcept;
 
+    // Shaping; with shape_mutex_ held.
+    void publish_locked(std::unique_ptr<const ProjectSnapshot> snapshot);
+    void publish_shaped_locked(std::shared_ptr<const Sample> sound, const ShapeReadout& shape);
+    void shape_rendered(const SoundShaper::Job& job, std::shared_ptr<const Sample> rendered);
+
     AudioThreadGuard guard_;
     InternalClock internal_clock_;
     Clock* clock_;
@@ -273,6 +324,24 @@ private:
 
     std::atomic<std::uint64_t> dropped_events_{0};
     std::atomic<std::uint64_t> schedule_overflows_{0};
+    std::atomic<double> tempo_bpm_{120.0};
+    std::atomic<std::uint32_t> beats_per_bar_{4};
+
+    // Shaping (issue #11). Writer side of the snapshot exchange: publish()
+    // and the shaper's done callback, one at a time.
+    mutable Mutex shape_mutex_;
+    std::unique_ptr<const ProjectSnapshot> base_; // last published by the caller, if its zone has a source
+    ShapeReadout requested_;                       // base_'s shape, resolved
+    std::shared_ptr<const Sample> rendered_source_; // the last render: from this source,
+    ShapeReadout rendered_shape_;                   // with this shape,
+    std::shared_ptr<const Sample> rendered_;        // this sound
+    std::shared_ptr<const Sample> playing_source_;  // what the voices were last given
+    ShapeReadout playing_shape_;
+    std::shared_ptr<const Sample> playing_;
+    // Last: stopped first (its callback publishes through everything above).
+    std::unique_ptr<SoundShaper> shaper_;
 };
+
+static_assert(std::atomic<double>::is_always_lock_free, "the audio thread stores the tempo");
 
 } // namespace pun::engine

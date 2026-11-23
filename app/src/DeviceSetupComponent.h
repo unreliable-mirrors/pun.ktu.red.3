@@ -4,12 +4,14 @@
 // utility window, not product UI: JUCE's device selector (driver type,
 // devices, rate, buffer size, input and output channels), the reported
 // latency, the engine's CPU load, an input level meter, the MIDI inputs
-// and what the computer keyboard plays. Message thread only; it drains the
-// engine's events.
+// and what the computer keyboard plays, and minimal shape controls for the
+// test sound (issue #11: S, E, speed or duration, the readouts). Message
+// thread only; it drains the engine's events.
 
 #include <pun/engine/engine.hpp>
 #include <pun/platform/audio_device_adapter.hpp>
 #include <pun/platform/input_manager.hpp>
+#include <pun/engine/project_snapshot.hpp>
 
 #include <juce_audio_utils/juce_audio_utils.h>
 
@@ -70,6 +72,8 @@ private:
     void drain_events();
     void update_status();
     void update_play_text();
+    void apply_shape();
+    void update_shape_text();
 
     engine::Engine& engine_;
     platform::AudioDeviceAdapter& adapter_;
@@ -82,6 +86,15 @@ private:
     juce::Label status_;
     InputMeter meter_;
     juce::Label play_;
+
+    // Shape (issue #11): the test sound kept whole as the zone's source.
+    engine::ProjectSnapshot sound_;
+    juce::Label shape_title_;
+    juce::TextEditor start_;
+    juce::TextEditor end_;
+    juce::ComboBox time_mode_;
+    juce::TextEditor time_value_;
+    juce::Label shape_readout_;
 };
 
 } // namespace pun::app

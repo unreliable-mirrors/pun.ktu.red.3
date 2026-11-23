@@ -18,6 +18,7 @@
 #include <pun/engine/amp_envelope.hpp>
 #include <pun/engine/resampler.hpp>
 #include <pun/engine/sample.hpp>
+#include <pun/engine/sound_shape.hpp>
 
 #include <cstdint>
 #include <memory>
@@ -32,8 +33,18 @@ namespace pun::engine {
 // keeping its duration: from the pitch cache's copy for that key if there
 // is one (pitch_cache.hpp), else through a live shifter if the zone may play
 // un-cached keys, else not at all (see VoicePool::note_on).
+//
+// Shaping (issue #11, ADR 0024 steps 2-3): with `source` set, the zone plays
+// the source trimmed and varispeeded by `shape`. The source stays whole; the
+// Engine renders the shaped sound off the audio thread and publishes the
+// snapshot with `sample` set to it (the caller's `sample` is ignored then)
+// and `shape_readout` describing it. Without `source`, `sample` plays as
+// given (and `shape` is ignored).
 struct SamplerZone {
-    std::shared_ptr<const Sample> sample; // nullptr: notes are silent
+    std::shared_ptr<const Sample> sample; // the playable sound; nullptr: notes are silent
+    std::shared_ptr<const Sample> source; // the sound as recorded or loaded, kept whole (nullptr: no shaping)
+    SoundShape shape;                     // trim and time applied to `source`
+    ShapeReadout shape_readout;           // set by the Engine: what `sample` is (trim, speed, readouts)
     std::uint8_t root_key = 60;           // the note that plays the sample at its own pitch
     double fine_tune_cents = 0.0;         // + raises the pitch
     AmpEnvelopeSettings amp;

@@ -36,6 +36,7 @@ pun_add_test_suite(tests_fast fast
     fast/resampler_test.cpp
     fast/sampler_test.cpp
     fast/snapshot_exchange_test.cpp
+    fast/sound_shape_test.cpp
     fast/spsc_queue_test.cpp
     fast/version_test.cpp)
 
@@ -44,6 +45,7 @@ pun_add_test_suite(tests_slow slow
     slow/render_benchmark_test.cpp
     slow/sampler_stress_test.cpp
     slow/snapshot_exchange_stress_test.cpp
+    slow/sound_shape_benchmark_test.cpp
     slow/spsc_queue_stress_test.cpp
     support/benchmark.cpp)
 
