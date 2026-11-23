@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cassert>
+#include <cmath>
 #include <mutex>
 #include <stdexcept>
 #include <utility>
@@ -20,14 +21,19 @@ Engine::Engine(const EngineConfig& config)
       pool_(config.voices, config.steal_fade_slots, config.live_shifters, config.pitch_shifter),
       // One per voice slot (each slot pins at most one snapshot) plus room
       // for a couple that wait on a full retire queue.
-      held_capacity_(pool_.voice_count() + pool_.fade_slot_count() + 2)
+      held_capacity_(pool_.voice_count() + pool_.fade_slot_count() + 2),
+      key_events_(64)
 {
     held_ = std::make_unique<const ProjectSnapshot*[]>(held_capacity_);
     held_sets_ = std::make_unique<const PitchSet*[]>(held_capacity_);
+    analyzer_ = std::make_unique<KeyAnalyzer>(
+        [this](const KeyAnalyzer::Job& job, const PitchDetection& result) { key_analysed(job, result); },
+        config.key_analyzer);
     housekeeping_ = std::make_unique<HousekeepingThread>(
         [this] {
             exchange_.collect();
             cache_.collect();
+            (void)apply_pending_root(); // a note taken by SET ROOT
         },
                                                          config.housekeeping_period);
     shaper_ = std::make_unique<SoundShaper>(
@@ -40,7 +46,9 @@ Engine::Engine(const EngineConfig& config)
 
 Engine::~Engine()
 {
+    closing_.store(true); // no more roots applied from the analyser or housekeeping
     shaper_.reset(); // no more publishes from its thread
+    analyzer_.reset();
     housekeeping_.reset(); // stop and run the last collect() before exchange_ goes
     for (std::size_t i = 0; i < held_count_; ++i) {
         delete held_[i];
@@ -66,6 +74,7 @@ void Engine::prepare(double sample_rate, std::uint32_t max_block_size)
     beats_per_bar_.store(clock_->state().beats_per_bar, std::memory_order_relaxed);
     posted_voice_count_ = 0;
     keys_not_cached_ = 0;
+    swallowed_.fill(false);
     schedule_count_ = 0;
     sample_time_ = 0;
     sample_rate_ = sample_rate;
@@ -81,6 +90,9 @@ void Engine::publish(std::unique_ptr<const ProjectSnapshot> snapshot)
     std::unique_ptr<const ProjectSnapshot> replaced; // freed after the lock
     std::lock_guard lock(shape_mutex_);
     const std::shared_ptr<const Sample>& source = snapshot->zone.source;
+    if (base_ == nullptr || base_->zone.source != source) {
+        reset_key_locked(); // a new sound: its root starts over (a root by hand too)
+    }
     if (source == nullptr) {
         replaced = std::move(base_);
         shaper_->cancel();
@@ -127,7 +139,185 @@ void Engine::publish_shaped_locked(std::shared_ptr<const Sample> sound, const Sh
     playing_source_ = base_->zone.source;
     playing_shape_ = shape;
     playing_ = std::move(sound);
+    const Root root = root_locked();
+    snapshot->zone.root_key = root.note;
+    snapshot->zone.fine_tune_cents = root.cents == 0.0 ? 0.0 : -root.cents;
+    published_note_ = snapshot->zone.root_key;
+    published_fine_ = snapshot->zone.fine_tune_cents;
+    if (playing_ != analysed_) {
+        analysed_ = playing_; // a new sound: find its key (the root above stays until then)
+        analyzing_ = true;
+        analyzer_->request(KeyAnalyzer::Job{playing_, playing_source_, shape.semitones});
+    }
     publish_locked(std::move(snapshot));
+    post_key_locked();
+}
+
+Engine::Root Engine::root_locked() const noexcept
+{
+    if (by_hand_) {
+        // Varispeed moves the pitch by exactly its semitones.
+        const double pitch = hand_pitch_ + (playing_shape_.semitones - hand_semitones_);
+        const double note = std::clamp(std::round(pitch), 0.0, 127.0);
+        return {static_cast<std::uint8_t>(note), (pitch - note) * 100.0, RootOrigin::by_hand};
+    }
+    if (detected_) {
+        if (detection_.known) {
+            // Whole cents: a perfectly tuned sound keeps its root playing as is.
+            return {detection_.note, std::round(detection_.cents), RootOrigin::detected};
+        }
+        return {60, 0.0, RootOrigin::unknown}; // plays at its own pitch on C3
+    }
+    if (base_ != nullptr) {
+        return {static_cast<std::uint8_t>(base_->zone.root_key & 127), -base_->zone.fine_tune_cents,
+                RootOrigin::given};
+    }
+    return {60, 0.0, RootOrigin::given};
+}
+
+void Engine::reset_key_locked()
+{
+    analyzer_->cancel();
+    analysed_ = nullptr;
+    analyzing_ = false;
+    detected_ = false;
+    detection_ = PitchDetection{};
+    by_hand_ = false;
+    key_posted_ = false;
+}
+
+void Engine::republish_root_locked()
+{
+    if (base_ == nullptr || playing_ == nullptr || playing_source_ != base_->zone.source) {
+        return;
+    }
+    const Root root = root_locked();
+    const double fine = root.cents == 0.0 ? 0.0 : -root.cents;
+    if (root.note == published_note_ && fine == published_fine_) {
+        post_key_locked(); // the origin may have changed
+        return;
+    }
+    publish_shaped_locked(playing_, playing_shape_);
+}
+
+bool Engine::set_root_locked(double pitch)
+{
+    if (base_ == nullptr || playing_ == nullptr || !std::isfinite(pitch)) {
+        return false;
+    }
+    by_hand_ = true;
+    hand_pitch_ = std::clamp(pitch, 0.0, 127.0);
+    hand_semitones_ = playing_shape_.semitones;
+    republish_root_locked();
+    return true;
+}
+
+void Engine::post_key_locked() noexcept
+{
+    if (base_ == nullptr) {
+        return;
+    }
+    const Root root = root_locked();
+    KeyEvent k{};
+    k.root_note = root.note;
+    k.origin = root.origin;
+    k.analyzing = analyzing_;
+    k.detected = detected_ && detection_.known;
+    k.root_cents = static_cast<float>(root.cents);
+    k.confidence = detected_ ? static_cast<float>(detection_.confidence) : 0.0f;
+    if (key_posted_ && k.root_note == posted_key_.root_note && k.origin == posted_key_.origin &&
+        k.analyzing == posted_key_.analyzing && k.detected == posted_key_.detected &&
+        k.root_cents == posted_key_.root_cents && k.confidence == posted_key_.confidence) {
+        return;
+    }
+    posted_key_ = k;
+    key_posted_ = true;
+    if (!key_events_.try_push(Event::make_key(k))) {
+        dropped_events_.fetch_add(1, std::memory_order_relaxed);
+    }
+}
+
+void Engine::key_analysed(const KeyAnalyzer::Job& job, const PitchDetection& result)
+{
+    std::lock_guard lock(shape_mutex_);
+    if (closing_.load() || base_ == nullptr || base_->zone.source != job.source) {
+        return; // the zone plays another sound now
+    }
+    // A result for an older render of the same source is still applied
+    // (closer than what plays); the newer one follows.
+    detected_ = true;
+    detection_ = result;
+    analyzing_ = job.sound != analysed_;
+    if (by_hand_) {
+        post_key_locked(); // the root by hand stays
+        return;
+    }
+    republish_root_locked();
+}
+
+Engine::KeyStatus Engine::key_status() const
+{
+    KeyStatus s;
+    s.analyses = analyzer_->stats();
+    s.set_root_armed = set_root_armed_.load(std::memory_order_acquire);
+    std::lock_guard lock(shape_mutex_);
+    if (base_ == nullptr) {
+        return s;
+    }
+    const Root root = root_locked();
+    s.keyed = true;
+    s.analyzing = analyzing_;
+    s.origin = root.origin;
+    s.root_note = root.note;
+    s.root_cents = root.cents;
+    s.detected = detected_;
+    s.detection = detection_;
+    return s;
+}
+
+bool Engine::set_root(std::uint8_t note, double cents)
+{
+    std::lock_guard lock(shape_mutex_);
+    return set_root_locked(static_cast<double>(note & 127) + cents / 100.0);
+}
+
+bool Engine::nudge_root(int semitones)
+{
+    std::lock_guard lock(shape_mutex_);
+    const Root root = root_locked();
+    return set_root_locked(static_cast<double>(root.note + semitones) + root.cents / 100.0);
+}
+
+bool Engine::set_root_cents(double cents)
+{
+    std::lock_guard lock(shape_mutex_);
+    const Root root = root_locked();
+    return set_root_locked(static_cast<double>(root.note) + cents / 100.0);
+}
+
+bool Engine::clear_root()
+{
+    std::lock_guard lock(shape_mutex_);
+    if (!by_hand_) {
+        return false;
+    }
+    by_hand_ = false;
+    republish_root_locked();
+    return true;
+}
+
+bool Engine::apply_pending_root()
+{
+    if (closing_.load()) {
+        return false;
+    }
+    const int note = pending_root_note_.exchange(-1, std::memory_order_acquire);
+    if (note < 0) {
+        return false;
+    }
+    std::lock_guard lock(shape_mutex_);
+    const Root root = root_locked();
+    return set_root_locked(static_cast<double>(note) + root.cents / 100.0);
 }
 
 void Engine::shape_rendered(const SoundShaper::Job& job, std::shared_ptr<const Sample> rendered)
@@ -371,6 +561,16 @@ void Engine::apply(const Command& command, const ProjectSnapshot* snapshot, cons
 {
     switch (command.type) {
     case CommandType::note_on:
+        if (set_root_armed_.load(std::memory_order_relaxed) &&
+            set_root_armed_.exchange(false, std::memory_order_acq_rel)) {
+            // SET ROOT: this note becomes the root (applied off this thread)
+            // and is not sounded; nor is its note off.
+            const auto note = static_cast<std::uint8_t>(command.payload.note_on.note & 127);
+            swallowed_[note] = true;
+            pending_root_note_.store(note, std::memory_order_release);
+            post(Event::make_root_set(note, now));
+            break;
+        }
         if (snapshot != nullptr) {
             const std::uint8_t note = command.payload.note_on.note;
             const KeySource source =
@@ -384,9 +584,15 @@ void Engine::apply(const Command& command, const ProjectSnapshot* snapshot, cons
             }
         }
         break;
-    case CommandType::note_off:
+    case CommandType::note_off: {
+        const auto note = static_cast<std::uint8_t>(command.payload.note_off.note & 127);
+        if (swallowed_[note]) {
+            swallowed_[note] = false; // the SET ROOT note's own note off
+            break;
+        }
         pool_.note_off(command.payload.note_off.note);
         break;
+    }
     case CommandType::set_parameter:
         break; // no processor parameters yet
     case CommandType::transport: {

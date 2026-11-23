@@ -31,6 +31,7 @@ pun_add_test_suite(tests_fast fast
     fast/engine_input_test.cpp
     fast/engine_isolation_test.cpp
     fast/input_mapping_test.cpp
+    fast/key_detect_test.cpp
     fast/offline_harness_test.cpp
     fast/pitch_shift_test.cpp
     fast/resampler_test.cpp
@@ -42,6 +43,7 @@ pun_add_test_suite(tests_fast fast
 
 pun_add_test_suite(tests_slow slow
     slow/engine_render_stress_test.cpp
+    slow/key_detect_benchmark_test.cpp
     slow/render_benchmark_test.cpp
     slow/sampler_stress_test.cpp
     slow/snapshot_exchange_stress_test.cpp

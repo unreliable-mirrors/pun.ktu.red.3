@@ -72,18 +72,40 @@
 // one, and the pitch cache starts over for it (a new sound). Snapshots are
 // published from the control thread and the shaper's thread, one at a time
 // (a lock on the writer side; never the audio thread).
+//
+// Key note (issue #12, ADR 0024 step 4): each new sound a zone with a source
+// plays (every render, and the source as is) is handed to the KeyAnalyzer,
+// which detects its pitch on its own thread, coalescing like the shaper.
+// Until the result lands the old root stays and notes keep playing; then the
+// snapshot is published again with the detected root (root_key = the
+// nearest note, fine_tune_cents = minus the sound's cents rounded to whole
+// cents, so every key, the root included, plays in tune), or C3 (60) at no
+// fine tune when the detection is unknown. Before the first result, the
+// zone's own root_key / fine_tune_cents are used. A root set by hand
+// (set_root, nudge_root, set_root_cents, SET ROOT) wins over every later
+// detection until the zone's source changes; it moves with the varispeed
+// (a speed change of +7.02 ST moves it by +7.02 ST), since that is exactly
+// how the pitch moves. Zones without a source keep the root they were given.
+//
+// SET ROOT (arm_set_root): the next note on, wherever it comes from, is
+// not sounded (nor its note off); the audio thread posts root_set and
+// leaves the mode, and the housekeeping thread (or apply_pending_root())
+// makes that note the root, keeping the cents in effect. Key changes are
+// posted as key events, on a second queue that pop_event() also drains.
 
 #include <pun/engine/audio_thread_guard.hpp>
 #include <pun/engine/clock.hpp>
 #include <pun/engine/command.hpp>
 #include <pun/engine/event.hpp>
 #include <pun/engine/housekeeping_thread.hpp>
+#include <pun/engine/key_analyzer.hpp>
 #include <pun/engine/pitch_cache.hpp>
 #include <pun/engine/project_snapshot.hpp>
 #include <pun/engine/snapshot_exchange.hpp>
 #include <pun/engine/sound_shaper.hpp>
 #include <pun/engine/voice_pool.hpp>
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
@@ -114,6 +136,8 @@ struct EngineConfig {
     PitchCacheSettings pitch_cache;
     // The shaped-sound renderer (issue #11): background thread or manual.
     SoundShaperSettings sound_shaper;
+    // The key analyser (issue #12): background thread or manual, detection settings.
+    KeyAnalyzerSettings key_analyzer;
 
     // Transport clock to follow instead of the engine's own InternalClock
     // (a host or external sync clock). Not owned; must outlive the engine.
@@ -199,6 +223,40 @@ public:
     // Control thread: waits until no shape waits or renders; true if idle.
     bool wait_for_shape(std::chrono::milliseconds timeout) { return shaper_->wait_until_idle(timeout); }
 
+    // Key note (issue #12; see the top of this file).
+    struct KeyStatus {
+        bool keyed = false;           // the zone has a source: its root is detected or set by hand
+        bool analyzing = false;       // an analysis of the sound playing (or a newer one) is on its way
+        RootOrigin origin = RootOrigin::given;
+        std::uint8_t root_note = 60;  // the root in effect
+        double root_cents = 0.0;      // the sound's pitch above it (the zone's fine tune is minus this)
+        bool detected = false;        // an analysis has landed for this source
+        PitchDetection detection;     // the last one
+        bool set_root_armed = false;  // SET ROOT waits for a note
+        KeyAnalyzer::Stats analyses;
+    };
+    // Control thread.
+    [[nodiscard]] KeyStatus key_status() const;
+    // Control thread. The root by hand: `note` and the sound's pitch above
+    // it in cents. False (nothing done) unless a zone with a source plays.
+    bool set_root(std::uint8_t note, double cents = 0.0);
+    // - / + by semitones, keeping the cents in effect.
+    bool nudge_root(int semitones);
+    // Fine: the cents above the root note in effect.
+    bool set_root_cents(double cents);
+    // Back to the detected root.
+    bool clear_root();
+    // Any thread but the audio thread: SET ROOT on / off.
+    void arm_set_root(bool armed) noexcept { set_root_armed_.store(armed, std::memory_order_release); }
+    // Not the audio thread: applies a note taken by SET ROOT now (the
+    // housekeeping thread does it within a period otherwise). False if none.
+    bool apply_pending_root();
+    // Not the audio thread; only with KeyAnalyzerSettings::background off:
+    // analyses the waiting sound on this thread and applies it. False if none.
+    bool analyze_key_next() { return analyzer_->analyze_next(); }
+    // Control thread: waits until no analysis waits or runs; true if idle.
+    bool wait_for_key(std::chrono::milliseconds timeout) { return analyzer_->wait_until_idle(timeout); }
+
     // Any thread: the transport tempo as last seen by the audio thread (for
     // a duration in bars, which records the tempo when it is set; ADR 0026).
     [[nodiscard]] double tempo_bpm() const noexcept { return tempo_bpm_.load(std::memory_order_relaxed); }
@@ -216,8 +274,12 @@ public:
     // Not from the audio thread.
     [[nodiscard]] PitchCache& pitch_cache() noexcept { return cache_; }
 
-    // Control thread. False when there is no event.
-    [[nodiscard]] bool pop_event(Event& event) noexcept { return events_.try_pop(event); }
+    // Control thread. False when there is no event. Audio-thread events
+    // first, then key events (their own queue: not posted by the audio thread).
+    [[nodiscard]] bool pop_event(Event& event) noexcept
+    {
+        return events_.try_pop(event) || key_events_.try_pop(event);
+    }
 
     [[nodiscard]] bool is_prepared() const noexcept { return prepared_; }
     [[nodiscard]] double sample_rate() const noexcept { return sample_rate_; }
@@ -285,6 +347,19 @@ private:
     void publish_shaped_locked(std::shared_ptr<const Sample> sound, const ShapeReadout& shape);
     void shape_rendered(const SoundShaper::Job& job, std::shared_ptr<const Sample> rendered);
 
+    // Key note; with shape_mutex_ held unless noted.
+    struct Root {
+        std::uint8_t note;
+        double cents; // the sound's pitch above `note`
+        RootOrigin origin;
+    };
+    [[nodiscard]] Root root_locked() const noexcept;
+    void reset_key_locked();
+    bool set_root_locked(double pitch);
+    void republish_root_locked();
+    void post_key_locked() noexcept;
+    void key_analysed(const KeyAnalyzer::Job& job, const PitchDetection& result); // takes the lock
+
     AudioThreadGuard guard_;
     InternalClock internal_clock_;
     Clock* clock_;
@@ -338,6 +413,25 @@ private:
     std::shared_ptr<const Sample> playing_source_;  // what the voices were last given
     ShapeReadout playing_shape_;
     std::shared_ptr<const Sample> playing_;
+    // Key note (issue #12).
+    EventQueue key_events_;                        // key events; pushed with shape_mutex_ held
+    std::shared_ptr<const Sample> analysed_;       // the last sound handed to the analyser
+    bool analyzing_ = false;                       // its result has not landed
+    bool detected_ = false;                        // a result landed for this source
+    PitchDetection detection_;                     // the last one
+    bool by_hand_ = false;                         // the root was set by hand for this source
+    double hand_pitch_ = 0.0;                      // its pitch (fractional note)
+    double hand_semitones_ = 0.0;                  // the varispeed it was set at
+    std::uint8_t published_note_ = 0;              // the root last published
+    double published_fine_ = 0.0;
+    KeyEvent posted_key_{};                        // the last key event
+    bool key_posted_ = false;
+    std::atomic<bool> set_root_armed_{false};
+    std::atomic<int> pending_root_note_{-1};       // taken by SET ROOT, not applied yet
+    std::atomic<bool> closing_{false};
+    std::array<bool, 128> swallowed_{};            // audio thread: SET ROOT notes whose note off is dropped
+    // Stopped after the shaper (which requests analyses), before housekeeping.
+    std::unique_ptr<KeyAnalyzer> analyzer_;
     // Last: stopped first (its callback publishes through everything above).
     std::unique_ptr<SoundShaper> shaper_;
 };

@@ -5,7 +5,8 @@
 // devices, rate, buffer size, input and output channels), the reported
 // latency, the engine's CPU load, an input level meter, the MIDI inputs
 // and what the computer keyboard plays, and minimal shape controls for the
-// test sound (issue #11: S, E, speed or duration, the readouts). Message
+// test sound (issue #11: S, E, speed or duration, the readouts) and its
+// root (issue #12: readout, - / +, fine, SET ROOT). Message
 // thread only; it drains the engine's events.
 
 #include <pun/engine/engine.hpp>
@@ -74,6 +75,7 @@ private:
     void update_play_text();
     void apply_shape();
     void update_shape_text();
+    void update_root_text();
 
     engine::Engine& engine_;
     platform::AudioDeviceAdapter& adapter_;
@@ -95,6 +97,14 @@ private:
     juce::ComboBox time_mode_;
     juce::TextEditor time_value_;
     juce::Label shape_readout_;
+
+    // Root (issue #12).
+    juce::Label root_readout_;
+    juce::TextButton root_down_{"-"};
+    juce::TextButton root_up_{"+"};
+    juce::Label fine_label_;
+    juce::TextEditor fine_;
+    juce::TextButton set_root_{"SET ROOT"};
 };
 
 } // namespace pun::app

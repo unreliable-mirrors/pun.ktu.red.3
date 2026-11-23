@@ -29,6 +29,8 @@ enum class EventType : std::uint8_t {
     transport, // the transport started, stopped or changed tempo
     input_level, // per input channel, once per engine block that had inputs
     key_not_cached, // a note on a key with no pitch-cache copy, not sounded (issue #9, ADR 0027)
+    key,            // the zone's key note: analysing, detected, unknown or set by hand (issue #12)
+    root_set,       // SET ROOT took a played note as the root; the note was not sounded (issue #12)
 };
 
 struct VoiceCountEvent {
@@ -61,6 +63,30 @@ struct KeyNotCachedEvent {
     std::uint8_t note; // the key; the pitch cache renders it next
 };
 
+// Where the root in effect comes from (issue #12).
+enum class RootOrigin : std::uint8_t {
+    given,    // the zone's own root_key / fine_tune_cents (before the first analysis lands)
+    detected, // pitch detection on the shaped sound
+    unknown,  // detection was not confident: the sound plays at its own pitch on C3 (60)
+    by_hand,  // - / +, fine or SET ROOT; wins over detection until the source changes
+};
+
+// The key note of the zone's sound, posted when it or the analysis state
+// changes (the ANALYZING... -> KEY step of the post-take checklist, ADR
+// 0021, 0025). Not posted by the audio thread: sample_time is 0.
+struct KeyEvent {
+    std::uint8_t root_note;   // the root in effect
+    RootOrigin origin;
+    bool analyzing;           // an analysis of a newer sound is on its way
+    bool detected;            // the last analysis landed and was confident
+    float root_cents;         // the sound's pitch above root_note, in cents (the zone's fine tune is minus this)
+    float confidence;         // of the last analysis, 0..1 (0 before one)
+};
+
+struct RootSetEvent {
+    std::uint8_t note; // the note that became the root
+};
+
 struct Event {
     EventType type;
     std::int64_t sample_time;
@@ -71,6 +97,8 @@ struct Event {
         TransportEvent transport;
         InputLevelEvent input_level;
         KeyNotCachedEvent key_not_cached;
+        KeyEvent key;
+        RootSetEvent root_set;
     } payload;
 
     [[nodiscard]] static constexpr Event make_input_level(std::uint32_t channel, float peak,
@@ -85,6 +113,20 @@ struct Event {
     {
         Event e{EventType::key_not_cached, sample_time, {}};
         e.payload.key_not_cached = KeyNotCachedEvent{note};
+        return e;
+    }
+
+    [[nodiscard]] static constexpr Event make_key(const KeyEvent& key, std::int64_t sample_time = 0) noexcept
+    {
+        Event e{EventType::key, sample_time, {}};
+        e.payload.key = key;
+        return e;
+    }
+
+    [[nodiscard]] static constexpr Event make_root_set(std::uint8_t note, std::int64_t sample_time = 0) noexcept
+    {
+        Event e{EventType::root_set, sample_time, {}};
+        e.payload.root_set = RootSetEvent{note};
         return e;
     }
 

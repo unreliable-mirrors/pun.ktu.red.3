@@ -70,6 +70,7 @@ EngineConfig manual_engine()
 {
     EngineConfig config = pun::test::manual_pitch_cache();
     config.sound_shaper.background = false;
+    config.key_analyzer.background = false;
     return config;
 }
 

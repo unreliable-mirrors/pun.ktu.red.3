@@ -37,13 +37,14 @@ juce::StringArray active_input_names(juce::AudioDeviceManager& manager)
     return names;
 }
 
+// Note names with C3 = 60 (ADR 0021, issue #12).
 juce::String note_name(int note)
 {
     static const char* const names[] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
     if (note < 0 || note > 127) {
         return "-";
     }
-    return juce::String(names[note % 12]) + juce::String(note / 12 - 1);
+    return juce::String(names[note % 12]) + juce::String(note / 12 - 2);
 }
 
 juce::String describe(const engine::ControlEvent& e)
@@ -152,6 +153,25 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
     shape_readout_.setJustificationType(juce::Justification::topLeft);
     addAndMakeVisible(shape_readout_);
 
+    // Root (issue #12): detected after each shape change; by hand with
+    // - / +, the fine cents, or SET ROOT (the next key played).
+    root_readout_.setFont(mono);
+    addAndMakeVisible(root_readout_);
+    root_down_.onClick = [this] { (void)engine_.nudge_root(-1); };
+    root_up_.onClick = [this] { (void)engine_.nudge_root(+1); };
+    fine_label_.setText("Fine ct", juce::dontSendNotification);
+    fine_label_.setFont(mono);
+    fine_.setFont(mono);
+    fine_.setText("0", false);
+    fine_.onReturnKey = [this] { (void)engine_.set_root_cents(fine_.getText().getDoubleValue()); };
+    fine_.onFocusLost = fine_.onReturnKey;
+    set_root_.onClick = [this] { engine_.arm_set_root(!engine_.key_status().set_root_armed); };
+    for (auto* c : std::initializer_list<juce::Component*>{&root_down_, &root_up_, &fine_label_, &fine_, &set_root_}) {
+        addAndMakeVisible(*c);
+    }
+    // The test sound with its source, as is, so its key is detected now.
+    engine_.publish(std::make_unique<engine::ProjectSnapshot>(sound_));
+
     // Clicking the window's background takes keyboard focus back from the
     // selector's lists, so the arrow keys shift the octave again.
     setWantsKeyboardFocus(true);
@@ -181,6 +201,15 @@ void DeviceSetupComponent::resized()
     auto area = getLocalBounds().reduced(8);
     play_.setBounds(area.removeFromBottom(80));
     area.removeFromBottom(8);
+    {
+        auto row = area.removeFromBottom(26);
+        root_down_.setBounds(row.removeFromLeft(40).reduced(2, 0));
+        root_up_.setBounds(row.removeFromLeft(40).reduced(2, 0));
+        fine_label_.setBounds(row.removeFromLeft(70));
+        fine_.setBounds(row.removeFromLeft(60).reduced(2, 0));
+        set_root_.setBounds(row.removeFromLeft(160).reduced(2, 0));
+        root_readout_.setBounds(row.reduced(4, 0));
+    }
     shape_readout_.setBounds(area.removeFromBottom(22));
     {
         auto row = area.removeFromBottom(26);
@@ -226,6 +255,9 @@ void DeviceSetupComponent::drain_events()
             break;
         case engine::EventType::playhead:
         case engine::EventType::transport:
+        case engine::EventType::key_not_cached:
+        case engine::EventType::key:      // the readout polls key_status()
+        case engine::EventType::root_set: // ditto
             break;
         }
     }
@@ -291,6 +323,39 @@ void DeviceSetupComponent::update_status()
     status_.setText(text, juce::dontSendNotification);
     update_play_text();
     update_shape_text();
+    update_root_text();
+}
+
+void DeviceSetupComponent::update_root_text()
+{
+    const auto k = engine_.key_status();
+    set_root_.setButtonText(k.set_root_armed ? "PLAY A KEY..." : "SET ROOT");
+    set_root_.setToggleState(k.set_root_armed, juce::dontSendNotification);
+    juce::String text;
+    if (!k.keyed) {
+        text << "Root: -";
+    } else {
+        const int cents = static_cast<int>(std::lround(k.root_cents));
+        text << "ROOT " << note_name(k.root_note) << " " << (cents >= 0 ? "+" : "-")
+             << juce::String(std::abs(cents)).paddedLeft('0', 2) << " CT    ";
+        switch (k.origin) {
+        case engine::RootOrigin::given: text << "(given)"; break;
+        case engine::RootOrigin::detected:
+            text << "(detected, " << juce::String(juce::roundToInt(100.0 * k.detection.confidence)) << "%)";
+            break;
+        case engine::RootOrigin::unknown: text << "(unknown: plays on C3; SET ROOT?)"; break;
+        case engine::RootOrigin::by_hand: text << "(by hand)"; break;
+        }
+        if (k.analyzing) {
+            text << "    ANALYZING...";
+        } else if (k.detected) {
+            text << "    last analysis " << juce::String(1000.0 * k.analyses.last_seconds, 1) << " ms";
+        }
+        if (!fine_.hasKeyboardFocus(true)) {
+            fine_.setText(juce::String(k.root_cents, 1), false);
+        }
+    }
+    root_readout_.setText(text, juce::dontSendNotification);
 }
 
 void DeviceSetupComponent::apply_shape()
