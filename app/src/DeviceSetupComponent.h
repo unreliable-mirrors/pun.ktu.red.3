@@ -57,6 +57,14 @@ public:
     // Called after each timer tick with the readout (for the app's log).
     std::function<void()> on_tick;
 
+    // Called once, the first time the window paints (for the startup timings).
+    std::function<void()> on_first_paint;
+
+    void paint(juce::Graphics& g) override;
+
+    // Shows the adapter's status now (the device changed, or opening moved on).
+    void refresh_status() { update_status(); }
+
 private:
     void timerCallback() override;
     void drain_events();
@@ -68,6 +76,7 @@ private:
     platform::InputManager& inputs_;
     EngineReadout readout_;
     double window_start_ms_ = 0.0;
+    bool painted_ = false;
 
     juce::AudioDeviceSelectorComponent selector_;
     juce::Label status_;

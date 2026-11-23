@@ -5,14 +5,19 @@
 // tests).
 //
 // FakeDeviceType is a driver type with a list of named devices that a test
-// can change (to simulate unplugging) and can make fail to open. Its
+// can change (to simulate unplugging) and can make fail to open, or open
+// slowly (blocking, like an ASIO driver whose hardware is absent); it
+// counts how often each device was asked for. Its
 // devices never run a thread: a test drives the callback by calling
 // FakeAudioDevice::process, which goes through the AudioDeviceManager's own
 // callback handler exactly as a real driver would.
 
 #include <juce_audio_devices/juce_audio_devices.h>
 
+#include <chrono>
 #include <cstdint>
+#include <map>
+#include <thread>
 #include <vector>
 
 namespace pun::test {
@@ -144,6 +149,10 @@ public:
     juce::AudioIODevice* createDevice(const juce::String& output_name, const juce::String& input_name) override
     {
         const juce::String name = output_name.isNotEmpty() ? output_name : input_name;
+        ++creations_[name];
+        if (const auto slow = slow_.find(name); slow != slow_.end()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(slow->second));
+        }
         if (!devices_.contains(name) || failing_.contains(name)) {
             return nullptr; // "cannot open"
         }
@@ -151,6 +160,25 @@ public:
     }
 
     void fail_to_open(const juce::String& name) { failing_.add(name); }
+    void open_again(const juce::String& name) { failing_.removeString(name); }
+
+    // Opening (or failing to open) `name` blocks for `ms` milliseconds.
+    void slow_to_open(const juce::String& name, int ms) { slow_[name] = ms; }
+
+    // How often createDevice was called for `name`.
+    [[nodiscard]] int creations(const juce::String& name) const
+    {
+        const auto it = creations_.find(name);
+        return it != creations_.end() ? it->second : 0;
+    }
+    [[nodiscard]] int creations() const
+    {
+        int n = 0;
+        for (const auto& [name, count] : creations_) {
+            n += count;
+        }
+        return n;
+    }
 
     // Simulates plugging a device in.
     void add_device(const juce::String& name)
@@ -169,6 +197,8 @@ public:
 private:
     juce::StringArray devices_;
     juce::StringArray failing_;
+    std::map<juce::String, int> slow_;
+    std::map<juce::String, int> creations_;
     bool whole_;
     FakeDeviceOptions options_;
 };

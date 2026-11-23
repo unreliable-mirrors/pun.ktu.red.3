@@ -134,6 +134,16 @@ DeviceSetupComponent::~DeviceSetupComponent()
     stopTimer();
 }
 
+void DeviceSetupComponent::paint(juce::Graphics&)
+{
+    if (!painted_) {
+        painted_ = true;
+        if (on_first_paint) {
+            on_first_paint();
+        }
+    }
+}
+
 void DeviceSetupComponent::resized()
 {
     auto area = getLocalBounds().reduced(8);
@@ -215,6 +225,14 @@ void DeviceSetupComponent::update_status()
              << "), output " << s.output_latency << " samples (" << ms(s.to_ms(s.output_latency)) << ")\n";
         text << "Channels: " << s.input_channels << " in, " << s.output_channels << " out    Xruns: "
              << (s.xruns >= 0 ? juce::String(s.xruns) : juce::String("n/a")) << "    Monitoring: off\n";
+    } else if (s.opening) {
+        // The device opens after the window is shown (issue #8). A driver
+        // whose hardware is absent can hold the window for its own attempt.
+        text << juce::String(juce::CharPointer_UTF8("Opening audio device\xe2\x80\xa6"));
+        if (s.trying.isNotEmpty()) {
+            text << " trying " << s.trying;
+        }
+        text << "\n\n\n\n";
     } else {
         text << "No audio device open" << (s.type_name.isNotEmpty() ? " (" + s.type_name + ")" : juce::String())
              << ". Pick a driver type and device above.\n\n\n\n";

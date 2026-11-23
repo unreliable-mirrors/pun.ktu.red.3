@@ -6,6 +6,13 @@
 // - Driver types in preference order: ASIO (when built with the ASIO SDK),
 //   WASAPI exclusive, WASAPI shared. Without saved settings the adapter
 //   opens the first of these that has a device that opens.
+// - Opening (issue #8, ADR 0023): on the message thread (JUCE's ASIO
+//   driver objects and AudioDeviceManager are not safe to use from another
+//   thread), one driver attempt per message-loop turn, so the window shows
+//   and repaints between attempts. The saved device is tried first; a
+//   device that failed to open is not tried again automatically in this
+//   session (by the adapter or by JUCE's own fallback on device loss); the
+//   player can still pick it.
 // - Inputs open with the outputs (2 + 2 by default; the player picks mono
 //   channels or stereo pairs per device). The device callback hands both to
 //   Engine::render; the engine posts an input level per channel and block.
@@ -34,6 +41,7 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <vector>
 
 namespace pun::platform {
 
@@ -65,6 +73,8 @@ struct DeviceStatus {
     int xruns = -1;          // -1: the driver doesn't report them
     bool stalled = false;    // open, but no callbacks for a while
     juce::String problem;    // the last device loss or driver error; empty if none
+    bool opening = false;    // open_async() is still trying devices
+    juce::String trying;     // while opening: the device being tried ("ASIO: Name"); may be empty
 
     [[nodiscard]] double to_ms(int samples) const noexcept
     {
@@ -72,13 +82,29 @@ struct DeviceStatus {
     }
 };
 
-class AudioDeviceAdapter final : private juce::AudioIODeviceCallback, private juce::ChangeListener {
+// One attempt to open a device while opening (for the log and tests).
+struct OpenAttempt {
+    juce::String type;
+    juce::String output;
+    juce::String input;
+    bool saved = false; // the saved setup
+    bool opened = false;
+    double ms = 0.0;    // how long the attempt blocked the message thread
+    juce::String error;
+};
+
+class AudioDeviceAdapter final : private juce::AudioIODeviceCallback,
+                                 private juce::ChangeListener,
+                                 private juce::Timer {
 public:
     struct Options {
         int input_channels = 2;  // opened by default; the player can change them
         int output_channels = 2;
         DeviceTypeFactory device_types = create_default_device_types;
         double stall_timeout_ms = 1500.0;
+        // open_async(): the pause before each attempt, during which the
+        // message loop runs (paints the window, shows what is being tried).
+        int step_delay_ms = 50;
     };
 
     // The engine must outlive the adapter.
@@ -91,18 +117,37 @@ public:
 
     // Opens the saved setup (from state()) if given; if that fails or there
     // is none, the first driver type in preference order whose default
-    // device opens (for drivers without separate input and output devices,
-    // such as ASIO, each device in turn). Returns an error message, or an
-    // empty string when a device is open. An automatic choice is not saved
-    // as the player's setting; whatever the player picks afterwards is.
+    // device opens (the saved setup's driver type first; for drivers without
+    // separate input and output devices, such as ASIO, each device in turn).
+    // Devices that already failed in this session are skipped. Returns an
+    // error message, or an empty string when a device is open. An automatic
+    // choice is not saved as the player's setting; whatever the player picks
+    // afterwards is.
     juce::String open(const juce::XmlElement* saved_state = nullptr);
+
+    // The same, without blocking: returns at once, then makes one attempt
+    // per message-loop turn (each after Options::step_delay_ms) and calls
+    // on_open_finished. A device the player picks meanwhile ends it.
+    void open_async(const juce::XmlElement* saved_state = nullptr);
+    [[nodiscard]] bool opening() const noexcept { return opening_; }
+
     void close();
 
     // For the device selector and tests.
     [[nodiscard]] juce::AudioDeviceManager& manager() noexcept { return manager_; }
 
-    // The player's chosen setup to save, or nullptr if they have not chosen one.
-    [[nodiscard]] std::unique_ptr<juce::XmlElement> state() const { return manager_.createStateXml(); }
+    // The player's chosen setup to save, or nullptr if they have not chosen
+    // one. A saved setup that did not open stays the player's choice until
+    // they pick something else.
+    [[nodiscard]] std::unique_ptr<juce::XmlElement> state() const;
+
+    // True if opening this device failed in this session (it is then not
+    // tried again automatically). `device`: the output name, or the input
+    // name for an input-only device.
+    [[nodiscard]] bool failed_this_session(const juce::String& type, const juce::String& device) const;
+
+    // Every attempt made by open() / open_async() in this session.
+    [[nodiscard]] const std::vector<OpenAttempt>& attempts() const noexcept { return attempts_; }
 
     [[nodiscard]] DeviceStatus status() const;
 
@@ -114,24 +159,43 @@ public:
     // lost, and when poll() sees a new problem.
     std::function<void()> on_change;
 
+    // Called (message thread) after each attempt while opening, and when
+    // opening ends (`error` empty when a device is open).
+    std::function<void(const OpenAttempt&)> on_attempt;
+    std::function<void(const juce::String& error)> on_open_finished;
+
+    // What the adapter remembers across attempts in a session; shared with
+    // the device-type wrappers (message thread only).
+    struct Session;
+
     // Any thread.
     [[nodiscard]] std::uint64_t callbacks() const noexcept { return callbacks_.load(std::memory_order_relaxed); }
     [[nodiscard]] std::uint64_t prepares() const noexcept { return prepares_.load(std::memory_order_relaxed); }
 
 private:
+    // Wraps each driver type from the factory so that device creation and
+    // list changes go through the session (see audio_device_adapter.cpp).
     class Manager final : public juce::AudioDeviceManager {
     public:
-        explicit Manager(DeviceTypeFactory factory) : factory_(std::move(factory)) {}
-        void createAudioDeviceTypes(juce::OwnedArray<juce::AudioIODeviceType>& types) override { factory_(types); }
+        Manager(DeviceTypeFactory factory, Session& session) : factory_(std::move(factory)), session_(session) {}
+        void createAudioDeviceTypes(juce::OwnedArray<juce::AudioIODeviceType>& types) override;
 
     private:
         DeviceTypeFactory factory_;
+        Session& session_;
     };
 
     struct Identity {
         juce::String type, output, input;
         [[nodiscard]] bool empty() const { return type.isEmpty(); }
         bool operator==(const Identity&) const = default;
+    };
+
+    // One step of the opening plan.
+    struct Candidate {
+        enum class Kind { saved, type_default, device } kind = Kind::device;
+        juce::String type;
+        juce::String device; // Kind::device only
     };
 
     // juce::AudioIODeviceCallback
@@ -149,12 +213,41 @@ private:
                         std::uint32_t num_outputs, std::uint32_t frames) noexcept;
     [[nodiscard]] Identity current_identity() const;
     [[nodiscard]] bool still_present(const Identity& id);
-    [[nodiscard]] bool try_open_type(juce::AudioIODeviceType& type);
+    // juce::Timer (open_async's steps)
+    void timerCallback() override;
+
+    void plan(const juce::XmlElement* saved_state);
+    // The next candidate not known to fail, with the device it will open;
+    // false when the plan is used up or a device is already open.
+    [[nodiscard]] bool next_candidate(Candidate& candidate, Identity& target);
+    [[nodiscard]] Identity target_of(const Candidate& candidate);
+    void select_type(const juce::String& type); // without opening a device
+    [[nodiscard]] bool type_has_whole_devices(const juce::String& type);
+    // Makes one attempt; true when a device is open afterwards.
+    bool attempt(const Candidate& candidate, const Identity& target);
+    void finish_opening();
     void notify();
 
     engine::Engine& engine_;
     Options options_;
+    std::unique_ptr<Session> session_; // before manager_: its device types use it
     Manager manager_;
+
+    // Opening (message thread).
+    std::vector<Candidate> plan_;
+    std::size_t next_ = 0;
+    std::unique_ptr<juce::XmlElement> saved_;
+    // After a saved setup failed to open: JUCE's settings XML as it was
+    // then, and the saved setup that stays the player's choice while the
+    // manager's XML is unchanged from it.
+    std::unique_ptr<juce::XmlElement> xml_after_saved_failed_;
+    bool opening_ = false;
+    bool pending_ = false; // the next timer tick makes the attempt announced in trying_
+    Candidate pending_candidate_;
+    Identity pending_target_;
+    juce::String trying_;
+    juce::String open_error_;
+    std::vector<OpenAttempt> attempts_;
 
     // Set in audioDeviceAboutToStart, read in the callback (JUCE serialises
     // the two with its callback lock).

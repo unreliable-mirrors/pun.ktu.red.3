@@ -1,7 +1,10 @@
 // pun.ktu.red.3 desktop app. For now (issues #5, #6) a device setup and
 // diagnostics window around the engine, the audio device adapter and the
 // input sources (computer keyboard, MIDI) that play the test sample across
-// the keyboard; the product UI comes later.
+// the keyboard; the product UI comes later. The window shows first; the
+// audio device opens after it, one driver per message-loop turn (issue #8),
+// and the log records the startup timings (window shown / painted, each
+// open attempt, device opened) in ms after process start.
 //
 // Command line (for diagnostics and automated smoke runs):
 //   --settings=<file>    device settings file (default %APPDATA%/pun.ktu.red.3/audio-device.xml);
@@ -28,6 +31,14 @@
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+
 #include <memory>
 
 namespace pun::app {
@@ -38,8 +49,30 @@ void log(const juce::String& line)
     juce::Logger::writeToLog(juce::Time::getCurrentTime().toString(false, true, true, true) + "  " + line);
 }
 
+// Milliseconds since this process was created (for the startup timings).
+double ms_since_process_start()
+{
+    FILETIME created{}, exited{}, kernel{}, user{}, now{};
+    if (GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user) == 0) {
+        return -1.0;
+    }
+    GetSystemTimePreciseAsFileTime(&now);
+    const auto ticks = [](const FILETIME& t) {
+        return (static_cast<unsigned long long>(t.dwHighDateTime) << 32) | t.dwLowDateTime;
+    };
+    return static_cast<double>(ticks(now) - ticks(created)) / 10000.0; // 100 ns units
+}
+
+juce::String since_start()
+{
+    return juce::String(ms_since_process_start(), 0) + " ms after process start";
+}
+
 juce::String describe(const platform::DeviceStatus& s)
 {
+    if (!s.open && s.opening) {
+        return "opening a device" + (s.trying.isNotEmpty() ? " (trying " + s.trying + ")" : juce::String());
+    }
     if (!s.open) {
         return "no device open (" + s.type_name + ")" + (s.problem.isNotEmpty() ? ": " + s.problem : juce::String());
     }
@@ -59,7 +92,7 @@ juce::String describe(const platform::DeviceStatus& s)
 class MainWindow final : public juce::DocumentWindow {
 public:
     MainWindow(const juce::String& name, engine::Engine& engine, platform::AudioDeviceAdapter& adapter,
-               platform::InputManager& inputs)
+               platform::InputManager& inputs, std::function<void()> on_first_paint)
         : juce::DocumentWindow(name,
                                juce::Desktop::getInstance().getDefaultLookAndFeel().findColour(
                                    juce::ResizableWindow::backgroundColourId),
@@ -67,6 +100,7 @@ public:
     {
         setUsingNativeTitleBar(true);
         content_ = new DeviceSetupComponent(engine, adapter, inputs);
+        content_->on_first_paint = std::move(on_first_paint);
         setContentOwned(content_, false);
         setResizable(true, true);
         centreWithSize(760, 900);
@@ -104,6 +138,7 @@ public:
             settings_->file().getSiblingFile(getApplicationName() + ".log"),
             getApplicationName() + " " + getApplicationVersion() + " (" + platform::describe() + ")", 256 * 1024);
         juce::Logger::setCurrentLogger(logger_.get());
+        log("initialise at " + since_start());
 
         // The test sound: built here, off the audio thread, and published
         // before the device starts. Nothing plays until a snapshot with a
@@ -126,17 +161,16 @@ public:
         adapter_ = std::make_unique<platform::AudioDeviceAdapter>(*engine_, options);
         adapter_->on_change = [this] { device_changed(); };
 
-        std::unique_ptr<juce::XmlElement> saved = only_driver.isEmpty() ? settings_->load() : nullptr;
-        log(saved != nullptr ? "opening saved device settings from " + settings_->file().getFullPathName()
-                             : juce::String("no saved device settings: trying ASIO, WASAPI exclusive, WASAPI shared"));
-        for (auto* type : adapter_->manager().getAvailableDeviceTypes()) {
-            log("driver type \"" + type->getTypeName() + "\": " + type->getDeviceNames(false).joinIntoString(", "));
-        }
-        const juce::String error = adapter_->open(saved.get());
-        if (error.isNotEmpty()) {
-            log("open failed: " + error);
-        }
-        log(describe(adapter_->status()));
+        // The device opens after the window is shown (issue #8, ADR 0023):
+        // one attempt per message-loop turn, each timed and logged.
+        const std::unique_ptr<juce::XmlElement> saved = only_driver.isEmpty() ? settings_->load() : nullptr;
+        adapter_->on_attempt = [this](const platform::OpenAttempt& a) {
+            log(juce::String("open attempt: ") + (a.saved ? "saved " : "") + "\"" + a.type + "\" \""
+                + (a.output.isNotEmpty() ? a.output : a.input) + "\": " + (a.opened ? "opened" : "failed") + " in "
+                + juce::String(a.ms, 1) + " ms"
+                + (a.opened ? juce::String() : " (" + a.error.replace("\n", " ") + ")"));
+        };
+        adapter_->on_open_finished = [this](const juce::String& error) { device_opened(error); };
 
         // Inputs (issue #6): the input manager is the engine's only command
         // producer, on this (the message) thread.
@@ -155,7 +189,9 @@ public:
             [engine = engine_.get()](const engine::Command& c) { return engine->push_command(c); },
             load_mapping(mapping_file));
 
-        main_window_ = std::make_unique<MainWindow>(getApplicationName(), *engine_, *adapter_, *inputs_);
+        main_window_ = std::make_unique<MainWindow>(getApplicationName(), *engine_, *adapter_, *inputs_,
+                                                    [] { log("window painted at " + since_start()); });
+        log("window shown at " + since_start());
 
         inputs_->register_factory("keyboard", [this] {
             return std::make_unique<platform::ComputerKeyboardSource>(main_window_.get());
@@ -166,11 +202,13 @@ public:
         });
         keyboard_ = inputs_->add_source("keyboard");
         (void)inputs_->add_source("midi");
-        juce::StringArray midi_inputs;
-        for (const auto& info : juce::MidiInput::getAvailableDevices()) {
-            midi_inputs.add(info.name + (adapter_->manager().isMidiInputDeviceEnabled(info.identifier) ? " (on)" : " (off)"));
+        log(saved != nullptr
+                ? "opening saved device settings from " + settings_->file().getFullPathName()
+                : juce::String("no saved device settings: trying ASIO, WASAPI exclusive, WASAPI shared"));
+        for (auto* type : adapter_->manager().getAvailableDeviceTypes()) {
+            log("driver type \"" + type->getTypeName() + "\": " + type->getDeviceNames(false).joinIntoString(", "));
         }
-        log("MIDI inputs: " + (midi_inputs.isEmpty() ? juce::String("none") : midi_inputs.joinIntoString(", ")));
+        adapter_->open_async(saved.get());
 
         if (args.containsOption("--play-test-note")) {
             juce::Timer::callAfterDelay(500, [this] { press_test_key(true); });
@@ -231,9 +269,36 @@ private:
                                        : engine::ControlEvent::release("key:H", now));
     }
 
+    // The automatic choice (or the saved device) is open, or nothing opened.
+    void device_opened(const juce::String& error)
+    {
+        if (error.isNotEmpty()) {
+            log("open failed: " + error);
+        }
+        log((adapter_->status().open ? "device opened at " : "opening ended at ") + since_start());
+        juce::StringArray midi_inputs;
+        for (const auto& info : juce::MidiInput::getAvailableDevices()) {
+            midi_inputs.add(info.name
+                            + (adapter_->manager().isMidiInputDeviceEnabled(info.identifier) ? " (on)" : " (off)"));
+        }
+        log("MIDI inputs: " + (midi_inputs.isEmpty() ? juce::String("none") : midi_inputs.joinIntoString(", ")));
+    }
+
     void device_changed()
     {
-        log(describe(adapter_->status()));
+        const juce::String now = describe(adapter_->status());
+        if (now != last_logged_status_) {
+            log(now);
+            last_logged_status_ = now;
+        }
+        if (main_window_ != nullptr) {
+            main_window_->content().refresh_status();
+            // While opening, the next attempt may block the message thread for
+            // seconds (an absent ASIO driver): show what it is trying first.
+            if (auto* peer = main_window_->getPeer(); peer != nullptr && adapter_->opening()) {
+                peer->performAnyPendingRepaintsNow();
+            }
+        }
         save_settings();
     }
 
@@ -291,6 +356,7 @@ private:
     std::unique_ptr<MainWindow> main_window_;
     std::unique_ptr<platform::InputManager> inputs_; // destroyed first (see shutdown)
     platform::InputSource* keyboard_ = nullptr;      // owned by inputs_
+    juce::String last_logged_status_;
 };
 
 } // namespace
