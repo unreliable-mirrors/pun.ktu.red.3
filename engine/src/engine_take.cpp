@@ -330,12 +330,7 @@ bool Engine::try_copy_locked(const PendingTake& take)
     info.sound = channels == 2 ? Sample::make_stereo(rate, data[0], data[1]) : Sample::make_mono(rate, data[0]);
     // BAR defaults (ADR 0026): duration in bars at the take's tempo. The
     // bars are the take's exact length, so it plays as is (speed 1).
-    SoundShape shape;
-    shape.mode = TimeMode::bars;
-    shape.tempo_bpm = m.tempo_bpm;
-    shape.beats_per_bar = m.beats_per_bar;
-    shape.bars = static_cast<double>(n) * m.tempo_bpm / (60.0 * static_cast<double>(m.beats_per_bar) * rate);
-    shape.seconds = static_cast<double>(n) / rate;
+    const SoundShape shape = take_shape(n, rate, m.tempo_bpm, m.beats_per_bar);
     info.shape = shape;
     info.result = TakeResult::kept;
     info.id = next_take_id_++;

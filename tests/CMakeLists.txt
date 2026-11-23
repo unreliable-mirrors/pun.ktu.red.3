@@ -86,6 +86,7 @@ if(TARGET platform)
         fast/mapping_file_test.cpp
         fast/midi_input_source_test.cpp
         fast/take_library_test.cpp
+        fast/recent_sounds_test.cpp
         support/pump_messages.cpp)
     target_link_libraries(tests_platform_fast PRIVATE platform engine_alloc_hook Catch2::Catch2WithMain)
     target_include_directories(tests_platform_fast PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")

@@ -1,5 +1,7 @@
 #include <pun/platform/take_library.hpp>
 
+#include "take_files.hpp"
+
 #include <juce_core/juce_core.h>
 
 #include <algorithm>
@@ -185,7 +187,8 @@ std::string write_atomically(const fs::path& path, WriteBody&& body)
     return error;
 }
 
-std::string sidecar_text(const TakeMetadata& m)
+// `extra`: more `  "key": value,` lines, before the root (the RECENT SOUNDS index).
+std::string sidecar_text(const TakeMetadata& m, const std::string& extra = {})
 {
     std::ostringstream s;
     s << "{\n"
@@ -205,6 +208,7 @@ std::string sidecar_text(const TakeMetadata& m)
       << "  \"frames\": " << m.frames << ",\n"
       << "  \"seconds\": " << number(m.seconds) << ",\n"
       << "  \"padded_frames\": " << m.padded_frames << ",\n"
+      << extra
       << "  \"root\": {\n"
       << "    \"state\": " << quoted(m.root_state) << ",\n"
       << "    \"note\": " << m.root_note << ",\n"
@@ -230,6 +234,17 @@ std::string write_sidecar(const fs::path& path, const TakeMetadata& m)
 }
 
 } // namespace
+
+namespace detail {
+
+std::string write_text_atomically(const fs::path& path, const std::string& text)
+{
+    return write_atomically(path, [&](std::ofstream& f) { f.write(text.data(), static_cast<std::streamsize>(text.size())); });
+}
+
+std::string take_metadata_json(const TakeMetadata& m, const std::string& extra) { return sidecar_text(m, extra); }
+
+} // namespace detail
 
 std::string take_note_name(int note)
 {
@@ -397,7 +412,6 @@ bool TakeLibrary::work_once(std::unique_lock<std::mutex>& lock)
         lock.unlock();
         TakeWrite w = write_take(take, root);
         lock.lock();
-        busy_ = false;
         const auto now = entries_.find(id);
         if (now != entries_.end()) {
             if (w.ok) {
@@ -408,7 +422,8 @@ bool TakeLibrary::work_once(std::unique_lock<std::mutex>& lock)
                 entries_.erase(now); // later roots for it are dropped
             }
         }
-        report(w);
+        report(lock, w);
+        busy_ = false;
         return true;
     }
     for (auto& [id, e] : entries_) {
@@ -421,14 +436,20 @@ bool TakeLibrary::work_once(std::unique_lock<std::mutex>& lock)
         lock.unlock();
         TakeWrite w = write_root(copy, copy.root);
         lock.lock();
+        report(lock, w);
         busy_ = false;
-        report(w);
         return true;
     }
     return false;
 }
 
-void TakeLibrary::report(const TakeWrite& w)
+void TakeLibrary::set_listener(std::function<void(const TakeWrite&)> listener)
+{
+    std::lock_guard lock(listener_mutex_);
+    listener_ = std::move(listener);
+}
+
+void TakeLibrary::report(std::unique_lock<std::mutex>& lock, const TakeWrite& w)
 {
     last_ = w;
     if (!w.ok) {
@@ -438,6 +459,18 @@ void TakeLibrary::report(const TakeWrite& w)
     } else {
         ++stats_.roots_written;
     }
+    lock.unlock();
+    {
+        std::lock_guard listening(listener_mutex_);
+        if (listener_) {
+            try {
+                listener_(w);
+            } catch (...) {
+                // a listener that throws does not stop the writing
+            }
+        }
+    }
+    lock.lock();
 }
 
 namespace {
@@ -594,7 +627,12 @@ std::optional<TakeMetadata> read_take_metadata(const fs::path& sidecar)
         return std::nullopt;
     }
     const std::string text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
-    const juce::var v = juce::JSON::parse(juce::String::fromUTF8(text.data(), static_cast<int>(text.size())));
+    return detail::take_metadata_from_json(
+        juce::JSON::parse(juce::String::fromUTF8(text.data(), static_cast<int>(text.size()))));
+}
+
+std::optional<TakeMetadata> detail::take_metadata_from_json(const juce::var& v)
+{
     if (!v.isObject() || v["format"].toString() != "pun.ktu.red.3 take") {
         return std::nullopt;
     }

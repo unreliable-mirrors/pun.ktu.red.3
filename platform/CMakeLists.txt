@@ -8,6 +8,7 @@ add_library(platform STATIC
     src/audio_device_adapter.cpp
     src/settings_file.cpp
     src/take_library.cpp
+    src/recent_sounds.cpp
     src/test_tone.cpp
     src/input_manager.cpp
     src/midi_input_source.cpp

@@ -1,0 +1,597 @@
+// RECENT SOUNDS (issue #20, ADR 0021, 0039, 0040): the index over the take
+// library (platform/recent_sounds.hpp), and loading an entry back as the
+// zone's source. Temporary folders only, never the real app data.
+
+#include "support/realtime_stress.hpp"
+
+#include <pun/engine/engine.hpp>
+#include <pun/platform/recent_sounds.hpp>
+#include <pun/platform/take_library.hpp>
+
+#include <catch2/catch_approx.hpp>
+#include <catch2/catch_test_macros.hpp>
+
+#include <atomic>
+#include <chrono>
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <memory>
+#include <optional>
+#include <string>
+#include <thread>
+#include <vector>
+
+namespace fs = std::filesystem;
+using pun::engine::Engine;
+using pun::engine::EngineConfig;
+using pun::engine::TakeInfo;
+using pun::engine::TakeResult;
+using pun::engine::TrackSource;
+using pun::platform::LoadedSound;
+using pun::platform::RecentSound;
+using pun::platform::RecentSounds;
+using pun::platform::RecentSoundsSettings;
+using pun::platform::TakeLibrary;
+using pun::platform::TakeLibrarySettings;
+using pun::platform::TakeWrite;
+
+namespace {
+
+constexpr double rate = 48000.0;
+constexpr std::uint32_t block = 512;
+
+struct TempFolder {
+    fs::path path;
+    TempFolder()
+    {
+        static std::atomic<int> n{0};
+        path = fs::temp_directory_path() /
+               ("pun-recent-sounds-test-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) +
+                "-" + std::to_string(n++));
+        fs::remove_all(path);
+        fs::create_directories(path);
+    }
+    ~TempFolder()
+    {
+        std::error_code ec;
+        fs::remove_all(path, ec);
+    }
+};
+
+EngineConfig manual_config()
+{
+    EngineConfig config;
+    config.sound_shaper.background = false;
+    config.key_analyzer.background = false;
+    config.take_copier_background = false;
+    return config;
+}
+
+TakeLibrarySettings manual_library(const fs::path& folder)
+{
+    TakeLibrarySettings s;
+    s.folder = folder;
+    s.background = false;
+    s.free_space = [](const fs::path&) -> std::optional<std::uintmax_t> { return std::uintmax_t{1} << 40; };
+    return s;
+}
+
+RecentSoundsSettings manual_index(const fs::path& folder)
+{
+    RecentSoundsSettings s;
+    s.folder = folder;
+    s.background = false;
+    return s;
+}
+
+std::int64_t bar_frame(std::int64_t bar, double bpm) { return std::llround(static_cast<double>(bar * 4) * 60.0 * rate / bpm); }
+
+// A 220 Hz tone (A2, note 57).
+float tone(std::uint32_t c, std::int64_t f)
+{
+    const double phase = c == 0 ? 0.0 : 1.0;
+    return (c == 0 ? 0.5f : 0.3f) * static_cast<float>(std::sin(2.0 * 3.14159265358979 * 220.0 * static_cast<double>(f) / rate + phase));
+}
+
+// Renders to `end` with the tone on two inputs; presses STOP on track 0 at `stop_at`.
+void render_to(Engine& engine, std::int64_t& now, std::int64_t end, std::int64_t stop_at = -1)
+{
+    std::vector<float> in[2] = {std::vector<float>(block), std::vector<float>(block)};
+    std::vector<float> l(block), r(block);
+    while (now < end) {
+        auto n = static_cast<std::uint32_t>(std::min<std::int64_t>(block, end - now));
+        if (stop_at > now && stop_at < now + n) {
+            n = static_cast<std::uint32_t>(stop_at - now);
+        }
+        if (now == stop_at) {
+            REQUIRE(engine.press_stop(0));
+        }
+        for (std::uint32_t c = 0; c < 2; ++c) {
+            for (std::uint32_t i = 0; i < n; ++i) {
+                in[c][i] = tone(c, now + i);
+            }
+        }
+        const float* inputs[] = {in[0].data(), in[1].data()};
+        float* outputs[] = {l.data(), r.data()};
+        engine.render(inputs, 2, outputs, 2, n);
+        now += n;
+        (void)engine.copy_takes();
+    }
+}
+
+// Keeps one 2-bar take at 130 BPM on track 0 (the tone, A2).
+TakeInfo keep_a_take(Engine& engine)
+{
+    engine.prepare(rate, block);
+    REQUIRE(engine.set_track_source(0, TrackSource::stereo(0)));
+    REQUIRE(engine.set_take_length(0, 2).fits);
+    REQUIRE(engine.push_command(pun::engine::Command::make_set_tempo(130.0)));
+    std::int64_t now = 0;
+    render_to(engine, now, bar_frame(3, 130.0) + block, bar_frame(2, 130.0) + 777);
+    const TakeInfo take = engine.last_take(0);
+    REQUIRE(take.result == TakeResult::kept);
+    return take;
+}
+
+// A take made directly (no engine), kept at `ms` (Unix ms).
+pun::engine::KeptTake fake_take(std::uint64_t id, std::int64_t ms, std::int64_t frames = 64)
+{
+    std::vector<float> a(static_cast<std::size_t>(frames));
+    for (std::size_t i = 0; i < a.size(); ++i) {
+        a[i] = static_cast<float>(i) / static_cast<float>(frames) - 0.5f;
+    }
+    pun::engine::KeptTake k;
+    k.id = id;
+    k.sound = pun::engine::Sample::make_mono(rate, a);
+    k.take_bars = 4;
+    k.bars = 4.0;
+    k.tempo_bpm = 120.0;
+    k.kept_at = std::chrono::system_clock::time_point(std::chrono::milliseconds(ms));
+    return k;
+}
+
+constexpr std::int64_t t0 = 1795443901123; // 2026-11-23T14:25:01.123Z
+
+std::string slurp(const fs::path& p)
+{
+    std::ifstream f(p, std::ios::binary);
+    return std::string((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+}
+
+void spit(const fs::path& p, const std::string& text)
+{
+    std::ofstream f(p, std::ios::binary | std::ios::trunc);
+    f << text;
+}
+
+double ms_since(std::chrono::steady_clock::time_point start)
+{
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+}
+
+} // namespace
+
+TEST_CASE("recent sounds: a kept take appears at the top, follows its root, and is still there after a restart",
+          "[recent][library][platform]")
+{
+    TempFolder folder;
+    TakeLibrary library(manual_library(folder.path));
+    constexpr std::int64_t days10 = 10LL * 24 * 3600 * 1000;
+    library.take_kept(fake_take(100, t0 - days10)); // two older takes from "another session"
+    library.take_kept(fake_take(101, t0 - days10 + 60'000));
+    REQUIRE(library.process());
+
+    std::optional<RecentSounds> recent(std::in_place, manual_index(folder.path));
+    library.set_listener([&](const TakeWrite& w) { recent->take_written(w); });
+    REQUIRE(recent->process());
+    REQUIRE(recent->size() == 2);
+    CHECK(recent->last_open().rebuilt); // no index yet
+    CHECK(recent->last_open().why == "NO INDEX");
+    CHECK(recent->last_open().index_written);
+    CHECK(fs::exists(recent->index_path()));
+    CHECK(recent->entries()[0].name == "take-20261113-142601-123-t1"); // newest first
+    CHECK(recent->entries()[1].name == "take-20261113-142501-123-t1");
+
+    Engine engine(manual_config());
+    engine.set_take_sink(&library);
+    const TakeInfo take = keep_a_take(engine);
+    const std::uint64_t before = recent->revision();
+    REQUIRE(library.process()); // written; the listener queues the update
+    REQUIRE(recent->process());
+    CHECK(recent->revision() > before);
+    auto rows = recent->entries();
+    REQUIRE(rows.size() == 3);
+    const RecentSound top = rows[0]; // a copy: rows is read again below
+    CHECK(top.metadata == library.files(take.id).metadata);
+    CHECK(top.audio == library.files(take.id).audio);
+    CHECK(top.name == top.metadata.stem().string());
+    CHECK_FALSE(top.audio_missing);
+    CHECK(top.take.bars == take.shape.bars);
+    CHECK(top.take.root_state == "analyzing");
+    CHECK(top.take.root_name == "C3");
+
+    // The key lands: the sidecar is rewritten, and the row follows.
+    REQUIRE(engine.analyze_key_next());
+    REQUIRE(library.process());
+    REQUIRE(recent->process());
+    rows = recent->entries();
+    REQUIRE(rows.size() == 3);
+    CHECK(rows[0].take.root_state == "detected");
+    CHECK(rows[0].take.root_name == "A2");
+    engine.set_take_sink(nullptr);
+    library.set_listener({});
+
+    // A restart: the index is read, nothing is rebuilt or re-read.
+    recent.reset();
+    recent.emplace(manual_index(folder.path));
+    REQUIRE(recent->process());
+    const auto open = recent->last_open();
+    CHECK(open.done);
+    CHECK(open.index_found);
+    CHECK_FALSE(open.rebuilt);
+    CHECK(open.sidecars_read == 0);
+    CHECK_FALSE(open.index_written);
+    REQUIRE(recent->size() == 3);
+    CHECK(recent->entries()[0].name == top.name);
+    CHECK(recent->entries()[0].take.root_name == "A2");
+    CHECK(recent->entries()[0].take.bars == take.shape.bars);
+}
+
+TEST_CASE("recent sounds: a deleted or corrupt index is rebuilt from the files; missing audio is flagged",
+          "[recent][library][platform]")
+{
+    TempFolder folder;
+    {
+        TakeLibrary library(manual_library(folder.path));
+        for (std::uint64_t i = 0; i < 4; ++i) {
+            library.take_kept(fake_take(i + 1, t0 + static_cast<std::int64_t>(i) * 1000));
+        }
+        REQUIRE(library.process());
+    }
+    const auto open_now = [&] {
+        RecentSounds recent(manual_index(folder.path));
+        REQUIRE(recent.process());
+        return std::make_pair(recent.last_open(), recent.entries());
+    };
+    {
+        const auto [open, rows] = open_now();
+        CHECK(open.rebuilt);
+        CHECK(rows.size() == 4);
+    }
+    const fs::path index = folder.path / RecentSounds::index_file_name;
+    REQUIRE(fs::exists(index));
+    const std::string good = slurp(index);
+
+    SECTION("deleted")
+    {
+        fs::remove(index);
+        const auto [open, rows] = open_now();
+        CHECK(open.rebuilt);
+        CHECK(open.why == "NO INDEX");
+        CHECK(open.sidecars_read == 4);
+        CHECK(rows.size() == 4);
+        CHECK(open.index_written);
+        CHECK(slurp(index) == good);
+    }
+    SECTION("not JSON")
+    {
+        spit(index, good.substr(0, good.size() / 2)); // cut off mid-write
+        const auto [open, rows] = open_now();
+        CHECK(open.rebuilt);
+        CHECK(open.why == "INDEX BROKEN: NOT JSON");
+        CHECK(rows.size() == 4);
+        CHECK(slurp(index) == good);
+    }
+    SECTION("garbage bytes")
+    {
+        spit(index, std::string("\x00\xff\xfe garbage {[", 14));
+        const auto [open, rows] = open_now();
+        CHECK(open.rebuilt);
+        CHECK(rows.size() == 4);
+    }
+    SECTION("another format")
+    {
+        spit(index, "{\"format\": \"something else\", \"version\": 1, \"entries\": []}");
+        const auto [open, rows] = open_now();
+        CHECK(open.rebuilt);
+        CHECK(open.why == "INDEX BROKEN: WRONG FORMAT");
+        CHECK(rows.size() == 4);
+    }
+    SECTION("a bad entry")
+    {
+        std::string bad = good;
+        const auto at = bad.find("\"sample_rate\": 48000");
+        REQUIRE(at != std::string::npos);
+        bad.replace(at, 20, "\"sample_rate\": 0    ");
+        spit(index, bad);
+        const auto [open, rows] = open_now();
+        CHECK(open.rebuilt);
+        CHECK(open.why == "INDEX BROKEN: BAD ENTRY");
+        CHECK(rows.size() == 4);
+        CHECK(rows[0].take.sample_rate == 48000.0);
+    }
+    SECTION("a sidecar gone, a broken sidecar, a WAV gone, a sidecar rewritten")
+    {
+        fs::remove(folder.path / "take-20261123-142501-123-t1.json");              // its row goes
+        spit(folder.path / "take-20261123-142502-123-t1.json", "{ not json");    // skipped
+        fs::remove(folder.path / "take-20261123-142503-123-t1.wav");               // flagged
+        const fs::path rewritten = folder.path / "take-20261123-142504-123-t1.json";
+        std::string text = slurp(rewritten);
+        const auto at = text.find("\"name\": \"C3\"");
+        REQUIRE(at != std::string::npos);
+        text.replace(at, 12, "\"name\": \"D3\"");
+        spit(rewritten, text);
+        fs::last_write_time(rewritten, fs::last_write_time(rewritten) + std::chrono::seconds(2)); // surely newer
+        const auto [open, rows] = open_now();
+        CHECK(open.index_found);
+        CHECK_FALSE(open.rebuilt);
+        CHECK(open.sidecars_read == 2); // the broken one and the rewritten one
+        CHECK(open.sidecars_skipped == 1);
+        CHECK(open.audio_missing == 1);
+        CHECK(open.index_written);
+        REQUIRE(rows.size() == 2);
+        CHECK(rows[0].name == "take-20261123-142504-123-t1");
+        CHECK(rows[0].take.root_name == "D3");
+        CHECK_FALSE(rows[0].audio_missing);
+        CHECK(rows[1].name == "take-20261123-142503-123-t1");
+        CHECK(rows[1].audio_missing);
+        const LoadedSound loaded = pun::platform::load_recent_sound(rows[1], rate);
+        CHECK_FALSE(loaded.ok);
+        CHECK(loaded.error == "AUDIO MISSING: take-20261123-142503-123-t1.wav");
+        // A truncated WAV refuses too, and never crashes.
+        const fs::path wav = rows[0].audio;
+        const std::string bytes = slurp(wav);
+        spit(wav, bytes.substr(0, bytes.size() - 8));
+        const LoadedSound truncated = pun::platform::load_recent_sound(rows[0], rate);
+        CHECK_FALSE(truncated.ok);
+        CHECK(truncated.error == "BROKEN WAV: TRUNCATED");
+        spit(wav, "RIFF");
+        CHECK(pun::platform::load_recent_sound(rows[0], rate).error == "BROKEN WAV: NOT A WAV FILE");
+        LoadedSound none;
+        pun::engine::SamplerZone zone;
+        none.apply_to(zone); // not ok: nothing
+        CHECK(zone.source == nullptr);
+    }
+    SECTION("a folder that doesn't exist")
+    {
+        RecentSounds recent(manual_index(folder.path / "nowhere"));
+        REQUIRE(recent.process());
+        CHECK(recent.size() == 0);
+        CHECK(recent.last_open().rebuilt);
+        CHECK_FALSE(recent.last_open().index_written); // the folder is not made
+        CHECK_FALSE(fs::exists(folder.path / "nowhere"));
+    }
+}
+
+TEST_CASE("recent sounds: picking an entry makes it the zone's source, shaped and analysed like a fresh take",
+          "[recent][library][platform]")
+{
+    TempFolder folder;
+    TakeLibrary library(manual_library(folder.path));
+    Engine engine(manual_config());
+    engine.set_take_sink(&library);
+    const TakeInfo take = keep_a_take(engine);
+    REQUIRE(library.process());
+    REQUIRE(engine.analyze_key_next()); // A2 detected and stored
+    REQUIRE(library.process());
+    engine.set_take_sink(nullptr);
+
+    RecentSounds recent(manual_index(folder.path));
+    REQUIRE(recent.process());
+    REQUIRE(recent.size() == 1);
+    const RecentSound entry = recent.entries()[0];
+    CHECK(entry.take.root_note == 57);
+
+    SECTION("at the take's rate: as kept, bit-exact")
+    {
+        const LoadedSound loaded = pun::platform::load_recent_sound(entry, rate);
+        INFO(loaded.error);
+        REQUIRE(loaded.ok);
+        CHECK_FALSE(loaded.resampled);
+        REQUIRE(loaded.sound->frames() == take.sound->frames());
+        REQUIRE(loaded.sound->channel_count() == 2);
+        std::int64_t mismatches = 0;
+        for (std::uint32_t c = 0; c < 2; ++c) {
+            mismatches += std::memcmp(loaded.sound->channel(c), take.sound->channel(c),
+                                      static_cast<std::size_t>(take.sound->frames()) * sizeof(float)) != 0;
+        }
+        CHECK(mismatches == 0);
+        CHECK(loaded.shape == take.shape); // BAR, at the take's tempo: exactly what the take was published with
+        CHECK(loaded.root_note == 57);
+        CHECK(loaded.root_state == "detected");
+        std::printf("recent sounds: a %.2f s stereo take loaded in %.1f ms\n",
+                    static_cast<double>(loaded.sound->frames()) / rate, loaded.milliseconds);
+
+        // Onto the track of a fresh engine: plays as is, the stored root
+        // until detection lands, then detected again.
+        Engine player(manual_config());
+        player.prepare(rate, block);
+        auto snapshot = std::make_unique<pun::engine::ProjectSnapshot>();
+        loaded.apply_to(snapshot->zone);
+        CHECK(snapshot->zone.source == loaded.sound);
+        player.publish(std::move(snapshot));
+        const auto shape = player.shape_status();
+        CHECK(shape.shaping);
+        CHECK(shape.playing.as_is);
+        CHECK(shape.playing.bars == Catch::Approx(take.shape.bars));
+        CHECK(player.playing_sound() == loaded.sound);
+        auto key = player.key_status();
+        CHECK(key.analyzing);
+        CHECK(key.root_note == 57); // the stored root, given
+        CHECK(key.origin == pun::engine::RootOrigin::given);
+        REQUIRE(player.analyze_key_next());
+        key = player.key_status();
+        CHECK(key.detected);
+        CHECK(key.origin == pun::engine::RootOrigin::detected);
+        CHECK(key.root_note == 57);
+    }
+    SECTION("at another engine rate: converted with the sinc resampler")
+    {
+        const LoadedSound loaded = pun::platform::load_recent_sound(entry, 44100.0);
+        INFO(loaded.error);
+        REQUIRE(loaded.ok);
+        CHECK(loaded.resampled);
+        CHECK(loaded.file_rate == 48000.0);
+        CHECK(loaded.sound->sample_rate() == 44100.0);
+        const auto expected = static_cast<std::int64_t>(
+            std::ceil(static_cast<double>(take.sound->frames()) * 44100.0 / 48000.0 - 1e-9));
+        CHECK(std::abs(loaded.sound->frames() - expected) <= 1);
+        CHECK(loaded.shape.mode == pun::engine::TimeMode::bars);
+        CHECK(loaded.shape.bars == Catch::Approx(take.shape.bars).margin(1e-4));
+        CHECK(loaded.shape.tempo_bpm == 130.0);
+        std::printf("recent sounds: a %.2f s stereo take loaded and converted to 44.1 kHz in %.1f ms\n",
+                    static_cast<double>(take.sound->frames()) / rate, loaded.milliseconds);
+
+        Engine player(manual_config());
+        player.prepare(44100.0, block);
+        auto snapshot = std::make_unique<pun::engine::ProjectSnapshot>();
+        loaded.apply_to(snapshot->zone);
+        player.publish(std::move(snapshot));
+        CHECK(player.shape_status().playing.as_is);
+        REQUIRE(player.analyze_key_next());
+        const auto key = player.key_status();
+        CHECK(key.detected);
+        CHECK(key.root_note == 57); // still A2: the pitch survived the conversion
+        CHECK(std::abs(key.root_cents) <= 5.0);
+    }
+}
+
+TEST_CASE("recent sounds: the index and loads run on their own thread, off the audio thread",
+          "[recent][library][platform][realtime]")
+{
+    TempFolder folder;
+    pun::test::ViolationLog log;
+    EngineConfig config;
+    config.sound_shaper.background = false;
+    config.key_analyzer.background = true;
+    config.violation_handler = &pun::test::ViolationLog::record;
+    config.violation_context = &log;
+    RecentSoundsSettings rs;
+    rs.folder = folder.path;
+    RecentSounds recent(rs); // background
+    TakeLibrarySettings ls;
+    ls.folder = folder.path;
+    TakeLibrary library(ls); // background
+    library.set_listener([&](const TakeWrite& w) { recent.take_written(w); });
+    {
+        Engine engine(config); // the housekeeping thread copies the take
+        engine.set_take_sink(&library);
+        engine.prepare(rate, block);
+        REQUIRE(engine.set_track_source(0, TrackSource::stereo(0)));
+        REQUIRE(engine.set_take_length(0, 1).fits);
+        std::vector<float> in[2] = {std::vector<float>(block), std::vector<float>(block)};
+        std::vector<float> l(block), r(block);
+        std::int64_t now = 0;
+        for (int i = 0; i < 2000 && recent.size() == 0; ++i) {
+            if (now == bar_frame(1, 120.0) / block * block) {
+                REQUIRE(engine.press_stop(0));
+            }
+            for (std::uint32_t c = 0; c < 2; ++c) {
+                for (std::uint32_t k = 0; k < block; ++k) {
+                    in[c][k] = tone(c, now + k);
+                }
+            }
+            const float* inputs[] = {in[0].data(), in[1].data()};
+            float* outputs[] = {l.data(), r.data()};
+            engine.render(inputs, 2, outputs, 2, block);
+            now += block;
+            if (now > bar_frame(2, 120.0)) {
+                std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            }
+        }
+        REQUIRE(engine.wait_for_key(std::chrono::milliseconds(5000)));
+        REQUIRE(library.wait_until_idle(std::chrono::milliseconds(5000)));
+        engine.set_take_sink(nullptr);
+        if constexpr (pun::engine::audio_thread_guard_enabled) {
+            CHECK(log.total() == 0);
+        }
+    }
+    library.set_listener({});
+    REQUIRE(recent.wait_until_idle(std::chrono::milliseconds(5000)));
+    REQUIRE(recent.size() == 1);
+    CHECK(recent.entries()[0].take.root_name == "A2");
+
+    std::atomic<bool> done{false};
+    std::thread::id loaded_on;
+    LoadedSound result;
+    recent.load(recent.entries()[0], rate, [&](const LoadedSound& loaded) {
+        loaded_on = std::this_thread::get_id();
+        result = loaded;
+        done = true;
+    });
+    REQUIRE(recent.wait_until_idle(std::chrono::milliseconds(5000)));
+    REQUIRE(done);
+    CHECK(loaded_on != std::this_thread::get_id());
+    CHECK(result.ok);
+    CHECK(result.shape.bars == Catch::Approx(1.0).margin(1e-4));
+}
+
+TEST_CASE("recent sounds: 1000 entries open in under 500 ms from the index, 3 s rebuilt from the sidecars",
+          "[recent][library][platform]")
+{
+    TempFolder folder;
+    constexpr int count = 1000;
+    {
+        TakeLibrary library(manual_library(folder.path));
+        for (int i = 0; i < count; ++i) {
+            library.take_kept(fake_take(static_cast<std::uint64_t>(i + 1), t0 + i * 1000LL, 16));
+        }
+        REQUIRE(library.process());
+        REQUIRE(library.stats().takes_written == count);
+    }
+
+    auto start = std::chrono::steady_clock::now();
+    std::optional<RecentSounds> recent(std::in_place, manual_index(folder.path));
+    REQUIRE(recent->process());
+    const double rebuild_ms = ms_since(start);
+    CHECK(recent->last_open().rebuilt);
+    CHECK(recent->last_open().sidecars_read == count);
+    REQUIRE(recent->size() == count);
+
+    double index_ms = 1e9;
+    for (int run = 0; run < 3; ++run) { // the best of three: a busy machine is not the index's fault
+        recent.reset();
+        start = std::chrono::steady_clock::now();
+        recent.emplace(manual_index(folder.path));
+        REQUIRE(recent->process());
+        index_ms = std::min(index_ms, ms_since(start));
+        CHECK(recent->last_open().index_found);
+        CHECK(recent->last_open().sidecars_read == 0);
+        REQUIRE(recent->size() == count);
+    }
+    const auto rows = recent->entries();
+    CHECK(rows.front().take.kept_at_unix_ms == t0 + (count - 1) * 1000LL); // newest first
+    CHECK(rows.back().take.kept_at_unix_ms == t0);
+    const double entries_ms = [&] {
+        const auto s = std::chrono::steady_clock::now();
+        for (int i = 0; i < 10; ++i) {
+            (void)recent->entries();
+        }
+        return ms_since(s) / 10.0;
+    }();
+
+    // One more take while open: one sidecar read and an index rewrite.
+    TakeLibrary library(manual_library(folder.path));
+    library.set_listener([&](const TakeWrite& w) { recent->take_written(w); });
+    library.take_kept(fake_take(5000, t0 + 10'000'000LL, 16));
+    REQUIRE(library.process());
+    start = std::chrono::steady_clock::now();
+    REQUIRE(recent->process());
+    const double update_ms = ms_since(start);
+    library.set_listener({});
+    REQUIRE(recent->size() == count + 1);
+    CHECK(recent->entries().front().take.kept_at_unix_ms == t0 + 10'000'000LL);
+
+    std::printf("recent sounds, %d entries: open from the index %.1f ms (best of 3), rebuilt from the sidecars %.1f ms, "
+                "a new take %.1f ms, entries() copy %.2f ms, index %.0f KB\n",
+                count, index_ms, rebuild_ms, update_ms, entries_ms,
+                static_cast<double>(fs::file_size(folder.path / RecentSounds::index_file_name)) / 1024.0);
+    CHECK(index_ms < 500.0);
+    CHECK(rebuild_ms < 3000.0);
+    CHECK(update_ms < 500.0);
+}

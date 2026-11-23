@@ -98,11 +98,13 @@ void InputMeter::paint(juce::Graphics& g)
 }
 
 DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::AudioDeviceAdapter& adapter,
-                                           platform::InputManager& inputs, const platform::TakeLibrary* library)
+                                           platform::InputManager& inputs, const platform::TakeLibrary* library,
+                                           platform::RecentSounds* recent)
     : engine_(engine),
       adapter_(adapter),
       inputs_(inputs),
       library_(library),
+      recent_(recent),
       selector_(adapter.manager(),
                 0, 256,  // inputs: none to all
                 1, 256,  // outputs
@@ -223,6 +225,17 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
     }
     update_take_controls();
 
+    // RECENT SOUNDS (issue #20): the take library's index, newest first.
+    recent_title_.setFont(mono);
+    recent_title_.setText(recent_ != nullptr ? "RECENT SOUNDS: opening..." : "RECENT SOUNDS: off", juce::dontSendNotification);
+    recent_status_.setFont(mono);
+    recent_list_.setModel(this);
+    recent_list_.setRowHeight(24);
+    recent_list_.setColour(juce::ListBox::backgroundColourId, juce::Colours::black);
+    for (auto* c : std::initializer_list<juce::Component*>{&recent_title_, &recent_status_, &recent_list_}) {
+        addAndMakeVisible(*c);
+    }
+
     // The test sound with its source, as is, so its key is detected now.
     engine_.publish(std::make_unique<engine::ProjectSnapshot>(sound_));
 
@@ -238,6 +251,7 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
 DeviceSetupComponent::~DeviceSetupComponent()
 {
     stopTimer();
+    recent_list_.setModel(nullptr);
 }
 
 void DeviceSetupComponent::paint(juce::Graphics&)
@@ -297,6 +311,13 @@ void DeviceSetupComponent::resized()
     area.removeFromBottom(8);
     meter_.setBounds(area.removeFromBottom(64));
     area.removeFromBottom(8);
+    {
+        auto column = area.removeFromRight(std::min(440, area.getWidth() / 2));
+        area.removeFromRight(8);
+        recent_title_.setBounds(column.removeFromTop(22));
+        recent_status_.setBounds(column.removeFromBottom(22));
+        recent_list_.setBounds(column);
+    }
     status_.setBounds(area.removeFromBottom(130));
     selector_.setBounds(area);
 }
@@ -395,6 +416,7 @@ void DeviceSetupComponent::timerCallback()
     update_track_text(); // before the fall-back below
     update_take_controls(); // the tempo may have moved a length in or out of the buffer
     update_take_text();
+    update_recent();
     for (auto& peak : readout_.track_peak) {
         peak[0] *= 0.85f;
         peak[1] *= 0.85f;
@@ -736,6 +758,93 @@ void DeviceSetupComponent::update_play_text()
              << static_cast<juce::int64>(stats.dropped_commands) << " commands";
     }
     play_.setText(text, juce::dontSendNotification);
+}
+
+// ---- RECENT SOUNDS (issue #20) ------------------------------------------------
+
+void DeviceSetupComponent::update_recent()
+{
+    if (recent_ == nullptr || recent_->revision() == recent_revision_) {
+        return; // an atomic read per tick: the disk is never polled
+    }
+    recent_revision_ = recent_->revision();
+    recent_rows_ = recent_->entries();
+    const auto open = recent_->last_open();
+    juce::String title = "RECENT SOUNDS (" + juce::String(static_cast<int>(recent_rows_.size())) + ")";
+    if (open.done && open.rebuilt && !recent_rows_.empty()) {
+        title << "  rebuilt: " << juce::String(open.why);
+    }
+    recent_title_.setText(title, juce::dontSendNotification);
+    recent_list_.updateContent();
+    recent_list_.repaint();
+}
+
+int DeviceSetupComponent::getNumRows()
+{
+    return static_cast<int>(recent_rows_.size());
+}
+
+void DeviceSetupComponent::paintListBoxItem(int row, juce::Graphics& g, int width, int height, bool selected)
+{
+    if (row < 0 || row >= static_cast<int>(recent_rows_.size())) {
+        return;
+    }
+    const auto& r = recent_rows_[static_cast<std::size_t>(row)];
+    g.fillAll(selected ? juce::Colours::darkslategrey : juce::Colours::black);
+    g.setFont(juce::FontOptions(juce::Font::getDefaultMonospacedFontName(), 14.0f, juce::Font::plain));
+    juce::String text;
+    text << juce::String(r.take.bars, 2) << " BARS  " << juce::String(r.take.root_name).paddedRight(' ', 4) << " "
+         << juce::Time(static_cast<juce::int64>(r.take.kept_at_unix_ms)).formatted("%Y-%m-%d %H:%M:%S") << "  "
+         << juce::String(r.name);
+    if (r.audio_missing) {
+        text << "  AUDIO MISSING";
+    }
+    g.setColour(r.audio_missing ? juce::Colours::red : juce::Colours::white);
+    g.drawText(text, juce::Rectangle<int>(0, 0, width, height).reduced(6, 0), juce::Justification::centredLeft);
+}
+
+void DeviceSetupComponent::listBoxItemClicked(int row, const juce::MouseEvent&)
+{
+    if (recent_ == nullptr || row < 0 || row >= static_cast<int>(recent_rows_.size())) {
+        return;
+    }
+    const auto& entry = recent_rows_[static_cast<std::size_t>(row)];
+    recent_status_.setColour(juce::Label::textColourId, juce::Colours::white); // an error clears at the next pick
+    recent_status_.setText("LOADING " + juce::String(entry.name) + "...", juce::dontSendNotification);
+    // Read and converted on the index's thread; made the sound here.
+    recent_->load(entry, engine_.sample_rate(),
+                  [safe = juce::Component::SafePointer<DeviceSetupComponent>(this)](const platform::LoadedSound& s) {
+                      juce::MessageManager::callAsync([safe, s] {
+                          if (safe != nullptr) {
+                              safe->sound_loaded(s);
+                          }
+                      });
+                  });
+}
+
+void DeviceSetupComponent::sound_loaded(const platform::LoadedSound& loaded)
+{
+    if (!loaded.ok) {
+        recent_status_.setColour(juce::Label::textColourId, juce::Colours::red);
+        recent_status_.setText("LOAD FAILED: " + juce::String(loaded.error), juce::dontSendNotification);
+        return;
+    }
+    // The zone's source, BAR shape, stored root as the given one; the engine
+    // shapes it and detects its key again, as for a fresh take.
+    loaded.apply_to(sound_.zone);
+    engine_.publish(std::make_unique<engine::ProjectSnapshot>(sound_));
+    start_.setText("0", false);
+    end_.setText(juce::String(static_cast<juce::int64>(loaded.sound->frames())), false);
+    time_mode_.setSelectedId(1, juce::dontSendNotification);
+    time_value_.setText(juce::String(loaded.shape.bars, 3), false);
+    shape_title_.setText("Shape (recent sound): S, E (frames), time", juce::dontSendNotification);
+    juce::String text = "LOADED " + juce::String(loaded.name) + " (" + juce::String(loaded.shape.bars, 2) + " BARS, " +
+                        juce::String(loaded.milliseconds, 0) + " ms";
+    if (loaded.resampled) {
+        text << ", " << juce::String(loaded.file_rate, 0) << " Hz converted";
+    }
+    text << ")";
+    recent_status_.setText(text, juce::dontSendNotification);
 }
 
 } // namespace pun::app

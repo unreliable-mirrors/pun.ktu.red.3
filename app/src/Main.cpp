@@ -16,7 +16,8 @@
 //   --play-test-note     press key H (A4 in the default mapping) through the keyboard source
 //                        from 0.5 s to 1.5 s after start
 //   --quit-after=<s>     quit after s seconds, logging a summary
-//   --take-library=<dir> where kept takes are written (default %APPDATA%/pun.ktu.red.3/recent-sounds)
+//   --take-library=<dir> where kept takes are written and RECENT SOUNDS lists them
+//                        (default %APPDATA%/pun.ktu.red.3/recent-sounds)
 
 #include "DeviceSetupComponent.h"
 
@@ -28,6 +29,7 @@
 #include <pun/platform/midi_input_source.hpp>
 #include <pun/platform/platform.hpp>
 #include <pun/platform/settings_file.hpp>
+#include <pun/platform/recent_sounds.hpp>
 #include <pun/platform/take_library.hpp>
 #include <pun/platform/test_tone.hpp>
 
@@ -95,18 +97,18 @@ class MainWindow final : public juce::DocumentWindow {
 public:
     MainWindow(const juce::String& name, engine::Engine& engine, platform::AudioDeviceAdapter& adapter,
                platform::InputManager& inputs, const platform::TakeLibrary* library,
-               std::function<void()> on_first_paint)
+               platform::RecentSounds* recent, std::function<void()> on_first_paint)
         : juce::DocumentWindow(name,
                                juce::Desktop::getInstance().getDefaultLookAndFeel().findColour(
                                    juce::ResizableWindow::backgroundColourId),
                                juce::DocumentWindow::allButtons)
     {
         setUsingNativeTitleBar(true);
-        content_ = new DeviceSetupComponent(engine, adapter, inputs, library);
+        content_ = new DeviceSetupComponent(engine, adapter, inputs, library, recent);
         content_->on_first_paint = std::move(on_first_paint);
         setContentOwned(content_, false);
         setResizable(true, true);
-        centreWithSize(760, 952);
+        centreWithSize(1180, 952);
         setVisible(true);
         content_->grabKeyboardFocus();
     }
@@ -162,6 +164,13 @@ public:
         engine_->set_take_sink(library_.get());
         log("kept takes go to " + juce::String(library_->folder().wstring().c_str()));
 
+        // RECENT SOUNDS (issue #20): the index over the library, opened on its
+        // own thread; the library tells it about every write.
+        platform::RecentSoundsSettings recent_settings;
+        recent_settings.folder = library_->folder();
+        recent_ = std::make_unique<platform::RecentSounds>(std::move(recent_settings));
+        library_->set_listener([recent = recent_.get()](const platform::TakeWrite& w) { recent->take_written(w); });
+
         platform::AudioDeviceAdapter::Options options;
         const juce::String only_driver = args.getValueForOption("--driver");
         if (only_driver.isNotEmpty()) {
@@ -206,6 +215,7 @@ public:
             load_mapping(mapping_file));
 
         main_window_ = std::make_unique<MainWindow>(getApplicationName(), *engine_, *adapter_, *inputs_, library_.get(),
+                                                    recent_.get(),
                                                     [] { log("window painted at " + since_start()); });
         log("window shown at " + since_start());
 
@@ -252,6 +262,12 @@ public:
                 log("last take write: " + juce::String(w->describe()));
             }
             library_.reset(); // writes what is still queued
+        }
+        if (recent_ != nullptr) {
+            const auto open = recent_->last_open();
+            log("recent sounds: " + juce::String(static_cast<int>(recent_->size())) + " entries; opened in "
+                + juce::String(open.milliseconds, 1) + " ms" + (open.rebuilt ? " (rebuilt: " + juce::String(open.why) + ")" : juce::String()));
+            recent_.reset(); // after the library, whose last writes it hears
         }
         juce::Logger::setCurrentLogger(nullptr);
         logger_.reset();
@@ -373,6 +389,7 @@ private:
 
     std::unique_ptr<platform::SettingsFile> settings_;
     std::unique_ptr<juce::FileLogger> logger_;
+    std::unique_ptr<platform::RecentSounds> recent_; // outlives the library (its listener)
     std::unique_ptr<platform::TakeLibrary> library_; // outlives the engine (its take sink)
     std::unique_ptr<engine::Engine> engine_;
     std::unique_ptr<platform::AudioDeviceAdapter> adapter_;

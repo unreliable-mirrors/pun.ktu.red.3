@@ -110,6 +110,13 @@ public:
     // The files of a take, once written (empty paths otherwise).
     [[nodiscard]] TakeWrite files(std::uint64_t id) const;
 
+    // Called after every write (ok or not), on the thread that wrote it (the
+    // library's own, or process()'s caller), with no library lock held; the
+    // write counts as busy until it returns. The RECENT SOUNDS index (#20)
+    // listens here. Replacing it waits for a call in progress to finish;
+    // set an empty one before the listener goes away.
+    void set_listener(std::function<void(const TakeWrite&)> listener);
+
 private:
     struct Entry {
         engine::KeptTake take;           // the sound is dropped once written
@@ -124,7 +131,7 @@ private:
     bool work_once(std::unique_lock<std::mutex>& lock); // false if nothing to do
     TakeWrite write_take(const engine::KeptTake& take, const std::optional<engine::TakeRoot>& root);
     TakeWrite write_root(const Entry& entry, const engine::TakeRoot& root);
-    void report(const TakeWrite& w);
+    void report(std::unique_lock<std::mutex>& lock, const TakeWrite& w); // calls the listener unlocked
 
     TakeLibrarySettings settings_;
     mutable std::mutex mutex_;
@@ -136,6 +143,8 @@ private:
     bool stopping_ = false;
     std::optional<TakeWrite> last_;
     Stats stats_;
+    std::mutex listener_mutex_;           // held while the listener runs (not mutex_)
+    std::function<void(const TakeWrite&)> listener_;
     std::thread thread_;                  // last: started after everything above
 };
 

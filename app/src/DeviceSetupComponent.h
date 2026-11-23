@@ -10,12 +10,14 @@
 // monitor switch and source level (issue #13), and the tempo with a
 // bar.beat readout of the bar grid (issue #19), and STOP with the take
 // length and an armed / countdown readout (issue #14), and the last write
-// of a kept take to the library folder (issue #15). Message
+// of a kept take to the library folder (issue #15), and RECENT SOUNDS: every
+// kept take, newest first; picking a row loads it (issue #20). Message
 // thread only; it drains the engine's events.
 
 #include <pun/engine/engine.hpp>
 #include <pun/platform/audio_device_adapter.hpp>
 #include <pun/platform/input_manager.hpp>
+#include <pun/platform/recent_sounds.hpp>
 #include <pun/platform/take_library.hpp>
 #include <pun/engine/project_snapshot.hpp>
 
@@ -24,6 +26,7 @@
 #include <array>
 #include <cstdint>
 #include <functional>
+#include <vector>
 
 namespace pun::app {
 
@@ -62,10 +65,11 @@ private:
     juce::StringArray names_;
 };
 
-class DeviceSetupComponent final : public juce::Component, private juce::Timer {
+class DeviceSetupComponent final : public juce::Component, private juce::Timer, private juce::ListBoxModel {
 public:
     DeviceSetupComponent(engine::Engine& engine, platform::AudioDeviceAdapter& adapter,
-                         platform::InputManager& inputs, const platform::TakeLibrary* library = nullptr);
+                         platform::InputManager& inputs, const platform::TakeLibrary* library = nullptr,
+                         platform::RecentSounds* recent = nullptr);
     ~DeviceSetupComponent() override;
 
     void resized() override;
@@ -99,6 +103,13 @@ private:
     void update_take_controls();
     void update_take_text();
     void take_kept(std::size_t track);
+    void update_recent();
+    void sound_loaded(const platform::LoadedSound& loaded);
+
+    // juce::ListBoxModel: the RECENT SOUNDS rows.
+    int getNumRows() override;
+    void paintListBoxItem(int row, juce::Graphics& g, int width, int height, bool selected) override;
+    void listBoxItemClicked(int row, const juce::MouseEvent&) override;
 
     engine::Engine& engine_;
     platform::AudioDeviceAdapter& adapter_;
@@ -148,6 +159,14 @@ private:
     juce::Label take_readout_;
     juce::Label library_readout_; // the last write to the take library (issue #15)
     juce::String take_refused_; // why the last length picked was refused (cleared at the next pick)
+
+    // RECENT SOUNDS (issue #20): a plain scrolling list; a click loads the row.
+    platform::RecentSounds* recent_; // may be null
+    std::uint64_t recent_revision_ = ~std::uint64_t{0};
+    std::vector<platform::RecentSound> recent_rows_; // as last read, newest first
+    juce::Label recent_title_;
+    juce::Label recent_status_; // LOADING / LOADED / a load error in red (cleared at the next pick)
+    juce::ListBox recent_list_{"recent sounds"};
 };
 
 } // namespace pun::app

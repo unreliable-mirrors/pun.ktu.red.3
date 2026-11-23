@@ -45,4 +45,17 @@ std::uint32_t fitting_take_bars(std::uint32_t chosen, double tempo_bpm, std::uin
     return best;
 }
 
+SoundShape take_shape(std::int64_t frames, double sample_rate, double tempo_bpm, std::uint32_t beats_per_bar) noexcept
+{
+    SoundShape shape;
+    shape.mode = TimeMode::bars;
+    shape.tempo_bpm = tempo_bpm;
+    shape.beats_per_bar = beats_per_bar;
+    if (sample_rate > 0.0 && beats_per_bar > 0) {
+        shape.bars = static_cast<double>(frames) * tempo_bpm / (60.0 * static_cast<double>(beats_per_bar) * sample_rate);
+        shape.seconds = static_cast<double>(frames) / sample_rate;
+    }
+    return shape;
+}
+
 } // namespace pun::engine

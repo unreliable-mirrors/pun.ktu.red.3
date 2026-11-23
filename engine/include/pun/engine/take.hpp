@@ -94,4 +94,12 @@ struct TakeInfo {
     SoundShape shape;             // kept: the shape it was published with (bars, at the take's tempo)
 };
 
+
+// Any thread. The shape a take is published with (BAR default, ADR 0026):
+// duration in bars at the take's tempo, the take's exact length, so it plays
+// as is (speed 1). Used by the copier, and for a take loaded back from the
+// library (RECENT SOUNDS, issue #20).
+[[nodiscard]] SoundShape take_shape(std::int64_t frames, double sample_rate, double tempo_bpm,
+                                    std::uint32_t beats_per_bar) noexcept;
+
 } // namespace pun::engine
