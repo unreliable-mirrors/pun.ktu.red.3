@@ -22,6 +22,7 @@ enum class CommandType : std::uint8_t {
     transport,
     set_tempo,
     stop_take, // STOP on a track: arm, or keep at once while armed (issue #14)
+    play_clip, // the clip a track plays, or none (issue #32)
 };
 
 enum class TransportAction : std::uint8_t {
@@ -67,6 +68,14 @@ struct StopTakeCommand {
     std::uint8_t into; // the sound the take goes into: 0 A (STOP), 1 B (STOP INTO B, issue #17)
 };
 
+// The clip a track plays (issue #32): looping, in phase with the transport,
+// from the frame this command is due. clip 0 (no_clip): the track stops
+// playing a clip (its clip notes get their note offs there).
+struct PlayClipCommand {
+    std::uint32_t clip; // ClipId (clip.hpp)
+    std::uint8_t track;
+};
+
 struct Command {
     CommandType type;
     // Sample-accurate timing (ADR 0003, 0016): delay in samples from the start
@@ -83,6 +92,7 @@ struct Command {
         TransportCommand transport;
         SetTempoCommand set_tempo;
         StopTakeCommand stop_take;
+        PlayClipCommand play_clip;
     } payload;
 
     [[nodiscard]] static constexpr Command make_note_on(std::uint8_t note, float velocity,
@@ -131,6 +141,14 @@ struct Command {
     {
         Command c{CommandType::stop_take, sample_offset, {}};
         c.payload.stop_take = StopTakeCommand{track, into};
+        return c;
+    }
+
+    [[nodiscard]] static constexpr Command make_play_clip(std::uint8_t track, std::uint32_t clip,
+                                                          std::uint32_t sample_offset = 0) noexcept
+    {
+        Command c{CommandType::play_clip, sample_offset, {}};
+        c.payload.play_clip = PlayClipCommand{clip, track};
         return c;
     }
 };

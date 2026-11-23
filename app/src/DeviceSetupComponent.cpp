@@ -209,8 +209,34 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
     transport_stop_.onClick = [this] {
         (void)engine_.push_command(engine::Command::make_transport(engine::TransportAction::stop));
     };
+    // Clips (issue #32): a hard-coded 2-bar test clip (1/16 steps) on the
+    // selected track: a C minor arpeggio on the beats and a C3 pulse between
+    // them. It loops in phase with the transport; idle while it is stopped.
+    {
+        engine::ClipContents c;
+        c.name = "TEST CLIP";
+        c.bars = 2;
+        const int arp[] = {60, 63, 67, 72, 67, 63, 60, 55};
+        for (int beat = 0; beat < 8; ++beat) {
+            engine::ClipNote n;
+            n.pitch = static_cast<std::uint8_t>(arp[beat]);
+            n.start = static_cast<engine::ClipTick>(beat) * engine::ticks_per_beat;
+            n.length = 480;
+            n.velocity = beat % 4 == 0 ? 120 : 90;
+            c.notes.push_back(n);
+            engine::ClipNote off = n;
+            off.pitch = 48;
+            off.start += 720; // the last 1/16 of the beat
+            off.length = 120;
+            off.velocity = 70;
+            c.notes.push_back(off);
+        }
+        test_clip_ = engine_.clip_store().create(std::move(c));
+    }
+    clip_play_.onClick = [this] { (void)engine_.play_clip(instrument_, test_clip_); };
+    clip_stop_.onClick = [this] { (void)engine_.stop_clip(instrument_); };
     for (auto* c : std::initializer_list<juce::Component*>{&tempo_label_, &tempo_, &grid_readout_, &transport_play_,
-                                                          &transport_stop_}) {
+                                                          &transport_stop_, &clip_play_, &clip_stop_}) {
         addAndMakeVisible(*c);
     }
 
@@ -474,6 +500,8 @@ void DeviceSetupComponent::resized()
         tempo_.setBounds(row.removeFromLeft(80).reduced(2, 0));
         transport_play_.setBounds(row.removeFromLeft(70).reduced(2, 0));
         transport_stop_.setBounds(row.removeFromLeft(70).reduced(2, 0));
+        clip_play_.setBounds(row.removeFromLeft(90).reduced(2, 0));
+        clip_stop_.setBounds(row.removeFromLeft(90).reduced(2, 0));
         grid_readout_.setBounds(row.reduced(4, 0));
     }
     area.removeFromBottom(4);
@@ -605,6 +633,23 @@ void DeviceSetupComponent::drain_events()
                 case engine::TakeResult::nothing_to_keep: take.last = "NOTHING TO KEEP"; break;
                 case engine::TakeResult::lost: take.last = "TAKE LOST"; break;
                 }
+            }
+            break;
+        }
+        case engine::EventType::clip_step: {
+            const auto& s = e.payload.clip_step;
+            if (s.track < EngineReadout::max_tracks) {
+                auto& clip = readout_.clip[s.track];
+                clip.playing = s.playing;
+                clip.step = s.step;
+                clip.steps = s.steps;
+            }
+            break;
+        }
+        case engine::EventType::clip_note: {
+            const auto& n = e.payload.clip_note;
+            if (n.track < EngineReadout::max_tracks) {
+                readout_.clip[n.track].sounding[n.pitch & 127] = n.on;
             }
             break;
         }
@@ -867,6 +912,17 @@ void DeviceSetupComponent::update_grid_text()
          << (mode == engine::Engine::transport_playing ? "PLAYING"
              : mode == engine::Engine::transport_armed ? "ARMED (next bar)"
                                                          : "STOPPED");
+    // The selected track's clip (issue #32): its step and the notes it sounds.
+    const auto& clip = readout_.clip[std::min(instrument_, EngineReadout::max_tracks - 1)];
+    if (clip.playing) {
+        text << "    Clip " << static_cast<int>(clip.step + 1) << "/" << static_cast<int>(clip.steps);
+        for (int n = 127; n >= 0; --n) {
+            if (clip.sounding[static_cast<std::size_t>(n)]) {
+                text << " " << note_name(n);
+            }
+        }
+    }
+    clip_play_.setToggleState(clip.playing, juce::dontSendNotification);
     transport_play_.setToggleState(mode != engine::Engine::transport_stopped, juce::dontSendNotification);
     grid_readout_.setText(text, juce::dontSendNotification);
 }

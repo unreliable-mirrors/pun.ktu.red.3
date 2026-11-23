@@ -50,6 +50,10 @@ struct GridState {
     std::int64_t next_beat = 0;            // index of the next beat boundary (beat 0 is the origin)
     std::int64_t frames_to_next_beat = 0;  // frames from the next frame to it: 0 = the next frame is that beat
     double next_tempo_bpm = 120.0;         // the tempo from the next beat on (a change waits for it)
+    // Frames from the beat in progress's boundary to the next one (its length;
+    // issue #32: clips place ticks within it). 0: unknown (before beat 0, or a
+    // clock that doesn't say; the engine then estimates it from the tempo).
+    std::int64_t beat_frames = 0;
 
     [[nodiscard]] constexpr double bar_position() const noexcept
     {

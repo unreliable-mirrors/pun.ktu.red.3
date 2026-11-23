@@ -174,8 +174,36 @@
 // pitch caches of every track run on two small shared WorkerPools, not on
 // threads of their own. A track nothing was published for costs a few kB
 // and no work per block.
+//
+// Clips (issue #32, ADR 0062, 0063): the engine owns the ClipStore
+// (clip_store()). A track plays a clip (play_clip(), a command, so it takes
+// effect at its frame): looping, in phase with the transport. Clip tick t of
+// a playing clip sounds at song tick s with t = s mod the clip's length,
+// where song ticks count 960 per transport beat from the transport's start
+// (bar 1 is clip tick 0 of every clip). A tick is placed within its beat on
+// the grid's actual beat frames: tick q of a beat L frames long that
+// starts at frame B sounds at B + ceil(q L / 960). Beats fall on whole
+// frames and a tempo change waits for the next beat (ADR 0061), so nothing
+// drifts and every block size gives the same frames. Notes go to the
+// track's instrument (an explicit track: never SET ROOT, never the selected
+// track's live routing) at their exact frame; the render is split there.
+// The audio thread keeps only the clip's id, the next song tick to play and
+// the pitches it has sounding (with their end tick), and looks the clip up
+// in the ClipSet acquired at the block's start. A new clip version (an edit)
+// is taken at the block it arrives in: notes ahead of the playhead play,
+// notes added behind it wait for the next loop, and a sounding note the edit
+// removed (or shortened to before now) gets its note off at once. Every note
+// on gets its note off: at its end (notes never cross the clip's end, the
+// model cuts them there, so the loop seam ends them), when the track's clip
+// stops or changes, when the clip is removed, when the transport stops, and
+// at prepare(). A track given a clip while the transport is stopped (or
+// armed) is idle and starts with the transport, on its bar line; given one
+// while it plays, it starts at once, at the transport's phase (notes from
+// the current tick on; a note that would have started before is not
+// chased). Events: clip_note and clip_step (event.hpp).
 
 #include <pun/engine/audio_thread_guard.hpp>
+#include <pun/engine/clip_store.hpp>
 #include <pun/engine/clock.hpp>
 #include <pun/engine/command.hpp>
 #include <pun/engine/event.hpp>
@@ -538,6 +566,17 @@ public:
         return static_cast<TransportMode>(transport_mode_.load(std::memory_order_relaxed));
     }
 
+    // Clips (issue #32; see the top of this file). Control thread: the
+    // project's clips. The engine's housekeeping frees replaced versions.
+    [[nodiscard]] ClipStore& clip_store() noexcept { return clip_store_; }
+    [[nodiscard]] const ClipStore& clip_store() const noexcept { return clip_store_; }
+    // Control thread (it pushes a command: one producer). The track plays
+    // `clip` from the next block (no_clip: stops its clip), and its pitch
+    // caches are asked for the clip's pitches. False if the queue is full or
+    // the track is out of range. A clip id with no clip plays nothing.
+    [[nodiscard]] bool play_clip(std::size_t track, ClipId clip);
+    [[nodiscard]] bool stop_clip(std::size_t track) { return play_clip(track, no_clip); }
+
     // Control thread. Keys the pitch cache renders after the keys being
     // played (a stand-in for the keys in the track's clips; issue #9). B's
     // cache gets the notes B plays for them (+ the zone's B offset as last
@@ -698,6 +737,36 @@ private:
     // beat boundary, which is posted as a beat event at its frame.
     void advance_clock(std::uint32_t pos, std::uint32_t end) noexcept;
 
+    // Clips (issue #32). Audio thread. A clip note sounding on a track.
+    struct ClipVoice {
+        std::int64_t end = 0;       // song tick of its note off
+        std::int64_t loop_base = 0; // song tick of clip tick 0 in the loop it started in
+        ClipTick start = 0;         // its note's start in the clip (found again after an edit)
+        std::uint8_t pitch = 0;
+        std::uint8_t velocity = 0;
+    };
+    // What a track plays. Never a Clip pointer: the id, looked up each block.
+    struct ClipPlayer {
+        ClipId clip = no_clip;
+        bool started = false;       // playing (else idle: waits for the transport)
+        std::uint64_t version = 0;  // the clip version the sounding notes were checked against
+        std::int64_t origin = 0;    // song tick of the clip's tick 0 (0: phase from the transport's start)
+        std::int64_t next_tick = 0; // song tick of the first note on not played yet
+        std::int64_t step = -1;     // the last step posted (-1: none)
+        std::uint32_t sounding_count = 0;
+        std::array<ClipVoice, 128> sounding{}; // one per pitch at most
+    };
+    // Plays every track's clip at block frame `pos` (after its commands);
+    // returns the frame (<= end) of the next clip event, where the render
+    // must split.
+    [[nodiscard]] std::uint32_t play_clips(std::uint32_t pos, std::uint32_t end) noexcept;
+    void set_clip(std::size_t track, ClipId clip, std::int64_t now) noexcept;
+    // Every sounding note of the player off at `now`; it idles.
+    void stop_player(std::size_t track, ClipPlayer& p, ClipId clip, std::int64_t now) noexcept;
+    void clip_note_off(std::size_t track, ClipPlayer& p, std::uint32_t index, std::int64_t now) noexcept;
+    void post_clip_step(std::size_t track, const ClipPlayer& p, std::uint32_t step, std::uint32_t steps,
+                        std::int64_t now) noexcept;
+
     // STOP (issue #14). A take's range, marked by the audio thread for the copier.
     struct TakeMark {
         std::uint32_t track = 0;
@@ -837,6 +906,12 @@ private:
     std::int64_t voice_position_interval_ = 0; // frames between rounds (0: off)
     std::int64_t next_voice_positions_ = 0;    // engine sample time the next round falls due
     std::uint32_t posted_positions_ = 0;       // voices in the last round
+
+    // Clips (issue #32).
+    ClipStore clip_store_;
+    std::vector<ClipPlayer> players_; // one per track, made at construction (audio thread)
+    const ClipSet* clips_now_ = nullptr; // this block's
+    std::uint32_t players_with_clip_ = 0;
 
     std::vector<float> mix_left_;  // one block of stereo mix, sized in prepare()
     std::vector<float> mix_right_;

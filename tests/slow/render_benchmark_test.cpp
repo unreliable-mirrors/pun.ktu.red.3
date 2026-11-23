@@ -24,6 +24,10 @@
 // "t16-c"): the voices spread over 16 tracks, each with its own zone and
 // pitch cache (the shared pool, 16 zones set per block); the 64-voice ones
 // are gated like the single-zone rows.
+// Clips rows (issue #32; "clips"): the t16-c engine with every track looping a
+// 1-bar clip of 1/16 two-note chords of its two cached keys at 150 BPM, from
+// the transport's start on the run's first frame: at every 1/16 the 16
+// tracks send 32 offs and 32 ons at one frame. Gated.
 //
 // Gate (release builds only; debug builds report): for 64 voices at 128
 // frames / 48 kHz, "worst" must be under 50% of the block duration
@@ -111,6 +115,7 @@ enum class Kind {
     sustained, // `voices` notes held for the whole run, none runs out
     churn,     // dense random chords: voice stealing, releases, notes ending
     swaps,     // churn, plus a new snapshot (another sound) published every few blocks
+    clips,     // issue #32: every track loops a clip (tracks rows' engine and keys)
 };
 
 const char* kind_name(Kind k)
@@ -119,6 +124,7 @@ const char* kind_name(Kind k)
     case Kind::sustained: return "sustained";
     case Kind::churn: return "churn";
     case Kind::swaps: return "swaps";
+    case Kind::clips: return "clips";
     }
     return "?";
 }
@@ -176,6 +182,9 @@ struct Row {
         if (filter) {
             return keys == Keys::root ? "flt-r" : "flt-c";
         }
+        if (kind == Kind::clips) {
+            return "clips";
+        }
         if (tracks > 1) {
             return "t" + std::to_string(tracks) + (keys == Keys::root ? "-r" : "-c");
         }
@@ -208,6 +217,7 @@ struct Result {
     double steals_per_run = 0.0;
     double publishes_per_run = 0.0;
     bool voices_as_expected = true;
+    double clip_notes_per_run = 0.0; // clips rows: clip_note events (ons and offs)
 
     [[nodiscard]] double pct(double us) const noexcept { return 100.0 * us / budget_us; }
     [[nodiscard]] double realtime_factor() const noexcept { return budget_us / mean_us; }
@@ -244,6 +254,7 @@ constexpr std::uint8_t first_shifted = 28; // sustained: notes 28-59, shifted -3
 constexpr std::uint8_t first_live = 97;    // c+N rows: notes 97 up, never cached
 constexpr std::uint8_t churn_low = 36;
 constexpr std::uint8_t churn_high = 96;
+constexpr double clips_bpm = 150.0; // clips rows (issue #32)
 
 // Root: every note on the root (two notes may share a key). Cached and
 // live: notes 28-59 (each key twice at 64 voices). Then `live` notes from
@@ -441,7 +452,30 @@ Result run_row(const Row& row, const Plan& plan, const Samples& samples, Engine&
     for (std::uint32_t t = 1; t < row.tracks; ++t) {
         engine.publish(t, snapshot_for(row, samples, flagged)); // the same settings: each keeps its cache
     }
-    const Script script = sustained ? sustained_script(row) : churn_script(row.rate, frames, 7);
+    const bool clips = row.kind == Kind::clips;
+    const Script script = sustained ? sustained_script(row) : clips ? Script{} : churn_script(row.rate, frames, 7);
+    // Clips rows (issue #32): one 1-bar clip per track, 1/16 two-note chords
+    // of the track's two cached keys, each note a 1/16 long: at every 1/16
+    // all 16 tracks send their offs and ons at one frame.
+    std::vector<pun::engine::ClipId> clip_ids;
+    if (clips) {
+        for (std::uint32_t t = 0; t < row.tracks; ++t) {
+            pun::engine::ClipContents c;
+            c.bars = 1;
+            for (pun::engine::ClipTick s = 0; s < pun::engine::ticks_per_bar; s += 240) {
+                for (const std::uint32_t key : {first_shifted + t, first_shifted + t + 16}) {
+                    pun::engine::ClipNote n;
+                    n.pitch = static_cast<std::uint8_t>(key);
+                    n.start = s;
+                    n.length = 240;
+                    n.velocity = 64;
+                    c.notes.push_back(n);
+                }
+            }
+            clip_ids.push_back(engine.clip_store().create(std::move(c)));
+        }
+    }
+    std::uint64_t clip_notes = 0;
 
     // The device adapter's default layout: 2 inputs (quiet noise), 2 outputs.
     std::vector<float> in_l(row.block), in_r(row.block), out_l(row.block), out_r(row.block);
@@ -473,6 +507,30 @@ Result run_row(const Row& row, const Plan& plan, const Samples& samples, Engine&
         Event e{};
         while (engine.pop_event(e)) {
         }
+        if (clips) {
+            // Untimed: stop, set the tempo, and render up to a bar line, so
+            // every run starts the transport and the clips at its first frame.
+            (void)engine.push_command(Command::make_transport(pun::engine::TransportAction::stop));
+            (void)engine.push_command(Command::make_set_tempo(clips_bpm));
+            for (std::uint32_t t = 0; t < row.tracks; ++t) {
+                (void)engine.stop_clip(t);
+            }
+            while (true) {
+                const pun::engine::GridState g = engine.clock().grid();
+                if (g.frames_to_next_beat == 0 && g.next_beat_in_bar() == 0) {
+                    break;
+                }
+                const auto n = static_cast<std::uint32_t>(
+                    g.frames_to_next_beat == 0 ? 1 : std::min<std::int64_t>(row.block, g.frames_to_next_beat));
+                engine.render(inputs, 2, outputs, 2, n);
+                while (engine.pop_event(e)) {
+                }
+            }
+            (void)engine.push_command(Command::make_transport(pun::engine::TransportAction::start));
+            for (std::uint32_t t = 0; t < row.tracks; ++t) {
+                (void)engine.play_clip(t, clip_ids[t]);
+            }
+        }
         std::size_t next = 0;
         double sum = 0.0;
         double worst = 0.0;
@@ -494,6 +552,7 @@ Result run_row(const Row& row, const Plan& plan, const Samples& samples, Engine&
             engine.render(inputs, 2, outputs, 2, row.block);
             const std::int64_t t1 = pun::test::bench_ticks();
             while (engine.pop_event(e)) {
+                clip_notes += measured && e.type == pun::engine::EventType::clip_note ? 1u : 0u;
             }
             if (!measured) {
                 continue;
@@ -564,6 +623,17 @@ Result run_row(const Row& row, const Plan& plan, const Samples& samples, Engine&
     r.run_mean_spread_pct = 100.0 * (*hi / *lo - 1.0);
     r.average_voices = voice_sum / n;
     r.steals_per_run = static_cast<double>(steals) / plan.runs;
+    r.clip_notes_per_run = static_cast<double>(clip_notes) / plan.runs;
+    if (clips) { // leave the engine as the other tracks rows expect it
+        (void)engine.push_command(Command::make_transport(pun::engine::TransportAction::stop));
+        for (std::uint32_t t = 0; t < row.tracks; ++t) {
+            (void)engine.stop_clip(t);
+        }
+        engine.render(inputs, 2, outputs, 2, row.block);
+        Event e{};
+        while (engine.pop_event(e)) {
+        }
+    }
     r.publishes_per_run = static_cast<double>(publishes) / plan.runs;
     return r;
 }
@@ -633,6 +703,9 @@ std::vector<Row> benchmark_rows()
             add(Kind::churn, Keys::cached, 64, 128, 48000.0);
             add(Kind::churn, Keys::cached, 64, 128, 48000.0);
             rows.back().filter = true;
+            // Clips on every track (issue #32): 16 tracks, 64 voices. Gated.
+            add(Kind::clips, Keys::cached, 64, 128, 48000.0);
+            rows.back().tracks = 16;
         }
         for (const ResamplerEntry& resampler : benchmark_resamplers) {
             Row row;
@@ -765,6 +838,9 @@ TEST_CASE("render benchmark: CPU per voice and worst-case block time", "[benchma
                 "voice (issue #24)\n");
     std::printf("keys:     t16-r / t16-c = root / cache with the voices over 16 tracks, each its own zone and "
                 "pitch cache (issue #29)\n");
+    std::printf("keys:     clips = 16 tracks each looping a 1-bar clip of 1/16 two-note chords (cached keys) at "
+                "%.0f BPM: 32 offs + 32 ons at every 1/16 (issue #32)\n",
+                clips_bpm);
     std::printf("keys:     ab-r = A and B on their roots; ab-c = A from its cache, B an octave down from its own "
                 "cache; vox counts A/B pairs (issue #17)\n");
     std::printf("\n%-9s %-6s %-6s %-5s %3s %4s %6s | %7s %7s %7s %7s %7s %7s | %6s %6s %6s %6s | %5s %6s | %7s %6s | "
@@ -855,8 +931,12 @@ TEST_CASE("render benchmark: CPU per voice and worst-case block time", "[benchma
         INFO(kind_name(r.row.kind) << " " << (r.row.stereo ? "stereo" : "mono") << " " << r.row.keys_label() << " "
                                    << r.row.voices);
         CHECK(r.voices_as_expected);
-        if (r.row.kind != Kind::sustained) {
+        if (r.row.kind == Kind::churn || r.row.kind == Kind::swaps) {
             CHECK(r.steals_per_run > 10.0 * plan.seconds); // the churn really steals
+        }
+        if (r.row.kind == Kind::clips) {
+            // 16 tracks x 2 notes x (on + off) per 1/16 at clips_bpm.
+            CHECK(r.clip_notes_per_run > 0.9 * 64.0 * 4.0 * clips_bpm / 60.0 * plan.seconds);
         }
         if (r.row.kind == Kind::swaps) {
             CHECK(r.publishes_per_run > 50.0 * plan.seconds);

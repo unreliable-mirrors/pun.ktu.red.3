@@ -12,8 +12,10 @@
 // length and an armed / countdown readout (issue #14), and the last write
 // of a kept take to the library folder (issue #15), and RECENT SOUNDS: every
 // kept take, newest first; picking a row loads it (issue #20), and OPEN
-// FILE... and dropping a WAV, AIFF or FLAC onto the window (issue #21). Message
-// thread only; it drains the engine's events.
+// FILE... and dropping a WAV, AIFF or FLAC onto the window (issue #21), and
+// PLAY CLIP / STOP CLIP: a hard-coded test clip on the selected track, with
+// its step and sounding notes (issue #32). Message thread only; it drains
+// the engine's events.
 
 #include <pun/engine/engine.hpp>
 #include <pun/platform/audio_device_adapter.hpp>
@@ -57,6 +59,14 @@ struct EngineReadout {
         juce::String last; // the last result, e.g. "KEPT 4 BARS"
     };
     std::array<Take, max_tracks> take{};
+    // The clip each track plays (issue #32), from clip_step and clip_note events.
+    struct ClipShown {
+        bool playing = false;
+        std::uint32_t step = 0;
+        std::uint32_t steps = 0;
+        std::array<bool, 128> sounding{};
+    };
+    std::array<ClipShown, max_tracks> clip{};
 };
 
 class InputMeter final : public juce::Component {
@@ -199,6 +209,10 @@ private:
     // Transport (issue #30): PLAY starts on the grid's next bar line, STOP at once.
     juce::TextButton transport_play_{"PLAY"};
     juce::TextButton transport_stop_{"STOP"};
+    // Clips (issue #32): the selected track plays a hard-coded test clip.
+    juce::TextButton clip_play_{"PLAY CLIP"};
+    juce::TextButton clip_stop_{"STOP CLIP"};
+    engine::ClipId test_clip_ = engine::no_clip;
 
     // STOP (issue #14): for the selected track.
     juce::TextButton stop_{"STOP"};

@@ -59,6 +59,7 @@ GridState InternalClock::grid() const noexcept
         const auto into = static_cast<double>(grid_frame_ - grid_last_beat_frame_);
         const auto length = static_cast<double>(grid_next_beat_frame_ - grid_last_beat_frame_);
         g.beat_position = static_cast<double>(grid_next_beat_ - 1) + into / length;
+        g.beat_frames = grid_next_beat_frame_ - grid_last_beat_frame_;
     }
     return g;
 }

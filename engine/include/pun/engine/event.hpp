@@ -38,6 +38,8 @@ enum class EventType : std::uint8_t {
     take_armed,     // STOP armed, a beat of its countdown, or disarmed (issue #14)
     take,           // a take was kept, or nothing was (issue #14)
     voice_position, // per sounding voice, at a fixed rate: where it reads in its sound (issue #16)
+    clip_note,      // a playing clip sent a note on or off to its track, at its exact frame (issue #32)
+    clip_step,      // a playing clip entered a step, or stopped playing (issue #32)
 };
 
 struct VoiceCountEvent {
@@ -198,6 +200,33 @@ struct RootSetEvent {
     std::uint8_t track; // of the track the note went to (issue #29)
 };
 
+// Clips (issue #32). A playing clip posts a clip_note for every note on and
+// note off it sends to its track's instrument, at the note's exact frame
+// (offs before ons at one frame), so the notes sounding now are the ons not
+// yet followed by their off. It posts a clip_step once per step of the
+// clip's step length, at the step's first frame (after that frame's notes),
+// and once with playing false when it stops (clip stopped or changed,
+// transport stopped, clip removed); every clip note still sounding got its
+// off first. Rate: one step event per step per playing track, plus one per
+// note on and off.
+struct ClipNoteEvent {
+    std::uint32_t clip;     // ClipId
+    std::uint8_t track;
+    std::uint8_t pitch;
+    std::uint8_t velocity;  // 1-127 (the note on's, for a note off too)
+    bool on;
+};
+
+struct ClipStepEvent {
+    static constexpr std::uint16_t no_step = 0xFFFF;
+    std::uint32_t clip;     // ClipId (0 when it stopped because the clip was removed)
+    std::uint16_t step;     // 0-based step of the clip's view (no_step when stopped)
+    std::uint16_t steps;    // steps in the clip
+    std::uint8_t track;
+    std::uint8_t sounding;  // clip notes sounding on the track after this frame's notes
+    bool playing;
+};
+
 struct Event {
     EventType type;
     std::int64_t sample_time;
@@ -215,6 +244,8 @@ struct Event {
         TakeArmEvent take_armed;
         TakeEvent take;
         VoicePositionEvent voice_position;
+        ClipNoteEvent clip_note;
+        ClipStepEvent clip_step;
     } payload;
 
     [[nodiscard]] static constexpr Event make_input_level(std::uint32_t channel, float peak,
@@ -309,6 +340,20 @@ struct Event {
     {
         Event e{EventType::voice_position, sample_time, {}};
         e.payload.voice_position = position;
+        return e;
+    }
+
+    [[nodiscard]] static constexpr Event make_clip_note(const ClipNoteEvent& note, std::int64_t sample_time = 0) noexcept
+    {
+        Event e{EventType::clip_note, sample_time, {}};
+        e.payload.clip_note = note;
+        return e;
+    }
+
+    [[nodiscard]] static constexpr Event make_clip_step(const ClipStepEvent& step, std::int64_t sample_time = 0) noexcept
+    {
+        Event e{EventType::clip_step, sample_time, {}};
+        e.payload.clip_step = step;
         return e;
     }
 

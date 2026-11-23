@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cassert>
 #include <cmath>
+#include <limits>
 #include <mutex>
 #include <stdexcept>
 #include <utility>
@@ -60,6 +61,8 @@ Engine::Engine(const EngineConfig& config)
       pending_takes_(),
       last_takes_(track_count_),
       pool_(config.voices, config.steal_fade_slots, config.live_shifters, config.pitch_shifter, track_count_),
+      clip_store_(config.snapshot_retire_capacity),
+      players_(track_count_),
       key_events_(64)
 {
     voice_position_hz_ = config.voice_position_hz;
@@ -93,6 +96,7 @@ Engine::Engine(const EngineConfig& config)
     housekeeping_ = std::make_unique<HousekeepingThread>(
         [this] {
             listen_exchange_.collect(); // replaced ListenSets, and buffers no one holds
+            clip_store_.collect();      // replaced ClipSets, and clip versions no one holds (issue #32)
             for (const auto& in : instruments_) {
                 in->exchange.collect();
                 in->caches[0]->collect();
@@ -157,6 +161,11 @@ void Engine::prepare(double sample_rate, std::uint32_t max_block_size)
     take_limit_frames_ = static_cast<std::int64_t>(std::max(1.0, std::round(listen_seconds_ * sample_rate)));
     swallowed_.fill(false);
     note_track_.fill(0);
+    for (ClipPlayer& p : players_) { // the voices are reset: every clip idles, and starts with the transport
+        p.started = false;
+        p.sounding_count = 0;
+        p.step = -1;
+    }
     schedule_count_ = 0;
     sample_time_ = 0;
     sample_rate_ = sample_rate;
@@ -863,6 +872,7 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
     post_voice_positions();
     const ListenSet* listen_set = listen_exchange_.acquire();
     listen_now_ = listen_set;
+    clips_now_ = clip_store_.acquire(); // valid for this block only (issue #32)
 
     float* left = mix_left_.data();
     float* right = mix_right_.data();
@@ -876,11 +886,12 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
             --schedule_count_;
             apply(schedule_[schedule_count_].command, now);
         }
+        // Clip notes due at this frame, and where the next one falls (issue #32).
+        std::uint32_t end = players_with_clip_ > 0 ? play_clips(pos, frames) : frames;
         post_voice_count(now);
-        std::uint32_t end = frames;
         if (schedule_count_ > 0) {
             const std::int64_t next = schedule_[schedule_count_ - 1].due - sample_time_;
-            if (next < static_cast<std::int64_t>(frames)) {
+            if (next < static_cast<std::int64_t>(end)) {
                 end = static_cast<std::uint32_t>(next);
             }
         }
@@ -1168,6 +1179,14 @@ void Engine::apply(const Command& command, std::int64_t now) noexcept
         if (changed) {
             post_transport(now);
         }
+        if (changed && players_with_clip_ > 0 && !clock_->state().playing) {
+            // STOP: every clip note off here; the clips start again with the transport.
+            for (std::size_t t = 0; t < players_.size(); ++t) {
+                if (players_[t].started) {
+                    stop_player(t, players_[t], players_[t].clip, now);
+                }
+            }
+        }
         break;
     }
     case CommandType::set_tempo:
@@ -1177,6 +1196,11 @@ void Engine::apply(const Command& command, std::int64_t now) noexcept
         break;
     case CommandType::stop_take:
         stop_pressed(command.payload.stop_take.track, command.payload.stop_take.into, now);
+        break;
+    case CommandType::play_clip:
+        if (command.payload.play_clip.track < players_.size()) {
+            set_clip(command.payload.play_clip.track, command.payload.play_clip.clip, now);
+        }
         break;
     }
 }
@@ -1218,6 +1242,247 @@ void Engine::advance_clock(std::uint32_t pos, std::uint32_t end) noexcept
     if (pos < end) {
         clock_->advance(end - pos);
     }
+}
+
+// ---------------------------------------------------------------------------
+// Clips (issue #32; see engine.hpp).
+
+bool Engine::play_clip(std::size_t track, ClipId clip)
+{
+    if (track >= players_.size()) {
+        return false;
+    }
+    if (clip != no_clip) {
+        if (const auto c = clip_store_.get(clip)) {
+            // The clip's keys, so tracks other than the selected one have copies to play.
+            const std::vector<std::uint8_t> pitches = used_pitches(c->contents());
+            request_pitch_keys(track, pitches);
+        }
+    }
+    return push_command(Command::make_play_clip(static_cast<std::uint8_t>(track), clip));
+}
+
+void Engine::set_clip(std::size_t track, ClipId clip, std::int64_t now) noexcept
+{
+    ClipPlayer& p = players_[track];
+    if (p.clip == clip) {
+        return; // the same clip again keeps playing
+    }
+    stop_player(track, p, p.clip, now);
+    if (p.clip != no_clip) {
+        --players_with_clip_;
+    }
+    if (clip != no_clip) {
+        ++players_with_clip_;
+    }
+    p.clip = clip;
+    p.origin = 0; // phase from the transport (launch quantize: issue #33)
+}
+
+void Engine::clip_note_off(std::size_t track, ClipPlayer& p, std::uint32_t index, std::int64_t now) noexcept
+{
+    const ClipVoice v = p.sounding[index];
+    pool_.note_off(track, v.pitch, now);
+    p.sounding[index] = p.sounding[--p.sounding_count];
+    post(Event::make_clip_note(ClipNoteEvent{p.clip, static_cast<std::uint8_t>(track), v.pitch, v.velocity, false},
+                               now));
+}
+
+void Engine::post_clip_step(std::size_t track, const ClipPlayer& p, std::uint32_t step, std::uint32_t steps,
+                            std::int64_t now) noexcept
+{
+    post(Event::make_clip_step(
+        ClipStepEvent{p.clip, static_cast<std::uint16_t>(std::min<std::uint32_t>(step, ClipStepEvent::no_step)),
+                      static_cast<std::uint16_t>(std::min<std::uint32_t>(steps, ClipStepEvent::no_step)),
+                      static_cast<std::uint8_t>(track), static_cast<std::uint8_t>(p.sounding_count),
+                      step != ClipStepEvent::no_step},
+        now));
+}
+
+void Engine::stop_player(std::size_t track, ClipPlayer& p, ClipId clip, std::int64_t now) noexcept
+{
+    while (p.sounding_count > 0) {
+        clip_note_off(track, p, p.sounding_count - 1, now);
+    }
+    if (p.started) {
+        const ClipId was = p.clip;
+        p.clip = clip; // the id the stop is reported with (no_clip: removed)
+        post_clip_step(track, p, ClipStepEvent::no_step, 0, now);
+        p.clip = was;
+    }
+    p.started = false;
+    p.step = -1;
+}
+
+namespace {
+
+// Floor modulo for song ticks (which may precede a clip's origin).
+std::int64_t clip_mod(std::int64_t tick, std::int64_t length) noexcept
+{
+    const std::int64_t m = tick % length;
+    return m < 0 ? m + length : m;
+}
+
+} // namespace
+
+std::uint32_t Engine::play_clips(std::uint32_t pos, std::uint32_t end) noexcept
+{
+    const std::int64_t now = sample_time_ + pos;
+    const GridState g = clock_->grid();
+    const TransportState s = clock_->state();
+    const bool at_beat = g.frames_to_next_beat == 0; // this frame is a beat boundary
+    // An armed transport starts on this frame if it is a bar line (in advance_clock).
+    const bool rolling = s.playing || (s.armed && at_beat && g.next_beat_in_bar() == 0);
+    if (!rolling) {
+        for (std::size_t t = 0; t < players_.size(); ++t) {
+            if (players_[t].started) {
+                stop_player(t, players_[t], players_[t].clip, now);
+            }
+        }
+        // Armed: be back at each beat to start on the bar line.
+        if (s.armed && g.frames_to_next_beat > 0 && g.frames_to_next_beat < static_cast<std::int64_t>(end - pos)) {
+            return pos + static_cast<std::uint32_t>(g.frames_to_next_beat);
+        }
+        return end;
+    }
+
+    // Where this frame is in song ticks (960 per transport beat). In a beat
+    // of L frames starting at frame B, tick q of it sounds at B + ceil(q L / 960):
+    // tick_now is the last tick due at this frame, tick_first the first.
+    constexpr std::int64_t tpb = ticks_per_beat;
+    std::int64_t beat = 0;   // the song beat the ticks below are in
+    std::int64_t length = 1; // its frames
+    std::int64_t into = 0;   // frames from its start to this frame
+    std::int64_t tick_now = 0;
+    std::int64_t tick_first = 0;
+    if (at_beat) {
+        beat = s.playing ? std::llround(s.beat_position) : 0; // starting here: beat 0
+        tick_now = tick_first = beat * tpb;
+    } else {
+        length = g.beat_frames > 0 ? g.beat_frames
+                                   : std::max<std::int64_t>(1, std::llround(60.0 * sample_rate_ / g.tempo_bpm));
+        into = std::clamp<std::int64_t>(length - g.frames_to_next_beat, 1, length);
+        beat = std::llround(s.beat_position - static_cast<double>(into) / static_cast<double>(length));
+        tick_now = beat * tpb + into * tpb / length;
+        tick_first = beat * tpb + (into - 1) * tpb / length + 1;
+    }
+
+    std::int64_t next_event = std::numeric_limits<std::int64_t>::max();
+    for (std::size_t t = 0; t < players_.size(); ++t) {
+        ClipPlayer& p = players_[t];
+        if (p.clip == no_clip) {
+            continue;
+        }
+        const Clip* clip = clips_now_ != nullptr ? clips_now_->find(p.clip) : nullptr;
+        if (clip == nullptr) {
+            // Removed (or not published yet): silent while no clip has this id.
+            stop_player(t, p, no_clip, now);
+            continue;
+        }
+        const auto len = static_cast<std::int64_t>(clip->length_ticks());
+        const std::span<const ClipNote> notes = clip->notes();
+        const auto track = static_cast<std::uint8_t>(t);
+
+        if (!p.started || p.next_tick > tick_now + 1 || p.next_tick + tpb < tick_first) {
+            // Joining (or the transport jumped: an outside clock): from this frame on.
+            stop_player(t, p, p.clip, now);
+            p.started = true;
+            p.next_tick = tick_first;
+            p.version = clip->version();
+        }
+
+        if (p.version != clip->version()) {
+            // An edit: find each sounding note again. Gone: its note off now;
+            // still there: its end as it is now (an earlier end may be now).
+            for (std::uint32_t i = p.sounding_count; i-- > 0;) {
+                ClipVoice& v = p.sounding[i];
+                const ClipNote* found = nullptr;
+                for (std::size_t j = clip->first_note_at_or_after(v.start);
+                     j < notes.size() && notes[j].start == v.start; ++j) {
+                    if (notes[j].pitch == v.pitch) {
+                        found = &notes[j];
+                        break;
+                    }
+                }
+                if (found == nullptr) {
+                    clip_note_off(t, p, i, now);
+                } else {
+                    v.end = v.loop_base + static_cast<std::int64_t>(found->end());
+                }
+            }
+            p.version = clip->version();
+        }
+
+        const auto offs_due = [&] {
+            for (std::uint32_t i = p.sounding_count; i-- > 0;) {
+                if (p.sounding[i].end <= tick_now) {
+                    clip_note_off(t, p, i, now);
+                }
+            }
+        };
+        offs_due();
+
+        // Note ons from next_tick to tick_now, loop by loop.
+        std::int64_t from = p.next_tick;
+        while (from <= tick_now) {
+            const std::int64_t c = clip_mod(from - p.origin, len);
+            const std::int64_t base = from - c;
+            const std::int64_t last = std::min(len - 1, c + (tick_now - from));
+            for (std::size_t j = clip->first_note_at_or_after(static_cast<ClipTick>(c));
+                 j < notes.size() && static_cast<std::int64_t>(notes[j].start) <= last; ++j) {
+                const ClipNote& n = notes[j];
+                for (std::uint32_t i = 0; i < p.sounding_count; ++i) {
+                    if (p.sounding[i].pitch == n.pitch) { // never left hanging under a new one
+                        clip_note_off(t, p, i, now);
+                        break;
+                    }
+                }
+                note_on(static_cast<std::uint32_t>(t), n.pitch, static_cast<float>(n.velocity) / 127.0f, now);
+                p.sounding[p.sounding_count++] =
+                    ClipVoice{base + static_cast<std::int64_t>(n.end()), base, n.start, n.pitch, n.velocity};
+                post(Event::make_clip_note(ClipNoteEvent{p.clip, track, n.pitch, n.velocity, true}, now));
+            }
+            from = base + last + 1;
+        }
+        p.next_tick = tick_now + 1;
+        offs_due(); // a note shorter than this frame's ticks
+
+        // The step at this frame (posted once per step, after its notes).
+        const std::int64_t c_now = clip_mod(tick_now - p.origin, len);
+        const auto step_ticks = static_cast<std::int64_t>(ticks_per_step(clip->step()));
+        const std::int64_t step = c_now / step_ticks;
+        if (step != p.step) {
+            p.step = step;
+            post_clip_step(t, p, static_cast<std::uint32_t>(step), static_cast<std::uint32_t>(len / step_ticks), now);
+        }
+
+        // This track's next event: a note off, the next note on, the next step.
+        for (std::uint32_t i = 0; i < p.sounding_count; ++i) {
+            next_event = std::min(next_event, p.sounding[i].end);
+        }
+        const std::int64_t base_now = tick_now - c_now;
+        next_event = std::min(next_event, base_now + (step + 1) * step_ticks);
+        if (!notes.empty()) {
+            const std::size_t j = clip->first_note_at_or_after(static_cast<ClipTick>(c_now + 1));
+            next_event = std::min(next_event, j < notes.size() ? base_now + static_cast<std::int64_t>(notes[j].start)
+                                                               : base_now + len + notes.front().start);
+        }
+    }
+
+    if (next_event == std::numeric_limits<std::int64_t>::max()) {
+        return end;
+    }
+    std::int64_t frames_to = 0;
+    if (at_beat) {
+        frames_to = 1; // the next beat's length is known once its first frame is rendered
+    } else if (next_event <= (beat + 1) * tpb) {
+        const std::int64_t q = next_event - beat * tpb;
+        frames_to = (q * length + tpb - 1) / tpb - into; // >= 1: next_event > tick_now
+    } else {
+        frames_to = g.frames_to_next_beat;
+    }
+    frames_to = std::max<std::int64_t>(frames_to, 1);
+    return frames_to < static_cast<std::int64_t>(end - pos) ? pos + static_cast<std::uint32_t>(frames_to) : end;
 }
 
 void Engine::post(const Event& event) noexcept
