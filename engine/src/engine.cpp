@@ -54,10 +54,16 @@ void Engine::prepare(double sample_rate, std::uint32_t max_block_size)
 
 void Engine::render(float* const* outputs, std::uint32_t channels, std::uint32_t frames) noexcept
 {
+    render(nullptr, 0, outputs, channels, frames);
+}
+
+void Engine::render(const float* const* inputs, std::uint32_t in_channels, float* const* outputs,
+                    std::uint32_t out_channels, std::uint32_t frames) noexcept
+{
     AudioThreadScope scope(guard_);
 
     if (!prepared_) {
-        for (std::uint32_t c = 0; c < channels; ++c) {
+        for (std::uint32_t c = 0; c < out_channels; ++c) {
             if (outputs[c] != nullptr) {
                 std::fill_n(outputs[c], frames, 0.0f);
             }
@@ -65,12 +71,33 @@ void Engine::render(float* const* outputs, std::uint32_t channels, std::uint32_t
         return;
     }
 
+    if (inputs == nullptr) {
+        in_channels = 0;
+    }
     assert(frames <= max_block_size_ && "Engine::render: more frames than prepare()'s max_block_size");
     std::uint32_t done = 0;
     while (done < frames) {
         const std::uint32_t n = std::min(max_block_size_, frames - done);
-        render_block(outputs, channels, done, n);
+        render_block(inputs, in_channels, outputs, out_channels, done, n);
         done += n;
+    }
+}
+
+void Engine::post_input_levels(const float* const* inputs, std::uint32_t in_channels, std::uint32_t offset,
+                               std::uint32_t frames) noexcept
+{
+    for (std::uint32_t c = 0; c < in_channels; ++c) {
+        const float* in = inputs[c];
+        if (in == nullptr) {
+            continue;
+        }
+        in += offset;
+        float peak = 0.0f;
+        for (std::uint32_t i = 0; i < frames; ++i) {
+            const float a = in[i] < 0.0f ? -in[i] : in[i];
+            peak = a > peak ? a : peak;
+        }
+        post(Event::make_input_level(c, peak, sample_time_));
     }
 }
 
@@ -99,8 +126,8 @@ void Engine::retire_unused_snapshots() noexcept
     }
 }
 
-void Engine::render_block(float* const* outputs, std::uint32_t channels, std::uint32_t out_offset,
-                          std::uint32_t frames) noexcept
+void Engine::render_block(const float* const* inputs, std::uint32_t in_channels, float* const* outputs,
+                          std::uint32_t channels, std::uint32_t out_offset, std::uint32_t frames) noexcept
 {
     const ProjectSnapshot* snapshot = acquire_snapshot();
     const float gain = snapshot != nullptr ? snapshot->master_gain : 1.0f;
@@ -110,6 +137,7 @@ void Engine::render_block(float* const* outputs, std::uint32_t channels, std::ui
 
     const TransportState at_start = clock_->state();
     post(Event::make_playhead(at_start.sample_position, at_start.beat_position, sample_time_));
+    post_input_levels(inputs, in_channels, out_offset, frames);
 
     float* left = mix_left_.data();
     float* right = mix_right_.data();

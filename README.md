@@ -17,3 +17,13 @@ ctest --preset debug -L fast        # fast suite; -L slow for the slow suite
 To hear the engine without a device, render it offline to a WAV file: `.\build\release\tests\offline_render.exe --seconds 10 --out demo.wav` (options: `--rate`, `--block`, `--random-blocks`, `--channels`, `--pcm16`).
 
 The `debug-asan` preset builds the engine and tests only (no JUCE) with AddressSanitizer. Configuring fails if the `engine` target links JUCE or anything from `platform/`/`app/`, or sees their include paths.
+
+## Audio devices and ASIO
+
+The app opens a device setup and diagnostics window (driver type, devices, rate, buffer size, input and output channels, reported latency, engine CPU load, an input meter and a hold-to-play test note). Without saved settings it tries ASIO, then WASAPI exclusive, then WASAPI shared; what you pick is saved in `%APPDATA%\pun.ktu.red.3\audio-device.xml`, with a log next to it (`pun.ktu.red.3.log`). Diagnostic options: `--settings=<file>`, `--driver=<type>` (e.g. `"--driver=Windows Audio"`), `--play-test-note`, `--quit-after=<seconds>`.
+
+ASIO needs the Steinberg ASIO SDK, which is **not** in this repo (it is dual-licensed, Steinberg's proprietary licence or GPLv3, and the choice is the project owner's). Without it the build is WASAPI only. To enable ASIO:
+
+1. Download the SDK from Steinberg: <https://www.steinberg.net/asiosdk> (a direct zip download, e.g. `ASIO-SDK_2.3.4_2025-10-15.zip`; developer page: <https://www.steinberg.net/developers/>).
+2. Unzip it so that `external/ASIOSDK/common/iasiodrv.h` exists in the repo root (`external/` is gitignored), or anywhere else and pass `-DPUN_ASIO_SDK_DIR=<folder containing common/>`.
+3. Re-run `cmake --preset debug` (and `release`): the configure prints `ASIO: enabled`. `-DPUN_ENABLE_ASIO=OFF` turns it off again.

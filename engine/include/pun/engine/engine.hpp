@@ -24,7 +24,9 @@
 //   3. drain the command queue into the schedule: a command popped in this
 //      block with sample_offset k is due at engine sample time
 //      block_start + k, whether or not k is inside this block (ADR 0016);
-//   4. post a playhead event (transport position at the block's first frame);
+//   4. post a playhead event (transport position at the block's first frame)
+//      and, when render() was given inputs, one input_level event per input
+//      channel (issue #5);
 //   5. render, splitting the block at every due command so each takes effect
 //      at exactly its sample; commands due at the same sample apply in queue
 //      order;
@@ -116,6 +118,25 @@ public:
     // left, 1 is right, and the rest are silent.
     void render(float* const* outputs, std::uint32_t channels, std::uint32_t frames) noexcept;
 
+    // Audio thread. As above, with the device's input buffers
+    // (inputs[c][0..frames), a null channel pointer is skipped). The inputs
+    // are not mixed into the output (monitoring is off) and not recorded
+    // yet (ADR 0009, Phase 2); per engine block the engine posts one
+    // input_level event per input channel (peak absolute value, at the
+    // block's first sample). With in_channels == 0 this is exactly the
+    // overload above.
+    void render(const float* const* inputs, std::uint32_t in_channels, float* const* outputs,
+                std::uint32_t out_channels, std::uint32_t frames) noexcept;
+
+    // Audio thread, from the code that calls render() (the device adapter):
+    // posts a cpu_load event stamped `sample_time`. The engine does not time
+    // itself; the caller knows the deadline it has to meet.
+    void post_cpu_load(float load, std::int64_t sample_time) noexcept { post(Event::make_cpu_load(load, sample_time)); }
+
+    // The engine's audio-thread guard, so a caller can mark its whole device
+    // callback (render() marks itself too; scopes nest).
+    [[nodiscard]] const AudioThreadGuard& audio_thread_guard() const noexcept { return guard_; }
+
     // Control thread. False if the command queue is full (nothing queued).
     [[nodiscard]] bool push_command(const Command& command) noexcept { return commands_.try_push(command); }
 
@@ -168,8 +189,10 @@ private:
         Command command;
     };
 
-    void render_block(float* const* outputs, std::uint32_t channels, std::uint32_t out_offset,
-                      std::uint32_t frames) noexcept;
+    void render_block(const float* const* inputs, std::uint32_t in_channels, float* const* outputs,
+                      std::uint32_t channels, std::uint32_t offset, std::uint32_t frames) noexcept;
+    void post_input_levels(const float* const* inputs, std::uint32_t in_channels, std::uint32_t offset,
+                           std::uint32_t frames) noexcept;
     void drain_commands() noexcept;
     void apply(const Command& command, const ProjectSnapshot* snapshot, std::int64_t now) noexcept;
     const ProjectSnapshot* acquire_snapshot() noexcept;

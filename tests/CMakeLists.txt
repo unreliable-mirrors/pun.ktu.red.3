@@ -1,4 +1,5 @@
-# tests: headless engine tests (ADR 0001). Link engine only, never JUCE.
+# tests: headless engine tests (ADR 0001). Link engine only, never JUCE
+# (except tests_platform_fast at the end, which tests platform/).
 #
 # Two executables, one per CTest label:
 #   tests_fast  -> label "fast": unit tests, short offline renders (every commit)
@@ -27,6 +28,7 @@ pun_add_test_suite(tests_fast fast
     fast/audio_thread_guard_test.cpp
     fast/clock_test.cpp
     fast/engine_render_test.cpp
+    fast/engine_input_test.cpp
     fast/engine_isolation_test.cpp
     fast/offline_harness_test.cpp
     fast/sampler_test.cpp
@@ -53,3 +55,19 @@ add_test(NAME "fast.offline render tool writes a WAV file"
     COMMAND offline_render --seconds 1 --random-blocks
             --out "${CMAKE_CURRENT_BINARY_DIR}/offline_render_smoke.wav")
 set_tests_properties("fast.offline render tool writes a WAV file" PROPERTIES LABELS fast)
+
+# Platform tests (issue #5): the audio device adapter against a fake JUCE
+# driver. These link platform (and so JUCE), so they are a separate
+# executable outside the engine isolation check, built only with JUCE. Same
+# "fast" label and test-name prefix as tests_fast.
+if(TARGET platform)
+    add_executable(tests_platform_fast
+        fast/audio_device_adapter_test.cpp)
+    target_link_libraries(tests_platform_fast PRIVATE platform engine_alloc_hook Catch2::Catch2WithMain)
+    target_include_directories(tests_platform_fast PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    pun_target_defaults(tests_platform_fast)
+    catch_discover_tests(tests_platform_fast
+        TEST_PREFIX "fast."
+        PROPERTIES LABELS fast
+        DISCOVERY_MODE PRE_TEST)
+endif()

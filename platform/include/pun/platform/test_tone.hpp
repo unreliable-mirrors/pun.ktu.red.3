@@ -1,0 +1,22 @@
+#pragma once
+
+// The device window's test sound (issue #5), until input sources (#6) and
+// recorded samples (Phase 2) exist: a generated tone in a one-zone
+// snapshot, built off the audio thread and published at startup. Nothing
+// plays until a snapshot with a sample is published.
+
+#include <pun/engine/project_snapshot.hpp>
+
+#include <cstdint>
+#include <memory>
+
+namespace pun::platform {
+
+// The note the test button plays; the tone sounds at its own pitch there.
+inline constexpr std::uint8_t test_tone_note = 69; // A4, 440 Hz
+
+// A 2 s, 440 Hz tone with a few harmonics, at about -12 dBFS, fading out,
+// mapped across the keyboard with root test_tone_note. Allocates.
+[[nodiscard]] std::unique_ptr<engine::ProjectSnapshot> make_test_tone_snapshot();
+
+} // namespace pun::platform

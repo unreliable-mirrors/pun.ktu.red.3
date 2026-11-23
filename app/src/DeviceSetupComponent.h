@@ -1,0 +1,77 @@
+#pragma once
+
+// The device setup and diagnostics window's content (issue #5). A plain
+// utility window, not product UI: JUCE's device selector (driver type,
+// devices, rate, buffer size, input and output channels), the reported
+// latency, the engine's CPU load, an input level meter and a test-note
+// button. Message thread only; it drains the engine's events.
+
+#include <pun/engine/engine.hpp>
+#include <pun/platform/audio_device_adapter.hpp>
+
+#include <juce_audio_utils/juce_audio_utils.h>
+
+#include <array>
+#include <cstdint>
+#include <functional>
+
+namespace pun::app {
+
+// Running figures from the engine's events, for the readout and the log.
+struct EngineReadout {
+    static constexpr std::size_t max_meter_channels = 32;
+    std::array<float, max_meter_channels> input_peak{}; // decaying display level per input channel
+    std::array<float, max_meter_channels> input_max{};  // largest peak since the last reset
+    float cpu_last = 0.0f;
+    float cpu_peak_window = 0.0f; // largest load in the current one-second window
+    float cpu_peak_shown = 0.0f;  // the previous window's largest
+    float cpu_peak_ever = 0.0f;
+    std::uint32_t voices = 0;
+    std::uint32_t voices_max = 0;
+    std::uint64_t input_events = 0;
+    std::uint64_t cpu_events = 0;
+};
+
+class InputMeter final : public juce::Component {
+public:
+    void set_levels(const std::array<float, EngineReadout::max_meter_channels>& levels, juce::StringArray names);
+    void paint(juce::Graphics& g) override;
+
+private:
+    std::array<float, EngineReadout::max_meter_channels> levels_{};
+    juce::StringArray names_;
+};
+
+class DeviceSetupComponent final : public juce::Component, private juce::Timer {
+public:
+    DeviceSetupComponent(engine::Engine& engine, platform::AudioDeviceAdapter& adapter);
+    ~DeviceSetupComponent() override;
+
+    void resized() override;
+
+    [[nodiscard]] const EngineReadout& readout() const noexcept { return readout_; }
+
+    // Plays / releases the test note (offset 0: as soon as possible).
+    void play_test_note(bool down);
+
+    // Called after each timer tick with the readout (for the app's log).
+    std::function<void()> on_tick;
+
+private:
+    void timerCallback() override;
+    void drain_events();
+    void update_status();
+
+    engine::Engine& engine_;
+    platform::AudioDeviceAdapter& adapter_;
+    EngineReadout readout_;
+    bool note_down_ = false;
+    double window_start_ms_ = 0.0;
+
+    juce::AudioDeviceSelectorComponent selector_;
+    juce::Label status_;
+    InputMeter meter_;
+    juce::TextButton test_note_{"Hold to play the test note"};
+};
+
+} // namespace pun::app

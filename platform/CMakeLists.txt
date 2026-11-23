@@ -4,7 +4,10 @@
 add_subdirectory(juce)
 
 add_library(platform STATIC
-    src/platform.cpp)
+    src/platform.cpp
+    src/audio_device_adapter.cpp
+    src/settings_file.cpp
+    src/test_tone.cpp)
 add_library(pun::platform ALIAS platform)
 
 target_include_directories(platform PUBLIC

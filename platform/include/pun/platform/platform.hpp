@@ -4,7 +4,7 @@
 
 namespace pun::platform {
 
-// Placeholder until the platform adapters exist (audio device arrives with #5).
+// One line describing the build: engine and JUCE versions, driver types.
 [[nodiscard]] juce::String describe();
 
 } // namespace pun::platform

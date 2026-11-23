@@ -44,3 +44,6 @@ desktop.ini
 # Test and render output
 *.wav
 !tests/data/**/*.wav
+
+# Local third-party SDKs that must not be committed (e.g. the Steinberg ASIO SDK)
+/external/
