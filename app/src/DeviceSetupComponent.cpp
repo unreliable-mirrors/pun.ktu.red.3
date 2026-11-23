@@ -240,6 +240,30 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
                                                           &channel_readout_}) {
         addAndMakeVisible(*c);
     }
+    // TRACK FX (issue #42): the selected track's slots and BYPASS.
+    fx_label_.setText("FX", juce::dontSendNotification);
+    fx_label_.setFont(mono);
+    addAndMakeVisible(fx_label_);
+    for (std::size_t s = 0; s < 4; ++s) {
+        fx_slots_[s].onClick = [this, s] {
+            const auto track = static_cast<std::size_t>(track_.getSelectedId() - 1);
+            const auto status = engine_.track_fx(track);
+            if (juce::ModifierKeys::currentModifiers.isPopupMenu()) {
+                (void)engine_.remove_track_fx(track, s);
+            } else if (status.slots[s].type == engine::EffectType::none) {
+                (void)engine_.set_track_fx(track, s, engine::EffectType::pass_through);
+            } else {
+                (void)engine_.set_track_fx_on(track, s, !status.slots[s].on);
+            }
+            update_fx_controls();
+        };
+        addAndMakeVisible(fx_slots_[s]);
+    }
+    fx_bypass_.onClick = [this] {
+        (void)engine_.set_track_fx_bypass(static_cast<std::size_t>(track_.getSelectedId() - 1),
+                                          fx_bypass_.getToggleState());
+    };
+    addAndMakeVisible(fx_bypass_);
     update_track_controls();
 
     // Tempo (issue #19): a set_tempo command; the grid moves from its next beat.
@@ -581,6 +605,14 @@ void DeviceSetupComponent::resized()
         pan_.setBounds(row.removeFromLeft(200).reduced(2, 0));
         mute_.setBounds(row.removeFromLeft(80).reduced(2, 0));
         channel_readout_.setBounds(row.reduced(4, 0));
+    }
+    {
+        auto row = area.removeFromBottom(26); // the selected track's FX chain (issue #42)
+        fx_label_.setBounds(row.removeFromLeft(48));
+        for (auto& slot : fx_slots_) {
+            slot.setBounds(row.removeFromLeft(110).reduced(2, 0));
+        }
+        fx_bypass_.setBounds(row.removeFromLeft(100).reduced(2, 0));
     }
     library_readout_.setBounds(area.removeFromBottom(22).reduced(4, 0));
     {
@@ -1008,6 +1040,19 @@ void DeviceSetupComponent::update_track_controls()
                     juce::dontSendNotification);
     pan_.setValue(static_cast<double>(channel.pan), juce::dontSendNotification);
     mute_.setToggleState(channel.mute, juce::dontSendNotification);
+    update_fx_controls();
+}
+
+void DeviceSetupComponent::update_fx_controls()
+{
+    const auto fx = engine_.track_fx(static_cast<std::size_t>(track_.getSelectedId() - 1)); // issue #42
+    for (std::size_t s = 0; s < 4; ++s) {
+        const auto& slot = fx.slots[s];
+        fx_slots_[s].setButtonText(slot.type == engine::EffectType::none
+                                       ? juce::String("+ ADD")
+                                       : juce::String(engine::effect_type_name(slot.type)) + (slot.on ? " ON" : " OFF"));
+    }
+    fx_bypass_.setToggleState(fx.bypass, juce::dontSendNotification);
 }
 
 void DeviceSetupComponent::update_channel_text()

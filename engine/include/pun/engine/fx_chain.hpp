@@ -1,0 +1,229 @@
+#pragma once
+
+// The TRACK FX chain of one track (issue #42, ADR 0060, 0077): up to 4
+// effect slots, processed in place on the track's bus after the voices and
+// the monitored input and before Level / Pan / MUTE (track_channel.hpp).
+// The track compressor (ADR 0067) will follow the slots.
+//
+// Structure (which effect is in which slot) is a snapshot: every add,
+// remove, replace, duplicate or move builds a new FxChainSnapshot on the
+// control side and publishes it through a SnapshotExchange; the audio
+// thread picks it up at the start of a block. Each effect is an FxUnit,
+// made (with its two instances' state) off the audio thread when its slot
+// is filled; snapshots share units, so an effect keeps its state across
+// edits. Replaced snapshots (and with them removed units) are freed by the
+// engine's housekeeping thread. The audio thread never allocates or frees.
+//
+// Settings (ON / OFF, Mix, the effect's parameters, the chain's BYPASS)
+// are atomics on the unit / chain, read once per block and ramped: like the
+// channel (0077), linear per frame over the fade time (EngineConfig::
+// fx_fade_ms, 20 ms), landing exactly on the target.
+//
+// Per slot, the effect's output is blended with its input, linearly:
+//   out = in * (1 - w) + effect(in) * w,  w = Mix when ON, 0 when OFF.
+// (Linear, not equal power: an effect's output is correlated with its
+// input, so a linear blend keeps the level through the middle.) A settled
+// w of 1 is the effect's output exactly; a slot that is OFF and faded out
+// is not processed at all (bit-exact pass-through), and is reset() when it
+// is turned back on (it starts from silence and fades in).
+//
+// BYPASS: the effects keep running on the bus (so their state stays warm),
+// and the chain's output crossfades to its input; settled, the input is
+// passed on exactly (bit-exact).
+//
+// Changes while playing, all click-free:
+//   - add (and duplicate): the new slot fades in from 0 over the fade time;
+//   - remove: the effect keeps running, fading out (its tail too) over the
+//     fade time, then leaves;
+//   - replace: the old effect fades out while the new one fades in right
+//     after it in the chain;
+//   - move (the order of the effects changes): a crossfade over the fade
+//     time between the old order and the new one. Each unit has a second
+//     instance of its effect: at the start of a move the second instance
+//     copies the first's state (Effect::copy_state_from), the old order runs
+//     on the first instances and the new order on the second, the outputs
+//     are crossfaded linearly, and at the end the second instance is the
+//     one in use. A move into an empty slot changes no order: nothing to do.
+// While a change fades, a newer snapshot waits (at most the fade time);
+// edits in between are coalesced into one change.
+//
+// A silent bus: the chain runs while its input has sound and for the
+// longest tail (Effect::tail_frames) after; then it rests, and changes
+// apply at once. An empty chain costs nothing.
+
+#include <pun/engine/effect.hpp>
+#include <pun/engine/mutex.hpp>
+#include <pun/engine/snapshot_exchange.hpp>
+
+#include <array>
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <vector>
+
+namespace pun::engine {
+
+inline constexpr std::size_t fx_slot_count = 4;
+
+// A linear ramp per frame, computed back from the target so it lands on it
+// exactly (as TrackChannel's).
+struct FxRamp {
+    float value = 0.0f;
+    float target = 0.0f;
+    float step = 0.0f;
+    std::uint32_t left = 0;
+
+    void jump(float v) noexcept
+    {
+        value = v;
+        target = v;
+        step = 0.0f;
+        left = 0;
+    }
+    // A ramp from where it is to `t` over `frames` (a new target only).
+    void go(float t, std::uint32_t frames) noexcept;
+    // The value at frame `i` of the coming block.
+    [[nodiscard]] float at(std::uint32_t i) const noexcept
+    {
+        return i < left ? target - step * static_cast<float>(left - 1 - i) : target;
+    }
+    void advance(std::uint32_t frames) noexcept;
+    [[nodiscard]] bool settled() const noexcept { return left == 0; }
+};
+
+// One effect in a slot.
+struct FxUnit {
+    explicit FxUnit(EffectType t); // off the audio thread: makes both instances
+
+    const EffectType type;
+    std::unique_ptr<Effect> instance[2];
+
+    // Any thread.
+    std::atomic<bool> on{true};
+    std::atomic<float> mix{1.0f}; // 0 (dry) .. 1 (wet)
+    std::array<std::atomic<float>, effect_param_count> params{};
+
+    // Audio thread.
+    std::uint8_t live = 0;     // the instance in use
+    bool running = false;      // processed this block (OFF and faded out: not)
+    bool leaving = false;      // removed: fading out
+    bool spare_in_new = false; // during a move: the new order runs instance[1 - live]
+    FxRamp wet;                // w above (0 while leaving)
+};
+
+struct FxChainSnapshot {
+    std::array<std::shared_ptr<FxUnit>, fx_slot_count> slots;
+};
+
+// Work buffers shared by every chain of an engine (the chains run one after
+// the other on the audio thread). Sized off the audio thread.
+class FxScratch {
+public:
+    void prepare(std::uint32_t max_block);
+    [[nodiscard]] float* get(std::size_t i) noexcept { return data_.data() + i * max_block_; }
+
+private:
+    std::vector<float> data_;
+    std::uint32_t max_block_ = 0;
+};
+
+struct FxSlotStatus {
+    EffectType type = EffectType::none;
+    bool on = false;
+    float mix = 0.0f;
+};
+
+struct FxChainStatus {
+    std::array<FxSlotStatus, fx_slot_count> slots{};
+    bool bypass = false;
+};
+
+class FxChain {
+public:
+    explicit FxChain(std::size_t retire_capacity = 16);
+    ~FxChain();
+    FxChain(const FxChain&) = delete;
+    FxChain& operator=(const FxChain&) = delete;
+
+    // Control side: any thread but the audio thread (a lock the audio
+    // thread never takes). False (nothing done) for a slot out of range or
+    // an invalid request.
+    // Fills `slot` with a new effect of `type` (replacing what was there;
+    // none removes it).
+    bool set(std::size_t slot, EffectType type);
+    // Empties `slot`. False if it is empty.
+    bool remove(std::size_t slot);
+    // A copy of the effect in `slot` (type, ON, Mix, parameters; its own
+    // state) goes right after it; the effects after it move right into the
+    // first empty slot. False if `slot` is empty or no slot after it is.
+    bool duplicate(std::size_t slot);
+    // MOVE ◀ ▶: swaps `slot` with its neighbour (direction -1 or +1, which
+    // may be empty). False if `slot` is empty or the neighbour is outside.
+    bool move(std::size_t slot, int direction);
+    bool set_on(std::size_t slot, bool on);
+    // Mix 0..1 (clamped); NaN refused.
+    bool set_mix(std::size_t slot, float mix);
+    // A parameter of the slot's effect; NaN refused.
+    bool set_param(std::size_t slot, std::size_t index, float value);
+    void set_bypass(bool on) noexcept { bypass_.store(on, std::memory_order_relaxed); }
+    [[nodiscard]] bool bypassed() const noexcept { return bypass_.load(std::memory_order_relaxed); }
+    [[nodiscard]] FxChainStatus status() const;
+    // The unit in `slot` (tests): its settings and instances.
+    [[nodiscard]] std::shared_ptr<FxUnit> unit(std::size_t slot) const;
+
+    // Control thread, never while process() runs (Engine::prepare):
+    // prepares every effect for the rate, and makes the next block start
+    // settled (no fades left over).
+    void prepare(double sample_rate, std::uint32_t max_block, std::uint32_t fade_frames);
+    // Housekeeping thread: frees replaced snapshots.
+    std::size_t collect() { return exchange_.collect(); }
+
+    // Audio thread: one block of the bus, in place. `has_input`: the bus
+    // has sound this block (else it holds silence). Returns true if the bus
+    // may hold sound after it (input, or an effect's tail).
+    bool process(float* left, float* right, std::uint32_t frames, bool has_input, FxScratch& scratch) noexcept;
+
+    // Audio thread (tests): effects in the running order, with those
+    // fading out; a move crossfade in progress.
+    [[nodiscard]] std::size_t run_count() const noexcept { return run_count_; }
+    [[nodiscard]] bool crossfading() const noexcept { return crossfading_; }
+
+private:
+    using Units = std::array<FxUnit*, fx_slot_count * 2>;
+
+    void publish_locked();
+    [[nodiscard]] std::shared_ptr<FxUnit> make_unit_locked(EffectType type) const;
+    void begin_change(const FxChainSnapshot* old_snapshot, const FxChainSnapshot* new_snapshot) noexcept;
+    void settle() noexcept;
+    void end_block(std::uint32_t frames) noexcept;
+    void run_chain(float* left, float* right, std::uint32_t frames, FxScratch& scratch) noexcept;
+    void run_list(const Units& units, std::size_t count, bool newer, float* left, float* right,
+                  std::uint32_t frames, FxScratch& scratch) noexcept;
+    [[nodiscard]] bool changing() const noexcept { return crossfading_ || leaving_count_ > 0; }
+
+    // Control side.
+    mutable Mutex mutex_;
+    std::array<std::shared_ptr<FxUnit>, fx_slot_count> slots_;
+    double rate_ = 0.0; // 0: not prepared
+    std::uint32_t max_block_ = 0;
+
+    SnapshotExchange<FxChainSnapshot> exchange_;
+    std::atomic<bool> bypass_{false};
+
+    // Audio thread.
+    const FxChainSnapshot* held_ = nullptr; // the snapshot before the current one, while a change fades
+    Units run_{};                            // the running order (new order during a move)
+    std::size_t run_count_ = 0;
+    Units old_{};                            // a move: the old order
+    std::size_t old_count_ = 0;
+    std::size_t leaving_count_ = 0;
+    bool crossfading_ = false;
+    FxRamp xfade_;                           // a move: 0 old order .. 1 new order
+    FxRamp bypass_ramp_;                     // 0 effects .. 1 input
+    std::uint32_t fade_frames_ = 960;
+    std::uint64_t quiet_ = 0;                // frames of silent input since the last sound
+    bool settle_next_ = false;               // after prepare()
+};
+
+} // namespace pun::engine

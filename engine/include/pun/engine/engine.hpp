@@ -41,7 +41,8 @@
 //      boundary's frame applies before the boundary is posted;
 //      An armed transport (PLAY, issue #30) starts on the grid's next bar
 //      line: a transport event at that frame, after the beat event;
-//   5b. monitor into the track buses, the track channels into MAIN, master
+//   5b. monitor into the track buses, each bus through its TRACK FX chain
+//       (issue #42), the track channels into MAIN, master
 //       gain, meters, listen buffers, track levels (tracks, below);
 //   6. sample_time += frames.
 //
@@ -122,7 +123,8 @@
 // Per engine block, the voices render into their track's bus (issue #41),
 // then every monitored input track adds its source to its bus (a mono
 // source to both sides; a monitored master track is not added: it would
-// feed back), every bus goes through its channel (Level, Pan, MUTE;
+// feed back), every bus goes through its TRACK FX chain (in place;
+// fx_chain.hpp) and its channel (Level, Pan, MUTE;
 // track_channel.hpp) into MAIN in track order, the master gain is applied,
 // and MAIN is the master (meter events at meter_hz). Then every live track
 // writes its source's block to its buffer: input channels as given to render() (a
@@ -283,6 +285,7 @@
 #include <pun/engine/take_sink.hpp>
 #include <pun/engine/track.hpp>
 #include <pun/engine/track_channel.hpp>
+#include <pun/engine/fx_chain.hpp>
 #include <pun/engine/voice_pool.hpp>
 #include <pun/engine/worker_pool.hpp>
 
@@ -365,6 +368,10 @@ struct EngineConfig {
     // second per sounding channel, MAIN included).
     double channel_smoothing_ms = 20.0;
     double meter_hz = 30.0;
+    // TRACK FX (issue #42; fx_chain.hpp): how long an effect fades in or out
+    // (a remove, its tail too), to a new ON / Mix, a move's crossfade, and
+    // BYPASS.
+    double fx_fade_ms = 20.0;
     // STOP (issue #14): each buffer holds listen_seconds (the longest take)
     // plus this margin, the time the take copier has to copy a take out once
     // its last frame is written. A take whose peak is below the threshold
@@ -579,6 +586,30 @@ public:
     };
     // Any thread. Defaults for a track out of range.
     [[nodiscard]] TrackChannelStatus track_channel(std::size_t track) const noexcept;
+
+    // TRACK FX (issue #42, ADR 0060; fx_chain.hpp): up to 4 effect slots per
+    // track, on the track's bus before Level / Pan / MUTE. Any thread but
+    // the audio thread; changes apply click-free from the next block (fades
+    // and crossfades of EngineConfig::fx_fade_ms). False for a track or
+    // slot out of range, or what FxChain refuses.
+    // Fills `slot` with a new effect (add or replace); none empties it.
+    bool set_track_fx(std::size_t track, std::size_t slot, EffectType type);
+    bool remove_track_fx(std::size_t track, std::size_t slot);
+    bool duplicate_track_fx(std::size_t track, std::size_t slot);
+    // MOVE ◀ ▶: swaps the slot with its neighbour (direction -1 / +1).
+    bool move_track_fx(std::size_t track, std::size_t slot, int direction);
+    bool set_track_fx_on(std::size_t track, std::size_t slot, bool on);
+    bool set_track_fx_mix(std::size_t track, std::size_t slot, float mix); // 0..1, clamped
+    bool set_track_fx_param(std::size_t track, std::size_t slot, std::size_t index, float value);
+    // Chain BYPASS: the effects keep running, the track hears its bus dry.
+    bool set_track_fx_bypass(std::size_t track, bool on);
+    // Any thread but the audio thread. Empty for a track out of range.
+    [[nodiscard]] FxChainStatus track_fx(std::size_t track) const;
+    // The track's chain (tests; nullptr out of range).
+    [[nodiscard]] FxChain* track_fx_chain(std::size_t track) noexcept
+    {
+        return track < fx_.size() ? fx_[track].get() : nullptr;
+    }
     struct TrackStatus {
         TrackSource source;
         bool monitor = false;
@@ -1314,6 +1345,11 @@ private:
     std::vector<float*> bus_chunk_;          // audio thread: lefts then rights, at the chunk's frame (VoicePool::render)
     std::vector<std::uint8_t> bus_used_;     // audio thread: the bus holds this block's sound (cleared at the next)
     double channel_smoothing_ms_ = 20.0;
+    // TRACK FX (issue #42): one chain per track, made at construction; the
+    // work buffers they share, sized in prepare().
+    std::vector<std::unique_ptr<FxChain>> fx_;
+    FxScratch fx_scratch_;
+    double fx_fade_ms_ = 20.0;
     double meter_hz_ = 30.0;
     std::int64_t meter_interval_ = 0;        // frames per meter window (0: no meters)
     std::int64_t meter_next_ = 0;            // engine sample time the next window ends

@@ -73,6 +73,11 @@ Engine::Engine(const EngineConfig& config)
     bus_used_.assign(track_count_, 0);
     channel_smoothing_ms_ = config.channel_smoothing_ms >= 0.0 ? config.channel_smoothing_ms : 0.0;
     meter_hz_ = config.meter_hz;
+    fx_fade_ms_ = config.fx_fade_ms >= 0.0 ? config.fx_fade_ms : 0.0; // issue #42
+    fx_.reserve(track_count_);
+    for (std::size_t t = 0; t < track_count_; ++t) {
+        fx_.push_back(std::make_unique<FxChain>(config.snapshot_retire_capacity));
+    }
     track_clips_ = std::make_unique<SharedTrackClip[]>(track_count_); // issue #35
     rec_arms_.assign(track_count_, RecArm{}); // issue #36
     shared_recs_ = std::make_unique<SharedRec[]>(track_count_);
@@ -113,6 +118,9 @@ Engine::Engine(const EngineConfig& config)
         [this] {
             listen_exchange_.collect(); // replaced ListenSets, and buffers no one holds
             clip_store_.collect();      // replaced ClipSets, and clip versions no one holds (issue #32)
+            for (const auto& fx : fx_) {
+                (void)fx->collect();    // replaced FX chains, and effects no one holds (issue #42)
+            }
             for (const auto& in : instruments_) {
                 in->exchange.collect();
                 in->caches[0]->collect();
@@ -163,6 +171,13 @@ void Engine::prepare(double sample_rate, std::uint32_t max_block_size)
     const auto ramp = static_cast<std::uint32_t>(std::llround(channel_smoothing_ms_ * sample_rate / 1000.0));
     for (std::size_t t = 0; t < track_count_; ++t) {
         channels_[t].prepare(ramp);
+    }
+    // TRACK FX (issue #42): every effect prepared for the rate; the chains
+    // start the next block settled.
+    fx_scratch_.prepare(max_block_size);
+    const auto fx_fade = static_cast<std::uint32_t>(std::llround(fx_fade_ms_ * sample_rate / 1000.0));
+    for (const auto& fx : fx_) {
+        fx->prepare(sample_rate, max_block_size, fx_fade);
     }
     main_meter_.reset();
     meter_interval_ = meter_hz_ > 0.0 ? std::max<std::int64_t>(1, std::llround(sample_rate / meter_hz_)) : 0;
@@ -317,6 +332,55 @@ Engine::TrackChannelStatus Engine::track_channel(std::size_t track) const noexce
     }
     const TrackChannel& c = channels_[track];
     return {c.level_db(), c.pan(), c.muted()};
+}
+
+bool Engine::set_track_fx(std::size_t track, std::size_t slot, EffectType type)
+{
+    return track < track_count_ && fx_[track]->set(slot, type);
+}
+
+bool Engine::remove_track_fx(std::size_t track, std::size_t slot)
+{
+    return track < track_count_ && fx_[track]->remove(slot);
+}
+
+bool Engine::duplicate_track_fx(std::size_t track, std::size_t slot)
+{
+    return track < track_count_ && fx_[track]->duplicate(slot);
+}
+
+bool Engine::move_track_fx(std::size_t track, std::size_t slot, int direction)
+{
+    return track < track_count_ && fx_[track]->move(slot, direction);
+}
+
+bool Engine::set_track_fx_on(std::size_t track, std::size_t slot, bool on)
+{
+    return track < track_count_ && fx_[track]->set_on(slot, on);
+}
+
+bool Engine::set_track_fx_mix(std::size_t track, std::size_t slot, float mix)
+{
+    return track < track_count_ && fx_[track]->set_mix(slot, mix);
+}
+
+bool Engine::set_track_fx_param(std::size_t track, std::size_t slot, std::size_t index, float value)
+{
+    return track < track_count_ && fx_[track]->set_param(slot, index, value);
+}
+
+bool Engine::set_track_fx_bypass(std::size_t track, bool on)
+{
+    if (track >= track_count_) {
+        return false;
+    }
+    fx_[track]->set_bypass(on);
+    return true;
+}
+
+FxChainStatus Engine::track_fx(std::size_t track) const
+{
+    return track < track_count_ ? fx_[track]->status() : FxChainStatus{};
 }
 
 Engine::TrackStatus Engine::track_status(std::size_t track) const
@@ -1011,6 +1075,14 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
         bus_used_[t] = pool_.touched(t) ? 1 : 0;
     }
     monitor(listen_set, inputs, in_channels, out_offset, frames);
+    // TRACK FX (issue #42): each bus through its chain, in place, before
+    // its channel. An empty chain leaves the bus alone; a chain with a tail
+    // may sound on a silent bus.
+    for (std::size_t t = 0; t < track_count_; ++t) {
+        if (fx_[t]->process(bus(t, 0), bus(t, 1), frames, bus_used_[t] != 0, fx_scratch_)) {
+            bus_used_[t] = 1;
+        }
+    }
     mix_tracks(left, right, gain, frames);
     for (std::size_t t = 0; t < track_count_; ++t) {
         if (bus_used_[t] != 0) { // silent again for the next block

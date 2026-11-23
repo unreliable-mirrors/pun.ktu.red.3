@@ -223,6 +223,13 @@ private:
     juce::Slider pan_{juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight};
     juce::ToggleButton mute_{"MUTE"};
     juce::TextButton channel_readout_; // tap: clears CLIP
+    // TRACK FX (issue #42): the selected track's 4 slots (an empty one adds
+    // the test effect; a filled one toggles ON / OFF; right-click removes)
+    // and the chain's BYPASS.
+    juce::Label fx_label_;
+    juce::TextButton fx_slots_[4];
+    juce::ToggleButton fx_bypass_{"BYPASS"};
+    void update_fx_controls();
 
     // Tempo and bar grid (issue #19).
     juce::Label tempo_label_;

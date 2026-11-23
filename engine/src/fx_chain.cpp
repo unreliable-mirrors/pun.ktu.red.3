@@ -1,0 +1,604 @@
+#include <pun/engine/fx_chain.hpp>
+
+#include <algorithm>
+#include <limits>
+#include <mutex>
+#include <utility>
+
+namespace pun::engine {
+
+namespace {
+
+// Work buffers in FxScratch.
+constexpr std::size_t bypass_left = 0; // the chain's input (BYPASS)
+constexpr std::size_t bypass_right = 1;
+constexpr std::size_t move_left = 2;   // the new order's signal (a move)
+constexpr std::size_t move_right = 3;
+constexpr std::size_t unit_left = 4;   // one effect's input (its Mix)
+constexpr std::size_t unit_right = 5;
+constexpr std::size_t scratch_buffers = 6;
+
+constexpr std::uint64_t asleep = std::numeric_limits<std::uint64_t>::max() / 2;
+
+bool contains(const std::array<FxUnit*, fx_slot_count * 2>& list, std::size_t count, const FxUnit* u) noexcept
+{
+    for (std::size_t i = 0; i < count; ++i) {
+        if (list[i] == u) {
+            return true;
+        }
+    }
+    return false;
+}
+
+float wet_target(const FxUnit& u) noexcept
+{
+    if (u.leaving || !u.on.load(std::memory_order_relaxed)) {
+        return 0.0f;
+    }
+    const float mix = u.mix.load(std::memory_order_relaxed);
+    return std::clamp(mix, 0.0f, 1.0f);
+}
+
+void start_running(FxUnit& u) noexcept
+{
+    u.running = true;
+    u.instance[0]->reset();
+    u.instance[1]->reset();
+}
+
+void fresh(FxUnit& u) noexcept
+{
+    u.live = 0;
+    u.running = false;
+    u.leaving = false;
+    u.spare_in_new = false;
+    u.wet.jump(0.0f);
+}
+
+// out = out * (1 - w) + other * w, w per frame from `ramp` (other: the
+// signal it fades to).
+void blend(float* out, const float* other, const FxRamp& ramp, std::uint32_t frames) noexcept
+{
+    if (ramp.settled()) {
+        const float w = ramp.target;
+        for (std::uint32_t i = 0; i < frames; ++i) {
+            out[i] = out[i] * (1.0f - w) + other[i] * w;
+        }
+        return;
+    }
+    for (std::uint32_t i = 0; i < frames; ++i) {
+        const float w = ramp.at(i);
+        out[i] = out[i] * (1.0f - w) + other[i] * w;
+    }
+}
+
+} // namespace
+
+void FxRamp::go(float t, std::uint32_t frames) noexcept
+{
+    if (t == target) {
+        return;
+    }
+    if (frames == 0 || value == t) {
+        jump(t);
+        return;
+    }
+    target = t;
+    step = (t - value) / static_cast<float>(frames);
+    left = frames;
+}
+
+void FxRamp::advance(std::uint32_t frames) noexcept
+{
+    if (left == 0) {
+        return;
+    }
+    left = frames >= left ? 0 : left - frames;
+    value = left > 0 ? target - step * static_cast<float>(left) : target;
+}
+
+FxUnit::FxUnit(EffectType t) : type(t)
+{
+    instance[0] = make_effect(t);
+    instance[1] = make_effect(t);
+    const EffectParams p = default_effect_params(t);
+    for (std::size_t i = 0; i < effect_param_count; ++i) {
+        params[i].store(p.values[i], std::memory_order_relaxed);
+    }
+}
+
+void FxScratch::prepare(std::uint32_t max_block)
+{
+    max_block_ = max_block;
+    data_.assign(scratch_buffers * static_cast<std::size_t>(max_block), 0.0f);
+}
+
+FxChain::FxChain(std::size_t retire_capacity) : exchange_(std::max<std::size_t>(retire_capacity, 2)) {}
+
+FxChain::~FxChain()
+{
+    delete held_; // the audio thread has stopped; the exchange frees the rest
+}
+
+// ---- control side ----
+
+std::shared_ptr<FxUnit> FxChain::make_unit_locked(EffectType type) const
+{
+    if (!valid_effect_type(type)) {
+        return nullptr;
+    }
+    auto u = std::make_shared<FxUnit>(type);
+    if (!u->instance[0] || !u->instance[1]) {
+        return nullptr;
+    }
+    if (rate_ > 0.0) {
+        u->instance[0]->prepare(rate_, max_block_);
+        u->instance[1]->prepare(rate_, max_block_);
+    }
+    return u;
+}
+
+void FxChain::publish_locked()
+{
+    auto s = std::make_unique<FxChainSnapshot>();
+    s->slots = slots_;
+    exchange_.publish(std::move(s));
+}
+
+bool FxChain::set(std::size_t slot, EffectType type)
+{
+    if (slot >= fx_slot_count) {
+        return false;
+    }
+    if (type == EffectType::none) {
+        return remove(slot);
+    }
+    std::shared_ptr<FxUnit> replaced; // released after the lock
+    std::lock_guard lock(mutex_);
+    auto u = make_unit_locked(type);
+    if (!u) {
+        return false;
+    }
+    replaced = std::exchange(slots_[slot], std::move(u));
+    publish_locked();
+    return true;
+}
+
+bool FxChain::remove(std::size_t slot)
+{
+    if (slot >= fx_slot_count) {
+        return false;
+    }
+    std::shared_ptr<FxUnit> removed;
+    std::lock_guard lock(mutex_);
+    if (!slots_[slot]) {
+        return false;
+    }
+    removed = std::move(slots_[slot]);
+    slots_[slot].reset();
+    publish_locked();
+    return true;
+}
+
+bool FxChain::duplicate(std::size_t slot)
+{
+    if (slot >= fx_slot_count) {
+        return false;
+    }
+    std::lock_guard lock(mutex_);
+    const std::shared_ptr<FxUnit> source = slots_[slot];
+    if (!source) {
+        return false;
+    }
+    std::size_t empty = slot + 1;
+    while (empty < fx_slot_count && slots_[empty]) {
+        ++empty;
+    }
+    if (empty >= fx_slot_count) {
+        return false;
+    }
+    auto copy = make_unit_locked(source->type);
+    if (!copy) {
+        return false;
+    }
+    copy->on.store(source->on.load(std::memory_order_relaxed), std::memory_order_relaxed);
+    copy->mix.store(source->mix.load(std::memory_order_relaxed), std::memory_order_relaxed);
+    for (std::size_t i = 0; i < effect_param_count; ++i) {
+        copy->params[i].store(source->params[i].load(std::memory_order_relaxed), std::memory_order_relaxed);
+    }
+    for (std::size_t i = empty; i > slot + 1; --i) {
+        slots_[i] = std::move(slots_[i - 1]);
+    }
+    slots_[slot + 1] = std::move(copy);
+    publish_locked();
+    return true;
+}
+
+bool FxChain::move(std::size_t slot, int direction)
+{
+    if (slot >= fx_slot_count || (direction != -1 && direction != 1)) {
+        return false;
+    }
+    if ((direction < 0 && slot == 0) || (direction > 0 && slot + 1 >= fx_slot_count)) {
+        return false;
+    }
+    const std::size_t to = direction < 0 ? slot - 1 : slot + 1;
+    std::lock_guard lock(mutex_);
+    if (!slots_[slot]) {
+        return false;
+    }
+    std::swap(slots_[slot], slots_[to]);
+    publish_locked();
+    return true;
+}
+
+bool FxChain::set_on(std::size_t slot, bool on)
+{
+    if (slot >= fx_slot_count) {
+        return false;
+    }
+    std::lock_guard lock(mutex_);
+    if (!slots_[slot]) {
+        return false;
+    }
+    slots_[slot]->on.store(on, std::memory_order_relaxed);
+    return true;
+}
+
+bool FxChain::set_mix(std::size_t slot, float mix)
+{
+    if (slot >= fx_slot_count || mix != mix) {
+        return false;
+    }
+    std::lock_guard lock(mutex_);
+    if (!slots_[slot]) {
+        return false;
+    }
+    slots_[slot]->mix.store(std::clamp(mix, 0.0f, 1.0f), std::memory_order_relaxed);
+    return true;
+}
+
+bool FxChain::set_param(std::size_t slot, std::size_t index, float value)
+{
+    if (slot >= fx_slot_count || index >= effect_param_count || value != value) {
+        return false;
+    }
+    std::lock_guard lock(mutex_);
+    if (!slots_[slot]) {
+        return false;
+    }
+    slots_[slot]->params[index].store(value, std::memory_order_relaxed);
+    return true;
+}
+
+FxChainStatus FxChain::status() const
+{
+    FxChainStatus s;
+    s.bypass = bypassed();
+    std::lock_guard lock(mutex_);
+    for (std::size_t i = 0; i < fx_slot_count; ++i) {
+        if (const auto& u = slots_[i]) {
+            s.slots[i] = {u->type, u->on.load(std::memory_order_relaxed), u->mix.load(std::memory_order_relaxed)};
+        }
+    }
+    return s;
+}
+
+std::shared_ptr<FxUnit> FxChain::unit(std::size_t slot) const
+{
+    if (slot >= fx_slot_count) {
+        return nullptr;
+    }
+    std::lock_guard lock(mutex_);
+    return slots_[slot];
+}
+
+void FxChain::prepare(double sample_rate, std::uint32_t max_block, std::uint32_t fade_frames)
+{
+    std::lock_guard lock(mutex_);
+    rate_ = sample_rate;
+    max_block_ = max_block;
+    const auto prepare_units = [&](const std::array<std::shared_ptr<FxUnit>, fx_slot_count>& slots) {
+        for (const auto& u : slots) {
+            if (u) {
+                u->instance[0]->prepare(sample_rate, max_block);
+                u->instance[1]->prepare(sample_rate, max_block);
+            }
+        }
+    };
+    prepare_units(slots_);
+    // What the audio thread holds (it is not rendering now): settled at the
+    // next block, but prepared for the rate in case it still runs.
+    if (const FxChainSnapshot* s = exchange_.current()) {
+        prepare_units(s->slots);
+    }
+    if (held_ != nullptr) {
+        prepare_units(held_->slots);
+    }
+    fade_frames_ = fade_frames;
+    quiet_ = asleep;
+    settle_next_ = true;
+}
+
+// ---- audio thread ----
+
+void FxChain::begin_change(const FxChainSnapshot* old_snapshot, const FxChainSnapshot* new_snapshot) noexcept
+{
+    Units olds{};
+    Units news{};
+    std::size_t no = 0;
+    std::size_t nn = 0;
+    if (old_snapshot != nullptr) {
+        for (const auto& u : old_snapshot->slots) {
+            if (u) {
+                olds[no++] = u.get();
+            }
+        }
+    }
+    if (new_snapshot != nullptr) {
+        for (const auto& u : new_snapshot->slots) {
+            if (u) {
+                news[nn++] = u.get();
+            }
+        }
+    }
+    // Do the effects in both keep their order?
+    Units common_old{};
+    Units common_new{};
+    std::size_t co = 0;
+    std::size_t cn = 0;
+    for (std::size_t i = 0; i < no; ++i) {
+        if (contains(news, nn, olds[i])) {
+            common_old[co++] = olds[i];
+        }
+    }
+    for (std::size_t i = 0; i < nn; ++i) {
+        if (contains(olds, no, news[i])) {
+            common_new[cn++] = news[i];
+        }
+    }
+    const bool same_order = std::equal(common_old.begin(), common_old.begin() + static_cast<std::ptrdiff_t>(co),
+                                       common_new.begin());
+
+    if (same_order) {
+        // Per effect: removed ones fade out where they are, new ones fade
+        // in where they go (a replaced effect, then its replacement).
+        std::size_t n = 0;
+        std::size_t j = 0;
+        for (std::size_t i = 0; i < no; ++i) {
+            FxUnit* u = olds[i];
+            if (!contains(news, nn, u)) {
+                u->leaving = true;
+                ++leaving_count_;
+                run_[n++] = u;
+                continue;
+            }
+            while (j < nn && news[j] != u) {
+                fresh(*news[j]);
+                run_[n++] = news[j++];
+            }
+            run_[n++] = u;
+            ++j;
+        }
+        while (j < nn) {
+            fresh(*news[j]);
+            run_[n++] = news[j++];
+        }
+        run_count_ = n;
+        return;
+    }
+
+    // A move: crossfade the old order into the new one.
+    old_ = olds;
+    old_count_ = no;
+    for (std::size_t i = 0; i < nn; ++i) {
+        FxUnit* u = news[i];
+        if (contains(olds, no, u)) {
+            u->spare_in_new = true;
+            if (u->running) {
+                u->instance[1 - u->live]->copy_state_from(*u->instance[u->live]);
+            }
+        } else {
+            fresh(*u); // added with the move: the crossfade fades it in
+            const float t = wet_target(*u);
+            if (t > 0.0f) {
+                start_running(*u);
+            }
+            u->wet.jump(t);
+        }
+        run_[i] = u;
+    }
+    run_count_ = nn;
+    crossfading_ = true;
+    xfade_.jump(0.0f);
+    xfade_.go(1.0f, fade_frames_);
+}
+
+void FxChain::settle() noexcept
+{
+    bypass_ramp_.jump(bypass_ramp_.target);
+    if (crossfading_) {
+        xfade_.jump(1.0f);
+    }
+    for (std::size_t i = 0; i < run_count_; ++i) {
+        run_[i]->wet.jump(run_[i]->wet.target);
+    }
+    end_block(0);
+}
+
+void FxChain::end_block(std::uint32_t frames) noexcept
+{
+    bypass_ramp_.advance(frames);
+    std::size_t n = 0;
+    for (std::size_t i = 0; i < run_count_; ++i) {
+        FxUnit& u = *run_[i];
+        u.wet.advance(frames);
+        const bool silent = u.wet.settled() && u.wet.value == 0.0f;
+        if (u.leaving && silent) { // faded out: it leaves
+            u.leaving = false;
+            u.running = false;
+            --leaving_count_;
+            continue;
+        }
+        if (u.running && silent && !u.on.load(std::memory_order_relaxed)) {
+            u.running = false; // OFF and faded out: no longer processed
+        }
+        run_[n++] = &u;
+    }
+    run_count_ = n;
+    if (crossfading_) {
+        xfade_.advance(frames);
+        if (xfade_.settled()) {
+            for (std::size_t i = 0; i < run_count_; ++i) {
+                FxUnit& u = *run_[i];
+                if (u.spare_in_new) {
+                    u.live = static_cast<std::uint8_t>(1 - u.live);
+                    u.spare_in_new = false;
+                }
+            }
+            old_count_ = 0;
+            crossfading_ = false;
+        }
+    }
+}
+
+void FxChain::run_list(const Units& units, std::size_t count, bool newer, float* left, float* right,
+                       std::uint32_t frames, FxScratch& scratch) noexcept
+{
+    float* dl = scratch.get(unit_left);
+    float* dr = scratch.get(unit_right);
+    for (std::size_t k = 0; k < count; ++k) {
+        FxUnit& u = *units[k];
+        if (!u.running) {
+            continue; // OFF: exactly as it is
+        }
+        Effect& e = *u.instance[newer && u.spare_in_new ? 1 - u.live : u.live];
+        if (u.wet.settled() && u.wet.target == 1.0f) {
+            e.process(left, right, frames); // fully wet: the effect's output as it is
+            continue;
+        }
+        std::copy_n(left, frames, dl);
+        std::copy_n(right, frames, dr);
+        e.process(left, right, frames);
+        if (u.wet.settled() && u.wet.target == 0.0f) { // running, fully dry: the input as it was
+            std::copy_n(dl, frames, left);
+            std::copy_n(dr, frames, right);
+            continue;
+        }
+        // out = in * (1 - w) + wet * w: blend() fades `left` (the dry
+        // input here) to the effect's output.
+        blend(dl, left, u.wet, frames);
+        blend(dr, right, u.wet, frames);
+        std::copy_n(dl, frames, left);
+        std::copy_n(dr, frames, right);
+    }
+}
+
+void FxChain::run_chain(float* left, float* right, std::uint32_t frames, FxScratch& scratch) noexcept
+{
+    if (!crossfading_) {
+        run_list(run_, run_count_, false, left, right, frames, scratch);
+        return;
+    }
+    float* nl = scratch.get(move_left);
+    float* nr = scratch.get(move_right);
+    std::copy_n(left, frames, nl);
+    std::copy_n(right, frames, nr);
+    run_list(old_, old_count_, false, left, right, frames, scratch); // the old order, first instances
+    run_list(run_, run_count_, true, nl, nr, frames, scratch);       // the new order, second instances
+    blend(left, nl, xfade_, frames);
+    blend(right, nr, xfade_, frames);
+}
+
+bool FxChain::process(float* left, float* right, std::uint32_t frames, bool has_input, FxScratch& scratch) noexcept
+{
+    // Structure: a finished change hands its old snapshot to the collector
+    // (retried if its queue is full); then a newer snapshot may start one.
+    if (held_ != nullptr && !changing() && exchange_.retire(held_)) {
+        held_ = nullptr;
+    }
+    if (held_ == nullptr && !changing()) {
+        const FxChainSnapshot* before = exchange_.current();
+        const FxChainSnapshot* replaced = nullptr;
+        const FxChainSnapshot* now = exchange_.acquire_keeping_replaced(replaced);
+        if (now != before) {
+            begin_change(before, now);
+            held_ = replaced;
+        }
+    }
+
+    const float bypass_target = bypass_.load(std::memory_order_relaxed) ? 1.0f : 0.0f;
+    if (run_count_ == 0 && !crossfading_) { // empty: nothing to do
+        bypass_ramp_.jump(bypass_target);
+        settle_next_ = false;
+        return has_input;
+    }
+
+    // Block start: settings and parameters.
+    bypass_ramp_.go(bypass_target, fade_frames_);
+    std::uint32_t tail = 0;
+    for (std::size_t i = 0; i < run_count_; ++i) {
+        FxUnit& u = *run_[i];
+        const float target = wet_target(u);
+        if (target > 0.0f && !u.running) {
+            start_running(u); // turned on: from silence, fading in
+        }
+        u.wet.go(target, fade_frames_);
+        if (!u.running) {
+            continue;
+        }
+        EffectParams p;
+        for (std::size_t k = 0; k < effect_param_count; ++k) {
+            p.values[k] = u.params[k].load(std::memory_order_relaxed);
+        }
+        u.instance[u.live]->set_params(p);
+        if (crossfading_ && u.spare_in_new) {
+            u.instance[1 - u.live]->set_params(p);
+        }
+        tail = std::max(tail, u.instance[u.live]->tail_frames());
+    }
+    for (std::size_t i = 0; i < old_count_; ++i) {
+        if (old_[i]->running) {
+            tail = std::max(tail, old_[i]->instance[old_[i]->live]->tail_frames());
+        }
+    }
+
+    const bool awake = has_input || tail == Effect::endless_tail || quiet_ < tail;
+    if (settle_next_ || !awake) {
+        settle(); // nothing to hear: changes apply at once
+        settle_next_ = false;
+    }
+    if (!awake) {
+        quiet_ = std::min(quiet_ + frames, asleep);
+        if (held_ != nullptr && exchange_.retire(held_)) {
+            held_ = nullptr;
+        }
+        return false;
+    }
+    quiet_ = has_input ? 0 : std::min(quiet_ + frames, asleep);
+
+    if (bypass_ramp_.settled() && bypass_ramp_.target == 0.0f) {
+        run_chain(left, right, frames, scratch);
+    } else {
+        // BYPASS: the effects keep running; the output fades to the input.
+        float* il = scratch.get(bypass_left);
+        float* ir = scratch.get(bypass_right);
+        std::copy_n(left, frames, il);
+        std::copy_n(right, frames, ir);
+        run_chain(left, right, frames, scratch);
+        if (bypass_ramp_.settled()) { // fully bypassed: the input exactly
+            std::copy_n(il, frames, left);
+            std::copy_n(ir, frames, right);
+        } else {
+            blend(left, il, bypass_ramp_, frames);
+            blend(right, ir, bypass_ramp_, frames);
+        }
+    }
+    end_block(frames);
+    if (held_ != nullptr && !changing() && exchange_.retire(held_)) {
+        held_ = nullptr;
+    }
+    return true;
+}
+
+} // namespace pun::engine

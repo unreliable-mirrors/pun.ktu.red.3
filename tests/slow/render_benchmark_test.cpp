@@ -24,6 +24,8 @@
 // "t16-c"): the voices spread over 16 tracks, each with its own zone and
 // pitch cache (the shared pool, 16 zones set per block); the 64-voice ones
 // are gated like the single-zone rows.
+// TRACK FX rows (issue #42; "t16-fx"): t16-c with 4 pass-through effects on
+// every track (64 effects; the chain's own cost). Gated.
 // Clips rows (issue #32; "clips"): the t16-c engine with every track looping a
 // 1-bar clip of 1/16 two-note chords of its two cached keys at 150 BPM, from
 // the transport's start on the run's first frame: at every 1/16 the 16
@@ -164,6 +166,7 @@ struct Row {
     bool ab = false;        // A/B dual sample (issue #17): every voice plays A and B (B offset -12 for cached keys)
     bool filter = false;    // the filter on (issue #24): LP 2 kHz, reso 0.5, env +2 octaves
     std::uint32_t tracks = 1; // issue #29: voice i plays on track i % tracks, each track its own zone and cache
+    bool fx = false;          // issue #42: 4 pass-through effects on every track
     std::uint32_t block = 128;
     double rate = 48000.0;
 
@@ -184,6 +187,9 @@ struct Row {
         }
         if (kind == Kind::clips) {
             return "clips";
+        }
+        if (fx) {
+            return "t" + std::to_string(tracks) + "-fx";
         }
         if (tracks > 1) {
             return "t" + std::to_string(tracks) + (keys == Keys::root ? "-r" : "-c");
@@ -476,6 +482,15 @@ Result run_row(const Row& row, const Plan& plan, const Samples& samples, Engine&
         }
     }
     std::uint64_t clip_notes = 0;
+    // TRACK FX rows (issue #42): every track's 4 slots filled (picked up,
+    // settled, at the warm-up run's first block); emptied after the row.
+    if (row.fx) {
+        for (std::uint32_t t = 0; t < row.tracks; ++t) {
+            for (std::size_t s = 0; s < pun::engine::fx_slot_count; ++s) {
+                REQUIRE(engine.set_track_fx(t, s, pun::engine::EffectType::pass_through));
+            }
+        }
+    }
 
     // The device adapter's default layout: 2 inputs (quiet noise), 2 outputs.
     std::vector<float> in_l(row.block), in_r(row.block), out_l(row.block), out_r(row.block);
@@ -635,6 +650,13 @@ Result run_row(const Row& row, const Plan& plan, const Samples& samples, Engine&
         }
     }
     r.publishes_per_run = static_cast<double>(publishes) / plan.runs;
+    if (row.fx) { // leave the engine as the other tracks rows expect it (settled at their next prepare)
+        for (std::uint32_t t = 0; t < row.tracks; ++t) {
+            for (std::size_t s = 0; s < pun::engine::fx_slot_count; ++s) {
+                (void)engine.remove_track_fx(t, s);
+            }
+        }
+    }
     return r;
 }
 
@@ -688,6 +710,10 @@ std::vector<Row> benchmark_rows()
                     rows.back().tracks = 16;
                 }
             }
+            // TRACK FX (issue #42): t16-c with 4 pass-through effects per track. Gated.
+            add(Kind::sustained, Keys::cached, 64, 128, 48000.0);
+            rows.back().tracks = 16;
+            rows.back().fx = true;
             // 64 cached voices and a live pool on top.
             for (const std::uint32_t live : {4u, 8u, 12u, 16u, 24u}) {
                 add(Kind::sustained, Keys::cached, 64, 128, 48000.0, live);
@@ -728,7 +754,7 @@ Fit fit_curve(const std::vector<Result>& results, bool stereo, const char* resam
     double n = 0, sx = 0, sy = 0, sxx = 0, sxy = 0;
     for (const Result& r : results) {
         if (r.row.kind != Kind::sustained || r.row.stereo != stereo || r.row.block != 128 || r.row.rate != 48000.0 ||
-            r.row.keys != keys || r.row.live != 0 || r.row.ab || r.row.filter || r.row.tracks != 1 || std::string(r.row.resampler.name) != resampler) {
+            r.row.keys != keys || r.row.live != 0 || r.row.ab || r.row.filter || r.row.tracks != 1 || r.row.fx || std::string(r.row.resampler.name) != resampler) {
             continue;
         }
         const double x = r.row.voices;
@@ -838,6 +864,7 @@ TEST_CASE("render benchmark: CPU per voice and worst-case block time", "[benchma
                 "voice (issue #24)\n");
     std::printf("keys:     t16-r / t16-c = root / cache with the voices over 16 tracks, each its own zone and "
                 "pitch cache (issue #29)\n");
+    std::printf("keys:     t16-fx = t16-c with 4 pass-through effects on every track's TRACK FX chain (issue #42)\n");
     std::printf("keys:     clips = 16 tracks each looping a 1-bar clip of 1/16 two-note chords (cached keys) at "
                 "%.0f BPM: 32 offs + 32 ons at every 1/16 (issue #32)\n",
                 clips_bpm);
@@ -908,13 +935,13 @@ TEST_CASE("render benchmark: CPU per voice and worst-case block time", "[benchma
                           "p99_us,p999_us,max_us,worst_us,worst_pct,p999_pct,max_pct,ns_per_voice_frame,realtime_x,"
                           "run_max_median_us,run_mean_spread_pct,average_voices,steals_per_run,publishes_per_run,"
                           "gated,worst_block,build,machine,keys,live_voices,best_run_max_us,best_run_max_pct,"
-                          "best_run_block,gate_window_blocks,ab,filter,tracks\n");
+                          "best_run_block,gate_window_blocks,ab,filter,tracks,fx\n");
         const std::string build = pun::test::build_description();
         const std::string machine = pun::test::machine_description();
         for (const Result& r : results) {
             std::fprintf(csv,
                          "%s,%s,%s,%u,%u,%.0f,%d,%zu,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.2f,%.2f,%.2f,%.3f,%.1f,"
-                         "%.3f,%.2f,%.2f,%.1f,%.1f,%d,%zu,\"%s\",\"%s\",%s,%u,%.3f,%.2f,%zu,%zu,%d,%d,%u\n",
+                         "%.3f,%.2f,%.2f,%.1f,%.1f,%d,%zu,\"%s\",\"%s\",%s,%u,%.3f,%.2f,%zu,%zu,%d,%d,%u,%d\n",
                          kind_name(r.row.kind), r.row.stereo ? "stereo" : "mono", r.row.resampler.name, r.row.voices,
                          r.row.block, r.row.rate, r.runs, r.blocks_per_run, r.budget_us, r.mean_us, r.p50_us,
                          r.p99_us, r.p999_us, r.max_us, r.worst_us, r.pct(r.worst_us), r.pct(r.p999_us),
@@ -922,7 +949,7 @@ TEST_CASE("render benchmark: CPU per voice and worst-case block time", "[benchma
                          r.run_mean_spread_pct, r.average_voices, r.steals_per_run, r.publishes_per_run,
                          r.row.gated() ? 1 : 0, r.worst_block, build.c_str(), machine.c_str(),
                          keys_name(r.row.keys), r.row.live, r.best_run_max_us, r.pct(r.best_run_max_us),
-                         r.best_run_block, gate_window_blocks, r.row.ab ? 1 : 0, r.row.filter ? 1 : 0, r.row.tracks);
+                         r.best_run_block, gate_window_blocks, r.row.ab ? 1 : 0, r.row.filter ? 1 : 0, r.row.tracks, r.row.fx ? 1 : 0);
         }
         std::fclose(csv);
     }
