@@ -37,7 +37,7 @@ struct SamplerZone {
     std::uint8_t root_key = 60;           // the note that plays the sample at its own pitch
     double fine_tune_cents = 0.0;         // + raises the pitch
     AmpEnvelopeSettings amp;
-    ResamplerKind resampler = ResamplerKind::linear;
+    ResamplerKind resampler = ResamplerKind::sinc; // linear: cheap, aliases (issue #10)
     // The zone of the selected track (ADR 0027; tracks don't exist yet): it
     // may play keys that are not cached yet through the voice pool's few
     // live shifters, 16 ms late. Without it, un-cached keys are reported

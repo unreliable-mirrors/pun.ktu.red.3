@@ -193,6 +193,10 @@ public:
     }
     [[nodiscard]] const PitchShifterSettings& shifter_settings() const noexcept { return shifter_settings_; }
 
+    // The sinc resampler's table, for offline renders that want to share it
+    // (resample()); immutable, lives as long as the pool.
+    [[nodiscard]] const SincTable& sinc_table() const noexcept { return *sinc_table_; }
+
 private:
     // A live shifter and the shifted output not yet played.
     struct ShifterState {
@@ -216,7 +220,8 @@ private:
         float velocity = 0.0f;
         std::uint8_t note = 0;
         ResamplerKind resampler = ResamplerKind::linear;
-        LinearResampler linear; // per-voice resampler state (stateless for linear)
+        LinearResampler linear; // per-voice resampler state (stateless for linear); the sinc
+                                // resampler is stateless (the pool's sinc_)
         std::uint64_t serial = 0; // note-on order, for "oldest"
         std::int64_t start_time = 0;
         std::int64_t frames_played = 0;
@@ -243,6 +248,10 @@ private:
     // Starts v's shifter at the beginning of its sample.
     void start_shifter(Voice& v) noexcept;
 
+    // The sinc resampler's table (issue #10), built with the pool; every
+    // voice reads through the one stateless SincResampler over it.
+    std::unique_ptr<const SincTable> sinc_table_;
+    SincResampler sinc_;
     std::unique_ptr<Voice[]> slots_array_;
     std::size_t voices_;
     std::size_t slots_;

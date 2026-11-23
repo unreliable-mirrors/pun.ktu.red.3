@@ -10,6 +10,7 @@ add_library(engine STATIC
     src/engine.cpp
     src/internal_clock.cpp
     src/sample.cpp
+    src/resampler.cpp
     src/voice_pool.cpp
     src/pitch_shifter.cpp
     src/pitch_cache.cpp

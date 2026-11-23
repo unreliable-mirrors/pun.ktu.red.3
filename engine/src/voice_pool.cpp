@@ -9,7 +9,9 @@ namespace pun::engine {
 
 VoicePool::VoicePool(std::size_t voices, std::size_t fade_slots, std::size_t live_shifters,
                      const PitchShifterSettings& shifter)
-    : voices_(std::max<std::size_t>(voices, 1)),
+    : sinc_table_(std::make_unique<const SincTable>()),
+      sinc_(*sinc_table_),
+      voices_(std::max<std::size_t>(voices, 1)),
       slots_(std::max<std::size_t>(voices, 1) + fade_slots),
       live_shifters_(live_shifters),
       shifter_settings_(shifter)
@@ -354,6 +356,13 @@ void VoicePool::start_shifter(Voice& v) noexcept
             feed<LinearResampler, false>(v, v.linear, shifter.start_frames());
         }
         break;
+    case ResamplerKind::sinc:
+        if (stereo) {
+            feed<SincResampler, true>(v, sinc_, shifter.start_frames());
+        } else {
+            feed<SincResampler, false>(v, sinc_, shifter.start_frames());
+        }
+        break;
     }
     const float* in[2] = {feed_[0].data(), feed_[1].data()};
     shifter.start(v.shift, in);
@@ -427,6 +436,14 @@ std::uint32_t VoicePool::render_voice(Voice& v, float* left, float* right, std::
         }
         return v.sample->channel_count() == 2 ? render_voice<LinearResampler, true>(v, v.linear, left, right, frames)
                                               : render_voice<LinearResampler, false>(v, v.linear, left, right, frames);
+    case ResamplerKind::sinc:
+        if (v.source == KeySource::live) {
+            return v.sample->channel_count() == 2
+                       ? render_shifted<SincResampler, true>(v, sinc_, left, right, frames)
+                       : render_shifted<SincResampler, false>(v, sinc_, left, right, frames);
+        }
+        return v.sample->channel_count() == 2 ? render_voice<SincResampler, true>(v, sinc_, left, right, frames)
+                                              : render_voice<SincResampler, false>(v, sinc_, left, right, frames);
     }
     return 0;
 }

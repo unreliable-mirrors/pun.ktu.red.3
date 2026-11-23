@@ -80,14 +80,15 @@ using pun::test::Script;
 
 namespace {
 
-// Every resampler the benchmark runs. Phase 2 adds its sinc resampler here
-// and every row is measured for it too.
+// Every resampler the benchmark runs; every row is measured for each
+// (issue #10 added the sinc resampler).
 struct ResamplerEntry {
     ResamplerKind kind;
     const char* name;
 };
 constexpr ResamplerEntry benchmark_resamplers[] = {
     {ResamplerKind::linear, "linear"},
+    {ResamplerKind::sinc, "sinc"},
 };
 
 enum class Kind {
@@ -436,13 +437,15 @@ Result run_row(const Row& row, const Plan& plan, const Samples& samples, Engine&
     return r;
 }
 
-// Per sample layout: the swaps row last, because it changes the cached
-// engine's sound.
+// Per sample layout, every resampler, with the swaps rows last, because they
+// change the cached engine's sound (the engines are shared across
+// resamplers: run_row publishes the row's resampler with the same sound,
+// which keeps the cache).
 std::vector<Row> benchmark_rows()
 {
     std::vector<Row> rows;
-    for (const ResamplerEntry& resampler : benchmark_resamplers) {
-        for (const bool stereo : {false, true}) {
+    for (const bool stereo : {false, true}) {
+        for (const ResamplerEntry& resampler : benchmark_resamplers) {
             auto add = [&](Kind kind, Keys keys, std::uint32_t voices, std::uint32_t block, double rate,
                            std::uint32_t live = 0) {
                 Row row;
@@ -475,7 +478,13 @@ std::vector<Row> benchmark_rows()
             }
             // Playing that touches the rest of the render path.
             add(Kind::churn, Keys::cached, 64, 128, 48000.0);
-            add(Kind::swaps, Keys::cached, 64, 128, 48000.0);
+        }
+        for (const ResamplerEntry& resampler : benchmark_resamplers) {
+            Row row;
+            row.kind = Kind::swaps;
+            row.stereo = stereo;
+            row.resampler = resampler;
+            rows.push_back(row);
         }
     }
     return rows;
@@ -799,4 +808,85 @@ TEST_CASE("input path benchmark: InputMapper::handle", "[benchmark][input]")
     }
     CHECK(commands == 1000u * (12u * 2u + 12u * 2u + 1u)); // notes on/off and the CC's set_parameter
     CHECK(mapper.held_count() == 0u);
+}
+
+TEST_CASE("resampler benchmark: ns per read, and offline resample() speed", "[benchmark][resampler]")
+{
+    // One channel read frame by frame at a fixed increment, as a voice does
+    // (issue #10): the cost per read for each resampler and the increments a
+    // voice meets (44.1 kHz sample at 48 kHz, same rate, 48 kHz sample at
+    // 44.1 kHz, 96 kHz sample at 48 kHz). The engine rows above give the
+    // same thing in context (ns/vf); this isolates the resampler.
+    const double seconds = pun::test::is_release_build() ? 2.0 : 0.2;
+    const auto sample = pun::test::sine_sample(440.0, 48000.0, 4.0, 0.5);
+    const pun::engine::SincTable table;
+    const pun::engine::LinearResampler linear;
+    const pun::engine::SincResampler sinc(table);
+    struct Step {
+        const char* name;
+        double increment;
+    };
+    const Step steps[] = {{"44.1k at 48k", 44100.0 / 48000.0},
+                          {"same rate", 1.0},
+                          {"48k at 44.1k", 48000.0 / 44100.0},
+                          {"96k at 48k", 2.0}};
+    std::printf("\n== resampler benchmark (issue #10) ==\nbuild: %s; one channel, %.0f s of output per row\n",
+                pun::test::build_description().c_str(), seconds);
+    const auto frames = static_cast<std::size_t>(seconds * 48000.0);
+    const double end = static_cast<double>(sample->frames());
+    const double tick_ns = 1e9 * pun::test::bench_seconds_per_tick();
+    double sink = 0.0;
+    std::FILE* csv = open_output("resampler_benchmark.csv");
+    if (csv != nullptr) {
+        std::fprintf(csv, "resampler,increment,ns_per_read,build\n");
+    }
+    {
+        const pun::test::BenchmarkThreadScope scope;
+        pun::test::spin_cpu(0.2);
+        for (const Step& s : steps) {
+            // Best of 3 runs, ns per read.
+            auto time_reads = [&](const auto& r) {
+                double best = 1e300;
+                for (int run = 0; run < 3; ++run) {
+                    double position = 0.0;
+                    float acc = 0.0f;
+                    const std::int64_t t0 = pun::test::bench_ticks();
+                    for (std::size_t i = 0; i < frames; ++i) {
+                        acc += r.read(sample->channel(0), position, s.increment);
+                        position += s.increment;
+                        if (position >= end) {
+                            position -= end;
+                        }
+                    }
+                    const std::int64_t t1 = pun::test::bench_ticks();
+                    sink += acc;
+                    best = std::min(best, static_cast<double>(t1 - t0) * tick_ns / static_cast<double>(frames));
+                }
+                return best;
+            };
+            const double ns[2] = {time_reads(linear), time_reads(sinc)};
+            if (csv != nullptr) {
+                for (int k = 0; k < 2; ++k) {
+                    std::fprintf(csv, "%s,%.6f,%.3f,\"%s\"\n", k == 0 ? "linear" : "sinc", s.increment, ns[k],
+                                 pun::test::build_description().c_str());
+                }
+            }
+            std::printf("  %-13s (increment %.4f): linear %6.2f ns, sinc %6.2f ns per read (%.1fx)\n", s.name,
+                        s.increment, ns[0], ns[1], ns[1] / ns[0]);
+        }
+        // Offline: a 10 s mono buffer converted.
+        const auto input = pun::test::sine_wave(440.0, 44100.0, 441000, 0.5);
+        for (const double step : {44100.0 / 48000.0, 1.5, 3.0}) {
+            const std::int64_t t0 = pun::test::bench_ticks();
+            const std::vector<float> out = pun::engine::resample(input, step, table);
+            const std::int64_t t1 = pun::test::bench_ticks();
+            sink += out[out.size() / 2];
+            const double s = static_cast<double>(t1 - t0) * tick_ns * 1e-9;
+            std::printf("  resample() 10 s mono, step %.4f: %.1f ms (%.0fx real time)\n", step, 1000.0 * s, 10.0 / s);
+        }
+    }
+    if (csv != nullptr) {
+        std::fclose(csv);
+    }
+    CHECK(std::isfinite(sink));
 }

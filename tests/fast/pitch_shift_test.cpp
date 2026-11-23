@@ -41,7 +41,8 @@ using pun::engine::EngineConfig;
 using pun::engine::Event;
 using pun::engine::EventType;
 using pun::engine::KeySource;
-using pun::engine::LinearResampler;
+using pun::engine::SincResampler;
+using pun::engine::SincTable;
 using pun::engine::Sample;
 using pun::test::AudioBuffer;
 using pun::test::BlockSizes;
@@ -206,7 +207,8 @@ TEST_CASE("fine tune shifts every key, the root included, by the given cents", "
 TEST_CASE("the root key plays the sound as is, bit-exact with the rate-based voice", "[pitch-shift][bypass]")
 {
     // The reference is issue #4's voice written out: the sample read with
-    // linear interpolation at rate = sample rate / engine rate, times
+    // the zone's default resampler (windowed sinc since issue #10) at
+    // rate = sample rate / engine rate, times
     // envelope x velocity, with the ~1 ms fade at the end of the sample.
     for (const double sample_rate : {48000.0, 44100.0}) {
         INFO("sample at " << sample_rate << " Hz");
@@ -227,7 +229,8 @@ TEST_CASE("the root key plays the sound as is, bit-exact with the rate-based voi
         std::vector<float> expected(24000, 0.0f);
         AmpEnvelope env;
         env.start(amp, rate48);
-        const LinearResampler linear;
+        const SincTable table;
+        const SincResampler resampler(table);
         const double rate = sample_rate / rate48;
         const double end = static_cast<double>(sample->frames());
         const double declick = 48.0;
@@ -245,7 +248,7 @@ TEST_CASE("the root key plays the sound as is, bit-exact with the rate-based voi
             if (remaining < declick) {
                 gain *= static_cast<float>(remaining * (1.0 / declick));
             }
-            const float s = linear.read(sample->channel(0), position, rate) * gain;
+            const float s = resampler.read(sample->channel(0), position, rate) * gain;
             expected[static_cast<std::size_t>(t)] = (s + s) * 0.5f * 1.0f;
             position += rate;
             if (position >= end) {
