@@ -18,11 +18,14 @@
 //   --quit-after=<s>     quit after s seconds, logging a summary
 //   --take-library=<dir> where kept takes are written and RECENT SOUNDS lists them
 //                        (default %APPDATA%/pun.ktu.red.3/recent-sounds)
+//   --clip-library=<dir> where KEEP writes clips and RECENT CLIPS lists them
+//                        (default %APPDATA%/pun.ktu.red.3/recent-clips)
 
 #include "DeviceSetupComponent.h"
 
 #include <pun/engine/engine.hpp>
 #include <pun/platform/audio_device_adapter.hpp>
+#include <pun/platform/clip_library.hpp>
 #include <pun/platform/computer_keyboard_source.hpp>
 #include <pun/platform/input_manager.hpp>
 #include <pun/platform/mapping_file.hpp>
@@ -97,14 +100,14 @@ class MainWindow final : public juce::DocumentWindow {
 public:
     MainWindow(const juce::String& name, engine::Engine& engine, platform::AudioDeviceAdapter& adapter,
                platform::InputManager& inputs, platform::TakeLibrary* library,
-               platform::RecentSounds* recent, std::function<void()> on_first_paint)
+               platform::RecentSounds* recent, platform::ClipLibrary* clips, std::function<void()> on_first_paint)
         : juce::DocumentWindow(name,
                                juce::Desktop::getInstance().getDefaultLookAndFeel().findColour(
                                    juce::ResizableWindow::backgroundColourId),
                                juce::DocumentWindow::allButtons)
     {
         setUsingNativeTitleBar(true);
-        content_ = new DeviceSetupComponent(engine, adapter, inputs, library, recent);
+        content_ = new DeviceSetupComponent(engine, adapter, inputs, library, recent, clips);
         content_->on_first_paint = std::move(on_first_paint);
         setContentOwned(content_, false);
         setResizable(true, true);
@@ -171,6 +174,17 @@ public:
         recent_ = std::make_unique<platform::RecentSounds>(std::move(recent_settings));
         library_->set_listener([recent = recent_.get()](const platform::TakeWrite& w) { recent->take_written(w); });
 
+        // KEEP and RECENT CLIPS (issue #38): the clip library, on its own thread.
+        const juce::String clips_arg = args.getValueForOption("--clip-library");
+        platform::ClipLibrarySettings clip_settings;
+        clip_settings.folder =
+            clips_arg.isNotEmpty()
+                ? std::filesystem::path(
+                      juce::File::getCurrentWorkingDirectory().getChildFile(clips_arg).getFullPathName().toWideCharPointer())
+                : platform::ClipLibrary::default_location();
+        clips_ = std::make_unique<platform::ClipLibrary>(std::move(clip_settings));
+        log("kept clips go to " + juce::String(clips_->folder().wstring().c_str()));
+
         platform::AudioDeviceAdapter::Options options;
         const juce::String only_driver = args.getValueForOption("--driver");
         if (only_driver.isNotEmpty()) {
@@ -215,7 +229,7 @@ public:
             load_mapping(mapping_file));
 
         main_window_ = std::make_unique<MainWindow>(getApplicationName(), *engine_, *adapter_, *inputs_, library_.get(),
-                                                    recent_.get(),
+                                                    recent_.get(), clips_.get(),
                                                     [] { log("window painted at " + since_start()); });
         log("window shown at " + since_start());
 
@@ -268,6 +282,12 @@ public:
             log("recent sounds: " + juce::String(static_cast<int>(recent_->size())) + " entries; opened in "
                 + juce::String(open.milliseconds, 1) + " ms" + (open.rebuilt ? " (rebuilt: " + juce::String(open.why) + ")" : juce::String()));
             recent_.reset(); // after the library, whose last writes it hears
+        }
+        if (clips_ != nullptr) {
+            const auto open = clips_->last_open();
+            log("recent clips: " + juce::String(static_cast<int>(clips_->size())) + " entries; opened in "
+                + juce::String(open.milliseconds, 1) + " ms" + (open.rebuilt ? " (rebuilt: " + juce::String(open.why) + ")" : juce::String()));
+            clips_.reset(); // writes what is still queued
         }
         juce::Logger::setCurrentLogger(nullptr);
         logger_.reset();
@@ -389,6 +409,7 @@ private:
 
     std::unique_ptr<platform::SettingsFile> settings_;
     std::unique_ptr<juce::FileLogger> logger_;
+    std::unique_ptr<platform::ClipLibrary> clips_;   // KEEP and RECENT CLIPS (issue #38)
     std::unique_ptr<platform::RecentSounds> recent_; // outlives the library (its listener)
     std::unique_ptr<platform::TakeLibrary> library_; // outlives the engine (its take sink)
     std::unique_ptr<engine::Engine> engine_;

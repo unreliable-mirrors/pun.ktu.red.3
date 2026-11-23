@@ -9,6 +9,7 @@ add_library(platform STATIC
     src/settings_file.cpp
     src/take_library.cpp
     src/recent_sounds.cpp
+    src/clip_library.cpp
     src/sound_file.cpp
     src/test_tone.cpp
     src/input_manager.cpp

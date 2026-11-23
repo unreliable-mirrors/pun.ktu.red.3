@@ -17,8 +17,8 @@
 // launched and stopped at the project's launch quantize (bar, beat or now;
 // blinking while pending, issue #33), with its step and sounding notes
 // (issue #32), and + ADD LAST (issue #35), and a step grid of the current
-// clip with undo / redo (issue #37). Message thread only; it drains
-// the engine's events.
+// clip with undo / redo (issue #37), and KEEP and RECENT CLIPS (issue #38).
+// Message thread only; it drains the engine's events.
 
 #include <pun/engine/engine.hpp>
 #include <pun/platform/audio_device_adapter.hpp>
@@ -29,6 +29,7 @@
 #include <pun/engine/project_snapshot.hpp>
 #include <pun/engine/trim_snap.hpp>
 
+#include "RecentClipsComponent.h"
 #include "StepGridComponent.h"
 
 #include <juce_audio_utils/juce_audio_utils.h>
@@ -93,7 +94,7 @@ class DeviceSetupComponent final : public juce::Component,
 public:
     DeviceSetupComponent(engine::Engine& engine, platform::AudioDeviceAdapter& adapter,
                          platform::InputManager& inputs, platform::TakeLibrary* library = nullptr,
-                         platform::RecentSounds* recent = nullptr);
+                         platform::RecentSounds* recent = nullptr, platform::ClipLibrary* clips = nullptr);
     ~DeviceSetupComponent() override;
 
     void resized() override;
@@ -239,6 +240,11 @@ private:
     // clip), with undo / redo (issue #37).
     StepGridComponent step_grid_{engine_};
     void update_rec_text();
+    // The clip the step grid shows: the selected track's current clip, else the test clip.
+    [[nodiscard]] engine::ClipId shown_clip() const;
+    // KEEP and RECENT CLIPS (issue #38): keeps the shown clip; a pick launches
+    // a new copy on the selected track.
+    RecentClipsComponent recent_clips_;
 
     // STOP (issue #14): for the selected track.
     juce::TextButton stop_{"STOP"};

@@ -12,6 +12,8 @@ target_sources(app PRIVATE
     src/Main.cpp
     src/DeviceSetupComponent.cpp
     src/DeviceSetupComponent.h
+    src/RecentClipsComponent.cpp
+    src/RecentClipsComponent.h
     src/StepGridComponent.cpp
     src/StepGridComponent.h)
 

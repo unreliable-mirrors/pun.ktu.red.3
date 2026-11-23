@@ -105,6 +105,7 @@ if(TARGET platform)
         fast/midi_input_source_test.cpp
         fast/take_library_test.cpp
         fast/recent_sounds_test.cpp
+        fast/clip_library_test.cpp
         fast/sound_file_test.cpp
         support/pump_messages.cpp)
     target_link_libraries(tests_platform_fast PRIVATE platform engine_alloc_hook Catch2::Catch2WithMain)

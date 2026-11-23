@@ -99,7 +99,7 @@ void InputMeter::paint(juce::Graphics& g)
 
 DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::AudioDeviceAdapter& adapter,
                                            platform::InputManager& inputs, platform::TakeLibrary* library,
-                                           platform::RecentSounds* recent)
+                                           platform::RecentSounds* recent, platform::ClipLibrary* clips)
     : engine_(engine),
       adapter_(adapter),
       inputs_(inputs),
@@ -111,7 +111,8 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
                 true,    // MIDI inputs (issue #6; saved with the device settings)
                 false,   // MIDI output
                 true,    // channels as stereo pairs (mono when the device has an odd one)
-                false)   // advanced options always shown
+                false),  // advanced options always shown
+      recent_clips_(engine, clips, [this] { return shown_clip(); }, [this] { return instrument_; })
 {
     addAndMakeVisible(selector_);
 
@@ -286,6 +287,7 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
         (void)engine_.press_rec(instrument_, options);
     };
     addAndMakeVisible(step_grid_); // issue #37
+    addAndMakeVisible(recent_clips_); // issue #38
     for (auto* c : std::initializer_list<juce::Component*>{&rec_, &rec_mode_, &rec_quantize_, &rec_readout_}) {
         addAndMakeVisible(*c);
     }
@@ -620,6 +622,8 @@ void DeviceSetupComponent::resized()
         area.removeFromRight(8);
         step_grid_.setBounds(column.removeFromTop(230)); // issue #37
         column.removeFromTop(6);
+        recent_clips_.setBounds(column.removeFromTop(std::min(200, column.getHeight() / 2))); // issue #38
+        column.removeFromTop(6);
         recent_title_.setBounds(column.removeFromTop(22));
         recent_status_.setBounds(column.removeFromBottom(22));
         open_file_.setBounds(column.removeFromBottom(30).reduced(0, 2));
@@ -788,10 +792,8 @@ void DeviceSetupComponent::timerCallback()
     update_grid_text();
     update_track_text(); // before the fall-back below
     update_rec_text();
-    {
-        const engine::ClipId current = engine_.track_clip(instrument_).current();
-        step_grid_.show(current != engine::no_clip ? current : test_clip_);
-    }
+    step_grid_.show(shown_clip());
+    recent_clips_.update();
     update_take_controls(); // the tempo may have moved a length in or out of the buffer
     update_take_text();
     update_b_text();
@@ -1470,6 +1472,12 @@ void DeviceSetupComponent::update_play_text()
              << static_cast<juce::int64>(stats.dropped_commands) << " commands";
     }
     play_.setText(text, juce::dontSendNotification);
+}
+
+engine::ClipId DeviceSetupComponent::shown_clip() const
+{
+    const engine::ClipId current = engine_.track_clip(instrument_).current();
+    return current != engine::no_clip ? current : test_clip_;
 }
 
 // ---- RECENT SOUNDS (issue #20) ------------------------------------------------
