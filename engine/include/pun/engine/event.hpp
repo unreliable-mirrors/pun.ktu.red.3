@@ -34,6 +34,8 @@ enum class EventType : std::uint8_t {
     root_set,       // SET ROOT took a played note as the root; the note was not sounded (issue #12)
     track_level,    // per track with a live source, once per engine block: its source's peak (issue #13)
     beat,           // a beat boundary of the bar grid, at its exact frame, playing or not (issue #19)
+    take_armed,     // STOP armed, a beat of its countdown, or disarmed (issue #14)
+    take,           // a take was kept, or nothing was (issue #14)
 };
 
 struct VoiceCountEvent {
@@ -106,6 +108,36 @@ struct BeatEvent {
     [[nodiscard]] constexpr bool bar_line() const noexcept { return beat == 0; }
 };
 
+// STOP (issue #14, ADR 0021): armed, waiting for the bar line. Posted by
+// the audio thread when STOP arms (at the press), at every beat of the
+// countdown (at the beat's frame) and when it disarms (at the bar line, or
+// at a second press). beats_left counts the beat boundaries to come up to
+// and including the bar line (4 when armed just after a bar line in 4/4;
+// 0 when disarmed). bars: the take length it will keep (after any fallback).
+struct TakeArmEvent {
+    std::uint32_t track;
+    std::uint32_t beats_left;
+    std::uint32_t bars;
+    bool armed;
+};
+
+enum class TakeResult : std::uint8_t {
+    kept,            // the take is the track's sound now
+    nothing_to_keep, // silence (or no live source): nothing kept; the track keeps listening
+    lost,            // the range could not be copied (source changed, or copied too late)
+};
+
+// A take's outcome (issue #14). Posted by the take copier (not the audio
+// thread: sample_time is the take's end, in engine sample time), or by the
+// audio thread for STOP on a track without a live source.
+struct TakeEvent {
+    std::uint32_t track;
+    TakeResult result;
+    std::uint8_t bars;
+    std::uint32_t frames;        // the take's length
+    std::uint32_t padded_frames; // silence at its start (the buffer was not full yet)
+};
+
 struct RootSetEvent {
     std::uint8_t note; // the note that became the root
 };
@@ -124,6 +156,8 @@ struct Event {
         RootSetEvent root_set;
         TrackLevelEvent track_level;
         BeatEvent beat;
+        TakeArmEvent take_armed;
+        TakeEvent take;
     } payload;
 
     [[nodiscard]] static constexpr Event make_input_level(std::uint32_t channel, float peak,
@@ -191,6 +225,23 @@ struct Event {
     {
         Event e{EventType::beat, sample_time, {}};
         e.payload.beat = BeatEvent{bar, beat, beats_per_bar, tempo_bpm};
+        return e;
+    }
+
+    [[nodiscard]] static constexpr Event make_take_armed(std::uint32_t track, bool armed, std::uint32_t beats_left,
+                                                        std::uint32_t bars, std::int64_t sample_time = 0) noexcept
+    {
+        Event e{EventType::take_armed, sample_time, {}};
+        e.payload.take_armed = TakeArmEvent{track, beats_left, bars, armed};
+        return e;
+    }
+
+    [[nodiscard]] static constexpr Event make_take(std::uint32_t track, TakeResult result, std::uint32_t bars,
+                                                  std::uint32_t frames, std::uint32_t padded_frames,
+                                                  std::int64_t sample_time = 0) noexcept
+    {
+        Event e{EventType::take, sample_time, {}};
+        e.payload.take = TakeEvent{track, result, static_cast<std::uint8_t>(bars), frames, padded_frames};
         return e;
     }
 

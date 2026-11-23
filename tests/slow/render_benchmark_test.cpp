@@ -974,8 +974,8 @@ TEST_CASE("listen benchmark: CPU per listening track", "[benchmark][track]")
         m.p999_us = pun::test::percentile_sorted(times, 0.999);
         measured.push_back(m);
         if (row.tracks > 0) {
-            CHECK(engine.track_status(0).buffer->available() ==
-                  static_cast<std::int64_t>(engine.listen_frames())); // full: it wrapped
+            const auto& buffer = *engine.track_status(0).buffer;
+            CHECK(buffer.available() == static_cast<std::int64_t>(buffer.held())); // full: it wrapped
         }
     }
 

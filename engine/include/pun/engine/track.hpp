@@ -65,6 +65,7 @@ struct TrackListen {
     TrackSource source;
     bool monitor = false;
     std::shared_ptr<ListenBuffer> buffer; // set while the source is live and the engine is prepared
+    std::uint32_t take_bars = 4;          // STOP keeps this many bars (issue #14); 1, 2, 4 or 8
 };
 
 // Every track; built on the control side, read by the audio thread.

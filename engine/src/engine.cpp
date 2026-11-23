@@ -21,6 +21,13 @@ Engine::Engine(const EngineConfig& config)
       listen_seconds_(config.listen_seconds > 0.0 ? config.listen_seconds : 30.0),
       listen_exchange_(config.snapshot_retire_capacity),
       tracks_(config.tracks),
+      take_margin_seconds_(config.take_copy_margin_seconds >= 0.0 ? config.take_copy_margin_seconds : 0.0),
+      take_silence_(config.take_silence_threshold),
+      take_copier_background_(config.take_copier_background),
+      take_arms_(config.tracks),
+      take_marks_(std::max<std::size_t>(config.take_mark_capacity, 1)),
+      pending_takes_(),
+      last_takes_(config.tracks),
       cache_(config.pitch_cache),
       pool_(config.voices, config.steal_fade_slots, config.live_shifters, config.pitch_shifter),
       // One per voice slot (each slot pins at most one snapshot) plus room
@@ -39,6 +46,9 @@ Engine::Engine(const EngineConfig& config)
             listen_exchange_.collect(); // replaced ListenSets, and buffers no one holds
             cache_.collect();
             (void)apply_pending_root(); // a note taken by SET ROOT
+            if (take_copier_background_) {
+                (void)copy_takes(); // marked takes whose range is written
+            }
         },
                                                          config.housekeeping_period);
     shaper_ = std::make_unique<SoundShaper>(
@@ -80,6 +90,10 @@ void Engine::prepare(double sample_rate, std::uint32_t max_block_size)
     grid_beat_position_.store(clock_->grid().beat_position, std::memory_order_relaxed);
     posted_voice_count_ = 0;
     keys_not_cached_ = 0;
+    take_arms_.assign(take_arms_.size(), TakeArm{});
+    armed_count_ = 0;
+    bar_line_count_ = 0;
+    take_limit_frames_ = static_cast<std::int64_t>(std::max(1.0, std::round(listen_seconds_ * sample_rate)));
     swallowed_.fill(false);
     schedule_count_ = 0;
     sample_time_ = 0;
@@ -104,7 +118,7 @@ std::shared_ptr<ListenBuffer> Engine::make_listen_buffer_locked(const TrackSourc
     if (!source.live() || !(listen_rate_ > 0.0)) {
         return nullptr;
     }
-    const auto frames = static_cast<std::size_t>(std::max(1.0, std::round(listen_seconds_ * listen_rate_)));
+    const auto frames = static_cast<std::size_t>(std::max(1.0, std::round((listen_seconds_ + take_margin_seconds_) * listen_rate_)));
     return std::make_shared<ListenBuffer>(source.channels, frames, listen_block_, listen_rate_);
 }
 
@@ -176,6 +190,7 @@ void Engine::publish(std::unique_ptr<const ProjectSnapshot> snapshot)
     }
     std::unique_ptr<const ProjectSnapshot> replaced; // freed after the lock
     std::lock_guard lock(shape_mutex_);
+    given_ = *snapshot;
     const std::shared_ptr<const Sample>& source = snapshot->zone.source;
     if (base_ == nullptr || base_->zone.source != source) {
         reset_key_locked(); // a new sound: its root starts over (a root by hand too)
@@ -554,6 +569,7 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
     post(Event::make_playhead(at_start.sample_position, at_start.beat_position, sample_time_));
     post_input_levels(inputs, in_channels, out_offset, frames);
     const ListenSet* listen_set = listen_exchange_.acquire();
+    listen_now_ = listen_set;
 
     float* left = mix_left_.data();
     float* right = mix_right_.data();
@@ -770,6 +786,9 @@ void Engine::apply(const Command& command, const ProjectSnapshot* snapshot, cons
             post_transport(now);
         }
         break;
+    case CommandType::stop_take:
+        stop_pressed(command.payload.stop_take.track, now);
+        break;
     }
 }
 
@@ -792,6 +811,13 @@ void Engine::advance_clock(std::uint32_t pos, std::uint32_t end) noexcept
         const auto at = pos + static_cast<std::uint32_t>(to_beat);
         post(Event::make_beat(static_cast<std::uint32_t>(g.next_bar()), g.next_beat_in_bar(), g.beats_per_bar,
                               static_cast<float>(g.next_tempo_bpm), sample_time_ + at));
+        if (g.next_beat_in_bar() == 0) {
+            bar_lines_[bar_line_count_ % bar_history] = sample_time_ + at;
+            ++bar_line_count_;
+        }
+        if (armed_count_ > 0) {
+            take_beat(g, sample_time_ + at); // the countdown, and the keep at the bar line
+        }
         clock_->advance(at + 1 - pos); // past the boundary's frame
         pos = at + 1;
     }

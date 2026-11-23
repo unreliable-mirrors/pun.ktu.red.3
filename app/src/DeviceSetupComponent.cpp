@@ -174,7 +174,11 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
         track_.addItem("Track " + juce::String(static_cast<int>(t) + 1), static_cast<int>(t) + 1);
     }
     track_.setSelectedId(1, juce::dontSendNotification);
-    track_.onChange = [this] { update_track_controls(); };
+    track_.onChange = [this] {
+        update_track_controls();
+        take_refused_.clear();
+        update_take_controls();
+    };
     source_.onChange = [this] { apply_track_source(); };
     monitor_.onClick = [this] {
         (void)engine_.set_track_monitor(static_cast<std::size_t>(track_.getSelectedId() - 1),
@@ -197,6 +201,25 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
     for (auto* c : std::initializer_list<juce::Component*>{&tempo_label_, &tempo_, &grid_readout_}) {
         addAndMakeVisible(*c);
     }
+
+    // STOP (issue #14): arms; at the bar line the selected track keeps its
+    // last N bars. A length that does not fit at the tempo is disabled, with
+    // its reason.
+    stop_.onClick = [this] { (void)engine_.press_stop(static_cast<std::size_t>(track_.getSelectedId() - 1)); };
+    for (const std::uint32_t bars : engine::take_lengths) {
+        take_length_.addItem("Keep last " + juce::String(static_cast<int>(bars)), static_cast<int>(bars));
+    }
+    take_length_.onChange = [this] {
+        const auto c = engine_.set_take_length(static_cast<std::size_t>(track_.getSelectedId() - 1),
+                                               static_cast<std::uint32_t>(take_length_.getSelectedId()));
+        take_refused_ = c.fits ? juce::String() : juce::String(c.reason());
+        update_take_controls();
+    };
+    take_readout_.setFont(mono);
+    for (auto* c : std::initializer_list<juce::Component*>{&stop_, &take_length_, &take_readout_}) {
+        addAndMakeVisible(*c);
+    }
+    update_take_controls();
 
     // The test sound with its source, as is, so its key is detected now.
     engine_.publish(std::make_unique<engine::ProjectSnapshot>(sound_));
@@ -245,6 +268,12 @@ void DeviceSetupComponent::resized()
         source_.setBounds(row.removeFromLeft(240).reduced(2, 0));
         monitor_.setBounds(row.removeFromLeft(90).reduced(2, 0));
         track_readout_.setBounds(row.reduced(4, 0));
+    }
+    {
+        auto row = area.removeFromBottom(26);
+        stop_.setBounds(row.removeFromLeft(100).reduced(2, 0));
+        take_length_.setBounds(row.removeFromLeft(240).reduced(2, 0));
+        take_readout_.setBounds(row.reduced(4, 0));
     }
     {
         auto row = area.removeFromBottom(26);
@@ -305,6 +334,35 @@ void DeviceSetupComponent::drain_events()
             }
             break;
         }
+        case engine::EventType::take_armed: {
+            const auto t = e.payload.take_armed.track;
+            if (t < EngineReadout::max_tracks) {
+                auto& take = readout_.take[t];
+                take.armed = e.payload.take_armed.armed;
+                take.beats_left = e.payload.take_armed.beats_left;
+                take.bars = e.payload.take_armed.bars;
+            }
+            break;
+        }
+        case engine::EventType::take: {
+            const auto& r = e.payload.take;
+            if (r.track < EngineReadout::max_tracks) {
+                auto& take = readout_.take[r.track];
+                switch (r.result) {
+                case engine::TakeResult::kept:
+                    take.last = "KEPT " + juce::String(static_cast<int>(r.bars)) + " BARS";
+                    if (r.padded_frames > 0) {
+                        take.last << " (padded " << juce::String(static_cast<double>(r.padded_frames) / engine_.sample_rate(), 2)
+                                  << " s)";
+                    }
+                    take_kept(r.track);
+                    break;
+                case engine::TakeResult::nothing_to_keep: take.last = "NOTHING TO KEEP"; break;
+                case engine::TakeResult::lost: take.last = "TAKE LOST"; break;
+                }
+            }
+            break;
+        }
         case engine::EventType::playhead:
         case engine::EventType::transport:
         case engine::EventType::key_not_cached:
@@ -332,6 +390,8 @@ void DeviceSetupComponent::timerCallback()
     }
     update_grid_text();
     update_track_text(); // before the fall-back below
+    update_take_controls(); // the tempo may have moved a length in or out of the buffer
+    update_take_text();
     for (auto& peak : readout_.track_peak) {
         peak[0] *= 0.85f;
         peak[1] *= 0.85f;
@@ -348,6 +408,9 @@ void DeviceSetupComponent::timerCallback()
 void DeviceSetupComponent::update_status()
 {
     const auto s = adapter_.status();
+    // Takes from inputs are shifted by the reported input latency (issue
+    // #14); a driver that reports none counts as unknown (0 is used).
+    engine_.set_input_latency(s.input_latency > 0 ? static_cast<std::int64_t>(s.input_latency) : -1);
     juce::String text;
     if (s.open) {
         text << "Driver: " << s.type_name << "    Output: " << s.output_device;
@@ -483,8 +546,9 @@ void DeviceSetupComponent::update_track_text()
         text << "L " << db(peak[0]) << "  R " << db(peak[1]) << " dB";
         if (s.buffer != nullptr) {
             const double rate = s.buffer->sample_rate();
-            text << "    buffer " << juce::String(static_cast<double>(s.buffer->available()) / rate, 1) << " / "
-                 << juce::String(static_cast<double>(s.buffer->held()) / rate, 1) << " s";
+            const auto held = std::min<std::int64_t>(s.buffer->available(), static_cast<std::int64_t>(engine_.listen_frames()));
+            text << "    buffer " << juce::String(static_cast<double>(held) / rate, 1) << " / "
+                 << juce::String(static_cast<double>(engine_.listen_frames()) / rate, 1) << " s";
         } else {
             text << "    (listens once the device runs)";
         }
@@ -554,6 +618,72 @@ void DeviceSetupComponent::update_shape_text()
              << static_cast<juce::int64>(s.renders.coalesced) << " coalesced)";
     }
     shape_readout_.setText(text, juce::dontSendNotification);
+}
+
+void DeviceSetupComponent::update_take_controls()
+{
+    const auto track = static_cast<std::size_t>(track_.getSelectedId() - 1);
+    for (const std::uint32_t bars : engine::take_lengths) {
+        const auto c = engine_.check_take_length(bars);
+        const int id = static_cast<int>(bars);
+        juce::String text = "Keep last " + juce::String(id) + (bars == 1 ? " bar" : " bars");
+        if (!c.fits) {
+            text << "  X " << c.reason(); // shown, disabled, with its reason (ADR 0021)
+        }
+        take_length_.changeItemText(id, text);
+        take_length_.setItemEnabled(id, c.fits);
+    }
+    take_length_.setSelectedId(static_cast<int>(engine_.take_length(track)), juce::dontSendNotification);
+}
+
+void DeviceSetupComponent::update_take_text()
+{
+    const auto track = static_cast<std::size_t>(track_.getSelectedId() - 1);
+    const auto& take = readout_.take[std::min(track, EngineReadout::max_tracks - 1)];
+    juce::String text;
+    if (take.armed) {
+        text << "ARMED ";
+        for (std::uint32_t b = 0; b < std::max<std::uint32_t>(engine_.beats_per_bar(), take.beats_left); ++b) {
+            text << (b < take.beats_left ? "#" : ".");
+        }
+    } else {
+        text << "listening";
+    }
+    const auto chosen = engine_.take_length(track);
+    const auto effective = engine_.effective_take_length(track);
+    text << "    keeps " << static_cast<int>(effective) << (effective == 1 ? " bar" : " bars");
+    if (effective != chosen) {
+        text << " (" << static_cast<int>(chosen) << " does not fit now)";
+    }
+    if (take.last.isNotEmpty()) {
+        text << "    last: " << take.last;
+    }
+    const auto latency = engine_.input_latency();
+    text << "    in latency " << (latency >= 0 ? juce::String(latency) : juce::String("unknown: 0"));
+    if (take_refused_.isNotEmpty()) {
+        text << "    refused: " << take_refused_;
+    }
+    take_readout_.setText(text, juce::dontSendNotification);
+}
+
+void DeviceSetupComponent::take_kept(std::size_t track)
+{
+    // The engine made the take the zone's sound; the shape controls now edit it.
+    const auto info = engine_.last_take(track);
+    if (info.sound == nullptr) {
+        return;
+    }
+    sound_.zone.source = info.sound;
+    sound_.zone.sample = info.sound;
+    sound_.zone.shape = info.shape;
+    sound_.zone.root_key = 60;
+    sound_.zone.fine_tune_cents = 0.0;
+    start_.setText("0", false);
+    end_.setText(juce::String(static_cast<juce::int64>(info.sound->frames())), false);
+    time_mode_.setSelectedId(1, juce::dontSendNotification);
+    time_value_.setText(juce::String(info.shape.bars, 3), false);
+    shape_title_.setText("Shape (take, track " + juce::String(static_cast<int>(track) + 1) + "): S, E (frames), time",
+                         juce::dontSendNotification);
 }
 
 void DeviceSetupComponent::update_play_text()

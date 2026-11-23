@@ -8,7 +8,9 @@ add_library(engine STATIC
     src/audio_thread_guard.cpp
     src/housekeeping_thread.cpp
     src/engine.cpp
+    src/engine_take.cpp
     src/listen_buffer.cpp
+    src/take.cpp
     src/internal_clock.cpp
     src/sample.cpp
     src/resampler.cpp

@@ -1,0 +1,96 @@
+#pragma once
+
+// STOP keeps the take (issue #14, ADR 0021, 0009).
+//
+// Every track with a live source keeps the last 30 s of it (ListenBuffer).
+// STOP arms; at the end of the current bar the track keeps exactly the last
+// N bars (1, 2, 4 or 8; default 4), measured back from that bar line. STOP
+// again while armed keeps the take at once, cut at the press.
+//
+// Who does what:
+//   - the audio thread only marks the take's range: the arm state, the bar
+//     line's (or the press's) engine sample time, and the bar line N bars
+//     before it (from the bar lines it has seen; extrapolated at the grid
+//     tempo for bars older than the grid's history). It pushes the mark on a
+//     queue and posts take_armed events (arm, countdown, disarm);
+//   - the take copier (Engine::copy_takes(), run by the housekeeping thread
+//     every period) copies the range out of the ring once it is written,
+//     shifted by the device's input latency for input sources (not for the
+//     master), pads with silence what the buffer did not hold yet, keeps
+//     nothing if it is silent, and otherwise makes it the track's sound.
+//
+// The buffer holds the take limit (30 s) plus a copy margin (2 s by
+// default), so a take of the full 30 s stays readable for the margin after
+// its last frame is written.
+//
+// Take length vs. the 30 s: a length that does not fit at the current tempo
+// is refused with its reason (check_take_length). A chosen length that no
+// longer fits after a tempo change falls back to the longest one that fits
+// (fitting_take_bars) and returns when the tempo allows: the choice is kept.
+
+#include <pun/engine/sample.hpp>
+#include <pun/engine/sound_shape.hpp>
+#include <pun/engine/event.hpp>
+
+#include <array>
+#include <cstdint>
+#include <memory>
+#include <string>
+
+namespace pun::engine {
+
+// The take lengths STOP offers, in bars.
+inline constexpr std::array<std::uint32_t, 4> take_lengths{1, 2, 4, 8};
+inline constexpr std::uint32_t default_take_bars = 4;
+
+[[nodiscard]] constexpr bool is_take_length(std::uint32_t bars) noexcept
+{
+    for (const std::uint32_t b : take_lengths) {
+        if (b == bars) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Whether `bars` bars fit in the buffer at a tempo.
+struct TakeLengthCheck {
+    std::uint32_t bars = 0;
+    bool valid = false;         // one of take_lengths
+    bool fits = false;          // valid, and seconds <= limit_seconds
+    double seconds = 0.0;       // bars at the tempo
+    double limit_seconds = 0.0; // the buffer's take limit (30 s)
+
+    // Why it is refused, e.g. "8 BARS = 32.00 S > 30.00 S BUFFER"; empty if it fits.
+    [[nodiscard]] std::string reason() const;
+};
+
+// Any thread.
+[[nodiscard]] TakeLengthCheck check_take_length(std::uint32_t bars, double tempo_bpm, std::uint32_t beats_per_bar,
+                                                double limit_seconds) noexcept;
+
+// Any thread. The longest take length <= `chosen` that fits; 1 if none does
+// (the take is then cut to the limit).
+[[nodiscard]] std::uint32_t fitting_take_bars(std::uint32_t chosen, double tempo_bpm, std::uint32_t beats_per_bar,
+                                              double limit_seconds) noexcept;
+
+// The last take of a track, as the copier made it (Engine::last_take).
+struct TakeInfo {
+    TakeResult result = TakeResult::nothing_to_keep;
+    bool taken = false;           // a take has been copied (or refused) on this track
+    bool at_press = false;        // cut at a second press, not at the bar line
+    std::uint32_t bars = 0;       // the length kept (after any fallback)
+    std::int64_t start = 0;       // its range in engine sample time, before the latency shift
+    std::int64_t end = 0;
+    std::int64_t frames = 0;      // end - start
+    std::int64_t padded_frames = 0; // silence at the start: the buffer did not hold them
+    std::int64_t latency_frames = 0; // the input latency shifted by (0 for the master)
+    bool latency_known = false;   // the device reported its input latency (else 0 is used)
+    double tempo_bpm = 120.0;     // the grid tempo of the bar the take ended in
+    std::uint32_t beats_per_bar = 4;
+    float peak = 0.0f;            // of the copied audio
+    std::shared_ptr<const Sample> sound; // kept: the take (the zone's source)
+    SoundShape shape;             // kept: the shape it was published with (bars, at the take's tempo)
+};
+
+} // namespace pun::engine

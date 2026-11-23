@@ -40,6 +40,7 @@ pun_add_test_suite(tests_fast fast
     fast/snapshot_exchange_test.cpp
     fast/sound_shape_test.cpp
     fast/spsc_queue_test.cpp
+    fast/take_test.cpp
     fast/track_listen_test.cpp
     fast/version_test.cpp)
 

@@ -21,6 +21,7 @@ enum class CommandType : std::uint8_t {
     set_parameter,
     transport,
     set_tempo,
+    stop_take, // STOP on a track: arm, or keep at once while armed (issue #14)
 };
 
 enum class TransportAction : std::uint8_t {
@@ -50,6 +51,13 @@ struct SetTempoCommand {
     double bpm; // quarter notes per minute; the clock ignores values it cannot follow
 };
 
+// STOP pressed on a track (issue #14, ADR 0021). Not armed: arms, and the
+// take is kept at the next bar line. Armed: keeps the take at once, cut at
+// the sample this command is due.
+struct StopTakeCommand {
+    std::uint32_t track;
+};
+
 struct Command {
     CommandType type;
     // Sample-accurate timing (ADR 0003, 0016): delay in samples from the start
@@ -65,6 +73,7 @@ struct Command {
         SetParameterCommand set_parameter;
         TransportCommand transport;
         SetTempoCommand set_tempo;
+        StopTakeCommand stop_take;
     } payload;
 
     [[nodiscard]] static constexpr Command make_note_on(std::uint8_t note, float velocity,
@@ -103,6 +112,13 @@ struct Command {
     {
         Command c{CommandType::set_tempo, sample_offset, {}};
         c.payload.set_tempo = SetTempoCommand{bpm};
+        return c;
+    }
+
+    [[nodiscard]] static constexpr Command make_stop_take(std::uint32_t track, std::uint32_t sample_offset = 0) noexcept
+    {
+        Command c{CommandType::stop_take, sample_offset, {}};
+        c.payload.stop_take = StopTakeCommand{track};
         return c;
     }
 };

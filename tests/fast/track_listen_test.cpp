@@ -172,11 +172,11 @@ TEST_CASE("tracks start without a source or buffer; bad sources are refused", "[
     const auto s = engine.track_status(0);
     REQUIRE(s.buffer != nullptr);
     CHECK(s.buffer->channels() == 2);
-    CHECK(s.buffer->held() == 1440000);
+    CHECK(s.buffer->held() == 1536000); // 30 s + the 2 s take copy margin (issue #14)
     CHECK(engine.track_status(1).buffer == nullptr);
 }
 
-TEST_CASE("an input track holds exactly the last 30 s, after more and after less", "[track][listen]")
+TEST_CASE("an input track holds exactly the last 30 s (+ margin), after more and after less", "[track][listen]")
 {
     Engine engine;
     engine.prepare(rate, block);
@@ -187,7 +187,8 @@ TEST_CASE("an input track holds exactly the last 30 s, after more and after less
     REQUIRE(stereo != nullptr);
     REQUIRE(mono != nullptr);
     CHECK(mono->channels() == 1);
-    const std::int64_t held = 1440000; // 30 s at 48 kHz
+    const std::int64_t held = 1536000; // 30 s + the 2 s take copy margin, at 48 kHz
+    CHECK(stereo->held() == static_cast<std::size_t>(held));
 
     SECTION("less than 30 s: everything since the source was set")
     {
@@ -203,9 +204,9 @@ TEST_CASE("an input track holds exactly the last 30 s, after more and after less
         CHECK_FALSE(stereo->read(-1, 1, out));
         CHECK_FALSE(stereo->read(frames, 1, out));
     }
-    SECTION("more than 30 s: exactly the last 30 s")
+    SECTION("more than 32 s: exactly the last 32 s")
     {
-        const std::int64_t frames = 31 * 48000 + 777;
+        const std::int64_t frames = 33 * 48000 + 777;
         feed(engine, 0, frames);
         CHECK(stereo->written() == frames);
         CHECK(stereo->available() == held);
@@ -213,7 +214,7 @@ TEST_CASE("an input track holds exactly the last 30 s, after more and after less
         CHECK(holds_ramp(*mono, frames - held, static_cast<std::size_t>(held), 2, 0));
         float x = 0.0f, y = 0.0f;
         float* out[] = {&x, &y};
-        CHECK_FALSE(stereo->read(frames - held - 1, 1, out)); // 30 s + 1 frame ago
+        CHECK_FALSE(stereo->read(frames - held - 1, 1, out)); // 32 s + 1 frame ago
         CHECK(stereo->read(frames - held, 1, out));
         CHECK(x == ramp(0, frames - held));
     }
@@ -262,7 +263,7 @@ TEST_CASE("prepare() again gives live tracks new buffers at the new rate", "[tra
     const auto after = engine.track_status(3).buffer;
     REQUIRE(after != nullptr);
     CHECK(after != before);
-    CHECK(after->held() == 1323000);
+    CHECK(after->held() == 1411200); // 32 s at 44.1 kHz
     CHECK(after->sample_rate() == 44100.0);
     CHECK(after->written() == 0);
     CHECK(engine.listen_frames() == 1323000);

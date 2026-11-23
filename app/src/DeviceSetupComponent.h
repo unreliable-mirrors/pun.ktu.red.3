@@ -8,7 +8,8 @@
 // test sound (issue #11: S, E, speed or duration, the readouts) and its
 // root (issue #12: readout, - / +, fine, SET ROOT), and a track's source,
 // monitor switch and source level (issue #13), and the tempo with a
-// bar.beat readout of the bar grid (issue #19). Message
+// bar.beat readout of the bar grid (issue #19), and STOP with the take
+// length and an armed / countdown readout (issue #14). Message
 // thread only; it drains the engine's events.
 
 #include <pun/engine/engine.hpp>
@@ -39,6 +40,14 @@ struct EngineReadout {
     std::uint64_t cpu_events = 0;
     static constexpr std::size_t max_tracks = 32;
     std::array<std::array<float, 2>, max_tracks> track_peak{}; // decaying display level per track (L, R)
+    // STOP per track (issue #14), from take_armed and take events.
+    struct Take {
+        bool armed = false;
+        std::uint32_t beats_left = 0;
+        std::uint32_t bars = 0;
+        juce::String last; // the last result, e.g. "KEPT 4 BARS"
+    };
+    std::array<Take, max_tracks> take{};
 };
 
 class InputMeter final : public juce::Component {
@@ -85,6 +94,9 @@ private:
     void update_track_text();
     void apply_tempo();
     void update_grid_text();
+    void update_take_controls();
+    void update_take_text();
+    void take_kept(std::size_t track);
 
     engine::Engine& engine_;
     platform::AudioDeviceAdapter& adapter_;
@@ -126,6 +138,12 @@ private:
     juce::Label tempo_label_;
     juce::TextEditor tempo_;
     juce::Label grid_readout_;
+
+    // STOP (issue #14): for the selected track.
+    juce::TextButton stop_{"STOP"};
+    juce::ComboBox take_length_;
+    juce::Label take_readout_;
+    juce::String take_refused_; // why the last length picked was refused (cleared at the next pick)
 };
 
 } // namespace pun::app

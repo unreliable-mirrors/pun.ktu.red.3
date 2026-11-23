@@ -121,6 +121,16 @@
 // as rendered in this block (frame-aligned: frame f of the buffer is engine
 // sample time start_time() + f). Then one track_level event per live track
 // (the source's peak per side).
+//
+// STOP (issue #14; take.hpp): a stop_take command arms the track; the audio
+// thread counts the beats down (take_armed events) and, at the bar line (or
+// a second press), marks the take's range from the bar lines it has seen and
+// pushes the mark on a fixed queue. The take copier (copy_takes(), on the
+// housekeeping thread) copies the range out of the ring once it is written,
+// shifted by the input latency for input sources, and publishes it as the
+// zone's source with a duration in bars (shaping, then key detection), or
+// keeps nothing if it is silent; either way it posts a take event (on the
+// key event queue, which is not the audio thread's).
 
 #include <pun/engine/audio_thread_guard.hpp>
 #include <pun/engine/clock.hpp>
@@ -132,6 +142,7 @@
 #include <pun/engine/project_snapshot.hpp>
 #include <pun/engine/snapshot_exchange.hpp>
 #include <pun/engine/sound_shaper.hpp>
+#include <pun/engine/take.hpp>
 #include <pun/engine/track.hpp>
 #include <pun/engine/voice_pool.hpp>
 
@@ -173,6 +184,16 @@ struct EngineConfig {
     // a live source each one's rolling buffer holds (ADR 0021: 30 s).
     std::size_t tracks = 8;
     double listen_seconds = 30.0;
+    // STOP (issue #14): each buffer holds listen_seconds (the longest take)
+    // plus this margin, the time the take copier has to copy a take out once
+    // its last frame is written. A take whose peak is below the threshold
+    // (-60 dBFS) is silence: nothing is kept. Marks waiting for the copier.
+    double take_copy_margin_seconds = 2.0;
+    float take_silence_threshold = 0.001f;
+    std::size_t take_mark_capacity = 64;
+    // The housekeeping thread runs the take copier every period; off: only
+    // Engine::copy_takes() does (tests, offline renders).
+    bool take_copier_background = true;
 
     // Transport clock to follow instead of the engine's own InternalClock
     // (a host or external sync clock). Not owned; must outlive the engine.
@@ -311,8 +332,50 @@ public:
     };
     // Any thread but the audio thread. Empty for a track out of range.
     [[nodiscard]] TrackStatus track_status(std::size_t track) const;
-    // Frames each live track's buffer holds at the prepared rate (0 before prepare()).
+    // Frames of the take limit (listen_seconds, 30 s) at the prepared rate
+    // (0 before prepare()). Each live track's buffer holds this plus the
+    // take copy margin (ListenBuffer::held()).
     [[nodiscard]] std::size_t listen_frames() const;
+
+    // STOP keeps the take (issue #14; see take.hpp).
+    // Any thread but the audio thread (it pushes a command: one producer).
+    // False if the command queue is full.
+    [[nodiscard]] bool press_stop(std::size_t track) noexcept
+    {
+        return push_command(Command::make_stop_take(static_cast<std::uint32_t>(track)));
+    }
+    // Any thread but the audio thread. Chooses the take length (1, 2, 4 or 8
+    // bars) at the current tempo. Refused (nothing changed; .fits false, with
+    // its reason()) if it does not fit in the take limit, is not a take length,
+    // or the track is out of range.
+    TakeLengthCheck set_take_length(std::size_t track, std::uint32_t bars);
+    // The length chosen (0 for a track out of range), and the one STOP keeps
+    // at the current tempo: the longest that fits, up to the chosen one.
+    [[nodiscard]] std::uint32_t take_length(std::size_t track) const;
+    [[nodiscard]] std::uint32_t effective_take_length(std::size_t track) const;
+    // Any thread: whether `bars` fits at the current tempo.
+    [[nodiscard]] TakeLengthCheck check_take_length(std::uint32_t bars) const noexcept
+    {
+        return pun::engine::check_take_length(bars, tempo_bpm(), beats_per_bar(), listen_seconds_);
+    }
+    [[nodiscard]] double take_limit_seconds() const noexcept { return listen_seconds_; }
+    [[nodiscard]] double take_copy_margin_seconds() const noexcept { return take_margin_seconds_; }
+    // Any thread. The device's input latency in frames, as the platform
+    // reports it; negative: unknown (0 is used, and TakeInfo says so).
+    // Takes from input sources are shifted by it (ADR 0009); master takes are not.
+    void set_input_latency(std::int64_t frames) noexcept { input_latency_.store(frames, std::memory_order_relaxed); }
+    [[nodiscard]] std::int64_t input_latency() const noexcept
+    {
+        return input_latency_.load(std::memory_order_relaxed);
+    }
+    // Not the audio thread: the take copier. Copies every marked take whose
+    // range has been written, keeps it (or nothing), and posts a take event.
+    // The housekeeping thread runs it every period; an offline render that
+    // outruns real time calls it between blocks. Returns how many were done.
+    std::size_t copy_takes();
+    // Any thread but the audio thread. The track's last take (TakeInfo::taken
+    // false if none yet, or a track out of range).
+    [[nodiscard]] TakeInfo last_take(std::size_t track) const;
 
     // Any thread: the transport tempo as last seen by the audio thread (for
     // a duration in bars, which records the tempo when it is set; ADR 0026).
@@ -409,6 +472,37 @@ private:
     // beat boundary, which is posted as a beat event at its frame.
     void advance_clock(std::uint32_t pos, std::uint32_t end) noexcept;
 
+    // STOP (issue #14). A take's range, marked by the audio thread for the copier.
+    struct TakeMark {
+        std::uint32_t track = 0;
+        std::uint32_t bars = 0;
+        const ListenBuffer* buffer = nullptr; // the buffer it was marked on (compared, never dereferenced)
+        std::int64_t start = 0;               // engine sample time, before the latency shift
+        std::int64_t end = 0;
+        double tempo_bpm = 120.0;
+        std::uint32_t beats_per_bar = 4;
+        bool at_press = false;
+    };
+    struct TakeArm {
+        bool armed = false;
+        std::uint32_t beats_left = 0;
+    };
+    // Audio thread.
+    void stop_pressed(std::uint32_t track, std::int64_t now) noexcept;
+    void keep_take(std::size_t track, std::int64_t end, const GridState& grid, bool at_press) noexcept;
+    void take_beat(const GridState& grid, std::int64_t at) noexcept;
+    [[nodiscard]] std::int64_t bar_span(std::uint32_t bars, double frames_per_bar) const noexcept;
+    [[nodiscard]] std::uint32_t take_bars_now(std::size_t track, double frames_per_bar,
+                                              std::int64_t* span) const noexcept;
+    // Copier side; with take_mutex_ held.
+    struct PendingTake {
+        TakeMark mark;
+        std::shared_ptr<const ListenBuffer> buffer;
+        SourceKind kind = SourceKind::none;
+    };
+    bool try_copy_locked(const PendingTake& take); // true when done (kept, nothing, or lost)
+    void post_take_locked(const TakeInfo& info, std::uint32_t track);
+
     // Tracks; with tracks_mutex_ held.
     [[nodiscard]] std::shared_ptr<ListenBuffer> make_listen_buffer_locked(const TrackSource& source) const;
     void publish_tracks_locked();
@@ -457,6 +551,24 @@ private:
     std::vector<TrackListen> tracks_;   // the latest state (what was last published)
     double listen_rate_ = 0.0;          // the prepared rate (0: not prepared, no buffers)
     std::uint32_t listen_block_ = 0;    // the prepared max block size
+    // STOP (issue #14). Audio thread: arm state per track, the last bar
+    // lines seen (engine sample time; a ring), the ListenSet of this block.
+    double take_margin_seconds_;
+    float take_silence_;
+    bool take_copier_background_;
+    std::vector<TakeArm> take_arms_;    // one per track, sized at construction
+    std::uint32_t armed_count_ = 0;
+    static constexpr std::size_t bar_history = take_lengths.back() + 1;
+    std::array<std::int64_t, bar_history> bar_lines_{};
+    std::uint64_t bar_line_count_ = 0;  // bar lines recorded since prepare()
+    std::int64_t take_limit_frames_ = 0;
+    const ListenSet* listen_now_ = nullptr;
+    SpscQueue<TakeMark> take_marks_;    // audio -> copier
+    std::atomic<std::int64_t> input_latency_{-1};
+    // Copier side.
+    mutable Mutex take_mutex_;
+    std::vector<PendingTake> pending_takes_;
+    std::vector<TakeInfo> last_takes_;  // one per track
     PitchCache cache_;
     // After exchange_ and cache_: destroyed first, so its last collect() sees them alive.
     std::unique_ptr<HousekeepingThread> housekeeping_;
@@ -490,6 +602,7 @@ private:
     // and the shaper's done callback, one at a time.
     mutable Mutex shape_mutex_;
     std::unique_ptr<const ProjectSnapshot> base_; // last published by the caller, if its zone has a source
+    ProjectSnapshot given_;                        // a copy of the last snapshot published by the caller (a take keeps its other settings)
     ShapeReadout requested_;                       // base_'s shape, resolved
     std::shared_ptr<const Sample> rendered_source_; // the last render: from this source,
     ShapeReadout rendered_shape_;                   // with this shape,
