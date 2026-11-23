@@ -32,6 +32,26 @@ enum class PlayDirection : std::uint8_t {
     ping_pong, // P-P: needs the loop (direction_refusal); turns at its points (issue #22)
 };
 
+// Tape length (issue #23, ADR 0006, 0010, 0047): each key has a strip of
+// tape `length_seconds` long. It runs while the key is down, in real time
+// (engine frames, ADR 0024), whatever the note does (loop, direction,
+// speed); a note stops when its key's tape runs out, with the ~1 ms fade of
+// a stolen voice ending exactly at the tape's end, wherever it is (attack,
+// sustain, a loop, its release). While the key is up the tape rewinds:
+// `rewind_seconds` rewinds a whole tape (a part-used one in proportion);
+// 0 rewinds at once, so every note gets the whole tape. A note struck
+// before its key's tape is back gets only the tape that is left.
+struct TapeLength {
+    static constexpr double default_length_seconds = 8.0;
+    // Tape left goes out in milliseconds in a 16-bit field (VoicePositionEvent).
+    static constexpr double max_length_seconds = 60.0;
+    static constexpr double max_rewind_seconds = 60.0;
+
+    bool on = false; // off by default (ADR 0010)
+    double length_seconds = default_length_seconds;
+    double rewind_seconds = 0.0;
+};
+
 // One sample mapped to every key (ADR 0006, 0024, 0027). The root key (with
 // no fine tune) plays the sample as is, at
 //   rate = sample's sample rate / engine sample rate.
@@ -73,6 +93,9 @@ struct SamplerZone {
     // sample's frames without a source). Moving it while notes sound moves
     // their loop without a glitch (VoicePool).
     ZoneLoop loop;
+    // Tape length (issue #23): taken at each note on; a sounding note keeps
+    // the tape it started with.
+    TapeLength tape;
 };
 
 // Why the zone's direction cannot be used as set (ADR 0025), or nullptr:

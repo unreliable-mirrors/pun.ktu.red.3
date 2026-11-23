@@ -148,12 +148,22 @@ struct TakeEvent {
 // every key. A live voice reports the frame being heard, which lies outside
 // [0, frames) before its sound begins. The events of a round are numbered
 // index 0..count-1; a voice not in the latest round has ended. When the last
-// voice ends, one event with count 0 (and index 0) says so.
+// voice ends, one event with count 0 (and index 0) says so. A round reports
+// at most max_count voices.
+//
+// Tape length (issue #23): `tape_left_ms` is the voice's tape left, in
+// milliseconds of real time (no_tape: the tape is off), for the per-note
+// "tape left" bar (ADR 0025). It is carried here, in the same rounds, to
+// keep Event at 32 bytes (index and count shrank to 8 bits for it).
 struct VoicePositionEvent {
+    static constexpr std::uint16_t no_tape = 0xFFFF;
+    static constexpr std::uint8_t max_count = 255;
+
     double position;
     std::uint16_t voice; // the voice slot: a playhead's identity while the note sounds
-    std::uint16_t index;
-    std::uint16_t count;
+    std::uint8_t index;
+    std::uint8_t count;
+    std::uint16_t tape_left_ms;
     std::uint8_t note;
     bool reverse;        // playing towards the sound's start (as heard)
 };

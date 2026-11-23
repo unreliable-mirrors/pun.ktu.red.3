@@ -291,6 +291,24 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
     }
     update_loop_controls();
 
+    // Tape length (issue #23): off by default; on: 8 s, no rewind (ADR 0010).
+    // Taken at each note on.
+    tape_.onClick = [this] { apply_tape(); };
+    tape_length_label_.setText("Length s", juce::dontSendNotification);
+    tape_length_.setText(juce::String(engine::TapeLength::default_length_seconds, 2), false);
+    tape_rewind_label_.setText("Rewind s", juce::dontSendNotification);
+    tape_rewind_.setText(juce::String(0.0, 2), false);
+    tape_readout_.setFont(mono);
+    for (auto* e : {&tape_length_, &tape_rewind_}) {
+        e->onReturnKey = [this] { apply_tape(); };
+        e->onFocusLost = [this] { apply_tape(); };
+    }
+    for (auto* c : std::initializer_list<juce::Component*>{&tape_, &tape_length_label_, &tape_length_,
+                                                            &tape_rewind_label_, &tape_rewind_, &tape_readout_}) {
+        addAndMakeVisible(*c);
+    }
+    update_tape_text();
+
     // The test sound with its source, as is, so its key is detected now.
     engine_.publish(std::make_unique<engine::ProjectSnapshot>(sound_));
 
@@ -355,6 +373,15 @@ void DeviceSetupComponent::resized()
     }
     area.removeFromBottom(4);
     shape_readout_.setBounds(area.removeFromBottom(22));
+    {
+        auto row = area.removeFromBottom(26);
+        tape_.setBounds(row.removeFromLeft(70).reduced(2, 0));
+        tape_length_label_.setBounds(row.removeFromLeft(70));
+        tape_length_.setBounds(row.removeFromLeft(60).reduced(2, 0));
+        tape_rewind_label_.setBounds(row.removeFromLeft(70));
+        tape_rewind_.setBounds(row.removeFromLeft(60).reduced(2, 0));
+        tape_readout_.setBounds(row.reduced(4, 0));
+    }
     {
         auto row = area.removeFromBottom(26);
         loop_.setBounds(row.removeFromLeft(70).reduced(2, 0));
@@ -461,6 +488,30 @@ void DeviceSetupComponent::drain_events()
         case engine::EventType::root_set: // ditto
         case engine::EventType::beat:     // the readout polls grid_beat_position()
             break;
+        case engine::EventType::voice_position: {
+            // Tape left (issue #23): collect a round, show it when complete.
+            const auto& p = e.payload.voice_position;
+            if (p.index == 0) {
+                tape_round_count_ = 0;
+            }
+            if (p.count > 0 && p.tape_left_ms != engine::VoicePositionEvent::no_tape &&
+                tape_round_count_ < tape_round_.size()) {
+                tape_round_[tape_round_count_++] = TapeLeft{p.note, p.tape_left_ms};
+            }
+            if (p.count == 0 || p.index + 1 == p.count) {
+                juce::String text;
+                for (std::size_t i = 0; i < tape_round_count_ && i < 8; ++i) {
+                    text << note_name(tape_round_[i].note) << " "
+                         << juce::String(tape_round_[i].ms / 1000.0, 2) << " s  ";
+                }
+                if (tape_round_count_ > 8) {
+                    text << "+" << static_cast<int>(tape_round_count_ - 8);
+                }
+                tape_text_ = text;
+                update_tape_text();
+            }
+            break;
+        }
         }
     }
 }
@@ -781,6 +832,34 @@ void DeviceSetupComponent::reset_loop()
     }
     direction_refused_.clear();
     update_loop_controls();
+}
+
+void DeviceSetupComponent::apply_tape()
+{
+    engine::TapeLength tape;
+    tape.on = tape_.getToggleState();
+    tape.length_seconds =
+        std::clamp(tape_length_.getText().getDoubleValue(), 0.01, engine::TapeLength::max_length_seconds);
+    tape.rewind_seconds = std::clamp(tape_rewind_.getText().getDoubleValue(), 0.0, engine::TapeLength::max_rewind_seconds);
+    tape_length_.setText(juce::String(tape.length_seconds, 2), false);
+    tape_rewind_.setText(juce::String(tape.rewind_seconds, 2), false);
+    const engine::TapeLength& old = sound_.zone.tape;
+    const bool changed = tape.on != old.on || tape.length_seconds != old.length_seconds ||
+                         tape.rewind_seconds != old.rewind_seconds;
+    sound_.zone.tape = tape;
+    update_tape_text();
+    if (changed) {
+        engine_.publish(std::make_unique<engine::ProjectSnapshot>(sound_));
+    }
+}
+
+void DeviceSetupComponent::update_tape_text()
+{
+    const engine::TapeLength& tape = sound_.zone.tape;
+    tape_.setToggleState(tape.on, juce::dontSendNotification);
+    juce::String text = tape.on ? "Tape left: " + (tape_text_.isEmpty() ? juce::String("-") : tape_text_)
+                                : juce::String("Tape off");
+    tape_readout_.setText(text, juce::dontSendNotification);
 }
 
 void DeviceSetupComponent::update_loop_controls()

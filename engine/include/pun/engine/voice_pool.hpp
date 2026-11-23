@@ -65,6 +65,14 @@
 // heading back) crossfades back into the loop over turn_frames(), like a
 // turn that keeps its direction; in P-P it turns.
 //
+// Tape length (issue #23, TapeLength, ADR 0047). Each key (note) has its
+// tape: it runs while the key is down (from the note on to the note off,
+// engine frames) and rewinds while it is up. A note on takes the tape its key
+// has left as the note's tape: the voice stops when it has played that many
+// frames, whatever it is doing, with the stolen voice's ~1 ms fade ending
+// exactly there. A key with no tape left does not sound. With the tape off a
+// note has no limit and its key's tape is whole again.
+//
 // Voice stealing, when note_on finds no free voice:
 //   1. if any voice is released (in its release ramp), the quietest of them
 //      (envelope level x velocity; ties go to the oldest);
@@ -130,6 +138,7 @@ struct VoiceInfo {
     float envelope_level = 0.0f;
     std::int64_t start_time = 0;    // engine sample time of the note on
     std::int64_t frames_played = 0; // output frames rendered so far (tape length, ADR 0010)
+    std::int64_t tape_left = -1;    // frames of tape left (issue #23); -1: no tape
     // Fractional frame in the sample read at the voice's next output frame.
     // A live voice: the frame being heard (outside [0, frames) before its
     // sound begins, shifter_latency() frames after the note on).
@@ -179,8 +188,15 @@ public:
     KeySource note_on(const SamplerZone& zone, const void* owner, const PitchSet* pitches, std::uint8_t note,
                       float velocity, std::int64_t now) noexcept;
 
-    // Audio thread. Releases every held voice playing `note`.
-    void note_off(std::uint8_t note) noexcept;
+    // Audio thread. Releases every held voice playing `note`, at engine
+    // sample time `now` (the key's tape starts rewinding there).
+    void note_off(std::uint8_t note, std::int64_t now) noexcept;
+
+    // Frames of tape `note`'s key has at engine sample time `now` with the
+    // tape settings of the last note on (issue #23); -1: the tape is off.
+    [[nodiscard]] std::int64_t key_tape_left(std::uint8_t note, std::int64_t now) const noexcept;
+    // Notes stopped by their tape running out, since prepare().
+    [[nodiscard]] std::uint64_t tape_ends() const noexcept { return tape_ends_; }
 
     // Audio thread. Sets the direction every sounding voice turns to, where
     // it is (see the top of this file), when it is next rendered; a note on
@@ -309,7 +325,21 @@ private:
         std::uint64_t serial = 0; // note-on order, for "oldest"
         std::int64_t start_time = 0;
         std::int64_t frames_played = 0;
+        // Tape length (issue #23): the voice is silent from frames_played ==
+        // tape_end (-1: no tape); its fade starts tape_fade frames earlier
+        // (0: no fade to come, or it has begun).
+        std::int64_t tape_end = -1;
+        std::uint32_t tape_fade = 0;
     };
+
+    // A key's tape (issue #23): `used` frames off the reel at engine time
+    // `since`, running out while `down`, rewinding while up.
+    struct KeyTape {
+        double used = 0.0;
+        std::int64_t since = 0;
+        bool down = false;
+    };
+    [[nodiscard]] double tape_used(const KeyTape& k, std::int64_t now) const noexcept;
 
     static constexpr std::uint32_t still_sounding = 0xFFFFFFFFu;
 
@@ -419,6 +449,10 @@ private:
     std::uint64_t next_serial_ = 0;
     std::uint64_t steals_ = 0;
     std::uint64_t fade_cuts_ = 0;
+    KeyTape keys_[128] = {};
+    double tape_length_ = 0.0;       // frames; 0: the tape is off (as of the last note on)
+    double rewind_per_frame_ = 0.0;  // tape frames rewound per frame with the key up; 0: at once
+    std::uint64_t tape_ends_ = 0;
 };
 
 } // namespace pun::engine

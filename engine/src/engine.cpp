@@ -735,21 +735,31 @@ void Engine::post_voice_positions() noexcept
     for (std::size_t s = 0; s < pool_.voice_count(); ++s) {
         count += pool_.info(s).stage != AmpEnvelope::Stage::idle ? 1u : 0u;
     }
+    count = std::min<std::uint32_t>(count, VoicePositionEvent::max_count);
     if (count == 0) {
         if (posted_positions_ != 0) {
-            post(Event::make_voice_position(VoicePositionEvent{0.0, 0, 0, 0, 0, false}, sample_time_));
+            post(Event::make_voice_position(VoicePositionEvent{0.0, 0, 0, 0, VoicePositionEvent::no_tape, 0, false},
+                                            sample_time_));
         }
         posted_positions_ = 0;
         return;
     }
-    std::uint16_t index = 0;
-    for (std::size_t s = 0; s < pool_.voice_count(); ++s) {
+    std::uint32_t index = 0;
+    for (std::size_t s = 0; s < pool_.voice_count() && index < count; ++s) {
         const VoiceInfo v = pool_.info(s);
         if (v.stage == AmpEnvelope::Stage::idle) {
             continue;
         }
-        post(Event::make_voice_position(VoicePositionEvent{v.position, static_cast<std::uint16_t>(s), index++,
-                                                           static_cast<std::uint16_t>(count), v.note, v.rate < 0.0},
+        // Tape left (issue #23), in milliseconds of real time.
+        std::uint16_t tape = VoicePositionEvent::no_tape;
+        if (v.tape_left >= 0) {
+            const double ms = std::round(static_cast<double>(v.tape_left) * 1000.0 / sample_rate_);
+            tape = static_cast<std::uint16_t>(std::min(ms, static_cast<double>(VoicePositionEvent::no_tape - 1)));
+        }
+        post(Event::make_voice_position(VoicePositionEvent{v.position, static_cast<std::uint16_t>(s),
+                                                           static_cast<std::uint8_t>(index++),
+                                                           static_cast<std::uint8_t>(count), tape, v.note,
+                                                           v.rate < 0.0},
                                         sample_time_));
     }
     posted_positions_ = count;
@@ -818,7 +828,7 @@ void Engine::apply(const Command& command, const ProjectSnapshot* snapshot, cons
             swallowed_[note] = false; // the SET ROOT note's own note off
             break;
         }
-        pool_.note_off(command.payload.note_off.note);
+        pool_.note_off(command.payload.note_off.note, now);
         break;
     }
     case CommandType::set_parameter:

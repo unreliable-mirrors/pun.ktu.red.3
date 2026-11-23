@@ -48,6 +48,7 @@ void VoicePool::prepare(double sample_rate)
     inv_turn_ = 1.0 / static_cast<double>(turn_frames_);
     steals_ = 0;
     fade_cuts_ = 0;
+    tape_ends_ = 0;
     reset();
 }
 
@@ -67,6 +68,11 @@ void VoicePool::reset() noexcept
     direction_ = PlayDirection::forward;
     loop_ = {};
     loop_sound_ = nullptr;
+    for (KeyTape& k : keys_) {
+        k = KeyTape{};
+    }
+    tape_length_ = 0.0;
+    rewind_per_frame_ = 0.0;
 }
 
 void VoicePool::free_slot(Voice& v) noexcept
@@ -88,7 +94,7 @@ KeySource VoicePool::note_on(const SamplerZone& zone, const void* owner, const P
         return KeySource::none;
     }
     if (!(velocity > 0.0f)) {
-        note_off(note);
+        note_off(note, now);
         return KeySource::none;
     }
     const Sample* zone_sample = zone.sample.get();
@@ -119,6 +125,27 @@ KeySource VoicePool::note_on(const SamplerZone& zone, const void* owner, const P
         return KeySource::not_cached;
     }
 
+    // Tape length (issue #23): the key goes down with the tape it has left.
+    std::int64_t tape = -1;
+    KeyTape& key = keys_[note];
+    if (zone.tape.on) {
+        const double length = std::clamp(zone.tape.length_seconds, 0.0, TapeLength::max_length_seconds);
+        const double rewind = std::clamp(zone.tape.rewind_seconds, 0.0, TapeLength::max_rewind_seconds);
+        tape_length_ = std::round(length * sample_rate_);
+        rewind_per_frame_ = rewind > 0.0 ? length / rewind : 0.0;
+        const double used = tape_used(key, now);
+        key.used = used;
+        key.since = now;
+        key.down = true;
+        tape = static_cast<std::int64_t>(std::floor(tape_length_ - used));
+        if (tape <= 0) {
+            return source; // no tape left: not sounded
+        }
+    } else {
+        tape_length_ = 0.0;
+        key = KeyTape{};
+    }
+
     std::size_t slot = voices_;
     for (std::size_t i = 0; i < voices_; ++i) {
         if (slots_array_[i].envelope.idle()) {
@@ -134,6 +161,7 @@ KeySource VoicePool::note_on(const SamplerZone& zone, const void* owner, const P
             free_slot(fading); // a fade slot that was cut gives back its shifter
             fading = victim;   // takes the victim's shifter and its pending output with it
             victim.shifter = nullptr;
+            fading.tape_fade = 0; // it fades out anyway
             fading.envelope.fade(declick_frames_);
             if (fading.envelope.idle()) {
                 free_slot(fading);
@@ -177,6 +205,8 @@ KeySource VoicePool::note_on(const SamplerZone& zone, const void* owner, const P
     v.serial = next_serial_++;
     v.start_time = now;
     v.frames_played = 0;
+    v.tape_end = tape;
+    v.tape_fade = tape < 0 ? 0u : static_cast<std::uint32_t>(std::min<std::int64_t>(tape, declick_frames_));
     v.envelope.start(zone.amp, sample_rate_);
     if (v.envelope.idle()) { // e.g. attack 0, decay 0, sustain 0: nothing to play
         free_slot(v);
@@ -186,8 +216,37 @@ KeySource VoicePool::note_on(const SamplerZone& zone, const void* owner, const P
     return source;
 }
 
-void VoicePool::note_off(std::uint8_t note) noexcept
+double VoicePool::tape_used(const KeyTape& k, std::int64_t now) const noexcept
 {
+    const double elapsed = static_cast<double>(std::max<std::int64_t>(0, now - k.since));
+    if (k.down) {
+        return std::min(tape_length_, k.used + elapsed);
+    }
+    if (rewind_per_frame_ <= 0.0) {
+        return 0.0; // rewinds at once
+    }
+    return std::clamp(k.used - elapsed * rewind_per_frame_, 0.0, tape_length_);
+}
+
+std::int64_t VoicePool::key_tape_left(std::uint8_t note, std::int64_t now) const noexcept
+{
+    if (note > 127 || tape_length_ <= 0.0) {
+        return -1;
+    }
+    return static_cast<std::int64_t>(std::floor(tape_length_ - tape_used(keys_[note], now)));
+}
+
+void VoicePool::note_off(std::uint8_t note, std::int64_t now) noexcept
+{
+    if (note > 127) {
+        return;
+    }
+    KeyTape& key = keys_[note];
+    if (key.down) { // the tape starts rewinding
+        key.used = tape_used(key, now);
+        key.since = now;
+        key.down = false;
+    }
     for (std::size_t i = 0; i < voices_; ++i) {
         Voice& v = slots_array_[i];
         if (v.note == note && v.envelope.held()) {
@@ -410,6 +469,7 @@ VoiceInfo VoicePool::info(std::size_t slot) const noexcept
     info.envelope_level = v.envelope.level();
     info.start_time = v.start_time;
     info.frames_played = v.frames_played;
+    info.tape_left = v.tape_end < 0 ? -1 : std::max<std::int64_t>(0, v.tape_end - v.frames_played);
     info.position = v.position;
     info.rate = v.rate;
     info.turning = v.turn_left > 0;
@@ -963,7 +1023,30 @@ void VoicePool::render(float* left, float* right, std::uint32_t frames, std::int
         if (v.envelope.idle()) {
             continue;
         }
-        const std::uint32_t ended = render_voice(v, left, right, frames);
+        std::uint32_t ended = still_sounding;
+        const std::int64_t fade_at = v.tape_end - static_cast<std::int64_t>(v.tape_fade);
+        if (v.tape_fade > 0 && v.frames_played + static_cast<std::int64_t>(frames) > fade_at) {
+            // The tape runs out (issue #23): render up to the fade, then fade
+            // out (whatever the envelope is doing) to end at the tape's end.
+            const auto before = static_cast<std::uint32_t>(std::max<std::int64_t>(0, fade_at - v.frames_played));
+            if (before > 0) {
+                ended = render_voice(v, left, right, before);
+            }
+            if (ended == still_sounding) {
+                const std::uint32_t fade = v.tape_fade;
+                v.tape_fade = 0; // fading: once
+                ++tape_ends_;
+                v.envelope.fade(fade);
+                if (v.envelope.idle()) {
+                    ended = before;
+                } else if (before < frames) {
+                    const std::uint32_t rest = render_voice(v, left + before, right + before, frames - before);
+                    ended = rest == still_sounding ? still_sounding : before + rest;
+                }
+            }
+        } else {
+            ended = render_voice(v, left, right, frames);
+        }
         if (ended == still_sounding) {
             continue;
         }

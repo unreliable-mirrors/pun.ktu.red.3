@@ -112,6 +112,8 @@ private:
     void apply_loop();
     void update_loop_controls();
     void reset_loop(); // a new sound: loop off, P-P back to FWD
+    void apply_tape();
+    void update_tape_text();
     void update_root_text();
     void update_track_controls();
     void apply_track_source();
@@ -218,6 +220,23 @@ private:
     juce::TextEditor crossfade_;
     juce::Label loop_readout_;
     juce::String direction_refused_; // why the last direction picked was refused (cleared at the next pick)
+
+    // Tape length (issue #23): on / off, length and rewind in seconds; the
+    // readout gives each sounding note's tape left, from the latest round of
+    // voice_position events.
+    juce::ToggleButton tape_{"Tape"};
+    juce::Label tape_length_label_;
+    juce::TextEditor tape_length_;
+    juce::Label tape_rewind_label_;
+    juce::TextEditor tape_rewind_;
+    juce::Label tape_readout_;
+    struct TapeLeft {
+        std::uint8_t note = 0;
+        std::uint16_t ms = 0;
+    };
+    std::array<TapeLeft, 255> tape_round_{}; // the round being received
+    std::size_t tape_round_count_ = 0;
+    juce::String tape_text_;                 // the last complete round, as shown
 };
 
 } // namespace pun::app
