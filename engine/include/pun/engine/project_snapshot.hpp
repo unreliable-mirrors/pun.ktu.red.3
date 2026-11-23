@@ -24,15 +24,26 @@
 
 namespace pun::engine {
 
-// One sample mapped to every key (ADR 0006). A note plays the sample at
-// rate 2^((note - root_key + fine_tune_cents / 100) / 12)
-//         x (sample's sample rate / engine sample rate).
+// One sample mapped to every key (ADR 0006, 0024, 0027). The root key (with
+// no fine tune) plays the sample as is, at
+//   rate = sample's sample rate / engine sample rate.
+// Every other key plays the sound pitch-shifted by
+//   note - root_key + fine_tune_cents / 100 semitones,
+// keeping its duration: from the pitch cache's copy for that key if there
+// is one (pitch_cache.hpp), else through a live shifter if the zone may play
+// un-cached keys, else not at all (see VoicePool::note_on).
 struct SamplerZone {
     std::shared_ptr<const Sample> sample; // nullptr: notes are silent
     std::uint8_t root_key = 60;           // the note that plays the sample at its own pitch
     double fine_tune_cents = 0.0;         // + raises the pitch
     AmpEnvelopeSettings amp;
     ResamplerKind resampler = ResamplerKind::linear;
+    // The zone of the selected track (ADR 0027; tracks don't exist yet): it
+    // may play keys that are not cached yet through the voice pool's few
+    // live shifters, 16 ms late. Without it, un-cached keys are reported
+    // (Event key_not_cached) and not sounded. With one zone today, it is the
+    // selected one.
+    bool may_play_uncached = true;
 };
 
 struct ProjectSnapshot {

@@ -34,6 +34,7 @@ using pun::engine::Engine;
 using pun::engine::EngineConfig;
 using pun::engine::Event;
 using pun::engine::EventType;
+using pun::engine::KeySource;
 using pun::engine::LinearResampler;
 using pun::engine::Sample;
 using pun::engine::VoiceInfo;
@@ -202,56 +203,34 @@ TEST_CASE("amp envelope ramps land exactly and the first frame is never silent",
 
 // Pitch -------------------------------------------------------------------
 
-TEST_CASE("repitched notes play at 2^((note - root) / 12) within 2 cents", "[sampler][pitch]")
-{
-    const auto sample = pun::test::sine_sample(pun::test::middle_c_hz, rate48, 6.0, 0.8);
-    double worst = 0.0;
-    for (const int note : {36, 48, 60, 67, 72, 84}) {
-        Engine engine;
-        engine.prepare(rate48, 256);
-        pun::test::publish_sampler(engine, sample, 60);
-        const AudioBuffer out = play(engine, 60000, {{0, Command::make_note_on(static_cast<std::uint8_t>(note), 1.0f)}});
-        const auto steady = std::span<const float>(out.channels[0]).subspan(4800, 48000);
-        const double measured = pun::test::estimate_frequency(steady, rate48);
-        const double expected = pun::test::middle_c_hz * std::exp2((note - 60) / 12.0);
-        const double cents = pun::test::cents_between(measured, expected);
-        INFO("note " << note << ": expected " << expected << " Hz, measured " << measured << " Hz, " << cents
-                     << " cents");
-        CHECK(std::fabs(cents) < 2.0);
-        worst = std::max(worst, std::fabs(cents));
-    }
-    std::printf("sampler pitch: worst error over notes 36-84 = %.6f cents\n", worst);
-}
-
-TEST_CASE("fine tune shifts the pitch by the given cents", "[sampler][pitch]")
-{
-    const auto sample = pun::test::sine_sample(pun::test::middle_c_hz, rate48, 3.0, 0.8);
-    for (const double tune : {25.0, -50.0, 100.0}) {
-        Engine engine;
-        engine.prepare(rate48, 256);
-        pun::test::publish_sampler(engine, sample, 60, {}, tune);
-        const AudioBuffer out = play(engine, 60000, {{0, Command::make_note_on(60, 1.0f)}});
-        const double measured =
-            pun::test::estimate_frequency(std::span<const float>(out.channels[0]).subspan(4800, 48000), rate48);
-        INFO("tune " << tune);
-        CHECK(std::fabs(pun::test::cents_between(measured, pun::test::middle_c_hz) - tune) < 2.0);
-    }
-}
+// Keys other than the root, and fine tune, keep the duration and change the
+// pitch since issue #9 (from the pitch cache, or a live shifter): see
+// pitch_shift_test.cpp.
 
 TEST_CASE("a 44.1 kHz sample in a 48 kHz engine plays at its own pitch at the root", "[sampler][pitch]")
 {
     const auto sample = pun::test::sine_sample(440.0, 44100.0, 3.0, 0.8);
-    for (const int note : {69, 81, 57}) {
+    {
         Engine engine;
         engine.prepare(rate48, 128);
         pun::test::publish_sampler(engine, sample, 69);
-        const AudioBuffer out = play(engine, 60000, {{0, Command::make_note_on(static_cast<std::uint8_t>(note), 1.0f)}});
+        const AudioBuffer out = play(engine, 60000, {{0, Command::make_note_on(69, 1.0f)}});
         const double measured =
             pun::test::estimate_frequency(std::span<const float>(out.channels[0]).subspan(4800, 48000), rate48);
-        const double expected = 440.0 * std::exp2((note - 69) / 12.0);
-        INFO("note " << note << " measured " << measured);
-        CHECK(std::fabs(pun::test::cents_between(measured, expected)) < 2.0);
-        CHECK(engine.voices().info(0).rate == Catch::Approx(std::exp2((note - 69) / 12.0) * 44100.0 / 48000.0));
+        INFO("measured " << measured);
+        CHECK(std::fabs(pun::test::cents_between(measured, 440.0)) < 2.0);
+        CHECK(engine.voices().info(0).source == pun::engine::KeySource::root);
+        CHECK(engine.voices().info(0).rate == 44100.0 / 48000.0);
+    }
+    for (const int note : {81, 57}) { // cached: the copy is read at the same rate, it has the pitch in it
+        Engine engine(pun::test::manual_pitch_cache({}, 0));
+        engine.prepare(rate48, 128);
+        pun::test::publish_sampler(engine, sample, 69);
+        pun::test::fill_pitch_cache(engine, {static_cast<std::uint8_t>(note)});
+        (void)play(engine, 1000, {{0, Command::make_note_on(static_cast<std::uint8_t>(note), 1.0f)}});
+        CHECK(engine.voices().info(0).source == pun::engine::KeySource::cached);
+        CHECK(engine.voices().info(0).shift_semitones == note - 69);
+        CHECK(engine.voices().info(0).rate == 44100.0 / 48000.0);
     }
 }
 
@@ -296,12 +275,13 @@ TEST_CASE("note on, note off and a stolen voice don't click", "[sampler][clicks]
     SECTION("stealing")
     {
         auto render = [&](std::size_t fade_slots, bool check_state = false) {
-            EngineConfig config;
+            EngineConfig config = pun::test::manual_pitch_cache({}, 0);
             config.voices = 1;
             config.steal_fade_slots = fade_slots;
             auto engine = std::make_unique<Engine>(config);
             engine->prepare(rate48, 128);
             pun::test::publish_sampler(*engine, sample, 60);
+            pun::test::fill_pitch_cache(*engine, {67}); // 67 plays its copy
             AudioBuffer a = play(*engine, 20010,
                                  {{1000, Command::make_note_on(60, 1.0f)}, {20000, Command::make_note_on(67, 1.0f)}});
             if (check_state) {
@@ -431,14 +411,21 @@ TEST_CASE("a full pool steals the quietest released voice, else the oldest", "[s
 {
     const auto dc = pun::test::dc_sample(1.0f, 48000);
     const AmpEnvelopeSettings amp; // attack 96 frames, release 1440 frames at 48 kHz
-    EngineConfig config;
+    EngineConfig config = pun::test::manual_pitch_cache({}, 0);
     config.voices = 4;
+    // Keys other than the root play their cached copies (issue #9): a copy's
+    // frame i plays i frames after its note on.
+    auto at = [](Engine& engine, std::uint8_t note, std::int64_t frame) {
+        return static_cast<double>(engine.pitch_cache().copy(note)->channel(0)[frame]);
+    };
+    const std::vector<std::uint8_t> keys = {62, 64, 65, 67, 69};
 
     SECTION("released voices go first, the quietest of them")
     {
         Engine engine(config);
         engine.prepare(rate48, 128);
         pun::test::publish_sampler(engine, dc, 60, amp);
+        pun::test::fill_pitch_cache(engine, keys);
         std::vector<Event> events;
         const AudioBuffer out = play(engine, 2101,
                                      {{0, Command::make_note_on(60, 0.5f)},
@@ -460,7 +447,8 @@ TEST_CASE("a full pool steals the quietest released voice, else the oldest", "[s
 
         // Output at 2100: 60 and 65 held, 64 releasing (600 of 1440 frames
         // in), 67 past its attack; 62 has faded out (48 frames).
-        const double expected = 0.5 + 0.8 + 0.7 * (1.0 - 601.0 / 1440.0) + 0.9;
+        const double expected =
+            0.5 + 0.8 * at(engine, 65, 2070) + 0.7 * (1.0 - 601.0 / 1440.0) * at(engine, 64, 2080) + 0.9 * at(engine, 67, 100);
         CHECK(out.channels[0][2100] == Catch::Approx(expected).margin(1e-4));
 
         // Voice count: 1, 2, 3, 4, and no change at the steal.
@@ -477,6 +465,7 @@ TEST_CASE("a full pool steals the quietest released voice, else the oldest", "[s
         Engine engine(config);
         engine.prepare(rate48, 128);
         pun::test::publish_sampler(engine, dc, 60, amp);
+        pun::test::fill_pitch_cache(engine, keys);
         const AudioBuffer out = play(engine, 3000,
                                      {{0, Command::make_note_on(60, 0.9f)}, // oldest, and loudest
                                       {10, Command::make_note_on(62, 0.1f)},
@@ -487,7 +476,9 @@ TEST_CASE("a full pool steals the quietest released voice, else the oldest", "[s
         CHECK(engine.voices().info(1).note == 62);
         CHECK(engine.voices().info(2).note == 64);
         CHECK(engine.voices().info(3).note == 65);
-        CHECK(out.channels[0][2999] == Catch::Approx(0.1 + 0.2 + 0.3 + 0.4).margin(1e-5));
+        CHECK(out.channels[0][2999] == Catch::Approx(0.1 * at(engine, 62, 2989) + 0.2 * at(engine, 64, 2979) +
+                                                     0.3 * at(engine, 65, 2969) + 0.4 * at(engine, 67, 1999))
+                                           .margin(1e-5));
 
         // The next steal takes the next oldest (62), not the newest.
         (void)play(engine, 100, {{3000, Command::make_note_on(69, 0.5f)}});
@@ -501,20 +492,33 @@ TEST_CASE("a full pool steals the quietest released voice, else the oldest", "[s
 TEST_CASE("a note that reaches the end of its sample stops cleanly and frees its voice", "[sampler][end]")
 {
     const auto dc = pun::test::dc_sample(1.0f, 1000);
-    for (const int note : {60, 72}) { // rate 1 and 2
-        INFO("note " << note);
-        Engine engine;
+    // The root, a cached key (the copy is as long as the sound) and a live
+    // one (as long, after the shifter latency).
+    for (const KeySource source : {KeySource::root, KeySource::cached, KeySource::live}) {
+        const std::uint8_t note = source == KeySource::root ? 60 : 72;
+        INFO("note " << int{note} << (source == KeySource::live ? " live" : ""));
+        Engine engine(pun::test::manual_pitch_cache({}, 0));
         engine.prepare(rate48, 128);
         pun::test::publish_sampler(engine, dc, 60);
+        if (source == KeySource::cached) {
+            pun::test::fill_pitch_cache(engine, {note});
+        }
         std::vector<Event> events;
-        const AudioBuffer out = play(engine, 3000, {{100, Command::make_note_on(static_cast<std::uint8_t>(note), 1.0f)}},
-                                     1, BlockSizes::random(1, 128, 11), &events);
+        const AudioBuffer out = play(engine, 3000, {{100, Command::make_note_on(note, 1.0f)}}, 1,
+                                     BlockSizes::random(1, 128, 11), &events);
         const auto s = std::span<const float>(out.channels[0]);
-        const std::int64_t end = 100 + (note == 60 ? 1000 : 500);
-        CHECK(s[static_cast<std::size_t>(end - 1)] > 0.0f);
-        CHECK(s[static_cast<std::size_t>(end - 1)] < 0.05f); // faded, not cut
+        const std::int64_t end = 100 + 1000 + (source == KeySource::live ? engine.voices().shifter_latency() : 0);
         CHECK(pun::test::all_zero(s.subspan(static_cast<std::size_t>(end))));
-        CHECK(max_step(s, static_cast<std::size_t>(end - 200), static_cast<std::size_t>(end + 2)) <= 1.0 / 48.0 + 1e-6);
+        if (source == KeySource::root) {
+            CHECK(s[static_cast<std::size_t>(end - 1)] > 0.0f);
+            CHECK(s[static_cast<std::size_t>(end - 1)] < 0.05f); // faded, not cut
+            CHECK(max_step(s, static_cast<std::size_t>(end - 200), static_cast<std::size_t>(end + 2)) <=
+                  1.0 / 48.0 + 1e-6);
+        } else if (source == KeySource::cached) {
+            // The last frame is the copy's, faded to 1/48 (~1 ms fade).
+            const auto copy = engine.pitch_cache().copy(note);
+            CHECK(s[static_cast<std::size_t>(end - 1)] == copy->channel(0)[999] * (1.0f / 48.0f));
+        }
         CHECK(engine.voices().active_voices() == 0);
         CHECK(engine.voices().info(0).stage == AmpEnvelope::Stage::idle);
         CHECK(engine.voices().info(0).frames_played == end - 100);
@@ -560,12 +564,17 @@ TEST_CASE("polyphony with stealing is bit-identical for any block sizes", "[samp
     }
     const auto sample = pun::test::sine_sample(pun::test::middle_c_hz, rate48, 0.2, 0.3);
     auto render = [&](BlockSizes blocks, std::vector<Event>& events) {
-        EngineConfig config;
+        EngineConfig config = pun::test::manual_pitch_cache({}, 0);
         config.voices = 8;
         config.steal_fade_slots = 2; // also hit "every fade slot busy"
         Engine engine(config);
         engine.prepare(rate48, 512);
         pun::test::publish_sampler(engine, sample, 60);
+        std::vector<std::uint8_t> keys; // every key plays its cached copy
+        for (int k = 36; k <= 96; ++k) {
+            keys.push_back(static_cast<std::uint8_t>(k));
+        }
+        pun::test::fill_pitch_cache(engine, keys);
         AudioBuffer out = play(engine, 100000, script, 2, std::move(blocks), &events);
         CHECK(engine.voices().steals() > 10);
         return out;
@@ -613,7 +622,8 @@ TEST_CASE("a voice keeps its sample alive across a snapshot swap; housekeeping f
     CHECK(out.channels[0][999] == 0.5f);
 
     // Replace the sample while the note plays. Only the old snapshot holds it.
-    engine.publish(pun::test::sampler_snapshot(pun::test::dc_sample(0.25f, 480000), 60, pun::test::instant_envelope()));
+    // (Rooted at 64, so the new note plays it as is.)
+    engine.publish(pun::test::sampler_snapshot(pun::test::dc_sample(0.25f, 480000), 64, pun::test::instant_envelope()));
     out = play(engine, 1000, {{1500, Command::make_note_on(64, 1.0f)}});
     CHECK(engine.held_snapshots() == 1);
     std::this_thread::sleep_for(std::chrono::milliseconds{30}); // housekeeping runs many times
@@ -639,7 +649,7 @@ TEST_CASE("a voice keeps its sample alive across a snapshot swap; housekeeping f
         e.prepare(rate48, 64);
         e.publish(pun::test::sampler_snapshot(tracked_dc_sample(0.5f, 48000, life2), 60));
         (void)play(e, 64, {{0, Command::make_note_on(60, 1.0f)}});
-        e.publish(pun::test::sampler_snapshot(pun::test::dc_sample(0.25f, 48000), 60));
+        e.publish(pun::test::sampler_snapshot(pun::test::dc_sample(0.25f, 48000), 62));
         (void)play(e, 64, {{100, Command::make_note_on(62, 1.0f)}}); // steals; old voice fades over 48 frames
         CHECK(e.held_snapshots() == 1);
         CHECK(e.voices().info(1).stage == AmpEnvelope::Stage::fade);
@@ -672,7 +682,7 @@ TEST_CASE("64 voices, stealing and sample swaps run under the audio-thread guard
     std::uint32_t max_voices = 0;
     std::uint64_t steals = 0;
     {
-        EngineConfig config;
+        EngineConfig config = pun::test::manual_pitch_cache({}, 0);
         config.violation_handler = &ViolationLog::record;
         config.violation_context = &log;
         config.housekeeping_period = std::chrono::milliseconds{1};
@@ -680,8 +690,16 @@ TEST_CASE("64 voices, stealing and sample swaps run under the audio-thread guard
         Engine engine(config);
         REQUIRE(engine.voices().voice_count() == 64);
         engine.prepare(rate48, 256);
-        const auto shared = pun::test::sine_sample(pun::test::middle_c_hz, rate48, 2.0, 0.05);
+        const auto shared = pun::test::sine_sample(pun::test::middle_c_hz, rate48, 0.25, 0.05);
         engine.publish(pun::test::sampler_snapshot(shared, 60));
+        // Every key cached for the shared sample. Each swap to a fresh sample
+        // invalidates the cache: its keys then play live (while a shifter is
+        // free) or the shared sample's copies (stale), until the swap back.
+        std::vector<std::uint8_t> keys;
+        for (int k = 24; k < 104; ++k) {
+            keys.push_back(static_cast<std::uint8_t>(k));
+        }
+        pun::test::fill_pitch_cache(engine, keys);
 
         BlockSizes blocks = BlockSizes::random(1, 256, 3);
         std::vector<float> left(256);

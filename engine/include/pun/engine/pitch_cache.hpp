@@ -1,0 +1,204 @@
+#pragma once
+
+// The pitch cache (ADR 0027, issue #9): a pitch-shifted copy of the zone's
+// sound per key, rendered off the audio thread at full quality
+// (render_pitch_shifted, pitch_shifter.hpp) and published to the audio
+// thread by snapshot swap, one key at a time as each is ready. A cached key
+// plays its copy through the plain voice path: no shifter, no added delay.
+//
+// What is rendered, in order (one key per render_next()):
+//   1. keys being played that have no current copy (reported by the audio
+//      thread through note_played(); nearest the root first);
+//   2. keys requested by the caller (request_keys(); a stand-in for the
+//      keys in the track's clips), in the order given;
+//   3. outward from the root: +1, -1, +2, -2, ... up to +-range_semitones
+//      (the root itself only with a fine tune: without one it plays the
+//      sound as is and needs no copy).
+// Keys are MIDI notes 0-127; a key is rendered once per sound.
+//
+// The sound is (sample, root key, fine tune). set_sound() with any of them
+// changed invalidates the cache: a new generation starts, and the copies of
+// the old one stay in the published set, playable (the voice pool plays
+// them only where it may not play a live shifter, as "stale"), until each is
+// replaced by a copy of the new sound; once nothing is left to render the
+// remaining old copies are dropped. A copy is freed when the last PitchSet
+// holding it is deleted, which happens on the housekeeping thread (collect())
+// or on the cache's own thread, never on the audio thread: the audio thread
+// only reads PitchSets through raw pointers (see Engine for how a voice
+// keeps the set it plays from alive).
+//
+// Threads:
+//   - control thread: set_sound(), request_keys(), stats and diagnostics;
+//   - the cache's own thread (settings.background) or the caller
+//     (render_next(), render_all() when not background): renders;
+//   - audio thread: exchange().acquire...(), note_played();
+//   - housekeeping thread: collect().
+// Renders run outside the cache's lock, so set_sound() and request_keys()
+// never wait for a render; a render of an outdated sound is cancelled
+// within one chunk (PitchRenderSettings::chunk_frames).
+
+#include <pun/engine/mutex.hpp>
+#include <pun/engine/pitch_shifter.hpp>
+#include <pun/engine/project_snapshot.hpp>
+#include <pun/engine/sample.hpp>
+#include <pun/engine/snapshot_exchange.hpp>
+
+#include <array>
+#include <atomic>
+#include <chrono>
+#include <condition_variable>
+#include <cstddef>
+#include <cstdint>
+#include <memory>
+#include <span>
+#include <stop_token>
+#include <thread>
+#include <vector>
+
+namespace pun::engine {
+
+// Immutable once published: the copies the audio thread may play.
+struct PitchSet {
+    struct Entry {
+        std::shared_ptr<const Sample> sample; // nullptr: no copy for this key
+        std::uint64_t generation = 0;         // the sound it was rendered from
+    };
+
+    std::shared_ptr<const Sample> source; // the current sound (nullptr: none)
+    std::uint8_t root_key = 60;
+    double fine_tune_cents = 0.0;
+    std::uint64_t generation = 0; // of the current sound; 0: none yet
+    std::array<Entry, 128> keys{};
+
+    // Audio thread. True if this set is for the sound `zone` plays.
+    [[nodiscard]] bool matches(const SamplerZone& zone) const noexcept
+    {
+        return generation != 0 && source.get() == zone.sample.get() && root_key == zone.root_key &&
+               fine_tune_cents == zone.fine_tune_cents;
+    }
+    // A copy of the current sound for `note`, or nullptr.
+    [[nodiscard]] const Sample* current(std::uint8_t note) const noexcept
+    {
+        const Entry& e = keys[note & 127];
+        return e.generation == generation ? e.sample.get() : nullptr;
+    }
+    // Any copy for `note`, current or left from an older sound, or nullptr.
+    [[nodiscard]] const Sample* any(std::uint8_t note) const noexcept { return keys[note & 127].sample.get(); }
+};
+
+struct PitchCacheSettings {
+    // Render on the cache's own thread. false: nothing is rendered until the
+    // caller calls render_next() / render_all() (tests, offline renders,
+    // benchmarks: deterministic).
+    bool background = true;
+    // How far step 3 of the order goes (semitones either side of the root).
+    int range_semitones = 24;
+    PitchRenderSettings render;
+    // The background thread looks for new work this often when idle.
+    std::chrono::milliseconds idle_poll{2};
+    // Replaced PitchSets that may wait for collect().
+    std::size_t retire_capacity = 64;
+};
+
+static_assert(std::atomic<std::uint64_t>::is_always_lock_free, "note_played() runs on the audio thread");
+
+class PitchCache {
+public:
+    struct Stats {
+        std::uint64_t keys_rendered = 0;      // since construction
+        std::uint64_t renders_cancelled = 0;  // outdated by set_sound() while rendering
+        double last_render_seconds = 0.0;     // wall time of the last completed key
+        double total_render_seconds = 0.0;    // of every completed key
+        std::size_t cached_keys = 0;          // current copies in the published set
+        std::size_t stale_keys = 0;           // copies of an older sound still in it
+        std::size_t cached_bytes = 0;         // audio of every copy in the published set
+    };
+
+    explicit PitchCache(const PitchCacheSettings& settings = {});
+    ~PitchCache(); // stops and joins the thread; frees every copy
+
+    PitchCache(const PitchCache&) = delete;
+    PitchCache& operator=(const PitchCache&) = delete;
+
+    // Control thread. The sound the zone plays; a change of sample, root or
+    // fine tune starts a new generation (see the top of this file) and
+    // publishes a set for it at once. The same sound again does nothing.
+    void set_sound(std::shared_ptr<const Sample> sample, std::uint8_t root_key, double fine_tune_cents);
+
+    // Control thread. Keys to render after the keys being played, in this
+    // order (replaces the previous request).
+    void request_keys(std::span<const std::uint8_t> notes);
+
+    // Not the audio thread; only when not background. Renders the next key
+    // (or drops the old sound's copies once nothing is left); false if there
+    // was nothing to do.
+    bool render_next();
+    // Not the audio thread; only when not background. render_next() until
+    // it returns false; returns the keys rendered.
+    std::size_t render_all();
+    // Control thread, background only: waits until nothing is left to
+    // render (or `timeout`); true if idle.
+    bool wait_until_idle(std::chrono::milliseconds timeout);
+
+    // Audio thread. `note` was played without a current copy: render it
+    // first. Lock-free.
+    void note_played(std::uint8_t note) noexcept
+    {
+        played_[(note >> 6) & 1].fetch_or(std::uint64_t{1} << (note & 63), std::memory_order_relaxed);
+    }
+
+    // The audio thread acquires the published set from here (the engine).
+    [[nodiscard]] SnapshotExchange<PitchSet>& exchange() noexcept { return exchange_; }
+
+    // Housekeeping thread. Frees replaced sets (and copies nothing else
+    // holds); returns how many sets.
+    std::size_t collect() { return exchange_.collect(); }
+
+    // Control thread. Diagnostics.
+    [[nodiscard]] Stats stats() const;
+    // The current copy for `note` (nullptr if none).
+    [[nodiscard]] std::shared_ptr<const Sample> copy(std::uint8_t note) const;
+    // The keys rendered for the current sound, in render order.
+    [[nodiscard]] std::vector<std::uint8_t> render_order() const;
+    [[nodiscard]] const PitchCacheSettings& settings() const noexcept { return settings_; }
+
+private:
+    struct Job {
+        std::uint8_t note = 0;
+        std::uint64_t generation = 0;
+        std::shared_ptr<const Sample> source;
+        double semitones = 0.0;
+    };
+
+    // With mutex_ held.
+    [[nodiscard]] bool needs(int note) const noexcept;
+    [[nodiscard]] bool next_job(Job& job);
+    [[nodiscard]] bool has_stale_locked() const noexcept;
+    void publish_locked();
+    bool drop_stale_locked();
+
+    bool render_next_impl();
+    void run(std::stop_token stop);
+
+    PitchCacheSettings settings_;
+    SnapshotExchange<PitchSet> exchange_;
+
+    mutable Mutex mutex_; // guards everything below except played_ and the thread
+    PitchSet current_;    // what was last published
+    std::uint64_t next_generation_ = 1;
+    std::vector<std::uint8_t> requested_;
+    std::array<bool, 128> played_pending_{}; // played keys taken from played_
+    std::vector<std::uint8_t> order_;        // rendered for the current generation
+    bool rendering_ = false;
+    Stats stats_;
+
+    Mutex render_mutex_; // one render_next() at a time
+    std::atomic<std::uint64_t> played_[2] = {0, 0};
+    std::atomic<std::uint64_t> live_generation_{0}; // current_.generation, for cancelling renders
+    std::atomic<bool> stopping_{false};
+    bool wake_ = false; // guarded by mutex_
+    std::condition_variable_any wake_cv_;
+    std::jthread thread_; // last: starts after everything above exists, stops first
+};
+
+} // namespace pun::engine

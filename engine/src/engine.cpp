@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cassert>
 #include <stdexcept>
+#include <utility>
 
 namespace pun::engine {
 
@@ -14,13 +15,19 @@ Engine::Engine(const EngineConfig& config)
       schedule_(std::make_unique<Scheduled[]>(std::max<std::size_t>(config.schedule_capacity, 1))),
       schedule_capacity_(std::max<std::size_t>(config.schedule_capacity, 1)),
       exchange_(config.snapshot_retire_capacity),
-      pool_(config.voices, config.steal_fade_slots),
+      cache_(config.pitch_cache),
+      pool_(config.voices, config.steal_fade_slots, config.live_shifters, config.pitch_shifter),
       // One per voice slot (each slot pins at most one snapshot) plus room
       // for a couple that wait on a full retire queue.
       held_capacity_(pool_.voice_count() + pool_.fade_slot_count() + 2)
 {
     held_ = std::make_unique<const ProjectSnapshot*[]>(held_capacity_);
-    housekeeping_ = std::make_unique<HousekeepingThread>([this] { exchange_.collect(); },
+    held_sets_ = std::make_unique<const PitchSet*[]>(held_capacity_);
+    housekeeping_ = std::make_unique<HousekeepingThread>(
+        [this] {
+            exchange_.collect();
+            cache_.collect();
+        },
                                                          config.housekeeping_period);
 }
 
@@ -29,6 +36,9 @@ Engine::~Engine()
     housekeeping_.reset(); // stop and run the last collect() before exchange_ goes
     for (std::size_t i = 0; i < held_count_; ++i) {
         delete held_[i];
+    }
+    for (std::size_t i = 0; i < held_sets_count_; ++i) {
+        delete held_sets_[i];
     }
 }
 
@@ -45,11 +55,22 @@ void Engine::prepare(double sample_rate, std::uint32_t max_block_size)
     }
     pool_.prepare(sample_rate); // held snapshots are no longer used: retired at the next block
     posted_voice_count_ = 0;
+    keys_not_cached_ = 0;
     schedule_count_ = 0;
     sample_time_ = 0;
     sample_rate_ = sample_rate;
     max_block_size_ = max_block_size;
     prepared_ = true;
+}
+
+void Engine::publish(std::unique_ptr<const ProjectSnapshot> snapshot)
+{
+    if (!snapshot) {
+        return;
+    }
+    const SamplerZone& zone = snapshot->zone;
+    cache_.set_sound(zone.sample, zone.root_key, zone.fine_tune_cents);
+    exchange_.publish(std::move(snapshot));
 }
 
 void Engine::render(float* const* outputs, std::uint32_t channels, std::uint32_t frames) noexcept
@@ -101,6 +122,20 @@ void Engine::post_input_levels(const float* const* inputs, std::uint32_t in_chan
     }
 }
 
+const PitchSet* Engine::acquire_pitch_set() noexcept
+{
+    SnapshotExchange<PitchSet>& sets = cache_.exchange();
+    if (held_sets_count_ == held_capacity_) {
+        return sets.current(); // no room to hold the one we'd replace: swap later
+    }
+    const PitchSet* replaced = nullptr;
+    const PitchSet* set = sets.acquire_keeping_replaced(replaced);
+    if (replaced != nullptr) {
+        held_sets_[held_sets_count_++] = replaced;
+    }
+    return set;
+}
+
 const ProjectSnapshot* Engine::acquire_snapshot() noexcept
 {
     if (held_count_ == held_capacity_) {
@@ -124,12 +159,21 @@ void Engine::retire_unused_snapshots() noexcept
             ++i;
         }
     }
+    i = 0;
+    while (i < held_sets_count_) {
+        if (!pool_.uses(held_sets_[i]) && cache_.exchange().retire(held_sets_[i])) {
+            held_sets_[i] = held_sets_[--held_sets_count_];
+        } else {
+            ++i;
+        }
+    }
 }
 
 void Engine::render_block(const float* const* inputs, std::uint32_t in_channels, float* const* outputs,
                           std::uint32_t channels, std::uint32_t out_offset, std::uint32_t frames) noexcept
 {
     const ProjectSnapshot* snapshot = acquire_snapshot();
+    const PitchSet* pitches = acquire_pitch_set();
     const float gain = snapshot != nullptr ? snapshot->master_gain : 1.0f;
 
     clock_->begin_block(frames);
@@ -149,7 +193,7 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
         const std::int64_t now = sample_time_ + pos;
         while (schedule_count_ > 0 && schedule_[schedule_count_ - 1].due <= now) {
             --schedule_count_;
-            apply(schedule_[schedule_count_].command, snapshot, now);
+            apply(schedule_[schedule_count_].command, snapshot, pitches, now);
         }
         post_voice_count(now);
         std::uint32_t end = frames;
@@ -229,13 +273,22 @@ void Engine::drain_commands() noexcept
     }
 }
 
-void Engine::apply(const Command& command, const ProjectSnapshot* snapshot, std::int64_t now) noexcept
+void Engine::apply(const Command& command, const ProjectSnapshot* snapshot, const PitchSet* pitches,
+                   std::int64_t now) noexcept
 {
     switch (command.type) {
     case CommandType::note_on:
         if (snapshot != nullptr) {
-            (void)pool_.note_on(snapshot->zone, snapshot, command.payload.note_on.note,
-                                command.payload.note_on.velocity, now);
+            const std::uint8_t note = command.payload.note_on.note;
+            const KeySource source =
+                pool_.note_on(snapshot->zone, snapshot, pitches, note, command.payload.note_on.velocity, now);
+            if (source == KeySource::live || source == KeySource::stale || source == KeySource::not_cached) {
+                cache_.note_played(note); // no current copy: render it next
+            }
+            if (source == KeySource::not_cached) {
+                ++keys_not_cached_;
+                post(Event::make_key_not_cached(note, now));
+            }
         }
         break;
     case CommandType::note_off:

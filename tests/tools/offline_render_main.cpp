@@ -94,10 +94,13 @@ int main(int argc, char** argv)
     }
 
     try {
-        pun::engine::Engine engine;
+        // Offline: the pitch cache renders every key the script plays before
+        // the render starts (issue #9), so the output does not depend on timing.
+        pun::engine::Engine engine(pun::test::manual_pitch_cache({}, 0));
         engine.prepare(rate, block);
-        // A 2 s 440 Hz sine rooted at A4: the sampler repitches it per note.
+        // A 2 s 440 Hz sine rooted at A4: other keys play pitch-shifted copies.
         pun::test::publish_a440(engine);
+        pun::test::fill_pitch_cache(engine, {60, 64, 67, 72});
         pun::test::OfflineRenderOptions options;
         options.channels = channels;
         options.blocks = random_blocks ? pun::test::BlockSizes::random(1, block, 1) : pun::test::BlockSizes::fixed(block);

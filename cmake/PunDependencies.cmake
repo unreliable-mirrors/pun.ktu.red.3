@@ -26,3 +26,39 @@ if(PUN_BUILD_TESTS)
     FetchContent_MakeAvailable(Catch2)
     list(APPEND CMAKE_MODULE_PATH "${catch2_SOURCE_DIR}/extras")
 endif()
+
+# Signalsmith Stretch (MIT): the pitch shifter (ADR 0002, 0024, 0027; issue
+# #9), for the pitch cache's renders and the live shifters. Header-only; the
+# engine uses it in one source file (engine/src/pitch_shifter.cpp). It needs
+# Signalsmith Linear (MIT, its FFT and STFT), declared first so Stretch's own
+# CMakeLists doesn't git-clone it. Both are JUCE-free, so the engine may link
+# them.
+#
+# Stretch 1.4.0 is off pitch by up to ~70 cents. The proposed fixes from
+# upstream issues #31, #32 and #33 (unmerged) are applied in a patch step:
+# cmake/patches/signalsmith-stretch/, applied in order by PunApplyPatches.cmake.
+FetchContent_Declare(signalsmith-linear
+    URL https://github.com/Signalsmith-Audio/linear/archive/refs/tags/0.6.4.tar.gz
+    URL_HASH SHA256=2cb10d84b96c626255ab46c4aa4c80f64ae532be487063cff6a08903c1445a56
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+    SYSTEM)
+file(GLOB pun_stretch_patches "${CMAKE_CURRENT_LIST_DIR}/patches/signalsmith-stretch/*.patch")
+list(SORT pun_stretch_patches)
+set(pun_stretch_patch_hash "")
+foreach(patch IN LISTS pun_stretch_patches)
+    file(SHA256 "${patch}" hash)
+    string(APPEND pun_stretch_patch_hash "${hash}")
+endforeach()
+string(SHA256 pun_stretch_patch_hash "${pun_stretch_patch_hash}")
+string(REPLACE ";" "|" pun_stretch_patch_list "${pun_stretch_patches}")
+FetchContent_Declare(signalsmith-stretch
+    URL https://github.com/Signalsmith-Audio/signalsmith-stretch/archive/refs/tags/1.4.0.tar.gz
+    URL_HASH SHA256=077235709ecf2a358545e3ca7bdf32859f70f5c9afb4493e078bd753c9aff284
+    DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+    PATCH_COMMAND "${CMAKE_COMMAND}"
+        "-DPATCH_FILES=${pun_stretch_patch_list}"
+        -DPATCHED_FILES=signalsmith-stretch.h
+        -DPATCH_HASH=${pun_stretch_patch_hash}
+        -P "${CMAKE_CURRENT_LIST_DIR}/PunApplyPatches.cmake"
+    SYSTEM)
+FetchContent_MakeAvailable(signalsmith-linear signalsmith-stretch)

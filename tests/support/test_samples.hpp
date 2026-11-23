@@ -107,4 +107,28 @@ inline void publish_a440(engine::Engine& engine, engine::AmpEnvelopeSettings amp
     publish_sampler(engine, a440_sample(), 69, amp);
 }
 
+// Engine settings for tests that must not depend on timing (issue #9): the
+// pitch cache has no thread and renders only when the test asks
+// (fill_pitch_cache, or engine.pitch_cache().render_next()), so a key
+// other than the root plays through a live shifter until then.
+// `range_semitones`: how far fill_pitch_cache goes either side of the root.
+[[nodiscard]] inline engine::EngineConfig manual_pitch_cache(engine::EngineConfig config = {},
+                                                             int range_semitones = 24)
+{
+    config.pitch_cache.background = false;
+    config.pitch_cache.range_semitones = range_semitones;
+    return config;
+}
+
+// Renders, on this thread, every key the cache wants (keys being played,
+// then `keys`, then outward from the root), for an engine made with
+// manual_pitch_cache(). The engine picks the copies up at its next block.
+inline std::size_t fill_pitch_cache(engine::Engine& engine, std::vector<std::uint8_t> keys = {})
+{
+    if (!keys.empty()) {
+        engine.request_pitch_keys(keys);
+    }
+    return engine.pitch_cache().render_all();
+}
+
 } // namespace pun::test

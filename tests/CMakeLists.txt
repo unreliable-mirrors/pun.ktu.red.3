@@ -32,6 +32,7 @@ pun_add_test_suite(tests_fast fast
     fast/engine_isolation_test.cpp
     fast/input_mapping_test.cpp
     fast/offline_harness_test.cpp
+    fast/pitch_shift_test.cpp
     fast/sampler_test.cpp
     fast/snapshot_exchange_test.cpp
     fast/spsc_queue_test.cpp

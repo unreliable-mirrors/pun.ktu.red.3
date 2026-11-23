@@ -77,13 +77,20 @@ TEST_CASE("long dense polyphonic playing with stealing is deterministic and real
     constexpr std::int64_t frames = 48000 * 180; // 3 minutes
     const Script script = polyphonic_script(frames, 4);
     const auto sample = stereo_sample(44100.0, 4.0, pun::test::middle_c_hz);
+    // Every key the script plays is cached first (issue #9), in both engines:
+    // the cache renders only when asked, so the two runs play the same.
+    std::vector<std::uint8_t> keys;
+    for (int k = 24; k <= 108; ++k) {
+        keys.push_back(static_cast<std::uint8_t>(k));
+    }
 
     AudioBuffer reference;
     std::uint64_t reference_steals = 0;
     {
-        Engine engine;
+        Engine engine(pun::test::manual_pitch_cache({}, 0));
         engine.prepare(48000.0, 512);
         engine.publish(pun::test::sampler_snapshot(sample, 60));
+        pun::test::fill_pitch_cache(engine, keys);
         OfflineRenderOptions options;
         options.channels = 2;
         options.script = script;
@@ -99,7 +106,7 @@ TEST_CASE("long dense polyphonic playing with stealing is deterministic and real
     std::atomic<int> published{0};
     std::uint32_t max_voices = 0;
     {
-        EngineConfig config;
+        EngineConfig config = pun::test::manual_pitch_cache({}, 0);
         config.violation_handler = &ViolationLog::record;
         config.violation_context = &log;
         config.housekeeping_period = std::chrono::milliseconds{1};
@@ -108,6 +115,7 @@ TEST_CASE("long dense polyphonic playing with stealing is deterministic and real
         Engine engine(config);
         engine.prepare(48000.0, 512);
         engine.publish(pun::test::sampler_snapshot(sample, 60));
+        pun::test::fill_pitch_cache(engine, keys);
         std::atomic<bool> done{false};
         std::thread publisher([&] {
             while (!done.load(std::memory_order_acquire)) {

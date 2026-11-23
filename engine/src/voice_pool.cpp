@@ -1,20 +1,43 @@
 #include <pun/engine/voice_pool.hpp>
 
+#include <pun/engine/pitch_cache.hpp>
+
 #include <algorithm>
 #include <cmath>
 
 namespace pun::engine {
 
-VoicePool::VoicePool(std::size_t voices, std::size_t fade_slots)
+VoicePool::VoicePool(std::size_t voices, std::size_t fade_slots, std::size_t live_shifters,
+                     const PitchShifterSettings& shifter)
     : voices_(std::max<std::size_t>(voices, 1)),
-      slots_(std::max<std::size_t>(voices, 1) + fade_slots)
+      slots_(std::max<std::size_t>(voices, 1) + fade_slots),
+      live_shifters_(live_shifters),
+      shifter_settings_(shifter)
 {
     slots_array_ = std::make_unique<Voice[]>(slots_);
     finished_ = std::make_unique<std::int64_t[]>(voices_);
+    shifter_states_ = std::make_unique<ShifterState[]>(std::max<std::size_t>(live_shifters_, 1));
+    free_shifters_ = std::make_unique<ShifterState*[]>(std::max<std::size_t>(live_shifters_, 1));
+    reset();
 }
 
-void VoicePool::prepare(double sample_rate) noexcept
+void VoicePool::prepare(double sample_rate)
 {
+    if (sample_rate != shifter_rate_) {
+        shifter_rate_ = 0.0;
+        std::uint32_t start_frames = shifter_chunk;
+        for (std::size_t i = 0; i < std::max<std::size_t>(live_shifters_, 1); ++i) {
+            ShifterState& s = shifter_states_[i];
+            s.mono.configure(1, sample_rate, shifter_settings_);
+            s.stereo.configure(2, sample_rate, shifter_settings_);
+            start_frames = std::max({start_frames, s.mono.start_frames(), s.stereo.start_frames()});
+        }
+        for (std::vector<float>& f : feed_) {
+            f.assign(start_frames, 0.0f);
+        }
+        shifter_latency_ = shifter_states_[0].mono.output_latency();
+        shifter_rate_ = sample_rate;
+    }
     sample_rate_ = sample_rate;
     declick_frames_ = std::max<std::uint32_t>(1, static_cast<std::uint32_t>(std::lround(sample_rate * 0.001)));
     inv_declick_ = 1.0 / static_cast<double>(declick_frames_);
@@ -28,6 +51,11 @@ void VoicePool::reset() noexcept
     for (std::size_t i = 0; i < slots_; ++i) {
         slots_array_[i] = Voice{};
     }
+    // The stack pops from the back: shifter 0 is used first.
+    free_count_ = live_shifters_;
+    for (std::size_t i = 0; i < live_shifters_; ++i) {
+        free_shifters_[i] = &shifter_states_[live_shifters_ - 1 - i];
+    }
     active_ = 0;
     finished_count_ = 0;
     next_serial_ = 0;
@@ -38,21 +66,49 @@ void VoicePool::free_slot(Voice& v) noexcept
     v.envelope.reset();
     v.sample = nullptr;
     v.owner = nullptr;
+    v.source = KeySource::none;
+    if (v.shifter != nullptr) {
+        free_shifters_[free_count_++] = v.shifter;
+        v.shifter = nullptr;
+    }
 }
 
-bool VoicePool::note_on(const SamplerZone& zone, const void* owner, std::uint8_t note, float velocity,
-                        std::int64_t now) noexcept
+KeySource VoicePool::note_on(const SamplerZone& zone, const void* owner, const PitchSet* pitches, std::uint8_t note,
+                             float velocity, std::int64_t now) noexcept
 {
     if (note > 127) {
-        return false;
+        return KeySource::none;
     }
     if (!(velocity > 0.0f)) {
         note_off(note);
-        return false;
+        return KeySource::none;
     }
-    const Sample* sample = zone.sample.get();
-    if (sample == nullptr) {
-        return false;
+    const Sample* zone_sample = zone.sample.get();
+    if (zone_sample == nullptr) {
+        return KeySource::none;
+    }
+
+    // Where the sound comes from (see the top of voice_pool.hpp), decided
+    // before a voice is stolen for it.
+    const double semitones =
+        static_cast<double>(note) - static_cast<double>(zone.root_key) + zone.fine_tune_cents / 100.0;
+    KeySource source = KeySource::not_cached;
+    const Sample* sample = zone_sample;
+    const void* voice_owner = owner;
+    if (semitones == 0.0) {
+        source = KeySource::root;
+    } else if (pitches != nullptr && pitches->matches(zone) && pitches->current(note) != nullptr) {
+        source = KeySource::cached;
+        sample = pitches->current(note);
+        voice_owner = pitches;
+    } else if (zone.may_play_uncached && free_count_ > 0) {
+        source = KeySource::live;
+    } else if (pitches != nullptr && pitches->any(note) != nullptr) {
+        source = KeySource::stale;
+        sample = pitches->any(note);
+        voice_owner = pitches;
+    } else {
+        return KeySource::not_cached;
     }
 
     std::size_t slot = voices_;
@@ -67,7 +123,9 @@ bool VoicePool::note_on(const SamplerZone& zone, const void* owner, std::uint8_t
         Voice& victim = slots_array_[slot];
         if (slots_ > voices_) {
             Voice& fading = slots_array_[free_fade_slot()];
-            fading = victim;
+            free_slot(fading); // a fade slot that was cut gives back its shifter
+            fading = victim;   // takes the victim's shifter and its pending output with it
+            victim.shifter = nullptr;
             fading.envelope.fade(declick_frames_);
             if (fading.envelope.idle()) {
                 free_slot(fading);
@@ -79,27 +137,33 @@ bool VoicePool::note_on(const SamplerZone& zone, const void* owner, std::uint8_t
     }
 
     Voice& v = slots_array_[slot];
-    const double semitones =
-        static_cast<double>(note) - static_cast<double>(zone.root_key) + zone.fine_tune_cents / 100.0;
     v.sample = sample;
-    v.owner = owner;
-    v.rate = std::exp2(semitones / 12.0) * (sample->sample_rate() / sample_rate_);
+    v.owner = voice_owner;
+    v.shift = semitones;
+    v.source = source;
+    // Every source but live reads its sample (the zone's, or a copy at the
+    // same rate) at the sample's own rate: issue #4's voice at 2^0.
+    v.rate = sample->sample_rate() / sample_rate_;
     v.inv_abs_rate = 1.0 / std::fabs(v.rate);
-    v.position = v.rate >= 0.0 ? 0.0 : static_cast<double>(sample->frames() - 1);
+    v.position = 0.0;
     v.velocity = std::min(velocity, 1.0f);
     v.note = note;
     v.resampler = zone.resampler;
     v.linear.reset();
+    if (source == KeySource::live) {
+        v.shifter = free_shifters_[--free_count_];
+        start_shifter(v);
+    }
     v.serial = next_serial_++;
     v.start_time = now;
     v.frames_played = 0;
     v.envelope.start(zone.amp, sample_rate_);
     if (v.envelope.idle()) { // e.g. attack 0, decay 0, sustain 0: nothing to play
         free_slot(v);
-        return true;
+        return source;
     }
     ++active_;
-    return true;
+    return source;
 }
 
 void VoicePool::note_off(std::uint8_t note) noexcept
@@ -190,6 +254,8 @@ VoiceInfo VoicePool::info(std::size_t slot) const noexcept
     info.frames_played = v.frames_played;
     info.position = v.position;
     info.rate = v.rate;
+    info.source = v.source;
+    info.shift_semitones = v.shift;
     info.sample = v.sample;
     info.owner = v.owner;
     return info;
@@ -247,10 +313,118 @@ std::uint32_t VoicePool::render_voice(Voice& v, R& resampler, float* left, float
     return ended;
 }
 
+template <Resampler R, bool Stereo>
+void VoicePool::feed(Voice& v, R& resampler, std::uint32_t frames) noexcept
+{
+    const Sample& sample = *v.sample;
+    const float* c0 = sample.channel(0);
+    const float* c1 = sample.channel(1);
+    const double end = static_cast<double>(sample.frames());
+    const double rate = v.rate;
+    double position = v.feed_position;
+    float* f0 = feed_[0].data();
+    float* f1 = feed_[1].data();
+    for (std::uint32_t i = 0; i < frames; ++i) {
+        if (position > -1.0 && position < end) {
+            f0[i] = resampler.read(c0, position, rate);
+            if constexpr (Stereo) {
+                f1[i] = resampler.read(c1, position, rate);
+            }
+        } else {
+            f0[i] = 0.0f;
+            if constexpr (Stereo) {
+                f1[i] = 0.0f;
+            }
+        }
+        position += rate;
+    }
+    v.feed_position = position;
+}
+
+void VoicePool::start_shifter(Voice& v) noexcept
+{
+    const bool stereo = v.sample->channel_count() == 2;
+    PitchShifter& shifter = stereo ? v.shifter->stereo : v.shifter->mono;
+    v.feed_position = 0.0;
+    switch (v.resampler) {
+    case ResamplerKind::linear:
+        if (stereo) {
+            feed<LinearResampler, true>(v, v.linear, shifter.start_frames());
+        } else {
+            feed<LinearResampler, false>(v, v.linear, shifter.start_frames());
+        }
+        break;
+    }
+    const float* in[2] = {feed_[0].data(), feed_[1].data()};
+    shifter.start(v.shift, in);
+    v.shifter->read = shifter_chunk;
+    // The shifted sound begins output_latency() frames after the note on and
+    // lasts as long as the sample does: count the duration from there.
+    v.position = -static_cast<double>(shifter.output_latency()) * v.rate;
+}
+
+template <Resampler R, bool Stereo>
+std::uint32_t VoicePool::render_shifted(Voice& v, R& resampler, float* left, float* right,
+                                        std::uint32_t frames) noexcept
+{
+    ShifterState& state = *v.shifter;
+    PitchShifter& shifter = Stereo ? state.stereo : state.mono;
+    const double end = static_cast<double>(v.sample->frames());
+    const double declick = static_cast<double>(declick_frames_);
+    const double rate = v.rate;
+    double position = v.position;
+    const float* in[2] = {feed_[0].data(), feed_[1].data()};
+    float* out[2] = {state.out[0], state.out[1]};
+
+    std::uint32_t ended = still_sounding;
+    std::uint32_t i = 0;
+    for (; i < frames; ++i) {
+        const float env = v.envelope.next();
+        if (v.envelope.idle()) {
+            ended = i;
+            break;
+        }
+        if (state.read == shifter_chunk) {
+            feed<R, Stereo>(v, resampler, shifter_chunk);
+            shifter.process(in, out, shifter_chunk);
+            state.read = 0;
+        }
+        const double remaining = (end - position) * v.inv_abs_rate;
+        float gain = env * v.velocity;
+        if (remaining < declick) {
+            gain *= static_cast<float>(remaining * inv_declick_);
+        }
+        const float l = state.out[0][state.read];
+        if constexpr (Stereo) {
+            left[i] += l * gain;
+            right[i] += state.out[1][state.read] * gain;
+        } else {
+            const float s = l * gain;
+            left[i] += s;
+            right[i] += s;
+        }
+        ++state.read;
+        position += rate;
+        if (position >= end) {
+            ended = i + 1;
+            ++i;
+            break;
+        }
+    }
+    v.position = position;
+    v.frames_played += i;
+    return ended;
+}
+
 std::uint32_t VoicePool::render_voice(Voice& v, float* left, float* right, std::uint32_t frames) noexcept
 {
     switch (v.resampler) {
     case ResamplerKind::linear:
+        if (v.source == KeySource::live) {
+            return v.sample->channel_count() == 2
+                       ? render_shifted<LinearResampler, true>(v, v.linear, left, right, frames)
+                       : render_shifted<LinearResampler, false>(v, v.linear, left, right, frames);
+        }
         return v.sample->channel_count() == 2 ? render_voice<LinearResampler, true>(v, v.linear, left, right, frames)
                                               : render_voice<LinearResampler, false>(v, v.linear, left, right, frames);
     }

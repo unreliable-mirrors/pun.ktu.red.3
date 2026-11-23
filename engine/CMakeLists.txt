@@ -11,6 +11,8 @@ add_library(engine STATIC
     src/internal_clock.cpp
     src/sample.cpp
     src/voice_pool.cpp
+    src/pitch_shifter.cpp
+    src/pitch_cache.cpp
     src/input_mapping.cpp)
 add_library(pun::engine ALIAS engine)
 
@@ -18,6 +20,15 @@ target_include_directories(engine PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/include")
 
 pun_target_defaults(engine)
+
+# The pitch shifter (issue #9): Signalsmith Stretch, header-only, used only
+# in pitch_shifter.cpp (PRIVATE: its headers stay out of the engine's
+# interface). Its include directories are SYSTEM, so /W4 /WX does not apply
+# to it. Its many templates need /bigobj under MSVC.
+target_link_libraries(engine PRIVATE signalsmith-stretch)
+if(MSVC)
+    set_source_files_properties(src/pitch_shifter.cpp PROPERTIES COMPILE_OPTIONS /bigobj)
+endif()
 
 # Debug-build allocation trap (ADR 0003): replaces the global operator new /
 # operator delete so allocations on a thread marked as the audio thread are

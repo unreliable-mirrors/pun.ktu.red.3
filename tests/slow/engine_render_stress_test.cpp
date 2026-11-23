@@ -61,12 +61,18 @@ TEST_CASE("long render with dense commands and concurrent snapshot swaps is real
     constexpr std::int64_t frames = 48000 * 120; // 2 minutes
     const Script script = random_script(frames, 2024);
     const auto sample = pun::test::a440_sample();
+    // Every key the script plays is cached first (issue #9), in both engines.
+    std::vector<std::uint8_t> keys;
+    for (int k = 30; k <= 100; ++k) {
+        keys.push_back(static_cast<std::uint8_t>(k));
+    }
 
     AudioBuffer reference;
     {
-        Engine engine;
+        Engine engine(pun::test::manual_pitch_cache({}, 0));
         engine.prepare(48000.0, 512);
         engine.publish(pun::test::sampler_snapshot(sample, 69));
+        pun::test::fill_pitch_cache(engine, keys);
         OfflineRenderOptions options;
         options.channels = 2;
         options.script = script;
@@ -77,7 +83,7 @@ TEST_CASE("long render with dense commands and concurrent snapshot swaps is real
     AudioBuffer stressed;
     std::atomic<int> published{0};
     {
-        EngineConfig config;
+        EngineConfig config = pun::test::manual_pitch_cache({}, 0);
         config.violation_handler = &ViolationLog::record;
         config.violation_context = &log;
         config.housekeeping_period = std::chrono::milliseconds{1};
@@ -86,6 +92,7 @@ TEST_CASE("long render with dense commands and concurrent snapshot swaps is real
         Engine engine(config);
         engine.prepare(48000.0, 512);
         engine.publish(pun::test::sampler_snapshot(sample, 69));
+        pun::test::fill_pitch_cache(engine, keys);
 
         std::atomic<bool> done{false};
         std::thread publisher([&] {

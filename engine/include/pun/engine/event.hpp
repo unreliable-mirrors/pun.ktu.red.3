@@ -28,6 +28,7 @@ enum class EventType : std::uint8_t {
     playhead,  // once per engine block, at the block's first sample
     transport, // the transport started, stopped or changed tempo
     input_level, // per input channel, once per engine block that had inputs
+    key_not_cached, // a note on a key with no pitch-cache copy, not sounded (issue #9, ADR 0027)
 };
 
 struct VoiceCountEvent {
@@ -56,6 +57,10 @@ struct InputLevelEvent {
     float peak;            // largest absolute sample value in the block
 };
 
+struct KeyNotCachedEvent {
+    std::uint8_t note; // the key; the pitch cache renders it next
+};
+
 struct Event {
     EventType type;
     std::int64_t sample_time;
@@ -65,6 +70,7 @@ struct Event {
         PlayheadEvent playhead;
         TransportEvent transport;
         InputLevelEvent input_level;
+        KeyNotCachedEvent key_not_cached;
     } payload;
 
     [[nodiscard]] static constexpr Event make_input_level(std::uint32_t channel, float peak,
@@ -72,6 +78,13 @@ struct Event {
     {
         Event e{EventType::input_level, sample_time, {}};
         e.payload.input_level = InputLevelEvent{channel, peak};
+        return e;
+    }
+
+    [[nodiscard]] static constexpr Event make_key_not_cached(std::uint8_t note, std::int64_t sample_time = 0) noexcept
+    {
+        Event e{EventType::key_not_cached, sample_time, {}};
+        e.payload.key_not_cached = KeyNotCachedEvent{note};
         return e;
     }
 

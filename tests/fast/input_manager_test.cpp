@@ -119,7 +119,8 @@ TEST_CASE("fake source -> mapping -> command queue -> engine: a scripted press a
     juce::ScopedJuceInitialiser_GUI juce_init;
     Engine engine;
     engine.prepare(48000.0, 128);
-    engine.publish(pun::test::sampler_snapshot(pun::test::dc_sample(0.5f, 48000), 60, pun::test::instant_envelope()));
+    // Rooted at A4, the key pressed, so it plays as is (issue #9).
+    engine.publish(pun::test::sampler_snapshot(pun::test::dc_sample(0.5f, 48000), 69, pun::test::instant_envelope()));
     Recorder rec;
     rec.engine = &engine;
     InputManager manager(rec.sink());

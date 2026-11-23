@@ -266,26 +266,26 @@ TEST_CASE("changing buffer size, rate or device while running re-prepares the en
     drivers.specs[0].devices.clear(); // start on WASAPI exclusive
     AudioDeviceAdapter adapter(engine, drivers.options());
     REQUIRE(adapter.open() == "");
-    REQUIRE(engine.push_command(Command::make_note_on(60, 0.8f)));
+    REQUIRE(engine.push_command(Command::make_note_on(pun::platform::test_tone_root_key, 0.8f)));
     (void)fake_device(adapter).process(128);
 
     REQUIRE(adapter.manager().setAudioDeviceSetup(with(adapter, 0.0, 256), true) == "");
     CHECK(engine.max_block_size() == 256);
     CHECK(adapter.prepares() == 2);
     CHECK(engine.sample_time() == 0); // prepare restarts engine time
-    REQUIRE(engine.push_command(Command::make_note_on(60, 0.8f)));
+    REQUIRE(engine.push_command(Command::make_note_on(pun::platform::test_tone_root_key, 0.8f)));
     CHECK(peak(fake_device(adapter).process(256)) > 0.0f);
 
     REQUIRE(adapter.manager().setAudioDeviceSetup(with(adapter, 96000.0, 32), true) == "");
     CHECK(engine.sample_rate() == 96000.0);
     CHECK(engine.max_block_size() == 32);
-    REQUIRE(engine.push_command(Command::make_note_on(60, 0.8f)));
+    REQUIRE(engine.push_command(Command::make_note_on(pun::platform::test_tone_root_key, 0.8f)));
     CHECK(peak(fake_device(adapter).process(32)) > 0.0f);
 
     REQUIRE(adapter.manager().setAudioDeviceSetup(with(adapter, 0.0, 0, "USB Interface"), true) == "");
     CHECK(adapter.status().output_device == "USB Interface");
     CHECK(adapter.prepares() == 4);
-    REQUIRE(engine.push_command(Command::make_note_on(60, 0.8f)));
+    REQUIRE(engine.push_command(Command::make_note_on(pun::platform::test_tone_root_key, 0.8f)));
     CHECK(peak(fake_device(adapter).process(adapter.status().buffer_size)) > 0.0f);
 }
 

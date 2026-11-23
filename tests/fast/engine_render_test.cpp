@@ -30,10 +30,12 @@ using pun::test::ViolationLog;
 namespace {
 
 // A constant 1.0 sample with no attack or release: a note outputs exactly
-// its velocity from its first frame and stops dead on note off.
+// its velocity from its first frame and stops dead on note off. Rooted at
+// 69, the key these tests play, so it plays as is (other keys would be
+// pitch-shifted copies, issue #9).
 void publish_dc(Engine& engine)
 {
-    pun::test::publish_sampler(engine, pun::test::dc_sample(1.0f, 48000), 60, pun::test::instant_envelope());
+    pun::test::publish_sampler(engine, pun::test::dc_sample(1.0f, 48000), 69, pun::test::instant_envelope());
 }
 
 // A few seconds of notes, transport moves and tempo changes, several of them
@@ -115,7 +117,9 @@ TEST_CASE("engine renders 10 s of silence at 48 kHz / 128 as exactly 480000 zero
 TEST_CASE("engine output is bit-identical for fixed and varying block sizes", "[engine][determinism]")
 {
     auto render = [](BlockSizes blocks, std::vector<Event>& events) {
-        Engine engine;
+        // No pitch cache thread: keys other than the root play live, the same
+        // in every run (issue #9).
+        Engine engine(pun::test::manual_pitch_cache());
         pun::test::publish_a440(engine);
         engine.prepare(48000.0, 512);
         OfflineRenderOptions options;
@@ -263,7 +267,7 @@ TEST_CASE("commands due at the same sample apply in queue order", "[engine][timi
     publish_dc(third);
     third.prepare(48000.0, 128);
     const auto reordered =
-        render_block(third, 128, {Command::make_note_on(72, 0.5f, 90), Command::make_note_on(69, 0.25f, 30)});
+        render_block(third, 128, {Command::make_note_on(69, 0.5f, 90), Command::make_note_on(69, 0.25f, 30)});
     CHECK(first_nonzero(reordered) == 30);
     CHECK(reordered[30] == 0.25f);
     CHECK(reordered[89] == 0.25f);
@@ -357,7 +361,7 @@ TEST_CASE("snapshots set the output gain from the next block", "[engine]")
     engine.prepare(48000.0, 128);
     const auto before = render_block(engine, 128, {Command::make_note_on(69, 1.0f)});
     CHECK(before[0] == 1.0f);
-    engine.publish(pun::test::sampler_snapshot(pun::test::dc_sample(1.0f, 48000), 60, pun::test::instant_envelope(),
+    engine.publish(pun::test::sampler_snapshot(pun::test::dc_sample(1.0f, 48000), 69, pun::test::instant_envelope(),
                                                0.0, 0.5f));
     const auto after = render_block(engine, 128); // the note from the old snapshot keeps playing
     CHECK(after[0] == 0.5f);
@@ -368,8 +372,9 @@ TEST_CASE("two engine instances in one process render independently", "[engine]"
     auto script_for = [](std::uint8_t note, std::int64_t at) {
         return Script{{at, Command::make_note_on(note, 0.5f)}, {at + 20000, Command::make_note_off(note)}};
     };
+    // No pitch cache thread: 76 plays live in every run (issue #9).
     auto solo = [](const Script& script, double rate) {
-        Engine engine;
+        Engine engine(pun::test::manual_pitch_cache());
         pun::test::publish_a440(engine);
         engine.prepare(rate, 256);
         OfflineRenderOptions options;
@@ -385,8 +390,8 @@ TEST_CASE("two engine instances in one process render independently", "[engine]"
 
     SECTION("interleaved on one thread")
     {
-        Engine a;
-        Engine b;
+        Engine a(pun::test::manual_pitch_cache());
+        Engine b(pun::test::manual_pitch_cache());
         pun::test::publish_a440(a);
         pun::test::publish_a440(b);
         a.prepare(48000.0, 256);
@@ -422,7 +427,7 @@ TEST_CASE("two engine instances in one process render independently", "[engine]"
         AudioBuffer out_a;
         AudioBuffer out_b;
         auto run = [](const Script& script, double rate, ViolationLog& log, AudioBuffer& out) {
-            EngineConfig config;
+            EngineConfig config = pun::test::manual_pitch_cache();
             config.violation_handler = &ViolationLog::record;
             config.violation_context = &log;
             Engine engine(config);

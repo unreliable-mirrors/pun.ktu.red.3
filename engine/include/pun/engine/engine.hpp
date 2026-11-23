@@ -49,12 +49,21 @@
 // shares). The audio thread never touches a shared_ptr count and never
 // frees. If the hold array is full the engine keeps its current snapshot
 // and swaps at a later block (as with a full retire queue, ADR 0015).
+//
+// Pitches (issue #9, ADR 0027): the engine owns a PitchCache. publish()
+// tells it the zone's sound (sample, root, fine tune); it renders a
+// pitch-shifted copy per key off the audio thread and publishes PitchSets,
+// which the engine picks up at the start of a block like snapshots and
+// holds the same way while a voice plays a copy from one. A note on a key
+// that has no current copy is reported to the cache (rendered next); if it
+// is not sounded either, a key_not_cached event is posted.
 
 #include <pun/engine/audio_thread_guard.hpp>
 #include <pun/engine/clock.hpp>
 #include <pun/engine/command.hpp>
 #include <pun/engine/event.hpp>
 #include <pun/engine/housekeeping_thread.hpp>
+#include <pun/engine/pitch_cache.hpp>
 #include <pun/engine/project_snapshot.hpp>
 #include <pun/engine/snapshot_exchange.hpp>
 #include <pun/engine/voice_pool.hpp>
@@ -64,6 +73,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <vector>
 
 namespace pun::engine {
@@ -79,6 +89,13 @@ struct EngineConfig {
     // which stolen voices fade out. Allocated at construction.
     std::size_t voices = VoicePool::default_voices;
     std::size_t steal_fade_slots = VoicePool::default_fade_slots;
+    // Live shifters for keys not cached yet (issue #9, ADR 0027), and their
+    // settings (configured in prepare()).
+    std::size_t live_shifters = VoicePool::default_live_shifters;
+    PitchShifterSettings pitch_shifter;
+    // The pitch cache (issue #9, ADR 0027): background thread, range, render
+    // quality.
+    PitchCacheSettings pitch_cache;
 
     // Transport clock to follow instead of the engine's own InternalClock
     // (a host or external sync clock). Not owned; must outlive the engine.
@@ -140,8 +157,18 @@ public:
     // Control thread. False if the command queue is full (nothing queued).
     [[nodiscard]] bool push_command(const Command& command) noexcept { return commands_.try_push(command); }
 
-    // Control thread. The engine picks it up at the start of a block.
-    void publish(std::unique_ptr<const ProjectSnapshot> snapshot) { exchange_.publish(std::move(snapshot)); }
+    // Control thread. The engine picks it up at the start of a block. Tells
+    // the pitch cache the zone's sound first (a change invalidates it).
+    void publish(std::unique_ptr<const ProjectSnapshot> snapshot);
+
+    // Control thread. Keys the pitch cache renders after the keys being
+    // played (a stand-in for the keys in the track's clips; issue #9).
+    void request_pitch_keys(std::span<const std::uint8_t> notes) { cache_.request_keys(notes); }
+
+    // The pitch cache: stats, diagnostics, and render_next() / render_all()
+    // when it has no thread of its own (PitchCacheSettings::background).
+    // Not from the audio thread.
+    [[nodiscard]] PitchCache& pitch_cache() noexcept { return cache_; }
 
     // Control thread. False when there is no event.
     [[nodiscard]] bool pop_event(Event& event) noexcept { return events_.try_pop(event); }
@@ -168,6 +195,10 @@ public:
     // under them is sounding (or the retire queue was full). Read on the
     // audio thread, or while not rendering.
     [[nodiscard]] std::size_t held_snapshots() const noexcept { return held_count_; }
+    // The same for replaced PitchSets.
+    [[nodiscard]] std::size_t held_pitch_sets() const noexcept { return held_sets_count_; }
+    // Note ons not sounded because their key had no copy (since prepare()).
+    [[nodiscard]] std::uint64_t keys_not_cached() const noexcept { return keys_not_cached_; }
 
     // Diagnostics, readable from any thread.
     // Events lost because the event queue was full.
@@ -194,8 +225,10 @@ private:
     void post_input_levels(const float* const* inputs, std::uint32_t in_channels, std::uint32_t offset,
                            std::uint32_t frames) noexcept;
     void drain_commands() noexcept;
-    void apply(const Command& command, const ProjectSnapshot* snapshot, std::int64_t now) noexcept;
+    void apply(const Command& command, const ProjectSnapshot* snapshot, const PitchSet* pitches,
+               std::int64_t now) noexcept;
     const ProjectSnapshot* acquire_snapshot() noexcept;
+    const PitchSet* acquire_pitch_set() noexcept;
     void retire_unused_snapshots() noexcept;
     void post_voice_count(std::int64_t now) noexcept;
     void post(const Event& event) noexcept;
@@ -215,7 +248,8 @@ private:
     std::size_t schedule_count_ = 0;
 
     SnapshotExchange<ProjectSnapshot> exchange_;
-    // After exchange_: destroyed first, so its last collect() sees a live exchange.
+    PitchCache cache_;
+    // After exchange_ and cache_: destroyed first, so its last collect() sees them alive.
     std::unique_ptr<HousekeepingThread> housekeeping_;
 
     VoicePool pool_;
@@ -223,6 +257,10 @@ private:
     std::unique_ptr<const ProjectSnapshot*[]> held_;
     std::size_t held_capacity_;
     std::size_t held_count_ = 0;
+    // Replaced PitchSets still in use by voices.
+    std::unique_ptr<const PitchSet*[]> held_sets_;
+    std::size_t held_sets_count_ = 0;
+    std::uint64_t keys_not_cached_ = 0;
     std::uint32_t posted_voice_count_ = 0;
 
     std::vector<float> mix_left_;  // one block of stereo mix, sized in prepare()

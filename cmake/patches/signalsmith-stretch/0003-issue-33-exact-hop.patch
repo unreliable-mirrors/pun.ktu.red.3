@@ -1,0 +1,18 @@
+Signalsmith Stretch 1.4.0 (a670068): re-analyse the previous input whenever the input
+interval is not exactly one hop. From the proposed fix in upstream issue #33
+(https://github.com/Signalsmith-Audio/signalsmith-stretch/issues/33), unmerged.
+Applied by cmake/PunApplyPatches.cmake (issue #9, ADR 0027).
+
+--- a/signalsmith-stretch.h
++++ b/signalsmith-stretch.h
+@@ -299,8 +299,8 @@
+ 				blockProcess.newSpectrum = didSeek || (inputInterval > 0);
+ 				blockProcess.mappedFrequencies = customFreqMap || freqMultiplier != 1;
+ 				if (blockProcess.newSpectrum) {
+-					// make sure the previous input is the correct distance in the past (give or take 1 sample)
+-					blockProcess.reanalysePrev = didSeek || std::abs(inputInterval - int(stft.defaultInterval())) > 1;
++					// make sure the previous input is exactly one interval in the past: its phase advance is applied over one output interval
++					blockProcess.reanalysePrev = didSeek || inputInterval != int(stft.defaultInterval());
+ 					if (blockProcess.reanalysePrev) blockProcess.steps += stft.analyseSteps() + 1;
+ 
+ 					// analyse a new input

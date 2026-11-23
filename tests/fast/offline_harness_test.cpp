@@ -32,9 +32,13 @@ std::filesystem::path temp_wav(const std::string& name)
 
 AudioBuffer tone_render(double rate, std::uint32_t channels, double seconds, std::uint8_t note = 69)
 {
-    Engine engine;
+    // A key other than the root plays its cached copy (issue #9).
+    Engine engine(pun::test::manual_pitch_cache({}, 0));
     engine.prepare(rate, 256);
     pun::test::publish_a440(engine);
+    if (note != 69) {
+        pun::test::fill_pitch_cache(engine, {note});
+    }
     OfflineRenderOptions options;
     options.channels = channels;
     options.script = {{0, Command::make_note_on(note, 0.5f)}};

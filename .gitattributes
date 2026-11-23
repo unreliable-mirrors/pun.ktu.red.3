@@ -1,0 +1,2 @@
+# Patches for fetched dependencies are applied byte for byte (cmake/PunApplyPatches.cmake)
+*.patch -text
