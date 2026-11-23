@@ -25,11 +25,29 @@ endfunction()
 
 pun_add_test_suite(tests_fast fast
     fast/audio_thread_guard_test.cpp
+    fast/clock_test.cpp
+    fast/engine_render_test.cpp
     fast/engine_isolation_test.cpp
+    fast/offline_harness_test.cpp
     fast/snapshot_exchange_test.cpp
     fast/spsc_queue_test.cpp
     fast/version_test.cpp)
 
 pun_add_test_suite(tests_slow slow
+    slow/engine_render_stress_test.cpp
     slow/snapshot_exchange_stress_test.cpp
     slow/spsc_queue_stress_test.cpp)
+
+# Offline render harness as a command-line tool (issue #3): renders the engine
+# to a WAV file for inspection and prints the render speed. Links the
+# allocation trap like the test suites, since it runs the render path.
+add_executable(offline_render tools/offline_render_main.cpp)
+target_link_libraries(offline_render PRIVATE engine engine_alloc_hook)
+target_include_directories(offline_render PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+pun_target_defaults(offline_render)
+pun_check_engine_isolation(offline_render)
+
+add_test(NAME "fast.offline render tool writes a WAV file"
+    COMMAND offline_render --seconds 1 --random-blocks
+            --out "${CMAKE_CURRENT_BINARY_DIR}/offline_render_smoke.wav")
+set_tests_properties("fast.offline render tool writes a WAV file" PROPERTIES LABELS fast)

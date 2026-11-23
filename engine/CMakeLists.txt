@@ -6,7 +6,9 @@ add_library(engine STATIC
     src/version.cpp
     src/isolation_check.cpp
     src/audio_thread_guard.cpp
-    src/housekeeping_thread.cpp)
+    src/housekeeping_thread.cpp
+    src/engine.cpp
+    src/internal_clock.cpp)
 add_library(pun::engine ALIAS engine)
 
 target_include_directories(engine PUBLIC

@@ -20,6 +20,7 @@ enum class CommandType : std::uint8_t {
     note_off,
     set_parameter,
     transport,
+    set_tempo,
 };
 
 enum class TransportAction : std::uint8_t {
@@ -42,21 +43,28 @@ struct SetParameterCommand {
 };
 
 struct TransportCommand {
-    TransportAction action;
+    TransportAction action; // start: play from the current position; stop: pause there
+};
+
+struct SetTempoCommand {
+    double bpm; // quarter notes per minute; the clock ignores values it cannot follow
 };
 
 struct Command {
     CommandType type;
-    // Sample-accurate timing (ADR 0003): offset in samples from the start of
-    // the block in which the audio thread applies the command. 0 = block
-    // start. The render entry point defines what happens to offsets at or
-    // beyond the block length.
+    // Sample-accurate timing (ADR 0003, 0016): delay in samples from the start
+    // of the engine block in which the audio thread takes the command off the
+    // queue. 0 = "as soon as possible" (the start of the next block), which is
+    // what live input from the UI uses. An offset at or beyond that block's
+    // length is not clamped: the engine holds the command and applies it at
+    // exactly that sample in a later block (see Engine).
     std::uint32_t sample_offset;
     union Payload {
         NoteOnCommand note_on;
         NoteOffCommand note_off;
         SetParameterCommand set_parameter;
         TransportCommand transport;
+        SetTempoCommand set_tempo;
     } payload;
 
     [[nodiscard]] static constexpr Command make_note_on(std::uint8_t note, float velocity,
@@ -88,6 +96,13 @@ struct Command {
     {
         Command c{CommandType::transport, sample_offset, {}};
         c.payload.transport = TransportCommand{action};
+        return c;
+    }
+
+    [[nodiscard]] static constexpr Command make_set_tempo(double bpm, std::uint32_t sample_offset = 0) noexcept
+    {
+        Command c{CommandType::set_tempo, sample_offset, {}};
+        c.payload.set_tempo = SetTempoCommand{bpm};
         return c;
     }
 };

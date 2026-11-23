@@ -14,4 +14,6 @@ ctest --preset debug -L fast        # fast suite; -L slow for the slow suite
 .\build\debug\app\app_artefacts\Debug\pun.ktu.red.3.exe
 ```
 
+To hear the engine without a device, render it offline to a WAV file: `.\build\release\tests\offline_render.exe --seconds 10 --out demo.wav` (options: `--rate`, `--block`, `--random-blocks`, `--channels`, `--pcm16`).
+
 The `debug-asan` preset builds the engine and tests only (no JUCE) with AddressSanitizer. Configuring fails if the `engine` target links JUCE or anything from `platform/`/`app/`, or sees their include paths.
