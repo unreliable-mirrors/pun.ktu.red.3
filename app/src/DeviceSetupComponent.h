@@ -57,6 +57,11 @@ struct EngineReadout {
     std::uint64_t cpu_events = 0;
     static constexpr std::size_t max_tracks = 32;
     std::array<std::array<float, 2>, max_tracks> track_peak{}; // decaying display level per track (L, R)
+    // Track channels (issue #41), from meter events: decaying output peak per
+    // track and of MAIN (L, R); MAIN went above 0 dBFS since the last tap.
+    std::array<std::array<float, 2>, max_tracks> out_peak{};
+    std::array<float, 2> main_peak{};
+    bool main_clip = false;
     // STOP per track (issue #14), from take_armed and take events.
     struct Take {
         bool armed = false;
@@ -140,6 +145,7 @@ private:
     void update_track_controls();
     void apply_track_source();
     void update_track_text();
+    void update_channel_text(); // issue #41
     void apply_tempo();
     void update_grid_text();
     void update_take_controls();
@@ -209,6 +215,14 @@ private:
     juce::ToggleButton monitor_{"Monitor"};
     juce::Label track_readout_;
     juce::StringArray source_inputs_; // the input names the source list was built from
+    // Track channel (issue #41): Level, Pan and MUTE of the selected track,
+    // its output meter and MAIN's.
+    juce::Label level_label_;
+    juce::Slider level_{juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight};
+    juce::Label pan_label_;
+    juce::Slider pan_{juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight};
+    juce::ToggleButton mute_{"MUTE"};
+    juce::TextButton channel_readout_; // tap: clears CLIP
 
     // Tempo and bar grid (issue #19).
     juce::Label tempo_label_;

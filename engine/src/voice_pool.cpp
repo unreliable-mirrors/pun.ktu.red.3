@@ -18,6 +18,8 @@ VoicePool::VoicePool(std::size_t voices, std::size_t fade_slots, std::size_t liv
       zone_count_(std::clamp<std::size_t>(zones, 1, 255))
 {
     zones_ = std::make_unique<Zone[]>(zone_count_);
+    zone_touched_ = std::make_unique<bool[]>(zone_count_);
+    single_out_ = std::make_unique<float*[]>(zone_count_ * 2);
     slots_array_ = std::make_unique<Voice[]>(slots_);
     b_array_ = std::make_unique<Voice[]>(slots_);
     finished_ = std::make_unique<std::int64_t[]>(voices_);
@@ -1575,16 +1577,35 @@ bool VoicePool::render_filtered(std::size_t s, float* left, float* right, std::u
 
 void VoicePool::render(float* left, float* right, std::uint32_t frames, std::int64_t start) noexcept
 {
+    for (std::size_t z = 0; z < zone_count_; ++z) {
+        single_out_[z] = left;
+        single_out_[zone_count_ + z] = right;
+    }
+    render(single_out_.get(), single_out_.get() + zone_count_, frames, start);
+}
+
+void VoicePool::render(float* const* lefts, float* const* rights, std::uint32_t frames, std::int64_t start) noexcept
+{
     finished_count_ = 0;
     for (std::size_t s = 0; s < slots_; ++s) {
         Voice& a = slots_array_[s];
         Voice& b = b_array_[s];
         const bool a_on = !a.envelope.idle();
         const bool b_on = !b.envelope.idle();
+        // Issue #41: the slot's zone is its track; the voice adds into that
+        // track's bus. The zone stays with the slot after its note ends, so
+        // a ringing filter tail goes to the same bus.
+        const std::size_t zi = a.zone;
+        float* left = lefts[zi];
+        float* right = rights[zi];
         if (!a_on && !b_on) {
-            render_tail(s, left, right, frames); // a filter still ringing out (issue #24)
+            if (frames > 0 && filters_[s].tail_left() > 0) {
+                zone_touched_[zi] = true;
+                render_tail(s, left, right, frames); // a filter still ringing out (issue #24)
+            }
             continue;
         }
+        zone_touched_[zi] = true;
         // The pair ends with its last layer (issue #17). Both layers of a
         // note reach its tape's end at the same frame, so in the same block.
         const Zone& z = zones_[a.zone]; // both layers are in the slot's zone (issue #29)

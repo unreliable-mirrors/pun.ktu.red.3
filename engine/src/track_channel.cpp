@@ -1,0 +1,183 @@
+#include <pun/engine/track_channel.hpp>
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+
+namespace pun::engine {
+
+PanGains pan_gains(float pan) noexcept
+{
+    if (!(pan == pan)) { // NaN: centre
+        pan = 0.0f;
+    }
+    pan = std::clamp(pan, -1.0f, 1.0f);
+    if (pan == 0.0f) {
+        return {1.0f, 1.0f}; // exactly unity: the default mix stays bit-identical
+    }
+    constexpr double quarter_pi = 0.78539816339744830962;
+    constexpr double sqrt2 = 1.41421356237309504880;
+    const double theta = (static_cast<double>(pan) + 1.0) * quarter_pi;
+    return {static_cast<float>(sqrt2 * std::cos(theta)), static_cast<float>(sqrt2 * std::sin(theta))};
+}
+
+float level_gain(float db) noexcept
+{
+    if (!(db > -std::numeric_limits<float>::infinity())) { // -inf or NaN
+        return 0.0f;
+    }
+    db = std::min(db, track_level_max_db);
+    if (db == 0.0f) {
+        return 1.0f;
+    }
+    return static_cast<float>(std::pow(10.0, static_cast<double>(db) / 20.0));
+}
+
+void PeakMeter::add(const float* l, const float* r, std::uint32_t frames) noexcept
+{
+    float pl = left;
+    float pr = right;
+    for (std::uint32_t i = 0; i < frames; ++i) {
+        const float a = std::fabs(l[i]);
+        const float b = std::fabs(r[i]);
+        pl = a > pl ? a : pl;
+        pr = b > pr ? b : pr;
+    }
+    left = pl;
+    right = pr;
+}
+
+bool TrackChannel::set_level_db(float db) noexcept
+{
+    if (db != db) {
+        return false;
+    }
+    level_db_.store(std::min(db, track_level_max_db), std::memory_order_relaxed);
+    return true;
+}
+
+bool TrackChannel::set_pan(float pan) noexcept
+{
+    if (pan != pan) {
+        return false;
+    }
+    pan_.store(std::clamp(pan, -1.0f, 1.0f), std::memory_order_relaxed);
+    return true;
+}
+
+PanGains TrackChannel::target_gains() const noexcept
+{
+    if (seen_mute_) {
+        return {0.0f, 0.0f};
+    }
+    const float level = level_gain(seen_db_);
+    const PanGains pan = pan_gains(seen_pan_);
+    return {level * pan.left, level * pan.right};
+}
+
+void TrackChannel::prepare(std::uint32_t ramp_frames) noexcept
+{
+    ramp_frames_ = std::max<std::uint32_t>(ramp_frames, 1);
+    seen_db_ = level_db();
+    seen_pan_ = pan();
+    seen_mute_ = muted();
+    const PanGains g = target_gains();
+    gain_[0] = target_[0] = g.left;
+    gain_[1] = target_[1] = g.right;
+    step_[0] = step_[1] = 0.0f;
+    ramp_left_ = 0;
+    meter.reset();
+}
+
+void TrackChannel::begin_block() noexcept
+{
+    const float db = level_db();
+    const float pan = pan_.load(std::memory_order_relaxed);
+    const bool mute = muted();
+    if (db == seen_db_ && pan == seen_pan_ && mute == seen_mute_) {
+        return;
+    }
+    seen_db_ = db;
+    seen_pan_ = pan;
+    seen_mute_ = mute;
+    const PanGains g = target_gains();
+    if (g.left == target_[0] && g.right == target_[1]) {
+        return; // e.g. a level change while muted
+    }
+    target_[0] = g.left;
+    target_[1] = g.right;
+    // A ramp from where the gains are now, so a move during a ramp glides on.
+    const float frames = static_cast<float>(ramp_frames_);
+    step_[0] = (target_[0] - gain_[0]) / frames;
+    step_[1] = (target_[1] - gain_[1]) / frames;
+    ramp_left_ = ramp_frames_;
+}
+
+void TrackChannel::skip(std::uint32_t frames) noexcept
+{
+    if (ramp_left_ == 0) {
+        return;
+    }
+    if (frames >= ramp_left_) {
+        ramp_left_ = 0;
+        gain_[0] = target_[0];
+        gain_[1] = target_[1];
+        return;
+    }
+    ramp_left_ -= frames;
+    gain_[0] = target_[0] - step_[0] * static_cast<float>(ramp_left_);
+    gain_[1] = target_[1] - step_[1] * static_cast<float>(ramp_left_);
+}
+
+void TrackChannel::mix_into(const float* bus_left, const float* bus_right, float* main_left, float* main_right,
+                            std::uint32_t frames) noexcept
+{
+    std::uint32_t i = 0;
+    float pl = meter.left;
+    float pr = meter.right;
+    if (ramp_left_ > 0) {
+        const std::uint32_t n = std::min(frames, ramp_left_);
+        float gl = gain_[0];
+        float gr = gain_[1];
+        for (; i < n; ++i) {
+            // From the target back, so the ramp lands on it exactly and
+            // rounding doesn't build up over its frames.
+            const auto left = static_cast<float>(--ramp_left_);
+            gl = target_[0] - step_[0] * left;
+            gr = target_[1] - step_[1] * left;
+            const float l = bus_left[i] * gl;
+            const float r = bus_right[i] * gr;
+            main_left[i] += l;
+            main_right[i] += r;
+            pl = std::max(pl, std::fabs(l));
+            pr = std::max(pr, std::fabs(r));
+        }
+        gain_[0] = gl;
+        gain_[1] = gr;
+    }
+    if (i < frames) {
+        const float gl = gain_[0];
+        const float gr = gain_[1];
+        if (gl == 1.0f && gr == 1.0f) {
+            for (std::uint32_t k = i; k < frames; ++k) {
+                main_left[k] += bus_left[k];
+                main_right[k] += bus_right[k];
+                pl = std::max(pl, std::fabs(bus_left[k]));
+                pr = std::max(pr, std::fabs(bus_right[k]));
+            }
+        } else if (gl != 0.0f || gr != 0.0f) {
+            for (std::uint32_t k = i; k < frames; ++k) {
+                const float l = bus_left[k] * gl;
+                const float r = bus_right[k] * gr;
+                main_left[k] += l;
+                main_right[k] += r;
+                pl = std::max(pl, std::fabs(l));
+                pr = std::max(pr, std::fabs(r));
+            }
+        }
+    }
+    meter.left = pl;
+    meter.right = pr;
+}
+
+} // namespace pun::engine

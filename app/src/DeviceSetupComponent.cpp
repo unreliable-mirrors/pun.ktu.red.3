@@ -6,6 +6,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace pun::app {
 
@@ -191,6 +192,52 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
     };
     track_readout_.setFont(mono);
     for (auto* c : std::initializer_list<juce::Component*>{&track_, &source_, &monitor_, &track_readout_}) {
+        addAndMakeVisible(*c);
+    }
+    // Track channel (issue #41): Level (-60 is -inf), Pan, MUTE of the
+    // selected track; double-click goes back to 0 dB / centre.
+    level_label_.setText("Level", juce::dontSendNotification);
+    level_label_.setFont(mono);
+    level_.setRange(-60.0, 6.0, 0.1);
+    level_.setDoubleClickReturnValue(true, 0.0);
+    level_.setTextBoxStyle(juce::Slider::TextBoxRight, false, 64, 22);
+    level_.textFromValueFunction = [](double v) {
+        return v <= -60.0 ? juce::String("-inf dB") : juce::String(v, 1) + " dB";
+    };
+    level_.valueFromTextFunction = [](const juce::String& text) {
+        return text.trim().startsWithIgnoreCase("-inf") ? -60.0 : text.getDoubleValue();
+    };
+    level_.onValueChange = [this] {
+        const double v = level_.getValue();
+        (void)engine_.set_track_level(static_cast<std::size_t>(track_.getSelectedId() - 1),
+                                      v <= -60.0 ? -std::numeric_limits<float>::infinity() : static_cast<float>(v));
+    };
+    pan_label_.setText("Pan", juce::dontSendNotification);
+    pan_label_.setFont(mono);
+    pan_.setRange(-1.0, 1.0, 0.01);
+    pan_.setDoubleClickReturnValue(true, 0.0);
+    pan_.setTextBoxStyle(juce::Slider::TextBoxRight, false, 52, 22);
+    pan_.textFromValueFunction = [](double v) {
+        if (std::abs(v) < 0.005) {
+            return juce::String("C");
+        }
+        return (v < 0.0 ? juce::String("L") : juce::String("R")) + juce::String(juce::roundToInt(std::abs(v) * 100.0));
+    };
+    pan_.valueFromTextFunction = [](const juce::String& text) {
+        const auto t = text.trim().toUpperCase();
+        const double amount = t.substring(1).getDoubleValue() / 100.0;
+        return t.startsWith("L") ? -amount : t.startsWith("R") ? amount : 0.0;
+    };
+    pan_.onValueChange = [this] {
+        (void)engine_.set_track_pan(static_cast<std::size_t>(track_.getSelectedId() - 1),
+                                    static_cast<float>(pan_.getValue()));
+    };
+    mute_.onClick = [this] {
+        (void)engine_.set_track_mute(static_cast<std::size_t>(track_.getSelectedId() - 1), mute_.getToggleState());
+    };
+    channel_readout_.onClick = [this] { readout_.main_clip = false; };
+    for (auto* c : std::initializer_list<juce::Component*>{&level_label_, &level_, &pan_label_, &pan_, &mute_,
+                                                          &channel_readout_}) {
         addAndMakeVisible(*c);
     }
     update_track_controls();
@@ -526,6 +573,15 @@ void DeviceSetupComponent::resized()
         monitor_.setBounds(row.removeFromLeft(90).reduced(2, 0));
         track_readout_.setBounds(row.reduced(4, 0));
     }
+    {
+        auto row = area.removeFromBottom(26); // the selected track's channel (issue #41)
+        level_label_.setBounds(row.removeFromLeft(48));
+        level_.setBounds(row.removeFromLeft(260).reduced(2, 0));
+        pan_label_.setBounds(row.removeFromLeft(36));
+        pan_.setBounds(row.removeFromLeft(200).reduced(2, 0));
+        mute_.setBounds(row.removeFromLeft(80).reduced(2, 0));
+        channel_readout_.setBounds(row.reduced(4, 0));
+    }
     library_readout_.setBounds(area.removeFromBottom(22).reduced(4, 0));
     {
         auto row = area.removeFromBottom(26);
@@ -669,6 +725,19 @@ void DeviceSetupComponent::drain_events()
             }
             break;
         }
+        case engine::EventType::meter: { // issue #41
+            const auto& m = e.payload.meter;
+            if (m.is_main()) {
+                readout_.main_peak[0] = std::max(readout_.main_peak[0], m.left);
+                readout_.main_peak[1] = std::max(readout_.main_peak[1], m.right);
+                readout_.main_clip = readout_.main_clip || m.left > 1.0f || m.right > 1.0f;
+            } else if (m.channel < EngineReadout::max_tracks) {
+                auto& peak = readout_.out_peak[m.channel];
+                peak[0] = std::max(peak[0], m.left);
+                peak[1] = std::max(peak[1], m.right);
+            }
+            break;
+        }
         case engine::EventType::take_armed: {
             const auto t = e.payload.take_armed.track;
             if (t < EngineReadout::max_tracks) {
@@ -791,6 +860,7 @@ void DeviceSetupComponent::timerCallback()
     }
     update_grid_text();
     update_track_text(); // before the fall-back below
+    update_channel_text();
     update_rec_text();
     step_grid_.show(shown_clip(), instrument_); // edits come from the selected track (issue #39)
     recent_clips_.update();
@@ -803,6 +873,12 @@ void DeviceSetupComponent::timerCallback()
         peak[0] *= 0.85f;
         peak[1] *= 0.85f;
     }
+    for (auto& peak : readout_.out_peak) {
+        peak[0] *= 0.85f;
+        peak[1] *= 0.85f;
+    }
+    readout_.main_peak[0] *= 0.85f;
+    readout_.main_peak[1] *= 0.85f;
     if (active_input_names(adapter_.manager()) != source_inputs_) {
         update_track_controls(); // the device's inputs changed: rebuild the source list
     }
@@ -927,6 +1003,29 @@ void DeviceSetupComponent::update_track_controls()
     }
     source_.setSelectedId(id, juce::dontSendNotification);
     monitor_.setToggleState(s.monitor, juce::dontSendNotification);
+    const auto channel = engine_.track_channel(track); // issue #41
+    level_.setValue(std::isfinite(channel.level_db) ? static_cast<double>(channel.level_db) : -60.0,
+                    juce::dontSendNotification);
+    pan_.setValue(static_cast<double>(channel.pan), juce::dontSendNotification);
+    mute_.setToggleState(channel.mute, juce::dontSendNotification);
+}
+
+void DeviceSetupComponent::update_channel_text()
+{
+    const auto track = std::min(static_cast<std::size_t>(track_.getSelectedId() - 1), EngineReadout::max_tracks - 1);
+    const auto db = [](float v) {
+        return v > 0.0f ? juce::String(20.0f * std::log10(v), 1) : juce::String("-inf");
+    };
+    const auto& out = readout_.out_peak[track];
+    juce::String text;
+    text << "OUT L " << db(out[0]) << " R " << db(out[1]) << "   MAIN L " << db(readout_.main_peak[0]) << " R "
+         << db(readout_.main_peak[1]) << " dB";
+    if (readout_.main_clip) {
+        text << "  CLIP";
+    }
+    channel_readout_.setButtonText(text);
+    channel_readout_.setColour(juce::TextButton::buttonColourId,
+                               readout_.main_clip ? juce::Colours::darkred : juce::Colours::transparentBlack);
 }
 
 void DeviceSetupComponent::apply_track_source()

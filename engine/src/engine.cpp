@@ -68,6 +68,11 @@ Engine::Engine(const EngineConfig& config)
 {
     voice_position_hz_ = config.voice_position_hz;
     played_notes_bars_ = config.played_notes_bars;
+    channels_ = std::make_unique<TrackChannel[]>(track_count_); // issue #41
+    bus_chunk_.assign(track_count_ * 2, nullptr);
+    bus_used_.assign(track_count_, 0);
+    channel_smoothing_ms_ = config.channel_smoothing_ms >= 0.0 ? config.channel_smoothing_ms : 0.0;
+    meter_hz_ = config.meter_hz;
     track_clips_ = std::make_unique<SharedTrackClip[]>(track_count_); // issue #35
     rec_arms_.assign(track_count_, RecArm{}); // issue #36
     shared_recs_ = std::make_unique<SharedRec[]>(track_count_);
@@ -152,6 +157,16 @@ void Engine::prepare(double sample_rate, std::uint32_t max_block_size)
     const double grid_before = grid_beat_position(); // where a REC pass ends (issue #36)
     mix_left_.assign(max_block_size, 0.0f);
     mix_right_.assign(max_block_size, 0.0f);
+    // Track buses (issue #41): one stereo block per track.
+    buses_.assign(track_count_ * 2 * static_cast<std::size_t>(max_block_size), 0.0f);
+    std::fill(bus_used_.begin(), bus_used_.end(), std::uint8_t{0});
+    const auto ramp = static_cast<std::uint32_t>(std::llround(channel_smoothing_ms_ * sample_rate / 1000.0));
+    for (std::size_t t = 0; t < track_count_; ++t) {
+        channels_[t].prepare(ramp);
+    }
+    main_meter_.reset();
+    meter_interval_ = meter_hz_ > 0.0 ? std::max<std::int64_t>(1, std::llround(sample_rate / meter_hz_)) : 0;
+    meter_next_ = meter_interval_;
     clock_->prepare(sample_rate);
     if (clock_ != &internal_clock_) {
         internal_clock_.prepare(sample_rate);
@@ -274,6 +289,34 @@ bool Engine::set_track_monitor(std::size_t track, bool on)
         publish_tracks_locked();
     }
     return true;
+}
+
+bool Engine::set_track_level(std::size_t track, float db) noexcept
+{
+    return track < track_count_ && channels_[track].set_level_db(db);
+}
+
+bool Engine::set_track_pan(std::size_t track, float pan) noexcept
+{
+    return track < track_count_ && channels_[track].set_pan(pan);
+}
+
+bool Engine::set_track_mute(std::size_t track, bool on) noexcept
+{
+    if (track >= track_count_) {
+        return false;
+    }
+    channels_[track].set_mute(on);
+    return true;
+}
+
+Engine::TrackChannelStatus Engine::track_channel(std::size_t track) const noexcept
+{
+    if (track >= track_count_) {
+        return {};
+    }
+    const TrackChannel& c = channels_[track];
+    return {c.level_db(), c.pan(), c.muted()};
 }
 
 Engine::TrackStatus Engine::track_status(std::size_t track) const
@@ -921,6 +964,11 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
     float* right = mix_right_.data();
     std::fill_n(left, frames, 0.0f);
     std::fill_n(right, frames, 0.0f);
+    // Track buses (issue #41): silent here (each block clears the ones it
+    // used); the voices add into their track's bus.
+    pool_.clear_touched();
+    float** bus_lefts = bus_chunk_.data();
+    float** bus_rights = bus_chunk_.data() + track_count_;
 
     std::uint32_t pos = 0;
     while (pos < frames) {
@@ -938,7 +986,11 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
                 end = static_cast<std::uint32_t>(next);
             }
         }
-        pool_.render(left + pos, right + pos, end - pos, now);
+        for (std::size_t t = 0; t < track_count_; ++t) {
+            bus_lefts[t] = bus(t, 0) + pos;
+            bus_rights[t] = bus(t, 1) + pos;
+        }
+        pool_.render(bus_lefts, bus_rights, end - pos, now);
         for (const std::int64_t t : pool_.finished()) {
             --posted_voice_count_;
             post(Event::make_voice_count(posted_voice_count_, t));
@@ -953,8 +1005,20 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
         }
     }
 
-    // left / right become the master (monitoring, gain); the tracks listen.
-    listen(listen_set, inputs, in_channels, out_offset, left, right, gain, frames);
+    // Monitored inputs into their buses, every bus through its channel into
+    // MAIN (left / right), the master gain (issue #41); the tracks listen.
+    for (std::size_t t = 0; t < track_count_; ++t) {
+        bus_used_[t] = pool_.touched(t) ? 1 : 0;
+    }
+    monitor(listen_set, inputs, in_channels, out_offset, frames);
+    mix_tracks(left, right, gain, frames);
+    for (std::size_t t = 0; t < track_count_; ++t) {
+        if (bus_used_[t] != 0) { // silent again for the next block
+            std::fill_n(bus(t, 0), frames, 0.0f);
+            std::fill_n(bus(t, 1), frames, 0.0f);
+        }
+    }
+    listen(listen_set, inputs, in_channels, out_offset, left, right, frames);
 
     for (std::uint32_t c = 0; c < channels; ++c) {
         float* out = outputs[c];
@@ -991,15 +1055,16 @@ float peak_of(const float* data, std::uint32_t frames) noexcept
 
 } // namespace
 
-void Engine::listen(const ListenSet* set, const float* const* inputs, std::uint32_t in_channels,
-                    std::uint32_t in_offset, float* left, float* right, float gain, std::uint32_t frames) noexcept
+void Engine::monitor(const ListenSet* set, const float* const* inputs, std::uint32_t in_channels,
+                     std::uint32_t in_offset, std::uint32_t frames) noexcept
 {
     const auto input = [&](std::uint32_t c) -> const float* {
         return c < in_channels && inputs[c] != nullptr ? inputs[c] + in_offset : nullptr;
     };
-    const std::size_t count = set != nullptr ? set->tracks.size() : 0;
+    const std::size_t count = set != nullptr ? std::min(set->tracks.size(), track_count_) : 0;
 
-    // Monitoring: input tracks only (a master track would feed back).
+    // Monitoring: input tracks only (a master track would feed back), into
+    // the track's own bus (issue #41), after its voices.
     for (std::size_t t = 0; t < count; ++t) {
         const TrackListen& track = set->tracks[t];
         if (!track.monitor || track.source.kind != SourceKind::input) {
@@ -1007,15 +1072,35 @@ void Engine::listen(const ListenSet* set, const float* const* inputs, std::uint3
         }
         const float* l = input(track.source.first_channel);
         const float* r = track.source.channels == 2 ? input(track.source.first_channel + 1) : l;
+        float* bl = bus(t, 0);
+        float* br = bus(t, 1);
         if (l != nullptr) {
             for (std::uint32_t i = 0; i < frames; ++i) {
-                left[i] += l[i];
+                bl[i] += l[i];
             }
+            bus_used_[t] = 1;
         }
         if (r != nullptr) {
             for (std::uint32_t i = 0; i < frames; ++i) {
-                right[i] += r[i];
+                br[i] += r[i];
             }
+            bus_used_[t] = 1;
+        }
+    }
+}
+
+void Engine::mix_tracks(float* left, float* right, float gain, std::uint32_t frames) noexcept
+{
+    // Every channel, in track order: a used bus goes through Level / Pan /
+    // MUTE into MAIN; a silent one only moves its ramp on. With every
+    // channel at 0 dB, centred and not muted, MAIN is the buses' sum.
+    for (std::size_t t = 0; t < track_count_; ++t) {
+        TrackChannel& c = channels_[t];
+        c.begin_block();
+        if (bus_used_[t] != 0) {
+            c.mix_into(bus(t, 0), bus(t, 1), left, right, frames);
+        } else {
+            c.skip(frames);
         }
     }
 
@@ -1025,6 +1110,43 @@ void Engine::listen(const ListenSet* set, const float* const* inputs, std::uint3
             right[i] *= gain;
         }
     }
+
+    if (meter_interval_ > 0) {
+        main_meter_.add(left, right, frames);
+        if (sample_time_ + frames >= meter_next_) {
+            post_meters();
+            while (meter_next_ <= sample_time_ + frames) {
+                meter_next_ += meter_interval_;
+            }
+        }
+    }
+}
+
+void Engine::post_meters() noexcept
+{
+    const std::int64_t at = sample_time_; // the block's first frame (the window ends within it)
+    const auto post_one = [&](std::uint32_t channel, PeakMeter& m) {
+        const bool sound = m.left > 0.0f || m.right > 0.0f;
+        if (sound || m.posted_sound) {
+            post(Event::make_meter(channel, m.left, m.right, at));
+        }
+        m.posted_sound = sound;
+        m.left = 0.0f;
+        m.right = 0.0f;
+    };
+    for (std::size_t t = 0; t < track_count_; ++t) {
+        post_one(static_cast<std::uint32_t>(t), channels_[t].meter);
+    }
+    post_one(MeterEvent::main_channel, main_meter_);
+}
+
+void Engine::listen(const ListenSet* set, const float* const* inputs, std::uint32_t in_channels,
+                    std::uint32_t in_offset, float* left, float* right, std::uint32_t frames) noexcept
+{
+    const auto input = [&](std::uint32_t c) -> const float* {
+        return c < in_channels && inputs[c] != nullptr ? inputs[c] + in_offset : nullptr;
+    };
+    const std::size_t count = set != nullptr ? set->tracks.size() : 0;
 
     // Listening: every live track writes its source's block.
     for (std::size_t t = 0; t < count; ++t) {

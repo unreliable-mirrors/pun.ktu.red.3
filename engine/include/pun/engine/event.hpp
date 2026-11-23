@@ -1,8 +1,8 @@
 #pragma once
 
 // Events from the audio thread to the UI thread (ADR 0003, issue #2).
-// Fixed-size, trivially copyable, carried by EventQueue. Launched clips and
-// output meters join later.
+// Fixed-size, trivially copyable, carried by EventQueue.
+// Output meters: MeterEvent (issue #41).
 //
 // cpu_load is not measured by the engine: the caller that owns the deadline
 // (the device adapter) times render() and posts it with
@@ -44,6 +44,7 @@ enum class EventType : std::uint8_t {
     rec_armed,      // ● REC armed (to start or to stop), a beat of its countdown, or disarmed (issue #36)
     rec_started,    // a REC pass started on its bar line (issue #36)
     rec_stopped,    // a REC pass stopped (issue #36)
+    meter,          // a track channel's or MAIN's output peak, at EngineConfig::meter_hz (issue #41)
 };
 
 struct VoiceCountEvent {
@@ -274,6 +275,22 @@ struct RecEvent {
     bool stopping; // rec_armed: the countdown is to the stop
 };
 
+// Output meters (issue #41, ADR 0060, 0066): the peak per side of what a
+// track channel sends to MAIN (after Level, Pan and MUTE), or of MAIN
+// itself (after the master gain: what goes out), over the last meter
+// window (EngineConfig::meter_hz, 30 Hz by default). Posted at the first
+// frame after the window, for every channel whose window had sound, plus
+// one with 0 / 0 when a channel falls silent; a silent channel posts
+// nothing more. Above 1.0 is above 0 dBFS (the CLIP block).
+struct MeterEvent {
+    static constexpr std::uint32_t main_channel = 0xFFFFFFFFu;
+    std::uint32_t channel; // the track, or main_channel
+    float left;
+    float right;
+
+    [[nodiscard]] constexpr bool is_main() const noexcept { return channel == main_channel; }
+};
+
 struct Event {
     EventType type;
     std::int64_t sample_time;
@@ -295,6 +312,7 @@ struct Event {
         ClipStepEvent clip_step;
         ClipLaunchEvent clip_launch;
         RecEvent rec;
+        MeterEvent meter;
     } payload;
 
     [[nodiscard]] static constexpr Event make_input_level(std::uint32_t channel, float peak,
@@ -411,6 +429,14 @@ struct Event {
     {
         Event e{EventType::clip_launch, sample_time, {}};
         e.payload.clip_launch = launch;
+        return e;
+    }
+
+    [[nodiscard]] static constexpr Event make_meter(std::uint32_t channel, float left, float right,
+                                                    std::int64_t sample_time = 0) noexcept
+    {
+        Event e{EventType::meter, sample_time, {}};
+        e.payload.meter = MeterEvent{channel, left, right};
         return e;
     }
 

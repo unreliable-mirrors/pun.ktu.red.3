@@ -178,6 +178,7 @@
 #include <pun/engine/sample.hpp>
 #include <pun/engine/voice_filter.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <cmath>
 #include <cstddef>
@@ -390,6 +391,14 @@ public:
     // left[0..frames) and right[0..frames); `start` is the engine sample
     // time of left[0]. Afterwards finished() lists when voices ended.
     void render(float* left, float* right, std::uint32_t frames, std::int64_t start) noexcept;
+    // Audio thread (issue #41): the same, but every slot adds into its
+    // zone's buffers, lefts[z] / rights[z] (z < zone_count(); the track
+    // buses). A filter ringing out after its note goes to the slot's last
+    // zone. Each zone a slot wrote to (or rang out into) is marked in
+    // touched() until clear_touched().
+    void render(float* const* lefts, float* const* rights, std::uint32_t frames, std::int64_t start) noexcept;
+    [[nodiscard]] bool touched(std::size_t z) const noexcept { return zone_touched_[z]; }
+    void clear_touched() noexcept { std::fill_n(zone_touched_.get(), zone_count_, false); }
 
     // Engine sample times (ascending) at which playable voices became free
     // during the last render() call: the first frame they no longer sound.
@@ -771,6 +780,8 @@ private:
     std::uint64_t fade_cuts_ = 0;
     std::uint64_t tape_ends_ = 0;
     std::unique_ptr<Zone[]> zones_; // issue #29: one per track
+    std::unique_ptr<bool[]> zone_touched_;   // issue #41: per zone, written by render() since clear_touched()
+    std::unique_ptr<float*[]> single_out_;   // render(left, right): every zone's output, two per zone
     std::size_t zone_count_ = 1;
     std::vector<float> fade_in_[2];    // a resumed start's fade-in scratch, declick_frames_ long
 };

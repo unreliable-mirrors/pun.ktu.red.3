@@ -41,7 +41,8 @@
 //      boundary's frame applies before the boundary is posted;
 //      An armed transport (PLAY, issue #30) starts on the grid's next bar
 //      line: a transport event at that frame, after the beat event;
-//   5b. monitor, master gain, listen buffers, track levels (tracks, below);
+//   5b. monitor into the track buses, the track channels into MAIN, master
+//       gain, meters, listen buffers, track levels (tracks, below);
 //   6. sample_time += frames.
 //
 // Time comes only from the sample counter (ADR 0008): "engine sample time"
@@ -118,11 +119,13 @@
 // replaced sets, and with them buffers nobody else holds. track_status()
 // hands out a buffer (shared) for reading from another thread (#14).
 //
-// Per engine block, after the voices render: every monitored input track
-// adds its source to the mix (a mono source to both sides; a monitored
-// master track is not added: it would feed back), the master gain is
-// applied, and the mix is the master. Then every live track writes its
-// source's block to its buffer: input channels as given to render() (a
+// Per engine block, the voices render into their track's bus (issue #41),
+// then every monitored input track adds its source to its bus (a mono
+// source to both sides; a monitored master track is not added: it would
+// feed back), every bus goes through its channel (Level, Pan, MUTE;
+// track_channel.hpp) into MAIN in track order, the master gain is applied,
+// and MAIN is the master (meter events at meter_hz). Then every live track
+// writes its source's block to its buffer: input channels as given to render() (a
 // missing channel writes silence), or the master's left and right exactly
 // as rendered in this block (frame-aligned: frame f of the buffer is engine
 // sample time start_time() + f). Then one track_level event per live track
@@ -279,6 +282,7 @@
 #include <pun/engine/take.hpp>
 #include <pun/engine/take_sink.hpp>
 #include <pun/engine/track.hpp>
+#include <pun/engine/track_channel.hpp>
 #include <pun/engine/voice_pool.hpp>
 #include <pun/engine/worker_pool.hpp>
 
@@ -356,6 +360,11 @@ struct EngineConfig {
     // source has a buffer (32 s with the margin: 12.3 MB stereo at 48 kHz).
     std::size_t tracks = 16;
     double listen_seconds = 30.0;
+    // Track channels (issue #41): how long a Level / Pan / MUTE move ramps
+    // (linear, per frame), and how often the meters post (events per
+    // second per sounding channel, MAIN included).
+    double channel_smoothing_ms = 20.0;
+    double meter_hz = 30.0;
     // STOP (issue #14): each buffer holds listen_seconds (the longest take)
     // plus this margin, the time the take copier has to copy a take out once
     // its last frame is written. A take whose peak is below the threshold
@@ -553,6 +562,23 @@ public:
     bool set_track_source(std::size_t track, TrackSource source);
     // Any thread but the audio thread. False for a track out of range.
     bool set_track_monitor(std::size_t track, bool on);
+
+    // Track channels (issue #41, ADR 0060; track_channel.hpp): every track
+    // renders its voices and its monitored input into its own bus, which
+    // goes through Level, Pan and MUTE into MAIN. Any thread; the audio
+    // thread picks a change up at its next block and ramps to it over
+    // EngineConfig::channel_smoothing_ms. Level in dB, -inf to +6 (clamped);
+    // pan -1 to +1 (clamped). False for a track out of range or NaN.
+    bool set_track_level(std::size_t track, float db) noexcept;
+    bool set_track_pan(std::size_t track, float pan) noexcept;
+    bool set_track_mute(std::size_t track, bool on) noexcept;
+    struct TrackChannelStatus {
+        float level_db = 0.0f;
+        float pan = 0.0f;
+        bool mute = false;
+    };
+    // Any thread. Defaults for a track out of range.
+    [[nodiscard]] TrackChannelStatus track_channel(std::size_t track) const noexcept;
     struct TrackStatus {
         TrackSource source;
         bool monitor = false;
@@ -1133,9 +1159,16 @@ private:
     // Tracks; with tracks_mutex_ held.
     [[nodiscard]] std::shared_ptr<ListenBuffer> make_listen_buffer_locked(const TrackSource& source) const;
     void publish_tracks_locked();
-    // Audio thread: monitoring, master gain, listen buffers, track levels.
+    // Audio thread: monitored inputs into their tracks' buses (issue #41).
+    void monitor(const ListenSet* set, const float* const* inputs, std::uint32_t in_channels,
+                 std::uint32_t in_offset, std::uint32_t frames) noexcept;
+    // Audio thread: every used bus through its channel into MAIN (left /
+    // right, zeroed by the caller), the master gain, the meters (issue #41).
+    void mix_tracks(float* left, float* right, float gain, std::uint32_t frames) noexcept;
+    void post_meters() noexcept;
+    // Audio thread: listen buffers, track levels.
     void listen(const ListenSet* set, const float* const* inputs, std::uint32_t in_channels,
-                std::uint32_t in_offset, float* left, float* right, float gain, std::uint32_t frames) noexcept;
+                std::uint32_t in_offset, float* left, float* right, std::uint32_t frames) noexcept;
 
     // Shaping; with shape_mutex_ held. Per sound (issue #17) of a track.
     [[nodiscard]] static std::size_t index(SoundSlot sound) noexcept { return static_cast<std::size_t>(sound); }
@@ -1270,8 +1303,25 @@ private:
     std::uint32_t rec_active_ = 0;              // tracks not idle (audio thread)
     std::vector<RecControl> rec_controls_;      // control thread, one per track
 
-    std::vector<float> mix_left_;  // one block of stereo mix, sized in prepare()
+    std::vector<float> mix_left_;  // one block of stereo mix (MAIN), sized in prepare()
     std::vector<float> mix_right_;
+
+    // Track channels (issue #41). One per track, made at construction; the
+    // buses (planar: track t's left at 2t, right at 2t + 1, max_block_size
+    // frames each) sized in prepare().
+    std::unique_ptr<TrackChannel[]> channels_;
+    std::vector<float> buses_;
+    std::vector<float*> bus_chunk_;          // audio thread: lefts then rights, at the chunk's frame (VoicePool::render)
+    std::vector<std::uint8_t> bus_used_;     // audio thread: the bus holds this block's sound (cleared at the next)
+    double channel_smoothing_ms_ = 20.0;
+    double meter_hz_ = 30.0;
+    std::int64_t meter_interval_ = 0;        // frames per meter window (0: no meters)
+    std::int64_t meter_next_ = 0;            // engine sample time the next window ends
+    PeakMeter main_meter_;
+    [[nodiscard]] float* bus(std::size_t track, std::size_t side) noexcept
+    {
+        return buses_.data() + (track * 2 + side) * max_block_size_;
+    }
 
     double sample_rate_ = 0.0;
     std::uint32_t max_block_size_ = 0;

@@ -10,6 +10,7 @@ add_library(engine STATIC
     src/engine.cpp
     src/engine_take.cpp
     src/listen_buffer.cpp
+    src/track_channel.cpp
     src/played_notes.cpp
     src/add_last.cpp
     src/engine_record.cpp
