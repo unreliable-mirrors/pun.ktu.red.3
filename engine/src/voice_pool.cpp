@@ -21,6 +21,10 @@ VoicePool::VoicePool(std::size_t voices, std::size_t fade_slots, std::size_t liv
     finished_ = std::make_unique<std::int64_t[]>(voices_);
     shifter_states_ = std::make_unique<ShifterState[]>(std::max<std::size_t>(live_shifters_, 1));
     free_shifters_ = std::make_unique<ShifterState*[]>(std::max<std::size_t>(live_shifters_, 1));
+    paths_ = std::make_unique<KeyPath[]>(128 * 2);
+    for (std::vector<float>& f : fade_in_) {
+        f.assign(declick_frames_, 0.0f);
+    }
     reset();
 }
 
@@ -45,6 +49,9 @@ void VoicePool::prepare(double sample_rate)
     sample_rate_ = sample_rate;
     declick_frames_ = std::max<std::uint32_t>(1, static_cast<std::uint32_t>(std::lround(sample_rate * 0.001)));
     inv_declick_ = 1.0 / static_cast<double>(declick_frames_);
+    for (std::vector<float>& f : fade_in_) {
+        f.assign(declick_frames_, 0.0f);
+    }
     turn_frames_ = std::max<std::uint32_t>(1, static_cast<std::uint32_t>(std::lround(sample_rate * 0.005)));
     inv_turn_ = 1.0 / static_cast<double>(turn_frames_);
     // The balance glide (issue #17): a one-pole with a 5 ms time constant.
@@ -82,6 +89,11 @@ void VoicePool::reset() noexcept
     for (KeyTape& k : keys_) {
         k = KeyTape{};
     }
+    for (std::size_t i = 0; i < 128 * 2; ++i) {
+        paths_[i].head = 0;
+        paths_[i].count = 0;
+        paths_[i].sound = nullptr;
+    }
     tape_length_ = 0.0;
     rewind_per_frame_ = 0.0;
 }
@@ -91,6 +103,8 @@ void VoicePool::free_slot(Voice& v) noexcept
     v.envelope.reset();
     v.sample = nullptr;
     v.owner = nullptr;
+    v.path = nullptr;
+    v.fade_in_left = 0;
     v.source = KeySource::none;
     if (v.shifter != nullptr) {
         free_shifters_[free_count_++] = v.shifter;
@@ -163,6 +177,9 @@ KeySource VoicePool::note_on(const SamplerZone& zone, const void* owner, const P
     // Tape length (issue #23): the key goes down with the tape it has left.
     std::int64_t tape = -1;
     KeyTape& key = keys_[note];
+    // Tape mode RESUME (issue #26): the key's tape used is where its path is.
+    const bool resume = zone.tape.on && zone.tape.mode == TapeMode::resume;
+    double tape_time = 0.0;
     if (zone.tape.on) {
         const double length = std::clamp(zone.tape.length_seconds, 0.0, TapeLength::max_length_seconds);
         const double rewind = std::clamp(zone.tape.rewind_seconds, 0.0, TapeLength::max_rewind_seconds);
@@ -173,12 +190,28 @@ KeySource VoicePool::note_on(const SamplerZone& zone, const void* owner, const P
         key.since = now;
         key.down = true;
         tape = static_cast<std::int64_t>(std::floor(tape_length_ - used));
+        tape_time = used;
         if (tape <= 0) {
             return a.source; // no tape left: not sounded
         }
     } else {
         tape_length_ = 0.0;
         key = KeyTape{};
+    }
+    if (resume) {
+        // The key's path is now this note's: a voice still held on it stops
+        // recording (it plays on).
+        for (std::size_t i = 0; i < slots_; ++i) {
+            for (Voice* layers : {slots_array_.get(), b_array_.get()}) {
+                if (layers[i].note == note) {
+                    layers[i].path = nullptr;
+                }
+            }
+        }
+    } else {
+        for (std::size_t l = 0; l < 2; ++l) { // RESTART or no tape: no path
+            key_path(note, l).count = 0;
+        }
     }
 
     std::size_t slot = voices_;
@@ -200,6 +233,7 @@ KeySource VoicePool::note_on(const SamplerZone& zone, const void* owner, const P
                 fading = victim;   // takes the victim's shifter and its pending output with it
                 victim.shifter = nullptr;
                 fading.tape_fade = 0; // it fades out anyway
+                fading.path = nullptr;
                 if (!fading.envelope.idle()) {
                     fading.envelope.fade(declick_frames_);
                 }
@@ -216,12 +250,39 @@ KeySource VoicePool::note_on(const SamplerZone& zone, const void* owner, const P
     direction_ = zone.direction; // one zone: its direction is the pool's
     set_loop(zone);
     set_balance(zone);
+    // RESUME: where each layer's path is at the key's tape time. The path
+    // goes on from there whether the layer sounds or not.
+    KeyPath* paths[2] = {nullptr, nullptr};
+    PathSegment at[2];
+    bool resumed[2] = {false, false};
+    if (resume) {
+        for (std::size_t l = 0; l < 2; ++l) {
+            KeyPath& path = key_path(note, l);
+            if (loop_sounds_[l] == nullptr) {
+                path.count = 0;
+                continue;
+            }
+            if (tape_time > 0.0 && path.count > 0 && path.sound == loop_sounds_[l]) {
+                at[l] = path_at(path, tape_time);
+                truncate(path, tape_time);
+                push_segment(path, at[l]);
+                resumed[l] = true;
+            } else { // from the start: a fresh path
+                path.head = 0;
+                path.count = 0;
+                path.sound = loop_sounds_[l];
+            }
+            paths[l] = &path;
+        }
+    }
     const std::uint64_t serial = next_serial_++;
     if (sounds(a.source)) {
-        start_layer(slots_array_[slot], a, zone, 0, note, velocity, now, tape);
+        start_layer(slots_array_[slot], a, zone, 0, note, velocity, now, tape, paths[0], resumed[0] ? &at[0] : nullptr,
+                    tape_time);
     }
     if (sounds(b.source)) {
-        start_layer(b_array_[slot], b, zone, 1, note, velocity, now, tape);
+        start_layer(b_array_[slot], b, zone, 1, note, velocity, now, tape, paths[1], resumed[1] ? &at[1] : nullptr,
+                    tape_time);
     }
     slots_array_[slot].serial = serial;
     b_array_[slot].serial = serial;
@@ -232,10 +293,24 @@ KeySource VoicePool::note_on(const SamplerZone& zone, const void* owner, const P
     return a.source;
 }
 
-void VoicePool::start_layer(Voice& v, const Pick& p, const SamplerZone& zone, std::uint8_t layer, std::uint8_t key,
-                            float velocity, std::int64_t now, std::int64_t tape) noexcept
+bool VoicePool::start_layer(Voice& v, const Pick& p, const SamplerZone& zone, std::uint8_t layer, std::uint8_t key,
+                            float velocity, std::int64_t now, std::int64_t tape, KeyPath* path, const PathSegment* at,
+                            double tape_time) noexcept
 {
     const Sample* sample = p.sample;
+    const LoopPoints& loop = loops_[layer];
+    const LoopPoints voice_loop = p.source == KeySource::stale ? clamp_loop(loop, sample->frames()) : loop;
+    // RESUME (issue #26): from where the key's path is, heading its way in
+    // P-P (FWD / REV: the zone's way). Outside the sound: not started.
+    bool reverse = zone.direction == PlayDirection::reverse;
+    if (at != nullptr) {
+        if (zone.direction == PlayDirection::ping_pong && voice_loop.on) {
+            reverse = at->rate < 0.0;
+        }
+        if (!(at->position > -1.0 && at->position < static_cast<double>(sample->frames()))) {
+            return false;
+        }
+    }
     v.layer = layer;
     v.sample = sample;
     v.owner = p.owner;
@@ -245,26 +320,32 @@ void VoicePool::start_layer(Voice& v, const Pick& p, const SamplerZone& zone, st
     // Every source but live reads its sample (the zone's, or a copy at the
     // same rate) at the sample's own rate: issue #4's voice at 2^0.
     // Reverse (issue #16): the same rate, negative, from the last frame.
-    const bool reverse = zone.direction == PlayDirection::reverse;
     const double rate = sample->sample_rate() / sample_rate_;
     v.rate = reverse ? -rate : rate;
     v.feed_rate = v.rate;
     v.inv_abs_rate = 1.0 / std::fabs(v.rate);
-    v.position = reverse ? static_cast<double>(sample->frames() - 1) : 0.0;
+    v.position = at != nullptr ? at->position : reverse ? static_cast<double>(sample->frames() - 1) : 0.0;
     v.turn_left = 0;
     v.turn_looped = false;
     // The loop (issue #22): the sound's, resolved onto it. A stale copy (an
     // older sound) keeps it, clamped to its length.
-    const LoopPoints& loop = loops_[layer];
     v.loop_sound = p.source == KeySource::stale ? nullptr : loop_sounds_[layer];
-    v.loop = p.source == KeySource::stale ? clamp_loop(loop, sample->frames()) : loop;
+    v.loop = voice_loop;
     v.velocity = std::min(velocity, 1.0f);
     v.note = key; // the key (note_off, tape); the layer plays p.note
     v.resampler = zone.resampler;
     v.linear.reset();
+    // RESUME: the voice records the key's path from its tape time; a start
+    // part-way in fades in (a live one when its sound begins).
+    v.path = path;
+    v.path_offset = tape_time;
+    v.fade_in_left = at != nullptr ? declick_frames_ : 0u;
+    v.fade_in_from = p.source == KeySource::live ? static_cast<std::int64_t>(shifter_latency_) : 0;
     if (p.source == KeySource::live) {
         v.shifter = free_shifters_[--free_count_];
-        start_shifter(v);
+        start_shifter(v, v.position, at != nullptr);
+    } else {
+        record(v, 0);
     }
     v.start_time = now;
     v.frames_played = 0;
@@ -274,6 +355,118 @@ void VoicePool::start_layer(Voice& v, const Pick& p, const SamplerZone& zone, st
     if (v.envelope.idle()) {
         free_slot(v);
     }
+    return true;
+}
+
+void VoicePool::record(Voice& v, std::int64_t played) noexcept
+{
+    if (v.path == nullptr) {
+        return;
+    }
+    const bool live = v.source == KeySource::live;
+    PathSegment s;
+    s.t0 = v.path_offset + static_cast<double>(played);
+    s.position = live ? v.feed_position : v.position;
+    s.rate = live ? v.feed_rate : v.rate;
+    s.loop_start = v.loop.start;
+    s.loop_end = v.loop.end;
+    s.quiet = v.turn_left;
+    s.mode = path_mode_of(v);
+    v.path_mode = s.mode;
+    push_segment(*v.path, s);
+}
+
+void VoicePool::truncate(KeyPath& path, double t) noexcept
+{
+    while (path.count > 0 && path.segments[(path.head + path.count - 1) % KeyPath::capacity].t0 >= t) {
+        --path.count;
+    }
+}
+
+void VoicePool::push_segment(KeyPath& path, const PathSegment& s) noexcept
+{
+    truncate(path, s.t0);
+    if (path.count == KeyPath::capacity) { // the oldest goes
+        path.head = (path.head + 1) % KeyPath::capacity;
+        --path.count;
+    }
+    path.segments[(path.head + path.count) % KeyPath::capacity] = s;
+    ++path.count;
+}
+
+VoicePool::PathSegment VoicePool::path_at(const KeyPath& path, double t) const noexcept
+{
+    // The newest segment from at or before t; before the oldest: its start.
+    const PathSegment* s = &path.segments[path.head];
+    for (std::uint32_t i = path.count; i-- > 0;) {
+        const PathSegment& c = path.segments[(path.head + i) % KeyPath::capacity];
+        if (c.t0 <= t) {
+            s = &c;
+            break;
+        }
+    }
+    PathSegment out = *s;
+    out.t0 = t;
+    double left = std::max(0.0, t - s->t0);
+    const double length = s->loop_end - s->loop_start;
+    switch (s->mode) {
+    case PathMode::straight:
+        out.position = s->position + s->rate * left;
+        break;
+    case PathMode::fold: {
+        // As the voice wraps: a read from inside (or before) the loop that
+        // steps over its end goes on a loop length back, and the reverse.
+        double u = s->position + s->rate * left;
+        const bool wraps = s->rate >= 0.0 ? s->position < s->loop_end && u >= s->loop_end
+                                          : s->position >= s->loop_start && u < s->loop_start;
+        if (wraps && length > 0.0) {
+            const double m = std::fmod(u - s->loop_start, length);
+            u = s->loop_start + (m < 0.0 ? m + length : m);
+        }
+        out.position = u;
+        break;
+    }
+    case PathMode::bounce: {
+        // The voice's P-P rule (ping_pong_turn_due): it turns at the first
+        // frame at or past a turn point, not within a turn's crossfade.
+        double p = s->position;
+        double r = s->rate;
+        double quiet = static_cast<double>(s->quiet);
+        const double ahead = std::min(static_cast<double>(turn_frames_) * std::fabs(r), 0.5 * length);
+        const double lo = s->loop_start + ahead;
+        const double hi = s->loop_end - ahead;
+        for (std::uint32_t guard = 0; guard < (1u << 22); ++guard) {
+            double k = r >= 0.0 ? (p >= hi ? 0.0 : std::ceil((hi - p) / r)) : (p <= lo ? 0.0 : std::ceil((p - lo) / -r));
+            k = std::max(k, quiet);
+            if (left < k) {
+                p += r * left;
+                quiet = std::max(0.0, quiet - left);
+                break;
+            }
+            p += r * k;
+            left -= k;
+            r = -r;
+            quiet = static_cast<double>(turn_frames_);
+        }
+        out.position = p;
+        out.rate = r;
+        out.quiet = static_cast<std::uint32_t>(std::ceil(quiet));
+        break;
+    }
+    }
+    return out;
+}
+
+double VoicePool::key_position(std::uint8_t note, std::int64_t now, SoundSlot layer) const noexcept
+{
+    if (note > 127 || tape_length_ <= 0.0) {
+        return std::nan("");
+    }
+    const KeyPath& path = paths_[note * 2u + static_cast<std::size_t>(layer)];
+    if (path.count == 0) {
+        return std::nan("");
+    }
+    return path_at(path, tape_used(keys_[note], now)).position;
 }
 
 double VoicePool::tape_used(const KeyTape& k, std::int64_t now) const noexcept
@@ -315,6 +508,7 @@ void VoicePool::note_off(std::uint8_t note, std::int64_t now) noexcept
             Voice& v = layers[i];
             if (v.note == note && v.envelope.held()) {
                 v.envelope.release();
+                v.path = nullptr; // RESUME: the key rewinds; its path stops here
                 if (v.envelope.idle()) { // release time 0
                     free_slot(v);
                 }
@@ -379,7 +573,7 @@ bool VoicePool::in_seam(const LoopPoints& loop, double position, double rate) co
     return position >= loop.end - loop.crossfade - step && position < loop.end + step;
 }
 
-void VoicePool::adopt_loop(Voice& v, double position, double rate) noexcept
+void VoicePool::adopt_loop(Voice& v, double position, double rate, std::int64_t played) noexcept
 {
     const LoopPoints& target = loops_[v.layer];
     if (v.loop_sound != loop_sounds_[v.layer] || v.loop == target || v.turn_left > 0) {
@@ -389,6 +583,7 @@ void VoicePool::adopt_loop(Voice& v, double position, double rate) noexcept
         return; // within a seam's crossfade: wait until it is passed
     }
     v.loop = target;
+    record(v, played); // RESUME: the path follows the new loop
 }
 
 void VoicePool::loop_step(Voice& v, std::int64_t played) noexcept
@@ -445,6 +640,10 @@ void VoicePool::turn(Voice& v, std::int64_t played) noexcept
     v.turn_looped = v.loop.on && !ping_pong(v); // in a FWD / REV loop the old read loops too
     rate = -rate;
     v.turn_left = turn_frames_;
+    // RESUME (issue #26): a P-P turn is on the path already (PathMode::bounce).
+    if (!ping_pong(v)) {
+        record(v, played);
+    }
     if (!live) {
         return;
     }
@@ -462,6 +661,7 @@ void VoicePool::jump(Voice& v, double target, std::int64_t played) noexcept
     v.turn_looped = false; // the old read is outside the loop
     position = target;
     v.turn_left = turn_frames_;
+    record(v, played);
     if (live) {
         push_pending(v, {played + shifter_lead_, target, false});
     }
@@ -670,11 +870,14 @@ VoicePool::Rendered VoicePool::render_voice(Voice& v, R& resampler, float* left,
     while (done < frames) {
         bool waiting = false;
         if (loop_pending(v)) {
-            adopt_loop(v, v.position, v.rate);
+            adopt_loop(v, v.position, v.rate, v.frames_played);
             if (v.loop.on != Looped) {
                 return {done, false}; // the loop went on or off: render the rest the other way
             }
             waiting = loop_pending(v);
+        }
+        if (v.path != nullptr && path_mode_of(v) != v.path_mode) {
+            record(v, v.frames_played); // RESUME: into or out of P-P
         }
         if (v.turn_left == 0) {
             if (wants_turn(v)) {
@@ -953,18 +1156,22 @@ void VoicePool::feed_any(Voice& v, R& resampler, std::uint32_t frames, std::int6
     }
 }
 
-void VoicePool::start_shifter(Voice& v) noexcept
+void VoicePool::start_shifter(Voice& v, double start, bool resumed) noexcept
 {
     const bool stereo = v.sample->channel_count() == 2;
     PitchShifter& shifter = stereo ? v.shifter->stereo : v.shifter->mono;
     const bool reverse = v.feed_rate < 0.0;
     const double last = static_cast<double>(v.sample->frames() - 1);
-    v.feed_position = reverse ? last : 0.0;
+    v.feed_position = resumed ? start : reverse ? last : 0.0;
     v.shifter->turn_head = 0;
     v.shifter->turn_count = 0;
     v.shifter->moves = 0;
     // The first start_frames() of input are heard from output_latency().
     const std::int64_t played = -static_cast<std::int64_t>(shifter.start_frames());
+    // RESUME (issue #26): the path is the input, from the note's tape time
+    // at the first frame fed.
+    v.path_offset += static_cast<double>(shifter.start_frames());
+    record(v, played);
     switch (v.resampler) {
     case ResamplerKind::linear:
         if (stereo) {
@@ -987,7 +1194,7 @@ void VoicePool::start_shifter(Voice& v) noexcept
     // The shifted sound begins output_latency() frames after the note on and
     // lasts as long as the sample does: count the duration from there.
     const double latency = static_cast<double>(shifter.output_latency());
-    v.position = reverse ? last - latency * v.rate : -latency * v.rate;
+    v.position = resumed ? start - latency * v.rate : reverse ? last - latency * v.rate : -latency * v.rate;
 }
 
 template <Resampler R, bool Stereo>
@@ -1019,7 +1226,10 @@ std::uint32_t VoicePool::render_shifted(Voice& v, R& resampler, float* left, flo
             // a chunk boundary (issues #16, #22).
             v.position = position; // a full queue applies its oldest entry to these
             v.rate = rate;
-            adopt_loop(v, v.feed_position, v.feed_rate);
+            adopt_loop(v, v.feed_position, v.feed_rate, played);
+            if (v.path != nullptr && path_mode_of(v) != v.path_mode) {
+                record(v, played); // RESUME: into or out of P-P
+            }
             if (wants_turn(v)) {
                 turn(v, played);
             } else {
@@ -1118,6 +1328,52 @@ std::uint32_t VoicePool::render_voice(Voice& v, float* left, float* right, std::
 }
 
 std::uint32_t VoicePool::render_layer(Voice& v, float* left, float* right, std::uint32_t frames,
+                                     bool& tape_counted) noexcept
+{
+    if (v.fade_in_left == 0) {
+        return render_tape(v, left, right, frames, tape_counted);
+    }
+    // RESUME (issue #26): a start part-way in fades in linearly over
+    // declick_frames_ from fade_in_from (a live voice: when its sound
+    // begins). Those frames render into scratch and are scaled as added.
+    std::uint32_t done = 0;
+    const auto before =
+        static_cast<std::uint32_t>(std::clamp<std::int64_t>(v.fade_in_from - v.frames_played, 0, frames));
+    if (before > 0) {
+        const std::uint32_t e = render_tape(v, left, right, before, tape_counted);
+        if (e != still_sounding) {
+            return e;
+        }
+        done = before;
+    }
+    if (done < frames) {
+        const std::uint32_t n = std::min(frames - done, v.fade_in_left);
+        float* s0 = fade_in_[0].data();
+        float* s1 = fade_in_[1].data();
+        std::fill(s0, s0 + n, 0.0f);
+        std::fill(s1, s1 + n, 0.0f);
+        const std::uint32_t first = declick_frames_ - v.fade_in_left;
+        const std::uint32_t e = render_tape(v, s0, s1, n, tape_counted);
+        const std::uint32_t got = e == still_sounding ? n : e;
+        for (std::uint32_t i = 0; i < got; ++i) {
+            const float g = static_cast<float>(static_cast<double>(first + i + 1) * inv_declick_);
+            left[done + i] += s0[i] * g;
+            right[done + i] += s1[i] * g;
+        }
+        v.fade_in_left -= n;
+        if (e != still_sounding) {
+            return done + e;
+        }
+        done += n;
+    }
+    if (done < frames) {
+        const std::uint32_t e = render_tape(v, left + done, right + done, frames - done, tape_counted);
+        return e == still_sounding ? still_sounding : done + e;
+    }
+    return still_sounding;
+}
+
+std::uint32_t VoicePool::render_tape(Voice& v, float* left, float* right, std::uint32_t frames,
                                      bool& tape_counted) noexcept
 {
     std::uint32_t ended = still_sounding;

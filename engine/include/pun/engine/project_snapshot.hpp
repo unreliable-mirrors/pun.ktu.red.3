@@ -41,6 +41,18 @@ enum class PlayDirection : std::uint8_t {
 // `rewind_seconds` rewinds a whole tape (a part-used one in proportion);
 // 0 rewinds at once, so every note gets the whole tape. A note struck
 // before its key's tape is back gets only the tape that is left.
+//
+// Tape mode (issue #26, ADR 0050, 0051): RESTART (the default, as above)
+// starts every note at its start. RESUME is the mellotron: each key keeps
+// its own read position; holding it moves the position as the note plays,
+// releasing rewinds it toward the note's start at the rewind speed (the
+// path the voice took, loop wraps and P-P turns included, retraced in real
+// time), and the next strike starts from there with a ~1 ms fade-in.
+enum class TapeMode : std::uint8_t {
+    restart,
+    resume,
+};
+
 struct TapeLength {
     static constexpr double default_length_seconds = 8.0;
     // Tape left goes out in milliseconds in a 16-bit field (VoicePositionEvent).
@@ -50,6 +62,7 @@ struct TapeLength {
     bool on = false; // off by default (ADR 0010)
     double length_seconds = default_length_seconds;
     double rewind_seconds = 0.0;
+    TapeMode mode = TapeMode::restart; // issue #26
 };
 
 // A/B dual sample (issue #17, ADR 0006, 0025, 0028, 0029): which of a zone's

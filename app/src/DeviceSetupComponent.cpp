@@ -317,6 +317,12 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
     // Tape length (issue #23): off by default; on: 8 s, no rewind (ADR 0010).
     // Taken at each note on.
     tape_.onClick = [this] { apply_tape(); };
+    // RESTART / RESUME (issue #26): a click flips it.
+    tape_mode_.onClick = [this] {
+        const bool resume = sound_.zone.tape.mode == engine::TapeMode::resume;
+        tape_mode_.setButtonText(resume ? "RESTART" : "RESUME");
+        apply_tape();
+    };
     tape_length_label_.setText("Length s", juce::dontSendNotification);
     tape_length_.setText(juce::String(engine::TapeLength::default_length_seconds, 2), false);
     tape_rewind_label_.setText("Rewind s", juce::dontSendNotification);
@@ -326,7 +332,7 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
         e->onReturnKey = [this] { apply_tape(); };
         e->onFocusLost = [this] { apply_tape(); };
     }
-    for (auto* c : std::initializer_list<juce::Component*>{&tape_, &tape_length_label_, &tape_length_,
+    for (auto* c : std::initializer_list<juce::Component*>{&tape_, &tape_mode_, &tape_length_label_, &tape_length_,
                                                             &tape_rewind_label_, &tape_rewind_, &tape_readout_}) {
         addAndMakeVisible(*c);
     }
@@ -412,6 +418,7 @@ void DeviceSetupComponent::resized()
     {
         auto row = area.removeFromBottom(26);
         tape_.setBounds(row.removeFromLeft(70).reduced(2, 0));
+        tape_mode_.setBounds(row.removeFromLeft(80).reduced(2, 0));
         tape_length_label_.setBounds(row.removeFromLeft(70));
         tape_length_.setBounds(row.removeFromLeft(60).reduced(2, 0));
         tape_rewind_label_.setBounds(row.removeFromLeft(70));
@@ -882,11 +889,12 @@ void DeviceSetupComponent::apply_tape()
     tape.length_seconds =
         std::clamp(tape_length_.getText().getDoubleValue(), 0.01, engine::TapeLength::max_length_seconds);
     tape.rewind_seconds = std::clamp(tape_rewind_.getText().getDoubleValue(), 0.0, engine::TapeLength::max_rewind_seconds);
+    tape.mode = tape_mode_.getButtonText() == "RESUME" ? engine::TapeMode::resume : engine::TapeMode::restart;
     tape_length_.setText(juce::String(tape.length_seconds, 2), false);
     tape_rewind_.setText(juce::String(tape.rewind_seconds, 2), false);
     const engine::TapeLength& old = sound_.zone.tape;
     const bool changed = tape.on != old.on || tape.length_seconds != old.length_seconds ||
-                         tape.rewind_seconds != old.rewind_seconds;
+                         tape.rewind_seconds != old.rewind_seconds || tape.mode != old.mode;
     sound_.zone.tape = tape;
     update_tape_text();
     if (changed) {
@@ -898,6 +906,7 @@ void DeviceSetupComponent::update_tape_text()
 {
     const engine::TapeLength& tape = sound_.zone.tape;
     tape_.setToggleState(tape.on, juce::dontSendNotification);
+    tape_mode_.setButtonText(tape.mode == engine::TapeMode::resume ? "RESUME" : "RESTART");
     juce::String text = tape.on ? "Tape left: " + (tape_text_.isEmpty() ? juce::String("-") : tape_text_)
                                 : juce::String("Tape off");
     tape_readout_.setText(text, juce::dontSendNotification);

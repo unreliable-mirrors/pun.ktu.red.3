@@ -73,6 +73,23 @@
 // exactly there. A key with no tape left does not sound. With the tape off a
 // note has no limit and its key's tape is whole again.
 //
+// Tape mode RESUME (issue #26, ADR 0050, 0051). The key's tape is also its
+// read position: tape time t (frames of tape used) maps to a position in
+// each layer's sound through the path the key's voices took, kept per key
+// and per layer (KeyPath) as a few segments, not frames: a segment starts
+// at a note on, a direction turn, a jump back into the loop, a moved loop
+// or a change between FWD / REV and P-P, and is followed analytically from
+// there: straight, folded into a FWD / REV loop (its wraps), or bouncing
+// between a P-P loop's turn points (its turns, by the voice's own rule). A
+// strike at tape time t starts each layer at its path's position at t (in
+// P-P, heading its way), drops the path past t and records on from there,
+// with a ~1 ms linear fade-in when t > 0. A layer whose position at t is
+// outside its sound (an unlooped one that ran out) does not sound. A live
+// voice's path is its shifter's input, timed so the position at t is what a
+// strike at t hears from shifter_latency() on (its fade-in starts there).
+// Only the held voice records: a released or stolen one stops. RESTART and
+// the tape off clear the key's path and render as ADR 0047 built.
+//
 // A/B dual sample (issue #17, ADR 0006, 0025, 0028, 0029). A voice is a pair
 // of layers in one slot: layer A plays the zone's sound A at the key, layer
 // B its sound B at the key + the zone's B offset, each from its own root,
@@ -229,6 +246,10 @@ public:
     // Frames of tape `note`'s key has at engine sample time `now` with the
     // tape settings of the last note on (issue #23); -1: the tape is off.
     [[nodiscard]] std::int64_t key_tape_left(std::uint8_t note, std::int64_t now) const noexcept;
+    // RESUME (issue #26): where `note`'s key's path in `layer` is at engine
+    // sample time `now` (the frame a strike then would start from, in frames
+    // of that layer's sound); NaN: the key has no path.
+    [[nodiscard]] double key_position(std::uint8_t note, std::int64_t now, SoundSlot layer = SoundSlot::a) const noexcept;
     // Notes stopped by their tape running out, since prepare().
     [[nodiscard]] std::uint64_t tape_ends() const noexcept { return tape_ends_; }
 
@@ -350,6 +371,34 @@ private:
         std::uint32_t moves = 0; // pending entries that move the position (not flips)
     };
 
+    // Tape mode RESUME (issue #26): a stretch of a key's path in one layer,
+    // from tape time t0 (frames of tape used), where the read was at
+    // `position` heading at `rate`, followed by `mode` until the next.
+    enum class PathMode : std::uint8_t {
+        straight, // no loop
+        fold,     // a FWD / REV loop over [loop_start, loop_end): wraps
+        bounce,   // a P-P loop: turns at its turn points
+    };
+    struct PathSegment {
+        double t0 = 0.0;
+        double position = 0.0;
+        double rate = 0.0;
+        double loop_start = 0.0;
+        double loop_end = 0.0;
+        std::uint32_t quiet = 0; // bounce: frames before a turn may come (a turn's crossfade)
+        PathMode mode = PathMode::straight;
+    };
+    // A key's path in one layer: a ring of its latest segments, in t0 order
+    // (a rewind past the oldest starts from it), for the sound it was
+    // recorded on.
+    struct KeyPath {
+        static constexpr std::uint32_t capacity = 128;
+        PathSegment segments[capacity];
+        std::uint32_t head = 0;
+        std::uint32_t count = 0;
+        const Sample* sound = nullptr;
+    };
+
     struct Voice {
         AmpEnvelope envelope;
         const Sample* sample = nullptr;
@@ -388,6 +437,16 @@ private:
         // (0: no fade to come, or it has begun).
         std::int64_t tape_end = -1;
         std::uint32_t tape_fade = 0;
+        // Tape mode RESUME (issue #26): the key path this voice records into
+        // (nullptr: none, or no longer: released, stolen), and the tape time
+        // of its frames_played 0 (a live voice: of its feed's); its last
+        // segment's mode. A resumed start fades in over fade_in_left frames
+        // from frames_played == fade_in_from.
+        KeyPath* path = nullptr;
+        double path_offset = 0.0;
+        PathMode path_mode = PathMode::straight;
+        std::uint32_t fade_in_left = 0;
+        std::int64_t fade_in_from = 0;
     };
 
     // A key's tape (issue #23): `used` frames off the reel at engine time
@@ -430,8 +489,11 @@ private:
     template <Resampler R, bool Stereo>
     void feed_any(Voice& v, R& resampler, std::uint32_t frames, std::int64_t played) noexcept;
     std::uint32_t render_voice(Voice& v, float* left, float* right, std::uint32_t frames) noexcept;
-    // One layer for a block, with its tape: the frame it ended at, or still_sounding.
+    // One layer for a block, with its tape and a resumed start's fade-in:
+    // the frame it ended at, or still_sounding.
     std::uint32_t render_layer(Voice& v, float* left, float* right, std::uint32_t frames, bool& tape_counted) noexcept;
+    // render_layer without the fade-in.
+    std::uint32_t render_tape(Voice& v, float* left, float* right, std::uint32_t frames, bool& tape_counted) noexcept;
 
     // The layer's balance gain for this frame (issue #17), gliding to its target.
     [[nodiscard]] float next_mix(Voice& v) noexcept
@@ -456,8 +518,28 @@ private:
     [[nodiscard]] Pick pick(const SoundView& sound, const void* owner, const PitchSet* pitches, std::uint8_t note,
                             bool may_play_uncached, std::size_t free_shifters) const noexcept;
     // Starts layer v of a note (its slot is taken).
-    void start_layer(Voice& v, const Pick& p, const SamplerZone& zone, std::uint8_t layer, std::uint8_t key,
-                     float velocity, std::int64_t now, std::int64_t tape) noexcept;
+    // RESUME (issue #26): `path` is the key's path to record into (nullptr:
+    // none), `at` where it is at the note on (nullptr: the note's start),
+    // `tape_time` the key's tape used then. Returns false if the layer is not
+    // started (a resumed position outside its sound).
+    bool start_layer(Voice& v, const Pick& p, const SamplerZone& zone, std::uint8_t layer, std::uint8_t key,
+                     float velocity, std::int64_t now, std::int64_t tape, KeyPath* path, const PathSegment* at,
+                     double tape_time) noexcept;
+
+    // Tape mode RESUME (issue #26, see the top of this file).
+    [[nodiscard]] PathMode path_mode_of(const Voice& v) const noexcept
+    {
+        return !v.loop.on ? PathMode::straight : ping_pong(v) ? PathMode::bounce : PathMode::fold;
+    }
+    // Appends v's read at frames_played `played` (a live voice: its feed's)
+    // to its path, if it records one.
+    void record(Voice& v, std::int64_t played) noexcept;
+    static void push_segment(KeyPath& path, const PathSegment& s) noexcept;
+    // Drops the segments from tape time `t` on.
+    static void truncate(KeyPath& path, double t) noexcept;
+    // Where the path is at tape time `t`, as a segment starting there.
+    [[nodiscard]] PathSegment path_at(const KeyPath& path, double t) const noexcept;
+    [[nodiscard]] KeyPath& key_path(std::uint8_t key, std::size_t layer) noexcept { return paths_[key * 2u + layer]; }
     [[nodiscard]] bool slot_idle(std::size_t s) const noexcept
     {
         return slots_array_[s].envelope.idle() && b_array_[s].envelope.idle();
@@ -482,7 +564,8 @@ private:
     }
     // Takes the pool's loop if v plays its sound and it is safe to (see the
     // top of this file). `position`, `rate`: v's read (a live voice's feed).
-    void adopt_loop(Voice& v, double position, double rate) noexcept;
+    // `played`: v's frames_played (a live voice: its feed's), for its path.
+    void adopt_loop(Voice& v, double position, double rate, std::int64_t played) noexcept;
     // Outside a crossfade: turns a P-P voice that is due, or brings back a
     // voice the loop left behind. `played`: v's frames_played now.
     void loop_step(Voice& v, std::int64_t played) noexcept;
@@ -497,7 +580,8 @@ private:
     // Frees the slot and returns its live shifter, if any, to the pool.
     void free_slot(Voice& v) noexcept;
     // Starts v's shifter at the beginning of its sample (the end, reversed).
-    void start_shifter(Voice& v) noexcept;
+    // RESUME (issue #26): at `start` instead, if `resumed`.
+    void start_shifter(Voice& v, double start = 0.0, bool resumed = false) noexcept;
     // True if v plays against direction_ and is not in a crossfade.
     [[nodiscard]] bool wants_turn(const Voice& v) const noexcept;
     // Turns v around at output frame `played` (its frames_played count).
@@ -551,6 +635,8 @@ private:
     double tape_length_ = 0.0;       // frames; 0: the tape is off (as of the last note on)
     double rewind_per_frame_ = 0.0;  // tape frames rewound per frame with the key up; 0: at once
     std::uint64_t tape_ends_ = 0;
+    std::unique_ptr<KeyPath[]> paths_; // RESUME (issue #26): 128 keys x 2 layers
+    std::vector<float> fade_in_[2];    // a resumed start's fade-in scratch, declick_frames_ long
 };
 
 } // namespace pun::engine

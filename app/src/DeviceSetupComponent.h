@@ -246,6 +246,7 @@ private:
     // readout gives each sounding note's tape left, from the latest round of
     // voice_position events.
     juce::ToggleButton tape_{"Tape"};
+    juce::TextButton tape_mode_{"RESTART"}; // RESTART / RESUME (issue #26)
     juce::Label tape_length_label_;
     juce::TextEditor tape_length_;
     juce::Label tape_rewind_label_;

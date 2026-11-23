@@ -44,6 +44,7 @@ pun_add_test_suite(tests_fast fast
     fast/sound_shape_test.cpp
     fast/spsc_queue_test.cpp
     fast/take_test.cpp
+    fast/tape_resume_test.cpp
     fast/tape_test.cpp
     fast/track_listen_test.cpp
     fast/trim_snap_test.cpp
