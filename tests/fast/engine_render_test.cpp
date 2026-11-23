@@ -1,6 +1,7 @@
 #include "support/offline_render.hpp"
 #include "support/realtime_stress.hpp"
 #include "support/signal_analysis.hpp"
+#include "support/test_samples.hpp"
 
 #include <pun/engine/engine.hpp>
 
@@ -27,6 +28,13 @@ using pun::test::Script;
 using pun::test::ViolationLog;
 
 namespace {
+
+// A constant 1.0 sample with no attack or release: a note outputs exactly
+// its velocity from its first frame and stops dead on note off.
+void publish_dc(Engine& engine)
+{
+    pun::test::publish_sampler(engine, pun::test::dc_sample(1.0f, 48000), 60, pun::test::instant_envelope());
+}
 
 // A few seconds of notes, transport moves and tempo changes, several of them
 // on the same sample and many off any power-of-two grid.
@@ -108,6 +116,7 @@ TEST_CASE("engine output is bit-identical for fixed and varying block sizes", "[
 {
     auto render = [](BlockSizes blocks, std::vector<Event>& events) {
         Engine engine;
+        pun::test::publish_a440(engine);
         engine.prepare(48000.0, 512);
         OfflineRenderOptions options;
         options.channels = 2;
@@ -153,16 +162,18 @@ TEST_CASE("a command at offset k takes effect exactly at sample k", "[engine][ti
 {
     for (std::uint32_t k : {0u, 1u, 63u, 64u, 127u}) {
         Engine engine;
+        publish_dc(engine);
         engine.prepare(48000.0, 128);
         const auto out = render_block(engine, 128, {Command::make_note_on(69, 0.75f, k)});
         INFO("k = " << k);
         CHECK(first_nonzero(out) == static_cast<std::int64_t>(k));
-        CHECK(out[k] == 0.75f); // the test tone starts at phase 0: cos(0) * velocity
+        CHECK(out[k] == 0.75f); // DC sample, no attack: exactly the velocity
     }
 
     SECTION("a note off at offset k silences from sample k")
     {
         Engine engine;
+        publish_dc(engine);
         engine.prepare(48000.0, 128);
         const auto out =
             render_block(engine, 128, {Command::make_note_on(69, 0.5f, 10), Command::make_note_off(69, 100)});
@@ -178,6 +189,7 @@ TEST_CASE("offsets at or beyond the block length land at that sample in a later 
     SECTION("offset equal to the block length starts the next block")
     {
         Engine engine;
+        publish_dc(engine);
         engine.prepare(48000.0, 128);
         const auto a = render_block(engine, 128, {Command::make_note_on(69, 0.5f, 128)});
         const auto b = render_block(engine, 128);
@@ -189,6 +201,7 @@ TEST_CASE("offsets at or beyond the block length land at that sample in a later 
     SECTION("a far offset is held across blocks of varying size")
     {
         Engine engine;
+        publish_dc(engine);
         engine.prepare(48000.0, 512);
         REQUIRE(engine.push_command(Command::make_note_on(69, 0.5f, 1000)));
         OfflineRenderOptions options;
@@ -202,6 +215,7 @@ TEST_CASE("offsets at or beyond the block length land at that sample in a later 
     SECTION("the offset counts from the block the command is taken in")
     {
         Engine engine;
+        publish_dc(engine);
         engine.prepare(48000.0, 128);
         (void)render_block(engine, 128);
         (void)render_block(engine, 128); // engine sample time is now 256
@@ -220,6 +234,7 @@ TEST_CASE("offsets at or beyond the block length land at that sample in a later 
         // Contract violation (asserted in debug), so only check it in release.
         if constexpr (!pun::engine::audio_thread_guard_enabled) {
             Engine engine;
+            publish_dc(engine);
             engine.prepare(48000.0, 64);
             const auto out = render_block(engine, 256, {Command::make_note_on(69, 0.5f, 200)});
             CHECK(first_nonzero(out) == 200);
@@ -230,12 +245,14 @@ TEST_CASE("offsets at or beyond the block length land at that sample in a later 
 TEST_CASE("commands due at the same sample apply in queue order", "[engine][timing]")
 {
     Engine engine;
+    publish_dc(engine);
     engine.prepare(48000.0, 128);
     const auto on_then_off =
         render_block(engine, 128, {Command::make_note_on(69, 0.5f, 20), Command::make_note_off(69, 20)});
     CHECK(pun::test::all_zero(on_then_off));
 
     Engine other;
+    publish_dc(other);
     other.prepare(48000.0, 128);
     const auto off_then_on =
         render_block(other, 128, {Command::make_note_off(69, 20), Command::make_note_on(69, 0.5f, 20)});
@@ -243,12 +260,14 @@ TEST_CASE("commands due at the same sample apply in queue order", "[engine][timi
 
     // A command with a later offset pushed first still applies later.
     Engine third;
+    publish_dc(third);
     third.prepare(48000.0, 128);
     const auto reordered =
         render_block(third, 128, {Command::make_note_on(72, 0.5f, 90), Command::make_note_on(69, 0.25f, 30)});
     CHECK(first_nonzero(reordered) == 30);
     CHECK(reordered[30] == 0.25f);
-    CHECK(reordered[90] == 0.5f);
+    CHECK(reordered[89] == 0.25f);
+    CHECK(reordered[90] == 0.75f); // both voices
 }
 
 TEST_CASE("a full schedule defers commands without losing them", "[engine][timing]")
@@ -279,6 +298,7 @@ TEST_CASE("a full schedule defers commands without losing them", "[engine][timin
 TEST_CASE("engine re-prepares with a new sample rate and block size", "[engine]")
 {
     Engine engine;
+    pun::test::publish_a440(engine);
     struct Setting {
         double rate;
         std::uint32_t block;
@@ -296,7 +316,7 @@ TEST_CASE("engine re-prepares with a new sample rate and block size", "[engine]"
         const AudioBuffer out = pun::test::render_seconds(engine, 0.5, options);
         CHECK(out.frames() == static_cast<std::size_t>(s.rate / 2));
         CHECK(pun::test::estimate_frequency(out.channels[0], s.rate) == Catch::Approx(440.0).epsilon(1e-3));
-        CHECK(pun::test::peak(out.channels[0]) == Catch::Approx(0.5).epsilon(1e-6));
+        CHECK(pun::test::peak(out.channels[0]) == Catch::Approx(0.5).epsilon(2e-3)); // linear interpolation
     }
 
     SECTION("re-prepare silences sources and drops scheduled commands")
@@ -333,13 +353,13 @@ TEST_CASE("engine writes silence before prepare", "[engine]")
 TEST_CASE("snapshots set the output gain from the next block", "[engine]")
 {
     Engine engine;
+    publish_dc(engine);
     engine.prepare(48000.0, 128);
     const auto before = render_block(engine, 128, {Command::make_note_on(69, 1.0f)});
     CHECK(before[0] == 1.0f);
-    auto snapshot = std::make_unique<ProjectSnapshot>();
-    snapshot->master_gain = 0.5f;
-    engine.publish(std::move(snapshot));
-    const auto after = render_block(engine, 128, {Command::make_note_on(69, 1.0f)});
+    engine.publish(pun::test::sampler_snapshot(pun::test::dc_sample(1.0f, 48000), 60, pun::test::instant_envelope(),
+                                               0.0, 0.5f));
+    const auto after = render_block(engine, 128); // the note from the old snapshot keeps playing
     CHECK(after[0] == 0.5f);
 }
 
@@ -350,6 +370,7 @@ TEST_CASE("two engine instances in one process render independently", "[engine]"
     };
     auto solo = [](const Script& script, double rate) {
         Engine engine;
+        pun::test::publish_a440(engine);
         engine.prepare(rate, 256);
         OfflineRenderOptions options;
         options.channels = 1;
@@ -366,6 +387,8 @@ TEST_CASE("two engine instances in one process render independently", "[engine]"
     {
         Engine a;
         Engine b;
+        pun::test::publish_a440(a);
+        pun::test::publish_a440(b);
         a.prepare(48000.0, 256);
         b.prepare(44100.0, 256);
         AudioBuffer out_a(48000.0, 1, 48000);
@@ -403,6 +426,7 @@ TEST_CASE("two engine instances in one process render independently", "[engine]"
             config.violation_handler = &ViolationLog::record;
             config.violation_context = &log;
             Engine engine(config);
+            pun::test::publish_a440(engine);
             engine.prepare(rate, 256);
             OfflineRenderOptions options;
             options.channels = 1;
@@ -430,8 +454,10 @@ TEST_CASE("render runs under the audio-thread guard without violations", "[engin
         config.violation_context = &log;
         config.housekeeping_period = std::chrono::milliseconds{1};
         config.snapshot_retire_capacity = 4; // also exercise the deferred-swap path
+        config.voices = 16; // steal often
         Engine engine(config);
         engine.prepare(48000.0, 256);
+        const auto shared = pun::test::a440_sample();
 
         BlockSizes blocks = BlockSizes::random(1, 256, 7);
         std::vector<float> left(256);
@@ -448,8 +474,12 @@ TEST_CASE("render runs under the audio-thread guard without violations", "[engin
                                                                                 : TransportAction::stop));
             }
             if (i % 3 == 0) {
-                auto snapshot = std::make_unique<ProjectSnapshot>();
-                snapshot->master_gain = static_cast<float>(i % 10) / 10.0f;
+                // Alternate between a shared sample and a fresh one, so some
+                // snapshots are held for their voices and some samples die
+                // with their snapshot.
+                auto snapshot = pun::test::sampler_snapshot(
+                    i % 2 == 0 ? shared : pun::test::dc_sample(0.25f, 2000), 60, {}, 0.0,
+                    static_cast<float>(i % 10) / 10.0f);
                 engine.publish(std::move(snapshot));
             }
             engine.render(channels, 2, blocks.next());

@@ -4,11 +4,12 @@
 //   offline_render [--seconds S] [--rate R] [--block B] [--random-blocks]
 //                  [--channels C] [--pcm16] [--out FILE.wav]
 //
-// Plays a short demo script on the placeholder test tone (an arpeggio with
+// Plays a short demo script on the sampler (a 440 Hz sine sample; an arpeggio with
 // tempo and transport moves) and prints the render speed.
 
 #include "support/offline_render.hpp"
 #include "support/signal_analysis.hpp"
+#include "support/test_samples.hpp"
 #include "support/wav_file.hpp"
 
 #include <pun/engine/engine.hpp>
@@ -95,6 +96,8 @@ int main(int argc, char** argv)
     try {
         pun::engine::Engine engine;
         engine.prepare(rate, block);
+        // A 2 s 440 Hz sine rooted at A4: the sampler repitches it per note.
+        pun::test::publish_a440(engine);
         pun::test::OfflineRenderOptions options;
         options.channels = channels;
         options.blocks = random_blocks ? pun::test::BlockSizes::random(1, block, 1) : pun::test::BlockSizes::fixed(block);

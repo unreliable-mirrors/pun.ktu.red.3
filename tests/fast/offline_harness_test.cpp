@@ -1,5 +1,6 @@
 #include "support/offline_render.hpp"
 #include "support/signal_analysis.hpp"
+#include "support/test_samples.hpp"
 #include "support/wav_file.hpp"
 
 #include <pun/engine/engine.hpp>
@@ -33,6 +34,7 @@ AudioBuffer tone_render(double rate, std::uint32_t channels, double seconds, std
 {
     Engine engine;
     engine.prepare(rate, 256);
+    pun::test::publish_a440(engine);
     OfflineRenderOptions options;
     options.channels = channels;
     options.script = {{0, Command::make_note_on(note, 0.5f)}};
@@ -70,11 +72,11 @@ TEST_CASE("harness renders the requested length in the requested block sizes", "
     CHECK(cycled.next() == 3);
 }
 
-TEST_CASE("harness renders the test tone at the note's frequency", "[harness]")
+TEST_CASE("harness renders a sampled note at its frequency", "[harness]")
 {
     const AudioBuffer out = tone_render(48000.0, 1, 1.0, 69);
     CHECK(pun::test::estimate_frequency(out.channels[0], 48000.0) == Catch::Approx(440.0).epsilon(1e-4));
-    CHECK(pun::test::peak(out.channels[0]) == Catch::Approx(0.5).epsilon(1e-6));
+    CHECK(pun::test::peak(out.channels[0]) == Catch::Approx(0.5).epsilon(2e-3));
     CHECK(pun::test::rms(out.channels[0]) == Catch::Approx(0.5 / std::numbers::sqrt2).epsilon(1e-3));
 
     const AudioBuffer low = tone_render(44100.0, 1, 1.0, 57); // A3

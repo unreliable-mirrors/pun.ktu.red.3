@@ -13,8 +13,13 @@ Engine::Engine(const EngineConfig& config)
       events_(config.event_capacity),
       schedule_(std::make_unique<Scheduled[]>(std::max<std::size_t>(config.schedule_capacity, 1))),
       schedule_capacity_(std::max<std::size_t>(config.schedule_capacity, 1)),
-      exchange_(config.snapshot_retire_capacity)
+      exchange_(config.snapshot_retire_capacity),
+      pool_(config.voices, config.steal_fade_slots),
+      // One per voice slot (each slot pins at most one snapshot) plus room
+      // for a couple that wait on a full retire queue.
+      held_capacity_(pool_.voice_count() + pool_.fade_slot_count() + 2)
 {
+    held_ = std::make_unique<const ProjectSnapshot*[]>(held_capacity_);
     housekeeping_ = std::make_unique<HousekeepingThread>([this] { exchange_.collect(); },
                                                          config.housekeeping_period);
 }
@@ -22,6 +27,9 @@ Engine::Engine(const EngineConfig& config)
 Engine::~Engine()
 {
     housekeeping_.reset(); // stop and run the last collect() before exchange_ goes
+    for (std::size_t i = 0; i < held_count_; ++i) {
+        delete held_[i];
+    }
 }
 
 void Engine::prepare(double sample_rate, std::uint32_t max_block_size)
@@ -29,12 +37,14 @@ void Engine::prepare(double sample_rate, std::uint32_t max_block_size)
     if (!(sample_rate > 0.0) || max_block_size == 0) {
         throw std::invalid_argument("Engine::prepare: sample rate and maximum block size must be positive");
     }
-    scratch_.assign(max_block_size, 0.0f);
+    mix_left_.assign(max_block_size, 0.0f);
+    mix_right_.assign(max_block_size, 0.0f);
     clock_->prepare(sample_rate);
     if (clock_ != &internal_clock_) {
         internal_clock_.prepare(sample_rate);
     }
-    tone_.prepare(sample_rate);
+    pool_.prepare(sample_rate); // held snapshots are no longer used: retired at the next block
+    posted_voice_count_ = 0;
     schedule_count_ = 0;
     sample_time_ = 0;
     sample_rate_ = sample_rate;
@@ -64,10 +74,35 @@ void Engine::render(float* const* outputs, std::uint32_t channels, std::uint32_t
     }
 }
 
+const ProjectSnapshot* Engine::acquire_snapshot() noexcept
+{
+    if (held_count_ == held_capacity_) {
+        return exchange_.current(); // no room to hold the one we'd replace: swap later
+    }
+    const ProjectSnapshot* replaced = nullptr;
+    const ProjectSnapshot* snapshot = exchange_.acquire_keeping_replaced(replaced);
+    if (replaced != nullptr) {
+        held_[held_count_++] = replaced;
+    }
+    return snapshot;
+}
+
+void Engine::retire_unused_snapshots() noexcept
+{
+    std::size_t i = 0;
+    while (i < held_count_) {
+        if (!pool_.uses(held_[i]) && exchange_.retire(held_[i])) {
+            held_[i] = held_[--held_count_];
+        } else {
+            ++i;
+        }
+    }
+}
+
 void Engine::render_block(float* const* outputs, std::uint32_t channels, std::uint32_t out_offset,
                           std::uint32_t frames) noexcept
 {
-    const ProjectSnapshot* snapshot = exchange_.acquire();
+    const ProjectSnapshot* snapshot = acquire_snapshot();
     const float gain = snapshot != nullptr ? snapshot->master_gain : 1.0f;
 
     clock_->begin_block(frames);
@@ -76,13 +111,19 @@ void Engine::render_block(float* const* outputs, std::uint32_t channels, std::ui
     const TransportState at_start = clock_->state();
     post(Event::make_playhead(at_start.sample_position, at_start.beat_position, sample_time_));
 
+    float* left = mix_left_.data();
+    float* right = mix_right_.data();
+    std::fill_n(left, frames, 0.0f);
+    std::fill_n(right, frames, 0.0f);
+
     std::uint32_t pos = 0;
     while (pos < frames) {
         const std::int64_t now = sample_time_ + pos;
         while (schedule_count_ > 0 && schedule_[schedule_count_ - 1].due <= now) {
             --schedule_count_;
-            apply(schedule_[schedule_count_].command, now);
+            apply(schedule_[schedule_count_].command, snapshot, now);
         }
+        post_voice_count(now);
         std::uint32_t end = frames;
         if (schedule_count_ > 0) {
             const std::int64_t next = schedule_[schedule_count_ - 1].due - sample_time_;
@@ -90,10 +131,16 @@ void Engine::render_block(float* const* outputs, std::uint32_t channels, std::ui
                 end = static_cast<std::uint32_t>(next);
             }
         }
-        tone_.render(scratch_.data() + pos, end - pos);
+        pool_.render(left + pos, right + pos, end - pos, now);
+        for (const std::int64_t t : pool_.finished()) {
+            --posted_voice_count_;
+            post(Event::make_voice_count(posted_voice_count_, t));
+        }
         clock_->advance(end - pos);
         pos = end;
     }
+
+    retire_unused_snapshots();
 
     for (std::uint32_t c = 0; c < channels; ++c) {
         float* out = outputs[c];
@@ -101,13 +148,30 @@ void Engine::render_block(float* const* outputs, std::uint32_t channels, std::ui
             continue;
         }
         out += out_offset;
-        for (std::uint32_t i = 0; i < frames; ++i) {
-            out[i] = scratch_[i] * gain;
+        if (channels == 1) {
+            for (std::uint32_t i = 0; i < frames; ++i) {
+                out[i] = (left[i] + right[i]) * 0.5f * gain;
+            }
+        } else if (c < 2) {
+            const float* mix = c == 0 ? left : right;
+            for (std::uint32_t i = 0; i < frames; ++i) {
+                out[i] = mix[i] * gain;
+            }
+        } else {
+            std::fill_n(out, frames, 0.0f);
         }
     }
     sample_time_ += frames;
 }
 
+void Engine::post_voice_count(std::int64_t now) noexcept
+{
+    const std::uint32_t active = pool_.active_voices();
+    if (active != posted_voice_count_) {
+        posted_voice_count_ = active;
+        post(Event::make_voice_count(active, now));
+    }
+}
 void Engine::drain_commands() noexcept
 {
     Command command{};
@@ -137,17 +201,20 @@ void Engine::drain_commands() noexcept
     }
 }
 
-void Engine::apply(const Command& command, std::int64_t now) noexcept
+void Engine::apply(const Command& command, const ProjectSnapshot* snapshot, std::int64_t now) noexcept
 {
     switch (command.type) {
     case CommandType::note_on:
-        tone_.note_on(command.payload.note_on.note, command.payload.note_on.velocity);
+        if (snapshot != nullptr) {
+            (void)pool_.note_on(snapshot->zone, snapshot, command.payload.note_on.note,
+                                command.payload.note_on.velocity, now);
+        }
         break;
     case CommandType::note_off:
-        tone_.note_off(command.payload.note_off.note);
+        pool_.note_off(command.payload.note_off.note);
         break;
     case CommandType::set_parameter:
-        break; // no processor parameters yet (issue #4 onwards)
+        break; // no processor parameters yet
     case CommandType::transport: {
         const bool changed = command.payload.transport.action == TransportAction::start ? clock_->start()
                                                                                           : clock_->stop();

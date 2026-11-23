@@ -32,6 +32,21 @@
 //
 // Time comes only from the sample counter (ADR 0008): "engine sample time"
 // is the number of frames rendered since the last prepare().
+//
+// Sound (issue #4): a VoicePool plays the snapshot's sampler zone. Every
+// note on/off applies at its exact sample; voice-count events are posted at
+// the exact sample the count changes.
+//
+// Sample lifetime: samples live in ProjectSnapshots (shared_ptr), and a
+// voice reads its sample through a raw pointer for as long as it sounds,
+// possibly long after a newer snapshot has replaced the one it started
+// under. So the engine does not retire a replaced snapshot at once: it
+// holds it (a fixed array, room for one per voice slot) until no voice
+// started under it is still sounding, and only then hands it to
+// housekeeping, which frees it (and with it any sample no other snapshot
+// shares). The audio thread never touches a shared_ptr count and never
+// frees. If the hold array is full the engine keeps its current snapshot
+// and swaps at a later block (as with a full retire queue, ADR 0015).
 
 #include <pun/engine/audio_thread_guard.hpp>
 #include <pun/engine/clock.hpp>
@@ -40,7 +55,7 @@
 #include <pun/engine/housekeeping_thread.hpp>
 #include <pun/engine/project_snapshot.hpp>
 #include <pun/engine/snapshot_exchange.hpp>
-#include <pun/engine/test_tone.hpp>
+#include <pun/engine/voice_pool.hpp>
 
 #include <atomic>
 #include <chrono>
@@ -57,6 +72,11 @@ struct EngineConfig {
     std::size_t schedule_capacity = 1024; // commands held for a later sample
     std::size_t snapshot_retire_capacity = 64;
     std::chrono::milliseconds housekeeping_period{5};
+
+    // Sampler voice pool (issue #4): playable voices, plus extra slots in
+    // which stolen voices fade out. Allocated at construction.
+    std::size_t voices = VoicePool::default_voices;
+    std::size_t steal_fade_slots = VoicePool::default_fade_slots;
 
     // Transport clock to follow instead of the engine's own InternalClock
     // (a host or external sync clock). Not owned; must outlive the engine.
@@ -91,6 +111,9 @@ public:
     // `frames` may differ on every call; calls longer than max_block_size
     // are a contract violation (asserted in debug) but render correctly as
     // several blocks. Before prepare() it writes silence.
+    // The mix is stereo: with one channel it writes (left + right) / 2
+    // (a mono sample comes out unchanged); with two or more, channel 0 is
+    // left, 1 is right, and the rest are silent.
     void render(float* const* outputs, std::uint32_t channels, std::uint32_t frames) noexcept;
 
     // Control thread. False if the command queue is full (nothing queued).
@@ -116,6 +139,15 @@ public:
     [[nodiscard]] Clock& clock() noexcept { return *clock_; }
     [[nodiscard]] InternalClock& internal_clock() noexcept { return internal_clock_; }
 
+    // The voice pool, for diagnostics and tests. Read on the audio thread,
+    // or while not rendering.
+    [[nodiscard]] const VoicePool& voices() const noexcept { return pool_; }
+
+    // Replaced snapshots the engine still holds because a voice started
+    // under them is sounding (or the retire queue was full). Read on the
+    // audio thread, or while not rendering.
+    [[nodiscard]] std::size_t held_snapshots() const noexcept { return held_count_; }
+
     // Diagnostics, readable from any thread.
     // Events lost because the event queue was full.
     [[nodiscard]] std::uint64_t dropped_events() const noexcept
@@ -139,7 +171,10 @@ private:
     void render_block(float* const* outputs, std::uint32_t channels, std::uint32_t out_offset,
                       std::uint32_t frames) noexcept;
     void drain_commands() noexcept;
-    void apply(const Command& command, std::int64_t now) noexcept;
+    void apply(const Command& command, const ProjectSnapshot* snapshot, std::int64_t now) noexcept;
+    const ProjectSnapshot* acquire_snapshot() noexcept;
+    void retire_unused_snapshots() noexcept;
+    void post_voice_count(std::int64_t now) noexcept;
     void post(const Event& event) noexcept;
     void post_transport(std::int64_t now) noexcept;
 
@@ -160,8 +195,15 @@ private:
     // After exchange_: destroyed first, so its last collect() sees a live exchange.
     std::unique_ptr<HousekeepingThread> housekeeping_;
 
-    std::vector<float> scratch_; // one block of mono mix, sized in prepare()
-    TestTone tone_;
+    VoicePool pool_;
+    // Replaced snapshots still in use by voices (see the top of this file).
+    std::unique_ptr<const ProjectSnapshot*[]> held_;
+    std::size_t held_capacity_;
+    std::size_t held_count_ = 0;
+    std::uint32_t posted_voice_count_ = 0;
+
+    std::vector<float> mix_left_;  // one block of stereo mix, sized in prepare()
+    std::vector<float> mix_right_;
 
     double sample_rate_ = 0.0;
     std::uint32_t max_block_size_ = 0;

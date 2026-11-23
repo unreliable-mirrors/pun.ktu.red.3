@@ -29,12 +29,14 @@ pun_add_test_suite(tests_fast fast
     fast/engine_render_test.cpp
     fast/engine_isolation_test.cpp
     fast/offline_harness_test.cpp
+    fast/sampler_test.cpp
     fast/snapshot_exchange_test.cpp
     fast/spsc_queue_test.cpp
     fast/version_test.cpp)
 
 pun_add_test_suite(tests_slow slow
     slow/engine_render_stress_test.cpp
+    slow/sampler_stress_test.cpp
     slow/snapshot_exchange_stress_test.cpp
     slow/spsc_queue_stress_test.cpp)
 

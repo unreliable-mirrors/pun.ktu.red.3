@@ -1,6 +1,7 @@
 #include "support/offline_render.hpp"
 #include "support/realtime_stress.hpp"
 #include "support/signal_analysis.hpp"
+#include "support/test_samples.hpp"
 
 #include <pun/engine/engine.hpp>
 
@@ -59,11 +60,13 @@ TEST_CASE("long render with dense commands and concurrent snapshot swaps is real
 {
     constexpr std::int64_t frames = 48000 * 120; // 2 minutes
     const Script script = random_script(frames, 2024);
+    const auto sample = pun::test::a440_sample();
 
     AudioBuffer reference;
     {
         Engine engine;
         engine.prepare(48000.0, 512);
+        engine.publish(pun::test::sampler_snapshot(sample, 69));
         OfflineRenderOptions options;
         options.channels = 2;
         options.script = script;
@@ -82,11 +85,13 @@ TEST_CASE("long render with dense commands and concurrent snapshot swaps is real
         config.command_capacity = 8192;
         Engine engine(config);
         engine.prepare(48000.0, 512);
+        engine.publish(pun::test::sampler_snapshot(sample, 69));
 
         std::atomic<bool> done{false};
         std::thread publisher([&] {
             while (!done.load(std::memory_order_acquire)) {
-                engine.publish(std::make_unique<ProjectSnapshot>()); // gain 1: output unchanged
+                // Same sample and settings: output unchanged whenever the swap lands.
+                engine.publish(pun::test::sampler_snapshot(sample, 69));
                 published.fetch_add(1, std::memory_order_relaxed);
                 std::this_thread::yield();
             }
@@ -111,6 +116,7 @@ TEST_CASE("offline render runs much faster than real time", "[engine][benchmark]
 {
     Engine engine;
     engine.prepare(48000.0, 128);
+    pun::test::publish_a440(engine);
     OfflineRenderOptions options;
     options.channels = 2;
     options.blocks = BlockSizes::fixed(128);

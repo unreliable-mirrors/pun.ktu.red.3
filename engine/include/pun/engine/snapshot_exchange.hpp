@@ -100,6 +100,28 @@ public:
         return current_;
     }
 
+    // Reader thread only. Like acquire(), but the snapshot it replaces is
+    // not retired: it is handed to the caller through `replaced` (nullptr if
+    // nothing was replaced), who keeps using it as long as it needs to and
+    // then passes it to retire(). The caller must have room to hold it
+    // before calling. For readers whose work outlives a block (voices that
+    // keep playing a sample from the snapshot they started under).
+    [[nodiscard]] const T* acquire_keeping_replaced(const T*& replaced) noexcept
+    {
+        replaced = nullptr;
+        if (pending_.load(std::memory_order_relaxed) == nullptr) {
+            return current_;
+        }
+        replaced = current_;
+        current_ = pending_.exchange(nullptr, std::memory_order_acquire);
+        return current_;
+    }
+
+    // Reader thread only. Hands a snapshot obtained through
+    // acquire_keeping_replaced() to the collector. False if the retire queue
+    // is full: the caller keeps it and tries again later (never waits).
+    [[nodiscard]] bool retire(const T* snapshot) noexcept { return retired_.try_push(snapshot); }
+
     // Reader thread only: the snapshot the last acquire() returned.
     [[nodiscard]] const T* current() const noexcept { return current_; }
 

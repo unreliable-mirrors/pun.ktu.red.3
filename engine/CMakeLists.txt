@@ -8,7 +8,9 @@ add_library(engine STATIC
     src/audio_thread_guard.cpp
     src/housekeeping_thread.cpp
     src/engine.cpp
-    src/internal_clock.cpp)
+    src/internal_clock.cpp
+    src/sample.cpp
+    src/voice_pool.cpp)
 add_library(pun::engine ALIAS engine)
 
 target_include_directories(engine PUBLIC
