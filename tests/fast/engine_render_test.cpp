@@ -151,7 +151,7 @@ TEST_CASE("engine output is bit-identical for fixed and varying block sizes", "[
     // Transport changes happen at the same samples with the same values.
     const auto t_fixed = transport_events(fixed_events);
     const auto t_random = transport_events(random_events);
-    REQUIRE(t_fixed.size() == 5);
+    REQUIRE(t_fixed.size() == 6); // started, tempo, stopped, armed, tempo, started on the bar line
     REQUIRE(t_random.size() == t_fixed.size());
     for (std::size_t i = 0; i < t_fixed.size(); ++i) {
         CHECK(t_fixed[i].sample_time == t_random[i].sample_time);
@@ -160,6 +160,8 @@ TEST_CASE("engine output is bit-identical for fixed and varying block sizes", "[
     }
     CHECK(t_fixed[1].sample_time == 1001);
     CHECK(t_fixed[1].payload.transport.tempo_bpm == 97.5);
+    CHECK(t_fixed[3].payload.transport.armed);
+    CHECK(t_fixed[5].payload.transport.playing);
 }
 
 TEST_CASE("a command at offset k takes effect exactly at sample k", "[engine][timing]")

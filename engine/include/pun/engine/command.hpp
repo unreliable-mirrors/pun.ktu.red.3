@@ -52,7 +52,7 @@ struct SetParameterCommand {
 };
 
 struct TransportCommand {
-    TransportAction action; // start: play from the current position; stop: pause there
+    TransportAction action; // start: PLAY from bar 1 on the grid's next bar line; stop: stop at once (issue #30)
 };
 
 struct SetTempoCommand {

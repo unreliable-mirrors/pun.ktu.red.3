@@ -196,6 +196,9 @@ private:
     juce::Label tempo_label_;
     juce::TextEditor tempo_;
     juce::Label grid_readout_;
+    // Transport (issue #30): PLAY starts on the grid's next bar line, STOP at once.
+    juce::TextButton transport_play_{"PLAY"};
+    juce::TextButton transport_stop_{"STOP"};
 
     // STOP (issue #14): for the selected track.
     juce::TextButton stop_{"STOP"};

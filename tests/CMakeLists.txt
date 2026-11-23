@@ -50,6 +50,7 @@ pun_add_test_suite(tests_fast fast
     fast/tape_resume_test.cpp
     fast/tape_test.cpp
     fast/track_listen_test.cpp
+    fast/transport_test.cpp
     fast/trim_snap_test.cpp
     fast/version_test.cpp)
 

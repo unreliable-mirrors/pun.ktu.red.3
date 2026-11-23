@@ -28,7 +28,7 @@ enum class EventType : std::uint8_t {
     voice_count,
     cpu_load,
     playhead,  // once per engine block, at the block's first sample
-    transport, // the transport started, stopped or changed tempo
+    transport, // the transport armed, started, stopped or changed tempo (issue #30: armed = pending start)
     input_level, // per input channel, once per engine block that had inputs
     key_not_cached, // a note on a key with no pitch-cache copy, not sounded (issue #9, ADR 0027)
     key,            // the zone's key note: analysing, detected, unknown or set by hand (issue #12)
@@ -56,9 +56,10 @@ struct PlayheadEvent {
 };
 
 struct TransportEvent {
-    double tempo_bpm;
+    double tempo_bpm;             // the tempo asked for (from the grid's next beat on)
     std::uint32_t beats_per_bar;
     bool playing;
+    bool armed;                   // PLAY pressed, waiting for the grid's next bar line (issue #30)
 };
 
 struct InputLevelEvent {
@@ -312,10 +313,11 @@ struct Event {
     }
 
     [[nodiscard]] static constexpr Event make_transport(double tempo_bpm, std::uint32_t beats_per_bar,
-                                                        bool playing, std::int64_t sample_time = 0) noexcept
+                                                        bool playing, bool armed = false,
+                                                        std::int64_t sample_time = 0) noexcept
     {
         Event e{EventType::transport, sample_time, {}};
-        e.payload.transport = TransportEvent{tempo_bpm, beats_per_bar, playing};
+        e.payload.transport = TransportEvent{tempo_bpm, beats_per_bar, playing, armed};
         return e;
     }
 };

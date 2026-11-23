@@ -19,13 +19,17 @@
 
 namespace pun::engine {
 
-// Where the transport is, at one sample.
+// Where the transport is, at one sample. The transport follows the bar
+// grid (issue #30, ADR 0061): PLAY starts it on the grid's next bar line,
+// and while it plays its beat position is the grid's, counted from that bar
+// line, so bar lines and beats always coincide.
 struct TransportState {
-    std::int64_t sample_position = 0; // frames played since the transport origin
-    double beat_position = 0.0;       // quarter-note beats since the origin
-    double tempo_bpm = 120.0;         // quarter notes per minute
+    std::int64_t sample_position = 0; // frames played since the last start (held while stopped)
+    double beat_position = 0.0;       // quarter-note beats since the last start (held while stopped)
+    double tempo_bpm = 120.0;         // the tempo asked for: grid and transport follow it from the next beat
     std::uint32_t beats_per_bar = 4;  // time signature numerator (stub: always 4/4 for now)
     bool playing = false;
+    bool armed = false;               // PLAY pressed; starts on the grid's next bar line
 
     // Bars since the origin, fractional (bar 0 is the first bar).
     [[nodiscard]] constexpr double bar_position() const noexcept
@@ -92,7 +96,9 @@ public:
     // Audio thread. Transport requests from commands, at the exact sample the
     // command is due. Each returns true if the clock acted on it (the engine
     // then reports the change); a clock that follows an outside source may
-    // return false.
+    // return false. A start may only arm the transport (state().armed): the
+    // engine then reports the start when an advance() past a bar line turns
+    // it playing.
     virtual bool start() noexcept = 0;
     virtual bool stop() noexcept = 0;
     virtual bool set_tempo(double bpm) noexcept = 0;
@@ -100,18 +106,21 @@ public:
 
 // The engine's own transport: starts stopped at position 0, 120 BPM, 4/4.
 //
-// Beat position is computed from the sample position and the last tempo
-// change (anchor + elapsed samples * tempo), not accumulated per call, so it
-// is the same however the frames were split into blocks.
-//
 // Its bar grid starts with beat 0 (bar 0's bar line) at the first frame
 // after construction and runs on its own frame count, playing or not; it is
-// not reset by start, stop, locate or prepare (a new rate keeps its bar,
-// beat and phase). A set_tempo changes the transport tempo at once (as
-// before) and the grid's from the grid's next beat. Beat k falls on the
-// frame nearest  anchor frame + (k - anchor beat) x 60 x rate / tempo,
-// where the anchor is the beat the current tempo started on, so frames do
-// not drift and are the same for any block sizes.
+// not reset by start, stop or prepare (a new rate keeps its bar, beat and
+// phase). Beat k falls on the frame nearest
+// anchor frame + (k - anchor beat) x 60 x rate / tempo, where the anchor is
+// the beat the current tempo started on, so frames do not drift and are the
+// same for any block sizes.
+//
+// The transport follows the grid (issue #30, ADR 0061): it is the one source
+// of musical time. start() arms the transport, which starts playing at the
+// grid's next bar line (at once if the next frame is a bar line); while it
+// plays, its beat position is the grid's minus the bar line it started on,
+// so it is the same however the frames were split into blocks. A set_tempo
+// takes effect from the grid's next beat, for the grid and the transport
+// alike: the beat in progress keeps its length.
 class InternalClock final : public Clock {
 public:
     static constexpr double min_tempo_bpm = 1.0;
@@ -119,7 +128,7 @@ public:
 
     InternalClock() noexcept = default;
 
-    // A new rate keeps the beat position, tempo and play state; the sample
+    // A new rate keeps the beat positions, tempo and play state; the sample
     // position is rescaled so the same time in seconds has passed.
     void prepare(double sample_rate) override;
 
@@ -127,25 +136,24 @@ public:
     [[nodiscard]] GridState grid() const noexcept override;
     void advance(std::uint32_t frames) noexcept override;
 
-    // Start plays from the current position; stop pauses there. Both return
-    // false when the transport is already in that state.
+    // PLAY: arms the transport, which then starts from position 0 at the
+    // grid's next bar line; at once (not armed) when the next frame is a bar
+    // line. False while playing or already armed (PLAY again while armed
+    // stays armed). STOP: stops at once, holding the position for a
+    // readout; while armed it disarms. False when neither playing nor armed.
     bool start() noexcept override;
     bool stop() noexcept override;
 
-    // Takes effect from the next frame. Refuses values outside
+    // Takes effect from the grid's next beat (a request at a beat's own
+    // frame starts at that beat). Refuses values outside
     // [min_tempo_bpm, max_tempo_bpm] (and NaN).
     bool set_tempo(double bpm) noexcept override;
-
-    // Control thread while not rendering, or the audio thread: moves the
-    // transport to `sample_position` (beats follow at the current tempo).
-    void locate(std::int64_t sample_position) noexcept;
 
     [[nodiscard]] double sample_rate() const noexcept { return sample_rate_; }
 
 private:
-    [[nodiscard]] double beats_at(std::int64_t sample_position) const noexcept;
-    void reanchor() noexcept;
     [[nodiscard]] std::int64_t grid_beat_frame(std::int64_t beat) const noexcept;
+    void begin_playing(std::int64_t beat) noexcept;
 
     // The bar grid, in its own frames (every frame advanced, playing or not).
     std::int64_t grid_frame_ = 0;        // the next frame
@@ -158,12 +166,13 @@ private:
     double grid_pending_tempo_bpm_ = 120.0; // applies at the next beat
 
     double sample_rate_ = 48000.0;
-    std::int64_t position_ = 0;
-    std::int64_t anchor_position_ = 0;
-    double anchor_beat_ = 0.0;
-    double tempo_bpm_ = 120.0;
+    // The transport, on the grid.
+    std::int64_t position_ = 0;          // frames played since the last start
+    std::int64_t start_beat_ = 0;        // the grid beat (a bar line) the transport last started on
+    double stopped_beat_ = 0.0;          // the transport beat held while stopped
     std::uint32_t beats_per_bar_ = 4;
     bool playing_ = false;
+    bool armed_ = false;
 };
 
 } // namespace pun::engine

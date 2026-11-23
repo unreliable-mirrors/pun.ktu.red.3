@@ -143,6 +143,7 @@ void Engine::prepare(double sample_rate, std::uint32_t max_block_size)
     pool_.prepare(sample_rate); // held snapshots are no longer used: retired at the next block
     tempo_bpm_.store(clock_->state().tempo_bpm, std::memory_order_relaxed);
     beats_per_bar_.store(clock_->state().beats_per_bar, std::memory_order_relaxed);
+    transport_beat_position_.store(clock_->state().beat_position, std::memory_order_relaxed);
     grid_beat_position_.store(clock_->grid().beat_position, std::memory_order_relaxed);
     posted_voice_count_ = 0;
     voice_position_interval_ =
@@ -853,6 +854,9 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
     const TransportState at_start = clock_->state();
     tempo_bpm_.store(at_start.tempo_bpm, std::memory_order_relaxed);
     beats_per_bar_.store(at_start.beats_per_bar, std::memory_order_relaxed);
+    transport_beat_position_.store(at_start.beat_position, std::memory_order_relaxed);
+    transport_mode_.store(at_start.playing ? transport_playing : at_start.armed ? transport_armed : transport_stopped,
+                          std::memory_order_relaxed);
     grid_beat_position_.store(clock_->grid().beat_position, std::memory_order_relaxed);
     post(Event::make_playhead(at_start.sample_position, at_start.beat_position, sample_time_));
     post_input_levels(inputs, in_channels, out_offset, frames);
@@ -1180,7 +1184,7 @@ void Engine::apply(const Command& command, std::int64_t now) noexcept
 void Engine::post_transport(std::int64_t now) noexcept
 {
     const TransportState s = clock_->state();
-    post(Event::make_transport(s.tempo_bpm, s.beats_per_bar, s.playing, now));
+    post(Event::make_transport(s.tempo_bpm, s.beats_per_bar, s.playing, s.armed, now));
 }
 
 void Engine::advance_clock(std::uint32_t pos, std::uint32_t end) noexcept
@@ -1203,7 +1207,12 @@ void Engine::advance_clock(std::uint32_t pos, std::uint32_t end) noexcept
         if (armed_count_ > 0) {
             take_beat(g, sample_time_ + at); // the countdown, and the keep at the bar line
         }
+        // An armed transport starts on a bar line (issue #30): reported at its frame, after the beat.
+        const bool armed = g.next_beat_in_bar() == 0 && clock_->state().armed;
         clock_->advance(at + 1 - pos); // past the boundary's frame
+        if (armed && clock_->state().playing) {
+            post_transport(sample_time_ + at);
+        }
         pos = at + 1;
     }
     if (pos < end) {

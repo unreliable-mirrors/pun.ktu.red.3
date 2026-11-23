@@ -39,6 +39,8 @@
 //      boundary of the bar grid, which is posted as a beat event at its
 //      exact frame, playing or not (issue #19); a command due at a
 //      boundary's frame applies before the boundary is posted;
+//      An armed transport (PLAY, issue #30) starts on the grid's next bar
+//      line: a transport event at that frame, after the beat event;
 //   5b. monitor, master gain, listen buffers, track levels (tracks, below);
 //   6. sample_time += frames.
 //
@@ -522,6 +524,19 @@ public:
     {
         return grid_beat_position_.load(std::memory_order_relaxed);
     }
+    // Any thread: the transport (issue #30) at the first frame of the last
+    // block: its beat position since the last start (held while stopped),
+    // for a bar.beat song-position readout, and whether it plays or waits
+    // for the grid's next bar line. Exact changes come as transport events.
+    [[nodiscard]] double transport_beat_position() const noexcept
+    {
+        return transport_beat_position_.load(std::memory_order_relaxed);
+    }
+    enum TransportMode : std::uint8_t { transport_stopped, transport_armed, transport_playing };
+    [[nodiscard]] TransportMode transport_mode() const noexcept
+    {
+        return static_cast<TransportMode>(transport_mode_.load(std::memory_order_relaxed));
+    }
 
     // Control thread. Keys the pitch cache renders after the keys being
     // played (a stand-in for the keys in the track's clips; issue #9). B's
@@ -836,6 +851,8 @@ private:
     std::atomic<double> tempo_bpm_{120.0};
     std::atomic<std::uint32_t> beats_per_bar_{4};
     std::atomic<double> grid_beat_position_{0.0};
+    std::atomic<double> transport_beat_position_{0.0};
+    std::atomic<std::uint8_t> transport_mode_{transport_stopped};
 
     // Shaping (issue #11). Writer side of the snapshot exchanges: publish()
     // and the shapers' done callbacks, one at a time.

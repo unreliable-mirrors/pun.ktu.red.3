@@ -202,7 +202,15 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
     tempo_.onReturnKey = [this] { apply_tempo(); };
     tempo_.onFocusLost = [this] { apply_tempo(); };
     grid_readout_.setFont(mono);
-    for (auto* c : std::initializer_list<juce::Component*>{&tempo_label_, &tempo_, &grid_readout_}) {
+    // Transport (issue #30): PLAY starts on the grid's next bar line, STOP at once.
+    transport_play_.onClick = [this] {
+        (void)engine_.push_command(engine::Command::make_transport(engine::TransportAction::start));
+    };
+    transport_stop_.onClick = [this] {
+        (void)engine_.push_command(engine::Command::make_transport(engine::TransportAction::stop));
+    };
+    for (auto* c : std::initializer_list<juce::Component*>{&tempo_label_, &tempo_, &grid_readout_, &transport_play_,
+                                                          &transport_stop_}) {
         addAndMakeVisible(*c);
     }
 
@@ -464,6 +472,8 @@ void DeviceSetupComponent::resized()
         auto row = area.removeFromBottom(26);
         tempo_label_.setBounds(row.removeFromLeft(100));
         tempo_.setBounds(row.removeFromLeft(80).reduced(2, 0));
+        transport_play_.setBounds(row.removeFromLeft(70).reduced(2, 0));
+        transport_stop_.setBounds(row.removeFromLeft(70).reduced(2, 0));
         grid_readout_.setBounds(row.reduced(4, 0));
     }
     area.removeFromBottom(4);
@@ -850,6 +860,14 @@ void DeviceSetupComponent::update_grid_text()
     juce::String text;
     text << "Grid " << (whole / per_bar + 1) << "." << (whole % per_bar + 1) << "    "
          << juce::String(engine_.tempo_bpm(), 2) << " BPM " << per_bar << "/4";
+    // Song position (issue #30): 1-based bar.beat since PLAY, held after STOP.
+    const auto song = static_cast<juce::int64>(std::floor(std::max(0.0, engine_.transport_beat_position())));
+    const auto mode = engine_.transport_mode();
+    text << "    Song " << (song / per_bar + 1) << "." << (song % per_bar + 1) << " "
+         << (mode == engine::Engine::transport_playing ? "PLAYING"
+             : mode == engine::Engine::transport_armed ? "ARMED (next bar)"
+                                                         : "STOPPED");
+    transport_play_.setToggleState(mode != engine::Engine::transport_stopped, juce::dontSendNotification);
     grid_readout_.setText(text, juce::dontSendNotification);
 }
 

@@ -140,24 +140,24 @@ TEST_CASE("internal clock turns sample position and tempo into beats and bars", 
     }
 }
 
-TEST_CASE("internal clock start and stop pause and resume the position", "[clock]")
+TEST_CASE("internal clock start and stop: from bar 1 on a bar line, stopped at once", "[clock]")
 {
     InternalClock clock;
     clock.prepare(48000.0);
     CHECK_FALSE(clock.stop()); // already stopped
-    CHECK(clock.start());
+    CHECK(clock.start());      // the next frame is bar 0's bar line: plays at once
+    CHECK(clock.state().playing);
     CHECK_FALSE(clock.start());
     clock.advance(1000);
     CHECK(clock.stop());
     clock.advance(5000);
-    CHECK(clock.state().sample_position == 1000);
-    CHECK(clock.start());
-    clock.advance(24);
-    CHECK(clock.state().sample_position == 1024);
-
-    clock.locate(0);
-    CHECK(clock.state().sample_position == 0);
-    CHECK(clock.state().beat_position == 0.0);
+    CHECK(clock.state().sample_position == 1000); // held while stopped
+    CHECK(clock.state().beat_position == Catch::Approx(1000.0 / 24000.0).margin(1e-12));
+    CHECK(clock.start()); // mid-bar: armed until the next bar line (frame 96000)
+    CHECK(clock.state().armed);
+    clock.advance(96000 - 6000 + 24);
+    CHECK(clock.state().playing);
+    CHECK(clock.state().sample_position == 24); // from 0 again
 }
 
 TEST_CASE("internal clock beats do not depend on how time is split into blocks", "[clock]")
@@ -218,37 +218,34 @@ TEST_CASE("transport commands move the engine's clock at their exact sample", "[
     options.channels = 1;
     options.events = &events;
     options.script = {
-        {100, Command::make_transport(TransportAction::start)},
+        {0, Command::make_transport(TransportAction::start)}, // on bar 0's bar line: at once
         {1000, Command::make_transport(TransportAction::stop)},
         {1100, Command::make_set_tempo(90.0)},
-        {1280, Command::make_transport(TransportAction::start)},
+        {1280, Command::make_transport(TransportAction::start)}, // armed
     };
     (void)pun::test::render_offline(engine, 128 * 20, options);
 
     const auto changes = of_type(events, EventType::transport);
     REQUIRE(changes.size() == 4);
-    CHECK(changes[0].sample_time == 100);
+    CHECK(changes[0].sample_time == 0);
     CHECK(changes[0].payload.transport.playing);
     CHECK(changes[1].sample_time == 1000);
     CHECK_FALSE(changes[1].payload.transport.playing);
     CHECK(changes[2].sample_time == 1100);
     CHECK(changes[2].payload.transport.tempo_bpm == 90.0);
     CHECK(changes[3].sample_time == 1280);
+    CHECK(changes[3].payload.transport.armed);
+    CHECK_FALSE(changes[3].payload.transport.playing);
 
     const auto playheads = of_type(events, EventType::playhead);
     REQUIRE(playheads.size() == 20);
     CHECK(playheads[0].sample_time == 0);
     CHECK(playheads[0].payload.playhead.sample_position == 0);
     CHECK(playheads[1].sample_time == 128);
-    CHECK(playheads[1].payload.playhead.sample_position == 28); // started at 100
-    CHECK(playheads[8].payload.playhead.sample_position == 900); // stopped at 1000
-    CHECK(playheads[9].payload.playhead.sample_position == 900);
-    CHECK(playheads[10].sample_time == 1280);
-    CHECK(playheads[10].payload.playhead.sample_position == 900); // restarts exactly here
-    CHECK(playheads[11].payload.playhead.sample_position == 1028);
-    // 900 samples at 120 BPM, then 128 at 90 BPM.
-    const double beats = 900.0 * 2.0 / 48000.0 + 128.0 * 1.5 / 48000.0;
-    CHECK(playheads[11].payload.playhead.beat_position == Catch::Approx(beats).margin(1e-12));
+    CHECK(playheads[1].payload.playhead.sample_position == 128);
+    CHECK(playheads[8].payload.playhead.sample_position == 1000); // stopped at 1000
+    CHECK(playheads[11].payload.playhead.sample_position == 1000); // armed: held until the bar line
+    CHECK(playheads[11].payload.playhead.beat_position == Catch::Approx(1000.0 / 24000.0).margin(1e-12));
 }
 
 TEST_CASE("engine tempo gives the expected beats at several sample rates", "[clock][engine]")
