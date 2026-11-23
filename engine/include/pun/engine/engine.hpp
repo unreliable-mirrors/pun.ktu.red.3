@@ -201,6 +201,24 @@
 // while it plays, it starts at once, at the transport's phase (notes from
 // the current tick on; a note that would have started before is not
 // chased). Events: clip_note and clip_step (event.hpp).
+//
+// Launching (issue #33, ADR 0004, 0065): launch_clip() / launch_stop() take
+// effect at the next quantize point: the next bar line (the default), the
+// next beat, or at once (LaunchQuantize, clip.hpp). The quantize is the
+// clip's own (its contents), else the project's (set_launch_quantize()); for
+// a stop, the playing clip's. Quantize points are the grid's beat frames, so
+// a launch lands exactly on the beat event's frame at any block size. At the
+// point the track's clip (if any) stops (its notes off there) and the new
+// one starts from its tick 0 (the clip's tick 0 is the point's song tick).
+// Launching the clip that plays restarts it from its start at the point.
+// While the transport is stopped or armed a launch waits and starts with the
+// transport, on its bar line. A track has at most one launch (or stop)
+// pending: a new one replaces it; a stop while a launch is pending replaces
+// it with a stop of the playing clip, or, with nothing playing, cancels it.
+// When the transport stops, each playing clip is stopped and pending again,
+// so the next PLAY starts it from bar 1 (ADR 0063). play_clip() is the
+// direct set of issue #32: at once, at the transport's phase; it replaces a
+// pending launch. Events: clip_launch (pending, started, stopped, cancelled).
 
 #include <pun/engine/audio_thread_guard.hpp>
 #include <pun/engine/clip_store.hpp>
@@ -576,6 +594,30 @@ public:
     // the track is out of range. A clip id with no clip plays nothing.
     [[nodiscard]] bool play_clip(std::size_t track, ClipId clip);
     [[nodiscard]] bool stop_clip(std::size_t track) { return play_clip(track, no_clip); }
+    // Control thread (it pushes a command). Launches `clip` on the track at
+    // the next quantize point (see the top of this file): `quantize` project
+    // takes the clip's own, else the project's. False if the queue is full or
+    // the track is out of range.
+    [[nodiscard]] bool launch_clip(std::size_t track, ClipId clip,
+                                   LaunchQuantize quantize = LaunchQuantize::project);
+    // Stops the track's clip at the next quantize point (the playing clip's,
+    // or `quantize`); with nothing playing, cancels a pending launch.
+    [[nodiscard]] bool launch_stop(std::size_t track, LaunchQuantize quantize = LaunchQuantize::project)
+    {
+        return launch_clip(track, no_clip, quantize);
+    }
+    // Control thread. The project's launch quantize (bar by default; project
+    // means bar), used by clips that follow it. Taken when a launch is due.
+    void set_launch_quantize(LaunchQuantize quantize) noexcept
+    {
+        launch_quantize_.store(static_cast<std::uint8_t>(quantize == LaunchQuantize::project ? LaunchQuantize::bar
+                                                                                            : quantize),
+                               std::memory_order_relaxed);
+    }
+    [[nodiscard]] LaunchQuantize launch_quantize() const noexcept
+    {
+        return static_cast<LaunchQuantize>(launch_quantize_.load(std::memory_order_relaxed));
+    }
 
     // Control thread. Keys the pitch cache renders after the keys being
     // played (a stand-in for the keys in the track's clips; issue #9). B's
@@ -755,14 +797,25 @@ private:
         std::int64_t step = -1;     // the last step posted (-1: none)
         std::uint32_t sounding_count = 0;
         std::array<ClipVoice, 128> sounding{}; // one per pitch at most
+        // A launch (or stop: no_clip) waiting for its quantize point (issue #33).
+        bool pending = false;
+        bool pending_phase = false; // play_clip / the transport's start: join at the transport's phase
+        LaunchQuantize pending_quantize = LaunchQuantize::bar;
+        ClipId pending_clip = no_clip;
     };
     // Plays every track's clip at block frame `pos` (after its commands);
     // returns the frame (<= end) of the next clip event, where the render
     // must split.
     [[nodiscard]] std::uint32_t play_clips(std::uint32_t pos, std::uint32_t end) noexcept;
-    void set_clip(std::size_t track, ClipId clip, std::int64_t now) noexcept;
     // Every sounding note of the player off at `now`; it idles.
     void stop_player(std::size_t track, ClipPlayer& p, ClipId clip, std::int64_t now) noexcept;
+    // Launching (issue #33). Audio thread.
+    void launch(std::size_t track, ClipId clip, LaunchQuantize quantize, bool phase, std::int64_t now) noexcept;
+    // The playing clip stops (transport stopped) and waits to start with it again.
+    void park_player(std::size_t track, ClipPlayer& p, std::int64_t now) noexcept;
+    void post_launch(std::size_t track, ClipId clip, ClipLaunchKind kind, LaunchQuantize quantize,
+                     std::int64_t now) noexcept;
+    void count_players() noexcept;
     void clip_note_off(std::size_t track, ClipPlayer& p, std::uint32_t index, std::int64_t now) noexcept;
     void post_clip_step(std::size_t track, const ClipPlayer& p, std::uint32_t step, std::uint32_t steps,
                         std::int64_t now) noexcept;
@@ -911,7 +964,8 @@ private:
     ClipStore clip_store_;
     std::vector<ClipPlayer> players_; // one per track, made at construction (audio thread)
     const ClipSet* clips_now_ = nullptr; // this block's
-    std::uint32_t players_with_clip_ = 0;
+    std::uint32_t players_with_clip_ = 0; // tracks with a clip playing or a launch pending (issue #33)
+    std::atomic<std::uint8_t> launch_quantize_{static_cast<std::uint8_t>(LaunchQuantize::bar)};
 
     std::vector<float> mix_left_;  // one block of stereo mix, sized in prepare()
     std::vector<float> mix_right_;

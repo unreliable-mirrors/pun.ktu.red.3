@@ -72,6 +72,16 @@ enum class StepLength : std::uint8_t {
            step == StepLength::thirty_second_triplet;
 }
 
+// Launch quantize (issue #33, ADR 0004, 0056): where a launch or a stop
+// takes effect. A clip's own setting is `project` unless set: it then follows
+// the project's (Engine::set_launch_quantize; bar by default).
+enum class LaunchQuantize : std::uint8_t {
+    project,   // a clip's: follow the project's (as the project's own: bar)
+    bar,       // the next bar line (the default)
+    beat,      // the next beat
+    immediate, // at once (at the transport's start while it is stopped)
+};
+
 struct ClipNote {
     std::uint8_t pitch = 60;     // MIDI note 0..127
     ClipTick start = 0;          // ticks from the clip's start
@@ -91,6 +101,7 @@ struct ClipContents {
     std::uint32_t bars = 1;
     StepLength step = StepLength::sixteenth;
     std::vector<ClipNote> notes;
+    LaunchQuantize quantize = LaunchQuantize::project; // its launch quantize (issue #33)
 
     [[nodiscard]] ClipTick length_ticks() const noexcept { return bars * ticks_per_bar; }
     friend bool operator==(const ClipContents&, const ClipContents&) = default;
@@ -115,6 +126,7 @@ public:
     [[nodiscard]] const std::string& name() const noexcept { return contents_.name; }
     [[nodiscard]] std::uint32_t bars() const noexcept { return contents_.bars; }
     [[nodiscard]] StepLength step() const noexcept { return contents_.step; }
+    [[nodiscard]] LaunchQuantize quantize() const noexcept { return contents_.quantize; }
     [[nodiscard]] ClipTick length_ticks() const noexcept { return contents_.length_ticks(); }
     // Sorted by start, then pitch; same-pitch notes never overlap.
     [[nodiscard]] std::span<const ClipNote> notes() const noexcept { return contents_.notes; }

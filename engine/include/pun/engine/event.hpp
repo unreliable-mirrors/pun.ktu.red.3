@@ -40,6 +40,7 @@ enum class EventType : std::uint8_t {
     voice_position, // per sounding voice, at a fixed rate: where it reads in its sound (issue #16)
     clip_note,      // a playing clip sent a note on or off to its track, at its exact frame (issue #32)
     clip_step,      // a playing clip entered a step, or stopped playing (issue #32)
+    clip_launch,    // a clip launch or stop is pending, took effect, or was cancelled (issue #33)
 };
 
 struct VoiceCountEvent {
@@ -227,6 +228,31 @@ struct ClipStepEvent {
     bool playing;
 };
 
+// Launching (issue #33). A launch or a stop waits for its quantize point;
+// these say where it is, so the UI can blink a pending launch. Per track, at
+// the frame it happens:
+//   pending:   a launch of `clip` (0: a stop of the track's clip) waits for
+//              its quantize point. It replaces the track's earlier pending
+//              one (at most one per track).
+//   cancelled: the track's pending launch (or stop) of `clip` won't happen
+//              (a stop with nothing playing, a direct play_clip).
+//   started:   `clip` started playing on the track.
+//   stopped:   `clip` stopped playing on the track (a stop, a launch
+//              replacing it, the transport stopping).
+// At a quantize point where a launch replaces a clip: stopped (the old one,
+// after its note offs) then started (the new one, before its first notes).
+// When the transport stops, each playing clip is stopped and pending again
+// (it starts with the transport, as in ADR 0063), unless the track has
+// another launch pending.
+enum class ClipLaunchKind : std::uint8_t { pending, started, stopped, cancelled };
+
+struct ClipLaunchEvent {
+    std::uint32_t clip;   // ClipId (0 for a pending or cancelled stop)
+    std::uint8_t track;
+    ClipLaunchKind kind;
+    std::uint8_t quantize; // LaunchQuantize (clip.hpp) it waits for (pending; else 0)
+};
+
 struct Event {
     EventType type;
     std::int64_t sample_time;
@@ -246,6 +272,7 @@ struct Event {
         VoicePositionEvent voice_position;
         ClipNoteEvent clip_note;
         ClipStepEvent clip_step;
+        ClipLaunchEvent clip_launch;
     } payload;
 
     [[nodiscard]] static constexpr Event make_input_level(std::uint32_t channel, float peak,
@@ -354,6 +381,14 @@ struct Event {
     {
         Event e{EventType::clip_step, sample_time, {}};
         e.payload.clip_step = step;
+        return e;
+    }
+
+    [[nodiscard]] static constexpr Event make_clip_launch(const ClipLaunchEvent& launch,
+                                                          std::int64_t sample_time = 0) noexcept
+    {
+        Event e{EventType::clip_launch, sample_time, {}};
+        e.payload.clip_launch = launch;
         return e;
     }
 

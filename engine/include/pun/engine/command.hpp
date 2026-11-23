@@ -6,6 +6,7 @@
 // Read a Command by switching on `type` and then reading only the matching
 // member of `payload`. Build one with the make_* functions.
 
+#include <pun/engine/clip.hpp>
 #include <pun/engine/spsc_queue.hpp>
 
 #include <cstdint>
@@ -23,6 +24,7 @@ enum class CommandType : std::uint8_t {
     set_tempo,
     stop_take, // STOP on a track: arm, or keep at once while armed (issue #14)
     play_clip, // the clip a track plays, or none (issue #32)
+    launch_clip, // launch or stop a clip on a track, quantized (issue #33)
 };
 
 enum class TransportAction : std::uint8_t {
@@ -76,6 +78,16 @@ struct PlayClipCommand {
     std::uint8_t track;
 };
 
+// Launch a clip on a track, or stop the track's clip (clip 0), at the next
+// quantize point (issue #33; engine.hpp). quantize: a LaunchQuantize
+// (clip.hpp); project (0) takes the clip's own, else the project's, as they
+// are when the command is due.
+struct LaunchClipCommand {
+    std::uint32_t clip;     // ClipId; 0: stop
+    std::uint8_t track;
+    std::uint8_t quantize;  // LaunchQuantize
+};
+
 struct Command {
     CommandType type;
     // Sample-accurate timing (ADR 0003, 0016): delay in samples from the start
@@ -93,6 +105,7 @@ struct Command {
         SetTempoCommand set_tempo;
         StopTakeCommand stop_take;
         PlayClipCommand play_clip;
+        LaunchClipCommand launch_clip;
     } payload;
 
     [[nodiscard]] static constexpr Command make_note_on(std::uint8_t note, float velocity,
@@ -149,6 +162,15 @@ struct Command {
     {
         Command c{CommandType::play_clip, sample_offset, {}};
         c.payload.play_clip = PlayClipCommand{clip, track};
+        return c;
+    }
+
+    [[nodiscard]] static constexpr Command make_launch_clip(std::uint8_t track, std::uint32_t clip,
+                                                            LaunchQuantize quantize = LaunchQuantize::project,
+                                                            std::uint32_t sample_offset = 0) noexcept
+    {
+        Command c{CommandType::launch_clip, sample_offset, {}};
+        c.payload.launch_clip = LaunchClipCommand{clip, track, static_cast<std::uint8_t>(quantize)};
         return c;
     }
 };

@@ -13,8 +13,10 @@
 // of a kept take to the library folder (issue #15), and RECENT SOUNDS: every
 // kept take, newest first; picking a row loads it (issue #20), and OPEN
 // FILE... and dropping a WAV, AIFF or FLAC onto the window (issue #21), and
-// PLAY CLIP / STOP CLIP: a hard-coded test clip on the selected track, with
-// its step and sounding notes (issue #32). Message thread only; it drains
+// LAUNCH CLIP / STOP CLIP: a hard-coded test clip on the selected track,
+// launched and stopped at the project's launch quantize (bar, beat or now;
+// blinking while pending, issue #33), with its step and sounding notes
+// (issue #32). Message thread only; it drains
 // the engine's events.
 
 #include <pun/engine/engine.hpp>
@@ -65,6 +67,8 @@ struct EngineReadout {
         std::uint32_t step = 0;
         std::uint32_t steps = 0;
         std::array<bool, 128> sounding{};
+        bool pending = false;      // a launch or stop waits for its quantize point (issue #33)
+        bool pending_stop = false; // ... a stop
     };
     std::array<ClipShown, max_tracks> clip{};
 };
@@ -210,9 +214,10 @@ private:
     juce::TextButton transport_play_{"PLAY"};
     juce::TextButton transport_stop_{"STOP"};
     // Clips (issue #32): the selected track plays a hard-coded test clip.
-    juce::TextButton clip_play_{"PLAY CLIP"};
+    juce::TextButton clip_play_{"LAUNCH CLIP"}; // quantized (issue #33)
     juce::TextButton clip_stop_{"STOP CLIP"};
     engine::ClipId test_clip_ = engine::no_clip;
+    juce::ComboBox launch_quantize_; // the project's launch quantize (issue #33)
 
     // STOP (issue #14): for the selected track.
     juce::TextButton stop_{"STOP"};

@@ -30,6 +30,7 @@ pun_add_test_suite(tests_fast fast
     fast/audio_thread_guard_test.cpp
     fast/bar_grid_test.cpp
     fast/clip_test.cpp
+    fast/clip_launch_test.cpp
     fast/clip_play_test.cpp
     fast/clip_store_test.cpp
     fast/clock_test.cpp

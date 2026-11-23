@@ -9,6 +9,9 @@ namespace pun::engine {
 ClipContents normalize(ClipContents contents)
 {
     contents.bars = std::clamp<std::uint32_t>(contents.bars, 1, ClipContents::max_bars);
+    if (contents.quantize > LaunchQuantize::immediate) {
+        contents.quantize = LaunchQuantize::project; // not a setting: follow the project (issue #33)
+    }
     const ClipTick clip_end = contents.length_ticks();
 
     std::vector<ClipNote>& notes = contents.notes;

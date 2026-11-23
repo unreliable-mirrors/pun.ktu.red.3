@@ -233,10 +233,18 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
         }
         test_clip_ = engine_.clip_store().create(std::move(c));
     }
-    clip_play_.onClick = [this] { (void)engine_.play_clip(instrument_, test_clip_); };
-    clip_stop_.onClick = [this] { (void)engine_.stop_clip(instrument_); };
+    clip_play_.onClick = [this] { (void)engine_.launch_clip(instrument_, test_clip_); };
+    clip_stop_.onClick = [this] { (void)engine_.launch_stop(instrument_); };
+    launch_quantize_.addItem("Q: BAR", static_cast<int>(engine::LaunchQuantize::bar));
+    launch_quantize_.addItem("Q: BEAT", static_cast<int>(engine::LaunchQuantize::beat));
+    launch_quantize_.addItem("Q: NOW", static_cast<int>(engine::LaunchQuantize::immediate));
+    launch_quantize_.setSelectedId(static_cast<int>(engine_.launch_quantize()), juce::dontSendNotification);
+    launch_quantize_.onChange = [this] {
+        engine_.set_launch_quantize(static_cast<engine::LaunchQuantize>(launch_quantize_.getSelectedId()));
+    };
     for (auto* c : std::initializer_list<juce::Component*>{&tempo_label_, &tempo_, &grid_readout_, &transport_play_,
-                                                          &transport_stop_, &clip_play_, &clip_stop_}) {
+                                                          &transport_stop_, &clip_play_, &clip_stop_,
+                                                          &launch_quantize_}) {
         addAndMakeVisible(*c);
     }
 
@@ -502,6 +510,7 @@ void DeviceSetupComponent::resized()
         transport_stop_.setBounds(row.removeFromLeft(70).reduced(2, 0));
         clip_play_.setBounds(row.removeFromLeft(90).reduced(2, 0));
         clip_stop_.setBounds(row.removeFromLeft(90).reduced(2, 0));
+        launch_quantize_.setBounds(row.removeFromLeft(90).reduced(2, 0));
         grid_readout_.setBounds(row.reduced(4, 0));
     }
     area.removeFromBottom(4);
@@ -643,6 +652,19 @@ void DeviceSetupComponent::drain_events()
                 clip.playing = s.playing;
                 clip.step = s.step;
                 clip.steps = s.steps;
+            }
+            break;
+        }
+        case engine::EventType::clip_launch: {
+            const auto& l = e.payload.clip_launch;
+            if (l.track < EngineReadout::max_tracks) {
+                auto& clip = readout_.clip[l.track];
+                if (l.kind == engine::ClipLaunchKind::pending) {
+                    clip.pending = true;
+                    clip.pending_stop = l.clip == engine::no_clip;
+                } else if (l.kind != engine::ClipLaunchKind::stopped || clip.pending_stop) {
+                    clip.pending = false; // started, cancelled, or the pending stop happened
+                }
             }
             break;
         }
@@ -922,7 +944,13 @@ void DeviceSetupComponent::update_grid_text()
             }
         }
     }
-    clip_play_.setToggleState(clip.playing, juce::dontSendNotification);
+    // A pending launch or stop (issue #33) blinks its button until its quantize point.
+    const bool blink = (juce::Time::getMillisecondCounter() / 200u) % 2u == 0u;
+    if (clip.pending) {
+        text << (clip.pending_stop ? "    Clip stopping..." : "    Clip launching...");
+    }
+    clip_play_.setToggleState(clip.pending && !clip.pending_stop ? blink : clip.playing, juce::dontSendNotification);
+    clip_stop_.setToggleState(clip.pending && clip.pending_stop && blink, juce::dontSendNotification);
     transport_play_.setToggleState(mode != engine::Engine::transport_stopped, juce::dontSendNotification);
     grid_readout_.setText(text, juce::dontSendNotification);
 }

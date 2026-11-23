@@ -161,11 +161,19 @@ void Engine::prepare(double sample_rate, std::uint32_t max_block_size)
     take_limit_frames_ = static_cast<std::int64_t>(std::max(1.0, std::round(listen_seconds_ * sample_rate)));
     swallowed_.fill(false);
     note_track_.fill(0);
-    for (ClipPlayer& p : players_) { // the voices are reset: every clip idles, and starts with the transport
+    for (ClipPlayer& p : players_) { // the voices are reset: every clip waits, and starts with the transport
+        if (p.clip != no_clip && !p.pending) {
+            p.pending = true;
+            p.pending_phase = true;
+            p.pending_clip = p.clip;
+            p.pending_quantize = LaunchQuantize::bar;
+        }
+        p.clip = no_clip;
         p.started = false;
         p.sounding_count = 0;
         p.step = -1;
     }
+    count_players();
     schedule_count_ = 0;
     sample_time_ = 0;
     sample_rate_ = sample_rate;
@@ -1182,9 +1190,7 @@ void Engine::apply(const Command& command, std::int64_t now) noexcept
         if (changed && players_with_clip_ > 0 && !clock_->state().playing) {
             // STOP: every clip note off here; the clips start again with the transport.
             for (std::size_t t = 0; t < players_.size(); ++t) {
-                if (players_[t].started) {
-                    stop_player(t, players_[t], players_[t].clip, now);
-                }
+                park_player(t, players_[t], now);
             }
         }
         break;
@@ -1199,7 +1205,14 @@ void Engine::apply(const Command& command, std::int64_t now) noexcept
         break;
     case CommandType::play_clip:
         if (command.payload.play_clip.track < players_.size()) {
-            set_clip(command.payload.play_clip.track, command.payload.play_clip.clip, now);
+            launch(command.payload.play_clip.track, command.payload.play_clip.clip, LaunchQuantize::immediate,
+                   true, now);
+        }
+        break;
+    case CommandType::launch_clip:
+        if (command.payload.launch_clip.track < players_.size()) {
+            launch(command.payload.launch_clip.track, command.payload.launch_clip.clip,
+                   static_cast<LaunchQuantize>(command.payload.launch_clip.quantize), false, now);
         }
         break;
     }
@@ -1247,36 +1260,113 @@ void Engine::advance_clock(std::uint32_t pos, std::uint32_t end) noexcept
 // ---------------------------------------------------------------------------
 // Clips (issue #32; see engine.hpp).
 
+namespace {
+
+// The clip's keys, so tracks other than the selected one have copies to play.
+std::vector<std::uint8_t> clip_pitches(const ClipStore& store, ClipId clip)
+{
+    if (clip != no_clip) {
+        if (const auto c = store.get(clip)) {
+            return used_pitches(c->contents());
+        }
+    }
+    return {};
+}
+
+} // namespace
+
 bool Engine::play_clip(std::size_t track, ClipId clip)
 {
     if (track >= players_.size()) {
         return false;
     }
-    if (clip != no_clip) {
-        if (const auto c = clip_store_.get(clip)) {
-            // The clip's keys, so tracks other than the selected one have copies to play.
-            const std::vector<std::uint8_t> pitches = used_pitches(c->contents());
-            request_pitch_keys(track, pitches);
-        }
+    if (const std::vector<std::uint8_t> pitches = clip_pitches(clip_store_, clip); !pitches.empty()) {
+        request_pitch_keys(track, pitches);
     }
     return push_command(Command::make_play_clip(static_cast<std::uint8_t>(track), clip));
 }
 
-void Engine::set_clip(std::size_t track, ClipId clip, std::int64_t now) noexcept
+bool Engine::launch_clip(std::size_t track, ClipId clip, LaunchQuantize quantize)
+{
+    if (track >= players_.size()) {
+        return false;
+    }
+    if (const std::vector<std::uint8_t> pitches = clip_pitches(clip_store_, clip); !pitches.empty()) {
+        request_pitch_keys(track, pitches);
+    }
+    return push_command(Command::make_launch_clip(static_cast<std::uint8_t>(track), clip, quantize));
+}
+
+void Engine::count_players() noexcept
+{
+    std::uint32_t n = 0;
+    for (const ClipPlayer& p : players_) {
+        n += p.clip != no_clip || p.pending ? 1u : 0u;
+    }
+    players_with_clip_ = n;
+}
+
+void Engine::post_launch(std::size_t track, ClipId clip, ClipLaunchKind kind, LaunchQuantize quantize,
+                         std::int64_t now) noexcept
+{
+    post(Event::make_clip_launch(
+        ClipLaunchEvent{clip, static_cast<std::uint8_t>(track), kind, static_cast<std::uint8_t>(quantize)}, now));
+}
+
+void Engine::launch(std::size_t track, ClipId clip, LaunchQuantize quantize, bool phase, std::int64_t now) noexcept
 {
     ClipPlayer& p = players_[track];
-    if (p.clip == clip) {
-        return; // the same clip again keeps playing
+    const auto cancel = [&] {
+        if (p.pending) {
+            p.pending = false;
+            post_launch(track, p.pending_clip, ClipLaunchKind::cancelled, LaunchQuantize::project, now);
+            count_players();
+        }
+    };
+    if (phase && clip != no_clip && clip == p.clip) {
+        cancel(); // play_clip of the clip that plays: it keeps playing (ADR 0063)
+        return;
     }
-    stop_player(track, p, p.clip, now);
-    if (p.clip != no_clip) {
-        --players_with_clip_;
+    if (clip == no_clip && p.clip == no_clip) {
+        cancel(); // a stop with nothing playing: only the pending launch goes
+        return;
     }
-    if (clip != no_clip) {
-        ++players_with_clip_;
+    if (quantize == LaunchQuantize::project || quantize > LaunchQuantize::immediate) {
+        // The clip's own (a stop: the playing clip's), else the project's.
+        const Clip* c = clips_now_ != nullptr ? clips_now_->find(clip != no_clip ? clip : p.clip) : nullptr;
+        quantize = c != nullptr ? c->quantize() : LaunchQuantize::project;
+        if (quantize == LaunchQuantize::project || quantize > LaunchQuantize::immediate) {
+            quantize = launch_quantize();
+        }
     }
-    p.clip = clip;
-    p.origin = 0; // phase from the transport (launch quantize: issue #33)
+    p.pending = true;
+    p.pending_phase = phase;
+    p.pending_clip = clip;
+    p.pending_quantize = quantize;
+    count_players();
+    post_launch(track, clip, ClipLaunchKind::pending, quantize, now);
+}
+
+void Engine::park_player(std::size_t track, ClipPlayer& p, std::int64_t now) noexcept
+{
+    if (p.clip == no_clip) {
+        return;
+    }
+    const ClipId was = p.clip;
+    stop_player(track, p, was, now);
+    post_launch(track, was, ClipLaunchKind::stopped, LaunchQuantize::project, now);
+    p.clip = no_clip;
+    if (p.pending && p.pending_clip == no_clip) {
+        p.pending = false; // a pending stop: done
+    } else if (!p.pending) {
+        // It starts again with the transport (on its bar line), from its start.
+        p.pending = true;
+        p.pending_phase = true;
+        p.pending_clip = was;
+        p.pending_quantize = LaunchQuantize::bar;
+        post_launch(track, was, ClipLaunchKind::pending, LaunchQuantize::bar, now);
+    }
+    count_players();
 }
 
 void Engine::clip_note_off(std::size_t track, ClipPlayer& p, std::uint32_t index, std::int64_t now) noexcept
@@ -1335,9 +1425,7 @@ std::uint32_t Engine::play_clips(std::uint32_t pos, std::uint32_t end) noexcept
     const bool rolling = s.playing || (s.armed && at_beat && g.next_beat_in_bar() == 0);
     if (!rolling) {
         for (std::size_t t = 0; t < players_.size(); ++t) {
-            if (players_[t].started) {
-                stop_player(t, players_[t], players_[t].clip, now);
-            }
+            park_player(t, players_[t], now); // (a clock whose transport stopped on its own)
         }
         // Armed: be back at each beat to start on the bar line.
         if (s.armed && g.frames_to_next_beat > 0 && g.frames_to_next_beat < static_cast<std::int64_t>(end - pos)) {
@@ -1367,9 +1455,43 @@ std::uint32_t Engine::play_clips(std::uint32_t pos, std::uint32_t end) noexcept
         tick_first = beat * tpb + (into - 1) * tpb / length + 1;
     }
 
+    // Quantize points (issue #33): the grid's beat frames (a bar line: beat 0
+    // of a bar). The transport's start is one (it starts on a bar line).
+    const bool at_bar = at_beat && g.next_beat_in_bar() == 0;
+    const auto due = [&](const ClipPlayer& p) {
+        if (p.pending_phase || p.pending_quantize == LaunchQuantize::immediate) {
+            return true;
+        }
+        return p.pending_quantize == LaunchQuantize::beat ? at_beat : at_bar;
+    };
+
     std::int64_t next_event = std::numeric_limits<std::int64_t>::max();
+    bool waiting = false; // a launch waits for a later beat
+    bool changed = false;
     for (std::size_t t = 0; t < players_.size(); ++t) {
         ClipPlayer& p = players_[t];
+        if (p.pending) {
+            if (due(p)) {
+                // The launch (or stop) takes effect here: the clip playing
+                // stops (its notes off), the new one starts at its tick 0
+                // (play_clip, the transport's start: at the transport's phase).
+                p.pending = false;
+                changed = true;
+                if (p.clip != no_clip) {
+                    const ClipId was = p.clip;
+                    stop_player(t, p, was, now);
+                    post_launch(t, was, ClipLaunchKind::stopped, LaunchQuantize::project, now);
+                }
+                p.clip = p.pending_clip;
+                p.started = false;
+                if (p.clip != no_clip) {
+                    p.origin = p.pending_phase ? 0 : tick_first;
+                    post_launch(t, p.clip, ClipLaunchKind::started, LaunchQuantize::project, now);
+                }
+            } else {
+                waiting = true;
+            }
+        }
         if (p.clip == no_clip) {
             continue;
         }
@@ -1451,7 +1573,9 @@ std::uint32_t Engine::play_clips(std::uint32_t pos, std::uint32_t end) noexcept
         const std::int64_t c_now = clip_mod(tick_now - p.origin, len);
         const auto step_ticks = static_cast<std::int64_t>(ticks_per_step(clip->step()));
         const std::int64_t step = c_now / step_ticks;
-        if (step != p.step) {
+        // (Launched at once on a frame no tick falls on: its first step is
+        // posted at its tick 0's frame, not the last step's now.)
+        if (step != p.step && tick_now >= p.origin) {
             p.step = step;
             post_clip_step(t, p, static_cast<std::uint32_t>(step), static_cast<std::uint32_t>(len / step_ticks), now);
         }
@@ -1469,12 +1593,17 @@ std::uint32_t Engine::play_clips(std::uint32_t pos, std::uint32_t end) noexcept
         }
     }
 
-    if (next_event == std::numeric_limits<std::int64_t>::max()) {
+    if (changed) {
+        count_players();
+    }
+    if (next_event == std::numeric_limits<std::int64_t>::max() && !waiting) {
         return end;
     }
     std::int64_t frames_to = 0;
     if (at_beat) {
         frames_to = 1; // the next beat's length is known once its first frame is rendered
+    } else if (next_event == std::numeric_limits<std::int64_t>::max()) {
+        frames_to = g.frames_to_next_beat; // only a launch waiting: its next chance
     } else if (next_event <= (beat + 1) * tpb) {
         const std::int64_t q = next_event - beat * tpb;
         frames_to = (q * length + tpb - 1) / tpb - into; // >= 1: next_event > tick_now
