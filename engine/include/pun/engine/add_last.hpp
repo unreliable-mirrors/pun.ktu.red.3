@@ -9,7 +9,10 @@
 // with the buffer and the clip store.
 //
 // The window. It is one clip length long and ends at the bar line just
-// passed at the press (a bar line exactly at the press counts as passed):
+// passed at the press (a bar line exactly at the press counts as passed),
+// or, for a press during the last beat of a bar, at the coming bar line, so
+// that bar is included (ADR 0071; only the notes played up to the press are
+// there to take):
 //   - while the clip plays on the track, the clip's own bars: bar lines
 //     every bar from the grid beat where the clip's tick 0 last started
 //     (its origin), and a played note lands at its position in the clip's
@@ -74,7 +77,7 @@ struct AddLastResult {
 // Grid beats.
 struct AddLastWindow {
     double from_beat = 0.0;   // the window's start (the end minus the clip's length)
-    double to_beat = 0.0;     // its end: the bar line just passed
+    double to_beat = 0.0;     // its end: the bar line just passed (the coming one in a bar's last beat)
     double anchor_beat = 0.0; // a grid beat where clip tick 0 falls (the origin, or from_beat)
     double press_beat = 0.0;  // the press: where a held note ends
 };

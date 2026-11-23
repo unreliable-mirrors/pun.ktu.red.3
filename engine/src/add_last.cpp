@@ -30,7 +30,11 @@ AddLastWindow add_last_window(double press_beat, std::uint32_t bars, bool playin
     const double base = playing ? origin_beat : 0.0;
     AddLastWindow w;
     w.press_beat = press_beat;
-    w.to_beat = base + std::floor((press_beat - base) / bar_beats + epsilon) * bar_beats;
+    double bar = std::floor((press_beat - base) / bar_beats + epsilon); // the bar line just passed
+    if (press_beat - base - bar * bar_beats >= bar_beats - 1.0 - epsilon) {
+        bar += 1.0; // pressed in the bar's last beat: the coming bar line (ADR 0071)
+    }
+    w.to_beat = base + bar * bar_beats;
     w.from_beat = w.to_beat - static_cast<double>(bars) * bar_beats;
     w.anchor_beat = playing ? origin_beat : w.from_beat;
     return w;
