@@ -603,6 +603,10 @@ public:
     bool set_track_fx_param(std::size_t track, std::size_t slot, std::size_t index, float value);
     // Chain BYPASS: the effects keep running, the track hears its bus dry.
     bool set_track_fx_bypass(std::size_t track, bool on);
+    // A scene launch (issue #43; scenes will call it): the track's effects
+    // restart() from the next block (TREMOLO: its phase, if its On Scene
+    // Launch is on). False for a track out of range.
+    bool restart_track_fx(std::size_t track);
     // Any thread but the audio thread. Empty for a track out of range.
     [[nodiscard]] FxChainStatus track_fx(std::size_t track) const;
     // The track's chain (tests; nullptr out of range).

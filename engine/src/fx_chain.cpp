@@ -279,6 +279,9 @@ FxChainStatus FxChain::status() const
     for (std::size_t i = 0; i < fx_slot_count; ++i) {
         if (const auto& u = slots_[i]) {
             s.slots[i] = {u->type, u->on.load(std::memory_order_relaxed), u->mix.load(std::memory_order_relaxed)};
+            for (std::size_t k = 0; k < effect_param_count; ++k) {
+                s.slots[i].params.values[k] = u->params[k].load(std::memory_order_relaxed);
+            }
         }
     }
     return s;
@@ -510,7 +513,8 @@ void FxChain::run_chain(float* left, float* right, std::uint32_t frames, FxScrat
     blend(right, nr, xfade_, frames);
 }
 
-bool FxChain::process(float* left, float* right, std::uint32_t frames, bool has_input, FxScratch& scratch) noexcept
+bool FxChain::process(float* left, float* right, std::uint32_t frames, bool has_input, FxScratch& scratch,
+                      const EffectTime& time) noexcept
 {
     // Structure: a finished change hands its old snapshot to the collector
     // (retried if its queue is full); then a newer snapshot may start one.
@@ -531,11 +535,33 @@ bool FxChain::process(float* left, float* right, std::uint32_t frames, bool has_
     if (run_count_ == 0 && !crossfading_) { // empty: nothing to do
         bypass_ramp_.jump(bypass_target);
         settle_next_ = false;
+        restarts_seen_ = restart_requests_.load(std::memory_order_relaxed); // nothing to restart
         return has_input;
     }
 
     // Block start: settings and parameters.
     bypass_ramp_.go(bypass_target, fade_frames_);
+    // The grid's time to every effect (issue #43), then a scene launch's
+    // restart (which may anchor to it).
+    const std::uint32_t restarts = restart_requests_.load(std::memory_order_relaxed);
+    const bool restart = restarts != restarts_seen_;
+    restarts_seen_ = restarts;
+    const auto timed = [&](FxUnit& u) noexcept {
+        for (auto& e : u.instance) {
+            e->set_time(time);
+            if (restart) {
+                e->restart();
+            }
+        }
+    };
+    for (std::size_t i = 0; i < run_count_; ++i) {
+        timed(*run_[i]);
+    }
+    for (std::size_t i = 0; i < old_count_; ++i) {
+        if (!contains(run_, run_count_, old_[i])) {
+            timed(*old_[i]);
+        }
+    }
     std::uint32_t tail = 0;
     for (std::size_t i = 0; i < run_count_; ++i) {
         FxUnit& u = *run_[i];

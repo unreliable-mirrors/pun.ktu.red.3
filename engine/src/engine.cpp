@@ -378,6 +378,15 @@ bool Engine::set_track_fx_bypass(std::size_t track, bool on)
     return true;
 }
 
+bool Engine::restart_track_fx(std::size_t track)
+{
+    if (track >= track_count_) {
+        return false;
+    }
+    fx_[track]->restart();
+    return true;
+}
+
 FxChainStatus Engine::track_fx(std::size_t track) const
 {
     return track < track_count_ ? fx_[track]->status() : FxChainStatus{};
@@ -1016,7 +1025,8 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
     transport_beat_position_.store(at_start.beat_position, std::memory_order_relaxed);
     transport_mode_.store(at_start.playing ? transport_playing : at_start.armed ? transport_armed : transport_stopped,
                           std::memory_order_relaxed);
-    grid_beat_position_.store(clock_->grid().beat_position, std::memory_order_relaxed);
+    const double block_beat = clock_->grid().beat_position; // the grid at the block's first frame
+    grid_beat_position_.store(block_beat, std::memory_order_relaxed);
     post(Event::make_playhead(at_start.sample_position, at_start.beat_position, sample_time_));
     post_input_levels(inputs, in_channels, out_offset, frames);
     post_voice_positions();
@@ -1078,8 +1088,11 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
     // TRACK FX (issue #42): each bus through its chain, in place, before
     // its channel. An empty chain leaves the bus alone; a chain with a tail
     // may sound on a silent bus.
+    // Synced effects follow the grid over the block (issue #43).
+    const EffectTime fx_time{block_beat,
+                             frames > 0 ? (clock_->grid().beat_position - block_beat) / frames : 0.0};
     for (std::size_t t = 0; t < track_count_; ++t) {
-        if (fx_[t]->process(bus(t, 0), bus(t, 1), frames, bus_used_[t] != 0, fx_scratch_)) {
+        if (fx_[t]->process(bus(t, 0), bus(t, 1), frames, bus_used_[t] != 0, fx_scratch_, fx_time)) {
             bus_used_[t] = 1;
         }
     }

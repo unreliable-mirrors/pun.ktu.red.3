@@ -248,10 +248,22 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
         fx_slots_[s].onClick = [this, s] {
             const auto track = static_cast<std::size_t>(track_.getSelectedId() - 1);
             const auto status = engine_.track_fx(track);
+            fx_edit_slot_ = s;
             if (juce::ModifierKeys::currentModifiers.isPopupMenu()) {
                 (void)engine_.remove_track_fx(track, s);
             } else if (status.slots[s].type == engine::EffectType::none) {
-                (void)engine_.set_track_fx(track, s, engine::EffectType::pass_through);
+                // + ADD: which effect (issue #43).
+                juce::PopupMenu menu;
+                menu.addItem(static_cast<int>(engine::EffectType::tremolo), "TREMOLO");
+                menu.addItem(static_cast<int>(engine::EffectType::pass_through), "TEST");
+                menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&fx_slots_[s]),
+                                   [this, track, s](int chosen) {
+                                       if (chosen > 0) {
+                                           (void)engine_.set_track_fx(track, s,
+                                                                      static_cast<engine::EffectType>(chosen));
+                                       }
+                                       update_fx_controls();
+                                   });
             } else {
                 (void)engine_.set_track_fx_on(track, s, !status.slots[s].on);
             }
@@ -264,6 +276,76 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
                                           fx_bypass_.getToggleState());
     };
     addAndMakeVisible(fx_bypass_);
+    // TREMOLO (issue #43): the edited slot's parameters.
+    {
+        using T = engine::TremoloEffect;
+        trem_label_.setFont(mono);
+        for (int d = 0; d < T::division_count; ++d) {
+            for (int f = 0; f < T::feel_count; ++f) {
+                trem_rate_.addItem(T::division_name(d, f), 1 + d * T::feel_count + f);
+            }
+        }
+        const int free_id = 1 + T::division_count * T::feel_count;
+        trem_rate_.addItem("FREE", free_id);
+        trem_rate_.onChange = [this, free_id] {
+            const int id = trem_rate_.getSelectedId();
+            if (id <= 0) {
+                return;
+            }
+            if (id == free_id) {
+                set_tremolo_param(T::rate_mode, 1.0f);
+            } else {
+                set_tremolo_param(T::rate_mode, 0.0f);
+                set_tremolo_param(T::division, static_cast<float>((id - 1) / T::feel_count));
+                set_tremolo_param(T::feel, static_cast<float>((id - 1) % T::feel_count));
+            }
+            update_tremolo_controls();
+        };
+        trem_hz_.setRange(T::min_hz, T::max_hz, 0.01);
+        trem_hz_.setSkewFactorFromMidPoint(2.0);
+        trem_hz_.setTextValueSuffix(" Hz");
+        trem_hz_.onValueChange = [this] { set_tremolo_param(T::free_hz, static_cast<float>(trem_hz_.getValue())); };
+        trem_depth_.setRange(0.0, 100.0, 1.0);
+        trem_depth_.setTextValueSuffix("% depth");
+        trem_depth_.onValueChange = [this] {
+            set_tremolo_param(T::depth, static_cast<float>(trem_depth_.getValue() / 100.0));
+        };
+        trem_shape_.addItem("SINE", 1 + T::sine);
+        trem_shape_.addItem("TRIANGLE", 1 + T::triangle);
+        trem_shape_.addItem("SQUARE", 1 + T::square);
+        trem_shape_.addItem("SAW UP", 1 + T::saw_up);
+        trem_shape_.addItem("SAW DOWN", 1 + T::saw_down);
+        trem_shape_.onChange = [this] {
+            if (trem_shape_.getSelectedId() > 0) {
+                set_tremolo_param(T::shape, static_cast<float>(trem_shape_.getSelectedId() - 1));
+            }
+        };
+        trem_stereo_.setRange(0.0, T::max_stereo_degrees, 1.0);
+        trem_stereo_.setTextValueSuffix(" deg st");
+        trem_stereo_.onValueChange = [this] {
+            set_tremolo_param(T::stereo_phase, static_cast<float>(trem_stereo_.getValue()));
+        };
+        trem_mix_.setRange(0.0, 100.0, 1.0);
+        trem_mix_.setTextValueSuffix("% mix");
+        trem_mix_.onValueChange = [this] {
+            (void)engine_.set_track_fx_mix(static_cast<std::size_t>(track_.getSelectedId() - 1), fx_edit_slot_,
+                                           static_cast<float>(trem_mix_.getValue() / 100.0));
+        };
+        trem_launch_.onClick = [this] {
+            set_tremolo_param(T::on_scene_launch, trem_launch_.getToggleState() ? 1.0f : 0.0f);
+        };
+        trem_restart_.onClick = [this] {
+            (void)engine_.restart_track_fx(static_cast<std::size_t>(track_.getSelectedId() - 1));
+        };
+        for (auto* s : {&trem_hz_, &trem_depth_, &trem_stereo_, &trem_mix_}) {
+            s->setTextBoxStyle(juce::Slider::TextBoxRight, false, 84, 22);
+        }
+        for (auto* c : std::initializer_list<juce::Component*>{&trem_label_, &trem_rate_, &trem_hz_, &trem_depth_,
+                                                              &trem_shape_, &trem_stereo_, &trem_mix_,
+                                                              &trem_launch_, &trem_restart_}) {
+            addAndMakeVisible(*c);
+        }
+    }
     update_track_controls();
 
     // Tempo (issue #19): a set_tempo command; the grid moves from its next beat.
@@ -613,6 +695,18 @@ void DeviceSetupComponent::resized()
             slot.setBounds(row.removeFromLeft(110).reduced(2, 0));
         }
         fx_bypass_.setBounds(row.removeFromLeft(100).reduced(2, 0));
+    }
+    {
+        auto row = area.removeFromBottom(26); // the edited slot's tremolo (issue #43)
+        trem_label_.setBounds(row.removeFromLeft(80));
+        trem_rate_.setBounds(row.removeFromLeft(80).reduced(2, 0));
+        trem_hz_.setBounds(row.removeFromLeft(170).reduced(2, 0));
+        trem_depth_.setBounds(row.removeFromLeft(160).reduced(2, 0));
+        trem_shape_.setBounds(row.removeFromLeft(100).reduced(2, 0));
+        trem_stereo_.setBounds(row.removeFromLeft(170).reduced(2, 0));
+        trem_mix_.setBounds(row.removeFromLeft(160).reduced(2, 0));
+        trem_launch_.setBounds(row.removeFromLeft(100).reduced(2, 0));
+        trem_restart_.setBounds(row.removeFromLeft(80).reduced(2, 0));
     }
     library_readout_.setBounds(area.removeFromBottom(22).reduced(4, 0));
     {
@@ -1053,6 +1147,44 @@ void DeviceSetupComponent::update_fx_controls()
                                        : juce::String(engine::effect_type_name(slot.type)) + (slot.on ? " ON" : " OFF"));
     }
     fx_bypass_.setToggleState(fx.bypass, juce::dontSendNotification);
+    update_tremolo_controls();
+}
+
+void DeviceSetupComponent::set_tremolo_param(std::size_t index, float value)
+{
+    (void)engine_.set_track_fx_param(static_cast<std::size_t>(track_.getSelectedId() - 1), fx_edit_slot_, index,
+                                     value); // issue #43
+}
+
+void DeviceSetupComponent::update_tremolo_controls()
+{
+    using T = engine::TremoloEffect;
+    const auto fx = engine_.track_fx(static_cast<std::size_t>(track_.getSelectedId() - 1));
+    const auto& slot = fx.slots[std::min<std::size_t>(fx_edit_slot_, fx.slots.size() - 1)];
+    const bool tremolo = slot.type == engine::EffectType::tremolo;
+    trem_label_.setText(tremolo ? "TREM " + juce::String(static_cast<int>(fx_edit_slot_) + 1) : juce::String("TREM -"),
+                        juce::dontSendNotification);
+    for (auto* c : std::initializer_list<juce::Component*>{&trem_rate_, &trem_hz_, &trem_depth_, &trem_shape_,
+                                                          &trem_stereo_, &trem_mix_, &trem_launch_, &trem_restart_}) {
+        c->setEnabled(tremolo);
+    }
+    if (!tremolo) {
+        return;
+    }
+    const auto& v = slot.params.values;
+    const bool free = v[T::rate_mode] >= 0.5f;
+    const int division = std::clamp(static_cast<int>(std::lround(v[T::division])), 0, T::division_count - 1);
+    const int feel = std::clamp(static_cast<int>(std::lround(v[T::feel])), 0, T::feel_count - 1);
+    trem_rate_.setSelectedId(free ? 1 + T::division_count * T::feel_count : 1 + division * T::feel_count + feel,
+                             juce::dontSendNotification);
+    trem_hz_.setValue(static_cast<double>(v[T::free_hz]), juce::dontSendNotification);
+    trem_hz_.setEnabled(free);
+    trem_depth_.setValue(static_cast<double>(v[T::depth]) * 100.0, juce::dontSendNotification);
+    trem_shape_.setSelectedId(1 + std::clamp(static_cast<int>(std::lround(v[T::shape])), 0, T::shape_count - 1),
+                              juce::dontSendNotification);
+    trem_stereo_.setValue(static_cast<double>(v[T::stereo_phase]), juce::dontSendNotification);
+    trem_mix_.setValue(static_cast<double>(slot.mix) * 100.0, juce::dontSendNotification);
+    trem_launch_.setToggleState(v[T::on_scene_launch] >= 0.5f, juce::dontSendNotification);
 }
 
 void DeviceSetupComponent::update_channel_text()

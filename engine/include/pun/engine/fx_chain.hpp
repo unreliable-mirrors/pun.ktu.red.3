@@ -132,6 +132,7 @@ struct FxSlotStatus {
     EffectType type = EffectType::none;
     bool on = false;
     float mix = 0.0f;
+    EffectParams params{}; // the effect's parameters (issue #43)
 };
 
 struct FxChainStatus {
@@ -168,6 +169,10 @@ public:
     bool set_param(std::size_t slot, std::size_t index, float value);
     void set_bypass(bool on) noexcept { bypass_.store(on, std::memory_order_relaxed); }
     [[nodiscard]] bool bypassed() const noexcept { return bypass_.load(std::memory_order_relaxed); }
+    // Any thread (issue #43): a scene launch. From the next block, every
+    // effect in the chain is restart()ed (each decides what that means;
+    // TREMOLO restarts its phase if its On Scene Launch is on).
+    void restart() noexcept { restart_requests_.fetch_add(1, std::memory_order_relaxed); }
     [[nodiscard]] FxChainStatus status() const;
     // The unit in `slot` (tests): its settings and instances.
     [[nodiscard]] std::shared_ptr<FxUnit> unit(std::size_t slot) const;
@@ -180,9 +185,12 @@ public:
     std::size_t collect() { return exchange_.collect(); }
 
     // Audio thread: one block of the bus, in place. `has_input`: the bus
-    // has sound this block (else it holds silence). Returns true if the bus
-    // may hold sound after it (input, or an effect's tail).
-    bool process(float* left, float* right, std::uint32_t frames, bool has_input, FxScratch& scratch) noexcept;
+    // has sound this block (else it holds silence). `time`: the grid over
+    // the block (issue #43), given to every effect at the block's start.
+    // Returns true if the bus may hold sound after it (input, or an
+    // effect's tail).
+    bool process(float* left, float* right, std::uint32_t frames, bool has_input, FxScratch& scratch,
+                 const EffectTime& time = {}) noexcept;
 
     // Audio thread (tests): effects in the running order, with those
     // fading out; a move crossfade in progress.
@@ -210,6 +218,7 @@ private:
 
     SnapshotExchange<FxChainSnapshot> exchange_;
     std::atomic<bool> bypass_{false};
+    std::atomic<std::uint32_t> restart_requests_{0};
 
     // Audio thread.
     const FxChainSnapshot* held_ = nullptr; // the snapshot before the current one, while a change fades
@@ -224,6 +233,7 @@ private:
     std::uint32_t fade_frames_ = 960;
     std::uint64_t quiet_ = 0;                // frames of silent input since the last sound
     bool settle_next_ = false;               // after prepare()
+    std::uint32_t restarts_seen_ = 0;        // restart_requests_ handled
 };
 
 } // namespace pun::engine

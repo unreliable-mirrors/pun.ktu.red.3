@@ -230,6 +230,22 @@ private:
     juce::TextButton fx_slots_[4];
     juce::ToggleButton fx_bypass_{"BYPASS"};
     void update_fx_controls();
+    // TREMOLO (issue #43): + ADD offers TEST or TREMOLO; the row below edits
+    // the last slot clicked or added, when it holds a tremolo: rate (synced
+    // divisions or FREE), Hz, Depth, Shape, Stereo phase, Mix, On Scene
+    // Launch, and RESTART (what a scene launch will do).
+    std::size_t fx_edit_slot_ = 0;
+    juce::Label trem_label_;
+    juce::ComboBox trem_rate_;
+    juce::Slider trem_hz_{juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight};
+    juce::Slider trem_depth_{juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight};
+    juce::ComboBox trem_shape_;
+    juce::Slider trem_stereo_{juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight};
+    juce::Slider trem_mix_{juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight};
+    juce::ToggleButton trem_launch_{"On Launch"};
+    juce::TextButton trem_restart_{"RESTART"};
+    void set_tremolo_param(std::size_t index, float value);
+    void update_tremolo_controls();
 
     // Tempo and bar grid (issue #19).
     juce::Label tempo_label_;
