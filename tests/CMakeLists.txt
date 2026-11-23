@@ -26,6 +26,7 @@ endfunction()
 
 pun_add_test_suite(tests_fast fast
     fast/ab_test.cpp
+    fast/amp_envelope_test.cpp
     fast/audio_thread_guard_test.cpp
     fast/bar_grid_test.cpp
     fast/clock_test.cpp

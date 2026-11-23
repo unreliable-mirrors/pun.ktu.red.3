@@ -84,6 +84,8 @@ void VoicePool::reset() noexcept
     }
     mix_target_[0] = 1.0f;
     mix_target_[1] = 0.0f;
+    envelope_settings_ = AmpEnvelopeSettings{};
+    envelope_times_ = AmpEnvelope::times(envelope_settings_, sample_rate_);
     last_b_source_ = KeySource::none;
     last_b_note_ = 0;
     for (KeyTape& k : keys_) {
@@ -250,6 +252,7 @@ KeySource VoicePool::note_on(const SamplerZone& zone, const void* owner, const P
     direction_ = zone.direction; // one zone: its direction is the pool's
     set_loop(zone);
     set_balance(zone);
+    set_envelope(zone);
     // RESUME: where each layer's path is at the key's tape time. The path
     // goes on from there whether the layer sounds or not.
     KeyPath* paths[2] = {nullptr, nullptr};
@@ -351,7 +354,7 @@ bool VoicePool::start_layer(Voice& v, const Pick& p, const SamplerZone& zone, st
     v.frames_played = 0;
     v.tape_end = tape;
     v.tape_fade = tape < 0 ? 0u : static_cast<std::uint32_t>(std::min<std::int64_t>(tape, declick_frames_));
-    v.envelope.start(zone.amp, sample_rate_);
+    v.envelope.start(envelope_times_);
     if (v.envelope.idle()) {
         free_slot(v);
     }
@@ -518,6 +521,15 @@ void VoicePool::note_off(std::uint8_t note, std::int64_t now) noexcept
             --active_;
         }
     }
+}
+
+void VoicePool::set_envelope(const AmpEnvelopeSettings& amp) noexcept
+{
+    if (amp == envelope_settings_) {
+        return;
+    }
+    envelope_settings_ = amp;
+    envelope_times_ = AmpEnvelope::times(amp, sample_rate_); // the voices retime at their next render
 }
 
 void VoicePool::set_direction(PlayDirection direction) noexcept
@@ -1423,6 +1435,7 @@ void VoicePool::render(float* left, float* right, std::uint32_t frames, std::int
         std::uint32_t ended = 0;
         bool sounding = false;
         if (a_on) {
+            a.envelope.retime(envelope_times_);
             const std::uint32_t e = render_layer(a, left, right, frames, tape_counted);
             if (e == still_sounding) {
                 sounding = true;
@@ -1432,6 +1445,7 @@ void VoicePool::render(float* left, float* right, std::uint32_t frames, std::int
             }
         }
         if (b_on) {
+            b.envelope.retime(envelope_times_);
             const std::uint32_t e = render_layer(b, left, right, frames, tape_counted);
             if (e == still_sounding) {
                 sounding = true;

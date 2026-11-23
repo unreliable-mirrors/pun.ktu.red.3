@@ -114,6 +114,8 @@ private:
     void reset_loop(); // a new sound: loop off, P-P back to FWD
     void apply_tape();
     void update_tape_text();
+    // Amp ADSR (issue #18): A, D, R in ms, S 0-1; live while notes sound.
+    void apply_amp();
     void update_root_text();
     void update_track_controls();
     void apply_track_source();
@@ -269,6 +271,14 @@ private:
     std::array<TapeLeft, 255> tape_round_{}; // the round being received
     std::size_t tape_round_count_ = 0;
     juce::String tape_text_;                 // the last complete round, as shown
+
+    // Amp ADSR (issue #18): attack, decay, release in ms; sustain 0-1.
+    juce::Label amp_label_;
+    juce::TextEditor amp_attack_;
+    juce::TextEditor amp_decay_;
+    juce::TextEditor amp_sustain_;
+    juce::TextEditor amp_release_;
+    juce::Label amp_readout_;
 };
 
 } // namespace pun::app

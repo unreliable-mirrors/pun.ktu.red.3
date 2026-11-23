@@ -97,8 +97,10 @@
 // is decided (KeySource) and started like a single-sound voice; one of them
 // may not sound (no sound, no copy, or B's note off the keyboard) while the
 // other does. The pair shares everything per note: the key (note_off
-// releases both), velocity, the envelope settings (each layer runs its own
-// envelope, started and released at the same frames), the tape (both end at
+// releases both), velocity, the envelope settings (one amp envelope per zone,
+// issue #18; each layer runs its own copy of it, started, released and
+// retimed at the same frames, so they differ only where a layer's own fade
+// cuts in: its sound's end, a stolen pair), the tape (both end at
 // the key's tape end), direction (both turn), the note-on order and the
 // slot: stealing takes the whole pair (to one fade slot, both layers
 // fading), a slot is free when both layers are, and active_voices() counts
@@ -108,6 +110,12 @@
 // glided to per frame (~5 ms one-pole, so a moved or modulated balance does
 // not zipper); a note starts at the balance as it is. A zone with no B is
 // exactly the single-sound voice (B's gain 0, A's exactly 1).
+//
+// Amp envelope (issue #18, ADR 0055, amp_envelope.hpp): the zone's ADSR,
+// read every block (set_envelope); sounding notes follow a change from
+// their next block (the sustain glides, a running stage keeps its phase).
+// Turns, loop seams, the tape's end and steals keep their own fades,
+// independent of the envelope.
 //
 // Voice stealing, when note_on finds no free voice:
 //   1. if any voice is released (in its release ramp), the quietest of them
@@ -285,6 +293,14 @@ public:
         mix_target_[1] = gains.b;
     }
     [[nodiscard]] BalanceGains balance() const noexcept { return {mix_target_[0], mix_target_[1]}; }
+
+    // Audio thread (issue #18). Sets the amp envelope (zone.amp) every
+    // sounding voice follows from its next render (AmpEnvelope::retime: the
+    // sustain glides, a running stage keeps its phase); a note on sets it to
+    // its zone's too. The engine calls it once per block.
+    void set_envelope(const SamplerZone& zone) noexcept { set_envelope(zone.amp); }
+    void set_envelope(const AmpEnvelopeSettings& amp) noexcept;
+    [[nodiscard]] const AmpEnvelopeTimes& envelope() const noexcept { return envelope_times_; }
 
     // Audio thread. Adds `frames` frames of every sounding voice into
     // left[0..frames) and right[0..frames); `start` is the engine sample
@@ -625,6 +641,8 @@ private:
     const Sample* loop_sounds_[2] = {nullptr, nullptr};
     float mix_target_[2] = {1.0f, 0.0f}; // the last set_balance(): A, B (issue #17)
     float mix_coeff_ = 1.0f;             // the glide per frame (~5 ms)
+    AmpEnvelopeSettings envelope_settings_; // the last set_envelope() (issue #18)
+    AmpEnvelopeTimes envelope_times_ = AmpEnvelope::times(AmpEnvelopeSettings{}, 48000.0);
     KeySource last_b_source_ = KeySource::none;
     std::uint8_t last_b_note_ = 0;
     std::uint32_t active_ = 0;

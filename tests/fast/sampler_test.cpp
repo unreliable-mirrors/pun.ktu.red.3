@@ -170,7 +170,7 @@ TEST_CASE("amp envelope ramps land exactly and the first frame is never silent",
     CHECK(env.next() == 0.5f);
     CHECK(env.next() == 0.75f);
     CHECK(env.next() == 1.0f);
-    CHECK(env.next() == 0.75f);
+    CHECK(env.next() == Catch::Approx(0.5 + 0.5 * AmpEnvelope::curve(0.5)).margin(1e-6)); // decay: exponential
     CHECK(env.next() == 0.5f);
     CHECK(env.stage() == AmpEnvelope::Stage::sustain);
     CHECK(env.next() == 0.5f);
@@ -195,7 +195,7 @@ TEST_CASE("amp envelope ramps land exactly and the first frame is never silent",
         one_shot.sustain_level = 0.0f;
         e.start(one_shot, 1000.0);
         CHECK(e.level() == 1.0f);
-        CHECK(e.next() == 0.5f);
+        CHECK(e.next() == Catch::Approx(AmpEnvelope::curve(0.5)).margin(1e-6));
         CHECK(e.next() == 0.0f);
         CHECK(e.idle());
     }
@@ -259,7 +259,10 @@ TEST_CASE("note on, note off and a stolen voice don't click", "[sampler][clicks]
         // full level. A step discontinuity is far larger.
         const double steady = max_step(s, 10000, 29000);
         const double attack_bound = steady + amplitude / (amp.attack_seconds * rate48) + 1e-6;
-        const double release_bound = steady + amplitude / (amp.release_seconds * rate48) + 1e-6;
+        // The release curve is steepest at its start: k / (1 - exp(-k)) / R.
+        const double release_bound = steady + amplitude * AmpEnvelope::curve_k / (1.0 - std::exp(-AmpEnvelope::curve_k)) /
+                                                  (amp.release_seconds * rate48) +
+                                     1e-6;
         CHECK(s[999] == 0.0f);
         CHECK(s[1000] != 0.0f);
         CHECK(max_step(s, 990, 1500) <= attack_bound);
@@ -446,9 +449,9 @@ TEST_CASE("a full pool steals the quietest released voice, else the oldest", "[s
         CHECK(engine.voices().steals() == 1);
 
         // Output at 2100: 60 and 65 held, 64 releasing (600 of 1440 frames
-        // in), 67 past its attack; 62 has faded out (48 frames).
+        // in, on the release curve), 67 past its attack; 62 has faded out (48 frames).
         const double expected =
-            0.5 + 0.8 * at(engine, 65, 2070) + 0.7 * (1.0 - 601.0 / 1440.0) * at(engine, 64, 2080) + 0.9 * at(engine, 67, 100);
+            0.5 + 0.8 * at(engine, 65, 2070) + 0.7 * AmpEnvelope::curve(601.0 / 1440.0) * at(engine, 64, 2080) + 0.9 * at(engine, 67, 100);
         CHECK(out.channels[0][2100] == Catch::Approx(expected).margin(1e-4));
 
         // Voice count: 1, 2, 3, 4, and no change at the steal.

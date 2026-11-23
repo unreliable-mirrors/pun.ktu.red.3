@@ -338,6 +338,28 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
     }
     update_tape_text();
 
+    // Amp ADSR (issue #18): A, D, R in ms and S 0-1, for the zone (A and B
+    // together). Sounding notes follow a change (the sustain glides).
+    amp_label_.setText("AMP A D S R", juce::dontSendNotification);
+    amp_readout_.setFont(mono);
+    for (auto* e : {&amp_attack_, &amp_decay_, &amp_sustain_, &amp_release_}) {
+        e->setFont(mono);
+        e->onReturnKey = [this] { apply_amp(); };
+        e->onFocusLost = [this] { apply_amp(); };
+    }
+    for (auto* c : std::initializer_list<juce::Component*>{&amp_label_, &amp_attack_, &amp_decay_, &amp_sustain_,
+                                                            &amp_release_, &amp_readout_}) {
+        addAndMakeVisible(*c);
+    }
+    {
+        const engine::AmpEnvelopeSettings& amp = sound_.zone.amp;
+        amp_attack_.setText(juce::String(amp.attack_seconds * 1000.0, 1), false);
+        amp_decay_.setText(juce::String(amp.decay_seconds * 1000.0, 1), false);
+        amp_sustain_.setText(juce::String(amp.sustain_level, 2), false);
+        amp_release_.setText(juce::String(amp.release_seconds * 1000.0, 1), false);
+    }
+    apply_amp();
+
     // The test sound with its source, as is, so its key is detected now.
     engine_.publish(std::make_unique<engine::ProjectSnapshot>(sound_));
 
@@ -424,6 +446,14 @@ void DeviceSetupComponent::resized()
         tape_rewind_label_.setBounds(row.removeFromLeft(70));
         tape_rewind_.setBounds(row.removeFromLeft(60).reduced(2, 0));
         tape_readout_.setBounds(row.reduced(4, 0));
+    }
+    {
+        auto row = area.removeFromBottom(26);
+        amp_label_.setBounds(row.removeFromLeft(100));
+        for (auto* e : {&amp_attack_, &amp_decay_, &amp_sustain_, &amp_release_}) {
+            e->setBounds(row.removeFromLeft(70).reduced(2, 0));
+        }
+        amp_readout_.setBounds(row.reduced(4, 0));
     }
     {
         auto row = area.removeFromBottom(26);
@@ -898,6 +928,31 @@ void DeviceSetupComponent::apply_tape()
     sound_.zone.tape = tape;
     update_tape_text();
     if (changed) {
+        engine_.publish(std::make_unique<engine::ProjectSnapshot>(sound_));
+    }
+}
+
+void DeviceSetupComponent::apply_amp()
+{
+    const double max_ms = engine::AmpEnvelopeSettings::max_seconds * 1000.0;
+    const auto ms = [max_ms](juce::TextEditor& e) { return std::clamp(e.getText().getDoubleValue(), 0.0, max_ms); };
+    engine::AmpEnvelopeSettings amp;
+    amp.attack_seconds = ms(amp_attack_) / 1000.0;
+    amp.decay_seconds = ms(amp_decay_) / 1000.0;
+    amp.sustain_level = static_cast<float>(std::clamp(amp_sustain_.getText().getDoubleValue(), 0.0, 1.0));
+    amp.release_seconds = ms(amp_release_) / 1000.0;
+    amp_attack_.setText(juce::String(amp.attack_seconds * 1000.0, 1), false);
+    amp_decay_.setText(juce::String(amp.decay_seconds * 1000.0, 1), false);
+    amp_sustain_.setText(juce::String(amp.sustain_level, 2), false);
+    amp_release_.setText(juce::String(amp.release_seconds * 1000.0, 1), false);
+    // The curves (ADR 0055): linear attack, exponential decay and release.
+    juce::String text = "ms, S 0-1; lin A, exp D/R";
+    if (amp.sustain_level == 0.0f) {
+        text << "; S 0: one-shot";
+    }
+    amp_readout_.setText(text, juce::dontSendNotification);
+    if (!(amp == sound_.zone.amp)) {
+        sound_.zone.amp = amp;
         engine_.publish(std::make_unique<engine::ProjectSnapshot>(sound_));
     }
 }

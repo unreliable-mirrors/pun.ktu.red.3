@@ -119,6 +119,8 @@ struct SamplerZone {
     ShapeReadout shape_readout;           // set by the Engine: what `sample` is (trim, speed, readouts)
     std::uint8_t root_key = 60;           // the note that plays the sample at its own pitch
     double fine_tune_cents = 0.0;         // + raises the pitch
+    // Amp ADSR (issue #18, amp_envelope.hpp): read by the voices every block,
+    // so it can be moved (and later modulated) while notes sound.
     AmpEnvelopeSettings amp;
     ResamplerKind resampler = ResamplerKind::sinc; // linear: cheap, aliases (issue #10)
     // The zone of the selected track (ADR 0027; tracks don't exist yet): it
