@@ -10,7 +10,8 @@
 //
 // Every event carries `sample_time`: the engine sample time (frames rendered
 // since the last Engine::prepare) at which it happened. 0 for events built
-// without one.
+// without one. Track levels (issue #13) are posted per track with a live
+// source, after the input levels.
 //
 // Read an Event by switching on `type` and then reading only the matching
 // member of `payload`. Build one with the make_* functions.
@@ -31,6 +32,7 @@ enum class EventType : std::uint8_t {
     key_not_cached, // a note on a key with no pitch-cache copy, not sounded (issue #9, ADR 0027)
     key,            // the zone's key note: analysing, detected, unknown or set by hand (issue #12)
     root_set,       // SET ROOT took a played note as the root; the note was not sounded (issue #12)
+    track_level,    // per track with a live source, once per engine block: its source's peak (issue #13)
 };
 
 struct VoiceCountEvent {
@@ -83,6 +85,15 @@ struct KeyEvent {
     float confidence;         // of the last analysis, 0..1 (0 before one)
 };
 
+// The source level of a track with a live source (inputs or master),
+// per engine block at its first sample (issue #13). A mono source has
+// right == left.
+struct TrackLevelEvent {
+    std::uint32_t track;
+    float left;  // peak absolute value in the block
+    float right;
+};
+
 struct RootSetEvent {
     std::uint8_t note; // the note that became the root
 };
@@ -99,6 +110,7 @@ struct Event {
         KeyNotCachedEvent key_not_cached;
         KeyEvent key;
         RootSetEvent root_set;
+        TrackLevelEvent track_level;
     } payload;
 
     [[nodiscard]] static constexpr Event make_input_level(std::uint32_t channel, float peak,
@@ -127,6 +139,14 @@ struct Event {
     {
         Event e{EventType::root_set, sample_time, {}};
         e.payload.root_set = RootSetEvent{note};
+        return e;
+    }
+
+    [[nodiscard]] static constexpr Event make_track_level(std::uint32_t track, float left, float right,
+                                                          std::int64_t sample_time = 0) noexcept
+    {
+        Event e{EventType::track_level, sample_time, {}};
+        e.payload.track_level = TrackLevelEvent{track, left, right};
         return e;
     }
 

@@ -30,7 +30,7 @@
 //
 // The report goes to stdout (run with `ctest -V` or tests_slow.exe
 // "[benchmark]" to see it) and to render_benchmark.csv / input_benchmark.csv
-// / pitch_cache_benchmark.csv in the tests build directory. The CSV columns
+// / pitch_cache_benchmark.csv / listen_benchmark.csv in the tests build directory. The CSV columns
 // are stable: add new ones at the end, so later phases (the Phase 2 sinc
 // resampler) compare like with like.
 
@@ -49,6 +49,7 @@
 #include <pun/engine/resampler.hpp>
 #include <pun/engine/sample.hpp>
 #include <pun/engine/voice_pool.hpp>
+#include <pun/engine/track.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -889,4 +890,122 @@ TEST_CASE("resampler benchmark: ns per read, and offline resample() speed", "[be
         std::fclose(csv);
     }
     CHECK(std::isfinite(sink));
+}
+
+TEST_CASE("listen benchmark: CPU per listening track", "[benchmark][track]")
+{
+    // Issue #13: the always-listening buffers on the real render path
+    // (2 inputs, 2 outputs, 128 frames at 48 kHz, no voices). Each row
+    // listens on `tracks` tracks for 40 s of audio per run, so every ring
+    // (30 s) wraps; the cost per track is the row's mean block time minus
+    // the no-track row's, divided by the tracks. Reported, not gated.
+    struct ListenRow {
+        const char* name;
+        std::size_t tracks;
+        pun::engine::TrackSource source;
+        bool monitor;
+    };
+    const ListenRow rows[] = {
+        {"none", 0, pun::engine::TrackSource::none(), false},
+        {"stereo input", 1, pun::engine::TrackSource::stereo(0), false},
+        {"stereo input", 8, pun::engine::TrackSource::stereo(0), false},
+        {"mono input", 8, pun::engine::TrackSource::mono(0), false},
+        {"stereo input, monitored", 8, pun::engine::TrackSource::stereo(0), true},
+        {"master", 8, pun::engine::TrackSource::master(), false},
+    };
+    constexpr std::uint32_t block = 128;
+    constexpr double rate = 48000.0;
+    constexpr int runs = 3;
+    const auto blocks = static_cast<std::size_t>(40.0 * rate / block);
+    const double budget_us = 1e6 * block / rate;
+    const double tick_us = 1e6 * pun::test::bench_seconds_per_tick();
+
+    std::vector<float> in_l(block), in_r(block), out_l(block), out_r(block);
+    std::mt19937 rng(13);
+    std::uniform_real_distribution<float> noise(-0.01f, 0.01f);
+    for (std::uint32_t i = 0; i < block; ++i) {
+        in_l[i] = noise(rng);
+        in_r[i] = noise(rng);
+    }
+    const float* inputs[] = {in_l.data(), in_r.data()};
+    float* outputs[] = {out_l.data(), out_r.data()};
+
+    struct Measured {
+        double mean_us = 0.0; // best run's mean
+        double p999_us = 0.0;
+        double worst_us = 0.0; // the smallest per-run maximum (ADR 0022)
+    };
+    std::vector<Measured> measured;
+    for (const ListenRow& row : rows) {
+        Engine engine;
+        engine.prepare(rate, block);
+        for (std::size_t t = 0; t < row.tracks; ++t) {
+            REQUIRE(engine.set_track_source(t, row.source));
+            REQUIRE(engine.set_track_monitor(t, row.monitor));
+        }
+        Measured m;
+        m.mean_us = 1e300;
+        m.worst_us = 1e300;
+        std::vector<double> times;
+        times.reserve(blocks * runs);
+        const pun::test::BenchmarkThreadScope scope;
+        for (int run = -1; run < runs; ++run) {
+            double total = 0.0;
+            double max = 0.0;
+            for (std::size_t b = 0; b < blocks; ++b) {
+                const std::int64_t t0 = pun::test::bench_ticks();
+                engine.render(inputs, 2, outputs, 2, block);
+                const double us = static_cast<double>(pun::test::bench_ticks() - t0) * tick_us;
+                Event e{};
+                while (engine.pop_event(e)) {
+                }
+                if (run >= 0) {
+                    total += us;
+                    max = std::max(max, us);
+                    times.push_back(us);
+                }
+            }
+            if (run >= 0) {
+                m.mean_us = std::min(m.mean_us, total / static_cast<double>(blocks));
+                m.worst_us = std::min(m.worst_us, max);
+            }
+        }
+        std::sort(times.begin(), times.end());
+        m.p999_us = pun::test::percentile_sorted(times, 0.999);
+        measured.push_back(m);
+        if (row.tracks > 0) {
+            CHECK(engine.track_status(0).buffer->available() ==
+                  static_cast<std::int64_t>(engine.listen_frames())); // full: it wrapped
+        }
+    }
+
+    std::printf("\n== listen benchmark (issue #13: always-listening tracks, 2 in / 2 out, %u frames @ %.0f Hz, "
+                "no voices) ==\n",
+                block, rate);
+    std::printf("build: %s; %d measured runs of 40 s audio per row (each ring wraps); budget %.1f us per block\n",
+                pun::test::build_description().c_str(), runs, budget_us);
+    std::printf("%-26s %6s %10s %10s %10s %14s %14s\n", "source", "tracks", "mean_us", "p999_us", "worst_us",
+                "us_per_track", "pct_per_track");
+    std::FILE* csv = open_output("listen_benchmark.csv");
+    if (csv != nullptr) {
+        std::fprintf(csv, "source,tracks,block,rate,runs,mean_us,p999_us,worst_us,us_per_track,pct_block_per_track,"
+                          "build\n");
+    }
+    for (std::size_t i = 0; i < measured.size(); ++i) {
+        const ListenRow& row = rows[i];
+        const Measured& m = measured[i];
+        const double per_track =
+            row.tracks > 0 ? (m.mean_us - measured[0].mean_us) / static_cast<double>(row.tracks) : 0.0;
+        const double pct = 100.0 * per_track / budget_us;
+        std::printf("%-26s %6zu %10.3f %10.3f %10.3f %14.4f %13.3f%%\n", row.name, row.tracks, m.mean_us, m.p999_us,
+                    m.worst_us, per_track, pct);
+        if (csv != nullptr) {
+            std::fprintf(csv, "\"%s\",%zu,%u,%.0f,%d,%.4f,%.4f,%.4f,%.5f,%.5f,\"%s\"\n", row.name, row.tracks, block,
+                         rate, runs, m.mean_us, m.p999_us, m.worst_us, per_track, pct,
+                         pun::test::build_description().c_str());
+        }
+    }
+    if (csv != nullptr) {
+        std::fclose(csv);
+    }
 }

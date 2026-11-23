@@ -6,7 +6,8 @@
 // latency, the engine's CPU load, an input level meter, the MIDI inputs
 // and what the computer keyboard plays, and minimal shape controls for the
 // test sound (issue #11: S, E, speed or duration, the readouts) and its
-// root (issue #12: readout, - / +, fine, SET ROOT). Message
+// root (issue #12: readout, - / +, fine, SET ROOT), and a track's source,
+// monitor switch and source level (issue #13). Message
 // thread only; it drains the engine's events.
 
 #include <pun/engine/engine.hpp>
@@ -35,6 +36,8 @@ struct EngineReadout {
     std::uint32_t voices_max = 0;
     std::uint64_t input_events = 0;
     std::uint64_t cpu_events = 0;
+    static constexpr std::size_t max_tracks = 32;
+    std::array<std::array<float, 2>, max_tracks> track_peak{}; // decaying display level per track (L, R)
 };
 
 class InputMeter final : public juce::Component {
@@ -76,6 +79,9 @@ private:
     void apply_shape();
     void update_shape_text();
     void update_root_text();
+    void update_track_controls();
+    void apply_track_source();
+    void update_track_text();
 
     engine::Engine& engine_;
     platform::AudioDeviceAdapter& adapter_;
@@ -105,6 +111,13 @@ private:
     juce::Label fine_label_;
     juce::TextEditor fine_;
     juce::TextButton set_root_{"SET ROOT"};
+
+    // Track (issue #13): one track at a time; source, monitor, level.
+    juce::ComboBox track_;
+    juce::ComboBox source_;
+    juce::ToggleButton monitor_{"Monitor"};
+    juce::Label track_readout_;
+    juce::StringArray source_inputs_; // the input names the source list was built from
 };
 
 } // namespace pun::app

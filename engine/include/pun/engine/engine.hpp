@@ -27,9 +27,11 @@
 //   4. post a playhead event (transport position at the block's first frame)
 //      and, when render() was given inputs, one input_level event per input
 //      channel (issue #5);
+//   4b. pick up the latest ListenSet (tracks, issue #13);
 //   5. render, splitting the block at every due command so each takes effect
 //      at exactly its sample; commands due at the same sample apply in queue
 //      order;
+//   5b. monitor, master gain, listen buffers, track levels (tracks, below);
 //   6. sample_time += frames.
 //
 // Time comes only from the sample counter (ADR 0008): "engine sample time"
@@ -92,6 +94,29 @@
 // leaves the mode, and the housekeeping thread (or apply_pending_root())
 // makes that note the root, keeping the cents in effect. Key changes are
 // posted as key events, on a second queue that pop_event() also drains.
+//
+// Tracks (issue #13, ADR 0021): EngineConfig::tracks tracks, made at
+// construction (see track.hpp). Each has a source (none, inputs, or the
+// master), a monitor switch, and while its source is live a ListenBuffer
+// holding the last EngineConfig::listen_seconds (30 s) of it. The buffers
+// are allocated off the audio thread: by set_track_source() (a new, empty
+// one: changing the source clears it) and by prepare() (new ones for every
+// live track, sized for the new rate; listening starts over). Before the
+// first prepare() a source is only recorded. The control side keeps the
+// tracks under a lock (never taken by the audio thread) and publishes them
+// as a ListenSet through a SnapshotExchange; the housekeeping thread frees
+// replaced sets, and with them buffers nobody else holds. track_status()
+// hands out a buffer (shared) for reading from another thread (#14).
+//
+// Per engine block, after the voices render: every monitored input track
+// adds its source to the mix (a mono source to both sides; a monitored
+// master track is not added: it would feed back), the master gain is
+// applied, and the mix is the master. Then every live track writes its
+// source's block to its buffer: input channels as given to render() (a
+// missing channel writes silence), or the master's left and right exactly
+// as rendered in this block (frame-aligned: frame f of the buffer is engine
+// sample time start_time() + f). Then one track_level event per live track
+// (the source's peak per side).
 
 #include <pun/engine/audio_thread_guard.hpp>
 #include <pun/engine/clock.hpp>
@@ -103,6 +128,7 @@
 #include <pun/engine/project_snapshot.hpp>
 #include <pun/engine/snapshot_exchange.hpp>
 #include <pun/engine/sound_shaper.hpp>
+#include <pun/engine/track.hpp>
 #include <pun/engine/voice_pool.hpp>
 
 #include <array>
@@ -138,6 +164,11 @@ struct EngineConfig {
     SoundShaperSettings sound_shaper;
     // The key analyser (issue #12): background thread or manual, detection settings.
     KeyAnalyzerSettings key_analyzer;
+
+    // Tracks (issue #13): how many (made at construction), and how much of
+    // a live source each one's rolling buffer holds (ADR 0021: 30 s).
+    std::size_t tracks = 8;
+    double listen_seconds = 30.0;
 
     // Transport clock to follow instead of the engine's own InternalClock
     // (a host or external sync clock). Not owned; must outlive the engine.
@@ -178,12 +209,12 @@ public:
     void render(float* const* outputs, std::uint32_t channels, std::uint32_t frames) noexcept;
 
     // Audio thread. As above, with the device's input buffers
-    // (inputs[c][0..frames), a null channel pointer is skipped). The inputs
-    // are not mixed into the output (monitoring is off) and not recorded
-    // yet (ADR 0009, Phase 2); per engine block the engine posts one
-    // input_level event per input channel (peak absolute value, at the
-    // block's first sample). With in_channels == 0 this is exactly the
-    // overload above.
+    // (inputs[c][0..frames), a null channel pointer is skipped). Inputs
+    // reach the output only through a monitored track, and the listen
+    // buffer only of a track listening to them (issue #13); per engine
+    // block the engine posts one input_level event per input channel (peak
+    // absolute value, at the block's first sample). With in_channels == 0
+    // this is exactly the overload above (input tracks listen to silence).
     void render(const float* const* inputs, std::uint32_t in_channels, float* const* outputs,
                 std::uint32_t out_channels, std::uint32_t frames) noexcept;
 
@@ -256,6 +287,28 @@ public:
     bool analyze_key_next() { return analyzer_->analyze_next(); }
     // Control thread: waits until no analysis waits or runs; true if idle.
     bool wait_for_key(std::chrono::milliseconds timeout) { return analyzer_->wait_until_idle(timeout); }
+
+    // Tracks (issue #13; see the top of this file).
+    [[nodiscard]] std::size_t track_count() const noexcept { return track_count_; }
+    // Any thread but the audio thread. Sets the track's source; a change
+    // gives it a new, empty buffer (allocated here when the engine is
+    // prepared, at its rate). False (nothing done) for a track out of range
+    // or an invalid source. Setting the same source again keeps the buffer.
+    bool set_track_source(std::size_t track, TrackSource source);
+    // Any thread but the audio thread. False for a track out of range.
+    bool set_track_monitor(std::size_t track, bool on);
+    struct TrackStatus {
+        TrackSource source;
+        bool monitor = false;
+        // The buffer the audio thread writes (or is about to): null without
+        // a live source or before prepare(). Holding it keeps it alive and
+        // readable (ListenBuffer::read) after a source change.
+        std::shared_ptr<const ListenBuffer> buffer;
+    };
+    // Any thread but the audio thread. Empty for a track out of range.
+    [[nodiscard]] TrackStatus track_status(std::size_t track) const;
+    // Frames each live track's buffer holds at the prepared rate (0 before prepare()).
+    [[nodiscard]] std::size_t listen_frames() const;
 
     // Any thread: the transport tempo as last seen by the audio thread (for
     // a duration in bars, which records the tempo when it is set; ADR 0026).
@@ -342,6 +395,13 @@ private:
     void post(const Event& event) noexcept;
     void post_transport(std::int64_t now) noexcept;
 
+    // Tracks; with tracks_mutex_ held.
+    [[nodiscard]] std::shared_ptr<ListenBuffer> make_listen_buffer_locked(const TrackSource& source) const;
+    void publish_tracks_locked();
+    // Audio thread: monitoring, master gain, listen buffers, track levels.
+    void listen(const ListenSet* set, const float* const* inputs, std::uint32_t in_channels,
+                std::uint32_t in_offset, float* left, float* right, float gain, std::uint32_t frames) noexcept;
+
     // Shaping; with shape_mutex_ held.
     void publish_locked(std::unique_ptr<const ProjectSnapshot> snapshot);
     void publish_shaped_locked(std::shared_ptr<const Sample> sound, const ShapeReadout& shape);
@@ -374,6 +434,15 @@ private:
     std::size_t schedule_count_ = 0;
 
     SnapshotExchange<ProjectSnapshot> exchange_;
+    // Tracks (issue #13): the control side, under tracks_mutex_ (never the
+    // audio thread), published to the audio thread as ListenSets.
+    std::size_t track_count_;
+    double listen_seconds_;
+    SnapshotExchange<ListenSet> listen_exchange_;
+    mutable Mutex tracks_mutex_;
+    std::vector<TrackListen> tracks_;   // the latest state (what was last published)
+    double listen_rate_ = 0.0;          // the prepared rate (0: not prepared, no buffers)
+    std::uint32_t listen_block_ = 0;    // the prepared max block size
     PitchCache cache_;
     // After exchange_ and cache_: destroyed first, so its last collect() sees them alive.
     std::unique_ptr<HousekeepingThread> housekeeping_;

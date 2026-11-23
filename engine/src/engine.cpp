@@ -17,6 +17,10 @@ Engine::Engine(const EngineConfig& config)
       schedule_(std::make_unique<Scheduled[]>(std::max<std::size_t>(config.schedule_capacity, 1))),
       schedule_capacity_(std::max<std::size_t>(config.schedule_capacity, 1)),
       exchange_(config.snapshot_retire_capacity),
+      track_count_(config.tracks),
+      listen_seconds_(config.listen_seconds > 0.0 ? config.listen_seconds : 30.0),
+      listen_exchange_(config.snapshot_retire_capacity),
+      tracks_(config.tracks),
       cache_(config.pitch_cache),
       pool_(config.voices, config.steal_fade_slots, config.live_shifters, config.pitch_shifter),
       // One per voice slot (each slot pins at most one snapshot) plus room
@@ -32,6 +36,7 @@ Engine::Engine(const EngineConfig& config)
     housekeeping_ = std::make_unique<HousekeepingThread>(
         [this] {
             exchange_.collect();
+            listen_exchange_.collect(); // replaced ListenSets, and buffers no one holds
             cache_.collect();
             (void)apply_pending_root(); // a note taken by SET ROOT
         },
@@ -79,7 +84,88 @@ void Engine::prepare(double sample_rate, std::uint32_t max_block_size)
     sample_time_ = 0;
     sample_rate_ = sample_rate;
     max_block_size_ = max_block_size;
+    {
+        // New buffers for every live track, at this rate: listening starts
+        // over with engine sample time.
+        std::lock_guard lock(tracks_mutex_);
+        listen_rate_ = sample_rate;
+        listen_block_ = max_block_size;
+        for (TrackListen& t : tracks_) {
+            t.buffer = make_listen_buffer_locked(t.source);
+        }
+        publish_tracks_locked();
+    }
     prepared_ = true;
+}
+
+std::shared_ptr<ListenBuffer> Engine::make_listen_buffer_locked(const TrackSource& source) const
+{
+    if (!source.live() || !(listen_rate_ > 0.0)) {
+        return nullptr;
+    }
+    const auto frames = static_cast<std::size_t>(std::max(1.0, std::round(listen_seconds_ * listen_rate_)));
+    return std::make_shared<ListenBuffer>(source.channels, frames, listen_block_, listen_rate_);
+}
+
+void Engine::publish_tracks_locked()
+{
+    auto set = std::make_unique<ListenSet>();
+    set->tracks = tracks_;
+    listen_exchange_.publish(std::move(set));
+}
+
+bool Engine::set_track_source(std::size_t track, TrackSource source)
+{
+    if (track >= track_count_ || !source.valid()) {
+        return false;
+    }
+    if (!source.live()) {
+        source = TrackSource::none();
+    }
+    std::shared_ptr<ListenBuffer> replaced; // released after the lock
+    std::lock_guard lock(tracks_mutex_);
+    TrackListen& t = tracks_[track];
+    if (t.source == source) {
+        return true;
+    }
+    t.source = source;
+    replaced = std::exchange(t.buffer, make_listen_buffer_locked(source));
+    publish_tracks_locked();
+    return true;
+}
+
+bool Engine::set_track_monitor(std::size_t track, bool on)
+{
+    if (track >= track_count_) {
+        return false;
+    }
+    std::lock_guard lock(tracks_mutex_);
+    if (tracks_[track].monitor != on) {
+        tracks_[track].monitor = on;
+        publish_tracks_locked();
+    }
+    return true;
+}
+
+Engine::TrackStatus Engine::track_status(std::size_t track) const
+{
+    TrackStatus s;
+    if (track >= track_count_) {
+        return s;
+    }
+    std::lock_guard lock(tracks_mutex_);
+    const TrackListen& t = tracks_[track];
+    s.source = t.source;
+    s.monitor = t.monitor;
+    s.buffer = t.buffer;
+    return s;
+}
+
+std::size_t Engine::listen_frames() const
+{
+    std::lock_guard lock(tracks_mutex_);
+    return listen_rate_ > 0.0 ? static_cast<std::size_t>(std::max(1.0, std::round(listen_seconds_ * listen_rate_)))
+                              : 0;
 }
 
 void Engine::publish(std::unique_ptr<const ProjectSnapshot> snapshot)
@@ -465,6 +551,7 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
     beats_per_bar_.store(at_start.beats_per_bar, std::memory_order_relaxed);
     post(Event::make_playhead(at_start.sample_position, at_start.beat_position, sample_time_));
     post_input_levels(inputs, in_channels, out_offset, frames);
+    const ListenSet* listen_set = listen_exchange_.acquire();
 
     float* left = mix_left_.data();
     float* right = mix_right_.data();
@@ -497,6 +584,9 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
 
     retire_unused_snapshots();
 
+    // left / right become the master (monitoring, gain); the tracks listen.
+    listen(listen_set, inputs, in_channels, out_offset, left, right, gain, frames);
+
     for (std::uint32_t c = 0; c < channels; ++c) {
         float* out = outputs[c];
         if (out == nullptr) {
@@ -505,18 +595,88 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
         out += out_offset;
         if (channels == 1) {
             for (std::uint32_t i = 0; i < frames; ++i) {
-                out[i] = (left[i] + right[i]) * 0.5f * gain;
+                out[i] = (left[i] + right[i]) * 0.5f;
             }
         } else if (c < 2) {
-            const float* mix = c == 0 ? left : right;
-            for (std::uint32_t i = 0; i < frames; ++i) {
-                out[i] = mix[i] * gain;
-            }
+            std::copy_n(c == 0 ? left : right, frames, out);
         } else {
             std::fill_n(out, frames, 0.0f);
         }
     }
     sample_time_ += frames;
+}
+
+namespace {
+
+float peak_of(const float* data, std::uint32_t frames) noexcept
+{
+    float peak = 0.0f;
+    if (data != nullptr) {
+        for (std::uint32_t i = 0; i < frames; ++i) {
+            const float a = data[i] < 0.0f ? -data[i] : data[i];
+            peak = a > peak ? a : peak;
+        }
+    }
+    return peak;
+}
+
+} // namespace
+
+void Engine::listen(const ListenSet* set, const float* const* inputs, std::uint32_t in_channels,
+                    std::uint32_t in_offset, float* left, float* right, float gain, std::uint32_t frames) noexcept
+{
+    const auto input = [&](std::uint32_t c) -> const float* {
+        return c < in_channels && inputs[c] != nullptr ? inputs[c] + in_offset : nullptr;
+    };
+    const std::size_t count = set != nullptr ? set->tracks.size() : 0;
+
+    // Monitoring: input tracks only (a master track would feed back).
+    for (std::size_t t = 0; t < count; ++t) {
+        const TrackListen& track = set->tracks[t];
+        if (!track.monitor || track.source.kind != SourceKind::input) {
+            continue;
+        }
+        const float* l = input(track.source.first_channel);
+        const float* r = track.source.channels == 2 ? input(track.source.first_channel + 1) : l;
+        if (l != nullptr) {
+            for (std::uint32_t i = 0; i < frames; ++i) {
+                left[i] += l[i];
+            }
+        }
+        if (r != nullptr) {
+            for (std::uint32_t i = 0; i < frames; ++i) {
+                right[i] += r[i];
+            }
+        }
+    }
+
+    if (gain != 1.0f) {
+        for (std::uint32_t i = 0; i < frames; ++i) {
+            left[i] *= gain;
+            right[i] *= gain;
+        }
+    }
+
+    // Listening: every live track writes its source's block.
+    for (std::size_t t = 0; t < count; ++t) {
+        const TrackListen& track = set->tracks[t];
+        ListenBuffer* buffer = track.buffer.get();
+        if (buffer == nullptr) {
+            continue;
+        }
+        const float* data[2] = {nullptr, nullptr};
+        if (track.source.kind == SourceKind::master) {
+            data[0] = left;
+            data[1] = right;
+        } else {
+            data[0] = input(track.source.first_channel);
+            data[1] = track.source.channels == 2 ? input(track.source.first_channel + 1) : nullptr;
+        }
+        buffer->write(data, frames, sample_time_);
+        const float peak_l = peak_of(data[0], frames);
+        const float peak_r = buffer->channels() == 2 ? peak_of(data[1], frames) : peak_l;
+        post(Event::make_track_level(static_cast<std::uint32_t>(t), peak_l, peak_r, sample_time_));
+    }
 }
 
 void Engine::post_voice_count(std::int64_t now) noexcept

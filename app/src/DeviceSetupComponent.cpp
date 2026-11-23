@@ -169,6 +169,23 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
     for (auto* c : std::initializer_list<juce::Component*>{&root_down_, &root_up_, &fine_label_, &fine_, &set_root_}) {
         addAndMakeVisible(*c);
     }
+    // Track (issue #13): pick one, set its source and monitor switch.
+    for (std::size_t t = 0; t < std::min(engine_.track_count(), EngineReadout::max_tracks); ++t) {
+        track_.addItem("Track " + juce::String(static_cast<int>(t) + 1), static_cast<int>(t) + 1);
+    }
+    track_.setSelectedId(1, juce::dontSendNotification);
+    track_.onChange = [this] { update_track_controls(); };
+    source_.onChange = [this] { apply_track_source(); };
+    monitor_.onClick = [this] {
+        (void)engine_.set_track_monitor(static_cast<std::size_t>(track_.getSelectedId() - 1),
+                                        monitor_.getToggleState());
+    };
+    track_readout_.setFont(mono);
+    for (auto* c : std::initializer_list<juce::Component*>{&track_, &source_, &monitor_, &track_readout_}) {
+        addAndMakeVisible(*c);
+    }
+    update_track_controls();
+
     // The test sound with its source, as is, so its key is detected now.
     engine_.publish(std::make_unique<engine::ProjectSnapshot>(sound_));
 
@@ -210,6 +227,14 @@ void DeviceSetupComponent::resized()
         set_root_.setBounds(row.removeFromLeft(160).reduced(2, 0));
         root_readout_.setBounds(row.reduced(4, 0));
     }
+    {
+        auto row = area.removeFromBottom(26);
+        track_.setBounds(row.removeFromLeft(100).reduced(2, 0));
+        source_.setBounds(row.removeFromLeft(240).reduced(2, 0));
+        monitor_.setBounds(row.removeFromLeft(90).reduced(2, 0));
+        track_readout_.setBounds(row.reduced(4, 0));
+    }
+    area.removeFromBottom(4);
     shape_readout_.setBounds(area.removeFromBottom(22));
     {
         auto row = area.removeFromBottom(26);
@@ -253,6 +278,15 @@ void DeviceSetupComponent::drain_events()
             readout_.voices = e.payload.voice_count.active_voices;
             readout_.voices_max = std::max(readout_.voices_max, readout_.voices);
             break;
+        case engine::EventType::track_level: {
+            const auto t = e.payload.track_level.track;
+            if (t < EngineReadout::max_tracks) {
+                auto& peak = readout_.track_peak[t];
+                peak[0] = std::max(peak[0], e.payload.track_level.left);
+                peak[1] = std::max(peak[1], e.payload.track_level.right);
+            }
+            break;
+        }
         case engine::EventType::playhead:
         case engine::EventType::transport:
         case engine::EventType::key_not_cached:
@@ -277,6 +311,14 @@ void DeviceSetupComponent::timerCallback()
     for (float& level : readout_.input_peak) {
         level *= 0.85f; // meter fall-back, ~25 dB per second at 30 Hz
     }
+    update_track_text(); // before the fall-back below
+    for (auto& peak : readout_.track_peak) {
+        peak[0] *= 0.85f;
+        peak[1] *= 0.85f;
+    }
+    if (active_input_names(adapter_.manager()) != source_inputs_) {
+        update_track_controls(); // the device's inputs changed: rebuild the source list
+    }
     update_status();
     if (on_tick) {
         on_tick();
@@ -298,7 +340,7 @@ void DeviceSetupComponent::update_status()
         text << "Reported latency: input " << s.input_latency << " samples (" << ms(s.to_ms(s.input_latency))
              << "), output " << s.output_latency << " samples (" << ms(s.to_ms(s.output_latency)) << ")\n";
         text << "Channels: " << s.input_channels << " in, " << s.output_channels << " out    Xruns: "
-             << (s.xruns >= 0 ? juce::String(s.xruns) : juce::String("n/a")) << "    Monitoring: off\n";
+             << (s.xruns >= 0 ? juce::String(s.xruns) : juce::String("n/a")) << "\n";
     } else if (s.opening) {
         // The device opens after the window is shown (issue #8). A driver
         // whose hardware is absent can hold the window for its own attempt.
@@ -356,6 +398,81 @@ void DeviceSetupComponent::update_root_text()
         }
     }
     root_readout_.setText(text, juce::dontSendNotification);
+}
+
+// Source list ids: 1 none, 2 master, 100 + c input c (mono), 1000 + c inputs
+// c and c + 1 (stereo pair).
+void DeviceSetupComponent::update_track_controls()
+{
+    const auto track = static_cast<std::size_t>(track_.getSelectedId() - 1);
+    const auto s = engine_.track_status(track);
+    source_inputs_ = active_input_names(adapter_.manager());
+    source_.clear(juce::dontSendNotification);
+    source_.addItem("Source: none", 1);
+    source_.addItem("Master (resample)", 2);
+    for (int c = 0; c < source_inputs_.size(); ++c) {
+        source_.addItem("In " + source_inputs_[c], 100 + c);
+    }
+    for (int c = 0; c + 1 < source_inputs_.size(); ++c) {
+        source_.addItem("In " + source_inputs_[c] + " + " + source_inputs_[c + 1], 1000 + c);
+    }
+    int id = 1;
+    switch (s.source.kind) {
+    case engine::SourceKind::none: break;
+    case engine::SourceKind::master: id = 2; break;
+    case engine::SourceKind::input:
+        id = static_cast<int>(s.source.first_channel) + (s.source.channels == 2 ? 1000 : 100);
+        if (source_.indexOfItemId(id) < 0) { // a channel the device no longer has
+            source_.addItem("In #" + juce::String(static_cast<int>(s.source.first_channel) + 1)
+                                + (s.source.channels == 2 ? " (stereo, not open)" : " (not open)"),
+                            id);
+        }
+        break;
+    }
+    source_.setSelectedId(id, juce::dontSendNotification);
+    monitor_.setToggleState(s.monitor, juce::dontSendNotification);
+}
+
+void DeviceSetupComponent::apply_track_source()
+{
+    const auto track = static_cast<std::size_t>(track_.getSelectedId() - 1);
+    const int id = source_.getSelectedId();
+    engine::TrackSource source;
+    if (id == 2) {
+        source = engine::TrackSource::master();
+    } else if (id >= 1000) {
+        source = engine::TrackSource::stereo(static_cast<std::uint32_t>(id - 1000));
+    } else if (id >= 100) {
+        source = engine::TrackSource::mono(static_cast<std::uint32_t>(id - 100));
+    }
+    (void)engine_.set_track_source(track, source);
+}
+
+void DeviceSetupComponent::update_track_text()
+{
+    const auto track = static_cast<std::size_t>(track_.getSelectedId() - 1);
+    const auto s = engine_.track_status(track);
+    juce::String text;
+    if (!s.source.live()) {
+        text << "no live source: not listening";
+    } else {
+        const auto& peak = readout_.track_peak[std::min(track, EngineReadout::max_tracks - 1)];
+        const auto db = [](float v) {
+            return v > 0.0f ? juce::String(20.0f * std::log10(v), 1) : juce::String("-inf");
+        };
+        text << "L " << db(peak[0]) << "  R " << db(peak[1]) << " dB";
+        if (s.buffer != nullptr) {
+            const double rate = s.buffer->sample_rate();
+            text << "    buffer " << juce::String(static_cast<double>(s.buffer->available()) / rate, 1) << " / "
+                 << juce::String(static_cast<double>(s.buffer->held()) / rate, 1) << " s";
+        } else {
+            text << "    (listens once the device runs)";
+        }
+        if (s.monitor && s.source.kind == engine::SourceKind::master) {
+            text << "    (master is not monitored)";
+        }
+    }
+    track_readout_.setText(text, juce::dontSendNotification);
 }
 
 void DeviceSetupComponent::apply_shape()
