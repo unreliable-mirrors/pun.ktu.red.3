@@ -244,15 +244,52 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
     free_snap_.onClick = [this] { apply_shape(); };
     addAndMakeVisible(free_snap_);
 
-    // FWD / REV (issue #16): the zone's direction; sounding notes turn around.
-    direction_.setClickingTogglesState(true);
+    // FWD / REV / P-P (issues #16, #22): the zone's direction, a click steps
+    // to the next; sounding notes turn around. P-P without the loop is
+    // refused with its reason (ADR 0025).
     direction_.onClick = [this] {
-        const bool rev = direction_.getToggleState();
-        direction_.setButtonText(rev ? "REV" : "FWD");
-        sound_.zone.direction = rev ? engine::PlayDirection::reverse : engine::PlayDirection::forward;
-        engine_.publish(std::make_unique<engine::ProjectSnapshot>(sound_));
+        using engine::PlayDirection;
+        const PlayDirection d = sound_.zone.direction;
+        set_direction(d == PlayDirection::forward   ? PlayDirection::reverse
+                      : d == PlayDirection::reverse ? PlayDirection::ping_pong
+                                                    : PlayDirection::forward);
     };
     addAndMakeVisible(direction_);
+
+    // Loop (issue #22): on places it on the last bar of S..E, snapped; the
+    // points and the X-Fade are live while notes sound.
+    loop_.onClick = [this] {
+        engine::ZoneLoop loop = sound_.zone.loop;
+        if (loop_.getToggleState()) {
+            const auto& source = *sound_.zone.source;
+            const engine::SoundShape& shape = sound_.zone.shape;
+            const engine::TrimSnap snap = free_snap_.getToggleState() ? engine::TrimSnap::free : snap_;
+            loop = engine::default_loop(source, engine::read_shape(source, shape), snap, shape.tempo_bpm,
+                                        shape.beats_per_bar);
+            loop.crossfade_ms = std::clamp(crossfade_.getText().getDoubleValue(), 0.0, engine::ZoneLoop::max_crossfade_ms);
+        } else {
+            loop.on = false;
+        }
+        sound_.zone.loop = loop;
+        if (!loop.on && sound_.zone.direction == engine::PlayDirection::ping_pong) {
+            sound_.zone.direction = engine::PlayDirection::forward; // P-P needs the loop
+        }
+        direction_refused_.clear();
+        update_loop_controls();
+        engine_.publish(std::make_unique<engine::ProjectSnapshot>(sound_));
+    };
+    crossfade_label_.setText("X-Fade ms", juce::dontSendNotification);
+    crossfade_.setText(juce::String(engine::ZoneLoop::default_crossfade_ms, 1), false);
+    loop_readout_.setFont(mono);
+    for (auto* e : {&loop_start_, &loop_end_, &crossfade_}) {
+        e->onReturnKey = [this] { apply_loop(); };
+        e->onFocusLost = [this] { apply_loop(); };
+    }
+    for (auto* c : std::initializer_list<juce::Component*>{&loop_, &loop_start_, &loop_end_, &crossfade_label_,
+                                                            &crossfade_, &loop_readout_}) {
+        addAndMakeVisible(*c);
+    }
+    update_loop_controls();
 
     // The test sound with its source, as is, so its key is detected now.
     engine_.publish(std::make_unique<engine::ProjectSnapshot>(sound_));
@@ -318,6 +355,15 @@ void DeviceSetupComponent::resized()
     }
     area.removeFromBottom(4);
     shape_readout_.setBounds(area.removeFromBottom(22));
+    {
+        auto row = area.removeFromBottom(26);
+        loop_.setBounds(row.removeFromLeft(70).reduced(2, 0));
+        loop_start_.setBounds(row.removeFromLeft(80).reduced(2, 0));
+        loop_end_.setBounds(row.removeFromLeft(80).reduced(2, 0));
+        crossfade_label_.setBounds(row.removeFromLeft(80));
+        crossfade_.setBounds(row.removeFromLeft(60).reduced(2, 0));
+        loop_readout_.setBounds(row.reduced(4, 0));
+    }
     {
         auto row = area.removeFromBottom(26);
         shape_title_.setBounds(row.removeFromLeft(340));
@@ -685,6 +731,94 @@ void DeviceSetupComponent::update_shape_text()
     shape_readout_.setText(text, juce::dontSendNotification);
 }
 
+void DeviceSetupComponent::set_direction(engine::PlayDirection direction)
+{
+    sound_.zone.direction = direction;
+    direction_refused_.clear();
+    if (const char* why = engine::direction_refusal(sound_.zone)) {
+        sound_.zone.direction = engine::PlayDirection::forward; // P-P without the loop: refused
+        direction_refused_ = why;
+    }
+    update_loop_controls();
+    engine_.publish(std::make_unique<engine::ProjectSnapshot>(sound_));
+}
+
+void DeviceSetupComponent::apply_loop()
+{
+    if (!sound_.zone.loop.on) {
+        return;
+    }
+    // Inside S..E, on the sound's snap (as S and E) unless Free is on.
+    const auto& source = *sound_.zone.source;
+    const engine::ShapeReadout r = engine::read_shape(source, sound_.zone.shape);
+    const engine::TrimSnap snap = free_snap_.getToggleState() ? engine::TrimSnap::free : snap_;
+    const auto& shape = sound_.zone.shape;
+    auto point = [&](const juce::TextEditor& box) {
+        const std::int64_t f = std::clamp<std::int64_t>(box.getText().getLargeIntValue(), r.start, r.end);
+        return std::clamp<std::int64_t>(engine::snap_trim_point(source, f, snap, shape.tempo_bpm, shape.beats_per_bar),
+                                        r.start, r.end);
+    };
+    engine::ZoneLoop loop = sound_.zone.loop;
+    loop.start = point(loop_start_);
+    loop.end = point(loop_end_);
+    if (loop.end < loop.start) {
+        std::swap(loop.start, loop.end);
+    }
+    loop.crossfade_ms = std::clamp(crossfade_.getText().getDoubleValue(), 0.0, engine::ZoneLoop::max_crossfade_ms);
+    const bool changed = !(loop == sound_.zone.loop);
+    sound_.zone.loop = loop;
+    update_loop_controls();
+    if (changed) {
+        engine_.publish(std::make_unique<engine::ProjectSnapshot>(sound_));
+    }
+}
+
+void DeviceSetupComponent::reset_loop()
+{
+    sound_.zone.loop = engine::ZoneLoop{}; // a loop is frames of one sound
+    if (sound_.zone.direction == engine::PlayDirection::ping_pong) {
+        sound_.zone.direction = engine::PlayDirection::forward;
+    }
+    direction_refused_.clear();
+    update_loop_controls();
+}
+
+void DeviceSetupComponent::update_loop_controls()
+{
+    using engine::PlayDirection;
+    const engine::SamplerZone& zone = sound_.zone;
+    direction_.setButtonText(zone.direction == PlayDirection::reverse     ? "REV"
+                             : zone.direction == PlayDirection::ping_pong ? "P-P"
+                                                                          : "FWD");
+    loop_.setToggleState(zone.loop.on, juce::dontSendNotification);
+    for (auto* e : {&loop_start_, &loop_end_}) {
+        e->setEnabled(zone.loop.on);
+    }
+    juce::String text;
+    if (zone.loop.on && zone.source != nullptr) {
+        const engine::ShapeReadout r = engine::read_shape(*zone.source, zone.shape);
+        const std::int64_t end = zone.loop.end < 0 ? r.end : zone.loop.end;
+        loop_start_.setText(juce::String(static_cast<juce::int64>(zone.loop.start)), false);
+        loop_end_.setText(juce::String(static_cast<juce::int64>(end)), false);
+        crossfade_.setText(juce::String(zone.loop.crossfade_ms, 1), false);
+        // What plays: the X-Fade fits before the start and in half the loop.
+        const double rate = zone.source->sample_rate();
+        const double before = static_cast<double>(std::max<std::int64_t>(0, zone.loop.start - r.start)) / r.speed;
+        const double half = 0.5 * static_cast<double>(std::max<std::int64_t>(0, end - zone.loop.start)) / r.speed;
+        const double xfade = std::min(zone.loop.crossfade_ms, 1000.0 * std::min(before, half) / rate);
+        text << "Loop " << juce::String(static_cast<double>(end - zone.loop.start) / r.speed / rate, 3) << " s, X-Fade "
+             << juce::String(xfade, 1) << " ms" << (xfade < zone.loop.crossfade_ms ? " (fits)" : "");
+    } else {
+        text << "Loop off: P-P NEEDS LOOP";
+    }
+    if (direction_refused_.isNotEmpty()) {
+        text << "    X " << direction_refused_; // shown with its reason (ADR 0025)
+    }
+    loop_readout_.setColour(juce::Label::textColourId,
+                            direction_refused_.isNotEmpty() ? juce::Colours::red : juce::Colours::white);
+    loop_readout_.setText(text, juce::dontSendNotification);
+}
+
 void DeviceSetupComponent::update_take_controls()
 {
     const auto track = static_cast<std::size_t>(track_.getSelectedId() - 1);
@@ -758,6 +892,7 @@ void DeviceSetupComponent::take_kept(std::size_t track)
     sound_.zone.shape = info.shape;
     sound_.zone.root_key = 60;
     sound_.zone.fine_tune_cents = 0.0;
+    reset_loop(); // the engine published the take with the loop off
     loaded_ = platform::LoadedSound{}; // a fresh take is at the engine's rate; a pending load is stale
     loaded_take_id_ = 0;
     ++load_serial_;
@@ -957,6 +1092,7 @@ void DeviceSetupComponent::sound_loaded(const platform::LoadedSound& loaded)
     // set by hand and stays linked to its sidecar (issue #25).
     loaded_take_id_ = platform::expect_reloaded_take(engine_, library_, loaded);
     loaded.apply_to(sound_.zone);
+    reset_loop();
     engine_.publish(std::make_unique<engine::ProjectSnapshot>(sound_));
     loaded_ = loaded;
     reconverting_ = false;
@@ -1021,12 +1157,22 @@ void DeviceSetupComponent::sound_reconverted(const platform::LoadedSound& conver
     // The same sound and shape, at the new rate; the root as it stands. A
     // reloaded take stays linked, and keeps its last root if set by hand.
     loaded_take_id_ = platform::expect_reloaded_take(engine_, library_, converted, loaded_take_id_);
+    // The loop, like S and E, scaled to the new length.
+    if (sound_.zone.source != nullptr && sound_.zone.source->frames() > 0) {
+        const double scale = static_cast<double>(converted.sound->frames()) / static_cast<double>(sound_.zone.source->frames());
+        engine::ZoneLoop& loop = sound_.zone.loop;
+        loop.start = static_cast<std::int64_t>(std::llround(static_cast<double>(loop.start) * scale));
+        if (loop.end >= 0) {
+            loop.end = static_cast<std::int64_t>(std::llround(static_cast<double>(loop.end) * scale));
+        }
+    }
     sound_.zone.source = converted.sound;
     sound_.zone.sample = converted.sound;
     sound_.zone.shape = converted.shape;
     sound_.zone.shape_readout = engine::ShapeReadout{};
     engine_.publish(std::make_unique<engine::ProjectSnapshot>(sound_));
     loaded_ = converted;
+    update_loop_controls();
     start_.setText(juce::String(static_cast<juce::int64>(converted.shape.start)), false);
     end_.setText(juce::String(static_cast<juce::int64>(converted.shape.end >= 0 ? converted.shape.end
                                                                                 : converted.sound->frames())),

@@ -108,6 +108,10 @@ private:
     void update_play_text();
     void apply_shape();
     void update_shape_text();
+    void set_direction(engine::PlayDirection direction);
+    void apply_loop();
+    void update_loop_controls();
+    void reset_loop(); // a new sound: loop off, P-P back to FWD
     void update_root_text();
     void update_track_controls();
     void apply_track_source();
@@ -202,7 +206,18 @@ private:
     // with the toggle (SHIFT while dragging, in the product UI).
     engine::TrimSnap snap_ = engine::TrimSnap::free;
     juce::ToggleButton free_snap_{"Free"};
-    juce::TextButton direction_{"FWD"}; // FWD / REV (issue #16)
+    juce::TextButton direction_{"FWD"}; // FWD / REV (issue #16) / P-P (issue #22)
+
+    // Loop (issue #22): on / off (on: the last bar of S..E), start and end in
+    // source frames (snapped as S and E), X-Fade in ms; the readout names
+    // what plays and why P-P is refused.
+    juce::ToggleButton loop_{"Loop"};
+    juce::TextEditor loop_start_;
+    juce::TextEditor loop_end_;
+    juce::Label crossfade_label_;
+    juce::TextEditor crossfade_;
+    juce::Label loop_readout_;
+    juce::String direction_refused_; // why the last direction picked was refused (cleared at the next pick)
 };
 
 } // namespace pun::app

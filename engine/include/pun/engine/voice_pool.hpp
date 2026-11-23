@@ -46,6 +46,25 @@
 // of the shifter (turn_lead() frames later, ~27 ms at 48 kHz), and its
 // position follows.
 //
+// Loop (issue #22, loop.hpp, ADR 0046). Each voice reads the zone's loop
+// resolved onto its sound's frames (the same frames for the root, cached
+// copies and a live shifter's input, which all have the shaped sound's
+// length and rate). FWD and REV loops wrap at the loop's points, with the
+// X-Fade's seam crossfade (a function of the read position only); P-P turns
+// at the points with the turnaround above, timed so the old direction's
+// read fades out as it reaches the point. A live voice loops its shifter's
+// input; the shifter's output is continuous, so the seam is heard
+// turn_lead() frames later, and its position follows. A voice loops through
+// its release; a looped voice ends only by its envelope.
+// set_loop() moves the loop of every voice playing the zone's current sound
+// (voices on an older sound keep theirs): each voice takes the new points
+// when it is next rendered (a live one at its next chunk) outside a turn's
+// crossfade and outside the seam's crossfade zone of the old and the new
+// loop, so a crossfade's gains and reads never jump. A voice that the new
+// points leave behind (past the end, heading forward; before the start,
+// heading back) crossfades back into the loop over turn_frames(), like a
+// turn that keeps its direction; in P-P it turns.
+//
 // Voice stealing, when note_on finds no free voice:
 //   1. if any voice is released (in its release ramp), the quietest of them
 //      (envelope level x velocity; ties go to the oldest);
@@ -116,7 +135,8 @@ struct VoiceInfo {
     // sound begins, shifter_latency() frames after the note on).
     double position = 0.0;
     double rate = 0.0; // frames of sample per output frame; < 0: reverse (a live voice: as heard)
-    bool turning = false; // a direction turn's crossfade is in progress
+    bool turning = false; // a turn's crossfade (a direction turn, a P-P turn, a jump back into the loop) is in progress
+    LoopPoints loop;      // the loop the voice reads (frames of its sound); off: none
     KeySource source = KeySource::none;
     double shift_semitones = 0.0;
     const Sample* sample = nullptr; // what the voice reads: the zone's sample, or a copy
@@ -167,6 +187,15 @@ public:
     // sets it to its zone's too. The engine calls it once per block with the
     // zone's direction.
     void set_direction(PlayDirection direction) noexcept;
+
+    // Audio thread. Sets the loop (zone.loop resolved onto zone.sample) that
+    // voices playing zone.sample take when they are next rendered (see the
+    // top of this file); a note on sets it to its zone's too. The engine
+    // calls it once per block.
+    void set_loop(const SamplerZone& zone) noexcept;
+    // The loop as last set, in frames of loop_sound().
+    [[nodiscard]] const LoopPoints& loop() const noexcept { return loop_; }
+    [[nodiscard]] const Sample* loop_sound() const noexcept { return loop_sound_; }
 
     // Audio thread. Adds `frames` frames of every sounding voice into
     // left[0..frames) and right[0..frames); `start` is the engine sample
@@ -234,12 +263,19 @@ private:
         PitchShifter stereo;
         float out[2][shifter_chunk] = {};
         std::uint32_t read = shifter_chunk; // next frame of `out` to play; == shifter_chunk: empty
-        // Direction turns fed to the shifter but not heard yet: the voice's
-        // frames_played at which each is heard, oldest first (a ring).
-        static constexpr std::uint32_t max_turns = 16;
-        std::int64_t turn_at[max_turns] = {};
+        // Turns, loop wraps and jumps fed to the shifter but not heard yet,
+        // oldest first (a ring): at the voice's frames_played `at`, the heard
+        // rate flips (a turn) or the heard position moves to `position`.
+        struct Pending {
+            std::int64_t at = 0;
+            double position = 0.0;
+            bool flip = false;
+        };
+        static constexpr std::uint32_t max_turns = 64;
+        Pending turn_at[max_turns] = {};
         std::uint32_t turn_head = 0;
         std::uint32_t turn_count = 0;
+        std::uint32_t moves = 0; // pending entries that move the position (not flips)
     };
 
     struct Voice {
@@ -257,6 +293,11 @@ private:
         double turn_position = 0.0;
         double turn_rate = 0.0;
         std::uint32_t turn_left = 0;
+        bool turn_looped = false; // the old read is the looped signal (a direction turn in a FWD / REV loop)
+        // The loop the voice reads (issue #22), and the zone sound it was
+        // resolved for (nullptr: a stale copy, which keeps its loop).
+        LoopPoints loop;
+        const Sample* loop_sound = nullptr;
         double shift = 0.0;         // semitones
         ShifterState* shifter = nullptr; // live voices only
         KeySource source = KeySource::none;
@@ -272,20 +313,61 @@ private:
 
     static constexpr std::uint32_t still_sounding = 0xFFFFFFFFu;
 
-    // Renders one voice; returns the frame (0..frames) at which it ended
-    // (its first silent frame), or still_sounding.
+    // What render_plain did: `frames` frames rendered; `ended`: the voice
+    // ended there (frames is its first silent frame). Otherwise fewer than
+    // asked means a P-P turn is due.
+    struct Rendered {
+        std::uint32_t frames = 0;
+        bool ended = false;
+    };
+
+    // Renders one voice with `Looped` == v.loop.on: Rendered.ended, or
+    // fewer frames than asked when its loop went on or off.
+    template <Resampler R, bool Stereo, bool Looped>
+    Rendered render_voice(Voice& v, R& resampler, float* left, float* right, std::uint32_t frames) noexcept;
+    // A root, cached or stale voice: render_voice with its loop on or off.
     template <Resampler R, bool Stereo>
-    std::uint32_t render_voice(Voice& v, R& resampler, float* left, float* right, std::uint32_t frames) noexcept;
+    std::uint32_t render_plain_voice(Voice& v, R& resampler, float* left, float* right, std::uint32_t frames) noexcept;
     // `Turning`: the frames are within a turn's crossfade (frames <= turn_left).
-    template <Resampler R, bool Stereo, bool Turning>
-    std::uint32_t render_plain(Voice& v, R& resampler, float* left, float* right, std::uint32_t frames) noexcept;
+    template <Resampler R, bool Stereo, bool Turning, bool Looped>
+    Rendered render_plain(Voice& v, R& resampler, float* left, float* right, std::uint32_t frames) noexcept;
     template <Resampler R, bool Stereo>
     std::uint32_t render_shifted(Voice& v, R& resampler, float* left, float* right, std::uint32_t frames) noexcept;
     // Reads `frames` frames of the sample from v.feed_position into
-    // feed_[0..1], zero outside the sample.
+    // feed_[0..1], zero outside the sample. `played`: the voice's
+    // frames_played when the first of them is fed (its loop's wraps and P-P
+    // turns are heard shifter_lead_ frames after they are fed).
+    template <Resampler R, bool Stereo, bool Looped>
+    void feed(Voice& v, R& resampler, std::uint32_t frames, std::int64_t played) noexcept;
     template <Resampler R, bool Stereo>
-    void feed(Voice& v, R& resampler, std::uint32_t frames) noexcept;
+    void feed_any(Voice& v, R& resampler, std::uint32_t frames, std::int64_t played) noexcept;
     std::uint32_t render_voice(Voice& v, float* left, float* right, std::uint32_t frames) noexcept;
+
+    // The loop (issue #22). P-P: v plays the loop as ping-pong.
+    [[nodiscard]] bool ping_pong(const Voice& v) const noexcept
+    {
+        return v.loop.on && direction_ == PlayDirection::ping_pong;
+    }
+    // True if a P-P voice at `position` heading at `rate` turns now.
+    [[nodiscard]] bool ping_pong_turn_due(const Voice& v, double position, double rate) const noexcept;
+    // True if `position` is in (or one step from) the seam's crossfade of `loop`.
+    [[nodiscard]] bool in_seam(const LoopPoints& loop, double position, double rate) const noexcept;
+    // True if the pool has a different loop for v's sound than v reads.
+    [[nodiscard]] bool loop_pending(const Voice& v) const noexcept
+    {
+        return v.loop_sound != nullptr && v.loop_sound == loop_sound_ && !(v.loop == loop_);
+    }
+    // Takes the pool's loop if v plays its sound and it is safe to (see the
+    // top of this file). `position`, `rate`: v's read (a live voice's feed).
+    void adopt_loop(Voice& v, double position, double rate) noexcept;
+    // Outside a crossfade: turns a P-P voice that is due, or brings back a
+    // voice the loop left behind. `played`: v's frames_played now.
+    void loop_step(Voice& v, std::int64_t played) noexcept;
+    // Crossfades v's read to `target` in the same direction (a jump back
+    // into the loop), over turn_frames().
+    void jump(Voice& v, double target, std::int64_t played) noexcept;
+    // Queues a heard turn or position move on v's live shifter.
+    void push_pending(Voice& v, const ShifterState::Pending& p) noexcept;
 
     [[nodiscard]] std::size_t choose_victim() const noexcept;
     [[nodiscard]] std::size_t free_fade_slot() noexcept;
@@ -331,6 +413,8 @@ private:
     double inv_turn_ = 1.0 / 240.0;
     std::uint32_t shifter_lead_ = 0; // frames from feeding a live shifter a frame to hearing it
     PlayDirection direction_ = PlayDirection::forward; // the last set_direction()
+    LoopPoints loop_;                   // the last set_loop(), in frames of loop_sound_
+    const Sample* loop_sound_ = nullptr;
     std::uint32_t active_ = 0;
     std::uint64_t next_serial_ = 0;
     std::uint64_t steals_ = 0;

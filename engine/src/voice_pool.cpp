@@ -65,6 +65,8 @@ void VoicePool::reset() noexcept
     finished_count_ = 0;
     next_serial_ = 0;
     direction_ = PlayDirection::forward;
+    loop_ = {};
+    loop_sound_ = nullptr;
 }
 
 void VoicePool::free_slot(Voice& v) noexcept
@@ -158,6 +160,12 @@ KeySource VoicePool::note_on(const SamplerZone& zone, const void* owner, const P
     v.inv_abs_rate = 1.0 / std::fabs(v.rate);
     v.position = reverse ? static_cast<double>(sample->frames() - 1) : 0.0;
     v.turn_left = 0;
+    v.turn_looped = false;
+    // The loop (issue #22): the zone's, resolved onto its sound. A stale copy
+    // (an older sound) keeps it, clamped to its length.
+    set_loop(zone);
+    v.loop_sound = source == KeySource::stale ? nullptr : zone_sample;
+    v.loop = source == KeySource::stale ? clamp_loop(loop_, sample->frames()) : loop_;
     v.velocity = std::min(velocity, 1.0f);
     v.note = note;
     v.resampler = zone.resampler;
@@ -199,10 +207,101 @@ void VoicePool::set_direction(PlayDirection direction) noexcept
     direction_ = direction;
 }
 
+void VoicePool::set_loop(const SamplerZone& zone) noexcept
+{
+    const Sample* sound = zone.sample.get();
+    if (sound == nullptr) {
+        loop_ = {};
+        loop_sound_ = nullptr;
+        return;
+    }
+    loop_ = resolve_loop(zone.loop, *sound, zone.shape_readout, zone.source != nullptr);
+    loop_sound_ = sound;
+}
+
 bool VoicePool::wants_turn(const Voice& v) const noexcept
 {
     const double rate = v.source == KeySource::live ? v.feed_rate : v.rate;
-    return v.turn_left == 0 && (rate < 0.0) != (direction_ == PlayDirection::reverse);
+    // P-P turns at the loop's points (loop_step); P-P without the loop plays
+    // forward (it is refused: direction_refusal).
+    PlayDirection direction = direction_;
+    if (direction == PlayDirection::ping_pong) {
+        if (v.loop.on) {
+            return false;
+        }
+        direction = PlayDirection::forward;
+    }
+    return v.turn_left == 0 && (rate < 0.0) != (direction == PlayDirection::reverse);
+}
+
+bool VoicePool::ping_pong_turn_due(const Voice& v, double position, double rate) const noexcept
+{
+    // Turned turn_frames() before the point (at most half the loop), so the
+    // old direction's read fades out as it reaches the point.
+    const double ahead = std::min(static_cast<double>(turn_frames_) * std::fabs(rate), 0.5 * v.loop.length());
+    return rate >= 0.0 ? position >= v.loop.end - ahead : position <= v.loop.start + ahead;
+}
+
+bool VoicePool::in_seam(const LoopPoints& loop, double position, double rate) const noexcept
+{
+    if (!loop.on || !(loop.crossfade > 0.0) || direction_ == PlayDirection::ping_pong) {
+        return false;
+    }
+    const double step = std::fabs(rate);
+    return position >= loop.end - loop.crossfade - step && position < loop.end + step;
+}
+
+void VoicePool::adopt_loop(Voice& v, double position, double rate) noexcept
+{
+    if (v.loop_sound != loop_sound_ || v.loop == loop_ || v.turn_left > 0) {
+        return;
+    }
+    if (in_seam(v.loop, position, rate) || in_seam(loop_, position, rate)) {
+        return; // within a seam's crossfade: wait until it is passed
+    }
+    v.loop = loop_;
+}
+
+void VoicePool::loop_step(Voice& v, std::int64_t played) noexcept
+{
+    if (!v.loop.on || v.turn_left > 0) {
+        return;
+    }
+    const bool live = v.source == KeySource::live;
+    const double position = live ? v.feed_position : v.position;
+    const double rate = live ? v.feed_rate : v.rate;
+    if (ping_pong(v)) {
+        if (ping_pong_turn_due(v, position, rate)) {
+            turn(v, played);
+        }
+        return;
+    }
+    // Left behind by moved points: crossfade back into the loop.
+    const LoopPoints& loop = v.loop;
+    if (rate >= 0.0 && position >= loop.end) {
+        jump(v, loop.start, played);
+    } else if (rate < 0.0 && position < loop.start) {
+        jump(v, std::max(loop.start, loop.end - loop.crossfade - std::fabs(rate)), played);
+    }
+}
+
+void VoicePool::push_pending(Voice& v, const ShifterState::Pending& p) noexcept
+{
+    ShifterState& s = *v.shifter;
+    if (s.turn_count == ShifterState::max_turns) { // a tiny loop on a live voice: hear the oldest now
+        const ShifterState::Pending& old = s.turn_at[s.turn_head];
+        if (old.flip) {
+            v.rate = -v.rate;
+        } else {
+            v.position = old.position;
+            --s.moves;
+        }
+        s.turn_head = (s.turn_head + 1) % ShifterState::max_turns;
+        --s.turn_count;
+    }
+    s.turn_at[(s.turn_head + s.turn_count) % ShifterState::max_turns] = p;
+    ++s.turn_count;
+    s.moves += p.flip ? 0u : 1u;
 }
 
 void VoicePool::turn(Voice& v, std::int64_t played) noexcept
@@ -214,21 +313,29 @@ void VoicePool::turn(Voice& v, std::int64_t played) noexcept
     double& position = live ? v.feed_position : v.position;
     v.turn_position = position;
     v.turn_rate = rate;
+    v.turn_looped = v.loop.on && !ping_pong(v); // in a FWD / REV loop the old read loops too
     rate = -rate;
     v.turn_left = turn_frames_;
     if (!live) {
         return;
     }
-    // Turned at a chunk boundary (output frame `played`): this input is
-    // heard shifter_lead_ frames later.
-    ShifterState& s = *v.shifter;
-    if (s.turn_count == ShifterState::max_turns) { // cannot happen (one turn per crossfade); be safe
-        v.rate = -v.rate;
-        s.turn_head = (s.turn_head + 1) % ShifterState::max_turns;
-        --s.turn_count;
+    // Turned as the input fed at output frame `played` (its frames_played
+    // count): heard shifter_lead_ frames later.
+    push_pending(v, {played + shifter_lead_, 0.0, true});
+}
+
+void VoicePool::jump(Voice& v, double target, std::int64_t played) noexcept
+{
+    const bool live = v.source == KeySource::live;
+    double& position = live ? v.feed_position : v.position;
+    v.turn_position = position;
+    v.turn_rate = live ? v.feed_rate : v.rate;
+    v.turn_looped = false; // the old read is outside the loop
+    position = target;
+    v.turn_left = turn_frames_;
+    if (live) {
+        push_pending(v, {played + shifter_lead_, target, false});
     }
-    s.turn_at[(s.turn_head + s.turn_count) % ShifterState::max_turns] = played + shifter_lead_;
-    ++s.turn_count;
 }
 
 std::size_t VoicePool::choose_victim() const noexcept
@@ -306,6 +413,7 @@ VoiceInfo VoicePool::info(std::size_t slot) const noexcept
     info.position = v.position;
     info.rate = v.rate;
     info.turning = v.turn_left > 0;
+    info.loop = v.loop;
     info.source = v.source;
     info.shift_semitones = v.shift;
     info.sample = v.sample;
@@ -320,40 +428,123 @@ namespace {
     return position > -1.0 && position < end;
 }
 
+// The seam of a FWD / REV loop (issue #22, loop.hpp): over the crossfade
+// zone [end - crossfade, end) the read at the position crossfades, along a
+// smoothstep, into the read one loop length earlier (the frames before the
+// start), so the loop's last frame flows into its first.
+struct Seam {
+    double from = 0.0; // end - crossfade (from == end: no zone)
+    double end = 0.0;
+    double length = 0.0;
+    double inv_crossfade = 0.0;
+
+    // The share of the read at `position`; the rest goes to the read at
+    // position - length. 1 outside the zone (and for Seam{}: no seam).
+    [[nodiscard]] float weight(double position) const noexcept
+    {
+        if (position < from || position >= end) {
+            return 1.0f;
+        }
+        const double t = (end - position) * inv_crossfade;
+        return static_cast<float>(t * t * (3.0 - 2.0 * t));
+    }
+};
+
+[[nodiscard]] inline Seam seam_of(const LoopPoints& loop) noexcept
+{
+    Seam s;
+    s.end = loop.end;
+    s.length = loop.length();
+    s.from = loop.end;
+    if (loop.crossfade > 0.0) {
+        s.from = loop.end - loop.crossfade;
+        s.inv_crossfade = 1.0 / loop.crossfade;
+    }
+    return s;
+}
+
+template <Resampler R>
+[[nodiscard]] inline float read_seam(R& resampler, const float* c, double position, double rate, const Seam& seam,
+                                     float w) noexcept
+{
+    const float a = resampler.read(c, position, rate);
+    return w == 1.0f ? a : a * w + resampler.read(c, position - seam.length, rate) * (1.0f - w);
+}
+
+// A FWD / REV loop's step: a read that steps over the end (forward) or below
+// the start (back) from inside the loop goes on a loop length away. A read
+// outside the loop goes on as it is (VoicePool::loop_step brings it back).
+[[nodiscard]] inline double wrap(double position, double rate, const LoopPoints& loop) noexcept
+{
+    const double next = position + rate;
+    if (rate >= 0.0) {
+        return position < loop.end && next >= loop.end ? next - loop.length() : next;
+    }
+    return position >= loop.start && next < loop.start ? next + loop.length() : next;
+}
+
+// True if a looped read heads for an end of the sound with no loop point in
+// the way: only then does it take the end fade.
+[[nodiscard]] inline bool heads_out(double position, double rate, const LoopPoints& loop) noexcept
+{
+    return rate >= 0.0 ? position >= loop.end : position < loop.start;
+}
+
 } // namespace
 
-template <Resampler R, bool Stereo>
-std::uint32_t VoicePool::render_voice(Voice& v, R& resampler, float* left, float* right,
-                                      std::uint32_t frames) noexcept
+template <Resampler R, bool Stereo, bool Looped>
+VoicePool::Rendered VoicePool::render_voice(Voice& v, R& resampler, float* left, float* right,
+                                            std::uint32_t frames) noexcept
 {
     // Direction turns (issue #16): a voice turns when the zone's direction
     // differs from its own and no crossfade is in progress; a change during
-    // a crossfade waits for it to end (so the gains never kink).
+    // a crossfade waits for it to end (so the gains never kink). The loop
+    // (issue #22) turns P-P voices at its points, and brings back a voice
+    // that moved points left behind, the same way. A moved loop is taken at
+    // the first frame it may be (adopt_loop), rendering frame by frame while
+    // it waits, so when it lands does not depend on how a render is split.
+    const double end = static_cast<double>(v.sample->frames());
     std::uint32_t done = 0;
-    while (done < frames && (v.turn_left > 0 || wants_turn(v))) {
+    while (done < frames) {
+        bool waiting = false;
+        if (loop_pending(v)) {
+            adopt_loop(v, v.position, v.rate);
+            if (v.loop.on != Looped) {
+                return {done, false}; // the loop went on or off: render the rest the other way
+            }
+            waiting = loop_pending(v);
+        }
         if (v.turn_left == 0) {
-            turn(v, v.frames_played);
+            if (wants_turn(v)) {
+                turn(v, v.frames_played);
+            } else if constexpr (Looped) {
+                loop_step(v, v.frames_played);
+            }
         }
-        const std::uint32_t n = std::min(frames - done, v.turn_left);
-        const std::uint32_t ended = render_plain<R, Stereo, true>(v, resampler, left + done, right + done, n);
-        if (ended != still_sounding) {
-            return ended + done;
+        const bool turning = v.turn_left > 0;
+        const Rendered r =
+            turning ? render_plain<R, Stereo, true, Looped>(v, resampler, left + done, right + done,
+                                                             std::min(frames - done, v.turn_left))
+                    : render_plain<R, Stereo, false, Looped>(v, resampler, left + done, right + done,
+                                                              waiting ? 1u : frames - done);
+        if (r.ended) {
+            return {done + r.frames, true};
         }
-        done += n;
-        if (v.turn_left == 0 && !inside(v.position, static_cast<double>(v.sample->frames()))) {
-            return done; // the new direction ran out during the crossfade
+        done += r.frames;
+        if (turning) {
+            if (v.turn_left == 0 && !inside(v.position, end)) {
+                return {done, true}; // the new direction ran out during the crossfade
+            }
+        } else if (r.frames == 0) {
+            break; // cannot happen (a due P-P turn is taken above); never spin
         }
     }
-    if (done == frames) {
-        return still_sounding;
-    }
-    const std::uint32_t ended = render_plain<R, Stereo, false>(v, resampler, left + done, right + done, frames - done);
-    return ended == still_sounding ? still_sounding : ended + done;
+    return {frames, false};
 }
 
-template <Resampler R, bool Stereo, bool Turning>
-std::uint32_t VoicePool::render_plain(Voice& v, R& resampler, float* left, float* right,
-                                      std::uint32_t frames) noexcept
+template <Resampler R, bool Stereo, bool Turning, bool Looped>
+VoicePool::Rendered VoicePool::render_plain(Voice& v, R& resampler, float* left, float* right,
+                                            std::uint32_t frames) noexcept
 {
     const Sample& sample = *v.sample;
     const float* c0 = sample.channel(0);
@@ -365,33 +556,56 @@ std::uint32_t VoicePool::render_plain(Voice& v, R& resampler, float* left, float
     const double declick = static_cast<double>(declick_frames_);
     const double rate = v.rate;
     double position = v.position;
+    // The loop (issue #22): a FWD / REV loop crossfades over its seam and
+    // wraps; a P-P voice stops before a frame where it is due to turn
+    // (render_voice turns it). In a turn's crossfade the old read is the
+    // looped signal too when it was turned inside a FWD / REV loop.
+    [[maybe_unused]] const LoopPoints loop = v.loop;
+    [[maybe_unused]] const bool pp = Looped && ping_pong(v);
+    [[maybe_unused]] const Seam seam = Looped && !pp ? seam_of(loop) : Seam{};
+    [[maybe_unused]] const bool old_looped = Turning && Looped && v.turn_looped;
+    [[maybe_unused]] const Seam old_seam = old_looped ? seam_of(loop) : Seam{};
 
-    std::uint32_t ended = still_sounding;
+    bool ended = false;
     std::uint32_t i = 0;
     for (; i < frames; ++i) {
+        if constexpr (Looped && !Turning) {
+            if (pp && ping_pong_turn_due(v, position, rate)) {
+                break;
+            }
+        }
         const float env = v.envelope.next();
         if (v.envelope.idle()) { // the release or fade landed on 0: this frame is silent
-            ended = i;
+            ended = true;
             break;
         }
         // Short fade as the sample runs out, so a sample that does not end
-        // at zero doesn't click. `remaining`: output frames left.
+        // at zero doesn't click. `remaining`: output frames left. A looped
+        // read fades only when it heads out of the sound past the loop.
         const double distance = rate >= 0.0 ? end - position : position + 1.0;
         const double remaining = distance * v.inv_abs_rate;
         float gain = env * v.velocity;
+        bool fade_end = true;
+        if constexpr (Looped) {
+            fade_end = heads_out(position, rate, loop);
+        }
         if constexpr (Turning) {
             // The new direction fades in, the old one out, each with its own
             // fade at the end of the sample; a read past either end is 0.
             const float x = turn_gain(v.turn_left);
             float main_gain = 1.0f - x;
-            if (remaining < declick) {
+            if (fade_end && remaining < declick) {
                 main_gain *= static_cast<float>(remaining * inv_declick_);
             }
             const double tp = v.turn_position;
             const double turn_distance = v.turn_rate >= 0.0 ? end - tp : tp + 1.0;
             const double turn_remaining = turn_distance * v.inv_abs_rate;
             float old_gain = x;
-            if (turn_remaining < declick) {
+            bool old_fade = true;
+            if constexpr (Looped) {
+                old_fade = !old_looped || heads_out(tp, v.turn_rate, loop);
+            }
+            if (old_fade && turn_remaining < declick) {
                 old_gain *= static_cast<float>(turn_remaining * inv_declick_);
             }
             const bool main_in = inside(position, end);
@@ -399,15 +613,31 @@ std::uint32_t VoicePool::render_plain(Voice& v, R& resampler, float* left, float
             float l = 0.0f;
             float r = 0.0f;
             if (main_in) {
-                l += resampler.read(c0, position, rate) * main_gain;
-                if constexpr (Stereo) {
-                    r += resampler.read(c1, position, rate) * main_gain;
+                if constexpr (Looped) {
+                    const float w = seam.weight(position);
+                    l += read_seam(resampler, c0, position, rate, seam, w) * main_gain;
+                    if constexpr (Stereo) {
+                        r += read_seam(resampler, c1, position, rate, seam, w) * main_gain;
+                    }
+                } else {
+                    l += resampler.read(c0, position, rate) * main_gain;
+                    if constexpr (Stereo) {
+                        r += resampler.read(c1, position, rate) * main_gain;
+                    }
                 }
             }
             if (turn_in) {
-                l += resampler.read(c0, tp, v.turn_rate) * old_gain;
-                if constexpr (Stereo) {
-                    r += resampler.read(c1, tp, v.turn_rate) * old_gain;
+                if constexpr (Looped) {
+                    const float w = old_seam.weight(tp);
+                    l += read_seam(resampler, c0, tp, v.turn_rate, old_seam, w) * old_gain;
+                    if constexpr (Stereo) {
+                        r += read_seam(resampler, c1, tp, v.turn_rate, old_seam, w) * old_gain;
+                    }
+                } else {
+                    l += resampler.read(c0, tp, v.turn_rate) * old_gain;
+                    if constexpr (Stereo) {
+                        r += resampler.read(c1, tp, v.turn_rate) * old_gain;
+                    }
                 }
             }
             if constexpr (Stereo) {
@@ -418,27 +648,49 @@ std::uint32_t VoicePool::render_plain(Voice& v, R& resampler, float* left, float
                 left[i] += s;
                 right[i] += s;
             }
-            v.turn_position = tp + v.turn_rate;
+            if constexpr (Looped) {
+                v.turn_position = old_looped ? wrap(tp, v.turn_rate, loop) : tp + v.turn_rate;
+            } else {
+                v.turn_position = tp + v.turn_rate;
+            }
             --v.turn_left;
-            if (main_in) {
-                position += rate; // a main read that ran out waits for the crossfade to end
+            if (main_in) { // a main read that ran out waits for the crossfade to end
+                if constexpr (Looped) {
+                    position = pp ? position + rate : wrap(position, rate, loop);
+                } else {
+                    position += rate;
+                }
             }
         } else {
-            if (remaining < declick) {
+            if (fade_end && remaining < declick) {
                 gain *= static_cast<float>(remaining * inv_declick_);
             }
-            const float l = resampler.read(c0, position, rate);
-            if constexpr (Stereo) {
-                left[i] += l * gain;
-                right[i] += resampler.read(c1, position, rate) * gain;
+            if constexpr (Looped) {
+                const float w = seam.weight(position);
+                const float l = read_seam(resampler, c0, position, rate, seam, w);
+                if constexpr (Stereo) {
+                    left[i] += l * gain;
+                    right[i] += read_seam(resampler, c1, position, rate, seam, w) * gain;
+                } else {
+                    const float s = l * gain;
+                    left[i] += s;
+                    right[i] += s;
+                }
+                position = pp ? position + rate : wrap(position, rate, loop);
             } else {
-                const float s = l * gain;
-                left[i] += s;
-                right[i] += s;
+                const float l = resampler.read(c0, position, rate);
+                if constexpr (Stereo) {
+                    left[i] += l * gain;
+                    right[i] += resampler.read(c1, position, rate) * gain;
+                } else {
+                    const float s = l * gain;
+                    left[i] += s;
+                    right[i] += s;
+                }
+                position += rate;
             }
-            position += rate;
             if (position >= end || position <= -1.0) {
-                ended = i + 1;
+                ended = true;
                 ++i;
                 break;
             }
@@ -446,25 +698,44 @@ std::uint32_t VoicePool::render_plain(Voice& v, R& resampler, float* left, float
     }
     v.position = position;
     v.frames_played += i;
-    return ended;
+    return {i, ended};
 }
 
-template <Resampler R, bool Stereo>
-void VoicePool::feed(Voice& v, R& resampler, std::uint32_t frames) noexcept
+template <Resampler R, bool Stereo, bool Looped>
+void VoicePool::feed(Voice& v, R& resampler, std::uint32_t frames, std::int64_t played) noexcept
 {
     const Sample& sample = *v.sample;
     const float* c0 = sample.channel(0);
     const float* c1 = sample.channel(1);
     const double end = static_cast<double>(sample.frames());
-    const double rate = v.feed_rate;
-    double position = v.feed_position;
     float* f0 = feed_[0].data();
     float* f1 = feed_[1].data();
+    // The loop (issue #22), on the shifter's input: as a plain voice's
+    // output, with each wrap and P-P turn queued to be heard
+    // shifter_lead_ frames later.
+    [[maybe_unused]] const LoopPoints loop = v.loop;
+    [[maybe_unused]] const bool pp = Looped && ping_pong(v);
+    [[maybe_unused]] const Seam seam = Looped && !pp ? seam_of(loop) : Seam{};
     for (std::uint32_t i = 0; i < frames; ++i) {
+        if constexpr (Looped) {
+            if (pp && v.turn_left == 0 && ping_pong_turn_due(v, v.feed_position, v.feed_rate)) {
+                turn(v, played + static_cast<std::int64_t>(i));
+            }
+        }
+        const double rate = v.feed_rate;
+        const double position = v.feed_position;
         if (inside(position, end)) {
-            f0[i] = resampler.read(c0, position, rate);
-            if constexpr (Stereo) {
-                f1[i] = resampler.read(c1, position, rate);
+            if constexpr (Looped) {
+                const float w = seam.weight(position);
+                f0[i] = read_seam(resampler, c0, position, rate, seam, w);
+                if constexpr (Stereo) {
+                    f1[i] = read_seam(resampler, c1, position, rate, seam, w);
+                }
+            } else {
+                f0[i] = resampler.read(c0, position, rate);
+                if constexpr (Stereo) {
+                    f1[i] = resampler.read(c1, position, rate);
+                }
             }
         } else {
             f0[i] = 0.0f;
@@ -478,16 +749,46 @@ void VoicePool::feed(Voice& v, R& resampler, std::uint32_t frames) noexcept
             const float x = turn_gain(v.turn_left);
             const double tp = v.turn_position;
             const bool turn_in = inside(tp, end);
-            f0[i] = f0[i] * (1.0f - x) + (turn_in ? resampler.read(c0, tp, v.turn_rate) * x : 0.0f);
-            if constexpr (Stereo) {
-                f1[i] = f1[i] * (1.0f - x) + (turn_in ? resampler.read(c1, tp, v.turn_rate) * x : 0.0f);
+            if constexpr (Looped) {
+                const Seam old_seam = v.turn_looped ? seam : Seam{};
+                const float w = old_seam.weight(tp);
+                f0[i] = f0[i] * (1.0f - x) +
+                        (turn_in ? read_seam(resampler, c0, tp, v.turn_rate, old_seam, w) * x : 0.0f);
+                if constexpr (Stereo) {
+                    f1[i] = f1[i] * (1.0f - x) +
+                            (turn_in ? read_seam(resampler, c1, tp, v.turn_rate, old_seam, w) * x : 0.0f);
+                }
+                v.turn_position = v.turn_looped ? wrap(tp, v.turn_rate, loop) : tp + v.turn_rate;
+            } else {
+                f0[i] = f0[i] * (1.0f - x) + (turn_in ? resampler.read(c0, tp, v.turn_rate) * x : 0.0f);
+                if constexpr (Stereo) {
+                    f1[i] = f1[i] * (1.0f - x) + (turn_in ? resampler.read(c1, tp, v.turn_rate) * x : 0.0f);
+                }
+                v.turn_position = tp + v.turn_rate;
             }
-            v.turn_position = tp + v.turn_rate;
             --v.turn_left;
         }
-        position += rate;
+        if constexpr (Looped) {
+            const double next = position + rate;
+            const double wrapped = pp ? next : wrap(position, rate, loop);
+            if (wrapped != next) { // the next frame fed is heard there
+                push_pending(v, {played + static_cast<std::int64_t>(i) + 1 + shifter_lead_, wrapped, false});
+            }
+            v.feed_position = wrapped;
+        } else {
+            v.feed_position = position + rate;
+        }
     }
-    v.feed_position = position;
+}
+
+template <Resampler R, bool Stereo>
+void VoicePool::feed_any(Voice& v, R& resampler, std::uint32_t frames, std::int64_t played) noexcept
+{
+    if (v.loop.on) {
+        feed<R, Stereo, true>(v, resampler, frames, played);
+    } else {
+        feed<R, Stereo, false>(v, resampler, frames, played);
+    }
 }
 
 void VoicePool::start_shifter(Voice& v) noexcept
@@ -499,19 +800,22 @@ void VoicePool::start_shifter(Voice& v) noexcept
     v.feed_position = reverse ? last : 0.0;
     v.shifter->turn_head = 0;
     v.shifter->turn_count = 0;
+    v.shifter->moves = 0;
+    // The first start_frames() of input are heard from output_latency().
+    const std::int64_t played = -static_cast<std::int64_t>(shifter.start_frames());
     switch (v.resampler) {
     case ResamplerKind::linear:
         if (stereo) {
-            feed<LinearResampler, true>(v, v.linear, shifter.start_frames());
+            feed_any<LinearResampler, true>(v, v.linear, shifter.start_frames(), played);
         } else {
-            feed<LinearResampler, false>(v, v.linear, shifter.start_frames());
+            feed_any<LinearResampler, false>(v, v.linear, shifter.start_frames(), played);
         }
         break;
     case ResamplerKind::sinc:
         if (stereo) {
-            feed<SincResampler, true>(v, sinc_, shifter.start_frames());
+            feed_any<SincResampler, true>(v, sinc_, shifter.start_frames(), played);
         } else {
-            feed<SincResampler, false>(v, sinc_, shifter.start_frames());
+            feed_any<SincResampler, false>(v, sinc_, shifter.start_frames(), played);
         }
         break;
     }
@@ -549,23 +853,41 @@ std::uint32_t VoicePool::render_shifted(Voice& v, R& resampler, float* left, flo
         }
         const std::int64_t played = v.frames_played + static_cast<std::int64_t>(i);
         if (state.read == shifter_chunk) {
-            if (wants_turn(v)) { // issue #16: the input turns at a chunk boundary
+            // The input turns, takes a moved loop, or comes back into it, at
+            // a chunk boundary (issues #16, #22).
+            v.position = position; // a full queue applies its oldest entry to these
+            v.rate = rate;
+            adopt_loop(v, v.feed_position, v.feed_rate);
+            if (wants_turn(v)) {
                 turn(v, played);
-                rate = v.rate;
+            } else {
+                loop_step(v, played);
             }
-            feed<R, Stereo>(v, resampler, shifter_chunk);
+            feed_any<R, Stereo>(v, resampler, shifter_chunk, played);
+            position = v.position;
+            rate = v.rate;
             shifter.process(in, out, shifter_chunk);
             state.read = 0;
         }
-        if (state.turn_count > 0 && played == state.turn_at[state.turn_head]) {
-            rate = -rate; // a turn fed earlier is heard from this frame on
+        // Turns and loop wraps fed earlier are heard from this frame on.
+        while (state.turn_count > 0 && played == state.turn_at[state.turn_head].at) {
+            const ShifterState::Pending& p = state.turn_at[state.turn_head];
+            if (p.flip) {
+                rate = -rate;
+            } else {
+                position = p.position;
+                --state.moves;
+            }
             state.turn_head = (state.turn_head + 1) % ShifterState::max_turns;
             --state.turn_count;
         }
+        // A looped voice ends by its envelope only (its heard position
+        // wraps with the input's, so it takes no end fade either).
+        const bool looping = v.loop.on || state.moves > 0;
         const double distance = rate >= 0.0 ? end - position : position + 1.0;
         const double remaining = distance * v.inv_abs_rate;
         float gain = env * v.velocity;
-        if (remaining < declick) {
+        if (!looping && remaining < declick) {
             gain *= static_cast<float>(remaining * inv_declick_);
         }
         const float l = state.out[0][state.read];
@@ -579,7 +901,7 @@ std::uint32_t VoicePool::render_shifted(Voice& v, R& resampler, float* left, flo
         }
         ++state.read;
         position += rate;
-        if (played >= sounding_from && (position >= end || position <= -1.0)) {
+        if (!looping && played >= sounding_from && (position >= end || position <= -1.0)) {
             ended = i + 1;
             ++i;
             break;
@@ -591,25 +913,44 @@ std::uint32_t VoicePool::render_shifted(Voice& v, R& resampler, float* left, flo
     return ended;
 }
 
+template <Resampler R, bool Stereo>
+std::uint32_t VoicePool::render_plain_voice(Voice& v, R& resampler, float* left, float* right,
+                                            std::uint32_t frames) noexcept
+{
+    // A voice whose loop goes on or off mid-render goes on in the other
+    // instance (at most a couple of times per render).
+    std::uint32_t done = 0;
+    while (done < frames) {
+        const Rendered r = v.loop.on
+                               ? render_voice<R, Stereo, true>(v, resampler, left + done, right + done, frames - done)
+                               : render_voice<R, Stereo, false>(v, resampler, left + done, right + done, frames - done);
+        done += r.frames;
+        if (r.ended) {
+            return done;
+        }
+    }
+    return still_sounding;
+}
+
 std::uint32_t VoicePool::render_voice(Voice& v, float* left, float* right, std::uint32_t frames) noexcept
 {
+    const bool live = v.source == KeySource::live; // a live voice takes a moved loop at its next chunk
+    const bool stereo = v.sample->channel_count() == 2;
     switch (v.resampler) {
     case ResamplerKind::linear:
-        if (v.source == KeySource::live) {
-            return v.sample->channel_count() == 2
-                       ? render_shifted<LinearResampler, true>(v, v.linear, left, right, frames)
-                       : render_shifted<LinearResampler, false>(v, v.linear, left, right, frames);
+        if (live) {
+            return stereo ? render_shifted<LinearResampler, true>(v, v.linear, left, right, frames)
+                          : render_shifted<LinearResampler, false>(v, v.linear, left, right, frames);
         }
-        return v.sample->channel_count() == 2 ? render_voice<LinearResampler, true>(v, v.linear, left, right, frames)
-                                              : render_voice<LinearResampler, false>(v, v.linear, left, right, frames);
+        return stereo ? render_plain_voice<LinearResampler, true>(v, v.linear, left, right, frames)
+                      : render_plain_voice<LinearResampler, false>(v, v.linear, left, right, frames);
     case ResamplerKind::sinc:
-        if (v.source == KeySource::live) {
-            return v.sample->channel_count() == 2
-                       ? render_shifted<SincResampler, true>(v, sinc_, left, right, frames)
-                       : render_shifted<SincResampler, false>(v, sinc_, left, right, frames);
+        if (live) {
+            return stereo ? render_shifted<SincResampler, true>(v, sinc_, left, right, frames)
+                          : render_shifted<SincResampler, false>(v, sinc_, left, right, frames);
         }
-        return v.sample->channel_count() == 2 ? render_voice<SincResampler, true>(v, sinc_, left, right, frames)
-                                              : render_voice<SincResampler, false>(v, sinc_, left, right, frames);
+        return stereo ? render_plain_voice<SincResampler, true>(v, sinc_, left, right, frames)
+                      : render_plain_voice<SincResampler, false>(v, sinc_, left, right, frames);
     }
     return 0;
 }

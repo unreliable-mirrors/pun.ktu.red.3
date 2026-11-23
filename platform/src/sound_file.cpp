@@ -278,6 +278,7 @@ void LoadedSound::apply_to(engine::SamplerZone& zone) const
     zone.sample = sound;
     zone.shape = shape;
     zone.shape_readout = engine::ShapeReadout{};
+    zone.loop = engine::ZoneLoop{}; // a loop is frames of the old sound
     zone.root_key = root_note;                                  // the given root until detection lands
     zone.fine_tune_cents = root_cents == 0.0 ? 0.0 : -root_cents; // the sound is root_cents above it
 }

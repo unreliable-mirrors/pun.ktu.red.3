@@ -403,6 +403,7 @@ bool Engine::try_copy_locked(const PendingTake& take)
     snapshot->zone.sample = info.sound;
     snapshot->zone.shape = shape;
     snapshot->zone.shape_readout = ShapeReadout{};
+    snapshot->zone.loop = ZoneLoop{}; // a loop is frames of the old sound
     snapshot->zone.root_key = 60; // until key detection lands
     snapshot->zone.fine_tune_cents = 0.0;
     publish(std::move(snapshot)); // shaping, then key detection, as for any new sound

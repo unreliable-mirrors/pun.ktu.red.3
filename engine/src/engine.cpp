@@ -574,6 +574,7 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
     const float gain = snapshot != nullptr ? snapshot->master_gain : 1.0f;
     if (snapshot != nullptr) {
         pool_.set_direction(snapshot->zone.direction); // a change turns sounding notes around (issue #16)
+        pool_.set_loop(snapshot->zone);                // a moved loop moves under sounding notes (issue #22)
     }
 
     clock_->begin_block(frames);

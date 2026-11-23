@@ -16,6 +16,7 @@
 // notes play is safe.
 
 #include <pun/engine/amp_envelope.hpp>
+#include <pun/engine/loop.hpp>
 #include <pun/engine/resampler.hpp>
 #include <pun/engine/sample.hpp>
 #include <pun/engine/sound_shape.hpp>
@@ -28,6 +29,7 @@ namespace pun::engine {
 enum class PlayDirection : std::uint8_t {
     forward,
     reverse,
+    ping_pong, // P-P: needs the loop (direction_refusal); turns at its points (issue #22)
 };
 
 // One sample mapped to every key (ADR 0006, 0024, 0027). The root key (with
@@ -63,10 +65,22 @@ struct SamplerZone {
     // Playback direction (issue #16, ADR 0010): reverse starts at the shaped
     // sound's last frame and runs to its first, for every key (root, cached
     // copies read backwards, live). Changing it while notes sound turns them
-    // around where they are, with a short crossfade (VoicePool). Ping-pong
-    // comes with the loop (#22).
+    // around where they are, with a short crossfade (VoicePool). ping_pong
+    // (issue #22) alternates at the loop's points; without the loop it is
+    // refused (direction_refusal) and the zone plays forward.
     PlayDirection direction = PlayDirection::forward;
+    // The loop (issue #22, loop.hpp): in source frames like S and E (the
+    // sample's frames without a source). Moving it while notes sound moves
+    // their loop without a glitch (VoicePool).
+    ZoneLoop loop;
 };
+
+// Why the zone's direction cannot be used as set (ADR 0025), or nullptr:
+// P-P without the loop. The engine then plays the zone forward.
+[[nodiscard]] inline const char* direction_refusal(const SamplerZone& zone) noexcept
+{
+    return zone.direction == PlayDirection::ping_pong && !zone.loop.on ? "P-P NEEDS LOOP" : nullptr;
+}
 
 struct ProjectSnapshot {
     float master_gain = 1.0f; // linear gain on the engine's output
