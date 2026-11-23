@@ -156,6 +156,22 @@
 // leaving the other sound as it is; a RECENT SOUNDS load goes into B by
 // publishing it as SamplerZone::b's source (expect_reloaded_take matches
 // either sound).
+//
+// Instruments (issue #29, ADR 0058): each track has its own instrument, so
+// everything above about "the zone" holds per track: its own snapshots
+// (ProjectSnapshot::zone is that track's zone), shapers, key analysers,
+// pitch caches (A and B), root by hand and held snapshots. One VoicePool
+// plays every track, with a zone per track (voices tagged with theirs,
+// shared stealing and live shifters). select_track() picks the selected
+// track: live input plays it, and only it may play un-cached keys live
+// (ADR 0027); the others play from their caches. A note command goes to
+// the selected track unless it names one (Command, to_selected_track); its
+// note off goes to the track the note on went to, whatever is selected by
+// then. A take (STOP, STOP INTO B) goes into its own track's zone. Calls
+// without a track act on the selected track. The shapers, analysers and
+// pitch caches of every track run on two small shared WorkerPools, not on
+// threads of their own. A track nothing was published for costs a few kB
+// and no work per block.
 
 #include <pun/engine/audio_thread_guard.hpp>
 #include <pun/engine/clock.hpp>
@@ -171,6 +187,7 @@
 #include <pun/engine/take_sink.hpp>
 #include <pun/engine/track.hpp>
 #include <pun/engine/voice_pool.hpp>
+#include <pun/engine/worker_pool.hpp>
 
 #include <array>
 #include <atomic>
@@ -210,6 +227,11 @@ struct EngineConfig {
     SoundShaperSettings sound_shaper;
     // The key analyser (issue #12): background thread or manual, detection settings.
     KeyAnalyzerSettings key_analyzer;
+    // Background threads shared by every track's instrument (issue #29):
+    // the pitch caches render on `pitch_workers` threads, the shapers and
+    // analysers on `sound_workers` (with their settings' background on).
+    std::size_t pitch_workers = 2;
+    std::size_t sound_workers = 2;
 
     // Tracks (issue #13): how many (made at construction), and how much of
     // a live source each one's rolling buffer holds (ADR 0021: 30 s).
@@ -288,9 +310,22 @@ public:
     // Control thread. False if the command queue is full (nothing queued).
     [[nodiscard]] bool push_command(const Command& command) noexcept { return commands_.try_push(command); }
 
-    // Control thread. The engine picks it up at the start of a block. Tells
-    // the pitch cache the zone's sound first (a change invalidates it).
-    void publish(std::unique_ptr<const ProjectSnapshot> snapshot);
+    // Instruments (issue #29; see the top of this file). Any thread but the
+    // audio thread: which track live input plays (and may play un-cached
+    // keys live), and which track the calls below without a track act on.
+    // False (nothing changed) for a track out of range. Track 0 at first.
+    bool select_track(std::size_t track) noexcept;
+    [[nodiscard]] std::size_t selected_track() const noexcept
+    {
+        return selected_track_.load(std::memory_order_relaxed);
+    }
+
+    // Control thread. The track's instrument: snapshot->zone becomes its zone
+    // (shaped, keyed, pitch-cached on its own), snapshot->master_gain the
+    // engine's master gain. The engine picks it up at the start of a block.
+    // Without a track: the selected track. A track out of range: ignored.
+    void publish(std::unique_ptr<const ProjectSnapshot> snapshot) { publish(selected_track(), std::move(snapshot)); }
+    void publish(std::size_t track, std::unique_ptr<const ProjectSnapshot> snapshot);
 
     // Shaping (issue #11). What was asked for and what plays.
     struct ShapeStatus {
@@ -300,21 +335,29 @@ public:
         bool up_to_date = false;      // playing is what was requested
         SoundShaper::Stats renders;   // renders, coalesced requests, render times
     };
-    // Control thread. Of sound A, or B (issue #17).
-    [[nodiscard]] ShapeStatus shape_status(SoundSlot sound = SoundSlot::a) const;
+    // Control thread. Of sound A, or B (issue #17), of the selected track or `track`.
+    [[nodiscard]] ShapeStatus shape_status(SoundSlot sound = SoundSlot::a) const
+    {
+        return shape_status(selected_track(), sound);
+    }
+    [[nodiscard]] ShapeStatus shape_status(std::size_t track, SoundSlot sound) const;
     // Control thread: the sound last published to the voices (diagnostics,
     // tests). Holding it keeps it alive.
-    [[nodiscard]] std::shared_ptr<const Sample> playing_sound(SoundSlot sound = SoundSlot::a) const;
-    // Not the audio thread; only with SoundShaperSettings::background off:
-    // renders the waiting shape on this thread and publishes it. False if
-    // there was none. Without a sound: A's, else B's.
-    bool render_shape_next() { return shaper(SoundSlot::a).render_next() || shaper(SoundSlot::b).render_next(); }
-    bool render_shape_next(SoundSlot sound) { return shaper(sound).render_next(); }
-    // Control thread: waits until no shape waits or renders (either sound); true if idle.
-    bool wait_for_shape(std::chrono::milliseconds timeout)
+    [[nodiscard]] std::shared_ptr<const Sample> playing_sound(SoundSlot sound = SoundSlot::a) const
     {
-        return shaper(SoundSlot::a).wait_until_idle(timeout) && shaper(SoundSlot::b).wait_until_idle(timeout);
+        return playing_sound(selected_track(), sound);
     }
+    [[nodiscard]] std::shared_ptr<const Sample> playing_sound(std::size_t track, SoundSlot sound) const;
+    // Not the audio thread; only with SoundShaperSettings::background off:
+    // renders a waiting shape on this thread and publishes it. False if
+    // there was none. Without a track: the first track with one waiting
+    // (A's, else B's; or the given sound's).
+    bool render_shape_next();
+    bool render_shape_next(SoundSlot sound);
+    bool render_shape_next(std::size_t track, SoundSlot sound);
+    // Control thread: waits until no shape waits or renders (any track,
+    // either sound); true if idle.
+    bool wait_for_shape(std::chrono::milliseconds timeout);
 
     // Key note (issue #12; see the top of this file).
     struct KeyStatus {
@@ -328,18 +371,37 @@ public:
         bool set_root_armed = false;  // SET ROOT waits for a note
         KeyAnalyzer::Stats analyses;
     };
-    // Control thread. Of sound A, or B (issue #17).
-    [[nodiscard]] KeyStatus key_status(SoundSlot sound = SoundSlot::a) const;
+    // Control thread. Of sound A, or B (issue #17), of the selected track or `track`.
+    [[nodiscard]] KeyStatus key_status(SoundSlot sound = SoundSlot::a) const
+    {
+        return key_status(selected_track(), sound);
+    }
+    [[nodiscard]] KeyStatus key_status(std::size_t track, SoundSlot sound) const;
     // Control thread. The root by hand: `note` and the sound's pitch above
     // it in cents. False (nothing done) unless the sound has a source.
-    bool set_root(std::uint8_t note, double cents = 0.0, SoundSlot sound = SoundSlot::a);
+    // Without a track: the selected track's.
+    bool set_root(std::uint8_t note, double cents = 0.0, SoundSlot sound = SoundSlot::a)
+    {
+        return set_root(selected_track(), note, cents, sound);
+    }
+    bool set_root(std::size_t track, std::uint8_t note, double cents, SoundSlot sound);
     // - / + by semitones, keeping the cents in effect.
-    bool nudge_root(int semitones, SoundSlot sound = SoundSlot::a);
+    bool nudge_root(int semitones, SoundSlot sound = SoundSlot::a)
+    {
+        return nudge_root(selected_track(), semitones, sound);
+    }
+    bool nudge_root(std::size_t track, int semitones, SoundSlot sound);
     // Fine: the cents above the root note in effect.
-    bool set_root_cents(double cents, SoundSlot sound = SoundSlot::a);
+    bool set_root_cents(double cents, SoundSlot sound = SoundSlot::a)
+    {
+        return set_root_cents(selected_track(), cents, sound);
+    }
+    bool set_root_cents(std::size_t track, double cents, SoundSlot sound);
     // Back to the detected root.
-    bool clear_root(SoundSlot sound = SoundSlot::a);
-    // Any thread but the audio thread: SET ROOT on / off, for sound A or B.
+    bool clear_root(SoundSlot sound = SoundSlot::a) { return clear_root(selected_track(), sound); }
+    bool clear_root(std::size_t track, SoundSlot sound);
+    // Any thread but the audio thread: SET ROOT on / off, for sound A or B
+    // of the track the next note on goes to.
     void arm_set_root(bool armed, SoundSlot sound = SoundSlot::a) noexcept
     {
         set_root_sound_.store(static_cast<std::uint8_t>(sound), std::memory_order_relaxed);
@@ -349,15 +411,15 @@ public:
     // housekeeping thread does it within a period otherwise). False if none.
     bool apply_pending_root();
     // Not the audio thread; only with KeyAnalyzerSettings::background off:
-    // analyses the waiting sound on this thread and applies it. False if none.
-    // Without a sound: A's, else B's.
-    bool analyze_key_next() { return analyzer(SoundSlot::a).analyze_next() || analyzer(SoundSlot::b).analyze_next(); }
-    bool analyze_key_next(SoundSlot sound) { return analyzer(sound).analyze_next(); }
-    // Control thread: waits until no analysis waits or runs (either sound); true if idle.
-    bool wait_for_key(std::chrono::milliseconds timeout)
-    {
-        return analyzer(SoundSlot::a).wait_until_idle(timeout) && analyzer(SoundSlot::b).wait_until_idle(timeout);
-    }
+    // analyses a waiting sound on this thread and applies it. False if none.
+    // Without a track: the first track with one waiting (A's, else B's; or
+    // the given sound's).
+    bool analyze_key_next();
+    bool analyze_key_next(SoundSlot sound);
+    bool analyze_key_next(std::size_t track, SoundSlot sound);
+    // Control thread: waits until no analysis waits or runs (any track,
+    // either sound); true if idle.
+    bool wait_for_key(std::chrono::milliseconds timeout);
 
     // Tracks (issue #13; see the top of this file).
     [[nodiscard]] std::size_t track_count() const noexcept { return track_count_; }
@@ -465,14 +527,20 @@ public:
     // played (a stand-in for the keys in the track's clips; issue #9). B's
     // cache gets the notes B plays for them (+ the zone's B offset as last
     // published).
-    void request_pitch_keys(std::span<const std::uint8_t> notes);
+    void request_pitch_keys(std::span<const std::uint8_t> notes) { request_pitch_keys(selected_track(), notes); }
+    void request_pitch_keys(std::size_t track, std::span<const std::uint8_t> notes);
 
-    // The pitch cache of sound A, or B (issue #17): stats, diagnostics, and
-    // render_next() / render_all() when it has no thread of its own
+    // The pitch cache of sound A, or B (issue #17), of the selected track or
+    // `track` (issue #29; out of range: the last track's): stats,
+    // diagnostics, and render_next() / render_all() when it has no thread
     // (PitchCacheSettings::background). Not from the audio thread.
     [[nodiscard]] PitchCache& pitch_cache(SoundSlot sound = SoundSlot::a) noexcept
     {
-        return sound == SoundSlot::b ? cache_b_ : cache_;
+        return pitch_cache(selected_track(), sound);
+    }
+    [[nodiscard]] PitchCache& pitch_cache(std::size_t track, SoundSlot sound) noexcept
+    {
+        return *instrument(track).caches[index(sound)];
     }
 
     // Control thread. False when there is no event. Audio-thread events
@@ -503,9 +571,10 @@ public:
     // Replaced snapshots the engine still holds because a voice started
     // under them is sounding (or the retire queue was full). Read on the
     // audio thread, or while not rendering.
-    [[nodiscard]] std::size_t held_snapshots() const noexcept { return held_count_; }
-    // The same for replaced PitchSets (both sounds' caches).
-    [[nodiscard]] std::size_t held_pitch_sets() const noexcept { return held_sets_count_[0] + held_sets_count_[1]; }
+    // Every track's (issue #29).
+    [[nodiscard]] std::size_t held_snapshots() const noexcept;
+    // The same for replaced PitchSets (both sounds' caches, every track).
+    [[nodiscard]] std::size_t held_pitch_sets() const noexcept;
     // Note ons not sounded because their key had no copy (since prepare()).
     [[nodiscard]] std::uint64_t keys_not_cached() const noexcept { return keys_not_cached_; }
 
@@ -529,16 +598,83 @@ private:
         Command command;
     };
 
+    // Shaping and key note state of one sound of one track; with
+    // shape_mutex_ held. Per sound (issue #17), per track (issue #29).
+    struct SoundState {
+        // Shaping (issue #11).
+        ShapeReadout requested;                         // its shape, resolved
+        std::shared_ptr<const Sample> rendered_source;  // the last render: from this source,
+        ShapeReadout rendered_shape;                    // with this shape,
+        std::shared_ptr<const Sample> rendered;         // this sound
+        std::shared_ptr<const Sample> playing_source;   // what the voices were last given
+        ShapeReadout playing_shape;
+        std::shared_ptr<const Sample> playing;
+        // Key note (issue #12).
+        std::shared_ptr<const Sample> analysed;         // the last sound handed to the analyser
+        bool analyzing = false;                         // its result has not landed
+        bool detected = false;                          // a result landed for this source
+        PitchDetection detection;                       // the last one
+        bool by_hand = false;                           // the root was set by hand for this source
+        double hand_pitch = 0.0;                        // its pitch (fractional note)
+        double hand_semitones = 0.0;                    // the varispeed it was set at
+        std::uint8_t published_note = 0;                // the root last published
+        double published_fine = 0.0;
+        KeyEvent posted_key{};                          // the last key event
+        bool key_posted = false;
+        // Kept takes to disk (issue #15): the kept take the sound's source is, if it is one.
+        std::shared_ptr<const Sample> take_source;
+        std::uint64_t take_source_id = 0;
+        TakeRoot posted_take_root{};                    // the last root given to the sink for it
+        bool take_root_posted = false;
+    };
+
+    // One track's instrument (issue #29): its zone's snapshots, the ones
+    // its voices still play, its sounds' shapers, analysers and pitch caches.
+    struct Instrument {
+        Instrument(std::size_t track, std::size_t held_capacity, std::size_t retire_capacity);
+        ~Instrument(); // frees the held snapshots and sets
+        Instrument(const Instrument&) = delete;
+        Instrument& operator=(const Instrument&) = delete;
+
+        std::size_t track;
+        SnapshotExchange<ProjectSnapshot> exchange;
+        // Audio thread: replaced snapshots / PitchSets still in use by voices
+        // (see the top of this file), and this block's.
+        std::size_t held_capacity;
+        std::unique_ptr<const ProjectSnapshot*[]> held;
+        std::size_t held_count = 0;
+        std::unique_ptr<const PitchSet*[]> held_sets[2];
+        std::size_t held_sets_count[2] = {0, 0};
+        const ProjectSnapshot* snapshot = nullptr;
+        const PitchSet* pitches[2] = {nullptr, nullptr};
+        // Control side, with shape_mutex_ held.
+        ProjectSnapshot given;                    // a copy of the last zone published for it (a take keeps its other settings)
+        bool given_set = false;                   // a zone has been published for it
+        std::array<SoundState, 2> sounds;         // A, B
+        // A's and B's (issue #17).
+        std::unique_ptr<PitchCache> caches[2];
+        std::unique_ptr<KeyAnalyzer> analyzers[2];
+        std::unique_ptr<SoundShaper> shapers[2];
+    };
+    [[nodiscard]] Instrument& instrument(std::size_t track) noexcept
+    {
+        return *instruments_[track < instruments_.size() ? track : instruments_.size() - 1];
+    }
+    [[nodiscard]] const Instrument& instrument(std::size_t track) const noexcept
+    {
+        return *instruments_[track < instruments_.size() ? track : instruments_.size() - 1];
+    }
+
     void render_block(const float* const* inputs, std::uint32_t in_channels, float* const* outputs,
                       std::uint32_t channels, std::uint32_t offset, std::uint32_t frames) noexcept;
     void post_input_levels(const float* const* inputs, std::uint32_t in_channels, std::uint32_t offset,
                            std::uint32_t frames) noexcept;
     void drain_commands() noexcept;
-    void apply(const Command& command, const ProjectSnapshot* snapshot, const PitchSet* pitches, const PitchSet* pitches_b,
-               std::int64_t now) noexcept;
-    const ProjectSnapshot* acquire_snapshot() noexcept;
-    const PitchSet* acquire_pitch_set(std::size_t cache) noexcept;
-    void retire_unused_snapshots() noexcept;
+    void apply(const Command& command, std::int64_t now) noexcept;
+    void note_on(std::uint32_t track, std::uint8_t note, float velocity, std::int64_t now) noexcept;
+    const ProjectSnapshot* acquire_snapshot(Instrument& in) noexcept;
+    const PitchSet* acquire_pitch_set(Instrument& in, std::size_t cache) noexcept;
+    void retire_unused_snapshots(Instrument& in) noexcept;
     void post_voice_count(std::int64_t now) noexcept;
     void post_voice_positions() noexcept;
     void post(const Event& event) noexcept;
@@ -587,54 +723,29 @@ private:
     void listen(const ListenSet* set, const float* const* inputs, std::uint32_t in_channels,
                 std::uint32_t in_offset, float* left, float* right, float gain, std::uint32_t frames) noexcept;
 
-    // Shaping; with shape_mutex_ held. Per sound (issue #17).
-    struct SoundState {
-        // Shaping (issue #11).
-        ShapeReadout requested;                         // its shape, resolved
-        std::shared_ptr<const Sample> rendered_source;  // the last render: from this source,
-        ShapeReadout rendered_shape;                    // with this shape,
-        std::shared_ptr<const Sample> rendered;         // this sound
-        std::shared_ptr<const Sample> playing_source;   // what the voices were last given
-        ShapeReadout playing_shape;
-        std::shared_ptr<const Sample> playing;
-        // Key note (issue #12).
-        std::shared_ptr<const Sample> analysed;         // the last sound handed to the analyser
-        bool analyzing = false;                         // its result has not landed
-        bool detected = false;                          // a result landed for this source
-        PitchDetection detection;                       // the last one
-        bool by_hand = false;                           // the root was set by hand for this source
-        double hand_pitch = 0.0;                        // its pitch (fractional note)
-        double hand_semitones = 0.0;                    // the varispeed it was set at
-        std::uint8_t published_note = 0;                // the root last published
-        double published_fine = 0.0;
-        KeyEvent posted_key{};                          // the last key event
-        bool key_posted = false;
-        // Kept takes to disk (issue #15): the kept take the sound's source is, if it is one.
-        std::shared_ptr<const Sample> take_source;
-        std::uint64_t take_source_id = 0;
-        TakeRoot posted_take_root{};                    // the last root given to the sink for it
-        bool take_root_posted = false;
-    };
+    // Shaping; with shape_mutex_ held. Per sound (issue #17) of a track.
     [[nodiscard]] static std::size_t index(SoundSlot sound) noexcept { return static_cast<std::size_t>(sound); }
-    [[nodiscard]] SoundShaper& shaper(SoundSlot sound) noexcept { return *shapers_[index(sound)]; }
-    [[nodiscard]] KeyAnalyzer& analyzer(SoundSlot sound) noexcept { return *analyzers_[index(sound)]; }
-    [[nodiscard]] const KeyAnalyzer& analyzer(SoundSlot sound) const noexcept { return *analyzers_[index(sound)]; }
-    // The sound's source in the last snapshot the caller published (nullptr: none).
-    [[nodiscard]] const std::shared_ptr<const Sample>& given_source(SoundSlot sound) const noexcept
+    // The sound's source in the last zone published for the track (nullptr: none).
+    [[nodiscard]] static const std::shared_ptr<const Sample>& given_source(const Instrument& in,
+                                                                            SoundSlot sound) noexcept
     {
-        return sound == SoundSlot::b ? given_.zone.b.source : given_.zone.source;
+        return sound == SoundSlot::b ? in.given.zone.b.source : in.given.zone.source;
     }
-    // The sound has a source in what the caller last published.
-    [[nodiscard]] bool keyed_locked(SoundSlot sound) const noexcept
+    // The sound has a source in what was last published for the track.
+    [[nodiscard]] static bool keyed_locked(const Instrument& in, SoundSlot sound) noexcept
     {
-        return given_set_ && given_source(sound) != nullptr;
+        return in.given_set && given_source(in, sound) != nullptr;
     }
-    void update_sound_locked(SoundSlot sound, const std::shared_ptr<const Sample>& old_source);
-    void set_playing_locked(SoundSlot sound, std::shared_ptr<const Sample> playing, const ShapeReadout& shape);
-    // Publishes given_ with each sound as it plays, once every sound with a
+    // The zone of `in` is now `zone` (publish(), and a kept take).
+    void publish_zone_locked(Instrument& in, const SamplerZone& zone);
+    void update_sound_locked(Instrument& in, SoundSlot sound, const std::shared_ptr<const Sample>& old_source);
+    void set_playing_locked(Instrument& in, SoundSlot sound, std::shared_ptr<const Sample> playing,
+                            const ShapeReadout& shape);
+    // Publishes in.given with each sound as it plays, once every sound with a
     // source plays a render of it; false if one waits for its render.
-    bool publish_current_locked();
-    void shape_rendered(SoundSlot sound, const SoundShaper::Job& job, std::shared_ptr<const Sample> rendered);
+    bool publish_current_locked(Instrument& in);
+    void shape_rendered(Instrument& in, SoundSlot sound, const SoundShaper::Job& job,
+                        std::shared_ptr<const Sample> rendered);
 
     // Key note; with shape_mutex_ held unless noted.
     struct Root {
@@ -642,14 +753,16 @@ private:
         double cents; // the sound's pitch above `note`
         RootOrigin origin;
     };
-    [[nodiscard]] Root root_locked(SoundSlot sound) const noexcept;
-    void reset_key_locked(SoundSlot sound);
-    bool set_root_locked(SoundSlot sound, double pitch);
-    void republish_root_locked(SoundSlot sound);
-    void post_key_locked(SoundSlot sound) noexcept;
-    void post_take_root_locked(SoundSlot sound, const Root& root) noexcept; // to the take sink, if it plays a kept take
-    void take_up_reloaded_locked(SoundSlot sound); // the sound's new source is reloaded_.source
-    void key_analysed(SoundSlot sound, const KeyAnalyzer::Job& job, const PitchDetection& result); // takes the lock
+    [[nodiscard]] Root root_locked(const Instrument& in, SoundSlot sound) const noexcept;
+    void reset_key_locked(Instrument& in, SoundSlot sound);
+    bool set_root_locked(Instrument& in, SoundSlot sound, double pitch);
+    void republish_root_locked(Instrument& in, SoundSlot sound);
+    void post_key_locked(Instrument& in, SoundSlot sound) noexcept;
+    // To the take sink, if it plays a kept take.
+    void post_take_root_locked(Instrument& in, SoundSlot sound, const Root& root) noexcept;
+    void take_up_reloaded_locked(Instrument& in, SoundSlot sound); // the sound's new source is reloaded_.source
+    // Takes the lock.
+    void key_analysed(Instrument& in, SoundSlot sound, const KeyAnalyzer::Job& job, const PitchDetection& result);
 
     AudioThreadGuard guard_;
     InternalClock internal_clock_;
@@ -664,7 +777,6 @@ private:
     std::size_t schedule_capacity_;
     std::size_t schedule_count_ = 0;
 
-    SnapshotExchange<ProjectSnapshot> exchange_;
     // Tracks (issue #13): the control side, under tracks_mutex_ (never the
     // audio thread), published to the audio thread as ListenSets.
     std::size_t track_count_;
@@ -694,19 +806,16 @@ private:
     std::vector<TakeInfo> last_takes_;  // one per track
     std::uint64_t next_take_id_ = 1;    // KeptTake::id
     TakeSink* take_sink_ = nullptr;     // written with take_mutex_ and shape_mutex_ held, read with either
-    PitchCache cache_;   // A's
-    PitchCache cache_b_; // B's (issue #17)
-    // After exchange_ and cache_: destroyed first, so its last collect() sees them alive.
-    std::unique_ptr<HousekeepingThread> housekeeping_;
 
-    VoicePool pool_;
-    // Replaced snapshots still in use by voices (see the top of this file).
-    std::unique_ptr<const ProjectSnapshot*[]> held_;
-    std::size_t held_capacity_;
-    std::size_t held_count_ = 0;
-    // Replaced PitchSets still in use by voices, per cache (A, B).
-    std::unique_ptr<const PitchSet*[]> held_sets_[2];
-    std::size_t held_sets_count_[2] = {0, 0};
+    VoicePool pool_; // every track's voices (issue #29: one zone per track)
+    // One per track (issue #29), made at construction. Destroyed after the
+    // worker pools (declared below) have stopped.
+    std::vector<std::unique_ptr<Instrument>> instruments_;
+    std::atomic<std::size_t> selected_track_{0};
+    std::atomic<float> master_gain_{1.0f};
+    // Audio thread: the track each live note (sent to the selected track)
+    // went to, so its note off follows it (issue #29).
+    std::array<std::uint8_t, 128> note_track_{};
     std::uint64_t keys_not_cached_ = 0;
     std::uint32_t posted_voice_count_ = 0;
     double voice_position_hz_ = 0.0;
@@ -728,12 +837,9 @@ private:
     std::atomic<std::uint32_t> beats_per_bar_{4};
     std::atomic<double> grid_beat_position_{0.0};
 
-    // Shaping (issue #11). Writer side of the snapshot exchange: publish()
+    // Shaping (issue #11). Writer side of the snapshot exchanges: publish()
     // and the shapers' done callbacks, one at a time.
     mutable Mutex shape_mutex_;
-    ProjectSnapshot given_;                        // a copy of the last snapshot published by the caller (a take keeps its other settings)
-    bool given_set_ = false;                       // the caller has published one
-    std::array<SoundState, 2> sounds_;             // A, B (issue #17)
     // Key note (issue #12).
     EventQueue key_events_;                        // key events; pushed with shape_mutex_ held
     ReloadedTake reloaded_{};                      // a take read back from disk, waiting to be published (issue #25)
@@ -742,14 +848,20 @@ private:
     std::atomic<std::uint8_t> set_root_sound_{0};  // the sound SET ROOT sets (issue #17)
     std::atomic<int> pending_root_note_{-1};       // taken by SET ROOT, not applied yet
     std::atomic<std::uint8_t> pending_root_sound_{0};
+    std::atomic<std::uint32_t> pending_root_track_{0}; // the track the note went to (issue #29)
     std::atomic<bool> closing_{false};
     std::array<bool, 128> swallowed_{};            // audio thread: SET ROOT notes whose note off is dropped
-    // Stopped after the shapers (which request analyses), before housekeeping.
-    std::unique_ptr<KeyAnalyzer> analyzers_[2];
-    // Last: stopped first (their callbacks publish through everything above).
-    std::unique_ptr<SoundShaper> shapers_[2];
+
+    // Background threads shared by every track (issue #29): the pitch caches
+    // on one pool, the shapers and analysers on another. Stopped first.
+    std::unique_ptr<WorkerPool> pitch_workers_;
+    std::unique_ptr<WorkerPool> sound_workers_;
+    // Destroyed before the instruments: its last collect() sees them alive.
+    std::unique_ptr<HousekeepingThread> housekeeping_;
 };
 
 static_assert(std::atomic<double>::is_always_lock_free, "the audio thread stores the tempo");
+static_assert(std::atomic<float>::is_always_lock_free, "the audio thread loads the master gain");
+static_assert(std::atomic<std::size_t>::is_always_lock_free, "the audio thread loads the selected track");
 
 } // namespace pun::engine

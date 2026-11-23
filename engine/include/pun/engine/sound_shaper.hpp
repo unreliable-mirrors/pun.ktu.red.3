@@ -27,6 +27,7 @@
 #include <pun/engine/resampler.hpp>
 #include <pun/engine/sample.hpp>
 #include <pun/engine/sound_shape.hpp>
+#include <pun/engine/worker_pool.hpp>
 
 #include <chrono>
 #include <condition_variable>
@@ -69,7 +70,11 @@ public:
     using Done = std::function<void(const Job& job, std::shared_ptr<const Sample> rendered)>;
 
     // `table` must outlive the shaper. `done` must not throw.
-    SoundShaper(const SincTable& table, Done done, const SoundShaperSettings& settings = {});
+    // With `workers` (issue #29) and settings.background, it renders on the
+    // pool's threads instead of its own: the pool must be started after and
+    // stopped before the shaper goes.
+    SoundShaper(const SincTable& table, Done done, const SoundShaperSettings& settings = {},
+                WorkerPool* workers = nullptr);
     ~SoundShaper(); // stops and joins; a render in progress finishes first (its result is dropped)
 
     SoundShaper(const SoundShaper&) = delete;
@@ -108,6 +113,7 @@ private:
     Stats stats_;
     std::condition_variable_any wake_cv_;
     std::condition_variable_any idle_cv_;
+    WorkerPool* workers_ = nullptr;
     std::jthread thread_; // last: starts after everything above exists, stops first
 };
 

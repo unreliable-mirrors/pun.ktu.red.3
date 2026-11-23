@@ -6,10 +6,12 @@
 
 namespace pun::engine {
 
-KeyAnalyzer::KeyAnalyzer(Done done, const KeyAnalyzerSettings& settings)
-    : done_(std::move(done)), settings_(settings)
+KeyAnalyzer::KeyAnalyzer(Done done, const KeyAnalyzerSettings& settings, WorkerPool* workers)
+    : done_(std::move(done)), settings_(settings), workers_(settings.background ? workers : nullptr)
 {
-    if (settings_.background) {
+    if (workers_ != nullptr) {
+        workers_->add([this] { return analyze_one(); });
+    } else if (settings_.background) {
         thread_ = std::jthread([this](std::stop_token stop) { run(stop); });
     }
 }
@@ -38,7 +40,11 @@ void KeyAnalyzer::request(Job job)
         replaced = std::exchange(pending_, std::move(job));
         has_pending_ = true;
     }
-    wake_cv_.notify_one();
+    if (workers_ != nullptr) {
+        workers_->wake();
+    } else {
+        wake_cv_.notify_one();
+    }
 }
 
 void KeyAnalyzer::cancel()

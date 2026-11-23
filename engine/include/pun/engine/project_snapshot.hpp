@@ -5,8 +5,10 @@
 // engine at the start of a block and read for the whole block.
 //
 // Minimal for now: a master gain (issue #3) and one sampler zone mapped
-// across the whole keyboard (issue #4). Instruments with several zones,
-// clips, scenes and automation join in later issues.
+// across the whole keyboard (issue #4): one track's instrument (issue #29:
+// the Engine keeps one snapshot per track, Engine::publish(track, ...)).
+// Instruments with several zones, clips, scenes and automation join in
+// later issues.
 //
 // Samples are shared between snapshots (std::shared_ptr, structural
 // sharing, ADR 0003): publishing a new snapshot with the same sample copies
@@ -128,11 +130,11 @@ struct SamplerZone {
     // every block; they glide to it (~5 ms). Off by default.
     FilterSettings filter;
     ResamplerKind resampler = ResamplerKind::sinc; // linear: cheap, aliases (issue #10)
-    // The zone of the selected track (ADR 0027; tracks don't exist yet): it
-    // may play keys that are not cached yet through the voice pool's few
-    // live shifters, 16 ms late. Without it, un-cached keys are reported
-    // (Event key_not_cached) and not sounded. With one zone today, it is the
-    // selected one.
+    // The zone of the selected track (ADR 0027) may play keys that are not
+    // cached yet through the voice pool's few live shifters, 16 ms late; the
+    // other tracks' zones may not (issue #29: the Engine plays un-cached keys
+    // live only for the selected track, and only if this is set). Without it,
+    // un-cached keys are reported (Event key_not_cached) and not sounded.
     bool may_play_uncached = true;
     // Playback direction (issue #16, ADR 0010): reverse starts at the shaped
     // sound's last frame and runs to its first, for every key (root, cached

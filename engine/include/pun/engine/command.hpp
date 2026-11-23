@@ -29,13 +29,21 @@ enum class TransportAction : std::uint8_t {
     stop,
 };
 
+// Which track a note goes to (issue #29): `to_selected_track` (live input,
+// the default) is the selected track at the note on (Engine::select_track),
+// and for a note off the track its note on went to, whatever is selected
+// by then; another value is that track.
+inline constexpr std::uint8_t to_selected_track = 0xFF;
+
 struct NoteOnCommand {
     std::uint8_t note;  // MIDI note number, 0-127
+    std::uint8_t track; // to_selected_track, or a track (issue #29)
     float velocity;     // 0.0-1.0
 };
 
 struct NoteOffCommand {
     std::uint8_t note;
+    std::uint8_t track; // to_selected_track (where its note on went), or a track (issue #29)
 };
 
 struct SetParameterCommand {
@@ -78,18 +86,20 @@ struct Command {
     } payload;
 
     [[nodiscard]] static constexpr Command make_note_on(std::uint8_t note, float velocity,
-                                                        std::uint32_t sample_offset = 0) noexcept
+                                                        std::uint32_t sample_offset = 0,
+                                                        std::uint8_t track = to_selected_track) noexcept
     {
         Command c{CommandType::note_on, sample_offset, {}};
-        c.payload.note_on = NoteOnCommand{note, velocity};
+        c.payload.note_on = NoteOnCommand{note, track, velocity};
         return c;
     }
 
     [[nodiscard]] static constexpr Command make_note_off(std::uint8_t note,
-                                                         std::uint32_t sample_offset = 0) noexcept
+                                                         std::uint32_t sample_offset = 0,
+                                                         std::uint8_t track = to_selected_track) noexcept
     {
         Command c{CommandType::note_off, sample_offset, {}};
-        c.payload.note_off = NoteOffCommand{note};
+        c.payload.note_off = NoteOffCommand{note, track};
         return c;
     }
 

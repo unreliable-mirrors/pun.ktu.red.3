@@ -18,6 +18,7 @@
 
 #include <pun/engine/spsc_queue.hpp>
 
+#include <cstddef>
 #include <cstdint>
 #include <type_traits>
 
@@ -68,6 +69,7 @@ struct InputLevelEvent {
 struct KeyNotCachedEvent {
     std::uint8_t note; // the note the sound plays (B: key + offset); its pitch cache renders it next
     std::uint8_t sound; // 0: A, 1: B (issue #17)
+    std::uint8_t track; // the track whose instrument got the note (issue #29)
 };
 
 // Where the root in effect comes from (issue #12).
@@ -89,6 +91,7 @@ struct KeyEvent {
     float root_cents;         // the sound's pitch above root_note, in cents (the zone's fine tune is minus this)
     float confidence;         // of the last analysis, 0..1 (0 before one)
     std::uint8_t sound;       // whose key: 0 A, 1 B (issue #17)
+    std::uint8_t track;       // of which track's instrument (issue #29)
 };
 
 // The source level of a track with a live source (inputs or master),
@@ -164,11 +167,24 @@ struct VoicePositionEvent {
     // A/B (issue #17): a B layer's playhead has this bit set in `voice`
     // (its slot below it); index and count run over every layer, A and B.
     static constexpr std::uint16_t b_voice = 0x8000;
+    // Tracks (issue #29): the track whose instrument the voice plays is in
+    // bits 10-14 of `voice` (tracks 0-31), the slot in bits 0-9.
+    static constexpr std::uint16_t slot_mask = 0x03FF;
+    static constexpr unsigned track_shift = 10;
+    static constexpr std::uint16_t track_mask = 0x1F;
+    [[nodiscard]] static constexpr std::uint16_t make_voice(std::size_t slot, std::size_t track, bool b) noexcept
+    {
+        return static_cast<std::uint16_t>((slot & slot_mask) | ((track & track_mask) << track_shift) | (b ? b_voice : 0u));
+    }
     [[nodiscard]] constexpr bool is_b() const noexcept { return (voice & b_voice) != 0; }
-    [[nodiscard]] constexpr std::uint16_t slot() const noexcept { return static_cast<std::uint16_t>(voice & ~b_voice); }
+    [[nodiscard]] constexpr std::uint16_t slot() const noexcept { return static_cast<std::uint16_t>(voice & slot_mask); }
+    [[nodiscard]] constexpr std::uint8_t track() const noexcept
+    {
+        return static_cast<std::uint8_t>((voice >> track_shift) & track_mask);
+    }
 
     double position;
-    std::uint16_t voice; // the voice slot: a playhead's identity while the note sounds
+    std::uint16_t voice; // the voice slot (and track, layer): a playhead's identity while the note sounds
     std::uint8_t index;
     std::uint8_t count;
     std::uint16_t tape_left_ms;
@@ -177,7 +193,8 @@ struct VoicePositionEvent {
 };
 
 struct RootSetEvent {
-    std::uint8_t note; // the note that became the root
+    std::uint8_t note;  // the note that became the root
+    std::uint8_t track; // of the track the note went to (issue #29)
 };
 
 struct Event {
@@ -208,10 +225,10 @@ struct Event {
     }
 
     [[nodiscard]] static constexpr Event make_key_not_cached(std::uint8_t note, std::int64_t sample_time = 0,
-                                                             std::uint8_t sound = 0) noexcept
+                                                             std::uint8_t sound = 0, std::uint8_t track = 0) noexcept
     {
         Event e{EventType::key_not_cached, sample_time, {}};
-        e.payload.key_not_cached = KeyNotCachedEvent{note, sound};
+        e.payload.key_not_cached = KeyNotCachedEvent{note, sound, track};
         return e;
     }
 
@@ -222,10 +239,11 @@ struct Event {
         return e;
     }
 
-    [[nodiscard]] static constexpr Event make_root_set(std::uint8_t note, std::int64_t sample_time = 0) noexcept
+    [[nodiscard]] static constexpr Event make_root_set(std::uint8_t note, std::int64_t sample_time = 0,
+                                                        std::uint8_t track = 0) noexcept
     {
         Event e{EventType::root_set, sample_time, {}};
-        e.payload.root_set = RootSetEvent{note};
+        e.payload.root_set = RootSetEvent{note, track};
         return e;
     }
 

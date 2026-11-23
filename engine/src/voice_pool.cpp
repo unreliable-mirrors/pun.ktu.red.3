@@ -8,26 +8,74 @@
 namespace pun::engine {
 
 VoicePool::VoicePool(std::size_t voices, std::size_t fade_slots, std::size_t live_shifters,
-                     const PitchShifterSettings& shifter)
+                     const PitchShifterSettings& shifter, std::size_t zones)
     : sinc_table_(std::make_unique<const SincTable>()),
       sinc_(*sinc_table_),
       voices_(std::max<std::size_t>(voices, 1)),
       slots_(std::max<std::size_t>(voices, 1) + fade_slots),
       live_shifters_(live_shifters),
-      shifter_settings_(shifter)
+      shifter_settings_(shifter),
+      zone_count_(std::clamp<std::size_t>(zones, 1, 255))
 {
+    zones_ = std::make_unique<Zone[]>(zone_count_);
     slots_array_ = std::make_unique<Voice[]>(slots_);
     b_array_ = std::make_unique<Voice[]>(slots_);
     finished_ = std::make_unique<std::int64_t[]>(voices_);
     shifter_states_ = std::make_unique<ShifterState[]>(std::max<std::size_t>(live_shifters_, 1));
     free_shifters_ = std::make_unique<ShifterState*[]>(std::max<std::size_t>(live_shifters_, 1));
-    paths_ = std::make_unique<KeyPath[]>(128 * 2);
+    reserve_zone(0);
     filters_ = std::make_unique<VoiceFilter[]>(slots_);
     filter_stereo_ = std::make_unique<bool[]>(slots_);
     for (std::vector<float>& f : fade_in_) {
         f.assign(declick_frames_, 0.0f);
     }
     reset();
+}
+
+VoicePool::~VoicePool()
+{
+    for (std::size_t z = 0; z < zone_count_; ++z) {
+        delete[] zones_[z].paths.load(std::memory_order_acquire);
+    }
+}
+
+void VoicePool::reserve_zone(std::size_t zone)
+{
+    if (zone >= zone_count_ || zones_[zone].paths.load(std::memory_order_acquire) != nullptr) {
+        return;
+    }
+    auto paths = std::make_unique<KeyPath[]>(128 * 2);
+    KeyPath* expected = nullptr;
+    if (zones_[zone].paths.compare_exchange_strong(expected, paths.get(), std::memory_order_acq_rel)) {
+        paths.release(); // the zone owns them now
+    }
+}
+
+void VoicePool::reset_zone(Zone& z) noexcept
+{
+    z.direction = PlayDirection::forward;
+    for (std::size_t l = 0; l < 2; ++l) {
+        z.loops[l] = {};
+        z.loop_sounds[l] = nullptr;
+    }
+    z.mix_target[0] = 1.0f;
+    z.mix_target[1] = 0.0f;
+    z.envelope_settings = AmpEnvelopeSettings{};
+    z.envelope_times = AmpEnvelope::times(z.envelope_settings, sample_rate_);
+    z.filter_settings = FilterSettings{};
+    z.filter_targets = VoiceFilter::targets(z.filter_settings, sample_rate_);
+    for (KeyTape& k : z.keys) {
+        k = KeyTape{};
+    }
+    if (KeyPath* paths = z.paths.load(std::memory_order_acquire); paths != nullptr) {
+        for (std::size_t i = 0; i < 128 * 2; ++i) {
+            paths[i].head = 0;
+            paths[i].count = 0;
+            paths[i].sound = nullptr;
+        }
+    }
+    z.tape_length = 0.0;
+    z.rewind_per_frame = 0.0;
 }
 
 void VoicePool::prepare(double sample_rate)
@@ -81,29 +129,11 @@ void VoicePool::reset() noexcept
     active_ = 0;
     finished_count_ = 0;
     next_serial_ = 0;
-    direction_ = PlayDirection::forward;
-    for (std::size_t l = 0; l < 2; ++l) {
-        loops_[l] = {};
-        loop_sounds_[l] = nullptr;
+    for (std::size_t z = 0; z < zone_count_; ++z) {
+        reset_zone(zones_[z]);
     }
-    mix_target_[0] = 1.0f;
-    mix_target_[1] = 0.0f;
-    envelope_settings_ = AmpEnvelopeSettings{};
-    envelope_times_ = AmpEnvelope::times(envelope_settings_, sample_rate_);
-    filter_settings_ = FilterSettings{};
-    filter_targets_ = VoiceFilter::targets(filter_settings_, sample_rate_);
     last_b_source_ = KeySource::none;
     last_b_note_ = 0;
-    for (KeyTape& k : keys_) {
-        k = KeyTape{};
-    }
-    for (std::size_t i = 0; i < 128 * 2; ++i) {
-        paths_[i].head = 0;
-        paths_[i].count = 0;
-        paths_[i].sound = nullptr;
-    }
-    tape_length_ = 0.0;
-    rewind_per_frame_ = 0.0;
 }
 
 void VoicePool::free_slot(Voice& v) noexcept
@@ -153,27 +183,28 @@ VoicePool::Pick VoicePool::pick(const SoundView& sound, const void* owner, const
     return p;
 }
 
-KeySource VoicePool::note_on(const SamplerZone& zone, const void* owner, const PitchSet* pitches,
-                             const PitchSet* pitches_b, std::uint8_t note, float velocity, std::int64_t now) noexcept
+KeySource VoicePool::note_on(std::size_t zi, const SamplerZone& zone, bool may_play_uncached, const void* owner,
+                             const PitchSet* pitches, const PitchSet* pitches_b, std::uint8_t note, float velocity,
+                             std::int64_t now) noexcept
 {
     last_b_source_ = KeySource::none;
-    if (note > 127) {
+    if (note > 127 || zi >= zone_count_) {
         return KeySource::none;
     }
     if (!(velocity > 0.0f)) {
-        note_off(note, now);
+        note_off(zi, note, now);
         return KeySource::none;
     }
     const SoundView sound_a = view_of(zone, SoundSlot::a);
     const SoundView sound_b = view_of(zone, SoundSlot::b);
-    const Pick a = pick(sound_a, owner, pitches, note, zone.may_play_uncached, free_count_);
+    const Pick a = pick(sound_a, owner, pitches, note, may_play_uncached, free_count_);
     // B at the key + its offset (ADR 0028), from its own root (ADR 0029).
     // A takes a live shifter first; B gets one if another is free.
     Pick b;
     const int offset = std::clamp(zone.b_offset_semitones, -SamplerZone::max_b_offset, SamplerZone::max_b_offset);
     const int b_note = static_cast<int>(note) + offset;
     if (sound_b.sample != nullptr && b_note >= 0 && b_note <= 127) {
-        b = pick(sound_b, owner, pitches_b, static_cast<std::uint8_t>(b_note), zone.may_play_uncached,
+        b = pick(sound_b, owner, pitches_b, static_cast<std::uint8_t>(b_note), may_play_uncached,
                  free_count_ - (a.source == KeySource::live ? 1u : 0u));
     }
     last_b_source_ = b.source;
@@ -184,26 +215,28 @@ KeySource VoicePool::note_on(const SamplerZone& zone, const void* owner, const P
 
     // Tape length (issue #23): the key goes down with the tape it has left.
     std::int64_t tape = -1;
-    KeyTape& key = keys_[note];
+    Zone& z = zones_[zi];
+    KeyTape& key = z.keys[note];
     // Tape mode RESUME (issue #26): the key's tape used is where its path is.
-    const bool resume = zone.tape.on && zone.tape.mode == TapeMode::resume;
+    // A zone without paths (reserve_zone) plays RESUME as RESTART.
+    const bool resume = zone.tape.on && zone.tape.mode == TapeMode::resume && key_path(zi, note, 0) != nullptr;
     double tape_time = 0.0;
     if (zone.tape.on) {
         const double length = std::clamp(zone.tape.length_seconds, 0.0, TapeLength::max_length_seconds);
         const double rewind = std::clamp(zone.tape.rewind_seconds, 0.0, TapeLength::max_rewind_seconds);
-        tape_length_ = std::round(length * sample_rate_);
-        rewind_per_frame_ = rewind > 0.0 ? length / rewind : 0.0;
-        const double used = tape_used(key, now);
+        z.tape_length = std::round(length * sample_rate_);
+        z.rewind_per_frame = rewind > 0.0 ? length / rewind : 0.0;
+        const double used = tape_used(z, key, now);
         key.used = used;
         key.since = now;
         key.down = true;
-        tape = static_cast<std::int64_t>(std::floor(tape_length_ - used));
+        tape = static_cast<std::int64_t>(std::floor(z.tape_length - used));
         tape_time = used;
         if (tape <= 0) {
             return a.source; // no tape left: not sounded
         }
     } else {
-        tape_length_ = 0.0;
+        z.tape_length = 0.0;
         key = KeyTape{};
     }
     if (resume) {
@@ -211,14 +244,16 @@ KeySource VoicePool::note_on(const SamplerZone& zone, const void* owner, const P
         // recording (it plays on).
         for (std::size_t i = 0; i < slots_; ++i) {
             for (Voice* layers : {slots_array_.get(), b_array_.get()}) {
-                if (layers[i].note == note) {
+                if (layers[i].note == note && layers[i].zone == zi) {
                     layers[i].path = nullptr;
                 }
             }
         }
     } else {
         for (std::size_t l = 0; l < 2; ++l) { // RESTART or no tape: no path
-            key_path(note, l).count = 0;
+            if (KeyPath* path = key_path(zi, note, l); path != nullptr) {
+                path->count = 0;
+            }
         }
     }
 
@@ -262,11 +297,11 @@ KeySource VoicePool::note_on(const SamplerZone& zone, const void* owner, const P
         ++steals_;
     }
 
-    direction_ = zone.direction; // one zone: its direction is the pool's
-    set_loop(zone);
-    set_balance(zone);
-    set_envelope(zone);
-    set_filter(zone);
+    z.direction = zone.direction; // the zone's direction, loop, balance, envelope and filter
+    set_loop(zi, zone);
+    set_balance(zi, zone);
+    set_envelope(zi, zone);
+    set_filter(zi, zone);
     // RESUME: where each layer's path is at the key's tape time. The path
     // goes on from there whether the layer sounds or not.
     KeyPath* paths[2] = {nullptr, nullptr};
@@ -274,12 +309,12 @@ KeySource VoicePool::note_on(const SamplerZone& zone, const void* owner, const P
     bool resumed[2] = {false, false};
     if (resume) {
         for (std::size_t l = 0; l < 2; ++l) {
-            KeyPath& path = key_path(note, l);
-            if (loop_sounds_[l] == nullptr) {
+            KeyPath& path = *key_path(zi, note, l);
+            if (z.loop_sounds[l] == nullptr) {
                 path.count = 0;
                 continue;
             }
-            if (tape_time > 0.0 && path.count > 0 && path.sound == loop_sounds_[l]) {
+            if (tape_time > 0.0 && path.count > 0 && path.sound == z.loop_sounds[l]) {
                 at[l] = path_at(path, tape_time);
                 truncate(path, tape_time);
                 push_segment(path, at[l]);
@@ -287,24 +322,26 @@ KeySource VoicePool::note_on(const SamplerZone& zone, const void* owner, const P
             } else { // from the start: a fresh path
                 path.head = 0;
                 path.count = 0;
-                path.sound = loop_sounds_[l];
+                path.sound = z.loop_sounds[l];
             }
             paths[l] = &path;
         }
     }
     const std::uint64_t serial = next_serial_++;
     if (sounds(a.source)) {
-        start_layer(slots_array_[slot], a, zone, 0, note, velocity, now, tape, paths[0], resumed[0] ? &at[0] : nullptr,
+        start_layer(slots_array_[slot], a, zone, zi, 0, note, velocity, now, tape, paths[0], resumed[0] ? &at[0] : nullptr,
                     tape_time);
     }
     if (sounds(b.source)) {
-        start_layer(b_array_[slot], b, zone, 1, note, velocity, now, tape, paths[1], resumed[1] ? &at[1] : nullptr,
+        start_layer(b_array_[slot], b, zone, zi, 1, note, velocity, now, tape, paths[1], resumed[1] ? &at[1] : nullptr,
                     tape_time);
     }
     slots_array_[slot].serial = serial;
     b_array_[slot].serial = serial;
+    slots_array_[slot].zone = static_cast<std::uint8_t>(zi); // both layers: the slot's filter follows the zone
+    b_array_[slot].zone = static_cast<std::uint8_t>(zi);
     // The note's filter (issue #24), from silence at the zone's settings.
-    filters_[slot].start(filter_targets_, filter_level(slot));
+    filters_[slot].start(z.filter_targets, filter_level(slot));
     filter_stereo_[slot] = (sounds(a.source) && a.sample->channel_count() == 2) ||
                            (sounds(b.source) && b.sample->channel_count() == 2);
     if (slot_idle(slot)) { // e.g. attack 0, decay 0, sustain 0: nothing to play
@@ -314,12 +351,13 @@ KeySource VoicePool::note_on(const SamplerZone& zone, const void* owner, const P
     return a.source;
 }
 
-bool VoicePool::start_layer(Voice& v, const Pick& p, const SamplerZone& zone, std::uint8_t layer, std::uint8_t key,
+bool VoicePool::start_layer(Voice& v, const Pick& p, const SamplerZone& zone, std::size_t zi, std::uint8_t layer, std::uint8_t key,
                             float velocity, std::int64_t now, std::int64_t tape, KeyPath* path, const PathSegment* at,
                             double tape_time) noexcept
 {
     const Sample* sample = p.sample;
-    const LoopPoints& loop = loops_[layer];
+    const Zone& z = zones_[zi];
+    const LoopPoints& loop = z.loops[layer];
     const LoopPoints voice_loop = p.source == KeySource::stale ? clamp_loop(loop, sample->frames()) : loop;
     // RESUME (issue #26): from where the key's path is, heading its way in
     // P-P (FWD / REV: the zone's way). Outside the sound: not started.
@@ -333,11 +371,12 @@ bool VoicePool::start_layer(Voice& v, const Pick& p, const SamplerZone& zone, st
         }
     }
     v.layer = layer;
+    v.zone = static_cast<std::uint8_t>(zi);
     v.sample = sample;
     v.owner = p.owner;
     v.shift = p.shift;
     v.source = p.source;
-    v.mix = mix_target_[layer]; // starts at the balance as it is
+    v.mix = z.mix_target[layer]; // starts at the balance as it is
     // Every source but live reads its sample (the zone's, or a copy at the
     // same rate) at the sample's own rate: issue #4's voice at 2^0.
     // Reverse (issue #16): the same rate, negative, from the last frame.
@@ -350,7 +389,7 @@ bool VoicePool::start_layer(Voice& v, const Pick& p, const SamplerZone& zone, st
     v.turn_looped = false;
     // The loop (issue #22): the sound's, resolved onto it. A stale copy (an
     // older sound) keeps it, clamped to its length.
-    v.loop_sound = p.source == KeySource::stale ? nullptr : loop_sounds_[layer];
+    v.loop_sound = p.source == KeySource::stale ? nullptr : z.loop_sounds[layer];
     v.loop = voice_loop;
     v.velocity = std::min(velocity, 1.0f);
     v.note = key; // the key (note_off, tape); the layer plays p.note
@@ -372,7 +411,7 @@ bool VoicePool::start_layer(Voice& v, const Pick& p, const SamplerZone& zone, st
     v.frames_played = 0;
     v.tape_end = tape;
     v.tape_fade = tape < 0 ? 0u : static_cast<std::uint32_t>(std::min<std::int64_t>(tape, declick_frames_));
-    v.envelope.start(envelope_times_);
+    v.envelope.start(z.envelope_times);
     if (v.envelope.idle()) {
         free_slot(v);
     }
@@ -478,46 +517,48 @@ VoicePool::PathSegment VoicePool::path_at(const KeyPath& path, double t) const n
     return out;
 }
 
-double VoicePool::key_position(std::uint8_t note, std::int64_t now, SoundSlot layer) const noexcept
+double VoicePool::key_position(std::size_t zi, std::uint8_t note, std::int64_t now, SoundSlot layer) const noexcept
 {
-    if (note > 127 || tape_length_ <= 0.0) {
+    if (note > 127 || zi >= zone_count_ || zones_[zi].tape_length <= 0.0) {
         return std::nan("");
     }
-    const KeyPath& path = paths_[note * 2u + static_cast<std::size_t>(layer)];
-    if (path.count == 0) {
+    const KeyPath* path = key_path(zi, note, static_cast<std::size_t>(layer));
+    if (path == nullptr || path->count == 0) {
         return std::nan("");
     }
-    return path_at(path, tape_used(keys_[note], now)).position;
+    return path_at(*path, tape_used(zones_[zi], zones_[zi].keys[note], now)).position;
 }
 
-double VoicePool::tape_used(const KeyTape& k, std::int64_t now) const noexcept
+double VoicePool::tape_used(const Zone& z, const KeyTape& k, std::int64_t now) const noexcept
 {
     const double elapsed = static_cast<double>(std::max<std::int64_t>(0, now - k.since));
     if (k.down) {
-        return std::min(tape_length_, k.used + elapsed);
+        return std::min(z.tape_length, k.used + elapsed);
     }
-    if (rewind_per_frame_ <= 0.0) {
+    if (z.rewind_per_frame <= 0.0) {
         return 0.0; // rewinds at once
     }
-    return std::clamp(k.used - elapsed * rewind_per_frame_, 0.0, tape_length_);
+    return std::clamp(k.used - elapsed * z.rewind_per_frame, 0.0, z.tape_length);
 }
 
-std::int64_t VoicePool::key_tape_left(std::uint8_t note, std::int64_t now) const noexcept
+std::int64_t VoicePool::key_tape_left(std::size_t zi, std::uint8_t note, std::int64_t now) const noexcept
 {
-    if (note > 127 || tape_length_ <= 0.0) {
+    if (note > 127 || zi >= zone_count_ || zones_[zi].tape_length <= 0.0) {
         return -1;
     }
-    return static_cast<std::int64_t>(std::floor(tape_length_ - tape_used(keys_[note], now)));
+    const Zone& z = zones_[zi];
+    return static_cast<std::int64_t>(std::floor(z.tape_length - tape_used(z, z.keys[note], now)));
 }
 
-void VoicePool::note_off(std::uint8_t note, std::int64_t now) noexcept
+void VoicePool::note_off(std::size_t zi, std::uint8_t note, std::int64_t now) noexcept
 {
-    if (note > 127) {
+    if (note > 127 || zi >= zone_count_) {
         return;
     }
-    KeyTape& key = keys_[note];
+    Zone& z = zones_[zi];
+    KeyTape& key = z.keys[note];
     if (key.down) { // the tape starts rewinding
-        key.used = tape_used(key, now);
+        key.used = tape_used(z, key, now);
         key.since = now;
         key.down = false;
     }
@@ -527,7 +568,7 @@ void VoicePool::note_off(std::uint8_t note, std::int64_t now) noexcept
         }
         for (Voice* layers : {slots_array_.get(), b_array_.get()}) {
             Voice& v = layers[i];
-            if (v.note == note && v.envelope.held()) {
+            if (v.note == note && v.zone == zi && v.envelope.held()) {
                 v.envelope.release();
                 v.path = nullptr; // RESUME: the key rewinds; its path stops here
                 if (v.envelope.idle()) { // release time 0
@@ -541,42 +582,45 @@ void VoicePool::note_off(std::uint8_t note, std::int64_t now) noexcept
     }
 }
 
-void VoicePool::set_envelope(const AmpEnvelopeSettings& amp) noexcept
+void VoicePool::set_envelope(std::size_t zi, const AmpEnvelopeSettings& amp) noexcept
 {
-    if (amp == envelope_settings_) {
+    Zone& z = zones_[zi];
+    if (amp == z.envelope_settings) {
         return;
     }
-    envelope_settings_ = amp;
-    envelope_times_ = AmpEnvelope::times(amp, sample_rate_); // the voices retime at their next render
+    z.envelope_settings = amp;
+    z.envelope_times = AmpEnvelope::times(amp, sample_rate_); // the voices retime at their next render
 }
 
-void VoicePool::set_filter(const FilterSettings& filter) noexcept
+void VoicePool::set_filter(std::size_t zi, const FilterSettings& filter) noexcept
 {
-    if (filter == filter_settings_) {
+    Zone& z = zones_[zi];
+    if (filter == z.filter_settings) {
         return;
     }
-    filter_settings_ = filter;
-    filter_targets_ = VoiceFilter::targets(filter, sample_rate_); // the slots glide to it from their next chunk
+    z.filter_settings = filter;
+    z.filter_targets = VoiceFilter::targets(filter, sample_rate_); // the slots glide to it from their next chunk
 }
 
-void VoicePool::set_direction(PlayDirection direction) noexcept
+void VoicePool::set_direction(std::size_t zi, PlayDirection direction) noexcept
 {
     // Voices follow when they are next rendered (render_voice), each at its
     // own next turn point.
-    direction_ = direction;
+    zones_[zi].direction = direction;
 }
 
-void VoicePool::set_loop(const SamplerZone& zone) noexcept
+void VoicePool::set_loop(std::size_t zi, const SamplerZone& zone) noexcept
 {
+    Zone& z = zones_[zi];
     for (std::size_t l = 0; l < 2; ++l) {
         const SoundView sound = view_of(zone, l == 0 ? SoundSlot::a : SoundSlot::b);
         if (sound.sample == nullptr) {
-            loops_[l] = {};
-            loop_sounds_[l] = nullptr;
+            z.loops[l] = {};
+            z.loop_sounds[l] = nullptr;
             continue;
         }
-        loops_[l] = resolve_loop(*sound.loop, *sound.sample, *sound.shape_readout, sound.source != nullptr);
-        loop_sounds_[l] = sound.sample;
+        z.loops[l] = resolve_loop(*sound.loop, *sound.sample, *sound.shape_readout, sound.source != nullptr);
+        z.loop_sounds[l] = sound.sample;
     }
 }
 
@@ -585,7 +629,7 @@ bool VoicePool::wants_turn(const Voice& v) const noexcept
     const double rate = v.source == KeySource::live ? v.feed_rate : v.rate;
     // P-P turns at the loop's points (loop_step); P-P without the loop plays
     // forward (it is refused: direction_refusal).
-    PlayDirection direction = direction_;
+    PlayDirection direction = zones_[v.zone].direction;
     if (direction == PlayDirection::ping_pong) {
         if (v.loop.on) {
             return false;
@@ -603,9 +647,9 @@ bool VoicePool::ping_pong_turn_due(const Voice& v, double position, double rate)
     return rate >= 0.0 ? position >= v.loop.end - ahead : position <= v.loop.start + ahead;
 }
 
-bool VoicePool::in_seam(const LoopPoints& loop, double position, double rate) const noexcept
+bool VoicePool::in_seam(const Voice& v, const LoopPoints& loop, double position, double rate) const noexcept
 {
-    if (!loop.on || !(loop.crossfade > 0.0) || direction_ == PlayDirection::ping_pong) {
+    if (!loop.on || !(loop.crossfade > 0.0) || zones_[v.zone].direction == PlayDirection::ping_pong) {
         return false;
     }
     const double step = std::fabs(rate);
@@ -614,11 +658,11 @@ bool VoicePool::in_seam(const LoopPoints& loop, double position, double rate) co
 
 void VoicePool::adopt_loop(Voice& v, double position, double rate, std::int64_t played) noexcept
 {
-    const LoopPoints& target = loops_[v.layer];
-    if (v.loop_sound != loop_sounds_[v.layer] || v.loop == target || v.turn_left > 0) {
+    const LoopPoints& target = zones_[v.zone].loops[v.layer];
+    if (v.loop_sound != zones_[v.zone].loop_sounds[v.layer] || v.loop == target || v.turn_left > 0) {
         return;
     }
-    if (in_seam(v.loop, position, rate) || in_seam(target, position, rate)) {
+    if (in_seam(v, v.loop, position, rate) || in_seam(v, target, position, rate)) {
         return; // within a seam's crossfade: wait until it is passed
     }
     v.loop = target;
@@ -801,6 +845,7 @@ VoiceInfo VoicePool::layer_info(const Voice& v) const noexcept
     info.owner = v.owner;
     info.sound = v.layer == 0 ? SoundSlot::a : SoundSlot::b;
     info.mix = v.mix;
+    info.zone = v.zone;
     return info;
 }
 
@@ -1492,7 +1537,7 @@ bool VoicePool::render_filtered(std::size_t s, float* left, float* right, std::u
     std::uint32_t done = 0;
     while (done < frames) {
         if (filter.left() == 0) {
-            filter.begin_chunk(filter_targets_, filter_level(s));
+            filter.begin_chunk(zones_[slots_array_[s].zone].filter_targets, filter_level(s));
             if (!filter.active()) { // turned off and back at the input: the rest unfiltered
                 std::uint32_t e = 0;
                 const bool sounding = render_pair(s, left + done, right + done, frames - done, tape_counted, e);
@@ -1542,17 +1587,18 @@ void VoicePool::render(float* left, float* right, std::uint32_t frames, std::int
         }
         // The pair ends with its last layer (issue #17). Both layers of a
         // note reach its tape's end at the same frame, so in the same block.
+        const Zone& z = zones_[a.zone]; // both layers are in the slot's zone (issue #29)
         if (a_on) {
-            a.envelope.retime(envelope_times_);
+            a.envelope.retime(z.envelope_times);
         }
         if (b_on) {
-            b.envelope.retime(envelope_times_);
+            b.envelope.retime(z.envelope_times);
         }
         bool tape_counted = false;
         std::uint32_t ended = 0;
         VoiceFilter& filter = filters_[s];
-        if (filter_targets_.on && !filter.active()) { // turned on under the note: wakes from the input
-            filter.wake(filter_targets_, filter_level(s));
+        if (z.filter_targets.on && !filter.active()) { // turned on under the note: wakes from the input
+            filter.wake(z.filter_targets, filter_level(s));
         }
         const bool sounding = filter.active() ? render_filtered(s, left, right, frames, tape_counted, ended)
                                               : render_pair(s, left, right, frames, tape_counted, ended);

@@ -128,9 +128,9 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
 
     // Shape (issue #11): the test sound the app published, kept here whole;
     // a change republishes it with source + shape (the engine renders).
-    sound_ = *platform::make_test_tone_snapshot();
-    sound_.zone.source = sound_.zone.sample;
-    const auto source_frames = sound_.zone.source->frames();
+    sounds_[0] = *platform::make_test_tone_snapshot();
+    sound_->zone.source = sound_->zone.sample;
+    const auto source_frames = sound_->zone.source->frames();
     shape_title_.setText("Shape (test sound): S, E (frames), time", juce::dontSendNotification);
     shape_title_.setFont(mono);
     addAndMakeVisible(shape_title_);
@@ -140,7 +140,7 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
     time_mode_.addItem("Seconds", 2);
     time_mode_.addItem("Speed x", 3);
     time_mode_.setSelectedId(1, juce::dontSendNotification); // bars by default (ADR 0026)
-    const double length_seconds = static_cast<double>(source_frames) / sound_.zone.source->sample_rate();
+    const double length_seconds = static_cast<double>(source_frames) / sound_->zone.source->sample_rate();
     time_value_.setText(
         juce::String(length_seconds * engine_.tempo_bpm() / 60.0 / static_cast<double>(engine_.beats_per_bar()), 3),
         false);
@@ -178,6 +178,7 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
     }
     track_.setSelectedId(1, juce::dontSendNotification);
     track_.onChange = [this] {
+        select_instrument(static_cast<std::size_t>(track_.getSelectedId() - 1)); // issue #29
         update_track_controls();
         take_refused_.clear();
         update_take_controls();
@@ -232,9 +233,9 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
         (void)engine_.press_stop(static_cast<std::size_t>(track_.getSelectedId() - 1), engine::SoundSlot::b);
     };
     balance_label_.setText("A/B bal", juce::dontSendNotification);
-    balance_.setText(juce::String(sound_.zone.balance, 2), false);
+    balance_.setText(juce::String(sound_->zone.balance, 2), false);
     b_offset_label_.setText("B ST", juce::dontSendNotification);
-    b_offset_.setText(juce::String(sound_.zone.b_offset_semitones), false);
+    b_offset_.setText(juce::String(sound_->zone.b_offset_semitones), false);
     b_trim_label_.setText("B S, E", juce::dontSendNotification);
     b_readout_.setFont(mono);
     for (auto* e : {&balance_, &b_offset_, &b_start_, &b_end_}) {
@@ -272,7 +273,7 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
     // refused with its reason (ADR 0025).
     direction_.onClick = [this] {
         using engine::PlayDirection;
-        const PlayDirection d = sound_.zone.direction;
+        const PlayDirection d = sound_->zone.direction;
         set_direction(d == PlayDirection::forward   ? PlayDirection::reverse
                       : d == PlayDirection::reverse ? PlayDirection::ping_pong
                                                     : PlayDirection::forward);
@@ -282,10 +283,14 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
     // Loop (issue #22): on places it on the last bar of S..E, snapped; the
     // points and the X-Fade are live while notes sound.
     loop_.onClick = [this] {
-        engine::ZoneLoop loop = sound_.zone.loop;
+        engine::ZoneLoop loop = sound_->zone.loop;
+        if (loop_.getToggleState() && sound_->zone.source == nullptr) {
+            loop_.setToggleState(false, juce::dontSendNotification); // the track has no sound to loop
+            return;
+        }
         if (loop_.getToggleState()) {
-            const auto& source = *sound_.zone.source;
-            const engine::SoundShape& shape = sound_.zone.shape;
+            const auto& source = *sound_->zone.source;
+            const engine::SoundShape& shape = sound_->zone.shape;
             const engine::TrimSnap snap = free_snap_.getToggleState() ? engine::TrimSnap::free : snap_;
             loop = engine::default_loop(source, engine::read_shape(source, shape), snap, shape.tempo_bpm,
                                         shape.beats_per_bar);
@@ -293,13 +298,13 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
         } else {
             loop.on = false;
         }
-        sound_.zone.loop = loop;
-        if (!loop.on && sound_.zone.direction == engine::PlayDirection::ping_pong) {
-            sound_.zone.direction = engine::PlayDirection::forward; // P-P needs the loop
+        sound_->zone.loop = loop;
+        if (!loop.on && sound_->zone.direction == engine::PlayDirection::ping_pong) {
+            sound_->zone.direction = engine::PlayDirection::forward; // P-P needs the loop
         }
         direction_refused_.clear();
         update_loop_controls();
-        engine_.publish(std::make_unique<engine::ProjectSnapshot>(sound_));
+        engine_.publish(instrument_, std::make_unique<engine::ProjectSnapshot>(*sound_));
     };
     crossfade_label_.setText("X-Fade ms", juce::dontSendNotification);
     crossfade_.setText(juce::String(engine::ZoneLoop::default_crossfade_ms, 1), false);
@@ -319,7 +324,7 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
     tape_.onClick = [this] { apply_tape(); };
     // RESTART / RESUME (issue #26): a click flips it.
     tape_mode_.onClick = [this] {
-        const bool resume = sound_.zone.tape.mode == engine::TapeMode::resume;
+        const bool resume = sound_->zone.tape.mode == engine::TapeMode::resume;
         tape_mode_.setButtonText(resume ? "RESTART" : "RESUME");
         apply_tape();
     };
@@ -352,7 +357,7 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
         addAndMakeVisible(*c);
     }
     {
-        const engine::AmpEnvelopeSettings& amp = sound_.zone.amp;
+        const engine::AmpEnvelopeSettings& amp = sound_->zone.amp;
         amp_attack_.setText(juce::String(amp.attack_seconds * 1000.0, 1), false);
         amp_decay_.setText(juce::String(amp.decay_seconds * 1000.0, 1), false);
         amp_sustain_.setText(juce::String(amp.sustain_level, 2), false);
@@ -379,7 +384,7 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
         addAndMakeVisible(*c);
     }
     {
-        const engine::FilterSettings& f = sound_.zone.filter;
+        const engine::FilterSettings& f = sound_->zone.filter;
         filter_cutoff_.setText(juce::String(f.cutoff_hz, 0), false);
         filter_reso_.setText(juce::String(f.resonance, 2), false);
         filter_env_.setText(juce::String(f.env_octaves, 1), false);
@@ -387,7 +392,7 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
     apply_filter();
 
     // The test sound with its source, as is, so its key is detected now.
-    engine_.publish(std::make_unique<engine::ProjectSnapshot>(sound_));
+    engine_.publish(instrument_, std::make_unique<engine::ProjectSnapshot>(*sound_));
 
     // Clicking the window's background takes keyboard focus back from the
     // selector's lists, so the arrow keys shift the octave again.
@@ -582,7 +587,7 @@ void DeviceSetupComponent::drain_events()
                                   << " s)";
                     }
                     if (r.sound == 1) {
-                        take_kept_into_b(engine_.last_take(r.track)); // STOP INTO B (issue #17)
+                        take_kept_into_b(r.track, engine_.last_take(r.track)); // STOP INTO B (issue #17)
                     } else {
                         take_kept(r.track);
                     }
@@ -606,7 +611,8 @@ void DeviceSetupComponent::drain_events()
             if (p.index == 0) {
                 tape_round_count_ = 0;
             }
-            if (p.count > 0 && !p.is_b() && p.tape_left_ms != engine::VoicePositionEvent::no_tape &&
+            if (p.count > 0 && !p.is_b() && p.track() == instrument_ && // the selected track's notes (issue #29)
+                p.tape_left_ms != engine::VoicePositionEvent::no_tape &&
                 tape_round_count_ < tape_round_.size()) {
                 tape_round_[tape_round_count_++] = TapeLeft{p.note, p.tape_left_ms};
             }
@@ -849,14 +855,17 @@ void DeviceSetupComponent::update_grid_text()
 
 void DeviceSetupComponent::apply_shape()
 {
-    engine::SoundShape shape = sound_.zone.shape;
+    if (sound_->zone.source == nullptr) {
+        return; // the track has no sound yet (issue #29)
+    }
+    engine::SoundShape shape = sound_->zone.shape;
     shape.start = start_.getText().getLargeIntValue();
     shape.end = end_.getText().getLargeIntValue();
     // S and E land on the sound's snap (BAR for takes, ZERO-X for files),
     // unless Free is on; the boxes show where they landed.
     const engine::TrimSnap snap = free_snap_.getToggleState() ? engine::TrimSnap::free : snap_;
     if (snap != engine::TrimSnap::free) {
-        const auto& source = *sound_.zone.source;
+        const auto& source = *sound_->zone.source;
         shape.start = engine::snap_trim_point(source, shape.start, snap, shape.tempo_bpm, shape.beats_per_bar);
         if (shape.end >= 0) {
             shape.end = engine::snap_trim_point(source, shape.end, snap, shape.tempo_bpm, shape.beats_per_bar);
@@ -871,17 +880,22 @@ void DeviceSetupComponent::apply_shape()
     // A duration in bars is taken at the tempo now (ADR 0026).
     shape.tempo_bpm = engine_.tempo_bpm();
     shape.beats_per_bar = engine_.beats_per_bar();
-    if (shape == sound_.zone.shape) {
+    if (shape == sound_->zone.shape) {
         return;
     }
-    sound_.zone.shape = shape;
-    engine_.publish(std::make_unique<engine::ProjectSnapshot>(sound_));
+    sound_->zone.shape = shape;
+    engine_.publish(instrument_, std::make_unique<engine::ProjectSnapshot>(*sound_));
 }
 
 void DeviceSetupComponent::update_shape_text()
 {
-    const auto s = engine_.shape_status();
-    const engine::ShapeReadout r = s.shaping ? s.requested : engine::read_shape(*sound_.zone.source, sound_.zone.shape);
+    const auto s = engine_.shape_status(instrument_, engine::SoundSlot::a);
+    if (!s.shaping && sound_->zone.source == nullptr) {
+        shape_readout_.setText("Track " + juce::String(static_cast<int>(instrument_) + 1) + ": no sound yet",
+                               juce::dontSendNotification);
+        return;
+    }
+    const engine::ShapeReadout r = s.shaping ? s.requested : engine::read_shape(*sound_->zone.source, sound_->zone.shape);
     juce::String text;
     text << "Speed " << juce::String(r.speed, 3) << "x    Duration " << juce::String(r.bars, 2) << " bars, "
          << juce::String(r.seconds, 2) << " s    Pitch " << (r.semitones >= 0.0 ? "+" : "")
@@ -897,51 +911,51 @@ void DeviceSetupComponent::update_shape_text()
 
 void DeviceSetupComponent::set_direction(engine::PlayDirection direction)
 {
-    sound_.zone.direction = direction;
+    sound_->zone.direction = direction;
     direction_refused_.clear();
-    if (const char* why = engine::direction_refusal(sound_.zone)) {
-        sound_.zone.direction = engine::PlayDirection::forward; // P-P without the loop: refused
+    if (const char* why = engine::direction_refusal(sound_->zone)) {
+        sound_->zone.direction = engine::PlayDirection::forward; // P-P without the loop: refused
         direction_refused_ = why;
     }
     update_loop_controls();
-    engine_.publish(std::make_unique<engine::ProjectSnapshot>(sound_));
+    engine_.publish(instrument_, std::make_unique<engine::ProjectSnapshot>(*sound_));
 }
 
 void DeviceSetupComponent::apply_loop()
 {
-    if (!sound_.zone.loop.on) {
+    if (!sound_->zone.loop.on) {
         return;
     }
     // Inside S..E, on the sound's snap (as S and E) unless Free is on.
-    const auto& source = *sound_.zone.source;
-    const engine::ShapeReadout r = engine::read_shape(source, sound_.zone.shape);
+    const auto& source = *sound_->zone.source;
+    const engine::ShapeReadout r = engine::read_shape(source, sound_->zone.shape);
     const engine::TrimSnap snap = free_snap_.getToggleState() ? engine::TrimSnap::free : snap_;
-    const auto& shape = sound_.zone.shape;
+    const auto& shape = sound_->zone.shape;
     auto point = [&](const juce::TextEditor& box) {
         const std::int64_t f = std::clamp<std::int64_t>(box.getText().getLargeIntValue(), r.start, r.end);
         return std::clamp<std::int64_t>(engine::snap_trim_point(source, f, snap, shape.tempo_bpm, shape.beats_per_bar),
                                         r.start, r.end);
     };
-    engine::ZoneLoop loop = sound_.zone.loop;
+    engine::ZoneLoop loop = sound_->zone.loop;
     loop.start = point(loop_start_);
     loop.end = point(loop_end_);
     if (loop.end < loop.start) {
         std::swap(loop.start, loop.end);
     }
     loop.crossfade_ms = std::clamp(crossfade_.getText().getDoubleValue(), 0.0, engine::ZoneLoop::max_crossfade_ms);
-    const bool changed = !(loop == sound_.zone.loop);
-    sound_.zone.loop = loop;
+    const bool changed = !(loop == sound_->zone.loop);
+    sound_->zone.loop = loop;
     update_loop_controls();
     if (changed) {
-        engine_.publish(std::make_unique<engine::ProjectSnapshot>(sound_));
+        engine_.publish(instrument_, std::make_unique<engine::ProjectSnapshot>(*sound_));
     }
 }
 
 void DeviceSetupComponent::reset_loop()
 {
-    sound_.zone.loop = engine::ZoneLoop{}; // a loop is frames of one sound
-    if (sound_.zone.direction == engine::PlayDirection::ping_pong) {
-        sound_.zone.direction = engine::PlayDirection::forward;
+    sound_->zone.loop = engine::ZoneLoop{}; // a loop is frames of one sound
+    if (sound_->zone.direction == engine::PlayDirection::ping_pong) {
+        sound_->zone.direction = engine::PlayDirection::forward;
     }
     direction_refused_.clear();
     update_loop_controls();
@@ -957,13 +971,13 @@ void DeviceSetupComponent::apply_tape()
     tape.mode = tape_mode_.getButtonText() == "RESUME" ? engine::TapeMode::resume : engine::TapeMode::restart;
     tape_length_.setText(juce::String(tape.length_seconds, 2), false);
     tape_rewind_.setText(juce::String(tape.rewind_seconds, 2), false);
-    const engine::TapeLength& old = sound_.zone.tape;
+    const engine::TapeLength& old = sound_->zone.tape;
     const bool changed = tape.on != old.on || tape.length_seconds != old.length_seconds ||
                          tape.rewind_seconds != old.rewind_seconds || tape.mode != old.mode;
-    sound_.zone.tape = tape;
+    sound_->zone.tape = tape;
     update_tape_text();
     if (changed) {
-        engine_.publish(std::make_unique<engine::ProjectSnapshot>(sound_));
+        engine_.publish(instrument_, std::make_unique<engine::ProjectSnapshot>(*sound_));
     }
 }
 
@@ -986,9 +1000,9 @@ void DeviceSetupComponent::apply_amp()
         text << "; S 0: one-shot";
     }
     amp_readout_.setText(text, juce::dontSendNotification);
-    if (!(amp == sound_.zone.amp)) {
-        sound_.zone.amp = amp;
-        engine_.publish(std::make_unique<engine::ProjectSnapshot>(sound_));
+    if (!(amp == sound_->zone.amp)) {
+        sound_->zone.amp = amp;
+        engine_.publish(instrument_, std::make_unique<engine::ProjectSnapshot>(*sound_));
     }
 }
 
@@ -1015,15 +1029,15 @@ void DeviceSetupComponent::apply_filter()
     const double q = 1.0 / engine::VoiceFilter::k_of(f.resonance);
     filter_readout_.setText("Hz, reso 0-1 (Q " + juce::String(q, 2) + "), env oct x amp env",
                             juce::dontSendNotification);
-    if (!(f == sound_.zone.filter)) {
-        sound_.zone.filter = f;
-        engine_.publish(std::make_unique<engine::ProjectSnapshot>(sound_));
+    if (!(f == sound_->zone.filter)) {
+        sound_->zone.filter = f;
+        engine_.publish(instrument_, std::make_unique<engine::ProjectSnapshot>(*sound_));
     }
 }
 
 void DeviceSetupComponent::update_tape_text()
 {
-    const engine::TapeLength& tape = sound_.zone.tape;
+    const engine::TapeLength& tape = sound_->zone.tape;
     tape_.setToggleState(tape.on, juce::dontSendNotification);
     tape_mode_.setButtonText(tape.mode == engine::TapeMode::resume ? "RESUME" : "RESTART");
     juce::String text = tape.on ? "Tape left: " + (tape_text_.isEmpty() ? juce::String("-") : tape_text_)
@@ -1034,7 +1048,7 @@ void DeviceSetupComponent::update_tape_text()
 void DeviceSetupComponent::update_loop_controls()
 {
     using engine::PlayDirection;
-    const engine::SamplerZone& zone = sound_.zone;
+    const engine::SamplerZone& zone = sound_->zone;
     direction_.setButtonText(zone.direction == PlayDirection::reverse     ? "REV"
                              : zone.direction == PlayDirection::ping_pong ? "P-P"
                                                                           : "FWD");
@@ -1128,18 +1142,75 @@ void DeviceSetupComponent::update_take_text()
     }
 }
 
+void DeviceSetupComponent::select_instrument(std::size_t track)
+{
+    // Issue #29: the keys play this track's instrument and the controls edit
+    // it; they show what it was last given.
+    if (track >= sounds_.size() || !engine_.select_track(track)) {
+        return;
+    }
+    instrument_ = track;
+    sound_ = &sounds_[track];
+    const engine::SamplerZone& zone = sound_->zone;
+    if (zone.source != nullptr) {
+        start_.setText(juce::String(static_cast<juce::int64>(zone.shape.start)), false);
+        const std::int64_t end = zone.shape.end >= 0 ? zone.shape.end : zone.source->frames();
+        end_.setText(juce::String(static_cast<juce::int64>(end)), false);
+        const int mode = zone.shape.mode == engine::TimeMode::bars ? 1 : zone.shape.mode == engine::TimeMode::seconds ? 2 : 3;
+        time_mode_.setSelectedId(mode, juce::dontSendNotification);
+        time_value_.setText(juce::String(mode == 1 ? zone.shape.bars : mode == 2 ? zone.shape.seconds : zone.shape.speed, 3),
+                            false);
+    }
+    tape_.setToggleState(zone.tape.on, juce::dontSendNotification);
+    tape_mode_.setButtonText(zone.tape.mode == engine::TapeMode::resume ? "RESUME" : "RESTART");
+    tape_length_.setText(juce::String(zone.tape.length_seconds, 2), false);
+    tape_rewind_.setText(juce::String(zone.tape.rewind_seconds, 2), false);
+    amp_attack_.setText(juce::String(zone.amp.attack_seconds * 1000.0, 1), false);
+    amp_decay_.setText(juce::String(zone.amp.decay_seconds * 1000.0, 1), false);
+    amp_sustain_.setText(juce::String(zone.amp.sustain_level, 2), false);
+    amp_release_.setText(juce::String(zone.amp.release_seconds * 1000.0, 1), false);
+    using engine::FilterType;
+    filter_type_.setButtonText(zone.filter.type == FilterType::low_pass    ? "LP"
+                               : zone.filter.type == FilterType::high_pass ? "HP"
+                               : zone.filter.type == FilterType::band_pass ? "BP"
+                                                                           : "OFF");
+    filter_cutoff_.setText(juce::String(zone.filter.cutoff_hz, 0), false);
+    filter_reso_.setText(juce::String(zone.filter.resonance, 2), false);
+    filter_env_.setText(juce::String(zone.filter.env_octaves, 1), false);
+    balance_.setText(juce::String(zone.balance, 2), false);
+    b_offset_.setText(juce::String(zone.b_offset_semitones), false);
+    direction_refused_.clear();
+    update_loop_controls();
+    update_tape_text();
+    update_b_text();
+}
+
 void DeviceSetupComponent::take_kept(std::size_t track)
 {
     // The engine made the take the zone's sound; the shape controls now edit it.
     const auto info = engine_.last_take(track);
-    if (info.sound == nullptr) {
+    if (info.sound == nullptr || track >= sounds_.size()) {
         return;
     }
-    sound_.zone.source = info.sound;
-    sound_.zone.sample = info.sound;
-    sound_.zone.shape = info.shape;
-    sound_.zone.root_key = 60;
-    sound_.zone.fine_tune_cents = 0.0;
+    if (track != instrument_) { // another track's instrument (issue #29): its copy only
+        engine::SamplerZone& zone = sounds_[track].zone;
+        zone.source = info.sound;
+        zone.sample = info.sound;
+        zone.shape = info.shape;
+        zone.root_key = 60;
+        zone.fine_tune_cents = 0.0;
+        zone.loop = engine::ZoneLoop{};
+        if (zone.direction == engine::PlayDirection::ping_pong) {
+            zone.direction = engine::PlayDirection::forward;
+        }
+        loaded_slot(track, engine::SoundSlot::a) = LoadedSlot{};
+        return;
+    }
+    sound_->zone.source = info.sound;
+    sound_->zone.sample = info.sound;
+    sound_->zone.shape = info.shape;
+    sound_->zone.root_key = 60;
+    sound_->zone.fine_tune_cents = 0.0;
     reset_loop(); // the engine published the take with the loop off
     replace_loaded(engine::SoundSlot::a, platform::LoadedSound{}, 0); // a fresh take is at the engine's rate
     ++load_serial_;
@@ -1342,9 +1413,9 @@ void DeviceSetupComponent::sound_loaded(const platform::LoadedSound& loaded)
     // shapes it and detects its key, as for a fresh take. A take keeps a root
     // set by hand and stays linked to its sidecar (issue #25).
     const std::uint64_t take_id = platform::expect_reloaded_take(engine_, library_, loaded);
-    loaded.apply_to(sound_.zone);
+    loaded.apply_to(sound_->zone);
     reset_loop();
-    engine_.publish(std::make_unique<engine::ProjectSnapshot>(sound_));
+    engine_.publish(instrument_, std::make_unique<engine::ProjectSnapshot>(*sound_));
     replace_loaded(engine::SoundSlot::a, loaded, take_id);
     snap_ = loaded.snap;
     const bool file = loaded.origin == platform::SoundOrigin::file;
@@ -1391,7 +1462,7 @@ void DeviceSetupComponent::check_rate(engine::SoundSlot slot)
 {
     const double rate = engine_.sample_rate();
     LoadedSlot& s = loaded_slot(slot);
-    const engine::SamplerSound sound = engine::sound_of(sound_.zone, slot);
+    const engine::SamplerSound sound = engine::sound_of(sound_->zone, slot);
     if (recent_ == nullptr || s.reconverting || !s.loaded.ok || s.loaded.original == nullptr || !(rate > 0.0) ||
         sound.source != s.loaded.sound || std::abs(s.loaded.sound->sample_rate() - rate) <= 1e-6) {
         return;
@@ -1427,7 +1498,7 @@ void DeviceSetupComponent::sound_reconverted(engine::SoundSlot slot, const platf
     }
     // The same sound and shape, at the new rate, S/E and loop scaled; the
     // root as it stands (a root by hand kept). A reloaded take stays linked.
-    s.take_id = platform::publish_reconverted(engine_, library_, sound_, slot, converted, s.take_id);
+    s.take_id = platform::publish_reconverted(engine_, library_, *sound_, slot, converted, s.take_id);
     s.loaded = converted;
     const std::int64_t end = converted.shape.end >= 0 ? converted.shape.end : converted.sound->frames();
     if (b) {
@@ -1449,7 +1520,7 @@ void DeviceSetupComponent::sound_reconverted(engine::SoundSlot slot, const platf
 
 void DeviceSetupComponent::apply_b()
 {
-    engine::SamplerZone& zone = sound_.zone;
+    engine::SamplerZone& zone = sound_->zone;
     const float balance = static_cast<float>(std::clamp(balance_.getText().getDoubleValue(), 0.0, 1.0));
     const int offset = std::clamp(b_offset_.getText().getIntValue(), -engine::SamplerZone::max_b_offset,
                                   engine::SamplerZone::max_b_offset);
@@ -1476,7 +1547,7 @@ void DeviceSetupComponent::apply_b()
         }
     }
     if (changed) {
-        engine_.publish(std::make_unique<engine::ProjectSnapshot>(sound_));
+        engine_.publish(instrument_, std::make_unique<engine::ProjectSnapshot>(*sound_));
     }
     update_b_text();
 }
@@ -1484,7 +1555,7 @@ void DeviceSetupComponent::apply_b()
 void DeviceSetupComponent::update_b_text()
 {
     juce::String text;
-    if (sound_.zone.b.sample == nullptr) {
+    if (sound_->zone.b.sample == nullptr) {
         text << "B: empty (A only)";
     } else {
         const auto k = engine_.key_status(engine::SoundSlot::b);
@@ -1508,17 +1579,21 @@ void DeviceSetupComponent::update_b_text()
     }
 }
 
-void DeviceSetupComponent::take_kept_into_b(const engine::TakeInfo& info)
+void DeviceSetupComponent::take_kept_into_b(std::size_t track, const engine::TakeInfo& info)
 {
     // The engine made the take sound B (A untouched); B's S and E now edit it.
-    if (info.sound == nullptr) {
+    if (info.sound == nullptr || track >= sounds_.size()) {
         return;
     }
     engine::SamplerSound b;
     b.source = info.sound;
     b.sample = info.sound;
     b.shape = info.shape;
-    sound_.zone.b = b;
+    sounds_[track].zone.b = b;
+    if (track != instrument_) { // another track's instrument (issue #29): its copy only
+        loaded_slot(track, engine::SoundSlot::b) = LoadedSlot{};
+        return;
+    }
     replace_loaded(engine::SoundSlot::b, platform::LoadedSound{}, 0); // a fresh take is at the engine's rate
     b_snap_ = engine::TrimSnap::bar;
     b_start_.setText("0", false);
@@ -1531,8 +1606,8 @@ void DeviceSetupComponent::sound_loaded_into_b(const platform::LoadedSound& load
     // B's source, shaped and analysed on its own; a reloaded take stays
     // linked to its sidecar (the engine matches it in either sound).
     const std::uint64_t take_id = platform::expect_reloaded_take(engine_, library_, loaded);
-    loaded.apply_to(sound_.zone, engine::SoundSlot::b);
-    engine_.publish(std::make_unique<engine::ProjectSnapshot>(sound_));
+    loaded.apply_to(sound_->zone, engine::SoundSlot::b);
+    engine_.publish(instrument_, std::make_unique<engine::ProjectSnapshot>(*sound_));
     replace_loaded(engine::SoundSlot::b, loaded, take_id); // converted again at a rate change (issue #27)
     b_snap_ = loaded.snap;
     b_start_.setText("0", false);

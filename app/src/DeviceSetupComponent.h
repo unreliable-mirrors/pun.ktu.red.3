@@ -142,7 +142,7 @@ private:
     // The shape, root and loop controls above edit A.
     void apply_b();
     void update_b_text();
-    void take_kept_into_b(const engine::TakeInfo& info);
+    void take_kept_into_b(std::size_t track, const engine::TakeInfo& info);
     void sound_loaded_into_b(const platform::LoadedSound& loaded);
 
     // juce::ListBoxModel: the RECENT SOUNDS rows.
@@ -164,7 +164,12 @@ private:
     juce::Label play_;
 
     // Shape (issue #11): the test sound kept whole as the zone's source.
-    engine::ProjectSnapshot sound_;
+    // Each track has its own instrument (issue #29): the controls edit the
+    // selected track's (the track picker), which sound_ points to.
+    std::array<engine::ProjectSnapshot, EngineReadout::max_tracks> sounds_;
+    engine::ProjectSnapshot* sound_ = &sounds_[0];
+    std::size_t instrument_ = 0; // the selected track
+    void select_instrument(std::size_t track);
     juce::Label shape_title_;
     juce::TextEditor start_;
     juce::TextEditor end_;
@@ -234,8 +239,12 @@ private:
         std::uint64_t generation = 0; // bumped when the slot gets another sound: older conversions are stale
         bool reconverting = false;
     };
-    std::array<LoadedSlot, 2> loaded_slots_;
-    [[nodiscard]] LoadedSlot& loaded_slot(engine::SoundSlot slot) { return loaded_slots_[static_cast<std::size_t>(slot)]; }
+    std::array<std::array<LoadedSlot, 2>, EngineReadout::max_tracks> loaded_slots_; // per track (issue #29)
+    [[nodiscard]] LoadedSlot& loaded_slot(engine::SoundSlot slot) { return loaded_slot(instrument_, slot); }
+    [[nodiscard]] LoadedSlot& loaded_slot(std::size_t track, engine::SoundSlot slot)
+    {
+        return loaded_slots_[track][static_cast<std::size_t>(slot)];
+    }
     void replace_loaded(engine::SoundSlot slot, const platform::LoadedSound& loaded, std::uint64_t take_id);
     std::uint64_t load_serial_ = 0;  // a newer load or a take makes older load results stale
 

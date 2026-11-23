@@ -42,6 +42,7 @@
 #include <pun/engine/project_snapshot.hpp>
 #include <pun/engine/sample.hpp>
 #include <pun/engine/snapshot_exchange.hpp>
+#include <pun/engine/worker_pool.hpp>
 
 #include <array>
 #include <atomic>
@@ -120,8 +121,15 @@ public:
         std::size_t cached_bytes = 0;         // audio of every copy in the published set
     };
 
-    explicit PitchCache(const PitchCacheSettings& settings = {});
+    // With `workers` (issue #29) and settings.background, it renders on the
+    // pool's threads instead of its own: the pool must be started after and
+    // stopped before the cache goes.
+    explicit PitchCache(const PitchCacheSettings& settings = {}, WorkerPool* workers = nullptr);
     ~PitchCache(); // stops and joins the thread; frees every copy
+
+    // Any thread: cancels a render in progress (within a chunk) and every
+    // later one. For shutting down.
+    void stop() noexcept { stopping_.store(true, std::memory_order_relaxed); }
 
     PitchCache(const PitchCache&) = delete;
     PitchCache& operator=(const PitchCache&) = delete;
@@ -184,6 +192,7 @@ private:
     bool drop_stale_locked();
 
     bool render_next_impl();
+    void notify();
     void run(std::stop_token stop);
 
     PitchCacheSettings settings_;
@@ -204,6 +213,7 @@ private:
     std::atomic<bool> stopping_{false};
     bool wake_ = false; // guarded by mutex_
     std::condition_variable_any wake_cv_;
+    WorkerPool* workers_ = nullptr;
     std::jthread thread_; // last: starts after everything above exists, stops first
 };
 

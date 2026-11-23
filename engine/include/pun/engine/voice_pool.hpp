@@ -153,8 +153,23 @@
 // A stolen live voice keeps its shifter while it fades; the shifter is free
 // again when the fade ends.
 //
+// Zones (issue #29, ADR 0058): one pool for every track. Each track's
+// instrument is a zone of the pool (an index, 0 .. zones - 1): everything
+// above that is "the zone's" (direction, loops, balance, envelope, filter,
+// each key's tape and RESUME path) is kept per zone, and every voice
+// remembers the zone it was started in, so it follows only that zone's
+// settings and note_off(zone, note) releases only that zone's voices. The
+// voices themselves, the fade slots, the live shifters and voice stealing are
+// shared: a note on any zone may steal the quietest released (else the
+// oldest) voice of any zone, so CPU stays bounded by the voice count however
+// many tracks play. A zone costs a few kB; its RESUME paths (1.8 MB) are
+// allocated by reserve_zone() (zone 0's at construction), off the audio
+// thread; a zone without them plays RESUME as RESTART. The calls without a
+// zone act on zone 0 (single-zone use: tests, offline renders).
+//
 // Threads: construct / prepare / read diagnostics on the control thread
-// while not rendering; everything else on the audio thread. Real-time safe.
+// while not rendering; reserve_zone() from any thread but the audio thread;
+// everything else on the audio thread. Real-time safe.
 
 #include <pun/engine/amp_envelope.hpp>
 #include <pun/engine/pitch_shifter.hpp>
@@ -163,6 +178,7 @@
 #include <pun/engine/sample.hpp>
 #include <pun/engine/voice_filter.hpp>
 
+#include <atomic>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -212,6 +228,7 @@ struct VoiceInfo {
     SoundSlot sound = SoundSlot::a; // the layer (issue #17): A, or B
     float mix = 1.0f;               // the layer's balance gain now (issue #17)
     double filter_cutoff_hz = 0.0;  // the slot's filter cutoff now, envelope included (issue #24); 0: not filtering
+    std::uint8_t zone = 0;          // the zone (track) the note was started in (issue #29)
 };
 
 class VoicePool {
@@ -229,11 +246,24 @@ public:
     // slots where stolen voices fade out (0 allowed: stolen voices are cut),
     // and `live_shifters` live shifters (0 allowed: un-cached keys never
     // play live). `shifter`: their settings, applied in prepare().
+    // `zones` >= 1 (issue #29): one per track.
     explicit VoicePool(std::size_t voices = default_voices, std::size_t fade_slots = default_fade_slots,
-                       std::size_t live_shifters = default_live_shifters, const PitchShifterSettings& shifter = {});
+                       std::size_t live_shifters = default_live_shifters, const PitchShifterSettings& shifter = {},
+                       std::size_t zones = 1);
+    ~VoicePool();
 
     VoicePool(const VoicePool&) = delete;
     VoicePool& operator=(const VoicePool&) = delete;
+
+    [[nodiscard]] std::size_t zone_count() const noexcept { return zone_count_; }
+    // Any thread but the audio thread, also while rendering: allocates the
+    // zone's RESUME key paths if it has none yet (once; kept until the pool
+    // goes). Zone 0's exist from construction.
+    void reserve_zone(std::size_t zone);
+    [[nodiscard]] bool zone_reserved(std::size_t zone) const noexcept
+    {
+        return zone < zone_count_ && zones_[zone].paths.load(std::memory_order_acquire) != nullptr;
+    }
 
     // Control thread, not while rendering. Silences every voice. Configures
     // a mono and a stereo shifter per live shifter for `sample_rate`
@@ -256,73 +286,105 @@ public:
     // source; B's is last_b_source(). Nothing plays (and no voice is taken)
     // unless one of them sounds.
     KeySource note_on(const SamplerZone& zone, const void* owner, const PitchSet* pitches,
-                      const PitchSet* pitches_b, std::uint8_t note, float velocity, std::int64_t now) noexcept;
+                      const PitchSet* pitches_b, std::uint8_t note, float velocity, std::int64_t now) noexcept
+    {
+        return note_on(0, zone, zone.may_play_uncached, owner, pitches, pitches_b, note, velocity, now);
+    }
+    // Zones (issue #29): the note in zone `z` (< zone_count(); others are
+    // not sounded), which may play un-cached keys live only if
+    // `may_play_uncached` (the selected track, ADR 0027).
+    KeySource note_on(std::size_t z, const SamplerZone& zone, bool may_play_uncached, const void* owner,
+                      const PitchSet* pitches, const PitchSet* pitches_b, std::uint8_t note, float velocity,
+                      std::int64_t now) noexcept;
     // Where the last note on's B came from (none: no B, or B's note is off
     // the keyboard), and the note B played (key + offset).
     [[nodiscard]] KeySource last_b_source() const noexcept { return last_b_source_; }
     [[nodiscard]] std::uint8_t last_b_note() const noexcept { return last_b_note_; }
 
-    // Audio thread. Releases every held voice playing `note`, at engine
-    // sample time `now` (the key's tape starts rewinding there).
-    void note_off(std::uint8_t note, std::int64_t now) noexcept;
+    // Audio thread. Releases every held voice of zone `z` playing `note`, at
+    // engine sample time `now` (the key's tape starts rewinding there).
+    void note_off(std::uint8_t note, std::int64_t now) noexcept { note_off(0, note, now); }
+    void note_off(std::size_t z, std::uint8_t note, std::int64_t now) noexcept;
 
     // Frames of tape `note`'s key has at engine sample time `now` with the
-    // tape settings of the last note on (issue #23); -1: the tape is off.
-    [[nodiscard]] std::int64_t key_tape_left(std::uint8_t note, std::int64_t now) const noexcept;
+    // tape settings of the zone's last note on (issue #23); -1: the tape is off.
+    [[nodiscard]] std::int64_t key_tape_left(std::uint8_t note, std::int64_t now) const noexcept
+    {
+        return key_tape_left(0, note, now);
+    }
+    [[nodiscard]] std::int64_t key_tape_left(std::size_t z, std::uint8_t note, std::int64_t now) const noexcept;
     // RESUME (issue #26): where `note`'s key's path in `layer` is at engine
     // sample time `now` (the frame a strike then would start from, in frames
     // of that layer's sound); NaN: the key has no path.
-    [[nodiscard]] double key_position(std::uint8_t note, std::int64_t now, SoundSlot layer = SoundSlot::a) const noexcept;
+    [[nodiscard]] double key_position(std::uint8_t note, std::int64_t now, SoundSlot layer = SoundSlot::a) const noexcept
+    {
+        return key_position(0, note, now, layer);
+    }
+    [[nodiscard]] double key_position(std::size_t z, std::uint8_t note, std::int64_t now, SoundSlot layer) const noexcept;
     // Notes stopped by their tape running out, since prepare().
     [[nodiscard]] std::uint64_t tape_ends() const noexcept { return tape_ends_; }
 
-    // Audio thread. Sets the direction every sounding voice turns to, where
-    // it is (see the top of this file), when it is next rendered; a note on
-    // sets it to its zone's too. The engine calls it once per block with the
-    // zone's direction.
-    void set_direction(PlayDirection direction) noexcept;
+    // Audio thread. Sets the direction every sounding voice of the zone
+    // turns to, where it is (see the top of this file), when it is next
+    // rendered; a note on sets it to its zone's too. The engine calls it
+    // once per block with the zone's direction.
+    void set_direction(PlayDirection direction) noexcept { set_direction(0, direction); }
+    void set_direction(std::size_t z, PlayDirection direction) noexcept;
 
     // Audio thread. Sets the loop (zone.loop resolved onto zone.sample) that
-    // voices playing zone.sample take when they are next rendered (see the
-    // top of this file); a note on sets it to its zone's too. The engine
-    // calls it once per block.
+    // the zone's voices playing zone.sample take when they are next rendered
+    // (see the top of this file); a note on sets it to its zone's too. The
+    // engine calls it once per block.
     // Sets both sounds' loops (A's and B's, each onto its own sound).
-    void set_loop(const SamplerZone& zone) noexcept;
+    void set_loop(const SamplerZone& zone) noexcept { set_loop(0, zone); }
+    void set_loop(std::size_t z, const SamplerZone& zone) noexcept;
     // The loop as last set, in frames of loop_sound() (A's, or B's).
-    [[nodiscard]] const LoopPoints& loop(SoundSlot sound = SoundSlot::a) const noexcept
+    [[nodiscard]] const LoopPoints& loop(SoundSlot sound = SoundSlot::a) const noexcept { return loop(0, sound); }
+    [[nodiscard]] const LoopPoints& loop(std::size_t z, SoundSlot sound) const noexcept
     {
-        return loops_[static_cast<std::size_t>(sound)];
+        return zones_[z].loops[static_cast<std::size_t>(sound)];
     }
-    [[nodiscard]] const Sample* loop_sound(SoundSlot sound = SoundSlot::a) const noexcept
+    [[nodiscard]] const Sample* loop_sound(SoundSlot sound = SoundSlot::a) const noexcept { return loop_sound(0, sound); }
+    [[nodiscard]] const Sample* loop_sound(std::size_t z, SoundSlot sound) const noexcept
     {
-        return loop_sounds_[static_cast<std::size_t>(sound)];
+        return zones_[z].loop_sounds[static_cast<std::size_t>(sound)];
     }
 
-    // Audio thread (issue #17). Sets the A/B balance every voice glides to
-    // (balance_gains(zone)); a note on sets it to its zone's too. The engine
-    // calls it once per block.
-    void set_balance(const SamplerZone& zone) noexcept { set_balance(balance_gains(zone)); }
-    void set_balance(BalanceGains gains) noexcept
+    // Audio thread (issue #17). Sets the A/B balance every voice of the zone
+    // glides to (balance_gains(zone)); a note on sets it to its zone's too.
+    // The engine calls it once per block.
+    void set_balance(const SamplerZone& zone) noexcept { set_balance(0, balance_gains(zone)); }
+    void set_balance(BalanceGains gains) noexcept { set_balance(0, gains); }
+    void set_balance(std::size_t z, const SamplerZone& zone) noexcept { set_balance(z, balance_gains(zone)); }
+    void set_balance(std::size_t z, BalanceGains gains) noexcept
     {
-        mix_target_[0] = gains.a;
-        mix_target_[1] = gains.b;
+        zones_[z].mix_target[0] = gains.a;
+        zones_[z].mix_target[1] = gains.b;
     }
-    [[nodiscard]] BalanceGains balance() const noexcept { return {mix_target_[0], mix_target_[1]}; }
+    [[nodiscard]] BalanceGains balance(std::size_t z = 0) const noexcept
+    {
+        return {zones_[z].mix_target[0], zones_[z].mix_target[1]};
+    }
 
     // Audio thread (issue #18). Sets the amp envelope (zone.amp) every
-    // sounding voice follows from its next render (AmpEnvelope::retime: the
-    // sustain glides, a running stage keeps its phase); a note on sets it to
-    // its zone's too. The engine calls it once per block.
-    void set_envelope(const SamplerZone& zone) noexcept { set_envelope(zone.amp); }
-    void set_envelope(const AmpEnvelopeSettings& amp) noexcept;
-    [[nodiscard]] const AmpEnvelopeTimes& envelope() const noexcept { return envelope_times_; }
+    // sounding voice of the zone follows from its next render
+    // (AmpEnvelope::retime: the sustain glides, a running stage keeps its
+    // phase); a note on sets it to its zone's too. The engine calls it once
+    // per block.
+    void set_envelope(const SamplerZone& zone) noexcept { set_envelope(0, zone.amp); }
+    void set_envelope(const AmpEnvelopeSettings& amp) noexcept { set_envelope(0, amp); }
+    void set_envelope(std::size_t z, const SamplerZone& zone) noexcept { set_envelope(z, zone.amp); }
+    void set_envelope(std::size_t z, const AmpEnvelopeSettings& amp) noexcept;
+    [[nodiscard]] const AmpEnvelopeTimes& envelope(std::size_t z = 0) const noexcept { return zones_[z].envelope_times; }
 
     // Audio thread (issue #24). Sets the filter (zone.filter) every sounding
-    // note glides to from its next chunk; a note on sets it to its zone's
-    // too. The engine calls it once per block.
-    void set_filter(const SamplerZone& zone) noexcept { set_filter(zone.filter); }
-    void set_filter(const FilterSettings& filter) noexcept;
-    [[nodiscard]] const FilterTargets& filter() const noexcept { return filter_targets_; }
+    // note of the zone glides to from its next chunk; a note on sets it to
+    // its zone's too. The engine calls it once per block.
+    void set_filter(const SamplerZone& zone) noexcept { set_filter(0, zone.filter); }
+    void set_filter(const FilterSettings& filter) noexcept { set_filter(0, filter); }
+    void set_filter(std::size_t z, const SamplerZone& zone) noexcept { set_filter(z, zone.filter); }
+    void set_filter(std::size_t z, const FilterSettings& filter) noexcept;
+    [[nodiscard]] const FilterTargets& filter(std::size_t z = 0) const noexcept { return zones_[z].filter_targets; }
 
     // Audio thread. Adds `frames` frames of every sounding voice into
     // left[0..frames) and right[0..frames); `start` is the engine sample
@@ -458,8 +520,9 @@ private:
         LoopPoints loop;
         const Sample* loop_sound = nullptr;
         double shift = 0.0;         // semitones
-        float mix = 1.0f;           // the layer's balance gain now (issue #17), gliding to mix_target_[layer]
+        float mix = 1.0f;           // the layer's balance gain now (issue #17), gliding to its zone's mix_target[layer]
         std::uint8_t layer = 0;     // 0: A, 1: B
+        std::uint8_t zone = 0;      // the zone (track) it was started in (issue #29)
         ShifterState* shifter = nullptr; // live voices only
         KeySource source = KeySource::none;
         float velocity = 0.0f;
@@ -494,7 +557,23 @@ private:
         std::int64_t since = 0;
         bool down = false;
     };
-    [[nodiscard]] double tape_used(const KeyTape& k, std::int64_t now) const noexcept;
+    // A zone's state (issue #29): everything set per zone, and its keys.
+    struct Zone {
+        PlayDirection direction = PlayDirection::forward; // the last set_direction()
+        LoopPoints loops[2];                              // the last set_loop(), A and B, in frames of loop_sounds
+        const Sample* loop_sounds[2] = {nullptr, nullptr};
+        float mix_target[2] = {1.0f, 0.0f};               // the last set_balance(): A, B (issue #17)
+        AmpEnvelopeSettings envelope_settings;            // the last set_envelope() (issue #18)
+        AmpEnvelopeTimes envelope_times = AmpEnvelope::times(AmpEnvelopeSettings{}, 48000.0);
+        FilterSettings filter_settings;                   // the last set_filter() (issue #24)
+        FilterTargets filter_targets = VoiceFilter::targets(FilterSettings{}, 48000.0);
+        KeyTape keys[128] = {};
+        double tape_length = 0.0;      // frames; 0: the tape is off (as of the zone's last note on)
+        double rewind_per_frame = 0.0; // tape frames rewound per frame with the key up; 0: at once
+        std::atomic<KeyPath*> paths{nullptr}; // RESUME (issue #26): 128 keys x 2 layers; owned
+    };
+    [[nodiscard]] double tape_used(const Zone& z, const KeyTape& k, std::int64_t now) const noexcept;
+    void reset_zone(Zone& z) noexcept;
 
     static constexpr std::uint32_t still_sounding = 0xFFFFFFFFu;
 
@@ -552,7 +631,7 @@ private:
     // The layer's balance gain for this frame (issue #17), gliding to its target.
     [[nodiscard]] float next_mix(Voice& v) noexcept
     {
-        const float target = mix_target_[v.layer];
+        const float target = zones_[v.zone].mix_target[v.layer];
         if (v.mix != target) {
             const float next = v.mix + (target - v.mix) * mix_coeff_;
             // Lands on the target within -100 dB (or where float steps stop).
@@ -576,7 +655,7 @@ private:
     // none), `at` where it is at the note on (nullptr: the note's start),
     // `tape_time` the key's tape used then. Returns false if the layer is not
     // started (a resumed position outside its sound).
-    bool start_layer(Voice& v, const Pick& p, const SamplerZone& zone, std::uint8_t layer, std::uint8_t key,
+    bool start_layer(Voice& v, const Pick& p, const SamplerZone& zone, std::size_t zi, std::uint8_t layer, std::uint8_t key,
                      float velocity, std::int64_t now, std::int64_t tape, KeyPath* path, const PathSegment* at,
                      double tape_time) noexcept;
 
@@ -593,7 +672,12 @@ private:
     static void truncate(KeyPath& path, double t) noexcept;
     // Where the path is at tape time `t`, as a segment starting there.
     [[nodiscard]] PathSegment path_at(const KeyPath& path, double t) const noexcept;
-    [[nodiscard]] KeyPath& key_path(std::uint8_t key, std::size_t layer) noexcept { return paths_[key * 2u + layer]; }
+    // nullptr: the zone has no paths (reserve_zone).
+    [[nodiscard]] KeyPath* key_path(std::size_t z, std::uint8_t key, std::size_t layer) const noexcept
+    {
+        KeyPath* paths = zones_[z].paths.load(std::memory_order_acquire);
+        return paths != nullptr ? &paths[key * 2u + layer] : nullptr;
+    }
     [[nodiscard]] bool slot_idle(std::size_t s) const noexcept
     {
         return slots_array_[s].envelope.idle() && b_array_[s].envelope.idle();
@@ -605,16 +689,17 @@ private:
     // The loop (issue #22). P-P: v plays the loop as ping-pong.
     [[nodiscard]] bool ping_pong(const Voice& v) const noexcept
     {
-        return v.loop.on && direction_ == PlayDirection::ping_pong;
+        return v.loop.on && zones_[v.zone].direction == PlayDirection::ping_pong;
     }
     // True if a P-P voice at `position` heading at `rate` turns now.
     [[nodiscard]] bool ping_pong_turn_due(const Voice& v, double position, double rate) const noexcept;
     // True if `position` is in (or one step from) the seam's crossfade of `loop`.
-    [[nodiscard]] bool in_seam(const LoopPoints& loop, double position, double rate) const noexcept;
+    [[nodiscard]] bool in_seam(const Voice& v, const LoopPoints& loop, double position, double rate) const noexcept;
     // True if the pool has a different loop for v's sound than v reads.
     [[nodiscard]] bool loop_pending(const Voice& v) const noexcept
     {
-        return v.loop_sound != nullptr && v.loop_sound == loop_sounds_[v.layer] && !(v.loop == loops_[v.layer]);
+        const Zone& z = zones_[v.zone];
+        return v.loop_sound != nullptr && v.loop_sound == z.loop_sounds[v.layer] && !(v.loop == z.loops[v.layer]);
     }
     // Takes the pool's loop if v plays its sound and it is safe to (see the
     // top of this file). `position`, `rate`: v's read (a live voice's feed).
@@ -674,15 +759,7 @@ private:
     std::uint32_t turn_frames_ = 240;
     double inv_turn_ = 1.0 / 240.0;
     std::uint32_t shifter_lead_ = 0; // frames from feeding a live shifter a frame to hearing it
-    PlayDirection direction_ = PlayDirection::forward; // the last set_direction()
-    LoopPoints loops_[2];               // the last set_loop(), A and B, in frames of loop_sounds_
-    const Sample* loop_sounds_[2] = {nullptr, nullptr};
-    float mix_target_[2] = {1.0f, 0.0f}; // the last set_balance(): A, B (issue #17)
     float mix_coeff_ = 1.0f;             // the glide per frame (~5 ms)
-    AmpEnvelopeSettings envelope_settings_; // the last set_envelope() (issue #18)
-    AmpEnvelopeTimes envelope_times_ = AmpEnvelope::times(AmpEnvelopeSettings{}, 48000.0);
-    FilterSettings filter_settings_; // the last set_filter() (issue #24)
-    FilterTargets filter_targets_ = VoiceFilter::targets(FilterSettings{}, 48000.0);
     std::unique_ptr<VoiceFilter[]> filters_;     // one per slot (issue #24)
     std::unique_ptr<bool[]> filter_stereo_;      // per slot: the note has a stereo layer
     float filter_scratch_[2][VoiceFilter::chunk] = {};
@@ -692,11 +769,9 @@ private:
     std::uint64_t next_serial_ = 0;
     std::uint64_t steals_ = 0;
     std::uint64_t fade_cuts_ = 0;
-    KeyTape keys_[128] = {};
-    double tape_length_ = 0.0;       // frames; 0: the tape is off (as of the last note on)
-    double rewind_per_frame_ = 0.0;  // tape frames rewound per frame with the key up; 0: at once
     std::uint64_t tape_ends_ = 0;
-    std::unique_ptr<KeyPath[]> paths_; // RESUME (issue #26): 128 keys x 2 layers
+    std::unique_ptr<Zone[]> zones_; // issue #29: one per track
+    std::size_t zone_count_ = 1;
     std::vector<float> fade_in_[2];    // a resumed start's fade-in scratch, declick_frames_ long
 };
 

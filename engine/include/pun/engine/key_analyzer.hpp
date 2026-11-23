@@ -21,6 +21,7 @@
 #include <pun/engine/mutex.hpp>
 #include <pun/engine/pitch_detect.hpp>
 #include <pun/engine/sample.hpp>
+#include <pun/engine/worker_pool.hpp>
 
 #include <chrono>
 #include <condition_variable>
@@ -59,8 +60,10 @@ public:
 
     using Done = std::function<void(const Job& job, const PitchDetection& result)>;
 
-    // `done` must not throw.
-    explicit KeyAnalyzer(Done done, const KeyAnalyzerSettings& settings = {});
+    // `done` must not throw. With `workers` (issue #29) and
+    // settings.background, it analyses on the pool's threads instead of its
+    // own: the pool must be started after and stopped before the analyser goes.
+    explicit KeyAnalyzer(Done done, const KeyAnalyzerSettings& settings = {}, WorkerPool* workers = nullptr);
     ~KeyAnalyzer(); // stops and joins; an analysis in progress finishes first (its result is dropped)
 
     KeyAnalyzer(const KeyAnalyzer&) = delete;
@@ -92,6 +95,7 @@ private:
     Stats stats_;
     std::condition_variable_any wake_cv_;
     std::condition_variable_any idle_cv_;
+    WorkerPool* workers_ = nullptr;
     std::jthread thread_; // last: starts after everything above exists, stops first
 };
 

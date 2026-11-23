@@ -17,10 +17,21 @@ std::size_t bytes_of(const Sample& s) noexcept
 
 } // namespace
 
-PitchCache::PitchCache(const PitchCacheSettings& settings)
-    : settings_(settings), exchange_(settings.retire_capacity)
+PitchCache::PitchCache(const PitchCacheSettings& settings, WorkerPool* workers)
+    : settings_(settings), exchange_(settings.retire_capacity), workers_(settings.background ? workers : nullptr)
 {
-    if (settings_.background) {
+    if (workers_ != nullptr) {
+        workers_->add([this] {
+            if (stopping_.load(std::memory_order_relaxed)) {
+                return false;
+            }
+            try {
+                return render_next_impl();
+            } catch (...) {
+                return false; // e.g. out of memory: try again after a pause
+            }
+        });
+    } else if (settings_.background) {
         thread_ = std::jthread([this](std::stop_token stop) { run(stop); });
     }
 }
@@ -51,7 +62,16 @@ void PitchCache::set_sound(std::shared_ptr<const Sample> sample, std::uint8_t ro
         publish_locked();
         wake_ = true;
     }
-    wake_cv_.notify_one();
+    notify();
+}
+
+void PitchCache::notify()
+{
+    if (workers_ != nullptr) {
+        workers_->wake();
+    } else {
+        wake_cv_.notify_one();
+    }
 }
 
 void PitchCache::request_keys(std::span<const std::uint8_t> notes)
@@ -61,7 +81,7 @@ void PitchCache::request_keys(std::span<const std::uint8_t> notes)
         requested_.assign(notes.begin(), notes.end());
         wake_ = true;
     }
-    wake_cv_.notify_one();
+    notify();
 }
 
 bool PitchCache::needs(int note) const noexcept

@@ -184,10 +184,13 @@ void Engine::set_take_sink(TakeSink* sink)
     std::lock_guard take_lock(take_mutex_);
     std::lock_guard shape_lock(shape_mutex_);
     take_sink_ = sink;
-    for (const SoundSlot sound : {SoundSlot::a, SoundSlot::b}) {
-        sounds_[index(sound)].take_root_posted = false; // a new sink hears the root of the take playing
-        if (sink != nullptr && keyed_locked(sound)) {
-            post_take_root_locked(sound, root_locked(sound));
+    for (const auto& p : instruments_) {
+        Instrument& in = *p;
+        for (const SoundSlot sound : {SoundSlot::a, SoundSlot::b}) {
+            in.sounds[index(sound)].take_root_posted = false; // a new sink hears the root of the take playing
+            if (sink != nullptr && keyed_locked(in, sound)) {
+                post_take_root_locked(in, sound, root_locked(in, sound));
+            }
         }
     }
 }
@@ -202,20 +205,27 @@ std::uint64_t Engine::expect_reloaded_take(const ReloadedTake& take)
     reloaded_ = take;
     reloaded_id_ = next_take_id_++;
     const std::uint64_t id = reloaded_id_;
-    for (const SoundSlot sound : {SoundSlot::a, SoundSlot::b}) {
-        if (keyed_locked(sound) && given_source(sound) == take.source) {
-            // Already published (as A or B): taken up now, as if it had just been.
-            take_up_reloaded_locked(sound);
-            republish_root_locked(sound); // posts the key, and the root to the sink
+    for (const auto& p : instruments_) {
+        bool done = false;
+        for (const SoundSlot sound : {SoundSlot::a, SoundSlot::b}) {
+            if (keyed_locked(*p, sound) && given_source(*p, sound) == take.source) {
+                // Already published (as A or B, on any track): taken up now, as if it had just been.
+                take_up_reloaded_locked(*p, sound);
+                republish_root_locked(*p, sound); // posts the key, and the root to the sink
+                done = true;
+                break;
+            }
+        }
+        if (done) {
             break;
         }
     }
     return id;
 }
 
-void Engine::take_up_reloaded_locked(SoundSlot sound)
+void Engine::take_up_reloaded_locked(Instrument& in, SoundSlot sound)
 {
-    SoundState& s = sounds_[index(sound)];
+    SoundState& s = in.sounds[index(sound)];
     s.take_source = reloaded_.source;
     s.take_source_id = reloaded_id_;
     s.take_root_posted = false;
@@ -231,11 +241,11 @@ void Engine::take_up_reloaded_locked(SoundSlot sound)
     reloaded_id_ = 0;
 }
 
-void Engine::post_take_root_locked(SoundSlot sound, const Root& root) noexcept
+void Engine::post_take_root_locked(Instrument& in, SoundSlot sound, const Root& root) noexcept
 {
-    SoundState& s = sounds_[index(sound)];
-    if (take_sink_ == nullptr || s.take_source == nullptr || !keyed_locked(sound) ||
-        given_source(sound) != s.take_source || s.playing_source != s.take_source) {
+    SoundState& s = in.sounds[index(sound)];
+    if (take_sink_ == nullptr || s.take_source == nullptr || !keyed_locked(in, sound) ||
+        given_source(in, sound) != s.take_source || s.playing_source != s.take_source) {
         return;
     }
     // The take's own root: the shaped sound is moved by the varispeed's semitones.
@@ -405,16 +415,6 @@ bool Engine::try_copy_locked(const PendingTake& take)
     // STOP keeps into A, STOP INTO B into B (issue #17): the other sound stays as it is.
     const SoundSlot into = m.into == 1 ? SoundSlot::b : SoundSlot::a;
     info.into = into;
-    std::unique_ptr<ProjectSnapshot> snapshot;
-    {
-        std::lock_guard shape_lock(shape_mutex_);
-        snapshot = std::make_unique<ProjectSnapshot>(given_);
-        // Its roots go to the sink while it is the sound's source (post_take_root_locked).
-        SoundState& s = sounds_[index(into)];
-        s.take_source = info.sound;
-        s.take_source_id = info.id;
-        s.take_root_posted = false;
-    }
     SamplerSound kept;
     kept.source = info.sound;
     kept.sample = info.sound;
@@ -423,8 +423,19 @@ bool Engine::try_copy_locked(const PendingTake& take)
     kept.loop = ZoneLoop{}; // a loop is frames of the old sound
     kept.root_key = 60;     // until key detection lands
     kept.fine_tune_cents = 0.0;
-    set_sound(snapshot->zone, into, kept);
-    publish(std::move(snapshot)); // shaping, then key detection, as for any new sound
+    {
+        // Into the take's own track's zone (issue #29), its other settings kept.
+        std::lock_guard shape_lock(shape_mutex_);
+        Instrument& in = instrument(m.track);
+        SamplerZone zone = in.given.zone;
+        // Its roots go to the sink while it is the sound's source (post_take_root_locked).
+        SoundState& s = in.sounds[index(into)];
+        s.take_source = info.sound;
+        s.take_source_id = info.id;
+        s.take_root_posted = false;
+        set_sound(zone, into, kept);
+        publish_zone_locked(in, zone); // shaping, then key detection, as for any new sound
+    }
     post_take_locked(info, m.track);
     return true;
 }
