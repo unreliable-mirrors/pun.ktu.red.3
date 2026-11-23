@@ -6,6 +6,7 @@
 #include <limits>
 #include <mutex>
 #include <stdexcept>
+#include <thread>
 #include <utility>
 
 namespace pun::engine {
@@ -67,6 +68,7 @@ Engine::Engine(const EngineConfig& config)
 {
     voice_position_hz_ = config.voice_position_hz;
     played_notes_bars_ = config.played_notes_bars;
+    track_clips_ = std::make_unique<SharedTrackClip[]>(track_count_); // issue #35
     played_.reserve(track_count_);
     for (std::size_t t = 0; t < track_count_; ++t) {
         played_.push_back(std::make_unique<PlayedNotesBuffer>(std::max<std::size_t>(config.played_notes_capacity, 2)));
@@ -1341,6 +1343,100 @@ void Engine::count_players() noexcept
         n += p.clip != no_clip || p.pending ? 1u : 0u;
     }
     players_with_clip_ = n;
+    // Called on every launch, stop, park and prepare(): the tracks' current clips change here.
+    for (std::size_t t = 0; t < players_.size(); ++t) {
+        publish_track_clip(t); // issue #35
+    }
+}
+
+void Engine::publish_track_clip(std::size_t track) noexcept
+{
+    const ClipPlayer& p = players_[track];
+    SharedTrackClip& s = track_clips_[track];
+    const ClipId playing = p.clip != no_clip && p.started ? p.clip : no_clip;
+    const ClipId pending = p.pending ? p.pending_clip : (p.clip != no_clip && !p.started ? p.clip : no_clip);
+    if (s.playing.load(std::memory_order_relaxed) == playing && s.pending.load(std::memory_order_relaxed) == pending &&
+        s.origin_beat.load(std::memory_order_relaxed) == p.origin_beat) {
+        return; // unchanged
+    }
+    // Seqlock writer (one writer: never waits).
+    const std::uint32_t seq = s.seq.load(std::memory_order_relaxed);
+    s.seq.store(seq + 1, std::memory_order_relaxed);
+    std::atomic_thread_fence(std::memory_order_release);
+    s.playing.store(playing, std::memory_order_relaxed);
+    s.pending.store(pending, std::memory_order_relaxed);
+    s.origin_beat.store(p.origin_beat, std::memory_order_relaxed);
+    s.seq.store(seq + 2, std::memory_order_release);
+}
+
+TrackClip Engine::track_clip(std::size_t track) const noexcept
+{
+    TrackClip c;
+    if (track >= players_.size()) {
+        return c;
+    }
+    const SharedTrackClip& s = track_clips_[track];
+    for (;;) {
+        const std::uint32_t before = s.seq.load(std::memory_order_acquire);
+        if ((before & 1u) != 0) {
+            std::this_thread::yield(); // the audio thread is writing: a few stores
+            continue;
+        }
+        c.playing = s.playing.load(std::memory_order_relaxed);
+        c.pending = s.pending.load(std::memory_order_relaxed);
+        c.origin_beat = s.origin_beat.load(std::memory_order_relaxed);
+        std::atomic_thread_fence(std::memory_order_acquire);
+        if (s.seq.load(std::memory_order_relaxed) == before) {
+            return c;
+        }
+    }
+}
+
+AddLastResult Engine::add_last(std::size_t track, const AddLastOptions& options)
+{
+    AddLastResult result;
+    if (track >= players_.size()) {
+        return result;
+    }
+    const TrackClip now = track_clip(track);
+    const ClipId target = options.clip != no_clip ? options.clip : now.current();
+    std::shared_ptr<const Clip> clip = target != no_clip ? clip_store_.get(target) : nullptr;
+    const std::uint32_t bars = clip ? clip->bars() : std::clamp<std::uint32_t>(options.new_bars, 1, ClipContents::max_bars);
+    const StepLength step = clip ? clip->step() : options.new_step;
+    const bool playing = clip && now.playing == clip->id();
+
+    const AddLastWindow window = add_last_window(grid_beat_position(), bars, playing, now.origin_beat);
+    result.from_beat = window.from_beat;
+    result.to_beat = window.to_beat;
+    const double half_step = static_cast<double>(ticks_per_step(step)) / (2.0 * static_cast<double>(ticks_per_beat));
+    const std::vector<PlayedNote> played = notes_played(track, window.from_beat - half_step, window.to_beat);
+    std::vector<ClipNote> notes = place_played_notes(played, window, bars * ticks_per_bar, step);
+    if (notes.empty()) {
+        return result; // nothing played: nothing changes
+    }
+    result.added = notes.size();
+
+    if (clip) {
+        ClipContents contents = clip->contents();
+        // Overdub: the new notes after the old, so a new note on an old one's tick wins.
+        contents.notes.insert(contents.notes.end(), notes.begin(), notes.end());
+        if (!clip_store_.update(clip->id(), std::move(contents))) {
+            return AddLastResult{};
+        }
+        result.clip = clip->id();
+        result.previous_version = clip->version();
+        result.previous = std::move(clip);
+    } else {
+        ClipContents contents;
+        contents.bars = bars;
+        contents.step = step;
+        contents.notes = std::move(notes);
+        result.clip = clip_store_.create(std::move(contents));
+        result.created = true;
+    }
+    const std::shared_ptr<const Clip> made = clip_store_.get(result.clip);
+    result.version = made ? made->version() : 0;
+    return result;
 }
 
 void Engine::post_launch(std::size_t track, ClipId clip, ClipLaunchKind kind, LaunchQuantize quantize,
@@ -1548,6 +1644,9 @@ std::uint32_t Engine::play_clips(std::uint32_t pos, std::uint32_t end) noexcept
             p.started = true;
             p.next_tick = tick_first;
             p.version = clip->version();
+            // Where its tick 0 falls on the grid (issue #35): this frame is song tick ~tick_first.
+            p.origin_beat = g.beat_position - static_cast<double>(tick_first - p.origin) / static_cast<double>(tpb);
+            publish_track_clip(t);
         }
 
         if (p.version != clip->version()) {

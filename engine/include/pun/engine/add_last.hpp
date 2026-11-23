@@ -1,0 +1,96 @@
+#pragma once
+
+// + ADD LAST (issue #35, ADR 0056, 0068): keeps what was just played. The
+// notes played on a track over the last clip length (the MIDI always-
+// listening buffer, played_notes.hpp) are aligned to the clip's bars,
+// quantized to its step length and added to the clip as an overdub.
+//
+// Pure functions, control thread; Engine::add_last() puts them together
+// with the buffer and the clip store.
+//
+// The window. It is one clip length long and ends at the bar line just
+// passed at the press (a bar line exactly at the press counts as passed):
+//   - while the clip plays on the track, the clip's own bars: bar lines
+//     every bar from the grid beat where the clip's tick 0 last started
+//     (its origin), and a played note lands at its position in the clip's
+//     loop (song position minus the origin, modulo the clip's length), so a
+//     phrase crossing the loop seam wraps into the clip;
+//   - otherwise (the transport stopped, or another clip or none playing),
+//     the bar grid's bars, and the window's first bar is the clip's first.
+//
+// Placement of each note (T = the clip's step length in ticks):
+//   - start: rounded to the nearest step line, a half step rounding up
+//     (later). A note is in the window when its rounded start is, so a note
+//     played up to half a step before the window lands on its first step,
+//     and one played in the window's last half step lands on the first
+//     step of the next pass: it wraps to the clip's start.
+//   - length: its end is rounded to the nearest step line the same way;
+//     at least one step. A note still held ends at the press. A note that
+//     runs past the clip's end is cut there (the clip model's rule; it does
+//     not wrap round to the start).
+//   - velocity: 0..1 as played, to 1..127 (rounded).
+// Notes of one pitch landing on one step: the later played wins (the clip
+// model keeps the last given).
+
+#include <pun/engine/clip.hpp>
+#include <pun/engine/played_notes.hpp>
+
+#include <cstdint>
+#include <memory>
+#include <span>
+#include <vector>
+
+namespace pun::engine {
+
+// A track's current clip, as the audio thread last left it
+// (Engine::track_clip()).
+struct TrackClip {
+    ClipId playing = no_clip;  // the clip playing on the track (no_clip: none)
+    double origin_beat = 0.0;  // playing: the grid beat its tick 0 last started at
+    ClipId pending = no_clip;  // a launch waiting (a parked clip waits for the transport)
+
+    // What + ADD LAST adds to: the clip playing, else the one waiting.
+    [[nodiscard]] ClipId current() const noexcept { return playing != no_clip ? playing : pending; }
+};
+
+struct AddLastOptions {
+    ClipId clip = no_clip;                 // the clip to add to (no_clip: the track's current clip)
+    std::uint32_t new_bars = 2;            // with no clip: the new clip's length
+    StepLength new_step = StepLength::sixteenth; // and its step length
+};
+
+// What one press did: one new clip version (or a new clip), or nothing.
+struct AddLastResult {
+    ClipId clip = no_clip;         // the clip added to or made (no_clip: nothing added)
+    bool created = false;          // a new clip (version 1)
+    std::uint64_t version = 0;     // the version made
+    std::uint64_t previous_version = 0; // the version it replaced (0: created / nothing added)
+    std::shared_ptr<const Clip> previous; // that version itself (for undo, issue #37)
+    std::size_t added = 0;         // notes placed
+    double from_beat = 0.0;        // the window (grid beats)
+    double to_beat = 0.0;
+};
+
+// Grid beats.
+struct AddLastWindow {
+    double from_beat = 0.0;   // the window's start (the end minus the clip's length)
+    double to_beat = 0.0;     // its end: the bar line just passed
+    double anchor_beat = 0.0; // a grid beat where clip tick 0 falls (the origin, or from_beat)
+    double press_beat = 0.0;  // the press: where a held note ends
+};
+
+// The window for a clip of `bars` bars at a press at grid beat
+// `press_beat`. `playing`: the clip plays on the track, its tick 0 last
+// at grid beat `origin_beat`; else the grid's bars (bar lines at multiples
+// of a bar from grid beat 0).
+[[nodiscard]] AddLastWindow add_last_window(double press_beat, std::uint32_t bars, bool playing,
+                                            double origin_beat) noexcept;
+
+// The played notes (any order; Engine::notes_played over
+// [from_beat - half a step, to_beat) gives every candidate) placed in a
+// clip of `clip_length` ticks at `step`, as the header says. Notes whose
+// rounded start is outside the window are left out.
+[[nodiscard]] std::vector<ClipNote> place_played_notes(std::span<const PlayedNote> played, const AddLastWindow& window,
+                                                       ClipTick clip_length, StepLength step);
+
+} // namespace pun::engine

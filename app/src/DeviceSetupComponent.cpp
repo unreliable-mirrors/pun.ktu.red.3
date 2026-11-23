@@ -242,9 +242,31 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
     launch_quantize_.onChange = [this] {
         engine_.set_launch_quantize(static_cast<engine::LaunchQuantize>(launch_quantize_.getSelectedId()));
     };
+    // + ADD LAST (issue #35): into the selected track's current clip; with none,
+    // a new clip of the chosen length, launched on the track.
+    for (const int bars : {1, 2, 4, 8}) {
+        add_last_bars_.addItem("NEW: " + juce::String(bars) + (bars == 1 ? " BAR" : " BARS"), bars);
+    }
+    add_last_bars_.setSelectedId(2, juce::dontSendNotification);
+    add_last_.onClick = [this] {
+        engine::AddLastOptions options;
+        options.new_bars = static_cast<std::uint32_t>(std::max(1, add_last_bars_.getSelectedId()));
+        const engine::AddLastResult r = engine_.add_last(instrument_, options);
+        if (r.clip == engine::no_clip) {
+            add_last_last_ = "nothing played";
+            return;
+        }
+        if (r.created) {
+            (void)engine_.launch_clip(instrument_, r.clip);
+        }
+        const auto clip = engine_.clip_store().get(r.clip);
+        add_last_last_ = "+" + juce::String(static_cast<int>(r.added)) + " into " +
+                         juce::String(clip ? clip->name() : std::string()) + " v" +
+                         juce::String(static_cast<juce::int64>(r.version)) + (r.created ? " (new)" : "");
+    };
     for (auto* c : std::initializer_list<juce::Component*>{&tempo_label_, &tempo_, &grid_readout_, &transport_play_,
                                                           &transport_stop_, &clip_play_, &clip_stop_,
-                                                          &launch_quantize_}) {
+                                                          &launch_quantize_, &add_last_, &add_last_bars_}) {
         addAndMakeVisible(*c);
     }
 
@@ -511,6 +533,8 @@ void DeviceSetupComponent::resized()
         clip_play_.setBounds(row.removeFromLeft(90).reduced(2, 0));
         clip_stop_.setBounds(row.removeFromLeft(90).reduced(2, 0));
         launch_quantize_.setBounds(row.removeFromLeft(90).reduced(2, 0));
+        add_last_.setBounds(row.removeFromLeft(100).reduced(2, 0));
+        add_last_bars_.setBounds(row.removeFromLeft(110).reduced(2, 0));
         grid_readout_.setBounds(row.reduced(4, 0));
     }
     area.removeFromBottom(4);
@@ -948,6 +972,9 @@ void DeviceSetupComponent::update_grid_text()
     const bool blink = (juce::Time::getMillisecondCounter() / 200u) % 2u == 0u;
     if (clip.pending) {
         text << (clip.pending_stop ? "    Clip stopping..." : "    Clip launching...");
+    }
+    if (add_last_last_.isNotEmpty()) {
+        text << "    ADD LAST: " << add_last_last_;
     }
     clip_play_.setToggleState(clip.pending && !clip.pending_stop ? blink : clip.playing, juce::dontSendNotification);
     clip_stop_.setToggleState(clip.pending && clip.pending_stop && blink, juce::dontSendNotification);

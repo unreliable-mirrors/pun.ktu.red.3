@@ -16,7 +16,7 @@
 // LAUNCH CLIP / STOP CLIP: a hard-coded test clip on the selected track,
 // launched and stopped at the project's launch quantize (bar, beat or now;
 // blinking while pending, issue #33), with its step and sounding notes
-// (issue #32). Message thread only; it drains
+// (issue #32), and + ADD LAST (issue #35). Message thread only; it drains
 // the engine's events.
 
 #include <pun/engine/engine.hpp>
@@ -218,6 +218,11 @@ private:
     juce::TextButton clip_stop_{"STOP CLIP"};
     engine::ClipId test_clip_ = engine::no_clip;
     juce::ComboBox launch_quantize_; // the project's launch quantize (issue #33)
+    // + ADD LAST (issue #35): keeps what was played over the last clip length into
+    // the selected track's current clip, or a new clip of the chosen length.
+    juce::TextButton add_last_{"+ ADD LAST"};
+    juce::ComboBox add_last_bars_; // a new clip's length, in bars
+    juce::String add_last_last_;   // what the last press did
 
     // STOP (issue #14): for the selected track.
     juce::TextButton stop_{"STOP"};

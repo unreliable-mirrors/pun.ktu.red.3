@@ -228,7 +228,14 @@
 // recorded, nor a note SET ROOT takes. notes_played() reads it from another
 // thread without blocking the audio thread. prepare() forgets the notes
 // (sample times start over).
+//
+// + ADD LAST (issue #35, ADR 0068; add_last.hpp): add_last() keeps what was
+// played over the last clip length into the track's current clip (the clip
+// playing on it, else the one waiting to), as one new clip version, on the
+// control thread. The audio thread publishes each track's current clip and
+// the grid beat its tick 0 last started at (track_clip()) when they change.
 
+#include <pun/engine/add_last.hpp>
 #include <pun/engine/audio_thread_guard.hpp>
 #include <pun/engine/clip_store.hpp>
 #include <pun/engine/clock.hpp>
@@ -654,6 +661,20 @@ public:
         return static_cast<LaunchQuantize>(launch_quantize_.load(std::memory_order_relaxed));
     }
 
+    // Any thread but the audio thread: the track's clip as of the last
+    // change the audio thread made (never blocks it; a seqlock it writes).
+    [[nodiscard]] TrackClip track_clip(std::size_t track) const noexcept;
+
+    // + ADD LAST (issue #35; add_last.hpp). Control thread: the notes played
+    // on the track over the last clip length (to the bar line just passed),
+    // quantized to the clip's step length and added to the clip as one new
+    // version (an overdub). With no clip (none given and none current, or
+    // one that no longer exists) it makes a new clip of options.new_bars /
+    // new_step; launching it is the caller's. Nothing played in the window:
+    // nothing changes (result.clip is no_clip). The press is
+    // grid_beat_position(). Reads at most played_window_beats() back.
+    AddLastResult add_last(std::size_t track, const AddLastOptions& options = {});
+
     // Control thread. Keys the pitch cache renders after the keys being
     // played (a stand-in for the keys in the track's clips; issue #9). B's
     // cache gets the notes B plays for them (+ the zone's B offset as last
@@ -837,7 +858,18 @@ private:
         bool pending_phase = false; // play_clip / the transport's start: join at the transport's phase
         LaunchQuantize pending_quantize = LaunchQuantize::bar;
         ClipId pending_clip = no_clip;
+        double origin_beat = 0.0;   // grid beat of the clip's tick 0 (issue #35), set when it joins
     };
+    // A track's current clip for other threads (issue #35): a seqlock the
+    // audio thread writes (odd seq: being written).
+    struct SharedTrackClip {
+        std::atomic<std::uint32_t> seq{0};
+        std::atomic<std::uint32_t> playing{no_clip};
+        std::atomic<std::uint32_t> pending{no_clip};
+        std::atomic<double> origin_beat{0.0};
+    };
+    // Audio thread (and prepare()): publishes players_[track]'s current clip.
+    void publish_track_clip(std::size_t track) noexcept;
     // Plays every track's clip at block frame `pos` (after its commands);
     // returns the frame (<= end) of the next clip event, where the render
     // must split.
@@ -1002,6 +1034,7 @@ private:
     // Clips (issue #32).
     ClipStore clip_store_;
     std::vector<ClipPlayer> players_; // one per track, made at construction (audio thread)
+    std::unique_ptr<SharedTrackClip[]> track_clips_; // one per track (issue #35)
     const ClipSet* clips_now_ = nullptr; // this block's
     std::uint32_t players_with_clip_ = 0; // tracks with a clip playing or a launch pending (issue #33)
     std::atomic<std::uint8_t> launch_quantize_{static_cast<std::uint8_t>(LaunchQuantize::bar)};
