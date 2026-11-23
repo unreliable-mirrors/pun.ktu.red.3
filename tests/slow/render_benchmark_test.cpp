@@ -1006,7 +1006,8 @@ TEST_CASE("listen benchmark: CPU per listening track", "[benchmark][track]")
     // (2 inputs, 2 outputs, 128 frames at 48 kHz, no voices). Each row
     // listens on `tracks` tracks for 40 s of audio per run, so every ring
     // (30 s) wraps; the cost per track is the row's mean block time minus
-    // the no-track row's, divided by the tracks. Reported, not gated.
+    // the no-track row's, divided by the tracks. listen_mb: every track's
+    // listen buffer (only live tracks have one; issue #28). Reported, not gated.
     struct ListenRow {
         const char* name;
         std::size_t tracks;
@@ -1020,6 +1021,11 @@ TEST_CASE("listen benchmark: CPU per listening track", "[benchmark][track]")
         {"mono input", 8, pun::engine::TrackSource::mono(0), false},
         {"stereo input, monitored", 8, pun::engine::TrackSource::stereo(0), true},
         {"master", 8, pun::engine::TrackSource::master(), false},
+        // Issue #28: the TRACKS row allows 16 (ADR 0052).
+        {"stereo input", 16, pun::engine::TrackSource::stereo(0), false},
+        {"mono input", 16, pun::engine::TrackSource::mono(0), false},
+        {"stereo input, monitored", 16, pun::engine::TrackSource::stereo(0), true},
+        {"master", 16, pun::engine::TrackSource::master(), false},
     };
     constexpr std::uint32_t block = 128;
     constexpr double rate = 48000.0;
@@ -1042,6 +1048,7 @@ TEST_CASE("listen benchmark: CPU per listening track", "[benchmark][track]")
         double mean_us = 0.0; // best run's mean
         double p999_us = 0.0;
         double worst_us = 0.0; // the smallest per-run maximum (ADR 0022)
+        double listen_mb = 0.0; // every track's listen buffer (issue #28)
     };
     std::vector<Measured> measured;
     for (const ListenRow& row : rows) {
@@ -1080,6 +1087,11 @@ TEST_CASE("listen benchmark: CPU per listening track", "[benchmark][track]")
         }
         std::sort(times.begin(), times.end());
         m.p999_us = pun::test::percentile_sorted(times, 0.999);
+        for (std::size_t t = 0; t < engine.track_count(); ++t) {
+            if (const auto b = engine.track_status(t).buffer) {
+                m.listen_mb += static_cast<double>(b->capacity() * b->channels() * sizeof(float)) / 1e6;
+            }
+        }
         measured.push_back(m);
         if (row.tracks > 0) {
             const auto& buffer = *engine.track_status(0).buffer;
@@ -1092,12 +1104,12 @@ TEST_CASE("listen benchmark: CPU per listening track", "[benchmark][track]")
                 block, rate);
     std::printf("build: %s; %d measured runs of 40 s audio per row (each ring wraps); budget %.1f us per block\n",
                 pun::test::build_description().c_str(), runs, budget_us);
-    std::printf("%-26s %6s %10s %10s %10s %14s %14s\n", "source", "tracks", "mean_us", "p999_us", "worst_us",
-                "us_per_track", "pct_per_track");
+    std::printf("%-26s %6s %10s %10s %10s %14s %14s %10s\n", "source", "tracks", "mean_us", "p999_us", "worst_us",
+                "us_per_track", "pct_per_track", "listen_mb");
     std::FILE* csv = open_output("listen_benchmark.csv");
     if (csv != nullptr) {
         std::fprintf(csv, "source,tracks,block,rate,runs,mean_us,p999_us,worst_us,us_per_track,pct_block_per_track,"
-                          "build\n");
+                          "listen_mb,build\n");
     }
     for (std::size_t i = 0; i < measured.size(); ++i) {
         const ListenRow& row = rows[i];
@@ -1105,11 +1117,11 @@ TEST_CASE("listen benchmark: CPU per listening track", "[benchmark][track]")
         const double per_track =
             row.tracks > 0 ? (m.mean_us - measured[0].mean_us) / static_cast<double>(row.tracks) : 0.0;
         const double pct = 100.0 * per_track / budget_us;
-        std::printf("%-26s %6zu %10.3f %10.3f %10.3f %14.4f %13.3f%%\n", row.name, row.tracks, m.mean_us, m.p999_us,
-                    m.worst_us, per_track, pct);
+        std::printf("%-26s %6zu %10.3f %10.3f %10.3f %14.4f %13.3f%% %10.1f\n", row.name, row.tracks, m.mean_us,
+                    m.p999_us, m.worst_us, per_track, pct, m.listen_mb);
         if (csv != nullptr) {
-            std::fprintf(csv, "\"%s\",%zu,%u,%.0f,%d,%.4f,%.4f,%.4f,%.5f,%.5f,\"%s\"\n", row.name, row.tracks, block,
-                         rate, runs, m.mean_us, m.p999_us, m.worst_us, per_track, pct,
+            std::fprintf(csv, "\"%s\",%zu,%u,%.0f,%d,%.4f,%.4f,%.4f,%.5f,%.5f,%.2f,\"%s\"\n", row.name, row.tracks,
+                         block, rate, runs, m.mean_us, m.p999_us, m.worst_us, per_track, pct, m.listen_mb,
                          pun::test::build_description().c_str());
         }
     }

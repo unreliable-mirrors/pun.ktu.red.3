@@ -213,7 +213,9 @@ struct EngineConfig {
 
     // Tracks (issue #13): how many (made at construction), and how much of
     // a live source each one's rolling buffer holds (ADR 0021: 30 s).
-    std::size_t tracks = 8;
+    // 16 (issue #28, ADR 0052: the TRACKS row). Only a track with a live
+    // source has a buffer (32 s with the margin: 12.3 MB stereo at 48 kHz).
+    std::size_t tracks = 16;
     double listen_seconds = 30.0;
     // STOP (issue #14): each buffer holds listen_seconds (the longest take)
     // plus this margin, the time the take copier has to copy a take out once

@@ -419,6 +419,47 @@ TEST_CASE("take: the take becomes the zone's sound, as is, then its key is detec
     CHECK(key.root_note == 57);
 }
 
+TEST_CASE("take: all 16 tracks listen and keep their takes; only live tracks hold a buffer", "[take][engine][track]")
+{
+    // Issue #28 (ADR 0052): 16 tracks by default, each able to keep a take.
+    Engine engine(manual_config());
+    REQUIRE(engine.track_count() == 16);
+    engine.prepare(rate, block);
+    // Memory grows only for tracks with a live source.
+    REQUIRE(engine.set_track_source(15, TrackSource::stereo(0)));
+    for (std::size_t t = 0; t < 15; ++t) {
+        CHECK(engine.track_status(t).buffer == nullptr);
+    }
+    REQUIRE(engine.track_status(15).buffer != nullptr);
+    for (std::size_t t = 0; t < 16; ++t) {
+        REQUIRE(engine.set_track_source(t, TrackSource::stereo(0)));
+        REQUIRE(engine.set_take_length(t, 1).fits);
+    }
+    Feeder feed{engine, [](std::uint32_t c, std::int64_t f) { return click_and_ramp(c, f, 120.0); }};
+    const std::int64_t press = bar_frame(1, 120.0) + 100;
+    for (std::size_t t = 0; t < 16; ++t) {
+        feed.stop_at(t, press);
+    }
+    feed.run_to(bar_frame(2, 120.0) + 2 * block);
+
+    std::vector<bool> seen(16, false);
+    for (const Event& e : feed.of(EventType::take)) {
+        REQUIRE(e.payload.take.track < 16);
+        CHECK(e.payload.take.result == TakeResult::kept);
+        seen[e.payload.take.track] = true;
+    }
+    for (std::size_t t = 0; t < 16; ++t) {
+        CAPTURE(t);
+        CHECK(seen[t]);
+        const TakeInfo take = engine.last_take(t);
+        REQUIRE(take.result == TakeResult::kept);
+        CHECK(take.start == bar_frame(1, 120.0));
+        CHECK(take.end == bar_frame(2, 120.0));
+        REQUIRE(take.sound != nullptr);
+        CHECK(take.sound->channel(1)[0] == static_cast<float>(bar_frame(1, 120.0)));
+    }
+}
+
 TEST_CASE("take: arm, countdown, keep and copy don't allocate or lock on the audio thread", "[take][engine][realtime]")
 {
     if constexpr (pun::engine::audio_thread_guard_enabled) {

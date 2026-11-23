@@ -156,11 +156,11 @@ TEST_CASE("listen buffer: holds the last frames, wraps, refuses what it does not
 TEST_CASE("tracks start without a source or buffer; bad sources are refused", "[track][listen]")
 {
     Engine engine;
-    CHECK(engine.track_count() == 8);
+    CHECK(engine.track_count() == 16); // issue #28
     CHECK(engine.listen_frames() == 0);
     CHECK(engine.track_status(0).source.kind == SourceKind::none);
-    CHECK_FALSE(engine.set_track_source(8, TrackSource::mono(0)));
-    CHECK_FALSE(engine.set_track_monitor(8, true));
+    CHECK_FALSE(engine.set_track_source(16, TrackSource::mono(0)));
+    CHECK_FALSE(engine.set_track_monitor(16, true));
     CHECK_FALSE(engine.set_track_source(0, TrackSource{SourceKind::input, 0, 3}));
     CHECK_FALSE(engine.set_track_source(0, TrackSource{SourceKind::master, 0, 1}));
     // Before prepare() a source is recorded, with no buffer yet.
