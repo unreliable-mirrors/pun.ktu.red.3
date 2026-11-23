@@ -77,6 +77,7 @@ void Engine::prepare(double sample_rate, std::uint32_t max_block_size)
     pool_.prepare(sample_rate); // held snapshots are no longer used: retired at the next block
     tempo_bpm_.store(clock_->state().tempo_bpm, std::memory_order_relaxed);
     beats_per_bar_.store(clock_->state().beats_per_bar, std::memory_order_relaxed);
+    grid_beat_position_.store(clock_->grid().beat_position, std::memory_order_relaxed);
     posted_voice_count_ = 0;
     keys_not_cached_ = 0;
     swallowed_.fill(false);
@@ -549,6 +550,7 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
     const TransportState at_start = clock_->state();
     tempo_bpm_.store(at_start.tempo_bpm, std::memory_order_relaxed);
     beats_per_bar_.store(at_start.beats_per_bar, std::memory_order_relaxed);
+    grid_beat_position_.store(clock_->grid().beat_position, std::memory_order_relaxed);
     post(Event::make_playhead(at_start.sample_position, at_start.beat_position, sample_time_));
     post_input_levels(inputs, in_channels, out_offset, frames);
     const ListenSet* listen_set = listen_exchange_.acquire();
@@ -578,7 +580,7 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
             --posted_voice_count_;
             post(Event::make_voice_count(posted_voice_count_, t));
         }
-        clock_->advance(end - pos);
+        advance_clock(pos, end);
         pos = end;
     }
 
@@ -775,6 +777,27 @@ void Engine::post_transport(std::int64_t now) noexcept
 {
     const TransportState s = clock_->state();
     post(Event::make_transport(s.tempo_bpm, s.beats_per_bar, s.playing, now));
+}
+
+void Engine::advance_clock(std::uint32_t pos, std::uint32_t end) noexcept
+{
+    // Each pass advances at least one frame, so a clock whose grid misbehaves
+    // cannot hold the loop.
+    while (pos < end) {
+        const GridState g = clock_->grid();
+        const std::int64_t to_beat = g.frames_to_next_beat;
+        if (to_beat < 0 || to_beat >= static_cast<std::int64_t>(end - pos)) {
+            break;
+        }
+        const auto at = pos + static_cast<std::uint32_t>(to_beat);
+        post(Event::make_beat(static_cast<std::uint32_t>(g.next_bar()), g.next_beat_in_bar(), g.beats_per_bar,
+                              static_cast<float>(g.next_tempo_bpm), sample_time_ + at));
+        clock_->advance(at + 1 - pos); // past the boundary's frame
+        pos = at + 1;
+    }
+    if (pos < end) {
+        clock_->advance(end - pos);
+    }
 }
 
 void Engine::post(const Event& event) noexcept

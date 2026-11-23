@@ -186,6 +186,18 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
     }
     update_track_controls();
 
+    // Tempo (issue #19): a set_tempo command; the grid moves from its next beat.
+    tempo_label_.setText("Tempo BPM", juce::dontSendNotification);
+    tempo_label_.setFont(mono);
+    tempo_.setFont(mono);
+    tempo_.setText(juce::String(engine_.tempo_bpm(), 2), false);
+    tempo_.onReturnKey = [this] { apply_tempo(); };
+    tempo_.onFocusLost = [this] { apply_tempo(); };
+    grid_readout_.setFont(mono);
+    for (auto* c : std::initializer_list<juce::Component*>{&tempo_label_, &tempo_, &grid_readout_}) {
+        addAndMakeVisible(*c);
+    }
+
     // The test sound with its source, as is, so its key is detected now.
     engine_.publish(std::make_unique<engine::ProjectSnapshot>(sound_));
 
@@ -233,6 +245,12 @@ void DeviceSetupComponent::resized()
         source_.setBounds(row.removeFromLeft(240).reduced(2, 0));
         monitor_.setBounds(row.removeFromLeft(90).reduced(2, 0));
         track_readout_.setBounds(row.reduced(4, 0));
+    }
+    {
+        auto row = area.removeFromBottom(26);
+        tempo_label_.setBounds(row.removeFromLeft(100));
+        tempo_.setBounds(row.removeFromLeft(80).reduced(2, 0));
+        grid_readout_.setBounds(row.reduced(4, 0));
     }
     area.removeFromBottom(4);
     shape_readout_.setBounds(area.removeFromBottom(22));
@@ -292,6 +310,7 @@ void DeviceSetupComponent::drain_events()
         case engine::EventType::key_not_cached:
         case engine::EventType::key:      // the readout polls key_status()
         case engine::EventType::root_set: // ditto
+        case engine::EventType::beat:     // the readout polls grid_beat_position()
             break;
         }
     }
@@ -311,6 +330,7 @@ void DeviceSetupComponent::timerCallback()
     for (float& level : readout_.input_peak) {
         level *= 0.85f; // meter fall-back, ~25 dB per second at 30 Hz
     }
+    update_grid_text();
     update_track_text(); // before the fall-back below
     for (auto& peak : readout_.track_peak) {
         peak[0] *= 0.85f;
@@ -473,6 +493,31 @@ void DeviceSetupComponent::update_track_text()
         }
     }
     track_readout_.setText(text, juce::dontSendNotification);
+}
+
+void DeviceSetupComponent::apply_tempo()
+{
+    const double bpm = tempo_.getText().getDoubleValue();
+    if (!(bpm >= engine::InternalClock::min_tempo_bpm && bpm <= engine::InternalClock::max_tempo_bpm)) {
+        tempo_.setText(juce::String(engine_.tempo_bpm(), 2), false); // out of range: show the tempo in effect
+        return;
+    }
+    if (bpm != engine_.tempo_bpm()) {
+        (void)engine_.push_command(engine::Command::make_set_tempo(bpm));
+    }
+}
+
+void DeviceSetupComponent::update_grid_text()
+{
+    // 1-based bar.beat of the bar grid, which runs whether or not the
+    // transport plays (issue #19).
+    const double beat = std::max(0.0, engine_.grid_beat_position());
+    const auto per_bar = static_cast<juce::int64>(std::max<std::uint32_t>(1, engine_.beats_per_bar()));
+    const auto whole = static_cast<juce::int64>(std::floor(beat));
+    juce::String text;
+    text << "Grid " << (whole / per_bar + 1) << "." << (whole % per_bar + 1) << "    "
+         << juce::String(engine_.tempo_bpm(), 2) << " BPM " << per_bar << "/4";
+    grid_readout_.setText(text, juce::dontSendNotification);
 }
 
 void DeviceSetupComponent::apply_shape()

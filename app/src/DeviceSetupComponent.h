@@ -7,7 +7,8 @@
 // and what the computer keyboard plays, and minimal shape controls for the
 // test sound (issue #11: S, E, speed or duration, the readouts) and its
 // root (issue #12: readout, - / +, fine, SET ROOT), and a track's source,
-// monitor switch and source level (issue #13). Message
+// monitor switch and source level (issue #13), and the tempo with a
+// bar.beat readout of the bar grid (issue #19). Message
 // thread only; it drains the engine's events.
 
 #include <pun/engine/engine.hpp>
@@ -82,6 +83,8 @@ private:
     void update_track_controls();
     void apply_track_source();
     void update_track_text();
+    void apply_tempo();
+    void update_grid_text();
 
     engine::Engine& engine_;
     platform::AudioDeviceAdapter& adapter_;
@@ -118,6 +121,11 @@ private:
     juce::ToggleButton monitor_{"Monitor"};
     juce::Label track_readout_;
     juce::StringArray source_inputs_; // the input names the source list was built from
+
+    // Tempo and bar grid (issue #19).
+    juce::Label tempo_label_;
+    juce::TextEditor tempo_;
+    juce::Label grid_readout_;
 };
 
 } // namespace pun::app

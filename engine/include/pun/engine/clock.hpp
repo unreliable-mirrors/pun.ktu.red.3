@@ -34,6 +34,35 @@ struct TransportState {
     }
 };
 
+// The bar grid (issue #19, ADR 0021): bars and beats that run whether or
+// not the transport plays, so STOP can wait for a bar line while nothing
+// plays. Beat boundaries fall on whole frames; between two of them the beat
+// position moves linearly. A tempo change moves the grid from the next beat
+// on: the beat in progress keeps its length and the bar count never jumps.
+struct GridState {
+    double beat_position = 0.0;            // beats since the grid's origin, at the next frame
+    double tempo_bpm = 120.0;              // the tempo of the beat in progress
+    std::uint32_t beats_per_bar = 4;
+    std::int64_t next_beat = 0;            // index of the next beat boundary (beat 0 is the origin)
+    std::int64_t frames_to_next_beat = 0;  // frames from the next frame to it: 0 = the next frame is that beat
+    double next_tempo_bpm = 120.0;         // the tempo from the next beat on (a change waits for it)
+
+    [[nodiscard]] constexpr double bar_position() const noexcept
+    {
+        return beats_per_bar == 0 ? 0.0 : beat_position / static_cast<double>(beats_per_bar);
+    }
+    // The next boundary's bar (0-based) and beat within it (0 = the bar line).
+    [[nodiscard]] constexpr std::int64_t next_bar() const noexcept
+    {
+        return beats_per_bar == 0 ? 0 : next_beat / static_cast<std::int64_t>(beats_per_bar);
+    }
+    [[nodiscard]] constexpr std::uint32_t next_beat_in_bar() const noexcept
+    {
+        return beats_per_bar == 0 ? 0u
+                                  : static_cast<std::uint32_t>(next_beat % static_cast<std::int64_t>(beats_per_bar));
+    }
+};
+
 class Clock {
 public:
     virtual ~Clock() = default;
@@ -50,7 +79,14 @@ public:
     // Audio thread. The transport at the next frame the engine will render.
     [[nodiscard]] virtual TransportState state() const noexcept = 0;
 
-    // Audio thread. The engine rendered `frames` more frames.
+    // Audio thread. The bar grid at the next frame the engine will render.
+    // It moves with every rendered frame, playing or not. The engine splits
+    // advance() at each beat boundary and reports the boundary at its frame;
+    // a clock must make frames_to_next_beat shrink as frames advance.
+    [[nodiscard]] virtual GridState grid() const noexcept = 0;
+
+    // Audio thread. The engine rendered `frames` more frames (the transport
+    // moves only while playing; the grid always).
     virtual void advance(std::uint32_t frames) noexcept = 0;
 
     // Audio thread. Transport requests from commands, at the exact sample the
@@ -67,6 +103,15 @@ public:
 // Beat position is computed from the sample position and the last tempo
 // change (anchor + elapsed samples * tempo), not accumulated per call, so it
 // is the same however the frames were split into blocks.
+//
+// Its bar grid starts with beat 0 (bar 0's bar line) at the first frame
+// after construction and runs on its own frame count, playing or not; it is
+// not reset by start, stop, locate or prepare (a new rate keeps its bar,
+// beat and phase). A set_tempo changes the transport tempo at once (as
+// before) and the grid's from the grid's next beat. Beat k falls on the
+// frame nearest  anchor frame + (k - anchor beat) x 60 x rate / tempo,
+// where the anchor is the beat the current tempo started on, so frames do
+// not drift and are the same for any block sizes.
 class InternalClock final : public Clock {
 public:
     static constexpr double min_tempo_bpm = 1.0;
@@ -79,6 +124,7 @@ public:
     void prepare(double sample_rate) override;
 
     [[nodiscard]] TransportState state() const noexcept override;
+    [[nodiscard]] GridState grid() const noexcept override;
     void advance(std::uint32_t frames) noexcept override;
 
     // Start plays from the current position; stop pauses there. Both return
@@ -99,6 +145,17 @@ public:
 private:
     [[nodiscard]] double beats_at(std::int64_t sample_position) const noexcept;
     void reanchor() noexcept;
+    [[nodiscard]] std::int64_t grid_beat_frame(std::int64_t beat) const noexcept;
+
+    // The bar grid, in its own frames (every frame advanced, playing or not).
+    std::int64_t grid_frame_ = 0;        // the next frame
+    std::int64_t grid_anchor_frame_ = 0; // the frame of the beat the grid tempo started on
+    std::int64_t grid_anchor_beat_ = 0;
+    std::int64_t grid_next_beat_ = 0;
+    std::int64_t grid_next_beat_frame_ = 0;
+    std::int64_t grid_last_beat_frame_ = 0; // frame of beat grid_next_beat_ - 1 (unused while next is 0)
+    double grid_tempo_bpm_ = 120.0;
+    double grid_pending_tempo_bpm_ = 120.0; // applies at the next beat
 
     double sample_rate_ = 48000.0;
     std::int64_t position_ = 0;

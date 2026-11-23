@@ -33,6 +33,7 @@ enum class EventType : std::uint8_t {
     key,            // the zone's key note: analysing, detected, unknown or set by hand (issue #12)
     root_set,       // SET ROOT took a played note as the root; the note was not sounded (issue #12)
     track_level,    // per track with a live source, once per engine block: its source's peak (issue #13)
+    beat,           // a beat boundary of the bar grid, at its exact frame, playing or not (issue #19)
 };
 
 struct VoiceCountEvent {
@@ -94,6 +95,17 @@ struct TrackLevelEvent {
     float right;
 };
 
+// A beat boundary of the bar grid (issue #19), posted at the boundary's
+// exact frame whether or not the transport plays. beat == 0 is a bar line.
+struct BeatEvent {
+    std::uint32_t bar;           // 0-based bars since the grid's origin
+    std::uint32_t beat;          // 0-based beat within the bar
+    std::uint32_t beats_per_bar;
+    float tempo_bpm;             // the tempo from this beat on
+
+    [[nodiscard]] constexpr bool bar_line() const noexcept { return beat == 0; }
+};
+
 struct RootSetEvent {
     std::uint8_t note; // the note that became the root
 };
@@ -111,6 +123,7 @@ struct Event {
         KeyEvent key;
         RootSetEvent root_set;
         TrackLevelEvent track_level;
+        BeatEvent beat;
     } payload;
 
     [[nodiscard]] static constexpr Event make_input_level(std::uint32_t channel, float peak,
@@ -170,6 +183,14 @@ struct Event {
     {
         Event e{EventType::playhead, sample_time, {}};
         e.payload.playhead = PlayheadEvent{sample_position, beat_position};
+        return e;
+    }
+
+    [[nodiscard]] static constexpr Event make_beat(std::uint32_t bar, std::uint32_t beat, std::uint32_t beats_per_bar,
+                                                   float tempo_bpm, std::int64_t sample_time = 0) noexcept
+    {
+        Event e{EventType::beat, sample_time, {}};
+        e.payload.beat = BeatEvent{bar, beat, beats_per_bar, tempo_bpm};
         return e;
     }
 

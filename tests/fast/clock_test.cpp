@@ -53,9 +53,23 @@ public:
         return s;
     }
 
+    // Its own bar grid: a beat every 500 frames, 3 beats to the bar.
+    [[nodiscard]] pun::engine::GridState grid() const noexcept override
+    {
+        pun::engine::GridState g;
+        g.beats_per_bar = 3;
+        g.tempo_bpm = g.next_tempo_bpm = 133.0;
+        g.next_beat = (grid_frame + 499) / 500;
+        g.frames_to_next_beat = g.next_beat * 500 - grid_frame;
+        g.beat_position = static_cast<double>(grid_frame) / 500.0;
+        return g;
+    }
+
     void advance(std::uint32_t frames) noexcept override
     {
         position += 2 * static_cast<std::int64_t>(frames); // runs at double speed
+        grid_frame += frames;
+        ++advances;
         if (allocate_in_advance) {
             // Deliberate real-time violation, to prove the engine's guard is live.
             volatile auto* leak = new int(1);
@@ -69,6 +83,8 @@ public:
 
     double sample_rate = 0.0;
     std::int64_t position = 1'000'000;
+    std::int64_t grid_frame = 0;
+    int advances = 0;
     int blocks = 0;
     std::uint32_t last_block = 0;
     bool all_on_audio_thread = true;
@@ -286,6 +302,13 @@ TEST_CASE("an injected clock drives the transport position the engine reports", 
         CHECK(playheads[i].sample_time == 64 * static_cast<std::int64_t>(i));
     }
     CHECK_FALSE(engine.internal_clock().state().playing); // the internal clock was not touched
+    const auto beats = of_type(events, EventType::beat); // the injected clock's grid, not the internal one
+    REQUIRE(beats.size() == 2);
+    CHECK(beats[0].sample_time == 0);
+    CHECK(beats[1].sample_time == 500);
+    CHECK(beats[1].payload.beat.beats_per_bar == 3);
+    CHECK(beats[1].payload.beat.beat == 1);
+    CHECK(beats[1].payload.beat.tempo_bpm == 133.0f);
 }
 
 TEST_CASE("the engine's guard catches a violation inside render", "[clock][engine][realtime]")
@@ -303,8 +326,10 @@ TEST_CASE("the engine's guard catches a violation inside render", "[clock][engin
         std::vector<float> out(32);
         float* channels[] = {out.data()};
         engine.render(channels, 1, 32);
-        CHECK(log.allocations == 1);
-        CHECK(log.deallocations == 1);
+        // One advance per piece of the block: its first frame is a grid beat.
+        CHECK(fake.advances == 2);
+        CHECK(log.allocations == fake.advances);
+        CHECK(log.deallocations == fake.advances);
     } else {
         SUCCEED("guard compiled out in release builds");
     }

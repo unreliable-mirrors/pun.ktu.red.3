@@ -31,6 +31,10 @@
 //   5. render, splitting the block at every due command so each takes effect
 //      at exactly its sample; commands due at the same sample apply in queue
 //      order;
+//      The clock advances segment by segment, split again at every beat
+//      boundary of the bar grid, which is posted as a beat event at its
+//      exact frame, playing or not (issue #19); a command due at a
+//      boundary's frame applies before the boundary is posted;
 //   5b. monitor, master gain, listen buffers, track levels (tracks, below);
 //   6. sample_time += frames.
 //
@@ -317,6 +321,13 @@ public:
     {
         return beats_per_bar_.load(std::memory_order_relaxed);
     }
+    // Any thread: the bar grid's beat position (issue #19) at the first frame
+    // of the last block, for a bar.beat readout. Runs whether or not the
+    // transport plays; exact boundaries come as beat events.
+    [[nodiscard]] double grid_beat_position() const noexcept
+    {
+        return grid_beat_position_.load(std::memory_order_relaxed);
+    }
 
     // Control thread. Keys the pitch cache renders after the keys being
     // played (a stand-in for the keys in the track's clips; issue #9).
@@ -394,6 +405,9 @@ private:
     void post_voice_count(std::int64_t now) noexcept;
     void post(const Event& event) noexcept;
     void post_transport(std::int64_t now) noexcept;
+    // Advances the clock over [pos, end) of the block, split at each grid
+    // beat boundary, which is posted as a beat event at its frame.
+    void advance_clock(std::uint32_t pos, std::uint32_t end) noexcept;
 
     // Tracks; with tracks_mutex_ held.
     [[nodiscard]] std::shared_ptr<ListenBuffer> make_listen_buffer_locked(const TrackSource& source) const;
@@ -470,6 +484,7 @@ private:
     std::atomic<std::uint64_t> schedule_overflows_{0};
     std::atomic<double> tempo_bpm_{120.0};
     std::atomic<std::uint32_t> beats_per_bar_{4};
+    std::atomic<double> grid_beat_position_{0.0};
 
     // Shaping (issue #11). Writer side of the snapshot exchange: publish()
     // and the shaper's done callback, one at a time.
