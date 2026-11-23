@@ -32,6 +32,7 @@ pun_add_test_suite(tests_fast fast
     fast/clock_test.cpp
     fast/direction_test.cpp
     fast/engine_render_test.cpp
+    fast/filter_test.cpp
     fast/engine_input_test.cpp
     fast/engine_isolation_test.cpp
     fast/input_mapping_test.cpp

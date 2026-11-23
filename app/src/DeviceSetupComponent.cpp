@@ -360,6 +360,32 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
     }
     apply_amp();
 
+    // Filter (issue #24): one per note, on A + B, following the amp envelope.
+    // The type button cycles OFF, LP, HP, BP; every change is live.
+    filter_label_.setText("FILTER", juce::dontSendNotification);
+    filter_readout_.setFont(mono);
+    filter_type_.onClick = [this] {
+        const juce::String t = filter_type_.getButtonText();
+        filter_type_.setButtonText(t == "OFF" ? "LP" : t == "LP" ? "HP" : t == "HP" ? "BP" : "OFF");
+        apply_filter();
+    };
+    for (auto* e : {&filter_cutoff_, &filter_reso_, &filter_env_}) {
+        e->setFont(mono);
+        e->onReturnKey = [this] { apply_filter(); };
+        e->onFocusLost = [this] { apply_filter(); };
+    }
+    for (auto* c : std::initializer_list<juce::Component*>{&filter_label_, &filter_type_, &filter_cutoff_,
+                                                            &filter_reso_, &filter_env_, &filter_readout_}) {
+        addAndMakeVisible(*c);
+    }
+    {
+        const engine::FilterSettings& f = sound_.zone.filter;
+        filter_cutoff_.setText(juce::String(f.cutoff_hz, 0), false);
+        filter_reso_.setText(juce::String(f.resonance, 2), false);
+        filter_env_.setText(juce::String(f.env_octaves, 1), false);
+    }
+    apply_filter();
+
     // The test sound with its source, as is, so its key is detected now.
     engine_.publish(std::make_unique<engine::ProjectSnapshot>(sound_));
 
@@ -446,6 +472,15 @@ void DeviceSetupComponent::resized()
         tape_rewind_label_.setBounds(row.removeFromLeft(70));
         tape_rewind_.setBounds(row.removeFromLeft(60).reduced(2, 0));
         tape_readout_.setBounds(row.reduced(4, 0));
+    }
+    {
+        auto row = area.removeFromBottom(26);
+        filter_label_.setBounds(row.removeFromLeft(100));
+        filter_type_.setBounds(row.removeFromLeft(70).reduced(2, 0));
+        for (auto* e : {&filter_cutoff_, &filter_reso_, &filter_env_}) {
+            e->setBounds(row.removeFromLeft(70).reduced(2, 0));
+        }
+        filter_readout_.setBounds(row.reduced(4, 0));
     }
     {
         auto row = area.removeFromBottom(26);
@@ -953,6 +988,35 @@ void DeviceSetupComponent::apply_amp()
     amp_readout_.setText(text, juce::dontSendNotification);
     if (!(amp == sound_.zone.amp)) {
         sound_.zone.amp = amp;
+        engine_.publish(std::make_unique<engine::ProjectSnapshot>(sound_));
+    }
+}
+
+void DeviceSetupComponent::apply_filter()
+{
+    using engine::FilterSettings;
+    using engine::FilterType;
+    FilterSettings f;
+    const juce::String t = filter_type_.getButtonText();
+    f.type = t == "LP"   ? FilterType::low_pass
+             : t == "HP" ? FilterType::high_pass
+             : t == "BP" ? FilterType::band_pass
+                         : FilterType::off;
+    f.cutoff_hz = std::clamp(filter_cutoff_.getText().getDoubleValue(), FilterSettings::min_cutoff_hz,
+                             FilterSettings::max_cutoff_hz);
+    f.resonance = static_cast<float>(std::clamp(filter_reso_.getText().getDoubleValue(), 0.0, 1.0));
+    f.env_octaves = std::clamp(filter_env_.getText().getDoubleValue(), -FilterSettings::max_env_octaves,
+                               FilterSettings::max_env_octaves);
+    filter_cutoff_.setText(juce::String(f.cutoff_hz, 0), false);
+    filter_reso_.setText(juce::String(f.resonance, 2), false);
+    filter_env_.setText(juce::String(f.env_octaves, 1), false);
+    // What the fields mean (ADR 0057): Q 0.71-25 over reso 0-1; env in
+    // octaves at full amp envelope.
+    const double q = 1.0 / engine::VoiceFilter::k_of(f.resonance);
+    filter_readout_.setText("Hz, reso 0-1 (Q " + juce::String(q, 2) + "), env oct x amp env",
+                            juce::dontSendNotification);
+    if (!(f == sound_.zone.filter)) {
+        sound_.zone.filter = f;
         engine_.publish(std::make_unique<engine::ProjectSnapshot>(sound_));
     }
 }

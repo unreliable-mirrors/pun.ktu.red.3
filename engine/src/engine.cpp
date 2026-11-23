@@ -657,6 +657,7 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
         pool_.set_loop(snapshot->zone);                // a moved loop moves under sounding notes (issue #22)
         pool_.set_balance(snapshot->zone);             // the voices glide to a moved A/B balance (issue #17)
         pool_.set_envelope(snapshot->zone);            // sounding notes follow a changed ADSR (issue #18)
+        pool_.set_filter(snapshot->zone);              // sounding notes glide to a moved filter (issue #24)
     }
 
     clock_->begin_block(frames);

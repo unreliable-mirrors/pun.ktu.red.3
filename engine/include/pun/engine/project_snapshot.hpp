@@ -20,6 +20,7 @@
 #include <pun/engine/resampler.hpp>
 #include <pun/engine/sample.hpp>
 #include <pun/engine/sound_shape.hpp>
+#include <pun/engine/voice_filter.hpp>
 
 #include <cstdint>
 #include <memory>
@@ -122,6 +123,10 @@ struct SamplerZone {
     // Amp ADSR (issue #18, amp_envelope.hpp): read by the voices every block,
     // so it can be moved (and later modulated) while notes sound.
     AmpEnvelopeSettings amp;
+    // The basic filter (issue #24, voice_filter.hpp): one per note, on the sum
+    // of its A and B layers, following the amp envelope. Read by the voices
+    // every block; they glide to it (~5 ms). Off by default.
+    FilterSettings filter;
     ResamplerKind resampler = ResamplerKind::sinc; // linear: cheap, aliases (issue #10)
     // The zone of the selected track (ADR 0027; tracks don't exist yet): it
     // may play keys that are not cached yet through the voice pool's few

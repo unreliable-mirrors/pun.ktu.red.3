@@ -117,6 +117,19 @@
 // Turns, loop seams, the tape's end and steals keep their own fades,
 // independent of the envelope.
 //
+// Filter (issue #24, ADR 0057, voice_filter.hpp): one filter per slot, on the
+// sum of its A and B layers (after the balance), driven by the amp envelope
+// (layer A's level; B's when A is not sounding). The zone's settings are read
+// every block (set_filter); sounding notes glide to them. A slot renders its
+// layers into a scratch buffer in the filter's chunks (VoiceFilter::chunk
+// frames, counted from the note on), filters them and adds them to the
+// output. With the filter off (the default) a slot renders exactly as
+// without one. A note whose layers are all mono is filtered once and the
+// result sent to both channels. A stolen note's filter moves with it to its
+// fade slot. When a note ends, its filter's own ringing fades out over ~1 ms
+// (declick_frames()) instead of being cut; a note on takes a slot that is not
+// ringing out if there is one.
+//
 // Voice stealing, when note_on finds no free voice:
 //   1. if any voice is released (in its release ramp), the quietest of them
 //      (envelope level x velocity; ties go to the oldest);
@@ -148,6 +161,7 @@
 #include <pun/engine/project_snapshot.hpp>
 #include <pun/engine/resampler.hpp>
 #include <pun/engine/sample.hpp>
+#include <pun/engine/voice_filter.hpp>
 
 #include <cmath>
 #include <cstddef>
@@ -197,6 +211,7 @@ struct VoiceInfo {
     const void* owner = nullptr;
     SoundSlot sound = SoundSlot::a; // the layer (issue #17): A, or B
     float mix = 1.0f;               // the layer's balance gain now (issue #17)
+    double filter_cutoff_hz = 0.0;  // the slot's filter cutoff now, envelope included (issue #24); 0: not filtering
 };
 
 class VoicePool {
@@ -301,6 +316,13 @@ public:
     void set_envelope(const SamplerZone& zone) noexcept { set_envelope(zone.amp); }
     void set_envelope(const AmpEnvelopeSettings& amp) noexcept;
     [[nodiscard]] const AmpEnvelopeTimes& envelope() const noexcept { return envelope_times_; }
+
+    // Audio thread (issue #24). Sets the filter (zone.filter) every sounding
+    // note glides to from its next chunk; a note on sets it to its zone's
+    // too. The engine calls it once per block.
+    void set_filter(const SamplerZone& zone) noexcept { set_filter(zone.filter); }
+    void set_filter(const FilterSettings& filter) noexcept;
+    [[nodiscard]] const FilterTargets& filter() const noexcept { return filter_targets_; }
 
     // Audio thread. Adds `frames` frames of every sounding voice into
     // left[0..frames) and right[0..frames); `start` is the engine sample
@@ -510,6 +532,22 @@ private:
     std::uint32_t render_layer(Voice& v, float* left, float* right, std::uint32_t frames, bool& tape_counted) noexcept;
     // render_layer without the fade-in.
     std::uint32_t render_tape(Voice& v, float* left, float* right, std::uint32_t frames, bool& tape_counted) noexcept;
+    // Both layers of slot s for `frames` frames (issue #17): true while one
+    // still sounds; otherwise `ended` is the frame the last one ended at.
+    bool render_pair(std::size_t s, float* left, float* right, std::uint32_t frames, bool& tape_counted,
+                     std::uint32_t& ended) noexcept;
+    // render_pair through the slot's filter (issue #24), in its chunks.
+    bool render_filtered(std::size_t s, float* left, float* right, std::uint32_t frames, bool& tape_counted,
+                         std::uint32_t& ended) noexcept;
+    // Adds what is left of slot s's filter tail (its ringing after the note
+    // ended) into the first rames frames.
+    void render_tail(std::size_t s, float* left, float* right, std::uint32_t frames) noexcept;
+    // The amp envelope level the slot's filter follows.
+    [[nodiscard]] float filter_level(std::size_t s) const noexcept
+    {
+        const Voice& a = slots_array_[s];
+        return !a.envelope.idle() ? a.envelope.level() : b_array_[s].envelope.level();
+    }
 
     // The layer's balance gain for this frame (issue #17), gliding to its target.
     [[nodiscard]] float next_mix(Voice& v) noexcept
@@ -643,6 +681,11 @@ private:
     float mix_coeff_ = 1.0f;             // the glide per frame (~5 ms)
     AmpEnvelopeSettings envelope_settings_; // the last set_envelope() (issue #18)
     AmpEnvelopeTimes envelope_times_ = AmpEnvelope::times(AmpEnvelopeSettings{}, 48000.0);
+    FilterSettings filter_settings_; // the last set_filter() (issue #24)
+    FilterTargets filter_targets_ = VoiceFilter::targets(FilterSettings{}, 48000.0);
+    std::unique_ptr<VoiceFilter[]> filters_;     // one per slot (issue #24)
+    std::unique_ptr<bool[]> filter_stereo_;      // per slot: the note has a stereo layer
+    float filter_scratch_[2][VoiceFilter::chunk] = {};
     KeySource last_b_source_ = KeySource::none;
     std::uint8_t last_b_note_ = 0;
     std::uint32_t active_ = 0;

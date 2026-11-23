@@ -116,6 +116,8 @@ private:
     void update_tape_text();
     // Amp ADSR (issue #18): A, D, R in ms, S 0-1; live while notes sound.
     void apply_amp();
+    // Filter (issue #24): type, cutoff Hz, reso 0-1, env octaves; live.
+    void apply_filter();
     void update_root_text();
     void update_track_controls();
     void apply_track_source();
@@ -279,6 +281,15 @@ private:
     juce::TextEditor amp_sustain_;
     juce::TextEditor amp_release_;
     juce::Label amp_readout_;
+
+    // Filter (issue #24): OFF / LP / HP / BP (cycles), cutoff in Hz, reso 0-1,
+    // env in octaves (-10..+10, follows the amp envelope).
+    juce::Label filter_label_;
+    juce::TextButton filter_type_{"OFF"};
+    juce::TextEditor filter_cutoff_;
+    juce::TextEditor filter_reso_;
+    juce::TextEditor filter_env_;
+    juce::Label filter_readout_;
 };
 
 } // namespace pun::app
