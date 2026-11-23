@@ -461,6 +461,173 @@ TEST_CASE("recent sounds: picking an entry makes it the zone's source, shaped an
     }
 }
 
+namespace {
+
+std::size_t count_files(const fs::path& folder, const std::string& extension)
+{
+    std::size_t n = 0;
+    for (const auto& f : fs::directory_iterator(folder)) {
+        n += f.path().extension() == extension;
+    }
+    return n;
+}
+
+} // namespace
+
+TEST_CASE("recent sounds: a root set by hand survives a reload and a restart; later roots rewrite the same sidecar",
+          "[recent][library][platform]")
+{
+    TempFolder folder;
+    fs::path sidecar;
+    {
+        // Session 1: a take, detected A2, then set by hand to D3 +12.5 ct.
+        TakeLibrary library(manual_library(folder.path));
+        Engine engine(manual_config());
+        engine.set_take_sink(&library);
+        const TakeInfo take = keep_a_take(engine);
+        REQUIRE(library.process());
+        REQUIRE(engine.analyze_key_next());
+        REQUIRE(engine.set_root(62, 12.5));
+        REQUIRE(library.process());
+        sidecar = library.files(take.id).metadata;
+        engine.set_take_sink(nullptr);
+    }
+    const auto stored = pun::platform::read_take_metadata(sidecar);
+    REQUIRE(stored);
+    CHECK(stored->root_state == "by hand");
+    CHECK(stored->root_note == 62);
+    CHECK(stored->root_cents == 12.5);
+
+    // A restart: a new library, index and engine.
+    TakeLibrary library(manual_library(folder.path));
+    RecentSounds recent(manual_index(folder.path));
+    library.set_listener([&](const TakeWrite& w) { recent.take_written(w); });
+    REQUIRE(recent.process());
+    REQUIRE(recent.size() == 1);
+    const RecentSound entry = recent.entries()[0];
+    CHECK(entry.take.root_state == "by hand");
+    Engine engine(manual_config());
+    engine.prepare(rate, block);
+    engine.set_take_sink(&library);
+
+    const LoadedSound loaded = pun::platform::load_recent_sound(entry, rate);
+    REQUIRE(loaded.ok);
+    CHECK(loaded.root_by_hand());
+    CHECK(loaded.metadata == sidecar);
+    const std::uint64_t id = pun::platform::expect_reloaded_take(engine, &library, loaded);
+    CHECK(id != 0);
+    pun::engine::ProjectSnapshot zone;
+    loaded.apply_to(zone.zone);
+    engine.publish(std::make_unique<pun::engine::ProjectSnapshot>(zone));
+
+    // Plays with the root by hand; detection still runs, and is reported, but does not replace it.
+    auto key = engine.key_status();
+    CHECK(key.origin == pun::engine::RootOrigin::by_hand);
+    CHECK(key.root_note == 62);
+    CHECK(key.root_cents == Catch::Approx(12.5));
+    CHECK(key.analyzing);
+    REQUIRE(engine.analyze_key_next());
+    key = engine.key_status();
+    CHECK(key.detected);
+    CHECK(key.detection.known);
+    CHECK(key.detection.note == 57); // A2, shown beside the root by hand
+    CHECK(key.origin == pun::engine::RootOrigin::by_hand);
+    CHECK(key.root_note == 62);
+    (void)library.process();
+    CHECK(library.stats().takes_written == 0); // never a new take
+    CHECK(library.stats().roots_written == 0); // the sidecar holds that root already
+    CHECK(count_files(folder.path, ".wav") == 1);
+
+    // A root by hand on the reloaded take: its sidecar and index entry follow.
+    REQUIRE(engine.nudge_root(+1));
+    REQUIRE(library.process());
+    CHECK(library.stats().roots_written == 1);
+    CHECK(library.stats().takes_written == 0);
+    auto now = pun::platform::read_take_metadata(sidecar);
+    REQUIRE(now);
+    CHECK(now->root_state == "by hand");
+    CHECK(now->root_note == 63);
+    CHECK(now->root_cents == 12.5);
+    REQUIRE(recent.process());
+    REQUIRE(recent.size() == 1);
+    CHECK(recent.entries()[0].take.root_note == 63);
+    CHECK(recent.entries()[0].take.root_state == "by hand");
+
+    // Converted after a device rate change: still linked, the root by hand kept.
+    const LoadedSound converted = pun::platform::reconvert_sound(loaded, loaded.shape, 44100.0);
+    REQUIRE(converted.ok);
+    const std::uint64_t id2 = pun::platform::expect_reloaded_take(engine, &library, converted, id);
+    CHECK(id2 != id);
+    zone.zone.source = converted.sound;
+    zone.zone.sample = converted.sound;
+    engine.publish(std::make_unique<pun::engine::ProjectSnapshot>(zone));
+    key = engine.key_status();
+    CHECK(key.origin == pun::engine::RootOrigin::by_hand);
+    CHECK(key.root_note == 63);
+
+    // Back to the detected root: the sidecar says so.
+    while (engine.render_shape_next()) {
+    }
+    REQUIRE(engine.analyze_key_next());
+    REQUIRE(engine.clear_root());
+    REQUIRE(library.process());
+    now = pun::platform::read_take_metadata(sidecar);
+    REQUIRE(now);
+    CHECK(now->root_state == "detected");
+    CHECK(now->root_note == 57);
+    REQUIRE(recent.process());
+    CHECK(recent.entries()[0].take.root_state == "detected");
+    CHECK(library.stats().takes_written == 0);
+    CHECK(count_files(folder.path, ".wav") == 1);
+    CHECK(count_files(folder.path, ".json") == 2); // the sidecar and the index
+    engine.set_take_sink(nullptr);
+    library.set_listener({});
+
+    // A detected root reloads and is detected again; the sidecar is not
+    // rewritten to "analyzing" in between.
+    {
+        TakeLibrary again(manual_library(folder.path));
+        RecentSounds index(manual_index(folder.path));
+        REQUIRE(index.process());
+        Engine player(manual_config());
+        player.prepare(rate, block);
+        player.set_take_sink(&again);
+        const LoadedSound detected = pun::platform::load_recent_sound(index.entries()[0], rate);
+        REQUIRE(detected.ok);
+        CHECK_FALSE(detected.root_by_hand());
+        REQUIRE(pun::platform::expect_reloaded_take(player, &again, detected) != 0);
+        auto snapshot = std::make_unique<pun::engine::ProjectSnapshot>();
+        detected.apply_to(snapshot->zone);
+        player.publish(std::move(snapshot));
+        CHECK(player.key_status().origin == pun::engine::RootOrigin::given);
+        (void)again.process();
+        CHECK(again.stats().roots_written == 0);
+        CHECK(pun::platform::read_take_metadata(sidecar)->root_state == "detected");
+        REQUIRE(player.analyze_key_next());
+        CHECK(player.key_status().origin == pun::engine::RootOrigin::detected);
+        CHECK(player.key_status().root_note == 57);
+        (void)again.process();
+        CHECK(again.stats().takes_written == 0);
+        CHECK(pun::platform::read_take_metadata(sidecar)->root_state == "detected");
+        player.set_take_sink(nullptr);
+    }
+
+    // Announced after it was published: taken up at once.
+    pun::engine::ReloadedTake late;
+    late.source = converted.sound;
+    late.root_by_hand = true;
+    late.note = 70;
+    REQUIRE(engine.expect_reloaded_take(late) != 0);
+    CHECK(engine.key_status().origin == pun::engine::RootOrigin::by_hand);
+    CHECK(engine.key_status().root_note == 70);
+    CHECK(engine.expect_reloaded_take(pun::engine::ReloadedTake{}) == 0);
+
+    // A file is not a take: nothing to restore or link.
+    LoadedSound file = loaded;
+    file.origin = pun::platform::SoundOrigin::file;
+    CHECK(pun::platform::expect_reloaded_take(engine, &library, file) == 0);
+}
+
 TEST_CASE("recent sounds: the index and loads run on their own thread, off the audio thread",
           "[recent][library][platform][realtime]")
 {

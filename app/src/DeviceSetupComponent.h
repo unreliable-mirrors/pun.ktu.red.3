@@ -75,7 +75,7 @@ class DeviceSetupComponent final : public juce::Component,
                                    private juce::ListBoxModel {
 public:
     DeviceSetupComponent(engine::Engine& engine, platform::AudioDeviceAdapter& adapter,
-                         platform::InputManager& inputs, const platform::TakeLibrary* library = nullptr,
+                         platform::InputManager& inputs, platform::TakeLibrary* library = nullptr,
                          platform::RecentSounds* recent = nullptr);
     ~DeviceSetupComponent() override;
 
@@ -132,7 +132,7 @@ private:
     engine::Engine& engine_;
     platform::AudioDeviceAdapter& adapter_;
     platform::InputManager& inputs_;
-    const platform::TakeLibrary* library_; // may be null
+    platform::TakeLibrary* library_; // may be null
     EngineReadout readout_;
     double window_start_ms_ = 0.0;
     bool painted_ = false;
@@ -194,6 +194,7 @@ private:
     // The loaded sound (a recent take or a file), kept with its original for
     // a later device rate change; not ok for the test tone or a fresh take.
     platform::LoadedSound loaded_;
+    std::uint64_t loaded_take_id_ = 0; // a reloaded take: its link to the library (issue #25)
     std::uint64_t load_serial_ = 0;  // a newer load or a take makes older results stale
     bool reconverting_ = false;
 

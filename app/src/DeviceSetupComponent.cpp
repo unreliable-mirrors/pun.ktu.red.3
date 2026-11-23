@@ -98,7 +98,7 @@ void InputMeter::paint(juce::Graphics& g)
 }
 
 DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::AudioDeviceAdapter& adapter,
-                                           platform::InputManager& inputs, const platform::TakeLibrary* library,
+                                           platform::InputManager& inputs, platform::TakeLibrary* library,
                                            platform::RecentSounds* recent)
     : engine_(engine),
       adapter_(adapter),
@@ -516,7 +516,13 @@ void DeviceSetupComponent::update_root_text()
             text << "(detected, " << juce::String(juce::roundToInt(100.0 * k.detection.confidence)) << "%)";
             break;
         case engine::RootOrigin::unknown: text << "(unknown: plays on C3; SET ROOT?)"; break;
-        case engine::RootOrigin::by_hand: text << "(by hand)"; break;
+        case engine::RootOrigin::by_hand:
+            text << "(by hand";
+            if (k.detected && k.detection.known) {
+                text << "; detected " << note_name(k.detection.note); // detection still runs (issue #25)
+            }
+            text << ")";
+            break;
         }
         if (k.analyzing) {
             text << "    ANALYZING...";
@@ -753,6 +759,7 @@ void DeviceSetupComponent::take_kept(std::size_t track)
     sound_.zone.root_key = 60;
     sound_.zone.fine_tune_cents = 0.0;
     loaded_ = platform::LoadedSound{}; // a fresh take is at the engine's rate; a pending load is stale
+    loaded_take_id_ = 0;
     ++load_serial_;
     snap_ = engine::TrimSnap::bar;
     start_.setText("0", false);
@@ -946,7 +953,9 @@ void DeviceSetupComponent::sound_loaded(const platform::LoadedSound& loaded)
         return;
     }
     // The zone's source, with its shape and root as the given one; the engine
-    // shapes it and detects its key, as for a fresh take.
+    // shapes it and detects its key, as for a fresh take. A take keeps a root
+    // set by hand and stays linked to its sidecar (issue #25).
+    loaded_take_id_ = platform::expect_reloaded_take(engine_, library_, loaded);
     loaded.apply_to(sound_.zone);
     engine_.publish(std::make_unique<engine::ProjectSnapshot>(sound_));
     loaded_ = loaded;
@@ -1009,7 +1018,9 @@ void DeviceSetupComponent::sound_reconverted(const platform::LoadedSound& conver
         recent_status_.setText(juce::String(converted.error), juce::dontSendNotification);
         return;
     }
-    // The same sound and shape, at the new rate; the root as it stands.
+    // The same sound and shape, at the new rate; the root as it stands. A
+    // reloaded take stays linked, and keeps its last root if set by hand.
+    loaded_take_id_ = platform::expect_reloaded_take(engine_, library_, converted, loaded_take_id_);
     sound_.zone.source = converted.sound;
     sound_.zone.sample = converted.sound;
     sound_.zone.shape = converted.shape;

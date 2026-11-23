@@ -396,6 +396,20 @@ public:
     // until it is replaced, or the engine is destroyed: once this returns,
     // the old sink is not called again.
     void set_take_sink(TakeSink* sink);
+    // Any thread but the audio thread (issue #25, ADR 0045). A kept take
+    // read back from disk (RECENT SOUNDS) is about to be published as the
+    // zone's source. Returns a new take id (never one the copier gives out).
+    // When take.source is next published as a new source (or now, if it
+    // already is the zone's source):
+    //   - its roots go to the take sink under that id, as for a take just
+    //     kept, so the sink can rewrite the take's metadata (tell the sink
+    //     about the id first);
+    //   - with root_by_hand, note / cents become a root set by hand: they
+    //     win over key detection, which still runs and is reported
+    //     (KeyStatus::detection), until the source changes.
+    // One take waits at a time: a later call replaces it. 0 if take.source
+    // is null.
+    std::uint64_t expect_reloaded_take(const ReloadedTake& take);
 
     // Any thread: the transport tempo as last seen by the audio thread (for
     // a duration in bars, which records the tempo when it is set; ADR 0026).
@@ -548,6 +562,7 @@ private:
     void republish_root_locked();
     void post_key_locked() noexcept;
     void post_take_root_locked(const Root& root) noexcept; // to the take sink, if the zone plays a kept take
+    void take_up_reloaded_locked();                        // the zone's new source is reloaded_.source
     void key_analysed(const KeyAnalyzer::Job& job, const PitchDetection& result); // takes the lock
 
     AudioThreadGuard guard_;
@@ -656,6 +671,8 @@ private:
     std::uint64_t take_source_id_ = 0;
     TakeRoot posted_take_root_{};                  // the last root given to the sink for it
     bool take_root_posted_ = false;
+    ReloadedTake reloaded_{};                      // a take read back from disk, waiting to be published (issue #25)
+    std::uint64_t reloaded_id_ = 0;
     std::atomic<bool> set_root_armed_{false};
     std::atomic<int> pending_root_note_{-1};       // taken by SET ROOT, not applied yet
     std::atomic<bool> closing_{false};

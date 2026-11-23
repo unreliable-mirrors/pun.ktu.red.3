@@ -117,6 +117,21 @@ public:
     // set an empty one before the listener goes away.
     void set_listener(std::function<void(const TakeWrite&)> listener);
 
+    // A take read back from the library (RECENT SOUNDS; issue #25, ADR
+    // 0045), linked under `id` (Engine::expect_reloaded_take): its roots
+    // from the engine rewrite `sidecar`, as for a take kept this session,
+    // and the listener hears each rewrite (so the index follows). Its audio
+    // is never written again. `stored` is the root the sidecar holds (its
+    // state as in the sidecar: "detected", "by hand", ...). Two roots are
+    // not written: one still analysing ("given", analysing: the stored root
+    // stays until a result or a root by hand lands), and one the sidecar
+    // already holds. Call it before the take is published.
+    void adopt(std::uint64_t id, const std::filesystem::path& audio, const std::filesystem::path& sidecar,
+               double bars, const std::string& stored_state, std::uint8_t stored_note, double stored_cents);
+    // The take's root as last heard from the engine (an adopted take: the
+    // stored one until then); nullopt if none, or the id is unknown.
+    [[nodiscard]] std::optional<engine::TakeRoot> root(std::uint64_t id) const;
+
 private:
     struct Entry {
         engine::KeptTake take;           // the sound is dropped once written
@@ -124,6 +139,10 @@ private:
         bool have_root = false;
         bool written = false;            // the take's files are on disk
         bool root_dirty = false;         // the sidecar is behind the root
+        bool adopted = false;            // read back from the library (adopt)
+        std::string disk_state;          // adopted: the root the sidecar holds
+        std::uint8_t disk_note = 60;
+        double disk_cents = 0.0;
         TakeWrite files;
     };
 

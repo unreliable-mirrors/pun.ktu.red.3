@@ -188,6 +188,41 @@ void Engine::set_take_sink(TakeSink* sink)
     }
 }
 
+std::uint64_t Engine::expect_reloaded_take(const ReloadedTake& take)
+{
+    if (take.source == nullptr) {
+        return 0;
+    }
+    std::lock_guard take_lock(take_mutex_); // next_take_id_
+    std::lock_guard shape_lock(shape_mutex_);
+    reloaded_ = take;
+    reloaded_id_ = next_take_id_++;
+    const std::uint64_t id = reloaded_id_;
+    if (base_ != nullptr && base_->zone.source == take.source) {
+        // Already published: taken up now, as if it had just been.
+        take_up_reloaded_locked();
+        republish_root_locked(); // posts the key, and the root to the sink
+    }
+    return id;
+}
+
+void Engine::take_up_reloaded_locked()
+{
+    take_source_ = reloaded_.source;
+    take_source_id_ = reloaded_id_;
+    take_root_posted_ = false;
+    if (reloaded_.root_by_hand) {
+        // The take's own root (speed 1); it moves with the varispeed from there.
+        by_hand_ = true;
+        const double pitch = static_cast<double>(reloaded_.note & 127) +
+                             (std::isfinite(reloaded_.cents) ? reloaded_.cents : 0.0) / 100.0;
+        hand_pitch_ = std::clamp(pitch, 0.0, 127.0);
+        hand_semitones_ = 0.0;
+    }
+    reloaded_ = ReloadedTake{}; // the zone holds the source
+    reloaded_id_ = 0;
+}
+
 void Engine::post_take_root_locked(const Root& root) noexcept
 {
     if (take_sink_ == nullptr || take_source_ == nullptr || base_ == nullptr ||

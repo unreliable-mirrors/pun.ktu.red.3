@@ -27,6 +27,11 @@
 // root. apply_to() makes it a zone's source with the stored root as its
 // given root; publishing it shapes it and runs key detection again, as for
 // a fresh take (the detected root replaces the stored one when it lands).
+// Except (issue #25, ADR 0045): with expect_reloaded_take() called first, a
+// stored root "by hand" is restored as a root by hand (detection still runs
+// and is reported, but does not replace it), and the take stays linked to
+// its library entry, so its later root changes rewrite its sidecar and its
+// index entry.
 // Sound files (OPEN FILE..., a drop; issue #21, sound_file.hpp) load on the
 // same thread (load_file), and so do conversions after a device rate change
 // (reconvert).
@@ -36,6 +41,7 @@
 // never on the audio thread or the message thread. entries(), revision()
 // and last_open() may be called from any thread but the audio thread.
 
+#include <pun/engine/engine.hpp>
 #include <pun/engine/project_snapshot.hpp>
 #include <pun/engine/sample.hpp>
 #include <pun/engine/sound_shape.hpp>
@@ -92,6 +98,18 @@ struct RecentSoundsOpen {
 // original. Any thread but the audio thread (reads the file, allocates). An
 // engine_rate of 0 or less keeps the file's rate. Never throws.
 [[nodiscard]] LoadedSound load_recent_sound(const RecentSound& entry, double engine_rate);
+
+// Before publishing a take loaded from RECENT SOUNDS (issue #25, ADR 0045):
+// announces it to the engine (Engine::expect_reloaded_take), with its stored
+// root as a root by hand if the sidecar says "by hand", and links it to
+// `library` (TakeLibrary::adopt; none if null), so its root changes rewrite
+// its sidecar, and through the listener its index entry. It is never
+// written as a new take. `previous`: the id a former copy of the same take
+// was linked under (a conversion after a device rate change); its last
+// root, from the library, replaces the stored one. Returns the id; 0 and
+// nothing done for a file or a failed load. Not the audio thread.
+std::uint64_t expect_reloaded_take(engine::Engine& engine, TakeLibrary* library, const LoadedSound& loaded,
+                                   std::uint64_t previous = 0);
 
 class RecentSounds {
 public:

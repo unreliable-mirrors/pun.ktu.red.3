@@ -260,6 +260,7 @@ LoadedSound load_recent_sound(const RecentSound& entry, double engine_rate)
     out.origin = SoundOrigin::take;
     out.snap = engine::TrimSnap::bar;
     out.path = entry.audio;
+    out.metadata = entry.metadata;
     out.format = "WAV";
     out.bits = 32;
     try {
@@ -334,6 +335,34 @@ void RecentSounds::queue(Job job)
 void RecentSounds::open()
 {
     queue([this] { do_open(); });
+}
+
+std::uint64_t expect_reloaded_take(engine::Engine& engine, TakeLibrary* library, const LoadedSound& loaded,
+                                   std::uint64_t previous)
+{
+    if (!loaded.ok || loaded.sound == nullptr || loaded.origin != SoundOrigin::take) {
+        return 0;
+    }
+    engine::ReloadedTake take;
+    take.source = loaded.sound;
+    take.root_by_hand = loaded.root_by_hand();
+    take.note = loaded.root_note;
+    take.cents = loaded.root_cents;
+    std::string state = loaded.root_state;
+    if (library != nullptr && previous != 0) {
+        if (const auto r = library->root(previous)) {
+            take.root_by_hand = r->origin == engine::RootOrigin::by_hand;
+            take.note = r->note;
+            take.cents = r->cents;
+        }
+    }
+    const std::uint64_t id = engine.expect_reloaded_take(take);
+    if (library != nullptr && id != 0) {
+        // The sidecar holds the stored root (a conversion's last root, if not
+        // yet written, is written at the first root the engine posts).
+        library->adopt(id, loaded.path, loaded.metadata, loaded.shape.bars, state, loaded.root_note, loaded.root_cents);
+    }
+    return id;
 }
 
 void RecentSounds::take_written(const TakeWrite& write)

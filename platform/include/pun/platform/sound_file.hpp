@@ -61,6 +61,7 @@ struct LoadedSound {
     std::string name;                   // the take's entry name, or the file's name
     SoundOrigin origin = SoundOrigin::take;
     std::filesystem::path path;         // the file read
+    std::filesystem::path metadata;     // takes: the sidecar (its root changes are written back; issue #25)
     std::string format;                 // "WAV", "AIFF", "FLAC"
     std::uint32_t bits = 0;             // the file's bit depth (32 for float)
     std::shared_ptr<const engine::Sample> sound;    // at the engine's rate
@@ -72,6 +73,7 @@ struct LoadedSound {
     std::uint8_t root_note = 60;        // takes: the stored root; files: C3
     double root_cents = 0.0;
     std::string root_state;             // takes: as stored ("detected", "by hand", ...); files: empty
+    [[nodiscard]] bool root_by_hand() const noexcept { return origin == SoundOrigin::take && root_state == "by hand"; }
     double milliseconds = 0.0;          // reading and converting
 
     // Makes it the zone's source (and, until shaping, its sound) with its

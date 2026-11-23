@@ -18,6 +18,10 @@
 //     fine, SET ROOT). From the control, shaper or analyser thread. It is
 //     the take's own root, at speed 1: a varispeed's semitones are taken
 //     out. Not called again once the zone plays another source.
+//     A take read back from disk and announced with
+//     Engine::expect_reloaded_take (issue #25) gets its roots here too,
+//     under the id that call returned; the sink learns that id from its
+//     caller (platform: TakeLibrary::adopt), never through take_kept.
 //
 // Both are called with engine locks held: an implementation only queues the
 // work and returns, and never calls back into the engine. An exception it
@@ -50,6 +54,15 @@ struct TakeRoot {
     double cents = 0.0;                  // the take's pitch above it
     RootOrigin origin = RootOrigin::given;
     bool analyzing = false;              // key detection is on its way: a later call follows
+};
+
+// A kept take read back from disk (issue #25, ADR 0045), about to be
+// published as the zone's source (Engine::expect_reloaded_take).
+struct ReloadedTake {
+    std::shared_ptr<const Sample> source; // the zone source it will be published with
+    bool root_by_hand = false;            // its stored root was set by hand: restored as such
+    std::uint8_t note = 60;               // that root: the take's own, at speed 1
+    double cents = 0.0;                   // the take's pitch above it
 };
 
 class TakeSink {

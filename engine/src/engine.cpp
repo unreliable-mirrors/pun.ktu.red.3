@@ -197,12 +197,16 @@ void Engine::publish(std::unique_ptr<const ProjectSnapshot> snapshot)
     std::lock_guard lock(shape_mutex_);
     given_ = *snapshot;
     const std::shared_ptr<const Sample>& source = snapshot->zone.source;
-    if (base_ == nullptr || base_->zone.source != source) {
+    const bool new_source = base_ == nullptr || base_->zone.source != source;
+    if (new_source) {
         reset_key_locked(); // a new sound: its root starts over (a root by hand too)
     }
     if (take_source_ != nullptr && source != take_source_) {
         take_source_ = nullptr; // another sound: the kept take's root no longer follows the zone's
         take_source_id_ = 0;
+    }
+    if (new_source && source != nullptr && source == reloaded_.source) {
+        take_up_reloaded_locked(); // a take read back from disk (issue #25)
     }
     if (source == nullptr) {
         replaced = std::move(base_);

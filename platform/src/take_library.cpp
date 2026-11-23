@@ -331,11 +331,72 @@ void TakeLibrary::take_root(std::uint64_t id, const engine::TakeRoot& root)
         if (it == entries_.end()) {
             return; // not ours, or its write failed
         }
+        if (it->second.adopted) {
+            const std::string state = root_state(root);
+            if (state == "analyzing") {
+                return; // the stored root stays until a result or a root by hand lands
+            }
+            if (!it->second.root_dirty && state == it->second.disk_state && root.note == it->second.disk_note &&
+                root.cents == it->second.disk_cents) {
+                return; // the sidecar holds it already
+            }
+        }
         it->second.root = root;
         it->second.have_root = true;
         it->second.root_dirty = true;
     }
     wake_.notify_one();
+}
+
+void TakeLibrary::adopt(std::uint64_t id, const fs::path& audio, const fs::path& sidecar, double bars,
+                        const std::string& stored_state, std::uint8_t stored_note, double stored_cents)
+{
+    if (id == 0) {
+        return;
+    }
+    std::lock_guard lock(mutex_);
+    Entry& e = entries_[id];
+    e = Entry{};
+    e.adopted = true;
+    e.written = true; // its files are on disk; only its sidecar is rewritten
+    e.disk_state = stored_state;
+    e.disk_note = stored_note;
+    e.disk_cents = stored_cents;
+    e.files.kind = TakeWrite::Kind::take;
+    e.files.ok = true;
+    e.files.id = id;
+    e.files.audio = audio;
+    e.files.metadata = sidecar;
+    e.files.bars = bars;
+    e.files.root_note = stored_note;
+    e.files.root_state = stored_state;
+    std::error_code ec;
+    const auto size = fs::file_size(audio, ec);
+    e.files.bytes = ec ? 0 : size;
+}
+
+std::optional<engine::TakeRoot> TakeLibrary::root(std::uint64_t id) const
+{
+    std::lock_guard lock(mutex_);
+    const auto it = entries_.find(id);
+    if (it == entries_.end()) {
+        return std::nullopt;
+    }
+    const Entry& e = it->second;
+    if (e.have_root) {
+        return e.root;
+    }
+    if (!e.adopted) {
+        return std::nullopt;
+    }
+    engine::TakeRoot r;
+    r.note = e.disk_note;
+    r.cents = e.disk_cents;
+    r.origin = e.disk_state == "by hand"    ? engine::RootOrigin::by_hand
+               : e.disk_state == "detected" ? engine::RootOrigin::detected
+               : e.disk_state == "unknown"  ? engine::RootOrigin::unknown
+                                            : engine::RootOrigin::given;
+    return r;
 }
 
 bool TakeLibrary::process()
@@ -436,6 +497,11 @@ bool TakeLibrary::work_once(std::unique_lock<std::mutex>& lock)
         lock.unlock();
         TakeWrite w = write_root(copy, copy.root);
         lock.lock();
+        if (const auto now = entries_.find(id); w.ok && now != entries_.end() && now->second.adopted) {
+            now->second.disk_state = w.root_state;
+            now->second.disk_note = copy.root.note;
+            now->second.disk_cents = copy.root.cents;
+        }
         report(lock, w);
         busy_ = false;
         return true;

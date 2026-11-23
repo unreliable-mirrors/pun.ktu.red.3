@@ -96,7 +96,7 @@ juce::String describe(const platform::DeviceStatus& s)
 class MainWindow final : public juce::DocumentWindow {
 public:
     MainWindow(const juce::String& name, engine::Engine& engine, platform::AudioDeviceAdapter& adapter,
-               platform::InputManager& inputs, const platform::TakeLibrary* library,
+               platform::InputManager& inputs, platform::TakeLibrary* library,
                platform::RecentSounds* recent, std::function<void()> on_first_paint)
         : juce::DocumentWindow(name,
                                juce::Desktop::getInstance().getDefaultLookAndFeel().findColour(
