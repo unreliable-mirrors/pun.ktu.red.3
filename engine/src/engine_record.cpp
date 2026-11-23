@@ -269,7 +269,8 @@ bool Engine::press_rec(std::size_t track, const RecordOptions& options)
     if (track >= rec_controls_.size()) {
         return false;
     }
-    if (rec_status(track).phase == RecPhase::idle) {
+    const bool arming = rec_status(track).phase == RecPhase::idle;
+    if (arming) {
         // This press arms: the clip the pass records into, and the transport.
         RecControl& c = rec_controls_[track];
         c.next = options;
@@ -289,7 +290,13 @@ bool Engine::press_rec(std::size_t track, const RecordOptions& options)
             (void)push_command(Command::make_transport(TransportAction::start)); // starts on that bar line too
         }
     }
-    return push_command(Command::make_rec(static_cast<std::uint32_t>(track)));
+    if (push_command(Command::make_rec(static_cast<std::uint32_t>(track)))) {
+        return true;
+    }
+    if (arming) {
+        rec_controls_[track].next_clip = no_clip; // not armed after all: its clip is free to edit (issue #37)
+    }
+    return false;
 }
 
 RecordResult Engine::last_record(std::size_t track) const
@@ -443,6 +450,9 @@ void Engine::rec_collect(std::size_t track, RecControl& c, double end_beat, bool
         r.previous_version = p.base->version();
         const std::shared_ptr<const Clip> now = clip_store_.get(p.clip);
         r.version = now != nullptr ? now->version() : 0;
+        if (changed && now != nullptr) {
+            clip_history_.push(p.base, now); // the whole pass: one undo step (issue #37)
+        }
         r.previous = std::move(p.base);
     }
     c.last = std::move(r);

@@ -33,6 +33,7 @@ pun_add_test_suite(tests_fast fast
     fast/clip_launch_test.cpp
     fast/clip_play_test.cpp
     fast/clip_store_test.cpp
+    fast/clip_edit_test.cpp
     fast/clock_test.cpp
     fast/direction_test.cpp
     fast/engine_render_test.cpp

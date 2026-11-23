@@ -30,6 +30,8 @@ add_library(engine STATIC
     src/project_snapshot.cpp
     src/clip.cpp
     src/clip_store.cpp
+    src/clip_edit.cpp
+    src/engine_clip_edit.cpp
     src/worker_pool.cpp)
 add_library(pun::engine ALIAS engine)
 

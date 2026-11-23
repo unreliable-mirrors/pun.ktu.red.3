@@ -16,7 +16,8 @@
 // LAUNCH CLIP / STOP CLIP: a hard-coded test clip on the selected track,
 // launched and stopped at the project's launch quantize (bar, beat or now;
 // blinking while pending, issue #33), with its step and sounding notes
-// (issue #32), and + ADD LAST (issue #35). Message thread only; it drains
+// (issue #32), and + ADD LAST (issue #35), and a step grid of the current
+// clip with undo / redo (issue #37). Message thread only; it drains
 // the engine's events.
 
 #include <pun/engine/engine.hpp>
@@ -27,6 +28,8 @@
 #include <pun/platform/take_library.hpp>
 #include <pun/engine/project_snapshot.hpp>
 #include <pun/engine/trim_snap.hpp>
+
+#include "StepGridComponent.h"
 
 #include <juce_audio_utils/juce_audio_utils.h>
 
@@ -231,6 +234,10 @@ private:
     juce::Label rec_readout_;
     std::array<std::uint32_t, EngineReadout::max_tracks> rec_beats_left_{}; // from rec_armed events
     juce::String rec_last_; // the last pass
+
+    // A minimal step grid of the selected track's current clip (else the test
+    // clip), with undo / redo (issue #37).
+    StepGridComponent step_grid_{engine_};
     void update_rec_text();
 
     // STOP (issue #14): for the selected track.

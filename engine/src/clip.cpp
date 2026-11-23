@@ -12,6 +12,9 @@ ClipContents normalize(ClipContents contents)
     if (contents.quantize > LaunchQuantize::immediate) {
         contents.quantize = LaunchQuantize::project; // not a setting: follow the project (issue #33)
     }
+    std::erase_if(contents.rows, [](std::uint8_t pitch) { return pitch > 127; });
+    std::sort(contents.rows.begin(), contents.rows.end(), std::greater<>());
+    contents.rows.erase(std::unique(contents.rows.begin(), contents.rows.end()), contents.rows.end());
     const ClipTick clip_end = contents.length_ticks();
 
     std::vector<ClipNote>& notes = contents.notes;

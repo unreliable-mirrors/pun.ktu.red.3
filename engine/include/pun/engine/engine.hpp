@@ -247,6 +247,8 @@
 
 #include <pun/engine/add_last.hpp>
 #include <pun/engine/audio_thread_guard.hpp>
+#include <pun/engine/clip_edit.hpp>
+#include <pun/engine/clip_history.hpp>
 #include <pun/engine/clip_store.hpp>
 #include <pun/engine/clock.hpp>
 #include <pun/engine/command.hpp>
@@ -708,6 +710,24 @@ public:
     // Control thread: the track's last finished pass (pass 0: none yet).
     [[nodiscard]] RecordResult last_record(std::size_t track) const;
 
+    // Clip editing (issue #37; clip_edit.hpp, clip_history.hpp). Control
+    // thread. An edit gesture on the clip, published as one new version
+    // (playback takes it at the next block). Each gesture that changes the
+    // clip is one undo step; `continues_gesture` (a drag) folds it into the
+    // last step if that step made the current version. Refused while a
+    // ● REC pass is armed or recording into the clip (the pass would
+    // overwrite the edit; ADR 0072). Undo / redo republish the version from
+    // before / after the step as a new version. + ADD LAST and a REC pass
+    // are one step each (taken from their `previous`).
+    ClipEditResult edit_clip(ClipId clip, const ClipEdit& edit, bool continues_gesture = false);
+    // Any change to the contents, as one gesture.
+    ClipEditResult edit_clip_contents(ClipId clip, ClipContents contents, bool continues_gesture = false);
+    ClipEditResult undo_clip(ClipId clip);
+    ClipEditResult redo_clip(ClipId clip);
+    // A REC pass is armed or recording into the clip.
+    [[nodiscard]] bool clip_recording(ClipId clip) const;
+    [[nodiscard]] const ClipHistory& clip_history() const noexcept { return clip_history_; }
+
     // Control thread. Keys the pitch cache renders after the keys being
     // played (a stand-in for the keys in the track's clips; issue #9). B's
     // cache gets the notes B plays for them (+ the zone's B offset as last
@@ -1132,6 +1152,7 @@ private:
 
     // Clips (issue #32).
     ClipStore clip_store_;
+    ClipHistory clip_history_; // control thread (issue #37)
     std::vector<ClipPlayer> players_; // one per track, made at construction (audio thread)
     std::unique_ptr<SharedTrackClip[]> track_clips_; // one per track (issue #35)
     const ClipSet* clips_now_ = nullptr; // this block's

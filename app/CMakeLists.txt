@@ -11,7 +11,9 @@ juce_add_gui_app(app
 target_sources(app PRIVATE
     src/Main.cpp
     src/DeviceSetupComponent.cpp
-    src/DeviceSetupComponent.h)
+    src/DeviceSetupComponent.h
+    src/StepGridComponent.cpp
+    src/StepGridComponent.h)
 
 target_compile_definitions(app PRIVATE
     JUCE_APPLICATION_NAME_STRING="$<TARGET_PROPERTY:app,JUCE_PRODUCT_NAME>"

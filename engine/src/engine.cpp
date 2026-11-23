@@ -1446,6 +1446,7 @@ AddLastResult Engine::add_last(std::size_t track, const AddLastOptions& options)
             return AddLastResult{};
         }
         result.clip = clip->id();
+        clip_history_.push(clip, clip_store_.get(clip->id())); // one press, one undo step (issue #37)
         result.previous_version = clip->version();
         result.previous = std::move(clip);
     } else {

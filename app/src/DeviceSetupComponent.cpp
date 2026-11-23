@@ -285,6 +285,7 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
         options.new_bars = static_cast<std::uint32_t>(std::max(1, add_last_bars_.getSelectedId()));
         (void)engine_.press_rec(instrument_, options);
     };
+    addAndMakeVisible(step_grid_); // issue #37
     for (auto* c : std::initializer_list<juce::Component*>{&rec_, &rec_mode_, &rec_quantize_, &rec_readout_}) {
         addAndMakeVisible(*c);
     }
@@ -617,6 +618,8 @@ void DeviceSetupComponent::resized()
     {
         auto column = area.removeFromRight(std::min(440, area.getWidth() / 2));
         area.removeFromRight(8);
+        step_grid_.setBounds(column.removeFromTop(230)); // issue #37
+        column.removeFromTop(6);
         recent_title_.setBounds(column.removeFromTop(22));
         recent_status_.setBounds(column.removeFromBottom(22));
         open_file_.setBounds(column.removeFromBottom(30).reduced(0, 2));
@@ -785,6 +788,10 @@ void DeviceSetupComponent::timerCallback()
     update_grid_text();
     update_track_text(); // before the fall-back below
     update_rec_text();
+    {
+        const engine::ClipId current = engine_.track_clip(instrument_).current();
+        step_grid_.show(current != engine::no_clip ? current : test_clip_);
+    }
     update_take_controls(); // the tempo may have moved a length in or out of the buffer
     update_take_text();
     update_b_text();

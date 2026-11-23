@@ -26,7 +26,9 @@
 //   - notes are sorted by start, then pitch (playback scans them in order);
 //   - notes of the same pitch never overlap: an earlier note is cut short
 //     where a later one of the same pitch starts, and of two notes of the
-//     same pitch starting on the same tick only the last one given is kept.
+//     same pitch starting on the same tick only the last one given is kept;
+//   - rows (pitches added with + ROW) above 127 are dropped; the rest are
+//     sorted high to low, each once.
 
 #include <cstdint>
 #include <span>
@@ -102,6 +104,10 @@ struct ClipContents {
     StepLength step = StepLength::sixteenth;
     std::vector<ClipNote> notes;
     LaunchQuantize quantize = LaunchQuantize::project; // its launch quantize (issue #33)
+    // Rows added by hand (+ ROW, issue #37): shown even with no notes in
+    // them, until the row is cleared. High to low. A pitch with notes is a
+    // row anyway (used_pitches()); clip_edit.hpp's row_pitches() gives both.
+    std::vector<std::uint8_t> rows;
 
     [[nodiscard]] ClipTick length_ticks() const noexcept { return bars * ticks_per_bar; }
     friend bool operator==(const ClipContents&, const ClipContents&) = default;
