@@ -39,9 +39,15 @@ pun_add_test_suite(tests_fast fast
 
 pun_add_test_suite(tests_slow slow
     slow/engine_render_stress_test.cpp
+    slow/render_benchmark_test.cpp
     slow/sampler_stress_test.cpp
     slow/snapshot_exchange_stress_test.cpp
-    slow/spsc_queue_stress_test.cpp)
+    slow/spsc_queue_stress_test.cpp
+    support/benchmark.cpp)
+
+# The render benchmark (issue #7) writes render_benchmark.csv and
+# input_benchmark.csv here, next to the tests, for later phases to compare.
+target_compile_definitions(tests_slow PRIVATE PUN_BENCHMARK_OUTPUT_DIR="${CMAKE_CURRENT_BINARY_DIR}")
 
 # Offline render harness as a command-line tool (issue #3): renders the engine
 # to a WAV file for inspection and prints the render speed. Links the

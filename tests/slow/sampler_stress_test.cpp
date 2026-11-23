@@ -1,6 +1,6 @@
 // Long, dense polyphonic playing on the sampler (issue #4): real-time
-// safety, sample lifetime under concurrent sample swaps, determinism, and a
-// rough CPU figure for 64 voices.
+// safety, sample lifetime under concurrent sample swaps and determinism. CPU
+// figures are in render_benchmark_test.cpp (issue #7).
 
 #include "support/offline_render.hpp"
 #include "support/realtime_stress.hpp"
@@ -203,48 +203,4 @@ TEST_CASE("swapping to new samples while voices play frees every sample on house
     CHECK(counters.freed.load() == counters.created.load());
     CHECK(counters.freed_on_audio_thread.load() == 0);
     CHECK(log.total() == 0);
-}
-
-TEST_CASE("64 sustained voices render much faster than real time", "[sampler][benchmark]")
-{
-    for (const bool stereo : {false, true}) {
-        Engine engine;
-        engine.prepare(48000.0, 128);
-        const auto sample = stereo ? stereo_sample(44100.0, 12.0, 440.0)
-                                   : pun::test::sine_sample(440.0, 44100.0, 12.0, 0.02);
-        engine.publish(pun::test::sampler_snapshot(sample, 72)); // notes below: rate < 1, nothing runs out
-        Script script;
-        for (int i = 0; i < 64; ++i) {
-            script.push_back({i, Command::make_note_on(static_cast<std::uint8_t>(40 + i % 32), 0.5f)});
-        }
-        constexpr double seconds = 10.0;
-        std::vector<float> left(128);
-        std::vector<float> right(128);
-        float* channels[] = {left.data(), right.data()};
-        double worst_block = 0.0;
-        for (const auto& c : script) {
-            Command cmd = c.command;
-            cmd.sample_offset = static_cast<std::uint32_t>(c.time);
-            REQUIRE(engine.push_command(cmd));
-        }
-        const auto started = std::chrono::steady_clock::now();
-        const auto blocks = static_cast<int>(seconds * 48000.0 / 128.0);
-        Event e{};
-        for (int b = 0; b < blocks; ++b) {
-            const auto t0 = std::chrono::steady_clock::now();
-            engine.render(channels, 2, 128);
-            worst_block = std::max(worst_block, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
-            while (engine.pop_event(e)) {
-            }
-        }
-        const double wall = std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count();
-        REQUIRE(engine.voices().active_voices() == 64);
-        const double factor = seconds / wall;
-        const double budget = 128.0 / 48000.0;
-        std::printf("sampler benchmark (%s, linear): 64 voices, 128 / 48 kHz: %.1fx real time (%.0f voices x real "
-                    "time), mean block %.1f us, worst block %.1f us = %.1f%% of the %.0f us budget\n",
-                    stereo ? "stereo" : "mono", factor, factor * 64.0, wall / blocks * 1e6, worst_block * 1e6,
-                    100.0 * worst_block / budget, budget * 1e6);
-        CHECK(factor > 1.0);
-    }
 }
