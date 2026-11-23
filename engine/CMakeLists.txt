@@ -25,6 +25,8 @@ add_library(engine STATIC
     src/key_analyzer.cpp
     src/input_mapping.cpp
     src/project_snapshot.cpp
+    src/clip.cpp
+    src/clip_store.cpp
     src/worker_pool.cpp)
 add_library(pun::engine ALIAS engine)
 
