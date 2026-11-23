@@ -11,21 +11,25 @@
 // bar.beat readout of the bar grid (issue #19), and STOP with the take
 // length and an armed / countdown readout (issue #14), and the last write
 // of a kept take to the library folder (issue #15), and RECENT SOUNDS: every
-// kept take, newest first; picking a row loads it (issue #20). Message
+// kept take, newest first; picking a row loads it (issue #20), and OPEN
+// FILE... and dropping a WAV, AIFF or FLAC onto the window (issue #21). Message
 // thread only; it drains the engine's events.
 
 #include <pun/engine/engine.hpp>
 #include <pun/platform/audio_device_adapter.hpp>
 #include <pun/platform/input_manager.hpp>
 #include <pun/platform/recent_sounds.hpp>
+#include <pun/platform/sound_file.hpp>
 #include <pun/platform/take_library.hpp>
 #include <pun/engine/project_snapshot.hpp>
+#include <pun/engine/trim_snap.hpp>
 
 #include <juce_audio_utils/juce_audio_utils.h>
 
 #include <array>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <vector>
 
 namespace pun::app {
@@ -65,7 +69,10 @@ private:
     juce::StringArray names_;
 };
 
-class DeviceSetupComponent final : public juce::Component, private juce::Timer, private juce::ListBoxModel {
+class DeviceSetupComponent final : public juce::Component,
+                                   public juce::FileDragAndDropTarget,
+                                   private juce::Timer,
+                                   private juce::ListBoxModel {
 public:
     DeviceSetupComponent(engine::Engine& engine, platform::AudioDeviceAdapter& adapter,
                          platform::InputManager& inputs, const platform::TakeLibrary* library = nullptr,
@@ -83,6 +90,13 @@ public:
     std::function<void()> on_first_paint;
 
     void paint(juce::Graphics& g) override;
+
+    // juce::FileDragAndDropTarget: a sound file dropped onto the window loads (issue #21).
+    bool isInterestedInFileDrag(const juce::StringArray& files) override;
+    void filesDropped(const juce::StringArray& files, int x, int y) override;
+    void fileDragEnter(const juce::StringArray& files, int x, int y) override;
+    void fileDragExit(const juce::StringArray& files) override;
+    void paintOverChildren(juce::Graphics& g) override;
 
     // Shows the adapter's status now (the device changed, or opening moved on).
     void refresh_status() { update_status(); }
@@ -105,6 +119,10 @@ private:
     void take_kept(std::size_t track);
     void update_recent();
     void sound_loaded(const platform::LoadedSound& loaded);
+    void open_file();
+    void load_file(const juce::File& file);
+    void sound_reconverted(const platform::LoadedSound& converted);
+    void check_rate(); // the device rate moved away from the loaded sound: convert it again
 
     // juce::ListBoxModel: the RECENT SOUNDS rows.
     int getNumRows() override;
@@ -167,6 +185,22 @@ private:
     juce::Label recent_title_;
     juce::Label recent_status_; // LOADING / LOADED / a load error in red (cleared at the next pick)
     juce::ListBox recent_list_{"recent sounds"};
+
+    // OPEN FILE... and drops (issue #21): read on the RECENT SOUNDS thread.
+    juce::TextButton open_file_{"Open File..."};
+    std::unique_ptr<juce::FileChooser> chooser_;
+    bool dragging_file_ = false; // a sound file is over the window: outlined
+
+    // The loaded sound (a recent take or a file), kept with its original for
+    // a later device rate change; not ok for the test tone or a fresh take.
+    platform::LoadedSound loaded_;
+    std::uint64_t load_serial_ = 0;  // a newer load or a take makes older results stale
+    bool reconverting_ = false;
+
+    // Where S and E land (ADR 0025): BAR for takes, ZERO-X for files; free
+    // with the toggle (SHIFT while dragging, in the product UI).
+    engine::TrimSnap snap_ = engine::TrimSnap::free;
+    juce::ToggleButton free_snap_{"Free"};
 };
 
 } // namespace pun::app

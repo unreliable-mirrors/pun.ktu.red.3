@@ -252,24 +252,16 @@ std::shared_ptr<const engine::Sample> read_take_wav(const fs::path& path, std::s
 
 // ---- Loading ----------------------------------------------------------------
 
-void LoadedSound::apply_to(engine::SamplerZone& zone) const
-{
-    if (!ok || sound == nullptr) {
-        return;
-    }
-    zone.source = sound;
-    zone.sample = sound;
-    zone.shape = shape;
-    zone.shape_readout = engine::ShapeReadout{};
-    zone.root_key = root_note;                                  // the given root until detection lands
-    zone.fine_tune_cents = root_cents == 0.0 ? 0.0 : -root_cents; // the sound is root_cents above it
-}
-
 LoadedSound load_recent_sound(const RecentSound& entry, double engine_rate)
 {
     const auto start = std::chrono::steady_clock::now();
     LoadedSound out;
     out.name = entry.name;
+    out.origin = SoundOrigin::take;
+    out.snap = engine::TrimSnap::bar;
+    out.path = entry.audio;
+    out.format = "WAV";
+    out.bits = 32;
     try {
         std::error_code ec;
         if (!fs::is_regular_file(entry.audio, ec)) {
@@ -281,19 +273,9 @@ LoadedSound load_recent_sound(const RecentSound& entry, double engine_rate)
             return out;
         }
         out.file_rate = sound->sample_rate();
-        if (engine_rate > 0.0 && std::abs(engine_rate - out.file_rate) > 1e-6) {
-            // The engine plays samples at its own rate: convert (ADR 0031).
-            static const engine::SincTable table;
-            const double step = out.file_rate / engine_rate;
-            std::vector<float> converted[2];
-            for (std::uint32_t c = 0; c < sound->channel_count(); ++c) {
-                converted[c] = engine::resample(
-                    std::span<const float>(sound->channel(c), static_cast<std::size_t>(sound->frames())), step, table);
-            }
-            sound = sound->channel_count() == 2 ? engine::Sample::make_stereo(engine_rate, converted[0], converted[1])
-                                                : engine::Sample::make_mono(engine_rate, converted[0]);
-            out.resampled = true;
-        }
+        out.original = sound; // converted again from this if the device rate changes
+        sound = detail::convert_to_rate(sound, engine_rate);
+        out.resampled = sound != out.original;
         const TakeMetadata& m = entry.take;
         const bool tempo_ok = m.tempo_bpm > 0.0 && std::isfinite(m.tempo_bpm) && m.beats_per_bar > 0;
         out.shape = engine::take_shape(sound->frames(), sound->sample_rate(), tempo_ok ? m.tempo_bpm : 120.0,
@@ -368,6 +350,27 @@ void RecentSounds::load(const RecentSound& entry, double engine_rate, LoadDone d
         const LoadedSound loaded = load_recent_sound(entry, engine_rate);
         if (done) {
             done(loaded);
+        }
+    });
+}
+
+void RecentSounds::load_file(const fs::path& path, double engine_rate, double tempo_bpm, std::uint32_t beats_per_bar,
+                             LoadDone done)
+{
+    queue([path, engine_rate, tempo_bpm, beats_per_bar, done = std::move(done)] {
+        const LoadedSound loaded = load_sound_file(path, engine_rate, tempo_bpm, beats_per_bar);
+        if (done) {
+            done(loaded);
+        }
+    });
+}
+
+void RecentSounds::reconvert(LoadedSound loaded, const engine::SoundShape& shape, double engine_rate, LoadDone done)
+{
+    queue([loaded = std::move(loaded), shape, engine_rate, done = std::move(done)] {
+        const LoadedSound converted = reconvert_sound(loaded, shape, engine_rate);
+        if (done) {
+            done(converted);
         }
     });
 }

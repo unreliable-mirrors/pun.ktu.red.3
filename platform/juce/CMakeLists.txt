@@ -17,6 +17,8 @@ target_link_libraries(juce_modules
         juce::juce_gui_basics
         juce::juce_audio_basics
         juce::juce_audio_devices
+        # WAV, AIFF and FLAC readers for loading sound files (issue #21).
+        juce::juce_audio_formats
         # AudioDeviceSelectorComponent for the device window (issue #5).
         # Pulls in juce_audio_processors/juce_audio_formats/juce_gui_extra;
         # plugin hosting stays off (JUCE_PLUGINHOST_* default to 0, ADR 0007).

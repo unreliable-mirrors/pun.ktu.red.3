@@ -19,6 +19,7 @@ add_library(engine STATIC
     src/pitch_cache.cpp
     src/sound_shape.cpp
     src/sound_shaper.cpp
+    src/trim_snap.cpp
     src/pitch_detect.cpp
     src/key_analyzer.cpp
     src/input_mapping.cpp)

@@ -27,8 +27,11 @@
 // root. apply_to() makes it a zone's source with the stored root as its
 // given root; publishing it shapes it and runs key detection again, as for
 // a fresh take (the detected root replaces the stored one when it lands).
+// Sound files (OPEN FILE..., a drop; issue #21, sound_file.hpp) load on the
+// same thread (load_file), and so do conversions after a device rate change
+// (reconvert).
 //
-// Threads: open / take_written / load only queue the work; it runs on the
+// Threads: open / take_written / load / load_file / reconvert only queue the work; it runs on the
 // index's own thread (or in process(), with the thread off, for tests),
 // never on the audio thread or the message thread. entries(), revision()
 // and last_open() may be called from any thread but the audio thread.
@@ -36,6 +39,7 @@
 #include <pun/engine/project_snapshot.hpp>
 #include <pun/engine/sample.hpp>
 #include <pun/engine/sound_shape.hpp>
+#include <pun/platform/sound_file.hpp>
 #include <pun/platform/take_library.hpp>
 
 #include <atomic>
@@ -83,26 +87,9 @@ struct RecentSoundsOpen {
     double milliseconds = 0.0;          // the whole open
 };
 
-// A take read back from the library, ready to be a zone's source.
-struct LoadedSound {
-    bool ok = false;
-    std::string error;                  // e.g. "AUDIO MISSING: take-...-t1.wav", "BROKEN WAV: ..."
-    std::string name;                   // the entry's name
-    std::shared_ptr<const engine::Sample> sound; // at the engine's rate
-    double file_rate = 0.0;             // the WAV's rate
-    bool resampled = false;             // file_rate != the engine's rate
-    engine::SoundShape shape;           // BAR, at the take's tempo (as a fresh take)
-    std::uint8_t root_note = 60;        // the stored root
-    double root_cents = 0.0;
-    std::string root_state;             // as stored ("detected", "by hand", ...)
-    double milliseconds = 0.0;          // reading and converting
-
-    // Makes it the zone's source (and, until shaping, its sound) with the
-    // BAR shape and the stored root as the given root. Nothing if !ok.
-    void apply_to(engine::SamplerZone& zone) const;
-};
-
-// Any thread but the audio thread (reads the file, allocates). An
+// A take read back from the library (LoadedSound, sound_file.hpp): origin
+// take, BAR shape and snap, the stored root, the WAV as read kept as its
+// original. Any thread but the audio thread (reads the file, allocates). An
 // engine_rate of 0 or less keeps the file's rate. Never throws.
 [[nodiscard]] LoadedSound load_recent_sound(const RecentSound& entry, double engine_rate);
 
@@ -127,6 +114,13 @@ public:
     // process()) with the result.
     using LoadDone = std::function<void(const LoadedSound&)>;
     void load(const RecentSound& entry, double engine_rate, LoadDone done);
+    // Queue: load a sound file (load_sound_file, issue #21) on the same
+    // thread. It is not a take: the index does not change.
+    void load_file(const std::filesystem::path& path, double engine_rate, double tempo_bpm,
+                   std::uint32_t beats_per_bar, LoadDone done);
+    // Queue: convert a loaded sound again from its original after a device
+    // rate change (reconvert_sound).
+    void reconvert(LoadedSound loaded, const engine::SoundShape& shape, double engine_rate, LoadDone done);
 
     // With the background thread off: does all the queued work now.
     bool process();

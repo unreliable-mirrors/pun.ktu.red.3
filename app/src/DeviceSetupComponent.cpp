@@ -236,6 +236,14 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
         addAndMakeVisible(*c);
     }
 
+    // OPEN FILE... (issue #21): LOAD ends with it; a dropped file does the same.
+    open_file_.setEnabled(recent_ != nullptr);
+    open_file_.onClick = [this] { open_file(); };
+    addAndMakeVisible(open_file_);
+    // S and E snap (ADR 0025); the test tone is free.
+    free_snap_.onClick = [this] { apply_shape(); };
+    addAndMakeVisible(free_snap_);
+
     // The test sound with its source, as is, so its key is detected now.
     engine_.publish(std::make_unique<engine::ProjectSnapshot>(sound_));
 
@@ -307,6 +315,7 @@ void DeviceSetupComponent::resized()
         end_.setBounds(row.removeFromLeft(80).reduced(2, 0));
         time_mode_.setBounds(row.removeFromLeft(100).reduced(2, 0));
         time_value_.setBounds(row.removeFromLeft(80).reduced(2, 0));
+        free_snap_.setBounds(row.removeFromLeft(70).reduced(2, 0));
     }
     area.removeFromBottom(8);
     meter_.setBounds(area.removeFromBottom(64));
@@ -316,6 +325,7 @@ void DeviceSetupComponent::resized()
         area.removeFromRight(8);
         recent_title_.setBounds(column.removeFromTop(22));
         recent_status_.setBounds(column.removeFromBottom(22));
+        open_file_.setBounds(column.removeFromBottom(30).reduced(0, 2));
         recent_list_.setBounds(column);
     }
     status_.setBounds(area.removeFromBottom(130));
@@ -417,6 +427,7 @@ void DeviceSetupComponent::timerCallback()
     update_take_controls(); // the tempo may have moved a length in or out of the buffer
     update_take_text();
     update_recent();
+    check_rate();
     for (auto& peak : readout_.track_peak) {
         peak[0] *= 0.85f;
         peak[1] *= 0.85f;
@@ -614,6 +625,18 @@ void DeviceSetupComponent::apply_shape()
     engine::SoundShape shape = sound_.zone.shape;
     shape.start = start_.getText().getLargeIntValue();
     shape.end = end_.getText().getLargeIntValue();
+    // S and E land on the sound's snap (BAR for takes, ZERO-X for files),
+    // unless Free is on; the boxes show where they landed.
+    const engine::TrimSnap snap = free_snap_.getToggleState() ? engine::TrimSnap::free : snap_;
+    if (snap != engine::TrimSnap::free) {
+        const auto& source = *sound_.zone.source;
+        shape.start = engine::snap_trim_point(source, shape.start, snap, shape.tempo_bpm, shape.beats_per_bar);
+        if (shape.end >= 0) {
+            shape.end = engine::snap_trim_point(source, shape.end, snap, shape.tempo_bpm, shape.beats_per_bar);
+        }
+        start_.setText(juce::String(static_cast<juce::int64>(shape.start)), false);
+        end_.setText(juce::String(static_cast<juce::int64>(shape.end)), false);
+    }
     const double value = time_value_.getText().getDoubleValue();
     const int mode = time_mode_.getSelectedId();
     shape.mode = mode == 1 ? engine::TimeMode::bars : mode == 2 ? engine::TimeMode::seconds : engine::TimeMode::speed;
@@ -718,11 +741,14 @@ void DeviceSetupComponent::take_kept(std::size_t track)
     sound_.zone.shape = info.shape;
     sound_.zone.root_key = 60;
     sound_.zone.fine_tune_cents = 0.0;
+    loaded_ = platform::LoadedSound{}; // a fresh take is at the engine's rate; a pending load is stale
+    ++load_serial_;
+    snap_ = engine::TrimSnap::bar;
     start_.setText("0", false);
     end_.setText(juce::String(static_cast<juce::int64>(info.sound->frames())), false);
     time_mode_.setSelectedId(1, juce::dontSendNotification);
     time_value_.setText(juce::String(info.shape.bars, 3), false);
-    shape_title_.setText("Shape (take, track " + juce::String(static_cast<int>(track) + 1) + "): S, E (frames), time",
+    shape_title_.setText("Shape (take, track " + juce::String(static_cast<int>(track) + 1) + ", snap BAR): S, E, time",
                          juce::dontSendNotification);
 }
 
@@ -812,39 +838,181 @@ void DeviceSetupComponent::listBoxItemClicked(int row, const juce::MouseEvent&)
     recent_status_.setColour(juce::Label::textColourId, juce::Colours::white); // an error clears at the next pick
     recent_status_.setText("LOADING " + juce::String(entry.name) + "...", juce::dontSendNotification);
     // Read and converted on the index's thread; made the sound here.
+    const std::uint64_t serial = ++load_serial_;
     recent_->load(entry, engine_.sample_rate(),
-                  [safe = juce::Component::SafePointer<DeviceSetupComponent>(this)](const platform::LoadedSound& s) {
-                      juce::MessageManager::callAsync([safe, s] {
-                          if (safe != nullptr) {
+                  [safe = juce::Component::SafePointer<DeviceSetupComponent>(this), serial](const platform::LoadedSound& s) {
+                      juce::MessageManager::callAsync([safe, s, serial] {
+                          if (safe != nullptr && safe->load_serial_ == serial) {
                               safe->sound_loaded(s);
                           }
                       });
                   });
 }
 
+void DeviceSetupComponent::open_file()
+{
+    if (recent_ == nullptr) {
+        return;
+    }
+    // Asynchronous: the message thread is never blocked by the dialog.
+    chooser_ = std::make_unique<juce::FileChooser>("Open a sound file",
+                                                   juce::File::getSpecialLocation(juce::File::userMusicDirectory),
+                                                   "*.wav;*.wave;*.bwf;*.aif;*.aiff;*.aifc;*.flac");
+    chooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                          [safe = juce::Component::SafePointer<DeviceSetupComponent>(this)](const juce::FileChooser& c) {
+                              if (safe == nullptr) {
+                                  return;
+                              }
+                              const juce::File file = c.getResult();
+                              if (file != juce::File()) {
+                                  safe->load_file(file);
+                              }
+                          });
+}
+
+bool DeviceSetupComponent::isInterestedInFileDrag(const juce::StringArray& files)
+{
+    // Any file is taken: one we cannot read is refused with its reason.
+    return recent_ != nullptr && !files.isEmpty();
+}
+
+void DeviceSetupComponent::fileDragEnter(const juce::StringArray&, int, int)
+{
+    dragging_file_ = true;
+    repaint();
+}
+
+void DeviceSetupComponent::fileDragExit(const juce::StringArray&)
+{
+    dragging_file_ = false;
+    repaint();
+}
+
+void DeviceSetupComponent::filesDropped(const juce::StringArray& files, int, int)
+{
+    dragging_file_ = false;
+    repaint();
+    if (!files.isEmpty()) {
+        load_file(juce::File(files[0])); // one track, one sound: the first file
+    }
+}
+
+void DeviceSetupComponent::paintOverChildren(juce::Graphics& g)
+{
+    if (dragging_file_) {
+        g.setColour(juce::Colours::yellow);
+        g.drawRect(getLocalBounds(), 4);
+    }
+}
+
+void DeviceSetupComponent::load_file(const juce::File& file)
+{
+    if (recent_ == nullptr) {
+        return;
+    }
+    recent_status_.setColour(juce::Label::textColourId, juce::Colours::white);
+    recent_status_.setText("LOADING " + file.getFileName() + "...", juce::dontSendNotification);
+    // Decoded and converted on the RECENT SOUNDS thread, never here or on the
+    // audio thread; made the sound here.
+    const std::uint64_t serial = ++load_serial_;
+    recent_->load_file(std::filesystem::path(file.getFullPathName().toWideCharPointer()), engine_.sample_rate(),
+                       engine_.tempo_bpm(), engine_.beats_per_bar(),
+                       [safe = juce::Component::SafePointer<DeviceSetupComponent>(this), serial](const platform::LoadedSound& s) {
+                           juce::MessageManager::callAsync([safe, s, serial] {
+                               if (safe != nullptr && safe->load_serial_ == serial) {
+                                   safe->sound_loaded(s);
+                               }
+                           });
+                       });
+}
+
 void DeviceSetupComponent::sound_loaded(const platform::LoadedSound& loaded)
 {
     if (!loaded.ok) {
+        // The track keeps its sound.
         recent_status_.setColour(juce::Label::textColourId, juce::Colours::red);
         recent_status_.setText("LOAD FAILED: " + juce::String(loaded.error), juce::dontSendNotification);
         return;
     }
-    // The zone's source, BAR shape, stored root as the given one; the engine
-    // shapes it and detects its key again, as for a fresh take.
+    // The zone's source, with its shape and root as the given one; the engine
+    // shapes it and detects its key, as for a fresh take.
     loaded.apply_to(sound_.zone);
     engine_.publish(std::make_unique<engine::ProjectSnapshot>(sound_));
+    loaded_ = loaded;
+    reconverting_ = false;
+    snap_ = loaded.snap;
+    const bool file = loaded.origin == platform::SoundOrigin::file;
     start_.setText("0", false);
     end_.setText(juce::String(static_cast<juce::int64>(loaded.sound->frames())), false);
-    time_mode_.setSelectedId(1, juce::dontSendNotification);
-    time_value_.setText(juce::String(loaded.shape.bars, 3), false);
-    shape_title_.setText("Shape (recent sound): S, E (frames), time", juce::dontSendNotification);
-    juce::String text = "LOADED " + juce::String(loaded.name) + " (" + juce::String(loaded.shape.bars, 2) + " BARS, " +
-                        juce::String(loaded.milliseconds, 0) + " ms";
+    // A take shows its bars; a file its own length in seconds (it has no bars).
+    time_mode_.setSelectedId(file ? 2 : 1, juce::dontSendNotification);
+    time_value_.setText(juce::String(file ? loaded.shape.seconds : loaded.shape.bars, 3), false);
+    shape_title_.setText(juce::String(file ? "Shape (file" : "Shape (recent sound") + ", snap " +
+                             engine::trim_snap_name(loaded.snap) + "): S, E, time",
+                         juce::dontSendNotification);
+    juce::String text = "LOADED " + juce::String(loaded.name) + " (";
+    if (file) {
+        text << juce::String(loaded.format) << " " << static_cast<int>(loaded.bits) << "-bit, "
+             << juce::String(loaded.shape.seconds, 2) << " s, ";
+    } else {
+        text << juce::String(loaded.shape.bars, 2) << " BARS, ";
+    }
+    text << juce::String(loaded.milliseconds, 0) << " ms";
     if (loaded.resampled) {
         text << ", " << juce::String(loaded.file_rate, 0) << " Hz converted";
     }
     text << ")";
     recent_status_.setText(text, juce::dontSendNotification);
+}
+
+void DeviceSetupComponent::check_rate()
+{
+    const double rate = engine_.sample_rate();
+    if (recent_ == nullptr || reconverting_ || !loaded_.ok || loaded_.original == nullptr || !(rate > 0.0) ||
+        sound_.zone.source != loaded_.sound || std::abs(loaded_.sound->sample_rate() - rate) <= 1e-6) {
+        return;
+    }
+    // The device rate changed under a loaded sound: convert it again from
+    // its original, off this thread, keeping the shape as set.
+    reconverting_ = true;
+    recent_status_.setColour(juce::Label::textColourId, juce::Colours::white);
+    recent_status_.setText("CONVERTING " + juce::String(loaded_.name) + " TO " + juce::String(rate, 0) + " Hz...",
+                           juce::dontSendNotification);
+    const std::uint64_t serial = load_serial_;
+    recent_->reconvert(loaded_, sound_.zone.shape, rate,
+                       [safe = juce::Component::SafePointer<DeviceSetupComponent>(this), serial](const platform::LoadedSound& s) {
+                           juce::MessageManager::callAsync([safe, s, serial] {
+                               if (safe != nullptr && safe->load_serial_ == serial) {
+                                   safe->sound_reconverted(s);
+                               }
+                           });
+                       });
+}
+
+void DeviceSetupComponent::sound_reconverted(const platform::LoadedSound& converted)
+{
+    reconverting_ = false;
+    if (!converted.ok) {
+        loaded_ = platform::LoadedSound{}; // not tried again
+        recent_status_.setColour(juce::Label::textColourId, juce::Colours::red);
+        recent_status_.setText(juce::String(converted.error), juce::dontSendNotification);
+        return;
+    }
+    // The same sound and shape, at the new rate; the root as it stands.
+    sound_.zone.source = converted.sound;
+    sound_.zone.sample = converted.sound;
+    sound_.zone.shape = converted.shape;
+    sound_.zone.shape_readout = engine::ShapeReadout{};
+    engine_.publish(std::make_unique<engine::ProjectSnapshot>(sound_));
+    loaded_ = converted;
+    start_.setText(juce::String(static_cast<juce::int64>(converted.shape.start)), false);
+    end_.setText(juce::String(static_cast<juce::int64>(converted.shape.end >= 0 ? converted.shape.end
+                                                                                : converted.sound->frames())),
+                 false);
+    recent_status_.setText("CONVERTED " + juce::String(converted.name) + " TO " +
+                               juce::String(converted.sound->sample_rate(), 0) + " Hz (" +
+                               juce::String(converted.milliseconds, 0) + " ms)",
+                           juce::dontSendNotification);
 }
 
 } // namespace pun::app

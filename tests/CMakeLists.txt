@@ -42,6 +42,7 @@ pun_add_test_suite(tests_fast fast
     fast/spsc_queue_test.cpp
     fast/take_test.cpp
     fast/track_listen_test.cpp
+    fast/trim_snap_test.cpp
     fast/version_test.cpp)
 
 pun_add_test_suite(tests_slow slow
@@ -87,6 +88,7 @@ if(TARGET platform)
         fast/midi_input_source_test.cpp
         fast/take_library_test.cpp
         fast/recent_sounds_test.cpp
+        fast/sound_file_test.cpp
         support/pump_messages.cpp)
     target_link_libraries(tests_platform_fast PRIVATE platform engine_alloc_hook Catch2::Catch2WithMain)
     target_include_directories(tests_platform_fast PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
