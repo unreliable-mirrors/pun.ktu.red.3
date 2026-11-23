@@ -201,6 +201,7 @@ private:
     // with the toggle (SHIFT while dragging, in the product UI).
     engine::TrimSnap snap_ = engine::TrimSnap::free;
     juce::ToggleButton free_snap_{"Free"};
+    juce::TextButton direction_{"FWD"}; // FWD / REV (issue #16)
 };
 
 } // namespace pun::app

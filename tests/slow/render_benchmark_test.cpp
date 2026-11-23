@@ -1009,3 +1009,99 @@ TEST_CASE("listen benchmark: CPU per listening track", "[benchmark][track]")
         std::fclose(csv);
     }
 }
+
+TEST_CASE("direction benchmark: 64 voices turning around", "[benchmark][direction]")
+{
+    // Issue #16: a turn reads two directions for ~5 ms (turn_frames). Each
+    // row plays 64 stereo voices on the root key (the plain voice path that
+    // cached copies take too, without 64 copies' memory) for 5 s of audio
+    // per run, either steady (forward, or reversed) or flipping the zone's
+    // direction every 2 blocks, so every voice is always in a crossfade
+    // (the worst case). 128 frames at 48 kHz, sinc. Reported, not gated.
+    constexpr std::uint32_t block = 128;
+    constexpr double rate = 48000.0;
+    constexpr int runs = 3;
+    const auto blocks = static_cast<std::size_t>(5.0 * rate / block);
+    const double budget_us = 1e6 * block / rate;
+    const double tick_us = 1e6 * pun::test::bench_seconds_per_tick();
+    std::vector<float> out_l(block), out_r(block);
+    float* outputs[] = {out_l.data(), out_r.data()};
+
+    std::printf("\n== direction benchmark (issue #16: 64 stereo voices, plain path, %u frames @ %.0f Hz, sinc) ==\n",
+                block, rate);
+    std::printf("build: %s; 1 warm-up + %d measured runs of 5 s audio per row; budget %.1f us per block\n",
+                pun::test::build_description().c_str(), runs, budget_us);
+    std::printf("%-10s %-10s %10s %10s %10s %8s\n", "sample", "mode", "mean_us", "p999_us", "worst_us", "worst%");
+    for (const double sample_rate : {48000.0, 44100.0}) {
+        const auto frames = static_cast<std::size_t>(30.0 * sample_rate); // outlasts a row (2 + 20 s)
+        const auto sound = Sample::make_stereo(sample_rate, pun::test::sine_wave(440.0, sample_rate, frames, 0.01),
+                                               pun::test::sine_wave(445.0, sample_rate, frames, 0.01));
+        Engine engine(pun::test::manual_pitch_cache({}, 0));
+        engine.prepare(rate, block);
+        auto snapshot = [&](pun::engine::PlayDirection d) {
+            auto s = pun::test::sampler_snapshot(sound, 100);
+            s->zone.direction = d;
+            return s;
+        };
+        for (const char* mode : {"forward", "reverse", "turning"}) {
+            const bool turning = std::string(mode) == "turning";
+            bool reversed = std::string(mode) == "reverse";
+            engine.publish(snapshot(reversed ? pun::engine::PlayDirection::reverse : pun::engine::PlayDirection::forward));
+            for (int v = 0; v < 64; ++v) {
+                (void)engine.push_command(Command::make_note_on(100, 0.5f)); // 64 voices on the root
+            }
+            // Untimed: 2 s in (turning: 15 s, mid-sound: when renders outrun
+            // housekeeping some publishes wait, flips merge and the position
+            // drifts a little).
+            for (int i = 0; i < (turning ? 5625 : 750); ++i) {
+                engine.render(outputs, 2, block);
+                Event e{};
+                while (engine.pop_event(e)) {
+                }
+            }
+            double mean = 1e300;
+            double worst = 1e300;
+            std::vector<double> times;
+            times.reserve(blocks * runs);
+            const pun::test::BenchmarkThreadScope scope;
+            for (int run = -1; run < runs; ++run) {
+                double total = 0.0;
+                double max = 0.0;
+                for (std::size_t b = 0; b < blocks; ++b) {
+                    if (turning && b % 2 == 0) { // published between blocks, off the timed region
+                        reversed = !reversed;
+                        engine.publish(snapshot(reversed ? pun::engine::PlayDirection::reverse
+                                                         : pun::engine::PlayDirection::forward));
+                    }
+                    const std::int64_t t0 = pun::test::bench_ticks();
+                    engine.render(outputs, 2, block);
+                    const double us = static_cast<double>(pun::test::bench_ticks() - t0) * tick_us;
+                    Event e{};
+                    while (engine.pop_event(e)) {
+                    }
+                    if (run >= 0) {
+                        total += us;
+                        max = std::max(max, us);
+                        times.push_back(us);
+                    }
+                }
+                if (run >= 0) {
+                    mean = std::min(mean, total / static_cast<double>(blocks));
+                    worst = std::min(worst, max);
+                }
+            }
+            CHECK(engine.voices().active_voices() == 64);
+            std::sort(times.begin(), times.end());
+            std::printf("%-10s %-10s %10.3f %10.3f %10.3f %7.2f%%\n", sample_rate == 48000.0 ? "48 kHz" : "44.1 kHz",
+                        mode, mean, pun::test::percentile_sorted(times, 0.999), worst, 100.0 * worst / budget_us);
+            (void)engine.push_command(Command::make_note_off(100));
+            for (int i = 0; i < 400; ++i) { // the releases end
+                engine.render(outputs, 2, block);
+                Event e{};
+                while (engine.pop_event(e)) {
+                }
+            }
+            CHECK(engine.voices().active_voices() == 0);
+        }
+    }
+}

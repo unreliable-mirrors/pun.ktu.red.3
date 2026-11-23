@@ -25,6 +25,11 @@
 
 namespace pun::engine {
 
+enum class PlayDirection : std::uint8_t {
+    forward,
+    reverse,
+};
+
 // One sample mapped to every key (ADR 0006, 0024, 0027). The root key (with
 // no fine tune) plays the sample as is, at
 //   rate = sample's sample rate / engine sample rate.
@@ -55,6 +60,12 @@ struct SamplerZone {
     // (Event key_not_cached) and not sounded. With one zone today, it is the
     // selected one.
     bool may_play_uncached = true;
+    // Playback direction (issue #16, ADR 0010): reverse starts at the shaped
+    // sound's last frame and runs to its first, for every key (root, cached
+    // copies read backwards, live). Changing it while notes sound turns them
+    // around where they are, with a short crossfade (VoicePool). Ping-pong
+    // comes with the loop (#22).
+    PlayDirection direction = PlayDirection::forward;
 };
 
 struct ProjectSnapshot {

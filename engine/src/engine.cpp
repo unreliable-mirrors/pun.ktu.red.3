@@ -35,6 +35,7 @@ Engine::Engine(const EngineConfig& config)
       held_capacity_(pool_.voice_count() + pool_.fade_slot_count() + 2),
       key_events_(64)
 {
+    voice_position_hz_ = config.voice_position_hz;
     held_ = std::make_unique<const ProjectSnapshot*[]>(held_capacity_);
     held_sets_ = std::make_unique<const PitchSet*[]>(held_capacity_);
     analyzer_ = std::make_unique<KeyAnalyzer>(
@@ -89,6 +90,10 @@ void Engine::prepare(double sample_rate, std::uint32_t max_block_size)
     beats_per_bar_.store(clock_->state().beats_per_bar, std::memory_order_relaxed);
     grid_beat_position_.store(clock_->grid().beat_position, std::memory_order_relaxed);
     posted_voice_count_ = 0;
+    voice_position_interval_ =
+        voice_position_hz_ > 0.0 ? std::max<std::int64_t>(1, std::llround(sample_rate / voice_position_hz_)) : 0;
+    next_voice_positions_ = 0;
+    posted_positions_ = 0;
     keys_not_cached_ = 0;
     take_arms_.assign(take_arms_.size(), TakeArm{});
     armed_count_ = 0;
@@ -563,6 +568,9 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
     const ProjectSnapshot* snapshot = acquire_snapshot();
     const PitchSet* pitches = acquire_pitch_set();
     const float gain = snapshot != nullptr ? snapshot->master_gain : 1.0f;
+    if (snapshot != nullptr) {
+        pool_.set_direction(snapshot->zone.direction); // a change turns sounding notes around (issue #16)
+    }
 
     clock_->begin_block(frames);
     drain_commands();
@@ -573,6 +581,7 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
     grid_beat_position_.store(clock_->grid().beat_position, std::memory_order_relaxed);
     post(Event::make_playhead(at_start.sample_position, at_start.beat_position, sample_time_));
     post_input_levels(inputs, in_channels, out_offset, frames);
+    post_voice_positions();
     const ListenSet* listen_set = listen_exchange_.acquire();
     listen_now_ = listen_set;
 
@@ -710,6 +719,37 @@ void Engine::post_voice_count(std::int64_t now) noexcept
         post(Event::make_voice_count(active, now));
     }
 }
+void Engine::post_voice_positions() noexcept
+{
+    if (voice_position_interval_ == 0 || sample_time_ < next_voice_positions_) {
+        return;
+    }
+    // The next round on the rate's grid after this block's start.
+    next_voice_positions_ = (sample_time_ / voice_position_interval_ + 1) * voice_position_interval_;
+    std::uint32_t count = 0;
+    for (std::size_t s = 0; s < pool_.voice_count(); ++s) {
+        count += pool_.info(s).stage != AmpEnvelope::Stage::idle ? 1u : 0u;
+    }
+    if (count == 0) {
+        if (posted_positions_ != 0) {
+            post(Event::make_voice_position(VoicePositionEvent{0.0, 0, 0, 0, 0, false}, sample_time_));
+        }
+        posted_positions_ = 0;
+        return;
+    }
+    std::uint16_t index = 0;
+    for (std::size_t s = 0; s < pool_.voice_count(); ++s) {
+        const VoiceInfo v = pool_.info(s);
+        if (v.stage == AmpEnvelope::Stage::idle) {
+            continue;
+        }
+        post(Event::make_voice_position(VoicePositionEvent{v.position, static_cast<std::uint16_t>(s), index++,
+                                                           static_cast<std::uint16_t>(count), v.note, v.rate < 0.0},
+                                        sample_time_));
+    }
+    posted_positions_ = count;
+}
+
 void Engine::drain_commands() noexcept
 {
     Command command{};

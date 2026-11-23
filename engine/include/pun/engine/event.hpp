@@ -36,6 +36,7 @@ enum class EventType : std::uint8_t {
     beat,           // a beat boundary of the bar grid, at its exact frame, playing or not (issue #19)
     take_armed,     // STOP armed, a beat of its countdown, or disarmed (issue #14)
     take,           // a take was kept, or nothing was (issue #14)
+    voice_position, // per sounding voice, at a fixed rate: where it reads in its sound (issue #16)
 };
 
 struct VoiceCountEvent {
@@ -138,6 +139,25 @@ struct TakeEvent {
     std::uint32_t padded_frames; // silence at its start (the buffer was not full yet)
 };
 
+// Where a sounding voice reads (issue #16), for the UI's playheads. The
+// engine reports every sounding voice in one round, at a fixed rate
+// (EngineConfig::voice_position_hz), at the first frame of the block in
+// which the round falls due: sample_time is that frame, `position` the
+// fractional frame of the zone's (shaped) sound the voice reads there.
+// Cached copies have the sound's length, so the position is one scale for
+// every key. A live voice reports the frame being heard, which lies outside
+// [0, frames) before its sound begins. The events of a round are numbered
+// index 0..count-1; a voice not in the latest round has ended. When the last
+// voice ends, one event with count 0 (and index 0) says so.
+struct VoicePositionEvent {
+    double position;
+    std::uint16_t voice; // the voice slot: a playhead's identity while the note sounds
+    std::uint16_t index;
+    std::uint16_t count;
+    std::uint8_t note;
+    bool reverse;        // playing towards the sound's start (as heard)
+};
+
 struct RootSetEvent {
     std::uint8_t note; // the note that became the root
 };
@@ -158,6 +178,7 @@ struct Event {
         BeatEvent beat;
         TakeArmEvent take_armed;
         TakeEvent take;
+        VoicePositionEvent voice_position;
     } payload;
 
     [[nodiscard]] static constexpr Event make_input_level(std::uint32_t channel, float peak,
@@ -242,6 +263,14 @@ struct Event {
     {
         Event e{EventType::take, sample_time, {}};
         e.payload.take = TakeEvent{track, result, static_cast<std::uint8_t>(bars), frames, padded_frames};
+        return e;
+    }
+
+    [[nodiscard]] static constexpr Event make_voice_position(const VoicePositionEvent& position,
+                                                             std::int64_t sample_time = 0) noexcept
+    {
+        Event e{EventType::voice_position, sample_time, {}};
+        e.payload.voice_position = position;
         return e;
     }
 

@@ -244,6 +244,16 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
     free_snap_.onClick = [this] { apply_shape(); };
     addAndMakeVisible(free_snap_);
 
+    // FWD / REV (issue #16): the zone's direction; sounding notes turn around.
+    direction_.setClickingTogglesState(true);
+    direction_.onClick = [this] {
+        const bool rev = direction_.getToggleState();
+        direction_.setButtonText(rev ? "REV" : "FWD");
+        sound_.zone.direction = rev ? engine::PlayDirection::reverse : engine::PlayDirection::forward;
+        engine_.publish(std::make_unique<engine::ProjectSnapshot>(sound_));
+    };
+    addAndMakeVisible(direction_);
+
     // The test sound with its source, as is, so its key is detected now.
     engine_.publish(std::make_unique<engine::ProjectSnapshot>(sound_));
 
@@ -316,6 +326,7 @@ void DeviceSetupComponent::resized()
         time_mode_.setBounds(row.removeFromLeft(100).reduced(2, 0));
         time_value_.setBounds(row.removeFromLeft(80).reduced(2, 0));
         free_snap_.setBounds(row.removeFromLeft(70).reduced(2, 0));
+        direction_.setBounds(row.removeFromLeft(60).reduced(2, 0));
     }
     area.removeFromBottom(8);
     meter_.setBounds(area.removeFromBottom(64));

@@ -20,6 +20,7 @@
 // Per engine block (render() splits a call into blocks of at most
 // max_block_size frames):
 //   1. pick up the latest snapshot (SnapshotExchange::acquire);
+//   1b. turn sounding voices to the zone's playback direction (issue #16);
 //   2. Clock::begin_block;
 //   3. drain the command queue into the schedule: a command popped in this
 //      block with sample_offset k is due at engine sample time
@@ -27,6 +28,9 @@
 //   4. post a playhead event (transport position at the block's first frame)
 //      and, when render() was given inputs, one input_level event per input
 //      channel (issue #5);
+//   4a. when a round falls due, one voice_position event per sounding voice
+//      (issue #16: at EngineConfig::voice_position_hz, at the block's first
+//      frame, before that frame's commands);
 //   4b. pick up the latest ListenSet (tracks, issue #13);
 //   5. render, splitting the block at every due command so each takes effect
 //      at exactly its sample; commands due at the same sample apply in queue
@@ -177,6 +181,11 @@ struct EngineConfig {
     // Live shifters for keys not cached yet (issue #9, ADR 0027), and their
     // settings (configured in prepare()).
     std::size_t live_shifters = VoicePool::default_live_shifters;
+    // Playheads (issue #16): rounds of voice_position events per second, one
+    // event per sounding voice each (64 voices at 100 Hz: 6400 events/s,
+    // ~107 per 60 Hz UI frame). 0: none. Rounds fall on block starts, so
+    // they are at most one block apart from the rate's grid.
+    double voice_position_hz = 100.0;
     PitchShifterSettings pitch_shifter;
     // The pitch cache (issue #9, ADR 0027): background thread, range, render
     // quality.
@@ -477,6 +486,7 @@ private:
     const PitchSet* acquire_pitch_set() noexcept;
     void retire_unused_snapshots() noexcept;
     void post_voice_count(std::int64_t now) noexcept;
+    void post_voice_positions() noexcept;
     void post(const Event& event) noexcept;
     void post_transport(std::int64_t now) noexcept;
     // Advances the clock over [pos, end) of the block, split at each grid
@@ -597,6 +607,10 @@ private:
     std::size_t held_sets_count_ = 0;
     std::uint64_t keys_not_cached_ = 0;
     std::uint32_t posted_voice_count_ = 0;
+    double voice_position_hz_ = 0.0;
+    std::int64_t voice_position_interval_ = 0; // frames between rounds (0: off)
+    std::int64_t next_voice_positions_ = 0;    // engine sample time the next round falls due
+    std::uint32_t posted_positions_ = 0;       // voices in the last round
 
     std::vector<float> mix_left_;  // one block of stereo mix, sized in prepare()
     std::vector<float> mix_right_;
