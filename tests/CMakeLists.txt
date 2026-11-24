@@ -207,6 +207,8 @@ if(TARGET ui_model AND TARGET ui_controls)
         fast/text_cache_test.cpp
         fast/top_bar_test.cpp
         fast/top_bar_ui_test.cpp
+        fast/track_fx_tab_test.cpp
+        fast/track_fx_tab_ui_test.cpp
         fast/tracks_row_test.cpp
         fast/tracks_row_ui_test.cpp
         fast/view_model_test.cpp

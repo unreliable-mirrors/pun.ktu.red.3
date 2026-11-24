@@ -71,7 +71,8 @@ TEST_CASE("view state: MAIN, its CLIP latch, GR, returns and an FX slot meter")
     REQUIRE(s.master.peak[0] == 1.2f); // GR is not a peak
     (void)fold_event(s, Event::make_meter(MeterEvent::return_b_channel, 0.1f, 0.2f));
     REQUIRE(s.master.return_peak[1][1] == 0.2f);
-    REQUIRE(fold_event(s, Event::make_meter(1, 0.7f, 0.7f, 0, 2)) == pun::ui::dirty_none); // FX slot 2: later
+    REQUIRE(fold_event(s, Event::make_meter(1, 0.7f, 0.7f, 0, 2)) == pun::ui::dirty_meters); // FX slot 2 (issue #86)
+    REQUIRE(s.tracks[1].fx_peak[2][0] == 0.7f);
     REQUIRE(s.tracks[1].out_peak[0] == 0.0f);
     (void)fold_event(s, Event::make_meter(1, 4.5f, 1.0f, 0, MeterEvent::compressor_gr));
     REQUIRE(s.tracks[1].comp_gr_db == 4.5f);

@@ -110,6 +110,9 @@ public:
     // after modulation (a line), and the MIDI learn tag.
     void set_modulation(std::vector<ui::ModBracket> brackets, std::optional<float> modulated_normal);
     void set_learn(ui::LearnTag tag);
+    // Issue #86: the readout where format_value would not say it (1/16T, -INF,
+    // L40); unset: format_value.
+    void set_format(std::function<juce::String(float value)> format);
 
     // The gallery draws the dragged state without a pointer.
     void set_force_dragging(bool on);
@@ -139,6 +142,7 @@ protected:
     std::vector<ui::ModBracket> brackets_;
     std::optional<float> modulated_;
     ui::LearnTag learn_;
+    std::function<juce::String(float)> format_;
 
 private:
     void apply_normal(float normal);

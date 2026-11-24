@@ -1,0 +1,1431 @@
+#include "TrackFx.h"
+
+#include "TextCache.h"
+#include "Theme.h"
+
+#include <algorithm>
+#include <cmath>
+
+namespace pun::app {
+
+namespace {
+
+using engine::EffectType;
+using ui::EndCtl;
+using ui::TfxCtlKind;
+using Mode = ui::TrackFxUi::Mode;
+using Kind = TfxPart::Kind;
+
+juce::String str(const std::string& s)
+{
+    return juce::String(juce::CharPointer_UTF8(s.data()), s.size());
+}
+
+juce::String str(std::string_view s)
+{
+    return juce::String(juce::CharPointer_UTF8(s.data()), s.size());
+}
+
+juce::Rectangle<int> to_juce(const ui::Rect& r)
+{
+    return {r.x, r.y, r.w, r.h};
+}
+
+void no_focus(juce::Component& c)
+{
+    c.setWantsKeyboardFocus(false);
+    c.setMouseClickGrabsKeyboardFocus(false);
+}
+
+void place(juce::Component& c, const ui::Rect& r, bool visible)
+{
+    c.setBounds(to_juce(r));
+    c.setVisible(visible && !r.empty());
+}
+
+// A 1 px dashed frame of filled rectangles (no path stroking: cheap on every
+// renderer).
+void dashed_rect(juce::Graphics& g, juce::Rectangle<int> r, int on, int off)
+{
+    juce::RectangleList<int> dashes;
+    for (int x = r.getX(); x < r.getRight(); x += on + off) {
+        const int w = std::min(on, r.getRight() - x);
+        dashes.addWithoutMerging({x, r.getY(), w, 1});
+        dashes.addWithoutMerging({x, r.getBottom() - 1, w, 1});
+    }
+    for (int y = r.getY() + on + off; y < r.getBottom() - 1; y += on + off) {
+        const int h = std::min(on, r.getBottom() - 1 - y);
+        dashes.addWithoutMerging({r.getX(), y, 1, h});
+        dashes.addWithoutMerging({r.getRight() - 1, y, 1, h});
+    }
+    g.fillRectList(dashes);
+}
+
+// The learn tag at a part's bottom right, and the 3 px frame of the one
+// waiting for a MIDI control (as the MIDI FX row's, 0052).
+void learn_box(juce::Graphics& g, juce::Rectangle<int> r, const juce::String& tag, bool target)
+{
+    if (target) {
+        g.setColour(theme::lavender);
+        g.drawRect(r, 3);
+    }
+    const juce::String label = tag.isNotEmpty() ? tag : juce::String("+ LEARN");
+    const int w = std::min(r.getWidth() - 4, 7 * label.length() + 6);
+    const juce::Rectangle<int> box(r.getRight() - w - 2, r.getBottom() - 15, w, 13);
+    g.setFont(theme::font(10.0f));
+    g.setColour(tag.isNotEmpty() ? theme::lavender : theme::background);
+    g.fillRect(box);
+    if (tag.isEmpty()) {
+        g.setColour(theme::lavender);
+        g.drawRect(box, 1);
+    }
+    text_cache::draw(g, label, box, juce::Justification::centred, false,
+                     tag.isNotEmpty() ? theme::background : theme::lavender);
+}
+
+// A curve through 0..1 values across `r` (1 the top).
+juce::Path curve_path(const std::vector<float>& ys, juce::Rectangle<float> r)
+{
+    juce::Path p;
+    const auto n = ys.size();
+    for (std::size_t i = 0; i < n; ++i) {
+        const float x = r.getX() + r.getWidth() * static_cast<float>(i) / static_cast<float>(std::max<std::size_t>(1, n - 1));
+        const float y = r.getBottom() - r.getHeight() * ys[i];
+        if (i == 0) {
+            p.startNewSubPath(x, y);
+        } else {
+            p.lineTo(x, y);
+        }
+    }
+    return p;
+}
+
+void draw_picture(juce::Graphics& g, const ui::FxPicture& pic, juce::Rectangle<int> r, juce::Colour c)
+{
+    g.setFont(theme::font(11.0f));
+    text_cache::draw(g, str(pic.caption), r.removeFromTop(14), juce::Justification::centredLeft, true, c);
+    r.removeFromTop(2);
+    g.setColour(theme::dim(c));
+    g.drawRect(r, 1);
+    const auto box = r.reduced(3).toFloat();
+    if (!pic.b.empty()) {
+        juce::Path dashed;
+        const float dashes[] = {4.0f, 3.0f};
+        juce::PathStrokeType(1.0f).createDashedStroke(dashed, curve_path(pic.b, box), dashes, 2);
+        g.setColour(theme::dim(c));
+        g.fillPath(dashed);
+    }
+    if (!pic.a.empty()) {
+        g.setColour(c);
+        g.strokePath(curve_path(pic.a, box), juce::PathStrokeType(2.0f));
+    }
+}
+
+// The levels of a vertical segment meter: `segs` segments, the top two red
+// above 0 dB.
+void vertical_meter(juce::Graphics& g, juce::Rectangle<int> r, float peak, juce::Colour c)
+{
+    const int segs = std::max(6, r.getHeight() / 9);
+    const int normal = segs - 2;
+    const int lit = juce::roundToInt(ui::meter_fill(peak) * static_cast<float>(normal));
+    const bool over = peak > 1.0f;
+    const float h = static_cast<float>(r.getHeight()) / static_cast<float>(segs);
+    for (int i = 0; i < segs; ++i) {
+        const auto seg = juce::Rectangle<float>(static_cast<float>(r.getX()), r.getBottom() - (static_cast<float>(i) + 1.0f) * h,
+                                                static_cast<float>(r.getWidth()), h - 2.0f);
+        const bool red = i >= normal;
+        const bool on = red ? over : i < lit;
+        if (on) {
+            g.setColour(red ? theme::alarm : c);
+            g.fillRect(seg);
+        } else {
+            g.setColour(theme::dim(red ? theme::alarm : c).withMultipliedAlpha(0.6f));
+            g.drawRect(seg, 1.0f);
+        }
+    }
+}
+
+juce::String slot_label(std::size_t slot, EffectType type)
+{
+    return juce::String(static_cast<int>(slot) + 1).paddedLeft('0', 2) + " " + str(ui::track_fx_name(type));
+}
+
+juce::String dot_j()
+{
+    return juce::String(juce::CharPointer_UTF8(" · "));
+}
+
+constexpr std::array<const char*, ui::track_fx_edit_count> edit_names{"\xe2\x97\x80 MOVE", "MOVE \xe2\x96\xb6",
+                                                                       "DUPLICATE", "REPLACE"};
+
+} // namespace
+
+// ---------------------------------------------------------------------------
+// TfxPart
+
+TfxPart::TfxPart(TrackFxComponent& owner, Kind kind, int index) : owner_(owner), kind_(kind), index_(index)
+{
+    setOpaque(true);
+}
+
+void TfxPart::paint(juce::Graphics& g)
+{
+    if (kind_ != Kind::picture && kind_ != Kind::comp_curve) {
+        owner_.paint_part(g, *this);
+        return;
+    }
+    // The live pictures are curves (paths, a dashed one): drawn once into an
+    // image per look and size, then drawn as one image (as text_cache does
+    // for strings, 0110).
+    const float scale = g.getInternalContext().getPhysicalPixelScaleFactor();
+    const int w = juce::roundToInt(static_cast<float>(getWidth()) * scale);
+    const int h = juce::roundToInt(static_cast<float>(getHeight()) * scale);
+    if (w <= 0 || h <= 0) {
+        return;
+    }
+    if (image_.isNull() || image_look_ != look_ || image_.getWidth() != w || image_.getHeight() != h) {
+        image_ = juce::Image(juce::Image::ARGB, w, h, true, juce::SoftwareImageType());
+        juce::Graphics ig(image_);
+        ig.addTransform(juce::AffineTransform::scale(scale));
+        owner_.paint_part(ig, *this);
+        image_look_ = look_;
+    }
+    g.drawImage(image_, getLocalBounds().toFloat());
+}
+
+void TfxPart::set_look(const juce::String& look)
+{
+    if (look != look_) {
+        look_ = look;
+        repaint();
+    }
+}
+
+void TfxPart::pointer_up(const juce::MouseEvent& e, ui::PressGesture::Release release)
+{
+    owner_.part_released(*this, release, e.getPosition());
+}
+
+// ---------------------------------------------------------------------------
+// The tab
+
+TrackFxComponent::TrackFxComponent(ui::ViewModel& model) : model_(model), colour_(theme::green)
+{
+    no_focus(*this);
+    setOpaque(true);
+    const auto make = [this](Kind kind, int index = 0) {
+        auto p = std::make_unique<TfxPart>(*this, kind, index);
+        addChildComponent(*p);
+        return p;
+    };
+    chain_ = make(Kind::chain);
+    info_ = make(Kind::info);
+    height_tile_ = make(Kind::height);
+    for (std::size_t i = 0; i < ui::track_fx_slots; ++i) {
+        slots_[i] = make(Kind::slot, static_cast<int>(i));
+        slots_[i]->on_edit = [this, i] { part_long_pressed(*slots_[i]); };
+        pictures_[i] = make(Kind::picture, static_cast<int>(i));
+        pictures_[i]->setInterceptsMouseClicks(false, false);
+    }
+    add_title_ = make(Kind::add_title);
+    for (std::size_t k = 0; k < picks_.size(); ++k) {
+        picks_[k] = make(Kind::pick, static_cast<int>(k));
+    }
+    cancel_ = make(Kind::cancel);
+    comp_on_ = make(Kind::comp_on);
+    comp_head_ = make(Kind::comp_head);
+    comp_gr_ = make(Kind::comp_gr);
+    comp_curve_ = make(Kind::comp_curve);
+    meter_ = make(Kind::meter);
+    clip_ = make(Kind::clip);
+    history_ = make(Kind::history);
+    mute_ = make(Kind::mute);
+    cue_ = make(Kind::cue);
+    sends_ = make(Kind::sends);
+    master_ = make(Kind::master);
+    for (auto* p : {info_.get(), comp_head_.get(), comp_gr_.get(), comp_curve_.get(), history_.get(), sends_.get()}) {
+        p->setInterceptsMouseClicks(false, false);
+    }
+
+    // The channel end's knobs.
+    for (std::size_t c = 0; c < ui::end_ctl_count; ++c) {
+        const auto ctl = static_cast<EndCtl>(c);
+        const auto spec = ui::end_ctl_value_spec(ctl);
+        std::unique_ptr<ValueControl> knob;
+        if (ctl == EndCtl::level) {
+            knob = std::make_unique<SliderKnob>(str(ui::end_ctl_label(ctl)), spec, 0.0f, SliderKnob::Orientation::vertical);
+            static_cast<SliderKnob&>(*knob).set_notch(ui::to_normal(spec, 0.0f));
+        } else if (ctl == EndCtl::pan) {
+            knob = std::make_unique<SliderKnob>(str(ui::end_ctl_label(ctl)), spec, 0.0f, SliderKnob::Orientation::horizontal);
+        } else {
+            knob = std::make_unique<TileKnob>(str(ui::end_ctl_label(ctl)), spec, spec.def);
+        }
+        knob->set_format([ctl](float v) {
+            const auto t = ui::end_ctl_value_text(ctl, v);
+            return t ? str(*t) : str(ui::format_value(ui::end_ctl_value_spec(ctl), v));
+        });
+        knob->on_change = [this, ctl](float v) { set_end_value(track(), ctl, v); };
+        addChildComponent(*knob);
+        end_[c] = std::move(knob);
+    }
+    {
+        const auto spec = ui::end_ctl_value_spec(EndCtl::level);
+        level_folded_ = std::make_unique<SliderKnob>("Level", spec, 0.0f, SliderKnob::Orientation::horizontal);
+        level_folded_->set_notch(ui::to_normal(spec, 0.0f));
+        level_folded_->set_format([](float v) { return str(*ui::end_ctl_value_text(EndCtl::level, v)); });
+        level_folded_->on_change = [this](float v) { set_end_value(track(), EndCtl::level, v); };
+        addChildComponent(*level_folded_);
+    }
+    comp_auto_ = std::make_unique<ChoiceTile>("Auto", juce::StringArray{"OFF", "ON"});
+    comp_auto_->on_change = [this](int index) {
+        (void)model_.set_track_comp_auto(track(), index == 1);
+        after_change();
+    };
+    addChildComponent(*comp_auto_);
+    for (std::size_t s = 0; s < 2; ++s) {
+        send_tap_[s] = std::make_unique<ChoiceTile>(s == 0 ? "Tap A" : "Tap B", juce::StringArray{"POST", "PRE"});
+        send_tap_[s]->on_change = [this, s](int index) {
+            (void)model_.set_track_send_tap(track(), s, index == 1 ? engine::SendTap::pre : engine::SendTap::post);
+            after_change();
+        };
+        addChildComponent(*send_tap_[s]);
+    }
+
+    juce::StringArray actions;
+    for (const auto* n : edit_names) {
+        actions.add(juce::String(juce::CharPointer_UTF8(n)));
+    }
+    strip_.set_actions(actions);
+    strip_.on_action = [this](int a) { edit_action(a); };
+    strip_.on_delete = [this] {
+        if (model_.remove_track_fx(track(), ui_.strip_slot())) {
+            ui_.removed();
+        }
+        after_change();
+    };
+    strip_.on_done = [this] {
+        ui_.back();
+        after_change();
+    };
+    addChildComponent(strip_);
+}
+
+TrackFxComponent::~TrackFxComponent() = default;
+
+TfxPart& TrackFxComponent::part(Kind kind, int index) noexcept
+{
+    const auto i = static_cast<std::size_t>(std::clamp(index, 0, 3));
+    switch (kind) {
+    case Kind::chain: return *chain_;
+    case Kind::info: return *info_;
+    case Kind::height: return *height_tile_;
+    case Kind::slot: return *slots_[i];
+    case Kind::picture: return *pictures_[i];
+    case Kind::pick: return *picks_[i];
+    case Kind::cancel: return *cancel_;
+    case Kind::add_title: return *add_title_;
+    case Kind::comp_on: return *comp_on_;
+    case Kind::comp_head: return *comp_head_;
+    case Kind::comp_gr: return *comp_gr_;
+    case Kind::comp_curve: return *comp_curve_;
+    case Kind::meter: return *meter_;
+    case Kind::clip: return *clip_;
+    case Kind::history: return *history_;
+    case Kind::mute: return *mute_;
+    case Kind::cue: return *cue_;
+    case Kind::sends: return *sends_;
+    case Kind::master: break;
+    }
+    return *master_;
+}
+
+Control* TrackFxComponent::slot_control(std::size_t slot, std::size_t ctl) const noexcept
+{
+    if (slot >= ui::track_fx_slots || ctl >= slot_controls_[slot].controls.size()) {
+        return nullptr;
+    }
+    return slot_controls_[slot].controls[ctl].get();
+}
+
+Control* TrackFxComponent::end_control(EndCtl ctl) const noexcept
+{
+    if (ctl == EndCtl::level && height_ == ui::BottomHeight::folded) {
+        return level_folded_.get();
+    }
+    return static_cast<std::size_t>(ctl) < end_.size() ? end_[static_cast<std::size_t>(ctl)].get() : nullptr;
+}
+
+std::size_t TrackFxComponent::track() const noexcept
+{
+    const auto t = view().track;
+    return t < ui::max_tracks ? t : model_.state().selected;
+}
+
+void TrackFxComponent::set_mapping(const engine::Mapping* mapping)
+{
+    mapping_ = mapping;
+    learn_key_.clear();
+}
+
+void TrackFxComponent::set_colour(juce::Colour colour)
+{
+    if (colour == colour_) {
+        return;
+    }
+    colour_ = colour;
+    for (auto& sc : slot_controls_) {
+        for (auto& c : sc.controls) {
+            c->set_colour(colour);
+        }
+    }
+    for (auto& k : end_) {
+        k->set_colour(colour);
+    }
+    for (Control* c : std::initializer_list<Control*>{level_folded_.get(), comp_auto_.get(), send_tap_[0].get(),
+                                                       send_tap_[1].get(), &strip_.done_button(), &strip_.delete_button()}) {
+        c->set_colour(colour);
+    }
+    laid_key_.clear(); // the strip takes the colour again
+    repaint();
+    if (isVisible()) {
+        after_change();
+    }
+}
+
+void TrackFxComponent::set_height(ui::BottomHeight height)
+{
+    if (height != height_) {
+        height_ = height;
+        laid_key_.clear();
+        if (isVisible()) {
+            after_change();
+        }
+    }
+}
+
+void TrackFxComponent::set_track_label(const juce::String& label)
+{
+    if (label != track_label_) {
+        track_label_ = label;
+        info_->set_look({}); // the info line repaints with the look below
+    }
+}
+
+void TrackFxComponent::show_demo(const ui::TrackFxDemo& demo)
+{
+    if (demo.mode == Mode::add) {
+        ui_.tap_add(demo.strip);
+    } else if (demo.mode == Mode::edit || demo.mode == Mode::replace) {
+        ui_.long_press(demo.strip);
+        if (demo.mode == Mode::replace) {
+            ui_.replace();
+        }
+    }
+    after_change();
+}
+
+void TrackFxComponent::visibilityChanged()
+{
+    if (isVisible()) {
+        after_change();
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Per frame
+
+void TrackFxComponent::tick(std::uint32_t, double)
+{
+    if (isVisible()) {
+        after_change();
+    }
+}
+
+void TrackFxComponent::after_change()
+{
+    const auto& v = view();
+    ui_.validate(v.chain);
+    juce::String key;
+    key << getWidth() << "x" << static_cast<int>(height_) << "|" << static_cast<int>(ui_.mode()) << "|"
+        << static_cast<int>(ui_.strip_slot()) << "|" << static_cast<int>(colour_.getARGB());
+    for (const auto& s : v.chain.slots) {
+        key << "|" << static_cast<int>(s.type);
+    }
+    if (key != laid_key_) {
+        laid_key_ = key;
+        apply_layout();
+        refresh(true);
+    } else {
+        refresh(false);
+    }
+    const auto lk = learn_key();
+    if (lk != learn_key_) {
+        learn_key_ = lk;
+        apply_learn_mode();
+        repaint();
+    }
+}
+
+void TrackFxComponent::resized()
+{
+    laid_key_.clear();
+    if (isVisible()) {
+        after_change();
+    }
+}
+
+void TrackFxComponent::rebuild_slot(std::size_t slot)
+{
+    auto& sc = slot_controls_[slot];
+    for (auto& c : sc.controls) {
+        removeChildComponent(c.get());
+    }
+    sc.controls.clear();
+    sc.shown.clear();
+    sc.type = view().chain.slots[slot].type;
+    const auto specs = ui::track_fx_controls(sc.type);
+    for (std::size_t i = 0; i < specs.size(); ++i) {
+        const auto& s = specs[i];
+        std::unique_ptr<Control> c;
+        if (s.kind == TfxCtlKind::choice) {
+            juce::StringArray choices;
+            for (const auto& ch : ui::track_fx_ctl_choices(sc.type, i)) {
+                choices.add(str(ch));
+            }
+            auto tile = std::make_unique<ChoiceTile>(str(s.label), choices);
+            tile->on_change = [this, slot, i](int index) {
+                write(track(), slot, ui::track_fx_set_choice(view().chain.slots[slot], i, index));
+                after_change();
+            };
+            c = std::move(tile);
+        } else {
+            auto knob = std::make_unique<TileKnob>(str(s.label), ui::track_fx_ctl_value_spec(view().chain.slots[slot], i), 0.0f);
+            knob->on_change = [this, slot, i](float value) {
+                write(track(), slot, ui::track_fx_set_value(view().chain.slots[slot], i, value));
+                after_change();
+            };
+            knob->set_format([this, slot, i](float value) {
+                const auto& st = view().chain.slots[slot];
+                if (const auto t = ui::track_fx_value_text(st, i, value, view().sample_rate)) {
+                    return str(*t);
+                }
+                return str(ui::format_value(ui::track_fx_ctl_value_spec(st, i), value));
+            });
+            c = std::move(knob);
+        }
+        c->set_colour(colour_);
+        c->setInterceptsMouseClicks(!learning(), !learning());
+        addChildComponent(*c);
+        sc.controls.push_back(std::move(c));
+    }
+    sc.shown.assign(sc.controls.size(), ui::TfxCtlState{-1, -1.0e9f, false});
+    // The strip stays on top.
+    strip_.toFront(false);
+}
+
+void TrackFxComponent::apply_layout()
+{
+    const auto& v = view();
+    layout_ = ui::layout_track_fx(getWidth(), height_);
+    const bool folded = height_ == ui::BottomHeight::folded;
+    const bool grown = height_ == ui::BottomHeight::grown;
+    const auto mode = ui_.mode();
+    const bool slots = mode == Mode::slots;
+    const bool add = mode == Mode::add || mode == Mode::replace;
+    const bool edit = mode == Mode::edit;
+
+    place(*chain_, layout_.chain, true);
+    place(*info_, layout_.info, !folded);
+    place(*height_tile_, layout_.height_tile, true);
+
+    for (std::size_t i = 0; i < ui::track_fx_slots; ++i) {
+        const auto type = v.chain.slots[i].type;
+        if (type != slot_controls_[i].type) {
+            rebuild_slot(i);
+        }
+        auto& sc = slot_controls_[i];
+        sc.layout = ui::layout_track_fx_slot(layout_.slots[i], type, height_);
+        const bool filled = type != EffectType::none;
+        ui::Rect head = layout_.slots[i];
+        if (filled) {
+            head.h = sc.layout.on.h;
+        }
+        place(*slots_[i], head, slots);
+        const auto specs = ui::track_fx_controls(type);
+        for (std::size_t k = 0; k < sc.controls.size() && k < specs.size(); ++k) {
+            place(*sc.controls[k], sc.layout.controls[k], slots && !folded);
+            const bool compact = !specs[k].compact.empty() && sc.layout.controls[k].w < 100;
+            sc.controls[k]->set_label(str(compact ? specs[k].compact : specs[k].label));
+        }
+        place(*pictures_[i], sc.layout.picture, slots && grown && filled);
+    }
+
+    // The add and edit strips: across the slots and the channel end.
+    // Folded: 56 of the row's 64 px, so its buttons stay 44 px or more.
+    const ui::Rect strip_area{layout_.slots_area.x, folded ? 4 : layout_.slots_area.y,
+                              layout_.end.right() - layout_.slots_area.x, folded ? 56 : std::min(layout_.slots_area.h, 72)};
+    add_layout_ = ui::layout_track_fx_add(strip_area);
+    place(*add_title_, add_layout_.title, add);
+    for (std::size_t k = 0; k < picks_.size(); ++k) {
+        place(*picks_[k], add_layout_.types[k], add);
+    }
+    place(*cancel_, add_layout_.cancel, add);
+    if (edit) {
+        const auto slot = ui_.strip_slot();
+        strip_.set_target(slot_label(slot, v.chain.slots[slot].type), colour_);
+        const auto available = ui::track_fx_edit_available(v.chain, slot);
+        for (std::size_t a = 0; a < ui::track_fx_edit_count; ++a) {
+            if (auto* b = strip_.action(static_cast<int>(a))) {
+                b->set_unavailable(str(available[a]));
+            }
+        }
+    }
+    place(strip_, strip_area, edit);
+
+    // The channel end.
+    place(*comp_on_, layout_.comp_on, slots);
+    place(*comp_head_, layout_.comp_head, slots);
+    place(*comp_gr_, layout_.comp_gr, slots);
+    place(*comp_curve_, layout_.comp_curve, slots && grown);
+    place(*meter_, layout_.meter, slots);
+    place(*clip_, layout_.clip, slots && !folded);
+    place(*history_, layout_.history, slots && grown);
+    place(*mute_, layout_.mute, slots);
+    place(*cue_, layout_.cue, slots);
+    place(*sends_, layout_.sends_text, slots);
+    place(*master_, layout_.master, slots && grown);
+    for (std::size_t c = 0; c < ui::end_ctl_count; ++c) {
+        place(*end_[c], layout_.ctl[c], slots && !folded);
+        // Whole labels from 56 px; "Thr", "Atk", "A Dly" on a 44 px tile.
+        end_[c]->set_label(str(ui::end_ctl_label(static_cast<EndCtl>(c), layout_.ctl[c].w < 56)));
+    }
+    place(*level_folded_, layout_.ctl[static_cast<std::size_t>(EndCtl::level)], slots && folded);
+    place(*comp_auto_, layout_.comp_auto, slots && !folded);
+    for (std::size_t s = 0; s < 2; ++s) {
+        place(*send_tap_[s], layout_.send_tap[s], slots && !folded);
+    }
+    build_hits();
+    repaint();
+}
+
+juce::String TrackFxComponent::look_of(const TfxPart& part) const
+{
+    const auto& v = view();
+    const auto t = track();
+    const auto& tv = model_.state().tracks[t % ui::max_tracks];
+    juce::String k;
+    k << static_cast<int>(colour_.getARGB()) << "|" << part.getWidth() << "x" << part.getHeight() << "|";
+    switch (part.kind()) {
+    case Kind::chain: k << (v.chain.bypass ? "bypass" : "on") << static_cast<int>(ui::track_fx_count(v.chain)); break;
+    case Kind::info: k << track_label_ << static_cast<int>(ui::track_fx_count(v.chain)); break;
+    case Kind::height: k << static_cast<int>(height_); break;
+    case Kind::slot: {
+        const auto i = static_cast<std::size_t>(part.index());
+        const auto& l = looks_[i];
+        k << (l.empty ? "empty" : "fx") << "|" << str(l.name) << "|" << str(l.summary) << "|" << (l.on ? 1 : 0)
+          << (l.bypassed ? 1 : 0) << "|" << l.meter.lit << (l.meter.over ? "!" : "") << "|"
+          << static_cast<int>(ui::track_fx_count(v.chain)) << static_cast<int>(height_);
+        break;
+    }
+    case Kind::picture: {
+        const auto& s = v.chain.slots[static_cast<std::size_t>(part.index())];
+        k << static_cast<int>(s.type) << (s.on ? 1 : 0) << (v.chain.bypass ? 1 : 0) << "|" << s.mix;
+        for (const float p : s.params.values) {
+            k << "," << p;
+        }
+        break;
+    }
+    case Kind::pick:
+    case Kind::cancel: break;
+    case Kind::add_title: k << static_cast<int>(ui_.mode()) << static_cast<int>(ui_.strip_slot())
+                            << static_cast<int>(v.chain.slots[ui_.strip_slot()].type); break;
+    case Kind::comp_on: k << (v.comp.on ? 1 : 0) << static_cast<int>(height_); break;
+    case Kind::comp_head:
+        k << str(ui::comp_summary(v.comp)) << "|" << juce::roundToInt(tv.comp_gr_db * 10.0f);
+        break;
+    case Kind::comp_gr: k << (v.comp.on ? 1 : 0) << juce::roundToInt(std::min(tv.comp_gr_db, 24.0f) * 4.0f); break;
+    case Kind::comp_curve:
+        k << (v.comp.on ? 1 : 0) << v.comp.makeup_applied_db;
+        for (const float p : v.comp.params) {
+            k << "," << p;
+        }
+        break;
+    case Kind::meter: {
+        const int segs = std::max(6, part.getHeight() / 9) - 2;
+        k << juce::roundToInt(ui::meter_fill(tv.out_peak[0]) * static_cast<float>(segs)) << ","
+          << juce::roundToInt(ui::meter_fill(tv.out_peak[1]) * static_cast<float>(segs)) << ","
+          << (tv.out_peak[0] > 1.0f ? 1 : 0) << (tv.out_peak[1] > 1.0f ? 1 : 0) << (tv.clip_latched ? 1 : 0)
+          << (v.channel.mute ? 1 : 0);
+        if (height_ == ui::BottomHeight::folded) {
+            k << str(ui::peak_text(tv.bar_peaks.back()));
+        }
+        break;
+    }
+    case Kind::clip: k << (tv.clip_latched ? "clip" : "") << str(ui::peak_text(tv.bar_peaks.back())); break;
+    case Kind::history:
+        for (const float p : tv.bar_peaks) {
+            k << juce::roundToInt(ui::meter_fill(p) * 40.0f) << (p > 1.0f ? "!" : "") << ",";
+        }
+        break;
+    case Kind::mute: k << (v.channel.mute ? 1 : 0); break;
+    case Kind::cue: k << (v.cue ? 1 : 0) << (v.cue_live ? 1 : 0); break;
+    case Kind::sends:
+        k << (v.cue ? 1 : 0) << (v.channel.mute ? 1 : 0) << static_cast<int>(height_) << "|"
+          << str(ui::send_amount_text(v.sends.amount_db[0])) << str(ui::send_amount_text(v.sends.amount_db[1]))
+          << (v.sends.tap[0] == engine::SendTap::pre ? "P" : "") << (v.sends.tap[1] == engine::SendTap::pre ? "P" : "");
+        if (height_ == ui::BottomHeight::grown) {
+            k << (v.delay.on ? 1 : 0) << v.delay.time_ms << (v.reverb.on ? 1 : 0) << v.reverb.params[1] << str(std::string(v.delay.division_name));
+        }
+        break;
+    case Kind::master: break;
+    }
+    return k;
+}
+
+void TrackFxComponent::refresh(bool force)
+{
+    const auto& v = view();
+    const auto t = track();
+    const auto& tv = model_.state().tracks[t % ui::max_tracks];
+    for (std::size_t i = 0; i < ui::track_fx_slots; ++i) {
+        looks_[i] = ui::track_fx_slot_look(i, v.chain.slots[i], v.chain.bypass, tv.fx_peak[i], v.sample_rate);
+    }
+    for (auto* p : {chain_.get(), info_.get(), height_tile_.get(), add_title_.get(), comp_on_.get(), comp_head_.get(),
+                    comp_gr_.get(), comp_curve_.get(), meter_.get(), clip_.get(), history_.get(), mute_.get(), cue_.get(),
+                    sends_.get(), master_.get(), cancel_.get()}) {
+        if (p->isVisible()) {
+            p->set_look(look_of(*p));
+        }
+    }
+    for (std::size_t i = 0; i < ui::track_fx_slots; ++i) {
+        if (slots_[i]->isVisible()) {
+            slots_[i]->set_look(look_of(*slots_[i]));
+        }
+        if (pictures_[i]->isVisible()) {
+            pictures_[i]->set_look(look_of(*pictures_[i]));
+        }
+    }
+    for (auto& p : picks_) {
+        if (p->isVisible()) {
+            p->set_look(look_of(*p));
+        }
+    }
+
+    // The slots' controls.
+    for (std::size_t i = 0; i < ui::track_fx_slots; ++i) {
+        auto& sc = slot_controls_[i];
+        const auto& st = v.chain.slots[i];
+        const auto specs = ui::track_fx_controls(sc.type);
+        const bool dim = !st.on || v.chain.bypass;
+        for (std::size_t k = 0; k < sc.controls.size() && k < specs.size(); ++k) {
+            auto* c = sc.controls[k].get();
+            c->set_dim(dim);
+            const auto s = ui::track_fx_ctl_state(st, k);
+            if (!force && s == sc.shown[k]) {
+                continue;
+            }
+            if (specs[k].kind == TfxCtlKind::choice) {
+                static_cast<ChoiceTile*>(c)->set_index(s.index);
+            } else {
+                auto* knob = static_cast<ValueControl*>(c);
+                const auto spec = ui::track_fx_ctl_value_spec(st, k);
+                if (spec.min != knob->spec().min || spec.max != knob->spec().max || spec.unit != knob->spec().unit) {
+                    knob->set_spec(spec); // TREMOLO's Rate: synced steps or FREE Hz
+                }
+                if (!knob->dragging()) {
+                    knob->set_value(s.value);
+                    knob->repaint(); // the readout may change with the settings (the bitcrusher's rate)
+                }
+            }
+            sc.shown[k] = s;
+        }
+    }
+
+    // The channel end's controls.
+    const auto set_knob = [&](EndCtl ctl, float value, bool dim) {
+        const auto c = static_cast<std::size_t>(ctl);
+        end_[c]->set_dim(dim);
+        if (!end_[c]->dragging() && (force || value != end_shown_[c])) {
+            end_[c]->set_value(value);
+            end_shown_[c] = value;
+        }
+    };
+    const auto& cp = v.comp.params;
+    const bool comp_dim = !v.comp.on;
+    set_knob(EndCtl::comp_thresh, cp[static_cast<std::size_t>(engine::CompParam::threshold)], comp_dim);
+    set_knob(EndCtl::comp_ratio, cp[static_cast<std::size_t>(engine::CompParam::ratio)], comp_dim);
+    set_knob(EndCtl::comp_makeup, v.comp.auto_makeup ? v.comp.makeup_applied_db : cp[static_cast<std::size_t>(engine::CompParam::makeup)],
+             comp_dim || v.comp.auto_makeup);
+    set_knob(EndCtl::comp_attack, cp[static_cast<std::size_t>(engine::CompParam::attack)], comp_dim);
+    set_knob(EndCtl::comp_release, cp[static_cast<std::size_t>(engine::CompParam::release)], comp_dim);
+    set_knob(EndCtl::comp_knee, cp[static_cast<std::size_t>(engine::CompParam::knee)], comp_dim);
+    const float level = ui::db_knob(v.channel.level_db);
+    set_knob(EndCtl::level, level, v.channel.mute);
+    level_folded_->set_dim(v.channel.mute);
+    if (!level_folded_->dragging()) {
+        level_folded_->set_value(level);
+    }
+    set_knob(EndCtl::pan, v.channel.pan * 100.0f, v.channel.mute);
+    const bool held = v.cue || v.channel.mute;
+    set_knob(EndCtl::send_a, ui::db_knob(v.sends.amount_db[0]), held);
+    set_knob(EndCtl::send_b, ui::db_knob(v.sends.amount_db[1]), held);
+    comp_auto_->set_dim(comp_dim);
+    const int auto_index = v.comp.auto_makeup ? 1 : 0;
+    if (force || auto_index != auto_shown_) {
+        comp_auto_->set_index(auto_index);
+        comp_auto_->set_active(v.comp.auto_makeup);
+        auto_shown_ = auto_index;
+    }
+    for (std::size_t s = 0; s < 2; ++s) {
+        send_tap_[s]->set_dim(held);
+        const int tap = v.sends.tap[s] == engine::SendTap::pre ? 1 : 0;
+        if (force || tap != tap_shown_[s]) {
+            send_tap_[s]->set_index(tap);
+            send_tap_[s]->set_active(tap == 1);
+            tap_shown_[s] = tap;
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Gestures and edits
+
+void TrackFxComponent::write(std::size_t t, std::size_t slot, const ui::TfxWrites& writes)
+{
+    for (const auto& [index, value] : writes) {
+        if (index == ui::mix_index) {
+            (void)model_.set_track_fx_mix(t, slot, value);
+        } else {
+            (void)model_.set_track_fx_param(t, slot, index, value);
+        }
+    }
+}
+
+void TrackFxComponent::set_end_value(std::size_t t, EndCtl ctl, float value)
+{
+    switch (ctl) {
+    case EndCtl::level: (void)model_.set_track_level(t, ui::knob_db(value)); break;
+    case EndCtl::pan: (void)model_.set_track_pan(t, value / 100.0f); break;
+    case EndCtl::send_a: (void)model_.set_track_send(t, 0, ui::knob_db(value)); break;
+    case EndCtl::send_b: (void)model_.set_track_send(t, 1, ui::knob_db(value)); break;
+    case EndCtl::count: break;
+    default: (void)model_.set_track_comp_param(t, ui::comp_param_of(ctl), value); break;
+    }
+    if (isVisible()) {
+        after_change();
+    }
+}
+
+void TrackFxComponent::part_released(const TfxPart& part, ui::PressGesture::Release release, juce::Point<int> at)
+{
+    if (release != ui::PressGesture::Release::tap) {
+        return;
+    }
+    const auto t = track();
+    const auto& v = view();
+    switch (part.kind()) {
+    case Kind::chain: (void)model_.set_track_fx_bypass(t, !v.chain.bypass); break;
+    case Kind::height:
+        if (on_height) {
+            on_height();
+        }
+        break;
+    case Kind::slot: {
+        const auto slot = static_cast<std::size_t>(part.index());
+        if (v.chain.slots[slot].type == EffectType::none) {
+            ui_.tap_add(slot);
+        } else if (at.x < 44) {
+            (void)model_.set_track_fx_on(t, slot, !v.chain.slots[slot].on); // the ON square
+        } else if (height_ == ui::BottomHeight::folded && on_unfold) {
+            on_unfold(); // 0060: a tap on a folded effect opens the row at 220
+        }
+        break;
+    }
+    case Kind::pick: {
+        const auto type = ui::track_fx_addable[static_cast<std::size_t>(part.index())];
+        if (model_.set_track_fx(t, ui_.strip_slot(), type)) {
+            ui_.mode() == Mode::replace ? ui_.replaced() : ui_.added();
+        }
+        break;
+    }
+    case Kind::cancel: ui_.back(); break;
+    case Kind::comp_on: (void)model_.set_track_comp_on(t, !v.comp.on); break;
+    case Kind::meter:
+    case Kind::clip: model_.clear_track_clip(t); break;
+    case Kind::mute: (void)model_.set_track_mute(t, !v.channel.mute); break;
+    case Kind::cue: (void)model_.set_track_cue(t, !v.cue); break;
+    case Kind::master:
+        if (on_open_master) {
+            on_open_master();
+        }
+        break;
+    default: break;
+    }
+    after_change();
+}
+
+void TrackFxComponent::part_long_pressed(const TfxPart& part)
+{
+    const auto slot = static_cast<std::size_t>(part.index());
+    if (part.kind() == Kind::slot && view().chain.slots[slot].type != EffectType::none) {
+        ui_.long_press(slot);
+        after_change();
+    }
+}
+
+void TrackFxComponent::edit_action(int action)
+{
+    const auto t = track();
+    const auto slot = ui_.strip_slot();
+    switch (static_cast<ui::TrackFxEdit>(action)) {
+    case ui::TrackFxEdit::move_left:
+        if (model_.move_track_fx(t, slot, -1)) {
+            ui_.moved(-1);
+        }
+        break;
+    case ui::TrackFxEdit::move_right:
+        if (model_.move_track_fx(t, slot, +1)) {
+            ui_.moved(+1);
+        }
+        break;
+    case ui::TrackFxEdit::duplicate: (void)model_.duplicate_track_fx(t, slot); break;
+    case ui::TrackFxEdit::replace: ui_.replace(); break;
+    case ui::TrackFxEdit::count: break;
+    }
+    laid_key_.clear(); // the strip's name and its unavailable actions again
+    after_change();
+}
+
+void TrackFxComponent::perform(const ui::TrackFxAction& action, const engine::AppAction& app)
+{
+    using K = ui::TrackFxAction::Kind;
+    const auto selected = track();
+    const auto t = action.track.value_or(selected);
+    const auto v = t == selected ? view() : model_.track_fx_of(t);
+    if (v.track >= ui::max_tracks) {
+        return;
+    }
+    const bool press = app.pressed && !app.continuous;
+    const bool filled = action.slot < ui::track_fx_slots && v.chain.slots[action.slot].type != EffectType::none;
+    switch (action.kind) {
+    case K::bypass:
+        if (press) {
+            (void)model_.set_track_fx_bypass(t, !v.chain.bypass);
+        }
+        break;
+    case K::fx_on:
+        if (press && filled) {
+            (void)model_.set_track_fx_on(t, action.slot, !v.chain.slots[action.slot].on);
+        }
+        break;
+    case K::fx_control: {
+        if (!filled) {
+            break;
+        }
+        const auto& s = v.chain.slots[action.slot];
+        const auto ctl = ui::track_fx_control_index(s.type, action.key);
+        if (!ctl) {
+            break; // that slot's effect has no such control
+        }
+        if (ui::track_fx_controls(s.type)[*ctl].kind == TfxCtlKind::tile) {
+            if (app.continuous) {
+                write(t, action.slot,
+                      ui::track_fx_set_value(s, *ctl, ui::from_normal(ui::track_fx_ctl_value_spec(s, *ctl), app.value)));
+            }
+        } else if (press) {
+            const int next = ui::next_choice(ui::track_fx_ctl_state(s, *ctl).index,
+                                             static_cast<int>(ui::track_fx_ctl_choices(s.type, *ctl).size()));
+            write(t, action.slot, ui::track_fx_set_choice(s, *ctl, next));
+        }
+        break;
+    }
+    case K::comp_on:
+        if (press) {
+            (void)model_.set_track_comp_on(t, !v.comp.on);
+        }
+        break;
+    case K::comp_auto:
+        if (press) {
+            (void)model_.set_track_comp_auto(t, !v.comp.auto_makeup);
+        }
+        break;
+    case K::end_knob:
+        if (app.continuous) {
+            set_end_value(t, action.knob, ui::from_normal(ui::end_ctl_value_spec(action.knob), app.value));
+        }
+        break;
+    case K::mute:
+        if (press) {
+            (void)model_.set_track_mute(t, !v.channel.mute);
+        }
+        break;
+    case K::cue:
+        if (press) {
+            (void)model_.set_track_cue(t, !v.cue);
+        }
+        break;
+    case K::clip:
+        if (press) {
+            model_.clear_track_clip(t);
+        }
+        break;
+    case K::send_tap:
+        if (press && action.send < 2) {
+            (void)model_.set_track_send_tap(t, action.send,
+                                            v.sends.tap[action.send] == engine::SendTap::pre ? engine::SendTap::post
+                                                                                             : engine::SendTap::pre);
+        }
+        break;
+    }
+    if (isVisible()) {
+        after_change();
+    }
+}
+
+// ---------------------------------------------------------------------------
+// MIDI learn
+
+void TrackFxComponent::build_hits()
+{
+    hits_.clear();
+    if (ui_.mode() != Mode::slots) {
+        return;
+    }
+    using K = ui::TrackFxAction::Kind;
+    const auto& v = view();
+    const auto add = [&](const ui::Rect& r, ui::TrackFxAction a) {
+        if (!r.empty()) {
+            hits_.push_back({r, ui::track_fx_action_name(a)});
+        }
+    };
+    add(layout_.chain, {K::bypass});
+    for (std::size_t i = 0; i < ui::track_fx_slots; ++i) {
+        const auto& s = v.chain.slots[i];
+        if (s.type == EffectType::none) {
+            continue;
+        }
+        const auto& sl = slot_controls_[i].layout;
+        ui::TrackFxAction on{K::fx_on};
+        on.slot = i;
+        add(sl.on, on);
+        const auto specs = ui::track_fx_controls(s.type);
+        if (height_ != ui::BottomHeight::folded) {
+            for (std::size_t k = 0; k < specs.size() && k < sl.controls.size(); ++k) {
+                ui::TrackFxAction a{K::fx_control};
+                a.slot = i;
+                a.key = std::string(specs[k].key);
+                add(sl.controls[k], a);
+            }
+        }
+    }
+    add(layout_.comp_on, {K::comp_on});
+    add(layout_.comp_auto, {K::comp_auto});
+    for (std::size_t c = 0; c < ui::end_ctl_count; ++c) {
+        ui::TrackFxAction a{K::end_knob};
+        a.knob = static_cast<EndCtl>(c);
+        add(layout_.ctl[c], a);
+    }
+    add(layout_.mute, {K::mute});
+    add(layout_.cue, {K::cue});
+    add(layout_.clip, {K::clip});
+    for (std::size_t s = 0; s < 2; ++s) {
+        ui::TrackFxAction a{K::send_tap};
+        a.send = s;
+        add(layout_.send_tap[s], a);
+    }
+}
+
+juce::String TrackFxComponent::learn_tag(const std::string& action) const
+{
+    if (mapping_ != nullptr) {
+        if (const auto tag = ui::learned_tag(*mapping_, action)) {
+            return str(*tag);
+        }
+    }
+    return {};
+}
+
+juce::String TrackFxComponent::learn_key() const
+{
+    if (!learning()) {
+        return "off";
+    }
+    juce::String k = "on|" + str(learn_->target()) + "|" +
+                     juce::String::toHexString(reinterpret_cast<juce::pointer_sized_int>(mapping_));
+    if (mapping_ != nullptr) {
+        k << "|" << static_cast<int>(mapping_->bindings.size());
+    }
+    return k;
+}
+
+void TrackFxComponent::apply_learn_mode()
+{
+    const bool learn = learning();
+    for (auto* c : getChildren()) {
+        c->setInterceptsMouseClicks(!learn, !learn);
+    }
+    // These never take the mouse (the parts under them do).
+    for (auto* p : {info_.get(), comp_head_.get(), comp_gr_.get(), comp_curve_.get(), history_.get(), sends_.get()}) {
+        p->setInterceptsMouseClicks(false, false);
+    }
+    for (auto& p : pictures_) {
+        p->setInterceptsMouseClicks(false, false);
+    }
+}
+
+void TrackFxComponent::mouseDown(const juce::MouseEvent& e)
+{
+    if (!learning()) {
+        return;
+    }
+    const auto p = e.getPosition();
+    for (const auto& h : hits_) {
+        if (to_juce(h.rect).contains(p)) {
+            learn_->select(h.action);
+            learn_key_.clear(); // the target frame moves
+            return;
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Painting
+
+void TrackFxComponent::paint(juce::Graphics& g)
+{
+    g.fillAll(theme::background);
+}
+
+void TrackFxComponent::paintOverChildren(juce::Graphics& g)
+{
+    const auto& v = view();
+    if (ui_.mode() == Mode::slots && v.chain.bypass) {
+        // BYPASS: a wire across the slots' heads (0059, 0060).
+        const auto& a = layout_.slots_area;
+        const int y = layout_.slots[0].y + std::min(layout_.slots[0].h, 44) / 2;
+        g.setColour(colour_);
+        g.fillRect(juce::Rectangle<int>(layout_.chain.right(), y - 2, a.right() - layout_.chain.right(), 4));
+    }
+    if (!learning()) {
+        return;
+    }
+    for (const auto& h : hits_) {
+        learn_box(g, to_juce(h.rect), learn_tag(h.action), learn_->target() == h.action);
+    }
+}
+
+void TrackFxComponent::paint_part(juce::Graphics& g, const TfxPart& part) const
+{
+    g.fillAll(theme::background);
+    const auto r = part.getLocalBounds();
+    const auto& v = view();
+    const auto t = track();
+    const auto& tv = model_.state().tracks[t % ui::max_tracks];
+    const bool folded = height_ == ui::BottomHeight::folded;
+    switch (part.kind()) {
+    case Kind::chain: {
+        const bool bypass = v.chain.bypass;
+        const auto ink = bypass ? theme::background : colour_;
+        if (bypass) {
+            g.setColour(colour_);
+            g.fillRect(r);
+        } else {
+            theme::draw_frame(g, r, colour_);
+        }
+        auto a = r.reduced(6, 4);
+        g.setFont(theme::font(11.0f));
+        text_cache::draw(g, "CHAIN", a.removeFromTop(14), juce::Justification::topLeft, false, ink);
+        g.setFont(theme::font(folded ? 14.0f : 18.0f));
+        text_cache::draw_fitted(g, bypass ? "BYPASS" : "ON", a, juce::Justification::centredLeft, 1, 0.6f, ink);
+        break;
+    }
+    case Kind::info: {
+        auto a = r.reduced(4, 2);
+        g.setFont(theme::font(11.0f));
+        text_cache::draw_fitted(g, "AUDIO FX", a.removeFromTop(14), juce::Justification::topLeft, 1, 0.6f, colour_);
+        g.setFont(theme::font(20.0f));
+        text_cache::draw(g, track_label_, a.removeFromTop(24), juce::Justification::topLeft, false, colour_);
+        g.setFont(theme::font(11.0f));
+        text_cache::draw(g, juce::String(static_cast<int>(ui::track_fx_count(v.chain))) + "/4 FX", a.removeFromTop(14),
+                         juce::Justification::topLeft, false, colour_);
+        break;
+    }
+    case Kind::height: {
+        theme::draw_frame(g, r, colour_);
+        auto a = r.reduced(4, 3);
+        g.setFont(theme::font(10.0f));
+        text_cache::draw(g, "HEIGHT", a.removeFromTop(13), juce::Justification::centred, false, colour_);
+        g.setFont(theme::font(14.0f));
+        text_cache::draw(g, juce::String(static_cast<int>(height_)), a, juce::Justification::centred, false, colour_);
+        break;
+    }
+    case Kind::slot: {
+        const auto i = static_cast<std::size_t>(part.index());
+        const auto& l = looks_[i];
+        if (l.empty) {
+            g.setColour(colour_);
+            dashed_rect(g, r, 4, 3);
+            if (folded || r.getHeight() < 80) {
+                g.setFont(theme::font(14.0f));
+                text_cache::draw(g, "+ ADD", r, juce::Justification::centred, false, colour_);
+            } else {
+                auto a = r.withSizeKeepingCentre(r.getWidth(), 60);
+                g.setFont(theme::font(22.0f));
+                text_cache::draw(g, "+ ADD", a.removeFromTop(32), juce::Justification::centred, false, colour_);
+                g.setFont(theme::font(11.0f));
+                const int free = 4 - static_cast<int>(ui::track_fx_count(v.chain));
+                text_cache::draw_fitted(g, "SLOT " + juce::String(static_cast<int>(i) + 1) + dot_j() + juce::String(free) + " OF 4 FREE",
+                                        a.reduced(4, 0), juce::Justification::centred, 1, 0.6f, colour_);
+            }
+            break;
+        }
+        const bool live = l.on && !l.bypassed;
+        const auto ink = live ? colour_ : theme::dim(colour_);
+        // The ON square: filled on, hollow off (28 px in its 44 px target).
+        const juce::Rectangle<int> square(8, (r.getHeight() - 28) / 2, 28, 28);
+        g.setColour(ink);
+        if (l.on) {
+            g.fillRect(square);
+        } else {
+            g.drawRect(square, 1);
+        }
+        auto body = r.withTrimmedLeft(48).reduced(0, 1);
+        g.setFont(theme::font(15.0f));
+        text_cache::draw_fitted(g, str(l.name), body.removeFromTop(17), juce::Justification::centredLeft, 1, 0.6f, ink);
+        g.setFont(theme::font(11.0f));
+        text_cache::draw_fitted(g, juce::String(juce::CharPointer_UTF8(l.summary.c_str())), body.removeFromTop(14),
+                                juce::Justification::centredLeft, 1, 0.6f, ink);
+        // The 8-segment output meter, the 8th red above 0 dB.
+        const auto bar = body.removeFromBottom(7);
+        const int w = std::max(2, (bar.getWidth() - 7 * 2) / 8);
+        for (int k = 0; k < 8; ++k) {
+            const juce::Rectangle<int> seg(bar.getX() + k * (w + 2), bar.getY(), w, bar.getHeight());
+            const bool lit = k < 7 ? k < l.meter.lit : l.meter.over;
+            if (lit) {
+                g.setColour(k == 7 ? theme::alarm : ink);
+                g.fillRect(seg);
+            } else {
+                g.setColour(theme::dim(k == 7 ? theme::alarm : colour_).withMultipliedAlpha(0.6f));
+                g.drawRect(seg, 1);
+            }
+        }
+        break;
+    }
+    case Kind::picture: {
+        const auto& s = v.chain.slots[static_cast<std::size_t>(part.index())];
+        const auto ink = s.on && !v.chain.bypass ? colour_ : theme::dim(colour_);
+        draw_picture(g, ui::track_fx_picture(s, 120), r, ink);
+        break;
+    }
+    case Kind::add_title: {
+        theme::draw_frame(g, r, colour_);
+        auto a = r.reduced(10, 6);
+        g.setFont(theme::font(12.0f));
+        const bool replace = ui_.mode() == Mode::replace;
+        text_cache::draw(g, replace ? "REPLACE" : "ADD TO SLOT", a.removeFromTop(16), juce::Justification::topLeft, false,
+                         colour_);
+        g.setFont(theme::font(16.0f));
+        const auto slot = ui_.strip_slot();
+        const juce::String what = replace ? slot_label(slot, v.chain.slots[slot].type) + " WITH"
+                                          : juce::String(static_cast<int>(slot) + 1).paddedLeft('0', 2) + ", ON";
+        text_cache::draw_fitted(g, what, a, juce::Justification::centredLeft, 2, 0.7f, colour_);
+        break;
+    }
+    case Kind::pick: {
+        theme::draw_frame(g, r, colour_);
+        g.setFont(theme::font(16.0f));
+        text_cache::draw_fitted(g, str(ui::track_fx_name(ui::track_fx_addable[static_cast<std::size_t>(part.index())])),
+                                r.reduced(4, 0), juce::Justification::centred, 1, 0.6f, colour_);
+        break;
+    }
+    case Kind::cancel: {
+        theme::draw_frame(g, r, colour_);
+        g.setFont(theme::font(15.0f));
+        text_cache::draw(g, "CANCEL", r, juce::Justification::centred, false, colour_);
+        break;
+    }
+    case Kind::comp_on: {
+        const bool on = v.comp.on;
+        if (on) {
+            g.setColour(colour_);
+            g.fillRect(r);
+        } else {
+            theme::draw_frame(g, r, theme::dim(colour_));
+        }
+        const auto ink = on ? theme::background : theme::dim(colour_);
+        auto a = r.reduced(2, 4);
+        g.setFont(theme::font(10.0f));
+        text_cache::draw(g, "COMP", a.removeFromTop(13), juce::Justification::centred, false, ink);
+        g.setFont(theme::font(14.0f));
+        text_cache::draw(g, on ? "ON" : "OFF", a, juce::Justification::centred, false, ink);
+        break;
+    }
+    case Kind::comp_head: {
+        const auto ink = v.comp.on ? colour_ : theme::dim(colour_);
+        auto a = r.reduced(0, 2);
+        g.setFont(theme::font(15.0f));
+        text_cache::draw(g, "COMP", a.removeFromTop(17), juce::Justification::centredLeft, false, ink);
+        g.setFont(theme::font(11.0f));
+        text_cache::draw_fitted(g, juce::String(juce::CharPointer_UTF8(ui::comp_summary(v.comp).c_str())),
+                                a.removeFromTop(13), juce::Justification::centredLeft, 1, 0.6f, ink);
+        const float gr = v.comp.on ? tv.comp_gr_db : 0.0f;
+        text_cache::draw(g, "GR " + (gr > 0.05f ? "-" + juce::String(gr, 1) : juce::String("0.0")) + " DB", a,
+                         juce::Justification::centredLeft, false, theme::master);
+        break;
+    }
+    case Kind::comp_gr: {
+        // The grey gain-reduction bar, from the top (never red, 0066 / 0067).
+        g.setColour(theme::dim(theme::master));
+        g.drawRect(r, 1);
+        const float gr = v.comp.on ? std::clamp(tv.comp_gr_db, 0.0f, 24.0f) : 0.0f;
+        g.setColour(theme::master);
+        g.fillRect(r.withHeight(juce::roundToInt(gr / 24.0f * static_cast<float>(r.getHeight()))));
+        break;
+    }
+    case Kind::comp_curve: draw_picture(g, ui::comp_picture(v.comp, 96), r, v.comp.on ? colour_ : theme::dim(colour_)); break;
+    case Kind::meter: {
+        const auto ink = v.channel.mute ? theme::dim(colour_) : colour_;
+        if (folded) {
+            // Two bars and the bar's peak; a red frame while CLIP is latched (a tap clears).
+            if (tv.clip_latched) {
+                g.setColour(theme::alarm);
+                g.drawRect(r, 2);
+            }
+            auto a = r.reduced(4, 5);
+            for (int s = 0; s < 2; ++s) {
+                const auto bar = a.removeFromTop(6);
+                a.removeFromTop(3);
+                g.setColour(theme::dim(colour_));
+                g.drawRect(bar, 1);
+                const float pk = tv.out_peak[static_cast<std::size_t>(s)];
+                g.setColour(pk > 1.0f ? theme::alarm : ink);
+                g.fillRect(bar.withWidth(juce::roundToInt(ui::meter_fill(pk) * static_cast<float>(bar.getWidth()))));
+            }
+            g.setFont(theme::font(11.0f));
+            text_cache::draw(g, tv.clip_latched ? juce::String("CLIP") : str(ui::peak_text(tv.bar_peaks.back())), a,
+                             juce::Justification::centred, false, tv.clip_latched ? theme::alarm : ink);
+        } else {
+            const int bw = (r.getWidth() - 4) / 2;
+            vertical_meter(g, r.withWidth(bw), tv.out_peak[0], ink);
+            vertical_meter(g, r.withTrimmedLeft(bw + 4), tv.out_peak[1], ink);
+        }
+        break;
+    }
+    case Kind::clip: {
+        if (tv.clip_latched) {
+            g.setColour(theme::alarm);
+            g.fillRect(r);
+            auto a = r.reduced(4, 4);
+            g.setFont(theme::font(16.0f));
+            text_cache::draw(g, "CLIP", a.removeFromTop(20), juce::Justification::centred, false, theme::background);
+            g.setFont(theme::font(9.0f));
+            text_cache::draw_fitted(g, "TAP TO CLEAR", a, juce::Justification::centred, 1, 0.6f, theme::background);
+        } else {
+            theme::draw_frame(g, r, theme::dim(colour_));
+            auto a = r.reduced(4, 4);
+            g.setFont(theme::font(10.0f));
+            text_cache::draw(g, "BAR PEAK", a.removeFromTop(13), juce::Justification::centred, false, colour_);
+            g.setFont(theme::font(15.0f));
+            text_cache::draw(g, str(ui::peak_text(tv.bar_peaks.back())), a, juce::Justification::centred, false, colour_);
+        }
+        break;
+    }
+    case Kind::history: {
+        auto a = r;
+        g.setFont(theme::font(10.0f));
+        text_cache::draw(g, "LAST 8 BARS", a.removeFromTop(13), juce::Justification::centredLeft, false, colour_);
+        g.setColour(theme::dim(colour_));
+        g.drawRect(a, 1);
+        a = a.reduced(3);
+        const int w = std::max(2, (a.getWidth() - 7 * 2) / 8);
+        for (int k = 0; k < 8; ++k) {
+            const float p = tv.bar_peaks[static_cast<std::size_t>(k)];
+            const int h = juce::roundToInt(ui::meter_fill(p) * static_cast<float>(a.getHeight()));
+            g.setColour(p > 1.0f ? theme::alarm : colour_);
+            g.fillRect(a.getX() + k * (w + 2), a.getBottom() - h, w, h);
+        }
+        break;
+    }
+    case Kind::mute: {
+        // The inverted block (0052).
+        const bool on = v.channel.mute;
+        if (on) {
+            g.setColour(colour_);
+            g.fillRect(r);
+        } else {
+            theme::draw_frame(g, r, colour_);
+        }
+        g.setFont(theme::font(13.0f));
+        text_cache::draw_fitted(g, "MUTE", r.reduced(2, 0), juce::Justification::centred, 1, 0.6f,
+                                on ? theme::background : colour_);
+        break;
+    }
+    case Kind::cue: {
+        const bool on = v.cue;
+        if (on) {
+            g.setColour(colour_);
+            g.fillRect(r);
+        } else {
+            theme::draw_frame(g, r, colour_);
+        }
+        const auto ink = on ? theme::background : colour_;
+        auto a = r.reduced(2, 4);
+        if (on && !v.cue_live) {
+            // 0093: without a live cue pair a cued track stays on MAIN.
+            g.setFont(theme::font(13.0f));
+            text_cache::draw(g, "CUE", a.removeFromTop(18), juce::Justification::centred, false, ink);
+            g.setFont(theme::font(9.0f));
+            text_cache::draw_fitted(g, "NO CUE OUT", a, juce::Justification::centred, 2, 0.6f, ink);
+        } else {
+            g.setFont(theme::font(13.0f));
+            text_cache::draw(g, "CUE", a, juce::Justification::centred, false, ink);
+        }
+        break;
+    }
+    case Kind::sends: {
+        auto a = r.reduced(2, 2);
+        const auto grey = theme::master;
+        const juce::String a_text = "A " + str(ui::send_amount_text(v.sends.amount_db[0])) +
+                                    (v.sends.tap[0] == engine::SendTap::pre ? " PRE" : "");
+        const juce::String b_text = "B " + str(ui::send_amount_text(v.sends.amount_db[1])) +
+                                    (v.sends.tap[1] == engine::SendTap::pre ? " PRE" : "");
+        if (folded) {
+            g.setFont(theme::font(11.0f));
+            text_cache::draw(g, a_text, a.removeFromTop(a.getHeight() / 2), juce::Justification::centredLeft, false, grey);
+            text_cache::draw(g, b_text, a, juce::Justification::centredLeft, false, grey);
+            break;
+        }
+        g.setFont(theme::font(11.0f));
+        if (v.cue || v.channel.mute) {
+            text_cache::draw_fitted(g, v.cue ? "SENDS HELD ON CUE" : "MUTE CUTS BOTH SENDS", a.removeFromTop(16),
+                                    juce::Justification::centredLeft, 1, 0.6f, colour_);
+        }
+        if (height_ == ui::BottomHeight::grown) {
+            a.removeFromTop(4);
+            g.setFont(theme::font(10.0f));
+            text_cache::draw(g, "SENDS > MASTER", a.removeFromTop(14), juce::Justification::centredLeft, false, colour_);
+            const juce::String delay = "A > DELAY " +
+                                       (v.delay.params[0] < 0.5f ? juce::String(v.delay.division_name)
+                                                                 : juce::String(juce::roundToInt(v.delay.time_ms)) + " MS") +
+                                       dot_j() + "FB " + juce::String(juce::roundToInt(v.delay.params[4] * 100.0f)) + "%" +
+                                       (v.delay.on ? juce::String() : dot_j() + "OFF");
+            const juce::String reverb = "B > REVERB " + juce::String(v.reverb.params[1], 1) + " S" +
+                                        (v.reverb.on ? juce::String() : dot_j() + "OFF");
+            g.setFont(theme::font(11.0f));
+            text_cache::draw_fitted(g, delay, a.removeFromTop(16), juce::Justification::centredLeft, 1, 0.6f, grey);
+            text_cache::draw_fitted(g, reverb, a.removeFromTop(16),
+                                    juce::Justification::centredLeft, 1, 0.6f, grey);
+        }
+        break;
+    }
+    case Kind::master: {
+        theme::draw_frame(g, r, theme::master);
+        g.setFont(theme::font(13.0f));
+        text_cache::draw_fitted(g, juce::String(juce::CharPointer_UTF8("F4 MASTER \xe2\x96\xb8")), r.reduced(4, 0),
+                                juce::Justification::centred, 1, 0.6f, theme::master);
+        break;
+    }
+    }
+}
+
+} // namespace pun::app

@@ -323,8 +323,17 @@ juce::Colour ValueControl::value_ink() const noexcept
     return ink();
 }
 
+void ValueControl::set_format(std::function<juce::String(float)> format)
+{
+    format_ = std::move(format);
+    repaint();
+}
+
 juce::String ValueControl::value_text() const
 {
+    if (format_) {
+        return format_(value_);
+    }
     const auto text = ui::format_value(spec_, value_);
     return juce::String(juce::CharPointer_UTF8(text.c_str()));
 }

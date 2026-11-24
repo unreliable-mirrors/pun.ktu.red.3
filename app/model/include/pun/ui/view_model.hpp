@@ -163,6 +163,48 @@ public:
     bool set_midi_fx_param(std::size_t track, std::size_t slot, std::size_t index, float value);
     bool set_midi_fx_bypass(std::size_t track, bool on);
 
+    // Issue #86 (the TRACK FX tab, ADR 0060, 0067): the selected track's
+    // channel as the engine has it, polled every update() (the FX chain's
+    // status under its own short lock, never the audio thread's; the rest
+    // atomics); dirty_track_fx when any of it changes. Edits go to the
+    // engine's TRACK FX, compressor, channel, send and CUE calls on this
+    // thread, and show in track_fx() at once. Slots never move (0060): an
+    // effect goes into the slot asked for. False when the engine refused (a
+    // track or slot out of range, an empty slot, NaN).
+    struct TrackFxView {
+        std::size_t track = ~std::size_t{0};
+        engine::FxChainStatus chain;
+        engine::TrackCompressorStatus comp;
+        engine::Engine::TrackChannelStatus channel;
+        engine::TrackSendsStatus sends;
+        bool cue = false;
+        bool cue_live = false;        // the cue pair is live (else a cued track stays on MAIN, 0093)
+        engine::ReturnDelayStatus delay; // where the sends go (400)
+        engine::ReturnReverbStatus reverb;
+        double sample_rate = 48000.0;
+    };
+    [[nodiscard]] const TrackFxView& track_fx() const noexcept { return track_fx_; }
+    // Any track's (a mapping pinned to a track).
+    [[nodiscard]] TrackFxView track_fx_of(std::size_t track) const;
+    bool set_track_fx(std::size_t track, std::size_t slot, engine::EffectType type); // add or replace
+    bool remove_track_fx(std::size_t track, std::size_t slot);
+    bool duplicate_track_fx(std::size_t track, std::size_t slot);
+    bool move_track_fx(std::size_t track, std::size_t slot, int direction);
+    bool set_track_fx_on(std::size_t track, std::size_t slot, bool on);
+    bool set_track_fx_mix(std::size_t track, std::size_t slot, float mix);
+    bool set_track_fx_param(std::size_t track, std::size_t slot, std::size_t index, float value);
+    bool set_track_fx_bypass(std::size_t track, bool on);
+    bool set_track_comp_on(std::size_t track, bool on);
+    bool set_track_comp_auto(std::size_t track, bool on);
+    bool set_track_comp_param(std::size_t track, engine::CompParam param, float value);
+    bool set_track_level(std::size_t track, float db);
+    bool set_track_pan(std::size_t track, float pan);
+    bool set_track_cue(std::size_t track, bool on);
+    bool set_track_send(std::size_t track, std::size_t send, float db);
+    bool set_track_send_tap(std::size_t track, std::size_t send, engine::SendTap tap);
+    // The CLIP block (0060): lit until tapped.
+    void clear_track_clip(std::size_t track);
+
     // Issue #85 (the CLIP BAR, ADR 0056): the clip the bar shows for the
     // selected track and what goes with it, polled every update() (the
     // track's clip through its seqlock, the store's current version, the
@@ -247,6 +289,10 @@ private:
     void midi_fx_changed(std::size_t track);
     void pack_midi_fx(std::size_t track);
     MidiFxView midi_fx_;
+    // The selected track's channel (issue #86).
+    std::uint32_t poll_track_fx();
+    void track_fx_changed(std::size_t track);
+    TrackFxView track_fx_;
     // The CLIP BAR's clip (issue #85).
     std::uint32_t poll_clip_bar(double now_ms, bool force);
     void after_clip_edit(const engine::ClipEditResult& result);

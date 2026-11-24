@@ -133,6 +133,9 @@ std::uint32_t ViewModel::update(double now_ms)
     dirty |= poll_keys();
     // Issue #84: its MIDI FX chain (the chain's short lock).
     dirty |= poll_midi_fx();
+    // Issue #86: its TRACK FX chain (the chain's short lock), COMP, channel,
+    // sends and CUE (atomics).
+    dirty |= poll_track_fx();
     // Issue #85: ● REC's passes go into their clips (at least once a bar,
     // 0069), then the CLIP BAR's clip.
     passes_ = engine_.update_recording();
@@ -154,6 +157,7 @@ bool ViewModel::set_track_mute(std::size_t track, bool on)
     }
     state_.tracks[track].mute = on;
     pending_dirty_ |= dirty_tracks;
+    track_fx_changed(track); // the TRACK FX tab's MUTE (issue #86)
     return true;
 }
 
@@ -631,6 +635,228 @@ bool ViewModel::set_midi_fx_bypass(std::size_t track, bool on)
     }
     midi_fx_changed(track);
     return true;
+}
+
+// ---------------------------------------------------------------------------
+// TRACK FX (issue #86)
+
+namespace {
+
+bool same_fx_chain(const engine::FxChainStatus& a, const engine::FxChainStatus& b) noexcept
+{
+    if (a.bypass != b.bypass) {
+        return false;
+    }
+    for (std::size_t i = 0; i < engine::fx_slot_count; ++i) {
+        const auto& x = a.slots[i];
+        const auto& y = b.slots[i];
+        if (x.type != y.type || x.on != y.on || x.mix != y.mix || x.params.values != y.params.values) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool same_track_fx(const ViewModel::TrackFxView& a, const ViewModel::TrackFxView& b) noexcept
+{
+    return a.track == b.track && same_fx_chain(a.chain, b.chain) && a.comp.on == b.comp.on &&
+           a.comp.auto_makeup == b.comp.auto_makeup && a.comp.params == b.comp.params &&
+           a.comp.makeup_applied_db == b.comp.makeup_applied_db && a.channel.level_db == b.channel.level_db &&
+           a.channel.pan == b.channel.pan && a.channel.mute == b.channel.mute &&
+           a.sends.amount_db == b.sends.amount_db && a.sends.tap == b.sends.tap && a.cue == b.cue &&
+           a.cue_live == b.cue_live && a.delay.on == b.delay.on && a.delay.params == b.delay.params &&
+           a.delay.time_ms == b.delay.time_ms && a.reverb.on == b.reverb.on && a.reverb.params == b.reverb.params &&
+           a.sample_rate == b.sample_rate;
+}
+
+} // namespace
+
+ViewModel::TrackFxView ViewModel::track_fx_of(std::size_t track) const
+{
+    TrackFxView v;
+    if (track >= max_tracks || track >= engine_.track_count()) {
+        return v;
+    }
+    v.track = track;
+    v.chain = engine_.track_fx(track);
+    v.comp = engine_.track_comp(track);
+    v.channel = engine_.track_channel(track);
+    v.sends = engine_.track_sends(track);
+    v.cue = engine_.track_cue(track);
+    v.cue_live = engine_.cue_live();
+    v.delay = engine_.return_delay_status();
+    v.reverb = engine_.return_reverb_status();
+    v.sample_rate = engine_.sample_rate() > 0.0 ? engine_.sample_rate() : 48000.0;
+    return v;
+}
+
+std::uint32_t ViewModel::poll_track_fx()
+{
+    auto v = track_fx_of(state_.selected);
+    if (same_track_fx(v, track_fx_)) {
+        return dirty_none;
+    }
+    track_fx_ = std::move(v);
+    return dirty_track_fx;
+}
+
+void ViewModel::track_fx_changed(std::size_t track)
+{
+    if (track == state_.selected) {
+        pending_dirty_ |= poll_track_fx();
+    }
+}
+
+bool ViewModel::set_track_fx(std::size_t track, std::size_t slot, engine::EffectType type)
+{
+    if (track >= max_tracks || type == engine::EffectType::none || !engine_.set_track_fx(track, slot, type)) {
+        return false;
+    }
+    track_fx_changed(track);
+    return true;
+}
+
+bool ViewModel::remove_track_fx(std::size_t track, std::size_t slot)
+{
+    if (track >= max_tracks || !engine_.remove_track_fx(track, slot)) {
+        return false;
+    }
+    track_fx_changed(track);
+    return true;
+}
+
+bool ViewModel::duplicate_track_fx(std::size_t track, std::size_t slot)
+{
+    if (track >= max_tracks || !engine_.duplicate_track_fx(track, slot)) {
+        return false;
+    }
+    track_fx_changed(track);
+    return true;
+}
+
+bool ViewModel::move_track_fx(std::size_t track, std::size_t slot, int direction)
+{
+    if (track >= max_tracks || !engine_.move_track_fx(track, slot, direction)) {
+        return false;
+    }
+    track_fx_changed(track);
+    return true;
+}
+
+bool ViewModel::set_track_fx_on(std::size_t track, std::size_t slot, bool on)
+{
+    if (track >= max_tracks || !engine_.set_track_fx_on(track, slot, on)) {
+        return false;
+    }
+    track_fx_changed(track);
+    return true;
+}
+
+bool ViewModel::set_track_fx_mix(std::size_t track, std::size_t slot, float mix)
+{
+    if (track >= max_tracks || !engine_.set_track_fx_mix(track, slot, mix)) {
+        return false;
+    }
+    track_fx_changed(track);
+    return true;
+}
+
+bool ViewModel::set_track_fx_param(std::size_t track, std::size_t slot, std::size_t index, float value)
+{
+    if (track >= max_tracks || !engine_.set_track_fx_param(track, slot, index, value)) {
+        return false;
+    }
+    track_fx_changed(track);
+    return true;
+}
+
+bool ViewModel::set_track_fx_bypass(std::size_t track, bool on)
+{
+    if (track >= max_tracks || !engine_.set_track_fx_bypass(track, on)) {
+        return false;
+    }
+    track_fx_changed(track);
+    return true;
+}
+
+bool ViewModel::set_track_comp_on(std::size_t track, bool on)
+{
+    if (track >= max_tracks || !engine_.set_track_comp_on(track, on)) {
+        return false;
+    }
+    track_fx_changed(track);
+    return true;
+}
+
+bool ViewModel::set_track_comp_auto(std::size_t track, bool on)
+{
+    if (track >= max_tracks || !engine_.set_track_comp_auto_makeup(track, on)) {
+        return false;
+    }
+    track_fx_changed(track);
+    return true;
+}
+
+bool ViewModel::set_track_comp_param(std::size_t track, engine::CompParam param, float value)
+{
+    if (track >= max_tracks || !engine_.set_track_comp_param(track, param, value)) {
+        return false;
+    }
+    track_fx_changed(track);
+    return true;
+}
+
+bool ViewModel::set_track_level(std::size_t track, float db)
+{
+    if (track >= max_tracks || !engine_.set_track_level(track, db)) {
+        return false;
+    }
+    track_fx_changed(track);
+    return true;
+}
+
+bool ViewModel::set_track_pan(std::size_t track, float pan)
+{
+    if (track >= max_tracks || !engine_.set_track_pan(track, pan)) {
+        return false;
+    }
+    track_fx_changed(track);
+    return true;
+}
+
+bool ViewModel::set_track_cue(std::size_t track, bool on)
+{
+    if (track >= max_tracks || !engine_.set_track_cue(track, on)) {
+        return false;
+    }
+    track_fx_changed(track);
+    return true;
+}
+
+bool ViewModel::set_track_send(std::size_t track, std::size_t send, float db)
+{
+    if (track >= max_tracks || !engine_.set_track_send(track, send, db)) {
+        return false;
+    }
+    track_fx_changed(track);
+    return true;
+}
+
+bool ViewModel::set_track_send_tap(std::size_t track, std::size_t send, engine::SendTap tap)
+{
+    if (track >= max_tracks || !engine_.set_track_send_tap(track, send, tap)) {
+        return false;
+    }
+    track_fx_changed(track);
+    return true;
+}
+
+void ViewModel::clear_track_clip(std::size_t track)
+{
+    if (track < max_tracks && state_.tracks[track].clip_latched) {
+        state_.tracks[track].clip_latched = false;
+        pending_dirty_ |= dirty_tracks | dirty_meters;
+    }
 }
 
 // ---------------------------------------------------------------------------

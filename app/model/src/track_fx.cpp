@@ -1,0 +1,1265 @@
+#include <pun/ui/track_fx.hpp>
+
+#include <algorithm>
+#include <charconv>
+#include <cmath>
+#include <complex>
+#include <limits>
+#include <cstdio>
+#include <numbers>
+
+namespace pun::ui {
+
+namespace {
+
+using engine::BitcrusherEffect;
+using engine::CompParam;
+using engine::DistortionEffect;
+using engine::EffectType;
+using engine::FilterEffect;
+using engine::FxSlotStatus;
+using engine::TremoloEffect;
+using K = TfxCtlKind;
+
+constexpr std::string_view dot = " \xc2\xb7 "; // " · "
+constexpr std::string_view prefix = "trackfx_";
+
+float param(const FxSlotStatus& s, std::size_t i) noexcept
+{
+    const float v = s.params.values[i];
+    return v == v ? v : 0.0f;
+}
+
+int iparam(const FxSlotStatus& s, std::size_t i, int lo, int hi) noexcept
+{
+    return std::clamp(static_cast<int>(std::lround(param(s, i))), lo, hi);
+}
+
+std::string fixed(double v, int decimals)
+{
+    char buf[32];
+    std::snprintf(buf, sizeof buf, "%.*f", decimals, v);
+    return buf;
+}
+
+std::string signed_fixed(double v, int decimals)
+{
+    const auto s = fixed(v, decimals);
+    return v >= 0.0 && s.front() != '-' ? "+" + s : s;
+}
+
+std::string percent(float v)
+{
+    return std::to_string(static_cast<int>(std::lround(v * 100.0f))) + "%";
+}
+
+// Hz as "750HZ", "9.6K", "12.0K".
+std::string hz_text(double hz)
+{
+    if (hz < 1000.0) {
+        return std::to_string(static_cast<int>(std::lround(hz))) + "HZ";
+    }
+    return fixed(hz / 1000.0, hz < 10000.0 ? 2 : 1) + "K";
+}
+
+constexpr std::array<std::string_view, 5> shape_names{"SINE", "TRI", "SQUARE", "SAW UP", "SAW DN"};
+constexpr std::array<std::string_view, 3> type_names{"SOFT", "HARD", "FOLD"};
+constexpr std::array<std::string_view, 4> mode_names{"LP", "HP", "BP", "NOTCH"};
+
+constexpr std::array<TfxCtlSpec, 7> tremolo_ctls{{
+    {"rate", "Rate", K::tile, false},
+    {"depth", "Depth", K::tile, false},
+    {"shape", "Shape", K::choice, false},
+    {"phase", "Phase", K::tile, false},
+    {"mix", "Mix", K::tile, false},
+    {"ratemode", "Rate Mode", K::choice, true, "Mode"},
+    {"launch", "On Scene Launch", K::choice, true, "Launch"},
+}};
+constexpr std::array<TfxCtlSpec, 6> distortion_ctls{{
+    {"drive", "Drive", K::tile, false},
+    {"tone", "Tone", K::tile, false},
+    {"type", "Type", K::choice, false},
+    {"mix", "Mix", K::tile, false},
+    {"out", "Out", K::tile, false},
+    {"autogain", "Auto Gain", K::choice, true, "Auto"},
+}};
+constexpr std::array<TfxCtlSpec, 4> bitcrusher_ctls{{
+    {"bits", "Bits", K::tile, false},
+    {"down", "Rate", K::tile, false},
+    {"mix", "Mix", K::tile, false},
+    {"dither", "Dither", K::choice, true},
+}};
+constexpr std::array<TfxCtlSpec, 5> filter_ctls{{
+    {"mode", "Mode", K::choice, false},
+    {"cutoff", "Cutoff", K::tile, false},
+    {"reso", "Reso", K::tile, false},
+    {"mix", "Mix", K::tile, false},
+    {"slope", "Slope", K::choice, true},
+}};
+
+std::string_view key_of(EffectType type, std::size_t ctl) noexcept
+{
+    const auto specs = track_fx_controls(type);
+    return ctl < specs.size() ? specs[ctl].key : std::string_view{};
+}
+
+bool known_key(std::string_view key) noexcept
+{
+    for (const auto type : track_fx_addable) {
+        for (const auto& s : track_fx_controls(type)) {
+            if (s.key == key) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+bool is_tile_key(std::string_view key) noexcept
+{
+    for (const auto type : track_fx_addable) {
+        for (const auto& s : track_fx_controls(type)) {
+            if (s.key == key) {
+                return s.kind == K::tile;
+            }
+        }
+    }
+    return false;
+}
+
+std::optional<std::size_t> number(std::string_view s) noexcept
+{
+    std::size_t v = 0;
+    const auto [p, ec] = std::from_chars(s.data(), s.data() + s.size(), v);
+    if (ec != std::errc{} || p != s.data() + s.size()) {
+        return std::nullopt;
+    }
+    return v;
+}
+
+bool tremolo_free(const FxSlotStatus& s) noexcept
+{
+    return param(s, TremoloEffect::rate_mode) >= 0.5f;
+}
+
+std::string tremolo_rate_text(const FxSlotStatus& s)
+{
+    if (tremolo_free(s)) {
+        return fixed(std::clamp(param(s, TremoloEffect::free_hz), TremoloEffect::min_hz, TremoloEffect::max_hz), 2) +
+               " HZ";
+    }
+    return TremoloEffect::division_name(iparam(s, TremoloEffect::division, 0, TremoloEffect::division_count - 1),
+                                        iparam(s, TremoloEffect::feel, 0, TremoloEffect::feel_count - 1));
+}
+
+float tone_to_hz(float tone) noexcept
+{
+    return DistortionEffect::min_tone_hz * std::pow(40.0f, std::clamp(tone, 0.0f, 1.0f));
+}
+
+float hz_to_tone(float hz) noexcept
+{
+    return std::clamp(std::log(std::max(hz, 1.0f) / DistortionEffect::min_tone_hz) / std::log(40.0f), 0.0f, 1.0f);
+}
+
+std::string crush_rate_text(float factor, double rate)
+{
+    return hz_text(rate / std::clamp(static_cast<double>(factor), 1.0, 64.0));
+}
+
+const char* comp_key(EndCtl c) noexcept
+{
+    switch (c) {
+    case EndCtl::comp_thresh: return "comp_thresh";
+    case EndCtl::comp_ratio: return "comp_ratio";
+    case EndCtl::comp_makeup: return "comp_makeup";
+    case EndCtl::comp_attack: return "comp_attack";
+    case EndCtl::comp_release: return "comp_release";
+    case EndCtl::comp_knee: return "comp_knee";
+    case EndCtl::level: return "level";
+    case EndCtl::pan: return "pan";
+    case EndCtl::send_a: return "send_a";
+    case EndCtl::send_b: return "send_b";
+    case EndCtl::count: break;
+    }
+    return "";
+}
+
+} // namespace
+
+std::string track_fx_name(EffectType type)
+{
+    switch (type) {
+    case EffectType::tremolo: return "TREMOLO";
+    case EffectType::distortion: return "DISTORTION";
+    case EffectType::bitcrusher: return "BITCRUSHER";
+    case EffectType::filter: return "FILTER";
+    case EffectType::pass_through: return "TEST";
+    case EffectType::none: break;
+    }
+    return {};
+}
+
+std::size_t track_fx_count(const engine::FxChainStatus& chain) noexcept
+{
+    return static_cast<std::size_t>(std::count_if(chain.slots.begin(), chain.slots.end(), [](const FxSlotStatus& s) {
+        return s.type != EffectType::none;
+    }));
+}
+
+// ---------------------------------------------------------------------------
+// Meters
+
+SegmentMeter segment_meter(float peak) noexcept
+{
+    SegmentMeter m;
+    if (!(peak > 0.0f)) {
+        return m;
+    }
+    const float db = 20.0f * std::log10(peak);
+    m.over = peak > 1.0f;
+    // 7 segments of 6 dB up to 0 dB: the first from -42 dB.
+    m.lit = std::clamp(static_cast<int>(std::floor((db + 42.0f) / 6.0f)) + 1, 0, 7);
+    return m;
+}
+
+float meter_fill(float peak) noexcept
+{
+    if (!(peak > 0.0f)) {
+        return 0.0f;
+    }
+    return std::clamp((20.0f * std::log10(peak) + 60.0f) / 60.0f, 0.0f, 1.0f);
+}
+
+std::string peak_text(float peak)
+{
+    if (!(peak > 1.0e-6f)) {
+        return "-INF";
+    }
+    return signed_fixed(20.0 * std::log10(static_cast<double>(peak)), 1);
+}
+
+// ---------------------------------------------------------------------------
+// Controls
+
+std::span<const TfxCtlSpec> track_fx_controls(EffectType type) noexcept
+{
+    switch (type) {
+    case EffectType::tremolo: return tremolo_ctls;
+    case EffectType::distortion: return distortion_ctls;
+    case EffectType::bitcrusher: return bitcrusher_ctls;
+    case EffectType::filter: return filter_ctls;
+    default: break;
+    }
+    return {};
+}
+
+std::size_t track_fx_main_count(EffectType type) noexcept
+{
+    const auto specs = track_fx_controls(type);
+    return static_cast<std::size_t>(std::count_if(specs.begin(), specs.end(), [](const TfxCtlSpec& s) { return !s.second; }));
+}
+
+std::optional<std::size_t> track_fx_control_index(EffectType type, std::string_view key) noexcept
+{
+    const auto specs = track_fx_controls(type);
+    for (std::size_t i = 0; i < specs.size(); ++i) {
+        if (specs[i].key == key) {
+            return i;
+        }
+    }
+    return std::nullopt;
+}
+
+std::vector<std::string> track_fx_ctl_choices(EffectType type, std::size_t ctl)
+{
+    const auto key = key_of(type, ctl);
+    std::vector<std::string> out;
+    const auto add = [&](auto names) {
+        for (const auto n : names) {
+            out.emplace_back(n);
+        }
+    };
+    if (key == "shape") {
+        add(shape_names);
+    } else if (key == "ratemode") {
+        out = {"SYNC", "FREE"};
+    } else if (key == "launch") {
+        out = {"RESTART", "RUN ON"};
+    } else if (key == "type") {
+        add(type_names);
+    } else if (key == "autogain" || key == "dither") {
+        out = {"OFF", "ON"};
+    } else if (key == "mode") {
+        add(mode_names);
+    } else if (key == "slope") {
+        out = {"12 DB", "24 DB"};
+    }
+    return out;
+}
+
+std::span<const SyncRate> tremolo_sync_rates() noexcept
+{
+    static const auto rates = [] {
+        std::array<SyncRate, TremoloEffect::division_count * TremoloEffect::feel_count> r{};
+        std::size_t n = 0;
+        for (int d = 0; d < TremoloEffect::division_count; ++d) {
+            for (int f = 0; f < TremoloEffect::feel_count; ++f) {
+                r[n++] = SyncRate{d, f};
+            }
+        }
+        std::stable_sort(r.begin(), r.end(), [](const SyncRate& a, const SyncRate& b) {
+            return TremoloEffect::cycle_beats(a.division, a.feel) > TremoloEffect::cycle_beats(b.division, b.feel);
+        });
+        return r;
+    }();
+    return rates;
+}
+
+int tremolo_rate_step(int division, int feel) noexcept
+{
+    const auto rates = tremolo_sync_rates();
+    for (std::size_t i = 0; i < rates.size(); ++i) {
+        if (rates[i].division == division && rates[i].feel == feel) {
+            return static_cast<int>(i);
+        }
+    }
+    return 0;
+}
+
+ValueSpec track_fx_ctl_value_spec(const FxSlotStatus& slot, std::size_t ctl)
+{
+    const auto key = key_of(slot.type, ctl);
+    if (key == "rate") {
+        if (tremolo_free(slot)) {
+            return ValueSpec{TremoloEffect::min_hz, TremoloEffect::max_hz, 4.0f, 2, Curve::exponential, "HZ"};
+        }
+        const auto last = static_cast<float>(tremolo_sync_rates().size() - 1);
+        return ValueSpec{0.0f, last, static_cast<float>(tremolo_rate_step(2, 0)), 0, Curve::linear, ""};
+    }
+    if (key == "depth") {
+        return ValueSpec{0.0f, 100.0f, 50.0f, 0, Curve::linear, "%"};
+    }
+    if (key == "phase") {
+        return ValueSpec{0.0f, TremoloEffect::max_stereo_degrees, 0.0f, 0, Curve::linear, " DEG"};
+    }
+    if (key == "mix") {
+        return ValueSpec{0.0f, 100.0f, 100.0f, 0, Curve::linear, "%"};
+    }
+    if (key == "drive") {
+        return ValueSpec{0.0f, DistortionEffect::max_drive_db, 12.0f, 1, Curve::linear, ""};
+    }
+    if (key == "tone") {
+        return ValueSpec{DistortionEffect::min_tone_hz, DistortionEffect::max_tone_hz, tone_to_hz(0.8f), 0,
+                         Curve::exponential, "HZ"};
+    }
+    if (key == "out") {
+        return ValueSpec{DistortionEffect::min_output_db, DistortionEffect::max_output_db, 0.0f, 1, Curve::linear, ""};
+    }
+    if (key == "bits") {
+        return ValueSpec{1.0f, 16.0f, 8.0f, 0, Curve::linear, ""};
+    }
+    if (key == "down") {
+        return ValueSpec{BitcrusherEffect::min_downsample, BitcrusherEffect::max_downsample, 4.0f, 1,
+                         Curve::exponential, "X"};
+    }
+    if (key == "cutoff") {
+        return ValueSpec{FilterEffect::min_cutoff_hz, FilterEffect::max_cutoff_hz, FilterEffect::default_cutoff_hz, 0,
+                         Curve::exponential, "HZ"};
+    }
+    if (key == "reso") {
+        return ValueSpec{0.0f, 1.0f, 0.0f, 2, Curve::linear, ""};
+    }
+    return ValueSpec{};
+}
+
+std::optional<std::string> track_fx_value_text(const FxSlotStatus& slot, std::size_t ctl, float value, double sample_rate)
+{
+    const auto key = key_of(slot.type, ctl);
+    if (key == "rate" && !tremolo_free(slot)) {
+        const auto rates = tremolo_sync_rates();
+        const auto i = static_cast<std::size_t>(std::clamp(static_cast<int>(std::lround(value)), 0,
+                                                           static_cast<int>(rates.size()) - 1));
+        return TremoloEffect::division_name(rates[i].division, rates[i].feel);
+    }
+    if (key == "rate") {
+        return fixed(value, 2) + "HZ";
+    }
+    if (key == "down") {
+        return crush_rate_text(value, sample_rate);
+    }
+    if (key == "tone" || key == "cutoff") {
+        return hz_text(value);
+    }
+    if (key == "bits") {
+        const int b = static_cast<int>(std::lround(value));
+        return (b < 10 ? "0" : "") + std::to_string(b) + " BIT";
+    }
+    return std::nullopt;
+}
+
+TfxCtlState track_fx_ctl_state(const FxSlotStatus& slot, std::size_t ctl)
+{
+    TfxCtlState s;
+    const auto key = key_of(slot.type, ctl);
+    if (key == "rate") {
+        s.value = tremolo_free(slot)
+                      ? std::clamp(param(slot, TremoloEffect::free_hz), TremoloEffect::min_hz, TremoloEffect::max_hz)
+                      : static_cast<float>(tremolo_rate_step(
+                            iparam(slot, TremoloEffect::division, 0, TremoloEffect::division_count - 1),
+                            iparam(slot, TremoloEffect::feel, 0, TremoloEffect::feel_count - 1)));
+    } else if (key == "depth") {
+        s.value = param(slot, TremoloEffect::depth) * 100.0f;
+    } else if (key == "shape") {
+        s.index = iparam(slot, TremoloEffect::shape, 0, TremoloEffect::shape_count - 1);
+    } else if (key == "phase") {
+        s.value = param(slot, TremoloEffect::stereo_phase);
+    } else if (key == "mix") {
+        s.value = slot.mix * 100.0f;
+    } else if (key == "ratemode") {
+        s.index = tremolo_free(slot) ? 1 : 0;
+    } else if (key == "launch") {
+        s.index = param(slot, TremoloEffect::on_scene_launch) >= 0.5f ? 0 : 1;
+    } else if (key == "drive") {
+        s.value = param(slot, DistortionEffect::drive);
+    } else if (key == "tone") {
+        s.value = tone_to_hz(param(slot, DistortionEffect::tone));
+    } else if (key == "type") {
+        s.index = iparam(slot, DistortionEffect::type, 0, DistortionEffect::type_count - 1);
+    } else if (key == "out") {
+        s.value = param(slot, DistortionEffect::output);
+    } else if (key == "autogain") {
+        s.index = param(slot, DistortionEffect::auto_gain) >= 0.5f ? 1 : 0;
+    } else if (key == "bits") {
+        s.value = static_cast<float>(iparam(slot, BitcrusherEffect::bits, 1, 16));
+    } else if (key == "down") {
+        s.value = std::clamp(param(slot, BitcrusherEffect::downsample), 1.0f, 64.0f);
+    } else if (key == "dither") {
+        s.index = param(slot, BitcrusherEffect::dither) >= 0.5f ? 1 : 0;
+    } else if (key == "mode") {
+        s.index = iparam(slot, FilterEffect::mode, 0, FilterEffect::mode_count - 1);
+    } else if (key == "cutoff") {
+        s.value = param(slot, FilterEffect::cutoff);
+    } else if (key == "reso") {
+        s.value = param(slot, FilterEffect::reso);
+    } else if (key == "slope") {
+        s.index = iparam(slot, FilterEffect::slope, 0, FilterEffect::slope_count - 1);
+    }
+    return s;
+}
+
+TfxWrites track_fx_set_choice(const FxSlotStatus& slot, std::size_t ctl, int index)
+{
+    const auto key = key_of(slot.type, ctl);
+    const float v = static_cast<float>(index);
+    if (key == "shape") {
+        return {{TremoloEffect::shape, v}};
+    }
+    if (key == "ratemode") {
+        return {{TremoloEffect::rate_mode, v}};
+    }
+    if (key == "launch") {
+        return {{TremoloEffect::on_scene_launch, index == 0 ? 1.0f : 0.0f}};
+    }
+    if (key == "type") {
+        return {{DistortionEffect::type, v}};
+    }
+    if (key == "autogain") {
+        return {{DistortionEffect::auto_gain, v}};
+    }
+    if (key == "dither") {
+        return {{BitcrusherEffect::dither, v}};
+    }
+    if (key == "mode") {
+        return {{FilterEffect::mode, v}};
+    }
+    if (key == "slope") {
+        return {{FilterEffect::slope, v}};
+    }
+    return {};
+}
+
+TfxWrites track_fx_set_value(const FxSlotStatus& slot, std::size_t ctl, float value)
+{
+    const auto key = key_of(slot.type, ctl);
+    const auto spec = track_fx_ctl_value_spec(slot, ctl);
+    const float v = std::clamp(value, spec.min, spec.max);
+    if (key == "rate") {
+        if (tremolo_free(slot)) {
+            return {{TremoloEffect::free_hz, v}};
+        }
+        const auto rates = tremolo_sync_rates();
+        const auto& r = rates[static_cast<std::size_t>(std::lround(v))];
+        return {{TremoloEffect::division, static_cast<float>(r.division)}, {TremoloEffect::feel, static_cast<float>(r.feel)}};
+    }
+    if (key == "depth") {
+        return {{TremoloEffect::depth, v / 100.0f}};
+    }
+    if (key == "phase") {
+        return {{TremoloEffect::stereo_phase, v}};
+    }
+    if (key == "mix") {
+        return {{mix_index, v / 100.0f}};
+    }
+    if (key == "drive") {
+        return {{DistortionEffect::drive, v}};
+    }
+    if (key == "tone") {
+        return {{DistortionEffect::tone, hz_to_tone(v)}};
+    }
+    if (key == "out") {
+        return {{DistortionEffect::output, v}};
+    }
+    if (key == "bits") {
+        return {{BitcrusherEffect::bits, std::round(v)}};
+    }
+    if (key == "down") {
+        return {{BitcrusherEffect::downsample, v}};
+    }
+    if (key == "cutoff") {
+        return {{FilterEffect::cutoff, v}};
+    }
+    if (key == "reso") {
+        return {{FilterEffect::reso, v}};
+    }
+    return {};
+}
+
+std::string track_fx_summary(const FxSlotStatus& s, double sample_rate)
+{
+    std::string text;
+    switch (s.type) {
+    case EffectType::tremolo:
+        text = tremolo_rate_text(s) + std::string(dot) +
+               std::string(shape_names[static_cast<std::size_t>(iparam(s, TremoloEffect::shape, 0, 4))]) +
+               std::string(dot) + percent(param(s, TremoloEffect::depth));
+        break;
+    case EffectType::distortion:
+        text = std::string(type_names[static_cast<std::size_t>(iparam(s, DistortionEffect::type, 0, 2))]) +
+               std::string(dot) + signed_fixed(param(s, DistortionEffect::drive), 1) + " DB" + std::string(dot) +
+               percent(s.mix);
+        break;
+    case EffectType::bitcrusher: {
+        const int b = iparam(s, BitcrusherEffect::bits, 1, 16);
+        text = (b < 10 ? "0" : "") + std::to_string(b) + " BIT" + std::string(dot) +
+               crush_rate_text(param(s, BitcrusherEffect::downsample), sample_rate) + std::string(dot) + percent(s.mix);
+        break;
+    }
+    case EffectType::filter:
+        text = std::string(mode_names[static_cast<std::size_t>(iparam(s, FilterEffect::mode, 0, 3))]) +
+               (iparam(s, FilterEffect::slope, 0, 1) == 1 ? " 24" : "") + std::string(dot) +
+               hz_text(param(s, FilterEffect::cutoff)) + std::string(dot) + "RESO " + fixed(param(s, FilterEffect::reso), 2);
+        break;
+    case EffectType::pass_through: text = "PASS THROUGH"; break;
+    case EffectType::none: break;
+    }
+    return s.on ? text : "OFF" + std::string(dot) + text;
+}
+
+TrackFxSlotLook track_fx_slot_look(std::size_t slot, const FxSlotStatus& status, bool bypass,
+                                   const std::array<float, 2>& peak, double sample_rate)
+{
+    TrackFxSlotLook l;
+    if (status.type == EffectType::none) {
+        return l;
+    }
+    l.empty = false;
+    l.name = (slot < 9 ? "0" : "") + std::to_string(slot + 1) + " " + track_fx_name(status.type);
+    l.summary = track_fx_summary(status, sample_rate);
+    l.on = status.on;
+    l.bypassed = bypass;
+    l.meter = segment_meter(std::max(peak[0], peak[1]));
+    return l;
+}
+
+// ---------------------------------------------------------------------------
+// Pictures
+
+FxPicture track_fx_picture(const FxSlotStatus& s, std::size_t points)
+{
+    FxPicture p;
+    points = std::max<std::size_t>(points, 2);
+    p.a.resize(points);
+    p.b.resize(points);
+    const auto x_at = [&](std::size_t i) { return static_cast<double>(i) / static_cast<double>(points - 1); };
+    switch (s.type) {
+    case EffectType::tremolo: {
+        const float depth = std::clamp(param(s, TremoloEffect::depth), 0.0f, 1.0f);
+        const int shape = iparam(s, TremoloEffect::shape, 0, TremoloEffect::shape_count - 1);
+        const double lead = std::clamp(param(s, TremoloEffect::stereo_phase), 0.0f, 180.0f) / 360.0;
+        for (std::size_t i = 0; i < points; ++i) {
+            const double ph = 2.0 * x_at(i); // two cycles
+            const auto at = [&](double phase) {
+                return 1.0f - depth * (1.0f - TremoloEffect::level(shape, phase - std::floor(phase)));
+            };
+            p.a[i] = at(ph);
+            p.b[i] = at(ph + lead);
+        }
+        p.caption = "GAIN" + std::string(dot) + "L SOLID" + std::string(dot) + "R DASHED";
+        break;
+    }
+    case EffectType::distortion: {
+        const int type = iparam(s, DistortionEffect::type, 0, DistortionEffect::type_count - 1);
+        const float g = std::pow(10.0f, std::clamp(param(s, DistortionEffect::drive), 0.0f, 48.0f) / 20.0f);
+        const float mix = std::clamp(s.mix, 0.0f, 1.0f);
+        for (std::size_t i = 0; i < points; ++i) {
+            const auto x = static_cast<float>(-1.0 + 2.0 * x_at(i));
+            const float y = mix * DistortionEffect::shape(type, x * g) + (1.0f - mix) * x;
+            p.a[i] = std::clamp(0.5f + 0.5f * y, 0.0f, 1.0f);
+            p.b[i] = 0.5f + 0.5f * x;
+        }
+        p.caption = "IN > OUT" + std::string(dot) + std::string(type_names[static_cast<std::size_t>(type)]) +
+                    std::string(dot) + "DASHED CLEAN";
+        break;
+    }
+    case EffectType::bitcrusher: {
+        const int bits = iparam(s, BitcrusherEffect::bits, 1, 16);
+        const double factor = std::clamp(static_cast<double>(param(s, BitcrusherEffect::downsample)), 1.0, 64.0);
+        constexpr double period = 96.0; // frames in the cycle drawn
+        for (std::size_t i = 0; i < points; ++i) {
+            const double frame = x_at(i) * period;
+            const double held = std::floor(frame / factor) * factor;
+            const auto in = static_cast<float>(0.9 * std::sin(2.0 * std::numbers::pi * held / period));
+            const float q = BitcrusherEffect::quantize(in, bits);
+            p.a[i] = std::clamp(0.5f + 0.5f * q, 0.0f, 1.0f);
+            p.b[i] = static_cast<float>(0.5 + 0.45 * std::sin(2.0 * std::numbers::pi * frame / period));
+        }
+        p.caption = std::string(bits < 10 ? "0" : "") + std::to_string(bits) + " BIT" + std::string(dot) + "HOLD " +
+                    fixed(factor, 1) + std::string(dot) + "DASHED IN";
+        break;
+    }
+    case EffectType::filter: {
+        const int mode = iparam(s, FilterEffect::mode, 0, FilterEffect::mode_count - 1);
+        const int slope = iparam(s, FilterEffect::slope, 0, FilterEffect::slope_count - 1);
+        const double reso = std::clamp(static_cast<double>(param(s, FilterEffect::reso)), 0.0, 1.0);
+        const double fc = std::clamp(static_cast<double>(param(s, FilterEffect::cutoff)), 20.0, 20000.0);
+        const double k1 = FilterEffect::stage1_k(mode, slope, reso);
+        const double k2 = FilterEffect::stage2_k(mode, slope, reso);
+        const auto stage = [mode](std::complex<double> sj, double k) {
+            const auto den = sj * sj + k * sj + 1.0;
+            switch (mode) {
+            case FilterEffect::high_pass: return sj * sj / den;
+            case FilterEffect::band_pass: return k * sj / den;
+            case FilterEffect::notch: return (sj * sj + 1.0) / den;
+            default: return std::complex<double>(1.0) / den;
+            }
+        };
+        for (std::size_t i = 0; i < points; ++i) {
+            const double f = 20.0 * std::pow(1000.0, x_at(i));
+            const std::complex<double> sj(0.0, f / fc);
+            auto h = stage(sj, k1);
+            if (slope == FilterEffect::db24) {
+                h *= stage(sj, k2);
+            }
+            const double db = std::clamp(20.0 * std::log10(std::max(std::abs(h), 1.0e-9)), -36.0, 12.0);
+            p.a[i] = static_cast<float>((db + 36.0) / 48.0);
+            p.b[i] = 36.0f / 48.0f;
+        }
+        p.caption = std::string(mode_names[static_cast<std::size_t>(mode)]) + std::string(dot) + hz_text(fc) +
+                    std::string(dot) + "DASHED 0 DB";
+        break;
+    }
+    default: p.a.clear(); p.b.clear(); break;
+    }
+    return p;
+}
+
+FxPicture comp_picture(const engine::TrackCompressorStatus& comp, std::size_t points)
+{
+    FxPicture p;
+    points = std::max<std::size_t>(points, 2);
+    p.a.resize(points);
+    p.b.resize(points);
+    const float t = comp.params[static_cast<std::size_t>(CompParam::threshold)];
+    const float r = comp.params[static_cast<std::size_t>(CompParam::ratio)];
+    const float knee = comp.params[static_cast<std::size_t>(CompParam::knee)];
+    for (std::size_t i = 0; i < points; ++i) {
+        const float in = -60.0f + 60.0f * static_cast<float>(i) / static_cast<float>(points - 1);
+        const float out = in - engine::comp_gain_reduction_db(in, t, r, knee) + comp.makeup_applied_db;
+        p.a[i] = std::clamp((out + 60.0f) / 72.0f, 0.0f, 1.0f); // -60..+12 dB
+        p.b[i] = (in + 60.0f) / 72.0f;
+    }
+    p.caption = "IN > OUT" + std::string(dot) + "KNEE " + fixed(knee, 1) + " DB";
+    return p;
+}
+
+// ---------------------------------------------------------------------------
+// The channel end
+
+ValueSpec end_ctl_value_spec(EndCtl ctl)
+{
+    switch (ctl) {
+    case EndCtl::comp_thresh: return ValueSpec{-60.0f, 0.0f, -18.0f, 1, Curve::linear, ""};
+    case EndCtl::comp_ratio: return ValueSpec{1.0f, 20.0f, 4.0f, 1, Curve::exponential, ":1"};
+    case EndCtl::comp_makeup: return ValueSpec{0.0f, 24.0f, 0.0f, 1, Curve::linear, ""};
+    case EndCtl::comp_attack: return ValueSpec{0.1f, 100.0f, 10.0f, 1, Curve::exponential, "MS"};
+    case EndCtl::comp_release: return ValueSpec{5.0f, 2000.0f, 100.0f, 0, Curve::exponential, "MS"};
+    case EndCtl::comp_knee: return ValueSpec{0.0f, 24.0f, 6.0f, 1, Curve::linear, ""};
+    case EndCtl::level:
+    case EndCtl::send_a:
+    case EndCtl::send_b: return ValueSpec{-60.0f, 6.0f, ctl == EndCtl::level ? 0.0f : -60.0f, 1, Curve::linear, ""};
+    case EndCtl::pan: return ValueSpec{-100.0f, 100.0f, 0.0f, 0, Curve::linear, "", true};
+    case EndCtl::count: break;
+    }
+    return ValueSpec{};
+}
+
+std::string_view end_ctl_label(EndCtl ctl, bool compact)
+{
+    if (compact) {
+        switch (ctl) {
+        case EndCtl::comp_thresh: return "Thr";
+        case EndCtl::comp_makeup: return "Make";
+        case EndCtl::comp_attack: return "Atk";
+        case EndCtl::comp_release: return "Rel";
+        case EndCtl::send_a: return "A Dly";
+        case EndCtl::send_b: return "B Rev";
+        default: break;
+        }
+    }
+    switch (ctl) {
+    case EndCtl::comp_thresh: return "Thresh";
+    case EndCtl::comp_ratio: return "Ratio";
+    case EndCtl::comp_makeup: return "Makeup";
+    case EndCtl::comp_attack: return "Attack";
+    case EndCtl::comp_release: return "Release";
+    case EndCtl::comp_knee: return "Knee";
+    case EndCtl::level: return "Level";
+    case EndCtl::pan: return "Pan";
+    case EndCtl::send_a: return "A Delay";
+    case EndCtl::send_b: return "B Reverb";
+    case EndCtl::count: break;
+    }
+    return "";
+}
+
+float knob_db(float value) noexcept
+{
+    return value <= -60.0f ? -std::numeric_limits<float>::infinity() : value;
+}
+
+float db_knob(float db) noexcept
+{
+    return db <= -60.0f || !(db == db) ? -60.0f : std::min(db, 6.0f);
+}
+
+std::optional<std::string> end_ctl_value_text(EndCtl ctl, float value)
+{
+    switch (ctl) {
+    case EndCtl::level:
+    case EndCtl::send_a:
+    case EndCtl::send_b: return value <= -60.0f ? std::string("-INF") : signed_fixed(value, 1);
+    case EndCtl::pan: {
+        const int p = static_cast<int>(std::lround(value));
+        return p == 0 ? std::string("C") : (p < 0 ? "L" : "R") + std::to_string(std::abs(p));
+    }
+    case EndCtl::comp_attack: return value < 10.0f ? fixed(value, 1) + "MS" : fixed(value, 0) + "MS";
+    case EndCtl::comp_release: return value >= 1000.0f ? fixed(value / 1000.0f, 2) + "S" : fixed(value, 0) + "MS";
+    case EndCtl::comp_makeup: return signed_fixed(value, 1);
+    default: break;
+    }
+    return std::nullopt;
+}
+
+CompParam comp_param_of(EndCtl ctl) noexcept
+{
+    switch (ctl) {
+    case EndCtl::comp_ratio: return CompParam::ratio;
+    case EndCtl::comp_makeup: return CompParam::makeup;
+    case EndCtl::comp_attack: return CompParam::attack;
+    case EndCtl::comp_release: return CompParam::release;
+    case EndCtl::comp_knee: return CompParam::knee;
+    default: break;
+    }
+    return CompParam::threshold;
+}
+
+std::string comp_summary(const engine::TrackCompressorStatus& comp)
+{
+    const auto text = fixed(comp.params[static_cast<std::size_t>(CompParam::ratio)], 1) + ":1" + std::string(dot) +
+                      fixed(comp.params[static_cast<std::size_t>(CompParam::threshold)], 1) + " DB";
+    return comp.on ? text : "OFF" + std::string(dot) + text;
+}
+
+std::string send_amount_text(float db)
+{
+    return db <= -60.0f || !(db == db) ? "-INF" : signed_fixed(db, 1);
+}
+
+// ---------------------------------------------------------------------------
+// Layout
+
+TrackFxSlotLayout layout_track_fx_slot(Rect slot, EffectType type, BottomHeight height)
+{
+    using namespace track_fx;
+    TrackFxSlotLayout l;
+    l.slot = slot;
+    const auto specs = track_fx_controls(type);
+    l.controls.assign(specs.size(), Rect{});
+    const bool folded = height == BottomHeight::folded;
+    const int head = std::min(head_h, slot.h);
+    l.on = Rect{slot.x, slot.y, std::min(44, slot.w), head};
+    l.head = Rect{slot.x + 48, slot.y, std::max(0, slot.w - 48), head};
+    if (folded || type == EffectType::none) {
+        return l;
+    }
+    // The controls: rows of tiles at least 44 px wide, as tall as fits (to 112).
+    const auto main = track_fx_main_count(type);
+    const int area_y = slot.y + head_h + 4;
+    const int area_h = 2 * (label_h + 44) + 4 + 36; // 164: the 220 px tab's
+    const int n = static_cast<int>(main);
+    if (n > 0) {
+        const int cols = std::clamp((slot.w + 4) / 48, 1, n);
+        const int g = cols > 1 ? std::min(slot_gap, (slot.w - cols * 44) / (cols - 1)) : 0;
+        const int tw = std::min(tile_w_max, (slot.w - (cols - 1) * g) / cols); // no slabs: 3 controls stay tiles
+        const int rows = (n + cols - 1) / cols;
+        const int row_h = std::max(label_h + tile_min, std::min(label_h + tile_max, (area_h - (rows - 1) * 4) / rows));
+        int k = 0;
+        for (std::size_t i = 0; i < specs.size(); ++i) {
+            if (specs[i].second) {
+                continue;
+            }
+            const int r = k / cols;
+            const int c = k % cols;
+            l.controls[i] = Rect{slot.x + c * (tw + g), area_y + r * (row_h + 4), tw, row_h};
+            ++k;
+        }
+    }
+    if (height == BottomHeight::grown) {
+        // The second-level settings and the live picture under them.
+        const int y2 = area_y + area_h + 4;
+        const int w2 = std::min(118, (slot.w - slot_gap) / 2);
+        int k = 0;
+        for (std::size_t i = 0; i < specs.size(); ++i) {
+            if (specs[i].second) {
+                l.controls[i] = Rect{slot.x + k * (w2 + slot_gap), y2, w2, label_h + 44};
+                ++k;
+            }
+        }
+        const int py = y2 + label_h + 44 + 8;
+        l.picture = Rect{slot.x, py, slot.w, std::max(0, slot.bottom() - py)};
+    }
+    return l;
+}
+
+TrackFxLayout layout_track_fx(int width, BottomHeight height)
+{
+    using namespace track_fx;
+    TrackFxLayout l;
+    l.height = height;
+    const int W = std::max(width, 0);
+    const int H = static_cast<int>(height);
+    const bool folded = height == BottomHeight::folded;
+    const bool grown = height == BottomHeight::grown;
+    const int y0 = pad;
+    const int ih = H - 2 * pad;
+    int right = W - pad;
+    if (folded) {
+        const int ry = (H - 44) / 2;
+        l.chain = Rect{pad, ry, chain_w, 44};
+        l.height_tile = Rect{W - pad - 44, ry, 44, 44};
+        right = l.height_tile.x - gap;
+        // The channel end, one row: meter (CLIP), COMP ON, GR, Level, MUTE, CUE, sends.
+        constexpr int g = 6;
+        const int end_w = 44 + g + 44 + g + 10 + g + 112 + g + 52 + g + 52 + g + 80;
+        l.end = Rect{right - end_w, ry, end_w, 44};
+        int x = l.end.x;
+        const auto take = [&](int w) {
+            const Rect r{x, ry, w, 44};
+            x += w + g;
+            return r;
+        };
+        l.meter = take(44);
+        l.clip = l.meter;
+        l.comp_on = take(44);
+        l.comp_gr = take(10);
+        l.ctl[static_cast<std::size_t>(EndCtl::level)] = take(112);
+        l.mute = take(52);
+        l.cue = take(52);
+        l.sends_text = take(80);
+        const int left = l.chain.right() + gap;
+        const int space = l.end.x - gap - left;
+        const int sw = std::min(slot_max, std::max(44, (space - 3 * slot_gap) / 4));
+        l.slots_area = Rect{left, ry, 4 * sw + 3 * slot_gap, 44};
+        for (std::size_t i = 0; i < track_fx_slots; ++i) {
+            l.slots[i] = Rect{left + static_cast<int>(i) * (sw + slot_gap), ry, sw, 44};
+        }
+        return l;
+    }
+
+    l.chain = Rect{pad, y0, chain_w, 88};
+    l.height_tile = Rect{pad, H - pad - 44, chain_w, 44};
+    l.info = Rect{pad, l.chain.bottom() + 4, chain_w, std::max(0, l.height_tile.y - 4 - (l.chain.bottom() + 4))};
+    const int left = l.chain.right() + gap;
+    const int end_min = comp_w + gap + out_w + gap + mix_min;
+    const int space = right - left - end_min - gap;
+    const int sw = std::min(slot_max, std::max(44, (space - 3 * slot_gap) / 4));
+    l.slots_area = Rect{left, y0, 4 * sw + 3 * slot_gap, ih};
+    for (std::size_t i = 0; i < track_fx_slots; ++i) {
+        l.slots[i] = Rect{left + static_cast<int>(i) * (sw + slot_gap), y0, sw, ih};
+    }
+    // The channel end, right-aligned; the mix column takes what is left (to
+    // 96 px cells), the rest stays between it and the slots.
+    const int room = right - (l.slots_area.right() + gap);
+    // COMP's knobs widen first (to 60 px: their labels whole), then the mix column.
+    const int extra = std::max(0, room - end_min);
+    const int ck = std::min(comp_knob_max, 44 + extra / 3 / 3);
+    const int cw = 3 * ck + 2 * 4 + 4 + 10;
+    const int mix_w = std::clamp(room - cw - out_w - 2 * gap, mix_min, 4 * mix_cell_max + 3 * 4);
+    const int end_w = cw + gap + out_w + gap + mix_w;
+    l.end = Rect{right - end_w, y0, end_w, ih};
+
+    // COMP.
+    const int x0 = l.end.x;
+    l.comp_on = Rect{x0, y0, 44, 44};
+    l.comp_head = Rect{x0 + 48, y0, cw - 48, 44};
+    const int kh = label_h + 44;
+    const int r1 = y0 + 48;
+    const int r2 = r1 + kh + 4;
+    const auto at = [&](EndCtl c) -> Rect& { return l.ctl[static_cast<std::size_t>(c)]; };
+    at(EndCtl::comp_thresh) = Rect{x0, r1, ck, kh};
+    at(EndCtl::comp_ratio) = Rect{x0 + (ck + 4), r1, ck, kh};
+    at(EndCtl::comp_makeup) = Rect{x0 + 2 * (ck + 4), r1, ck, kh};
+    at(EndCtl::comp_attack) = Rect{x0, r2, ck, kh};
+    at(EndCtl::comp_release) = Rect{x0 + (ck + 4), r2, ck, kh};
+    l.comp_auto = Rect{x0 + 2 * (ck + 4), r2, ck, kh};
+    l.comp_gr = Rect{x0 + 3 * (ck + 4), r1 + label_h, 10, 2 * kh + 4 - label_h};
+    if (grown) {
+        const int r3 = r2 + kh + 8;
+        at(EndCtl::comp_knee) = Rect{x0, r3, ck, kh};
+        const int curve = cw - (ck + 4);
+        l.comp_curve = Rect{x0 + ck + 4, r3 + label_h, curve, std::min(curve, y0 + ih - (r3 + label_h))};
+    }
+
+    // The output: Level and the meter, the history (400), CLIP / peak.
+    const int x1 = x0 + cw + gap;
+    l.clip = Rect{x1, y0 + ih - 44, out_w, 44};
+    int out_bottom = l.clip.y - 4;
+    if (grown) {
+        l.history = Rect{x1, out_bottom - history_h, out_w, history_h};
+        out_bottom = l.history.y - 4;
+    }
+    at(EndCtl::level) = Rect{x1, y0, 44, out_bottom - y0};
+    l.meter = Rect{x1 + 48, y0 + label_h, out_w - 48, out_bottom - y0 - label_h};
+
+    // Pan, MUTE, CUE; the sends and their taps.
+    const int x2 = x1 + out_w + gap;
+    const int c = (mix_w - 12) / 4;
+    at(EndCtl::pan) = Rect{x2, y0, 2 * c + 4, kh};
+    l.mute = Rect{x2 + 2 * (c + 4), y0 + label_h, c, 44};
+    l.cue = Rect{x2 + 3 * (c + 4), y0 + label_h, c, 44};
+    const int s1 = y0 + kh + 4;
+    at(EndCtl::send_a) = Rect{x2, s1, c, kh};
+    l.send_tap[0] = Rect{x2 + (c + 4), s1, c, kh};
+    at(EndCtl::send_b) = Rect{x2 + 2 * (c + 4), s1, c, kh};
+    l.send_tap[1] = Rect{x2 + 3 * (c + 4), s1, c, kh};
+    const int s2 = s1 + kh + 4;
+    if (grown) {
+        l.master = Rect{x2, y0 + ih - 44, std::min(mix_w, 2 * c + 4), 44};
+        l.sends_text = Rect{x2, s2, mix_w, std::max(0, l.master.y - 4 - s2)};
+    } else {
+        l.sends_text = Rect{x2, s2, mix_w, std::max(0, y0 + ih - s2)};
+    }
+    return l;
+}
+
+TrackFxAddLayout layout_track_fx_add(Rect area)
+{
+    TrackFxAddLayout l;
+    const int h = std::min(area.h, 88);
+    const int title_w = std::min(150, area.w / 4);
+    const int cancel_w = std::min(96, area.w / 6);
+    l.title = Rect{area.x, area.y, title_w, h};
+    l.cancel = Rect{area.right() - cancel_w, area.y, cancel_w, h};
+    const int x = l.title.right() + track_fx::slot_gap;
+    const int span = l.cancel.x - track_fx::slot_gap - x;
+    const int n = static_cast<int>(track_fx_addable.size());
+    const int w = (span - (n - 1) * track_fx::slot_gap) / n;
+    for (int i = 0; i < n; ++i) {
+        l.types[static_cast<std::size_t>(i)] = Rect{x + i * (w + track_fx::slot_gap), area.y, w, h};
+    }
+    return l;
+}
+
+// ---------------------------------------------------------------------------
+// Modes
+
+void TrackFxUi::tap_add(std::size_t slot) noexcept
+{
+    if (slot < track_fx_slots) {
+        mode_ = Mode::add;
+        strip_ = slot;
+    }
+}
+
+void TrackFxUi::long_press(std::size_t slot) noexcept
+{
+    if (slot < track_fx_slots) {
+        mode_ = Mode::edit;
+        strip_ = slot;
+    }
+}
+
+void TrackFxUi::replace() noexcept
+{
+    if (mode_ == Mode::edit) {
+        mode_ = Mode::replace;
+    }
+}
+
+void TrackFxUi::back() noexcept
+{
+    mode_ = Mode::slots;
+}
+
+void TrackFxUi::moved(int direction) noexcept
+{
+    const auto to = static_cast<std::ptrdiff_t>(strip_) + direction;
+    if (to >= 0 && to < static_cast<std::ptrdiff_t>(track_fx_slots)) {
+        strip_ = static_cast<std::size_t>(to);
+    }
+}
+
+void TrackFxUi::validate(const engine::FxChainStatus& chain) noexcept
+{
+    if (mode_ == Mode::slots || strip_ >= track_fx_slots) {
+        return;
+    }
+    const bool filled = chain.slots[strip_].type != EffectType::none;
+    if ((mode_ == Mode::add && filled) || (mode_ != Mode::add && !filled)) {
+        mode_ = Mode::slots;
+    }
+}
+
+std::array<std::string, track_fx_edit_count> track_fx_edit_available(const engine::FxChainStatus& chain, std::size_t slot)
+{
+    std::array<std::string, track_fx_edit_count> r{};
+    if (slot == 0) {
+        r[static_cast<std::size_t>(TrackFxEdit::move_left)] = "AT THE START";
+    }
+    if (slot + 1 >= track_fx_slots) {
+        r[static_cast<std::size_t>(TrackFxEdit::move_right)] = "AT THE END";
+    }
+    bool free_right = false;
+    for (std::size_t i = slot + 1; i < track_fx_slots; ++i) {
+        free_right = free_right || chain.slots[i].type == EffectType::none;
+    }
+    if (!free_right) {
+        r[static_cast<std::size_t>(TrackFxEdit::duplicate)] = "NO FREE SLOT AFTER IT";
+    }
+    return r;
+}
+
+// ---------------------------------------------------------------------------
+// MIDI learn
+
+std::string track_fx_action_name(const TrackFxAction& a)
+{
+    using Kd = TrackFxAction::Kind;
+    std::string s(prefix);
+    if (a.track) {
+        const auto t = *a.track + 1;
+        s += "t" + std::string(t < 10 ? "0" : "") + std::to_string(t) + "_";
+    }
+    switch (a.kind) {
+    case Kd::bypass: return s + "bypass";
+    case Kd::fx_on: return s + "fx" + std::to_string(a.slot + 1) + "_on";
+    case Kd::fx_control: return s + "fx" + std::to_string(a.slot + 1) + "_" + a.key;
+    case Kd::comp_on: return s + "comp_on";
+    case Kd::comp_auto: return s + "comp_auto";
+    case Kd::end_knob: return s + comp_key(a.knob);
+    case Kd::mute: return s + "mute";
+    case Kd::cue: return s + "cue";
+    case Kd::clip: return s + "clip";
+    case Kd::send_tap: return s + (a.send == 0 ? "send_a_pre" : "send_b_pre");
+    }
+    return s;
+}
+
+std::optional<TrackFxAction> parse_track_fx_action(std::string_view name)
+{
+    using Kd = TrackFxAction::Kind;
+    if (!name.starts_with(prefix)) {
+        return std::nullopt;
+    }
+    name.remove_prefix(prefix.size());
+    TrackFxAction a;
+    if (name.size() > 4 && name[0] == 't' && name[3] == '_') {
+        const auto t = number(name.substr(1, 2));
+        if (!t || *t < 1 || *t > max_tracks) {
+            return std::nullopt;
+        }
+        a.track = *t - 1;
+        name.remove_prefix(4);
+    }
+    const auto simple = [&](Kd k) {
+        a.kind = k;
+        return std::optional<TrackFxAction>(a);
+    };
+    if (name == "bypass") {
+        return simple(Kd::bypass);
+    }
+    if (name == "comp_on") {
+        return simple(Kd::comp_on);
+    }
+    if (name == "comp_auto") {
+        return simple(Kd::comp_auto);
+    }
+    if (name == "mute") {
+        return simple(Kd::mute);
+    }
+    if (name == "cue") {
+        return simple(Kd::cue);
+    }
+    if (name == "clip") {
+        return simple(Kd::clip);
+    }
+    if (name == "send_a_pre" || name == "send_b_pre") {
+        a.send = name == "send_a_pre" ? 0 : 1;
+        return simple(Kd::send_tap);
+    }
+    for (std::size_t c = 0; c < end_ctl_count; ++c) {
+        if (name == comp_key(static_cast<EndCtl>(c))) {
+            a.knob = static_cast<EndCtl>(c);
+            return simple(Kd::end_knob);
+        }
+    }
+    if (name.size() < 5 || !name.starts_with("fx") || name[3] != '_') {
+        return std::nullopt;
+    }
+    const auto slot = number(name.substr(2, 1));
+    if (!slot || *slot < 1 || *slot > track_fx_slots) {
+        return std::nullopt;
+    }
+    a.slot = *slot - 1;
+    const auto rest = name.substr(4);
+    if (rest == "on") {
+        a.kind = Kd::fx_on;
+    } else if (known_key(rest)) {
+        a.kind = Kd::fx_control;
+        a.key = std::string(rest);
+    } else {
+        return std::nullopt;
+    }
+    return a;
+}
+
+bool is_track_fx_value_action(std::string_view name)
+{
+    const auto a = parse_track_fx_action(name);
+    return a && ((a->kind == TrackFxAction::Kind::fx_control && is_tile_key(a->key)) ||
+                 a->kind == TrackFxAction::Kind::end_knob);
+}
+
+// ---------------------------------------------------------------------------
+// Debug
+
+std::optional<TrackFxDemo> parse_track_fx_demo(std::string_view name)
+{
+    using T = EffectType;
+    using Mode = TrackFxUi::Mode;
+    TrackFxDemo d;
+    d.name = std::string(name);
+    const std::vector<std::pair<std::size_t, T>> four{{0, T::tremolo}, {1, T::distortion}, {2, T::bitcrusher},
+                                                      {3, T::filter}};
+    const std::vector<std::pair<std::size_t, std::pair<std::size_t, float>>> four_params{
+        {0, {TremoloEffect::division, 3.0f}}, {0, {TremoloEffect::depth, 0.62f}},
+        {0, {TremoloEffect::stereo_phase, 90.0f}}, {1, {DistortionEffect::drive, 18.0f}}, {1, {mix_index, 0.8f}},
+        {2, {BitcrusherEffect::bits, 8.0f}}, {2, {BitcrusherEffect::downsample, 4.0f}}, {2, {mix_index, 0.5f}},
+        {3, {FilterEffect::cutoff, 2400.0f}}, {3, {FilterEffect::reso, 0.35f}}};
+    if (name == "empty") {
+        d.meters = false;
+    } else if (name == "n4") {
+        d.fx = four;
+        d.params = four_params;
+    } else if (name == "tremolo") {
+        d.fx = {{0, T::tremolo}};
+        d.params = {{0, {TremoloEffect::division, 3.0f}}, {0, {TremoloEffect::feel, 1.0f}},
+                    {0, {TremoloEffect::depth, 0.62f}}, {0, {TremoloEffect::shape, 1.0f}},
+                    {0, {TremoloEffect::stereo_phase, 90.0f}}};
+    } else if (name == "distortion") {
+        d.fx = {{0, T::distortion}};
+        d.params = {{0, {DistortionEffect::drive, 24.0f}}, {0, {DistortionEffect::type, 2.0f}},
+                    {0, {DistortionEffect::tone, 0.6f}}, {0, {mix_index, 0.8f}}};
+    } else if (name == "bitcrusher") {
+        d.fx = {{1, T::bitcrusher}};
+        d.params = {{1, {BitcrusherEffect::bits, 5.0f}}, {1, {BitcrusherEffect::downsample, 6.0f}},
+                    {1, {BitcrusherEffect::dither, 1.0f}}, {1, {mix_index, 0.5f}}};
+    } else if (name == "filter") {
+        d.fx = {{2, T::filter}};
+        d.params = {{2, {FilterEffect::mode, 0.0f}}, {2, {FilterEffect::cutoff, 1800.0f}},
+                    {2, {FilterEffect::reso, 0.6f}}, {2, {FilterEffect::slope, 1.0f}}};
+    } else if (name == "comp") {
+        d.fx = {{0, T::distortion}};
+        d.comp = true;
+        d.comp_gr_db = 7.5f;
+    } else if (name == "sends") {
+        d.fx = four;
+        d.params = four_params;
+        d.sends = {-10.0f, -4.5f};
+        d.pre = {false, true};
+        d.pan = -0.4f;
+        d.level_db = -3.0f;
+    } else if (name == "mute") {
+        d.fx = four;
+        d.mute = true;
+        d.sends = {-10.0f, -20.0f};
+    } else if (name == "cue") {
+        d.fx = four;
+        d.cue = true;
+        d.sends = {-10.0f, -20.0f};
+    } else if (name == "clip") {
+        d.fx = four;
+        d.params = four_params;
+        d.clip = true;
+        d.level_db = 6.0f;
+    } else if (name == "bypass") {
+        d.fx = four;
+        d.params = four_params;
+        d.bypass = true;
+    } else if (name == "off") {
+        d.fx = four;
+        d.params = four_params;
+        d.off = {1, 3};
+    } else if (name == "edit") {
+        d.fx = {{0, T::tremolo}, {1, T::distortion}};
+        d.mode = Mode::edit;
+        d.strip = 1;
+    } else if (name == "add") {
+        d.fx = {{0, T::tremolo}};
+        d.mode = Mode::add;
+        d.strip = 1;
+    } else if (name == "replace") {
+        d.fx = {{0, T::tremolo}, {1, T::distortion}};
+        d.mode = Mode::replace;
+        d.strip = 1;
+    } else {
+        return std::nullopt;
+    }
+    return d;
+}
+
+void demo_track_fx_state(ViewState& state, const TrackFxDemo& demo, std::size_t track, double now_ms)
+{
+    if (track >= max_tracks) {
+        return;
+    }
+    auto& t = state.tracks[track];
+    if (demo.meters) {
+        // A slow wobble so the meters move; each slot a bit apart.
+        const double phase = now_ms / 1000.0;
+        for (std::size_t i = 0; i < t.fx_peak.size(); ++i) {
+            const auto v = static_cast<float>(0.35 + 0.25 * std::sin(phase * 2.1 + static_cast<double>(i)));
+            t.fx_peak[i] = {v, v * 0.92f};
+        }
+        const auto out = static_cast<float>(0.5 + 0.2 * std::sin(phase * 1.7));
+        t.out_peak = {demo.clip ? 1.12f : out, demo.clip ? 1.05f : out * 0.94f};
+        t.bar_peaks = {0.42f, 0.55f, 0.5f, 0.61f, demo.clip ? 1.08f : 0.7f, 0.58f, 0.63f, t.out_peak[0]};
+    }
+    t.comp_gr_db = demo.comp_gr_db;
+    if (demo.clip) {
+        t.clip_latched = true;
+    }
+}
+
+} // namespace pun::ui

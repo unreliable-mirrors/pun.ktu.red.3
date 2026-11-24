@@ -16,6 +16,7 @@ add_library(ui_model STATIC
     src/switcher.cpp
     src/sound_in.cpp
     src/top_bar.cpp
+    src/track_fx.cpp
     src/tracks_row.cpp
     src/view_state.cpp
     src/view_model.cpp)

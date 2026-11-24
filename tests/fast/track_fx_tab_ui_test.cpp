@@ -1,0 +1,220 @@
+// The TRACK FX tab (issue #86) through a real window's peer: + ADD on an
+// empty slot and the add strip put a DISTORTION into that slot; its Drive is
+// dragged and Type tapped; the ON square turns it off; CHAIN BYPASS; a
+// right-click opens the edit strip: MOVE into the empty slot, DUPLICATE,
+// REPLACE, the two-step delete; COMP ON and AUTO; MUTE, CUE, a send's PRE,
+// the CLIP tap; HEIGHT; at 64 a tap on an effect unfolds; MIDI learn picks
+// a part and a learned CC sets a knob; nothing takes the keyboard focus.
+
+#include "TrackFx.h"
+
+#include "support/pump_messages.hpp"
+
+#include <pun/engine/engine.hpp>
+#include <pun/ui/top_bar.hpp>
+#include <pun/ui/view_model.hpp>
+
+#include <catch2/catch_approx.hpp>
+#include <catch2/catch_test_macros.hpp>
+
+using Catch::Approx;
+using pun::app::TfxPart;
+using pun::app::TrackFxComponent;
+using pun::engine::DistortionEffect;
+using pun::engine::EffectType;
+using pun::ui::EndCtl;
+using Mode = pun::ui::TrackFxUi::Mode;
+
+TEST_CASE("track fx ui: slots, the strips, the channel end and learn drive the engine through a real window; no focus",
+          "[ui][track_fx][desktop]")
+{
+    juce::ScopedJuceInitialiser_GUI juce_init;
+    pun::engine::Engine engine;
+    engine.prepare(48000.0, 512);
+    pun::ui::ViewModel model(engine, [&](const pun::engine::Command& c) { return engine.push_command(c); });
+
+    // The 1280 bottom row at 220.
+    juce::Component window;
+    TrackFxComponent tab(model);
+    window.setSize(1096, 220);
+    tab.setBounds(0, 0, 1096, 220);
+    window.addAndMakeVisible(tab);
+    int heights = 0;
+    int unfolds = 0;
+    tab.on_height = [&] { ++heights; };
+    tab.on_unfold = [&] { ++unfolds; };
+    window.addToDesktop(0);
+    window.setVisible(true);
+    auto* peer = window.getPeer();
+    REQUIRE(peer != nullptr);
+
+    double now = 0.0;
+    const auto frame = [&] {
+        now += 20.0;
+        tab.tick(model.update(now), now);
+    };
+    frame();
+
+    juce::int64 time = juce::Time::currentTimeMillis();
+    const auto mouse = [&](juce::Point<int> at, juce::ModifierKeys mods) {
+        time += 20;
+        peer->handleMouseEvent(juce::MouseInputSource::InputSourceType::mouse, at.toFloat(), mods,
+                               juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation, time);
+    };
+    const auto click = [&](juce::Component& c, juce::Point<int> at) {
+        REQUIRE(c.isShowing());
+        CHECK_FALSE(c.getWantsKeyboardFocus());
+        const auto p = window.getLocalPoint(&c, at);
+        mouse(p, juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier));
+        mouse(p, juce::ModifierKeys());
+        frame();
+    };
+    const auto tap = [&](juce::Component& c) { click(c, c.getLocalBounds().getCentre()); };
+    const auto right_click = [&](juce::Component& c) {
+        const auto p = window.getLocalPoint(&c, c.getLocalBounds().getCentre());
+        mouse(p, juce::ModifierKeys(juce::ModifierKeys::rightButtonModifier | juce::ModifierKeys::popupMenuClickModifier));
+        mouse(p, juce::ModifierKeys());
+        frame();
+    };
+    const auto chain = [&] { return engine.track_fx(0); };
+
+    // + ADD on slot 2: DISTORTION goes there, on; slot 1 stays empty.
+    tap(tab.part(TfxPart::Kind::slot, 1));
+    REQUIRE(tab.tab_ui().mode() == Mode::add);
+    tap(tab.part(TfxPart::Kind::pick, 1));
+    REQUIRE(chain().slots[1].type == EffectType::distortion);
+    CHECK(chain().slots[1].on);
+    CHECK(chain().slots[0].type == EffectType::none);
+    CHECK(tab.tab_ui().mode() == Mode::slots);
+
+    // Drive dragged up; Type tapped (SOFT -> HARD).
+    auto* drive = tab.slot_control(1, *pun::ui::track_fx_control_index(EffectType::distortion, "drive"));
+    REQUIRE(drive != nullptr);
+    REQUIRE(drive->isShowing());
+    {
+        const auto from = window.getLocalPoint(drive, drive->getLocalBounds().getCentre());
+        mouse(from, juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier));
+        for (int k = 1; k <= 5; ++k) {
+            mouse(from - juce::Point<int>(0, 10 * k), juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier));
+            frame();
+        }
+        mouse(from - juce::Point<int>(0, 50), juce::ModifierKeys());
+        frame();
+    }
+    CHECK(chain().slots[1].params.values[DistortionEffect::drive] > 18.0f);
+    tap(*tab.slot_control(1, *pun::ui::track_fx_control_index(EffectType::distortion, "type")));
+    CHECK(chain().slots[1].params.values[DistortionEffect::type] == 1.0f);
+
+    // The ON square (the head's left 44 px) turns it off, and on.
+    click(tab.part(TfxPart::Kind::slot, 1), {22, 22});
+    CHECK_FALSE(chain().slots[1].on);
+    click(tab.part(TfxPart::Kind::slot, 1), {22, 22});
+    CHECK(chain().slots[1].on);
+    // CHAIN BYPASS and back.
+    tap(tab.part(TfxPart::Kind::chain));
+    CHECK(chain().bypass);
+    tap(tab.part(TfxPart::Kind::chain));
+    CHECK_FALSE(chain().bypass);
+
+    // The edit strip: MOVE left into the empty slot, DUPLICATE, REPLACE, delete.
+    right_click(tab.part(TfxPart::Kind::slot, 1));
+    REQUIRE(tab.tab_ui().mode() == Mode::edit);
+    auto& strip = tab.edit_strip();
+    REQUIRE(strip.isShowing());
+    CHECK_FALSE(strip.action(0)->unavailable());
+    tap(*strip.action(0)); // MOVE left
+    CHECK(chain().slots[0].type == EffectType::distortion);
+    CHECK(chain().slots[1].type == EffectType::none);
+    CHECK(tab.tab_ui().strip_slot() == 0);
+    CHECK(strip.action(0)->unavailable()); // at the start now
+    tap(*strip.action(2)); // DUPLICATE: into slot 2
+    CHECK(chain().slots[1].type == EffectType::distortion);
+    CHECK(chain().slots[1].params.values[DistortionEffect::type] == 1.0f);
+    tap(*strip.action(3)); // REPLACE ... with FILTER
+    REQUIRE(tab.tab_ui().mode() == Mode::replace);
+    tap(tab.part(TfxPart::Kind::pick, 3));
+    CHECK(chain().slots[0].type == EffectType::filter);
+    CHECK(tab.tab_ui().mode() == Mode::slots);
+    right_click(tab.part(TfxPart::Kind::slot, 1));
+    auto& bin = strip.delete_button();
+    click(bin, {22, bin.getHeight() / 2}); // the bin
+    REQUIRE(bin.state() == pun::ui::TwoStepDelete::State::armed);
+    click(bin, {bin.getWidth() - 22, bin.getHeight() / 2}); // the check
+    CHECK(chain().slots[1].type == EffectType::none);
+    CHECK(chain().slots[0].type == EffectType::filter); // nothing moved
+    CHECK(tab.tab_ui().mode() == Mode::slots);
+
+    // The channel end: COMP ON, AUTO, MUTE, CUE, send A's PRE, a Pan drag.
+    tap(tab.part(TfxPart::Kind::comp_on));
+    CHECK(engine.track_comp(0).on);
+    tap(tab.comp_auto());
+    CHECK(engine.track_comp(0).auto_makeup);
+    tap(tab.part(TfxPart::Kind::mute));
+    CHECK(engine.track_channel(0).mute);
+    tap(tab.part(TfxPart::Kind::mute));
+    CHECK_FALSE(engine.track_channel(0).mute);
+    tap(tab.part(TfxPart::Kind::cue));
+    CHECK(engine.track_cue(0));
+    tap(tab.send_tap(0));
+    CHECK(engine.track_sends(0).tap[0] == pun::engine::SendTap::pre);
+    {
+        auto* pan = tab.end_control(EndCtl::pan);
+        REQUIRE(pan != nullptr);
+        const auto from = window.getLocalPoint(pan, pan->getLocalBounds().getCentre());
+        mouse(from, juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier));
+        for (int k = 1; k <= 4; ++k) {
+            mouse(from + juce::Point<int>(10 * k, 0), juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier));
+            frame();
+        }
+        mouse(from + juce::Point<int>(40, 0), juce::ModifierKeys());
+        frame();
+    }
+    CHECK(engine.track_channel(0).pan > 0.2f);
+    // CLIP: a tap clears the latch.
+    const_cast<pun::ui::ViewState&>(model.state()).tracks[0].clip_latched = true;
+    frame();
+    tap(tab.part(TfxPart::Kind::clip));
+    CHECK_FALSE(model.state().tracks[0].clip_latched);
+    // HEIGHT.
+    tap(tab.part(TfxPart::Kind::height));
+    CHECK(heights == 1);
+
+    // MIDI learn: a tap picks a part (and changes nothing); a learned CC sets
+    // the FILTER's cutoff in slot 1, a press MUTE.
+    pun::ui::LearnSession learn;
+    tab.set_learn(&learn);
+    learn.start();
+    frame();
+    tap(tab.part(TfxPart::Kind::chain));
+    CHECK(learn.target() == "trackfx_bypass");
+    CHECK_FALSE(chain().bypass);
+    tap(*tab.end_control(EndCtl::level));
+    CHECK(learn.target() == "trackfx_level");
+    pun::engine::AppAction cc;
+    cc.name = "trackfx_fx1_cutoff";
+    cc.continuous = true;
+    cc.value = 1.0f;
+    tab.perform(*pun::ui::parse_track_fx_action(cc.name), cc);
+    CHECK(chain().slots[0].params.values[pun::engine::FilterEffect::cutoff] == Approx(20000.0f));
+    pun::engine::AppAction press;
+    press.name = "trackfx_mute";
+    press.pressed = true;
+    tab.perform(*pun::ui::parse_track_fx_action(press.name), press);
+    CHECK(engine.track_channel(0).mute);
+    // Pinned to another track.
+    press.name = "trackfx_t02_cue";
+    tab.perform(*pun::ui::parse_track_fx_action(press.name), press);
+    CHECK(engine.track_cue(1));
+    learn.stop();
+    frame();
+
+    // Folded: a tap on an effect's name unfolds.
+    tab.set_height(pun::ui::BottomHeight::folded);
+    frame();
+    click(tab.part(TfxPart::Kind::slot, 0), {80, 22});
+    CHECK(unfolds == 1);
+    CHECK(tab.end_control(EndCtl::level)->isShowing()); // the horizontal Level
+
+    CHECK_FALSE(tab.hasKeyboardFocus(true));
+    window.removeFromDesktop();
+}

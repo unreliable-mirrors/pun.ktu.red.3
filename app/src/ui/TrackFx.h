@@ -1,0 +1,183 @@
+#pragma once
+
+// The TRACK FX tab (issue #86; ADR 0060, 0067): the bottom row's F2, the
+// selected track's channel in the track's colour.
+//
+// - CHAIN ON / BYPASS (a tap toggles; BYPASS dims the slots and runs a wire
+//   across them) and the HEIGHT tile (64 -> 220 -> 400).
+// - 4 fixed slots: a filled one is its head (the ON square; name, settings,
+//   the 8-segment meter; a long press or right-click opens the edit strip;
+//   at 64 a tap unfolds the row to 220) and its controls inline (tile knobs
+//   and choice tiles; at 400 also the second-level settings and a live
+//   picture). An empty slot is + ADD: the add strip for that slot.
+// - The add strip (TREMOLO, DISTORTION, BITCRUSHER, FILTER, CANCEL) and the
+//   edit strip (EditStrip, 0102: MOVE, DUPLICATE, REPLACE, the two-step
+//   delete, DONE).
+// - The channel end: COMP (ON, the knobs, AUTO, the grey GR bar; Knee and
+//   the transfer curve at 400), Level and the stereo meter, the bar's peak
+//   and the CLIP latch (a tap clears it), the last 8 bars (400), Pan, MUTE,
+//   CUE, sends A / B with POST / PRE, where the sends go (400).
+// - MIDI learn: every part is an app action that follows the selected track
+//   (ui::TrackFxAction); while learning, a tap picks a part and the tags
+//   show; knobs are value actions.
+// No part takes keyboard focus (Control, 0102). The logic is in
+// pun/ui/track_fx.hpp, unit tested.
+
+#include "Controls.h"
+
+#include <pun/engine/input_mapping.hpp>
+#include <pun/ui/top_bar.hpp>
+#include <pun/ui/track_fx.hpp>
+#include <pun/ui/view_model.hpp>
+
+#include <juce_gui_basics/juce_gui_basics.h>
+
+#include <array>
+#include <functional>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace pun::app {
+
+class TrackFxComponent;
+
+// A painted part of the tab.
+class TfxPart final : public Control {
+public:
+    enum class Kind {
+        chain, info, height, slot, pick, cancel, add_title, comp_on, comp_head, comp_gr, meter, clip, history, mute,
+        cue, sends, master, picture, comp_curve,
+    };
+    TfxPart(TrackFxComponent& owner, Kind kind, int index = 0);
+
+    void paint(juce::Graphics& g) override;
+    void set_look(const juce::String& look); // repaints only on a change
+    [[nodiscard]] Kind kind() const noexcept { return kind_; }
+    [[nodiscard]] int index() const noexcept { return index_; }
+
+private:
+    void pointer_up(const juce::MouseEvent& e, ui::PressGesture::Release release) override;
+
+    TrackFxComponent& owner_;
+    Kind kind_;
+    int index_;
+    juce::String look_;
+    juce::Image image_; // a picture's curves, drawn once per look and size
+    juce::String image_look_;
+};
+
+class TrackFxComponent final : public juce::Component {
+public:
+    explicit TrackFxComponent(ui::ViewModel& model);
+    ~TrackFxComponent() override;
+
+    // HEIGHT (64 -> 220 -> 400) and a tap on a folded slot (back to 220):
+    // the frame owns the bottom row's height.
+    std::function<void()> on_height;
+    std::function<void()> on_unfold;
+    // F4 MASTER (400: where the sends go).
+    std::function<void()> on_open_master;
+
+    void set_learn(ui::LearnSession* learn) noexcept { learn_ = learn; }
+    void set_mapping(const engine::Mapping* mapping);
+    void set_colour(juce::Colour colour);
+    void set_height(ui::BottomHeight height);
+    // The track's number as the TRACKS row shows it ("T02").
+    void set_track_label(const juce::String& label);
+
+    // Once per frame, after the view model's update (while shown).
+    void tick(std::uint32_t dirty, double now_ms);
+    // A learned MIDI control (shown or not): a value action sets a knob, a
+    // press acts.
+    void perform(const ui::TrackFxAction& action, const engine::AppAction& app);
+
+    [[nodiscard]] const ui::TrackFxUi& tab_ui() const noexcept { return ui_; }
+    [[nodiscard]] const ui::TrackFxLayout& tab_layout() const noexcept { return layout_; }
+    [[nodiscard]] TfxPart& part(TfxPart::Kind kind, int index = 0) noexcept;
+    [[nodiscard]] EditStrip& edit_strip() noexcept { return strip_; }
+    // A slot's control by its index in track_fx_controls() (nullptr: none).
+    [[nodiscard]] Control* slot_control(std::size_t slot, std::size_t ctl) const noexcept;
+    [[nodiscard]] Control* end_control(ui::EndCtl ctl) const noexcept;
+    [[nodiscard]] ChoiceTile& comp_auto() noexcept { return *comp_auto_; }
+    [[nodiscard]] ChoiceTile& send_tap(std::size_t send) noexcept { return *send_tap_[send]; }
+    // Debug (--demo-track-fx): a strip open.
+    void show_demo(const ui::TrackFxDemo& demo);
+
+    void paint(juce::Graphics& g) override;
+    void paintOverChildren(juce::Graphics& g) override;
+    void resized() override;
+    void mouseDown(const juce::MouseEvent& e) override;
+    void visibilityChanged() override;
+
+    // TfxPart's callbacks.
+    void paint_part(juce::Graphics& g, const TfxPart& part) const;
+    void part_released(const TfxPart& part, ui::PressGesture::Release release, juce::Point<int> at);
+    void part_long_pressed(const TfxPart& part);
+    [[nodiscard]] bool learning() const noexcept { return learn_ != nullptr && learn_->on(); }
+
+private:
+    struct SlotControls {
+        engine::EffectType type = engine::EffectType::none;
+        std::vector<std::unique_ptr<Control>> controls;
+        std::vector<ui::TfxCtlState> shown;
+        ui::TrackFxSlotLayout layout;
+    };
+    struct Hit {
+        ui::Rect rect;
+        std::string action;
+    };
+
+    [[nodiscard]] std::size_t track() const noexcept;
+    [[nodiscard]] const ui::ViewModel::TrackFxView& view() const noexcept { return model_.track_fx(); }
+    void rebuild_slot(std::size_t slot);
+    void apply_layout();
+    void refresh(bool force);
+    void after_change();
+    void edit_action(int action);
+    void write(std::size_t track, std::size_t slot, const ui::TfxWrites& writes);
+    void set_end_value(std::size_t track, ui::EndCtl ctl, float value);
+    [[nodiscard]] juce::String look_of(const TfxPart& part) const;
+    [[nodiscard]] juce::String learn_key() const;
+    [[nodiscard]] juce::String learn_tag(const std::string& action) const;
+    void apply_learn_mode();
+    void build_hits();
+
+    ui::ViewModel& model_;
+    ui::TrackFxUi ui_;
+    ui::TrackFxLayout layout_;
+    ui::TrackFxAddLayout add_layout_;
+    ui::BottomHeight height_ = ui::BottomHeight::normal;
+    ui::LearnSession* learn_ = nullptr;
+    const engine::Mapping* mapping_ = nullptr;
+    juce::Colour colour_;
+    juce::String track_label_ = "T01";
+    std::array<ui::TrackFxSlotLook, ui::track_fx_slots> looks_{};
+
+    std::unique_ptr<TfxPart> chain_;
+    std::unique_ptr<TfxPart> info_;
+    std::unique_ptr<TfxPart> height_tile_;
+    std::array<std::unique_ptr<TfxPart>, ui::track_fx_slots> slots_;
+    std::array<std::unique_ptr<TfxPart>, ui::track_fx_slots> pictures_;
+    std::array<SlotControls, ui::track_fx_slots> slot_controls_;
+    std::unique_ptr<TfxPart> add_title_;
+    std::array<std::unique_ptr<TfxPart>, ui::track_fx_addable.size()> picks_;
+    std::unique_ptr<TfxPart> cancel_;
+    EditStrip strip_;
+    // The channel end.
+    std::unique_ptr<TfxPart> comp_on_, comp_head_, comp_gr_, comp_curve_, meter_, clip_, history_, mute_, cue_, sends_,
+        master_;
+    std::array<std::unique_ptr<ValueControl>, ui::end_ctl_count> end_;
+    std::unique_ptr<SliderKnob> level_folded_; // horizontal at 64
+    std::unique_ptr<ChoiceTile> comp_auto_;
+    std::array<std::unique_ptr<ChoiceTile>, 2> send_tap_;
+    std::array<float, ui::end_ctl_count> end_shown_{};
+    int auto_shown_ = -1;
+    std::array<int, 2> tap_shown_{-1, -1};
+
+    std::vector<Hit> hits_;
+    juce::String laid_key_;
+    juce::String learn_key_;
+};
+
+} // namespace pun::app

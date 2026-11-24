@@ -60,9 +60,27 @@ std::uint32_t fold_meter(ViewState& state, const engine::MeterEvent& m) noexcept
     }
     if (m.slot == engine::MeterEvent::channel_output) {
         hold_peak(t->out_peak, m.left, m.right);
+        // Issue #86: the bar's peak (the last 8 bars) and the CLIP latch.
+        const std::uint32_t bar = state.transport.bar;
+        if (bar != t->peak_bar) {
+            const std::uint32_t moved = bar > t->peak_bar ? std::min<std::uint32_t>(bar - t->peak_bar, 8) : 8;
+            for (std::size_t i = 0; i < t->bar_peaks.size(); ++i) {
+                t->bar_peaks[i] = i + moved < t->bar_peaks.size() ? t->bar_peaks[i + moved] : 0.0f;
+            }
+            t->peak_bar = bar;
+        }
+        t->bar_peaks.back() = std::max({t->bar_peaks.back(), m.left, m.right});
+        if ((m.left > 1.0f || m.right > 1.0f) && !t->clip_latched) {
+            t->clip_latched = true;
+            return dirty_meters | dirty_tracks;
+        }
         return dirty_meters;
     }
-    return dirty_none; // FX slot meters: the TRACK FX tab adds them
+    if (m.is_fx_slot() && m.slot < t->fx_peak.size()) {
+        hold_peak(t->fx_peak[m.slot], m.left, m.right); // issue #86
+        return dirty_meters;
+    }
+    return dirty_none;
 }
 
 } // namespace
@@ -379,6 +397,9 @@ std::uint32_t decay_meters(ViewState& state, double seconds) noexcept
     for (auto& t : state.tracks) {
         fall(t.out_peak);
         fall(t.source_peak);
+        for (auto& p : t.fx_peak) {
+            fall(p);
+        }
     }
     fall(state.master.peak);
     fall(state.master.return_peak[0]);

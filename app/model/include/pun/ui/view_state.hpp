@@ -90,6 +90,14 @@ struct TrackView {
     std::uint32_t last_take_bars = 0;
     // Issue #84: the steps of the arps in its MIDI FX slots.
     std::array<MidiFxStepView, 4> fx_steps{};
+    // Issue #86 (TRACK FX): each FX slot's output peak (decaying, like
+    // out_peak); CLIP latched when the channel's output went over 0 dBFS,
+    // until tapped (0060); the channel's peak of each of the last 8 grid bars
+    // (bar_peaks[7] is the bar running now, `peak_bar`).
+    std::array<std::array<float, 2>, 4> fx_peak{};
+    bool clip_latched = false;
+    std::array<float, 8> bar_peaks{};
+    std::uint32_t peak_bar = 0;
 };
 
 struct TransportView {
@@ -226,6 +234,7 @@ enum Dirty : std::uint32_t {
     dirty_shape = 1u << 9,     // the selected track's zone (issue #82; ViewModel::shape())
     dirty_midi_fx = 1u << 10,  // a MIDI FX chain or an arp's step (issue #84; ViewModel::midi_fx())
     dirty_clip_bar = 1u << 11, // the CLIP BAR: its clip, usage, history, REC, heard notes, sounding pitches (issue #85)
+    dirty_track_fx = 1u << 12, // the selected track's FX chain, COMP, channel, sends, CUE (issue #86; ViewModel::track_fx())
 };
 
 // Folds one engine event into the state. Meter peaks take the larger of

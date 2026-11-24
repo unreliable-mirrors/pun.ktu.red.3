@@ -1,0 +1,548 @@
+// The TRACK FX tab (issue #86), the plain part: the layout at 1280 / 1920 /
+// 2560 and 64 / 220 / 400 (44 px targets, 256 px slots at most, nothing
+// overlapping), each effect's controls (what they show, what they write),
+// the slot's lines and its 8-segment meter, the live pictures, the channel
+// end's knobs, the tab's modes and the edit strip's availability, MIDI
+// learn's names and value actions, the meters, CLIP and the last 8 bars
+// folded into the view state; and end to end with an engine: effects into
+// fixed slots (holes stay), ON / Mix / parameters / BYPASS / move /
+// duplicate / remove, COMP, Level, Pan, MUTE, CUE, the sends and their taps
+// through the view model, and a change made elsewhere seen by the poll.
+
+#include <pun/engine/engine.hpp>
+#include <pun/ui/frame_layout.hpp>
+#include <pun/ui/track_fx.hpp>
+#include <pun/ui/view_model.hpp>
+#include <pun/ui/view_state.hpp>
+
+#include <catch2/catch_approx.hpp>
+#include <catch2/catch_test_macros.hpp>
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+
+using Catch::Approx;
+using pun::engine::BitcrusherEffect;
+using pun::engine::CompParam;
+using pun::engine::DistortionEffect;
+using pun::engine::EffectType;
+using pun::engine::Event;
+using pun::engine::FilterEffect;
+using pun::engine::FxSlotStatus;
+using pun::engine::MeterEvent;
+using pun::engine::SendTap;
+using pun::engine::TremoloEffect;
+using pun::ui::BottomHeight;
+using pun::ui::EndCtl;
+using pun::ui::Rect;
+using pun::ui::TrackFxAction;
+using pun::ui::TrackFxUi;
+
+namespace {
+
+bool overlaps(const Rect& a, const Rect& b)
+{
+    return a.x < b.right() && b.x < a.right() && a.y < b.bottom() && b.y < a.bottom();
+}
+
+bool inside(const Rect& inner, const Rect& outer)
+{
+    return inner.x >= outer.x && inner.y >= outer.y && inner.right() <= outer.right() && inner.bottom() <= outer.bottom();
+}
+
+FxSlotStatus slot(EffectType type, bool on = true)
+{
+    FxSlotStatus s;
+    s.type = type;
+    s.on = on;
+    s.mix = 1.0f;
+    s.params = pun::engine::default_effect_params(type);
+    return s;
+}
+
+std::size_t ctl(EffectType type, std::string_view key)
+{
+    const auto i = pun::ui::track_fx_control_index(type, key);
+    REQUIRE(i.has_value());
+    return *i;
+}
+
+} // namespace
+
+TEST_CASE("track fx: the tab fits 44 px targets at 1280, 1920 and 2560 and every height", "[ui][track_fx]")
+{
+    for (const int frame_w : {1280, 1920, 2560}) {
+        const int w = frame_w - pun::ui::frame::switcher_width; // the bottom row's content
+        for (const auto h : {BottomHeight::folded, BottomHeight::normal, BottomHeight::grown}) {
+            INFO("width " << w << ", height " << static_cast<int>(h));
+            const auto l = pun::ui::layout_track_fx(w, h);
+            const Rect block{0, 0, w, static_cast<int>(h)};
+            for (const auto& r : {l.chain, l.height_tile, l.comp_on, l.mute, l.cue, l.meter}) {
+                CHECK(inside(r, block));
+                CHECK(r.w >= 10);
+            }
+            for (const auto& r : {l.chain, l.height_tile, l.comp_on, l.mute, l.cue}) {
+                CHECK(r.w >= 44);
+                CHECK(r.h >= 44);
+            }
+            // 4 slots, at most 256 px, side by side before the channel end.
+            for (std::size_t i = 0; i < 4; ++i) {
+                CHECK(l.slots[i].w >= 120);
+                CHECK(l.slots[i].w <= 256);
+                CHECK(inside(l.slots[i], block));
+                CHECK_FALSE(overlaps(l.slots[i], l.end));
+                CHECK_FALSE(overlaps(l.slots[i], l.chain));
+                if (i > 0) {
+                    CHECK(l.slots[i].x > l.slots[i - 1].right());
+                }
+            }
+            CHECK(inside(l.end, block));
+            // The channel end's knobs and taps: 44 px, inside, apart.
+            std::vector<Rect> parts{l.comp_on, l.mute, l.cue};
+            for (const auto& r : l.ctl) {
+                if (!r.empty()) {
+                    parts.push_back(r);
+                }
+            }
+            if (h == BottomHeight::folded) {
+                CHECK(l.ctl[static_cast<std::size_t>(EndCtl::level)].w >= 100); // a horizontal Level
+                CHECK(l.ctl[static_cast<std::size_t>(EndCtl::comp_thresh)].empty());
+                CHECK(l.send_tap[0].empty());
+                CHECK_FALSE(l.sends_text.empty()); // the amounts as text
+            } else {
+                parts.push_back(l.comp_auto);
+                parts.push_back(l.send_tap[0]);
+                parts.push_back(l.send_tap[1]);
+                parts.push_back(l.clip);
+                for (const auto c : {EndCtl::comp_thresh, EndCtl::comp_ratio, EndCtl::comp_makeup, EndCtl::comp_attack,
+                                     EndCtl::comp_release, EndCtl::level, EndCtl::pan, EndCtl::send_a, EndCtl::send_b}) {
+                    CHECK(l.ctl[static_cast<std::size_t>(c)].w >= 44);
+                    CHECK(l.ctl[static_cast<std::size_t>(c)].h >= 62);
+                }
+                CHECK(l.ctl[static_cast<std::size_t>(EndCtl::comp_knee)].empty() == (h != BottomHeight::grown));
+                CHECK(l.history.empty() == (h != BottomHeight::grown));
+                CHECK(l.comp_curve.empty() == (h != BottomHeight::grown));
+                CHECK(l.master.empty() == (h != BottomHeight::grown));
+            }
+            for (std::size_t a = 0; a < parts.size(); ++a) {
+                CHECK(inside(parts[a], l.end));
+                for (std::size_t b = a + 1; b < parts.size(); ++b) {
+                    CHECK_FALSE(overlaps(parts[a], parts[b]));
+                }
+            }
+            // Each type's controls in its slot.
+            for (const auto type : pun::ui::track_fx_addable) {
+                const auto s = pun::ui::layout_track_fx_slot(l.slots[1], type, h);
+                CHECK(s.on.w == 44);
+                const auto specs = pun::ui::track_fx_controls(type);
+                REQUIRE(s.controls.size() == specs.size());
+                for (std::size_t k = 0; k < specs.size(); ++k) {
+                    const bool shown = h == BottomHeight::grown || (h == BottomHeight::normal && !specs[k].second);
+                    CHECK(s.controls[k].empty() == !shown);
+                    if (shown) {
+                        CHECK(inside(s.controls[k], l.slots[1]));
+                        CHECK(s.controls[k].w >= 44);
+                        CHECK(s.controls[k].w <= 118);
+                        CHECK(s.controls[k].h >= 62);
+                        CHECK(s.controls[k].y >= s.head.bottom());
+                        for (std::size_t j = k + 1; j < specs.size(); ++j) {
+                            CHECK_FALSE(overlaps(s.controls[k], s.controls[j]));
+                        }
+                    }
+                }
+                CHECK(s.picture.empty() == (h != BottomHeight::grown));
+                if (h == BottomHeight::grown) {
+                    CHECK(s.picture.h >= 80);
+                    CHECK(inside(s.picture, l.slots[1]));
+                }
+            }
+        }
+    }
+    // 1920: the slots are 0060's 256 px, every control in one row of tall tiles.
+    const auto l = pun::ui::layout_track_fx(1920 - 184, BottomHeight::normal);
+    CHECK(l.slots[0].w == 256);
+    const auto s = pun::ui::layout_track_fx_slot(l.slots[0], EffectType::tremolo, BottomHeight::normal);
+    for (std::size_t k = 0; k < 5; ++k) {
+        CHECK(s.controls[k].y == s.controls[0].y);
+        CHECK(s.controls[k].h == 18 + 112);
+    }
+    // 1280: two rows of 44 px tiles.
+    const auto n = pun::ui::layout_track_fx(1280 - 184, BottomHeight::normal);
+    const auto s2 = pun::ui::layout_track_fx_slot(n.slots[0], EffectType::tremolo, BottomHeight::normal);
+    CHECK(s2.controls[3].y > s2.controls[0].y);
+    // The add strip: a title, 4 types, CANCEL, 44 px at least.
+    const auto add = pun::ui::layout_track_fx_add(Rect{60, 4, 1000, 72});
+    for (const auto& r : add.types) {
+        CHECK(r.w >= 44);
+        CHECK_FALSE(overlaps(r, add.title));
+        CHECK_FALSE(overlaps(r, add.cancel));
+    }
+}
+
+TEST_CASE("track fx: each effect's controls show and write its parameters", "[ui][track_fx]")
+{
+    // TREMOLO's synced rates run slowest first, the 15 divisions and feels.
+    const auto rates = pun::ui::tremolo_sync_rates();
+    REQUIRE(rates.size() == 15);
+    for (std::size_t i = 1; i < rates.size(); ++i) {
+        CHECK(TremoloEffect::cycle_beats(rates[i - 1].division, rates[i - 1].feel) >=
+              TremoloEffect::cycle_beats(rates[i].division, rates[i].feel));
+    }
+    auto trem = slot(EffectType::tremolo);
+    const auto rate = ctl(EffectType::tremolo, "rate");
+    const int step = pun::ui::tremolo_rate_step(3, 1); // 1/16T
+    auto w = pun::ui::track_fx_set_value(trem, rate, static_cast<float>(step));
+    REQUIRE(w.size() == 2);
+    CHECK(w[0] == std::pair<std::size_t, float>{TremoloEffect::division, 3.0f});
+    CHECK(w[1] == std::pair<std::size_t, float>{TremoloEffect::feel, 1.0f});
+    trem.params.values[TremoloEffect::division] = 3.0f;
+    trem.params.values[TremoloEffect::feel] = 1.0f;
+    CHECK(pun::ui::track_fx_ctl_state(trem, rate).value == static_cast<float>(step));
+    CHECK(pun::ui::track_fx_value_text(trem, rate, static_cast<float>(step), 48000.0) == std::string("1/16T"));
+    // FREE: the same tile in Hz.
+    const auto mode = ctl(EffectType::tremolo, "ratemode");
+    CHECK(pun::ui::track_fx_set_choice(trem, mode, 1) == pun::ui::TfxWrites{{TremoloEffect::rate_mode, 1.0f}});
+    trem.params.values[TremoloEffect::rate_mode] = 1.0f;
+    CHECK(pun::ui::track_fx_ctl_value_spec(trem, rate).unit == "HZ");
+    CHECK(pun::ui::track_fx_set_value(trem, rate, 2.5f) == pun::ui::TfxWrites{{TremoloEffect::free_hz, 2.5f}});
+    CHECK(pun::ui::track_fx_ctl_state(trem, mode).index == 1);
+    // Depth, Phase, Mix (the slot's), On Scene Launch (RESTART is 1).
+    CHECK(pun::ui::track_fx_set_value(trem, ctl(EffectType::tremolo, "depth"), 62.0f) ==
+          pun::ui::TfxWrites{{TremoloEffect::depth, 0.62f}});
+    CHECK(pun::ui::track_fx_set_value(trem, ctl(EffectType::tremolo, "mix"), 40.0f) ==
+          pun::ui::TfxWrites{{pun::ui::mix_index, 0.4f}});
+    CHECK(pun::ui::track_fx_set_choice(trem, ctl(EffectType::tremolo, "launch"), 1) ==
+          pun::ui::TfxWrites{{TremoloEffect::on_scene_launch, 0.0f}});
+    CHECK(pun::ui::track_fx_ctl_state(trem, ctl(EffectType::tremolo, "launch")).index == 0);
+    CHECK(pun::ui::track_fx_ctl_choices(EffectType::tremolo, ctl(EffectType::tremolo, "shape")).size() == 5);
+
+    // DISTORTION: Tone shows Hz (500 x 40^tone) and writes the 0..1 back.
+    auto dist = slot(EffectType::distortion);
+    const auto tone = ctl(EffectType::distortion, "tone");
+    CHECK(pun::ui::track_fx_ctl_state(dist, tone).value == Approx(500.0 * std::pow(40.0, 0.8)).epsilon(1e-4));
+    const auto tw = pun::ui::track_fx_set_value(dist, tone, 2000.0f);
+    REQUIRE(tw.size() == 1);
+    CHECK(tw[0].first == DistortionEffect::tone);
+    CHECK(tw[0].second == Approx(std::log(4.0) / std::log(40.0)).epsilon(1e-4));
+    CHECK(pun::ui::track_fx_set_choice(dist, ctl(EffectType::distortion, "type"), 2) ==
+          pun::ui::TfxWrites{{DistortionEffect::type, 2.0f}});
+    CHECK(pun::ui::track_fx_ctl_state(dist, ctl(EffectType::distortion, "autogain")).index == 1); // on by default (0060)
+    CHECK(pun::ui::track_fx_set_value(dist, ctl(EffectType::distortion, "drive"), 99.0f) ==
+          pun::ui::TfxWrites{{DistortionEffect::drive, 48.0f}}); // clamped
+
+    // BITCRUSHER: whole bits; the rate at the engine's sample rate.
+    auto crush = slot(EffectType::bitcrusher);
+    CHECK(pun::ui::track_fx_set_value(crush, ctl(EffectType::bitcrusher, "bits"), 5.4f) ==
+          pun::ui::TfxWrites{{BitcrusherEffect::bits, 5.0f}});
+    CHECK(pun::ui::track_fx_value_text(crush, ctl(EffectType::bitcrusher, "down"), 4.0f, 48000.0) == std::string("12.0K"));
+    CHECK(pun::ui::track_fx_value_text(crush, ctl(EffectType::bitcrusher, "bits"), 8.0f, 48000.0) == std::string("08 BIT"));
+
+    // FILTER: Mode, Cutoff in Hz, Reso, Slope at 400.
+    auto filt = slot(EffectType::filter);
+    CHECK(pun::ui::track_fx_set_choice(filt, ctl(EffectType::filter, "mode"), 3) ==
+          pun::ui::TfxWrites{{FilterEffect::mode, 3.0f}});
+    CHECK(pun::ui::track_fx_set_value(filt, ctl(EffectType::filter, "cutoff"), 2400.0f) ==
+          pun::ui::TfxWrites{{FilterEffect::cutoff, 2400.0f}});
+    CHECK(pun::ui::track_fx_controls(EffectType::filter)[ctl(EffectType::filter, "slope")].second);
+    CHECK(pun::ui::track_fx_main_count(EffectType::filter) == 4);
+    CHECK(pun::ui::track_fx_main_count(EffectType::tremolo) == 5);
+
+    // The head's lines.
+    trem = slot(EffectType::tremolo);
+    CHECK(pun::ui::track_fx_summary(trem, 48000.0) == "1/8 \xc2\xb7 SINE \xc2\xb7 50%");
+    trem.on = false;
+    CHECK(pun::ui::track_fx_summary(trem, 48000.0).starts_with("OFF \xc2\xb7 "));
+    CHECK(pun::ui::track_fx_summary(slot(EffectType::bitcrusher), 48000.0) == "08 BIT \xc2\xb7 12.0K \xc2\xb7 100%");
+    CHECK(pun::ui::track_fx_summary(slot(EffectType::filter), 48000.0) == "LP \xc2\xb7 1.00K \xc2\xb7 RESO 0.00");
+    const auto look = pun::ui::track_fx_slot_look(2, slot(EffectType::distortion), true, {0.5f, 1.2f}, 48000.0);
+    CHECK(look.name == "03 DISTORTION");
+    CHECK_FALSE(look.empty);
+    CHECK(look.bypassed);
+    CHECK(look.meter.over);
+    CHECK(pun::ui::track_fx_slot_look(0, FxSlotStatus{}, false, {}, 48000.0).empty);
+
+    // The channel end: dB knobs end at -inf, Pan reads L / C / R.
+    CHECK(std::isinf(pun::ui::knob_db(-60.0f)));
+    CHECK(pun::ui::knob_db(-12.0f) == -12.0f);
+    CHECK(pun::ui::db_knob(-std::numeric_limits<float>::infinity()) == -60.0f);
+    CHECK(pun::ui::end_ctl_value_text(EndCtl::send_a, -60.0f) == std::string("-INF"));
+    CHECK(pun::ui::end_ctl_value_text(EndCtl::level, 3.0f) == std::string("+3.0"));
+    CHECK(pun::ui::end_ctl_value_text(EndCtl::pan, -40.0f) == std::string("L40"));
+    CHECK(pun::ui::end_ctl_value_text(EndCtl::pan, 0.0f) == std::string("C"));
+    CHECK(pun::ui::end_ctl_value_text(EndCtl::comp_release, 1500.0f) == std::string("1.50S"));
+    CHECK(pun::ui::comp_param_of(EndCtl::comp_knee) == CompParam::knee);
+    CHECK(pun::ui::end_ctl_label(EndCtl::comp_thresh, true) == "Thr");
+    CHECK(pun::ui::end_ctl_value_spec(EndCtl::pan).centred);
+}
+
+TEST_CASE("track fx: meters, pictures and the compressor's curve", "[ui][track_fx]")
+{
+    CHECK(pun::ui::segment_meter(0.0f).lit == 0);
+    CHECK(pun::ui::segment_meter(1.0f).lit == 7);
+    CHECK_FALSE(pun::ui::segment_meter(1.0f).over); // red only above 0 dB
+    CHECK(pun::ui::segment_meter(1.01f).over);
+    CHECK(pun::ui::segment_meter(std::pow(10.0f, -40.0f / 20.0f)).lit == 1);
+    CHECK(pun::ui::segment_meter(std::pow(10.0f, -3.0f / 20.0f)).lit == 7);
+    CHECK(pun::ui::meter_fill(1.0f) == 1.0f);
+    CHECK(pun::ui::meter_fill(0.001f) == Approx(0.0f).margin(1e-6)); // -60 dB
+    CHECK(pun::ui::peak_text(0.0f) == "-INF");
+    CHECK(pun::ui::peak_text(0.5f) == "-6.0");
+
+    // TREMOLO at depth 0 is flat at full level; the picture has its points.
+    auto trem = slot(EffectType::tremolo);
+    trem.params.values[TremoloEffect::depth] = 0.0f;
+    auto p = pun::ui::track_fx_picture(trem, 64);
+    REQUIRE(p.a.size() == 64);
+    for (const float y : p.a) {
+        CHECK(y == Approx(1.0f));
+    }
+    // DISTORTION at Mix 0 is the clean line.
+    auto dist = slot(EffectType::distortion);
+    dist.mix = 0.0f;
+    p = pun::ui::track_fx_picture(dist, 33);
+    for (std::size_t i = 0; i < p.a.size(); ++i) {
+        CHECK(p.a[i] == Approx(p.b[i]).margin(1e-5));
+    }
+    // BITCRUSHER: a staircase (few distinct levels at 2 bits).
+    auto crush = slot(EffectType::bitcrusher);
+    crush.params.values[BitcrusherEffect::bits] = 2.0f;
+    p = pun::ui::track_fx_picture(crush, 120);
+    std::vector<float> levels(p.a.begin(), p.a.end());
+    std::sort(levels.begin(), levels.end());
+    levels.erase(std::unique(levels.begin(), levels.end()), levels.end());
+    CHECK(levels.size() <= 5);
+    // FILTER LP: 0 dB well below the cutoff, -3 dB at it (12 dB, reso 0).
+    auto filt = slot(EffectType::filter);
+    p = pun::ui::track_fx_picture(filt, 1001); // x = 20 Hz x 1000^(i / 1000)
+    CHECK(p.a.front() == Approx(36.0f / 48.0f).margin(0.002f));
+    const auto at_1k = static_cast<std::size_t>(std::lround(1000.0 * std::log(1000.0 / 20.0) / std::log(1000.0)));
+    CHECK((p.a[at_1k] * 48.0f - 36.0f) == Approx(-3.01f).margin(0.1f));
+    CHECK(p.a.back() < 0.3f);
+
+    // COMP: 1:1 below the knee, flatter above; the makeup lifts it all.
+    pun::engine::TrackCompressorStatus comp;
+    comp.on = true;
+    comp.params = {-20.0f, 4.0f, 10.0f, 100.0f, 0.0f, 0.0f};
+    p = pun::ui::comp_picture(comp, 61); // 1 dB a point
+    CHECK(p.a[10] == Approx(p.b[10])); // -50 dB in, -50 out
+    CHECK((p.a[60] * 72.0f - 60.0f) == Approx(-15.0f).margin(0.01f)); // 0 dB in: 20 over at 4:1
+    comp.makeup_applied_db = 6.0f;
+    CHECK((pun::ui::comp_picture(comp, 61).a[10] * 72.0f - 60.0f) == Approx(-44.0f).margin(0.01f));
+}
+
+TEST_CASE("track fx: slot meters, CLIP and the last 8 bars fold into the view state", "[ui][track_fx]")
+{
+    pun::ui::ViewState s;
+    CHECK((pun::ui::fold_event(s, Event::make_meter(1, 0.5f, 0.25f, 0, 2)) & pun::ui::dirty_meters) != 0);
+    CHECK(s.tracks[1].fx_peak[2][0] == 0.5f);
+    CHECK(s.tracks[1].out_peak[0] == 0.0f); // a slot's meter is not the channel's
+    (void)pun::ui::decay_meters(s, 0.5);
+    CHECK(s.tracks[1].fx_peak[2][0] < 0.5f);
+
+    // The channel's output: the bar's peak, CLIP above 0 dBFS (latched).
+    (void)pun::ui::fold_event(s, Event::make_beat(3, 0, 4, 120.0f));
+    (void)pun::ui::fold_event(s, Event::make_meter(1, 0.4f, 0.6f));
+    CHECK(s.tracks[1].bar_peaks[7] == 0.6f);
+    CHECK_FALSE(s.tracks[1].clip_latched);
+    CHECK((pun::ui::fold_event(s, Event::make_meter(1, 1.3f, 0.9f)) & pun::ui::dirty_tracks) != 0);
+    CHECK(s.tracks[1].clip_latched);
+    CHECK(s.tracks[1].bar_peaks[7] == 1.3f);
+    // Two bars later: the history moves on by two.
+    (void)pun::ui::fold_event(s, Event::make_beat(5, 0, 4, 120.0f));
+    (void)pun::ui::fold_event(s, Event::make_meter(1, 0.2f, 0.1f));
+    CHECK(s.tracks[1].bar_peaks[5] == 1.3f);
+    CHECK(s.tracks[1].bar_peaks[6] == 0.0f);
+    CHECK(s.tracks[1].bar_peaks[7] == 0.2f);
+    CHECK(s.tracks[1].clip_latched); // until tapped
+    // A compressor's GR is not a peak.
+    (void)pun::ui::fold_event(s, Event::make_meter(1, 6.0f, 5.0f, 0, MeterEvent::compressor_gr));
+    CHECK(s.tracks[1].comp_gr_db == 6.0f);
+    CHECK(s.tracks[1].bar_peaks[7] == 0.2f);
+}
+
+TEST_CASE("track fx: the add and edit strips, and what the edit strip can do", "[ui][track_fx]")
+{
+    pun::engine::FxChainStatus chain;
+    chain.slots[0] = slot(EffectType::tremolo);
+    chain.slots[2] = slot(EffectType::filter);
+    TrackFxUi ui;
+    ui.tap_add(1);
+    CHECK(ui.mode() == TrackFxUi::Mode::add);
+    CHECK(ui.strip_slot() == 1);
+    ui.validate(chain);
+    CHECK(ui.mode() == TrackFxUi::Mode::add);
+    chain.slots[1] = slot(EffectType::distortion); // filled elsewhere: the add strip closes
+    ui.validate(chain);
+    CHECK(ui.mode() == TrackFxUi::Mode::slots);
+    ui.long_press(2);
+    CHECK(ui.mode() == TrackFxUi::Mode::edit);
+    ui.replace();
+    CHECK(ui.mode() == TrackFxUi::Mode::replace);
+    ui.back();
+    ui.long_press(2);
+    ui.moved(+1);
+    CHECK(ui.strip_slot() == 3);
+    ui.validate(chain); // slot 3 is empty: the strip closes
+    CHECK(ui.mode() == TrackFxUi::Mode::slots);
+
+    using E = pun::ui::TrackFxEdit;
+    const auto at = [](const auto& a, E e) { return a[static_cast<std::size_t>(e)]; };
+    auto a = pun::ui::track_fx_edit_available(chain, 0);
+    CHECK_FALSE(at(a, E::move_left).empty());
+    CHECK(at(a, E::move_right).empty());
+    CHECK(at(a, E::duplicate).empty()); // slot 3 is free
+    chain.slots[3] = slot(EffectType::bitcrusher);
+    a = pun::ui::track_fx_edit_available(chain, 3);
+    CHECK_FALSE(at(a, E::move_right).empty());
+    CHECK_FALSE(at(a, E::duplicate).empty());
+    CHECK(at(a, E::replace).empty());
+}
+
+TEST_CASE("track fx: MIDI learn names follow the selected track or pin one", "[ui][track_fx]")
+{
+    using K = TrackFxAction::Kind;
+    const auto round = [](const TrackFxAction& a) {
+        const auto name = pun::ui::track_fx_action_name(a);
+        const auto back = pun::ui::parse_track_fx_action(name);
+        REQUIRE(back.has_value());
+        CHECK(*back == a);
+        return name;
+    };
+    CHECK(round({K::bypass}) == "trackfx_bypass");
+    TrackFxAction on{K::fx_on};
+    on.slot = 1;
+    CHECK(round(on) == "trackfx_fx2_on");
+    TrackFxAction drive{K::fx_control};
+    drive.slot = 1;
+    drive.key = "drive";
+    CHECK(round(drive) == "trackfx_fx2_drive");
+    drive.track = 2;
+    CHECK(round(drive) == "trackfx_t03_fx2_drive");
+    CHECK(round({K::comp_on}) == "trackfx_comp_on");
+    CHECK(round({K::comp_auto}) == "trackfx_comp_auto");
+    TrackFxAction knob{K::end_knob};
+    knob.knob = EndCtl::comp_thresh;
+    CHECK(round(knob) == "trackfx_comp_thresh");
+    knob.knob = EndCtl::send_b;
+    CHECK(round(knob) == "trackfx_send_b");
+    knob.knob = EndCtl::level;
+    CHECK(round(knob) == "trackfx_level");
+    TrackFxAction tap{K::send_tap};
+    tap.send = 1;
+    CHECK(round(tap) == "trackfx_send_b_pre");
+    CHECK(round({K::mute}) == "trackfx_mute");
+    CHECK(round({K::cue}) == "trackfx_cue");
+    CHECK(round({K::clip}) == "trackfx_clip");
+    CHECK_FALSE(pun::ui::parse_track_fx_action("trackfx_fx5_on"));
+    CHECK_FALSE(pun::ui::parse_track_fx_action("trackfx_fx1_nope"));
+    CHECK_FALSE(pun::ui::parse_track_fx_action("trackfx_t17_mute"));
+    CHECK_FALSE(pun::ui::parse_track_fx_action("midifx_bypass"));
+    // Knobs are value actions; choices and switches are presses.
+    CHECK(pun::ui::is_track_fx_value_action("trackfx_fx1_cutoff"));
+    CHECK(pun::ui::is_track_fx_value_action("trackfx_fx3_mix"));
+    CHECK(pun::ui::is_track_fx_value_action("trackfx_level"));
+    CHECK(pun::ui::is_track_fx_value_action("trackfx_t02_send_a"));
+    CHECK_FALSE(pun::ui::is_track_fx_value_action("trackfx_fx1_shape"));
+    CHECK_FALSE(pun::ui::is_track_fx_value_action("trackfx_mute"));
+    CHECK_FALSE(pun::ui::is_track_fx_value_action("trackfx_comp_auto"));
+    // Every demo state parses.
+    for (const auto* name : {"empty", "n4", "tremolo", "distortion", "bitcrusher", "filter", "comp", "sends", "mute", "cue",
+                             "clip", "bypass", "off", "edit", "add", "replace"}) {
+        CHECK(pun::ui::parse_track_fx_demo(name).has_value());
+    }
+    CHECK_FALSE(pun::ui::parse_track_fx_demo("nope"));
+}
+
+TEST_CASE("track fx: edits through the view model reach the engine; slots stay where they are", "[ui][track_fx]")
+{
+    pun::engine::Engine engine;
+    engine.prepare(48000.0, 512);
+    pun::ui::ViewModel model(engine, [&](const pun::engine::Command& c) { return engine.push_command(c); });
+    double now = 0.0;
+    const auto frame = [&] {
+        now += 20.0;
+        return model.update(now);
+    };
+    frame();
+    REQUIRE(model.track_fx().track == 0);
+    CHECK(pun::ui::track_fx_count(model.track_fx().chain) == 0);
+    CHECK(model.track_fx().sample_rate == 48000.0);
+
+    // Into the slot asked for: a hole stays (0060: slots never move).
+    CHECK(model.set_track_fx(0, 2, EffectType::filter));
+    CHECK(model.track_fx().chain.slots[2].type == EffectType::filter); // at once
+    CHECK(model.track_fx().chain.slots[0].type == EffectType::none);
+    CHECK(model.set_track_fx(0, 0, EffectType::tremolo));
+    CHECK_FALSE(model.set_track_fx(0, 0, EffectType::none));
+    CHECK_FALSE(model.set_track_fx(0, 4, EffectType::tremolo));
+    // ON, Mix, a parameter, BYPASS.
+    CHECK(model.set_track_fx_on(0, 2, false));
+    CHECK_FALSE(engine.track_fx(0).slots[2].on);
+    CHECK(model.set_track_fx_mix(0, 2, 0.4f));
+    CHECK(engine.track_fx(0).slots[2].mix == 0.4f);
+    CHECK(model.set_track_fx_param(0, 2, FilterEffect::cutoff, 2400.0f));
+    CHECK(engine.track_fx(0).slots[2].params.values[FilterEffect::cutoff] == 2400.0f);
+    CHECK(model.set_track_fx_bypass(0, true));
+    CHECK(model.track_fx().chain.bypass);
+    CHECK_FALSE(model.set_track_fx_param(0, 2, 0, std::nanf("")));
+    // MOVE swaps with the neighbour, empty or not; DUPLICATE goes right after.
+    CHECK(model.move_track_fx(0, 2, +1));
+    CHECK(engine.track_fx(0).slots[3].type == EffectType::filter);
+    CHECK(engine.track_fx(0).slots[2].type == EffectType::none);
+    CHECK(model.duplicate_track_fx(0, 0));
+    auto c = engine.track_fx(0);
+    CHECK(c.slots[1].type == EffectType::tremolo);
+    CHECK(c.slots[3].type == EffectType::filter);
+    CHECK(model.remove_track_fx(0, 1));
+    CHECK(engine.track_fx(0).slots[1].type == EffectType::none);
+    CHECK(engine.track_fx(0).slots[3].type == EffectType::filter); // nothing moved
+
+    // COMP, the channel, the sends, CUE.
+    CHECK(model.set_track_comp_on(0, true));
+    CHECK(model.set_track_comp_auto(0, true));
+    CHECK(model.set_track_comp_param(0, CompParam::threshold, -30.0f));
+    CHECK(engine.track_comp(0).on);
+    CHECK(engine.track_comp(0).auto_makeup);
+    CHECK(model.track_fx().comp.params[static_cast<std::size_t>(CompParam::threshold)] == -30.0f);
+    CHECK(model.track_fx().comp.makeup_applied_db > 0.0f); // AUTO's
+    CHECK(model.set_track_level(0, -6.0f));
+    CHECK(model.set_track_pan(0, -0.5f));
+    CHECK(model.set_track_mute(0, true));
+    CHECK(engine.track_channel(0).level_db == -6.0f);
+    CHECK(engine.track_channel(0).pan == -0.5f);
+    CHECK(model.track_fx().channel.mute);
+    CHECK(model.set_track_send(0, 0, -10.0f));
+    CHECK(model.set_track_send(0, 1, -std::numeric_limits<float>::infinity()));
+    CHECK(model.set_track_send_tap(0, 1, SendTap::pre));
+    CHECK(engine.track_sends(0).amount_db[0] == -10.0f);
+    CHECK(engine.track_sends(0).tap[1] == SendTap::pre);
+    CHECK(model.track_fx().sends.tap[1] == SendTap::pre);
+    CHECK(model.set_track_cue(0, true));
+    CHECK(engine.track_cue(0));
+    CHECK(model.track_fx().cue);
+    CHECK_FALSE(model.track_fx().cue_live); // no device: the pair is not live (0093)
+
+    // A change made elsewhere (the utility window) shows at the next update.
+    frame();
+    REQUIRE(engine.set_track_send(0, 0, -3.0f));
+    CHECK((frame() & pun::ui::dirty_track_fx) != 0);
+    CHECK(model.track_fx().sends.amount_db[0] == -3.0f);
+    CHECK((frame() & pun::ui::dirty_track_fx) == 0);
+
+    // CLIP: lit until tapped.
+    REQUIRE(engine.set_track_mute(0, false));
+    auto& t = const_cast<pun::ui::ViewState&>(model.state()).tracks[0];
+    t.clip_latched = true;
+    model.clear_track_clip(0);
+    CHECK_FALSE(model.state().tracks[0].clip_latched);
+
+    // Another track selected: its channel (empty chain).
+    REQUIRE(model.select_track(1));
+    frame();
+    frame();
+    CHECK(model.track_fx().track == 1);
+    CHECK(pun::ui::track_fx_count(model.track_fx().chain) == 0);
+    CHECK(pun::ui::track_fx_count(model.track_fx_of(0).chain) == 2);
+    CHECK(model.track_fx_of(0).cue);
+}

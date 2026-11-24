@@ -21,6 +21,7 @@
 #include "SoundIn.h"
 #include "SoundLoader.h"
 #include "TopBar.h"
+#include "TrackFx.h"
 #include "TracksRow.h"
 
 #include <pun/platform/input_manager.hpp>
@@ -104,6 +105,9 @@ public:
         // debug: a sound and a clip on the selected track in a CLIP BAR state
         // (--demo-clip-bar=<state>, issue #85)
         std::optional<ui::ClipBarDemo> demo_clip_bar;
+        // debug: effects and channel settings on the selected track, TRACK FX
+        // latched (--demo-track-fx=<state>, issue #86)
+        std::optional<ui::TrackFxDemo> demo_track_fx;
     };
 
     FrameComponent(ui::ViewModel& model, Options options);
@@ -146,6 +150,7 @@ public:
     [[nodiscard]] TopBarComponent& top_bar() noexcept { return top_bar_; }
     [[nodiscard]] TracksRowComponent& tracks_row() noexcept { return tracks_row_; }
     [[nodiscard]] MidiFxRowComponent& midi_fx_row() noexcept { return midi_fx_row_; }
+    [[nodiscard]] TrackFxComponent& track_fx() noexcept { return track_fx_; }
     void toggle_view();
     void toggle_fullscreen();
 
@@ -226,6 +231,8 @@ private:
     ui::ClipBarHeight bottom_;  // the bottom row's height: chosen, grown by REC (0056)
     double demo_clip_at_ms_ = -1.0; // --demo-clip-bar: its edits wait for the launches to land
     bool clip_shown_ = false;
+    TrackFxComponent track_fx_; // F2 (issue #86)
+    bool fx_shown_ = false;
     [[nodiscard]] juce::String track_label(std::size_t engine_track) const;
     SoundInComponent sound_in_;
     RecentSoundsComponent recent_;

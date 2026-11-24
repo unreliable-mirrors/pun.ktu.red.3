@@ -33,6 +33,9 @@
 //                        (empty, n1-n4, arp, chord, armed, offset, off, bypass, latch, edit, add, replace)
 //   --demo-clip-bar=<s>  debug: a sound and a clip on the selected track in a CLIP BAR state (steps, empty,
 //                        playing, armed, rec, linked, copy, recent, undo, heard; issue #85)
+//   --demo-track-fx=<s>  debug: effects and channel settings on the selected track (engine state), TRACK FX
+//                        (F2) latched, meters in the view state (empty, n4, tremolo, distortion, bitcrusher,
+//                        filter, comp, sends, mute, cue, clip, bypass, off, edit, add, replace; issue #86)
 //   --snapshot=<file>    1.5 s after start, render the frame into a PNG
 //   --measure-frames=<s> 2 s after start, time the frame loop for s seconds repainting what
 //                        changed, then s seconds repainting everything; logged
@@ -361,6 +364,12 @@ public:
             frame_options.demo_clip_bar = ui::parse_clip_bar_demo(args.getValueForOption("--demo-clip-bar").toStdString());
             if (!frame_options.demo_clip_bar) {
                 log("--demo-clip-bar: unknown state \"" + args.getValueForOption("--demo-clip-bar") + "\"");
+            }
+        }
+        if (args.containsOption("--demo-track-fx")) { // issue #86
+            frame_options.demo_track_fx = ui::parse_track_fx_demo(args.getValueForOption("--demo-track-fx").toStdString());
+            if (!frame_options.demo_track_fx) {
+                log("--demo-track-fx: unknown state \"" + args.getValueForOption("--demo-track-fx") + "\"");
             }
         }
         if (args.containsOption("--demo-midi-fx")) { // issue #84
