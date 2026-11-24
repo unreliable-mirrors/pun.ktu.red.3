@@ -91,6 +91,7 @@ EngineConfig manual_config()
 TEST_CASE("instruments: two tracks with different sounds play at once, each from its own zone", "[instruments][engine]")
 {
     Engine engine(manual_config());
+    engine.set_master_limit_on(false); // timing / bit-exact MAIN: no limiter delay (issue #51)
     engine.prepare(rate, block);
     engine.publish(0, dc_instrument(0.25f, 60));
     engine.publish(1, dc_instrument(0.5f, 62));
@@ -117,6 +118,7 @@ TEST_CASE("instruments: two tracks with different sounds play at once, each from
 TEST_CASE("instruments: keys play only the selected track; switching never hangs a note", "[instruments][engine]")
 {
     Engine engine(manual_config());
+    engine.set_master_limit_on(false); // timing / bit-exact MAIN: no limiter delay (issue #51)
     engine.prepare(rate, block);
     engine.publish(0, dc_instrument(0.25f, 60));
     engine.publish(1, dc_instrument(0.5f, 60));

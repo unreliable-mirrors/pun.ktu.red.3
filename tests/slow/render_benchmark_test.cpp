@@ -43,6 +43,9 @@
 // Return reverb rows (issue #50; "ret-reverb"): t16-send with return B's
 // REVERB ON at its defaults (Size 0.5, Decay 2 s, Pre 10 ms, Damp 0.4,
 // Width 1). Gated.
+// MASTER rows (issue #51; "master"): cache (64 cached voices) with the master
+// COMP ON and reducing (AUTO makeup) driving the LIMIT (True Peak, 1 ms)
+// into constant reduction. Every other row runs with both OFF. Gated.
 // Clips rows (issue #32; "clips"): the t16-c engine with every track looping a
 // 1-bar clip of 1/16 two-note chords of its two cached keys at 150 BPM, from
 // the transport's start on the run's first frame: at every 1/16 the 16
@@ -68,7 +71,7 @@
 // Quick mode (issue #67): the environment variable PUN_BENCH_ROWS, a comma
 // list of row families (Row::family(): root, cache, live, c+4 ... c+24,
 // ab-r, ab-c, flt-r, flt-c, t16-r, t16-c, t16-fx, t16-dist, t16-dist50,
-// t16-comp, t16-send, ret-delay, ret-reverb, blocks, rates, churn, clips, swaps; "smoke" for none), runs only those
+// t16-comp, t16-send, ret-delay, ret-reverb, master, blocks, rates, churn, clips, swaps; "smoke" for none), runs only those
 // rows, every layout and resampler, plus a fixed smoke set (in_smoke_set),
 // with the same plan and gate. Unset: every row. An unknown name fails.
 //
@@ -199,6 +202,7 @@ struct Row {
     bool send = false;        // issue #48: both sends of every track on (A POST, B PRE)
     bool delay = false;       // issue #49: ... and return A's DELAY ON (else OFF)
     bool reverb = false;      // issue #50: ... and return B's REVERB ON (else OFF)
+    bool master = false;      // issue #51: the master COMP (reducing, AUTO makeup) driving the LIMIT (TP); else both OFF
     std::uint32_t block = 128;
     double rate = 48000.0;
 
@@ -216,6 +220,9 @@ struct Row {
         }
         if (filter) {
             return keys == Keys::root ? "flt-r" : "flt-c";
+        }
+        if (master) {
+            return "master";
         }
         if (kind == Kind::clips) {
             return "clips";
@@ -564,6 +571,21 @@ Result run_row(const Row& row, const Plan& plan, const Samples& samples, Engine&
     }
     // Track compressor rows (issue #47): ON on every track (settled from the
     // warm-up run's prepare), reducing all the time.
+    // MASTER rows (issue #51): the master COMP ON and always reducing
+    // (threshold -40 dB, ratio 4, knee 6 dB, attack 1 ms, AUTO makeup +30 dB)
+    // driving the limiter (its defaults: ceiling -0.3 dBFS, True Peak,
+    // lookahead 1 ms) into reduction on every frame. Every other row runs
+    // with both OFF (MAIN as before issue #51). Settled from the warm-up
+    // run's prepare.
+    engine.set_master_comp_on(row.master);
+    engine.set_master_limit_on(row.master);
+    if (row.master) {
+        REQUIRE(engine.set_master_comp_param(pun::engine::CompParam::threshold, -40.0f));
+        REQUIRE(engine.set_master_comp_param(pun::engine::CompParam::ratio, 4.0f));
+        REQUIRE(engine.set_master_comp_param(pun::engine::CompParam::knee, 6.0f));
+        REQUIRE(engine.set_master_comp_param(pun::engine::CompParam::attack, 1.0f));
+        engine.set_master_comp_auto_makeup(true);
+    }
     if (row.comp) {
         for (std::uint32_t t = 0; t < row.tracks; ++t) {
             REQUIRE(engine.set_track_comp_param(t, pun::engine::CompParam::threshold, -40.0f));
@@ -854,6 +876,9 @@ std::vector<Row> benchmark_rows()
             rows.back().tracks = 16;
             rows.back().send = true;
             rows.back().reverb = true;
+            // MASTER (issue #51): cache with the master COMP and LIMIT ON, reducing. Gated.
+            add(Kind::sustained, Keys::cached, 64, 128, 48000.0);
+            rows.back().master = true;
             // 64 cached voices and a live pool on top.
             for (const std::uint32_t live : {4u, 8u, 12u, 16u, 24u}) {
                 add(Kind::sustained, Keys::cached, 64, 128, 48000.0, live);
@@ -1120,6 +1145,9 @@ TEST_CASE("render benchmark: CPU per voice and worst-case block time", "[benchma
                 "LP 8 kHz, ST) (issue #49)\n");
     std::printf("keys:     ret-reverb = t16-send with return B's REVERB ON at its defaults (16-line FDN, Size 0.5, "
                 "Decay 2 s, Pre 10 ms, Damp 0.4, Width 1) (issue #50)\n");
+    std::printf("keys:     master = cache with the master COMP ON (threshold -40 dB, ratio 4, knee 6 dB, attack 1 ms, "
+                "AUTO makeup +30 dB) driving the LIMIT (ceiling -0.3 dBFS, True Peak, lookahead 1 ms) into constant "
+                "reduction; every other row runs with both OFF (issue #51)\n");
     std::printf("keys:     clips = 16 tracks each looping a 1-bar clip of 1/16 two-note chords (cached keys) at "
                 "%.0f BPM: 32 offs + 32 ons at every 1/16 (issue #32)\n",
                 clips_bpm);
@@ -1218,13 +1246,13 @@ TEST_CASE("render benchmark: CPU per voice and worst-case block time", "[benchma
                           "p99_us,p999_us,max_us,worst_us,worst_pct,p999_pct,max_pct,ns_per_voice_frame,realtime_x,"
                           "run_max_median_us,run_mean_spread_pct,average_voices,steals_per_run,publishes_per_run,"
                           "gated,worst_block,build,machine,keys,live_voices,best_run_max_us,best_run_max_pct,"
-                          "best_run_block,gate_window_blocks,ab,filter,tracks,fx,dist,dist_mix,comp,send,delay,reverb\n");
+                          "best_run_block,gate_window_blocks,ab,filter,tracks,fx,dist,dist_mix,comp,send,delay,reverb,master\n");
         const std::string build = pun::test::build_description();
         const std::string machine = pun::test::machine_description();
         for (const Result& r : results) {
             std::fprintf(csv,
                          "%s,%s,%s,%u,%u,%.0f,%d,%zu,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.2f,%.2f,%.2f,%.3f,%.1f,"
-                         "%.3f,%.2f,%.2f,%.1f,%.1f,%d,%zu,\"%s\",\"%s\",%s,%u,%.3f,%.2f,%zu,%zu,%d,%d,%u,%d,%d,%.2f,%d,%d,%d,%d\n",
+                         "%.3f,%.2f,%.2f,%.1f,%.1f,%d,%zu,\"%s\",\"%s\",%s,%u,%.3f,%.2f,%zu,%zu,%d,%d,%u,%d,%d,%.2f,%d,%d,%d,%d,%d\n",
                          kind_name(r.row.kind), r.row.stereo ? "stereo" : "mono", r.row.resampler.name, r.row.voices,
                          r.row.block, r.row.rate, r.runs, r.blocks_per_run, r.budget_us, r.mean_us, r.p50_us,
                          r.p99_us, r.p999_us, r.max_us, r.worst_us, r.pct(r.worst_us), r.pct(r.p999_us),
@@ -1234,7 +1262,7 @@ TEST_CASE("render benchmark: CPU per voice and worst-case block time", "[benchma
                          keys_name(r.row.keys), r.row.live, r.best_run_max_us, r.pct(r.best_run_max_us),
                          r.best_run_block, gate_window_blocks, r.row.ab ? 1 : 0, r.row.filter ? 1 : 0, r.row.tracks, r.row.fx ? 1 : 0,
                          r.row.dist ? 1 : 0, static_cast<double>(r.row.dist_mix), r.row.comp ? 1 : 0, r.row.send ? 1 : 0,
-                         r.row.delay ? 1 : 0, r.row.reverb ? 1 : 0);
+                         r.row.delay ? 1 : 0, r.row.reverb ? 1 : 0, r.row.master ? 1 : 0);
         }
         std::fclose(csv);
     }

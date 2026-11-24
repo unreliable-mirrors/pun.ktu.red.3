@@ -102,6 +102,7 @@ template <typename Before>
 Stereo golden_scene(Before before)
 {
     Engine engine(manual_config());
+    engine.set_master_limit_on(false); // timing / bit-exact MAIN: no limiter delay (issue #51)
     engine.prepare(rate, block);
     pun::engine::AmpEnvelopeSettings amp;
     amp.attack_seconds = 0.005;
@@ -244,6 +245,7 @@ TEST_CASE("track channels: at 0 dB, centred, not muted the mix is bit-identical 
 TEST_CASE("track channels: level steps reach their gain after the ramp", "[channels][engine]")
 {
     Engine engine(manual_config());
+    engine.set_master_limit_on(false); // timing / bit-exact MAIN: no limiter delay (issue #51)
     engine.prepare(rate, block);
     engine.publish(0, dc_instrument(0.5f));
     REQUIRE(engine.push_command(Command::make_note_on(60, 1.0f)));
@@ -295,6 +297,7 @@ TEST_CASE("track channels: pan follows the law on each side", "[channels][engine
 TEST_CASE("track channels: MUTE fades out and in without a click", "[channels][engine]")
 {
     Engine engine(manual_config());
+    engine.set_master_limit_on(false); // timing / bit-exact MAIN: no limiter delay (issue #51)
     engine.prepare(rate, block);
     engine.publish(0, dc_instrument(0.5f));
     REQUIRE(engine.push_command(Command::make_note_on(60, 1.0f)));

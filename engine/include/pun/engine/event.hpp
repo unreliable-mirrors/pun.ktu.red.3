@@ -311,7 +311,12 @@ struct MeterEvent {
         return return_a_channel - static_cast<std::uint32_t>(r);
     }
     static constexpr std::uint8_t channel_output = 0xFFu;
-    static constexpr std::uint8_t compressor_gr = 0xFEu;
+    static constexpr std::uint8_t compressor_gr = 0xFEu; // on a track, or main_channel (the master COMP)
+    // Issue #51, on main_channel only: the limiter's gain reduction (dB,
+    // as compressor_gr), and CLIP latching in this window (left / right:
+    // the window's peaks after the fader, linear; > 1 on a side that clipped).
+    static constexpr std::uint8_t limiter_gr = 0xFDu;
+    static constexpr std::uint8_t clip = 0xFCu;
     std::uint32_t channel; // the track, or main_channel
     float left;
     float right;
@@ -324,8 +329,10 @@ struct MeterEvent {
     }
     // The return (0 = A, 1 = B) of a return's meter.
     [[nodiscard]] constexpr std::size_t return_index() const noexcept { return return_a_channel - channel; }
-    [[nodiscard]] constexpr bool is_fx_slot() const noexcept { return slot < compressor_gr; }
+    [[nodiscard]] constexpr bool is_fx_slot() const noexcept { return slot < clip; }
     [[nodiscard]] constexpr bool is_compressor_gr() const noexcept { return slot == compressor_gr; }
+    [[nodiscard]] constexpr bool is_limiter_gr() const noexcept { return slot == limiter_gr; }
+    [[nodiscard]] constexpr bool is_clip() const noexcept { return slot == clip; }
 };
 
 struct Event {

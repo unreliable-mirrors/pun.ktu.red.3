@@ -266,6 +266,7 @@ TEST_CASE("clips: a 4-bar clip plays its notes at the exact frames, at several t
                                             : BlockSizes::fixed(1);
             INFO("bpm " << bpm);
             Engine engine(manual_config());
+            engine.set_master_limit_on(false); // timing / bit-exact MAIN: no limiter delay (issue #51)
             engine.prepare(rate, 512);
             engine.publish(0, dc_instrument(0.25f));
             const ClipId id = engine.clip_store().create(contents);
@@ -420,6 +421,7 @@ TEST_CASE("clips: no hanging notes across the seam, a clip stop or change, a rem
 TEST_CASE("clips: a removed clip and its sounding notes stop at the block it is gone", "[clip-play][engine]")
 {
     Engine engine(manual_config());
+    engine.set_master_limit_on(false); // timing / bit-exact MAIN: no limiter delay (issue #51)
     engine.prepare(rate, 64);
     engine.publish(0, dc_instrument(0.25f));
     ClipContents a;

@@ -283,6 +283,7 @@ TEST_CASE("a loop repeats at the exact frame, FWD and REV, root and cached keys"
                 const std::uint8_t note = cached ? 64 : 60;
                 auto render = [&](bool looped) {
                     Engine engine(pun::test::manual_pitch_cache({}, 0));
+                    engine.set_master_limit_on(false); // timing / bit-exact MAIN: no limiter delay (issue #51)
                     engine.prepare(rate48, 128);
                     Zone z{sound};
                     z.resampler = kind;
@@ -415,6 +416,7 @@ TEST_CASE("P-P alternates at the loop points with the 5 ms turnaround, for root,
     constexpr double le = 40000.0;
     for (const std::uint8_t note : {std::uint8_t{60}, std::uint8_t{64}, std::uint8_t{67}}) {
         Engine engine(pun::test::manual_pitch_cache({}, 0));
+        engine.set_master_limit_on(false); // timing / bit-exact MAIN: no limiter delay (issue #51)
         engine.prepare(rate48, 128);
         Zone z{sound, loop_of(20000, 40000, 10.0), PlayDirection::ping_pong};
         publish(engine, z);

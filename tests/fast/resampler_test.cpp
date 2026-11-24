@@ -287,6 +287,7 @@ TEST_CASE("a 96 kHz sample in a 48 kHz engine: the sinc voice rejects aliases, u
         for (const std::size_t b : {1u, 1000u, 2500u, 3686u}) {
             const double f = 48000.0 - static_cast<double>(b) * 48000.0 / fft_size;
             Engine engine(config);
+            engine.set_master_limit_on(false); // timing / bit-exact MAIN: no limiter delay (issue #51)
             engine.prepare(48000.0, 128);
             const auto sample = Sample::make_mono(96000.0, tone(f, 96000.0, static_cast<std::size_t>(2 * frames + 200)));
             const AudioBuffer out = play_root(engine, sample, kind, frames);
@@ -297,6 +298,7 @@ TEST_CASE("a 96 kHz sample in a 48 kHz engine: the sinc voice rejects aliases, u
             for (const std::size_t b : {500u, 2000u, 3686u}) {
                 const double f = static_cast<double>(b) * 48000.0 / fft_size;
                 Engine engine(config);
+                engine.set_master_limit_on(false); // timing / bit-exact MAIN: no limiter delay (issue #51)
                 engine.prepare(48000.0, 128);
                 const auto sample = Sample::make_mono(96000.0, tone(f, 96000.0, static_cast<std::size_t>(2 * frames + 200)));
                 const AudioBuffer out = play_root(engine, sample, kind, frames);

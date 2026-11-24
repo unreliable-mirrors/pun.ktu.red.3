@@ -142,6 +142,7 @@ TEST_CASE("cached and live keys play at 2^((note - root) / 12) within 5 cents an
     for (const bool cached : {true, false}) {
         for (const int note : {60, 48, 55, 67, 72}) {
             Engine engine(pun::test::manual_pitch_cache({}, 0));
+            engine.set_master_limit_on(false); // timing / bit-exact MAIN: no limiter delay (issue #51)
             engine.prepare(rate48, 128);
             const std::uint32_t latency = engine.voices().shifter_latency();
             pun::test::publish_sampler(engine, sample, 60);
@@ -220,6 +221,7 @@ TEST_CASE("the root key plays the sound as is, bit-exact with the rate-based voi
         const std::int64_t off = 15000;
 
         Engine engine;
+        engine.set_master_limit_on(false); // timing / bit-exact MAIN: no limiter delay (issue #51)
         engine.prepare(rate48, 128);
         pun::test::publish_sampler(engine, sample, 60, amp);
         const AudioBuffer out =
@@ -272,6 +274,7 @@ TEST_CASE("a cached key starts at its note on and matches its copy bit-exactly",
                                                          pun::test::sine_wave(450.0, rate48, 20000, 0.5))
                                    : pun::test::sine_sample(300.0, rate48, 20000.0 / rate48, 0.5);
         Engine engine(pun::test::manual_pitch_cache({}, 0));
+        engine.set_master_limit_on(false); // timing / bit-exact MAIN: no limiter delay (issue #51)
         engine.prepare(rate48, 128);
         pun::test::publish_sampler(engine, sample, 60, pun::test::instant_envelope());
         pun::test::fill_pitch_cache(engine, {67});
@@ -555,6 +558,7 @@ TEST_CASE("a live note starts after the shifter latency; root and cached keys ar
     for (const int note : {60, 67, 53}) {
         for (const bool cached : {false, true}) {
             Engine engine(pun::test::manual_pitch_cache({}, 0));
+            engine.set_master_limit_on(false); // timing / bit-exact MAIN: no limiter delay (issue #51)
             engine.prepare(rate48, 128);
             const auto latency = static_cast<std::int64_t>(engine.voices().shifter_latency());
             const std::uint32_t interval = engine.voices().shifter(1).interval_frames();

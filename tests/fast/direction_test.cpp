@@ -183,6 +183,7 @@ TEST_CASE("REV on a cached key reads the cached copy backwards, bit-exactly", "[
         const auto sound = stereo ? Sample::make_stereo(rate48, pluck(20000, 500), pun::test::sine_wave(450.0, rate48, 20000, 0.5))
                                   : Sample::make_mono(rate48, pluck(20000, 500));
         Engine engine(pun::test::manual_pitch_cache({}, 0));
+        engine.set_master_limit_on(false); // timing / bit-exact MAIN: no limiter delay (issue #51)
         engine.prepare(rate48, 128);
         publish(engine, Zone{sound}, PlayDirection::reverse);
         pun::test::fill_pitch_cache(engine, {67});
@@ -251,6 +252,7 @@ TEST_CASE("a direction change mid-note continues from the current position, with
         for (const ResamplerKind kind : {ResamplerKind::sinc, ResamplerKind::linear}) {
             INFO("turned at " << turn_at << (kind == ResamplerKind::sinc ? ", sinc" : ", linear"));
             Engine engine(pun::test::manual_pitch_cache({}, 0));
+            engine.set_master_limit_on(false); // timing / bit-exact MAIN: no limiter delay (issue #51)
             engine.prepare(rate48, 128);
             const Zone zone{sound, 60, pun::test::instant_envelope(), kind};
             publish(engine, zone, PlayDirection::forward);

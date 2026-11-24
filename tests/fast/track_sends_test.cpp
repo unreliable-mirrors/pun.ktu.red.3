@@ -103,6 +103,7 @@ std::unique_ptr<Engine> dc_engine(Setup setup, float value = 0.5f)
     auto engine = std::make_unique<Engine>(manual_config());
     engine->set_return_delay_on(false); // the returns as pass-through (the DELAY: return_delay_test)
     engine->set_return_reverb_on(false); // ... and the REVERB (return_reverb_test)
+    engine->set_master_limit_on(false); // timing / bit-exact MAIN: no limiter delay (issue #51)
     setup(*engine);
     engine->prepare(rate, block);
     engine->publish(0, dc_instrument(value));

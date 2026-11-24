@@ -86,7 +86,9 @@ struct TakeInfo {
     std::int64_t end = 0;
     std::int64_t frames = 0;      // end - start
     std::int64_t padded_frames = 0; // silence at the start: the buffer did not hold them
-    std::int64_t latency_frames = 0; // the input latency shifted by (0 for the master)
+    // The latency shifted by: the input latency, or for a master take the
+    // engine's output latency (the limiter, issue #51).
+    std::int64_t latency_frames = 0;
     bool latency_known = false;   // the device reported its input latency (else 0 is used)
     double tempo_bpm = 120.0;     // the grid tempo of the bar the take ended in
     std::uint32_t beats_per_bar = 4;

@@ -90,6 +90,7 @@ EngineConfig manual_config()
 std::unique_ptr<Engine> dc_engine(float value)
 {
     auto engine = std::make_unique<Engine>(manual_config());
+    engine->set_master_limit_on(false); // timing / bit-exact MAIN: no limiter delay (issue #51)
     engine->prepare(rate, block);
     engine->publish(0, pun::test::sampler_snapshot(pun::test::dc_sample(value, 480000), 60,
                                                    pun::test::instant_envelope()));

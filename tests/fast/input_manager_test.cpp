@@ -118,6 +118,7 @@ TEST_CASE("fake source -> mapping -> command queue -> engine: a scripted press a
 {
     juce::ScopedJuceInitialiser_GUI juce_init;
     Engine engine;
+    engine.set_master_limit_on(false); // timing / bit-exact MAIN: no limiter delay (issue #51)
     engine.prepare(48000.0, 128);
     // Rooted at A4, the key pressed, so it plays as is (issue #9).
     engine.publish(pun::test::sampler_snapshot(pun::test::dc_sample(0.5f, 48000), 69, pun::test::instant_envelope()));

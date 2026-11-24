@@ -248,6 +248,7 @@ TEST_CASE("note on, note off and a stolen voice don't click", "[sampler][clicks]
     {
         auto render = [&](AmpEnvelopeSettings amp) {
             Engine engine;
+            engine.set_master_limit_on(false); // timing / bit-exact MAIN: no limiter delay (issue #51)
             engine.prepare(rate48, 128);
             pun::test::publish_sampler(engine, sample, 60, amp);
             return play(engine, 40000, {{1000, Command::make_note_on(60, 1.0f)}, {30000, Command::make_note_off(60)}});
@@ -282,6 +283,7 @@ TEST_CASE("note on, note off and a stolen voice don't click", "[sampler][clicks]
             config.voices = 1;
             config.steal_fade_slots = fade_slots;
             auto engine = std::make_unique<Engine>(config);
+            engine->set_master_limit_on(false); // timing / bit-exact MAIN: no limiter delay (issue #51)
             engine->prepare(rate48, 128);
             pun::test::publish_sampler(*engine, sample, 60);
             pun::test::fill_pitch_cache(*engine, {67}); // 67 plays its copy
@@ -330,6 +332,7 @@ TEST_CASE("a note on at offset k starts at output frame k", "[sampler][timing]")
         INFO("k = " << k);
         {
             Engine engine;
+            engine.set_master_limit_on(false); // timing / bit-exact MAIN: no limiter delay (issue #51)
             engine.prepare(rate48, 128);
             pun::test::publish_sampler(engine, impulse, 60, pun::test::instant_envelope());
             REQUIRE(engine.push_command(Command::make_note_on(60, 0.75f, k)));
@@ -344,6 +347,7 @@ TEST_CASE("a note on at offset k starts at output frame k", "[sampler][timing]")
         {
             // Default (short) attack: still sounding from frame k.
             Engine engine;
+            engine.set_master_limit_on(false); // timing / bit-exact MAIN: no limiter delay (issue #51)
             engine.prepare(rate48, 128);
             pun::test::publish_sampler(engine, impulse, 60);
             REQUIRE(engine.push_command(Command::make_note_on(60, 0.75f, k)));
@@ -358,6 +362,7 @@ TEST_CASE("a note on at offset k starts at output frame k", "[sampler][timing]")
     {
         for (const std::uint32_t seed : {1u, 2u, 3u}) {
             Engine engine;
+            engine.set_master_limit_on(false); // timing / bit-exact MAIN: no limiter delay (issue #51)
             engine.prepare(rate48, 512);
             pun::test::publish_sampler(engine, impulse, 60, pun::test::instant_envelope());
             const AudioBuffer out =
@@ -374,6 +379,7 @@ TEST_CASE("a note off at offset k releases from output frame k", "[sampler][timi
     for (const std::uint32_t k : {1u, 64u, 127u}) {
         INFO("k = " << k);
         Engine engine;
+        engine.set_master_limit_on(false); // timing / bit-exact MAIN: no limiter delay (issue #51)
         engine.prepare(rate48, 128);
         pun::test::publish_sampler(engine, dc, 60);
         (void)play(engine, 1024, {{0, Command::make_note_on(60, 1.0f)}}); // well past the attack
@@ -392,6 +398,7 @@ TEST_CASE("a note off at offset k releases from output frame k", "[sampler][timi
     SECTION("with no release time the note stops at frame k")
     {
         Engine engine;
+        engine.set_master_limit_on(false); // timing / bit-exact MAIN: no limiter delay (issue #51)
         engine.prepare(rate48, 128);
         pun::test::publish_sampler(engine, dc, 60, pun::test::instant_envelope());
         REQUIRE(engine.push_command(Command::make_note_on(60, 0.5f, 3)));
@@ -426,6 +433,7 @@ TEST_CASE("a full pool steals the quietest released voice, else the oldest", "[s
     SECTION("released voices go first, the quietest of them")
     {
         Engine engine(config);
+        engine.set_master_limit_on(false); // timing / bit-exact MAIN: no limiter delay (issue #51)
         engine.prepare(rate48, 128);
         pun::test::publish_sampler(engine, dc, 60, amp);
         pun::test::fill_pitch_cache(engine, keys);
@@ -466,6 +474,7 @@ TEST_CASE("a full pool steals the quietest released voice, else the oldest", "[s
     SECTION("with every voice held, the oldest")
     {
         Engine engine(config);
+        engine.set_master_limit_on(false); // timing / bit-exact MAIN: no limiter delay (issue #51)
         engine.prepare(rate48, 128);
         pun::test::publish_sampler(engine, dc, 60, amp);
         pun::test::fill_pitch_cache(engine, keys);
@@ -501,6 +510,7 @@ TEST_CASE("a note that reaches the end of its sample stops cleanly and frees its
         const std::uint8_t note = source == KeySource::root ? 60 : 72;
         INFO("note " << int{note} << (source == KeySource::live ? " live" : ""));
         Engine engine(pun::test::manual_pitch_cache({}, 0));
+        engine.set_master_limit_on(false); // timing / bit-exact MAIN: no limiter delay (issue #51)
         engine.prepare(rate48, 128);
         pun::test::publish_sampler(engine, dc, 60);
         if (source == KeySource::cached) {

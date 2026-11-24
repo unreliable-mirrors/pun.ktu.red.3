@@ -448,6 +448,7 @@ TEST_CASE("a note's filter rings out over 1 ms instead of being cut", "[filter]"
     // the voice. Cut there, that is a step of 0.06; faded, the last sample is
     // near 0 and no frame-to-frame step comes near it.
     Engine engine(pun::test::manual_pitch_cache({}, 0));
+    engine.set_master_limit_on(false); // timing / bit-exact MAIN: no limiter delay (issue #51)
     engine.prepare(rate, 512);
     engine.publish(a440(filter(FilterType::low_pass, 300.0, 1.0f)));
     const AudioBuffer out =

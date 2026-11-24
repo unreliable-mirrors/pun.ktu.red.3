@@ -169,6 +169,7 @@ TEST_CASE("a command at offset k takes effect exactly at sample k", "[engine][ti
     for (std::uint32_t k : {0u, 1u, 63u, 64u, 127u}) {
         Engine engine;
         publish_dc(engine);
+        engine.set_master_limit_on(false); // timing / bit-exact MAIN: no limiter delay (issue #51)
         engine.prepare(48000.0, 128);
         const auto out = render_block(engine, 128, {Command::make_note_on(69, 0.75f, k)});
         INFO("k = " << k);
@@ -180,6 +181,7 @@ TEST_CASE("a command at offset k takes effect exactly at sample k", "[engine][ti
     {
         Engine engine;
         publish_dc(engine);
+        engine.set_master_limit_on(false); // timing / bit-exact MAIN: no limiter delay (issue #51)
         engine.prepare(48000.0, 128);
         const auto out =
             render_block(engine, 128, {Command::make_note_on(69, 0.5f, 10), Command::make_note_off(69, 100)});
@@ -196,6 +198,7 @@ TEST_CASE("offsets at or beyond the block length land at that sample in a later 
     {
         Engine engine;
         publish_dc(engine);
+        engine.set_master_limit_on(false); // timing / bit-exact MAIN: no limiter delay (issue #51)
         engine.prepare(48000.0, 128);
         const auto a = render_block(engine, 128, {Command::make_note_on(69, 0.5f, 128)});
         const auto b = render_block(engine, 128);
@@ -208,6 +211,7 @@ TEST_CASE("offsets at or beyond the block length land at that sample in a later 
     {
         Engine engine;
         publish_dc(engine);
+        engine.set_master_limit_on(false); // timing / bit-exact MAIN: no limiter delay (issue #51)
         engine.prepare(48000.0, 512);
         REQUIRE(engine.push_command(Command::make_note_on(69, 0.5f, 1000)));
         OfflineRenderOptions options;
@@ -222,6 +226,7 @@ TEST_CASE("offsets at or beyond the block length land at that sample in a later 
     {
         Engine engine;
         publish_dc(engine);
+        engine.set_master_limit_on(false); // timing / bit-exact MAIN: no limiter delay (issue #51)
         engine.prepare(48000.0, 128);
         (void)render_block(engine, 128);
         (void)render_block(engine, 128); // engine sample time is now 256
@@ -241,6 +246,7 @@ TEST_CASE("offsets at or beyond the block length land at that sample in a later 
         if constexpr (!pun::engine::audio_thread_guard_enabled) {
             Engine engine;
             publish_dc(engine);
+            engine.set_master_limit_on(false); // timing / bit-exact MAIN: no limiter delay (issue #51)
             engine.prepare(48000.0, 64);
             const auto out = render_block(engine, 256, {Command::make_note_on(69, 0.5f, 200)});
             CHECK(first_nonzero(out) == 200);
@@ -252,6 +258,7 @@ TEST_CASE("commands due at the same sample apply in queue order", "[engine][timi
 {
     Engine engine;
     publish_dc(engine);
+    engine.set_master_limit_on(false); // timing / bit-exact MAIN: no limiter delay (issue #51)
     engine.prepare(48000.0, 128);
     const auto on_then_off =
         render_block(engine, 128, {Command::make_note_on(69, 0.5f, 20), Command::make_note_off(69, 20)});
@@ -259,6 +266,7 @@ TEST_CASE("commands due at the same sample apply in queue order", "[engine][timi
 
     Engine other;
     publish_dc(other);
+    other.set_master_limit_on(false); // timing / bit-exact MAIN: no limiter delay (issue #51)
     other.prepare(48000.0, 128);
     const auto off_then_on =
         render_block(other, 128, {Command::make_note_off(69, 20), Command::make_note_on(69, 0.5f, 20)});
@@ -267,6 +275,7 @@ TEST_CASE("commands due at the same sample apply in queue order", "[engine][timi
     // A command with a later offset pushed first still applies later.
     Engine third;
     publish_dc(third);
+    third.set_master_limit_on(false); // timing / bit-exact MAIN: no limiter delay (issue #51)
     third.prepare(48000.0, 128);
     const auto reordered =
         render_block(third, 128, {Command::make_note_on(69, 0.5f, 90), Command::make_note_on(69, 0.25f, 30)});
@@ -360,6 +369,7 @@ TEST_CASE("snapshots set the output gain from the next block", "[engine]")
 {
     Engine engine;
     publish_dc(engine);
+    engine.set_master_limit_on(false); // timing / bit-exact MAIN: no limiter delay (issue #51)
     engine.prepare(48000.0, 128);
     const auto before = render_block(engine, 128, {Command::make_note_on(69, 1.0f)});
     CHECK(before[0] == 1.0f);

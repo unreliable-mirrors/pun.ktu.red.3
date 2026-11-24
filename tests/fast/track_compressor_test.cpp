@@ -483,6 +483,7 @@ TEST_CASE("track compressor: OFF is bit-exact in the engine", "[comp][engine]")
     // the fade out, all three are the same, bit for bit.
     auto make = [] {
         auto e = std::make_unique<Engine>(manual_config());
+        e->set_master_limit_on(false); // timing / bit-exact MAIN: no limiter delay (issue #51)
         e->prepare(rate, block);
         pun::test::publish_a440(*e);
         REQUIRE(e->push_command(Command::make_note_on(69, 1.0f, 0, 0)));

@@ -195,6 +195,7 @@ TEST_CASE("the device callback renders the engine with no added latency", "[plat
 {
     juce::ScopedJuceInitialiser_GUI juce_init;
     Engine engine;
+    engine.set_master_limit_on(false); // timing / bit-exact MAIN: no limiter delay (issue #51)
     FakeDrivers drivers;
     drivers.specs = usual_drivers();
     AudioDeviceAdapter adapter(engine, drivers.options());
@@ -260,6 +261,7 @@ TEST_CASE("changing buffer size, rate or device while running re-prepares the en
 {
     juce::ScopedJuceInitialiser_GUI juce_init;
     Engine engine;
+    engine.set_master_limit_on(false); // timing / bit-exact MAIN: no limiter delay (issue #51)
     engine.publish(pun::platform::make_test_tone_snapshot());
     FakeDrivers drivers;
     drivers.specs = usual_drivers();

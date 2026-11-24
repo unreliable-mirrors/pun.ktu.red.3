@@ -111,6 +111,7 @@ TEST_CASE("RESTART renders bit-identically to the tape as built before tape mode
     std::uint64_t h = 0xcbf29ce484222325ull;
     for (const PlayDirection d : {PlayDirection::forward, PlayDirection::reverse, PlayDirection::ping_pong}) {
         Engine engine(pun::test::manual_pitch_cache({}, 12));
+        engine.set_master_limit_on(false); // timing / bit-exact MAIN: no limiter delay (issue #51)
         engine.prepare(rate48, 128);
         Zone z{pun::test::sine_sample(220.0, rate48, 1.0, 0.5), tape_of(0.5, 1.0)};
         z.loop.on = true;

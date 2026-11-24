@@ -69,6 +69,10 @@ struct EngineReadout {
     // Return buses A and B (issue #48), from meter events: decaying output
     // peak after the Return level (L, R).
     std::array<std::array<float, 2>, 2> return_peak{};
+    // MASTER (issue #51): the master compressor's and the limiter's gain
+    // reduction (dB) of the last meter window.
+    float master_comp_gr = 0.0f;
+    float limit_gr = 0.0f;
     bool main_clip = false;
     // STOP per track (issue #14), from take_armed and take events.
     struct Take {
@@ -320,6 +324,22 @@ private:
     juce::ToggleButton reverb_freeze_{"FREEZE"};
     juce::ToggleButton reverb_tail_{"TAIL"};
     void update_reverb_controls();
+    // MASTER (issue #51, ADR 0066): the master COMP (ON, AUTO, its six
+    // parameters, GR) on one row; LIMIT (ON, Ceiling, Release, Lookahead,
+    // TP), the master fader (cut only; -60 on the slider is -inf), the
+    // latency and the limiter's GR, and CLIP (tap to clear) on the next.
+    juce::ToggleButton mcomp_on_{"M.COMP"};
+    juce::ToggleButton mcomp_auto_{"AUTO"};
+    juce::Slider mcomp_params_[6]; // by engine::CompParam
+    juce::Label mcomp_gr_;
+    juce::ToggleButton limit_on_{"LIMIT"};
+    juce::Slider limit_params_[3]; // by engine::LimitParam
+    juce::ToggleButton limit_tp_{"TP"};
+    juce::Slider master_level_;
+    juce::Label limit_readout_;
+    juce::TextButton clip_{"CLIP"};
+    void update_master_controls();
+    void update_master_text();
 
     // Tempo and bar grid (issue #19).
     juce::Label tempo_label_;

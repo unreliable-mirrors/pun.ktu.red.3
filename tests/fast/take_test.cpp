@@ -349,6 +349,7 @@ TEST_CASE("take: lengths that don't fit are refused with the reason; fallback an
 TEST_CASE("take: input takes are shifted by the input latency, master takes are not", "[take][engine]")
 {
     Engine engine(manual_config());
+    engine.set_master_limit_on(false); // timing / bit-exact MAIN: no limiter delay (issue #51)
     engine.prepare(rate, block);
     REQUIRE(engine.set_track_source(0, TrackSource::stereo(0)));
     REQUIRE(engine.set_track_monitor(0, true)); // so the master carries the input too
@@ -387,6 +388,33 @@ TEST_CASE("take: input takes are shifted by the input latency, master takes are 
         CHECK(in.latency_frames == 0);
         CHECK(in.sound->channel(1)[0] == static_cast<float>(bar_frame(2, 120.0) - latency));
     }
+}
+
+TEST_CASE("take: master takes are shifted back by the engine's output latency (the limiter, issue #51)",
+          "[take][engine][master]")
+{
+    Engine engine(manual_config()); // LIMIT on, the default: MAIN is late by its lookahead and True Peak delay
+    engine.prepare(rate, block);
+    REQUIRE(engine.output_latency() > 0);
+    REQUIRE(engine.set_track_source(0, TrackSource::stereo(0)));
+    REQUIRE(engine.set_track_monitor(0, true)); // the master carries the input
+    REQUIRE(engine.set_track_source(1, TrackSource::master()));
+    REQUIRE(engine.set_take_length(1, 2).fits);
+    // A quiet saw (under the ceiling: the limiter only delays it).
+    const auto quiet = [](std::uint32_t, std::int64_t f) {
+        return static_cast<float>(((f % 1000) + 1000) % 1000) * 0.0005f;
+    };
+    Feeder feed{engine, quiet};
+    feed.stop_at(1, bar_frame(3, 120.0) + 20);
+    feed.run_to(bar_frame(4, 120.0) + 2 * block + 512);
+    const TakeInfo master = engine.last_take(1);
+    REQUIRE(master.result == TakeResult::kept);
+    CHECK(master.latency_frames == static_cast<std::int64_t>(engine.output_latency()));
+    bool same = true;
+    for (std::int64_t i = 0; i < master.frames; ++i) {
+        same = same && master.sound->channel(0)[static_cast<std::size_t>(i)] == quiet(0, master.start + i);
+    }
+    CHECK(same); // as played, bit for bit
 }
 
 TEST_CASE("take: the take becomes the zone's sound, as is, then its key is detected", "[take][engine]")

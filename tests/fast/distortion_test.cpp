@@ -568,6 +568,7 @@ TEST_CASE("distortion: copy_state_from continues identically", "[fx][distortion]
 TEST_CASE("distortion: in a track's chain, with Mix", "[fx][distortion][engine]")
 {
     auto engine = std::make_unique<Engine>(manual_config());
+    engine->set_master_limit_on(false); // timing / bit-exact MAIN: no limiter delay (issue #51)
     engine->prepare(rate, block);
     engine->publish(0, pun::test::sampler_snapshot(pun::test::dc_sample(0.05f, 480000), 60,
                                                    pun::test::instant_envelope()));

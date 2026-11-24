@@ -235,7 +235,10 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
     mute_.onClick = [this] {
         (void)engine_.set_track_mute(static_cast<std::size_t>(track_.getSelectedId() - 1), mute_.getToggleState());
     };
-    channel_readout_.onClick = [this] { readout_.main_clip = false; };
+    channel_readout_.onClick = [this] {
+        readout_.main_clip = false;
+        engine_.clear_master_clip(); // issue #51
+    };
     for (auto* c : std::initializer_list<juce::Component*>{&level_label_, &level_, &pan_label_, &pan_, &mute_,
                                                           &channel_readout_}) {
         addAndMakeVisible(*c);
@@ -653,6 +656,89 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
             addAndMakeVisible(*c);
         }
         update_reverb_controls();
+    }
+    // MASTER (issue #51): COMP ▸ LIMIT on MAIN, the master fader, CLIP.
+    {
+        mcomp_on_.setTooltip("Master compressor (before the limiter)");
+        mcomp_on_.onClick = [this] { engine_.set_master_comp_on(mcomp_on_.getToggleState()); };
+        mcomp_auto_.onClick = [this] {
+            engine_.set_master_comp_auto_makeup(mcomp_auto_.getToggleState());
+            update_master_controls();
+        };
+        for (std::size_t i = 0; i < engine::comp_param_count; ++i) {
+            const auto p = static_cast<engine::CompParam>(i);
+            const auto& info = engine::comp_param_info(p);
+            auto& s = mcomp_params_[i];
+            s.setSliderStyle(juce::Slider::LinearHorizontal);
+            s.setTextBoxStyle(juce::Slider::TextBoxRight, false, 64, 22);
+            s.setRange(info.min, info.max, p == engine::CompParam::release ? 1.0 : 0.1);
+            if (p == engine::CompParam::attack || p == engine::CompParam::release) {
+                s.setSkewFactorFromMidPoint(p == engine::CompParam::attack ? 5.0 : 150.0);
+            } else if (p == engine::CompParam::ratio) {
+                s.setSkewFactorFromMidPoint(4.0);
+            }
+            s.setTextValueSuffix(juce::String(" ") + info.unit);
+            s.setTooltip(juce::String("Master comp ") + info.name);
+            s.setValue(info.def, juce::dontSendNotification);
+            s.setDoubleClickReturnValue(true, info.def);
+            s.onValueChange = [this, p, &s] {
+                (void)engine_.set_master_comp_param(p, static_cast<float>(s.getValue()));
+                if (p == engine::CompParam::threshold || p == engine::CompParam::ratio) {
+                    update_master_controls(); // AUTO's makeup follows
+                }
+            };
+            addAndMakeVisible(s);
+        }
+        mcomp_gr_.setFont(mono);
+        mcomp_gr_.setColour(juce::Label::textColourId, juce::Colours::lightgrey); // grey, never red (ADR 0066)
+
+        limit_on_.setTooltip("Master limiter: always last; ON / OFF changes the output latency");
+        limit_on_.onClick = [this] { engine_.set_master_limit_on(limit_on_.getToggleState()); };
+        limit_tp_.setTooltip("True Peak: inter-sample peaks too (adds 16 frames of latency)");
+        limit_tp_.onClick = [this] { engine_.set_master_limit_true_peak(limit_tp_.getToggleState()); };
+        for (std::size_t i = 0; i < engine::limit_param_count; ++i) {
+            const auto p = static_cast<engine::LimitParam>(i);
+            const auto& info = engine::limit_param_info(p);
+            auto& s = limit_params_[i];
+            s.setSliderStyle(juce::Slider::LinearHorizontal);
+            s.setTextBoxStyle(juce::Slider::TextBoxRight, false, 64, 22);
+            s.setRange(info.min, info.max, p == engine::LimitParam::release ? 1.0 : 0.1);
+            if (p == engine::LimitParam::release) {
+                s.setSkewFactorFromMidPoint(100.0);
+            }
+            s.setTextValueSuffix(juce::String(" ") + info.unit);
+            s.setTooltip(juce::String("Limiter ") + info.name);
+            s.setValue(info.def, juce::dontSendNotification);
+            s.setDoubleClickReturnValue(true, info.def);
+            s.onValueChange = [this, p, &s] { (void)engine_.set_master_limit_param(p, static_cast<float>(s.getValue())); };
+            addAndMakeVisible(s);
+        }
+        master_level_.setSliderStyle(juce::Slider::LinearHorizontal);
+        master_level_.setTextBoxStyle(juce::Slider::TextBoxRight, false, 64, 22);
+        master_level_.setRange(-60.0, 0.0, 0.1); // cut only; -60 is -inf
+        master_level_.setSkewFactorFromMidPoint(-12.0);
+        master_level_.setTextValueSuffix(" dB");
+        master_level_.setTooltip("Master fader (after the limiter, cut only); -60 is -inf");
+        master_level_.setValue(0.0, juce::dontSendNotification);
+        master_level_.setDoubleClickReturnValue(true, 0.0);
+        master_level_.onValueChange = [this] {
+            const double v = master_level_.getValue();
+            (void)engine_.set_master_level_db(v <= -60.0 ? -std::numeric_limits<float>::infinity()
+                                                         : static_cast<float>(v));
+        };
+        limit_readout_.setFont(mono);
+        limit_readout_.setColour(juce::Label::textColourId, juce::Colours::lightgrey);
+        clip_.setTooltip("Lit when MAIN went above 0 dBFS; tap to clear");
+        clip_.onClick = [this] {
+            engine_.clear_master_clip();
+            readout_.main_clip = false;
+            update_master_text();
+        };
+        for (auto* c : std::initializer_list<juce::Component*>{&mcomp_on_, &mcomp_auto_, &mcomp_gr_, &limit_on_, &limit_tp_,
+                                                              &master_level_, &limit_readout_, &clip_}) {
+            addAndMakeVisible(*c);
+        }
+        update_master_controls();
     }
     update_track_controls();
 
@@ -1089,6 +1175,28 @@ void DeviceSetupComponent::resized()
         reverb_freeze_.setBounds(row.removeFromLeft(84).reduced(2, 0));
         reverb_tail_.setBounds(row.removeFromLeft(64).reduced(2, 0));
     }
+    {
+        auto row = area.removeFromBottom(26); // the master compressor (issue #51)
+        mcomp_on_.setBounds(row.removeFromLeft(88).reduced(2, 0));
+        mcomp_auto_.setBounds(row.removeFromLeft(62).reduced(2, 0));
+        static constexpr int widths[engine::comp_param_count] = {150, 130, 140, 150, 140, 130};
+        for (std::size_t i = 0; i < engine::comp_param_count; ++i) {
+            mcomp_params_[i].setBounds(row.removeFromLeft(widths[i]).reduced(2, 0));
+        }
+        mcomp_gr_.setBounds(row.removeFromLeft(110));
+    }
+    {
+        auto row = area.removeFromBottom(26); // the limiter, the master fader, CLIP (issue #51)
+        limit_on_.setBounds(row.removeFromLeft(72).reduced(2, 0));
+        static constexpr int widths[engine::limit_param_count] = {150, 150, 140};
+        for (std::size_t i = 0; i < engine::limit_param_count; ++i) {
+            limit_params_[i].setBounds(row.removeFromLeft(widths[i]).reduced(2, 0));
+        }
+        limit_tp_.setBounds(row.removeFromLeft(52).reduced(2, 0));
+        master_level_.setBounds(row.removeFromLeft(190).reduced(2, 0));
+        clip_.setBounds(row.removeFromRight(64).reduced(2, 0));
+        limit_readout_.setBounds(row.reduced(4, 0));
+    }
     library_readout_.setBounds(area.removeFromBottom(22).reduced(4, 0));
     {
         auto row = area.removeFromBottom(26);
@@ -1234,7 +1342,15 @@ void DeviceSetupComponent::drain_events()
         }
         case engine::EventType::meter: { // issue #41
             const auto& m = e.payload.meter;
-            if (m.is_compressor_gr()) { // issue #47: dB of gain reduction, not a peak
+            if (m.is_main() && (m.is_compressor_gr() || m.is_limiter_gr() || m.is_clip())) { // issue #51
+                if (m.is_compressor_gr()) {
+                    readout_.master_comp_gr = m.left;
+                } else if (m.is_limiter_gr()) {
+                    readout_.limit_gr = m.left;
+                } else {
+                    readout_.main_clip = true;
+                }
+            } else if (m.is_compressor_gr()) { // issue #47: dB of gain reduction, not a peak
                 if (m.channel < EngineReadout::max_tracks) {
                     readout_.comp_gr[m.channel] = m.left;
                 }
@@ -1385,6 +1501,7 @@ void DeviceSetupComponent::timerCallback()
     update_fx_meter_text();
     update_comp_gr_text();
     update_return_text();
+    update_master_text();
     update_rec_text();
     step_grid_.show(shown_clip(), instrument_); // edits come from the selected track (issue #39)
     recent_clips_.update();
@@ -1649,6 +1766,46 @@ void DeviceSetupComponent::update_comp_gr_text()
     const float gr = readout_.comp_gr[track];
     comp_gr_.setText(gr > 0.0f ? "GR -" + juce::String(gr, 1) + " dB" : juce::String("GR -"),
                      juce::dontSendNotification);
+}
+
+// MASTER (issue #51): the controls from the engine's settings.
+void DeviceSetupComponent::update_master_controls()
+{
+    const auto c = engine_.master_comp();
+    mcomp_on_.setToggleState(c.on, juce::dontSendNotification);
+    mcomp_auto_.setToggleState(c.auto_makeup, juce::dontSendNotification);
+    for (std::size_t i = 0; i < engine::comp_param_count; ++i) {
+        const bool makeup = static_cast<engine::CompParam>(i) == engine::CompParam::makeup;
+        mcomp_params_[i].setValue(makeup ? c.makeup_applied_db : c.params[i], juce::dontSendNotification);
+        mcomp_params_[i].setEnabled(!(makeup && c.auto_makeup));
+    }
+    const auto l = engine_.master_limit();
+    limit_on_.setToggleState(l.on, juce::dontSendNotification);
+    limit_tp_.setToggleState(l.true_peak, juce::dontSendNotification);
+    for (std::size_t i = 0; i < engine::limit_param_count; ++i) {
+        limit_params_[i].setValue(l.params[i], juce::dontSendNotification);
+    }
+    const float level = engine_.master_level_db();
+    master_level_.setValue(level < -60.0f ? -60.0 : static_cast<double>(level), juce::dontSendNotification);
+}
+
+// MASTER (issue #51): both gain reductions (grey), the output latency,
+// CLIP (red while latched in the engine or seen in a meter event).
+void DeviceSetupComponent::update_master_text()
+{
+    const auto gr = [](float v) { return v > 0.0f ? "-" + juce::String(v, 1) : juce::String("-"); };
+    mcomp_gr_.setText("GR " + gr(readout_.master_comp_gr) + " dB", juce::dontSendNotification);
+    const std::uint32_t latency = engine_.output_latency();
+    const double rate = adapter_.manager().getCurrentAudioDevice() != nullptr
+                            ? adapter_.manager().getCurrentAudioDevice()->getCurrentSampleRate()
+                            : 0.0;
+    juce::String text = "LIM GR " + gr(readout_.limit_gr) + " dB  LAT " + juce::String(latency) + " fr";
+    if (rate > 0.0) {
+        text << " (" << juce::String(1000.0 * latency / rate, 2) << " ms)";
+    }
+    limit_readout_.setText(text, juce::dontSendNotification);
+    const bool clip = engine_.master_clip() || readout_.main_clip;
+    clip_.setColour(juce::TextButton::buttonColourId, clip ? juce::Colours::red : juce::Colours::transparentBlack);
 }
 
 void DeviceSetupComponent::update_filter_controls()

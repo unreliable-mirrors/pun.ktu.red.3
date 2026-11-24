@@ -335,6 +335,9 @@ bool Engine::try_copy_locked(const PendingTake& take)
     const std::int64_t latency = input_latency_.load(std::memory_order_relaxed);
     info.latency_known = latency >= 0;
     info.latency_frames = take.kind == SourceKind::input && latency > 0 ? latency : 0;
+    if (take.kind == SourceKind::master) { // MAIN is late by the limiter (issue #51)
+        info.latency_frames = static_cast<std::int64_t>(output_latency());
+    }
 
     const auto still_listening = [&] {
         std::lock_guard tracks_lock(tracks_mutex_);

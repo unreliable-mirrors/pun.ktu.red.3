@@ -131,7 +131,10 @@
 // DELAY (return_delay.hpp), return B through its REVERB (return_reverb.hpp),
 // each return (x its
 // Return level) into MAIN after the tracks, the master gain is applied,
-// and MAIN is the master (meter events at meter_hz). Then every live track
+// MAIN goes through the master COMP ▸ LIMIT (track_compressor.hpp,
+// master_limiter.hpp; the limiter delays it by output_latency()) and the
+// master fader, CLIP is checked, and MAIN is the master (meter events at
+// meter_hz). Then every live track
 // writes its source's block to its buffer: input channels as given to render() (a
 // missing channel writes silence), or the master's left and right exactly
 // as rendered in this block (frame-aligned: frame f of the buffer is engine
@@ -294,6 +297,7 @@
 #include <pun/engine/return_delay.hpp>
 #include <pun/engine/return_reverb.hpp>
 #include <pun/engine/track_compressor.hpp>
+#include <pun/engine/master_limiter.hpp>
 #include <pun/engine/track_send.hpp>
 #include <pun/engine/voice_pool.hpp>
 #include <pun/engine/worker_pool.hpp>
@@ -681,6 +685,40 @@ public:
     [[nodiscard]] ReturnReverbStatus return_reverb_status() const noexcept { return return_reverb_.status(); }
     // The REVERB itself (tests: its line lengths, whether it runs).
     [[nodiscard]] const ReturnReverb& return_reverb() const noexcept { return return_reverb_; }
+
+    // MASTER (issue #51, ADR 0066): MAIN (tracks + returns, x the master
+    // gain) goes through a fixed COMP ▸ LIMIT, then the master fader, then
+    // out. Any thread; the audio thread picks a change up at its next block.
+    // The master compressor is a TrackCompressor (track_compressor.hpp;
+    // same parameters, detector, knee and AUTO): OFF by default.
+    void set_master_comp_on(bool on) noexcept { master_comp_.set_on(on); }
+    void set_master_comp_auto_makeup(bool on) noexcept { master_comp_.set_auto_makeup(on); }
+    bool set_master_comp_param(CompParam p, float value) noexcept { return master_comp_.set_param(p, value); }
+    [[nodiscard]] TrackCompressorStatus master_comp() const noexcept { return master_comp_.status(); }
+    [[nodiscard]] const TrackCompressor& master_compressor() const noexcept { return master_comp_; }
+    // The limiter (master_limiter.hpp): ON by default (ceiling -0.3 dBFS,
+    // True Peak, lookahead 1 ms, release 50 ms). ON / OFF, Lookahead and
+    // True Peak change MAIN's latency: a 5 ms fade out and in.
+    void set_master_limit_on(bool on) noexcept { limiter_.set_on(on); }
+    void set_master_limit_true_peak(bool on) noexcept { limiter_.set_true_peak(on); }
+    bool set_master_limit_param(LimitParam p, float value) noexcept { return limiter_.set_param(p, value); }
+    [[nodiscard]] MasterLimiterStatus master_limit() const noexcept { return limiter_.status(); }
+    [[nodiscard]] const MasterLimiter& master_limiter() const noexcept { return limiter_; }
+    // The master fader, after the limiter: cut only, -inf to 0 dB (higher
+    // is clamped to 0), ramped like a track's Level. False for NaN.
+    bool set_master_level_db(float db) noexcept;
+    [[nodiscard]] float master_level_db() const noexcept { return master_fader_.level_db(); }
+    // CLIP: latched when a sample of MAIN after the fader exceeds 0 dBFS
+    // (with LIMIT on, only by a bug), until cleared. A MeterEvent with slot
+    // MeterEvent::clip marks the window it latched in.
+    [[nodiscard]] bool master_clip() const noexcept { return clip_.load(std::memory_order_relaxed); }
+    void clear_master_clip() noexcept { clip_.store(false, std::memory_order_relaxed); }
+    // The engine's output latency in frames: how late MAIN is against the
+    // engine's sample time (the limiter's lookahead and True Peak delay; 0
+    // with LIMIT off). The app or the device layer compensates with it;
+    // takes of a master source are shifted back by it.
+    [[nodiscard]] std::uint32_t output_latency() const noexcept { return limiter_.latency(); }
+
     struct TrackStatus {
         TrackSource source;
         bool monitor = false;
@@ -1265,9 +1303,11 @@ private:
     void monitor(const ListenSet* set, const float* const* inputs, std::uint32_t in_channels,
                  std::uint32_t in_offset, std::uint32_t frames) noexcept;
     // Audio thread: every used bus through its channel into MAIN (left /
-    // right, zeroed by the caller), the master gain, the meters (issue #41).
+    // right, zeroed by the caller), the master gain (issue #41).
     void mix_tracks(float* left, float* right, float gain, std::uint32_t frames, const EffectTime& time,
                     bool playing) noexcept;
+    // Audio thread: MAIN through COMP ▸ LIMIT ▸ fader, CLIP, the meters (issue #51).
+    void master(float* left, float* right, std::uint32_t frames) noexcept;
     void post_meters() noexcept;
     // Audio thread: listen buffers, track levels.
     void listen(const ListenSet* set, const float* const* inputs, std::uint32_t in_channels,
@@ -1442,7 +1482,12 @@ private:
     double meter_hz_ = 30.0;
     std::int64_t meter_interval_ = 0;        // frames per meter window (0: no meters)
     std::int64_t meter_next_ = 0;            // engine sample time the next window ends
-    PeakMeter main_meter_;
+    // MASTER (issue #51): COMP ▸ LIMIT ▸ fader (its meter is MAIN's) ▸ CLIP.
+    TrackCompressor master_comp_;
+    MasterLimiter limiter_;
+    TrackChannel master_fader_;
+    std::atomic<bool> clip_{false};
+    bool clip_post_ = false; // audio thread: latched in this meter window
     [[nodiscard]] float* bus(std::size_t track, std::size_t side) noexcept
     {
         return buses_.data() + (track * 2 + side) * max_block_size_;

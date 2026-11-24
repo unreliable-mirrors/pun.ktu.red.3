@@ -156,6 +156,7 @@ TEST_CASE("A/B: B offset -12, -24 and +7 pitch B from its own root, A unchanged,
         return s;
     };
     Engine engine(pun::test::manual_pitch_cache({}, 0));
+    engine.set_master_limit_on(false); // timing / bit-exact MAIN: no limiter delay (issue #51)
     engine.prepare(rate, 128);
     engine.publish(std::make_unique<ProjectSnapshot>(make(1.0f, offset)));
     const std::uint8_t keys[] = {69};
@@ -173,8 +174,10 @@ TEST_CASE("A/B: B offset -12, -24 and +7 pitch B from its own root, A unchanged,
     CHECK(static_cast<double>(sounding_frames(b_only)) == Catch::Approx(0.5 * rate).margin(2.0));
 
     // A is unchanged by B's offset (balance 0: A alone, bit-exact).
+    engine.set_master_limit_on(false); // timing / bit-exact MAIN: no limiter delay (issue #51)
     engine.prepare(rate, 128);
     const AudioBuffer a_offset = play(engine, make(0.0f, offset), 69, frames);
+    engine.set_master_limit_on(false); // timing / bit-exact MAIN: no limiter delay (issue #51)
     engine.prepare(rate, 128);
     const AudioBuffer a_plain = play(engine, make(0.0f, 0), 69, frames);
     CHECK(a_offset == a_plain);
@@ -206,6 +209,7 @@ TEST_CASE("A/B: A and B with different S/E and lengths both play, end and releas
     config.sound_shaper.background = false;
     config.key_analyzer.background = false;
     Engine engine(config);
+    engine.set_master_limit_on(false); // timing / bit-exact MAIN: no limiter delay (issue #51)
     engine.prepare(rate, 128);
     // A: 1 s source trimmed to 0.2..0.8 s; B: 0.5 s source trimmed to 0.1..0.3 s. Speed 1.
     auto s = ab_snapshot(0.5f, 0, 1.0, 0.5);

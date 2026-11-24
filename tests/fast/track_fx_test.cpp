@@ -85,6 +85,7 @@ Stereo render(Engine& engine, std::size_t blocks)
 std::unique_ptr<Engine> dc_engine(float value = 0.5f)
 {
     auto engine = std::make_unique<Engine>(manual_config());
+    engine->set_master_limit_on(false); // timing / bit-exact MAIN: no limiter delay (issue #51)
     engine->prepare(rate, block);
     engine->publish(0, dc_instrument(value));
     REQUIRE(engine->push_command(Command::make_note_on(60, 1.0f, 0, 0)));

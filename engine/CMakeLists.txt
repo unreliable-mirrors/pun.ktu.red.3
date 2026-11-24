@@ -14,6 +14,7 @@ add_library(engine STATIC
     src/effect.cpp
     src/fx_chain.cpp
     src/track_compressor.cpp
+    src/master_limiter.cpp
     src/track_send.cpp
     src/return_delay.cpp
     src/return_reverb.cpp

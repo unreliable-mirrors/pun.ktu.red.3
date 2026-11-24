@@ -195,7 +195,11 @@ void Engine::prepare(double sample_rate, std::uint32_t max_block_size)
     for (std::size_t t = 0; t < track_count_; ++t) { // issue #47: the channel's smoothing time
         comps_[t].prepare(sample_rate, std::max<std::uint32_t>(ramp, 1));
     }
-    main_meter_.reset();
+    // MASTER (issue #51): settled in the current settings.
+    master_comp_.prepare(sample_rate, std::max<std::uint32_t>(ramp, 1));
+    limiter_.prepare(sample_rate);
+    master_fader_.prepare(std::max<std::uint32_t>(ramp, 1));
+    clip_post_ = false;
     meter_interval_ = meter_hz_ > 0.0 ? std::max<std::int64_t>(1, std::llround(sample_rate / meter_hz_)) : 0;
     meter_next_ = meter_interval_;
     clock_->prepare(sample_rate);
@@ -459,6 +463,14 @@ bool Engine::set_return_level(std::size_t ret, float db) noexcept
 float Engine::return_level(std::size_t ret) const noexcept
 {
     return ret < return_count ? returns_[ret].level_db() : 0.0f;
+}
+
+bool Engine::set_master_level_db(float db) noexcept
+{
+    if (!(db == db)) {
+        return false;
+    }
+    return master_fader_.set_level_db(std::min(db, 0.0f)); // cut only
 }
 
 Engine::TrackStatus Engine::track_status(std::size_t track) const
@@ -1169,6 +1181,7 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
         comps_[t].process(bus(t, 0), bus(t, 1), frames, bus_used_[t] != 0);
     }
     mix_tracks(left, right, gain, frames, fx_time, clock_->state().playing);
+    master(left, right, frames); // issue #51
     for (std::size_t t = 0; t < track_count_; ++t) {
         if (bus_used_[t] != 0) { // silent again for the next block
             std::fill_n(bus(t, 0), frames, 0.0f);
@@ -1325,9 +1338,32 @@ void Engine::mix_tracks(float* left, float* right, float gain, std::uint32_t fra
             right[i] *= gain;
         }
     }
+}
+
+void Engine::master(float* left, float* right, std::uint32_t frames) noexcept
+{
+    // The fixed COMP ▸ LIMIT (ADR 0066), each in place; OFF: not run.
+    master_comp_.process(left, right, frames, true);
+    limiter_.process(left, right, frames);
+    // The master fader (cut only), metering MAIN after it.
+    // The meter holds this block's peaks alone while the fader runs, then
+    // the window's again.
+    PeakMeter& m = master_fader_.meter;
+    const float window_l = m.left;
+    const float window_r = m.right;
+    m.left = 0.0f;
+    m.right = 0.0f;
+    master_fader_.begin_block();
+    master_fader_.apply(left, right, frames);
+    // CLIP: a sample of this block over 0 dBFS latches it.
+    if ((m.left > 1.0f || m.right > 1.0f) && !clip_.load(std::memory_order_relaxed)) {
+        clip_.store(true, std::memory_order_relaxed);
+        clip_post_ = true;
+    }
+    m.left = std::max(m.left, window_l);
+    m.right = std::max(m.right, window_r);
 
     if (meter_interval_ > 0) {
-        main_meter_.add(left, right, frames);
         if (sample_time_ + frames >= meter_next_) {
             post_meters();
             while (meter_next_ <= sample_time_ + frames) {
@@ -1368,7 +1404,24 @@ void Engine::post_meters() noexcept
     for (std::size_t r = 0; r < return_count; ++r) { // issue #48: after its Return level
         post_one(MeterEvent::return_channel(r), returns_[r].meter);
     }
-    post_one(MeterEvent::main_channel, main_meter_);
+    // MASTER (issue #51): the compressor's and the limiter's gain reduction
+    // (dB), CLIP if it latched in this window, then MAIN after the fader.
+    {
+        float gr_max = 0.0f;
+        float gr_now = 0.0f;
+        if (master_comp_.take_meter(gr_max, gr_now)) {
+            post(Event::make_meter(MeterEvent::main_channel, gr_max, gr_now, at, MeterEvent::compressor_gr));
+        }
+        if (limiter_.take_meter(gr_max, gr_now)) {
+            post(Event::make_meter(MeterEvent::main_channel, gr_max, gr_now, at, MeterEvent::limiter_gr));
+        }
+    }
+    if (clip_post_) {
+        post(Event::make_meter(MeterEvent::main_channel, master_fader_.meter.left, master_fader_.meter.right, at,
+                               MeterEvent::clip));
+        clip_post_ = false;
+    }
+    post_one(MeterEvent::main_channel, master_fader_.meter);
 }
 
 void Engine::listen(const ListenSet* set, const float* const* inputs, std::uint32_t in_channels,

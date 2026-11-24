@@ -111,6 +111,7 @@ TEST_CASE("ADSR stages follow the stated curves and land at the stated times", "
     for (const bool random_blocks : {false, true}) {
         INFO("random blocks " << random_blocks);
         Engine engine(pun::test::manual_pitch_cache({}, 0));
+        engine.set_master_limit_on(false); // timing / bit-exact MAIN: no limiter delay (issue #51)
         engine.prepare(rate, 512);
         engine.publish(dc_snapshot(amp));
         const AudioBuffer out =
@@ -174,6 +175,7 @@ TEST_CASE("release works from any stage, from where it is, over R", "[envelope]"
     SECTION("in the engine, a note off in the attack releases at once")
     {
         Engine engine(pun::test::manual_pitch_cache({}, 0));
+        engine.set_master_limit_on(false); // timing / bit-exact MAIN: no limiter delay (issue #51)
         engine.prepare(rate, 128);
         engine.publish(dc_snapshot(adsr(0.5, 0.0, 1.0f, 0.050)));
         const AudioBuffer out =
@@ -208,6 +210,7 @@ TEST_CASE("sounding notes follow ADSR changes without clicks", "[envelope]")
     EngineConfig config = pun::test::manual_pitch_cache({}, 0);
     const auto start = [&](const AmpEnvelopeSettings& amp) {
         auto engine = std::make_unique<Engine>(config);
+        engine->set_master_limit_on(false); // timing / bit-exact MAIN: no limiter delay (issue #51)
         engine->prepare(rate, 128);
         engine->publish(dc_snapshot(amp));
         return engine;

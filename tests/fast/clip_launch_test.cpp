@@ -351,6 +351,7 @@ TEST_CASE("launch: a clip starts at the next bar, the next beat or at once, at a
 TEST_CASE("launch: a launched clip replaces the playing one at the point; no hanging notes", "[clip-launch][engine]")
 {
     Engine engine(manual_config());
+    engine.set_master_limit_on(false); // timing / bit-exact MAIN: no limiter delay (issue #51)
     engine.prepare(rate, 512);
     dc_instrument(engine);
     const ClipContents a = clip_long(60);
@@ -475,6 +476,7 @@ TEST_CASE("launch: while the transport is stopped a launch waits and starts with
     for (const LaunchQuantize q : {LaunchQuantize::bar, LaunchQuantize::beat, LaunchQuantize::immediate}) {
         INFO("quantize " << static_cast<int>(q));
         Engine engine(manual_config());
+        engine.set_master_limit_on(false); // timing / bit-exact MAIN: no limiter delay (issue #51)
         engine.prepare(rate, 512);
         dc_instrument(engine);
         const ClipId ia = engine.clip_store().create(clip_long(60));
@@ -499,6 +501,7 @@ TEST_CASE("launch: while the transport is stopped a launch waits and starts with
     SECTION("a stop while stopped cancels the clip waiting for the transport")
     {
         Engine engine(manual_config());
+        engine.set_master_limit_on(false); // timing / bit-exact MAIN: no limiter delay (issue #51)
         engine.prepare(rate, 512);
         dc_instrument(engine);
         const ClipId ia = engine.clip_store().create(clip_long(60));
@@ -521,6 +524,7 @@ TEST_CASE("launch: the quantize is the clip's own, else the project's; a stop ta
           "[clip-launch][engine]")
 {
     Engine engine(manual_config());
+    engine.set_master_limit_on(false); // timing / bit-exact MAIN: no limiter delay (issue #51)
     engine.prepare(rate, 512);
     dc_instrument(engine);
     CHECK(engine.launch_quantize() == LaunchQuantize::bar);

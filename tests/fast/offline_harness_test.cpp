@@ -35,6 +35,7 @@ AudioBuffer tone_render(double rate, std::uint32_t channels, double seconds, std
 {
     // A key other than the root plays its cached copy (issue #9).
     Engine engine(pun::test::manual_pitch_cache({}, 0));
+    engine.set_master_limit_on(false); // timing / bit-exact MAIN: no limiter delay (issue #51)
     engine.prepare(rate, 256);
     pun::test::publish_a440(engine);
     if (note != 69) {

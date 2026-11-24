@@ -150,6 +150,7 @@ TEST_CASE("tape length is off by default; on, it defaults to 8 s with no rewind 
     // stops at exactly 8 s.
     for (const bool on : {false, true}) {
         Engine engine(pun::test::manual_pitch_cache({}, 0));
+        engine.set_master_limit_on(false); // timing / bit-exact MAIN: no limiter delay (issue #51)
         engine.prepare(rate48, 128);
         Zone z{looping_sine()};
         z.loop = whole_periods();
@@ -181,6 +182,7 @@ TEST_CASE("a held looping note stops after exactly its tape, with a 1 ms fade, f
             std::vector<float> first;
             for (int split = 0; split < 2; ++split) {
                 Engine engine(pun::test::manual_pitch_cache({}, 12));
+                engine.set_master_limit_on(false); // timing / bit-exact MAIN: no limiter delay (issue #51)
                 engine.prepare(rate48, 128);
                 Zone z{looping_sine(), tape_of(0.5)};
                 z.loop = whole_periods();
@@ -232,6 +234,7 @@ TEST_CASE("the tape stops a note whatever it is doing: attack, release, a one-sh
                           Case{"unlooped, held", pun::test::instant_envelope(), -1}}) {
         INFO(c.what);
         Engine engine(pun::test::manual_pitch_cache({}, 0));
+        engine.set_master_limit_on(false); // timing / bit-exact MAIN: no limiter delay (issue #51)
         engine.prepare(rate48, 128);
         Zone z{looping_sine(), tape_of(0.25)}; // 12000 frames
         z.amp = c.amp;
@@ -252,6 +255,7 @@ TEST_CASE("the tape rewinds while the key is up: a note struck before it is back
           "[tape][rewind]")
 {
     Engine engine(pun::test::manual_pitch_cache({}, 0));
+    engine.set_master_limit_on(false); // timing / bit-exact MAIN: no limiter delay (issue #51)
     engine.prepare(rate48, 128);
     Zone z{looping_sine(), tape_of(1.0, 2.0)}; // 48000 frames; a whole tape rewinds in 2 s
     z.loop = whole_periods();

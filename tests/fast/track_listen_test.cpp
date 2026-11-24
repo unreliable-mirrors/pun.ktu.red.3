@@ -273,6 +273,7 @@ TEST_CASE("resampling from the master captures what was rendered, frame-aligned"
 {
     Engine engine;
     pun::test::publish_a440(engine);
+    engine.set_master_limit_on(false); // timing / bit-exact MAIN: no limiter delay (issue #51)
     engine.prepare(rate, block);
     feed(engine, 0, 1000); // the master track starts listening later, at sample time 1000
     REQUIRE(engine.set_track_source(5, TrackSource::master()));
@@ -300,6 +301,7 @@ TEST_CASE("monitor: an input track is heard through the master only when on", "[
 {
     auto run = [](TrackSource source, bool monitor) {
         Engine engine;
+        engine.set_master_limit_on(false); // timing / bit-exact MAIN: no limiter delay (issue #51)
         engine.prepare(rate, block);
         REQUIRE(engine.set_track_source(2, source));
         REQUIRE(engine.set_track_monitor(2, monitor));
@@ -325,6 +327,7 @@ TEST_CASE("monitored input follows the master gain", "[track][listen][monitor]")
 {
     Engine engine;
     engine.publish(pun::test::sampler_snapshot(pun::test::a440_sample(), 69, {}, 0.0, 0.5f));
+    engine.set_master_limit_on(false); // timing / bit-exact MAIN: no limiter delay (issue #51)
     engine.prepare(rate, block);
     REQUIRE(engine.set_track_source(0, TrackSource::mono(0)));
     REQUIRE(engine.set_track_monitor(0, true));
