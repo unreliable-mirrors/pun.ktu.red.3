@@ -186,15 +186,20 @@ endif()
 # model (app/model). ui_model is JUCE-free but lives under app/, which the
 # engine isolation check keeps out of tests_fast, so it has its own
 # executable, built with the app. Same "fast" label and test-name prefix.
-if(TARGET ui_model)
+if(TARGET ui_model AND TARGET ui_controls)
+    # Issue #77: also the control primitives (ui_controls, with JUCE), clicked
+    # in a real window with the platform's keyboard source listening.
     add_executable(tests_app_fast
+        fast/controls_test.cpp
+        fast/controls_ui_test.cpp
         fast/frame_layout_test.cpp
         fast/switcher_test.cpp
-        fast/view_model_test.cpp)
-    target_link_libraries(tests_app_fast PRIVATE ui_model engine_alloc_hook Catch2::Catch2WithMain)
+        fast/view_model_test.cpp
+        support/pump_messages.cpp)
+    target_link_libraries(tests_app_fast PRIVATE ui_model ui_controls platform engine_alloc_hook Catch2::Catch2WithMain)
     target_include_directories(tests_app_fast PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
     pun_target_defaults(tests_app_fast)
-    pun_precompile_tests(tests_app_fast)
+    pun_precompile_juce_tests(tests_app_fast)
     catch_discover_tests(tests_app_fast
         TEST_PREFIX "fast."
         PROPERTIES LABELS fast

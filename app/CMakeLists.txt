@@ -4,6 +4,20 @@
 # ui_model (model/: the JUCE-free layout, switcher and view model).
 add_subdirectory(model)
 
+# ui_controls (issue #77): the theme, the control primitives and their
+# gallery, as a library so tests_app_fast can click them in a real window.
+add_library(ui_controls STATIC
+    src/ui/Theme.cpp
+    src/ui/Theme.h
+    src/ui/Controls.cpp
+    src/ui/Controls.h
+    src/ui/ControlGallery.cpp
+    src/ui/ControlGallery.h)
+target_include_directories(ui_controls PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src/ui")
+target_link_libraries(ui_controls PUBLIC ui_model juce_modules)
+pun_target_defaults(ui_controls)
+pun_precompile_juce(ui_controls)
+
 juce_add_gui_app(app
     PRODUCT_NAME "pun.ktu.red.3"
     COMPANY_NAME "unreliable-mirrors"
@@ -18,8 +32,6 @@ target_sources(app PRIVATE
     src/RecentClipsComponent.h
     src/StepGridComponent.cpp
     src/StepGridComponent.h
-    src/ui/Theme.cpp
-    src/ui/Theme.h
     src/ui/FrameComponent.cpp
     src/ui/FrameComponent.h)
 
@@ -32,6 +44,7 @@ target_compile_definitions(app PRIVATE
 target_link_libraries(app PRIVATE
     platform
     ui_model
+    ui_controls
     engine_alloc_hook)
 
 pun_target_defaults(app)

@@ -10,6 +10,8 @@
 //
 // Command line (for diagnostics and automated smoke runs):
 //   --utility            also open the utility window (device setup, diagnostics, engine tests)
+//   --gallery            also open the control gallery (every control primitive in every state)
+//   --gallery-snapshot=<file>  open the gallery; 1.5 s after start render it into a PNG and log its paint time
 //   --size=<w>x<h>       the frame's size (default 1920x1080)
 //   --view=scenes        start on SCENES (default INSTRUMENT; TAB switches)
 //   --bottom=<px>        the bottom row's height: 64, 220 (default) or 400
@@ -33,6 +35,7 @@
 //                        (default %APPDATA%/pun.ktu.red.3/recent-clips)
 
 #include "DeviceSetupComponent.h"
+#include "ui/ControlGallery.h"
 #include "ui/FrameComponent.h"
 #include "ui/Theme.h"
 
@@ -168,6 +171,32 @@ private:
     DeviceSetupComponent* content_ = nullptr; // owned by the window
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(UtilityWindow)
+};
+
+// The control gallery (issue #77): every primitive in every state, opened
+// with --gallery. Closing it closes only it.
+class GalleryWindow final : public juce::DocumentWindow {
+public:
+    explicit GalleryWindow(const juce::String& name)
+        : juce::DocumentWindow(name + " CONTROL GALLERY", theme::background, juce::DocumentWindow::allButtons)
+    {
+        setUsingNativeTitleBar(true);
+        content_ = new ControlGallery();
+        setContentOwned(content_, true);
+        setResizable(true, false);
+        centreWithSize(getWidth(), getHeight());
+        setVisible(true);
+        content_->grabKeyboardFocus();
+    }
+
+    void closeButtonPressed() override { setVisible(false); }
+
+    [[nodiscard]] ControlGallery& content() noexcept { return *content_; }
+
+private:
+    ControlGallery* content_ = nullptr; // owned by the window
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(GalleryWindow)
 };
 
 class Application final : public juce::JUCEApplication {
@@ -314,6 +343,13 @@ public:
             log("utility window shown at " + since_start());
         }
 
+        // The control gallery (--gallery, issue #77).
+        const juce::String gallery_snapshot = args.getValueForOption("--gallery-snapshot");
+        if (args.containsOption("--gallery") || gallery_snapshot.isNotEmpty()) {
+            gallery_window_ = std::make_unique<GalleryWindow>(getApplicationName());
+            log("control gallery shown: " + juce::String(gallery_window_->content().control_count()) + " controls");
+        }
+
         // The instrument keys play wherever focus is in either window: one
         // keyboard source per window (the mapping is by key, not by source).
         inputs_->register_factory("keyboard", [this] {
@@ -321,6 +357,9 @@ public:
         });
         inputs_->register_factory("keyboard-utility", [this] {
             return std::make_unique<platform::ComputerKeyboardSource>(utility_window_.get());
+        });
+        inputs_->register_factory("keyboard-gallery", [this] {
+            return std::make_unique<platform::ComputerKeyboardSource>(gallery_window_.get());
         });
         inputs_->register_factory("midi", [this] {
             return std::make_unique<platform::MidiInputSource>(
@@ -330,7 +369,27 @@ public:
         if (utility_window_ != nullptr) {
             (void)inputs_->add_source("keyboard-utility");
         }
+        if (gallery_window_ != nullptr) {
+            (void)inputs_->add_source("keyboard-gallery");
+        }
         (void)inputs_->add_source("midi");
+
+        if (gallery_snapshot.isNotEmpty()) {
+            const auto file = juce::File::getCurrentWorkingDirectory().getChildFile(gallery_snapshot);
+            juce::Timer::callAfterDelay(1500, [this, file] {
+                if (gallery_window_ == nullptr) {
+                    return;
+                }
+                auto& gallery = gallery_window_->content();
+                log((gallery.save_snapshot(file) ? "gallery snapshot written to " : "could not write the gallery snapshot to ")
+                    + file.getFullPathName());
+                log("gallery paint (software renderer, " + juce::String(gallery.getWidth()) + "x"
+                    + juce::String(gallery.getHeight()) + ", " + juce::String(gallery.control_count())
+                    + " controls): " + juce::String(gallery.measure_paint(50), 3) + " ms per full repaint; one tile knob "
+                    + juce::String(gallery.measure_control_paint(0, 2000), 4) + " ms, one modulated tile knob "
+                    + juce::String(gallery.measure_control_paint(6, 2000), 4) + " ms");
+            });
+        }
 
         if (const auto snapshot = args.getValueForOption("--snapshot"); snapshot.isNotEmpty()) {
             const auto file = juce::File::getCurrentWorkingDirectory().getChildFile(snapshot);
@@ -379,6 +438,7 @@ public:
             view_model_->set_event_tap({});
         }
         utility_window_.reset();
+        gallery_window_.reset();
         main_window_.reset(); // stops draining events
         view_model_.reset();
         adapter_.reset();     // closes the device: no more callbacks
@@ -537,6 +597,7 @@ private:
     std::unique_ptr<ui::ViewModel> view_model_;       // the engine event queue's single consumer (issue #76)
     std::unique_ptr<FrameWindow> main_window_;
     std::unique_ptr<UtilityWindow> utility_window_;   // --utility only
+    std::unique_ptr<GalleryWindow> gallery_window_;   // --gallery only
     std::unique_ptr<platform::InputManager> inputs_; // destroyed first (see shutdown)
     platform::InputSource* keyboard_ = nullptr;      // owned by inputs_
     juce::String last_logged_status_;

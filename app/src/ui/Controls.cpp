@@ -1,0 +1,966 @@
+#include "Controls.h"
+
+#include "Theme.h"
+
+#include <algorithm>
+#include <cmath>
+
+namespace pun::app {
+
+namespace {
+
+double now_ms()
+{
+    return juce::Time::getMillisecondCounterHiRes();
+}
+
+void no_focus(juce::Component& c)
+{
+    c.setWantsKeyboardFocus(false);
+    c.setMouseClickGrabsKeyboardFocus(false);
+}
+
+// A frame of dashes (dashed: + ADD, a switched-off bracket) or dots
+// (dotted: unavailable, a source lost).
+void pattern_rect(juce::Graphics& g, juce::Rectangle<float> r, float on, float off, float thickness = 1.0f)
+{
+    const float dashes[] = {on, off};
+    for (const auto& line : {juce::Line<float>(r.getTopLeft(), r.getTopRight()),
+                             juce::Line<float>(r.getTopRight(), r.getBottomRight()),
+                             juce::Line<float>(r.getBottomRight(), r.getBottomLeft()),
+                             juce::Line<float>(r.getBottomLeft(), r.getTopLeft())}) {
+        g.drawDashedLine(line, dashes, 2, thickness);
+    }
+}
+
+// Text in `ink`, and in the background colour where it crosses `fill`.
+void split_text(juce::Graphics& g, const juce::String& text, juce::Rectangle<int> area, juce::Rectangle<int> fill,
+                juce::Colour ink, juce::Justification just)
+{
+    {
+        juce::Graphics::ScopedSaveState s(g);
+        if (!fill.isEmpty()) {
+            g.excludeClipRegion(fill);
+        }
+        g.setColour(ink);
+        g.drawFittedText(text, area, just, 1, 0.7f);
+    }
+    if (!fill.isEmpty() && fill.intersects(area)) {
+        juce::Graphics::ScopedSaveState s(g);
+        g.reduceClipRegion(fill);
+        g.setColour(theme::background);
+        g.drawFittedText(text, area, just, 1, 0.7f);
+    }
+}
+
+// A lavender line with a thin background edge, so it reads over a fill.
+void overlay_line(juce::Graphics& g, juce::Line<float> line, bool dashed, float thickness = 2.0f)
+{
+    g.setColour(theme::background);
+    g.drawLine(line, thickness + 2.0f);
+    g.setColour(theme::lavender);
+    if (dashed) {
+        const float dashes[] = {3.0f, 3.0f};
+        g.drawDashedLine(line, dashes, 2, thickness);
+    } else {
+        g.drawLine(line, thickness);
+    }
+}
+
+void dotted_line(juce::Graphics& g, juce::Line<float> line)
+{
+    const float dots[] = {1.5f, 2.0f};
+    g.setColour(theme::lavender);
+    g.drawDashedLine(line, dots, 2, 2.0f);
+}
+
+// ▲ / ▼ and a word (MAX, MIN), drawn: fonts may lack the triangles.
+void limit_mark(juce::Graphics& g, juce::Point<float> at, bool up, const juce::String& word)
+{
+    juce::Path t;
+    if (up) {
+        t.addTriangle(at.x, at.y + 7.0f, at.x + 7.0f, at.y + 7.0f, at.x + 3.5f, at.y + 1.0f);
+    } else {
+        t.addTriangle(at.x, at.y + 1.0f, at.x + 7.0f, at.y + 1.0f, at.x + 3.5f, at.y + 7.0f);
+    }
+    g.setColour(theme::lavender);
+    g.fillPath(t);
+    g.setFont(theme::font(11.0f));
+    g.drawText(word, juce::Rectangle<float>(at.x + 9.0f, at.y - 1.0f, 30.0f, 10.0f), juce::Justification::centredLeft,
+               false);
+}
+
+} // namespace
+
+// ---------------------------------------------------------------------------
+// Control
+
+struct Control::LongPressTimer final : juce::Timer {
+    std::function<void()> callback;
+    void timerCallback() override { callback(); }
+};
+
+Control::Control() : timer_(std::make_unique<LongPressTimer>()), colour_(theme::green)
+{
+    no_focus(*this);
+    setOpaque(true);
+    timer_->callback = [this] {
+        if (gesture_.update(now_ms())) {
+            timer_->stopTimer();
+            if (on_edit) {
+                on_edit();
+            }
+            repaint();
+        } else if (!gesture_.pressed()) {
+            timer_->stopTimer();
+        }
+    };
+}
+
+Control::~Control() = default;
+
+void Control::set_colour(juce::Colour colour)
+{
+    if (colour != colour_) {
+        colour_ = colour;
+        repaint();
+    }
+}
+
+void Control::set_dim(bool dim)
+{
+    if (dim != dim_) {
+        dim_ = dim;
+        repaint();
+    }
+}
+
+void Control::set_unavailable(const juce::String& reason)
+{
+    if (reason != reason_) {
+        reason_ = reason;
+        repaint();
+    }
+}
+
+void Control::set_label(const juce::String& label)
+{
+    if (label != label_) {
+        label_ = label;
+        repaint();
+    }
+}
+
+juce::Colour Control::ink() const noexcept
+{
+    return dim_ || unavailable() ? theme::dim(colour_) : colour_;
+}
+
+juce::Rectangle<int> Control::draw_label(juce::Graphics& g, juce::Rectangle<int> area) const
+{
+    if (label_.isEmpty()) {
+        return area;
+    }
+    const auto row = area.removeFromTop(label_height);
+    g.setColour(ink());
+    g.setFont(theme::font(14.0f));
+    g.drawText(label_, row.withTrimmedRight(2), juce::Justification::centredLeft, true);
+    return area;
+}
+
+void Control::draw_border(juce::Graphics& g, juce::Rectangle<int> r, bool thick) const
+{
+    g.setColour(ink());
+    if (unavailable()) {
+        pattern_rect(g, r.toFloat().reduced(0.5f), 1.5f, 2.5f);
+    } else if (thick) {
+        g.drawRect(r, 3);
+    } else {
+        g.drawRect(r, 1);
+    }
+}
+
+void Control::mouseDown(const juce::MouseEvent& e)
+{
+    if (unavailable()) {
+        return;
+    }
+    if (e.mods.isPopupMenu()) { // right-click
+        gesture_.cancel();
+        if (on_edit) {
+            on_edit();
+        }
+        return;
+    }
+    gesture_.down(now_ms(), e.position.x, e.position.y);
+    if (on_edit) {
+        timer_->startTimerHz(60);
+    }
+    pointer_down(e);
+}
+
+void Control::mouseDrag(const juce::MouseEvent& e)
+{
+    if (!gesture_.pressed() || gesture_.state() == ui::PressGesture::State::long_pressed) {
+        return;
+    }
+    if (gesture_.move(e.position.x, e.position.y)) {
+        pointer_drag(e);
+    }
+}
+
+void Control::mouseUp(const juce::MouseEvent& e)
+{
+    if (!gesture_.pressed()) {
+        return;
+    }
+    const double now = now_ms();
+    if (on_edit && gesture_.update(now)) {
+        on_edit(); // the timer had not run yet
+    }
+    auto release = gesture_.up(now);
+    timer_->stopTimer();
+    if (release == ui::PressGesture::Release::long_press && !on_edit) {
+        release = ui::PressGesture::Release::tap; // no long press here: a slow tap
+    }
+    pointer_up(e, release);
+}
+
+void Control::mouseDoubleClick(const juce::MouseEvent& e)
+{
+    if (!unavailable() && !e.mods.isPopupMenu()) {
+        double_tap(e);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// ValueControl
+
+ValueControl::ValueControl(const juce::String& label, ui::ValueSpec spec, float value)
+    : spec_(std::move(spec)), value_(ui::from_normal(spec_, ui::to_normal(spec_, value)))
+{
+    set_label(label);
+}
+
+void ValueControl::set_value(float value)
+{
+    const float v = ui::from_normal(spec_, ui::to_normal(spec_, value));
+    if (v != value_) {
+        value_ = v;
+        repaint();
+    }
+}
+
+void ValueControl::set_modulation(std::vector<ui::ModBracket> brackets, std::optional<float> modulated_normal)
+{
+    brackets_ = std::move(brackets);
+    modulated_ = modulated_normal;
+    repaint();
+}
+
+void ValueControl::set_learn(ui::LearnTag tag)
+{
+    learn_ = std::move(tag);
+    repaint();
+}
+
+void ValueControl::set_force_dragging(bool on)
+{
+    if (on != force_dragging_) {
+        force_dragging_ = on;
+        repaint();
+    }
+}
+
+void ValueControl::apply_normal(float normal)
+{
+    const float v = ui::from_normal(spec_, normal);
+    if (v != value_) {
+        value_ = v;
+        repaint();
+        if (on_change) {
+            on_change(value_);
+        }
+    }
+}
+
+void ValueControl::pointer_drag(const juce::MouseEvent& e)
+{
+    const float position = drag_position(e);
+    if (!drag_.active()) {
+        drag_.begin(normal(), position); // from here: no jump by the slop
+        repaint();
+        return;
+    }
+    apply_normal(drag_.move(position, e.mods.isShiftDown()));
+}
+
+void ValueControl::pointer_up(const juce::MouseEvent&, ui::PressGesture::Release)
+{
+    if (drag_.active()) {
+        drag_.end();
+        repaint();
+    }
+}
+
+void ValueControl::double_tap(const juce::MouseEvent&)
+{
+    drag_.end();
+    apply_normal(ui::to_normal(spec_, spec_.def));
+    repaint();
+}
+
+juce::Colour ValueControl::value_ink() const noexcept
+{
+    if (modulated()) {
+        return dim() || unavailable() ? theme::dim(theme::lavender) : theme::lavender;
+    }
+    return ink();
+}
+
+juce::String ValueControl::value_text() const
+{
+    const auto text = ui::format_value(spec_, value_);
+    return juce::String(juce::CharPointer_UTF8(text.c_str()));
+}
+
+void ValueControl::draw_learn_tag(juce::Graphics& g, int right) const
+{
+    if (learn_.mode == ui::LearnMode::none) {
+        return;
+    }
+    const juce::String text(juce::CharPointer_UTF8(learn_.text.c_str()));
+    const auto font = theme::font(11.0f);
+    const int w = std::min(right, juce::roundToInt(juce::GlyphArrangement::getStringWidth(font, text)) + 8);
+    const juce::Rectangle<int> tag(right - w, 1, w, 14);
+    g.setFont(font);
+    if (learn_.mode == ui::LearnMode::pinned) {
+        g.setColour(theme::lavender);
+        g.fillRect(tag);
+        g.setColour(theme::background);
+    } else {
+        g.setColour(theme::background);
+        g.fillRect(tag);
+        theme::draw_frame(g, tag, theme::lavender);
+        g.setColour(theme::lavender);
+    }
+    g.drawText(text, tag, juce::Justification::centred, false);
+}
+
+void ValueControl::draw_brackets(juce::Graphics& g, juce::Rectangle<int> r, bool vertical) const
+{
+    const auto rf = r.toFloat();
+    const auto at = [&](float n) {
+        return vertical ? rf.getBottom() - n * rf.getHeight() : rf.getX() + n * rf.getWidth();
+    };
+    bool max_mark = false;
+    bool min_mark = false;
+    juce::StringArray tags;
+    for (std::size_t i = 0; i < brackets_.size(); ++i) {
+        const auto& b = brackets_[i];
+        const float a = at(b.span.lo);
+        const float z = at(b.span.hi);
+        const float tick = 3.0f;
+        if (vertical) {
+            // Along the right edge, stacked outward from the edge in bank order.
+            const float x = rf.getRight() - 4.0f - static_cast<float>(i) * 5.0f;
+            overlay_line(g, {x, z, x, a}, !b.on);
+            if (!b.span.clipped_hi) {
+                overlay_line(g, {x - tick, z, x, z}, false, 1.5f);
+            } else {
+                dotted_line(g, {x - 8.0f, rf.getY() + 1.0f, x, rf.getY() + 1.0f});
+            }
+            if (!b.span.clipped_lo) {
+                overlay_line(g, {x - tick, a, x, a}, false, 1.5f);
+            } else {
+                dotted_line(g, {x - 8.0f, rf.getBottom() - 1.0f, x, rf.getBottom() - 1.0f});
+            }
+        } else {
+            // Along the bottom edge, stacked upward in bank order.
+            const float y = rf.getBottom() - 3.0f - static_cast<float>(i) * 5.0f;
+            overlay_line(g, {a, y, z, y}, !b.on);
+            if (!b.span.clipped_lo) {
+                overlay_line(g, {a, y - tick, a, y}, false, 1.5f);
+            } else {
+                dotted_line(g, {rf.getX() + 1.0f, y - 8.0f, rf.getX() + 1.0f, y});
+            }
+            if (!b.span.clipped_hi) {
+                overlay_line(g, {z, y - tick, z, y}, false, 1.5f);
+            } else {
+                dotted_line(g, {rf.getRight() - 1.0f, y - 8.0f, rf.getRight() - 1.0f, y});
+            }
+        }
+        max_mark = max_mark || b.span.clipped_hi;
+        min_mark = min_mark || b.span.clipped_lo;
+        tags.add(juce::String(juce::CharPointer_UTF8(b.tag.c_str())));
+    }
+    if (modulated_) {
+        const float m = at(std::clamp(*modulated_, 0.0f, 1.0f));
+        overlay_line(g, vertical ? juce::Line<float>{rf.getX() + 1.0f, m, rf.getRight() - 1.0f, m}
+                                 : juce::Line<float>{m, rf.getY() + 1.0f, m, rf.getBottom() - 1.0f},
+                     false);
+    }
+    // The tags naming the modulators, in a box at the start of the range.
+    if (!tags.isEmpty()) {
+        const auto font = theme::font(11.0f);
+        const juce::String text = tags.joinIntoString(" ");
+        const float w = std::min(rf.getWidth() - 2.0f, juce::GlyphArrangement::getStringWidth(font, text) + 6.0f);
+        const juce::Rectangle<float> box =
+            vertical ? juce::Rectangle<float>(rf.getX() + 1.0f, rf.getBottom() - 15.0f, w, 14.0f)
+                     : juce::Rectangle<float>(rf.getX() + 1.0f, rf.getY() + 1.0f, w, std::min(12.0f, rf.getHeight() - 2.0f));
+        g.setColour(theme::background);
+        g.fillRect(box);
+        g.setColour(theme::lavender);
+        g.setFont(font);
+        g.drawText(text, box, juce::Justification::centred, false);
+    }
+    if (max_mark || min_mark) {
+        const juce::Point<float> mark = vertical ? juce::Point<float>(rf.getX() + 4.0f, rf.getY() + 22.0f)
+                                               : juce::Point<float>(rf.getRight() - 44.0f, rf.getY() + 2.0f);
+        if (!vertical) {
+            g.setColour(theme::background);
+            g.fillRect(juce::Rectangle<float>(mark.x - 2.0f, mark.y - 1.0f, 42.0f, 11.0f));
+        }
+        limit_mark(g, mark, max_mark, max_mark ? "MAX" : "MIN");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// TileKnob
+
+float TileKnob::drag_position(const juce::MouseEvent& e) const
+{
+    return -e.position.y;
+}
+
+void TileKnob::paint(juce::Graphics& g)
+{
+    g.fillAll(theme::background);
+    auto tile = draw_label(g, getLocalBounds());
+    const juce::Colour c = ink();
+    const float n = normal();
+    const float o = ui::fill_origin(spec_);
+    const auto y_of = [&](float v) { return juce::roundToInt(static_cast<float>(tile.getBottom()) - v * static_cast<float>(tile.getHeight())); };
+
+    // The fill: its height is the value (from the middle when bipolar).
+    const int top = y_of(std::max(n, o));
+    const int bottom = y_of(std::min(n, o));
+    const juce::Rectangle<int> fill(tile.getX(), top, tile.getWidth(), std::max(0, bottom - top));
+    g.setColour(c);
+    g.fillRect(fill);
+    if (ui::is_bipolar(spec_)) {
+        g.fillRect(tile.getX(), y_of(o), tile.getWidth(), 1);
+    }
+
+    // The value on the tile's top line; while dragged, inverted.
+    const bool dragged = dragging();
+    const auto value_row = tile.reduced(dragged ? 3 : 1).removeFromTop(20);
+    g.setFont(theme::font(15.0f));
+    if (dragged) {
+        g.setColour(c);
+        g.fillRect(value_row);
+        g.setColour(theme::background);
+        g.drawFittedText(value_text(), value_row.reduced(3, 0), juce::Justification::centred, 1, 0.7f);
+    } else {
+        split_text(g, value_text(), value_row.reduced(3, 0), fill, value_ink(), juce::Justification::centred);
+    }
+    if (unavailable()) {
+        g.setFont(theme::font(11.0f));
+        split_text(g, reason(), tile.reduced(3).removeFromBottom(28), fill, c, juce::Justification::centred);
+    }
+    draw_brackets(g, tile, true);
+    draw_border(g, tile, dragged);
+    draw_learn_tag(g, getWidth());
+}
+
+// ---------------------------------------------------------------------------
+// SliderKnob
+
+SliderKnob::SliderKnob(const juce::String& label, ui::ValueSpec spec, float value, Orientation orientation)
+    : ValueControl(label, std::move(spec), value), orientation_(orientation)
+{
+}
+
+void SliderKnob::set_notch(std::optional<float> normal)
+{
+    notch_ = normal;
+    repaint();
+}
+
+float SliderKnob::drag_position(const juce::MouseEvent& e) const
+{
+    return orientation_ == Orientation::horizontal ? e.position.x : -e.position.y;
+}
+
+void SliderKnob::paint(juce::Graphics& g)
+{
+    g.fillAll(theme::background);
+    const juce::Colour c = ink();
+    const bool dragged = dragging();
+    const float n = normal();
+    const float o = ui::fill_origin(spec_);
+    auto area = getLocalBounds();
+    int learn_right = getWidth();
+    g.setFont(theme::font(14.0f));
+
+    if (orientation_ == Orientation::horizontal) {
+        // Label left and value right on the top line; the bar under them.
+        auto top = area.removeFromTop(label_height);
+        const int value_w = std::min(top.getWidth() / 2, 9 * static_cast<int>(value_text().length()) + 8);
+        auto value_box = top.removeFromRight(value_w);
+        learn_right = value_box.getX() - 4;
+        g.setColour(c);
+        g.drawText(label(), top, juce::Justification::centredLeft, true);
+        if (dragged) {
+            g.fillRect(value_box);
+            g.setColour(theme::background);
+        } else {
+            g.setColour(value_ink());
+        }
+        g.drawFittedText(value_text(), value_box.reduced(3, 0), juce::Justification::centredRight, 1, 0.7f);
+
+        auto bar = area.reduced(0, 3);
+        const auto x_of = [&](float v) { return juce::roundToInt(static_cast<float>(bar.getX()) + v * static_cast<float>(bar.getWidth())); };
+        const int left = x_of(std::min(n, o));
+        const int right = x_of(std::max(n, o));
+        g.setColour(c);
+        g.fillRect(left, bar.getY(), std::max(0, right - left), bar.getHeight());
+        if (ui::is_bipolar(spec_)) {
+            g.fillRect(x_of(o), bar.getY(), 1, bar.getHeight());
+        }
+        if (notch_) {
+            // Ticks outside the bar, and a line through it (dark across the fill).
+            const int x = x_of(*notch_);
+            g.setColour(c);
+            g.fillRect(x - 1, bar.getY() - 3, 2, 3);
+            g.fillRect(x - 1, bar.getBottom(), 2, 3);
+            g.setColour(x >= left && x < right ? theme::background : theme::dim(c));
+            g.fillRect(x, bar.getY() + 1, 1, bar.getHeight() - 2);
+        }
+        draw_brackets(g, bar, false);
+        draw_border(g, bar, dragged);
+    } else {
+        // Label on top, value at the bottom, a 28 px bar between them.
+        auto top = area.removeFromTop(label_height);
+        g.setColour(c);
+        g.drawFittedText(label(), top, juce::Justification::centredLeft, 1, 0.7f);
+        auto value_box = area.removeFromBottom(label_height);
+        if (dragged) {
+            g.fillRect(value_box);
+            g.setColour(theme::background);
+        } else {
+            g.setColour(value_ink());
+        }
+        g.drawFittedText(value_text(), value_box.reduced(2, 0), juce::Justification::centred, 1, 0.7f);
+
+        auto bar = area.reduced(0, 3).withSizeKeepingCentre(std::min(area.getWidth(), 28), area.getHeight() - 6);
+        const auto y_of = [&](float v) { return juce::roundToInt(static_cast<float>(bar.getBottom()) - v * static_cast<float>(bar.getHeight())); };
+        const int top_y = y_of(std::max(n, o));
+        const int bottom_y = y_of(std::min(n, o));
+        g.setColour(c);
+        g.fillRect(bar.getX(), top_y, bar.getWidth(), std::max(0, bottom_y - top_y));
+        if (notch_) {
+            const int y = y_of(*notch_);
+            g.setColour(c);
+            g.fillRect(bar.getX() - 4, y - 1, 4, 2);
+            g.fillRect(bar.getRight(), y - 1, 4, 2);
+            g.setColour(y >= top_y && y < bottom_y ? theme::background : theme::dim(c));
+            g.fillRect(bar.getX() + 1, y, bar.getWidth() - 2, 1);
+        }
+        draw_brackets(g, bar, true);
+        draw_border(g, bar, dragged);
+    }
+    draw_learn_tag(g, learn_right);
+}
+
+// ---------------------------------------------------------------------------
+// ChoiceTile
+
+ChoiceTile::ChoiceTile(const juce::String& label, juce::StringArray choices, int index)
+    : choices_(std::move(choices)), index_(std::clamp(index, 0, std::max(0, choices_.size() - 1)))
+{
+    set_label(label);
+}
+
+void ChoiceTile::set_index(int index)
+{
+    index = std::clamp(index, 0, std::max(0, choices_.size() - 1));
+    if (index != index_) {
+        index_ = index;
+        repaint();
+    }
+}
+
+void ChoiceTile::set_active(bool active)
+{
+    if (active != active_) {
+        active_ = active;
+        repaint();
+    }
+}
+
+void ChoiceTile::pointer_up(const juce::MouseEvent&, ui::PressGesture::Release release)
+{
+    if (release != ui::PressGesture::Release::tap || unavailable()) {
+        return;
+    }
+    index_ = ui::next_choice(index_, choices_.size());
+    repaint();
+    if (on_change) {
+        on_change(index_);
+    }
+}
+
+void ChoiceTile::paint(juce::Graphics& g)
+{
+    g.fillAll(theme::background);
+    auto tile = draw_label(g, getLocalBounds());
+    const juce::Colour c = ink();
+    const juce::String text = choices_[index_];
+    auto text_area = tile.reduced(4, 2);
+    if (active_ && !unavailable()) {
+        g.setColour(c);
+        g.fillRect(tile);
+        g.setColour(theme::background);
+    } else {
+        g.setColour(c);
+    }
+    if (unavailable()) {
+        const auto reason_row = text_area.removeFromBottom(14);
+        g.setFont(theme::font(11.0f));
+        g.drawFittedText(reason(), reason_row, juce::Justification::centred, 1, 0.7f);
+    }
+    g.setFont(theme::font(15.0f));
+    g.drawFittedText(text, text_area, juce::Justification::centred, 1, 0.7f);
+    if (unavailable()) {
+        // Crossed out (P-P NEEDS LOOP, 0025).
+        const auto font = theme::font(15.0f);
+        const float w = std::min(static_cast<float>(text_area.getWidth()),
+                                 juce::GlyphArrangement::getStringWidth(font, text) + 6.0f);
+        const auto mid = text_area.toFloat().getCentre();
+        g.drawLine(mid.x - w / 2.0f, mid.y + 1.0f, mid.x + w / 2.0f, mid.y + 1.0f, 2.0f);
+    }
+    draw_border(g, tile, false);
+}
+
+// ---------------------------------------------------------------------------
+// OnSquare
+
+OnSquare::OnSquare(bool on) : on_(on) {}
+
+void OnSquare::set_on(bool on)
+{
+    if (on != on_) {
+        on_ = on;
+        repaint();
+    }
+}
+
+void OnSquare::pointer_up(const juce::MouseEvent&, ui::PressGesture::Release release)
+{
+    if (release != ui::PressGesture::Release::tap) {
+        return;
+    }
+    on_ = !on_;
+    repaint();
+    if (on_change) {
+        on_change(on_);
+    }
+}
+
+void OnSquare::paint(juce::Graphics& g)
+{
+    g.fillAll(theme::background);
+    const int side = std::max(12, std::min(getWidth(), getHeight()) - 16);
+    const auto square = getLocalBounds().withSizeKeepingCentre(side, side);
+    // Off: hollow, and the owner draws at 40% (0059).
+    const juce::Colour c = on_ && !dim() && !unavailable() ? colour() : theme::dim(colour());
+    g.setColour(c);
+    if (unavailable()) {
+        pattern_rect(g, square.toFloat().reduced(0.5f), 1.5f, 2.5f);
+    } else if (on_) {
+        g.fillRect(square);
+    } else {
+        g.drawRect(square, 1);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// TapButton
+
+TapButton::TapButton(const juce::String& text) : text_(text) {}
+
+void TapButton::set_text(const juce::String& text)
+{
+    if (text != text_) {
+        text_ = text;
+        repaint();
+    }
+}
+
+void TapButton::set_selected(bool selected)
+{
+    if (selected != selected_) {
+        selected_ = selected;
+        repaint();
+    }
+}
+
+void TapButton::set_dashed(bool dashed)
+{
+    if (dashed != dashed_) {
+        dashed_ = dashed;
+        repaint();
+    }
+}
+
+void TapButton::pointer_down(const juce::MouseEvent&)
+{
+    down_ = true;
+    repaint();
+}
+
+void TapButton::pointer_up(const juce::MouseEvent&, ui::PressGesture::Release release)
+{
+    down_ = false;
+    repaint();
+    if (release == ui::PressGesture::Release::tap && on_tap) {
+        on_tap();
+    }
+}
+
+void TapButton::paint(juce::Graphics& g)
+{
+    g.fillAll(theme::background);
+    const auto r = getLocalBounds();
+    const juce::Colour c = ink();
+    if ((selected_ || down_) && !unavailable()) {
+        g.setColour(c);
+        g.fillRect(r);
+        g.setColour(theme::background);
+    } else {
+        if (dashed_) {
+            g.setColour(c);
+            pattern_rect(g, r.toFloat().reduced(0.5f), 4.0f, 3.0f);
+        } else {
+            draw_border(g, r, false);
+        }
+        g.setColour(c);
+    }
+    g.setFont(theme::font(15.0f));
+    g.drawFittedText(text_, r.reduced(6, 2), juce::Justification::centred, 1, 0.7f);
+}
+
+// ---------------------------------------------------------------------------
+// TargetTile
+
+TargetTile::TargetTile(const juce::String& name, const juce::String& detail) : name_(name), detail_(detail) {}
+
+void TargetTile::set_selected(bool selected)
+{
+    if (selected != selected_) {
+        selected_ = selected;
+        repaint();
+    }
+}
+
+void TargetTile::pointer_up(const juce::MouseEvent&, ui::PressGesture::Release release)
+{
+    if (release == ui::PressGesture::Release::tap && on_tap) {
+        on_tap();
+    }
+}
+
+void TargetTile::paint(juce::Graphics& g)
+{
+    g.fillAll(theme::background);
+    const auto r = getLocalBounds();
+    const juce::Colour c = ink();
+    if (selected_) {
+        g.setColour(c);
+        g.fillRect(r);
+        g.setColour(theme::background);
+    } else {
+        draw_border(g, r, false);
+        g.setColour(c);
+    }
+    auto text = r.reduced(8, 5);
+    g.setFont(theme::font(16.0f));
+    g.drawText(name_, text.removeFromTop(20), juce::Justification::topLeft, true);
+    g.setFont(theme::font(12.0f));
+    g.drawFittedText(detail_, text, juce::Justification::topLeft, 2, 0.8f);
+}
+
+// ---------------------------------------------------------------------------
+// DeleteButton
+
+struct DeleteButton::Timeout final : juce::Timer {
+    std::function<void()> callback;
+    void timerCallback() override { callback(); }
+};
+
+DeleteButton::DeleteButton() : timeout_(std::make_unique<Timeout>())
+{
+    timeout_->callback = [this] {
+        if (model_.update(now_ms()) || model_.state() != ui::TwoStepDelete::State::armed) {
+            timeout_->stopTimer();
+            repaint();
+        }
+    };
+}
+
+DeleteButton::~DeleteButton() = default;
+
+void DeleteButton::arm()
+{
+    model_.tap_bin(now_ms());
+    timeout_->startTimerHz(4);
+    repaint();
+}
+
+void DeleteButton::reset()
+{
+    model_.reset();
+    timeout_->stopTimer();
+    repaint();
+}
+
+void DeleteButton::pointer_up(const juce::MouseEvent& e, ui::PressGesture::Release release)
+{
+    if (release != ui::PressGesture::Release::tap) {
+        return;
+    }
+    const bool left = e.position.x < static_cast<float>(getWidth()) / 2.0f;
+    if (model_.state() == ui::TwoStepDelete::State::bin) {
+        if (left) {
+            arm();
+        }
+        return;
+    }
+    if (left) {
+        model_.tap_cancel();
+        timeout_->stopTimer();
+        repaint();
+    } else if (model_.tap_confirm(now_ms())) {
+        timeout_->stopTimer();
+        if (on_delete) {
+            on_delete();
+        }
+        reset(); // the owner removes or hides what was deleted
+    }
+}
+
+void DeleteButton::paint(juce::Graphics& g)
+{
+    g.fillAll(theme::background);
+    const juce::Colour c = ink();
+    auto r = getLocalBounds();
+    const auto left = r.removeFromLeft(r.getWidth() / 2);
+    const auto right = r;
+    const auto centre = left.toFloat().getCentre();
+
+    if (model_.state() != ui::TwoStepDelete::State::armed) {
+        // The bin.
+        draw_border(g, left, false);
+        g.setColour(c);
+        const float x = centre.x;
+        const float y = centre.y;
+        g.drawLine(x - 9.0f, y - 7.0f, x + 9.0f, y - 7.0f, 2.0f);  // lid
+        g.drawRect(juce::Rectangle<float>(x - 3.0f, y - 11.0f, 6.0f, 4.0f), 1.5f); // handle
+        g.drawRect(juce::Rectangle<float>(x - 7.0f, y - 5.0f, 14.0f, 16.0f), 1.5f); // body
+        g.drawLine(x - 2.5f, y - 2.0f, x - 2.5f, y + 8.0f, 1.0f);
+        g.drawLine(x + 2.5f, y - 2.0f, x + 2.5f, y + 8.0f, 1.0f);
+        return;
+    }
+    // Armed: a cross to cancel, a check (filled) to confirm.
+    draw_border(g, left, false);
+    g.setColour(c);
+    g.drawLine(centre.x - 7.0f, centre.y - 7.0f, centre.x + 7.0f, centre.y + 7.0f, 2.5f);
+    g.drawLine(centre.x - 7.0f, centre.y + 7.0f, centre.x + 7.0f, centre.y - 7.0f, 2.5f);
+    g.fillRect(right);
+    g.setColour(theme::background);
+    const auto rc = right.toFloat().getCentre();
+    juce::Path check;
+    check.startNewSubPath(rc.x - 8.0f, rc.y);
+    check.lineTo(rc.x - 2.5f, rc.y + 6.0f);
+    check.lineTo(rc.x + 8.0f, rc.y - 7.0f);
+    g.strokePath(check, juce::PathStrokeType(2.5f));
+}
+
+// ---------------------------------------------------------------------------
+// EditStrip
+
+EditStrip::EditStrip() : colour_(theme::green)
+{
+    no_focus(*this);
+    setOpaque(true);
+    addAndMakeVisible(delete_);
+    addAndMakeVisible(done_);
+    delete_.on_delete = [this] {
+        if (on_delete) {
+            on_delete();
+        }
+    };
+    done_.on_tap = [this] {
+        if (on_done) {
+            on_done();
+        }
+    };
+}
+
+void EditStrip::set_target(const juce::String& name, juce::Colour colour)
+{
+    name_ = name;
+    colour_ = colour;
+    for (auto& a : actions_) {
+        a->set_colour(colour);
+    }
+    delete_.set_colour(colour);
+    done_.set_colour(colour);
+    delete_.reset();
+    repaint();
+}
+
+void EditStrip::set_actions(const juce::StringArray& actions)
+{
+    actions_.clear();
+    for (int i = 0; i < actions.size(); ++i) {
+        auto button = std::make_unique<TapButton>(actions[i]);
+        button->set_colour(colour_);
+        button->on_tap = [this, i] {
+            if (on_action) {
+                on_action(i);
+            }
+        };
+        addAndMakeVisible(*button);
+        actions_.push_back(std::move(button));
+    }
+    resized();
+}
+
+void EditStrip::resized()
+{
+    auto r = getLocalBounds().reduced(4);
+    r.removeFromLeft(160); // the target's name
+    done_.setBounds(r.removeFromRight(88));
+    r.removeFromRight(8);
+    for (auto& a : actions_) {
+        a->setBounds(r.removeFromLeft(std::max(ui::min_target_px, 10 * a->text().length() + 20)));
+        r.removeFromLeft(6);
+    }
+    delete_.setBounds(r.removeFromLeft(2 * ui::min_target_px));
+}
+
+void EditStrip::paint(juce::Graphics& g)
+{
+    g.fillAll(theme::background);
+    theme::draw_frame(g, getLocalBounds(), colour_);
+    auto r = getLocalBounds().reduced(10, 4).withWidth(150);
+    g.setColour(colour_);
+    g.setFont(theme::font(12.0f));
+    g.drawText("EDIT", r.removeFromTop(16), juce::Justification::topLeft, false);
+    g.setFont(theme::font(16.0f));
+    g.drawFittedText(name_, r, juce::Justification::centredLeft, 1, 0.8f);
+}
+
+} // namespace pun::app

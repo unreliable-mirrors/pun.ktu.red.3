@@ -1,9 +1,11 @@
 # ui_model: the UI's plain, JUCE-free part (issue #76): the frame layout
-# maths, the bottom-row switcher and the view model over the engine. Links
+# maths, the bottom-row switcher, the view model over the engine and the
+# control primitives' logic (issue #77). Links
 # engine only, so tests_app_fast checks it without JUCE; the app's
 # components (app/src/ui) draw from it.
 
 add_library(ui_model STATIC
+    src/controls.cpp
     src/frame_layout.cpp
     src/switcher.cpp
     src/view_state.cpp

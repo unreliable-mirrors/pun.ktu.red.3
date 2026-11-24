@@ -1,0 +1,288 @@
+#pragma once
+
+// The control primitives (issue #77; ADR 0019, 0025, 0052, 0059, 0060,
+// 0064, 0066): the few controls every block is built from.
+//
+// - TileKnob: a square tile whose fill height is the value. Drag up/down,
+//   Shift for fine, double-click (double-tap) resets. While dragged: a 3 px
+//   border and the value printed inverted.
+// - SliderKnob: a flat bar, horizontal or vertical, optionally with a notch
+//   (the 0 dB of a return fader). Same gestures as the tile knob.
+// - ChoiceTile: shows one of a few choices; a tap cycles.
+// - OnSquare: filled when on, hollow when off (its owner then draws at 40%).
+// - TapButton: a framed word; TargetTile: a tile that a tap selects and a
+//   long press (500 ms, mouse or touch) or right-click opens the edit strip
+//   for; EditStrip: the strip itself; DeleteButton: the two-step delete
+//   (bin, then a cross to cancel and a check to confirm).
+// - Lavender overlays on tile and slider knobs: modulation range brackets
+//   (drawn only; Phase 6 drives them) and a MIDI learn tag (an outline
+//   follows the selected track, filled is pinned).
+//
+// Focus: no primitive ever takes keyboard focus, by click or otherwise
+// (setWantsKeyboardFocus(false), setMouseClickGrabsKeyboardFocus(false)), so
+// the window's keyboard source keeps playing the instrument keys whatever
+// the mouse touched. Typed values (tempo, names) will use a dedicated
+// capture that hands the keys back when done.
+//
+// The logic (value mapping, drag maths, long press, delete steps) is in
+// pun/ui/controls.hpp, unit tested in tests_app_fast.
+
+#include <pun/ui/controls.hpp>
+
+#include <juce_gui_basics/juce_gui_basics.h>
+
+#include <functional>
+#include <memory>
+#include <optional>
+#include <vector>
+
+namespace pun::app {
+
+// The base of every primitive: no keyboard focus, the colour that owns it,
+// 40% dim, "unavailable" (dotted, dimmed, with a reason), the label line,
+// and the tap / drag / long-press / right-click gesture.
+class Control : public juce::Component {
+public:
+    Control();
+    ~Control() override;
+
+    void set_colour(juce::Colour colour);
+    void set_dim(bool dim);                                // 40%: exists, not selected / off
+    void set_unavailable(const juce::String& reason);      // empty: available
+    void set_label(const juce::String& label);             // Title Case, its own line above
+
+    [[nodiscard]] juce::Colour colour() const noexcept { return colour_; }
+    [[nodiscard]] bool dim() const noexcept { return dim_; }
+    [[nodiscard]] bool unavailable() const noexcept { return reason_.isNotEmpty(); }
+    [[nodiscard]] const juce::String& reason() const noexcept { return reason_; }
+    [[nodiscard]] const juce::String& label() const noexcept { return label_; }
+
+    // A long press (500 ms, mouse or touch) or a right-click. When unset,
+    // there is no long press: a still press is a tap however long.
+    std::function<void()> on_edit;
+
+    void mouseDown(const juce::MouseEvent& e) final;
+    void mouseDrag(const juce::MouseEvent& e) final;
+    void mouseUp(const juce::MouseEvent& e) final;
+    void mouseDoubleClick(const juce::MouseEvent& e) final;
+
+    static constexpr int label_height = 18;
+
+protected:
+    // The colour to draw with: the owner's, at 40% when dim or unavailable.
+    [[nodiscard]] juce::Colour ink() const noexcept;
+    // The label line, when there is a label; returns what is left.
+    juce::Rectangle<int> draw_label(juce::Graphics& g, juce::Rectangle<int> area) const;
+    // The frame: 1 px solid, 3 px while dragged, dotted when unavailable.
+    void draw_border(juce::Graphics& g, juce::Rectangle<int> r, bool thick) const;
+
+    // Gestures, after the base has sorted tap / drag / long press.
+    virtual void pointer_down(const juce::MouseEvent&) {}
+    virtual void pointer_drag(const juce::MouseEvent&) {}                     // past the slop
+    virtual void pointer_up(const juce::MouseEvent&, ui::PressGesture::Release) {}
+    virtual void double_tap(const juce::MouseEvent&) {}
+
+private:
+    struct LongPressTimer;
+    std::unique_ptr<LongPressTimer> timer_;
+    ui::PressGesture gesture_;
+    juce::Colour colour_;
+    bool dim_ = false;
+    juce::String reason_;
+    juce::String label_;
+};
+
+// Tile and slider knobs: a value in a ValueSpec, the drag, the overlays.
+class ValueControl : public Control {
+public:
+    ValueControl(const juce::String& label, ui::ValueSpec spec, float value);
+
+    void set_value(float value); // no callback
+    [[nodiscard]] float value() const noexcept { return value_; }
+    [[nodiscard]] float normal() const noexcept { return ui::to_normal(spec_, value_); }
+    [[nodiscard]] const ui::ValueSpec& spec() const noexcept { return spec_; }
+    [[nodiscard]] bool dragging() const noexcept { return drag_.active() || force_dragging_; }
+
+    // Lavender overlays: modulation brackets in bank order and the value
+    // after modulation (a line), and the MIDI learn tag.
+    void set_modulation(std::vector<ui::ModBracket> brackets, std::optional<float> modulated_normal);
+    void set_learn(ui::LearnTag tag);
+
+    // The gallery draws the dragged state without a pointer.
+    void set_force_dragging(bool on);
+
+    std::function<void(float value)> on_change;
+
+protected:
+    // Along the drag axis, growing with the value.
+    [[nodiscard]] virtual float drag_position(const juce::MouseEvent& e) const = 0;
+    void pointer_drag(const juce::MouseEvent& e) override;
+    void pointer_up(const juce::MouseEvent& e, ui::PressGesture::Release release) override;
+    void double_tap(const juce::MouseEvent& e) override;
+
+    // The learn tag on the label line, its right edge at ight.
+    void draw_learn_tag(juce::Graphics& g, int right) const;
+    // Vertical brackets along the right edge of `r` (tile, vertical slider)
+    // or horizontal ones along its bottom edge (horizontal slider).
+    void draw_brackets(juce::Graphics& g, juce::Rectangle<int> r, bool vertical) const;
+    [[nodiscard]] juce::Colour value_ink() const noexcept; // lavender while modulated
+    [[nodiscard]] juce::String value_text() const;
+    [[nodiscard]] bool modulated() const noexcept { return !brackets_.empty(); }
+
+    ui::ValueSpec spec_;
+    float value_;
+    ui::KnobDrag drag_;
+    bool force_dragging_ = false;
+    std::vector<ui::ModBracket> brackets_;
+    std::optional<float> modulated_;
+    ui::LearnTag learn_;
+
+private:
+    void apply_normal(float normal);
+};
+
+class TileKnob final : public ValueControl {
+public:
+    using ValueControl::ValueControl;
+    void paint(juce::Graphics& g) override;
+
+private:
+    [[nodiscard]] float drag_position(const juce::MouseEvent& e) const override;
+};
+
+class SliderKnob final : public ValueControl {
+public:
+    enum class Orientation { horizontal, vertical };
+    SliderKnob(const juce::String& label, ui::ValueSpec spec, float value, Orientation orientation);
+
+    void set_notch(std::optional<float> normal); // e.g. 0 dB on a return fader
+    void paint(juce::Graphics& g) override;
+
+private:
+    [[nodiscard]] float drag_position(const juce::MouseEvent& e) const override;
+    Orientation orientation_;
+    std::optional<float> notch_;
+};
+
+// One of a few choices; a tap cycles. "Active" draws it inverted (a latched
+// LATCH, 0059); unavailable crosses it out with the reason (P-P NEEDS LOOP).
+class ChoiceTile final : public Control {
+public:
+    ChoiceTile(const juce::String& label, juce::StringArray choices, int index = 0);
+
+    void set_index(int index); // no callback
+    [[nodiscard]] int index() const noexcept { return index_; }
+    void set_active(bool active);
+    void paint(juce::Graphics& g) override;
+
+    std::function<void(int index)> on_change;
+
+private:
+    void pointer_up(const juce::MouseEvent& e, ui::PressGesture::Release release) override;
+    juce::StringArray choices_;
+    int index_;
+    bool active_ = false;
+};
+
+// Filled when on, hollow when off; a tap toggles. The square is drawn
+// 28 px inside a 44 px target.
+class OnSquare final : public Control {
+public:
+    explicit OnSquare(bool on = true);
+
+    void set_on(bool on); // no callback
+    [[nodiscard]] bool on() const noexcept { return on_; }
+    void paint(juce::Graphics& g) override;
+
+    std::function<void(bool on)> on_change;
+
+private:
+    void pointer_up(const juce::MouseEvent& e, ui::PressGesture::Release release) override;
+    bool on_;
+};
+
+// A framed word (+ ADD, DONE, MOVE ◀). Inverted while pressed or selected.
+class TapButton final : public Control {
+public:
+    explicit TapButton(const juce::String& text);
+
+    void set_text(const juce::String& text);
+    [[nodiscard]] const juce::String& text() const noexcept { return text_; }
+    void set_selected(bool selected);
+    void set_dashed(bool dashed); // + ADD
+    void paint(juce::Graphics& g) override;
+
+    std::function<void()> on_tap;
+
+private:
+    void pointer_down(const juce::MouseEvent& e) override;
+    void pointer_up(const juce::MouseEvent& e, ui::PressGesture::Release release) override;
+    juce::String text_;
+    bool selected_ = false;
+    bool dashed_ = false;
+    bool down_ = false;
+};
+
+// A tile that a tap selects (the only filled one in its row) and a long
+// press or right-click opens the edit strip for (0052, 0059, 0060).
+class TargetTile final : public Control {
+public:
+    TargetTile(const juce::String& name, const juce::String& detail);
+
+    void set_selected(bool selected);
+    void paint(juce::Graphics& g) override;
+
+    std::function<void()> on_tap;
+
+private:
+    void pointer_up(const juce::MouseEvent& e, ui::PressGesture::Release release) override;
+    juce::String name_;
+    juce::String detail_;
+    bool selected_ = false;
+};
+
+// The two-step delete: a bin; tapped, a cross (cancel) and a check
+// (confirm), each 44 px. Falls back to the bin after 4 s.
+class DeleteButton final : public Control {
+public:
+    DeleteButton();
+    ~DeleteButton() override;
+
+    void arm(); // the gallery draws the armed state
+    void reset();
+    [[nodiscard]] ui::TwoStepDelete::State state() const noexcept { return model_.state(); }
+    void paint(juce::Graphics& g) override;
+
+    std::function<void()> on_delete;
+
+private:
+    void pointer_up(const juce::MouseEvent& e, ui::PressGesture::Release release) override;
+    struct Timeout;
+    std::unique_ptr<Timeout> timeout_;
+    ui::TwoStepDelete model_;
+};
+
+// The edit strip: the target's name, its actions as tap buttons, the
+// two-step delete and DONE.
+class EditStrip final : public juce::Component {
+public:
+    EditStrip();
+
+    void set_target(const juce::String& name, juce::Colour colour);
+    void set_actions(const juce::StringArray& actions);
+    void paint(juce::Graphics& g) override;
+    void resized() override;
+
+    std::function<void(int action)> on_action;
+    std::function<void()> on_delete;
+    std::function<void()> on_done;
+
+private:
+    juce::String name_;
+    juce::Colour colour_;
+    std::vector<std::unique_ptr<TapButton>> actions_;
+    DeleteButton delete_;
+    TapButton done_{"DONE"};
+};
+
+} // namespace pun::app
