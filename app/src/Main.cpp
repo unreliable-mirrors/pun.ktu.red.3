@@ -17,6 +17,7 @@
 //   --bottom=<px>        the bottom row's height: 64, 220 (default) or 400
 //   --no-visuals         the visuals off (the column fills the width)
 //   --no-opengl          draw with the software renderer (for comparison)
+//   --no-text-cache      draw every string directly, not from the text image cache (for comparison)
 //   --fullscreen-visuals start in full-screen visuals (the top bar's strip; F11 / Esc leave)
 //   --learn              start in MIDI learn (Ctrl+L)
 //   --demo-tracks        debug: the TRACKS row with 14 tracks in every state it shows (not engine state)
@@ -46,6 +47,7 @@
 #include "ui/ControlGallery.h"
 #include "ui/FrameComponent.h"
 #include "ui/SettingsWindow.h"
+#include "ui/TextCache.h"
 #include "ui/Theme.h"
 
 #include <pun/engine/engine.hpp>
@@ -331,6 +333,7 @@ public:
         frame_options.view = args.getValueForOption("--view") == "scenes" ? ui::View::scenes : ui::View::instrument;
         frame_options.visuals = !args.containsOption("--no-visuals");
         frame_options.opengl = !args.containsOption("--no-opengl");
+        text_cache::set_enabled(!args.containsOption("--no-text-cache")); // issue #93
         frame_options.fullscreen = args.containsOption("--fullscreen-visuals");
         frame_options.learn = args.containsOption("--learn");
         frame_options.demo_tracks = args.containsOption("--demo-tracks");

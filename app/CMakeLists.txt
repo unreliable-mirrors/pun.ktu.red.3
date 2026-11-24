@@ -28,7 +28,9 @@ add_library(ui_controls STATIC
     src/ui/SoundIn.cpp
     src/ui/SoundIn.h
     src/ui/SoundLoader.cpp
-    src/ui/SoundLoader.h)
+    src/ui/SoundLoader.h
+    src/ui/TextCache.cpp
+    src/ui/TextCache.h)
 target_include_directories(ui_controls PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src/ui")
 target_link_libraries(ui_controls PUBLIC ui_model platform juce_modules PRIVATE ui_fonts)
 pun_target_defaults(ui_controls)

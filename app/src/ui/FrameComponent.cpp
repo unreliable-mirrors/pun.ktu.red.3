@@ -1,5 +1,6 @@
 #include "FrameComponent.h"
 
+#include "TextCache.h"
 #include "Theme.h"
 
 #include <pun/platform/mapping_file.hpp>
@@ -74,11 +75,12 @@ void BlockPlaceholder::paint(juce::Graphics& g)
     auto area = getLocalBounds().reduced(10, 6);
     g.setColour(c);
     g.setFont(theme::font(18.0f));
-    g.drawText(title_, area.removeFromTop(24), juce::Justification::topLeft, true);
+    text_cache::draw(g, title_, area.removeFromTop(24), juce::Justification::topLeft, true, c);
     if (detail_.isNotEmpty()) {
-        g.setColour(dim_ ? theme::dim(theme::lavender) : theme::lavender);
+        const juce::Colour d = dim_ ? theme::dim(theme::lavender) : theme::lavender;
+        g.setColour(d);
         g.setFont(theme::font(14.0f));
-        g.drawText(detail_, area.removeFromTop(20), juce::Justification::topLeft, true);
+        text_cache::draw(g, detail_, area.removeFromTop(20), juce::Justification::topLeft, true, d);
     }
 }
 
@@ -119,15 +121,18 @@ void SwitcherTiles::paint(juce::Graphics& g)
             theme::draw_frame(g, tile, latched ? theme::green : theme::dim(theme::green));
             g.setColour(latched ? theme::green : theme::dim(theme::green));
         }
-        auto text = tile.reduced(6, 4);
+        const juce::Colour ink = shown && !look_.peeking ? theme::background
+                                 : shown || latched     ? theme::green
+                                                        : theme::dim(theme::green);
+        auto area = tile.reduced(6, 4);
         if (look_.folded) {
             g.setFont(theme::font(14.0f));
-            g.drawText(key, text, juce::Justification::centred, false);
+            text_cache::draw(g, key, area, juce::Justification::centred, false, ink);
         } else {
             g.setFont(theme::font(13.0f));
-            g.drawText(key, text.removeFromTop(16), juce::Justification::topLeft, false);
+            text_cache::draw(g, key, area.removeFromTop(16), juce::Justification::topLeft, false, ink);
             g.setFont(theme::font(15.0f));
-            g.drawFittedText(look_.names[i], text, juce::Justification::topLeft, 2);
+            text_cache::draw_fitted(g, look_.names[i], area, juce::Justification::topLeft, 2, 0.0f, ink);
         }
     }
 }
@@ -486,6 +491,11 @@ void FrameComponent::tick()
          << juce::String(paint_ms_max_.load(std::memory_order_relaxed), 3) << " ms; tick (view model) mean "
          << juce::String(tick_mean, 3) << " ms max " << juce::String(m.tick_max_ms, 3)
          << " ms; CPU per frame (GL thread + tick) " << juce::String(per_frame + tick_mean, 3) << " ms";
+    if (text_cache::enabled()) { // issue #93
+        const auto cached = text_cache::stats();
+        line << "; text cache " << static_cast<juce::int64>(cached.entries) << " strings, "
+             << static_cast<juce::int64>(cached.made) << " made, " << static_cast<juce::int64>(cached.drawn) << " drawn";
+    }
     if (m.report) {
         m.report(line);
     }
@@ -525,7 +535,9 @@ void FrameComponent::measure_frames(double seconds, std::function<void(const juc
 
 bool FrameComponent::save_snapshot(const juce::File& file)
 {
-    const juce::Image image = createComponentSnapshot(getLocalBounds(), true, 1.0f);
+    // The software renderer: it rasterises text as the OpenGL renderer does
+    // (JUCE's edge tables), where the native one (Direct2D) does not (#93).
+    const juce::Image image = createComponentSnapshot(getLocalBounds(), true, 1.0f, juce::SoftwareImageType());
     (void)file.getParentDirectory().createDirectory();
     (void)file.deleteFile();
     juce::FileOutputStream out(file);

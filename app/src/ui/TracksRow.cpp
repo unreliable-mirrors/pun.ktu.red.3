@@ -1,5 +1,6 @@
 #include "TracksRow.h"
 
+#include "TextCache.h"
 #include "Theme.h"
 
 #include <algorithm>
@@ -40,9 +41,9 @@ void pattern_rect(juce::Graphics& g, juce::Rectangle<float> r, float on, float o
 void text(juce::Graphics& g, const juce::String& s, juce::Rectangle<int> r, juce::Colour c, float size,
           juce::Justification just = juce::Justification::centredLeft)
 {
-    g.setColour(c);
+    g.setColour(c); // callers may draw on in it
     g.setFont(theme::font(size));
-    g.drawFittedText(s, r, just, 1, 0.75f);
+    text_cache::draw_fitted(g, s, r, just, 1, 0.75f, c);
 }
 
 // ▶ / ◀ (drawn: the font may not have them).
@@ -1097,9 +1098,9 @@ void TracksRowComponent::paint_cell(juce::Graphics& g, juce::Rectangle<int> r, s
         const juce::String number = str(ui::track_number(pos));
         g.setColour(fg);
         g.setFont(theme::font(15.0f));
-        g.drawText(number, line1.removeFromLeft(24), juce::Justification::centredLeft, false);
+        text_cache::draw(g, number, line1.removeFromLeft(24), juce::Justification::centredLeft, false, fg);
         line1.removeFromLeft(4);
-        g.drawText(str(ui::cut_name(tracks_.name(pos))), line1, juce::Justification::centredLeft, true);
+        text_cache::draw(g, str(ui::cut_name(tracks_.name(pos))), line1, juce::Justification::centredLeft, true, fg);
     }
 
     // The state line.
@@ -1206,7 +1207,7 @@ void TracksRowComponent::paint_learn(juce::Graphics& g, juce::Rectangle<int> r, 
         g.setColour(theme::lavender);
         pattern_rect(g, box.toFloat().reduced(0.5f), 2.0f, 2.0f, 1.0f);
     }
-    g.drawText(label, box, juce::Justification::centred, false);
+    text_cache::draw(g, label, box, juce::Justification::centred, false, tag.isNotEmpty() ? theme::background : theme::lavender);
 }
 
 void TracksRowComponent::paint_add(juce::Graphics& g, juce::Rectangle<int> r, bool) const

@@ -1,5 +1,6 @@
 #include "SoundIn.h"
 
+#include "TextCache.h"
 #include "Theme.h"
 
 #include <pun/ui/tracks_row.hpp>
@@ -67,7 +68,7 @@ void text(juce::Graphics& g, const juce::String& s, juce::Rectangle<int> r, juce
     const Shaped& t = shaped(s, size);
     if (t.width > static_cast<float>(r.getWidth())) {
         g.setFont(theme::font(size));
-        g.drawText(s, r, just, true);
+        text_cache::draw(g, s, r, just, true, c);
         return;
     }
     const auto rf = r.toFloat();
@@ -83,7 +84,11 @@ void text(juce::Graphics& g, const juce::String& s, juce::Rectangle<int> r, juce
     } else if (just.testFlags(juce::Justification::bottom)) {
         y = rf.getBottom() - t.descent;
     }
-    t.glyphs.draw(g, juce::AffineTransform::translation(std::round(x), std::round(y)));
+    if (text_cache::enabled()) {
+        text_cache::draw_line(g, s, theme::font(size), {std::round(x), std::round(y)}, c);
+    } else { // --no-text-cache: as before #93, from the laid-out line
+        t.glyphs.draw(g, juce::AffineTransform::translation(std::round(x), std::round(y)));
+    }
 }
 
 int text_width(const juce::String& s, float size)
@@ -125,7 +130,7 @@ void learn_box(juce::Graphics& g, juce::Rectangle<int> r, const juce::String& ta
         g.setColour(theme::lavender);
         pattern_rect(g, box.toFloat().reduced(0.5f), 2.0f, 2.0f, 1.0f);
     }
-    g.drawText(label, box, juce::Justification::centred, false);
+    text_cache::draw(g, label, box, juce::Justification::centred, false, tag.isNotEmpty() ? theme::background : theme::lavender);
 }
 
 } // namespace

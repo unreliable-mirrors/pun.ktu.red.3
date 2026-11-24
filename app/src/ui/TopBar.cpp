@@ -1,5 +1,6 @@
 #include "TopBar.h"
 
+#include "TextCache.h"
 #include "Theme.h"
 
 #include <algorithm>
@@ -66,9 +67,9 @@ void dashed_rect(juce::Graphics& g, juce::Rectangle<float> r, float on, float of
 void text(juce::Graphics& g, const juce::String& s, juce::Rectangle<int> r, juce::Colour c, float size,
           juce::Justification just = juce::Justification::centredLeft)
 {
-    g.setColour(c);
+    g.setColour(c); // callers may draw on in it
     g.setFont(theme::font(size));
-    g.drawFittedText(s, r, just, 1, 0.75f);
+    text_cache::draw_fitted(g, s, r, just, 1, 0.75f, c);
 }
 
 float meter_normal(float peak)
@@ -807,9 +808,9 @@ void TopBarComponent::paint_logo(juce::Graphics& g, juce::Rectangle<int> r) cons
         // Stacked (0070 at 1280).
         g.setFont(theme::logo_font(16.0f));
         g.setColour(theme::magenta);
-        g.drawText("PUN.K", in.removeFromTop(19), juce::Justification::centredLeft, false);
+        text_cache::draw(g, "PUN.K", in.removeFromTop(19), juce::Justification::centredLeft, false, theme::magenta);
         g.setColour(theme::lavender);
-        g.drawText("TU.RED", in, juce::Justification::centredLeft, false);
+        text_cache::draw(g, "TU.RED", in, juce::Justification::centredLeft, false, theme::lavender);
         return;
     }
     auto top = in.removeFromTop(24);
@@ -824,9 +825,9 @@ void TopBarComponent::paint_logo(juce::Graphics& g, juce::Rectangle<int> r) cons
     const int w = juce::roundToInt(juce::GlyphArrangement::getStringWidth(font, "PUN.K"));
     const int baseline = top.getY() + juce::roundToInt(static_cast<float>(top.getHeight()) * 0.5f + font.getAscent() * 0.4f);
     g.setColour(theme::magenta);
-    g.drawSingleLineText("PUN.K", top.getX(), baseline); // never truncated
+    text_cache::draw_line(g, "PUN.K", font, juce::Point<int>(top.getX(), baseline).toFloat(), theme::magenta); // never truncated
     g.setColour(theme::lavender);
-    g.drawSingleLineText("TU.RED", top.getX() + w, baseline);
+    text_cache::draw_line(g, "TU.RED", font, juce::Point<int>(top.getX() + w, baseline).toFloat(), theme::lavender);
     // The set's name, with a dot while unsaved (no sets yet: always).
     auto name = in;
     text(g, "UNTITLED", name.removeFromLeft(name.getWidth() - 12), theme::dim(theme::lavender), 11.0f);
@@ -1161,7 +1162,7 @@ void TopBarComponent::paint_learn(juce::Graphics& g, juce::Rectangle<int> r, Bar
         g.setColour(theme::lavender);
         dashed_rect(g, box.toFloat().reduced(0.5f), 2.0f, 2.0f);
     }
-    g.drawText(label, box, juce::Justification::centred, false);
+    text_cache::draw(g, label, box, juce::Justification::centred, false, tag ? theme::background : theme::lavender);
 }
 
 } // namespace pun::app
