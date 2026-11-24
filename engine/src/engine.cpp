@@ -63,6 +63,7 @@ Engine::Engine(const EngineConfig& config)
       last_takes_(track_count_),
       pool_(config.voices, config.steal_fade_slots, config.live_shifters, config.pitch_shifter, track_count_),
       clip_store_(config.snapshot_retire_capacity),
+      scene_store_(config.snapshot_retire_capacity),
       players_(track_count_),
       key_events_(64)
 {
@@ -132,6 +133,7 @@ Engine::Engine(const EngineConfig& config)
         [this] {
             listen_exchange_.collect(); // replaced ListenSets, and buffers no one holds
             clip_store_.collect();      // replaced ClipSets, and clip versions no one holds (issue #32)
+            scene_store_.collect();     // replaced SceneSets, and scene versions no one holds (issue #58)
             for (const auto& fx : fx_) {
                 (void)fx->collect();    // replaced FX chains, and effects no one holds (issue #42)
             }
@@ -1253,6 +1255,7 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
     const ListenSet* listen_set = listen_exchange_.acquire();
     listen_now_ = listen_set;
     clips_now_ = clip_store_.acquire(); // valid for this block only (issue #32)
+    scenes_now_ = scene_store_.acquire(); // valid for this block only (issue #58; launch: #59)
 
     float* left = mix_left_.data();
     float* right = mix_right_.data();
@@ -2356,7 +2359,7 @@ AddLastResult Engine::add_last(std::size_t track, const AddLastOptions& options)
         contents.notes.insert(contents.notes.end(), notes.begin(), notes.end());
         if (!clip_store_.linked(clip->id())) {
             std::vector<std::uint32_t> tracks = clip_tracks(clip->id());
-            if (ClipUsage{tracks, false}.used_besides(track)) {
+            if (clip_usage(clip->id()).used_besides(track)) {
                 // Used elsewhere (issue #39): into a copy for this track, one copy step.
                 const ClipId copy = copy_for(track, clip, normalize(std::move(contents)), true);
                 if (copy == no_clip) {

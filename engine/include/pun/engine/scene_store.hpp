@@ -1,0 +1,130 @@
+#pragma once
+
+// The scene store (issue #58, ADR 0074): every scene of the project, in
+// order, by id. A copy of the clip store's design (clip_store.hpp, ADR 0062):
+//   - control thread: create(), update(), remove(), duplicate(), move(),
+//     restore(), get(). Each change builds a new immutable Scene version (or
+//     only a new order) and publishes a new SceneSet snapshot: the order and
+//     the current version of every scene. Scenes are shared between
+//     snapshots (std::shared_ptr): a snapshot copies pointers.
+//   - audio thread: acquire() at block start; the SceneSet it returns is
+//     valid for that block. It looks scenes up by id (a binary search) or by
+//     position (NEXT), with no allocation and no reference count touched.
+//   - housekeeping thread: collect() frees the snapshots the audio thread
+//     has replaced, and every scene version only they held.
+//
+// The audio thread must not keep a Scene pointer past the block it acquired
+// it in: it keeps the scene's id and looks it up again each block.
+//
+// Ids start at 1 and are never reused (a removed scene's id stays free, so
+// an undone delete can bring the scene back under it). An empty name
+// becomes "SCENE_<id>" (SCENE_001).
+
+#include <pun/engine/clip_store.hpp>
+#include <pun/engine/scene.hpp>
+#include <pun/engine/snapshot_exchange.hpp>
+
+#include <cstddef>
+#include <cstdint>
+#include <map>
+#include <memory>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace pun::engine {
+
+inline constexpr std::size_t no_index = static_cast<std::size_t>(-1);
+
+// What the audio thread sees: every scene in order, and an index by id.
+// Immutable.
+class SceneSet {
+public:
+    explicit SceneSet(std::vector<std::shared_ptr<const Scene>> ordered);
+
+    SceneSet(const SceneSet&) = delete;
+    SceneSet& operator=(const SceneSet&) = delete;
+
+    [[nodiscard]] std::size_t size() const noexcept { return ordered_.size(); }
+    // The scene at `index` in the order (nullptr past the end). No allocation.
+    [[nodiscard]] const Scene* at(std::size_t index) const noexcept
+    {
+        return index < ordered_.size() ? ordered_[index].get() : nullptr;
+    }
+    // nullptr if there is no scene with this id. No allocation.
+    [[nodiscard]] const Scene* find(SceneId id) const noexcept;
+    // Its position in the order (no_index if none). No allocation.
+    [[nodiscard]] std::size_t index_of(SceneId id) const noexcept;
+
+private:
+    std::vector<std::shared_ptr<const Scene>> ordered_;
+    std::vector<std::pair<SceneId, std::uint32_t>> by_id_; // sorted by id: (id, index)
+};
+
+// The scene's length in bars (ADR 0074): its own, or for AUTO the longest
+// clip in its slots that `clips` holds (1 if none). Audio-thread safe (no
+// allocation); `clips` may be nullptr.
+[[nodiscard]] std::uint32_t scene_bars(const SceneContents& scene, const ClipSet* clips) noexcept;
+
+class SceneStore {
+public:
+    // `retire_capacity`: as SnapshotExchange.
+    explicit SceneStore(std::size_t retire_capacity = 64);
+
+    SceneStore(const SceneStore&) = delete;
+    SceneStore& operator=(const SceneStore&) = delete;
+
+    // --- control thread ---
+
+    // A new scene, version 1, at position `at` in the order (past the end:
+    // last). An empty name becomes "SCENE_<id>".
+    SceneId create(SceneContents contents = {}, std::size_t at = no_index);
+    // Replaces the scene's contents with a new version (version + 1). False
+    // if there is no such scene.
+    bool update(SceneId id, SceneContents contents);
+    // False if there is no such scene.
+    bool remove(SceneId id);
+    // A copy of `of` (new id, version 1, the same contents) right after it.
+    // Named after it plus the first free letter B..Z (SCENE_002 ->
+    // SCENE_002B; a copy of SCENE_002B -> SCENE_002C; past Z, +26 ...).
+    // no_scene if there is no `of`.
+    SceneId duplicate(SceneId of);
+    // Moves the scene to position `to` in the order (past the end: last).
+    // False if there is no such scene.
+    bool move(SceneId id, std::size_t to);
+    // Puts back a scene removed earlier, the same version under its own id,
+    // at position `at` (an undone delete). False if the id is in use or
+    // `scene` is null.
+    bool restore(std::shared_ptr<const Scene> scene, std::size_t at);
+
+    // The current version (nullptr if none).
+    [[nodiscard]] std::shared_ptr<const Scene> get(SceneId id) const;
+    [[nodiscard]] std::size_t size() const noexcept { return order_.size(); }
+    // The ids in order.
+    [[nodiscard]] const std::vector<SceneId>& order() const noexcept { return order_; }
+    // The scene's position (no_index if none).
+    [[nodiscard]] std::size_t index_of(SceneId id) const noexcept;
+
+    // --- audio thread ---
+
+    // At block start: the snapshot to use for this block (nullptr before the
+    // first change).
+    [[nodiscard]] const SceneSet* acquire() noexcept { return exchange_.acquire(); }
+
+    // --- housekeeping thread ---
+
+    // Frees replaced snapshots (and the scene versions only they held).
+    std::size_t collect() { return exchange_.collect(); }
+
+private:
+    void publish();
+    void insert(SceneId id, std::size_t at);
+
+    std::map<SceneId, std::shared_ptr<const Scene>> scenes_;
+    std::map<SceneId, std::string> copy_base_; // a copy: the name its copies are named after
+    std::vector<SceneId> order_;
+    SceneId next_id_ = 1;
+    SnapshotExchange<SceneSet> exchange_;
+};
+
+} // namespace pun::engine

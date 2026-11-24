@@ -41,6 +41,8 @@ add_library(engine STATIC
     src/clip_store.cpp
     src/clip_edit.cpp
     src/engine_clip_edit.cpp
+    src/scene.cpp
+    src/engine_scene.cpp
     src/worker_pool.cpp)
 add_library(pun::engine ALIAS engine)
 

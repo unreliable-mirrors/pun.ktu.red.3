@@ -17,6 +17,7 @@
 // + ADD LAST.
 
 #include <pun/engine/clip.hpp>
+#include <pun/engine/scene.hpp>
 
 #include <cstddef>
 #include <deque>
@@ -36,6 +37,9 @@ struct ClipHistoryStep {
     // Undoing it repoints that use back to the original (Engine::undo_clip).
     ClipId copied_from = no_clip;
     std::size_t track = 0;
+    // Scenes (issue #58): an edit started from a scene cell copied for that
+    // slot (scene `scene`, slot `track`); undoing it points the slot back.
+    SceneId scene = no_scene;
 };
 
 class ClipHistory {
@@ -53,7 +57,8 @@ public:
     // a copy step on the copy's id (both non-null, different ids; otherwise
     // ignored). The copy's later edits stack on it; a drag continuing it
     // (extend) folds into it and keeps it a copy step.
-    void push_copy(std::shared_ptr<const Clip> original, std::shared_ptr<const Clip> copy, std::size_t track);
+    void push_copy(std::shared_ptr<const Clip> original, std::shared_ptr<const Clip> copy, std::size_t track,
+                   SceneId scene = no_scene);
     // Drops the clip's last redo step (an undone copy step has no redo).
     void discard_redo(ClipId clip);
 

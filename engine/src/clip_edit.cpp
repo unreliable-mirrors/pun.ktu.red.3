@@ -147,7 +147,8 @@ void ClipHistory::push(std::shared_ptr<const Clip> before, std::shared_ptr<const
     }
 }
 
-void ClipHistory::push_copy(std::shared_ptr<const Clip> original, std::shared_ptr<const Clip> copy, std::size_t track)
+void ClipHistory::push_copy(std::shared_ptr<const Clip> original, std::shared_ptr<const Clip> copy, std::size_t track,
+                            SceneId scene)
 {
     if (original == nullptr || copy == nullptr || original->id() == copy->id()) {
         return;
@@ -155,7 +156,7 @@ void ClipHistory::push_copy(std::shared_ptr<const Clip> original, std::shared_pt
     Steps& s = clips_[copy->id()];
     s.redo.clear();
     const ClipId from = original->id();
-    s.undo.push_back({std::move(original), std::move(copy), from, track});
+    s.undo.push_back({std::move(original), std::move(copy), from, track, scene});
     while (s.undo.size() > depth_) {
         s.undo.pop_front();
     }

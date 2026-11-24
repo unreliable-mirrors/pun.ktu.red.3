@@ -1,0 +1,303 @@
+// Scenes: the model, the store and the history (issue #58).
+
+#include <pun/engine/scene.hpp>
+#include <pun/engine/scene_history.hpp>
+#include <pun/engine/scene_store.hpp>
+
+#include <algorithm>
+#include <cstdio>
+
+namespace pun::engine {
+
+// --- model -------------------------------------------------------------------
+
+SceneContents normalize(SceneContents contents)
+{
+    if (contents.bars != SceneContents::auto_bars) {
+        contents.bars = std::min(contents.bars, SceneContents::max_bars);
+    }
+    contents.repeat = std::clamp<std::uint32_t>(contents.repeat, 1, SceneContents::max_repeat);
+    if (static_cast<std::uint8_t>(contents.then) > static_cast<std::uint8_t>(SceneThen::stop)) {
+        contents.then = SceneThen::loop;
+    }
+    if (static_cast<std::uint8_t>(contents.quantize) > static_cast<std::uint8_t>(LaunchQuantize::immediate)) {
+        contents.quantize = LaunchQuantize::project;
+    }
+    return contents;
+}
+
+SceneContents normalize(SceneContents contents, std::size_t tracks)
+{
+    contents.slots.resize(tracks, no_clip);
+    return normalize(std::move(contents));
+}
+
+Scene::Scene(SceneId id, std::uint64_t version, SceneContents contents)
+    : id_(id), version_(version), contents_(normalize(std::move(contents)))
+{
+}
+
+// --- store -------------------------------------------------------------------
+
+SceneSet::SceneSet(std::vector<std::shared_ptr<const Scene>> ordered) : ordered_(std::move(ordered))
+{
+    by_id_.reserve(ordered_.size());
+    for (std::size_t i = 0; i < ordered_.size(); ++i) {
+        by_id_.emplace_back(ordered_[i]->id(), static_cast<std::uint32_t>(i));
+    }
+    std::sort(by_id_.begin(), by_id_.end());
+}
+
+std::size_t SceneSet::index_of(SceneId id) const noexcept
+{
+    const auto it = std::partition_point(by_id_.begin(), by_id_.end(),
+                                         [id](const std::pair<SceneId, std::uint32_t>& e) { return e.first < id; });
+    return it != by_id_.end() && it->first == id ? it->second : no_index;
+}
+
+const Scene* SceneSet::find(SceneId id) const noexcept
+{
+    return at(index_of(id));
+}
+
+std::uint32_t scene_bars(const SceneContents& scene, const ClipSet* clips) noexcept
+{
+    if (!scene.is_auto()) {
+        return scene.bars;
+    }
+    std::uint32_t bars = 0;
+    if (clips != nullptr) {
+        for (const ClipId id : scene.slots) {
+            if (const Clip* c = id != no_clip ? clips->find(id) : nullptr; c != nullptr) {
+                bars = std::max(bars, c->bars());
+            }
+        }
+    }
+    return bars > 0 ? bars : 1u;
+}
+
+SceneStore::SceneStore(std::size_t retire_capacity) : exchange_(retire_capacity) {}
+
+void SceneStore::insert(SceneId id, std::size_t at)
+{
+    at = std::min(at, order_.size());
+    order_.insert(order_.begin() + static_cast<std::ptrdiff_t>(at), id);
+}
+
+SceneId SceneStore::create(SceneContents contents, std::size_t at)
+{
+    const SceneId id = next_id_++;
+    if (contents.name.empty()) {
+        char name[20];
+        std::snprintf(name, sizeof name, "SCENE_%03u", static_cast<unsigned>(id));
+        contents.name = name;
+    }
+    scenes_.emplace(id, std::make_shared<const Scene>(id, 1, std::move(contents)));
+    insert(id, at);
+    publish();
+    return id;
+}
+
+bool SceneStore::update(SceneId id, SceneContents contents)
+{
+    const auto it = scenes_.find(id);
+    if (it == scenes_.end()) {
+        return false;
+    }
+    it->second = std::make_shared<const Scene>(id, it->second->version() + 1, std::move(contents));
+    publish();
+    return true;
+}
+
+bool SceneStore::remove(SceneId id)
+{
+    if (scenes_.erase(id) == 0) {
+        return false;
+    }
+    copy_base_.erase(id);
+    order_.erase(std::remove(order_.begin(), order_.end(), id), order_.end());
+    publish();
+    return true;
+}
+
+SceneId SceneStore::duplicate(SceneId of)
+{
+    const auto it = scenes_.find(of);
+    if (it == scenes_.end()) {
+        return no_scene;
+    }
+    const auto b = copy_base_.find(of);
+    const std::string base = b != copy_base_.end() ? b->second : it->second->name();
+    const auto taken = [this](const std::string& name) {
+        return std::any_of(scenes_.begin(), scenes_.end(), [&](const auto& s) { return s.second->name() == name; });
+    };
+    std::string name;
+    for (char letter = 'B'; letter <= 'Z' && name.empty(); ++letter) {
+        if (!taken(base + letter)) {
+            name = base + letter;
+        }
+    }
+    for (int n = 26; name.empty(); ++n) {
+        if (!taken(base + "+" + std::to_string(n))) {
+            name = base + "+" + std::to_string(n);
+        }
+    }
+    SceneContents contents = it->second->contents();
+    contents.name = std::move(name);
+    const SceneId id = create(std::move(contents), index_of(of) + 1);
+    copy_base_[id] = base;
+    return id;
+}
+
+bool SceneStore::move(SceneId id, std::size_t to)
+{
+    const std::size_t from = index_of(id);
+    if (from == no_index) {
+        return false;
+    }
+    to = std::min(to, order_.size() - 1);
+    if (to == from) {
+        return true;
+    }
+    order_.erase(order_.begin() + static_cast<std::ptrdiff_t>(from));
+    insert(id, to);
+    publish();
+    return true;
+}
+
+bool SceneStore::restore(std::shared_ptr<const Scene> scene, std::size_t at)
+{
+    if (scene == nullptr || scene->id() == no_scene || scenes_.count(scene->id()) != 0) {
+        return false;
+    }
+    const SceneId id = scene->id();
+    next_id_ = std::max(next_id_, id + 1);
+    scenes_.emplace(id, std::move(scene));
+    insert(id, at);
+    publish();
+    return true;
+}
+
+std::shared_ptr<const Scene> SceneStore::get(SceneId id) const
+{
+    const auto it = scenes_.find(id);
+    return it == scenes_.end() ? nullptr : it->second;
+}
+
+std::size_t SceneStore::index_of(SceneId id) const noexcept
+{
+    const auto it = std::find(order_.begin(), order_.end(), id);
+    return it == order_.end() ? no_index : static_cast<std::size_t>(it - order_.begin());
+}
+
+void SceneStore::publish()
+{
+    std::vector<std::shared_ptr<const Scene>> ordered;
+    ordered.reserve(order_.size());
+    for (const SceneId id : order_) {
+        ordered.push_back(scenes_.at(id));
+    }
+    exchange_.publish(std::make_unique<const SceneSet>(std::move(ordered)));
+}
+
+// --- history -----------------------------------------------------------------
+
+void SceneHistory::push(std::shared_ptr<const Scene> before, std::shared_ptr<const Scene> after)
+{
+    if (before == nullptr || after == nullptr || before->id() != after->id()) {
+        return;
+    }
+    Steps& s = scenes_[before->id()];
+    s.redo.clear();
+    s.undo.push_back({std::move(before), std::move(after)});
+    while (s.undo.size() > depth_) {
+        s.undo.pop_front();
+    }
+}
+
+void SceneHistory::extend(std::shared_ptr<const Scene> before, std::shared_ptr<const Scene> after)
+{
+    if (before != nullptr && after != nullptr && before->id() == after->id()) {
+        const auto it = scenes_.find(before->id());
+        if (it != scenes_.end() && it->second.redo.empty() && !it->second.undo.empty() &&
+            it->second.undo.back().after == before) {
+            it->second.undo.back().after = std::move(after);
+            return;
+        }
+    }
+    push(std::move(before), std::move(after));
+}
+
+std::optional<SceneHistoryStep> SceneHistory::take_undo(SceneId scene)
+{
+    const auto it = scenes_.find(scene);
+    if (it == scenes_.end() || it->second.undo.empty()) {
+        return std::nullopt;
+    }
+    SceneHistoryStep step = std::move(it->second.undo.back());
+    it->second.undo.pop_back();
+    it->second.redo.push_back(step);
+    return step;
+}
+
+std::optional<SceneHistoryStep> SceneHistory::take_redo(SceneId scene)
+{
+    const auto it = scenes_.find(scene);
+    if (it == scenes_.end() || it->second.redo.empty()) {
+        return std::nullopt;
+    }
+    SceneHistoryStep step = std::move(it->second.redo.back());
+    it->second.redo.pop_back();
+    it->second.undo.push_back(step);
+    return step;
+}
+
+void SceneHistory::untake_undo(SceneId scene, SceneHistoryStep step)
+{
+    Steps& s = scenes_[scene];
+    if (!s.redo.empty()) {
+        s.redo.pop_back();
+    }
+    s.undo.push_back(std::move(step));
+}
+
+void SceneHistory::untake_redo(SceneId scene, SceneHistoryStep step)
+{
+    Steps& s = scenes_[scene];
+    if (!s.undo.empty()) {
+        s.undo.pop_back();
+    }
+    s.redo.push_back(std::move(step));
+}
+
+std::size_t SceneHistory::undo_count(SceneId scene) const noexcept
+{
+    const auto it = scenes_.find(scene);
+    return it == scenes_.end() ? 0 : it->second.undo.size();
+}
+
+std::size_t SceneHistory::redo_count(SceneId scene) const noexcept
+{
+    const auto it = scenes_.find(scene);
+    return it == scenes_.end() ? 0 : it->second.redo.size();
+}
+
+SceneHistory::Steps SceneHistory::extract(SceneId scene)
+{
+    const auto it = scenes_.find(scene);
+    if (it == scenes_.end()) {
+        return {};
+    }
+    Steps s = std::move(it->second);
+    scenes_.erase(it);
+    return s;
+}
+
+void SceneHistory::put_back(SceneId scene, Steps steps)
+{
+    if (!steps.undo.empty() || !steps.redo.empty()) {
+        scenes_[scene] = std::move(steps);
+    }
+}
+
+} // namespace pun::engine

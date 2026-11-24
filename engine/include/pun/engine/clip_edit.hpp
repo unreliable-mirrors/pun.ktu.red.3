@@ -25,6 +25,7 @@
 //     go; length, step and the rest stay.
 
 #include <pun/engine/clip.hpp>
+#include <pun/engine/scene.hpp>
 
 #include <cstdint>
 #include <vector>
@@ -138,6 +139,9 @@ struct ClipEditResult {
     bool copied = false;
     bool relinked = false;
     std::vector<std::uint32_t> kept_by; // tracks that keep the original (ascending)
+    // Scenes (issue #58): the scene slots that keep the original (by scene
+    // id, then track).
+    std::vector<SceneSlot> kept_in;
 
     [[nodiscard]] explicit operator bool() const noexcept { return status == ClipEditStatus::done; }
 };

@@ -90,6 +90,7 @@ ClipUsage Engine::clip_usage(ClipId clip) const
 {
     ClipUsage u;
     u.tracks = clip_tracks(clip);
+    u.scenes = clip_scene_slots(clip);
     u.linked = clip_store_.linked(clip);
     return u;
 }
@@ -172,6 +173,7 @@ std::size_t Engine::drop_unused_copies()
             }
             used = used || holds(track_clip(t), id);
         }
+        used = used || !clip_scene_slots(id).empty(); // a scene slot took it up (issue #58)
         if (in_flight) {
             continue; // the audio thread may still play it: wait
         }
@@ -213,8 +215,7 @@ ClipEditResult Engine::edit_clip_contents(ClipId clip, ClipContents contents, bo
         return result(ClipEditStatus::unchanged, before);
     }
     if (track != no_track && !clip_store_.linked(clip)) {
-        std::vector<std::uint32_t> tracks = clip_tracks(clip);
-        const ClipUsage usage{tracks, false};
+        ClipUsage usage = clip_usage(clip);
         if (usage.used_besides(track)) {
             // Copy on edit (ADR 0056): this use gets a copy, the others keep the original.
             const ClipId copy = copy_for(track, before, std::move(contents), true);
@@ -224,7 +225,8 @@ ClipEditResult Engine::edit_clip_contents(ClipId clip, ClipContents contents, bo
             ClipEditResult r = result(ClipEditStatus::done, clip_store_.get(copy));
             r.original = clip;
             r.copied = true;
-            r.kept_by = without(std::move(tracks), track);
+            r.kept_by = without(std::move(usage.tracks), track);
+            r.kept_in = std::move(usage.scenes); // scene slots keep the original (issue #58)
             return r;
         }
     }
@@ -258,7 +260,12 @@ ClipEditResult Engine::undo_clip(ClipId clip)
         const std::shared_ptr<const Clip> original = clip_store_.get(next->copied_from);
         if (original != nullptr) {
             std::optional<ClipHistoryStep> step = clip_history_.take_undo(clip);
-            if (!back_to_original(step->track, clip, original->id())) {
+            if (step->scene != no_scene) {
+                // Copied for a scene slot (issue #58): the slot points back.
+                (void)repoint_slot(step->scene, step->track, clip, original->id());
+                dropping_.push_back(clip);
+                (void)drop_unused_copies();
+            } else if (!back_to_original(step->track, clip, original->id())) {
                 clip_history_.untake_undo(clip, std::move(*step));
                 return result(ClipEditStatus::busy, now);
             }

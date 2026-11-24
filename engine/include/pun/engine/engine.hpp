@@ -260,7 +260,8 @@
 //
 // Shared clips (issue #39, ADR 0056): a track points at a clip by id, and
 // one clip may be used by several tracks (clip_usage(): the tracks whose
-// current clip, playing or pending, it is; scene slots will join). An edit,
+// current clip, playing or pending, it is; and the scene slots pointing at
+// it, issue #58). An edit,
 // + ADD LAST or ● REC from a track into a clip that has another use and
 // is not LINKED goes into a copy (ClipStore::duplicate: CLIP_012B) for that
 // track, with no prompt: the copy is published first, then a repoint
@@ -307,6 +308,8 @@
 #include <pun/engine/midi_fx.hpp>
 #include <pun/engine/return_delay.hpp>
 #include <pun/engine/return_reverb.hpp>
+#include <pun/engine/scene_history.hpp>
+#include <pun/engine/scene_store.hpp>
 #include <pun/engine/track_compressor.hpp>
 #include <pun/engine/master_limiter.hpp>
 #include <pun/engine/track_send.hpp>
@@ -325,22 +328,40 @@
 
 namespace pun::engine {
 
-// A shared clip's uses (issue #39, ADR 0056): which tracks use it now.
-// Scene slots (ADR 0074) will join as a second list beside `tracks`; the
-// copy-on-edit rule counts every use in both.
+// A shared clip's uses (issue #39, ADR 0056): which tracks use it now, and
+// (issue #58) which scene slots point at it. The copy-on-edit rule counts
+// every use in both lists.
 inline constexpr std::size_t no_track = static_cast<std::size_t>(-1);
 
 struct ClipUsage {
     std::vector<std::uint32_t> tracks; // ascending
+    std::vector<SceneSlot> scenes;     // by scene id, then track
     bool linked = false;
 
-    [[nodiscard]] std::size_t uses() const noexcept { return tracks.size(); }
+    [[nodiscard]] std::size_t uses() const noexcept { return tracks.size() + scenes.size(); }
     [[nodiscard]] bool shared() const noexcept { return uses() > 1; }
-    // A use other than `track` (no_track: any use).
+    // A use other than track `track` (no_track: any use). Every scene slot
+    // is another use.
     [[nodiscard]] bool used_besides(std::size_t track) const noexcept
     {
+        if (!scenes.empty()) {
+            return true;
+        }
         for (const std::uint32_t t : tracks) {
             if (t != track) {
+                return true;
+            }
+        }
+        return false;
+    }
+    // A use other than scene slot `slot`. Every track is another use.
+    [[nodiscard]] bool used_besides(const SceneSlot& slot) const noexcept
+    {
+        if (!tracks.empty()) {
+            return true;
+        }
+        for (const SceneSlot& s : scenes) {
+            if (!(s == slot)) {
                 return true;
             }
         }
@@ -1050,6 +1071,58 @@ public:
     // Returns how many it removed.
     std::size_t drop_unused_copies();
 
+    // Scenes (issue #58, ADR 0074; scene.hpp, scene_store.hpp). Control
+    // thread. Scenes are ordered rows of slots, one per track, each pointing
+    // at a clip id or empty; the store publishes them to the audio thread as
+    // SceneSet snapshots (acquired at every block start). Launch (#59) and
+    // follow actions (#60) use them.
+    //   - create_scene: a new scene at `at` (past the end: last), its slots
+    //     made one per track.
+    //   - duplicate_scene: a copy right after its source (SCENE_002B), with
+    //     no undo steps of its own.
+    //   - delete_scene / undo_delete_scene: a delete can be undone (the last
+    //     50, newest first): the scene comes back under its id, at its
+    //     position, with its undo steps; slots whose clip has gone since are
+    //     emptied.
+    //   - move_scene: reorders (not an undo step).
+    //   - edit_scene, set_scene_slot (PUT): one undo step per gesture, per
+    //     scene (continues_gesture folds a drag); slots must name existing
+    //     clips (else no_clip, nothing changed). undo_scene / redo_scene
+    //     republish the step's before / after contents as a new version.
+    // Slots count as uses of their clips (clip_usage().scenes): an edit
+    // from a track (edit_clip with a track, + ADD LAST, ● REC) into a clip
+    // a scene slot points at goes into a copy for that track; the slot
+    // keeps the original. An edit started from a scene cell
+    // (edit_scene_clip) goes into a copy for that slot when the clip has
+    // any other use (another slot, or a track): the slot is repointed to
+    // the copy (a new scene version, not a scene undo step), every other
+    // use keeps the original; undoing the copy step points the slot back.
+    [[nodiscard]] SceneStore& scene_store() noexcept { return scene_store_; }
+    [[nodiscard]] const SceneStore& scene_store() const noexcept { return scene_store_; }
+    [[nodiscard]] const SceneHistory& scene_history() const noexcept { return scene_history_; }
+    SceneId create_scene(SceneContents contents = {}, std::size_t at = no_index);
+    SceneId duplicate_scene(SceneId scene);
+    bool delete_scene(SceneId scene);
+    // The scene brought back (no_scene: nothing to undo).
+    SceneId undo_delete_scene();
+    [[nodiscard]] std::size_t deleted_scenes() const noexcept { return deleted_scenes_.size(); }
+    bool move_scene(SceneId scene, std::size_t to);
+    SceneEditResult edit_scene(SceneId scene, SceneContents contents, bool continues_gesture = false);
+    // PUT: the slot points at `clip` (no_clip empties it).
+    SceneEditResult set_scene_slot(SceneId scene, std::size_t track, ClipId clip, bool continues_gesture = false);
+    SceneEditResult undo_scene(SceneId scene);
+    SceneEditResult redo_scene(SceneId scene);
+    // The scene's length in bars now (AUTO: its longest clip; 1 if none; 0:
+    // no such scene).
+    [[nodiscard]] std::uint32_t scene_length_bars(SceneId scene) const;
+    // An edit of the clip in slot `track` of `scene`, started from that
+    // cell (see above). Results as edit_clip; kept_by and kept_in name the
+    // uses that keep the original.
+    ClipEditResult edit_scene_clip(SceneId scene, std::size_t track, const ClipEdit& edit,
+                                   bool continues_gesture = false);
+    ClipEditResult edit_scene_clip_contents(SceneId scene, std::size_t track, ClipContents contents,
+                                            bool continues_gesture = false);
+
     // Control thread. Keys the pitch cache renders after the keys being
     // played (a stand-in for the keys in the track's clips; issue #9). B's
     // cache gets the notes B plays for them (+ the zone's B offset as last
@@ -1380,6 +1453,13 @@ private:
     // be sent.
     bool back_to_original(std::size_t track, ClipId copy, ClipId original);
     void prune_repoints();
+    // Scenes (issue #58). The scene slots pointing at the clip.
+    [[nodiscard]] std::vector<SceneSlot> clip_scene_slots(ClipId clip) const;
+    // Points slot `track` of `scene` from `from` to `to` (a new scene
+    // version, no undo step). False if the slot doesn't hold `from`.
+    bool repoint_slot(SceneId scene, std::size_t track, ClipId from, ClipId to);
+    // Slots naming clips that no longer exist are emptied.
+    [[nodiscard]] SceneContents scene_contents_for_store(SceneContents contents) const;
 
     // Copier side; with take_mutex_ held.
     struct PendingTake {
@@ -1545,6 +1625,16 @@ private:
     // Clips (issue #32).
     ClipStore clip_store_;
     ClipHistory clip_history_; // control thread (issue #37)
+    // Scenes (issue #58).
+    SceneStore scene_store_;
+    SceneHistory scene_history_; // control thread
+    struct DeletedScene {
+        std::shared_ptr<const Scene> scene;
+        std::size_t index = 0;
+        SceneHistory::Steps steps;
+    };
+    std::vector<DeletedScene> deleted_scenes_; // control thread, the newest last
+    const SceneSet* scenes_now_ = nullptr;     // this block's (audio thread)
     // Shared clips (issue #39), control thread: per track, the repoints sent
     // (numbered from 1) that the audio thread may not have resolved yet.
     struct RepointSent {

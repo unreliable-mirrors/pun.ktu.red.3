@@ -278,7 +278,7 @@ bool Engine::press_rec(std::size_t track, const RecordOptions& options)
         c.next_copied_from.reset();
         if (const std::shared_ptr<const Clip> shared = clip_store_.get(clip);
             shared != nullptr && !clip_store_.linked(clip) &&
-            ClipUsage{clip_tracks(clip), false}.used_besides(track)) {
+            clip_usage(clip).used_besides(track)) {
             // Used elsewhere (issue #39): the pass records into a copy for
             // this track; the others keep the original.
             const ClipId copy = copy_for(track, shared, shared->contents(), false);
