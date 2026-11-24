@@ -45,6 +45,7 @@ enum class EventType : std::uint8_t {
     rec_started,    // a REC pass started on its bar line (issue #36)
     rec_stopped,    // a REC pass stopped (issue #36)
     meter,          // a track channel's, an FX slot's (issue #62) or MAIN's output peak, or a track compressor's gain reduction (issue #47), at EngineConfig::meter_hz (issue #41)
+    midi_fx_step,   // a MIDI effect (the arpeggiator) played a step, or stopped stepping (issue #55)
 };
 
 struct VoiceCountEvent {
@@ -339,6 +340,23 @@ struct MeterEvent {
     [[nodiscard]] constexpr bool is_clip() const noexcept { return slot == clip; }
 };
 
+// MIDI FX steps (issue #55, ADR 0059): the arpeggiator in `slot` of
+// `track`'s MIDI FX chain played step `step` of its `steps`-step pattern
+// (note `pitch`), at the step's exact frame; or, with playing false, it
+// stopped stepping (no notes left, reset by a chain change or BYPASS,
+// PANIC): no step lit. One per step: at 1/32 triplet and 200 BPM that is
+// 40 a second per arp, 2560 a second with 4 arps on each of 16 tracks
+// (the queue holds 4096; the UI drains it every frame).
+struct MidiFxStepEvent {
+    std::uint16_t step;
+    std::uint16_t steps;
+    std::uint8_t track;
+    std::uint8_t slot;
+    std::uint8_t pitch;
+    std::uint8_t velocity; // 1-127
+    bool playing;
+};
+
 struct Event {
     EventType type;
     std::int64_t sample_time;
@@ -361,6 +379,7 @@ struct Event {
         ClipLaunchEvent clip_launch;
         RecEvent rec;
         MeterEvent meter;
+        MidiFxStepEvent midi_fx_step;
     } payload;
 
     [[nodiscard]] static constexpr Event make_input_level(std::uint32_t channel, float peak,
@@ -477,6 +496,14 @@ struct Event {
     {
         Event e{EventType::clip_launch, sample_time, {}};
         e.payload.clip_launch = launch;
+        return e;
+    }
+
+    [[nodiscard]] static constexpr Event make_midi_fx_step(const MidiFxStepEvent& step,
+                                                           std::int64_t sample_time = 0) noexcept
+    {
+        Event e{EventType::midi_fx_step, sample_time, {}};
+        e.payload.midi_fx_step = step;
         return e;
     }
 

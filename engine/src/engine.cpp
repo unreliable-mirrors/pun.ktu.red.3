@@ -1647,7 +1647,7 @@ void Engine::panic_now(bool hold, std::int64_t now) noexcept
         }
     }
     pool_.release_all(now); // every other voice (live notes), whatever its key does
-    midi_fx_panic();
+    midi_fx_panic(now);
     if (hold) {
         hold_asked_ = true; // the fade starts with this block's mix
     }
@@ -1916,6 +1916,19 @@ void Engine::TrackNoteSink::midi_fx_out(const MidiNote& note, std::int64_t now) 
     engine->instrument_note(track, note, now);
 }
 
+void Engine::TrackNoteSink::midi_fx_step(std::size_t slot, const MidiFxStep& step, std::int64_t now) noexcept
+{
+    MidiFxStepEvent e{};
+    e.step = step.index;
+    e.steps = step.count;
+    e.track = static_cast<std::uint8_t>(track);
+    e.slot = static_cast<std::uint8_t>(slot);
+    e.pitch = step.pitch;
+    e.velocity = step.velocity;
+    e.playing = step.playing;
+    engine->post(Event::make_midi_fx_step(e, now));
+}
+
 void Engine::instrument_note(std::uint32_t track, const MidiNote& note, std::int64_t now) noexcept
 {
     if (note.on) {
@@ -1980,10 +1993,10 @@ std::uint32_t Engine::midi_fx_advance(std::uint32_t pos, std::uint32_t end) noex
     return frames_to < static_cast<std::int64_t>(end - pos) ? pos + static_cast<std::uint32_t>(frames_to) : end;
 }
 
-void Engine::midi_fx_panic() noexcept
+void Engine::midi_fx_panic(std::int64_t now) noexcept
 {
-    for (const auto& m : midi_fx_) {
-        m->panic();
+    for (std::size_t t = 0; t < midi_fx_.size(); ++t) {
+        midi_fx_[t]->panic(&midi_sinks_[t], now); // latches off (ADR 0094); step strips go dark
     }
 }
 

@@ -252,6 +252,20 @@ private:
     juce::TextButton midi_fx_slots_[4];
     juce::ToggleButton midi_fx_bypass_{"BYPASS"};
     void update_midi_fx_controls();
+    // ARP (issue #55): + ADD offers ARP or TEST; the row below edits the
+    // last MIDI FX slot clicked or added, when it holds an arp: Mode, Rate,
+    // Octaves, Gate, Swing, LATCH, and the step it plays now.
+    std::size_t midi_fx_edit_slot_ = 0;
+    juce::Label arp_label_;
+    juce::ComboBox arp_mode_;
+    juce::ComboBox arp_rate_;
+    juce::ComboBox arp_octaves_;
+    juce::Slider arp_gate_{juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight};
+    juce::Slider arp_swing_{juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight};
+    juce::ToggleButton arp_latch_{"LATCH"};
+    juce::Label arp_step_;
+    void set_edited_midi_fx_param(std::size_t index, float value);
+    void update_arp_controls();
     // TREMOLO (issue #43): + ADD offers TEST or TREMOLO; the row below edits
     // the last slot clicked or added, when it holds a tremolo: rate (synced
     // divisions or FREE), Hz, Depth, Shape, Stereo phase, Mix, On Scene

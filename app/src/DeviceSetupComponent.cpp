@@ -290,10 +290,22 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
         midi_fx_slots_[s].onClick = [this, s] {
             const auto track = static_cast<std::size_t>(track_.getSelectedId() - 1);
             const auto status = engine_.track_midi_fx(track);
+            midi_fx_edit_slot_ = s;
             if (juce::ModifierKeys::currentModifiers.isPopupMenu()) {
                 (void)engine_.remove_track_midi_fx(track, s);
             } else if (status.slots[s].type == engine::MidiFxType::none) {
-                (void)engine_.set_track_midi_fx(track, s, engine::MidiFxType::pass_through); // + ADD: the test effect
+                // + ADD: which effect (issue #55).
+                juce::PopupMenu menu;
+                menu.addItem(static_cast<int>(engine::MidiFxType::arp), "ARP");
+                menu.addItem(static_cast<int>(engine::MidiFxType::pass_through), "TEST");
+                menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&midi_fx_slots_[s]),
+                                   [this, track, s](int chosen) {
+                                       if (chosen > 0) {
+                                           (void)engine_.set_track_midi_fx(track, s,
+                                                                           static_cast<engine::MidiFxType>(chosen));
+                                       }
+                                       update_midi_fx_controls();
+                                   });
             } else {
                 (void)engine_.set_track_midi_fx_on(track, s, !status.slots[s].on);
             }
@@ -306,6 +318,60 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
                                                midi_fx_bypass_.getToggleState());
     };
     addAndMakeVisible(midi_fx_bypass_);
+    // ARP (issue #55): the edited MIDI FX slot's parameters.
+    {
+        using A = engine::ArpMidiEffect;
+        arp_label_.setFont(mono);
+        arp_step_.setFont(mono);
+        for (int m = 0; m < A::mode_count; ++m) {
+            arp_mode_.addItem(A::mode_name(m), 1 + m);
+        }
+        arp_mode_.onChange = [this] {
+            if (arp_mode_.getSelectedId() > 0) {
+                set_edited_midi_fx_param(A::mode, static_cast<float>(arp_mode_.getSelectedId() - 1));
+            }
+        };
+        for (int d = 0; d < A::division_count; ++d) {
+            for (int f = 0; f < A::feel_count; ++f) {
+                arp_rate_.addItem(A::division_name(d, f), 1 + d * A::feel_count + f);
+            }
+        }
+        arp_rate_.onChange = [this] {
+            const int id = arp_rate_.getSelectedId();
+            if (id > 0) {
+                set_edited_midi_fx_param(A::division, static_cast<float>((id - 1) / A::feel_count));
+                set_edited_midi_fx_param(A::feel, static_cast<float>((id - 1) % A::feel_count));
+            }
+        };
+        for (int o = 1; o <= A::max_octaves; ++o) {
+            arp_octaves_.addItem(juce::String(o) + " OCT", o);
+        }
+        arp_octaves_.onChange = [this] {
+            if (arp_octaves_.getSelectedId() > 0) {
+                set_edited_midi_fx_param(A::octaves, static_cast<float>(arp_octaves_.getSelectedId()));
+            }
+        };
+        arp_gate_.setRange(static_cast<double>(A::min_gate) * 100.0, 100.0, 1.0);
+        arp_gate_.setTextValueSuffix("% gate");
+        arp_gate_.onValueChange = [this] {
+            set_edited_midi_fx_param(A::gate, static_cast<float>(arp_gate_.getValue() / 100.0));
+        };
+        arp_swing_.setRange(static_cast<double>(A::min_swing) * 100.0, static_cast<double>(A::max_swing) * 100.0, 1.0);
+        arp_swing_.setTextValueSuffix("% swing");
+        arp_swing_.onValueChange = [this] {
+            set_edited_midi_fx_param(A::swing, static_cast<float>(arp_swing_.getValue() / 100.0));
+        };
+        arp_latch_.onClick = [this] {
+            set_edited_midi_fx_param(A::latch, arp_latch_.getToggleState() ? 1.0f : 0.0f);
+        };
+        for (auto* s : {&arp_gate_, &arp_swing_}) {
+            s->setTextBoxStyle(juce::Slider::TextBoxRight, false, 84, 22);
+        }
+        for (auto* c : std::initializer_list<juce::Component*>{&arp_label_, &arp_mode_, &arp_rate_, &arp_octaves_,
+                                                              &arp_gate_, &arp_swing_, &arp_latch_, &arp_step_}) {
+            addAndMakeVisible(*c);
+        }
+    }
     for (auto& m : fx_meters_) { // issue #62
         m.setFont(mono);
         m.setJustificationType(juce::Justification::centredLeft);
@@ -1196,6 +1262,17 @@ void DeviceSetupComponent::resized()
         midi_fx_bypass_.setBounds(row.removeFromLeft(100).reduced(2, 0));
     }
     {
+        auto row = area.removeFromBottom(26); // the edited MIDI FX slot's arp (issue #55)
+        arp_label_.setBounds(row.removeFromLeft(80));
+        arp_mode_.setBounds(row.removeFromLeft(110).reduced(2, 0));
+        arp_rate_.setBounds(row.removeFromLeft(80).reduced(2, 0));
+        arp_octaves_.setBounds(row.removeFromLeft(80).reduced(2, 0));
+        arp_gate_.setBounds(row.removeFromLeft(170).reduced(2, 0));
+        arp_swing_.setBounds(row.removeFromLeft(180).reduced(2, 0));
+        arp_latch_.setBounds(row.removeFromLeft(80).reduced(2, 0));
+        arp_step_.setBounds(row.reduced(4, 0));
+    }
+    {
         auto row = area.removeFromBottom(26); // the edited slot's tremolo (issue #43)
         trem_label_.setBounds(row.removeFromLeft(80));
         trem_rate_.setBounds(row.removeFromLeft(80).reduced(2, 0));
@@ -1522,6 +1599,17 @@ void DeviceSetupComponent::drain_events()
             }
             break;
         }
+        case engine::EventType::midi_fx_step: { // issue #55: the edited arp's step, as it plays
+            const auto& s = e.payload.midi_fx_step;
+            if (s.track == static_cast<std::uint8_t>(track_.getSelectedId() - 1) && s.slot == midi_fx_edit_slot_) {
+                static const char* const names[] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
+                arp_step_.setText(s.playing ? "STEP " + juce::String(s.step + 1) + "/" + juce::String(s.steps) + "  " +
+                                                  names[s.pitch % 12] + juce::String(s.pitch / 12 - 2)
+                                            : juce::String("STOPPED"),
+                                  juce::dontSendNotification);
+            }
+            break;
+        }
         case engine::EventType::clip_step: {
             const auto& s = e.payload.clip_step;
             if (s.track < EngineReadout::max_tracks) {
@@ -1840,11 +1928,49 @@ void DeviceSetupComponent::update_midi_fx_controls()
     const auto midi = engine_.track_midi_fx(static_cast<std::size_t>(track_.getSelectedId() - 1)); // issue #54
     for (std::size_t s = 0; s < 4; ++s) {
         const auto& slot = midi.slots[s];
-        midi_fx_slots_[s].setButtonText(slot.type == engine::MidiFxType::none ? juce::String("+ ADD")
-                                                                             : juce::String(slot.on ? "TEST ON"
-                                                                                                    : "TEST OFF"));
+        midi_fx_slots_[s].setButtonText(slot.type == engine::MidiFxType::none
+                                            ? juce::String("+ ADD")
+                                            : juce::String(engine::midi_fx_type_name(slot.type)) +
+                                                  (slot.on ? " ON" : " OFF"));
     }
     midi_fx_bypass_.setToggleState(midi.bypass, juce::dontSendNotification);
+    update_arp_controls();
+}
+
+void DeviceSetupComponent::set_edited_midi_fx_param(std::size_t index, float value)
+{
+    (void)engine_.set_track_midi_fx_param(static_cast<std::size_t>(track_.getSelectedId() - 1), midi_fx_edit_slot_,
+                                          index, value); // issue #55
+}
+
+void DeviceSetupComponent::update_arp_controls()
+{
+    using A = engine::ArpMidiEffect;
+    const auto midi = engine_.track_midi_fx(static_cast<std::size_t>(track_.getSelectedId() - 1));
+    const auto& slot = midi.slots[std::min<std::size_t>(midi_fx_edit_slot_, midi.slots.size() - 1)];
+    const bool arp = slot.type == engine::MidiFxType::arp;
+    arp_label_.setText(arp ? "ARP " + juce::String(static_cast<int>(midi_fx_edit_slot_) + 1) : juce::String("ARP -"),
+                       juce::dontSendNotification);
+    for (auto* c : std::initializer_list<juce::Component*>{&arp_mode_, &arp_rate_, &arp_octaves_, &arp_gate_,
+                                                          &arp_swing_, &arp_latch_}) {
+        c->setEnabled(arp);
+    }
+    if (!arp) {
+        arp_step_.setText({}, juce::dontSendNotification);
+        return;
+    }
+    const auto& v = slot.params.values;
+    const auto index = [&](std::size_t i, int lo, int hi) {
+        return std::clamp(static_cast<int>(std::lround(v[i])), lo, hi);
+    };
+    arp_mode_.setSelectedId(1 + index(A::mode, 0, A::mode_count - 1), juce::dontSendNotification);
+    arp_rate_.setSelectedId(1 + index(A::division, 0, A::division_count - 1) * A::feel_count +
+                                index(A::feel, 0, A::feel_count - 1),
+                            juce::dontSendNotification);
+    arp_octaves_.setSelectedId(index(A::octaves, 1, A::max_octaves), juce::dontSendNotification);
+    arp_gate_.setValue(static_cast<double>(v[A::gate]) * 100.0, juce::dontSendNotification);
+    arp_swing_.setValue(static_cast<double>(v[A::swing]) * 100.0, juce::dontSendNotification);
+    arp_latch_.setToggleState(v[A::latch] >= 0.5f, juce::dontSendNotification);
 }
 
 void DeviceSetupComponent::update_fx_controls()

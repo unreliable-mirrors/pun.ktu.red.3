@@ -89,19 +89,424 @@ void PassThroughMidiEffect::update_next() noexcept
     }
 }
 
+// ---- the arpeggiator (issue #55) ----
+
+namespace {
+
+constexpr double beat_epsilon = 1e-9;
+constexpr std::int64_t unplaced = std::numeric_limits<std::int64_t>::min(); // a step frame not known yet
+
+// xorshift64*: real-time safe, seeded, reproducible.
+std::uint64_t next_random(std::uint64_t& state) noexcept
+{
+    std::uint64_t x = state;
+    x ^= x >> 12;
+    x ^= x << 25;
+    x ^= x >> 27;
+    state = x;
+    return x * 0x2545F4914F6CDD1Dull;
+}
+
+float clamped(const MidiFxParams& p, std::size_t i, float lo, float hi, float fallback) noexcept
+{
+    const float v = p.values[i];
+    return v == v ? std::clamp(v, lo, hi) : fallback;
+}
+
+} // namespace
+
+double ArpMidiEffect::step_beats(int division_index, int feel_index) noexcept
+{
+    const int d = std::clamp(division_index, 0, division_count - 1);
+    const int f = std::clamp(feel_index, 0, feel_count - 1);
+    const double base = 1.0 / static_cast<double>(1 << d); // 1/4 = one beat
+    return f == 1 ? base * 2.0 / 3.0 : f == 2 ? base * 1.5 : base;
+}
+
+const char* ArpMidiEffect::division_name(int division_index, int feel_index) noexcept
+{
+    static constexpr const char* names[division_count][feel_count] = {
+        {"1/4", "1/4T", "1/4D"}, {"1/8", "1/8T", "1/8D"}, {"1/16", "1/16T", "1/16D"}, {"1/32", "1/32T", "1/32D"}};
+    return names[std::clamp(division_index, 0, division_count - 1)][std::clamp(feel_index, 0, feel_count - 1)];
+}
+
+const char* ArpMidiEffect::mode_name(int mode_index) noexcept
+{
+    static constexpr const char* names[mode_count] = {"UP", "DOWN", "UP-DN", "RANDOM", "AS PLAYED"};
+    return names[std::clamp(mode_index, 0, mode_count - 1)];
+}
+
+MidiFxParams ArpMidiEffect::defaults() noexcept
+{
+    MidiFxParams p{};
+    p.values[mode] = static_cast<float>(up);
+    p.values[division] = 2.0f; // 1/16
+    p.values[feel] = 0.0f;
+    p.values[octaves] = 1.0f;
+    p.values[gate] = 0.5f;
+    p.values[swing] = 0.5f;
+    p.values[latch] = 0.0f;
+    return p;
+}
+
+void ArpMidiEffect::reset() noexcept
+{
+    set_count_ = 0;
+    in_set_.fill(false);
+    down_.fill(0);
+    down_count_ = 0;
+    seq_len_ = 0;
+    up_len_ = 0;
+    running_ = false;
+    regrid_ = false;
+    step_ = 0;
+    pos_ = 0;
+    sounding_ = -1;
+    off_due_ = midi_fx_never;
+    next_due_ = midi_fx_never;
+    paused_ = false;
+    rng_ = seed_;
+}
+
+void ArpMidiEffect::pause() noexcept
+{
+    if (!latch_ || set_count_ == 0) {
+        reset();
+        return;
+    }
+    // Keep the latched notes; the keys and what sounds are forgotten (the
+    // chain ends the notes, and the keys go straight through meanwhile).
+    down_.fill(0);
+    down_count_ = 0;
+    running_ = false;
+    regrid_ = false;
+    sounding_ = -1;
+    off_due_ = midi_fx_never;
+    next_due_ = midi_fx_never;
+    paused_ = true;
+}
+
+void ArpMidiEffect::resume() noexcept
+{
+    if (!paused_) {
+        reset();
+        return;
+    }
+    paused_ = false;
+    pos_ = 0;
+    if (set_count_ > 0) {
+        running_ = true;
+        regrid_ = true; // the next step from the next advance's time
+        next_due_ = 0;
+    }
+}
+
+void ArpMidiEffect::set_params(const MidiFxParams& params) noexcept
+{
+    const int m = static_cast<int>(std::lround(clamped(params, mode, 0.0f, mode_count - 1.0f, 0.0f)));
+    const int o = static_cast<int>(std::lround(clamped(params, octaves, 1.0f, static_cast<float>(max_octaves), 1.0f)));
+    division_ = static_cast<int>(std::lround(clamped(params, division, 0.0f, division_count - 1.0f, 2.0f)));
+    feel_ = static_cast<int>(std::lround(clamped(params, feel, 0.0f, feel_count - 1.0f, 0.0f)));
+    gate_ = clamped(params, gate, min_gate, 1.0f, 0.5f);
+    swing_ = clamped(params, swing, min_swing, max_swing, 0.5f);
+    latch_ = clamped(params, latch, 0.0f, 1.0f, 0.0f) >= 0.5f;
+    if (m != mode_ || o != octaves_) {
+        mode_ = m;
+        octaves_ = o;
+        build();
+    }
+    const double len = step_beats(division_, feel_);
+    if (len != step_len_) {
+        step_len_ = len;
+        if (running_) {
+            regrid_ = true; // the new rate from its next step on
+            next_due_ = 0;
+        }
+    }
+}
+
+void ArpMidiEffect::add(std::uint8_t pitch, float velocity) noexcept
+{
+    if (in_set_[pitch]) {
+        for (std::size_t i = 0; i < set_count_; ++i) {
+            if (set_[i].pitch == pitch) {
+                set_[i].velocity = velocity;
+            }
+        }
+        return;
+    }
+    in_set_[pitch] = true;
+    set_[set_count_++] = Entry{pitch, velocity};
+}
+
+void ArpMidiEffect::remove(std::uint8_t pitch) noexcept
+{
+    if (!in_set_[pitch]) {
+        return;
+    }
+    in_set_[pitch] = false;
+    std::size_t w = 0;
+    for (std::size_t i = 0; i < set_count_; ++i) {
+        if (set_[i].pitch != pitch) {
+            set_[w++] = set_[i];
+        }
+    }
+    set_count_ = w;
+}
+
+void ArpMidiEffect::build() noexcept
+{
+    std::array<Entry, 128> base{};
+    const std::size_t n = set_count_;
+    std::copy_n(set_.begin(), n, base.begin());
+    if (mode_ != as_played) {
+        for (std::size_t i = 1; i < n; ++i) { // insertion sort: a handful of notes
+            const Entry e = base[i];
+            std::size_t j = i;
+            for (; j > 0 && base[j - 1].pitch > e.pitch; --j) {
+                base[j] = base[j - 1];
+            }
+            base[j] = e;
+        }
+    }
+    std::size_t len = 0;
+    for (int o = 0; o < octaves_; ++o) {
+        for (std::size_t i = 0; i < n; ++i) {
+            const int q = base[i].pitch + 12 * o;
+            if (q <= 127) {
+                seq_[len] = static_cast<std::uint8_t>(q);
+                seq_vel_[len] = base[i].velocity;
+                ++len;
+            }
+        }
+    }
+    up_len_ = len;
+    if (mode_ == down) {
+        std::reverse(seq_.begin(), seq_.begin() + static_cast<std::ptrdiff_t>(len));
+        std::reverse(seq_vel_.begin(), seq_vel_.begin() + static_cast<std::ptrdiff_t>(len));
+    } else if (mode_ == up_down && up_len_ > 1) {
+        for (std::size_t i = up_len_ - 2; i >= 1; --i) {
+            seq_[len] = seq_[i];
+            seq_vel_[len] = seq_vel_[i];
+            ++len;
+        }
+    }
+    seq_len_ = len;
+}
+
+double ArpMidiEffect::step_beat(std::int64_t s) const noexcept
+{
+    double b = static_cast<double>(s) * step_len_;
+    if ((s & 1) != 0) {
+        b += (2.0 * static_cast<double>(swing_) - 1.0) * step_len_;
+    }
+    return b;
+}
+
+std::int64_t ArpMidiEffect::step_frame(std::int64_t s, const MidiFxTime& time, std::int64_t& wake) const noexcept
+{
+    const double b = step_beat(s);
+    const double whole = std::floor(b + beat_epsilon);
+    double frac = b - whole;
+    if (frac < beat_epsilon) {
+        frac = 0.0;
+    }
+    const auto beat = static_cast<std::int64_t>(whole);
+    const std::int64_t len = std::max<std::int64_t>(std::llround(time.beat_frames), 1);
+    const std::int64_t boundary = time.now + time.frames_to_next_beat; // the frame of beat time.next_beat
+    const auto into = [&] { return static_cast<std::int64_t>(std::ceil(frac * static_cast<double>(len) - 1e-6)); };
+    if (beat < time.next_beat) { // in the beat in progress (exact), or past
+        return boundary - (time.next_beat - beat) * len + into();
+    }
+    if (beat == time.next_beat && frac == 0.0) {
+        return boundary;
+    }
+    // Inside a beat not yet begun: its length is known once it has begun
+    // (a tempo change waits for a beat boundary). Look again just after
+    // the next boundary.
+    wake = boundary + 1;
+    return unplaced;
+}
+
+std::int64_t ArpMidiEffect::first_step(const MidiFxTime& time) const noexcept
+{
+    auto s = static_cast<std::int64_t>(std::floor(time.grid_beat / step_len_)) - 2;
+    for (int i = 0; i < 8; ++i, ++s) {
+        std::int64_t wake = 0;
+        const std::int64_t f = step_frame(s, time, wake);
+        if (f == unplaced || f >= time.now) {
+            return s;
+        }
+    }
+    return s;
+}
+
+void ArpMidiEffect::end_sounding(MidiNoteOut& out) noexcept
+{
+    if (sounding_ >= 0) {
+        out.push(MidiNote{static_cast<std::uint8_t>(sounding_), 0.0f, false});
+    }
+    sounding_ = -1;
+    off_due_ = midi_fx_never;
+}
+
+void ArpMidiEffect::play_step(std::int64_t frame, const MidiFxTime& time, MidiNoteOut& out) noexcept
+{
+    end_sounding(out);
+    if (!latch_ && set_count_ > down_count_) { // LATCH off: the notes no longer held go now
+        std::size_t w = 0;
+        for (std::size_t i = 0; i < set_count_; ++i) {
+            if (down_[set_[i].pitch] > 0) {
+                set_[w++] = set_[i];
+            } else {
+                in_set_[set_[i].pitch] = false;
+            }
+        }
+        set_count_ = w;
+        build();
+    }
+    if (set_count_ == 0 || seq_len_ == 0) {
+        running_ = false;
+        pos_ = 0;
+        out.push_step(MidiFxStep{}); // stopped
+        return;
+    }
+    std::size_t idx = 0;
+    if (mode_ == random) {
+        idx = static_cast<std::size_t>(next_random(rng_) % up_len_);
+    } else {
+        idx = pos_ % seq_len_;
+        pos_ = idx + 1;
+    }
+    const std::uint8_t pitch = seq_[idx];
+    const float velocity = seq_vel_[idx];
+    out.push(MidiNote{pitch, velocity, true});
+    sounding_ = pitch;
+    if (gate_ < 1.0f) {
+        std::int64_t wake = 0;
+        const std::int64_t next = step_frame(step_ + 1, time, wake);
+        const double length = next != unplaced ? static_cast<double>(next - frame)
+                                         : (step_beat(step_ + 1) - step_beat(step_)) * time.beat_frames;
+        off_due_ = frame + std::max<std::int64_t>(std::llround(static_cast<double>(gate_) * length), 1);
+    } // gate 1: legato, ended by the next step
+    MidiFxStep s;
+    s.index = static_cast<std::uint16_t>(idx);
+    s.count = static_cast<std::uint16_t>(seq_len_);
+    s.pitch = pitch;
+    s.velocity = static_cast<std::uint8_t>(std::clamp(std::lround(velocity * 127.0f), 1L, 127L));
+    s.playing = true;
+    out.push_step(s);
+}
+
+void ArpMidiEffect::note(const MidiNote& in, const MidiFxTime& time, MidiNoteOut& out) noexcept
+{
+    const std::uint8_t p = in.pitch & 127u;
+    if (in.on) {
+        if (latch_ && down_count_ == 0 && set_count_ > 0) { // after all keys were up: replace
+            for (std::size_t i = 0; i < set_count_; ++i) {
+                in_set_[set_[i].pitch] = false;
+            }
+            set_count_ = 0;
+        }
+        if (set_count_ == 0) {
+            pos_ = 0; // a new pattern from its start
+        }
+        if (down_[p]++ == 0) {
+            ++down_count_;
+        }
+        if (down_[p] == 0) { // 255 notes on one key: keep it down
+            down_[p] = 255;
+        }
+        add(p, in.velocity);
+        build();
+        if (!running_) {
+            running_ = true;
+            regrid_ = true;
+        }
+    } else {
+        if (down_[p] == 0) {
+            return; // not ours
+        }
+        if (--down_[p] == 0) {
+            --down_count_;
+            if (!latch_) {
+                remove(p);
+                build();
+            }
+        }
+    }
+    advance(time, out);
+}
+
+void ArpMidiEffect::advance(const MidiFxTime& time, MidiNoteOut& out) noexcept
+{
+    const std::int64_t now = time.now;
+    if (regrid_) {
+        regrid_ = false;
+        if (running_) {
+            step_ = first_step(time);
+        }
+    }
+    if (sounding_ >= 0 && off_due_ <= now) {
+        end_sounding(out);
+    }
+    if (running_) {
+        std::int64_t wake = 0;
+        const std::int64_t f = step_frame(step_, time, wake);
+        if (f != unplaced && f <= now) {
+            play_step(f, time, out);
+            ++step_;
+            const std::int64_t g = step_frame(step_, time, wake);
+            if (g != unplaced && g <= now) { // the clock jumped: the next step from now on
+                step_ = first_step(time);
+                if (step_frame(step_, time, wake) == now) {
+                    ++step_;
+                }
+            }
+        }
+    }
+    update_next(time);
+}
+
+void ArpMidiEffect::update_next(const MidiFxTime& time) noexcept
+{
+    std::int64_t next = sounding_ >= 0 ? off_due_ : midi_fx_never;
+    if (running_) {
+        std::int64_t wake = midi_fx_never;
+        const std::int64_t f = step_frame(step_, time, wake);
+        next = std::min(next, f != unplaced ? f : wake);
+    }
+    next_due_ = next;
+}
+
+const char* midi_fx_type_name(MidiFxType t) noexcept
+{
+    switch (t) {
+    case MidiFxType::pass_through: return "TEST";
+    case MidiFxType::arp: return "ARP";
+    case MidiFxType::none: break;
+    }
+    return "";
+}
+
 std::unique_ptr<MidiEffect> make_midi_effect(MidiFxType type)
 {
     switch (type) {
     case MidiFxType::pass_through:
         return std::make_unique<PassThroughMidiEffect>();
+    case MidiFxType::arp:
+        return std::make_unique<ArpMidiEffect>();
     case MidiFxType::none:
         break;
     }
     return nullptr;
 }
 
-MidiFxParams default_midi_fx_params(MidiFxType /*type*/) noexcept
+MidiFxParams default_midi_fx_params(MidiFxType type) noexcept
 {
+    if (type == MidiFxType::arp) {
+        return ArpMidiEffect::defaults();
+    }
     return MidiFxParams{}; // the test effect: no transpose, no delay
 }
 
@@ -335,13 +740,24 @@ void MidiFxChain::sync(const MidiFxTime& time, MidiNoteSink& sink) noexcept
     resync_ = false;
     const MidiFxChainSnapshot* replaced = nullptr;
     const MidiFxChainSnapshot* snap = exchange_.acquire_keeping_replaced(replaced);
+    snap_ = snap;
+
+    // BYPASS turning on pauses the effects that leave; turning off resumes
+    // the ones that join (issue #55: a latched arp keeps its notes).
+    const bool bypass = bypass_.load(std::memory_order_relaxed);
+    const bool pausing = bypass && !bypass_run_;
+    const bool resuming = !bypass && bypass_run_;
+    bypass_run_ = bypass;
 
     // The running chain now: the ON effects in slot order (none under BYPASS).
     Units next{};
+    std::array<std::uint8_t, midi_fx_slot_count> next_slot{};
     std::size_t n = 0;
-    if (snap != nullptr && !bypass_.load(std::memory_order_relaxed)) {
-        for (const auto& u : snap->slots) {
+    if (snap != nullptr && !bypass) {
+        for (std::size_t s = 0; s < midi_fx_slot_count; ++s) {
+            const auto& u = snap->slots[s];
             if (u && u->on.load(std::memory_order_relaxed)) {
+                next_slot[n] = static_cast<std::uint8_t>(s);
                 next[n++] = u.get();
             }
         }
@@ -367,17 +783,31 @@ void MidiFxChain::sync(const MidiFxTime& time, MidiNoteSink& sink) noexcept
                 sink.midi_fx_out(MidiNote{static_cast<std::uint8_t>(p), 0.0f, false}, time.now);
             }
         }
-        // 2. The old effects from k on forget, and so do the new ones.
+        // 2. The old effects from k on forget (or pause, for BYPASS), and
+        //    so do the new ones (or resume).
         for (std::size_t i = k; i < count_; ++i) {
-            run_[i]->effect->reset();
+            MidiEffect& e = *run_[i]->effect;
+            if (e.stepping()) {
+                sink.midi_fx_step(run_slot_[i], MidiFxStep{}, time.now); // its step strip goes dark
+            }
+            if (pausing) {
+                e.pause();
+            } else {
+                e.reset();
+            }
         }
         for (std::size_t b = k + 1; b < held_.size(); ++b) {
             held_[b].clear();
         }
         run_ = next;
+        run_slot_ = next_slot;
         count_ = n;
         for (std::size_t i = k; i < count_; ++i) {
-            run_[i]->effect->reset();
+            if (resuming) {
+                run_[i]->effect->resume();
+            } else {
+                run_[i]->effect->reset();
+            }
         }
         // 3. The notes held going into k, through the new chain from there.
         const Held& into = held_[k];
@@ -386,6 +816,8 @@ void MidiFxChain::sync(const MidiFxTime& time, MidiNoteSink& sink) noexcept
                 deliver(k, MidiNote{static_cast<std::uint8_t>(p), into.velocity[p], true}, time, sink);
             }
         }
+    } else {
+        run_slot_ = next_slot; // the same effects, maybe in other slots
     }
     if (replaced != nullptr && !exchange_.retire(replaced)) {
         retiring_ = replaced;
@@ -433,6 +865,9 @@ void MidiFxChain::drain(std::size_t level, const MidiFxTime& time, MidiNoteSink&
     for (std::size_t i = 0; i < out.size(); ++i) {
         accept(level + 1, out[i], time, sink);
     }
+    for (std::size_t i = 0; i < out.step_count(); ++i) {
+        sink.midi_fx_step(run_slot_[level], out.step(i), time.now);
+    }
 }
 
 void MidiFxChain::advance(const MidiFxTime& time, MidiNoteSink& sink) noexcept
@@ -456,10 +891,23 @@ std::int64_t MidiFxChain::next_due() const noexcept
     return due;
 }
 
-void MidiFxChain::panic() noexcept
+void MidiFxChain::panic(MidiNoteSink* sink, std::int64_t now) noexcept
 {
-    for (std::size_t i = 0; i < count_; ++i) {
-        run_[i]->effect->panic();
+    // Every effect of the chain, running or not: a paused (BYPASSed) arp
+    // drops its latched notes too (ADR 0094: PANIC turns the latch off).
+    if (snap_ != nullptr) {
+        for (std::size_t s = 0; s < midi_fx_slot_count; ++s) {
+            if (const auto& u = snap_->slots[s]) {
+                if (sink != nullptr && u->effect->stepping()) {
+                    sink->midi_fx_step(s, MidiFxStep{}, now);
+                }
+                u->effect->panic();
+            }
+        }
+    } else {
+        for (std::size_t i = 0; i < count_; ++i) {
+            run_[i]->effect->panic();
+        }
     }
     for (Held& h : held_) {
         h.clear();

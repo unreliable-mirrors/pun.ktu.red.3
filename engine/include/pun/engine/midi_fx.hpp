@@ -28,7 +28,9 @@
 //
 // The running chain is the ON effects in slot order, or none under BYPASS
 // (or with no effect ON): then notes go straight to the instrument, exactly
-// as with no chain.
+// as with no chain. BYPASS pauses the effects instead of resetting them
+// (issue #55): MidiEffect::pause() / resume(), so a latched arp picks up its
+// notes again when BYPASS comes off.
 //
 // Note-off bookkeeping: the chain counts the notes held at every boundary
 // (its input, between effects, its output). When the running chain changes
@@ -65,9 +67,25 @@ inline constexpr std::int64_t midi_fx_never = std::numeric_limits<std::int64_t>:
 
 // The effect types. The arpeggiator, chorder and offset come with their own
 // issues; pass_through is the test effect.
-enum class MidiFxType : std::uint8_t { none, pass_through };
+enum class MidiFxType : std::uint8_t { none, pass_through, arp };
 
-[[nodiscard]] constexpr bool valid_midi_fx_type(MidiFxType t) noexcept { return t == MidiFxType::pass_through; }
+[[nodiscard]] constexpr bool valid_midi_fx_type(MidiFxType t) noexcept
+{
+    return t == MidiFxType::pass_through || t == MidiFxType::arp;
+}
+
+// "ARP", "TEST", or "" for none.
+[[nodiscard]] const char* midi_fx_type_name(MidiFxType t) noexcept;
+
+// A step an effect played (issue #55: the arpeggiator's step strip), for
+// the UI. `playing` false: the effect stopped stepping (nothing lit).
+struct MidiFxStep {
+    std::uint16_t index = 0;  // the step's place in the effect's pattern (0-based)
+    std::uint16_t count = 0;  // steps in the pattern
+    std::uint8_t pitch = 0;   // the note it played
+    std::uint8_t velocity = 0; // 1-127
+    bool playing = false;
+};
 
 struct MidiNote {
     std::uint8_t pitch = 0;
@@ -107,15 +125,32 @@ public:
         notes_[size_++] = n;
         return true;
     }
-    void clear() noexcept { size_ = 0; }
+    void clear() noexcept
+    {
+        size_ = 0;
+        step_count_ = 0;
+    }
     [[nodiscard]] std::size_t size() const noexcept { return size_; }
     [[nodiscard]] const MidiNote& operator[](std::size_t i) const noexcept { return notes_[i]; }
     [[nodiscard]] std::uint64_t dropped() const noexcept { return dropped_; }
+
+    // Steps played in this call, for the UI (a few per call; more are dropped).
+    static constexpr std::size_t step_capacity = 8;
+    void push_step(const MidiFxStep& s) noexcept
+    {
+        if (step_count_ < steps_.size()) {
+            steps_[step_count_++] = s;
+        }
+    }
+    [[nodiscard]] std::size_t step_count() const noexcept { return step_count_; }
+    [[nodiscard]] const MidiFxStep& step(std::size_t i) const noexcept { return steps_[i]; }
 
 private:
     std::array<MidiNote, midi_fx_out_capacity> notes_{};
     std::size_t size_ = 0;
     std::uint64_t dropped_ = 0;
+    std::array<MidiFxStep, step_capacity> steps_{};
+    std::size_t step_count_ = 0;
 };
 
 class MidiEffect {
@@ -137,6 +172,140 @@ public:
     virtual void advance(const MidiFxTime& /*time*/, MidiNoteOut& /*out*/) noexcept {}
     // The sample time of the earliest event held for later (midi_fx_never: none).
     [[nodiscard]] virtual std::int64_t next_due() const noexcept { return midi_fx_never; }
+    // BYPASS (issue #55, ADR 0059 "BYPASS pauses the latch"): the chain
+    // calls pause() instead of reset() on the effects that leave the running
+    // chain because BYPASS turned on, and resume() instead of reset() on
+    // those that join it because BYPASS turned off. Both emit nothing (the
+    // chain ends the notes the effect sent, and feeds the keys still held
+    // after resume()). An effect may keep across the pause what it should
+    // resume with (the arpeggiator: its latched notes); by default both are
+    // reset(). resume() on an effect that was not paused is reset().
+    virtual void pause() noexcept { reset(); }
+    virtual void resume() noexcept { reset(); }
+    // Stepping now (the chain tells the UI when a reset stops it).
+    [[nodiscard]] virtual bool stepping() const noexcept { return false; }
+};
+
+// The arpeggiator (issue #55, ADR 0059). Takes the notes in and plays them
+// one at a time, on the grid, as a pattern:
+//   mode      0 UP, 1 DOWN, 2 UP-DN, 3 RANDOM, 4 AS PLAYED;
+//   division  0..3: 1/4, 1/8, 1/16 (default), 1/32 (a quarter note is a grid beat);
+//   feel      0 straight (default), 1 triplet (x 2/3), 2 dotted (x 3/2);
+//   octaves   1 (default) .. 4;
+//   gate      0.01 .. 1 of the step (default 0.5); 1 is legato;
+//   swing     0.5 (default, straight) .. 0.75: every second step is late;
+//   latch     0 off (default), 1 on.
+// Note order with notes n (sorted by pitch, or in the order they were
+// played for AS PLAYED) over k octaves: U = n, n + 12, ... n + 12(k-1),
+// notes above 127 left out (C E G, 2 oct: C E G C' E' G').
+//   UP: U. DOWN: U reversed. AS PLAYED: U (played order).
+//   UP-DN: U, then U reversed without its ends: C E G C' E' G' E' C' G E
+//          (2N - 2 steps for N > 1; one note: just it).
+//   RANDOM: each step one of U, uniform, from a seeded xorshift (seed()).
+// Steps sit on the grid: step s at grid beat s x L (L the step's length in
+// beats), every odd step later by (2 swing - 1) x L. A note sounds from its
+// step's frame for gate x the step's length (to the next step at gate 1).
+// It starts at the first step on or after the first key, from the
+// pattern's start; notes joining or leaving keep the pattern's place.
+// Latch: see the ADR (keys after all were up replace, added keys join,
+// LATCH off stops at the next step).
+class ArpMidiEffect final : public MidiEffect {
+public:
+    enum Param : std::size_t { mode = 0, division = 1, feel = 2, octaves = 3, gate = 4, swing = 5, latch = 6 };
+    enum Mode : int { up = 0, down = 1, up_down = 2, random = 3, as_played = 4 };
+    static constexpr int mode_count = 5;
+    static constexpr int division_count = 4;
+    static constexpr int feel_count = 3;
+    static constexpr int max_octaves = 4;
+    static constexpr float min_gate = 0.01f;
+    static constexpr float min_swing = 0.5f;
+    static constexpr float max_swing = 0.75f;
+    static constexpr std::size_t max_pattern = 128 * max_octaves * 2;
+    static constexpr std::uint64_t default_seed = 0x9E3779B97F4A7C15ull;
+
+    // A step's length in grid beats (quarter notes).
+    [[nodiscard]] static double step_beats(int division_index, int feel_index) noexcept;
+    // "1/16", "1/16T", "1/16D".
+    [[nodiscard]] static const char* division_name(int division_index, int feel_index) noexcept;
+    // "UP", "DOWN", "UP-DN", "RANDOM", "AS PLAYED".
+    [[nodiscard]] static const char* mode_name(int mode_index) noexcept;
+    [[nodiscard]] static MidiFxParams defaults() noexcept;
+
+    ArpMidiEffect() noexcept { reset(); }
+    void reset() noexcept override;
+    void panic() noexcept override { reset(); }
+    void pause() noexcept override;
+    void resume() noexcept override;
+    void set_params(const MidiFxParams& params) noexcept override;
+    void note(const MidiNote& in, const MidiFxTime& time, MidiNoteOut& out) noexcept override;
+    void advance(const MidiFxTime& time, MidiNoteOut& out) noexcept override;
+    [[nodiscard]] std::int64_t next_due() const noexcept override { return next_due_; }
+    [[nodiscard]] bool stepping() const noexcept override { return running_; }
+
+    // The RANDOM sequence's seed, from the next reset() on (and now).
+    void seed(std::uint64_t s) noexcept
+    {
+        seed_ = s != 0 ? s : default_seed;
+        rng_ = seed_;
+    }
+    // Tests and UI: the notes it plays (in pattern order) and their count.
+    [[nodiscard]] std::size_t pattern_size() const noexcept { return seq_len_; }
+    [[nodiscard]] std::uint8_t pattern(std::size_t i) const noexcept { return i < seq_len_ ? seq_[i] : 0; }
+    [[nodiscard]] std::size_t notes_held() const noexcept { return set_count_; }
+    [[nodiscard]] bool paused() const noexcept { return paused_; }
+
+private:
+    struct Entry {
+        std::uint8_t pitch = 0;
+        float velocity = 0.0f;
+    };
+    // The frame of step `s` if it can be placed exactly now, else unplaced (it
+    // lies past the grid's next beat boundary: `wake` is where to look again).
+    [[nodiscard]] std::int64_t step_frame(std::int64_t s, const MidiFxTime& time, std::int64_t& wake) const noexcept;
+    [[nodiscard]] double step_beat(std::int64_t s) const noexcept;
+    [[nodiscard]] std::int64_t first_step(const MidiFxTime& time) const noexcept;
+    void play_step(std::int64_t frame, const MidiFxTime& time, MidiNoteOut& out) noexcept;
+    void end_sounding(MidiNoteOut& out) noexcept;
+    void add(std::uint8_t pitch, float velocity) noexcept;
+    void remove(std::uint8_t pitch) noexcept;
+    void build() noexcept;
+    void update_next(const MidiFxTime& time) noexcept;
+
+    // Parameters.
+    int mode_ = up;
+    int division_ = 2;
+    int feel_ = 0;
+    int octaves_ = 1;
+    float gate_ = 0.5f;
+    float swing_ = 0.5f;
+    bool latch_ = false;
+    double step_len_ = 0.25; // beats
+
+    // Notes: the arp's set (played order) and the keys down.
+    std::array<Entry, 128> set_{};
+    std::size_t set_count_ = 0;
+    std::array<bool, 128> in_set_{};
+    std::array<std::uint8_t, 128> down_{}; // per key: note ons not yet off
+    std::size_t down_count_ = 0;
+
+    // The pattern.
+    std::array<std::uint8_t, max_pattern> seq_{};
+    std::array<float, max_pattern> seq_vel_{};
+    std::size_t seq_len_ = 0;
+    std::size_t up_len_ = 0; // U's length (RANDOM picks from it)
+    bool dirty_ = false;
+
+    // Stepping.
+    bool running_ = false;
+    bool regrid_ = false;     // find the next step again at the next advance
+    std::int64_t step_ = 0;   // the next step's index on the grid
+    std::size_t pos_ = 0;     // the next step's place in the pattern
+    int sounding_ = -1;       // the pitch sounding, -1: none
+    std::int64_t off_due_ = midi_fx_never;
+    std::int64_t next_due_ = midi_fx_never;
+    bool paused_ = false;
+    std::uint64_t seed_ = default_seed;
+    std::uint64_t rng_ = default_seed;
 };
 
 // The test effect: each note out as it came in, transposed by `transpose`
@@ -222,6 +391,8 @@ struct MidiFxChainStatus {
 class MidiNoteSink {
 public:
     virtual void midi_fx_out(const MidiNote& note, std::int64_t now) noexcept = 0;
+    // A step the effect in `slot` played (or its stop), for the UI (issue #55).
+    virtual void midi_fx_step(std::size_t /*slot*/, const MidiFxStep& /*step*/, std::int64_t /*now*/) noexcept {}
 
 protected:
     ~MidiNoteSink() = default;
@@ -273,8 +444,10 @@ public:
     // The earliest pending event of the running chain (midi_fx_never: none).
     [[nodiscard]] std::int64_t next_due() const noexcept;
     // PANIC: every effect's panic(), every held note forgotten (no note
-    // offs: the engine releases every voice).
-    void panic() noexcept;
+    // offs: the engine releases every voice). The effects not running
+    // (OFF, or paused under BYPASS: a latched arp) get panic() too. With a
+    // sink, an effect that was stepping says it stopped (midi_fx_step).
+    void panic(MidiNoteSink* sink = nullptr, std::int64_t now = 0) noexcept;
     // Effects running (0: notes go straight through).
     [[nodiscard]] std::size_t running() const noexcept { return count_; }
     // Notes held at a boundary (0: the input, running(): the output), per
@@ -326,6 +499,9 @@ private:
     bool resync_ = true;              // look again at the next sync() (prepare(), a retire that waited)
     const MidiFxChainSnapshot* retiring_ = nullptr; // replaced, waiting for room in the retire queue
     Units run_{};                     // the running chain
+    std::array<std::uint8_t, midi_fx_slot_count> run_slot_{}; // ... and each one's slot
+    bool bypass_run_ = false;         // BYPASS as last taken up
+    const MidiFxChainSnapshot* snap_ = nullptr; // the snapshot taken up last
     std::size_t count_ = 0;
     std::array<Held, midi_fx_slot_count + 1> held_{};
     std::array<MidiNoteOut, midi_fx_slot_count> out_{};

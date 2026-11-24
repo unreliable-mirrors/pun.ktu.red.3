@@ -1408,7 +1408,7 @@ private:
     void hush_step(std::uint32_t frames) noexcept;
     // MIDI FX (issue #54): each track's chain drops its held notes and
     // pending events, and its effects their latch.
-    void midi_fx_panic() noexcept;
+    void midi_fx_panic(std::int64_t now) noexcept;
     void post_meters() noexcept;
     // Audio thread: listen buffers, track levels.
     void listen(const ListenSet* set, const float* const* inputs, std::uint32_t in_channels,
@@ -1517,6 +1517,7 @@ private:
         Engine* engine = nullptr;
         std::uint32_t track = 0;
         void midi_fx_out(const MidiNote& note, std::int64_t now) noexcept override;
+        void midi_fx_step(std::size_t slot, const MidiFxStep& step, std::int64_t now) noexcept override; // issue #55
     };
     std::vector<std::unique_ptr<MidiFxChain>> midi_fx_;
     std::vector<TrackNoteSink> midi_sinks_;
