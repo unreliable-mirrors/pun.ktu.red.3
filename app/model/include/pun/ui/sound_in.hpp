@@ -134,8 +134,7 @@ private:
 // ---------------------------------------------------------------------------
 // Text
 
-// C3 = 60 (0021, 0034): "A2", "C#3".
-[[nodiscard]] std::string root_name(int note);
+// Roots are named with note_name (C3 = 60, 0021, 0034; issue #94).
 // "ROOT A2 +06 CT (DETECTED)", "ROOT UNKNOWN: PLAYS ON C3", "ROOT D3 -12 CT (BY HAND)".
 [[nodiscard]] std::string root_text(const TrackView& track);
 // A peak as the meter's numbers: "-12.3", "-INF", "+0.4" (over 0 dB).

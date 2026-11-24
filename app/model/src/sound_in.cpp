@@ -1,6 +1,7 @@
 #include <pun/ui/sound_in.hpp>
 
 #include <pun/engine/take.hpp>
+#include <pun/ui/note_name.hpp>
 #include <pun/ui/tracks_row.hpp>
 
 #include <algorithm>
@@ -178,13 +179,6 @@ void SoundIn::force(std::size_t track, SoundInPhase phase, LoadInfo info, std::s
 // ---------------------------------------------------------------------------
 // Text
 
-std::string root_name(int note)
-{
-    static const char* const names[] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
-    note = std::clamp(note, 0, 127);
-    return std::string(names[note % 12]) + std::to_string(note / 12 - 2); // C3 = 60
-}
-
 std::string root_text(const TrackView& t)
 {
     if (t.root_origin == engine::RootOrigin::unknown) {
@@ -195,7 +189,7 @@ std::string root_text(const TrackView& t)
     const int cents = static_cast<int>(std::lround(t.root_cents));
     char c[16];
     std::snprintf(c, sizeof c, "%+03d", cents);
-    std::string s = "ROOT " + root_name(t.root_note) + " " + c + " CT";
+    std::string s = "ROOT " + note_name(t.root_note) + " " + c + " CT";
     switch (t.root_origin) {
     case engine::RootOrigin::detected: s += " (DETECTED)"; break;
     case engine::RootOrigin::by_hand: s += " (BY HAND)"; break;
@@ -271,7 +265,7 @@ std::vector<ChecklistStep> checklist(const SoundInTrack& s, const TrackView& tra
     }
     }
     steps.push_back({key_done ? StepMark::done : StepMark::running,
-                     key_done ? (track.root_origin == engine::RootOrigin::unknown ? "KEY: UNKNOWN" : "KEY: " + root_name(track.root_note))
+                     key_done ? (track.root_origin == engine::RootOrigin::unknown ? "KEY: UNKNOWN" : "KEY: " + note_name(track.root_note))
                               : "KEY"});
     return steps;
 }

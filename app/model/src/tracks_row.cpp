@@ -1,5 +1,6 @@
 #include <pun/ui/tracks_row.hpp>
 
+#include <pun/ui/note_name.hpp>
 #include <pun/ui/top_bar.hpp>
 
 #include <algorithm>

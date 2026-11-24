@@ -264,8 +264,8 @@ TEST_CASE("sound in: the state line by source, the take lengths, the root and le
     lengths.effective = 1;
     CHECK(pun::ui::sound_in_text(t, v, lengths, 2).stop_line == "KEEP LAST 1 BAR");
 
-    CHECK(pun::ui::root_name(60) == "C3"); // 0021
-    CHECK(pun::ui::root_name(57) == "A2"); // 220 Hz
+    CHECK(pun::ui::note_name(60) == "C3"); // 0021
+    CHECK(pun::ui::note_name(57) == "A2"); // 220 Hz
     v.root_origin = pun::engine::RootOrigin::unknown;
     CHECK(pun::ui::root_text(v) == "ROOT UNKNOWN: PLAYS ON C3");
     v.root_origin = pun::engine::RootOrigin::by_hand;

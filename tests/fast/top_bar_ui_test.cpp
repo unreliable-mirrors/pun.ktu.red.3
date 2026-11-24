@@ -167,7 +167,7 @@ TEST_CASE("top bar: parts act on the press, never take focus; a typed tempo hand
         CHECK(model.state().transport.tempo_bpm == 98.0);
         CHECK(juce::Component::getCurrentlyFocusedComponent() == &host);
 
-        // The instrument keys play again at once: A is C4.
+        // The instrument keys play again at once: A is C3 (60).
         down.clear();
         down.insert('A');
         CHECK(peer->handleKeyPress(juce::KeyPress('A')));

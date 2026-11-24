@@ -6,7 +6,10 @@
 #include <pun/engine/engine.hpp>
 #include <pun/engine/input_mapping.hpp>
 #include <pun/ui/cpu_monitor.hpp>
+#include <pun/ui/note_name.hpp>
+#include <pun/ui/sound_in.hpp>
 #include <pun/ui/top_bar.hpp>
+#include <pun/ui/tracks_row.hpp>
 #include <pun/ui/view_model.hpp>
 
 #include <catch2/catch_approx.hpp>
@@ -193,9 +196,9 @@ TEST_CASE("top bar: the KEYS readout shows the notes held at the input, the octa
     CHECK(view.velocity == 0);
     CHECK(view.octave == 0);
 
-    press("key:D", 1.0f, 1);             // E4 = 64, computer
-    press("midi:ch1:note:48", 0.5f, 2);  // C3, MIDI
-    press("midi:ch1:note:64", 0.25f, 2); // E4 from MIDI too
+    press("key:D", 1.0f, 1);             // E3 = 64, computer
+    press("midi:ch1:note:48", 0.5f, 2);  // C2, MIDI
+    press("midi:ch1:note:64", 0.25f, 2); // E3 from MIDI too
     view = pun::ui::keys_view(mapper);
     REQUIRE(view.chips.size() == 2);
     CHECK(view.chips[0] == pun::ui::KeyChip{48, false}); // sorted, outlined
@@ -206,9 +209,9 @@ TEST_CASE("top bar: the KEYS readout shows the notes held at the input, the octa
     up.source = 1;
     mapper.handle(up, out);
     CHECK(pun::ui::keys_view(mapper).octave == 1);
-    CHECK(pun::ui::note_name(60) == "C4");
-    CHECK(pun::ui::note_name(61) == "C#4");
-    CHECK(pun::ui::note_name(21) == "A0");
+    CHECK(pun::ui::note_name(60) == "C3"); // C3 = 60 (ADR 0021, #94)
+    CHECK(pun::ui::note_name(61) == "C#3");
+    CHECK(pun::ui::note_name(21) == "A-1");
 }
 
 TEST_CASE("top bar: the message slot keeps the newest line until an action or a tap")
@@ -472,4 +475,29 @@ TEST_CASE("view model: callbacks over budget and driver xruns raise the CPU alar
     (void)model.update(2300.0);
     CHECK(cpu.monitor.level() == CpuLevel::alarm);
     CHECK(cpu.worst == Catch::Approx(1.2f)); // the second 1000-2300 had the 1.2 overrun
+}
+
+TEST_CASE("note names: every place on screen names MIDI 60 C3 (ADR 0021)", "[ui][notes]")
+{
+    // The one function (issue #94): KEYS chips, the TRACKS IDLE line and
+    // SOUND IN's root all go through it.
+    CHECK(pun::ui::note_name(60) == "C3");
+    CHECK(pun::ui::note_name(69) == "A3");
+    CHECK(pun::ui::note_name(0) == "C-2");
+    CHECK(pun::ui::note_name(127) == "G8");
+    CHECK(pun::ui::note_name(-5) == "C-2"); // clamped
+    CHECK(pun::ui::note_name(200) == "G8");
+
+    // TRACKS: a kept sound's cell idles with its root.
+    pun::ui::TrackView t;
+    t.has_sound = true;
+    t.root_note = 60;
+    pun::ui::CellContext ctx;
+    ctx.input_channels = 2;
+    CHECK(pun::ui::cell_look(t, ctx).state == "IDLE C3");
+
+    // SOUND IN: the root line.
+    t.root_origin = pun::engine::RootOrigin::detected;
+    t.root_cents = 0.0f;
+    CHECK(pun::ui::root_text(t) == "ROOT C3 +00 CT (DETECTED)");
 }

@@ -228,7 +228,7 @@ TEST_CASE("tracks row: taps select the engine's track, + ADD, MUTE MODE, the edi
         CHECK_FALSE(row.strip_open()); // Enter in Name closes the strip
         CHECK(row.track_list().name(3) == "BASS");
         CHECK(juce::Component::getCurrentlyFocusedComponent() == &host);
-        // The instrument keys play again at once: A is C4.
+        // The instrument keys play again at once: A is C3 (60).
         down.clear();
         down.insert('A');
         CHECK(peer->handleKeyPress(juce::KeyPress('A')));

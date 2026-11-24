@@ -2,6 +2,7 @@
 
 #include <pun/engine/input_mapping.hpp>
 #include <pun/engine/sound_shape.hpp>
+#include <pun/ui/note_name.hpp>
 #include <pun/platform/test_tone.hpp>
 
 #include <algorithm>
@@ -38,14 +39,14 @@ juce::StringArray active_input_names(juce::AudioDeviceManager& manager)
     return names;
 }
 
-// Note names with C3 = 60 (ADR 0021, issue #12).
+// Note names with C3 = 60 (ADR 0021): ui::note_name, the one convention on
+// screen (issue #94); "-" for no note.
 juce::String note_name(int note)
 {
-    static const char* const names[] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
     if (note < 0 || note > 127) {
         return "-";
     }
-    return juce::String(names[note % 12]) + juce::String(note / 12 - 2);
+    return juce::String(ui::note_name(note));
 }
 
 juce::String describe(const engine::ControlEvent& e)
@@ -1754,9 +1755,8 @@ void DeviceSetupComponent::handle_event(const engine::Event& e)
     case engine::EventType::midi_fx_step: { // issue #55: the edited arp's step, as it plays
         const auto& s = e.payload.midi_fx_step;
         if (s.track == static_cast<std::uint8_t>(track_.getSelectedId() - 1) && s.slot == midi_fx_edit_slot_) {
-            static const char* const names[] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
             arp_step_.setText(s.playing ? "STEP " + juce::String(s.step + 1) + "/" + juce::String(s.steps) + "  " +
-                                              names[s.pitch % 12] + juce::String(s.pitch / 12 - 2)
+                                              note_name(s.pitch)
                                         : juce::String("STOPPED"),
                               juce::dontSendNotification);
         }

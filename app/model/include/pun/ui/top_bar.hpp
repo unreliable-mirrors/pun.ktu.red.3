@@ -22,6 +22,7 @@
 #include <pun/engine/control_event.hpp>
 #include <pun/engine/input_mapping.hpp>
 #include <pun/ui/frame_layout.hpp>
+#include <pun/ui/note_name.hpp>
 
 #include <array>
 #include <cstddef>
@@ -107,8 +108,7 @@ struct KeysView {
 // the last velocity. Computer keys are the controls named `key:...`.
 [[nodiscard]] KeysView keys_view(const engine::InputMapper& mapper);
 
-// C4 = 60 (the default mapping's key A, ADR 0020); sharps as "C#".
-[[nodiscard]] std::string note_name(int note);
+// Chips are named with note_name (C3 = 60, issue #94).
 
 // ---------------------------------------------------------------------------
 // The message slot (0070): one line, the newest wins. A red square means

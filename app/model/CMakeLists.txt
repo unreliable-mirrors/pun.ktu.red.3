@@ -8,6 +8,7 @@ add_library(ui_model STATIC
     src/controls.cpp
     src/cpu_monitor.cpp
     src/frame_layout.cpp
+    src/note_name.cpp
     src/switcher.cpp
     src/sound_in.cpp
     src/top_bar.cpp

@@ -242,7 +242,7 @@ TEST_CASE("tracks row: each cell state reads by shape, from the track's engine s
     t.root_note = 66;
     l = pun::ui::cell_look(t, ctx);
     REQUIRE(l.frame == CellFrame::solid);
-    REQUIRE(l.state == "IDLE F#4");
+    REQUIRE(l.state == "IDLE F#3"); // C3 = 60 (#94)
     REQUIRE_FALSE(l.meter_source);
     REQUIRE(l.meter_lit == 0);
     t.key_analyzing = true;

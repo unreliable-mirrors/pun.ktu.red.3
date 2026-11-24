@@ -148,13 +148,6 @@ KeysView keys_view(const engine::InputMapper& mapper)
     return view;
 }
 
-std::string note_name(int note)
-{
-    static const char* const names[] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
-    note = std::clamp(note, 0, 127);
-    return std::string(names[note % 12]) + std::to_string(note / 12 - 1);
-}
-
 // ---------------------------------------------------------------------------
 // Messages
 
