@@ -261,7 +261,13 @@ ClipEditResult Engine::undo_clip(ClipId clip)
         if (original != nullptr) {
             std::optional<ClipHistoryStep> step = clip_history_.take_undo(clip);
             if (step->scene != no_scene) {
-                // Copied for a scene slot (issue #58): the slot points back.
+                // Copied for a scene slot (issue #58): the slot points back, and
+                // the track playing the copy from that scene with it (issue #59).
+                if (plays_from_scene(step->track, step->scene, clip) &&
+                    !repoint(step->track, clip, original->id())) {
+                    clip_history_.untake_undo(clip, std::move(*step));
+                    return result(ClipEditStatus::busy, now);
+                }
                 (void)repoint_slot(step->scene, step->track, clip, original->id());
                 dropping_.push_back(clip);
                 (void)drop_unused_copies();

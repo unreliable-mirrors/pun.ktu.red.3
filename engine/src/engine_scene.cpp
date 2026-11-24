@@ -239,7 +239,17 @@ ClipEditResult Engine::edit_scene_clip_contents(SceneId scene, std::size_t track
     }
     const SceneSlot slot{scene, static_cast<std::uint32_t>(track)};
     ClipUsage usage = clip_usage(id);
-    if (clip_store_.linked(id) || !usage.used_besides(slot)) {
+    // The track playing this clip from this scene's launch (or waiting to,
+    // issue #59) goes with the slot: not another use, and moved to the copy.
+    const bool follows = plays_from_scene(track, scene, id);
+    bool other = false;
+    for (const std::uint32_t t : usage.tracks) {
+        other = other || !(follows && t == track);
+    }
+    for (const SceneSlot& u : usage.scenes) {
+        other = other || !(u == slot);
+    }
+    if (clip_store_.linked(id) || !other) {
         return edit_clip_contents(id, std::move(contents), continues_gesture); // in place
     }
     if (clip_recording(id)) {
@@ -258,10 +268,19 @@ ClipEditResult Engine::edit_scene_clip_contents(SceneId scene, std::size_t track
         return r;
     }
     // Copy on edit for this slot: the copy is published, then the slot
-    // repointed; every other use keeps the original.
+    // repointed, and the track playing it from this scene with it (a
+    // seamless repoint, ADR 0075); every other use keeps the original.
     const ClipId copy = clip_store_.duplicate(id, std::move(contents));
     if (copy == no_clip) {
         return {};
+    }
+    if (follows && !repoint(track, id, copy)) {
+        (void)clip_store_.remove(copy);
+        ClipEditResult r;
+        r.status = ClipEditStatus::busy;
+        r.version = before->version();
+        r.clip = id;
+        return r;
     }
     (void)repoint_slot(scene, track, id, copy);
     const std::shared_ptr<const Clip> made = clip_store_.get(copy);
@@ -272,10 +291,23 @@ ClipEditResult Engine::edit_scene_clip_contents(SceneId scene, std::size_t track
     r.clip = copy;
     r.original = id;
     r.copied = true;
+    if (follows) {
+        usage.tracks.erase(std::remove(usage.tracks.begin(), usage.tracks.end(), static_cast<std::uint32_t>(track)),
+                           usage.tracks.end());
+    }
     r.kept_by = std::move(usage.tracks);
     usage.scenes.erase(std::remove(usage.scenes.begin(), usage.scenes.end(), slot), usage.scenes.end());
     r.kept_in = std::move(usage.scenes);
     return r;
+}
+
+bool Engine::plays_from_scene(std::size_t track, SceneId scene, ClipId clip) const
+{
+    if (scene == no_scene || clip == no_clip || track >= players_.size()) {
+        return false;
+    }
+    const TrackClip tc = current_track_clip(track);
+    return (tc.playing == clip && tc.scene == scene) || (tc.pending == clip && tc.pending_scene == scene);
 }
 
 } // namespace pun::engine

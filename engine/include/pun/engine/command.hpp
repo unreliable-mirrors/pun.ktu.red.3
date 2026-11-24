@@ -28,6 +28,7 @@ enum class CommandType : std::uint8_t {
     rec,       // ● REC on a track: arm, stop at the bar line, stop at once, or disarm (issue #36)
     repoint_clip, // a track's clip id becomes another, seamlessly (shared clips, issue #39)
     panic,        // PANIC / PANIC HOLD (issue #53): every note off; HOLD also clears the tails
+    launch_scene, // launch a scene on every track, or STOP ALL, at one quantize point (issue #59)
 };
 
 enum class TransportAction : std::uint8_t {
@@ -119,6 +120,17 @@ struct PanicCommand {
     bool hold;
 };
 
+// Launch a scene (issue #59; engine.hpp): every track takes its slot at one
+// quantize point. scene 0 (no_scene): STOP ALL. `generation`: the scene
+// store's publish count (24 bits) when it was sent: a snapshot that new or
+// newer without the scene means it was deleted (the launch is cancelled);
+// an older one means it isn't there yet (the launch waits for it).
+struct LaunchSceneCommand {
+    std::uint32_t scene;            // SceneId; 0: STOP ALL
+    std::uint32_t generation : 24;
+    std::uint32_t quantize : 8;     // LaunchQuantize; project: the scene's own, else the project's
+};
+
 struct Command {
     CommandType type;
     // Sample-accurate timing (ADR 0003, 0016): delay in samples from the start
@@ -140,6 +152,7 @@ struct Command {
         RecCommand rec;
         RepointClipCommand repoint_clip;
         PanicCommand panic;
+        LaunchSceneCommand launch_scene;
     } payload;
 
     [[nodiscard]] static constexpr Command make_note_on(std::uint8_t note, float velocity,
@@ -220,6 +233,16 @@ struct Command {
     {
         Command c{CommandType::repoint_clip, 0, {}};
         c.payload.repoint_clip = RepointClipCommand{from, to & 0xFFFFFFu, track};
+        return c;
+    }
+
+    [[nodiscard]] static constexpr Command make_launch_scene(std::uint32_t scene, std::uint32_t generation,
+                                                             LaunchQuantize quantize = LaunchQuantize::project,
+                                                             std::uint32_t sample_offset = 0) noexcept
+    {
+        Command c{CommandType::launch_scene, sample_offset, {}};
+        c.payload.launch_scene =
+            LaunchSceneCommand{scene, generation & 0xFFFFFFu, static_cast<std::uint32_t>(quantize) & 0xFFu};
         return c;
     }
 

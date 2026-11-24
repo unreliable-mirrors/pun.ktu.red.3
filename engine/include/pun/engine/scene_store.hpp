@@ -40,7 +40,8 @@ inline constexpr std::size_t no_index = static_cast<std::size_t>(-1);
 // Immutable.
 class SceneSet {
 public:
-    explicit SceneSet(std::vector<std::shared_ptr<const Scene>> ordered);
+    // `generation`: the store's publish count when it was made (issue #59).
+    explicit SceneSet(std::vector<std::shared_ptr<const Scene>> ordered, std::uint32_t generation = 0);
 
     SceneSet(const SceneSet&) = delete;
     SceneSet& operator=(const SceneSet&) = delete;
@@ -55,10 +56,15 @@ public:
     [[nodiscard]] const Scene* find(SceneId id) const noexcept;
     // Its position in the order (no_index if none). No allocation.
     [[nodiscard]] std::size_t index_of(SceneId id) const noexcept;
+    // The store's publish count when this snapshot was made: a scene launch
+    // sent after publish N finds its scene in any snapshot of generation >= N
+    // unless it was deleted since (issue #59).
+    [[nodiscard]] std::uint32_t generation() const noexcept { return generation_; }
 
 private:
     std::vector<std::shared_ptr<const Scene>> ordered_;
     std::vector<std::pair<SceneId, std::uint32_t>> by_id_; // sorted by id: (id, index)
+    std::uint32_t generation_ = 0;
 };
 
 // The scene's length in bars (ADR 0074): its own, or for AUTO the longest
@@ -104,6 +110,8 @@ public:
     [[nodiscard]] const std::vector<SceneId>& order() const noexcept { return order_; }
     // The scene's position (no_index if none).
     [[nodiscard]] std::size_t index_of(SceneId id) const noexcept;
+    // How many snapshots were published (SceneSet::generation of the latest).
+    [[nodiscard]] std::uint32_t generation() const noexcept { return generation_; }
 
     // --- audio thread ---
 
@@ -124,6 +132,7 @@ private:
     std::map<SceneId, std::string> copy_base_; // a copy: the name its copies are named after
     std::vector<SceneId> order_;
     SceneId next_id_ = 1;
+    std::uint32_t generation_ = 0;
     SnapshotExchange<SceneSet> exchange_;
 };
 

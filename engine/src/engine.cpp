@@ -294,12 +294,21 @@ void Engine::prepare(double sample_rate, std::uint32_t max_block_size)
     for (std::size_t t = 0; t < players_.size(); ++t) {
         try_repoint(t, true);
     }
+    if (scene_playing_ != no_scene && !scene_pending_.active) { // the playing scene waits too (issue #59)
+        scene_pending_.active = true;
+        scene_pending_.resolved = true;
+        scene_pending_.scene = scene_playing_;
+        scene_pending_.quantize = LaunchQuantize::bar;
+    }
+    scene_playing_ = no_scene;
     for (ClipPlayer& p : players_) { // the voices are reset: every clip waits, and starts with the transport
         if (p.clip != no_clip && !p.pending) {
             p.pending = true;
             p.pending_phase = true;
             p.pending_clip = p.clip;
             p.pending_quantize = LaunchQuantize::bar;
+            p.follows = scene_pending_.active && scene_pending_.resolved && p.scene != no_scene &&
+                        p.scene == scene_pending_.scene;
         }
         p.clip = no_clip;
         p.started = false;
@@ -307,6 +316,7 @@ void Engine::prepare(double sample_rate, std::uint32_t max_block_size)
         p.step = -1;
     }
     count_players();
+    publish_scene_state();
     schedule_count_ = 0;
     sample_time_ = 0;
     sample_rate_ = sample_rate;
@@ -2093,6 +2103,9 @@ void Engine::apply(const Command& command, std::int64_t now) noexcept
         if (changed) {
             post_transport(now);
         }
+        if (changed && !clock_->state().playing) {
+            park_scene(now); // issue #59: the playing scene waits for the transport again
+        }
         if (changed && players_with_clip_ > 0 && !clock_->state().playing) {
             // STOP: every clip note off here; the clips start again with the transport.
             for (std::size_t t = 0; t < players_.size(); ++t) {
@@ -2129,6 +2142,9 @@ void Engine::apply(const Command& command, std::int64_t now) noexcept
         break;
     case CommandType::repoint_clip:
         repoint_command(command.payload.repoint_clip);
+        break;
+    case CommandType::launch_scene:
+        launch_scene_command(command.payload.launch_scene, now);
         break;
     case CommandType::panic:
         panic_now(command.payload.panic.hold, now);
@@ -2218,12 +2234,168 @@ bool Engine::launch_clip(std::size_t track, ClipId clip, LaunchQuantize quantize
     return push_command(Command::make_launch_clip(static_cast<std::uint8_t>(track), clip, quantize));
 }
 
+bool Engine::launch_scene(SceneId scene, LaunchQuantize quantize)
+{
+    const std::shared_ptr<const Scene> s = scene != no_scene ? scene_store_.get(scene) : nullptr;
+    if (s == nullptr) {
+        return false;
+    }
+    for (std::size_t t = 0; t < s->slot_count() && t < players_.size(); ++t) {
+        if (const std::vector<std::uint8_t> pitches = clip_pitches(clip_store_, s->slot(t)); !pitches.empty()) {
+            request_pitch_keys(t, pitches);
+        }
+    }
+    // The store's publish count now: the snapshot the audio thread needs.
+    return push_command(Command::make_launch_scene(scene, scene_store_.generation(), quantize));
+}
+
+bool Engine::stop_all(LaunchQuantize quantize)
+{
+    return push_command(Command::make_launch_scene(no_scene, 0, quantize));
+}
+
+SceneLaunchState Engine::scene_launch_state() const noexcept
+{
+    const std::uint64_t v = scene_state_.load(std::memory_order_acquire);
+    SceneLaunchState s;
+    s.playing = static_cast<SceneId>(v & 0xFFFFFFFFu);
+    const auto pending = static_cast<std::uint32_t>(v >> 32);
+    s.stop_pending = pending == stop_all_pending;
+    s.pending = s.stop_pending ? no_scene : pending;
+    return s;
+}
+
+void Engine::publish_scene_state() noexcept
+{
+    const std::uint32_t pending =
+        scene_pending_.active ? (scene_pending_.scene != no_scene ? scene_pending_.scene : stop_all_pending) : 0u;
+    scene_state_.store((static_cast<std::uint64_t>(pending) << 32) | scene_playing_, std::memory_order_release);
+}
+
+void Engine::post_scene(SceneId scene, SceneLaunchKind kind, LaunchQuantize quantize, std::int64_t now) noexcept
+{
+    post(Event::make_scene_launch(SceneLaunchEvent{scene, kind, static_cast<std::uint8_t>(quantize)}, now));
+}
+
+void Engine::launch_scene_command(const LaunchSceneCommand& c, std::int64_t now) noexcept
+{
+    ScenePending& sp = scene_pending_;
+    const SceneId scene = c.scene;
+    if (sp.active && sp.scene != scene) {
+        post_scene(sp.scene, SceneLaunchKind::cancelled, LaunchQuantize::project, now); // replaced
+    }
+    sp.active = true;
+    sp.resolved = false;
+    sp.scene = scene;
+    sp.generation = c.generation;
+    sp.quantize = static_cast<LaunchQuantize>(c.quantize);
+    resolve_scene_launch(now);
+    if (sp.active && !sp.resolved) {
+        // Its scene isn't in this block's snapshot yet: the tracks that
+        // followed the launch it replaced follow nothing meanwhile.
+        for (std::size_t t = 0; t < players_.size(); ++t) {
+            ClipPlayer& p = players_[t];
+            if (p.pending && p.follows) {
+                p.pending = false;
+                p.follows = false;
+                post_launch(t, p.pending_clip, ClipLaunchKind::cancelled, LaunchQuantize::project, now);
+            }
+        }
+        count_players();
+        publish_scene_state();
+    }
+}
+
+void Engine::resolve_scene_launch(std::int64_t now) noexcept
+{
+    ScenePending& sp = scene_pending_;
+    if (!sp.active || sp.resolved) {
+        return;
+    }
+    const Scene* s = nullptr;
+    if (sp.scene != no_scene) {
+        s = scenes_now_ != nullptr ? scenes_now_->find(sp.scene) : nullptr;
+        if (s == nullptr) {
+            // A snapshot as new as the command's (24-bit wrap) without it:
+            // deleted since. Older: not there yet, wait.
+            const bool new_enough =
+                scenes_now_ != nullptr && ((scenes_now_->generation() - sp.generation) & 0xFFFFFFu) < 0x800000u;
+            if (new_enough) {
+                sp.active = false;
+                post_scene(sp.scene, SceneLaunchKind::cancelled, LaunchQuantize::project, now);
+                count_players();
+                publish_scene_state();
+            }
+            return;
+        }
+    }
+    // The point: asked for, else the scene's own, else the project's.
+    LaunchQuantize q = sp.quantize;
+    if (q == LaunchQuantize::project || q > LaunchQuantize::immediate) {
+        q = s != nullptr ? s->contents().quantize : LaunchQuantize::project;
+        if (q == LaunchQuantize::project || q > LaunchQuantize::immediate) {
+            q = launch_quantize();
+        }
+    }
+    sp.quantize = q;
+    sp.resolved = true;
+    if (sp.scene == no_scene && scene_playing_ == no_scene) {
+        bool playing = false;
+        for (const ClipPlayer& p : players_) {
+            playing = playing || p.clip != no_clip;
+        }
+        if (!playing) {
+            // STOP ALL with nothing playing: every pending launch is cancelled,
+            // and there is nothing to wait for.
+            sp.active = false;
+            post_scene(no_scene, SceneLaunchKind::cancelled, LaunchQuantize::project, now);
+            for (std::size_t t = 0; t < players_.size(); ++t) {
+                launch(t, no_clip, q, false, now, true);
+            }
+            count_players();
+            publish_scene_state();
+            return;
+        }
+    }
+    post_scene(sp.scene, SceneLaunchKind::pending, q, now);
+    // Every track follows it: its slot's clip launches, an empty slot stops
+    // the track (with nothing playing: its own pending launch is cancelled).
+    for (std::size_t t = 0; t < players_.size(); ++t) {
+        const ClipId slot = s != nullptr && t < s->slot_count() ? s->slot(t) : no_clip;
+        launch(t, slot, q, false, now, true);
+    }
+    count_players();
+    publish_scene_state();
+}
+
+void Engine::park_scene(std::int64_t now) noexcept
+{
+    if (scene_playing_ == no_scene) {
+        return;
+    }
+    const SceneId was = scene_playing_;
+    scene_playing_ = no_scene;
+    post_scene(was, SceneLaunchKind::stopped, LaunchQuantize::project, now);
+    if (!scene_pending_.active) {
+        // It starts again with the transport, on its bar line; its tracks
+        // follow it (park_player).
+        scene_pending_.active = true;
+        scene_pending_.resolved = true;
+        scene_pending_.scene = was;
+        scene_pending_.quantize = LaunchQuantize::bar;
+        post_scene(was, SceneLaunchKind::pending, LaunchQuantize::bar, now);
+    }
+    count_players();
+    publish_scene_state();
+}
+
 void Engine::count_players() noexcept
 {
     std::uint32_t n = 0;
     for (const ClipPlayer& p : players_) {
         n += p.clip != no_clip || p.pending ? 1u : 0u;
     }
+    n += scene_pending_.active ? 1u : 0u; // a scene launch waits (issue #59): play_clips runs
     players_with_clip_ = n;
     // Called on every launch, stop, park and prepare(): the tracks' current clips change here.
     for (std::size_t t = 0; t < players_.size(); ++t) {
@@ -2237,9 +2409,14 @@ void Engine::publish_track_clip(std::size_t track) noexcept
     SharedTrackClip& s = track_clips_[track];
     const ClipId playing = p.clip != no_clip && p.started ? p.clip : no_clip;
     const ClipId pending = p.pending ? p.pending_clip : (p.clip != no_clip && !p.started ? p.clip : no_clip);
+    // The scene each came from (issue #59).
+    const SceneId scene = playing != no_clip ? p.scene : no_scene;
+    const SceneId pending_scene = p.pending ? (p.follows ? scene_pending_.scene : no_scene)
+                                            : (pending != no_clip ? p.scene : no_scene);
     if (s.playing.load(std::memory_order_relaxed) == playing && s.pending.load(std::memory_order_relaxed) == pending &&
         s.origin_beat.load(std::memory_order_relaxed) == p.origin_beat &&
-        s.repoints.load(std::memory_order_relaxed) == p.repoints_done) {
+        s.repoints.load(std::memory_order_relaxed) == p.repoints_done &&
+        s.scene.load(std::memory_order_relaxed) == scene && s.pending_scene.load(std::memory_order_relaxed) == pending_scene) {
         return; // unchanged
     }
     // Seqlock writer (one writer: never waits).
@@ -2250,6 +2427,8 @@ void Engine::publish_track_clip(std::size_t track) noexcept
     s.pending.store(pending, std::memory_order_relaxed);
     s.origin_beat.store(p.origin_beat, std::memory_order_relaxed);
     s.repoints.store(p.repoints_done, std::memory_order_relaxed);
+    s.scene.store(scene, std::memory_order_relaxed);
+    s.pending_scene.store(pending_scene, std::memory_order_relaxed);
     s.seq.store(seq + 2, std::memory_order_release);
 }
 
@@ -2270,6 +2449,8 @@ TrackClip Engine::track_clip(std::size_t track) const noexcept
         c.pending = s.pending.load(std::memory_order_relaxed);
         c.origin_beat = s.origin_beat.load(std::memory_order_relaxed);
         c.repoints = s.repoints.load(std::memory_order_relaxed);
+        c.scene = s.scene.load(std::memory_order_relaxed);
+        c.pending_scene = s.pending_scene.load(std::memory_order_relaxed);
         std::atomic_thread_fence(std::memory_order_acquire);
         if (s.seq.load(std::memory_order_relaxed) == before) {
             return c;
@@ -2404,10 +2585,12 @@ void Engine::post_launch(std::size_t track, ClipId clip, ClipLaunchKind kind, La
         ClipLaunchEvent{clip, static_cast<std::uint8_t>(track), kind, static_cast<std::uint8_t>(quantize)}, now));
 }
 
-void Engine::launch(std::size_t track, ClipId clip, LaunchQuantize quantize, bool phase, std::int64_t now) noexcept
+void Engine::launch(std::size_t track, ClipId clip, LaunchQuantize quantize, bool phase, std::int64_t now,
+                    bool follow) noexcept
 {
     ClipPlayer& p = players_[track];
     const auto cancel = [&] {
+        p.follows = false;
         if (p.pending) {
             p.pending = false;
             post_launch(track, p.pending_clip, ClipLaunchKind::cancelled, LaunchQuantize::project, now);
@@ -2434,6 +2617,7 @@ void Engine::launch(std::size_t track, ClipId clip, LaunchQuantize quantize, boo
     p.pending_phase = phase;
     p.pending_clip = clip;
     p.pending_quantize = quantize;
+    p.follows = follow; // a launch of this track alone takes it out of a pending scene (issue #59)
     count_players();
     post_launch(track, clip, ClipLaunchKind::pending, quantize, now);
 }
@@ -2449,12 +2633,16 @@ void Engine::park_player(std::size_t track, ClipPlayer& p, std::int64_t now) noe
     p.clip = no_clip;
     if (p.pending && p.pending_clip == no_clip) {
         p.pending = false; // a pending stop: done
+        p.follows = false;
     } else if (!p.pending) {
         // It starts again with the transport (on its bar line), from its start.
         p.pending = true;
         p.pending_phase = true;
         p.pending_clip = was;
         p.pending_quantize = LaunchQuantize::bar;
+        // With its scene, if that waits again (park_scene, issue #59).
+        p.follows = scene_pending_.active && scene_pending_.resolved && p.scene != no_scene &&
+                    p.scene == scene_pending_.scene;
         post_launch(track, was, ClipLaunchKind::pending, LaunchQuantize::bar, now);
     }
     count_players();
@@ -2514,12 +2702,16 @@ std::uint32_t Engine::play_clips(std::uint32_t pos, std::uint32_t end) noexcept
             try_repoint(t); // waiting for its clip to reach the snapshot (issue #39)
         }
     }
+    if (scene_pending_.active && !scene_pending_.resolved) {
+        resolve_scene_launch(now); // its scene wasn't in the snapshot yet (issue #59)
+    }
     const GridState g = clock_->grid();
     const TransportState s = clock_->state();
     const bool at_beat = g.frames_to_next_beat == 0; // this frame is a beat boundary
     // An armed transport starts on this frame if it is a bar line (in advance_clock).
     const bool rolling = s.playing || (s.armed && at_beat && g.next_beat_in_bar() == 0);
     if (!rolling) {
+        park_scene(now); // (issue #59)
         for (std::size_t t = 0; t < players_.size(); ++t) {
             park_player(t, players_[t], now); // (a clock whose transport stopped on its own)
         }
@@ -2564,14 +2756,40 @@ std::uint32_t Engine::play_clips(std::uint32_t pos, std::uint32_t end) noexcept
     std::int64_t next_event = std::numeric_limits<std::int64_t>::max();
     bool waiting = false; // a launch waits for a later beat
     bool changed = false;
+
+    // The pending scene launch (issue #59): one point for all its tracks.
+    bool scene_fires = false;
+    SceneId fired = no_scene;
+    if (scene_pending_.active && scene_pending_.resolved) {
+        const LaunchQuantize q = scene_pending_.quantize;
+        if (q == LaunchQuantize::immediate || (q == LaunchQuantize::beat ? at_beat : at_bar)) {
+            scene_fires = true;
+            fired = scene_pending_.scene;
+            scene_pending_.active = false;
+            if (scene_playing_ != no_scene) {
+                post_scene(scene_playing_, SceneLaunchKind::stopped, LaunchQuantize::project, now);
+            }
+            scene_playing_ = fired;
+            if (fired != no_scene) {
+                post_scene(fired, SceneLaunchKind::started, LaunchQuantize::project, now);
+            }
+            publish_scene_state();
+            changed = true;
+        } else {
+            waiting = true;
+        }
+    }
+
     for (std::size_t t = 0; t < players_.size(); ++t) {
         ClipPlayer& p = players_[t];
         if (p.pending) {
-            if (due(p)) {
+            if (p.follows ? scene_fires : due(p)) {
                 // The launch (or stop) takes effect here: the clip playing
                 // stops (its notes off), the new one starts at its tick 0
                 // (play_clip, the transport's start: at the transport's phase).
+                const bool from_scene = p.follows;
                 p.pending = false;
+                p.follows = false;
                 changed = true;
                 if (p.clip != no_clip) {
                     const ClipId was = p.clip;
@@ -2580,9 +2798,13 @@ std::uint32_t Engine::play_clips(std::uint32_t pos, std::uint32_t end) noexcept
                 }
                 p.clip = p.pending_clip;
                 p.started = false;
+                p.scene = from_scene ? fired : no_scene;
                 if (p.clip != no_clip) {
                     p.origin = p.pending_phase ? 0 : tick_first;
                     post_launch(t, p.clip, ClipLaunchKind::started, LaunchQuantize::project, now);
+                    if (from_scene) {
+                        fx_[t]->restart(); // TREMOLO's On Scene Launch (ADR 0079): an atomic count
+                    }
                 }
             } else {
                 waiting = true;

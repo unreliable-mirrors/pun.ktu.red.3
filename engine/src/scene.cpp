@@ -39,7 +39,8 @@ Scene::Scene(SceneId id, std::uint64_t version, SceneContents contents)
 
 // --- store -------------------------------------------------------------------
 
-SceneSet::SceneSet(std::vector<std::shared_ptr<const Scene>> ordered) : ordered_(std::move(ordered))
+SceneSet::SceneSet(std::vector<std::shared_ptr<const Scene>> ordered, std::uint32_t generation)
+    : ordered_(std::move(ordered)), generation_(generation)
 {
     by_id_.reserve(ordered_.size());
     for (std::size_t i = 0; i < ordered_.size(); ++i) {
@@ -197,7 +198,7 @@ void SceneStore::publish()
     for (const SceneId id : order_) {
         ordered.push_back(scenes_.at(id));
     }
-    exchange_.publish(std::make_unique<const SceneSet>(std::move(ordered)));
+    exchange_.publish(std::make_unique<const SceneSet>(std::move(ordered), ++generation_));
 }
 
 // --- history -----------------------------------------------------------------

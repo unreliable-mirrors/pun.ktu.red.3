@@ -46,6 +46,7 @@ enum class EventType : std::uint8_t {
     rec_stopped,    // a REC pass stopped (issue #36)
     meter,          // a track channel's, an FX slot's (issue #62) or MAIN's output peak, or a track compressor's gain reduction (issue #47), at EngineConfig::meter_hz (issue #41)
     midi_fx_step,   // a MIDI effect (the arpeggiator) played a step, or stopped stepping (issue #55)
+    scene_launch,   // a scene launch (or STOP ALL) is pending, took effect, or was cancelled; a scene stopped (issue #59)
 };
 
 struct VoiceCountEvent {
@@ -258,6 +259,25 @@ struct ClipLaunchEvent {
     std::uint8_t quantize; // LaunchQuantize (clip.hpp) it waits for (pending; else 0)
 };
 
+// Scene launch (issue #59): at the frame it happens.
+//   pending:   a launch of `scene` (0: STOP ALL) waits for `quantize`; it
+//              replaces the earlier pending one (which, if another scene,
+//              was posted cancelled first).
+//   started:   `scene` is the one playing now (every track took its slot).
+//   stopped:   `scene` stopped being the one playing (another scene or STOP
+//              ALL landed, or the transport stopped: it is pending again).
+//              Posted before the started of a scene replacing it.
+//   cancelled: the pending launch of `scene` won't happen.
+// Each track's own clip_launch events (pending, started, stopped,
+// cancelled) go out as for a clip launch, after the scene's.
+using SceneLaunchKind = ClipLaunchKind;
+
+struct SceneLaunchEvent {
+    std::uint32_t scene;    // SceneId (0: STOP ALL, pending or cancelled)
+    SceneLaunchKind kind;
+    std::uint8_t quantize;  // LaunchQuantize it waits for (pending; else 0)
+};
+
 // ● REC (issue #36). Per track, at the frame it happens:
 //   rec_armed:   at the press that arms (to start, or `stopping`: to stop at
 //                the bar line), at every beat boundary of the countdown and
@@ -380,6 +400,7 @@ struct Event {
         RecEvent rec;
         MeterEvent meter;
         MidiFxStepEvent midi_fx_step;
+        SceneLaunchEvent scene_launch;
     } payload;
 
     [[nodiscard]] static constexpr Event make_input_level(std::uint32_t channel, float peak,
@@ -496,6 +517,14 @@ struct Event {
     {
         Event e{EventType::clip_launch, sample_time, {}};
         e.payload.clip_launch = launch;
+        return e;
+    }
+
+    [[nodiscard]] static constexpr Event make_scene_launch(const SceneLaunchEvent& launch,
+                                                           std::int64_t sample_time = 0) noexcept
+    {
+        Event e{EventType::scene_launch, sample_time, {}};
+        e.payload.scene_launch = launch;
         return e;
     }
 

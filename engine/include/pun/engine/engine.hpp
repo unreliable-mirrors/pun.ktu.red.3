@@ -274,6 +274,28 @@
 // is removed once nothing uses it (no redo). A LINKED clip is edited in
 // place for every use.
 //
+// Scene launch (issue #59, ADR 0074, 0098; the next ADR as built):
+// launch_scene() sets every track at one quantize point (the scene's own,
+// else the project's): a slot with a clip launches it (as launch_clip: the
+// clip playing there stops, the slot's starts from its tick 0, the same clip
+// restarts), an empty slot stops its track. The audio thread holds one
+// pending scene launch: when it takes the command it reads the scene in that
+// block's SceneSet and makes every track's pending launch a "follower" of
+// it (replacing the track's own pending launch); the followers all take
+// effect at the frame the scene's quantize point comes, together. A launch
+// or stop of one track afterwards (launch_clip) takes that track out of the
+// pending scene. A scene not yet in the snapshot is waited for; one deleted
+// meanwhile cancels the launch. A second scene launch before the point
+// replaces the pending one; launching the scene playing restarts it.
+// stop_all() is a scene launch of no scene: every track stops at one point.
+// The playing scene stays current until another scene or STOP ALL lands, or
+// the transport stops (it is then pending again, and starts with the
+// transport). Launched tracks restart their FX (restart_track_fx, ADR 0079).
+// Events: scene_launch (pending, started, stopped, cancelled), plus each
+// track's clip_launch; scene_launch_state() says which scene is playing and
+// which waits. Phase 6 (the SONG CHAIN) launches scenes through the same
+// audio-thread path; a hand launch (this one) is what will HOLD the chain.
+//
 // MIDI FX (issue #54, ADR 0059; midi_fx.hpp): every track has a chain of up
 // to 4 MIDI effects between its notes (live, after SET ROOT and the
 // played-notes buffer, and its clip's) and its instrument. Each note goes
@@ -981,6 +1003,18 @@ public:
     {
         return launch_clip(track, no_clip, quantize);
     }
+    // Control thread (it pushes a command). Launches `scene` on every track at
+    // one quantize point (see the top of this file): `quantize` project takes
+    // the scene's own, else the project's. The pitch caches are asked for its
+    // clips' pitches. False if there is no such scene or the queue is full.
+    [[nodiscard]] bool launch_scene(SceneId scene, LaunchQuantize quantize = LaunchQuantize::project);
+    // STOP ALL: every track stops at one quantize point (`quantize`, else the
+    // project's), and the playing scene with them. With nothing playing it
+    // cancels every pending launch. False if the queue is full.
+    [[nodiscard]] bool stop_all(LaunchQuantize quantize = LaunchQuantize::project);
+    // Any thread: the scene playing and the one waiting, as of the audio
+    // thread's last change.
+    [[nodiscard]] SceneLaunchState scene_launch_state() const noexcept;
     // Control thread. The project's launch quantize (bar by default; project
     // means bar), used by clips that follow it. Taken when a launch is due.
     void set_launch_quantize(LaunchQuantize quantize) noexcept
@@ -1097,6 +1131,9 @@ public:
     // any other use (another slot, or a track): the slot is repointed to
     // the copy (a new scene version, not a scene undo step), every other
     // use keeps the original; undoing the copy step points the slot back.
+    // A track playing the clip from that scene's launch (or waiting to) is
+    // not another use: it is repointed with the slot, seamlessly, and back
+    // on undo (issue #59).
     [[nodiscard]] SceneStore& scene_store() noexcept { return scene_store_; }
     [[nodiscard]] const SceneStore& scene_store() const noexcept { return scene_store_; }
     [[nodiscard]] const SceneHistory& scene_history() const noexcept { return scene_history_; }
@@ -1312,6 +1349,9 @@ private:
         ClipId repoint_to = no_clip;
         std::uint32_t repoint_count = 0; // commands folded into it (0: none waiting)
         std::uint32_t repoints_done = 0; // repoint commands resolved (published)
+        // Scene launch (issue #59).
+        SceneId scene = no_scene; // the scene whose launch started `clip` (no_scene: a clip launch)
+        bool follows = false;     // the pending launch is the pending scene launch's: due at its point
     };
     // A track's current clip for other threads (issue #35): a seqlock the
     // audio thread writes (odd seq: being written).
@@ -1321,6 +1361,8 @@ private:
         std::atomic<std::uint32_t> pending{no_clip};
         std::atomic<double> origin_beat{0.0};
         std::atomic<std::uint32_t> repoints{0}; // issue #39
+        std::atomic<std::uint32_t> scene{no_scene};         // issue #59
+        std::atomic<std::uint32_t> pending_scene{no_scene};
     };
     // Audio thread (and prepare()): publishes players_[track]'s current clip.
     void publish_track_clip(std::size_t track) noexcept;
@@ -1336,9 +1378,20 @@ private:
     // Every sounding note of the player off at `now`; it idles.
     void stop_player(std::size_t track, ClipPlayer& p, ClipId clip, std::int64_t now) noexcept;
     // Launching (issue #33). Audio thread.
-    void launch(std::size_t track, ClipId clip, LaunchQuantize quantize, bool phase, std::int64_t now) noexcept;
-    // The playing clip stops (transport stopped) and waits to start with it again.
+    // `follow`: a scene launch's (due at the pending scene's point).
+    void launch(std::size_t track, ClipId clip, LaunchQuantize quantize, bool phase, std::int64_t now,
+                bool follow = false) noexcept;
+    // The playing clip stops (transport stopped) and waits to start with it
+    // again (with the scene it came from, if that is pending: issue #59).
     void park_player(std::size_t track, ClipPlayer& p, std::int64_t now) noexcept;
+    // Scene launch (issue #59). Audio thread. The command; resolving it
+    // (making every track a follower) once the scene is in the snapshot; the
+    // transport stopping (the playing scene becomes pending again).
+    void launch_scene_command(const LaunchSceneCommand& c, std::int64_t now) noexcept;
+    void resolve_scene_launch(std::int64_t now) noexcept;
+    void park_scene(std::int64_t now) noexcept;
+    void post_scene(SceneId scene, SceneLaunchKind kind, LaunchQuantize quantize, std::int64_t now) noexcept;
+    void publish_scene_state() noexcept;
     void post_launch(std::size_t track, ClipId clip, ClipLaunchKind kind, LaunchQuantize quantize,
                      std::int64_t now) noexcept;
     void count_players() noexcept;
@@ -1458,6 +1511,9 @@ private:
     // Points slot `track` of `scene` from `from` to `to` (a new scene
     // version, no undo step). False if the slot doesn't hold `from`.
     bool repoint_slot(SceneId scene, std::size_t track, ClipId from, ClipId to);
+    // Scene launch (issue #59): the track plays `clip` from `scene`'s launch, or
+    // waits to (with repoints in flight).
+    [[nodiscard]] bool plays_from_scene(std::size_t track, SceneId scene, ClipId clip) const;
     // Slots naming clips that no longer exist are emptied.
     [[nodiscard]] SceneContents scene_contents_for_store(SceneContents contents) const;
 
@@ -1653,6 +1709,19 @@ private:
     const ClipSet* clips_now_ = nullptr; // this block's
     std::uint32_t players_with_clip_ = 0; // tracks with a clip playing or a launch pending (issue #33)
     std::atomic<std::uint8_t> launch_quantize_{static_cast<std::uint8_t>(LaunchQuantize::bar)};
+    // Scene launch (issue #59), audio thread: the one pending scene launch.
+    struct ScenePending {
+        bool active = false;   // a launch (or STOP ALL) waits
+        bool resolved = false; // its tracks follow it (else: waiting for the scene to reach the snapshot)
+        SceneId scene = no_scene; // no_scene: STOP ALL
+        std::uint32_t generation = 0; // the store's, when sent (24 bits)
+        LaunchQuantize quantize = LaunchQuantize::project; // asked for; resolved: the point's
+    };
+    ScenePending scene_pending_;
+    SceneId scene_playing_ = no_scene; // audio thread
+    // For other threads: playing (low 32 bits), pending (high 32; stop_all_pending: STOP ALL).
+    static constexpr std::uint32_t stop_all_pending = 0xFFFFFFFFu;
+    std::atomic<std::uint64_t> scene_state_{0};
 
     // ● REC (issue #36).
     std::vector<RecArm> rec_arms_;              // audio thread, one per track

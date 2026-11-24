@@ -82,6 +82,7 @@ pun_add_test_suite(tests_fast fast
     fast/clip_edit_test.cpp
     fast/shared_clip_test.cpp
     fast/scene_test.cpp
+    fast/scene_launch_test.cpp
     fast/clock_test.cpp
     fast/direction_test.cpp
     fast/engine_render_test.cpp

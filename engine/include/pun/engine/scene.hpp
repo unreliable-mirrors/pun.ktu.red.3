@@ -69,6 +69,17 @@ struct SceneSlot {
     friend constexpr bool operator==(const SceneSlot&, const SceneSlot&) = default;
 };
 
+// Scene launch (issue #59; Engine::scene_launch_state): the scene playing
+// (the last launch that landed; no_scene: none) and the launch waiting for
+// its quantize point (no_scene with stop_pending: STOP ALL waits).
+struct SceneLaunchState {
+    SceneId playing = no_scene;
+    SceneId pending = no_scene;
+    bool stop_pending = false;
+
+    [[nodiscard]] bool waiting() const noexcept { return pending != no_scene || stop_pending; }
+};
+
 // The result of a scene edit, undo or redo (Engine::edit_scene ...).
 enum class SceneEditStatus : std::uint8_t {
     done,      // a new version published

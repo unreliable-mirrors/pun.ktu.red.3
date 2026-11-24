@@ -52,6 +52,8 @@ struct TrackClip {
     double origin_beat = 0.0;  // playing: the grid beat its tick 0 last started at
     ClipId pending = no_clip;  // a launch waiting (a parked clip waits for the transport)
     std::uint32_t repoints = 0; // clip repoints the audio thread has resolved on the track (issue #39)
+    std::uint32_t scene = 0;    // the scene (SceneId) whose launch started `playing` (0: none, a clip launch; issue #59)
+    std::uint32_t pending_scene = 0; // the scene whose launch `pending` waits with (0: none)
 
     // What + ADD LAST adds to: the clip playing, else the one waiting.
     [[nodiscard]] ClipId current() const noexcept { return playing != no_clip ? playing : pending; }
