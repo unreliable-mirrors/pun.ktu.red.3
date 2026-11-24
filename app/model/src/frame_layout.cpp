@@ -26,7 +26,10 @@ FrameLayout layout_frame(const FrameOptions& options) noexcept
 
     Rect rest{0, 0, width, height};
     f.top_bar = take_top(rest, frame::top_bar_height);
-    const int bottom = std::min(static_cast<int>(options.bottom), rest.h);
+    const int wanted = std::min(static_cast<int>(options.bottom),
+                                static_cast<int>(bottom_limit(height, options.view, options.midi_fx_detail)));
+    const int bottom = std::min(wanted, rest.h);
+    f.bottom = static_cast<BottomHeight>(wanted);
     f.bottom_row = Rect{0, rest.bottom() - bottom, width, bottom};
     const Rect centre{0, rest.y, width, rest.h - bottom};
 

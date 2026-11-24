@@ -358,7 +358,9 @@ private:
 // The bottom row's height (0056): chosen with the HEIGHT tile; grows to 400
 // by itself while ● REC is armed or recording on the selected track and
 // folds back one bar (of the grid) after the pass ends. The HEIGHT tile
-// while grown picks a height and ends the growing.
+// while grown picks a height and ends the growing. The frame sets the room
+// (issue #95): what shows is at most the frame's bottom_limit, and REC grows
+// the row only where rec_grows (not on a short window); the choice is kept.
 
 class ClipBarHeight {
 public:
@@ -366,15 +368,26 @@ public:
     // Each frame. `rec`: REC armed or recording on the selected track (and
     // the CLIP BAR is CONTEXT); `grid_beat`: the grid's beat count now.
     void update(bool rec, std::uint64_t grid_beat, std::uint32_t beats_per_bar) noexcept;
-    [[nodiscard]] BottomHeight shown() const noexcept { return grown_ ? BottomHeight::grown : chosen_; }
+    // The frame's room (bottom_limit, rec_grows). Without growth a grown row
+    // folds back at once.
+    void set_room(BottomHeight limit, bool rec_grows) noexcept;
+    [[nodiscard]] BottomHeight shown() const noexcept
+    {
+        const auto h = grown_ ? BottomHeight::grown : chosen_;
+        return static_cast<int>(h) < static_cast<int>(limit_) ? h : limit_;
+    }
     [[nodiscard]] BottomHeight chosen() const noexcept { return chosen_; }
+    [[nodiscard]] BottomHeight limit() const noexcept { return limit_; }
     [[nodiscard]] bool grown() const noexcept { return grown_; }
-    // HEIGHT: 64 -> 220 -> 400 -> 64 (from what shows).
+    // HEIGHT: 64 -> 220 -> 400 -> 64 (from what shows; 400 only within the
+    // limit, else 220 -> 64).
     void next() noexcept;
     void set(BottomHeight height) noexcept { chosen_ = height; grown_ = false; fold_at_.reset(); }
 
 private:
     BottomHeight chosen_;
+    BottomHeight limit_ = BottomHeight::grown;
+    bool rec_grows_ = true;
     bool grown_ = false;
     std::optional<std::uint64_t> fold_at_;
 };

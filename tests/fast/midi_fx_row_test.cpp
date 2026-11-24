@@ -101,10 +101,11 @@ TEST_CASE("midi fx row: the row and the detail fit 44 px targets at 1280 and 192
             CHECK(d.strip.h >= 60);
         }
     }
-    // The frame: the detail's 160 px come from SOUND.
+    // The frame: the detail's 160 px come from SOUND (a short window also
+    // folds the bottom row, issue #95: frame_layout_test).
     pun::ui::FrameOptions o;
-    o.width = 1280;
-    o.height = 800;
+    o.width = 1920;
+    o.height = 1080;
     const auto closed = pun::ui::layout_frame(o);
     o.midi_fx_detail = true;
     const auto open = pun::ui::layout_frame(o);

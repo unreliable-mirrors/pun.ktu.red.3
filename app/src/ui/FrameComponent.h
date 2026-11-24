@@ -186,6 +186,8 @@ private:
     void timerCallback() override;
     double last_tick_ms_ = 0.0;
     void apply_layout();
+    // The row was raised: on a short window an open MIDI FX detail closes (issue #95).
+    void make_room_for_bottom();
     void update_blocks(std::uint32_t dirty, double now_ms);
     void check_tab_release(double now_ms);
     [[nodiscard]] ui::Situation situation() const;

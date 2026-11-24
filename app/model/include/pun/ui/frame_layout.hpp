@@ -52,7 +52,34 @@ inline constexpr int stop_row_height = 44;       // the ■ STOP tiles (0074)
 inline constexpr int switcher_width = 184;       // four 44 px tiles side by side, at 64
 inline constexpr int tab_tile = 44;              // the smallest pressable size (0019, 0070)
 inline constexpr int tab_gap = 2;
+// Below this window height (issue #95) SOUND is short: 1280 x 800 leaves
+// it 372 px at 220, 192 at 400, 212 at 220 with a MIDI FX detail open.
+inline constexpr int short_window_height = 900;
 } // namespace frame
+
+// A short window (issue #95): below 900 px.
+[[nodiscard]] constexpr bool short_window(int height) noexcept { return height < frame::short_window_height; }
+
+// The tallest bottom row the frame shows (issue #95). On a short window in
+// INSTRUMENT SHAPE keeps a row of controls: the row is at most 220, and 64
+// while a MIDI FX detail is open (the detail borrows the room; the chosen
+// height comes back when it closes). SCENES and windows of 900 px or more:
+// 400. REC grows the row only where it is not short (rec_grows).
+[[nodiscard]] constexpr BottomHeight bottom_limit(int height, View view, bool midi_fx_detail) noexcept
+{
+    if (!short_window(height) || view != View::instrument) {
+        return BottomHeight::grown;
+    }
+    return midi_fx_detail ? BottomHeight::folded : BottomHeight::normal;
+}
+[[nodiscard]] constexpr bool rec_grows(int height) noexcept { return !short_window(height); }
+// The row was raised to `chosen` (HEIGHT, a tap on the folded row) with a
+// MIDI FX detail open: on a short window in INSTRUMENT the detail closes
+// (issue #95: the last one asked for wins).
+[[nodiscard]] constexpr bool raising_closes_detail(int height, View view, BottomHeight chosen) noexcept
+{
+    return chosen != BottomHeight::folded && bottom_limit(height, view, true) == BottomHeight::folded;
+}
 
 struct FrameOptions {
     int width = 1920;
@@ -69,6 +96,7 @@ struct FrameLayout {
     Rect column;
     Rect right_visuals; // empty when the visuals are off
     Rect bottom_row;
+    BottomHeight bottom = BottomHeight::normal; // the height shown: the asked one within bottom_limit (issue #95)
     Rect switcher;
     std::array<Rect, 4> tabs{}; // F1-F4: CONTEXT, TRACK FX, MODULATORS, MASTER
     Rect bottom_content;

@@ -679,7 +679,7 @@ void ClipBarUi::forget_copy(engine::ClipId clip)
 void ClipBarHeight::update(bool rec, std::uint64_t grid_beat, std::uint32_t beats_per_bar) noexcept
 {
     if (rec) {
-        grown_ = chosen_ != BottomHeight::grown;
+        grown_ = rec_grows_ && chosen_ != BottomHeight::grown;
         fold_at_.reset();
         return;
     }
@@ -694,11 +694,21 @@ void ClipBarHeight::update(bool rec, std::uint64_t grid_beat, std::uint32_t beat
     }
 }
 
+void ClipBarHeight::set_room(BottomHeight limit, bool rec_grows) noexcept
+{
+    limit_ = limit;
+    rec_grows_ = rec_grows;
+    if (!rec_grows_ && grown_) {
+        grown_ = false;
+        fold_at_.reset();
+    }
+}
+
 void ClipBarHeight::next() noexcept
 {
     switch (shown()) {
     case BottomHeight::folded: set(BottomHeight::normal); break;
-    case BottomHeight::normal: set(BottomHeight::grown); break;
+    case BottomHeight::normal: set(limit_ == BottomHeight::grown ? BottomHeight::grown : BottomHeight::folded); break;
     case BottomHeight::grown: set(BottomHeight::folded); break;
     }
 }

@@ -275,12 +275,16 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
     clip_bar_.set_learn(&top_bar_.learn());
     clip_bar_.post_message = [this](const juce::String& text, ui::MessageKind kind) { post_message(text, kind); };
     clip_bar_.track_label = [this](std::size_t t) { return track_label(t); };
+    // On a short window a MIDI FX detail folds the row to 64 while open;
+    // raising the row closes the detail (issue #95: the last one asked wins).
     clip_bar_.on_height = [this] {
         bottom_.next();
+        make_room_for_bottom();
         apply_layout();
     };
     clip_bar_.on_unfold = [this] {
         bottom_.set(ui::BottomHeight::normal);
+        make_room_for_bottom();
         apply_layout();
     };
     clip_bar_.on_recent_changed = [this] { apply_layout(); };
@@ -471,6 +475,16 @@ void FrameComponent::resized()
     apply_layout();
 }
 
+void FrameComponent::make_room_for_bottom()
+{
+    // Issue #95: the row was raised (HEIGHT, a tap on the folded row). On a
+    // short window in INSTRUMENT an open MIDI FX detail would fold it back
+    // to 64, so the detail closes instead.
+    if (midi_fx_row_.detail_open() && ui::raising_closes_detail(getHeight(), options_.view, bottom_.chosen())) {
+        midi_fx_row_.close_detail();
+    }
+}
+
 void FrameComponent::apply_layout()
 {
     ui::FrameOptions o;
@@ -478,11 +492,14 @@ void FrameComponent::apply_layout()
     o.height = getHeight();
     o.visuals = options_.visuals;
     o.view = options_.view;
-    o.bottom = bottom_.shown(); // the HEIGHT tile's, or 400 while REC (issue #85)
     o.midi_fx_detail = midi_fx_row_.detail_open();
+    // The room (issue #95): on a short window INSTRUMENT shows at most 220,
+    // 64 with a MIDI FX detail open, and REC does not grow the row.
+    bottom_.set_room(ui::bottom_limit(o.height, o.view, o.midi_fx_detail), ui::rec_grows(o.height));
+    o.bottom = bottom_.shown(); // the HEIGHT tile's, or 400 while REC (issue #85)
     layout_ = ui::layout_frame(o);
-    clip_bar_.set_height(o.bottom);
-    track_fx_.set_height(o.bottom);
+    clip_bar_.set_height(layout_.bottom);
+    track_fx_.set_height(layout_.bottom);
 
     place(top_bar_, layout_.top_bar);
     if (options_.fullscreen) {

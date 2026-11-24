@@ -120,6 +120,8 @@ public:
     void perform(const ui::MidiFxAction& action, const engine::AppAction& app);
 
     [[nodiscard]] bool detail_open() const noexcept { return ui_.open().has_value(); }
+    // Closes the open detail (the frame lays out again on the next tick).
+    void close_detail() noexcept { ui_.close_detail(); }
     [[nodiscard]] MidiFxDetailComponent& detail() noexcept { return detail_; }
     [[nodiscard]] const ui::MidiFxRowUi& row_ui() const noexcept { return ui_; }
     [[nodiscard]] const ui::MidiFxRowLayout& row_layout() const noexcept { return layout_; }
