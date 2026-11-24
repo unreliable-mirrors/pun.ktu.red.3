@@ -1545,6 +1545,7 @@ private:
     std::uint32_t cue_line_latency_ = 0;          // audio thread: the delay last used
     float cue_mix_seen_ = 0.3f;                   // audio thread: the mix the last block ended at
     bool cue_now_ = false;                        // audio thread: the pair is live in this block
+    bool cue_rose_ = false;                       // audio thread: ... and was not in the last (issue #73)
     bool cue_used_ = false;                       // audio thread: cue_left_ / cue_right_ hold this block's sum
     [[nodiscard]] float* bus(std::size_t track, std::size_t side) noexcept
     {

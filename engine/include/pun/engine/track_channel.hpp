@@ -147,8 +147,9 @@ class CueRoute {
 public:
     // Jumps to MAIN (false) or CUE (true). `ramp_frames` >= 1.
     void prepare(std::uint32_t ramp_frames, bool to_cue) noexcept;
-    // Once per block: a new target starts a ramp from where the gain is.
-    void begin_block(bool to_cue) noexcept;
+    // Once per block: a new target starts a ramp from where the gain is;
+    // `at_once` jumps to it instead (the cue pair turning live, issue #73).
+    void begin_block(bool to_cue, bool at_once = false) noexcept;
     // Settled on MAIN: the channel adds to MAIN as it is (bit-identical).
     [[nodiscard]] bool on_main() const noexcept { return ramp_left_ == 0 && gain_ == 0.0f; }
     [[nodiscard]] float gain() const noexcept { return gain_; }

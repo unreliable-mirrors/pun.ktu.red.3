@@ -233,9 +233,15 @@ void CueRoute::prepare(std::uint32_t ramp_frames, bool to_cue) noexcept
     ramp_left_ = 0;
 }
 
-void CueRoute::begin_block(bool to_cue) noexcept
+void CueRoute::begin_block(bool to_cue, bool at_once) noexcept
 {
     const float target = to_cue ? 1.0f : 0.0f;
+    if (at_once) {
+        gain_ = target_ = target;
+        step_ = 0.0f;
+        ramp_left_ = 0;
+        return;
+    }
     if (target == target_) {
         return;
     }

@@ -207,8 +207,8 @@ void Engine::prepare(double sample_rate, std::uint32_t max_block_size)
     clip_post_ = false;
     // CUE (issue #52): its block buffers and the delay that lines it up
     // with MAIN (the longest limiter latency, plus a block). Every track
-    // starts on MAIN, as with no pair; a cued one moves to CUE (crossfaded)
-    // from the first block that has the pair.
+    // starts on MAIN, as with no pair; a cued one jumps to CUE in the first
+    // block that has the pair (issue #73: never heard on MAIN).
     cue_left_.assign(max_block_size, 0.0f);
     cue_right_.assign(max_block_size, 0.0f);
     cue_line_frames_ =
@@ -1147,7 +1147,11 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
     const bool cue_before = cue_now_;
     cue_now_ = cue_first != cue_output_none && cue_first >= 2 && cue_first + 1 < channels &&
                outputs[cue_first] != nullptr && outputs[cue_first + 1] != nullptr;
-    if (cue_now_ && !cue_before) { // nothing old in the delay
+    // Turning live (device start or restart, a pair chosen): a cued track
+    // starts on CUE at once, its sends held at once (issue #73), so MAIN
+    // never carries it. Switching CUE while live crossfades.
+    cue_rose_ = cue_now_ && !cue_before;
+    if (cue_rose_) { // nothing old in the delay
         std::fill(cue_line_.begin(), cue_line_.end(), 0.0f);
         cue_line_latency_ = limiter_.latency();
     }
@@ -1339,9 +1343,9 @@ void Engine::mix_tracks(float* left, float* right, float gain, std::uint32_t fra
         // CUE (issue #52): a cued track goes to CUE while the pair is live
         // (else it stays on MAIN), its sends held.
         const bool to_cue = cue_now_ && cue_on_[t].load(std::memory_order_relaxed);
-        route.begin_block(to_cue);
+        route.begin_block(to_cue, cue_rose_);
         // MUTE cuts both sends: POST with the channel's fade, PRE here.
-        s.begin_block(c.cut(), to_cue);
+        s.begin_block(c.cut(), to_cue, cue_rose_ && to_cue);
         if (bus_used_[t] != 0) {
             float* bl = bus(t, 0);
             float* br = bus(t, 1);

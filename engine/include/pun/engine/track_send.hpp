@@ -90,8 +90,10 @@ public:
 
     // Audio thread, once per block: picks up changed parameters, `mute`
     // (cuts the PRE sends; POST is cut by the channel) and `held` (cuts
-    // both; CUE, issue #52) and starts ramps to their gains.
-    void begin_block(bool mute, bool held = false) noexcept;
+    // both; CUE, issue #52) and starts ramps to their gains. `at_once`
+    // jumps to them instead (a cued track as the cue pair turns live,
+    // issue #73).
+    void begin_block(bool mute, bool held = false, bool at_once = false) noexcept;
 
     // Audio thread: any send active at this tap (ramping or not at 0).
     [[nodiscard]] bool active(SendTap tap) const noexcept;

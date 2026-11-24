@@ -103,8 +103,20 @@ void TrackSends::prepare(std::uint32_t ramp_frames) noexcept
     }
 }
 
-void TrackSends::begin_block(bool mute, bool held) noexcept
+void TrackSends::begin_block(bool mute, bool held, bool at_once) noexcept
 {
+    if (at_once) {
+        seen_mute_ = mute;
+        seen_held_ = held;
+        for (std::size_t s = 0; s < send_count; ++s) {
+            seen_db_[s] = amount_db(s);
+            seen_tap_[s] = tap(s);
+            for (const SendTap t : {SendTap::post, SendTap::pre}) {
+                ramp_[s][static_cast<std::size_t>(t)].jump(target(s, t));
+            }
+        }
+        return;
+    }
     bool changed = mute != seen_mute_ || held != seen_held_;
     seen_mute_ = mute;
     seen_held_ = held;

@@ -242,6 +242,70 @@ TEST_CASE("cue: a mix move and a track moving to cue are smoothed", "[cue][engin
     CHECK(out.ch[2].back() == 0.5f);
 }
 
+TEST_CASE("cue: as the pair turns live a cued track starts on CUE at once, never on MAIN", "[cue][engine]")
+{
+    // Both tracks cued (send A on track 1): MAIN must stay 0 on every frame
+    // of every block the pair is live, from the first one (issue #73).
+    const auto engine = two_tracks([](Engine& e) {
+        e.set_cue_output(2);
+        REQUIRE(e.set_cue_mix(0.0f));
+        REQUIRE(e.set_track_cue(0, true));
+        REQUIRE(e.set_track_cue(1, true));
+    });
+    const auto silent_main = [](const Out& o) {
+        return *std::max_element(o.ch[0].begin(), o.ch[0].end()) == 0.0f &&
+               *std::min_element(o.ch[0].begin(), o.ch[0].end()) == 0.0f &&
+               *std::max_element(o.ch[1].begin(), o.ch[1].end()) == 0.0f &&
+               *std::min_element(o.ch[1].begin(), o.ch[1].end()) == 0.0f;
+    };
+    Out first;
+    render(*engine, first, settle);
+    CHECK(silent_main(first)); // device start
+    CHECK(first.ch[2].back() == 0.75f);
+    CHECK(engine->track_send(1)->gain(send_a, SendTap::post) == 0.0f);
+
+    SECTION("a device restart (prepare again) with the cued tracks sounding")
+    {
+        Out before;
+        render(*engine, before, settle, 2); // the pair gone for a while: on MAIN
+        CHECK(before.ch[0].back() == 1.0f);
+        engine->prepare(rate, block); // stops the voices: play them again
+        REQUIRE(engine->push_command(Command::make_note_on(60, 1.0f, 0, 0)));
+        REQUIRE(engine->push_command(Command::make_note_on(60, 1.0f, 0, 1)));
+        Out after;
+        render(*engine, after, settle);
+        CHECK(silent_main(after));
+        CHECK(after.ch[2].back() == 0.75f);
+    }
+
+    SECTION("the pair turning live mid-stream (2 outputs, then 4)")
+    {
+        Out before;
+        render(*engine, before, settle, 2);
+        CHECK(before.ch[0].back() == 1.0f); // on MAIN with the send
+        Out after;
+        render(*engine, after, settle);
+        CHECK(silent_main(after));
+        CHECK(after.ch[2].back() == 0.75f);
+        CHECK(engine->track_send(1)->gain(send_a, SendTap::post) == 0.0f);
+    }
+
+    SECTION("switching CUE off and on while live still crossfades")
+    {
+        REQUIRE(engine->set_track_cue(0, false));
+        Out off;
+        render(*engine, off, settle);
+        CHECK(off.ch[0].front() < 0.01f);
+        CHECK(max_step(off.ch[0]) <= 0.5f / static_cast<float>(ramp) * 1.01f);
+        CHECK(off.ch[0].back() == 0.5f);
+        REQUIRE(engine->set_track_cue(0, true));
+        Out on;
+        render(*engine, on, settle);
+        CHECK(max_step(on.ch[0]) <= 0.5f / static_cast<float>(ramp) * 1.01f);
+        CHECK(on.ch[0].back() == 0.0f);
+    }
+}
+
 TEST_CASE("cue: without room for the pair (2 outputs) cue is unavailable and changes nothing", "[cue][engine]")
 {
     const auto plain = two_tracks([](Engine&) {});
