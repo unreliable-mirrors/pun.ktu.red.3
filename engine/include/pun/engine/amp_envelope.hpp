@@ -107,6 +107,7 @@ public:
         times_ = times;
         sustain_now_ = times.sustain;
         level_ = 0.0f;
+        capped_ = false;
         begin_attack(times.attack);
     }
 
@@ -116,6 +117,29 @@ public:
     {
         if (held()) {
             begin_curve(Stage::release, times_.release);
+        }
+    }
+
+    // PANIC (issue #74): ends the note within `max_frames` (at least 1),
+    // whatever the stage, without a step. A held note releases over its
+    // release time or `max_frames`, whichever is shorter; a release or a
+    // fade with more than `max_frames` left starts again from the current
+    // level over `max_frames` (a release on its curve, a fade linear). A
+    // shorter one runs on as it is. The capped release then ignores
+    // retime()'s new release times, so it cannot be stretched again.
+    void release_within(std::uint32_t max_frames) noexcept
+    {
+        const std::uint32_t cap = max_frames > 0 ? max_frames : 1u;
+        if (held()) {
+            const bool shorter = cap < times_.release;
+            begin_curve(Stage::release, shorter ? cap : times_.release);
+            capped_ = shorter;
+        } else if (stage_ == Stage::release && left_ > cap) {
+            begin_curve(Stage::release, cap);
+            capped_ = true;
+        } else if (stage_ == Stage::fade && left_ > cap) {
+            left_ = cap;
+            step_ = -level_ / static_cast<float>(cap);
         }
     }
 
@@ -159,7 +183,7 @@ public:
             }
             break;
         case Stage::release:
-            if (times.release != old.release) {
+            if (times.release != old.release && !capped_) {
                 rephase(times.release);
             }
             break;
@@ -335,6 +359,7 @@ private:
     double x_ = 1.0;     // decay, release: exp(-k p)
     double r_ = 1.0;     // decay, release: x_'s factor per frame
     std::uint32_t left_ = 0;
+    bool capped_ = false; // a release shortened by release_within()
     float sustain_now_ = 1.0f; // the sustain level, gliding to times_.sustain
     AmpEnvelopeTimes times_;
 };

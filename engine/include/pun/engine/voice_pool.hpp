@@ -309,8 +309,10 @@ public:
 
     // Audio thread (PANIC, issue #53): note_off for every held voice of
     // every zone, in one pass: each goes into its release; every key's tape
-    // starts rewinding at `now`.
-    void release_all(std::int64_t now) noexcept;
+    // starts rewinding at `now`. Issue #74: every voice, held, releasing or
+    // fading, ends within `max_release_frames` (AmpEnvelope::release_within;
+    // a shorter release runs as it is).
+    void release_all(std::int64_t now, std::uint32_t max_release_frames = UINT32_MAX) noexcept;
     // Audio thread (PANIC HOLD, issue #53): every voice, fading or not, and
     // every filter tail stop at once, as after reset(), keeping the keys'
     // tapes. A hard cut: the engine calls it only while the tracks are

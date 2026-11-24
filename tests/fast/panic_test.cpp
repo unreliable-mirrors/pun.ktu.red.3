@@ -8,6 +8,7 @@
 #include "support/realtime_stress.hpp"
 #include "support/test_samples.hpp"
 
+#include <pun/engine/amp_envelope.hpp>
 #include <pun/engine/clip.hpp>
 #include <pun/engine/engine.hpp>
 #include <pun/engine/input_mapping.hpp>
@@ -21,6 +22,7 @@
 #include <vector>
 
 using pun::engine::ActionType;
+using pun::engine::AmpEnvelope;
 using pun::engine::AmpEnvelopeSettings;
 using pun::engine::ClipContents;
 using pun::engine::ClipNote;
@@ -330,4 +332,112 @@ TEST_CASE("panic: PANIC and HOLD over busy tracks don't allocate or lock on the 
     } else {
         SUCCEED("guard compiled out in release builds");
     }
+}
+
+// Issue #74: PANIC caps every release at 50 ms.
+
+TEST_CASE("panic: a long release is capped at 50 ms, held or already releasing, without a click",
+          "[panic][engine]")
+{
+    Engine engine(manual_config());
+    engine.set_return_delay_on(false);
+    engine.set_return_reverb_on(false);
+    engine.set_master_limit_on(false);
+    engine.prepare(rate, block);
+    // Track 0 held, track 1 already in its 30 s release at the PANIC.
+    for (std::uint8_t t = 0; t < 2; ++t) {
+        engine.publish(t, pun::test::sampler_snapshot(pun::test::dc_sample(0.4f, 96000), 60, release_envelope(30.0)));
+        REQUIRE(engine.push_command(Command::make_note_on(60, 1.0f, 0, t)));
+    }
+    std::vector<float> out;
+    render(engine, out, blocks_for(0.2));
+    REQUIRE(engine.push_command(Command::make_note_off(60, 0, 1)));
+    render(engine, out, blocks_for(0.5));
+    REQUIRE(engine.voices().active_voices() == 2);
+    const float before = out.back();
+    REQUIRE(before > 0.7f);
+
+    REQUIRE(engine.panic());
+    const std::size_t at = out.size();
+    render(engine, out, blocks_for(0.2));
+    const auto within = static_cast<std::size_t>(0.06 * rate);
+    const float floor = std::pow(10.0f, -90.0f / 20.0f);
+    CHECK(out[at] > 0.95f * before);                 // from where it was, ...
+    CHECK(max_step(out, at - 1, out.size()) < 0.003f); // ... an exponential over 2400 frames, no step
+    CHECK(peak(out, at + within, out.size()) < floor);
+    CHECK(engine.voices().active_voices() == 0);
+
+    SECTION("the R moved during the capped release doesn't stretch it")
+    {
+        AmpEnvelope env;
+        AmpEnvelopeSettings s = release_envelope(30.0);
+        env.start(s, rate);
+        for (int i = 0; i < 1000; ++i) {
+            (void)env.next();
+        }
+        env.release_within(2400);
+        s.release_seconds = 20.0;
+        env.retime(AmpEnvelope::times(s, rate));
+        std::uint32_t frames = 0;
+        while (!env.idle() && frames < 10000) {
+            (void)env.next();
+            ++frames;
+        }
+        CHECK(frames <= 2400);
+    }
+}
+
+TEST_CASE("panic: a release shorter than 50 ms runs as a note off would", "[panic][engine]")
+{
+    std::vector<float> outs[2];
+    for (int k = 0; k < 2; ++k) {
+        Engine engine(manual_config());
+        engine.set_return_delay_on(false);
+        engine.set_return_reverb_on(false);
+        engine.set_master_limit_on(false);
+        engine.prepare(rate, block);
+        engine.publish(0, pun::test::sampler_snapshot(pun::test::dc_sample(0.4f, 480000), 60, release_envelope(0.01)));
+        REQUIRE(engine.push_command(Command::make_note_on(60, 1.0f, 0, 0)));
+        render(engine, outs[k], 10);
+        if (k == 0) {
+            REQUIRE(engine.push_command(Command::make_note_off(60, 0, 0)));
+        } else {
+            REQUIRE(engine.panic());
+        }
+        render(engine, outs[k], 10);
+    }
+    REQUIRE(outs[0].size() == outs[1].size());
+    CHECK(outs[0] == outs[1]);
+    CHECK(outs[1][10 * block + 200] > 0.0f); // still releasing 200 frames in
+    CHECK(outs[1].back() == 0.0f);
+}
+
+TEST_CASE("panic: a clip's next note sounds with its own long release", "[panic][engine][clip-play]")
+{
+    Engine engine(manual_config());
+    engine.set_return_delay_on(false);
+    engine.set_return_reverb_on(false);
+    engine.set_master_limit_on(false);
+    engine.prepare(rate, block);
+    engine.publish(0, pun::test::sampler_snapshot(pun::test::dc_sample(0.25f, 144000), 60, release_envelope(1.0)));
+    // Two one-beat notes, a half bar apart (24000 frames a beat at 120 BPM).
+    ClipContents c;
+    c.bars = 1;
+    c.notes = {note(60, 0, 960), note(60, 1920, 960)};
+    const auto id = engine.clip_store().create(c);
+    REQUIRE(engine.push_command(Command::make_transport(TransportAction::start)));
+    REQUIRE(engine.push_command(Command::make_play_clip(0, id)));
+    std::vector<float> out;
+    render(engine, out, blocks_for(0.1));
+    const auto first = std::find_if(out.begin(), out.end(), [](float v) { return v != 0.0f; });
+    REQUIRE(first != out.end());
+    const auto f0 = static_cast<std::size_t>(first - out.begin());
+    render(engine, out, 20);
+
+    REQUIRE(engine.panic());
+    const std::size_t at = out.size();
+    render(engine, out, blocks_for(1.8));
+    CHECK(peak(out, at + static_cast<std::size_t>(0.06 * rate), f0 + 48000) == 0.0f);
+    CHECK(out[f0 + 48000 + 10] > 0.0f);                  // the next note sounds ...
+    CHECK(out[f0 + 72000 + 4800] > 0.1f);                // ... and 0.1 s after its end still rings (R 1 s)
 }

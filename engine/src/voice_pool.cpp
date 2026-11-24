@@ -584,7 +584,7 @@ void VoicePool::note_off(std::size_t zi, std::uint8_t note, std::int64_t now) no
     }
 }
 
-void VoicePool::release_all(std::int64_t now) noexcept
+void VoicePool::release_all(std::int64_t now, std::uint32_t max_release_frames) noexcept
 {
     for (std::size_t zi = 0; zi < zone_count_; ++zi) {
         Zone& z = zones_[zi];
@@ -602,12 +602,17 @@ void VoicePool::release_all(std::int64_t now) noexcept
         }
         for (Voice* layers : {slots_array_.get(), b_array_.get()}) {
             Voice& v = layers[i];
+            if (v.envelope.idle()) {
+                continue;
+            }
             if (v.envelope.held()) {
-                v.envelope.release();
                 v.path = nullptr; // RESUME: the key rewinds; its path stops here
-                if (v.envelope.idle()) { // release time 0
-                    free_slot(v);
-                }
+            }
+            // Issue #74: held or already releasing / fading, it ends within
+            // the cap (a shorter release runs on as it is).
+            v.envelope.release_within(max_release_frames);
+            if (v.envelope.idle()) { // release time 0
+                free_slot(v);
             }
         }
         if (slot_idle(i)) {

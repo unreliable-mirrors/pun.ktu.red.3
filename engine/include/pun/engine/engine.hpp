@@ -477,7 +477,7 @@ public:
     // PANIC (issue #53, ADR 0066; command.hpp): a panic command, as soon as
     // possible. False if the queue is full. Never stops the transport.
     //   PANIC: every voice on every track gets its note off and goes into
-    //     its own release, held key or not (the engine has no sustain
+    //     its own release capped at panic_release_ms, held key or not (the engine has no sustain
     //     pedal yet; one added later is released here too); the clips'
     //     sounding notes get their note offs (the clips play on, their
     //     next notes sound).
@@ -489,7 +489,12 @@ public:
     //     COMP's reduction reset and the LIMIT reset (its own 5 ms fade);
     //     then the tracks fade back in over panic_fade_ms.
     // The 1 s hold that makes a tap a HOLD belongs to the input layer.
+    // Issue #74: PANIC caps every voice's release (held, already releasing
+    // or fading) at panic_release_ms, click-free; a shorter release runs as
+    // it is. The clips' next notes take their own release again.
+    // PANIC HOLD is unchanged: its voices are cut under its fade anyway.
     static constexpr double panic_fade_ms = 10.0;
+    static constexpr double panic_release_ms = 50.0;
     [[nodiscard]] bool panic(bool hold = false) noexcept { return push_command(Command::make_panic(hold)); }
     // Any thread: PANIC HOLD's fade is running (out, silent or back in).
     [[nodiscard]] bool panic_holding() const noexcept { return panic_holding_.load(std::memory_order_relaxed); }
@@ -1630,6 +1635,7 @@ private:
     bool hold_asked_ = false;   // a HOLD came in this block
     GainRamp hush_gain_{1.0f, 1.0f, 0.0f, 0};
     std::uint32_t hush_frames_ = 480;
+    std::uint32_t panic_release_frames_ = 2400; // panic_release_ms in frames (issue #74)
     std::atomic<bool> panic_holding_{false};
     bool cue_used_ = false;                       // audio thread: cue_left_ / cue_right_ hold this block's sum
     [[nodiscard]] float* bus(std::size_t track, std::size_t side) noexcept

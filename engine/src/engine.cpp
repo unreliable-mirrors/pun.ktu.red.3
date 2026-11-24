@@ -241,6 +241,7 @@ void Engine::prepare(double sample_rate, std::uint32_t max_block_size)
     }
     // PANIC HOLD (issue #53): no fade in progress.
     hush_frames_ = std::max<std::uint32_t>(1, static_cast<std::uint32_t>(std::llround(panic_fade_ms * 0.001 * sample_rate)));
+    panic_release_frames_ = std::max<std::uint32_t>(1, static_cast<std::uint32_t>(std::llround(panic_release_ms * 0.001 * sample_rate)));
     hush_ = Hush::none;
     hold_asked_ = false;
     hush_gain_.jump(1.0f);
@@ -1646,7 +1647,11 @@ void Engine::panic_now(bool hold, std::int64_t now) noexcept
             clip_note_off(t, p, p.sounding_count - 1, now);
         }
     }
-    pool_.release_all(now); // every other voice (live notes), whatever its key does
+    // Every other voice (live notes), whatever its key does; every release
+    // capped at panic_release_ms (issue #74), the clips' just released too.
+    // HOLD stays as it was (ADR 0094): its own releases under its fade, then
+    // the cut.
+    pool_.release_all(now, hold ? UINT32_MAX : panic_release_frames_);
     midi_fx_panic(now);
     if (hold) {
         hold_asked_ = true; // the fade starts with this block's mix
