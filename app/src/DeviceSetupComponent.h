@@ -303,6 +303,16 @@ private:
     juce::Label return_readout_;
     void update_send_controls();
     void update_return_text();
+    // DELAY (issue #49, ADR 0066): return A's delay: ON, FREE (off: synced),
+    // the synced division, the FREE time, Fdbk, HP, LP, Mix, PING (off: ST)
+    // and Tail on Stop.
+    juce::ToggleButton delay_on_{"DELAY"};
+    juce::ToggleButton delay_free_{"FREE"};
+    juce::ComboBox delay_division_;
+    juce::Slider delay_params_[5]; // free_ms, feedback, hp_hz, lp_hz, mix
+    juce::ToggleButton delay_ping_{"PING"};
+    juce::ToggleButton delay_tail_{"TAIL"};
+    void update_delay_controls();
 
     // Tempo and bar grid (issue #19).
     juce::Label tempo_label_;

@@ -15,6 +15,7 @@ add_library(engine STATIC
     src/fx_chain.cpp
     src/track_compressor.cpp
     src/track_send.cpp
+    src/return_delay.cpp
     src/played_notes.cpp
     src/add_last.cpp
     src/engine_record.cpp

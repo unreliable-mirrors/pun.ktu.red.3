@@ -92,6 +92,7 @@ pun_add_test_suite(tests_fast fast
     fast/track_filter_test.cpp
     fast/track_compressor_test.cpp
     fast/track_sends_test.cpp
+    fast/return_delay_test.cpp
     fast/engine_input_test.cpp
     fast/engine_isolation_test.cpp
     fast/input_mapping_test.cpp

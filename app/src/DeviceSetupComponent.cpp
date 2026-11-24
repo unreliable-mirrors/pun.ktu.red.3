@@ -560,6 +560,63 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
         return_readout_.setFont(mono);
         addAndMakeVisible(return_readout_);
     }
+    // DELAY (issue #49): return A's delay (engine-wide, not per track).
+    {
+        const auto set = [this](engine::DelayParam p, float v) { (void)engine_.set_return_delay_param(p, v); };
+        delay_on_.onClick = [this] { engine_.set_return_delay_on(delay_on_.getToggleState()); };
+        delay_free_.setTooltip("FREE: the time in ms; off: synced to the tempo");
+        delay_free_.onClick = [this, set] {
+            set(engine::DelayParam::time_mode, delay_free_.getToggleState() ? 1.0f : 0.0f);
+            update_delay_controls();
+        };
+        for (int d = 0; d < engine::TremoloEffect::division_count; ++d) {
+            for (int f = 0; f < engine::TremoloEffect::feel_count; ++f) {
+                delay_division_.addItem(engine::TremoloEffect::division_name(d, f), 1 + d * 3 + f);
+            }
+        }
+        delay_division_.setTooltip("Synced time");
+        delay_division_.onChange = [this, set] {
+            const int id = delay_division_.getSelectedId() - 1;
+            if (id >= 0) {
+                set(engine::DelayParam::division, static_cast<float>(id / 3));
+                set(engine::DelayParam::feel, static_cast<float>(id % 3));
+            }
+        };
+        static constexpr engine::DelayParam knobs[5] = {engine::DelayParam::free_ms, engine::DelayParam::feedback,
+                                                       engine::DelayParam::hp_hz, engine::DelayParam::lp_hz,
+                                                       engine::DelayParam::mix};
+        for (std::size_t i = 0; i < 5; ++i) {
+            const auto p = knobs[i];
+            const auto& info = engine::delay_param_info(p);
+            auto& s = delay_params_[i];
+            s.setSliderStyle(juce::Slider::LinearHorizontal);
+            s.setTextBoxStyle(juce::Slider::TextBoxRight, false, 64, 22);
+            const bool hz = p == engine::DelayParam::hp_hz || p == engine::DelayParam::lp_hz;
+            s.setRange(info.min, info.max, hz || p == engine::DelayParam::free_ms ? 1.0 : 0.01);
+            if (hz) {
+                s.setSkewFactorFromMidPoint(p == engine::DelayParam::hp_hz ? 300.0 : 2000.0);
+            } else if (p == engine::DelayParam::free_ms) {
+                s.setSkewFactorFromMidPoint(300.0);
+            }
+            s.setTextValueSuffix(juce::String(" ") + info.unit);
+            s.setTooltip(juce::String("Delay ") + info.name);
+            s.setValue(info.def, juce::dontSendNotification);
+            s.setDoubleClickReturnValue(true, info.def);
+            s.onValueChange = [set, p, &s] { set(p, static_cast<float>(s.getValue())); };
+            addAndMakeVisible(s);
+        }
+        delay_ping_.setTooltip("PING: ping-pong; off: ST (stereo)");
+        delay_ping_.onClick = [this, set] { set(engine::DelayParam::ping_pong, delay_ping_.getToggleState() ? 1.0f : 0.0f); };
+        delay_tail_.setTooltip("Tail on Stop: the repeats ring on when the transport stops");
+        delay_tail_.onClick = [this, set] {
+            set(engine::DelayParam::tail_on_stop, delay_tail_.getToggleState() ? 1.0f : 0.0f);
+        };
+        for (auto* c : std::initializer_list<juce::Component*>{&delay_on_, &delay_free_, &delay_division_, &delay_ping_,
+                                                              &delay_tail_}) {
+            addAndMakeVisible(*c);
+        }
+        update_delay_controls();
+    }
     update_track_controls();
 
     // Tempo (issue #19): a set_tempo command; the grid moves from its next beat.
@@ -973,6 +1030,18 @@ void DeviceSetupComponent::resized()
             r.setBounds(row.removeFromLeft(180).reduced(2, 0));
         }
         return_readout_.setBounds(row.reduced(4, 0));
+    }
+    {
+        auto row = area.removeFromBottom(26); // return A's delay (issue #49)
+        delay_on_.setBounds(row.removeFromLeft(72).reduced(2, 0));
+        delay_free_.setBounds(row.removeFromLeft(62).reduced(2, 0));
+        delay_division_.setBounds(row.removeFromLeft(80).reduced(2, 0));
+        static constexpr int widths[5] = {160, 130, 150, 150, 120};
+        for (std::size_t i = 0; i < 5; ++i) {
+            delay_params_[i].setBounds(row.removeFromLeft(widths[i]).reduced(2, 0));
+        }
+        delay_ping_.setBounds(row.removeFromLeft(64).reduced(2, 0));
+        delay_tail_.setBounds(row.removeFromLeft(64).reduced(2, 0));
     }
     library_readout_.setBounds(area.removeFromBottom(22).reduced(4, 0));
     {
@@ -1459,6 +1528,30 @@ void DeviceSetupComponent::update_send_controls()
         send_pre_[i].setToggleState(s.tap[i] == engine::SendTap::pre, juce::dontSendNotification);
         return_level_[i].setValue(shown(engine_.return_level(i)), juce::dontSendNotification);
     }
+}
+
+// DELAY (issue #49): the engine's settings; FREE shows the Time slider,
+// synced the division.
+void DeviceSetupComponent::update_delay_controls()
+{
+    const auto d = engine_.return_delay_status();
+    const auto at = [&d](engine::DelayParam p) { return d.params[static_cast<std::size_t>(p)]; };
+    const bool free = at(engine::DelayParam::time_mode) >= 0.5f;
+    delay_on_.setToggleState(d.on, juce::dontSendNotification);
+    delay_free_.setToggleState(free, juce::dontSendNotification);
+    delay_division_.setSelectedId(1 + static_cast<int>(at(engine::DelayParam::division)) * 3 +
+                                      static_cast<int>(at(engine::DelayParam::feel)),
+                                  juce::dontSendNotification);
+    delay_division_.setEnabled(!free);
+    static constexpr engine::DelayParam knobs[5] = {engine::DelayParam::free_ms, engine::DelayParam::feedback,
+                                                   engine::DelayParam::hp_hz, engine::DelayParam::lp_hz,
+                                                   engine::DelayParam::mix};
+    for (std::size_t i = 0; i < 5; ++i) {
+        delay_params_[i].setValue(at(knobs[i]), juce::dontSendNotification);
+    }
+    delay_params_[0].setEnabled(free);
+    delay_ping_.setToggleState(at(engine::DelayParam::ping_pong) >= 0.5f, juce::dontSendNotification);
+    delay_tail_.setToggleState(at(engine::DelayParam::tail_on_stop) >= 0.5f, juce::dontSendNotification);
 }
 
 // The returns' output peaks in dB (the louder side), after their levels.

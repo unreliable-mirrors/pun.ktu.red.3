@@ -36,8 +36,10 @@
 // buses). Gated.
 // Send rows (issue #48; "t16-send"): t16-c with both sends of every track on
 // (A POST at -10 dB, B PRE at -10 dB): 32 sends into the two return buses,
-// every POST track's channel applied in place, and both returns into MAIN.
-// Gated.
+// every POST track's channel applied in place, and both returns into MAIN,
+// return A's DELAY OFF (pass-through). Gated.
+// Return delay rows (issue #49; "ret-delay"): t16-send with return A's
+// DELAY ON at its defaults (1/8D, Fdbk 0.35, HP 80 Hz, LP 8 kHz, ST). Gated.
 // Clips rows (issue #32; "clips"): the t16-c engine with every track looping a
 // 1-bar clip of 1/16 two-note chords of its two cached keys at 150 BPM, from
 // the transport's start on the run's first frame: at every 1/16 the 16
@@ -63,7 +65,7 @@
 // Quick mode (issue #67): the environment variable PUN_BENCH_ROWS, a comma
 // list of row families (Row::family(): root, cache, live, c+4 ... c+24,
 // ab-r, ab-c, flt-r, flt-c, t16-r, t16-c, t16-fx, t16-dist, t16-dist50,
-// t16-comp, t16-send, blocks, rates, churn, clips, swaps; "smoke" for none), runs only those
+// t16-comp, t16-send, ret-delay, blocks, rates, churn, clips, swaps; "smoke" for none), runs only those
 // rows, every layout and resampler, plus a fixed smoke set (in_smoke_set),
 // with the same plan and gate. Unset: every row. An unknown name fails.
 //
@@ -192,6 +194,7 @@ struct Row {
     float dist_mix = 1.0f;    // issue #63: its Mix (0.5: "t16-dist50", the phase-matched dry runs)
     bool comp = false;        // issue #47: every track's compressor ON, always reducing
     bool send = false;        // issue #48: both sends of every track on (A POST, B PRE)
+    bool delay = false;       // issue #49: ... and return A's DELAY ON (else OFF)
     std::uint32_t block = 128;
     double rate = 48000.0;
 
@@ -220,6 +223,9 @@ struct Row {
             return "t" + std::to_string(tracks) + "-comp";
         }
         if (send) {
+            if (delay) {
+                return "ret-delay";
+            }
             return "t" + std::to_string(tracks) + "-send";
         }
         if (fx) {
@@ -569,6 +575,7 @@ Result run_row(const Row& row, const Plan& plan, const Samples& samples, Engine&
             REQUIRE(engine.set_track_send(t, 1, -10.0f));
             REQUIRE(engine.set_track_send_tap(t, 1, pun::engine::SendTap::pre));
         }
+        engine.set_return_delay_on(row.delay); // ret-delay: ON at its defaults; t16-send: OFF
     }
 
     // The device adapter's default layout: 2 inputs (quiet noise), 2 outputs.
@@ -740,6 +747,7 @@ Result run_row(const Row& row, const Plan& plan, const Samples& samples, Engine&
             (void)engine.set_track_send(t, 1, -std::numeric_limits<float>::infinity());
             (void)engine.set_track_send_tap(t, 1, pun::engine::SendTap::post);
         }
+        engine.set_return_delay_on(true); // the default again
     }
     if (row.comp) { // OFF again (at rest from the next row's prepare)
         for (std::uint32_t t = 0; t < row.tracks; ++t) {
@@ -827,6 +835,11 @@ std::vector<Row> benchmark_rows()
             add(Kind::sustained, Keys::cached, 64, 128, 48000.0);
             rows.back().tracks = 16;
             rows.back().send = true;
+            // Return delay (issue #49): t16-send with return A's DELAY ON. Gated.
+            add(Kind::sustained, Keys::cached, 64, 128, 48000.0);
+            rows.back().tracks = 16;
+            rows.back().send = true;
+            rows.back().delay = true;
             // 64 cached voices and a live pool on top.
             for (const std::uint32_t live : {4u, 8u, 12u, 16u, 24u}) {
                 add(Kind::sustained, Keys::cached, 64, 128, 48000.0, live);
@@ -1088,7 +1101,9 @@ TEST_CASE("render benchmark: CPU per voice and worst-case block time", "[benchma
     std::printf("keys:     t16-comp = t16-c with every track's compressor ON (threshold -40 dB, ratio 4, knee 6 dB, "
                 "attack 1 ms: always reducing) (issue #47)\n");
     std::printf("keys:     t16-send = t16-c with both sends of every track on: A POST and B PRE at -10 dB, both "
-                "returns at 0 dB (issue #48)\n");
+                "returns at 0 dB, return A's DELAY OFF (issue #48)\n");
+    std::printf("keys:     ret-delay = t16-send with return A's DELAY ON at its defaults (1/8D, Fdbk 0.35, HP 80 Hz, "
+                "LP 8 kHz, ST) (issue #49)\n");
     std::printf("keys:     clips = 16 tracks each looping a 1-bar clip of 1/16 two-note chords (cached keys) at "
                 "%.0f BPM: 32 offs + 32 ons at every 1/16 (issue #32)\n",
                 clips_bpm);
@@ -1193,7 +1208,7 @@ TEST_CASE("render benchmark: CPU per voice and worst-case block time", "[benchma
         for (const Result& r : results) {
             std::fprintf(csv,
                          "%s,%s,%s,%u,%u,%.0f,%d,%zu,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.2f,%.2f,%.2f,%.3f,%.1f,"
-                         "%.3f,%.2f,%.2f,%.1f,%.1f,%d,%zu,\"%s\",\"%s\",%s,%u,%.3f,%.2f,%zu,%zu,%d,%d,%u,%d,%d,%.2f,%d,%d\n",
+                         "%.3f,%.2f,%.2f,%.1f,%.1f,%d,%zu,\"%s\",\"%s\",%s,%u,%.3f,%.2f,%zu,%zu,%d,%d,%u,%d,%d,%.2f,%d,%d,%d\n",
                          kind_name(r.row.kind), r.row.stereo ? "stereo" : "mono", r.row.resampler.name, r.row.voices,
                          r.row.block, r.row.rate, r.runs, r.blocks_per_run, r.budget_us, r.mean_us, r.p50_us,
                          r.p99_us, r.p999_us, r.max_us, r.worst_us, r.pct(r.worst_us), r.pct(r.p999_us),
@@ -1202,7 +1217,8 @@ TEST_CASE("render benchmark: CPU per voice and worst-case block time", "[benchma
                          r.row.gated() ? 1 : 0, r.worst_block, build.c_str(), machine.c_str(),
                          keys_name(r.row.keys), r.row.live, r.best_run_max_us, r.pct(r.best_run_max_us),
                          r.best_run_block, gate_window_blocks, r.row.ab ? 1 : 0, r.row.filter ? 1 : 0, r.row.tracks, r.row.fx ? 1 : 0,
-                         r.row.dist ? 1 : 0, static_cast<double>(r.row.dist_mix), r.row.comp ? 1 : 0, r.row.send ? 1 : 0);
+                         r.row.dist ? 1 : 0, static_cast<double>(r.row.dist_mix), r.row.comp ? 1 : 0, r.row.send ? 1 : 0,
+                         r.row.delay ? 1 : 0);
         }
         std::fclose(csv);
     }

@@ -101,6 +101,7 @@ template <typename Setup>
 std::unique_ptr<Engine> dc_engine(Setup setup, float value = 0.5f)
 {
     auto engine = std::make_unique<Engine>(manual_config());
+    engine->set_return_delay_on(false); // the returns as pass-through (the DELAY: return_delay_test)
     setup(*engine);
     engine->prepare(rate, block);
     engine->publish(0, dc_instrument(value));
@@ -449,6 +450,9 @@ TEST_CASE("sends: 16 tracks with both sends moving don't allocate or lock on the
         config.violation_handler = &pun::test::ViolationLog::record;
         config.violation_context = &log;
         Engine engine(config);
+        // Return A's DELAY on (the default), short enough to sound within the run.
+        REQUIRE(engine.set_return_delay_param(pun::engine::DelayParam::time_mode, 1.0f));
+        REQUIRE(engine.set_return_delay_param(pun::engine::DelayParam::free_ms, 5.0f));
         engine.prepare(rate, block);
         REQUIRE(engine.track_count() == 16);
         for (std::size_t t = 0; t < engine.track_count(); ++t) {

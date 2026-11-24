@@ -127,7 +127,8 @@
 // fx_chain.hpp), its compressor (in place, when on; track_compressor.hpp)
 // and its channel (Level, Pan, MUTE;
 // track_channel.hpp) into MAIN in track order, its sends A and B (PRE or
-// POST; track_send.hpp) into the two return buses, each return (x its
+// POST; track_send.hpp) into the two return buses, return A through its
+// DELAY (return_delay.hpp), each return (x its
 // Return level) into MAIN after the tracks, the master gain is applied,
 // and MAIN is the master (meter events at meter_hz). Then every live track
 // writes its source's block to its buffer: input channels as given to render() (a
@@ -289,6 +290,7 @@
 #include <pun/engine/track.hpp>
 #include <pun/engine/track_channel.hpp>
 #include <pun/engine/fx_chain.hpp>
+#include <pun/engine/return_delay.hpp>
 #include <pun/engine/track_compressor.hpp>
 #include <pun/engine/track_send.hpp>
 #include <pun/engine/voice_pool.hpp>
@@ -655,11 +657,20 @@ public:
     // The two return buses (issue #48, ADR 0066): each sums its sends and
     // goes into MAIN after the tracks and before the master gain, x its
     // Return level in dB (-inf to +6, clamped; 0 dB by default; ramped like
-    // a track's Level). Pass-through for now: the DELAY and REVERB will run
-    // in place on them. Any thread. False for a return out of range or NaN.
+    // a track's Level). Return A runs its DELAY in place first (issue #49);
+    // return B is pass-through until the REVERB (#50). Any thread. False for
+    // a return out of range or NaN.
     bool set_return_level(std::size_t ret, float db) noexcept;
     // Any thread. 0 dB for a return out of range.
     [[nodiscard]] float return_level(std::size_t ret) const noexcept;
+    // Return A's DELAY (issue #49, ADR 0066; return_delay.hpp): ON by
+    // default; its parameters by DelayParam (clamped; NaN refused). Any
+    // thread.
+    void set_return_delay_on(bool on) noexcept { return_delay_.set_on(on); }
+    bool set_return_delay_param(DelayParam p, float value) noexcept { return return_delay_.set_param(p, value); }
+    [[nodiscard]] ReturnDelayStatus return_delay_status() const noexcept { return return_delay_.status(tempo_bpm()); }
+    // The DELAY itself (tests: its time, whether it runs).
+    [[nodiscard]] const ReturnDelay& return_delay() const noexcept { return return_delay_; }
     struct TrackStatus {
         TrackSource source;
         bool monitor = false;
@@ -1245,7 +1256,8 @@ private:
                  std::uint32_t in_offset, std::uint32_t frames) noexcept;
     // Audio thread: every used bus through its channel into MAIN (left /
     // right, zeroed by the caller), the master gain, the meters (issue #41).
-    void mix_tracks(float* left, float* right, float gain, std::uint32_t frames) noexcept;
+    void mix_tracks(float* left, float* right, float gain, std::uint32_t frames, const EffectTime& time,
+                    bool playing) noexcept;
     void post_meters() noexcept;
     // Audio thread: listen buffers, track levels.
     void listen(const ListenSet* set, const float* const* inputs, std::uint32_t in_channels,
@@ -1411,6 +1423,8 @@ private:
     std::array<float*, return_count> return_left_{};  // audio thread: into return_buses_
     std::array<float*, return_count> return_right_{};
     std::array<std::uint8_t, return_count> return_used_{}; // audio thread: the return holds this block's sound
+    // Return A's DELAY (issue #49): in place on return A's bus.
+    ReturnDelay return_delay_;
     FxScratch fx_scratch_;
     double fx_fade_ms_ = 20.0;
     double meter_hz_ = 30.0;
