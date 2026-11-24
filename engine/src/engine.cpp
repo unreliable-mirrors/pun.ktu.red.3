@@ -78,6 +78,7 @@ Engine::Engine(const EngineConfig& config)
     for (std::size_t t = 0; t < track_count_; ++t) {
         fx_.push_back(std::make_unique<FxChain>(config.snapshot_retire_capacity));
     }
+    comps_ = std::make_unique<TrackCompressor[]>(track_count_); // issue #47
     track_clips_ = std::make_unique<SharedTrackClip[]>(track_count_); // issue #35
     rec_arms_.assign(track_count_, RecArm{}); // issue #36
     shared_recs_ = std::make_unique<SharedRec[]>(track_count_);
@@ -178,6 +179,9 @@ void Engine::prepare(double sample_rate, std::uint32_t max_block_size)
     const auto fx_fade = static_cast<std::uint32_t>(std::llround(fx_fade_ms_ * sample_rate / 1000.0));
     for (const auto& fx : fx_) {
         fx->prepare(sample_rate, max_block_size, fx_fade);
+    }
+    for (std::size_t t = 0; t < track_count_; ++t) { // issue #47: the channel's smoothing time
+        comps_[t].prepare(sample_rate, std::max<std::uint32_t>(ramp, 1));
     }
     main_meter_.reset();
     meter_interval_ = meter_hz_ > 0.0 ? std::max<std::int64_t>(1, std::llround(sample_rate / meter_hz_)) : 0;
@@ -390,6 +394,34 @@ bool Engine::restart_track_fx(std::size_t track)
 FxChainStatus Engine::track_fx(std::size_t track) const
 {
     return track < track_count_ ? fx_[track]->status() : FxChainStatus{};
+}
+
+bool Engine::set_track_comp_on(std::size_t track, bool on) noexcept
+{
+    if (track >= track_count_) {
+        return false;
+    }
+    comps_[track].set_on(on);
+    return true;
+}
+
+bool Engine::set_track_comp_auto_makeup(std::size_t track, bool on) noexcept
+{
+    if (track >= track_count_) {
+        return false;
+    }
+    comps_[track].set_auto_makeup(on);
+    return true;
+}
+
+bool Engine::set_track_comp_param(std::size_t track, CompParam p, float value) noexcept
+{
+    return track < track_count_ && comps_[track].set_param(p, value);
+}
+
+TrackCompressorStatus Engine::track_comp(std::size_t track) const noexcept
+{
+    return track < track_count_ ? comps_[track].status() : TrackCompressor{}.status();
 }
 
 Engine::TrackStatus Engine::track_status(std::size_t track) const
@@ -1095,6 +1127,9 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
         if (fx_[t]->process(bus(t, 0), bus(t, 1), frames, bus_used_[t] != 0, fx_scratch_, fx_time)) {
             bus_used_[t] = 1;
         }
+        // The track compressor (issue #47), after the chain, in place; the
+        // PRE sends will tap the bus after it. OFF: not run (bit-exact).
+        comps_[t].process(bus(t, 0), bus(t, 1), frames, bus_used_[t] != 0);
     }
     mix_tracks(left, right, gain, frames);
     for (std::size_t t = 0; t < track_count_; ++t) {
@@ -1226,6 +1261,12 @@ void Engine::post_meters() noexcept
         const std::size_t n = fx_[t]->take_meters(slots);
         for (std::size_t i = 0; i < n; ++i) {
             post(Event::make_meter(static_cast<std::uint32_t>(t), slots[i].left, slots[i].right, at, slots[i].slot));
+        }
+        // The compressor's gain reduction (issue #47): dB, not a peak.
+        float gr_max = 0.0f;
+        float gr_now = 0.0f;
+        if (comps_[t].take_meter(gr_max, gr_now)) {
+            post(Event::make_meter(static_cast<std::uint32_t>(t), gr_max, gr_now, at, MeterEvent::compressor_gr));
         }
         post_one(static_cast<std::uint32_t>(t), channels_[t].meter);
     }

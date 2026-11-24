@@ -30,6 +30,10 @@
 // (default settings) on every track: 16 distortions. Gated.
 // "t16-dist50" (issue #63): the same at Mix 0.5, where the chain also runs
 // each distortion's phase-matched dry. Gated.
+// Track compressor rows (issue #47; "t16-comp"): t16-c with every track's
+// compressor ON, threshold -40 dB, ratio 4, knee 6 dB, attack 1 ms (always
+// reducing: the gain computer, the smoother and a gain per frame on all 16
+// buses). Gated.
 // Clips rows (issue #32; "clips"): the t16-c engine with every track looping a
 // 1-bar clip of 1/16 two-note chords of its two cached keys at 150 BPM, from
 // the transport's start on the run's first frame: at every 1/16 the 16
@@ -55,7 +59,7 @@
 // Quick mode (issue #67): the environment variable PUN_BENCH_ROWS, a comma
 // list of row families (Row::family(): root, cache, live, c+4 ... c+24,
 // ab-r, ab-c, flt-r, flt-c, t16-r, t16-c, t16-fx, t16-dist, t16-dist50,
-// blocks, rates, churn, clips, swaps; "smoke" for none), runs only those
+// t16-comp, blocks, rates, churn, clips, swaps; "smoke" for none), runs only those
 // rows, every layout and resampler, plus a fixed smoke set (in_smoke_set),
 // with the same plan and gate. Unset: every row. An unknown name fails.
 //
@@ -182,6 +186,7 @@ struct Row {
     bool fx = false;          // issue #42: 4 pass-through effects on every track
     bool dist = false;        // issue #44: a distortion (defaults) in the first slot of every track
     float dist_mix = 1.0f;    // issue #63: its Mix (0.5: "t16-dist50", the phase-matched dry runs)
+    bool comp = false;        // issue #47: every track's compressor ON, always reducing
     std::uint32_t block = 128;
     double rate = 48000.0;
 
@@ -205,6 +210,9 @@ struct Row {
         }
         if (dist) {
             return "t" + std::to_string(tracks) + (dist_mix < 1.0f ? "-dist50" : "-dist");
+        }
+        if (comp) {
+            return "t" + std::to_string(tracks) + "-comp";
         }
         if (fx) {
             return "t" + std::to_string(tracks) + "-fx";
@@ -533,6 +541,17 @@ Result run_row(const Row& row, const Plan& plan, const Samples& samples, Engine&
             REQUIRE(engine.set_track_fx_mix(t, 0, row.dist_mix));
         }
     }
+    // Track compressor rows (issue #47): ON on every track (settled from the
+    // warm-up run's prepare), reducing all the time.
+    if (row.comp) {
+        for (std::uint32_t t = 0; t < row.tracks; ++t) {
+            REQUIRE(engine.set_track_comp_param(t, pun::engine::CompParam::threshold, -40.0f));
+            REQUIRE(engine.set_track_comp_param(t, pun::engine::CompParam::ratio, 4.0f));
+            REQUIRE(engine.set_track_comp_param(t, pun::engine::CompParam::knee, 6.0f));
+            REQUIRE(engine.set_track_comp_param(t, pun::engine::CompParam::attack, 1.0f));
+            REQUIRE(engine.set_track_comp_on(t, true));
+        }
+    }
 
     // The device adapter's default layout: 2 inputs (quiet noise), 2 outputs.
     std::vector<float> in_l(row.block), in_r(row.block), out_l(row.block), out_r(row.block);
@@ -697,6 +716,11 @@ Result run_row(const Row& row, const Plan& plan, const Samples& samples, Engine&
             (void)engine.remove_track_fx(t, 0);
         }
     }
+    if (row.comp) { // OFF again (at rest from the next row's prepare)
+        for (std::uint32_t t = 0; t < row.tracks; ++t) {
+            (void)engine.set_track_comp_on(t, false);
+        }
+    }
     if (row.fx) { // leave the engine as the other tracks rows expect it (settled at their next prepare)
         for (std::uint32_t t = 0; t < row.tracks; ++t) {
             for (std::size_t s = 0; s < pun::engine::fx_slot_count; ++s) {
@@ -770,6 +794,10 @@ std::vector<Row> benchmark_rows()
             rows.back().tracks = 16;
             rows.back().dist = true;
             rows.back().dist_mix = 0.5f;
+            // Track compressor (issue #47): t16-c with every compressor ON. Gated.
+            add(Kind::sustained, Keys::cached, 64, 128, 48000.0);
+            rows.back().tracks = 16;
+            rows.back().comp = true;
             // 64 cached voices and a live pool on top.
             for (const std::uint32_t live : {4u, 8u, 12u, 16u, 24u}) {
                 add(Kind::sustained, Keys::cached, 64, 128, 48000.0, live);
@@ -884,7 +912,7 @@ Fit fit_curve(const std::vector<Result>& results, bool stereo, const char* resam
     double n = 0, sx = 0, sy = 0, sxx = 0, sxy = 0;
     for (const Result& r : results) {
         if (r.row.kind != Kind::sustained || r.row.stereo != stereo || r.row.block != 128 || r.row.rate != 48000.0 ||
-            r.row.keys != keys || r.row.live != 0 || r.row.ab || r.row.filter || r.row.tracks != 1 || r.row.fx || r.row.dist || std::string(r.row.resampler.name) != resampler) {
+            r.row.keys != keys || r.row.live != 0 || r.row.ab || r.row.filter || r.row.tracks != 1 || r.row.fx || r.row.dist || r.row.comp || std::string(r.row.resampler.name) != resampler) {
             continue;
         }
         const double x = r.row.voices;
@@ -1028,6 +1056,8 @@ TEST_CASE("render benchmark: CPU per voice and worst-case block time", "[benchma
     std::printf("keys:     t16-fx = t16-c with 4 pass-through effects on every track's TRACK FX chain (issue #42)\n");
     std::printf("keys:     t16-dist = t16-c with a DISTORTION (default settings: SOFT, Drive 12 dB, 4x) on every "
                 "track (issue #44); t16-dist50 = the same at Mix 0.5, with the phase-matched dry (issue #63)\n");
+    std::printf("keys:     t16-comp = t16-c with every track's compressor ON (threshold -40 dB, ratio 4, knee 6 dB, "
+                "attack 1 ms: always reducing) (issue #47)\n");
     std::printf("keys:     clips = 16 tracks each looping a 1-bar clip of 1/16 two-note chords (cached keys) at "
                 "%.0f BPM: 32 offs + 32 ons at every 1/16 (issue #32)\n",
                 clips_bpm);
@@ -1126,13 +1156,13 @@ TEST_CASE("render benchmark: CPU per voice and worst-case block time", "[benchma
                           "p99_us,p999_us,max_us,worst_us,worst_pct,p999_pct,max_pct,ns_per_voice_frame,realtime_x,"
                           "run_max_median_us,run_mean_spread_pct,average_voices,steals_per_run,publishes_per_run,"
                           "gated,worst_block,build,machine,keys,live_voices,best_run_max_us,best_run_max_pct,"
-                          "best_run_block,gate_window_blocks,ab,filter,tracks,fx,dist,dist_mix\n");
+                          "best_run_block,gate_window_blocks,ab,filter,tracks,fx,dist,dist_mix,comp\n");
         const std::string build = pun::test::build_description();
         const std::string machine = pun::test::machine_description();
         for (const Result& r : results) {
             std::fprintf(csv,
                          "%s,%s,%s,%u,%u,%.0f,%d,%zu,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.2f,%.2f,%.2f,%.3f,%.1f,"
-                         "%.3f,%.2f,%.2f,%.1f,%.1f,%d,%zu,\"%s\",\"%s\",%s,%u,%.3f,%.2f,%zu,%zu,%d,%d,%u,%d,%d,%.2f\n",
+                         "%.3f,%.2f,%.2f,%.1f,%.1f,%d,%zu,\"%s\",\"%s\",%s,%u,%.3f,%.2f,%zu,%zu,%d,%d,%u,%d,%d,%.2f,%d\n",
                          kind_name(r.row.kind), r.row.stereo ? "stereo" : "mono", r.row.resampler.name, r.row.voices,
                          r.row.block, r.row.rate, r.runs, r.blocks_per_run, r.budget_us, r.mean_us, r.p50_us,
                          r.p99_us, r.p999_us, r.max_us, r.worst_us, r.pct(r.worst_us), r.pct(r.p999_us),
@@ -1141,7 +1171,7 @@ TEST_CASE("render benchmark: CPU per voice and worst-case block time", "[benchma
                          r.row.gated() ? 1 : 0, r.worst_block, build.c_str(), machine.c_str(),
                          keys_name(r.row.keys), r.row.live, r.best_run_max_us, r.pct(r.best_run_max_us),
                          r.best_run_block, gate_window_blocks, r.row.ab ? 1 : 0, r.row.filter ? 1 : 0, r.row.tracks, r.row.fx ? 1 : 0,
-                         r.row.dist ? 1 : 0, static_cast<double>(r.row.dist_mix));
+                         r.row.dist ? 1 : 0, static_cast<double>(r.row.dist_mix), r.row.comp ? 1 : 0);
         }
         std::fclose(csv);
     }

@@ -10,8 +10,9 @@
 //   monitored input  ──┴─> bus t (stereo, preallocated, pre-fader)
 //                            │   the TRACK FX chain, in place on the bus
 //                            │   (issue #42; fx_chain.hpp)
-//                            │   [later: the track compressor, in place;
-//                            │    the PRE sends tap the bus here]
+//                            │   the track compressor, in place, when ON
+//                            │   (issue #47; track_compressor.hpp)
+//                            │   [later: the PRE sends tap the bus here]
 //                            ▼
 //                     Level × Pan × MUTE (smoothed per frame)
 //                            │   [later: the POST sends tap it here; CUE

@@ -474,6 +474,44 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
             addAndMakeVisible(*c);
         }
     }
+    // COMP (issue #47): the selected track's compressor.
+    {
+        const auto selected = [this] { return static_cast<std::size_t>(track_.getSelectedId() - 1); };
+        comp_on_.onClick = [this, selected] { (void)engine_.set_track_comp_on(selected(), comp_on_.getToggleState()); };
+        comp_auto_.onClick = [this, selected] {
+            (void)engine_.set_track_comp_auto_makeup(selected(), comp_auto_.getToggleState());
+            update_comp_controls();
+        };
+        for (std::size_t i = 0; i < engine::comp_param_count; ++i) {
+            const auto p = static_cast<engine::CompParam>(i);
+            const auto& info = engine::comp_param_info(p);
+            auto& s = comp_params_[i];
+            s.setSliderStyle(juce::Slider::LinearHorizontal);
+            s.setTextBoxStyle(juce::Slider::TextBoxRight, false, 64, 22);
+            s.setRange(info.min, info.max, p == engine::CompParam::release ? 1.0 : 0.1);
+            if (p == engine::CompParam::attack || p == engine::CompParam::release) {
+                s.setSkewFactorFromMidPoint(p == engine::CompParam::attack ? 5.0 : 150.0);
+            } else if (p == engine::CompParam::ratio) {
+                s.setSkewFactorFromMidPoint(4.0);
+            }
+            s.setTextValueSuffix(juce::String(" ") + info.unit);
+            s.setTooltip(info.name);
+            s.setValue(info.def, juce::dontSendNotification);
+            s.setDoubleClickReturnValue(true, info.def);
+            s.onValueChange = [this, selected, p, &s] {
+                (void)engine_.set_track_comp_param(selected(), p, static_cast<float>(s.getValue()));
+                if (p == engine::CompParam::threshold || p == engine::CompParam::ratio) {
+                    update_comp_controls(); // AUTO's makeup follows
+                }
+            };
+            addAndMakeVisible(s);
+        }
+        comp_gr_.setFont(mono);
+        comp_gr_.setColour(juce::Label::textColourId, juce::Colours::lightgrey); // grey, never red (ADR 0067)
+        for (auto* c : std::initializer_list<juce::Component*>{&comp_on_, &comp_auto_, &comp_gr_}) {
+            addAndMakeVisible(*c);
+        }
+    }
     update_track_controls();
 
     // Tempo (issue #19): a set_tempo command; the grid moves from its next beat.
@@ -866,6 +904,16 @@ void DeviceSetupComponent::resized()
         filt_slope_.setBounds(row.removeFromLeft(90).reduced(2, 0));
         filt_mix_.setBounds(row.removeFromLeft(160).reduced(2, 0));
     }
+    {
+        auto row = area.removeFromBottom(26); // the selected track's compressor (issue #47)
+        comp_on_.setBounds(row.removeFromLeft(72).reduced(2, 0));
+        comp_auto_.setBounds(row.removeFromLeft(62).reduced(2, 0));
+        static constexpr int widths[engine::comp_param_count] = {150, 130, 140, 150, 140, 130};
+        for (std::size_t i = 0; i < engine::comp_param_count; ++i) {
+            comp_params_[i].setBounds(row.removeFromLeft(widths[i]).reduced(2, 0));
+        }
+        comp_gr_.setBounds(row.removeFromLeft(110));
+    }
     library_readout_.setBounds(area.removeFromBottom(22).reduced(4, 0));
     {
         auto row = area.removeFromBottom(26);
@@ -1011,7 +1059,11 @@ void DeviceSetupComponent::drain_events()
         }
         case engine::EventType::meter: { // issue #41
             const auto& m = e.payload.meter;
-            if (m.is_fx_slot()) { // issue #62: an FX slot's output
+            if (m.is_compressor_gr()) { // issue #47: dB of gain reduction, not a peak
+                if (m.channel < EngineReadout::max_tracks) {
+                    readout_.comp_gr[m.channel] = m.left;
+                }
+            } else if (m.is_fx_slot()) { // issue #62: an FX slot's output
                 if (m.channel < EngineReadout::max_tracks && m.slot < 4) {
                     auto& peak = readout_.fx_peak[m.channel][m.slot];
                     peak[0] = std::max(peak[0], m.left);
@@ -1152,6 +1204,7 @@ void DeviceSetupComponent::timerCallback()
     update_track_text(); // before the fall-back below
     update_channel_text();
     update_fx_meter_text();
+    update_comp_gr_text();
     update_rec_text();
     step_grid_.show(shown_clip(), instrument_); // edits come from the selected track (issue #39)
     recent_clips_.update();
@@ -1322,6 +1375,31 @@ void DeviceSetupComponent::update_fx_controls()
     update_distortion_controls();
     update_bitcrusher_controls();
     update_filter_controls();
+    update_comp_controls();
+}
+
+// COMP (issue #47): the selected track's settings; while AUTO is on the
+// Makeup slider shows AUTO's value and is disabled.
+void DeviceSetupComponent::update_comp_controls()
+{
+    const auto c = engine_.track_comp(static_cast<std::size_t>(track_.getSelectedId() - 1));
+    comp_on_.setToggleState(c.on, juce::dontSendNotification);
+    comp_auto_.setToggleState(c.auto_makeup, juce::dontSendNotification);
+    for (std::size_t i = 0; i < engine::comp_param_count; ++i) {
+        const bool makeup = static_cast<engine::CompParam>(i) == engine::CompParam::makeup;
+        comp_params_[i].setValue(makeup ? c.makeup_applied_db : c.params[i], juce::dontSendNotification);
+        comp_params_[i].setEnabled(!(makeup && c.auto_makeup));
+    }
+}
+
+// The selected track's gain reduction in dB (grey; nothing while it does
+// not reduce).
+void DeviceSetupComponent::update_comp_gr_text()
+{
+    const auto track = std::min(static_cast<std::size_t>(track_.getSelectedId() - 1), EngineReadout::max_tracks - 1);
+    const float gr = readout_.comp_gr[track];
+    comp_gr_.setText(gr > 0.0f ? "GR -" + juce::String(gr, 1) + " dB" : juce::String("GR -"),
+                     juce::dontSendNotification);
 }
 
 void DeviceSetupComponent::update_filter_controls()

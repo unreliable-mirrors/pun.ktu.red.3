@@ -124,7 +124,8 @@
 // then every monitored input track adds its source to its bus (a mono
 // source to both sides; a monitored master track is not added: it would
 // feed back), every bus goes through its TRACK FX chain (in place;
-// fx_chain.hpp) and its channel (Level, Pan, MUTE;
+// fx_chain.hpp), its compressor (in place, when on; track_compressor.hpp)
+// and its channel (Level, Pan, MUTE;
 // track_channel.hpp) into MAIN in track order, the master gain is applied,
 // and MAIN is the master (meter events at meter_hz). Then every live track
 // writes its source's block to its buffer: input channels as given to render() (a
@@ -286,6 +287,7 @@
 #include <pun/engine/track.hpp>
 #include <pun/engine/track_channel.hpp>
 #include <pun/engine/fx_chain.hpp>
+#include <pun/engine/track_compressor.hpp>
 #include <pun/engine/voice_pool.hpp>
 #include <pun/engine/worker_pool.hpp>
 
@@ -613,6 +615,22 @@ public:
     [[nodiscard]] FxChain* track_fx_chain(std::size_t track) noexcept
     {
         return track < fx_.size() ? fx_[track].get() : nullptr;
+    }
+    // Track compressor (issue #47, ADR 0067; track_compressor.hpp): a fixed
+    // stage on every track's bus after its TRACK FX chain and before Level /
+    // Pan / MUTE. OFF by default. Any thread; the audio thread picks a
+    // change up at its next block and ramps over
+    // EngineConfig::channel_smoothing_ms. Parameters are clamped to their
+    // range. False for a track out of range or NaN.
+    bool set_track_comp_on(std::size_t track, bool on) noexcept;
+    bool set_track_comp_auto_makeup(std::size_t track, bool on) noexcept;
+    bool set_track_comp_param(std::size_t track, CompParam p, float value) noexcept;
+    // Any thread. Defaults for a track out of range.
+    [[nodiscard]] TrackCompressorStatus track_comp(std::size_t track) const noexcept;
+    // The track's compressor (tests: its reduction; nullptr out of range).
+    [[nodiscard]] const TrackCompressor* track_compressor(std::size_t track) const noexcept
+    {
+        return track < track_count_ ? &comps_[track] : nullptr;
     }
     struct TrackStatus {
         TrackSource source;
@@ -1352,6 +1370,8 @@ private:
     // TRACK FX (issue #42): one chain per track, made at construction; the
     // work buffers they share, sized in prepare().
     std::vector<std::unique_ptr<FxChain>> fx_;
+    // Track compressors (issue #47): one per track, made at construction.
+    std::unique_ptr<TrackCompressor[]> comps_;
     FxScratch fx_scratch_;
     double fx_fade_ms_ = 20.0;
     double meter_hz_ = 30.0;

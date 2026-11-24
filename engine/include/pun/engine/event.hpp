@@ -44,7 +44,7 @@ enum class EventType : std::uint8_t {
     rec_armed,      // ● REC armed (to start or to stop), a beat of its countdown, or disarmed (issue #36)
     rec_started,    // a REC pass started on its bar line (issue #36)
     rec_stopped,    // a REC pass stopped (issue #36)
-    meter,          // a track channel's, an FX slot's (issue #62) or MAIN's output peak, at EngineConfig::meter_hz (issue #41)
+    meter,          // a track channel's, an FX slot's (issue #62) or MAIN's output peak, or a track compressor's gain reduction (issue #47), at EngineConfig::meter_hz (issue #41)
 };
 
 struct VoiceCountEvent {
@@ -289,16 +289,25 @@ struct RecEvent {
 // while it has sound, one 0 / 0 when it falls silent, is emptied or turned
 // OFF, or the chain is BYPASSed). `slot` is `channel_output` for a
 // channel's own output and for MAIN.
+//
+// Track compressor gain reduction (issue #47, ADR 0067): `slot` is
+// `compressor_gr` and the values are not peaks but dB of gain reduction
+// (>= 0): `left` the largest reduction in the window, `right` the
+// reduction at its end. Posted only while the compressor reduces (more
+// than comp_gr_meter_floor_db), plus one 0 / 0 when it stops reducing or
+// is turned off.
 struct MeterEvent {
     static constexpr std::uint32_t main_channel = 0xFFFFFFFFu;
     static constexpr std::uint8_t channel_output = 0xFFu;
+    static constexpr std::uint8_t compressor_gr = 0xFEu;
     std::uint32_t channel; // the track, or main_channel
     float left;
     float right;
-    std::uint8_t slot; // an FX slot of the track, or channel_output (issue #62); make_meter sets it
+    std::uint8_t slot; // an FX slot of the track, compressor_gr or channel_output (issue #62); make_meter sets it
 
     [[nodiscard]] constexpr bool is_main() const noexcept { return channel == main_channel; }
-    [[nodiscard]] constexpr bool is_fx_slot() const noexcept { return slot != channel_output; }
+    [[nodiscard]] constexpr bool is_fx_slot() const noexcept { return slot < compressor_gr; }
+    [[nodiscard]] constexpr bool is_compressor_gr() const noexcept { return slot == compressor_gr; }
 };
 
 struct Event {

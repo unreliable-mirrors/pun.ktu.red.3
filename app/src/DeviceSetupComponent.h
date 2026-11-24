@@ -63,6 +63,9 @@ struct EngineReadout {
     std::array<float, 2> main_peak{};
     // Per FX slot of each track (issue #62): decaying output peak after Mix (L, R).
     std::array<std::array<std::array<float, 2>, 4>, max_tracks> fx_peak{};
+    // Per track compressor (issue #47): the gain reduction (dB) of the last
+    // meter window, from its GR events.
+    std::array<float, max_tracks> comp_gr{};
     bool main_clip = false;
     // STOP per track (issue #14), from take_armed and take events.
     struct Take {
@@ -278,6 +281,15 @@ private:
     juce::ComboBox filt_slope_;
     juce::Slider filt_mix_{juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight};
     void update_filter_controls();
+    // COMP (issue #47, ADR 0067): the selected track's compressor at the
+    // channel end: ON, AUTO makeup, Thresh, Ratio, Attack, Release, Makeup,
+    // Knee, and its gain reduction.
+    juce::ToggleButton comp_on_{"COMP"};
+    juce::ToggleButton comp_auto_{"AUTO"};
+    juce::Slider comp_params_[6]; // by engine::CompParam
+    juce::Label comp_gr_;
+    void update_comp_controls();
+    void update_comp_gr_text();
 
     // Tempo and bar grid (issue #19).
     juce::Label tempo_label_;

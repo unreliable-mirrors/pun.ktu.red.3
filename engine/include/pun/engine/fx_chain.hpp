@@ -3,7 +3,8 @@
 // The TRACK FX chain of one track (issue #42, ADR 0060, 0077): up to 4
 // effect slots, processed in place on the track's bus after the voices and
 // the monitored input and before Level / Pan / MUTE (track_channel.hpp).
-// The track compressor (ADR 0067) will follow the slots.
+// The track compressor (ADR 0067, issue #47; track_compressor.hpp) follows
+// the slots.
 //
 // Structure (which effect is in which slot) is a snapshot: every add,
 // remove, replace, duplicate or move builds a new FxChainSnapshot on the
