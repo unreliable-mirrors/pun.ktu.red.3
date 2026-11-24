@@ -77,6 +77,24 @@ public:
     virtual void restart() noexcept {}
     // Audio thread: `frames` (<= max_block) frames, in place.
     virtual void process(float* left, float* right, std::uint32_t frames) noexcept = 0;
+    // A phase-matched dry (issue #63). An effect whose wet path shifts the
+    // phase (filters, oversampling) combs against the plain dry signal at a
+    // partial Mix. Such an effect says so here (constant for the type), and
+    // gives the chain a dry signal through the same phase shift:
+    // process_with_dry() is process(), plus `dry_left` / `dry_right` (a copy
+    // of the input, `frames` long) run in place through the wet path's
+    // linear part without the effect's sound, in the same pass. The chain
+    // calls it only while a Mix below 1 needs the dry side, and crossfades
+    // from the plain dry to this one where the unit starts and stops. The
+    // dry path's state starts from silence when it was not run on the
+    // previous block. Effects without phase shift keep the defaults (the
+    // chain uses the plain dry, at no cost).
+    [[nodiscard]] virtual bool has_dry_path() const noexcept { return false; }
+    virtual void process_with_dry(float* left, float* right, float* /*dry_left*/, float* /*dry_right*/,
+                                  std::uint32_t frames) noexcept
+    {
+        process(left, right, frames);
+    }
     // Audio thread: frames the output may still sound after the input falls
     // silent (0: silence in, silence out), or endless_tail.
     [[nodiscard]] virtual std::uint32_t tail_frames() const noexcept = 0;
@@ -227,8 +245,11 @@ private:
 // pairs; 8 coefficients 48 -> 96 kHz, 4 coefficients 96 -> 192 kHz), up
 // before the shaper and down after it, frame by frame (no oversampling
 // buffers). IIR: no latency to report or compensate, but a phase delay of
-// about 4 frames at low frequencies (0.09 ms at 48 kHz), so a Mix between
-// 0 and 1 combs against the dry signal from about 5 kHz up.
+// about 4 frames at low frequencies (0.09 ms at 48 kHz). Against the plain
+// dry signal a Mix between 0 and 1 would comb from about 5 kHz up, so the
+// effect has a dry path (issue #63): process_with_dry() runs the dry through
+// the same up / down halfbands (no Drive, no shaper, no Tone), with their
+// own state.
 //
 // Auto Gain: an RMS-ratio follower. The input and the shaped signal each go
 // through the Tone low-pass, their powers are followed with the same
@@ -281,6 +302,9 @@ public:
     void reset() noexcept override;
     void set_params(const EffectParams& params) noexcept override;
     void process(float* left, float* right, std::uint32_t frames) noexcept override;
+    [[nodiscard]] bool has_dry_path() const noexcept override { return true; }
+    void process_with_dry(float* left, float* right, float* dry_left, float* dry_right,
+                          std::uint32_t frames) noexcept override;
     [[nodiscard]] std::uint32_t tail_frames() const noexcept override { return tail_frames_; }
     void copy_state_from(const Effect& other) noexcept override;
 
@@ -293,11 +317,19 @@ private:
         float x[2][N]{};
         float y[2][N]{};
     };
+    struct Halfbands { // up 4x and down again
+        Allpasses<stage1_coefs> up1;
+        Allpasses<stage2_coefs> up2;
+        Allpasses<stage2_coefs> down2;
+        Allpasses<stage1_coefs> down1;
+    };
     struct State {
         Allpasses<stage1_coefs> up1;
         Allpasses<stage2_coefs> up2;
         Allpasses<stage2_coefs> down2;
         Allpasses<stage1_coefs> down1;
+        Halfbands dry;          // the phase-matched dry (issue #63)
+        bool dry_warm = false;  // `dry` ran on the previous block
         float tone_s[2] = {0.0f, 0.0f}; // the Tone low-pass
         float ref_s[2] = {0.0f, 0.0f};  // the same on the input (Auto Gain's reference)
         double p_in = 0.0;               // Auto Gain's followers
@@ -329,6 +361,10 @@ private:
     int type_target_ = soft;
 
     State state_;
+
+    template <bool Dry>
+    void run(float* left, float* right, float* dry_left, float* dry_right, std::uint32_t frames) noexcept;
+    [[nodiscard]] float through_halfbands(float x, int ch, Halfbands& h) const noexcept;
 };
 
 } // namespace pun::engine

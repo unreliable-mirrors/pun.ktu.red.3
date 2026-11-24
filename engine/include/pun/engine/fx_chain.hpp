@@ -27,6 +27,18 @@
 // is not processed at all (bit-exact pass-through), and is reset() when it
 // is turned back on (it starts from silence and fades in).
 //
+// Phase-matched dry (issue #63): for an effect with a dry path
+// (Effect::has_dry_path: its wet path shifts the phase), the dry side of
+// the blend is
+//   dry = in * (1 - m) + matched(in) * m,
+// where matched(in) is the input through the effect's own phase shift
+// (Effect::process_with_dry), so a partial Mix does not comb. m goes to 1
+// while the slot is ON with a Mix above 0, and to 0 when it is OFF, at
+// Mix 0 or removed, ramped like w (so where a unit starts and stops, the
+// plain and the matched dry crossfade). A settled w of 1 runs no dry path;
+// a settled w and m of 0 are the plain input exactly (bit-exact). Effects
+// without a dry path keep the plain dry (m stays 0).
+//
 // BYPASS: the effects keep running on the bus (so their state stays warm),
 // and the chain's output crossfades to its input; settled, the input is
 // passed on exactly (bit-exact).
@@ -98,6 +110,7 @@ struct FxUnit {
 
     const EffectType type;
     std::unique_ptr<Effect> instance[2];
+    bool matched_dry = false; // the type has a phase-matched dry path (Effect::has_dry_path)
 
     // Any thread.
     std::atomic<bool> on{true};
@@ -110,6 +123,7 @@ struct FxUnit {
     bool leaving = false;      // removed: fading out
     bool spare_in_new = false; // during a move: the new order runs instance[1 - live]
     FxRamp wet;                // w above (0 while leaving)
+    FxRamp dry_match;          // m above: 0 the plain dry .. 1 the matched dry (issue #63)
 };
 
 struct FxChainSnapshot {

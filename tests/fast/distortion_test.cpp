@@ -368,7 +368,8 @@ TEST_CASE("distortion: Tone low-passes after the shaper; Output sets the level",
 
     // The halfbands' passband and phase delay (IIR: no latency to report,
     // but about 4 frames of phase delay at low frequencies), and a Mix of
-    // 0.5 against the dry signal (the chain's linear blend), which combs.
+    // 0.5 against the plain dry signal, which combs (the chain blends
+    // against a phase-matched dry since issue #63: tested below).
     std::printf("distortion small-signal response (Tone open, Drive 0):\n");
     for (const double hz : {100.0, 1000.0, 5000.0, 8000.0, 10000.0, 12000.0, 14000.0, 15000.0, 16000.0, 17000.0, 18000.0, 19000.0, 20000.0}) {
         auto e = prepared(params(0.0f, D::hard, false, 1.0f));
@@ -540,6 +541,218 @@ TEST_CASE("distortion: in a track's chain, with Mix", "[fx][distortion][engine]"
     CHECK(l[block / 2] == Catch::Approx(dry).epsilon(1e-2));
 }
 
+// ---- the phase-matched dry (issue #63) ----
+
+namespace {
+
+constexpr std::uint32_t fade = 960; // 20 ms at 48 kHz (EngineConfig::fx_fade_ms)
+
+// A chain with one distortion in slot 0 (Drive 0, Tone open, Auto Gain on,
+// as the issue measures it).
+struct DistChain {
+    pun::engine::FxChain chain;
+    pun::engine::FxScratch scratch;
+
+    explicit DistChain(float mix)
+    {
+        chain.prepare(rate, block, fade);
+        scratch.prepare(block);
+        add(mix);
+    }
+    void add(float mix)
+    {
+        REQUIRE(chain.set(0, EffectType::distortion));
+        REQUIRE(chain.set_param(0, D::drive, 0.0f));
+        REQUIRE(chain.set_param(0, D::tone, 1.0f));
+        REQUIRE(chain.set_mix(0, mix));
+    }
+    // Runs the signal through, in place, a block at a time; `at_block` is
+    // called before each block with its index.
+    template <typename F>
+    void run(std::vector<float>& l, std::vector<float>& r, F&& at_block)
+    {
+        for (std::size_t at = 0, b = 0; at < l.size(); at += block, ++b) {
+            at_block(b);
+            const auto n = static_cast<std::uint32_t>(std::min<std::size_t>(block, l.size() - at));
+            chain.process(l.data() + at, r.data() + at, n, true, scratch);
+        }
+    }
+    void run(std::vector<float>& l, std::vector<float>& r)
+    {
+        run(l, r, [](std::size_t) {});
+    }
+};
+
+// The largest second difference: a smooth signal's is small, a step's
+// (a click) is the step.
+float max_bend(const std::vector<float>& s, std::size_t from, std::size_t to)
+{
+    float m = 0.0f;
+    for (std::size_t i = from + 2; i < to; ++i) {
+        m = std::max(m, std::fabs(s[i] - 2.0f * s[i - 1] + s[i - 2]));
+    }
+    return m;
+}
+
+} // namespace
+
+TEST_CASE("distortion: a partial Mix blends against a phase-matched dry and doesn't comb",
+          "[fx][distortion][mix]")
+{
+    // Only effects with phase shift have a dry path.
+    CHECK(D{}.has_dry_path());
+    CHECK_FALSE(pun::engine::TremoloEffect{}.has_dry_path());
+    CHECK_FALSE(pun::engine::PassThroughEffect{}.has_dry_path());
+
+    // Sines at -40 dBFS (the curve's linear part), each a whole number of
+    // cycles in the 12000 measured frames; Drive 0, Tone open, Auto Gain on.
+    // Mix 1 is the wet path's own response; the plain-dry blend (what the
+    // chain did before) is 0.5 (dry + wet).
+    std::printf("distortion, Drive 0, Tone open: Mix 0.5 with the matched dry (and with the plain dry):\n");
+    double worst = 0.0;
+    double worst_plain = 0.0;
+    for (const double hz : {20.0, 52.0, 100.0, 200.0, 500.0, 1000.0, 2000.0, 3000.0, 4000.0, 5000.0, 5700.0, 6000.0,
+                            8000.0, 10000.0, 12000.0, 14000.0, 15000.0, 16000.0, 17000.0, 18000.0}) {
+        const auto in = sine(hz, 0.01f, 36000);
+        const auto ref = tone_at(in, hz, 12000);
+        const auto response = [&](float mix) {
+            DistChain c(mix);
+            auto l = in;
+            auto r = in;
+            c.run(l, r);
+            CHECK(l == r);
+            return tone_at(l, hz, 12000) / ref;
+        };
+        const auto half = response(0.5f);
+        const auto wet = response(1.0f);
+        const double half_db = db(std::abs(half));
+        const double plain_db = db(std::abs(0.5 * (1.0 + wet)));
+        // Without a comb, the blend lies between its two ends: within
+        // 0.5 dB of their average all the way. Flat within 0.5 dB up to
+        // 15 kHz; above, Tone's own 20 kHz low-pass takes the wet side
+        // (Mix 1) down, -1.5 dB at 18 kHz, and the blend with it.
+        const double ends_db = db(0.5 * (1.0 + std::abs(wet)));
+        std::printf("  %6.0f Hz: %+6.2f dB (plain %+7.2f dB); Mix 1 %+6.2f dB\n", hz, half_db, plain_db,
+                    db(std::abs(wet)));
+        CAPTURE(hz, half_db, ends_db);
+        CHECK(half_db == Catch::Approx(ends_db).margin(0.5));
+        CHECK(half_db <= 0.5);
+        if (hz <= 15000.0) {
+            CHECK(half_db >= -0.5);
+        }
+        worst = std::max(worst, std::fabs(half_db));
+        worst_plain = std::max(worst_plain, std::fabs(plain_db));
+    }
+    std::printf("  worst 20 Hz..18 kHz: %.2f dB from 0 (plain dry: %.2f dB)\n", worst, worst_plain);
+    CHECK(worst <= 1.2);
+    CHECK(worst_plain > 30.0); // the comb it replaces
+}
+
+TEST_CASE("distortion: the dry path leaves the wet output exactly as it was", "[fx][distortion][mix]")
+{
+    // Mix 1 unchanged: process_with_dry's wet output is process()'s, bit
+    // for bit, also when the dry path starts and stops between blocks.
+    const auto p = params(24.0f, D::fold, true, 0.7f);
+    auto a = prepared(p);
+    auto b = prepared(p);
+    auto la = sine(330.0, 0.4f, 9600);
+    auto ra = sine(331.0, 0.3f, 9600);
+    auto lb = la;
+    auto rb = ra;
+    std::vector<float> dl(block);
+    std::vector<float> dr(block);
+    for (std::size_t at = 0, k = 0; at < la.size(); at += block, ++k) {
+        a->process(la.data() + at, ra.data() + at, block);
+        if (k % 5 < 3) {
+            std::copy_n(lb.data() + at, block, dl.data());
+            std::copy_n(rb.data() + at, block, dr.data());
+            b->process_with_dry(lb.data() + at, rb.data() + at, dl.data(), dr.data(), block);
+        } else {
+            b->process(lb.data() + at, rb.data() + at, block);
+        }
+    }
+    CHECK(la == lb);
+    CHECK(ra == rb);
+
+    // The dry path is the wet path's linear part: at Drive 0, Tone open
+    // and a small signal, the matched dry is the wet output but for Tone.
+    auto e = prepared(params(0.0f, D::hard, false, 1.0f));
+    auto l = sine(5000.0, 0.01f, 4800);
+    auto r = l;
+    auto ml = l;
+    auto mr = l;
+    for (std::size_t at = 0; at < l.size(); at += block) {
+        const auto n = static_cast<std::uint32_t>(std::min<std::size_t>(block, l.size() - at));
+        e->process_with_dry(l.data() + at, r.data() + at, ml.data() + at, mr.data() + at, n);
+    }
+    const auto wet = tone_at(l, 5000.0, 2400);
+    const auto dry = tone_at(ml, 5000.0, 2400);
+    std::printf("distortion at 5 kHz, wet / matched dry: %+.3f dB, %.3f rad\n", db(std::abs(wet / dry)),
+                std::arg(wet / dry));
+    CHECK(std::abs(wet / dry) == Catch::Approx(1.0).margin(0.01));
+    CHECK(std::fabs(std::arg(wet / dry)) < 0.15); // radians: Tone's phase only, not 4 frames (0.54 rad)
+}
+
+TEST_CASE("distortion: the chain's dry crossfades where the unit starts and stops", "[fx][distortion][mix]")
+{
+    // A 200 Hz sine at -6 dBFS through a chain while the distortion (Drive
+    // 0) is added, its Mix moved, turned OFF and ON, bypassed and removed.
+    // Switching from the plain dry to the matched one (4 frames later)
+    // would step by about 0.05; every change keeps the signal smooth.
+    DistChain c(0.5f);
+    REQUIRE(c.chain.remove(0));
+    constexpr std::size_t seg = 40; // blocks per step (5120 frames, past the 20 ms fade)
+    const auto in = sine(200.0, 0.5f, seg * block * 11);
+    auto l = in;
+    auto r = in;
+    c.run(l, r, [&](std::size_t b) {
+        if (b % seg != 0) {
+            return;
+        }
+        switch (b / seg) {
+        case 1: c.add(0.5f); break;                       // add at Mix 0.5
+        case 2: REQUIRE(c.chain.set_mix(0, 1.0f)); break; // fully wet: no dry path
+        case 3: REQUIRE(c.chain.set_mix(0, 0.5f)); break; // the dry path starts again
+        case 4: REQUIRE(c.chain.set_mix(0, 0.0f)); break; // fully dry: back to the plain dry
+        case 5: REQUIRE(c.chain.set_mix(0, 0.5f)); break;
+        case 6: REQUIRE(c.chain.set_on(0, false)); break;
+        case 7: REQUIRE(c.chain.set_on(0, true)); break;
+        case 8: c.chain.set_bypass(true); break;
+        case 9: c.chain.set_bypass(false); break;
+        case 10: REQUIRE(c.chain.remove(0)); break;
+        default: break;
+        }
+    });
+    const float steady = max_bend(in, 0, in.size());
+    std::printf("distortion dry crossfades: the sine's own second difference %.5f; per step:", steady);
+    for (std::size_t s = 1; s < 11; ++s) {
+        const std::size_t from = s * seg * block - 2;
+        const float bend = max_bend(l, from, from + 2 * fade);
+        std::printf(" %.5f", bend);
+        CAPTURE(s, bend);
+        if (s == 1 || s == 7) {
+            // Added / turned ON: the wet path starts from silence, and its
+            // own first frames bend this much at a w of 0.004 (as before
+            // the matched dry: 0.0015 either way).
+            CHECK(bend < 0.002f);
+        } else {
+            CHECK(bend < 2.0f * steady); // as smooth as the sine
+        }
+    }
+    std::printf("\n");
+    // Settled: Mix 0, OFF, BYPASS and removed are the input exactly.
+    const auto exact = [&](std::size_t s) {
+        const auto from = static_cast<std::ptrdiff_t>((s + 1) * seg * block - block);
+        return std::equal(l.begin() + from, l.begin() + from + block, in.begin() + from);
+    };
+    CHECK(exact(4));
+    CHECK(exact(6));
+    CHECK(exact(8));
+    CHECK(exact(10));
+    CHECK_FALSE(exact(5)); // Mix 0.5 is not
+    CHECK(l == r);
+}
+
 TEST_CASE("distortion: running in every slot doesn't allocate or lock on the audio thread",
           "[fx][distortion][engine][realtime]")
 {
@@ -564,6 +777,8 @@ TEST_CASE("distortion: running in every slot doesn't allocate or lock on the aud
             for (std::size_t t = 0; t < engine.track_count(); ++t) {
                 const auto k = static_cast<std::size_t>(round * 5 + static_cast<int>(t) * 3);
                 (void)engine.set_track_fx_param(t, k % 4, k % 5, static_cast<float>(k % 40));
+                // Mix 0, 0.5 and 1 (issue #63: the matched dry starts and stops).
+                (void)engine.set_track_fx_mix(t, (k + 1) % 4, static_cast<float>(k % 3) * 0.5f);
                 if (k % 7 == 0) {
                     (void)engine.move_track_fx(t, k % 3, 1);
                 }

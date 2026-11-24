@@ -415,7 +415,47 @@ void DistortionEffect::set_params(const EffectParams& params) noexcept
     out_target_ = db_gain(clamp_param(v[output], min_output_db, max_output_db, 0.0f));
 }
 
+// The dry path (issue #63): `x` up 4x and down again through the same
+// halfbands as the wet path, in the same order, with no Drive and no shaper.
+float DistortionEffect::through_halfbands(float x, int ch, Halfbands& h) const noexcept
+{
+    float p = x;
+    float q = x;
+    allpass_pair<stage1_coefs>(p, q, c1_, h.up1.x[ch], h.up1.y[ch]);
+    float p0 = p;
+    float p1 = p;
+    allpass_pair<stage2_coefs>(p0, p1, c2_, h.up2.x[ch], h.up2.y[ch]);
+    float q0 = q;
+    float q1 = q;
+    allpass_pair<stage2_coefs>(q0, q1, c2_, h.up2.x[ch], h.up2.y[ch]);
+    allpass_pair<stage2_coefs>(p1, p0, c2_, h.down2.x[ch], h.down2.y[ch]);
+    const float d0 = 0.5f * (p1 + p0);
+    allpass_pair<stage2_coefs>(q1, q0, c2_, h.down2.x[ch], h.down2.y[ch]);
+    float a = 0.5f * (q1 + q0); // d1
+    float b = d0;
+    allpass_pair<stage1_coefs>(a, b, c1_, h.down1.x[ch], h.down1.y[ch]);
+    return 0.5f * (a + b);
+}
+
 void DistortionEffect::process(float* left, float* right, std::uint32_t frames) noexcept
+{
+    run<false>(left, right, nullptr, nullptr, frames);
+    state_.dry_warm = false;
+}
+
+void DistortionEffect::process_with_dry(float* left, float* right, float* dry_left, float* dry_right,
+                                        std::uint32_t frames) noexcept
+{
+    if (!state_.dry_warm) {
+        state_.dry = Halfbands{}; // not run last block: from silence
+    }
+    run<true>(left, right, dry_left, dry_right, frames);
+    state_.dry_warm = true;
+}
+
+template <bool Dry>
+void DistortionEffect::run(float* left, float* right, [[maybe_unused]] float* dry_left,
+                           [[maybe_unused]] float* dry_right, std::uint32_t frames) noexcept
 {
     if (frames == 0) {
         return;
@@ -538,6 +578,10 @@ void DistortionEffect::process(float* left, float* right, std::uint32_t frames) 
         const float gain = (1.0f + (s.auto_gain - 1.0f) * auto_amount) * out_gain;
         left[i] = y[0] * gain;
         right[i] = y[1] * gain;
+        if constexpr (Dry) {
+            dry_left[i] = through_halfbands(dry_left[i], 0, s.dry);
+            dry_right[i] = through_halfbands(dry_right[i], 1, s.dry);
+        }
     }
     s.drive_gain = drive_target_;
     s.out_gain = out_target_;
@@ -553,6 +597,16 @@ void DistortionEffect::process(float* left, float* right, std::uint32_t frames) 
     flush_tiny(s.down2.y);
     flush_tiny(s.down1.x);
     flush_tiny(s.down1.y);
+    if constexpr (Dry) {
+        flush_tiny(s.dry.up1.x);
+        flush_tiny(s.dry.up1.y);
+        flush_tiny(s.dry.up2.x);
+        flush_tiny(s.dry.up2.y);
+        flush_tiny(s.dry.down2.x);
+        flush_tiny(s.dry.down2.y);
+        flush_tiny(s.dry.down1.x);
+        flush_tiny(s.dry.down1.y);
+    }
     for (float& t : s.ref_s) {
         if (std::fabs(t) < 1e-15f) {
             t = 0.0f;

@@ -16,7 +16,9 @@ constexpr std::size_t move_left = 2;   // the new order's signal (a move)
 constexpr std::size_t move_right = 3;
 constexpr std::size_t unit_left = 4;   // one effect's input (its Mix)
 constexpr std::size_t unit_right = 5;
-constexpr std::size_t scratch_buffers = 6;
+constexpr std::size_t matched_left = 6; // its phase-matched dry (issue #63)
+constexpr std::size_t matched_right = 7;
+constexpr std::size_t scratch_buffers = 8;
 
 constexpr std::uint64_t asleep = std::numeric_limits<std::uint64_t>::max() / 2;
 
@@ -39,6 +41,12 @@ float wet_target(const FxUnit& u) noexcept
     return std::clamp(mix, 0.0f, 1.0f);
 }
 
+// m: the matched dry while the slot is heard, the plain dry otherwise.
+float match_target(const FxUnit& u, float wet) noexcept
+{
+    return u.matched_dry && wet > 0.0f ? 1.0f : 0.0f;
+}
+
 void start_running(FxUnit& u) noexcept
 {
     u.running = true;
@@ -53,6 +61,7 @@ void fresh(FxUnit& u) noexcept
     u.leaving = false;
     u.spare_in_new = false;
     u.wet.jump(0.0f);
+    u.dry_match.jump(0.0f);
 }
 
 // out = out * (1 - w) + other * w, w per frame from `ramp` (other: the
@@ -68,6 +77,19 @@ void blend(float* out, const float* other, const FxRamp& ramp, std::uint32_t fra
     }
     for (std::uint32_t i = 0; i < frames; ++i) {
         const float w = ramp.at(i);
+        out[i] = out[i] * (1.0f - w) + other[i] * w;
+    }
+}
+
+// The plain -> matched dry crossfade (issue #63), on a ramp that is moving:
+// as blend(), with w = m * m. A dry path that starts from silence (a unit
+// added or turned ON) rings for a few dozen frames before it follows its
+// input; the square keeps its share of that below 1e-3.
+void blend_squared(float* out, const float* other, const FxRamp& ramp, std::uint32_t frames) noexcept
+{
+    for (std::uint32_t i = 0; i < frames; ++i) {
+        const float m = ramp.at(i);
+        const float w = m * m;
         out[i] = out[i] * (1.0f - w) + other[i] * w;
     }
 }
@@ -101,6 +123,7 @@ FxUnit::FxUnit(EffectType t) : type(t)
 {
     instance[0] = make_effect(t);
     instance[1] = make_effect(t);
+    matched_dry = instance[0] != nullptr && instance[0]->has_dry_path();
     const EffectParams p = default_effect_params(t);
     for (std::size_t i = 0; i < effect_param_count; ++i) {
         params[i].store(p.values[i], std::memory_order_relaxed);
@@ -408,6 +431,7 @@ void FxChain::begin_change(const FxChainSnapshot* old_snapshot, const FxChainSna
                 start_running(*u);
             }
             u->wet.jump(t);
+            u->dry_match.jump(match_target(*u, t));
         }
         run_[i] = u;
     }
@@ -425,6 +449,7 @@ void FxChain::settle() noexcept
     }
     for (std::size_t i = 0; i < run_count_; ++i) {
         run_[i]->wet.jump(run_[i]->wet.target);
+        run_[i]->dry_match.jump(run_[i]->dry_match.target);
     }
     end_block(0);
 }
@@ -436,6 +461,7 @@ void FxChain::end_block(std::uint32_t frames) noexcept
     for (std::size_t i = 0; i < run_count_; ++i) {
         FxUnit& u = *run_[i];
         u.wet.advance(frames);
+        u.dry_match.advance(frames);
         const bool silent = u.wet.settled() && u.wet.value == 0.0f;
         if (u.leaving && silent) { // faded out: it leaves
             u.leaving = false;
@@ -482,18 +508,41 @@ void FxChain::run_list(const Units& units, std::size_t count, bool newer, float*
         }
         std::copy_n(left, frames, dl);
         std::copy_n(right, frames, dr);
-        e.process(left, right, frames);
-        if (u.wet.settled() && u.wet.target == 0.0f) { // running, fully dry: the input as it was
+        // The phase-matched dry (issue #63): run whenever the unit runs
+        // (also at Mix 0, so it is warm when the Mix moves), used unless m
+        // rests at 0.
+        float* ml = scratch.get(matched_left);
+        float* mr = scratch.get(matched_right);
+        if (u.matched_dry) {
+            std::copy_n(left, frames, ml);
+            std::copy_n(right, frames, mr);
+            e.process_with_dry(left, right, ml, mr, frames);
+        } else {
+            e.process(left, right, frames);
+        }
+        const bool matched = u.matched_dry && !(u.dry_match.settled() && u.dry_match.target == 0.0f);
+        if (!matched && u.wet.settled() && u.wet.target == 0.0f) { // running, fully dry: the input as it was
             std::copy_n(dl, frames, left);
             std::copy_n(dr, frames, right);
             continue;
         }
-        // out = in * (1 - w) + wet * w: blend() fades `left` (the dry
-        // input here) to the effect's output.
-        blend(dl, left, u.wet, frames);
-        blend(dr, right, u.wet, frames);
-        std::copy_n(dl, frames, left);
-        std::copy_n(dr, frames, right);
+        float* xl = dl; // the dry side of the blend
+        float* xr = dr;
+        if (matched) {
+            if (u.dry_match.settled()) { // m is 1: the matched dry alone
+                xl = ml;
+                xr = mr;
+            } else { // plain -> matched
+                blend_squared(dl, ml, u.dry_match, frames);
+                blend_squared(dr, mr, u.dry_match, frames);
+            }
+        }
+        // out = dry * (1 - w) + wet * w: blend() fades `xl` (the dry side)
+        // to the effect's output.
+        blend(xl, left, u.wet, frames);
+        blend(xr, right, u.wet, frames);
+        std::copy_n(xl, frames, left);
+        std::copy_n(xr, frames, right);
     }
 }
 
@@ -570,6 +619,7 @@ bool FxChain::process(float* left, float* right, std::uint32_t frames, bool has_
             start_running(u); // turned on: from silence, fading in
         }
         u.wet.go(target, fade_frames_);
+        u.dry_match.go(match_target(u, target), fade_frames_);
         if (!u.running) {
             continue;
         }
