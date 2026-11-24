@@ -67,14 +67,15 @@ inline constexpr std::int64_t midi_fx_never = std::numeric_limits<std::int64_t>:
 
 // The effect types. The arpeggiator, chorder and offset come with their own
 // issues; pass_through is the test effect.
-enum class MidiFxType : std::uint8_t { none, pass_through, arp, chord };
+enum class MidiFxType : std::uint8_t { none, pass_through, arp, chord, offset };
 
 [[nodiscard]] constexpr bool valid_midi_fx_type(MidiFxType t) noexcept
 {
-    return t == MidiFxType::pass_through || t == MidiFxType::arp || t == MidiFxType::chord;
+    return t == MidiFxType::pass_through || t == MidiFxType::arp || t == MidiFxType::chord ||
+           t == MidiFxType::offset;
 }
 
-// "ARP", "CHORD", "TEST", or "" for none.
+// "ARP", "CHORD", "OFFSET", "TEST", or "" for none.
 [[nodiscard]] const char* midi_fx_type_name(MidiFxType t) noexcept;
 
 // A step an effect played (issue #55: the arpeggiator's step strip), for
@@ -439,6 +440,40 @@ private:
     std::int64_t next_due_ = midi_fx_never;
     bool capturing_ = false;
     std::array<bool, 128> captured_{};
+};
+
+// The semitone offset (issue #57, ADR 0059). Each note out moved by:
+//   offset  -24 .. 24 semitones (rounded; default 0);
+//   mode    0 SEMITONES (default); 1 OCTAVES: the offset snapped to the
+//           nearest whole octave (-24, -12, 0, 12, 24; 6 goes to 12).
+// A note pushed outside 0..127 is dropped, and so is its note off. A note
+// off goes to the pitch its note on went out at, whatever the offset is
+// now: each key keeps the pitches of its note ons still held (up to 8, the
+// last ended first; more are dropped, with their note offs).
+class OffsetMidiEffect final : public MidiEffect {
+public:
+    enum Param : std::size_t { offset = 0, mode = 1 };
+    enum Mode : int { semitones = 0, octaves = 1 };
+    static constexpr int max_offset = 24;
+    static constexpr std::size_t depth = 8;
+
+    [[nodiscard]] static MidiFxParams defaults() noexcept { return MidiFxParams{}; }
+    // "SEMITONES", "OCTAVES".
+    [[nodiscard]] static const char* mode_name(int mode_index) noexcept;
+    // The shift in semitones for an offset and mode.
+    [[nodiscard]] static int shift_of(float offset_value, int mode_index) noexcept;
+
+    OffsetMidiEffect() noexcept { reset(); }
+    void reset() noexcept override;
+    void set_params(const MidiFxParams& params) noexcept override;
+    void note(const MidiNote& in, const MidiFxTime& time, MidiNoteOut& out) noexcept override;
+    [[nodiscard]] int shift() const noexcept { return shift_; }
+
+private:
+    int shift_ = 0;
+    std::array<std::array<std::int16_t, depth>, 128> sent_{}; // per key: its held note ons' pitches (-1: dropped)
+    std::array<std::uint8_t, 128> held_{};                    // ... how many
+    std::array<std::uint8_t, 128> over_{};                    // ... and those beyond `depth` (dropped)
 };
 
 // The test effect: each note out as it came in, transposed by `transpose`

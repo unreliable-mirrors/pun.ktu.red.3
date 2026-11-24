@@ -279,6 +279,16 @@ private:
     juce::Slider chord_tilt_{juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight};
     juce::ToggleButton chord_capture_{"CAPTURE"};
     void update_chord_controls();
+    // OFFSET (issue #57): the edited MIDI FX slot's offset: semitones, the
+    // SEMITONES / OCTAVES mode, and nudges -1 / +1 / 0 (an octave in OCTAVES).
+    juce::Label offset_label_;
+    juce::Slider offset_amount_{juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight};
+    juce::ComboBox offset_mode_;
+    juce::TextButton offset_down_{"-1"};
+    juce::TextButton offset_up_{"+1"};
+    juce::TextButton offset_zero_{"0"};
+    void nudge_offset(int direction);
+    void update_offset_controls();
     // TREMOLO (issue #43): + ADD offers TEST or TREMOLO; the row below edits
     // the last slot clicked or added, when it holds a tremolo: rate (synced
     // divisions or FREE), Hz, Depth, Shape, Stereo phase, Mix, On Scene

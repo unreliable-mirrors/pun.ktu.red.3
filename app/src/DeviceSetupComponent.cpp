@@ -298,6 +298,7 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
                 juce::PopupMenu menu;
                 menu.addItem(static_cast<int>(engine::MidiFxType::arp), "ARP");
                 menu.addItem(static_cast<int>(engine::MidiFxType::chord), "CHORD");
+                menu.addItem(static_cast<int>(engine::MidiFxType::offset), "OFFSET");
                 menu.addItem(static_cast<int>(engine::MidiFxType::pass_through), "TEST");
                 menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&midi_fx_slots_[s]),
                                    [this, track, s](int chosen) {
@@ -431,6 +432,32 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
         for (auto* c : std::initializer_list<juce::Component*>{&chord_label_, &chord_shape_, &chord_inversion_,
                                                               &chord_voicing_, &chord_strum_, &chord_sync_,
                                                               &chord_down_, &chord_tilt_, &chord_capture_}) {
+            addAndMakeVisible(*c);
+        }
+    }
+    // OFFSET (issue #57): the edited MIDI FX slot's offset.
+    {
+        using O = engine::OffsetMidiEffect;
+        offset_label_.setFont(mono);
+        offset_amount_.setRange(-O::max_offset, O::max_offset, 1.0);
+        offset_amount_.setTextValueSuffix(" st");
+        offset_amount_.setTextBoxStyle(juce::Slider::TextBoxRight, false, 64, 22);
+        offset_amount_.onValueChange = [this] {
+            set_edited_midi_fx_param(O::offset, static_cast<float>(offset_amount_.getValue()));
+        };
+        offset_mode_.addItem(O::mode_name(O::semitones), 1);
+        offset_mode_.addItem(O::mode_name(O::octaves), 2);
+        offset_mode_.onChange = [this] {
+            if (offset_mode_.getSelectedId() > 0) {
+                set_edited_midi_fx_param(O::mode, static_cast<float>(offset_mode_.getSelectedId() - 1));
+                update_offset_controls(); // the value snaps to octaves
+            }
+        };
+        offset_down_.onClick = [this] { nudge_offset(-1); };
+        offset_up_.onClick = [this] { nudge_offset(1); };
+        offset_zero_.onClick = [this] { nudge_offset(0); };
+        for (auto* c : std::initializer_list<juce::Component*>{&offset_label_, &offset_amount_, &offset_mode_,
+                                                              &offset_down_, &offset_up_, &offset_zero_}) {
             addAndMakeVisible(*c);
         }
     }
@@ -1347,6 +1374,15 @@ void DeviceSetupComponent::resized()
         chord_capture_.setBounds(row.removeFromLeft(100).reduced(2, 0));
     }
     {
+        auto row = area.removeFromBottom(26); // the edited MIDI FX slot's offset (issue #57)
+        offset_label_.setBounds(row.removeFromLeft(80));
+        offset_amount_.setBounds(row.removeFromLeft(220).reduced(2, 0));
+        offset_mode_.setBounds(row.removeFromLeft(110).reduced(2, 0));
+        offset_down_.setBounds(row.removeFromLeft(44).reduced(2, 0));
+        offset_up_.setBounds(row.removeFromLeft(44).reduced(2, 0));
+        offset_zero_.setBounds(row.removeFromLeft(44).reduced(2, 0));
+    }
+    {
         auto row = area.removeFromBottom(26); // the edited slot's tremolo (issue #43)
         trem_label_.setBounds(row.removeFromLeft(80));
         trem_rate_.setBounds(row.removeFromLeft(80).reduced(2, 0));
@@ -2013,6 +2049,44 @@ void DeviceSetupComponent::update_midi_fx_controls()
     midi_fx_bypass_.setToggleState(midi.bypass, juce::dontSendNotification);
     update_arp_controls();
     update_chord_controls();
+    update_offset_controls();
+}
+
+void DeviceSetupComponent::nudge_offset(int direction)
+{
+    using O = engine::OffsetMidiEffect;
+    const auto midi = engine_.track_midi_fx(static_cast<std::size_t>(track_.getSelectedId() - 1));
+    const auto& slot = midi.slots[std::min<std::size_t>(midi_fx_edit_slot_, midi.slots.size() - 1)];
+    if (slot.type != engine::MidiFxType::offset) {
+        return;
+    }
+    const int mode = slot.params.values[O::mode] >= 0.5f ? O::octaves : O::semitones;
+    const int shift = O::shift_of(slot.params.values[O::offset], mode);
+    const int next = direction == 0 ? 0 : std::clamp(shift + direction * (mode == O::octaves ? 12 : 1), -O::max_offset, O::max_offset);
+    set_edited_midi_fx_param(O::offset, static_cast<float>(next));
+    update_offset_controls();
+}
+
+void DeviceSetupComponent::update_offset_controls()
+{
+    using O = engine::OffsetMidiEffect;
+    const auto midi = engine_.track_midi_fx(static_cast<std::size_t>(track_.getSelectedId() - 1));
+    const auto& slot = midi.slots[std::min<std::size_t>(midi_fx_edit_slot_, midi.slots.size() - 1)];
+    const bool offset = slot.type == engine::MidiFxType::offset;
+    offset_label_.setText(offset ? "OFFSET " + juce::String(static_cast<int>(midi_fx_edit_slot_) + 1)
+                                 : juce::String("OFFSET -"),
+                          juce::dontSendNotification);
+    for (auto* c : std::initializer_list<juce::Component*>{&offset_amount_, &offset_mode_, &offset_down_, &offset_up_,
+                                                          &offset_zero_}) {
+        c->setEnabled(offset);
+    }
+    if (!offset) {
+        return;
+    }
+    const int mode = slot.params.values[O::mode] >= 0.5f ? O::octaves : O::semitones;
+    offset_mode_.setSelectedId(1 + mode, juce::dontSendNotification);
+    // The offset as it plays (snapped to octaves in OCTAVES).
+    offset_amount_.setValue(O::shift_of(slot.params.values[O::offset], mode), juce::dontSendNotification);
 }
 
 void DeviceSetupComponent::update_chord_controls()

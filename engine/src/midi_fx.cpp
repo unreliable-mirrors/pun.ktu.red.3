@@ -749,12 +749,74 @@ void ChorderMidiEffect::update_next() noexcept
     }
 }
 
+// ---- the semitone offset (issue #57) ----
+
+const char* OffsetMidiEffect::mode_name(int mode_index) noexcept
+{
+    return mode_index == octaves ? "OCTAVES" : "SEMITONES";
+}
+
+int OffsetMidiEffect::shift_of(float offset_value, int mode_index) noexcept
+{
+    const float o = offset_value == offset_value
+                        ? std::clamp(offset_value, -static_cast<float>(max_offset), static_cast<float>(max_offset))
+                        : 0.0f;
+    if (mode_index == octaves) {
+        return 12 * static_cast<int>(std::lround(o / 12.0f));
+    }
+    return static_cast<int>(std::lround(o));
+}
+
+void OffsetMidiEffect::reset() noexcept
+{
+    held_.fill(0);
+    over_.fill(0);
+}
+
+void OffsetMidiEffect::set_params(const MidiFxParams& params) noexcept
+{
+    const int m = clamped(params, mode, 0.0f, 1.0f, 0.0f) >= 0.5f ? octaves : semitones;
+    shift_ = shift_of(params.values[offset], m);
+}
+
+void OffsetMidiEffect::note(const MidiNote& in, const MidiFxTime& /*time*/, MidiNoteOut& out) noexcept
+{
+    const std::size_t key = in.pitch & 127u;
+    if (in.on) {
+        if (held_[key] == depth) {
+            if (over_[key] < 255) {
+                ++over_[key];
+            }
+            return; // too many on one key: dropped, with its note off
+        }
+        const int p = static_cast<int>(key) + shift_;
+        const bool in_range = p >= 0 && p <= 127;
+        sent_[key][held_[key]++] = static_cast<std::int16_t>(in_range ? p : -1);
+        if (in_range) {
+            out.push(MidiNote{static_cast<std::uint8_t>(p), in.velocity, true});
+        }
+        return;
+    }
+    if (over_[key] > 0) {
+        --over_[key];
+        return;
+    }
+    if (held_[key] == 0) {
+        return; // not ours
+    }
+    const std::int16_t p = sent_[key][--held_[key]];
+    if (p >= 0) {
+        out.push(MidiNote{static_cast<std::uint8_t>(p), 0.0f, false});
+    }
+}
+
 const char* midi_fx_type_name(MidiFxType t) noexcept
 {
     switch (t) {
     case MidiFxType::pass_through: return "TEST";
     case MidiFxType::arp: return "ARP";
     case MidiFxType::chord: return "CHORD";
+    case MidiFxType::offset: return "OFFSET";
     case MidiFxType::none: break;
     }
     return "";
@@ -769,6 +831,8 @@ std::unique_ptr<MidiEffect> make_midi_effect(MidiFxType type)
         return std::make_unique<ArpMidiEffect>();
     case MidiFxType::chord:
         return std::make_unique<ChorderMidiEffect>();
+    case MidiFxType::offset:
+        return std::make_unique<OffsetMidiEffect>();
     case MidiFxType::none:
         break;
     }
@@ -780,6 +844,7 @@ MidiFxParams default_midi_fx_params(MidiFxType type) noexcept
     switch (type) {
     case MidiFxType::arp: return ArpMidiEffect::defaults();
     case MidiFxType::chord: return ChorderMidiEffect::defaults();
+    case MidiFxType::offset: return OffsetMidiEffect::defaults();
     case MidiFxType::pass_through:
     case MidiFxType::none: break;
     }
