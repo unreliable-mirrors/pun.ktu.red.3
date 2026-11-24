@@ -44,9 +44,12 @@ function(pun_discover_tests target label)
             PROPERTIES LABELS ${label}
             DISCOVERY_MODE PRE_TEST)
     else()
+        # The slow suite (benchmarks, which measure CPU and time) runs one
+        # test at a time, alone, even though the presets run in parallel
+        # (issue #66).
         catch_discover_tests(${target}
             TEST_PREFIX "${label}."
-            PROPERTIES LABELS ${label}
+            PROPERTIES LABELS ${label} RUN_SERIAL TRUE
             DISCOVERY_MODE PRE_TEST)
     endif()
 endfunction()

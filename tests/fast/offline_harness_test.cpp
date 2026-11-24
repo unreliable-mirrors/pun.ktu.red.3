@@ -1,6 +1,7 @@
 #include "support/offline_render.hpp"
 #include "support/signal_analysis.hpp"
 #include "support/test_samples.hpp"
+#include "support/temp_path.hpp"
 #include "support/wav_file.hpp"
 
 #include <pun/engine/engine.hpp>
@@ -27,7 +28,7 @@ namespace {
 
 std::filesystem::path temp_wav(const std::string& name)
 {
-    return std::filesystem::temp_directory_path() / ("pun_offline_harness_" + name + ".wav");
+    return pun::test::unique_temp_path("pun_offline_harness_" + name, ".wav");
 }
 
 AudioBuffer tone_render(double rate, std::uint32_t channels, double seconds, std::uint8_t note = 69)

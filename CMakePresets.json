@@ -48,7 +48,7 @@
       "name": "test-defaults",
       "hidden": true,
       "output": { "outputOnFailure": true },
-      "execution": { "noTestsAction": "error" }
+      "execution": { "noTestsAction": "error", "jobs": 12 }
     },
     { "name": "debug", "inherits": "test-defaults", "configurePreset": "debug" },
     { "name": "release", "inherits": "test-defaults", "configurePreset": "release" },

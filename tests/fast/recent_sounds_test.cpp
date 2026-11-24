@@ -3,6 +3,7 @@
 // zone's source. Temporary folders only, never the real app data.
 
 #include "support/realtime_stress.hpp"
+#include "support/temp_path.hpp"
 
 #include <pun/engine/engine.hpp>
 #include <pun/platform/recent_sounds.hpp>
@@ -49,10 +50,7 @@ struct TempFolder {
     fs::path path;
     TempFolder()
     {
-        static std::atomic<int> n{0};
-        path = fs::temp_directory_path() /
-               ("pun-recent-sounds-test-" + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count()) +
-                "-" + std::to_string(n++));
+        path = pun::test::unique_temp_path("pun-recent-sounds-test");
         fs::remove_all(path);
         fs::create_directories(path);
     }
