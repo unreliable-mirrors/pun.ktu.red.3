@@ -969,6 +969,44 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
             addAndMakeVisible(*c);
         }
     }
+    // CLICK (issue #78, ADR 0066, 0070): the top bar's on/off and MASTER's
+    // level, route and count-in.
+    {
+        click_.setTooltip("CLICK: a click on each beat while the transport plays (accent on the bar)");
+        click_.setToggleState(engine_.click_on(), juce::dontSendNotification);
+        click_.onClick = [this] { engine_.set_click_on(click_.getToggleState()); };
+        click_level_.setSliderStyle(juce::Slider::LinearHorizontal);
+        click_level_.setTextBoxStyle(juce::Slider::TextBoxRight, false, 64, 22);
+        click_level_.setRange(-60.0, 0.0, 0.1); // -60 is -inf
+        click_level_.setTextValueSuffix(" dB");
+        click_level_.setTooltip("Click level; -60 is -inf");
+        click_level_.setValue(static_cast<double>(engine_.click_level_db()), juce::dontSendNotification);
+        click_level_.setDoubleClickReturnValue(true, -6.0);
+        click_level_.onValueChange = [this] {
+            const double v = click_level_.getValue();
+            (void)engine_.set_click_level_db(v <= -60.0 ? -std::numeric_limits<float>::infinity() : static_cast<float>(v));
+        };
+        click_route_.addItem("CLK>CUE", 1);
+        click_route_.addItem("CLK>MAIN", 2);
+        click_route_.setSelectedId(engine_.click_route() == engine::Engine::ClickRoute::main ? 2 : 1,
+                                   juce::dontSendNotification);
+        click_route_.setTooltip("Click route: CUE (MAIN while there is no cue pair) or MAIN");
+        click_route_.onChange = [this] {
+            engine_.set_click_route(click_route_.getSelectedId() == 2 ? engine::Engine::ClickRoute::main
+                                                                       : engine::Engine::ClickRoute::cue);
+        };
+        count_in_.addItem("NO COUNT", 1);
+        count_in_.addItem("COUNT 1", 2);
+        count_in_.addItem("COUNT 2", 3);
+        count_in_.setSelectedId(static_cast<int>(engine_.count_in_bars()) + 1, juce::dontSendNotification);
+        count_in_.setTooltip("Count-in: bars of click before PLAY starts the transport");
+        count_in_.onChange = [this] {
+            (void)engine_.set_count_in_bars(static_cast<std::uint32_t>(std::max(1, count_in_.getSelectedId()) - 1));
+        };
+        for (auto* c : std::initializer_list<juce::Component*>{&click_, &click_level_, &click_route_, &count_in_}) {
+            addAndMakeVisible(*c);
+        }
+    }
     // PANIC (issue #53, ADR 0066): on the press, every note off; held for
     // 1 s it becomes a HOLD (timerCallback). HOLD at once: the tails too.
     {
@@ -1491,6 +1529,10 @@ void DeviceSetupComponent::resized()
         cue_pair_.setBounds(row.removeFromLeft(180).reduced(2, 0));
         cue_mix_.setBounds(row.removeFromLeft(240).reduced(2, 0));
         cue_level_.setBounds(row.removeFromLeft(200).reduced(2, 0));
+        click_.setBounds(row.removeFromLeft(72).reduced(2, 0)); // issue #78
+        click_level_.setBounds(row.removeFromLeft(170).reduced(2, 0));
+        click_route_.setBounds(row.removeFromLeft(96).reduced(2, 0));
+        count_in_.setBounds(row.removeFromLeft(96).reduced(2, 0));
         panic_hold_.setBounds(row.removeFromRight(64).reduced(2, 0)); // issue #53, far right
         panic_.setBounds(row.removeFromRight(80).reduced(2, 0));
         cue_readout_.setBounds(row.reduced(4, 0));
@@ -1904,6 +1946,12 @@ void DeviceSetupComponent::update_cue(const platform::DeviceStatus& s)
         text << (cued == 0 ? juce::String("CUE: no track")
                            : "CUE: T" + juce::String(first + 1) + (cued > 1 ? " +" + juce::String(cued - 1) : ""))
              << "  L " << db(readout_.cue_peak[0]) << " R " << db(readout_.cue_peak[1]) << " dB";
+    }
+    if (engine_.click_on() || engine_.count_in_beats_left() > 0) { // issue #78
+        text << "  CLICK>" << (engine_.click_on_cue() ? "CUE" : "MAIN");
+    }
+    if (engine_.count_in_beats_left() > 0) {
+        text << "  COUNT " << static_cast<int>(engine_.count_in_beats_left());
     }
     cue_readout_.setText(text, juce::dontSendNotification);
 }

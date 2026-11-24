@@ -871,6 +871,58 @@ public:
     bool set_cue_level_db(float db) noexcept { return cue_fader_.set_level_db(db); }
     [[nodiscard]] float cue_level_db() const noexcept { return cue_fader_.level_db(); }
 
+    // CLICK (issue #78, ADR 0066, 0070): a metronome. Any thread; the
+    // audio thread picks a change up at its next block (the level at the
+    // next click).
+    // - A click on each grid beat boundary while the transport plays (the
+    //   bar line it starts on included), at the boundary's frame: a
+    //   synthesised blip (click_sound()), the accent (higher and louder)
+    //   on each bar line. Not while stopped or armed.
+    // - The count-in: PLAY with set_count_in_bars(n), n = 1 or 2, starts
+    //   counting at the grid's next bar line (at once if the next frame is
+    //   one) and the transport starts n bars later, on a bar line. The
+    //   count-in clicks even with CLICK off. While counting the transport
+    //   reports armed (transport events and transport_mode()); STOP ends
+    //   it. REC starting the transport has no count-in.
+    // - The route: CUE (the default) adds it to the cue bus, before the
+    //   delay that lines CUE up with MAIN; MAIN adds it to MAIN after COMP
+    //   and before LIMIT (so it can't clip with LIMIT on; the limiter's
+    //   delay lines it up). CUE with the pair not live falls back to MAIN.
+    //   Either way it comes out output_latency() frames after its beat,
+    //   with the music played on that beat.
+    // - Export: set_export(true) silences it and skips the count-in.
+    enum class ClickRoute : std::uint8_t { cue, main };
+    static constexpr float click_level_max_db = 0.0f;
+    static constexpr std::uint32_t count_in_max_bars = 2;
+    void set_click_on(bool on) noexcept { click_on_.store(on, std::memory_order_relaxed); }
+    [[nodiscard]] bool click_on() const noexcept { return click_on_.load(std::memory_order_relaxed); }
+    // -inf to 0 dB (higher clamps); NaN refused. -6 dB by default.
+    bool set_click_level_db(float db) noexcept;
+    [[nodiscard]] float click_level_db() const noexcept { return click_level_db_.load(std::memory_order_relaxed); }
+    void set_click_route(ClickRoute route) noexcept { click_route_.store(route, std::memory_order_relaxed); }
+    [[nodiscard]] ClickRoute click_route() const noexcept { return click_route_.load(std::memory_order_relaxed); }
+    // True when the last block's click went to CUE (the route CUE, the pair live).
+    [[nodiscard]] bool click_on_cue() const noexcept { return click_on_cue_.load(std::memory_order_relaxed); }
+    // 0 (the default), 1 or 2 bars; more refused. Taken when PLAY is pressed.
+    bool set_count_in_bars(std::uint32_t bars) noexcept;
+    [[nodiscard]] std::uint32_t count_in_bars() const noexcept { return count_in_bars_.load(std::memory_order_relaxed); }
+    // The count-in at the first frame of the last block: 0 when none runs,
+    // else the clicks left (all of them while it waits for its bar line).
+    [[nodiscard]] std::uint32_t count_in_beats_left() const noexcept
+    {
+        return count_in_left_.load(std::memory_order_relaxed);
+    }
+    // Offline export (ADR 0008) sets this: no click and no count-in.
+    void set_export(bool on) noexcept { export_.store(on, std::memory_order_relaxed); }
+    [[nodiscard]] bool export_render() const noexcept { return export_.load(std::memory_order_relaxed); }
+    // The click's samples at full level (accent: the bar line's), built in
+    // prepare() for its rate; empty before. Control thread, not while
+    // rendering (tests compare against them).
+    [[nodiscard]] std::span<const float> click_sound(bool accent) const noexcept
+    {
+        return accent ? std::span<const float>(click_accent_) : std::span<const float>(click_beat_);
+    }
+
     struct TrackStatus {
         TrackSource source;
         bool monitor = false;
@@ -1839,6 +1891,46 @@ private:
     std::uint32_t panic_release_frames_ = 2400; // panic_release_ms in frames (issue #74)
     std::atomic<bool> panic_holding_{false};
     bool cue_used_ = false;                       // audio thread: cue_left_ / cue_right_ hold this block's sum
+
+    // CLICK (issue #78). Settings, any thread.
+    std::atomic<bool> click_on_{false};
+    std::atomic<float> click_level_db_{-6.0f};
+    std::atomic<ClickRoute> click_route_{ClickRoute::cue};
+    std::atomic<bool> click_on_cue_{false};
+    std::atomic<std::uint32_t> count_in_bars_{0};
+    std::atomic<std::uint32_t> count_in_left_{0};
+    std::atomic<bool> export_{false};
+    // The sounds, built in prepare().
+    std::vector<float> click_beat_;
+    std::vector<float> click_accent_;
+    // Audio thread: one block of click (mono, at the beats' frames) and the
+    // click sounding.
+    std::vector<float> click_buf_;
+    std::uint32_t click_fill_ = 0;     // frames of click_buf_ written in this block
+    bool click_used_ = false;          // click_buf_ holds sound in this block
+    const float* click_table_ = nullptr;
+    std::uint32_t click_read_ = 0;     // into click_table_
+    std::uint32_t click_left_ = 0;     // frames of it still to play (0: silent)
+    float click_gain_ = 0.0f;
+    // Audio thread: the count-in.
+    enum class CountIn : std::uint8_t { none, waiting, counting };
+    CountIn count_in_ = CountIn::none;
+    std::uint32_t count_in_bars_now_ = 0; // taken at PLAY
+    std::uint32_t count_in_beats_ = 0;    // clicks left while counting
+    // Audio thread: the click into click_buf_ up to frame `to` of the block;
+    // a new click at frame `at`.
+    void click_render(std::uint32_t to) noexcept;
+    void click_start(std::uint32_t at, bool accent) noexcept;
+    // Audio thread: the grid beat boundary `g` at frame `at` of the block;
+    // `playing`: the transport plays from it. The count-in's state, and
+    // the click.
+    void click_beat(const GridState& g, std::uint32_t at, bool playing) noexcept;
+    // Control thread, from prepare().
+    void prepare_click(double sample_rate);
+    [[nodiscard]] bool click_to_cue() const noexcept
+    {
+        return cue_now_ && click_route_.load(std::memory_order_relaxed) == ClickRoute::cue;
+    }
     [[nodiscard]] float* bus(std::size_t track, std::size_t side) noexcept
     {
         return buses_.data() + (track * 2 + side) * max_block_size_;

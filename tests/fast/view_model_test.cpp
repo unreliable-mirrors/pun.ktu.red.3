@@ -225,3 +225,40 @@ TEST_CASE("view model: drains the engine, passes each event to the tap, sends co
     REQUIRE(model.set_tempo(500.0));
     REQUIRE(sent.back().payload.set_tempo.bpm == 300.0); // 0070's range
 }
+
+TEST_CASE("view model: the CLICK settings and the count-in are polled into state().click")
+{
+    Engine engine;
+    engine.prepare(48000.0, 512);
+    ViewModel model(engine, [&](const pun::engine::Command& c) { return engine.push_command(c); });
+    (void)model.update(0.0);
+    REQUIRE_FALSE(model.state().click.on);
+    REQUIRE(model.state().click.level_db == -6.0f);
+    REQUIRE_FALSE(model.state().click.route_main);
+    REQUIRE(model.state().click.count_in_bars == 0);
+
+    model.toggle_click();
+    REQUIRE(model.set_click_level_db(-12.0f));
+    model.set_click_route_main(true);
+    REQUIRE(model.set_count_in_bars(1));
+    REQUIRE_FALSE(model.set_count_in_bars(3));
+    REQUIRE((model.update(16.0) & pun::ui::dirty_click) != 0);
+    REQUIRE(model.state().click.on);
+    REQUIRE(model.state().click.level_db == -12.0f);
+    REQUIRE(model.state().click.route_main);
+    REQUIRE_FALSE(model.state().click.on_cue);
+    REQUIRE(model.state().click.count_in_bars == 1);
+    REQUIRE(model.update(32.0) == pun::ui::dirty_none);
+
+    // PLAY: the count-in runs (armed), its clicks counting down.
+    REQUIRE(model.play());
+    std::array<float, 512> left{};
+    std::array<float, 512> right{};
+    float* outputs[] = {left.data(), right.data()};
+    for (int block = 0; block < 3; ++block) {
+        engine.render(outputs, 2, 512);
+    }
+    (void)model.update(48.0);
+    REQUIRE(model.state().transport.armed);
+    REQUIRE(model.state().click.count_in_left > 0);
+}

@@ -51,6 +51,13 @@ public:
     bool select_track(std::size_t track);
     bool panic(bool hold = false);
     void clear_master_clip();
+    // CLICK (issue #78): engine settings, set at once; state().click shows
+    // them from the next update().
+    void set_click_on(bool on);
+    void toggle_click();
+    bool set_click_level_db(float db);
+    void set_click_route_main(bool main);
+    bool set_count_in_bars(std::uint32_t bars);
 
     // Frame statistics: events drained by the last update().
     [[nodiscard]] std::size_t last_drained() const noexcept { return last_drained_; }

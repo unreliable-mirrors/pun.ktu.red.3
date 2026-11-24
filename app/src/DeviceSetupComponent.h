@@ -398,6 +398,11 @@ private:
     juce::Slider cue_level_;
     juce::Label cue_readout_;
     juce::ToggleButton cue_{"CUE"};
+    // CLICK (issue #78): on/off, level, route (CUE / MAIN), count-in.
+    juce::ToggleButton click_{"CLICK"};
+    juce::Slider click_level_;
+    juce::ComboBox click_route_;
+    juce::ComboBox count_in_;
     int cue_outputs_seen_ = -1; // the device's outputs the pair list was built for
     void update_cue(const platform::DeviceStatus& s);
     // PANIC (issue #53, ADR 0066): PANIC on the press, HOLD after 1 s held

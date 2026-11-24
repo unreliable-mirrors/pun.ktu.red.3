@@ -22,6 +22,7 @@ add_library(engine STATIC
     src/played_notes.cpp
     src/add_last.cpp
     src/engine_record.cpp
+    src/engine_click.cpp
     src/take.cpp
     src/internal_clock.cpp
     src/sample.cpp

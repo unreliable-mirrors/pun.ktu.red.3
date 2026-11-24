@@ -61,6 +61,10 @@ struct SetParameterCommand {
 
 struct TransportCommand {
     TransportAction action; // start: PLAY from bar 1 on the grid's next bar line; stop: stop at once (issue #30)
+    // start: the count-in (issue #78; Engine::set_count_in_bars) runs first.
+    // False (REC starting the transport): no count-in, and one in progress
+    // ends: the transport arms for the next bar line.
+    bool count_in;
 };
 
 struct SetTempoCommand {
@@ -195,10 +199,11 @@ struct Command {
     }
 
     [[nodiscard]] static constexpr Command make_transport(TransportAction action,
-                                                          std::uint32_t sample_offset = 0) noexcept
+                                                          std::uint32_t sample_offset = 0,
+                                                          bool count_in = true) noexcept
     {
         Command c{CommandType::transport, sample_offset, {}};
-        c.payload.transport = TransportCommand{action};
+        c.payload.transport = TransportCommand{action, count_in};
         return c;
     }
 

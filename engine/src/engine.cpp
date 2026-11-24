@@ -323,6 +323,7 @@ void Engine::prepare(double sample_rate, std::uint32_t max_block_size)
     sample_time_ = 0;
     sample_rate_ = sample_rate;
     max_block_size_ = max_block_size;
+    prepare_click(sample_rate); // issue #78: its sounds and block; no count-in
     {
         // New buffers for every live track, at this rate: listening starts
         // over with engine sample time.
@@ -1238,6 +1239,13 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
     }
     cue_live_.store(cue_now_, std::memory_order_relaxed);
     cue_used_ = false;
+    // CLICK (issue #78): this block's click starts silent; export cuts one sounding.
+    click_fill_ = 0;
+    click_used_ = false;
+    if (export_.load(std::memory_order_relaxed)) {
+        click_left_ = 0;
+    }
+    click_on_cue_.store(click_to_cue(), std::memory_order_relaxed);
 
     clock_->begin_block(frames);
     drain_commands();
@@ -1257,8 +1265,14 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
     tempo_bpm_.store(at_start.tempo_bpm, std::memory_order_relaxed);
     beats_per_bar_.store(at_start.beats_per_bar, std::memory_order_relaxed);
     transport_beat_position_.store(at_start.beat_position, std::memory_order_relaxed);
-    transport_mode_.store(at_start.playing ? transport_playing : at_start.armed ? transport_armed : transport_stopped,
+    transport_mode_.store(at_start.playing                             ? transport_playing
+                          : at_start.armed || count_in_ != CountIn::none ? transport_armed // the count-in (issue #78)
+                                                                          : transport_stopped,
                           std::memory_order_relaxed);
+    count_in_left_.store(count_in_ == CountIn::waiting    ? count_in_bars_now_ * std::max<std::uint32_t>(1, at_start.beats_per_bar)
+                         : count_in_ == CountIn::counting ? count_in_beats_
+                                                          : 0u,
+                         std::memory_order_relaxed);
     const double block_beat = clock_->grid().beat_position; // the grid at the block's first frame
     grid_beat_position_.store(block_beat, std::memory_order_relaxed);
     post(Event::make_playhead(at_start.sample_position, at_start.beat_position, sample_time_));
@@ -1311,6 +1325,7 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
         advance_clock(pos, end);
         pos = end;
     }
+    click_render(frames); // issue #78: the rest of the block's click
 
     for (const auto& p : instruments_) {
         if (p->held_count > 0 || p->held_sets_count[0] > 0 || p->held_sets_count[1] > 0) {
@@ -1541,6 +1556,15 @@ void Engine::master(float* left, float* right, std::uint32_t frames) noexcept
 {
     // The fixed COMP ▸ LIMIT (ADR 0066), each in place; OFF: not run.
     master_comp_.process(left, right, frames, true);
+    // CLICK on MAIN (issue #78): before LIMIT, which keeps it from clipping
+    // and delays it with the music.
+    if (click_used_ && !click_to_cue()) {
+        const float* c = click_buf_.data();
+        for (std::uint32_t i = 0; i < frames; ++i) {
+            left[i] += c[i];
+            right[i] += c[i];
+        }
+    }
     limiter_.process(left, right, frames);
     // CUE (issue #52): MAIN joins it here, after the limiter and before the
     // master fader.
@@ -1582,6 +1606,15 @@ void Engine::cue(const float* main_left, const float* main_right, std::uint32_t 
     if (!cue_used_) { // no track on CUE in this block: its sum is silence
         std::fill_n(cl, frames, 0.0f);
         std::fill_n(cr, frames, 0.0f);
+    }
+    // CLICK on CUE (issue #78): with the cued tracks, so the delay below lines
+    // it up with MAIN.
+    if (click_used_ && click_to_cue()) {
+        const float* c = click_buf_.data();
+        for (std::uint32_t i = 0; i < frames; ++i) {
+            cl[i] += c[i];
+            cr[i] += c[i];
+        }
     }
     // Line the cued tracks up with MAIN: into the delay, then back out
     // output_latency() frames late. A latency change crossfades the old
@@ -2100,8 +2133,30 @@ void Engine::apply(const Command& command, std::int64_t now) noexcept
     case CommandType::set_parameter:
         break; // no processor parameters yet
     case CommandType::transport: {
-        const bool changed = command.payload.transport.action == TransportAction::start ? clock_->start()
-                                                                                          : clock_->stop();
+        bool changed = false;
+        if (command.payload.transport.action == TransportAction::start) {
+            // The count-in (issue #78): PLAY from stopped waits for the next
+            // bar line, counts, and arms the clock on its last beat.
+            const TransportState s = clock_->state();
+            const std::uint32_t bars = count_in_bars_.load(std::memory_order_relaxed);
+            if (!command.payload.transport.count_in) {
+                const bool counting = count_in_ != CountIn::none;
+                count_in_ = CountIn::none;
+                changed = clock_->start() || counting;
+            } else if (count_in_ != CountIn::none) {
+                changed = false; // PLAY again while counting
+            } else if (bars > 0 && !s.playing && !s.armed && !export_.load(std::memory_order_relaxed)) {
+                count_in_ = CountIn::waiting;
+                count_in_bars_now_ = bars;
+                changed = true;
+            } else {
+                changed = clock_->start();
+            }
+        } else {
+            const bool counting = count_in_ != CountIn::none;
+            count_in_ = CountIn::none;
+            changed = clock_->stop() || counting;
+        }
         if (changed) {
             post_transport(now);
         }
@@ -2164,7 +2219,8 @@ void Engine::apply(const Command& command, std::int64_t now) noexcept
 void Engine::post_transport(std::int64_t now) noexcept
 {
     const TransportState s = clock_->state();
-    post(Event::make_transport(s.tempo_bpm, s.beats_per_bar, s.playing, s.armed, now));
+    // A count-in (issue #78) reports armed.
+    post(Event::make_transport(s.tempo_bpm, s.beats_per_bar, s.playing, s.armed || count_in_ != CountIn::none, now));
 }
 
 void Engine::advance_clock(std::uint32_t pos, std::uint32_t end) noexcept
@@ -2191,10 +2247,24 @@ void Engine::advance_clock(std::uint32_t pos, std::uint32_t end) noexcept
             rec_beat(g, sample_time_ + at); // issue #36: REC's countdown, its start and its stop at the bar line
         }
         // An armed transport starts on a bar line (issue #30): reported at its frame, after the beat.
-        const bool armed = g.next_beat_in_bar() == 0 && clock_->state().armed;
+        const TransportState before = clock_->state();
+        const bool armed = g.next_beat_in_bar() == 0 && before.armed;
         clock_->advance(at + 1 - pos); // past the boundary's frame
-        if (armed && clock_->state().playing) {
+        const bool started = armed && clock_->state().playing;
+        if (started) {
             post_transport(sample_time_ + at);
+        }
+        // CLICK (issue #78): on this beat while the transport plays from it,
+        // or while counting in. The count-in's last beat arms the clock, so
+        // the transport starts on the next bar line as after PLAY.
+        if (count_in_ != CountIn::none || before.playing || started) {
+            click_beat(g, at, before.playing || started);
+            if (count_in_ == CountIn::counting && count_in_beats_ == 0) {
+                count_in_ = CountIn::none;
+                if (!clock_->start() && !clock_->state().armed) {
+                    post_transport(sample_time_ + at); // a clock that refused: stopped
+                }
+            }
         }
         pos = at + 1;
     }

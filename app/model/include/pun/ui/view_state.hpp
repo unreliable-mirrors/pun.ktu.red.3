@@ -67,6 +67,16 @@ struct MasterView {
     std::array<float, 2> cue_peak{};
 };
 
+// CLICK (issue #78; ADR 0066, 0070): polled, no events.
+struct ClickView {
+    bool on = false;                  // the top bar's CLICK
+    float level_db = -6.0f;           // MASTER at 400 (-inf allowed)
+    bool route_main = false;          // false: CUE (the default)
+    bool on_cue = false;              // it goes to CUE now (CUE chosen and the pair live)
+    std::uint32_t count_in_bars = 0;  // 0, 1 or 2
+    std::uint32_t count_in_left = 0;  // clicks left in a count-in running now (0: none)
+};
+
 struct CpuView {
     float last = 0.0f;                // the last block's load (1.0: the deadline)
     float window_worst = 0.0f;        // the worst of the second running now
@@ -93,6 +103,7 @@ struct ViewState {
     std::size_t selected = 0;         // polled
     TransportView transport;
     MasterView master;
+    ClickView click;
     CpuView cpu;
     SceneView scene;
     std::uint64_t events = 0;         // events folded so far
@@ -108,6 +119,7 @@ enum Dirty : std::uint32_t {
     dirty_scenes = 1u << 4,
     dirty_selection = 1u << 5,
     dirty_master = 1u << 6,    // CLIP latch, GR
+    dirty_click = 1u << 7,     // CLICK settings, the count-in
 };
 
 // Folds one engine event into the state. Meter peaks take the larger of

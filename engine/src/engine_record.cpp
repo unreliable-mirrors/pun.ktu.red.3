@@ -299,8 +299,9 @@ bool Engine::press_rec(std::size_t track, const RecordOptions& options)
             c.next_created = false;
         }
         c.next_clip = clip;
-        if (transport_mode() == transport_stopped) {
-            (void)push_command(Command::make_transport(TransportAction::start)); // starts on that bar line too
+        // Starts on that bar line too: no count-in, and one in progress ends (issue #78).
+        if (transport_mode() == transport_stopped || count_in_beats_left() > 0) {
+            (void)push_command(Command::make_transport(TransportAction::start, 0, false));
         }
     }
     if (push_command(Command::make_rec(static_cast<std::uint32_t>(track)))) {

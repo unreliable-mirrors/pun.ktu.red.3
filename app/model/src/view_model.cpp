@@ -65,6 +65,22 @@ std::uint32_t ViewModel::update(double now_ms)
         state_.master.clip = master_clip;
         dirty |= dirty_master;
     }
+    // CLICK (issue #78).
+    {
+        ClickView c;
+        c.on = engine_.click_on();
+        c.level_db = engine_.click_level_db();
+        c.route_main = engine_.click_route() == engine::Engine::ClickRoute::main;
+        c.on_cue = engine_.click_on_cue();
+        c.count_in_bars = engine_.count_in_bars();
+        c.count_in_left = engine_.count_in_beats_left();
+        ClickView& s = state_.click;
+        if (c.on != s.on || c.level_db != s.level_db || c.route_main != s.route_main || c.on_cue != s.on_cue ||
+            c.count_in_bars != s.count_in_bars || c.count_in_left != s.count_in_left) {
+            s = c;
+            dirty |= dirty_click;
+        }
+    }
     // Whether the selected track has a sound: polled (it takes the shaper's
     // lock) on selection and four times a second; a kept take sets it at
     // once (fold_event).
@@ -113,6 +129,31 @@ bool ViewModel::panic(bool hold)
 void ViewModel::clear_master_clip()
 {
     engine_.clear_master_clip();
+}
+
+void ViewModel::set_click_on(bool on)
+{
+    engine_.set_click_on(on);
+}
+
+void ViewModel::toggle_click()
+{
+    engine_.set_click_on(!engine_.click_on());
+}
+
+bool ViewModel::set_click_level_db(float db)
+{
+    return engine_.set_click_level_db(db);
+}
+
+void ViewModel::set_click_route_main(bool main)
+{
+    engine_.set_click_route(main ? engine::Engine::ClickRoute::main : engine::Engine::ClickRoute::cue);
+}
+
+bool ViewModel::set_count_in_bars(std::uint32_t bars)
+{
+    return engine_.set_count_in_bars(bars);
 }
 
 } // namespace pun::ui
