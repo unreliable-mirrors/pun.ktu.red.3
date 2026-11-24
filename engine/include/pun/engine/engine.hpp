@@ -272,6 +272,16 @@
 // step: undoing it repoints the track back to the original, and the copy
 // is removed once nothing uses it (no redo). A LINKED clip is edited in
 // place for every use.
+//
+// MIDI FX (issue #54, ADR 0059; midi_fx.hpp): every track has a chain of up
+// to 4 MIDI effects between its notes (live, after SET ROOT and the
+// played-notes buffer, and its clip's) and its instrument. Each note goes
+// into the chain at its frame; the chain's output goes to the instrument at
+// the frame it comes out. The render splits at every running chain's next
+// pending event, so a delayed or stepped note sounds at its exact frame. At
+// a block's start each chain takes up a change (ending the notes it sent
+// and feeding the held ones through the new chain). An empty, all-OFF or
+// BYPASSed chain sends every note straight on, as with no chain.
 
 #include <pun/engine/add_last.hpp>
 #include <pun/engine/audio_thread_guard.hpp>
@@ -294,6 +304,7 @@
 #include <pun/engine/track.hpp>
 #include <pun/engine/track_channel.hpp>
 #include <pun/engine/fx_chain.hpp>
+#include <pun/engine/midi_fx.hpp>
 #include <pun/engine/return_delay.hpp>
 #include <pun/engine/return_reverb.hpp>
 #include <pun/engine/track_compressor.hpp>
@@ -647,6 +658,25 @@ public:
     [[nodiscard]] FxChain* track_fx_chain(std::size_t track) noexcept
     {
         return track < fx_.size() ? fx_[track].get() : nullptr;
+    }
+    // MIDI FX (issue #54, ADR 0059; midi_fx.hpp): up to 4 MIDI effects per
+    // track between its notes and its instrument. Any thread but the audio
+    // thread; a change applies at the next block. False for a track or slot
+    // out of range, or what MidiFxChain refuses. As TRACK FX: fill (none
+    // empties), remove, duplicate, MOVE, ON / OFF, a parameter, BYPASS.
+    bool set_track_midi_fx(std::size_t track, std::size_t slot, MidiFxType type);
+    bool remove_track_midi_fx(std::size_t track, std::size_t slot);
+    bool duplicate_track_midi_fx(std::size_t track, std::size_t slot);
+    bool move_track_midi_fx(std::size_t track, std::size_t slot, int direction);
+    bool set_track_midi_fx_on(std::size_t track, std::size_t slot, bool on);
+    bool set_track_midi_fx_param(std::size_t track, std::size_t slot, std::size_t index, float value);
+    bool set_track_midi_fx_bypass(std::size_t track, bool on);
+    // Any thread but the audio thread. Empty for a track out of range.
+    [[nodiscard]] MidiFxChainStatus track_midi_fx(std::size_t track) const;
+    // The track's chain (tests; nullptr out of range).
+    [[nodiscard]] MidiFxChain* track_midi_fx_chain(std::size_t track) noexcept
+    {
+        return track < midi_fx_.size() ? midi_fx_[track].get() : nullptr;
     }
     // Track compressor (issue #47, ADR 0067; track_compressor.hpp): a fixed
     // stage on every track's bus after its TRACK FX chain and before Level /
@@ -1376,9 +1406,9 @@ private:
     void panic_now(bool hold, std::int64_t now) noexcept;
     void hush_buses(std::uint32_t frames) noexcept;
     void hush_step(std::uint32_t frames) noexcept;
-    // [MIDI FX, issue #54: each track's chain drops its held notes and
-    // turns its arpeggiator's latch off here. No MIDI FX yet.]
-    void midi_fx_panic() noexcept {}
+    // MIDI FX (issue #54): each track's chain drops its held notes and
+    // pending events, and its effects their latch.
+    void midi_fx_panic() noexcept;
     void post_meters() noexcept;
     // Audio thread: listen buffers, track levels.
     void listen(const ListenSet* set, const float* const* inputs, std::uint32_t in_channels,
@@ -1481,6 +1511,24 @@ private:
     std::vector<std::unique_ptr<PlayedNotesBuffer>> played_;
     std::uint32_t played_notes_bars_ = 8;
     void record_played(std::size_t track, std::uint8_t note, float velocity, bool on, std::int64_t now) noexcept;
+    // MIDI FX (issue #54): one chain per track, made at construction, and
+    // the sink each chain's output goes through to its track's instrument.
+    struct TrackNoteSink final : MidiNoteSink {
+        Engine* engine = nullptr;
+        std::uint32_t track = 0;
+        void midi_fx_out(const MidiNote& note, std::int64_t now) noexcept override;
+    };
+    std::vector<std::unique_ptr<MidiFxChain>> midi_fx_;
+    std::vector<TrackNoteSink> midi_sinks_;
+    std::size_t midi_fx_running_ = 0; // audio thread: tracks whose chain runs an effect
+    // Audio thread. A note of the track (live or clip) into its chain.
+    void track_note(std::uint32_t track, std::uint8_t note, float velocity, bool on, std::int64_t now) noexcept;
+    // The chain's output into the instrument.
+    void instrument_note(std::uint32_t track, const MidiNote& note, std::int64_t now) noexcept;
+    [[nodiscard]] MidiFxTime midi_fx_time(std::int64_t now) const noexcept;
+    // Every running chain's events due at block frame `pos`; returns the
+    // frame (<= end) of the next one.
+    [[nodiscard]] std::uint32_t midi_fx_advance(std::uint32_t pos, std::uint32_t end) noexcept;
     std::uint64_t keys_not_cached_ = 0;
     std::uint32_t posted_voice_count_ = 0;
     double voice_position_hz_ = 0.0;

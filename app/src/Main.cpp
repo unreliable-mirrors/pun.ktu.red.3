@@ -111,7 +111,7 @@ public:
         content_->on_first_paint = std::move(on_first_paint);
         setContentOwned(content_, false);
         setResizable(true, true);
-        centreWithSize(1180, 1394);
+        centreWithSize(1180, 1420);
         setVisible(true);
         content_->grabKeyboardFocus();
     }

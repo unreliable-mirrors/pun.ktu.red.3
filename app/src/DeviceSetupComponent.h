@@ -245,6 +245,13 @@ private:
     juce::Label fx_meters_[4]; // per slot: its output peak in dB, red above 0 dB (issue #62)
     void update_fx_meter_text();
     void update_fx_controls();
+    // MIDI FX (issue #54): the selected track's 4 MIDI FX slots (an empty
+    // one adds the test effect; a filled one toggles ON / OFF; right-click
+    // removes) and the chain's BYPASS.
+    juce::Label midi_fx_label_;
+    juce::TextButton midi_fx_slots_[4];
+    juce::ToggleButton midi_fx_bypass_{"BYPASS"};
+    void update_midi_fx_controls();
     // TREMOLO (issue #43): + ADD offers TEST or TREMOLO; the row below edits
     // the last slot clicked or added, when it holds a tremolo: rate (synced
     // divisions or FREE), Hz, Depth, Shape, Stereo phase, Mix, On Scene

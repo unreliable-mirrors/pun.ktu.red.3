@@ -282,6 +282,30 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
                                           fx_bypass_.getToggleState());
     };
     addAndMakeVisible(fx_bypass_);
+    // MIDI FX (issue #54): the selected track's MIDI FX slots and BYPASS.
+    midi_fx_label_.setText("MIDI", juce::dontSendNotification);
+    midi_fx_label_.setFont(mono);
+    addAndMakeVisible(midi_fx_label_);
+    for (std::size_t s = 0; s < 4; ++s) {
+        midi_fx_slots_[s].onClick = [this, s] {
+            const auto track = static_cast<std::size_t>(track_.getSelectedId() - 1);
+            const auto status = engine_.track_midi_fx(track);
+            if (juce::ModifierKeys::currentModifiers.isPopupMenu()) {
+                (void)engine_.remove_track_midi_fx(track, s);
+            } else if (status.slots[s].type == engine::MidiFxType::none) {
+                (void)engine_.set_track_midi_fx(track, s, engine::MidiFxType::pass_through); // + ADD: the test effect
+            } else {
+                (void)engine_.set_track_midi_fx_on(track, s, !status.slots[s].on);
+            }
+            update_midi_fx_controls();
+        };
+        addAndMakeVisible(midi_fx_slots_[s]);
+    }
+    midi_fx_bypass_.onClick = [this] {
+        (void)engine_.set_track_midi_fx_bypass(static_cast<std::size_t>(track_.getSelectedId() - 1),
+                                               midi_fx_bypass_.getToggleState());
+    };
+    addAndMakeVisible(midi_fx_bypass_);
     for (auto& m : fx_meters_) { // issue #62
         m.setFont(mono);
         m.setJustificationType(juce::Justification::centredLeft);
@@ -1164,6 +1188,14 @@ void DeviceSetupComponent::resized()
         }
     }
     {
+        auto row = area.removeFromBottom(26); // the selected track's MIDI FX chain (issue #54)
+        midi_fx_label_.setBounds(row.removeFromLeft(48));
+        for (auto& slot : midi_fx_slots_) {
+            slot.setBounds(row.removeFromLeft(110).reduced(2, 0));
+        }
+        midi_fx_bypass_.setBounds(row.removeFromLeft(100).reduced(2, 0));
+    }
+    {
         auto row = area.removeFromBottom(26); // the edited slot's tremolo (issue #43)
         trem_label_.setBounds(row.removeFromLeft(80));
         trem_rate_.setBounds(row.removeFromLeft(80).reduced(2, 0));
@@ -1803,6 +1835,18 @@ void DeviceSetupComponent::update_track_controls()
     update_fx_controls();
 }
 
+void DeviceSetupComponent::update_midi_fx_controls()
+{
+    const auto midi = engine_.track_midi_fx(static_cast<std::size_t>(track_.getSelectedId() - 1)); // issue #54
+    for (std::size_t s = 0; s < 4; ++s) {
+        const auto& slot = midi.slots[s];
+        midi_fx_slots_[s].setButtonText(slot.type == engine::MidiFxType::none ? juce::String("+ ADD")
+                                                                             : juce::String(slot.on ? "TEST ON"
+                                                                                                    : "TEST OFF"));
+    }
+    midi_fx_bypass_.setToggleState(midi.bypass, juce::dontSendNotification);
+}
+
 void DeviceSetupComponent::update_fx_controls()
 {
     const auto fx = engine_.track_fx(static_cast<std::size_t>(track_.getSelectedId() - 1)); // issue #42
@@ -1813,6 +1857,7 @@ void DeviceSetupComponent::update_fx_controls()
                                        : juce::String(engine::effect_type_name(slot.type)) + (slot.on ? " ON" : " OFF"));
     }
     fx_bypass_.setToggleState(fx.bypass, juce::dontSendNotification);
+    update_midi_fx_controls();
     update_tremolo_controls();
     update_distortion_controls();
     update_bitcrusher_controls();

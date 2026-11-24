@@ -13,6 +13,7 @@ add_library(engine STATIC
     src/track_channel.cpp
     src/effect.cpp
     src/fx_chain.cpp
+    src/midi_fx.cpp
     src/track_compressor.cpp
     src/master_limiter.cpp
     src/track_send.cpp

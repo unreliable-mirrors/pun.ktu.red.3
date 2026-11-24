@@ -86,6 +86,7 @@ pun_add_test_suite(tests_fast fast
     fast/instruments_test.cpp
     fast/track_channels_test.cpp
     fast/track_fx_test.cpp
+    fast/midi_fx_test.cpp
     fast/tremolo_test.cpp
     fast/distortion_test.cpp
     fast/bitcrusher_test.cpp

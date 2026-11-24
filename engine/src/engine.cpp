@@ -78,6 +78,13 @@ Engine::Engine(const EngineConfig& config)
     for (std::size_t t = 0; t < track_count_; ++t) {
         fx_.push_back(std::make_unique<FxChain>(config.snapshot_retire_capacity));
     }
+    midi_fx_.reserve(track_count_); // issue #54
+    midi_sinks_.resize(track_count_);
+    for (std::size_t t = 0; t < track_count_; ++t) {
+        midi_fx_.push_back(std::make_unique<MidiFxChain>(config.snapshot_retire_capacity));
+        midi_sinks_[t].engine = this;
+        midi_sinks_[t].track = static_cast<std::uint32_t>(t);
+    }
     comps_ = std::make_unique<TrackCompressor[]>(track_count_); // issue #47
     sends_ = std::make_unique<TrackSends[]>(track_count_);      // issue #48
     cue_on_ = std::make_unique<std::atomic<bool>[]>(track_count_); // issue #52
@@ -127,6 +134,9 @@ Engine::Engine(const EngineConfig& config)
             clip_store_.collect();      // replaced ClipSets, and clip versions no one holds (issue #32)
             for (const auto& fx : fx_) {
                 (void)fx->collect();    // replaced FX chains, and effects no one holds (issue #42)
+            }
+            for (const auto& m : midi_fx_) {
+                (void)m->collect();     // replaced MIDI FX chains (issue #54)
             }
             for (const auto& in : instruments_) {
                 in->exchange.collect();
@@ -197,6 +207,12 @@ void Engine::prepare(double sample_rate, std::uint32_t max_block_size)
     for (const auto& fx : fx_) {
         fx->prepare(sample_rate, max_block_size, fx_fade);
     }
+    // MIDI FX (issue #54): prepared, nothing held (the voices are reset);
+    // each chain is rebuilt at the next block.
+    for (const auto& m : midi_fx_) {
+        m->prepare(sample_rate);
+    }
+    midi_fx_running_ = 0;
     for (std::size_t t = 0; t < track_count_; ++t) { // issue #47: the channel's smoothing time
         comps_[t].prepare(sample_rate, std::max<std::uint32_t>(ramp, 1));
     }
@@ -462,6 +478,50 @@ bool Engine::restart_track_fx(std::size_t track)
 FxChainStatus Engine::track_fx(std::size_t track) const
 {
     return track < track_count_ ? fx_[track]->status() : FxChainStatus{};
+}
+
+bool Engine::set_track_midi_fx(std::size_t track, std::size_t slot, MidiFxType type)
+{
+    return track < track_count_ && midi_fx_[track]->set(slot, type);
+}
+
+bool Engine::remove_track_midi_fx(std::size_t track, std::size_t slot)
+{
+    return track < track_count_ && midi_fx_[track]->remove(slot);
+}
+
+bool Engine::duplicate_track_midi_fx(std::size_t track, std::size_t slot)
+{
+    return track < track_count_ && midi_fx_[track]->duplicate(slot);
+}
+
+bool Engine::move_track_midi_fx(std::size_t track, std::size_t slot, int direction)
+{
+    return track < track_count_ && midi_fx_[track]->move(slot, direction);
+}
+
+bool Engine::set_track_midi_fx_on(std::size_t track, std::size_t slot, bool on)
+{
+    return track < track_count_ && midi_fx_[track]->set_on(slot, on);
+}
+
+bool Engine::set_track_midi_fx_param(std::size_t track, std::size_t slot, std::size_t index, float value)
+{
+    return track < track_count_ && midi_fx_[track]->set_param(slot, index, value);
+}
+
+bool Engine::set_track_midi_fx_bypass(std::size_t track, bool on)
+{
+    if (track >= track_count_) {
+        return false;
+    }
+    midi_fx_[track]->set_bypass(on);
+    return true;
+}
+
+MidiFxChainStatus Engine::track_midi_fx(std::size_t track) const
+{
+    return track < track_count_ ? midi_fx_[track]->status() : MidiFxChainStatus{};
 }
 
 bool Engine::set_track_comp_on(std::size_t track, bool on) noexcept
@@ -1166,6 +1226,17 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
 
     clock_->begin_block(frames);
     drain_commands();
+    // MIDI FX (issue #54): each chain takes up a change at the block's
+    // first frame (a relaxed load when nothing changed).
+    {
+        const MidiFxTime t0 = midi_fx_time(sample_time_);
+        std::size_t running = 0;
+        for (std::size_t t = 0; t < track_count_; ++t) {
+            midi_fx_[t]->sync(t0, midi_sinks_[t]);
+            running += midi_fx_[t]->running() > 0 ? 1 : 0;
+        }
+        midi_fx_running_ = running;
+    }
 
     const TransportState at_start = clock_->state();
     tempo_bpm_.store(at_start.tempo_bpm, std::memory_order_relaxed);
@@ -1201,6 +1272,10 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
         }
         // Clip notes due at this frame, and where the next one falls (issue #32).
         std::uint32_t end = players_with_clip_ > 0 ? play_clips(pos, frames) : frames;
+        // MIDI FX events due here, and where the next one falls (issue #54).
+        if (midi_fx_running_ > 0) {
+            end = std::min(end, midi_fx_advance(pos, frames));
+        }
         post_voice_count(now);
         if (schedule_count_ > 0) {
             const std::int64_t next = schedule_[schedule_count_ - 1].due - sample_time_;
@@ -1836,6 +1911,82 @@ void Engine::note_on(std::uint32_t track, std::uint8_t note, float velocity, std
     }
 }
 
+void Engine::TrackNoteSink::midi_fx_out(const MidiNote& note, std::int64_t now) noexcept
+{
+    engine->instrument_note(track, note, now);
+}
+
+void Engine::instrument_note(std::uint32_t track, const MidiNote& note, std::int64_t now) noexcept
+{
+    if (note.on) {
+        note_on(track, note.pitch, note.velocity, now);
+    } else {
+        pool_.note_off(track, note.pitch, now);
+    }
+}
+
+void Engine::track_note(std::uint32_t track, std::uint8_t note, float velocity, bool on, std::int64_t now) noexcept
+{
+    // Every note of a track goes through its MIDI FX chain (issue #54);
+    // with none running, straight to the instrument.
+    MidiFxChain& chain = *midi_fx_[track];
+    const MidiNote n{note, on ? velocity : 0.0f, on};
+    if (chain.running() == 0) {
+        chain.note(n, MidiFxTime{now}, midi_sinks_[track]); // counts it as held, out at once
+        return;
+    }
+    chain.note(n, midi_fx_time(now), midi_sinks_[track]);
+}
+
+MidiFxTime Engine::midi_fx_time(std::int64_t now) const noexcept
+{
+    // The clock is at `now`: the render advances it up to each split.
+    const GridState g = clock_->grid();
+    const TransportState s = clock_->state();
+    MidiFxTime t;
+    t.now = now;
+    t.sample_rate = sample_rate_ > 0.0 ? sample_rate_ : 48000.0;
+    t.grid_beat = g.beat_position;
+    const double tempo = g.tempo_bpm > 0.0 ? g.tempo_bpm : 120.0;
+    t.beat_frames = g.beat_frames > 0 ? static_cast<double>(g.beat_frames) : 60.0 * t.sample_rate / tempo;
+    t.frames_to_next_beat = g.frames_to_next_beat;
+    t.next_beat = g.next_beat;
+    t.beats_per_bar = g.beats_per_bar;
+    t.tempo_bpm = tempo;
+    t.playing = s.playing;
+    t.song_beat = s.playing ? s.beat_position : 0.0;
+    return t;
+}
+
+std::uint32_t Engine::midi_fx_advance(std::uint32_t pos, std::uint32_t end) noexcept
+{
+    const std::int64_t now = sample_time_ + pos;
+    const MidiFxTime time = midi_fx_time(now);
+    std::int64_t next = midi_fx_never;
+    for (std::size_t t = 0; t < track_count_; ++t) {
+        MidiFxChain& chain = *midi_fx_[t];
+        if (chain.running() == 0) {
+            continue;
+        }
+        if (chain.next_due() <= now) {
+            chain.advance(time, midi_sinks_[t]);
+        }
+        next = std::min(next, chain.next_due());
+    }
+    if (next == midi_fx_never) {
+        return end;
+    }
+    const std::int64_t frames_to = std::max<std::int64_t>(next - now, 1);
+    return frames_to < static_cast<std::int64_t>(end - pos) ? pos + static_cast<std::uint32_t>(frames_to) : end;
+}
+
+void Engine::midi_fx_panic() noexcept
+{
+    for (const auto& m : midi_fx_) {
+        m->panic();
+    }
+}
+
 void Engine::record_played(std::size_t track, std::uint8_t note, float velocity, bool on, std::int64_t now) noexcept
 {
     // The clock is at `now` here: the render advances it up to each command's frame.
@@ -1901,16 +2052,16 @@ void Engine::apply(const Command& command, std::int64_t now) noexcept
             if (to == to_selected_track) {
                 note_track_[note] = static_cast<std::uint8_t>(track);
             }
-            record_played(track, note, command.payload.note_on.velocity, true, now); // issue #34
-            note_on(static_cast<std::uint32_t>(track), note, command.payload.note_on.velocity, now);
+            record_played(track, note, command.payload.note_on.velocity, true, now); // issue #34: before MIDI FX
+            track_note(static_cast<std::uint32_t>(track), note, command.payload.note_on.velocity, true, now);
             break;
         }
         if (swallowed_[note]) {
             swallowed_[note] = false; // the SET ROOT note's own note off
             break;
         }
-        record_played(track, note, 0.0f, false, now); // issue #34
-        pool_.note_off(track, note, now);
+        record_played(track, note, 0.0f, false, now); // issue #34: before MIDI FX
+        track_note(static_cast<std::uint32_t>(track), note, 0.0f, false, now);
         break;
     }
     case CommandType::set_parameter:
@@ -2291,7 +2442,7 @@ void Engine::park_player(std::size_t track, ClipPlayer& p, std::int64_t now) noe
 void Engine::clip_note_off(std::size_t track, ClipPlayer& p, std::uint32_t index, std::int64_t now) noexcept
 {
     const ClipVoice v = p.sounding[index];
-    pool_.note_off(track, v.pitch, now);
+    track_note(static_cast<std::uint32_t>(track), v.pitch, 0.0f, false, now); // through MIDI FX (issue #54)
     p.sounding[index] = p.sounding[--p.sounding_count];
     post(Event::make_clip_note(ClipNoteEvent{p.clip, static_cast<std::uint8_t>(track), v.pitch, v.velocity, false},
                                now));
@@ -2486,7 +2637,8 @@ std::uint32_t Engine::play_clips(std::uint32_t pos, std::uint32_t end) noexcept
                         break;
                     }
                 }
-                note_on(static_cast<std::uint32_t>(t), n.pitch, static_cast<float>(n.velocity) / 127.0f, now);
+                track_note(static_cast<std::uint32_t>(t), n.pitch, static_cast<float>(n.velocity) / 127.0f, true,
+                           now); // through MIDI FX (issue #54)
                 p.sounding[p.sounding_count++] =
                     ClipVoice{base + static_cast<std::int64_t>(n.end()), base, n.start, n.pitch, n.velocity};
                 post(Event::make_clip_note(ClipNoteEvent{p.clip, track, n.pitch, n.velocity, true}, now));
