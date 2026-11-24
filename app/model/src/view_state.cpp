@@ -18,16 +18,34 @@ TrackView* track_of(ViewState& state, std::uint32_t track) noexcept
     return track < max_tracks ? &state.tracks[track] : nullptr;
 }
 
+// Issue #87: MASTER's last 8 bars move on with the grid's bar.
+void roll_master_bars(MasterView& master, std::uint32_t bar) noexcept
+{
+    if (bar == master.history_bar) {
+        return;
+    }
+    const std::uint32_t moved = bar > master.history_bar ? std::min<std::uint32_t>(bar - master.history_bar, 8) : 8;
+    for (auto* bars : {&master.peak_bars, &master.comp_gr_bars, &master.limit_gr_bars}) {
+        for (std::size_t i = 0; i < bars->size(); ++i) {
+            (*bars)[i] = i + moved < bars->size() ? (*bars)[i + moved] : 0.0f;
+        }
+    }
+    master.history_bar = bar;
+}
+
 std::uint32_t fold_meter(ViewState& state, const engine::MeterEvent& m) noexcept
 {
     auto& master = state.master;
     if (m.is_main()) {
+        roll_master_bars(master, state.transport.bar);
         if (m.is_compressor_gr()) {
             master.comp_gr_db = m.left;
+            master.comp_gr_bars.back() = std::max(master.comp_gr_bars.back(), m.left);
             return dirty_master;
         }
         if (m.is_limiter_gr()) {
             master.limit_gr_db = m.left;
+            master.limit_gr_bars.back() = std::max(master.limit_gr_bars.back(), m.left);
             return dirty_master;
         }
         if (m.is_clip()) {
@@ -36,6 +54,7 @@ std::uint32_t fold_meter(ViewState& state, const engine::MeterEvent& m) noexcept
             return was ? dirty_none : dirty_master;
         }
         hold_peak(master.peak, m.left, m.right);
+        master.peak_bars.back() = std::max({master.peak_bars.back(), m.left, m.right});
         if ((m.left > 1.0f || m.right > 1.0f) && !master.clip) {
             master.clip = true;
             return dirty_meters | dirty_master;

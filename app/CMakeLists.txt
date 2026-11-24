@@ -25,6 +25,8 @@ add_library(ui_controls STATIC
     src/ui/ControlGallery.h
     src/ui/TopBar.cpp
     src/ui/TopBar.h
+    src/ui/MasterTab.cpp
+    src/ui/MasterTab.h
     src/ui/MidiFxRow.cpp
     src/ui/MidiFxRow.h
     src/ui/TrackFx.cpp

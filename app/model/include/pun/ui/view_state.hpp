@@ -126,6 +126,23 @@ struct MasterView {
     float limit_gr_db = 0.0f;
     std::array<std::array<float, 2>, 2> return_peak{}; // returns A and B
     std::array<float, 2> cue_peak{};
+    // Issue #87 (MASTER at 400, 0066): the last 8 grid bars of MAIN's peak and
+    // of both gain reductions (index 7 is the bar running now, `history_bar`).
+    std::array<float, 8> peak_bars{};
+    std::array<float, 8> comp_gr_bars{};
+    std::array<float, 8> limit_gr_bars{};
+    std::uint32_t history_bar = 0;
+};
+
+// Issue #87: the device's outputs as the app reports them (the device
+// adapter, polled): all its outputs (-1: no device), the cue pair chosen
+// (0: none, 1: outs 3/4, ...). CUE needs 4 outputs (0066, 0093).
+struct OutputsView {
+    int device_outputs = -1;
+    int cue_pair = 0;
+    [[nodiscard]] bool known() const noexcept { return device_outputs >= 0; }
+    [[nodiscard]] bool cue_available() const noexcept { return device_outputs >= 4; }
+    friend bool operator==(const OutputsView&, const OutputsView&) = default;
 };
 
 // CLICK (issue #78; ADR 0066, 0070): polled, no events.
@@ -208,6 +225,7 @@ struct ViewState {
     std::size_t selected = 0;         // polled
     TransportView transport;
     MasterView master;
+    OutputsView outputs;              // issue #87: reported by the app
     ClickView click;
     CpuView cpu;
     SceneView scene;
@@ -235,6 +253,7 @@ enum Dirty : std::uint32_t {
     dirty_midi_fx = 1u << 10,  // a MIDI FX chain or an arp's step (issue #84; ViewModel::midi_fx())
     dirty_clip_bar = 1u << 11, // the CLIP BAR: its clip, usage, history, REC, heard notes, sounding pitches (issue #85)
     dirty_track_fx = 1u << 12, // the selected track's FX chain, COMP, channel, sends, CUE (issue #86; ViewModel::track_fx())
+    dirty_master_tab = 1u << 13, // the returns, the master chain, CUE and the outputs (issue #87; ViewModel::master_tab())
 };
 
 // Folds one engine event into the state. Meter peaks take the larger of

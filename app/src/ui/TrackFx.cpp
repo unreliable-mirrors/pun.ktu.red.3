@@ -668,7 +668,9 @@ juce::String TrackFxComponent::look_of(const TfxPart& part) const
         }
         break;
     case Kind::mute: k << (v.channel.mute ? 1 : 0); break;
-    case Kind::cue: k << (v.cue ? 1 : 0) << (v.cue_live ? 1 : 0); break;
+    case Kind::cue:
+        k << (v.cue ? 1 : 0) << (v.cue_live ? 1 : 0) << (model_.state().outputs.known() && !model_.state().outputs.cue_available() ? 1 : 0);
+        break;
     case Kind::sends:
         k << (v.cue ? 1 : 0) << (v.channel.mute ? 1 : 0) << static_cast<int>(height_) << "|"
           << str(ui::send_amount_text(v.sends.amount_db[0])) << str(ui::send_amount_text(v.sends.amount_db[1]))
@@ -1362,6 +1364,18 @@ void TrackFxComponent::paint_part(juce::Graphics& g, const TfxPart& part) const
     }
     case Kind::cue: {
         const bool on = v.cue;
+        const auto& outs = model_.state().outputs;
+        if (outs.known() && !outs.cue_available()) {
+            // 0066: on a 2-output device the CUE square is dotted (issue #87).
+            g.setColour(theme::dim(colour_));
+            theme::dashed_frame(g, r.toFloat().reduced(0.5f), 1.5f, 2.5f);
+            auto a = r.reduced(2, 4);
+            g.setFont(theme::font(13.0f));
+            text_cache::draw(g, "CUE", a.removeFromTop(18), juce::Justification::centred, false, theme::dim(colour_));
+            g.setFont(theme::font(9.0f));
+            text_cache::draw_fitted(g, "NEEDS 4 OUTS", a, juce::Justification::centred, 2, 0.6f, theme::dim(colour_));
+            break;
+        }
         if (on) {
             g.setColour(colour_);
             g.fillRect(r);

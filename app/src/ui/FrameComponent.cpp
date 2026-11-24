@@ -171,6 +171,7 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
       midi_fx_row_(model),
       clip_bar_(model),
       track_fx_(model),
+      master_tab_(model),
       sound_in_(model),
       loader_(model, sound_in_.sound_in()),
       stop_row_("STOP ROW", theme::green),
@@ -186,6 +187,7 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
     }
     addChildComponent(clip_bar_.recent()); // RECENT CLIPS opens over the column (issue #85)
     addChildComponent(track_fx_);         // F2 (issue #86)
+    addChildComponent(master_tab_);       // F4 (issue #87)
     bottom_.set(options_.bottom);
     switcher_tiles_.setOpaque(true);
     fullscreen_visuals_.set_detail("F11, ESC OR VIS GOES BACK");
@@ -331,6 +333,64 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
         switcher_.release(ui::Tab::track_fx, now);
         track_fx_.show_demo(d);
     }
+    // MASTER (issue #87): MIDI learn is the bar's session; HEIGHT and a tap on
+    // a folded head set the bottom row's height; cued tracks in the TRACKS
+    // row's labels and colours.
+    master_tab_.set_learn(&top_bar_.learn());
+    master_tab_.on_height = clip_bar_.on_height;
+    master_tab_.on_unfold = clip_bar_.on_unfold;
+    master_tab_.track_label = [this](std::size_t t) { return track_label(t); };
+    master_tab_.track_colour = [this](std::size_t t) {
+        const auto& list = tracks_row_.track_list();
+        const auto pos = list.position_of(t);
+        return pos ? theme::track_colour(list.colour_at(*pos)) : theme::track_colour(t);
+    };
+    // --demo-master: engine settings, MASTER latched; meters, GR, the outputs
+    // and the click's count-in in the view state, a live cue pair in the
+    // polled view.
+    if (options_.demo_master) {
+        const auto& d = *options_.demo_master;
+        if (d.comp) {
+            (void)model_.set_master_comp_on(true);
+            (void)model_.set_master_comp_param(engine::CompParam::threshold, -24.0f);
+            (void)model_.set_master_comp_param(engine::CompParam::makeup, 3.0f);
+        }
+        if (d.limit_off) {
+            (void)model_.set_master_limit_on(false);
+        }
+        if (d.returns_off) {
+            (void)model_.set_return_delay_on(false);
+            (void)model_.set_return_reverb_on(false);
+        }
+        if (d.freeze) {
+            (void)model_.set_return_reverb_param(engine::ReverbParam::freeze, 1.0f);
+        }
+        if (d.level_db) {
+            (void)model_.set_master_level(*d.level_db);
+        }
+        if (d.sends) {
+            for (std::size_t t = 0; t < 3; ++t) {
+                (void)model_.set_track_send(t, 0, -10.0f - 2.0f * static_cast<float>(t));
+                (void)model_.set_track_send(t, 1, t == 1 ? -std::numeric_limits<float>::infinity() : -8.0f);
+            }
+        }
+        for (const auto t : d.cued) {
+            (void)model_.set_track_cue(t, true);
+        }
+        if (d.click) {
+            model_.set_click_on(true);
+            (void)model_.set_count_in_bars(1);
+        }
+        if (d.cue_live) {
+            model_.set_master_overlay([](ui::ViewModel::MasterTabView& v) { v.cue_live = true; });
+        }
+        model_.report_outputs(d.outputs, d.cue_pair);
+        (void)model_.update(now_ms());
+        const double now = now_ms();
+        switcher_.press(ui::Tab::master, now); // F4 latched
+        switcher_.release(ui::Tab::master, now);
+        master_tab_.show_demo(d);
+    }
     // --demo-clip-bar: a sound and a clip on the selected track (engine
     // state); its edits (copy, undo) once the launches have landed.
     std::optional<engine::ClipId> demo_clip;
@@ -379,10 +439,14 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
     }
     const bool demo_steps = options_.demo_midi_fx && options_.demo_midi_fx->steps;
     if (options_.demo_tracks || options_.demo_sound_in || options_.demo_shape || demo_steps || options_.demo_clip_bar ||
-        options_.demo_track_fx) {
+        options_.demo_track_fx || options_.demo_master) {
         model_.set_state_overlay([tracks = options_.demo_tracks, sound = options_.demo_sound_in,
                                   shape = options_.demo_shape, demo_zone, demo_steps, clip_demo = options_.demo_clip_bar,
-                                  demo_clip, demo_contents, fx_demo = options_.demo_track_fx](ui::ViewState& state, double now) {
+                                  demo_clip, demo_contents, fx_demo = options_.demo_track_fx,
+                                  master_demo = options_.demo_master](ui::ViewState& state, double now) {
+            if (master_demo) {
+                ui::demo_master_state(state, *master_demo, now); // issue #87
+            }
             if (fx_demo) {
                 ui::demo_track_fx_state(state, *fx_demo, state.selected, now); // issue #86
             }
@@ -493,13 +557,14 @@ void FrameComponent::apply_layout()
     layout_ = ui::layout_frame(o);
     clip_bar_.set_height(layout_.bottom);
     track_fx_.set_height(layout_.bottom);
+    master_tab_.set_height(layout_.bottom);
 
     place(top_bar_, layout_.top_bar);
     if (options_.fullscreen) {
         // Full-screen visuals (0070, 0076): the visuals and the bar's strip.
         for (auto* c : std::initializer_list<juce::Component*>{&left_visuals_, &right_visuals_, &tracks_row_,
                                                               &midi_fx_row_, &midi_fx_row_.detail(), &sound_in_, &recent_,
-                                                              &clip_bar_, &clip_bar_.recent(), &track_fx_, &stop_row_, &scene_grid_,
+                                                              &clip_bar_, &clip_bar_.recent(), &track_fx_, &master_tab_, &stop_row_, &scene_grid_,
                                                               &bottom_content_, &switcher_tiles_}) {
             c->setVisible(false);
         }
@@ -518,6 +583,7 @@ void FrameComponent::apply_layout()
         place(recent_, layout_.bottom_content);
         place(clip_bar_, layout_.bottom_content);
         place(track_fx_, layout_.bottom_content);
+        place(master_tab_, layout_.bottom_content);
         place(switcher_tiles_, layout_.switcher);
         // RECENT CLIPS (issue #85, 0056): opens upward from the bottom row
         // over the column; nothing under it moves.
@@ -707,6 +773,7 @@ void FrameComponent::tick()
         }
         track_fx_.set_track_label(track_label(sel));
         track_fx_.tick(dirty, start);
+        master_tab_.tick(dirty, start); // MASTER (issue #87)
     }
     sound_in_.tick(dirty, start);
     poll_recent();
@@ -844,15 +911,19 @@ void FrameComponent::update_blocks(std::uint32_t dirty, double now)
                       situation_.view == ui::View::instrument && situation_.has_sound && !load_into_b_;
     // F2 is TRACK FX (0060; issue #86), in both views.
     const bool fx = !options_.fullscreen && switcher_.shown() == ui::Tab::track_fx;
-    if (recent != recent_shown_ || clip != clip_shown_ || fx != fx_shown_ || force_bottom_) {
+    // F4 is MASTER (0066; issue #87), in both views.
+    const bool master = !options_.fullscreen && switcher_.shown() == ui::Tab::master;
+    if (recent != recent_shown_ || clip != clip_shown_ || fx != fx_shown_ || master != master_shown_ || force_bottom_) {
         recent_shown_ = recent;
         clip_shown_ = clip;
         fx_shown_ = fx;
+        master_shown_ = master;
         force_bottom_ = false;
         recent_.setVisible(recent && !layout_.bottom_content.empty());
         clip_bar_.setVisible(clip && !layout_.bottom_content.empty());
         track_fx_.setVisible(fx && !layout_.bottom_content.empty());
-        bottom_content_.setVisible(!recent && !clip && !fx && !options_.fullscreen && !layout_.bottom_content.empty());
+        master_tab_.setVisible(master && !layout_.bottom_content.empty());
+        bottom_content_.setVisible(!recent && !clip && !fx && !master && !options_.fullscreen && !layout_.bottom_content.empty());
         if (!clip) {
             clip_bar_.open_recent(false);
         }
@@ -911,6 +982,7 @@ void FrameComponent::attach_inputs(platform::InputManager& inputs, juce::File ma
     tracks_row_.set_mapping(&inputs.mapper().mapping());
     midi_fx_row_.set_mapping(&inputs.mapper().mapping());
     track_fx_.set_mapping(&inputs.mapper().mapping());
+    master_tab_.set_mapping(&inputs.mapper().mapping());
     clip_bar_.set_mapping(&inputs.mapper().mapping());
     sound_in_.set_mapping(&inputs.mapper().mapping());
     recent_.set_mapping(&inputs.mapper().mapping());
@@ -925,6 +997,8 @@ void FrameComponent::attach_inputs(platform::InputManager& inputs, juce::File ma
             clip_bar_.perform(*clip, a.pressed); // the CLIP BAR, following the selected track (issue #85)
         } else if (const auto tfx = ui::parse_track_fx_action(a.name)) {
             track_fx_.perform(*tfx, a); // TRACK FX, following the selected track (issue #86)
+        } else if (const auto mt = ui::parse_master_action(a.name)) {
+            master_tab_.perform(*mt, a); // MASTER (issue #87)
         } else if (const auto fx = ui::parse_midi_fx_action(a.name)) {
             midi_fx_row_.perform(*fx, a); // the MIDI FX row, following the selected track (issue #84)
         } else if (ui::parse_shape_action(a.name)) {
@@ -968,6 +1042,7 @@ void FrameComponent::detach_inputs()
     tracks_row_.set_mapping(nullptr);
     midi_fx_row_.set_mapping(nullptr);
     track_fx_.set_mapping(nullptr);
+    master_tab_.set_mapping(nullptr);
     clip_bar_.set_mapping(nullptr);
     sound_in_.set_mapping(nullptr);
     recent_.set_mapping(nullptr);
@@ -982,7 +1057,8 @@ void FrameComponent::apply_learned(const std::string& control, const std::string
     // A knob or a handle of SHAPE, or a MIDI FX knob, is a value action: a CC
     // sets it (issues #83, #84).
     const bool value = ui::is_shape_value_action(app) || ui::is_midi_fx_value_action(app) ||
-                       ui::is_track_fx_value_action(app); // issue #86
+                       ui::is_track_fx_value_action(app) || // issue #86
+                       ui::is_master_value_action(app);     // issue #87
     apply_mapping(ui::learn_binding(inputs_->mapper().mapping(), control, app, value),
                   tag + " > " + juce::String(app).toUpperCase().replace("_", " "));
 }
@@ -997,6 +1073,7 @@ void FrameComponent::apply_mapping(engine::Mapping mapping, const juce::String& 
     tracks_row_.set_mapping(&inputs_->mapper().mapping());
     midi_fx_row_.set_mapping(&inputs_->mapper().mapping());
     track_fx_.set_mapping(&inputs_->mapper().mapping());
+    master_tab_.set_mapping(&inputs_->mapper().mapping());
     clip_bar_.set_mapping(&inputs_->mapper().mapping());
     sound_in_.set_mapping(&inputs_->mapper().mapping());
     recent_.set_mapping(&inputs_->mapper().mapping());

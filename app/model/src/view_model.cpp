@@ -136,6 +136,8 @@ std::uint32_t ViewModel::update(double now_ms)
     // Issue #86: its TRACK FX chain (the chain's short lock), COMP, channel,
     // sends and CUE (atomics).
     dirty |= poll_track_fx();
+    // Issue #87: the MASTER tab's settings (atomics).
+    dirty |= poll_master_tab();
     // Issue #85: ● REC's passes go into their clips (at least once a bar,
     // 0069), then the CLIP BAR's clip.
     passes_ = engine_.update_recording();
@@ -705,6 +707,7 @@ void ViewModel::track_fx_changed(std::size_t track)
     if (track == state_.selected) {
         pending_dirty_ |= poll_track_fx();
     }
+    pending_dirty_ |= poll_master_tab(); // CUE, the sends and MUTE show in MASTER (issue #87)
 }
 
 bool ViewModel::set_track_fx(std::size_t track, std::size_t slot, engine::EffectType type)
@@ -856,6 +859,185 @@ void ViewModel::clear_track_clip(std::size_t track)
     if (track < max_tracks && state_.tracks[track].clip_latched) {
         state_.tracks[track].clip_latched = false;
         pending_dirty_ |= dirty_tracks | dirty_meters;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The MASTER tab (issue #87)
+
+namespace {
+
+bool same_master_tab(const ViewModel::MasterTabView& a, const ViewModel::MasterTabView& b) noexcept
+{
+    return a.delay.on == b.delay.on && a.delay.params == b.delay.params && a.delay.time_ms == b.delay.time_ms &&
+           a.reverb.on == b.reverb.on && a.reverb.params == b.reverb.params && a.return_db == b.return_db &&
+           a.comp.on == b.comp.on && a.comp.auto_makeup == b.comp.auto_makeup && a.comp.params == b.comp.params &&
+           a.comp.makeup_applied_db == b.comp.makeup_applied_db && a.limit.on == b.limit.on &&
+           a.limit.true_peak == b.limit.true_peak && a.limit.params == b.limit.params &&
+           a.limit.latency_frames == b.limit.latency_frames && a.level_db == b.level_db && a.cue_live == b.cue_live &&
+           a.cue_mix == b.cue_mix && a.cue_level_db == b.cue_level_db && a.cue == b.cue && a.feeds == b.feeds &&
+           a.track_count == b.track_count && a.sample_rate == b.sample_rate && a.panic_holding == b.panic_holding;
+}
+
+} // namespace
+
+std::uint32_t ViewModel::poll_master_tab()
+{
+    MasterTabView v;
+    v.delay = engine_.return_delay_status();
+    v.reverb = engine_.return_reverb_status();
+    for (std::size_t r = 0; r < 2; ++r) {
+        v.return_db[r] = engine_.return_level(r);
+    }
+    v.comp = engine_.master_comp();
+    v.limit = engine_.master_limit();
+    v.level_db = engine_.master_level_db();
+    v.cue_live = engine_.cue_live();
+    v.cue_mix = engine_.cue_mix();
+    v.cue_level_db = engine_.cue_level_db();
+    v.track_count = std::min(engine_.track_count(), max_tracks);
+    for (std::size_t t = 0; t < v.track_count; ++t) {
+        v.cue[t] = engine_.track_cue(t);
+        const auto sends = engine_.track_sends(t);
+        const bool cut = engine_.track_channel(t).mute || (v.cue[t] && v.cue_live);
+        for (std::size_t s = 0; s < 2; ++s) {
+            if (!cut && sends.amount_db[s] > -std::numeric_limits<float>::infinity()) {
+                v.feeds[s] |= 1u << t;
+            }
+        }
+    }
+    v.sample_rate = engine_.sample_rate() > 0.0 ? engine_.sample_rate() : 48000.0;
+    v.panic_holding = engine_.panic_holding();
+    if (master_overlay_) {
+        master_overlay_(v);
+    }
+    if (same_master_tab(v, master_tab_)) {
+        return dirty_none;
+    }
+    master_tab_ = v;
+    return dirty_master_tab;
+}
+
+void ViewModel::master_changed()
+{
+    pending_dirty_ |= poll_master_tab();
+}
+
+bool ViewModel::set_return_delay_on(bool on)
+{
+    engine_.set_return_delay_on(on);
+    master_changed();
+    return true;
+}
+
+bool ViewModel::set_return_delay_param(engine::DelayParam param, float value)
+{
+    const bool ok = engine_.set_return_delay_param(param, value);
+    master_changed();
+    return ok;
+}
+
+bool ViewModel::set_return_reverb_on(bool on)
+{
+    engine_.set_return_reverb_on(on);
+    master_changed();
+    return true;
+}
+
+bool ViewModel::set_return_reverb_param(engine::ReverbParam param, float value)
+{
+    const bool ok = engine_.set_return_reverb_param(param, value);
+    master_changed();
+    return ok;
+}
+
+bool ViewModel::set_return_level(std::size_t ret, float db)
+{
+    const bool ok = engine_.set_return_level(ret, db);
+    master_changed();
+    return ok;
+}
+
+bool ViewModel::set_master_comp_on(bool on)
+{
+    engine_.set_master_comp_on(on);
+    master_changed();
+    return true;
+}
+
+bool ViewModel::set_master_comp_auto(bool on)
+{
+    engine_.set_master_comp_auto_makeup(on);
+    master_changed();
+    return true;
+}
+
+bool ViewModel::set_master_comp_param(engine::CompParam param, float value)
+{
+    const bool ok = engine_.set_master_comp_param(param, value);
+    master_changed();
+    return ok;
+}
+
+bool ViewModel::set_master_limit_on(bool on)
+{
+    engine_.set_master_limit_on(on);
+    master_changed();
+    return true;
+}
+
+bool ViewModel::set_master_limit_true_peak(bool on)
+{
+    engine_.set_master_limit_true_peak(on);
+    master_changed();
+    return true;
+}
+
+bool ViewModel::set_master_limit_param(engine::LimitParam param, float value)
+{
+    const bool ok = engine_.set_master_limit_param(param, value);
+    master_changed();
+    return ok;
+}
+
+bool ViewModel::set_master_level(float db)
+{
+    const bool ok = engine_.set_master_level_db(db);
+    master_changed();
+    return ok;
+}
+
+bool ViewModel::set_cue_mix(float main_share)
+{
+    const bool ok = engine_.set_cue_mix(main_share);
+    master_changed();
+    return ok;
+}
+
+bool ViewModel::set_cue_level(float db)
+{
+    const bool ok = engine_.set_cue_level_db(db);
+    master_changed();
+    return ok;
+}
+
+void ViewModel::cue_all_to_main()
+{
+    const auto count = std::min(engine_.track_count(), max_tracks);
+    for (std::size_t t = 0; t < count; ++t) {
+        if (engine_.track_cue(t)) {
+            (void)set_track_cue(t, false);
+        }
+    }
+    master_changed();
+}
+
+void ViewModel::report_outputs(int device_outputs, int cue_pair)
+{
+    const OutputsView o{device_outputs, cue_pair};
+    if (!(o == state_.outputs)) {
+        state_.outputs = o;
+        pending_dirty_ |= dirty_master_tab | dirty_track_fx;
     }
 }
 

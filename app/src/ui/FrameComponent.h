@@ -17,6 +17,7 @@
 //   renders the frame to a PNG.
 
 #include "ClipBar.h"
+#include "MasterTab.h"
 #include "MidiFxRow.h"
 #include "SoundIn.h"
 #include "SoundLoader.h"
@@ -108,6 +109,9 @@ public:
         // debug: effects and channel settings on the selected track, TRACK FX
         // latched (--demo-track-fx=<state>, issue #86)
         std::optional<ui::TrackFxDemo> demo_track_fx;
+        // debug: MASTER (F4) latched in a state: engine settings, meters and GR
+        // in the view state, the cue pair (--demo-master=<state>, issue #87)
+        std::optional<ui::MasterDemo> demo_master;
     };
 
     FrameComponent(ui::ViewModel& model, Options options);
@@ -151,6 +155,7 @@ public:
     [[nodiscard]] TracksRowComponent& tracks_row() noexcept { return tracks_row_; }
     [[nodiscard]] MidiFxRowComponent& midi_fx_row() noexcept { return midi_fx_row_; }
     [[nodiscard]] TrackFxComponent& track_fx() noexcept { return track_fx_; }
+    [[nodiscard]] MasterTabComponent& master_tab() noexcept { return master_tab_; }
     void toggle_view();
     void toggle_fullscreen();
 
@@ -235,6 +240,8 @@ private:
     bool clip_shown_ = false;
     TrackFxComponent track_fx_; // F2 (issue #86)
     bool fx_shown_ = false;
+    MasterTabComponent master_tab_; // F4 (issue #87)
+    bool master_shown_ = false;
     [[nodiscard]] juce::String track_label(std::size_t engine_track) const;
     SoundInComponent sound_in_;
     RecentSoundsComponent recent_;

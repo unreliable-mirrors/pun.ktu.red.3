@@ -205,6 +205,56 @@ public:
     // The CLIP block (0060): lit until tapped.
     void clear_track_clip(std::size_t track);
 
+    // Issue #87 (the MASTER tab, ADR 0066): the returns (DELAY, REVERB, their
+    // Return levels), the master COMP ▸ LIMIT, the master fader, CUE (the
+    // pair live, CUE MIX, CUE level, the tracks on cue) and which tracks feed
+    // each return, polled every update() (atomics; dirty_master_tab when any
+    // of it changes). Edits go to the engine's calls on this thread and show
+    // in master_tab() at once. False when the engine refused (NaN, out of
+    // range).
+    struct MasterTabView {
+        engine::ReturnDelayStatus delay;
+        engine::ReturnReverbStatus reverb;
+        std::array<float, 2> return_db{};   // Return A, B: -inf..+6 dB
+        engine::TrackCompressorStatus comp; // the master COMP
+        engine::MasterLimiterStatus limit;
+        float level_db = 0.0f;              // the master fader: -inf..0 dB
+        bool cue_live = false;              // the cue pair is live (0093)
+        float cue_mix = 0.3f;               // MAIN's share of the cue output
+        float cue_level_db = 0.0f;
+        std::array<bool, max_tracks> cue{}; // the tracks on cue
+        // Bit t: track t sends into return A / B (an amount above -inf, not
+        // muted, not held by CUE).
+        std::array<std::uint32_t, 2> feeds{};
+        std::size_t track_count = 0;
+        double sample_rate = 48000.0;
+        bool panic_holding = false;         // PANIC HOLD's fade runs
+    };
+    [[nodiscard]] const MasterTabView& master_tab() const noexcept { return master_tab_; }
+    bool set_return_delay_on(bool on);
+    bool set_return_delay_param(engine::DelayParam param, float value);
+    bool set_return_reverb_on(bool on);
+    bool set_return_reverb_param(engine::ReverbParam param, float value);
+    bool set_return_level(std::size_t ret, float db);
+    bool set_master_comp_on(bool on);
+    bool set_master_comp_auto(bool on);
+    bool set_master_comp_param(engine::CompParam param, float value);
+    bool set_master_limit_on(bool on);
+    bool set_master_limit_true_peak(bool on);
+    bool set_master_limit_param(engine::LimitParam param, float value);
+    bool set_master_level(float db);
+    bool set_cue_mix(float main_share);
+    bool set_cue_level(float db);
+    // One tap sends every cued track back to MAIN (0066).
+    void cue_all_to_main();
+    // The device's outputs (all of them; -1: no device) and the cue pair
+    // chosen, reported by the app (the device adapter); state().outputs.
+    void report_outputs(int device_outputs, int cue_pair);
+    // Debug (--demo-master): changes the polled view (a live cue pair
+    // without a 4-output device).
+    using MasterOverlay = std::function<void(MasterTabView& view)>;
+    void set_master_overlay(MasterOverlay overlay) { master_overlay_ = std::move(overlay); }
+
     // Issue #85 (the CLIP BAR, ADR 0056): the clip the bar shows for the
     // selected track and what goes with it, polled every update() (the
     // track's clip through its seqlock, the store's current version, the
@@ -293,6 +343,11 @@ private:
     std::uint32_t poll_track_fx();
     void track_fx_changed(std::size_t track);
     TrackFxView track_fx_;
+    // The MASTER tab (issue #87).
+    std::uint32_t poll_master_tab();
+    void master_changed();
+    MasterTabView master_tab_;
+    MasterOverlay master_overlay_;
     // The CLIP BAR's clip (issue #85).
     std::uint32_t poll_clip_bar(double now_ms, bool force);
     void after_clip_edit(const engine::ClipEditResult& result);

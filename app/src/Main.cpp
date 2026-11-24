@@ -36,6 +36,8 @@
 //   --demo-track-fx=<s>  debug: effects and channel settings on the selected track (engine state), TRACK FX
 //                        (F2) latched, meters in the view state (empty, n4, tremolo, distortion, bitcrusher,
 //                        filter, comp, sends, mute, cue, clip, bypass, off, edit, add, replace; issue #86)
+//   --demo-master=<s>    debug: MASTER (F4) latched in a state (default, reducing, clip, returns, cue, nocue,
+//                        click, off, pick; issue #87): engine settings, meters and GR in the view state
 //   --snapshot=<file>    1.5 s after start, render the frame into a PNG
 //   --measure-frames=<s> 2 s after start, time the frame loop for s seconds repainting what
 //                        changed, then s seconds repainting everything; logged
@@ -372,6 +374,13 @@ public:
                 log("--demo-track-fx: unknown state \"" + args.getValueForOption("--demo-track-fx") + "\"");
             }
         }
+        if (args.containsOption("--demo-master")) { // issue #87
+            frame_options.demo_master = ui::parse_master_demo(args.getValueForOption("--demo-master").toStdString());
+            if (!frame_options.demo_master) {
+                log("--demo-master: unknown state \"" + args.getValueForOption("--demo-master") + "\"");
+            }
+        }
+        demo_master_ = frame_options.demo_master.has_value();
         if (args.containsOption("--demo-midi-fx")) { // issue #84
             frame_options.demo_midi_fx = ui::parse_midi_fx_demo(args.getValueForOption("--demo-midi-fx").toStdString());
             if (!frame_options.demo_midi_fx) {
@@ -398,6 +407,11 @@ public:
                 xrun_poll_ms_ = now;
                 view_model_->report_xruns(adapter_->xrun_count());
                 // The device's inputs: an input source beyond them is lost (#80).
+                // The outputs and the cue pair: MASTER's CUE (issue #87).
+                if (!demo_master_) { // the demo sets its own
+                    const auto status = adapter_->status();
+                    view_model_->report_outputs(status.open ? status.device_outputs : -1, status.cue_pair);
+                }
                 if (!demo_tracks_) { // the demo sets its own
                     const auto status = adapter_->status();
                     view_model_->report_input_channels(status.open ? status.input_channels : -1);
@@ -406,6 +420,14 @@ public:
         };
         frame.on_open_settings = [this] { open_settings(); };
         frame.on_open_utility = [this] { open_utility(); };
+        // MASTER's CUE output picker (issue #87): the device adapter opens the pair.
+        frame.master_tab().on_pick_cue_pair = [this](int pair) {
+            const auto error = adapter_->set_cue_pair(pair);
+            if (error.isNotEmpty() && main_window_ != nullptr) {
+                main_window_->content().post_message("CUE: " + error.toUpperCase(), ui::MessageKind::failure);
+            }
+            log("cue pair " + juce::String(pair) + (error.isNotEmpty() ? ": " + error : juce::String()));
+        };
         log("window shown at " + since_start() + " (" + juce::String(frame.getWidth()) + "x"
             + juce::String(frame.getHeight()) + ", type " + theme::type_family() + ", logo " + theme::logo_family()
             + ")");
@@ -754,6 +776,7 @@ private:
     std::unique_ptr<SettingsWindow> settings_window_; // the set menu's SETTINGS (issue #79)
     double xrun_poll_ms_ = 0.0;
     bool demo_tracks_ = false; // --demo-tracks: the row's demo sets the inputs
+    bool demo_master_ = false; // --demo-master: its demo sets the outputs
     std::unique_ptr<platform::InputManager> inputs_; // destroyed first (see shutdown)
     platform::InputSource* keyboard_ = nullptr;      // owned by inputs_
     juce::String last_logged_status_;
