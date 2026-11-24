@@ -307,6 +307,16 @@ public:
     void note_off(std::uint8_t note, std::int64_t now) noexcept { note_off(0, note, now); }
     void note_off(std::size_t z, std::uint8_t note, std::int64_t now) noexcept;
 
+    // Audio thread (PANIC, issue #53): note_off for every held voice of
+    // every zone, in one pass: each goes into its release; every key's tape
+    // starts rewinding at `now`.
+    void release_all(std::int64_t now) noexcept;
+    // Audio thread (PANIC HOLD, issue #53): every voice, fading or not, and
+    // every filter tail stop at once, as after reset(), keeping the keys'
+    // tapes. A hard cut: the engine calls it only while the tracks are
+    // silenced.
+    void cut_all() noexcept;
+
     // Frames of tape `note`'s key has at engine sample time `now` with the
     // tape settings of the zone's last note on (issue #23); -1: the tape is off.
     [[nodiscard]] std::int64_t key_tape_left(std::uint8_t note, std::int64_t now) const noexcept

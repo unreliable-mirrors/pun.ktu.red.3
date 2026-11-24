@@ -86,6 +86,7 @@ TEST_CASE("keys are named by their character; arrows and digits too", "[input][k
     CHECK(ComputerKeyboardSource::control_for('7') == "key:7");
     CHECK(ComputerKeyboardSource::control_for(juce::KeyPress::upKey) == "key:Up");
     CHECK(ComputerKeyboardSource::control_for(juce::KeyPress::downKey) == "key:Down");
+    CHECK(ComputerKeyboardSource::control_for(juce::KeyPress::escapeKey) == "key:Escape"); // issue #53
     CHECK(ComputerKeyboardSource::control_for(juce::KeyPress::spaceKey).isEmpty());
     CHECK(ComputerKeyboardSource::control_for(juce::KeyPress::F1Key).isEmpty());
 }

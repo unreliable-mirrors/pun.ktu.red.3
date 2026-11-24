@@ -76,6 +76,9 @@ juce::String ComputerKeyboardSource::control_for(int key_code)
     if (code == juce::KeyPress::rightKey) {
         return "key:Right";
     }
+    if (code == juce::KeyPress::escapeKey) {
+        return "key:Escape"; // Esc Esc is PANIC (issue #53)
+    }
     return {};
 }
 

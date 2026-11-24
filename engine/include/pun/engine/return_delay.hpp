@@ -145,6 +145,12 @@ public:
     bool process(float* left, float* right, std::uint32_t frames, bool has_input, const EffectTime& time,
                  bool playing) noexcept;
 
+    // Audio thread (PANIC HOLD, issue #53): from the next process(), the
+    // output fades out over 10 ms with the loop cut (as Tail on Stop off),
+    // then everything it held, up to the end of the fade, is forgotten
+    // (O(1)) and it fades back in. Nothing to do while OFF or idle.
+    void clear() noexcept { clear_ = true; }
+
     // Audio thread (and tests).
     [[nodiscard]] bool running() const noexcept { return running_; }
     [[nodiscard]] double delay_frames() const noexcept { return delay_; }        // where the head is
@@ -185,6 +191,8 @@ private:
     bool was_playing_ = false;
     bool stopping_ = false;          // Tail on Stop off: fading out
     std::int64_t stop_from_ = 0;     // ... forgetting what came before this
+    bool clear_ = false;             // clear() asked (PANIC HOLD)
+    bool clearing_ = false;          // ... fading out: forget up to the fade's end
     std::uint64_t quiet_frames_ = 0; // frames below `silence` with no input
     FxRamp wet_;      // ON: 0..1
     FxRamp mix_;

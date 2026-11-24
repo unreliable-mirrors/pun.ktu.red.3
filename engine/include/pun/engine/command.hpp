@@ -27,6 +27,7 @@ enum class CommandType : std::uint8_t {
     launch_clip, // launch or stop a clip on a track, quantized (issue #33)
     rec,       // ● REC on a track: arm, stop at the bar line, stop at once, or disarm (issue #36)
     repoint_clip, // a track's clip id becomes another, seamlessly (shared clips, issue #39)
+    panic,        // PANIC / PANIC HOLD (issue #53): every note off; HOLD also clears the tails
 };
 
 enum class TransportAction : std::uint8_t {
@@ -107,6 +108,17 @@ struct RepointClipCommand {
     std::uint32_t track : 8;
 };
 
+// PANIC (issue #53, ADR 0066): every voice on every track gets its note off
+// (into its release), sustain released, the clips' sounding notes off (the
+// clips play on); the transport is untouched. `hold` (PANIC HOLD) also
+// silences the tracks over 10 ms, then cuts the voices, clears the DELAY and
+// REVERB tails, resets the FX chains' state and every gain reduction, and
+// fades the tracks back in. The note offs come at the command's frame; the
+// HOLD fade starts with its block's mix (Engine::panic_hold).
+struct PanicCommand {
+    bool hold;
+};
+
 struct Command {
     CommandType type;
     // Sample-accurate timing (ADR 0003, 0016): delay in samples from the start
@@ -127,6 +139,7 @@ struct Command {
         LaunchClipCommand launch_clip;
         RecCommand rec;
         RepointClipCommand repoint_clip;
+        PanicCommand panic;
     } payload;
 
     [[nodiscard]] static constexpr Command make_note_on(std::uint8_t note, float velocity,
@@ -207,6 +220,13 @@ struct Command {
     {
         Command c{CommandType::repoint_clip, 0, {}};
         c.payload.repoint_clip = RepointClipCommand{from, to & 0xFFFFFFu, track};
+        return c;
+    }
+
+    [[nodiscard]] static constexpr Command make_panic(bool hold = false) noexcept
+    {
+        Command c{CommandType::panic, 0, {}};
+        c.payload.panic = PanicCommand{hold};
         return c;
     }
 };

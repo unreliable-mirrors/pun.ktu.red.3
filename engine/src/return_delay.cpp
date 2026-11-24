@@ -236,6 +236,7 @@ bool ReturnDelay::process(float* left, float* right, std::uint32_t frames, bool 
     if (wet_.settled() && wet_.value == 0.0f) {
         // OFF: not run; the return passes as it is. Back on, it starts clean.
         running_ = false;
+        clear_ = false; // OFF: forgotten anyway
         if (!idle_) {
             forget();
             idle_ = true;
@@ -245,11 +246,21 @@ bool ReturnDelay::process(float* left, float* right, std::uint32_t frames, bool 
     running_ = true;
     if (idle_ && !has_input) {
         delay_ = target_; // nothing to glide: silence in, silence out
+        clear_ = false;   // idle: nothing held
         wet_.advance(frames);
         return false;
     }
     idle_ = false;
 
+    if (clear_) { // PANIC HOLD (issue #53)
+        clear_ = false;
+        clearing_ = true;
+        if (!stopping_) {
+            stopping_ = true;
+            stop_from_ = head_;
+            kill_.go(0.0f, fade_frames_);
+        }
+    }
     if (stopped_now && params_[index(DelayParam::tail_on_stop)].load(std::memory_order_relaxed) < 0.5f &&
         !stopping_) {
         // Tail on Stop off: fade out, then forget what came before here.
@@ -345,8 +356,15 @@ bool ReturnDelay::process(float* left, float* right, std::uint32_t frames, bool 
 
     if (stopping_ && kill_.settled()) {
         if (kill_.value == 0.0f) {
-            // Faded out: what came before the stop reads as silence from here.
-            valid_from_ = stop_from_;
+            // Faded out: what came before the stop reads as silence from
+            // here (PANIC HOLD: everything, up to now).
+            if (clearing_) {
+                forget();
+                kill_.jump(0.0f);
+                clearing_ = false;
+            } else {
+                valid_from_ = stop_from_;
+            }
             for (int s = 0; s < 2; ++s) {
                 hp_[s] = Svf{};
                 lp_[s] = Svf{};

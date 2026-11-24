@@ -12,7 +12,9 @@
 //   - Actions (Phase 1): play a note on the selected layer (there is one
 //     sampler zone so far), shift the octave, set a parameter (a placeholder:
 //     the engine accepts and ignores set_parameter), launch a scene
-//     (reserved, does nothing yet).
+//     (reserved, does nothing yet), PANIC or PANIC HOLD (issue #53: a
+//     press sends Command::make_panic; `presses` 2 wants a double press,
+//     the second within double_press_seconds, e.g. Esc Esc).
 //
 // Held notes: the mapper remembers which note each pressed control started,
 // per (source, device, control), so a release always ends the note its
@@ -49,6 +51,8 @@ enum class ActionType : std::uint8_t {
     octave_shift,
     set_parameter,
     launch_scene,
+    panic,      // issue #53: every note off
+    panic_hold, // issue #53: every note off, and clear the tails
 };
 
 struct Action {
@@ -72,6 +76,9 @@ struct Action {
 
     // launch_scene: the scene number (reserved; no action yet).
     int scene = 0;
+
+    // panic / panic_hold: 1, or 2 for a double press (Esc Esc).
+    int presses = 1;
 
     friend bool operator==(const Action&, const Action&) = default;
 };
@@ -97,6 +104,10 @@ struct Mapping {
 [[nodiscard]] Action octave_action(int delta);
 [[nodiscard]] Action parameter_action(ParameterId parameter, bool add_control_number = false);
 [[nodiscard]] Action scene_action(int scene);
+[[nodiscard]] Action panic_action(bool hold = false, int presses = 1);
+
+// A double press: the second press within this many seconds of the first.
+inline constexpr double double_press_seconds = 0.5;
 
 // The computer keys of one octave, C to B (the original pun.ktu.red's
 // layout, ADR 0019): A W S E D F T G Y H U J.
@@ -108,6 +119,7 @@ inline constexpr int default_keyboard_velocity = 100;  // of 127
 //   key:A .. key:J (above) -> notes 60..71, velocity 100, follow the octave;
 //   key:Up / key:Down      -> octave +1 / -1 (range -4..+4);
 //   key:1 .. key:9, key:0  -> scenes 1..10 (reserved, no action yet);
+//   key:Escape, twice      -> PANIC (Esc Esc, ADR 0066, 0070);
 //   midi:*:note:*          -> that note, the device's velocity;
 //   midi:*:cc:*            -> set_parameter(midi_cc_parameter_base + cc);
 //   midi:*:pitch           -> set_parameter(midi_pitch_parameter, -1..1);
@@ -169,6 +181,10 @@ private:
     std::vector<Held> held_;
     std::uint16_t holders_[128] = {}; // controls holding each note
     int octave_ = 0;
+    // A double-press action's last first press (issue #53).
+    ControlId first_press_{};
+    double first_press_time_ = 0.0;
+    bool first_pressed_ = false;
 };
 
 } // namespace pun::engine

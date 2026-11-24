@@ -596,6 +596,23 @@ std::size_t FxChain::take_meters(std::array<FxSlotMeter, fx_slot_count>& out) no
     return n;
 }
 
+void FxChain::reset_effects() noexcept
+{
+    const auto reset = [](FxUnit& u) noexcept {
+        for (auto& e : u.instance) {
+            e->reset();
+        }
+    };
+    for (std::size_t i = 0; i < run_count_; ++i) {
+        reset(*run_[i]);
+    }
+    for (std::size_t i = 0; i < old_count_; ++i) {
+        if (!contains(run_, run_count_, old_[i])) {
+            reset(*old_[i]);
+        }
+    }
+}
+
 bool FxChain::process(float* left, float* right, std::uint32_t frames, bool has_input, FxScratch& scratch,
                       const EffectTime& time) noexcept
 {

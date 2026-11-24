@@ -41,7 +41,10 @@ TEST_CASE("a hand-written mapping file is read; unknown fields are ignored", "[i
             { "control": "midi:*:note:*", "action": "note" },
             { "control": "key:Up", "action": "octave", "delta": 2 },
             { "control": "midi:ch1:cc:1", "action": "parameter", "parameter": 7 },
-            { "control": "key:5", "action": "scene", "scene": 5 }
+            { "control": "key:5", "action": "scene", "scene": 5 },
+            { "control": "midi:ch1:note:20", "action": "panic" },
+            { "control": "midi:ch1:cc:21", "action": "panic_hold" },
+            { "control": "key:Escape", "action": "panic", "presses": 2 }
         ]
     })");
     CHECK(result.problems.isEmpty());
@@ -50,7 +53,11 @@ TEST_CASE("a hand-written mapping file is read; unknown fields are ignored", "[i
     CHECK(m.name == "Drums");
     CHECK(m.octave_min == -2);
     CHECK(m.octave_max == 1);
-    REQUIRE(m.bindings.size() == 6);
+    REQUIRE(m.bindings.size() == 9);
+    CHECK(m.bindings[6].action == pun::engine::panic_action(false)); // issue #53
+    CHECK(m.bindings[7].action == pun::engine::panic_action(true));
+    CHECK(m.bindings[8].action == pun::engine::panic_action(false, 2));
+    CHECK(mapping_from_json(mapping_to_json(m)).mapping == m);
     CHECK(m.bindings[0].action == pun::engine::play_note_action(36, 127, false));
     CHECK(m.bindings[1].action == pun::engine::play_note_action(38, 0, true));
     CHECK(m.bindings[2].action == pun::engine::play_note_action(-1));

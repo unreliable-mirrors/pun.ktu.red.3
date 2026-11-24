@@ -352,6 +352,12 @@ private:
     juce::ToggleButton cue_{"CUE"};
     int cue_outputs_seen_ = -1; // the device's outputs the pair list was built for
     void update_cue(const platform::DeviceStatus& s);
+    // PANIC (issue #53, ADR 0066): PANIC on the press, HOLD after 1 s held
+    // (lit while the HOLD fade runs); HOLD at once.
+    juce::TextButton panic_{"PANIC"};
+    juce::TextButton panic_hold_{"HOLD"};
+    double panic_down_ms_ = 0.0;
+    bool panic_held_sent_ = true;
 
     // Tempo and bar grid (issue #19).
     juce::Label tempo_label_;

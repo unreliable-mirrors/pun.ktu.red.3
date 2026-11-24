@@ -129,6 +129,9 @@ public:
     // Audio thread: the reduction now (dB, >= 0) and the ON fade (0..1).
     [[nodiscard]] float gain_reduction_db() const noexcept { return static_cast<float>(gr_); }
     [[nodiscard]] float wet() const noexcept { return wet_.value; }
+    // Audio thread (PANIC HOLD, issue #53): no reduction from here (a jump:
+    // called while the bus is silenced).
+    void reset_gain() noexcept { gr_ = 0.0; }
 
     // Audio thread, at the end of a meter window: the window's largest
     // reduction and the reduction now (dB). True if they are to be posted

@@ -126,6 +126,11 @@ public:
     // Audio thread (and tests).
     [[nodiscard]] bool running() const noexcept { return cfg_.on || phase_ != Phase::steady; }
     [[nodiscard]] float gain_reduction_db() const noexcept;
+    // Audio thread (PANIC HOLD, issue #53): reset as a latency change does
+    // (fade out, an empty line and no reduction, silent for the latency,
+    // fade in), with the same setting. Nothing to do while OFF, or while a
+    // change is already resetting it.
+    void reset() noexcept;
 
     // Audio thread, at the end of a meter window: the window's largest
     // reduction and the reduction now (dB). True if they are to be posted

@@ -584,6 +584,52 @@ void VoicePool::note_off(std::size_t zi, std::uint8_t note, std::int64_t now) no
     }
 }
 
+void VoicePool::release_all(std::int64_t now) noexcept
+{
+    for (std::size_t zi = 0; zi < zone_count_; ++zi) {
+        Zone& z = zones_[zi];
+        for (KeyTape& key : z.keys) {
+            if (key.down) { // the tape starts rewinding
+                key.used = tape_used(z, key, now);
+                key.since = now;
+                key.down = false;
+            }
+        }
+    }
+    for (std::size_t i = 0; i < voices_; ++i) {
+        if (slot_idle(i)) {
+            continue;
+        }
+        for (Voice* layers : {slots_array_.get(), b_array_.get()}) {
+            Voice& v = layers[i];
+            if (v.envelope.held()) {
+                v.envelope.release();
+                v.path = nullptr; // RESUME: the key rewinds; its path stops here
+                if (v.envelope.idle()) { // release time 0
+                    free_slot(v);
+                }
+            }
+        }
+        if (slot_idle(i)) {
+            --active_;
+        }
+    }
+}
+
+void VoicePool::cut_all() noexcept
+{
+    for (std::size_t s = 0; s < slots_; ++s) {
+        for (Voice* layers : {slots_array_.get(), b_array_.get()}) {
+            Voice& v = layers[s];
+            if (!v.envelope.idle() || v.shifter != nullptr) {
+                free_slot(v);
+            }
+        }
+        filters_[s].reset();
+    }
+    active_ = 0;
+}
+
 void VoicePool::set_envelope(std::size_t zi, const AmpEnvelopeSettings& amp) noexcept
 {
     Zone& z = zones_[zi];

@@ -223,6 +223,12 @@ void Engine::prepare(double sample_rate, std::uint32_t max_block_size)
     for (std::size_t t = 0; t < track_count_; ++t) {
         cue_routes_[t].prepare(ramp, false);
     }
+    // PANIC HOLD (issue #53): no fade in progress.
+    hush_frames_ = std::max<std::uint32_t>(1, static_cast<std::uint32_t>(std::llround(panic_fade_ms * 0.001 * sample_rate)));
+    hush_ = Hush::none;
+    hold_asked_ = false;
+    hush_gain_.jump(1.0f);
+    panic_holding_.store(false, std::memory_order_relaxed);
     meter_interval_ = meter_hz_ > 0.0 ? std::max<std::int64_t>(1, std::llround(sample_rate / meter_hz_)) : 0;
     meter_next_ = meter_interval_;
     clock_->prepare(sample_rate);
@@ -1227,6 +1233,17 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
         bus_used_[t] = pool_.touched(t) ? 1 : 0;
     }
     monitor(listen_set, inputs, in_channels, out_offset, frames);
+    // PANIC HOLD (issue #53): a HOLD in this block starts the fade here,
+    // with the returns' (a HOLD during a fade fades out again from where
+    // it is).
+    if (hold_asked_) {
+        hold_asked_ = false;
+        hush_ = Hush::out;
+        hush_gain_.start(0.0f, hush_frames_);
+        return_delay_.clear();
+        return_reverb_.clear();
+        panic_holding_.store(true, std::memory_order_relaxed);
+    }
     // TRACK FX (issue #42): each bus through its chain, in place, before
     // its channel. An empty chain leaves the bus alone; a chain with a tail
     // may sound on a silent bus.
@@ -1241,8 +1258,14 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
         // PRE sends tap the bus after it (mix_tracks). OFF: not run (bit-exact).
         comps_[t].process(bus(t, 0), bus(t, 1), frames, bus_used_[t] != 0);
     }
+    if (hush_ != Hush::none) { // PANIC HOLD (issue #53): before the sends, MAIN and CUE
+        hush_buses(frames);
+    }
     mix_tracks(left, right, gain, frames, fx_time, clock_->state().playing);
     master(left, right, frames); // issue #51
+    if (hush_ != Hush::none) {
+        hush_step(frames);
+    }
     for (std::size_t t = 0; t < track_count_; ++t) {
         if (bus_used_[t] != 0) { // silent again for the next block
             std::fill_n(bus(t, 0), frames, 0.0f);
@@ -1536,6 +1559,80 @@ void Engine::cue(const float* main_left, const float* main_right, std::uint32_t 
     for (std::uint32_t i = 0; i < frames; ++i) {
         cl[i] = std::clamp(cl[i], -1.0f, 1.0f);
         cr[i] = std::clamp(cr[i], -1.0f, 1.0f);
+    }
+}
+
+void Engine::panic_now(bool hold, std::int64_t now) noexcept
+{
+    // The clips play on (ADR 0063, 0065): only their sounding notes end.
+    for (std::size_t t = 0; t < players_.size(); ++t) {
+        ClipPlayer& p = players_[t];
+        while (p.sounding_count > 0) {
+            clip_note_off(t, p, p.sounding_count - 1, now);
+        }
+    }
+    pool_.release_all(now); // every other voice (live notes), whatever its key does
+    midi_fx_panic();
+    if (hold) {
+        hold_asked_ = true; // the fade starts with this block's mix
+    }
+}
+
+void Engine::hush_buses(std::uint32_t frames) noexcept
+{
+    // Every used bus x the same ramp (a copy of it per bus; hush_step()
+    // moves the ramp itself on).
+    for (std::size_t t = 0; t < track_count_; ++t) {
+        if (bus_used_[t] == 0) {
+            continue;
+        }
+        float* bl = bus(t, 0);
+        float* br = bus(t, 1);
+        GainRamp r = hush_gain_;
+        std::uint32_t i = 0;
+        for (; i < frames && r.left > 0; ++i) {
+            const float g = r.target - r.step * static_cast<float>(--r.left); // lands on the target exactly
+            bl[i] *= g;
+            br[i] *= g;
+        }
+        if (i < frames && r.target != 1.0f) { // settled at 0 (a settled 1 leaves the rest alone)
+            std::fill_n(bl + i, frames - i, 0.0f);
+            std::fill_n(br + i, frames - i, 0.0f);
+        }
+    }
+}
+
+void Engine::hush_step(std::uint32_t frames) noexcept
+{
+    hush_gain_.skip(frames);
+    switch (hush_) {
+    case Hush::none:
+        break;
+    case Hush::out:
+        if (hush_gain_.left == 0) {
+            hush_ = Hush::silent; // the next block is wholly silent
+        }
+        break;
+    case Hush::silent:
+        // A whole block of silent tracks; the returns have faded out with
+        // them and forgotten their tails. Everything downstream is quiet:
+        // cut the voices and reset every state at once, then fade back in.
+        pool_.cut_all();
+        for (std::size_t t = 0; t < track_count_; ++t) {
+            fx_[t]->reset_effects();
+            comps_[t].reset_gain();
+        }
+        master_comp_.reset_gain();
+        limiter_.reset(); // its own 5 ms fade, an empty line, back in
+        hush_ = Hush::in;
+        hush_gain_.start(1.0f, hush_frames_);
+        break;
+    case Hush::in:
+        if (hush_gain_.left == 0) {
+            hush_ = Hush::none;
+            panic_holding_.store(false, std::memory_order_relaxed);
+        }
+        break;
     }
 }
 
@@ -1860,6 +1957,9 @@ void Engine::apply(const Command& command, std::int64_t now) noexcept
         break;
     case CommandType::repoint_clip:
         repoint_command(command.payload.repoint_clip);
+        break;
+    case CommandType::panic:
+        panic_now(command.payload.panic.hold, now);
         break;
     }
 }

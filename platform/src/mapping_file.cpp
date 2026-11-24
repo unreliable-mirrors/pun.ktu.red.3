@@ -13,6 +13,8 @@ const char* action_name(engine::ActionType type)
     case engine::ActionType::octave_shift: return "octave";
     case engine::ActionType::set_parameter: return "parameter";
     case engine::ActionType::launch_scene: return "scene";
+    case engine::ActionType::panic: return "panic";
+    case engine::ActionType::panic_hold: return "panic_hold";
     }
     return "";
 }
@@ -43,6 +45,12 @@ juce::var binding_to_var(const engine::Binding& b)
         }
         break;
     case engine::ActionType::launch_scene: o->setProperty("scene", a.scene); break;
+    case engine::ActionType::panic:
+    case engine::ActionType::panic_hold:
+        if (a.presses >= 2) {
+            o->setProperty("presses", a.presses);
+        }
+        break;
     }
     return juce::var(o);
 }
@@ -107,6 +115,8 @@ std::optional<engine::Binding> binding_from_var(const juce::var& v, juce::String
                                             bool_property(v, "add_control_number"));
     } else if (action == "scene") {
         b.action = engine::scene_action(int_property(v, "scene", 0, 9999, 0, error));
+    } else if (action == "panic" || action == "panic_hold") { // issue #53
+        b.action = engine::panic_action(action == "panic_hold", int_property(v, "presses", 1, 2, 1, error));
     } else {
         error = "unknown action \"" + action + "\"";
     }

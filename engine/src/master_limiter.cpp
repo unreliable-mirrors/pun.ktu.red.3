@@ -267,6 +267,14 @@ void MasterLimiter::pick_up() noexcept
     }
 }
 
+void MasterLimiter::reset() noexcept
+{
+    if (cfg_.on && phase_ == Phase::steady) {
+        phase_ = Phase::fading_out;
+        sw_.go(0.0f, fade_frames_);
+    }
+}
+
 void MasterLimiter::process(float* left, float* right, std::uint32_t frames) noexcept
 {
     pick_up();

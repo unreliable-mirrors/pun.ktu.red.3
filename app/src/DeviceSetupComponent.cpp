@@ -790,6 +790,25 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
             addAndMakeVisible(*c);
         }
     }
+    // PANIC (issue #53, ADR 0066): on the press, every note off; held for
+    // 1 s it becomes a HOLD (timerCallback). HOLD at once: the tails too.
+    {
+        const auto red = juce::Colour(0xffb01818);
+        panic_.setColour(juce::TextButton::buttonColourId, red);
+        panic_.setColour(juce::TextButton::buttonOnColourId, red.brighter(0.4f));
+        panic_.setTriggeredOnMouseDown(true);
+        panic_.setTooltip("PANIC: every note off (Esc Esc). Hold 1 s: also clear the delay and reverb tails");
+        panic_.onClick = [this] {
+            (void)engine_.panic(false);
+            panic_down_ms_ = juce::Time::getMillisecondCounterHiRes();
+            panic_held_sent_ = false;
+        };
+        panic_hold_.setColour(juce::TextButton::buttonColourId, red.darker(0.3f));
+        panic_hold_.setTooltip("PANIC HOLD: every note off, the delay and reverb tails and the FX state cleared");
+        panic_hold_.onClick = [this] { (void)engine_.panic(true); };
+        addAndMakeVisible(panic_);
+        addAndMakeVisible(panic_hold_);
+    }
     update_track_controls();
 
     // Tempo (issue #19): a set_tempo command; the grid moves from its next beat.
@@ -1253,6 +1272,8 @@ void DeviceSetupComponent::resized()
         cue_pair_.setBounds(row.removeFromLeft(180).reduced(2, 0));
         cue_mix_.setBounds(row.removeFromLeft(240).reduced(2, 0));
         cue_level_.setBounds(row.removeFromLeft(200).reduced(2, 0));
+        panic_hold_.setBounds(row.removeFromRight(64).reduced(2, 0)); // issue #53, far right
+        panic_.setBounds(row.removeFromRight(80).reduced(2, 0));
         cue_readout_.setBounds(row.reduced(4, 0));
     }
     library_readout_.setBounds(area.removeFromBottom(22).reduced(4, 0));
@@ -1547,6 +1568,12 @@ void DeviceSetupComponent::timerCallback()
     const double now = juce::Time::getMillisecondCounterHiRes();
     adapter_.poll(now);
     drain_events();
+    // PANIC held for 1 s: HOLD (issue #53).
+    if (panic_.isDown() && !panic_held_sent_ && now - panic_down_ms_ >= 1000.0) {
+        panic_held_sent_ = true;
+        (void)engine_.panic(true);
+    }
+    panic_.setToggleState(engine_.panic_holding(), juce::dontSendNotification);
     if (now - window_start_ms_ >= 1000.0) {
         readout_.cpu_peak_shown = readout_.cpu_peak_window;
         readout_.cpu_peak_window = 0.0f;

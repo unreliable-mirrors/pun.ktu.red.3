@@ -204,6 +204,10 @@ public:
     // effect in the chain is restart()ed (each decides what that means;
     // TREMOLO restarts its phase if its On Scene Launch is on).
     void restart() noexcept { restart_requests_.fetch_add(1, std::memory_order_relaxed); }
+    // Audio thread (PANIC HOLD, issue #53): every effect's state (both
+    // instances, leaving ones too) reset() at once: no tail, no memory.
+    // A jump: the engine calls it while the bus is silenced.
+    void reset_effects() noexcept;
     [[nodiscard]] FxChainStatus status() const;
     // The unit in `slot` (tests): its settings and instances.
     [[nodiscard]] std::shared_ptr<FxUnit> unit(std::size_t slot) const;

@@ -3,7 +3,8 @@
 // The computer keyboard as an input source (ADR 0005, 0019, 0020; issue #6).
 //
 // Emits press / release for letters (`key:A` .. `key:Z`), digits (`key:0`
-// .. `key:9`) and arrows (`key:Up`, `key:Down`, `key:Left`, `key:Right`),
+// .. `key:9`), arrows (`key:Up`, `key:Down`, `key:Left`, `key:Right`) and
+// Esc (`key:Escape`; twice is PANIC in the default mapping, issue #53),
 // with velocity 1 (keys have none; the mapping gives notes a fixed
 // velocity). What a key does is the mapping's business; the default plays
 // A W S E D F T G Y H U J as C..B and shifts the octave with Up / Down.

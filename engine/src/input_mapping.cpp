@@ -40,6 +40,14 @@ Action scene_action(int scene)
     return a;
 }
 
+Action panic_action(bool hold, int presses)
+{
+    Action a;
+    a.type = hold ? ActionType::panic_hold : ActionType::panic;
+    a.presses = presses >= 2 ? 2 : 1;
+    return a;
+}
+
 Mapping default_mapping()
 {
     Mapping m;
@@ -53,6 +61,7 @@ Mapping default_mapping()
     for (int scene = 1; scene <= 10; ++scene) {
         m.bindings.push_back({"key:" + std::to_string(scene % 10), scene_action(scene)});
     }
+    m.bindings.push_back({"key:Escape", panic_action(false, 2)}); // Esc Esc (issue #53)
     m.bindings.push_back({"midi:*:note:*", play_note_action(-1)});
     m.bindings.push_back({"midi:*:cc:*", parameter_action(midi_cc_parameter_base, true)});
     m.bindings.push_back({"midi:*:pitch", parameter_action(midi_pitch_parameter)});
@@ -175,6 +184,25 @@ void InputMapper::handle(const ControlEvent& event, std::vector<Command>& out)
     }
     case ActionType::launch_scene:
         break; // reserved for scenes (ADR 0004); nothing to launch yet
+    case ActionType::panic:
+    case ActionType::panic_hold:
+        if (event.type != ControlEventType::press) {
+            break;
+        }
+        if (action.presses >= 2) {
+            // Esc Esc: the second press of the same control in time.
+            const bool second = first_pressed_ && first_press_ == event.control &&
+                                event.time - first_press_time_ >= 0.0 &&
+                                event.time - first_press_time_ <= double_press_seconds;
+            first_pressed_ = !second;
+            first_press_ = event.control;
+            first_press_time_ = event.time;
+            if (!second) {
+                break;
+            }
+        }
+        out.push_back(Command::make_panic(action.type == ActionType::panic_hold));
+        break;
     }
 }
 

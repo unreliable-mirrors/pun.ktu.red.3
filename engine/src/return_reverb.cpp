@@ -284,6 +284,7 @@ bool ReturnReverb::process(float* left, float* right, std::uint32_t frames, bool
     if (wet_.settled() && wet_.value == 0.0f) {
         // OFF: not run; the return passes as it is. Back on, it starts clean.
         running_ = false;
+        clear_ = false; // OFF: forgotten anyway
         if (!idle_) {
             forget();
             idle_ = true;
@@ -293,6 +294,7 @@ bool ReturnReverb::process(float* left, float* right, std::uint32_t frames, bool
     running_ = true;
     if (idle_ && !has_input) {
         // Nothing to glide: silence in, silence out.
+        clear_ = false; // idle: nothing held
         length_ = target_;
         pre_ = pre_target_;
         if (gains_stale_) {
@@ -305,6 +307,15 @@ bool ReturnReverb::process(float* left, float* right, std::uint32_t frames, bool
     }
     idle_ = false;
 
+    if (clear_) { // PANIC HOLD (issue #53)
+        clear_ = false;
+        clearing_ = true;
+        if (!stopping_) {
+            stopping_ = true;
+            stop_from_ = head_;
+            kill_.go(0.0f, fade_frames_);
+        }
+    }
     if (stopped_now && params_[index(ReverbParam::tail_on_stop)].load(std::memory_order_relaxed) < 0.5f &&
         !stopping_) {
         // Tail on Stop off: fade out, then forget what came before here.
@@ -473,8 +484,15 @@ bool ReturnReverb::process(float* left, float* right, std::uint32_t frames, bool
     }
 
     if (stopping_ && kill_.settled() && kill_.value == 0.0f) {
-        // Faded out: what came before the stop reads as silence from here.
-        valid_from_ = stop_from_;
+        // Faded out: what came before the stop reads as silence from here
+        // (PANIC HOLD: everything, up to now).
+        if (clearing_) {
+            forget();
+            kill_.jump(0.0f);
+            clearing_ = false;
+        } else {
+            valid_from_ = stop_from_;
+        }
         lp_.fill(0.0f);
         stopping_ = false;
         kill_.go(1.0f, fade_frames_);
