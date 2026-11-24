@@ -52,6 +52,13 @@
 // max and p99.9 are reported next to it. 64 live voices are reported, not
 // gated (ADR 0027: they don't fit).
 //
+// Quick mode (issue #67): the environment variable PUN_BENCH_ROWS, a comma
+// list of row families (Row::family(): root, cache, live, c+4 ... c+24,
+// ab-r, ab-c, flt-r, flt-c, t16-r, t16-c, t16-fx, t16-dist, t16-dist50,
+// blocks, rates, churn, clips, swaps; "smoke" for none), runs only those
+// rows, every layout and resampler, plus a fixed smoke set (in_smoke_set),
+// with the same plan and gate. Unset: every row. An unknown name fails.
+//
 // The report goes to stdout (run with `ctest -V` or tests_slow.exe
 // "[benchmark]" to see it) and to render_benchmark.csv / input_benchmark.csv
 // / pitch_cache_benchmark.csv / listen_benchmark.csv in the tests build directory. The CSV columns
@@ -82,10 +89,12 @@
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <limits>
 #include <memory>
 #include <random>
 #include <string>
+#include <utility>
 #include <vector>
 
 #ifndef PUN_BENCHMARK_OUTPUT_DIR
@@ -205,6 +214,22 @@ struct Row {
         }
         return live > 0 ? "c+" + std::to_string(live) : keys_name(keys);
     }
+    // The row's family (issue #67): what PUN_BENCH_ROWS names. The keys
+    // label for sustained rows at 128 / 48 kHz; "blocks" and "rates" for the
+    // other block sizes and sample rates; the kind for churn, swaps, clips.
+    [[nodiscard]] std::string family() const
+    {
+        if (kind != Kind::sustained) {
+            return kind_name(kind);
+        }
+        if (block != 128) {
+            return "blocks";
+        }
+        if (rate != 48000.0) {
+            return "rates";
+        }
+        return keys_label();
+    }
 };
 
 struct Plan {
@@ -233,6 +258,7 @@ struct Result {
     double publishes_per_run = 0.0;
     bool voices_as_expected = true;
     double clip_notes_per_run = 0.0; // clips rows: clip_note events (ons and offs)
+    double wall_seconds = 0.0;       // issue #67: wall time of the row, its engine's cache fill included
 
     [[nodiscard]] double pct(double us) const noexcept { return 100.0 * us / budget_us; }
     [[nodiscard]] double realtime_factor() const noexcept { return budget_us / mean_us; }
@@ -774,9 +800,83 @@ std::vector<Row> benchmark_rows()
     return rows;
 }
 
+// Quick mode (issue #67): PUN_BENCH_ROWS="t16-dist,c+8" runs only those
+// families (every layout and resampler of each) plus the smoke set, with
+// the same plan and gate. Unset or empty: every row (the full run).
+// "smoke" alone runs only the smoke set.
+//
+// The smoke set: one gated row per engine path the other rows build on,
+// all stereo sinc (the most expensive layout): 64 cached voices (the voice
+// pool and the cache), c+8 (the default live pool next to them: the live
+// shifters, the row closest to the gate), t16-fx (16 tracks with their
+// zones and TRACK FX chains) and churn (stealing, releases, notes ending).
+bool in_smoke_set(const Row& row)
+{
+    if (!row.stereo || row.resampler.kind != ResamplerKind::sinc || !row.gate_setting()) {
+        return false;
+    }
+    const std::string f = row.family();
+    return (f == "cache" || f == "c+8" || f == "t16-fx" || (f == "churn" && !row.filter));
+}
+
+std::string env_string(const char* name)
+{
+#ifdef _MSC_VER
+    char* value = nullptr;
+    std::size_t size = 0;
+    if (_dupenv_s(&value, &size, name) != 0 || value == nullptr) {
+        return {};
+    }
+    std::string s(value);
+    std::free(value);
+    return s;
+#else
+    const char* value = std::getenv(name);
+    return value != nullptr ? std::string(value) : std::string();
+#endif
+}
+
+struct RowFilter {
+    std::vector<std::string> families; // empty: every row
+    std::vector<std::string> unknown;  // names no row has
+
+    [[nodiscard]] bool quick() const noexcept { return !families.empty(); }
+    [[nodiscard]] bool selects(const Row& row) const
+    {
+        return !quick() || in_smoke_set(row) ||
+               std::find(families.begin(), families.end(), row.family()) != families.end();
+    }
+};
+
+RowFilter row_filter(const std::vector<Row>& rows)
+{
+    RowFilter filter;
+    const std::string spec = env_string("PUN_BENCH_ROWS");
+    std::size_t start = 0;
+    while (start <= spec.size()) {
+        std::size_t end = spec.find_first_of(", ", start);
+        if (end == std::string::npos) {
+            end = spec.size();
+        }
+        const std::string name = spec.substr(start, end - start);
+        start = end + 1;
+        if (name.empty()) {
+            continue;
+        }
+        filter.families.push_back(name);
+        const bool known = name == "smoke" || std::any_of(rows.begin(), rows.end(),
+                                                          [&](const Row& r) { return r.family() == name; });
+        if (!known) {
+            filter.unknown.push_back(name);
+        }
+    }
+    return filter;
+}
+
 struct Fit {
     double slope = 0.0;     // us per voice per block
     double intercept = 0.0; // us per block with no voices
+    int points = 0;         // rows in the fit (a quick run may have fewer than 2)
 };
 
 Fit fit_curve(const std::vector<Result>& results, bool stereo, const char* resampler, Keys keys)
@@ -796,6 +896,7 @@ Fit fit_curve(const std::vector<Result>& results, bool stereo, const char* resam
         sxy += x * y;
     }
     Fit f;
+    f.points = static_cast<int>(n);
     const double d = n * sxx - sx * sx;
     if (n >= 2 && d != 0.0) {
         f.slope = (n * sxy - sx * sy) / d;
@@ -827,7 +928,23 @@ TEST_CASE("render benchmark: CPU per voice and worst-case block time", "[benchma
 {
     const Plan plan = pun::test::is_release_build() ? Plan{9, 5.0} : Plan{3, 1.0};
     const Samples samples;
-    const std::vector<Row> rows = benchmark_rows();
+    std::vector<Row> rows = benchmark_rows();
+    const RowFilter filter = row_filter(rows);
+    if (!filter.unknown.empty()) {
+        std::string families;
+        for (const Row& r : rows) {
+            const std::string f = r.family();
+            if (families.find(" " + f + " ") == std::string::npos) {
+                families += " " + f + " ";
+            }
+        }
+        std::string unknown;
+        for (const std::string& u : filter.unknown) {
+            unknown += " " + u;
+        }
+        FAIL("PUN_BENCH_ROWS names no row family:" << unknown << ". Families:" << families << " smoke");
+    }
+    std::erase_if(rows, [&](const Row& r) { return !filter.selects(r); });
     std::vector<Result> results;
     std::string thread;
     Engines engines;
@@ -836,8 +953,11 @@ TEST_CASE("render benchmark: CPU per voice and worst-case block time", "[benchma
         thread = scope.description();
         pun::test::spin_cpu(0.3);
         for (const Row& row : rows) {
+            const auto row_start = std::chrono::steady_clock::now();
             Engine& engine = engines.get(row, samples); // fills the cache (untimed) the first time
             results.push_back(run_row(row, plan, samples, engine));
+            results.back().wall_seconds =
+                std::chrono::duration<double>(std::chrono::steady_clock::now() - row_start).count();
         }
     }
 
@@ -854,6 +974,17 @@ TEST_CASE("render benchmark: CPU per voice and worst-case block time", "[benchma
     std::printf("build:    %s%s\n", pun::test::build_description().c_str(),
                 pun::test::is_release_build() ? "" : " (reported, not gated)");
     std::printf("thread:   %s\n", thread.c_str());
+    if (filter.quick()) {
+        std::string spec;
+        for (const std::string& f : filter.families) {
+            spec += (spec.empty() ? "" : ",") + f;
+        }
+        std::printf("rows:     QUICK MODE (PUN_BENCH_ROWS=%s): %zu rows, those families + the smoke set (issue "
+                    "#67); not the full gate\n",
+                    spec.c_str(), rows.size());
+    } else {
+        std::printf("rows:     full run, %zu rows\n", rows.size());
+    }
     std::printf("method:   per row 1 warm-up + %d measured runs of %.1f s audio; every Engine::render (2 in, 2 out) "
                 "timed with the high-resolution counter\n",
                 plan.runs, plan.seconds);
@@ -903,24 +1034,47 @@ TEST_CASE("render benchmark: CPU per voice and worst-case block time", "[benchma
     std::printf("keys:     ab-r = A and B on their roots; ab-c = A from its cache, B an octave down from its own "
                 "cache; vox counts A/B pairs (issue #17)\n");
     std::printf("\n%-9s %-6s %-6s %-5s %3s %4s %6s | %7s %7s %7s %7s %7s %7s | %6s %6s %6s %6s | %5s %6s | %7s %6s | "
-                "%6s %5s\n",
+                "%6s %5s | %6s\n",
                 "scenario", "sample", "interp", "keys", "vox", "blk", "rate", "mean", "p50", "p99", "p99.9", "max", "worst",
-                "worst%", "brun%", "p999%", "max%", "ns/vf", "xRT", "run max", "spread", "voices", "steal");
+                "worst%", "brun%", "p999%", "max%", "ns/vf", "xRT", "run max", "spread", "voices", "steal", "wall s");
     for (const Result& r : results) {
         std::printf("%-9s %-6s %-6s %-5s %3u %4u %6.0f | %7.1f %7.1f %7.1f %7.1f %7.1f %7.1f | %5.1f%% %5.1f%% %5.1f%% "
-                    "%5.1f%% | %5.2f %6.0f | %7.1f %5.1f%% | %6.1f %5.0f%s\n",
+                    "%5.1f%% | %5.2f %6.0f | %7.1f %5.1f%% | %6.1f %5.0f | %6.1f%s\n",
                     kind_name(r.row.kind), r.row.stereo ? "stereo" : "mono", r.row.resampler.name,
                     r.row.keys_label().c_str(), r.row.voices, r.row.block, r.row.rate, r.mean_us, r.p50_us, r.p99_us,
                     r.p999_us, r.max_us, r.worst_us, r.pct(r.worst_us), r.pct(r.best_run_max_us), r.pct(r.p999_us),
                     r.pct(r.max_us),
                     r.ns_per_voice_frame(), r.realtime_factor(), r.run_max_median_us, r.run_mean_spread_pct,
-                    r.average_voices, r.steals_per_run, r.row.gated() ? "  [gate]" : "");
+                    r.average_voices, r.steals_per_run, r.wall_seconds, r.row.gated() ? "  [gate]" : "");
+    }
+    // Wall time per family (issue #67): what a quick run of it costs.
+    std::printf("\nwall time per row family (s, every layout and resampler, cache fills included):");
+    {
+        std::vector<std::pair<std::string, double>> families;
+        for (const Result& r : results) {
+            const std::string f = r.row.family();
+            auto it = std::find_if(families.begin(), families.end(), [&](const auto& p) { return p.first == f; });
+            if (it == families.end()) {
+                families.emplace_back(f, r.wall_seconds);
+            } else {
+                it->second += r.wall_seconds;
+            }
+        }
+        double total = 0.0;
+        for (const auto& [f, s] : families) {
+            std::printf(" %s %.1f;", f.c_str(), s);
+            total += s;
+        }
+        std::printf(" total %.1f\n", total);
     }
     std::printf("\nper voice (sustained, 128 / 48 kHz, least-squares fit of mean block time over 1-64 voices):\n");
     for (const ResamplerEntry& resampler : benchmark_resamplers) {
         for (const Keys keys : {Keys::root, Keys::cached, Keys::live}) {
             for (const bool stereo : {false, true}) {
                 const Fit f = fit_curve(results, stereo, resampler.name, keys);
+                if (f.points < 2) {
+                    continue; // quick mode without that curve's rows
+                }
                 std::printf("  %-5s %-6s %-6s: %.3f us per voice per block = %.2f ns per voice-frame = %.3f%% of the "
                             "budget per voice; fixed %.2f us per block\n",
                             keys_name(keys), stereo ? "stereo" : "mono", resampler.name, f.slope,
@@ -947,8 +1101,12 @@ TEST_CASE("render benchmark: CPU per voice and worst-case block time", "[benchma
                     r.row.gated() ? "" : " (reported)");
     }
     // The live pool: the most live voices next to 64 cached ones that pass,
-    // for each layout (the default must be at most the smaller).
+    // for each layout (the default must be at most the smaller). Full run
+    // only: a quick run has only some of the c+N rows.
     for (const bool stereo : {false, true}) {
+        if (filter.quick()) {
+            break;
+        }
         std::uint32_t largest = 0;
         for (const Result& r : results) {
             if (r.row.stereo == stereo && r.row.live > 0 && r.pct(r.worst_us) < 50.0) {
@@ -958,9 +1116,10 @@ TEST_CASE("render benchmark: CPU per voice and worst-case block time", "[benchma
         std::printf("  live pool, %s: up to %u live voices pass next to 64 cached (tried up to %u); default %zu\n",
                     stereo ? "stereo" : "mono", largest, max_live_pool, VoicePool::default_live_shifters);
     }
-    std::printf("  %s\n", pun::test::is_release_build() ? (gate_ok ? "PASS" : "FAIL")
+    std::printf("  %s%s\n", pun::test::is_release_build() ? (gate_ok ? "PASS" : "FAIL")
                                                          : (gate_ok ? "pass (debug: not gated)"
-                                                                    : "over (debug: not gated)"));
+                                                                    : "over (debug: not gated)"),
+                filter.quick() ? " (quick mode: these rows only)" : "");
 
     if (std::FILE* csv = open_output("render_benchmark.csv")) {
         std::fprintf(csv, "scenario,sample,resampler,voices,block,rate,runs,blocks_per_run,budget_us,mean_us,p50_us,"
