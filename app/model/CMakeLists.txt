@@ -1,0 +1,17 @@
+# ui_model: the UI's plain, JUCE-free part (issue #76): the frame layout
+# maths, the bottom-row switcher and the view model over the engine. Links
+# engine only, so tests_app_fast checks it without JUCE; the app's
+# components (app/src/ui) draw from it.
+
+add_library(ui_model STATIC
+    src/frame_layout.cpp
+    src/switcher.cpp
+    src/view_state.cpp
+    src/view_model.cpp)
+add_library(pun::ui_model ALIAS ui_model)
+
+target_include_directories(ui_model PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+target_link_libraries(ui_model PUBLIC engine)
+
+pun_target_defaults(ui_model)
+pun_precompile_std(ui_model)

@@ -1,0 +1,69 @@
+#pragma once
+
+// The view model (issue #76): the UI's only link to the engine. On the
+// message thread, once per displayed frame, update() drains the engine's
+// event queue into ViewState (fold_event), polls the few values that come
+// without events (track count, selection, a track's sound), rolls the CPU
+// window and lets the meters fall. Screens read state() and send commands
+// through the methods below; they never touch the engine.
+//
+// It is the engine event queue's single consumer. Other readers of the raw
+// events (the utility window, `--utility`) get each drained event through
+// the event tap, in order, during update().
+
+#include <pun/engine/command.hpp>
+#include <pun/engine/event.hpp>
+#include <pun/ui/view_state.hpp>
+
+#include <cstddef>
+#include <cstdint>
+#include <functional>
+#include <utility>
+
+namespace pun::engine {
+class Engine;
+}
+
+namespace pun::ui {
+
+class ViewModel {
+public:
+    // Commands go through `send` (the app passes the engine's command
+    // queue; on the message thread, the queue's one producer).
+    using CommandSink = std::function<bool(const engine::Command&)>;
+    using EventTap = std::function<void(const engine::Event&)>;
+
+    ViewModel(engine::Engine& engine, CommandSink send);
+
+    // Once per frame, message thread. `now_ms`: a monotonic clock. Returns
+    // the Dirty bits of what changed since the last update.
+    std::uint32_t update(double now_ms);
+
+    [[nodiscard]] const ViewState& state() const noexcept { return state_; }
+
+    void set_event_tap(EventTap tap) { tap_ = std::move(tap); }
+
+    // Commands (the first few; the blocks add theirs).
+    bool play();
+    bool stop();
+    bool toggle_play();
+    bool set_tempo(double bpm);
+    bool select_track(std::size_t track);
+    bool panic(bool hold = false);
+    void clear_master_clip();
+
+    // Frame statistics: events drained by the last update().
+    [[nodiscard]] std::size_t last_drained() const noexcept { return last_drained_; }
+
+private:
+    engine::Engine& engine_;
+    CommandSink send_;
+    EventTap tap_;
+    ViewState state_;
+    double last_ms_ = -1.0;
+    double cpu_window_start_ms_ = -1.0;
+    double sound_poll_ms_ = -1.0;
+    std::size_t last_drained_ = 0;
+};
+
+} // namespace pun::ui

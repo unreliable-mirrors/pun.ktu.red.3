@@ -1,12 +1,23 @@
-// pun.ktu.red.3 desktop app. For now (issues #5, #6) a device setup and
-// diagnostics window around the engine, the audio device adapter and the
-// input sources (computer keyboard, MIDI) that play the test sample across
-// the keyboard; the product UI comes later. The window shows first; the
-// audio device opens after it, one driver per message-loop turn (issue #8),
-// and the log records the startup timings (window shown / painted, each
-// open attempt, device opened) in ms after process start.
+// pun.ktu.red.3 desktop app: the engine, the audio device adapter, the input
+// sources (computer keyboard, MIDI) and the screen frame (issue #76, ADR
+// 0048): a GPU-drawn main window whose blocks the phase 5 issues fill in,
+// over a view model that is the engine event queue's single consumer. The
+// old device setup and engine test window (issues #5 onwards) opens with
+// --utility, beside the frame. The window shows first; the audio device
+// opens after it, one driver per message-loop turn (issue #8), and the log
+// records the startup timings (window shown / painted, each open attempt,
+// device opened) in ms after process start.
 //
 // Command line (for diagnostics and automated smoke runs):
+//   --utility            also open the utility window (device setup, diagnostics, engine tests)
+//   --size=<w>x<h>       the frame's size (default 1920x1080)
+//   --view=scenes        start on SCENES (default INSTRUMENT; TAB switches)
+//   --bottom=<px>        the bottom row's height: 64, 220 (default) or 400
+//   --no-visuals         the visuals off (the column grows up to 2400 px)
+//   --no-opengl          draw with the software renderer (for comparison)
+//   --snapshot=<file>    1.5 s after start, render the frame into a PNG
+//   --measure-frames=<s> 2 s after start, time the frame loop for s seconds repainting what
+//                        changed, then s seconds repainting everything; logged
 //   --settings=<file>    device settings file (default %APPDATA%/pun.ktu.red.3/audio-device.xml);
 //                        the log goes next to it (pun.ktu.red.3.log)
 //   --driver=<type>      offer only this driver type, e.g. "Windows Audio", and ignore saved settings
@@ -22,6 +33,8 @@
 //                        (default %APPDATA%/pun.ktu.red.3/recent-clips)
 
 #include "DeviceSetupComponent.h"
+#include "ui/FrameComponent.h"
+#include "ui/Theme.h"
 
 #include <pun/engine/engine.hpp>
 #include <pun/platform/audio_device_adapter.hpp>
@@ -35,6 +48,7 @@
 #include <pun/platform/recent_sounds.hpp>
 #include <pun/platform/take_library.hpp>
 #include <pun/platform/test_tone.hpp>
+#include <pun/ui/view_model.hpp>
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
@@ -46,6 +60,7 @@
 #endif
 #include <windows.h>
 
+#include <algorithm>
 #include <memory>
 
 namespace pun::app {
@@ -96,19 +111,47 @@ juce::String describe(const platform::DeviceStatus& s)
     return text;
 }
 
-class MainWindow final : public juce::DocumentWindow {
+// The main window: the screen frame (issue #76), drawn through OpenGL.
+class FrameWindow final : public juce::DocumentWindow {
 public:
-    MainWindow(const juce::String& name, engine::Engine& engine, platform::AudioDeviceAdapter& adapter,
-               platform::InputManager& inputs, platform::TakeLibrary* library,
-               platform::RecentSounds* recent, platform::ClipLibrary* clips, std::function<void()> on_first_paint)
-        : juce::DocumentWindow(name,
+    FrameWindow(const juce::String& name, ui::ViewModel& model, FrameComponent::Options options, int width,
+                int height)
+        : juce::DocumentWindow(name, theme::background, juce::DocumentWindow::allButtons)
+    {
+        setUsingNativeTitleBar(true);
+        content_ = new FrameComponent(model, options);
+        content_->setSize(width, height);
+        setContentOwned(content_, true);
+        setResizable(true, false);
+        centreWithSize(getWidth(), getHeight());
+        setVisible(true);
+        content_->grabKeyboardFocus();
+    }
+
+    void closeButtonPressed() override { juce::JUCEApplication::getInstance()->systemRequestedQuit(); }
+
+    [[nodiscard]] FrameComponent& content() noexcept { return *content_; }
+
+private:
+    FrameComponent* content_ = nullptr; // owned by the window
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(FrameWindow)
+};
+
+// The utility window (issues #5, #6 onwards): device setup, diagnostics and
+// engine test controls, opened with --utility. Not product UI.
+class UtilityWindow final : public juce::DocumentWindow {
+public:
+    UtilityWindow(const juce::String& name, engine::Engine& engine, platform::AudioDeviceAdapter& adapter,
+                  platform::InputManager& inputs, platform::TakeLibrary* library, platform::RecentSounds* recent,
+                  platform::ClipLibrary* clips)
+        : juce::DocumentWindow(name + " UTILITY",
                                juce::Desktop::getInstance().getDefaultLookAndFeel().findColour(
                                    juce::ResizableWindow::backgroundColourId),
                                juce::DocumentWindow::allButtons)
     {
         setUsingNativeTitleBar(true);
         content_ = new DeviceSetupComponent(engine, adapter, inputs, library, recent, clips);
-        content_->on_first_paint = std::move(on_first_paint);
         setContentOwned(content_, false);
         setResizable(true, true);
         centreWithSize(1180, 1498);
@@ -116,6 +159,7 @@ public:
         content_->grabKeyboardFocus();
     }
 
+    // Closing the utility window quits, as before (it is the engine test bench).
     void closeButtonPressed() override { juce::JUCEApplication::getInstance()->systemRequestedQuit(); }
 
     [[nodiscard]] DeviceSetupComponent& content() noexcept { return *content_; }
@@ -123,7 +167,7 @@ public:
 private:
     DeviceSetupComponent* content_ = nullptr; // owned by the window
 
-    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(MainWindow)
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(UtilityWindow)
 };
 
 class Application final : public juce::JUCEApplication {
@@ -228,20 +272,83 @@ public:
             [engine = engine_.get()](const engine::Command& c) { return engine->push_command(c); },
             load_mapping(mapping_file));
 
-        main_window_ = std::make_unique<MainWindow>(getApplicationName(), *engine_, *adapter_, *inputs_, library_.get(),
-                                                    recent_.get(), clips_.get(),
-                                                    [] { log("window painted at " + since_start()); });
-        log("window shown at " + since_start());
+        // The view model (issue #76): the engine event queue's single
+        // consumer, and the screens' way to send commands. It sends them on
+        // this thread, like the input manager.
+        view_model_ = std::make_unique<ui::ViewModel>(
+            *engine_, [engine = engine_.get()](const engine::Command& c) { return engine->push_command(c); });
 
+        // The screen frame (issue #76).
+        FrameComponent::Options frame_options;
+        frame_options.view = args.getValueForOption("--view") == "scenes" ? ui::View::scenes : ui::View::instrument;
+        frame_options.visuals = !args.containsOption("--no-visuals");
+        frame_options.opengl = !args.containsOption("--no-opengl");
+        const int bottom = args.getValueForOption("--bottom").getIntValue();
+        frame_options.bottom = bottom == 64    ? ui::BottomHeight::folded
+                               : bottom == 400 ? ui::BottomHeight::grown
+                                               : ui::BottomHeight::normal;
+        int width = 1920;
+        int height = 1080;
+        if (const auto size = juce::StringArray::fromTokens(args.getValueForOption("--size"), "x", ""); size.size() == 2) {
+            width = std::max(320, size[0].getIntValue());
+            height = std::max(240, size[1].getIntValue());
+        }
+        main_window_ = std::make_unique<FrameWindow>(getApplicationName(), *view_model_, frame_options, width, height);
+        auto& frame = main_window_->content();
+        frame.on_first_paint = [] { log("window painted at " + since_start()); };
+        frame.on_tick = [this](double now) { adapter_->poll(now); };
+        log("window shown at " + since_start() + " (" + juce::String(frame.getWidth()) + "x"
+            + juce::String(frame.getHeight()) + ", type " + theme::type_family() + ", logo " + theme::logo_family()
+            + ")");
+
+        // The utility window (--utility): the old device setup and engine test
+        // window, fed with the events the view model drains.
+        if (args.containsOption("--utility")) {
+            utility_window_ = std::make_unique<UtilityWindow>(getApplicationName(), *engine_, *adapter_, *inputs_,
+                                                              library_.get(), recent_.get(), clips_.get());
+            view_model_->set_event_tap([this](const engine::Event& e) {
+                if (utility_window_ != nullptr) {
+                    utility_window_->content().handle_event(e);
+                }
+            });
+            log("utility window shown at " + since_start());
+        }
+
+        // The instrument keys play wherever focus is in either window: one
+        // keyboard source per window (the mapping is by key, not by source).
         inputs_->register_factory("keyboard", [this] {
             return std::make_unique<platform::ComputerKeyboardSource>(main_window_.get());
+        });
+        inputs_->register_factory("keyboard-utility", [this] {
+            return std::make_unique<platform::ComputerKeyboardSource>(utility_window_.get());
         });
         inputs_->register_factory("midi", [this] {
             return std::make_unique<platform::MidiInputSource>(
                 std::make_unique<platform::DeviceManagerMidi>(adapter_->manager()));
         });
         keyboard_ = inputs_->add_source("keyboard");
+        if (utility_window_ != nullptr) {
+            (void)inputs_->add_source("keyboard-utility");
+        }
         (void)inputs_->add_source("midi");
+
+        if (const auto snapshot = args.getValueForOption("--snapshot"); snapshot.isNotEmpty()) {
+            const auto file = juce::File::getCurrentWorkingDirectory().getChildFile(snapshot);
+            juce::Timer::callAfterDelay(1500, [this, file] {
+                if (main_window_ != nullptr) {
+                    log((main_window_->content().save_snapshot(file) ? "snapshot written to "
+                                                                     : "could not write the snapshot to ")
+                        + file.getFullPathName());
+                }
+            });
+        }
+        if (const double seconds = args.getValueForOption("--measure-frames").getDoubleValue(); seconds > 0.0) {
+            juce::Timer::callAfterDelay(2000, [this, seconds] {
+                if (main_window_ != nullptr) {
+                    main_window_->content().measure_frames(seconds, [](const juce::String& line) { log(line); });
+                }
+            });
+        }
         log(saved != nullptr
                 ? "opening saved device settings from " + settings_->file().getFullPathName()
                 : juce::String("no saved device settings: trying ASIO, WASAPI exclusive, WASAPI shared"));
@@ -268,7 +375,12 @@ public:
         save_settings();
         inputs_.reset();      // stops the sources (key listener, MIDI callback) and releases held notes
         keyboard_ = nullptr;
+        if (view_model_ != nullptr) {
+            view_model_->set_event_tap({});
+        }
+        utility_window_.reset();
         main_window_.reset(); // stops draining events
+        view_model_.reset();
         adapter_.reset();     // closes the device: no more callbacks
         engine_.reset();
         if (library_ != nullptr) {
@@ -349,11 +461,11 @@ private:
             log(now);
             last_logged_status_ = now;
         }
-        if (main_window_ != nullptr) {
-            main_window_->content().refresh_status();
+        if (utility_window_ != nullptr) {
+            utility_window_->content().refresh_status();
             // While opening, the next attempt may block the message thread for
             // seconds (an absent ASIO driver): show what it is trying first.
-            if (auto* peer = main_window_->getPeer(); peer != nullptr && adapter_->opening()) {
+            if (auto* peer = utility_window_->getPeer(); peer != nullptr && adapter_->opening()) {
                 peer->performAnyPendingRepaintsNow();
             }
         }
@@ -375,18 +487,26 @@ private:
 
     void log_summary()
     {
-        const auto& r = main_window_->content().readout();
-        juce::String levels;
-        for (std::size_t c = 0; c < 4; ++c) {
-            levels << (c > 0 ? ", " : "") << juce::String(r.input_max[c], 4);
+        const auto& s = view_model_->state();
+        juce::String line;
+        line << "summary: callbacks=" << static_cast<juce::int64>(adapter_->callbacks())
+             << " prepares=" << static_cast<juce::int64>(adapter_->prepares())
+             << " view_model_events=" << static_cast<juce::int64>(s.events)
+             << " cpu_last=" << juce::String(100.0 * s.cpu.last, 2) << "% cpu_worst_1s="
+             << juce::String(100.0 * s.cpu.worst, 2) << "% voices=" << static_cast<int>(s.cpu.voices)
+             << " dropped_events=" << static_cast<juce::int64>(engine_->dropped_events());
+        if (utility_window_ != nullptr) {
+            const auto& r = utility_window_->content().readout();
+            juce::String levels;
+            for (std::size_t c = 0; c < 4; ++c) {
+                levels << (c > 0 ? ", " : "") << juce::String(r.input_max[c], 4);
+            }
+            line << " | utility: cpu_events=" << static_cast<juce::int64>(r.cpu_events)
+                 << " cpu_peak=" << juce::String(100.0 * r.cpu_peak_ever, 2)
+                 << "% input_events=" << static_cast<juce::int64>(r.input_events)
+                 << " input_peak_max[0..3]=" << levels << " voices_max=" << static_cast<int>(r.voices_max);
         }
-        log("summary: callbacks=" + juce::String(static_cast<juce::int64>(adapter_->callbacks()))
-            + " prepares=" + juce::String(static_cast<juce::int64>(adapter_->prepares()))
-            + " cpu_events=" + juce::String(static_cast<juce::int64>(r.cpu_events))
-            + " cpu_last=" + juce::String(100.0 * r.cpu_last, 2) + "% cpu_peak=" + juce::String(100.0 * r.cpu_peak_ever, 2)
-            + "% input_events=" + juce::String(static_cast<juce::int64>(r.input_events))
-            + " input_peak_max[0..3]=" + levels + " voices_max=" + juce::String(static_cast<int>(r.voices_max))
-            + " dropped_events=" + juce::String(static_cast<juce::int64>(engine_->dropped_events())));
+        log(line);
         const auto in = inputs_->stats();
         juce::String input_line;
         input_line << "inputs: events=" << static_cast<juce::int64>(in.events)
@@ -414,7 +534,9 @@ private:
     std::unique_ptr<platform::TakeLibrary> library_; // outlives the engine (its take sink)
     std::unique_ptr<engine::Engine> engine_;
     std::unique_ptr<platform::AudioDeviceAdapter> adapter_;
-    std::unique_ptr<MainWindow> main_window_;
+    std::unique_ptr<ui::ViewModel> view_model_;       // the engine event queue's single consumer (issue #76)
+    std::unique_ptr<FrameWindow> main_window_;
+    std::unique_ptr<UtilityWindow> utility_window_;   // --utility only
     std::unique_ptr<platform::InputManager> inputs_; // destroyed first (see shutdown)
     platform::InputSource* keyboard_ = nullptr;      // owned by inputs_
     juce::String last_logged_status_;

@@ -1,0 +1,304 @@
+#include <pun/ui/view_state.hpp>
+
+#include <algorithm>
+#include <cmath>
+
+namespace pun::ui {
+
+namespace {
+
+void hold_peak(std::array<float, 2>& shown, float left, float right) noexcept
+{
+    shown[0] = std::max(shown[0], left);
+    shown[1] = std::max(shown[1], right);
+}
+
+TrackView* track_of(ViewState& state, std::uint32_t track) noexcept
+{
+    return track < max_tracks ? &state.tracks[track] : nullptr;
+}
+
+std::uint32_t fold_meter(ViewState& state, const engine::MeterEvent& m) noexcept
+{
+    auto& master = state.master;
+    if (m.is_main()) {
+        if (m.is_compressor_gr()) {
+            master.comp_gr_db = m.left;
+            return dirty_master;
+        }
+        if (m.is_limiter_gr()) {
+            master.limit_gr_db = m.left;
+            return dirty_master;
+        }
+        if (m.is_clip()) {
+            const bool was = master.clip;
+            master.clip = true;
+            return was ? dirty_none : dirty_master;
+        }
+        hold_peak(master.peak, m.left, m.right);
+        if ((m.left > 1.0f || m.right > 1.0f) && !master.clip) {
+            master.clip = true;
+            return dirty_meters | dirty_master;
+        }
+        return dirty_meters;
+    }
+    if (m.is_return()) {
+        hold_peak(master.return_peak[m.return_index()], m.left, m.right);
+        return dirty_meters;
+    }
+    if (m.is_cue()) {
+        hold_peak(master.cue_peak, m.left, m.right);
+        return dirty_meters;
+    }
+    auto* t = track_of(state, m.channel);
+    if (t == nullptr) {
+        return dirty_none;
+    }
+    if (m.is_compressor_gr()) {
+        t->comp_gr_db = m.left;
+        return dirty_meters;
+    }
+    if (m.slot == engine::MeterEvent::channel_output) {
+        hold_peak(t->out_peak, m.left, m.right);
+        return dirty_meters;
+    }
+    return dirty_none; // FX slot meters: the TRACK FX tab adds them
+}
+
+} // namespace
+
+std::uint32_t fold_event(ViewState& state, const engine::Event& e) noexcept
+{
+    ++state.events;
+    switch (e.type) {
+    case engine::EventType::cpu_load: {
+        const float load = e.payload.cpu_load.load;
+        state.cpu.last = load;
+        state.cpu.window_worst = std::max(state.cpu.window_worst, load);
+        return dirty_none; // shown once a second (ViewModel rolls the window)
+    }
+    case engine::EventType::voice_count:
+        if (state.cpu.voices == e.payload.voice_count.active_voices) {
+            return dirty_none;
+        }
+        state.cpu.voices = e.payload.voice_count.active_voices;
+        return dirty_cpu;
+    case engine::EventType::playhead:
+        state.transport.song_beats = e.payload.playhead.beat_position;
+        return dirty_none; // the bar.beat readout moves on beat events
+    case engine::EventType::transport: {
+        const auto& t = e.payload.transport;
+        state.transport.playing = t.playing;
+        state.transport.armed = t.armed;
+        state.transport.tempo_bpm = t.tempo_bpm;
+        state.transport.beats_per_bar = t.beats_per_bar;
+        return dirty_transport;
+    }
+    case engine::EventType::beat: {
+        const auto& b = e.payload.beat;
+        state.transport.bar = b.bar;
+        state.transport.beat = b.beat;
+        state.transport.beats_per_bar = b.beats_per_bar;
+        return dirty_transport;
+    }
+    case engine::EventType::input_level:
+        return dirty_none; // the inputs' own meters come with SOUND IN
+    case engine::EventType::track_level: {
+        auto* t = track_of(state, e.payload.track_level.track);
+        if (t == nullptr) {
+            return dirty_none;
+        }
+        hold_peak(t->source_peak, e.payload.track_level.left, e.payload.track_level.right);
+        return dirty_meters;
+    }
+    case engine::EventType::meter:
+        return fold_meter(state, e.payload.meter);
+    case engine::EventType::key: {
+        const auto& k = e.payload.key;
+        auto* t = track_of(state, k.track);
+        if (t == nullptr || k.sound != 0) {
+            return dirty_none;
+        }
+        t->root_note = k.root_note;
+        t->root_origin = k.origin;
+        t->key_analyzing = k.analyzing;
+        t->key_detected = k.detected;
+        return dirty_tracks;
+    }
+    case engine::EventType::root_set:
+    case engine::EventType::key_not_cached:
+    case engine::EventType::voice_position:
+    case engine::EventType::midi_fx_step:
+        return dirty_none; // for the blocks that show them
+    case engine::EventType::take_armed: {
+        const auto& a = e.payload.take_armed;
+        auto* t = track_of(state, a.track);
+        if (t == nullptr) {
+            return dirty_none;
+        }
+        t->take_armed = a.armed;
+        t->take_beats_left = a.beats_left;
+        t->take_bars = a.bars;
+        return dirty_tracks;
+    }
+    case engine::EventType::take: {
+        const auto& r = e.payload.take;
+        auto* t = track_of(state, r.track);
+        if (t == nullptr) {
+            return dirty_none;
+        }
+        t->take_armed = false;
+        if (r.result == engine::TakeResult::kept) {
+            ++t->takes_kept;
+            t->has_sound = true;
+        }
+        return dirty_tracks;
+    }
+    case engine::EventType::clip_note: {
+        return dirty_none; // `sounding` comes with clip_step
+    }
+    case engine::EventType::clip_step: {
+        const auto& s = e.payload.clip_step;
+        auto* t = track_of(state, s.track);
+        if (t == nullptr) {
+            return dirty_none;
+        }
+        t->clip_playing = s.playing;
+        t->step = s.playing ? s.step : 0;
+        t->steps = s.steps;
+        t->sounding = s.sounding;
+        if (s.playing) {
+            t->clip = s.clip;
+        }
+        return dirty_tracks;
+    }
+    case engine::EventType::clip_launch: {
+        const auto& l = e.payload.clip_launch;
+        auto* t = track_of(state, l.track);
+        if (t == nullptr) {
+            return dirty_none;
+        }
+        switch (l.kind) {
+        case engine::ClipLaunchKind::pending:
+            t->launch_pending = true;
+            t->stop_pending = l.clip == 0;
+            t->pending_clip = l.clip;
+            break;
+        case engine::ClipLaunchKind::started:
+            t->clip = l.clip;
+            t->launch_pending = false;
+            t->stop_pending = false;
+            break;
+        case engine::ClipLaunchKind::stopped:
+            if (t->stop_pending) {
+                t->launch_pending = false;
+                t->stop_pending = false;
+            }
+            if (t->clip == l.clip) {
+                t->clip = 0;
+                t->clip_playing = false;
+            }
+            break;
+        case engine::ClipLaunchKind::cancelled:
+            t->launch_pending = false;
+            t->stop_pending = false;
+            break;
+        }
+        return dirty_tracks;
+    }
+    case engine::EventType::rec_armed: {
+        const auto& r = e.payload.rec;
+        auto* t = track_of(state, r.track);
+        if (t == nullptr) {
+            return dirty_none;
+        }
+        t->rec_armed = r.armed;
+        t->rec_stopping = r.armed && r.stopping;
+        t->rec_beats_left = r.beats_left;
+        return dirty_tracks;
+    }
+    case engine::EventType::rec_started:
+    case engine::EventType::rec_stopped: {
+        auto* t = track_of(state, e.payload.rec.track);
+        if (t == nullptr) {
+            return dirty_none;
+        }
+        t->recording = e.type == engine::EventType::rec_started;
+        return dirty_tracks;
+    }
+    case engine::EventType::scene_launch: {
+        const auto& l = e.payload.scene_launch;
+        auto& s = state.scene;
+        switch (l.kind) {
+        case engine::ClipLaunchKind::pending:
+            s.launch_pending = true;
+            s.stop_all_pending = l.scene == 0;
+            s.pending = l.scene;
+            break;
+        case engine::ClipLaunchKind::started:
+            s.playing = l.scene;
+            if (s.pending == l.scene) {
+                s.launch_pending = false;
+                s.pending = 0;
+            }
+            break;
+        case engine::ClipLaunchKind::stopped:
+            if (s.playing == l.scene) {
+                s.playing = 0;
+            }
+            if (s.stop_all_pending) {
+                s.launch_pending = false;
+                s.stop_all_pending = false;
+            }
+            break;
+        case engine::ClipLaunchKind::cancelled:
+            if (s.pending == l.scene) {
+                s.launch_pending = false;
+                s.stop_all_pending = false;
+                s.pending = 0;
+            }
+            break;
+        }
+        return dirty_scenes;
+    }
+    case engine::EventType::scene_position: {
+        const auto& p = e.payload.scene_position;
+        auto& s = state.scene;
+        s.playing = p.scene;
+        s.bar = p.bar;
+        s.bars = p.bars;
+        s.pass = p.pass;
+        s.repeats = p.repeats;
+        s.then_scene = p.then_scene;
+        return dirty_scenes;
+    }
+    }
+    return dirty_none;
+}
+
+std::uint32_t decay_meters(ViewState& state, double seconds) noexcept
+{
+    const float factor = static_cast<float>(std::pow(10.0, -meter_fall_db_per_second * seconds / 20.0));
+    constexpr float floor = 1.0e-4f; // -80 dB: gone
+    bool showing = false; // something moved (falling, or the last step to 0)
+    const auto fall = [&](std::array<float, 2>& level) {
+        for (float& v : level) {
+            if (v == 0.0f) {
+                continue;
+            }
+            showing = true;
+            v = v * factor < floor ? 0.0f : v * factor;
+        }
+    };
+    for (auto& t : state.tracks) {
+        fall(t.out_peak);
+        fall(t.source_peak);
+    }
+    fall(state.master.peak);
+    fall(state.master.return_peak[0]);
+    fall(state.master.return_peak[1]);
+    fall(state.master.cue_peak);
+    return showing ? dirty_meters : dirty_none;
+}
+
+} // namespace pun::ui

@@ -18,7 +18,9 @@
 // blinking while pending, issue #33), with its step and sounding notes
 // (issue #32), and + ADD LAST (issue #35), and a step grid of the current
 // clip with undo / redo (issue #37), and KEEP and RECENT CLIPS (issue #38).
-// Message thread only; it drains the engine's events.
+// Message thread only. It no longer drains the engine's events itself: the
+// app's view model does (the queue's single consumer) and passes each one
+// to handle_event() (issue #76). The app polls the device adapter.
 
 #include <pun/engine/engine.hpp>
 #include <pun/platform/audio_device_adapter.hpp>
@@ -137,9 +139,11 @@ public:
     // Shows the adapter's status now (the device changed, or opening moved on).
     void refresh_status() { update_status(); }
 
+    // One engine event, in queue order (from the view model's event tap).
+    void handle_event(const engine::Event& e);
+
 private:
     void timerCallback() override;
-    void drain_events();
     void update_status();
     void update_play_text();
     void apply_shape();

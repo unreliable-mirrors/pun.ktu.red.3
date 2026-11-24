@@ -1,0 +1,90 @@
+#pragma once
+
+// The screen frame (ADR 0048, 0070, 0074, 0076; issue #76): where each block
+// sits for a window size. Plain integer maths, no JUCE, so it is unit
+// tested; the app's frame component only applies the rectangles.
+//
+//   top bar             48 px, full width
+//   centre row          LEFT VISUALS | CENTRE COLUMN | RIGHT VISUALS
+//                       visuals 12.5% each (exactly, 0076), the column 75%
+//                       within 1200..1600 px. Above 1600 px of column the
+//                       column stays 1600 and centred; the space left over
+//                       is an empty gutter between it and the visuals.
+//                       The visuals switch off where the column would be
+//                       under 1200 px (below a 1600 px window), or when
+//                       turned off: the column then fills the width, up to
+//                       2400 px, centred.
+//   bottom row          64 / 220 / 400 px, full width: the F1-F4 switcher
+//                       on the left, the shown tab's content after it.
+//
+// Inside the column (starting values, revisited per block, 0048):
+//   INSTRUMENT          TRACKS row, MIDI FX row (72, 0059), SOUND (the rest)
+//   SCENES              TRACKS row, the STOP row (44, 0074), the scene grid
+
+#include <array>
+#include <cstddef>
+
+namespace pun::ui {
+
+struct Rect {
+    int x = 0;
+    int y = 0;
+    int w = 0;
+    int h = 0;
+
+    [[nodiscard]] constexpr int right() const noexcept { return x + w; }
+    [[nodiscard]] constexpr int bottom() const noexcept { return y + h; }
+    [[nodiscard]] constexpr bool empty() const noexcept { return w <= 0 || h <= 0; }
+    friend constexpr bool operator==(const Rect&, const Rect&) = default;
+};
+
+enum class View { instrument, scenes };
+
+// The bottom row's three heights (0048).
+enum class BottomHeight : int { folded = 64, normal = 220, grown = 400 };
+
+namespace frame {
+inline constexpr int top_bar_height = 48;
+inline constexpr int column_min = 1200;          // below this the visuals switch off
+inline constexpr int column_max = 1600;          // with visuals
+inline constexpr int column_max_no_visuals = 2400;
+inline constexpr int visuals_divisor = 8;        // 12.5% each side
+inline constexpr int tracks_row_height = 88;     // 80 px cells (0052) + the 8 px position bar
+inline constexpr int midi_fx_row_height = 72;    // 0059
+inline constexpr int stop_row_height = 44;       // the ■ STOP tiles (0074)
+inline constexpr int switcher_width = 184;       // four 44 px tiles side by side, at 64
+inline constexpr int tab_tile = 44;              // the smallest pressable size (0019, 0070)
+inline constexpr int tab_gap = 2;
+} // namespace frame
+
+struct FrameOptions {
+    int width = 1920;
+    int height = 1080;
+    bool visuals = true; // the VIS switch (0076); off also without a GPU
+    View view = View::instrument;
+    BottomHeight bottom = BottomHeight::normal;
+};
+
+struct FrameLayout {
+    Rect top_bar;
+    Rect left_visuals;  // empty when the visuals are off
+    Rect column;
+    Rect right_visuals; // empty when the visuals are off
+    Rect bottom_row;
+    Rect switcher;
+    std::array<Rect, 4> tabs{}; // F1-F4: CONTEXT, TRACK FX, MODULATORS, MASTER
+    Rect bottom_content;
+    bool visuals_on = false;
+
+    // Column blocks. INSTRUMENT: tracks_row, midi_fx_row, sound.
+    // SCENES: tracks_row, stop_row, scene_grid. The other view's are empty.
+    Rect tracks_row;
+    Rect midi_fx_row;
+    Rect sound;
+    Rect stop_row;
+    Rect scene_grid;
+};
+
+[[nodiscard]] FrameLayout layout_frame(const FrameOptions& options) noexcept;
+
+} // namespace pun::ui

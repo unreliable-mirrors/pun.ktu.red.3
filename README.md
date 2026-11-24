@@ -23,7 +23,7 @@ The `debug-asan` preset builds the engine and tests only (no JUCE) with AddressS
 
 ## Audio devices and ASIO
 
-The app opens a device setup and diagnostics window (driver type, devices, rate, buffer size, input and output channels, reported latency, engine CPU load, an input meter, MIDI inputs and what the keyboard plays). Without saved settings it tries ASIO, then WASAPI exclusive, then WASAPI shared; what you pick is saved in `%APPDATA%\pun.ktu.red.3\audio-device.xml`, with a log next to it (`pun.ktu.red.3.log`). Diagnostic options: `--settings=<file>`, `--driver=<type>` (e.g. `"--driver=Windows Audio"`), `--mapping=<file>`, `--write-default-mapping=<file>`, `--play-test-note`, `--quit-after=<seconds>`.
+The app opens on the screen frame (ADR 0048, drawn through OpenGL; its blocks are placeholders for now). Start it with `--utility` to also open the device setup and diagnostics window (driver type, devices, rate, buffer size, input and output channels, reported latency, engine CPU load, an input meter, MIDI inputs and what the keyboard plays). Without saved settings it tries ASIO, then WASAPI exclusive, then WASAPI shared; what you pick is saved in `%APPDATA%\pun.ktu.red.3\audio-device.xml`, with a log next to it (`pun.ktu.red.3.log`). Diagnostic options: `--settings=<file>`, `--driver=<type>` (e.g. `"--driver=Windows Audio"`), `--mapping=<file>`, `--write-default-mapping=<file>`, `--play-test-note`, `--quit-after=<seconds>`, and for the frame `--size=<w>x<h>`, `--view=scenes`, `--bottom=64|220|400`, `--no-visuals`, `--no-opengl`, `--snapshot=<png>`, `--measure-frames=<seconds>` (ADR 0101).
 
 ## Playing
 

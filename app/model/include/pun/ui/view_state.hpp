@@ -1,0 +1,122 @@
+#pragma once
+
+// The view model's state (issue #76): plain structs the screens read, folded
+// from the engine's events and a few polled values. No JUCE, no engine
+// object: fold_event() is a pure function of the state and one event, so
+// it is unit tested. It grows with the blocks; for now it covers what the
+// first blocks need (meters, clips and launches, REC and STOP, transport
+// and grid, key, CPU, MAIN, scenes).
+
+#include <pun/engine/event.hpp>
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+
+namespace pun::ui {
+
+inline constexpr std::size_t max_tracks = 16; // ADR 0052: up to 16 tracks
+
+struct TrackView {
+    std::array<float, 2> out_peak{};    // channel output (after Level / Pan / MUTE), decaying display level
+    std::array<float, 2> source_peak{}; // the live source's level, decaying
+    float comp_gr_db = 0.0f;            // the track compressor's gain reduction
+    // The clip (0065): what plays, its step, and a pending launch or stop.
+    std::uint32_t clip = 0;             // ClipId playing (0: none)
+    bool clip_playing = false;
+    std::uint16_t step = 0;
+    std::uint16_t steps = 0;
+    std::uint8_t sounding = 0;          // clip notes sounding now
+    bool launch_pending = false;
+    bool stop_pending = false;
+    std::uint32_t pending_clip = 0;
+    // ● REC (0056) and STOP (0021).
+    bool rec_armed = false;
+    bool rec_stopping = false;          // armed to stop at the bar line
+    bool recording = false;
+    std::uint32_t rec_beats_left = 0;
+    bool take_armed = false;
+    std::uint32_t take_beats_left = 0;
+    std::uint32_t take_bars = 0;
+    std::uint32_t takes_kept = 0;       // counts kept takes (a sound loaded)
+    // The key of sound A (0025).
+    std::uint8_t root_note = 60;
+    engine::RootOrigin root_origin = engine::RootOrigin::given;
+    bool key_analyzing = false;
+    bool key_detected = false;
+    // Polled (not an event): the track has a sound playing.
+    bool has_sound = false;
+};
+
+struct TransportView {
+    bool playing = false;
+    bool armed = false;               // PLAY pressed, waiting for the bar line
+    double tempo_bpm = 120.0;
+    std::uint32_t beats_per_bar = 4;
+    std::uint32_t bar = 0;            // the grid's last beat event (0-based)
+    std::uint32_t beat = 0;
+    double song_beats = 0.0;          // transport position in beats (playhead events)
+};
+
+struct MasterView {
+    std::array<float, 2> peak{};      // MAIN after the fader, decaying
+    bool clip = false;                // CLIP latch (0066): lit until tapped
+    float comp_gr_db = 0.0f;
+    float limit_gr_db = 0.0f;
+    std::array<std::array<float, 2>, 2> return_peak{}; // returns A and B
+    std::array<float, 2> cue_peak{};
+};
+
+struct CpuView {
+    float last = 0.0f;                // the last block's load (1.0: the deadline)
+    float window_worst = 0.0f;        // the worst of the second running now
+    float worst = 0.0f;               // the worst of the last full second (0070's readout)
+    std::uint32_t voices = 0;
+    std::uint64_t dropped_events = 0; // polled
+};
+
+struct SceneView {
+    std::uint32_t playing = 0;        // SceneId (0: none)
+    std::uint32_t pending = 0;        // SceneId pending (see stop_all_pending)
+    bool launch_pending = false;
+    bool stop_all_pending = false;
+    std::uint16_t bar = 0;
+    std::uint16_t bars = 0;
+    std::uint8_t pass = 0;
+    std::uint8_t repeats = 0;
+    std::uint32_t then_scene = 0;
+};
+
+struct ViewState {
+    std::array<TrackView, max_tracks> tracks{};
+    std::size_t track_count = 0;      // polled
+    std::size_t selected = 0;         // polled
+    TransportView transport;
+    MasterView master;
+    CpuView cpu;
+    SceneView scene;
+    std::uint64_t events = 0;         // events folded so far
+};
+
+// What an event (or a poll) changed, for repainting only what shows it.
+enum Dirty : std::uint32_t {
+    dirty_none = 0,
+    dirty_transport = 1u << 0, // transport, grid, tempo
+    dirty_meters = 1u << 1,    // levels that move continuously
+    dirty_tracks = 1u << 2,    // clip, launch, REC, STOP, key, sound state
+    dirty_cpu = 1u << 3,
+    dirty_scenes = 1u << 4,
+    dirty_selection = 1u << 5,
+    dirty_master = 1u << 6,    // CLIP latch, GR
+};
+
+// Folds one engine event into the state. Meter peaks take the larger of
+// the event and the shown level (decay() brings them down).
+std::uint32_t fold_event(ViewState& state, const engine::Event& event) noexcept;
+
+// Meter fall-back over `seconds` (dB per second); dirty_meters while any
+// level still shows.
+inline constexpr float meter_fall_db_per_second = 24.0f;
+std::uint32_t decay_meters(ViewState& state, double seconds) noexcept;
+
+} // namespace pun::ui

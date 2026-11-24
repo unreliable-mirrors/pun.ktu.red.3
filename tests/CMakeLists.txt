@@ -182,6 +182,25 @@ if(TARGET platform)
     pun_discover_tests(tests_platform_fast fast SPLIT_RT_GUARD)
 endif()
 
+# UI model tests (issue #76): the frame layout, the switcher and the view
+# model (app/model). ui_model is JUCE-free but lives under app/, which the
+# engine isolation check keeps out of tests_fast, so it has its own
+# executable, built with the app. Same "fast" label and test-name prefix.
+if(TARGET ui_model)
+    add_executable(tests_app_fast
+        fast/frame_layout_test.cpp
+        fast/switcher_test.cpp
+        fast/view_model_test.cpp)
+    target_link_libraries(tests_app_fast PRIVATE ui_model engine_alloc_hook Catch2::Catch2WithMain)
+    target_include_directories(tests_app_fast PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    pun_target_defaults(tests_app_fast)
+    pun_precompile_tests(tests_app_fast)
+    catch_discover_tests(tests_app_fast
+        TEST_PREFIX "fast."
+        PROPERTIES LABELS fast
+        DISCOVERY_MODE PRE_TEST)
+endif()
+
 # Issue #65: the [rt-guard] test cases must carry both labels, or the daily
 # loop silently skips them (release -L fast) or finds none (debug -L rt-guard).
 add_test(NAME "fast.rt-guard tests carry both labels"

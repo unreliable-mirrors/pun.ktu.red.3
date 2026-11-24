@@ -1602,202 +1602,199 @@ void DeviceSetupComponent::resized()
     selector_.setBounds(area);
 }
 
-void DeviceSetupComponent::drain_events()
+// One engine event, in order: the app's view model drains the engine's queue
+// (its single consumer) and passes each event here (issue #76).
+void DeviceSetupComponent::handle_event(const engine::Event& e)
 {
-    engine::Event e{};
-    while (engine_.pop_event(e)) {
-        switch (e.type) {
-        case engine::EventType::input_level: {
-            const auto c = e.payload.input_level.channel;
-            if (c < EngineReadout::max_meter_channels) {
-                const float peak = e.payload.input_level.peak;
-                readout_.input_peak[c] = std::max(readout_.input_peak[c], peak);
-                readout_.input_max[c] = std::max(readout_.input_max[c], peak);
+    switch (e.type) {
+    case engine::EventType::input_level: {
+        const auto c = e.payload.input_level.channel;
+        if (c < EngineReadout::max_meter_channels) {
+            const float peak = e.payload.input_level.peak;
+            readout_.input_peak[c] = std::max(readout_.input_peak[c], peak);
+            readout_.input_max[c] = std::max(readout_.input_max[c], peak);
+        }
+        ++readout_.input_events;
+        break;
+    }
+    case engine::EventType::cpu_load: {
+        const float load = e.payload.cpu_load.load;
+        readout_.cpu_last = load;
+        readout_.cpu_peak_window = std::max(readout_.cpu_peak_window, load);
+        readout_.cpu_peak_ever = std::max(readout_.cpu_peak_ever, load);
+        ++readout_.cpu_events;
+        break;
+    }
+    case engine::EventType::voice_count:
+        readout_.voices = e.payload.voice_count.active_voices;
+        readout_.voices_max = std::max(readout_.voices_max, readout_.voices);
+        break;
+    case engine::EventType::track_level: {
+        const auto t = e.payload.track_level.track;
+        if (t < EngineReadout::max_tracks) {
+            auto& peak = readout_.track_peak[t];
+            peak[0] = std::max(peak[0], e.payload.track_level.left);
+            peak[1] = std::max(peak[1], e.payload.track_level.right);
+        }
+        break;
+    }
+    case engine::EventType::meter: { // issue #41
+        const auto& m = e.payload.meter;
+        if (m.is_main() && (m.is_compressor_gr() || m.is_limiter_gr() || m.is_clip())) { // issue #51
+            if (m.is_compressor_gr()) {
+                readout_.master_comp_gr = m.left;
+            } else if (m.is_limiter_gr()) {
+                readout_.limit_gr = m.left;
+            } else {
+                readout_.main_clip = true;
             }
-            ++readout_.input_events;
-            break;
-        }
-        case engine::EventType::cpu_load: {
-            const float load = e.payload.cpu_load.load;
-            readout_.cpu_last = load;
-            readout_.cpu_peak_window = std::max(readout_.cpu_peak_window, load);
-            readout_.cpu_peak_ever = std::max(readout_.cpu_peak_ever, load);
-            ++readout_.cpu_events;
-            break;
-        }
-        case engine::EventType::voice_count:
-            readout_.voices = e.payload.voice_count.active_voices;
-            readout_.voices_max = std::max(readout_.voices_max, readout_.voices);
-            break;
-        case engine::EventType::track_level: {
-            const auto t = e.payload.track_level.track;
-            if (t < EngineReadout::max_tracks) {
-                auto& peak = readout_.track_peak[t];
-                peak[0] = std::max(peak[0], e.payload.track_level.left);
-                peak[1] = std::max(peak[1], e.payload.track_level.right);
+        } else if (m.is_compressor_gr()) { // issue #47: dB of gain reduction, not a peak
+            if (m.channel < EngineReadout::max_tracks) {
+                readout_.comp_gr[m.channel] = m.left;
             }
-            break;
+        } else if (m.is_fx_slot()) { // issue #62: an FX slot's output
+            if (m.channel < EngineReadout::max_tracks && m.slot < 4) {
+                auto& peak = readout_.fx_peak[m.channel][m.slot];
+                peak[0] = std::max(peak[0], m.left);
+                peak[1] = std::max(peak[1], m.right);
+            }
+        } else if (m.is_return()) { // issue #48: after the Return level
+            auto& peak = readout_.return_peak[m.return_index()];
+            peak[0] = std::max(peak[0], m.left);
+            peak[1] = std::max(peak[1], m.right);
+        } else if (m.is_cue()) { // issue #52: the CUE output
+            readout_.cue_peak[0] = std::max(readout_.cue_peak[0], m.left);
+            readout_.cue_peak[1] = std::max(readout_.cue_peak[1], m.right);
+        } else if (m.is_main()) {
+            readout_.main_peak[0] = std::max(readout_.main_peak[0], m.left);
+            readout_.main_peak[1] = std::max(readout_.main_peak[1], m.right);
+            readout_.main_clip = readout_.main_clip || m.left > 1.0f || m.right > 1.0f;
+        } else if (m.channel < EngineReadout::max_tracks) {
+            auto& peak = readout_.out_peak[m.channel];
+            peak[0] = std::max(peak[0], m.left);
+            peak[1] = std::max(peak[1], m.right);
         }
-        case engine::EventType::meter: { // issue #41
-            const auto& m = e.payload.meter;
-            if (m.is_main() && (m.is_compressor_gr() || m.is_limiter_gr() || m.is_clip())) { // issue #51
-                if (m.is_compressor_gr()) {
-                    readout_.master_comp_gr = m.left;
-                } else if (m.is_limiter_gr()) {
-                    readout_.limit_gr = m.left;
+        break;
+    }
+    case engine::EventType::take_armed: {
+        const auto t = e.payload.take_armed.track;
+        if (t < EngineReadout::max_tracks) {
+            auto& take = readout_.take[t];
+            take.armed = e.payload.take_armed.armed;
+            take.beats_left = e.payload.take_armed.beats_left;
+            take.bars = e.payload.take_armed.bars;
+        }
+        break;
+    }
+    case engine::EventType::take: {
+        const auto& r = e.payload.take;
+        if (r.track < EngineReadout::max_tracks) {
+            auto& take = readout_.take[r.track];
+            switch (r.result) {
+            case engine::TakeResult::kept:
+                take.last = "KEPT " + juce::String(static_cast<int>(r.bars)) + " BARS";
+                if (r.padded_frames > 0) {
+                    take.last << " (padded " << juce::String(static_cast<double>(r.padded_frames) / engine_.sample_rate(), 2)
+                              << " s)";
+                }
+                if (r.sound == 1) {
+                    take_kept_into_b(r.track, engine_.last_take(r.track)); // STOP INTO B (issue #17)
                 } else {
-                    readout_.main_clip = true;
+                    take_kept(r.track);
                 }
-            } else if (m.is_compressor_gr()) { // issue #47: dB of gain reduction, not a peak
-                if (m.channel < EngineReadout::max_tracks) {
-                    readout_.comp_gr[m.channel] = m.left;
-                }
-            } else if (m.is_fx_slot()) { // issue #62: an FX slot's output
-                if (m.channel < EngineReadout::max_tracks && m.slot < 4) {
-                    auto& peak = readout_.fx_peak[m.channel][m.slot];
-                    peak[0] = std::max(peak[0], m.left);
-                    peak[1] = std::max(peak[1], m.right);
-                }
-            } else if (m.is_return()) { // issue #48: after the Return level
-                auto& peak = readout_.return_peak[m.return_index()];
-                peak[0] = std::max(peak[0], m.left);
-                peak[1] = std::max(peak[1], m.right);
-            } else if (m.is_cue()) { // issue #52: the CUE output
-                readout_.cue_peak[0] = std::max(readout_.cue_peak[0], m.left);
-                readout_.cue_peak[1] = std::max(readout_.cue_peak[1], m.right);
-            } else if (m.is_main()) {
-                readout_.main_peak[0] = std::max(readout_.main_peak[0], m.left);
-                readout_.main_peak[1] = std::max(readout_.main_peak[1], m.right);
-                readout_.main_clip = readout_.main_clip || m.left > 1.0f || m.right > 1.0f;
-            } else if (m.channel < EngineReadout::max_tracks) {
-                auto& peak = readout_.out_peak[m.channel];
-                peak[0] = std::max(peak[0], m.left);
-                peak[1] = std::max(peak[1], m.right);
+                break;
+            case engine::TakeResult::nothing_to_keep: take.last = "NOTHING TO KEEP"; break;
+            case engine::TakeResult::lost: take.last = "TAKE LOST"; break;
             }
-            break;
         }
-        case engine::EventType::take_armed: {
-            const auto t = e.payload.take_armed.track;
-            if (t < EngineReadout::max_tracks) {
-                auto& take = readout_.take[t];
-                take.armed = e.payload.take_armed.armed;
-                take.beats_left = e.payload.take_armed.beats_left;
-                take.bars = e.payload.take_armed.bars;
-            }
-            break;
+        break;
+    }
+    case engine::EventType::midi_fx_step: { // issue #55: the edited arp's step, as it plays
+        const auto& s = e.payload.midi_fx_step;
+        if (s.track == static_cast<std::uint8_t>(track_.getSelectedId() - 1) && s.slot == midi_fx_edit_slot_) {
+            static const char* const names[] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
+            arp_step_.setText(s.playing ? "STEP " + juce::String(s.step + 1) + "/" + juce::String(s.steps) + "  " +
+                                              names[s.pitch % 12] + juce::String(s.pitch / 12 - 2)
+                                        : juce::String("STOPPED"),
+                              juce::dontSendNotification);
         }
-        case engine::EventType::take: {
-            const auto& r = e.payload.take;
-            if (r.track < EngineReadout::max_tracks) {
-                auto& take = readout_.take[r.track];
-                switch (r.result) {
-                case engine::TakeResult::kept:
-                    take.last = "KEPT " + juce::String(static_cast<int>(r.bars)) + " BARS";
-                    if (r.padded_frames > 0) {
-                        take.last << " (padded " << juce::String(static_cast<double>(r.padded_frames) / engine_.sample_rate(), 2)
-                                  << " s)";
-                    }
-                    if (r.sound == 1) {
-                        take_kept_into_b(r.track, engine_.last_take(r.track)); // STOP INTO B (issue #17)
-                    } else {
-                        take_kept(r.track);
-                    }
-                    break;
-                case engine::TakeResult::nothing_to_keep: take.last = "NOTHING TO KEEP"; break;
-                case engine::TakeResult::lost: take.last = "TAKE LOST"; break;
-                }
-            }
-            break;
+        break;
+    }
+    case engine::EventType::clip_step: {
+        const auto& s = e.payload.clip_step;
+        if (s.track < EngineReadout::max_tracks) {
+            auto& clip = readout_.clip[s.track];
+            clip.playing = s.playing;
+            clip.step = s.step;
+            clip.steps = s.steps;
         }
-        case engine::EventType::midi_fx_step: { // issue #55: the edited arp's step, as it plays
-            const auto& s = e.payload.midi_fx_step;
-            if (s.track == static_cast<std::uint8_t>(track_.getSelectedId() - 1) && s.slot == midi_fx_edit_slot_) {
-                static const char* const names[] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
-                arp_step_.setText(s.playing ? "STEP " + juce::String(s.step + 1) + "/" + juce::String(s.steps) + "  " +
-                                                  names[s.pitch % 12] + juce::String(s.pitch / 12 - 2)
-                                            : juce::String("STOPPED"),
-                                  juce::dontSendNotification);
+        break;
+    }
+    case engine::EventType::clip_launch: {
+        const auto& l = e.payload.clip_launch;
+        if (l.track < EngineReadout::max_tracks) {
+            auto& clip = readout_.clip[l.track];
+            if (l.kind == engine::ClipLaunchKind::pending) {
+                clip.pending = true;
+                clip.pending_stop = l.clip == engine::no_clip;
+            } else if (l.kind != engine::ClipLaunchKind::stopped || clip.pending_stop) {
+                clip.pending = false; // started, cancelled, or the pending stop happened
             }
-            break;
         }
-        case engine::EventType::clip_step: {
-            const auto& s = e.payload.clip_step;
-            if (s.track < EngineReadout::max_tracks) {
-                auto& clip = readout_.clip[s.track];
-                clip.playing = s.playing;
-                clip.step = s.step;
-                clip.steps = s.steps;
-            }
-            break;
+        break;
+    }
+    case engine::EventType::clip_note: {
+        const auto& n = e.payload.clip_note;
+        if (n.track < EngineReadout::max_tracks) {
+            readout_.clip[n.track].sounding[n.pitch & 127] = n.on;
         }
-        case engine::EventType::clip_launch: {
-            const auto& l = e.payload.clip_launch;
-            if (l.track < EngineReadout::max_tracks) {
-                auto& clip = readout_.clip[l.track];
-                if (l.kind == engine::ClipLaunchKind::pending) {
-                    clip.pending = true;
-                    clip.pending_stop = l.clip == engine::no_clip;
-                } else if (l.kind != engine::ClipLaunchKind::stopped || clip.pending_stop) {
-                    clip.pending = false; // started, cancelled, or the pending stop happened
-                }
-            }
-            break;
+        break;
+    }
+    case engine::EventType::rec_armed:
+        if (e.payload.rec.track < EngineReadout::max_tracks) {
+            rec_beats_left_[e.payload.rec.track] = e.payload.rec.beats_left;
         }
-        case engine::EventType::clip_note: {
-            const auto& n = e.payload.clip_note;
-            if (n.track < EngineReadout::max_tracks) {
-                readout_.clip[n.track].sounding[n.pitch & 127] = n.on;
-            }
-            break;
+        break;
+    case engine::EventType::rec_started: // the readout polls rec_status()
+    case engine::EventType::rec_stopped:
+    case engine::EventType::playhead:
+    case engine::EventType::transport:
+    case engine::EventType::key_not_cached:
+    case engine::EventType::key:      // the readout polls key_status()
+    case engine::EventType::root_set: // ditto
+    case engine::EventType::beat:     // the readout polls grid_beat_position()
+        break;
+    case engine::EventType::voice_position: {
+        // Tape left (issue #23): collect a round, show it when complete.
+        const auto& p = e.payload.voice_position;
+        if (p.index == 0) {
+            tape_round_count_ = 0;
         }
-        case engine::EventType::rec_armed:
-            if (e.payload.rec.track < EngineReadout::max_tracks) {
-                rec_beats_left_[e.payload.rec.track] = e.payload.rec.beats_left;
-            }
-            break;
-        case engine::EventType::rec_started: // the readout polls rec_status()
-        case engine::EventType::rec_stopped:
-        case engine::EventType::playhead:
-        case engine::EventType::transport:
-        case engine::EventType::key_not_cached:
-        case engine::EventType::key:      // the readout polls key_status()
-        case engine::EventType::root_set: // ditto
-        case engine::EventType::beat:     // the readout polls grid_beat_position()
-            break;
-        case engine::EventType::voice_position: {
-            // Tape left (issue #23): collect a round, show it when complete.
-            const auto& p = e.payload.voice_position;
-            if (p.index == 0) {
-                tape_round_count_ = 0;
-            }
-            if (p.count > 0 && !p.is_b() && p.track() == instrument_ && // the selected track's notes (issue #29)
-                p.tape_left_ms != engine::VoicePositionEvent::no_tape &&
-                tape_round_count_ < tape_round_.size()) {
-                tape_round_[tape_round_count_++] = TapeLeft{p.note, p.tape_left_ms};
-            }
-            if (p.count == 0 || p.index + 1 == p.count) {
-                juce::String text;
-                for (std::size_t i = 0; i < tape_round_count_ && i < 8; ++i) {
-                    text << note_name(tape_round_[i].note) << " "
-                         << juce::String(tape_round_[i].ms / 1000.0, 2) << " s  ";
-                }
-                if (tape_round_count_ > 8) {
-                    text << "+" << static_cast<int>(tape_round_count_ - 8);
-                }
-                tape_text_ = text;
-                update_tape_text();
-            }
-            break;
+        if (p.count > 0 && !p.is_b() && p.track() == instrument_ && // the selected track's notes (issue #29)
+            p.tape_left_ms != engine::VoicePositionEvent::no_tape &&
+            tape_round_count_ < tape_round_.size()) {
+            tape_round_[tape_round_count_++] = TapeLeft{p.note, p.tape_left_ms};
         }
+        if (p.count == 0 || p.index + 1 == p.count) {
+            juce::String text;
+            for (std::size_t i = 0; i < tape_round_count_ && i < 8; ++i) {
+                text << note_name(tape_round_[i].note) << " "
+                     << juce::String(tape_round_[i].ms / 1000.0, 2) << " s  ";
+            }
+            if (tape_round_count_ > 8) {
+                text << "+" << static_cast<int>(tape_round_count_ - 8);
+            }
+            tape_text_ = text;
+            update_tape_text();
         }
+        break;
+    }
     }
 }
 
 void DeviceSetupComponent::timerCallback()
 {
     const double now = juce::Time::getMillisecondCounterHiRes();
-    adapter_.poll(now);
-    drain_events();
     // PANIC held for 1 s: HOLD (issue #53).
     if (panic_.isDown() && !panic_held_sent_ && now - panic_down_ms_ >= 1000.0) {
         panic_held_sent_ = true;

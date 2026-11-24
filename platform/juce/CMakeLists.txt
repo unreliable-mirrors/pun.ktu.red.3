@@ -23,6 +23,8 @@ target_link_libraries(juce_modules
         # Pulls in juce_audio_processors/juce_audio_formats/juce_gui_extra;
         # plugin hosting stays off (JUCE_PLUGINHOST_* default to 0, ADR 0007).
         juce::juce_audio_utils
+        # The UI is drawn through an OpenGL context (issue #76, ADR 0032).
+        juce::juce_opengl
         juce::juce_recommended_config_flags)
 
 # Link-time optimisation only for shipping builds (PUN_LTO, the dist preset;
