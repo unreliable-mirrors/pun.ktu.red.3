@@ -28,3 +28,4 @@ target_link_libraries(app PRIVATE
     engine_alloc_hook)
 
 pun_target_defaults(app)
+pun_precompile_juce(app)

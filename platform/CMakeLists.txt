@@ -27,3 +27,4 @@ target_link_libraries(platform
         juce_modules)
 
 pun_target_defaults(platform)
+pun_precompile_juce(platform)

@@ -42,6 +42,7 @@ target_include_directories(engine PUBLIC
     "${CMAKE_CURRENT_SOURCE_DIR}/include")
 
 pun_target_defaults(engine)
+pun_precompile_std(engine)
 
 # The pitch shifter (issue #9): Signalsmith Stretch, header-only, used only
 # in pitch_shifter.cpp (PRIVATE: its headers stay out of the engine's
