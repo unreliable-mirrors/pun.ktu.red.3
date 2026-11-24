@@ -244,8 +244,19 @@ private:
     juce::Slider trem_mix_{juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight};
     juce::ToggleButton trem_launch_{"On Launch"};
     juce::TextButton trem_restart_{"RESTART"};
-    void set_tremolo_param(std::size_t index, float value);
+    void set_edited_fx_param(std::size_t index, float value);
     void update_tremolo_controls();
+    // DISTORTION (issue #44): + ADD offers it too; this row edits the same
+    // slot when it holds a distortion: Drive, Tone, Type, Auto Gain, Output,
+    // Mix.
+    juce::Label dist_label_;
+    juce::Slider dist_drive_{juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight};
+    juce::Slider dist_tone_{juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight};
+    juce::ComboBox dist_type_;
+    juce::ToggleButton dist_auto_{"Auto Gain"};
+    juce::Slider dist_output_{juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight};
+    juce::Slider dist_mix_{juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight};
+    void update_distortion_controls();
 
     // Tempo and bar grid (issue #19).
     juce::Label tempo_label_;

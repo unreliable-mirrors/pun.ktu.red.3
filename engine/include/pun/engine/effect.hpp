@@ -35,7 +35,8 @@ enum class EffectType : std::uint8_t {
     none = 0,          // an empty slot
     pass_through = 1,  // the test effect (below)
     tremolo = 2,       // issue #43 (TremoloEffect below)
-    // Next issues: distortion, bitcrusher, filter (ADR 0060).
+    distortion = 3,    // issue #44 (DistortionEffect below)
+    // Next issues: bitcrusher, filter (ADR 0060).
 };
 
 // The bar grid's time over one block (issue #43, ADR 0061: the grid is the
@@ -206,6 +207,128 @@ private:
     double free_phase_ = 0.0;  // FREE: the phase at the next frame
     float gain_[2] = {1.0f, 1.0f};
     bool primed_ = false;      // gain_ follows the shape (false after reset: jump to it)
+};
+
+
+// DISTORTION (issue #44, ADR 0060): a waveshaper, 4x oversampled, with a
+// tone low-pass after it and Auto Gain.
+//   out = Output * AutoGain * tone_lp( shape(Drive * in) )
+// Parameters (EffectParams indices; the slot's Mix is the chain's):
+//   0 drive      0..48 dB of gain into the shaper (default 12)
+//   1 tone       0..1: the low-pass after the shaper, 500 Hz * 40^tone, so
+//                0 = 500 Hz, 1 = 20 kHz (default 0.8, about 9.6 kHz)
+//   2 type       0 SOFT (default), 1 HARD, 2 FOLD (see shape())
+//   3 auto_gain  1 on (default), 0 off
+//   4 output     -24..+12 dB (default 0)
+//   5..7         unused
+// Out-of-range values are clamped (indices rounded); NaN keeps the default.
+//
+// Oversampling: 4x, two cascaded polyphase IIR halfband stages (allpass
+// pairs; 8 coefficients 48 -> 96 kHz, 4 coefficients 96 -> 192 kHz), up
+// before the shaper and down after it, frame by frame (no oversampling
+// buffers). IIR: no latency to report or compensate, but a phase delay of
+// about 4 frames at low frequencies (0.09 ms at 48 kHz), so a Mix between
+// 0 and 1 combs against the dry signal from about 5 kHz up.
+//
+// Auto Gain: an RMS-ratio follower. The input and the shaped signal each go
+// through the Tone low-pass, their powers are followed with the same
+// one-pole (50 ms, stereo-linked), and the gain is sqrt(P_in / P_shaped),
+// clamped to -60..+12 dB. So the output's RMS stays at the clean signal's
+// (the input through Tone alone) whatever the Drive and Type; Tone and
+// Output stay controls of their own. In silence (input power below
+// -140 dB) the gain holds.
+//
+// No clicks: Drive, Output, Tone and Auto Gain on / off ramp linearly over
+// each block; a Type change crossfades the two shapers over 5 ms.
+class DistortionEffect final : public Effect {
+public:
+    static constexpr std::size_t drive = 0;
+    static constexpr std::size_t tone = 1;
+    static constexpr std::size_t type = 2;
+    static constexpr std::size_t auto_gain = 3;
+    static constexpr std::size_t output = 4;
+
+    enum Type : int { soft = 0, hard = 1, fold = 2 };
+    static constexpr int type_count = 3;
+    static constexpr float max_drive_db = 48.0f;
+    static constexpr float min_output_db = -24.0f;
+    static constexpr float max_output_db = 12.0f;
+    static constexpr float min_tone_hz = 500.0f;
+    static constexpr float max_tone_hz = 20000.0f;
+    static constexpr int oversampling = 4;
+    static constexpr double auto_gain_seconds = 0.05;   // the followers' time constant
+    static constexpr double type_fade_seconds = 0.005;  // a Type change's crossfade
+    static constexpr float min_auto_gain_db = -60.0f;
+    static constexpr float max_auto_gain_db = 12.0f;
+    static constexpr int stage1_coefs = 8; // 48 -> 96 kHz halfband
+    static constexpr int stage2_coefs = 4; // 96 -> 192 kHz halfband
+
+    // The transfer curve (memoryless, odd, slope 1 at 0):
+    //   SOFT  x (27 + x^2) / (27 + 9 x^2) for |x| < 3 (a tanh-like Pade curve,
+    //         smooth into the ceiling), +-1 beyond;
+    //   HARD  x clamped to -1..1;
+    //   FOLD  a triangle fold: rises to 1 at x = 1, falls back through 0 at
+    //         x = 2 to -1 at x = 3, and so on (period 4).
+    [[nodiscard]] static float shape(int type_index, float x) noexcept;
+    [[nodiscard]] static float tone_hz(float tone_value) noexcept;
+    [[nodiscard]] static const char* type_name(int type_index) noexcept;
+    // The polyphase halfband's allpass coefficients (Valenzuela-Constantinides
+    // elliptic design, as in Laurent de Soras' HIIR): `count` coefficients
+    // for a transition band of `transition` (relative to the doubled rate).
+    static void design_halfband(float* coefs, int count, double transition) noexcept;
+
+    void prepare(double sample_rate, std::uint32_t max_block) override;
+    void reset() noexcept override;
+    void set_params(const EffectParams& params) noexcept override;
+    void process(float* left, float* right, std::uint32_t frames) noexcept override;
+    [[nodiscard]] std::uint32_t tail_frames() const noexcept override { return tail_frames_; }
+    void copy_state_from(const Effect& other) noexcept override;
+
+    // Tests: Auto Gain's current gain (linear).
+    [[nodiscard]] float auto_gain_value() const noexcept { return state_.auto_gain; }
+
+private:
+    template <int N>
+    struct Allpasses { // one polyphase halfband's state, per channel
+        float x[2][N]{};
+        float y[2][N]{};
+    };
+    struct State {
+        Allpasses<stage1_coefs> up1;
+        Allpasses<stage2_coefs> up2;
+        Allpasses<stage2_coefs> down2;
+        Allpasses<stage1_coefs> down1;
+        float tone_s[2] = {0.0f, 0.0f}; // the Tone low-pass
+        float ref_s[2] = {0.0f, 0.0f};  // the same on the input (Auto Gain's reference)
+        double p_in = 0.0;               // Auto Gain's followers
+        double p_out = 0.0;
+        float auto_gain = 1.0f;
+        // Smoothed settings (where the ramps are).
+        float drive_gain = 1.0f;
+        float out_gain = 1.0f;
+        float tone_g = 0.0f;
+        float auto_amount = 1.0f;
+        int type = soft;
+        int prev_type = soft; // the shaper a Type change fades from
+        std::uint32_t fade_left = 0;
+        bool primed = false; // false after reset: the ramps jump to their targets
+    };
+
+    double rate_ = 48000.0;
+    float c1_[stage1_coefs]{};
+    float c2_[stage2_coefs]{};
+    float follow_a_ = 0.0f;          // the followers' coefficient per frame
+    std::uint32_t fade_frames_ = 960; // oversampled frames of a Type fade
+    std::uint32_t tail_frames_ = 240;
+
+    // Targets (set_params).
+    float drive_target_ = 1.0f;
+    float out_target_ = 1.0f;
+    float tone_target_ = 0.0f;
+    float auto_target_ = 1.0f;
+    int type_target_ = soft;
+
+    State state_;
 };
 
 } // namespace pun::engine

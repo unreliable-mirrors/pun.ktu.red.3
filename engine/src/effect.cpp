@@ -1,12 +1,13 @@
 #include <pun/engine/effect.hpp>
 
+#include <algorithm>
 #include <cmath>
 
 namespace pun::engine {
 
 bool valid_effect_type(EffectType type) noexcept
 {
-    return type == EffectType::pass_through || type == EffectType::tremolo;
+    return type == EffectType::pass_through || type == EffectType::tremolo || type == EffectType::distortion;
 }
 
 const char* effect_type_name(EffectType type) noexcept
@@ -15,6 +16,7 @@ const char* effect_type_name(EffectType type) noexcept
     case EffectType::none: return "none";
     case EffectType::pass_through: return "TEST";
     case EffectType::tremolo: return "TREMOLO";
+    case EffectType::distortion: return "DISTORTION";
     }
     return "?";
 }
@@ -33,6 +35,12 @@ EffectParams default_effect_params(EffectType type) noexcept
         p.values[TremoloEffect::shape] = static_cast<float>(TremoloEffect::sine);
         p.values[TremoloEffect::stereo_phase] = 0.0f;
         p.values[TremoloEffect::on_scene_launch] = 1.0f;
+    } else if (type == EffectType::distortion) {
+        p.values[DistortionEffect::drive] = 12.0f;
+        p.values[DistortionEffect::tone] = 0.8f;
+        p.values[DistortionEffect::type] = static_cast<float>(DistortionEffect::soft);
+        p.values[DistortionEffect::auto_gain] = 1.0f;
+        p.values[DistortionEffect::output] = 0.0f;
     }
     return p;
 }
@@ -42,6 +50,7 @@ std::unique_ptr<Effect> make_effect(EffectType type)
     switch (type) {
     case EffectType::pass_through: return std::make_unique<PassThroughEffect>();
     case EffectType::tremolo: return std::make_unique<TremoloEffect>();
+    case EffectType::distortion: return std::make_unique<DistortionEffect>();
     case EffectType::none: break;
     }
     return nullptr;
@@ -249,6 +258,322 @@ void TremoloEffect::copy_state_from(const Effect& other) noexcept
     gain_[1] = o.gain_[1];
     primed_ = o.primed_;
     time_ = o.time_;
+}
+
+// ---- DISTORTION (issue #44) ----
+
+namespace {
+
+constexpr double pi = 3.14159265358979323846264338327950;
+
+// One polyphase halfband step: the two allpass chains (even coefficients on
+// `a`, odd ones on `b`), each section y = c (in - y1) + x1.
+template <int N>
+inline void allpass_pair(float& a, float& b, const float* c, float* x, float* y) noexcept
+{
+    static_assert(N % 2 == 0);
+    for (int i = 0; i < N; i += 2) {
+        const float t0 = (a - y[i]) * c[i] + x[i];
+        const float t1 = (b - y[i + 1]) * c[i + 1] + x[i + 1];
+        x[i] = a;
+        x[i + 1] = b;
+        y[i] = t0;
+        y[i + 1] = t1;
+        a = t0;
+        b = t1;
+    }
+}
+
+template <int N>
+void flush_tiny(float (&v)[2][N]) noexcept
+{
+    for (auto& ch : v) {
+        for (float& s : ch) {
+            if (std::fabs(s) < 1e-15f) {
+                s = 0.0f;
+            }
+        }
+    }
+}
+
+float db_gain(float db) noexcept
+{
+    return std::pow(10.0f, db / 20.0f);
+}
+
+} // namespace
+
+float DistortionEffect::shape(int type_index, float x) noexcept
+{
+    switch (type_index) {
+    case hard: return x < -1.0f ? -1.0f : x > 1.0f ? 1.0f : x;
+    case fold: {
+        // 1 - |((x + 1) mod 4) - 2|: slope 1 through 0, folding at +-1.
+        const float m = x + 1.0f;
+        const float w = m - 4.0f * std::floor(m * 0.25f);
+        return 1.0f - std::fabs(w - 2.0f);
+    }
+    default: { // soft
+        if (x <= -3.0f) {
+            return -1.0f;
+        }
+        if (x >= 3.0f) {
+            return 1.0f;
+        }
+        const float x2 = x * x;
+        return x * (27.0f + x2) / (27.0f + 9.0f * x2);
+    }
+    }
+}
+
+float DistortionEffect::tone_hz(float tone_value) noexcept
+{
+    const float t = tone_value < 0.0f ? 0.0f : tone_value > 1.0f ? 1.0f : tone_value;
+    return min_tone_hz * std::pow(max_tone_hz / min_tone_hz, t);
+}
+
+const char* DistortionEffect::type_name(int type_index) noexcept
+{
+    switch (type_index) {
+    case soft: return "SOFT";
+    case hard: return "HARD";
+    case fold: return "FOLD";
+    default: return "?";
+    }
+}
+
+void DistortionEffect::design_halfband(float* coefs, int count, double transition) noexcept
+{
+    double k = std::tan((1.0 - transition * 2.0) * pi / 4.0);
+    k *= k;
+    const double kksqrt = std::pow(1.0 - k * k, 0.25);
+    const double e = 0.5 * (1.0 - kksqrt) / (1.0 + kksqrt);
+    const double e4 = e * e * e * e;
+    const double q = e * (1.0 + e4 * (2.0 + e4 * (15.0 + 150.0 * e4)));
+    const double order = static_cast<double>(count * 2 + 1);
+    for (int index = 0; index < count; ++index) {
+        const double c = static_cast<double>(index + 1);
+        double num = 0.0;
+        for (int i = 0, sign = 1; i < 64; ++i, sign = -sign) {
+            const double qp = std::pow(q, static_cast<double>(i * (i + 1)));
+            num += qp * std::sin(static_cast<double>(i * 2 + 1) * c * pi / order) * sign;
+            if (qp < 1e-100) {
+                break;
+            }
+        }
+        num *= std::pow(q, 0.25);
+        double den = 0.0;
+        for (int i = 1, sign = -1; i < 64; ++i, sign = -sign) {
+            const double qp = std::pow(q, static_cast<double>(i * i));
+            den += qp * std::cos(static_cast<double>(i * 2) * c * pi / order) * sign;
+            if (qp < 1e-100) {
+                break;
+            }
+        }
+        den += 0.5;
+        const double ww = num / den;
+        const double wwsq = ww * ww;
+        const double x = std::sqrt((1.0 - wwsq * k) * (1.0 - wwsq / k)) / (1.0 + wwsq);
+        coefs[index] = static_cast<float>((1.0 - x) / (1.0 + x));
+    }
+}
+
+void DistortionEffect::prepare(double sample_rate, std::uint32_t /*max_block*/)
+{
+    rate_ = sample_rate > 0.0 ? sample_rate : 48000.0;
+    // Stage 1 (base -> 2x): the passband reaches 0.21 of the doubled rate
+    // (20.2 kHz at 48 kHz). Stage 2 (2x -> 4x) only has to keep the base
+    // band and stop the images from 3/4 of the base rate up: a wide band.
+    design_halfband(c1_, stage1_coefs, 0.04);
+    design_halfband(c2_, stage2_coefs, 0.125);
+    follow_a_ = static_cast<float>(1.0 - std::exp(-1.0 / (auto_gain_seconds * rate_)));
+    fade_frames_ = static_cast<std::uint32_t>(std::lround(type_fade_seconds * rate_ * oversampling));
+    if (fade_frames_ == 0) {
+        fade_frames_ = 1;
+    }
+    tail_frames_ = static_cast<std::uint32_t>(std::lround(0.005 * rate_));
+    reset();
+}
+
+void DistortionEffect::reset() noexcept
+{
+    state_ = State{};
+    state_.type = type_target_;
+    state_.prev_type = type_target_;
+}
+
+void DistortionEffect::set_params(const EffectParams& params) noexcept
+{
+    const auto& v = params.values;
+    drive_target_ = db_gain(clamp_param(v[drive], 0.0f, max_drive_db, 12.0f));
+    const float hz = tone_hz(clamp_param(v[tone], 0.0f, 1.0f, 0.8f));
+    const double fc = std::min(static_cast<double>(hz), 0.45 * rate_);
+    const double g = std::tan(pi * fc / rate_);
+    tone_target_ = static_cast<float>(g / (1.0 + g));
+    type_target_ = index_param(v[type], type_count, soft);
+    auto_target_ = index_param(v[auto_gain], 2, 1) == 1 ? 1.0f : 0.0f;
+    out_target_ = db_gain(clamp_param(v[output], min_output_db, max_output_db, 0.0f));
+}
+
+void DistortionEffect::process(float* left, float* right, std::uint32_t frames) noexcept
+{
+    if (frames == 0) {
+        return;
+    }
+    State& s = state_;
+    if (!s.primed) {
+        s.drive_gain = drive_target_;
+        s.out_gain = out_target_;
+        s.tone_g = tone_target_;
+        s.auto_amount = auto_target_;
+        s.type = type_target_;
+        s.prev_type = type_target_;
+        s.fade_left = 0;
+        s.primed = true;
+    }
+    if (type_target_ != s.type) {
+        s.prev_type = s.type;
+        s.type = type_target_;
+        s.fade_left = fade_frames_;
+    }
+    const float n = static_cast<float>(frames);
+    const float drive0 = s.drive_gain;
+    const float drive_step = (drive_target_ - drive0) / n;
+    const float out0 = s.out_gain;
+    const float out_step = (out_target_ - out0) / n;
+    const float tone0 = s.tone_g;
+    const float tone_step = (tone_target_ - tone0) / n;
+    const float auto0 = s.auto_amount;
+    const float auto_step = (auto_target_ - auto0) / n;
+    const double a = static_cast<double>(follow_a_);
+    const float min_auto = db_gain(min_auto_gain_db);
+    const float max_auto = db_gain(max_auto_gain_db);
+    const float fade_scale = 1.0f / static_cast<float>(fade_frames_);
+    const int type_now = s.type;
+
+    for (std::uint32_t i = 0; i < frames; ++i) {
+        const bool last = i + 1 == frames;
+        const float k = static_cast<float>(i + 1);
+        const float drive_gain = last ? drive_target_ : drive0 + drive_step * k;
+        const float out_gain = last ? out_target_ : out0 + out_step * k;
+        const float tone_g = last ? tone_target_ : tone0 + tone_step * k;
+        const float auto_amount = last ? auto_target_ : auto0 + auto_step * k;
+
+        const float in[2] = {left[i], right[i]};
+        float y[2];
+        // Up 4x: the four oversampled samples of both channels.
+        float up[2][4];
+        for (int ch = 0; ch < 2; ++ch) {
+            float p = in[ch] * drive_gain;
+            float q = p;
+            allpass_pair<stage1_coefs>(p, q, c1_, s.up1.x[ch], s.up1.y[ch]);
+            float p0 = p;
+            float p1 = p;
+            allpass_pair<stage2_coefs>(p0, p1, c2_, s.up2.x[ch], s.up2.y[ch]);
+            float q0 = q;
+            float q1 = q;
+            allpass_pair<stage2_coefs>(q0, q1, c2_, s.up2.x[ch], s.up2.y[ch]);
+            up[ch][0] = p0;
+            up[ch][1] = p1;
+            up[ch][2] = q0;
+            up[ch][3] = q1;
+        }
+        // Shape, crossfading from the old Type after a change.
+        if (s.fade_left == 0) {
+            for (auto& ch : up) {
+                for (float& v : ch) {
+                    v = shape(type_now, v);
+                }
+            }
+        } else {
+            for (int j = 0; j < 4; ++j) {
+                const float w = static_cast<float>(s.fade_left) * fade_scale; // the old shaper's share
+                if (s.fade_left > 0) {
+                    --s.fade_left;
+                }
+                for (auto& ch : up) {
+                    ch[j] = shape(type_now, ch[j]) * (1.0f - w) + shape(s.prev_type, ch[j]) * w;
+                }
+            }
+        }
+        // Down 4x.
+        for (int ch = 0; ch < 2; ++ch) {
+            float p = up[ch][1];
+            float q = up[ch][0];
+            allpass_pair<stage2_coefs>(p, q, c2_, s.down2.x[ch], s.down2.y[ch]);
+            const float d0 = 0.5f * (p + q);
+            p = up[ch][3];
+            q = up[ch][2];
+            allpass_pair<stage2_coefs>(p, q, c2_, s.down2.x[ch], s.down2.y[ch]);
+            const float d1 = 0.5f * (p + q);
+            p = d1;
+            q = d0;
+            allpass_pair<stage1_coefs>(p, q, c1_, s.down1.x[ch], s.down1.y[ch]);
+            y[ch] = 0.5f * (p + q);
+        }
+
+        // Tone: a one-pole low-pass (TPT) on the shaped signal, and the same
+        // low-pass on the input for Auto Gain's reference.
+        float ref[2];
+        for (int ch = 0; ch < 2; ++ch) {
+            const float v = (y[ch] - s.tone_s[ch]) * tone_g;
+            const float lp = v + s.tone_s[ch];
+            s.tone_s[ch] = lp + v;
+            y[ch] = lp;
+            const float vr = (in[ch] - s.ref_s[ch]) * tone_g;
+            const float lpr = vr + s.ref_s[ch];
+            s.ref_s[ch] = lpr + vr;
+            ref[ch] = lpr;
+        }
+
+        // Auto Gain: the toned output's RMS held at the toned input's.
+        const double p_in = static_cast<double>(ref[0]) * ref[0] + static_cast<double>(ref[1]) * ref[1];
+        const double p_out = static_cast<double>(y[0]) * y[0] + static_cast<double>(y[1]) * y[1];
+        s.p_in += a * (p_in - s.p_in);
+        s.p_out += a * (p_out - s.p_out);
+        if (s.p_in > 1e-14) {
+            const auto g = static_cast<float>(std::sqrt(s.p_in / std::max(s.p_out, 1e-30)));
+            s.auto_gain = g < min_auto ? min_auto : g > max_auto ? max_auto : g;
+        }
+        const float gain = (1.0f + (s.auto_gain - 1.0f) * auto_amount) * out_gain;
+        left[i] = y[0] * gain;
+        right[i] = y[1] * gain;
+    }
+    s.drive_gain = drive_target_;
+    s.out_gain = out_target_;
+    s.tone_g = tone_target_;
+    s.auto_amount = auto_target_;
+
+    // No denormals in long quiet stretches.
+    flush_tiny(s.up1.x);
+    flush_tiny(s.up1.y);
+    flush_tiny(s.up2.x);
+    flush_tiny(s.up2.y);
+    flush_tiny(s.down2.x);
+    flush_tiny(s.down2.y);
+    flush_tiny(s.down1.x);
+    flush_tiny(s.down1.y);
+    for (float& t : s.ref_s) {
+        if (std::fabs(t) < 1e-15f) {
+            t = 0.0f;
+        }
+    }
+    for (float& t : s.tone_s) {
+        if (std::fabs(t) < 1e-15f) {
+            t = 0.0f;
+        }
+    }
+    if (s.p_in < 1e-30) {
+        s.p_in = 0.0;
+    }
+    if (s.p_out < 1e-30) {
+        s.p_out = 0.0;
+    }
+}
+
+void DistortionEffect::copy_state_from(const Effect& other) noexcept
+{
+    state_ = static_cast<const DistortionEffect&>(other).state_;
 }
 
 } // namespace pun::engine

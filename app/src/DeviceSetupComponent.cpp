@@ -255,6 +255,7 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
                 // + ADD: which effect (issue #43).
                 juce::PopupMenu menu;
                 menu.addItem(static_cast<int>(engine::EffectType::tremolo), "TREMOLO");
+                menu.addItem(static_cast<int>(engine::EffectType::distortion), "DISTORTION");
                 menu.addItem(static_cast<int>(engine::EffectType::pass_through), "TEST");
                 menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&fx_slots_[s]),
                                    [this, track, s](int chosen) {
@@ -293,22 +294,22 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
                 return;
             }
             if (id == free_id) {
-                set_tremolo_param(T::rate_mode, 1.0f);
+                set_edited_fx_param(T::rate_mode, 1.0f);
             } else {
-                set_tremolo_param(T::rate_mode, 0.0f);
-                set_tremolo_param(T::division, static_cast<float>((id - 1) / T::feel_count));
-                set_tremolo_param(T::feel, static_cast<float>((id - 1) % T::feel_count));
+                set_edited_fx_param(T::rate_mode, 0.0f);
+                set_edited_fx_param(T::division, static_cast<float>((id - 1) / T::feel_count));
+                set_edited_fx_param(T::feel, static_cast<float>((id - 1) % T::feel_count));
             }
             update_tremolo_controls();
         };
         trem_hz_.setRange(T::min_hz, T::max_hz, 0.01);
         trem_hz_.setSkewFactorFromMidPoint(2.0);
         trem_hz_.setTextValueSuffix(" Hz");
-        trem_hz_.onValueChange = [this] { set_tremolo_param(T::free_hz, static_cast<float>(trem_hz_.getValue())); };
+        trem_hz_.onValueChange = [this] { set_edited_fx_param(T::free_hz, static_cast<float>(trem_hz_.getValue())); };
         trem_depth_.setRange(0.0, 100.0, 1.0);
         trem_depth_.setTextValueSuffix("% depth");
         trem_depth_.onValueChange = [this] {
-            set_tremolo_param(T::depth, static_cast<float>(trem_depth_.getValue() / 100.0));
+            set_edited_fx_param(T::depth, static_cast<float>(trem_depth_.getValue() / 100.0));
         };
         trem_shape_.addItem("SINE", 1 + T::sine);
         trem_shape_.addItem("TRIANGLE", 1 + T::triangle);
@@ -317,13 +318,13 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
         trem_shape_.addItem("SAW DOWN", 1 + T::saw_down);
         trem_shape_.onChange = [this] {
             if (trem_shape_.getSelectedId() > 0) {
-                set_tremolo_param(T::shape, static_cast<float>(trem_shape_.getSelectedId() - 1));
+                set_edited_fx_param(T::shape, static_cast<float>(trem_shape_.getSelectedId() - 1));
             }
         };
         trem_stereo_.setRange(0.0, T::max_stereo_degrees, 1.0);
         trem_stereo_.setTextValueSuffix(" deg st");
         trem_stereo_.onValueChange = [this] {
-            set_tremolo_param(T::stereo_phase, static_cast<float>(trem_stereo_.getValue()));
+            set_edited_fx_param(T::stereo_phase, static_cast<float>(trem_stereo_.getValue()));
         };
         trem_mix_.setRange(0.0, 100.0, 1.0);
         trem_mix_.setTextValueSuffix("% mix");
@@ -332,7 +333,7 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
                                            static_cast<float>(trem_mix_.getValue() / 100.0));
         };
         trem_launch_.onClick = [this] {
-            set_tremolo_param(T::on_scene_launch, trem_launch_.getToggleState() ? 1.0f : 0.0f);
+            set_edited_fx_param(T::on_scene_launch, trem_launch_.getToggleState() ? 1.0f : 0.0f);
         };
         trem_restart_.onClick = [this] {
             (void)engine_.restart_track_fx(static_cast<std::size_t>(track_.getSelectedId() - 1));
@@ -343,6 +344,50 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
         for (auto* c : std::initializer_list<juce::Component*>{&trem_label_, &trem_rate_, &trem_hz_, &trem_depth_,
                                                               &trem_shape_, &trem_stereo_, &trem_mix_,
                                                               &trem_launch_, &trem_restart_}) {
+            addAndMakeVisible(*c);
+        }
+    }
+    // DISTORTION (issue #44): the edited slot's parameters.
+    {
+        using D = engine::DistortionEffect;
+        dist_label_.setFont(mono);
+        dist_drive_.setRange(0.0, D::max_drive_db, 0.1);
+        dist_drive_.setTextValueSuffix(" dB drv");
+        dist_drive_.onValueChange = [this] {
+            set_edited_fx_param(D::drive, static_cast<float>(dist_drive_.getValue()));
+        };
+        dist_tone_.setRange(0.0, 100.0, 1.0);
+        dist_tone_.setTextValueSuffix("% tone");
+        dist_tone_.onValueChange = [this] {
+            set_edited_fx_param(D::tone, static_cast<float>(dist_tone_.getValue() / 100.0));
+        };
+        for (int t = 0; t < D::type_count; ++t) {
+            dist_type_.addItem(D::type_name(t), 1 + t);
+        }
+        dist_type_.onChange = [this] {
+            if (dist_type_.getSelectedId() > 0) {
+                set_edited_fx_param(D::type, static_cast<float>(dist_type_.getSelectedId() - 1));
+            }
+        };
+        dist_auto_.onClick = [this] {
+            set_edited_fx_param(D::auto_gain, dist_auto_.getToggleState() ? 1.0f : 0.0f);
+        };
+        dist_output_.setRange(D::min_output_db, D::max_output_db, 0.1);
+        dist_output_.setTextValueSuffix(" dB out");
+        dist_output_.onValueChange = [this] {
+            set_edited_fx_param(D::output, static_cast<float>(dist_output_.getValue()));
+        };
+        dist_mix_.setRange(0.0, 100.0, 1.0);
+        dist_mix_.setTextValueSuffix("% mix");
+        dist_mix_.onValueChange = [this] {
+            (void)engine_.set_track_fx_mix(static_cast<std::size_t>(track_.getSelectedId() - 1), fx_edit_slot_,
+                                           static_cast<float>(dist_mix_.getValue() / 100.0));
+        };
+        for (auto* s : {&dist_drive_, &dist_tone_, &dist_output_, &dist_mix_}) {
+            s->setTextBoxStyle(juce::Slider::TextBoxRight, false, 84, 22);
+        }
+        for (auto* c : std::initializer_list<juce::Component*>{&dist_label_, &dist_drive_, &dist_tone_, &dist_type_,
+                                                              &dist_auto_, &dist_output_, &dist_mix_}) {
             addAndMakeVisible(*c);
         }
     }
@@ -707,6 +752,16 @@ void DeviceSetupComponent::resized()
         trem_mix_.setBounds(row.removeFromLeft(160).reduced(2, 0));
         trem_launch_.setBounds(row.removeFromLeft(100).reduced(2, 0));
         trem_restart_.setBounds(row.removeFromLeft(80).reduced(2, 0));
+    }
+    {
+        auto row = area.removeFromBottom(26); // the edited slot's distortion (issue #44)
+        dist_label_.setBounds(row.removeFromLeft(80));
+        dist_drive_.setBounds(row.removeFromLeft(180).reduced(2, 0));
+        dist_tone_.setBounds(row.removeFromLeft(170).reduced(2, 0));
+        dist_type_.setBounds(row.removeFromLeft(90).reduced(2, 0));
+        dist_auto_.setBounds(row.removeFromLeft(100).reduced(2, 0));
+        dist_output_.setBounds(row.removeFromLeft(180).reduced(2, 0));
+        dist_mix_.setBounds(row.removeFromLeft(160).reduced(2, 0));
     }
     library_readout_.setBounds(area.removeFromBottom(22).reduced(4, 0));
     {
@@ -1148,9 +1203,36 @@ void DeviceSetupComponent::update_fx_controls()
     }
     fx_bypass_.setToggleState(fx.bypass, juce::dontSendNotification);
     update_tremolo_controls();
+    update_distortion_controls();
 }
 
-void DeviceSetupComponent::set_tremolo_param(std::size_t index, float value)
+void DeviceSetupComponent::update_distortion_controls()
+{
+    using D = engine::DistortionEffect; // issue #44
+    const auto fx = engine_.track_fx(static_cast<std::size_t>(track_.getSelectedId() - 1));
+    const auto& slot = fx.slots[std::min<std::size_t>(fx_edit_slot_, fx.slots.size() - 1)];
+    const bool distortion = slot.type == engine::EffectType::distortion;
+    dist_label_.setText(distortion ? "DIST " + juce::String(static_cast<int>(fx_edit_slot_) + 1)
+                                   : juce::String("DIST -"),
+                        juce::dontSendNotification);
+    for (auto* c : std::initializer_list<juce::Component*>{&dist_drive_, &dist_tone_, &dist_type_, &dist_auto_,
+                                                          &dist_output_, &dist_mix_}) {
+        c->setEnabled(distortion);
+    }
+    if (!distortion) {
+        return;
+    }
+    const auto& v = slot.params.values;
+    dist_drive_.setValue(static_cast<double>(v[D::drive]), juce::dontSendNotification);
+    dist_tone_.setValue(static_cast<double>(v[D::tone]) * 100.0, juce::dontSendNotification);
+    dist_type_.setSelectedId(1 + std::clamp(static_cast<int>(std::lround(v[D::type])), 0, D::type_count - 1),
+                             juce::dontSendNotification);
+    dist_auto_.setToggleState(v[D::auto_gain] >= 0.5f, juce::dontSendNotification);
+    dist_output_.setValue(static_cast<double>(v[D::output]), juce::dontSendNotification);
+    dist_mix_.setValue(static_cast<double>(slot.mix) * 100.0, juce::dontSendNotification);
+}
+
+void DeviceSetupComponent::set_edited_fx_param(std::size_t index, float value)
 {
     (void)engine_.set_track_fx_param(static_cast<std::size_t>(track_.getSelectedId() - 1), fx_edit_slot_, index,
                                      value); // issue #43
