@@ -586,7 +586,23 @@ void VoicePool::note_off(std::size_t zi, std::uint8_t note, std::int64_t now) no
 
 void VoicePool::release_all(std::int64_t now, std::uint32_t max_release_frames) noexcept
 {
+    release_zones(zone_count_, now, max_release_frames);
+}
+
+void VoicePool::release_zone(std::size_t z, std::int64_t now, std::uint32_t max_release_frames) noexcept
+{
+    if (z < zone_count_) {
+        release_zones(z, now, max_release_frames);
+    }
+}
+
+void VoicePool::release_zones(std::size_t only, std::int64_t now, std::uint32_t max_release_frames) noexcept
+{
+    const bool all = only >= zone_count_;
     for (std::size_t zi = 0; zi < zone_count_; ++zi) {
+        if (!all && zi != only) {
+            continue;
+        }
         Zone& z = zones_[zi];
         for (KeyTape& key : z.keys) {
             if (key.down) { // the tape starts rewinding
@@ -602,7 +618,7 @@ void VoicePool::release_all(std::int64_t now, std::uint32_t max_release_frames) 
         }
         for (Voice* layers : {slots_array_.get(), b_array_.get()}) {
             Voice& v = layers[i];
-            if (v.envelope.idle()) {
+            if (v.envelope.idle() || (!all && v.zone != only)) {
                 continue;
             }
             if (v.envelope.held()) {

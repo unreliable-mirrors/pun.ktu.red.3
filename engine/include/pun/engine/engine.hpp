@@ -573,6 +573,25 @@ public:
     // Without a track: the selected track. A track out of range: ignored.
     void publish(std::unique_ptr<const ProjectSnapshot> snapshot) { publish(selected_track(), std::move(snapshot)); }
     void publish(std::size_t track, std::unique_ptr<const ProjectSnapshot> snapshot);
+    // Any thread: the master gain the last publish() set (1 at first).
+    [[nodiscard]] float master_gain() const noexcept { return master_gain_.load(std::memory_order_relaxed); }
+
+    // Control thread (issue #92): clears the track's sound, for a deleted
+    // track whose engine track + ADD may take again. Not publish() with an
+    // empty zone: a ProjectSnapshot also carries the master gain, so that
+    // would set the master too. The track gets an empty zone (A and B, with
+    // default settings; nothing sounds on it); its shapers and key analysers
+    // drop their work, its pitch caches their keys, its last take (and any
+    // take still being copied for it) goes. On the audio thread its sounding
+    // clip notes get their note offs, every voice of the track ends within
+    // panic_release_ms (a shorter release runs as it is) and a STOP armed on
+    // it disarms. The old sounds are freed on housekeeping once no voice
+    // plays them (see the top of this file), never on the audio thread. The
+    // master gain, every other track and the track's channel, FX, source
+    // and clips are untouched. False for a track out of range, or (the
+    // sound is still cleared) if the command queue was full: then voices
+    // already sounding play out their own releases.
+    bool clear_track_sound(std::size_t track);
 
     // Shaping (issue #11). What was asked for and what plays.
     struct ShapeStatus {
@@ -1631,6 +1650,7 @@ private:
     // request; the HOLD fade on the used track buses for one block, and
     // its steps at the block's end.
     void panic_now(bool hold, std::int64_t now) noexcept;
+    void clear_track_now(std::size_t track, std::int64_t now) noexcept; // issue #92
     void hush_buses(std::uint32_t frames) noexcept;
     void hush_step(std::uint32_t frames) noexcept;
     // MIDI FX (issue #54): each track's chain drops its held notes and

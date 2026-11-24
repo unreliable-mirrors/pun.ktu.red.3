@@ -4,6 +4,8 @@
 // cell shows per state, MUTE MODE, the row's MIDI learn actions, typing a
 // name and the edit strip's layout.
 
+#include "support/test_samples.hpp"
+
 #include <pun/engine/engine.hpp>
 #include <pun/ui/controls.hpp>
 #include <pun/ui/frame_layout.hpp>
@@ -543,4 +545,41 @@ TEST_CASE("tracks row: the debug demo shows every cell state", "[ui][tracks]")
     }
     REQUIRE((error && lost && rec && muted && armed && empty && listening));
     REQUIRE(std::string(pun::ui::demo_track_name(1)) == "BASS_LOOP");
+}
+
+TEST_CASE("tracks row: delete clears the engine track's sound, so + ADD taking it again gives an empty track",
+          "[ui][tracks]")
+{
+    pun::engine::Engine engine;
+    engine.prepare(48000.0, 512);
+    pun::ui::ViewModel model(engine, [&](const pun::engine::Command& c) { return engine.push_command(c); });
+    engine.publish(0, pun::test::sampler_snapshot(pun::test::dc_sample(0.25f, 4800), 60, {}, 0.0, 0.5f));
+    engine.publish(1, pun::test::sampler_snapshot(pun::test::dc_sample(0.5f, 4800), 60, {}, 0.0, 0.5f));
+    TrackList list(16, 2);
+    REQUIRE(list.engine_track(1) == 1);
+    REQUIRE(model.set_track_source(1, TrackSource::stereo(0)));
+    (void)model.update(0.0);
+    REQUIRE(model.state().tracks[0].has_sound);
+    REQUIRE(model.state().tracks[1].has_sound);
+    const auto sound0 = engine.playing_sound(0, pun::engine::SoundSlot::a);
+
+    // Delete (as the edit strip's check does), then + ADD.
+    REQUIRE(model.delete_track(list.engine_track(1)));
+    REQUIRE(list.remove(1));
+    CHECK_FALSE(model.state().tracks[1].has_sound); // at once
+    const auto added = list.add();
+    REQUIRE(added);
+    REQUIRE(list.engine_track(*added) == 1); // the same engine track again
+
+    // An empty track: no sound (dashed), listening to nothing; the master
+    // and the other track as they were.
+    (void)model.update(300.0);
+    CHECK_FALSE(model.state().tracks[1].has_sound);
+    CHECK(engine.playing_sound(1, pun::engine::SoundSlot::a) == nullptr);
+    CHECK(engine.playing_sound(1, pun::engine::SoundSlot::b) == nullptr);
+    CHECK(model.state().tracks[1].source == TrackSource::none());
+    CHECK(model.state().tracks[0].has_sound);
+    CHECK(engine.playing_sound(0, pun::engine::SoundSlot::a) == sound0);
+    CHECK(engine.master_gain() == 0.5f);
+    CHECK_FALSE(model.delete_track(16));
 }

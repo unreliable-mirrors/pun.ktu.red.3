@@ -30,6 +30,7 @@ enum class CommandType : std::uint8_t {
     panic,        // PANIC / PANIC HOLD (issue #53): every note off; HOLD also clears the tails
     launch_scene, // launch a scene on every track, or STOP ALL, at one quantize point (issue #59)
     launch_cell,  // launch a scene cell: its clip on its track, quantized, tagged with its scene (issue #75)
+    clear_track,  // a cleared track's sound (issue #92): its voices end, its STOP disarms
 };
 
 enum class TransportAction : std::uint8_t {
@@ -147,6 +148,14 @@ struct LaunchCellCommand {
     std::uint32_t quantize : 3;  // LaunchQuantize
 };
 
+// The audio side of Engine::clear_track_sound (issue #92): the track's
+// sounding clip notes get their note offs, every voice of the track ends
+// within Engine::panic_release_ms (a shorter release runs as it is), and a
+// STOP armed on it disarms. Nothing else changes.
+struct ClearTrackCommand {
+    std::uint8_t track;
+};
+
 struct Command {
     CommandType type;
     // Sample-accurate timing (ADR 0003, 0016): delay in samples from the start
@@ -170,6 +179,7 @@ struct Command {
         PanicCommand panic;
         LaunchSceneCommand launch_scene;
         LaunchCellCommand launch_cell;
+        ClearTrackCommand clear_track;
     } payload;
 
     [[nodiscard]] static constexpr Command make_note_on(std::uint8_t note, float velocity,
@@ -278,6 +288,14 @@ struct Command {
     {
         Command c{CommandType::panic, 0, {}};
         c.payload.panic = PanicCommand{hold};
+        return c;
+    }
+
+    // Sent by Engine::clear_track_sound; on its own it only ends the voices.
+    [[nodiscard]] static constexpr Command make_clear_track(std::uint8_t track) noexcept
+    {
+        Command c{CommandType::clear_track, 0, {}};
+        c.payload.clear_track = ClearTrackCommand{track};
         return c;
     }
 };

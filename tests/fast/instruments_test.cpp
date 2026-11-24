@@ -334,6 +334,141 @@ TEST_CASE("instruments: many tracks at once don't allocate or lock on the audio 
     }
 }
 
+TEST_CASE("instruments: clearing a track's sound leaves the master and the other tracks; the old sound is freed on "
+          "housekeeping",
+          "[instruments][engine]")
+{
+    Engine engine(manual_config());
+    engine.set_master_limit_on(false); // bit-exact MAIN: no limiter delay (issue #51)
+    engine.prepare(rate, block);
+    auto first = dc_instrument(0.25f, 60);
+    first->master_gain = 0.5f;
+    engine.publish(0, std::move(first));
+    auto second = dc_instrument(0.5f, 62);
+    second->master_gain = 0.5f;
+    engine.publish(1, std::move(second));
+    REQUIRE(engine.set_track_level(1, -6.0f));
+    const auto sound0 = engine.playing_sound(0, SoundSlot::a);
+    std::weak_ptr<const pun::engine::Sample> sound1 = engine.playing_sound(1, SoundSlot::a);
+    REQUIRE(sound0 != nullptr);
+    REQUIRE_FALSE(sound1.expired());
+    const float gain = engine.master_gain();
+
+    REQUIRE(engine.push_command(Command::make_note_on(60, 1.0f, 0, 0)));
+    REQUIRE(engine.push_command(Command::make_note_on(62, 1.0f, 0, 1)));
+    (void)render_block(engine);
+    REQUIRE(voices_in(engine, 0) == 1);
+    REQUIRE(voices_in(engine, 1) == 1);
+
+    REQUIRE(engine.clear_track_sound(1));
+    CHECK_FALSE(engine.clear_track_sound(engine.track_count()));
+    CHECK(engine.master_gain() == gain); // publish() with an empty zone would have set it (issue #92)
+    CHECK(engine.playing_sound(1, SoundSlot::a) == nullptr);
+    CHECK(engine.playing_sound(1, SoundSlot::b) == nullptr);
+    CHECK_FALSE(engine.last_take(1).taken);
+    CHECK(engine.playing_sound(0, SoundSlot::a) == sound0); // the other track keeps its sound
+    CHECK(engine.track_channel(1).level_db == Catch::Approx(-6.0f)); // the cleared track keeps its channel
+
+    // Track 1's voice ends (no release: at once); track 0's plays on, at the same master gain.
+    const float only0 = render_block(engine);
+    CHECK(voices_in(engine, 1) == 0);
+    CHECK(voices_in(engine, 0) == 1);
+    CHECK(only0 == Catch::Approx(0.25f * gain));
+    // A new note on the cleared track sounds nothing.
+    REQUIRE(engine.push_command(Command::make_note_off(62, 0, 1)));
+    REQUIRE(engine.push_command(Command::make_note_on(62, 1.0f, 0, 1)));
+    CHECK(render_block(engine) == Catch::Approx(0.25f * gain));
+    CHECK(voices_in(engine, 1) == 0);
+
+    // Housekeeping frees the old sound (the audio thread only hands it over).
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (!sound1.expired() && std::chrono::steady_clock::now() < deadline) {
+        (void)render_block(engine);
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    CHECK(sound1.expired());
+    CHECK(engine.playing_sound(0, SoundSlot::a) == sound0);
+    CHECK(render_block(engine) == Catch::Approx(0.25f * gain));
+
+    // A new sound on the cleared track plays again.
+    engine.publish(1, dc_instrument(0.5f, 62));
+    REQUIRE(engine.push_command(Command::make_note_on(62, 1.0f, 0, 1)));
+    CHECK(render_block(engine) > 0.25f * gain);
+}
+
+TEST_CASE("instruments: a cleared track's voices fade out within PANIC's release, its STOP disarms",
+          "[instruments][engine]")
+{
+    Engine engine(manual_config());
+    engine.set_master_limit_on(false);
+    engine.prepare(rate, block);
+    pun::engine::AmpEnvelopeSettings slow = pun::test::instant_envelope();
+    slow.release_seconds = 2.0; // far longer than the cap
+    engine.publish(3, pun::test::sampler_snapshot(pun::test::dc_sample(0.5f, 96000), 60, slow));
+    REQUIRE(engine.set_track_source(3, TrackSource::stereo(0)));
+    for (int b = 0; b < 10; ++b) {
+        (void)render_block(engine); // past the grid's first bar line: STOP stays armed
+    }
+    REQUIRE(engine.push_command(Command::make_note_on(60, 1.0f, 0, 3)));
+    REQUIRE(engine.push_command(Command::make_stop_take(3)));
+    std::vector<Event> events;
+    (void)render_block(engine, &events);
+    REQUIRE(voices_in(engine, 3) == 1);
+    bool armed = false;
+    for (const Event& e : events) {
+        armed = armed || (e.type == EventType::take_armed && e.payload.take_armed.armed);
+    }
+    REQUIRE(armed);
+
+    REQUIRE(engine.clear_track_sound(3));
+    events.clear();
+    const float first = render_block(engine, &events);
+    CHECK(first > 0.0f); // a fade, not a cut
+    bool disarmed = false;
+    for (const Event& e : events) {
+        disarmed = disarmed || (e.type == EventType::take_armed && !e.payload.take_armed.armed);
+    }
+    CHECK(disarmed);
+    const auto cap = static_cast<std::uint32_t>(Engine::panic_release_ms * rate / 1000.0);
+    for (std::uint32_t f = block; f < cap + block; f += block) {
+        (void)render_block(engine);
+    }
+    CHECK(voices_in(engine, 3) == 0);
+    CHECK(render_block(engine) == 0.0f);
+}
+
+TEST_CASE("instruments: clearing a track's sound under sounding voices doesn't allocate or lock on the audio thread",
+          "[instruments][engine][realtime][rt-guard]")
+{
+    if constexpr (pun::engine::audio_thread_guard_enabled) {
+        pun::test::ViolationLog log;
+        EngineConfig config = manual_config();
+        config.violation_handler = &pun::test::ViolationLog::record;
+        config.violation_context = &log;
+        Engine engine(config);
+        engine.prepare(rate, block);
+        for (std::size_t t = 0; t < 4; ++t) {
+            engine.publish(t, sine_instrument());
+        }
+        for (int round = 0; round < 8; ++round) {
+            for (std::uint8_t t = 0; t < 4; ++t) {
+                REQUIRE(engine.push_command(Command::make_note_on(60, 1.0f, 0, t)));
+                REQUIRE(engine.push_command(Command::make_stop_take(t)));
+            }
+            (void)render_block(engine);
+            const std::size_t cleared = static_cast<std::size_t>(round) % 4;
+            REQUIRE(engine.clear_track_sound(cleared)); // its voices end, its STOP disarms, its snapshot is held
+            for (int b = 0; b < 50; ++b) {               // past the release cap: the old snapshot is handed over
+                (void)render_block(engine);
+            }
+            engine.publish(cleared, sine_instrument());
+        }
+        CHECK(log.total() == 0);
+    } else {
+        SUCCEED("guard compiled out in release builds");
+    }
+}
+
 TEST_CASE("instruments: 16 tracks' shapers and analysers share a few threads", "[instruments][engine][shape]")
 {
     EngineConfig config; // background shaping, key detection and pitch cache

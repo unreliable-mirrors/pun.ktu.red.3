@@ -661,6 +661,27 @@ void Engine::publish(std::size_t track, std::unique_ptr<const ProjectSnapshot> s
     publish_zone_locked(instrument(track), snapshot->zone);
 }
 
+bool Engine::clear_track_sound(std::size_t track)
+{
+    if (track >= track_count_) {
+        return false;
+    }
+    {
+        // take_mutex_ before shape_mutex_ (as the copier and set_take_sink):
+        // a take being copied for the track can't land after the clear.
+        std::lock_guard take_lock(take_mutex_);
+        std::erase_if(pending_takes_, [track](const PendingTake& p) { return p.mark.track == track; });
+        last_takes_[track] = TakeInfo{}; // its kept take's sound goes with it
+        std::lock_guard shape_lock(shape_mutex_);
+        Instrument& in = instrument(track);
+        if (in.given_set) { // never published: nothing to clear (and no RESUME paths to reserve)
+            // Not publish(): the master gain stays (issue #92).
+            publish_zone_locked(in, SamplerZone{});
+        }
+    }
+    return push_command(Command::make_clear_track(static_cast<std::uint8_t>(track)));
+}
+
 void Engine::publish_zone_locked(Instrument& in, const SamplerZone& zone)
 {
     pool_.reserve_zone(in.track); // the track's RESUME paths, once it has a zone (allocates)
@@ -1706,6 +1727,25 @@ void Engine::panic_now(bool hold, std::int64_t now) noexcept
     }
 }
 
+void Engine::clear_track_now(std::size_t track, std::int64_t now) noexcept
+{
+    if (track >= track_count_) {
+        return;
+    }
+    if (track < players_.size()) { // its clip plays on (silent now); its sounding notes end
+        ClipPlayer& p = players_[track];
+        while (p.sounding_count > 0) {
+            clip_note_off(track, p, p.sounding_count - 1, now);
+        }
+    }
+    pool_.release_zone(track, now, panic_release_frames_); // click-free, as PANIC's
+    if (track < take_arms_.size() && take_arms_[track].armed) {
+        take_arms_[track].armed = false;
+        --armed_count_;
+        post(Event::make_take_armed(static_cast<std::uint32_t>(track), false, 0, 0, now));
+    }
+}
+
 void Engine::hush_buses(std::uint32_t frames) noexcept
 {
     // Every used bus x the same ramp (a copy of it per bus; hush_step()
@@ -2212,6 +2252,9 @@ void Engine::apply(const Command& command, std::int64_t now) noexcept
         break;
     case CommandType::panic:
         panic_now(command.payload.panic.hold, now);
+        break;
+    case CommandType::clear_track:
+        clear_track_now(command.payload.clear_track.track, now);
         break;
     }
 }

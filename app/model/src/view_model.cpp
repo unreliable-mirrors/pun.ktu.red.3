@@ -170,6 +170,23 @@ bool ViewModel::stop_track_clip(std::size_t track)
     return send_(engine::Command::make_play_clip(static_cast<std::uint8_t>(track), 0));
 }
 
+bool ViewModel::delete_track(std::size_t track)
+{
+    if (track >= max_tracks || track >= engine_.track_count()) {
+        return false;
+    }
+    // The track goes quiet and stops listening; its engine track is free for
+    // the next + ADD.
+    (void)stop_track_clip(track);
+    (void)set_track_mute(track, false);
+    (void)set_track_monitor(track, false);
+    (void)set_track_source(track, engine::TrackSource::none());
+    (void)engine_.clear_track_sound(track); // the sound goes too (issue #92)
+    state_.tracks[track].has_sound = false;
+    pending_dirty_ |= dirty_tracks;
+    return true;
+}
+
 void ViewModel::report_input_channels(int channels)
 {
     if (channels != state_.input_channels) {

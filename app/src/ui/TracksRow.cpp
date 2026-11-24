@@ -548,12 +548,9 @@ void TracksRowComponent::delete_strip_track()
     }
     const auto e = tracks_.engine_track(*pos);
     const juce::String gone = str(ui::track_number(*pos)) + " " + str(tracks_.name(*pos));
-    // The track goes quiet and stops listening; its engine track is free for
-    // the next + ADD.
-    (void)model_.stop_track_clip(e);
-    (void)model_.set_track_mute(e, false);
-    (void)model_.set_track_monitor(e, false);
-    (void)model_.set_track_source(e, engine::TrackSource::none());
+    // The track goes quiet, stops listening and loses its sound; its engine
+    // track is free for the next + ADD (issue #92).
+    (void)model_.delete_track(e);
     tracks_.remove(*pos);
     strip_.close();
     select_position(*pos > 0 ? *pos - 1 : 0);

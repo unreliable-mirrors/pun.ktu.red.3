@@ -313,6 +313,9 @@ public:
     // fading, ends within `max_release_frames` (AmpEnvelope::release_within;
     // a shorter release runs as it is).
     void release_all(std::int64_t now, std::uint32_t max_release_frames = UINT32_MAX) noexcept;
+    // Audio thread (issue #92, a cleared track): release_all for zone `z`
+    // only (< zone_count(); others: nothing).
+    void release_zone(std::size_t z, std::int64_t now, std::uint32_t max_release_frames = UINT32_MAX) noexcept;
     // Audio thread (PANIC HOLD, issue #53): every voice, fading or not, and
     // every filter tail stop at once, as after reset(), keeping the keys'
     // tapes. A hard cut: the engine calls it only while the tracks are
@@ -739,6 +742,8 @@ private:
     [[nodiscard]] std::size_t free_fade_slot() noexcept;
     // Frees the slot and returns its live shifter, if any, to the pool.
     void free_slot(Voice& v) noexcept;
+    // release_all / release_zone: zone `only`, or every zone (only >= zone_count_).
+    void release_zones(std::size_t only, std::int64_t now, std::uint32_t max_release_frames) noexcept;
     // Starts v's shifter at the beginning of its sample (the end, reversed).
     // RESUME (issue #26): at `start` instead, if `resumed`.
     void start_shifter(Voice& v, double start = 0.0, bool resumed = false) noexcept;

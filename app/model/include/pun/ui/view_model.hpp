@@ -72,6 +72,12 @@ public:
     bool set_track_monitor(std::size_t track, bool on);
     // Stops the track's clip at once (a deleted track).
     bool stop_track_clip(std::size_t track);
+    // Issue #92: deletes the track from the engine's side: its clip stops,
+    // it unmutes, its monitor goes off, its source to none and its sound is
+    // cleared (Engine::clear_track_sound; the master and other tracks stay),
+    // so + ADD taking the engine track again gets an empty track. Shown in
+    // state() at once. False for a track out of range.
+    bool delete_track(std::size_t track);
     // The device's active input channels (-1: no device), polled by the app.
     void report_input_channels(int channels);
     // Debug (--demo-tracks): runs after every update() on the state, to show
