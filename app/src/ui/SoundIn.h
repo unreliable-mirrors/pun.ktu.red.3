@@ -12,8 +12,8 @@
 //   BARS" (armed: 40% fill on the beat, ARMED and the beat squares steady);
 //   under it the state line (LISTENING, NOTHING TO KEEP, ANALYZING... with
 //   its checklist, LOADED) and the red error line;
-// - once the track has a sound: SHAPE (the waveform and the controls are
-//   issues #82 and #83; a placeholder here), opened by itself after LOADED;
+// - once the track has a sound: SHAPE (ShapeComponent, issue #82: the
+//   waveform; its controls are issue #83), opened by itself after LOADED;
 // - a file dragged over: the block inverts, DROP TO LOAD.
 // RecentSoundsComponent fills CONTEXT on an empty track: one row per kept
 // take, newest first (name, bars, root, when), then OPEN FILE...; a tap loads
@@ -24,6 +24,7 @@
 // logic is in pun/ui/sound_in.hpp, unit tested.
 
 #include "Controls.h"
+#include "Shape.h"
 
 #include <pun/engine/input_mapping.hpp>
 #include <pun/ui/sound_in.hpp>
@@ -98,6 +99,8 @@ public:
     [[nodiscard]] bool showing_sound_in() const noexcept { return showing_sound_in_; }
     [[nodiscard]] OwnedTile& part(Part part, int index = 0) noexcept;
     [[nodiscard]] const ui::SoundInLayout& block_layout() const noexcept { return layout_; }
+    // SHAPE (issue #82): the block once the track has a sound.
+    [[nodiscard]] ShapeComponent& shape() noexcept { return *shape_; }
 
     void paint(juce::Graphics& g) override;
     void paintOverChildren(juce::Graphics& g) override;
@@ -117,7 +120,6 @@ private:
     [[nodiscard]] std::size_t track() const noexcept;
     [[nodiscard]] const ui::TrackView& track_view() const noexcept;
 
-    void paint_shape(juce::Graphics& g) const;
     void paint_level(juce::Graphics& g, juce::Rectangle<int> r) const;
     void paint_lines(juce::Graphics& g) const;
 
@@ -132,6 +134,7 @@ private:
     std::array<std::unique_ptr<OwnedTile>, 4> takes_;
     std::unique_ptr<OwnedTile> load_;
     std::unique_ptr<OwnedTile> stop_;
+    std::unique_ptr<ShapeComponent> shape_;
 
     juce::String number_ = "01";
     juce::String name_ = "TRACK 01";
@@ -142,7 +145,6 @@ private:
     juce::String header_key_;
     juce::String level_key_;
     juce::String lines_key_;
-    juce::String shape_key_;
     double now_ms_ = 0.0;
     double beat_ms_ = 0.0;
     std::uint32_t last_bar_ = ~0u;

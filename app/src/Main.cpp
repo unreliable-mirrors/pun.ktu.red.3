@@ -26,6 +26,8 @@
 //   --demo-sound-in=<p>  debug: the selected track as an empty track in a SOUND IN phase (listening, armed,
 //                        nothing, lost, loading, analyzing, loaded, failed, drop, nosource) and
 //                        RECENT SOUNDS rows (not engine state)
+//   --demo-shape=<s>     debug: a generated sound published to the selected track in a SHAPE state (a, ab,
+//                        loop, pingpong, reverse, playheads, drag), playheads in the view state
 //   --snapshot=<file>    1.5 s after start, render the frame into a PNG
 //   --measure-frames=<s> 2 s after start, time the frame loop for s seconds repainting what
 //                        changed, then s seconds repainting everything; logged
@@ -342,6 +344,12 @@ public:
             frame_options.demo_sound_in = ui::parse_sound_in_demo(args.getValueForOption("--demo-sound-in").toStdString());
             if (!frame_options.demo_sound_in) {
                 log("--demo-sound-in: unknown phase \"" + args.getValueForOption("--demo-sound-in") + "\"");
+            }
+        }
+        if (args.containsOption("--demo-shape")) { // issue #82
+            frame_options.demo_shape = ui::parse_shape_demo(args.getValueForOption("--demo-shape").toStdString());
+            if (!frame_options.demo_shape) {
+                log("--demo-shape: unknown state \"" + args.getValueForOption("--demo-shape") + "\"");
             }
         }
         const int bottom = args.getValueForOption("--bottom").getIntValue();

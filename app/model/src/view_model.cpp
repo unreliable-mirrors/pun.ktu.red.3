@@ -126,6 +126,9 @@ std::uint32_t ViewModel::update(double now_ms)
         }
         dirty |= poll_take_length();
     }
+    // The selected track's zone (issue #82): a serial read every frame (no
+    // lock); the zone is copied (the shaper's lock) only when it moved.
+    dirty |= poll_shape();
     if (overlay_) {
         overlay_(state_, now_ms);
         dirty |= dirty_tracks | dirty_meters;
@@ -338,6 +341,43 @@ bool ViewModel::publish_sound(std::size_t track, std::unique_ptr<const engine::P
     state_.tracks[track].has_sound = sound;
     pending_dirty_ |= dirty_tracks;
     return true;
+}
+
+bool ViewModel::publish_zone(std::size_t track, const engine::SamplerZone& zone)
+{
+    if (track >= max_tracks || track >= engine_.track_count()) {
+        return false;
+    }
+    auto snapshot = std::make_unique<engine::ProjectSnapshot>();
+    snapshot->master_gain = engine_.master_gain(); // the master stays (as a load, 0108)
+    snapshot->zone = zone;
+    engine_.publish(track, std::move(snapshot));
+    if (track == shape_.track) {
+        // Shown at once; the engine's serial has moved, so the next poll
+        // does not copy it back.
+        shape_.zone = zone;
+        shape_.has_zone = true;
+        shape_.serial = engine_.track_zone_serial(track);
+        pending_dirty_ |= dirty_shape;
+    }
+    state_.tracks[track].has_sound = zone.sample != nullptr || zone.source != nullptr;
+    pending_dirty_ |= dirty_tracks;
+    return true;
+}
+
+std::uint32_t ViewModel::poll_shape()
+{
+    const std::size_t track = state_.selected;
+    const std::uint64_t serial = engine_.track_zone_serial(track);
+    if (track == shape_.track && serial == shape_.serial) {
+        return dirty_none;
+    }
+    auto zone = engine_.track_zone(track);
+    shape_.track = track;
+    shape_.serial = serial;
+    shape_.has_zone = zone.has_value();
+    shape_.zone = zone ? std::move(*zone) : engine::SamplerZone{};
+    return dirty_shape;
 }
 
 } // namespace pun::ui

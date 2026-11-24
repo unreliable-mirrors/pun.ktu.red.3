@@ -146,6 +146,31 @@ struct TakeLengthView {
     friend bool operator==(const TakeLengthView&, const TakeLengthView&) = default;
 };
 
+// Playheads (issue #82, ADR 0025, 0042): the latest complete round of
+// voice_position events, one per sounding layer (A or B) of every track.
+// A round is shown once its last event (index count - 1) is in; a voice
+// missing from it has ended; a round of count 0 clears them.
+struct Playhead {
+    double position = 0.0;            // the fractional frame of the shaped sound it reads (as heard)
+    std::uint16_t slot = 0;           // the voice slot: a playhead's identity while the note sounds
+    std::uint16_t tape_left_ms = engine::VoicePositionEvent::no_tape;
+    std::uint8_t track = 0;
+    std::uint8_t note = 0;
+    bool b = false;                   // sound B's layer
+    bool reverse = false;             // heading towards the sound's start
+    friend bool operator==(const Playhead&, const Playhead&) = default;
+};
+
+struct PlayheadsView {
+    static constexpr std::size_t capacity = engine::VoicePositionEvent::max_count;
+    std::array<Playhead, capacity> shown{};
+    std::size_t count = 0;            // in `shown`
+    std::uint64_t rounds = 0;         // rounds shown so far
+    // The round being folded.
+    std::array<Playhead, capacity> next{};
+    std::size_t next_count = 0;
+};
+
 struct ViewState {
     std::array<TrackView, max_tracks> tracks{};
     std::size_t track_count = 0;      // polled
@@ -159,6 +184,7 @@ struct ViewState {
     // (-1: unknown, no device). An input source beyond them is lost.
     int input_channels = -1;
     TakeLengthView take_length;       // issue #81: the selected track's, polled
+    PlayheadsView playheads;          // issue #82
     std::uint64_t events = 0;         // events folded so far
 };
 
@@ -173,6 +199,8 @@ enum Dirty : std::uint32_t {
     dirty_selection = 1u << 5,
     dirty_master = 1u << 6,    // CLIP latch, GR
     dirty_click = 1u << 7,     // CLICK settings, the count-in
+    dirty_playheads = 1u << 8, // a new round of playheads (issue #82)
+    dirty_shape = 1u << 9,     // the selected track's zone (issue #82; ViewModel::shape())
 };
 
 // Folds one engine event into the state. Meter peaks take the larger of

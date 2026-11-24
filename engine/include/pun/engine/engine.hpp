@@ -359,6 +359,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <span>
 #include <utility>
 #include <vector>
@@ -614,6 +615,14 @@ public:
         return playing_sound(selected_track(), sound);
     }
     [[nodiscard]] std::shared_ptr<const Sample> playing_sound(std::size_t track, SoundSlot sound) const;
+    // Control thread (issue #82, the SHAPE waveform): a copy of the zone last
+    // published for the track (what publish() was given, or the zone a kept
+    // take went into), so the UI can draw it and publish an edited copy;
+    // nullopt for nothing published yet or a track out of range. The serial
+    // changes with every such publish (any thread, no lock): the UI copies
+    // the zone only when it moved.
+    [[nodiscard]] std::optional<SamplerZone> track_zone(std::size_t track) const;
+    [[nodiscard]] std::uint64_t track_zone_serial(std::size_t track) const noexcept;
     // Not the audio thread; only with SoundShaperSettings::background off:
     // renders a waiting shape on this thread and publishes it. False if
     // there was none. Without a track: the first track with one waiting
@@ -1380,6 +1389,7 @@ private:
         // Control side, with shape_mutex_ held.
         ProjectSnapshot given;                    // a copy of the last zone published for it (a take keeps its other settings)
         bool given_set = false;                   // a zone has been published for it
+        std::atomic<std::uint64_t> given_serial{0}; // + 1 at every publish_zone_locked (issue #82)
         std::array<SoundState, 2> sounds;         // A, B
         // A's and B's (issue #17).
         std::unique_ptr<PitchCache> caches[2];

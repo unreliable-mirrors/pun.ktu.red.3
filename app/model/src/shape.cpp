@@ -1,0 +1,860 @@
+#include <pun/ui/shape.hpp>
+
+#include <pun/engine/loop.hpp>
+#include <pun/engine/sound_shape.hpp>
+#include <pun/ui/note_name.hpp>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+
+namespace pun::ui {
+
+namespace {
+
+constexpr double min_loop_frames = engine::LoopPoints::min_frames;
+
+std::string fixed(double v, int decimals)
+{
+    char buf[48];
+    std::snprintf(buf, sizeof buf, "%.*f", decimals, v);
+    return buf;
+}
+
+double now_ms_steady()
+{
+    using namespace std::chrono;
+    return duration<double, std::milli>(steady_clock::now().time_since_epoch()).count();
+}
+
+bool inside(const Rect& r, int x, int y) noexcept
+{
+    return x >= r.x && x < r.right() && y >= r.y && y < r.bottom();
+}
+
+} // namespace
+
+// ---------------------------------------------------------------------------
+// The overview
+
+std::int64_t overview_base(std::int64_t frames) noexcept
+{
+    std::int64_t base = 1;
+    while (base < 16 && frames / (base * 2) >= 65536) {
+        base *= 2;
+    }
+    return base;
+}
+
+WaveOverview build_overview(const engine::Sample& sound)
+{
+    WaveOverview o;
+    o.frames = sound.frames();
+    o.sample_rate = sound.sample_rate();
+    o.base = overview_base(o.frames);
+    if (o.frames <= 0) {
+        return o;
+    }
+    const std::int64_t buckets = (o.frames + o.base - 1) / o.base;
+    std::vector<Peak> level(static_cast<std::size_t>(buckets));
+    const std::uint32_t channels = sound.channel_count();
+    for (std::int64_t i = 0; i < buckets; ++i) {
+        const std::int64_t from = i * o.base;
+        const std::int64_t to = std::min(o.frames, from + o.base);
+        float lo = 0.0f;
+        float hi = 0.0f;
+        bool first = true;
+        for (std::uint32_t c = 0; c < channels; ++c) {
+            const float* d = sound.channel(c);
+            for (std::int64_t f = from; f < to; ++f) {
+                const float v = d[f];
+                if (first) {
+                    lo = hi = v;
+                    first = false;
+                } else {
+                    lo = std::min(lo, v);
+                    hi = std::max(hi, v);
+                }
+            }
+        }
+        level[static_cast<std::size_t>(i)] = {lo, hi};
+    }
+    o.levels.push_back(std::move(level));
+    while (o.levels.back().size() > 1) {
+        const auto& below = o.levels.back();
+        std::vector<Peak> up((below.size() + 1) / 2);
+        for (std::size_t i = 0; i < up.size(); ++i) {
+            const Peak& a = below[2 * i];
+            const Peak& b = 2 * i + 1 < below.size() ? below[2 * i + 1] : a;
+            up[i] = {std::min(a.lo, b.lo), std::max(a.hi, b.hi)};
+        }
+        o.levels.push_back(std::move(up));
+    }
+    return o;
+}
+
+std::vector<Peak> column_peaks(const WaveOverview& o, double from, double to, int columns)
+{
+    std::vector<Peak> out;
+    if (columns <= 0 || o.levels.empty() || !(to > from)) {
+        return out;
+    }
+    out.resize(static_cast<std::size_t>(columns));
+    const double per = (to - from) / static_cast<double>(columns);
+    // The coarsest level whose Peaks fit in a column.
+    std::size_t level = 0;
+    while (level + 1 < o.levels.size() && static_cast<double>(o.span(level + 1)) <= per) {
+        ++level;
+    }
+    const auto& peaks = o.levels[level];
+    const double span = static_cast<double>(o.span(level));
+    const auto last = static_cast<std::int64_t>(peaks.size()) - 1;
+    for (int x = 0; x < columns; ++x) {
+        const double a = from + per * x;
+        const double b = a + per;
+        auto i0 = static_cast<std::int64_t>(std::floor(a / span));
+        auto i1 = static_cast<std::int64_t>(std::ceil(b / span)) - 1;
+        i0 = std::clamp<std::int64_t>(i0, 0, last);
+        i1 = std::clamp<std::int64_t>(std::max(i1, i0), 0, last);
+        Peak p = peaks[static_cast<std::size_t>(i0)];
+        for (std::int64_t i = i0 + 1; i <= i1; ++i) {
+            p.lo = std::min(p.lo, peaks[static_cast<std::size_t>(i)].lo);
+            p.hi = std::max(p.hi, peaks[static_cast<std::size_t>(i)].hi);
+        }
+        if (a >= static_cast<double>(o.frames) || b <= 0.0) {
+            p = {};
+        }
+        out[static_cast<std::size_t>(x)] = p;
+    }
+    return out;
+}
+
+WavePeaks::WavePeaks() : thread_([this] { run(); }) {}
+
+WavePeaks::~WavePeaks()
+{
+    {
+        std::lock_guard lock(mutex_);
+        quit_ = true;
+    }
+    wake_.notify_all();
+    thread_.join();
+}
+
+std::shared_ptr<const PeakColumns> WavePeaks::get(const std::shared_ptr<const engine::Sample>& sound, int columns)
+{
+    if (sound == nullptr || columns <= 0) {
+        return nullptr;
+    }
+    std::lock_guard lock(mutex_);
+    for (const auto& d : done_) {
+        if (d->sound == sound.get() && d->columns == columns) {
+            return d;
+        }
+    }
+    const auto same = [&](const Job& j) { return j.sound == sound && j.columns == columns; };
+    if (std::find_if(jobs_.begin(), jobs_.end(), same) == jobs_.end()) {
+        jobs_.push_front({sound, columns}); // the newest request first
+        wake_.notify_one();
+    }
+    return nullptr;
+}
+
+bool WavePeaks::wait_idle(std::chrono::milliseconds timeout)
+{
+    std::unique_lock lock(mutex_);
+    return idle_.wait_for(lock, timeout, [this] { return jobs_.empty() && !busy_; });
+}
+
+WavePeaks::Stats WavePeaks::stats() const
+{
+    std::lock_guard lock(mutex_);
+    return stats_;
+}
+
+void WavePeaks::run()
+{
+    std::unique_lock lock(mutex_);
+    for (;;) {
+        wake_.wait(lock, [this] { return quit_ || !jobs_.empty(); });
+        if (quit_) {
+            return;
+        }
+        Job job = std::move(jobs_.front());
+        jobs_.pop_front();
+        busy_ = true;
+        std::shared_ptr<const WaveOverview> overview;
+        for (const auto& [s, o] : overviews_) {
+            if (s == job.sound) {
+                overview = o;
+            }
+        }
+        lock.unlock();
+        double overview_ms = -1.0;
+        if (overview == nullptr) {
+            const double t0 = now_ms_steady();
+            overview = std::make_shared<const WaveOverview>(build_overview(*job.sound));
+            overview_ms = now_ms_steady() - t0;
+        }
+        const double t1 = now_ms_steady();
+        auto columns = std::make_shared<PeakColumns>();
+        columns->sound = job.sound.get();
+        columns->columns = job.columns;
+        columns->peaks = column_peaks(*overview, 0.0, static_cast<double>(overview->frames), job.columns);
+        const double columns_ms = now_ms_steady() - t1;
+        lock.lock();
+        if (overview_ms >= 0.0) {
+            ++stats_.overviews;
+            stats_.last_overview_ms = overview_ms;
+            overviews_.insert(overviews_.begin(), {job.sound, overview});
+            if (overviews_.size() > kept_overviews) {
+                overviews_.pop_back(); // the sound may go once nothing else holds it
+            }
+        }
+        ++stats_.columns;
+        stats_.last_columns_ms = columns_ms;
+        // A column set names its sound by address: drop sets of sounds no
+        // longer kept, so a new sound at a freed address never matches.
+        std::erase_if(done_, [this](const std::shared_ptr<const PeakColumns>& d) {
+            return std::none_of(overviews_.begin(), overviews_.end(),
+                                [&](const auto& o) { return o.first.get() == d->sound; });
+        });
+        done_.insert(done_.begin(), std::move(columns));
+        if (done_.size() > kept_columns) {
+            done_.pop_back();
+        }
+        busy_ = false;
+        if (jobs_.empty()) {
+            idle_.notify_all();
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Layout
+
+ShapeLayout layout_shape(int w, int h, bool has_b)
+{
+    using namespace shape;
+    ShapeLayout l;
+    const int n = has_b ? 2 : 1;
+    l.strip_count = static_cast<std::size_t>(n);
+    const int x = pad;
+    const int iw = std::max(0, w - 2 * pad);
+    l.header = {x, 4, iw, header_h - 8};
+    int y = header_h;
+    const int avail = h - header_h - readout_h;
+    int wave_h = std::clamp((avail - n * 2 * tab - controls_min_h) / n, min_wave_h, max_wave_h);
+    if (n * (2 * tab + wave_h) > avail) {
+        wave_h = std::max(16, (avail - n * 2 * tab) / n); // a very short block: the controls give way first
+    }
+    for (int i = 0; i < n; ++i) {
+        auto& s = l.strips[static_cast<std::size_t>(i)];
+        s.top_tabs = {x, y, iw, tab};
+        y += tab;
+        s.wave = {x, y, iw, wave_h};
+        y += wave_h;
+        s.bottom_tabs = {x, y, iw, tab};
+        y += tab;
+    }
+    l.readout = {x, y, iw, readout_h};
+    y += readout_h;
+    const int rest = h - y - 4;
+    l.controls = rest > 0 ? Rect{x, y, iw, rest} : Rect{x, y, iw, 0};
+    return l;
+}
+
+// ---------------------------------------------------------------------------
+// A sound of the zone
+
+engine::TrimSnap sound_snap(const engine::SoundShape& shape) noexcept
+{
+    return shape.mode == engine::TimeMode::seconds ? engine::TrimSnap::zero_x : engine::TrimSnap::bar;
+}
+
+ShapeSound shape_sound(const engine::SamplerZone& zone, engine::SoundSlot slot)
+{
+    const engine::SamplerSound s = engine::sound_of(zone, slot);
+    ShapeSound out;
+    out.wave = s.source != nullptr ? s.source : s.sample;
+    if (out.wave == nullptr) {
+        return out;
+    }
+    out.present = true;
+    out.shapeable = s.source != nullptr;
+    out.frames = out.wave->frames();
+    out.rate = out.wave->sample_rate();
+    out.snap = sound_snap(s.shape);
+    out.tempo_bpm = s.shape.tempo_bpm;
+    out.beats_per_bar = s.shape.beats_per_bar;
+    if (out.shapeable) {
+        out.readout = engine::read_shape(*s.source, s.shape);
+    } else {
+        out.readout.start = 0;
+        out.readout.end = out.frames;
+        out.readout.frames = out.frames;
+        out.readout.seconds = static_cast<double>(out.frames) / out.rate;
+    }
+    out.start = out.readout.start;
+    out.end = out.readout.end;
+    out.loop_on = s.loop.on;
+    out.crossfade_ms = s.loop.crossfade_ms;
+    const std::int64_t le = s.loop.end < 0 ? out.end : s.loop.end;
+    out.loop_start = std::clamp(s.loop.start, out.start, out.end);
+    out.loop_end = std::clamp(le, out.loop_start, out.end);
+    return out;
+}
+
+double frame_x(const Rect& wave, std::int64_t frames, double frame) noexcept
+{
+    if (frames <= 0) {
+        return wave.x;
+    }
+    return wave.x + frame / static_cast<double>(frames) * wave.w;
+}
+
+double x_frame(const Rect& wave, std::int64_t frames, double x) noexcept
+{
+    if (wave.w <= 0) {
+        return 0.0;
+    }
+    return (x - wave.x) / wave.w * static_cast<double>(frames);
+}
+
+double playhead_frame(const ShapeSound& sound, double position) noexcept
+{
+    const auto shaped = sound.readout.frames;
+    if (shaped <= 0) {
+        return static_cast<double>(sound.start) + position;
+    }
+    return static_cast<double>(sound.start) +
+           position * static_cast<double>(sound.end - sound.start) / static_cast<double>(shaped);
+}
+
+std::string playhead_tag(const Playhead& head)
+{
+    const std::string name = note_name(head.note);
+    return head.reverse ? "< " + name : name + " >";
+}
+
+std::vector<Playhead> playheads_of(const PlayheadsView& view, std::size_t track, engine::SoundSlot slot)
+{
+    std::vector<Playhead> out;
+    const bool b = slot == engine::SoundSlot::b;
+    for (std::size_t i = 0; i < view.count; ++i) {
+        const auto& h = view.shown[i];
+        if (h.track == track && h.b == b) {
+            out.push_back(h);
+        }
+    }
+    return out;
+}
+
+std::vector<double> bar_lines(const ShapeSound& sound)
+{
+    std::vector<double> out;
+    if (!(sound.tempo_bpm > 0.0) || sound.beats_per_bar == 0 || sound.frames <= 0) {
+        return out;
+    }
+    const double bar = 60.0 * static_cast<double>(sound.beats_per_bar) * sound.rate / sound.tempo_bpm;
+    for (double f = bar; f < static_cast<double>(sound.frames) && out.size() < 1024; f += bar) {
+        out.push_back(f);
+    }
+    return out;
+}
+
+// ---------------------------------------------------------------------------
+// The envelope
+
+namespace {
+double source_fps(const ShapeSound& s) noexcept
+{
+    const double speed = s.readout.speed > 0.0 ? s.readout.speed : 1.0;
+    return s.rate * speed;
+}
+double played_seconds(const ShapeSound& s) noexcept
+{
+    return static_cast<double>(s.end - s.start) / source_fps(s);
+}
+} // namespace
+
+EnvelopeGeometry envelope_geometry(const engine::AmpEnvelopeSettings& amp, const ShapeSound& s, int n)
+{
+    EnvelopeGeometry g;
+    n = std::max(2, n);
+    const double fps = source_fps(s);
+    const double S = static_cast<double>(s.start);
+    const auto at = [&](double t) { return S + t * fps; };
+    const double A = std::clamp(amp.attack_seconds, 0.0, engine::AmpEnvelopeSettings::max_seconds);
+    const double D = std::clamp(amp.decay_seconds, 0.0, engine::AmpEnvelopeSettings::max_seconds);
+    const double R = std::clamp(amp.release_seconds, 0.0, engine::AmpEnvelopeSettings::max_seconds);
+    const double sus = std::clamp(static_cast<double>(amp.sustain_level), 0.0, 1.0);
+    const double off = std::max(A + D, played_seconds(s) - R);
+    g.note_off_seconds = off;
+    g.points.push_back({S, A > 0.0 ? 0.0 : 1.0});
+    g.points.push_back({at(A), 1.0});
+    for (int i = 1; i <= n && D > 0.0; ++i) {
+        const double p = static_cast<double>(i) / n;
+        g.points.push_back({at(A + p * D), sus + (1.0 - sus) * engine::AmpEnvelope::curve(p)});
+    }
+    if (D <= 0.0) {
+        g.points.push_back({at(A), sus});
+    }
+    g.points.push_back({at(off), sus});
+    for (int i = 1; i <= n && R > 0.0; ++i) {
+        const double p = static_cast<double>(i) / n;
+        g.points.push_back({at(off + p * R), sus * engine::AmpEnvelope::curve(p)});
+    }
+    if (R <= 0.0) {
+        g.points.push_back({at(off), 0.0});
+    }
+    g.a = {at(A), 1.0};
+    g.d = {at(A + D), sus};
+    g.r = {at(off), sus};
+    return g;
+}
+
+double level_y(const Rect& wave, double level) noexcept
+{
+    const double inset = 4.0;
+    return wave.y + inset + (1.0 - level) * (wave.h - 2.0 * inset);
+}
+
+double y_level(const Rect& wave, double y) noexcept
+{
+    const double inset = 4.0;
+    const double h = wave.h - 2.0 * inset;
+    if (h <= 0.0) {
+        return 1.0;
+    }
+    return std::clamp(1.0 - (y - wave.y - inset) / h, 0.0, 1.0);
+}
+
+std::array<int, 2> envelope_handle_centre(const Rect& wave, std::int64_t frames, const std::array<double, 2>& point,
+                                          const Rect& bounds) noexcept
+{
+    const int r = shape::env_handle / 2;
+    const int x = static_cast<int>(std::lround(frame_x(wave, frames, point[0])));
+    const int y = static_cast<int>(std::lround(level_y(wave, point[1])));
+    return {std::clamp(x, bounds.x + r, std::max(bounds.x + r, bounds.right() - r)), y};
+}
+
+// ---------------------------------------------------------------------------
+// Handles and dragging
+
+std::string_view handle_name(Handle handle) noexcept
+{
+    switch (handle) {
+    case Handle::start: return "START";
+    case Handle::end: return "END";
+    case Handle::loop_start: return "LOOP START";
+    case Handle::loop_end: return "LOOP END";
+    case Handle::attack: return "ATTACK";
+    case Handle::decay: return "DECAY";
+    case Handle::release: return "RELEASE";
+    case Handle::none: break;
+    }
+    return "";
+}
+
+Rect tab_rect(const WaveStripLayout& strip, std::int64_t frames, double frame, bool top, const Rect& bounds) noexcept
+{
+    const int t = shape::tab;
+    const int cx = static_cast<int>(std::lround(frame_x(strip.wave, frames, frame)));
+    const int x = std::clamp(cx - t / 2, bounds.x, std::max(bounds.x, bounds.right() - t));
+    return {x, top ? strip.top_tabs.y : strip.bottom_tabs.y, t, t};
+}
+
+HandleHit hit_handle(const ShapeLayout& layout, const std::array<ShapeSound, 2>& sounds,
+                     const engine::AmpEnvelopeSettings& amp, int x, int y, const Rect& bounds)
+{
+    HandleHit best;
+    double best_d = 1e30;
+    const auto consider = [&](const Rect& r, Handle h, engine::SoundSlot slot) {
+        if (!inside(r, x, y)) {
+            return;
+        }
+        const double dx = x - (r.x + r.w * 0.5);
+        const double dy = y - (r.y + r.h * 0.5);
+        const double d = dx * dx + dy * dy;
+        if (d < best_d) {
+            best_d = d;
+            best = {h, slot};
+        }
+    };
+    for (std::size_t i = 0; i < layout.strip_count && i < sounds.size(); ++i) {
+        const auto& s = sounds[i];
+        if (!s.present || !s.shapeable) {
+            continue;
+        }
+        const auto& strip = layout.strips[i];
+        const auto slot = i == 0 ? engine::SoundSlot::a : engine::SoundSlot::b;
+        consider(tab_rect(strip, s.frames, static_cast<double>(s.start), true, bounds), Handle::start, slot);
+        consider(tab_rect(strip, s.frames, static_cast<double>(s.end), true, bounds), Handle::end, slot);
+        if (s.loop_on) {
+            consider(tab_rect(strip, s.frames, static_cast<double>(s.loop_start), false, bounds), Handle::loop_start,
+                     slot);
+            consider(tab_rect(strip, s.frames, static_cast<double>(s.loop_end), false, bounds), Handle::loop_end,
+                     slot);
+        }
+    }
+    if (best.handle != Handle::none || !sounds[0].present) {
+        return best;
+    }
+    // The envelope, on A's wave.
+    const auto& strip = layout.strips[0];
+    const auto g = envelope_geometry(amp, sounds[0], 2);
+    const auto grab = [&](const std::array<double, 2>& p, Handle h) {
+        const auto c = envelope_handle_centre(strip.wave, sounds[0].frames, p, bounds);
+        const int r = shape::env_grab / 2;
+        consider({c[0] - r, c[1] - r, shape::env_grab, shape::env_grab}, h, engine::SoundSlot::a);
+    };
+    grab(g.a, Handle::attack);
+    grab(g.d, Handle::decay);
+    grab(g.r, Handle::release);
+    return best;
+}
+
+engine::SamplerZone drag_handle(const engine::SamplerZone& zone, engine::SoundSlot slot, Handle handle, double frame,
+                                double level, bool free_snap)
+{
+    engine::SamplerZone z = zone;
+    const ShapeSound s = shape_sound(zone, slot);
+    if (!s.present) {
+        return z;
+    }
+    engine::SamplerSound snd = engine::sound_of(z, slot);
+    const auto snapped = [&](double f) {
+        auto i = static_cast<std::int64_t>(std::llround(std::clamp(f, 0.0, static_cast<double>(s.frames))));
+        if (!free_snap && snd.source != nullptr) {
+            i = engine::snap_trim_point(*snd.source, i, s.snap, s.tempo_bpm, s.beats_per_bar);
+        }
+        return i;
+    };
+    const auto min_loop = static_cast<std::int64_t>(min_loop_frames);
+    switch (handle) {
+    case Handle::start:
+        if (snd.source == nullptr) {
+            return z;
+        }
+        snd.shape.start = std::clamp<std::int64_t>(snapped(frame), 0, std::max<std::int64_t>(0, s.end - 1));
+        break;
+    case Handle::end:
+        if (snd.source == nullptr) {
+            return z;
+        }
+        snd.shape.end = std::clamp<std::int64_t>(snapped(frame), std::min(s.start + 1, s.frames), s.frames);
+        break;
+    case Handle::loop_start: {
+        if (snd.source == nullptr || !s.loop_on) {
+            return z;
+        }
+        const std::int64_t hi = std::max(s.start, s.loop_end - min_loop);
+        snd.loop.start = std::clamp<std::int64_t>(snapped(frame), s.start, hi);
+        snd.loop.end = s.loop_end;
+        break;
+    }
+    case Handle::loop_end: {
+        if (snd.source == nullptr || !s.loop_on) {
+            return z;
+        }
+        const std::int64_t lo = std::min(s.end, s.loop_start + min_loop);
+        snd.loop.end = std::clamp<std::int64_t>(snapped(frame), lo, s.end);
+        snd.loop.start = s.loop_start;
+        break;
+    }
+    case Handle::attack:
+    case Handle::decay:
+    case Handle::release: {
+        // The envelope is the zone's (both sounds), drawn on A.
+        const ShapeSound a = slot == engine::SoundSlot::a ? s : shape_sound(zone, engine::SoundSlot::a);
+        const double t = (frame - static_cast<double>(a.start)) / source_fps(a);
+        auto& amp = z.amp;
+        const double max = engine::AmpEnvelopeSettings::max_seconds;
+        const auto sus = static_cast<float>(std::clamp(level, 0.0, 1.0));
+        if (handle == Handle::attack) {
+            amp.attack_seconds = std::clamp(t, 0.0, max);
+        } else if (handle == Handle::decay) {
+            amp.decay_seconds = std::clamp(t - std::clamp(amp.attack_seconds, 0.0, max), 0.0, max);
+            amp.sustain_level = sus;
+        } else {
+            amp.release_seconds = std::clamp(played_seconds(a) - t, 0.0, max);
+            amp.sustain_level = sus;
+        }
+        return z;
+    }
+    case Handle::none: return z;
+    }
+    engine::set_sound(z, slot, snd);
+    return z;
+}
+
+// ---------------------------------------------------------------------------
+// Text
+
+std::string time_text(double seconds)
+{
+    if (!std::isfinite(seconds) || seconds < 0.0) {
+        seconds = 0.0;
+    }
+    const auto ms = static_cast<long long>(std::llround(seconds * 1000.0));
+    char buf[32];
+    std::snprintf(buf, sizeof buf, "%02lld:%02lld.%03lld", ms / 60000, (ms / 1000) % 60, ms % 1000);
+    return buf;
+}
+
+std::string bar_position_text(const ShapeSound& s, double frame)
+{
+    if (!(s.tempo_bpm > 0.0) || s.beats_per_bar == 0) {
+        return "BAR -";
+    }
+    const double beat_frames = 60.0 * s.rate / s.tempo_bpm;
+    const double beats = std::max(0.0, frame / beat_frames + 1e-9);
+    const auto bar = static_cast<long long>(std::floor(beats / s.beats_per_bar)) + 1;
+    const double in_bar = beats - static_cast<double>(bar - 1) * s.beats_per_bar;
+    const auto beat = static_cast<long long>(std::floor(in_bar)) + 1;
+    const auto sixteenth = static_cast<long long>(std::floor((in_bar - std::floor(in_bar)) * 4.0)) + 1;
+    return "BAR " + std::to_string(bar) + "." + std::to_string(beat) + "." + std::to_string(sixteenth);
+}
+
+std::string snap_text(engine::TrimSnap snap, bool free_snap)
+{
+    return std::string("SNAP: ") + (free_snap ? "FREE" : engine::trim_snap_name(snap));
+}
+
+std::string shape_readout(const engine::SamplerZone& zone, const std::array<ShapeSound, 2>& sounds,
+                          const HandleHit& dragging, bool free_snap)
+{
+    const auto& a = sounds[0];
+    if (!a.present) {
+        return "NO SOUND";
+    }
+    const auto secs = [](const ShapeSound& s, double f) { return time_text(f / s.rate); };
+    if (dragging.handle != Handle::none) {
+        const bool is_b = dragging.slot == engine::SoundSlot::b;
+        const auto& s = is_b ? sounds[1] : a;
+        std::string out = is_b ? "B " : "";
+        out += std::string(handle_name(dragging.handle)) + "  ";
+        const std::string how = free_snap ? "FREE" : s.snap == engine::TrimSnap::bar ? "" : "ZERO-X";
+        const auto landed = [&](double f) {
+            return s.snap == engine::TrimSnap::bar && !free_snap ? bar_position_text(s, f) : how;
+        };
+        const auto& amp = zone.amp;
+        switch (dragging.handle) {
+        case Handle::start:
+            out += secs(s, static_cast<double>(s.start)) + ", " + landed(static_cast<double>(s.start));
+            break;
+        case Handle::end:
+            out += secs(s, static_cast<double>(s.end)) + ", " + landed(static_cast<double>(s.end)) + ", " +
+                   fixed(s.readout.bars, 2) + " BARS";
+            break;
+        case Handle::loop_start:
+        case Handle::loop_end: {
+            const double at = static_cast<double>(dragging.handle == Handle::loop_start ? s.loop_start : s.loop_end);
+            out += secs(s, static_cast<double>(s.loop_start)) + " -> " + secs(s, static_cast<double>(s.loop_end)) +
+                   ", " + landed(at) + ", X-FADE " + fixed(s.crossfade_ms, 0) + " MS";
+            break;
+        }
+        case Handle::attack: out += fixed(amp.attack_seconds, 3) + " S"; break;
+        case Handle::decay:
+            out += fixed(amp.decay_seconds, 3) + " S, SUSTAIN " + fixed(amp.sustain_level, 2);
+            break;
+        case Handle::release:
+            out += fixed(amp.release_seconds, 3) + " S, SUSTAIN " + fixed(amp.sustain_level, 2);
+            break;
+        case Handle::none: break;
+        }
+        return out;
+    }
+    std::string out = "S " + secs(a, static_cast<double>(a.start)) + "  E " + secs(a, static_cast<double>(a.end));
+    if (a.shapeable) {
+        out += "  " + fixed(a.readout.bars, 2) + " BARS";
+    }
+    if (a.loop_on) {
+        out += "  LOOP " + secs(a, static_cast<double>(a.loop_start)) + " -> " +
+               secs(a, static_cast<double>(a.loop_end));
+    }
+    if (const char* refusal = engine::direction_refusal(zone)) {
+        out += std::string("  ") + refusal;
+    } else if (zone.direction == engine::PlayDirection::reverse) {
+        out += "  REV: PLAYS E -> S";
+    } else if (zone.direction == engine::PlayDirection::ping_pong) {
+        out += "  P-P: ALTERNATING";
+    }
+    return out;
+}
+
+// ---------------------------------------------------------------------------
+// Debug
+
+std::optional<ShapeDemo> parse_shape_demo(std::string_view name)
+{
+    ShapeDemo d;
+    if (name == "a") {
+        return d;
+    }
+    if (name == "ab") {
+        d.b = true;
+        d.playheads = true;
+        return d;
+    }
+    if (name == "loop") {
+        d.loop = true;
+        d.playheads = true;
+        return d;
+    }
+    if (name == "pingpong") {
+        d.loop = true;
+        d.direction = engine::PlayDirection::ping_pong;
+        d.playheads = true;
+        return d;
+    }
+    if (name == "reverse") {
+        d.direction = engine::PlayDirection::reverse;
+        d.playheads = true;
+        return d;
+    }
+    if (name == "playheads") {
+        d.playheads = true;
+        return d;
+    }
+    if (name == "drag") {
+        d.drag = Handle::end;
+        return d;
+    }
+    return std::nullopt;
+}
+
+engine::SamplerZone demo_shape_zone(const ShapeDemo& demo, double rate)
+{
+    engine::SamplerZone z;
+    // A: 4 bars at 120 BPM, stereo: a low hit on every beat, a noise burst on
+    // the off-beats, a quiet tone under it.
+    const auto beat = static_cast<std::int64_t>(std::llround(rate * 0.5));
+    const std::int64_t frames = beat * 16;
+    std::vector<float> l(static_cast<std::size_t>(frames));
+    std::vector<float> r(static_cast<std::size_t>(frames));
+    std::uint32_t seed = 0x1234567u;
+    const auto noise = [&seed] {
+        seed = seed * 1664525u + 1013904223u;
+        return static_cast<float>(static_cast<double>(seed >> 8) / 8388608.0 - 1.0);
+    };
+    const double pi = 3.14159265358979323846;
+    for (std::int64_t f = 0; f < frames; ++f) {
+        const double t = static_cast<double>(f) / rate;
+        const std::int64_t in_beat = f % beat;
+        const auto b = f / beat;
+        const double tb = static_cast<double>(in_beat) / rate;
+        const double accent = b % 4 == 0 ? 0.9 : 0.6;
+        double v = accent * std::exp(-tb * 9.0) * std::sin(2.0 * pi * (55.0 + 60.0 * std::exp(-tb * 30.0)) * tb);
+        const std::int64_t half = beat / 2;
+        if (in_beat >= half) {
+            const double th = static_cast<double>(in_beat - half) / rate;
+            v += 0.35 * std::exp(-th * 40.0) * noise();
+        }
+        v += 0.08 * std::sin(2.0 * pi * 220.0 * t);
+        l[static_cast<std::size_t>(f)] = static_cast<float>(v);
+        r[static_cast<std::size_t>(f)] = static_cast<float>(v * 0.9 + 0.03 * std::sin(2.0 * pi * 330.0 * t));
+    }
+    z.source = engine::Sample::make_stereo(rate, l, r);
+    z.sample = z.source;
+    z.shape.mode = engine::TimeMode::bars;
+    z.shape.tempo_bpm = 120.0;
+    z.shape.beats_per_bar = 4;
+    z.shape.start = beat / 2;
+    z.shape.end = frames - beat / 2;
+    z.shape.bars = static_cast<double>(z.shape.end - z.shape.start) / static_cast<double>(beat * 4);
+    z.amp.attack_seconds = 0.08;
+    z.amp.decay_seconds = 0.6;
+    z.amp.sustain_level = 0.6f;
+    z.amp.release_seconds = 1.2;
+    z.direction = demo.direction;
+    if (demo.loop) {
+        z.loop.on = true;
+        z.loop.start = beat * 12;
+        z.loop.end = z.shape.end;
+    }
+    if (demo.b) {
+        // B: a 6 s pad swelling in and out, mono, shaped in SECONDS (ZERO-X).
+        const auto bf = static_cast<std::int64_t>(std::llround(rate * 6.0));
+        std::vector<float> m(static_cast<std::size_t>(bf));
+        for (std::int64_t f = 0; f < bf; ++f) {
+            const double t = static_cast<double>(f) / rate;
+            const double env = std::sin(pi * t / 6.0);
+            m[static_cast<std::size_t>(f)] = static_cast<float>(
+                0.5 * env * (std::sin(2.0 * pi * 110.0 * t) + 0.5 * std::sin(2.0 * pi * 164.8 * t) *
+                                                                   (0.6 + 0.4 * std::sin(2.0 * pi * 0.7 * t))));
+        }
+        z.b.source = engine::Sample::make_mono(rate, m);
+        z.b.sample = z.b.source;
+        z.b.shape.mode = engine::TimeMode::seconds;
+        z.b.shape.start = static_cast<std::int64_t>(std::llround(rate * 0.3));
+        z.b.shape.end = static_cast<std::int64_t>(std::llround(rate * 5.4));
+        z.b.shape.seconds = 5.1;
+        z.b.shape.tempo_bpm = 120.0;
+        z.balance = 0.4f;
+    }
+    return z;
+}
+
+void demo_shape_state(ViewState& state, const ShapeDemo& demo, const engine::SamplerZone& zone, std::size_t track,
+                      double now_ms)
+{
+    auto& p = state.playheads;
+    p.count = 0;
+    if (!demo.playheads) {
+        return;
+    }
+    const ShapeSound a = shape_sound(zone, engine::SoundSlot::a);
+    if (!a.present || a.readout.frames <= 0) {
+        return;
+    }
+    const auto shaped = static_cast<double>(a.readout.frames);
+    const double t = now_ms / 1000.0 * a.rate;
+    const auto add = [&](double pos, std::uint8_t note, bool rev, bool b) {
+        if (p.count >= p.shown.size()) {
+            return;
+        }
+        Playhead& h = p.shown[p.count++];
+        h = {};
+        h.position = pos;
+        h.slot = static_cast<std::uint16_t>(p.count);
+        h.track = static_cast<std::uint8_t>(track);
+        h.note = note;
+        h.reverse = rev;
+        h.b = b;
+    };
+    // The loop in shaped frames (speed 1 here: shaped = source - S).
+    const double ls = static_cast<double>(a.loop_start - a.start);
+    const double le = static_cast<double>(a.loop_end - a.start);
+    const double len = std::max(1.0, le - ls);
+    if (demo.direction == engine::PlayDirection::ping_pong && a.loop_on) {
+        const double u = std::fmod(t, 2.0 * len);
+        add(ls + (u < len ? u : 2.0 * len - u), 60, u >= len, false);
+        const double w = std::fmod(t + len * 0.8, 2.0 * len);
+        add(ls + (w < len ? w : 2.0 * len - w), 67, w >= len, false);
+        return;
+    }
+    if (demo.direction == engine::PlayDirection::reverse) {
+        add(shaped - std::fmod(t, shaped), 60, true, false);
+        add(shaped - std::fmod(t + shaped * 0.4, shaped), 64, true, false);
+        return;
+    }
+    if (a.loop_on) {
+        add(ls + std::fmod(t, len), 60, false, false);
+        add(ls + std::fmod(t + len * 0.45, len), 67, false, false);
+        return;
+    }
+    add(std::fmod(t, shaped), 60, false, false);
+    add(std::fmod(t + shaped * 0.35, shaped), 67, false, false);
+    if (demo.b) {
+        const ShapeSound b = shape_sound(zone, engine::SoundSlot::b);
+        if (b.present && b.readout.frames > 0) {
+            const auto bs = static_cast<double>(b.readout.frames);
+            add(std::fmod(t, bs), 60, false, true);
+            add(std::fmod(t + bs * 0.35, bs), 67, false, true);
+        }
+    }
+}
+
+} // namespace pun::ui

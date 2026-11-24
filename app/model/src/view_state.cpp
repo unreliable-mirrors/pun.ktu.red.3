@@ -134,9 +134,43 @@ std::uint32_t fold_event(ViewState& state, const engine::Event& e) noexcept
         ++t->key_events;
         return dirty_tracks;
     }
+    case engine::EventType::voice_position: {
+        // Issue #82: folded per round; shown when its last event is in.
+        const auto& v = e.payload.voice_position;
+        auto& p = state.playheads;
+        if (v.count == 0) {
+            p.next_count = 0;
+            const bool had = p.count > 0;
+            p.count = 0;
+            ++p.rounds;
+            return had ? dirty_playheads : dirty_none;
+        }
+        if (v.index == 0) {
+            p.next_count = 0;
+        }
+        if (v.index == p.next_count && p.next_count < p.next.size()) {
+            Playhead& h = p.next[p.next_count++];
+            h.position = v.position;
+            h.slot = v.slot();
+            h.tape_left_ms = v.tape_left_ms;
+            h.track = v.track();
+            h.note = v.note;
+            h.b = v.is_b();
+            h.reverse = v.reverse;
+        } else {
+            p.next_count = p.next.size() + 1; // an event missed: this round is not shown
+        }
+        if (static_cast<std::size_t>(v.index) + 1 == v.count && p.next_count == v.count) {
+            std::copy_n(p.next.begin(), p.next_count, p.shown.begin());
+            p.count = p.next_count;
+            p.next_count = 0;
+            ++p.rounds;
+            return dirty_playheads;
+        }
+        return dirty_none;
+    }
     case engine::EventType::root_set:
     case engine::EventType::key_not_cached:
-    case engine::EventType::voice_position:
     case engine::EventType::midi_fx_step:
         return dirty_none; // for the blocks that show them
     case engine::EventType::take_armed: {

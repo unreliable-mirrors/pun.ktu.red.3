@@ -93,6 +93,9 @@ public:
         // debug: the selected track as an empty track in a SOUND IN phase, and
         // RECENT SOUNDS rows (--demo-sound-in=<phase>)
         std::optional<ui::SoundInDemo> demo_sound_in;
+        // debug: a generated sound on the selected track in a SHAPE state
+        // (--demo-shape=<state>)
+        std::optional<ui::ShapeDemo> demo_shape;
     };
 
     FrameComponent(ui::ViewModel& model, Options options);

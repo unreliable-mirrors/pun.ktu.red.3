@@ -94,6 +94,18 @@ public:
     // instrument (Engine::publish, on this thread: the control thread), and
     // has_sound shows at once. False for a track out of range or no snapshot.
     bool publish_sound(std::size_t track, std::unique_ptr<const engine::ProjectSnapshot> snapshot);
+    // Issue #82 (SHAPE): the selected track's zone as last published (a
+    // copy, taken when the engine's serial for it moves, checked every
+    // update()), and publishing an edited zone (S, E, L, the envelope) on
+    // this thread; shown in shape() at once. False for a track out of range.
+    struct ShapeZone {
+        std::size_t track = ~std::size_t{0};
+        bool has_zone = false;
+        engine::SamplerZone zone;
+        std::uint64_t serial = 0;
+    };
+    [[nodiscard]] const ShapeZone& shape() const noexcept { return shape_; }
+    bool publish_zone(std::size_t track, const engine::SamplerZone& zone);
     // Debug (--demo-tracks): runs after every update() on the state, to show
     // the row's states without a set to play.
     using StateOverlay = std::function<void(ViewState& state, double now_ms)>;
@@ -105,6 +117,8 @@ public:
 private:
     // The selected track's take lengths (issue #81) into state().take_length.
     std::uint32_t poll_take_length();
+    std::uint32_t poll_shape();
+    ShapeZone shape_;
 
     engine::Engine& engine_;
     CommandSink send_;

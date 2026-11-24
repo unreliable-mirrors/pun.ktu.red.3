@@ -689,6 +689,7 @@ void Engine::publish_zone_locked(Instrument& in, const SamplerZone& zone)
                                                           in.given_set ? in.given.zone.b.source : nullptr};
     in.given.zone = zone;
     in.given_set = true;
+    in.given_serial.fetch_add(1, std::memory_order_release);
     for (const SoundSlot sound : {SoundSlot::a, SoundSlot::b}) {
         update_sound_locked(in, sound, old_sources[index(sound)]);
     }
@@ -1016,6 +1017,27 @@ Engine::ShapeStatus Engine::shape_status(std::size_t track, SoundSlot sound) con
     s.up_to_date = s.shaping && state.playing != nullptr && state.playing_source == given_source(in, sound) &&
                    state.playing_shape.same_render(state.requested);
     return s;
+}
+
+std::optional<SamplerZone> Engine::track_zone(std::size_t track) const
+{
+    if (track >= track_count_) {
+        return std::nullopt;
+    }
+    std::lock_guard lock(shape_mutex_);
+    const Instrument& in = instrument(track);
+    if (!in.given_set) {
+        return std::nullopt;
+    }
+    return in.given.zone;
+}
+
+std::uint64_t Engine::track_zone_serial(std::size_t track) const noexcept
+{
+    if (track >= track_count_) {
+        return 0;
+    }
+    return instrument(track).given_serial.load(std::memory_order_acquire);
 }
 
 std::shared_ptr<const Sample> Engine::playing_sound(std::size_t track, SoundSlot sound) const

@@ -197,6 +197,8 @@ SoundInComponent::SoundInComponent(ui::ViewModel& model) : model_(model), colour
     }
     load_ = make(load, 0);
     stop_ = make(stop, 0);
+    shape_ = std::make_unique<ShapeComponent>(model_);
+    addChildComponent(*shape_);
 }
 
 SoundInComponent::~SoundInComponent() = default;
@@ -227,6 +229,7 @@ void SoundInComponent::set_track_label(const juce::String& number, const juce::S
         colour_ = colour;
         repaint();
     }
+    shape_->set_track_label(number, name, colour);
 }
 
 void SoundInComponent::set_drop(bool over)
@@ -307,11 +310,13 @@ void SoundInComponent::apply_layout()
     }
     place(*load_, layout_.load);
     place(*stop_, layout_.stop);
+    shape_->setBounds(getLocalBounds());
+    shape_->setVisible(!showing_sound_in_);
     refresh();
     repaint();
 }
 
-void SoundInComponent::tick(std::uint32_t, double now)
+void SoundInComponent::tick(std::uint32_t dirty, double now)
 {
     now_ms_ = now;
     const auto& s = model_.state();
@@ -325,9 +330,10 @@ void SoundInComponent::tick(std::uint32_t, double now)
     if (showing != showing_sound_in_) {
         showing_sound_in_ = showing;
         apply_layout();
-        return;
+    } else {
+        refresh();
     }
-    refresh();
+    shape_->tick(dirty, now);
 }
 
 juce::String SoundInComponent::look_of(const OwnedTile& tile) const
@@ -380,13 +386,7 @@ void SoundInComponent::refresh()
         repaint(to_juce(layout_.header));
     }
     if (!showing_sound_in_) {
-        juce::String shape;
-        shape << str(ui::root_text(t)) << b(t.key_analyzing) << number_ << name_;
-        if (shape != shape_key_) {
-            shape_key_ = shape;
-            repaint();
-        }
-        return;
+        return; // SHAPE paints itself (ShapeComponent)
     }
     juce::String level;
     level << str(ui::level_db_text(t.source_peak[0])) << str(ui::level_db_text(t.source_peak[1]))
@@ -477,8 +477,7 @@ void SoundInComponent::paint(juce::Graphics& g)
     g.fillAll(theme::background);
     theme::draw_frame(g, getLocalBounds(), theme::dim(theme::green));
     if (!showing_sound_in_) {
-        paint_shape(g);
-        return;
+        return; // SHAPE (ShapeComponent) covers the block
     }
     // The header: the block, then the track it acts on in its colour.
     auto h = to_juce(layout_.header);
@@ -491,22 +490,6 @@ void SoundInComponent::paint(juce::Graphics& g)
 
     paint_level(g, to_juce(layout_.level));
     paint_lines(g);
-}
-
-void SoundInComponent::paint_shape(juce::Graphics& g) const
-{
-    // SHAPE (ADR 0025): its waveform is issue #82, its controls #83.
-    auto r = getLocalBounds().reduced(10, 8);
-    auto h = r.removeFromTop(24);
-    text(g, "SHAPE", h.removeFromLeft(80), theme::green, 18.0f);
-    g.setColour(colour_);
-    g.fillRect(h.removeFromLeft(6).withSizeKeepingCentre(6, 18));
-    h.removeFromLeft(8);
-    text(g, number_ + "  " + name_, h.removeFromLeft(std::min(h.getWidth(), 320)), colour_, 16.0f);
-    text(g, str(ui::root_text(track_view())), h, theme::lavender, 15.0f, juce::Justification::centredRight);
-    r.removeFromTop(6);
-    text(g, "THE WAVEFORM (ISSUE #82) AND THE SHAPE CONTROLS (#83) GO HERE", r.removeFromTop(20),
-         theme::dim(theme::lavender), 14.0f);
 }
 
 void SoundInComponent::paint_level(juce::Graphics& g, juce::Rectangle<int> r) const

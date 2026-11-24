@@ -232,14 +232,26 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
     recent_.set_learn(&top_bar_.learn());
     recent_.on_pick = [this](std::size_t row) { load_recent(row, model_.state().selected); };
     recent_.on_open_file = [this] { open_file(model_.state().selected); };
-    if (options_.demo_tracks || options_.demo_sound_in) {
-        model_.set_state_overlay([tracks = options_.demo_tracks, sound = options_.demo_sound_in](ui::ViewState& state,
-                                                                                                double now) {
+    // --demo-shape (issue #82): a generated sound published to the selected
+    // track (real engine state: it is shaped and its key found), playheads
+    // in the view state.
+    std::shared_ptr<const engine::SamplerZone> demo_zone;
+    if (options_.demo_shape) {
+        demo_zone = std::make_shared<const engine::SamplerZone>(ui::demo_shape_zone(*options_.demo_shape, 48000.0));
+        (void)model_.publish_zone(model_.state().selected, *demo_zone);
+        sound_in_.shape().set_demo_drag(options_.demo_shape->drag);
+    }
+    if (options_.demo_tracks || options_.demo_sound_in || options_.demo_shape) {
+        model_.set_state_overlay([tracks = options_.demo_tracks, sound = options_.demo_sound_in,
+                                  shape = options_.demo_shape, demo_zone](ui::ViewState& state, double now) {
             if (tracks) {
                 ui::demo_track_states(state, now);
             }
             if (sound) {
                 ui::demo_sound_in_state(state, *sound, now);
+            }
+            if (shape) {
+                ui::demo_shape_state(state, *shape, *demo_zone, state.selected, now);
             }
         });
         if (options_.demo_tracks) {

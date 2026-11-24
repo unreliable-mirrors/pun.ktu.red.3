@@ -194,6 +194,8 @@ if(TARGET ui_model AND TARGET ui_controls)
         fast/controls_test.cpp
         fast/controls_ui_test.cpp
         fast/frame_layout_test.cpp
+        fast/shape_test.cpp
+        fast/shape_ui_test.cpp
         fast/sound_in_test.cpp
         fast/sound_in_ui_test.cpp
         fast/switcher_test.cpp
