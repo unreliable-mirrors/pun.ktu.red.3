@@ -4,6 +4,14 @@
 # ui_model (model/: the JUCE-free layout, switcher and view model).
 add_subdirectory(model)
 
+# ui_fonts (issue #91): the bundled UI font, OCR A from the Tsukurimashou
+# project, compiled into the exe so there is nothing to install or lose. Its
+# notice (assets/fonts/OCRA-NOTICE.txt) ships next to it.
+juce_add_binary_data(ui_fonts
+    NAMESPACE PunFonts
+    HEADER_NAME PunFonts.h
+    SOURCES "${PROJECT_SOURCE_DIR}/assets/fonts/OCRA.otf")
+
 # ui_controls (issue #77): the theme, the control primitives and their
 # gallery, as a library so tests_app_fast can click them in a real window.
 add_library(ui_controls STATIC
@@ -16,7 +24,7 @@ add_library(ui_controls STATIC
     src/ui/TopBar.cpp
     src/ui/TopBar.h)
 target_include_directories(ui_controls PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src/ui")
-target_link_libraries(ui_controls PUBLIC ui_model juce_modules)
+target_link_libraries(ui_controls PUBLIC ui_model juce_modules PRIVATE ui_fonts)
 pun_target_defaults(ui_controls)
 pun_precompile_juce(ui_controls)
 

@@ -4,9 +4,11 @@
 // green on violet-black, flat and square. 1 px borders, no rounded
 // corners, shadows or gradients, no hover effects, no easing.
 //
-// Fonts are referenced by name, never bundled (0019): OCR A Std, else OCR A
-// Extended, else the system monospace; Watch MN for the logo, else the
-// system sans-serif. Resolved once, on first use.
+// The UI type is OCR A from the Tsukurimashou project, bundled in the exe
+// (issue #91, amending 0019; notice in assets/fonts/OCRA-NOTICE.txt); if it
+// cannot be loaded, OCR A Extended, else the system monospace. The logo is
+// Watch MN by name (not bundled), else the system sans-serif. Resolved once,
+// on first use.
 
 #include <juce_graphics/juce_graphics.h>
 
@@ -40,7 +42,8 @@ inline const std::array<juce::Colour, 8> track_colours{
 
 inline constexpr float border = 1.0f;
 
-// The type family in use (OCR A Std, OCR A Extended or the system monospace)
+// The type family in use (the bundled OCR A, OCR A Extended or the system
+// monospace)
 // and the logo's (Watch MN or the system sans-serif).
 [[nodiscard]] const juce::String& type_family();
 [[nodiscard]] const juce::String& logo_family();

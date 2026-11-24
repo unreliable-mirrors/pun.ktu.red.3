@@ -1,2 +1,5 @@
 # Patches for fetched dependencies are applied byte for byte (cmake/PunApplyPatches.cmake)
 *.patch -text
+# Fonts are binary: no line-ending conversion, no text diffs
+*.otf binary
+*.ttf binary

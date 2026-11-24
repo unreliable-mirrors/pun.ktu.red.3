@@ -7,6 +7,7 @@
 
 #include "ControlGallery.h"
 #include "Controls.h"
+#include "Theme.h"
 
 #include "support/pump_messages.hpp"
 
@@ -283,4 +284,21 @@ TEST_CASE("controls: clicking, dragging or touching a control leaves keyboard fo
 
     down.clear();
     gallery.removeFromDesktop();
+}
+
+TEST_CASE("theme: the UI type is the bundled OCR A, loaded from the exe's data (issue #91)", "[ui][theme]")
+{
+    juce::ScopedJuceInitialiser_GUI juce_init;
+
+    CHECK(pun::app::theme::type_family() == "OCR A (bundled)");
+    const juce::Font font = pun::app::theme::font(20.0f);
+    REQUIRE(font.getTypefacePtr() != nullptr);
+    CHECK(font.getTypefacePtr()->getName() == "OCR A");
+    CHECK(font.getHeight() == 20.0f);
+    // Monospaced: every glyph the same advance.
+    juce::GlyphArrangement a;
+    a.addLineOfText(font, "il", 0.0f, 0.0f);
+    juce::GlyphArrangement b;
+    b.addLineOfText(font, "WM", 0.0f, 0.0f);
+    CHECK(a.getBoundingBox(0, -1, false).getWidth() == b.getBoundingBox(0, -1, false).getWidth());
 }
