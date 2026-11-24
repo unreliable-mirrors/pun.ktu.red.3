@@ -180,4 +180,49 @@ void TrackChannel::mix_into(const float* bus_left, const float* bus_right, float
     meter.right = pr;
 }
 
+void TrackChannel::apply(float* bus_left, float* bus_right, std::uint32_t frames) noexcept
+{
+    std::uint32_t i = 0;
+    float pl = meter.left;
+    float pr = meter.right;
+    if (ramp_left_ > 0) {
+        const std::uint32_t n = std::min(frames, ramp_left_);
+        float gl = gain_[0];
+        float gr = gain_[1];
+        for (; i < n; ++i) {
+            const auto left = static_cast<float>(--ramp_left_);
+            gl = target_[0] - step_[0] * left;
+            gr = target_[1] - step_[1] * left;
+            bus_left[i] *= gl;
+            bus_right[i] *= gr;
+            pl = std::max(pl, std::fabs(bus_left[i]));
+            pr = std::max(pr, std::fabs(bus_right[i]));
+        }
+        gain_[0] = gl;
+        gain_[1] = gr;
+    }
+    if (i < frames) {
+        const float gl = gain_[0];
+        const float gr = gain_[1];
+        if (gl == 0.0f && gr == 0.0f) {
+            std::fill(bus_left + i, bus_left + frames, 0.0f);
+            std::fill(bus_right + i, bus_right + frames, 0.0f);
+        } else if (gl == 1.0f && gr == 1.0f) {
+            PeakMeter m{pl, pr};
+            m.add(bus_left + i, bus_right + i, frames - i);
+            pl = m.left;
+            pr = m.right;
+        } else {
+            for (std::uint32_t k = i; k < frames; ++k) {
+                bus_left[k] *= gl;
+                bus_right[k] *= gr;
+                pl = std::max(pl, std::fabs(bus_left[k]));
+                pr = std::max(pr, std::fabs(bus_right[k]));
+            }
+        }
+    }
+    meter.left = pl;
+    meter.right = pr;
+}
+
 } // namespace pun::engine

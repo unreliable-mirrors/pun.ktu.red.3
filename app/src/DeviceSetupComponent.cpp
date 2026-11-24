@@ -512,6 +512,54 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
             addAndMakeVisible(*c);
         }
     }
+    // SENDS (issue #48): the selected track's sends A and B, PRE / POST, and
+    // the two Return levels. -60 dB on a slider is -inf (a send's default).
+    {
+        const auto selected = [this] { return static_cast<std::size_t>(track_.getSelectedId() - 1); };
+        const auto db_slider = [](juce::Slider& s, const juce::String& name, double def) {
+            s.setSliderStyle(juce::Slider::LinearHorizontal);
+            s.setTextBoxStyle(juce::Slider::TextBoxRight, false, 64, 22);
+            s.setRange(-60.0, 6.0, 0.1);
+            s.setDoubleClickReturnValue(true, 0.0);
+            s.textFromValueFunction = [](double v) {
+                return v <= -60.0 ? juce::String("-inf dB") : juce::String(v, 1) + " dB";
+            };
+            s.valueFromTextFunction = [](const juce::String& text) {
+                return text.trim().startsWithIgnoreCase("-inf") ? -60.0 : text.getDoubleValue();
+            };
+            s.setTooltip(name);
+            s.setValue(def, juce::dontSendNotification);
+        };
+        const auto to_db = [](double v) {
+            return v <= -60.0 ? -std::numeric_limits<float>::infinity() : static_cast<float>(v);
+        };
+        send_label_.setText("SENDS", juce::dontSendNotification);
+        send_label_.setFont(mono);
+        addAndMakeVisible(send_label_);
+        static const char* const send_names[2] = {"A DELAY", "B REVERB"};
+        for (std::size_t i = 0; i < 2; ++i) {
+            db_slider(send_amount_[i], juce::String("Send ") + send_names[i], -60.0);
+            send_amount_[i].onValueChange = [this, selected, to_db, i] {
+                (void)engine_.set_track_send(selected(), i, to_db(send_amount_[i].getValue()));
+            };
+            send_pre_[i].setButtonText(i == 0 ? "A PRE" : "B PRE");
+            send_pre_[i].setTooltip("PRE: after the compressor, before Level and Pan; off: POST");
+            send_pre_[i].onClick = [this, selected, i] {
+                (void)engine_.set_track_send_tap(selected(), i,
+                                                 send_pre_[i].getToggleState() ? engine::SendTap::pre
+                                                                               : engine::SendTap::post);
+            };
+            db_slider(return_level_[i], juce::String("Return ") + send_names[i], 0.0);
+            return_level_[i].onValueChange = [this, to_db, i] {
+                (void)engine_.set_return_level(i, to_db(return_level_[i].getValue()));
+            };
+            for (auto* c : std::initializer_list<juce::Component*>{&send_amount_[i], &send_pre_[i], &return_level_[i]}) {
+                addAndMakeVisible(*c);
+            }
+        }
+        return_readout_.setFont(mono);
+        addAndMakeVisible(return_readout_);
+    }
     update_track_controls();
 
     // Tempo (issue #19): a set_tempo command; the grid moves from its next beat.
@@ -914,6 +962,18 @@ void DeviceSetupComponent::resized()
         }
         comp_gr_.setBounds(row.removeFromLeft(110));
     }
+    {
+        auto row = area.removeFromBottom(26); // the selected track's sends, the Return levels (issue #48)
+        send_label_.setBounds(row.removeFromLeft(56));
+        for (std::size_t i = 0; i < 2; ++i) {
+            send_amount_[i].setBounds(row.removeFromLeft(190).reduced(2, 0));
+            send_pre_[i].setBounds(row.removeFromLeft(76).reduced(2, 0));
+        }
+        for (auto& r : return_level_) {
+            r.setBounds(row.removeFromLeft(180).reduced(2, 0));
+        }
+        return_readout_.setBounds(row.reduced(4, 0));
+    }
     library_readout_.setBounds(area.removeFromBottom(22).reduced(4, 0));
     {
         auto row = area.removeFromBottom(26);
@@ -1069,6 +1129,10 @@ void DeviceSetupComponent::drain_events()
                     peak[0] = std::max(peak[0], m.left);
                     peak[1] = std::max(peak[1], m.right);
                 }
+            } else if (m.is_return()) { // issue #48: after the Return level
+                auto& peak = readout_.return_peak[m.return_index()];
+                peak[0] = std::max(peak[0], m.left);
+                peak[1] = std::max(peak[1], m.right);
             } else if (m.is_main()) {
                 readout_.main_peak[0] = std::max(readout_.main_peak[0], m.left);
                 readout_.main_peak[1] = std::max(readout_.main_peak[1], m.right);
@@ -1205,6 +1269,7 @@ void DeviceSetupComponent::timerCallback()
     update_channel_text();
     update_fx_meter_text();
     update_comp_gr_text();
+    update_return_text();
     update_rec_text();
     step_grid_.show(shown_clip(), instrument_); // edits come from the selected track (issue #39)
     recent_clips_.update();
@@ -1229,6 +1294,10 @@ void DeviceSetupComponent::timerCallback()
     }
     readout_.main_peak[0] *= 0.85f;
     readout_.main_peak[1] *= 0.85f;
+    for (auto& peak : readout_.return_peak) {
+        peak[0] *= 0.85f;
+        peak[1] *= 0.85f;
+    }
     if (active_input_names(adapter_.manager()) != source_inputs_) {
         update_track_controls(); // the device's inputs changed: rebuild the source list
     }
@@ -1376,6 +1445,31 @@ void DeviceSetupComponent::update_fx_controls()
     update_bitcrusher_controls();
     update_filter_controls();
     update_comp_controls();
+    update_send_controls();
+}
+
+// SENDS (issue #48): the selected track's amounts and taps; the Return
+// levels are the engine's, shown as they are.
+void DeviceSetupComponent::update_send_controls()
+{
+    const auto s = engine_.track_sends(static_cast<std::size_t>(track_.getSelectedId() - 1));
+    const auto shown = [](float db) { return std::isfinite(db) ? static_cast<double>(db) : -60.0; };
+    for (std::size_t i = 0; i < 2; ++i) {
+        send_amount_[i].setValue(shown(s.amount_db[i]), juce::dontSendNotification);
+        send_pre_[i].setToggleState(s.tap[i] == engine::SendTap::pre, juce::dontSendNotification);
+        return_level_[i].setValue(shown(engine_.return_level(i)), juce::dontSendNotification);
+    }
+}
+
+// The returns' output peaks in dB (the louder side), after their levels.
+void DeviceSetupComponent::update_return_text()
+{
+    const auto db = [](const std::array<float, 2>& p) {
+        const float v = std::max(p[0], p[1]);
+        return v > 0.0f ? juce::String(20.0f * std::log10(v), 1) : juce::String("-inf");
+    };
+    return_readout_.setText("RET A " + db(readout_.return_peak[0]) + "  B " + db(readout_.return_peak[1]) + " dB",
+                            juce::dontSendNotification);
 }
 
 // COMP (issue #47): the selected track's settings; while AUTO is on the

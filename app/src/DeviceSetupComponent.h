@@ -66,6 +66,9 @@ struct EngineReadout {
     // Per track compressor (issue #47): the gain reduction (dB) of the last
     // meter window, from its GR events.
     std::array<float, max_tracks> comp_gr{};
+    // Return buses A and B (issue #48), from meter events: decaying output
+    // peak after the Return level (L, R).
+    std::array<std::array<float, 2>, 2> return_peak{};
     bool main_clip = false;
     // STOP per track (issue #14), from take_armed and take events.
     struct Take {
@@ -290,6 +293,16 @@ private:
     juce::Label comp_gr_;
     void update_comp_controls();
     void update_comp_gr_text();
+    // SENDS (issue #48, ADR 0060, 0066): the selected track's send A (DELAY)
+    // and B (REVERB) amounts with PRE (off: POST), the two Return levels
+    // (-60 on a slider is -inf), and the returns' output peaks.
+    juce::Label send_label_;
+    juce::Slider send_amount_[2];
+    juce::ToggleButton send_pre_[2];
+    juce::Slider return_level_[2];
+    juce::Label return_readout_;
+    void update_send_controls();
+    void update_return_text();
 
     // Tempo and bar grid (issue #19).
     juce::Label tempo_label_;

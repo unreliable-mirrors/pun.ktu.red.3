@@ -126,7 +126,9 @@
 // feed back), every bus goes through its TRACK FX chain (in place;
 // fx_chain.hpp), its compressor (in place, when on; track_compressor.hpp)
 // and its channel (Level, Pan, MUTE;
-// track_channel.hpp) into MAIN in track order, the master gain is applied,
+// track_channel.hpp) into MAIN in track order, its sends A and B (PRE or
+// POST; track_send.hpp) into the two return buses, each return (x its
+// Return level) into MAIN after the tracks, the master gain is applied,
 // and MAIN is the master (meter events at meter_hz). Then every live track
 // writes its source's block to its buffer: input channels as given to render() (a
 // missing channel writes silence), or the master's left and right exactly
@@ -288,6 +290,7 @@
 #include <pun/engine/track_channel.hpp>
 #include <pun/engine/fx_chain.hpp>
 #include <pun/engine/track_compressor.hpp>
+#include <pun/engine/track_send.hpp>
 #include <pun/engine/voice_pool.hpp>
 #include <pun/engine/worker_pool.hpp>
 
@@ -632,6 +635,31 @@ public:
     {
         return track < track_count_ ? &comps_[track] : nullptr;
     }
+    // Sends A and B (issue #48, ADR 0060, 0066; track_send.hpp): per track,
+    // send A (to return A, DELAY) and B (to return B, REVERB), an amount in
+    // dB (-inf, the default, to +6; clamped) tapping POST (after Level, Pan
+    // and MUTE; the default) or PRE (after the compressor, before Level and
+    // Pan). MUTE cuts both, PRE included. Any thread; the audio thread picks
+    // a change up at its next block and ramps over
+    // EngineConfig::channel_smoothing_ms. False for a track or send out of
+    // range, or NaN.
+    bool set_track_send(std::size_t track, std::size_t send, float db) noexcept;
+    bool set_track_send_tap(std::size_t track, std::size_t send, SendTap tap) noexcept;
+    // Any thread. Defaults for a track out of range.
+    [[nodiscard]] TrackSendsStatus track_sends(std::size_t track) const noexcept;
+    // The track's sends (tests: their gains; nullptr out of range).
+    [[nodiscard]] const TrackSends* track_send(std::size_t track) const noexcept
+    {
+        return track < track_count_ ? &sends_[track] : nullptr;
+    }
+    // The two return buses (issue #48, ADR 0066): each sums its sends and
+    // goes into MAIN after the tracks and before the master gain, x its
+    // Return level in dB (-inf to +6, clamped; 0 dB by default; ramped like
+    // a track's Level). Pass-through for now: the DELAY and REVERB will run
+    // in place on them. Any thread. False for a return out of range or NaN.
+    bool set_return_level(std::size_t ret, float db) noexcept;
+    // Any thread. 0 dB for a return out of range.
+    [[nodiscard]] float return_level(std::size_t ret) const noexcept;
     struct TrackStatus {
         TrackSource source;
         bool monitor = false;
@@ -1372,6 +1400,17 @@ private:
     std::vector<std::unique_ptr<FxChain>> fx_;
     // Track compressors (issue #47): one per track, made at construction.
     std::unique_ptr<TrackCompressor[]> comps_;
+    // Sends and returns (issue #48): two sends per track, made at
+    // construction; the two return buses (planar: return r's left at 2r,
+    // right at 2r + 1, max_block_size frames each) sized in prepare(); a
+    // TrackChannel per return for its Return level (pan and mute unused)
+    // and its meter.
+    std::unique_ptr<TrackSends[]> sends_;
+    std::array<TrackChannel, return_count> returns_;
+    std::vector<float> return_buses_;
+    std::array<float*, return_count> return_left_{};  // audio thread: into return_buses_
+    std::array<float*, return_count> return_right_{};
+    std::array<std::uint8_t, return_count> return_used_{}; // audio thread: the return holds this block's sound
     FxScratch fx_scratch_;
     double fx_fade_ms_ = 20.0;
     double meter_hz_ = 30.0;

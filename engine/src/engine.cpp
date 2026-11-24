@@ -79,6 +79,7 @@ Engine::Engine(const EngineConfig& config)
         fx_.push_back(std::make_unique<FxChain>(config.snapshot_retire_capacity));
     }
     comps_ = std::make_unique<TrackCompressor[]>(track_count_); // issue #47
+    sends_ = std::make_unique<TrackSends[]>(track_count_);      // issue #48
     track_clips_ = std::make_unique<SharedTrackClip[]>(track_count_); // issue #35
     rec_arms_.assign(track_count_, RecArm{}); // issue #36
     shared_recs_ = std::make_unique<SharedRec[]>(track_count_);
@@ -172,6 +173,15 @@ void Engine::prepare(double sample_rate, std::uint32_t max_block_size)
     const auto ramp = static_cast<std::uint32_t>(std::llround(channel_smoothing_ms_ * sample_rate / 1000.0));
     for (std::size_t t = 0; t < track_count_; ++t) {
         channels_[t].prepare(ramp);
+        sends_[t].prepare(ramp); // issue #48
+    }
+    // Return buses (issue #48): one stereo block per return, silent.
+    return_buses_.assign(return_count * 2 * static_cast<std::size_t>(max_block_size), 0.0f);
+    for (std::size_t r = 0; r < return_count; ++r) {
+        return_left_[r] = return_buses_.data() + (r * 2) * max_block_size;
+        return_right_[r] = return_buses_.data() + (r * 2 + 1) * max_block_size;
+        return_used_[r] = 0;
+        returns_[r].prepare(ramp);
     }
     // TRACK FX (issue #42): every effect prepared for the rate; the chains
     // start the next block settled.
@@ -422,6 +432,31 @@ bool Engine::set_track_comp_param(std::size_t track, CompParam p, float value) n
 TrackCompressorStatus Engine::track_comp(std::size_t track) const noexcept
 {
     return track < track_count_ ? comps_[track].status() : TrackCompressor{}.status();
+}
+
+bool Engine::set_track_send(std::size_t track, std::size_t send, float db) noexcept
+{
+    return track < track_count_ && sends_[track].set_amount_db(send, db);
+}
+
+bool Engine::set_track_send_tap(std::size_t track, std::size_t send, SendTap tap) noexcept
+{
+    return track < track_count_ && sends_[track].set_tap(send, tap);
+}
+
+TrackSendsStatus Engine::track_sends(std::size_t track) const noexcept
+{
+    return track < track_count_ ? sends_[track].status() : TrackSends{}.status();
+}
+
+bool Engine::set_return_level(std::size_t ret, float db) noexcept
+{
+    return ret < return_count && returns_[ret].set_level_db(db);
+}
+
+float Engine::return_level(std::size_t ret) const noexcept
+{
+    return ret < return_count ? returns_[ret].level_db() : 0.0f;
 }
 
 Engine::TrackStatus Engine::track_status(std::size_t track) const
@@ -1128,7 +1163,7 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
             bus_used_[t] = 1;
         }
         // The track compressor (issue #47), after the chain, in place; the
-        // PRE sends will tap the bus after it. OFF: not run (bit-exact).
+        // PRE sends tap the bus after it (mix_tracks). OFF: not run (bit-exact).
         comps_[t].process(bus(t, 0), bus(t, 1), frames, bus_used_[t] != 0);
     }
     mix_tracks(left, right, gain, frames);
@@ -1214,13 +1249,62 @@ void Engine::mix_tracks(float* left, float* right, float gain, std::uint32_t fra
     // Every channel, in track order: a used bus goes through Level / Pan /
     // MUTE into MAIN; a silent one only moves its ramp on. With every
     // channel at 0 dB, centred and not muted, MAIN is the buses' sum.
+    // Sends (issue #48): PRE taps the bus as it comes from the compressor;
+    // with a POST send active the channel's gain is applied to the bus in
+    // place (the same samples mix_into adds), the bus is added to MAIN and
+    // POST taps it. A send at -inf (or cut, settled) is not run.
+    float* const* ret_l = return_left_.data();
+    float* const* ret_r = return_right_.data();
+    unsigned returns_written = 0;
     for (std::size_t t = 0; t < track_count_; ++t) {
         TrackChannel& c = channels_[t];
+        TrackSends& s = sends_[t];
         c.begin_block();
+        // MUTE cuts both sends: POST with the channel's fade, PRE here.
+        // [later: CUE's hold, #52, as the second flag]
+        s.begin_block(c.cut());
         if (bus_used_[t] != 0) {
-            c.mix_into(bus(t, 0), bus(t, 1), left, right, frames);
+            float* bl = bus(t, 0);
+            float* br = bus(t, 1);
+            if (s.active(SendTap::pre)) {
+                returns_written |= s.process(SendTap::pre, bl, br, ret_l, ret_r, frames);
+            } else {
+                s.skip(SendTap::pre, frames);
+            }
+            if (s.active(SendTap::post) && !c.silent()) {
+                c.apply(bl, br, frames);
+                for (std::uint32_t i = 0; i < frames; ++i) {
+                    left[i] += bl[i];
+                    right[i] += br[i];
+                }
+                returns_written |= s.process(SendTap::post, bl, br, ret_l, ret_r, frames);
+            } else {
+                c.mix_into(bl, br, left, right, frames);
+                s.skip(SendTap::post, frames);
+            }
         } else {
             c.skip(frames);
+            s.skip(frames);
+        }
+    }
+
+    // The returns (issue #48), after the tracks, before the master gain:
+    // pass-through for now (the DELAY and REVERB will run in place here and
+    // may sound on an empty return: their tails), then x Return level into
+    // MAIN; a used return is cleared for the next block.
+    for (std::size_t r = 0; r < return_count; ++r) {
+        if ((returns_written >> r) & 1u) {
+            return_used_[r] = 1;
+        }
+        TrackChannel& rc = returns_[r];
+        rc.begin_block();
+        if (return_used_[r] != 0) {
+            rc.mix_into(return_left_[r], return_right_[r], left, right, frames);
+            std::fill_n(return_left_[r], frames, 0.0f);
+            std::fill_n(return_right_[r], frames, 0.0f);
+            return_used_[r] = 0;
+        } else {
+            rc.skip(frames);
         }
     }
 
@@ -1269,6 +1353,9 @@ void Engine::post_meters() noexcept
             post(Event::make_meter(static_cast<std::uint32_t>(t), gr_max, gr_now, at, MeterEvent::compressor_gr));
         }
         post_one(static_cast<std::uint32_t>(t), channels_[t].meter);
+    }
+    for (std::size_t r = 0; r < return_count; ++r) { // issue #48: after its Return level
+        post_one(MeterEvent::return_channel(r), returns_[r].meter);
     }
     post_one(MeterEvent::main_channel, main_meter_);
 }

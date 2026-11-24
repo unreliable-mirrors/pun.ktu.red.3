@@ -12,13 +12,19 @@
 //                            │   (issue #42; fx_chain.hpp)
 //                            │   the track compressor, in place, when ON
 //                            │   (issue #47; track_compressor.hpp)
-//                            │   [later: the PRE sends tap the bus here]
+//                            ├─> the PRE sends A / B tap the bus here
+//                            │   (issue #48; track_send.hpp)
 //                            ▼
 //                     Level × Pan × MUTE (smoothed per frame)
-//                            │   [later: the POST sends tap it here; CUE
-//                            │    routes it to the CUE bus instead of MAIN]
+//                            ├─> the POST sends A / B tap it here (issue
+//                            │   #48); [later: CUE routes it to the CUE
+//                            │   bus instead of MAIN]
 //                            ▼
-//                     MAIN += bus t, in track order ──> master gain ──> out
+//                     MAIN += bus t, in track order
+//                            │   + return A and B, each × its Return
+//                            │     level (issue #48; track_send.hpp)
+//                            ▼
+//                     master gain ──> out
 //
 // Parameters: any thread sets them (atomics); the audio thread reads them
 // once per block (begin_block), turns them into a per-side gain and ramps
@@ -93,12 +99,23 @@ public:
     // is; a settled gain of 0 (muted, -inf) adds nothing.
     void mix_into(const float* bus_left, const float* bus_right, float* main_left, float* main_right,
                   std::uint32_t frames) noexcept;
+    // Audio thread: bus × gain in place, for `frames` frames (the ramp moves
+    // on), metering the result: the same samples mix_into() would add, for
+    // when the POST sends tap them too (issue #48). The caller adds the bus
+    // into MAIN.
+    void apply(float* bus_left, float* bus_right, std::uint32_t frames) noexcept;
     // Audio thread: `frames` frames of silence on the bus (the ramp moves on).
     void skip(std::uint32_t frames) noexcept;
+    // Audio thread: MUTE as picked up by the last begin_block() (it cuts
+    // the sends too, issue #48).
+    [[nodiscard]] bool cut() const noexcept { return seen_mute_; }
 
     // Audio thread: the per-side gain now (after the last mix_into / skip).
     [[nodiscard]] PanGains gains() const noexcept { return {gain_[0], gain_[1]}; }
     [[nodiscard]] bool ramping() const noexcept { return ramp_left_ > 0; }
+    // Audio thread: settled at a gain of 0 on both sides (muted, or -inf):
+    // the channel adds nothing, so a POST send has nothing to tap.
+    [[nodiscard]] bool silent() const noexcept { return ramp_left_ == 0 && gain_[0] == 0.0f && gain_[1] == 0.0f; }
 
     PeakMeter meter; // audio thread: the channel's output (post-fader)
 
