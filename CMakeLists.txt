@@ -13,6 +13,11 @@ set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
 set(CMAKE_EXPORT_COMPILE_COMMANDS ON)
+# No C++20 modules are used. Without this, CMake (3.28+) scans every source for
+# them and Ninja loads a dyndep file per target; Ninja 1.12's dyndep handling
+# hit "Assertion failed: edge && !edge->outputs_ready()" (build.cc:423) and
+# aborted every release build once ui_model gained a source.
+set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 
 option(PUN_BUILD_APP "Build platform/ and app/ (pulls in JUCE). OFF gives an engine + tests only build." ON)
 option(PUN_BUILD_TESTS "Build the tests and register them with CTest." ON)
