@@ -17,6 +17,9 @@
   and copies the resulting environment into this session. Safe to run twice.
 #>
 
+# Everything runs inside a script block, so dot-sourcing this script changes
+# only environment variables: no $dir, $tool, $vsPath ... leak into the caller.
+& {
 
 if ($env:VSCMD_ARG_TGT_ARCH -eq 'x64' -and (Get-Command cl.exe -ErrorAction SilentlyContinue)) {
     Write-Host "MSVC x64 environment already loaded."
@@ -73,3 +76,5 @@ foreach ($tool in @('cl.exe', 'cmake.exe', 'ninja.exe')) {
 }
 
 Write-Host "MSVC x64 environment loaded from $vsPath"
+
+}
