@@ -75,6 +75,9 @@ public:
     // The frame and the app.
     std::function<void()> on_toggle_view;
     std::function<void()> on_toggle_visuals; // full-screen visuals
+    // Issue #89: VIS held 500 ms opens the VIS strip (0076); with this set a
+    // tap on VIS acts on the release.
+    std::function<void()> on_hold_visuals;
     std::function<void()> on_open_master;    // the bottom row's MASTER tab (F4)
     std::function<void()> on_open_settings;  // the device dialog
     std::function<void()> on_open_utility;
@@ -84,6 +87,9 @@ public:
 
     void set_view(ui::View view);
     void set_fullscreen(bool on);
+    // The GPU budget froze the visuals: VIS reads "VIS ||" (0076).
+    void set_vis_paused(bool paused);
+    [[nodiscard]] bool fullscreen() const noexcept { return fullscreen_; }
     // The mapping the tags come from (the input manager's; call again when it
     // changes). Not owned.
     void set_mapping(const engine::Mapping* mapping);
@@ -172,6 +178,9 @@ private:
     std::uint32_t last_beat_ = ~0u;
     double panic_down_ms_ = -1.0;  // PANIC held since (-1: not held)
     bool panic_held_fired_ = false;
+    double vis_down_ms_ = -1.0;    // VIS held since (-1: not held)
+    bool vis_held_fired_ = false;
+    bool vis_paused_ = false;
     float peak_hold_ = 0.0f;       // MAIN's peak readout, held 2 s
     double peak_hold_until_ = 0.0;
     double play_start_ms_ = -1.0;  // TIME's elapsed

@@ -25,6 +25,7 @@
 #include "TopBar.h"
 #include "TrackFx.h"
 #include "TracksRow.h"
+#include "Visuals.h"
 
 #include <pun/platform/input_manager.hpp>
 #include <pun/platform/recent_sounds.hpp>
@@ -116,6 +117,12 @@ public:
         // debug: scenes and clips in the engine, SCENES shown, launches in the
         // polled view (--demo-scenes=<state>, issue #88)
         std::optional<ui::ScenesDemo> demo_scenes;
+        // debug: music in the view state, KEYS held and the VISUALS block in a
+        // state (--demo-visuals=<state>, issue #89)
+        std::optional<ui::visuals::Demo> demo_visuals;
+        // Where the VISUALS choice (GIF, look, rate, ...) is kept until sets
+        // exist (issue #89); none: not kept.
+        juce::File visuals_settings;
     };
 
     FrameComponent(ui::ViewModel& model, Options options);
@@ -205,7 +212,7 @@ private:
     // juce::OpenGLRenderer (GL thread): counts frames for measure_frames().
     void newOpenGLContextCreated() override;
     void renderOpenGL() override;
-    void openGLContextClosing() override {}
+    void openGLContextClosing() override;
 
     ui::ViewModel& model_;
     Options options_;
@@ -230,13 +237,14 @@ private:
     void apply_mapping(engine::Mapping mapping, const juce::String& done);
 
     TopBarComponent top_bar_;
-    BlockPlaceholder fullscreen_visuals_;
+    // The VISUALS (issue #89): the side columns, full-screen, the VIS strip.
+    std::unique_ptr<VisualsController> visuals_;
+    void open_gif_file();
+    std::unique_ptr<juce::FileChooser> gif_chooser_;
     platform::InputManager* inputs_ = nullptr;
     juce::File mapping_file_;
     std::string suppress_control_; // just learned: its events wait a moment
     double suppress_until_ms_ = 0.0;
-    BlockPlaceholder left_visuals_;
-    BlockPlaceholder right_visuals_;
     TracksRowComponent tracks_row_;
     MidiFxRowComponent midi_fx_row_;
     ClipBarComponent clip_bar_; // CONTEXT on a track with a sound (issue #85)
@@ -272,6 +280,11 @@ private:
     std::atomic<double> paint_ms_max_{0.0};
     double paint_start_ms_ = 0.0;
     bool force_full_repaint_ = false;
+    // The frame's size for the GL thread (the visuals' areas are in it).
+    std::atomic<int> gl_width_{0};
+    std::atomic<int> gl_height_{0};
+    bool gl_visuals_ = false; // the GL renderer draws the visuals (the areas are transparent)
+    juce::File pending_gl_snapshot_;
 };
 
 } // namespace pun::app

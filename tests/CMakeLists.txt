@@ -196,6 +196,7 @@ if(TARGET ui_model AND TARGET ui_controls)
         fast/controls_test.cpp
         fast/controls_ui_test.cpp
         fast/frame_layout_test.cpp
+        fast/gif_decoder_test.cpp
         fast/master_tab_test.cpp
         fast/master_tab_ui_test.cpp
         fast/midi_fx_row_test.cpp
@@ -216,9 +217,13 @@ if(TARGET ui_model AND TARGET ui_controls)
         fast/tracks_row_test.cpp
         fast/tracks_row_ui_test.cpp
         fast/view_model_test.cpp
+        fast/visuals_test.cpp
+        fast/visuals_ui_test.cpp
         support/pump_messages.cpp)
     target_link_libraries(tests_app_fast PRIVATE ui_model ui_controls platform engine_alloc_hook Catch2::Catch2WithMain)
     target_include_directories(tests_app_fast PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    # Issue #89: the shipped default GIFs.
+    target_compile_definitions(tests_app_fast PRIVATE PUN_ASSETS_DIR="${PROJECT_SOURCE_DIR}/assets")
     pun_target_defaults(tests_app_fast)
     pun_precompile_juce_tests(tests_app_fast)
     catch_discover_tests(tests_app_fast

@@ -225,6 +225,29 @@ struct PlayheadsView {
     std::size_t next_count = 0;
 };
 
+// Issue #89 (VISUALS): the latest note ons out of the engine (clip notes and
+// arpeggiator steps) for the visuals' track words; `count` counts them all,
+// so a reader takes the ones after the count it last saw.
+struct NoteHit {
+    std::uint8_t track = 0;
+    std::uint8_t pitch = 0;
+    std::uint8_t velocity = 0;
+    bool arp = false;
+    friend bool operator==(const NoteHit&, const NoteHit&) = default;
+};
+
+struct NoteLogView {
+    static constexpr std::size_t capacity = 32;
+    std::array<NoteHit, capacity> hits{};
+    std::uint64_t count = 0;
+    void push(const NoteHit& hit) noexcept
+    {
+        hits[count % capacity] = hit;
+        ++count;
+    }
+    [[nodiscard]] const NoteHit& at(std::uint64_t index) const noexcept { return hits[index % capacity]; }
+};
+
 struct ViewState {
     std::array<TrackView, max_tracks> tracks{};
     std::size_t track_count = 0;      // polled
@@ -240,6 +263,7 @@ struct ViewState {
     int input_channels = -1;
     TakeLengthView take_length;       // issue #81: the selected track's, polled
     PlayheadsView playheads;          // issue #82
+    NoteLogView notes;                // issue #89
     std::uint64_t events = 0;         // events folded so far
 };
 

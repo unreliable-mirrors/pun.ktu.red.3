@@ -147,6 +147,7 @@ std::uint32_t fold_event(ViewState& state, const engine::Event& e) noexcept
         v.pitch = s.pitch;
         v.playing = true;
         v.pattern[s.step % MidiFxStepView::pattern_capacity] = static_cast<std::uint8_t>(s.pitch + 1);
+        state.notes.push({s.track, s.pitch, s.velocity, true}); // issue #89: the track words
         return dirty_midi_fx;
     }
     case engine::EventType::transport: {
@@ -273,6 +274,7 @@ std::uint32_t fold_event(ViewState& state, const engine::Event& e) noexcept
         const std::uint64_t bit = std::uint64_t{1} << (n.pitch % 64);
         if (n.on) {
             t->clip_pitches[n.pitch / 64] |= bit;
+            state.notes.push({n.track, n.pitch, n.velocity, false}); // issue #89: the track words
         } else {
             t->clip_pitches[n.pitch / 64] &= ~bit;
         }

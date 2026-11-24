@@ -12,6 +12,15 @@ juce_add_binary_data(ui_fonts
     HEADER_NAME PunFonts.h
     SOURCES "${PROJECT_SOURCE_DIR}/assets/fonts/OCRA.otf")
 
+# ui_visuals (issue #89): the default VISUALS GIFs (ADR 0076), compiled into
+# the exe: assets/visuals/defaults/NN.gif (01-10, made from their sources by
+# scripts/make-default-gifs.ps1). Only the ones that exist ship.
+file(GLOB pun_default_gifs CONFIGURE_DEPENDS "${PROJECT_SOURCE_DIR}/assets/visuals/defaults/[0-9][0-9].gif")
+juce_add_binary_data(ui_visuals
+    NAMESPACE PunVisuals
+    HEADER_NAME PunVisuals.h
+    SOURCES ${pun_default_gifs})
+
 # ui_controls (issue #77): the theme, the control primitives and their
 # gallery, as a library so tests_app_fast can click them in a real window.
 add_library(ui_controls STATIC
@@ -44,9 +53,11 @@ add_library(ui_controls STATIC
     src/ui/ShapeControls.cpp
     src/ui/ShapeControls.h
     src/ui/TextCache.cpp
-    src/ui/TextCache.h)
+    src/ui/TextCache.h
+    src/ui/Visuals.cpp
+    src/ui/Visuals.h)
 target_include_directories(ui_controls PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src/ui")
-target_link_libraries(ui_controls PUBLIC ui_model platform juce_modules PRIVATE ui_fonts)
+target_link_libraries(ui_controls PUBLIC ui_model platform juce_modules PRIVATE ui_fonts ui_visuals)
 pun_target_defaults(ui_controls)
 pun_precompile_juce(ui_controls)
 

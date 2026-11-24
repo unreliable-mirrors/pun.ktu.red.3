@@ -9,6 +9,7 @@ add_library(ui_model STATIC
     src/controls.cpp
     src/cpu_monitor.cpp
     src/frame_layout.cpp
+    src/gif_decoder.cpp
     src/master_tab.cpp
     src/midi_fx_row.cpp
     src/note_name.cpp
@@ -22,7 +23,8 @@ add_library(ui_model STATIC
     src/tracks_row.cpp
     src/view_state.cpp
     src/view_model.cpp
-    src/view_model_scenes.cpp)
+    src/view_model_scenes.cpp
+    src/visuals.cpp)
 add_library(pun::ui_model ALIAS ui_model)
 
 target_include_directories(ui_model PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")

@@ -164,9 +164,8 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
     : model_(model),
       options_(options),
       top_bar_(model),
-      fullscreen_visuals_("VISUALS (FULL SCREEN)", theme::lavender, true),
-      left_visuals_("VISUALS IN", theme::lavender, true),
-      right_visuals_("VISUALS OUT", theme::lavender, true),
+      visuals_(std::make_unique<VisualsController>(
+          model, VisualsController::Options{options.opengl, options.demo_visuals, options.visuals_settings})),
       tracks_row_(model),
       midi_fx_row_(model),
       clip_bar_(model),
@@ -179,7 +178,9 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
 {
     setOpaque(true);
     setWantsKeyboardFocus(true);
-    for (auto* c : std::initializer_list<juce::Component*>{&top_bar_, &fullscreen_visuals_, &left_visuals_, &right_visuals_, &tracks_row_,
+    // Full-screen visuals under the bar's strip (issue #89): added first.
+    addChildComponent(visuals_->full());
+    for (auto* c : std::initializer_list<juce::Component*>{&top_bar_, &visuals_->left(), &visuals_->right(), &tracks_row_,
                                                           &midi_fx_row_, &midi_fx_row_.detail(), &sound_in_, &recent_, &clip_bar_, &scenes_,
                                                           &bottom_content_, &switcher_tiles_}) {
         addAndMakeVisible(*c);
@@ -187,11 +188,26 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
     addChildComponent(clip_bar_.recent()); // RECENT CLIPS opens over the column (issue #85)
     addChildComponent(track_fx_);         // F2 (issue #86)
     addChildComponent(master_tab_);       // F4 (issue #87)
+    // The VIS strip over the bar and its GIF picker, on top (issue #89).
+    addChildComponent(visuals_->strip());
+    addChildComponent(visuals_->picker());
     bottom_.set(options_.bottom);
     switcher_tiles_.setOpaque(true);
-    fullscreen_visuals_.set_detail("F11, ESC OR VIS GOES BACK");
     top_bar_.on_toggle_view = [this] { toggle_view(); };
     top_bar_.on_toggle_visuals = [this] { toggle_fullscreen(); };
+    // VISUALS (issue #89): hold VIS for the strip; messages in the bar's slot;
+    // OFF gives the column the width; LOAD GIF...; VIS || when frozen.
+    top_bar_.on_hold_visuals = [this] { visuals_->open_strip(true); };
+    visuals_->set_learn(&top_bar_.learn());
+    visuals_->post_message = [this](const juce::String& text, ui::MessageKind kind) { post_message(text, kind); };
+    visuals_->on_layout_changed = [this] { apply_layout(); };
+    visuals_->on_open_file = [this] { open_gif_file(); };
+    visuals_->on_paused = [this](bool paused) { top_bar_.set_vis_paused(paused); };
+    visuals_->request_gl_repaint = [this] {
+        if (gl_visuals_) {
+            gl_.triggerRepaint();
+        }
+    };
     top_bar_.on_open_master = [this] {
         const double now = now_ms();
         switcher_.press(ui::Tab::master, now); // a tap latches MASTER (F4)
@@ -468,12 +484,16 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
     }
     const bool demo_steps = options_.demo_midi_fx && options_.demo_midi_fx->steps;
     if (options_.demo_tracks || options_.demo_sound_in || options_.demo_shape || demo_steps || options_.demo_clip_bar ||
-        options_.demo_track_fx || options_.demo_master || options_.demo_scenes) {
+        options_.demo_track_fx || options_.demo_master || options_.demo_scenes || options_.demo_visuals) {
         model_.set_state_overlay([tracks = options_.demo_tracks, sound = options_.demo_sound_in,
                                   shape = options_.demo_shape, demo_zone, demo_steps, clip_demo = options_.demo_clip_bar,
                                   demo_clip, demo_contents, fx_demo = options_.demo_track_fx,
                                   master_demo = options_.demo_master, scenes_demo = options_.demo_scenes,
+                                  visuals_demo = options_.demo_visuals, visuals_t0 = now_ms(),
                                   model = &model_](ui::ViewState& state, double now) {
+            if (visuals_demo) {
+                ui::visuals::demo_state(state, *visuals_demo, now - visuals_t0); // issue #89
+            }
             if (scenes_demo) {
                 ui::demo_scenes_state(state, model->scenes(), *scenes_demo, now); // issue #88
             }
@@ -538,12 +558,21 @@ void FrameComponent::newOpenGLContextCreated()
             CloseHandle(static_cast<HANDLE>(old));
         }
     }
+    visuals_->renderer().context_created(gl_); // the shader (issue #89)
+}
+
+void FrameComponent::openGLContextClosing()
+{
+    visuals_->renderer().context_closing();
 }
 
 void FrameComponent::renderOpenGL()
 {
     frames_.fetch_add(1, std::memory_order_relaxed);
     paint_start_ms_ = now_ms(); // the components paint next, on this thread (paintOverChildren ends it)
+    // The visuals first (issue #89): the components are drawn over them, and
+    // the areas they leave transparent show the GL picture.
+    visuals_->renderer().render(gl_, gl_width_.load(), gl_height_.load());
 }
 
 ui::Situation FrameComponent::situation() const
@@ -580,7 +609,10 @@ void FrameComponent::apply_layout()
     ui::FrameOptions o;
     o.width = getWidth();
     o.height = getHeight();
-    o.visuals = options_.visuals;
+    gl_width_ = o.width;
+    gl_height_ = o.height;
+    // The VIS switch (0076): OFF gives the column the width.
+    o.visuals = options_.visuals && visuals_->on();
     o.view = options_.view;
     o.midi_fx_detail = midi_fx_row_.detail_open();
     // The room (issue #95): on a short window INSTRUMENT shows at most 220,
@@ -593,19 +625,29 @@ void FrameComponent::apply_layout()
     master_tab_.set_height(layout_.bottom);
 
     place(top_bar_, layout_.top_bar);
+    // The VISUALS (issue #89): the side columns, or the whole window in
+    // full-screen; the VIS strip ends left of PANIC.
+    {
+        const auto& panic = top_bar_.bar_layout()[ui::BarPart::panic];
+        const int strip_right = panic.empty() ? o.width : panic.x - 2;
+        visuals_->set_layout(to_juce(layout_.left_visuals), to_juce(layout_.right_visuals), options_.fullscreen,
+                             getLocalBounds(), strip_right);
+        if (visuals_->strip_open()) {
+            visuals_->strip().toFront(false);
+        }
+        if (visuals_->picker_open()) {
+            visuals_->picker().toFront(false);
+        }
+    }
     if (options_.fullscreen) {
         // Full-screen visuals (0070, 0076): the visuals and the bar's strip.
-        for (auto* c : std::initializer_list<juce::Component*>{&left_visuals_, &right_visuals_, &tracks_row_,
+        for (auto* c : std::initializer_list<juce::Component*>{&tracks_row_,
                                                               &midi_fx_row_, &midi_fx_row_.detail(), &sound_in_, &recent_,
                                                               &clip_bar_, &clip_bar_.recent(), &track_fx_, &master_tab_, &scenes_,
                                                               &bottom_content_, &switcher_tiles_}) {
             c->setVisible(false);
         }
-        place(fullscreen_visuals_, {0, layout_.top_bar.h, o.width, o.height - layout_.top_bar.h});
     } else {
-        fullscreen_visuals_.setVisible(false);
-        place(left_visuals_, layout_.left_visuals);
-        place(right_visuals_, layout_.right_visuals);
         place(tracks_row_, layout_.tracks_row);
         place(midi_fx_row_, layout_.midi_fx_row);
         place(midi_fx_row_.detail(), layout_.midi_fx_detail);
@@ -638,6 +680,15 @@ void FrameComponent::paint(juce::Graphics& g)
     if (!options_.opengl) {
         paint_start_ms_ = now_ms(); // with OpenGL: renderOpenGL(), before the components paint
     }
+    if (gl_visuals_ && visuals_->on()) {
+        // The GL renderer draws the visuals under the components (issue #89):
+        // their areas stay transparent here.
+        if (options_.fullscreen) {
+            return;
+        }
+        g.excludeClipRegion(to_juce(layout_.left_visuals));
+        g.excludeClipRegion(to_juce(layout_.right_visuals));
+    }
     g.fillAll(theme::background); // under the blocks (the frame has no gutters, 0048 as amended)
 }
 
@@ -667,6 +718,15 @@ bool FrameComponent::keyPressed(const juce::KeyPress& key)
     // The TRACKS row's keys (1-8, [ ], Ctrl+T / R / M / arrows / Del, `, and
     // Esc / Enter while its edit strip is open); Esc leaves MIDI learn first.
     const bool learn_esc = key.getKeyCode() == juce::KeyPress::escapeKey && top_bar_.learn().on();
+    // VISUALS (issue #89): Shift+F11 opens or closes the VIS strip; Esc closes
+    // its picker, then the strip (before learn, full-screen and PANIC).
+    if (key.getKeyCode() == juce::KeyPress::F11Key && mods.isShiftDown()) {
+        visuals_->open_strip(!visuals_->strip_open());
+        return true;
+    }
+    if (key.getKeyCode() == juce::KeyPress::escapeKey && !learn_esc && visuals_->escape()) {
+        return true;
+    }
     // SCENES (issue #88): Shift+1-8, P, Ctrl+. / I / D / R / Z / Y, PageUp /
     // PageDown and the strip's Esc / Enter, before the TRACKS row's.
     if (!learn_esc && options_.view == ui::View::scenes && !options_.fullscreen && scenes_.key_pressed(key)) {
@@ -830,6 +890,34 @@ void FrameComponent::tick()
     sound_in_.tick(dirty, start);
     poll_recent();
     recent_.tick(start, juce::Time::currentTimeMillis());
+    // VISUALS (issue #89): the lanes are the TRACKS row's tracks, in its order.
+    {
+        if (options_.opengl && !gl_visuals_ && visuals_->renderer().ready()) {
+            gl_visuals_ = true; // the shader is in: the areas go transparent
+            visuals_->set_gl_ready(true);
+            repaint();
+        }
+        std::vector<VisualsController::Lane> lanes;
+        const auto& list = tracks_row_.track_list();
+        const std::size_t count = options_.demo_visuals ? std::max<std::size_t>(6, list.count()) : list.count();
+        for (std::size_t pos = 0; pos < count && pos < ui::max_tracks; ++pos) {
+            VisualsController::Lane l;
+            if (pos < list.count()) {
+                l.engine = list.engine_track(pos);
+                l.colour = list.colour_at(pos);
+                // The words name a track by its number; a name only when given.
+                l.name = list.renamed(l.engine) ? list.name(pos) : std::string();
+            } else { // the demo's tracks
+                l.engine = pos;
+                l.colour = static_cast<std::uint8_t>(pos % 8);
+                l.name = std::array<const char*, 6>{"DRUMS", "BASS", "CHOP", "VOX", "PAD", "LEAD"}[pos % 6];
+            }
+            l.number = static_cast<int>(pos) + 1;
+            lanes.push_back(std::move(l));
+        }
+        const ui::KeysView keys = inputs_ != nullptr ? ui::keys_view(inputs_->mapper()) : ui::KeysView{};
+        visuals_->tick(start, keys, lanes);
+    }
     update_blocks(dirty, start);
     if (force_full_repaint_) {
         repaint();
@@ -873,6 +961,7 @@ void FrameComponent::tick()
     }
     if (m.report) {
         m.report(line);
+        m.report("  " + visuals_->stats()); // issue #89
     }
     if (m.phase == 0) {
         m.phase = 1;
@@ -912,12 +1001,36 @@ bool FrameComponent::save_snapshot(const juce::File& file)
 {
     // The software renderer: it rasterises text as the OpenGL renderer does
     // (JUCE's edge tables), where the native one (Direct2D) does not (#93).
+    // The visuals through their CPU path (the same maths as the shader, issue
+    // #89); with OpenGL the GL picture is read back too, into <name>-gl.png.
+    visuals_->begin_cpu_snapshot();
     const juce::Image image = createComponentSnapshot(getLocalBounds(), true, 1.0f, juce::SoftwareImageType());
+    visuals_->end_cpu_snapshot();
     (void)file.getParentDirectory().createDirectory();
     (void)file.deleteFile();
-    juce::FileOutputStream out(file);
-    juce::PNGImageFormat png;
-    return out.openedOk() && png.writeImageToStream(image, out);
+    bool ok = false;
+    {
+        juce::FileOutputStream out(file);
+        juce::PNGImageFormat png;
+        ok = out.openedOk() && png.writeImageToStream(image, out);
+    }
+    if (gl_visuals_) {
+        visuals_->renderer().request_capture();
+        gl_.triggerRepaint();
+        const auto gl_file = file.getSiblingFile(file.getFileNameWithoutExtension() + "-gl.png");
+        juce::Timer::callAfterDelay(300, [safe = juce::Component::SafePointer<FrameComponent>(this), gl_file] {
+            if (safe == nullptr) {
+                return;
+            }
+            if (auto image = safe->visuals_->renderer().take_capture()) {
+                (void)gl_file.deleteFile();
+                juce::FileOutputStream out(gl_file);
+                juce::PNGImageFormat png;
+                (void)png.writeImageToStream(*image, out);
+            }
+        });
+    }
+    return ok;
 }
 
 void FrameComponent::update_blocks(std::uint32_t dirty, double now)
@@ -991,10 +1104,7 @@ void FrameComponent::update_blocks(std::uint32_t dirty, double now)
         return;
     }
 
-    // Live lines (placeholders: the blocks replace them).
     (void)s;
-    left_visuals_.set_detail("12.5%");
-    right_visuals_.set_detail("12.5%");
 }
 
 } // namespace pun::app
@@ -1013,6 +1123,24 @@ void FrameComponent::toggle_fullscreen()
     options_.fullscreen = !options_.fullscreen;
     top_bar_.set_fullscreen(options_.fullscreen);
     apply_layout();
+    repaint(); // the frame's ground changes with the visuals under it (issue #89)
+}
+
+void FrameComponent::open_gif_file()
+{
+    // LOAD GIF... (issue #89): asynchronous, the message thread never waits.
+    gif_chooser_ = std::make_unique<juce::FileChooser>(
+        "Load a GIF for the visuals", juce::File::getSpecialLocation(juce::File::userPicturesDirectory), "*.gif");
+    gif_chooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                              [safe = juce::Component::SafePointer<FrameComponent>(this)](const juce::FileChooser& c) {
+                                  if (safe == nullptr) {
+                                      return;
+                                  }
+                                  if (const juce::File file = c.getResult(); file != juce::File()) {
+                                      safe->visuals_->load_file(file);
+                                  }
+                                  safe->grabKeyboardFocus();
+                              });
 }
 
 void FrameComponent::post_message(const juce::String& text, ui::MessageKind kind)
@@ -1033,6 +1161,7 @@ void FrameComponent::attach_inputs(platform::InputManager& inputs, juce::File ma
     clip_bar_.set_mapping(&inputs.mapper().mapping());
     sound_in_.set_mapping(&inputs.mapper().mapping());
     recent_.set_mapping(&inputs.mapper().mapping());
+    visuals_->set_mapping(&inputs.mapper().mapping());
     // Learned MIDI controls drive the bar and the TRACKS row (0070, 0052:
     // everything is mappable).
     inputs.on_app_action = [this](const engine::AppAction& a) {
@@ -1052,6 +1181,8 @@ void FrameComponent::attach_inputs(platform::InputManager& inputs, juce::File ma
             midi_fx_row_.perform(*fx, a); // the MIDI FX row, following the selected track (issue #84)
         } else if (ui::parse_shape_action(a.name)) {
             sound_in_.shape().perform(a); // SHAPE's controls and handles (issue #83)
+        } else if (const auto v = ui::visuals::parse_action(a.name)) {
+            visuals_->perform(*v, a.pressed, a.value, now_ms()); // the VIS strip's parts (issue #89)
         } else {
             top_bar_.perform(a.name, a.pressed, now_ms());
         }
@@ -1096,6 +1227,7 @@ void FrameComponent::detach_inputs()
     clip_bar_.set_mapping(nullptr);
     sound_in_.set_mapping(nullptr);
     recent_.set_mapping(nullptr);
+    visuals_->set_mapping(nullptr);
 }
 
 void FrameComponent::apply_learned(const std::string& control, const std::string& app)
@@ -1108,7 +1240,8 @@ void FrameComponent::apply_learned(const std::string& control, const std::string
     // sets it (issues #83, #84).
     const bool value = ui::is_shape_value_action(app) || ui::is_midi_fx_value_action(app) ||
                        ui::is_track_fx_value_action(app) || // issue #86
-                       ui::is_master_value_action(app);     // issue #87
+                       ui::is_master_value_action(app) ||   // issue #87
+                       ui::visuals::is_value_action(app);   // issue #89: intensity
     apply_mapping(ui::learn_binding(inputs_->mapper().mapping(), control, app, value),
                   tag + " > " + juce::String(app).toUpperCase().replace("_", " "));
 }
@@ -1128,6 +1261,7 @@ void FrameComponent::apply_mapping(engine::Mapping mapping, const juce::String& 
     clip_bar_.set_mapping(&inputs_->mapper().mapping());
     sound_in_.set_mapping(&inputs_->mapper().mapping());
     recent_.set_mapping(&inputs_->mapper().mapping());
+    visuals_->set_mapping(&inputs_->mapper().mapping());
     if (mapping_file_ == juce::File() || platform::save_mapping_file(inputs_->mapper().mapping(), mapping_file_)) {
         post_message(done + ", SAVED", ui::MessageKind::info);
     } else {
@@ -1321,6 +1455,11 @@ void FrameComponent::filesDropped(const juce::StringArray& files, int x, int y)
 {
     const auto target = drop_target(x, y);
     show_drop(std::nullopt);
+    // A GIF is for the visuals (issue #89), wherever it lands.
+    if (!files.isEmpty() && juce::File(files[0]).hasFileExtension("gif")) {
+        visuals_->load_file(juce::File(files[0]));
+        return;
+    }
     if (files.isEmpty() || !target) {
         return;
     }

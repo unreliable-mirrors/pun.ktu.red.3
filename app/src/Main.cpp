@@ -41,7 +41,11 @@
 //   --demo-scenes=<s>    debug: scenes and clips in the engine, SCENES shown, the tracks' clips and launches
 //                        in the polled view (empty, grid, playing, pending, follow, cell, scrolled, put,
 //                        strip, cellstrip; issue #88)
-//   --snapshot=<file>    1.5 s after start, render the frame into a PNG
+//   --demo-visuals=<s>   debug: music in the view state, KEYS held and the VISUALS in a state (playing, idle,
+//                        in, out, calm, crt, block, mono, palette, strip, picker, nogif, slowed, frozen,
+//                        toobig, off; issue #89); the choice is not saved
+//   --snapshot=<file>    1.5 s after start, render the frame into a PNG (the visuals through their CPU
+//                        path; with OpenGL also <file>-gl.png, the GL visuals read back)
 //   --measure-frames=<s> 2 s after start, time the frame loop for s seconds repainting what
 //                        changed, then s seconds repainting everything; logged
 //   --settings=<file>    device settings file (default %APPDATA%/pun.ktu.red.3/audio-device.xml);
@@ -384,6 +388,16 @@ public:
             }
         }
         demo_master_ = frame_options.demo_master.has_value();
+        if (args.containsOption("--demo-visuals")) { // issue #89
+            frame_options.demo_visuals =
+                ui::visuals::parse_demo(args.getValueForOption("--demo-visuals").toStdString());
+            if (!frame_options.demo_visuals) {
+                log("--demo-visuals: unknown state \"" + args.getValueForOption("--demo-visuals") + "\"");
+            }
+        }
+        // The VISUALS choice (GIF, look, rate, ...) per machine until sets exist
+        // (issue #89): next to the device settings.
+        frame_options.visuals_settings = settings_->file().getSiblingFile("visuals.xml");
         if (args.containsOption("--demo-scenes")) { // issue #88
             frame_options.demo_scenes = ui::parse_scenes_demo(args.getValueForOption("--demo-scenes").toStdString());
             if (!frame_options.demo_scenes) {

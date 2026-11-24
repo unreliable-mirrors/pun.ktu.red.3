@@ -14,6 +14,7 @@ using ui::BarWidth;
 namespace {
 
 constexpr double panic_hold_ms = 1000.0; // 0066, 0094: a 1 s hold is PANIC HOLD
+constexpr double vis_hold_ms = 500.0;    // 0076, issue #89: a held VIS opens the VIS strip
 constexpr double peak_hold_ms = 2000.0;
 constexpr int clip_zone = 40;            // MASTER's CLIP latch, at its right
 constexpr int done_zone = 56;            // the learn strip's DONE
@@ -206,6 +207,8 @@ void TopBarComponent::set_fullscreen(bool on)
 {
     if (on != fullscreen_) {
         fullscreen_ = on;
+        setOpaque(!on); // full-screen: only the strip's ground is painted
+        repaint();
         if (typing_.active()) {
             end_typing(false);
         }
@@ -301,6 +304,23 @@ void TopBarComponent::sync_layout(double now_ms)
 
 void TopBarComponent::paint(juce::Graphics& g)
 {
+    if (fullscreen_) {
+        // Full-screen visuals (issue #89): the visuals run under the whole
+        // window; only the strip has its opaque ground (0076).
+        juce::Rectangle<int> strip;
+        for (const auto& t : tiles_) {
+            if (t->isVisible()) {
+                strip = strip.isEmpty() ? t->getBounds() : strip.getUnion(t->getBounds());
+            }
+        }
+        if (!strip.isEmpty()) {
+            strip = strip.expanded(4, 2).getIntersection(getLocalBounds());
+            g.setColour(theme::background);
+            g.fillRect(strip);
+            theme::draw_frame(g, strip, theme::dim(theme::green));
+        }
+        return;
+    }
     g.fillAll(theme::background);
     g.setColour(theme::dim(theme::green));
     g.fillRect(0, getHeight() - 1, getWidth(), 1); // the bar's bottom edge
@@ -330,6 +350,13 @@ void TopBarComponent::tick(std::uint32_t, double now_ms)
     if (panic_down_ms_ >= 0.0 && !panic_held_fired_ && now_ms - panic_down_ms_ >= panic_hold_ms) {
         panic_held_fired_ = true;
         (void)model_.panic(true);
+    }
+    // VIS held 500 ms: the VIS strip (issue #89), once per press.
+    if (vis_down_ms_ >= 0.0 && !vis_held_fired_ && now_ms - vis_down_ms_ >= vis_hold_ms) {
+        vis_held_fired_ = true;
+        if (on_hold_visuals) {
+            on_hold_visuals();
+        }
     }
     // MAIN's peak readout: the highest peak, held 2 s.
     const float peak = std::max(s.master.peak[0], s.master.peak[1]);
@@ -433,7 +460,7 @@ juce::String TopBarComponent::look_of(BarPart part, double now_ms) const
     case BarPart::cpu_history:
         k << static_cast<int>(s.cpu.monitor.history_size()) << "|" << s.cpu.monitor.history(0);
         break;
-    case BarPart::vis: k << b(fullscreen_); break;
+    case BarPart::vis: k << b(fullscreen_) << b(vis_paused_); break;
     case BarPart::panic:
         k << b(panic_down_ms_ >= 0.0 && now_ms - panic_down_ms_ >= panic_hold_ms);
         break;
@@ -514,6 +541,13 @@ void TopBarComponent::part_pressed(BarPart part, float x)
         refresh_looks(now_ms_);
         return;
     }
+    if (part == BarPart::vis && on_hold_visuals) {
+        // Issue #89 (0076): a tap on VIS goes full-screen on the release; held
+        // 500 ms it opens the VIS strip instead (tick()).
+        vis_down_ms_ = juce::Time::getMillisecondCounterHiRes();
+        vis_held_fired_ = false;
+        return;
+    }
     perform(action, true, juce::Time::getMillisecondCounterHiRes()); // TAP needs the press time
 }
 
@@ -521,6 +555,22 @@ void TopBarComponent::part_released(BarPart part)
 {
     if (part == BarPart::panic) {
         perform(ui::bar_action::panic, false, juce::Time::getMillisecondCounterHiRes());
+    }
+    if (part == BarPart::vis && vis_down_ms_ >= 0.0) {
+        const bool held = vis_held_fired_;
+        vis_down_ms_ = -1.0;
+        vis_held_fired_ = false;
+        if (!held) {
+            perform(ui::bar_action::vis, true, juce::Time::getMillisecondCounterHiRes());
+        }
+    }
+}
+
+void TopBarComponent::set_vis_paused(bool paused)
+{
+    if (paused != vis_paused_) {
+        vis_paused_ = paused;
+        refresh_looks(now_ms_);
     }
 }
 
@@ -767,7 +817,9 @@ void TopBarComponent::paint_part(juce::Graphics& g, const BarTile& t)
     case BarPart::master: paint_master(g, r); break;
     case BarPart::cpu_history: paint_cpu_history(g, r); break;
     case BarPart::cpu: paint_cpu(g, r); break;
-    case BarPart::vis: paint_word(g, r, "VIS", fullscreen_, down, theme::lavender); break;
+    case BarPart::vis: // VIS || when the GPU budget froze the visuals (issue #89, 0076)
+        paint_word(g, r, vis_paused_ ? juce::String("VIS ||") : juce::String("VIS"), fullscreen_, down, theme::lavender);
+        break;
     case BarPart::panic: {
         const bool held = panic_down_ms_ >= 0.0 && now_ms_ - panic_down_ms_ >= panic_hold_ms;
         paint_word(g, r, held ? "HOLD" : "PANIC", false, down, theme::green);
