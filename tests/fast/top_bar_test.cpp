@@ -1,0 +1,452 @@
+// The TOP BAR's logic (issue #79; ADR 0070, 0071, 0061, 0020): tempo nudge,
+// typing and TAP; the CPU levels; the KEYS readout; the message slot; MIDI
+// learn on the bar; the layout at 1280 / 1366 / 1920 / 2560 and in
+// full-screen visuals; and the view model's CPU alarm and tempo.
+
+#include <pun/engine/engine.hpp>
+#include <pun/engine/input_mapping.hpp>
+#include <pun/ui/cpu_monitor.hpp>
+#include <pun/ui/top_bar.hpp>
+#include <pun/ui/view_model.hpp>
+
+#include <catch2/catch_approx.hpp>
+#include <catch2/catch_test_macros.hpp>
+
+#include <array>
+#include <string>
+#include <vector>
+
+using pun::engine::ControlEvent;
+using pun::engine::Event;
+using pun::ui::BarPart;
+using pun::ui::BarWidth;
+using pun::ui::CpuLevel;
+using pun::ui::CpuMonitor;
+
+TEST_CASE("top bar: tempo nudges by 1.00 or 0.10 (Shift) within 20.00-300.00")
+{
+    using pun::ui::nudge_tempo;
+    CHECK(nudge_tempo(120.0, +1, false) == 121.0);
+    CHECK(nudge_tempo(120.0, -1, false) == 119.0);
+    CHECK(nudge_tempo(120.0, +1, true) == Catch::Approx(120.1));
+    CHECK(nudge_tempo(120.37, -1, true) == Catch::Approx(120.27));
+    CHECK(nudge_tempo(300.0, +1, false) == 300.0);
+    CHECK(nudge_tempo(20.05, -1, true) == 20.0);
+    CHECK(pun::ui::clamp_tempo(123.456) == Catch::Approx(123.46));
+    CHECK(pun::ui::clamp_tempo(1000.0) == 300.0);
+    CHECK(pun::ui::clamp_tempo(-5.0) == 20.0);
+}
+
+TEST_CASE("top bar: typing a tempo replaces it, Enter sets it, Esc keeps the old one")
+{
+    pun::ui::TempoTyping t;
+    CHECK_FALSE(t.key('1')); // not typing
+    t.begin(120.0);
+    CHECK(t.active());
+    CHECK(t.fresh());
+    CHECK(t.text() == "120.00");
+    CHECK_FALSE(t.key('x')); // refused, still fresh
+    CHECK(t.fresh());
+    CHECK(t.key('9'));       // the first key replaces the value
+    CHECK(t.text() == "9");
+    CHECK(t.key('8'));
+    CHECK(t.key('.'));
+    CHECK_FALSE(t.key('.')); // one dot
+    CHECK(t.key('5'));
+    CHECK(t.key('2'));
+    CHECK_FALSE(t.key('1')); // two decimals
+    CHECK(t.text() == "98.52");
+    t.backspace();
+    CHECK(t.text() == "98.5");
+    const auto v = t.commit();
+    REQUIRE(v.has_value());
+    CHECK(*v == Catch::Approx(98.5));
+    CHECK_FALSE(t.active());
+
+    SECTION("three digits at most before the dot; out of range is clamped")
+    {
+        t.begin(120.0);
+        CHECK(t.key('9'));
+        CHECK(t.key('9'));
+        CHECK(t.key('9'));
+        CHECK_FALSE(t.key('9'));
+        CHECK(*t.commit() == 300.0);
+        t.begin(120.0);
+        CHECK(t.key('5'));
+        CHECK(*t.commit() == 20.0);
+    }
+    SECTION("Enter without typing, an empty field or Esc change nothing")
+    {
+        t.begin(120.0);
+        CHECK_FALSE(t.commit().has_value());
+        t.begin(120.0);
+        t.backspace(); // clears the shown value
+        CHECK(t.text().empty());
+        CHECK_FALSE(t.commit().has_value());
+        t.begin(120.0);
+        CHECK(t.key('.'));
+        CHECK_FALSE(t.commit().has_value());
+        t.begin(120.0);
+        CHECK(t.key('1'));
+        t.cancel();
+        CHECK_FALSE(t.active());
+        CHECK_FALSE(t.commit().has_value());
+    }
+    SECTION("a trailing dot and a leading dot are read")
+    {
+        t.begin(120.0);
+        (void)t.key('1');
+        (void)t.key('3');
+        (void)t.key('0');
+        (void)t.key('.');
+        CHECK(*t.commit() == 130.0);
+    }
+}
+
+TEST_CASE("top bar: TAP averages the last four intervals and starts over after a pause")
+{
+    pun::ui::TapTempo tap;
+    CHECK_FALSE(tap.tap(1000.0).has_value()); // one tap: no tempo yet
+    auto bpm = tap.tap(1500.0);
+    REQUIRE(bpm.has_value());
+    CHECK(*bpm == Catch::Approx(120.0));
+    (void)tap.tap(2000.0);
+    bpm = tap.tap(2600.0); // intervals 500, 500, 600: mean 533.3 ms
+    CHECK(*bpm == Catch::Approx(112.5));
+    // Only the last four intervals count.
+    for (double t = 3000.0; t <= 5000.0; t += 400.0) {
+        bpm = tap.tap(t);
+    }
+    CHECK(*bpm == Catch::Approx(150.0));
+    CHECK(tap.taps() == 5);
+    // A pause longer than 3.1 s starts over.
+    CHECK_FALSE(tap.tap(9000.0).has_value());
+    CHECK(tap.taps() == 1);
+    // 20 BPM (3 s a beat) is still tappable; 300 caps.
+    CHECK(*tap.tap(12000.0) == Catch::Approx(20.0));
+    tap.reset();
+    (void)tap.tap(0.0);
+    CHECK(*tap.tap(100.0) == 300.0);
+}
+
+TEST_CASE("top bar: CPU is OK below 70%, HIGH at 70-84%, ALARM at 85% for a second or on a dropout")
+{
+    CpuMonitor cpu;
+    CHECK(cpu.level() == CpuLevel::ok);
+    cpu.second(0.69f, 0.5f);
+    CHECK(cpu.level() == CpuLevel::ok);
+    cpu.second(0.70f, 0.5f);
+    CHECK(cpu.level() == CpuLevel::high);
+    cpu.second(0.95f, 0.6f); // a spike, not a whole second: HIGH
+    CHECK(cpu.level() == CpuLevel::high);
+    cpu.second(0.50f, 0.4f);
+    CHECK(cpu.level() == CpuLevel::ok);
+
+    // A whole second at 85%: ALARM, latched while the load falls again.
+    cpu.second(0.90f, 0.86f);
+    CHECK(cpu.level() == CpuLevel::alarm);
+    cpu.second(0.10f, 0.05f);
+    CHECK(cpu.level() == CpuLevel::alarm);
+    CHECK(cpu.alarm_dropouts() == 0);
+    cpu.clear(); // a tap
+    CHECK(cpu.level() == CpuLevel::ok);
+
+    // Any dropout: ALARM at once, counting them until tapped.
+    cpu.dropouts(0);
+    CHECK(cpu.level() == CpuLevel::ok);
+    cpu.dropouts(2);
+    CHECK(cpu.level() == CpuLevel::alarm);
+    CHECK(cpu.alarm_dropouts() == 2);
+    cpu.dropouts(3);
+    CHECK(cpu.alarm_dropouts() == 3);
+    cpu.clear();
+    CHECK(cpu.alarm_dropouts() == 0);
+    CHECK(cpu.level() == CpuLevel::ok);
+    cpu.dropouts(3); // no new one
+    CHECK(cpu.level() == CpuLevel::ok);
+    cpu.dropouts(4);
+    CHECK(cpu.alarm_dropouts() == 1);
+
+    // The history: the worst of each second, newest first, 60 kept.
+    CHECK(cpu.history(0) == 0.10f);
+    CHECK(cpu.history(1) == 0.90f);
+    for (int i = 0; i < 100; ++i) {
+        cpu.second(static_cast<float>(i) / 100.0f, 0.0f);
+    }
+    CHECK(cpu.history_size() == CpuMonitor::history_seconds);
+    CHECK(cpu.history(0) == 0.99f);
+    CHECK(cpu.history(59) == 0.40f);
+    CHECK(cpu.history(60) == 0.0f);
+}
+
+TEST_CASE("top bar: the KEYS readout shows the notes held at the input, the octave and the velocity")
+{
+    pun::engine::InputMapper mapper;
+    std::vector<pun::engine::Command> out;
+    auto press = [&](std::string_view control, float v, std::uint32_t source) {
+        auto e = ControlEvent::press(control, v);
+        e.source = source;
+        mapper.handle(e, out);
+    };
+    auto view = pun::ui::keys_view(mapper);
+    CHECK(view.chips.empty());
+    CHECK(view.velocity == 0);
+    CHECK(view.octave == 0);
+
+    press("key:D", 1.0f, 1);             // E4 = 64, computer
+    press("midi:ch1:note:48", 0.5f, 2);  // C3, MIDI
+    press("midi:ch1:note:64", 0.25f, 2); // E4 from MIDI too
+    view = pun::ui::keys_view(mapper);
+    REQUIRE(view.chips.size() == 2);
+    CHECK(view.chips[0] == pun::ui::KeyChip{48, false}); // sorted, outlined
+    CHECK(view.chips[1] == pun::ui::KeyChip{64, true});  // held by both: filled
+    CHECK(view.velocity == 32);                          // the last note's, 0.25 x 127
+
+    auto up = ControlEvent::press("key:Up", 1.0f);
+    up.source = 1;
+    mapper.handle(up, out);
+    CHECK(pun::ui::keys_view(mapper).octave == 1);
+    CHECK(pun::ui::note_name(60) == "C4");
+    CHECK(pun::ui::note_name(61) == "C#4");
+    CHECK(pun::ui::note_name(21) == "A0");
+}
+
+TEST_CASE("top bar: the message slot keeps the newest line until an action or a tap")
+{
+    pun::ui::MessageSlot m;
+    CHECK_FALSE(m.shown());
+    const auto s0 = m.serial();
+    m.post("NO AUDIO DEVICE", pun::ui::MessageKind::failure);
+    m.post("MAPPING SAVED", pun::ui::MessageKind::info); // the newest wins
+    CHECK(m.shown());
+    CHECK(m.text() == "MAPPING SAVED");
+    CHECK(m.kind() == pun::ui::MessageKind::info);
+    CHECK(m.serial() != s0);
+    m.action();
+    CHECK_FALSE(m.shown());
+    m.post("X", pun::ui::MessageKind::failure);
+    m.tap();
+    CHECK_FALSE(m.shown());
+    const auto s1 = m.serial();
+    m.clear(); // nothing shown: nothing changes
+    CHECK(m.serial() == s1);
+}
+
+TEST_CASE("top bar: MIDI learn binds a MIDI control to a bar action, with its tag")
+{
+    using pun::ui::learn_tag_text;
+    CHECK(learn_tag_text("midi:ch1:cc:21") == "CC21");
+    CHECK(learn_tag_text("midi:ch10:note:36") == "N36");
+    CHECK(learn_tag_text("midi:ch1:pitch") == "PB");
+    CHECK(learn_tag_text("key:Escape") == "ESC");
+    CHECK(learn_tag_text("key:Space") == "SPACE");
+
+    auto m = pun::engine::default_mapping();
+    CHECK_FALSE(pun::ui::learned_tag(m, pun::ui::bar_action::play).has_value());
+    CHECK(pun::ui::learned_tag(m, pun::ui::bar_action::panic) == "ESC ESC"); // the built-in Esc Esc
+
+    // Only MIDI presses and axes are learned.
+    CHECK_FALSE(pun::ui::learnable_control(ControlEvent::press("key:A", 1.0f)).has_value());
+    CHECK_FALSE(pun::ui::learnable_control(ControlEvent::release("midi:ch1:note:60")).has_value());
+    CHECK(pun::ui::learnable_control(ControlEvent::axis("midi:ch1:cc:21", 0.3f)) == "midi:ch1:cc:21");
+
+    pun::ui::LearnSession learn;
+    CHECK_FALSE(learn.take(ControlEvent::press("midi:ch1:note:60", 1.0f)).has_value()); // off
+    learn.start();
+    CHECK(learn.on());
+    CHECK_FALSE(learn.take(ControlEvent::press("midi:ch1:note:60", 1.0f)).has_value()); // no part chosen
+    learn.select(pun::ui::bar_action::play);
+    CHECK_FALSE(learn.take(ControlEvent::press("key:A", 1.0f)).has_value());
+    const auto learned = learn.take(ControlEvent::axis("midi:ch1:cc:21", 1.0f));
+    REQUIRE(learned.has_value());
+    CHECK(learned->control == "midi:ch1:cc:21");
+    CHECK(learned->app == "play");
+    CHECK(learn.target().empty()); // the next tap picks another part
+    CHECK(learn.on());
+
+    m = pun::ui::learn_binding(m, learned->control, learned->app);
+    CHECK(pun::ui::learned_tag(m, "play") == "CC21");
+    CHECK(m.bindings.front().action == pun::engine::app_action("play"));
+    // Learning again moves it; a control bound to another action is taken over.
+    m = pun::ui::learn_binding(m, "midi:ch1:cc:22", "play");
+    CHECK(pun::ui::learned_tag(m, "play") == "CC22");
+    m = pun::ui::learn_binding(m, "midi:ch1:cc:22", "tap");
+    CHECK_FALSE(pun::ui::learned_tag(m, "play").has_value());
+    CHECK(pun::ui::learned_tag(m, "tap") == "CC22");
+    // The patterns stay: other CCs still set their parameters.
+    pun::engine::InputMapper mapper(m);
+    REQUIRE(mapper.find("midi:ch1:cc:23") != nullptr);
+    CHECK(mapper.find("midi:ch1:cc:23")->action.type == pun::engine::ActionType::set_parameter);
+    m = pun::ui::forget_binding(m, "tap");
+    CHECK_FALSE(pun::ui::learned_tag(m, "tap").has_value());
+    learn.toggle();
+    CHECK_FALSE(learn.on());
+}
+
+namespace {
+
+void check_bar(const pun::ui::TopBarLayout& l, int width)
+{
+    std::vector<pun::ui::Rect> shown;
+    for (std::size_t i = 0; i < pun::ui::bar_part_count; ++i) {
+        const auto& r = l.parts[i];
+        if (r.empty()) {
+            continue;
+        }
+        INFO("part " << i << " at width " << width);
+        CHECK(r.y == 2);
+        CHECK(r.h == 44); // 44 in 48
+        CHECK(r.x >= 0);
+        CHECK(r.right() <= width);
+        if (pun::ui::is_pressable(static_cast<BarPart>(i)) && static_cast<BarPart>(i) != BarPart::message) {
+            CHECK(r.w >= 44);
+        }
+        for (const auto& other : shown) {
+            CHECK((r.right() <= other.x || other.right() <= r.x)); // no overlap
+        }
+        shown.push_back(r);
+    }
+}
+
+} // namespace
+
+TEST_CASE("top bar: the layout at 1280, 1366, 1920 and 2560 keeps every part at 44 px, only the message grows")
+{
+    using pun::ui::layout_top_bar;
+    for (int width : {1280, 1366, 1600, 1920, 2400, 2560, 3840}) {
+        check_bar(layout_top_bar({width, false, false, false}), width);
+        check_bar(layout_top_bar({width, false, false, true}), width);
+        check_bar(layout_top_bar({width, true, true, false}), width);
+    }
+
+    const auto full = layout_top_bar({1920, false, false, false});
+    CHECK(full.width_class == BarWidth::full);
+    CHECK(full[BarPart::logo].x == 4);
+    CHECK(full[BarPart::panic].right() == 1916); // PANIC in the top-right corner
+    CHECK_FALSE(full[BarPart::sync].empty());
+    CHECK_FALSE(full[BarPart::view_b].empty());
+    CHECK(full[BarPart::time].empty());
+    CHECK(full[BarPart::message].w >= 150);
+    // Fixed widths: the same at 1920 and 2400, only the message grows.
+    const auto wider = layout_top_bar({2400, false, false, false});
+    CHECK(wider[BarPart::keys].w == full[BarPart::keys].w);
+    CHECK(wider[BarPart::message].w == full[BarPart::message].w + 480);
+    // At 1920 a message does not cover KEYS.
+    CHECK_FALSE(layout_top_bar({1920, false, false, true})[BarPart::keys].empty());
+
+    const auto medium = layout_top_bar({1366, false, false, false});
+    CHECK(medium.width_class == BarWidth::medium);
+    CHECK(medium[BarPart::sync].empty()); // folded into the tempo label
+    CHECK(medium[BarPart::master].w < full[BarPart::master].w); // shorter, never dropped
+    CHECK(medium[BarPart::master].w > 0);
+    CHECK(medium[BarPart::panic].right() == 1362);
+    CHECK(medium[BarPart::message].w >= 100);
+    // Below 1920 a message covers KEYS until it clears.
+    const auto covered = layout_top_bar({1366, false, false, true});
+    CHECK(covered[BarPart::keys].empty());
+    CHECK(covered[BarPart::message].right() == medium[BarPart::keys].right());
+
+    const auto compact = layout_top_bar({1280, false, false, false});
+    CHECK(compact.width_class == BarWidth::compact);
+    CHECK(compact[BarPart::view_b].empty()); // one view toggle
+    CHECK(compact[BarPart::logo].w < medium[BarPart::logo].w); // the logo stacks
+    CHECK(compact[BarPart::message].w >= 100);
+    CHECK(compact[BarPart::panic].right() == 1276);
+
+    const auto wide = layout_top_bar({2560, false, false, false});
+    CHECK(wide.width_class == BarWidth::wide);
+    CHECK_FALSE(wide[BarPart::time].empty());
+    CHECK_FALSE(wide[BarPart::scene].empty());
+    CHECK_FALSE(wide[BarPart::cpu_history].empty());
+
+    // Full-screen visuals: only the top-right strip; the alert joins it.
+    const auto strip = layout_top_bar({1920, true, false, false});
+    CHECK(strip[BarPart::logo].empty());
+    CHECK(strip[BarPart::play].empty());
+    CHECK(strip[BarPart::alert].empty());
+    CHECK(strip[BarPart::panic].right() == 1916);
+    CHECK(strip[BarPart::vis].right() < strip[BarPart::panic].x);
+    CHECK(strip[BarPart::tempo].right() < strip[BarPart::vis].x);
+    CHECK(strip[BarPart::position].right() < strip[BarPart::tempo].x);
+    const auto alert = layout_top_bar({1920, true, true, false});
+    CHECK(alert[BarPart::alert].right() < alert[BarPart::position].x);
+}
+
+TEST_CASE("view model: a new tempo shows at once and is ON NEXT BEAT until the grid takes it")
+{
+    pun::engine::Engine engine;
+    engine.prepare(48000.0, 512);
+    pun::ui::ViewModel model(engine, [&](const pun::engine::Command& c) { return engine.push_command(c); });
+    (void)model.update(0.0);
+    CHECK_FALSE(model.state().transport.tempo_pending());
+    REQUIRE(model.set_tempo(133.0));
+    CHECK(model.state().transport.tempo_bpm == 133.0); // at once
+    CHECK(model.state().transport.tempo_pending());
+    CHECK((model.update(16.0) & pun::ui::dirty_transport) != 0);
+    // Render to the grid's next beat (0.5 s at 120).
+    std::array<float, 512> left{};
+    std::array<float, 512> right{};
+    float* outputs[] = {left.data(), right.data()};
+    for (int block = 0; block < 48000 / 512; ++block) {
+        engine.render(outputs, 2, 512);
+    }
+    (void)model.update(32.0);
+    CHECK(model.state().transport.tempo_bpm == 133.0);
+    CHECK_FALSE(model.state().transport.tempo_pending());
+}
+
+TEST_CASE("view model: callbacks over budget and driver xruns raise the CPU alarm until it is cleared")
+{
+    pun::engine::Engine engine;
+    engine.prepare(48000.0, 512);
+    pun::ui::ViewModel model(engine, [&](const pun::engine::Command& c) { return engine.push_command(c); });
+    const auto& cpu = model.state().cpu;
+
+    // The first second with callbacks warms up: an overrun there is not counted.
+    engine.post_cpu_load(1.5f, 0);
+    for (int i = 0; i < 9; ++i) {
+        engine.post_cpu_load(0.1f, 0);
+    }
+    (void)model.update(0.0);
+    engine.post_cpu_load(0.3f, 0);
+    (void)model.update(1000.0);
+    CHECK(cpu.overruns == 1);
+    CHECK(cpu.monitor.level() == CpuLevel::high); // the worst of that second, 150%, but no alarm
+
+    // From then on an overrun is a dropout: ALARM at once.
+    engine.post_cpu_load(0.5f, 0);
+    (void)model.update(1100.0);
+    CHECK_FALSE(cpu.monitor.alarm());
+    engine.post_cpu_load(1.2f, 0);
+    CHECK((model.update(1200.0) & pun::ui::dirty_cpu) != 0);
+    CHECK(cpu.monitor.level() == CpuLevel::alarm);
+    CHECK(cpu.monitor.alarm_dropouts() == 1);
+    model.clear_cpu_alarm();
+    CHECK((model.update(1216.0) & pun::ui::dirty_cpu) != 0);
+    CHECK(cpu.monitor.level() == CpuLevel::high); // back to the reading
+
+    // Driver xruns: the first reading is the base; a rise is a dropout; -1 is "not reported".
+    model.report_xruns(5);
+    (void)model.update(1300.0);
+    CHECK(cpu.xruns_reported);
+    CHECK(cpu.monitor.alarm_dropouts() == 0);
+    model.report_xruns(7);
+    (void)model.update(1400.0);
+    CHECK(cpu.xruns == 2);
+    CHECK(cpu.monitor.level() == CpuLevel::alarm);
+    CHECK(cpu.monitor.alarm_dropouts() == 2);
+    model.report_xruns(0); // a new device: its count restarts
+    (void)model.update(1500.0);
+    CHECK(cpu.xruns == 2);
+    model.report_xruns(-1);
+    CHECK_FALSE(cpu.xruns_reported);
+
+    // A whole second averaging 85% or more.
+    model.clear_cpu_alarm();
+    for (int i = 0; i < 10; ++i) {
+        engine.post_cpu_load(0.9f, 0);
+    }
+    (void)model.update(2300.0);
+    CHECK(cpu.monitor.level() == CpuLevel::alarm);
+    CHECK(cpu.worst == Catch::Approx(1.2f)); // the second 1000-2300 had the 1.2 overrun
+}

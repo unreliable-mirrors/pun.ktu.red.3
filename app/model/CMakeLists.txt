@@ -6,8 +6,10 @@
 
 add_library(ui_model STATIC
     src/controls.cpp
+    src/cpu_monitor.cpp
     src/frame_layout.cpp
     src/switcher.cpp
+    src/top_bar.cpp
     src/view_state.cpp
     src/view_model.cpp)
 add_library(pun::ui_model ALIAS ui_model)

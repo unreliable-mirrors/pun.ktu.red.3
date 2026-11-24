@@ -96,3 +96,24 @@ TEST_CASE("bad bindings are skipped and reported; a bad file gives no mapping", 
     CHECK(newer.mapping.has_value());
     CHECK(newer.problems.size() == 1);
 }
+
+TEST_CASE("app actions (MIDI learn, issue #79) round-trip; one without a name is skipped", "[input][mapping][file]")
+{
+    Mapping m = pun::engine::default_mapping();
+    m.bindings.insert(m.bindings.begin(), {"midi:ch1:cc:21", pun::engine::app_action("play")});
+    m.bindings.insert(m.bindings.begin(), {"midi:ch2:note:36", pun::engine::app_action("tap")});
+    const auto text = mapping_to_json(m);
+    CHECK(text.contains("\"app\""));
+    CHECK(text.contains("\"play\""));
+    const auto back = mapping_from_json(text);
+    CHECK(back.problems.isEmpty());
+    REQUIRE(back.mapping.has_value());
+    CHECK(*back.mapping == m);
+    CHECK(back.mapping->bindings[0].action.type == ActionType::app);
+    CHECK(back.mapping->bindings[0].action.app == "tap");
+
+    const auto bad = mapping_from_json(R"({ "bindings": [ { "control": "midi:ch1:cc:1", "action": "app" } ] })");
+    REQUIRE(bad.mapping.has_value());
+    CHECK(bad.mapping->bindings.empty());
+    CHECK(bad.problems.size() == 1);
+}

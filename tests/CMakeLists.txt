@@ -195,6 +195,8 @@ if(TARGET ui_model AND TARGET ui_controls)
         fast/controls_ui_test.cpp
         fast/frame_layout_test.cpp
         fast/switcher_test.cpp
+        fast/top_bar_test.cpp
+        fast/top_bar_ui_test.cpp
         fast/view_model_test.cpp
         support/pump_messages.cpp)
     target_link_libraries(tests_app_fast PRIVATE ui_model ui_controls platform engine_alloc_hook Catch2::Catch2WithMain)

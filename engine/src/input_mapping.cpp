@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <vector>
 
 namespace pun::engine {
 
@@ -45,6 +46,14 @@ Action panic_action(bool hold, int presses)
     Action a;
     a.type = hold ? ActionType::panic_hold : ActionType::panic;
     a.presses = presses >= 2 ? 2 : 1;
+    return a;
+}
+
+Action app_action(std::string name)
+{
+    Action a;
+    a.type = ActionType::app;
+    a.app = std::move(name);
     return a;
 }
 
@@ -148,9 +157,15 @@ const Binding* InputMapper::find(std::string_view control) const
 
 void InputMapper::handle(const ControlEvent& event, std::vector<Command>& out)
 {
+    handle(event, out, nullptr);
+}
+
+void InputMapper::handle(const ControlEvent& event, std::vector<Command>& out, std::vector<AppAction>* app)
+{
     // A release ends whatever its press started, whatever it is bound to now.
     if (event.type == ControlEventType::release) {
         release_note(event, out);
+        app_edge(event, Action{}, false, app);
         return;
     }
     const Binding* binding = find(event.control.view());
@@ -159,6 +174,13 @@ void InputMapper::handle(const ControlEvent& event, std::vector<Command>& out)
     }
     const Action& action = binding->action;
     switch (action.type) {
+    case ActionType::app:
+        if (event.type == ControlEventType::press) {
+            app_edge(event, action, true, app);
+        } else if (event.type == ControlEventType::axis) {
+            app_edge(event, action, event.value >= 0.5f, app);
+        }
+        break;
     case ActionType::play_note:
         if (event.type == ControlEventType::press) {
             press_note(event, action, out);
@@ -206,9 +228,34 @@ void InputMapper::handle(const ControlEvent& event, std::vector<Command>& out)
     }
 }
 
+void InputMapper::app_edge(const ControlEvent& event, const Action& action, bool down, std::vector<AppAction>* app)
+{
+    const auto it = std::find_if(app_down_.begin(), app_down_.end(), [&](const AppDown& d) {
+        return d.source == event.source && d.device == event.device && d.control == event.control;
+    });
+    if (down) {
+        if (it != app_down_.end()) {
+            return; // already down (a CC still above half, a repeated note on)
+        }
+        app_down_.push_back({event.source, event.device, event.control, action.app});
+        if (app != nullptr) {
+            app->push_back({action.app, true, event.time});
+        }
+        return;
+    }
+    if (it == app_down_.end()) {
+        return;
+    }
+    // Up: the action its press started, whatever the control is bound to now.
+    if (app != nullptr) {
+        app->push_back({it->name, false, event.time});
+    }
+    app_down_.erase(it);
+}
+
 void InputMapper::press_note(const ControlEvent& event, const Action& action, std::vector<Command>& out)
 {
-    for (const Held& h : held_) {
+    for (const HeldNote& h : held_) {
         if (h.source == event.source && h.device == event.device && h.control == event.control) {
             // Pressed again without a release (a repeated MIDI note on):
             // retrigger the note it holds.
@@ -236,7 +283,8 @@ void InputMapper::press_note(const ControlEvent& event, const Action& action, st
     if (velocity <= 0.0f) {
         return; // a press with no velocity plays nothing (MIDI note on 0 arrives as a release)
     }
-    held_.push_back({event.source, event.device, event.control, static_cast<std::uint8_t>(note)});
+    held_.push_back({event.source, event.device, event.control, static_cast<std::uint8_t>(note), velocity});
+    last_velocity_ = velocity;
     ++holders_[note];
     out.push_back(Command::make_note_on(static_cast<std::uint8_t>(note), velocity, 0));
 }
@@ -244,7 +292,7 @@ void InputMapper::press_note(const ControlEvent& event, const Action& action, st
 void InputMapper::release_note(const ControlEvent& event, std::vector<Command>& out)
 {
     release_where(
-        [&](const Held& h) {
+        [&](const HeldNote& h) {
             return h.source == event.source && h.device == event.device && h.control == event.control;
         },
         out);
@@ -268,17 +316,20 @@ void InputMapper::release_where(Predicate predicate, std::vector<Command>& out)
 
 void InputMapper::release_device(std::uint32_t source, std::uint32_t device, std::vector<Command>& out)
 {
-    release_where([&](const Held& h) { return h.source == source && h.device == device; }, out);
+    release_where([&](const HeldNote& h) { return h.source == source && h.device == device; }, out);
+    std::erase_if(app_down_, [&](const AppDown& d) { return d.source == source && d.device == device; });
 }
 
 void InputMapper::release_source(std::uint32_t source, std::vector<Command>& out)
 {
-    release_where([&](const Held& h) { return h.source == source; }, out);
+    release_where([&](const HeldNote& h) { return h.source == source; }, out);
+    std::erase_if(app_down_, [&](const AppDown& d) { return d.source == source; });
 }
 
 void InputMapper::release_all(std::vector<Command>& out)
 {
-    release_where([](const Held&) { return true; }, out);
+    release_where([](const HeldNote&) { return true; }, out);
+    app_down_.clear();
 }
 
 } // namespace pun::engine

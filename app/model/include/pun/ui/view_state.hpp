@@ -8,6 +8,7 @@
 // and grid, key, CPU, MAIN, scenes).
 
 #include <pun/engine/event.hpp>
+#include <pun/ui/cpu_monitor.hpp>
 
 #include <array>
 #include <cstddef>
@@ -56,6 +57,15 @@ struct TransportView {
     std::uint32_t bar = 0;            // the grid's last beat event (0-based)
     std::uint32_t beat = 0;
     double song_beats = 0.0;          // transport position in beats (playhead events)
+    float grid_tempo_bpm = 120.0f;    // the grid's tempo from its last beat (beat events)
+
+    // 0061, 0070: a new tempo shows at once and goes solid on the grid's next
+    // beat ("ON NEXT BEAT" until then).
+    [[nodiscard]] bool tempo_pending() const noexcept
+    {
+        const double d = tempo_bpm - static_cast<double>(grid_tempo_bpm);
+        return d > 0.005 || d < -0.005;
+    }
 };
 
 struct MasterView {
@@ -83,6 +93,13 @@ struct CpuView {
     float worst = 0.0f;               // the worst of the last full second (0070's readout)
     std::uint32_t voices = 0;
     std::uint64_t dropped_events = 0; // polled
+    // Issue #79: the mean of the second running now, dropouts and the levels.
+    double window_sum = 0.0;
+    std::uint32_t window_count = 0;
+    std::uint64_t overruns = 0;       // callbacks that took their whole budget or more
+    std::uint64_t xruns = 0;          // the driver's xruns since the start (where it reports them)
+    bool xruns_reported = false;      // the driver reports xruns
+    CpuMonitor monitor;               // OK / HIGH / ALARM, the history
 };
 
 struct SceneView {

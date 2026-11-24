@@ -58,6 +58,10 @@ public:
     bool set_click_level_db(float db);
     void set_click_route_main(bool main);
     bool set_count_in_bars(std::uint32_t bars);
+    // Issue #79: the driver's xrun count (a running total; -1: not reported),
+    // polled by the app from the device adapter; and a tap on the CPU readout.
+    void report_xruns(int total);
+    void clear_cpu_alarm();
 
     // Frame statistics: events drained by the last update().
     [[nodiscard]] std::size_t last_drained() const noexcept { return last_drained_; }
@@ -71,6 +75,11 @@ private:
     double cpu_window_start_ms_ = -1.0;
     double sound_poll_ms_ = -1.0;
     std::size_t last_drained_ = 0;
+    std::uint32_t pending_dirty_ = 0; // from commands between updates
+    std::uint64_t overruns_base_ = 0;
+    std::uint64_t callback_seconds_ = 0; // full seconds that had callbacks
+    bool have_xruns_ = false;
+    int last_xruns_ = 0;
 };
 
 } // namespace pun::ui

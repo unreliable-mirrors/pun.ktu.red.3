@@ -14,7 +14,9 @@
 //     the engine accepts and ignores set_parameter), launch a scene
 //     (reserved, does nothing yet), PANIC or PANIC HOLD (issue #53: a
 //     press sends Command::make_panic; `presses` 2 wants a double press,
-//     the second within double_press_seconds, e.g. Esc Esc).
+//     the second within double_press_seconds, e.g. Esc Esc). An app action (issue
+//     #79) names something the app does (PLAY, TAP, CLICK...): handle()
+//     reports its press and release edges and sends no command.
 //
 // Held notes: the mapper remembers which note each pressed control started,
 // per (source, device, control), so a release always ends the note its
@@ -53,6 +55,7 @@ enum class ActionType : std::uint8_t {
     launch_scene,
     panic,      // issue #53: every note off
     panic_hold, // issue #53: every note off, and clear the tails
+    app,        // issue #79: a named action for the app (PLAY, TAP, CLICK...), reported, not a command
 };
 
 struct Action {
@@ -80,6 +83,9 @@ struct Action {
     // panic / panic_hold: 1, or 2 for a double press (Esc Esc).
     int presses = 1;
 
+    // app (issue #79): the name of the app action (e.g. "play", "tap").
+    std::string app;
+
     friend bool operator==(const Action&, const Action&) = default;
 };
 
@@ -105,6 +111,17 @@ struct Mapping {
 [[nodiscard]] Action parameter_action(ParameterId parameter, bool add_control_number = false);
 [[nodiscard]] Action scene_action(int scene);
 [[nodiscard]] Action panic_action(bool hold = false, int presses = 1);
+[[nodiscard]] Action app_action(std::string name);
+
+// An app action's edge (issue #79): a bound control went down or up. A press
+// or an axis rising to 0.5 or more is a press; a release or an axis falling
+// below 0.5 is a release. The app does what the name says (the engine has
+// no idea what "tap" means); MIDI learn binds app actions to controls.
+struct AppAction {
+    std::string name;
+    bool pressed = true;
+    double time = 0.0; // the event's timestamp
+};
 
 // A double press: the second press within this many seconds of the first.
 inline constexpr double double_press_seconds = 0.5;
@@ -144,6 +161,8 @@ public:
     // Appends the commands for one event to `out` (sample offset 0, "as
     // soon as possible"; ADR 0016).
     void handle(const ControlEvent& event, std::vector<Command>& out);
+    // As above; app actions (issue #79) are appended to `app` (ignored when null).
+    void handle(const ControlEvent& event, std::vector<Command>& out, std::vector<AppAction>* app);
 
     // Note offs for every note held by one device / one source / anything.
     void release_device(std::uint32_t source, std::uint32_t device, std::vector<Command>& out);
@@ -153,17 +172,22 @@ public:
     [[nodiscard]] int octave() const noexcept { return octave_; }
     [[nodiscard]] std::size_t held_count() const noexcept { return held_.size(); }
 
-    // The binding a control resolves to, or nullptr.
-    [[nodiscard]] const Binding* find(std::string_view control) const;
-
-private:
-    struct Held {
+    // The notes held at the input now (issue #79, ADR 0071: the KEYS readout),
+    // in press order, and the velocity of the last note played (0..1).
+    struct HeldNote {
         std::uint32_t source;
         std::uint32_t device;
         ControlId control;
         std::uint8_t note;
+        float velocity;
     };
+    [[nodiscard]] const std::vector<HeldNote>& held() const noexcept { return held_; }
+    [[nodiscard]] float last_velocity() const noexcept { return last_velocity_; }
 
+    // The binding a control resolves to, or nullptr.
+    [[nodiscard]] const Binding* find(std::string_view control) const;
+
+private:
     struct StringHash {
         using is_transparent = void;
         std::size_t operator()(std::string_view s) const noexcept { return std::hash<std::string_view>{}(s); }
@@ -172,13 +196,22 @@ private:
     void index();
     void press_note(const ControlEvent& event, const Action& action, std::vector<Command>& out);
     void release_note(const ControlEvent& event, std::vector<Command>& out);
+    void app_edge(const ControlEvent& event, const Action& action, bool down, std::vector<AppAction>* app);
     template <typename Predicate>
     void release_where(Predicate predicate, std::vector<Command>& out);
 
     Mapping mapping_;
     std::unordered_map<std::string, std::size_t, StringHash, std::equal_to<>> exact_;
     std::vector<std::size_t> patterns_;
-    std::vector<Held> held_;
+    std::vector<HeldNote> held_;
+    float last_velocity_ = 0.0f;
+    struct AppDown {
+        std::uint32_t source;
+        std::uint32_t device;
+        ControlId control;
+        std::string name;
+    };
+    std::vector<AppDown> app_down_; // app-bound controls down now (issue #79)
     std::uint16_t holders_[128] = {}; // controls holding each note
     int octave_ = 0;
     // A double-press action's last first press (issue #53).

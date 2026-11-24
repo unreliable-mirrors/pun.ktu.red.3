@@ -265,6 +265,69 @@ TEST_CASE("held notes are tracked per source, device and control", "[input][mapp
     }
 }
 
+TEST_CASE("app actions report press and release edges and send no command (issue #79)", "[input][mapping]")
+{
+    Mapping m = pun::engine::default_mapping();
+    m.bindings.insert(m.bindings.begin(), {"midi:ch1:cc:21", pun::engine::app_action("play")});
+    m.bindings.insert(m.bindings.begin(), {"midi:ch1:note:36", pun::engine::app_action("tap")});
+    InputMapper mapper(m);
+    std::vector<Command> out;
+    std::vector<pun::engine::AppAction> app;
+
+    // A learned note: press and release, no note played.
+    mapper.handle(from(ControlEvent::press("midi:ch1:note:36", 1.0f, 2.0), 2), out, &app);
+    CHECK(out.empty());
+    REQUIRE(app.size() == 1);
+    CHECK(app[0].name == "tap");
+    CHECK(app[0].pressed);
+    CHECK(app[0].time == 2.0);
+    mapper.handle(from(ControlEvent::release("midi:ch1:note:36"), 2), out, &app);
+    CHECK(out.empty());
+    REQUIRE(app.size() == 2);
+    CHECK(app[1].name == "tap");
+    CHECK_FALSE(app[1].pressed);
+    // Other notes still play.
+    mapper.handle(from(ControlEvent::press("midi:ch1:note:37", 1.0f), 2), out, &app);
+    CHECK(out.size() == 1);
+    CHECK(app.size() == 2);
+
+    // A CC: rising past half is a press (once), falling below is the release.
+    app.clear();
+    out.clear();
+    for (float v : {0.2f, 0.6f, 0.8f, 1.0f, 0.4f, 0.0f, 0.9f}) {
+        mapper.handle(from(ControlEvent::axis("midi:ch1:cc:21", v), 2), out, &app);
+    }
+    CHECK(out.empty()); // the learned CC no longer sets its parameter
+    REQUIRE(app.size() == 3);
+    CHECK((app[0].pressed && !app[1].pressed && app[2].pressed));
+    CHECK(app[0].name == "play");
+
+    // Without an app list the mapper still tracks edges, quietly.
+    mapper.handle(from(ControlEvent::axis("midi:ch1:cc:21", 0.0f), 2), out);
+    app.clear();
+    mapper.handle(from(ControlEvent::axis("midi:ch1:cc:21", 1.0f), 2), out, &app);
+    CHECK(app.size() == 1);
+}
+
+TEST_CASE("the mapper lists the notes held at the input, with their velocity (KEYS readout, issue #79)",
+          "[input][mapping]")
+{
+    InputMapper mapper;
+    CHECK(mapper.held().empty());
+    (void)handle(mapper, from(ControlEvent::press("key:A", 1.0f), 1));
+    (void)handle(mapper, from(ControlEvent::press("midi:ch1:note:64", 0.5f), 2, 7));
+    REQUIRE(mapper.held().size() == 2);
+    CHECK(mapper.held()[0].note == 60);
+    CHECK(mapper.held()[0].control.view() == "key:A");
+    CHECK(mapper.held()[0].velocity == Catch::Approx(key_velocity));
+    CHECK(mapper.held()[1].note == 64);
+    CHECK(mapper.held()[1].device == 7);
+    CHECK(mapper.last_velocity() == Catch::Approx(0.5f));
+    (void)handle(mapper, from(ControlEvent::release("key:A"), 1));
+    REQUIRE(mapper.held().size() == 1);
+    CHECK(mapper.held()[0].note == 64);
+}
+
 TEST_CASE("a mapping is data: a different table plays different notes, no code change", "[input][mapping]")
 {
     Mapping m;

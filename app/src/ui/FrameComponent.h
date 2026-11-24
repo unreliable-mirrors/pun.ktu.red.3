@@ -16,6 +16,9 @@
 // - Diagnostics: measure_frames() times the frame loop; save_snapshot()
 //   renders the frame to a PNG.
 
+#include "TopBar.h"
+
+#include <pun/platform/input_manager.hpp>
 #include <pun/ui/frame_layout.hpp>
 #include <pun/ui/switcher.hpp>
 #include <pun/ui/view_model.hpp>
@@ -73,6 +76,8 @@ public:
         ui::BottomHeight bottom = ui::BottomHeight::normal;
         bool visuals = true;
         bool opengl = true;
+        bool fullscreen = false; // full-screen visuals (VIS, F11)
+        bool learn = false;      // start in MIDI learn (Ctrl+L)
     };
 
     FrameComponent(ui::ViewModel& model, Options options);
@@ -83,6 +88,19 @@ public:
     // Called every frame after the view model's update (the app polls the
     // device adapter here).
     std::function<void(double now_ms)> on_tick;
+    // The logo's set menu (issue #79).
+    std::function<void()> on_open_settings;
+    std::function<void()> on_open_utility;
+
+    // Issue #79: the input manager feeds the KEYS readout, runs the bar's
+    // learned MIDI controls and MIDI learn; learned bindings are saved to
+    // `mapping_file`. detach_inputs() before the manager goes.
+    void attach_inputs(platform::InputManager& inputs, juce::File mapping_file);
+    void detach_inputs();
+    void post_message(const juce::String& text, ui::MessageKind kind);
+    [[nodiscard]] TopBarComponent& top_bar() noexcept { return top_bar_; }
+    void toggle_view();
+    void toggle_fullscreen();
 
     // Times the frame loop: `seconds` repainting only what changed, then
     // `seconds` repainting the whole frame every frame; `report` gets one
@@ -122,7 +140,15 @@ private:
     ui::Switcher switcher_;
     ui::Situation situation_;
 
-    BlockPlaceholder top_bar_;
+    void apply_learned(const std::string& control, const std::string& app);
+    void apply_mapping(engine::Mapping mapping, const juce::String& done);
+
+    TopBarComponent top_bar_;
+    BlockPlaceholder fullscreen_visuals_;
+    platform::InputManager* inputs_ = nullptr;
+    juce::File mapping_file_;
+    std::string suppress_control_; // just learned: its events wait a moment
+    double suppress_until_ms_ = 0.0;
     BlockPlaceholder left_visuals_;
     BlockPlaceholder right_visuals_;
     BlockPlaceholder tracks_row_;

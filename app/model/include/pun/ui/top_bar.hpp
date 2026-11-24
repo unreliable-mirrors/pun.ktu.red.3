@@ -1,0 +1,261 @@
+#pragma once
+
+// The TOP BAR's logic (issue #79; ADR 0070, 0071, 0021, 0061, 0094, 0020):
+// plain code behind the bar, unit tested without a window. The app's
+// TopBarComponent (app/src/ui) draws it and wires it to the view model.
+//
+// - Tempo: nudge (-/+, Shift for 0.10), typing (a capture that takes the
+//   keys only while typing) and TAP (the average of the last taps).
+// - KEYS readout (0071): what the instrument is receiving now, from the
+//   input mapper (computer keys filled, MIDI outlined), the octave and the
+//   velocity.
+// - The message slot: one line, the newest wins, cleared by the next
+//   action or a tap.
+// - MIDI learn on the bar's parts: app actions (engine ActionType::app),
+//   their tags, and learning a binding into a mapping.
+// - The bar's layout at each width (1280, 1366, 1920, 2560) and in
+//   full-screen visuals: 44 px parts in a 48 px bar.
+//
+// Message thread only.
+
+#include <pun/engine/control_event.hpp>
+#include <pun/engine/input_mapping.hpp>
+#include <pun/ui/frame_layout.hpp>
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace pun::ui {
+
+// ---------------------------------------------------------------------------
+// Tempo (0061, 0070): 20.00-300.00 BPM, two decimals.
+
+inline constexpr double tempo_min = 20.0;
+inline constexpr double tempo_max = 300.0;
+inline constexpr double tempo_step = 1.0;      // - / +
+inline constexpr double tempo_fine_step = 0.1; // Shift with - / +
+
+// Clamped to the range and rounded to 0.01.
+[[nodiscard]] double clamp_tempo(double bpm) noexcept;
+// One step down (direction < 0) or up, fine with Shift.
+[[nodiscard]] double nudge_tempo(double bpm, int direction, bool fine) noexcept;
+
+// Typing a tempo: begin() shows the current value; the first key replaces
+// it. Digits and one '.', at most three digits before it and two after.
+// commit() (Enter) gives the typed tempo, clamped to the range, or nothing
+// when nothing usable was typed; cancel() (Esc) drops it. Either ends it.
+class TempoTyping {
+public:
+    void begin(double current);
+    // False when the key is refused (not a digit or '.', or too long).
+    bool key(char c);
+    void backspace();
+    [[nodiscard]] std::optional<double> commit();
+    void cancel() noexcept;
+
+    [[nodiscard]] bool active() const noexcept { return active_; }
+    [[nodiscard]] bool fresh() const noexcept { return fresh_; } // no key typed yet
+    // What the field shows: the typed text, or the old value while fresh.
+    [[nodiscard]] const std::string& text() const noexcept { return text_; }
+
+private:
+    bool active_ = false;
+    bool fresh_ = false;
+    std::string text_;
+};
+
+// TAP (\): the tempo from the average interval of the last taps (up to
+// max_intervals). A pause longer than reset_ms (a beat at 20 BPM is 3 s)
+// starts over. The second tap gives the first tempo.
+class TapTempo {
+public:
+    static constexpr double reset_ms = 3100.0;
+    static constexpr std::size_t max_intervals = 4;
+
+    std::optional<double> tap(double now_ms) noexcept;
+    void reset() noexcept { count_ = 0; }
+    [[nodiscard]] std::size_t taps() const noexcept { return count_; }
+
+private:
+    std::array<double, max_intervals + 1> times_{};
+    std::size_t count_ = 0;
+};
+
+// ---------------------------------------------------------------------------
+// KEYS readout (0071)
+
+struct KeyChip {
+    std::uint8_t note = 60;
+    bool computer = true; // computer keys: filled; MIDI: outlined
+    friend bool operator==(const KeyChip&, const KeyChip&) = default;
+};
+
+struct KeysView {
+    std::vector<KeyChip> chips; // sorted by note; a note held by both shows once, filled
+    int octave = 0;             // the computer keys' octave shift
+    int velocity = 0;           // the last note's, 1-127 (0: nothing played yet)
+    friend bool operator==(const KeysView&, const KeysView&) = default;
+};
+
+// From the input mapper: the notes held now (before MIDI FX), the octave,
+// the last velocity. Computer keys are the controls named `key:...`.
+[[nodiscard]] KeysView keys_view(const engine::InputMapper& mapper);
+
+// C4 = 60 (the default mapping's key A, ADR 0020); sharps as "C#".
+[[nodiscard]] std::string note_name(int note);
+
+// ---------------------------------------------------------------------------
+// The message slot (0070): one line, the newest wins. A red square means
+// failure, a lavender one information. Cleared by the next action or a tap.
+
+enum class MessageKind : std::uint8_t { info, failure };
+
+class MessageSlot {
+public:
+    void post(std::string text, MessageKind kind);
+    // Any action on the bar (call before acting, so a message the action
+    // posts stays).
+    void action() noexcept { clear(); }
+    void tap() noexcept { clear(); }
+    void clear() noexcept;
+
+    [[nodiscard]] bool shown() const noexcept { return !text_.empty(); }
+    [[nodiscard]] const std::string& text() const noexcept { return text_; }
+    [[nodiscard]] MessageKind kind() const noexcept { return kind_; }
+    // Changes with every post and clear (for repainting).
+    [[nodiscard]] std::uint32_t serial() const noexcept { return serial_; }
+
+private:
+    std::string text_;
+    MessageKind kind_ = MessageKind::info;
+    std::uint32_t serial_ = 0;
+};
+
+// ---------------------------------------------------------------------------
+// MIDI learn on the bar (0070, 0020): the mappable parts are app actions.
+
+namespace bar_action {
+inline constexpr std::string_view play = "play";
+inline constexpr std::string_view stop = "stop";
+inline constexpr std::string_view play_stop = "play_stop"; // SPACE
+inline constexpr std::string_view view = "view";           // TAB
+inline constexpr std::string_view tempo_down = "tempo_down";
+inline constexpr std::string_view tempo_up = "tempo_up";
+inline constexpr std::string_view tap = "tap";             // \ (backslash)
+inline constexpr std::string_view click = "click";
+inline constexpr std::string_view vis = "vis";             // F11
+inline constexpr std::string_view panic = "panic";         // press: PANIC; held 1 s: PANIC HOLD
+} // namespace bar_action
+
+// A short tag for a control id: midi:ch1:cc:21 -> "CC21", midi:ch1:note:60
+// -> "N60", midi:ch1:pitch -> "PB", key:Escape -> "ESC".
+[[nodiscard]] std::string learn_tag_text(std::string_view control);
+
+// The control bound to an app action (its first binding with an exact
+// control), as a tag. For "panic" also the engine's PANIC binding (Esc Esc
+// by default: "ESC ESC").
+[[nodiscard]] std::optional<std::string> learned_tag(const engine::Mapping& mapping, std::string_view app);
+
+// What MIDI learn takes: a MIDI press (a note) or a moved axis (a CC);
+// releases, pitch bend, pressure and computer keys are not learned.
+[[nodiscard]] std::optional<std::string> learnable_control(const engine::ControlEvent& event);
+
+// `mapping` with `control` bound to app action `app`, first in the list:
+// the app's earlier exact bindings and the control's earlier exact
+// bindings go.
+[[nodiscard]] engine::Mapping learn_binding(engine::Mapping mapping, std::string_view control, std::string_view app);
+// `mapping` without the app's bindings.
+[[nodiscard]] engine::Mapping forget_binding(engine::Mapping mapping, std::string_view app);
+
+// The learn session: off, on without a target (tap a part), or on with the
+// part waiting for a MIDI control.
+class LearnSession {
+public:
+    void start() noexcept { on_ = true; target_.clear(); }
+    void stop() noexcept { on_ = false; target_.clear(); }
+    void toggle() noexcept { on_ ? stop() : start(); }
+    void select(std::string_view app) { target_ = app; }
+
+    [[nodiscard]] bool on() const noexcept { return on_; }
+    [[nodiscard]] const std::string& target() const noexcept { return target_; }
+    // A MIDI event while a part is selected: the binding to make, and the
+    // part is done (the next tap picks another). Learn mode stays on.
+    struct Learned {
+        std::string control;
+        std::string app;
+    };
+    [[nodiscard]] std::optional<Learned> take(const engine::ControlEvent& event);
+
+private:
+    bool on_ = false;
+    std::string target_;
+};
+
+// ---------------------------------------------------------------------------
+// Layout (0070): every part a 44 px tile 2 px from the bar's top and
+// bottom; widths fixed per width class, only the message slot grows.
+
+enum class BarPart : std::uint8_t {
+    logo,
+    view_a,     // INSTRUMENT; at 1280 the single view toggle
+    view_b,     // SCENES
+    play,
+    stop,
+    position,   // bar.beat and the beat squares
+    tempo_down,
+    tempo,      // the value; tap to type
+    tempo_up,
+    tap,
+    click,
+    sync,       // INT, dotted (0012's sync comes later); folded into the tempo below 1920
+    message,
+    time,       // 2560: elapsed and wall clock
+    scene,      // 2560: the current and next scene
+    keys,
+    master,     // the MAIN meter and CLIP; a tap opens MASTER
+    cpu_history,// 2560
+    cpu,
+    vis,
+    panic,
+    alert,      // full-screen visuals: a red alarm, CLIP or an error
+    count
+};
+inline constexpr std::size_t bar_part_count = static_cast<std::size_t>(BarPart::count);
+
+enum class BarWidth : std::uint8_t {
+    compact, // below 1366 (1280): the logo stacks, one view toggle
+    medium,  // 1366 up to 1920: short labels, SYNC in the tempo, no voices or velocity
+    full,    // 1920 up to 2560
+    wide,    // 2560 and over: + TIME, SCENE, CPU history
+};
+[[nodiscard]] BarWidth bar_width_class(int width) noexcept;
+
+struct TopBarOptions {
+    int width = 1920;
+    bool fullscreen = false;    // full-screen visuals: only the top-right strip
+    bool alert = false;         // full-screen: the alert joins the strip
+    bool message_shown = false; // below 1920 a message covers KEYS
+};
+
+struct TopBarLayout {
+    BarWidth width_class = BarWidth::full;
+    std::array<Rect, bar_part_count> parts{};
+    [[nodiscard]] const Rect& operator[](BarPart p) const noexcept { return parts[static_cast<std::size_t>(p)]; }
+};
+
+namespace bar {
+inline constexpr int part_height = 44; // 44 in 48 (0070)
+inline constexpr int part_top = 2;
+inline constexpr int margin = 4;
+} // namespace bar
+
+[[nodiscard]] TopBarLayout layout_top_bar(const TopBarOptions& options) noexcept;
+// Framed (pressable) parts: at least 44 x 44 wherever they show.
+[[nodiscard]] bool is_pressable(BarPart part) noexcept;
+
+} // namespace pun::ui

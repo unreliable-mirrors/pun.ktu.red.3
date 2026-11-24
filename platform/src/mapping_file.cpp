@@ -15,6 +15,7 @@ const char* action_name(engine::ActionType type)
     case engine::ActionType::launch_scene: return "scene";
     case engine::ActionType::panic: return "panic";
     case engine::ActionType::panic_hold: return "panic_hold";
+    case engine::ActionType::app: return "app";
     }
     return "";
 }
@@ -51,6 +52,7 @@ juce::var binding_to_var(const engine::Binding& b)
             o->setProperty("presses", a.presses);
         }
         break;
+    case engine::ActionType::app: o->setProperty("name", juce::String(a.app)); break; // issue #79
     }
     return juce::var(o);
 }
@@ -117,6 +119,12 @@ std::optional<engine::Binding> binding_from_var(const juce::var& v, juce::String
         b.action = engine::scene_action(int_property(v, "scene", 0, 9999, 0, error));
     } else if (action == "panic" || action == "panic_hold") { // issue #53
         b.action = engine::panic_action(action == "panic_hold", int_property(v, "presses", 1, 2, 1, error));
+    } else if (action == "app") { // issue #79: an app action (MIDI learn)
+        const juce::String name = v.getProperty("name", juce::var()).toString();
+        if (name.isEmpty()) {
+            error = "\"app\" needs \"name\"";
+        }
+        b.action = engine::app_action(name.toStdString());
     } else {
         error = "unknown action \"" + action + "\"";
     }

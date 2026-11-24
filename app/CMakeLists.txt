@@ -12,7 +12,9 @@ add_library(ui_controls STATIC
     src/ui/Controls.cpp
     src/ui/Controls.h
     src/ui/ControlGallery.cpp
-    src/ui/ControlGallery.h)
+    src/ui/ControlGallery.h
+    src/ui/TopBar.cpp
+    src/ui/TopBar.h)
 target_include_directories(ui_controls PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src/ui")
 target_link_libraries(ui_controls PUBLIC ui_model juce_modules)
 pun_target_defaults(ui_controls)
@@ -33,7 +35,9 @@ target_sources(app PRIVATE
     src/StepGridComponent.cpp
     src/StepGridComponent.h
     src/ui/FrameComponent.cpp
-    src/ui/FrameComponent.h)
+    src/ui/FrameComponent.h
+    src/ui/SettingsWindow.cpp
+    src/ui/SettingsWindow.h)
 
 target_compile_definitions(app PRIVATE
     JUCE_APPLICATION_NAME_STRING="$<TARGET_PROPERTY:app,JUCE_PRODUCT_NAME>"

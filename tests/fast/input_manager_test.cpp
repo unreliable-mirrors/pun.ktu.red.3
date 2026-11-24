@@ -205,6 +205,47 @@ TEST_CASE("changing the binding table changes which control plays which note", "
     CHECK(is_off(rec.commands[1], 48));
 }
 
+TEST_CASE("app actions reach the app; the learn intercept takes events before the mapping (issue #79)",
+          "[input][manager]")
+{
+    juce::ScopedJuceInitialiser_GUI juce_init;
+    Recorder rec;
+    pun::engine::Mapping m = pun::engine::default_mapping();
+    m.bindings.insert(m.bindings.begin(), {"key:Q", pun::engine::app_action("click")});
+    InputManager manager(rec.sink(), m);
+    FakeInputSource& fake = add_fake(manager);
+    std::vector<std::string> actions;
+    manager.on_app_action = [&](const pun::engine::AppAction& a) {
+        actions.push_back(a.name + (a.pressed ? " down" : " up"));
+    };
+
+    fake.press("key:Q");
+    fake.release("key:Q");
+    CHECK(rec.commands.empty());
+    REQUIRE(actions.size() == 2);
+    CHECK(actions[0] == "click down");
+    CHECK(actions[1] == "click up");
+
+    // While the intercept takes events, nothing is mapped or played.
+    std::vector<std::string> seen;
+    manager.intercept = [&](const pun::engine::ControlEvent& e) {
+        seen.emplace_back(e.control.view());
+        return true;
+    };
+    fake.press("key:A");
+    fake.press("key:Q");
+    CHECK(rec.commands.empty());
+    CHECK(actions.size() == 2);
+    CHECK(seen == std::vector<std::string>{"key:A", "key:Q"});
+
+    // Back to normal: key A plays.
+    manager.intercept = nullptr;
+    fake.release("key:A");
+    fake.press("key:A");
+    REQUIRE(rec.commands.size() == 1);
+    CHECK(is_on(rec.commands[0], 60));
+}
+
 TEST_CASE("hot-plug: devices are listed, and one going away releases only its own notes", "[input][manager]")
 {
     juce::ScopedJuceInitialiser_GUI juce_init;

@@ -539,6 +539,12 @@ void AudioDeviceAdapter::close()
     last_identity_ = {};
 }
 
+int AudioDeviceAdapter::xrun_count() const
+{
+    auto* device = manager_.getCurrentAudioDevice();
+    return device != nullptr ? device->getXRunCount() : -1;
+}
+
 DeviceStatus AudioDeviceAdapter::status() const
 {
     DeviceStatus s;

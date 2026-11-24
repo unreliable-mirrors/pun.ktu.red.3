@@ -1,0 +1,457 @@
+#include <pun/ui/top_bar.hpp>
+
+#include <algorithm>
+#include <cctype>
+#include <charconv>
+#include <cmath>
+#include <cstdio>
+
+namespace pun::ui {
+
+// ---------------------------------------------------------------------------
+// Tempo
+
+double clamp_tempo(double bpm) noexcept
+{
+    if (!std::isfinite(bpm)) {
+        return tempo_min;
+    }
+    return std::round(std::clamp(bpm, tempo_min, tempo_max) * 100.0) / 100.0;
+}
+
+double nudge_tempo(double bpm, int direction, bool fine) noexcept
+{
+    const double step = fine ? tempo_fine_step : tempo_step;
+    return clamp_tempo(bpm + (direction < 0 ? -step : direction > 0 ? step : 0.0));
+}
+
+void TempoTyping::begin(double current)
+{
+    active_ = true;
+    fresh_ = true;
+    char buffer[16];
+    std::snprintf(buffer, sizeof buffer, "%.2f", clamp_tempo(current));
+    text_ = buffer;
+}
+
+bool TempoTyping::key(char c)
+{
+    if (!active_) {
+        return false;
+    }
+    const std::string current = fresh_ ? std::string() : text_;
+    const auto dot = current.find('.');
+    if (c == '.') {
+        if (dot != std::string::npos) {
+            return false;
+        }
+    } else if (c >= '0' && c <= '9') {
+        if (dot == std::string::npos ? current.size() >= 3 : current.size() - dot - 1 >= 2) {
+            return false;
+        }
+    } else {
+        return false;
+    }
+    text_ = current + c;
+    fresh_ = false;
+    return true;
+}
+
+void TempoTyping::backspace()
+{
+    if (!active_) {
+        return;
+    }
+    if (fresh_) {
+        text_.clear();
+        fresh_ = false;
+    } else if (!text_.empty()) {
+        text_.pop_back();
+    }
+}
+
+std::optional<double> TempoTyping::commit()
+{
+    if (!active_) {
+        return std::nullopt;
+    }
+    active_ = false;
+    if (fresh_) {
+        return std::nullopt; // Enter without typing: no change
+    }
+    std::string digits = text_;
+    if (!digits.empty() && digits.back() == '.') {
+        digits.pop_back(); // "120." is 120
+    }
+    if (digits.empty()) {
+        return std::nullopt;
+    }
+    if (digits.front() == '.') {
+        digits.insert(digits.begin(), '0'); // ".5"
+    }
+    double value = 0.0;
+    const auto [end, error] = std::from_chars(digits.data(), digits.data() + digits.size(), value);
+    if (error != std::errc{} || end != digits.data() + digits.size()) {
+        return std::nullopt;
+    }
+    return clamp_tempo(value);
+}
+
+void TempoTyping::cancel() noexcept
+{
+    active_ = false;
+}
+
+std::optional<double> TapTempo::tap(double now_ms) noexcept
+{
+    if (count_ > 0) {
+        const double last = times_[count_ - 1];
+        if (now_ms < last || now_ms - last > reset_ms) {
+            count_ = 0;
+        }
+    }
+    if (count_ == times_.size()) {
+        std::rotate(times_.begin(), times_.begin() + 1, times_.end());
+        --count_;
+    }
+    times_[count_++] = now_ms;
+    if (count_ < 2) {
+        return std::nullopt;
+    }
+    const double interval = (times_[count_ - 1] - times_[0]) / static_cast<double>(count_ - 1);
+    if (interval <= 0.0) {
+        return std::nullopt;
+    }
+    return clamp_tempo(60000.0 / interval);
+}
+
+// ---------------------------------------------------------------------------
+// KEYS
+
+KeysView keys_view(const engine::InputMapper& mapper)
+{
+    KeysView view;
+    for (const auto& h : mapper.held()) {
+        const bool computer = h.control.view().starts_with("key:");
+        const auto it = std::find_if(view.chips.begin(), view.chips.end(),
+                                     [&](const KeyChip& c) { return c.note == h.note; });
+        if (it == view.chips.end()) {
+            view.chips.push_back({h.note, computer});
+        } else if (computer) {
+            it->computer = true; // held by both: shown once, filled
+        }
+    }
+    std::sort(view.chips.begin(), view.chips.end(), [](const KeyChip& a, const KeyChip& b) { return a.note < b.note; });
+    view.octave = mapper.octave();
+    const float v = mapper.last_velocity();
+    view.velocity = v > 0.0f ? std::clamp(static_cast<int>(std::lround(v * 127.0f)), 1, 127) : 0;
+    return view;
+}
+
+std::string note_name(int note)
+{
+    static const char* const names[] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
+    note = std::clamp(note, 0, 127);
+    return std::string(names[note % 12]) + std::to_string(note / 12 - 1);
+}
+
+// ---------------------------------------------------------------------------
+// Messages
+
+void MessageSlot::post(std::string text, MessageKind kind)
+{
+    text_ = std::move(text);
+    kind_ = kind;
+    ++serial_;
+}
+
+void MessageSlot::clear() noexcept
+{
+    if (!text_.empty()) {
+        text_.clear();
+        ++serial_;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// MIDI learn
+
+namespace {
+
+std::vector<std::string_view> segments(std::string_view control)
+{
+    std::vector<std::string_view> out;
+    for (;;) {
+        const auto colon = control.find(':');
+        out.push_back(control.substr(0, colon));
+        if (colon == std::string_view::npos) {
+            return out;
+        }
+        control.remove_prefix(colon + 1);
+    }
+}
+
+std::string upper(std::string_view s)
+{
+    std::string out(s);
+    for (char& c : out) {
+        c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
+    }
+    return out;
+}
+
+bool is_exact(const std::string& control)
+{
+    return control.find('*') == std::string::npos;
+}
+
+} // namespace
+
+std::string learn_tag_text(std::string_view control)
+{
+    const auto s = segments(control);
+    if (s.size() >= 3 && s[0] == "midi") {
+        if (s[2] == "cc" && s.size() >= 4) {
+            return "CC" + std::string(s[3]);
+        }
+        if (s[2] == "note" && s.size() >= 4) {
+            return "N" + std::string(s[3]);
+        }
+        if (s[2] == "pitch") {
+            return "PB";
+        }
+        if (s[2] == "pressure") {
+            return "AT";
+        }
+    }
+    if (s.size() == 2 && s[0] == "key") {
+        if (s[1] == "Escape") {
+            return "ESC";
+        }
+        return upper(s[1]);
+    }
+    return upper(control);
+}
+
+std::optional<std::string> learned_tag(const engine::Mapping& mapping, std::string_view app)
+{
+    for (const auto& b : mapping.bindings) {
+        if (b.action.type == engine::ActionType::app && b.action.app == app && is_exact(b.control)) {
+            return learn_tag_text(b.control);
+        }
+    }
+    if (app == bar_action::panic) {
+        for (const auto& b : mapping.bindings) {
+            if (b.action.type == engine::ActionType::panic && is_exact(b.control)) {
+                const auto tag = learn_tag_text(b.control);
+                return b.action.presses >= 2 ? tag + " " + tag : tag;
+            }
+        }
+    }
+    return std::nullopt;
+}
+
+std::optional<std::string> learnable_control(const engine::ControlEvent& event)
+{
+    const auto control = event.control.view();
+    if (!control.starts_with("midi:")) {
+        return std::nullopt;
+    }
+    if (event.type != engine::ControlEventType::press && event.type != engine::ControlEventType::axis) {
+        return std::nullopt;
+    }
+    return std::string(control);
+}
+
+engine::Mapping learn_binding(engine::Mapping mapping, std::string_view control, std::string_view app)
+{
+    std::erase_if(mapping.bindings, [&](const engine::Binding& b) {
+        return b.control == control ||
+               (b.action.type == engine::ActionType::app && b.action.app == app && is_exact(b.control));
+    });
+    mapping.bindings.insert(mapping.bindings.begin(),
+                            engine::Binding{std::string(control), engine::app_action(std::string(app))});
+    return mapping;
+}
+
+engine::Mapping forget_binding(engine::Mapping mapping, std::string_view app)
+{
+    std::erase_if(mapping.bindings, [&](const engine::Binding& b) {
+        return b.action.type == engine::ActionType::app && b.action.app == app;
+    });
+    return mapping;
+}
+
+std::optional<LearnSession::Learned> LearnSession::take(const engine::ControlEvent& event)
+{
+    if (!on_ || target_.empty()) {
+        return std::nullopt;
+    }
+    auto control = learnable_control(event);
+    if (!control) {
+        return std::nullopt;
+    }
+    Learned learned{std::move(*control), target_};
+    target_.clear();
+    return learned;
+}
+
+// ---------------------------------------------------------------------------
+// Layout
+
+namespace {
+
+struct PartSpec {
+    BarPart part;
+    std::array<int, 4> width; // compact, medium, full, wide; 0: not shown
+    int group;
+};
+
+constexpr int grow = -1;
+
+// Left to right (0070), by how often you reach for things.
+constexpr std::array<PartSpec, 21> part_specs{{
+    {BarPart::logo, {64, 96, 124, 124}, 0},
+    {BarPart::view_a, {64, 56, 124, 124}, 1},
+    {BarPart::view_b, {0, 56, 92, 92}, 1},
+    {BarPart::play, {56, 56, 64, 64}, 2},
+    {BarPart::stop, {56, 56, 64, 64}, 2},
+    {BarPart::position, {112, 112, 136, 136}, 2},
+    {BarPart::tempo_down, {44, 44, 44, 44}, 3},
+    {BarPart::tempo, {84, 88, 104, 104}, 3},
+    {BarPart::tempo_up, {44, 44, 44, 44}, 3},
+    {BarPart::tap, {48, 48, 56, 56}, 3},
+    {BarPart::click, {56, 56, 72, 72}, 4},
+    {BarPart::sync, {0, 0, 72, 72}, 5},
+    {BarPart::message, {grow, grow, grow, grow}, 6},
+    {BarPart::time, {0, 0, 0, 176}, 7},
+    {BarPart::scene, {0, 0, 0, 176}, 8},
+    {BarPart::keys, {150, 150, 220, 280}, 9},
+    {BarPart::master, {96, 96, 152, 180}, 10},
+    {BarPart::cpu_history, {0, 0, 0, 96}, 11},
+    {BarPart::cpu, {72, 72, 120, 120}, 11},
+    {BarPart::vis, {48, 48, 56, 56}, 12},
+    {BarPart::panic, {76, 80, 96, 96}, 13},
+}};
+
+Rect part_rect(int x, int w)
+{
+    return {x, bar::part_top, w, bar::part_height};
+}
+
+} // namespace
+
+BarWidth bar_width_class(int width) noexcept
+{
+    if (width >= 2560) {
+        return BarWidth::wide;
+    }
+    if (width >= 1920) {
+        return BarWidth::full;
+    }
+    if (width >= 1366) {
+        return BarWidth::medium;
+    }
+    return BarWidth::compact;
+}
+
+bool is_pressable(BarPart part) noexcept
+{
+    switch (part) {
+    case BarPart::logo:
+    case BarPart::view_a:
+    case BarPart::view_b:
+    case BarPart::play:
+    case BarPart::stop:
+    case BarPart::tempo_down:
+    case BarPart::tempo:
+    case BarPart::tempo_up:
+    case BarPart::tap:
+    case BarPart::click:
+    case BarPart::message:
+    case BarPart::master:
+    case BarPart::cpu:
+    case BarPart::vis:
+    case BarPart::panic:
+    case BarPart::alert:
+        return true;
+    default:
+        return false;
+    }
+}
+
+TopBarLayout layout_top_bar(const TopBarOptions& options) noexcept
+{
+    TopBarLayout layout;
+    layout.width_class = bar_width_class(options.width);
+    const auto cls = static_cast<std::size_t>(layout.width_class);
+    const int group_gap = layout.width_class == BarWidth::compact ? 4 : 6;
+    constexpr int inner_gap = 2;
+    auto& parts = layout.parts;
+    const auto at = [&](BarPart p) -> Rect& { return parts[static_cast<std::size_t>(p)]; };
+
+    if (options.fullscreen) {
+        // Only the top-right strip (0070, 0076): position, tempo (read-only),
+        // VIS (lit) and PANIC; the alert joins it when lit.
+        const BarPart strip[] = {BarPart::alert, BarPart::position, BarPart::tempo, BarPart::vis, BarPart::panic};
+        const int widths[] = {options.alert ? 120 : 0, 136, 104, 56, 96};
+        int x = options.width - bar::margin;
+        for (int i = 4; i >= 0; --i) {
+            if (widths[i] == 0) {
+                continue;
+            }
+            x -= widths[i];
+            at(strip[i]) = part_rect(x, widths[i]);
+            x -= group_gap;
+        }
+        return layout;
+    }
+
+    // The fixed widths and gaps; the message slot takes what is left.
+    int fixed = 2 * bar::margin;
+    int last_group = -1;
+    bool first = true;
+    for (const auto& spec : part_specs) {
+        const int w = spec.width[cls];
+        if (w == 0) {
+            continue;
+        }
+        if (!first) {
+            fixed += spec.group == last_group ? inner_gap : group_gap;
+        }
+        first = false;
+        last_group = spec.group;
+        if (w > 0) {
+            fixed += w;
+        }
+    }
+    const int message_w = std::max(0, options.width - fixed);
+
+    int x = bar::margin;
+    last_group = -1;
+    first = true;
+    for (const auto& spec : part_specs) {
+        const int w = spec.width[cls] == grow ? message_w : spec.width[cls];
+        if (spec.width[cls] == 0) {
+            continue;
+        }
+        if (!first) {
+            x += spec.group == last_group ? inner_gap : group_gap;
+        }
+        first = false;
+        last_group = spec.group;
+        at(spec.part) = part_rect(x, w);
+        x += w;
+    }
+
+    // Below 1920 a message covers KEYS until it clears (0070).
+    if (options.message_shown && layout.width_class < BarWidth::full) {
+        Rect& message = at(BarPart::message);
+        const Rect& keys = at(BarPart::keys);
+        message.w = keys.right() - message.x;
+        at(BarPart::keys) = {};
+    }
+    return layout;
+}
+
+} // namespace pun::ui

@@ -1,0 +1,1167 @@
+#include "TopBar.h"
+
+#include "Theme.h"
+
+#include <algorithm>
+#include <cmath>
+
+namespace pun::app {
+
+using ui::BarPart;
+using ui::BarWidth;
+
+namespace {
+
+constexpr double panic_hold_ms = 1000.0; // 0066, 0094: a 1 s hold is PANIC HOLD
+constexpr double peak_hold_ms = 2000.0;
+constexpr int clip_zone = 40;            // MASTER's CLIP latch, at its right
+constexpr int done_zone = 56;            // the learn strip's DONE
+constexpr int forget_zone = 76;          // and FORGET
+
+juce::String str(std::string_view s)
+{
+    return juce::String(juce::CharPointer_UTF8(s.data()), s.size());
+}
+
+const char* b(bool v)
+{
+    return v ? "1" : "0";
+}
+
+juce::String padded(int value, int digits)
+{
+    return juce::String(value).paddedLeft('0', digits);
+}
+
+// The bar action a part performs ("" for readouts and the parts with their
+// own taps).
+std::string_view action_of(BarPart part) noexcept
+{
+    switch (part) {
+    case BarPart::view_a:
+    case BarPart::view_b: return ui::bar_action::view;
+    case BarPart::play: return ui::bar_action::play;
+    case BarPart::stop: return ui::bar_action::stop;
+    case BarPart::tempo_down: return ui::bar_action::tempo_down;
+    case BarPart::tempo_up: return ui::bar_action::tempo_up;
+    case BarPart::tap: return ui::bar_action::tap;
+    case BarPart::click: return ui::bar_action::click;
+    case BarPart::vis: return ui::bar_action::vis;
+    case BarPart::panic: return ui::bar_action::panic;
+    default: return {};
+    }
+}
+
+void dashed_rect(juce::Graphics& g, juce::Rectangle<float> r, float on, float off, float thickness = 1.0f)
+{
+    const float dashes[] = {on, off};
+    for (const auto& line : {juce::Line<float>(r.getTopLeft(), r.getTopRight()),
+                             juce::Line<float>(r.getTopRight(), r.getBottomRight()),
+                             juce::Line<float>(r.getBottomRight(), r.getBottomLeft()),
+                             juce::Line<float>(r.getBottomLeft(), r.getTopLeft())}) {
+        g.drawDashedLine(line, dashes, 2, thickness);
+    }
+}
+
+void text(juce::Graphics& g, const juce::String& s, juce::Rectangle<int> r, juce::Colour c, float size,
+          juce::Justification just = juce::Justification::centredLeft)
+{
+    g.setColour(c);
+    g.setFont(theme::font(size));
+    g.drawFittedText(s, r, just, 1, 0.75f);
+}
+
+float meter_normal(float peak)
+{
+    if (peak <= 0.0f) {
+        return 0.0f;
+    }
+    const float db = 20.0f * std::log10(peak);
+    return std::clamp((db + 48.0f) / 48.0f, 0.0f, 1.0f); // -48..0 dB
+}
+
+juce::String db_text(float peak)
+{
+    if (peak <= 0.00001f) {
+        return "-INF";
+    }
+    const float db = 20.0f * std::log10(peak);
+    return (db > 0.0f ? "+" : "") + juce::String(db, 1);
+}
+
+juce::String clock_text(double ms)
+{
+    const auto total = static_cast<int>(ms / 1000.0);
+    return padded(total / 60, 2) + ":" + padded(total % 60, 2);
+}
+
+// The popup set menu in the bar's look: 44 px rows, green on violet-black.
+class MenuLook final : public juce::LookAndFeel_V4 {
+public:
+    MenuLook()
+    {
+        setColour(juce::PopupMenu::backgroundColourId, theme::background);
+        setColour(juce::PopupMenu::textColourId, theme::green);
+        setColour(juce::PopupMenu::headerTextColourId, theme::lavender);
+        setColour(juce::PopupMenu::highlightedBackgroundColourId, theme::green);
+        setColour(juce::PopupMenu::highlightedTextColourId, theme::background);
+    }
+    juce::Font getPopupMenuFont() override { return theme::font(17.0f); }
+    void drawPopupMenuBackground(juce::Graphics& g, int width, int height) override
+    {
+        g.fillAll(theme::background);
+        theme::draw_frame(g, {0, 0, width, height}, theme::green);
+    }
+};
+
+} // namespace
+
+// ---------------------------------------------------------------------------
+// BarTile
+
+BarTile::BarTile(TopBarComponent& owner, ui::BarPart part) : owner_(owner), part_(part)
+{
+    if (!ui::is_pressable(part)) {
+        setInterceptsMouseClicks(false, false);
+    }
+}
+
+void BarTile::paint(juce::Graphics& g)
+{
+    owner_.paint_part(g, *this);
+}
+
+void BarTile::set_look(const juce::String& look)
+{
+    if (look != look_) {
+        look_ = look;
+        repaint();
+    }
+}
+
+void BarTile::pointer_down(const juce::MouseEvent& e)
+{
+    down_ = true;
+    repaint();
+    owner_.part_pressed(part_, e.position.x);
+}
+
+void BarTile::pointer_up(const juce::MouseEvent&, ui::PressGesture::Release)
+{
+    down_ = false;
+    repaint();
+    owner_.part_released(part_);
+}
+
+// ---------------------------------------------------------------------------
+// The typing capture: focused only while a tempo is typed, it takes every
+// key (so nothing plays) and hands the focus back at Enter or Esc.
+
+class TopBarComponent::KeyCapture final : public juce::Component {
+public:
+    explicit KeyCapture(TopBarComponent& owner) : owner_(owner)
+    {
+        setWantsKeyboardFocus(true);
+        setMouseClickGrabsKeyboardFocus(false);
+        setInterceptsMouseClicks(false, false);
+    }
+
+    bool keyPressed(const juce::KeyPress& key) override
+    {
+        owner_.typing_key(key);
+        return true;
+    }
+
+    void focusLost(FocusChangeType) override
+    {
+        if (owner_.typing_.active()) {
+            owner_.end_typing(false); // focus went elsewhere (another window)
+        }
+    }
+
+private:
+    TopBarComponent& owner_;
+};
+
+// ---------------------------------------------------------------------------
+// TopBarComponent
+
+TopBarComponent::TopBarComponent(ui::ViewModel& model)
+    : model_(model), capture_(std::make_unique<KeyCapture>(*this)), menu_look_(std::make_unique<MenuLook>())
+{
+    setOpaque(true);
+    setWantsKeyboardFocus(false);
+    setMouseClickGrabsKeyboardFocus(false);
+    for (std::size_t i = 0; i < ui::bar_part_count; ++i) {
+        tiles_[i] = std::make_unique<BarTile>(*this, static_cast<BarPart>(i));
+        addChildComponent(*tiles_[i]);
+    }
+    addChildComponent(*capture_);
+}
+
+TopBarComponent::~TopBarComponent() = default;
+
+void TopBarComponent::set_view(ui::View view)
+{
+    view_ = view;
+    refresh_looks(now_ms_);
+}
+
+void TopBarComponent::set_fullscreen(bool on)
+{
+    if (on != fullscreen_) {
+        fullscreen_ = on;
+        if (typing_.active()) {
+            end_typing(false);
+        }
+        apply_layout();
+    }
+}
+
+void TopBarComponent::set_mapping(const engine::Mapping* mapping)
+{
+    mapping_ = mapping;
+    // The tags are part of the looks: force them to refresh.
+    for (auto& t : tiles_) {
+        t->set_look({});
+    }
+    refresh_looks(now_ms_);
+}
+
+void TopBarComponent::set_keys(ui::KeysView keys)
+{
+    if (!(keys == keys_)) {
+        keys_ = std::move(keys);
+        refresh_looks(now_ms_);
+    }
+}
+
+void TopBarComponent::post_message(const juce::String& text_in, ui::MessageKind kind)
+{
+    const bool was_shown = message_.shown();
+    message_.post(text_in.toUpperCase().toStdString(), kind);
+    if (!was_shown) {
+        apply_layout(); // below 1920 the message covers KEYS
+    } else {
+        refresh_looks(now_ms_);
+    }
+}
+
+void TopBarComponent::set_learn(bool on)
+{
+    if (on == learn_.on()) {
+        return;
+    }
+    if (on) {
+        learn_.start();
+    } else {
+        learn_.stop();
+    }
+    if (on_learn_changed) {
+        on_learn_changed();
+    }
+    apply_layout(); // the learn strip takes the message slot
+}
+
+void TopBarComponent::resized()
+{
+    apply_layout();
+}
+
+void TopBarComponent::apply_layout()
+{
+    ui::TopBarOptions o;
+    o.width = getWidth();
+    o.fullscreen = fullscreen_;
+    o.alert = alert_text().isNotEmpty();
+    o.message_shown = message_.shown() || learn_.on();
+    layout_message_shown_ = o.message_shown;
+    layout_ = ui::layout_top_bar(o);
+    for (std::size_t i = 0; i < ui::bar_part_count; ++i) {
+        const auto& r = layout_.parts[i];
+        tiles_[i]->setBounds(r.x, r.y, r.w, r.h);
+        tiles_[i]->setVisible(!r.empty());
+    }
+    if (typing_.active()) {
+        const auto& r = layout_[BarPart::tempo];
+        capture_->setBounds(r.x, r.y, r.w, r.h);
+    }
+    for (auto& t : tiles_) {
+        t->set_look({});
+    }
+    refresh_looks(now_ms_);
+}
+
+void TopBarComponent::sync_layout(double now_ms)
+{
+    // A message shown or cleared moves KEYS below 1920; the alert joins the
+    // full-screen strip.
+    if ((message_.shown() || learn_.on()) != layout_message_shown_ ||
+        (fullscreen_ && layout_[BarPart::alert].empty() == alert_text().isNotEmpty())) {
+        apply_layout();
+    } else {
+        refresh_looks(now_ms);
+    }
+}
+
+void TopBarComponent::paint(juce::Graphics& g)
+{
+    g.fillAll(theme::background);
+    g.setColour(theme::dim(theme::green));
+    g.fillRect(0, getHeight() - 1, getWidth(), 1); // the bar's bottom edge
+}
+
+// ---------------------------------------------------------------------------
+// Per frame
+
+bool TopBarComponent::blink_on(double now_ms) const noexcept
+{
+    // Hard on / off, locked to the beat (0021): on for the first half.
+    const double beat_ms = 60000.0 / std::max(20.0, static_cast<double>(model_.state().transport.grid_tempo_bpm));
+    return now_ms - beat_ms_ < beat_ms * 0.5;
+}
+
+void TopBarComponent::tick(std::uint32_t, double now_ms)
+{
+    now_ms_ = now_ms;
+    const auto& s = model_.state();
+    const auto& tr = s.transport;
+    if (tr.bar != last_bar_ || tr.beat != last_beat_) {
+        last_bar_ = tr.bar;
+        last_beat_ = tr.beat;
+        beat_ms_ = now_ms;
+    }
+    // PANIC held 1 s: PANIC HOLD, once per press.
+    if (panic_down_ms_ >= 0.0 && !panic_held_fired_ && now_ms - panic_down_ms_ >= panic_hold_ms) {
+        panic_held_fired_ = true;
+        (void)model_.panic(true);
+    }
+    // MAIN's peak readout: the highest peak, held 2 s.
+    const float peak = std::max(s.master.peak[0], s.master.peak[1]);
+    if (peak >= peak_hold_ || now_ms >= peak_hold_until_) {
+        peak_hold_ = peak;
+        peak_hold_until_ = now_ms + peak_hold_ms;
+    }
+    // TIME: elapsed since PLAY.
+    if (tr.playing && !was_playing_) {
+        play_start_ms_ = now_ms;
+    }
+    was_playing_ = tr.playing;
+    if (tr.playing && play_start_ms_ >= 0.0) {
+        elapsed_ms_ = now_ms - play_start_ms_;
+    }
+    sync_layout(now_ms);
+}
+
+void TopBarComponent::refresh_looks(double now_ms)
+{
+    for (std::size_t i = 0; i < ui::bar_part_count; ++i) {
+        if (tiles_[i]->isVisible()) {
+            tiles_[i]->set_look(look_of(static_cast<BarPart>(i), now_ms));
+        }
+    }
+}
+
+juce::String TopBarComponent::learn_text(BarPart part) const
+{
+    const auto action = action_of(part);
+    if (!learn_.on() || action.empty()) {
+        return {};
+    }
+    juce::String t = "L";
+    if (learn_.target() == action) {
+        t << "*";
+    }
+    if (mapping_ != nullptr) {
+        if (const auto tag = ui::learned_tag(*mapping_, action)) {
+            t << str(*tag);
+        }
+    }
+    return t;
+}
+
+juce::String TopBarComponent::alert_text() const
+{
+    const auto& s = model_.state();
+    if (s.cpu.monitor.alarm()) {
+        return "CPU ALARM";
+    }
+    if (s.master.clip) {
+        return "CLIP";
+    }
+    if (message_.shown() && message_.kind() == ui::MessageKind::failure) {
+        return str(message_.text());
+    }
+    return {};
+}
+
+juce::String TopBarComponent::look_of(BarPart part, double now_ms) const
+{
+    const auto& s = model_.state();
+    const auto& tr = s.transport;
+    juce::String k;
+    k << static_cast<int>(layout_.width_class) << "|" << learn_text(part) << "|";
+    switch (part) {
+    case BarPart::view_a:
+    case BarPart::view_b: k << static_cast<int>(view_); break;
+    case BarPart::play:
+        k << b(tr.playing) << b(tr.armed) << b(tr.armed && blink_on(now_ms));
+        break;
+    case BarPart::position:
+        k << b(tr.playing) << b(tr.armed) << static_cast<int>(tr.bar) << "." << static_cast<int>(tr.beat) << "/"
+          << static_cast<int>(tr.beats_per_bar) << "/" << static_cast<int>(s.click.count_in_left);
+        break;
+    case BarPart::tempo:
+        k << juce::String(tr.tempo_bpm, 2) << b(tr.tempo_pending()) << b(typing_.active()) << str(typing_.text())
+          << b(typing_.fresh()) << b(fullscreen_);
+        break;
+    case BarPart::click: k << b(s.click.on) << static_cast<int>(s.click.count_in_left); break;
+    case BarPart::message:
+        k << static_cast<int>(message_.serial()) << b(learn_.on()) << str(learn_.target());
+        break;
+    case BarPart::keys:
+        for (const auto& c : keys_.chips) {
+            k << static_cast<int>(c.note) << (c.computer ? "c" : "m");
+        }
+        k << "|" << keys_.octave << "|" << keys_.velocity;
+        break;
+    case BarPart::master:
+        for (const float p : s.master.peak) {
+            k << juce::roundToInt(meter_normal(p) * 200.0f) << ",";
+        }
+        k << b(s.master.clip) << db_text(peak_hold_);
+        break;
+    case BarPart::cpu:
+        k << juce::roundToInt(s.cpu.worst * 100.0f) << "|" << static_cast<int>(s.cpu.voices) << "|"
+          << static_cast<int>(s.cpu.monitor.level()) << "|" << static_cast<juce::int64>(s.cpu.monitor.alarm_dropouts());
+        break;
+    case BarPart::cpu_history:
+        k << static_cast<int>(s.cpu.monitor.history_size()) << "|" << s.cpu.monitor.history(0);
+        break;
+    case BarPart::vis: k << b(fullscreen_); break;
+    case BarPart::panic:
+        k << b(panic_down_ms_ >= 0.0 && now_ms - panic_down_ms_ >= panic_hold_ms);
+        break;
+    case BarPart::time:
+        k << static_cast<int>(elapsed_ms_ / 1000.0) << b(tr.playing)
+          << juce::Time::getCurrentTime().formatted("%H:%M");
+        break;
+    case BarPart::scene:
+        k << static_cast<int>(s.scene.playing) << "|" << static_cast<int>(s.scene.pending) << b(s.scene.launch_pending)
+          << b(s.scene.stop_all_pending) << "|" << static_cast<int>(s.scene.then_scene);
+        break;
+    case BarPart::alert: k << alert_text(); break;
+    default: break;
+    }
+    return k;
+}
+
+// ---------------------------------------------------------------------------
+// Input
+
+void TopBarComponent::part_pressed(BarPart part, float x)
+{
+    if (typing_.active() && part != BarPart::tempo) {
+        end_typing(false);
+    }
+    const auto& tile_bounds = layout_[part];
+    switch (part) {
+    case BarPart::logo:
+        message_.action();
+        sync_layout(now_ms_);
+        show_set_menu();
+        return;
+    case BarPart::message:
+        if (learn_.on()) {
+            if (x >= static_cast<float>(tile_bounds.w - done_zone)) {
+                set_learn(false); // DONE
+            } else if (x >= static_cast<float>(tile_bounds.w - done_zone - forget_zone) && !learn_.target().empty() &&
+                       on_forget) {
+                on_forget(learn_.target()); // FORGET
+            }
+        } else {
+            message_.tap();
+            apply_layout();
+        }
+        return;
+    case BarPart::master:
+        message_.action();
+        if (x >= static_cast<float>(tile_bounds.w - clip_zone)) {
+            model_.clear_master_clip(); // CLIP is lit until tapped (0066)
+        } else if (on_open_master) {
+            on_open_master(); // F4
+        }
+        sync_layout(now_ms_);
+        return;
+    case BarPart::cpu:
+        model_.clear_cpu_alarm(); // ALARM is latched until tapped
+        refresh_looks(now_ms_);
+        return;
+    case BarPart::alert:
+        model_.clear_cpu_alarm();
+        model_.clear_master_clip();
+        message_.tap();
+        apply_layout();
+        return;
+    case BarPart::tempo:
+        if (!fullscreen_ && !typing_.active() && !learn_.on()) {
+            begin_typing();
+        }
+        return;
+    default: break;
+    }
+    const auto action = action_of(part);
+    if (action.empty()) {
+        return;
+    }
+    if (learn_.on()) {
+        learn_.select(action); // the part to learn; the next MIDI control binds
+        refresh_looks(now_ms_);
+        return;
+    }
+    perform(action, true, juce::Time::getMillisecondCounterHiRes()); // TAP needs the press time
+}
+
+void TopBarComponent::part_released(BarPart part)
+{
+    if (part == BarPart::panic) {
+        perform(ui::bar_action::panic, false, juce::Time::getMillisecondCounterHiRes());
+    }
+}
+
+void TopBarComponent::perform(std::string_view action, bool pressed, double now_ms, bool fine)
+{
+    namespace a = ui::bar_action;
+    if (!pressed) {
+        if (action == a::panic) {
+            panic_down_ms_ = -1.0;
+            refresh_looks(now_ms);
+        }
+        return;
+    }
+    message_.action();
+    const double tempo = model_.state().transport.tempo_bpm;
+    if (action == a::play) {
+        (void)model_.play();
+    } else if (action == a::stop) {
+        (void)model_.stop();
+    } else if (action == a::play_stop) {
+        (void)model_.toggle_play();
+    } else if (action == a::view) {
+        if (on_toggle_view) {
+            on_toggle_view();
+        }
+    } else if (action == a::tempo_down || action == a::tempo_up) {
+        (void)model_.set_tempo(ui::nudge_tempo(tempo, action == a::tempo_down ? -1 : 1, fine));
+    } else if (action == a::tap) {
+        if (const auto bpm = tap_.tap(now_ms)) {
+            (void)model_.set_tempo(*bpm);
+        }
+    } else if (action == a::click) {
+        model_.toggle_click();
+    } else if (action == a::vis) {
+        if (on_toggle_visuals) {
+            on_toggle_visuals();
+        }
+    } else if (action == a::panic) {
+        (void)model_.panic(false); // at once; a 1 s hold adds PANIC HOLD
+        panic_down_ms_ = now_ms;
+        panic_held_fired_ = false;
+    }
+    sync_layout(now_ms);
+}
+
+bool TopBarComponent::key_pressed(const juce::KeyPress& key)
+{
+    const auto mods = key.getModifiers();
+    const int code = key.getKeyCode();
+    const bool repeat = std::find(held_keys_.begin(), held_keys_.end(), code) != held_keys_.end();
+    if (mods.isCtrlDown() || mods.isCommandDown()) {
+        if (code == 'L' || code == 'l') {
+            if (!repeat) {
+                held_keys_.push_back(code);
+                set_learn(!learn_.on());
+            }
+            return true;
+        }
+        if (code == 'S' || code == 's') {
+            if (!repeat) {
+                held_keys_.push_back(code);
+                post_message("SAVE COMES WITH SETS", ui::MessageKind::info);
+            }
+            return true;
+        }
+        return false;
+    }
+    if (mods.isAltDown()) {
+        return false;
+    }
+    std::string_view action;
+    bool fine = false;
+    if (code == juce::KeyPress::escapeKey) {
+        if (learn_.on()) {
+            set_learn(false);
+            return true;
+        }
+        if (fullscreen_) {
+            action = ui::bar_action::vis; // Esc leaves full-screen visuals
+        } else {
+            return false; // Esc Esc is PANIC, through the mapping
+        }
+    } else if (code == juce::KeyPress::spaceKey) {
+        action = ui::bar_action::play_stop;
+    } else if (code == '\\') {
+        action = ui::bar_action::tap;
+    } else if (code == juce::KeyPress::F11Key) {
+        action = ui::bar_action::vis;
+    } else if (code == '-' || code == '_' || code == juce::KeyPress::numberPadSubtract) {
+        action = ui::bar_action::tempo_down;
+        fine = mods.isShiftDown();
+    } else if (code == '=' || code == '+' || code == juce::KeyPress::numberPadAdd) {
+        action = ui::bar_action::tempo_up;
+        fine = mods.isShiftDown();
+    } else {
+        return false;
+    }
+    if (repeat) {
+        return true; // OS key repeat
+    }
+    held_keys_.push_back(code);
+    if (typing_.active()) {
+        end_typing(false);
+    }
+    perform(action, true, juce::Time::getMillisecondCounterHiRes(), fine);
+    return true;
+}
+
+void TopBarComponent::key_state_changed()
+{
+    std::erase_if(held_keys_, [](int code) { return !juce::KeyPress::isKeyCurrentlyDown(code); });
+}
+
+void TopBarComponent::begin_typing()
+{
+    message_.action();
+    typing_.begin(model_.state().transport.tempo_bpm);
+    sync_layout(now_ms_);
+    const auto& r = layout_[BarPart::tempo];
+    capture_->setBounds(r.x, r.y, r.w, r.h);
+    capture_->setVisible(true);
+    capture_->toFront(false);
+    capture_->grabKeyboardFocus();
+    refresh_looks(now_ms_);
+}
+
+void TopBarComponent::typing_key(const juce::KeyPress& key)
+{
+    const int code = key.getKeyCode();
+    if (code == juce::KeyPress::returnKey) {
+        end_typing(true);
+        return;
+    }
+    if (code == juce::KeyPress::escapeKey) {
+        end_typing(false);
+        return;
+    }
+    if (code == juce::KeyPress::backspaceKey) {
+        typing_.backspace();
+    } else {
+        const auto c = key.getTextCharacter();
+        if (c > 0 && c < 128) {
+            (void)typing_.key(static_cast<char>(c));
+        }
+    }
+    refresh_looks(now_ms_);
+}
+
+void TopBarComponent::end_typing(bool commit)
+{
+    if (!typing_.active()) {
+        return;
+    }
+    if (commit) {
+        const bool typed = !typing_.fresh();
+        if (const auto bpm = typing_.commit()) {
+            (void)model_.set_tempo(*bpm);
+        } else if (typed) {
+            post_message("TEMPO 20.00 - 300.00", ui::MessageKind::failure);
+        }
+    } else {
+        typing_.cancel();
+    }
+    // The keys go back to the instrument.
+    if (return_focus) {
+        return_focus();
+    }
+    capture_->setVisible(false);
+    refresh_looks(now_ms_);
+}
+
+void TopBarComponent::show_set_menu()
+{
+    juce::PopupMenu menu;
+    menu.setLookAndFeel(menu_look_.get());
+    menu.addSectionHeader("SET  UNTITLED");
+    menu.addItem(1, "SETTINGS: AUDIO, MIDI, CUE");
+    menu.addItem(2, "MIDI LEARN   CTRL+L", true, learn_.on());
+    menu.addItem(3, "UTILITY WINDOW");
+    menu.addSeparator();
+    menu.addItem(4, "SAVE   CTRL+S   (WITH SETS)", false);
+    menu.addItem(5, "OPEN   (WITH SETS)", false);
+    menu.showMenuAsync(juce::PopupMenu::Options()
+                           .withTargetComponent(&tile(BarPart::logo))
+                           .withMinimumWidth(320)
+                           .withStandardItemHeight(44),
+                       [safe = juce::Component::SafePointer<TopBarComponent>(this)](int result) {
+                           if (safe == nullptr) {
+                               return;
+                           }
+                           if (result == 1 && safe->on_open_settings) {
+                               safe->on_open_settings();
+                           } else if (result == 2) {
+                               safe->set_learn(!safe->learn_.on());
+                           } else if (result == 3 && safe->on_open_utility) {
+                               safe->on_open_utility();
+                           }
+                           if (result != 1 && result != 3 && safe->return_focus) {
+                               safe->return_focus();
+                           }
+                       });
+}
+
+// ---------------------------------------------------------------------------
+// Painting
+
+void TopBarComponent::paint_part(juce::Graphics& g, const BarTile& t)
+{
+    g.fillAll(theme::background);
+    const auto r = t.getLocalBounds();
+    const bool down = t.down();
+    const auto& s = model_.state();
+    const bool narrow = layout_.width_class <= BarWidth::medium;
+    switch (t.part()) {
+    case BarPart::logo: paint_logo(g, r); break;
+    case BarPart::view_a:
+    case BarPart::view_b: paint_view(g, r, t.part(), down); break;
+    case BarPart::play: paint_play(g, r, down); break;
+    case BarPart::stop: paint_word(g, r, "STOP", false, down, theme::green); break;
+    case BarPart::position: paint_position(g, r); break;
+    case BarPart::tempo_down: paint_word(g, r, "-", false, down, theme::green); break;
+    case BarPart::tempo: paint_tempo(g, r); break;
+    case BarPart::tempo_up: paint_word(g, r, "+", false, down, theme::green); break;
+    case BarPart::tap: paint_word(g, r, "TAP", false, down, theme::green); break;
+    case BarPart::click: {
+        paint_word(g, r, narrow ? "CLK" : "CLICK", s.click.on, down, theme::green);
+        if (s.click.count_in_left > 0) {
+            text(g, "IN " + juce::String(static_cast<int>(s.click.count_in_left)), r.reduced(4, 2).removeFromBottom(12),
+                 s.click.on ? theme::background : theme::green, 11.0f, juce::Justification::centred);
+        }
+        break;
+    }
+    case BarPart::sync: {
+        // SYNC: INT until 0012's sync arrives; dotted, not pressable yet.
+        g.setColour(theme::dim(theme::green));
+        dashed_rect(g, r.toFloat().reduced(0.5f), 1.5f, 2.5f);
+        auto in = r.reduced(6, 3);
+        text(g, "SYNC", in.removeFromTop(13), theme::dim(theme::green), 11.0f);
+        text(g, "INT", in, theme::dim(theme::green), 17.0f);
+        break;
+    }
+    case BarPart::message: paint_message(g, r); break;
+    case BarPart::keys: paint_keys(g, r); break;
+    case BarPart::master: paint_master(g, r); break;
+    case BarPart::cpu_history: paint_cpu_history(g, r); break;
+    case BarPart::cpu: paint_cpu(g, r); break;
+    case BarPart::vis: paint_word(g, r, "VIS", fullscreen_, down, theme::lavender); break;
+    case BarPart::panic: {
+        const bool held = panic_down_ms_ >= 0.0 && now_ms_ - panic_down_ms_ >= panic_hold_ms;
+        paint_word(g, r, held ? "HOLD" : "PANIC", false, down, theme::green);
+        break;
+    }
+    case BarPart::time: paint_time(g, r); break;
+    case BarPart::scene: paint_scene(g, r); break;
+    case BarPart::alert: paint_alert(g, r); break;
+    case BarPart::count: break;
+    }
+    paint_learn(g, r, t.part());
+}
+
+void TopBarComponent::paint_word(juce::Graphics& g, juce::Rectangle<int> r, const juce::String& word, bool lit,
+                                 bool down, juce::Colour colour) const
+{
+    if (lit || down) {
+        g.setColour(colour);
+        g.fillRect(r);
+        text(g, word, r.reduced(4, 2), theme::background, 18.0f, juce::Justification::centred);
+    } else {
+        theme::draw_frame(g, r, colour);
+        text(g, word, r.reduced(4, 2), colour, 18.0f, juce::Justification::centred);
+    }
+}
+
+void TopBarComponent::paint_logo(juce::Graphics& g, juce::Rectangle<int> r) const
+{
+    theme::draw_frame(g, r, theme::dim(theme::green)); // framed: it opens the set menu
+    auto in = r.reduced(6, 3);
+    if (layout_.width_class == BarWidth::compact) {
+        // Stacked (0070 at 1280).
+        g.setFont(theme::logo_font(16.0f));
+        g.setColour(theme::magenta);
+        g.drawText("PUN.K", in.removeFromTop(19), juce::Justification::centredLeft, false);
+        g.setColour(theme::lavender);
+        g.drawText("TU.RED", in, juce::Justification::centredLeft, false);
+        return;
+    }
+    auto top = in.removeFromTop(24);
+    // As big as fits (the fallback sans-serif is wider than Watch MN).
+    float size = layout_.width_class == BarWidth::medium ? 17.0f : 20.0f;
+    const float whole = juce::GlyphArrangement::getStringWidth(theme::logo_font(size), "PUN.KTU.RED");
+    if (whole > static_cast<float>(top.getWidth())) {
+        size *= 0.92f * static_cast<float>(top.getWidth()) / whole;
+    }
+    const auto font = theme::logo_font(size);
+    g.setFont(font);
+    const int w = juce::roundToInt(juce::GlyphArrangement::getStringWidth(font, "PUN.K"));
+    const int baseline = top.getY() + juce::roundToInt(static_cast<float>(top.getHeight()) * 0.5f + font.getAscent() * 0.4f);
+    g.setColour(theme::magenta);
+    g.drawSingleLineText("PUN.K", top.getX(), baseline); // never truncated
+    g.setColour(theme::lavender);
+    g.drawSingleLineText("TU.RED", top.getX() + w, baseline);
+    // The set's name, with a dot while unsaved (no sets yet: always).
+    auto name = in;
+    text(g, "UNTITLED", name.removeFromLeft(name.getWidth() - 12), theme::dim(theme::lavender), 11.0f);
+    g.setColour(theme::lavender);
+    g.fillEllipse(name.withSizeKeepingCentre(6, 6).toFloat());
+}
+
+void TopBarComponent::paint_view(juce::Graphics& g, juce::Rectangle<int> r, BarPart part, bool down) const
+{
+    const bool compact = layout_.width_class == BarWidth::compact;
+    const bool medium = layout_.width_class == BarWidth::medium;
+    if (compact) {
+        // One toggle (0070 at 1280): shows the view, a tap switches.
+        const juce::String name = view_ == ui::View::instrument ? "INST" : "SCN";
+        paint_word(g, r, name, false, down, theme::green);
+        text(g, "TAB", r.reduced(4, 2).removeFromBottom(11), theme::dim(theme::green), 10.0f,
+             juce::Justification::centredRight);
+        return;
+    }
+    const bool instrument = part == BarPart::view_a;
+    const bool selected = (view_ == ui::View::instrument) == instrument;
+    const juce::String name = instrument ? (medium ? "INST" : "INSTRUMENT") : (medium ? "SCN" : "SCENES");
+    paint_word(g, r, name, selected, down, theme::green);
+}
+
+void TopBarComponent::paint_play(juce::Graphics& g, juce::Rectangle<int> r, bool down) const
+{
+    const auto& tr = model_.state().transport;
+    if (tr.armed) {
+        // ARMED (0021): 40% fill blinking hard on the beat; the word steady.
+        theme::draw_frame(g, r, theme::green);
+        if (blink_on(now_ms_)) {
+            g.setColour(theme::green.withAlpha(0.4f));
+            g.fillRect(r.reduced(1));
+        }
+        text(g, "PLAY", r.reduced(4, 2), theme::green, 18.0f, juce::Justification::centred);
+        return;
+    }
+    paint_word(g, r, "PLAY", tr.playing, down, theme::green);
+}
+
+void TopBarComponent::paint_position(juce::Graphics& g, juce::Rectangle<int> r) const
+{
+    const auto& s = model_.state();
+    const auto& tr = s.transport;
+    auto in = r.reduced(4, 3);
+    const juce::String state = tr.armed ? "ARMED" : tr.playing ? "PLAYING" : "STOPPED";
+    const juce::Colour ink = tr.playing || tr.armed ? theme::green : theme::dim(theme::green);
+    text(g, state, in.removeFromTop(13), ink, 11.0f);
+    // Four beat squares: the beat ticking (also while stopped), or, armed,
+    // the countdown to the start, steady.
+    constexpr int sq = 9;
+    constexpr int gap = 3;
+    auto squares = in.removeFromRight(4 * sq + 3 * gap);
+    const std::uint32_t bpb = std::max<std::uint32_t>(1, tr.beats_per_bar);
+    std::uint32_t lit_from = tr.beat % 4;
+    std::uint32_t lit_count = 1;
+    if (tr.armed) {
+        const std::uint32_t left = s.click.count_in_left > 0 ? s.click.count_in_left : bpb - std::min(tr.beat, bpb - 1);
+        lit_from = 0;
+        lit_count = std::min<std::uint32_t>(4, left);
+    }
+    const int y = squares.getCentreY() - sq / 2;
+    for (std::uint32_t i = 0; i < 4; ++i) {
+        const juce::Rectangle<int> box(squares.getX() + static_cast<int>(i) * (sq + gap), y, sq, sq);
+        const bool lit = i >= lit_from && i < lit_from + lit_count;
+        g.setColour(i < bpb ? theme::green : theme::dim(theme::green));
+        if (lit) {
+            g.fillRect(box);
+        } else {
+            g.drawRect(box, 1);
+        }
+    }
+    text(g, padded(static_cast<int>(tr.bar) + 1, 3) + "." + juce::String(static_cast<int>(tr.beat) + 1),
+         in.withTrimmedRight(4), ink, 21.0f);
+}
+
+void TopBarComponent::paint_tempo(juce::Graphics& g, juce::Rectangle<int> r) const
+{
+    const auto& tr = model_.state().transport;
+    auto in = r.reduced(5, 3);
+    if (typing_.active()) {
+        g.setColour(theme::green);
+        g.drawRect(r, 3);
+        text(g, "ENTER / ESC", in.removeFromTop(13), theme::lavender, 10.0f);
+        const juce::String typed = str(typing_.text());
+        text(g, typed + "_", in, typing_.fresh() ? theme::dim(theme::green) : theme::green, 20.0f);
+        return;
+    }
+    const bool pending = tr.tempo_pending();
+    if (pending) {
+        // ON NEXT BEAT (0061, 0070): dashed until the grid takes it.
+        g.setColour(theme::green);
+        dashed_rect(g, r.toFloat().reduced(0.5f), 4.0f, 3.0f);
+    } else if (fullscreen_) {
+        // Read-only in the full-screen strip: unframed.
+    } else {
+        theme::draw_frame(g, r, theme::green);
+    }
+    juce::String label = pending ? "ON NEXT BEAT" : "BPM";
+    if (!pending && layout_.width_class <= BarWidth::medium && !fullscreen_) {
+        label << "  INT"; // SYNC folds into the tempo label (0070 at 1366)
+    }
+    text(g, label, in.removeFromTop(13), pending ? theme::lavender : theme::dim(theme::green), 10.0f);
+    text(g, juce::String(tr.tempo_bpm, 2).paddedLeft(' ', 6), in, theme::green, 20.0f);
+}
+
+void TopBarComponent::paint_message(juce::Graphics& g, juce::Rectangle<int> r) const
+{
+    if (learn_.on()) {
+        // The learn strip (0070): what to do, FORGET, DONE.
+        theme::draw_frame(g, r, theme::lavender);
+        auto in = r;
+        auto done = in.removeFromRight(done_zone);
+        g.setColour(theme::lavender);
+        g.fillRect(done.reduced(2));
+        text(g, "DONE", done.reduced(4), theme::background, 16.0f, juce::Justification::centred);
+        const auto& target = learn_.target();
+        const bool mapped = !target.empty() && mapping_ != nullptr && ui::learned_tag(*mapping_, target).has_value();
+        if (mapped) {
+            auto forget = in.removeFromRight(forget_zone).reduced(2);
+            theme::draw_frame(g, forget, theme::lavender);
+            text(g, "FORGET", forget.reduced(4), theme::lavender, 14.0f, juce::Justification::centred);
+        }
+        auto body = in.reduced(8, 3);
+        text(g, "MIDI LEARN", body.removeFromTop(13), theme::lavender, 10.0f);
+        const juce::String line = target.empty() ? juce::String("TAP A PART")
+                                                 : str(target).toUpperCase().replace("_", " ") + ": MOVE A MIDI CONTROL";
+        text(g, line, body, theme::lavender, 15.0f);
+        return;
+    }
+    if (!message_.shown()) {
+        return;
+    }
+    const bool failure = message_.kind() == ui::MessageKind::failure;
+    auto in = r.reduced(6, 0);
+    auto square = in.removeFromLeft(12);
+    g.setColour(failure ? theme::alarm : theme::lavender);
+    g.fillRect(square.withSizeKeepingCentre(10, 10));
+    in.removeFromLeft(6);
+    text(g, str(message_.text()), in, failure ? theme::alarm : theme::lavender, 15.0f);
+}
+
+void TopBarComponent::paint_keys(juce::Graphics& g, juce::Rectangle<int> r) const
+{
+    // What the instrument receives now (0071): computer keys filled, MIDI
+    // outlined; the octave and (from 1920) the velocity.
+    auto in = r.reduced(4, 3);
+    juce::String head = "KEYS  OCT " + juce::String(keys_.octave >= 0 ? "+" : "") + juce::String(keys_.octave);
+    if (layout_.width_class >= BarWidth::full) {
+        head << "  VEL " << (keys_.velocity > 0 ? padded(keys_.velocity, 3) : juce::String("---"));
+    }
+    text(g, head, in.removeFromTop(13), theme::dim(theme::green), 10.0f);
+    in.removeFromTop(2);
+    constexpr int chip_w = 30;
+    constexpr int chip_gap = 3;
+    const int fits = std::max(1, (in.getWidth() + chip_gap) / (chip_w + chip_gap));
+    if (keys_.chips.empty()) {
+        text(g, "-", in, theme::dim(theme::green), 14.0f);
+        return;
+    }
+    const int n = static_cast<int>(keys_.chips.size());
+    const int shown = n > fits ? fits - 1 : n;
+    for (int i = 0; i < shown; ++i) {
+        const auto& chip = keys_.chips[static_cast<std::size_t>(i)];
+        const juce::Rectangle<int> box(in.getX() + i * (chip_w + chip_gap), in.getY(), chip_w, in.getHeight());
+        const juce::String name = str(ui::note_name(chip.note));
+        if (chip.computer) {
+            g.setColour(theme::green);
+            g.fillRect(box);
+            text(g, name, box.reduced(2, 0), theme::background, 12.0f, juce::Justification::centred);
+        } else {
+            theme::draw_frame(g, box, theme::green);
+            text(g, name, box.reduced(2, 0), theme::green, 12.0f, juce::Justification::centred);
+        }
+    }
+    if (shown < n) {
+        const juce::Rectangle<int> more(in.getX() + shown * (chip_w + chip_gap), in.getY(), chip_w, in.getHeight());
+        text(g, "+" + juce::String(n - shown), more, theme::green, 12.0f, juce::Justification::centred);
+    }
+}
+
+void TopBarComponent::paint_master(juce::Graphics& g, juce::Rectangle<int> r) const
+{
+    // MAIN after the limiter, in master grey; the peak readout; the CLIP
+    // latch (red only above 0 dB, lit until tapped). A tap opens MASTER.
+    const auto& m = model_.state().master;
+    theme::draw_frame(g, r, theme::master);
+    auto in = r.reduced(1);
+    auto clip = in.removeFromRight(clip_zone);
+    if (m.clip) {
+        g.setColour(theme::alarm);
+        g.fillRect(clip);
+        text(g, "CLIP", clip.reduced(2), theme::background, 13.0f, juce::Justification::centred);
+    } else {
+        g.setColour(theme::dim(theme::master));
+        g.fillRect(clip.removeFromLeft(1));
+        text(g, "CLIP", clip.reduced(2), theme::dim(theme::master), 13.0f, juce::Justification::centred);
+    }
+    auto body = in.reduced(5, 2);
+    auto head = body.removeFromTop(14);
+    text(g, db_text(peak_hold_), head.removeFromRight(40), theme::master, 11.0f, juce::Justification::centredRight);
+    text(g, "MAIN", head, theme::dim(theme::master), 10.0f);
+    body.removeFromTop(3);
+    for (std::size_t c = 0; c < 2; ++c) {
+        auto bar = body.removeFromTop(8);
+        body.removeFromTop(3);
+        g.setColour(theme::dim(theme::master));
+        g.drawRect(bar, 1);
+        const int w = juce::roundToInt(meter_normal(m.peak[c]) * static_cast<float>(bar.getWidth()));
+        g.setColour(theme::master);
+        g.fillRect(bar.withWidth(w));
+    }
+}
+
+void TopBarComponent::paint_cpu(juce::Graphics& g, juce::Rectangle<int> r) const
+{
+    const auto& cpu = model_.state().cpu;
+    const int percent = std::min(999, juce::roundToInt(cpu.worst * 100.0f));
+    const bool wide = layout_.width_class >= BarWidth::full;
+    auto in = r.reduced(5, 3);
+    switch (cpu.monitor.level()) {
+    case ui::CpuLevel::alarm: {
+        // Red, counting dropouts, latched until tapped.
+        g.setColour(theme::alarm);
+        g.fillRect(r);
+        const auto drops = cpu.monitor.alarm_dropouts();
+        text(g, "ALARM", in.removeFromTop(16), theme::background, 15.0f);
+        text(g, drops > 0 ? juce::String(static_cast<juce::int64>(drops)) + (wide ? " DROPOUTS" : " DROP")
+                          : padded(percent, 3) + "%",
+             in, theme::background, 12.0f);
+        return;
+    }
+    case ui::CpuLevel::high:
+        // Inverted green with the word HIGH, not red.
+        g.setColour(theme::green);
+        g.fillRect(r);
+        text(g, "HIGH", in.removeFromTop(14), theme::background, 11.0f);
+        text(g, "CPU " + padded(percent, 3) + "%", in, theme::background, 15.0f);
+        return;
+    case ui::CpuLevel::ok: break;
+    }
+    theme::draw_frame(g, r, theme::green);
+    auto head = in.removeFromTop(14);
+    text(g, "CPU", head, theme::dim(theme::green), 10.0f);
+    if (wide) {
+        // Voices drop below 1920.
+        text(g, "V " + padded(static_cast<int>(cpu.voices), 3), head, theme::dim(theme::green), 10.0f,
+             juce::Justification::centredRight);
+    }
+    text(g, padded(percent, 3) + "%", in, theme::green, 18.0f);
+}
+
+void TopBarComponent::paint_cpu_history(juce::Graphics& g, juce::Rectangle<int> r) const
+{
+    const auto& mon = model_.state().cpu.monitor;
+    auto in = r.reduced(2, 3);
+    text(g, "CPU 60 S", in.removeFromTop(12), theme::dim(theme::green), 9.0f);
+    g.setColour(theme::dim(theme::green));
+    g.drawHorizontalLine(in.getBottom() - 1, static_cast<float>(in.getX()), static_cast<float>(in.getRight()));
+    const float step = static_cast<float>(in.getWidth()) / static_cast<float>(ui::CpuMonitor::history_seconds);
+    for (std::size_t ago = 0; ago < mon.history_size(); ++ago) {
+        const float v = std::clamp(mon.history(ago), 0.0f, 1.0f);
+        const float x = static_cast<float>(in.getRight()) - step * static_cast<float>(ago + 1);
+        const float h = v * static_cast<float>(in.getHeight());
+        g.setColour(v >= ui::cpu_alarm ? theme::alarm : v >= ui::cpu_high ? theme::green : theme::dim(theme::green));
+        g.fillRect(juce::Rectangle<float>(x, static_cast<float>(in.getBottom()) - h, std::max(1.0f, step - 0.4f), h));
+    }
+}
+
+void TopBarComponent::paint_time(juce::Graphics& g, juce::Rectangle<int> r) const
+{
+    const bool playing = model_.state().transport.playing;
+    auto in = r.reduced(5, 3);
+    auto head = in.removeFromTop(13);
+    text(g, "TIME", head, theme::dim(theme::green), 10.0f);
+    text(g, juce::Time::getCurrentTime().formatted("%H:%M"), head, theme::lavender, 11.0f,
+         juce::Justification::centredRight);
+    text(g, clock_text(elapsed_ms_), in, playing ? theme::green : theme::dim(theme::green), 20.0f);
+}
+
+void TopBarComponent::paint_scene(juce::Graphics& g, juce::Rectangle<int> r) const
+{
+    const auto& sc = model_.state().scene;
+    auto in = r.reduced(5, 3);
+    text(g, "SCENE  NOW > NEXT", in.removeFromTop(13), theme::dim(theme::green), 10.0f);
+    const juce::String now = sc.playing != 0 ? padded(static_cast<int>(sc.playing), 2) : juce::String("--");
+    juce::String next = "--";
+    if (sc.launch_pending) {
+        next = sc.stop_all_pending ? juce::String("STOP") : padded(static_cast<int>(sc.pending), 2);
+    } else if (sc.then_scene != 0) {
+        next = padded(static_cast<int>(sc.then_scene), 2);
+    }
+    text(g, now + " > " + next, in, sc.playing != 0 ? theme::green : theme::dim(theme::green), 20.0f);
+}
+
+void TopBarComponent::paint_alert(juce::Graphics& g, juce::Rectangle<int> r) const
+{
+    g.setColour(theme::alarm);
+    g.fillRect(r);
+    text(g, alert_text(), r.reduced(6, 2), theme::background, 15.0f, juce::Justification::centred);
+}
+
+void TopBarComponent::paint_learn(juce::Graphics& g, juce::Rectangle<int> r, BarPart part) const
+{
+    // MIDI learn (0070): the tag on each mappable part; unmapped: a dashed
+    // + LEARN. The part waiting for a control: a 3 px lavender frame.
+    const auto action = action_of(part);
+    if (!learn_.on() || action.empty()) {
+        return;
+    }
+    if (learn_.target() == action) {
+        g.setColour(theme::lavender);
+        g.drawRect(r, 3);
+    }
+    std::optional<std::string> tag;
+    if (mapping_ != nullptr) {
+        tag = ui::learned_tag(*mapping_, action);
+    }
+    const juce::String label = tag ? str(*tag) : juce::String("+ LEARN");
+    const auto font = theme::font(10.0f);
+    const int w = std::min(r.getWidth(), juce::roundToInt(juce::GlyphArrangement::getStringWidth(font, label)) + 6);
+    const juce::Rectangle<int> box(r.getRight() - w, 0, w, 13);
+    g.setFont(font);
+    if (tag) {
+        g.setColour(theme::lavender);
+        g.fillRect(box);
+        g.setColour(theme::background);
+    } else {
+        g.setColour(theme::background);
+        g.fillRect(box);
+        g.setColour(theme::lavender);
+        dashed_rect(g, box.toFloat().reduced(0.5f), 2.0f, 2.0f);
+    }
+    g.drawText(label, box, juce::Justification::centred, false);
+}
+
+} // namespace pun::app

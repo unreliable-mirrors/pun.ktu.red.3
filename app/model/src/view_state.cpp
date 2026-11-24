@@ -75,6 +75,12 @@ std::uint32_t fold_event(ViewState& state, const engine::Event& e) noexcept
         const float load = e.payload.cpu_load.load;
         state.cpu.last = load;
         state.cpu.window_worst = std::max(state.cpu.window_worst, load);
+        state.cpu.window_sum += static_cast<double>(load);
+        ++state.cpu.window_count;
+        if (load >= 1.0f) {
+            ++state.cpu.overruns; // issue #79: the callback missed its deadline
+            return dirty_cpu;
+        }
         return dirty_none; // shown once a second (ViewModel rolls the window)
     }
     case engine::EventType::voice_count:
@@ -99,6 +105,7 @@ std::uint32_t fold_event(ViewState& state, const engine::Event& e) noexcept
         state.transport.bar = b.bar;
         state.transport.beat = b.beat;
         state.transport.beats_per_bar = b.beats_per_bar;
+        state.transport.grid_tempo_bpm = b.tempo_bpm;
         return dirty_transport;
     }
     case engine::EventType::input_level:

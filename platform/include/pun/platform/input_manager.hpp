@@ -112,6 +112,14 @@ public:
     // Releases every held note (all sources).
     void release_all();
 
+    // Issue #79: app actions (PLAY, TAP... bound by MIDI learn) go to this
+    // callback, on the message thread, in event order. It may change the
+    // mapping only later (callAsync), not from inside the call.
+    std::function<void(const engine::AppAction&)> on_app_action;
+    // Issue #79 (MIDI learn): sees every event before the mapping; returning
+    // true consumes it (it is not mapped). The same rule about the mapping.
+    std::function<bool(const engine::ControlEvent&)> intercept;
+
     [[nodiscard]] std::vector<Device> devices() const;
     [[nodiscard]] Stats stats() const noexcept;
     [[nodiscard]] Latency latency(const InputSource& source) const;
@@ -133,6 +141,7 @@ private:
     std::map<juce::String, InputSourceFactory> factories_;
     std::vector<std::unique_ptr<Slot>> slots_;
     std::vector<engine::Command> scratch_;
+    std::vector<engine::AppAction> app_scratch_;
     Stats stats_;
     std::optional<engine::ControlEvent> last_event_;
     std::atomic<std::uint64_t> dropped_events_{0};

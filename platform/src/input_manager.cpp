@@ -187,8 +187,20 @@ void InputManager::map(Slot& slot, const engine::ControlEvent& event)
 {
     ++stats_.events;
     last_event_ = event;
-    mapper_.handle(event, scratch_);
+    if (intercept && intercept(event)) {
+        return; // MIDI learn took it (issue #79)
+    }
+    mapper_.handle(event, scratch_, &app_scratch_);
     push_pending(&slot, event.time);
+    if (!app_scratch_.empty()) {
+        std::vector<engine::AppAction> actions;
+        actions.swap(app_scratch_);
+        for (const auto& action : actions) {
+            if (on_app_action) {
+                on_app_action(action);
+            }
+        }
+    }
 }
 
 void InputManager::push_pending(Slot* slot, double event_time)

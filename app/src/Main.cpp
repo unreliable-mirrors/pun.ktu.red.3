@@ -17,6 +17,8 @@
 //   --bottom=<px>        the bottom row's height: 64, 220 (default) or 400
 //   --no-visuals         the visuals off (the column grows up to 2400 px)
 //   --no-opengl          draw with the software renderer (for comparison)
+//   --fullscreen-visuals start in full-screen visuals (the top bar's strip; F11 / Esc leave)
+//   --learn              start in MIDI learn (Ctrl+L)
 //   --snapshot=<file>    1.5 s after start, render the frame into a PNG
 //   --measure-frames=<s> 2 s after start, time the frame loop for s seconds repainting what
 //                        changed, then s seconds repainting everything; logged
@@ -37,6 +39,7 @@
 #include "DeviceSetupComponent.h"
 #include "ui/ControlGallery.h"
 #include "ui/FrameComponent.h"
+#include "ui/SettingsWindow.h"
 #include "ui/Theme.h"
 
 #include <pun/engine/engine.hpp>
@@ -147,11 +150,12 @@ class UtilityWindow final : public juce::DocumentWindow {
 public:
     UtilityWindow(const juce::String& name, engine::Engine& engine, platform::AudioDeviceAdapter& adapter,
                   platform::InputManager& inputs, platform::TakeLibrary* library, platform::RecentSounds* recent,
-                  platform::ClipLibrary* clips)
+                  platform::ClipLibrary* clips, bool quit_on_close)
         : juce::DocumentWindow(name + " UTILITY",
                                juce::Desktop::getInstance().getDefaultLookAndFeel().findColour(
                                    juce::ResizableWindow::backgroundColourId),
-                               juce::DocumentWindow::allButtons)
+                               juce::DocumentWindow::allButtons),
+          quit_on_close_(quit_on_close)
     {
         setUsingNativeTitleBar(true);
         content_ = new DeviceSetupComponent(engine, adapter, inputs, library, recent, clips);
@@ -162,13 +166,22 @@ public:
         content_->grabKeyboardFocus();
     }
 
-    // Closing the utility window quits, as before (it is the engine test bench).
-    void closeButtonPressed() override { juce::JUCEApplication::getInstance()->systemRequestedQuit(); }
+    // Opened with --utility, closing it quits, as before (it is the engine test
+    // bench); opened from the set menu (issue #79), it only hides.
+    void closeButtonPressed() override
+    {
+        if (quit_on_close_) {
+            juce::JUCEApplication::getInstance()->systemRequestedQuit();
+        } else {
+            setVisible(false);
+        }
+    }
 
     [[nodiscard]] DeviceSetupComponent& content() noexcept { return *content_; }
 
 private:
     DeviceSetupComponent* content_ = nullptr; // owned by the window
+    bool quit_on_close_ = true;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(UtilityWindow)
 };
@@ -312,6 +325,8 @@ public:
         frame_options.view = args.getValueForOption("--view") == "scenes" ? ui::View::scenes : ui::View::instrument;
         frame_options.visuals = !args.containsOption("--no-visuals");
         frame_options.opengl = !args.containsOption("--no-opengl");
+        frame_options.fullscreen = args.containsOption("--fullscreen-visuals");
+        frame_options.learn = args.containsOption("--learn");
         const int bottom = args.getValueForOption("--bottom").getIntValue();
         frame_options.bottom = bottom == 64    ? ui::BottomHeight::folded
                                : bottom == 400 ? ui::BottomHeight::grown
@@ -325,7 +340,16 @@ public:
         main_window_ = std::make_unique<FrameWindow>(getApplicationName(), *view_model_, frame_options, width, height);
         auto& frame = main_window_->content();
         frame.on_first_paint = [] { log("window painted at " + since_start()); };
-        frame.on_tick = [this](double now) { adapter_->poll(now); };
+        frame.on_tick = [this](double now) {
+            adapter_->poll(now);
+            // Dropouts the driver reports (issue #79), four times a second.
+            if (now - xrun_poll_ms_ >= 250.0) {
+                xrun_poll_ms_ = now;
+                view_model_->report_xruns(adapter_->xrun_count());
+            }
+        };
+        frame.on_open_settings = [this] { open_settings(); };
+        frame.on_open_utility = [this] { open_utility(); };
         log("window shown at " + since_start() + " (" + juce::String(frame.getWidth()) + "x"
             + juce::String(frame.getHeight()) + ", type " + theme::type_family() + ", logo " + theme::logo_family()
             + ")");
@@ -334,12 +358,8 @@ public:
         // window, fed with the events the view model drains.
         if (args.containsOption("--utility")) {
             utility_window_ = std::make_unique<UtilityWindow>(getApplicationName(), *engine_, *adapter_, *inputs_,
-                                                              library_.get(), recent_.get(), clips_.get());
-            view_model_->set_event_tap([this](const engine::Event& e) {
-                if (utility_window_ != nullptr) {
-                    utility_window_->content().handle_event(e);
-                }
-            });
+                                                              library_.get(), recent_.get(), clips_.get(), true);
+            install_utility_tap();
             log("utility window shown at " + since_start());
         }
 
@@ -373,6 +393,7 @@ public:
             (void)inputs_->add_source("keyboard-gallery");
         }
         (void)inputs_->add_source("midi");
+        main_window_->content().attach_inputs(*inputs_, mapping_file); // KEYS, learned controls, MIDI learn
 
         if (gallery_snapshot.isNotEmpty()) {
             const auto file = juce::File::getCurrentWorkingDirectory().getChildFile(gallery_snapshot);
@@ -432,6 +453,10 @@ public:
     void shutdown() override
     {
         save_settings();
+        if (main_window_ != nullptr) {
+            main_window_->content().detach_inputs();
+        }
+        settings_window_.reset();
         inputs_.reset();      // stops the sources (key listener, MIDI callback) and releases held notes
         keyboard_ = nullptr;
         if (view_model_ != nullptr) {
@@ -487,6 +512,45 @@ private:
         return std::move(*result.mapping);
     }
 
+    void install_utility_tap()
+    {
+        view_model_->set_event_tap([this](const engine::Event& e) {
+            if (utility_window_ != nullptr) {
+                utility_window_->content().handle_event(e);
+            }
+        });
+    }
+
+    // The utility window from the set menu (issue #79): opened once, then shown.
+    void open_utility()
+    {
+        if (utility_window_ == nullptr) {
+            utility_window_ = std::make_unique<UtilityWindow>(getApplicationName(), *engine_, *adapter_, *inputs_,
+                                                              library_.get(), recent_.get(), clips_.get(), false);
+            install_utility_tap();
+            (void)inputs_->add_source("keyboard-utility");
+            log("utility window shown from the set menu");
+        }
+        utility_window_->setVisible(true);
+        utility_window_->toFront(true);
+    }
+
+    // SETTINGS from the set menu (issue #79): the device, MIDI inputs, cue pair.
+    void open_settings()
+    {
+        if (settings_window_ == nullptr) {
+            settings_window_ = std::make_unique<SettingsWindow>(getApplicationName(), *adapter_);
+            settings_window_->on_close = [this] {
+                if (main_window_ != nullptr) {
+                    main_window_->toFront(true);
+                    main_window_->content().grabKeyboardFocus();
+                }
+            };
+        }
+        settings_window_->setVisible(true);
+        settings_window_->toFront(true);
+    }
+
     // A synthetic press of key H through the keyboard source's own path
     // (mapping included), for smoke runs.
     void press_test_key(bool down)
@@ -506,6 +570,9 @@ private:
             log("open failed: " + error);
         }
         log((adapter_->status().open ? "device opened at " : "opening ended at ") + since_start());
+        if (!adapter_->status().open && main_window_ != nullptr) {
+            main_window_->content().post_message("NO AUDIO DEVICE: SETTINGS IN THE LOGO MENU", ui::MessageKind::failure);
+        }
         juce::StringArray midi_inputs;
         for (const auto& info : juce::MidiInput::getAvailableDevices()) {
             midi_inputs.add(info.name
@@ -516,6 +583,14 @@ private:
 
     void device_changed()
     {
+        const auto status = adapter_->status();
+        // A device lost or a driver error: one red line in the bar (issue #79).
+        if (status.problem != last_problem_) {
+            last_problem_ = status.problem;
+            if (status.problem.isNotEmpty() && main_window_ != nullptr) {
+                main_window_->content().post_message("AUDIO: " + status.problem, ui::MessageKind::failure);
+            }
+        }
         const juce::String now = describe(adapter_->status());
         if (now != last_logged_status_) {
             log(now);
@@ -554,7 +629,10 @@ private:
              << " view_model_events=" << static_cast<juce::int64>(s.events)
              << " cpu_last=" << juce::String(100.0 * s.cpu.last, 2) << "% cpu_worst_1s="
              << juce::String(100.0 * s.cpu.worst, 2) << "% voices=" << static_cast<int>(s.cpu.voices)
-             << " dropped_events=" << static_cast<juce::int64>(engine_->dropped_events());
+             << " dropped_events=" << static_cast<juce::int64>(engine_->dropped_events())
+             << " cpu_level=" << static_cast<int>(s.cpu.monitor.level()) << " overruns="
+             << static_cast<juce::int64>(s.cpu.overruns) << " xruns="
+             << (s.cpu.xruns_reported ? juce::String(static_cast<juce::int64>(s.cpu.xruns)) : juce::String("n/a"));
         if (utility_window_ != nullptr) {
             const auto& r = utility_window_->content().readout();
             juce::String levels;
@@ -598,9 +676,12 @@ private:
     std::unique_ptr<FrameWindow> main_window_;
     std::unique_ptr<UtilityWindow> utility_window_;   // --utility only
     std::unique_ptr<GalleryWindow> gallery_window_;   // --gallery only
+    std::unique_ptr<SettingsWindow> settings_window_; // the set menu's SETTINGS (issue #79)
+    double xrun_poll_ms_ = 0.0;
     std::unique_ptr<platform::InputManager> inputs_; // destroyed first (see shutdown)
     platform::InputSource* keyboard_ = nullptr;      // owned by inputs_
     juce::String last_logged_status_;
+    juce::String last_problem_;
 };
 
 } // namespace

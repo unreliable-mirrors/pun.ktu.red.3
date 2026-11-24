@@ -165,6 +165,9 @@ public:
     [[nodiscard]] const std::vector<OpenAttempt>& attempts() const noexcept { return attempts_; }
 
     [[nodiscard]] DeviceStatus status() const;
+    // Message thread, cheap (issue #79): the open device's xrun count, or -1
+    // when no device is open or its driver does not report them.
+    [[nodiscard]] int xrun_count() const;
 
     // Call periodically (the UI timer). Picks up driver errors and detects
     // a stalled stream. `now_ms`: any monotonic clock in milliseconds.
