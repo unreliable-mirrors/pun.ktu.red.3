@@ -1,0 +1,249 @@
+#pragma once
+
+// The CLIP BAR block (issue #85; ADR 0056, 0062-0075): the bottom row's
+// CONTEXT on a track with a sound, in the track's colour.
+//
+// - The clip panel: the name (a tap launches the clip on the selected track
+//   at its quantize, or stops it there; a pending launch blinks), the info
+//   lines (who uses it, a copy's original, a clip kept from the track
+//   before), SHARE (COPY / LINKED), LAUNCH Q (GLOBAL, BAR, BEAT, NOW), NEW,
+//   KEEP and RECENT ▲ (RECENT CLIPS opens upward over the column).
+// - The grid (220, 400): a header of tools (ROWS, ▲ ▼, ◀ BAR n/N ▶ with
+//   FOLLOW, STEP, LENGTH, ×2, SHIFT ◀ ▶, TRANS −1 +1, CLEAR ALL in two taps,
+//   HEIGHT), a ruler, rows of step cells (tap toggles, Shift+tap an accent;
+//   a drag decides in 8 px: sideways the length, up or down the velocity)
+//   with the playhead, the notes sounding now, heard notes dashed, and at
+//   400 the velocity lane.
+// - The right panel: ● REC (the armed look, the double frame while
+//   recording), + ADD LAST (dashed, with what it would add), the undo line,
+//   ODUB / REPL, INPUT Q, UNDO, REDO, and at 400 the LANE switch.
+// - 64: the name, one overview lane of the whole clip (a tap unfolds to
+//   220), ● REC, + ADD LAST and HEIGHT.
+// - MIDI learn: every tile is an app action following the selected track
+//   (ui::ClipBarAction); while learning a tap picks one and the tags show.
+// No part takes keyboard focus (Control, 0102). The logic is in
+// pun/ui/clip_bar.hpp, unit tested; edits go through the view model.
+
+#include "Controls.h"
+
+#include <pun/engine/input_mapping.hpp>
+#include <pun/platform/clip_library.hpp>
+#include <pun/ui/clip_bar.hpp>
+#include <pun/ui/top_bar.hpp>
+#include <pun/ui/view_model.hpp>
+
+#include <juce_gui_basics/juce_gui_basics.h>
+
+#include <array>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <vector>
+
+namespace pun::app {
+
+class ClipBarComponent;
+
+// One part of the bar, painted by the bar; repainted only when its look
+// changes.
+class ClipPart final : public Control {
+public:
+    enum class Kind {
+        name, info, share, launch_q, new_clip, keep, recent, header, ruler, rec, add_last, undo_line, mode, input_q,
+        undo, redo, lane_toggle, height, overview,
+        grid, lane, // the rows and the lane: one part each, painting their elements
+        label, cell, lane_label, lane_cell, hint // elements of grid and lane (not parts)
+    };
+    ClipPart(ClipBarComponent& owner, Kind kind, int index = 0, int row = 0);
+    void paint(juce::Graphics& g) override;
+    void set_look(const juce::String& look); // repaints only on a change
+    [[nodiscard]] Kind kind() const noexcept { return kind_; }
+    [[nodiscard]] int index() const noexcept { return index_; }
+    [[nodiscard]] int row() const noexcept { return row_; }
+    [[nodiscard]] const juce::String& look() const noexcept { return look_; }
+
+private:
+    void pointer_down(const juce::MouseEvent& e) override;
+    void pointer_drag(const juce::MouseEvent& e) override;
+    void pointer_up(const juce::MouseEvent& e, ui::PressGesture::Release release) override;
+    ClipBarComponent& owner_;
+    Kind kind_;
+    int index_;
+    int row_;
+    juce::String look_;
+};
+
+// RECENT CLIPS (0043, 0073): opens upward over the column; 56 px rows,
+// newest first; a tap loads the clip onto the selected track.
+class RecentClipsOverlay final : public juce::Component {
+public:
+    RecentClipsOverlay();
+    void set_rows(std::vector<ui::RecentClipRow> rows);
+    [[nodiscard]] const std::vector<ui::RecentClipRow>& rows() const noexcept { return rows_; }
+    void set_highlight(std::size_t row);
+    [[nodiscard]] std::size_t highlight() const noexcept { return highlight_; }
+    void set_colour(juce::Colour colour);
+    void set_status(const juce::String& status, bool error);
+    void paint(juce::Graphics& g) override;
+    void resized() override;
+    void mouseUp(const juce::MouseEvent& e) override;
+    void mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override;
+    std::function<void(std::size_t row)> on_pick;
+    std::function<void()> on_close;
+
+private:
+    std::vector<ui::RecentClipRow> rows_;
+    std::size_t highlight_ = 0;
+    juce::Colour colour_;
+    juce::String status_;
+    bool error_ = false;
+    ui::RecentClipsLayout layout_;
+};
+
+class ClipBarComponent final : public juce::Component {
+public:
+    explicit ClipBarComponent(ui::ViewModel& model);
+    ~ClipBarComponent() override;
+
+    void set_learn(ui::LearnSession* learn) noexcept { learn_ = learn; }
+    void set_mapping(const engine::Mapping* mapping);
+    // KEEP and RECENT CLIPS (the clip library's thread). Not owned.
+    void set_library(platform::ClipLibrary* library);
+    // The selected track's colour (the bar is in it) and how a track is
+    // named on screen (T01, as the TRACKS row numbers it).
+    void set_colour(juce::Colour colour);
+    std::function<juce::String(std::size_t engine_track)> track_label;
+    // The bottom row's height now (the frame owns it: ui::ClipBarHeight).
+    void set_height(ui::BottomHeight height);
+    [[nodiscard]] ui::BottomHeight height() const noexcept { return height_; }
+    // The HEIGHT tile, and a tap on the folded lane (unfold to 220).
+    std::function<void()> on_height;
+    std::function<void()> on_unfold;
+    // The notes held at the input now (+ ROW takes the next one).
+    void set_keys(std::vector<std::uint8_t> held);
+    std::function<void(const juce::String&, ui::MessageKind)> post_message;
+
+    // Once per frame, after the view model's update.
+    void tick(std::uint32_t dirty, double now_ms);
+    // A learned MIDI control: acts on the press.
+    void perform(ui::ClipBarAction action, bool pressed);
+    // Keys while the bar shows: Ctrl+Z undo, Ctrl+Y / Ctrl+Shift+Z redo.
+    bool key_pressed(const juce::KeyPress& key);
+
+    [[nodiscard]] RecentClipsOverlay& recent() noexcept { return recent_; }
+    [[nodiscard]] bool recent_open() const noexcept { return recent_open_; }
+    std::function<void()> on_recent_changed; // opened or closed: the frame places it
+    void open_recent(bool open);
+
+    [[nodiscard]] const ui::ClipBarLayout& bar_layout() const noexcept { return layout_; }
+    [[nodiscard]] const ui::ClipBarUi& bar_ui() const noexcept { return ui_; }
+    [[nodiscard]] ClipPart* part(ClipPart::Kind kind, int index = 0, int row = 0) noexcept;
+    [[nodiscard]] const std::vector<ui::ClipRow>& rows() const noexcept { return rows_; }
+
+    // Debug (--demo-clip-bar): the demo's own pieces (heard notes, RECENT
+    // CLIPS rows) and a few edits to undo.
+    void show_demo(const ui::ClipBarDemo& demo);
+
+    void paint(juce::Graphics& g) override;
+    void paintOverChildren(juce::Graphics& g) override;
+    void resized() override;
+    void mouseDown(const juce::MouseEvent& e) override;
+    void mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override;
+
+    // ClipPart's callbacks.
+    void paint_part(juce::Graphics& g, const ClipPart& part) const;
+    void part_down(const ClipPart& part, const juce::MouseEvent& e);
+    void part_drag(const ClipPart& part, const juce::MouseEvent& e);
+    void part_up(const ClipPart& part, const juce::MouseEvent& e, ui::PressGesture::Release release);
+
+    [[nodiscard]] bool learning() const noexcept { return learn_ != nullptr && learn_->on(); }
+
+private:
+    [[nodiscard]] const ui::ViewModel::ClipBarView& view() const noexcept { return model_.clip_bar(); }
+    [[nodiscard]] const engine::ClipContents* contents() const noexcept;
+    [[nodiscard]] const std::vector<engine::ClipNote>& heard() const noexcept;
+    void apply_layout();
+    void refresh(double now_ms);
+    void act(ui::ClipBarAction action);
+    bool edit(const engine::ClipEdit& e, bool continues = false); // true: the clip changed
+    void edit_contents(engine::ClipContents c, const std::string& label);
+    void report(const engine::ClipEditResult& r, const std::string& label, bool continues);
+    void message(const juce::String& text, bool error = false);
+    void rec_press();
+    void add_last_press();
+    void keep_clip();
+    void load_recent(std::size_t row);
+    void poll_library();
+    void apply_learn_mode();
+    [[nodiscard]] juce::String learn_tag(std::string_view action) const;
+    [[nodiscard]] std::optional<ui::ClipBarAction> action_of(const ClipPart& part) const;
+    [[nodiscard]] juce::String look_of(const ClipPart& part, double now_ms) const;
+    [[nodiscard]] std::optional<std::uint32_t> playhead() const;
+    [[nodiscard]] bool row_sounding(std::uint8_t pitch) const;
+    [[nodiscard]] juce::String tracks_line() const;
+
+    ui::ViewModel& model_;
+    ui::ClipBarUi ui_;
+    ui::ClipBarLayout layout_;
+    ui::BottomHeight height_ = ui::BottomHeight::normal;
+    ui::LearnSession* learn_ = nullptr;
+    const engine::Mapping* mapping_ = nullptr;
+    platform::ClipLibrary* library_ = nullptr;
+    std::uint64_t library_revision_ = ~0ull;
+    std::vector<platform::RecentClip> library_entries_;
+    std::uint64_t load_serial_ = 0;
+    juce::Colour colour_;
+    std::vector<std::uint8_t> keys_;
+    double now_ms_ = 0.0;
+    std::int64_t blink_phase_ = -1;
+    bool was_timed_ = false;
+
+    // What the parts show (computed in refresh()).
+    std::vector<ui::ClipRow> rows_;
+    std::vector<std::vector<ui::StepLook>> cells_; // per visible row
+    std::vector<std::uint8_t> overview_;
+    std::vector<std::uint8_t> lane_;               // velocities of the lane row on the page
+    std::uint8_t lane_pitch_ = 60;
+    bool lane_has_row_ = false;
+    double added_until_ms_ = 0.0;                  // + ADD LAST's ADDED flash
+    juce::String added_text_;
+
+    // A drag on a cell or the lane.
+    ui::CellDrag drag_;
+    int drag_column_ = 0;
+
+    std::vector<std::unique_ptr<ClipPart>> parts_;
+    std::array<ClipPart*, ui::clip_header_tiles> header_{};
+    ClipPart* grid_ = nullptr;
+    ClipPart* lane_part_ = nullptr;
+    // The looks of the grid's and the lane's elements: a change repaints that
+    // element only.
+    std::array<std::array<juce::String, ui::clip_bar::max_cells>, ui::clip_bar::max_rows> cell_looks_;
+    std::array<juce::String, ui::clip_bar::max_rows> label_looks_;
+    std::array<juce::String, ui::clip_bar::max_cells> lane_looks_;
+    juce::String lane_label_look_;
+    juce::String hint_look_;
+    juce::Rectangle<int> hint_rect_; // in the grid part (empty: none)
+    // The element a press on the grid or the lane is on.
+    struct Element {
+        ClipPart::Kind kind = ClipPart::Kind::cell;
+        int index = 0;
+        int row = 0;
+    };
+    std::optional<Element> pressed_;
+    [[nodiscard]] std::optional<Element> element_at(const ClipPart& part, juce::Point<int> at) const;
+    void paint_element(juce::Graphics& g, ClipPart::Kind kind, int index, int row, juce::Rectangle<int> r) const;
+    [[nodiscard]] juce::String element_look(ClipPart::Kind kind, int index, int row, double now_ms) const;
+    [[nodiscard]] juce::Rectangle<int> element_rect(ClipPart::Kind kind, int index, int row) const; // in its part
+    void element_down(const Element& el);
+    void element_drag(const Element& el, const juce::MouseEvent& e);
+    void element_up(const Element& el, const juce::MouseEvent& e, ui::PressGesture::Release release);
+    RecentClipsOverlay recent_;
+    bool recent_open_ = false;
+    std::optional<ui::ClipBarDemo> demo_;
+    juce::String learn_key_;
+    std::size_t laid_cells_ = 0;
+    bool laid_lane_ = true;
+};
+
+} // namespace pun::app

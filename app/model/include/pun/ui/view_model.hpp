@@ -11,7 +11,12 @@
 // events (the utility window, `--utility`) get each drained event through
 // the event tap, in order, during update().
 
+#include <pun/engine/add_last.hpp>
+#include <pun/engine/clip.hpp>
+#include <pun/engine/clip_edit.hpp>
 #include <pun/engine/command.hpp>
+#include <pun/engine/engine.hpp>
+#include <pun/engine/record.hpp>
 #include <pun/engine/event.hpp>
 #include <pun/engine/midi_fx.hpp>
 #include <pun/engine/project_snapshot.hpp>
@@ -158,6 +163,69 @@ public:
     bool set_midi_fx_param(std::size_t track, std::size_t slot, std::size_t index, float value);
     bool set_midi_fx_bypass(std::size_t track, bool on);
 
+    // Issue #85 (the CLIP BAR, ADR 0056): the clip the bar shows for the
+    // selected track and what goes with it, polled every update() (the
+    // track's clip through its seqlock, the store's current version, the
+    // history's counts, REC's phase; the uses four times a second and on a
+    // change, the notes heard ten times a second); dirty_clip_bar when any
+    // of it changes.
+    //   - The clip: the track's current one (playing, else waiting; a launch
+    //     sent but not yet taken counts). A track with none keeps the clip
+    //     shown before (it stays with you when you change track: `kept`);
+    //     an edit of it then goes into a copy (0075) the bar follows.
+    //   - `heard`: what + ADD LAST would add now (its window and placement,
+    //     0068), less what the clip has: the dashed cells.
+    // ViewModel::update() also runs Engine::update_recording() (● REC's
+    // passes go into their clips as they loop); finished_passes() gives
+    // the passes the last update() finished.
+    struct ClipBarView {
+        std::size_t track = ~std::size_t{0};
+        engine::TrackClip on_track;           // the track's clip (with repoints in flight)
+        engine::ClipId clip = engine::no_clip; // the clip shown
+        bool kept = false;                    // not on this track: it stayed from the track before
+        std::shared_ptr<const engine::Clip> shown;
+        engine::ClipUsage usage;
+        std::size_t undo = 0;                 // steps in the clip's history (0072)
+        std::size_t redo = 0;
+        bool locked = false;                  // a REC pass is armed or recording into it: edits refused
+        engine::RecStatus rec;                // the track's REC phase
+        std::vector<engine::ClipNote> heard;  // played in the last clip length, not in the clip (clip ticks)
+    };
+    [[nodiscard]] const ClipBarView& clip_bar() const noexcept { return clip_bar_; }
+    [[nodiscard]] const std::vector<engine::RecordResult>& finished_passes() const noexcept { return passes_; }
+    // Edits of the shown clip from the selected track (a copy when it is
+    // used elsewhere and not LINKED; the bar follows the result's clip).
+    engine::ClipEditResult edit_clip(const engine::ClipEdit& edit, bool continues_gesture = false);
+    engine::ClipEditResult edit_clip_contents(engine::ClipContents contents, bool continues_gesture = false);
+    engine::ClipEditResult undo_clip();
+    engine::ClipEditResult redo_clip();
+    // + ADD LAST on the selected track; a clip it makes is launched there
+    // (at the project's quantize).
+    engine::AddLastResult add_last();
+    // ● REC on the selected track (options for the press that arms).
+    bool press_rec(const engine::RecordOptions& options);
+    // The shown clip launched on the selected track at its quantize (0065),
+    // or the track's clip stopped at it.
+    bool launch_clip();
+    bool stop_clip();
+    // NEW: an empty clip (1 bar, 1/16) launched on the selected track; a
+    // RECENT CLIPS load: `contents` as a new clip, launched. The id (no_clip:
+    // refused).
+    engine::ClipId new_clip();
+    engine::ClipId add_clip(engine::ClipContents contents);
+    bool set_clip_linked(bool linked);
+    // A clip launched on any track at its quantize (a second use: the
+    // CLIP BAR's demo; scenes later).
+    bool launch_clip_on(std::size_t track, engine::ClipId clip);
+    // Any clip's current version (nullptr: none), e.g. a copy's original.
+    [[nodiscard]] std::shared_ptr<const engine::Clip> clip(engine::ClipId id) const;
+
+    // Debug (--demo-clip-bar): changes the track's clip and the clip's uses
+    // as polled (each call gets one of them), to show a launched clip and
+    // its uses without an audio device taking the launches.
+    using ClipBarOverlay = std::function<void(engine::TrackClip* on_track, engine::ClipUsage* usage)>;
+    void set_clip_bar_overlay(ClipBarOverlay overlay) { clip_bar_overlay_ = std::move(overlay); }
+
     // Debug (--demo-tracks): runs after every update() on the state, to show
     // the row's states without a set to play.
     using StateOverlay = std::function<void(ViewState& state, double now_ms)>;
@@ -179,6 +247,19 @@ private:
     void midi_fx_changed(std::size_t track);
     void pack_midi_fx(std::size_t track);
     MidiFxView midi_fx_;
+    // The CLIP BAR's clip (issue #85).
+    std::uint32_t poll_clip_bar(double now_ms, bool force);
+    void after_clip_edit(const engine::ClipEditResult& result);
+    void launched(engine::ClipId clip, double now_ms);
+    ClipBarView clip_bar_;
+    ClipBarOverlay clip_bar_overlay_;
+    std::vector<engine::RecordResult> passes_;
+    double usage_poll_ms_ = -1.0;
+    double heard_poll_ms_ = -1.0;
+    // A launch sent but not yet taken by the audio thread: shown meanwhile.
+    std::size_t launched_track_ = ~std::size_t{0};
+    engine::ClipId launched_clip_ = engine::no_clip;
+    double launched_ms_ = 0.0;
 
     engine::Engine& engine_;
     CommandSink send_;

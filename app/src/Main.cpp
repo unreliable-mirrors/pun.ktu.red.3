@@ -31,6 +31,8 @@
 //                        controls' page n, e.g. ab-p2), playheads in the view state
 //   --demo-midi-fx=<s>   debug: a MIDI FX chain on the selected track (engine state) in a state of the row
 //                        (empty, n1-n4, arp, chord, armed, offset, off, bypass, latch, edit, add, replace)
+//   --demo-clip-bar=<s>  debug: a sound and a clip on the selected track in a CLIP BAR state (steps, empty,
+//                        playing, armed, rec, linked, copy, recent, undo, heard; issue #85)
 //   --snapshot=<file>    1.5 s after start, render the frame into a PNG
 //   --measure-frames=<s> 2 s after start, time the frame loop for s seconds repainting what
 //                        changed, then s seconds repainting everything; logged
@@ -355,6 +357,12 @@ public:
                 log("--demo-shape: unknown state \"" + args.getValueForOption("--demo-shape") + "\"");
             }
         }
+        if (args.containsOption("--demo-clip-bar")) { // issue #85
+            frame_options.demo_clip_bar = ui::parse_clip_bar_demo(args.getValueForOption("--demo-clip-bar").toStdString());
+            if (!frame_options.demo_clip_bar) {
+                log("--demo-clip-bar: unknown state \"" + args.getValueForOption("--demo-clip-bar") + "\"");
+            }
+        }
         if (args.containsOption("--demo-midi-fx")) { // issue #84
             frame_options.demo_midi_fx = ui::parse_midi_fx_demo(args.getValueForOption("--demo-midi-fx").toStdString());
             if (!frame_options.demo_midi_fx) {
@@ -435,6 +443,7 @@ public:
         main_window_->content().attach_inputs(*inputs_, mapping_file); // KEYS, learned controls, MIDI learn
         // SOUND IN (issue #81): takes, RECENT SOUNDS and files load into the selected track.
         main_window_->content().attach_sounds(*engine_, library_.get(), recent_.get());
+        main_window_->content().attach_clips(clips_.get()); // KEEP and RECENT CLIPS in the CLIP BAR (#85)
 
         if (gallery_snapshot.isNotEmpty()) {
             const auto file = juce::File::getCurrentWorkingDirectory().getChildFile(gallery_snapshot);
@@ -511,6 +520,7 @@ public:
         if (main_window_ != nullptr) {
             main_window_->content().detach_inputs();
             main_window_->content().detach_sounds();
+            main_window_->content().attach_clips(nullptr);
         }
         settings_window_.reset();
         inputs_.reset();      // stops the sources (key listener, MIDI callback) and releases held notes

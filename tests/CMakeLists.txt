@@ -191,6 +191,8 @@ if(TARGET ui_model AND TARGET ui_controls)
     # Issue #77: also the control primitives (ui_controls, with JUCE), clicked
     # in a real window with the platform's keyboard source listening.
     add_executable(tests_app_fast
+        fast/clip_bar_test.cpp
+        fast/clip_bar_ui_test.cpp
         fast/controls_test.cpp
         fast/controls_ui_test.cpp
         fast/frame_layout_test.cpp

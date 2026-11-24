@@ -176,6 +176,7 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
       right_visuals_("VISUALS OUT", theme::lavender, true),
       tracks_row_(model),
       midi_fx_row_(model),
+      clip_bar_(model),
       sound_in_(model),
       loader_(model, sound_in_.sound_in()),
       stop_row_("STOP ROW", theme::green),
@@ -185,10 +186,12 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
     setOpaque(true);
     setWantsKeyboardFocus(true);
     for (auto* c : std::initializer_list<juce::Component*>{&top_bar_, &fullscreen_visuals_, &left_visuals_, &right_visuals_, &tracks_row_,
-                                                          &midi_fx_row_, &midi_fx_row_.detail(), &sound_in_, &recent_, &stop_row_,
+                                                          &midi_fx_row_, &midi_fx_row_.detail(), &sound_in_, &recent_, &clip_bar_, &stop_row_,
                                                           &scene_grid_, &bottom_content_, &switcher_tiles_}) {
         addAndMakeVisible(*c);
     }
+    addChildComponent(clip_bar_.recent()); // RECENT CLIPS opens over the column (issue #85)
+    bottom_.set(options_.bottom);
     switcher_tiles_.setOpaque(true);
     fullscreen_visuals_.set_detail("F11, ESC OR VIS GOES BACK");
     top_bar_.on_toggle_view = [this] { toggle_view(); };
@@ -265,6 +268,56 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
         midi_fx_row_.set_keys(d.keys);
         midi_fx_row_.show_demo(d);
     }
+    // The CLIP BAR (issue #85): MIDI learn is the bar's session, messages go
+    // to the bar's slot, the HEIGHT tile and RECENT CLIPS lay the frame out.
+    clip_bar_.set_learn(&top_bar_.learn());
+    clip_bar_.post_message = [this](const juce::String& text, ui::MessageKind kind) { post_message(text, kind); };
+    clip_bar_.track_label = [this](std::size_t t) { return track_label(t); };
+    clip_bar_.on_height = [this] {
+        bottom_.next();
+        apply_layout();
+    };
+    clip_bar_.on_unfold = [this] {
+        bottom_.set(ui::BottomHeight::normal);
+        apply_layout();
+    };
+    clip_bar_.on_recent_changed = [this] { apply_layout(); };
+    // --demo-clip-bar: a sound and a clip on the selected track (engine
+    // state); its edits (copy, undo) once the launches have landed.
+    std::optional<engine::ClipId> demo_clip;
+    engine::ClipContents demo_contents;
+    if (options_.demo_clip_bar) {
+        const auto& d = *options_.demo_clip_bar;
+        const auto sel = model_.state().selected;
+        (void)model_.publish_zone(sel, ui::demo_shape_zone(ui::ShapeDemo{}, 48000.0));
+        if (d.empty) {
+            demo_contents.bars = 1;
+            demo_contents.name = "CLIP_013";
+        } else {
+            demo_contents = ui::demo_clip_contents();
+            demo_contents.name = d.copy ? "CLIP_012B" : "CLIP_012";
+        }
+        demo_clip = model_.add_clip(demo_contents);
+        if (d.linked) {
+            (void)model_.launch_clip_on(sel + 1, *demo_clip); // a second use
+            (void)model_.set_clip_linked(true);
+        }
+        // The launches land when the audio thread takes them; without a
+        // device (snapshots) the demo shows them as landed, with its uses.
+        model_.set_clip_bar_overlay([sel, id = *demo_clip, linked = d.linked](engine::TrackClip* t, engine::ClipUsage* u) {
+            if (t != nullptr && t->current() == engine::no_clip) {
+                t->pending = id;
+            }
+            if (u != nullptr && u->tracks.empty()) {
+                u->tracks.push_back(static_cast<std::uint32_t>(sel));
+                if (linked) {
+                    u->tracks.push_back(static_cast<std::uint32_t>(sel + 1));
+                    u->linked = true;
+                }
+            }
+        });
+        demo_clip_at_ms_ = now_ms() + 900.0;
+    }
     // --demo-shape (issue #82): a generated sound published to the selected
     // track (real engine state: it is shaped and its key found), playheads
     // in the view state.
@@ -276,9 +329,14 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
         sound_in_.shape().controls().set_page(options_.demo_shape->page); // "-p<n>" (issue #83)
     }
     const bool demo_steps = options_.demo_midi_fx && options_.demo_midi_fx->steps;
-    if (options_.demo_tracks || options_.demo_sound_in || options_.demo_shape || demo_steps) {
+    if (options_.demo_tracks || options_.demo_sound_in || options_.demo_shape || demo_steps || options_.demo_clip_bar) {
         model_.set_state_overlay([tracks = options_.demo_tracks, sound = options_.demo_sound_in,
-                                  shape = options_.demo_shape, demo_zone, demo_steps](ui::ViewState& state, double now) {
+                                  shape = options_.demo_shape, demo_zone, demo_steps, clip_demo = options_.demo_clip_bar,
+                                  demo_clip, demo_contents](ui::ViewState& state, double now) {
+            if (clip_demo && demo_clip) {
+                state.tracks[state.selected % ui::max_tracks].has_sound = true;
+                ui::demo_clip_bar_state(state, *clip_demo, demo_contents, *demo_clip, state.selected, now);
+            }
             if (demo_steps) {
                 ui::demo_midi_fx_steps(state, state.selected, now);
             }
@@ -364,16 +422,18 @@ void FrameComponent::apply_layout()
     o.height = getHeight();
     o.visuals = options_.visuals;
     o.view = options_.view;
-    o.bottom = options_.bottom;
+    o.bottom = bottom_.shown(); // the HEIGHT tile's, or 400 while REC (issue #85)
     o.midi_fx_detail = midi_fx_row_.detail_open();
     layout_ = ui::layout_frame(o);
+    clip_bar_.set_height(o.bottom);
 
     place(top_bar_, layout_.top_bar);
     if (options_.fullscreen) {
         // Full-screen visuals (0070, 0076): the visuals and the bar's strip.
         for (auto* c : std::initializer_list<juce::Component*>{&left_visuals_, &right_visuals_, &tracks_row_,
                                                               &midi_fx_row_, &midi_fx_row_.detail(), &sound_in_, &recent_,
-                                                              &stop_row_, &scene_grid_, &bottom_content_, &switcher_tiles_}) {
+                                                              &clip_bar_, &clip_bar_.recent(), &stop_row_, &scene_grid_,
+                                                              &bottom_content_, &switcher_tiles_}) {
             c->setVisible(false);
         }
         place(fullscreen_visuals_, {0, layout_.top_bar.h, o.width, o.height - layout_.top_bar.h});
@@ -389,7 +449,16 @@ void FrameComponent::apply_layout()
         place(scene_grid_, layout_.scene_grid);
         place(bottom_content_, layout_.bottom_content);
         place(recent_, layout_.bottom_content);
+        place(clip_bar_, layout_.bottom_content);
         place(switcher_tiles_, layout_.switcher);
+        // RECENT CLIPS (issue #85, 0056): opens upward from the bottom row
+        // over the column; nothing under it moves.
+        {
+            const auto& col = layout_.column;
+            const int top = layout_.tracks_row.empty() ? col.y : layout_.tracks_row.y;
+            const int h = std::min(layout_.bottom_row.y - top, 56 * 8);
+            clip_bar_.recent().setBounds(col.x, layout_.bottom_row.y - h, col.w, h);
+        }
         force_bottom_ = true; // update_blocks shows one of the two
     }
     update_blocks(~0u, now_ms());
@@ -431,6 +500,17 @@ bool FrameComponent::keyPressed(const juce::KeyPress& key)
     const bool learn_esc = key.getKeyCode() == juce::KeyPress::escapeKey && top_bar_.learn().on();
     if (!learn_esc && tracks_row_.key_pressed(key)) {
         return true;
+    }
+    // The CLIP BAR (issue #85): Ctrl+Z / Ctrl+Y undo and redo the clip; Esc
+    // closes RECENT CLIPS.
+    if (clip_bar_.isVisible()) {
+        if (!learn_esc && key.getKeyCode() == juce::KeyPress::escapeKey && clip_bar_.recent_open()) {
+            clip_bar_.open_recent(false);
+            return true;
+        }
+        if (clip_bar_.key_pressed(key)) {
+            return true;
+        }
     }
     if (mods.isCtrlDown() || mods.isAltDown() || mods.isCommandDown()) {
         return top_bar_.key_pressed(key); // Ctrl+L learn, Ctrl+S
@@ -517,6 +597,39 @@ void FrameComponent::tick()
         }
     }
     midi_fx_row_.tick(dirty, start);
+    // The CLIP BAR (issue #85): in the selected track's colour; + ROW takes
+    // the next key held; the bottom row grows to 400 while REC is armed or
+    // recording and folds back a bar after (0056).
+    {
+        const auto& s = model_.state();
+        const auto sel = s.selected;
+        if (const auto pos = tracks_row_.track_list().position_of(sel)) {
+            clip_bar_.set_colour(theme::track_colour(tracks_row_.track_list().colour_at(*pos)));
+        }
+        if (inputs_ != nullptr) {
+            std::vector<std::uint8_t> held;
+            for (const auto& chip : ui::keys_view(inputs_->mapper()).chips) {
+                held.push_back(chip.note);
+            }
+            clip_bar_.set_keys(std::move(held));
+        }
+        if (demo_clip_at_ms_ >= 0.0 && start >= demo_clip_at_ms_ && options_.demo_clip_bar) {
+            demo_clip_at_ms_ = -1.0;
+            clip_bar_.show_demo(*options_.demo_clip_bar);
+        }
+        const auto& t = s.tracks[sel % ui::max_tracks];
+        const auto before = bottom_.shown();
+        bottom_.update(situation_.has_sound && (t.rec_armed || t.recording),
+                       static_cast<std::uint64_t>(s.transport.bar) * std::max<std::uint32_t>(1, s.transport.beats_per_bar) +
+                           s.transport.beat,
+                       s.transport.beats_per_bar);
+        if (bottom_.shown() != before) {
+            apply_layout();
+        }
+        if (clip_bar_.isVisible()) {
+            clip_bar_.tick(dirty, start);
+        }
+    }
     sound_in_.tick(dirty, start);
     poll_recent();
     recent_.tick(start, juce::Time::currentTimeMillis());
@@ -648,12 +761,21 @@ void FrameComponent::update_blocks(std::uint32_t dirty, double now)
     }
     const bool recent = !options_.fullscreen && switcher_.shown() == ui::Tab::context &&
                         situation_.view == ui::View::instrument && (!situation_.has_sound || load_into_b_);
-    if (recent != recent_shown_ || force_bottom_) {
+    // On a track with a sound CONTEXT is the CLIP BAR (0048, 0056; issue #85).
+    const bool clip = !options_.fullscreen && switcher_.shown() == ui::Tab::context &&
+                      situation_.view == ui::View::instrument && situation_.has_sound && !load_into_b_;
+    if (recent != recent_shown_ || clip != clip_shown_ || force_bottom_) {
         recent_shown_ = recent;
+        clip_shown_ = clip;
         force_bottom_ = false;
         recent_.setVisible(recent && !layout_.bottom_content.empty());
-        bottom_content_.setVisible(!recent && !options_.fullscreen && !layout_.bottom_content.empty());
+        clip_bar_.setVisible(clip && !layout_.bottom_content.empty());
+        bottom_content_.setVisible(!recent && !clip && !options_.fullscreen && !layout_.bottom_content.empty());
+        if (!clip) {
+            clip_bar_.open_recent(false);
+        }
     }
+    clip_bar_.recent().setVisible(clip && clip_bar_.recent_open() && !options_.fullscreen);
 
     if (dirty == 0) {
         return;
@@ -706,6 +828,7 @@ void FrameComponent::attach_inputs(platform::InputManager& inputs, juce::File ma
     top_bar_.set_mapping(&inputs.mapper().mapping());
     tracks_row_.set_mapping(&inputs.mapper().mapping());
     midi_fx_row_.set_mapping(&inputs.mapper().mapping());
+    clip_bar_.set_mapping(&inputs.mapper().mapping());
     sound_in_.set_mapping(&inputs.mapper().mapping());
     recent_.set_mapping(&inputs.mapper().mapping());
     // Learned MIDI controls drive the bar and the TRACKS row (0070, 0052:
@@ -715,6 +838,8 @@ void FrameComponent::attach_inputs(platform::InputManager& inputs, juce::File ma
             tracks_row_.perform(*row, a.pressed);
         } else if (const auto sound = ui::parse_sound_action(a.name)) {
             sound_action(*sound, a.pressed); // SOUND IN and RECENT SOUNDS (issue #81)
+        } else if (const auto clip = ui::parse_clip_bar_action(a.name)) {
+            clip_bar_.perform(*clip, a.pressed); // the CLIP BAR, following the selected track (issue #85)
         } else if (const auto fx = ui::parse_midi_fx_action(a.name)) {
             midi_fx_row_.perform(*fx, a); // the MIDI FX row, following the selected track (issue #84)
         } else if (ui::parse_shape_action(a.name)) {
@@ -757,6 +882,7 @@ void FrameComponent::detach_inputs()
     top_bar_.set_mapping(nullptr);
     tracks_row_.set_mapping(nullptr);
     midi_fx_row_.set_mapping(nullptr);
+    clip_bar_.set_mapping(nullptr);
     sound_in_.set_mapping(nullptr);
     recent_.set_mapping(nullptr);
 }
@@ -783,6 +909,7 @@ void FrameComponent::apply_mapping(engine::Mapping mapping, const juce::String& 
     top_bar_.set_mapping(&inputs_->mapper().mapping());
     tracks_row_.set_mapping(&inputs_->mapper().mapping());
     midi_fx_row_.set_mapping(&inputs_->mapper().mapping());
+    clip_bar_.set_mapping(&inputs_->mapper().mapping());
     sound_in_.set_mapping(&inputs_->mapper().mapping());
     recent_.set_mapping(&inputs_->mapper().mapping());
     if (mapping_file_ == juce::File() || platform::save_mapping_file(inputs_->mapper().mapping(), mapping_file_)) {
@@ -807,6 +934,19 @@ void FrameComponent::attach_sounds(engine::Engine& engine, platform::TakeLibrary
     recent_sounds_ = recent;
     recent_revision_ = ~0ull;
     poll_recent();
+}
+
+void FrameComponent::attach_clips(platform::ClipLibrary* library)
+{
+    clip_bar_.set_library(library);
+}
+
+juce::String FrameComponent::track_label(std::size_t engine_track) const
+{
+    // As the TRACKS row numbers it (its position), else the engine's.
+    const auto& list = tracks_row_.track_list();
+    const auto pos = list.position_of(engine_track);
+    return "T" + juce::String(ui::track_number(pos ? *pos : engine_track));
 }
 
 void FrameComponent::detach_sounds()

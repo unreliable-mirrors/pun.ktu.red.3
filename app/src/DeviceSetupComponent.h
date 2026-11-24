@@ -439,6 +439,7 @@ private:
     juce::Label rec_readout_;
     std::array<std::uint32_t, EngineReadout::max_tracks> rec_beats_left_{}; // from rec_armed events
     juce::String rec_last_; // the last pass
+    std::uint32_t rec_last_pass_ = 0; // its pass number (issue #85: the view model runs update_recording)
 
     // A minimal step grid of the selected track's current clip (else the test
     // clip), with undo / redo (issue #37).

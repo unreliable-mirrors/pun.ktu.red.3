@@ -2548,11 +2548,10 @@ void DeviceSetupComponent::apply_tempo()
 
 void DeviceSetupComponent::update_rec_text()
 {
-    // ● REC (issue #36): the pass's notes go into the clip as it loops.
-    for (const engine::RecordResult& r : engine_.update_recording()) {
-        if (r.track != instrument_) {
-            continue;
-        }
+    // ● REC (issue #36): the pass's notes go into the clip as it loops. The
+    // view model runs update_recording() (issue #85); the last pass is read here.
+    if (const engine::RecordResult r = engine_.last_record(instrument_); r.pass != 0 && r.pass != rec_last_pass_) {
+        rec_last_pass_ = r.pass;
         const auto clip = engine_.clip_store().get(r.clip);
         const juce::String name = clip ? juce::String(clip->name()) : juce::String("no clip");
         if (!r.started) {

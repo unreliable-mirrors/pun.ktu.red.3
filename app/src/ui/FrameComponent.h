@@ -16,6 +16,7 @@
 // - Diagnostics: measure_frames() times the frame loop; save_snapshot()
 //   renders the frame to a PNG.
 
+#include "ClipBar.h"
 #include "MidiFxRow.h"
 #include "SoundIn.h"
 #include "SoundLoader.h"
@@ -100,6 +101,9 @@ public:
         // debug: a MIDI FX chain on the selected track, a detail or a strip
         // open (--demo-midi-fx=<state>, issue #84)
         std::optional<ui::MidiFxDemo> demo_midi_fx;
+        // debug: a sound and a clip on the selected track in a CLIP BAR state
+        // (--demo-clip-bar=<state>, issue #85)
+        std::optional<ui::ClipBarDemo> demo_clip_bar;
     };
 
     FrameComponent(ui::ViewModel& model, Options options);
@@ -124,6 +128,10 @@ public:
     // the library. Not owned; detach_sounds() before they go.
     void attach_sounds(engine::Engine& engine, platform::TakeLibrary* library, platform::RecentSounds* recent);
     void detach_sounds();
+    // Issue #85: KEEP and RECENT CLIPS in the CLIP BAR (the clip library's
+    // thread). Not owned; nullptr before it goes.
+    void attach_clips(platform::ClipLibrary* library);
+    [[nodiscard]] ClipBarComponent& clip_bar() noexcept { return clip_bar_; }
     [[nodiscard]] SoundInComponent& sound_in() noexcept { return sound_in_; }
     [[nodiscard]] RecentSoundsComponent& recent_sounds() noexcept { return recent_; }
     // Loads into an engine track (a drop, a pick, OPEN FILE...).
@@ -214,6 +222,11 @@ private:
     BlockPlaceholder right_visuals_;
     TracksRowComponent tracks_row_;
     MidiFxRowComponent midi_fx_row_;
+    ClipBarComponent clip_bar_; // CONTEXT on a track with a sound (issue #85)
+    ui::ClipBarHeight bottom_;  // the bottom row's height: chosen, grown by REC (0056)
+    double demo_clip_at_ms_ = -1.0; // --demo-clip-bar: its edits wait for the launches to land
+    bool clip_shown_ = false;
+    [[nodiscard]] juce::String track_label(std::size_t engine_track) const;
     SoundInComponent sound_in_;
     RecentSoundsComponent recent_;
     SoundLoader loader_; // after sound_in_, whose SoundIn it reports to

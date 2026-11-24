@@ -44,6 +44,13 @@ struct TrackView {
     std::uint16_t step = 0;
     std::uint16_t steps = 0;
     std::uint8_t sounding = 0;          // clip notes sounding now
+    // Issue #85: the clip notes sounding now, by pitch (clip_note events; a
+    // stopped clip clears them): the CLIP BAR inverts their cells.
+    std::array<std::uint64_t, 2> clip_pitches{};
+    [[nodiscard]] bool clip_pitch_on(std::uint8_t pitch) const noexcept
+    {
+        return ((clip_pitches[pitch / 64] >> (pitch % 64)) & 1u) != 0;
+    }
     bool launch_pending = false;
     bool stop_pending = false;
     std::uint32_t pending_clip = 0;
@@ -218,6 +225,7 @@ enum Dirty : std::uint32_t {
     dirty_playheads = 1u << 8, // a new round of playheads (issue #82)
     dirty_shape = 1u << 9,     // the selected track's zone (issue #82; ViewModel::shape())
     dirty_midi_fx = 1u << 10,  // a MIDI FX chain or an arp's step (issue #84; ViewModel::midi_fx())
+    dirty_clip_bar = 1u << 11, // the CLIP BAR: its clip, usage, history, REC, heard notes, sounding pitches (issue #85)
 };
 
 // Folds one engine event into the state. Meter peaks take the larger of

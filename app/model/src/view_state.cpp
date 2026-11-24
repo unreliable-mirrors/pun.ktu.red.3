@@ -227,7 +227,19 @@ std::uint32_t fold_event(ViewState& state, const engine::Event& e) noexcept
         return dirty_tracks;
     }
     case engine::EventType::clip_note: {
-        return dirty_none; // `sounding` comes with clip_step
+        // `sounding` comes with clip_step; the pitches (issue #85) with each note.
+        const auto& n = e.payload.clip_note;
+        auto* t = track_of(state, n.track);
+        if (t == nullptr || n.pitch > 127) {
+            return dirty_none;
+        }
+        const std::uint64_t bit = std::uint64_t{1} << (n.pitch % 64);
+        if (n.on) {
+            t->clip_pitches[n.pitch / 64] |= bit;
+        } else {
+            t->clip_pitches[n.pitch / 64] &= ~bit;
+        }
+        return dirty_clip_bar;
     }
     case engine::EventType::clip_step: {
         const auto& s = e.payload.clip_step;
@@ -241,8 +253,10 @@ std::uint32_t fold_event(ViewState& state, const engine::Event& e) noexcept
         t->sounding = s.sounding;
         if (s.playing) {
             t->clip = s.clip;
+        } else {
+            t->clip_pitches = {}; // stopped: every note is off (0063)
         }
-        return dirty_tracks;
+        return dirty_tracks | dirty_clip_bar;
     }
     case engine::EventType::clip_launch: {
         const auto& l = e.payload.clip_launch;

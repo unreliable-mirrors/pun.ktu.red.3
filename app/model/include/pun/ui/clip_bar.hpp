@@ -1,0 +1,443 @@
+#pragma once
+
+// The CLIP BAR (issue #85, ADR 0056): the bottom row's CONTEXT on a track
+// with a sound. A step grid of the clip the selected track plays (or waits
+// to play), its clip panel and the ways in: + ADD LAST and ● REC. This file
+// is its plain part (no JUCE), unit tested; ClipBarComponent
+// (app/src/ui/ClipBar) draws it and the view model (ViewModel::clip_bar())
+// gives it the engine's clip and sends the edits.
+//
+// Heights (0056):
+//   64   one overview lane of every step of the whole clip (the loudest note
+//        per step, the playhead), the clip's name (a tap launches it), ● REC,
+//        + ADD LAST and the HEIGHT tile. A tap on the lane unfolds to 220.
+//   220  the clip panel, the header of tools, a ruler, 3 rows of 16 steps
+//        (12 for triplets), and REC / + ADD LAST with the undo line.
+//   400  5 rows and a velocity lane (6 rows with the lane off). The bar
+//        grows to 400 by itself while ● REC is armed or recording and folds
+//        back one bar after the pass ends (ClipBarHeight).
+//
+// Rows: USED (the clip's pitches and its + ROW rows, and pitches heard but
+// not in the clip yet, high to low, then a dashed + ROW), SCALE (the major
+// scale on sound A's root over two octaves: the engine has no scale yet) or
+// KEYS (chromatic, from the root's octave); ▲ ▼ scroll them.
+//
+// Message thread only.
+
+#include <pun/engine/clip.hpp>
+#include <pun/engine/clip_edit.hpp>
+#include <pun/engine/record.hpp>
+#include <pun/ui/controls.hpp>
+#include <pun/ui/frame_layout.hpp>
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <map>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace pun::ui {
+
+struct ViewState;
+
+namespace clip_bar {
+inline constexpr int pad = 4;
+inline constexpr int gap = 8;           // between the panels
+inline constexpr int tile_gap = 4;
+inline constexpr int header_height = 44;
+inline constexpr int ruler_height = 14;
+inline constexpr int row_height = 46;   // 0056: cells 66 x 46
+inline constexpr int row_gap = 4;
+inline constexpr int lane_height = 76;  // the velocity lane at 400
+inline constexpr int cell_max = 66;     // a 1/16 cell (0056)
+inline constexpr int triplet_cell_max = 88;
+inline constexpr int undo_line_height = 16;
+inline constexpr std::size_t max_rows = 6;
+inline constexpr std::size_t max_cells = 16;
+inline constexpr std::uint32_t max_undo_labels = 50; // the engine's history depth (0072)
+} // namespace clip_bar
+
+// Steps per page: 16, or 12 wider cells for the triplet step lengths (0056).
+[[nodiscard]] std::size_t cells_per_page(engine::StepLength step) noexcept;
+// Pages of the clip (at least 1) and the page holding `step`.
+[[nodiscard]] std::uint32_t page_count(const engine::ClipContents& contents) noexcept;
+[[nodiscard]] std::uint32_t page_of_step(engine::StepLength step, std::uint32_t clip_step) noexcept;
+
+// ---------------------------------------------------------------------------
+// Layout, in the bottom row's content rectangle (x and y from its corner).
+
+enum class ClipHeaderTile : std::uint8_t {
+    rows,        // USED / SCALE / KEYS
+    rows_up,     // ▲ scroll the rows
+    rows_down,   // ▼
+    page_prev,   // ◀
+    page,        // BAR 2/4 and FOLLOW (a tap toggles FOLLOW)
+    page_next,   // ▶
+    step,        // 1/16 ... (never moves a note)
+    length,      // bars
+    double_len,  // ×2
+    shift_left,  // SHIFT ◀
+    shift_right, // SHIFT ▶
+    trans_down,  // TRANS −1
+    trans_up,    // TRANS +1
+    clear_all,   // CLEAR ALL, then SURE ✓
+    height,      // 64 / 220 / 400
+};
+inline constexpr std::size_t clip_header_tiles = 15;
+
+struct ClipBarLayout {
+    BottomHeight height = BottomHeight::normal;
+    // The clip panel: the name block (a tap launches or stops the clip on
+    // the selected track), the info lines (usage, copy, launch), and its
+    // tiles: SHARE, LAUNCH Q / NEW, KEEP, RECENT ▲. At 64: the name only.
+    Rect name;
+    Rect info;
+    Rect share;
+    Rect launch_q;
+    Rect new_clip;
+    Rect keep;
+    Rect recent;
+    // The grid (220, 400).
+    Rect grid;                          // the whole grid area (header to the lane)
+    std::array<Rect, clip_header_tiles> header{};
+    Rect ruler;                         // the ruler's cells start at cells_x
+    std::size_t rows = 0;               // rows that fit
+    std::size_t cells = 16;             // steps per page
+    int label_x = 0;
+    int label_w = 0;
+    int cells_x = 0;                    // x of the first cell
+    int cell_w = 0;
+    int row_y = 0;                      // y of the first row
+    Rect lane;                          // the velocity lane (400 with the lane on); its cells line up with the grid's
+    // The right panel: ● REC and + ADD LAST, the undo line, ODUB / REPL and
+    // INPUT Q, UNDO and REDO, and at 400 the LANE tile. At 64: REC, + ADD
+    // LAST and HEIGHT beside the overview lane.
+    Rect rec;
+    Rect add_last;
+    Rect undo_line;
+    Rect mode;
+    Rect input_q;
+    Rect undo;
+    Rect redo;
+    Rect lane_toggle;
+    Rect height_tile;                   // at 64 (at 220 / 400 it is a header tile)
+    Rect overview;                      // at 64: every step of the clip in one lane
+
+    // x of cell `i` (0-based on the page): a wider gap before each beat.
+    [[nodiscard]] int cell_x(std::size_t i) const noexcept;
+    [[nodiscard]] Rect cell(std::size_t row, std::size_t i) const noexcept;
+    [[nodiscard]] Rect label(std::size_t row) const noexcept;
+    [[nodiscard]] Rect lane_cell(std::size_t i) const noexcept;
+    // The cell under a point: row and column (nullopt outside the cells).
+    [[nodiscard]] std::optional<std::pair<std::size_t, std::size_t>> cell_at(int x, int y) const noexcept;
+};
+
+// `width` x the height's content. `cells`: steps per page; `lane`: the
+// velocity lane at 400.
+[[nodiscard]] ClipBarLayout layout_clip_bar(int width, BottomHeight height, std::size_t cells = 16,
+                                            bool lane = true) noexcept;
+// The gap before cell i (0: none): beats wider than steps.
+[[nodiscard]] int cell_gap(std::size_t i, std::size_t cells, bool compact) noexcept;
+
+// ---------------------------------------------------------------------------
+// Rows
+
+enum class RowsMode : std::uint8_t { used, scale, keys };
+inline constexpr std::size_t rows_mode_count = 3;
+[[nodiscard]] std::string_view rows_mode_name(RowsMode mode) noexcept; // USED, SCALE, KEYS
+
+struct ClipRow {
+    std::uint8_t pitch = 60;
+    bool plus = false;   // the dashed + ROW (USED): takes the next key held
+    bool heard = false;  // USED: a pitch heard but not in the clip (its label dashed)
+    friend bool operator==(const ClipRow&, const ClipRow&) = default;
+};
+
+// Every row of the mode, high to low (+ ROW last in USED). `heard`: pitches
+// played in the last clip length, not in the clip. `root`: sound A's root.
+[[nodiscard]] std::vector<ClipRow> clip_rows(const engine::ClipContents& contents, RowsMode mode, std::uint8_t root,
+                                             const std::vector<engine::ClipNote>& heard);
+// The first row shown when a mode or clip is new: USED the top, SCALE the
+// top (two octaves fit nowhere), KEYS the root's octave's B.
+[[nodiscard]] std::size_t initial_row_offset(const std::vector<ClipRow>& rows, RowsMode mode,
+                                             std::uint8_t root) noexcept;
+
+// ---------------------------------------------------------------------------
+// Cells
+
+enum class StepKind : std::uint8_t {
+    off,
+    start,    // a note starts in this step
+    tie,      // a note started earlier still sounds (joined across the gap)
+    heard,    // played in the last clip length, not in the clip: dashed with □
+    past_end, // the clip is shorter than the page: dotted, no target
+};
+
+struct StepLook {
+    StepKind kind = StepKind::off;
+    std::uint8_t velocity = 0;
+    bool accent = false;
+    bool on_grid = true;
+    bool playhead = false;  // the step playing: a green outline
+    bool sounding = false;  // its note sounds now: inverted with its name
+    bool dashed_row = false; // the + ROW row
+    friend bool operator==(const StepLook&, const StepLook&) = default;
+};
+
+// The cells of one row on one page. `playhead`: the step playing (nullopt:
+// none); `sounding`: the row's pitch sounds now.
+[[nodiscard]] std::vector<StepLook> row_cells(const engine::ClipContents& contents, const ClipRow& row,
+                                              std::uint32_t page, std::size_t cells,
+                                              const std::vector<engine::ClipNote>& heard,
+                                              std::optional<std::uint32_t> playhead, bool sounding);
+// The step a note shown in `step` starts in (a tie walks back to its
+// start; nullopt: no note there).
+[[nodiscard]] std::optional<std::uint32_t> note_start_step(const engine::ClipContents& contents, std::uint8_t pitch,
+                                                           std::uint32_t step);
+// The velocity of the note starting in `step` (0: none).
+[[nodiscard]] std::uint8_t step_velocity(const engine::ClipContents& contents, std::uint8_t pitch,
+                                         std::uint32_t step);
+// The overview lane (64): every step of the clip, the loudest note starting
+// in it (0: none; a tie shows 1 when nothing starts there).
+[[nodiscard]] std::vector<std::uint8_t> overview_lane(const engine::ClipContents& contents);
+
+// The drag on a cell (0056): the first 8 px decide, sideways sets the length
+// in steps, up or down the velocity.
+struct CellDrag {
+    static constexpr float decide_px = 8.0f;
+    static constexpr float velocity_px = 150.0f; // the whole range
+    enum class Axis : std::uint8_t { none, length, velocity };
+    Axis axis = Axis::none;
+    std::uint8_t pitch = 60;
+    std::uint32_t start_step = 0;    // the note's start
+    std::uint32_t first_length = 1;  // in steps, at the press
+    std::uint8_t first_velocity = 100;
+    bool sent = false;               // an edit went out (later ones continue the gesture)
+
+    // Decides the axis once the pointer moved decide_px (from the press).
+    Axis decide(float dx, float dy) noexcept;
+    // The length for a pointer `steps` cells right of the press (at least 1).
+    [[nodiscard]] std::uint32_t length_for(int steps) const noexcept;
+    // The velocity for a pointer `dy` px below the press (up is louder).
+    [[nodiscard]] std::uint8_t velocity_for(float dy) const noexcept;
+};
+
+// ---------------------------------------------------------------------------
+// Text
+
+[[nodiscard]] std::string_view step_name(engine::StepLength step) noexcept;        // 1/16, 1/8T...
+[[nodiscard]] std::string_view quantize_name(engine::LaunchQuantize q) noexcept;   // GLOBAL, BAR, BEAT, NOW
+// The step lengths and lengths the STEP and LENGTH tiles cycle through.
+inline constexpr std::array<engine::StepLength, 6> step_cycle{
+    engine::StepLength::sixteenth,      engine::StepLength::eighth,
+    engine::StepLength::thirty_second,  engine::StepLength::eighth_triplet,
+    engine::StepLength::sixteenth_triplet, engine::StepLength::thirty_second_triplet};
+inline constexpr std::array<std::uint32_t, 5> length_cycle{1, 2, 4, 8, 16};
+inline constexpr std::array<engine::LaunchQuantize, 4> quantize_cycle{
+    engine::LaunchQuantize::project, engine::LaunchQuantize::bar, engine::LaunchQuantize::beat,
+    engine::LaunchQuantize::immediate};
+[[nodiscard]] engine::StepLength next_step(engine::StepLength step) noexcept;
+[[nodiscard]] std::uint32_t next_length(std::uint32_t bars) noexcept;
+[[nodiscard]] engine::LaunchQuantize next_quantize(engine::LaunchQuantize q) noexcept;
+
+// "4 BARS · 1/16 · 24 NOTES".
+[[nodiscard]] std::string clip_info(const engine::ClipContents& contents);
+// "BAR 1.3" for a step of the clip (bar.beat, 1-based).
+[[nodiscard]] std::string step_position(engine::StepLength step, std::uint32_t clip_step);
+// What a gesture is called on the undo line: "TAP G3 1.3", "×2", "SHIFT ▶".
+[[nodiscard]] std::string edit_label(const engine::ClipEdit& edit, engine::StepLength step);
+// The REC tile's state line: "STARTS AT BAR LINE", "ARMED · 3 TO GO",
+// "REC · ODUB", "STOPPING · 2 TO GO".
+[[nodiscard]] std::string rec_state_text(bool armed, bool recording, bool stopping, std::uint32_t beats_left,
+                                         engine::RecordMode mode);
+
+// ---------------------------------------------------------------------------
+// The bar's own state (not the engine's): rows, paging, the armed + ROW and
+// CLEAR ALL, the record options, the undo line's names.
+
+class ClipBarUi {
+public:
+    static constexpr double clear_timeout_ms = 4000.0;
+
+    // A different clip is shown (another track, NEW, a copy): rows and page
+    // start over. Undo names stay with their clip.
+    void clip_changed(engine::ClipId clip) noexcept;
+    // The same clip under a new id (a copy an edit made, the original an
+    // undo went back to): rows and page stay.
+    void continue_with(engine::ClipId clip) noexcept { clip_ = clip; }
+    [[nodiscard]] engine::ClipId clip() const noexcept { return clip_; }
+
+    // Rows.
+    [[nodiscard]] RowsMode rows_mode() const noexcept { return rows_mode_; }
+    void next_rows_mode() noexcept;
+    void set_rows_mode(RowsMode mode) noexcept;
+    [[nodiscard]] std::size_t row_offset() const noexcept { return row_offset_; }
+    // Scrolls by `delta` rows within `rows` (with `visible` shown).
+    void scroll_rows(int delta, std::size_t rows, std::size_t visible) noexcept;
+    void set_row_offset(std::size_t offset) noexcept { row_offset_ = offset; offset_set_ = true; }
+    // The offset is set once per clip and mode (initial_row_offset), then kept.
+    [[nodiscard]] bool row_offset_set() const noexcept { return offset_set_; }
+    // The rows the grid shows: `visible` from the offset (clamped).
+    [[nodiscard]] std::size_t clamp_offset(std::size_t rows, std::size_t visible) noexcept;
+
+    // Pages and FOLLOW (on by default: the page follows the playhead; a page
+    // button turns it off).
+    [[nodiscard]] std::uint32_t page() const noexcept { return page_; }
+    [[nodiscard]] bool follow() const noexcept { return follow_; }
+    void toggle_follow() noexcept { follow_ = !follow_; }
+    void page_by(int delta, std::uint32_t pages) noexcept; // wraps; FOLLOW off
+    // Each frame: the page in view (FOLLOW moves it with the playhead).
+    void update_page(std::uint32_t pages, std::optional<std::uint32_t> playhead_page) noexcept;
+
+    // + ROW: armed by a tap, it takes the next key held.
+    [[nodiscard]] bool plus_row_armed() const noexcept { return plus_row_armed_; }
+    void arm_plus_row(bool armed) noexcept { plus_row_armed_ = armed; }
+    // CLEAR ALL: the first tap arms (SURE ✓), the second clears; 4 s back.
+    [[nodiscard]] bool clear_armed() const noexcept { return clear_armed_; }
+    // True when this tap is the confirming one.
+    bool tap_clear(double now_ms) noexcept;
+    void update(double now_ms) noexcept; // the clear's timeout
+    void disarm_clear() noexcept { clear_armed_ = false; }
+
+    // ● REC's options for the next arm; INPUT Q on: to the clip's step.
+    [[nodiscard]] engine::RecordMode rec_mode() const noexcept { return rec_mode_; }
+    void toggle_rec_mode() noexcept;
+    [[nodiscard]] bool input_quantize() const noexcept { return input_q_; }
+    void toggle_input_quantize() noexcept { input_q_ = !input_q_; }
+    // The velocity lane at 400 (on by default) and the row it shows (the
+    // row last touched).
+    [[nodiscard]] bool lane() const noexcept { return lane_; }
+    void toggle_lane() noexcept { lane_ = !lane_; }
+    [[nodiscard]] std::optional<std::uint8_t> lane_pitch() const noexcept { return lane_pitch_; }
+    void touch_row(std::uint8_t pitch) noexcept { lane_pitch_ = pitch; }
+
+    // The undo line: what each undo step of a clip was, newest last. The
+    // engine's history (0072) is the truth: `undo_count` / `redo_count` are
+    // its counts; a step the bar didn't make shows as EDIT.
+    void pushed(engine::ClipId clip, std::string label);   // a new step (redo cleared); a drag's later edits fold in
+    void undone(engine::ClipId clip);
+    void redone(engine::ClipId clip);
+    // A copy's first step (0075): its label and the copy's names.
+    void copied(engine::ClipId copy, std::string label, std::string original, std::vector<std::string> kept_by);
+    // "UNDO → TAP G3 1.3 · 4 STEPS", "NOTHING TO UNDO".
+    [[nodiscard]] std::string undo_line(engine::ClipId clip, std::size_t undo_count) const;
+    // The copy a clip is (0075): "COPY OF CLIP_012 · T04 KEEPS CLIP_012".
+    [[nodiscard]] std::string copy_line(engine::ClipId clip) const;
+    void forget_copy(engine::ClipId clip);
+
+private:
+    engine::ClipId clip_ = engine::no_clip;
+    RowsMode rows_mode_ = RowsMode::used;
+    std::size_t row_offset_ = 0;
+    bool offset_set_ = false;
+    std::uint32_t page_ = 0;
+    bool follow_ = true;
+    bool plus_row_armed_ = false;
+    bool clear_armed_ = false;
+    double clear_armed_ms_ = 0.0;
+    engine::RecordMode rec_mode_ = engine::RecordMode::overdub;
+    bool input_q_ = true;
+    bool lane_ = true;
+    std::optional<std::uint8_t> lane_pitch_;
+    struct Labels {
+        std::vector<std::string> undo;
+        std::vector<std::string> redo;
+    };
+    std::map<engine::ClipId, Labels> labels_;
+    struct CopyInfo {
+        std::string original;
+        std::vector<std::string> kept_by;
+    };
+    std::map<engine::ClipId, CopyInfo> copies_;
+};
+
+// ---------------------------------------------------------------------------
+// The bottom row's height (0056): chosen with the HEIGHT tile; grows to 400
+// by itself while ● REC is armed or recording on the selected track and
+// folds back one bar (of the grid) after the pass ends. The HEIGHT tile
+// while grown picks a height and ends the growing.
+
+class ClipBarHeight {
+public:
+    explicit ClipBarHeight(BottomHeight chosen = BottomHeight::normal) noexcept : chosen_(chosen) {}
+    // Each frame. `rec`: REC armed or recording on the selected track (and
+    // the CLIP BAR is CONTEXT); `grid_beat`: the grid's beat count now.
+    void update(bool rec, std::uint64_t grid_beat, std::uint32_t beats_per_bar) noexcept;
+    [[nodiscard]] BottomHeight shown() const noexcept { return grown_ ? BottomHeight::grown : chosen_; }
+    [[nodiscard]] BottomHeight chosen() const noexcept { return chosen_; }
+    [[nodiscard]] bool grown() const noexcept { return grown_; }
+    // HEIGHT: 64 -> 220 -> 400 -> 64 (from what shows).
+    void next() noexcept;
+    void set(BottomHeight height) noexcept { chosen_ = height; grown_ = false; fold_at_.reset(); }
+
+private:
+    BottomHeight chosen_;
+    bool grown_ = false;
+    std::optional<std::uint64_t> fold_at_;
+};
+
+// ---------------------------------------------------------------------------
+// MIDI learn: every tile is an app action that follows the selected track
+// (clip_rec, clip_add_last, clip_undo, ...). Pressed: acts.
+
+enum class ClipBarAction : std::uint8_t {
+    rec, add_last, undo, redo, launch, new_clip, keep, recent, share, launch_q,
+    rows, rows_up, rows_down, page_prev, page_next, follow, step, length,
+    double_len, shift_left, shift_right, trans_down, trans_up, clear_all,
+    mode, input_q, height, lane, recent_prev, recent_next, recent_load,
+};
+inline constexpr std::size_t clip_bar_action_count = 31;
+[[nodiscard]] std::string_view clip_bar_action_name(ClipBarAction action) noexcept;
+[[nodiscard]] std::optional<ClipBarAction> parse_clip_bar_action(std::string_view name) noexcept;
+// The action of a header tile.
+[[nodiscard]] ClipBarAction header_action(ClipHeaderTile tile) noexcept;
+
+// ---------------------------------------------------------------------------
+// RECENT CLIPS (0043, 0073): opens upward over the centre row; 56 px rows.
+
+struct RecentClipRow {
+    std::string name;
+    std::uint32_t bars = 1;
+    std::uint32_t notes = 0;
+    std::int64_t kept_at_unix_ms = 0;
+};
+struct RecentClipsLayout {
+    Rect title;
+    Rect close;
+    std::vector<Rect> rows;
+    std::size_t first = 0; // the first entry shown
+};
+inline constexpr int recent_clip_row_height = 56;
+[[nodiscard]] RecentClipsLayout layout_recent_clips(Rect area, std::size_t entries, std::size_t highlight);
+// "12 MIN AGO", "TODAY 14:02", "3 DAYS AGO".
+[[nodiscard]] std::string kept_when(std::int64_t kept_at_unix_ms, std::int64_t now_unix_ms);
+
+// ---------------------------------------------------------------------------
+// Debug (--demo-clip-bar=<state>): a sound and a clip on the selected track
+// (engine state), the view state's playhead, REC and heard notes.
+
+struct ClipBarDemo {
+    std::string name;
+    bool empty = false;      // an empty clip (NEW)
+    bool playing = false;    // the playhead runs, notes sound
+    bool armed = false;      // ● REC armed (beat squares count down)
+    bool recording = false;  // ● REC recording
+    bool linked = false;     // used by two tracks, LINKED
+    bool copy = false;       // used by two tracks; an edit copied it
+    bool recent = false;     // RECENT CLIPS open
+    bool undo = false;       // a few edits to undo
+    bool heard = false;      // notes heard, not in the clip
+};
+[[nodiscard]] std::optional<ClipBarDemo> parse_clip_bar_demo(std::string_view name);
+// The demo clip: 4 bars of C3 D#3 G3 A#3 (24 notes, as the 0056 canvas).
+[[nodiscard]] engine::ClipContents demo_clip_contents();
+[[nodiscard]] std::vector<engine::ClipNote> demo_heard_notes();
+[[nodiscard]] std::vector<RecentClipRow> demo_recent_clip_rows(std::int64_t now_unix_ms);
+// The view state's side of the demo (run after every update).
+void demo_clip_bar_state(ViewState& state, const ClipBarDemo& demo, const engine::ClipContents& contents,
+                         engine::ClipId clip, std::size_t track, double now_ms);
+
+} // namespace pun::ui

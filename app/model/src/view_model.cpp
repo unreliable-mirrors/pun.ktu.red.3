@@ -133,6 +133,13 @@ std::uint32_t ViewModel::update(double now_ms)
     dirty |= poll_keys();
     // Issue #84: its MIDI FX chain (the chain's short lock).
     dirty |= poll_midi_fx();
+    // Issue #85: ● REC's passes go into their clips (at least once a bar,
+    // 0069), then the CLIP BAR's clip.
+    passes_ = engine_.update_recording();
+    if (!passes_.empty()) {
+        dirty |= dirty_clip_bar;
+    }
+    dirty |= poll_clip_bar(now_ms, !passes_.empty());
     if (overlay_) {
         overlay_(state_, now_ms);
         dirty |= dirty_tracks | dirty_meters;
@@ -623,6 +630,290 @@ bool ViewModel::set_midi_fx_bypass(std::size_t track, bool on)
         return false;
     }
     midi_fx_changed(track);
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// The CLIP BAR (issue #85)
+
+namespace {
+
+constexpr double usage_poll_ms = 250.0;
+constexpr double heard_poll_ms = 100.0;
+constexpr double launch_wait_ms = 2000.0; // a launch the audio thread never took (no device): stop waiting
+
+bool same_track_clip(const engine::TrackClip& a, const engine::TrackClip& b) noexcept
+{
+    return a.playing == b.playing && a.pending == b.pending && a.origin_beat == b.origin_beat &&
+           a.repoints == b.repoints && a.scene == b.scene && a.pending_scene == b.pending_scene;
+}
+
+bool same_usage(const engine::ClipUsage& a, const engine::ClipUsage& b)
+{
+    return a.tracks == b.tracks && a.scenes == b.scenes && a.linked == b.linked;
+}
+
+} // namespace
+
+std::uint32_t ViewModel::poll_clip_bar(double now_ms, bool force)
+{
+    ClipBarView& v = clip_bar_;
+    const std::size_t sel = state_.selected;
+    std::uint32_t dirty = dirty_none;
+    const bool track_changed = sel != v.track;
+    if (track_changed) {
+        v.track = sel;
+        force = true;
+    }
+    if (sel >= engine_.track_count()) {
+        if (v.clip != engine::no_clip || v.shown) {
+            v = ClipBarView{};
+            v.track = sel;
+            dirty |= dirty_clip_bar;
+        }
+        return dirty;
+    }
+    engine::TrackClip on_track = engine_.current_track_clip(sel);
+    if (clip_bar_overlay_) {
+        clip_bar_overlay_(&on_track, nullptr);
+    }
+    if (!same_track_clip(on_track, v.on_track)) {
+        v.on_track = on_track;
+        dirty |= dirty_clip_bar;
+        force = true; // its uses may have moved with it
+    }
+    engine::ClipId want = on_track.current();
+    // A launch sent but not yet taken: it is the track's clip already.
+    if (launched_clip_ != engine::no_clip) {
+        if (launched_track_ != sel || want == launched_clip_ || now_ms - launched_ms_ >= launch_wait_ms ||
+            !engine_.clip_store().get(launched_clip_)) {
+            launched_clip_ = engine::no_clip;
+        } else {
+            want = launched_clip_;
+        }
+    }
+    bool kept = false;
+    if (want == engine::no_clip && v.clip != engine::no_clip && engine_.clip_store().get(v.clip)) {
+        want = v.clip; // no clip on this track: the one shown stays
+        kept = true;
+    }
+    std::shared_ptr<const engine::Clip> shown = engine_.clip_store().get(want);
+    if (!shown) {
+        want = engine::no_clip;
+        kept = false;
+    }
+    const bool clip_changed = want != v.clip || shown != v.shown || kept != v.kept;
+    if (clip_changed) {
+        v.clip = want;
+        v.shown = std::move(shown);
+        v.kept = kept;
+        dirty |= dirty_clip_bar;
+        force = true;
+    }
+    const auto& history = engine_.clip_history();
+    const std::size_t undo = want != engine::no_clip ? history.undo_count(want) : 0;
+    const std::size_t redo = want != engine::no_clip ? history.redo_count(want) : 0;
+    const bool locked = want != engine::no_clip && engine_.clip_recording(want);
+    const engine::RecStatus rec = engine_.rec_status(sel);
+    if (undo != v.undo || redo != v.redo || locked != v.locked || rec.phase != v.rec.phase || rec.pass != v.rec.pass) {
+        v.undo = undo;
+        v.redo = redo;
+        v.locked = locked;
+        v.rec = rec;
+        dirty |= dirty_clip_bar;
+    }
+    if (force || usage_poll_ms_ < 0.0 || now_ms - usage_poll_ms_ >= usage_poll_ms) {
+        usage_poll_ms_ = now_ms;
+        engine::ClipUsage usage = want != engine::no_clip ? engine_.clip_usage(want) : engine::ClipUsage{};
+        if (clip_bar_overlay_) {
+            clip_bar_overlay_(nullptr, &usage);
+        }
+        if (!same_usage(usage, v.usage)) {
+            v.usage = std::move(usage);
+            dirty |= dirty_clip_bar;
+        }
+    }
+    if (force || heard_poll_ms_ < 0.0 || now_ms - heard_poll_ms_ >= heard_poll_ms) {
+        heard_poll_ms_ = now_ms;
+        // What + ADD LAST would add now (0068): its window and placement.
+        const engine::Clip* clip = v.kept ? nullptr : v.shown.get();
+        const std::uint32_t bars = clip != nullptr ? clip->bars() : 2;
+        const engine::StepLength step = clip != nullptr ? clip->step() : engine::StepLength::sixteenth;
+        const bool playing = clip != nullptr && on_track.playing == clip->id();
+        const engine::AddLastWindow window =
+            engine::add_last_window(engine_.grid_beat_position(), bars, playing, on_track.origin_beat);
+        const double half_step =
+            static_cast<double>(engine::ticks_per_step(step)) / (2.0 * static_cast<double>(engine::ticks_per_beat));
+        const std::vector<engine::PlayedNote> played =
+            engine_.notes_played(sel, window.from_beat - half_step, window.to_beat);
+        std::vector<engine::ClipNote> heard;
+        if (!played.empty()) {
+            heard = engine::place_played_notes(played, window, bars * engine::ticks_per_bar, step);
+            if (clip != nullptr) {
+                const auto notes = clip->notes();
+                std::erase_if(heard, [&](const engine::ClipNote& n) {
+                    return std::any_of(notes.begin(), notes.end(), [&](const engine::ClipNote& c) {
+                        return c.pitch == n.pitch && c.start == n.start;
+                    });
+                });
+            }
+        }
+        if (heard != v.heard) {
+            v.heard = std::move(heard);
+            dirty |= dirty_clip_bar;
+        }
+    }
+    return dirty;
+}
+
+void ViewModel::after_clip_edit(const engine::ClipEditResult& r)
+{
+    // The bar follows the clip the gesture landed in (a copy, or the
+    // original an undo went back to, 0075).
+    if (r.clip != engine::no_clip && r.clip != clip_bar_.clip && engine_.clip_store().get(r.clip)) {
+        clip_bar_.clip = r.clip;
+    }
+    pending_dirty_ |= dirty_clip_bar;
+    (void)poll_clip_bar(last_ms_ < 0.0 ? 0.0 : last_ms_, true);
+}
+
+void ViewModel::launched(engine::ClipId clip, double now_ms)
+{
+    launched_track_ = state_.selected;
+    launched_clip_ = clip;
+    launched_ms_ = now_ms;
+    clip_bar_.clip = clip;
+    pending_dirty_ |= dirty_clip_bar;
+    (void)poll_clip_bar(now_ms, true);
+}
+
+engine::ClipEditResult ViewModel::edit_clip(const engine::ClipEdit& edit, bool continues_gesture)
+{
+    if (clip_bar_.clip == engine::no_clip) {
+        return {};
+    }
+    auto r = engine_.edit_clip(clip_bar_.clip, edit, continues_gesture, state_.selected);
+    after_clip_edit(r);
+    return r;
+}
+
+engine::ClipEditResult ViewModel::edit_clip_contents(engine::ClipContents contents, bool continues_gesture)
+{
+    if (clip_bar_.clip == engine::no_clip) {
+        return {};
+    }
+    auto r = engine_.edit_clip_contents(clip_bar_.clip, std::move(contents), continues_gesture, state_.selected);
+    after_clip_edit(r);
+    return r;
+}
+
+engine::ClipEditResult ViewModel::undo_clip()
+{
+    if (clip_bar_.clip == engine::no_clip) {
+        return {};
+    }
+    auto r = engine_.undo_clip(clip_bar_.clip);
+    after_clip_edit(r);
+    return r;
+}
+
+engine::ClipEditResult ViewModel::redo_clip()
+{
+    if (clip_bar_.clip == engine::no_clip) {
+        return {};
+    }
+    auto r = engine_.redo_clip(clip_bar_.clip);
+    after_clip_edit(r);
+    return r;
+}
+
+engine::AddLastResult ViewModel::add_last()
+{
+    const std::size_t sel = state_.selected;
+    engine::AddLastResult r = engine_.add_last(sel);
+    if (r.clip == engine::no_clip) {
+        return r;
+    }
+    if (r.created) {
+        if (engine_.launch_clip(sel, r.clip)) {
+            launched(r.clip, last_ms_ < 0.0 ? 0.0 : last_ms_);
+        }
+    } else {
+        clip_bar_.clip = r.clip;
+        pending_dirty_ |= dirty_clip_bar;
+        (void)poll_clip_bar(last_ms_ < 0.0 ? 0.0 : last_ms_, true);
+    }
+    return r;
+}
+
+bool ViewModel::press_rec(const engine::RecordOptions& options)
+{
+    const bool ok = engine_.press_rec(state_.selected, options);
+    pending_dirty_ |= dirty_clip_bar;
+    return ok;
+}
+
+bool ViewModel::launch_clip()
+{
+    if (clip_bar_.clip == engine::no_clip || !engine_.launch_clip(state_.selected, clip_bar_.clip)) {
+        return false;
+    }
+    launched(clip_bar_.clip, last_ms_ < 0.0 ? 0.0 : last_ms_);
+    return true;
+}
+
+bool ViewModel::stop_clip()
+{
+    return engine_.launch_stop(state_.selected);
+}
+
+engine::ClipId ViewModel::new_clip()
+{
+    engine::ClipContents contents;
+    contents.bars = 1;
+    contents.step = engine::StepLength::sixteenth;
+    return add_clip(std::move(contents));
+}
+
+engine::ClipId ViewModel::add_clip(engine::ClipContents contents)
+{
+    const std::size_t sel = state_.selected;
+    if (sel >= engine_.track_count()) {
+        return engine::no_clip;
+    }
+    const engine::ClipId id = engine_.clip_store().create(std::move(contents));
+    if (id == engine::no_clip) {
+        return id;
+    }
+    if (!engine_.launch_clip(sel, id)) {
+        (void)engine_.clip_store().remove(id);
+        return engine::no_clip;
+    }
+    launched(id, last_ms_ < 0.0 ? 0.0 : last_ms_);
+    return id;
+}
+
+bool ViewModel::launch_clip_on(std::size_t track, engine::ClipId clip)
+{
+    if (track >= engine_.track_count() || !engine_.clip_store().get(clip)) {
+        return false;
+    }
+    pending_dirty_ |= dirty_clip_bar;
+    return engine_.launch_clip(track, clip);
+}
+
+std::shared_ptr<const engine::Clip> ViewModel::clip(engine::ClipId id) const
+{
+    return engine_.clip_store().get(id);
+}
+
+bool ViewModel::set_clip_linked(bool linked)
+{
+    if (clip_bar_.clip == engine::no_clip || !engine_.set_clip_linked(clip_bar_.clip, linked)) {
+        return false;
+    }
+    clip_bar_.usage.linked = linked; // shown at once; the poll confirms it
+    pending_dirty_ |= dirty_clip_bar;
     return true;
 }
 
