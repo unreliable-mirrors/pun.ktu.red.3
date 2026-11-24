@@ -257,6 +257,7 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
                 menu.addItem(static_cast<int>(engine::EffectType::tremolo), "TREMOLO");
                 menu.addItem(static_cast<int>(engine::EffectType::distortion), "DISTORTION");
                 menu.addItem(static_cast<int>(engine::EffectType::bitcrusher), "BITCRUSHER");
+                menu.addItem(static_cast<int>(engine::EffectType::filter), "FILTER");
                 menu.addItem(static_cast<int>(engine::EffectType::pass_through), "TEST");
                 menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&fx_slots_[s]),
                                    [this, track, s](int chosen) {
@@ -421,6 +422,50 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
         }
         for (auto* c : std::initializer_list<juce::Component*>{&crush_label_, &crush_bits_, &crush_down_,
                                                               &crush_dither_, &crush_mix_}) {
+            addAndMakeVisible(*c);
+        }
+    }
+    // FILTER (issue #46): the edited slot's parameters.
+    {
+        using F = engine::FilterEffect;
+        filt_label_.setFont(mono);
+        for (int m = 0; m < F::mode_count; ++m) {
+            filt_mode_.addItem(F::mode_name(m), 1 + m);
+        }
+        filt_mode_.onChange = [this] {
+            if (filt_mode_.getSelectedId() > 0) {
+                set_edited_fx_param(F::mode, static_cast<float>(filt_mode_.getSelectedId() - 1));
+            }
+        };
+        filt_cutoff_.setRange(F::min_cutoff_hz, F::max_cutoff_hz, 1.0);
+        filt_cutoff_.setSkewFactorFromMidPoint(632.0); // about the middle octave of 20 Hz..20 kHz
+        filt_cutoff_.setTextValueSuffix(" Hz");
+        filt_cutoff_.onValueChange = [this] {
+            set_edited_fx_param(F::cutoff, static_cast<float>(filt_cutoff_.getValue()));
+        };
+        filt_reso_.setRange(0.0, 100.0, 1.0);
+        filt_reso_.setTextValueSuffix("% reso");
+        filt_reso_.onValueChange = [this] {
+            set_edited_fx_param(F::reso, static_cast<float>(filt_reso_.getValue() / 100.0));
+        };
+        filt_slope_.addItem("12 dB", 1 + F::db12);
+        filt_slope_.addItem("24 dB", 1 + F::db24);
+        filt_slope_.onChange = [this] {
+            if (filt_slope_.getSelectedId() > 0) {
+                set_edited_fx_param(F::slope, static_cast<float>(filt_slope_.getSelectedId() - 1));
+            }
+        };
+        filt_mix_.setRange(0.0, 100.0, 1.0);
+        filt_mix_.setTextValueSuffix("% mix");
+        filt_mix_.onValueChange = [this] {
+            (void)engine_.set_track_fx_mix(static_cast<std::size_t>(track_.getSelectedId() - 1), fx_edit_slot_,
+                                           static_cast<float>(filt_mix_.getValue() / 100.0));
+        };
+        for (auto* s : {&filt_cutoff_, &filt_reso_, &filt_mix_}) {
+            s->setTextBoxStyle(juce::Slider::TextBoxRight, false, 84, 22);
+        }
+        for (auto* c : std::initializer_list<juce::Component*>{&filt_label_, &filt_mode_, &filt_cutoff_, &filt_reso_,
+                                                              &filt_slope_, &filt_mix_}) {
             addAndMakeVisible(*c);
         }
     }
@@ -803,6 +848,15 @@ void DeviceSetupComponent::resized()
         crush_down_.setBounds(row.removeFromLeft(200).reduced(2, 0));
         crush_dither_.setBounds(row.removeFromLeft(90).reduced(2, 0));
         crush_mix_.setBounds(row.removeFromLeft(160).reduced(2, 0));
+    }
+    {
+        auto row = area.removeFromBottom(26); // the edited slot's filter (issue #46)
+        filt_label_.setBounds(row.removeFromLeft(80));
+        filt_mode_.setBounds(row.removeFromLeft(90).reduced(2, 0));
+        filt_cutoff_.setBounds(row.removeFromLeft(260).reduced(2, 0));
+        filt_reso_.setBounds(row.removeFromLeft(170).reduced(2, 0));
+        filt_slope_.setBounds(row.removeFromLeft(90).reduced(2, 0));
+        filt_mix_.setBounds(row.removeFromLeft(160).reduced(2, 0));
     }
     library_readout_.setBounds(area.removeFromBottom(22).reduced(4, 0));
     {
@@ -1246,6 +1300,32 @@ void DeviceSetupComponent::update_fx_controls()
     update_tremolo_controls();
     update_distortion_controls();
     update_bitcrusher_controls();
+    update_filter_controls();
+}
+
+void DeviceSetupComponent::update_filter_controls()
+{
+    using F = engine::FilterEffect; // issue #46
+    const auto fx = engine_.track_fx(static_cast<std::size_t>(track_.getSelectedId() - 1));
+    const auto& slot = fx.slots[std::min<std::size_t>(fx_edit_slot_, fx.slots.size() - 1)];
+    const bool filter = slot.type == engine::EffectType::filter;
+    filt_label_.setText(filter ? "FILT " + juce::String(static_cast<int>(fx_edit_slot_) + 1) : juce::String("FILT -"),
+                        juce::dontSendNotification);
+    for (auto* c : std::initializer_list<juce::Component*>{&filt_mode_, &filt_cutoff_, &filt_reso_, &filt_slope_,
+                                                          &filt_mix_}) {
+        c->setEnabled(filter);
+    }
+    if (!filter) {
+        return;
+    }
+    const auto& v = slot.params.values;
+    filt_mode_.setSelectedId(1 + std::clamp(static_cast<int>(std::lround(v[F::mode])), 0, F::mode_count - 1),
+                             juce::dontSendNotification);
+    filt_cutoff_.setValue(static_cast<double>(v[F::cutoff]), juce::dontSendNotification);
+    filt_reso_.setValue(static_cast<double>(v[F::reso]) * 100.0, juce::dontSendNotification);
+    filt_slope_.setSelectedId(1 + std::clamp(static_cast<int>(std::lround(v[F::slope])), 0, F::slope_count - 1),
+                              juce::dontSendNotification);
+    filt_mix_.setValue(static_cast<double>(slot.mix) * 100.0, juce::dontSendNotification);
 }
 
 void DeviceSetupComponent::update_bitcrusher_controls()

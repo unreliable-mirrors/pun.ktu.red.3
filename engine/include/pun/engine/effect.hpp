@@ -37,7 +37,7 @@ enum class EffectType : std::uint8_t {
     tremolo = 2,       // issue #43 (TremoloEffect below)
     distortion = 3,    // issue #44 (DistortionEffect below)
     bitcrusher = 4,    // issue #45 (BitcrusherEffect below)
-    // Next issue: filter (ADR 0060).
+    filter = 5,        // issue #46 (FilterEffect below)
 };
 
 // The bar grid's time over one block (issue #43, ADR 0061: the grid is the
@@ -466,6 +466,120 @@ private:
     State state_;
 
     void take(float l, float r, float dither_amount) noexcept;
+};
+
+// FILTER (issue #46, ADR 0060): a multi-mode filter on the track.
+// Parameters (EffectParams indices; the slot's Mix is the chain's):
+//   0 mode    0 LP (default), 1 HP, 2 BP, 3 NOTCH
+//   1 cutoff  Hz, 20..20000 (and below 0.49 x the sample rate; default 1000)
+//   2 reso    0..1 (default 0): Q from the slope's Butterworth value to 25,
+//             exponential, as the voice filter's (ADR 0057)
+//   3 slope   0 12 dB / octave (default), 1 24 dB / octave
+//   4..7      unused
+// Out-of-range values are clamped (indices rounded); NaN keeps the default.
+//
+// Topology: two cascaded 2-pole TPT state-variable filters (the voice
+// filter's, ADR 0057: stable while the coefficients move every frame), each
+// out = wl LP + wb k BP + wh HP. Weights (1, 0, 0) LP, (0, 0, 1) HP,
+// (0, 1, 0) BP (0 dB at the centre), (1, 0, 1) NOTCH, (1, 1, 1) the input.
+//   12 dB: stage 1 is the filter, k = sqrt2 (1 / (25 sqrt2))^reso (Q 0.707
+//          to 25); stage 2 is the input (weights 1, 1, 1; not run once
+//          settled).
+//   24 dB: LP / HP: a 4-pole Butterworth at reso 0 (-3 dB at the cutoff):
+//          stage 1 Q 0.541, stage 2 Q 1.307 rising to 25 with reso.
+//          BP / NOTCH: both stages the 12 dB stage (same k).
+// A slope change glides stage 2's weights between the input and the mode.
+//
+// No zipper: the cutoff (in octaves), log k and every weight glide to the
+// settings through two one-poles of 2.5 ms in series (5 ms in all; the
+// second softens the start of a move), stepped once per chunk of 32 frames;
+// g, k and the weights move linearly frame by frame in between (ADR 0057),
+// so they never step. Chunks run on across blocks.
+//
+// The dry path (issue #63, ADR 0081): the filter shifts the phase, and
+// against the plain dry a partial Mix cancels where the wet is near 180
+// degrees (a resonant LP at Mix 0.5 notches out 1.4 x the cutoff). The
+// matched dry is the input through first-order all-passes at the cutoff
+// (same g), which have the LP / HP's phase at the cutoff and Butterworth
+// Q's phase around it:
+//   LP 12 dB: one all-pass;  HP 12 dB: one, inverted;
+//   LP / HP 24 dB: two;      BP, NOTCH: the plain input (their phase is 0
+//                            at the centre, where they pass).
+// Its weights glide with the mode's.
+class FilterEffect final : public Effect {
+public:
+    static constexpr std::size_t mode = 0;
+    static constexpr std::size_t cutoff = 1;
+    static constexpr std::size_t reso = 2;
+    static constexpr std::size_t slope = 3;
+
+    enum Mode : int { low_pass = 0, high_pass = 1, band_pass = 2, notch = 3 };
+    static constexpr int mode_count = 4;
+    enum Slope : int { db12 = 0, db24 = 1 };
+    static constexpr int slope_count = 2;
+    static constexpr float min_cutoff_hz = 20.0f;
+    static constexpr float max_cutoff_hz = 20000.0f;
+    static constexpr float default_cutoff_hz = 1000.0f;
+    static constexpr double max_q = 25.0;
+    static constexpr std::uint32_t chunk = 32;
+    static constexpr double glide_seconds = 0.005;
+
+    [[nodiscard]] static const char* mode_name(int mode_index) noexcept;
+    // The stages' k (1 / Q) for a mode, slope and reso.
+    [[nodiscard]] static double stage1_k(int mode_index, int slope_index, double reso_value) noexcept;
+    [[nodiscard]] static double stage2_k(int mode_index, int slope_index, double reso_value) noexcept;
+
+    void prepare(double sample_rate, std::uint32_t max_block) override;
+    void reset() noexcept override;
+    void set_params(const EffectParams& params) noexcept override;
+    void process(float* left, float* right, std::uint32_t frames) noexcept override;
+    [[nodiscard]] bool has_dry_path() const noexcept override { return true; }
+    void process_with_dry(float* left, float* right, float* dry_left, float* dry_right,
+                          std::uint32_t frames) noexcept override;
+    [[nodiscard]] std::uint32_t tail_frames() const noexcept override { return tail_frames_; }
+    void copy_state_from(const Effect& other) noexcept override;
+
+    // Tests: whether stage 2 ran on the last chunk (24 dB or gliding).
+    [[nodiscard]] bool stage2_running() const noexcept { return state_.stage2; }
+
+private:
+    // The gliding settings and the per-frame coefficients share a layout:
+    //   0 cutoff (log2 Hz; per frame: g), 1-2 log k (per frame: k) of
+    //   stages 1-2, 3-5 stage 1's weights, 6-8 stage 2's, 9-11 the dry's
+    //   (input, one all-pass, two all-passes).
+    static constexpr int n_values = 12;
+    using Values = std::array<double, n_values>;
+    struct State {
+        double s1[2][2]{}; // stage 1: [channel][ic1, ic2]
+        double s2[2][2]{}; // stage 2
+        double ap[2][2]{}; // the dry's all-passes: [channel][first, second]
+        bool dry_warm = false; // the dry path ran on the previous block
+        bool stage2 = false;   // stage 2 runs this chunk
+        Values glide1{};       // the glide's first one-pole
+        Values glide{};        // the settings, glided per chunk (the second)
+        Values now{};          // the coefficients at the next frame
+        Values step{};         // per frame, over this chunk
+        Values end{};          // at this chunk's end
+        std::uint32_t left = 0; // frames left in this chunk
+        bool primed = false;    // false after reset: the glide jumps to the targets
+    };
+
+    double rate_ = 48000.0;
+    double glide_a_ = 0.0; // each one-pole's coefficient per chunk
+    // Settings (set_params) and what they glide to.
+    int mode_ = low_pass;
+    float cutoff_hz_ = default_cutoff_hz;
+    float reso_ = 0.0f;
+    int slope_ = db12;
+    Values target_{};
+    std::uint32_t tail_frames_ = 0;
+
+    State state_;
+
+    void update_targets() noexcept;
+    void begin_chunk() noexcept;
+    template <bool Dry>
+    void run(float* left, float* right, float* dry_left, float* dry_right, std::uint32_t frames) noexcept;
 };
 
 } // namespace pun::engine

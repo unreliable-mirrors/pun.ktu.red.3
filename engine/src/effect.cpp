@@ -8,7 +8,7 @@ namespace pun::engine {
 bool valid_effect_type(EffectType type) noexcept
 {
     return type == EffectType::pass_through || type == EffectType::tremolo || type == EffectType::distortion
-           || type == EffectType::bitcrusher;
+           || type == EffectType::bitcrusher || type == EffectType::filter;
 }
 
 const char* effect_type_name(EffectType type) noexcept
@@ -19,6 +19,7 @@ const char* effect_type_name(EffectType type) noexcept
     case EffectType::tremolo: return "TREMOLO";
     case EffectType::distortion: return "DISTORTION";
     case EffectType::bitcrusher: return "BITCRUSHER";
+    case EffectType::filter: return "FILTER";
     }
     return "?";
 }
@@ -47,6 +48,11 @@ EffectParams default_effect_params(EffectType type) noexcept
         p.values[BitcrusherEffect::bits] = 8.0f;
         p.values[BitcrusherEffect::downsample] = 4.0f;
         p.values[BitcrusherEffect::dither] = 0.0f;
+    } else if (type == EffectType::filter) {
+        p.values[FilterEffect::mode] = static_cast<float>(FilterEffect::low_pass);
+        p.values[FilterEffect::cutoff] = FilterEffect::default_cutoff_hz;
+        p.values[FilterEffect::reso] = 0.0f;
+        p.values[FilterEffect::slope] = static_cast<float>(FilterEffect::db12);
     }
     return p;
 }
@@ -58,6 +64,7 @@ std::unique_ptr<Effect> make_effect(EffectType type)
     case EffectType::tremolo: return std::make_unique<TremoloEffect>();
     case EffectType::distortion: return std::make_unique<DistortionEffect>();
     case EffectType::bitcrusher: return std::make_unique<BitcrusherEffect>();
+    case EffectType::filter: return std::make_unique<FilterEffect>();
     case EffectType::none: break;
     }
     return nullptr;
@@ -656,6 +663,290 @@ void DistortionEffect::run(float* left, float* right, [[maybe_unused]] float* dr
 void DistortionEffect::copy_state_from(const Effect& other) noexcept
 {
     state_ = static_cast<const DistortionEffect&>(other).state_;
+}
+
+// ---- FILTER (issue #46) ----
+
+namespace {
+
+constexpr double sqrt2 = 1.4142135623730950488016887242097;
+// A 4-pole Butterworth as two 2-pole stages: k = 2 cos(pi/8) (Q 0.541) and
+// 2 cos(3 pi/8) (Q 1.307).
+constexpr double butter4_k1 = 1.8477590650225735122563663787936;
+constexpr double butter4_k2 = 0.76536686473017954345691996806;
+
+// k (1 / Q) from `base` (reso 0) down to 1 / max_q (reso 1), exponential.
+double reso_k(double base, double reso_value) noexcept
+{
+    return base * std::pow(1.0 / (FilterEffect::max_q * base), reso_value);
+}
+
+double glide_to(double now, double target, double a, double snap) noexcept
+{
+    const double d = target - now;
+    return std::fabs(d) < snap ? target : now + a * d;
+}
+
+void flush_tiny(double (&v)[2][2]) noexcept
+{
+    for (auto& ch : v) {
+        for (double& s : ch) {
+            if (std::fabs(s) < 1e-20) {
+                s = 0.0;
+            }
+        }
+    }
+}
+
+} // namespace
+
+const char* FilterEffect::mode_name(int mode_index) noexcept
+{
+    switch (mode_index) {
+    case low_pass: return "LP";
+    case high_pass: return "HP";
+    case band_pass: return "BP";
+    case notch: return "NOTCH";
+    default: return "?";
+    }
+}
+
+double FilterEffect::stage1_k(int mode_index, int slope_index, double reso_value) noexcept
+{
+    if (slope_index == db24 && (mode_index == low_pass || mode_index == high_pass)) {
+        return butter4_k1;
+    }
+    return reso_k(sqrt2, reso_value);
+}
+
+double FilterEffect::stage2_k(int mode_index, int /*slope_index*/, double reso_value) noexcept
+{
+    // At 12 dB stage 2 is the input and its k does not matter: it already
+    // has the 24 dB value, so a slope change only glides the weights.
+    if (mode_index == low_pass || mode_index == high_pass) {
+        return reso_k(butter4_k2, reso_value);
+    }
+    return reso_k(sqrt2, reso_value);
+}
+
+void FilterEffect::prepare(double sample_rate, std::uint32_t /*max_block*/)
+{
+    rate_ = sample_rate > 0.0 ? sample_rate : 48000.0;
+    glide_a_ = 1.0 - std::exp(-static_cast<double>(chunk) / (0.5 * glide_seconds * rate_));
+    reset();
+    update_targets();
+}
+
+void FilterEffect::reset() noexcept
+{
+    state_ = State{};
+}
+
+void FilterEffect::set_params(const EffectParams& params) noexcept
+{
+    const auto& v = params.values;
+    mode_ = index_param(v[mode], mode_count, low_pass);
+    cutoff_hz_ = clamp_param(v[cutoff], min_cutoff_hz, max_cutoff_hz, default_cutoff_hz);
+    reso_ = clamp_param(v[reso], 0.0f, 1.0f, 0.0f);
+    slope_ = index_param(v[slope], slope_count, db12);
+    update_targets();
+}
+
+void FilterEffect::update_targets() noexcept
+{
+    const double top = std::min(static_cast<double>(max_cutoff_hz), 0.49 * rate_);
+    const double hz = std::clamp(static_cast<double>(cutoff_hz_), static_cast<double>(min_cutoff_hz), top);
+    const double r = static_cast<double>(reso_);
+    const double k1 = stage1_k(mode_, slope_, r);
+    const double k2 = stage2_k(mode_, slope_, r);
+    target_[0] = std::log2(hz);
+    target_[1] = std::log(k1);
+    target_[2] = std::log(k2);
+    static constexpr double weights[mode_count][3] = {
+        {1.0, 0.0, 0.0}, // LP
+        {0.0, 0.0, 1.0}, // HP
+        {0.0, 1.0, 0.0}, // BP (k band: 0 dB at the centre)
+        {1.0, 0.0, 1.0}, // NOTCH
+    };
+    const bool steep = slope_ == db24;
+    for (int i = 0; i < 3; ++i) {
+        target_[3 + i] = weights[mode_][i];
+        target_[6 + i] = steep ? weights[mode_][i] : 1.0; // 12 dB: stage 2 is the input
+    }
+    // The dry: the input, one all-pass or two (see the class comment).
+    double dry[3] = {1.0, 0.0, 0.0};
+    if (mode_ == low_pass || mode_ == high_pass) {
+        dry[0] = 0.0;
+        if (steep) {
+            dry[2] = 1.0;
+        } else {
+            dry[1] = mode_ == low_pass ? 1.0 : -1.0;
+        }
+    }
+    for (int i = 0; i < 3; ++i) {
+        target_[9 + i] = dry[i];
+    }
+    // The tail: the slowest stage's ring decays by 120 dB, at the lower of
+    // the cutoff heard now and the one it glides to (envelope
+    // exp(-pi f t / Q)).
+    const double q = 1.0 / std::min(k1, steep ? k2 : k1);
+    const double low = state_.primed ? std::min(hz, std::exp2(state_.glide[0])) : hz;
+    const double seconds = std::log(1e6) * q / (pi * low);
+    tail_frames_ = static_cast<std::uint32_t>(std::ceil(seconds * rate_)) + chunk;
+}
+
+void FilterEffect::begin_chunk() noexcept
+{
+    State& s = state_;
+    const bool first = !s.primed;
+    if (first) {
+        s.glide1 = target_; // after reset: at the settings, no glide
+        s.glide = target_;
+        s.primed = true;
+    } else {
+        for (int i = 0; i < n_values; ++i) {
+            const double snap = i < 3 ? 1e-6 : 1e-4;
+            s.glide1[i] = glide_to(s.glide1[i], target_[i], glide_a_, snap);
+            s.glide[i] = glide_to(s.glide[i], s.glide1[i], glide_a_, snap);
+        }
+    }
+    Values end = s.glide;
+    end[0] = std::tan(pi * std::exp2(s.glide[0]) / rate_);
+    end[1] = std::exp(s.glide[1]);
+    end[2] = std::exp(s.glide[2]);
+    if (first) {
+        s.now = end;
+    }
+    constexpr double inv = 1.0 / static_cast<double>(chunk);
+    for (int i = 0; i < n_values; ++i) {
+        s.step[i] = (end[i] - s.now[i]) * inv;
+    }
+    s.end = end;
+    s.left = chunk;
+    // Stage 2 runs unless it is the input over the whole chunk; it starts
+    // from silence when it comes back (its weights are the input's then).
+    bool through = true;
+    for (int i = 6; i < 9; ++i) {
+        through = through && s.now[i] == 1.0 && end[i] == 1.0;
+    }
+    if (through) {
+        s.s2[0][0] = s.s2[0][1] = s.s2[1][0] = s.s2[1][1] = 0.0;
+    }
+    s.stage2 = !through;
+    // No denormals in long silences.
+    flush_tiny(s.s1);
+    flush_tiny(s.s2);
+    flush_tiny(s.ap);
+}
+
+void FilterEffect::process(float* left, float* right, std::uint32_t frames) noexcept
+{
+    run<false>(left, right, nullptr, nullptr, frames);
+    state_.dry_warm = false;
+}
+
+void FilterEffect::process_with_dry(float* left, float* right, float* dry_left, float* dry_right,
+                                    std::uint32_t frames) noexcept
+{
+    if (!state_.dry_warm) {
+        state_.ap[0][0] = state_.ap[0][1] = state_.ap[1][0] = state_.ap[1][1] = 0.0; // from silence
+    }
+    run<true>(left, right, dry_left, dry_right, frames);
+    state_.dry_warm = true;
+}
+
+template <bool Dry>
+void FilterEffect::run(float* left, float* right, [[maybe_unused]] float* dry_left,
+                       [[maybe_unused]] float* dry_right, std::uint32_t frames) noexcept
+{
+    State& s = state_;
+    float* const out[2] = {left, right};
+    [[maybe_unused]] float* const dry[2] = {dry_left, dry_right};
+    std::uint32_t done = 0;
+    while (done < frames) {
+        if (s.left == 0) {
+            begin_chunk();
+        }
+        const std::uint32_t n = std::min(s.left, frames - done);
+        const bool stage2 = s.stage2;
+        Values v = s.now;
+        for (int ch = 0; ch < 2; ++ch) {
+            v = s.now;
+            double a1 = s.s1[ch][0];
+            double a2 = s.s1[ch][1];
+            double b1 = s.s2[ch][0];
+            double b2 = s.s2[ch][1];
+            [[maybe_unused]] double z1 = s.ap[ch][0];
+            [[maybe_unused]] double z2 = s.ap[ch][1];
+            float* const o = out[ch];
+            for (std::uint32_t i = done; i < done + n; ++i) {
+                for (int j = 0; j < n_values; ++j) {
+                    v[j] += s.step[j];
+                }
+                const double g = v[0];
+                const double x = o[i];
+                double y;
+                {
+                    const double k = v[1];
+                    const double c1 = 1.0 / (1.0 + g * (g + k));
+                    const double c2 = g * c1;
+                    const double c3 = g * c2;
+                    const double v3 = x - a2;
+                    const double v1 = c1 * a1 + c2 * v3;
+                    const double v2 = a2 + c2 * a1 + c3 * v3;
+                    a1 = 2.0 * v1 - a1;
+                    a2 = 2.0 * v2 - a2;
+                    y = v[3] * v2 + v[4] * k * v1 + v[5] * (x - k * v1 - v2);
+                }
+                if (stage2) {
+                    const double k = v[2];
+                    const double c1 = 1.0 / (1.0 + g * (g + k));
+                    const double c2 = g * c1;
+                    const double c3 = g * c2;
+                    const double v3 = y - b2;
+                    const double v1 = c1 * b1 + c2 * v3;
+                    const double v2 = b2 + c2 * b1 + c3 * v3;
+                    b1 = 2.0 * v1 - b1;
+                    b2 = 2.0 * v2 - b2;
+                    y = v[6] * v2 + v[7] * k * v1 + v[8] * (y - k * v1 - v2);
+                }
+                o[i] = static_cast<float>(y);
+                if constexpr (Dry) {
+                    // First-order TPT all-passes at the cutoff: 2 LP - in.
+                    const double ga = g / (1.0 + g);
+                    const double d = dry[ch][i];
+                    const double u1 = (d - z1) * ga;
+                    const double l1 = u1 + z1;
+                    z1 = l1 + u1;
+                    const double ap1 = 2.0 * l1 - d;
+                    const double u2 = (ap1 - z2) * ga;
+                    const double l2 = u2 + z2;
+                    z2 = l2 + u2;
+                    const double ap2 = 2.0 * l2 - ap1;
+                    dry[ch][i] = static_cast<float>(v[9] * d + v[10] * ap1 + v[11] * ap2);
+                }
+            }
+            s.s1[ch][0] = a1;
+            s.s1[ch][1] = a2;
+            s.s2[ch][0] = b1;
+            s.s2[ch][1] = b2;
+            if constexpr (Dry) {
+                s.ap[ch][0] = z1;
+                s.ap[ch][1] = z2;
+            }
+        }
+        s.now = v;
+        done += n;
+        s.left -= n;
+        if (s.left == 0) {
+            s.now = s.end; // land exactly on the chunk's coefficients
+        }
+    }
+}
+
+void FilterEffect::copy_state_from(const Effect& other) noexcept
+{
+    state_ = static_cast<const FilterEffect&>(other).state_;
 }
 
 } // namespace pun::engine

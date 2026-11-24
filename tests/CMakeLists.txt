@@ -89,6 +89,7 @@ pun_add_test_suite(tests_fast fast
     fast/tremolo_test.cpp
     fast/distortion_test.cpp
     fast/bitcrusher_test.cpp
+    fast/track_filter_test.cpp
     fast/engine_input_test.cpp
     fast/engine_isolation_test.cpp
     fast/input_mapping_test.cpp

@@ -265,6 +265,15 @@ private:
     juce::ToggleButton crush_dither_{"Dither"};
     juce::Slider crush_mix_{juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight};
     void update_bitcrusher_controls();
+    // FILTER (issue #46): + ADD offers it too; this row edits the same slot
+    // when it holds a filter: Mode, Cutoff, Reso, Slope, Mix.
+    juce::Label filt_label_;
+    juce::ComboBox filt_mode_;
+    juce::Slider filt_cutoff_{juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight};
+    juce::Slider filt_reso_{juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight};
+    juce::ComboBox filt_slope_;
+    juce::Slider filt_mix_{juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight};
+    void update_filter_controls();
 
     // Tempo and bar grid (issue #19).
     juce::Label tempo_label_;
