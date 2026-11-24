@@ -268,7 +268,7 @@ TEST_CASE("engine tempo gives the expected beats at several sample rates", "[clo
     }
 }
 
-TEST_CASE("an injected clock drives the transport position the engine reports", "[clock][engine]")
+TEST_CASE("an injected clock drives the transport position the engine reports", "[clock][engine][rt-guard]")
 {
     FakeClock fake;
     EngineConfig config;
@@ -308,7 +308,7 @@ TEST_CASE("an injected clock drives the transport position the engine reports", 
     CHECK(beats[1].payload.beat.tempo_bpm == 133.0f);
 }
 
-TEST_CASE("the engine's guard catches a violation inside render", "[clock][engine][realtime]")
+TEST_CASE("the engine's guard catches a violation inside render", "[clock][engine][realtime][rt-guard]")
 {
     if constexpr (pun::engine::audio_thread_guard_enabled) {
         pun::test::ViolationLog log;

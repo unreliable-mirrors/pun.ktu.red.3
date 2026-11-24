@@ -369,7 +369,7 @@ TEST_CASE("snapshots set the output gain from the next block", "[engine]")
     CHECK(after[0] == 0.5f);
 }
 
-TEST_CASE("two engine instances in one process render independently", "[engine]")
+TEST_CASE("two engine instances in one process render independently", "[engine][rt-guard]")
 {
     auto script_for = [](std::uint8_t note, std::int64_t at) {
         return Script{{at, Command::make_note_on(note, 0.5f)}, {at + 20000, Command::make_note_off(note)}};
@@ -452,7 +452,7 @@ TEST_CASE("two engine instances in one process render independently", "[engine]"
     }
 }
 
-TEST_CASE("render runs under the audio-thread guard without violations", "[engine][realtime]")
+TEST_CASE("render runs under the audio-thread guard without violations", "[engine][realtime][rt-guard]")
 {
     ViolationLog log;
     {

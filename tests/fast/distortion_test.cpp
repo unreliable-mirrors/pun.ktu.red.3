@@ -754,7 +754,7 @@ TEST_CASE("distortion: the chain's dry crossfades where the unit starts and stop
 }
 
 TEST_CASE("distortion: running in every slot doesn't allocate or lock on the audio thread",
-          "[fx][distortion][engine][realtime]")
+          "[fx][distortion][engine][realtime][rt-guard]")
 {
     if constexpr (pun::engine::audio_thread_guard_enabled) {
         pun::test::ViolationLog log;

@@ -123,7 +123,7 @@ TEST_CASE("housekeeping thread runs its task periodically, on wake and once at s
     CHECK(on_own_thread);
 }
 
-TEST_CASE("snapshot exchange short concurrent test: reader never sees a broken snapshot", "[snapshot][stress]")
+TEST_CASE("snapshot exchange short concurrent test: reader never sees a broken snapshot", "[snapshot][stress][rt-guard]")
 {
     const auto r = pun::test::run_snapshot_stress(2000, 4);
     CHECK(r.broken == 0);

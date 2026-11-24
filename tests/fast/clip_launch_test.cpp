@@ -556,7 +556,7 @@ TEST_CASE("launch: the quantize is the clip's own, else the project's; a stop ta
 }
 
 TEST_CASE("launch: launches and stops on 16 tracks don't allocate or lock on the audio thread",
-          "[clip-launch][engine][realtime]")
+          "[clip-launch][engine][realtime][rt-guard]")
 {
     if constexpr (pun::engine::audio_thread_guard_enabled) {
         pun::test::ViolationLog log;

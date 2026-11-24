@@ -511,7 +511,7 @@ TEST_CASE("turns are bit-identical for any block sizes", "[direction][determinis
 }
 
 TEST_CASE("64 voices turning back and forth, live ones included, run under the audio-thread guard",
-          "[direction][realtime]")
+          "[direction][realtime][rt-guard]")
 {
     ViolationLog log;
     EngineConfig config = pun::test::manual_pitch_cache({}, 0);

@@ -460,7 +460,7 @@ TEST_CASE("take: all 16 tracks listen and keep their takes; only live tracks hol
     }
 }
 
-TEST_CASE("take: arm, countdown, keep and copy don't allocate or lock on the audio thread", "[take][engine][realtime]")
+TEST_CASE("take: arm, countdown, keep and copy don't allocate or lock on the audio thread", "[take][engine][realtime][rt-guard]")
 {
     if constexpr (pun::engine::audio_thread_guard_enabled) {
         pun::test::ViolationLog log;

@@ -443,7 +443,7 @@ TEST_CASE("tremolo: in a track's chain, synced to the grid while the transport i
 }
 
 TEST_CASE("tremolo: running and restarting in every slot doesn't allocate or lock on the audio thread",
-          "[fx][tremolo][engine][realtime]")
+          "[fx][tremolo][engine][realtime][rt-guard]")
 {
     if constexpr (pun::engine::audio_thread_guard_enabled) {
         pun::test::ViolationLog log;

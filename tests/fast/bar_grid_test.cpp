@@ -252,7 +252,7 @@ TEST_CASE("the engine publishes the grid position for a readout", "[clock][grid]
     CHECK(engine.grid_beat_position() == Catch::Approx(2.0).margin(1e-12));
 }
 
-TEST_CASE("the bar grid does not allocate or lock on the audio thread", "[clock][grid][engine][realtime]")
+TEST_CASE("the bar grid does not allocate or lock on the audio thread", "[clock][grid][engine][realtime][rt-guard]")
 {
     if constexpr (pun::engine::audio_thread_guard_enabled) {
         pun::test::ViolationLog log;

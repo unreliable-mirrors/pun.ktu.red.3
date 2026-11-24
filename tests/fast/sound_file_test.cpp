@@ -404,7 +404,7 @@ TEST_CASE("sound files: a device rate change converts again from the original", 
 }
 
 TEST_CASE("sound files: decoding runs on the loader's thread, never on the audio thread",
-          "[soundfile][platform][realtime]")
+          "[soundfile][platform][realtime][rt-guard]")
 {
     TempFolder folder;
     const fs::path path = folder.path / "tone.aiff";

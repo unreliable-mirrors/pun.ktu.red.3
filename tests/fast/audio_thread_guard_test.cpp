@@ -53,7 +53,7 @@ void allocate_every_way()
 
 #if PUN_RT_GUARD_ENABLED
 
-TEST_CASE("guard reports allocation and deallocation inside a guarded scope", "[guard]")
+TEST_CASE("guard reports allocation and deallocation inside a guarded scope", "[guard][rt-guard]")
 {
     ViolationLog log;
     AudioThreadGuard guard(&ViolationLog::record, &log);
@@ -74,7 +74,7 @@ TEST_CASE("guard reports allocation and deallocation inside a guarded scope", "[
     CHECK(log.deallocations >= 6);
 }
 
-TEST_CASE("guard reports a lock inside a guarded scope", "[guard]")
+TEST_CASE("guard reports a lock inside a guarded scope", "[guard][rt-guard]")
 {
     ViolationLog log;
     AudioThreadGuard guard(&ViolationLog::record, &log);
@@ -94,7 +94,7 @@ TEST_CASE("guard reports a lock inside a guarded scope", "[guard]")
     CHECK(log.allocations == 0);
 }
 
-TEST_CASE("guard is silent outside a guarded scope", "[guard]")
+TEST_CASE("guard is silent outside a guarded scope", "[guard][rt-guard]")
 {
     ViolationLog log;
     AudioThreadGuard guard(&ViolationLog::record, &log);
@@ -115,7 +115,7 @@ TEST_CASE("guard is silent outside a guarded scope", "[guard]")
     CHECK(log.total() == 0);
 }
 
-TEST_CASE("guard marks only its own thread", "[guard]")
+TEST_CASE("guard marks only its own thread", "[guard][rt-guard]")
 {
     ViolationLog log;
     AudioThreadGuard guard(&ViolationLog::record, &log);
@@ -143,7 +143,7 @@ TEST_CASE("guard marks only its own thread", "[guard]")
     CHECK(log.total() == 0);
 }
 
-TEST_CASE("two guards on two threads report to their own handlers", "[guard]")
+TEST_CASE("two guards on two threads report to their own handlers", "[guard][rt-guard]")
 {
     // Two engine instances in one process (ADR 0007).
     ViolationLog log_a;
@@ -166,7 +166,7 @@ TEST_CASE("two guards on two threads report to their own handlers", "[guard]")
     CHECK(log_b.allocations == 5);
 }
 
-TEST_CASE("nested guard scopes restore the outer guard", "[guard]")
+TEST_CASE("nested guard scopes restore the outer guard", "[guard][rt-guard]")
 {
     ViolationLog outer_log;
     ViolationLog inner_log;
@@ -186,7 +186,7 @@ TEST_CASE("nested guard scopes restore the outer guard", "[guard]")
     CHECK(outer_log.allocations == 1);
 }
 
-TEST_CASE("a handler that allocates is not re-entered", "[guard]")
+TEST_CASE("a handler that allocates is not re-entered", "[guard][rt-guard]")
 {
     struct Counting {
         int calls = 0;
@@ -234,7 +234,7 @@ TEST_CASE("guard compiles out in release builds", "[guard]")
 
 #endif
 
-TEST_CASE("push, pop and snapshot acquire run under the guard without triggering it", "[guard][spsc][snapshot]")
+TEST_CASE("push, pop and snapshot acquire run under the guard without triggering it", "[guard][spsc][snapshot][rt-guard]")
 {
     using pun::engine::Command;
     using pun::engine::Event;

@@ -397,7 +397,7 @@ TEST_CASE("a mono note's filter feeds both channels the same", "[filter]")
     CHECK(max_abs(out.channels[0]) > 0.5);
 }
 
-TEST_CASE("filter changes every block run under the audio-thread guard", "[filter][realtime]")
+TEST_CASE("filter changes every block run under the audio-thread guard", "[filter][realtime][rt-guard]")
 {
     pun::test::ViolationLog log;
     {

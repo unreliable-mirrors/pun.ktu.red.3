@@ -487,7 +487,7 @@ TEST_CASE("A/B: STOP INTO B keeps the take into B and leaves A untouched", "[ab]
     CHECK(engine.playing_sound(SoundSlot::b) == b_take);
 }
 
-TEST_CASE("A/B: note on/off, steals, balance, offset, loop, reverse and tape don't allocate or lock", "[ab][engine][realtime]")
+TEST_CASE("A/B: note on/off, steals, balance, offset, loop, reverse and tape don't allocate or lock", "[ab][engine][realtime][rt-guard]")
 {
     if constexpr (pun::engine::audio_thread_guard_enabled) {
         pun::test::ViolationLog log;

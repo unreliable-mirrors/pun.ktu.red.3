@@ -347,7 +347,7 @@ TEST_CASE("played notes: reading while the writer writes never tears and never b
 }
 
 TEST_CASE("played notes: recording on 16 tracks doesn't allocate or lock on the audio thread",
-          "[played-notes][engine][realtime]")
+          "[played-notes][engine][realtime][rt-guard]")
 {
     if constexpr (pun::engine::audio_thread_guard_enabled) {
         pun::test::ViolationLog log;

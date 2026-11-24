@@ -334,7 +334,7 @@ TEST_CASE("tape-left events count down in each voice's voice_position events", "
 }
 
 TEST_CASE("64 voices on tape, live ones included, running out and rewinding, run under the audio-thread guard",
-          "[tape][realtime]")
+          "[tape][realtime][rt-guard]")
 {
     ViolationLog log;
     EngineConfig config = pun::test::manual_pitch_cache({}, 0);

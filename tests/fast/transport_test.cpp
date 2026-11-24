@@ -250,7 +250,7 @@ TEST_CASE("the engine publishes the transport for a song-position readout", "[tr
     CHECK(engine.transport_beat_position() == Catch::Approx(1.0).margin(1e-12));
 }
 
-TEST_CASE("transport PLAY / STOP does not allocate or lock on the audio thread", "[transport][engine][realtime]")
+TEST_CASE("transport PLAY / STOP does not allocate or lock on the audio thread", "[transport][engine][realtime][rt-guard]")
 {
     if constexpr (pun::engine::audio_thread_guard_enabled) {
         pun::test::ViolationLog log;

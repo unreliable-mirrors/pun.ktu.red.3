@@ -9,8 +9,47 @@
 # Both link pun::engine_alloc_hook, so in debug builds allocations on a
 # thread marked as the audio thread are trapped (ADR 0003).
 # tests/support/ holds helpers shared by both suites.
+#
+# Fast test cases tagged [rt-guard] only mean something with the debug
+# audio-thread guard (issue #65): they also get the CTest label "rt-guard".
+# Daily loop: the whole fast suite in release, plus the guard tests in debug:
+#   ctest --preset release -L fast
+#   ctest --preset debug -L rt-guard
 
 include(Catch)
+
+# Registers each Catch2 test case of `target` as a CTest test "<label>.<name>"
+# with label <label>. With SPLIT_RT_GUARD, test cases tagged [rt-guard] also
+# get the label "rt-guard" (two discoveries with complementary test specs).
+function(pun_discover_tests target label)
+    cmake_parse_arguments(PARSE_ARGV 2 arg "SPLIT_RT_GUARD" "" "")
+    if(arg_SPLIT_RT_GUARD)
+        # Two labels in one property value. Catch2 3.16's catch_discover_tests
+        # re-expands PROPERTIES as an unquoted list several times (at
+        # configure time, then in CatchAddTests.cmake at ctest time), and
+        # each pass eats backslashes in front of a ';'. Seven backslashes
+        # (found by trying) leave LABELS [==[fast;rt-guard]==], two labels,
+        # in the generated set_tests_properties(); fewer split the list.
+        # The test "fast.rt-guard tests carry both labels" (below) fails if
+        # this ever stops working, e.g. after a Catch2 update.
+        string(REPEAT "\\" 7 escape)
+        catch_discover_tests(${target}
+            TEST_SPEC "[rt-guard]"
+            TEST_PREFIX "${label}."
+            PROPERTIES LABELS "${label}${escape};rt-guard"
+            DISCOVERY_MODE PRE_TEST)
+        catch_discover_tests(${target}
+            TEST_SPEC "~[rt-guard]"
+            TEST_PREFIX "${label}."
+            PROPERTIES LABELS ${label}
+            DISCOVERY_MODE PRE_TEST)
+    else()
+        catch_discover_tests(${target}
+            TEST_PREFIX "${label}."
+            PROPERTIES LABELS ${label}
+            DISCOVERY_MODE PRE_TEST)
+    endif()
+endfunction()
 
 function(pun_add_test_suite name label)
     add_executable(${name} ${ARGN})
@@ -18,10 +57,11 @@ function(pun_add_test_suite name label)
     target_include_directories(${name} PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
     pun_target_defaults(${name})
     pun_check_engine_isolation(${name})
-    catch_discover_tests(${name}
-        TEST_PREFIX "${label}."
-        PROPERTIES LABELS ${label}
-        DISCOVERY_MODE PRE_TEST)
+    if(label STREQUAL "fast")
+        pun_discover_tests(${name} ${label} SPLIT_RT_GUARD)
+    else()
+        pun_discover_tests(${name} ${label})
+    endif()
 endfunction()
 
 pun_add_test_suite(tests_fast fast
@@ -116,8 +156,14 @@ if(TARGET platform)
     target_link_libraries(tests_platform_fast PRIVATE platform engine_alloc_hook Catch2::Catch2WithMain)
     target_include_directories(tests_platform_fast PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
     pun_target_defaults(tests_platform_fast)
-    catch_discover_tests(tests_platform_fast
-        TEST_PREFIX "fast."
-        PROPERTIES LABELS fast
-        DISCOVERY_MODE PRE_TEST)
+    pun_discover_tests(tests_platform_fast fast SPLIT_RT_GUARD)
 endif()
+
+# Issue #65: the [rt-guard] test cases must carry both labels, or the daily
+# loop silently skips them (release -L fast) or finds none (debug -L rt-guard).
+add_test(NAME "fast.rt-guard tests carry both labels"
+    COMMAND "${CMAKE_COMMAND}"
+            "-DCTEST=${CMAKE_CTEST_COMMAND}"
+            "-DBUILD_DIR=${CMAKE_BINARY_DIR}"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_rt_guard_labels.cmake")
+set_tests_properties("fast.rt-guard tests carry both labels" PROPERTIES LABELS "fast;rt-guard")

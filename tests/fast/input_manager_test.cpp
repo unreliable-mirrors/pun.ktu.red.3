@@ -324,7 +324,7 @@ TEST_CASE("a full hand-off queue or a full engine queue is counted, not hidden",
 }
 
 TEST_CASE("concurrent MIDI and keyboard input: one producer, nothing lost or reordered, no audio-thread violations",
-          "[input][manager][threads]")
+          "[input][manager][threads][rt-guard]")
 {
     juce::ScopedJuceInitialiser_GUI juce_init;
     pun::test::ViolationLog violations;

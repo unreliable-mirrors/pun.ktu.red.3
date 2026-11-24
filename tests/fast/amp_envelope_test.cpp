@@ -337,7 +337,7 @@ TEST_CASE("A and B run the zone's one envelope in step", "[envelope][ab]")
     CHECK(engine.voices().info(0, SoundSlot::a).stage == AmpEnvelope::Stage::release);
 }
 
-TEST_CASE("ADSR changes every block run under the audio-thread guard", "[envelope][realtime]")
+TEST_CASE("ADSR changes every block run under the audio-thread guard", "[envelope][realtime][rt-guard]")
 {
     pun::test::ViolationLog log;
     {

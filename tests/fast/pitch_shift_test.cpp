@@ -434,7 +434,7 @@ TEST_CASE("when every live shifter is busy, an un-cached key is not sounded", "[
 }
 
 TEST_CASE("a sound change during playback: no glitch, old copies play until replaced, freed off the audio thread",
-          "[pitch-shift][cache][lifetime]")
+          "[pitch-shift][cache][lifetime][rt-guard]")
 {
     const auto old_sound = pun::test::sine_sample(220.0, rate48, 1.0, 0.5);
     const auto new_sound = pun::test::sine_sample(330.0, rate48, 1.0, 0.5);
@@ -618,7 +618,7 @@ TEST_CASE("live and cached voices are bit-identical for any block sizes", "[pitc
     }
 }
 
-TEST_CASE("64 cached voices and a busy live pool run under the audio-thread guard", "[pitch-shift][realtime]")
+TEST_CASE("64 cached voices and a busy live pool run under the audio-thread guard", "[pitch-shift][realtime][rt-guard]")
 {
     for (const bool stereo : {false, true}) {
         INFO((stereo ? "stereo" : "mono"));

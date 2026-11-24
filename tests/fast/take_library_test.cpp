@@ -323,7 +323,7 @@ TEST_CASE("take library: a folder that can't be made reports an error", "[take][
 }
 
 TEST_CASE("take library: writing runs off the audio thread, with the housekeeping copier and the library's thread",
-          "[take][library][platform][realtime]")
+          "[take][library][platform][realtime][rt-guard]")
 {
     TempFolder folder;
     pun::test::ViolationLog log;

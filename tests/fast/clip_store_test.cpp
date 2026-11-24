@@ -73,7 +73,7 @@ TEST_CASE("the clip store holds clips by id and makes a version per edit", "[cli
     CHECK(set->find(no_clip) == nullptr);
 }
 
-TEST_CASE("old clip versions are freed by housekeeping, not by the audio thread", "[clip]")
+TEST_CASE("old clip versions are freed by housekeeping, not by the audio thread", "[clip][rt-guard]")
 {
     ClipStore store;
     const ClipId id = store.create(version_contents(1));
@@ -106,7 +106,7 @@ TEST_CASE("old clip versions are freed by housekeeping, not by the audio thread"
     CHECK(store.get(id)->version() == 3);
 }
 
-TEST_CASE("publishing clip versions while a clip plays doesn't glitch or allocate on the audio thread", "[clip]")
+TEST_CASE("publishing clip versions while a clip plays doesn't glitch or allocate on the audio thread", "[clip][rt-guard]")
 {
     constexpr std::uint64_t edits = 3000;
     ClipStore store(8);

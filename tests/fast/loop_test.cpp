@@ -661,7 +661,7 @@ TEST_CASE("loops and P-P are bit-identical for any block sizes", "[loop][determi
 }
 
 TEST_CASE("64 looping voices, live ones included, with P-P and moving points run under the audio-thread guard",
-          "[loop][realtime]")
+          "[loop][realtime][rt-guard]")
 {
     ViolationLog log;
     EngineConfig config = pun::test::manual_pitch_cache({}, 0);

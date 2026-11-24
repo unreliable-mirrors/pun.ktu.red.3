@@ -9,7 +9,9 @@
     . .\scripts\dev-env.ps1
     cmake --preset debug
     cmake --build --preset debug
-    ctest --preset debug -L fast
+    cmake --build --preset release
+    ctest --preset release -L fast
+    ctest --preset debug -L rt-guard
 
   Finds Visual Studio (or the Build Tools) with vswhere, runs vcvars64.bat
   and copies the resulting environment into this session. Safe to run twice.

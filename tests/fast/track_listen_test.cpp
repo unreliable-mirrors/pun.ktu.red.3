@@ -371,7 +371,7 @@ TEST_CASE("track levels: one event per live track and engine block, the source's
 }
 
 TEST_CASE("listening, monitoring and source changes run under the audio-thread guard without violations",
-          "[track][listen][realtime]")
+          "[track][listen][realtime][rt-guard]")
 {
     ViolationLog log;
     std::atomic<std::int64_t> bad_reads{0};

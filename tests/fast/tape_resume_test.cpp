@@ -385,7 +385,7 @@ TEST_CASE("RESUME: a key whose unlooped sound ran out does not sound until its t
 
 TEST_CASE("RESUME: 64 voices on tape, live ones included, looping, turning and rewinding, run under the "
           "audio-thread guard",
-          "[tape][resume][realtime]")
+          "[tape][resume][realtime][rt-guard]")
 {
     ViolationLog log;
     EngineConfig config = pun::test::manual_pitch_cache({}, 0);

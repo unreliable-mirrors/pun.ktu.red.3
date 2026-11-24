@@ -164,7 +164,7 @@ TEST_CASE("spsc queue indices live on separate cache lines", "[spsc]")
     STATIC_REQUIRE(sizeof(SpscQueue<int>) >= 3 * pun::engine::cache_line_size);
 }
 
-TEST_CASE("spsc queue short stress: two threads, no loss or reordering", "[spsc][stress]")
+TEST_CASE("spsc queue short stress: two threads, no loss or reordering", "[spsc][stress][rt-guard]")
 {
     for (std::size_t capacity : {std::size_t{1}, std::size_t{16}, std::size_t{1024}}) {
         const auto result = pun::test::run_command_queue_stress(capacity, 200'000);

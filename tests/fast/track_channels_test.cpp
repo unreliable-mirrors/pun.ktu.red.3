@@ -447,7 +447,7 @@ TEST_CASE("track channels: meters post the peak per side at a UI rate", "[channe
 }
 
 TEST_CASE("track channels: 16 tracks with moving channels don't allocate or lock on the audio thread",
-          "[channels][engine][realtime]")
+          "[channels][engine][realtime][rt-guard]")
 {
     if constexpr (pun::engine::audio_thread_guard_enabled) {
         pun::test::ViolationLog log;

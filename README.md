@@ -10,7 +10,10 @@ Needs Visual Studio 2022+ or the Build Tools with the C++ workload (MSVC, Window
 . .\scripts\dev-env.ps1             # loads the MSVC x64 environment (vcvars64) into this shell
 cmake --preset debug                # configure (also: release, debug-asan)
 cmake --build --preset debug        # build engine, platform, app, tests
-ctest --preset debug -L fast        # fast suite; -L slow for the slow suite
+cmake --preset release              # the fast suite runs in release:
+cmake --build --preset release      #   configure and build that too
+ctest --preset release -L fast      # fast suite, every test; -L slow for the slow suite
+ctest --preset debug -L rt-guard    # audio-thread guard tests, which need the debug build
 .\build\debug\app\app_artefacts\Debug\pun.ktu.red.3.exe
 ```
 

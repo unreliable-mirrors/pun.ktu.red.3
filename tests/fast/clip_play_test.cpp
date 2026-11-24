@@ -621,7 +621,7 @@ TEST_CASE("clips: an edit takes effect at once; notes behind the playhead wait f
 }
 
 TEST_CASE("clips: 16 tracks with clips, edits and transport changes don't allocate or lock on the audio thread",
-          "[clip-play][engine][realtime]")
+          "[clip-play][engine][realtime][rt-guard]")
 {
     if constexpr (pun::engine::audio_thread_guard_enabled) {
         pun::test::ViolationLog log;

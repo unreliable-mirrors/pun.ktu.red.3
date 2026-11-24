@@ -300,7 +300,7 @@ TEST_CASE("instruments: playheads say which track they play", "[instruments][eng
     CHECK(seen);
 }
 
-TEST_CASE("instruments: many tracks at once don't allocate or lock on the audio thread", "[instruments][engine][realtime]")
+TEST_CASE("instruments: many tracks at once don't allocate or lock on the audio thread", "[instruments][engine][realtime][rt-guard]")
 {
     if constexpr (pun::engine::audio_thread_guard_enabled) {
         pun::test::ViolationLog log;

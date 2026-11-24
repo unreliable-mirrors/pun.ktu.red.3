@@ -270,7 +270,7 @@ TEST_CASE("at the engine's rate the sinc voice is bit-identical to the linear on
 }
 
 TEST_CASE("a 96 kHz sample in a 48 kHz engine: the sinc voice rejects aliases, under the audio-thread guard",
-          "[resampler][quality][realtime]")
+          "[resampler][quality][realtime][rt-guard]")
 {
     // Rate 2: the voice widens the kernel to its limit (max_scale).
     ViolationLog log;

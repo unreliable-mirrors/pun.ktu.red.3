@@ -472,7 +472,7 @@ TEST_CASE("track fx: a chain runs for its tail on a silent bus, then rests", "[f
 }
 
 TEST_CASE("track fx: 16 tracks x 4 effects changing while playing don't allocate or lock on the audio thread",
-          "[fx][engine][realtime]")
+          "[fx][engine][realtime][rt-guard]")
 {
     if constexpr (pun::engine::audio_thread_guard_enabled) {
         pun::test::ViolationLog log;

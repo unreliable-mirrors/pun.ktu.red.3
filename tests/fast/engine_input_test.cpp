@@ -147,7 +147,7 @@ TEST_CASE("render with inputs before prepare writes silence and posts nothing", 
     CHECK(drain(engine).empty());
 }
 
-TEST_CASE("render with inputs runs under the audio-thread guard without violations", "[engine][input][realtime]")
+TEST_CASE("render with inputs runs under the audio-thread guard without violations", "[engine][input][realtime][rt-guard]")
 {
     ViolationLog log;
     {

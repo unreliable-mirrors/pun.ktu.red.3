@@ -464,7 +464,7 @@ TEST_CASE("rec: a press while armed disarms and changes nothing; the transport s
 }
 
 TEST_CASE("rec: a held note ends at the stop; no hanging notes, no allocation on the audio thread",
-          "[rec][engine][realtime]")
+          "[rec][engine][realtime][rt-guard]")
 {
     pun::test::ViolationLog log;
     EngineConfig config = manual_config();

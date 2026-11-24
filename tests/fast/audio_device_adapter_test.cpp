@@ -420,7 +420,7 @@ TEST_CASE("a missing or broken settings file loads as nothing", "[platform][devi
 }
 
 TEST_CASE("the device callback runs under the engine's audio-thread guard without violations",
-          "[platform][device][realtime]")
+          "[platform][device][realtime][rt-guard]")
 {
     juce::ScopedJuceInitialiser_GUI juce_init;
     pun::test::ViolationLog log;

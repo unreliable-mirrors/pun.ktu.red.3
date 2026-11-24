@@ -679,7 +679,7 @@ TEST_CASE("a voice keeps its sample alive across a snapshot swap; housekeeping f
 
 // Real-time safety --------------------------------------------------------
 
-TEST_CASE("64 voices, stealing and sample swaps run under the audio-thread guard", "[sampler][realtime]")
+TEST_CASE("64 voices, stealing and sample swaps run under the audio-thread guard", "[sampler][realtime][rt-guard]")
 {
     ViolationLog log;
     std::uint32_t max_voices = 0;

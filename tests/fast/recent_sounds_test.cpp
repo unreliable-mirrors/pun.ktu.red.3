@@ -655,7 +655,7 @@ TEST_CASE("recent sounds: a root set by hand survives a reload and a restart; la
 }
 
 TEST_CASE("recent sounds: the index and loads run on their own thread, off the audio thread",
-          "[recent][library][platform][realtime]")
+          "[recent][library][platform][realtime][rt-guard]")
 {
     TempFolder folder;
     pun::test::ViolationLog log;
