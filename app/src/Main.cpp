@@ -15,7 +15,7 @@
 //   --size=<w>x<h>       the frame's size (default 1920x1080)
 //   --view=scenes        start on SCENES (default INSTRUMENT; TAB switches)
 //   --bottom=<px>        the bottom row's height: 64, 220 (default) or 400
-//   --no-visuals         the visuals off (the column grows up to 2400 px)
+//   --no-visuals         the visuals off (the column fills the width)
 //   --no-opengl          draw with the software renderer (for comparison)
 //   --fullscreen-visuals start in full-screen visuals (the top bar's strip; F11 / Esc leave)
 //   --learn              start in MIDI learn (Ctrl+L)

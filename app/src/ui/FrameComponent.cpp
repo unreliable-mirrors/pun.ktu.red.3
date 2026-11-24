@@ -336,7 +336,7 @@ void FrameComponent::paint(juce::Graphics& g)
     if (!options_.opengl) {
         paint_start_ms_ = now_ms(); // with OpenGL: renderOpenGL(), before the components paint
     }
-    g.fillAll(theme::background); // the gutters beside the column at wide sizes
+    g.fillAll(theme::background); // under the blocks (the frame has no gutters, 0048 as amended)
 }
 
 void FrameComponent::paintOverChildren(juce::Graphics&)

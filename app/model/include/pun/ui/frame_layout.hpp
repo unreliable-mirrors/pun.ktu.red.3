@@ -1,19 +1,17 @@
 #pragma once
 
-// The screen frame (ADR 0048, 0070, 0074, 0076; issue #76): where each block
+// The screen frame (ADR 0048, 0070, 0074, 0076; issues #76, #90): where each block
 // sits for a window size. Plain integer maths, no JUCE, so it is unit
 // tested; the app's frame component only applies the rectangles.
 //
 //   top bar             48 px, full width
 //   centre row          LEFT VISUALS | CENTRE COLUMN | RIGHT VISUALS
-//                       visuals 12.5% each (exactly, 0076), the column 75%
-//                       within 1200..1600 px. Above 1600 px of column the
-//                       column stays 1600 and centred; the space left over
-//                       is an empty gutter between it and the visuals.
-//                       The visuals switch off where the column would be
-//                       under 1200 px (below a 1600 px window), or when
-//                       turned off: the column then fills the width, up to
-//                       2400 px, centred.
+//                       fluid at any width (issue #90): visuals 12.5% each
+//                       (exactly, 0076), the column the 75% between them,
+//                       with no maximum and no gutters. Below a 1280 px
+//                       window, or when turned off, the visuals switch off
+//                       and the column fills the width, again with no cap.
+//                       The column's blocks stretch with it.
 //   bottom row          64 / 220 / 400 px, full width: the F1-F4 switcher
 //                       on the left, the shown tab's content after it.
 //
@@ -45,9 +43,7 @@ enum class BottomHeight : int { folded = 64, normal = 220, grown = 400 };
 
 namespace frame {
 inline constexpr int top_bar_height = 48;
-inline constexpr int column_min = 1200;          // below this the visuals switch off
-inline constexpr int column_max = 1600;          // with visuals
-inline constexpr int column_max_no_visuals = 2400;
+inline constexpr int visuals_min_width = 1280;   // below this window width the visuals switch off
 inline constexpr int visuals_divisor = 8;        // 12.5% each side
 inline constexpr int tracks_row_height = 88;     // 80 px cells (0052) + the 8 px position bar
 inline constexpr int midi_fx_row_height = 72;    // 0059

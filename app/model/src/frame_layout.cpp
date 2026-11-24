@@ -30,19 +30,18 @@ FrameLayout layout_frame(const FrameOptions& options) noexcept
     f.bottom_row = Rect{0, rest.bottom() - bottom, width, bottom};
     const Rect centre{0, rest.y, width, rest.h - bottom};
 
-    // Centre row: visuals exactly 12.5% each side, the column 75% within
-    // 1200..1600, else no visuals and the column up to 2400.
+    // Centre row (#90): visuals exactly 12.5% each side and the column the
+    // rest between them, at any width, no cap and no gutters. Below
+    // visuals_min_width (or turned off) the column fills the width.
     const int visuals = (width + frame::visuals_divisor / 2) / frame::visuals_divisor; // rounded
-    f.visuals_on = options.visuals && width - 2 * visuals >= frame::column_min;
-    int column_w = 0;
+    f.visuals_on = options.visuals && width >= frame::visuals_min_width;
     if (f.visuals_on) {
-        column_w = std::min(width - 2 * visuals, frame::column_max);
         f.left_visuals = Rect{0, centre.y, visuals, centre.h};
         f.right_visuals = Rect{width - visuals, centre.y, visuals, centre.h};
+        f.column = Rect{visuals, centre.y, width - 2 * visuals, centre.h};
     } else {
-        column_w = std::min(width, frame::column_max_no_visuals);
+        f.column = Rect{0, centre.y, width, centre.h};
     }
-    f.column = Rect{(width - column_w) / 2, centre.y, column_w, centre.h};
 
     Rect column = f.column;
     f.tracks_row = take_top(column, frame::tracks_row_height);

@@ -1,5 +1,5 @@
-// The screen frame's layout maths (issue #76, ADR 0048, 0076): widths and
-// heights at 1280, 1366, 1920 and 2560, with the visuals on and off, both
+// The screen frame's layout maths (issues #76, #90; ADR 0048, 0076): widths and
+// heights at 1280, 1366, 1920, 2560, 3440 and 5120, with the visuals on and off, both
 // views and the three bottom-row heights.
 
 #include <pun/ui/frame_layout.hpp>
@@ -27,85 +27,79 @@ FrameLayout at(int width, int height = 1080, bool visuals = true, View view = Vi
     return layout_frame(o);
 }
 
-// The centre row's pieces tile its width with no overlap.
+// The centre row's pieces tile its width exactly: no gaps, no overlap.
 void check_centre_row(const FrameLayout& f, int width)
 {
-    REQUIRE(f.column.x >= f.left_visuals.right());
     if (f.visuals_on) {
         REQUIRE(f.left_visuals.x == 0);
+        REQUIRE(f.column.x == f.left_visuals.right()); // no gutter
+        REQUIRE(f.right_visuals.x == f.column.right()); // no gutter
         REQUIRE(f.right_visuals.right() == width);
-        REQUIRE(f.right_visuals.x >= f.column.right());
-        // The column is centred: equal gutters either side.
-        REQUIRE(f.column.x - f.left_visuals.right() == f.right_visuals.x - f.column.right());
+        REQUIRE(f.left_visuals.w == f.right_visuals.w);
     } else {
         REQUIRE(f.left_visuals.empty());
         REQUIRE(f.right_visuals.empty());
-        REQUIRE(f.column.x == width - f.column.right());
+        REQUIRE(f.column.x == 0);
+        REQUIRE(f.column.w == width);
     }
 }
 
 } // namespace
 
-TEST_CASE("frame layout at 1920x1080: 240 | 1440 | 240, top bar 48, bottom row 220")
+TEST_CASE("frame layout at 1280, 1366, 1920, 2560, 3440 and 5120: 12.5 | 75 | 12.5, no gutters, no cap")
 {
-    const auto f = at(1920);
-    REQUIRE(f.visuals_on);
-    REQUIRE(f.top_bar == Rect{0, 0, 1920, 48});
-    REQUIRE(f.left_visuals == Rect{0, 48, 240, 812});
-    REQUIRE(f.column == Rect{240, 48, 1440, 812});
-    REQUIRE(f.right_visuals == Rect{1680, 48, 240, 812});
-    REQUIRE(f.bottom_row == Rect{0, 860, 1920, 220});
-    check_centre_row(f, 1920);
+    struct Case {
+        int width;
+        int visuals;
+        int column;
+    };
+    for (const auto c : {Case{1280, 160, 960}, Case{1366, 171, 1024}, Case{1920, 240, 1440},
+                         Case{2560, 320, 1920}, Case{3440, 430, 2580}, Case{5120, 640, 3840}}) {
+        const auto f = at(c.width, 1080);
+        REQUIRE(f.visuals_on);
+        REQUIRE(f.left_visuals == Rect{0, 48, c.visuals, 812});
+        REQUIRE(f.column == Rect{c.visuals, 48, c.column, 812});
+        REQUIRE(f.right_visuals == Rect{c.visuals + c.column, 48, c.visuals, 812});
+        REQUIRE(f.top_bar == Rect{0, 0, c.width, 48});
+        REQUIRE(f.bottom_row == Rect{0, 860, c.width, 220});
+        check_centre_row(f, c.width);
+        // The column's blocks stretch with it.
+        REQUIRE(f.tracks_row.x == f.column.x);
+        REQUIRE(f.tracks_row.w == f.column.w);
+        REQUIRE(f.sound.w == f.column.w);
+    }
 }
 
-TEST_CASE("frame layout at 2560: visuals stay 12.5%, the column stops at 1600 and centres")
+TEST_CASE("frame layout with the visuals off: the column fills the width at any size, no cap")
 {
-    const auto f = at(2560, 1440);
-    REQUIRE(f.visuals_on);
-    REQUIRE(f.left_visuals.w == 320);
-    REQUIRE(f.right_visuals.w == 320);
-    REQUIRE(f.column.w == 1600);
-    REQUIRE(f.column.x == 480); // 160 px gutter between the visuals and the column
-    REQUIRE(f.column.h == 1440 - 48 - 220);
-    check_centre_row(f, 2560);
+    for (const int width : {1280, 1366, 1920, 2560, 3440, 5120}) {
+        const auto f = at(width, 1440, false);
+        REQUIRE_FALSE(f.visuals_on);
+        REQUIRE(f.column == Rect{0, 48, width, 1440 - 48 - 220});
+        check_centre_row(f, width);
+        const auto s = at(width, 1440, false, View::scenes);
+        REQUIRE(s.scene_grid.w == width);
+        REQUIRE(s.stop_row.w == width);
+    }
 }
 
-TEST_CASE("frame layout at 2560 with the visuals off: the column grows to 2400")
+TEST_CASE("frame layout: below a 1280 px window the visuals switch off and the column fills it")
 {
-    const auto f = at(2560, 1440, false);
-    REQUIRE_FALSE(f.visuals_on);
-    REQUIRE(f.column == Rect{80, 48, 2400, 1440 - 48 - 220});
-    check_centre_row(f, 2560);
-}
-
-TEST_CASE("frame layout at 1366 and 1280: the column would be under 1200, so the visuals switch off")
-{
-    for (const int width : {1366, 1280}) {
+    REQUIRE(pun::ui::frame::visuals_min_width == 1280);
+    for (const int width : {1279, 1024, 800}) {
         const auto f = at(width, 768);
         REQUIRE_FALSE(f.visuals_on);
         REQUIRE(f.column == Rect{0, 48, width, 768 - 48 - 220});
         check_centre_row(f, width);
     }
-}
-
-TEST_CASE("frame layout: the visuals switch on at a 1600 px window (a 1200 px column)")
-{
-    REQUIRE_FALSE(at(1599).visuals_on);
-    const auto f = at(1600);
-    REQUIRE(f.visuals_on);
-    REQUIRE(f.column.w == 1200);
-    REQUIRE(f.left_visuals.w == 200);
-    // Between 1600 and 2133 the column is 75%.
-    const auto g = at(2000);
-    REQUIRE(g.column.w == 1500);
-    REQUIRE(g.left_visuals.w == 250);
-    check_centre_row(g, 2000);
-}
-
-TEST_CASE("frame layout at 1920 with the visuals off: the column fills the width")
-{
-    const auto f = at(1920, 1080, false);
-    REQUIRE(f.column == Rect{0, 48, 1920, 812});
+    REQUIRE(at(1280, 768).visuals_on);
+    // Odd widths still tile exactly: the column takes the rounding.
+    for (const int width : {1281, 1283, 1999, 2001, 3441, 5119}) {
+        const auto f = at(width);
+        REQUIRE(f.visuals_on);
+        REQUIRE(f.left_visuals.w == (width + 4) / 8);
+        check_centre_row(f, width);
+    }
 }
 
 TEST_CASE("frame layout: the bottom row's three heights take from the centre row")

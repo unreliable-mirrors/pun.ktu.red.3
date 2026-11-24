@@ -13,7 +13,8 @@
 //   action or a tap.
 // - MIDI learn on the bar's parts: app actions (engine ActionType::app),
 //   their tags, and learning a binding into a mapping.
-// - The bar's layout at each width (1280, 1366, 1920, 2560) and in
+// - The bar's layout at any width (classes at 1280, 1366, 1920, 2560; fluid
+//   above, no cap: the message slot takes the extra width, #90) and in
 //   full-screen visuals: 44 px parts in a 48 px bar.
 //
 // Message thread only.
@@ -198,7 +199,8 @@ private:
 
 // ---------------------------------------------------------------------------
 // Layout (0070): every part a 44 px tile 2 px from the bar's top and
-// bottom; widths fixed per width class, only the message slot grows.
+// bottom; widths fixed per width class, only the message slot grows, at
+// any width with no cap (#90).
 
 enum class BarPart : std::uint8_t {
     logo,
@@ -231,7 +233,7 @@ enum class BarWidth : std::uint8_t {
     compact, // below 1366 (1280): the logo stacks, one view toggle
     medium,  // 1366 up to 1920: short labels, SYNC in the tempo, no voices or velocity
     full,    // 1920 up to 2560
-    wide,    // 2560 and over: + TIME, SCENE, CPU history
+    wide,    // 2560 and over, no cap (3440, 5120: the message grows): + TIME, SCENE, CPU history
 };
 [[nodiscard]] BarWidth bar_width_class(int width) noexcept;
 

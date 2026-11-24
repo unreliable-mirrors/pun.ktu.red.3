@@ -1,6 +1,6 @@
 // The TOP BAR's logic (issue #79; ADR 0070, 0071, 0061, 0020): tempo nudge,
 // typing and TAP; the CPU levels; the KEYS readout; the message slot; MIDI
-// learn on the bar; the layout at 1280 / 1366 / 1920 / 2560 and in
+// learn on the bar; the layout at 1280 / 1366 / 1920 / 2560 / 3440 / 5120 and in
 // full-screen visuals; and the view model's CPU alarm and tempo.
 
 #include <pun/engine/engine.hpp>
@@ -370,6 +370,29 @@ TEST_CASE("top bar: the layout at 1280, 1366, 1920 and 2560 keeps every part at 
     CHECK(strip[BarPart::position].right() < strip[BarPart::tempo].x);
     const auto alert = layout_top_bar({1920, true, true, false});
     CHECK(alert[BarPart::alert].right() < alert[BarPart::position].x);
+}
+
+TEST_CASE("top bar: fluid at any width, no cap: at 3440 and 5120 the message slot takes the extra width")
+{
+    using pun::ui::layout_top_bar;
+    const auto base = layout_top_bar({2560, false, false, false});
+    for (const int width : {3440, 5120}) {
+        const auto bar = layout_top_bar({width, false, false, false});
+        check_bar(bar, width);
+        CHECK(bar.width_class == BarWidth::wide);
+        CHECK(bar[BarPart::logo].x == 4);
+        CHECK(bar[BarPart::panic].right() == width - 4); // the bar spans the window
+        CHECK(bar[BarPart::message].x == base[BarPart::message].x);
+        CHECK(bar[BarPart::message].w == base[BarPart::message].w + (width - 2560));
+        // Everything after the message moves right with it, at its size.
+        for (const auto p : {BarPart::time, BarPart::scene, BarPart::keys, BarPart::master, BarPart::cpu, BarPart::vis,
+                             BarPart::panic}) {
+            CHECK(bar[p].w == base[p].w);
+            CHECK(bar[p].x == base[p].x + (width - 2560));
+        }
+        // Full-screen visuals: the strip stays in the top-right corner.
+        CHECK(layout_top_bar({width, true, false, false})[BarPart::panic].right() == width - 4);
+    }
 }
 
 TEST_CASE("view model: a new tempo shows at once and is ON NEXT BEAT until the grid takes it")
