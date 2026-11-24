@@ -256,6 +256,7 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
                 juce::PopupMenu menu;
                 menu.addItem(static_cast<int>(engine::EffectType::tremolo), "TREMOLO");
                 menu.addItem(static_cast<int>(engine::EffectType::distortion), "DISTORTION");
+                menu.addItem(static_cast<int>(engine::EffectType::bitcrusher), "BITCRUSHER");
                 menu.addItem(static_cast<int>(engine::EffectType::pass_through), "TEST");
                 menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&fx_slots_[s]),
                                    [this, track, s](int chosen) {
@@ -388,6 +389,38 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
         }
         for (auto* c : std::initializer_list<juce::Component*>{&dist_label_, &dist_drive_, &dist_tone_, &dist_type_,
                                                               &dist_auto_, &dist_output_, &dist_mix_}) {
+            addAndMakeVisible(*c);
+        }
+    }
+    // BITCRUSHER (issue #45): the edited slot's parameters.
+    {
+        using C = engine::BitcrusherEffect;
+        crush_label_.setFont(mono);
+        crush_bits_.setRange(C::min_bits, C::max_bits, 1.0);
+        crush_bits_.setTextValueSuffix(" bits");
+        crush_bits_.onValueChange = [this] {
+            set_edited_fx_param(C::bits, static_cast<float>(crush_bits_.getValue()));
+        };
+        crush_down_.setRange(C::min_downsample, C::max_downsample, 0.1);
+        crush_down_.setSkewFactorFromMidPoint(8.0);
+        crush_down_.setTextValueSuffix(" x hold");
+        crush_down_.onValueChange = [this] {
+            set_edited_fx_param(C::downsample, static_cast<float>(crush_down_.getValue()));
+        };
+        crush_dither_.onClick = [this] {
+            set_edited_fx_param(C::dither, crush_dither_.getToggleState() ? 1.0f : 0.0f);
+        };
+        crush_mix_.setRange(0.0, 100.0, 1.0);
+        crush_mix_.setTextValueSuffix("% mix");
+        crush_mix_.onValueChange = [this] {
+            (void)engine_.set_track_fx_mix(static_cast<std::size_t>(track_.getSelectedId() - 1), fx_edit_slot_,
+                                           static_cast<float>(crush_mix_.getValue() / 100.0));
+        };
+        for (auto* s : {&crush_bits_, &crush_down_, &crush_mix_}) {
+            s->setTextBoxStyle(juce::Slider::TextBoxRight, false, 84, 22);
+        }
+        for (auto* c : std::initializer_list<juce::Component*>{&crush_label_, &crush_bits_, &crush_down_,
+                                                              &crush_dither_, &crush_mix_}) {
             addAndMakeVisible(*c);
         }
     }
@@ -762,6 +795,14 @@ void DeviceSetupComponent::resized()
         dist_auto_.setBounds(row.removeFromLeft(100).reduced(2, 0));
         dist_output_.setBounds(row.removeFromLeft(180).reduced(2, 0));
         dist_mix_.setBounds(row.removeFromLeft(160).reduced(2, 0));
+    }
+    {
+        auto row = area.removeFromBottom(26); // the edited slot's bitcrusher (issue #45)
+        crush_label_.setBounds(row.removeFromLeft(80));
+        crush_bits_.setBounds(row.removeFromLeft(180).reduced(2, 0));
+        crush_down_.setBounds(row.removeFromLeft(200).reduced(2, 0));
+        crush_dither_.setBounds(row.removeFromLeft(90).reduced(2, 0));
+        crush_mix_.setBounds(row.removeFromLeft(160).reduced(2, 0));
     }
     library_readout_.setBounds(area.removeFromBottom(22).reduced(4, 0));
     {
@@ -1204,6 +1245,29 @@ void DeviceSetupComponent::update_fx_controls()
     fx_bypass_.setToggleState(fx.bypass, juce::dontSendNotification);
     update_tremolo_controls();
     update_distortion_controls();
+    update_bitcrusher_controls();
+}
+
+void DeviceSetupComponent::update_bitcrusher_controls()
+{
+    using C = engine::BitcrusherEffect; // issue #45
+    const auto fx = engine_.track_fx(static_cast<std::size_t>(track_.getSelectedId() - 1));
+    const auto& slot = fx.slots[std::min<std::size_t>(fx_edit_slot_, fx.slots.size() - 1)];
+    const bool crusher = slot.type == engine::EffectType::bitcrusher;
+    crush_label_.setText(crusher ? "CRUSH " + juce::String(static_cast<int>(fx_edit_slot_) + 1)
+                                 : juce::String("CRUSH -"),
+                         juce::dontSendNotification);
+    for (auto* c : std::initializer_list<juce::Component*>{&crush_bits_, &crush_down_, &crush_dither_, &crush_mix_}) {
+        c->setEnabled(crusher);
+    }
+    if (!crusher) {
+        return;
+    }
+    const auto& v = slot.params.values;
+    crush_bits_.setValue(static_cast<double>(v[C::bits]), juce::dontSendNotification);
+    crush_down_.setValue(static_cast<double>(v[C::downsample]), juce::dontSendNotification);
+    crush_dither_.setToggleState(v[C::dither] >= 0.5f, juce::dontSendNotification);
+    crush_mix_.setValue(static_cast<double>(slot.mix) * 100.0, juce::dontSendNotification);
 }
 
 void DeviceSetupComponent::update_distortion_controls()

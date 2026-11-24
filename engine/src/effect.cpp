@@ -7,7 +7,8 @@ namespace pun::engine {
 
 bool valid_effect_type(EffectType type) noexcept
 {
-    return type == EffectType::pass_through || type == EffectType::tremolo || type == EffectType::distortion;
+    return type == EffectType::pass_through || type == EffectType::tremolo || type == EffectType::distortion
+           || type == EffectType::bitcrusher;
 }
 
 const char* effect_type_name(EffectType type) noexcept
@@ -17,6 +18,7 @@ const char* effect_type_name(EffectType type) noexcept
     case EffectType::pass_through: return "TEST";
     case EffectType::tremolo: return "TREMOLO";
     case EffectType::distortion: return "DISTORTION";
+    case EffectType::bitcrusher: return "BITCRUSHER";
     }
     return "?";
 }
@@ -41,6 +43,10 @@ EffectParams default_effect_params(EffectType type) noexcept
         p.values[DistortionEffect::type] = static_cast<float>(DistortionEffect::soft);
         p.values[DistortionEffect::auto_gain] = 1.0f;
         p.values[DistortionEffect::output] = 0.0f;
+    } else if (type == EffectType::bitcrusher) {
+        p.values[BitcrusherEffect::bits] = 8.0f;
+        p.values[BitcrusherEffect::downsample] = 4.0f;
+        p.values[BitcrusherEffect::dither] = 0.0f;
     }
     return p;
 }
@@ -51,6 +57,7 @@ std::unique_ptr<Effect> make_effect(EffectType type)
     case EffectType::pass_through: return std::make_unique<PassThroughEffect>();
     case EffectType::tremolo: return std::make_unique<TremoloEffect>();
     case EffectType::distortion: return std::make_unique<DistortionEffect>();
+    case EffectType::bitcrusher: return std::make_unique<BitcrusherEffect>();
     case EffectType::none: break;
     }
     return nullptr;
@@ -628,6 +635,150 @@ void DistortionEffect::run(float* left, float* right, [[maybe_unused]] float* dr
 void DistortionEffect::copy_state_from(const Effect& other) noexcept
 {
     state_ = static_cast<const DistortionEffect&>(other).state_;
+}
+
+} // namespace pun::engine
+
+// ---- BITCRUSHER (issue #45) ----
+
+namespace pun::engine {
+
+float BitcrusherEffect::step(int bit_count) noexcept
+{
+    const int b = bit_count < min_bits ? min_bits : bit_count > max_bits ? max_bits : bit_count;
+    return std::ldexp(1.0f, 1 - b);
+}
+
+float BitcrusherEffect::quantize(float x, int bit_count, float dither_steps) noexcept
+{
+    if (x == 0.0f) {
+        return 0.0f; // digital silence stays silent
+    }
+    const int b = bit_count < min_bits ? min_bits : bit_count > max_bits ? max_bits : bit_count;
+    // Powers of two: the scaling is exact, so the levels are exact multiples
+    // of the step.
+    const float levels = std::ldexp(1.0f, b - 1);
+    return std::round(x * levels + dither_steps) * std::ldexp(1.0f, 1 - b);
+}
+
+void BitcrusherEffect::prepare(double sample_rate, std::uint32_t /*max_block*/)
+{
+    const double rate = sample_rate > 0.0 ? sample_rate : 48000.0;
+    fade_frames_ = static_cast<std::uint32_t>(std::lround(bits_fade_seconds * rate));
+    if (fade_frames_ == 0) {
+        fade_frames_ = 1;
+    }
+    reset();
+}
+
+void BitcrusherEffect::reset() noexcept
+{
+    state_ = State{};
+}
+
+void BitcrusherEffect::set_params(const EffectParams& params) noexcept
+{
+    const auto& v = params.values;
+    bits_target_ = min_bits + index_param(v[bits] - static_cast<float>(min_bits), max_bits - min_bits + 1, 8 - min_bits);
+    factor_target_ = clamp_param(v[downsample], min_downsample, max_downsample, 4.0f);
+    dither_target_ = index_param(v[dither], 2, 0) == 1 ? 1.0f : 0.0f;
+}
+
+std::uint32_t BitcrusherEffect::tail_frames() const noexcept
+{
+    const float f = std::max(state_.factor, factor_target_);
+    return static_cast<std::uint32_t>(std::ceil(f)) - 1u;
+}
+
+void BitcrusherEffect::take(float l, float r, float dither_amount) noexcept
+{
+    State& s = state_;
+    const float in[2] = {l, r};
+    for (int ch = 0; ch < 2; ++ch) {
+        float noise = 0.0f;
+        if (dither_amount > 0.0f) {
+            // TPDF: the difference of two uniform values, -1..1 step.
+            float u[2];
+            for (float& x : u) {
+                s.rng ^= s.rng << 13;
+                s.rng ^= s.rng >> 17;
+                s.rng ^= s.rng << 5;
+                x = static_cast<float>(s.rng >> 8) * (1.0f / 16777216.0f);
+            }
+            noise = (u[0] - u[1]) * dither_amount;
+        }
+        s.held[ch] = in[ch];
+        s.noise[ch] = noise;
+        s.q[ch] = quantize(in[ch], s.bits, noise);
+        if (s.fade_left > 0) {
+            s.q_old[ch] = quantize(in[ch], s.old_bits, noise);
+        }
+    }
+}
+
+void BitcrusherEffect::process(float* left, float* right, std::uint32_t frames) noexcept
+{
+    if (frames == 0) {
+        return;
+    }
+    State& s = state_;
+    if (!s.primed) {
+        s.factor = factor_target_;
+        s.dither = dither_target_;
+        s.bits = bits_target_;
+        s.old_bits = bits_target_;
+        s.fade_left = 0;
+        s.primed = true;
+    } else if (bits_target_ != s.bits && s.fade_left == 0) {
+        // A bits change: the held sample's old quantization fades to the new.
+        s.old_bits = s.bits;
+        s.bits = bits_target_;
+        s.fade_left = fade_frames_;
+        for (int ch = 0; ch < 2; ++ch) {
+            s.q_old[ch] = s.q[ch];
+            s.q[ch] = quantize(s.held[ch], s.bits, s.noise[ch]);
+        }
+    }
+
+    const float f0 = s.factor;
+    const float f1 = factor_target_;
+    const float d0 = s.dither;
+    const float d1 = dither_target_;
+    const float per_frame = 1.0f / static_cast<float>(frames);
+    const float inv_fade = 1.0f / static_cast<float>(fade_frames_);
+    for (std::uint32_t i = 0; i < frames; ++i) {
+        const bool last = i + 1 == frames;
+        const float t = static_cast<float>(i + 1) * per_frame;
+        const float f = last ? f1 : f0 + (f1 - f0) * t;
+        if (s.take_next) {
+            s.take_next = false;
+            s.since = 0.0;
+            take(left[i], right[i], last ? d1 : d0 + (d1 - d0) * t);
+        } else if (s.since >= static_cast<double>(f)) {
+            s.since -= static_cast<double>(f);
+            if (s.since >= static_cast<double>(f)) {
+                s.since = 0.0; // the factor fell below the time held: start afresh
+            }
+            take(left[i], right[i], last ? d1 : d0 + (d1 - d0) * t);
+        }
+        if (s.fade_left > 0) {
+            const float w = static_cast<float>(s.fade_left) * inv_fade; // the old bits' weight
+            left[i] = s.q[0] + (s.q_old[0] - s.q[0]) * w;
+            right[i] = s.q[1] + (s.q_old[1] - s.q[1]) * w;
+            --s.fade_left;
+        } else {
+            left[i] = s.q[0];
+            right[i] = s.q[1];
+        }
+        s.since += 1.0;
+    }
+    s.factor = f1;
+    s.dither = d1;
+}
+
+void BitcrusherEffect::copy_state_from(const Effect& other) noexcept
+{
+    state_ = static_cast<const BitcrusherEffect&>(other).state_;
 }
 
 } // namespace pun::engine

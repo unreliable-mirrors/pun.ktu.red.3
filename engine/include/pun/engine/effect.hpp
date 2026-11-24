@@ -36,7 +36,8 @@ enum class EffectType : std::uint8_t {
     pass_through = 1,  // the test effect (below)
     tremolo = 2,       // issue #43 (TremoloEffect below)
     distortion = 3,    // issue #44 (DistortionEffect below)
-    // Next issues: bitcrusher, filter (ADR 0060).
+    bitcrusher = 4,    // issue #45 (BitcrusherEffect below)
+    // Next issue: filter (ADR 0060).
 };
 
 // The bar grid's time over one block (issue #43, ADR 0061: the grid is the
@@ -365,6 +366,97 @@ private:
     template <bool Dry>
     void run(float* left, float* right, float* dry_left, float* dry_right, std::uint32_t frames) noexcept;
     [[nodiscard]] float through_halfbands(float x, int ch, Halfbands& h) const noexcept;
+};
+
+// BITCRUSHER (issue #45, ADR 0060): fewer bits, and a lower sample rate by
+// sample and hold, with no anti-alias filter (on purpose: the aliasing is
+// the sound).
+// Parameters (EffectParams indices; the slot's Mix is the chain's):
+//   0 bits        1..16, whole bits (default 8)
+//   1 downsample  the hold factor, 1..64 (default 4): a new input sample is
+//                 taken every `downsample` frames (rate / downsample Hz) and
+//                 held in between; 1 takes every frame. Fractional factors
+//                 alternate hold lengths so the mean rate is exact (2.5: 3, 2,
+//                 3, 2 ...)
+//   2 dither      1 on, 0 off (default): TPDF dither of +-1 step, added to the
+//                 held sample before it is quantized
+//   3..7          unused
+// Out-of-range values are clamped (bits rounded); NaN keeps the default.
+//
+// Quantization: mid-tread, as N-bit PCM: out = round(x / step) * step, step =
+// 2^(1 - bits) (16 bits: 1/32768, 8 bits: 1/128, 1 bit: 1, so 1 bit gives -1,
+// 0 and +1). No ceiling: the float bus keeps its headroom above 1. A held
+// sample of exactly 0 stays 0, dither or not (digital silence stays silent).
+// 16 bits with downsample 1 and no dither is within half a 16-bit step of the
+// input (near pass-through, -96 dBFS).
+//
+// The hold: a frame counter since the last sample taken; when it reaches the
+// factor the input is taken again and the counter drops by the factor. So
+// samples are taken at frames ceil(k * factor) from the first (exactly every
+// N frames for a whole factor N).
+//
+// No clicks: a bits change crossfades the old and the new quantization of
+// the held sample over 5 ms (a change made during a fade waits for it to
+// end); the downsample factor and the dither amount ramp linearly over each
+// block. A changed factor only moves when the next sample is taken, so it
+// adds no step of its own.
+class BitcrusherEffect final : public Effect {
+public:
+    static constexpr std::size_t bits = 0;
+    static constexpr std::size_t downsample = 1;
+    static constexpr std::size_t dither = 2;
+
+    static constexpr int min_bits = 1;
+    static constexpr int max_bits = 16;
+    static constexpr float min_downsample = 1.0f;
+    static constexpr float max_downsample = 64.0f;
+    static constexpr double bits_fade_seconds = 0.005; // a bits change's crossfade
+
+    // The quantization step of `bit_count` bits: 2^(1 - bit_count).
+    [[nodiscard]] static float step(int bit_count) noexcept;
+    // `x` (plus `dither_steps` steps of dither) quantized to `bit_count` bits;
+    // 0 stays 0.
+    [[nodiscard]] static float quantize(float x, int bit_count, float dither_steps = 0.0f) noexcept;
+
+    void prepare(double sample_rate, std::uint32_t max_block) override;
+    void reset() noexcept override;
+    void set_params(const EffectParams& params) noexcept override;
+    void process(float* left, float* right, std::uint32_t frames) noexcept override;
+    // The held sample may sound for up to ceil(factor) - 1 frames after the
+    // input falls silent.
+    [[nodiscard]] std::uint32_t tail_frames() const noexcept override;
+    void copy_state_from(const Effect& other) noexcept override;
+
+    // Tests: the bits in use (the target of a running fade).
+    [[nodiscard]] int bits_in_use() const noexcept { return state_.bits; }
+
+private:
+    struct State {
+        float held[2] = {0.0f, 0.0f};  // the input sample being held
+        float noise[2] = {0.0f, 0.0f}; // its dither, in steps (amount applied)
+        float q[2] = {0.0f, 0.0f};     // held + noise quantized to `bits`
+        float q_old[2] = {0.0f, 0.0f}; // ... to `old_bits` (a bits fade)
+        double since = 0.0;            // frames since the last sample taken
+        bool take_next = true;         // take the next frame (after reset)
+        int bits = 8;
+        int old_bits = 8;
+        std::uint32_t fade_left = 0;   // frames left of a bits fade
+        float factor = 4.0f;           // smoothed settings (where the ramps are)
+        float dither = 0.0f;
+        std::uint32_t rng = 0x9E3779B9u;
+        bool primed = false;           // false after reset: the ramps jump to their targets
+    };
+
+    std::uint32_t fade_frames_ = 240;
+
+    // Targets (set_params).
+    int bits_target_ = 8;
+    float factor_target_ = 4.0f;
+    float dither_target_ = 0.0f;
+
+    State state_;
+
+    void take(float l, float r, float dither_amount) noexcept;
 };
 
 } // namespace pun::engine

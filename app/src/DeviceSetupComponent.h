@@ -257,6 +257,14 @@ private:
     juce::Slider dist_output_{juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight};
     juce::Slider dist_mix_{juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight};
     void update_distortion_controls();
+    // BITCRUSHER (issue #45): + ADD offers it too; this row edits the same
+    // slot when it holds a bitcrusher: Bits, Downsample, Dither, Mix.
+    juce::Label crush_label_;
+    juce::Slider crush_bits_{juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight};
+    juce::Slider crush_down_{juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight};
+    juce::ToggleButton crush_dither_{"Dither"};
+    juce::Slider crush_mix_{juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight};
+    void update_bitcrusher_controls();
 
     // Tempo and bar grid (issue #19).
     juce::Label tempo_label_;
