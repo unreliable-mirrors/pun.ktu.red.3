@@ -13,6 +13,7 @@
 
 #include <pun/engine/command.hpp>
 #include <pun/engine/event.hpp>
+#include <pun/engine/midi_fx.hpp>
 #include <pun/engine/project_snapshot.hpp>
 #include <pun/engine/take.hpp>
 #include <pun/engine/track.hpp>
@@ -131,6 +132,32 @@ public:
     bool set_root_cents(std::size_t track, engine::SoundSlot sound, double cents);
     void arm_set_root(engine::SoundSlot sound, bool armed);
     bool clear_root(std::size_t track, engine::SoundSlot sound);
+    // Issue #84 (the MIDI FX row, ADR 0059): the selected track's chain as
+    // the engine has it (Engine::track_midi_fx, polled every update(): the
+    // chain's own short lock, never the audio thread's; dirty_midi_fx when
+    // it changes, e.g. a CHORD capture writing its parameters back), and the
+    // chain edits, through the engine's MIDI FX calls on this thread (the
+    // control side). The row keeps a chain packed from slot 0 (an effect
+    // removed: the later ones move left), so its tiles are the slots. Shown
+    // in midi_fx() at once. False when the engine refused (a track or slot
+    // out of range, an empty slot, a full chain, NaN).
+    struct MidiFxView {
+        std::size_t track = ~std::size_t{0};
+        engine::MidiFxChainStatus chain;
+    };
+    [[nodiscard]] const MidiFxView& midi_fx() const noexcept { return midi_fx_; }
+    // Any track's chain (a mapping pinned to a track).
+    [[nodiscard]] engine::MidiFxChainStatus track_midi_fx(std::size_t track) const;
+    // + ADD: the new effect after the last one (on). The slot it went into.
+    std::optional<std::size_t> add_midi_fx(std::size_t track, engine::MidiFxType type);
+    bool replace_midi_fx(std::size_t track, std::size_t slot, engine::MidiFxType type);
+    bool remove_midi_fx(std::size_t track, std::size_t slot);
+    bool duplicate_midi_fx(std::size_t track, std::size_t slot);
+    bool move_midi_fx(std::size_t track, std::size_t slot, int direction);
+    bool set_midi_fx_on(std::size_t track, std::size_t slot, bool on);
+    bool set_midi_fx_param(std::size_t track, std::size_t slot, std::size_t index, float value);
+    bool set_midi_fx_bypass(std::size_t track, bool on);
+
     // Debug (--demo-tracks): runs after every update() on the state, to show
     // the row's states without a set to play.
     using StateOverlay = std::function<void(ViewState& state, double now_ms)>;
@@ -147,6 +174,11 @@ private:
     // The selected track's root for a sound without a source (issue #83).
     std::uint32_t given_root();
     ShapeZone shape_;
+    // The selected track's MIDI FX chain (issue #84).
+    std::uint32_t poll_midi_fx();
+    void midi_fx_changed(std::size_t track);
+    void pack_midi_fx(std::size_t track);
+    MidiFxView midi_fx_;
 
     engine::Engine& engine_;
     CommandSink send_;

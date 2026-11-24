@@ -969,11 +969,12 @@ void EditStrip::paint(juce::Graphics& g)
     g.fillAll(theme::background);
     theme::draw_frame(g, getLocalBounds(), colour_);
     auto r = getLocalBounds().reduced(10, 4).withWidth(150);
+    // Through the text cache, as every frame string (0110; issue #84).
     g.setColour(colour_);
     g.setFont(theme::font(12.0f));
-    g.drawText("EDIT", r.removeFromTop(16), juce::Justification::topLeft, false);
+    text_cache::draw(g, "EDIT", r.removeFromTop(16), juce::Justification::topLeft, false, colour_);
     g.setFont(theme::font(16.0f));
-    g.drawFittedText(name_, r, juce::Justification::centredLeft, 1, 0.8f);
+    text_cache::draw_fitted(g, name_, r, juce::Justification::centredLeft, 1, 0.8f, colour_);
 }
 
 } // namespace pun::app

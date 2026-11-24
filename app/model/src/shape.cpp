@@ -265,8 +265,10 @@ ShapeLayout layout_shape(int w, int h, bool has_b)
     }
     l.readout = {x, y, iw, readout_h};
     y += readout_h;
+    // Less than one whole row (a short block: 1280 x 800 with a MIDI FX
+    // detail open, issue #84): the controls give way, not half drawn.
     const int rest = h - y - bottom_pad;
-    l.controls = rest > 0 ? Rect{x, y, iw, rest} : Rect{x, y, iw, 0};
+    l.controls = rest >= shape_controls_height(1) ? Rect{x, y, iw, rest} : Rect{x, y, iw, 0};
     return l;
 }
 

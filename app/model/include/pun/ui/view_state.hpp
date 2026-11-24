@@ -20,6 +20,20 @@ namespace pun::ui {
 
 inline constexpr std::size_t max_tracks = 16; // ADR 0052: up to 16 tracks
 
+// Issue #84: an arpeggiator's steps in one MIDI FX slot, from its
+// midi_fx_step events (ADR 0096): the step playing and the pattern's length,
+// and the pitch seen at each step index so far (the step strip), cleared
+// when the pattern's length changes.
+struct MidiFxStepView {
+    static constexpr std::size_t pattern_capacity = 32;
+    std::uint16_t step = 0;
+    std::uint16_t steps = 0;
+    std::uint8_t pitch = 0;
+    bool playing = false;
+    std::array<std::uint8_t, pattern_capacity> pattern{}; // pitch + 1 at a step index (0: not seen)
+    friend bool operator==(const MidiFxStepView&, const MidiFxStepView&) = default;
+};
+
 struct TrackView {
     std::array<float, 2> out_peak{};    // channel output (after Level / Pan / MUTE), decaying display level
     std::array<float, 2> source_peak{}; // the live source's level, decaying
@@ -67,6 +81,8 @@ struct TrackView {
     std::uint32_t key_events_at_take = 0;
     float root_cents = 0.0f;
     std::uint32_t last_take_bars = 0;
+    // Issue #84: the steps of the arps in its MIDI FX slots.
+    std::array<MidiFxStepView, 4> fx_steps{};
 };
 
 struct TransportView {
@@ -201,6 +217,7 @@ enum Dirty : std::uint32_t {
     dirty_click = 1u << 7,     // CLICK settings, the count-in
     dirty_playheads = 1u << 8, // a new round of playheads (issue #82)
     dirty_shape = 1u << 9,     // the selected track's zone (issue #82; ViewModel::shape())
+    dirty_midi_fx = 1u << 10,  // a MIDI FX chain or an arp's step (issue #84; ViewModel::midi_fx())
 };
 
 // Folds one engine event into the state. Meter peaks take the larger of

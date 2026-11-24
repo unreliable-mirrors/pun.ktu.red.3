@@ -29,6 +29,8 @@
 //   --demo-shape=<s>     debug: a generated sound published to the selected track in a SHAPE state (a, ab,
 //                        loop, pingpong, reverse, playheads, drag, tape, struck; "-p<n>" shows the
 //                        controls' page n, e.g. ab-p2), playheads in the view state
+//   --demo-midi-fx=<s>   debug: a MIDI FX chain on the selected track (engine state) in a state of the row
+//                        (empty, n1-n4, arp, chord, armed, offset, off, bypass, latch, edit, add, replace)
 //   --snapshot=<file>    1.5 s after start, render the frame into a PNG
 //   --measure-frames=<s> 2 s after start, time the frame loop for s seconds repainting what
 //                        changed, then s seconds repainting everything; logged
@@ -351,6 +353,12 @@ public:
             frame_options.demo_shape = ui::parse_shape_demo(args.getValueForOption("--demo-shape").toStdString());
             if (!frame_options.demo_shape) {
                 log("--demo-shape: unknown state \"" + args.getValueForOption("--demo-shape") + "\"");
+            }
+        }
+        if (args.containsOption("--demo-midi-fx")) { // issue #84
+            frame_options.demo_midi_fx = ui::parse_midi_fx_demo(args.getValueForOption("--demo-midi-fx").toStdString());
+            if (!frame_options.demo_midi_fx) {
+                log("--demo-midi-fx: unknown state \"" + args.getValueForOption("--demo-midi-fx") + "\"");
             }
         }
         const int bottom = args.getValueForOption("--bottom").getIntValue();

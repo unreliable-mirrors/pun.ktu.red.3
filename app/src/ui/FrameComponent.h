@@ -16,6 +16,7 @@
 // - Diagnostics: measure_frames() times the frame loop; save_snapshot()
 //   renders the frame to a PNG.
 
+#include "MidiFxRow.h"
 #include "SoundIn.h"
 #include "SoundLoader.h"
 #include "TopBar.h"
@@ -96,6 +97,9 @@ public:
         // debug: a generated sound on the selected track in a SHAPE state
         // (--demo-shape=<state>)
         std::optional<ui::ShapeDemo> demo_shape;
+        // debug: a MIDI FX chain on the selected track, a detail or a strip
+        // open (--demo-midi-fx=<state>, issue #84)
+        std::optional<ui::MidiFxDemo> demo_midi_fx;
     };
 
     FrameComponent(ui::ViewModel& model, Options options);
@@ -133,6 +137,7 @@ public:
     void post_message(const juce::String& text, ui::MessageKind kind);
     [[nodiscard]] TopBarComponent& top_bar() noexcept { return top_bar_; }
     [[nodiscard]] TracksRowComponent& tracks_row() noexcept { return tracks_row_; }
+    [[nodiscard]] MidiFxRowComponent& midi_fx_row() noexcept { return midi_fx_row_; }
     void toggle_view();
     void toggle_fullscreen();
 
@@ -208,7 +213,7 @@ private:
     BlockPlaceholder left_visuals_;
     BlockPlaceholder right_visuals_;
     TracksRowComponent tracks_row_;
-    BlockPlaceholder midi_fx_row_;
+    MidiFxRowComponent midi_fx_row_;
     SoundInComponent sound_in_;
     RecentSoundsComponent recent_;
     SoundLoader loader_; // after sound_in_, whose SoundIn it reports to

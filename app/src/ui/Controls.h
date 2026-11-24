@@ -277,6 +277,15 @@ public:
 
     void set_target(const juce::String& name, juce::Colour colour);
     void set_actions(const juce::StringArray& actions);
+    // Issue #84: an action's button (to make it unavailable: MOVE at an end)
+    // and the delete, for tests.
+    [[nodiscard]] TapButton* action(int index) noexcept
+    {
+        return index >= 0 && index < static_cast<int>(actions_.size()) ? actions_[static_cast<std::size_t>(index)].get()
+                                                                        : nullptr;
+    }
+    [[nodiscard]] DeleteButton& delete_button() noexcept { return delete_; }
+    [[nodiscard]] TapButton& done_button() noexcept { return done_; }
     void paint(juce::Graphics& g) override;
     void resized() override;
 

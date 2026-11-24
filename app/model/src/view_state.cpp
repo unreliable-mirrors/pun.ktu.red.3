@@ -92,6 +92,26 @@ std::uint32_t fold_event(ViewState& state, const engine::Event& e) noexcept
     case engine::EventType::playhead:
         state.transport.song_beats = e.payload.playhead.beat_position;
         return dirty_none; // the bar.beat readout moves on beat events
+    case engine::EventType::midi_fx_step: { // issue #84: the arp's step strip
+        const auto& s = e.payload.midi_fx_step;
+        if (s.track >= max_tracks || s.slot >= 4) {
+            return dirty_none;
+        }
+        auto& v = state.tracks[s.track].fx_steps[s.slot];
+        if (!s.playing) {
+            v.playing = false;
+            return dirty_midi_fx;
+        }
+        if (s.steps != v.steps) {
+            v.pattern.fill(0); // a new pattern
+        }
+        v.step = s.step;
+        v.steps = s.steps;
+        v.pitch = s.pitch;
+        v.playing = true;
+        v.pattern[s.step % MidiFxStepView::pattern_capacity] = static_cast<std::uint8_t>(s.pitch + 1);
+        return dirty_midi_fx;
+    }
     case engine::EventType::transport: {
         const auto& t = e.payload.transport;
         state.transport.playing = t.playing;
@@ -171,7 +191,6 @@ std::uint32_t fold_event(ViewState& state, const engine::Event& e) noexcept
     }
     case engine::EventType::root_set:
     case engine::EventType::key_not_cached:
-    case engine::EventType::midi_fx_step:
         return dirty_none; // for the blocks that show them
     case engine::EventType::take_armed: {
         const auto& a = e.payload.take_armed;

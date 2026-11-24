@@ -175,7 +175,7 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
       left_visuals_("VISUALS IN", theme::lavender, true),
       right_visuals_("VISUALS OUT", theme::lavender, true),
       tracks_row_(model),
-      midi_fx_row_("MIDI FX", theme::green),
+      midi_fx_row_(model),
       sound_in_(model),
       loader_(model, sound_in_.sound_in()),
       stop_row_("STOP ROW", theme::green),
@@ -185,8 +185,8 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
     setOpaque(true);
     setWantsKeyboardFocus(true);
     for (auto* c : std::initializer_list<juce::Component*>{&top_bar_, &fullscreen_visuals_, &left_visuals_, &right_visuals_, &tracks_row_,
-                                                          &midi_fx_row_, &sound_in_, &recent_, &stop_row_, &scene_grid_,
-                                                          &bottom_content_, &switcher_tiles_}) {
+                                                          &midi_fx_row_, &midi_fx_row_.detail(), &sound_in_, &recent_, &stop_row_,
+                                                          &scene_grid_, &bottom_content_, &switcher_tiles_}) {
         addAndMakeVisible(*c);
     }
     switcher_tiles_.setOpaque(true);
@@ -242,6 +242,29 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
         open_file(model_.state().selected, into);
     };
     sound_in_.shape().on_load_into_b = [this] { start_load_into_b(); };
+    // The MIDI FX row (issue #84): MIDI learn is the bar's session; an effect's
+    // detail takes its 160 px from SOUND, so the frame lays out again.
+    midi_fx_row_.set_learn(&top_bar_.learn());
+    midi_fx_row_.on_detail_changed = [this] { apply_layout(); };
+    // --demo-midi-fx: a real chain on the selected track (engine state), an
+    // arp's steps in the view state.
+    if (options_.demo_midi_fx) {
+        const auto& d = *options_.demo_midi_fx;
+        const auto sel = model_.state().selected;
+        for (const auto type : d.chain) {
+            (void)model_.add_midi_fx(sel, type);
+        }
+        for (const auto& [slot, on] : d.off) {
+            (void)model_.set_midi_fx_on(sel, slot, on);
+        }
+        for (const auto& [slot, p] : d.params) {
+            (void)model_.set_midi_fx_param(sel, slot, p.first, p.second);
+        }
+        (void)model_.set_midi_fx_bypass(sel, d.bypass);
+        (void)model_.update(now_ms());
+        midi_fx_row_.set_keys(d.keys);
+        midi_fx_row_.show_demo(d);
+    }
     // --demo-shape (issue #82): a generated sound published to the selected
     // track (real engine state: it is shaped and its key found), playheads
     // in the view state.
@@ -252,9 +275,13 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
         sound_in_.shape().set_demo_drag(options_.demo_shape->drag);
         sound_in_.shape().controls().set_page(options_.demo_shape->page); // "-p<n>" (issue #83)
     }
-    if (options_.demo_tracks || options_.demo_sound_in || options_.demo_shape) {
+    const bool demo_steps = options_.demo_midi_fx && options_.demo_midi_fx->steps;
+    if (options_.demo_tracks || options_.demo_sound_in || options_.demo_shape || demo_steps) {
         model_.set_state_overlay([tracks = options_.demo_tracks, sound = options_.demo_sound_in,
-                                  shape = options_.demo_shape, demo_zone](ui::ViewState& state, double now) {
+                                  shape = options_.demo_shape, demo_zone, demo_steps](ui::ViewState& state, double now) {
+            if (demo_steps) {
+                ui::demo_midi_fx_steps(state, state.selected, now);
+            }
             if (tracks) {
                 ui::demo_track_states(state, now);
             }
@@ -338,14 +365,15 @@ void FrameComponent::apply_layout()
     o.visuals = options_.visuals;
     o.view = options_.view;
     o.bottom = options_.bottom;
+    o.midi_fx_detail = midi_fx_row_.detail_open();
     layout_ = ui::layout_frame(o);
 
     place(top_bar_, layout_.top_bar);
     if (options_.fullscreen) {
         // Full-screen visuals (0070, 0076): the visuals and the bar's strip.
         for (auto* c : std::initializer_list<juce::Component*>{&left_visuals_, &right_visuals_, &tracks_row_,
-                                                              &midi_fx_row_, &sound_in_, &recent_, &stop_row_, &scene_grid_,
-                                                              &bottom_content_, &switcher_tiles_}) {
+                                                              &midi_fx_row_, &midi_fx_row_.detail(), &sound_in_, &recent_,
+                                                              &stop_row_, &scene_grid_, &bottom_content_, &switcher_tiles_}) {
             c->setVisible(false);
         }
         place(fullscreen_visuals_, {0, layout_.top_bar.h, o.width, o.height - layout_.top_bar.h});
@@ -355,6 +383,7 @@ void FrameComponent::apply_layout()
         place(right_visuals_, layout_.right_visuals);
         place(tracks_row_, layout_.tracks_row);
         place(midi_fx_row_, layout_.midi_fx_row);
+        place(midi_fx_row_.detail(), layout_.midi_fx_detail);
         place(sound_in_, layout_.sound);
         place(stop_row_, layout_.stop_row);
         place(scene_grid_, layout_.scene_grid);
@@ -457,7 +486,18 @@ void FrameComponent::tick()
     }
     check_tab_release(start);
     if (inputs_ != nullptr) {
-        top_bar_.set_keys(ui::keys_view(inputs_->mapper())); // KEYS (0071)
+        auto keys = ui::keys_view(inputs_->mapper());
+        // The MIDI FX row's IN -> OUT: the notes held at the chain's input
+        // (the KEYS are before MIDI FX); the demo keeps its own.
+        if (!options_.demo_midi_fx) {
+            std::vector<std::uint8_t> held;
+            held.reserve(keys.chips.size());
+            for (const auto& chip : keys.chips) {
+                held.push_back(chip.note);
+            }
+            midi_fx_row_.set_keys(std::move(held));
+        }
+        top_bar_.set_keys(std::move(keys)); // KEYS (0071)
     }
     top_bar_.tick(dirty, start);
     tracks_row_.tick(dirty, start);
@@ -466,6 +506,7 @@ void FrameComponent::tick()
         const auto sel = model_.state().selected;
         const auto& list = tracks_row_.track_list();
         if (const auto pos = list.position_of(sel)) {
+            midi_fx_row_.set_colour(theme::track_colour(list.colour_at(*pos))); // 0059: the track's colour
             sound_in_.set_track_label(juce::String(ui::track_number(*pos)), juce::String(list.name(*pos)),
                                       theme::track_colour(list.colour_at(*pos)));
         }
@@ -475,6 +516,7 @@ void FrameComponent::tick()
             tracks_row_.set_drop_track(options_.demo_sound_in->drop ? std::optional<std::size_t>(sel) : std::nullopt);
         }
     }
+    midi_fx_row_.tick(dirty, start);
     sound_in_.tick(dirty, start);
     poll_recent();
     recent_.tick(start, juce::Time::currentTimeMillis());
@@ -663,6 +705,7 @@ void FrameComponent::attach_inputs(platform::InputManager& inputs, juce::File ma
     mapping_file_ = std::move(mapping_file);
     top_bar_.set_mapping(&inputs.mapper().mapping());
     tracks_row_.set_mapping(&inputs.mapper().mapping());
+    midi_fx_row_.set_mapping(&inputs.mapper().mapping());
     sound_in_.set_mapping(&inputs.mapper().mapping());
     recent_.set_mapping(&inputs.mapper().mapping());
     // Learned MIDI controls drive the bar and the TRACKS row (0070, 0052:
@@ -672,6 +715,8 @@ void FrameComponent::attach_inputs(platform::InputManager& inputs, juce::File ma
             tracks_row_.perform(*row, a.pressed);
         } else if (const auto sound = ui::parse_sound_action(a.name)) {
             sound_action(*sound, a.pressed); // SOUND IN and RECENT SOUNDS (issue #81)
+        } else if (const auto fx = ui::parse_midi_fx_action(a.name)) {
+            midi_fx_row_.perform(*fx, a); // the MIDI FX row, following the selected track (issue #84)
         } else if (ui::parse_shape_action(a.name)) {
             sound_in_.shape().perform(a); // SHAPE's controls and handles (issue #83)
         } else {
@@ -711,6 +756,7 @@ void FrameComponent::detach_inputs()
     inputs_ = nullptr;
     top_bar_.set_mapping(nullptr);
     tracks_row_.set_mapping(nullptr);
+    midi_fx_row_.set_mapping(nullptr);
     sound_in_.set_mapping(nullptr);
     recent_.set_mapping(nullptr);
 }
@@ -721,8 +767,10 @@ void FrameComponent::apply_learned(const std::string& control, const std::string
         return;
     }
     const auto tag = juce::String(ui::learn_tag_text(control));
-    // A knob or a handle of SHAPE is a value action: a CC sets it (issue #83).
-    apply_mapping(ui::learn_binding(inputs_->mapper().mapping(), control, app, ui::is_shape_value_action(app)),
+    // A knob or a handle of SHAPE, or a MIDI FX knob, is a value action: a CC
+    // sets it (issues #83, #84).
+    const bool value = ui::is_shape_value_action(app) || ui::is_midi_fx_value_action(app);
+    apply_mapping(ui::learn_binding(inputs_->mapper().mapping(), control, app, value),
                   tag + " > " + juce::String(app).toUpperCase().replace("_", " "));
 }
 
@@ -734,6 +782,7 @@ void FrameComponent::apply_mapping(engine::Mapping mapping, const juce::String& 
     inputs_->set_mapping(std::move(mapping));
     top_bar_.set_mapping(&inputs_->mapper().mapping());
     tracks_row_.set_mapping(&inputs_->mapper().mapping());
+    midi_fx_row_.set_mapping(&inputs_->mapper().mapping());
     sound_in_.set_mapping(&inputs_->mapper().mapping());
     recent_.set_mapping(&inputs_->mapper().mapping());
     if (mapping_file_ == juce::File() || platform::save_mapping_file(inputs_->mapper().mapping(), mapping_file_)) {

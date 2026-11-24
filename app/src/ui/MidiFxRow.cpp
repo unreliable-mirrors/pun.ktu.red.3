@@ -1,0 +1,1039 @@
+#include "MidiFxRow.h"
+
+#include "TextCache.h"
+#include "Theme.h"
+
+#include <algorithm>
+#include <cmath>
+
+namespace pun::app {
+
+namespace {
+
+using engine::MidiFxType;
+using ui::FxCtlKind;
+using Mode = ui::MidiFxRowUi::Mode;
+
+juce::String str(const std::string& s)
+{
+    return juce::String(juce::CharPointer_UTF8(s.data()), s.size());
+}
+
+juce::String str(std::string_view s)
+{
+    return juce::String(juce::CharPointer_UTF8(s.data()), s.size());
+}
+
+juce::Rectangle<int> to_juce(const ui::Rect& r)
+{
+    return {r.x, r.y, r.w, r.h};
+}
+
+
+void no_focus(juce::Component& c)
+{
+    c.setWantsKeyboardFocus(false);
+    c.setMouseClickGrabsKeyboardFocus(false);
+}
+
+void dashed_rect(juce::Graphics& g, juce::Rectangle<float> r, float on, float off)
+{
+    const float dashes[] = {on, off};
+    for (const auto& line : {juce::Line<float>(r.getTopLeft(), r.getTopRight()),
+                             juce::Line<float>(r.getTopRight(), r.getBottomRight()),
+                             juce::Line<float>(r.getBottomRight(), r.getBottomLeft()),
+                             juce::Line<float>(r.getBottomLeft(), r.getTopLeft())}) {
+        g.drawDashedLine(line, dashes, 2, 1.0f);
+    }
+}
+
+// The learn tag at a part's bottom right, and the 3 px frame of the one
+// waiting for a MIDI control (as SHAPE's, 0052).
+void learn_box(juce::Graphics& g, juce::Rectangle<int> r, const juce::String& tag, bool target)
+{
+    if (target) {
+        g.setColour(theme::lavender);
+        g.drawRect(r, 3);
+    }
+    const juce::String label = tag.isNotEmpty() ? tag : juce::String("+ LEARN");
+    const int w = std::min(r.getWidth() - 4, 7 * label.length() + 6);
+    const juce::Rectangle<int> box(r.getRight() - w - 2, r.getBottom() - 15, w, 13);
+    g.setFont(theme::font(10.0f));
+    g.setColour(tag.isNotEmpty() ? theme::lavender : theme::background);
+    g.fillRect(box);
+    if (tag.isEmpty()) {
+        g.setColour(theme::lavender);
+        g.drawRect(box, 1);
+    }
+    text_cache::draw(g, label, box, juce::Justification::centred, false,
+                     tag.isNotEmpty() ? theme::background : theme::lavender);
+}
+
+juce::String slot_name(std::size_t slot, MidiFxType type)
+{
+    return "FX " + juce::String(static_cast<int>(slot) + 1) + " " + str(ui::midi_fx_name(type));
+}
+
+} // namespace
+
+// ---------------------------------------------------------------------------
+// FxPart
+
+FxPart::FxPart(MidiFxRowComponent& owner, Kind kind, int index) : owner_(owner), kind_(kind), index_(index)
+{
+    setOpaque(true);
+}
+
+void FxPart::paint(juce::Graphics& g)
+{
+    owner_.paint_part(g, *this);
+}
+
+void FxPart::set_look(const juce::String& look)
+{
+    if (look != look_) {
+        look_ = look;
+        repaint();
+    }
+}
+
+void FxPart::pointer_up(const juce::MouseEvent& e, ui::PressGesture::Release release)
+{
+    owner_.part_released(*this, release, e.getPosition());
+}
+
+// ---------------------------------------------------------------------------
+// The row
+
+MidiFxRowComponent::MidiFxRowComponent(ui::ViewModel& model)
+    : model_(model), colour_(theme::green), detail_(*this)
+{
+    no_focus(*this);
+    setOpaque(true);
+    chain_ = std::make_unique<FxPart>(*this, FxPart::Kind::chain);
+    addChildComponent(*chain_);
+    for (std::size_t i = 0; i < ui::midi_fx_slots; ++i) {
+        tiles_[i] = std::make_unique<FxPart>(*this, FxPart::Kind::tile, static_cast<int>(i));
+        tiles_[i]->on_edit = [this, i] { part_long_pressed(*tiles_[i]); };
+        addChildComponent(*tiles_[i]);
+    }
+    add_ = std::make_unique<FxPart>(*this, FxPart::Kind::add);
+    addChildComponent(*add_);
+    for (std::size_t k = 0; k < picks_.size(); ++k) {
+        picks_[k] = std::make_unique<FxPart>(*this, FxPart::Kind::pick, static_cast<int>(k));
+        addChildComponent(*picks_[k]);
+    }
+    cancel_ = std::make_unique<FxPart>(*this, FxPart::Kind::cancel);
+    addChildComponent(*cancel_);
+    strip_.set_actions({juce::String(juce::CharPointer_UTF8("\xe2\x97\x80 MOVE")),
+                        juce::String(juce::CharPointer_UTF8("MOVE \xe2\x96\xb6")), "DUPLICATE", "REPLACE"});
+    strip_.on_action = [this](int a) { edit_action(a); };
+    strip_.on_delete = [this] {
+        const auto slot = ui_.strip_slot();
+        if (model_.remove_midi_fx(track(), slot)) {
+            ui_.removed(slot);
+        }
+        after_change();
+    };
+    strip_.on_done = [this] {
+        ui_.back();
+        after_change();
+    };
+    addChildComponent(strip_);
+}
+
+MidiFxRowComponent::~MidiFxRowComponent() = default;
+
+FxPart& MidiFxRowComponent::part(FxPart::Kind kind, int index) noexcept
+{
+    switch (kind) {
+    case FxPart::Kind::chain: return *chain_;
+    case FxPart::Kind::tile: return *tiles_[static_cast<std::size_t>(index)];
+    case FxPart::Kind::add: return *add_;
+    case FxPart::Kind::pick: return *picks_[static_cast<std::size_t>(index)];
+    case FxPart::Kind::cancel: break;
+    }
+    return *cancel_;
+}
+
+std::size_t MidiFxRowComponent::track() const noexcept
+{
+    const auto t = model_.midi_fx().track;
+    return t < ui::max_tracks ? t : model_.state().selected;
+}
+
+void MidiFxRowComponent::set_mapping(const engine::Mapping* mapping)
+{
+    mapping_ = mapping;
+    learn_key_.clear();
+}
+
+void MidiFxRowComponent::set_colour(juce::Colour colour)
+{
+    if (colour != colour_) {
+        colour_ = colour;
+        for (auto* c : std::initializer_list<Control*>{&strip_.done_button(), &strip_.delete_button()}) {
+            c->set_colour(colour);
+        }
+        laid_strip_ = ~std::size_t{0}; // the strip takes the colour again
+        repaint();
+        refresh();
+    }
+}
+
+void MidiFxRowComponent::set_keys(std::vector<std::uint8_t> held)
+{
+    keys_ = std::move(held);
+}
+
+void MidiFxRowComponent::show_demo(const ui::MidiFxDemo& demo)
+{
+    const auto n = count();
+    if (demo.open && *demo.open < n) {
+        ui_.tap_body(*demo.open);
+    }
+    if (demo.mode == Mode::add) {
+        ui_.tap_add(n);
+    } else if (demo.mode == Mode::edit || demo.mode == Mode::replace) {
+        ui_.long_press(demo.strip);
+        if (demo.mode == Mode::replace) {
+            ui_.replace();
+        }
+    }
+    after_change();
+}
+
+// ---------------------------------------------------------------------------
+// Per frame
+
+void MidiFxRowComponent::tick(std::uint32_t, double)
+{
+    after_change();
+}
+
+void MidiFxRowComponent::after_change()
+{
+    const auto n = count();
+    ui_.validate(n);
+    const auto t = track();
+    static const std::array<ui::MidiFxStepView, ui::midi_fx_slots> no_steps{};
+    const auto& steps = t < ui::max_tracks ? model_.state().tracks[t].fx_steps : no_steps;
+    flow_ = ui::midi_fx_flow(chain(), steps, keys_);
+    for (std::size_t i = 0; i < ui::midi_fx_slots; ++i) {
+        looks_[i] = i < n ? ui::midi_fx_tile_look(chain().slots[i], steps[i], flow_.in[i], flow_.out[i],
+                                                  ui_.open() && *ui_.open() == i, chain().bypass)
+                          : ui::MidiFxTileLook{};
+    }
+    const bool open = detail_open();
+    if (n != laid_count_ || ui_.mode() != laid_mode_ || ui_.strip_slot() != laid_strip_) {
+        apply_layout();
+    }
+    refresh();
+    if (open) {
+        const auto slot = *ui_.open();
+        detail_.update(slot, chain().slots[slot], steps[slot], flow_.in[slot], flow_.out[slot], colour_);
+    }
+    if (open != laid_open_) {
+        laid_open_ = open;
+        if (on_detail_changed) {
+            on_detail_changed();
+        }
+    }
+    const auto key = learn_key();
+    if (key != learn_key_) {
+        learn_key_ = key;
+        apply_learn_mode();
+        detail_.learn_changed();
+        repaint();
+    }
+}
+
+void MidiFxRowComponent::resized()
+{
+    apply_layout();
+}
+
+void MidiFxRowComponent::apply_layout()
+{
+    const auto n = count();
+    const auto mode = ui_.mode();
+    layout_ = ui::layout_midi_fx_row(getWidth(), n);
+    add_layout_ = ui::layout_midi_fx_add(getWidth());
+    const bool row = mode == Mode::row;
+    const bool add = mode == Mode::add || mode == Mode::replace;
+    const bool edit = mode == Mode::edit;
+    chain_->setBounds(to_juce(layout_.chain));
+    chain_->setVisible(row);
+    for (std::size_t i = 0; i < ui::midi_fx_slots; ++i) {
+        tiles_[i]->setBounds(to_juce(layout_.tiles[i]));
+        tiles_[i]->setVisible(row && i < n);
+    }
+    add_->setBounds(to_juce(layout_.add));
+    add_->setVisible(row && !layout_.add.empty());
+    for (std::size_t k = 0; k < picks_.size(); ++k) {
+        picks_[k]->setBounds(to_juce(add_layout_.types[k]));
+        picks_[k]->setVisible(add);
+    }
+    cancel_->setBounds(to_juce(add_layout_.cancel));
+    cancel_->setVisible(add);
+    if (edit) {
+        const auto slot = ui_.strip_slot();
+        const auto type = slot < n ? chain().slots[slot].type : MidiFxType::none;
+        if (slot != laid_strip_ || laid_mode_ != Mode::edit) {
+            strip_.set_target(slot_name(slot, type), colour_);
+        }
+        const auto available = ui::midi_fx_edit_available(slot, n);
+        for (std::size_t a = 0; a < ui::midi_fx_edit_count; ++a) {
+            if (auto* b = strip_.action(static_cast<int>(a))) {
+                b->set_unavailable(str(available.reason[a]));
+            }
+        }
+        strip_.setBounds(getLocalBounds());
+    }
+    strip_.setVisible(edit);
+    laid_count_ = n;
+    laid_mode_ = mode;
+    laid_strip_ = ui_.strip_slot();
+    refresh();
+    repaint();
+}
+
+juce::String MidiFxRowComponent::look_of(const FxPart& part) const
+{
+    juce::String k;
+    k << static_cast<int>(colour_.getARGB()) << "|" << part.getWidth() << "x" << part.getHeight() << "|";
+    switch (part.kind()) {
+    case FxPart::Kind::chain: k << (chain().bypass ? "bypass" : "on"); break;
+    case FxPart::Kind::tile: {
+        const auto& l = looks_[static_cast<std::size_t>(part.index())];
+        k << str(l.name) << "|" << str(l.settings) << "|" << str(l.now) << "|" << (l.on ? 1 : 0) << (l.open ? 1 : 0)
+          << (l.bypassed ? 1 : 0) << (l.latch ? 1 : 0) << (l.armed ? 1 : 0) << "|" << l.steps << "|" << l.step;
+        break;
+    }
+    case FxPart::Kind::pick:
+    case FxPart::Kind::add:
+    case FxPart::Kind::cancel: break;
+    }
+    return k;
+}
+
+void MidiFxRowComponent::refresh()
+{
+    chain_->set_look(look_of(*chain_));
+    for (auto& t : tiles_) {
+        t->set_look(look_of(*t));
+    }
+    add_->set_look(look_of(*add_));
+    for (auto& p : picks_) {
+        p->set_look(look_of(*p));
+    }
+    cancel_->set_look(look_of(*cancel_));
+}
+
+// ---------------------------------------------------------------------------
+// Gestures
+
+void MidiFxRowComponent::part_released(const FxPart& part, ui::PressGesture::Release release, juce::Point<int> at)
+{
+    if (release != ui::PressGesture::Release::tap) {
+        return;
+    }
+    const auto t = track();
+    const auto n = count();
+    switch (part.kind()) {
+    case FxPart::Kind::chain: (void)model_.set_midi_fx_bypass(t, !chain().bypass); break;
+    case FxPart::Kind::tile: {
+        const auto slot = static_cast<std::size_t>(part.index());
+        if (slot >= n) {
+            break;
+        }
+        if (at.x < ui::midi_fx_row::on_w) {
+            (void)model_.set_midi_fx_on(t, slot, !chain().slots[slot].on); // the ON square
+        } else {
+            ui_.tap_body(slot);
+        }
+        break;
+    }
+    case FxPart::Kind::add: ui_.tap_add(n); break;
+    case FxPart::Kind::pick: {
+        const auto type = ui::midi_fx_addable[static_cast<std::size_t>(part.index())];
+        if (ui_.mode() == Mode::replace) {
+            const auto slot = ui_.strip_slot();
+            if (model_.replace_midi_fx(t, slot, type)) {
+                ui_.replaced(slot);
+            }
+        } else if (const auto slot = model_.add_midi_fx(t, type)) {
+            ui_.added(*slot);
+        }
+        break;
+    }
+    case FxPart::Kind::cancel: ui_.back(); break;
+    }
+    after_change();
+}
+
+void MidiFxRowComponent::part_long_pressed(const FxPart& part)
+{
+    if (part.kind() == FxPart::Kind::tile && static_cast<std::size_t>(part.index()) < count()) {
+        ui_.long_press(static_cast<std::size_t>(part.index()));
+        after_change();
+    }
+}
+
+void MidiFxRowComponent::edit_action(int action)
+{
+    const auto t = track();
+    const auto slot = ui_.strip_slot();
+    switch (static_cast<ui::MidiFxEdit>(action)) {
+    case ui::MidiFxEdit::move_left:
+        if (model_.move_midi_fx(t, slot, -1)) {
+            ui_.moved(slot, -1);
+        }
+        break;
+    case ui::MidiFxEdit::move_right:
+        if (model_.move_midi_fx(t, slot, +1)) {
+            ui_.moved(slot, +1);
+        }
+        break;
+    case ui::MidiFxEdit::duplicate:
+        if (model_.duplicate_midi_fx(t, slot)) {
+            ui_.duplicated(slot);
+        }
+        break;
+    case ui::MidiFxEdit::replace: ui_.replace(); break;
+    case ui::MidiFxEdit::count: break;
+    }
+    laid_strip_ = ~std::size_t{0}; // the strip's name again
+    after_change();
+}
+
+void MidiFxRowComponent::write(std::size_t t, std::size_t slot, const ui::MidiFxWrites& writes)
+{
+    for (const auto& [index, value] : writes) {
+        (void)model_.set_midi_fx_param(t, slot, index, value);
+    }
+}
+
+void MidiFxRowComponent::detail_choice(std::size_t slot, std::size_t ctl, int index)
+{
+    if (slot < count()) {
+        write(track(), slot, ui::midi_fx_set_choice(chain().slots[slot].type, ctl, index));
+        after_change();
+    }
+}
+
+void MidiFxRowComponent::detail_value(std::size_t slot, std::size_t ctl, float value)
+{
+    if (slot < count()) {
+        write(track(), slot, ui::midi_fx_set_value(chain().slots[slot].type, ctl, value));
+        after_change();
+    }
+}
+
+void MidiFxRowComponent::detail_tap(std::size_t slot, std::size_t ctl)
+{
+    if (slot < count()) {
+        const auto& s = chain().slots[slot];
+        write(track(), slot, ui::midi_fx_tap(s.type, ctl, s.params));
+        after_change();
+    }
+}
+
+void MidiFxRowComponent::perform(const ui::MidiFxAction& action, const engine::AppAction& app)
+{
+    using K = ui::MidiFxAction::Kind;
+    const auto selected = track();
+    const auto t = action.track.value_or(selected);
+    const auto c = t == selected ? chain() : model_.track_midi_fx(t);
+    const bool press = app.pressed && !app.continuous;
+    const bool filled = action.slot < ui::midi_fx_slots && c.slots[action.slot].type != MidiFxType::none;
+    switch (action.kind) {
+    case K::bypass:
+        if (press) {
+            (void)model_.set_midi_fx_bypass(t, !c.bypass);
+        }
+        break;
+    case K::add:
+        if (press && t == selected) {
+            ui_.tap_add(count());
+        }
+        break;
+    case K::on:
+        if (press && filled) {
+            (void)model_.set_midi_fx_on(t, action.slot, !c.slots[action.slot].on);
+        }
+        break;
+    case K::open:
+        if (press && filled && t == selected) {
+            ui_.tap_body(action.slot);
+        }
+        break;
+    case K::control: {
+        if (!filled) {
+            break;
+        }
+        const auto& s = c.slots[action.slot];
+        const auto ctl = ui::midi_fx_control_index(s.type, action.key);
+        if (!ctl) {
+            break; // that slot's effect has no such control
+        }
+        switch (ui::midi_fx_controls(s.type)[*ctl].kind) {
+        case FxCtlKind::tile:
+            if (app.continuous) {
+                const float v = ui::from_normal(ui::midi_fx_ctl_value_spec(s.type, *ctl), app.value);
+                write(t, action.slot, ui::midi_fx_set_value(s.type, *ctl, v));
+            }
+            break;
+        case FxCtlKind::choice:
+            if (press) {
+                const int next = ui::next_choice(ui::midi_fx_ctl_state(s.type, *ctl, s.params).index,
+                                                 static_cast<int>(ui::midi_fx_ctl_choices(s.type, *ctl).size()));
+                write(t, action.slot, ui::midi_fx_set_choice(s.type, *ctl, next));
+            }
+            break;
+        case FxCtlKind::tap:
+            if (press) {
+                write(t, action.slot, ui::midi_fx_tap(s.type, *ctl, s.params));
+            }
+            break;
+        }
+        break;
+    }
+    }
+    after_change();
+}
+
+// ---------------------------------------------------------------------------
+// MIDI learn
+
+juce::String MidiFxRowComponent::learn_tag(const std::string& action) const
+{
+    if (mapping_ != nullptr) {
+        if (const auto tag = ui::learned_tag(*mapping_, action)) {
+            return str(*tag);
+        }
+    }
+    return {};
+}
+
+juce::String MidiFxRowComponent::learn_key() const
+{
+    if (!learning()) {
+        return "off";
+    }
+    juce::String k = "on|" + str(learn_->target()) + "|" +
+                     juce::String::toHexString(reinterpret_cast<juce::pointer_sized_int>(mapping_));
+    if (mapping_ != nullptr) {
+        k << "|" << static_cast<int>(mapping_->bindings.size());
+    }
+    return k;
+}
+
+void MidiFxRowComponent::apply_learn_mode()
+{
+    const bool learn = learning();
+    for (auto* c : getChildren()) {
+        c->setInterceptsMouseClicks(!learn, !learn);
+    }
+}
+
+
+void MidiFxRowComponent::mouseDown(const juce::MouseEvent& e)
+{
+    if (!learning() || ui_.mode() != Mode::row) {
+        return;
+    }
+    const auto p = e.getPosition();
+    ui::MidiFxAction a;
+    if (chain_->getBounds().contains(p)) {
+        a.kind = ui::MidiFxAction::Kind::bypass;
+    } else if (add_->isVisible() && add_->getBounds().contains(p)) {
+        a.kind = ui::MidiFxAction::Kind::add;
+    } else {
+        bool found = false;
+        for (std::size_t i = 0; i < count(); ++i) {
+            if (to_juce(layout_.on[i]).contains(p)) {
+                a.kind = ui::MidiFxAction::Kind::on;
+            } else if (to_juce(layout_.body[i]).contains(p)) {
+                a.kind = ui::MidiFxAction::Kind::open;
+            } else {
+                continue;
+            }
+            a.slot = i;
+            found = true;
+            break;
+        }
+        if (!found) {
+            return;
+        }
+    }
+    learn_->select(ui::midi_fx_action_name(a));
+    learn_key_.clear(); // the target frame moves
+}
+
+void MidiFxRowComponent::paint_learn(juce::Graphics& g, juce::Rectangle<int> r, const std::string& action) const
+{
+    learn_box(g, r, learn_tag(action), learn_->target() == action);
+}
+
+// ---------------------------------------------------------------------------
+// Painting
+
+void MidiFxRowComponent::paint(juce::Graphics& g)
+{
+    g.fillAll(theme::background);
+    if (ui_.mode() == Mode::row && count() == 0 && !layout_.add.empty()) {
+        // An empty chain (a new track's): say what that means.
+        auto r = to_juce(layout_.add);
+        r = r.withX(r.getRight() + 16).withRight(getWidth() - 8);
+        g.setFont(theme::font(14.0f));
+        text_cache::draw(g, "NO MIDI FX: NOTES GO STRAIGHT TO THE SOUND", r, juce::Justification::centredLeft, true,
+                         theme::dim(colour_));
+    }
+    if (ui_.mode() == Mode::add || ui_.mode() == Mode::replace) {
+        auto r = to_juce(add_layout_.title).reduced(10, 6);
+        g.setFont(theme::font(12.0f));
+        text_cache::draw(g, ui_.mode() == Mode::add ? "ADD AN EFFECT" : "REPLACE", r.removeFromTop(16),
+                         juce::Justification::topLeft, false, colour_);
+        g.setFont(theme::font(16.0f));
+        juce::String what = "AT THE END, ON";
+        if (ui_.mode() == Mode::replace && ui_.strip_slot() < count()) {
+            what = slot_name(ui_.strip_slot(), chain().slots[ui_.strip_slot()].type) + " WITH";
+        }
+        text_cache::draw_fitted(g, what, r, juce::Justification::centredLeft, 2, 0.8f, colour_);
+    }
+}
+
+void MidiFxRowComponent::paintOverChildren(juce::Graphics& g)
+{
+    const auto n = count();
+    if (ui_.mode() == Mode::row && chain().bypass && n > 0) {
+        // BYPASS: a wire across the chain (0059), from CHAIN past the last effect.
+        const auto& last = layout_.tiles[n - 1];
+        const int y = layout_.chain.y + layout_.chain.h / 2;
+        g.setColour(colour_);
+        g.fillRect(juce::Rectangle<int>(layout_.chain.right(), y - 2, last.right() + ui::midi_fx_row::gap - layout_.chain.right(), 4));
+    }
+    if (!learning() || ui_.mode() != Mode::row) {
+        return;
+    }
+    {
+        ui::MidiFxAction a;
+        a.kind = ui::MidiFxAction::Kind::bypass;
+        paint_learn(g, to_juce(layout_.chain), ui::midi_fx_action_name(a));
+        if (!layout_.add.empty()) {
+            a.kind = ui::MidiFxAction::Kind::add;
+            paint_learn(g, to_juce(layout_.add), ui::midi_fx_action_name(a));
+        }
+    }
+    for (std::size_t i = 0; i < n; ++i) {
+        ui::MidiFxAction a;
+        a.slot = i;
+        a.kind = ui::MidiFxAction::Kind::on;
+        paint_learn(g, to_juce(layout_.on[i]), ui::midi_fx_action_name(a));
+        a.kind = ui::MidiFxAction::Kind::open;
+        paint_learn(g, to_juce(layout_.body[i]), ui::midi_fx_action_name(a));
+    }
+}
+
+void MidiFxRowComponent::paint_part(juce::Graphics& g, const FxPart& part) const
+{
+    g.fillAll(theme::background);
+    const auto r = part.getLocalBounds();
+    switch (part.kind()) {
+    case FxPart::Kind::chain: {
+        const bool bypass = chain().bypass;
+        const auto ink = bypass ? theme::background : colour_;
+        if (bypass) {
+            g.setColour(colour_);
+            g.fillRect(r);
+        } else {
+            theme::draw_frame(g, r, colour_);
+        }
+        auto a = r.reduced(8, 6);
+        g.setFont(theme::font(12.0f));
+        text_cache::draw(g, "CHAIN", a.removeFromTop(16), juce::Justification::topLeft, false, ink);
+        g.setFont(theme::font(18.0f));
+        text_cache::draw_fitted(g, bypass ? "BYPASS" : "ON", a, juce::Justification::centredLeft, 1, 0.7f, ink);
+        break;
+    }
+    case FxPart::Kind::tile: {
+        const auto i = static_cast<std::size_t>(part.index());
+        const auto& l = looks_[i];
+        const bool live = l.on && !l.bypassed;
+        const auto ink = live ? colour_ : theme::dim(colour_);
+        const auto text = l.open ? theme::background : ink;
+        if (l.open) {
+            g.setColour(ink);
+            g.fillRect(r);
+        } else if (l.armed) {
+            // Waiting for a played chord: the armed look (a 40% fill, 3 px).
+            g.setColour(theme::dim(colour_));
+            g.fillRect(r);
+            g.setColour(colour_);
+            g.drawRect(r, 3);
+        } else {
+            g.setColour(ink);
+            g.drawRect(r, 1);
+        }
+        // The ON square: filled on, hollow off (28 px in its 44 px target).
+        const int on_w = ui::midi_fx_row::on_w;
+        const juce::Rectangle<int> square(8, (r.getHeight() - 28) / 2, 28, 28);
+        g.setColour(text);
+        if (l.on) {
+            g.fillRect(square);
+        } else {
+            g.drawRect(square, 1);
+        }
+        auto body = r.withTrimmedLeft(on_w).reduced(4, 4);
+        auto line1 = body.removeFromTop(20);
+        if (l.latch) {
+            // The inverted LATCH tag.
+            const auto tag = line1.removeFromRight(56).reduced(0, 2);
+            g.setColour(text);
+            g.fillRect(tag);
+            g.setFont(theme::font(11.0f));
+            text_cache::draw(g, "LATCH", tag, juce::Justification::centred, false,
+                             l.open ? colour_ : theme::background);
+            line1.removeFromRight(4);
+        }
+        g.setFont(theme::font(16.0f));
+        text_cache::draw(g, str(l.name), line1, juce::Justification::centredLeft, true, text);
+        g.setFont(theme::font(13.0f));
+        text_cache::draw_fitted(g, str(l.settings), body.removeFromTop(18), juce::Justification::centredLeft, 1, 0.7f,
+                                text);
+        const auto now_ink = l.open ? theme::background : live ? theme::lavender : theme::dim(theme::lavender);
+        text_cache::draw_fitted(g, str(l.now), body.removeFromTop(16), juce::Justification::centredLeft, 1, 0.7f,
+                                now_ink);
+        // The arp's steps: a segment each, the one playing lit.
+        if (l.steps > 0) {
+            ui::MidiFxStepView v;
+            v.steps = static_cast<std::uint16_t>(l.steps);
+            v.step = static_cast<std::uint16_t>(std::max(0, l.step));
+            v.playing = l.step >= 0;
+            const auto segs = ui::step_segments(v, 16);
+            const auto bar = r.withTrimmedLeft(on_w + 4).withTrimmedRight(4).withTop(r.getBottom() - 7).withHeight(4);
+            const int n = static_cast<int>(segs.size());
+            const int w = std::max(2, (bar.getWidth() - (n - 1) * 2) / n);
+            for (int k = 0; k < n; ++k) {
+                const juce::Rectangle<int> seg(bar.getX() + k * (w + 2), bar.getY(), w, bar.getHeight());
+                g.setColour(segs[static_cast<std::size_t>(k)].lit ? now_ink : theme::dim(now_ink));
+                g.fillRect(seg);
+            }
+        }
+        break;
+    }
+    case FxPart::Kind::add: {
+        g.setColour(colour_);
+        dashed_rect(g, r.toFloat().reduced(0.5f), 4.0f, 3.0f);
+        g.setFont(theme::font(15.0f));
+        text_cache::draw(g, "+ ADD", r, juce::Justification::centred, false, colour_);
+        break;
+    }
+    case FxPart::Kind::pick: {
+        theme::draw_frame(g, r, colour_);
+        g.setFont(theme::font(18.0f));
+        text_cache::draw(g, str(ui::midi_fx_name(ui::midi_fx_addable[static_cast<std::size_t>(part.index())])), r,
+                         juce::Justification::centred, false, colour_);
+        break;
+    }
+    case FxPart::Kind::cancel: {
+        theme::draw_frame(g, r, colour_);
+        g.setFont(theme::font(15.0f));
+        text_cache::draw(g, "CANCEL", r, juce::Justification::centred, false, colour_);
+        break;
+    }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The detail
+
+MidiFxDetailComponent::MidiFxDetailComponent(MidiFxRowComponent& owner) : owner_(owner), colour_(theme::green)
+{
+    no_focus(*this);
+    setOpaque(true);
+}
+
+MidiFxDetailComponent::~MidiFxDetailComponent() = default;
+
+Control* MidiFxDetailComponent::control(std::size_t index) const noexcept
+{
+    return index < controls_.size() ? controls_[index].get() : nullptr;
+}
+
+void MidiFxDetailComponent::rebuild()
+{
+    controls_.clear();
+    shown_.clear();
+    const auto specs = ui::midi_fx_controls(type_);
+    for (std::size_t i = 0; i < specs.size(); ++i) {
+        const auto& s = specs[i];
+        std::unique_ptr<Control> c;
+        switch (s.kind) {
+        case FxCtlKind::choice: {
+            juce::StringArray choices;
+            for (const auto& ch : ui::midi_fx_ctl_choices(type_, i)) {
+                choices.add(str(ch));
+            }
+            auto tile = std::make_unique<ChoiceTile>(str(s.label), choices);
+            tile->on_change = [this, i](int index) { owner_.detail_choice(slot_, i, index); };
+            c = std::move(tile);
+            break;
+        }
+        case FxCtlKind::tile: {
+            auto knob = std::make_unique<TileKnob>(str(s.label), ui::midi_fx_ctl_value_spec(type_, i), 0.0f);
+            knob->on_change = [this, i](float v) { owner_.detail_value(slot_, i, v); };
+            c = std::move(knob);
+            break;
+        }
+        case FxCtlKind::tap: {
+            auto tap = std::make_unique<TapButton>("");
+            tap->on_tap = [this, i] { owner_.detail_tap(slot_, i); };
+            c = std::move(tap);
+            break;
+        }
+        }
+        c->set_colour(colour_);
+        addAndMakeVisible(*c);
+        controls_.push_back(std::move(c));
+    }
+    shown_.resize(controls_.size());
+    learn_changed();
+    resized();
+}
+
+void MidiFxDetailComponent::update(std::size_t slot, const engine::MidiFxSlotStatus& status,
+                                   const ui::MidiFxStepView& steps, const std::vector<std::uint8_t>& in,
+                                   const std::vector<std::uint8_t>& out, juce::Colour colour)
+{
+    const bool rebuilt = status.type != type_;
+    slot_ = slot;
+    status_ = status;
+    steps_ = steps;
+    in_ = in;
+    out_ = out;
+    if (rebuilt) {
+        type_ = status.type;
+        rebuild();
+    }
+    if (colour != colour_) {
+        colour_ = colour;
+        for (auto& c : controls_) {
+            c->set_colour(colour);
+        }
+        repaint();
+    }
+    apply(rebuilt);
+    // The head and the strip repaint only when what they show changes.
+    juce::String head;
+    head << static_cast<int>(slot) << str(ui::midi_fx_settings(type_, status_.params)) << (status_.on ? 1 : 0)
+         << static_cast<int>(colour_.getARGB());
+    if (head != head_look_) {
+        head_look_ = head;
+        repaint(to_juce(layout_.head));
+    }
+    const auto strip = strip_look();
+    if (strip != strip_look_) {
+        strip_look_ = strip;
+        repaint(to_juce(layout_.strip));
+    }
+}
+
+juce::String MidiFxDetailComponent::strip_look() const
+{
+    juce::String k;
+    for (const auto& line : ui::midi_fx_strip_lines(status_, steps_, in_, out_)) {
+        k << str(line) << "|";
+    }
+    if (type_ == MidiFxType::arp) {
+        for (const auto& s : ui::step_segments(steps_, 16)) {
+            k << s.index << str(s.note) << (s.lit ? "*" : "") << ",";
+        }
+    }
+    k << static_cast<int>(colour_.getARGB());
+    return k;
+}
+
+void MidiFxDetailComponent::apply(bool force)
+{
+    const auto specs = ui::midi_fx_controls(type_);
+    for (std::size_t i = 0; i < controls_.size(); ++i) {
+        const auto s = ui::midi_fx_ctl_state(type_, i, status_.params);
+        if (!force && s == shown_[i]) {
+            continue;
+        }
+        auto* c = controls_[i].get();
+        c->set_dim(s.dim);
+        switch (specs[i].kind) {
+        case FxCtlKind::choice: {
+            auto* tile = static_cast<ChoiceTile*>(c);
+            tile->set_index(s.index);
+            tile->set_active(s.active);
+            break;
+        }
+        case FxCtlKind::tile: {
+            auto* knob = static_cast<ValueControl*>(c);
+            if (!knob->dragging()) {
+                knob->set_value(s.value);
+            }
+            break;
+        }
+        case FxCtlKind::tap: {
+            auto* tap = static_cast<TapButton*>(c);
+            tap->set_text(str(s.text));
+            tap->set_selected(s.active);
+            break;
+        }
+        }
+        shown_[i] = s;
+    }
+}
+
+void MidiFxDetailComponent::resized()
+{
+    layout_ = ui::layout_midi_fx_detail(getWidth(), type_);
+    const auto specs = ui::midi_fx_controls(type_);
+    for (std::size_t i = 0; i < controls_.size() && i < layout_.controls.size(); ++i) {
+        auto r = to_juce(layout_.controls[i]);
+        if (specs[i].kind == FxCtlKind::tap) {
+            r = r.withTrimmedTop(ui::midi_fx_detail::label_h); // the label line is drawn here
+        }
+        controls_[i]->setBounds(r);
+    }
+    repaint();
+}
+
+void MidiFxDetailComponent::learn_changed()
+{
+    const bool learn = owner_.learning();
+    for (auto& c : controls_) {
+        c->setInterceptsMouseClicks(!learn, !learn);
+    }
+    repaint();
+}
+
+void MidiFxDetailComponent::mouseDown(const juce::MouseEvent& e)
+{
+    if (!owner_.learning()) {
+        return;
+    }
+    const auto specs = ui::midi_fx_controls(type_);
+    for (std::size_t i = 0; i < layout_.controls.size(); ++i) {
+        if (to_juce(layout_.controls[i]).contains(e.getPosition())) {
+            ui::MidiFxAction a;
+            a.kind = ui::MidiFxAction::Kind::control;
+            a.slot = slot_;
+            a.key = std::string(specs[i].key);
+            owner_.learn()->select(ui::midi_fx_action_name(a));
+            repaint();
+            return;
+        }
+    }
+}
+
+void MidiFxDetailComponent::paint(juce::Graphics& g)
+{
+    g.fillAll(theme::background);
+    theme::draw_frame(g, getLocalBounds(), colour_);
+    // The head: the slot, the effect, its settings, ON / OFF.
+    {
+        auto r = to_juce(layout_.head);
+        const auto ink = status_.on ? colour_ : theme::dim(colour_);
+        g.setFont(theme::font(12.0f));
+        text_cache::draw(g, "FX " + juce::String(static_cast<int>(slot_) + 1), r.removeFromTop(16),
+                         juce::Justification::topLeft, false, ink);
+        g.setFont(theme::font(22.0f));
+        text_cache::draw_fitted(g, str(ui::midi_fx_name(type_)), r.removeFromTop(28), juce::Justification::centredLeft, 1,
+                                0.7f, ink);
+        g.setFont(theme::font(12.0f));
+        text_cache::draw_fitted(g, str(ui::midi_fx_settings(type_, status_.params)), r.removeFromTop(34),
+                                juce::Justification::topLeft, 2, 0.7f, ink);
+        text_cache::draw(g, status_.on ? "ON" : "OFF", r.removeFromTop(16), juce::Justification::topLeft, false, ink);
+    }
+    // The taps' label lines (the knobs and choices draw their own); a label
+    // spans the taps after it that have none (Nudge: -1 +1 0).
+    const auto specs = ui::midi_fx_controls(type_);
+    g.setFont(theme::font(14.0f));
+    for (std::size_t i = 0; i < specs.size() && i < layout_.controls.size(); ++i) {
+        if (specs[i].kind != FxCtlKind::tap || specs[i].label.empty()) {
+            continue;
+        }
+        auto r = to_juce(layout_.controls[i]).withHeight(ui::midi_fx_detail::label_h);
+        for (std::size_t k = i + 1; k < specs.size() && specs[k].label.empty(); ++k) {
+            r = r.withRight(layout_.controls[k].right());
+        }
+        text_cache::draw(g, str(specs[i].label), r, juce::Justification::centredLeft, true, colour_);
+    }
+    // The strip.
+    const auto strip = to_juce(layout_.strip);
+    const auto lines = ui::midi_fx_strip_lines(status_, steps_, in_, out_);
+    const bool armed = type_ == MidiFxType::chord && ui::midi_fx_ctl_state(type_, 1, status_.params).active;
+    if (armed) {
+        g.setColour(theme::dim(colour_));
+        g.fillRect(strip);
+        g.setColour(colour_);
+        g.drawRect(strip, 3);
+    } else {
+        g.setColour(theme::dim(colour_));
+        g.drawRect(strip, 1);
+    }
+    auto area = strip.reduced(8, 6);
+    if (type_ == MidiFxType::arp) {
+        // The step strip: a segment per step, its note, the step playing lit.
+        const auto segs = ui::step_segments(steps_, 16);
+        auto row = area.removeFromTop(36);
+        if (!segs.empty()) {
+            const int n = static_cast<int>(segs.size());
+            const int w = std::min(72, (row.getWidth() - (n - 1) * 4) / n);
+            for (int k = 0; k < n; ++k) {
+                const auto& s = segs[static_cast<std::size_t>(k)];
+                const juce::Rectangle<int> seg(row.getX() + k * (w + 4), row.getY(), w, row.getHeight());
+                const auto ink = steps_.playing ? colour_ : theme::dim(colour_);
+                if (s.lit) {
+                    g.setColour(ink);
+                    g.fillRect(seg);
+                } else {
+                    g.setColour(ink);
+                    g.drawRect(seg, 1);
+                }
+                g.setFont(theme::font(13.0f));
+                text_cache::draw(g, s.note.empty() ? juce::String("-") : str(s.note), seg, juce::Justification::centred,
+                                 false, s.lit ? theme::background : ink);
+            }
+        } else {
+            g.setFont(theme::font(13.0f));
+            text_cache::draw(g, "NO STEPS YET", row, juce::Justification::centredLeft, false, theme::dim(colour_));
+        }
+        area.removeFromTop(6);
+        g.setFont(theme::font(14.0f));
+        if (!lines.empty()) {
+            text_cache::draw(g, str(lines[0]), area, juce::Justification::centredLeft, true, theme::lavender);
+        }
+    } else {
+        const int line_h = std::max(1, area.getHeight() / 2);
+        for (std::size_t k = 0; k < lines.size() && k < 2; ++k) {
+            g.setFont(theme::font(k == 0 ? 16.0f : 15.0f));
+            text_cache::draw(g, str(lines[k]), area.removeFromTop(line_h), juce::Justification::centredLeft, true,
+                             k == 0 ? colour_ : theme::lavender);
+        }
+    }
+}
+
+void MidiFxDetailComponent::paintOverChildren(juce::Graphics& g)
+{
+    if (!owner_.learning()) {
+        return;
+    }
+    const auto specs = ui::midi_fx_controls(type_);
+    for (std::size_t i = 0; i < specs.size() && i < layout_.controls.size(); ++i) {
+        ui::MidiFxAction a;
+        a.kind = ui::MidiFxAction::Kind::control;
+        a.slot = slot_;
+        a.key = std::string(specs[i].key);
+        const auto name = ui::midi_fx_action_name(a);
+        learn_box(g, to_juce(layout_.controls[i]), owner_.learn_tag(name), owner_.learn()->target() == name);
+    }
+}
+
+} // namespace pun::app

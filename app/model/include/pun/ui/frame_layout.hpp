@@ -47,6 +47,7 @@ inline constexpr int visuals_min_width = 1280;   // below this window width the 
 inline constexpr int visuals_divisor = 8;        // 12.5% each side
 inline constexpr int tracks_row_height = 88;     // 80 px cells (0052) + the 8 px position bar
 inline constexpr int midi_fx_row_height = 72;    // 0059
+inline constexpr int midi_fx_detail_height = 160; // 0059: an effect's detail, taken from SOUND (issue #84)
 inline constexpr int stop_row_height = 44;       // the ■ STOP tiles (0074)
 inline constexpr int switcher_width = 184;       // four 44 px tiles side by side, at 64
 inline constexpr int tab_tile = 44;              // the smallest pressable size (0019, 0070)
@@ -59,6 +60,7 @@ struct FrameOptions {
     bool visuals = true; // the VIS switch (0076); off also without a GPU
     View view = View::instrument;
     BottomHeight bottom = BottomHeight::normal;
+    bool midi_fx_detail = false; // a MIDI effect's detail is open (issue #84)
 };
 
 struct FrameLayout {
@@ -76,6 +78,7 @@ struct FrameLayout {
     // SCENES: tracks_row, stop_row, scene_grid. The other view's are empty.
     Rect tracks_row;
     Rect midi_fx_row;
+    Rect midi_fx_detail; // 160 px under the row while an effect is open (0059), else empty
     Rect sound;
     Rect stop_row;
     Rect scene_grid;

@@ -131,6 +131,8 @@ std::uint32_t ViewModel::update(double now_ms)
     dirty |= poll_shape();
     // Issue #83: the keys of its sounds (two short locks of the shaper).
     dirty |= poll_keys();
+    // Issue #84: its MIDI FX chain (the chain's short lock).
+    dirty |= poll_midi_fx();
     if (overlay_) {
         overlay_(state_, now_ms);
         dirty |= dirty_tracks | dirty_meters;
@@ -462,6 +464,165 @@ bool ViewModel::clear_root(std::size_t track, engine::SoundSlot sound)
         return false;
     }
     pending_dirty_ |= poll_keys();
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// MIDI FX (issue #84)
+
+namespace {
+
+bool same_chain(const engine::MidiFxChainStatus& a, const engine::MidiFxChainStatus& b) noexcept
+{
+    if (a.bypass != b.bypass) {
+        return false;
+    }
+    for (std::size_t i = 0; i < engine::midi_fx_slot_count; ++i) {
+        const auto& x = a.slots[i];
+        const auto& y = b.slots[i];
+        if (x.type != y.type || x.on != y.on || x.params.values != y.params.values) {
+            return false;
+        }
+    }
+    return true;
+}
+
+} // namespace
+
+std::uint32_t ViewModel::poll_midi_fx()
+{
+    const std::size_t track = state_.selected;
+    if (track >= max_tracks) {
+        return dirty_none;
+    }
+    auto chain = engine_.track_midi_fx(track);
+    if (track == midi_fx_.track && same_chain(chain, midi_fx_.chain)) {
+        return dirty_none;
+    }
+    midi_fx_.track = track;
+    midi_fx_.chain = chain;
+    return dirty_midi_fx;
+}
+
+void ViewModel::midi_fx_changed(std::size_t track)
+{
+    if (track == state_.selected) {
+        pending_dirty_ |= poll_midi_fx();
+    }
+}
+
+engine::MidiFxChainStatus ViewModel::track_midi_fx(std::size_t track) const
+{
+    return track < max_tracks ? engine_.track_midi_fx(track) : engine::MidiFxChainStatus{};
+}
+
+void ViewModel::pack_midi_fx(std::size_t track)
+{
+    // Effects after an empty slot move left into it, in order (a move into
+    // an empty slot keeps the running chain's order).
+    auto chain = engine_.track_midi_fx(track);
+    for (std::size_t i = 1; i < engine::midi_fx_slot_count; ++i) {
+        std::size_t at = i;
+        while (at > 0 && chain.slots[at].type != engine::MidiFxType::none &&
+               chain.slots[at - 1].type == engine::MidiFxType::none) {
+            if (!engine_.move_track_midi_fx(track, at, -1)) {
+                break;
+            }
+            std::swap(chain.slots[at], chain.slots[at - 1]);
+            --at;
+        }
+    }
+}
+
+std::optional<std::size_t> ViewModel::add_midi_fx(std::size_t track, engine::MidiFxType type)
+{
+    if (track >= max_tracks || !engine::valid_midi_fx_type(type)) {
+        return std::nullopt;
+    }
+    pack_midi_fx(track);
+    const auto chain = engine_.track_midi_fx(track);
+    std::size_t slot = 0;
+    while (slot < engine::midi_fx_slot_count && chain.slots[slot].type != engine::MidiFxType::none) {
+        ++slot;
+    }
+    if (slot >= engine::midi_fx_slot_count || !engine_.set_track_midi_fx(track, slot, type)) {
+        return std::nullopt;
+    }
+    midi_fx_changed(track);
+    return slot;
+}
+
+bool ViewModel::replace_midi_fx(std::size_t track, std::size_t slot, engine::MidiFxType type)
+{
+    if (track >= max_tracks || !engine::valid_midi_fx_type(type) || slot >= engine::midi_fx_slot_count ||
+        engine_.track_midi_fx(track).slots[slot].type == engine::MidiFxType::none ||
+        !engine_.set_track_midi_fx(track, slot, type)) {
+        return false;
+    }
+    midi_fx_changed(track);
+    return true;
+}
+
+bool ViewModel::remove_midi_fx(std::size_t track, std::size_t slot)
+{
+    if (track >= max_tracks || !engine_.remove_track_midi_fx(track, slot)) {
+        return false;
+    }
+    pack_midi_fx(track);
+    midi_fx_changed(track);
+    return true;
+}
+
+bool ViewModel::duplicate_midi_fx(std::size_t track, std::size_t slot)
+{
+    if (track >= max_tracks || !engine_.duplicate_track_midi_fx(track, slot)) {
+        return false;
+    }
+    midi_fx_changed(track);
+    return true;
+}
+
+bool ViewModel::move_midi_fx(std::size_t track, std::size_t slot, int direction)
+{
+    if (track >= max_tracks || slot >= engine::midi_fx_slot_count) {
+        return false;
+    }
+    // Only among the effects: never into an empty slot at the end.
+    const auto chain = engine_.track_midi_fx(track);
+    const auto to = static_cast<std::ptrdiff_t>(slot) + direction;
+    if (to < 0 || to >= static_cast<std::ptrdiff_t>(engine::midi_fx_slot_count) ||
+        chain.slots[static_cast<std::size_t>(to)].type == engine::MidiFxType::none ||
+        !engine_.move_track_midi_fx(track, slot, direction)) {
+        return false;
+    }
+    midi_fx_changed(track);
+    return true;
+}
+
+bool ViewModel::set_midi_fx_on(std::size_t track, std::size_t slot, bool on)
+{
+    if (track >= max_tracks || !engine_.set_track_midi_fx_on(track, slot, on)) {
+        return false;
+    }
+    midi_fx_changed(track);
+    return true;
+}
+
+bool ViewModel::set_midi_fx_param(std::size_t track, std::size_t slot, std::size_t index, float value)
+{
+    if (track >= max_tracks || !engine_.set_track_midi_fx_param(track, slot, index, value)) {
+        return false;
+    }
+    midi_fx_changed(track);
+    return true;
+}
+
+bool ViewModel::set_midi_fx_bypass(std::size_t track, bool on)
+{
+    if (track >= max_tracks || !engine_.set_track_midi_fx_bypass(track, on)) {
+        return false;
+    }
+    midi_fx_changed(track);
     return true;
 }
 
