@@ -235,7 +235,10 @@ private:
 // Parameters (EffectParams indices; the slot's Mix is the chain's):
 //   0 drive      0..48 dB of gain into the shaper (default 12)
 //   1 tone       0..1: the low-pass after the shaper, 500 Hz * 40^tone, so
-//                0 = 500 Hz, 1 = 20 kHz (default 0.8, about 9.6 kHz)
+//                0 = 500 Hz, 1 = 20 kHz (default 0.8, about 9.6 kHz). Over
+//                the top 5% (0.95..1, from 16.6 kHz) the low-pass's output
+//                is crossfaded into its input (tone_open(), a smoothstep),
+//                so Tone 1 is no low-pass at all (issue #70)
 //   2 type       0 SOFT (default), 1 HARD, 2 FOLD (see shape())
 //   3 auto_gain  1 on (default), 0 off
 //   4 output     -24..+12 dB (default 0)
@@ -277,6 +280,7 @@ public:
     static constexpr float max_output_db = 12.0f;
     static constexpr float min_tone_hz = 500.0f;
     static constexpr float max_tone_hz = 20000.0f;
+    static constexpr float tone_open_from = 0.95f; // Tone opens fully over 0.95..1
     static constexpr int oversampling = 4;
     static constexpr double auto_gain_seconds = 0.05;   // the followers' time constant
     static constexpr double type_fade_seconds = 0.005;  // a Type change's crossfade
@@ -293,6 +297,9 @@ public:
     //         x = 2 to -1 at x = 3, and so on (period 4).
     [[nodiscard]] static float shape(int type_index, float x) noexcept;
     [[nodiscard]] static float tone_hz(float tone_value) noexcept;
+    // How far Tone bypasses its low-pass: 0 up to tone_open_from, rising
+    // smoothly (a smoothstep) to 1 at Tone 1. out = lp + open * (in - lp).
+    [[nodiscard]] static float tone_open(float tone_value) noexcept;
     [[nodiscard]] static const char* type_name(int type_index) noexcept;
     // The polyphase halfband's allpass coefficients (Valenzuela-Constantinides
     // elliptic design, as in Laurent de Soras' HIIR): `count` coefficients
@@ -340,6 +347,7 @@ private:
         float drive_gain = 1.0f;
         float out_gain = 1.0f;
         float tone_g = 0.0f;
+        float tone_open = 0.0f;
         float auto_amount = 1.0f;
         int type = soft;
         int prev_type = soft; // the shaper a Type change fades from
@@ -358,6 +366,7 @@ private:
     float drive_target_ = 1.0f;
     float out_target_ = 1.0f;
     float tone_target_ = 0.0f;
+    float open_target_ = 0.0f;
     float auto_target_ = 1.0f;
     int type_target_ = soft;
 

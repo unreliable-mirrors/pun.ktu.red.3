@@ -273,7 +273,10 @@ TEST_CASE("distortion: 4x oversampling keeps aliasing low", "[fx][distortion]")
                             static_cast<double>(drive_db), os, plain);
                 CAPTURE(hz, type, drive_db, os, plain);
                 if (plain > -100.0) {
-                    CHECK(os < plain - 15.0);
+                    // 15 dB better; 14 for FOLD at 5 kHz and Drive 24, whose
+                    // aliases fill the top octave, which Tone 1 no longer
+                    // low-passes (issue #70: 14.8 dB; over 15 with the old 20 kHz low-pass).
+                    CHECK(os < plain - (type == D::fold && k == 853 && drive_db > 20.0f ? 14.0 : 15.0));
                 } else { // not clipping: nothing to alias
                     CHECK(os < -120.0);
                 }
@@ -291,7 +294,8 @@ TEST_CASE("distortion: Auto Gain holds the level across Drive", "[fx][distortion
     // A 220 Hz sine at -12 dBFS, and white noise at -20 dBFS RMS. Drive
     // from 0 to 48 dB, settled for 0.5 s, measured over 0.5 s, against the
     // clean level: the same input through Tone alone (HARD at Drive 0 dB
-    // is linear at these levels). Tone open and half way (2.2 kHz).
+    // is linear at these levels). Tone open (no low-pass), half way through
+    // its top blend (0.975), and half way (2.2 kHz).
     std::vector<std::vector<float>> inputs;
     inputs.push_back(sine(220.0, 0.25f, 48000));
     {
@@ -313,7 +317,7 @@ TEST_CASE("distortion: Auto Gain holds the level across Drive", "[fx][distortion
     double worst_on = 0.0;
     for (std::size_t which = 0; which < inputs.size(); ++which) {
         const auto& in = inputs[which];
-        for (const float tone : {1.0f, 0.5f}) {
+        for (const float tone : {1.0f, 0.975f, 0.5f}) { // open, half way through the top blend, half way
             const double clean = level_of(in, params(0.0f, D::hard, false, tone));
             for (const int type : {D::soft, D::hard, D::fold}) {
                 double lo_on = 1e9;
@@ -329,7 +333,7 @@ TEST_CASE("distortion: Auto Gain holds the level across Drive", "[fx][distortion
                     hi_off = std::max(hi_off, off);
                     worst_on = std::max(worst_on, std::fabs(on));
                 }
-                std::printf("distortion Auto Gain, %s, Tone %.1f, %s, drive 0..48 dB: on %+.2f..%+.2f dB, "
+                std::printf("distortion Auto Gain, %s, Tone %.3f, %s, drive 0..48 dB: on %+.2f..%+.2f dB, "
                             "off %+.2f..%+.2f dB\n",
                             which == 0 ? "sine 220 Hz -12 dBFS" : "noise -20 dBFS", static_cast<double>(tone),
                             D::type_name(type), lo_on, hi_on, lo_off, hi_off);
@@ -348,6 +352,18 @@ TEST_CASE("distortion: Tone low-passes after the shaper; Output sets the level",
     CHECK(D::tone_hz(0.0f) == Catch::Approx(500.0f));
     CHECK(D::tone_hz(1.0f) == Catch::Approx(20000.0f));
     CHECK(D::tone_hz(0.5f) == Catch::Approx(std::sqrt(500.0f * 20000.0f)));
+    // Tone opens over the top 5% (issue #70): no blend below, all input at 1.
+    CHECK(D::tone_open(0.0f) == 0.0f);
+    CHECK(D::tone_open(0.8f) == 0.0f);
+    CHECK(D::tone_open(0.95f) == 0.0f);
+    CHECK(D::tone_open(0.975f) == Catch::Approx(0.5f));
+    CHECK(D::tone_open(1.0f) == 1.0f);
+    for (int k = 1; k <= 100; ++k) { // rising, by small steps
+        const float t0 = 0.95f + 0.0005f * static_cast<float>(k - 1);
+        const float t1 = t0 + 0.0005f;
+        CHECK(D::tone_open(t1) >= D::tone_open(t0));
+        CHECK(D::tone_open(t1) - D::tone_open(t0) < 0.016f);
+    }
 
     // A small signal (the curves' linear part), Auto Gain off, Drive 0.
     const auto gain_at = [](double hz, float tone, float output_db) {
@@ -362,6 +378,9 @@ TEST_CASE("distortion: Tone low-passes after the shaper; Output sets the level",
     // 500 Hz: -3 dB at the corner, one-pole slope above it.
     CHECK(db(gain_at(500.0, 0.0f, 0.0f)) == Catch::Approx(-3.0).margin(0.2));
     CHECK(db(gain_at(5000.0, 0.0f, 0.0f)) == Catch::Approx(-20.0).margin(1.0));
+    // Below the top 5% the low-pass is untouched: at 0.95 its corner is
+    // 16.6 kHz (-3 dB there, the halfbands adding a little).
+    CHECK(db(gain_at(D::tone_hz(0.95f), 0.95f, 0.0f)) == Catch::Approx(-3.0).margin(0.4));
     // Output.
     CHECK(db(gain_at(1000.0, 1.0f, -12.0f)) == Catch::Approx(-12.0).margin(0.05));
     CHECK(db(gain_at(1000.0, 1.0f, 6.0f)) == Catch::Approx(6.0).margin(0.05));
@@ -384,9 +403,12 @@ TEST_CASE("distortion: Tone low-passes after the shaper; Output sets the level",
         const double mix = std::abs(0.5 * (wet + ref)) / std::abs(ref);
         std::printf("  %6.0f Hz: %+6.2f dB, phase delay %5.2f frames; Mix 0.5: %+6.2f dB\n", hz, db(std::abs(h)),
                     delay, db(mix));
-        CHECK(db(std::abs(h)) > -3.1); // the halfbands and Tone at 20 kHz: flat to 1 dB up to 17 kHz
+        CHECK(db(std::abs(h)) > -1.0); // Tone 1 has no low-pass (issue #70): only the halfbands
+        if (hz <= 18000.0) {
+            CHECK(db(std::abs(h)) == Catch::Approx(0.0).margin(0.2)); // flat within 0.2 dB to 18 kHz
+        }
         if (hz <= 1000.0) {
-            CHECK(delay == Catch::Approx(4.15).margin(0.1)); // 0.09 ms at 48 kHz, flat at low frequencies
+            CHECK(delay == Catch::Approx(4.02).margin(0.1)); // 0.08 ms at 48 kHz, flat at low frequencies
             CHECK(db(mix) > -1.0);
         }
     }
@@ -452,6 +474,8 @@ TEST_CASE("distortion: Drive, Type, Output and Auto Gain moves don't click", "[f
         {params(12.0f, D::hard, true, 1.0f, -24.0f), params(12.0f, D::hard, true, 1.0f, 12.0f)}, // Output
         {params(36.0f, D::hard, false), params(36.0f, D::hard, true)},  // Auto Gain on
         {params(12.0f, D::soft, true, 0.0f), params(12.0f, D::soft, true, 1.0f)}, // Tone
+        {params(12.0f, D::soft, true, 0.9f), params(12.0f, D::soft, true, 1.0f)}, // Tone to the top
+        {params(12.0f, D::soft, true, 1.0f), params(12.0f, D::soft, true, 0.95f)}, // and back below the blend
     };
     for (std::size_t m = 0; m < std::size(moves); ++m) {
         const float allowed = 1.05f * std::max(steady_jump(moves[m].from), steady_jump(moves[m].to));
@@ -470,6 +494,47 @@ TEST_CASE("distortion: Drive, Type, Output and Auto Gain moves don't click", "[f
         CAPTURE(m, allowed);
         CHECK(max_jump(l, 4800, 48000) <= allowed);
     }
+}
+
+TEST_CASE("distortion: a Tone sweep to the top and back doesn't click", "[fx][distortion]")
+{
+    // Issue #70: Tone swept from 0.8 to 1 and back over 2 s, a block at a
+    // time (as a knob does), on a 3 kHz sine at -6 dBFS, Drive 0, HARD
+    // (linear here), Auto Gain off. A click is a second difference well
+    // above the sine's own (which is largest at Tone 1, unfiltered).
+    const double hz = 3000.0;
+    const auto in = sine(hz, 0.5f, 4 * 48000);
+    const float own = 0.5f * static_cast<float>(std::pow(2.0 * pi * hz / rate, 2.0));
+    auto e = prepared(params(0.0f, D::hard, false, 0.8f));
+    auto l = in;
+    auto r = in;
+    const std::size_t sweep = 48000; // frames each way
+    const std::size_t from = 48000;
+    for (std::size_t at = 0; at < l.size(); at += block) {
+        float t = 0.8f;
+        if (at >= from && at < from + 2 * sweep) {
+            const float u = static_cast<float>(at - from) / static_cast<float>(sweep);
+            t = 0.8f + 0.2f * (u <= 1.0f ? u : 2.0f - u);
+        }
+        e->set_params(params(0.0f, D::hard, false, t));
+        const auto nf = static_cast<std::uint32_t>(std::min<std::size_t>(block, l.size() - at));
+        e->process(l.data() + at, r.data() + at, nf);
+    }
+    float bend = 0.0f;
+    float step = 0.0f; // the largest change in the second difference: a kink
+    for (std::size_t i = from - 4800; i < from + 2 * sweep + 4800; ++i) {
+        const float d2 = l[i] - 2.0f * l[i - 1] + l[i - 2];
+        const float d2p = l[i - 1] - 2.0f * l[i - 2] + l[i - 3];
+        bend = std::max(bend, std::fabs(d2));
+        step = std::max(step, std::fabs(d2 - d2p));
+    }
+    const float own_step = own * static_cast<float>(2.0 * std::sin(pi * hz / rate));
+    std::printf("distortion Tone sweep 0.8 -> 1 -> 0.8: largest second difference %.5f (the sine's %.5f), "
+                "its largest step %.5f (the sine's %.5f)\n",
+                static_cast<double>(bend), static_cast<double>(own), static_cast<double>(step),
+                static_cast<double>(own_step));
+    CHECK(bend <= 1.02f * own);
+    CHECK(step <= 1.05f * own_step);
 }
 
 TEST_CASE("distortion: copy_state_from continues identically", "[fx][distortion]")
@@ -628,24 +693,21 @@ TEST_CASE("distortion: a partial Mix blends against a phase-matched dry and does
         const double half_db = db(std::abs(half));
         const double plain_db = db(std::abs(0.5 * (1.0 + wet)));
         // Without a comb, the blend lies between its two ends: within
-        // 0.5 dB of their average all the way. Flat within 0.5 dB up to
-        // 15 kHz; above, Tone's own 20 kHz low-pass takes the wet side
-        // (Mix 1) down, -1.5 dB at 18 kHz, and the blend with it.
+        // 0.5 dB of their average all the way. With Tone 1 open (no
+        // low-pass, issue #70) the wet side is flat too, so the blend is
+        // flat within 0.5 dB from 20 Hz to 18 kHz.
         const double ends_db = db(0.5 * (1.0 + std::abs(wet)));
         std::printf("  %6.0f Hz: %+6.2f dB (plain %+7.2f dB); Mix 1 %+6.2f dB\n", hz, half_db, plain_db,
                     db(std::abs(wet)));
         CAPTURE(hz, half_db, ends_db);
         CHECK(half_db == Catch::Approx(ends_db).margin(0.5));
-        CHECK(half_db <= 0.5);
-        if (hz <= 15000.0) {
-            CHECK(half_db >= -0.5);
-        }
+        CHECK(half_db == Catch::Approx(0.0).margin(0.5));
         worst = std::max(worst, std::fabs(half_db));
         worst_plain = std::max(worst_plain, std::fabs(plain_db));
     }
     std::printf("  worst 20 Hz..18 kHz: %.2f dB from 0 (plain dry: %.2f dB)\n", worst, worst_plain);
-    CHECK(worst <= 1.2);
-    CHECK(worst_plain > 30.0); // the comb it replaces
+    CHECK(worst <= 0.5);
+    CHECK(worst_plain > 20.0); // the comb it replaces
 }
 
 TEST_CASE("distortion: the dry path leaves the wet output exactly as it was", "[fx][distortion][mix]")
@@ -675,7 +737,8 @@ TEST_CASE("distortion: the dry path leaves the wet output exactly as it was", "[
     CHECK(ra == rb);
 
     // The dry path is the wet path's linear part: at Drive 0, Tone open
-    // and a small signal, the matched dry is the wet output but for Tone.
+    // (no low-pass since issue #70) and a small signal, the matched dry is
+    // the wet output.
     auto e = prepared(params(0.0f, D::hard, false, 1.0f));
     auto l = sine(5000.0, 0.01f, 4800);
     auto r = l;
@@ -689,8 +752,8 @@ TEST_CASE("distortion: the dry path leaves the wet output exactly as it was", "[
     const auto dry = tone_at(ml, 5000.0, 2400);
     std::printf("distortion at 5 kHz, wet / matched dry: %+.3f dB, %.3f rad\n", db(std::abs(wet / dry)),
                 std::arg(wet / dry));
-    CHECK(std::abs(wet / dry) == Catch::Approx(1.0).margin(0.01));
-    CHECK(std::fabs(std::arg(wet / dry)) < 0.15); // radians: Tone's phase only, not 4 frames (0.54 rad)
+    CHECK(std::abs(wet / dry) == Catch::Approx(1.0).margin(0.001));
+    CHECK(std::fabs(std::arg(wet / dry)) < 0.001); // radians: the same phase, not 4 frames apart (0.54 rad)
 }
 
 TEST_CASE("distortion: the chain's dry crossfades where the unit starts and stops", "[fx][distortion][mix]")

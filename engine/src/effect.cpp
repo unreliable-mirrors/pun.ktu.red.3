@@ -339,6 +339,18 @@ float DistortionEffect::tone_hz(float tone_value) noexcept
     return min_tone_hz * std::pow(max_tone_hz / min_tone_hz, t);
 }
 
+float DistortionEffect::tone_open(float tone_value) noexcept
+{
+    const float u = (tone_value - tone_open_from) / (1.0f - tone_open_from);
+    if (!(u > 0.0f)) {
+        return 0.0f;
+    }
+    if (u >= 1.0f) {
+        return 1.0f;
+    }
+    return u * u * (3.0f - 2.0f * u);
+}
+
 const char* DistortionEffect::type_name(int type_index) noexcept
 {
     switch (type_index) {
@@ -413,7 +425,9 @@ void DistortionEffect::set_params(const EffectParams& params) noexcept
 {
     const auto& v = params.values;
     drive_target_ = db_gain(clamp_param(v[drive], 0.0f, max_drive_db, 12.0f));
-    const float hz = tone_hz(clamp_param(v[tone], 0.0f, 1.0f, 0.8f));
+    const float tone_value = clamp_param(v[tone], 0.0f, 1.0f, 0.8f);
+    const float hz = tone_hz(tone_value);
+    open_target_ = tone_open(tone_value);
     const double fc = std::min(static_cast<double>(hz), 0.45 * rate_);
     const double g = std::tan(pi * fc / rate_);
     tone_target_ = static_cast<float>(g / (1.0 + g));
@@ -472,6 +486,7 @@ void DistortionEffect::run(float* left, float* right, [[maybe_unused]] float* dr
         s.drive_gain = drive_target_;
         s.out_gain = out_target_;
         s.tone_g = tone_target_;
+        s.tone_open = open_target_;
         s.auto_amount = auto_target_;
         s.type = type_target_;
         s.prev_type = type_target_;
@@ -490,6 +505,8 @@ void DistortionEffect::run(float* left, float* right, [[maybe_unused]] float* dr
     const float out_step = (out_target_ - out0) / n;
     const float tone0 = s.tone_g;
     const float tone_step = (tone_target_ - tone0) / n;
+    const float open0 = s.tone_open;
+    const float open_step = (open_target_ - open0) / n;
     const float auto0 = s.auto_amount;
     const float auto_step = (auto_target_ - auto0) / n;
     const double a = static_cast<double>(follow_a_);
@@ -504,6 +521,7 @@ void DistortionEffect::run(float* left, float* right, [[maybe_unused]] float* dr
         const float drive_gain = last ? drive_target_ : drive0 + drive_step * k;
         const float out_gain = last ? out_target_ : out0 + out_step * k;
         const float tone_g = last ? tone_target_ : tone0 + tone_step * k;
+        const float open = last ? open_target_ : open0 + open_step * k;
         const float auto_amount = last ? auto_target_ : auto0 + auto_step * k;
 
         const float in[2] = {left[i], right[i]};
@@ -560,17 +578,19 @@ void DistortionEffect::run(float* left, float* right, [[maybe_unused]] float* dr
         }
 
         // Tone: a one-pole low-pass (TPT) on the shaped signal, and the same
-        // low-pass on the input for Auto Gain's reference.
+        // low-pass on the input for Auto Gain's reference. Near the top the
+        // low-pass's output is crossfaded into its input (issue #70); the
+        // filters keep running, so moving back down doesn't step.
         float ref[2];
         for (int ch = 0; ch < 2; ++ch) {
             const float v = (y[ch] - s.tone_s[ch]) * tone_g;
             const float lp = v + s.tone_s[ch];
             s.tone_s[ch] = lp + v;
-            y[ch] = lp;
+            y[ch] = lp + open * (y[ch] - lp);
             const float vr = (in[ch] - s.ref_s[ch]) * tone_g;
             const float lpr = vr + s.ref_s[ch];
             s.ref_s[ch] = lpr + vr;
-            ref[ch] = lpr;
+            ref[ch] = lpr + open * (in[ch] - lpr);
         }
 
         // Auto Gain: the toned output's RMS held at the toned input's.
@@ -593,6 +613,7 @@ void DistortionEffect::run(float* left, float* right, [[maybe_unused]] float* dr
     s.drive_gain = drive_target_;
     s.out_gain = out_target_;
     s.tone_g = tone_target_;
+    s.tone_open = open_target_;
     s.auto_amount = auto_target_;
 
     // No denormals in long quiet stretches.
