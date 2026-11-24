@@ -123,6 +123,26 @@ TEST_CASE("unbound controls and number keys emit nothing", "[input][mapping]")
     CHECK(mapper.held_count() == 0);
 }
 
+TEST_CASE("a scene binding reports the app action scene_launch_<n>, press and release (issue #88)", "[input][mapping]")
+{
+    InputMapper mapper;
+    std::vector<pun::engine::Command> out;
+    std::vector<pun::engine::AppAction> app;
+    mapper.handle(ControlEvent::press("key:9", 1.0f), out, &app);
+    CHECK(out.empty());
+    REQUIRE(app.size() == 1);
+    CHECK(app[0].name == "scene_launch_9");
+    CHECK(app[0].pressed);
+    mapper.handle(ControlEvent::release("key:9"), out, &app);
+    REQUIRE(app.size() == 2);
+    CHECK(app[1].name == "scene_launch_9");
+    CHECK_FALSE(app[1].pressed);
+    mapper.handle(ControlEvent::press("key:0", 1.0f), out, &app);
+    REQUIRE(app.size() == 3);
+    CHECK(app[2].name == "scene_launch_10");
+    CHECK(out.empty());
+}
+
 TEST_CASE("octave keys shift later notes, clamp to the range, and held notes release correctly",
           "[input][mapping]")
 {

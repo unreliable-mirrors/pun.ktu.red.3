@@ -1,0 +1,1708 @@
+#include "Scenes.h"
+
+#include "TextCache.h"
+#include "Theme.h"
+
+#include <algorithm>
+#include <cmath>
+
+namespace pun::app {
+
+namespace {
+
+using Kind = ScenePart::Kind;
+
+juce::Rectangle<int> to_juce(const ui::Rect& r)
+{
+    return {r.x, r.y, r.w, r.h};
+}
+
+juce::String str(const std::string& s)
+{
+    return juce::String::fromUTF8(s.data(), static_cast<int>(s.size()));
+}
+
+void text(juce::Graphics& g, const juce::String& s, juce::Rectangle<int> r, juce::Colour c, float size,
+          juce::Justification just = juce::Justification::centredLeft)
+{
+    g.setColour(c);
+    g.setFont(theme::font(size));
+    text_cache::draw_fitted(g, s, r, just, 1, 0.75f, c);
+}
+
+void triangle(juce::Graphics& g, juce::Rectangle<float> r, bool right, juce::Colour c)
+{
+    juce::Path p;
+    if (right) {
+        p.addTriangle(r.getX(), r.getY(), r.getRight(), r.getCentreY(), r.getX(), r.getBottom());
+    } else {
+        p.addTriangle(r.getRight(), r.getY(), r.getX(), r.getCentreY(), r.getRight(), r.getBottom());
+    }
+    g.setColour(c);
+    g.fillPath(p);
+}
+
+void vertical_triangle(juce::Graphics& g, juce::Rectangle<float> r, bool up, juce::Colour c)
+{
+    juce::Path p;
+    if (up) {
+        p.addTriangle(r.getX(), r.getBottom(), r.getCentreX(), r.getY(), r.getRight(), r.getBottom());
+    } else {
+        p.addTriangle(r.getX(), r.getY(), r.getCentreX(), r.getBottom(), r.getRight(), r.getY());
+    }
+    g.setColour(c);
+    g.fillPath(p);
+}
+
+// The meta line's glyph, 8 px (the font may not have them).
+void glyph(juce::Graphics& g, ui::SceneGlyph kind, juce::Rectangle<float> r, juce::Colour c)
+{
+    switch (kind) {
+    case ui::SceneGlyph::none: return;
+    case ui::SceneGlyph::play: triangle(g, r, true, c); return;
+    case ui::SceneGlyph::wait: {
+        juce::Path p;
+        p.addTriangle(r.getX(), r.getY(), r.getRight(), r.getCentreY(), r.getX(), r.getBottom());
+        g.setColour(c);
+        g.strokePath(p, juce::PathStrokeType(1.0f));
+        return;
+    }
+    case ui::SceneGlyph::stop:
+        g.setColour(c);
+        g.fillRect(r.reduced(0.5f));
+        return;
+    case ui::SceneGlyph::rec:
+        g.setColour(c);
+        g.fillEllipse(r);
+        return;
+    }
+}
+
+// The learn tag at a part's bottom right and the 3 px frame of the one
+// waiting for a MIDI control (as the other blocks', 0052).
+void learn_box(juce::Graphics& g, juce::Rectangle<int> r, const juce::String& tag, bool target)
+{
+    if (target) {
+        g.setColour(theme::lavender);
+        g.drawRect(r, 3);
+    }
+    const juce::String label = tag.isNotEmpty() ? tag : juce::String("+ LEARN");
+    const int w = std::min(r.getWidth() - 4, 7 * label.length() + 6);
+    const juce::Rectangle<int> box(r.getRight() - w - 2, r.getBottom() - 15, w, 13);
+    g.setFont(theme::font(10.0f));
+    g.setColour(tag.isNotEmpty() ? theme::lavender : theme::background);
+    g.fillRect(box);
+    if (tag.isEmpty()) {
+        g.setColour(theme::lavender);
+        theme::dashed_frame(g, box.toFloat(), 2.0f, 2.0f);
+    }
+    text_cache::draw(g, label, box, juce::Justification::centred, false,
+                     tag.isNotEmpty() ? theme::background : theme::lavender);
+}
+
+} // namespace
+
+// ---------------------------------------------------------------------------
+// ScenePart
+
+ScenePart::ScenePart(ScenesComponent& owner, Kind kind, int row, int column)
+    : owner_(owner), kind_(kind), row_(row), column_(column)
+{
+    setOpaque(true);
+    if (kind == Kind::cell || kind == Kind::play || kind == Kind::info) {
+        on_edit = [this] { owner_.part_long_pressed(*this); };
+    }
+    if (kind == Kind::text) {
+        setInterceptsMouseClicks(false, false);
+    }
+}
+
+void ScenePart::paint(juce::Graphics& g)
+{
+    owner_.paint_part(g, *this);
+}
+
+void ScenePart::set_look(const juce::String& look)
+{
+    if (look != look_) {
+        look_ = look;
+        repaint();
+    }
+}
+
+void ScenePart::pointer_down(const juce::MouseEvent&)
+{
+    owner_.part_down(*this);
+}
+
+void ScenePart::pointer_drag(const juce::MouseEvent& e)
+{
+    owner_.part_dragged(*this, static_cast<float>(e.getDistanceFromDragStartX()),
+                        static_cast<float>(e.getDistanceFromDragStartY()));
+}
+
+void ScenePart::pointer_up(const juce::MouseEvent&, ui::PressGesture::Release release)
+{
+    owner_.part_released(*this, release);
+}
+
+// ---------------------------------------------------------------------------
+// Typing a scene's name: a capture that takes the keys only while typing.
+
+class ScenesComponent::KeyCapture final : public juce::Component {
+public:
+    explicit KeyCapture(ScenesComponent& owner) : owner_(owner)
+    {
+        setWantsKeyboardFocus(true);
+        setMouseClickGrabsKeyboardFocus(false);
+        setInterceptsMouseClicks(false, false);
+    }
+
+    bool keyPressed(const juce::KeyPress& key) override
+    {
+        owner_.typing_key(key);
+        return true;
+    }
+    bool keyStateChanged(bool) override { return true; } // no note plays while typing
+
+    void focusLost(FocusChangeType) override
+    {
+        if (owner_.typing_.active()) {
+            owner_.end_typing(false);
+        }
+    }
+
+private:
+    ScenesComponent& owner_;
+};
+
+// ---------------------------------------------------------------------------
+// ScenesComponent
+
+ScenesComponent::ScenesComponent(ui::ViewModel& model)
+    : model_(model), capture_key_(std::make_unique<KeyCapture>(*this))
+{
+    setOpaque(true);
+    setWantsKeyboardFocus(false);
+    setMouseClickGrabsKeyboardFocus(false);
+    stop_all_ = std::make_unique<ScenePart>(*this, Kind::stop_all);
+    put_tile_ = std::make_unique<ScenePart>(*this, Kind::put);
+    add_ = std::make_unique<ScenePart>(*this, Kind::add);
+    capture_ = std::make_unique<ScenePart>(*this, Kind::capture);
+    pin_top_ = std::make_unique<ScenePart>(*this, Kind::pin_top);
+    pin_bottom_ = std::make_unique<ScenePart>(*this, Kind::pin_bottom);
+    strip_text_ = std::make_unique<ScenePart>(*this, Kind::text);
+    for (auto* p : {stop_all_.get(), put_tile_.get(), add_.get(), capture_.get(), pin_top_.get(), pin_bottom_.get(),
+                    strip_text_.get()}) {
+        addChildComponent(*p);
+    }
+    addChildComponent(delete_);
+    delete_.set_colour(theme::green);
+    delete_.on_delete = [this] {
+        if (strip_ == StripKind::scene) {
+            const auto id = strip_scene_;
+            const auto title = ui::scene_title(view(), id);
+            close_strip();
+            if (model_.delete_scene(id)) {
+                message("DELETED " + str(title) + juce::String::fromUTF8(" \xc2\xb7 CTRL+SHIFT+Z BRINGS IT BACK"));
+            }
+        } else if (strip_ == StripKind::cell) {
+            if (model_.set_scene_slot(strip_scene_, strip_track_, engine::no_clip)) {
+                last_edited_ = strip_scene_;
+                message("CLEARED " + str(ui::scene_title(view(), strip_scene_)) + juce::String::fromUTF8(" \xc2\xb7 CTRL+Z UNDOES"));
+            }
+            refresh_looks();
+        }
+    };
+    addChildComponent(*capture_key_);
+    make_strip_buttons();
+}
+
+ScenesComponent::~ScenesComponent() = default;
+
+void ScenesComponent::set_row(const ui::TrackList* list, const ui::RowScroll* scroll) noexcept
+{
+    list_ = list;
+    row_scroll_ = scroll;
+}
+
+void ScenesComponent::set_mapping(const engine::Mapping* mapping)
+{
+    mapping_ = mapping;
+    learn_key_.clear();
+    repaint();
+}
+
+std::size_t ScenesComponent::track_count() const noexcept
+{
+    return list_ != nullptr ? list_->count() : std::min<std::size_t>(1, model_.state().track_count);
+}
+
+std::optional<std::size_t> ScenesComponent::engine_track_in(int column) const noexcept
+{
+    if (column < 0 || column >= layout_.columns) {
+        return std::nullopt;
+    }
+    const std::size_t offset = row_scroll_ != nullptr ? row_scroll_->offset() : 0;
+    const std::size_t pos = offset + static_cast<std::size_t>(column);
+    if (list_ == nullptr) {
+        return pos == 0 && model_.state().track_count > 0 ? std::optional<std::size_t>(0) : std::nullopt;
+    }
+    if (pos >= list_->count()) {
+        return std::nullopt;
+    }
+    return list_->engine_track(pos);
+}
+
+std::optional<std::size_t> ScenesComponent::scene_in(int row) const noexcept
+{
+    const auto index = scroll_.offset() + static_cast<std::size_t>(row);
+    if (row < 0 || row >= layout_.rows || index >= view().scenes.size()) {
+        return std::nullopt;
+    }
+    return index;
+}
+
+juce::Colour ScenesComponent::column_colour(int column) const
+{
+    const std::size_t offset = row_scroll_ != nullptr ? row_scroll_->offset() : 0;
+    const std::size_t pos = offset + static_cast<std::size_t>(std::max(0, column));
+    if (list_ != nullptr && pos < list_->count()) {
+        return theme::track_colour(list_->colour_at(pos));
+    }
+    return theme::track_colour(pos);
+}
+
+bool ScenesComponent::blink_on() const noexcept
+{
+    // Hard on / off, locked to the beat (0021): on for the first half.
+    const double beat = 60000.0 / std::max(20.0, static_cast<double>(model_.state().transport.grid_tempo_bpm));
+    return now_ms_ - beat_ms_ < beat * 0.5;
+}
+
+engine::ClipId ScenesComponent::put_clip() const noexcept
+{
+    return model_.clip_bar().clip; // the CLIP BAR's clip (0074)
+}
+
+void ScenesComponent::resized()
+{
+    apply_layout();
+}
+
+void ScenesComponent::apply_layout()
+{
+    layout_ = ui::layout_scenes(getWidth(), getHeight());
+    build_parts();
+    scroll_.clamp(scroll_count(), layout_.rows);
+    stop_all_->setBounds(to_juce(layout_.stop_all));
+    put_tile_->setBounds(to_juce(layout_.put));
+    stop_all_->setVisible(true);
+    put_tile_->setVisible(true);
+    for (int c = 0; c < static_cast<int>(stops_.size()); ++c) {
+        stops_[static_cast<std::size_t>(c)]->setBounds(to_juce(ui::stop_rect(layout_, c)));
+    }
+    for (int r = 0; r < layout_.rows; ++r) {
+        for (int c = 0; c < static_cast<int>(stops_.size()); ++c) {
+            cell(r, c).setBounds(to_juce(ui::scene_cell_rect(layout_, r, c)));
+        }
+        plays_[static_cast<std::size_t>(r)]->setBounds(to_juce(ui::play_rect(layout_, r)));
+        infos_[static_cast<std::size_t>(r)]->setBounds(to_juce(ui::info_rect(layout_, r)));
+    }
+    pin_top_->setBounds(to_juce(ui::pin_rect(layout_, true)));
+    pin_bottom_->setBounds(to_juce(ui::pin_rect(layout_, false)));
+    last_offset_ = ~std::size_t{0};
+    refresh_looks();
+}
+
+void ScenesComponent::build_parts()
+{
+    const auto rows = static_cast<std::size_t>(std::max(1, layout_.rows));
+    const auto cols = static_cast<std::size_t>(std::clamp(layout_.columns, 0, static_cast<int>(ui::max_tracks)));
+    if (plays_.size() == rows && stops_.size() == cols) {
+        return;
+    }
+    for (auto* v : {&cells_, &plays_, &infos_, &stops_}) {
+        for (auto& p : *v) {
+            removeChildComponent(p.get());
+        }
+        v->clear();
+    }
+    for (std::size_t c = 0; c < cols; ++c) {
+        stops_.push_back(std::make_unique<ScenePart>(*this, Kind::stop, 0, static_cast<int>(c)));
+    }
+    for (std::size_t r = 0; r < rows; ++r) {
+        for (std::size_t c = 0; c < cols; ++c) {
+            cells_.push_back(std::make_unique<ScenePart>(*this, Kind::cell, static_cast<int>(r), static_cast<int>(c)));
+        }
+        plays_.push_back(std::make_unique<ScenePart>(*this, Kind::play, static_cast<int>(r)));
+        infos_.push_back(std::make_unique<ScenePart>(*this, Kind::info, static_cast<int>(r)));
+    }
+    for (auto* v : {&cells_, &plays_, &infos_, &stops_}) {
+        for (auto& p : *v) {
+            addChildComponent(*p);
+        }
+    }
+    // The strip and the pins over the grid.
+    for (auto& [name, b] : strip_buttons_) {
+        b->toFront(false);
+    }
+    delete_.toFront(false);
+    strip_text_->toFront(false);
+    pin_top_->toFront(false);
+    pin_bottom_->toFront(false);
+    capture_key_->toBack();
+}
+
+ScenePart& ScenesComponent::cell(int row, int column) noexcept
+{
+    return *cells_[static_cast<std::size_t>(row) * stops_.size() + static_cast<std::size_t>(column)];
+}
+
+// ---------------------------------------------------------------------------
+// Frame
+
+void ScenesComponent::tick(std::uint32_t dirty, double now)
+{
+    now_ms_ = now;
+    const auto& s = model_.state();
+    if (s.transport.bar != last_bar_ || s.transport.beat != last_beat_) {
+        last_bar_ = s.transport.bar;
+        last_beat_ = s.transport.beat;
+        beat_ms_ = now;
+    }
+    // The pending part of a deleted strip scene, the CUE of the row's scroll.
+    if (strip_ != StripKind::none && view().find(strip_scene_) == nullptr) {
+        close_strip();
+    }
+    const bool blink = blink_on();
+    const auto offset = row_scroll_ != nullptr ? row_scroll_->offset() : 0;
+    const auto serial = list_ != nullptr ? list_->serial() : 0u;
+    const bool moved = offset != last_offset_ || serial != last_list_serial_;
+    constexpr std::uint32_t shown = ui::dirty_scenes | ui::dirty_tracks | ui::dirty_selection | ui::dirty_transport |
+                                    ui::dirty_clip_bar;
+    if (moved || blink != last_blink_ || (dirty & shown) != 0) {
+        last_blink_ = blink;
+        last_offset_ = offset;
+        last_list_serial_ = serial;
+        refresh_looks();
+    }
+    const auto lk = learn_key();
+    if (lk != learn_key_) {
+        learn_key_ = lk;
+        const bool learn = learning();
+        for (auto* c : getChildren()) {
+            if (c != strip_text_.get() && c != capture_key_.get()) {
+                c->setInterceptsMouseClicks(!learn, !learn);
+            }
+        }
+        build_hits();
+        repaint();
+    }
+}
+
+void ScenesComponent::refresh_looks()
+{
+    const auto& v = view();
+    const auto& s = model_.state();
+    scroll_.clamp(scroll_count(), layout_.rows);
+    const bool blink = blink_on();
+    ui::SceneCellContext ctx;
+    ctx.blink_on = blink;
+    ctx.put = put_.active();
+    ctx.put_clip = put_clip();
+    const auto offset = scroll_.offset();
+    const int cols = static_cast<int>(stops_.size());
+
+    // The strip's row, if on screen.
+    std::optional<int> strip_row;
+    if (strip_ != StripKind::none) {
+        const auto i = v.index_of(strip_scene_);
+        if (i >= offset && i < offset + static_cast<std::size_t>(layout_.rows)) {
+            strip_row = static_cast<int>(i - offset);
+        }
+    }
+
+    // The ■ row.
+    for (int c = 0; c < cols; ++c) {
+        auto& p = *stops_[static_cast<std::size_t>(c)];
+        const auto t = engine_track_in(c);
+        p.setVisible(t.has_value());
+        if (t) {
+            const auto l = ui::stop_look(v, *t, s);
+            p.set_look(juce::String(l.lit ? "L" : "-") + (l.waiting ? (blink ? "W1" : "W0") : "") +
+                       column_colour(c).toString() + juce::String(static_cast<int>(*t)));
+        }
+    }
+    {
+        bool any = false;
+        for (std::size_t t = 0; t < ui::max_tracks; ++t) {
+            any = any || v.tracks[t].playing != engine::no_clip;
+        }
+        stop_all_->set_look(juce::String(any ? "L" : "-") + (v.launch.stop_pending ? (blink ? "W1" : "W0") : ""));
+        put_tile_->set_look(juce::String(put_.active() ? "ON" : "OFF") + (put_.latched() ? "L" : "") +
+                            juce::String(static_cast<int>(ctx.put_clip)));
+    }
+
+    // The pinned tabs.
+    {
+        const auto at = [&](engine::SceneId id) -> std::optional<std::size_t> {
+            const auto i = v.index_of(id);
+            return i < v.scenes.size() ? std::optional<std::size_t>(i) : std::nullopt;
+        };
+        const auto playing = at(v.launch.playing != engine::no_scene ? v.launch.playing : s.scene.playing);
+        const auto pending = at(v.launch.pending);
+        const auto next = at(ui::follow_next(v, s));
+        const auto pins = ui::scene_pins(scroll_, layout_.rows, playing, pending, next);
+        pinned_top_ = pins.top;
+        pinned_bottom_ = pins.bottom;
+        pin_top_->setVisible(pins.top.has_value());
+        pin_bottom_->setVisible(pins.bottom.has_value());
+        if (pins.top) {
+            pin_top_->set_look(str(ui::pin_text(v, *pins.top)) + juce::String(static_cast<int>(pins.top->kind)) + (blink ? "1" : "0"));
+        }
+        if (pins.bottom) {
+            pin_bottom_->set_look(str(ui::pin_text(v, *pins.bottom)) + juce::String(static_cast<int>(pins.bottom->kind)) +
+                                  (blink ? "1" : "0"));
+        }
+    }
+    // The rows.
+    for (int r = 0; r < layout_.rows; ++r) {
+        const auto index = offset + static_cast<std::size_t>(r);
+        const bool scene = index < v.scenes.size() && strip_row != r;
+        for (int c = 0; c < cols; ++c) {
+            auto& p = cell(r, c);
+            const auto t = engine_track_in(c);
+            p.setVisible(scene && t.has_value());
+            if (scene && t) {
+                const auto l = ui::scene_cell_look(v, index, *t, s, ctx);
+                juce::String k;
+                k << static_cast<int>(l.kind) << (l.filled ? "F" : "") << (l.dashed ? "D" : "") << (l.pending_fill ? "P" : "")
+                  << "|" << str(l.name) << "|" << str(l.meta) << "|" << static_cast<int>(l.glyph) << "|" << str(l.next) << "|"
+                  << str(l.tag) << (l.tag_filled ? "T" : "") << "|" << juce::String(l.playhead, 3) << "|";
+                for (const bool on : l.steps) {
+                    k << (on ? '1' : '0');
+                }
+                k << column_colour(c).toString();
+                p.set_look(k);
+            }
+        }
+        auto& play = *plays_[static_cast<std::size_t>(r)];
+        auto& info = *infos_[static_cast<std::size_t>(r)];
+        play.setVisible(scene);
+        info.setVisible(scene);
+        if (scene) {
+            const auto l = ui::scene_row_look(v, index, s, blink);
+            juce::String k;
+            k << str(l.number) << "|" << str(l.name) << "|" << static_cast<int>(l.play) << (l.armed_fill ? "A" : "") << "|"
+              << str(l.play_text);
+            k << pinned_inset(r);
+            play.set_look(k);
+            juce::String ki;
+            ki << str(l.name) << "|" << str(l.follow) << "|" << str(l.status) << (l.status_dashed ? "D" : "") << "|"
+               << static_cast<int>(l.play) << "|" << juce::String(l.progress, 3);
+            ki << pinned_inset(r);
+            info.set_look(ki);
+        }
+    }
+    // + SCENE / CAPTURE: the row after the last scene.
+    {
+        const auto n = v.scenes.size();
+        const bool on = n >= offset && n < offset + static_cast<std::size_t>(layout_.rows);
+        add_->setVisible(on);
+        capture_->setVisible(on);
+        if (on) {
+            const auto r = launch_rect(layout_, static_cast<int>(n - offset));
+            add_->setBounds(r.x, r.y, ui::tracks::add_w, r.h);
+            capture_->setBounds(r.x + ui::tracks::add_w + ui::tracks::gap, r.y, ui::tracks::mute_w, r.h);
+            bool any = false;
+            for (std::size_t t = 0; t < ui::max_tracks; ++t) {
+                any = any || v.tracks[t].current() != engine::no_clip;
+            }
+            add_->set_look(n == 0 ? "first" : "more");
+            capture_->set_look(any ? "on" : "off");
+        }
+    }
+    // The strip.
+    const bool strip_shown = strip_row.has_value();
+    if (!strip_shown) {
+        for (auto& [name, b] : strip_buttons_) {
+            b->setVisible(false);
+        }
+    }
+    delete_.setVisible(strip_shown);
+    strip_text_->setVisible(strip_shown);
+    if (strip_shown) {
+        layout_strip();
+        refresh_strip();
+    }
+    build_hits();
+}
+
+// ---------------------------------------------------------------------------
+// The strips
+
+TapButton* ScenesComponent::strip_button(const std::string& name) noexcept
+{
+    for (auto& [n, b] : strip_buttons_) {
+        if (n == name) {
+            return b.get();
+        }
+    }
+    return nullptr;
+}
+
+namespace {
+const std::array<const char*, 24> strip_names{"name", "len-", "len",  "len+", "auto", "then", "go-",  "goto",
+                                              "go+",  "rep-", "rep",  "rep+", "q",    "chain", "dup", "up",
+                                              "down", "undo", "redo", "done", "put",  "share", "copy", "paste"};
+} // namespace
+
+void ScenesComponent::make_strip_buttons()
+{
+    // Made once and kept: a button that closes its own strip is not
+    // destroyed inside its callback; a strip shows the ones it lays out.
+    for (const char* name : strip_names) {
+        auto b = std::make_unique<TapButton>(name);
+        const std::string n = name;
+        b->on_tap = [this, n] { strip_action(n); };
+        addChildComponent(*b);
+        strip_buttons_.emplace_back(n, std::move(b));
+    }
+    if (auto* chain = strip_button("chain")) {
+        chain->set_text("+ CHAIN");
+        chain->set_unavailable("PHASE 7"); // the SONG CHAIN comes with its own issue
+    }
+}
+
+void ScenesComponent::open_strip(StripKind kind, engine::SceneId scene, std::size_t engine_track)
+{
+    if (typing_.active()) {
+        end_typing(false);
+    }
+    close_strip();
+    strip_ = kind;
+    strip_scene_ = scene;
+    strip_track_ = engine_track;
+    juce::Colour colour = theme::green;
+    if (kind == StripKind::cell && list_ != nullptr) {
+        if (const auto pos = list_->position_of(engine_track)) {
+            colour = theme::track_colour(list_->colour_at(*pos));
+        }
+    }
+    for (auto& [name, b] : strip_buttons_) {
+        b->set_colour(colour);
+        b->toFront(false);
+    }
+    delete_.set_colour(colour);
+    delete_.reset();
+    delete_.toFront(false);
+    strip_text_->toFront(false);
+    pin_top_->toFront(false);
+    pin_bottom_->toFront(false);
+    bring_into_view(view().index_of(scene));
+    refresh_looks();
+}
+
+void ScenesComponent::open_scene_strip(engine::SceneId scene)
+{
+    open_strip(StripKind::scene, scene, 0);
+}
+
+void ScenesComponent::open_cell_strip(engine::SceneId scene, std::size_t engine_track)
+{
+    open_strip(StripKind::cell, scene, engine_track);
+}
+
+void ScenesComponent::close_strip()
+{
+    if (typing_.active()) {
+        end_typing(false);
+    }
+    for (auto& [name, b] : strip_buttons_) {
+        b->setVisible(false);
+    }
+    strip_ = StripKind::none;
+    strip_scene_ = engine::no_scene;
+    delete_.reset();
+    delete_.setVisible(false);
+    strip_text_->setVisible(false);
+    repaint();
+    refresh_looks(); // the row's cells come back
+}
+
+void ScenesComponent::layout_strip()
+{
+    const auto i = view().index_of(strip_scene_);
+    const auto row = static_cast<int>(i - scroll_.offset());
+    const auto rr = ui::scene_row_rect(layout_, row);
+    const auto at = [&](const ui::Rect& r) { return juce::Rectangle<int>(rr.x + r.x, rr.y + r.y, r.w, r.h); };
+    for (auto& [name, b] : strip_buttons_) {
+        b->setVisible(false); // the strip shows the ones it lays out
+    }
+    const auto place = [&](const std::string& name, const ui::Rect& r) {
+        if (auto* b = strip_button(name)) {
+            b->setBounds(at(r));
+            b->setVisible(!r.empty());
+        }
+    };
+    if (strip_ == StripKind::scene) {
+        const auto l = ui::layout_scene_strip(rr.w);
+        place("name", l.name);
+        place("len-", l.len_minus);
+        place("len", l.len);
+        place("len+", l.len_plus);
+        place("auto", l.auto_len);
+        place("then", l.then);
+        place("go-", l.go_prev);
+        place("goto", l.go_to);
+        place("go+", l.go_next);
+        place("rep-", l.rep_minus);
+        place("rep", l.rep);
+        place("rep+", l.rep_plus);
+        place("q", l.quantize);
+        place("chain", l.chain);
+        place("dup", l.dup);
+        place("up", l.move_up);
+        place("down", l.move_down);
+        place("undo", l.undo);
+        place("redo", l.redo);
+        place("done", l.done);
+        delete_.setBounds(at(l.del));
+        strip_text_->setBounds(at(l.reads));
+        strip_text_->setVisible(!l.reads.empty());
+        capture_key_->setBounds(at(l.name));
+    } else {
+        const auto l = ui::layout_cell_strip(rr.w);
+        place("put", l.put);
+        place("share", l.share);
+        place("q", l.quantize);
+        place("copy", l.copy);
+        place("paste", l.paste);
+        place("done", l.done);
+        delete_.setBounds(at(l.clear));
+        strip_text_->setBounds(at(l.info));
+    }
+}
+
+void ScenesComponent::refresh_strip()
+{
+    const auto& v = view();
+    const auto* scene = v.find(strip_scene_);
+    if (scene == nullptr) {
+        return;
+    }
+    const auto set = [&](const std::string& name, const juce::String& t) {
+        if (auto* b = strip_button(name)) {
+            if (b->text() != t) {
+                b->set_text(t);
+            }
+        }
+    };
+    const auto& c = scene->contents;
+    if (strip_ == StripKind::scene) {
+        set("name", typing_.active() ? str(typing_.text()) + "_" : str(ui::scene_number(v.index_of(strip_scene_)) + " " + c.name));
+        if (auto* b = strip_button("name")) {
+            b->set_selected(typing_.active());
+        }
+        set("len-", "-");
+        set("len+", "+");
+        set("len", c.is_auto() ? juce::String("LEN ") + juce::String(static_cast<int>(scene->length_bars))
+                               : juce::String("LEN ") + juce::String(static_cast<int>(c.bars)));
+        set("auto", "AUTO");
+        if (auto* b = strip_button("auto")) {
+            b->set_selected(c.is_auto());
+        }
+        set("then", "THEN " + str(c.then == engine::SceneThen::go_to ? std::string("GO TO") : ui::then_text(c, v)));
+        set("go-", "<");
+        set("go+", ">");
+        {
+            const auto gi = v.index_of(c.go_to);
+            set("goto", gi < v.scenes.size() ? "GO " + str(ui::scene_number(gi)) : juce::String("GO --"));
+            if (auto* b = strip_button("goto")) {
+                b->set_dim(c.then != engine::SceneThen::go_to);
+            }
+        }
+        set("rep-", "-");
+        set("rep+", "+");
+        set("rep", juce::String::fromUTF8("\xc3\x97") + juce::String(static_cast<int>(c.repeat)));
+        set("q", "Q " + str(ui::quantize_text(c.quantize)));
+        set("dup", "DUP");
+        set("up", "MOVE UP");
+        set("down", "MOVE DN");
+        set("undo", "UNDO");
+        set("redo", "REDO");
+        set("done", "DONE");
+        const auto i = v.index_of(strip_scene_);
+        if (auto* b = strip_button("up")) {
+            b->set_unavailable(i == 0 ? "FIRST" : "");
+        }
+        if (auto* b = strip_button("down")) {
+            b->set_unavailable(i + 1 >= v.scenes.size() ? "LAST" : "");
+        }
+        if (auto* b = strip_button("undo")) {
+            b->set_unavailable(scene->undo == 0 ? "NONE" : "");
+        }
+        if (auto* b = strip_button("redo")) {
+            b->set_unavailable(scene->redo == 0 ? "NONE" : "");
+        }
+        strip_text_->set_look("READS AS " + str(ui::follow_text(*scene, v)));
+    } else {
+        const auto slot = strip_track_ < c.slots.size() ? c.slots[strip_track_] : engine::no_clip;
+        const auto* clip = v.clip(slot);
+        const auto* put = v.clip(put_clip());
+        set("put", put != nullptr ? "PUT " + str(put->name) : juce::String("PUT"));
+        if (auto* b = strip_button("put")) {
+            b->set_unavailable(put == nullptr ? "NO CLIP" : "");
+        }
+        set("share", clip != nullptr && clip->linked ? juce::String("SHARE LINKED") : juce::String("SHARE COPY"));
+        set("q", "Q " + str(ui::quantize_text(clip != nullptr ? clip->quantize : engine::LaunchQuantize::project)));
+        set("copy", "COPY");
+        const auto* board = v.clip(clipboard_);
+        set("paste", board != nullptr ? "PASTE " + str(board->name) : juce::String("PASTE"));
+        set("done", "DONE");
+        for (const char* n : {"share", "q", "copy"}) {
+            if (auto* b = strip_button(n)) {
+                b->set_unavailable(clip == nullptr ? "EMPTY" : "");
+            }
+        }
+        if (auto* b = strip_button("paste")) {
+            b->set_unavailable(board == nullptr ? "NOTHING COPIED" : "");
+        }
+        juce::String label = "T";
+        if (list_ != nullptr) {
+            if (const auto pos = list_->position_of(strip_track_)) {
+                label = "T" + str(ui::track_number(*pos));
+            }
+        }
+        strip_text_->set_look(str(ui::cell_info(v, strip_scene_, strip_track_, label.toStdString())));
+    }
+}
+
+void ScenesComponent::strip_action(const std::string& name)
+{
+    const auto& v = view();
+    const auto* scene = v.find(strip_scene_);
+    if (name == "done") {
+        close_strip();
+        return;
+    }
+    if (scene == nullptr) {
+        return;
+    }
+    const auto id = strip_scene_;
+    const auto c = scene->contents;
+    if (strip_ == StripKind::scene) {
+        if (name == "name") {
+            begin_typing();
+        } else if (name == "len-") {
+            edit(id, ui::with_length(c, scene->length_bars, -1));
+        } else if (name == "len+") {
+            edit(id, ui::with_length(c, scene->length_bars, +1));
+        } else if (name == "auto") {
+            edit(id, ui::with_auto(c, scene->length_bars));
+        } else if (name == "then") {
+            edit(id, ui::with_next_then(c));
+        } else if (name == "go-" || name == "goto") {
+            edit(id, ui::with_go_to(c, id, v, name == "go-" ? -1 : 1));
+        } else if (name == "go+") {
+            edit(id, ui::with_go_to(c, id, v, 1));
+        } else if (name == "rep-") {
+            edit(id, ui::with_repeat(c, -1));
+        } else if (name == "rep+") {
+            edit(id, ui::with_repeat(c, +1));
+        } else if (name == "q") {
+            edit(id, ui::with_next_quantize(c));
+        } else if (name == "dup") {
+            if (const auto copy = model_.duplicate_scene(id)) {
+                message("DUPLICATED AS " + str(ui::scene_title(view(), copy)));
+                open_scene_strip(copy);
+                return;
+            }
+        } else if (name == "up" || name == "down") {
+            (void)model_.move_scene(id, name == "up" ? -1 : 1);
+            bring_into_view(view().index_of(id));
+        } else if (name == "undo" || name == "redo") {
+            const auto r = name == "undo" ? model_.undo_scene(id) : model_.redo_scene(id);
+            last_edited_ = id;
+            if (!r) {
+                message(name == "undo" ? "NOTHING TO UNDO" : "NOTHING TO REDO");
+            }
+        }
+    } else {
+        const auto track = strip_track_;
+        const auto slot = track < c.slots.size() ? c.slots[track] : engine::no_clip;
+        const auto* clip = v.clip(slot);
+        if (name == "put") {
+            put_into(v.index_of(id), track);
+        } else if (name == "share" && clip != nullptr) {
+            (void)model_.set_clip_linked_of(slot, !clip->linked);
+        } else if (name == "q" && clip != nullptr) {
+            (void)model_.set_cell_quantize(id, track, ui::next_quantize(clip->quantize));
+        } else if (name == "copy" && clip != nullptr) {
+            clipboard_ = slot;
+            message("COPIED " + str(clip->name));
+        } else if (name == "paste" && clipboard_ != engine::no_clip) {
+            if (model_.set_scene_slot(id, track, clipboard_)) {
+                last_edited_ = id;
+            }
+        }
+    }
+    refresh_looks();
+}
+
+void ScenesComponent::edit(engine::SceneId scene, const engine::SceneContents& contents)
+{
+    (void)model_.edit_scene(scene, contents);
+    last_edited_ = scene;
+    refresh_looks();
+}
+
+void ScenesComponent::begin_typing()
+{
+    const auto* scene = view().find(strip_scene_);
+    if (strip_ != StripKind::scene || scene == nullptr) {
+        return;
+    }
+    typing_.begin(scene->contents.name);
+    capture_key_->setVisible(true);
+    capture_key_->grabKeyboardFocus();
+    refresh_looks();
+}
+
+void ScenesComponent::typing_key(const juce::KeyPress& key)
+{
+    const int code = key.getKeyCode();
+    if (code == juce::KeyPress::returnKey) {
+        end_typing(true);
+        return;
+    }
+    if (code == juce::KeyPress::escapeKey) {
+        end_typing(false);
+        return;
+    }
+    if (code == juce::KeyPress::backspaceKey) {
+        typing_.backspace();
+    } else {
+        const auto ch = key.getTextCharacter();
+        if (ch > 0 && ch < 128) {
+            (void)typing_.key(static_cast<char>(ch));
+        }
+    }
+    refresh_looks();
+}
+
+void ScenesComponent::end_typing(bool commit)
+{
+    if (!typing_.active()) {
+        return;
+    }
+    if (commit) {
+        const auto name = typing_.commit();
+        if (const auto* scene = view().find(strip_scene_); scene != nullptr && !name.empty()) {
+            auto c = scene->contents;
+            c.name = name;
+            edit(strip_scene_, c);
+        }
+    } else {
+        typing_.cancel();
+    }
+    capture_key_->setVisible(false);
+    if (return_focus) {
+        return_focus();
+    }
+    refresh_looks();
+}
+
+// ---------------------------------------------------------------------------
+// Acting
+
+void ScenesComponent::message(const juce::String& text, ui::MessageKind kind)
+{
+    if (post_message) {
+        post_message(text, kind);
+    }
+}
+
+void ScenesComponent::launch_row(std::size_t index)
+{
+    const auto& v = view();
+    if (index >= v.scenes.size()) {
+        return;
+    }
+    (void)model_.launch_scene(v.scenes[index].id); // no auto-scroll: the pinned tab says where it is
+    refresh_looks();
+}
+
+void ScenesComponent::cell_tapped(std::size_t scene_index, std::size_t engine_track)
+{
+    const auto& v = view();
+    if (scene_index >= v.scenes.size()) {
+        return;
+    }
+    if (put_.active()) {
+        put_into(scene_index, engine_track);
+        return;
+    }
+    const auto& scene = v.scenes[scene_index];
+    const auto slot = engine_track < scene.contents.slots.size() ? scene.contents.slots[engine_track] : engine::no_clip;
+    if (slot == engine::no_clip) {
+        return; // an empty cell does nothing: stopping lives in the ■ row (0074)
+    }
+    (void)model_.launch_cell(scene.id, engine_track);
+    refresh_looks();
+}
+
+void ScenesComponent::put_into(std::size_t scene_index, std::size_t engine_track)
+{
+    const auto& v = view();
+    if (scene_index >= v.scenes.size()) {
+        return;
+    }
+    const auto clip = put_clip();
+    const auto* c = v.clip(clip);
+    if (clip == engine::no_clip) {
+        message("PUT: THE CLIP BAR HAS NO CLIP", ui::MessageKind::failure);
+        return;
+    }
+    const auto id = v.scenes[scene_index].id;
+    if (model_.set_scene_slot(id, engine_track, clip)) {
+        last_edited_ = id;
+        message("PUT " + (c != nullptr ? str(c->name) : juce::String("CLIP")) + " INTO " + str(ui::scene_title(view(), id)) +
+                juce::String::fromUTF8(" \xc2\xb7 CTRL+Z UNDOES"));
+    }
+    refresh_looks();
+}
+
+void ScenesComponent::scroll_rows(int rows)
+{
+    if (scroll_.scroll(rows, scroll_count(), layout_.rows)) {
+        refresh_looks();
+    }
+}
+
+void ScenesComponent::bring_into_view(std::size_t index)
+{
+    if (scroll_.bring_into_view(index, scroll_count(), layout_.rows)) {
+        refresh_looks();
+    }
+}
+
+void ScenesComponent::add_scene(bool capture)
+{
+    const auto id = capture ? model_.capture_scene() : model_.create_scene();
+    if (id == engine::no_scene) {
+        return;
+    }
+    last_edited_ = id;
+    bring_into_view(view().index_of(id) + 1); // the + row stays in view under it
+    message((capture ? "CAPTURED " : "NEW ") + str(ui::scene_title(view(), id)));
+    refresh_looks();
+}
+
+void ScenesComponent::undo_last(bool redo)
+{
+    if (last_edited_ == engine::no_scene || view().find(last_edited_) == nullptr) {
+        message(redo ? "NOTHING TO REDO" : "NOTHING TO UNDO");
+        return;
+    }
+    const auto r = redo ? model_.redo_scene(last_edited_) : model_.undo_scene(last_edited_);
+    message(r ? (redo ? "REDO " : "UNDO ") + str(ui::scene_title(view(), last_edited_))
+              : juce::String(redo ? "NOTHING TO REDO" : "NOTHING TO UNDO"));
+    refresh_looks();
+}
+
+void ScenesComponent::perform(const ui::SceneAction& action, bool pressed)
+{
+    using K = ui::SceneActionKind;
+    if (!pressed) {
+        return;
+    }
+    switch (action.kind) {
+    case K::launch: launch_row(static_cast<std::size_t>(action.n - 1)); break;
+    case K::slot: launch_row(scroll_.offset() + static_cast<std::size_t>(action.n - 1)); break;
+    case K::cell:
+        if (const auto t = engine_track_in(action.m - 1)) {
+            cell_tapped(scroll_.offset() + static_cast<std::size_t>(action.n - 1), *t);
+        }
+        break;
+    case K::stop:
+        if (list_ != nullptr && static_cast<std::size_t>(action.n - 1) < list_->count()) {
+            (void)model_.stop_track(list_->engine_track(static_cast<std::size_t>(action.n - 1)));
+        } else if (list_ == nullptr && action.n == 1) {
+            (void)model_.stop_track(0);
+        }
+        break;
+    case K::stop_all: (void)model_.stop_all(); break;
+    case K::put: put_.toggle_latch(); break;
+    case K::up: scroll_rows(-1); break;
+    case K::down: scroll_rows(1); break;
+    case K::add: add_scene(false); break;
+    }
+    refresh_looks();
+}
+
+bool ScenesComponent::key_pressed(const juce::KeyPress& key)
+{
+    const auto mods = key.getModifiers();
+    const int code = key.getKeyCode();
+    const bool repeat = std::find(held_keys_.begin(), held_keys_.end(), code) != held_keys_.end();
+    const auto once = [&](auto&& f) {
+        if (!repeat) {
+            held_keys_.push_back(code);
+            f();
+        }
+        return true;
+    };
+    if (mods.isAltDown()) {
+        return false;
+    }
+    if (mods.isCtrlDown() || mods.isCommandDown()) {
+        if (code == '.' || code == '>') {
+            return once([&] { perform({ui::SceneActionKind::stop_all}, true); });
+        }
+        if (code == 'I' || code == 'i') {
+            return once([&] { add_scene(false); });
+        }
+        if ((code == 'D' || code == 'd') && strip_ == StripKind::scene) {
+            return once([&] { strip_action("dup"); });
+        }
+        if ((code == 'R' || code == 'r') && strip_ == StripKind::scene) {
+            return once([&] { begin_typing(); });
+        }
+        if (code == 'Z' || code == 'z') {
+            if (mods.isShiftDown()) {
+                return once([&] {
+                    const auto id = model_.undo_delete_scene();
+                    if (id != engine::no_scene) {
+                        bring_into_view(view().index_of(id));
+                        message("BACK: " + str(ui::scene_title(view(), id)));
+                    } else {
+                        message("NO DELETED SCENE");
+                    }
+                });
+            }
+            return once([&] { undo_last(false); });
+        }
+        if (code == 'Y' || code == 'y') {
+            return once([&] { undo_last(true); });
+        }
+        if ((code == juce::KeyPress::deleteKey || code == juce::KeyPress::backspaceKey) && strip_ != StripKind::none) {
+            return once([&] { delete_.arm(); });
+        }
+        return false;
+    }
+    if (code == juce::KeyPress::escapeKey) {
+        if (strip_ != StripKind::none) {
+            if (delete_.state() == ui::TwoStepDelete::State::armed) {
+                delete_.reset();
+            } else {
+                close_strip();
+                refresh_looks();
+            }
+            return true;
+        }
+        if (put_.latched()) {
+            put_.exit();
+            refresh_looks();
+            return true;
+        }
+        return false;
+    }
+    if (code == juce::KeyPress::returnKey && strip_ != StripKind::none) {
+        if (delete_.state() == ui::TwoStepDelete::State::armed) {
+            delete_.reset();
+            if (delete_.on_delete) {
+                delete_.on_delete();
+            }
+        } else {
+            close_strip();
+            refresh_looks();
+        }
+        return true;
+    }
+    if (code == 'P' || code == 'p') {
+        if (!put_key_down_) {
+            put_key_down_ = true;
+            put_.key_down(now_ms_);
+            refresh_looks();
+        }
+        return true;
+    }
+    if (code == juce::KeyPress::pageUpKey || code == juce::KeyPress::pageDownKey) {
+        return once([&] { scroll_rows((code == juce::KeyPress::pageUpKey ? -1 : 1) * std::max(1, layout_.rows - 1)); });
+    }
+    // Shift+1-8: the rows on screen (US layout: Shift+1 is '!').
+    if (mods.isShiftDown()) {
+        static const juce::String shifted = "!@#$%^&*";
+        int n = 0;
+        if (code >= '1' && code <= '8') {
+            n = code - '0';
+        } else if (const int at = shifted.indexOfChar(static_cast<juce::juce_wchar>(code)); at >= 0) {
+            n = at + 1;
+        }
+        if (n > 0) {
+            return once([&] { perform({ui::SceneActionKind::slot, n}, true); });
+        }
+    }
+    return false;
+}
+
+void ScenesComponent::key_state_changed()
+{
+    std::erase_if(held_keys_, [](int code) { return !juce::KeyPress::isKeyCurrentlyDown(code); });
+    if (put_key_down_ && !juce::KeyPress::isKeyCurrentlyDown('P')) {
+        put_key_down_ = false;
+        put_.key_up(now_ms_);
+        refresh_looks();
+    }
+}
+
+void ScenesComponent::show_demo(const ui::ScenesDemo& demo, const ui::ScenesDemoSetup& setup)
+{
+    scroll_.set_offset(static_cast<std::size_t>(std::max(0, demo.scroll_rows)), scroll_count(), layout_.rows);
+    if (demo.put) {
+        put_.toggle_latch();
+    }
+    if (demo.strip_scene >= 0 && static_cast<std::size_t>(demo.strip_scene) < setup.scenes.size()) {
+        open_scene_strip(setup.scenes[static_cast<std::size_t>(demo.strip_scene)]);
+    }
+    if (demo.cell_strip_scene >= 0 && static_cast<std::size_t>(demo.cell_strip_scene) < setup.scenes.size()) {
+        clipboard_ = setup.clips.empty() ? engine::no_clip : setup.clips.front();
+        open_cell_strip(setup.scenes[static_cast<std::size_t>(demo.cell_strip_scene)], 1);
+    }
+    refresh_looks();
+}
+
+// ---------------------------------------------------------------------------
+// Gestures
+
+void ScenesComponent::part_down(const ScenePart&)
+{
+    dragged_ = false;
+    drag_rows_from_ = scroll_.offset();
+    drag_cells_done_ = 0;
+}
+
+void ScenesComponent::part_dragged(const ScenePart&, float dx, float dy)
+{
+    // A swipe scrolls by whole rows (up / down) or whole cells (sideways, the
+    // TRACKS row's scroll), along the larger move.
+    dragged_ = true;
+    if (std::abs(dy) >= std::abs(dx)) {
+        const int rows = static_cast<int>(std::lround(-dy / static_cast<float>(ui::scenes::row_pitch)));
+        scroll_.set_offset(static_cast<std::size_t>(std::max<long long>(0, static_cast<long long>(drag_rows_from_) + rows)),
+                           scroll_count(), layout_.rows);
+        refresh_looks();
+    } else if (scroll_tracks) {
+        const int cells = static_cast<int>(std::lround(-dx / static_cast<float>(ui::tracks::pitch)));
+        if (cells != drag_cells_done_) {
+            scroll_tracks(cells - drag_cells_done_);
+            drag_cells_done_ = cells;
+        }
+    }
+}
+
+void ScenesComponent::part_released(const ScenePart& part, ui::PressGesture::Release release)
+{
+    if (release != ui::PressGesture::Release::tap || learning()) {
+        return;
+    }
+    const auto& v = view();
+    switch (part.kind()) {
+    case Kind::stop:
+        if (const auto t = engine_track_in(part.column())) {
+            (void)model_.stop_track(*t);
+        }
+        break;
+    case Kind::stop_all: (void)model_.stop_all(); break;
+    case Kind::put: put_.toggle_latch(); break;
+    case Kind::cell:
+        if (const auto t = engine_track_in(part.column()); t && scene_in(part.row())) {
+            cell_tapped(*scene_in(part.row()), *t);
+        }
+        break;
+    case Kind::play:
+        if (const auto i = scene_in(part.row())) {
+            launch_row(*i);
+        }
+        break;
+    case Kind::info:
+        if (const auto i = scene_in(part.row())) {
+            launch_row(*i); // the whole row of the launch column is one target
+        }
+        break;
+    case Kind::add: add_scene(false); break;
+    case Kind::capture: add_scene(true); break;
+    case Kind::pin_top:
+        if (pinned_top_) {
+            bring_into_view(pinned_top_->index);
+        }
+        break;
+    case Kind::pin_bottom:
+        if (pinned_bottom_) {
+            bring_into_view(pinned_bottom_->index);
+        }
+        break;
+    case Kind::text: break;
+    }
+    (void)v;
+    refresh_looks();
+}
+
+void ScenesComponent::part_long_pressed(const ScenePart& part)
+{
+    if (learning()) {
+        return;
+    }
+    const auto i = scene_in(part.row());
+    if (!i) {
+        return;
+    }
+    const auto id = view().scenes[*i].id;
+    if (part.kind() == Kind::cell) {
+        if (const auto t = engine_track_in(part.column())) {
+            open_cell_strip(id, *t);
+        }
+    } else {
+        open_scene_strip(id);
+    }
+}
+
+void ScenesComponent::mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel)
+{
+    // The wheel scrolls rows; Shift or a sideways wheel the columns (whole
+    // steps, 0052).
+    const bool sideways = e.mods.isShiftDown() || std::abs(wheel.deltaX) > std::abs(wheel.deltaY);
+    wheel_ += sideways ? (std::abs(wheel.deltaX) > 0.0f ? wheel.deltaX : wheel.deltaY) : wheel.deltaY;
+    const float step = 0.25f;
+    while (std::abs(wheel_) >= step) {
+        const int dir = wheel_ > 0.0f ? -1 : 1;
+        wheel_ += static_cast<float>(dir) * step;
+        if (sideways) {
+            if (scroll_tracks) {
+                scroll_tracks(dir);
+            }
+        } else {
+            scroll_rows(dir);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// MIDI learn
+
+void ScenesComponent::build_hits()
+{
+    hits_.clear();
+    if (!learning()) {
+        return;
+    }
+    using K = ui::SceneActionKind;
+    const auto add = [&](const ui::Rect& r, const ui::SceneAction& a) {
+        if (!r.empty()) {
+            hits_.push_back({r, ui::scene_action_name(a)});
+        }
+    };
+    add(layout_.stop_all, {K::stop_all});
+    add(layout_.put, {K::put});
+    const auto offset = row_scroll_ != nullptr ? row_scroll_->offset() : 0;
+    for (int c = 0; c < static_cast<int>(stops_.size()); ++c) {
+        if (engine_track_in(c)) {
+            add(ui::stop_rect(layout_, c), {K::stop, static_cast<int>(offset) + c + 1});
+        }
+    }
+    for (int r = 0; r < layout_.rows; ++r) {
+        const auto i = scene_in(r);
+        if (!i) {
+            continue;
+        }
+        add(ui::launch_rect(layout_, r), {K::launch, static_cast<int>(*i) + 1});
+        if (r < ui::scenes::slot_keys) {
+            for (int c = 0; c < static_cast<int>(stops_.size()) && c < static_cast<int>(ui::tracks::slot_keys); ++c) {
+                if (engine_track_in(c)) {
+                    add(ui::scene_cell_rect(layout_, r, c), {K::cell, r + 1, c + 1});
+                }
+            }
+        }
+    }
+    if (add_->isVisible()) {
+        const auto b = add_->getBounds();
+        add({b.getX(), b.getY(), b.getWidth(), b.getHeight()}, {K::add});
+    }
+}
+
+juce::String ScenesComponent::learn_tag(const std::string& action) const
+{
+    if (mapping_ != nullptr) {
+        if (const auto tag = ui::learned_tag(*mapping_, action)) {
+            return str(*tag);
+        }
+    }
+    return {};
+}
+
+juce::String ScenesComponent::learn_key() const
+{
+    if (!learning()) {
+        return "off";
+    }
+    juce::String k = "on|" + str(learn_->target()) + "|" +
+                     juce::String::toHexString(reinterpret_cast<juce::pointer_sized_int>(mapping_));
+    if (mapping_ != nullptr) {
+        k << "|" << static_cast<int>(mapping_->bindings.size());
+    }
+    return k;
+}
+
+void ScenesComponent::mouseDown(const juce::MouseEvent& e)
+{
+    if (!learning()) {
+        return;
+    }
+    const auto p = e.getPosition();
+    for (const auto& h : hits_) {
+        if (to_juce(h.rect).contains(p)) {
+            learn_->select(h.action);
+            learn_key_.clear(); // the target frame moves
+            return;
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Painting
+
+void ScenesComponent::paint(juce::Graphics& g)
+{
+    g.fillAll(theme::background);
+    if (strip_ == StripKind::none) {
+        return;
+    }
+    const auto i = view().index_of(strip_scene_);
+    if (i < scroll_.offset() || i >= scroll_.offset() + static_cast<std::size_t>(layout_.rows)) {
+        return;
+    }
+    // The strip: the row in its colour at 8%, framed.
+    const auto rr = to_juce(ui::scene_row_rect(layout_, static_cast<int>(i - scroll_.offset())));
+    juce::Colour c = theme::green;
+    if (strip_ == StripKind::cell && list_ != nullptr) {
+        if (const auto pos = list_->position_of(strip_track_)) {
+            c = theme::track_colour(list_->colour_at(*pos));
+        }
+    }
+    g.setColour(c.withAlpha(0.08f));
+    g.fillRect(rr);
+}
+
+void ScenesComponent::paintOverChildren(juce::Graphics& g)
+{
+    if (!learning()) {
+        return;
+    }
+    for (const auto& h : hits_) {
+        learn_box(g, to_juce(h.rect), learn_tag(h.action), learn_->target() == h.action);
+    }
+}
+
+void ScenesComponent::paint_part(juce::Graphics& g, const ScenePart& part) const
+{
+    g.fillAll(theme::background);
+    const auto r = part.getLocalBounds();
+    const auto& v = view();
+    const auto& s = model_.state();
+    const bool blink = blink_on();
+    const auto G = theme::green;
+    switch (part.kind()) {
+    case Kind::cell: paint_cell(g, r, part); return;
+    case Kind::play: paint_play(g, r, part.row()); return;
+    case Kind::info: paint_info(g, r, part.row()); return;
+    case Kind::stop: paint_stop(g, r, part.column()); return;
+    case Kind::stop_all: {
+        bool any = false;
+        for (std::size_t t = 0; t < ui::max_tracks; ++t) {
+            any = any || v.tracks[t].playing != engine::no_clip;
+        }
+        const bool waiting = v.launch.stop_pending;
+        const bool fill = waiting && blink;
+        g.setColour(fill ? G : theme::background);
+        g.fillRect(r);
+        const auto ink = fill ? theme::background : (any || waiting ? G : theme::dim(G));
+        theme::draw_frame(g, r, any || waiting ? G : theme::dim(G));
+        glyph(g, ui::SceneGlyph::stop, juce::Rectangle<float>(8.0f, 16.0f, 11.0f, 11.0f), ink);
+        text(g, waiting ? "STOP ALL WAIT" : "STOP ALL", r.withTrimmedLeft(26).reduced(0, 4), ink, 13.0f);
+        return;
+    }
+    case Kind::put: {
+        const bool on = put_.active();
+        g.setColour(on ? theme::lavender : theme::background);
+        g.fillRect(r);
+        const auto ink = on ? theme::background : theme::lavender;
+        if (on && !put_.latched()) {
+            g.setColour(theme::background);
+            theme::dashed_frame(g, r.toFloat().reduced(2.5f), 3.0f, 2.0f);
+        }
+        theme::draw_frame(g, r, theme::lavender);
+        text(g, "PUT", r.reduced(4, 2), ink, 15.0f, juce::Justification::centred);
+        return;
+    }
+    case Kind::add: {
+        g.setColour(G);
+        theme::dashed_frame(g, r.toFloat().reduced(0.5f), 5.0f, 3.0f);
+        auto in = r.reduced(8, 8);
+        text(g, "+ SCENE", in.removeFromTop(22), G, 16.0f);
+        text(g, juce::String::fromUTF8(v.scenes.empty() ? "EMPTY \xc2\xb7 THE FIRST" : "EMPTY \xc2\xb7 CTRL+I"), in.removeFromTop(16),
+             theme::lavender, 10.0f);
+        return;
+    }
+    case Kind::capture: {
+        const bool on = part.look() == "on";
+        const auto c = on ? G : theme::dim(G);
+        theme::draw_frame(g, r, c);
+        auto in = r.reduced(4, 8);
+        g.setColour(c);
+        g.fillEllipse(juce::Rectangle<float>(static_cast<float>(in.getCentreX() - 5), static_cast<float>(in.getY() + 2), 10.0f, 10.0f));
+        in.removeFromTop(18);
+        text(g, "CAPTURE", in.removeFromTop(16), c, 10.0f, juce::Justification::centred);
+        text(g, "PLAYING", in.removeFromTop(14), on ? theme::lavender : theme::dim(theme::lavender), 9.0f,
+             juce::Justification::centred);
+        return;
+    }
+    case Kind::pin_top:
+    case Kind::pin_bottom: {
+        const auto& pin = part.kind() == Kind::pin_top ? pinned_top_ : pinned_bottom_;
+        if (!pin) {
+            return;
+        }
+        const bool filled = pin->kind == ui::ScenePinKind::playing || (pin->kind == ui::ScenePinKind::pending && blink);
+        g.setColour(filled ? G : theme::background);
+        g.fillRect(r);
+        const auto ink = filled ? theme::background : G;
+        if (pin->kind == ui::ScenePinKind::follow_next) {
+            g.setColour(G);
+            theme::dashed_frame(g, r.toFloat().reduced(0.5f), 4.0f, 3.0f);
+        } else {
+            theme::draw_frame(g, r, G);
+        }
+        vertical_triangle(g, juce::Rectangle<float>(6.0f, static_cast<float>(r.getCentreY() - 4), 9.0f, 8.0f),
+                          part.kind() == Kind::pin_top, ink);
+        text(g, str(ui::pin_text(v, *pin)), r.withTrimmedLeft(20).reduced(0, 2), ink, 11.0f);
+        return;
+    }
+    case Kind::text: {
+        juce::Colour c = G;
+        if (strip_ == StripKind::cell && list_ != nullptr) {
+            if (const auto pos = list_->position_of(strip_track_)) {
+                c = theme::track_colour(list_->colour_at(*pos));
+            }
+        }
+        g.setColour(c.withAlpha(0.08f));
+        g.fillRect(r);
+        text(g, part.look(), r.reduced(6, 2), strip_ == StripKind::scene ? theme::lavender : c, 12.0f);
+        return;
+    }
+    }
+    (void)s;
+}
+
+void ScenesComponent::paint_cell(juce::Graphics& g, juce::Rectangle<int> r, const ScenePart& part) const
+{
+    const auto i = scene_in(part.row());
+    const auto t = engine_track_in(part.column());
+    if (!i || !t) {
+        return;
+    }
+    ui::SceneCellContext ctx;
+    ctx.blink_on = blink_on();
+    ctx.put = put_.active();
+    ctx.put_clip = put_clip();
+    const auto l = ui::scene_cell_look(view(), *i, *t, model_.state(), ctx);
+    const juce::Colour c = column_colour(part.column());
+    const auto rf = r.toFloat();
+    if (l.kind == ui::SceneCellKind::empty) {
+        g.setColour(c.withAlpha(0.2f)); // a hairline at 20%
+        g.drawRect(r, 1);
+        return;
+    }
+    if (l.kind == ui::SceneCellKind::put_target) {
+        g.setColour(c);
+        theme::dashed_frame(g, rf.reduced(0.5f), 5.0f, 3.0f);
+        auto in = r.reduced(8, 6);
+        text(g, str(l.name), in.removeFromTop(17), c, 14.0f);
+        text(g, str(l.meta), in.removeFromTop(14), c, 10.0f);
+        return;
+    }
+    const auto ink = l.filled ? theme::background : c;
+    if (l.filled) {
+        g.setColour(c);
+        g.fillRect(r);
+    }
+    if (l.pending_fill) {
+        g.setColour(c.withAlpha(theme::dim_alpha));
+        g.fillRect(r.withTrimmedTop(r.getHeight() * 6 / 10));
+    }
+    // The frame by shape.
+    if (l.kind == ui::SceneCellKind::recording) {
+        g.setColour(c);
+        g.drawRect(r, 1);
+        g.drawRect(r.reduced(3), 1);
+    } else if (l.dashed) {
+        g.setColour(c);
+        theme::dashed_frame(g, rf.reduced(0.5f), 5.0f, 3.0f);
+    } else {
+        theme::draw_frame(g, r, l.kind == ui::SceneCellKind::pending && !l.pending_fill ? theme::dim(c) : c);
+    }
+
+    auto in = r.reduced(8, 0).withTrimmedTop(6);
+    // Name and the share tag.
+    auto line1 = in.removeFromTop(17);
+    if (!l.tag.empty()) {
+        const auto tag = str(l.tag);
+        const int w = 8 + 7 * tag.length();
+        const juce::Rectangle<int> box(line1.getRight() - w, line1.getY() + 2, w, 13);
+        if (l.tag_filled) {
+            g.setColour(ink);
+            g.fillRect(box);
+            text(g, tag, box, l.filled ? c : theme::background, 9.0f, juce::Justification::centred);
+        } else {
+            theme::draw_frame(g, box, ink);
+            text(g, tag, box, ink, 9.0f, juce::Justification::centred);
+        }
+        line1.removeFromRight(w + 4);
+    }
+    text(g, str(l.name), line1, ink, 14.0f);
+    in.removeFromTop(3);
+    // The meta line (state first), or the inverted NEXT line.
+    auto line2 = in.removeFromTop(13);
+    if (!l.next.empty()) {
+        const auto next = str(l.next);
+        const int w = std::min(line2.getWidth(), 8 + static_cast<int>(text_cache::width(theme::font(10.0f), next)));
+        const juce::Rectangle<int> box(line2.getX(), line2.getY(), w, 13);
+        g.setColour(ink);
+        g.fillRect(box);
+        text(g, next, box.reduced(3, 0), l.filled ? c : theme::background, 10.0f);
+    } else {
+        if (l.glyph != ui::SceneGlyph::none) {
+            glyph(g, l.glyph, juce::Rectangle<float>(static_cast<float>(line2.getX()), static_cast<float>(line2.getY() + 2), 8.0f, 8.0f),
+                  ink);
+            line2.removeFromLeft(12);
+        }
+        text(g, str(l.meta), line2, ink, 10.0f);
+    }
+    // The first bar as 16 steps, 6 x 12 px.
+    if (l.show_steps) {
+        const int y = r.getBottom() - 10 - 12;
+        const auto off = ink.withAlpha(theme::dim_alpha);
+        for (int k = 0; k < ui::scenes::steps; ++k) {
+            const int x = r.getX() + 8 + k * 8;
+            if (l.steps[static_cast<std::size_t>(k)]) {
+                g.setColour(ink);
+                g.fillRect(x, y, 6, 12);
+            } else {
+                g.setColour(off);
+                g.fillRect(x, y + 10, 6, 2);
+            }
+        }
+    }
+    // The playhead: 5 px across the bottom, the whole clip.
+    if (l.playhead >= 0.0f) {
+        g.setColour(l.filled ? theme::background : c);
+        g.fillRect(r.getX(), r.getBottom() - 5, static_cast<int>(std::lround(static_cast<float>(r.getWidth()) * l.playhead)), 5);
+    }
+}
+
+int ScenesComponent::pinned_inset(int row) const noexcept
+{
+    // A pinned tab covers the top of the first row's launch column (or the
+    // bottom of the last): its contents move out from under it.
+    if (row == 0 && pinned_top_) {
+        return ui::scenes::tab_h;
+    }
+    if (row == layout_.rows - 1 && pinned_bottom_) {
+        return -ui::scenes::tab_h;
+    }
+    return 0;
+}
+
+void ScenesComponent::paint_play(juce::Graphics& g, juce::Rectangle<int> full, int row) const
+{
+    const int inset = pinned_inset(row);
+    const auto r = inset > 0 ? full.withTrimmedTop(inset) : full.withTrimmedBottom(-inset);
+    const auto i = scene_in(row);
+    if (!i) {
+        return;
+    }
+    const auto l = ui::scene_row_look(view(), *i, model_.state(), blink_on());
+    const auto G = theme::green;
+    const bool filled = l.play == ui::ScenePlay::playing;
+    if (filled) {
+        g.setColour(G);
+        g.fillRect(r);
+    } else if (l.armed_fill) {
+        g.setColour(G.withAlpha(theme::dim_alpha));
+        g.fillRect(r.withTrimmedTop(r.getHeight() * 6 / 10));
+    }
+    theme::draw_frame(g, r, l.play == ui::ScenePlay::idle ? theme::dim(G) : G);
+    const auto ink = filled ? theme::background : G;
+    auto in = r.reduced(6, 4);
+    text(g, str(l.number), in.removeFromTop(16), ink, 13.0f);
+    const auto tri = juce::Rectangle<float>(static_cast<float>(r.getCentreX() - 9), static_cast<float>(r.getCentreY() - 11), 18.0f, 22.0f);
+    triangle(g, tri, true, ink);
+    if (!l.play_text.empty()) {
+        text(g, str(l.play_text), in.removeFromBottom(14), ink, 9.0f, juce::Justification::centred);
+    }
+}
+
+void ScenesComponent::paint_info(juce::Graphics& g, juce::Rectangle<int> full, int row) const
+{
+    const int inset = pinned_inset(row);
+    const auto r = inset > 0 ? full.withTrimmedTop(inset) : full.withTrimmedBottom(-inset);
+    const bool tight = inset != 0; // 66 px: the lines closer together
+    const auto i = scene_in(row);
+    if (!i) {
+        return;
+    }
+    const auto l = ui::scene_row_look(view(), *i, model_.state(), blink_on());
+    const auto G = theme::green;
+    g.setColour(theme::dim(G));
+    g.fillRect(r.withTop(r.getBottom() - 1)); // the row's hairline
+    auto in = r.reduced(2, 4);
+    text(g, str(l.name), in.removeFromTop(18), G, 14.0f);
+    in.removeFromTop(tight ? 1 : 4);
+    text(g, str(l.follow), in.removeFromTop(16), theme::lavender, 11.0f);
+    in.removeFromTop(tight ? 1 : 6);
+    auto status = in.removeFromTop(18);
+    if (l.status_dashed) {
+        g.setColour(G);
+        theme::dashed_frame(g, status.toFloat().reduced(0.5f), 4.0f, 3.0f);
+        status = status.reduced(4, 0);
+    }
+    text(g, str(l.status), status, l.play == ui::ScenePlay::idle && !l.status_dashed ? theme::dim(G) : G, 11.0f);
+    if (l.progress >= 0.0f) {
+        const int w = static_cast<int>(std::lround(static_cast<float>(r.getWidth()) * l.progress));
+        g.setColour(G);
+        g.fillRect(r.getX(), r.getBottom() - 4, w, 3);
+    }
+}
+
+void ScenesComponent::paint_stop(juce::Graphics& g, juce::Rectangle<int> r, int column) const
+{
+    const auto t = engine_track_in(column);
+    if (!t) {
+        return;
+    }
+    const auto l = ui::stop_look(view(), *t, model_.state());
+    const juce::Colour c = column_colour(column);
+    const bool fill = l.waiting && blink_on();
+    if (fill) {
+        g.setColour(c);
+        g.fillRect(r);
+    }
+    theme::draw_frame(g, r, l.lit ? c : theme::dim(c));
+    const auto ink = fill ? theme::background : (l.lit ? c : theme::dim(c));
+    glyph(g, ui::SceneGlyph::stop, juce::Rectangle<float>(static_cast<float>(r.getX() + 10), static_cast<float>(r.getCentreY() - 6), 12.0f, 12.0f),
+          ink);
+    text(g, l.waiting ? "STOP WAIT" : "STOP", r.withTrimmedLeft(30).reduced(0, 4), ink, 13.0f);
+}
+
+} // namespace pun::app

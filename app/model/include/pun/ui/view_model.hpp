@@ -30,7 +30,9 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <string>
 #include <utility>
+#include <vector>
 
 namespace pun::engine {
 class Engine;
@@ -318,6 +320,79 @@ public:
     using ClipBarOverlay = std::function<void(engine::TrackClip* on_track, engine::ClipUsage* usage)>;
     void set_clip_bar_overlay(ClipBarOverlay overlay) { clip_bar_overlay_ = std::move(overlay); }
 
+    // Issue #88 (the SCENES view, ADR 0074, 0098-0100): the scenes in order,
+    // the scene launch state, every track's clip with its scene tags, and the
+    // clips the grid shows (in a slot or on a track), polled every update():
+    // the scene store's publish count (the scenes are copied only when it
+    // moves), the launch state (one atomic), the tracks' clips (seqlocks);
+    // the clips when one of those moves and four times a second (a CLIP BAR
+    // edit, a use). dirty_scenes when any of it changes. Edits and launches
+    // go to the engine's scene calls on this thread and show at once.
+    struct SceneRow {
+        engine::SceneId id = engine::no_scene;
+        std::uint64_t version = 0;
+        engine::SceneContents contents;
+        std::uint32_t length_bars = 1; // AUTO: the longest clip in its slots (1 if none)
+        std::size_t undo = 0;          // steps in its history (0098)
+        std::size_t redo = 0;
+        friend bool operator==(const SceneRow&, const SceneRow&) = default;
+    };
+    struct SceneClip {
+        engine::ClipId id = engine::no_clip;
+        std::uint64_t version = 0;
+        std::string name;
+        std::uint32_t bars = 1;
+        std::array<bool, 16> first_bar{}; // the first bar as 16 steps: a note starts in it
+        std::size_t uses = 0;             // slots and tracks (ClipUsage::uses)
+        bool linked = false;
+        engine::LaunchQuantize quantize = engine::LaunchQuantize::project;
+        friend bool operator==(const SceneClip&, const SceneClip&) = default;
+    };
+    struct ScenesView {
+        std::vector<SceneRow> scenes;      // in order
+        std::uint32_t generation = 0;      // the store's publish count
+        engine::SceneLaunchState launch;
+        std::array<engine::TrackClip, max_tracks> tracks{};
+        std::vector<SceneClip> clips;      // by id
+        std::size_t deleted = 0;           // deletes that can be undone
+        [[nodiscard]] const SceneClip* clip(engine::ClipId id) const noexcept;
+        [[nodiscard]] const SceneRow* find(engine::SceneId id) const noexcept;
+        // Its position in the order (scenes.size() if none).
+        [[nodiscard]] std::size_t index_of(engine::SceneId id) const noexcept;
+    };
+    [[nodiscard]] const ScenesView& scenes() const noexcept { return scenes_; }
+    // Launches (0099, issue #75): a scene at its quantize; one cell (its
+    // track alone, tagged with the scene); STOP ALL; a track's ■ STOP.
+    bool launch_scene(engine::SceneId scene);
+    bool launch_cell(engine::SceneId scene, std::size_t track);
+    bool stop_all();
+    bool stop_track(std::size_t track);
+    // The scene store (0098): + SCENE (empty, at `at`: past the end last),
+    // CAPTURE (a new scene from what every track plays now, last), DUP,
+    // the two-step delete and its undo, MOVE ▲ ▼ (direction -1 / +1).
+    engine::SceneId create_scene(engine::SceneContents contents = {}, std::size_t at = engine::no_index);
+    engine::SceneId capture_scene();
+    engine::SceneId duplicate_scene(engine::SceneId scene);
+    bool delete_scene(engine::SceneId scene);
+    engine::SceneId undo_delete_scene();
+    bool move_scene(engine::SceneId scene, int direction);
+    engine::SceneEditResult edit_scene(engine::SceneId scene, engine::SceneContents contents,
+                                       bool continues_gesture = false);
+    // PUT, PASTE and CLEAR (no_clip): one undo step of the scene each.
+    engine::SceneEditResult set_scene_slot(engine::SceneId scene, std::size_t track, engine::ClipId clip);
+    engine::SceneEditResult undo_scene(engine::SceneId scene);
+    engine::SceneEditResult redo_scene(engine::SceneId scene);
+    // The cell strip's clip options: SHARE COPY / LINKED and the clip's
+    // launch quantize (an edit from the cell: copy-on-edit, 0098).
+    bool set_clip_linked_of(engine::ClipId clip, bool linked);
+    engine::ClipEditResult set_cell_quantize(engine::SceneId scene, std::size_t track, engine::LaunchQuantize quantize);
+    // A clip in the store, not launched (the scenes demo, tests).
+    engine::ClipId create_clip(engine::ClipContents contents);
+    // Debug (--demo-scenes): changes the polled scenes view (track clips and
+    // the launch state without an audio device taking the launches).
+    using ScenesOverlay = std::function<void(ScenesView& view)>;
+    void set_scenes_overlay(ScenesOverlay overlay) { scenes_overlay_ = std::move(overlay); }
+
     // Debug (--demo-tracks): runs after every update() on the state, to show
     // the row's states without a set to play.
     using StateOverlay = std::function<void(ViewState& state, double now_ms)>;
@@ -348,6 +423,14 @@ private:
     void master_changed();
     MasterTabView master_tab_;
     MasterOverlay master_overlay_;
+    // The SCENES view (issue #88).
+    std::uint32_t poll_scenes(double now_ms);
+    void refresh_scenes();
+    void refresh_scene_clips();
+    ScenesView scenes_;
+    ScenesOverlay scenes_overlay_;
+    double scene_clips_poll_ms_ = -1.0;
+    bool scenes_polled_ = false;
     // The CLIP BAR's clip (issue #85).
     std::uint32_t poll_clip_bar(double now_ms, bool force);
     void after_clip_edit(const engine::ClipEditResult& result);

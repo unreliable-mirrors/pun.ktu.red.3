@@ -12,7 +12,7 @@
 //   - Actions (Phase 1): play a note on the selected layer (there is one
 //     sampler zone so far), shift the octave, set a parameter (a placeholder:
 //     the engine accepts and ignores set_parameter), launch a scene
-//     (reserved, does nothing yet), PANIC or PANIC HOLD (issue #53: a
+//     (issue #88: the app action scene_launch_<n>), PANIC or PANIC HOLD (#53: a
 //     press sends Command::make_panic; `presses` 2 wants a double press,
 //     the second within double_press_seconds, e.g. Esc Esc). An app action (issue
 //     #79) names something the app does (PLAY, TAP, CLICK...): handle()
@@ -77,7 +77,8 @@ struct Action {
     ParameterId parameter = 0;
     bool add_control_number = false;
 
-    // launch_scene: the scene number (reserved; no action yet).
+    // launch_scene: the scene number, 1-based in the scenes' order (issue #88:
+    // reported as the app action "scene_launch_<n>"; the app launches it).
     int scene = 0;
 
     // panic / panic_hold: 1, or 2 for a double press (Esc Esc).
@@ -145,7 +146,8 @@ inline constexpr int default_keyboard_velocity = 100;  // of 127
 // The built-in mapping:
 //   key:A .. key:J (above) -> notes 60..71, velocity 100, follow the octave;
 //   key:Up / key:Down      -> octave +1 / -1 (range -4..+4);
-//   key:1 .. key:9, key:0  -> scenes 1..10 (reserved, no action yet);
+//   key:1 .. key:9, key:0  -> scenes 1..10 (app actions scene_launch_<n>, issue #88;
+//                             the frame takes 1-8 for the TRACKS row, ADR 0107);
 //   key:Escape, twice      -> PANIC (Esc Esc, ADR 0066, 0070);
 //   midi:*:note:*          -> that note, the device's velocity;
 //   midi:*:cc:*            -> set_parameter(midi_cc_parameter_base + cc);

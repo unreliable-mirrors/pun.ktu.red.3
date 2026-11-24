@@ -19,6 +19,7 @@
 #include "ClipBar.h"
 #include "MasterTab.h"
 #include "MidiFxRow.h"
+#include "Scenes.h"
 #include "SoundIn.h"
 #include "SoundLoader.h"
 #include "TopBar.h"
@@ -112,6 +113,9 @@ public:
         // debug: MASTER (F4) latched in a state: engine settings, meters and GR
         // in the view state, the cue pair (--demo-master=<state>, issue #87)
         std::optional<ui::MasterDemo> demo_master;
+        // debug: scenes and clips in the engine, SCENES shown, launches in the
+        // polled view (--demo-scenes=<state>, issue #88)
+        std::optional<ui::ScenesDemo> demo_scenes;
     };
 
     FrameComponent(ui::ViewModel& model, Options options);
@@ -156,6 +160,7 @@ public:
     [[nodiscard]] MidiFxRowComponent& midi_fx_row() noexcept { return midi_fx_row_; }
     [[nodiscard]] TrackFxComponent& track_fx() noexcept { return track_fx_; }
     [[nodiscard]] MasterTabComponent& master_tab() noexcept { return master_tab_; }
+    [[nodiscard]] ScenesComponent& scenes() noexcept { return scenes_; }
     void toggle_view();
     void toggle_fullscreen();
 
@@ -246,8 +251,9 @@ private:
     SoundInComponent sound_in_;
     RecentSoundsComponent recent_;
     SoundLoader loader_; // after sound_in_, whose SoundIn it reports to
-    BlockPlaceholder stop_row_;
-    BlockPlaceholder scene_grid_;
+    ScenesComponent scenes_; // the ■ row and the scene grid (issue #88)
+    ui::ScenesDemoSetup demo_scenes_setup_;
+    bool demo_scenes_shown_ = false;
     BlockPlaceholder bottom_content_;
     SwitcherTiles switcher_tiles_;
 

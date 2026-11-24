@@ -12,6 +12,7 @@ add_library(ui_model STATIC
     src/master_tab.cpp
     src/midi_fx_row.cpp
     src/note_name.cpp
+    src/scenes_view.cpp
     src/shape.cpp
     src/shape_controls.cpp
     src/switcher.cpp
@@ -20,7 +21,8 @@ add_library(ui_model STATIC
     src/track_fx.cpp
     src/tracks_row.cpp
     src/view_state.cpp
-    src/view_model.cpp)
+    src/view_model.cpp
+    src/view_model_scenes.cpp)
 add_library(pun::ui_model ALIAS ui_model)
 
 target_include_directories(ui_model PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")

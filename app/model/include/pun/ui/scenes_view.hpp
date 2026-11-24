@@ -1,0 +1,305 @@
+#pragma once
+
+// The SCENES view (issue #88; ADR 0074, 0098-0100, 0107): the plain part,
+// unit tested without a window. The app's ScenesComponent (app/src/ui/Scenes)
+// draws it under the TRACKS row in SCENES (TAB).
+//
+// - The block is the ■ STOP row (44 px) and the scene grid under it, as wide
+//   as the TRACKS row: its columns are the row's cells (152 px, the same x,
+//   the same horizontal scroll), the launch column its fixed 192 px column
+//   (under + ADD / MUTE: STOP ALL and PUT in the ■ row).
+// - Rows of 88 px (4 px apart), one per scene in the store's order, then the
+//   + SCENE row; they scroll by whole rows (RowScroll). A playing, pending or
+//   follow-next scene scrolled off pins a 22 px tab to that edge of the
+//   launch column; no auto-scroll.
+// - A cell: its clip's name, length and first bar as 16 steps, in the
+//   column's (track's) colour; its state by shape: filled = sounding, the
+//   armed 40% fill blinking = launch pending, fill alternating with a dashed
+//   frame = stop pending, an inverted NEXT > line = being replaced, xN / LNK
+//   tags = shared / linked, a double frame = recording, dashed + PUT = a PUT
+//   target. A 5 px playhead along the bottom while it plays.
+// - The launch column: the 60 x 88 play tile, the name, the follow action
+//   ("8 BARS > NEXT x2"), a status line (bars counted, WAIT, FOLLOW NEXT).
+// - Strips (a long press, 0052): the scene strip (name, length / AUTO, THEN,
+//   GO TO, repeat, quantize, + CHAIN, DUP, MOVE, undo / redo, the two-step
+//   delete) and the cell strip (PUT, SHARE, the clip's launch quantize,
+//   COPY, PASTE, the two-step CLEAR), each across the scene's row.
+// - PUT mode: P held or latched (MUTE MODE's gesture): a tap on a cell points
+//   it at the CLIP BAR's clip (one scene undo step).
+// - Actions (MIDI learn, the mapping): scene_launch_<n> (1-based in the
+//   order), scene_slot_<n> (the rows on screen), scene_cell_<row>_<col>,
+//   scene_stop_<n> (a track's ■ by position), scene_stop_all, scene_put,
+//   scene_up, scene_down, scene_add.
+//
+// Message thread only.
+
+#include <pun/engine/scene.hpp>
+#include <pun/ui/clip_bar.hpp>
+#include <pun/ui/frame_layout.hpp>
+#include <pun/ui/tracks_row.hpp>
+#include <pun/ui/view_model.hpp>
+#include <pun/ui/view_state.hpp>
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace pun::ui {
+
+namespace scenes {
+inline constexpr int row_h = 88;          // 0074: 80 (a track cell) + 8
+inline constexpr int row_gap = 4;
+inline constexpr int row_pitch = row_h + row_gap;
+inline constexpr int stop_h = 44;         // the ■ row (frame::stop_row_height)
+inline constexpr int stop_gap = 8;        // between the ■ row and the grid
+inline constexpr int play_w = 60;         // the ▶ tile
+inline constexpr int tab_h = 22;          // a pinned tab
+inline constexpr int steps = 16;          // the first bar's steps in a cell
+inline constexpr int slot_keys = 8;       // Shift+1-8: the rows on screen
+inline constexpr int line_h = 42;         // a strip's line (two in a row)
+inline constexpr std::size_t name_max_shown = 14; // names cut with ... past this
+} // namespace scenes
+
+// ---------------------------------------------------------------------------
+// Layout (block coordinates: the ■ row at y 0)
+
+struct ScenesLayout {
+    int width = 0;
+    int height = 0;
+    TracksRowLayout row; // the TRACKS row's geometry: the columns and the fixed column
+    int columns = 0;     // cells on screen (the row's)
+    Rect stop_all;       // the ■ row's fixed column: STOP ALL and PUT
+    Rect put;
+    Rect grid;           // under the ■ row: the rows
+    int rows = 0;        // whole rows that fit (at least 1)
+    int launch_x = 0;    // the launch column's left edge
+};
+
+[[nodiscard]] ScenesLayout layout_scenes(int width, int height) noexcept;
+// The ■ tile of the column on screen `column`.
+[[nodiscard]] Rect stop_rect(const ScenesLayout& layout, int column) noexcept;
+// Row `row` on screen across the cells and the launch column (a strip's room).
+[[nodiscard]] Rect scene_row_rect(const ScenesLayout& layout, int row) noexcept;
+[[nodiscard]] Rect scene_cell_rect(const ScenesLayout& layout, int row, int column) noexcept;
+[[nodiscard]] Rect launch_rect(const ScenesLayout& layout, int row) noexcept; // 192 x 88
+[[nodiscard]] Rect play_rect(const ScenesLayout& layout, int row) noexcept;   // 60 x 88
+[[nodiscard]] Rect info_rect(const ScenesLayout& layout, int row) noexcept;   // name, follow, status
+[[nodiscard]] Rect pin_rect(const ScenesLayout& layout, bool top) noexcept;   // 192 x 22
+
+// ---------------------------------------------------------------------------
+// What the parts say
+
+// "01" for index 0.
+[[nodiscard]] std::string scene_number(std::size_t index);
+// "1 BAR", "8 BARS".
+[[nodiscard]] std::string bars_text(std::uint32_t bars);
+// "GLOBAL", "BAR", "BEAT", "NOW" (the CLIP BAR's words; next_quantize is the CLIP BAR's).
+[[nodiscard]] std::string quantize_text(engine::LaunchQuantize quantize);
+// LOOP, NEXT, "GO TO 02" (the target's number; "GO TO ?" with none), STOP.
+[[nodiscard]] std::string then_text(const engine::SceneContents& scene, const ViewModel::ScenesView& view);
+// "8 BARS > NEXT x2", "AUTO 4 BARS > LOOP".
+[[nodiscard]] std::string follow_text(const ViewModel::SceneRow& scene, const ViewModel::ScenesView& view);
+// "02 VERSE A".
+[[nodiscard]] std::string scene_title(const ViewModel::ScenesView& view, engine::SceneId scene);
+
+// The quantize point's distance in beats from the grid's last beat: bar
+// (bpb - beat), beat 1, now 0.
+[[nodiscard]] int beats_to_go(engine::LaunchQuantize quantize, const TransportView& transport) noexcept;
+
+// ---------------------------------------------------------------------------
+// The launch column
+
+enum class ScenePlay : std::uint8_t { idle, playing, pending };
+
+struct SceneRowLook {
+    std::string number;       // "02"
+    std::string name;
+    std::string follow;       // "8 BARS > NEXT x2"
+    std::string status;       // "HAND · BAR 3/8 · 1/2", "WAIT · NEXT BAR", "FOLLOW NEXT", "THEN > 03 BUILD"
+    bool status_dashed = false; // FOLLOW NEXT: steady and dashed (nobody pressed it)
+    ScenePlay play = ScenePlay::idle;
+    bool armed_fill = false;  // pending: the 40% fill, in the first half of the beat
+    std::string play_text;    // "PLAYING", "3 TO GO"
+    float progress = -1.0f;   // playing: bars counted of length x repeat (0..1), -1: none
+    friend bool operator==(const SceneRowLook&, const SceneRowLook&) = default;
+};
+
+[[nodiscard]] SceneRowLook scene_row_look(const ViewModel::ScenesView& view, std::size_t index, const ViewState& state,
+                                          bool blink_on);
+
+// The scene the playing one's THEN goes to in its last bar (none: LOOP, STOP,
+// not in its last bar).
+[[nodiscard]] engine::SceneId follow_next(const ViewModel::ScenesView& view, const ViewState& state) noexcept;
+
+// ---------------------------------------------------------------------------
+// A cell
+
+enum class SceneCellKind : std::uint8_t {
+    empty,        // a hairline at 20%
+    clip,         // a solid frame
+    playing,      // filled
+    pending,      // the armed 40% fill blinking, the beats to go
+    stop_pending, // filled and a dashed frame alternating on the beat
+    replaced,     // filled, an inverted "NEXT > BASS_B" line
+    recording,    // a double frame and ●
+    put_target,   // dashed "+ PUT" and the clip that lands there
+};
+
+enum class SceneGlyph : std::uint8_t { none, play, wait, stop, rec };
+
+struct SceneCellLook {
+    SceneCellKind kind = SceneCellKind::empty;
+    bool filled = false;      // drawn in the column's colour, text inverted
+    bool dashed = false;      // the frame
+    bool pending_fill = false;// the 40% fill (blink on)
+    std::string name;
+    std::string meta;         // "2 BARS", "1/2 · 2 BARS", "WAIT · 3 TO GO"
+    SceneGlyph glyph = SceneGlyph::none;
+    std::string next;         // "NEXT > BASS_B" (replaced)
+    std::string tag;          // "x3" (shared) or "LNK" (linked)
+    bool tag_filled = false;  // LNK
+    bool show_steps = false;
+    std::array<bool, scenes::steps> steps{};
+    float playhead = -1.0f;   // 0..1 across the bottom while it plays
+    friend bool operator==(const SceneCellLook&, const SceneCellLook&) = default;
+};
+
+struct SceneCellContext {
+    bool blink_on = false;    // the first half of the beat
+    bool put = false;         // PUT mode
+    engine::ClipId put_clip = engine::no_clip;
+};
+
+[[nodiscard]] SceneCellLook scene_cell_look(const ViewModel::ScenesView& view, std::size_t scene_index,
+                                            std::size_t track, const ViewState& state, const SceneCellContext& context);
+
+// The ■ tile of a track: lit while it plays, STOP WAIT (blink) while a stop
+// waits; dim while idle.
+struct StopLook {
+    bool lit = false;
+    bool waiting = false;
+    friend bool operator==(const StopLook&, const StopLook&) = default;
+};
+[[nodiscard]] StopLook stop_look(const ViewModel::ScenesView& view, std::size_t track, const ViewState& state) noexcept;
+
+// ---------------------------------------------------------------------------
+// Scrolling: the pinned tabs
+
+enum class ScenePinKind : std::uint8_t { playing, pending, follow_next };
+struct ScenePin {
+    std::size_t index = 0;
+    ScenePinKind kind = ScenePinKind::playing;
+    friend bool operator==(const ScenePin&, const ScenePin&) = default;
+};
+struct ScenePins {
+    std::optional<ScenePin> top;
+    std::optional<ScenePin> bottom;
+};
+// Scenes above the rows on screen pin to the top, below to the bottom;
+// playing first, then pending, then follow-next.
+[[nodiscard]] ScenePins scene_pins(const RowScroll& scroll, int rows, std::optional<std::size_t> playing,
+                                   std::optional<std::size_t> pending, std::optional<std::size_t> next);
+// "02 VERSE A · PLAYING" (the arrow is drawn).
+[[nodiscard]] std::string pin_text(const ViewModel::ScenesView& view, const ScenePin& pin);
+
+// ---------------------------------------------------------------------------
+// Scene edits (new contents from the strip's taps)
+
+// Length - / +: whole bars 1..256 (from AUTO: from its length now).
+[[nodiscard]] engine::SceneContents with_length(engine::SceneContents contents, std::uint32_t length_now, int delta);
+// AUTO on (bars 0) or off (its length now).
+[[nodiscard]] engine::SceneContents with_auto(engine::SceneContents contents, std::uint32_t length_now);
+// THEN: LOOP > NEXT > GO TO > STOP > LOOP.
+[[nodiscard]] engine::SceneContents with_next_then(engine::SceneContents contents);
+// GO TO ◀ ▶: the previous / next scene in the order (itself included: GO
+// TO itself restarts it, 0100), from the target now; THEN becomes GO TO.
+[[nodiscard]] engine::SceneContents with_go_to(engine::SceneContents contents, engine::SceneId self,
+                                               const ViewModel::ScenesView& view, int direction);
+// Repeat - / +: 1..99.
+[[nodiscard]] engine::SceneContents with_repeat(engine::SceneContents contents, int delta);
+[[nodiscard]] engine::SceneContents with_next_quantize(engine::SceneContents contents);
+
+// ---------------------------------------------------------------------------
+// The strips (row coordinates: the row is the scene's, 88 px tall)
+
+struct SceneStripLayout {
+    // Line 1
+    Rect name, len_minus, len, len_plus, auto_len, then, go_prev, go_to, go_next, rep_minus, rep, rep_plus, quantize, reads;
+    // Line 2
+    Rect chain, dup, move_up, move_down, undo, redo, del, done;
+};
+[[nodiscard]] SceneStripLayout layout_scene_strip(int width) noexcept;
+
+struct CellStripLayout {
+    Rect info;    // scene, track, clip, length, uses
+    Rect put, share, quantize, copy, paste, clear, done;
+};
+[[nodiscard]] CellStripLayout layout_cell_strip(int width) noexcept;
+
+// "SCENE 04 DROP · T02 · BASS_DROP · 4 BARS · USED BY 2".
+[[nodiscard]] std::string cell_info(const ViewModel::ScenesView& view, engine::SceneId scene, std::size_t track,
+                                    const std::string& track_label);
+
+// ---------------------------------------------------------------------------
+// MIDI learn and the mapping
+
+enum class SceneActionKind : std::uint8_t {
+    launch,    // scene_launch_<n>: 1-based in the order (pads: a set list)
+    slot,      // scene_slot_<n>: the row n on screen (Shift+1-8)
+    cell,      // scene_cell_<row>_<col>: on screen (pad grids)
+    stop,      // scene_stop_<n>: a track's ■ by its position on the row
+    stop_all,  // scene_stop_all (Ctrl+.)
+    put,       // scene_put: latches PUT
+    up,        // scene_up / scene_down: scroll a row
+    down,
+    add,       // scene_add: + SCENE (Ctrl+I)
+};
+
+struct SceneAction {
+    SceneActionKind kind = SceneActionKind::launch;
+    int n = 0;
+    int m = 0; // cell: the column
+    friend bool operator==(const SceneAction&, const SceneAction&) = default;
+};
+
+[[nodiscard]] std::string scene_action_name(const SceneAction& action);
+[[nodiscard]] std::optional<SceneAction> parse_scene_action(std::string_view name);
+
+// ---------------------------------------------------------------------------
+// Debug (--demo-scenes=<state>): scenes and clips in the engine, the tracks'
+// clips and launches in the polled view and the view state.
+
+struct ScenesDemo {
+    std::string name;
+    bool scenes = true;        // false: none (only + SCENE)
+    int playing = -1;          // the scene playing (index), -1: none
+    int pending = -1;          // a scene launch waiting
+    bool follow = false;       // the playing scene in its last bar, THEN NEXT
+    bool cells = false;        // a cell launched alone, one waiting, one recording
+    int scroll_rows = 0;
+    int scroll_cells = 0;
+    bool put = false;          // PUT latched with a clip in the CLIP BAR
+    int strip_scene = -1;      // the scene strip open on this scene
+    int cell_strip_scene = -1; // the cell strip open on (scene, track 1)
+};
+// empty, grid, playing, pending, follow, cell, scrolled, put, strip, cellstrip.
+[[nodiscard]] std::optional<ScenesDemo> parse_scenes_demo(std::string_view name);
+// Clips and scenes into the engine (through the view model), and the CLIP
+// BAR's clip for PUT: the clip ids made.
+struct ScenesDemoSetup {
+    std::vector<engine::ClipId> clips;
+    std::vector<engine::SceneId> scenes;
+    engine::ClipId put_clip = engine::no_clip;
+};
+ScenesDemoSetup demo_scenes_setup(ViewModel& model, const ScenesDemo& demo);
+// The polled view's track clips and launch state for the demo.
+void demo_scenes_view(ViewModel::ScenesView& view, const ScenesDemo& demo, const ScenesDemoSetup& setup);
+// The view state: transport, the tracks' clips and steps, the playing scene's
+// position, from the time.
+void demo_scenes_state(ViewState& state, const ViewModel::ScenesView& view, const ScenesDemo& demo, double now_ms);
+
+} // namespace pun::ui

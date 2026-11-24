@@ -180,6 +180,12 @@ struct SceneView {
     std::uint8_t pass = 0;
     std::uint8_t repeats = 0;
     std::uint32_t then_scene = 0;
+    std::uint8_t then = 0;            // SceneThen of the playing scene (scene_position)
+    // Issue #88: who launched the playing scene and the pending one
+    // (SceneLaunchSource: hand, follow), and the pending launch's quantize.
+    std::uint8_t source = 0;
+    std::uint8_t pending_source = 0;
+    std::uint8_t pending_quantize = 0;
 };
 
 // SOUND IN's take lengths (issue #81, ADR 0021, 0038): polled for the selected

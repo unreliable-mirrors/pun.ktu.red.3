@@ -38,6 +38,9 @@
 //                        filter, comp, sends, mute, cue, clip, bypass, off, edit, add, replace; issue #86)
 //   --demo-master=<s>    debug: MASTER (F4) latched in a state (default, reducing, clip, returns, cue, nocue,
 //                        click, off, pick; issue #87): engine settings, meters and GR in the view state
+//   --demo-scenes=<s>    debug: scenes and clips in the engine, SCENES shown, the tracks' clips and launches
+//                        in the polled view (empty, grid, playing, pending, follow, cell, scrolled, put,
+//                        strip, cellstrip; issue #88)
 //   --snapshot=<file>    1.5 s after start, render the frame into a PNG
 //   --measure-frames=<s> 2 s after start, time the frame loop for s seconds repainting what
 //                        changed, then s seconds repainting everything; logged
@@ -381,6 +384,12 @@ public:
             }
         }
         demo_master_ = frame_options.demo_master.has_value();
+        if (args.containsOption("--demo-scenes")) { // issue #88
+            frame_options.demo_scenes = ui::parse_scenes_demo(args.getValueForOption("--demo-scenes").toStdString());
+            if (!frame_options.demo_scenes) {
+                log("--demo-scenes: unknown state \"" + args.getValueForOption("--demo-scenes") + "\"");
+            }
+        }
         if (args.containsOption("--demo-midi-fx")) { // issue #84
             frame_options.demo_midi_fx = ui::parse_midi_fx_demo(args.getValueForOption("--demo-midi-fx").toStdString());
             if (!frame_options.demo_midi_fx) {

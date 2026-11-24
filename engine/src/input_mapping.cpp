@@ -217,7 +217,13 @@ void InputMapper::handle(const ControlEvent& event, std::vector<Command>& out, s
         break;
     }
     case ActionType::launch_scene:
-        break; // reserved for scenes (ADR 0004); nothing to launch yet
+        // Issue #88: the app launches the scene (the SCENES view knows the
+        // order); reported as the app action "scene_launch_<n>", press and
+        // release, and no command.
+        if (event.type == ControlEventType::press && action.scene > 0) {
+            app_edge(event, app_action("scene_launch_" + std::to_string(action.scene)), true, app);
+        }
+        break;
     case ActionType::panic:
     case ActionType::panic_hold:
         if (event.type != ControlEventType::press) {

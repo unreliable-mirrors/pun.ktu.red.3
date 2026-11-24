@@ -174,15 +174,14 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
       master_tab_(model),
       sound_in_(model),
       loader_(model, sound_in_.sound_in()),
-      stop_row_("STOP ROW", theme::green),
-      scene_grid_("SCENE GRID", theme::green),
+      scenes_(model),
       bottom_content_("CONTEXT", theme::green)
 {
     setOpaque(true);
     setWantsKeyboardFocus(true);
     for (auto* c : std::initializer_list<juce::Component*>{&top_bar_, &fullscreen_visuals_, &left_visuals_, &right_visuals_, &tracks_row_,
-                                                          &midi_fx_row_, &midi_fx_row_.detail(), &sound_in_, &recent_, &clip_bar_, &stop_row_,
-                                                          &scene_grid_, &bottom_content_, &switcher_tiles_}) {
+                                                          &midi_fx_row_, &midi_fx_row_.detail(), &sound_in_, &recent_, &clip_bar_, &scenes_,
+                                                          &bottom_content_, &switcher_tiles_}) {
         addAndMakeVisible(*c);
     }
     addChildComponent(clip_bar_.recent()); // RECENT CLIPS opens over the column (issue #85)
@@ -391,6 +390,36 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
         switcher_.release(ui::Tab::master, now);
         master_tab_.show_demo(d);
     }
+    // SCENES (issue #88): the ■ row and the grid under the TRACKS row, its
+    // columns the row's; MIDI learn is the bar's session.
+    scenes_.set_learn(&top_bar_.learn());
+    scenes_.set_row(&tracks_row_.track_list(), &tracks_row_.row_scroll());
+    scenes_.post_message = [this](const juce::String& text, ui::MessageKind kind) { post_message(text, kind); };
+    scenes_.return_focus = [this] { grabKeyboardFocus(); };
+    scenes_.scroll_tracks = [this](int cells) {
+        const auto offset = static_cast<long long>(tracks_row_.row_scroll().offset()) + cells;
+        tracks_row_.scroll_to(static_cast<std::size_t>(std::max(0LL, offset)));
+    };
+    // --demo-scenes: clips and scenes in the engine, SCENES shown; the
+    // tracks' clips and launches over the polled view (no device takes them).
+    if (options_.demo_scenes) {
+        const auto d = *options_.demo_scenes;
+        options_.view = ui::View::scenes;
+        top_bar_.set_view(options_.view);
+        demo_scenes_setup_ = ui::demo_scenes_setup(model_, d);
+        model_.set_scenes_overlay([d, setup = demo_scenes_setup_](ui::ViewModel::ScenesView& v) {
+            ui::demo_scenes_view(v, d, setup);
+        });
+        if (demo_scenes_setup_.put_clip != engine::no_clip) {
+            // The CLIP BAR's clip, for PUT (the selected track's).
+            model_.set_clip_bar_overlay([clip = demo_scenes_setup_.put_clip](engine::TrackClip* t, engine::ClipUsage*) {
+                if (t != nullptr && t->current() == engine::no_clip) {
+                    t->pending = clip;
+                }
+            });
+        }
+        tracks_row_.load_demo();
+    }
     // --demo-clip-bar: a sound and a clip on the selected track (engine
     // state); its edits (copy, undo) once the launches have landed.
     std::optional<engine::ClipId> demo_clip;
@@ -439,11 +468,15 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
     }
     const bool demo_steps = options_.demo_midi_fx && options_.demo_midi_fx->steps;
     if (options_.demo_tracks || options_.demo_sound_in || options_.demo_shape || demo_steps || options_.demo_clip_bar ||
-        options_.demo_track_fx || options_.demo_master) {
+        options_.demo_track_fx || options_.demo_master || options_.demo_scenes) {
         model_.set_state_overlay([tracks = options_.demo_tracks, sound = options_.demo_sound_in,
                                   shape = options_.demo_shape, demo_zone, demo_steps, clip_demo = options_.demo_clip_bar,
                                   demo_clip, demo_contents, fx_demo = options_.demo_track_fx,
-                                  master_demo = options_.demo_master](ui::ViewState& state, double now) {
+                                  master_demo = options_.demo_master, scenes_demo = options_.demo_scenes,
+                                  model = &model_](ui::ViewState& state, double now) {
+            if (scenes_demo) {
+                ui::demo_scenes_state(state, model->scenes(), *scenes_demo, now); // issue #88
+            }
             if (master_demo) {
                 ui::demo_master_state(state, *master_demo, now); // issue #87
             }
@@ -564,7 +597,7 @@ void FrameComponent::apply_layout()
         // Full-screen visuals (0070, 0076): the visuals and the bar's strip.
         for (auto* c : std::initializer_list<juce::Component*>{&left_visuals_, &right_visuals_, &tracks_row_,
                                                               &midi_fx_row_, &midi_fx_row_.detail(), &sound_in_, &recent_,
-                                                              &clip_bar_, &clip_bar_.recent(), &track_fx_, &master_tab_, &stop_row_, &scene_grid_,
+                                                              &clip_bar_, &clip_bar_.recent(), &track_fx_, &master_tab_, &scenes_,
                                                               &bottom_content_, &switcher_tiles_}) {
             c->setVisible(false);
         }
@@ -577,8 +610,10 @@ void FrameComponent::apply_layout()
         place(midi_fx_row_, layout_.midi_fx_row);
         place(midi_fx_row_.detail(), layout_.midi_fx_detail);
         place(sound_in_, layout_.sound);
-        place(stop_row_, layout_.stop_row);
-        place(scene_grid_, layout_.scene_grid);
+        // SCENES (issue #88): the ■ row and the grid as one block.
+        place(scenes_, layout_.stop_row.empty() ? ui::Rect{}
+                                                : ui::Rect{layout_.stop_row.x, layout_.stop_row.y, layout_.stop_row.w,
+                                                           layout_.scene_grid.bottom() - layout_.stop_row.y});
         place(bottom_content_, layout_.bottom_content);
         place(recent_, layout_.bottom_content);
         place(clip_bar_, layout_.bottom_content);
@@ -632,6 +667,11 @@ bool FrameComponent::keyPressed(const juce::KeyPress& key)
     // The TRACKS row's keys (1-8, [ ], Ctrl+T / R / M / arrows / Del, `, and
     // Esc / Enter while its edit strip is open); Esc leaves MIDI learn first.
     const bool learn_esc = key.getKeyCode() == juce::KeyPress::escapeKey && top_bar_.learn().on();
+    // SCENES (issue #88): Shift+1-8, P, Ctrl+. / I / D / R / Z / Y, PageUp /
+    // PageDown and the strip's Esc / Enter, before the TRACKS row's.
+    if (!learn_esc && options_.view == ui::View::scenes && !options_.fullscreen && scenes_.key_pressed(key)) {
+        return true;
+    }
     if (!learn_esc && tracks_row_.key_pressed(key)) {
         return true;
     }
@@ -670,6 +710,7 @@ bool FrameComponent::keyStateChanged(bool)
     check_tab_release(now_ms());
     top_bar_.key_state_changed();
     tracks_row_.key_state_changed();
+    scenes_.key_state_changed();
     return false; // the keyboard source sees every key change too
 }
 
@@ -774,6 +815,17 @@ void FrameComponent::tick()
         track_fx_.set_track_label(track_label(sel));
         track_fx_.tick(dirty, start);
         master_tab_.tick(dirty, start); // MASTER (issue #87)
+    }
+    // SCENES (issue #88); the demo's scroll, PUT or strip once laid out.
+    if (scenes_.isVisible()) {
+        if (options_.demo_scenes && !demo_scenes_shown_) {
+            demo_scenes_shown_ = true;
+            scenes_.show_demo(*options_.demo_scenes, demo_scenes_setup_);
+            if (options_.demo_scenes->scroll_cells > 0) {
+                tracks_row_.scroll_to(static_cast<std::size_t>(options_.demo_scenes->scroll_cells));
+            }
+        }
+        scenes_.tick(dirty, start);
     }
     sound_in_.tick(dirty, start);
     poll_recent();
@@ -895,8 +947,13 @@ void FrameComponent::update_blocks(std::uint32_t dirty, double now)
     const bool peek_long = switcher_.peeking(now);
     bottom_content_.set_title(look.names[static_cast<std::size_t>(look.shown)] +
                               (look.peeking ? (peek_long ? " (PEEK)" : " (TAP TO LATCH)") : juce::String()));
-    bottom_content_.set_detail("BOTTOM ROW " + juce::String(static_cast<int>(options_.bottom)) +
-                               " PX  F1-F4: TAP LATCHES, HOLD PEEKS");
+    // In SCENES, CONTEXT is the SONG CHAIN (0074): Phase 7 builds it; until
+    // then a placeholder says so (issue #88).
+    bottom_content_.set_detail(situation_.view == ui::View::scenes && look.shown == ui::Tab::context
+                                   ? juce::String::fromUTF8("PHASE 7 \xc2\xb7 THE SONG CHAIN IS NOT BUILT YET \xc2\xb7 "
+                                                            "SCENES LAUNCH BY HAND AND FOLLOW THEIR OWN THEN")
+                                   : "BOTTOM ROW " + juce::String(static_cast<int>(options_.bottom)) +
+                                         " PX  F1-F4: TAP LATCHES, HOLD PEEKS");
 
     // CONTEXT on an empty track is RECENT SOUNDS (0048, issue #81): the list
     // in place of the placeholder.
@@ -934,19 +991,8 @@ void FrameComponent::update_blocks(std::uint32_t dirty, double now)
         return;
     }
 
-    // Live lines (placeholders: the blocks replace them; the TRACKS row is
-    // built, issue #80).
-    juce::String scenes;
-    if (s.scene.playing != 0) {
-        scenes << "SCENE " << static_cast<int>(s.scene.playing) << " PLAYING  BAR " << s.scene.bar + 1 << "/"
-               << s.scene.bars << "  PASS " << s.scene.pass + 1 << "/" << s.scene.repeats;
-    } else {
-        scenes << "NO SCENE PLAYING";
-    }
-    if (s.scene.launch_pending) {
-        scenes << (s.scene.stop_all_pending ? "  STOP ALL PENDING" : "  SCENE " + juce::String(s.scene.pending) + " PENDING");
-    }
-    scene_grid_.set_detail(scenes);
+    // Live lines (placeholders: the blocks replace them).
+    (void)s;
     left_visuals_.set_detail("12.5%");
     right_visuals_.set_detail("12.5%");
 }
@@ -983,6 +1029,7 @@ void FrameComponent::attach_inputs(platform::InputManager& inputs, juce::File ma
     midi_fx_row_.set_mapping(&inputs.mapper().mapping());
     track_fx_.set_mapping(&inputs.mapper().mapping());
     master_tab_.set_mapping(&inputs.mapper().mapping());
+    scenes_.set_mapping(&inputs.mapper().mapping());
     clip_bar_.set_mapping(&inputs.mapper().mapping());
     sound_in_.set_mapping(&inputs.mapper().mapping());
     recent_.set_mapping(&inputs.mapper().mapping());
@@ -999,6 +1046,8 @@ void FrameComponent::attach_inputs(platform::InputManager& inputs, juce::File ma
             track_fx_.perform(*tfx, a); // TRACK FX, following the selected track (issue #86)
         } else if (const auto mt = ui::parse_master_action(a.name)) {
             master_tab_.perform(*mt, a); // MASTER (issue #87)
+        } else if (const auto sc = ui::parse_scene_action(a.name)) {
+            scenes_.perform(*sc, a.pressed); // SCENES and the mapping's scenes, in both views (issue #88)
         } else if (const auto fx = ui::parse_midi_fx_action(a.name)) {
             midi_fx_row_.perform(*fx, a); // the MIDI FX row, following the selected track (issue #84)
         } else if (ui::parse_shape_action(a.name)) {
@@ -1043,6 +1092,7 @@ void FrameComponent::detach_inputs()
     midi_fx_row_.set_mapping(nullptr);
     track_fx_.set_mapping(nullptr);
     master_tab_.set_mapping(nullptr);
+    scenes_.set_mapping(nullptr);
     clip_bar_.set_mapping(nullptr);
     sound_in_.set_mapping(nullptr);
     recent_.set_mapping(nullptr);
@@ -1074,6 +1124,7 @@ void FrameComponent::apply_mapping(engine::Mapping mapping, const juce::String& 
     midi_fx_row_.set_mapping(&inputs_->mapper().mapping());
     track_fx_.set_mapping(&inputs_->mapper().mapping());
     master_tab_.set_mapping(&inputs_->mapper().mapping());
+    scenes_.set_mapping(&inputs_->mapper().mapping());
     clip_bar_.set_mapping(&inputs_->mapper().mapping());
     sound_in_.set_mapping(&inputs_->mapper().mapping());
     recent_.set_mapping(&inputs_->mapper().mapping());

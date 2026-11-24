@@ -138,6 +138,8 @@ std::uint32_t ViewModel::update(double now_ms)
     dirty |= poll_track_fx();
     // Issue #87: the MASTER tab's settings (atomics).
     dirty |= poll_master_tab();
+    // Issue #88: the SCENES view's scenes, launch state, track clips and clips.
+    dirty |= poll_scenes(now_ms);
     // Issue #85: ● REC's passes go into their clips (at least once a bar,
     // 0069), then the CLIP BAR's clip.
     passes_ = engine_.update_recording();
