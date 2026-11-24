@@ -31,26 +31,6 @@ void place(juce::Component& c, const ui::Rect& r)
     c.setVisible(!r.empty());
 }
 
-juce::String note_name(int note)
-{
-    static const char* const names[] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
-    return juce::String(names[note % 12]) + juce::String(note / 12 - 2); // 60 = C3
-}
-
-// Fixed-width readouts (0019: values never jump in width).
-juce::String padded(int value, int digits)
-{
-    return juce::String(value).paddedLeft('0', digits);
-}
-
-juce::String db(float peak)
-{
-    if (peak <= 0.0f) {
-        return " -INF";
-    }
-    return juce::String(20.0f * std::log10(peak), 1).paddedLeft(' ', 5);
-}
-
 const std::array<int, ui::tab_count> tab_keys{juce::KeyPress::F1Key, juce::KeyPress::F2Key, juce::KeyPress::F3Key,
                                                    juce::KeyPress::F4Key};
 
@@ -189,7 +169,7 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
       fullscreen_visuals_("VISUALS (FULL SCREEN)", theme::lavender, true),
       left_visuals_("VISUALS IN", theme::lavender, true),
       right_visuals_("VISUALS OUT", theme::lavender, true),
-      tracks_row_("TRACKS", theme::green),
+      tracks_row_(model),
       midi_fx_row_("MIDI FX", theme::green),
       sound_("SOUND", theme::green),
       stop_row_("STOP ROW", theme::green),
@@ -235,6 +215,15 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
     top_bar_.set_fullscreen(options_.fullscreen);
     if (options_.learn) {
         top_bar_.set_learn(true);
+    }
+    // The TRACKS row (issue #80): MIDI learn is the bar's session; its
+    // messages go to the bar's slot.
+    tracks_row_.set_learn(&top_bar_.learn());
+    tracks_row_.return_focus = [this] { grabKeyboardFocus(); };
+    tracks_row_.post_message = [this](const juce::String& text, ui::MessageKind kind) { post_message(text, kind); };
+    if (options_.demo_tracks) {
+        model_.set_state_overlay([](ui::ViewState& state, double now) { ui::demo_track_states(state, now); });
+        tracks_row_.load_demo();
     }
     situation_ = situation();
 
@@ -362,6 +351,12 @@ void FrameComponent::paintOverChildren(juce::Graphics&)
 bool FrameComponent::keyPressed(const juce::KeyPress& key)
 {
     const auto mods = key.getModifiers();
+    // The TRACKS row's keys (1-8, [ ], Ctrl+T / R / M / arrows / Del, `, and
+    // Esc / Enter while its edit strip is open); Esc leaves MIDI learn first.
+    const bool learn_esc = key.getKeyCode() == juce::KeyPress::escapeKey && top_bar_.learn().on();
+    if (!learn_esc && tracks_row_.key_pressed(key)) {
+        return true;
+    }
     if (mods.isCtrlDown() || mods.isAltDown() || mods.isCommandDown()) {
         return top_bar_.key_pressed(key); // Ctrl+L learn, Ctrl+S
     }
@@ -385,6 +380,7 @@ bool FrameComponent::keyStateChanged(bool)
 {
     check_tab_release(now_ms());
     top_bar_.key_state_changed();
+    tracks_row_.key_state_changed();
     return false; // the keyboard source sees every key change too
 }
 
@@ -418,6 +414,7 @@ void FrameComponent::tick()
         top_bar_.set_keys(ui::keys_view(inputs_->mapper())); // KEYS (0071)
     }
     top_bar_.tick(dirty, start);
+    tracks_row_.tick(dirty, start);
     update_blocks(dirty, start);
     if (force_full_repaint_) {
         repaint();
@@ -535,26 +532,8 @@ void FrameComponent::update_blocks(std::uint32_t dirty, double now)
         return;
     }
 
-    // Live lines (placeholders: the blocks replace them).
-    juce::String tracks;
-    tracks << static_cast<int>(s.track_count) << " TRACKS  SELECTED T" << padded(static_cast<int>(s.selected) + 1, 2);
-    if (s.selected < ui::max_tracks) {
-        const auto& t = s.tracks[s.selected];
-        tracks << "  " << (t.has_sound ? "SOUND" : "NO SOUND YET") << "  KEY " << note_name(t.root_note)
-               << (t.key_analyzing ? " ANALYZING" : "");
-        if (t.clip_playing) {
-            tracks << "  CLIP STEP " << padded(t.step + 1, 2) << "/" << padded(t.steps, 2);
-        }
-        if (t.launch_pending) {
-            tracks << (t.stop_pending ? "  STOP PENDING" : "  LAUNCH PENDING");
-        }
-        if (t.recording || t.rec_armed) {
-            tracks << (t.recording ? "  REC" : "  REC ARMED");
-        }
-        tracks << "  OUT" << db(std::max(t.out_peak[0], t.out_peak[1])) << " DB";
-    }
-    tracks_row_.set_detail(tracks);
-
+    // Live lines (placeholders: the blocks replace them; the TRACKS row is
+    // built, issue #80).
     juce::String scenes;
     if (s.scene.playing != 0) {
         scenes << "SCENE " << static_cast<int>(s.scene.playing) << " PLAYING  BAR " << s.scene.bar + 1 << "/"
@@ -598,8 +577,16 @@ void FrameComponent::attach_inputs(platform::InputManager& inputs, juce::File ma
     inputs_ = &inputs;
     mapping_file_ = std::move(mapping_file);
     top_bar_.set_mapping(&inputs.mapper().mapping());
-    // Learned MIDI controls drive the bar (0070: everything is mappable).
-    inputs.on_app_action = [this](const engine::AppAction& a) { top_bar_.perform(a.name, a.pressed, now_ms()); };
+    tracks_row_.set_mapping(&inputs.mapper().mapping());
+    // Learned MIDI controls drive the bar and the TRACKS row (0070, 0052:
+    // everything is mappable).
+    inputs.on_app_action = [this](const engine::AppAction& a) {
+        if (const auto row = ui::parse_row_action(a.name)) {
+            tracks_row_.perform(*row, a.pressed);
+        } else {
+            top_bar_.perform(a.name, a.pressed, now_ms());
+        }
+    };
     // MIDI learn: with a part picked, the next MIDI control is bound to it.
     inputs.intercept = [this](const engine::ControlEvent& e) {
         if (!suppress_control_.empty()) {
@@ -632,6 +619,7 @@ void FrameComponent::detach_inputs()
     }
     inputs_ = nullptr;
     top_bar_.set_mapping(nullptr);
+    tracks_row_.set_mapping(nullptr);
 }
 
 void FrameComponent::apply_learned(const std::string& control, const std::string& app)
@@ -651,6 +639,7 @@ void FrameComponent::apply_mapping(engine::Mapping mapping, const juce::String& 
     }
     inputs_->set_mapping(std::move(mapping));
     top_bar_.set_mapping(&inputs_->mapper().mapping());
+    tracks_row_.set_mapping(&inputs_->mapper().mapping());
     if (mapping_file_ == juce::File() || platform::save_mapping_file(inputs_->mapper().mapping(), mapping_file_)) {
         post_message(done + ", SAVED", ui::MessageKind::info);
     } else {

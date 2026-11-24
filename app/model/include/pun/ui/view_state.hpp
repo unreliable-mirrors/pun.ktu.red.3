@@ -8,6 +8,7 @@
 // and grid, key, CPU, MAIN, scenes).
 
 #include <pun/engine/event.hpp>
+#include <pun/engine/track.hpp>
 #include <pun/ui/cpu_monitor.hpp>
 
 #include <array>
@@ -47,6 +48,15 @@ struct TrackView {
     bool key_detected = false;
     // Polled (not an event): the track has a sound playing.
     bool has_sound = false;
+    // Issue #80 (the TRACKS row): polled four times a second, and set at
+    // once by the view model's own commands. MUTE (the channel's), the
+    // source and its monitor switch.
+    bool mute = false;
+    engine::TrackSource source;
+    bool monitor = false;
+    // The last take could not be copied (TakeResult::lost): the cell's red
+    // error, until STOP is armed again or a take is kept.
+    bool take_lost = false;
 };
 
 struct TransportView {
@@ -123,6 +133,9 @@ struct ViewState {
     ClickView click;
     CpuView cpu;
     SceneView scene;
+    // Issue #80: the device's active input channels, reported by the app
+    // (-1: unknown, no device). An input source beyond them is lost.
+    int input_channels = -1;
     std::uint64_t events = 0;         // events folded so far
 };
 

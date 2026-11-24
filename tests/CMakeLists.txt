@@ -197,6 +197,8 @@ if(TARGET ui_model AND TARGET ui_controls)
         fast/switcher_test.cpp
         fast/top_bar_test.cpp
         fast/top_bar_ui_test.cpp
+        fast/tracks_row_test.cpp
+        fast/tracks_row_ui_test.cpp
         fast/view_model_test.cpp
         support/pump_messages.cpp)
     target_link_libraries(tests_app_fast PRIVATE ui_model ui_controls platform engine_alloc_hook Catch2::Catch2WithMain)
@@ -204,8 +206,18 @@ if(TARGET ui_model AND TARGET ui_controls)
     pun_target_defaults(tests_app_fast)
     pun_precompile_juce_tests(tests_app_fast)
     catch_discover_tests(tests_app_fast
+        TEST_SPEC "~[desktop]"
         TEST_PREFIX "fast."
         PROPERTIES LABELS fast
+        DISCOVERY_MODE PRE_TEST)
+    # Issue #80: the cases tagged [desktop] open a real window and need the
+    # OS keyboard focus, which is one per desktop: run in parallel, they took
+    # it from each other (the top bar's case failed under load, ADR 0106).
+    # They share a lock, so they run one at a time; the rest stays parallel.
+    catch_discover_tests(tests_app_fast
+        TEST_SPEC "[desktop]"
+        TEST_PREFIX "fast."
+        PROPERTIES LABELS fast RESOURCE_LOCK desktop_focus
         DISCOVERY_MODE PRE_TEST)
 endif()
 

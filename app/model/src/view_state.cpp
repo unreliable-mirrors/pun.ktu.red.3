@@ -146,6 +146,9 @@ std::uint32_t fold_event(ViewState& state, const engine::Event& e) noexcept
         t->take_armed = a.armed;
         t->take_beats_left = a.beats_left;
         t->take_bars = a.bars;
+        if (a.armed) {
+            t->take_lost = false; // a new take clears the last one's error
+        }
         return dirty_tracks;
     }
     case engine::EventType::take: {
@@ -155,6 +158,7 @@ std::uint32_t fold_event(ViewState& state, const engine::Event& e) noexcept
             return dirty_none;
         }
         t->take_armed = false;
+        t->take_lost = r.result == engine::TakeResult::lost;
         if (r.result == engine::TakeResult::kept) {
             ++t->takes_kept;
             t->has_sound = true;

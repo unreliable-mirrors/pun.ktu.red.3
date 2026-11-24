@@ -13,6 +13,7 @@
 
 #include <pun/engine/command.hpp>
 #include <pun/engine/event.hpp>
+#include <pun/engine/track.hpp>
 #include <pun/ui/view_state.hpp>
 
 #include <cstddef>
@@ -63,6 +64,21 @@ public:
     void report_xruns(int total);
     void clear_cpu_alarm();
 
+    // Issue #80 (the TRACKS row), by engine track. Engine settings, shown in
+    // state() at once (and polled four times a second, as anything else may
+    // change them too). False for a track out of range.
+    bool set_track_mute(std::size_t track, bool on);
+    bool set_track_source(std::size_t track, const engine::TrackSource& source);
+    bool set_track_monitor(std::size_t track, bool on);
+    // Stops the track's clip at once (a deleted track).
+    bool stop_track_clip(std::size_t track);
+    // The device's active input channels (-1: no device), polled by the app.
+    void report_input_channels(int channels);
+    // Debug (--demo-tracks): runs after every update() on the state, to show
+    // the row's states without a set to play.
+    using StateOverlay = std::function<void(ViewState& state, double now_ms)>;
+    void set_state_overlay(StateOverlay overlay) { overlay_ = std::move(overlay); }
+
     // Frame statistics: events drained by the last update().
     [[nodiscard]] std::size_t last_drained() const noexcept { return last_drained_; }
 
@@ -70,6 +86,7 @@ private:
     engine::Engine& engine_;
     CommandSink send_;
     EventTap tap_;
+    StateOverlay overlay_;
     ViewState state_;
     double last_ms_ = -1.0;
     double cpu_window_start_ms_ = -1.0;

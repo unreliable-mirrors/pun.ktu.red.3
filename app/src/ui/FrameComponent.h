@@ -17,6 +17,7 @@
 //   renders the frame to a PNG.
 
 #include "TopBar.h"
+#include "TracksRow.h"
 
 #include <pun/platform/input_manager.hpp>
 #include <pun/ui/frame_layout.hpp>
@@ -78,6 +79,7 @@ public:
         bool opengl = true;
         bool fullscreen = false; // full-screen visuals (VIS, F11)
         bool learn = false;      // start in MIDI learn (Ctrl+L)
+        bool demo_tracks = false; // debug: 14 tracks in every state (--demo-tracks)
     };
 
     FrameComponent(ui::ViewModel& model, Options options);
@@ -99,6 +101,7 @@ public:
     void detach_inputs();
     void post_message(const juce::String& text, ui::MessageKind kind);
     [[nodiscard]] TopBarComponent& top_bar() noexcept { return top_bar_; }
+    [[nodiscard]] TracksRowComponent& tracks_row() noexcept { return tracks_row_; }
     void toggle_view();
     void toggle_fullscreen();
 
@@ -151,7 +154,7 @@ private:
     double suppress_until_ms_ = 0.0;
     BlockPlaceholder left_visuals_;
     BlockPlaceholder right_visuals_;
-    BlockPlaceholder tracks_row_;
+    TracksRowComponent tracks_row_;
     BlockPlaceholder midi_fx_row_;
     BlockPlaceholder sound_;
     BlockPlaceholder stop_row_;

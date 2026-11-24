@@ -22,7 +22,9 @@ add_library(ui_controls STATIC
     src/ui/ControlGallery.cpp
     src/ui/ControlGallery.h
     src/ui/TopBar.cpp
-    src/ui/TopBar.h)
+    src/ui/TopBar.h
+    src/ui/TracksRow.cpp
+    src/ui/TracksRow.h)
 target_include_directories(ui_controls PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src/ui")
 target_link_libraries(ui_controls PUBLIC ui_model juce_modules PRIVATE ui_fonts)
 pun_target_defaults(ui_controls)

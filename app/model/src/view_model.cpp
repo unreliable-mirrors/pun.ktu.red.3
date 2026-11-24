@@ -104,19 +104,78 @@ std::uint32_t ViewModel::update(double now_ms)
             dirty |= dirty_click;
         }
     }
-    // Whether the selected track has a sound: polled (it takes the shaper's
-    // lock) on selection and four times a second; a kept take sets it at
-    // once (fold_event).
-    if (selected < count && (sound_poll_ms_ < 0.0 || now_ms - sound_poll_ms_ >= sound_poll_ms)) {
+    // Per track, polled (the sound takes the shaper's lock, the source the
+    // tracks' lock) on selection and four times a second: whether it has a
+    // sound (a kept take sets it at once, fold_event), MUTE, the source and
+    // its monitor (issue #80: the TRACKS row shows every track).
+    if (sound_poll_ms_ < 0.0 || now_ms - sound_poll_ms_ >= sound_poll_ms) {
         sound_poll_ms_ = now_ms;
-        const bool has = engine_.playing_sound(selected, engine::SoundSlot::a) != nullptr;
-        auto& track = state_.tracks[selected];
-        if (has != track.has_sound) {
-            track.has_sound = has;
-            dirty |= dirty_tracks;
+        for (std::size_t t = 0; t < count; ++t) {
+            auto& track = state_.tracks[t];
+            const bool has = engine_.playing_sound(t, engine::SoundSlot::a) != nullptr;
+            const bool mute = engine_.track_channel(t).mute;
+            const auto status = engine_.track_status(t);
+            if (has != track.has_sound || mute != track.mute || !(status.source == track.source) ||
+                status.monitor != track.monitor) {
+                track.has_sound = has;
+                track.mute = mute;
+                track.source = status.source;
+                track.monitor = status.monitor;
+                dirty |= dirty_tracks;
+            }
         }
     }
+    if (overlay_) {
+        overlay_(state_, now_ms);
+        dirty |= dirty_tracks | dirty_meters;
+    }
     return dirty;
+}
+
+bool ViewModel::set_track_mute(std::size_t track, bool on)
+{
+    if (track >= max_tracks || !engine_.set_track_mute(track, on)) {
+        return false;
+    }
+    state_.tracks[track].mute = on;
+    pending_dirty_ |= dirty_tracks;
+    return true;
+}
+
+bool ViewModel::set_track_source(std::size_t track, const engine::TrackSource& source)
+{
+    if (track >= max_tracks || !engine_.set_track_source(track, source)) {
+        return false;
+    }
+    state_.tracks[track].source = source;
+    pending_dirty_ |= dirty_tracks;
+    return true;
+}
+
+bool ViewModel::set_track_monitor(std::size_t track, bool on)
+{
+    if (track >= max_tracks || !engine_.set_track_monitor(track, on)) {
+        return false;
+    }
+    state_.tracks[track].monitor = on;
+    pending_dirty_ |= dirty_tracks;
+    return true;
+}
+
+bool ViewModel::stop_track_clip(std::size_t track)
+{
+    if (track >= max_tracks) {
+        return false;
+    }
+    return send_(engine::Command::make_play_clip(static_cast<std::uint8_t>(track), 0));
+}
+
+void ViewModel::report_input_channels(int channels)
+{
+    if (channels != state_.input_channels) {
+        state_.input_channels = channels;
+        pending_dirty_ |= dirty_tracks;
+    }
 }
 
 bool ViewModel::play()

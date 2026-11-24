@@ -10,6 +10,7 @@ add_library(ui_model STATIC
     src/frame_layout.cpp
     src/switcher.cpp
     src/top_bar.cpp
+    src/tracks_row.cpp
     src/view_state.cpp
     src/view_model.cpp)
 add_library(pun::ui_model ALIAS ui_model)

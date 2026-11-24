@@ -57,7 +57,7 @@ int count(const std::vector<Command>& commands, CommandType type)
 } // namespace
 
 TEST_CASE("top bar: parts act on the press, never take focus; a typed tempo hands the keys back",
-          "[ui][topbar][focus]")
+          "[ui][topbar][focus][desktop]")
 {
     juce::ScopedJuceInitialiser_GUI juce_init;
     pun::engine::Engine engine;
@@ -99,6 +99,11 @@ TEST_CASE("top bar: parts act on the press, never take focus; a typed tempo hand
     if (!os_focus) {
         WARN("the OS did not give the test window focus; the typing part is skipped");
     }
+    // A key as the frame gets it. Without the OS focus the peer would hand
+    // it to the window, not the host (JUCE targets the focused component),
+    // so it goes to the host directly: what is tested is the bar's
+    // handling, not the OS focus (that is the typing part, which needs it).
+    const auto key = [&](const juce::KeyPress& k) { return os_focus ? peer->handleKeyPress(k) : host.keyPressed(k); };
 
     juce::int64 time = juce::Time::currentTimeMillis();
     const auto click = [&](BarPart part) {
@@ -134,7 +139,7 @@ TEST_CASE("top bar: parts act on the press, never take focus; a typed tempo hand
     CHECK(juce::Component::getCurrentlyFocusedComponent() == before);
 
     // SPACE plays (through the host's key handling); repeats are ignored.
-    CHECK(peer->handleKeyPress(juce::KeyPress(juce::KeyPress::spaceKey)));
+    CHECK(key(juce::KeyPress(juce::KeyPress::spaceKey)));
     CHECK(count(sent, CommandType::transport) == 3);
 
     if (os_focus) {
@@ -184,7 +189,7 @@ TEST_CASE("top bar: parts act on the press, never take focus; a typed tempo hand
     REQUIRE(learned.has_value());
     CHECK(learned->app == "play");
     // Esc leaves learn mode.
-    CHECK(peer->handleKeyPress(juce::KeyPress(juce::KeyPress::escapeKey)));
+    CHECK(key(juce::KeyPress(juce::KeyPress::escapeKey)));
     CHECK_FALSE(host.bar.learn().on());
 
     // A message shows, and the next action clears it.

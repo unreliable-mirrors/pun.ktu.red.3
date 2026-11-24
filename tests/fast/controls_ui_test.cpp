@@ -190,7 +190,7 @@ TEST_CASE("controls: no primitive wants keyboard focus or grabs it on a click", 
 }
 
 TEST_CASE("controls: clicking, dragging or touching a control leaves keyboard focus alone; the keys keep playing",
-          "[ui][controls][focus]")
+          "[ui][controls][focus][desktop]")
 {
     juce::ScopedJuceInitialiser_GUI juce_init;
 

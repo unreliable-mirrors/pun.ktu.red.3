@@ -19,6 +19,9 @@
 //   --no-opengl          draw with the software renderer (for comparison)
 //   --fullscreen-visuals start in full-screen visuals (the top bar's strip; F11 / Esc leave)
 //   --learn              start in MIDI learn (Ctrl+L)
+//   --demo-tracks        debug: the TRACKS row with 14 tracks in every state it shows (not engine state)
+//   --tracks-scroll=<n>  1 s after start, scroll the TRACKS row to its n-th cell (0-based)
+//   --tracks-edit        1 s after start, open the TRACKS row's edit strip on the selected track
 //   --snapshot=<file>    1.5 s after start, render the frame into a PNG
 //   --measure-frames=<s> 2 s after start, time the frame loop for s seconds repainting what
 //                        changed, then s seconds repainting everything; logged
@@ -327,6 +330,8 @@ public:
         frame_options.opengl = !args.containsOption("--no-opengl");
         frame_options.fullscreen = args.containsOption("--fullscreen-visuals");
         frame_options.learn = args.containsOption("--learn");
+        frame_options.demo_tracks = args.containsOption("--demo-tracks");
+        demo_tracks_ = frame_options.demo_tracks;
         const int bottom = args.getValueForOption("--bottom").getIntValue();
         frame_options.bottom = bottom == 64    ? ui::BottomHeight::folded
                                : bottom == 400 ? ui::BottomHeight::grown
@@ -346,6 +351,11 @@ public:
             if (now - xrun_poll_ms_ >= 250.0) {
                 xrun_poll_ms_ = now;
                 view_model_->report_xruns(adapter_->xrun_count());
+                // The device's inputs: an input source beyond them is lost (#80).
+                if (!demo_tracks_) { // the demo sets its own
+                    const auto status = adapter_->status();
+                    view_model_->report_input_channels(status.open ? status.input_channels : -1);
+                }
             }
         };
         frame.on_open_settings = [this] { open_settings(); };
@@ -419,6 +429,20 @@ public:
                     log((main_window_->content().save_snapshot(file) ? "snapshot written to "
                                                                      : "could not write the snapshot to ")
                         + file.getFullPathName());
+                }
+            });
+        }
+        if (const auto scroll = args.getValueForOption("--tracks-scroll"); scroll.isNotEmpty()) {
+            juce::Timer::callAfterDelay(1000, [this, cells = scroll.getIntValue()] {
+                if (main_window_ != nullptr) {
+                    main_window_->content().tracks_row().scroll_to(static_cast<std::size_t>(std::max(0, cells)));
+                }
+            });
+        }
+        if (args.containsOption("--tracks-edit")) {
+            juce::Timer::callAfterDelay(1000, [this] {
+                if (main_window_ != nullptr) {
+                    main_window_->content().tracks_row().perform({ui::RowActionKind::edit, 0}, true);
                 }
             });
         }
@@ -678,6 +702,7 @@ private:
     std::unique_ptr<GalleryWindow> gallery_window_;   // --gallery only
     std::unique_ptr<SettingsWindow> settings_window_; // the set menu's SETTINGS (issue #79)
     double xrun_poll_ms_ = 0.0;
+    bool demo_tracks_ = false; // --demo-tracks: the row's demo sets the inputs
     std::unique_ptr<platform::InputManager> inputs_; // destroyed first (see shutdown)
     platform::InputSource* keyboard_ = nullptr;      // owned by inputs_
     juce::String last_logged_status_;
