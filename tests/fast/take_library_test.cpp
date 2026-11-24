@@ -341,10 +341,22 @@ TEST_CASE("take library: writing runs off the audio thread, with the housekeepin
         REQUIRE(engine.set_take_length(0, 1).fits);
         std::int64_t now = 0;
         render_to(engine, now, bar_frame(2, 120.0) + block, bar_frame(1, 120.0) + 100, false);
-        for (int i = 0; i < 400 && library.stats().takes_written == 0; ++i) {
+        // Until the detected root is on disk: the take is written before the
+        // copier asks for its key, so waiting for the take alone (then for
+        // the analyser, idle with nothing asked yet) could end the test
+        // before the root was posted (issue #72). The deadline is only there
+        // so that a root that never comes fails: 30 s, far beyond what a
+        // loaded machine needs.
+        const auto rooted = [&] {
+            const auto w = library.last_write();
+            return w && w->ok && w->root_state == "detected";
+        };
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+        while (!rooted() && std::chrono::steady_clock::now() < deadline) {
             render_to(engine, now, now + block, -1, false); // keeps running, as a device would
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         }
+        REQUIRE(rooted());
         REQUIRE(engine.wait_for_key(std::chrono::milliseconds(5000)));
         REQUIRE(library.wait_until_idle(std::chrono::milliseconds(5000)));
         engine.set_take_sink(nullptr);

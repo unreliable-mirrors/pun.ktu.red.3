@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <array>
 #include <charconv>
+#include <chrono>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -14,6 +15,7 @@
 #include <iterator>
 #include <sstream>
 #include <system_error>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -176,7 +178,18 @@ std::string write_atomically(const fs::path& path, WriteBody&& body)
     }
     std::error_code ec;
     if (error.empty()) {
-        fs::rename(part, path, ec); // replaces an existing file
+        // Replaces an existing file. On Windows that fails while another
+        // thread has the file open (the RECENT SOUNDS index reading a
+        // sidecar as its root is rewritten, issue #72); a reader holds it
+        // for one short read, so the rename is tried again for a while.
+        const auto give_up = std::chrono::steady_clock::now() + std::chrono::seconds(2);
+        for (;;) {
+            fs::rename(part, path, ec);
+            if (!ec || std::chrono::steady_clock::now() >= give_up) {
+                break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
         if (ec) {
             error = "CANNOT RENAME " + part.filename().string() + ": " + ec.message();
         }

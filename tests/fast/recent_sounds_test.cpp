@@ -678,7 +678,18 @@ TEST_CASE("recent sounds: the index and loads run on their own thread, off the a
         std::vector<float> in[2] = {std::vector<float>(block), std::vector<float>(block)};
         std::vector<float> l(block), r(block);
         std::int64_t now = 0;
-        for (int i = 0; i < 2000 && recent.size() == 0; ++i) {
+        // Rendering goes on, as a device would, until the index holds the
+        // take with its detected root. The take reaches the index before the
+        // copier asks for its key, so waiting for the take alone (then for
+        // the analyser, idle with nothing asked yet) could end the test
+        // before the root was posted (issue #72). The deadline is only there so that a
+        // root that never comes fails: 30 s, far beyond what a loaded
+        // machine needs.
+        const auto rooted = [&] {
+            return recent.size() == 1 && recent.entries()[0].take.root_state == "detected";
+        };
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+        while (!rooted() && std::chrono::steady_clock::now() < deadline) {
             if (now == bar_frame(1, 120.0) / block * block) {
                 REQUIRE(engine.press_stop(0));
             }
@@ -695,6 +706,8 @@ TEST_CASE("recent sounds: the index and loads run on their own thread, off the a
                 std::this_thread::sleep_for(std::chrono::milliseconds(2));
             }
         }
+        REQUIRE(rooted());
+        CHECK(library.stats().failures == 0); // a sidecar being read is replaced all the same
         REQUIRE(engine.wait_for_key(std::chrono::milliseconds(5000)));
         REQUIRE(library.wait_until_idle(std::chrono::milliseconds(5000)));
         engine.set_take_sink(nullptr);

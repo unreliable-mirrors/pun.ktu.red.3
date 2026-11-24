@@ -186,7 +186,7 @@ AudioDeviceAdapter::AudioDeviceAdapter(engine::Engine& engine, Options options)
 
 AudioDeviceAdapter::~AudioDeviceAdapter()
 {
-    stopTimer();
+    stop_steps();
     manager_.removeChangeListener(this);
     manager_.removeAudioCallback(this);
     manager_.closeAudioDevice();
@@ -197,7 +197,7 @@ AudioDeviceAdapter::~AudioDeviceAdapter()
 
 void AudioDeviceAdapter::plan(const juce::XmlElement* saved_state)
 {
-    stopTimer();
+    stop_steps();
     plan_.clear();
     next_ = 0;
     pending_ = false;
@@ -372,7 +372,7 @@ bool AudioDeviceAdapter::attempt(const Candidate& candidate, const Identity& tar
 
 void AudioDeviceAdapter::finish_opening()
 {
-    stopTimer();
+    stop_steps();
     opening_ = false;
     pending_ = false;
     trying_.clear();
@@ -408,7 +408,7 @@ void AudioDeviceAdapter::open_async(const juce::XmlElement* saved_state)
     plan(saved_state);
     opening_ = true;
     notify();
-    startTimer(std::max(options_.step_delay_ms, 1));
+    schedule_step();
 }
 
 // Two ticks per attempt: the first names the device about to be tried (the
@@ -435,7 +435,26 @@ void AudioDeviceAdapter::timerCallback()
     trying_ = pending_target_.type + ": "
             + (pending_target_.output.isNotEmpty() ? pending_target_.output : pending_target_.input);
     notify();
-    startTimer(std::max(options_.step_delay_ms, 1));
+    schedule_step();
+}
+
+void AudioDeviceAdapter::schedule_step()
+{
+    stopTimer();
+    triggerAsyncUpdate(); // the timer starts behind the messages posted so far
+}
+
+void AudioDeviceAdapter::handleAsyncUpdate()
+{
+    if (opening_) {
+        startTimer(std::max(options_.step_delay_ms, 1));
+    }
+}
+
+void AudioDeviceAdapter::stop_steps()
+{
+    stopTimer();
+    cancelPendingUpdate();
 }
 
 std::unique_ptr<juce::XmlElement> AudioDeviceAdapter::state() const
@@ -460,7 +479,7 @@ bool AudioDeviceAdapter::failed_this_session(const juce::String& type, const juc
 
 void AudioDeviceAdapter::close()
 {
-    stopTimer();
+    stop_steps();
     opening_ = false;
     pending_ = false;
     trying_.clear();

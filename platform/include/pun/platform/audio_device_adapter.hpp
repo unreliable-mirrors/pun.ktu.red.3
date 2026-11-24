@@ -95,7 +95,8 @@ struct OpenAttempt {
 
 class AudioDeviceAdapter final : private juce::AudioIODeviceCallback,
                                  private juce::ChangeListener,
-                                 private juce::Timer {
+                                 private juce::Timer,
+                                 private juce::AsyncUpdater {
 public:
     struct Options {
         int input_channels = 2;  // opened by default; the player can change them
@@ -215,6 +216,14 @@ private:
     [[nodiscard]] bool still_present(const Identity& id);
     // juce::Timer (open_async's steps)
     void timerCallback() override;
+    // The next step's timer starts from a message posted after the step
+    // (juce::AsyncUpdater), so whatever the step posted runs first. JUCE's
+    // timer alone does not promise that: after a callback longer than
+    // 300 ms it posts its message again, and a timer started then can fire
+    // in that message, ahead of what the callback posted.
+    void handleAsyncUpdate() override;
+    void schedule_step();
+    void stop_steps();
 
     void plan(const juce::XmlElement* saved_state);
     // The next candidate not known to fail, with the device it will open;
