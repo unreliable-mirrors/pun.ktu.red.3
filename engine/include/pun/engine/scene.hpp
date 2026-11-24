@@ -41,6 +41,15 @@ enum class SceneThen : std::uint8_t {
     stop,  // stop every track
 };
 
+// Who launched a scene (issue #60): a hand launch (Engine::launch_scene,
+// stop_all) or the playing scene's follow action (its THEN at the end of
+// its length x repeat). Phase 6 (the SONG CHAIN) adds its own source: a
+// hand launch is the one that HOLDs the chain (ADR 0074).
+enum class SceneLaunchSource : std::uint8_t {
+    hand,
+    follow,
+};
+
 struct SceneContents {
     static constexpr std::uint32_t auto_bars = 0; // AUTO: the longest clip in the slots
     static constexpr std::uint32_t max_bars = 256;

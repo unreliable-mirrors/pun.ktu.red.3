@@ -296,6 +296,18 @@
 // which waits. Phase 6 (the SONG CHAIN) launches scenes through the same
 // audio-thread path; a hand launch (this one) is what will HOLD the chain.
 //
+// Follow actions (issue #60, ADR 0004, 0074): the playing scene counts the
+// bar lines from the frame it started (a start off a bar line has a lead-in
+// to its first bar line, not counted). After its length (AUTO: its longest
+// clip, read at each bar line) x repeat, its THEN applies on that bar line:
+// LOOP counts again from 0; NEXT launches the next scene in the order (on
+// the last scene: STOP); GO TO launches its scene (deleted: STOP); STOP is a
+// STOP ALL. The follow launch goes through the pending scene launch with
+// source follow, due on that very bar line, so every track switches on its
+// frame. A launch already waiting there (a hand launch) overrides it. A
+// scene deleted while it plays has no follow action (it plays on).
+// scene_position events say where it is (bar, pass), at most once per bar.
+//
 // MIDI FX (issue #54, ADR 0059; midi_fx.hpp): every track has a chain of up
 // to 4 MIDI effects between its notes (live, after SET ROOT and the
 // played-notes buffer, and its clip's) and its instrument. Each note goes
@@ -1390,8 +1402,18 @@ private:
     void launch_scene_command(const LaunchSceneCommand& c, std::int64_t now) noexcept;
     void resolve_scene_launch(std::int64_t now) noexcept;
     void park_scene(std::int64_t now) noexcept;
-    void post_scene(SceneId scene, SceneLaunchKind kind, LaunchQuantize quantize, std::int64_t now) noexcept;
+    void post_scene(SceneId scene, SceneLaunchKind kind, LaunchQuantize quantize, std::int64_t now,
+                    SceneLaunchSource source = SceneLaunchSource::hand) noexcept;
     void publish_scene_state() noexcept;
+    // Follow actions (issue #60). Audio thread. A bar line of the playing
+    // scene (not the one it started on): counts it, posts its position, and
+    // at the end of its length x repeat applies its THEN (a follow launch
+    // through the pending scene launch, due on this bar line) unless a launch
+    // already waits. follow_target: where THEN goes in this block's
+    // snapshot (no_scene: STOP).
+    void scene_bar_line(std::int64_t now) noexcept;
+    void post_scene_position(const Scene& scene, std::uint32_t bars, std::int64_t now) noexcept;
+    [[nodiscard]] SceneId follow_target(const Scene& scene) const noexcept;
     void post_launch(std::size_t track, ClipId clip, ClipLaunchKind kind, LaunchQuantize quantize,
                      std::int64_t now) noexcept;
     void count_players() noexcept;
@@ -1716,9 +1738,17 @@ private:
         SceneId scene = no_scene; // no_scene: STOP ALL
         std::uint32_t generation = 0; // the store's, when sent (24 bits)
         LaunchQuantize quantize = LaunchQuantize::project; // asked for; resolved: the point's
+        SceneLaunchSource source = SceneLaunchSource::hand; // issue #60 (Phase 6 adds the chain's)
     };
     ScenePending scene_pending_;
     SceneId scene_playing_ = no_scene; // audio thread
+    // Follow actions (issue #60), audio thread: the playing scene's run.
+    struct SceneRun {
+        std::uint32_t bar = 0; // bar lines counted since it started (LOOP: since it looped)
+        bool lead_in = false;  // started off a bar line: its first bar line isn't counted
+        SceneLaunchSource source = SceneLaunchSource::hand; // the launch that started it
+    };
+    SceneRun scene_run_;
     // For other threads: playing (low 32 bits), pending (high 32; stop_all_pending: STOP ALL).
     static constexpr std::uint32_t stop_all_pending = 0xFFFFFFFFu;
     std::atomic<std::uint64_t> scene_state_{0};
