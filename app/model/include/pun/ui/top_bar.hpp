@@ -169,7 +169,9 @@ inline constexpr std::string_view panic = "panic";         // press: PANIC; held
 // `mapping` with `control` bound to app action `app`, first in the list:
 // the app's earlier exact bindings and the control's earlier exact
 // bindings go.
-[[nodiscard]] engine::Mapping learn_binding(engine::Mapping mapping, std::string_view control, std::string_view app);
+// `value`: a value action (issue #83: a CC sets a knob or a handle, every move).
+[[nodiscard]] engine::Mapping learn_binding(engine::Mapping mapping, std::string_view control, std::string_view app,
+                                            bool value = false);
 // `mapping` without the app's bindings.
 [[nodiscard]] engine::Mapping forget_binding(engine::Mapping mapping, std::string_view app);
 

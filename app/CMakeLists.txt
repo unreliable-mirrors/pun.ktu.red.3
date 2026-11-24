@@ -31,6 +31,8 @@ add_library(ui_controls STATIC
     src/ui/SoundLoader.h
     src/ui/Shape.cpp
     src/ui/Shape.h
+    src/ui/ShapeControls.cpp
+    src/ui/ShapeControls.h
     src/ui/TextCache.cpp
     src/ui/TextCache.h)
 target_include_directories(ui_controls PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src/ui")

@@ -117,3 +117,18 @@ TEST_CASE("app actions (MIDI learn, issue #79) round-trip; one without a name is
     CHECK(bad.mapping->bindings.empty());
     CHECK(bad.problems.size() == 1);
 }
+
+TEST_CASE("app value actions (issue #83) round-trip with \"value\": true", "[input][mapping][file]")
+{
+    Mapping m = pun::engine::default_mapping();
+    m.bindings.insert(m.bindings.begin(), {"midi:ch1:cc:74", pun::engine::app_value_action("shape_cutoff")});
+    m.bindings.insert(m.bindings.begin(), {"midi:ch1:cc:20", pun::engine::app_action("shape_loop")});
+    const auto text = mapping_to_json(m);
+    CHECK(text.contains("\"value\""));
+    const auto back = mapping_from_json(text);
+    CHECK(back.problems.isEmpty());
+    REQUIRE(back.mapping.has_value());
+    CHECK(*back.mapping == m);
+    CHECK_FALSE(back.mapping->bindings[0].action.app_value);
+    CHECK(back.mapping->bindings[1].action.app_value);
+}

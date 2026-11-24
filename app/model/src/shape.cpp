@@ -3,6 +3,7 @@
 #include <pun/engine/loop.hpp>
 #include <pun/engine/sound_shape.hpp>
 #include <pun/ui/note_name.hpp>
+#include <pun/ui/shape_controls.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -243,11 +244,16 @@ ShapeLayout layout_shape(int w, int h, bool has_b)
     const int iw = std::max(0, w - 2 * pad);
     l.header = {x, 4, iw, header_h - 8};
     int y = header_h;
-    const int avail = h - header_h - readout_h;
-    int wave_h = std::clamp((avail - n * 2 * tab - controls_min_h) / n, min_wave_h, max_wave_h);
-    if (n * (2 * tab + wave_h) > avail) {
-        wave_h = std::max(16, (avail - n * 2 * tab) / n); // a very short block: the controls give way first
+    // For the waves and the controls (issue #83): the controls take whole
+    // rows of 44 px targets while the waves keep their minimum, at least one.
+    const int avail = h - header_h - readout_h - n * 2 * tab - bottom_pad;
+    const int keep = n * (has_b ? min_wave_h_ab : min_wave_h);
+    int rows = shape_control_rows(iw);
+    while (rows > 1 && keep + shape_controls_height(rows) > avail) {
+        --rows;
     }
+    l.control_rows = rows;
+    const int wave_h = std::clamp((avail - shape_controls_height(rows)) / n, floor_wave_h, max_wave_h);
     for (int i = 0; i < n; ++i) {
         auto& s = l.strips[static_cast<std::size_t>(i)];
         s.top_tabs = {x, y, iw, tab};
@@ -259,7 +265,7 @@ ShapeLayout layout_shape(int w, int h, bool has_b)
     }
     l.readout = {x, y, iw, readout_h};
     y += readout_h;
-    const int rest = h - y - 4;
+    const int rest = h - y - bottom_pad;
     l.controls = rest > 0 ? Rect{x, y, iw, rest} : Rect{x, y, iw, 0};
     return l;
 }
@@ -687,9 +693,44 @@ std::string shape_readout(const engine::SamplerZone& zone, const std::array<Shap
 // ---------------------------------------------------------------------------
 // Debug
 
+namespace {
+std::optional<ShapeDemo> parse_shape_demo_state(std::string_view name);
+} // namespace
+
 std::optional<ShapeDemo> parse_shape_demo(std::string_view name)
 {
+    // "-p<n>": the controls' page n (issue #83).
+    int page = 0;
+    if (const auto at = name.rfind("-p"); at != std::string_view::npos && at + 2 < name.size()) {
+        const auto digits = name.substr(at + 2);
+        if (std::all_of(digits.begin(), digits.end(), [](char c) { return c >= '0' && c <= '9'; })) {
+            page = std::max(0, std::stoi(std::string(digits)) - 1);
+            name = name.substr(0, at);
+        }
+    }
+    auto d = parse_shape_demo_state(name);
+    if (d) {
+        d->page = page;
+    }
+    return d;
+}
+
+namespace {
+
+std::optional<ShapeDemo> parse_shape_demo_state(std::string_view name)
+{
     ShapeDemo d;
+    if (name == "tape") {
+        d.loop = true;
+        d.tape = true;
+        d.filter = true;
+        d.playheads = true;
+        return d;
+    }
+    if (name == "struck") {
+        d.direction = engine::PlayDirection::ping_pong;
+        return d;
+    }
     if (name == "a") {
         return d;
     }
@@ -724,6 +765,8 @@ std::optional<ShapeDemo> parse_shape_demo(std::string_view name)
     }
     return std::nullopt;
 }
+
+} // namespace
 
 engine::SamplerZone demo_shape_zone(const ShapeDemo& demo, double rate)
 {
@@ -769,6 +812,17 @@ engine::SamplerZone demo_shape_zone(const ShapeDemo& demo, double rate)
     z.amp.sustain_level = 0.6f;
     z.amp.release_seconds = 1.2;
     z.direction = demo.direction;
+    if (demo.tape) {
+        z.tape.on = true;
+        z.tape.mode = engine::TapeMode::resume;
+        z.tape.rewind_seconds = 2.0;
+    }
+    if (demo.filter) {
+        z.filter.type = engine::FilterType::low_pass;
+        z.filter.cutoff_hz = 1200.0;
+        z.filter.resonance = 0.3f;
+        z.filter.env_octaves = 2.0;
+    }
     if (demo.loop) {
         z.loop.on = true;
         z.loop.start = beat * 12;
@@ -823,6 +877,11 @@ void demo_shape_state(ViewState& state, const ShapeDemo& demo, const engine::Sam
         h.note = note;
         h.reverse = rev;
         h.b = b;
+        if (demo.tape) {
+            // Tape left (issue #83): each note has used some of its tape.
+            const double left = zone.tape.length_seconds * (p.count == 1 ? 0.62 : 0.24);
+            h.tape_left_ms = static_cast<std::uint16_t>(left * 1000.0);
+        }
     };
     // The loop in shaped frames (speed 1 here: shaped = source - S).
     const double ls = static_cast<double>(a.loop_start - a.start);

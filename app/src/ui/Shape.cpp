@@ -64,9 +64,17 @@ bool is_tab(ui::Handle h) noexcept
 
 } // namespace
 
-ShapeComponent::ShapeComponent(ui::ViewModel& model) : model_(model), colour_(theme::track_colour(0))
+ShapeComponent::ShapeComponent(ui::ViewModel& model)
+    : model_(model), controls_(std::make_unique<ShapeControls>(model)), colour_(theme::track_colour(0))
 {
     setOpaque(true);
+    controls_->on_edit = [this](const engine::SamplerZone& zone) { edit_zone(zone); };
+    controls_->on_load_into_b = [this] {
+        if (on_load_into_b) {
+            on_load_into_b();
+        }
+    };
+    addAndMakeVisible(*controls_);
 }
 
 ShapeComponent::~ShapeComponent() = default;
@@ -113,6 +121,7 @@ juce::Rectangle<int> ShapeComponent::strips_area() const
 void ShapeComponent::resized()
 {
     layout_ = ui::layout_shape(getWidth(), getHeight(), sounds_[1].present);
+    controls_->setBounds(to_juce(layout_.controls));
     update_waves();
     repaint();
 }
@@ -126,6 +135,7 @@ void ShapeComponent::set_zone(const engine::SamplerZone& zone, bool has_zone)
     const auto layout = ui::layout_shape(getWidth(), getHeight(), sounds_[1].present);
     if (!(layout == layout_)) {
         layout_ = layout;
+        controls_->setBounds(to_juce(layout_.controls)); // B came or went
     }
     update_waves();
 }
@@ -217,12 +227,18 @@ void ShapeComponent::tick(std::uint32_t dirty, double)
             repaint(strips_area());
         }
     }
-    // The header (the root, the snap) and the readout, on a change.
-    const auto& t = state.tracks[std::min(state.selected, ui::max_tracks - 1)];
+    // The controls under the wave (issue #83): the zone as shown here, the
+    // tape left of the notes sounding.
+    controls_->update(zone_, has_zone_, track_ < ui::max_tracks ? track_ : state.selected, heads_[0]);
+    // The header (the root of the sound the controls edit, the snap) and the
+    // readout, on a change.
+    const auto target = controls_->target();
+    const auto& key = shape.keys[target == engine::SoundSlot::b ? 1 : 0];
     const auto snap_sound = drag_.slot == engine::SoundSlot::b && sounds_[1].present ? sounds_[1] : sounds_[0];
     juce::String header;
-    header << number_ << name_ << colour_.toString() << str(ui::root_text(t)) << (t.key_analyzing ? "1" : "0")
-           << str(ui::snap_text(snap_sound.snap, free_snap())) << (drag_.handle != ui::Handle::none ? "1" : "0");
+    header << number_ << name_ << colour_.toString() << str(ui::shape_root_text(zone_, shape.keys, target))
+           << (key.analyzing ? "1" : "0") << str(ui::snap_text(snap_sound.snap, free_snap()))
+           << (drag_.handle != ui::Handle::none ? "1" : "0");
     if (header != header_key_) {
         header_key_ = header;
         repaint(to_juce(layout_.header));
@@ -232,6 +248,48 @@ void ShapeComponent::tick(std::uint32_t dirty, double)
         readout_key_ = readout;
         repaint(to_juce(layout_.readout));
     }
+    // MIDI learn: the handles' tags.
+    juce::String learn = learning() ? juce::String(learn_->target()) + "|" + juce::String(mapping_ != nullptr ? static_cast<int>(mapping_->bindings.size()) : 0) : juce::String();
+    if (learn != learn_key_) {
+        learn_key_ = learn;
+        repaint(strips_area());
+    }
+}
+
+void ShapeComponent::edit_zone(const engine::SamplerZone& zone)
+{
+    set_zone(zone, has_zone_);
+    pending_ = zone; // published at the next tick (once per frame)
+    repaint();
+}
+
+void ShapeComponent::set_learn(ui::LearnSession* learn) noexcept
+{
+    learn_ = learn;
+    controls_->set_learn(learn);
+}
+
+void ShapeComponent::set_mapping(const engine::Mapping* mapping)
+{
+    mapping_ = mapping;
+    controls_->set_mapping(mapping);
+    learn_key_ = "?";
+}
+
+void ShapeComponent::perform(const engine::AppAction& action)
+{
+    const auto a = ui::parse_shape_action(action.name);
+    if (!a || !has_zone_) {
+        return;
+    }
+    if (a->handle != ui::Handle::none) {
+        // A wave handle follows a CC across the whole sound, on its snap.
+        if (action.continuous) {
+            edit_zone(ui::set_shape_handle(zone_, a->handle, a->slot, action.value));
+        }
+        return;
+    }
+    controls_->perform(*a, action);
 }
 
 // ---------------------------------------------------------------------------
@@ -245,6 +303,12 @@ void ShapeComponent::pointer_down(const juce::MouseEvent& e)
     }
     const auto hit = ui::hit_handle(layout_, sounds_, zone_.amp, e.x, e.y, bounds_rect());
     if (hit.handle == ui::Handle::none) {
+        return;
+    }
+    if (learning()) {
+        // MIDI learn (issue #83): a tap picks the handle; a CC then moves it.
+        learn_->select(ui::shape_handle_action_name(hit.handle, hit.slot));
+        learn_key_ = "?";
         return;
     }
     drag_ = hit;
@@ -325,11 +389,6 @@ void ShapeComponent::paint(juce::Graphics& g)
         paint_strip(g, i);
     }
     text(g, readout_key_, to_juce(layout_.readout), theme::green, 15.0f);
-    if (layout_.controls.h >= 20) {
-        auto c = to_juce(layout_.controls);
-        text(g, "TIME, ROOT, DIRECTION, LOOP, TAPE, FILTER, A/B: THE SHAPE CONTROLS (#83)", c.removeFromTop(20),
-             theme::dim(theme::lavender), 13.0f);
-    }
 }
 
 void ShapeComponent::paint_header(juce::Graphics& g) const
@@ -355,13 +414,16 @@ void ShapeComponent::paint_header(juce::Graphics& g) const
         }
         text(g, label, box, active ? theme::background : theme::lavender, 13.0f, juce::Justification::centred);
     }
-    const auto& state = model_.state();
-    const auto& t = state.tracks[std::min(state.selected, ui::max_tracks - 1)];
-    juce::String root = str(ui::root_text(t));
-    if (t.key_analyzing) {
+    // The root of the sound the controls edit: the engine's key, or the
+    // zone's own for a sound without a source (issue #83).
+    const auto target = controls_->target();
+    const auto& keys = model_.shape().keys;
+    const bool analyzing = keys[target == engine::SoundSlot::b ? 1 : 0].analyzing;
+    juce::String root = str(ui::shape_root_text(zone_, keys, target));
+    if (analyzing) {
         root << "  ANALYZING...";
     }
-    text(g, root, h, t.key_analyzing ? theme::dim(theme::lavender) : theme::lavender, 15.0f,
+    text(g, root, h, analyzing ? theme::dim(theme::lavender) : theme::lavender, 15.0f,
          juce::Justification::centredRight);
 }
 
@@ -474,6 +536,9 @@ void ShapeComponent::paint_strip(juce::Graphics& g, std::size_t i) const
             g.drawRect(r, 1);
         }
         text(g, letter, r, active ? theme::background : ink, 18.0f, juce::Justification::centred);
+        if (learning()) {
+            paint_learn_tag(g, r, ui::shape_handle_action_name(handle, i == 1 ? engine::SoundSlot::b : engine::SoundSlot::a));
+        }
     };
     tab(ui::Handle::start, static_cast<double>(s.start), true, "S");
     tab(ui::Handle::end, static_cast<double>(s.end), true, "E");
@@ -521,12 +586,51 @@ void ShapeComponent::paint_envelope(juce::Graphics& g, const ui::WaveStripLayout
             g.drawRect(box, 1);
         }
         text(g, letter, box, active ? theme::background : theme::lavender, 14.0f, juce::Justification::centred);
+        if (learning()) {
+            paint_learn_tag(g, box, ui::shape_handle_action_name(h, engine::SoundSlot::a), true);
+        }
     };
     // A last, on top: where handles meet (a short attack, no decay) a press
     // grabs A first.
     handle(geo.r, ui::Handle::release, "R");
     handle(geo.d, ui::Handle::decay, "D");
     handle(geo.a, ui::Handle::attack, "A");
+}
+
+} // namespace pun::app
+
+namespace pun::app {
+
+void ShapeComponent::paint_learn_tag(juce::Graphics& g, juce::Rectangle<int> r, const std::string& action,
+                                     bool below) const
+{
+    // While learning (issue #83): a lavender frame on the handle waiting for a
+    // MIDI control, and its tag (or "+") in a box under it.
+    juce::String tag;
+    if (mapping_ != nullptr) {
+        if (const auto t = ui::learned_tag(*mapping_, action)) {
+            tag = str(*t);
+        }
+    }
+    g.setColour(theme::lavender);
+    if (learn_->target() == action) {
+        g.drawRect(r, 3);
+    }
+    const juce::String label = tag.isNotEmpty() ? tag : juce::String("+");
+    // Inside a tab at its bottom; under an envelope handle (its letter stays readable).
+    const juce::Rectangle<int> box(r.getX(), below ? r.getBottom() + 1 : r.getBottom() - 13,
+                                   std::max(r.getWidth(), 7 * label.length() + 6), 13);
+    if (tag.isNotEmpty()) {
+        g.fillRect(box);
+    } else {
+        g.setColour(theme::background);
+        g.fillRect(box);
+        g.setColour(theme::lavender);
+        g.drawRect(box, 1);
+    }
+    g.setFont(theme::font(10.0f));
+    text_cache::draw(g, label, box, juce::Justification::centred, false,
+                     tag.isNotEmpty() ? theme::background : theme::lavender);
 }
 
 } // namespace pun::app

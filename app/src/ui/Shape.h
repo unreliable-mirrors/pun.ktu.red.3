@@ -1,7 +1,7 @@
 #pragma once
 
-// SHAPE's waveform (issue #82; ADR 0025, 0055): the SOUND block once the
-// selected track has a sound. The controls under it are issue #83.
+// SHAPE (issue #82, #83; ADR 0025, 0055): the SOUND block once the selected
+// track has a sound: the waveform, and under it the controls (ShapeControls).
 //
 // - The wave of the whole sound (its source), from WavePeaks' column peaks
 //   (computed on its own thread), drawn once into an image per sound and
@@ -17,6 +17,7 @@
 // No keyboard focus (Control, 0102). The maths is in pun/ui/shape.hpp.
 
 #include "Controls.h"
+#include "ShapeControls.h"
 
 #include <pun/ui/shape.hpp>
 #include <pun/ui/view_model.hpp>
@@ -24,6 +25,7 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include <array>
+#include <functional>
 #include <memory>
 #include <optional>
 
@@ -39,6 +41,18 @@ public:
     void tick(std::uint32_t dirty, double now_ms);
     // Debug (--demo-shape=drag): shows a handle as being dragged.
     void set_demo_drag(ui::Handle handle);
+    // MIDI learn (issue #83): the bar's session and the mapping; a tap on a
+    // handle or a control picks it while learning.
+    void set_learn(ui::LearnSession* learn) noexcept;
+    void set_mapping(const engine::Mapping* mapping);
+    // A learned control (a "shape_..." app action): a knob or a handle
+    // follows a CC, the rest act on the press.
+    void perform(const engine::AppAction& action);
+    // LOAD INTO B: the frame shows RECENT SOUNDS for B.
+    std::function<void()> on_load_into_b;
+    [[nodiscard]] ShapeControls& controls() noexcept { return *controls_; }
+    // An edited zone: shown at once, published at the next tick.
+    void edit_zone(const engine::SamplerZone& zone);
 
     [[nodiscard]] const ui::ShapeLayout& shape_layout() const noexcept { return layout_; }
     [[nodiscard]] const std::array<ui::ShapeSound, 2>& sounds() const noexcept { return sounds_; }
@@ -65,9 +79,15 @@ private:
     [[nodiscard]] juce::Rectangle<int> strips_area() const;
     [[nodiscard]] ui::Rect bounds_rect() const;
     [[nodiscard]] bool free_snap() const;
+    [[nodiscard]] bool learning() const noexcept { return learn_ != nullptr && learn_->on(); }
+    void paint_learn_tag(juce::Graphics& g, juce::Rectangle<int> r, const std::string& action, bool below = false) const;
 
     ui::ViewModel& model_;
     ui::WavePeaks peaks_;
+    std::unique_ptr<ShapeControls> controls_;
+    ui::LearnSession* learn_ = nullptr;
+    const engine::Mapping* mapping_ = nullptr;
+    juce::String learn_key_;
     ui::ShapeLayout layout_;
     engine::SamplerZone zone_;
     bool has_zone_ = false;

@@ -52,7 +52,12 @@ juce::var binding_to_var(const engine::Binding& b)
             o->setProperty("presses", a.presses);
         }
         break;
-    case engine::ActionType::app: o->setProperty("name", juce::String(a.app)); break; // issue #79
+    case engine::ActionType::app:
+        o->setProperty("name", juce::String(a.app)); // issue #79
+        if (a.app_value) {
+            o->setProperty("value", true); // issue #83: a value action (a CC sets a knob)
+        }
+        break;
     }
     return juce::var(o);
 }
@@ -124,7 +129,8 @@ std::optional<engine::Binding> binding_from_var(const juce::var& v, juce::String
         if (name.isEmpty()) {
             error = "\"app\" needs \"name\"";
         }
-        b.action = engine::app_action(name.toStdString());
+        b.action = bool_property(v, "value") ? engine::app_value_action(name.toStdString())
+                                             : engine::app_action(name.toStdString());
     } else {
         error = "unknown action \"" + action + "\"";
     }

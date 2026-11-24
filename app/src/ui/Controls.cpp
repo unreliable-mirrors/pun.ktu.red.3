@@ -1,5 +1,6 @@
 #include "Controls.h"
 
+#include "TextCache.h"
 #include "Theme.h"
 
 #include <algorithm>
@@ -42,14 +43,12 @@ void split_text(juce::Graphics& g, const juce::String& text, juce::Rectangle<int
         if (!fill.isEmpty()) {
             g.excludeClipRegion(fill);
         }
-        g.setColour(ink);
-        g.drawFittedText(text, area, just, 1, 0.7f);
+        text_cache::draw_fitted(g, text, area, just, 1, 0.7f, ink); // ADR 0110
     }
     if (!fill.isEmpty() && fill.intersects(area)) {
         juce::Graphics::ScopedSaveState s(g);
         g.reduceClipRegion(fill);
-        g.setColour(theme::background);
-        g.drawFittedText(text, area, just, 1, 0.7f);
+        text_cache::draw_fitted(g, text, area, just, 1, 0.7f, theme::background);
     }
 }
 
@@ -162,9 +161,8 @@ juce::Rectangle<int> Control::draw_label(juce::Graphics& g, juce::Rectangle<int>
         return area;
     }
     const auto row = area.removeFromTop(label_height);
-    g.setColour(ink());
     g.setFont(theme::font(14.0f));
-    g.drawText(label_, row.withTrimmedRight(2), juce::Justification::centredLeft, true);
+    text_cache::draw(g, label_, row.withTrimmedRight(2), juce::Justification::centredLeft, true, ink());
     return area;
 }
 
@@ -249,6 +247,13 @@ void ValueControl::set_value(float value)
         value_ = v;
         repaint();
     }
+}
+
+void ValueControl::set_spec(ui::ValueSpec spec)
+{
+    spec_ = std::move(spec);
+    value_ = ui::from_normal(spec_, ui::to_normal(spec_, value_));
+    repaint();
 }
 
 void ValueControl::set_modulation(std::vector<ui::ModBracket> brackets, std::optional<float> modulated_normal)
@@ -459,8 +464,8 @@ void TileKnob::paint(juce::Graphics& g)
     if (dragged) {
         g.setColour(c);
         g.fillRect(value_row);
-        g.setColour(theme::background);
-        g.drawFittedText(value_text(), value_row.reduced(3, 0), juce::Justification::centred, 1, 0.7f);
+        text_cache::draw_fitted(g, value_text(), value_row.reduced(3, 0), juce::Justification::centred, 1, 0.7f,
+                                theme::background);
     } else {
         split_text(g, value_text(), value_row.reduced(3, 0), fill, value_ink(), juce::Justification::centred);
     }
@@ -509,15 +514,13 @@ void SliderKnob::paint(juce::Graphics& g)
         const int value_w = std::min(top.getWidth() / 2, 9 * static_cast<int>(value_text().length()) + 8);
         auto value_box = top.removeFromRight(value_w);
         learn_right = value_box.getX() - 4;
-        g.setColour(c);
-        g.drawText(label(), top, juce::Justification::centredLeft, true);
+        text_cache::draw(g, label(), top, juce::Justification::centredLeft, true, c);
         if (dragged) {
+            g.setColour(c);
             g.fillRect(value_box);
-            g.setColour(theme::background);
-        } else {
-            g.setColour(value_ink());
         }
-        g.drawFittedText(value_text(), value_box.reduced(3, 0), juce::Justification::centredRight, 1, 0.7f);
+        text_cache::draw_fitted(g, value_text(), value_box.reduced(3, 0), juce::Justification::centredRight, 1, 0.7f,
+                                dragged ? theme::background : value_ink());
 
         auto bar = area.reduced(0, 3);
         const auto x_of = [&](float v) { return juce::roundToInt(static_cast<float>(bar.getX()) + v * static_cast<float>(bar.getWidth())); };
@@ -542,16 +545,14 @@ void SliderKnob::paint(juce::Graphics& g)
     } else {
         // Label on top, value at the bottom, a 28 px bar between them.
         auto top = area.removeFromTop(label_height);
-        g.setColour(c);
-        g.drawFittedText(label(), top, juce::Justification::centredLeft, 1, 0.7f);
+        text_cache::draw_fitted(g, label(), top, juce::Justification::centredLeft, 1, 0.7f, c);
         auto value_box = area.removeFromBottom(label_height);
         if (dragged) {
+            g.setColour(c);
             g.fillRect(value_box);
-            g.setColour(theme::background);
-        } else {
-            g.setColour(value_ink());
         }
-        g.drawFittedText(value_text(), value_box.reduced(2, 0), juce::Justification::centred, 1, 0.7f);
+        text_cache::draw_fitted(g, value_text(), value_box.reduced(2, 0), juce::Justification::centred, 1, 0.7f,
+                                dragged ? theme::background : value_ink());
 
         auto bar = area.reduced(0, 3).withSizeKeepingCentre(std::min(area.getWidth(), 28), area.getHeight() - 6);
         const auto y_of = [&](float v) { return juce::roundToInt(static_cast<float>(bar.getBottom()) - v * static_cast<float>(bar.getHeight())); };
@@ -591,6 +592,14 @@ void ChoiceTile::set_index(int index)
     }
 }
 
+void ChoiceTile::set_struck(const juce::String& reason)
+{
+    if (reason != struck_) {
+        struck_ = reason;
+        repaint();
+    }
+}
+
 void ChoiceTile::set_active(bool active)
 {
     if (active != active_) {
@@ -618,21 +627,24 @@ void ChoiceTile::paint(juce::Graphics& g)
     const juce::Colour c = ink();
     const juce::String text = choices_[index_];
     auto text_area = tile.reduced(4, 2);
+    juce::Colour text_ink = c;
     if (active_ && !unavailable()) {
         g.setColour(c);
         g.fillRect(tile);
-        g.setColour(theme::background);
-    } else {
-        g.setColour(c);
+        text_ink = theme::background;
     }
-    if (unavailable()) {
+    // Unavailable, or struck (still tappable, issue #83): crossed out, with
+    // the reason under it.
+    const bool crossed = unavailable() || struck_.isNotEmpty();
+    if (crossed) {
         const auto reason_row = text_area.removeFromBottom(14);
         g.setFont(theme::font(11.0f));
-        g.drawFittedText(reason(), reason_row, juce::Justification::centred, 1, 0.7f);
+        text_cache::draw_fitted(g, unavailable() ? reason() : struck_, reason_row, juce::Justification::centred, 1,
+                                0.7f, text_ink);
     }
     g.setFont(theme::font(15.0f));
-    g.drawFittedText(text, text_area, juce::Justification::centred, 1, 0.7f);
-    if (unavailable()) {
+    text_cache::draw_fitted(g, text, text_area, juce::Justification::centred, 1, 0.7f, text_ink);
+    if (crossed) {
         // Crossed out (P-P NEEDS LOOP, 0025).
         const auto font = theme::font(15.0f);
         const float w = std::min(static_cast<float>(text_area.getWidth()),
@@ -748,7 +760,8 @@ void TapButton::paint(juce::Graphics& g)
         g.setColour(c);
     }
     g.setFont(theme::font(15.0f));
-    g.drawFittedText(text_, r.reduced(6, 2), juce::Justification::centred, 1, 0.7f);
+    text_cache::draw_fitted(g, text_, r.reduced(6, 2), juce::Justification::centred, 1, 0.7f,
+                            (selected_ || down_) && !unavailable() ? theme::background : c);
 }
 
 // ---------------------------------------------------------------------------

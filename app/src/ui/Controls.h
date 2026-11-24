@@ -98,6 +98,9 @@ public:
     ValueControl(const juce::String& label, ui::ValueSpec spec, float value);
 
     void set_value(float value); // no callback
+    // A new range (issue #83: the TIME tile is SPEED, BARS or SECONDS); the
+    // value is clamped into it.
+    void set_spec(ui::ValueSpec spec);
     [[nodiscard]] float value() const noexcept { return value_; }
     [[nodiscard]] float normal() const noexcept { return ui::to_normal(spec_, value_); }
     [[nodiscard]] const ui::ValueSpec& spec() const noexcept { return spec_; }
@@ -173,6 +176,9 @@ public:
     void set_index(int index); // no callback
     [[nodiscard]] int index() const noexcept { return index_; }
     void set_active(bool active);
+    // Crossed out with `reason` under it, yet still tappable (P-P NEEDS LOOP:
+    // the direction can still be changed; issue #83). Empty: not struck.
+    void set_struck(const juce::String& reason);
     void paint(juce::Graphics& g) override;
 
     std::function<void(int index)> on_change;
@@ -182,6 +188,7 @@ private:
     juce::StringArray choices_;
     int index_;
     bool active_ = false;
+    juce::String struck_;
 };
 
 // Filled when on, hollow when off; a tap toggles. The square is drawn

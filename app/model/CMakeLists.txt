@@ -10,6 +10,7 @@ add_library(ui_model STATIC
     src/frame_layout.cpp
     src/note_name.cpp
     src/shape.cpp
+    src/shape_controls.cpp
     src/switcher.cpp
     src/sound_in.cpp
     src/top_bar.cpp

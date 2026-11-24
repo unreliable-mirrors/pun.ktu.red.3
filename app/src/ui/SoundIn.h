@@ -80,7 +80,11 @@ public:
     // LOAD: the frame shows RECENT SOUNDS in CONTEXT.
     std::function<void()> on_load;
 
-    void set_learn(ui::LearnSession* learn) noexcept { learn_ = learn; }
+    void set_learn(ui::LearnSession* learn) noexcept
+    {
+        learn_ = learn;
+        shape_->set_learn(learn); // SHAPE's handles and controls (issue #83)
+    }
     void set_mapping(const engine::Mapping* mapping);
     // The selected track's number, name and colour (the TRACKS row's).
     void set_track_label(const juce::String& number, const juce::String& name, juce::Colour colour);

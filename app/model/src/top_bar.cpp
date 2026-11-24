@@ -256,14 +256,15 @@ std::optional<std::string> learnable_control(const engine::ControlEvent& event)
     return std::string(control);
 }
 
-engine::Mapping learn_binding(engine::Mapping mapping, std::string_view control, std::string_view app)
+engine::Mapping learn_binding(engine::Mapping mapping, std::string_view control, std::string_view app, bool value)
 {
     std::erase_if(mapping.bindings, [&](const engine::Binding& b) {
         return b.control == control ||
                (b.action.type == engine::ActionType::app && b.action.app == app && is_exact(b.control));
     });
     mapping.bindings.insert(mapping.bindings.begin(),
-                            engine::Binding{std::string(control), engine::app_action(std::string(app))});
+                            engine::Binding{std::string(control), value ? engine::app_value_action(std::string(app))
+                                                                   : engine::app_action(std::string(app))});
     return mapping;
 }
 

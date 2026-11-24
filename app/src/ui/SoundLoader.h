@@ -22,6 +22,7 @@
 #include <pun/ui/top_bar.hpp>
 #include <pun/ui/view_model.hpp>
 
+#include <array>
 #include <filesystem>
 #include <functional>
 #include <memory>
@@ -42,19 +43,26 @@ public:
     void detach();
     [[nodiscard]] bool attached() const noexcept { return engine_ != nullptr && recent_ != nullptr; }
 
-    // Message thread. False (nothing done) when not attached.
-    bool load_recent(const platform::RecentSound& entry, std::size_t track, double now_ms);
-    bool load_file(const std::filesystem::path& path, std::size_t track, double now_ms);
+    // Message thread. False (nothing done) when not attached. Into B (issue
+    // #83, LOAD INTO B): the sound becomes the track's B, the rest of its
+    // zone (A included) as it was; SOUND IN does not show (the track has a
+    // sound), the message slot says it.
+    bool load_recent(const platform::RecentSound& entry, std::size_t track, double now_ms,
+                     engine::SoundSlot into = engine::SoundSlot::a);
+    bool load_file(const std::filesystem::path& path, std::size_t track, double now_ms,
+                   engine::SoundSlot into = engine::SoundSlot::a);
 
     // Message thread: a load's result (from callAsync; tests may call it).
-    void loaded(std::size_t track, std::uint32_t serial, const platform::LoadedSound& sound, double now_ms);
+    void loaded(std::size_t track, std::uint32_t serial, const platform::LoadedSound& sound, double now_ms,
+                engine::SoundSlot into = engine::SoundSlot::a);
 
     // A failed load on a track that has a sound (its SHAPE shows, not the
     // red line): the top bar's message slot.
     std::function<void(const std::string& text, ui::MessageKind kind)> post_message;
 
 private:
-    [[nodiscard]] platform::RecentSounds::LoadDone deliver(std::size_t track, std::uint32_t serial);
+    [[nodiscard]] platform::RecentSounds::LoadDone deliver(std::size_t track, std::uint32_t serial, engine::SoundSlot into);
+    void loaded_into_b(std::size_t track, std::uint32_t serial, const platform::LoadedSound& sound);
 
     ui::ViewModel& model_;
     ui::SoundIn& sound_in_;
@@ -62,6 +70,7 @@ private:
     platform::TakeLibrary* library_ = nullptr;
     platform::RecentSounds* recent_ = nullptr;
     std::shared_ptr<SoundLoader*> self_; // callAsync's way back: null once destroyed
+    std::array<std::uint32_t, ui::max_tracks> b_serial_{}; // the newest load into each track's B
 };
 
 } // namespace pun::app

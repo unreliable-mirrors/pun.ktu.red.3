@@ -27,7 +27,8 @@
 //                        nothing, lost, loading, analyzing, loaded, failed, drop, nosource) and
 //                        RECENT SOUNDS rows (not engine state)
 //   --demo-shape=<s>     debug: a generated sound published to the selected track in a SHAPE state (a, ab,
-//                        loop, pingpong, reverse, playheads, drag), playheads in the view state
+//                        loop, pingpong, reverse, playheads, drag, tape, struck; "-p<n>" shows the
+//                        controls' page n, e.g. ab-p2), playheads in the view state
 //   --snapshot=<file>    1.5 s after start, render the frame into a PNG
 //   --measure-frames=<s> 2 s after start, time the frame loop for s seconds repainting what
 //                        changed, then s seconds repainting everything; logged

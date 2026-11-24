@@ -147,3 +147,121 @@ TEST_CASE("shape ui: the wave, 40% outside S..E, dragging S / E / A moves the en
     CHECK_FALSE(shape.hasKeyboardFocus(true));
     window.removeFromDesktop();
 }
+
+TEST_CASE("shape ui: the controls drive the engine through a real window; MIDI learn picks a control; no focus",
+          "[ui][shape][desktop]")
+{
+    using pun::ui::ShapeCtl;
+    juce::ScopedJuceInitialiser_GUI juce_init;
+    constexpr double rate = 48000.0;
+    pun::engine::Engine engine;
+    engine.prepare(rate, 512);
+    pun::ui::ViewModel model(engine, [&](const pun::engine::Command& c) { return engine.push_command(c); });
+
+    std::vector<float> v(384000);
+    for (std::size_t i = 0; i < v.size(); ++i) {
+        v[i] = static_cast<float>(0.8 * std::sin(2.0 * 3.14159265358979 * 100.0 * static_cast<double>(i) / rate));
+    }
+    pun::engine::SamplerZone z;
+    z.source = pun::engine::Sample::make_mono(rate, v);
+    z.sample = z.source;
+    z.shape.mode = pun::engine::TimeMode::bars;
+    z.shape.bars = 4.0;
+    REQUIRE(model.publish_zone(0, z));
+
+    // 1920's SOUND block: every control on one page.
+    juce::Component window;
+    ShapeComponent shape(model);
+    shape.setSize(1440, 652);
+    window.setSize(1440, 652);
+    window.addAndMakeVisible(shape);
+    window.addToDesktop(0);
+    window.setVisible(true);
+    auto* peer = window.getPeer();
+    REQUIRE(peer != nullptr);
+
+    double now = 0.0;
+    const auto frame = [&] {
+        now += 20.0;
+        shape.tick(model.update(now), now);
+    };
+    frame();
+    REQUIRE(shape.controls().pages() == 1);
+
+    juce::int64 time = juce::Time::currentTimeMillis();
+    const auto mouse = [&](juce::Point<int> at, bool down) {
+        time += 20;
+        peer->handleMouseEvent(juce::MouseInputSource::InputSourceType::mouse, at.toFloat(),
+                               down ? juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier) : juce::ModifierKeys(),
+                               juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation,
+                               time);
+    };
+    const auto centre = [&](ShapeCtl c) {
+        auto* control = shape.controls().control(c);
+        REQUIRE(control != nullptr);
+        REQUIRE(control->isShowing());
+        CHECK_FALSE(control->getWantsKeyboardFocus());
+        return window.getLocalPoint(control, control->getLocalBounds().getCentre());
+    };
+    const auto tap = [&](ShapeCtl c) {
+        const auto at = centre(c);
+        mouse(at, true);
+        mouse(at, false);
+        frame();
+        frame();
+    };
+
+    // The loop on: the engine's zone loops (the last bar), P-P then plays.
+    tap(ShapeCtl::loop_on);
+    REQUIRE(engine.track_zone(0)->loop.on);
+    CHECK(engine.track_zone(0)->loop.start == 288000);
+    // Direction: FWD -> REV -> P-P.
+    tap(ShapeCtl::direction);
+    tap(ShapeCtl::direction);
+    CHECK(engine.track_zone(0)->direction == pun::engine::PlayDirection::ping_pong);
+    CHECK(shape.controls().states()[static_cast<std::size_t>(ShapeCtl::direction)].struck.empty());
+    // The filter on (LP), its cutoff dragged down.
+    tap(ShapeCtl::filter_type);
+    CHECK(engine.track_zone(0)->filter.type == pun::engine::FilterType::low_pass);
+    {
+        const auto from = centre(ShapeCtl::cutoff);
+        mouse(from, true);
+        for (int k = 1; k <= 10; ++k) {
+            mouse(from + juce::Point<int>(0, 10 * k), true);
+            frame();
+        }
+        mouse(from + juce::Point<int>(0, 100), false);
+        frame();
+    }
+    const double cutoff = engine.track_zone(0)->filter.cutoff_hz;
+    CHECK(cutoff < 2000.0);
+    CHECK(cutoff > 100.0);
+    // TIME to S: the snap is ZERO-X now (it follows the mode).
+    tap(ShapeCtl::time_mode);
+    CHECK(engine.track_zone(0)->shape.mode == pun::engine::TimeMode::seconds);
+    CHECK(shape.sounds()[0].snap == pun::engine::TrimSnap::zero_x);
+    // The tape on.
+    tap(ShapeCtl::tape_on);
+    CHECK(engine.track_zone(0)->tape.on);
+
+    // MIDI learn: a tap picks the control (and changes nothing).
+    pun::ui::LearnSession learn;
+    shape.set_learn(&learn);
+    learn.start();
+    frame();
+    tap(ShapeCtl::reso);
+    CHECK(learn.target() == "shape_reso");
+    CHECK(engine.track_zone(0)->filter.resonance == 0.0f);
+    // A learned CC (a value action) sets the knob from its value.
+    pun::engine::AppAction cc;
+    cc.name = "shape_reso";
+    cc.continuous = true;
+    cc.value = 0.5f;
+    shape.perform(cc);
+    frame();
+    CHECK(engine.track_zone(0)->filter.resonance == Approx(0.5f));
+    learn.stop();
+
+    CHECK_FALSE(shape.hasKeyboardFocus(true));
+    window.removeFromDesktop();
+}

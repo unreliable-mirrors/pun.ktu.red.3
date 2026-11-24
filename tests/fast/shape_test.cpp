@@ -10,6 +10,7 @@
 #include <pun/engine/engine.hpp>
 #include <pun/engine/trim_snap.hpp>
 #include <pun/ui/shape.hpp>
+#include <pun/ui/shape_controls.hpp>
 #include <pun/ui/view_model.hpp>
 
 #include <catch2/catch_approx.hpp>
@@ -161,38 +162,52 @@ TEST_CASE("shape: the peaks worker computes off the message thread, once per sou
 TEST_CASE("shape: the layout at 1280 and 1920, A alone and A/B stacked", "[ui][shape]")
 {
     using namespace pun::ui::shape;
-    // 1280: the 960 x 372 column (0105, 0108).
+    using pun::ui::shape_controls_height;
+    using pun::ui::min_target_px;
+    // 1280: the 960 x 372 column (0105, 0108). The controls (#83) take two
+    // of the rows they need while the wave keeps min_wave_h.
     const auto a = pun::ui::layout_shape(960, 372, false);
     CHECK(a.strip_count == 1);
     CHECK(a.header.y >= 0);
     CHECK(a.strips[0].top_tabs.y == header_h);
     CHECK(a.strips[0].top_tabs.h == tab);
     CHECK(a.strips[0].wave.y == header_h + tab);
-    CHECK(a.strips[0].wave.h == 372 - header_h - readout_h - 2 * tab - controls_min_h);
+    CHECK(a.control_rows == 2);
+    CHECK(a.strips[0].wave.h == min_wave_h);
     CHECK(a.strips[0].wave.w == 960 - 2 * pad);
     CHECK(a.strips[0].bottom_tabs.y == a.strips[0].wave.bottom());
     CHECK(a.readout.y == a.strips[0].bottom_tabs.bottom());
-    CHECK(a.controls.h >= controls_min_h - 4);
+    CHECK(a.controls.h >= shape_controls_height(2));
     CHECK(a.controls.bottom() <= 372);
 
+    // A/B at 1280: one row of 44 px targets; the waves shrink (34 px each).
     const auto ab = pun::ui::layout_shape(960, 372, true);
     CHECK(ab.strip_count == 2);
-    CHECK(ab.strips[0].wave.h == min_wave_h);
+    CHECK(ab.control_rows == 1);
+    CHECK(ab.strips[0].wave.h == min_wave_h_ab);
+    CHECK(ab.strips[1].wave.h == min_wave_h_ab);
     CHECK(ab.strips[1].top_tabs.y == ab.strips[0].bottom_tabs.bottom());
     CHECK(ab.readout.bottom() <= 372);
+    CHECK(ab.controls.h >= shape_controls_height(1));
+    CHECK(ab.controls.h - pun::ui::shape_ctl::top - pun::ui::shape_ctl::label_h >= min_target_px);
+    CHECK(ab.controls.bottom() <= 372);
 
-    // 1920: the 1440 x 652 column; the wave stops growing at max_wave_h.
+    // 1920: the 1440 x 652 column; the wave stops growing at max_wave_h and
+    // every control fits on one page (two rows).
     const auto big = pun::ui::layout_shape(1440, 652, false);
     CHECK(big.strips[0].wave.h == max_wave_h);
+    CHECK(big.control_rows == 2);
+    CHECK(pun::ui::shape_control_rows(1440 - 2 * pad) == 2);
     CHECK(big.controls.h > 200);
     const auto big_ab = pun::ui::layout_shape(1440, 652, true);
     CHECK(big_ab.strips[1].wave.h == big_ab.strips[0].wave.h);
     CHECK(big_ab.strips[0].wave.h > min_wave_h);
-    CHECK(big_ab.controls.h >= controls_min_h - 4);
+    CHECK(big_ab.control_rows == 2);
+    CHECK(big_ab.controls.h >= shape_controls_height(2));
 
     // A very short block: the controls give way, the waves keep 16 px.
     const auto tiny = pun::ui::layout_shape(960, 200, true);
-    CHECK(tiny.strips[0].wave.h >= 16);
+    CHECK(tiny.strips[0].wave.h >= floor_wave_h);
     CHECK(tiny.controls.h == 0);
 }
 

@@ -129,6 +129,8 @@ std::uint32_t ViewModel::update(double now_ms)
     // The selected track's zone (issue #82): a serial read every frame (no
     // lock); the zone is copied (the shaper's lock) only when it moved.
     dirty |= poll_shape();
+    // Issue #83: the keys of its sounds (two short locks of the shaper).
+    dirty |= poll_keys();
     if (overlay_) {
         overlay_(state_, now_ms);
         dirty |= dirty_tracks | dirty_meters;
@@ -311,12 +313,13 @@ std::uint32_t ViewModel::poll_take_length()
     return dirty_tracks;
 }
 
-bool ViewModel::press_stop(std::size_t track)
+bool ViewModel::press_stop(std::size_t track, engine::SoundSlot into)
 {
     if (track >= max_tracks || track >= engine_.track_count()) {
         return false;
     }
-    return send_(engine::Command::make_stop_take(static_cast<std::uint32_t>(track), 0, 0));
+    return send_(
+        engine::Command::make_stop_take(static_cast<std::uint32_t>(track), 0, static_cast<std::uint8_t>(into)));
 }
 
 engine::TakeLengthCheck ViewModel::set_take_length(std::size_t track, std::uint32_t bars)
@@ -359,6 +362,7 @@ bool ViewModel::publish_zone(std::size_t track, const engine::SamplerZone& zone)
         shape_.has_zone = true;
         shape_.serial = engine_.track_zone_serial(track);
         pending_dirty_ |= dirty_shape;
+        pending_dirty_ |= given_root();
     }
     state_.tracks[track].has_sound = zone.sample != nullptr || zone.source != nullptr;
     pending_dirty_ |= dirty_tracks;
@@ -377,7 +381,88 @@ std::uint32_t ViewModel::poll_shape()
     shape_.serial = serial;
     shape_.has_zone = zone.has_value();
     shape_.zone = zone ? std::move(*zone) : engine::SamplerZone{};
+    // A sound without a source (the engine's own test tone) never gets key
+    // events: its root is the zone's, as given (issue #83: the TRACKS cell
+    // and SHAPE showed TrackView's default, C3, for the tone's A3).
+    return dirty_shape | given_root();
+}
+
+std::uint32_t ViewModel::given_root()
+{
+    const auto& z = shape_.zone;
+    if (!shape_.has_zone || z.source != nullptr || z.sample == nullptr || shape_.track >= max_tracks) {
+        return dirty_none;
+    }
+    auto& t = state_.tracks[shape_.track];
+    t.root_note = z.root_key;
+    t.root_cents = static_cast<float>(-z.fine_tune_cents);
+    t.root_origin = engine::RootOrigin::given;
+    return dirty_tracks;
+}
+
+} // namespace pun::ui
+
+// ---------------------------------------------------------------------------
+// Issue #83: SHAPE's ROOT and B
+
+namespace pun::ui {
+
+std::optional<engine::SamplerZone> ViewModel::track_zone(std::size_t track) const
+{
+    return engine_.track_zone(track);
+}
+
+std::uint32_t ViewModel::poll_keys()
+{
+    std::array<ShapeKey, 2> keys{};
+    for (const auto sound : {engine::SoundSlot::a, engine::SoundSlot::b}) {
+        const auto k = engine_.key_status(state_.selected, sound);
+        auto& out = keys[static_cast<std::size_t>(sound)];
+        out.keyed = k.keyed;
+        out.analyzing = k.analyzing;
+        out.armed = k.set_root_armed;
+        out.origin = k.origin;
+        out.note = k.root_note;
+        out.cents = k.root_cents;
+    }
+    if (keys == shape_.keys) {
+        return dirty_none;
+    }
+    shape_.keys = keys;
     return dirty_shape;
+}
+
+bool ViewModel::nudge_root(std::size_t track, engine::SoundSlot sound, int semitones)
+{
+    if (track >= max_tracks || !engine_.nudge_root(track, semitones, sound)) {
+        return false;
+    }
+    pending_dirty_ |= poll_keys();
+    return true;
+}
+
+bool ViewModel::set_root_cents(std::size_t track, engine::SoundSlot sound, double cents)
+{
+    if (track >= max_tracks || !engine_.set_root_cents(track, cents, sound)) {
+        return false;
+    }
+    pending_dirty_ |= poll_keys();
+    return true;
+}
+
+void ViewModel::arm_set_root(engine::SoundSlot sound, bool armed)
+{
+    engine_.arm_set_root(armed, sound);
+    pending_dirty_ |= poll_keys();
+}
+
+bool ViewModel::clear_root(std::size_t track, engine::SoundSlot sound)
+{
+    if (track >= max_tracks || !engine_.clear_root(track, sound)) {
+        return false;
+    }
+    pending_dirty_ |= poll_keys();
+    return true;
 }
 
 } // namespace pun::ui

@@ -140,10 +140,15 @@ namespace shape {
 inline constexpr int pad = 10;           // the block's side margins
 inline constexpr int header_h = 32;      // SHAPE, the track, the snap, the root
 inline constexpr int tab = 44;           // S / E / L tabs: 44 px square (0025)
-inline constexpr int min_wave_h = 48;
+// The wave keeps at least this much before the controls take another row
+// (issue #83): A alone, and each of A and B. Under it the controls keep one
+// row of 44 px targets and the waves shrink (1280 with A/B: 34 px each).
+inline constexpr int min_wave_h = 88;
+inline constexpr int min_wave_h_ab = 34;
+inline constexpr int floor_wave_h = 16;  // never less (a very short block)
+inline constexpr int bottom_pad = 4;
 inline constexpr int max_wave_h = 220;
 inline constexpr int readout_h = 26;     // the values printed under the wave
-inline constexpr int controls_min_h = 96; // what #83's controls get at least, when there is room
 inline constexpr int loop_bar_h = 8;     // the loop region's solid bar under the wave
 inline constexpr int env_handle = 28;    // A / D / R drawn (0025)
 inline constexpr int env_grab = 44;      // and grabbed
@@ -162,11 +167,15 @@ struct ShapeLayout {
     std::array<WaveStripLayout, 2> strips{}; // A, B
     std::size_t strip_count = 1;
     Rect readout;
-    Rect controls; // #83's (may be empty)
+    Rect controls;    // the controls (issue #83, layout_shape_controls)
+    int control_rows = 0; // the rows of controls that fit
     friend bool operator==(const ShapeLayout&, const ShapeLayout&) = default;
 };
 
 // The SHAPE block at w x h (a 960 x 372 column at 1280, 0105 / 0108).
+// The controls take as many rows (of the rows they need, shape_control_rows)
+// as fit with the waves at min_wave_h (A alone) or min_wave_h_ab (each of A
+// and B), and always one; the waves get the rest, up to max_wave_h.
 [[nodiscard]] ShapeLayout layout_shape(int w, int h, bool has_b);
 
 // ---------------------------------------------------------------------------
@@ -292,8 +301,14 @@ struct ShapeDemo {
     engine::PlayDirection direction = engine::PlayDirection::forward;
     bool playheads = false;
     Handle drag = Handle::none; // shown as being dragged (with its snap)
+    // Issue #83: the controls' states.
+    bool tape = false;     // the tape on (RESUME), tape left on the playheads
+    bool filter = false;   // the filter on (LP)
+    int page = 0;          // the controls' page shown
 };
-// a, ab, loop, pingpong, reverse, playheads, drag.
+// a, ab, loop, pingpong, reverse, playheads, drag; issue #83: tape (loop,
+// tape on with tape left, the filter on), struck (P-P without the loop).
+// A suffix "-p<n>" shows the controls' page n (from 1): "ab-p3".
 [[nodiscard]] std::optional<ShapeDemo> parse_shape_demo(std::string_view name);
 // A zone with generated sounds (A: 4 bars at 120 BPM of drum-like hits and
 // a tone, trimmed a little at both ends; B: a slower pad, trimmed more):

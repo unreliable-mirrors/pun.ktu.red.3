@@ -48,41 +48,65 @@ void SoundLoader::detach()
     recent_ = nullptr;
 }
 
-platform::RecentSounds::LoadDone SoundLoader::deliver(std::size_t track, std::uint32_t serial)
+platform::RecentSounds::LoadDone SoundLoader::deliver(std::size_t track, std::uint32_t serial, engine::SoundSlot into)
 {
     // Runs on the RECENT SOUNDS thread: hands the result to the message thread.
-    return [self = self_, track, serial](const platform::LoadedSound& sound) {
-        juce::MessageManager::callAsync([self, track, serial, sound] {
+    return [self = self_, track, serial, into](const platform::LoadedSound& sound) {
+        juce::MessageManager::callAsync([self, track, serial, sound, into] {
             if (*self != nullptr) {
-                (*self)->loaded(track, serial, sound, message_now_ms());
+                (*self)->loaded(track, serial, sound, message_now_ms(), into);
             }
         });
     };
 }
 
-bool SoundLoader::load_recent(const platform::RecentSound& entry, std::size_t track, double now_ms)
+bool SoundLoader::load_recent(const platform::RecentSound& entry, std::size_t track, double now_ms,
+                              engine::SoundSlot into)
 {
     if (!attached() || track >= ui::max_tracks) {
         return false;
+    }
+    if (into == engine::SoundSlot::b) {
+        // Into B (issue #83): the track has a sound, so no SOUND IN; the
+        // message slot says it.
+        if (post_message) {
+            post_message("LOADING " + entry.name + " INTO B", ui::MessageKind::info);
+        }
+        recent_->load(entry, engine_->sample_rate(), deliver(track, ++b_serial_[track], into));
+        return true;
     }
     const auto serial = sound_in_.load_started(track, ui::LoadOrigin::recent, entry.name, now_ms);
-    recent_->load(entry, engine_->sample_rate(), deliver(track, serial));
+    recent_->load(entry, engine_->sample_rate(), deliver(track, serial, into));
     return true;
 }
 
-bool SoundLoader::load_file(const std::filesystem::path& path, std::size_t track, double now_ms)
+bool SoundLoader::load_file(const std::filesystem::path& path, std::size_t track, double now_ms,
+                            engine::SoundSlot into)
 {
     if (!attached() || track >= ui::max_tracks) {
         return false;
     }
-    const auto serial = sound_in_.load_started(track, ui::LoadOrigin::file, upper(path.filename().string()), now_ms);
+    std::uint32_t serial = 0;
+    if (into == engine::SoundSlot::b) {
+        if (post_message) {
+            post_message("LOADING " + upper(path.filename().string()) + " INTO B", ui::MessageKind::info);
+        }
+        serial = ++b_serial_[track];
+    } else {
+        serial = sound_in_.load_started(track, ui::LoadOrigin::file, upper(path.filename().string()), now_ms);
+    }
     recent_->load_file(path, engine_->sample_rate(), engine_->tempo_bpm(), engine_->beats_per_bar(),
-                       deliver(track, serial));
+                       deliver(track, serial, into));
     return true;
 }
 
-void SoundLoader::loaded(std::size_t track, std::uint32_t serial, const platform::LoadedSound& sound, double now_ms)
+void SoundLoader::loaded(std::size_t track, std::uint32_t serial, const platform::LoadedSound& sound, double now_ms,
+                         engine::SoundSlot into)
 {
+    if (into == engine::SoundSlot::b) {
+        loaded_into_b(track, serial, sound);
+        return;
+    }
     if (engine_ == nullptr || !sound_in_.current(track, serial)) {
         return; // detached, or a newer load or a take on that track since
     }
@@ -115,6 +139,38 @@ void SoundLoader::loaded(std::size_t track, std::uint32_t serial, const platform
     info.converted = sound.resampled;
     info.file_rate = sound.file_rate;
     sound_in_.load_done(track, serial, std::move(info), model_.state(), now_ms);
+}
+
+} // namespace pun::app
+
+namespace pun::app {
+
+void SoundLoader::loaded_into_b(std::size_t track, std::uint32_t serial, const platform::LoadedSound& sound)
+{
+    if (engine_ == nullptr || track >= ui::max_tracks || serial != b_serial_[track]) {
+        return; // detached, or a newer load into that B since
+    }
+    if (!sound.ok) {
+        if (post_message) {
+            post_message("LOAD INTO B FAILED: " + upper(sound.error), ui::MessageKind::failure);
+        }
+        return;
+    }
+    // A take keeps a root set by hand (0045), in B as in A.
+    (void)platform::expect_reloaded_take(*engine_, library_, sound);
+    // B is the loaded sound; the rest of the zone (A, the envelope, the
+    // direction...) stays as the track has it.
+    engine::SamplerZone zone = model_.track_zone(track).value_or(engine::SamplerZone{});
+    sound.apply_to(zone, engine::SoundSlot::b);
+    if (!model_.publish_zone(track, zone)) {
+        if (post_message) {
+            post_message("LOAD INTO B FAILED: NO SUCH TRACK", ui::MessageKind::failure);
+        }
+        return;
+    }
+    if (post_message) {
+        post_message(sound.name + " LOADED INTO B", ui::MessageKind::info);
+    }
 }
 
 } // namespace pun::app

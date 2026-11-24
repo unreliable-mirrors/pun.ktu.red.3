@@ -85,6 +85,10 @@ struct Action {
 
     // app (issue #79): the name of the app action (e.g. "play", "tap").
     std::string app;
+    // app (issue #83): a value action. An axis (a CC) reports its value
+    // every time it moves (AppAction::continuous), not press / release
+    // edges, for the app to set a continuous parameter (a knob, a handle).
+    bool app_value = false;
 
     friend bool operator==(const Action&, const Action&) = default;
 };
@@ -112,15 +116,21 @@ struct Mapping {
 [[nodiscard]] Action scene_action(int scene);
 [[nodiscard]] Action panic_action(bool hold = false, int presses = 1);
 [[nodiscard]] Action app_action(std::string name);
+// Issue #83: an app value action (see Action::app_value).
+[[nodiscard]] Action app_value_action(std::string name);
 
 // An app action's edge (issue #79): a bound control went down or up. A press
 // or an axis rising to 0.5 or more is a press; a release or an axis falling
 // below 0.5 is a release. The app does what the name says (the engine has
 // no idea what "tap" means); MIDI learn binds app actions to controls.
+// A value action (issue #83): `continuous`, with the axis value (0-1) every
+// time it moves; `pressed` is true.
 struct AppAction {
     std::string name;
     bool pressed = true;
     double time = 0.0; // the event's timestamp
+    float value = 0.0f;      // issue #83: the axis value of a value action
+    bool continuous = false; // issue #83: a value action's move, not an edge
 };
 
 // A double press: the second press within this many seconds of the first.

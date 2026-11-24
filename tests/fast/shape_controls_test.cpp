@@ -1,0 +1,475 @@
+// SHAPE's controls (issue #83), the plain part: the layout (44 px targets,
+// pages when the rows do not fit: 1280 with A/B), what each control shows
+// for a zone (the engine's test tone: no source, its root given), the edits
+// (TIME's modes keep the sound and the snap follows them; BARS whole, SHIFT
+// halves; P-P struck without the loop; the loop on the last bar; envelope,
+// tape, filter, A/B), the header's root (the zone's, not a default), tape
+// left, MIDI learn names and value actions; and end to end with an engine:
+// the keys polled, ROOT - / + and Fine by hand, STOP INTO B, an edit
+// published.
+
+#include <pun/engine/engine.hpp>
+#include <pun/engine/trim_snap.hpp>
+#include <pun/platform/test_tone.hpp>
+#include <pun/ui/shape.hpp>
+#include <pun/ui/shape_controls.hpp>
+#include <pun/ui/top_bar.hpp>
+#include <pun/ui/view_model.hpp>
+
+#include <catch2/catch_approx.hpp>
+#include <catch2/catch_test_macros.hpp>
+
+#include <cmath>
+#include <vector>
+
+using Catch::Approx;
+using pun::engine::Engine;
+using pun::engine::EngineConfig;
+using pun::engine::Sample;
+using pun::engine::SamplerZone;
+using pun::engine::SoundSlot;
+using pun::engine::TimeMode;
+using pun::engine::TrimSnap;
+using pun::ui::ShapeCtl;
+
+namespace {
+
+constexpr double rate = 48000.0;
+
+std::shared_ptr<const Sample> sine(std::int64_t frames, double hz)
+{
+    std::vector<float> v(static_cast<std::size_t>(frames));
+    for (std::int64_t i = 0; i < frames; ++i) {
+        v[static_cast<std::size_t>(i)] = static_cast<float>(0.5 * std::sin(2.0 * 3.14159265358979 * hz * i / rate));
+    }
+    return Sample::make_mono(rate, v);
+}
+
+// A 4-bar take at 120 BPM (8 s), shaped in BARS.
+SamplerZone take_zone()
+{
+    SamplerZone z;
+    z.source = sine(384000, 220.0);
+    z.sample = z.source;
+    z.shape.mode = TimeMode::bars;
+    z.shape.bars = 4.0;
+    z.shape.tempo_bpm = 120.0;
+    return z;
+}
+
+pun::ui::ShapeKeys keyed(std::uint8_t note, double cents, pun::engine::RootOrigin origin)
+{
+    pun::ui::ShapeKeys k{};
+    k[0].keyed = true;
+    k[0].note = note;
+    k[0].cents = cents;
+    k[0].origin = origin;
+    return k;
+}
+
+const pun::ui::ShapeCtlState& at(const pun::ui::ShapeCtlStates& s, ShapeCtl c)
+{
+    return s[static_cast<std::size_t>(c)];
+}
+
+bool overlaps(const pun::ui::Rect& a, const pun::ui::Rect& b)
+{
+    return a.x < b.right() && b.x < a.right() && a.y < b.bottom() && b.y < a.bottom();
+}
+
+// Every control of every page: inside the area, 44 px targets, no overlap;
+// each shown on exactly one page.
+void check_pages(const pun::ui::Rect& area)
+{
+    const auto first = pun::ui::layout_shape_controls(area, 0);
+    std::array<int, pun::ui::shape_ctl_count> seen{};
+    for (int p = 0; p < first.pages; ++p) {
+        const auto l = pun::ui::layout_shape_controls(area, p);
+        CHECK(l.page == p);
+        CHECK(l.rows >= 1);
+        for (std::size_t i = 0; i < pun::ui::shape_ctl_count; ++i) {
+            if (!l.shown[i]) {
+                continue;
+            }
+            ++seen[i];
+            const auto& r = l.rects[i];
+            INFO("control " << i << " page " << p);
+            CHECK(r.h - pun::ui::shape_ctl::label_h >= pun::ui::min_target_px);
+            CHECK(r.w >= pun::ui::min_target_px);
+            CHECK(r.x >= area.x);
+            CHECK(r.y >= area.y);
+            CHECK(r.bottom() <= area.bottom());
+            CHECK(r.right() <= area.right());
+            if (l.pages > 1) {
+                CHECK_FALSE(overlaps(r, l.page_button));
+            }
+            for (std::size_t j = i + 1; j < pun::ui::shape_ctl_count; ++j) {
+                if (l.shown[j]) {
+                    CHECK_FALSE(overlaps(r, l.rects[j]));
+                }
+            }
+        }
+        if (l.pages > 1) {
+            CHECK(l.page_button.h - pun::ui::shape_ctl::label_h >= pun::ui::min_target_px);
+            CHECK(l.page_button.right() <= area.right());
+        }
+    }
+    for (std::size_t i = 0; i < pun::ui::shape_ctl_count; ++i) {
+        CHECK(seen[i] == 1);
+    }
+}
+
+} // namespace
+
+TEST_CASE("shape controls: 44 px targets at 1280 and 1920, A alone and A/B; pages when rows do not fit",
+          "[ui][shape]")
+{
+    for (const bool b : {false, true}) {
+        for (const auto [w, h] : {std::pair{960, 372}, std::pair{1440, 652}}) {
+            const auto shape = pun::ui::layout_shape(w, h, b);
+            INFO("width " << w << " B " << b);
+            check_pages(shape.controls);
+        }
+    }
+    // 1920: everything on one page, two rows.
+    const auto big = pun::ui::layout_shape_controls(pun::ui::layout_shape(1440, 652, true).controls, 0);
+    CHECK(big.pages == 1);
+    CHECK(big.rows == 2);
+    CHECK(big.page_button.empty());
+    // 1280 A alone: two rows a page; with A/B one row a page (the waves at 34 px).
+    const auto a = pun::ui::layout_shape_controls(pun::ui::layout_shape(960, 372, false).controls, 0);
+    CHECK(a.rows == 2);
+    CHECK(a.pages == 2);
+    CHECK_FALSE(a.page_button.empty());
+    const auto ab = pun::ui::layout_shape_controls(pun::ui::layout_shape(960, 372, true).controls, 0);
+    CHECK(ab.rows == 1);
+    CHECK(ab.pages >= 3);
+    // A page past the last is the last.
+    CHECK(pun::ui::layout_shape_controls(pun::ui::layout_shape(960, 372, true).controls, 99).page == ab.pages - 1);
+}
+
+TEST_CASE("shape controls: the test tone (no source) shows its own root, given; TIME and ROOT unavailable",
+          "[ui][shape]")
+{
+    // The engine's own test tone: a sample without a source, root 69 (A3, C3 = 60).
+    const auto snapshot = pun::platform::make_test_tone_snapshot();
+    const SamplerZone& z = snapshot->zone;
+    REQUIRE(z.root_key == 69);
+    const pun::ui::ShapeKeys none{};
+    CHECK(pun::ui::shape_root_text(z, none, SoundSlot::a) == "ROOT A3 +00 CT (GIVEN)");
+    const auto s = pun::ui::shape_ctl_states(z, none, {});
+    CHECK(at(s, ShapeCtl::time_mode).reason == "NO SOURCE");
+    CHECK(at(s, ShapeCtl::time_value).reason == "NO SOURCE");
+    CHECK(at(s, ShapeCtl::root_down).reason == "GIVEN");
+    CHECK(at(s, ShapeCtl::set_root).reason == "GIVEN");
+    CHECK(at(s, ShapeCtl::sound).reason == "NO B");
+    CHECK(at(s, ShapeCtl::balance).reason == "NO B");
+    CHECK(at(s, ShapeCtl::stop_into_b).reason.empty());
+    CHECK(at(s, ShapeCtl::direction).struck.empty());
+    // A fine tune shows as the sound's cents above the root.
+    SamplerZone tuned = z;
+    tuned.fine_tune_cents = -6.0;
+    CHECK(pun::ui::shape_root_text(tuned, none, SoundSlot::a) == "ROOT A3 +06 CT (GIVEN)");
+    // No sound: no root.
+    CHECK(pun::ui::shape_root_text(SamplerZone{}, none, SoundSlot::a).empty());
+    // A keyed sound: the engine's root; with B, the sound named.
+    auto t = take_zone();
+    CHECK(pun::ui::shape_root_text(t, keyed(62, 6.0, pun::engine::RootOrigin::detected), SoundSlot::a) ==
+          "ROOT D3 +06 CT (DETECTED)");
+    t.b.source = sine(48000, 330.0);
+    t.b.sample = t.b.source;
+    auto keys = keyed(62, -12.0, pun::engine::RootOrigin::by_hand);
+    keys[1].keyed = true;
+    keys[1].note = 64;
+    keys[1].origin = pun::engine::RootOrigin::unknown;
+    CHECK(pun::ui::shape_root_text(t, keys, SoundSlot::a) == "A ROOT D3 -12 CT (BY HAND)");
+    CHECK(pun::ui::shape_root_text(t, keys, SoundSlot::b) == "B ROOT UNKNOWN: PLAYS ON E3");
+}
+
+TEST_CASE("shape controls: TIME as SPEED, BARS or S keeps the sound; the snap follows the mode; BARS whole",
+          "[ui][shape]")
+{
+    pun::ui::ShapeCtlContext c;
+    c.tempo_bpm = 120.0;
+    auto z = take_zone(); // 4 bars at 120: speed 1, 8 s
+    CHECK(pun::ui::sound_snap(z.shape) == TrimSnap::bar);
+    auto s = pun::ui::shape_ctl_states(z, {}, c);
+    CHECK(at(s, ShapeCtl::time_mode).index == 1);
+    CHECK(at(s, ShapeCtl::time_value).value == Approx(4.0));
+    CHECK(at(s, ShapeCtl::time_readout).text == "SPEED 1.000 X\n8.00 S  4.00 BARS\nPITCH +0.00 ST");
+
+    // To S: the same 8 s, and the snap is ZERO-X (0111: it follows the mode).
+    z = pun::ui::set_shape_choice(z, ShapeCtl::time_mode, 2, c);
+    CHECK(z.shape.mode == TimeMode::seconds);
+    CHECK(z.shape.seconds == Approx(8.0));
+    CHECK(pun::engine::read_shape(*z.source, z.shape).speed == Approx(1.0));
+    CHECK(pun::ui::shape_sound(z, SoundSlot::a).snap == TrimSnap::zero_x);
+    // Seconds: 4 s plays it twice as fast, an octave up.
+    z = pun::ui::set_shape_value(z, ShapeCtl::time_value, 4.0f, c);
+    const auto r = pun::engine::read_shape(*z.source, z.shape);
+    CHECK(r.speed == Approx(2.0));
+    CHECK(r.semitones == Approx(12.0));
+    s = pun::ui::shape_ctl_states(z, {}, c);
+    CHECK(at(s, ShapeCtl::time_readout).text == "SPEED 2.000 X\n4.00 S  2.00 BARS\nPITCH +12.00 ST");
+
+    // To SPEED: still x2, BAR snap again.
+    z = pun::ui::set_shape_choice(z, ShapeCtl::time_mode, 0, c);
+    CHECK(z.shape.mode == TimeMode::speed);
+    CHECK(z.shape.speed == Approx(2.0));
+    CHECK(pun::ui::shape_sound(z, SoundSlot::a).snap == TrimSnap::bar);
+    z = pun::ui::set_shape_value(z, ShapeCtl::time_value, 1.5f, c);
+    CHECK(pun::engine::read_shape(*z.source, z.shape).semitones == Approx(7.02).margin(0.01));
+
+    // To BARS at the song's tempo now (100 BPM): the same duration in bars.
+    c.tempo_bpm = 100.0;
+    z = pun::ui::set_shape_choice(z, ShapeCtl::time_mode, 1, c);
+    CHECK(z.shape.tempo_bpm == 100.0);
+    CHECK(pun::engine::read_shape(*z.source, z.shape).speed == Approx(1.5));
+    // Bars step whole; SHIFT halves (0026).
+    z = pun::ui::set_shape_value(z, ShapeCtl::time_value, 2.7f, c);
+    CHECK(z.shape.bars == 3.0);
+    c.fine = true;
+    z = pun::ui::set_shape_value(z, ShapeCtl::time_value, 2.7f, c);
+    CHECK(z.shape.bars == 2.5);
+    z = pun::ui::set_shape_value(z, ShapeCtl::time_value, 0.1f, c);
+    CHECK(z.shape.bars == 0.5);
+
+    // The test tone has no source: TIME changes nothing.
+    const auto tone = pun::platform::make_test_tone_snapshot()->zone;
+    CHECK(pun::ui::set_shape_value(tone, ShapeCtl::time_value, 2.0f, c).shape == tone.shape);
+    // The knob's range follows the mode.
+    CHECK(pun::ui::shape_ctl_value_spec(ShapeCtl::time_value, TimeMode::speed).unit == "X");
+    CHECK(pun::ui::shape_ctl_value_spec(ShapeCtl::time_value, TimeMode::seconds).unit == "S");
+    CHECK(pun::ui::time_label(TimeMode::bars) == "Bars");
+}
+
+TEST_CASE("shape controls: direction, P-P struck without the loop; the loop on the last bar, X-Fade", "[ui][shape]")
+{
+    const pun::ui::ShapeCtlContext c;
+    auto z = take_zone();
+    z = pun::ui::set_shape_choice(z, ShapeCtl::direction, 2, c);
+    CHECK(z.direction == pun::engine::PlayDirection::ping_pong);
+    auto s = pun::ui::shape_ctl_states(z, {}, c);
+    CHECK(at(s, ShapeCtl::direction).index == 2);
+    CHECK(at(s, ShapeCtl::direction).struck == "P-P NEEDS LOOP");
+    CHECK(at(s, ShapeCtl::direction).reason.empty()); // still tappable
+    CHECK(at(s, ShapeCtl::crossfade).dim);
+
+    // The loop on: the last bar of S..E (bar 4), on the BAR snap.
+    z = pun::ui::set_shape_on(z, ShapeCtl::loop_on, true, c);
+    CHECK(z.loop.on);
+    CHECK(z.loop.start == 288000);
+    s = pun::ui::shape_ctl_states(z, {}, c);
+    CHECK(at(s, ShapeCtl::direction).struck.empty());
+    CHECK(at(s, ShapeCtl::loop_on).on);
+    // Off and on again: the same points.
+    z.loop.start = 200000;
+    z = pun::ui::set_shape_on(z, ShapeCtl::loop_on, false, c);
+    z = pun::ui::set_shape_on(z, ShapeCtl::loop_on, true, c);
+    CHECK(z.loop.start == 200000);
+    z = pun::ui::set_shape_value(z, ShapeCtl::crossfade, 250.0f, c);
+    CHECK(z.loop.crossfade_ms == 250.0);
+    CHECK(pun::ui::set_shape_choice(z, ShapeCtl::direction, 1, c).direction == pun::engine::PlayDirection::reverse);
+}
+
+TEST_CASE("shape controls: envelope, tape, filter and A/B edit the zone; tape left per note", "[ui][shape]")
+{
+    pun::ui::ShapeCtlContext c;
+    auto z = take_zone();
+    z = pun::ui::set_shape_value(z, ShapeCtl::attack, 0.5f, c);
+    z = pun::ui::set_shape_value(z, ShapeCtl::decay, 0.001f, c); // the minimum is 0
+    z = pun::ui::set_shape_value(z, ShapeCtl::sustain, 0.6f, c);
+    z = pun::ui::set_shape_value(z, ShapeCtl::release, 2.0f, c);
+    CHECK(z.amp.attack_seconds == Approx(0.5));
+    CHECK(z.amp.decay_seconds == 0.0);
+    CHECK(z.amp.sustain_level == Approx(0.6f));
+    CHECK(z.amp.release_seconds == Approx(2.0));
+
+    auto s = pun::ui::shape_ctl_states(z, {}, c);
+    CHECK(at(s, ShapeCtl::tape_length).dim);
+    CHECK(at(s, ShapeCtl::tape_left).text == "TAPE OFF");
+    z = pun::ui::set_shape_on(z, ShapeCtl::tape_on, true, c);
+    z = pun::ui::set_shape_value(z, ShapeCtl::tape_length, 4.0f, c);
+    z = pun::ui::set_shape_value(z, ShapeCtl::tape_rewind, 0.01f, c); // the minimum: at once
+    z = pun::ui::set_shape_choice(z, ShapeCtl::tape_mode, 1, c);
+    CHECK(z.tape.on);
+    CHECK(z.tape.length_seconds == Approx(4.0));
+    CHECK(z.tape.rewind_seconds == 0.0);
+    CHECK(z.tape.mode == pun::engine::TapeMode::resume);
+    pun::ui::Playhead h;
+    h.note = 60;
+    h.tape_left_ms = 1000;
+    pun::ui::Playhead off = h;
+    off.tape_left_ms = pun::engine::VoicePositionEvent::no_tape;
+    const auto left = pun::ui::tape_left({h, off}, z.tape);
+    REQUIRE(left.size() == 1);
+    CHECK(left[0].note == "C3");
+    CHECK(left[0].fraction == Approx(0.25f));
+    s = pun::ui::shape_ctl_states(z, {}, c, {h});
+    CHECK(at(s, ShapeCtl::tape_left).text == "C3 25\n");
+    CHECK_FALSE(at(s, ShapeCtl::tape_length).dim);
+
+    CHECK(at(s, ShapeCtl::cutoff).dim);
+    z = pun::ui::set_shape_choice(z, ShapeCtl::filter_type, 1, c);
+    z = pun::ui::set_shape_value(z, ShapeCtl::cutoff, 800.0f, c);
+    z = pun::ui::set_shape_value(z, ShapeCtl::reso, 0.4f, c);
+    z = pun::ui::set_shape_value(z, ShapeCtl::filter_env, -3.0f, c);
+    CHECK(z.filter.type == pun::engine::FilterType::low_pass);
+    CHECK(z.filter.cutoff_hz == Approx(800.0));
+    CHECK(z.filter.resonance == Approx(0.4f));
+    CHECK(z.filter.env_octaves == Approx(-3.0));
+    CHECK_FALSE(at(pun::ui::shape_ctl_states(z, {}, c), ShapeCtl::cutoff).dim);
+
+    // A/B: B's own S..E, loop and time through the sound choice (0029).
+    z.b.source = sine(96000, 330.0);
+    z.b.sample = z.b.source;
+    z.b.shape.mode = TimeMode::seconds;
+    z.b.shape.seconds = 2.0;
+    z = pun::ui::set_shape_value(z, ShapeCtl::balance, 0.8f, c);
+    z = pun::ui::set_shape_value(z, ShapeCtl::b_offset, -7.4f, c);
+    CHECK(z.balance == Approx(0.8f));
+    CHECK(z.b_offset_semitones == -7);
+    c.target = SoundSlot::b;
+    s = pun::ui::shape_ctl_states(z, {}, c);
+    CHECK(at(s, ShapeCtl::sound).index == 1);
+    CHECK(at(s, ShapeCtl::sound).reason.empty());
+    CHECK(at(s, ShapeCtl::time_mode).index == 2);
+    z = pun::ui::set_shape_value(z, ShapeCtl::time_value, 1.0f, c);
+    CHECK(z.b.shape.seconds == Approx(1.0));
+    CHECK(z.shape.mode == TimeMode::bars); // A untouched
+    z = pun::ui::set_shape_on(z, ShapeCtl::loop_on, true, c);
+    CHECK(z.b.loop.on);
+    CHECK_FALSE(z.loop.on);
+}
+
+TEST_CASE("shape controls: MIDI learn names, value actions for knobs and handles", "[ui][shape]")
+{
+    using pun::ui::Handle;
+    CHECK(pun::ui::shape_action_name(ShapeCtl::cutoff) == "shape_cutoff");
+    CHECK(pun::ui::shape_handle_action_name(Handle::start, SoundSlot::b) == "shape_b_start");
+    CHECK(pun::ui::shape_handle_action_name(Handle::attack, SoundSlot::a) == "shape_attack");
+    for (std::size_t i = 0; i < pun::ui::shape_ctl_count; ++i) {
+        const auto ctl = static_cast<ShapeCtl>(i);
+        if (pun::ui::shape_ctl_spec(ctl).kind == pun::ui::CtlKind::display) {
+            CHECK_FALSE(pun::ui::parse_shape_action(pun::ui::shape_action_name(ctl)));
+            continue;
+        }
+        const auto a = pun::ui::parse_shape_action(pun::ui::shape_action_name(ctl));
+        REQUIRE(a.has_value());
+        CHECK(a->ctl == ctl);
+    }
+    const auto h = pun::ui::parse_shape_action("shape_a_loop_end");
+    REQUIRE(h.has_value());
+    CHECK(h->handle == Handle::loop_end);
+    CHECK(h->slot == SoundSlot::a);
+    CHECK(pun::ui::parse_shape_action("shape_page")->page);
+    CHECK_FALSE(pun::ui::parse_shape_action("sound_stop"));
+    CHECK(pun::ui::is_shape_value_action("shape_cutoff"));
+    CHECK(pun::ui::is_shape_value_action("shape_balance"));
+    CHECK(pun::ui::is_shape_value_action("shape_b_end"));
+    CHECK_FALSE(pun::ui::is_shape_value_action("shape_loop"));
+    CHECK_FALSE(pun::ui::is_shape_value_action("shape_filter"));
+    CHECK_FALSE(pun::ui::is_shape_value_action("shape_page"));
+    CHECK_FALSE(pun::ui::is_shape_value_action("play"));
+
+    // A learned value binding is a value action in the mapping.
+    const auto m = pun::ui::learn_binding(pun::engine::default_mapping(), "midi:ch1:cc:74", "shape_cutoff", true);
+    CHECK(m.bindings[0].action.app_value);
+    CHECK_FALSE(pun::ui::learn_binding(m, "midi:ch1:cc:75", "shape_loop").bindings[0].action.app_value);
+
+    // A handle from a CC: across the whole sound, on its snap (BAR).
+    const auto z = pun::ui::set_shape_handle(take_zone(), Handle::end, SoundSlot::a, 0.74f);
+    CHECK(z.shape.end == 288000);
+    const auto s = pun::ui::set_shape_handle(take_zone(), Handle::start, SoundSlot::a, 0.0f);
+    CHECK(s.shape.start == 0);
+
+    // The demo states: a page suffix, the tape and P-P struck.
+    const auto d = pun::ui::parse_shape_demo("ab-p3");
+    REQUIRE(d.has_value());
+    CHECK(d->b);
+    CHECK(d->page == 2);
+    const auto tape = pun::ui::demo_shape_zone(*pun::ui::parse_shape_demo("tape"), rate);
+    CHECK(tape.tape.on);
+    CHECK(tape.filter.type == pun::engine::FilterType::low_pass);
+    const auto struck = pun::ui::demo_shape_zone(*pun::ui::parse_shape_demo("struck"), rate);
+    CHECK(at(pun::ui::shape_ctl_states(struck, {}, {}), ShapeCtl::direction).struck == "P-P NEEDS LOOP");
+    CHECK_FALSE(pun::ui::parse_shape_demo("a-px"));
+}
+
+TEST_CASE("shape controls: end to end, the keys polled; ROOT by hand, Fine, SET ROOT, STOP INTO B", "[ui][shape]")
+{
+    EngineConfig config;
+    config.sound_shaper.background = false;
+    config.key_analyzer.background = false;
+    Engine engine(config);
+    constexpr std::uint32_t block = 480;
+    engine.prepare(rate, block);
+    std::vector<pun::engine::Command> sent;
+    pun::ui::ViewModel model(engine, [&](const pun::engine::Command& c) {
+        sent.push_back(c);
+        return engine.push_command(c);
+    });
+    std::vector<float> l(block), r(block);
+    float* out[] = {l.data(), r.data()};
+    double now = 0.0;
+    const auto frame = [&] {
+        engine.render(nullptr, 0, out, 2, block);
+        now += 10.0;
+        return model.update(now);
+    };
+
+    // The test tone (no source): no key; the header shows its own root.
+    REQUIRE(model.publish_zone(0, pun::platform::make_test_tone_snapshot()->zone));
+    (void)frame();
+    CHECK_FALSE(model.shape().keys[0].keyed);
+    CHECK(pun::ui::shape_root_text(model.shape().zone, model.shape().keys, SoundSlot::a) == "ROOT A3 +00 CT (GIVEN)");
+    CHECK_FALSE(model.nudge_root(0, SoundSlot::a, 1)); // nothing to set
+    // The TRACKS cell's root too (it read TrackView's default, C3).
+    CHECK(model.state().tracks[0].root_note == 69);
+    CHECK(model.state().tracks[0].root_origin == pun::engine::RootOrigin::given);
+
+    // A sine at 220 Hz (A2 = 57 with C3 = 60): its key is found.
+    REQUIRE(model.publish_zone(0, take_zone()));
+    while (engine.render_shape_next() || engine.analyze_key_next()) {
+    }
+    CHECK((frame() & pun::ui::dirty_shape) != 0);
+    REQUIRE(model.shape().keys[0].keyed);
+    CHECK(model.shape().keys[0].note == 57);
+    CHECK(model.shape().keys[0].origin == pun::engine::RootOrigin::detected);
+
+    // + by hand: a semitone up, shown at once.
+    REQUIRE(model.nudge_root(0, SoundSlot::a, 1));
+    CHECK(model.shape().keys[0].note == 58);
+    CHECK(model.shape().keys[0].origin == pun::engine::RootOrigin::by_hand);
+    REQUIRE(model.set_root_cents(0, SoundSlot::a, 20.0));
+    CHECK(model.shape().keys[0].cents == Approx(20.0));
+    CHECK(pun::ui::shape_root_text(model.shape().zone, model.shape().keys, SoundSlot::a) ==
+          "ROOT A#2 +20 CT (BY HAND)");
+    REQUIRE(model.clear_root(0, SoundSlot::a));
+    CHECK(model.shape().keys[0].note == 57);
+
+    // SET ROOT armed for A, shown as armed; the next note sets it.
+    model.arm_set_root(SoundSlot::a, true);
+    CHECK(model.shape().keys[0].armed);
+    CHECK(at(pun::ui::shape_ctl_states(model.shape().zone, model.shape().keys, {}), ShapeCtl::set_root).text ==
+          "PLAY A KEY");
+    REQUIRE(engine.push_command(pun::engine::Command::make_note_on(64, 1.0f, 0, 0)));
+    (void)frame();
+    (void)engine.apply_pending_root();
+    (void)frame();
+    CHECK_FALSE(model.shape().keys[0].armed);
+    CHECK(model.shape().keys[0].note == 64);
+
+    // STOP INTO B: a stop_take command into B.
+    sent.clear();
+    REQUIRE(model.press_stop(0, SoundSlot::b));
+    REQUIRE(sent.size() == 1);
+    CHECK(sent[0].type == pun::engine::CommandType::stop_take);
+
+    // A filter edit published: the engine's zone has it.
+    const auto edited = pun::ui::set_shape_choice(model.shape().zone, ShapeCtl::filter_type, 2, {});
+    REQUIRE(model.publish_zone(0, edited));
+    CHECK(engine.track_zone(0)->filter.type == pun::engine::FilterType::high_pass);
+    CHECK(model.track_zone(0)->filter.type == pun::engine::FilterType::high_pass);
+    CHECK_FALSE(model.track_zone(16).has_value());
+}

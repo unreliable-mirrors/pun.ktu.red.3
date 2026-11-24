@@ -57,6 +57,13 @@ Action app_action(std::string name)
     return a;
 }
 
+Action app_value_action(std::string name)
+{
+    Action a = app_action(std::move(name));
+    a.app_value = true;
+    return a;
+}
+
 Mapping default_mapping()
 {
     Mapping m;
@@ -175,7 +182,12 @@ void InputMapper::handle(const ControlEvent& event, std::vector<Command>& out, s
     const Action& action = binding->action;
     switch (action.type) {
     case ActionType::app:
-        if (event.type == ControlEventType::press) {
+        if (action.app_value && event.type == ControlEventType::axis) {
+            // A value action (issue #83): every move, with its value.
+            if (app != nullptr) {
+                app->push_back({action.app, true, event.time, event.value, true});
+            }
+        } else if (event.type == ControlEventType::press) {
             app_edge(event, action, true, app);
         } else if (event.type == ControlEventType::axis) {
             app_edge(event, action, event.value >= 0.5f, app);

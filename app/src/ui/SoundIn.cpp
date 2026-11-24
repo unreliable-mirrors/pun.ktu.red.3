@@ -218,6 +218,7 @@ OwnedTile& SoundInComponent::part(Part p, int index) noexcept
 void SoundInComponent::set_mapping(const engine::Mapping* mapping)
 {
     mapping_ = mapping;
+    shape_->set_mapping(mapping);
     refresh();
 }
 

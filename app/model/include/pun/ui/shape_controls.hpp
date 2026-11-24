@@ -1,0 +1,224 @@
+#pragma once
+
+// SHAPE's controls (issue #83; ADR 0025, 0026, 0029, 0033, 0034, 0037, 0042,
+// 0046, 0047, 0049, 0050, 0051, 0055, 0057, 0111): the plain part, unit
+// tested without a window. The app's ShapeControls (app/src/ui/Shape) draws
+// them with the 0102 primitives under the waveform.
+//
+// - The controls: which sound the per-sound ones edit (A / B), TIME (SPEED,
+//   BARS or S, its value and the three readouts), ROOT (- / + / Fine / SET
+//   ROOT), direction (FWD / REV / P-P, struck "P-P NEEDS LOOP" without the
+//   loop), the loop (on, X-Fade), the amp envelope (A, D, S, R), the tape
+//   (on, Length, Rewind, RESTART / RESUME, tape left per note), the filter
+//   (type, Cutoff, Reso, Env) and A/B (Balance, B offset, STOP INTO B, LOAD
+//   INTO B).
+// - shape_ctl_states(): what each control shows for a zone and the keys of
+//   its sounds; set_shape_*(): the zone with one control changed (what the
+//   app publishes through ViewModel::publish_zone). ROOT goes to the
+//   engine's root by hand (ViewModel::nudge_root...), STOP INTO B and LOAD
+//   INTO B to the take and the loader: the app does those.
+// - layout_shape_controls(): sections flowing into rows of 44 px targets
+//   (label line + 44 px); pages with a page button when the rows needed do
+//   not fit (1280 with A/B: one row).
+// - MIDI learn: every control is an app action ("shape_cutoff"); knobs and
+//   the wave's handles are value actions (a CC sets them, every move).
+//
+// Message thread only.
+
+#include <pun/engine/project_snapshot.hpp>
+#include <pun/ui/controls.hpp>
+#include <pun/ui/frame_layout.hpp>
+#include <pun/ui/shape.hpp>
+#include <pun/ui/view_model.hpp>
+#include <pun/ui/view_state.hpp>
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace pun::ui {
+
+enum class ShapeCtl : std::uint8_t {
+    sound,        // choice A / B: the sound TIME, ROOT and the loop edit
+    time_mode,    // choice SPEED / BARS / S
+    time_value,   // tile: the speed, the bars or the seconds
+    time_readout, // display: speed, duration (S and BARS), pitch change
+    root_down,    // tap -
+    root_up,      // tap +
+    root_fine,    // tile: the sound's cents above the root
+    set_root,     // tap: SET ROOT (armed: waits for the next played key)
+    direction,    // choice FWD / REV / P-P
+    loop_on,      // on square
+    crossfade,    // tile: X-Fade
+    attack,
+    decay,
+    sustain,
+    release,
+    tape_on,      // on square
+    tape_length,  // slider
+    tape_rewind,  // tile
+    tape_mode,    // choice RESTART / RESUME
+    tape_left,    // display: tape left per sounding note
+    filter_type,  // choice OFF / LP / HP / BP
+    cutoff,
+    reso,
+    filter_env,
+    balance,      // slider: A/B
+    b_offset,     // tile: semitones
+    stop_into_b,  // tap
+    load_into_b,  // tap
+    count
+};
+inline constexpr std::size_t shape_ctl_count = static_cast<std::size_t>(ShapeCtl::count);
+
+enum class CtlKind : std::uint8_t { choice, tile, slider, on, tap, display };
+enum class CtlSection : std::uint8_t { time, root, play, env, tape, filter, ab, count };
+
+struct ShapeCtlSpec {
+    ShapeCtl id = ShapeCtl::sound;
+    CtlKind kind = CtlKind::tile;
+    CtlSection section = CtlSection::time;
+    int width = 72;          // px; every control is label_h + 44 tall
+    std::string_view label;  // Title Case (0102)
+    std::string_view name;   // MIDI learn's app action: "shape_" + this
+};
+[[nodiscard]] const ShapeCtlSpec& shape_ctl_spec(ShapeCtl ctl) noexcept;
+// The choices of a choice tile ("A", "B"; "SPEED", "BARS", "S"; ...).
+[[nodiscard]] std::vector<std::string> shape_ctl_choices(ShapeCtl ctl);
+// The range of a tile or slider. TIME's depends on the time mode.
+[[nodiscard]] ValueSpec shape_ctl_value_spec(ShapeCtl ctl, engine::TimeMode mode = engine::TimeMode::speed);
+// TIME's label: "Speed", "Bars", "Seconds".
+[[nodiscard]] std::string_view time_label(engine::TimeMode mode) noexcept;
+
+// What the controls act in.
+struct ShapeCtlContext {
+    engine::SoundSlot target = engine::SoundSlot::a; // the sound TIME, ROOT and the loop edit
+    double tempo_bpm = 120.0;                        // the song's, now: a duration in BARS is set at it
+    std::uint32_t beats_per_bar = 4;
+    bool fine = false;                               // SHIFT: BARS in halves
+};
+
+// What one control shows.
+struct ShapeCtlState {
+    float value = 0.0f;   // tiles and sliders
+    int index = 0;        // choices
+    bool on = false;      // on squares
+    bool active = false;  // a tap button selected (SET ROOT armed)
+    bool dim = false;     // 40%: its section is off (tape, filter)
+    std::string reason;   // unavailable (dotted, crossed out): "NO SOURCE", "NO B", "GIVEN"
+    std::string struck;   // crossed out but tappable: "P-P NEEDS LOOP"
+    std::string text;     // a tap button's word; a display's lines ('\n')
+    friend bool operator==(const ShapeCtlState&, const ShapeCtlState&) = default;
+};
+using ShapeCtlStates = std::array<ShapeCtlState, shape_ctl_count>;
+
+using ShapeKeys = std::array<ViewModel::ShapeKey, 2>;
+
+// Everything the controls show for `zone` (the selected track's), the keys
+// of its sounds, the context and the selected track's playheads (tape left).
+[[nodiscard]] ShapeCtlStates shape_ctl_states(const engine::SamplerZone& zone, const ShapeKeys& keys,
+                                              const ShapeCtlContext& context, const std::vector<Playhead>& heads = {});
+
+// The zone with a tile / slider set to `value` (in its ValueSpec's units).
+// TIME: BARS round to whole bars (SHIFT: halves) and take the song's tempo;
+// A, D, R and Rewind at their minimum are 0. Controls that are not knobs,
+// and ROOT's Fine (the engine's), leave the zone as it is.
+[[nodiscard]] engine::SamplerZone set_shape_value(const engine::SamplerZone& zone, ShapeCtl ctl, float value,
+                                                  const ShapeCtlContext& context);
+// The zone with a choice set. TIME's mode keeps the sound as it is: the new
+// mode's value is the current duration or speed (BARS at the song's tempo),
+// so only the way it is set changes (and with it the snap, 0111).
+[[nodiscard]] engine::SamplerZone set_shape_choice(const engine::SamplerZone& zone, ShapeCtl ctl, int index,
+                                                   const ShapeCtlContext& context);
+// The zone with an on square set. The loop, turned on for the first time,
+// goes on the last bar of S..E (engine::default_loop on the sound's snap);
+// turned on again it keeps its points.
+[[nodiscard]] engine::SamplerZone set_shape_on(const engine::SamplerZone& zone, ShapeCtl ctl, bool on,
+                                               const ShapeCtlContext& context);
+
+// The three TIME readouts of a sound: "SPEED 1.500 X", "2.67 S  1.33 BARS",
+// "PITCH +7.02 ST" (empty for a sound without a source).
+[[nodiscard]] std::array<std::string, 3> time_readouts(const ShapeSound& sound);
+
+// Tape left per sounding note (ADR 0025): the note's name and the share of
+// the tape it has left (0-1), in the round's order.
+struct TapeLeft {
+    std::string note;
+    float fraction = 0.0f;
+    friend bool operator==(const TapeLeft&, const TapeLeft&) = default;
+};
+[[nodiscard]] std::vector<TapeLeft> tape_left(const std::vector<Playhead>& heads, const engine::TapeLength& tape);
+
+// SHAPE's header root, of the sound the controls edit: "ROOT A3 +06 CT
+// (DETECTED)" from the engine's key; a sound without a source (the engine's
+// own test tone) shows the zone's root, "ROOT A3 +00 CT (GIVEN)". With B,
+// prefixed "A " or "B ". Empty with no sound.
+[[nodiscard]] std::string shape_root_text(const engine::SamplerZone& zone, const ShapeKeys& keys,
+                                          engine::SoundSlot sound);
+
+// ---------------------------------------------------------------------------
+// Layout
+
+namespace shape_ctl {
+inline constexpr int label_h = 18;            // the label line (0102)
+inline constexpr int row_h = label_h + 44;    // a row of 44 px targets
+inline constexpr int row_gap = 6;
+inline constexpr int top = 4;                 // above the first row
+inline constexpr int item_gap = 6;
+inline constexpr int section_gap = 18;
+inline constexpr int page_w = 56;             // the page button
+} // namespace shape_ctl
+
+// The height of `rows` rows of controls.
+[[nodiscard]] constexpr int shape_controls_height(int rows) noexcept
+{
+    return rows <= 0 ? 0 : shape_ctl::top + rows * shape_ctl::row_h + (rows - 1) * shape_ctl::row_gap;
+}
+// The rows every section needs at `width`, on one page.
+[[nodiscard]] int shape_control_rows(int width) noexcept;
+
+struct ShapeControlsLayout {
+    std::array<Rect, shape_ctl_count> rects{}; // on this page; empty when not shown
+    std::array<bool, shape_ctl_count> shown{};
+    int rows = 0;      // rows shown
+    int pages = 1;
+    int page = 0;      // clamped
+    Rect page_button;  // empty with one page
+};
+// The controls in `area` (ShapeLayout::controls), on `page`.
+[[nodiscard]] ShapeControlsLayout layout_shape_controls(const Rect& area, int page);
+
+// ---------------------------------------------------------------------------
+// MIDI learn (0104, 0107: app actions in the mapping; issue #83 adds value
+// actions for the knobs and the wave's handles)
+
+inline constexpr std::string_view shape_page_action = "shape_page";
+
+// "shape_cutoff", "shape_time_mode"...
+[[nodiscard]] std::string shape_action_name(ShapeCtl ctl);
+// A wave handle: "shape_a_start", "shape_b_loop_end". The envelope's
+// handles are the A, D and R knobs' ("shape_attack"...).
+[[nodiscard]] std::string shape_handle_action_name(Handle handle, engine::SoundSlot slot);
+
+struct ShapeAction {
+    std::optional<ShapeCtl> ctl;
+    Handle handle = Handle::none;     // with slot: a wave handle (S, E, L)
+    engine::SoundSlot slot = engine::SoundSlot::a;
+    bool page = false;                // the page button
+    friend bool operator==(const ShapeAction&, const ShapeAction&) = default;
+};
+[[nodiscard]] std::optional<ShapeAction> parse_shape_action(std::string_view name);
+// True for a knob or a wave handle: learned as a value action (a CC sets
+// it, every move); the rest are presses.
+[[nodiscard]] bool is_shape_value_action(std::string_view name);
+
+// A wave handle set from a value action (0-1 across the whole sound), on
+// the sound's snap.
+[[nodiscard]] engine::SamplerZone set_shape_handle(const engine::SamplerZone& zone, Handle handle,
+                                                   engine::SoundSlot slot, float normal);
+
+} // namespace pun::ui

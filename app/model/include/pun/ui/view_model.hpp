@@ -18,10 +18,12 @@
 #include <pun/engine/track.hpp>
 #include <pun/ui/view_state.hpp>
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <utility>
 
 namespace pun::engine {
@@ -88,7 +90,7 @@ public:
     // engine setting (refused with its reason when it does not fit), shown
     // in state().take_length at once. False / refused for a track out of
     // range.
-    bool press_stop(std::size_t track);
+    bool press_stop(std::size_t track, engine::SoundSlot into = engine::SoundSlot::a); // B: STOP INTO B (#83)
     engine::TakeLengthCheck set_take_length(std::size_t track, std::uint32_t bars);
     // A loaded sound (RECENT SOUNDS, a file): `snapshot` becomes the track's
     // instrument (Engine::publish, on this thread: the control thread), and
@@ -98,14 +100,37 @@ public:
     // copy, taken when the engine's serial for it moves, checked every
     // update()), and publishing an edited zone (S, E, L, the envelope) on
     // this thread; shown in shape() at once. False for a track out of range.
+    // Issue #83: the key of each sound (A, B) of the selected track, polled
+    // every update() (Engine::key_status; dirty_shape when it changes).
+    struct ShapeKey {
+        bool keyed = false;      // the sound has a source: its root is detected or set by hand
+        bool analyzing = false;
+        bool armed = false;      // SET ROOT waits for a note for this sound
+        engine::RootOrigin origin = engine::RootOrigin::given;
+        std::uint8_t note = 60;
+        double cents = 0.0;      // the sound's pitch above the root
+        friend bool operator==(const ShapeKey&, const ShapeKey&) = default;
+    };
     struct ShapeZone {
         std::size_t track = ~std::size_t{0};
         bool has_zone = false;
         engine::SamplerZone zone;
         std::uint64_t serial = 0;
+        std::array<ShapeKey, 2> keys{};
     };
     [[nodiscard]] const ShapeZone& shape() const noexcept { return shape_; }
     bool publish_zone(std::size_t track, const engine::SamplerZone& zone);
+    // Issue #83: the zone last published for any track (a copy; nullopt for
+    // none), e.g. to put a loaded sound into its B.
+    [[nodiscard]] std::optional<engine::SamplerZone> track_zone(std::size_t track) const;
+    // Issue #83, SHAPE's ROOT (the engine's root by hand, ADR 0034): - / + by
+    // semitones, the Fine (the sound's cents above the root), SET ROOT armed
+    // for a sound (the next played note), back to the detected root. Shown
+    // in shape().keys at once. False when the engine refused (no source).
+    bool nudge_root(std::size_t track, engine::SoundSlot sound, int semitones);
+    bool set_root_cents(std::size_t track, engine::SoundSlot sound, double cents);
+    void arm_set_root(engine::SoundSlot sound, bool armed);
+    bool clear_root(std::size_t track, engine::SoundSlot sound);
     // Debug (--demo-tracks): runs after every update() on the state, to show
     // the row's states without a set to play.
     using StateOverlay = std::function<void(ViewState& state, double now_ms)>;
@@ -118,6 +143,9 @@ private:
     // The selected track's take lengths (issue #81) into state().take_length.
     std::uint32_t poll_take_length();
     std::uint32_t poll_shape();
+    std::uint32_t poll_keys();
+    // The selected track's root for a sound without a source (issue #83).
+    std::uint32_t given_root();
     ShapeZone shape_;
 
     engine::Engine& engine_;

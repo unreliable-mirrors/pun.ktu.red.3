@@ -1,0 +1,544 @@
+#include "ShapeControls.h"
+
+#include "TextCache.h"
+#include "Theme.h"
+
+#include <algorithm>
+#include <cmath>
+
+namespace pun::app {
+
+namespace {
+
+using ui::CtlKind;
+using ui::ShapeCtl;
+
+juce::String str(const std::string& s)
+{
+    return juce::String(juce::CharPointer_UTF8(s.data()), s.size());
+}
+
+juce::String str(std::string_view s)
+{
+    return juce::String(juce::CharPointer_UTF8(s.data()), s.size());
+}
+
+juce::Rectangle<int> to_juce(const ui::Rect& r)
+{
+    return {r.x, r.y, r.w, r.h};
+}
+
+std::size_t idx(ShapeCtl c) noexcept
+{
+    return static_cast<std::size_t>(c);
+}
+
+juce::StringArray choices_of(ShapeCtl c)
+{
+    juce::StringArray out;
+    for (const auto& s : ui::shape_ctl_choices(c)) {
+        out.add(str(s));
+    }
+    return out;
+}
+
+// Taps and ON squares are 44 px under their label line (the parent draws
+// the label); the knobs and choices draw their own.
+bool parent_labels(CtlKind k) noexcept
+{
+    return k == CtlKind::tap || k == CtlKind::on;
+}
+
+// The learn tag at a control's bottom right, and the 3 px frame of the one
+// waiting for a MIDI control (as SOUND IN's and the row's, 0052).
+void learn_box(juce::Graphics& g, juce::Rectangle<int> r, const juce::String& tag, bool target)
+{
+    if (target) {
+        g.setColour(theme::lavender);
+        g.drawRect(r, 3);
+    }
+    const juce::String label = tag.isNotEmpty() ? tag : juce::String("+ LEARN");
+    const int w = std::min(r.getWidth() - 4, 7 * label.length() + 6);
+    const juce::Rectangle<int> box(r.getRight() - w - 2, r.getBottom() - 15, w, 13);
+    g.setFont(theme::font(10.0f));
+    g.setColour(theme::lavender);
+    if (tag.isNotEmpty()) {
+        g.fillRect(box);
+    } else {
+        g.setColour(theme::background);
+        g.fillRect(box);
+        g.setColour(theme::lavender);
+        g.drawRect(box, 1);
+    }
+    text_cache::draw(g, label, box, juce::Justification::centred, false,
+                     tag.isNotEmpty() ? theme::background : theme::lavender);
+}
+
+} // namespace
+
+ShapeControls::ShapeControls(ui::ViewModel& model) : model_(model)
+{
+    setWantsKeyboardFocus(false);
+    setMouseClickGrabsKeyboardFocus(false);
+    setOpaque(true);
+    for (std::size_t i = 0; i < ui::shape_ctl_count; ++i) {
+        const auto c = static_cast<ShapeCtl>(i);
+        const auto& spec = ui::shape_ctl_spec(c);
+        std::unique_ptr<Control> control;
+        switch (spec.kind) {
+        case CtlKind::choice: {
+            auto choice = std::make_unique<ChoiceTile>(str(spec.label), choices_of(c));
+            choice->on_change = [this, c](int index) { choice_changed(c, index); };
+            control = std::move(choice);
+            break;
+        }
+        case CtlKind::tile: {
+            auto tile = std::make_unique<TileKnob>(str(spec.label), ui::shape_ctl_value_spec(c), 0.0f);
+            tile->on_change = [this, c](float v) { value_changed(c, v); };
+            control = std::move(tile);
+            break;
+        }
+        case CtlKind::slider: {
+            auto slider = std::make_unique<SliderKnob>(str(spec.label), ui::shape_ctl_value_spec(c), 0.0f,
+                                                       SliderKnob::Orientation::horizontal);
+            slider->on_change = [this, c](float v) { value_changed(c, v); };
+            control = std::move(slider);
+            break;
+        }
+        case CtlKind::on: {
+            auto on = std::make_unique<OnSquare>(false);
+            on->on_change = [this, c](bool v) { on_changed(c, v); };
+            control = std::move(on);
+            break;
+        }
+        case CtlKind::tap: {
+            auto tap = std::make_unique<TapButton>("");
+            tap->on_tap = [this, c] { tapped(c); };
+            control = std::move(tap);
+            break;
+        }
+        case CtlKind::display: break; // painted here
+        }
+        if (control != nullptr) {
+            control->set_colour(theme::green);
+            addChildComponent(*control);
+            controls_[i] = std::move(control);
+        }
+    }
+    page_.set_colour(theme::green);
+    page_.on_tap = [this] { set_page(layout_.page + 1 >= layout_.pages ? 0 : layout_.page + 1); };
+    addChildComponent(page_);
+}
+
+ShapeControls::~ShapeControls() = default;
+
+Control* ShapeControls::control(ShapeCtl ctl) const noexcept
+{
+    return idx(ctl) < controls_.size() ? controls_[idx(ctl)].get() : nullptr;
+}
+
+void ShapeControls::set_mapping(const engine::Mapping* mapping)
+{
+    mapping_ = mapping;
+    learn_key_.clear();
+    repaint();
+}
+
+void ShapeControls::set_target(engine::SoundSlot target)
+{
+    if (target != target_) {
+        target_ = target;
+        apply(false);
+    }
+}
+
+void ShapeControls::set_page(int page)
+{
+    page_wanted_ = page;
+    resized();
+}
+
+void ShapeControls::resized()
+{
+    layout_ = ui::layout_shape_controls({0, 0, getWidth(), getHeight()}, page_wanted_);
+    for (std::size_t i = 0; i < controls_.size(); ++i) {
+        auto* c = controls_[i].get();
+        if (c == nullptr) {
+            continue;
+        }
+        auto r = to_juce(layout_.rects[i]);
+        if (parent_labels(ui::shape_ctl_spec(static_cast<ShapeCtl>(i)).kind)) {
+            r = r.withTrimmedTop(ui::shape_ctl::label_h);
+        }
+        c->setBounds(r);
+        c->setVisible(layout_.shown[i]);
+    }
+    page_.setBounds(to_juce(layout_.page_button).withTrimmedTop(ui::shape_ctl::label_h));
+    page_.set_text(juce::String(layout_.page + 1) + "/" + juce::String(layout_.pages) + " >");
+    page_.setVisible(layout_.pages > 1);
+    repaint();
+}
+
+ui::ShapeCtlContext ShapeControls::context() const
+{
+    ui::ShapeCtlContext c;
+    c.target = target_;
+    c.tempo_bpm = model_.state().transport.tempo_bpm;
+    c.beats_per_bar = model_.state().transport.beats_per_bar;
+    c.fine = juce::ModifierKeys::currentModifiers.isShiftDown();
+    return c;
+}
+
+// ---------------------------------------------------------------------------
+// State in
+
+void ShapeControls::update(const engine::SamplerZone& zone, bool has_zone, std::size_t track,
+                           const std::vector<ui::Playhead>& heads)
+{
+    zone_ = zone;
+    has_zone_ = has_zone;
+    track_ = track;
+    // Fine goes to the engine once per frame (it republishes the zone).
+    if (pending_cents_) {
+        (void)model_.set_root_cents(track_, target_, *pending_cents_);
+        pending_cents_.reset();
+    }
+    auto tape = ui::tape_left(heads, zone.tape);
+    if (tape != tape_left_) {
+        tape_left_ = std::move(tape);
+        repaint(to_juce(layout_.rects[idx(ShapeCtl::tape_left)]));
+    }
+    const bool b = zone.b.sample != nullptr || zone.b.source != nullptr;
+    if (!b && target_ == engine::SoundSlot::b) {
+        target_ = engine::SoundSlot::a; // B went: the controls edit A
+    }
+    states_ = ui::shape_ctl_states(zone, model_.shape().keys, context(), heads);
+    apply(false);
+    const auto key = learn_key();
+    if (key != learn_key_) {
+        learn_key_ = key;
+        apply_learn_mode();
+        repaint();
+    }
+}
+
+void ShapeControls::apply(bool force)
+{
+    // The setters repaint a control only when what it shows changes.
+    for (std::size_t i = 0; i < ui::shape_ctl_count; ++i) {
+        const auto c = static_cast<ShapeCtl>(i);
+        const auto& s = states_[i];
+        auto* control = controls_[i].get();
+        if (control == nullptr) {
+            continue; // a display: painted here
+        }
+        control->set_unavailable(str(s.reason));
+        control->set_dim(s.dim);
+        switch (ui::shape_ctl_spec(c).kind) {
+        case CtlKind::choice: {
+            auto* choice = static_cast<ChoiceTile*>(control);
+            choice->set_index(s.index);
+            choice->set_struck(str(s.struck));
+            break;
+        }
+        case CtlKind::tile:
+        case CtlKind::slider: {
+            auto* knob = static_cast<ValueControl*>(control);
+            if (c == ShapeCtl::time_value) {
+                const auto mode = engine::sound_of(zone_, target_).shape.mode;
+                if (mode != time_mode_ || force || !applied_) {
+                    time_mode_ = mode;
+                    knob->set_spec(ui::shape_ctl_value_spec(c, mode));
+                    knob->set_label(str(ui::time_label(mode)));
+                }
+            }
+            if (!(c == ShapeCtl::root_fine && pending_cents_)) {
+                knob->set_value(s.value);
+            }
+            break;
+        }
+        case CtlKind::on: static_cast<OnSquare*>(control)->set_on(s.on); break;
+        case CtlKind::tap: {
+            auto* tap = static_cast<TapButton*>(control);
+            tap->set_text(str(s.text));
+            tap->set_selected(s.active);
+            break;
+        }
+        case CtlKind::display: break;
+        }
+    }
+    // The displays (time readouts, tape left) and the label lines repaint
+    // on a change.
+    for (std::size_t i = 0; i < ui::shape_ctl_count; ++i) {
+        if (force || !applied_ || !(states_[i] == shown_[i])) {
+            const auto kind = ui::shape_ctl_spec(static_cast<ShapeCtl>(i)).kind;
+            if (kind == CtlKind::display || parent_labels(kind)) {
+                repaint(to_juce(layout_.rects[i]).withHeight(kind == CtlKind::display ? layout_.rects[i].h
+                                                                                       : ui::shape_ctl::label_h));
+            }
+        }
+    }
+    shown_ = states_;
+    applied_ = true;
+}
+
+// ---------------------------------------------------------------------------
+// Edits
+
+void ShapeControls::edit(const engine::SamplerZone& zone)
+{
+    zone_ = zone;
+    states_ = ui::shape_ctl_states(zone_, model_.shape().keys, context());
+    apply(false);
+    if (on_edit) {
+        on_edit(zone);
+    }
+}
+
+void ShapeControls::value_changed(ShapeCtl ctl, float value)
+{
+    if (!has_zone_) {
+        return;
+    }
+    if (ctl == ShapeCtl::root_fine) {
+        pending_cents_ = static_cast<double>(value);
+        return;
+    }
+    edit(ui::set_shape_value(zone_, ctl, value, context()));
+}
+
+void ShapeControls::choice_changed(ShapeCtl ctl, int index)
+{
+    if (ctl == ShapeCtl::sound) {
+        set_target(index == 1 ? engine::SoundSlot::b : engine::SoundSlot::a);
+        states_ = ui::shape_ctl_states(zone_, model_.shape().keys, context());
+        apply(true);
+        return;
+    }
+    if (has_zone_) {
+        edit(ui::set_shape_choice(zone_, ctl, index, context()));
+    }
+}
+
+void ShapeControls::on_changed(ShapeCtl ctl, bool on)
+{
+    if (has_zone_) {
+        edit(ui::set_shape_on(zone_, ctl, on, context()));
+    }
+}
+
+void ShapeControls::tapped(ShapeCtl ctl)
+{
+    switch (ctl) {
+    case ShapeCtl::root_down: (void)model_.nudge_root(track_, target_, -1); break;
+    case ShapeCtl::root_up: (void)model_.nudge_root(track_, target_, +1); break;
+    case ShapeCtl::set_root: {
+        // Armed, the next played key becomes the root (0021, 0025); a second
+        // tap disarms.
+        const bool armed = model_.shape().keys[target_ == engine::SoundSlot::b ? 1 : 0].armed;
+        model_.arm_set_root(target_, !armed);
+        break;
+    }
+    case ShapeCtl::stop_into_b: (void)model_.press_stop(track_, engine::SoundSlot::b); break;
+    case ShapeCtl::load_into_b:
+        if (on_load_into_b) {
+            on_load_into_b();
+        }
+        break;
+    default: break;
+    }
+    states_ = ui::shape_ctl_states(zone_, model_.shape().keys, context());
+    apply(false);
+}
+
+void ShapeControls::perform(const ui::ShapeAction& action, const engine::AppAction& app)
+{
+    if (action.page) {
+        if (app.pressed && !app.continuous) {
+            set_page(layout_.page + 1 >= layout_.pages ? 0 : layout_.page + 1);
+        }
+        return;
+    }
+    if (!action.ctl) {
+        return;
+    }
+    const auto c = *action.ctl;
+    const auto& spec = ui::shape_ctl_spec(c);
+    auto* control = controls_[idx(c)].get();
+    if (control == nullptr || control->unavailable()) {
+        return;
+    }
+    if (spec.kind == CtlKind::tile || spec.kind == CtlKind::slider) {
+        if (!app.continuous) {
+            return; // a knob follows a CC; a press does nothing
+        }
+        auto* knob = static_cast<ValueControl*>(control);
+        const float v = ui::from_normal(knob->spec(), app.value);
+        knob->set_value(v);
+        value_changed(c, v);
+        return;
+    }
+    if (!app.pressed || app.continuous) {
+        return; // the rest act on the press
+    }
+    switch (spec.kind) {
+    case CtlKind::choice: {
+        const auto* choice = static_cast<ChoiceTile*>(control);
+        choice_changed(c, ui::next_choice(choice->index(), static_cast<int>(ui::shape_ctl_choices(c).size())));
+        break;
+    }
+    case CtlKind::on: on_changed(c, !static_cast<OnSquare*>(control)->on()); break;
+    case CtlKind::tap: tapped(c); break;
+    default: break;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// MIDI learn
+
+juce::String ShapeControls::learn_tag(const std::string& action) const
+{
+    if (mapping_ != nullptr) {
+        if (const auto tag = ui::learned_tag(*mapping_, action)) {
+            return str(*tag);
+        }
+    }
+    return {};
+}
+
+juce::String ShapeControls::learn_key() const
+{
+    if (!learning()) {
+        return "off";
+    }
+    juce::String k = "on|" + str(learn_->target()) + "|" + juce::String::toHexString(reinterpret_cast<juce::pointer_sized_int>(mapping_));
+    if (mapping_ != nullptr) {
+        k << "|" << static_cast<int>(mapping_->bindings.size());
+    }
+    return k;
+}
+
+void ShapeControls::apply_learn_mode()
+{
+    // While learning, a tap picks a control: the children let the mouse through.
+    const bool learn = learning();
+    for (auto& c : controls_) {
+        if (c != nullptr) {
+            c->setInterceptsMouseClicks(!learn, !learn);
+        }
+    }
+    page_.setInterceptsMouseClicks(!learn, !learn);
+}
+
+void ShapeControls::mouseDown(const juce::MouseEvent& e)
+{
+    if (!learning()) {
+        return;
+    }
+    if (layout_.pages > 1 && to_juce(layout_.page_button).contains(e.getPosition())) {
+        learn_->select(ui::shape_page_action);
+    } else {
+        for (std::size_t i = 0; i < ui::shape_ctl_count; ++i) {
+            const auto c = static_cast<ShapeCtl>(i);
+            if (layout_.shown[i] && ui::shape_ctl_spec(c).kind != CtlKind::display &&
+                to_juce(layout_.rects[i]).contains(e.getPosition())) {
+                learn_->select(ui::shape_action_name(c));
+                break;
+            }
+        }
+    }
+    learn_key_.clear(); // the target frame moves
+}
+
+// ---------------------------------------------------------------------------
+// Painting
+
+void ShapeControls::paint(juce::Graphics& g)
+{
+    g.fillAll(theme::background);
+    g.setFont(theme::font(14.0f));
+    // The label lines of taps and ON squares (the knobs draw their own).
+    for (std::size_t i = 0; i < ui::shape_ctl_count; ++i) {
+        const auto c = static_cast<ShapeCtl>(i);
+        const auto& spec = ui::shape_ctl_spec(c);
+        if (!layout_.shown[i] || !parent_labels(spec.kind) || spec.label.empty()) {
+            continue;
+        }
+        const auto r = to_juce(layout_.rects[i]);
+        const auto& s = states_[i];
+        const auto ink = s.dim || !s.reason.empty() ? theme::dim(theme::green) : theme::green;
+        // "Root" spans - and + (and their gap).
+        const int w = c == ShapeCtl::root_down ? 2 * r.getWidth() + ui::shape_ctl::item_gap : r.getWidth();
+        text_cache::draw(g, str(spec.label), r.withHeight(ui::shape_ctl::label_h).withWidth(w),
+                         juce::Justification::centredLeft, true, ink);
+    }
+    if (layout_.pages > 1) {
+        text_cache::draw(g, "Page", to_juce(layout_.page_button).withHeight(ui::shape_ctl::label_h),
+                         juce::Justification::centredLeft, true, theme::green);
+    }
+    // TIME's readouts: speed, duration, pitch change (0025, 0026).
+    if (const auto i = idx(ShapeCtl::time_readout); layout_.shown[i]) {
+        const auto r = to_juce(layout_.rects[i]).reduced(4, 0);
+        const auto& s = states_[i];
+        const auto lines = juce::StringArray::fromLines(str(s.text));
+        const int line_h = r.getHeight() / 3;
+        g.setFont(theme::font(14.0f));
+        for (int k = 0; k < std::min(3, lines.size()); ++k) {
+            text_cache::draw(g, lines[k], r.withY(r.getY() + k * line_h).withHeight(line_h),
+                             juce::Justification::centredLeft, true,
+                             s.reason.empty() && k < 3 ? theme::lavender : theme::dim(theme::lavender));
+        }
+    }
+    // Tape left per sounding note (0025): a bar each.
+    if (const auto i = idx(ShapeCtl::tape_left); layout_.shown[i]) {
+        const auto r = to_juce(layout_.rects[i]);
+        const auto& s = states_[i];
+        const auto ink = s.dim ? theme::dim(theme::green) : theme::green;
+        g.setFont(theme::font(14.0f));
+        text_cache::draw(g, "Tape Left", r.withHeight(ui::shape_ctl::label_h), juce::Justification::centredLeft, true,
+                         ink);
+        auto body = r.withTrimmedTop(ui::shape_ctl::label_h);
+        g.setColour(ink);
+        g.drawRect(body, 1);
+        body = body.reduced(3);
+        if (tape_left_.empty()) {
+            g.setFont(theme::font(12.0f));
+            text_cache::draw(g, str(s.text), body, juce::Justification::centred, true, theme::dim(theme::green));
+        } else {
+            constexpr int row = 12;
+            const int rows = std::max(1, body.getHeight() / row);
+            g.setFont(theme::font(11.0f));
+            for (int k = 0; k < std::min(rows, static_cast<int>(tape_left_.size())); ++k) {
+                const auto& t = tape_left_[static_cast<std::size_t>(k)];
+                auto line = body.withY(body.getY() + k * row).withHeight(row - 2);
+                text_cache::draw(g, str(t.note), line.removeFromLeft(30), juce::Justification::centredLeft, false,
+                                 theme::lavender);
+                g.setColour(theme::dim(theme::lavender));
+                g.drawRect(line, 1);
+                g.setColour(theme::lavender);
+                g.fillRect(line.withWidth(juce::roundToInt(static_cast<float>(line.getWidth()) * t.fraction)));
+            }
+        }
+    }
+}
+
+void ShapeControls::paintOverChildren(juce::Graphics& g)
+{
+    if (!learning()) {
+        return;
+    }
+    for (std::size_t i = 0; i < ui::shape_ctl_count; ++i) {
+        const auto c = static_cast<ShapeCtl>(i);
+        if (!layout_.shown[i] || ui::shape_ctl_spec(c).kind == CtlKind::display) {
+            continue;
+        }
+        const auto name = ui::shape_action_name(c);
+        learn_box(g, to_juce(layout_.rects[i]), learn_tag(name), learn_->target() == name);
+    }
+    if (layout_.pages > 1) {
+        learn_box(g, to_juce(layout_.page_button), learn_tag(std::string(ui::shape_page_action)),
+                  learn_->target() == ui::shape_page_action);
+    }
+}
+
+} // namespace pun::app

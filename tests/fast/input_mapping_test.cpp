@@ -309,6 +309,31 @@ TEST_CASE("app actions report press and release edges and send no command (issue
     CHECK(app.size() == 1);
 }
 
+TEST_CASE("app value actions report every move of a CC with its value (issue #83)", "[input][mapping]")
+{
+    Mapping m = pun::engine::default_mapping();
+    m.bindings.insert(m.bindings.begin(), {"midi:ch1:cc:74", pun::engine::app_value_action("shape_cutoff")});
+    InputMapper mapper(m);
+    std::vector<Command> out;
+    std::vector<pun::engine::AppAction> app;
+    for (float v : {0.0f, 0.25f, 0.6f, 1.0f, 0.1f}) {
+        mapper.handle(from(ControlEvent::axis("midi:ch1:cc:74", v, 3.0), 2), out, &app);
+    }
+    CHECK(out.empty()); // no set_parameter: the app sets its knob
+    REQUIRE(app.size() == 5);
+    for (std::size_t i = 0; i < app.size(); ++i) {
+        CHECK(app[i].name == "shape_cutoff");
+        CHECK(app[i].continuous);
+        CHECK(app[i].pressed);
+    }
+    CHECK(app[1].value == 0.25f);
+    CHECK(app[4].value == 0.1f);
+    CHECK(app[0].time == 3.0);
+    // A plain app action on the same kind of control still reports edges.
+    CHECK_FALSE(pun::engine::app_action("play").app_value);
+    CHECK(pun::engine::app_value_action("x").type == ActionType::app);
+}
+
 TEST_CASE("the mapper lists the notes held at the input, with their velocity (KEYS readout, issue #79)",
           "[input][mapping]")
 {
