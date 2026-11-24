@@ -16,10 +16,15 @@
 // - Diagnostics: measure_frames() times the frame loop; save_snapshot()
 //   renders the frame to a PNG.
 
+#include "SoundIn.h"
+#include "SoundLoader.h"
 #include "TopBar.h"
 #include "TracksRow.h"
 
 #include <pun/platform/input_manager.hpp>
+#include <pun/platform/recent_sounds.hpp>
+#include <pun/platform/sound_file.hpp>
+#include <pun/platform/take_library.hpp>
 #include <pun/ui/frame_layout.hpp>
 #include <pun/ui/switcher.hpp>
 #include <pun/ui/view_model.hpp>
@@ -32,6 +37,8 @@
 #include <cstdint>
 #include <functional>
 #include <memory>
+#include <optional>
+#include <vector>
 
 namespace pun::app {
 
@@ -70,7 +77,10 @@ private:
     Look look_;
 };
 
-class FrameComponent final : public juce::Component, private juce::OpenGLRenderer, private juce::Timer {
+class FrameComponent final : public juce::Component,
+                             public juce::FileDragAndDropTarget,
+                             private juce::OpenGLRenderer,
+                             private juce::Timer {
 public:
     struct Options {
         ui::View view = ui::View::instrument;
@@ -80,6 +90,9 @@ public:
         bool fullscreen = false; // full-screen visuals (VIS, F11)
         bool learn = false;      // start in MIDI learn (Ctrl+L)
         bool demo_tracks = false; // debug: 14 tracks in every state (--demo-tracks)
+        // debug: the selected track as an empty track in a SOUND IN phase, and
+        // RECENT SOUNDS rows (--demo-sound-in=<phase>)
+        std::optional<ui::SoundInDemo> demo_sound_in;
     };
 
     FrameComponent(ui::ViewModel& model, Options options);
@@ -99,6 +112,17 @@ public:
     // `mapping_file`. detach_inputs() before the manager goes.
     void attach_inputs(platform::InputManager& inputs, juce::File mapping_file);
     void detach_inputs();
+    // Issue #81: SOUND IN loads through RECENT SOUNDS (its thread reads and
+    // converts; the message thread publishes) and links reloaded takes to
+    // the library. Not owned; detach_sounds() before they go.
+    void attach_sounds(engine::Engine& engine, platform::TakeLibrary* library, platform::RecentSounds* recent);
+    void detach_sounds();
+    [[nodiscard]] SoundInComponent& sound_in() noexcept { return sound_in_; }
+    [[nodiscard]] RecentSoundsComponent& recent_sounds() noexcept { return recent_; }
+    // Loads into an engine track (a drop, a pick, OPEN FILE...).
+    void load_file(const juce::File& file, std::size_t track);
+    void load_recent(std::size_t row, std::size_t track);
+    void open_file(std::size_t track);
     void post_message(const juce::String& text, ui::MessageKind kind);
     [[nodiscard]] TopBarComponent& top_bar() noexcept { return top_bar_; }
     [[nodiscard]] TracksRowComponent& tracks_row() noexcept { return tracks_row_; }
@@ -120,6 +144,15 @@ public:
     void resized() override;
     bool keyPressed(const juce::KeyPress& key) override;
     bool keyStateChanged(bool is_key_down) override;
+
+    // juce::FileDragAndDropTarget (issue #81): a file over a TRACKS cell loads
+    // into that track, anywhere else into the selected one; the target
+    // inverts while the file is over it (DROP TO LOAD).
+    bool isInterestedInFileDrag(const juce::StringArray& files) override;
+    void fileDragEnter(const juce::StringArray& files, int x, int y) override;
+    void fileDragMove(const juce::StringArray& files, int x, int y) override;
+    void fileDragExit(const juce::StringArray& files) override;
+    void filesDropped(const juce::StringArray& files, int x, int y) override;
 
 private:
     void tick();
@@ -144,6 +177,18 @@ private:
     ui::Situation situation_;
 
     void apply_learned(const std::string& control, const std::string& app);
+    void sound_action(const ui::SoundAction& action, bool pressed);
+    void latch_context();
+    void poll_recent();
+    [[nodiscard]] std::optional<std::size_t> drop_target(int x, int y) const;
+    void show_drop(std::optional<std::size_t> track);
+
+    platform::RecentSounds* recent_sounds_ = nullptr;
+    std::vector<platform::RecentSound> recent_entries_;
+    std::uint64_t recent_revision_ = ~0ull;
+    std::unique_ptr<juce::FileChooser> chooser_;
+    bool recent_shown_ = false;
+    bool force_bottom_ = true;
     void apply_mapping(engine::Mapping mapping, const juce::String& done);
 
     TopBarComponent top_bar_;
@@ -156,7 +201,9 @@ private:
     BlockPlaceholder right_visuals_;
     TracksRowComponent tracks_row_;
     BlockPlaceholder midi_fx_row_;
-    BlockPlaceholder sound_;
+    SoundInComponent sound_in_;
+    RecentSoundsComponent recent_;
+    SoundLoader loader_; // after sound_in_, whose SoundIn it reports to
     BlockPlaceholder stop_row_;
     BlockPlaceholder scene_grid_;
     BlockPlaceholder bottom_content_;

@@ -24,9 +24,13 @@ add_library(ui_controls STATIC
     src/ui/TopBar.cpp
     src/ui/TopBar.h
     src/ui/TracksRow.cpp
-    src/ui/TracksRow.h)
+    src/ui/TracksRow.h
+    src/ui/SoundIn.cpp
+    src/ui/SoundIn.h
+    src/ui/SoundLoader.cpp
+    src/ui/SoundLoader.h)
 target_include_directories(ui_controls PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src/ui")
-target_link_libraries(ui_controls PUBLIC ui_model juce_modules PRIVATE ui_fonts)
+target_link_libraries(ui_controls PUBLIC ui_model platform juce_modules PRIVATE ui_fonts)
 pun_target_defaults(ui_controls)
 pun_precompile_juce(ui_controls)
 

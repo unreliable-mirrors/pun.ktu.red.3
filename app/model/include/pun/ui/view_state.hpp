@@ -14,6 +14,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <string>
 
 namespace pun::ui {
 
@@ -57,6 +58,15 @@ struct TrackView {
     // The last take could not be copied (TakeResult::lost): the cell's red
     // error, until STOP is armed again or a take is kept.
     bool take_lost = false;
+    // Issue #81 (SOUND IN): NOTHING TO KEEP results so far; key events of
+    // sound A so far, and their count when the last take was kept (its
+    // ANALYZING... ends at the first one after it that is not analysing);
+    // the sound's cents above the root; the last kept take's bars.
+    std::uint32_t takes_nothing = 0;
+    std::uint32_t key_events = 0;
+    std::uint32_t key_events_at_take = 0;
+    float root_cents = 0.0f;
+    std::uint32_t last_take_bars = 0;
 };
 
 struct TransportView {
@@ -124,6 +134,18 @@ struct SceneView {
     std::uint32_t then_scene = 0;
 };
 
+// SOUND IN's take lengths (issue #81, ADR 0021, 0038): polled for the selected
+// track. Which of 1, 2, 4, 8 bars fit the 30 s buffer at the tempo now (with
+// the reason when not), the length chosen and the one STOP keeps now (the
+// longest that fits, up to the chosen one).
+struct TakeLengthView {
+    std::array<bool, 4> fits{true, true, true, true};
+    std::array<std::string, 4> reasons{};
+    std::uint32_t chosen = 4;
+    std::uint32_t effective = 4;
+    friend bool operator==(const TakeLengthView&, const TakeLengthView&) = default;
+};
+
 struct ViewState {
     std::array<TrackView, max_tracks> tracks{};
     std::size_t track_count = 0;      // polled
@@ -136,6 +158,7 @@ struct ViewState {
     // Issue #80: the device's active input channels, reported by the app
     // (-1: unknown, no device). An input source beyond them is lost.
     int input_channels = -1;
+    TakeLengthView take_length;       // issue #81: the selected track's, polled
     std::uint64_t events = 0;         // events folded so far
 };
 

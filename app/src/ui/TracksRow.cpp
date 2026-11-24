@@ -353,6 +353,7 @@ juce::String TracksRowComponent::look_of(const RowTile& tile) const
         const auto pos = position_in_slot(tile.index());
         k << static_cast<int>(pos) << "|" << str(tracks_.name(pos)) << "|" << static_cast<int>(tracks_.colour_at(pos)) << "|"
           << cell_look_key(cell_look_at(pos));
+        k << b(drop_track_ == tracks_.engine_track(pos));
         if (learn) {
             k << learn_tag(ui::row_action_name({ui::RowActionKind::select, static_cast<int>(pos) + 1}))
               << learn_tag(ui::row_action_name({ui::RowActionKind::mute, static_cast<int>(pos) + 1}));
@@ -465,6 +466,31 @@ void TracksRowComponent::scroll_to(std::size_t offset)
 {
     scroll_.set_offset(offset, tracks_.count(), layout_.visible);
     apply_layout();
+}
+
+void TracksRowComponent::set_drop_track(std::optional<std::size_t> engine_track)
+{
+    if (engine_track != drop_track_) {
+        drop_track_ = engine_track;
+        refresh_looks();
+    }
+}
+
+std::optional<std::size_t> TracksRowComponent::engine_track_at(juce::Point<int> p) const
+{
+    if (strip_open()) {
+        return std::nullopt;
+    }
+    for (int slot = 0; slot < layout_.visible; ++slot) {
+        const auto r = ui::cell_rect(layout_, slot);
+        if (juce::Rectangle<int>(r.x, r.y, r.w, r.h).contains(p)) {
+            const auto pos = position_in_slot(slot);
+            if (pos < tracks_.count()) {
+                return tracks_.engine_track(pos);
+            }
+        }
+    }
+    return std::nullopt;
 }
 
 void TracksRowComponent::load_demo()
@@ -1147,6 +1173,12 @@ void TracksRowComponent::paint_cell(juce::Graphics& g, juce::Rectangle<int> r, s
             tag_area.removeFromRight(3);
         }
         text(g, tag, tag_area, tc, 12.0f, juce::Justification::centredRight);
+    }
+    if (drop_track_ && *drop_track_ == tracks_.engine_track(pos)) {
+        // A file over the frame loads here (issue #81, 0021): the cell inverts.
+        g.setColour(c);
+        g.fillRect(r);
+        text(g, "DROP TO LOAD", r.reduced(6, 0), theme::background, 15.0f, juce::Justification::centred);
     }
 }
 

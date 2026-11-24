@@ -96,6 +96,11 @@ public:
     // The debug demo (--demo-tracks): 14 named tracks.
     void load_demo();
     void scroll_to(std::size_t offset);
+    // Issue #81: a file dragged over the frame would load into this engine
+    // track (its cell inverts, DROP TO LOAD); none when no file is over.
+    void set_drop_track(std::optional<std::size_t> engine_track);
+    // The engine track of the cell under `p` (row coordinates), if any.
+    [[nodiscard]] std::optional<std::size_t> engine_track_at(juce::Point<int> p) const;
 
     [[nodiscard]] const ui::TrackList& track_list() const noexcept { return tracks_; }
     [[nodiscard]] const ui::RowScroll& row_scroll() const noexcept { return scroll_; }
@@ -185,6 +190,7 @@ private:
     float wheel_ = 0.0f;             // wheel travel not yet a whole cell
     std::vector<int> held_keys_;     // row keys down (OS repeat is ignored)
     bool mute_key_down_ = false;
+    std::optional<std::size_t> drop_track_;
 };
 
 } // namespace pun::app

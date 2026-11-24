@@ -130,6 +130,8 @@ std::uint32_t fold_event(ViewState& state, const engine::Event& e) noexcept
         t->root_origin = k.origin;
         t->key_analyzing = k.analyzing;
         t->key_detected = k.detected;
+        t->root_cents = k.root_cents;
+        ++t->key_events;
         return dirty_tracks;
     }
     case engine::EventType::root_set:
@@ -162,6 +164,12 @@ std::uint32_t fold_event(ViewState& state, const engine::Event& e) noexcept
         if (r.result == engine::TakeResult::kept) {
             ++t->takes_kept;
             t->has_sound = true;
+            if (r.sound == 0) {
+                t->key_events_at_take = t->key_events; // its ANALYZING... ends at a later key event
+                t->last_take_bars = r.bars;
+            }
+        } else if (r.result == engine::TakeResult::nothing_to_keep) {
+            ++t->takes_nothing;
         }
         return dirty_tracks;
     }

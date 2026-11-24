@@ -171,7 +171,8 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
       right_visuals_("VISUALS OUT", theme::lavender, true),
       tracks_row_(model),
       midi_fx_row_("MIDI FX", theme::green),
-      sound_("SOUND", theme::green),
+      sound_in_(model),
+      loader_(model, sound_in_.sound_in()),
       stop_row_("STOP ROW", theme::green),
       scene_grid_("SCENE GRID", theme::green),
       bottom_content_("CONTEXT", theme::green)
@@ -179,12 +180,11 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
     setOpaque(true);
     setWantsKeyboardFocus(true);
     for (auto* c : std::initializer_list<juce::Component*>{&top_bar_, &fullscreen_visuals_, &left_visuals_, &right_visuals_, &tracks_row_,
-                                                          &midi_fx_row_, &sound_, &stop_row_, &scene_grid_,
+                                                          &midi_fx_row_, &sound_in_, &recent_, &stop_row_, &scene_grid_,
                                                           &bottom_content_, &switcher_tiles_}) {
         addAndMakeVisible(*c);
     }
     switcher_tiles_.setOpaque(true);
-    sound_.set_detail("SOUND IN / SHAPE");
     fullscreen_visuals_.set_detail("F11, ESC OR VIS GOES BACK");
     top_bar_.on_toggle_view = [this] { toggle_view(); };
     top_bar_.on_toggle_visuals = [this] { toggle_fullscreen(); };
@@ -221,9 +221,25 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
     tracks_row_.set_learn(&top_bar_.learn());
     tracks_row_.return_focus = [this] { grabKeyboardFocus(); };
     tracks_row_.post_message = [this](const juce::String& text, ui::MessageKind kind) { post_message(text, kind); };
-    if (options_.demo_tracks) {
-        model_.set_state_overlay([](ui::ViewState& state, double now) { ui::demo_track_states(state, now); });
-        tracks_row_.load_demo();
+    // SOUND IN and RECENT SOUNDS (issue #81): MIDI learn is the bar's session.
+    sound_in_.set_learn(&top_bar_.learn());
+    sound_in_.on_load = [this] { latch_context(); };
+    recent_.set_learn(&top_bar_.learn());
+    recent_.on_pick = [this](std::size_t row) { load_recent(row, model_.state().selected); };
+    recent_.on_open_file = [this] { open_file(model_.state().selected); };
+    if (options_.demo_tracks || options_.demo_sound_in) {
+        model_.set_state_overlay([tracks = options_.demo_tracks, sound = options_.demo_sound_in](ui::ViewState& state,
+                                                                                                double now) {
+            if (tracks) {
+                ui::demo_track_states(state, now);
+            }
+            if (sound) {
+                ui::demo_sound_in_state(state, *sound, now);
+            }
+        });
+        if (options_.demo_tracks) {
+            tracks_row_.load_demo();
+        }
     }
     situation_ = situation();
 
@@ -300,7 +316,7 @@ void FrameComponent::apply_layout()
     if (options_.fullscreen) {
         // Full-screen visuals (0070, 0076): the visuals and the bar's strip.
         for (auto* c : std::initializer_list<juce::Component*>{&left_visuals_, &right_visuals_, &tracks_row_,
-                                                              &midi_fx_row_, &sound_, &stop_row_, &scene_grid_,
+                                                              &midi_fx_row_, &sound_in_, &recent_, &stop_row_, &scene_grid_,
                                                               &bottom_content_, &switcher_tiles_}) {
             c->setVisible(false);
         }
@@ -311,11 +327,13 @@ void FrameComponent::apply_layout()
         place(right_visuals_, layout_.right_visuals);
         place(tracks_row_, layout_.tracks_row);
         place(midi_fx_row_, layout_.midi_fx_row);
-        place(sound_, layout_.sound);
+        place(sound_in_, layout_.sound);
         place(stop_row_, layout_.stop_row);
         place(scene_grid_, layout_.scene_grid);
         place(bottom_content_, layout_.bottom_content);
+        place(recent_, layout_.bottom_content);
         place(switcher_tiles_, layout_.switcher);
+        force_bottom_ = true; // update_blocks shows one of the two
     }
     update_blocks(~0u, now_ms());
 }
@@ -415,6 +433,23 @@ void FrameComponent::tick()
     }
     top_bar_.tick(dirty, start);
     tracks_row_.tick(dirty, start);
+    // SOUND IN acts on the selected track: its number, name and colour are the row's.
+    {
+        const auto sel = model_.state().selected;
+        const auto& list = tracks_row_.track_list();
+        if (const auto pos = list.position_of(sel)) {
+            sound_in_.set_track_label(juce::String(ui::track_number(*pos)), juce::String(list.name(*pos)),
+                                      theme::track_colour(list.colour_at(*pos)));
+        }
+        if (options_.demo_sound_in) {
+            ui::demo_sound_in(sound_in_.sound_in(), sel, *options_.demo_sound_in, start);
+            sound_in_.set_drop(options_.demo_sound_in->drop);
+            tracks_row_.set_drop_track(options_.demo_sound_in->drop ? std::optional<std::size_t>(sel) : std::nullopt);
+        }
+    }
+    sound_in_.tick(dirty, start);
+    poll_recent();
+    recent_.tick(start, juce::Time::currentTimeMillis());
     update_blocks(dirty, start);
     if (force_full_repaint_) {
         repaint();
@@ -528,6 +563,17 @@ void FrameComponent::update_blocks(std::uint32_t dirty, double now)
     bottom_content_.set_detail("BOTTOM ROW " + juce::String(static_cast<int>(options_.bottom)) +
                                " PX  F1-F4: TAP LATCHES, HOLD PEEKS");
 
+    // CONTEXT on an empty track is RECENT SOUNDS (0048, issue #81): the list
+    // in place of the placeholder.
+    const bool recent = !options_.fullscreen && switcher_.shown() == ui::Tab::context &&
+                        situation_.view == ui::View::instrument && !situation_.has_sound;
+    if (recent != recent_shown_ || force_bottom_) {
+        recent_shown_ = recent;
+        force_bottom_ = false;
+        recent_.setVisible(recent && !layout_.bottom_content.empty());
+        bottom_content_.setVisible(!recent && !options_.fullscreen && !layout_.bottom_content.empty());
+    }
+
     if (dirty == 0) {
         return;
     }
@@ -578,11 +624,15 @@ void FrameComponent::attach_inputs(platform::InputManager& inputs, juce::File ma
     mapping_file_ = std::move(mapping_file);
     top_bar_.set_mapping(&inputs.mapper().mapping());
     tracks_row_.set_mapping(&inputs.mapper().mapping());
+    sound_in_.set_mapping(&inputs.mapper().mapping());
+    recent_.set_mapping(&inputs.mapper().mapping());
     // Learned MIDI controls drive the bar and the TRACKS row (0070, 0052:
     // everything is mappable).
     inputs.on_app_action = [this](const engine::AppAction& a) {
         if (const auto row = ui::parse_row_action(a.name)) {
             tracks_row_.perform(*row, a.pressed);
+        } else if (const auto sound = ui::parse_sound_action(a.name)) {
+            sound_action(*sound, a.pressed); // SOUND IN and RECENT SOUNDS (issue #81)
         } else {
             top_bar_.perform(a.name, a.pressed, now_ms());
         }
@@ -620,6 +670,8 @@ void FrameComponent::detach_inputs()
     inputs_ = nullptr;
     top_bar_.set_mapping(nullptr);
     tracks_row_.set_mapping(nullptr);
+    sound_in_.set_mapping(nullptr);
+    recent_.set_mapping(nullptr);
 }
 
 void FrameComponent::apply_learned(const std::string& control, const std::string& app)
@@ -640,11 +692,181 @@ void FrameComponent::apply_mapping(engine::Mapping mapping, const juce::String& 
     inputs_->set_mapping(std::move(mapping));
     top_bar_.set_mapping(&inputs_->mapper().mapping());
     tracks_row_.set_mapping(&inputs_->mapper().mapping());
+    sound_in_.set_mapping(&inputs_->mapper().mapping());
+    recent_.set_mapping(&inputs_->mapper().mapping());
     if (mapping_file_ == juce::File() || platform::save_mapping_file(inputs_->mapper().mapping(), mapping_file_)) {
         post_message(done + ", SAVED", ui::MessageKind::info);
     } else {
         post_message(done + ", COULD NOT SAVE THE MAPPING", ui::MessageKind::failure);
     }
+}
+
+} // namespace pun::app
+
+// ---------------------------------------------------------------------------
+// SOUND IN and RECENT SOUNDS (issue #81)
+
+namespace pun::app {
+
+void FrameComponent::attach_sounds(engine::Engine& engine, platform::TakeLibrary* library,
+                                   platform::RecentSounds* recent)
+{
+    loader_.attach(engine, library, recent);
+    loader_.post_message = [this](const std::string& text, ui::MessageKind kind) { post_message(juce::String(text), kind); };
+    recent_sounds_ = recent;
+    recent_revision_ = ~0ull;
+    poll_recent();
+}
+
+void FrameComponent::detach_sounds()
+{
+    chooser_.reset();
+    loader_.detach();
+    recent_sounds_ = nullptr;
+}
+
+void FrameComponent::poll_recent()
+{
+    if (options_.demo_sound_in) {
+        if (recent_revision_ != 0) {
+            recent_revision_ = 0;
+            recent_entries_.clear();
+            recent_.set_rows(ui::demo_recent_rows(juce::Time::currentTimeMillis()));
+        }
+        return;
+    }
+    if (recent_sounds_ == nullptr) {
+        return;
+    }
+    // The index's revision is an atomic: the list is copied only on a change.
+    const auto revision = recent_sounds_->revision();
+    if (revision == recent_revision_) {
+        return;
+    }
+    recent_revision_ = revision;
+    recent_entries_ = recent_sounds_->entries();
+    std::vector<ui::RecentRow> rows;
+    rows.reserve(recent_entries_.size());
+    for (const auto& e : recent_entries_) {
+        ui::RecentRow r;
+        r.name = e.name;
+        r.bars = e.take.bars;
+        r.root = e.take.root_state == "unknown" ? "?" : e.take.root_name;
+        r.kept_at_unix_ms = e.take.kept_at_unix_ms;
+        r.audio_missing = e.audio_missing;
+        rows.push_back(std::move(r));
+    }
+    recent_.set_rows(std::move(rows));
+}
+
+void FrameComponent::latch_context()
+{
+    // LOAD (0021): RECENT SOUNDS shows in CONTEXT (F1).
+    const double now = now_ms();
+    switcher_.press(ui::Tab::context, now);
+    switcher_.release(ui::Tab::context, now);
+    update_blocks(~0u, now);
+}
+
+void FrameComponent::sound_action(const ui::SoundAction& action, bool pressed)
+{
+    using K = ui::SoundActionKind;
+    switch (action.kind) {
+    case K::recent_prev:
+    case K::recent_next:
+    case K::recent_load:
+    case K::open_file: recent_.perform(action, pressed); break;
+    default: sound_in_.perform(action, pressed); break;
+    }
+}
+
+void FrameComponent::load_recent(std::size_t row, std::size_t track)
+{
+    if (row < recent_entries_.size()) {
+        (void)loader_.load_recent(recent_entries_[row], track, now_ms());
+    }
+}
+
+void FrameComponent::load_file(const juce::File& file, std::size_t track)
+{
+    (void)loader_.load_file(std::filesystem::path(file.getFullPathName().toWideCharPointer()), track, now_ms());
+}
+
+void FrameComponent::open_file(std::size_t track)
+{
+    if (recent_sounds_ == nullptr) {
+        return;
+    }
+    // Asynchronous: the message thread never waits on the dialog.
+    chooser_ = std::make_unique<juce::FileChooser>("Open a sound file",
+                                                   juce::File::getSpecialLocation(juce::File::userMusicDirectory),
+                                                   "*.wav;*.wave;*.bwf;*.aif;*.aiff;*.aifc;*.flac");
+    chooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                          [safe = juce::Component::SafePointer<FrameComponent>(this), track](const juce::FileChooser& c) {
+                              if (safe == nullptr) {
+                                  return;
+                              }
+                              const juce::File file = c.getResult();
+                              if (file != juce::File()) {
+                                  safe->load_file(file, track);
+                              }
+                              safe->grabKeyboardFocus(); // the instrument keys again
+                          });
+}
+
+std::optional<std::size_t> FrameComponent::drop_target(int x, int y) const
+{
+    if (options_.fullscreen) {
+        return std::nullopt;
+    }
+    if (tracks_row_.isVisible() && tracks_row_.getBounds().contains(x, y)) {
+        if (const auto e = tracks_row_.engine_track_at(tracks_row_.getLocalPoint(this, juce::Point<int>(x, y)))) {
+            return e;
+        }
+    }
+    return model_.state().selected;
+}
+
+void FrameComponent::show_drop(std::optional<std::size_t> track)
+{
+    tracks_row_.set_drop_track(track);
+    sound_in_.set_drop(track.has_value() && *track == model_.state().selected);
+}
+
+bool FrameComponent::isInterestedInFileDrag(const juce::StringArray& files)
+{
+    // Any file: one we cannot read is refused with its reason, on the red line.
+    return recent_sounds_ != nullptr && !files.isEmpty();
+}
+
+void FrameComponent::fileDragEnter(const juce::StringArray&, int x, int y)
+{
+    show_drop(drop_target(x, y));
+}
+
+void FrameComponent::fileDragMove(const juce::StringArray&, int x, int y)
+{
+    show_drop(drop_target(x, y));
+}
+
+void FrameComponent::fileDragExit(const juce::StringArray&)
+{
+    show_drop(std::nullopt);
+}
+
+void FrameComponent::filesDropped(const juce::StringArray& files, int x, int y)
+{
+    const auto target = drop_target(x, y);
+    show_drop(std::nullopt);
+    if (files.isEmpty() || !target) {
+        return;
+    }
+    // Dropped on another track's cell: that track is selected, so its SOUND
+    // IN shows the load. One track, one sound: the first file.
+    if (*target != model_.state().selected) {
+        (void)model_.select_track(*target);
+    }
+    load_file(juce::File(files[0]), *target);
 }
 
 } // namespace pun::app

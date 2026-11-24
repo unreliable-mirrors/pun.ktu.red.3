@@ -22,6 +22,9 @@
 //   --demo-tracks        debug: the TRACKS row with 14 tracks in every state it shows (not engine state)
 //   --tracks-scroll=<n>  1 s after start, scroll the TRACKS row to its n-th cell (0-based)
 //   --tracks-edit        1 s after start, open the TRACKS row's edit strip on the selected track
+//   --demo-sound-in=<p>  debug: the selected track as an empty track in a SOUND IN phase (listening, armed,
+//                        nothing, lost, loading, analyzing, loaded, failed, drop, nosource) and
+//                        RECENT SOUNDS rows (not engine state)
 //   --snapshot=<file>    1.5 s after start, render the frame into a PNG
 //   --measure-frames=<s> 2 s after start, time the frame loop for s seconds repainting what
 //                        changed, then s seconds repainting everything; logged
@@ -332,6 +335,12 @@ public:
         frame_options.learn = args.containsOption("--learn");
         frame_options.demo_tracks = args.containsOption("--demo-tracks");
         demo_tracks_ = frame_options.demo_tracks;
+        if (args.containsOption("--demo-sound-in")) {
+            frame_options.demo_sound_in = ui::parse_sound_in_demo(args.getValueForOption("--demo-sound-in").toStdString());
+            if (!frame_options.demo_sound_in) {
+                log("--demo-sound-in: unknown phase \"" + args.getValueForOption("--demo-sound-in") + "\"");
+            }
+        }
         const int bottom = args.getValueForOption("--bottom").getIntValue();
         frame_options.bottom = bottom == 64    ? ui::BottomHeight::folded
                                : bottom == 400 ? ui::BottomHeight::grown
@@ -404,6 +413,8 @@ public:
         }
         (void)inputs_->add_source("midi");
         main_window_->content().attach_inputs(*inputs_, mapping_file); // KEYS, learned controls, MIDI learn
+        // SOUND IN (issue #81): takes, RECENT SOUNDS and files load into the selected track.
+        main_window_->content().attach_sounds(*engine_, library_.get(), recent_.get());
 
         if (gallery_snapshot.isNotEmpty()) {
             const auto file = juce::File::getCurrentWorkingDirectory().getChildFile(gallery_snapshot);
@@ -479,6 +490,7 @@ public:
         save_settings();
         if (main_window_ != nullptr) {
             main_window_->content().detach_inputs();
+            main_window_->content().detach_sounds();
         }
         settings_window_.reset();
         inputs_.reset();      // stops the sources (key listener, MIDI callback) and releases held notes

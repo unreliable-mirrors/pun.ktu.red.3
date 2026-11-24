@@ -124,6 +124,7 @@ std::uint32_t ViewModel::update(double now_ms)
                 dirty |= dirty_tracks;
             }
         }
+        dirty |= poll_take_length();
     }
     if (overlay_) {
         overlay_(state_, now_ms);
@@ -283,6 +284,60 @@ void ViewModel::set_click_route_main(bool main)
 bool ViewModel::set_count_in_bars(std::uint32_t bars)
 {
     return engine_.set_count_in_bars(bars);
+}
+
+} // namespace pun::ui
+
+namespace pun::ui {
+
+std::uint32_t ViewModel::poll_take_length()
+{
+    TakeLengthView v;
+    const std::size_t track = state_.selected;
+    v.chosen = engine_.take_length(track);
+    v.effective = engine_.effective_take_length(track);
+    for (std::size_t i = 0; i < engine::take_lengths.size(); ++i) {
+        const auto check = engine_.check_take_length(engine::take_lengths[i]);
+        v.fits[i] = check.fits;
+        v.reasons[i] = check.reason();
+    }
+    if (v == state_.take_length) {
+        return dirty_none;
+    }
+    state_.take_length = std::move(v);
+    return dirty_tracks;
+}
+
+bool ViewModel::press_stop(std::size_t track)
+{
+    if (track >= max_tracks || track >= engine_.track_count()) {
+        return false;
+    }
+    return send_(engine::Command::make_stop_take(static_cast<std::uint32_t>(track), 0, 0));
+}
+
+engine::TakeLengthCheck ViewModel::set_take_length(std::size_t track, std::uint32_t bars)
+{
+    if (track >= max_tracks) {
+        return {};
+    }
+    const auto check = engine_.set_take_length(track, bars);
+    if (track == state_.selected) {
+        pending_dirty_ |= poll_take_length(); // shown at once
+    }
+    return check;
+}
+
+bool ViewModel::publish_sound(std::size_t track, std::unique_ptr<const engine::ProjectSnapshot> snapshot)
+{
+    if (track >= max_tracks || track >= engine_.track_count() || snapshot == nullptr) {
+        return false;
+    }
+    const bool sound = snapshot->zone.sample != nullptr || snapshot->zone.source != nullptr;
+    engine_.publish(track, std::move(snapshot));
+    state_.tracks[track].has_sound = sound;
+    pending_dirty_ |= dirty_tracks;
+    return true;
 }
 
 } // namespace pun::ui

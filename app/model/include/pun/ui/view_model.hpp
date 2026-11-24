@@ -13,12 +13,15 @@
 
 #include <pun/engine/command.hpp>
 #include <pun/engine/event.hpp>
+#include <pun/engine/project_snapshot.hpp>
+#include <pun/engine/take.hpp>
 #include <pun/engine/track.hpp>
 #include <pun/ui/view_state.hpp>
 
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <utility>
 
 namespace pun::engine {
@@ -80,6 +83,17 @@ public:
     bool delete_track(std::size_t track);
     // The device's active input channels (-1: no device), polled by the app.
     void report_input_channels(int channels);
+    // Issue #81 (SOUND IN), by engine track. STOP: a stop_take command
+    // through the sink (arms; armed, keeps at once). The take length: an
+    // engine setting (refused with its reason when it does not fit), shown
+    // in state().take_length at once. False / refused for a track out of
+    // range.
+    bool press_stop(std::size_t track);
+    engine::TakeLengthCheck set_take_length(std::size_t track, std::uint32_t bars);
+    // A loaded sound (RECENT SOUNDS, a file): `snapshot` becomes the track's
+    // instrument (Engine::publish, on this thread: the control thread), and
+    // has_sound shows at once. False for a track out of range or no snapshot.
+    bool publish_sound(std::size_t track, std::unique_ptr<const engine::ProjectSnapshot> snapshot);
     // Debug (--demo-tracks): runs after every update() on the state, to show
     // the row's states without a set to play.
     using StateOverlay = std::function<void(ViewState& state, double now_ms)>;
@@ -89,6 +103,9 @@ public:
     [[nodiscard]] std::size_t last_drained() const noexcept { return last_drained_; }
 
 private:
+    // The selected track's take lengths (issue #81) into state().take_length.
+    std::uint32_t poll_take_length();
+
     engine::Engine& engine_;
     CommandSink send_;
     EventTap tap_;
