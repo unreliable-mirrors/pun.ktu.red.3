@@ -132,6 +132,27 @@ void ShapeComponent::set_zone(const engine::SamplerZone& zone, bool has_zone)
     has_zone_ = has_zone;
     sounds_[0] = ui::shape_sound(zone, engine::SoundSlot::a);
     sounds_[1] = ui::shape_sound(zone, engine::SoundSlot::b);
+    // The views (issue #97): a sound new to its strip gets the view kept for
+    // it on this track, else the fit (after a take or a load: what plays).
+    for (std::size_t i = 0; i < sounds_.size(); ++i) {
+        auto& s = sounds_[i];
+        if (s.wave.get() != view_sound_[i]) {
+            view_sound_[i] = s.wave.get();
+            const auto* kept = track_ < ui::max_tracks ? &kept_views_[track_][i] : nullptr;
+            if (kept != nullptr && s.wave != nullptr && kept->sound.lock() == s.wave) {
+                views_[i] = kept->view;
+            } else if (demo_) {
+                views_[i] = ui::demo_shape_view(*demo_, s, 0.0);
+            } else {
+                views_[i] = ui::fit_view(s);
+            }
+        }
+        views_[i] = ui::clamp_view(views_[i], s.frames);
+        s.view = views_[i];
+        if (track_ < ui::max_tracks && s.wave != nullptr) {
+            kept_views_[track_][i] = {s.wave, views_[i]};
+        }
+    }
     const auto layout = ui::layout_shape(getWidth(), getHeight(), sounds_[1].present);
     if (!(layout == layout_)) {
         layout_ = layout;
@@ -153,26 +174,34 @@ void ShapeComponent::update_waves()
         const auto& rect = layout_.strips[i].wave;
         const int columns = std::max(1, juce::roundToInt(static_cast<float>(rect.w) * scale));
         const int rows = std::max(1, juce::roundToInt(static_cast<float>(rect.h) * scale));
-        if (w.sound == s.wave.get() && w.columns == columns && w.image.isValid() && w.image.getHeight() == rows) {
+        const auto view = ui::view_of(s);
+        if (w.sound == s.wave.get() && w.columns == columns && w.image.isValid() && w.image.getHeight() == rows &&
+            w.view == view) {
             continue;
         }
-        auto peaks = peaks_.get(s.wave, columns);
-        if (peaks == nullptr) {
+        // The pyramid (built once per sound on WavePeaks' thread); the
+        // visible range's column peaks come from its level that fits, here:
+        // about two Peaks a column, never the samples (issue #97).
+        const auto overview = peaks_.overview(s.wave);
+        if (overview == nullptr) {
             if (w.sound != s.wave.get()) {
-                w = {}; // another sound: nothing until its peaks come (a resize keeps the old image)
+                w = {}; // another sound: nothing until its pyramid comes (a resize keeps the old image)
             }
             continue;
         }
+        const double t0 = juce::Time::getMillisecondCounterHiRes();
+        const auto peaks = ui::column_peaks(*overview, view.from, view.to, columns);
         // Drawn once into an image (never from samples in paint): one column
-        // a pixel, the min / max as a bar around the middle.
+        // a pixel, the min / max as a bar around the middle, the ends
+        // antialiased by their cover.
         juce::Image image(juce::Image::ARGB, columns, rows, true, juce::SoftwareImageType());
         {
-            juce::Graphics ig(image);
-            ig.setColour(theme::green);
+            const juce::Image::BitmapData px(image, juce::Image::BitmapData::writeOnly);
+            const juce::PixelARGB ink = theme::green.getPixelARGB(); // premultiplied
             const float mid = static_cast<float>(rows) * 0.5f;
             const float amp = std::max(1.0f, mid - 1.0f);
-            for (int x = 0; x < columns && x < static_cast<int>(peaks->peaks.size()); ++x) {
-                const auto& p = peaks->peaks[static_cast<std::size_t>(x)];
+            for (int x = 0; x < columns && x < static_cast<int>(peaks.size()); ++x) {
+                const auto& p = peaks[static_cast<std::size_t>(x)];
                 float y0 = mid - std::clamp(p.hi, -1.0f, 1.0f) * amp;
                 float y1 = mid - std::clamp(p.lo, -1.0f, 1.0f) * amp;
                 if (y1 - y0 < 1.0f) {
@@ -180,18 +209,32 @@ void ShapeComponent::update_waves()
                     y0 = c - 0.5f;
                     y1 = c + 0.5f;
                 }
-                ig.fillRect(juce::Rectangle<float>(static_cast<float>(x), y0, 1.0f, y1 - y0));
+                y0 = std::max(0.0f, y0);
+                y1 = std::min(static_cast<float>(rows), y1);
+                const int r0 = static_cast<int>(std::floor(y0));
+                const int r1 = std::min(rows - 1, static_cast<int>(std::ceil(y1)) - 1);
+                for (int y = r0; y <= r1; ++y) {
+                    const float cover =
+                        std::min(y1, static_cast<float>(y + 1)) - std::max(y0, static_cast<float>(y));
+                    auto pixel = ink;
+                    if (cover < 0.999f) {
+                        pixel.multiplyAlpha(std::clamp(static_cast<int>(cover * 255.0f + 0.5f), 0, 255));
+                    }
+                    *reinterpret_cast<juce::PixelARGB*>(px.getPixelPointer(x, y)) = pixel;
+                }
             }
         }
-        w.peaks = std::move(peaks);
+        last_wave_ms_ = juce::Time::getMillisecondCounterHiRes() - t0;
+        w.peaks = nullptr;
         w.sound = s.wave.get();
         w.columns = columns;
+        w.view = view;
         w.image = image;
         repaint(to_juce(layout_.strips[i].wave));
     }
 }
 
-void ShapeComponent::tick(std::uint32_t dirty, double)
+void ShapeComponent::tick(std::uint32_t dirty, double now_ms)
 {
     const auto& shape = model_.shape();
     const auto& state = model_.state();
@@ -204,6 +247,32 @@ void ShapeComponent::tick(std::uint32_t dirty, double)
         repaint();
     } else if (!waves_[0].image.isValid() || (sounds_[1].present && !waves_[1].image.isValid())) {
         update_waves(); // the peaks may have come
+    }
+    const double dt_s = last_tick_ms_ >= 0.0 ? std::clamp((now_ms - last_tick_ms_) / 1000.0, 0.0, 0.1) : 0.0;
+    last_tick_ms_ = now_ms;
+    // Debug (--demo-shape=...-zooming): in and out about E, every tick.
+    if (demo_ && demo_->view == ui::ShapeDemo::View::zooming) {
+        if (demo_t0_ < 0.0) {
+            demo_t0_ = now_ms;
+        }
+        for (std::size_t i = 0; i < layout_.strip_count; ++i) {
+            if (sounds_[i].present) {
+                set_view(i, ui::demo_shape_view(*demo_, sounds_[i], now_ms - demo_t0_));
+            }
+        }
+    }
+    // A handle dragged to the wave's edge scrolls the view (issue #97), also
+    // while the pointer rests there; the handle follows.
+    if (dragging && drag_moved_ && dt_s > 0.0) {
+        const auto i = view_strip(drag_.slot);
+        const double delta = ui::edge_scroll_frames(views_[i], layout_.strips[i].wave, last_x_, dt_s);
+        if (delta != 0.0) {
+            const auto before = views_[i];
+            set_view(i, ui::scroll_view(views_[i], sounds_[i].frames, delta));
+            if (!(views_[i] == before)) {
+                drag_at(last_x_, last_y_, drag_free_);
+            }
+        }
     }
     // A drag's zone goes to the engine once per frame (it shapes the newest).
     if (pending_) {
@@ -282,6 +351,17 @@ void ShapeComponent::perform(const engine::AppAction& action)
     if (!a || !has_zone_) {
         return;
     }
+    if (a->view != ui::ShapeAction::View::none) {
+        // Zoom and scroll (issue #97): the sound the controls edit.
+        if (action.continuous) {
+            const auto i = view_strip(controls_->target());
+            const auto frames = sounds_[i].frames;
+            set_view(i, a->view == ui::ShapeAction::View::zoom
+                            ? ui::zoom_to_amount(views_[i], frames, static_cast<double>(action.value))
+                            : ui::scroll_to_amount(views_[i], frames, static_cast<double>(action.value)));
+        }
+        return;
+    }
     if (a->handle != ui::Handle::none) {
         // A wave handle follows a CC across the whole sound, on its snap.
         if (action.continuous) {
@@ -303,6 +383,24 @@ void ShapeComponent::pointer_down(const juce::MouseEvent& e)
     }
     const auto hit = ui::hit_handle(layout_, sounds_, zone_.amp, e.x, e.y, bounds_rect());
     if (hit.handle == ui::Handle::none) {
+        // The overview strip (issue #97): the view jumps to the press and
+        // follows the drag. In MIDI learn: the overview picks the scroll, the
+        // empty wave the zoom.
+        const int o = ui::hit_overview(layout_, e.x, e.y);
+        if (learning()) {
+            if (o >= 0 || ui::hit_wave(layout_, e.x, e.y) >= 0) {
+                learn_->select(std::string(o >= 0 ? ui::shape_scroll_action : ui::shape_zoom_action));
+                learn_key_ = "?";
+            }
+            return;
+        }
+        if (o >= 0 && sounds_[static_cast<std::size_t>(o)].present) {
+            overview_drag_ = o;
+            const auto i = static_cast<std::size_t>(o);
+            set_view(i, ui::view_around(sounds_[i].frames,
+                                        ui::overview_frame(layout_.strips[i].overview, sounds_[i].frames, e.x),
+                                        views_[i].span()));
+        }
         return;
     }
     if (learning()) {
@@ -313,6 +411,9 @@ void ShapeComponent::pointer_down(const juce::MouseEvent& e)
     }
     drag_ = hit;
     drag_free_ = e.mods.isShiftDown();
+    drag_moved_ = false;
+    last_x_ = e.x;
+    last_y_ = e.y;
     const auto i = hit.slot == engine::SoundSlot::b ? 1u : 0u;
     const auto& s = sounds_[i];
     const auto& strip = layout_.strips[i];
@@ -333,7 +434,12 @@ void ShapeComponent::pointer_down(const juce::MouseEvent& e)
         break;
     }
     }
-    grab_dx_ = static_cast<double>(e.x) - ui::frame_x(strip.wave, s.frames, hx);
+    // A handle outside the view, pinned to the edge (issue #97): the view
+    // moves so the handle is under the pointer; its value stays.
+    if (!ui::in_view(views_[i], hx)) {
+        set_view(i, ui::reveal_at(views_[i], s.frames, strip.wave, hx, static_cast<double>(e.x)));
+    }
+    grab_dx_ = static_cast<double>(e.x) - ui::frame_x(strip.wave, views_[i], hx);
     grab_dy_ = static_cast<double>(e.y) - hy;
     repaint();
 }
@@ -343,11 +449,19 @@ void ShapeComponent::drag_to(const juce::MouseEvent& e)
     if (drag_.handle == ui::Handle::none) {
         return;
     }
+    drag_moved_ = true;
+    last_x_ = e.x;
+    last_y_ = e.y;
+    drag_at(e.x, e.y, e.mods.isShiftDown());
+}
+
+void ShapeComponent::drag_at(double x, double y, bool free)
+{
     const auto i = drag_.slot == engine::SoundSlot::b ? 1u : 0u;
     const auto& strip = layout_.strips[i];
-    drag_free_ = e.mods.isShiftDown();
-    const double frame = ui::x_frame(strip.wave, sounds_[i].frames, static_cast<double>(e.x) - grab_dx_);
-    const double level = ui::y_level(layout_.strips[0].wave, static_cast<double>(e.y) - grab_dy_);
+    drag_free_ = free;
+    const double frame = ui::x_frame(strip.wave, views_[i], x - grab_dx_);
+    const double level = ui::y_level(layout_.strips[0].wave, y - grab_dy_);
     auto zone = ui::drag_handle(zone_, drag_.slot, drag_.handle, frame, level, drag_free_);
     set_zone(zone, has_zone_);
     pending_ = std::move(zone);
@@ -356,11 +470,22 @@ void ShapeComponent::drag_to(const juce::MouseEvent& e)
 
 void ShapeComponent::pointer_drag(const juce::MouseEvent& e)
 {
+    if (overview_drag_ >= 0) {
+        const auto i = static_cast<std::size_t>(overview_drag_);
+        set_view(i, ui::view_around(sounds_[i].frames,
+                                    ui::overview_frame(layout_.strips[i].overview, sounds_[i].frames, e.x),
+                                    views_[i].span()));
+        return;
+    }
     drag_to(e);
 }
 
 void ShapeComponent::pointer_up(const juce::MouseEvent& e, ui::PressGesture::Release release)
 {
+    if (overview_drag_ >= 0) {
+        overview_drag_ = -1;
+        return;
+    }
     if (drag_.handle == ui::Handle::none) {
         return;
     }
@@ -374,7 +499,108 @@ void ShapeComponent::pointer_up(const juce::MouseEvent& e, ui::PressGesture::Rel
     }
     drag_ = {};
     drag_free_ = false;
+    drag_moved_ = false;
     repaint();
+}
+
+// ---------------------------------------------------------------------------
+// Zoom (issue #97)
+
+ui::WaveView ShapeComponent::view(std::size_t strip) const noexcept
+{
+    return strip < views_.size() ? views_[strip] : ui::WaveView{};
+}
+
+void ShapeComponent::set_view(std::size_t strip, const ui::WaveView& view)
+{
+    if (strip >= views_.size() || !sounds_[strip].present) {
+        return;
+    }
+    const auto v = ui::clamp_view(view, sounds_[strip].frames);
+    if (v == views_[strip]) {
+        return;
+    }
+    views_[strip] = v;
+    sounds_[strip].view = v;
+    if (track_ < ui::max_tracks) {
+        kept_views_[track_][strip] = {sounds_[strip].wave, v};
+    }
+    update_waves(); // the new range's image, from the pyramid (no wait)
+    repaint(strips_area());
+}
+
+void ShapeComponent::set_demo_view(ui::ShapeDemo demo)
+{
+    demo_ = demo;
+    demo_t0_ = -1.0;
+    view_sound_ = {}; // applied when the sound arrives (or now)
+    kept_views_ = {};
+}
+
+std::size_t ShapeComponent::view_strip(engine::SoundSlot slot) const noexcept
+{
+    return slot == engine::SoundSlot::b && sounds_[1].present && layout_.strip_count > 1 ? 1u : 0u;
+}
+
+int ShapeComponent::strip_at(int y) const noexcept
+{
+    for (std::size_t i = 0; i < layout_.strip_count; ++i) {
+        const auto& s = layout_.strips[i];
+        if (y >= s.top_tabs.y && y < s.bottom_tabs.bottom()) {
+            return static_cast<int>(i);
+        }
+    }
+    return -1;
+}
+
+void ShapeComponent::mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel)
+{
+    const int i = strip_at(e.y);
+    if (i < 0 || !sounds_[static_cast<std::size_t>(i)].present) {
+        Component::mouseWheelMove(e, wheel);
+        return;
+    }
+    const auto k = static_cast<std::size_t>(i);
+    const auto& wave = layout_.strips[k].wave;
+    const float dy = wheel.isReversed ? -wheel.deltaY : wheel.deltaY;
+    const float dx = wheel.isReversed ? -wheel.deltaX : wheel.deltaX;
+    // Shift or a sideways wheel scrolls; the wheel zooms about the pointer
+    // (a notch, about 0.23, is x1.3).
+    if (e.mods.isShiftDown() || std::abs(dx) > std::abs(dy)) {
+        const float d = std::abs(dx) > std::abs(dy) ? dx : dy;
+        set_view(k, ui::scroll_view(views_[k], sounds_[k].frames, -static_cast<double>(d) * 0.5 * views_[k].span()));
+        return;
+    }
+    const double anchor = ui::x_frame(wave, views_[k], static_cast<double>(e.x));
+    set_view(k, ui::zoom_view(views_[k], sounds_[k].frames, anchor, std::pow(2.0, 1.5 * static_cast<double>(dy))));
+}
+
+void ShapeComponent::mouseMagnify(const juce::MouseEvent& e, float scale)
+{
+    const int i = strip_at(e.y);
+    if (i < 0 || !sounds_[static_cast<std::size_t>(i)].present || !(scale > 0.0f)) {
+        return;
+    }
+    const auto k = static_cast<std::size_t>(i);
+    const double anchor = ui::x_frame(layout_.strips[k].wave, views_[k], static_cast<double>(e.x));
+    set_view(k, ui::zoom_view(views_[k], sounds_[k].frames, anchor, static_cast<double>(scale)));
+}
+
+void ShapeComponent::double_tap(const juce::MouseEvent& e)
+{
+    // On the empty wave: the fit (S..E) <-> the whole sound.
+    if (learning() || drag_.handle != ui::Handle::none) {
+        return;
+    }
+    if (ui::hit_handle(layout_, sounds_, zone_.amp, e.x, e.y, bounds_rect()).handle != ui::Handle::none) {
+        return;
+    }
+    const int i = ui::hit_wave(layout_, e.x, e.y);
+    if (i < 0 || !sounds_[static_cast<std::size_t>(i)].present) {
+        return;
+    }
+    const auto k = static_cast<std::size_t>(i);
+    set_view(k, ui::toggle_fit(views_[k], sounds_[k]));
 }
 
 // ---------------------------------------------------------------------------
@@ -441,7 +667,11 @@ void ShapeComponent::paint_strip(juce::Graphics& g, std::size_t i) const
         text(g, i == 1 ? "B: EMPTY" : "NO SOUND", wave.reduced(8, 0), theme::dim(theme::lavender), 14.0f);
         return;
     }
-    const auto xf = [&](double frame) { return static_cast<float>(ui::frame_x(strip.wave, s.frames, frame)); };
+    const auto view = ui::view_of(s);
+    // Frames to x over the view, kept near the wave (a frame far off it).
+    const auto xf = [&](double frame) {
+        return static_cast<float>(std::clamp(ui::frame_x(strip.wave, view, frame), wave.getX() - 64.0, wave.getRight() + 64.0));
+    };
     const auto& w = waves_[i];
     if (w.image.isValid()) {
         g.setOpacity(1.0f);
@@ -454,9 +684,9 @@ void ShapeComponent::paint_strip(juce::Graphics& g, std::size_t i) const
     // Outside S..E at 40% (0025): the background at 60% over the wave.
     {
         g.setColour(theme::background.withAlpha(1.0f - theme::dim_alpha));
-        const float xs = xf(static_cast<double>(s.start));
-        const float xe = xf(static_cast<double>(s.end));
         const auto wf = wave.toFloat();
+        const float xs = std::clamp(xf(static_cast<double>(s.start)), wf.getX(), wf.getRight());
+        const float xe = std::clamp(xf(static_cast<double>(s.end)), wf.getX(), wf.getRight());
         if (xs > wf.getX()) {
             g.fillRect(juce::Rectangle<float>(wf.getX(), wf.getY(), xs - wf.getX(), wf.getHeight()));
         }
@@ -469,14 +699,17 @@ void ShapeComponent::paint_strip(juce::Graphics& g, std::size_t i) const
     if (dragging_here && is_tab(drag_.handle) && s.snap == engine::TrimSnap::bar && !free_snap()) {
         g.setColour(theme::dim(theme::lavender));
         for (const double f : ui::bar_lines(s)) {
+            if (!ui::in_view(view, f)) {
+                continue;
+            }
             g.fillRect(juce::Rectangle<float>(xf(f), static_cast<float>(wave.getY()), 1.0f,
                                               static_cast<float>(wave.getHeight())));
         }
     }
     // The loop: a solid bar under the wave.
     if (s.loop_on) {
-        const float a = xf(static_cast<double>(s.loop_start));
-        const float b = xf(static_cast<double>(s.loop_end));
+        const float a = std::clamp(xf(static_cast<double>(s.loop_start)), static_cast<float>(wave.getX()), static_cast<float>(wave.getRight()));
+        const float b = std::clamp(xf(static_cast<double>(s.loop_end)), static_cast<float>(wave.getX()), static_cast<float>(wave.getRight()));
         g.setColour(theme::green);
         g.fillRect(juce::Rectangle<float>(a, static_cast<float>(wave.getBottom() - ui::shape::loop_bar_h),
                                           std::max(1.0f, b - a), static_cast<float>(ui::shape::loop_bar_h)));
@@ -517,25 +750,44 @@ void ShapeComponent::paint_strip(juce::Graphics& g, std::size_t i) const
             text(g, label, tag, theme::background, 13.0f, juce::Justification::centred);
         }
     }
+    paint_overview(g, i);
+    // MIDI learn (issue #97): the zoom's tag on the wave's right, the
+    // scroll's on the overview, on the strip the controls edit.
+    if (learning() && i == view_strip(controls_->target())) {
+        paint_learn_tag(g, juce::Rectangle<int>(wave.getRight() - 60, wave.getY(), 60, std::min(wave.getHeight(), 30)),
+                        std::string(ui::shape_zoom_action));
+        const auto o = to_juce(strip.overview);
+        paint_learn_tag(g, juce::Rectangle<int>(o.getRight() - 130, o.getY() - 8, 60, o.getHeight() + 16),
+                        std::string(ui::shape_scroll_action));
+    }
     // Tabs: S and E above, L below; a line from the tab across the wave.
     const auto tab = [&](ui::Handle handle, double frame, bool top, const juce::String& letter) {
-        const auto r = to_juce(ui::tab_rect(strip, s.frames, frame, top, bounds));
+        const auto r = to_juce(ui::tab_rect(strip, view, frame, top, bounds));
+        const bool shown = ui::in_view(view, frame); // else pinned to the edge (issue #97)
         const float x = xf(frame);
         const bool active = dragging_here && drag_.handle == handle;
         const auto ink = s.shapeable ? theme::green : theme::dim(theme::green);
         g.setColour(ink);
         const float y0 = top ? static_cast<float>(strip.top_tabs.bottom()) : static_cast<float>(wave.getY());
         const float y1 = top ? static_cast<float>(wave.getBottom()) : static_cast<float>(strip.bottom_tabs.y);
-        g.fillRect(juce::Rectangle<float>(x - 1.0f, y0, 2.0f, y1 - y0));
+        if (shown) {
+            g.fillRect(juce::Rectangle<float>(x - 1.0f, y0, 2.0f, y1 - y0));
+        }
         if (active) {
             g.fillRect(r);
         } else {
             g.setColour(theme::background);
             g.fillRect(r);
             g.setColour(ink);
-            g.drawRect(r, 1);
+            if (shown) {
+                g.drawRect(r, 1);
+            } else {
+                theme::dashed_frame(g, r.toFloat(), 4.0f, 3.0f); // off the view: pinned, dashed
+            }
         }
-        text(g, letter, r, active ? theme::background : ink, 18.0f, juce::Justification::centred);
+        // Pinned: an arrow to the side it is on.
+        const juce::String shown_letter = shown ? letter : frame < view.from ? "<" + letter : letter + ">";
+        text(g, shown_letter, r, active ? theme::background : ink, 18.0f, juce::Justification::centred);
         if (learning()) {
             paint_learn_tag(g, r, ui::shape_handle_action_name(handle, i == 1 ? engine::SoundSlot::b : engine::SoundSlot::a));
         }
@@ -548,12 +800,47 @@ void ShapeComponent::paint_strip(juce::Graphics& g, std::size_t i) const
     }
 }
 
+void ShapeComponent::paint_overview(juce::Graphics& g, std::size_t i) const
+{
+    // The whole sound (issue #97): a 20% band, S..E at 40%, the loop solid,
+    // the visible range framed in lavender (a few rectangles).
+    const auto& s = sounds_[i];
+    const auto o = to_juce(layout_.strips[i].overview).toFloat();
+    if (o.isEmpty() || s.frames <= 0) {
+        return;
+    }
+    const auto ox = [&](double frame) {
+        return static_cast<float>(ui::frame_x(layout_.strips[i].overview, s.frames, frame));
+    };
+    g.setColour(theme::green.withAlpha(0.2f));
+    g.fillRect(o);
+    g.setColour(theme::dim(theme::green));
+    const float xs = ox(static_cast<double>(s.start));
+    const float xe = ox(static_cast<double>(s.end));
+    g.fillRect(juce::Rectangle<float>(xs, o.getY(), std::max(1.0f, xe - xs), o.getHeight()));
+    if (s.loop_on) {
+        g.setColour(theme::green);
+        const float a = ox(static_cast<double>(s.loop_start));
+        const float b = ox(static_cast<double>(s.loop_end));
+        g.fillRect(juce::Rectangle<float>(a, o.getBottom() - 2.0f, std::max(1.0f, b - a), 2.0f));
+    }
+    const auto v = ui::view_of(s);
+    const float a = ox(v.from);
+    const float b = std::max(a + 3.0f, ox(v.to));
+    const juce::Rectangle<float> r(a, o.getY(), b - a, o.getHeight());
+    g.setColour(theme::lavender);
+    g.fillRect(r.withWidth(1.5f));
+    g.fillRect(r.withLeft(r.getRight() - 1.5f));
+    g.fillRect(r.withHeight(1.0f));
+    g.fillRect(r.withTop(r.getBottom() - 1.0f));
+}
+
 void ShapeComponent::paint_envelope(juce::Graphics& g, const ui::WaveStripLayout& strip) const
 {
     const auto& s = sounds_[0];
     const auto geo = ui::envelope_geometry(zone_.amp, s);
     const auto pt = [&](const std::array<double, 2>& p) {
-        return juce::Point<float>(static_cast<float>(ui::frame_x(strip.wave, s.frames, p[0])),
+        return juce::Point<float>(static_cast<float>(std::clamp(ui::frame_x(strip.wave, ui::view_of(s), p[0]), -1e5, 1e5)),
                                   static_cast<float>(ui::level_y(strip.wave, p[1])));
     };
     {
@@ -572,7 +859,10 @@ void ShapeComponent::paint_envelope(juce::Graphics& g, const ui::WaveStripLayout
         g.strokePath(path, juce::PathStrokeType(2.0f));
     }
     const auto handle = [&](const std::array<double, 2>& p, ui::Handle h, const char* letter) {
-        const auto c = ui::envelope_handle_centre(strip.wave, s.frames, p, bounds_rect());
+        if (!ui::in_view(ui::view_of(s), p[0])) {
+            return; // off the view (issue #97): the tabs pin, the envelope's handles hide
+        }
+        const auto c = ui::envelope_handle_centre(strip.wave, ui::view_of(s), p, bounds_rect());
         const int r = ui::shape::env_handle / 2;
         const juce::Rectangle<int> box(c[0] - r, c[1] - r, ui::shape::env_handle, ui::shape::env_handle);
         const bool active = drag_.handle == h;

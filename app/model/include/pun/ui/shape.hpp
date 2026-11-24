@@ -100,6 +100,10 @@ public:
 
     [[nodiscard]] std::shared_ptr<const PeakColumns> get(const std::shared_ptr<const engine::Sample>& sound,
                                                          int columns);
+    // The sound's pyramid once it is built (asks for it, once, otherwise).
+    // Issue #97: a zoomed view takes its column peaks from it on the message
+    // thread (column_peaks: the level that fits, about two Peaks a column).
+    [[nodiscard]] std::shared_ptr<const WaveOverview> overview(const std::shared_ptr<const engine::Sample>& sound);
     // Tests: waits until nothing waits or runs; true if idle.
     bool wait_idle(std::chrono::milliseconds timeout);
 
@@ -120,6 +124,8 @@ private:
         int columns = 0;
     };
     void run();
+    void keep_overview(const std::shared_ptr<const engine::Sample>& sound,
+                       const std::shared_ptr<const WaveOverview>& overview, double ms); // under the lock
 
     mutable std::mutex mutex_;
     std::condition_variable wake_;
@@ -153,10 +159,22 @@ inline constexpr int loop_bar_h = 8;     // the loop region's solid bar under th
 inline constexpr int env_handle = 28;    // A / D / R drawn (0025)
 inline constexpr int env_grab = 44;      // and grabbed
 inline constexpr int tag_h = 20;         // a playhead's note tag
+// Issue #97: the overview strip at the top of each wave's rectangle (the
+// whole sound, S..E and the visible range), taken from the wave's height so
+// the controls keep their rows (0116): 6 px and a 2 px gap; 4 and 1 when the
+// wave is under 40 px (A/B at 1280 x 800).
+inline constexpr int overview_h = 6;
+inline constexpr int overview_gap = 2;
+inline constexpr int overview_h_short = 4;
+inline constexpr int overview_gap_short = 1;
+inline constexpr int overview_short_below = 40;
+inline constexpr int overview_grab = 22;  // the strip is grabbed 22 px tall, up from the wave
+inline constexpr int edge_zone = 24;      // a handle dragged this close to the wave's edge scrolls the view
 } // namespace shape
 
 struct WaveStripLayout {
     Rect top_tabs;    // S and E
+    Rect overview;    // issue #97: the whole sound, the visible range framed
     Rect wave;
     Rect bottom_tabs; // L
     friend bool operator==(const WaveStripLayout&, const WaveStripLayout&) = default;
@@ -179,6 +197,62 @@ struct ShapeLayout {
 [[nodiscard]] ShapeLayout layout_shape(int w, int h, bool has_b);
 
 // ---------------------------------------------------------------------------
+// The visible range (issue #97: zoom)
+
+struct ShapeSound;
+
+// The source frames [from, to) drawn across the wave. A and B have a view
+// each (they zoom independently: their lengths differ).
+struct WaveView {
+    double from = 0.0;
+    double to = 0.0;
+    [[nodiscard]] double span() const noexcept { return to - from; }
+    [[nodiscard]] bool valid() const noexcept { return to > from; }
+    friend bool operator==(const WaveView&, const WaveView&) = default;
+};
+
+[[nodiscard]] WaveView whole_view(std::int64_t frames) noexcept;
+// The narrowest view: 16 of the pyramid's level-0 buckets, at least 64
+// frames (and never more than the sound). Deeper, the pyramid would only
+// show its buckets wider.
+[[nodiscard]] double min_view_span(std::int64_t frames) noexcept;
+// Inside the sound, between min_view_span and the whole sound wide.
+[[nodiscard]] WaveView clamp_view(const WaveView& view, std::int64_t frames) noexcept;
+// `span` frames wide around `centre`, clamped.
+[[nodiscard]] WaveView view_around(std::int64_t frames, double centre, double span) noexcept;
+[[nodiscard]] bool in_view(const WaveView& view, double frame) noexcept;
+// Zoom by `factor` (2: twice as close) about `anchor`, a source frame that
+// stays where it is on screen (the pointer's).
+[[nodiscard]] WaveView zoom_view(const WaveView& view, std::int64_t frames, double anchor, double factor) noexcept;
+[[nodiscard]] WaveView scroll_view(const WaveView& view, std::int64_t frames, double delta) noexcept;
+// What plays, S..E, with 1/16 of it either side (the tabs clear of the
+// edges); the whole sound when S..E is all of it. After a take or a load.
+[[nodiscard]] WaveView fit_view(const ShapeSound& sound) noexcept;
+// A double-tap: the fitted view becomes the whole sound, any other the fit.
+[[nodiscard]] WaveView toggle_fit(const WaveView& view, const ShapeSound& sound) noexcept;
+// The view moved so `frame` lands at x on `wave` (a handle pinned at the
+// edge, pressed: it comes to the pointer, its value unchanged).
+[[nodiscard]] WaveView reveal_at(const WaveView& view, std::int64_t frames, const Rect& wave, double frame,
+                                 double x) noexcept;
+// Dragging a handle with the pointer at x: within edge_zone of the wave's
+// edge or past it the view scrolls that way, faster the further (up to two
+// views a second, 120 px out). Signed frames for `seconds`; 0 inside.
+[[nodiscard]] double edge_scroll_frames(const WaveView& view, const Rect& wave, double x, double seconds) noexcept;
+// MIDI (value actions "shape_zoom", "shape_scroll"): 0 = the whole sound,
+// 1 = min_view_span, logarithmic, about the view's centre; the scroll from
+// the sound's start (0) to its end (1).
+[[nodiscard]] double zoom_amount(const WaveView& view, std::int64_t frames) noexcept;
+[[nodiscard]] WaveView zoom_to_amount(const WaveView& view, std::int64_t frames, double amount) noexcept;
+[[nodiscard]] double scroll_amount(const WaveView& view, std::int64_t frames) noexcept;
+[[nodiscard]] WaveView scroll_to_amount(const WaveView& view, std::int64_t frames, double amount) noexcept;
+// The overview strip: which strip's overview a press at (x, y) grabs (its
+// band and the 16 px above it, never the wave), or -1; the frame under x there.
+[[nodiscard]] int hit_overview(const ShapeLayout& layout, int x, int y) noexcept;
+[[nodiscard]] double overview_frame(const Rect& overview, std::int64_t frames, double x) noexcept;
+// The empty wave of a strip at (x, y) (its wave rectangle), or -1.
+[[nodiscard]] int hit_wave(const ShapeLayout& layout, int x, int y) noexcept;
+
+// ---------------------------------------------------------------------------
 // A sound of the zone, as the waveform shows it
 
 struct ShapeSound {
@@ -197,6 +271,9 @@ struct ShapeSound {
     engine::TrimSnap snap = engine::TrimSnap::bar;
     double tempo_bpm = 120.0;     // the shape's (BAR snap and the bar readout)
     std::uint32_t beats_per_bar = 4;
+    // Issue #97: the visible range (shape_sound: the whole sound; the app
+    // sets its own). Handles, tabs and hits map frames to x through it.
+    WaveView view;
 };
 
 // The snap of a sound (0025): ZERO-X for a loaded file (shaped in SECONDS,
@@ -204,9 +281,14 @@ struct ShapeSound {
 [[nodiscard]] engine::TrimSnap sound_snap(const engine::SoundShape& shape) noexcept;
 [[nodiscard]] ShapeSound shape_sound(const engine::SamplerZone& zone, engine::SoundSlot slot);
 
-// Source frame <-> x over the whole sound drawn across `wave`.
+// Source frame <-> x over the whole sound drawn across `wave`; with a
+// view, over the visible range (issue #97).
 [[nodiscard]] double frame_x(const Rect& wave, std::int64_t frames, double frame) noexcept;
 [[nodiscard]] double x_frame(const Rect& wave, std::int64_t frames, double x) noexcept;
+[[nodiscard]] double frame_x(const Rect& wave, const WaveView& view, double frame) noexcept;
+[[nodiscard]] double x_frame(const Rect& wave, const WaveView& view, double x) noexcept;
+// The sound's view, or the whole sound when it has none.
+[[nodiscard]] WaveView view_of(const ShapeSound& sound) noexcept;
 
 // A voice's position (a frame of the shaped sound, ADR 0042) as a frame of
 // the source: S + position x (E - S) / the shaped sound's frames.
@@ -245,6 +327,8 @@ struct EnvelopeGeometry {
 // horizontally (a handle at S = 0 shows whole). Drawn and grabbed there.
 [[nodiscard]] std::array<int, 2> envelope_handle_centre(const Rect& wave, std::int64_t frames,
                                                        const std::array<double, 2>& point, const Rect& bounds) noexcept;
+[[nodiscard]] std::array<int, 2> envelope_handle_centre(const Rect& wave, const WaveView& view,
+                                                       const std::array<double, 2>& point, const Rect& bounds) noexcept;
 
 // ---------------------------------------------------------------------------
 // Handles and dragging
@@ -255,6 +339,9 @@ enum class Handle : std::uint8_t { none, start, end, loop_start, loop_end, attac
 // The tab's rectangle for a handle at `frame` (S / E above the wave, L
 // below), 44 px square, centred on the frame and kept inside `bounds`.
 [[nodiscard]] Rect tab_rect(const WaveStripLayout& strip, std::int64_t frames, double frame, bool top,
+                            const Rect& bounds) noexcept;
+// Over a view (issue #97): a handle outside it is pinned to that edge.
+[[nodiscard]] Rect tab_rect(const WaveStripLayout& strip, const WaveView& view, double frame, bool top,
                             const Rect& bounds) noexcept;
 
 struct HandleHit {
@@ -305,16 +392,27 @@ struct ShapeDemo {
     bool tape = false;     // the tape on (RESUME), tape left on the playheads
     bool filter = false;   // the filter on (LP)
     int page = 0;          // the controls' page shown
+    bool trim = false;     // issue #97 ("take"): A trimmed to bar 2 .. bar 4 beat 3
+    // Issue #97: the view after the sound arrives: fitted to S..E (the
+    // default, as after a take), zoomed in on E, the whole sound, or zooming
+    // in and out about E (a 6 s cycle, for timing the frame).
+    enum class View : std::uint8_t { fit, zoom, whole, zooming };
+    View view = View::fit;
 };
 // a, ab, loop, pingpong, reverse, playheads, drag; issue #83: tape (loop,
-// tape on with tape left, the filter on), struck (P-P without the loop).
+// tape on with tape left, the filter on), struck (P-P without the loop);
+// issue #97: take (A trimmed to bars 2-4, so its fit is not the whole sound).
 // A suffix "-p<n>" shows the controls' page n (from 1): "ab-p3".
+// Issue #97: a view suffix before it: "-zoom", "-whole", "-zooming" ("-fit" is
+// the default): "ab-zoom", "drag-zoom-p2".
 [[nodiscard]] std::optional<ShapeDemo> parse_shape_demo(std::string_view name);
 // A zone with generated sounds (A: 4 bars at 120 BPM of drum-like hits and
 // a tone, trimmed a little at both ends; B: a slower pad, trimmed more):
 // published to the selected track by the app.
 [[nodiscard]] engine::SamplerZone demo_shape_zone(const ShapeDemo& demo, double sample_rate);
 // The view state's playheads for the demo (they move), on `track`.
+// The demo's view of a sound at `now_ms` (from the demo's start).
+[[nodiscard]] WaveView demo_shape_view(const ShapeDemo& demo, const ShapeSound& sound, double now_ms) noexcept;
 void demo_shape_state(ViewState& state, const ShapeDemo& demo, const engine::SamplerZone& zone, std::size_t track,
                       double now_ms);
 

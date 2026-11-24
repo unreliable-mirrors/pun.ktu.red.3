@@ -161,6 +161,36 @@ std::shared_ptr<const PeakColumns> WavePeaks::get(const std::shared_ptr<const en
     return nullptr;
 }
 
+std::shared_ptr<const WaveOverview> WavePeaks::overview(const std::shared_ptr<const engine::Sample>& sound)
+{
+    if (sound == nullptr) {
+        return nullptr;
+    }
+    std::lock_guard lock(mutex_);
+    for (const auto& [s, o] : overviews_) {
+        if (s == sound) {
+            return o;
+        }
+    }
+    const auto same = [&](const Job& j) { return j.sound == sound; };
+    if (std::find_if(jobs_.begin(), jobs_.end(), same) == jobs_.end()) {
+        jobs_.push_front({sound, 0}); // the pyramid alone
+        wake_.notify_one();
+    }
+    return nullptr;
+}
+
+void WavePeaks::keep_overview(const std::shared_ptr<const engine::Sample>& sound,
+                              const std::shared_ptr<const WaveOverview>& overview, double ms)
+{
+    ++stats_.overviews;
+    stats_.last_overview_ms = ms;
+    overviews_.insert(overviews_.begin(), {sound, overview});
+    if (overviews_.size() > kept_overviews) {
+        overviews_.pop_back(); // the sound may go once nothing else holds it
+    }
+}
+
 bool WavePeaks::wait_idle(std::chrono::milliseconds timeout)
 {
     std::unique_lock lock(mutex_);
@@ -198,6 +228,17 @@ void WavePeaks::run()
             overview_ms = now_ms_steady() - t0;
         }
         const double t1 = now_ms_steady();
+        if (job.columns <= 0) { // the pyramid alone (issue #97)
+            lock.lock();
+            if (overview_ms >= 0.0) {
+                keep_overview(job.sound, overview, overview_ms);
+            }
+            busy_ = false;
+            if (jobs_.empty()) {
+                idle_.notify_all();
+            }
+            continue;
+        }
         auto columns = std::make_shared<PeakColumns>();
         columns->sound = job.sound.get();
         columns->columns = job.columns;
@@ -205,12 +246,7 @@ void WavePeaks::run()
         const double columns_ms = now_ms_steady() - t1;
         lock.lock();
         if (overview_ms >= 0.0) {
-            ++stats_.overviews;
-            stats_.last_overview_ms = overview_ms;
-            overviews_.insert(overviews_.begin(), {job.sound, overview});
-            if (overviews_.size() > kept_overviews) {
-                overviews_.pop_back(); // the sound may go once nothing else holds it
-            }
+            keep_overview(job.sound, overview, overview_ms);
         }
         ++stats_.columns;
         stats_.last_columns_ms = columns_ms;
@@ -258,7 +294,12 @@ ShapeLayout layout_shape(int w, int h, bool has_b)
         auto& s = l.strips[static_cast<std::size_t>(i)];
         s.top_tabs = {x, y, iw, tab};
         y += tab;
-        s.wave = {x, y, iw, wave_h};
+        // Issue #97: the overview strip on top of the wave's rectangle.
+        const bool short_wave = wave_h < overview_short_below;
+        const int oh = short_wave ? overview_h_short : overview_h;
+        const int og = short_wave ? overview_gap_short : overview_gap;
+        s.overview = {x, y, iw, oh};
+        s.wave = {x, y + oh + og, iw, wave_h - oh - og};
         y += wave_h;
         s.bottom_tabs = {x, y, iw, tab};
         y += tab;
@@ -310,6 +351,7 @@ ShapeSound shape_sound(const engine::SamplerZone& zone, engine::SoundSlot slot)
     const std::int64_t le = s.loop.end < 0 ? out.end : s.loop.end;
     out.loop_start = std::clamp(s.loop.start, out.start, out.end);
     out.loop_end = std::clamp(le, out.loop_start, out.end);
+    out.view = whole_view(out.frames);
     return out;
 }
 
@@ -327,6 +369,203 @@ double x_frame(const Rect& wave, std::int64_t frames, double x) noexcept
         return 0.0;
     }
     return (x - wave.x) / wave.w * static_cast<double>(frames);
+}
+
+double frame_x(const Rect& wave, const WaveView& view, double frame) noexcept
+{
+    if (!view.valid()) {
+        return wave.x;
+    }
+    return wave.x + (frame - view.from) / view.span() * wave.w;
+}
+
+double x_frame(const Rect& wave, const WaveView& view, double x) noexcept
+{
+    if (wave.w <= 0) {
+        return view.from;
+    }
+    return view.from + (x - wave.x) / wave.w * view.span();
+}
+
+WaveView view_of(const ShapeSound& sound) noexcept
+{
+    return sound.view.valid() ? sound.view : whole_view(sound.frames);
+}
+
+// ---------------------------------------------------------------------------
+// The visible range (issue #97)
+
+WaveView whole_view(std::int64_t frames) noexcept
+{
+    return {0.0, static_cast<double>(std::max<std::int64_t>(frames, 0))};
+}
+
+double min_view_span(std::int64_t frames) noexcept
+{
+    const double f = static_cast<double>(std::max<std::int64_t>(frames, 1));
+    return std::min(f, std::max(64.0, 16.0 * static_cast<double>(overview_base(frames))));
+}
+
+WaveView clamp_view(const WaveView& view, std::int64_t frames) noexcept
+{
+    const double total = static_cast<double>(std::max<std::int64_t>(frames, 0));
+    if (total <= 0.0) {
+        return {};
+    }
+    const double span = std::clamp(view.valid() ? view.span() : total, min_view_span(frames), total);
+    const double from = std::clamp(view.from, 0.0, total - span);
+    return {from, from + span};
+}
+
+WaveView view_around(std::int64_t frames, double centre, double span) noexcept
+{
+    return clamp_view({centre - span * 0.5, centre + span * 0.5}, frames);
+}
+
+bool in_view(const WaveView& view, double frame) noexcept
+{
+    return frame >= view.from && frame <= view.to;
+}
+
+WaveView zoom_view(const WaveView& view, std::int64_t frames, double anchor, double factor) noexcept
+{
+    const WaveView v = clamp_view(view, frames);
+    if (!v.valid() || !(factor > 0.0)) {
+        return v;
+    }
+    const double total = static_cast<double>(frames);
+    const double span = std::clamp(v.span() / factor, min_view_span(frames), total);
+    // The anchor keeps its place on screen.
+    const double t = (std::clamp(anchor, v.from, v.to) - v.from) / v.span();
+    const double from = std::clamp(anchor, v.from, v.to) - t * span;
+    return clamp_view({from, from + span}, frames);
+}
+
+WaveView scroll_view(const WaveView& view, std::int64_t frames, double delta) noexcept
+{
+    const WaveView v = clamp_view(view, frames);
+    return clamp_view({v.from + delta, v.to + delta}, frames);
+}
+
+WaveView fit_view(const ShapeSound& sound) noexcept
+{
+    if (sound.frames <= 0) {
+        return {};
+    }
+    const double s = static_cast<double>(sound.start);
+    const double e = static_cast<double>(sound.end);
+    if (sound.start <= 0 && sound.end >= sound.frames) {
+        return whole_view(sound.frames);
+    }
+    const double margin = std::max(0.0, e - s) / 16.0;
+    const double from = std::max(0.0, s - margin);
+    const double to = std::min(static_cast<double>(sound.frames), e + margin);
+    return clamp_view({from, to}, sound.frames);
+}
+
+WaveView toggle_fit(const WaveView& view, const ShapeSound& sound) noexcept
+{
+    const WaveView fit = fit_view(sound);
+    const WaveView v = clamp_view(view, sound.frames);
+    const double tol = std::max(1.0, fit.span() * 1e-6);
+    const bool fitted = std::abs(v.from - fit.from) <= tol && std::abs(v.to - fit.to) <= tol;
+    return fitted ? whole_view(sound.frames) : fit;
+}
+
+WaveView reveal_at(const WaveView& view, std::int64_t frames, const Rect& wave, double frame, double x) noexcept
+{
+    const WaveView v = clamp_view(view, frames);
+    if (wave.w <= 0 || !v.valid()) {
+        return v;
+    }
+    const double now = x_frame(wave, v, x);
+    return scroll_view(v, frames, frame - now);
+}
+
+double edge_scroll_frames(const WaveView& view, const Rect& wave, double x, double seconds) noexcept
+{
+    if (wave.w <= 0 || !view.valid() || !(seconds > 0.0)) {
+        return 0.0;
+    }
+    const double zone = shape::edge_zone;
+    const double left = static_cast<double>(wave.x) + zone - x;
+    const double right = x - (static_cast<double>(wave.right()) - zone);
+    const double depth = left > 0.0 ? -left : right > 0.0 ? right : 0.0;
+    if (depth == 0.0) {
+        return 0.0;
+    }
+    constexpr double full_px = 120.0;  // this far in (from the zone's inner side): full speed
+    constexpr double views_per_s = 2.0;
+    const double k = std::clamp(depth / full_px, -1.0, 1.0);
+    return k * views_per_s * view.span() * seconds;
+}
+
+double zoom_amount(const WaveView& view, std::int64_t frames) noexcept
+{
+    const double total = static_cast<double>(frames);
+    const double min = min_view_span(frames);
+    if (!(total > min)) {
+        return 0.0;
+    }
+    const WaveView v = clamp_view(view, frames);
+    return std::clamp(std::log(total / v.span()) / std::log(total / min), 0.0, 1.0);
+}
+
+WaveView zoom_to_amount(const WaveView& view, std::int64_t frames, double amount) noexcept
+{
+    const double total = static_cast<double>(frames);
+    const double min = min_view_span(frames);
+    const WaveView v = clamp_view(view, frames);
+    if (!(total > min) || !v.valid()) {
+        return v;
+    }
+    const double span = total * std::pow(min / total, std::clamp(amount, 0.0, 1.0));
+    return view_around(frames, (v.from + v.to) * 0.5, span);
+}
+
+double scroll_amount(const WaveView& view, std::int64_t frames) noexcept
+{
+    const WaveView v = clamp_view(view, frames);
+    const double room = static_cast<double>(frames) - v.span();
+    return room > 0.0 ? std::clamp(v.from / room, 0.0, 1.0) : 0.0;
+}
+
+WaveView scroll_to_amount(const WaveView& view, std::int64_t frames, double amount) noexcept
+{
+    const WaveView v = clamp_view(view, frames);
+    const double room = static_cast<double>(frames) - v.span();
+    const double from = room * std::clamp(amount, 0.0, 1.0);
+    return clamp_view({from, from + v.span()}, frames);
+}
+
+int hit_overview(const ShapeLayout& layout, int x, int y) noexcept
+{
+    for (std::size_t i = 0; i < layout.strip_count && i < layout.strips.size(); ++i) {
+        const Rect& o = layout.strips[i].overview;
+        // Grabbed overview_grab tall, upward from the wave (never into it:
+        // the wave is double-tapped and zoomed; the tabs above win).
+        const int below = layout.strips[i].wave.y;
+        const Rect grab{o.x, below - shape::overview_grab, o.w, shape::overview_grab};
+        if (o.w > 0 && inside(grab, x, y)) {
+            return static_cast<int>(i);
+        }
+    }
+    return -1;
+}
+
+double overview_frame(const Rect& overview, std::int64_t frames, double x) noexcept
+{
+    return std::clamp(x_frame(overview, frames, x), 0.0, static_cast<double>(std::max<std::int64_t>(frames, 0)));
+}
+
+int hit_wave(const ShapeLayout& layout, int x, int y) noexcept
+{
+    for (std::size_t i = 0; i < layout.strip_count && i < layout.strips.size(); ++i) {
+        if (inside(layout.strips[i].wave, x, y)) {
+            return static_cast<int>(i);
+        }
+    }
+    return -1;
 }
 
 double playhead_frame(const ShapeSound& sound, double position) noexcept
@@ -441,8 +680,14 @@ double y_level(const Rect& wave, double y) noexcept
 std::array<int, 2> envelope_handle_centre(const Rect& wave, std::int64_t frames, const std::array<double, 2>& point,
                                           const Rect& bounds) noexcept
 {
+    return envelope_handle_centre(wave, whole_view(frames), point, bounds);
+}
+
+std::array<int, 2> envelope_handle_centre(const Rect& wave, const WaveView& view, const std::array<double, 2>& point,
+                                          const Rect& bounds) noexcept
+{
     const int r = shape::env_handle / 2;
-    const int x = static_cast<int>(std::lround(frame_x(wave, frames, point[0])));
+    const int x = static_cast<int>(std::lround(std::clamp(frame_x(wave, view, point[0]), -1e6, 1e6)));
     const int y = static_cast<int>(std::lround(level_y(wave, point[1])));
     return {std::clamp(x, bounds.x + r, std::max(bounds.x + r, bounds.right() - r)), y};
 }
@@ -467,8 +712,13 @@ std::string_view handle_name(Handle handle) noexcept
 
 Rect tab_rect(const WaveStripLayout& strip, std::int64_t frames, double frame, bool top, const Rect& bounds) noexcept
 {
+    return tab_rect(strip, whole_view(frames), frame, top, bounds);
+}
+
+Rect tab_rect(const WaveStripLayout& strip, const WaveView& view, double frame, bool top, const Rect& bounds) noexcept
+{
     const int t = shape::tab;
-    const int cx = static_cast<int>(std::lround(frame_x(strip.wave, frames, frame)));
+    const int cx = static_cast<int>(std::lround(std::clamp(frame_x(strip.wave, view, frame), -1e6, 1e6)));
     const int x = std::clamp(cx - t / 2, bounds.x, std::max(bounds.x, bounds.right() - t));
     return {x, top ? strip.top_tabs.y : strip.bottom_tabs.y, t, t};
 }
@@ -497,12 +747,12 @@ HandleHit hit_handle(const ShapeLayout& layout, const std::array<ShapeSound, 2>&
         }
         const auto& strip = layout.strips[i];
         const auto slot = i == 0 ? engine::SoundSlot::a : engine::SoundSlot::b;
-        consider(tab_rect(strip, s.frames, static_cast<double>(s.start), true, bounds), Handle::start, slot);
-        consider(tab_rect(strip, s.frames, static_cast<double>(s.end), true, bounds), Handle::end, slot);
+        consider(tab_rect(strip, view_of(s), static_cast<double>(s.start), true, bounds), Handle::start, slot);
+        consider(tab_rect(strip, view_of(s), static_cast<double>(s.end), true, bounds), Handle::end, slot);
         if (s.loop_on) {
-            consider(tab_rect(strip, s.frames, static_cast<double>(s.loop_start), false, bounds), Handle::loop_start,
+            consider(tab_rect(strip, view_of(s), static_cast<double>(s.loop_start), false, bounds), Handle::loop_start,
                      slot);
-            consider(tab_rect(strip, s.frames, static_cast<double>(s.loop_end), false, bounds), Handle::loop_end,
+            consider(tab_rect(strip, view_of(s), static_cast<double>(s.loop_end), false, bounds), Handle::loop_end,
                      slot);
         }
     }
@@ -513,7 +763,10 @@ HandleHit hit_handle(const ShapeLayout& layout, const std::array<ShapeSound, 2>&
     const auto& strip = layout.strips[0];
     const auto g = envelope_geometry(amp, sounds[0], 2);
     const auto grab = [&](const std::array<double, 2>& p, Handle h) {
-        const auto c = envelope_handle_centre(strip.wave, sounds[0].frames, p, bounds);
+        if (!in_view(view_of(sounds[0]), p[0])) {
+            return; // off the view (issue #97): not shown, not grabbed
+        }
+        const auto c = envelope_handle_centre(strip.wave, view_of(sounds[0]), p, bounds);
         const int r = shape::env_grab / 2;
         consider({c[0] - r, c[1] - r, shape::env_grab, shape::env_grab}, h, engine::SoundSlot::a);
     };
@@ -710,9 +963,22 @@ std::optional<ShapeDemo> parse_shape_demo(std::string_view name)
             name = name.substr(0, at);
         }
     }
+    // Issue #97: "-zoom", "-whole", "-zooming", "-fit": the view.
+    auto view = ShapeDemo::View::fit;
+    for (const auto& [suffix, v] : {std::pair<std::string_view, ShapeDemo::View>{"-zooming", ShapeDemo::View::zooming},
+                                    {"-zoom", ShapeDemo::View::zoom},
+                                    {"-whole", ShapeDemo::View::whole},
+                                    {"-fit", ShapeDemo::View::fit}}) {
+        if (name.size() > suffix.size() && name.ends_with(suffix)) {
+            view = v;
+            name = name.substr(0, name.size() - suffix.size());
+            break;
+        }
+    }
     auto d = parse_shape_demo_state(name);
     if (d) {
         d->page = page;
+        d->view = view;
     }
     return d;
 }
@@ -726,6 +992,11 @@ std::optional<ShapeDemo> parse_shape_demo_state(std::string_view name)
         d.loop = true;
         d.tape = true;
         d.filter = true;
+        d.playheads = true;
+        return d;
+    }
+    if (name == "take") {
+        d.trim = true;
         d.playheads = true;
         return d;
     }
@@ -808,6 +1079,10 @@ engine::SamplerZone demo_shape_zone(const ShapeDemo& demo, double rate)
     z.shape.beats_per_bar = 4;
     z.shape.start = beat / 2;
     z.shape.end = frames - beat / 2;
+    if (demo.trim) {
+        z.shape.start = beat * 4;
+        z.shape.end = beat * 14;
+    }
     z.shape.bars = static_cast<double>(z.shape.end - z.shape.start) / static_cast<double>(beat * 4);
     z.amp.attack_seconds = 0.08;
     z.amp.decay_seconds = 0.6;
@@ -916,6 +1191,32 @@ void demo_shape_state(ViewState& state, const ShapeDemo& demo, const engine::Sam
             add(std::fmod(t + bs * 0.35, bs), 67, false, true);
         }
     }
+}
+
+} // namespace pun::ui
+
+namespace pun::ui {
+
+WaveView demo_shape_view(const ShapeDemo& demo, const ShapeSound& sound, double now_ms) noexcept
+{
+    const double e = static_cast<double>(sound.end);
+    switch (demo.view) {
+    case ShapeDemo::View::whole: return whole_view(sound.frames);
+    case ShapeDemo::View::zoom:
+        // On E, a 16th of the sound wide (half a second of the 8 s demo).
+        return view_around(sound.frames, e, static_cast<double>(sound.frames) / 16.0);
+    case ShapeDemo::View::zooming: {
+        // In and out about E: a 6 s cycle from the fit to near the deepest.
+        const double pi = 3.14159265358979323846;
+        const double u = 0.5 - 0.5 * std::cos(2.0 * pi * now_ms / 6000.0);
+        const WaveView fit = fit_view(sound);
+        const double span = fit.span() * std::pow(min_view_span(sound.frames) * 4.0 / fit.span(), u);
+        const double centre = (fit.from + fit.to) * 0.5 + (e - (fit.from + fit.to) * 0.5) * u;
+        return view_around(sound.frames, centre, span);
+    }
+    case ShapeDemo::View::fit: break;
+    }
+    return fit_view(sound);
 }
 
 } // namespace pun::ui

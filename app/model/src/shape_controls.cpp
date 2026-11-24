@@ -600,6 +600,11 @@ std::string shape_handle_action_name(Handle handle, SoundSlot slot)
 
 std::optional<ShapeAction> parse_shape_action(std::string_view name)
 {
+    if (name == shape_zoom_action || name == shape_scroll_action) {
+        ShapeAction a;
+        a.view = name == shape_zoom_action ? ShapeAction::View::zoom : ShapeAction::View::scroll;
+        return a;
+    }
     if (name == shape_page_action) {
         ShapeAction a;
         a.page = true;
@@ -631,7 +636,7 @@ bool is_shape_value_action(std::string_view name)
     if (!a || a->page) {
         return false;
     }
-    if (a->handle != Handle::none) {
+    if (a->handle != Handle::none || a->view != ShapeAction::View::none) {
         return true;
     }
     const auto kind = shape_ctl_spec(*a->ctl).kind;

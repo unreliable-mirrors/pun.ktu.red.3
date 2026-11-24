@@ -27,8 +27,9 @@
 //                        nothing, lost, loading, analyzing, loaded, failed, drop, nosource) and
 //                        RECENT SOUNDS rows (not engine state)
 //   --demo-shape=<s>     debug: a generated sound published to the selected track in a SHAPE state (a, ab,
-//                        loop, pingpong, reverse, playheads, drag, tape, struck; "-p<n>" shows the
-//                        controls' page n, e.g. ab-p2), playheads in the view state
+//                        loop, pingpong, reverse, playheads, drag, tape, struck, take; "-zoom", "-whole",
+//                        "-zooming" set the wave's view, then "-p<n>" shows the
+//                        controls' page n, e.g. ab-zoom-p2), playheads in the view state
 //   --demo-midi-fx=<s>   debug: a MIDI FX chain on the selected track (engine state) in a state of the row
 //                        (empty, n1-n4, arp, chord, armed, offset, off, bypass, latch, edit, add, replace)
 //   --demo-clip-bar=<s>  debug: a sound and a clip on the selected track in a CLIP BAR state (steps, empty,

@@ -481,6 +481,7 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
         (void)model_.publish_zone(model_.state().selected, *demo_zone);
         sound_in_.shape().set_demo_drag(options_.demo_shape->drag);
         sound_in_.shape().controls().set_page(options_.demo_shape->page); // "-p<n>" (issue #83)
+        sound_in_.shape().set_demo_view(*options_.demo_shape); // "-zoom", "-whole", "-zooming" (issue #97)
     }
     const bool demo_steps = options_.demo_midi_fx && options_.demo_midi_fx->steps;
     if (options_.demo_tracks || options_.demo_sound_in || options_.demo_shape || demo_steps || options_.demo_clip_bar ||

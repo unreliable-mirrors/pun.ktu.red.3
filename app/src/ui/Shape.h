@@ -14,6 +14,11 @@
 // - Dragging S, E, L, A, D or R publishes the edited zone at once (at most
 //   once per frame); SHIFT drags free.
 // - The values printed under the wave (ui::shape_readout).
+// - Zoom (issue #97): each strip shows a view (fitted to S..E when its sound
+//   arrives); the wheel or a pinch zooms about the pointer, Shift + wheel
+//   scrolls, a double-tap on the empty wave toggles fit / whole, the
+//   overview strip above the wave scrolls, a handle dragged to the edge
+//   scrolls; the image is rebuilt from the pyramid at once (no wait).
 // No keyboard focus (Control, 0102). The maths is in pun/ui/shape.hpp.
 
 #include "Controls.h"
@@ -41,6 +46,21 @@ public:
     void tick(std::uint32_t dirty, double now_ms);
     // Debug (--demo-shape=drag): shows a handle as being dragged.
     void set_demo_drag(ui::Handle handle);
+    // Debug (--demo-shape=...-zoom, issue #97): the view a sound gets when
+    // it arrives (and, zooming, every tick).
+    void set_demo_view(ui::ShapeDemo demo);
+
+    // Zoom (issue #97): each strip's visible range (A and B independently).
+    // Fitted to S..E when a sound arrives (a take, a load); a track's views
+    // are kept while its sounds are.
+    [[nodiscard]] ui::WaveView view(std::size_t strip) const noexcept;
+    void set_view(std::size_t strip, const ui::WaveView& view);
+    // The time the last wave image took (its column peaks from the pyramid
+    // and the pixels), ms.
+    [[nodiscard]] double last_wave_ms() const noexcept { return last_wave_ms_; }
+
+    void mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override;
+    void mouseMagnify(const juce::MouseEvent& e, float scale) override;
     // MIDI learn (issue #83): the bar's session and the mapping; a tap on a
     // handle or a control picks it while learning.
     void set_learn(ui::LearnSession* learn) noexcept;
@@ -69,7 +89,13 @@ private:
     void pointer_down(const juce::MouseEvent& e) override;
     void pointer_drag(const juce::MouseEvent& e) override;
     void pointer_up(const juce::MouseEvent& e, ui::PressGesture::Release release) override;
+    void double_tap(const juce::MouseEvent& e) override;
     void drag_to(const juce::MouseEvent& e);
+    void drag_at(double x, double y, bool free);
+    // The strip under y (its tabs, overview and wave), or -1.
+    [[nodiscard]] int strip_at(int y) const noexcept;
+    [[nodiscard]] std::size_t view_strip(engine::SoundSlot slot) const noexcept;
+    void paint_overview(juce::Graphics& g, std::size_t i) const;
 
     void set_zone(const engine::SamplerZone& zone, bool has_zone);
     void update_waves();
@@ -99,9 +125,27 @@ private:
         std::shared_ptr<const ui::PeakColumns> peaks;
         const engine::Sample* sound = nullptr;
         int columns = 0;
+        ui::WaveView view; // what the image shows
         juce::Image image;
     };
     std::array<Wave, 2> waves_{};
+    double last_wave_ms_ = 0.0;
+
+    // Zoom (issue #97).
+    std::array<ui::WaveView, 2> views_{};
+    std::array<const engine::Sample*, 2> view_sound_{}; // the sound views_ belong to
+    struct Kept {
+        std::weak_ptr<const engine::Sample> sound;
+        ui::WaveView view;
+    };
+    std::array<std::array<Kept, 2>, ui::max_tracks> kept_views_{};
+    int overview_drag_ = -1;   // the strip whose overview is being dragged
+    bool drag_moved_ = false;  // a handle drag past the slop: the edges scroll
+    double last_x_ = 0.0;      // the pointer, for scrolling at the edge between moves
+    double last_y_ = 0.0;
+    double last_tick_ms_ = -1.0;
+    std::optional<ui::ShapeDemo> demo_;
+    double demo_t0_ = -1.0;
 
     // Playheads of the selected track shown now, per strip.
     std::array<std::vector<ui::Playhead>, 2> heads_{};

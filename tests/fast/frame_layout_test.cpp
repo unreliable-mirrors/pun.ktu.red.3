@@ -231,7 +231,8 @@ TEST_CASE("frame layout: short windows keep SHAPE's controls in every combinatio
                         REQUIRE(s.controls.h >= pun::ui::shape_controls_height(1));
                         REQUIRE(s.controls.bottom() <= f.sound.h);
                         for (std::size_t i = 0; i < s.strip_count; ++i) {
-                            REQUIRE(s.strips[i].wave.h >= pun::ui::shape::floor_wave_h);
+                            // The overview strip and the wave together (issue #97).
+                            REQUIRE(s.strips[i].wave.bottom() - s.strips[i].overview.y >= pun::ui::shape::floor_wave_h);
                         }
                     }
                 }

@@ -206,6 +206,8 @@ if(TARGET ui_model AND TARGET ui_controls)
         fast/shape_controls_test.cpp
         fast/shape_test.cpp
         fast/shape_ui_test.cpp
+        fast/shape_zoom_test.cpp
+        fast/shape_zoom_ui_test.cpp
         fast/sound_in_test.cpp
         fast/sound_in_ui_test.cpp
         fast/switcher_test.cpp

@@ -197,6 +197,11 @@ struct ShapeControlsLayout {
 // actions for the knobs and the wave's handles)
 
 inline constexpr std::string_view shape_page_action = "shape_page";
+// Issue #97: the wave's zoom and scroll, value actions on the sound the
+// controls edit (Sound A / B): 0 the whole sound .. 1 the closest; the
+// scroll from the start to the end.
+inline constexpr std::string_view shape_zoom_action = "shape_zoom";
+inline constexpr std::string_view shape_scroll_action = "shape_scroll";
 
 // "shape_cutoff", "shape_time_mode"...
 [[nodiscard]] std::string shape_action_name(ShapeCtl ctl);
@@ -209,6 +214,8 @@ struct ShapeAction {
     Handle handle = Handle::none;     // with slot: a wave handle (S, E, L)
     engine::SoundSlot slot = engine::SoundSlot::a;
     bool page = false;                // the page button
+    enum class View : std::uint8_t { none, zoom, scroll };
+    View view = View::none;           // issue #97: the wave's zoom or scroll
     friend bool operator==(const ShapeAction&, const ShapeAction&) = default;
 };
 [[nodiscard]] std::optional<ShapeAction> parse_shape_action(std::string_view name);

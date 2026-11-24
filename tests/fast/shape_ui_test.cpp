@@ -74,6 +74,9 @@ TEST_CASE("shape ui: the wave, 40% outside S..E, dragging S / E / A moves the en
             return shape.wave_ready(0);
         },
         std::chrono::seconds(10)));
+    // Issue #97: the take arrives fitted to S..E; this case draws and drags
+    // over the whole sound.
+    shape.set_view(0, pun::ui::whole_view(384000));
 
     // Painted: the wave in green inside S..E, at 40% outside.
     const auto& strip = shape.shape_layout().strips[0];
