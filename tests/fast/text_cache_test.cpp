@@ -1,7 +1,8 @@
 // The text image cache (issue #93): a string drawn from its cached image
 // looks as drawn directly (same glyphs, sub-pixel position and colour,
 // including a colour with alpha), a second draw reuses the image, and
-// switched off it draws directly.
+// switched off it draws directly. Issue #96: a string's width remembered,
+// and dashed frames filled as rectangles look as drawDashedLine draws them.
 
 #include "TextCache.h"
 #include "Theme.h"
@@ -139,4 +140,57 @@ TEST_CASE("text cache: a second draw reuses the image; a new colour or string ma
     CHECK(text_cache::stats().entries == 0);
     CHECK(text_cache::stats().made == made0 + 4); // the four above, and "X"
     text_cache::set_enabled(true);
+}
+
+TEST_CASE("text cache: a string's width is remembered and equals the measured one", "[ui][text]")
+{
+    text_cache::set_enabled(true);
+    const auto font = theme::font(10.0f);
+    for (const juce::String s : {"+ LEARN", "CC 74 CH 1", "PUN.K"}) {
+        const float direct = juce::GlyphArrangement::getStringWidth(font, s);
+        REQUIRE(text_cache::width(font, s) == direct);
+        REQUIRE(text_cache::width(font, s) == direct); // the remembered one
+    }
+    // Another size is another width.
+    REQUIRE(text_cache::width(theme::font(20.0f), "+ LEARN") > text_cache::width(font, "+ LEARN"));
+    text_cache::set_enabled(false);
+    REQUIRE(text_cache::width(font, "+ LEARN") == juce::GlyphArrangement::getStringWidth(font, "+ LEARN"));
+    text_cache::set_enabled(true);
+}
+
+TEST_CASE("theme: a dashed frame filled as rectangles looks as drawDashedLine draws it", "[ui][text]")
+{
+    // The patterns in use: learn tags (2 / 2), dotted (1.5 / 2.5, 1.5 / 3 at
+    // 2 px), + ADD (4 / 3, 5 / 3), on whole and half pixels.
+    struct Case {
+        juce::Rectangle<float> r;
+        float on, off, thickness;
+    };
+    for (const Case c : {Case{{10.5f, 10.5f, 51.0f, 12.0f}, 2.0f, 2.0f, 1.0f},
+                         Case{{80.5f, 10.5f, 43.0f, 43.0f}, 1.5f, 2.5f, 1.0f},
+                         Case{{140.0f, 10.0f, 60.0f, 40.0f}, 1.5f, 3.0f, 2.0f},
+                         Case{{210.5f, 10.5f, 95.0f, 71.0f}, 4.0f, 3.0f, 1.0f},
+                         Case{{20.5f, 40.5f, 47.0f, 37.0f}, 5.0f, 3.0f, 1.0f}}) {
+        const auto stroked = render([&](juce::Graphics& g) {
+            g.setColour(theme::lavender);
+            const float dashes[] = {c.on, c.off};
+            const auto& r = c.r;
+            for (const auto& line : {juce::Line<float>(r.getTopLeft(), r.getTopRight()),
+                                     juce::Line<float>(r.getTopRight(), r.getBottomRight()),
+                                     juce::Line<float>(r.getBottomRight(), r.getBottomLeft()),
+                                     juce::Line<float>(r.getBottomLeft(), r.getTopLeft())}) {
+                g.drawDashedLine(line, dashes, 2, c.thickness);
+            }
+        });
+        const auto filled = render([&](juce::Graphics& g) {
+            g.setColour(theme::lavender);
+            theme::dashed_frame(g, c.r, c.on, c.off, c.thickness);
+        });
+        const auto d = compare(stroked, filled);
+        INFO("on " << c.on << " off " << c.off << " thickness " << c.thickness << ": " << d.pixels << " px, max "
+                   << d.max);
+        // The same dashes: at most a few levels of antialiasing apart.
+        REQUIRE(lit_pixels(filled) > 0);
+        REQUIRE(d.max <= 4); // measured: 1-2 levels
+    }
 }

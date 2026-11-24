@@ -38,13 +38,7 @@ void no_focus(juce::Component& c)
 
 void dashed_rect(juce::Graphics& g, juce::Rectangle<float> r, float on, float off)
 {
-    const float dashes[] = {on, off};
-    for (const auto& line : {juce::Line<float>(r.getTopLeft(), r.getTopRight()),
-                             juce::Line<float>(r.getTopRight(), r.getBottomRight()),
-                             juce::Line<float>(r.getBottomRight(), r.getBottomLeft()),
-                             juce::Line<float>(r.getBottomLeft(), r.getTopLeft())}) {
-        g.drawDashedLine(line, dashes, 2, 1.0f);
-    }
+    theme::dashed_frame(g, r, on, off, 1.0f); // filled, not stroked (issue #96)
 }
 
 // The learn tag at a part's bottom right, and the 3 px frame of the one

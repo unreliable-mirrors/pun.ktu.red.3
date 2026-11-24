@@ -44,7 +44,7 @@ int text_width(const juce::String& s, float size)
     if (widths.size() > 256) {
         widths.clear();
     }
-    const int w = juce::roundToInt(juce::GlyphArrangement::getStringWidth(theme::font(size), s));
+    const int w = juce::roundToInt(text_cache::width(theme::font(size), s));
     widths.emplace(key, w);
     return w;
 }

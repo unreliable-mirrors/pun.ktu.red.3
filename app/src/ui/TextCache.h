@@ -39,6 +39,10 @@ void draw_fitted(juce::Graphics& g, const juce::String& s, juce::Rectangle<int> 
 void draw_line(juce::Graphics& g, const juce::String& s, const juce::Font& font, juce::Point<float> baseline,
                juce::Colour colour);
 
+// GlyphArrangement::getStringWidth(font, s), remembered (issue #96: the
+// learn tags measured their labels in every paint).
+[[nodiscard]] float width(const juce::Font& font, const juce::String& s);
+
 // For tests and diagnostics: entries held, images made since start.
 struct Stats {
     std::size_t entries = 0;

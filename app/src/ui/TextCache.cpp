@@ -52,6 +52,23 @@ struct KeyHash {
     }
 };
 
+// width()'s key (issue #96).
+struct WidthKey {
+    juce::String s;
+    juce::Font font{juce::FontOptions{}};
+    bool operator==(const WidthKey& o) const { return s == o.s && font == o.font; }
+};
+
+struct WidthKeyHash {
+    std::size_t operator()(const WidthKey& k) const noexcept
+    {
+        std::size_t h = static_cast<std::size_t>(k.s.hash());
+        h ^= static_cast<std::size_t>(k.font.getTypefaceName().hash()) + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2);
+        h ^= std::hash<float>{}(k.font.getHeight()) + 0x9e3779b97f4a7c15ull + (h << 6) + (h >> 2);
+        return h;
+    }
+};
+
 struct Entry {
     juce::Image image;          // null when the text has no glyphs
     juce::Point<int> offset;    // the image's top-left from the origin's whole pixel
@@ -65,6 +82,7 @@ struct Cache final : juce::DeletedAtShutdown {
     ~Cache() override;
     std::mutex mutex;
     std::unordered_map<Key, Entry, KeyHash> map;
+    std::unordered_map<WidthKey, float, WidthKeyHash> widths; // width(): (text, font) -> px (issue #96)
     std::uint64_t draws = 0;
     std::uint64_t made = 0;
     std::size_t purge_at = keep_entries;
@@ -279,11 +297,34 @@ Stats stats()
     return {c.map.size(), c.made, c.draws};
 }
 
+float width(const juce::Font& font, const juce::String& s)
+{
+    auto& c = cache();
+    if (!c.enabled.load(std::memory_order_relaxed)) {
+        return juce::GlyphArrangement::getStringWidth(font, s);
+    }
+    WidthKey key{s, font};
+    {
+        const std::lock_guard lock(c.mutex);
+        if (const auto it = c.widths.find(key); it != c.widths.end()) {
+            return it->second;
+        }
+    }
+    const float w = juce::GlyphArrangement::getStringWidth(font, s);
+    const std::lock_guard lock(c.mutex);
+    if (c.widths.size() >= keep_entries) {
+        c.widths.clear(); // strings that come and go (meter numbers): start again
+    }
+    c.widths.emplace(std::move(key), w);
+    return w;
+}
+
 void clear()
 {
     auto& c = cache();
     const std::lock_guard lock(c.mutex);
     c.map.clear();
+    c.widths.clear();
 }
 
 void set_enabled(bool on)

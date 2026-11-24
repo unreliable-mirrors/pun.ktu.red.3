@@ -54,4 +54,11 @@ inline constexpr float border = 1.0f;
 // A 1 px square frame inside `bounds`.
 void draw_frame(juce::Graphics& g, juce::Rectangle<int> bounds, juce::Colour colour);
 
+// A frame of dashes (or dots) along r's four edges, in g's colour: what
+// Graphics::drawDashedLine draws for each edge (clockwise from the top left,
+// each starting with a dash of `on`, butt ends, `thickness` across the
+// line), but filled as rectangles instead of stroked paths (issue #96: the
+// MIDI learn tags' dashed boxes were a third of a full repaint).
+void dashed_frame(juce::Graphics& g, juce::Rectangle<float> r, float on, float off, float thickness = 1.0f);
+
 } // namespace pun::app::theme

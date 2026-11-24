@@ -98,13 +98,7 @@ int text_width(const juce::String& s, float size)
 
 void pattern_rect(juce::Graphics& g, juce::Rectangle<float> r, float on, float off, float thickness)
 {
-    const float dashes[] = {on, off};
-    for (const auto& line : {juce::Line<float>(r.getTopLeft(), r.getTopRight()),
-                             juce::Line<float>(r.getTopRight(), r.getBottomRight()),
-                             juce::Line<float>(r.getBottomRight(), r.getBottomLeft()),
-                             juce::Line<float>(r.getBottomLeft(), r.getTopLeft())}) {
-        g.drawDashedLine(line, dashes, 2, thickness);
-    }
+    theme::dashed_frame(g, r, on, off, thickness); // filled, not stroked (issue #96)
 }
 
 // The learn tag box at a part's bottom right, and the 3 px frame of the part
@@ -117,7 +111,7 @@ void learn_box(juce::Graphics& g, juce::Rectangle<int> r, const juce::String& ta
     }
     const juce::String label = tag.isNotEmpty() ? tag : juce::String("+ LEARN");
     const auto font = theme::font(10.0f);
-    const int w = std::min(r.getWidth(), juce::roundToInt(juce::GlyphArrangement::getStringWidth(font, label)) + 6);
+    const int w = std::min(r.getWidth(), juce::roundToInt(text_cache::width(font, label)) + 6);
     const juce::Rectangle<int> box(r.getRight() - w - 4, r.getBottom() - 17, w, 13);
     g.setFont(font);
     if (tag.isNotEmpty()) {

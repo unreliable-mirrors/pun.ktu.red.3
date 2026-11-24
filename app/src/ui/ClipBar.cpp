@@ -130,8 +130,8 @@ void draw_face(juce::Graphics& g, juce::Rectangle<int> r, const Face& f, juce::C
     g.setFont(theme::font(value_size));
     // The value's width only where an arrow follows it (laying text out costs).
     const int tw = f.value.isEmpty() || f.glyph < 0 ? 0
-                                     : std::min(area.getWidth(), juce::GlyphArrangement::getStringWidthInt(
-                                                                    theme::font(value_size), f.value) + 2);
+                                     : std::min(area.getWidth(), juce::roundToInt(text_cache::width(
+                                                                    theme::font(value_size), f.value)) + 2);
     if (f.value.isNotEmpty()) {
         text_cache::draw_fitted(g, f.value, area,
                                 f.label.isNotEmpty() ? juce::Justification::bottomLeft : juce::Justification::centredLeft, 1,

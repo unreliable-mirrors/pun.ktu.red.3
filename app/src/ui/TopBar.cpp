@@ -55,13 +55,7 @@ std::string_view action_of(BarPart part) noexcept
 
 void dashed_rect(juce::Graphics& g, juce::Rectangle<float> r, float on, float off, float thickness = 1.0f)
 {
-    const float dashes[] = {on, off};
-    for (const auto& line : {juce::Line<float>(r.getTopLeft(), r.getTopRight()),
-                             juce::Line<float>(r.getTopRight(), r.getBottomRight()),
-                             juce::Line<float>(r.getBottomRight(), r.getBottomLeft()),
-                             juce::Line<float>(r.getBottomLeft(), r.getTopLeft())}) {
-        g.drawDashedLine(line, dashes, 2, thickness);
-    }
+    theme::dashed_frame(g, r, on, off, thickness); // filled, not stroked (issue #96)
 }
 
 void text(juce::Graphics& g, const juce::String& s, juce::Rectangle<int> r, juce::Colour c, float size,
@@ -816,13 +810,13 @@ void TopBarComponent::paint_logo(juce::Graphics& g, juce::Rectangle<int> r) cons
     auto top = in.removeFromTop(24);
     // As big as fits (the fallback sans-serif is wider than Watch MN).
     float size = layout_.width_class == BarWidth::medium ? 17.0f : 20.0f;
-    const float whole = juce::GlyphArrangement::getStringWidth(theme::logo_font(size), "PUN.KTU.RED");
+    const float whole = text_cache::width(theme::logo_font(size), "PUN.KTU.RED");
     if (whole > static_cast<float>(top.getWidth())) {
         size *= 0.92f * static_cast<float>(top.getWidth()) / whole;
     }
     const auto font = theme::logo_font(size);
     g.setFont(font);
-    const int w = juce::roundToInt(juce::GlyphArrangement::getStringWidth(font, "PUN.K"));
+    const int w = juce::roundToInt(text_cache::width(font, "PUN.K"));
     const int baseline = top.getY() + juce::roundToInt(static_cast<float>(top.getHeight()) * 0.5f + font.getAscent() * 0.4f);
     g.setColour(theme::magenta);
     text_cache::draw_line(g, "PUN.K", font, juce::Point<int>(top.getX(), baseline).toFloat(), theme::magenta); // never truncated
@@ -1149,7 +1143,7 @@ void TopBarComponent::paint_learn(juce::Graphics& g, juce::Rectangle<int> r, Bar
     }
     const juce::String label = tag ? str(*tag) : juce::String("+ LEARN");
     const auto font = theme::font(10.0f);
-    const int w = std::min(r.getWidth(), juce::roundToInt(juce::GlyphArrangement::getStringWidth(font, label)) + 6);
+    const int w = std::min(r.getWidth(), juce::roundToInt(text_cache::width(font, label)) + 6);
     const juce::Rectangle<int> box(r.getRight() - w, 0, w, 13);
     g.setFont(font);
     if (tag) {

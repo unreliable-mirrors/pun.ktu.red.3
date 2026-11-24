@@ -29,13 +29,7 @@ double now_ms()
 
 void pattern_rect(juce::Graphics& g, juce::Rectangle<float> r, float on, float off, float thickness)
 {
-    const float dashes[] = {on, off};
-    for (const auto& line : {juce::Line<float>(r.getTopLeft(), r.getTopRight()),
-                             juce::Line<float>(r.getTopRight(), r.getBottomRight()),
-                             juce::Line<float>(r.getBottomRight(), r.getBottomLeft()),
-                             juce::Line<float>(r.getBottomLeft(), r.getTopLeft())}) {
-        g.drawDashedLine(line, dashes, 2, thickness);
-    }
+    theme::dashed_frame(g, r, on, off, thickness); // filled, not stroked (issue #96)
 }
 
 void text(juce::Graphics& g, const juce::String& s, juce::Rectangle<int> r, juce::Colour c, float size,
@@ -1108,7 +1102,7 @@ void TracksRowComponent::paint_cell(juce::Graphics& g, juce::Rectangle<int> r, s
     auto line2 = in.removeFromTop(17);
     if (l.state_alarm) {
         g.setColour(theme::alarm);
-        g.fillRect(line2.withWidth(std::min(line2.getWidth(), 8 + juce::roundToInt(juce::GlyphArrangement::getStringWidth(
+        g.fillRect(line2.withWidth(std::min(line2.getWidth(), 8 + juce::roundToInt(text_cache::width(
                                                                        theme::font(14.0f), str(l.state))))));
         text(g, str(l.state), line2.reduced(4, 0), theme::background, 14.0f);
     } else {
@@ -1118,7 +1112,7 @@ void TracksRowComponent::paint_cell(juce::Graphics& g, juce::Rectangle<int> r, s
             line2.removeFromLeft(5);
         }
         const auto s = str(l.state);
-        const int w = juce::roundToInt(juce::GlyphArrangement::getStringWidth(theme::font(14.0f), s));
+        const int w = juce::roundToInt(text_cache::width(theme::font(14.0f), s));
         text(g, s, line2.removeFromLeft(std::min(line2.getWidth(), w + 2)), ink, 14.0f);
         if (l.beats > 0) {
             // The countdown squares (0021): beats left to the bar line, steady.
@@ -1145,7 +1139,7 @@ void TracksRowComponent::paint_cell(juce::Graphics& g, juce::Rectangle<int> r, s
         paint_learn(g, r, ui::row_action_name({kind, static_cast<int>(pos) + 1}));
     }
     juce::String tag = str(l.source_tag);
-    const int tag_w = tag.isEmpty() ? 0 : juce::roundToInt(juce::GlyphArrangement::getStringWidth(theme::font(12.0f), tag)) + (l.source_lost ? 14 : 2);
+    const int tag_w = tag.isEmpty() ? 0 : juce::roundToInt(text_cache::width(theme::font(12.0f), tag)) + (l.source_lost ? 14 : 2);
     auto tag_area = line3.removeFromRight(tag_w);
     if (l.meter) {
         for (int i = 0; i < ui::tracks::meter_segments; ++i) {
@@ -1194,7 +1188,7 @@ void TracksRowComponent::paint_learn(juce::Graphics& g, juce::Rectangle<int> r, 
     const juce::String tag = learn_tag(action);
     const juce::String label = tag.isNotEmpty() ? tag : juce::String("+ LEARN");
     const auto font = theme::font(10.0f);
-    const int w = std::min(r.getWidth(), juce::roundToInt(juce::GlyphArrangement::getStringWidth(font, label)) + 6);
+    const int w = std::min(r.getWidth(), juce::roundToInt(text_cache::width(font, label)) + 6);
     const juce::Rectangle<int> box(r.getRight() - w - 4, r.getBottom() - 17, w, 13);
     g.setFont(font);
     if (tag.isNotEmpty()) {

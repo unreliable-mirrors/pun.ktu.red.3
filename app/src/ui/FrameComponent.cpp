@@ -109,14 +109,7 @@ void SwitcherTiles::paint(juce::Graphics& g)
         } else if (shown) {
             // A peek: dashed frame, not latched.
             g.setColour(theme::green);
-            const float dashes[] = {4.0f, 3.0f};
-            const auto r = tile.toFloat().reduced(0.5f);
-            for (const auto& line : {juce::Line<float>(r.getTopLeft(), r.getTopRight()),
-                                     juce::Line<float>(r.getTopRight(), r.getBottomRight()),
-                                     juce::Line<float>(r.getBottomRight(), r.getBottomLeft()),
-                                     juce::Line<float>(r.getBottomLeft(), r.getTopLeft())}) {
-                g.drawDashedLine(line, dashes, 2, 1.0f);
-            }
+            theme::dashed_frame(g, tile.toFloat().reduced(0.5f), 4.0f, 3.0f); // filled, not stroked (issue #96)
         } else {
             theme::draw_frame(g, tile, latched ? theme::green : theme::dim(theme::green));
             g.setColour(latched ? theme::green : theme::dim(theme::green));

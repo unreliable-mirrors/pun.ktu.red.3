@@ -2,6 +2,8 @@
 
 #include "PunFonts.h"
 
+#include <algorithm>
+
 namespace pun::app::theme {
 
 namespace {
@@ -60,6 +62,36 @@ void draw_frame(juce::Graphics& g, juce::Rectangle<int> bounds, juce::Colour col
 {
     g.setColour(colour);
     g.drawRect(bounds, 1);
+}
+
+void dashed_frame(juce::Graphics& g, juce::Rectangle<float> r, float on, float off, float thickness)
+{
+    if (on <= 0.0f || off < 0.0f) {
+        return;
+    }
+    const float half = thickness * 0.5f;
+    const float x0 = r.getX();
+    const float y0 = r.getY();
+    const float x1 = r.getRight();
+    const float y1 = r.getBottom();
+    const float step = on + off;
+    // Each edge from its start corner, as drawDashedLine walks it.
+    const float w = x1 - x0;
+    const float h = y1 - y0;
+    if (w >= 0.1f) {
+        for (float d = 0.0f; d < w; d += step) {
+            const float len = std::min(on, w - d);
+            g.fillRect(juce::Rectangle<float>(x0 + d, y0 - half, len, thickness));      // top, left to right
+            g.fillRect(juce::Rectangle<float>(x1 - d - len, y1 - half, len, thickness)); // bottom, right to left
+        }
+    }
+    if (h >= 0.1f) {
+        for (float d = 0.0f; d < h; d += step) {
+            const float len = std::min(on, h - d);
+            g.fillRect(juce::Rectangle<float>(x1 - half, y0 + d, thickness, len));      // right, downward
+            g.fillRect(juce::Rectangle<float>(x0 - half, y1 - d - len, thickness, len)); // left, upward
+        }
+    }
 }
 
 } // namespace pun::app::theme

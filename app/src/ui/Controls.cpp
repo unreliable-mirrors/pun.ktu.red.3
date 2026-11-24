@@ -25,13 +25,7 @@ void no_focus(juce::Component& c)
 // (dotted: unavailable, a source lost).
 void pattern_rect(juce::Graphics& g, juce::Rectangle<float> r, float on, float off, float thickness = 1.0f)
 {
-    const float dashes[] = {on, off};
-    for (const auto& line : {juce::Line<float>(r.getTopLeft(), r.getTopRight()),
-                             juce::Line<float>(r.getTopRight(), r.getBottomRight()),
-                             juce::Line<float>(r.getBottomRight(), r.getBottomLeft()),
-                             juce::Line<float>(r.getBottomLeft(), r.getTopLeft())}) {
-        g.drawDashedLine(line, dashes, 2, thickness);
-    }
+    theme::dashed_frame(g, r, on, off, thickness); // filled, not stroked (issue #96)
 }
 
 // Text in `ink`, and in the background colour where it crosses `fill`.
@@ -345,7 +339,7 @@ void ValueControl::draw_learn_tag(juce::Graphics& g, int right) const
     }
     const juce::String text(juce::CharPointer_UTF8(learn_.text.c_str()));
     const auto font = theme::font(11.0f);
-    const int w = std::min(right, juce::roundToInt(juce::GlyphArrangement::getStringWidth(font, text)) + 8);
+    const int w = std::min(right, juce::roundToInt(text_cache::width(font, text)) + 8);
     const juce::Rectangle<int> tag(right - w, 1, w, 14);
     g.setFont(font);
     if (learn_.mode == ui::LearnMode::pinned) {
@@ -418,7 +412,7 @@ void ValueControl::draw_brackets(juce::Graphics& g, juce::Rectangle<int> r, bool
     if (!tags.isEmpty()) {
         const auto font = theme::font(11.0f);
         const juce::String text = tags.joinIntoString(" ");
-        const float w = std::min(rf.getWidth() - 2.0f, juce::GlyphArrangement::getStringWidth(font, text) + 6.0f);
+        const float w = std::min(rf.getWidth() - 2.0f, text_cache::width(font, text) + 6.0f);
         const juce::Rectangle<float> box =
             vertical ? juce::Rectangle<float>(rf.getX() + 1.0f, rf.getBottom() - 15.0f, w, 14.0f)
                      : juce::Rectangle<float>(rf.getX() + 1.0f, rf.getY() + 1.0f, w, std::min(12.0f, rf.getHeight() - 2.0f));
@@ -657,7 +651,7 @@ void ChoiceTile::paint(juce::Graphics& g)
         // Crossed out (P-P NEEDS LOOP, 0025).
         const auto font = theme::font(15.0f);
         const float w = std::min(static_cast<float>(text_area.getWidth()),
-                                 juce::GlyphArrangement::getStringWidth(font, text) + 6.0f);
+                                 text_cache::width(font, text) + 6.0f);
         const auto mid = text_area.toFloat().getCentre();
         g.drawLine(mid.x - w / 2.0f, mid.y + 1.0f, mid.x + w / 2.0f, mid.y + 1.0f, 2.0f);
     }
