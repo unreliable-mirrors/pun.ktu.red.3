@@ -60,21 +60,21 @@
 namespace pun::engine {
 
 inline constexpr std::size_t midi_fx_slot_count = 4;
-inline constexpr std::size_t midi_fx_param_count = 8;
+inline constexpr std::size_t midi_fx_param_count = 9; // the chorder uses 9 (issue #56)
 // Notes one effect may emit in one call (note() or advance()); more are dropped.
 inline constexpr std::size_t midi_fx_out_capacity = 128;
 inline constexpr std::int64_t midi_fx_never = std::numeric_limits<std::int64_t>::max();
 
 // The effect types. The arpeggiator, chorder and offset come with their own
 // issues; pass_through is the test effect.
-enum class MidiFxType : std::uint8_t { none, pass_through, arp };
+enum class MidiFxType : std::uint8_t { none, pass_through, arp, chord };
 
 [[nodiscard]] constexpr bool valid_midi_fx_type(MidiFxType t) noexcept
 {
-    return t == MidiFxType::pass_through || t == MidiFxType::arp;
+    return t == MidiFxType::pass_through || t == MidiFxType::arp || t == MidiFxType::chord;
 }
 
-// "ARP", "TEST", or "" for none.
+// "ARP", "CHORD", "TEST", or "" for none.
 [[nodiscard]] const char* midi_fx_type_name(MidiFxType t) noexcept;
 
 // A step an effect played (issue #55: the arpeggiator's step strip), for
@@ -129,6 +129,7 @@ public:
     {
         size_ = 0;
         step_count_ = 0;
+        param_count_ = 0;
     }
     [[nodiscard]] std::size_t size() const noexcept { return size_; }
     [[nodiscard]] const MidiNote& operator[](std::size_t i) const noexcept { return notes_[i]; }
@@ -145,12 +146,30 @@ public:
     [[nodiscard]] std::size_t step_count() const noexcept { return step_count_; }
     [[nodiscard]] const MidiFxStep& step(std::size_t i) const noexcept { return steps_[i]; }
 
+    // Parameters the effect writes back into its own slot (issue #56: the
+    // chorder's captured CUSTOM chord); the chain stores them after the call.
+    static constexpr std::size_t param_write_capacity = 4;
+    struct ParamWrite {
+        std::size_t index = 0;
+        float value = 0.0f;
+    };
+    void push_param(std::size_t index, float value) noexcept
+    {
+        if (param_count_ < params_.size() && index < midi_fx_param_count) {
+            params_[param_count_++] = ParamWrite{index, value};
+        }
+    }
+    [[nodiscard]] std::size_t param_count() const noexcept { return param_count_; }
+    [[nodiscard]] const ParamWrite& param(std::size_t i) const noexcept { return params_[i]; }
+
 private:
     std::array<MidiNote, midi_fx_out_capacity> notes_{};
     std::size_t size_ = 0;
     std::uint64_t dropped_ = 0;
     std::array<MidiFxStep, step_capacity> steps_{};
     std::size_t step_count_ = 0;
+    std::array<ParamWrite, param_write_capacity> params_{};
+    std::size_t param_count_ = 0;
 };
 
 class MidiEffect {
@@ -306,6 +325,120 @@ private:
     bool paused_ = false;
     std::uint64_t seed_ = default_seed;
     std::uint64_t rng_ = default_seed;
+};
+
+// The chorder (issue #56, ADR 0059, as built in ADR 0097). Each key in
+// plays a chord built on it:
+//   shape      0 MAJ (0 4 7), 1 MIN (0 3 7), 2 7TH (0 4 7 10), 3 SUS4 (0 5 7),
+//              4 POWER (0 7), 5 CUSTOM (the `custom` intervals);
+//   inversion  0 (root position) .. : the lowest k notes up an octave
+//              (k clamped to the chord's notes - 1);
+//   voicing    0 CLOSE; 1 OPEN: the second-lowest note up an octave;
+//              2 DROP-2: the second-highest note down an octave (both for
+//              chords of 3 notes or more, after the inversion);
+//   strum      ms between successive notes (0 .. 250; 0: together);
+//   strum_sync 0: the strum in ms; 1..4: a 1/64, 1/32, 1/16 or 1/8 note
+//              between successive notes (a quarter note is a grid beat);
+//   strum_dir  0 UP (lowest first), 1 DOWN (highest first);
+//   vel_tilt   -1 .. 1: velocity x (1 + tilt x (x - 0.5)), x = 0 for the
+//              lowest note .. 1 for the highest (positive: the top louder);
+//   custom     the CUSTOM chord: bit i - 1 set = interval i (1 .. 24) above
+//              the root, the root always in;
+//   capture    1 arms the CUSTOM capture: the next chord played (from the
+//              first key down until all keys are up) passes through as
+//              played and becomes `custom`, its intervals from its lowest
+//              note (above 24 left out); then shape is CUSTOM and capture 0
+//              (written back to the slot).
+// Notes outside 0..127 are left out. A key's chord is fixed while it is held
+// (a change of settings applies to the next key). Output notes are counted
+// per pitch: a pitch two chords share goes on once and off when the last of
+// them lets it go, so note offs always match. A key released before its
+// strum is done drops the strummed notes not yet out.
+class ChorderMidiEffect final : public MidiEffect {
+public:
+    enum Param : std::size_t {
+        shape = 0, inversion = 1, voicing = 2, strum = 3, strum_sync = 4, strum_dir = 5, vel_tilt = 6, custom = 7,
+        capture = 8
+    };
+    enum Shape : int { shape_maj = 0, shape_min = 1, shape_7th = 2, shape_sus4 = 3, shape_power = 4, shape_custom = 5 };
+    enum Voicing : int { voicing_close = 0, voicing_open = 1, voicing_drop2 = 2 };
+    static constexpr int shape_count = 6;
+    static constexpr int voicing_count = 3;
+    static constexpr int sync_count = 5; // ms, 1/64, 1/32, 1/16, 1/8
+    static constexpr float max_strum_ms = 250.0f;
+    static constexpr int max_interval = 24;
+    static constexpr std::size_t max_notes = max_interval + 1;
+    static constexpr int max_inversion = max_interval;
+    static constexpr std::size_t pending_capacity = 256;
+    static constexpr std::uint32_t major_mask = (1u << 3) | (1u << 6); // 0 4 7
+
+    [[nodiscard]] static MidiFxParams defaults() noexcept;
+    // "MAJ", "MIN", "7TH", "SUS4", "POWER", "CUSTOM".
+    [[nodiscard]] static const char* shape_name(int shape_index) noexcept;
+    // "CLOSE", "OPEN", "DROP-2".
+    [[nodiscard]] static const char* voicing_name(int voicing_index) noexcept;
+    // "MS", "1/64", "1/32", "1/16", "1/8".
+    [[nodiscard]] static const char* sync_name(int sync_index) noexcept;
+    // Grid beats between strummed notes for strum_sync 1..4 (0 for ms).
+    [[nodiscard]] static double sync_beats(int sync_index) noexcept;
+    // The chord's intervals from the played key, ascending, after inversion
+    // and voicing (may be negative, for DROP-2); returns the count.
+    [[nodiscard]] static std::size_t intervals(int shape_index, std::uint32_t custom_mask, int inversion_index,
+                                               int voicing_index, std::array<int, max_notes>& out) noexcept;
+    // The CUSTOM mask for a chord of `pitches` (lowest = root).
+    [[nodiscard]] static std::uint32_t mask_of(const std::array<bool, 128>& pitches) noexcept;
+
+    ChorderMidiEffect() noexcept { reset(); }
+    void reset() noexcept override;
+    void set_params(const MidiFxParams& params) noexcept override;
+    void note(const MidiNote& in, const MidiFxTime& time, MidiNoteOut& out) noexcept override;
+    void advance(const MidiFxTime& time, MidiNoteOut& out) noexcept override;
+    [[nodiscard]] std::int64_t next_due() const noexcept override { return next_due_; }
+
+    // Tests and UI.
+    [[nodiscard]] bool armed() const noexcept { return armed_; }
+    [[nodiscard]] bool capturing() const noexcept { return capturing_; }
+    [[nodiscard]] std::size_t pending() const noexcept { return pending_count_; }
+
+private:
+    struct Held {
+        std::array<std::uint8_t, max_notes> pitch{};
+        std::array<bool, max_notes> sent{};
+        std::uint8_t notes = 0;
+        std::uint8_t count = 0; // note ons of this key not yet off
+    };
+    struct Pending {
+        std::int64_t due = 0;
+        std::uint64_t order = 0;
+        std::uint8_t key = 0;
+        std::uint8_t index = 0;
+        float velocity = 0.0f;
+    };
+    void send(std::uint8_t key, std::size_t index, float velocity, MidiNoteOut& out) noexcept;
+    void release(std::uint8_t key, MidiNoteOut& out) noexcept;
+    void finish_capture(MidiNoteOut& out) noexcept;
+    void update_next() noexcept;
+
+    // Parameters.
+    int shape_ = shape_maj;
+    int inversion_ = 0;
+    int voicing_ = voicing_close;
+    float strum_ms_ = 0.0f;
+    int sync_ = 0;
+    bool down_ = false; // strum DOWN
+    float tilt_ = 0.0f;
+    std::uint32_t custom_ = major_mask;
+    bool armed_ = false;
+
+    std::array<Held, 128> held_{};
+    std::size_t keys_down_ = 0;
+    std::array<std::uint8_t, 128> out_count_{}; // per output pitch: chord notes on
+    std::array<Pending, pending_capacity> pending_{};
+    std::size_t pending_count_ = 0;
+    std::uint64_t order_ = 0;
+    std::int64_t next_due_ = midi_fx_never;
+    bool capturing_ = false;
+    std::array<bool, 128> captured_{};
 };
 
 // The test effect: each note out as it came in, transposed by `transpose`

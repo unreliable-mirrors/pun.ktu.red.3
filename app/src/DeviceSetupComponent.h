@@ -266,6 +266,19 @@ private:
     juce::Label arp_step_;
     void set_edited_midi_fx_param(std::size_t index, float value);
     void update_arp_controls();
+    // CHORD (issue #56): the edited MIDI FX slot's chorder: Shape,
+    // Inversion, Voicing, Strum (ms, or a synced note), DOWN, Vel Tilt, and
+    // CAPTURE (armed until the next chord played becomes CUSTOM).
+    juce::Label chord_label_;
+    juce::ComboBox chord_shape_;
+    juce::ComboBox chord_inversion_;
+    juce::ComboBox chord_voicing_;
+    juce::Slider chord_strum_{juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight};
+    juce::ComboBox chord_sync_;
+    juce::ToggleButton chord_down_{"DOWN"};
+    juce::Slider chord_tilt_{juce::Slider::LinearHorizontal, juce::Slider::TextBoxRight};
+    juce::ToggleButton chord_capture_{"CAPTURE"};
+    void update_chord_controls();
     // TREMOLO (issue #43): + ADD offers TEST or TREMOLO; the row below edits
     // the last slot clicked or added, when it holds a tremolo: rate (synced
     // divisions or FREE), Hz, Depth, Shape, Stereo phase, Mix, On Scene

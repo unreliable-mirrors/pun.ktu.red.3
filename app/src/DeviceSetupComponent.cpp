@@ -297,6 +297,7 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
                 // + ADD: which effect (issue #55).
                 juce::PopupMenu menu;
                 menu.addItem(static_cast<int>(engine::MidiFxType::arp), "ARP");
+                menu.addItem(static_cast<int>(engine::MidiFxType::chord), "CHORD");
                 menu.addItem(static_cast<int>(engine::MidiFxType::pass_through), "TEST");
                 menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&midi_fx_slots_[s]),
                                    [this, track, s](int chosen) {
@@ -369,6 +370,67 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
         }
         for (auto* c : std::initializer_list<juce::Component*>{&arp_label_, &arp_mode_, &arp_rate_, &arp_octaves_,
                                                               &arp_gate_, &arp_swing_, &arp_latch_, &arp_step_}) {
+            addAndMakeVisible(*c);
+        }
+    }
+    // CHORD (issue #56): the edited MIDI FX slot's chorder.
+    {
+        using C = engine::ChorderMidiEffect;
+        chord_label_.setFont(mono);
+        for (int s = 0; s < C::shape_count; ++s) {
+            chord_shape_.addItem(C::shape_name(s), 1 + s);
+        }
+        chord_shape_.onChange = [this] {
+            if (chord_shape_.getSelectedId() > 0) {
+                set_edited_midi_fx_param(C::shape, static_cast<float>(chord_shape_.getSelectedId() - 1));
+            }
+        };
+        for (int i = 0; i < 4; ++i) {
+            chord_inversion_.addItem(i == 0 ? juce::String("ROOT") : "INV " + juce::String(i), 1 + i);
+        }
+        chord_inversion_.onChange = [this] {
+            if (chord_inversion_.getSelectedId() > 0) {
+                set_edited_midi_fx_param(C::inversion, static_cast<float>(chord_inversion_.getSelectedId() - 1));
+            }
+        };
+        for (int v = 0; v < C::voicing_count; ++v) {
+            chord_voicing_.addItem(C::voicing_name(v), 1 + v);
+        }
+        chord_voicing_.onChange = [this] {
+            if (chord_voicing_.getSelectedId() > 0) {
+                set_edited_midi_fx_param(C::voicing, static_cast<float>(chord_voicing_.getSelectedId() - 1));
+            }
+        };
+        chord_strum_.setRange(0.0, static_cast<double>(C::max_strum_ms), 1.0);
+        chord_strum_.setTextValueSuffix(" ms strum");
+        chord_strum_.onValueChange = [this] {
+            set_edited_midi_fx_param(C::strum, static_cast<float>(chord_strum_.getValue()));
+        };
+        for (int s = 0; s < C::sync_count; ++s) {
+            chord_sync_.addItem(C::sync_name(s), 1 + s);
+        }
+        chord_sync_.onChange = [this] {
+            if (chord_sync_.getSelectedId() > 0) {
+                set_edited_midi_fx_param(C::strum_sync, static_cast<float>(chord_sync_.getSelectedId() - 1));
+            }
+        };
+        chord_down_.onClick = [this] {
+            set_edited_midi_fx_param(C::strum_dir, chord_down_.getToggleState() ? 1.0f : 0.0f);
+        };
+        chord_tilt_.setRange(-100.0, 100.0, 1.0);
+        chord_tilt_.setTextValueSuffix("% tilt");
+        chord_tilt_.onValueChange = [this] {
+            set_edited_midi_fx_param(C::vel_tilt, static_cast<float>(chord_tilt_.getValue() / 100.0));
+        };
+        chord_capture_.onClick = [this] {
+            set_edited_midi_fx_param(C::capture, chord_capture_.getToggleState() ? 1.0f : 0.0f);
+        };
+        for (auto* s : {&chord_strum_, &chord_tilt_}) {
+            s->setTextBoxStyle(juce::Slider::TextBoxRight, false, 84, 22);
+        }
+        for (auto* c : std::initializer_list<juce::Component*>{&chord_label_, &chord_shape_, &chord_inversion_,
+                                                              &chord_voicing_, &chord_strum_, &chord_sync_,
+                                                              &chord_down_, &chord_tilt_, &chord_capture_}) {
             addAndMakeVisible(*c);
         }
     }
@@ -1273,6 +1335,18 @@ void DeviceSetupComponent::resized()
         arp_step_.setBounds(row.reduced(4, 0));
     }
     {
+        auto row = area.removeFromBottom(26); // the edited MIDI FX slot's chorder (issue #56)
+        chord_label_.setBounds(row.removeFromLeft(80));
+        chord_shape_.setBounds(row.removeFromLeft(90).reduced(2, 0));
+        chord_inversion_.setBounds(row.removeFromLeft(80).reduced(2, 0));
+        chord_voicing_.setBounds(row.removeFromLeft(90).reduced(2, 0));
+        chord_strum_.setBounds(row.removeFromLeft(180).reduced(2, 0));
+        chord_sync_.setBounds(row.removeFromLeft(70).reduced(2, 0));
+        chord_down_.setBounds(row.removeFromLeft(70).reduced(2, 0));
+        chord_tilt_.setBounds(row.removeFromLeft(170).reduced(2, 0));
+        chord_capture_.setBounds(row.removeFromLeft(100).reduced(2, 0));
+    }
+    {
         auto row = area.removeFromBottom(26); // the edited slot's tremolo (issue #43)
         trem_label_.setBounds(row.removeFromLeft(80));
         trem_rate_.setBounds(row.removeFromLeft(80).reduced(2, 0));
@@ -1694,6 +1768,9 @@ void DeviceSetupComponent::timerCallback()
         (void)engine_.panic(true);
     }
     panic_.setToggleState(engine_.panic_holding(), juce::dontSendNotification);
+    if (chord_capture_.getToggleState()) { // issue #56: armed until a chord is taken (shape turns CUSTOM)
+        update_chord_controls();
+    }
     if (now - window_start_ms_ >= 1000.0) {
         readout_.cpu_peak_shown = readout_.cpu_peak_window;
         readout_.cpu_peak_window = 0.0f;
@@ -1935,6 +2012,39 @@ void DeviceSetupComponent::update_midi_fx_controls()
     }
     midi_fx_bypass_.setToggleState(midi.bypass, juce::dontSendNotification);
     update_arp_controls();
+    update_chord_controls();
+}
+
+void DeviceSetupComponent::update_chord_controls()
+{
+    using C = engine::ChorderMidiEffect;
+    const auto midi = engine_.track_midi_fx(static_cast<std::size_t>(track_.getSelectedId() - 1));
+    const auto& slot = midi.slots[std::min<std::size_t>(midi_fx_edit_slot_, midi.slots.size() - 1)];
+    const bool chord = slot.type == engine::MidiFxType::chord;
+    chord_label_.setText(chord ? "CHORD " + juce::String(static_cast<int>(midi_fx_edit_slot_) + 1)
+                               : juce::String("CHORD -"),
+                         juce::dontSendNotification);
+    for (auto* c : std::initializer_list<juce::Component*>{&chord_shape_, &chord_inversion_, &chord_voicing_,
+                                                          &chord_strum_, &chord_sync_, &chord_down_, &chord_tilt_,
+                                                          &chord_capture_}) {
+        c->setEnabled(chord);
+    }
+    if (!chord) {
+        chord_capture_.setToggleState(false, juce::dontSendNotification);
+        return;
+    }
+    const auto& v = slot.params.values;
+    const auto index = [&](std::size_t i, int lo, int hi) {
+        return std::clamp(static_cast<int>(std::lround(v[i])), lo, hi);
+    };
+    chord_shape_.setSelectedId(1 + index(C::shape, 0, C::shape_count - 1), juce::dontSendNotification);
+    chord_inversion_.setSelectedId(1 + index(C::inversion, 0, 3), juce::dontSendNotification);
+    chord_voicing_.setSelectedId(1 + index(C::voicing, 0, C::voicing_count - 1), juce::dontSendNotification);
+    chord_strum_.setValue(static_cast<double>(v[C::strum]), juce::dontSendNotification);
+    chord_sync_.setSelectedId(1 + index(C::strum_sync, 0, C::sync_count - 1), juce::dontSendNotification);
+    chord_down_.setToggleState(v[C::strum_dir] >= 0.5f, juce::dontSendNotification);
+    chord_tilt_.setValue(static_cast<double>(v[C::vel_tilt]) * 100.0, juce::dontSendNotification);
+    chord_capture_.setToggleState(v[C::capture] >= 0.5f, juce::dontSendNotification); // armed until taken
 }
 
 void DeviceSetupComponent::set_edited_midi_fx_param(std::size_t index, float value)
