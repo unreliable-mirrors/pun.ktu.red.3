@@ -633,6 +633,102 @@ TEST_CASE("scene launch: a cell edit of the scene playing moves its track to the
     }
 }
 
+TEST_CASE("scene launch: a launched cell carries its scene, so an edit from the cell moves its track; undo moves back",
+          "[scene-launch][engine][shared-clip]")
+{
+    Engine engine(manual_config());
+    engine.prepare(rate, 256);
+    dc_instrument(engine, 0);
+    dc_instrument(engine, 1);
+    const ClipId x = engine.clip_store().create(clip_beats(60));
+    const ClipId y = engine.clip_store().create(clip_beats(64));
+    const SceneId s = engine.create_scene(scene_of({x, no_clip}));
+    const SceneId other = engine.create_scene(scene_of({x, no_clip}));
+    std::vector<Event> events;
+    const auto run = [&](std::int64_t frames) {
+        const Rendered r = render(engine, frames, BlockSizes::fixed(256), {});
+        events.insert(events.end(), r.events.begin(), r.events.end());
+    };
+    CHECK_FALSE(engine.launch_cell(no_scene, 0));
+    CHECK_FALSE(engine.launch_cell(s, engine.track_count()));
+    REQUIRE(engine.push_command(Command::make_transport(TransportAction::start)));
+    run(30'000);
+    REQUIRE(engine.launch_cell(s, 0)); // bar quantize: at 96000
+    run(1'000);
+    CHECK(engine.track_clip(0).pending == x);
+    CHECK(engine.track_clip(0).pending_scene == s);
+    run(96'000);
+    // Launched as launch_clip: its own clip_launch events, no scene launch.
+    CHECK(launches(events) == std::vector<LaunchAt>{{30'000, ClipLaunchKind::pending, 0, x},
+                                                    {96'000, ClipLaunchKind::started, 0, x}});
+    CHECK(scene_events(events).empty());
+    CHECK(engine.scene_launch_state().playing == no_scene);
+    REQUIRE(engine.track_clip(0).playing == x);
+    CHECK(engine.track_clip(0).scene == s);
+
+    SECTION("an edit from the cell: the slot and the track move to the copy seamlessly; undo moves both back")
+    {
+        run(10'000); // past the beat's note: nothing sounding at the edit
+        const ClipEditResult r = engine.edit_scene_clip(s, 0, ClipEdit::transpose_by(5));
+        REQUIRE(r);
+        REQUIRE(r.copied);
+        const ClipId copy = r.clip;
+        CHECK(r.kept_by.empty()); // the track went with the slot
+        CHECK(r.kept_in == std::vector<SceneSlot>{{other, 0}});
+        events.clear();
+        run(48'000);
+        CHECK(engine.track_clip(0).playing == copy);
+        CHECK(engine.track_clip(0).scene == s);
+        bool heard = false;
+        for (const Event& e : events) {
+            CHECK_FALSE(e.type == EventType::clip_launch); // no restart
+            if (e.type == EventType::clip_note && e.payload.clip_note.on) {
+                CHECK(e.payload.clip_note.pitch == 65);
+                heard = true;
+            }
+        }
+        CHECK(heard);
+        check_balanced(clip_notes(events), false);
+
+        const ClipEditResult u = engine.undo_clip(copy);
+        REQUIRE(u);
+        CHECK(engine.scene_store().get(s)->slot(0) == x);
+        run(48'000);
+        CHECK(engine.track_clip(0).playing == x);
+        (void)engine.drop_unused_copies();
+        CHECK(engine.clip_store().get(copy) == nullptr);
+    }
+    SECTION("the tag survives the transport's stop and start")
+    {
+        REQUIRE(engine.push_command(Command::make_transport(TransportAction::stop)));
+        run(1'000);
+        CHECK(engine.track_clip(0).pending == x);
+        CHECK(engine.track_clip(0).pending_scene == s);
+        REQUIRE(engine.push_command(Command::make_transport(TransportAction::start)));
+        run(100'000);
+        CHECK(engine.track_clip(0).playing == x);
+        CHECK(engine.track_clip(0).scene == s);
+        const ClipEditResult r = engine.edit_scene_clip(s, 0, ClipEdit::transpose_by(5));
+        REQUIRE(r.copied);
+        CHECK(r.kept_by.empty());
+    }
+    SECTION("a clip launch replaces the tag; an empty cell stops its track")
+    {
+        REQUIRE(engine.launch_clip(0, y, LaunchQuantize::immediate));
+        run(1'000);
+        CHECK(engine.track_clip(0).scene == no_scene);
+        REQUIRE(engine.launch_cell(other, 0, LaunchQuantize::immediate));
+        run(1'000);
+        CHECK(engine.track_clip(0).playing == x);
+        CHECK(engine.track_clip(0).scene == other);
+        REQUIRE(engine.set_scene_slot(other, 0, no_clip));
+        REQUIRE(engine.launch_cell(other, 0, LaunchQuantize::immediate));
+        run(1'000);
+        CHECK(engine.track_clip(0).playing == no_clip);
+        CHECK(engine.track_clip(0).scene == no_scene);
+    }
+}
+
 TEST_CASE("scene launch: scenes and STOP ALL on 16 tracks don't allocate or lock on the audio thread",
           "[scene-launch][engine][realtime][rt-guard]")
 {
@@ -674,6 +770,8 @@ TEST_CASE("scene launch: scenes and STOP ALL on 16 tracks don't allocate or lock
                 const int k = b / 41;
                 const bool pushed = k % 7 == 6 ? engine.stop_all()
                                     : k % 5 == 4 ? engine.launch_clip(static_cast<std::size_t>(k) % 16, ids[0])
+                                    : k % 5 == 3 ? engine.launch_cell(scenes[static_cast<std::size_t>(k) % scenes.size()],
+                                                                      static_cast<std::size_t>(k) % 16)
                                                  : engine.launch_scene(scenes[static_cast<std::size_t>(k) % scenes.size()]);
                 REQUIRE(pushed);
             }

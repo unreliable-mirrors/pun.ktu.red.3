@@ -295,6 +295,9 @@
 // track's clip_launch; scene_launch_state() says which scene is playing and
 // which waits. Phase 6 (the SONG CHAIN) launches scenes through the same
 // audio-thread path; a hand launch (this one) is what will HOLD the chain.
+// launch_cell() (issue #75) launches one cell, its track alone, as
+// launch_clip, but tags the track with the cell's scene like a scene launch,
+// so a later edit from that cell moves the track to the copy too.
 //
 // Follow actions (issue #60, ADR 0004, 0074): the playing scene counts the
 // bar lines from the frame it started (a start off a bar line has a lead-in
@@ -1020,6 +1023,13 @@ public:
     // the scene's own, else the project's. The pitch caches are asked for its
     // clips' pitches. False if there is no such scene or the queue is full.
     [[nodiscard]] bool launch_scene(SceneId scene, LaunchQuantize quantize = LaunchQuantize::project);
+    // Control thread (it pushes a command). Launches the clip in slot `track` of
+    // `scene` on that track alone, as launch_clip (an empty slot stops the
+    // track), and tags the track with the scene like a scene launch does
+    // (TrackClip::scene, pending_scene), so an edit from that cell moves the
+    // track with the slot (issue #75). It doesn't make the scene the one
+    // playing. False if there is no such scene or track, or the queue is full.
+    [[nodiscard]] bool launch_cell(SceneId scene, std::size_t track, LaunchQuantize quantize = LaunchQuantize::project);
     // STOP ALL: every track stops at one quantize point (`quantize`, else the
     // project's), and the playing scene with them. With nothing playing it
     // cancels every pending launch. False if the queue is full.
@@ -1364,6 +1374,7 @@ private:
         // Scene launch (issue #59).
         SceneId scene = no_scene; // the scene whose launch started `clip` (no_scene: a clip launch)
         bool follows = false;     // the pending launch is the pending scene launch's: due at its point
+        SceneId pending_cell = no_scene; // the pending launch is a scene cell's (issue #75): `scene` once it starts
     };
     // A track's current clip for other threads (issue #35): a seqlock the
     // audio thread writes (odd seq: being written).
@@ -1391,8 +1402,9 @@ private:
     void stop_player(std::size_t track, ClipPlayer& p, ClipId clip, std::int64_t now) noexcept;
     // Launching (issue #33). Audio thread.
     // `follow`: a scene launch's (due at the pending scene's point).
+    // `cell`: a scene cell's launch (issue #75), the scene the track is tagged with.
     void launch(std::size_t track, ClipId clip, LaunchQuantize quantize, bool phase, std::int64_t now,
-                bool follow = false) noexcept;
+                bool follow = false, SceneId cell = no_scene) noexcept;
     // The playing clip stops (transport stopped) and waits to start with it
     // again (with the scene it came from, if that is pending: issue #59).
     void park_player(std::size_t track, ClipPlayer& p, std::int64_t now) noexcept;

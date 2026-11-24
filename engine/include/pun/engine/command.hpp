@@ -29,6 +29,7 @@ enum class CommandType : std::uint8_t {
     repoint_clip, // a track's clip id becomes another, seamlessly (shared clips, issue #39)
     panic,        // PANIC / PANIC HOLD (issue #53): every note off; HOLD also clears the tails
     launch_scene, // launch a scene on every track, or STOP ALL, at one quantize point (issue #59)
+    launch_cell,  // launch a scene cell: its clip on its track, quantized, tagged with its scene (issue #75)
 };
 
 enum class TransportAction : std::uint8_t {
@@ -131,6 +132,17 @@ struct LaunchSceneCommand {
     std::uint32_t quantize : 8;     // LaunchQuantize; project: the scene's own, else the project's
 };
 
+// Launch one scene cell (issue #75; engine.hpp): `clip`, the slot's clip when
+// it was sent, on `track` as a launch_clip, the track tagged with `scene`
+// (24 bits; 0: untagged) like a scene launch's, so an edit from that cell
+// moves the track with the slot (ADR 0099).
+struct LaunchCellCommand {
+    std::uint32_t clip;          // ClipId; 0: stop
+    std::uint32_t scene : 24;    // SceneId
+    std::uint32_t track : 5;     // < 32 tracks (VoicePositionEvent::track_mask)
+    std::uint32_t quantize : 3;  // LaunchQuantize
+};
+
 struct Command {
     CommandType type;
     // Sample-accurate timing (ADR 0003, 0016): delay in samples from the start
@@ -153,6 +165,7 @@ struct Command {
         RepointClipCommand repoint_clip;
         PanicCommand panic;
         LaunchSceneCommand launch_scene;
+        LaunchCellCommand launch_cell;
     } payload;
 
     [[nodiscard]] static constexpr Command make_note_on(std::uint8_t note, float velocity,
@@ -243,6 +256,16 @@ struct Command {
         Command c{CommandType::launch_scene, sample_offset, {}};
         c.payload.launch_scene =
             LaunchSceneCommand{scene, generation & 0xFFFFFFu, static_cast<std::uint32_t>(quantize) & 0xFFu};
+        return c;
+    }
+
+    [[nodiscard]] static constexpr Command make_launch_cell(std::uint32_t scene, std::uint8_t track, std::uint32_t clip,
+                                                            LaunchQuantize quantize = LaunchQuantize::project,
+                                                            std::uint32_t sample_offset = 0) noexcept
+    {
+        Command c{CommandType::launch_cell, sample_offset, {}};
+        c.payload.launch_cell = LaunchCellCommand{clip, scene <= 0xFFFFFFu ? scene : 0u, track & 0x1Fu,
+                                                  static_cast<std::uint32_t>(quantize) & 0x7u};
         return c;
     }
 

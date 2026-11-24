@@ -310,6 +310,7 @@ void Engine::prepare(double sample_rate, std::uint32_t max_block_size)
             p.pending_quantize = LaunchQuantize::bar;
             p.follows = scene_pending_.active && scene_pending_.resolved && p.scene != no_scene &&
                         p.scene == scene_pending_.scene;
+            p.pending_cell = p.follows ? no_scene : p.scene; // a cell launch keeps its scene (issue #75)
         }
         p.clip = no_clip;
         p.started = false;
@@ -2147,6 +2148,13 @@ void Engine::apply(const Command& command, std::int64_t now) noexcept
     case CommandType::launch_scene:
         launch_scene_command(command.payload.launch_scene, now);
         break;
+    case CommandType::launch_cell:
+        if (command.payload.launch_cell.track < players_.size()) {
+            const LaunchCellCommand& c = command.payload.launch_cell;
+            launch(c.track, c.clip, static_cast<LaunchQuantize>(c.quantize), false, now, false,
+                   c.clip != no_clip ? static_cast<SceneId>(c.scene) : no_scene);
+        }
+        break;
     case CommandType::panic:
         panic_now(command.payload.panic.hold, now);
         break;
@@ -2248,6 +2256,21 @@ bool Engine::launch_scene(SceneId scene, LaunchQuantize quantize)
     }
     // The store's publish count now: the snapshot the audio thread needs.
     return push_command(Command::make_launch_scene(scene, scene_store_.generation(), quantize));
+}
+
+bool Engine::launch_cell(SceneId scene, std::size_t track, LaunchQuantize quantize)
+{
+    const std::shared_ptr<const Scene> s = scene != no_scene ? scene_store_.get(scene) : nullptr;
+    if (s == nullptr || track >= players_.size()) {
+        return false;
+    }
+    const ClipId clip = s->slot(track);
+    if (const std::vector<std::uint8_t> pitches = clip_pitches(clip_store_, clip); !pitches.empty()) {
+        request_pitch_keys(track, pitches);
+    }
+    // The slot's clip now, as launch_clip; the scene tags the track (an id
+    // past 24 bits launches untagged).
+    return push_command(Command::make_launch_cell(scene, static_cast<std::uint8_t>(track), clip, quantize));
 }
 
 bool Engine::stop_all(LaunchQuantize quantize)
@@ -2497,7 +2520,7 @@ void Engine::publish_track_clip(std::size_t track) noexcept
     const ClipId pending = p.pending ? p.pending_clip : (p.clip != no_clip && !p.started ? p.clip : no_clip);
     // The scene each came from (issue #59).
     const SceneId scene = playing != no_clip ? p.scene : no_scene;
-    const SceneId pending_scene = p.pending ? (p.follows ? scene_pending_.scene : no_scene)
+    const SceneId pending_scene = p.pending ? (p.follows ? scene_pending_.scene : p.pending_cell)
                                             : (pending != no_clip ? p.scene : no_scene);
     if (s.playing.load(std::memory_order_relaxed) == playing && s.pending.load(std::memory_order_relaxed) == pending &&
         s.origin_beat.load(std::memory_order_relaxed) == p.origin_beat &&
@@ -2672,7 +2695,7 @@ void Engine::post_launch(std::size_t track, ClipId clip, ClipLaunchKind kind, La
 }
 
 void Engine::launch(std::size_t track, ClipId clip, LaunchQuantize quantize, bool phase, std::int64_t now,
-                    bool follow) noexcept
+                    bool follow, SceneId cell) noexcept
 {
     ClipPlayer& p = players_[track];
     const auto cancel = [&] {
@@ -2704,6 +2727,7 @@ void Engine::launch(std::size_t track, ClipId clip, LaunchQuantize quantize, boo
     p.pending_clip = clip;
     p.pending_quantize = quantize;
     p.follows = follow; // a launch of this track alone takes it out of a pending scene (issue #59)
+    p.pending_cell = follow ? no_scene : cell; // issue #75
     count_players();
     post_launch(track, clip, ClipLaunchKind::pending, quantize, now);
 }
@@ -2729,6 +2753,7 @@ void Engine::park_player(std::size_t track, ClipPlayer& p, std::int64_t now) noe
         // With its scene, if that waits again (park_scene, issue #59).
         p.follows = scene_pending_.active && scene_pending_.resolved && p.scene != no_scene &&
                     p.scene == scene_pending_.scene;
+        p.pending_cell = p.follows ? no_scene : p.scene; // a cell launch keeps its scene (issue #75)
         post_launch(track, was, ClipLaunchKind::pending, LaunchQuantize::bar, now);
     }
     count_players();
@@ -2903,7 +2928,8 @@ std::uint32_t Engine::play_clips(std::uint32_t pos, std::uint32_t end) noexcept
                 }
                 p.clip = p.pending_clip;
                 p.started = false;
-                p.scene = from_scene ? fired : no_scene;
+                p.scene = from_scene ? fired : p.pending_cell; // a cell launch: its scene (issue #75)
+                p.pending_cell = no_scene;
                 if (p.clip != no_clip) {
                     p.origin = p.pending_phase ? 0 : tick_first;
                     post_launch(t, p.clip, ClipLaunchKind::started, LaunchQuantize::project, now);
