@@ -184,6 +184,7 @@ void Engine::prepare(double sample_rate, std::uint32_t max_block_size)
         returns_[r].prepare(ramp);
     }
     return_delay_.prepare(sample_rate); // issue #49: its buffer, once
+    return_reverb_.prepare(sample_rate); // issue #50: its lines, once
     // TRACK FX (issue #42): every effect prepared for the rate; the chains
     // start the next block settled.
     fx_scratch_.prepare(max_block_size);
@@ -1292,8 +1293,8 @@ void Engine::mix_tracks(float* left, float* right, float gain, std::uint32_t fra
 
     // The returns (issue #48), after the tracks, before the master gain:
     // return A through its DELAY in place (issue #49; it may sound on an
-    // empty return: its tail), return B pass-through for now (the REVERB,
-    // #50), then x Return level into MAIN; a used return is cleared for the
+    // empty return: its tail), return B through its REVERB (issue #50,
+    // likewise), then x Return level into MAIN; a used return is cleared for the
     // next block.
     for (std::size_t r = 0; r < return_count; ++r) {
         if ((returns_written >> r) & 1u) {
@@ -1301,6 +1302,9 @@ void Engine::mix_tracks(float* left, float* right, float gain, std::uint32_t fra
         }
         if (r == 0 && return_delay_.process(return_left_[r], return_right_[r], frames, return_used_[r] != 0, time,
                                             playing)) {
+            return_used_[r] = 1;
+        }
+        if (r == 1 && return_reverb_.process(return_left_[r], return_right_[r], frames, return_used_[r] != 0, playing)) {
             return_used_[r] = 1;
         }
         TrackChannel& rc = returns_[r];

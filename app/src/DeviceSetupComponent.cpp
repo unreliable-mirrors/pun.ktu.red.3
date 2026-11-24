@@ -617,6 +617,43 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
         }
         update_delay_controls();
     }
+    // REVERB (issue #50): return B's reverb (engine-wide, not per track).
+    {
+        const auto set = [this](engine::ReverbParam p, float v) { (void)engine_.set_return_reverb_param(p, v); };
+        reverb_on_.onClick = [this] { engine_.set_return_reverb_on(reverb_on_.getToggleState()); };
+        static constexpr engine::ReverbParam knobs[5] = {engine::ReverbParam::size, engine::ReverbParam::decay,
+                                                        engine::ReverbParam::pre_delay, engine::ReverbParam::damp,
+                                                        engine::ReverbParam::width};
+        for (std::size_t i = 0; i < 5; ++i) {
+            const auto p = knobs[i];
+            const auto& info = engine::reverb_param_info(p);
+            auto& s = reverb_params_[i];
+            s.setSliderStyle(juce::Slider::LinearHorizontal);
+            s.setTextBoxStyle(juce::Slider::TextBoxRight, false, 64, 22);
+            s.setRange(info.min, info.max, p == engine::ReverbParam::pre_delay ? 1.0 : 0.01);
+            if (p == engine::ReverbParam::decay) {
+                s.setSkewFactorFromMidPoint(2.0);
+            }
+            s.setTextValueSuffix(juce::String(" ") + info.unit);
+            s.setTooltip(juce::String("Reverb ") + info.name);
+            s.setValue(info.def, juce::dontSendNotification);
+            s.setDoubleClickReturnValue(true, info.def);
+            s.onValueChange = [set, p, &s] { set(p, static_cast<float>(s.getValue())); };
+            addAndMakeVisible(s);
+        }
+        reverb_freeze_.setTooltip("FREEZE: the tail holds, the input is muted");
+        reverb_freeze_.onClick = [this, set] {
+            set(engine::ReverbParam::freeze, reverb_freeze_.getToggleState() ? 1.0f : 0.0f);
+        };
+        reverb_tail_.setTooltip("Tail on Stop: the tail rings on when the transport stops");
+        reverb_tail_.onClick = [this, set] {
+            set(engine::ReverbParam::tail_on_stop, reverb_tail_.getToggleState() ? 1.0f : 0.0f);
+        };
+        for (auto* c : std::initializer_list<juce::Component*>{&reverb_on_, &reverb_freeze_, &reverb_tail_}) {
+            addAndMakeVisible(*c);
+        }
+        update_reverb_controls();
+    }
     update_track_controls();
 
     // Tempo (issue #19): a set_tempo command; the grid moves from its next beat.
@@ -1042,6 +1079,15 @@ void DeviceSetupComponent::resized()
         }
         delay_ping_.setBounds(row.removeFromLeft(64).reduced(2, 0));
         delay_tail_.setBounds(row.removeFromLeft(64).reduced(2, 0));
+    }
+    {
+        auto row = area.removeFromBottom(26); // return B's reverb (issue #50)
+        reverb_on_.setBounds(row.removeFromLeft(88).reduced(2, 0));
+        for (auto& s : reverb_params_) {
+            s.setBounds(row.removeFromLeft(150).reduced(2, 0));
+        }
+        reverb_freeze_.setBounds(row.removeFromLeft(84).reduced(2, 0));
+        reverb_tail_.setBounds(row.removeFromLeft(64).reduced(2, 0));
     }
     library_readout_.setBounds(area.removeFromBottom(22).reduced(4, 0));
     {
@@ -1552,6 +1598,22 @@ void DeviceSetupComponent::update_delay_controls()
     delay_params_[0].setEnabled(free);
     delay_ping_.setToggleState(at(engine::DelayParam::ping_pong) >= 0.5f, juce::dontSendNotification);
     delay_tail_.setToggleState(at(engine::DelayParam::tail_on_stop) >= 0.5f, juce::dontSendNotification);
+}
+
+// REVERB (issue #50): the engine's settings.
+void DeviceSetupComponent::update_reverb_controls()
+{
+    const auto r = engine_.return_reverb_status();
+    const auto at = [&r](engine::ReverbParam p) { return r.params[static_cast<std::size_t>(p)]; };
+    reverb_on_.setToggleState(r.on, juce::dontSendNotification);
+    static constexpr engine::ReverbParam knobs[5] = {engine::ReverbParam::size, engine::ReverbParam::decay,
+                                                    engine::ReverbParam::pre_delay, engine::ReverbParam::damp,
+                                                    engine::ReverbParam::width};
+    for (std::size_t i = 0; i < 5; ++i) {
+        reverb_params_[i].setValue(at(knobs[i]), juce::dontSendNotification);
+    }
+    reverb_freeze_.setToggleState(at(engine::ReverbParam::freeze) >= 0.5f, juce::dontSendNotification);
+    reverb_tail_.setToggleState(at(engine::ReverbParam::tail_on_stop) >= 0.5f, juce::dontSendNotification);
 }
 
 // The returns' output peaks in dB (the louder side), after their levels.

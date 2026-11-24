@@ -16,6 +16,7 @@ add_library(engine STATIC
     src/track_compressor.cpp
     src/track_send.cpp
     src/return_delay.cpp
+    src/return_reverb.cpp
     src/played_notes.cpp
     src/add_last.cpp
     src/engine_record.cpp

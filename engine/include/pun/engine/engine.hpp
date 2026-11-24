@@ -128,7 +128,8 @@
 // and its channel (Level, Pan, MUTE;
 // track_channel.hpp) into MAIN in track order, its sends A and B (PRE or
 // POST; track_send.hpp) into the two return buses, return A through its
-// DELAY (return_delay.hpp), each return (x its
+// DELAY (return_delay.hpp), return B through its REVERB (return_reverb.hpp),
+// each return (x its
 // Return level) into MAIN after the tracks, the master gain is applied,
 // and MAIN is the master (meter events at meter_hz). Then every live track
 // writes its source's block to its buffer: input channels as given to render() (a
@@ -291,6 +292,7 @@
 #include <pun/engine/track_channel.hpp>
 #include <pun/engine/fx_chain.hpp>
 #include <pun/engine/return_delay.hpp>
+#include <pun/engine/return_reverb.hpp>
 #include <pun/engine/track_compressor.hpp>
 #include <pun/engine/track_send.hpp>
 #include <pun/engine/voice_pool.hpp>
@@ -658,7 +660,7 @@ public:
     // goes into MAIN after the tracks and before the master gain, x its
     // Return level in dB (-inf to +6, clamped; 0 dB by default; ramped like
     // a track's Level). Return A runs its DELAY in place first (issue #49);
-    // return B is pass-through until the REVERB (#50). Any thread. False for
+    // return B its REVERB (issue #50). Any thread. False for
     // a return out of range or NaN.
     bool set_return_level(std::size_t ret, float db) noexcept;
     // Any thread. 0 dB for a return out of range.
@@ -671,6 +673,14 @@ public:
     [[nodiscard]] ReturnDelayStatus return_delay_status() const noexcept { return return_delay_.status(tempo_bpm()); }
     // The DELAY itself (tests: its time, whether it runs).
     [[nodiscard]] const ReturnDelay& return_delay() const noexcept { return return_delay_; }
+    // Return B's REVERB (issue #50, ADR 0066; return_reverb.hpp): ON by
+    // default, always 100% wet; its parameters by ReverbParam (clamped; NaN
+    // refused). Any thread.
+    void set_return_reverb_on(bool on) noexcept { return_reverb_.set_on(on); }
+    bool set_return_reverb_param(ReverbParam p, float value) noexcept { return return_reverb_.set_param(p, value); }
+    [[nodiscard]] ReturnReverbStatus return_reverb_status() const noexcept { return return_reverb_.status(); }
+    // The REVERB itself (tests: its line lengths, whether it runs).
+    [[nodiscard]] const ReturnReverb& return_reverb() const noexcept { return return_reverb_; }
     struct TrackStatus {
         TrackSource source;
         bool monitor = false;
@@ -1425,6 +1435,8 @@ private:
     std::array<std::uint8_t, return_count> return_used_{}; // audio thread: the return holds this block's sound
     // Return A's DELAY (issue #49): in place on return A's bus.
     ReturnDelay return_delay_;
+    // Return B's REVERB (issue #50): in place on return B's bus.
+    ReturnReverb return_reverb_;
     FxScratch fx_scratch_;
     double fx_fade_ms_ = 20.0;
     double meter_hz_ = 30.0;

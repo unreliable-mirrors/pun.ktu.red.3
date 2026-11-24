@@ -313,6 +313,13 @@ private:
     juce::ToggleButton delay_ping_{"PING"};
     juce::ToggleButton delay_tail_{"TAIL"};
     void update_delay_controls();
+    // REVERB (issue #50, ADR 0066): return B's reverb: ON, Size, Decay, Pre,
+    // Damp, Width, FREEZE and Tail on Stop.
+    juce::ToggleButton reverb_on_{"REVERB"};
+    juce::Slider reverb_params_[5]; // size, decay, pre_delay, damp, width
+    juce::ToggleButton reverb_freeze_{"FREEZE"};
+    juce::ToggleButton reverb_tail_{"TAIL"};
+    void update_reverb_controls();
 
     // Tempo and bar grid (issue #19).
     juce::Label tempo_label_;
