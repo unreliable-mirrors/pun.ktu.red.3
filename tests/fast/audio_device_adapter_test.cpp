@@ -37,6 +37,7 @@ struct TypeSpec {
     juce::StringArray devices;
     bool whole_devices = false;
     juce::StringArray failing;
+    pun::test::FakeDeviceOptions device{}; // channel counts, latencies (issue #52: outputs)
 };
 
 // Builds the adapter's driver types from specs, remembering them (the
@@ -50,7 +51,7 @@ struct FakeDrivers {
         AudioDeviceAdapter::Options o;
         o.device_types = [this](juce::OwnedArray<juce::AudioIODeviceType>& list) {
             for (const auto& spec : specs) {
-                auto* type = new FakeDeviceType(spec.name, spec.devices, spec.whole_devices);
+                auto* type = new FakeDeviceType(spec.name, spec.devices, spec.whole_devices, spec.device);
                 for (const auto& name : spec.failing) {
                     type->fail_to_open(name);
                 }
@@ -410,6 +411,90 @@ TEST_CASE("device settings survive a restart through the settings file", "[platf
         CHECK(fallback.status().type_name == pun::platform::wasapi_shared_type_name);
         CHECK(fallback.status().output_device == "Speakers");
     }
+}
+
+TEST_CASE("CUE: a 4-output device opens the cue pair, the engine writes CUE there, and it is saved",
+          "[platform][device][cue]")
+{
+    juce::ScopedJuceInitialiser_GUI juce_init;
+    FakeDrivers drivers;
+    pun::test::FakeDeviceOptions four;
+    four.outputs = 4;
+    drivers.specs = {{pun::platform::wasapi_shared_type_name, {"Interface"}, false, {}, four}};
+    Engine engine;
+    REQUIRE(engine.set_cue_mix(0.0f)); // CUE alone in the cue pair
+    REQUIRE(engine.set_track_cue(0, true));
+    AudioDeviceAdapter adapter(engine, drivers.options());
+    REQUIRE(adapter.open() == "");
+    auto s = adapter.status();
+    CHECK(s.device_outputs == 4);
+    CHECK(s.cue_available);
+    CHECK(s.output_channels == 2); // only MAIN until a pair is picked
+    CHECK_FALSE(s.cue_live);
+
+    REQUIRE(adapter.set_cue_pair(1) == "");
+    s = adapter.status();
+    CHECK(s.output_channels == 4);
+    CHECK(s.cue_pair == 1);
+    CHECK(s.cue_live);
+    CHECK(engine.cue_output() == 2);
+
+    engine.publish(pun::platform::make_test_tone_snapshot());
+    auto& device = fake_device(adapter);
+    (void)device.process(128); // picks up the snapshot
+    REQUIRE(engine.push_command(Command::make_note_on(pun::platform::test_tone_root_key, 0.8f, 0)));
+    std::vector<std::vector<float>> out;
+    for (int i = 0; i < 20; ++i) { // past the 20 ms move to CUE
+        out = device.process(128);
+    }
+    REQUIRE(out.size() == 4);
+    CHECK(peak({out[0], out[1]}) == 0.0f); // the cued track is not on MAIN
+    CHECK(peak({out[2], out[3]}) > 0.01f);
+    CHECK(engine.cue_live());
+
+    auto state = adapter.state();
+    REQUIRE(state != nullptr); // picking the pair made the setup the player's
+    CHECK(state->getIntAttribute("cuePair") == 1);
+    Engine other;
+    AudioDeviceAdapter again(other, drivers.options());
+    REQUIRE(again.open(state.get()) == "");
+    CHECK(again.cue_pair() == 1);
+    CHECK(again.status().output_channels == 4);
+    CHECK(other.cue_output() == 2);
+
+    SECTION("pair 0 turns cue off")
+    {
+        REQUIRE(adapter.set_cue_pair(0) == "");
+        CHECK(engine.cue_output() == Engine::cue_output_none);
+        CHECK_FALSE(adapter.status().cue_live);
+    }
+}
+
+TEST_CASE("CUE: a 2-output device reports cue as unavailable and changes nothing", "[platform][device][cue]")
+{
+    juce::ScopedJuceInitialiser_GUI juce_init;
+    FakeDrivers drivers;
+    drivers.specs = {{pun::platform::wasapi_shared_type_name, {"Speakers"}, false, {}}};
+    Engine engine;
+    REQUIRE(engine.set_track_cue(0, true));
+    AudioDeviceAdapter adapter(engine, drivers.options());
+    REQUIRE(adapter.open() == "");
+    REQUIRE(adapter.set_cue_pair(1) == "");
+    const auto s = adapter.status();
+    CHECK(s.device_outputs == 2);
+    CHECK_FALSE(s.cue_available);
+    CHECK_FALSE(s.cue_live);
+    CHECK(s.output_channels == 2);
+    CHECK(engine.cue_output() == Engine::cue_output_none);
+
+    engine.publish(pun::platform::make_test_tone_snapshot());
+    auto& device = fake_device(adapter);
+    (void)device.process(128);
+    REQUIRE(engine.push_command(Command::make_note_on(pun::platform::test_tone_root_key, 0.8f, 0)));
+    const auto out = device.process(128);
+    REQUIRE(out.size() == 2);
+    CHECK(peak(out) > 0.01f); // the cued track stays on MAIN
+    CHECK_FALSE(engine.cue_live());
 }
 
 TEST_CASE("a missing or broken settings file loads as nothing", "[platform][device]")

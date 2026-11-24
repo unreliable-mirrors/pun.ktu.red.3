@@ -93,6 +93,7 @@ pun_add_test_suite(tests_fast fast
     fast/track_compressor_test.cpp
     fast/master_chain_test.cpp
     fast/track_sends_test.cpp
+    fast/cue_test.cpp
     fast/return_delay_test.cpp
     fast/return_reverb_test.cpp
     fast/engine_input_test.cpp

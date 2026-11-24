@@ -437,7 +437,8 @@ public:
     // several blocks. Before prepare() it writes silence.
     // The mix is stereo: with one channel it writes (left + right) / 2
     // (a mono sample comes out unchanged); with two or more, channel 0 is
-    // left, 1 is right, and the rest are silent.
+    // left, 1 is right (MAIN), and the rest are silent, except the CUE pair
+    // (issue #52; set_cue_output) when it is within `channels`.
     void render(float* const* outputs, std::uint32_t channels, std::uint32_t frames) noexcept;
 
     // Audio thread. As above, with the device's input buffers
@@ -718,6 +719,44 @@ public:
     // with LIMIT off). The app or the device layer compensates with it;
     // takes of a master source are shifted back by it.
     [[nodiscard]] std::uint32_t output_latency() const noexcept { return limiter_.latency(); }
+
+    // CUE (issue #52, ADR 0053, 0066): a second stereo output for
+    // auditioning off the main mix. Any thread; the audio thread picks a
+    // change up at its next block.
+    // - The cue pair: render() writes CUE to output channels `first` and
+    //   `first + 1` (indices into the outputs given to render(); the device
+    //   adapter maps its chosen pair to them). The pair is live in a block
+    //   when first >= 2 (MAIN keeps 0 / 1) and first + 1 < the channels
+    //   given, both non-null; otherwise CUE is unavailable: nothing is
+    //   written to it and a cued track stays on MAIN (it "changes nothing",
+    //   so a 2-output device or an offline export never has cue).
+    // - A cued track's channel output (after Level, Pan, MUTE) goes to the
+    //   CUE bus instead of MAIN, crossfaded over the channel's smoothing
+    //   time; its sends (PRE and POST) are held (ramped to 0) while it is
+    //   there. Several tracks may be on cue.
+    // - The CUE output: the cued tracks' sum, delayed by output_latency()
+    //   so it lines up with MAIN, blended with MAIN after the limiter and
+    //   before the master fader: out = cue_level x ((1 - mix) x CUE + mix x
+    //   MAIN), mix the CUE MIX (0 cue only .. 1 main only; 0.3 by default:
+    //   30 % MAIN, 70 % CUE), then a safety clamp at 0 dBFS (no limiter).
+    //   The master gain and COMP / LIMIT apply to MAIN only.
+    static constexpr std::uint32_t cue_output_none = 0xFFFFFFFFu;
+    void set_cue_output(std::uint32_t first_channel) noexcept
+    {
+        cue_first_.store(first_channel, std::memory_order_relaxed);
+    }
+    [[nodiscard]] std::uint32_t cue_output() const noexcept { return cue_first_.load(std::memory_order_relaxed); }
+    // True when the last block wrote CUE to its pair.
+    [[nodiscard]] bool cue_live() const noexcept { return cue_live_.load(std::memory_order_relaxed); }
+    // False for a track out of range.
+    bool set_track_cue(std::size_t track, bool on) noexcept;
+    [[nodiscard]] bool track_cue(std::size_t track) const noexcept;
+    // CUE MIX in [0, 1] (clamped), the share of MAIN; NaN refused.
+    bool set_cue_mix(float main_share) noexcept;
+    [[nodiscard]] float cue_mix() const noexcept { return cue_mix_.load(std::memory_order_relaxed); }
+    // CUE level: -inf to +6 dB, ramped like a track's Level; NaN refused.
+    bool set_cue_level_db(float db) noexcept { return cue_fader_.set_level_db(db); }
+    [[nodiscard]] float cue_level_db() const noexcept { return cue_fader_.level_db(); }
 
     struct TrackStatus {
         TrackSource source;
@@ -1308,6 +1347,9 @@ private:
                     bool playing) noexcept;
     // Audio thread: MAIN through COMP ▸ LIMIT ▸ fader, CLIP, the meters (issue #51).
     void master(float* left, float* right, std::uint32_t frames) noexcept;
+    // Audio thread (issue #52): the CUE output into cue_left_ / cue_right_
+    // from the cued tracks there and MAIN after the limiter.
+    void cue(const float* main_left, const float* main_right, std::uint32_t frames) noexcept;
     void post_meters() noexcept;
     // Audio thread: listen buffers, track levels.
     void listen(const ListenSet* set, const float* const* inputs, std::uint32_t in_channels,
@@ -1488,6 +1530,22 @@ private:
     TrackChannel master_fader_;
     std::atomic<bool> clip_{false};
     bool clip_post_ = false; // audio thread: latched in this meter window
+    // CUE (issue #52).
+    std::atomic<std::uint32_t> cue_first_{cue_output_none};
+    std::atomic<bool> cue_live_{false};
+    std::atomic<float> cue_mix_{0.3f};
+    std::unique_ptr<std::atomic<bool>[]> cue_on_; // per track
+    std::unique_ptr<CueRoute[]> cue_routes_;      // audio thread, per track
+    TrackChannel cue_fader_;                      // the CUE level (pan and mute unused) and the CUE meter
+    std::vector<float> cue_left_;                 // one block: the cued tracks' sum, then the CUE output
+    std::vector<float> cue_right_;
+    std::vector<float> cue_line_;                 // the delay that lines CUE up with MAIN: left then right
+    std::uint32_t cue_line_frames_ = 0;           // per side
+    std::uint32_t cue_line_w_ = 0;                // audio thread: write position
+    std::uint32_t cue_line_latency_ = 0;          // audio thread: the delay last used
+    float cue_mix_seen_ = 0.3f;                   // audio thread: the mix the last block ended at
+    bool cue_now_ = false;                        // audio thread: the pair is live in this block
+    bool cue_used_ = false;                       // audio thread: cue_left_ / cue_right_ hold this block's sum
     [[nodiscard]] float* bus(std::size_t track, std::size_t side) noexcept
     {
         return buses_.data() + (track * 2 + side) * max_block_size_;

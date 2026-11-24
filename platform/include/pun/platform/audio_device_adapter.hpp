@@ -28,6 +28,13 @@
 //   list (and tries the saved or default device); the adapter reports it in
 //   DeviceStatus::problem. A device that stops calling back while open
 //   (some ASIO drivers on unplug) shows as DeviceStatus::stalled.
+// - CUE (issue #52, ADR 0053, 0066): the player picks a cue pair among the
+//   device's outputs past the first pair (set_cue_pair); the adapter opens
+//   its two channels and tells the engine where they are among the active
+//   outputs the callback gets (Engine::set_cue_output). MAIN is the first
+//   two active outputs. A device with fewer than 4 outputs can't cue
+//   (DeviceStatus::cue_available). The pair is saved with the device
+//   settings (attribute "cuePair" of state()) and restored by open().
 //
 // Threads: everything here is message-thread only, except callbacks(),
 // prepares() and the JUCE callback overrides. Events are drained from the
@@ -75,6 +82,13 @@ struct DeviceStatus {
     juce::String problem;    // the last device loss or driver error; empty if none
     bool opening = false;    // open_async() is still trying devices
     juce::String trying;     // while opening: the device being tried ("ASIO: Name"); may be empty
+    // CUE (issue #52): the device's outputs (all, active or not), whether it
+    // can cue (4 or more), the chosen pair (0: none, 1: outs 3/4, ...) and
+    // whether the engine has it now (its outputs are active).
+    int device_outputs = 0;
+    bool cue_available = false;
+    int cue_pair = 0;
+    bool cue_live = false;
 
     [[nodiscard]] double to_ms(int samples) const noexcept
     {
@@ -156,6 +170,15 @@ public:
     // a stalled stream. `now_ms`: any monotonic clock in milliseconds.
     void poll(double now_ms);
 
+    // CUE (issue #52): the cue pair, 0 for none, p >= 1 for the device's
+    // outputs 2p + 1 / 2p + 2 (1: outs 3/4). With a device open that has
+    // them, their channels are opened (the setup becomes the player's
+    // choice, so it is saved) and the engine writes CUE there. Returns an
+    // error message (the device refused the channels), else empty; a pair
+    // the device doesn't have is kept, but not live.
+    juce::String set_cue_pair(int pair);
+    [[nodiscard]] int cue_pair() const noexcept { return cue_pair_.load(std::memory_order_relaxed); }
+
     // Called (message thread) when the device opens, closes, changes or is
     // lost, and when poll() sees a new problem.
     std::function<void()> on_change;
@@ -214,6 +237,9 @@ private:
                         std::uint32_t num_outputs, std::uint32_t frames) noexcept;
     [[nodiscard]] Identity current_identity() const;
     [[nodiscard]] bool still_present(const Identity& id);
+    // Issue #52: where the cue pair is among `device`'s active outputs, to
+    // the engine (none without a device, a pair, or its channels active).
+    void map_cue(juce::AudioIODevice* device) noexcept;
     // juce::Timer (open_async's steps)
     void timerCallback() override;
     // The next step's timer starts from a message posted after the step
@@ -278,6 +304,10 @@ private:
     std::uint64_t last_seen_callbacks_ = 0;
     double last_progress_ms_ = -1.0;
     bool stalled_ = false;
+
+    // The cue pair (issue #52): set on the message thread, read in
+    // audioDeviceAboutToStart too.
+    std::atomic<int> cue_pair_{0};
 };
 
 } // namespace pun::platform

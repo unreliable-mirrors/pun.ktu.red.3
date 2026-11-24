@@ -206,6 +206,9 @@ void AudioDeviceAdapter::plan(const juce::XmlElement* saved_state)
     problem_.clear();
     saved_ = saved_state != nullptr ? std::make_unique<juce::XmlElement>(*saved_state) : nullptr;
     xml_after_saved_failed_.reset();
+    if (saved_ != nullptr) { // issue #52: the saved cue pair (its channels are in JUCE's part)
+        cue_pair_.store(std::max(saved_->getIntAttribute("cuePair", 0), 0), std::memory_order_relaxed);
+    }
 
     // Tell the manager how many channels to open, without opening anything
     // (and without JUCE loading every driver to choose a default).
@@ -465,9 +468,58 @@ std::unique_ptr<juce::XmlElement> AudioDeviceAdapter::state() const
     // Until the player changes something, the saved setup stays their choice.
     if (saved_ != nullptr && xml_after_saved_failed_ != nullptr
         && (xml == nullptr || xml->isEquivalentTo(xml_after_saved_failed_.get(), false))) {
-        return std::make_unique<juce::XmlElement>(*saved_);
+        xml = std::make_unique<juce::XmlElement>(*saved_);
+    }
+    if (xml != nullptr) { // issue #52: the cue pair, beside JUCE's own attributes (none: absent)
+        if (cue_pair() > 0) {
+            xml->setAttribute("cuePair", cue_pair());
+        } else {
+            xml->removeAttribute("cuePair");
+        }
     }
     return xml;
+}
+
+juce::String AudioDeviceAdapter::set_cue_pair(int pair)
+{
+    pair = std::max(pair, 0);
+    cue_pair_.store(pair, std::memory_order_relaxed);
+    auto* device = manager_.getCurrentAudioDevice();
+    juce::String error;
+    if (device != nullptr && pair > 0 && device->getOutputChannelNames().size() >= 2 * pair + 2) {
+        const juce::BigInteger active = device->getActiveOutputChannels();
+        if (!active[2 * pair] || !active[2 * pair + 1]) {
+            // Open the pair's channels (keeping the others): JUCE restarts
+            // the device, and audioDeviceAboutToStart maps the pair.
+            auto setup = manager_.getAudioDeviceSetup();
+            setup.outputChannels = active;
+            setup.outputChannels.setBit(2 * pair);
+            setup.outputChannels.setBit(2 * pair + 1);
+            setup.useDefaultOutputChannels = false;
+            error = manager_.setAudioDeviceSetup(setup, true);
+            device = manager_.getCurrentAudioDevice();
+        }
+    }
+    map_cue(device);
+    return error;
+}
+
+void AudioDeviceAdapter::map_cue(juce::AudioIODevice* device) noexcept
+{
+    const int pair = cue_pair();
+    std::uint32_t first = engine::Engine::cue_output_none;
+    if (device != nullptr && pair > 0) {
+        const juce::BigInteger active = device->getActiveOutputChannels();
+        if (active[2 * pair] && active[2 * pair + 1]) {
+            // The callback gets the active outputs only, in order.
+            int index = 0;
+            for (int c = 0; c < 2 * pair; ++c) {
+                index += active[c] ? 1 : 0;
+            }
+            first = static_cast<std::uint32_t>(index);
+        }
+    }
+    engine_.set_cue_output(first);
 }
 
 bool AudioDeviceAdapter::failed_this_session(const juce::String& type, const juce::String& device) const
@@ -511,6 +563,10 @@ DeviceStatus AudioDeviceAdapter::status() const
     s.input_channels = device->getActiveInputChannels().countNumberOfSetBits();
     s.output_channels = device->getActiveOutputChannels().countNumberOfSetBits();
     s.xruns = device->getXRunCount();
+    s.device_outputs = device->getOutputChannelNames().size(); // issue #52
+    s.cue_available = s.device_outputs >= 4;
+    s.cue_pair = cue_pair();
+    s.cue_live = engine_.cue_output() != engine::Engine::cue_output_none;
     return s;
 }
 
@@ -606,6 +662,7 @@ void AudioDeviceAdapter::audioDeviceAboutToStart(juce::AudioIODevice* device)
         error_pending_.store(true, std::memory_order_release);
     }
     seconds_per_tick_ = 1.0 / static_cast<double>(juce::Time::getHighResolutionTicksPerSecond());
+    map_cue(device); // issue #52: the active outputs may have changed
     prepares_.fetch_add(1, std::memory_order_relaxed);
 }
 

@@ -61,6 +61,7 @@ struct EngineReadout {
     // track and of MAIN (L, R); MAIN went above 0 dBFS since the last tap.
     std::array<std::array<float, 2>, max_tracks> out_peak{};
     std::array<float, 2> main_peak{};
+    std::array<float, 2> cue_peak{}; // the CUE output (issue #52)
     // Per FX slot of each track (issue #62): decaying output peak after Mix (L, R).
     std::array<std::array<std::array<float, 2>, 4>, max_tracks> fx_peak{};
     // Per track compressor (issue #47): the gain reduction (dB) of the last
@@ -340,6 +341,17 @@ private:
     juce::TextButton clip_{"CLIP"};
     void update_master_controls();
     void update_master_text();
+    // CUE (issue #52, ADR 0053, 0066): the cue pair (dimmed, NEEDS 4 OUTS,
+    // on a smaller device), CUE MIX (MAIN's share), the CUE level and a
+    // readout (the cued tracks, the CUE meter); the selected track's CUE
+    // toggle sits by its MUTE.
+    juce::ComboBox cue_pair_;
+    juce::Slider cue_mix_;
+    juce::Slider cue_level_;
+    juce::Label cue_readout_;
+    juce::ToggleButton cue_{"CUE"};
+    int cue_outputs_seen_ = -1; // the device's outputs the pair list was built for
+    void update_cue(const platform::DeviceStatus& s);
 
     // Tempo and bar grid (issue #19).
     juce::Label tempo_label_;

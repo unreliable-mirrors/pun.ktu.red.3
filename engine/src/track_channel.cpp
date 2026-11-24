@@ -225,4 +225,77 @@ void TrackChannel::apply(float* bus_left, float* bus_right, std::uint32_t frames
     meter.right = pr;
 }
 
+void CueRoute::prepare(std::uint32_t ramp_frames, bool to_cue) noexcept
+{
+    ramp_frames_ = std::max<std::uint32_t>(ramp_frames, 1);
+    gain_ = target_ = to_cue ? 1.0f : 0.0f;
+    step_ = 0.0f;
+    ramp_left_ = 0;
+}
+
+void CueRoute::begin_block(bool to_cue) noexcept
+{
+    const float target = to_cue ? 1.0f : 0.0f;
+    if (target == target_) {
+        return;
+    }
+    target_ = target;
+    step_ = (target_ - gain_) / static_cast<float>(ramp_frames_);
+    ramp_left_ = ramp_frames_;
+}
+
+void CueRoute::skip(std::uint32_t frames) noexcept
+{
+    if (ramp_left_ == 0) {
+        return;
+    }
+    if (frames >= ramp_left_) {
+        ramp_left_ = 0;
+        gain_ = target_;
+        return;
+    }
+    ramp_left_ -= frames;
+    gain_ = target_ - step_ * static_cast<float>(ramp_left_);
+}
+
+void CueRoute::split(const float* in_left, const float* in_right, float* main_left, float* main_right,
+                     float* cue_left, float* cue_right, std::uint32_t frames) noexcept
+{
+    std::uint32_t i = 0;
+    if (ramp_left_ > 0) {
+        const std::uint32_t n = std::min(frames, ramp_left_);
+        float g = gain_;
+        for (; i < n; ++i) {
+            g = target_ - step_ * static_cast<float>(--ramp_left_); // lands on the target exactly
+            main_left[i] += in_left[i] * (1.0f - g);
+            main_right[i] += in_right[i] * (1.0f - g);
+            cue_left[i] += in_left[i] * g;
+            cue_right[i] += in_right[i] * g;
+        }
+        gain_ = g;
+    }
+    if (i >= frames) {
+        return;
+    }
+    if (gain_ == 1.0f) {
+        for (std::uint32_t k = i; k < frames; ++k) {
+            cue_left[k] += in_left[k];
+            cue_right[k] += in_right[k];
+        }
+    } else if (gain_ == 0.0f) {
+        for (std::uint32_t k = i; k < frames; ++k) {
+            main_left[k] += in_left[k];
+            main_right[k] += in_right[k];
+        }
+    } else { // not reached: a settled route is at 0 or 1
+        const float g = gain_;
+        for (std::uint32_t k = i; k < frames; ++k) {
+            main_left[k] += in_left[k] * (1.0f - g);
+            main_right[k] += in_right[k] * (1.0f - g);
+            cue_left[k] += in_left[k] * g;
+            cue_right[k] += in_right[k] * g;
+        }
+    }
+}
+
 } // namespace pun::engine

@@ -306,6 +306,9 @@ struct MeterEvent {
     static constexpr std::uint32_t main_channel = 0xFFFFFFFFu;
     static constexpr std::uint32_t return_a_channel = 0xFFFFFFFEu;
     static constexpr std::uint32_t return_b_channel = 0xFFFFFFFDu;
+    // Issue #52: the CUE output (after CUE MIX and the CUE level), posted
+    // like MAIN's channel_output while the cue pair is live.
+    static constexpr std::uint32_t cue_channel = 0xFFFFFFFCu;
     [[nodiscard]] static constexpr std::uint32_t return_channel(std::size_t r) noexcept
     {
         return return_a_channel - static_cast<std::uint32_t>(r);
@@ -323,6 +326,7 @@ struct MeterEvent {
     std::uint8_t slot; // an FX slot of the track, compressor_gr or channel_output (issue #62); make_meter sets it
 
     [[nodiscard]] constexpr bool is_main() const noexcept { return channel == main_channel; }
+    [[nodiscard]] constexpr bool is_cue() const noexcept { return channel == cue_channel; }
     [[nodiscard]] constexpr bool is_return() const noexcept
     {
         return channel == return_a_channel || channel == return_b_channel;

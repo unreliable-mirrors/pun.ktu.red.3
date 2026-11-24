@@ -17,8 +17,10 @@
 //                            ▼
 //                     Level × Pan × MUTE (smoothed per frame)
 //                            ├─> the POST sends A / B tap it here (issue
-//                            │   #48); [later: CUE routes it to the CUE
-//                            │   bus instead of MAIN]
+//                            │   #48)
+//                            ├─> CUE (issue #52; CueRoute below): a
+//                            │   cued track goes to the CUE bus instead
+//                            │   of MAIN (crossfaded), its sends held
 //                            ▼
 //                     MAIN += bus t, in track order
 //                            │   + return A and B, each × its Return
@@ -133,6 +135,33 @@ private:
     float gain_[2] = {1.0f, 1.0f};
     float target_[2] = {1.0f, 1.0f};
     float step_[2] = {0.0f, 0.0f};
+    std::uint32_t ramp_left_ = 0;
+    std::uint32_t ramp_frames_ = 1;
+};
+
+// CUE (issue #52, ADR 0053, 0066): where a track's channel output goes, as
+// a gain g from 0 (MAIN) to 1 (CUE): MAIN gets the output x (1 - g), CUE
+// x g. A change ramps linearly over the channel's smoothing time, frame by
+// frame, so a track moves between the two without a click. Audio thread.
+class CueRoute {
+public:
+    // Jumps to MAIN (false) or CUE (true). `ramp_frames` >= 1.
+    void prepare(std::uint32_t ramp_frames, bool to_cue) noexcept;
+    // Once per block: a new target starts a ramp from where the gain is.
+    void begin_block(bool to_cue) noexcept;
+    // Settled on MAIN: the channel adds to MAIN as it is (bit-identical).
+    [[nodiscard]] bool on_main() const noexcept { return ramp_left_ == 0 && gain_ == 0.0f; }
+    [[nodiscard]] float gain() const noexcept { return gain_; }
+    // `frames` frames of silence (the ramp moves on).
+    void skip(std::uint32_t frames) noexcept;
+    // main += in x (1 - g), cue += in x g, for `frames` frames.
+    void split(const float* in_left, const float* in_right, float* main_left, float* main_right, float* cue_left,
+               float* cue_right, std::uint32_t frames) noexcept;
+
+private:
+    float gain_ = 0.0f;
+    float target_ = 0.0f;
+    float step_ = 0.0f;
     std::uint32_t ramp_left_ = 0;
     std::uint32_t ramp_frames_ = 1;
 };

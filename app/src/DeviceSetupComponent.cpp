@@ -740,6 +740,56 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
         }
         update_master_controls();
     }
+    // CUE (issue #52): the pair among the device's outputs, CUE MIX, the
+    // CUE level; the selected track's CUE toggle.
+    {
+        cue_pair_.setTooltip("CUE output pair (needs a device with 4 or more outputs)");
+        cue_pair_.onChange = [this] {
+            const int id = cue_pair_.getSelectedId();
+            if (id <= 0) {
+                return; // NEEDS 4 OUTS
+            }
+            const juce::String error = adapter_.set_cue_pair(id - 1); // id 1: none
+            if (error.isNotEmpty()) {
+                cue_readout_.setText("CUE: " + error, juce::dontSendNotification);
+            }
+        };
+        cue_mix_.setSliderStyle(juce::Slider::LinearHorizontal);
+        cue_mix_.setTextBoxStyle(juce::Slider::TextBoxRight, false, 84, 22);
+        cue_mix_.setRange(0.0, 100.0, 1.0);
+        cue_mix_.textFromValueFunction = [](double v) {
+            const int m = juce::roundToInt(v);
+            return "M" + juce::String(m) + "/C" + juce::String(100 - m);
+        };
+        cue_mix_.valueFromTextFunction = [](const juce::String& text) {
+            return text.trim().trimCharactersAtStart("Mm").getDoubleValue();
+        };
+        cue_mix_.setTooltip("CUE MIX: MAIN's share in the cue output (30/70 by default)");
+        cue_mix_.setValue(static_cast<double>(engine_.cue_mix()) * 100.0, juce::dontSendNotification);
+        cue_mix_.setDoubleClickReturnValue(true, 30.0);
+        cue_mix_.onValueChange = [this] { (void)engine_.set_cue_mix(static_cast<float>(cue_mix_.getValue() / 100.0)); };
+        cue_level_.setSliderStyle(juce::Slider::LinearHorizontal);
+        cue_level_.setTextBoxStyle(juce::Slider::TextBoxRight, false, 64, 22);
+        cue_level_.setRange(-60.0, 6.0, 0.1); // -60 is -inf
+        cue_level_.setSkewFactorFromMidPoint(-12.0);
+        cue_level_.setTextValueSuffix(" dB");
+        cue_level_.setTooltip("CUE level; -60 is -inf");
+        cue_level_.setValue(0.0, juce::dontSendNotification);
+        cue_level_.setDoubleClickReturnValue(true, 0.0);
+        cue_level_.onValueChange = [this] {
+            const double v = cue_level_.getValue();
+            (void)engine_.set_cue_level_db(v <= -60.0 ? -std::numeric_limits<float>::infinity() : static_cast<float>(v));
+        };
+        cue_readout_.setFont(mono);
+        cue_readout_.setColour(juce::Label::textColourId, juce::Colours::lightgrey);
+        cue_.setTooltip("The selected track to CUE instead of MAIN (its sends held)");
+        cue_.onClick = [this] {
+            (void)engine_.set_track_cue(static_cast<std::size_t>(track_.getSelectedId() - 1), cue_.getToggleState());
+        };
+        for (auto* c : std::initializer_list<juce::Component*>{&cue_pair_, &cue_mix_, &cue_level_, &cue_readout_, &cue_}) {
+            addAndMakeVisible(*c);
+        }
+    }
     update_track_controls();
 
     // Tempo (issue #19): a set_tempo command; the grid moves from its next beat.
@@ -1080,6 +1130,7 @@ void DeviceSetupComponent::resized()
         pan_label_.setBounds(row.removeFromLeft(36));
         pan_.setBounds(row.removeFromLeft(200).reduced(2, 0));
         mute_.setBounds(row.removeFromLeft(80).reduced(2, 0));
+        cue_.setBounds(row.removeFromLeft(64).reduced(2, 0)); // issue #52
         channel_readout_.setBounds(row.reduced(4, 0));
     }
     {
@@ -1196,6 +1247,13 @@ void DeviceSetupComponent::resized()
         master_level_.setBounds(row.removeFromLeft(190).reduced(2, 0));
         clip_.setBounds(row.removeFromRight(64).reduced(2, 0));
         limit_readout_.setBounds(row.reduced(4, 0));
+    }
+    {
+        auto row = area.removeFromBottom(26); // CUE (issue #52)
+        cue_pair_.setBounds(row.removeFromLeft(180).reduced(2, 0));
+        cue_mix_.setBounds(row.removeFromLeft(240).reduced(2, 0));
+        cue_level_.setBounds(row.removeFromLeft(200).reduced(2, 0));
+        cue_readout_.setBounds(row.reduced(4, 0));
     }
     library_readout_.setBounds(area.removeFromBottom(22).reduced(4, 0));
     {
@@ -1364,6 +1422,9 @@ void DeviceSetupComponent::drain_events()
                 auto& peak = readout_.return_peak[m.return_index()];
                 peak[0] = std::max(peak[0], m.left);
                 peak[1] = std::max(peak[1], m.right);
+            } else if (m.is_cue()) { // issue #52: the CUE output
+                readout_.cue_peak[0] = std::max(readout_.cue_peak[0], m.left);
+                readout_.cue_peak[1] = std::max(readout_.cue_peak[1], m.right);
             } else if (m.is_main()) {
                 readout_.main_peak[0] = std::max(readout_.main_peak[0], m.left);
                 readout_.main_peak[1] = std::max(readout_.main_peak[1], m.right);
@@ -1526,6 +1587,8 @@ void DeviceSetupComponent::timerCallback()
     }
     readout_.main_peak[0] *= 0.85f;
     readout_.main_peak[1] *= 0.85f;
+    readout_.cue_peak[0] *= 0.85f;
+    readout_.cue_peak[1] *= 0.85f;
     for (auto& peak : readout_.return_peak) {
         peak[0] *= 0.85f;
         peak[1] *= 0.85f;
@@ -1539,12 +1602,62 @@ void DeviceSetupComponent::timerCallback()
     }
 }
 
+// CUE (issue #52, ADR 0066): the pair list follows the device's outputs; on
+// a device with fewer than 4 the controls stay, dimmed, and say NEEDS 4 OUTS.
+void DeviceSetupComponent::update_cue(const platform::DeviceStatus& s)
+{
+    const int outputs = s.open ? s.device_outputs : 0;
+    if (outputs != cue_outputs_seen_) {
+        cue_outputs_seen_ = outputs;
+        cue_pair_.clear(juce::dontSendNotification);
+        if (s.cue_available) {
+            cue_pair_.addItem("CUE: none", 1);
+            for (int p = 1; 2 * p + 2 <= outputs; ++p) {
+                cue_pair_.addItem("CUE: Out " + juce::String(2 * p + 1) + "/" + juce::String(2 * p + 2), p + 1);
+            }
+        } else {
+            cue_pair_.setTextWhenNothingSelected("NEEDS 4 OUTS");
+        }
+    }
+    if (s.cue_available && cue_pair_.getSelectedId() != s.cue_pair + 1) {
+        cue_pair_.setSelectedId(s.cue_pair + 1, juce::dontSendNotification);
+    }
+    const bool live = s.cue_available && s.cue_live;
+    cue_pair_.setEnabled(s.cue_available);
+    for (auto* c : std::initializer_list<juce::Component*>{&cue_mix_, &cue_level_, &cue_}) {
+        c->setAlpha(live ? 1.0f : 0.4f); // dimmed, still settable (ADR 0066)
+    }
+    juce::String text;
+    if (!s.cue_available) {
+        text << "CUE needs 4 outs";
+    } else if (!live) {
+        text << "CUE off";
+    } else {
+        int cued = 0;
+        int first = -1;
+        for (std::size_t t = 0; t < engine_.track_count(); ++t) {
+            if (engine_.track_cue(t)) {
+                first = first < 0 ? static_cast<int>(t) : first;
+                ++cued;
+            }
+        }
+        const auto db = [](float v) {
+            return v > 0.0f ? juce::String(20.0f * std::log10(v), 1) : juce::String("-inf");
+        };
+        text << (cued == 0 ? juce::String("CUE: no track")
+                           : "CUE: T" + juce::String(first + 1) + (cued > 1 ? " +" + juce::String(cued - 1) : ""))
+             << "  L " << db(readout_.cue_peak[0]) << " R " << db(readout_.cue_peak[1]) << " dB";
+    }
+    cue_readout_.setText(text, juce::dontSendNotification);
+}
+
 void DeviceSetupComponent::update_status()
 {
     const auto s = adapter_.status();
     // Takes from inputs are shifted by the reported input latency (issue
     // #14); a driver that reports none counts as unknown (0 is used).
     engine_.set_input_latency(s.input_latency > 0 ? static_cast<std::int64_t>(s.input_latency) : -1);
+    update_cue(s); // issue #52
     juce::String text;
     if (s.open) {
         text << "Driver: " << s.type_name << "    Output: " << s.output_device;
@@ -1659,6 +1772,7 @@ void DeviceSetupComponent::update_track_controls()
                     juce::dontSendNotification);
     pan_.setValue(static_cast<double>(channel.pan), juce::dontSendNotification);
     mute_.setToggleState(channel.mute, juce::dontSendNotification);
+    cue_.setToggleState(engine_.track_cue(track), juce::dontSendNotification); // issue #52
     update_fx_controls();
 }
 

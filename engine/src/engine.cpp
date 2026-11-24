@@ -80,6 +80,11 @@ Engine::Engine(const EngineConfig& config)
     }
     comps_ = std::make_unique<TrackCompressor[]>(track_count_); // issue #47
     sends_ = std::make_unique<TrackSends[]>(track_count_);      // issue #48
+    cue_on_ = std::make_unique<std::atomic<bool>[]>(track_count_); // issue #52
+    cue_routes_ = std::make_unique<CueRoute[]>(track_count_);
+    for (std::size_t t = 0; t < track_count_; ++t) {
+        cue_on_[t].store(false, std::memory_order_relaxed);
+    }
     track_clips_ = std::make_unique<SharedTrackClip[]>(track_count_); // issue #35
     rec_arms_.assign(track_count_, RecArm{}); // issue #36
     shared_recs_ = std::make_unique<SharedRec[]>(track_count_);
@@ -200,6 +205,24 @@ void Engine::prepare(double sample_rate, std::uint32_t max_block_size)
     limiter_.prepare(sample_rate);
     master_fader_.prepare(std::max<std::uint32_t>(ramp, 1));
     clip_post_ = false;
+    // CUE (issue #52): its block buffers and the delay that lines it up
+    // with MAIN (the longest limiter latency, plus a block). Every track
+    // starts on MAIN, as with no pair; a cued one moves to CUE (crossfaded)
+    // from the first block that has the pair.
+    cue_left_.assign(max_block_size, 0.0f);
+    cue_right_.assign(max_block_size, 0.0f);
+    cue_line_frames_ =
+        limit_latency_frames(limit_param_info(LimitParam::lookahead).max, true, sample_rate) + max_block_size;
+    cue_line_.assign(2 * static_cast<std::size_t>(cue_line_frames_), 0.0f);
+    cue_line_w_ = 0;
+    cue_line_latency_ = limiter_.latency();
+    cue_mix_seen_ = cue_mix();
+    cue_used_ = false;
+    cue_now_ = false;
+    cue_fader_.prepare(std::max<std::uint32_t>(ramp, 1));
+    for (std::size_t t = 0; t < track_count_; ++t) {
+        cue_routes_[t].prepare(ramp, false);
+    }
     meter_interval_ = meter_hz_ > 0.0 ? std::max<std::int64_t>(1, std::llround(sample_rate / meter_hz_)) : 0;
     meter_next_ = meter_interval_;
     clock_->prepare(sample_rate);
@@ -352,6 +375,29 @@ Engine::TrackChannelStatus Engine::track_channel(std::size_t track) const noexce
     }
     const TrackChannel& c = channels_[track];
     return {c.level_db(), c.pan(), c.muted()};
+}
+
+bool Engine::set_track_cue(std::size_t track, bool on) noexcept
+{
+    if (track >= track_count_) {
+        return false;
+    }
+    cue_on_[track].store(on, std::memory_order_relaxed);
+    return true;
+}
+
+bool Engine::track_cue(std::size_t track) const noexcept
+{
+    return track < track_count_ && cue_on_[track].load(std::memory_order_relaxed);
+}
+
+bool Engine::set_cue_mix(float main_share) noexcept
+{
+    if (main_share != main_share) {
+        return false;
+    }
+    cue_mix_.store(std::clamp(main_share, 0.0f, 1.0f), std::memory_order_relaxed);
+    return true;
 }
 
 bool Engine::set_track_fx(std::size_t track, std::size_t slot, EffectType type)
@@ -1096,6 +1142,17 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
         }
     }
     const float gain = master_gain_.load(std::memory_order_relaxed);
+    // CUE (issue #52): live when its pair is within the outputs, past MAIN's.
+    const std::uint32_t cue_first = cue_first_.load(std::memory_order_relaxed);
+    const bool cue_before = cue_now_;
+    cue_now_ = cue_first != cue_output_none && cue_first >= 2 && cue_first + 1 < channels &&
+               outputs[cue_first] != nullptr && outputs[cue_first + 1] != nullptr;
+    if (cue_now_ && !cue_before) { // nothing old in the delay
+        std::fill(cue_line_.begin(), cue_line_.end(), 0.0f);
+        cue_line_latency_ = limiter_.latency();
+    }
+    cue_live_.store(cue_now_, std::memory_order_relaxed);
+    cue_used_ = false;
 
     clock_->begin_block(frames);
     drain_commands();
@@ -1202,6 +1259,8 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
             }
         } else if (c < 2) {
             std::copy_n(c == 0 ? left : right, frames, out);
+        } else if (cue_now_ && (c == cue_first || c == cue_first + 1)) { // issue #52
+            std::copy_n(c == cue_first ? cue_left_.data() : cue_right_.data(), frames, out);
         } else {
             std::fill_n(out, frames, 0.0f);
         }
@@ -1275,10 +1334,14 @@ void Engine::mix_tracks(float* left, float* right, float gain, std::uint32_t fra
     for (std::size_t t = 0; t < track_count_; ++t) {
         TrackChannel& c = channels_[t];
         TrackSends& s = sends_[t];
+        CueRoute& route = cue_routes_[t];
         c.begin_block();
+        // CUE (issue #52): a cued track goes to CUE while the pair is live
+        // (else it stays on MAIN), its sends held.
+        const bool to_cue = cue_now_ && cue_on_[t].load(std::memory_order_relaxed);
+        route.begin_block(to_cue);
         // MUTE cuts both sends: POST with the channel's fade, PRE here.
-        // [later: CUE's hold, #52, as the second flag]
-        s.begin_block(c.cut());
+        s.begin_block(c.cut(), to_cue);
         if (bus_used_[t] != 0) {
             float* bl = bus(t, 0);
             float* br = bus(t, 1);
@@ -1287,7 +1350,22 @@ void Engine::mix_tracks(float* left, float* right, float gain, std::uint32_t fra
             } else {
                 s.skip(SendTap::pre, frames);
             }
-            if (s.active(SendTap::post) && !c.silent()) {
+            if (!route.on_main()) {
+                // On CUE or moving: the channel in place, POST taps it, then
+                // it splits between MAIN and the CUE bus.
+                c.apply(bl, br, frames);
+                if (s.active(SendTap::post)) {
+                    returns_written |= s.process(SendTap::post, bl, br, ret_l, ret_r, frames);
+                } else {
+                    s.skip(SendTap::post, frames);
+                }
+                if (!cue_used_) {
+                    std::fill_n(cue_left_.data(), frames, 0.0f);
+                    std::fill_n(cue_right_.data(), frames, 0.0f);
+                    cue_used_ = true;
+                }
+                route.split(bl, br, left, right, cue_left_.data(), cue_right_.data(), frames);
+            } else if (s.active(SendTap::post) && !c.silent()) {
                 c.apply(bl, br, frames);
                 for (std::uint32_t i = 0; i < frames; ++i) {
                     left[i] += bl[i];
@@ -1301,6 +1379,7 @@ void Engine::mix_tracks(float* left, float* right, float gain, std::uint32_t fra
         } else {
             c.skip(frames);
             s.skip(frames);
+            route.skip(frames);
         }
     }
 
@@ -1345,6 +1424,11 @@ void Engine::master(float* left, float* right, std::uint32_t frames) noexcept
     // The fixed COMP ▸ LIMIT (ADR 0066), each in place; OFF: not run.
     master_comp_.process(left, right, frames, true);
     limiter_.process(left, right, frames);
+    // CUE (issue #52): MAIN joins it here, after the limiter and before the
+    // master fader.
+    if (cue_now_) {
+        cue(left, right, frames);
+    }
     // The master fader (cut only), metering MAIN after it.
     // The meter holds this block's peaks alone while the fader runs, then
     // the window's again.
@@ -1370,6 +1454,84 @@ void Engine::master(float* left, float* right, std::uint32_t frames) noexcept
                 meter_next_ += meter_interval_;
             }
         }
+    }
+}
+
+void Engine::cue(const float* main_left, const float* main_right, std::uint32_t frames) noexcept
+{
+    float* cl = cue_left_.data();
+    float* cr = cue_right_.data();
+    if (!cue_used_) { // no track on CUE in this block: its sum is silence
+        std::fill_n(cl, frames, 0.0f);
+        std::fill_n(cr, frames, 0.0f);
+    }
+    // Line the cued tracks up with MAIN: into the delay, then back out
+    // output_latency() frames late. A latency change crossfades the old
+    // delay into the new one over the block.
+    const std::uint32_t n = cue_line_frames_;
+    float* line_l = cue_line_.data();
+    float* line_r = cue_line_.data() + n;
+    std::uint32_t w = cue_line_w_;
+    for (std::uint32_t i = 0; i < frames; ++i) {
+        line_l[w] = cl[i];
+        line_r[w] = cr[i];
+        w = w + 1 == n ? 0 : w + 1;
+    }
+    const std::uint32_t latency = std::min(limiter_.latency(), n - frames);
+    const std::uint32_t old_latency = std::min(cue_line_latency_, n - frames);
+    // The frame `latency` before the block's first: (start - latency) mod n.
+    const std::uint32_t start = cue_line_w_;
+    std::uint32_t r = start >= latency ? start - latency : start + n - latency;
+    if (old_latency == latency) {
+        for (std::uint32_t i = 0; i < frames; ++i) {
+            cl[i] = line_l[r];
+            cr[i] = line_r[r];
+            r = r + 1 == n ? 0 : r + 1;
+        }
+    } else {
+        std::uint32_t q = start >= old_latency ? start - old_latency : start + n - old_latency;
+        const float step = 1.0f / static_cast<float>(frames);
+        for (std::uint32_t i = 0; i < frames; ++i) {
+            const float a = static_cast<float>(i + 1) * step; // to the new delay
+            cl[i] = line_l[q] + (line_l[r] - line_l[q]) * a;
+            cr[i] = line_r[q] + (line_r[r] - line_r[q]) * a;
+            r = r + 1 == n ? 0 : r + 1;
+            q = q + 1 == n ? 0 : q + 1;
+        }
+    }
+    cue_line_w_ = w;
+    cue_line_latency_ = latency;
+
+    // CUE MIX: (1 - mix) x CUE + mix x MAIN, a moved mix ramping over the block.
+    const float mix = cue_mix();
+    const float from = cue_mix_seen_;
+    cue_mix_seen_ = mix;
+    if (from == mix) {
+        if (mix == 0.0f) {
+            // CUE alone, as it is.
+        } else {
+            const float keep = 1.0f - mix;
+            for (std::uint32_t i = 0; i < frames; ++i) {
+                cl[i] = cl[i] * keep + main_left[i] * mix;
+                cr[i] = cr[i] * keep + main_right[i] * mix;
+            }
+        }
+    } else {
+        const float step = (mix - from) / static_cast<float>(frames);
+        for (std::uint32_t i = 0; i < frames; ++i) {
+            const float m = from + step * static_cast<float>(i + 1);
+            cl[i] = cl[i] * (1.0f - m) + main_left[i] * m;
+            cr[i] = cr[i] * (1.0f - m) + main_right[i] * m;
+        }
+    }
+
+    // The CUE level (ramped; its meter is the CUE meter), then the safety
+    // clamp at 0 dBFS: a headphone feed never goes past full scale.
+    cue_fader_.begin_block();
+    cue_fader_.apply(cl, cr, frames);
+    for (std::uint32_t i = 0; i < frames; ++i) {
+        cl[i] = std::clamp(cl[i], -1.0f, 1.0f);
+        cr[i] = std::clamp(cr[i], -1.0f, 1.0f);
     }
 }
 
@@ -1422,6 +1584,7 @@ void Engine::post_meters() noexcept
         clip_post_ = false;
     }
     post_one(MeterEvent::main_channel, master_fader_.meter);
+    post_one(MeterEvent::cue_channel, cue_fader_.meter); // issue #52: silent unless the pair is live
 }
 
 void Engine::listen(const ListenSet* set, const float* const* inputs, std::uint32_t in_channels,
