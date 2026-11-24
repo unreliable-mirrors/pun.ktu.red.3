@@ -44,7 +44,7 @@ enum class EventType : std::uint8_t {
     rec_armed,      // ● REC armed (to start or to stop), a beat of its countdown, or disarmed (issue #36)
     rec_started,    // a REC pass started on its bar line (issue #36)
     rec_stopped,    // a REC pass stopped (issue #36)
-    meter,          // a track channel's or MAIN's output peak, at EngineConfig::meter_hz (issue #41)
+    meter,          // a track channel's, an FX slot's (issue #62) or MAIN's output peak, at EngineConfig::meter_hz (issue #41)
 };
 
 struct VoiceCountEvent {
@@ -282,13 +282,23 @@ struct RecEvent {
 // frame after the window, for every channel whose window had sound, plus
 // one with 0 / 0 when a channel falls silent; a silent channel posts
 // nothing more. Above 1.0 is above 0 dBFS (the CLIP block).
+//
+// Per-effect meters (issue #62, ADR 0060): the same event with `slot` set
+// to an FX slot (0 .. fx_slot_count - 1) of track `channel`: the peak per
+// side of that slot's output after its Mix, posted like a channel's (only
+// while it has sound, one 0 / 0 when it falls silent, is emptied or turned
+// OFF, or the chain is BYPASSed). `slot` is `channel_output` for a
+// channel's own output and for MAIN.
 struct MeterEvent {
     static constexpr std::uint32_t main_channel = 0xFFFFFFFFu;
+    static constexpr std::uint8_t channel_output = 0xFFu;
     std::uint32_t channel; // the track, or main_channel
     float left;
     float right;
+    std::uint8_t slot; // an FX slot of the track, or channel_output (issue #62); make_meter sets it
 
     [[nodiscard]] constexpr bool is_main() const noexcept { return channel == main_channel; }
+    [[nodiscard]] constexpr bool is_fx_slot() const noexcept { return slot != channel_output; }
 };
 
 struct Event {
@@ -433,10 +443,11 @@ struct Event {
     }
 
     [[nodiscard]] static constexpr Event make_meter(std::uint32_t channel, float left, float right,
-                                                    std::int64_t sample_time = 0) noexcept
+                                                    std::int64_t sample_time = 0,
+                                                    std::uint8_t slot = MeterEvent::channel_output) noexcept
     {
         Event e{EventType::meter, sample_time, {}};
-        e.payload.meter = MeterEvent{channel, left, right};
+        e.payload.meter = MeterEvent{channel, left, right, slot};
         return e;
     }
 

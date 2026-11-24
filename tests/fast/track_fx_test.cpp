@@ -26,6 +26,8 @@ using pun::engine::EffectType;
 using pun::engine::Engine;
 using pun::engine::EngineConfig;
 using pun::engine::Event;
+using pun::engine::EventType;
+using pun::engine::MeterEvent;
 using pun::engine::FxChain;
 using pun::engine::FxUnit;
 using pun::engine::PassThroughEffect;
@@ -471,6 +473,126 @@ TEST_CASE("track fx: a chain runs for its tail on a silent bus, then rests", "[f
     CHECK(out.left.back() == 0.0f);
 }
 
+namespace {
+
+// Renders `blocks` blocks; returns the meter events of track `track`'s FX
+// slot `slot` (issue #62).
+std::vector<MeterEvent> slot_meters(Engine& engine, std::size_t blocks, std::uint32_t track, std::uint8_t slot,
+                                    std::vector<MeterEvent>* channel = nullptr)
+{
+    std::vector<MeterEvent> m;
+    std::vector<float> l(block);
+    std::vector<float> r(block);
+    for (std::size_t b = 0; b < blocks; ++b) {
+        float* outputs[] = {l.data(), r.data()};
+        engine.render(outputs, 2, block);
+        Event e{};
+        while (engine.pop_event(e)) {
+            if (e.type != EventType::meter || e.payload.meter.channel != track) {
+                continue;
+            }
+            if (e.payload.meter.slot == slot) {
+                m.push_back(e.payload.meter);
+            } else if (channel != nullptr && !e.payload.meter.is_fx_slot()) {
+                channel->push_back(e.payload.meter);
+            }
+        }
+    }
+    return m;
+}
+
+} // namespace
+
+TEST_CASE("track fx: each slot meters its own output after Mix, at the meter rate", "[fx][engine][meters]")
+{
+    // 0.5 -> slot 0 (gain 2) 1.0 -> slot 1 (gain 0.25) 0.25 -> slot 2 empty
+    // -> slot 3 (gain 0, Mix 0.5) 0.125.
+    auto engine = dc_engine(0.5f);
+    REQUIRE(engine->set_track_fx(0, 0, test_fx));
+    REQUIRE(engine->set_track_fx_param(0, 0, PassThroughEffect::gain, 2.0f));
+    REQUIRE(engine->set_track_fx(0, 1, test_fx));
+    REQUIRE(engine->set_track_fx_param(0, 1, PassThroughEffect::gain, 0.25f));
+    REQUIRE(engine->set_track_fx(0, 3, test_fx));
+    REQUIRE(engine->set_track_fx_param(0, 3, PassThroughEffect::gain, 0.0f));
+    REQUIRE(engine->set_track_fx_mix(0, 3, 0.5f));
+    std::vector<MeterEvent> out;
+    const auto s0 = slot_meters(*engine, 375, 0, 0, &out); // 1 s
+    REQUIRE(s0.size() >= 29); // 30 Hz
+    CHECK(s0.size() <= 31);
+    CHECK(out.size() == s0.size());
+    CHECK(s0.back().left == 1.0f); // the jump shows at its slot (above 0 dB is above 1.0)
+    CHECK(s0.back().right == 1.0f);
+    CHECK(s0.back().channel == 0u);
+    CHECK_FALSE(s0.back().is_main());
+    CHECK(out.back().left == 0.125f); // the channel's own output: after the whole chain
+
+    const auto s1 = slot_meters(*engine, 30, 0, 1);
+    REQUIRE_FALSE(s1.empty());
+    CHECK(s1.back().left == 0.25f);
+    CHECK(slot_meters(*engine, 30, 0, 2).empty()); // an empty slot posts nothing
+    const auto s3 = slot_meters(*engine, 30, 0, 3);
+    REQUIRE_FALSE(s3.empty());
+    CHECK(s3.back().right == 0.125f);
+    CHECK(slot_meters(*engine, 30, 1, 0).empty()); // a track without effects: no slot meters
+
+    // Event encoding: the slot rides in the meter event; a channel's own is channel_output.
+    const Event e = Event::make_meter(3, 0.5f, 0.25f, 7, 2);
+    CHECK(e.payload.meter.slot == 2);
+    CHECK(e.payload.meter.is_fx_slot());
+    CHECK_FALSE(Event::make_meter(3, 0.5f, 0.25f).payload.meter.is_fx_slot());
+    STATIC_REQUIRE(sizeof(Event) == 32);
+}
+
+TEST_CASE("track fx: a slot falling silent, OFF, emptied or BYPASSed posts one 0 / 0, then nothing",
+          "[fx][engine][meters]")
+{
+    auto engine = dc_engine(0.5f);
+    REQUIRE(engine->set_track_fx(0, 0, test_fx));
+    REQUIRE(engine->set_track_fx(0, 1, test_fx));
+    REQUIRE_FALSE(slot_meters(*engine, 40, 0, 0).empty());
+    const auto silent_once = [](const std::vector<MeterEvent>& m) {
+        // The change falls in a window of its own, or at the end of the
+        // window before, which then still had sound (or a fade).
+        REQUIRE_FALSE(m.empty());
+        CHECK(m.back().left == 0.0f);
+        CHECK(m.back().right == 0.0f);
+        for (std::size_t i = 0; i + 1 < m.size(); ++i) {
+            CHECK(m[i].left > 0.0f);
+        }
+    };
+
+    SECTION("the input falls silent")
+    {
+        REQUIRE(engine->push_command(Command::make_note_off(60, 0, 0)));
+        const auto m = slot_meters(*engine, 100, 0, 0);
+        CHECK(m.size() <= 2);
+        silent_once(m);
+        CHECK(slot_meters(*engine, 100, 0, 0).empty());
+    }
+    SECTION("OFF")
+    {
+        REQUIRE(engine->set_track_fx_on(0, 1, false));
+        silent_once(slot_meters(*engine, 100, 0, 1)); // after its 20 ms fade
+        CHECK(slot_meters(*engine, 100, 0, 1).empty());
+        CHECK_FALSE(slot_meters(*engine, 40, 0, 0).empty()); // the other slot still meters
+    }
+    SECTION("emptied")
+    {
+        REQUIRE(engine->remove_track_fx(0, 1));
+        const auto m = slot_meters(*engine, 100, 0, 1);
+        CHECK(m.size() <= 2);
+        silent_once(m);
+        CHECK(slot_meters(*engine, 100, 0, 1).empty());
+    }
+    SECTION("BYPASS")
+    {
+        REQUIRE(engine->set_track_fx_bypass(0, true));
+        silent_once(slot_meters(*engine, 100, 0, 0));
+        CHECK(slot_meters(*engine, 100, 0, 0).empty());
+        CHECK(slot_meters(*engine, 100, 0, 1).empty());
+    }
+}
+
 TEST_CASE("track fx: 16 tracks x 4 effects changing while playing don't allocate or lock on the audio thread",
           "[fx][engine][realtime][rt-guard]")
 {
@@ -508,6 +630,7 @@ TEST_CASE("track fx: 16 tracks x 4 effects changing while playing don't allocate
             render(engine, out, 3);
         }
         CHECK(log.total() == 0);
+        CHECK(engine.dropped_events() == 0); // the per-slot meters (issue #62) fit the queue
         for (const float v : out.left) {
             REQUIRE(std::isfinite(v));
         }

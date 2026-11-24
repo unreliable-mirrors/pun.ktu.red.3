@@ -1219,7 +1219,14 @@ void Engine::post_meters() noexcept
         m.left = 0.0f;
         m.right = 0.0f;
     };
+    std::array<FxSlotMeter, fx_slot_count> slots{};
     for (std::size_t t = 0; t < track_count_; ++t) {
+        // Per effect (issue #62): each slot's output after its Mix, then
+        // the channel's.
+        const std::size_t n = fx_[t]->take_meters(slots);
+        for (std::size_t i = 0; i < n; ++i) {
+            post(Event::make_meter(static_cast<std::uint32_t>(t), slots[i].left, slots[i].right, at, slots[i].slot));
+        }
         post_one(static_cast<std::uint32_t>(t), channels_[t].meter);
     }
     post_one(MeterEvent::main_channel, main_meter_);

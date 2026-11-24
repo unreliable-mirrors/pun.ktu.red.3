@@ -61,6 +61,8 @@ struct EngineReadout {
     // track and of MAIN (L, R); MAIN went above 0 dBFS since the last tap.
     std::array<std::array<float, 2>, max_tracks> out_peak{};
     std::array<float, 2> main_peak{};
+    // Per FX slot of each track (issue #62): decaying output peak after Mix (L, R).
+    std::array<std::array<std::array<float, 2>, 4>, max_tracks> fx_peak{};
     bool main_clip = false;
     // STOP per track (issue #14), from take_armed and take events.
     struct Take {
@@ -229,6 +231,8 @@ private:
     juce::Label fx_label_;
     juce::TextButton fx_slots_[4];
     juce::ToggleButton fx_bypass_{"BYPASS"};
+    juce::Label fx_meters_[4]; // per slot: its output peak in dB, red above 0 dB (issue #62)
+    void update_fx_meter_text();
     void update_fx_controls();
     // TREMOLO (issue #43): + ADD offers TEST or TREMOLO; the row below edits
     // the last slot clicked or added, when it holds a tremolo: rate (synced

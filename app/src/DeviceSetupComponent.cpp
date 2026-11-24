@@ -279,6 +279,11 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
                                           fx_bypass_.getToggleState());
     };
     addAndMakeVisible(fx_bypass_);
+    for (auto& m : fx_meters_) { // issue #62
+        m.setFont(mono);
+        m.setJustificationType(juce::Justification::centredLeft);
+        addAndMakeVisible(m);
+    }
     // TREMOLO (issue #43): the edited slot's parameters.
     {
         using T = engine::TremoloEffect;
@@ -818,6 +823,9 @@ void DeviceSetupComponent::resized()
             slot.setBounds(row.removeFromLeft(110).reduced(2, 0));
         }
         fx_bypass_.setBounds(row.removeFromLeft(100).reduced(2, 0));
+        for (auto& m : fx_meters_) {
+            m.setBounds(row.removeFromLeft(72));
+        }
     }
     {
         auto row = area.removeFromBottom(26); // the edited slot's tremolo (issue #43)
@@ -1003,7 +1011,13 @@ void DeviceSetupComponent::drain_events()
         }
         case engine::EventType::meter: { // issue #41
             const auto& m = e.payload.meter;
-            if (m.is_main()) {
+            if (m.is_fx_slot()) { // issue #62: an FX slot's output
+                if (m.channel < EngineReadout::max_tracks && m.slot < 4) {
+                    auto& peak = readout_.fx_peak[m.channel][m.slot];
+                    peak[0] = std::max(peak[0], m.left);
+                    peak[1] = std::max(peak[1], m.right);
+                }
+            } else if (m.is_main()) {
                 readout_.main_peak[0] = std::max(readout_.main_peak[0], m.left);
                 readout_.main_peak[1] = std::max(readout_.main_peak[1], m.right);
                 readout_.main_clip = readout_.main_clip || m.left > 1.0f || m.right > 1.0f;
@@ -1137,6 +1151,7 @@ void DeviceSetupComponent::timerCallback()
     update_grid_text();
     update_track_text(); // before the fall-back below
     update_channel_text();
+    update_fx_meter_text();
     update_rec_text();
     step_grid_.show(shown_clip(), instrument_); // edits come from the selected track (issue #39)
     recent_clips_.update();
@@ -1152,6 +1167,12 @@ void DeviceSetupComponent::timerCallback()
     for (auto& peak : readout_.out_peak) {
         peak[0] *= 0.85f;
         peak[1] *= 0.85f;
+    }
+    for (auto& track_slots : readout_.fx_peak) {
+        for (auto& peak : track_slots) {
+            peak[0] *= 0.85f;
+            peak[1] *= 0.85f;
+        }
     }
     readout_.main_peak[0] *= 0.85f;
     readout_.main_peak[1] *= 0.85f;
@@ -1429,6 +1450,20 @@ void DeviceSetupComponent::update_channel_text()
     channel_readout_.setButtonText(text);
     channel_readout_.setColour(juce::TextButton::buttonColourId,
                                readout_.main_clip ? juce::Colours::darkred : juce::Colours::transparentBlack);
+}
+
+// Per FX slot of the selected track (issue #62): the louder side's peak in
+// dB after its Mix; red only above 0 dB.
+void DeviceSetupComponent::update_fx_meter_text()
+{
+    const auto track = std::min(static_cast<std::size_t>(track_.getSelectedId() - 1), EngineReadout::max_tracks - 1);
+    for (std::size_t s = 0; s < 4; ++s) {
+        const auto& peak = readout_.fx_peak[track][s];
+        const float v = std::max(peak[0], peak[1]);
+        const juce::String db = v > 0.001f ? juce::String(20.0f * std::log10(v), 1) : juce::String("-inf");
+        fx_meters_[s].setText(juce::String(static_cast<int>(s) + 1) + " " + db, juce::dontSendNotification);
+        fx_meters_[s].setColour(juce::Label::textColourId, v > 1.0f ? juce::Colours::red : juce::Colours::white);
+    }
 }
 
 void DeviceSetupComponent::apply_track_source()

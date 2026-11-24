@@ -62,10 +62,18 @@
 // A silent bus: the chain runs while its input has sound and for the
 // longest tail (Effect::tail_frames) after; then it rests, and changes
 // apply at once. An empty chain costs nothing.
+//
+// Per-effect meters (issue #62, ADR 0060): each running effect's output
+// after its Mix (the slot's own output) adds to the unit's peak meter, one
+// peak scan per running slot per block (during a move, the new order's).
+// Not measured: an effect fading out of the chain, an OFF slot once faded
+// out, the whole chain while it rests or is fully BYPASSed. take_meters()
+// hands the peaks out per slot at the end of each meter window.
 
 #include <pun/engine/effect.hpp>
 #include <pun/engine/mutex.hpp>
 #include <pun/engine/snapshot_exchange.hpp>
+#include <pun/engine/track_channel.hpp>
 
 #include <array>
 #include <atomic>
@@ -124,6 +132,14 @@ struct FxUnit {
     bool spare_in_new = false; // during a move: the new order runs instance[1 - live]
     FxRamp wet;                // w above (0 while leaving)
     FxRamp dry_match;          // m above: 0 the plain dry .. 1 the matched dry (issue #63)
+    PeakMeter meter;           // its output after Mix, this meter window (issue #62)
+};
+
+// One slot's meter window (FxChain::take_meters).
+struct FxSlotMeter {
+    std::uint8_t slot = 0;
+    float left = 0.0f;
+    float right = 0.0f;
 };
 
 struct FxChainSnapshot {
@@ -206,6 +222,13 @@ public:
     bool process(float* left, float* right, std::uint32_t frames, bool has_input, FxScratch& scratch,
                  const EffectTime& time = {}) noexcept;
 
+    // Audio thread, at the end of a meter window (issue #62): into `out`,
+    // per slot of the current structure whose window had sound, its peak
+    // per side; plus one 0 / 0 for a slot that had sound in the last window
+    // posted and has none now (fallen silent, emptied, OFF, BYPASSed).
+    // Starts the next window. Returns how many it wrote.
+    std::size_t take_meters(std::array<FxSlotMeter, fx_slot_count>& out) noexcept;
+
     // Audio thread (tests): effects in the running order, with those
     // fading out; a move crossfade in progress.
     [[nodiscard]] std::size_t run_count() const noexcept { return run_count_; }
@@ -219,8 +242,9 @@ private:
     void begin_change(const FxChainSnapshot* old_snapshot, const FxChainSnapshot* new_snapshot) noexcept;
     void settle() noexcept;
     void end_block(std::uint32_t frames) noexcept;
-    void run_chain(float* left, float* right, std::uint32_t frames, FxScratch& scratch) noexcept;
-    void run_list(const Units& units, std::size_t count, bool newer, float* left, float* right,
+    void run_chain(float* left, float* right, std::uint32_t frames, FxScratch& scratch, bool metered) noexcept;
+    void run_unit(FxUnit& u, bool newer, float* left, float* right, std::uint32_t frames, FxScratch& scratch) noexcept;
+    void run_list(const Units& units, std::size_t count, bool newer, bool metered, float* left, float* right,
                   std::uint32_t frames, FxScratch& scratch) noexcept;
     [[nodiscard]] bool changing() const noexcept { return crossfading_ || leaving_count_ > 0; }
 
@@ -248,6 +272,7 @@ private:
     std::uint64_t quiet_ = 0;                // frames of silent input since the last sound
     bool settle_next_ = false;               // after prepare()
     std::uint32_t restarts_seen_ = 0;        // restart_requests_ handled
+    std::array<bool, fx_slot_count> slot_posted_sound_{}; // the slot's last meter window had sound (issue #62)
 };
 
 } // namespace pun::engine

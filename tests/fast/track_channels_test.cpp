@@ -155,7 +155,7 @@ std::vector<MeterEvent> meters_of(const std::vector<Event>& events, std::uint32_
 {
     std::vector<MeterEvent> m;
     for (const Event& e : events) {
-        if (e.type == EventType::meter && e.payload.meter.channel == channel) {
+        if (e.type == EventType::meter && e.payload.meter.channel == channel && !e.payload.meter.is_fx_slot()) {
             m.push_back(e.payload.meter);
         }
     }
