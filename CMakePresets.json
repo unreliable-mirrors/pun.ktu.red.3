@@ -28,6 +28,12 @@
       "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
     },
     {
+      "name": "dist",
+      "displayName": "Shipping build: Release with link-time optimisation (MSVC, Ninja)",
+      "inherits": "windows-msvc",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release", "PUN_LTO": "ON" }
+    },
+    {
       "name": "debug-asan",
       "displayName": "Debug + AddressSanitizer, engine and tests only (MSVC, Ninja)",
       "inherits": "windows-msvc",
@@ -41,6 +47,7 @@
   "buildPresets": [
     { "name": "debug", "configurePreset": "debug" },
     { "name": "release", "configurePreset": "release" },
+    { "name": "dist", "configurePreset": "dist" },
     { "name": "debug-asan", "configurePreset": "debug-asan" }
   ],
   "testPresets": [
@@ -52,6 +59,7 @@
     },
     { "name": "debug", "inherits": "test-defaults", "configurePreset": "debug" },
     { "name": "release", "inherits": "test-defaults", "configurePreset": "release" },
+    { "name": "dist", "inherits": "test-defaults", "configurePreset": "dist" },
     { "name": "debug-asan", "inherits": "test-defaults", "configurePreset": "debug-asan" }
   ]
 }

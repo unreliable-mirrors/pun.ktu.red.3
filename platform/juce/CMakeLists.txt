@@ -23,8 +23,14 @@ target_link_libraries(juce_modules
         # Pulls in juce_audio_processors/juce_audio_formats/juce_gui_extra;
         # plugin hosting stays off (JUCE_PLUGINHOST_* default to 0, ADR 0007).
         juce::juce_audio_utils
-        juce::juce_recommended_config_flags
-        juce::juce_recommended_lto_flags)
+        juce::juce_recommended_config_flags)
+
+# Link-time optimisation only for shipping builds (PUN_LTO, the dist preset;
+# issue #71, ADR 0083). /GL on the JUCE objects makes every executable that
+# links them (the app, tests_platform_fast) link with /LTCG, ~50 s each time.
+if(PUN_LTO)
+    target_link_libraries(juce_modules PRIVATE juce::juce_recommended_lto_flags)
+endif()
 
 target_compile_definitions(juce_modules
     PUBLIC

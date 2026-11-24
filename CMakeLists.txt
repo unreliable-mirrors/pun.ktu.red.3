@@ -18,6 +18,7 @@ option(PUN_BUILD_APP "Build platform/ and app/ (pulls in JUCE). OFF gives an eng
 option(PUN_BUILD_TESTS "Build the tests and register them with CTest." ON)
 option(PUN_WARNINGS_AS_ERRORS "Treat warnings in our own targets as errors." ON)
 option(PUN_ENABLE_ASAN "Build everything with AddressSanitizer (MSVC /fsanitize=address). Use with PUN_BUILD_APP=OFF." OFF)
+option(PUN_LTO "Link-time optimisation (MSVC /GL + /LTCG) for the JUCE modules and what links them. ON only in the dist preset: it makes every app link ~50 s (ADR 0083)." OFF)
 
 list(APPEND CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake")
 include(PunTargetDefaults)
