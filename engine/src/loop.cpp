@@ -7,7 +7,7 @@ namespace pun::engine {
 
 namespace {
 
-LoopPoints finish(double start, double end, double crossfade_ms, double frames, double sample_rate) noexcept
+LoopPoints finish_frames(double start, double end, double crossfade, double frames) noexcept
 {
     LoopPoints p;
     if (!(frames > 0.0)) {
@@ -28,13 +28,26 @@ LoopPoints finish(double start, double end, double crossfade_ms, double frames, 
     p.on = true;
     p.start = start;
     p.end = end;
-    const double ms = std::isfinite(crossfade_ms) ? std::clamp(crossfade_ms, 0.0, ZoneLoop::max_crossfade_ms) : 0.0;
-    const double x = ms * 0.001 * (sample_rate > 0.0 ? sample_rate : 48000.0);
+    const double x = std::isfinite(crossfade) ? crossfade : 0.0;
     p.crossfade = std::clamp(x, 0.0, std::min(start, 0.5 * (end - start)));
     return p;
 }
 
+LoopPoints finish(double start, double end, double crossfade_ms, double frames, double sample_rate) noexcept
+{
+    const double ms = std::isfinite(crossfade_ms) ? std::clamp(crossfade_ms, 0.0, ZoneLoop::max_crossfade_ms) : 0.0;
+    return finish_frames(start, end, ms * 0.001 * (sample_rate > 0.0 ? sample_rate : 48000.0), frames);
+}
+
 } // namespace
+
+LoopPoints loop_points(double start, double end, double crossfade, std::int64_t frames) noexcept
+{
+    if (!std::isfinite(start) || !std::isfinite(end)) {
+        return {};
+    }
+    return finish_frames(start, end, crossfade, static_cast<double>(frames));
+}
 
 LoopPoints resolve_loop(const ZoneLoop& loop, const Sample& sound, const ShapeReadout& shape, bool shaped) noexcept
 {

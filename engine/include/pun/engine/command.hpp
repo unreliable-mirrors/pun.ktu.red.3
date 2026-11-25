@@ -31,6 +31,7 @@ enum class CommandType : std::uint8_t {
     launch_scene, // launch a scene on every track, or STOP ALL, at one quantize point (issue #59)
     launch_cell,  // launch a scene cell: its clip on its track, quantized, tagged with its scene (issue #75)
     clear_track,  // a cleared track's sound (issue #92): its voices end, its STOP disarms
+    audition,     // the audition voice's start / move / stop (issue #105; Engine::start_audition)
 };
 
 enum class TransportAction : std::uint8_t {
@@ -162,6 +163,14 @@ struct ClearTrackCommand {
     std::uint8_t track;
 };
 
+// The audition voice (issue #105): the request it stands for waits in the
+// Engine's audition queue (a region does not fit in a Command); `serial`
+// pairs the two. Sent by Engine::start_audition / move_audition /
+// stop_audition, always due at once (offset 0), so they apply in order.
+struct AuditionCommand {
+    std::uint32_t serial;
+};
+
 struct Command {
     CommandType type;
     // Sample-accurate timing (ADR 0003, 0016): delay in samples from the start
@@ -186,6 +195,7 @@ struct Command {
         LaunchSceneCommand launch_scene;
         LaunchCellCommand launch_cell;
         ClearTrackCommand clear_track;
+        AuditionCommand audition;
     } payload;
 
     [[nodiscard]] static constexpr Command make_note_on(std::uint8_t note, float velocity,
@@ -311,6 +321,14 @@ struct Command {
     {
         Command c{CommandType::clear_track, 0, {}};
         c.payload.clear_track = ClearTrackCommand{track};
+        return c;
+    }
+
+    // Sent by the Engine's audition calls, with their request (issue #105).
+    [[nodiscard]] static constexpr Command make_audition(std::uint32_t serial) noexcept
+    {
+        Command c{CommandType::audition, 0, {}};
+        c.payload.audition = AuditionCommand{serial};
         return c;
     }
 };

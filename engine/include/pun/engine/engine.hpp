@@ -323,6 +323,7 @@
 
 #include <pun/engine/add_last.hpp>
 #include <pun/engine/audio_thread_guard.hpp>
+#include <pun/engine/audition.hpp>
 #include <pun/engine/clip_edit.hpp>
 #include <pun/engine/clip_history.hpp>
 #include <pun/engine/clip_store.hpp>
@@ -940,6 +941,41 @@ public:
     {
         return count_in_left_.load(std::memory_order_relaxed);
     }
+    // AUDITION (issue #105, ADR 0130, 0133; audition.hpp): one audition voice
+    // that loops a region of a track's sound while a SHAPE marker is held.
+    // Control thread (the calls push commands; false when a queue is full).
+    // - start_audition: plays `sound` of `track` (its source frames: the
+    //   zone's source, or its sample without one, as the track's current
+    //   snapshot has it when the command is due) from region.start, looping
+    //   [start, end) raw, at the sound's own pitch and speed; with
+    //   region.crossfade > 0 (frames of that sound: a loop marker's
+    //   audition, e.g. ZoneLoop::crossfade_ms x 0.001 x the source's rate)
+    //   the wrap is the zone loop's X-Fade seam. A newer start replaces the
+    //   one playing (it fades out over 5 ms while the new one starts). A
+    //   track without that sound: the audition stops.
+    // - move_audition: the region moves; a changed start jumps the read to
+    //   it, a changed end only moves the wrap (a read past it wraps at once).
+    // - stop_audition: a 5 ms fade, then silent. PANIC (and PANIC HOLD)
+    //   stops it the same way; export (set_export) cuts it.
+    // - Where it goes: into the CUE bus when CUE is live (after the cued
+    //   tracks' sum is lined up with MAIN, before CUE MIX's blend, so at the
+    //   CUE level and through its 0 dBFS clamp); otherwise into MAIN at
+    //   unity after COMP ▸ LIMIT and before the master fader (not limited
+    //   and not delayed by the lookahead, so it is heard as the sound is;
+    //   the master fader and meters see it, and so does a master track's
+    //   listen buffer). The track's own notes play on.
+    // - Lifetime: the voice holds the snapshot its sound came from the way
+    //   a voice does (the top of this file), so a sound replaced mid-
+    //   audition plays on until the audition lets go of it.
+    [[nodiscard]] bool start_audition(std::size_t track, SoundSlot sound, const AuditionRegion& region) noexcept;
+    [[nodiscard]] bool move_audition(std::int64_t start, std::int64_t end) noexcept;
+    [[nodiscard]] bool stop_audition() noexcept;
+    // Any thread, as of the last block: the audition plays (not fading
+    // out), and whether that block put it on CUE (else MAIN): SHAPE's
+    // "HEARING ON CUE / ON MAIN" line (issue #106).
+    [[nodiscard]] bool audition_playing() const noexcept { return audition_playing_.load(std::memory_order_relaxed); }
+    [[nodiscard]] bool audition_on_cue() const noexcept { return audition_on_cue_.load(std::memory_order_relaxed); }
+
     // Offline export (ADR 0008) sets this: no click and no count-in.
     void set_export(bool on) noexcept { export_.store(on, std::memory_order_relaxed); }
     [[nodiscard]] bool export_render() const noexcept { return export_.load(std::memory_order_relaxed); }
@@ -1998,6 +2034,43 @@ private:
     [[nodiscard]] bool click_to_cue() const noexcept
     {
         return cue_now_ && click_route_.load(std::memory_order_relaxed) == ClickRoute::cue;
+    }
+
+    // AUDITION (issue #105; engine_audition.cpp). The requests behind the
+    // audition commands (control thread -> audio thread, paired by serial).
+    enum class AuditionOp : std::uint8_t { start, move, stop };
+    struct AuditionRequest {
+        std::uint32_t serial = 0;
+        AuditionOp op = AuditionOp::stop;
+        SoundSlot sound = SoundSlot::a;
+        std::uint32_t track = 0;
+        AuditionRegion region;
+    };
+    static constexpr std::size_t audition_queue_capacity = 64;
+    SpscQueue<AuditionRequest> audition_requests_{audition_queue_capacity};
+    std::uint32_t audition_serial_ = 0; // control thread
+    bool push_audition(const AuditionRequest& request) noexcept;
+    // Audio thread: the voice playing and one fading out, each with the
+    // snapshot its sound belongs to (held while it sounds); one block of
+    // audition (stereo) and how far it is written.
+    AuditionVoice audition_[2];
+    const ProjectSnapshot* audition_owner_[2] = {nullptr, nullptr};
+    std::vector<float> audition_left_;
+    std::vector<float> audition_right_;
+    std::uint32_t audition_fill_ = 0;
+    bool audition_used_ = false; // audition_left_ / _right_ hold sound in this block
+    std::atomic<bool> audition_playing_{false};
+    std::atomic<bool> audition_on_cue_{false};
+    void prepare_audition(double sample_rate);
+    void audition_command(std::uint32_t serial, std::int64_t now) noexcept;
+    void audition_apply(const AuditionRequest& request) noexcept;
+    void audition_fade() noexcept; // the playing one fades out (stop, PANIC, a newer start)
+    void audition_render(std::uint32_t to) noexcept;
+    void audition_end_block() noexcept;
+    [[nodiscard]] bool audition_uses(const ProjectSnapshot* snapshot) const noexcept
+    {
+        return (audition_[0].active() && audition_owner_[0] == snapshot) ||
+               (audition_[1].active() && audition_owner_[1] == snapshot);
     }
     [[nodiscard]] float* bus(std::size_t track, std::size_t side) noexcept
     {

@@ -79,6 +79,60 @@ struct LoopPoints {
 // The same loop clamped to a sound of `frames` frames (a stale copy).
 [[nodiscard]] LoopPoints clamp_loop(const LoopPoints& loop, std::int64_t frames) noexcept;
 
+// A loop given in frames of a sound of `frames` frames, clamped as
+// resolve_loop() clamps (at least min_frames long, the X-Fade `crossfade`
+// frames at most the frames before the start and half the loop). Off for
+// an empty sound. The audition voice's region (issue #105, audition.hpp).
+[[nodiscard]] LoopPoints loop_points(double start, double end, double crossfade, std::int64_t frames) noexcept;
+
+// The seam of a FWD / REV loop (issue #22; shared with the audition voice,
+// issue #105): over the crossfade zone [end - crossfade, end) the read at
+// the position crossfades, along a smoothstep, into the read one loop length
+// earlier (the frames before the start), so the loop's last frame flows into
+// its first.
+struct LoopSeam {
+    double from = 0.0; // end - crossfade (from == end: no zone)
+    double end = 0.0;
+    double length = 0.0;
+    double inv_crossfade = 0.0;
+
+    // The share of the read at `position`; the rest goes to the read at
+    // position - length. 1 outside the zone (and for LoopSeam{}: no seam).
+    [[nodiscard]] float weight(double position) const noexcept
+    {
+        if (position < from || position >= end) {
+            return 1.0f;
+        }
+        const double t = (end - position) * inv_crossfade;
+        return static_cast<float>(t * t * (3.0 - 2.0 * t));
+    }
+};
+
+[[nodiscard]] inline LoopSeam seam_of(const LoopPoints& loop) noexcept
+{
+    LoopSeam s;
+    s.end = loop.end;
+    s.length = loop.length();
+    s.from = loop.end;
+    if (loop.crossfade > 0.0) {
+        s.from = loop.end - loop.crossfade;
+        s.inv_crossfade = 1.0 / loop.crossfade;
+    }
+    return s;
+}
+
+// A FWD / REV loop's step: a read that steps over the end (forward) or below
+// the start (back) from inside the loop goes on a loop length away. A read
+// outside the loop goes on as it is.
+[[nodiscard]] inline double loop_wrap(double position, double rate, const LoopPoints& loop) noexcept
+{
+    const double next = position + rate;
+    if (rate >= 0.0) {
+        return position < loop.end && next >= loop.end ? next - loop.length() : next;
+    }
+    return position >= loop.start && next < loop.start ? next + loop.length() : next;
+}
+
 // Turning the loop on (ADR 0025): the last bar of S..E, as played (a bar at
 // the shape's tempo, times its speed, in source frames), with its start on
 // the sound's snap (1/16: the nearest 1/16 note as played; ZERO-X: the

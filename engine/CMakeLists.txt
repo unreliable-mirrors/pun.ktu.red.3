@@ -23,6 +23,8 @@ add_library(engine STATIC
     src/add_last.cpp
     src/engine_record.cpp
     src/engine_click.cpp
+    src/engine_audition.cpp
+    src/audition.cpp
     src/take.cpp
     src/internal_clock.cpp
     src/sample.cpp

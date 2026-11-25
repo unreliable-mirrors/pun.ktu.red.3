@@ -947,40 +947,9 @@ namespace {
     return position > -1.0 && position < end;
 }
 
-// The seam of a FWD / REV loop (issue #22, loop.hpp): over the crossfade
-// zone [end - crossfade, end) the read at the position crossfades, along a
-// smoothstep, into the read one loop length earlier (the frames before the
-// start), so the loop's last frame flows into its first.
-struct Seam {
-    double from = 0.0; // end - crossfade (from == end: no zone)
-    double end = 0.0;
-    double length = 0.0;
-    double inv_crossfade = 0.0;
-
-    // The share of the read at `position`; the rest goes to the read at
-    // position - length. 1 outside the zone (and for Seam{}: no seam).
-    [[nodiscard]] float weight(double position) const noexcept
-    {
-        if (position < from || position >= end) {
-            return 1.0f;
-        }
-        const double t = (end - position) * inv_crossfade;
-        return static_cast<float>(t * t * (3.0 - 2.0 * t));
-    }
-};
-
-[[nodiscard]] inline Seam seam_of(const LoopPoints& loop) noexcept
-{
-    Seam s;
-    s.end = loop.end;
-    s.length = loop.length();
-    s.from = loop.end;
-    if (loop.crossfade > 0.0) {
-        s.from = loop.end - loop.crossfade;
-        s.inv_crossfade = 1.0 / loop.crossfade;
-    }
-    return s;
-}
+// The seam of a FWD / REV loop (issue #22): LoopSeam (loop.hpp), shared with
+// the audition voice (issue #105).
+using Seam = LoopSeam;
 
 template <Resampler R>
 [[nodiscard]] inline float read_seam(R& resampler, const float* c, double position, double rate, const Seam& seam,
@@ -995,11 +964,7 @@ template <Resampler R>
 // outside the loop goes on as it is (VoicePool::loop_step brings it back).
 [[nodiscard]] inline double wrap(double position, double rate, const LoopPoints& loop) noexcept
 {
-    const double next = position + rate;
-    if (rate >= 0.0) {
-        return position < loop.end && next >= loop.end ? next - loop.length() : next;
-    }
-    return position >= loop.start && next < loop.start ? next + loop.length() : next;
+    return loop_wrap(position, rate, loop);
 }
 
 // True if a looped read heads for an end of the sound with no loop point in

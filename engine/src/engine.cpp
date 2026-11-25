@@ -325,6 +325,7 @@ void Engine::prepare(double sample_rate, std::uint32_t max_block_size)
     sample_rate_ = sample_rate;
     max_block_size_ = max_block_size;
     prepare_click(sample_rate); // issue #78: its sounds and block; no count-in
+    prepare_audition(sample_rate); // issue #105: its block; no audition
     {
         // New buffers for every live track, at this rate: listening starts
         // over with engine sample time.
@@ -1228,7 +1229,7 @@ void Engine::retire_unused_snapshots(Instrument& in) noexcept
 {
     std::size_t i = 0;
     while (i < in.held_count) {
-        if (!pool_.uses(in.held[i]) && in.exchange.retire(in.held[i])) {
+        if (!pool_.uses(in.held[i]) && !audition_uses(in.held[i]) && in.exchange.retire(in.held[i])) {
             in.held[i] = in.held[--in.held_count];
         } else {
             ++i;
@@ -1290,6 +1291,13 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
         click_left_ = 0;
     }
     click_on_cue_.store(click_to_cue(), std::memory_order_relaxed);
+    // AUDITION (issue #105): likewise; export cuts it.
+    audition_fill_ = 0;
+    audition_used_ = false;
+    if (export_.load(std::memory_order_relaxed)) {
+        audition_[0].stop_now();
+        audition_[1].stop_now();
+    }
 
     clock_->begin_block(frames);
     drain_commands();
@@ -1370,6 +1378,8 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
         pos = end;
     }
     click_render(frames); // issue #78: the rest of the block's click
+    audition_render(frames); // issue #105: the rest of the block's audition
+    audition_end_block();    // an audition that ended lets go of its snapshot
 
     for (const auto& p : instruments_) {
         if (p->held_count > 0 || p->held_sets_count[0] > 0 || p->held_sets_count[1] > 0) {
@@ -1613,6 +1623,16 @@ void Engine::master(float* left, float* right, std::uint32_t frames) noexcept
         }
     }
     limiter_.process(left, right, frames);
+    // AUDITION on MAIN (issue #105): at unity after LIMIT (heard as the sound
+    // is, not delayed by the lookahead), before the master fader.
+    if (audition_used_ && !cue_now_) {
+        const float* al = audition_left_.data();
+        const float* ar = audition_right_.data();
+        for (std::uint32_t i = 0; i < frames; ++i) {
+            left[i] += al[i];
+            right[i] += ar[i];
+        }
+    }
     // CUE (issue #52): MAIN joins it here, after the limiter and before the
     // master fader.
     if (cue_now_) {
@@ -1700,6 +1720,17 @@ void Engine::cue(const float* main_left, const float* main_right, std::uint32_t 
     cue_line_w_ = w;
     cue_line_latency_ = latency;
 
+    // AUDITION on CUE (issue #105): after the cued tracks' sum (not delayed:
+    // nothing to line up with), before CUE MIX's blend and the CUE level.
+    if (audition_used_) {
+        const float* al = audition_left_.data();
+        const float* ar = audition_right_.data();
+        for (std::uint32_t i = 0; i < frames; ++i) {
+            cl[i] += al[i];
+            cr[i] += ar[i];
+        }
+    }
+
     // CUE MIX: (1 - mix) x CUE + mix x MAIN, a moved mix ramping over the block.
     const float mix = cue_mix();
     const float from = cue_mix_seen_;
@@ -1748,6 +1779,9 @@ void Engine::panic_now(bool hold, std::int64_t now) noexcept
     // the cut.
     pool_.release_all(now, hold ? UINT32_MAX : panic_release_frames_);
     midi_fx_panic(now);
+    // The audition (issue #105) fades out over its 5 ms from here.
+    audition_render(static_cast<std::uint32_t>(now - sample_time_));
+    audition_fade();
     if (hold) {
         hold_asked_ = true; // the fade starts with this block's mix
     }
@@ -2291,6 +2325,9 @@ void Engine::apply(const Command& command, std::int64_t now) noexcept
         break;
     case CommandType::clear_track:
         clear_track_now(command.payload.clear_track.track, now);
+        break;
+    case CommandType::audition:
+        audition_command(command.payload.audition.serial, now); // issue #105
         break;
     }
 }
