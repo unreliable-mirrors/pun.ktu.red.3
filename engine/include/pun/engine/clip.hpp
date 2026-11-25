@@ -53,6 +53,9 @@ enum class StepLength : std::uint8_t {
     eighth_triplet,
     sixteenth_triplet,
     thirty_second_triplet,
+    quarter, // ADR 0152: 1/4, 1/2 and 1 bar; no triplets of them
+    half,
+    bar,
 };
 
 [[nodiscard]] constexpr ClipTick ticks_per_step(StepLength step) noexcept
@@ -64,6 +67,9 @@ enum class StepLength : std::uint8_t {
     case StepLength::eighth_triplet: return ticks_per_beat / 3;
     case StepLength::sixteenth_triplet: return ticks_per_beat / 6;
     case StepLength::thirty_second_triplet: return ticks_per_beat / 12;
+    case StepLength::quarter: return ticks_per_beat;
+    case StepLength::half: return ticks_per_beat * 2;
+    case StepLength::bar: return ticks_per_bar;
     }
     return ticks_per_beat / 4;
 }

@@ -127,7 +127,8 @@ TEST_CASE("clip library: the file holds everything in ClipContents, notes compac
     // Every step length and quantize, and an empty clip.
     for (const auto step : {StepLength::sixteenth, StepLength::eighth, StepLength::thirty_second,
                             StepLength::eighth_triplet, StepLength::sixteenth_triplet,
-                            StepLength::thirty_second_triplet}) {
+                            StepLength::thirty_second_triplet, StepLength::quarter, StepLength::half,
+                            StepLength::bar}) {
         for (const auto q : {LaunchQuantize::project, LaunchQuantize::bar, LaunchQuantize::beat,
                              LaunchQuantize::immediate}) {
             ClipContents e;

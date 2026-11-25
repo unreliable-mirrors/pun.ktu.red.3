@@ -557,3 +557,85 @@ TEST_CASE("clip bar: heard notes, + ADD LAST and REC through the view model", "[
     CHECK_FALSE(model.clip_bar().locked);
     CHECK(model.state().cpu.dropped_events == 0);
 }
+
+TEST_CASE("clip bar: STEP of 1/4, 1/2 and 1 BAR (pages, cells, the cycle, text)", "[ui][clip_bar]")
+{
+    // ADR 0152: after 1/8 in the cycle; 16 cells a page (4 / 8 / 16 bars).
+    CHECK(pun::ui::next_step(StepLength::sixteenth) == StepLength::eighth);
+    CHECK(pun::ui::next_step(StepLength::eighth) == StepLength::quarter);
+    CHECK(pun::ui::next_step(StepLength::quarter) == StepLength::half);
+    CHECK(pun::ui::next_step(StepLength::half) == StepLength::bar);
+    CHECK(pun::ui::next_step(StepLength::bar) == StepLength::thirty_second);
+    std::set<StepLength> seen;
+    StepLength s = StepLength::sixteenth;
+    for (std::size_t i = 0; i < pun::ui::step_cycle.size(); ++i) {
+        seen.insert(s);
+        s = pun::ui::next_step(s);
+    }
+    CHECK(s == StepLength::sixteenth);
+    CHECK(seen.size() == 9);
+    CHECK(pun::ui::step_name(StepLength::quarter) == "1/4");
+    CHECK(pun::ui::step_name(StepLength::half) == "1/2");
+    CHECK(pun::ui::step_name(StepLength::bar) == "1 BAR");
+
+    for (const StepLength step : {StepLength::quarter, StepLength::half, StepLength::bar}) {
+        CHECK(pun::ui::cells_per_page(step) == 16);
+    }
+    ClipContents c;
+    c.bars = 16;
+    c.step = StepLength::quarter;
+    CHECK(pun::ui::page_count(c) == 4); // 4 bars a page
+    CHECK(pun::ui::page_of_step(c.step, 17) == 1);
+    c.step = StepLength::half;
+    CHECK(pun::ui::page_count(c) == 2); // 8 bars a page
+    c.step = StepLength::bar;
+    CHECK(pun::ui::page_count(c) == 1); // 16 bars a page
+    CHECK(pun::ui::page_of_step(c.step, 15) == 0);
+
+    // Positions: bar.beat, no third number.
+    CHECK(pun::ui::step_position(StepLength::quarter, 5) == "2.2");
+    CHECK(pun::ui::step_position(StepLength::half, 3) == "2.3");
+    CHECK(pun::ui::step_position(StepLength::bar, 2) == "3.1");
+    CHECK(pun::ui::edit_label(ClipEdit::toggle(60, 2), StepLength::bar) == "TAP C3 3.1");
+    CHECK(pun::ui::clip_info(c) == "16 BARS \xc2\xb7 1 BAR \xc2\xb7 0 NOTES");
+
+    // A 1-bar clip at 1-bar steps is one cell; the rest of the page is past its end.
+    ClipContents one;
+    one.step = StepLength::bar;
+    one.notes = {note(60, 2, 1)}; // a 1/16 note on beat 1's third sixteenth: off the bar grid
+    one = pun::engine::normalize(one);
+    const auto cells = pun::ui::row_cells(one, ClipRow{60}, 0, 16, {}, std::uint32_t{0}, true);
+    CHECK(cells[0].kind == StepKind::start);
+    CHECK_FALSE(cells[0].on_grid);
+    CHECK(cells[0].playhead);
+    CHECK(cells[1].kind == StepKind::past_end);
+    CHECK(cells[15].kind == StepKind::past_end);
+    CHECK(pun::ui::overview_lane(one) == std::vector<std::uint8_t>{100});
+
+    // Quarter steps: a long note ties over its beats; the overview lane follows the step.
+    ClipContents q;
+    q.bars = 2;
+    q.step = StepLength::quarter;
+    q.notes = {ClipNote{62, 960, 2880, 90, false}};
+    const auto qcells = pun::ui::row_cells(q, ClipRow{62}, 0, 16, {}, std::nullopt, false);
+    CHECK(qcells[0].kind == StepKind::off);
+    CHECK(qcells[1].kind == StepKind::start);
+    CHECK(qcells[2].kind == StepKind::tie);
+    CHECK(qcells[3].kind == StepKind::tie);
+    CHECK(qcells[4].kind == StepKind::off);
+    CHECK(qcells[8].kind == StepKind::past_end);
+    const auto lane = pun::ui::overview_lane(q);
+    REQUIRE(lane.size() == 8);
+    CHECK(lane[1] == 90);
+    CHECK(lane[3] == 1);
+
+    // FOLLOW pages with the playhead at 1/4: 16 bars are 4 pages.
+    ClipBarUi ui;
+    ui.clip_changed(5);
+    c.step = StepLength::quarter;
+    ui.update_page(pun::ui::page_count(c), pun::ui::page_of_step(c.step, 50));
+    CHECK(ui.page() == 3);
+    ui.page_by(1, pun::ui::page_count(c));
+    CHECK(ui.page() == 0);
+    CHECK_FALSE(ui.follow());
+}

@@ -92,6 +92,9 @@ const char* step_name(engine::StepLength step)
     case engine::StepLength::eighth_triplet: return "1/8T";
     case engine::StepLength::sixteenth_triplet: return "1/16T";
     case engine::StepLength::thirty_second_triplet: return "1/32T";
+    case engine::StepLength::quarter: return "1/4";
+    case engine::StepLength::half: return "1/2";
+    case engine::StepLength::bar: return "1 BAR";
     }
     return "1/16";
 }
@@ -100,7 +103,8 @@ std::optional<engine::StepLength> step_of(const juce::String& s)
 {
     for (const auto step : {engine::StepLength::sixteenth, engine::StepLength::eighth, engine::StepLength::thirty_second,
                             engine::StepLength::eighth_triplet, engine::StepLength::sixteenth_triplet,
-                            engine::StepLength::thirty_second_triplet}) {
+                            engine::StepLength::thirty_second_triplet, engine::StepLength::quarter,
+                            engine::StepLength::half, engine::StepLength::bar}) {
         if (s == step_name(step)) {
             return step;
         }

@@ -417,6 +417,9 @@ std::string_view step_name(StepLength step) noexcept
     case StepLength::eighth_triplet: return "1/8T";
     case StepLength::sixteenth_triplet: return "1/16T";
     case StepLength::thirty_second_triplet: return "1/32T";
+    case StepLength::quarter: return "1/4";
+    case StepLength::half: return "1/2";
+    case StepLength::bar: return "1 BAR";
     }
     return "1/16";
 }
@@ -809,6 +812,12 @@ std::optional<ClipBarDemo> parse_clip_bar_demo(std::string_view name)
     ClipBarDemo d;
     d.name = std::string(name);
     if (name == "steps") {
+    } else if (name == "quarter") {
+        d.step = StepLength::quarter;
+    } else if (name == "half") {
+        d.step = StepLength::half;
+    } else if (name == "bar") {
+        d.step = StepLength::bar;
     } else if (name == "empty") {
         d.empty = true;
     } else if (name == "playing") {

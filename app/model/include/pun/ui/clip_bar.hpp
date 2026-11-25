@@ -231,8 +231,11 @@ struct CellDrag {
 [[nodiscard]] std::string_view step_name(engine::StepLength step) noexcept;        // 1/16, 1/8T...
 [[nodiscard]] std::string_view quantize_name(engine::LaunchQuantize q) noexcept;   // GLOBAL, BAR, BEAT, NOW
 // The step lengths and lengths the STEP and LENGTH tiles cycle through.
-inline constexpr std::array<engine::StepLength, 6> step_cycle{
+// 1/4, 1/2 and 1 BAR come after 1/8 (ADR 0152).
+inline constexpr std::array<engine::StepLength, 9> step_cycle{
     engine::StepLength::sixteenth,      engine::StepLength::eighth,
+    engine::StepLength::quarter,        engine::StepLength::half,
+    engine::StepLength::bar,
     engine::StepLength::thirty_second,  engine::StepLength::eighth_triplet,
     engine::StepLength::sixteenth_triplet, engine::StepLength::thirty_second_triplet};
 inline constexpr std::array<std::uint32_t, 5> length_cycle{1, 2, 4, 8, 16};
@@ -443,6 +446,9 @@ struct ClipBarDemo {
     bool recent = false;     // RECENT CLIPS open
     bool undo = false;       // a few edits to undo
     bool heard = false;      // notes heard, not in the clip
+    // The demo clip's STEP: "quarter", "half" and "bar" show "steps" at
+    // 1/4, 1/2 and 1 BAR (ADR 0152).
+    engine::StepLength step = engine::StepLength::sixteenth;
 };
 [[nodiscard]] std::optional<ClipBarDemo> parse_clip_bar_demo(std::string_view name);
 // The demo clip: 4 bars of C3 D#3 G3 A#3 (24 notes, as the 0056 canvas).

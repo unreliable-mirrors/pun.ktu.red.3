@@ -15,6 +15,7 @@ namespace {
 constexpr std::array all_step_lengths = {
     StepLength::sixteenth,      StepLength::eighth,            StepLength::thirty_second,
     StepLength::eighth_triplet, StepLength::sixteenth_triplet, StepLength::thirty_second_triplet,
+    StepLength::quarter,        StepLength::half,              StepLength::bar,
 };
 
 // Rebuilds a clip's notes from nothing but its step view: one row per used
@@ -54,9 +55,16 @@ TEST_CASE("clip ticks divide every step length exactly", "[clip]")
     CHECK(ticks_per_step(StepLength::eighth_triplet) == 320);
     CHECK(ticks_per_step(StepLength::sixteenth_triplet) == 160);
     CHECK(ticks_per_step(StepLength::thirty_second_triplet) == 80);
+    CHECK(ticks_per_step(StepLength::quarter) == 960); // ADR 0152
+    CHECK(ticks_per_step(StepLength::half) == 1920);
+    CHECK(ticks_per_step(StepLength::bar) == 3840);
     for (const StepLength step : all_step_lengths) {
-        CHECK(ticks_per_beat % ticks_per_step(step) == 0);
+        CHECK(ticks_per_bar % ticks_per_step(step) == 0);
+        CHECK((ticks_per_step(step) >= ticks_per_beat || ticks_per_beat % ticks_per_step(step) == 0));
     }
+    CHECK_FALSE(is_triplet(StepLength::quarter));
+    CHECK_FALSE(is_triplet(StepLength::half));
+    CHECK_FALSE(is_triplet(StepLength::bar));
 
     ClipContents c;
     CHECK(c.step == StepLength::sixteenth); // the default
@@ -144,6 +152,7 @@ TEST_CASE("toggling a step adds a one-step note, removes it, and splits a tie", 
     const StepLength step = GENERATE(from_range(all_step_lengths));
     const ClipTick t = ticks_per_step(step);
     ClipContents c;
+    c.bars = 4; // 4 steps even at 1 bar steps
     c.step = step;
 
     c = toggle_step(c, 60, 3, 90);
@@ -263,4 +272,63 @@ TEST_CASE("changing a clip's step length never moves its notes", "[clip]")
     CHECK(trow[2].kind == StepCellKind::tie);
     CHECK(trow[3].kind == StepCellKind::off);
     CHECK(trow[6] == StepCell{StepCellKind::start, 100, false, true});
+}
+
+TEST_CASE("1/4, 1/2 and 1 bar steps show the notes without moving them", "[clip]")
+{
+    // ADR 0152: the step is only the view. Two bars of 1/16 notes, one off
+    // the coarser grids, one long.
+    ClipContents c;
+    c.bars = 2;
+    c.notes = {ClipNote{60, 0, 240, 100, false},       ClipNote{60, 1200, 240, 80, false},
+               ClipNote{60, 1920, 3840, 110, true},    ClipNote{62, 480, 240, 90, false}};
+    c = normalize(c);
+    const ClipContents original = c;
+
+    ClipContents q = c;
+    q.step = StepLength::quarter;
+    REQUIRE(step_count(q) == 8);
+    const auto qrow = row_steps(q, 60);
+    CHECK(qrow[0] == StepCell{StepCellKind::start, 100, false, true});
+    CHECK(qrow[1] == StepCell{StepCellKind::start, 80, false, false}); // 1200: in beat 2, off the grid
+    CHECK(qrow[2] == StepCell{StepCellKind::start, 110, true, true});
+    CHECK(qrow[3].kind == StepCellKind::tie);
+    CHECK(qrow[5].kind == StepCellKind::tie);
+    CHECK(qrow[6].kind == StepCellKind::off); // 1920 + 3840 ends on step 6's line
+    CHECK_FALSE(row_steps(q, 62)[0].on_grid); // 480 in step 0, off the grid
+
+    ClipContents h = c;
+    h.step = StepLength::half;
+    REQUIRE(step_count(h) == 4);
+    const auto hrow = row_steps(h, 60);
+    CHECK(hrow[0].kind == StepCellKind::start); // the first note of the step wins
+    CHECK(hrow[0].on_grid);
+    CHECK(hrow[1] == StepCell{StepCellKind::start, 110, true, true});
+    CHECK(hrow[2].kind == StepCellKind::tie);
+    CHECK(hrow[3].kind == StepCellKind::off);
+
+    ClipContents b = c;
+    b.step = StepLength::bar;
+    REQUIRE(step_count(b) == 2);
+    const auto brow = row_steps(b, 60);
+    CHECK(brow[0].kind == StepCellKind::start);
+    CHECK(brow[1].kind == StepCellKind::tie); // the long note runs into bar 2
+    ClipContents one;
+    one.step = StepLength::bar;
+    CHECK(step_count(one) == 1); // a 1-bar clip at 1-bar steps is one cell
+
+    // Changing the step changed no note.
+    CHECK(q.notes == original.notes);
+    CHECK(h.notes == original.notes);
+    CHECK(b.notes == original.notes);
+
+    // A tap places a one-step note.
+    for (const StepLength step : {StepLength::quarter, StepLength::half, StepLength::bar}) {
+        ClipContents e;
+        e.bars = 4;
+        e.step = step;
+        e = toggle_step(e, 64, 1, 100);
+        REQUIRE(e.notes.size() == 1);
+        CHECK(e.notes[0] == ClipNote{64, ticks_per_step(step), ticks_per_step(step), 100, false});
+    }
 }

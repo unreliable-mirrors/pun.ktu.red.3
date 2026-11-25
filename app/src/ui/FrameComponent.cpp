@@ -458,6 +458,7 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
         } else {
             demo_contents = ui::demo_clip_contents();
             demo_contents.name = d.copy ? "CLIP_012B" : "CLIP_012";
+            demo_contents.step = d.step; // the STEP is only the view (ADR 0152)
         }
         demo_clip = model_.add_clip(demo_contents);
         if (d.linked) {
