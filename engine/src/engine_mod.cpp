@@ -18,6 +18,7 @@
 #include <pun/engine/engine.hpp>
 
 #include <algorithm>
+#include <cmath>
 
 namespace pun::engine {
 
@@ -124,6 +125,12 @@ void Engine::prepare_modulation(double sample_rate, std::uint32_t max_block_size
     }
     mod_synced_serial_ = mod_serial_;
     mod_.prepare(sample_rate, max_block_size, mod_bank_);
+    // Issue #114: every track's sub-block frames, up front (the pool's zones
+    // were reset by its prepare()).
+    sound_mod_stride_ = (static_cast<std::size_t>(max_block_size) + mod_sub_block - 1) / mod_sub_block;
+    sound_mod_frames_.assign(track_count_ * sound_mod_stride_, ZoneModFrame{});
+    sound_mod_.assign(track_count_, SoundModTrack{});
+    sound_mod_any_ = false;
     for (std::size_t m = 0; m < modulator_count; ++m) {
         mod_outputs_[m].store(mod_.output(m), std::memory_order_relaxed);
         mod_steps_[m].store(mod_.step_index(m), std::memory_order_relaxed);
@@ -151,6 +158,112 @@ void Engine::mod_end_block() noexcept
         mod_outputs_[m].store(mod_.output(m), std::memory_order_relaxed);
         mod_steps_[m].store(mod_.step_index(m), std::memory_order_relaxed);
     }
+}
+
+void Engine::sound_mod_begin_block() noexcept
+{
+    if (!sound_mod_any_) {
+        return;
+    }
+    for (SoundModTrack& st : sound_mod_) {
+        st.done = 0;
+    }
+}
+
+void Engine::sound_mod_update() noexcept
+{
+    if (!sound_mod_any_ && !mod_.any_target()) {
+        return; // no cost without modulation
+    }
+    const ModParamIndex& index = mod_.index();
+    const std::uint32_t upto = std::min<std::uint32_t>(mod_.evaluated(), static_cast<std::uint32_t>(sound_mod_stride_));
+    bool any = false;
+    for (std::size_t t = 0; t < track_count_; ++t) {
+        SoundModTrack& st = sound_mod_[t];
+        const ProjectSnapshot* snapshot = t < instruments_.size() ? instruments_[t]->snapshot : nullptr;
+        const float* off[sound_param_count] = {};
+        bool modulated = false;
+        if (snapshot != nullptr && mod_.any_target()) {
+            for (std::size_t p = 0; p < sound_param_count; ++p) {
+                off[p] = mod_.offsets(index.sound(t, static_cast<SoundParam>(p)));
+                modulated = modulated || off[p] != nullptr;
+            }
+        }
+        if (!modulated) {
+            if (st.on) { // back to the zone's own values
+                pool_.set_modulation(t, nullptr, 0, 0, 0, false);
+                st.on = false;
+            }
+            continue;
+        }
+        any = true;
+        const SamplerZone& zone = snapshot->zone;
+        if (!st.on || st.done == 0) { // the zone's own values, once per block
+            st.on = true;
+            st.done = 0;
+            st.unit[static_cast<std::size_t>(SoundParam::cutoff)] =
+                mod_to_unit(sound_cutoff_spec, static_cast<float>(zone.filter.cutoff_hz));
+            st.unit[static_cast<std::size_t>(SoundParam::resonance)] = mod_to_unit(sound_resonance_spec, zone.filter.resonance);
+            st.unit[static_cast<std::size_t>(SoundParam::filter_env)] =
+                mod_to_unit(sound_filter_env_spec, static_cast<float>(zone.filter.env_octaves));
+            st.unit[static_cast<std::size_t>(SoundParam::attack)] =
+                mod_to_unit(sound_time_spec, static_cast<float>(zone.amp.attack_seconds));
+            st.unit[static_cast<std::size_t>(SoundParam::decay)] =
+                mod_to_unit(sound_time_spec, static_cast<float>(zone.amp.decay_seconds));
+            st.unit[static_cast<std::size_t>(SoundParam::sustain)] = mod_to_unit(sound_sustain_spec, zone.amp.sustain_level);
+            st.unit[static_cast<std::size_t>(SoundParam::release)] =
+                mod_to_unit(sound_time_spec, static_cast<float>(zone.amp.release_seconds));
+            st.unit[static_cast<std::size_t>(SoundParam::balance)] = mod_to_unit(sound_balance_spec, zone.balance);
+            st.b_offset = std::clamp(zone.b_offset_semitones, -SamplerZone::max_b_offset, SamplerZone::max_b_offset);
+            st.unit[static_cast<std::size_t>(SoundParam::b_offset)] =
+                mod_to_unit(sound_b_offset_spec, static_cast<float>(st.b_offset));
+            st.envelope = AmpEnvelope::times(zone.amp, sample_rate_);
+            st.filter = VoiceFilter::targets(zone.filter, sample_rate_);
+            st.balance = balance_gains(zone);
+        }
+        ZoneModFrame* frames = sound_mod_frames_.data() + t * sound_mod_stride_;
+        for (std::uint32_t k = st.done; k < upto; ++k) {
+            // A parameter's value in sub-block k (units); `moved` when it differs from the zone's.
+            bool moved = false;
+            const auto value = [&](SoundParam p, double base) noexcept {
+                const auto i = static_cast<std::size_t>(p);
+                if (off[i] == nullptr || off[i][k] == 0.0f) {
+                    return base; // as it is: bit-identical
+                }
+                moved = true;
+                return static_cast<double>(
+                    mod_from_unit(sound_param_spec(p), std::clamp(st.unit[i] + off[i][k], 0.0f, 1.0f)));
+            };
+            ZoneModFrame& f = frames[k];
+            AmpEnvelopeSettings amp = zone.amp;
+            amp.attack_seconds = value(SoundParam::attack, amp.attack_seconds);
+            amp.decay_seconds = value(SoundParam::decay, amp.decay_seconds);
+            amp.sustain_level = static_cast<float>(value(SoundParam::sustain, amp.sustain_level));
+            amp.release_seconds = value(SoundParam::release, amp.release_seconds);
+            f.envelope = moved ? AmpEnvelope::times(amp, sample_rate_) : st.envelope;
+            moved = false;
+            FilterSettings filter = zone.filter;
+            filter.cutoff_hz = value(SoundParam::cutoff, filter.cutoff_hz);
+            filter.resonance = static_cast<float>(value(SoundParam::resonance, filter.resonance));
+            filter.env_octaves = value(SoundParam::filter_env, filter.env_octaves);
+            f.filter = moved ? VoiceFilter::targets(filter, sample_rate_) : st.filter;
+            moved = false;
+            const double balance = value(SoundParam::balance, zone.balance);
+            f.balance = moved ? balance_gains(static_cast<float>(balance), zone.sample != nullptr, zone.b.sample != nullptr)
+                              : st.balance;
+            moved = false;
+            const double b_offset = value(SoundParam::b_offset, st.b_offset);
+            f.b_offset = moved ? std::clamp(static_cast<int>(std::lround(b_offset)), -SamplerZone::max_b_offset,
+                                            SamplerZone::max_b_offset)
+                               : st.b_offset;
+        }
+        st.done = std::max(st.done, upto);
+        if (st.done > 0) {
+            pool_.set_modulation(t, frames, st.done, sample_time_, mod_sub_block,
+                                 off[static_cast<std::size_t>(SoundParam::b_offset)] != nullptr);
+        }
+    }
+    sound_mod_any_ = any;
 }
 
 bool Engine::mix_track_modulated(std::size_t t, float* left, float* right, std::uint32_t frames, bool to_cue,

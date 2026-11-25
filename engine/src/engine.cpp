@@ -1305,6 +1305,7 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
     // MODULATION (issue #108): this block's sub-blocks, SEL resolved to the
     // selected track; evaluated as the frames are reached (mod_.advance).
     mod_.begin_block(frames, selected_track_.load(std::memory_order_relaxed));
+    sound_mod_begin_block(); // issue #114
 
     clock_->begin_block(frames);
     // Issue #109: synced LFOs and GRID ENVs follow the grid. Always, so a
@@ -1384,6 +1385,7 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
             bus_rights[t] = bus(t, 1) + pos;
         }
         mod_.advance(end); // the sub-blocks this stretch reaches (issue #108)
+        sound_mod_update(); // issue #114: the voices read them as they render
         pool_.render(bus_lefts, bus_rights, end - pos, now);
         for (const std::int64_t t : pool_.finished()) {
             --posted_voice_count_;

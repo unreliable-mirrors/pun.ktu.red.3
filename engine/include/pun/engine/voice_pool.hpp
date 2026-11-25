@@ -130,6 +130,22 @@
 // (declick_frames()) instead of being cut; a note on takes a slot that is not
 // ringing out if there is one.
 //
+// Sound modulation (issue #114, ADR 0135, 0142): a zone may be given its
+// effective values for each 32-frame sub-block of the engine block
+// (set_modulation, ZoneModFrame: the envelope's times, the filter's targets,
+// the A/B balance, B's offset), worked out by the engine once per track, not
+// per voice. A slot of a modulated zone renders sub-block by sub-block, with
+// the zone's values set to that sub-block's first: the envelopes retime
+// (A, D and R read live: a stage in progress keeps its phase and level and
+// runs the rest at the new time, never cut to under 1 ms; the sustain
+// glides), the filter reads them at each of its chunks and glides as it
+// does, and the balance glides per frame. A note that starts in a modulated
+// zone takes its sub-block's values at its first frame (its envelope and
+// filter start again from silence there, its balance without a glide). B's
+// offset is read at the note on, from the last sub-block worked out (the
+// note's own one, or the one before when the note starts a sub-block). A
+// zone that is not modulated renders exactly as before.
+//
 // Voice stealing, when note_on finds no free voice:
 //   1. if any voice is released (in its release ramp), the quietest of them
 //      (envelope level x velocity; ties go to the oldest);
@@ -190,6 +206,14 @@
 namespace pun::engine {
 
 struct PitchSet;
+
+// A zone's effective sound values in one sub-block (issue #114).
+struct ZoneModFrame {
+    AmpEnvelopeTimes envelope;
+    FilterTargets filter;
+    BalanceGains balance;
+    int b_offset = 0; // semitones, -24..+24
+};
 
 // Where a note's sound comes from (see the top of this file).
 enum class KeySource : std::uint8_t {
@@ -374,12 +398,18 @@ public:
     void set_balance(std::size_t z, const SamplerZone& zone) noexcept { set_balance(z, balance_gains(zone)); }
     void set_balance(std::size_t z, BalanceGains gains) noexcept
     {
-        zones_[z].mix_target[0] = gains.a;
-        zones_[z].mix_target[1] = gains.b;
+        Zone& zone = zones_[z];
+        zone.base_mix[0] = gains.a;
+        zone.base_mix[1] = gains.b;
+        if (zone.mod == nullptr) {
+            zone.mix_target[0] = gains.a;
+            zone.mix_target[1] = gains.b;
+        }
     }
+    // The balance as last set (not modulated).
     [[nodiscard]] BalanceGains balance(std::size_t z = 0) const noexcept
     {
-        return {zones_[z].mix_target[0], zones_[z].mix_target[1]};
+        return {zones_[z].base_mix[0], zones_[z].base_mix[1]};
     }
 
     // Audio thread (issue #18). Sets the amp envelope (zone.amp) every
@@ -401,6 +431,18 @@ public:
     void set_filter(std::size_t z, const SamplerZone& zone) noexcept { set_filter(z, zone.filter); }
     void set_filter(std::size_t z, const FilterSettings& filter) noexcept;
     [[nodiscard]] const FilterTargets& filter(std::size_t z = 0) const noexcept { return zones_[z].filter_targets; }
+
+    // Audio thread (issue #114, see the top of this file): zone z's values
+    // for this block, frames[k] for the sub-block of `sub_block` frames that
+    // starts at engine sample time block_start + k * sub_block, k < count
+    // (count >= 1; a render past them reads the last). The engine calls it
+    // before each render with the sub-blocks worked out so far; the frames
+    // must stay valid until the next call. `b_offset`: B's offset is
+    // modulated (else a note on takes the zone's). nullptr: not modulated,
+    // back to the zone's own values.
+    void set_modulation(std::size_t z, const ZoneModFrame* frames, std::uint32_t count, std::int64_t block_start,
+                        std::uint32_t sub_block, bool b_offset) noexcept;
+    [[nodiscard]] bool modulated(std::size_t z) const noexcept { return zones_[z].mod != nullptr; }
 
     // Audio thread. Adds `frames` frames of every sounding voice into
     // left[0..frames) and right[0..frames); `start` is the engine sample
@@ -572,6 +614,7 @@ private:
         PathMode path_mode = PathMode::straight;
         std::uint32_t fade_in_left = 0;
         std::int64_t fade_in_from = 0;
+        bool fresh = false; // layer A: the slot's note was started and not rendered yet (issue #114)
     };
 
     // A key's tape (issue #23): `used` frames off the reel at engine time
@@ -591,12 +634,32 @@ private:
         AmpEnvelopeTimes envelope_times = AmpEnvelope::times(AmpEnvelopeSettings{}, 48000.0);
         FilterSettings filter_settings;                   // the last set_filter() (issue #24)
         FilterTargets filter_targets = VoiceFilter::targets(FilterSettings{}, 48000.0);
+        // Sound modulation (issue #114): mix_target, envelope_times and
+        // filter_targets above are what the voices read: the zone's own
+        // values, or, while `mod` is set, the sub-block's being rendered.
+        float base_mix[2] = {1.0f, 0.0f}; // the last set_balance()
+        const ZoneModFrame* mod = nullptr;
+        std::uint32_t mod_count = 0;
+        std::uint32_t mod_sub_block = 32;
+        std::int64_t mod_start = 0;
+        bool mod_b_offset = false;
         KeyTape keys[128] = {};
         double tape_length = 0.0;      // frames; 0: the tape is off (as of the zone's last note on)
         double rewind_per_frame = 0.0; // tape frames rewound per frame with the key up; 0: at once
         std::atomic<KeyPath*> paths{nullptr}; // RESUME (issue #26): 128 keys x 2 layers; owned
     };
     [[nodiscard]] double tape_used(const Zone& z, const KeyTape& k, std::int64_t now) const noexcept;
+    // Issue #114: zone z's modulated values at engine sample time `at` into
+    // its mix_target, envelope_times and filter_targets; returns the frames
+    // from `at` to the end of that sub-block.
+    std::uint32_t apply_modulation(Zone& z, std::int64_t at) noexcept;
+    // Renders slot s for `frames` frames with its zone's values as they are
+    // (the envelopes retimed, the filter woken): false when it ended (at `ended`).
+    bool render_slot(std::size_t s, const Zone& z, float* left, float* right, std::uint32_t frames,
+                     bool& tape_counted, std::uint32_t& ended) noexcept;
+    // A note just started in a modulated zone: its layers and filter start
+    // again at the zone's values now (nothing has been rendered yet).
+    void restart_fresh(std::size_t s, const Zone& z) noexcept;
     void reset_zone(Zone& z) noexcept;
 
     static constexpr std::uint32_t still_sounding = 0xFFFFFFFFu;

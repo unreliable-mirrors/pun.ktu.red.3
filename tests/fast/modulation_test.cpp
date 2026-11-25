@@ -188,9 +188,9 @@ TEST_CASE("modulation: the registry maps units to 0..1 and back, by curve", "[mo
     CHECK_FALSE(index.valid(channel_address(16, ChannelParam::level)));
     CHECK_FALSE(index.valid(ModAddress{ModDomain::channel, 0, 0, 4}));
     CHECK_FALSE(index.valid(ModAddress{ModDomain::channel, 0, 1, 0}));
-    CHECK_FALSE(index.valid(ModAddress{ModDomain::sound, 0, 0, 0}));
+    CHECK_FALSE(index.valid(ModAddress{ModDomain::track_fx, 0, 0, 0}));
     CHECK_FALSE(index.valid(ModAddress{ModDomain::master, 0, 0, 0}));
-    CHECK(index.size() == 64);
+    CHECK(index.size() == 64 + 16 * 2 * pun::engine::sound_param_count); // the channel, the sound (#114)
     std::vector<bool> seen(index.size(), false);
     for (std::size_t t = 0; t < 16; ++t) {
         for (std::size_t p = 0; p < pun::engine::channel_param_count; ++p) {
@@ -225,7 +225,7 @@ TEST_CASE("modulation: the bank assigns, changes, removes and clears; refused wh
     r.assignment.depth = std::numeric_limits<float>::quiet_NaN();
     CHECK(bank.apply(r, index) == ModResult::invalid);
     r.assignment.depth = 0.5f;
-    r.assignment.target = ModAddress{ModDomain::sound, 0, 0, 0};
+    r.assignment.target = ModAddress{ModDomain::track_fx, 0, 0, 0};
     CHECK(bank.apply(r, index) == ModResult::invalid);
     r.modulator = 16;
     CHECK(bank.apply(r, index) == ModResult::invalid);

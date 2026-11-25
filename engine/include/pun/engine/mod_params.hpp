@@ -15,12 +15,12 @@
 // - db:     linear in dB from min to max, and u = 0 is -inf (min is the
 //           knob's bottom, heard as off: Level and the sends, -60..+6).
 //
-// Domains (ADR 0135). A domain whose layout has 0 parameters is not
-// modulatable yet; later issues fill its layout and its specs in
-// (mod_params.cpp): the sound (#114), MIDI FX and TRACK FX (#115), the
-// track compressor, the returns and the master (#116), the modulators' own
-// settings (#117). Discrete choices, switches and buttons are never
-// modulatable (ADR 0064).
+// Domains (ADR 0135). The channel (#108) and the sound (#114, ADR 0142) are
+// built. A domain whose layout has 0 parameters is not modulatable yet;
+// later issues fill its layout and its specs in (mod_params.cpp): MIDI FX
+// and TRACK FX (#115), the track compressor, the returns and the master
+// (#116), the modulators' own settings (#117). Discrete choices, switches
+// and buttons are never modulatable (ADR 0064).
 //
 // ModParamIndex gives every address of an engine (its track count) a dense
 // index, so the matrix and the processors find a parameter's modulation
@@ -45,6 +45,20 @@ inline constexpr std::size_t mod_domain_count = 8;
 
 enum class ModCurve : std::uint8_t { linear, log, db };
 
+// The sound domain (issue #114): per track; slot 0 is sound A, which holds
+// the zone-wide parameters (one filter, one amp envelope and one A/B balance
+// per note), and slot 1 is sound B, which holds its note offset. Every other
+// pair (A + b_offset, B + the rest) is not modulatable.
+enum class SoundParam : std::uint8_t { cutoff, resonance, filter_env, attack, decay, sustain, release, balance, b_offset };
+inline constexpr std::size_t sound_param_count = 9;
+inline constexpr std::uint8_t sound_slot_a = 0;
+inline constexpr std::uint8_t sound_slot_b = 1;
+// The slot a sound parameter lives in.
+[[nodiscard]] constexpr std::uint8_t sound_param_slot(SoundParam param) noexcept
+{
+    return param == SoundParam::b_offset ? sound_slot_b : sound_slot_a;
+}
+
 // The channel domain: per track, slot 0.
 enum class ChannelParam : std::uint8_t { level, pan, send_a, send_b };
 inline constexpr std::size_t channel_param_count = 4;
@@ -63,6 +77,12 @@ struct ModAddress {
     return {ModDomain::channel, static_cast<std::uint8_t>(track), 0, static_cast<std::uint8_t>(param)};
 }
 
+// A sound parameter of a track, in its slot.
+[[nodiscard]] constexpr ModAddress sound_address(std::size_t track, SoundParam param) noexcept
+{
+    return {ModDomain::sound, static_cast<std::uint8_t>(track), sound_param_slot(param), static_cast<std::uint8_t>(param)};
+}
+
 struct ModParamSpec {
     float min = 0.0f;
     float max = 1.0f;
@@ -74,6 +94,20 @@ struct ModParamSpec {
 inline constexpr ModParamSpec channel_level_spec{-60.0f, 6.0f, ModCurve::db};
 inline constexpr ModParamSpec channel_pan_spec{-1.0f, 1.0f, ModCurve::linear};
 inline constexpr ModParamSpec send_amount_spec{-60.0f, 6.0f, ModCurve::db};
+
+// The sound's specs (issue #114): the SHAPE controls' ranges (ADR 0112).
+// Cutoff and the A / D / R times are log (a time of 0 is below the range:
+// it maps to 0, and any modulation lifts it to at least 1 ms); the rest
+// linear. B offset is rounded to whole semitones where it is read.
+inline constexpr ModParamSpec sound_cutoff_spec{20.0f, 20000.0f, ModCurve::log};
+inline constexpr ModParamSpec sound_resonance_spec{0.0f, 1.0f, ModCurve::linear};
+inline constexpr ModParamSpec sound_filter_env_spec{-10.0f, 10.0f, ModCurve::linear};
+inline constexpr ModParamSpec sound_time_spec{0.001f, 30.0f, ModCurve::log}; // attack, decay, release (s)
+inline constexpr ModParamSpec sound_sustain_spec{0.0f, 1.0f, ModCurve::linear};
+inline constexpr ModParamSpec sound_balance_spec{0.0f, 1.0f, ModCurve::linear};
+inline constexpr ModParamSpec sound_b_offset_spec{-24.0f, 24.0f, ModCurve::linear};
+// A sound parameter's spec.
+[[nodiscard]] const ModParamSpec& sound_param_spec(SoundParam param) noexcept;
 
 // Units to 0..1 (clamped; NaN: 0) and back (u clamped to 0..1). The ends
 // map exactly: to_unit(min) = 0, from_unit(1) = max; for db, anything at or
@@ -106,6 +140,12 @@ public:
     // npos for an address out of range or not modulatable.
     [[nodiscard]] std::size_t index(const ModAddress& address) const noexcept;
     [[nodiscard]] bool valid(const ModAddress& address) const noexcept { return index(address) != npos; }
+    // The sound domain directly (track < track_count), in the param's slot.
+    [[nodiscard]] std::size_t sound(std::size_t track, SoundParam param) const noexcept
+    {
+        return offset_[static_cast<std::size_t>(ModDomain::sound)] +
+               (track * 2 + sound_param_slot(param)) * sound_param_count + static_cast<std::size_t>(param);
+    }
     // The channel domain directly (track < track_count).
     [[nodiscard]] std::size_t channel(std::size_t track, ChannelParam param) const noexcept
     {

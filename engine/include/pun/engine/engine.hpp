@@ -2141,6 +2141,26 @@ private:
     void prepare_modulation(double sample_rate, std::uint32_t max_block_size);
     void mod_command(std::uint32_t serial) noexcept;
     void mod_end_block() noexcept;
+    // Sound targets (issue #114; engine_mod.cpp): each modulated track's
+    // effective envelope, filter, balance and B offset per sub-block, worked
+    // out once per track (not per voice) as the sub-blocks are evaluated,
+    // and handed to its zone in the voice pool (VoicePool::set_modulation).
+    struct SoundModTrack {
+        float unit[sound_param_count]{}; // the zone's values in 0..1, this block
+        AmpEnvelopeTimes envelope;       // the zone's own, this block
+        FilterTargets filter;
+        BalanceGains balance;
+        int b_offset = 0;
+        std::uint32_t done = 0; // sub-blocks worked out in this block
+        bool on = false;        // the pool has this track's frames
+    };
+    std::vector<SoundModTrack> sound_mod_;
+    std::vector<ZoneModFrame> sound_mod_frames_; // track_count_ x sound_mod_stride_
+    std::size_t sound_mod_stride_ = 0;
+    bool sound_mod_any_ = false; // a track is on
+    void sound_mod_begin_block() noexcept;
+    // After each mod_.advance(): the newly evaluated sub-blocks to the pool.
+    void sound_mod_update() noexcept;
     // Audio thread, in mix_tracks: track t's channel and sends under
     // modulation, sub-block by sub-block (false: not modulated, the block
     // goes as one).

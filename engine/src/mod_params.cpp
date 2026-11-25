@@ -51,12 +51,28 @@ float mod_from_unit(const ModParamSpec& spec, float unit) noexcept
     return spec.min;
 }
 
+const ModParamSpec& sound_param_spec(SoundParam param) noexcept
+{
+    switch (param) {
+    case SoundParam::cutoff: return sound_cutoff_spec;
+    case SoundParam::resonance: return sound_resonance_spec;
+    case SoundParam::filter_env: return sound_filter_env_spec;
+    case SoundParam::attack:
+    case SoundParam::decay:
+    case SoundParam::release: return sound_time_spec;
+    case SoundParam::sustain: return sound_sustain_spec;
+    case SoundParam::balance: return sound_balance_spec;
+    case SoundParam::b_offset: return sound_b_offset_spec;
+    }
+    return sound_sustain_spec;
+}
+
 ModDomainLayout mod_domain_layout(ModDomain domain) noexcept
 {
     switch (domain) {
     case ModDomain::channel: return {true, 1, static_cast<std::uint8_t>(channel_param_count)};
+    case ModDomain::sound: return {true, 2, static_cast<std::uint8_t>(sound_param_count)}; // A, B (issue #114)
     // Not modulatable yet (ADR 0135's order of work): later issues fill these in.
-    case ModDomain::sound: return {true, 0, 0};
     case ModDomain::midi_fx: return {true, 0, 0};
     case ModDomain::track_fx: return {true, 0, 0};
     case ModDomain::track_comp: return {true, 0, 0};
@@ -81,6 +97,14 @@ const ModParamSpec* mod_param_spec(const ModAddress& address) noexcept
         case ChannelParam::send_b: return &send_amount_spec;
         }
         return nullptr;
+    case ModDomain::sound:
+        if (address.param >= sound_param_count) {
+            return nullptr;
+        }
+        if (address.slot != sound_param_slot(static_cast<SoundParam>(address.param))) {
+            return nullptr; // the zone's parameters at A, B offset at B
+        }
+        return &sound_param_spec(static_cast<SoundParam>(address.param));
     default: return nullptr;
     }
 }

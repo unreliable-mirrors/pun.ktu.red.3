@@ -62,6 +62,11 @@ void VoicePool::reset_zone(Zone& z) noexcept
     }
     z.mix_target[0] = 1.0f;
     z.mix_target[1] = 0.0f;
+    z.base_mix[0] = 1.0f;
+    z.base_mix[1] = 0.0f;
+    z.mod = nullptr;
+    z.mod_count = 0;
+    z.mod_b_offset = false;
     z.envelope_settings = AmpEnvelopeSettings{};
     z.envelope_times = AmpEnvelope::times(z.envelope_settings, sample_rate_);
     z.filter_settings = FilterSettings{};
@@ -203,7 +208,11 @@ KeySource VoicePool::note_on(std::size_t zi, const SamplerZone& zone, bool may_p
     // B at the key + its offset (ADR 0028), from its own root (ADR 0029).
     // A takes a live shifter first; B gets one if another is free.
     Pick b;
-    const int offset = std::clamp(zone.b_offset_semitones, -SamplerZone::max_b_offset, SamplerZone::max_b_offset);
+    // Issue #114: a modulated offset, as last worked out.
+    const Zone& zm = zones_[zi];
+    const int offset = zm.mod_b_offset ? zm.mod[zm.mod_count - 1].b_offset
+                                       : std::clamp(zone.b_offset_semitones, -SamplerZone::max_b_offset,
+                                                    SamplerZone::max_b_offset);
     const int b_note = static_cast<int>(note) + offset;
     if (sound_b.sample != nullptr && b_note >= 0 && b_note <= 127) {
         b = pick(sound_b, owner, pitches_b, static_cast<std::uint8_t>(b_note), may_play_uncached,
@@ -286,6 +295,7 @@ KeySource VoicePool::note_on(std::size_t zi, const SamplerZone& zone, bool may_p
                 victim.shifter = nullptr;
                 fading.tape_fade = 0; // it fades out anyway
                 fading.path = nullptr;
+                fading.fresh = false; // it fades out as it is (issue #114)
                 if (!fading.envelope.idle()) {
                     fading.envelope.fade(declick_frames_);
                 }
@@ -346,6 +356,7 @@ KeySource VoicePool::note_on(std::size_t zi, const SamplerZone& zone, bool may_p
     filters_[slot].start(z.filter_targets, filter_level(slot));
     filter_stereo_[slot] = (sounds(a.source) && a.sample->channel_count() == 2) ||
                            (sounds(b.source) && b.sample->channel_count() == 2);
+    slots_array_[slot].fresh = true; // issue #114: a modulated zone starts it again at its sub-block's values
     if (slot_idle(slot)) { // e.g. attack 0, decay 0, sustain 0: nothing to play
         return a.source;
     }
@@ -669,6 +680,61 @@ void VoicePool::set_filter(std::size_t zi, const FilterSettings& filter) noexcep
     }
     z.filter_settings = filter;
     z.filter_targets = VoiceFilter::targets(filter, sample_rate_); // the slots glide to it from their next chunk
+}
+
+void VoicePool::set_modulation(std::size_t zi, const ZoneModFrame* frames, std::uint32_t count,
+                               std::int64_t block_start, std::uint32_t sub_block, bool b_offset) noexcept
+{
+    if (zi >= zone_count_) {
+        return;
+    }
+    Zone& z = zones_[zi];
+    if (frames == nullptr || count == 0 || sub_block == 0) {
+        if (z.mod != nullptr) { // back to the zone's own values
+            z.mod = nullptr;
+            z.mod_count = 0;
+            z.mod_b_offset = false;
+            z.mix_target[0] = z.base_mix[0];
+            z.mix_target[1] = z.base_mix[1];
+            z.envelope_times = AmpEnvelope::times(z.envelope_settings, sample_rate_);
+            z.filter_targets = VoiceFilter::targets(z.filter_settings, sample_rate_);
+        }
+        return;
+    }
+    z.mod = frames;
+    z.mod_count = count;
+    z.mod_start = block_start;
+    z.mod_sub_block = sub_block;
+    z.mod_b_offset = b_offset;
+}
+
+std::uint32_t VoicePool::apply_modulation(Zone& z, std::int64_t at) noexcept
+{
+    const std::int64_t rel = at > z.mod_start ? at - z.mod_start : 0;
+    const auto sub = static_cast<std::int64_t>(z.mod_sub_block);
+    const auto k = static_cast<std::uint32_t>(std::min<std::int64_t>(rel / sub, z.mod_count - 1));
+    const ZoneModFrame& f = z.mod[k];
+    z.mix_target[0] = f.balance.a;
+    z.mix_target[1] = f.balance.b;
+    z.envelope_times = f.envelope;
+    z.filter_targets = f.filter;
+    return static_cast<std::uint32_t>(sub - rel % sub);
+}
+
+void VoicePool::restart_fresh(std::size_t s, const Zone& z) noexcept
+{
+    for (Voice* layers : {slots_array_.get(), b_array_.get()}) {
+        Voice& v = layers[s];
+        if (!v.envelope.held()) { // not started, or already let go at its first frame: as it is
+            continue;
+        }
+        v.envelope.start(z.envelope_times);
+        v.mix = z.mix_target[v.layer];
+        if (v.envelope.idle()) {
+            free_slot(v);
+        }
+    }
+    filters_[s].start(z.filter_targets, filter_level(s));
 }
 
 void VoicePool::set_direction(std::size_t zi, PlayDirection direction) noexcept
@@ -1607,6 +1673,25 @@ bool VoicePool::render_filtered(std::size_t s, float* left, float* right, std::u
     return true;
 }
 
+bool VoicePool::render_slot(std::size_t s, const Zone& z, float* left, float* right, std::uint32_t frames,
+                            bool& tape_counted, std::uint32_t& ended) noexcept
+{
+    Voice& a = slots_array_[s];
+    Voice& b = b_array_[s];
+    if (!a.envelope.idle()) {
+        a.envelope.retime(z.envelope_times);
+    }
+    if (!b.envelope.idle()) {
+        b.envelope.retime(z.envelope_times);
+    }
+    VoiceFilter& filter = filters_[s];
+    if (z.filter_targets.on && !filter.active()) { // turned on under the note: wakes from the input
+        filter.wake(z.filter_targets, filter_level(s));
+    }
+    return filter.active() ? render_filtered(s, left, right, frames, tape_counted, ended)
+                           : render_pair(s, left, right, frames, tape_counted, ended);
+}
+
 void VoicePool::render(float* left, float* right, std::uint32_t frames, std::int64_t start) noexcept
 {
     for (std::size_t z = 0; z < zone_count_; ++z) {
@@ -1640,21 +1725,31 @@ void VoicePool::render(float* const* lefts, float* const* rights, std::uint32_t 
         zone_touched_[zi] = true;
         // The pair ends with its last layer (issue #17). Both layers of a
         // note reach its tape's end at the same frame, so in the same block.
-        const Zone& z = zones_[a.zone]; // both layers are in the slot's zone (issue #29)
-        if (a_on) {
-            a.envelope.retime(z.envelope_times);
-        }
-        if (b_on) {
-            b.envelope.retime(z.envelope_times);
-        }
+        Zone& z = zones_[a.zone]; // both layers are in the slot's zone (issue #29)
         bool tape_counted = false;
         std::uint32_t ended = 0;
-        VoiceFilter& filter = filters_[s];
-        if (z.filter_targets.on && !filter.active()) { // turned on under the note: wakes from the input
-            filter.wake(z.filter_targets, filter_level(s));
+        bool sounding = true;
+        if (z.mod == nullptr) {
+            sounding = render_slot(s, z, left, right, frames, tape_counted, ended);
+        } else { // issue #114: sub-block by sub-block, at each one's values
+            std::uint32_t done = 0;
+            while (done < frames) {
+                const std::uint32_t n = std::min(frames - done, apply_modulation(z, start + done));
+                if (a.fresh) {
+                    restart_fresh(s, z);
+                    a.fresh = false;
+                }
+                std::uint32_t e = 0;
+                if (!render_slot(s, z, left + done, right + done, n, tape_counted, e)) {
+                    sounding = false;
+                    ended = done + e;
+                    break;
+                }
+                done += n;
+            }
         }
-        const bool sounding = filter.active() ? render_filtered(s, left, right, frames, tape_counted, ended)
-                                              : render_pair(s, left, right, frames, tape_counted, ended);
+        a.fresh = false;
+        VoiceFilter& filter = filters_[s];
         if (!sounding) { // the filter rings out from the note's end
             filter.begin_tail(declick_frames_);
             render_tail(s, left + ended, right + ended, frames - ended);

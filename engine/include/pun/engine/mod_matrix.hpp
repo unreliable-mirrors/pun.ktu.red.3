@@ -359,6 +359,8 @@ public:
     // Any target modulated in this block (else offsets() is nullptr for all).
     [[nodiscard]] bool any_target() const noexcept { return slot_count_ > 0; }
     [[nodiscard]] std::uint32_t sub_blocks() const noexcept { return sub_count_; }
+    // The sub-blocks of this block evaluated so far (issue #114).
+    [[nodiscard]] std::uint32_t evaluated() const noexcept { return evaluated_; }
     // The modulator's output (0..1) in the last evaluated sub-block.
     [[nodiscard]] float output(std::size_t m) const noexcept { return state_[m].out; }
     // A STEP modulator's playing step (0..count-1) in the last evaluated
