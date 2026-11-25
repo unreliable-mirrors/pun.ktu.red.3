@@ -1,5 +1,7 @@
 #include <pun/engine/master_limiter.hpp>
 
+#include <pun/engine/mod_params.hpp>
+
 #include <algorithm>
 #include <cmath>
 
@@ -241,9 +243,17 @@ void MasterLimiter::switch_to(const Config& c) noexcept
     latency_.store(c.on ? c.look + (c.tp ? tp_half_frames : 0u) : 0u, std::memory_order_relaxed);
 }
 
-void MasterLimiter::pick_up() noexcept
+void MasterLimiter::pick_up(const float* mod) noexcept
 {
-    const float ceiling_db = params_[index(LimitParam::ceiling)].load(std::memory_order_relaxed);
+    // Issue #116: Ceiling and Release under modulation (the base where a sum is 0).
+    float ceiling_db = params_[index(LimitParam::ceiling)].load(std::memory_order_relaxed);
+    float release_ms = params_[index(LimitParam::release)].load(std::memory_order_relaxed);
+    if (mod != nullptr) {
+        const std::size_t ci = index(LimitParam::ceiling);
+        const std::size_t ri = index(LimitParam::release);
+        ceiling_db = mod_effective(*limit_mod_spec(ci), ceiling_db, mod[ci]);
+        release_ms = mod_effective(*limit_mod_spec(ri), release_ms, mod[ri]);
+    }
     if (ceiling_db != seen_ceiling_db_) {
         seen_ceiling_db_ = ceiling_db;
         const float c = db_to_gain(ceiling_db);
@@ -256,7 +266,6 @@ void MasterLimiter::pick_up() noexcept
         }
         ceiling_ = c;
     }
-    const float release_ms = params_[index(LimitParam::release)].load(std::memory_order_relaxed);
     if (release_ms != seen_release_ms_) {
         seen_release_ms_ = release_ms;
         release_coef_ = std::exp(-1.0 / (static_cast<double>(release_ms) * 0.001 * rate_));
@@ -275,9 +284,9 @@ void MasterLimiter::reset() noexcept
     }
 }
 
-void MasterLimiter::process(float* left, float* right, std::uint32_t frames) noexcept
+void MasterLimiter::process(float* left, float* right, std::uint32_t frames, const float* mod) noexcept
 {
-    pick_up();
+    pick_up(mod);
     std::uint32_t done = 0;
     while (done < frames) {
         std::uint32_t n = frames - done;

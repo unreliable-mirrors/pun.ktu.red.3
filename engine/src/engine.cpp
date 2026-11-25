@@ -1442,7 +1442,11 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
         }
         // The track compressor (issue #47), after the chain, in place; the
         // PRE sends tap the bus after it (mix_tracks). OFF: not run (bit-exact).
-        comps_[t].process(bus(t, 0), bus(t, 1), frames, bus_used_[t] != 0);
+        // Issue #116: modulated, sub-block by sub-block.
+        if (!comp_modulated(comps_[t], mod_.index().track_comp(t, 0), bus(t, 0), bus(t, 1), frames,
+                            bus_used_[t] != 0)) {
+            comps_[t].process(bus(t, 0), bus(t, 1), frames, bus_used_[t] != 0);
+        }
     }
     if (hush_ != Hush::none) { // PANIC HOLD (issue #53): before the sends, MAIN and CUE
         hush_buses(frames);
@@ -1604,7 +1608,8 @@ void Engine::mix_tracks(float* left, float* right, float gain, std::uint32_t fra
     // POST taps it. A send at -inf (or cut, settled) is not run.
     // MODULATION (issue #108): a track whose Level, Pan or a send is
     // modulated goes sub-block by sub-block (mix_track_modulated); the
-    // others, and every track without modulation, as one stretch.
+    // others, and every track without modulation, as one stretch. The
+    // returns' DELAY / REVERB and Levels likewise (issue #116).
     unsigned returns_written = 0;
     const bool modulated = mod_.any_target();
     for (std::size_t t = 0; t < track_count_; ++t) {
@@ -1631,22 +1636,34 @@ void Engine::mix_tracks(float* left, float* right, float gain, std::uint32_t fra
         if ((returns_written >> r) & 1u) {
             return_used_[r] = 1;
         }
-        if (r == 0 && return_delay_.process(return_left_[r], return_right_[r], frames, return_used_[r] != 0, time,
-                                            playing)) {
+        // Issue #116: the DELAY / REVERB and the Return level, modulated,
+        // sub-block by sub-block.
+        bool fx_used = false;
+        if (modulated && return_fx_modulated(r, frames, return_used_[r] != 0, time, playing, fx_used)) {
+            if (fx_used) {
+                return_used_[r] = 1;
+            }
+        } else if (r == 0 && return_delay_.process(return_left_[r], return_right_[r], frames, return_used_[r] != 0,
+                                                   time, playing)) {
+            return_used_[r] = 1;
+        } else if (r == 1 &&
+                   return_reverb_.process(return_left_[r], return_right_[r], frames, return_used_[r] != 0, playing)) {
             return_used_[r] = 1;
         }
-        if (r == 1 && return_reverb_.process(return_left_[r], return_right_[r], frames, return_used_[r] != 0, playing)) {
-            return_used_[r] = 1;
+        const bool used = return_used_[r] != 0;
+        if (!(modulated && return_level_modulated(r, left, right, frames, used))) {
+            TrackChannel& rc = returns_[r];
+            rc.begin_block();
+            if (used) {
+                rc.mix_into(return_left_[r], return_right_[r], left, right, frames);
+            } else {
+                rc.skip(frames);
+            }
         }
-        TrackChannel& rc = returns_[r];
-        rc.begin_block();
-        if (return_used_[r] != 0) {
-            rc.mix_into(return_left_[r], return_right_[r], left, right, frames);
+        if (used) {
             std::fill_n(return_left_[r], frames, 0.0f);
             std::fill_n(return_right_[r], frames, 0.0f);
             return_used_[r] = 0;
-        } else {
-            rc.skip(frames);
         }
     }
 
@@ -1661,7 +1678,10 @@ void Engine::mix_tracks(float* left, float* right, float gain, std::uint32_t fra
 void Engine::master(float* left, float* right, std::uint32_t frames) noexcept
 {
     // The fixed COMP ▸ LIMIT (ADR 0066), each in place; OFF: not run.
-    master_comp_.process(left, right, frames, true);
+    // Issue #116: COMP, LIMIT and the fader modulated, sub-block by sub-block.
+    if (!comp_modulated(master_comp_, mod_.index().master(master_comp_slot, 0), left, right, frames, true)) {
+        master_comp_.process(left, right, frames, true);
+    }
     // CLICK on MAIN (issue #78): before LIMIT, which keeps it from clipping
     // and delays it with the music.
     if (click_used_ && !click_to_cue()) {
@@ -1671,7 +1691,9 @@ void Engine::master(float* left, float* right, std::uint32_t frames) noexcept
             right[i] += c[i];
         }
     }
-    limiter_.process(left, right, frames);
+    if (!limiter_modulated(left, right, frames)) {
+        limiter_.process(left, right, frames);
+    }
     // AUDITION on MAIN (issue #105): at unity after LIMIT (heard as the sound
     // is, not delayed by the lookahead), before the master fader.
     if (audition_used_ && !cue_now_) {
@@ -1695,8 +1717,10 @@ void Engine::master(float* left, float* right, std::uint32_t frames) noexcept
     const float window_r = m.right;
     m.left = 0.0f;
     m.right = 0.0f;
-    master_fader_.begin_block();
-    master_fader_.apply(left, right, frames);
+    if (!master_fader_modulated(left, right, frames)) {
+        master_fader_.begin_block();
+        master_fader_.apply(left, right, frames);
+    }
     // CLIP: a sample of this block over 0 dBFS latches it.
     if ((m.left > 1.0f || m.right > 1.0f) && !clip_.load(std::memory_order_relaxed)) {
         clip_.store(true, std::memory_order_relaxed);

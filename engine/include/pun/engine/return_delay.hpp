@@ -141,9 +141,14 @@ public:
     // Audio thread: one block of the return bus, in place. `has_input`: the
     // bus has sound (else it holds silence). `time`: the grid over the
     // block. `playing`: the transport (Tail on Stop acts on its fall).
+    // `mod` (issue #116, ADR 0144): null, or this call's modulation sums by
+    // DelayParam (0..1 space, mod_params.hpp delay_mod_spec; 0 for the
+    // choices): the continuous parameters are picked up as their effective
+    // values, through the same glides and ramps. The engine calls it once per
+    // 32-frame sub-block while they move.
     // True if the bus may hold sound afterwards (the engine mixes it).
     bool process(float* left, float* right, std::uint32_t frames, bool has_input, const EffectTime& time,
-                 bool playing) noexcept;
+                 bool playing, const float* mod = nullptr) noexcept;
 
     // Audio thread (PANIC HOLD, issue #53): from the next process(), the
     // output fades out over 10 ms with the loop cut (as Tail on Stop off),
@@ -163,7 +168,7 @@ private:
         float ic2 = 0.0f;
     };
 
-    void pick_up(const EffectTime& time) noexcept;
+    void pick_up(const EffectTime& time, const float* mod) noexcept;
     void forget() noexcept; // O(1): reads before the head are silence; filters cleared
     [[nodiscard]] float tap(std::int64_t index, int side) const noexcept;
     [[nodiscard]] float read(double position, int side) const noexcept;

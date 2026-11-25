@@ -146,8 +146,12 @@ public:
     // Audio thread: one block of the return bus, in place. `has_input`: the
     // bus has sound (else it holds silence). `playing`: the transport (Tail
     // on Stop acts on its fall). True if the bus may hold sound afterwards
-    // (the engine mixes it).
-    bool process(float* left, float* right, std::uint32_t frames, bool has_input, bool playing) noexcept;
+    // (the engine mixes it). `mod` (issue #116, ADR 0144): null, or this
+    // call's modulation sums by ReverbParam (0..1 space, reverb_mod_spec; 0
+    // for the switches), picked up as the effective values through the same
+    // glides; once per 32-frame sub-block while they move.
+    bool process(float* left, float* right, std::uint32_t frames, bool has_input, bool playing,
+                 const float* mod = nullptr) noexcept;
 
     // Audio thread (PANIC HOLD, issue #53): from the next process(), the
     // output fades out over 10 ms with the loop cut (as Tail on Stop off),
@@ -169,7 +173,7 @@ public:
     static void line_lengths(double size, double sample_rate, std::array<std::uint32_t, line_count>& out) noexcept;
 
 private:
-    void pick_up() noexcept;
+    void pick_up(const float* mod = nullptr) noexcept;
     // The loop gains for the lines' lengths now: at once, or ramped
     // linearly over the coming `ramp` frames (0: at once).
     void update_gains(std::uint32_t ramp) noexcept;

@@ -1,5 +1,7 @@
 #include <pun/engine/return_delay.hpp>
 
+#include <pun/engine/mod_params.hpp>
+
 #include <algorithm>
 #include <cmath>
 
@@ -148,9 +150,14 @@ void ReturnDelay::forget() noexcept
     primed_ = false;
 }
 
-void ReturnDelay::pick_up(const EffectTime& time) noexcept
+void ReturnDelay::pick_up(const EffectTime& time, const float* mod) noexcept
 {
-    const auto get = [this](DelayParam p) { return params_[index(p)].load(std::memory_order_relaxed); };
+    // Issue #116: the effective values under modulation (the base where a sum is 0).
+    const auto get = [this, mod](DelayParam p) {
+        const float v = params_[index(p)].load(std::memory_order_relaxed);
+        const ModParamSpec* spec = mod != nullptr ? delay_mod_spec(index(p)) : nullptr;
+        return spec != nullptr ? mod_effective(*spec, v, mod[index(p)]) : v;
+    };
     double frames = 0.0;
     if (get(DelayParam::time_mode) >= 0.5f) {
         frames = static_cast<double>(get(DelayParam::free_ms)) * 0.001 * rate_;
@@ -226,12 +233,12 @@ float ReturnDelay::read(double position, int side) const noexcept
 }
 
 bool ReturnDelay::process(float* left, float* right, std::uint32_t frames, bool has_input, const EffectTime& time,
-                          bool playing) noexcept
+                          bool playing, const float* mod) noexcept
 {
     const bool stopped_now = was_playing_ && !playing;
     was_playing_ = playing;
     wet_.go(on() ? 1.0f : 0.0f, ramp_frames_);
-    pick_up(time);
+    pick_up(time, mod);
 
     if (wet_.settled() && wet_.value == 0.0f) {
         // OFF: not run; the return passes as it is. Back on, it starts clean.

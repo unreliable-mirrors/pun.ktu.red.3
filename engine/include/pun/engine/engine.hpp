@@ -2174,6 +2174,23 @@ private:
     void midi_fx_mod_begin_block() noexcept;
     std::vector<std::int32_t> midi_mod_sub_; // per track: the sub-block its chain has, this block (-1: none)
     bool midi_mod_any_ = false;              // a chain is modulated
+    // The track compressor, the returns and the master (issue #116, ADR 0144;
+    // engine_mod.cpp). Each runs its processor once per 32-frame sub-block
+    // with that sub-block's sums when one of its sums moves in this block
+    // (false: not modulated, or every sum 0: the caller runs the block as
+    // one, bit-identical).
+    // A compressor (a track's, `first` = index.track_comp(t, 0); the
+    // master's, index.master(master_comp_slot, 0)).
+    bool comp_modulated(TrackCompressor& comp, std::size_t first, float* left, float* right, std::uint32_t frames,
+                        bool has_input) noexcept;
+    // Return r's DELAY (r 0) or REVERB (r 1), in place on its bus; `used`
+    // as their process() (or-ed over the sub-blocks).
+    bool return_fx_modulated(std::size_t r, std::uint32_t frames, bool has_input, const EffectTime& time,
+                             bool playing, bool& used) noexcept;
+    // Return r's Level: its bus into MAIN (used) or skipped.
+    bool return_level_modulated(std::size_t r, float* left, float* right, std::uint32_t frames, bool used) noexcept;
+    bool limiter_modulated(float* left, float* right, std::uint32_t frames) noexcept;
+    bool master_fader_modulated(float* left, float* right, std::uint32_t frames) noexcept;
     // Audio thread, in mix_tracks: track t's channel and sends under
     // modulation, sub-block by sub-block (false: not modulated, the block
     // goes as one).

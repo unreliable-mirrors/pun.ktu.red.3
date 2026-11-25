@@ -121,7 +121,12 @@ public:
     void prepare(double sample_rate);
 
     // Audio thread: one block of MAIN, in place.
-    void process(float* left, float* right, std::uint32_t frames) noexcept;
+    // `mod` (issue #116, ADR 0144): null, or this call's modulation sums by
+    // LimitParam (0..1 space, limit_mod_spec): Ceiling and Release picked up
+    // as their effective values, at once as a knob move; Lookahead is not
+    // modulated, so the latency never changes with it. The engine calls it
+    // once per 32-frame sub-block while they move.
+    void process(float* left, float* right, std::uint32_t frames, const float* mod = nullptr) noexcept;
 
     // Audio thread (and tests).
     [[nodiscard]] bool running() const noexcept { return cfg_.on || phase_ != Phase::steady; }
@@ -149,7 +154,7 @@ private:
     [[nodiscard]] Config wanted() const noexcept;
     void switch_to(const Config& c) noexcept;
     void run(float* left, float* right, std::uint32_t frames) noexcept;
-    void pick_up() noexcept;
+    void pick_up(const float* mod) noexcept;
 
     std::atomic<bool> on_{true};
     std::atomic<bool> tp_{true};

@@ -122,7 +122,13 @@ public:
 
     // Audio thread: one block of the bus, in place. `has_input`: the bus
     // has sound this block (else it holds silence and is not touched).
-    void process(float* left, float* right, std::uint32_t frames, bool has_input) noexcept;
+    // `mod` (issue #116, ADR 0144): null, or this call's modulation sums by
+    // CompParam (0..1 space, mod_params.hpp comp_mod_spec): the parameters
+    // are picked up as their effective values, through the same smoothing
+    // (Thresh, Ratio, Knee and Makeup ramp, Attack and Release at once).
+    // The engine calls it once per 32-frame sub-block while they move.
+    void process(float* left, float* right, std::uint32_t frames, bool has_input,
+                 const float* mod = nullptr) noexcept;
 
     // Audio thread (and tests): processed this block (ON, or fading out).
     [[nodiscard]] bool running() const noexcept { return running_; }
@@ -141,11 +147,14 @@ public:
 
 private:
     void pick_up() noexcept;
+    [[nodiscard]] float effective(std::size_t i) const noexcept; // the base, plus mod_
     [[nodiscard]] float makeup_target() const noexcept;
 
     std::atomic<bool> on_{false};
     std::atomic<bool> auto_{false};
     std::array<std::atomic<float>, comp_param_count> params_{};
+
+    const float* mod_ = nullptr; // during process(): its sums
 
     // Audio thread.
     double rate_ = 48000.0;

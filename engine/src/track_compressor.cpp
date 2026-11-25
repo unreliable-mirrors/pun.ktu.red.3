@@ -1,5 +1,7 @@
 #include <pun/engine/track_compressor.hpp>
 
+#include <pun/engine/mod_params.hpp>
+
 #include <algorithm>
 #include <cmath>
 
@@ -121,6 +123,12 @@ void TrackCompressor::prepare(double sample_rate, std::uint32_t ramp_frames) noe
     wet_.jump(running_ ? 1.0f : 0.0f);
 }
 
+float TrackCompressor::effective(std::size_t i) const noexcept
+{
+    const float v = params_[i].load(std::memory_order_relaxed);
+    return mod_ != nullptr ? mod_effective(*comp_mod_spec(i), v, mod_[i]) : v;
+}
+
 void TrackCompressor::pick_up() noexcept
 {
     const bool on = on_.load(std::memory_order_relaxed);
@@ -132,7 +140,7 @@ void TrackCompressor::pick_up() noexcept
         // reduction yet; fade in.
         running_ = true;
         for (std::size_t i = 0; i < comp_param_count; ++i) {
-            seen_[i] = params_[i].load(std::memory_order_relaxed);
+            seen_[i] = effective(i);
         }
         seen_auto_ = auto_.load(std::memory_order_relaxed);
         threshold_.jump(seen_[index(CompParam::threshold)]);
@@ -148,7 +156,7 @@ void TrackCompressor::pick_up() noexcept
     }
     wet_.go(on ? 1.0f : 0.0f, ramp_frames_);
     for (std::size_t i = 0; i < comp_param_count; ++i) {
-        const float v = params_[i].load(std::memory_order_relaxed);
+        const float v = effective(i);
         if (v == seen_[i]) {
             continue;
         }
@@ -177,9 +185,12 @@ void TrackCompressor::pick_up() noexcept
     makeup_.go(makeup_target(), ramp_frames_);
 }
 
-void TrackCompressor::process(float* left, float* right, std::uint32_t frames, bool has_input) noexcept
+void TrackCompressor::process(float* left, float* right, std::uint32_t frames, bool has_input,
+                              const float* mod) noexcept
 {
+    mod_ = mod;
     pick_up();
+    mod_ = nullptr;
     if (!running_ || frames == 0) {
         return;
     }

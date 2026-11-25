@@ -12,8 +12,10 @@
 // Targets hook in by their dense index (ModParamIndex): a processor asks
 // mod_.offsets(index) for this block's per-sub-block sums (nullptr: not
 // modulated) and adds them to its base in 0..1. The channel (Level, Pan,
-// sends A / B) does it here, in mix_track_modulated. No allocation, locks,
-// I/O or waiting on the audio thread (ADR 0003).
+// sends A / B) does it here, in mix_track_modulated; the track compressor,
+// the returns and the master (issue #116, ADR 0144) in run_per_sub_block
+// below. No allocation, locks, I/O or waiting on the audio thread (ADR
+// 0003).
 
 #include <pun/engine/engine.hpp>
 
@@ -36,7 +38,127 @@ namespace {
     return mod_from_unit(spec, std::clamp(base_unit + offsets[k], 0.0f, 1.0f));
 }
 
+// Issue #116: the registry's indices are the processors' own.
+static_assert(comp_mod_params == comp_param_count);
+static_assert(static_cast<std::size_t>(DelayParam::free_ms) == 3 && static_cast<std::size_t>(DelayParam::feedback) == 4 &&
+              static_cast<std::size_t>(DelayParam::hp_hz) == 5 && static_cast<std::size_t>(DelayParam::lp_hz) == 6 &&
+              static_cast<std::size_t>(DelayParam::mix) == 7 && delay_param_count <= return_level_param);
+static_assert(static_cast<std::size_t>(ReverbParam::size) == 0 && static_cast<std::size_t>(ReverbParam::decay) == 1 &&
+              static_cast<std::size_t>(ReverbParam::pre_delay) == 2 && static_cast<std::size_t>(ReverbParam::damp) == 3 &&
+              static_cast<std::size_t>(ReverbParam::width) == 4 && reverb_param_count <= return_level_param);
+static_assert(static_cast<std::size_t>(LimitParam::ceiling) == 0 && static_cast<std::size_t>(LimitParam::release) == 1 &&
+              limit_param_count <= master_mod_params);
+
+// Issue #116: run `f(offset, n, sums)` once per sub-block with the sums of
+// the N parameters from dense index `first` (0 where not modulated), when
+// one of them is not 0 somewhere in the block; false (nothing run)
+// otherwise, and the caller runs the block as one.
+template <std::size_t N, class F>
+bool run_per_sub_block(const ModMatrix& mod, std::size_t first, std::uint32_t frames, F&& f) noexcept
+{
+    if (!mod.any_target()) {
+        return false;
+    }
+    const float* off[N];
+    bool any = false;
+    for (std::size_t i = 0; i < N; ++i) {
+        off[i] = mod.offsets(first + i);
+        any = any || off[i] != nullptr;
+    }
+    if (!any) {
+        return false;
+    }
+    const std::uint32_t subs = mod.sub_blocks();
+    bool moves = false;
+    for (std::size_t i = 0; i < N && !moves; ++i) {
+        if (off[i] != nullptr) {
+            for (std::uint32_t k = 0; k < subs; ++k) {
+                if (off[i][k] != 0.0f) {
+                    moves = true;
+                    break;
+                }
+            }
+        }
+    }
+    if (!moves) {
+        return false;
+    }
+    for (std::uint32_t k = 0; k < subs; ++k) {
+        const std::uint32_t offset = k * mod_sub_block;
+        const std::uint32_t n = std::min(mod_sub_block, frames - offset);
+        float sums[N];
+        for (std::size_t i = 0; i < N; ++i) {
+            sums[i] = off[i] != nullptr ? off[i][k] : 0.0f;
+        }
+        f(offset, n, sums);
+    }
+    return true;
+}
+
 } // namespace
+
+bool Engine::comp_modulated(TrackCompressor& comp, std::size_t first, float* left, float* right, std::uint32_t frames,
+                            bool has_input) noexcept
+{
+    return run_per_sub_block<comp_mod_params>(
+        mod_, first, frames, [&](std::uint32_t offset, std::uint32_t n, const float* sums) noexcept {
+            comp.process(left + offset, right + offset, n, has_input, sums);
+        });
+}
+
+bool Engine::return_fx_modulated(std::size_t r, std::uint32_t frames, bool has_input, const EffectTime& time,
+                                 bool playing, bool& used) noexcept
+{
+    used = false;
+    float* left = return_left_[r];
+    float* right = return_right_[r];
+    return run_per_sub_block<return_level_param>(
+        mod_, mod_.index().returns(r, 0), frames, [&](std::uint32_t offset, std::uint32_t n, const float* sums) noexcept {
+            if (r == 0) {
+                const EffectTime piece{time.beat_position + time.beats_per_frame * offset, time.beats_per_frame};
+                used = return_delay_.process(left + offset, right + offset, n, has_input, piece, playing, sums) || used;
+            } else {
+                used = return_reverb_.process(left + offset, right + offset, n, has_input, playing, sums) || used;
+            }
+        });
+}
+
+bool Engine::return_level_modulated(std::size_t r, float* left, float* right, std::uint32_t frames, bool used) noexcept
+{
+    TrackChannel& rc = returns_[r];
+    const float level_db = rc.level_db();
+    const float pan = rc.pan();
+    return run_per_sub_block<1>(mod_, mod_.index().returns(r, return_level_param), frames,
+                                [&](std::uint32_t offset, std::uint32_t n, const float* sums) noexcept {
+                                    rc.begin_block(mod_effective(return_level_spec, level_db, sums[0]), pan);
+                                    if (used) {
+                                        rc.mix_into(return_left_[r] + offset, return_right_[r] + offset, left + offset,
+                                                    right + offset, n);
+                                    } else {
+                                        rc.skip(n);
+                                    }
+                                });
+}
+
+bool Engine::limiter_modulated(float* left, float* right, std::uint32_t frames) noexcept
+{
+    return run_per_sub_block<limit_param_count>(
+        mod_, mod_.index().master(master_limit_slot, 0), frames,
+        [&](std::uint32_t offset, std::uint32_t n, const float* sums) noexcept {
+            limiter_.process(left + offset, right + offset, n, sums);
+        });
+}
+
+bool Engine::master_fader_modulated(float* left, float* right, std::uint32_t frames) noexcept
+{
+    const float level_db = master_fader_.level_db();
+    const float pan = master_fader_.pan();
+    return run_per_sub_block<1>(mod_, mod_.index().master(master_level_slot, 0), frames,
+                                [&](std::uint32_t offset, std::uint32_t n, const float* sums) noexcept {
+                                    master_fader_.begin_block(mod_effective(master_level_spec, level_db, sums[0]), pan);
+                                    master_fader_.apply(left + offset, right + offset, n);
+                                });
+}
 
 ModResult Engine::push_mod(const ModRequest& request) noexcept
 {

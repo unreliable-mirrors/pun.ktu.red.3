@@ -51,6 +51,76 @@ float mod_from_unit(const ModParamSpec& spec, float unit) noexcept
     return spec.min;
 }
 
+float mod_effective(const ModParamSpec& spec, float base, float sum) noexcept
+{
+    if (sum == 0.0f) {
+        return base;
+    }
+    return mod_from_unit(spec, std::clamp(mod_to_unit(spec, base) + sum, 0.0f, 1.0f));
+}
+
+namespace {
+
+// Issue #116: the compressors, the returns' processors and the limiter, by
+// their own parameter index (track_compressor.hpp, return_delay.hpp,
+// return_reverb.hpp, master_limiter.hpp).
+constexpr ModParamSpec comp_specs[comp_mod_params] = {
+    {-60.0f, 0.0f, ModCurve::linear}, // threshold, dB
+    {1.0f, 20.0f, ModCurve::log},     // ratio
+    {0.1f, 100.0f, ModCurve::log},    // attack, ms
+    {5.0f, 2000.0f, ModCurve::log},   // release, ms
+    {0.0f, 24.0f, ModCurve::linear},  // makeup, dB
+    {0.0f, 24.0f, ModCurve::linear},  // knee, dB
+};
+constexpr ModParamSpec delay_free_ms_spec{1.0f, 2000.0f, ModCurve::log};
+constexpr ModParamSpec delay_feedback_spec{0.0f, 0.95f, ModCurve::linear};
+constexpr ModParamSpec delay_filter_spec{20.0f, 20000.0f, ModCurve::log};
+constexpr ModParamSpec unit_spec{0.0f, 1.0f, ModCurve::linear}; // DELAY Mix, REVERB Size, Damp, Width
+constexpr ModParamSpec reverb_decay_spec{0.2f, 20.0f, ModCurve::log};
+constexpr ModParamSpec reverb_pre_spec{0.0f, 200.0f, ModCurve::linear};
+constexpr ModParamSpec limit_ceiling_spec{-12.0f, 0.0f, ModCurve::linear};
+constexpr ModParamSpec limit_release_spec{1.0f, 1000.0f, ModCurve::log};
+
+} // namespace
+
+const ModParamSpec* comp_mod_spec(std::size_t param) noexcept
+{
+    return param < comp_mod_params ? &comp_specs[param] : nullptr;
+}
+
+const ModParamSpec* delay_mod_spec(std::size_t param) noexcept
+{
+    switch (param) {
+    case 3: return &delay_free_ms_spec; // DelayParam::free_ms
+    case 4: return &delay_feedback_spec;
+    case 5:                             // hp_hz
+    case 6: return &delay_filter_spec;  // lp_hz
+    case 7: return &unit_spec;          // mix
+    default: return nullptr;            // time mode, division, feel, PING, Tail on Stop
+    }
+}
+
+const ModParamSpec* reverb_mod_spec(std::size_t param) noexcept
+{
+    switch (param) {
+    case 0: return &unit_spec;         // ReverbParam::size
+    case 1: return &reverb_decay_spec; // decay
+    case 2: return &reverb_pre_spec;   // pre_delay
+    case 3:                            // damp
+    case 4: return &unit_spec;         // width
+    default: return nullptr;           // Freeze, Tail on Stop
+    }
+}
+
+const ModParamSpec* limit_mod_spec(std::size_t param) noexcept
+{
+    switch (param) {
+    case 0: return &limit_ceiling_spec; // LimitParam::ceiling
+    case 1: return &limit_release_spec; // release
+    default: return nullptr;            // lookahead: the latency
+    }
+}
+
 const ModParamSpec& sound_param_spec(SoundParam param) noexcept
 {
     switch (param) {
@@ -76,10 +146,12 @@ ModDomainLayout mod_domain_layout(ModDomain domain) noexcept
         return {true, static_cast<std::uint8_t>(midi_fx_mod_slots), static_cast<std::uint8_t>(midi_fx_mod_params)};
     case ModDomain::track_fx: // issue #115: the 8 parameters and Mix
         return {true, static_cast<std::uint8_t>(track_fx_mod_slots), static_cast<std::uint8_t>(track_fx_mod_params)};
-    // Not modulatable yet (ADR 0135's order of work): later issues fill these in.
-    case ModDomain::track_comp: return {true, 0, 0};
-    case ModDomain::returns: return {false, 0, 0};
-    case ModDomain::master: return {false, 0, 0};
+    case ModDomain::track_comp: return {true, 1, static_cast<std::uint8_t>(comp_mod_params)}; // issue #116
+    case ModDomain::returns:
+        return {false, static_cast<std::uint8_t>(return_mod_slots), static_cast<std::uint8_t>(return_mod_params)};
+    case ModDomain::master:
+        return {false, static_cast<std::uint8_t>(master_mod_slots), static_cast<std::uint8_t>(master_mod_params)};
+    // Not modulatable yet (ADR 0135's order of work): #117 fills it in.
     case ModDomain::modulator: return {false, 0, 0};
     }
     return {};
@@ -117,6 +189,22 @@ const ModParamSpec* mod_param_spec(const ModAddress& address) noexcept
             return nullptr;
         }
         return &fx_slot_param_spec; // the type's (midi_fx_mod_spec)
+    case ModDomain::track_comp: return address.slot == 0 ? comp_mod_spec(address.param) : nullptr;
+    case ModDomain::returns:
+        if (address.slot >= return_mod_slots) {
+            return nullptr;
+        }
+        if (address.param == return_level_param) {
+            return &return_level_spec;
+        }
+        return address.slot == 0 ? delay_mod_spec(address.param) : reverb_mod_spec(address.param);
+    case ModDomain::master:
+        switch (address.slot) {
+        case master_comp_slot: return comp_mod_spec(address.param);
+        case master_limit_slot: return limit_mod_spec(address.param);
+        case master_level_slot: return address.param == 0 ? &master_level_spec : nullptr;
+        default: return nullptr;
+        }
     default: return nullptr;
     }
 }
