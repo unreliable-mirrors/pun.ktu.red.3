@@ -19,7 +19,7 @@ namespace {
 // The types that run so far (the others put out 0 until their issue).
 [[nodiscard]] bool runs(ModType type) noexcept
 {
-    return type == ModType::macro || type == ModType::lfo || type == ModType::env;
+    return type == ModType::macro || type == ModType::lfo || type == ModType::env || type == ModType::note;
 }
 
 [[nodiscard]] constexpr std::size_t at(LfoSetting s) noexcept
@@ -28,6 +28,11 @@ namespace {
 }
 
 [[nodiscard]] constexpr std::size_t at(EnvSetting s) noexcept
+{
+    return static_cast<std::size_t>(s);
+}
+
+[[nodiscard]] constexpr std::size_t at(NoteSetting s) noexcept
 {
     return static_cast<std::size_t>(s);
 }
@@ -110,6 +115,14 @@ double env_grid_beats(EnvGrid division, std::uint32_t beats_per_bar) noexcept
     return static_cast<double>(beats_per_bar > 0 ? beats_per_bar : 4u);
 }
 
+float note_window(float x, float low, float high) noexcept
+{
+    if (low == high) {
+        return x >= low ? 1.0f : 0.0f;
+    }
+    return std::clamp((x - low) / (high - low), 0.0f, 1.0f);
+}
+
 ModulatorSettings default_modulator_settings(ModType type) noexcept
 {
     ModulatorSettings s;
@@ -129,6 +142,10 @@ ModulatorSettings default_modulator_settings(ModType type) noexcept
         s.values[at(EnvSetting::sustain)] = env_default_sustain;
         s.values[at(EnvSetting::release_ms)] = env_default_release_ms;
         // ADSR, NOTE, 1/4, velocity 0, track 0: all 0.
+    }
+    if (type == ModType::note) {
+        s.values[at(NoteSetting::high)] = note_window_max;
+        // VELOCITY, low 0, glide 0, HOLD, track 0: all 0.
     }
     return s;
 }
@@ -168,6 +185,17 @@ bool clamp_modulator_setting(ModType type, std::size_t setting, float& value) no
         case at(EnvSetting::trigger): value = choice(value, 2.0f); break;
         case at(EnvSetting::grid_division): value = choice(value, 3.0f); break;
         case at(EnvSetting::note_track): value = choice(value, 256.0f); break;
+        default: break;
+        }
+    }
+    if (type == ModType::note) {
+        switch (setting) {
+        case at(NoteSetting::source): value = choice(value, 4.0f); break;
+        case at(NoteSetting::low):
+        case at(NoteSetting::high): value = std::clamp(value, 0.0f, note_window_max); break;
+        case at(NoteSetting::glide_ms): value = std::clamp(value, 0.0f, note_glide_max_ms); break;
+        case at(NoteSetting::release): value = choice(value, 2.0f); break;
+        case at(NoteSetting::note_track): value = choice(value, 256.0f); break;
         default: break;
         }
     }
@@ -274,6 +302,8 @@ void ModMatrix::init(std::size_t track_count)
 {
     index_ = ModParamIndex(track_count);
     slot_of_.assign(index_.size(), std::int16_t{-1});
+    pressure_.assign(track_count, 0.0f);
+    bend_.assign(track_count, 0.0f);
 }
 
 void ModMatrix::prepare(double sample_rate, std::uint32_t max_block_size, const ModBank& bank)
@@ -292,6 +322,10 @@ void ModMatrix::prepare(double sample_rate, std::uint32_t max_block_size, const 
     time_to_next_ = -1.0;
     time_next_beat_ = 0.0;
     beats_per_bar_ = 4;
+    std::fill(pressure_.begin(), pressure_.end(), 0.0f);
+    std::fill(bend_.begin(), bend_.end(), 0.0f);
+    frames_ = 0;
+    evaluated_ = 0;
     for (std::size_t m = 0; m < modulator_count; ++m) {
         settle(m);
     }
@@ -319,6 +353,12 @@ void ModMatrix::settle(std::size_t m) noexcept
         // Silent until its first trigger.
         st.env_trigger = static_cast<EnvTrigger>(index_of(s.values[at(EnvSetting::trigger)]));
     }
+    if (s.type == ModType::note) {
+        // No notes held: 0, or AFTERTOUCH's pressure now, without a glide.
+        st.note_track = static_cast<std::uint32_t>(index_of(s.values[at(NoteSetting::note_track)]));
+        note_retarget(m, 0.0);
+        st.note_from = st.note_to;
+    }
     refresh();
 }
 
@@ -329,7 +369,8 @@ void ModMatrix::refresh() noexcept
     for (const State& x : state_) {
         running_ = running_ || x.type != ModType::none;
         hears_notes_ = hears_notes_ || (x.type == ModType::lfo && x.retrigger == LfoRetrigger::note) ||
-                       (x.type == ModType::env && x.env_trigger == EnvTrigger::note);
+                       (x.type == ModType::env && x.env_trigger == EnvTrigger::note) ||
+                       x.type == ModType::note;
     }
 }
 
@@ -367,6 +408,18 @@ void ModMatrix::configure(std::size_t m) noexcept
             st.env_synced = false;
             refresh();
         }
+        return;
+    }
+    if (s.type == ModType::note) {
+        // A new track starts afresh (no notes held, nothing to HOLD). Any
+        // change glides to the value it gives, from the next sub-block.
+        const auto track = static_cast<std::uint32_t>(index_of(s.values[at(NoteSetting::note_track)]));
+        if (track != st.note_track) {
+            st.note_track = track;
+            st.note_count = 0;
+            st.note_has_last = false;
+        }
+        note_retarget(m, 0.0); // from the next sub-block
         return;
     }
     if (s.type == ModType::macro) {
@@ -552,6 +605,132 @@ void ModMatrix::note(const ModNote& n, std::uint32_t frame) noexcept
                 }
             }
         }
+        if (st.type == ModType::note && st.note_track == n.track) {
+            const std::uint8_t pitch = n.pitch & 127u;
+            // Out of the held list (a note-on again moves it to the latest).
+            std::uint32_t i = 0;
+            while (i < st.note_count && st.note_order[i] != pitch) {
+                ++i;
+            }
+            const bool held = i < st.note_count;
+            if (held) {
+                if (!n.on && st.note_count == 1) {
+                    st.note_last_pitch = pitch; // the value HOLD keeps
+                    st.note_last_velocity = st.note_velocity[pitch];
+                    st.note_has_last = true;
+                }
+                std::copy(st.note_order.begin() + i + 1, st.note_order.begin() + st.note_count,
+                          st.note_order.begin() + i);
+                --st.note_count;
+            }
+            if (n.on) {
+                st.note_order[st.note_count++] = pitch;
+                st.note_velocity[pitch] = std::clamp(n.velocity, 0.0f, 1.0f);
+            } else if (!held) {
+                continue; // a note-off for a note not held
+            }
+            note_retarget(m, after_frame(frame));
+        }
+    }
+}
+
+double ModMatrix::after_frame(std::uint32_t frame) const noexcept
+{
+    // Relative to the next sub-block's first frame, where the time counters are.
+    const std::uint32_t next = std::min(evaluated_ * mod_sub_block, frames_);
+    return static_cast<double>(next) - static_cast<double>(frame);
+}
+
+double ModMatrix::note_level(std::size_t m, double t) const noexcept
+{
+    const State& st = state_[m];
+    if (t < 0.0) {
+        return st.note_from; // the glide starts later
+    }
+    if (t < st.note_glide) {
+        return st.note_from + (st.note_to - st.note_from) * (t / st.note_glide);
+    }
+    return st.note_to; // landed exactly
+}
+
+void ModMatrix::note_retarget(std::size_t m, double after) noexcept
+{
+    State& st = state_[m];
+    const auto& v = bank_.modulator(m).values;
+    const auto source = static_cast<NoteSource>(index_of(v[at(NoteSetting::source)]));
+    const bool on_track = st.note_track < pressure_.size();
+    double target = 0.0;
+    if (source == NoteSource::aftertouch) {
+        const float x = on_track ? pressure_[st.note_track] * note_window_max : 0.0f;
+        target = note_window(x, v[at(NoteSetting::low)], v[at(NoteSetting::high)]);
+    } else {
+        bool sounding = false;
+        std::uint8_t pitch = 0;
+        float velocity = 0.0f;
+        if (st.note_count > 0) {
+            pitch = st.note_order[st.note_count - 1]; // the latest wins
+            velocity = st.note_velocity[pitch];
+            sounding = true;
+        } else if (st.note_has_last &&
+                   static_cast<NoteRelease>(index_of(v[at(NoteSetting::release)])) == NoteRelease::hold) {
+            pitch = st.note_last_pitch;
+            velocity = st.note_last_velocity;
+            sounding = true;
+        }
+        if (sounding) { // else FALL, or no note yet: 0
+            double x = static_cast<double>(pitch);
+            if (source == NoteSource::velocity) {
+                x = static_cast<double>(velocity) * note_window_max;
+            } else if (source == NoteSource::pitch && on_track) {
+                x += static_cast<double>(bend_[st.note_track]) * note_bend_semitones;
+            }
+            target = note_window(static_cast<float>(x), v[at(NoteSetting::low)], v[at(NoteSetting::high)]);
+        }
+    }
+    if (target == st.note_to) {
+        return; // already there or on its way
+    }
+    st.note_from = note_level(m, st.note_t - after);
+    st.note_to = target;
+    st.note_glide = ms_to_frames(v[at(NoteSetting::glide_ms)], sample_rate_);
+    st.note_t = after;
+}
+
+void ModMatrix::pressure(std::uint32_t track, float value, std::uint32_t frame) noexcept
+{
+    if (track >= pressure_.size() || value != value) {
+        return;
+    }
+    pressure_[track] = std::clamp(value, 0.0f, 1.0f);
+    if (!running_) {
+        return;
+    }
+    for (std::size_t m = 0; m < modulator_count; ++m) {
+        const State& st = state_[m];
+        if (st.type == ModType::note && st.note_track == track &&
+            static_cast<NoteSource>(index_of(bank_.modulator(m).values[at(NoteSetting::source)])) ==
+                NoteSource::aftertouch) {
+            note_retarget(m, after_frame(frame));
+        }
+    }
+}
+
+void ModMatrix::bend(std::uint32_t track, float value, std::uint32_t frame) noexcept
+{
+    if (track >= bend_.size() || value != value) {
+        return;
+    }
+    bend_[track] = std::clamp(value, -1.0f, 1.0f);
+    if (!running_) {
+        return;
+    }
+    for (std::size_t m = 0; m < modulator_count; ++m) {
+        const State& st = state_[m];
+        if (st.type == ModType::note && st.note_track == track &&
+            static_cast<NoteSource>(index_of(bank_.modulator(m).values[at(NoteSetting::source)])) ==
+                NoteSource::pitch) {
+            note_retarget(m, after_frame(frame));
+        }
     }
 }
 
@@ -578,6 +757,11 @@ void ModMatrix::run(std::size_t m, std::uint32_t start, std::uint32_t frames) no
         st.out = static_cast<float>(std::clamp(env_level(m, st.env_t), 0.0, 1.0));
         st.env_t += static_cast<double>(frames);
         st.env_span = static_cast<double>(frames);
+        return;
+    }
+    if (st.type == ModType::note) {
+        st.out = static_cast<float>(std::clamp(note_level(m, st.note_t), 0.0, 1.0));
+        st.note_t += static_cast<double>(frames);
         return;
     }
     if (st.type == ModType::lfo) {

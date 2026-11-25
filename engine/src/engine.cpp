@@ -1,4 +1,5 @@
 #include <pun/engine/engine.hpp>
+#include <pun/engine/input_mapping.hpp> // issue #111: midi_pressure_parameter, midi_pitch_parameter
 
 #include <algorithm>
 #include <cassert>
@@ -2276,8 +2277,23 @@ void Engine::apply(const Command& command, std::int64_t now) noexcept
         track_note(static_cast<std::uint32_t>(track), note, 0.0f, false, now);
         break;
     }
-    case CommandType::set_parameter:
-        break; // no processor parameters yet
+    case CommandType::set_parameter: {
+        // Issue #111: live input's channel pressure and pitch bend go to the
+        // selected track, as its notes do, for the NOTE modulators. No
+        // processor parameters yet.
+        const SetParameterCommand& p = command.payload.set_parameter;
+        if (p.parameter == midi_pressure_parameter || p.parameter == midi_pitch_parameter) {
+            const auto track = static_cast<std::uint32_t>(selected_track_.load(std::memory_order_relaxed));
+            if (track < track_count_) {
+                if (p.parameter == midi_pressure_parameter) {
+                    mod_.pressure(track, p.value, block_frame(now));
+                } else {
+                    mod_.bend(track, p.value, block_frame(now));
+                }
+            }
+        }
+        break;
+    }
     case CommandType::transport: {
         bool changed = false;
         if (command.payload.transport.action == TransportAction::start) {

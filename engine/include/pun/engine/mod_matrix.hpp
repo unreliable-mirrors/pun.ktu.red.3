@@ -22,8 +22,8 @@
 //   false) adds nothing.
 //
 // The types (ADR 0064): LFO, ENV, NOTE, RANDOM, STEP and MACRO. MACRO (#108)
-// LFO (#109, ADR 0137) and ENV (#110, ADR 0138) run; the others come with
-// #111-#113 (a modulator
+// LFO (#109, ADR 0137), ENV (#110, ADR 0138) and NOTE (#111, ADR 0139) run;
+// the others come with #112-#113 (a modulator
 // of a type not built yet puts out 0). A type's settings are its slots in
 // ModulatorSettings::values, named by its own enum (MacroSetting, ...).
 //
@@ -140,6 +140,32 @@ inline constexpr float env_default_release_ms = 300.0f;
 // A GRID ENV's period in beats: 1, 2, or a bar of `beats_per_bar`.
 [[nodiscard]] double env_grid_beats(EnvGrid division, std::uint32_t beats_per_bar) noexcept;
 
+// NOTE's settings (issue #111, ADR 0064, 0139). Choices are whole numbers.
+// - source: NoteSource VELOCITY (the note's velocity x 127), PITCH (the
+//   note number plus the track's pitch bend, +-2 semitones), NOTE NUMBER
+//   (the note number alone) or AFTERTOUCH (the track's channel pressure x
+//   127).
+// - low, high: the window, 0..127 in the source's units: low maps to 0 and
+//   high to 1, linearly, clamped outside. low > high inverts; low == high
+//   is a step (1 from low up).
+// - glide_ms: 0..5000 ms, a linear glide to each new value that takes this
+//   long whatever the distance (0 jumps).
+// - release: NoteRelease HOLD (keep the value after the last note-off) or
+//   FALL (glide to 0). The note sources only: AFTERTOUCH follows the
+//   pressure whether a note is held or not.
+// - note_track: 0..255 (a track the engine doesn't have never moves it;
+//   SEL is #118).
+// With several notes held the latest wins; letting it go returns to the
+// latest still held. 0 before the first note.
+enum class NoteSetting : std::uint8_t { source, low, high, glide_ms, release, note_track };
+enum class NoteSource : std::uint8_t { velocity, pitch, note_number, aftertouch };
+enum class NoteRelease : std::uint8_t { hold, fall };
+inline constexpr float note_window_max = 127.0f;
+inline constexpr float note_glide_max_ms = 5000.0f;
+inline constexpr double note_bend_semitones = 2.0;
+// The window: `x` (0..127 units) to 0..1.
+[[nodiscard]] float note_window(float x, float low, float high) noexcept;
+
 // A note of a track after its MIDI FX (issue #109; ENV, NOTE and RANDOM
 // hear the same feed, #110-#112).
 struct ModNote {
@@ -246,10 +272,15 @@ public:
     void note(const ModNote& note, std::uint32_t frame) noexcept;
     // A scene launch (a scene started) at frame `frame` of this block.
     void scene_launch(std::uint32_t frame) noexcept;
+    // A track's channel pressure (0..1) / pitch bend (-1..1) at frame
+    // `frame` of this block (issue #111: live input's, to the selected
+    // track). Kept per track; NOTE modulators on AFTERTOUCH / PITCH follow.
+    void pressure(std::uint32_t track, float value, std::uint32_t frame) noexcept;
+    void bend(std::uint32_t track, float value, std::uint32_t frame) noexcept;
     // A modulator has a type (set_time is worth calling).
     [[nodiscard]] bool running() const noexcept { return running_; }
-    // A modulator listens to notes (an LFO set to NOTE, an ENV set to NOTE:
-    // it hears note-offs too).
+    // A modulator listens to notes (an LFO set to NOTE, an ENV set to NOTE,
+    // a NOTE: it hears note-offs too).
     [[nodiscard]] bool hears_notes() const noexcept { return hears_notes_; }
     // Evaluates every sub-block that starts before frame `to` (in this
     // block) and is not evaluated yet.
@@ -303,6 +334,21 @@ private:
         bool env_released = false;
         bool env_synced = false; // GRID: env_half is known
         EnvTrigger env_trigger = EnvTrigger::note;
+        // NOTE (#111): the glide, from note_from to note_to over note_glide
+        // frames, note_t frames into it at the next sub-block's first frame.
+        // The held notes in note-on order (latest last) with their
+        // velocities; the last one let go for HOLD.
+        double note_t = 0.0;
+        double note_from = 0.0;
+        double note_to = 0.0;
+        double note_glide = 0.0;
+        std::array<std::uint8_t, 128> note_order{};
+        std::array<float, 128> note_velocity{};
+        std::uint32_t note_count = 0;
+        std::uint8_t note_last_pitch = 0;
+        float note_last_velocity = 0.0f;
+        bool note_has_last = false;
+        std::uint32_t note_track = 0;
     };
     void settle(std::size_t m) noexcept;      // jumps to its settings
     void configure(std::size_t m) noexcept;   // follows a change of its settings (glides)
@@ -315,6 +361,12 @@ private:
     void env_stop(std::size_t m, double after) noexcept;
     void env_grid(std::size_t m, std::uint32_t start) noexcept;
     [[nodiscard]] double env_level(std::size_t m, double t) const noexcept;
+    // NOTE: the glide's value `t` frames into it; a new value to glide to,
+    // worked out from the held notes / the track's pressure and bend, from
+    // `after` frames before the next sub-block's first frame.
+    [[nodiscard]] double note_level(std::size_t m, double t) const noexcept;
+    void note_retarget(std::size_t m, double after) noexcept;
+    [[nodiscard]] double after_frame(std::uint32_t frame) const noexcept;
     [[nodiscard]] double beat_at(std::uint32_t frame) const noexcept;
     void resolve() noexcept;                  // assignments -> target slots for this block
     void evaluate(std::uint32_t k) noexcept;  // sub-block k
@@ -330,6 +382,10 @@ private:
     std::array<std::uint32_t, mod_assignment_capacity> slot_index_{};
     std::array<std::int16_t, mod_assignment_capacity> slot_of_assignment_{};
     std::vector<float> sums_;
+    // Each track's channel pressure (0..1) and pitch bend (-1..1), as last
+    // heard (issue #111).
+    std::vector<float> pressure_;
+    std::vector<float> bend_;
     std::size_t stride_ = 0;
     std::size_t slot_count_ = 0;
     std::uint32_t frames_ = 0;
