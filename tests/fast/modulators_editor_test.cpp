@@ -573,7 +573,7 @@ TEST_CASE("modulator editor: layout at 1280 / 1920 for 220 / 400", "[ui][modulat
     }
     {
         // 1280: no scope, 64 px columns, 350 px (20 px steps); at 400 the
-        // list below. 1920: scope 200, 80 px columns, 542 (32 px), list 200
+        // list below. 1920: scope 120, 80 px columns, 542 (32 px), list 280
         // beside; at 400 the grid takes the body's height.
         const auto n = layout_mod_editor(layout_modulators(1096, BottomHeight::normal, 0).editor, BottomHeight::normal,
                                          ModType::step);
@@ -590,11 +590,11 @@ TEST_CASE("modulator editor: layout at 1280 / 1920 for 220 / 400", "[ui][modulat
         CHECK(ng.targets.w == ng.area.w);
         const auto w = layout_mod_editor(layout_modulators(1736, BottomHeight::normal, 0).editor, BottomHeight::normal,
                                          ModType::step);
-        CHECK(w.scope.w == 200);
+        CHECK(w.scope.w == 120); // the list keeps 280 px (issue #124)
         CHECK(w.choice[0].w == 80);
         CHECK(w.grid.w == 542);
         CHECK(w.targets.x > w.grid.right());
-        CHECK(w.targets.w == 200);
+        CHECK(w.targets.w == mods::targets_step_w);
         CHECK(layout_step_grid(w.grid, 16).step[0].w == 32);
         const auto wg = layout_mod_editor(layout_modulators(1736, BottomHeight::grown, 0).editor, BottomHeight::grown,
                                           ModType::step);

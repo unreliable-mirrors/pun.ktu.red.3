@@ -1,6 +1,11 @@
 #include <pun/ui/modulators.hpp>
 
 #include <pun/engine/mod_params.hpp>
+#include <pun/engine/effect.hpp>
+#include <pun/engine/master_limiter.hpp>
+#include <pun/engine/midi_fx.hpp>
+#include <pun/engine/return_delay.hpp>
+#include <pun/engine/track_compressor.hpp>
 #include <pun/ui/note_name.hpp>
 
 #include <algorithm>
@@ -344,6 +349,9 @@ ModEditorLayout layout_mod_editor(const Rect& E, BottomHeight height, int column
     } else if (height == BottomHeight::grown && bh - ch - ed_gap > 0) {
         L.targets = {E.x, by + ch + ed_gap, E.w, bh - ch - ed_gap};
     }
+    if (L.targets.empty()) {
+        L.targets_swap = {E.x, by, E.w, bh}; // 1280 x 220 (issue #124): the TARGETS toggle swaps the body for the list
+    }
     return L;
 }
 
@@ -377,7 +385,9 @@ ModEditorLayout layout_mod_editor(const Rect& E, BottomHeight height, ModType ty
         // Wide (1920): the grid at most 16 x 32 px, the scope and the list share the rest.
         grid_w = std::clamp(rest - 2 * ed_gap - 2 * targets_min_w, step_grid_min_w, step_grid_max_w);
         const int left = rest - grid_w - 2 * ed_gap;
-        const int sw = std::clamp(left - targets_min_w, scope_min_w, scope_max_w);
+        // The list keeps 280 px (issue #124: its rows' slider beside BI, SEL
+        // and the bin); the scope takes the rest (120 px at 1920).
+        const int sw = std::clamp(left - targets_step_w, scope_min_w, scope_max_w);
         L.scope = {E.x, by, sw, grown ? bh : ch};
         x = L.scope.right() + ed_gap;
         beside = true;
@@ -407,6 +417,7 @@ ModEditorLayout layout_mod_editor(const Rect& E, BottomHeight height, ModType ty
     } else if (grown && bh - ch - ed_gap > 0) {
         L.targets = {E.x, by + ch + ed_gap, E.w, bh - ch - ed_gap};
     }
+    L.targets_swap = L.targets.empty() ? Rect{E.x, by, E.w, bh} : Rect{};
     return L;
 }
 
@@ -499,8 +510,35 @@ ModZone mod_tile_zone(int w, int h, bool mini, int x, int y) noexcept
 
 void ModulatorsUi::select(std::size_t modulator) noexcept
 {
-    selected_ = std::min(modulator, engine::modulator_count - 1);
+    const auto m = std::min(modulator, engine::modulator_count - 1);
+    if (m != selected_) {
+        target_first_ = 0; // another modulator's list, from its top
+    }
+    selected_ = m;
     page_ = selected_ / mods::page_size;
+}
+
+void ModulatorsUi::clamp_targets(std::size_t count, std::size_t fit) noexcept
+{
+    const std::size_t last = count > fit ? count - fit : 0;
+    target_first_ = std::min(target_first_, last);
+}
+
+void ModulatorsUi::scroll_targets(int rows, std::size_t count, std::size_t fit) noexcept
+{
+    const auto last = static_cast<long long>(count > fit ? count - fit : 0);
+    const auto first = std::clamp(static_cast<long long>(target_first_) + rows, 0LL, last);
+    target_first_ = static_cast<std::size_t>(first);
+}
+
+void ModulatorsUi::page_targets(std::size_t count, std::size_t fit) noexcept
+{
+    if (fit == 0 || count <= fit) {
+        target_first_ = 0;
+        return;
+    }
+    const std::size_t last = count - fit;
+    target_first_ = target_first_ >= last ? 0 : std::min(target_first_ + fit, last);
 }
 
 bool tap_modulator(ViewModel& model, ModulatorsUi& ui, std::size_t modulator, ModZone zone)
@@ -1175,7 +1213,14 @@ std::string mod_action_name(const ModAction& a)
     if (a.kind == ModAction::Kind::page) {
         return std::string(prefix) + "page";
     }
+    if (a.kind == ModAction::Kind::targets) {
+        return std::string(prefix) + "targets";
+    }
     char b[32];
+    if (a.kind == ModAction::Kind::target) {
+        std::snprintf(b, sizeof b, "sel_target_%02u_depth", static_cast<unsigned>(a.row + 1));
+        return std::string(prefix) + b;
+    }
     static constexpr std::array<std::string_view, 3> kinds{"on", "select", "asn"};
     std::snprintf(b, sizeof b, "m%02u_", static_cast<unsigned>(a.modulator + 1));
     if (a.kind == ModAction::Kind::ctl) {
@@ -1197,6 +1242,27 @@ std::optional<ModAction> parse_mod_action(std::string_view name)
     name.remove_prefix(prefix.size());
     if (name == "page") {
         return ModAction{ModAction::Kind::page, 0};
+    }
+    if (name == "targets") {
+        return ModAction{ModAction::Kind::targets, 0};
+    }
+    // sel_target_NN_depth (issue #124): the selected modulator's row NN.
+    if (constexpr std::string_view t = "sel_target_"; name.starts_with(t)) {
+        auto rest = name.substr(t.size());
+        std::size_t digits = 0;
+        int n = 0;
+        while (digits < rest.size() && digits < 3 && rest[digits] >= '0' && rest[digits] <= '9') {
+            n = n * 10 + (rest[digits] - '0');
+            ++digits;
+        }
+        if (digits < 2 || rest.substr(digits) != "_depth" || n < 1 ||
+            n > static_cast<int>(engine::mod_assignment_capacity)) {
+            return std::nullopt;
+        }
+        ModAction a;
+        a.kind = ModAction::Kind::target;
+        a.row = static_cast<std::size_t>(n - 1);
+        return a;
     }
     // mNN_<kind>
     if (name.size() < 5 || name[0] != 'm' || name[1] < '0' || name[1] > '9' || name[2] < '0' || name[2] > '9' ||
@@ -1240,7 +1306,8 @@ std::optional<ModAction> parse_mod_action(std::string_view name)
 bool is_mod_value_action(std::string_view name)
 {
     const auto a = parse_mod_action(name);
-    return a && ((a->kind == ModAction::Kind::ctl && !mod_ctl_is_choice(a->ctl)) || a->kind == ModAction::Kind::step);
+    return a && ((a->kind == ModAction::Kind::ctl && !mod_ctl_is_choice(a->ctl)) || a->kind == ModAction::Kind::step ||
+                 a->kind == ModAction::Kind::target);
 }
 
 bool perform_mod_action(ViewModel& model, ModulatorsUi& ui, const ModAction& action)
@@ -1259,6 +1326,8 @@ bool perform_mod_action(ViewModel& model, ModulatorsUi& ui, const ModAction& act
     case ModAction::Kind::ctl:
         return mod_ctl_is_choice(action.ctl) && press_mod_choice(model, action.modulator, action.ctl);
     case ModAction::Kind::step: return false; // a value action
+    case ModAction::Kind::targets: ui.toggle_targets(); return false;
+    case ModAction::Kind::target: return false; // a value action (perform_mod_target_value)
     }
     return false;
 }
@@ -1419,8 +1488,8 @@ std::optional<ModulatorsDemo> parse_modulators_demo(std::string_view name)
     ModulatorsDemo d;
     d.name = std::string(name);
     // The editor (issue #121): the bank with a type selected.
-    const bool editor =
-        name == "lfo" || name == "random" || name == "macro" || name == "env" || name == "note" || name == "step";
+    const bool editor = name == "lfo" || name == "random" || name == "macro" || name == "env" || name == "note" ||
+                        name == "step" || name == "targets" || name == "targets-step" || name == "targets-end";
     const bool bank = editor || name == "bank" || name == "page2" || name == "full" || name == "off";
     if (!bank && name != "empty") {
         return std::nullopt;
@@ -1448,7 +1517,45 @@ std::optional<ModulatorsDemo> parse_modulators_demo(std::string_view name)
             }
         }
     }
-    if (name == "page2" || name == "macro") {
+    if (name == "targets" || name == "targets-step" || name == "targets-end") {
+        // The target list (issue #124): M1 (LFO, BI) or M9 (STEP, UNI) with
+        // targets in every domain, after the bank's: an FX slot and a MIDI FX
+        // slot filled (T05 FX2 DISTORTION, T03 MFX1 ARP), an empty slot, a
+        // choice, SEL, inverted depths.
+        d.targets = true; // also opens the TARGETS toggle (1280 x 220)
+        const std::size_t m = name == "targets-step" ? 8 : 0;
+        d.target_first = name == "targets-end" ? 99 : 0; // clamped to the last rows
+        const auto pol = engine::default_polarity(d.bank[m].type);
+        const auto add = [&](const engine::ModAddress& t, float depth, bool sel = false,
+                             std::optional<engine::ModPolarity> p = std::nullopt) {
+            engine::ModAssignment a;
+            a.modulator = static_cast<std::uint8_t>(m);
+            a.target = t;
+            a.depth = depth;
+            a.polarity = p.value_or(pol);
+            a.follow_selected = sel;
+            d.assignments.push_back(a);
+        };
+        using engine::SoundParam;
+        add(engine::sound_address(1, SoundParam::cutoff), 0.40f);
+        add(engine::track_fx_address(4, 1, engine::DistortionEffect::drive), 0.25f);
+        add(engine::master_address(engine::master_level_slot, 0), -0.30f);
+        add(engine::modulator_setting_address(10, static_cast<std::size_t>(engine::MacroSetting::value)), 0.50f, false,
+            engine::ModPolarity::uni);
+        add(engine::track_comp_address(3, static_cast<std::size_t>(engine::CompParam::threshold)), -0.20f, true);
+        add(engine::return_address(0, static_cast<std::size_t>(engine::DelayParam::feedback)), 0.35f);
+        add(engine::midi_fx_address(2, 0, engine::ArpMidiEffect::gate), 0.60f);
+        add(engine::track_fx_address(6, 2, engine::DistortionEffect::drive), 0.25f); // T07 FX3: an empty slot
+        add(engine::track_fx_address(4, 1, engine::DistortionEffect::type), 0.15f);  // a choice: ignored
+        add(engine::return_address(1, engine::return_level_param), -0.45f);
+        add(engine::master_address(engine::master_limit_slot, static_cast<std::size_t>(engine::LimitParam::ceiling)),
+            0.10f);
+    }
+    if (name == "targets" || name == "targets-end") {
+        d.selected = 0; // M1: LFO SINE, 14 targets
+    } else if (name == "targets-step") {
+        d.selected = 8; // M9: STEP, 15 targets
+    } else if (name == "page2" || name == "macro") {
         d.selected = 10; // M11: MACRO 62%
     } else if (name == "lfo") {
         d.selected = 1; // M2: S&H 1/8T, NOTE T02
@@ -1472,6 +1579,10 @@ void demo_modulators_setup(ViewModel& model, const ModulatorsDemo& demo)
         if (demo.bank[m].type != ModType::none) {
             (void)model.set_modulator(m, demo.bank[m]);
         }
+    }
+    if (demo.targets) {
+        (void)model.set_track_fx(4, 1, engine::EffectType::distortion); // T05 FX2 (issue #124)
+        (void)model.add_midi_fx(2, engine::MidiFxType::arp);            // T03 MFX1
     }
     for (const auto& a : demo.assignments) {
         (void)model.assign_modulation(a);

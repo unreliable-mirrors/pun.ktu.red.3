@@ -323,6 +323,13 @@ public:
         std::array<bool, engine::modulator_count> sounding{};
         std::uint64_t readout_serial = 0;
         std::array<ModTrace, engine::modulator_count> traces{};
+        // Issue #124 (the target list): the bank's assignments in bank order
+        // (the control thread's copy; a depth, polarity or SEL change is
+        // dirty_modulators), and the latest readout's, per assignment (its
+        // resolved target, active, base / value in the target's 0..1; empty
+        // before the first readout).
+        std::vector<engine::ModAssignment> list;
+        std::vector<engine::ModAssignmentReadout> readouts;
     };
     [[nodiscard]] const ModulatorsView& modulators() const noexcept { return modulators_; }
     bool set_modulator(std::size_t modulator, const engine::ModulatorSettings& settings);
@@ -334,6 +341,17 @@ public:
     // Adds an assignment (or changes its depth and polarity): the demo's
     // target counts; assign mode itself is #125.
     bool assign_modulation(const engine::ModAssignment& assignment);
+    // Issue #124 (the target list's bin): removes the one assignment.
+    bool remove_modulation(std::size_t modulator, const engine::ModAddress& target, bool follow_selected);
+    // The type in a target's slot (Engine::mod_target_kind: an EffectType, a
+    // MidiFxType, a ModType; 0 elsewhere), the engine's tracks and the
+    // selected track (SEL), for the target list's names and units.
+    [[nodiscard]] std::uint8_t mod_target_kind(const engine::ModAddress& address) const
+    {
+        return engine_.mod_target_kind(address);
+    }
+    [[nodiscard]] std::size_t mod_track_count() const noexcept { return engine_.mod_params().track_count(); }
+    [[nodiscard]] std::size_t mod_selected_track() const noexcept { return engine_.selected_track(); }
     // Debug (--demo-modulators): changes the outputs read from the readout
     // (moving traces without an audio device), before they go into the
     // traces.

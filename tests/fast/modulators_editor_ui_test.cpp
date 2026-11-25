@@ -421,7 +421,7 @@ TEST_CASE("modulator editor ui: the parts' callbacks, the layout and learn picks
     CHECK(rate->value() == 2.0f);                // 1/8
     CHECK_FALSE(tab.knob(ModCtl::lfo_track)->dim()); // NOTE retriggers it
     CHECK(tab.type_button(0).getWidth() == 64);
-    CHECK_FALSE(tab.part(pun::app::ModPart::Kind::targets).getBounds().isEmpty());
+    CHECK_FALSE(tab.target_list().getBounds().isEmpty()); // the target list (issue #124)
     CHECK(rate->knob_action() == "mod_m02_lfo_rate");
 
     // Shape, Rate, Rate Mode as their gestures set them.

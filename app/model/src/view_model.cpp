@@ -1028,9 +1028,19 @@ std::uint32_t ViewModel::poll_bank()
         const auto& b = modulators_.settings[m];
         same = a.type == b.type && a.on == b.on && a.values == b.values;
     }
+    // The assignments themselves (issue #124: depth, polarity, SEL).
+    const auto list = bank.assignments();
+    same = same && list.size() == modulators_.list.size();
+    for (std::size_t i = 0; same && i < list.size(); ++i) {
+        const auto& a = list[i];
+        const auto& b = modulators_.list[i];
+        same = a.modulator == b.modulator && a.target == b.target && a.depth == b.depth && a.polarity == b.polarity &&
+               a.follow_selected == b.follow_selected;
+    }
     if (same) {
         return dirty_none;
     }
+    modulators_.list.assign(list.begin(), list.end());
     modulators_.settings = settings;
     modulators_.targets = targets;
     modulators_.assignments = bank.assignment_count();
@@ -1051,6 +1061,12 @@ std::uint32_t ViewModel::poll_modulators(double now_ms)
         v.output[m] = r.serial > 0 && typed ? o.output : 0.0f;
         v.step[m] = r.serial > 0 && typed ? o.step : -1;
         v.sounding[m] = r.serial > 0 && typed && o.sounding;
+    }
+    if (r.serial == 0) {
+        v.readouts.clear();
+    } else {
+        const auto list = r.list();
+        v.readouts.assign(list.begin(), list.end()); // issue #124: the target list's values
     }
     if (modulators_overlay_) {
         modulators_overlay_(v, now_ms);
@@ -1102,6 +1118,15 @@ bool ViewModel::set_modulator_setting(std::size_t modulator, std::size_t setting
 bool ViewModel::assign_modulation(const engine::ModAssignment& assignment)
 {
     if (engine_.assign_modulation(assignment) != engine::ModResult::ok) {
+        return false;
+    }
+    pending_dirty_ |= poll_bank();
+    return true;
+}
+
+bool ViewModel::remove_modulation(std::size_t modulator, const engine::ModAddress& target, bool follow_selected)
+{
+    if (engine_.remove_modulation(modulator, target, follow_selected) != engine::ModResult::ok) {
         return false;
     }
     pending_dirty_ |= poll_bank();

@@ -421,18 +421,24 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
     modulators_.set_learn(&top_bar_.learn());
     modulators_.on_height = clip_bar_.on_height;
     modulators_.on_unfold = clip_bar_.on_unfold;
+    // The target list's stripes in the TRACKS row's colours (issue #124).
+    modulators_.track_colour = master_tab_.track_colour;
     // --demo-modulators: a bank in the engine, MODULATORS latched; the
-    // outputs drawn from the settings (no device needed).
+    // outputs drawn from the settings (no device needed), and the target
+    // list's readouts from them (issue #124).
     if (options_.demo_modulators) {
         const auto& d = *options_.demo_modulators;
         ui::demo_modulators_setup(model_, d);
         if (d.outputs) {
-            model_.set_modulators_overlay([](ui::ViewModel::ModulatorsView& v, double now) {
+            model_.set_modulators_overlay([this](ui::ViewModel::ModulatorsView& v, double now) {
                 for (std::size_t m = 0; m < engine::modulator_count; ++m) {
                     v.output[m] = ui::demo_modulator_output(v.settings[m], m, now, 120.0);
                     v.step[m] = ui::demo_modulator_step(v.settings[m], now, 120.0); // issue #123
                     v.sounding[m] = v.settings[m].type != engine::ModType::none && v.settings[m].on;
                 }
+                ui::demo_mod_readouts(
+                    v, [this](const engine::ModAddress& a) { return model_.mod_target_kind(a); },
+                    model_.mod_selected_track());
             });
         }
         (void)model_.update(now_ms());

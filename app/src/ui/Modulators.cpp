@@ -333,6 +333,311 @@ void StepGrid::pointer_up(const juce::MouseEvent& e, ui::PressGesture::Release r
 }
 
 // ---------------------------------------------------------------------------
+// TargetList (issue #124)
+
+TargetList::TargetList()
+{
+    setOpaque(true);
+    set_colour(theme::lavender);
+}
+
+void TargetList::resized()
+{
+    layout_ = ui::layout_mod_target_list({0, 0, getWidth(), getHeight()});
+    looks_.clear();
+    head_.clear();
+    repaint();
+}
+
+ui::ModTargetRowLayout TargetList::row_layout(std::size_t i) const
+{
+    if (i >= rows_.size() || i >= layout_.fit) {
+        return {};
+    }
+    return ui::layout_mod_target_row(layout_.row[i], rows_[i].sel);
+}
+
+juce::String TargetList::row_look(std::size_t i) const
+{
+    if (i >= rows_.size()) {
+        return "-";
+    }
+    const auto& s = rows_[i];
+    const auto& r = s.row;
+    juce::String k;
+    k << static_cast<int>(first_ + i) << "|" << str(r.name) << "|" << str(r.value) << "|" << str(r.reason) << "|"
+      << juce::roundToInt(r.assignment.depth * 100.0f) << (r.assignment.polarity == engine::ModPolarity::bi ? "B" : "U")
+      << (r.assignment.follow_selected ? "S" : "-") << (s.sel ? "s" : "-") << (on_ ? "1" : "0")
+      << (armed_ && *armed_ == first_ + i ? "A" : "-") << static_cast<int>(s.stripe.getARGB());
+    return k;
+}
+
+juce::String TargetList::head_look() const
+{
+    juce::String k;
+    k << static_cast<int>(count_) << "|" << static_cast<int>(first_) << "|" << static_cast<int>(layout_.fit) << "|"
+      << (on_ ? 1 : 0);
+    return k;
+}
+
+void TargetList::show(std::vector<Shown> rows, std::size_t first, std::size_t count, std::optional<std::size_t> armed,
+                      bool on)
+{
+    rows_ = std::move(rows);
+    if (rows_.size() > layout_.fit) {
+        rows_.resize(layout_.fit);
+    }
+    first_ = first;
+    count_ = count;
+    armed_ = armed;
+    on_ = on;
+    const auto head = head_look();
+    if (head != head_) {
+        const bool empty_changed = (count_ == 0) != head_.startsWith("0|");
+        head_ = head;
+        repaint(to_juce(layout_.head));
+        if (empty_changed) {
+            repaint(); // the empty list's line
+        }
+    }
+    looks_.resize(layout_.fit);
+    for (std::size_t i = 0; i < layout_.fit; ++i) {
+        const auto look = row_look(i);
+        if (look != looks_[i]) {
+            looks_[i] = look;
+            repaint(to_juce(layout_.row[i]));
+        }
+    }
+}
+
+std::optional<std::size_t> TargetList::row_at(juce::Point<int> p) const
+{
+    for (std::size_t i = 0; i < rows_.size() && i < layout_.fit; ++i) {
+        if (to_juce(layout_.row[i]).contains(p)) {
+            return i;
+        }
+    }
+    return std::nullopt;
+}
+
+void TargetList::pointer_down(const juce::MouseEvent& e)
+{
+    drag_ = Drag::none;
+    scrolled_ = 0;
+    down_row_.reset();
+    down_zone_ = ui::ModRowZone::none;
+    const auto p = e.getPosition();
+    const auto i = row_at(p);
+    if (!i) {
+        return;
+    }
+    const auto r = row_layout(*i);
+    const bool armed = armed_ && *armed_ == first_ + *i;
+    down_row_ = first_ + *i;
+    down_zone_ = ui::mod_target_row_zone(r, armed, p.x, p.y);
+    if (down_zone_ == ui::ModRowZone::slider) {
+        knob_.begin(ui::mod_depth_normal(rows_[*i].row.assignment.depth), static_cast<float>(p.x));
+        if (on_depth_touch) {
+            on_depth_touch(*down_row_); // the free knob's target
+        }
+    }
+}
+
+void TargetList::pointer_drag(const juce::MouseEvent& e)
+{
+    if (drag_ == Drag::none) {
+        // The first move past the slop decides: sideways sets the depth (on a
+        // slider), up or down scrolls.
+        const int dx = std::abs(e.getDistanceFromDragStartX());
+        const int dy = std::abs(e.getDistanceFromDragStartY());
+        drag_ = dy > dx || down_zone_ != ui::ModRowZone::slider ? Drag::scroll : Drag::depth;
+    }
+    if (drag_ == Drag::depth && down_row_) {
+        const float n = knob_.move(static_cast<float>(e.getPosition().x), e.mods.isShiftDown());
+        if (on_depth) {
+            on_depth(*down_row_, ui::mod_depth_from_normal(n));
+        }
+        return;
+    }
+    // Scroll: a row per row height dragged (up shows the rows below).
+    const int rows = -e.getDistanceFromDragStartY() / ui::mod_targets::row_h;
+    if (rows != scrolled_ && on_scroll) {
+        on_scroll(rows - scrolled_);
+    }
+    scrolled_ = rows;
+}
+
+void TargetList::pointer_up(const juce::MouseEvent& e, ui::PressGesture::Release release)
+{
+    knob_.end();
+    const auto drag = drag_;
+    drag_ = Drag::none;
+    if (release != ui::PressGesture::Release::tap || drag != Drag::none) {
+        return;
+    }
+    if (to_juce(layout_.pager).contains(e.getPosition()) && count_ > layout_.fit) {
+        if (on_page) {
+            on_page();
+        }
+        return;
+    }
+    if (down_row_ && down_zone_ != ui::ModRowZone::slider && down_zone_ != ui::ModRowZone::none && on_tap) {
+        on_tap(*down_row_, down_zone_);
+    }
+}
+
+void TargetList::mouseWheelMove(const juce::MouseEvent&, const juce::MouseWheelDetails& wheel)
+{
+    if (on_scroll && wheel.deltaY != 0.0f) {
+        on_scroll(wheel.deltaY > 0.0f ? -1 : 1);
+    }
+}
+
+void TargetList::paint(juce::Graphics& g)
+{
+    g.fillAll(theme::background);
+    const auto clip = g.getClipBounds();
+    const auto lav = on_ ? theme::lavender : theme::dim(theme::lavender);
+    const auto faint = theme::dim(lav);
+    // The head: "TARGETS 3", the pager.
+    if (clip.intersects(to_juce(layout_.head))) {
+        auto h = to_juce(layout_.head).reduced(2, 0);
+        const auto pager = juce::String(ui::mod_target_pager_text(first_, layout_.fit, count_));
+        if (pager.isNotEmpty()) {
+            const auto p = to_juce(layout_.pager).reduced(1, 2);
+            g.setColour(lav);
+            g.drawRect(p, 1);
+            // The arrow: the next rows (back to the top from the last page).
+            const bool last = first_ + layout_.fit >= count_;
+            const float ax = static_cast<float>(p.getRight() - 12);
+            const float ay = static_cast<float>(p.getCentreY());
+            juce::Path arrow;
+            if (last) {
+                arrow.addTriangle(ax - 5.0f, ay + 3.0f, ax + 5.0f, ay + 3.0f, ax, ay - 4.0f);
+            } else {
+                arrow.addTriangle(ax - 5.0f, ay - 3.0f, ax + 5.0f, ay - 3.0f, ax, ay + 4.0f);
+            }
+            g.fillPath(arrow);
+            g.setFont(theme::font(11.0f));
+            text_cache::draw_fitted(g, pager, p.withTrimmedRight(22).withTrimmedLeft(4), juce::Justification::centredLeft,
+                                    1, 0.6f, lav);
+            h.setRight(p.getX() - 4);
+        }
+        g.setFont(theme::font(10.0f));
+        text_cache::draw(g, "TARGETS", h, juce::Justification::centredLeft, false, faint);
+        g.setFont(theme::font(14.0f));
+        text_cache::draw(g, juce::String(static_cast<int>(count_)), h.withTrimmedLeft(62), juce::Justification::centredLeft,
+                         false, lav);
+    }
+    if (count_ == 0) {
+        // Nothing assigned: what to do (assign mode, #125).
+        const auto body = getLocalBounds().withTrimmedTop(layout_.head.h);
+        g.setColour(faint);
+        g.drawRect(body, 1);
+        g.setFont(theme::font(12.0f));
+        text_cache::draw_fitted(g, str(ui::mod_targets_empty_text), body.reduced(8, 4), juce::Justification::centred, 2, 0.6f, lav);
+        return;
+    }
+    for (std::size_t i = 0; i < rows_.size() && i < layout_.fit; ++i) {
+        if (clip.intersects(to_juce(layout_.row[i]))) {
+            paint_row(g, i);
+        }
+    }
+}
+
+void TargetList::paint_row(juce::Graphics& g, std::size_t i) const
+{
+    const auto& s = rows_[i];
+    const auto& r = s.row;
+    const auto L = row_layout(i);
+    const auto row = to_juce(layout_.row[i]);
+    const bool live = on_ && r.active;
+    const auto lav = live ? theme::lavender : theme::dim(theme::lavender);
+    const auto faint = theme::dim(lav);
+    const bool armed = armed_ && *armed_ == first_ + i;
+    // The shapes first, then the texts (see paint_tile).
+    g.setColour(theme::dim(theme::lavender));
+    g.fillRect(row.getX(), row.getBottom() - 1, row.getWidth(), 1); // the line between rows
+    g.setColour(live ? s.stripe : theme::dim(s.stripe));
+    g.fillRect(to_juce(L.stripe));
+    // The depth bar: a track with 0 in the middle, filled from 0 to the depth.
+    const auto bar = to_juce(L.bar);
+    auto track = bar.withTrimmedRight(std::min(52, bar.getWidth() / 2)); // the depth's text right of it
+    track = track.withSizeKeepingCentre(track.getWidth(), std::min(12, bar.getHeight()));
+    g.setColour(faint);
+    g.drawRect(track, 1);
+    const int mid = track.getX() + track.getWidth() / 2;
+    const float depth = std::clamp(r.assignment.depth, -1.0f, 1.0f);
+    const int reach = juce::roundToInt(depth * static_cast<float>(track.getWidth() / 2 - 1));
+    g.setColour(lav);
+    if (reach > 0) {
+        g.fillRect(mid, track.getY() + 1, reach, track.getHeight() - 2);
+    } else if (reach < 0) {
+        g.fillRect(mid + reach, track.getY() + 1, -reach, track.getHeight() - 2);
+    }
+    g.fillRect(mid - 1, track.getY() - 3, 2, track.getHeight() + 6); // 0
+    // BI / UNI, SEL: framed; SEL filled when on; the bin (armed: cross, check).
+    const auto pol = to_juce(L.polarity);
+    const auto sel = to_juce(L.sel);
+    const auto bin = to_juce(L.bin);
+    const auto cross = to_juce(L.cross);
+    if (!(armed && L.cross == L.polarity)) {
+        g.drawRect(pol, 1);
+    }
+    if (!sel.isEmpty() && !(armed && L.cross == L.sel)) {
+        if (r.assignment.follow_selected) {
+            g.fillRect(sel);
+        } else {
+            g.drawRect(sel, 1);
+        }
+    }
+    if (armed) {
+        g.drawRect(cross, 1);
+        const auto c = cross.toFloat().getCentre();
+        g.drawLine(c.x - 7.0f, c.y - 7.0f, c.x + 7.0f, c.y + 7.0f, 2.5f);
+        g.drawLine(c.x - 7.0f, c.y + 7.0f, c.x + 7.0f, c.y - 7.0f, 2.5f);
+        g.fillRect(bin);
+        g.setColour(theme::background);
+        const auto rc = bin.toFloat().getCentre();
+        juce::Path check;
+        check.startNewSubPath(rc.x - 8.0f, rc.y);
+        check.lineTo(rc.x - 2.5f, rc.y + 6.0f);
+        check.lineTo(rc.x + 8.0f, rc.y - 7.0f);
+        g.strokePath(check, juce::PathStrokeType(2.5f));
+        g.setColour(lav);
+    } else {
+        g.drawRect(bin, 1);
+        const auto c = bin.toFloat().getCentre();
+        g.drawLine(c.x - 8.0f, c.y - 6.0f, c.x + 8.0f, c.y - 6.0f, 2.0f);                    // lid
+        g.drawRect(juce::Rectangle<float>(c.x - 3.0f, c.y - 10.0f, 6.0f, 4.0f), 1.5f);      // handle
+        g.drawRect(juce::Rectangle<float>(c.x - 6.0f, c.y - 4.0f, 12.0f, 14.0f), 1.5f);     // body
+    }
+    // The texts: name, value or reason; the depth; BI / UNI; SEL.
+    const auto text = to_juce(L.text);
+    g.setFont(theme::font(13.0f));
+    const auto detail = r.active ? str(r.value) : str(r.reason);
+    const int dw = detail.isEmpty() ? 0 : std::min(text.getWidth() / 2, 8 * detail.length() + 4);
+    text_cache::draw_fitted(g, str(r.name), text.withTrimmedRight(dw), juce::Justification::centredLeft, 1, 0.6f, lav);
+    if (dw > 0) {
+        g.setFont(theme::font(11.0f));
+        text_cache::draw_fitted(g, detail, text.withTrimmedLeft(text.getWidth() - dw), juce::Justification::centredRight, 1,
+                                0.6f, r.active ? lav : theme::lavender.withAlpha(on_ ? 0.75f : theme::dim_alpha));
+    }
+    g.setFont(theme::font(13.0f));
+    text_cache::draw(g, str(ui::mod_depth_text(depth)), bar.withTrimmedLeft(track.getWidth() + 4),
+                     juce::Justification::centredRight, false, lav);
+    g.setFont(theme::font(12.0f));
+    if (!(armed && L.cross == L.polarity)) {
+        text_cache::draw(g, r.assignment.polarity == engine::ModPolarity::bi ? "BI" : "UNI", pol,
+                         juce::Justification::centred, false, lav);
+    }
+    if (!sel.isEmpty() && !(armed && L.cross == L.sel)) {
+        text_cache::draw(g, "SEL", sel, juce::Justification::centred, false,
+                         r.assignment.follow_selected ? theme::background : lav);
+    }
+}
+
+// ---------------------------------------------------------------------------
 // ModPart
 
 ModPart::ModPart(ModulatorsComponent& owner, Kind kind, int index) : owner_(owner), kind_(kind), index_(index)
@@ -441,6 +746,112 @@ ModulatorsComponent::ModulatorsComponent(ui::ViewModel& model) : model_(model)
     };
     grid_->on_release = [this] { painter_.release(); };
     editor_.addChildComponent(*grid_);
+    // The target list (issue #124): depth, BI / UNI, SEL, the two-step bin;
+    // scroll and page.
+    list_ = std::make_unique<TargetList>();
+    list_->on_depth_touch = [this](std::size_t row) {
+        if (on_knob_touch) {
+            ui::ModAction a;
+            a.kind = ui::ModAction::Kind::target;
+            a.row = row;
+            on_knob_touch(ui::mod_action_name(a)); // the free knob's target
+        }
+    };
+    list_->on_depth = [this](std::size_t row, float depth) {
+        (void)ui::set_mod_target_depth(model_, ui_.selected(), row, depth);
+        after_change();
+    };
+    list_->on_tap = [this](std::size_t row, ui::ModRowZone zone) {
+        const auto m = ui_.selected();
+        const double now = juce::Time::getMillisecondCounterHiRes();
+        switch (zone) {
+        case ui::ModRowZone::polarity: bin_.cancel(); (void)ui::toggle_mod_target_polarity(model_, m, row); break;
+        case ui::ModRowZone::sel: bin_.cancel(); (void)ui::toggle_mod_target_sel(model_, m, row); break;
+        case ui::ModRowZone::bin: bin_.arm(row, now); break;
+        case ui::ModRowZone::cross: bin_.cancel(); break;
+        case ui::ModRowZone::check:
+            if (bin_.confirm(row, now)) {
+                (void)ui::remove_mod_target(model_, m, row);
+            }
+            break;
+        default: break;
+        }
+        after_change();
+    };
+    list_->on_scroll = [this](int rows) {
+        ui_.scroll_targets(rows, rows_.size(), list_->list_layout().fit);
+        after_change();
+    };
+    list_->on_page = [this] {
+        ui_.page_targets(rows_.size(), list_->list_layout().fit);
+        after_change();
+    };
+    editor_.addChildComponent(*list_);
+}
+
+bool ModulatorsComponent::targets_swapped() const noexcept
+{
+    return !layout_.ed.targets_swap.empty() && ui_.targets_open();
+}
+
+ui::Rect ModulatorsComponent::targets_rect() const noexcept
+{
+    if (!layout_.ed.targets.empty()) {
+        return layout_.ed.targets;
+    }
+    return targets_swapped() ? layout_.ed.targets_swap : ui::Rect{};
+}
+
+void ModulatorsComponent::refresh_targets()
+{
+    if (!editor_shown()) {
+        rows_.clear();
+        return;
+    }
+    rows_ = ui::mod_target_rows(model_, ui_.selected());
+    const auto fit = ui::layout_mod_target_list(targets_rect()).fit;
+    ui_.clamp_targets(rows_.size(), fit);
+    if (bin_.update(juce::Time::getMillisecondCounterHiRes()) || (bin_.armed() && *bin_.armed() >= rows_.size())) {
+        bin_.cancel(); // timed out, or its row is gone
+    }
+}
+
+void ModulatorsComponent::show_targets()
+{
+    if (!list_->isVisible()) {
+        return;
+    }
+    const auto fit = list_->list_layout().fit;
+    std::vector<TargetList::Shown> shown;
+    const auto first = ui_.target_first();
+    // The values follow the readout at the traces' 30 Hz (each new text is a
+    // new cached string; per frame they cost ~0.3 ms at 400): a row keeps
+    // the value it showed until the selected modulator's trace moves on, or
+    // its target changes.
+    const auto rev = static_cast<std::int64_t>(view().traces[ui_.selected()].revision());
+    const bool fresh = rev != values_rev_;
+    values_rev_ = rev;
+    for (std::size_t i = first; i < rows_.size() && i < first + fit; ++i) {
+        const auto& r = rows_[i];
+        TargetList::Shown s;
+        s.row = r;
+        const auto k = i - first;
+        if (!fresh && k < list_->shown_rows()) {
+            const auto& was = list_->shown(k).row;
+            if (was.name == r.name && was.active == r.active && was.known == r.known) {
+                s.row.value = was.value;
+            }
+        }
+        switch (r.stripe) {
+        case ui::ModStripe::track: s.stripe = track_colour ? track_colour(r.track) : theme::track_colour(r.track); break;
+        case ui::ModStripe::master:
+        case ui::ModStripe::returns: s.stripe = theme::master; break;
+        case ui::ModStripe::modulator: s.stripe = theme::lavender; break;
+        }
+        s.sel = ui::mod_target_sel_shown(height_, r);
+        shown.push_back(std::move(s));
+    }
+    list_->show(std::move(shown), first, rows_.size(), bin_.armed(), selected_settings().on);
 }
 
 void ModulatorsComponent::step_touched(int before)
@@ -483,6 +894,8 @@ void ModulatorsComponent::show_demo(const ui::ModulatorsDemo& demo)
 {
     ui_.select(demo.selected);
     ui_.set_page(demo.page);
+    ui_.set_targets_open(demo.targets); // issue #124: the list at 1280 x 220
+    ui_.scroll_targets(static_cast<int>(demo.target_first), engine::mod_assignment_capacity, 0); // clamped next frame
     after_change();
 }
 
@@ -523,6 +936,14 @@ void ModulatorsComponent::after_change()
     if (selected_settings().type == ModType::step) {
         ed << "|" << static_cast<int>(ui::step_count_of(selected_settings())); // the learn hits per step
     }
+    // The target list (issue #124): the toggle, and the rows shown (their
+    // learn hits).
+    refresh_targets();
+    ed << "|" << (targets_swapped() ? 1 : 0) << "|" << static_cast<int>(rows_.size()) << ","
+       << static_cast<int>(ui_.target_first());
+    for (std::size_t i = ui_.target_first(); i < rows_.size() && i < ui_.target_first() + ui::mod_targets::max_rows; ++i) {
+        ed << (rows_[i].per_track ? "p" : "g"); // SEL shown or not moves the slider's hit
+    }
     if (ed != editor_key_) {
         editor_key_ = ed;
         place_editor();
@@ -555,13 +976,17 @@ void ModulatorsComponent::place_editor()
     const auto m = ui_.selected();
     const auto& s = selected_settings();
     const bool typed = s.type != ModType::none;
-    const bool controls = ui::mod_type_has_controls(s.type);
     // The type's columns (ENV: 5, issue #122; STEP: 2 and its grid, #123).
     const bool step = s.type == ModType::step;
     if (shown && (layout_.ed.columns != ui::mod_type_columns(s.type) || layout_.ed.grid.empty() == step)) {
         layout_.ed = ui::layout_mod_editor(layout_.editor, height_, s.type);
     }
     const auto& E = layout_.ed;
+    // 1280 x 220 (issue #124): the TARGETS toggle shows the list instead of
+    // the scope, the controls and the grid.
+    const bool swapped = targets_swapped();
+    const bool body = shown && !swapped;
+    const bool controls = ui::mod_type_has_controls(s.type) && body;
     // The parts in the editor's box (its own coordinates).
     place(editor_, layout_.editor, shown);
     const auto place_ed = [&](juce::Component& c, const ui::Rect& r, bool visible) {
@@ -569,10 +994,10 @@ void ModulatorsComponent::place_editor()
     };
     place_ed(part(Kind::ed_name), E.name, shown);
     place_ed(part(Kind::ed_summary), E.summary, shown);
-    place_ed(part(Kind::scope), E.scope, shown);
-    place_ed(part(Kind::ed_note), E.controls, shown && !controls);
-    place_ed(part(Kind::targets), E.targets, shown);
-    place_ed(*grid_, E.grid, shown && step);
+    place_ed(part(Kind::scope), E.scope, body);
+    place_ed(part(Kind::ed_note), E.controls, body && !ui::mod_type_has_controls(s.type));
+    place_ed(*list_, targets_rect(), shown);
+    place_ed(*grid_, E.grid, body && step);
     for (std::size_t i = 0; i < types_.size(); ++i) {
         place_ed(*types_[i], E.types[i], shown);
     }
@@ -580,6 +1005,7 @@ void ModulatorsComponent::place_editor()
     if (m != shown_selected_) {
         clear_->reset(); // an armed CLEAR doesn't follow to another modulator
         painter_.reset(); // nor the touched step
+        bin_.cancel();    // nor an armed target bin (issue #124)
         shown_selected_ = m;
     }
     for (std::size_t c = 0; c < ui::mod_ctl_count; ++c) {
@@ -590,7 +1016,7 @@ void ModulatorsComponent::place_editor()
             knobs_[c]->setVisible(false);
         }
     }
-    if (shown && controls) {
+    if (controls) {
         // Each row's controls in its places: choice tiles or tile knobs (ENV's
         // Track is a knob in the top row).
         const auto row = [&](std::span<const ui::ModCtl> ctls, const auto& rects) {
@@ -683,13 +1109,15 @@ juce::String ModulatorsComponent::look_of(const ModPart& part) const
     case Kind::height: break;
     case Kind::ed_name:
     case Kind::ed_summary:
-    case Kind::ed_note:
-    case Kind::targets: {
+    case Kind::ed_note: {
         const auto m = ui_.selected();
         const auto& s = v.settings[m];
         k << static_cast<int>(m) << static_cast<int>(s.type) << (s.on ? 1 : 0) << static_cast<int>(v.targets[m]);
         if (part.kind() == Kind::ed_summary) {
             k << "|" << str(ui::modulator_summary(s));
+        }
+        if (part.kind() == Kind::ed_name) {
+            k << "|" << (layout_.ed.targets_swap.empty() ? 0 : 1) << (ui_.targets_open() ? 1 : 0); // the TARGETS toggle
         }
         break;
     }
@@ -718,6 +1146,7 @@ void ModulatorsComponent::refresh()
         }
     }
     refresh_editor(false);
+    show_targets();
 }
 
 // ---------------------------------------------------------------------------
@@ -744,14 +1173,22 @@ void ModulatorsComponent::part_released(const ModPart& part, ui::PressGesture::R
             on_height();
         }
         break;
-    default: break; // the editor's painted parts take no taps
+    case Kind::ed_name:
+        if (!layout_.ed.targets_swap.empty()) {
+            ui_.toggle_targets(); // 1280 x 220 (issue #124): the list instead of the controls, or back
+            bin_.cancel();
+        }
+        break;
+    default: break; // the editor's other painted parts take no taps
     }
     after_change();
 }
 
 void ModulatorsComponent::perform(const ui::ModAction& action, const engine::AppAction& app)
 {
-    if (app.continuous) {
+    if (app.continuous && action.kind == ui::ModAction::Kind::target) {
+        (void)ui::perform_mod_target_value(model_, ui_, action, app.value); // a row's depth (issue #124)
+    } else if (app.continuous) {
         (void)ui::perform_mod_value(model_, action, app.value); // an editor's knob (issue #121)
     } else if (app.pressed) {
         (void)ui::perform_mod_action(model_, ui_, action);
@@ -763,6 +1200,9 @@ void ModulatorsComponent::perform(const ui::ModAction& action, const engine::App
 
 std::optional<float> ModulatorsComponent::knob_normal(const ui::ModAction& action) const
 {
+    if (action.kind == ui::ModAction::Kind::target) {
+        return ui::mod_target_normal(model_, ui_, action); // a row's depth (issue #124)
+    }
     return ui::mod_knob_normal(model_, action);
 }
 
@@ -812,11 +1252,37 @@ void ModulatorsComponent::build_hits()
             add({r.x + o.x, r.y + o.y, r.w, r.h}, ui::mod_action_name({K::step, ui_.selected(), ui::ModCtl::count, i}));
         }
     }
+    // The TARGETS toggle (1280 x 220) and the rows' depths (issue #124), by
+    // row of the selected modulator.
+    if (editor_shown() && !layout_.ed.targets_swap.empty()) {
+        add(layout_.ed.name, ui::mod_action_name({K::targets, 0}));
+    }
+    if (list_->isVisible()) {
+        const auto o = list_->getPosition() + editor_.getPosition();
+        const auto L = ui::layout_mod_target_list({0, 0, list_->getWidth(), list_->getHeight()});
+        const auto first = ui_.target_first();
+        for (std::size_t i = 0; i < L.fit && first + i < rows_.size(); ++i) {
+            const auto r = ui::layout_mod_target_row(L.row[i], ui::mod_target_sel_shown(height_, rows_[first + i])).slider;
+            ui::ModAction a;
+            a.kind = K::target;
+            a.row = first + i;
+            add({r.x + o.x, r.y + o.y, r.w, r.h}, ui::mod_action_name(a));
+        }
+    }
 }
 
 std::optional<juce::Rectangle<int>> ModulatorsComponent::knob_rect(const std::string& action) const
 {
     const auto a = ui::parse_mod_action(action);
+    if (a && a->kind == ui::ModAction::Kind::target && list_->isVisible() && editor_.isVisible()) {
+        // A shown row's slider (issue #124).
+        const auto first = list_->first();
+        if (a->row < first || a->row - first >= list_->shown_rows()) {
+            return std::nullopt;
+        }
+        const auto r = list_->row_layout(a->row - first).slider;
+        return getLocalArea(list_.get(), juce::Rectangle<int>(r.x, r.y, r.w, r.h));
+    }
     if (!a || a->kind != ui::ModAction::Kind::step || a->modulator != ui_.selected() || !grid_->isVisible() ||
         !editor_.isVisible()) {
         return std::nullopt;
@@ -864,9 +1330,11 @@ void ModulatorsComponent::apply_learn_mode()
     }
     editor_.setInterceptsMouseClicks(false, !learn); // its parts take taps (not while learning)
     part(Kind::info).setInterceptsMouseClicks(false, false);
-    for (const auto k : {Kind::ed_name, Kind::ed_summary, Kind::scope, Kind::ed_note, Kind::targets}) {
+    for (const auto k : {Kind::ed_summary, Kind::scope, Kind::ed_note}) {
         part(k).setInterceptsMouseClicks(false, false);
     }
+    // The number takes taps where it is the TARGETS toggle (issue #124).
+    part(Kind::ed_name).setInterceptsMouseClicks(!learn && !layout_.ed.targets_swap.empty(), false);
 }
 
 void ModulatorsComponent::mouseDown(const juce::MouseEvent& e)
@@ -1071,8 +1539,20 @@ void ModulatorsComponent::paint_part(juce::Graphics& g, const ModPart& part) con
         const auto m = ui_.selected();
         const auto& s = v.settings[m];
         const bool typed = s.type != ModType::none;
-        const auto ink = typed && s.on ? lav : dimv;
+        juce::Colour ink = typed && s.on ? lav : dimv;
         auto a = r.reduced(2, 2);
+        if (!layout_.ed.targets_swap.empty()) {
+            // 1280 x 220 (issue #124): the TARGETS toggle, framed; filled
+            // while the list shows.
+            if (ui_.targets_open()) {
+                g.setColour(ink);
+                g.fillRect(r);
+                ink = theme::background;
+            } else {
+                theme::draw_frame(g, r, ink);
+            }
+            a = r.reduced(5, 3);
+        }
         g.setFont(theme::font(22.0f));
         text_cache::draw_fitted(g, str(ui::mod_slot_name(m)), a.removeFromTop(24), juce::Justification::centredLeft, 1,
                                 0.6f, ink);
@@ -1114,23 +1594,6 @@ void ModulatorsComponent::paint_part(juce::Graphics& g, const ModPart& part) con
                                 typed ? str(ui::modulator_summary(s))
                                       : "TAP LFO, ENV, NOTE, RANDOM, STEP OR MACRO TO ADD " + str(ui::mod_slot_name(m)),
                                 a, juce::Justification::centred, 1, 0.6f, dimv);
-        break;
-    }
-    case Kind::targets: {
-        // The target list's place (#124): a plain dim frame (a dashed one this
-        // size costs ~200 rectangles a repaint).
-        theme::draw_frame(g, r, dimv);
-        const auto m = ui_.selected();
-        auto a = r.reduced(10, 8);
-        g.setFont(theme::font(10.0f));
-        text_cache::draw(g, "TARGETS", a.removeFromTop(14), juce::Justification::centredLeft, false, dimv);
-        g.setFont(theme::font(14.0f));
-        const auto n = static_cast<int>(v.targets[m]);
-        text_cache::draw_fitted(g, n == 0 ? juce::String("NONE YET") : juce::String(n) + (n == 1 ? " TARGET" : " TARGETS"),
-                                a.removeFromTop(20), juce::Justification::centredLeft, 1, 0.6f, lav);
-        g.setFont(theme::font(10.0f));
-        text_cache::draw_fitted(g, "THE LIST COMES NEXT", a.removeFromTop(14), juce::Justification::centredLeft, 1,
-                                0.6f, dimv);
         break;
     }
     }

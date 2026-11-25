@@ -120,6 +120,7 @@ inline constexpr int controls_h = 160;  // the controls' block (and the scope be
 inline constexpr int scope_min_w = 100;
 inline constexpr int scope_max_w = 360;
 inline constexpr int targets_min_w = 200; // the target list's place (#124) right of the controls
+inline constexpr int targets_step_w = 280; // beside STEP's grid at 1920 (issue #124; the scope gives way)
 // STEP's tap grid (issue #123): right of its 2 control columns.
 inline constexpr int step_cols = 2;       // Count, Length on top; Glide, Retrig below
 inline constexpr int step_ctl_min_w = 64; // the columns narrow to this (1280) so 16 steps keep 20 px
@@ -153,8 +154,12 @@ struct ModEditorLayout {
     int columns = mods::ctl_cols; // 4, or 5 for ENV (mod_type_columns)
     std::array<Rect, mods::ctl_cols_max> choice{}; // the top row, left to right (empty past `columns`)
     std::array<Rect, mods::ctl_cols_max> knob{};   // the row below
-    Rect targets;                // #124's place; may be empty
+    Rect targets;                // the target list (issue #124); empty at 1280 x 220
     Rect grid;                   // STEP's tap grid (issue #123); empty for the other types
+    // 1280 x 220 (issue #124): no place for the list; the number is a TARGETS
+    // toggle that shows the list here (the body: the scope, controls and
+    // grid's place) instead of them. Empty where `targets` isn't.
+    Rect targets_swap;
 };
 // `columns`: the controls' columns (mod_type_columns: 4, ENV 5); narrower than
 // 80 px each when the scope would be under 100 px (ENV at 1280: 72 px).
@@ -232,9 +237,25 @@ public:
     void set_page(std::size_t page) noexcept { page_ = page % mods::pages; }
     void next_page() noexcept { set_page(page_ + 1); }
 
+    // The target list (issue #124): at 1280 x 220 the TARGETS toggle shows
+    // the list instead of the controls (it stays open across selections);
+    // the first row shown (scrolled). A new selection scrolls to the top.
+    [[nodiscard]] bool targets_open() const noexcept { return targets_open_; }
+    void set_targets_open(bool open) noexcept { targets_open_ = open; }
+    void toggle_targets() noexcept { targets_open_ = !targets_open_; }
+    [[nodiscard]] std::size_t target_first() const noexcept { return target_first_; }
+    // Scrolls by `rows` (negative: up), kept in 0..count - fit.
+    void scroll_targets(int rows, std::size_t count, std::size_t fit) noexcept;
+    // The next page of `fit` rows; past the end back to the top.
+    void page_targets(std::size_t count, std::size_t fit) noexcept;
+    // Keeps the first row in range when the list shrinks or the place changes.
+    void clamp_targets(std::size_t count, std::size_t fit) noexcept;
+
 private:
     std::size_t selected_ = 0;
     std::size_t page_ = 0;
+    bool targets_open_ = false;
+    std::size_t target_first_ = 0;
 };
 
 // A tap on a tile's zone, through the view model: ON toggles it; an empty
@@ -386,18 +407,24 @@ private:
 // MIDI learn
 
 struct ModAction {
-    enum class Kind : std::uint8_t { on, select, asn, page, ctl, step };
+    // target (issue #124): the depth of the selected modulator's row `row`;
+    // targets: the TARGETS toggle (1280 x 220).
+    enum class Kind : std::uint8_t { on, select, asn, page, ctl, step, target, targets };
     Kind kind = Kind::select;
-    std::size_t modulator = 0; // 0..15 (not for page)
+    std::size_t modulator = 0; // 0..15 (not for page, target, targets)
     ModCtl ctl = ModCtl::count; // ctl only
     std::size_t step = 0;       // step only: STEP's step value 0..15 (issue #123)
+    std::size_t row = 0;        // target only: the row in bank order, 0..255
     friend bool operator==(const ModAction&, const ModAction&) = default;
 };
 // "mod_m01_on", "mod_m16_select", "mod_m03_asn", "mod_page"; the editor's
 // controls by modulator (absolute, as the tiles): "mod_m03_lfo_rate",
 // "mod_m07_random_seed", "mod_m11_macro_value", "mod_m03_env_attack",
 // "mod_m06_note_low", "mod_m09_step_glide"; STEP's step values
-// "mod_m09_step_v01" .. "mod_m09_step_v16" (value actions, free-knob targets).
+// "mod_m09_step_v01" .. "mod_m09_step_v16" (value actions, free-knob targets);
+// the target list's depths by row of the selected modulator,
+// "mod_sel_target_01_depth" .. (value actions, free-knob targets; issue
+// #124), and "mod_targets" (a press: the TARGETS toggle).
 [[nodiscard]] std::string mod_action_name(const ModAction& action);
 [[nodiscard]] std::optional<ModAction> parse_mod_action(std::string_view name);
 // A knob: a value action (a CC sets it on every move), and a free knob's
@@ -425,12 +452,17 @@ struct ModulatorsDemo {
     std::size_t selected = 0;
     std::size_t page = 0;
     bool outputs = true; // the overlay's outputs
+    bool targets = false; // issue #124: T05 FX2 DISTORTION and T03 MFX1 ARP added; the TARGETS toggle open
+    std::size_t target_first = 0; // the list scrolled (targets-end: to its last rows)
 };
 // bank (two of each type, some off, target counts), empty, page2 (bank, M11
 // selected on page 2), full (all 16 typed), off (bank, all switched off);
 // the editor (issue #121) on the bank with a type selected: lfo (M2), random
 // (M7), macro (M11), env (M3: ADSR on NOTE T01), note (M6: PITCH C1-C5, SEL,
-// FALL; issue #122), step (M9: 16 steps of 1/16, a pattern; issue #123).
+// FALL; issue #122), step (M9: 16 steps of 1/16, a pattern; issue #123);
+// the target list (issue #124): targets (M1, 14 targets of every domain:
+// active, an empty slot, a choice, SEL), targets-step (M9 with them),
+// targets-end (as targets, scrolled to the last rows).
 [[nodiscard]] std::optional<ModulatorsDemo> parse_modulators_demo(std::string_view name);
 // The demo's bank and assignments into the engine (through the view model).
 void demo_modulators_setup(ViewModel& model, const ModulatorsDemo& demo);

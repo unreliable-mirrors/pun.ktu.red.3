@@ -14,8 +14,9 @@
 //   (a tap sets that type's defaults), the key settings, the two-step CLEAR;
 //   the live scope; the type's choices (choice tiles) over its knobs (tile
 //   knobs; ENV and NOTE too, issue #122: ENV in 5 columns, its Track a knob
-//   in the top row); the target list's place (#124). STEP (issue #123): Count
-//   and Length over Glide and Retrig, and the tap grid (StepGrid) beside them.
+//   in the top row); the target list (TargetList, issue #124; at 1280 x 220
+//   behind the TARGETS toggle, the number). STEP (issue #123): Count and
+//   Length over Glide and Retrig, and the tap grid (StepGrid) beside them.
 // - A mini tile's tap selects and unfolds the row to 220; its ASN strip
 //   selects. ASN's assign mode is #125 (a tap on ASN selects for now).
 // - MIDI learn: every tile's ON, select and ASN, and PAGE; the editor's
@@ -27,6 +28,7 @@
 #include "Controls.h"
 
 #include <pun/engine/input_mapping.hpp>
+#include <pun/ui/mod_targets.hpp>
 #include <pun/ui/modulators.hpp>
 #include <pun/ui/top_bar.hpp>
 #include <pun/ui/view_model.hpp>
@@ -47,9 +49,10 @@ class ModulatorsComponent;
 // A painted part of the tab.
 class ModPart final : public Control {
 public:
-    // ed_*: the editor's number, its settings line, the scope, the
-    // placeholder where a type's controls come later, the target list's place.
-    enum class Kind { tile, info, page, height, ed_name, ed_summary, scope, ed_note, targets };
+    // ed_*: the editor's number (at 1280 x 220 also the TARGETS toggle,
+    // issue #124), its settings line, the scope, the placeholder for an
+    // empty slot.
+    enum class Kind { tile, info, page, height, ed_name, ed_summary, scope, ed_note };
     ModPart(ModulatorsComponent& owner, Kind kind, int index = 0);
 
     void paint(juce::Graphics& g) override;
@@ -104,6 +107,70 @@ private:
     int touched_ = -1;
 };
 
+// The selected modulator's target list (issue #124, ADR 0161): one row per
+// assignment, in bank order: the target's colour stripe, its name and
+// current value (or why it adds nothing, dimmed), the lavender depth slider
+// (-100..+100%, 0 in the middle; drag sideways), BI / UNI, SEL (at 400, for
+// per-track targets) and the two-step bin (armed: a cross and a check). A
+// vertical drag or the wheel scrolls; the head's pager shows the next rows.
+// Repaints only the rows whose look changed.
+class TargetList final : public Control {
+public:
+    // What a row shows.
+    struct Shown {
+        ui::ModTargetRow row;
+        juce::Colour stripe;
+        bool sel = false; // SEL shown
+    };
+    TargetList();
+
+    // The rows from `first`, the whole list's count, the armed row, whether
+    // the modulator is on (off: all at 40%).
+    void show(std::vector<Shown> rows, std::size_t first, std::size_t count, std::optional<std::size_t> armed, bool on);
+    [[nodiscard]] const ui::ModTargetListLayout& list_layout() const noexcept { return layout_; }
+    [[nodiscard]] std::size_t first() const noexcept { return first_; }
+    [[nodiscard]] std::size_t shown_rows() const noexcept { return rows_.size(); }
+    [[nodiscard]] const Shown& shown(std::size_t i) const noexcept { return rows_[i]; }
+    // A shown row's parts (local coordinates); `i` counts from the first shown.
+    [[nodiscard]] ui::ModTargetRowLayout row_layout(std::size_t i) const;
+
+    void paint(juce::Graphics& g) override;
+    void resized() override;
+    void mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override;
+
+    // `row` is the row in the whole list (bank order).
+    std::function<void(std::size_t row)> on_depth_touch;            // a press on a slider (the free knob)
+    std::function<void(std::size_t row, float depth)> on_depth;     // dragged
+    std::function<void(std::size_t row, ui::ModRowZone zone)> on_tap; // a toggle, the bin, the cross, the check
+    std::function<void(int rows)> on_scroll;
+    std::function<void()> on_page;
+
+private:
+    void pointer_down(const juce::MouseEvent& e) override;
+    void pointer_drag(const juce::MouseEvent& e) override;
+    void pointer_up(const juce::MouseEvent& e, ui::PressGesture::Release release) override;
+    [[nodiscard]] juce::String row_look(std::size_t i) const;
+    [[nodiscard]] juce::String head_look() const;
+    void paint_row(juce::Graphics& g, std::size_t i) const;
+    [[nodiscard]] std::optional<std::size_t> row_at(juce::Point<int> p) const;
+
+    ui::ModTargetListLayout layout_;
+    std::vector<Shown> rows_;
+    std::vector<juce::String> looks_;
+    juce::String head_;
+    std::size_t first_ = 0;
+    std::size_t count_ = 0;
+    std::optional<std::size_t> armed_;
+    bool on_ = true;
+    // The gesture: the row and zone pressed, a depth drag or a scroll.
+    enum class Drag { none, depth, scroll };
+    Drag drag_ = Drag::none;
+    std::optional<std::size_t> down_row_; // in the whole list
+    ui::ModRowZone down_zone_ = ui::ModRowZone::none;
+    ui::KnobDrag knob_;
+    int scrolled_ = 0; // rows a vertical drag has scrolled so far
+};
+
 class ModulatorsComponent final : public juce::Component {
 public:
     explicit ModulatorsComponent(ui::ViewModel& model);
@@ -131,6 +198,10 @@ public:
     // when the action isn't a step on the grid shown.
     [[nodiscard]] std::optional<juce::Rectangle<int>> knob_rect(const std::string& action) const;
     [[nodiscard]] StepGrid& step_grid() noexcept { return *grid_; }
+    [[nodiscard]] TargetList& target_list() noexcept { return *list_; }
+    // The track colours for the list's stripes (the TRACKS row's); unset:
+    // the palette by engine track.
+    std::function<juce::Colour(std::size_t track)> track_colour;
     [[nodiscard]] const ui::StepPainter& step_painter() const noexcept { return painter_; }
 
     [[nodiscard]] const ui::ModulatorsUi& tab_ui() const noexcept { return ui_; }
@@ -190,7 +261,7 @@ private:
     const engine::Mapping* mapping_ = nullptr;
 
     std::array<std::unique_ptr<ModPart>, engine::modulator_count> tiles_;
-    std::array<std::unique_ptr<ModPart>, 8> fixed_; // info .. targets
+    std::array<std::unique_ptr<ModPart>, 7> fixed_; // info .. ed_note
 
     // The editor (issue #121): its parts live in one opaque box, so the tab's
     // tiles don't each clip out every editor part when painting (JUCE clips
@@ -209,6 +280,15 @@ private:
     std::unique_ptr<StepGrid> grid_;      // STEP's tap grid (issue #123)
     ui::StepPainter painter_;
     void step_touched(int before);
+    // The target list (issue #124).
+    std::unique_ptr<TargetList> list_;
+    ui::ModTargetBin bin_;
+    std::vector<ui::ModTargetRow> rows_; // the selected modulator's, this frame
+    std::int64_t values_rev_ = -1;       // the trace revision the list's values were taken at
+    void refresh_targets(); // the rows, the scroll and the bin, before the editor's key
+    void show_targets();    // into the list (each frame)
+    [[nodiscard]] bool targets_swapped() const noexcept; // 1280 x 220, the TARGETS toggle on
+    [[nodiscard]] ui::Rect targets_rect() const noexcept; // where the list goes now (editor coordinates of the tab)
 
     std::vector<Hit> hits_;
     juce::String laid_key_;

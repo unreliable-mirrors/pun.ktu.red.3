@@ -219,6 +219,8 @@ if(TARGET ui_model AND TARGET ui_controls)
         fast/master_tab_ui_test.cpp
         fast/midi_fx_row_test.cpp
         fast/midi_fx_row_ui_test.cpp
+        fast/mod_targets_test.cpp
+        fast/mod_targets_ui_test.cpp
         fast/modulators_editor_test.cpp
         fast/modulators_editor_ui_test.cpp
         fast/modulators_tab_test.cpp

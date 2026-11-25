@@ -1,0 +1,594 @@
+// The MODULATORS editor's target list (issue #124): names per domain, values
+// in units, depth <-> slider, rows from a bank (order, reasons, readouts),
+// the polarity / SEL / depth / remove writes, scrolling, the layout at 1280
+// and 1920 for 220 and 400, the two-step bin and MIDI learn names.
+
+#include <pun/engine/effect.hpp>
+#include <pun/engine/engine.hpp>
+#include <pun/engine/master_limiter.hpp>
+#include <pun/engine/midi_fx.hpp>
+#include <pun/engine/return_delay.hpp>
+#include <pun/engine/return_reverb.hpp>
+#include <pun/engine/track_compressor.hpp>
+#include <pun/ui/mod_targets.hpp>
+#include <pun/ui/modulators.hpp>
+#include <pun/ui/view_model.hpp>
+
+#include <catch2/catch_approx.hpp>
+#include <catch2/catch_test_macros.hpp>
+
+#include <algorithm>
+#include <vector>
+
+using Catch::Approx;
+using pun::engine::ModAddress;
+using pun::engine::ModAssignment;
+using pun::engine::ModPolarity;
+using pun::engine::ModType;
+using pun::ui::BottomHeight;
+using pun::ui::ModRowZone;
+using pun::ui::Rect;
+
+namespace {
+
+namespace e = pun::engine;
+
+std::uint8_t k(e::EffectType t)
+{
+    return static_cast<std::uint8_t>(t);
+}
+
+std::uint8_t k(e::MidiFxType t)
+{
+    return static_cast<std::uint8_t>(t);
+}
+
+std::uint8_t k(ModType t)
+{
+    return static_cast<std::uint8_t>(t);
+}
+
+bool inside(const Rect& a, const Rect& b)
+{
+    return a.x >= b.x && a.y >= b.y && a.right() <= b.right() && a.bottom() <= b.bottom();
+}
+
+bool overlaps(const Rect& a, const Rect& b)
+{
+    return a.x < b.right() && b.x < a.right() && a.y < b.bottom() && b.y < a.bottom();
+}
+
+void render(e::Engine& engine, int blocks)
+{
+    std::vector<float> l(256), r(256);
+    float* outputs[] = {l.data(), r.data()};
+    for (int b = 0; b < blocks; ++b) {
+        engine.render(nullptr, 0, outputs, 2, 256);
+        e::Event ev{};
+        while (engine.pop_event(ev)) {
+        }
+    }
+}
+
+} // namespace
+
+TEST_CASE("mod targets: short names per domain, from the registry and the slot's type", "[ui][modulators]")
+{
+    using pun::ui::mod_target_name;
+    // The sound and the channel, by track.
+    CHECK(mod_target_name(e::sound_address(1, e::SoundParam::cutoff), 0) == "T02 CUTOFF");
+    CHECK(mod_target_name(e::sound_address(1, e::SoundParam::b_offset), 0) == "T02 B OFFSET");
+    CHECK(mod_target_name(e::channel_address(0, e::ChannelParam::level), 0) == "T01 LEVEL");
+    CHECK(mod_target_name(e::channel_address(15, e::ChannelParam::send_b), 0) == "T16 SEND B");
+    // TRACK FX: the type in the slot names the index; the Mix always; an
+    // empty slot by number.
+    CHECK(mod_target_name(e::track_fx_address(4, 1, e::DistortionEffect::drive), k(e::EffectType::distortion)) ==
+          "T05 FX2 DRIVE");
+    CHECK(mod_target_name(e::track_fx_address(4, 1, e::DistortionEffect::drive), k(e::EffectType::filter)) ==
+          "T05 FX2 MODE");
+    CHECK(mod_target_name(e::track_fx_address(4, 0, e::track_fx_mix_param), 0) == "T05 FX1 MIX");
+    CHECK(mod_target_name(e::track_fx_address(6, 2, 0), 0) == "T07 FX3 P1");
+    CHECK(mod_target_name(e::track_fx_address(0, 3, e::TremoloEffect::free_hz), k(e::EffectType::tremolo)) ==
+          "T01 FX4 RATE");
+    // MIDI FX, the track compressor.
+    CHECK(mod_target_name(e::midi_fx_address(2, 0, e::ArpMidiEffect::gate), k(e::MidiFxType::arp)) == "T03 MFX1 GATE");
+    CHECK(mod_target_name(e::midi_fx_address(2, 1, e::ChorderMidiEffect::vel_tilt), k(e::MidiFxType::chord)) ==
+          "T03 MFX2 VEL TILT");
+    CHECK(mod_target_name(e::midi_fx_address(2, 1, 4), 0) == "T03 MFX2 P5");
+    CHECK(mod_target_name(e::track_comp_address(3, static_cast<std::size_t>(e::CompParam::threshold)), 0) ==
+          "T04 COMP THRESH");
+    // The global domains.
+    CHECK(mod_target_name(e::return_address(0, static_cast<std::size_t>(e::DelayParam::feedback)), 0) == "DELAY FDBK");
+    CHECK(mod_target_name(e::return_address(1, static_cast<std::size_t>(e::ReverbParam::size)), 0) == "REVERB SIZE");
+    CHECK(mod_target_name(e::return_address(0, e::return_level_param), 0) == "RET A LEVEL");
+    CHECK(mod_target_name(e::return_address(1, e::return_level_param), 0) == "RET B LEVEL");
+    CHECK(mod_target_name(e::master_address(e::master_level_slot, 0), 0) == "MASTER LEVEL");
+    CHECK(mod_target_name(e::master_address(e::master_comp_slot, static_cast<std::size_t>(e::CompParam::ratio)), 0) ==
+          "MST COMP RATIO");
+    CHECK(mod_target_name(e::master_address(e::master_limit_slot, static_cast<std::size_t>(e::LimitParam::ceiling)), 0) ==
+          "LIMIT CEILING");
+    // Modulator settings: the control's label in the editor, by the target
+    // modulator's type.
+    const auto setting = [](std::size_t m, auto s) {
+        return e::modulator_setting_address(m, static_cast<std::size_t>(s));
+    };
+    CHECK(mod_target_name(setting(2, e::LfoSetting::free_hz), k(ModType::lfo)) == "M03 RATE");
+    CHECK(mod_target_name(setting(2, e::LfoSetting::phase_deg), k(ModType::lfo)) == "M03 PHASE");
+    CHECK(mod_target_name(setting(10, e::MacroSetting::value), k(ModType::macro)) == "M11 VALUE");
+    CHECK(mod_target_name(setting(10, e::MacroSetting::smoothing_ms), k(ModType::macro)) == "M11 SMOOTH");
+    CHECK(mod_target_name(setting(0, e::EnvSetting::attack_ms), k(ModType::env)) == "M01 ATTACK");
+    CHECK(mod_target_name(e::modulator_setting_address(8, e::step_value_setting(2)), k(ModType::step)) == "M09 STEP 3");
+    CHECK(mod_target_name(setting(4, e::MacroSetting::value), 0) == "M05 S1");
+    // SEL: the selected track instead of the pinned one; the global domains
+    // ignore it.
+    CHECK(mod_target_name(e::sound_address(1, e::SoundParam::cutoff), 0, true) == "SEL CUTOFF");
+    CHECK(mod_target_name(e::track_comp_address(3, 0), 0, true) == "SEL COMP THRESH");
+    CHECK(mod_target_name(e::master_address(e::master_level_slot, 0), 0, true) == "MASTER LEVEL");
+    CHECK(pun::ui::mod_target_per_track(e::midi_fx_address(0, 0, 0)));
+    CHECK_FALSE(pun::ui::mod_target_per_track(e::return_address(0, 0)));
+    CHECK_FALSE(pun::ui::mod_target_per_track(setting(0, e::MacroSetting::value)));
+}
+
+TEST_CASE("mod targets: a value in the target's units; none for a choice", "[ui][modulators]")
+{
+    using pun::ui::mod_target_value_text;
+    const auto level = e::channel_address(0, e::ChannelParam::level);
+    CHECK(mod_target_value_text(level, 0, 0.0f) == "-INF");
+    CHECK(mod_target_value_text(level, 0, 1.0f) == "+6.0 DB");
+    const auto pan = e::channel_address(0, e::ChannelParam::pan);
+    CHECK(mod_target_value_text(pan, 0, 0.5f) == "C");
+    CHECK(mod_target_value_text(pan, 0, 0.3f) == "L40");
+    CHECK(mod_target_value_text(pan, 0, 1.0f) == "R100");
+    const auto cutoff = e::sound_address(0, e::SoundParam::cutoff);
+    CHECK(mod_target_value_text(cutoff, 0, 1.0f) == "20.0K HZ");
+    CHECK(mod_target_value_text(cutoff, 0, 0.0f) == "20.0 HZ");
+    CHECK(mod_target_value_text(e::sound_address(0, e::SoundParam::sustain), 0, 0.62f) == "62%");
+    CHECK(mod_target_value_text(e::sound_address(0, e::SoundParam::attack), 0, 1.0f) == "30.00 S");
+    CHECK(mod_target_value_text(e::sound_address(0, e::SoundParam::b_offset), 0, 0.75f) == "+12 ST");
+    CHECK(mod_target_value_text(e::track_comp_address(0, static_cast<std::size_t>(e::CompParam::ratio)), 0, 0.0f) ==
+          "1.0:1");
+    CHECK(mod_target_value_text(e::track_fx_address(0, 0, e::track_fx_mix_param), k(e::EffectType::distortion), 0.5f) ==
+          "50%");
+    CHECK(mod_target_value_text(e::return_address(0, static_cast<std::size_t>(e::DelayParam::free_ms)), 0, 1.0f) ==
+          "2.00 S");
+    CHECK(mod_target_value_text(e::modulator_setting_address(1, static_cast<std::size_t>(e::LfoSetting::phase_deg)),
+                                k(ModType::lfo), 0.5f) == "180 DEG");
+    // Not continuous there: no value.
+    CHECK(mod_target_value_text(e::track_fx_address(0, 0, e::DistortionEffect::type), k(e::EffectType::distortion), 0.5f)
+              .empty());
+    CHECK(mod_target_value_text(e::track_fx_address(0, 0, 0), 0, 0.5f).empty());
+}
+
+TEST_CASE("mod targets: depth <-> slider, centred on 0, in whole percent", "[ui][modulators]")
+{
+    using namespace pun::ui;
+    CHECK(mod_depth_normal(0.0f) == 0.5f);
+    CHECK(mod_depth_normal(-1.0f) == 0.0f);
+    CHECK(mod_depth_normal(1.0f) == 1.0f);
+    CHECK(mod_depth_normal(2.0f) == 1.0f);
+    CHECK(mod_depth_normal(0.25f) == Approx(0.625f));
+    CHECK(mod_depth_from_normal(0.625f) == Approx(0.25f));
+    CHECK(mod_depth_from_normal(0.0f) == -1.0f);
+    CHECK(mod_depth_from_normal(0.5f) == 0.0f);
+    CHECK(mod_depth_from_normal(0.3013f) == Approx(-0.40f)); // whole percent
+    for (int p = -100; p <= 100; p += 5) {
+        const float d = static_cast<float>(p) / 100.0f;
+        CHECK(mod_depth_from_normal(mod_depth_normal(d)) == Approx(d).margin(1e-6));
+    }
+    CHECK(mod_depth_text(0.25f) == "+25%");
+    CHECK(mod_depth_text(-0.4f) == "-40%");
+    CHECK(mod_depth_text(0.0f) == "0%");
+    CHECK(mod_depth_text(-1.0f) == "-100%");
+}
+
+TEST_CASE("mod targets: a row's reasons, stripe and value from its readout", "[ui][modulators]")
+{
+    using namespace pun::ui;
+    ModTargetContext c;
+    c.track_count = 16;
+    c.selected_track = 6;
+    ModAssignment a;
+    a.modulator = 0;
+    a.target = e::sound_address(1, e::SoundParam::cutoff);
+    a.depth = 0.4f;
+    // Before a readout: no value, active where the target has a spec.
+    auto r = mod_target_row(a, nullptr, 0, c);
+    CHECK(r.name == "T02 CUTOFF");
+    CHECK(r.active);
+    CHECK_FALSE(r.known);
+    CHECK(r.value.empty());
+    CHECK(r.per_track);
+    CHECK(r.stripe == ModStripe::track);
+    CHECK(r.track == 1);
+    // A readout: its value in units; inactive: why.
+    e::ModAssignmentReadout ro;
+    ro.target = a.target;
+    ro.resolved = a.target;
+    ro.active = true;
+    ro.value = 1.0f;
+    r = mod_target_row(a, &ro, 0, c);
+    CHECK(r.known);
+    CHECK(r.value == "20.0K HZ");
+    ro.active = false;
+    r = mod_target_row(a, &ro, 0, c);
+    CHECK_FALSE(r.active);
+    CHECK(r.reason == "NO SOUND");
+    CHECK(r.value.empty());
+    // SEL: the selected track's stripe.
+    a.follow_selected = true;
+    r = mod_target_row(a, nullptr, 0, c);
+    CHECK(r.name == "SEL CUTOFF");
+    CHECK(r.track == 6);
+    // A track the engine doesn't have.
+    a.follow_selected = false;
+    a.target = e::channel_address(20, e::ChannelParam::level);
+    CHECK(mod_target_row(a, nullptr, 0, c).reason == "NO TRACK");
+    // An empty slot, a choice, a modulator's empty slot.
+    a.target = e::track_fx_address(4, 1, e::DistortionEffect::drive);
+    CHECK(mod_target_row(a, nullptr, 0, c).reason == "EMPTY SLOT");
+    CHECK(mod_target_row(a, nullptr, k(e::EffectType::distortion), c).active);
+    a.target = e::track_fx_address(4, 1, e::DistortionEffect::type);
+    CHECK(mod_target_row(a, nullptr, k(e::EffectType::distortion), c).reason == "CHOICE");
+    a.target = e::modulator_setting_address(3, static_cast<std::size_t>(e::MacroSetting::value));
+    CHECK(mod_target_row(a, nullptr, 0, c).reason == "EMPTY SLOT");
+    CHECK(mod_target_row(a, nullptr, 0, c).stripe == ModStripe::modulator);
+    CHECK(mod_target_row(a, nullptr, k(ModType::lfo), c).reason == "CHOICE"); // an LFO's index 0 is its Shape
+    // The global domains' stripes.
+    a.target = e::master_address(e::master_level_slot, 0);
+    CHECK(mod_target_row(a, nullptr, 0, c).stripe == ModStripe::master);
+    CHECK_FALSE(mod_target_row(a, nullptr, 0, c).per_track);
+    a.target = e::return_address(1, e::return_level_param);
+    CHECK(mod_target_row(a, nullptr, 0, c).stripe == ModStripe::returns);
+}
+
+TEST_CASE("mod targets: rows from the bank in bank order; depth, polarity, SEL and remove write the engine",
+          "[ui][modulators]")
+{
+    e::Engine engine;
+    engine.prepare(48000.0, 512);
+    pun::ui::ViewModel model(engine, [&](const e::Command& c) { return engine.push_command(c); });
+    const auto demo = pun::ui::parse_modulators_demo("targets");
+    REQUIRE(demo);
+    CHECK(demo->targets);
+    CHECK(demo->selected == 0);
+    pun::ui::demo_modulators_setup(model, *demo);
+    (void)model.update(0.0);
+
+    auto rows = pun::ui::mod_target_rows(model, 0);
+    REQUIRE(rows.size() == 14);
+    CHECK(model.modulators().targets[0] == 14);
+    // The bank's three first, then the demo's, in bank order.
+    std::vector<std::string> names;
+    for (const auto& r : rows) {
+        names.push_back(r.name);
+    }
+    const std::vector<std::string> expected{"T01 LEVEL",     "T02 PAN",       "T03 SEND A",  "T02 CUTOFF",
+                                            "T05 FX2 DRIVE", "MASTER LEVEL",  "M11 VALUE",   "SEL COMP THRESH",
+                                            "DELAY FDBK",    "T03 MFX1 GATE", "T07 FX3 P1",  "T05 FX2 TYPE",
+                                            "RET B LEVEL",   "LIMIT CEILING"};
+    CHECK(names == expected);
+    CHECK(rows[10].reason == "EMPTY SLOT");
+    CHECK(rows[11].reason == "CHOICE");
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        CHECK(rows[i].active == (i != 10 && i != 11));
+        CHECK_FALSE(rows[i].known); // no readout yet
+    }
+    CHECK(rows[0].assignment.polarity == ModPolarity::bi); // an LFO's default
+    CHECK(rows[6].assignment.polarity == ModPolarity::uni);
+    CHECK(rows[5].assignment.depth == Approx(-0.3f)); // inverted
+    CHECK(rows[7].assignment.follow_selected);
+    // Other modulators keep their own rows.
+    CHECK(pun::ui::mod_target_rows(model, 8).size() == 4);
+    CHECK(pun::ui::mod_target_rows(model, 5).empty());
+
+    // A readout: the active rows show their value in units.
+    render(engine, 4);
+    (void)model.update(20.0);
+    rows = pun::ui::mod_target_rows(model, 0);
+    REQUIRE(rows.size() == 14);
+    CHECK(rows[0].known);
+    CHECK_FALSE(rows[0].value.empty());
+    CHECK(rows[0].value.find("DB") != std::string::npos);
+    CHECK_FALSE(rows[1].value.empty()); // T02 PAN: "C", "L12", ...
+    CHECK(rows[4].value.find("DB") != std::string::npos); // DRIVE
+    CHECK(rows[10].reason == "EMPTY SLOT");
+    CHECK(rows[11].reason == "CHOICE");
+
+    // Depth: the engine's assignment changes, in place.
+    // M1's row i in the engine's bank.
+    const auto m1 = [&](std::size_t i) {
+        std::vector<ModAssignment> out;
+        for (const auto& x : engine.modulation().assignments()) {
+            if (x.modulator == 0) {
+                out.push_back(x);
+            }
+        }
+        return out.at(i);
+    };
+    REQUIRE(pun::ui::set_mod_target_depth(model, 0, 3, -0.6f));
+    CHECK(m1(3).depth == Approx(-0.6f));
+    CHECK(pun::ui::mod_target_rows(model, 0)[3].assignment.depth == Approx(-0.6f));
+    CHECK(pun::ui::set_mod_target_depth(model, 0, 3, 7.0f)); // clamped
+    CHECK(m1(3).depth == 1.0f);
+    CHECK_FALSE(pun::ui::set_mod_target_depth(model, 0, 14, 0.5f)); // no such row
+    // Polarity: BI <-> UNI.
+    REQUIRE(pun::ui::toggle_mod_target_polarity(model, 0, 0));
+    CHECK(m1(0).polarity == ModPolarity::uni);
+    REQUIRE(pun::ui::toggle_mod_target_polarity(model, 0, 0));
+    CHECK(m1(0).polarity == ModPolarity::bi);
+    // SEL: the assignment with the flag replaces it, at the bank's end;
+    // global domains refuse.
+    const auto cutoff = pun::ui::mod_target_rows(model, 0)[3].assignment;
+    REQUIRE(pun::ui::toggle_mod_target_sel(model, 0, 3));
+    rows = pun::ui::mod_target_rows(model, 0);
+    REQUIRE(rows.size() == 14);
+    CHECK(rows.back().name == "SEL CUTOFF");
+    CHECK(rows.back().assignment.depth == cutoff.depth);
+    CHECK(rows.back().assignment.polarity == cutoff.polarity);
+    CHECK(rows[3].name == "T05 FX2 DRIVE");
+    CHECK_FALSE(pun::ui::toggle_mod_target_sel(model, 0, 4)); // MASTER LEVEL
+    REQUIRE(pun::ui::toggle_mod_target_sel(model, 0, 13));     // back off
+    CHECK(pun::ui::mod_target_rows(model, 0).back().name == "T02 CUTOFF");
+    // Remove: that one only.
+    REQUIRE(pun::ui::remove_mod_target(model, 0, 0));
+    rows = pun::ui::mod_target_rows(model, 0);
+    REQUIRE(rows.size() == 13);
+    CHECK(rows[0].name == "T02 PAN");
+    CHECK(model.modulators().targets[0] == 13);
+    CHECK_FALSE(pun::ui::remove_mod_target(model, 0, 13));
+
+    // MIDI learn's depth by row of the selected modulator.
+    pun::ui::ModulatorsUi ui;
+    ui.select(0);
+    pun::ui::ModAction a;
+    a.kind = pun::ui::ModAction::Kind::target;
+    a.row = 1;
+    REQUIRE(pun::ui::perform_mod_target_value(model, ui, a, 0.0f));
+    CHECK(pun::ui::mod_target_rows(model, 0)[1].assignment.depth == -1.0f);
+    CHECK(pun::ui::mod_target_normal(model, ui, a) == Approx(0.0f));
+    REQUIRE(pun::ui::perform_mod_target_value(model, ui, a, 0.75f));
+    CHECK(pun::ui::mod_target_rows(model, 0)[1].assignment.depth == Approx(0.5f));
+    a.row = 40;
+    CHECK_FALSE(pun::ui::perform_mod_target_value(model, ui, a, 0.5f));
+    CHECK_FALSE(pun::ui::mod_target_normal(model, ui, a));
+    ui.select(5); // M6 has none
+    a.row = 0;
+    CHECK_FALSE(pun::ui::mod_target_normal(model, ui, a));
+}
+
+TEST_CASE("mod targets: the demo readouts follow the outputs", "[ui][modulators]")
+{
+    pun::ui::ViewModel::ModulatorsView v;
+    ModAssignment a;
+    a.modulator = 2;
+    a.target = e::channel_address(0, e::ChannelParam::level);
+    a.depth = 0.5f;
+    a.polarity = ModPolarity::uni;
+    v.list.push_back(a);
+    a.target = e::track_fx_address(0, 0, 0); // an empty slot
+    v.list.push_back(a);
+    v.output[2] = 1.0f;
+    v.sounding[2] = true;
+    pun::ui::demo_mod_readouts(v, [](const ModAddress&) { return std::uint8_t{0}; }, 0);
+    REQUIRE(v.readouts.size() == 2);
+    CHECK(v.readouts[0].active);
+    CHECK(v.readouts[0].value == Approx(std::min(1.0f, v.readouts[0].base + 0.5f)));
+    CHECK_FALSE(v.readouts[1].active);
+    CHECK(pun::ui::find_mod_readout(v, v.list[0]) == &v.readouts[0]);
+}
+
+TEST_CASE("mod targets: scrolling and paging keep the first row in range; a new selection starts at the top",
+          "[ui][modulators]")
+{
+    pun::ui::ModulatorsUi ui;
+    CHECK(ui.target_first() == 0);
+    ui.scroll_targets(2, 10, 3);
+    CHECK(ui.target_first() == 2);
+    ui.scroll_targets(20, 10, 3);
+    CHECK(ui.target_first() == 7); // the last 3
+    ui.scroll_targets(-3, 10, 3);
+    CHECK(ui.target_first() == 4);
+    ui.scroll_targets(-30, 10, 3);
+    CHECK(ui.target_first() == 0);
+    // Paging: 3 at a time, the last page ending on the last row, then the top.
+    ui.page_targets(10, 3);
+    CHECK(ui.target_first() == 3);
+    ui.page_targets(10, 3);
+    CHECK(ui.target_first() == 6);
+    ui.page_targets(10, 3);
+    CHECK(ui.target_first() == 7);
+    ui.page_targets(10, 3);
+    CHECK(ui.target_first() == 0);
+    ui.page_targets(2, 3); // all fit
+    CHECK(ui.target_first() == 0);
+    // The list shrinks.
+    ui.scroll_targets(7, 10, 3);
+    ui.clamp_targets(5, 3);
+    CHECK(ui.target_first() == 2);
+    ui.clamp_targets(2, 3);
+    CHECK(ui.target_first() == 0);
+    // Another modulator: from the top; the same one keeps it.
+    ui.scroll_targets(4, 10, 3);
+    ui.select(0);
+    CHECK(ui.target_first() == 4);
+    ui.select(3);
+    CHECK(ui.target_first() == 0);
+    // The pager's text.
+    CHECK(pun::ui::mod_target_pager_text(0, 3, 14) == "1-3 OF 14");
+    CHECK(pun::ui::mod_target_pager_text(11, 3, 14) == "12-14 OF 14");
+    CHECK(pun::ui::mod_target_pager_text(0, 3, 3).empty());
+    CHECK(pun::ui::mod_target_pager_text(0, 0, 3).empty());
+    // The TARGETS toggle.
+    CHECK_FALSE(ui.targets_open());
+    ui.toggle_targets();
+    CHECK(ui.targets_open());
+}
+
+TEST_CASE("mod targets: the list's place at 1280 / 1920 for 220 / 400, its rows and their zones", "[ui][modulators]")
+{
+    using namespace pun::ui;
+    namespace mt = pun::ui::mod_targets;
+    struct Case {
+        int width;
+        BottomHeight height;
+        ModType type;
+        bool beside;
+        std::size_t fit;
+    };
+    const std::vector<Case> cases{
+        {1736, BottomHeight::normal, ModType::lfo, true, 3},   {1736, BottomHeight::grown, ModType::lfo, true, 7},
+        {1736, BottomHeight::normal, ModType::env, true, 3},   {1736, BottomHeight::grown, ModType::env, true, 7},
+        {1736, BottomHeight::normal, ModType::step, true, 3},  {1736, BottomHeight::grown, ModType::step, true, 7},
+        {1096, BottomHeight::grown, ModType::lfo, false, 3},   {1096, BottomHeight::grown, ModType::step, false, 3},
+        {1096, BottomHeight::normal, ModType::lfo, false, 3},  {1096, BottomHeight::normal, ModType::step, false, 3},
+    };
+    for (const auto& c : cases) {
+        CAPTURE(c.width, static_cast<int>(c.height), static_cast<int>(c.type));
+        const auto tab = layout_modulators(c.width, c.height, 0);
+        const auto E = layout_mod_editor(tab.editor, c.height, c.type);
+        const bool swap = c.width == 1096 && c.height == BottomHeight::normal;
+        // 1280 x 220: no place; the TARGETS toggle swaps the body for it.
+        CHECK(E.targets.empty() == swap);
+        CHECK(E.targets_swap.empty() == !swap);
+        const Rect place = swap ? E.targets_swap : E.targets;
+        CHECK(inside(place, E.area));
+        if (swap) {
+            CHECK(place.w == E.area.w);
+            CHECK(place.y == E.controls.y);
+            CHECK(place.bottom() == E.area.bottom());
+        } else if (c.beside) {
+            CHECK(place.x > (c.type == ModType::step ? E.grid.right() : E.controls.right()));
+            CHECK(place.w >= (c.type == ModType::step ? mods::targets_step_w : mods::targets_min_w));
+        } else {
+            CHECK(place.y > E.controls.bottom());
+            CHECK(place.w == E.area.w);
+        }
+        if (!swap) {
+            CHECK_FALSE(overlaps(place, E.controls));
+            CHECK_FALSE(overlaps(place, E.scope));
+            CHECK_FALSE(overlaps(place, E.grid));
+        }
+        const auto L = layout_mod_target_list(place);
+        CHECK(L.fit == c.fit);
+        CHECK(L.head.h == mt::head_h);
+        CHECK(inside(L.pager, L.head));
+        for (std::size_t i = 0; i < L.fit; ++i) {
+            CHECK(inside(L.row[i], place));
+            CHECK(L.row[i].h == mt::row_h);
+            // SEL at 400 only; every part inside the row, none overlapping.
+            const bool sel = c.height == BottomHeight::grown;
+            const auto R = layout_mod_target_row(L.row[i], sel);
+            std::vector<Rect> parts{R.stripe, R.slider, R.polarity, R.bin};
+            if (sel) {
+                parts.push_back(R.sel);
+            } else {
+                CHECK(R.sel.empty());
+            }
+            for (std::size_t a = 0; a < parts.size(); ++a) {
+                CHECK(inside(parts[a], L.row[i]));
+                for (std::size_t b = a + 1; b < parts.size(); ++b) {
+                    CHECK_FALSE(overlaps(parts[a], parts[b]));
+                }
+            }
+            CHECK(R.slider.w >= mt::slider_min_w);
+            CHECK(R.polarity.w == mt::toggle_w);
+            CHECK(R.bin.w == mt::toggle_w);
+            CHECK(R.polarity.h >= 40);
+            CHECK(inside(R.text, R.slider));
+            CHECK(inside(R.bar, R.slider));
+            CHECK(R.check == R.bin);
+            CHECK(R.cross == (sel ? R.sel : R.polarity));
+        }
+        for (std::size_t i = L.fit; i < mt::max_rows; ++i) {
+            CHECK(L.row[i].empty());
+        }
+    }
+    // Zones: the toggles, the bin; armed, the cross and the check.
+    const auto R = layout_mod_target_row({0, 0, 300, 44}, true);
+    const auto centre = [](const Rect& r) { return std::pair<int, int>{r.x + r.w / 2, r.y + r.h / 2}; };
+    const auto zone = [&](const Rect& r, bool armed) {
+        const auto [x, y] = centre(r);
+        return mod_target_row_zone(R, armed, x, y);
+    };
+    CHECK(zone(R.slider, false) == ModRowZone::slider);
+    CHECK(zone(R.stripe, false) == ModRowZone::slider);
+    CHECK(zone(R.polarity, false) == ModRowZone::polarity);
+    CHECK(zone(R.sel, false) == ModRowZone::sel);
+    CHECK(zone(R.bin, false) == ModRowZone::bin);
+    CHECK(zone(R.sel, true) == ModRowZone::cross);
+    CHECK(zone(R.bin, true) == ModRowZone::check);
+    CHECK(zone(R.polarity, true) == ModRowZone::polarity);
+    CHECK(mod_target_row_zone(R, false, 500, 10) == ModRowZone::none);
+    // SEL shows at 400 for a per-track target.
+    ModTargetRow row;
+    row.per_track = true;
+    CHECK(mod_target_sel_shown(BottomHeight::grown, row));
+    CHECK_FALSE(mod_target_sel_shown(BottomHeight::normal, row));
+    row.per_track = false;
+    CHECK_FALSE(mod_target_sel_shown(BottomHeight::grown, row));
+    // An empty place: nothing.
+    CHECK(layout_mod_target_list({}).fit == 0);
+}
+
+TEST_CASE("mod targets: the two-step bin, one row at a time", "[ui][modulators]")
+{
+    pun::ui::ModTargetBin bin;
+    CHECK_FALSE(bin.armed());
+    bin.arm(3, 0.0);
+    REQUIRE(bin.armed());
+    CHECK(*bin.armed() == 3);
+    CHECK_FALSE(bin.confirm(2, 10.0)); // another row's check: nothing
+    CHECK(*bin.armed() == 3);
+    bin.arm(5, 20.0); // another row's bin takes it over
+    CHECK(*bin.armed() == 5);
+    CHECK(bin.confirm(5, 30.0));
+    CHECK_FALSE(bin.armed());
+    CHECK_FALSE(bin.confirm(5, 40.0)); // once
+    bin.arm(1, 100.0);
+    bin.cancel();
+    CHECK_FALSE(bin.armed());
+    bin.arm(1, 100.0);
+    CHECK_FALSE(bin.update(3000.0));
+    CHECK(bin.update(4200.0)); // 4 s: back to the bin
+    CHECK_FALSE(bin.armed());
+    CHECK_FALSE(bin.confirm(1, 4300.0));
+}
+
+TEST_CASE("mod targets: learn names for the rows' depths and the TARGETS toggle", "[ui][modulators]")
+{
+    using namespace pun::ui;
+    ModAction a;
+    a.kind = ModAction::Kind::target;
+    a.row = 0;
+    CHECK(mod_action_name(a) == "mod_sel_target_01_depth");
+    a.row = 13;
+    CHECK(mod_action_name(a) == "mod_sel_target_14_depth");
+    a.row = 119;
+    CHECK(mod_action_name(a) == "mod_sel_target_120_depth");
+    for (const std::size_t row : {0u, 6u, 13u, 99u, 119u, 255u}) {
+        a.row = row;
+        const auto parsed = parse_mod_action(mod_action_name(a));
+        REQUIRE(parsed);
+        CHECK(*parsed == a);
+        CHECK(is_mod_value_action(mod_action_name(a)));
+    }
+    CHECK_FALSE(parse_mod_action("mod_sel_target_00_depth"));
+    CHECK_FALSE(parse_mod_action("mod_sel_target_1_depth"));
+    CHECK_FALSE(parse_mod_action("mod_sel_target_257_depth"));
+    CHECK_FALSE(parse_mod_action("mod_sel_target_01_bin"));
+    ModAction t;
+    t.kind = ModAction::Kind::targets;
+    CHECK(mod_action_name(t) == "mod_targets");
+    REQUIRE(parse_mod_action("mod_targets"));
+    CHECK(parse_mod_action("mod_targets")->kind == ModAction::Kind::targets);
+    CHECK_FALSE(is_mod_value_action("mod_targets"));
+    // A learned press toggles it.
+    e::Engine engine;
+    engine.prepare(48000.0, 512);
+    ViewModel model(engine, [&](const e::Command& c) { return engine.push_command(c); });
+    ModulatorsUi ui;
+    CHECK_FALSE(perform_mod_action(model, ui, t));
+    CHECK(ui.targets_open());
+    CHECK_FALSE(perform_mod_action(model, ui, a)); // a depth is a value action
+    CHECK_FALSE(perform_mod_value(model, a, 0.5f)); // needs the tab's selection
+}
