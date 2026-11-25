@@ -46,6 +46,8 @@
 //   --demo-master=<s>    debug: MASTER (F4) latched in a state (default, reducing, clip, returns, cue, nocue,
 //                        click, off, pick; issue #87; device, lost, pickdevice: CUE on a second device,
 //                        issue #104): engine settings, meters and GR in the view state
+//   --demo-modulators=<s> debug: a modulator bank in the engine, MODULATORS (F3) latched, the outputs drawn
+//                        from the settings (bank, empty, page2, full, off; issue #120)
 //   --demo-scenes=<s>    debug: scenes and clips in the engine, SCENES shown, the tracks' clips and launches
 //                        in the polled view (empty, grid, playing, pending, follow, cell, scrolled, put,
 //                        strip, cellstrip; issue #88)
@@ -453,6 +455,13 @@ public:
             }
         }
         demo_master_ = frame_options.demo_master.has_value();
+        if (args.containsOption("--demo-modulators")) { // issue #120
+            frame_options.demo_modulators =
+                ui::parse_modulators_demo(args.getValueForOption("--demo-modulators").toStdString());
+            if (!frame_options.demo_modulators) {
+                log("--demo-modulators: unknown state \"" + args.getValueForOption("--demo-modulators") + "\"");
+            }
+        }
         if (args.containsOption("--demo-visuals")) { // issue #89
             frame_options.demo_visuals =
                 ui::visuals::parse_demo(args.getValueForOption("--demo-visuals").toStdString());

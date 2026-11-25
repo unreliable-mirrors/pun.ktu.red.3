@@ -172,6 +172,7 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
       clip_bar_(model),
       track_fx_(model),
       master_tab_(model),
+      modulators_(model),
       sound_in_(model),
       loader_(model, sound_in_.sound_in()),
       scenes_(model),
@@ -189,6 +190,7 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
     addChildComponent(clip_bar_.recent()); // RECENT CLIPS opens over the column (issue #85)
     addChildComponent(track_fx_);         // F2 (issue #86)
     addChildComponent(master_tab_);       // F4 (issue #87)
+    addChildComponent(modulators_);       // F3 (issue #120)
     // The VIS strip over the bar and its GIF picker, on top (issue #89).
     addChildComponent(visuals_->strip());
     addChildComponent(visuals_->picker());
@@ -413,6 +415,30 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
         switcher_.press(ui::Tab::master, now); // F4 latched
         switcher_.release(ui::Tab::master, now);
         master_tab_.show_demo(d);
+    }
+    // MODULATORS (issue #120): MIDI learn is the bar's session; HEIGHT and a
+    // tap on a mini tile set the bottom row's height.
+    modulators_.set_learn(&top_bar_.learn());
+    modulators_.on_height = clip_bar_.on_height;
+    modulators_.on_unfold = clip_bar_.on_unfold;
+    // --demo-modulators: a bank in the engine, MODULATORS latched; the
+    // outputs drawn from the settings (no device needed).
+    if (options_.demo_modulators) {
+        const auto& d = *options_.demo_modulators;
+        ui::demo_modulators_setup(model_, d);
+        if (d.outputs) {
+            model_.set_modulators_overlay([](ui::ViewModel::ModulatorsView& v, double now) {
+                for (std::size_t m = 0; m < engine::modulator_count; ++m) {
+                    v.output[m] = ui::demo_modulator_output(v.settings[m], m, now, 120.0);
+                    v.sounding[m] = v.settings[m].type != engine::ModType::none && v.settings[m].on;
+                }
+            });
+        }
+        (void)model_.update(now_ms());
+        const double now = now_ms();
+        switcher_.press(ui::Tab::modulators, now); // F3 latched
+        switcher_.release(ui::Tab::modulators, now);
+        modulators_.show_demo(d);
     }
     // SCENES (issue #88): the ■ row and the grid under the TRACKS row, its
     // columns the row's; MIDI learn is the bar's session.
@@ -650,6 +676,7 @@ void FrameComponent::apply_layout()
     clip_bar_.set_height(layout_.bottom);
     track_fx_.set_height(layout_.bottom);
     master_tab_.set_height(layout_.bottom);
+    modulators_.set_height(layout_.bottom);
 
     place(top_bar_, layout_.top_bar);
     // The VISUALS (issue #89): the side columns, or the whole window in
@@ -670,7 +697,7 @@ void FrameComponent::apply_layout()
         // Full-screen visuals (0070, 0076): the visuals and the bar's strip.
         for (auto* c : std::initializer_list<juce::Component*>{&tracks_row_,
                                                               &midi_fx_row_, &midi_fx_row_.detail(), &sound_in_, &recent_,
-                                                              &clip_bar_, &clip_bar_.recent(), &track_fx_, &master_tab_, &scenes_,
+                                                              &clip_bar_, &clip_bar_.recent(), &track_fx_, &master_tab_, &modulators_, &scenes_,
                                                               &bottom_content_, &switcher_tiles_}) {
             c->setVisible(false);
         }
@@ -688,6 +715,7 @@ void FrameComponent::apply_layout()
         place(clip_bar_, layout_.bottom_content);
         place(track_fx_, layout_.bottom_content);
         place(master_tab_, layout_.bottom_content);
+        place(modulators_, layout_.bottom_content);
         place(switcher_tiles_, layout_.switcher);
         // RECENT CLIPS (issue #85, 0056): opens upward from the bottom row
         // over the column; nothing under it moves.
@@ -909,6 +937,7 @@ void FrameComponent::tick()
         track_fx_.set_track_label(track_label(sel));
         track_fx_.tick(dirty, start);
         master_tab_.tick(dirty, start); // MASTER (issue #87)
+        modulators_.tick(dirty, start); // MODULATORS (issue #120)
     }
     // SCENES (issue #88); the demo's scroll, PUT or strip once laid out.
     if (scenes_.isVisible()) {
@@ -1118,17 +1147,23 @@ void FrameComponent::update_blocks(std::uint32_t dirty, double now)
     const bool fx = !options_.fullscreen && switcher_.shown() == ui::Tab::track_fx;
     // F4 is MASTER (0066; issue #87), in both views.
     const bool master = !options_.fullscreen && switcher_.shown() == ui::Tab::master;
-    if (recent != recent_shown_ || clip != clip_shown_ || fx != fx_shown_ || master != master_shown_ || force_bottom_) {
+    // F3 is MODULATORS (0064; issue #120), in both views.
+    const bool mods = !options_.fullscreen && switcher_.shown() == ui::Tab::modulators;
+    if (recent != recent_shown_ || clip != clip_shown_ || fx != fx_shown_ || master != master_shown_ ||
+        mods != mods_shown_ || force_bottom_) {
         recent_shown_ = recent;
         clip_shown_ = clip;
         fx_shown_ = fx;
         master_shown_ = master;
+        mods_shown_ = mods;
         force_bottom_ = false;
         recent_.setVisible(recent && !layout_.bottom_content.empty());
         clip_bar_.setVisible(clip && !layout_.bottom_content.empty());
         track_fx_.setVisible(fx && !layout_.bottom_content.empty());
         master_tab_.setVisible(master && !layout_.bottom_content.empty());
-        bottom_content_.setVisible(!recent && !clip && !fx && !master && !options_.fullscreen && !layout_.bottom_content.empty());
+        modulators_.setVisible(mods && !layout_.bottom_content.empty());
+        bottom_content_.setVisible(!recent && !clip && !fx && !master && !mods && !options_.fullscreen &&
+                                   !layout_.bottom_content.empty());
         if (!clip) {
             clip_bar_.open_recent(false);
         }
@@ -1205,6 +1240,7 @@ void FrameComponent::attach_inputs(platform::InputManager& inputs, juce::File ma
     midi_fx_row_.set_mapping(&inputs.mapper().mapping());
     track_fx_.set_mapping(&inputs.mapper().mapping());
     master_tab_.set_mapping(&inputs.mapper().mapping());
+    modulators_.set_mapping(&inputs.mapper().mapping());
     scenes_.set_mapping(&inputs.mapper().mapping());
     clip_bar_.set_mapping(&inputs.mapper().mapping());
     sound_in_.set_mapping(&inputs.mapper().mapping());
@@ -1274,6 +1310,8 @@ void FrameComponent::perform_app_action(const engine::AppAction& a)
             track_fx_.perform(*tfx, a); // TRACK FX, following the selected track (issue #86)
         } else if (const auto mt = ui::parse_master_action(a.name)) {
             master_tab_.perform(*mt, a); // MASTER (issue #87)
+        } else if (const auto mod = ui::parse_mod_action(a.name)) {
+            modulators_.perform(*mod, a); // MODULATORS (issue #120)
         } else if (const auto sc = ui::parse_scene_action(a.name)) {
             scenes_.perform(*sc, a.pressed); // SCENES and the mapping's scenes, in both views (issue #88)
         } else if (const auto fx = ui::parse_midi_fx_action(a.name)) {
@@ -1300,6 +1338,7 @@ void FrameComponent::detach_inputs()
     midi_fx_row_.set_mapping(nullptr);
     track_fx_.set_mapping(nullptr);
     master_tab_.set_mapping(nullptr);
+    modulators_.set_mapping(nullptr);
     scenes_.set_mapping(nullptr);
     clip_bar_.set_mapping(nullptr);
     sound_in_.set_mapping(nullptr);
@@ -1334,6 +1373,7 @@ void FrameComponent::apply_mapping(engine::Mapping mapping, const juce::String& 
     midi_fx_row_.set_mapping(&inputs_->mapper().mapping());
     track_fx_.set_mapping(&inputs_->mapper().mapping());
     master_tab_.set_mapping(&inputs_->mapper().mapping());
+    modulators_.set_mapping(&inputs_->mapper().mapping());
     scenes_.set_mapping(&inputs_->mapper().mapping());
     clip_bar_.set_mapping(&inputs_->mapper().mapping());
     sound_in_.set_mapping(&inputs_->mapper().mapping());

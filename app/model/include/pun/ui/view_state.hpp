@@ -331,6 +331,7 @@ enum Dirty : std::uint32_t {
     dirty_clip_bar = 1u << 11, // the CLIP BAR: its clip, usage, history, REC, heard notes, sounding pitches (issue #85)
     dirty_track_fx = 1u << 12, // the selected track's FX chain, COMP, channel, sends, CUE (issue #86; ViewModel::track_fx())
     dirty_master_tab = 1u << 13, // the returns, the master chain, CUE and the outputs (issue #87; ViewModel::master_tab())
+    dirty_modulators = 1u << 14, // the modulator bank: types, settings, ON, target counts (issue #120; ViewModel::modulators())
 };
 
 // Folds one engine event into the state. Meter peaks take the larger of

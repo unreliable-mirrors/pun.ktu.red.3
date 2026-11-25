@@ -41,6 +41,34 @@ class Engine;
 
 namespace pun::ui {
 
+// Issue #120 (ADR 0064, 0157): a short history of a modulator's output, for
+// its tile's moving trace. A point is kept every interval_ms (the readout is
+// sampled once per frame); the last `capacity` points are drawn, oldest
+// first.
+class ModTrace {
+public:
+    static constexpr std::size_t capacity = 64;
+    static constexpr double interval_ms = 1000.0 / 30.0; // 64 points: about 2.1 s
+    // Keeps `value` (0..1, clamped) when interval_ms have passed since the
+    // last point kept (the first always is); true when it did.
+    bool push(float value, double now_ms) noexcept;
+    void clear() noexcept;
+    [[nodiscard]] std::size_t size() const noexcept { return size_; }
+    // The i-th point kept, 0 the oldest.
+    [[nodiscard]] float at(std::size_t i) const noexcept;
+    // The newest point (0 when empty).
+    [[nodiscard]] float last() const noexcept { return size_ == 0 ? 0.0f : at(size_ - 1); }
+    // Counts the points kept since made: the trace changed when it moved.
+    [[nodiscard]] std::uint64_t revision() const noexcept { return revision_; }
+
+private:
+    std::array<float, capacity> ring_{};
+    std::size_t head_ = 0; // where the next point goes
+    std::size_t size_ = 0;
+    double last_ms_ = 0.0;
+    std::uint64_t revision_ = 0;
+};
+
 class ViewModel {
 public:
     // Commands go through `send` (the app passes the engine's command
@@ -277,6 +305,38 @@ public:
     using MasterOverlay = std::function<void(MasterTabView& view)>;
     void set_master_overlay(MasterOverlay overlay) { master_overlay_ = std::move(overlay); }
 
+    // Issue #120 (the MODULATORS tab, ADR 0064, 0136, 0147, 0157): the bank
+    // as the engine has it (Engine::modulation(), the control thread's copy:
+    // each modulator's type, settings and ON, and how many targets each has),
+    // polled every update(); dirty_modulators when any of it changes. The
+    // outputs come from Engine::mod_readout() (this is its one reader), read
+    // once per update(), and go into each modulator's trace. Edits go to the
+    // engine's modulation calls and show at once. False when the engine
+    // refused (out of range, no type, invalid settings).
+    struct ModulatorsView {
+        std::array<engine::ModulatorSettings, engine::modulator_count> settings{};
+        std::array<std::uint16_t, engine::modulator_count> targets{}; // assignments of each modulator
+        std::size_t assignments = 0;                                  // in the bank, of 256
+        // From the latest readout (0 / -1 / false before the first one):
+        std::array<float, engine::modulator_count> output{}; // 0..1
+        std::array<int, engine::modulator_count> step{};     // STEP's playing step; -1
+        std::array<bool, engine::modulator_count> sounding{};
+        std::uint64_t readout_serial = 0;
+        std::array<ModTrace, engine::modulator_count> traces{};
+    };
+    [[nodiscard]] const ModulatorsView& modulators() const noexcept { return modulators_; }
+    bool set_modulator(std::size_t modulator, const engine::ModulatorSettings& settings);
+    bool set_modulator_on(std::size_t modulator, bool on);
+    bool clear_modulator(std::size_t modulator);
+    // Adds an assignment (or changes its depth and polarity): the demo's
+    // target counts; assign mode itself is #125.
+    bool assign_modulation(const engine::ModAssignment& assignment);
+    // Debug (--demo-modulators): changes the outputs read from the readout
+    // (moving traces without an audio device), before they go into the
+    // traces.
+    using ModulatorsOverlay = std::function<void(ModulatorsView& view, double now_ms)>;
+    void set_modulators_overlay(ModulatorsOverlay overlay) { modulators_overlay_ = std::move(overlay); }
+
     // Issue #85 (the CLIP BAR, ADR 0056): the clip the bar shows for the
     // selected track and what goes with it, polled every update() (the
     // track's clip through its seqlock, the store's current version, the
@@ -443,6 +503,11 @@ private:
     void master_changed();
     MasterTabView master_tab_;
     MasterOverlay master_overlay_;
+    // The MODULATORS tab (issue #120).
+    std::uint32_t poll_modulators(double now_ms);
+    std::uint32_t poll_bank();
+    ModulatorsView modulators_;
+    ModulatorsOverlay modulators_overlay_;
     // The SCENES view (issue #88).
     std::uint32_t poll_scenes(double now_ms);
     void refresh_scenes();

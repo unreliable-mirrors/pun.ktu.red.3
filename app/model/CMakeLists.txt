@@ -13,6 +13,7 @@ add_library(ui_model STATIC
     src/gif_decoder.cpp
     src/master_tab.cpp
     src/midi_fx_row.cpp
+    src/modulators.cpp
     src/note_name.cpp
     src/scenes_view.cpp
     src/shape.cpp

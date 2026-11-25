@@ -138,6 +138,8 @@ std::uint32_t ViewModel::update(double now_ms)
     dirty |= poll_track_fx();
     // Issue #87: the MASTER tab's settings (atomics).
     dirty |= poll_master_tab();
+    // Issue #120: the modulator bank, the readout's outputs and the traces.
+    dirty |= poll_modulators(now_ms);
     // Issue #88: the SCENES view's scenes, launch state, track clips and clips.
     dirty |= poll_scenes(now_ms);
     // Issue #85: ● REC's passes go into their clips (at least once a bar,
@@ -973,6 +975,136 @@ std::uint32_t ViewModel::poll_master_tab()
 void ViewModel::master_changed()
 {
     pending_dirty_ |= poll_master_tab();
+}
+
+// ---------------------------------------------------------------------------
+// The MODULATORS tab (issue #120)
+
+bool ModTrace::push(float value, double now_ms) noexcept
+{
+    if (size_ > 0 && now_ms >= last_ms_ && now_ms - last_ms_ < interval_ms) {
+        return false;
+    }
+    // A clock that went back (a new session in a test) starts the spacing again.
+    last_ms_ = size_ > 0 && now_ms >= last_ms_ && now_ms - last_ms_ < 2.0 * interval_ms ? last_ms_ + interval_ms : now_ms;
+    ring_[head_] = value != value ? 0.0f : std::clamp(value, 0.0f, 1.0f);
+    head_ = (head_ + 1) % capacity;
+    size_ = std::min(size_ + 1, capacity);
+    ++revision_;
+    return true;
+}
+
+void ModTrace::clear() noexcept
+{
+    head_ = 0;
+    size_ = 0;
+    ++revision_;
+}
+
+float ModTrace::at(std::size_t i) const noexcept
+{
+    if (i >= size_) {
+        return 0.0f;
+    }
+    return ring_[(head_ + capacity - size_ + i) % capacity];
+}
+
+std::uint32_t ViewModel::poll_bank()
+{
+    const auto& bank = engine_.modulation();
+    std::array<engine::ModulatorSettings, engine::modulator_count> settings{};
+    std::array<std::uint16_t, engine::modulator_count> targets{};
+    for (std::size_t m = 0; m < engine::modulator_count; ++m) {
+        settings[m] = bank.modulator(m);
+    }
+    for (const auto& a : bank.assignments()) {
+        if (a.modulator < engine::modulator_count) {
+            ++targets[a.modulator];
+        }
+    }
+    bool same = targets == modulators_.targets && bank.assignment_count() == modulators_.assignments;
+    for (std::size_t m = 0; same && m < engine::modulator_count; ++m) {
+        const auto& a = settings[m];
+        const auto& b = modulators_.settings[m];
+        same = a.type == b.type && a.on == b.on && a.values == b.values;
+    }
+    if (same) {
+        return dirty_none;
+    }
+    modulators_.settings = settings;
+    modulators_.targets = targets;
+    modulators_.assignments = bank.assignment_count();
+    return dirty_modulators;
+}
+
+std::uint32_t ViewModel::poll_modulators(double now_ms)
+{
+    const std::uint32_t dirty = poll_bank();
+    // The readout's outputs (ADR 0147: once per frame; a new snapshot every
+    // 4 ms while the device runs). A slot without a type shows nothing.
+    const auto& r = engine_.mod_readout();
+    auto& v = modulators_;
+    v.readout_serial = r.serial;
+    for (std::size_t m = 0; m < engine::modulator_count; ++m) {
+        const bool typed = v.settings[m].type != engine::ModType::none;
+        const auto& o = r.modulators[m];
+        v.output[m] = r.serial > 0 && typed ? o.output : 0.0f;
+        v.step[m] = r.serial > 0 && typed ? o.step : -1;
+        v.sounding[m] = r.serial > 0 && typed && o.sounding;
+    }
+    if (modulators_overlay_) {
+        modulators_overlay_(v, now_ms);
+    }
+    for (std::size_t m = 0; m < engine::modulator_count; ++m) {
+        if (v.settings[m].type == engine::ModType::none) {
+            if (v.traces[m].size() > 0) {
+                v.traces[m].clear();
+            }
+            continue;
+        }
+        (void)v.traces[m].push(v.output[m], now_ms);
+    }
+    return dirty;
+}
+
+bool ViewModel::set_modulator(std::size_t modulator, const engine::ModulatorSettings& settings)
+{
+    if (modulator >= engine::modulator_count || engine_.set_modulator(modulator, settings) != engine::ModResult::ok) {
+        return false;
+    }
+    pending_dirty_ |= poll_bank();
+    return true;
+}
+
+bool ViewModel::set_modulator_on(std::size_t modulator, bool on)
+{
+    if (modulator >= engine::modulator_count) {
+        return false;
+    }
+    auto s = engine_.modulation().modulator(modulator);
+    if (s.type == engine::ModType::none) {
+        return false;
+    }
+    s.on = on;
+    return set_modulator(modulator, s);
+}
+
+bool ViewModel::assign_modulation(const engine::ModAssignment& assignment)
+{
+    if (engine_.assign_modulation(assignment) != engine::ModResult::ok) {
+        return false;
+    }
+    pending_dirty_ |= poll_bank();
+    return true;
+}
+
+bool ViewModel::clear_modulator(std::size_t modulator)
+{
+    if (modulator >= engine::modulator_count || engine_.clear_modulator(modulator) != engine::ModResult::ok) {
+        return false;
+    }
+    pending_dirty_ |= poll_bank();
+    return true;
 }
 
 bool ViewModel::set_return_delay_on(bool on)

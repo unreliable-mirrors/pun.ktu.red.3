@@ -20,6 +20,7 @@
 #include "FreeKnob.h"
 #include "MasterTab.h"
 #include "MidiFxRow.h"
+#include "Modulators.h"
 #include "Scenes.h"
 #include "SoundIn.h"
 #include "SoundLoader.h"
@@ -115,6 +116,9 @@ public:
         // debug: MASTER (F4) latched in a state: engine settings, meters and GR
         // in the view state, the cue pair (--demo-master=<state>, issue #87)
         std::optional<ui::MasterDemo> demo_master;
+        // debug: a modulator bank in the engine, MODULATORS (F3) latched, outputs
+        // drawn from the settings (--demo-modulators=<state>, issue #120)
+        std::optional<ui::ModulatorsDemo> demo_modulators;
         // debug: scenes and clips in the engine, SCENES shown, launches in the
         // polled view (--demo-scenes=<state>, issue #88)
         std::optional<ui::ScenesDemo> demo_scenes;
@@ -175,6 +179,7 @@ public:
     [[nodiscard]] MidiFxRowComponent& midi_fx_row() noexcept { return midi_fx_row_; }
     [[nodiscard]] TrackFxComponent& track_fx() noexcept { return track_fx_; }
     [[nodiscard]] MasterTabComponent& master_tab() noexcept { return master_tab_; }
+    [[nodiscard]] ModulatorsComponent& modulators() noexcept { return modulators_; }
     [[nodiscard]] ScenesComponent& scenes() noexcept { return scenes_; }
     void toggle_view();
     void toggle_fullscreen();
@@ -270,6 +275,8 @@ private:
     bool fx_shown_ = false;
     MasterTabComponent master_tab_; // F4 (issue #87)
     bool master_shown_ = false;
+    ModulatorsComponent modulators_; // F3 (issue #120)
+    bool mods_shown_ = false;
     [[nodiscard]] juce::String track_label(std::size_t engine_track) const;
     SoundInComponent sound_in_;
     RecentSoundsComponent recent_;
