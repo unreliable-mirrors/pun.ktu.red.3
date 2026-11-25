@@ -21,6 +21,7 @@
 #include "FreeKnob.h"
 #include "MasterTab.h"
 #include "MidiFxRow.h"
+#include "ModBrackets.h"
 #include "Modulators.h"
 #include "Scenes.h"
 #include "SoundIn.h"
@@ -242,8 +243,10 @@ private:
     [[nodiscard]] std::optional<float> knob_normal(const std::string& action);
     std::unique_ptr<FreeKnobController> free_knob_;
     std::unique_ptr<AssignOverlay> assign_; // issue #125: assign mode
+    std::unique_ptr<ModBracketsDriver> brackets_; // issue #126: brackets on the targets
 public:
     [[nodiscard]] AssignOverlay& assign() noexcept { return *assign_; }
+    [[nodiscard]] ModBracketsDriver& brackets() noexcept { return *brackets_; }
 
 private:
     void sound_action(const ui::SoundAction& action, bool pressed);

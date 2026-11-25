@@ -46,30 +46,42 @@ void split_text(juce::Graphics& g, const juce::String& text, juce::Rectangle<int
     }
 }
 
-// A lavender line with a thin background edge, so it reads over a fill.
-void overlay_line(juce::Graphics& g, juce::Line<float> line, bool dashed, float thickness = 2.0f)
+// The brackets' lines are along the axes (issue #126): whole-pixel filled
+// rectangles, `thickness` px across, centred on the line (0117: rectangles,
+// not path strokes, so many brackets stay cheap).
+juce::Rectangle<int> line_rect(const ui::ModLineF& l, int thickness)
 {
-    g.setColour(theme::background);
-    g.drawLine(line, thickness + 2.0f);
-    g.setColour(theme::lavender);
-    if (dashed) {
-        const float dashes[] = {3.0f, 3.0f};
-        g.drawDashedLine(line, dashes, 2, thickness);
+    const int half = thickness / 2;
+    if (std::abs(l.a.x - l.b.x) < 0.5f) { // vertical
+        const int y0 = juce::roundToInt(std::min(l.a.y, l.b.y));
+        const int y1 = juce::roundToInt(std::max(l.a.y, l.b.y));
+        return {juce::roundToInt(l.a.x) - half, y0, thickness, std::max(1, y1 - y0)};
+    }
+    const int x0 = juce::roundToInt(std::min(l.a.x, l.b.x));
+    const int x1 = juce::roundToInt(std::max(l.a.x, l.b.x));
+    return {x0, juce::roundToInt(l.a.y) - half, std::max(1, x1 - x0), thickness};
+}
+
+// Dashes along the long side of `r`.
+void dashes(juce::Graphics& g, juce::Rectangle<int> r, int on, int off)
+{
+    if (r.getHeight() > r.getWidth()) {
+        for (int y = r.getY(); y < r.getBottom(); y += on + off) {
+            g.fillRect(r.getX(), y, r.getWidth(), std::min(on, r.getBottom() - y));
+        }
     } else {
-        g.drawLine(line, thickness);
+        for (int x = r.getX(); x < r.getRight(); x += on + off) {
+            g.fillRect(x, r.getY(), std::min(on, r.getRight() - x), r.getHeight());
+        }
     }
 }
 
-void dotted_line(juce::Graphics& g, juce::Line<float> line)
-{
-    const float dots[] = {1.5f, 2.0f};
-    g.setColour(theme::lavender);
-    g.drawDashedLine(line, dots, 2, 2.0f);
-}
 
 // ▲ / ▼ and a word (MAX, MIN), drawn: fonts may lack the triangles.
-void limit_mark(juce::Graphics& g, juce::Point<float> at, bool up, const juce::String& word)
+void limit_mark(juce::Graphics& g, juce::Point<float> at, bool up, bool word)
 {
+    static const juce::String max_word("MAX");
+    static const juce::String min_word("MIN");
     juce::Path t;
     if (up) {
         t.addTriangle(at.x, at.y + 7.0f, at.x + 7.0f, at.y + 7.0f, at.x + 3.5f, at.y + 1.0f);
@@ -78,9 +90,13 @@ void limit_mark(juce::Graphics& g, juce::Point<float> at, bool up, const juce::S
     }
     g.setColour(theme::lavender);
     g.fillPath(t);
+    if (!word) {
+        return;
+    }
     g.setFont(theme::font(11.0f));
-    g.drawText(word, juce::Rectangle<float>(at.x + 9.0f, at.y - 1.0f, 30.0f, 10.0f), juce::Justification::centredLeft,
-               false);
+    text_cache::draw(g, up ? max_word : min_word,
+                     juce::Rectangle<float>(at.x + 9.0f, at.y - 1.0f, 30.0f, 10.0f).toNearestInt(),
+                     juce::Justification::centredLeft, false, theme::lavender);
 }
 
 } // namespace
@@ -252,9 +268,26 @@ void ValueControl::set_spec(ui::ValueSpec spec)
 
 void ValueControl::set_modulation(std::vector<ui::ModBracket> brackets, std::optional<float> modulated_normal)
 {
-    brackets_ = std::move(brackets);
-    modulated_ = modulated_normal;
+    (void)set_mod_brackets(ui::make_mod_brackets(std::move(brackets), modulated_normal));
+}
+
+bool ValueControl::set_mod_brackets(ui::ModBrackets brackets)
+{
+    if (brackets == mod_) {
+        return false;
+    }
+    // The tags' texts and widths only when they change (no string work per
+    // paint).
+    if (brackets.tag != mod_.tag || brackets.tag_short != mod_.tag_short) {
+        const auto font = theme::font(11.0f);
+        tag_ = juce::String(juce::CharPointer_UTF8(brackets.tag.c_str()));
+        tag_short_ = juce::String(juce::CharPointer_UTF8(brackets.tag_short.c_str()));
+        tag_w_ = tag_.isEmpty() ? 0.0f : text_cache::width(font, tag_);
+        tag_short_w_ = tag_short_.isEmpty() ? 0.0f : text_cache::width(font, tag_short_);
+    }
+    mod_ = std::move(brackets);
     repaint();
+    return true;
 }
 
 void ValueControl::set_learn(ui::LearnTag tag)
@@ -357,79 +390,62 @@ void ValueControl::draw_learn_tag(juce::Graphics& g, int right) const
 
 void ValueControl::draw_brackets(juce::Graphics& g, juce::Rectangle<int> r, bool vertical) const
 {
+    if (mod_.empty()) {
+        return;
+    }
+    // Issue #126: the geometry from ui::layout_mod_brackets; shapes first,
+    // then the texts (through the text cache).
     const auto rf = r.toFloat();
-    const auto at = [&](float n) {
-        return vertical ? rf.getBottom() - n * rf.getHeight() : rf.getX() + n * rf.getWidth();
-    };
-    bool max_mark = false;
-    bool min_mark = false;
-    juce::StringArray tags;
-    for (std::size_t i = 0; i < brackets_.size(); ++i) {
-        const auto& b = brackets_[i];
-        const float a = at(b.span.lo);
-        const float z = at(b.span.hi);
-        const float tick = 3.0f;
-        if (vertical) {
-            // Along the right edge, stacked outward from the edge in bank order.
-            const float x = rf.getRight() - 4.0f - static_cast<float>(i) * 5.0f;
-            overlay_line(g, {x, z, x, a}, !b.on);
-            if (!b.span.clipped_hi) {
-                overlay_line(g, {x - tick, z, x, z}, false, 1.5f);
+    const auto geo = ui::layout_mod_brackets({rf.getX(), rf.getY(), rf.getWidth(), rf.getHeight()},
+                                             vertical ? ui::ModBracketAxis::vertical : ui::ModBracketAxis::horizontal,
+                                             mod_, tag_w_, tag_short_w_);
+    // Two passes: every background edge, then the lavender (an end's edge
+    // doesn't notch its line).
+    for (const bool edge : {true, false}) {
+        g.setColour(edge ? theme::background : theme::lavender);
+        const auto draw = [&](const ui::ModLineF& l, bool dashed) {
+            const auto r = line_rect(l, 2);
+            if (edge) {
+                g.fillRect(r.expanded(1));
+            } else if (dashed) {
+                dashes(g, r, 3, 3);
             } else {
-                dotted_line(g, {x - 8.0f, rf.getY() + 1.0f, x, rf.getY() + 1.0f});
+                g.fillRect(r);
             }
-            if (!b.span.clipped_lo) {
-                overlay_line(g, {x - tick, a, x, a}, false, 1.5f);
-            } else {
-                dotted_line(g, {x - 8.0f, rf.getBottom() - 1.0f, x, rf.getBottom() - 1.0f});
-            }
-        } else {
-            // Along the bottom edge, stacked upward in bank order.
-            const float y = rf.getBottom() - 3.0f - static_cast<float>(i) * 5.0f;
-            overlay_line(g, {a, y, z, y}, !b.on);
-            if (!b.span.clipped_lo) {
-                overlay_line(g, {a, y - tick, a, y}, false, 1.5f);
-            } else {
-                dotted_line(g, {rf.getX() + 1.0f, y - 8.0f, rf.getX() + 1.0f, y});
-            }
-            if (!b.span.clipped_hi) {
-                overlay_line(g, {z, y - tick, z, y}, false, 1.5f);
-            } else {
-                dotted_line(g, {rf.getRight() - 1.0f, y - 8.0f, rf.getRight() - 1.0f, y});
+        };
+        for (std::size_t i = 0; i < geo.count; ++i) {
+            const auto& b = geo.brackets[i];
+            draw(b.line, b.dashed);
+            for (const auto& [end, stub] : {std::pair{b.lo_end, b.lo_stub}, std::pair{b.hi_end, b.hi_stub}}) {
+                if (!stub) {
+                    draw(end, false);
+                } else if (!edge) {
+                    dashes(g, line_rect(end, 2), 2, 2); // dots to the edge
+                }
             }
         }
-        max_mark = max_mark || b.span.clipped_hi;
-        min_mark = min_mark || b.span.clipped_lo;
-        tags.add(juce::String(juce::CharPointer_UTF8(b.tag.c_str())));
-    }
-    if (modulated_) {
-        const float m = at(std::clamp(*modulated_, 0.0f, 1.0f));
-        overlay_line(g, vertical ? juce::Line<float>{rf.getX() + 1.0f, m, rf.getRight() - 1.0f, m}
-                                 : juce::Line<float>{m, rf.getY() + 1.0f, m, rf.getBottom() - 1.0f},
-                     false);
+        if (geo.value) {
+            draw(*geo.value, false);
+        }
     }
     // The tags naming the modulators, in a box at the start of the range.
-    if (!tags.isEmpty()) {
-        const auto font = theme::font(11.0f);
-        const juce::String text = tags.joinIntoString(" ");
-        const float w = std::min(rf.getWidth() - 2.0f, text_cache::width(font, text) + 6.0f);
-        const juce::Rectangle<float> box =
-            vertical ? juce::Rectangle<float>(rf.getX() + 1.0f, rf.getBottom() - 15.0f, w, 14.0f)
-                     : juce::Rectangle<float>(rf.getX() + 1.0f, rf.getY() + 1.0f, w, std::min(12.0f, rf.getHeight() - 2.0f));
+    if (!geo.tag.empty()) {
+        const juce::Rectangle<float> box(geo.tag.x, geo.tag.y, geo.tag.w, geo.tag.h);
         g.setColour(theme::background);
         g.fillRect(box);
-        g.setColour(theme::lavender);
-        g.setFont(font);
-        g.drawText(text, box, juce::Justification::centred, false);
+        g.setFont(theme::font(11.0f));
+        text_cache::draw(g, geo.tag_short ? tag_short_ : tag_, box.toNearestInt(), juce::Justification::centred, false,
+                         theme::lavender);
     }
-    if (max_mark || min_mark) {
-        const juce::Point<float> mark = vertical ? juce::Point<float>(rf.getX() + 4.0f, rf.getY() + 22.0f)
-                                               : juce::Point<float>(rf.getRight() - 44.0f, rf.getY() + 2.0f);
+    for (const auto& [at, up] : {std::pair{geo.max_at, true}, std::pair{geo.min_at, false}}) {
+        if (!at) {
+            continue;
+        }
         if (!vertical) {
             g.setColour(theme::background);
-            g.fillRect(juce::Rectangle<float>(mark.x - 2.0f, mark.y - 1.0f, 42.0f, 11.0f));
+            g.fillRect(juce::Rectangle<float>(at->x - 2.0f, at->y - 1.0f, 42.0f, 11.0f));
         }
-        limit_mark(g, mark, max_mark, max_mark ? "MAX" : "MIN");
+        limit_mark(g, {at->x, at->y}, up, geo.mark_words);
     }
 }
 

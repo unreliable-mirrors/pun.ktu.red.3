@@ -15,7 +15,7 @@
 //   for; EditStrip: the strip itself; DeleteButton: the two-step delete
 //   (bin, then a cross to cancel and a check to confirm).
 // - Lavender overlays on tile and slider knobs: modulation range brackets
-//   (drawn only; Phase 6 drives them) and a MIDI learn tag (an outline
+//   (issue #126: ModBracketsDriver sets them from the readout) and a MIDI learn tag (an outline
 //   follows the selected track, filled is pinned).
 //
 // Focus: no primitive ever takes keyboard focus, by click or otherwise
@@ -28,6 +28,7 @@
 // pun/ui/controls.hpp, unit tested in tests_app_fast.
 
 #include <pun/ui/controls.hpp>
+#include <pun/ui/mod_brackets.hpp>
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
@@ -110,6 +111,10 @@ public:
     // Lavender overlays: modulation brackets in bank order and the value
     // after modulation (a line), and the MIDI learn tag.
     void set_modulation(std::vector<ui::ModBracket> brackets, std::optional<float> modulated_normal);
+    // Issue #126: as made by ui::mod_brackets_of (the driver, ~30 Hz).
+    // Repaints only when they changed; true then.
+    bool set_mod_brackets(ui::ModBrackets brackets);
+    [[nodiscard]] const ui::ModBrackets& mod_brackets() const noexcept { return mod_; }
     void set_learn(ui::LearnTag tag);
     // Issue #86: the readout where format_value would not say it (1/16T, -INF,
     // L40); unset: format_value.
@@ -140,14 +145,15 @@ protected:
     void draw_brackets(juce::Graphics& g, juce::Rectangle<int> r, bool vertical) const;
     [[nodiscard]] juce::Colour value_ink() const noexcept; // lavender while modulated
     [[nodiscard]] juce::String value_text() const;
-    [[nodiscard]] bool modulated() const noexcept { return !brackets_.empty(); }
+    [[nodiscard]] bool modulated() const noexcept { return !mod_.empty(); }
 
     ui::ValueSpec spec_;
     float value_;
     ui::KnobDrag drag_;
     bool force_dragging_ = false;
-    std::vector<ui::ModBracket> brackets_;
-    std::optional<float> modulated_;
+    ui::ModBrackets mod_;
+    juce::String tag_, tag_short_; // mod_'s tags, and their widths (set with them)
+    float tag_w_ = 0.0f, tag_short_w_ = 0.0f;
     ui::LearnTag learn_;
     std::function<juce::String(float)> format_;
 

@@ -457,7 +457,7 @@ struct ModulatorsDemo {
     bool targets = false; // issue #124: T05 FX2 DISTORTION and T03 MFX1 ARP added; the TARGETS toggle open
     std::size_t target_first = 0; // the list scrolled (targets-end: to its last rows)
     // Issue #125: assign mode latched for this modulator, on this tab (none:
-    // MODULATORS).
+    // MODULATORS). Issue #126: the bracket demos' tab too.
     std::optional<std::size_t> assign;
     std::optional<Tab> assign_tab;
 };
@@ -472,7 +472,11 @@ struct ModulatorsDemo {
 // #125): assign (M1 assigning, M3 ENV selected: its knobs outlined, two of
 // them assigned), assign-fx (M1 on TRACK FX: T01 FX2 DRIVE -40%, FX4 CUTOFF
 // +60%; with --demo-track-fx=n4), assign-shape (M3 on CONTEXT: T01 CUTOFF
-// +60%; with --demo-shape), assign-master (M1 on MASTER: DELAY FDBK +35%).
+// +60%; with --demo-shape), assign-master (M1 on MASTER: DELAY FDBK +35%);
+// brackets on the targets (issue #126): brackets (TRACK FX, with
+// --demo-track-fx=n4: two on Drive, MAX on Cutoff, a dashed one, four on a
+// Mix, MIN on Level), brackets-shape (SHAPE, with --demo-shape),
+// brackets-master (MASTER), brackets-busy (all 16 on 17 TRACK FX targets).
 [[nodiscard]] std::optional<ModulatorsDemo> parse_modulators_demo(std::string_view name);
 // The demo's bank and assignments into the engine (through the view model).
 void demo_modulators_setup(ViewModel& model, const ModulatorsDemo& demo);

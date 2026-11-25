@@ -185,6 +185,7 @@ struct ModSpan {
     float hi = 0.0f;
     bool clipped_lo = false;
     bool clipped_hi = false;
+    friend bool operator==(const ModSpan&, const ModSpan&) = default;
 };
 [[nodiscard]] ModSpan mod_span(float normal, float depth, Polarity polarity) noexcept;
 
@@ -194,6 +195,7 @@ struct ModBracket {
     ModSpan span;
     bool on = true;
     std::string tag;
+    friend bool operator==(const ModBracket&, const ModBracket&) = default;
 };
 
 // A MIDI learn tag (0052, 0059, 0060): drawn as an outline while the

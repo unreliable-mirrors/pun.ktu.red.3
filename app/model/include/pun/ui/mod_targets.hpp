@@ -208,8 +208,10 @@ private:
 // ---------------------------------------------------------------------------
 // Debug (--demo-modulators): readouts for the overlay (no audio device):
 // each assignment active where its target has a spec, a base worked out
-// from its address, the value its modulator's output adds.
+// from its address (or ase_of's, issue #126: what a control on screen
+// shows), the value its modulator's output adds, the range and its clipping.
+using DemoModBase = std::function<std::optional<float>(const engine::ModAddress& resolved, std::uint8_t kind)>;
 void demo_mod_readouts(ViewModel::ModulatorsView& view, const std::function<std::uint8_t(const engine::ModAddress&)>& kind,
-                       std::size_t selected_track);
+                       std::size_t selected_track, const DemoModBase& base_of = {});
 
 } // namespace pun::ui

@@ -1490,13 +1490,13 @@ std::optional<ModulatorsDemo> parse_modulators_demo(std::string_view name)
     // The editor (issue #121): the bank with a type selected.
     const bool editor = name == "lfo" || name == "random" || name == "macro" || name == "env" || name == "note" ||
                         name == "step" || name == "targets" || name == "targets-step" || name == "targets-end" ||
-                        name.starts_with("assign");
+                        name.starts_with("assign") || name.starts_with("brackets");
     const bool bank = editor || name == "bank" || name == "page2" || name == "full" || name == "off";
     if (!bank && name != "empty") {
         return std::nullopt;
     }
     if (bank) {
-        const std::size_t typed = name == "full" ? 16 : 12;
+        const std::size_t typed = name == "full" || name == "brackets-busy" ? 16 : 12;
         for (std::size_t m = 0; m < typed; ++m) {
             d.bank[m] = bank_demo_slot(m);
             if (name == "off") {
@@ -1551,6 +1551,91 @@ std::optional<ModulatorsDemo> parse_modulators_demo(std::string_view name)
         add(engine::return_address(1, engine::return_level_param), -0.45f);
         add(engine::master_address(engine::master_limit_slot, static_cast<std::size_t>(engine::LimitParam::ceiling)),
             0.10f);
+    }
+    // Brackets on the targets (issue #126): the bank's own assignments
+    // replaced by these.
+    if (name.starts_with("brackets")) {
+        d.assignments.clear();
+        const auto add = [&](std::size_t m, const engine::ModAddress& t, float depth) {
+            engine::ModAssignment a;
+            a.modulator = static_cast<std::uint8_t>(m);
+            a.target = t;
+            a.depth = depth;
+            a.polarity = engine::default_polarity(d.bank[m].type);
+            d.assignments.push_back(a);
+        };
+        using engine::ChannelParam;
+        using engine::channel_address;
+        using engine::track_fx_address;
+        constexpr auto mix = engine::track_fx_mix_param;
+        if (name == "brackets") {
+            // TRACK FX (with --demo-track-fx=n4): two on Drive, MAX on the
+            // filter's Cutoff, an off ENV dashed on Depth, four on FX3's Mix
+            // (three drawn, "M1+3"), MIN on Level, Pan and Send A.
+            d.assign_tab = Tab::track_fx;
+            add(0, track_fx_address(0, 1, engine::DistortionEffect::drive), 0.30f);
+            add(6, track_fx_address(0, 1, engine::DistortionEffect::drive), 0.15f);
+            add(2, track_fx_address(0, 3, engine::FilterEffect::cutoff), 0.60f);
+            add(3, track_fx_address(0, 0, engine::TremoloEffect::depth), 0.30f);
+            for (const std::size_t m : {0u, 1u, 8u, 10u}) {
+                add(m, track_fx_address(0, 2, mix), 0.20f);
+            }
+            add(4, channel_address(0, ChannelParam::level), -1.0f);
+            add(11, channel_address(0, ChannelParam::level), 0.20f); // M12: off
+            add(1, channel_address(0, ChannelParam::pan), 0.40f);
+            add(5, channel_address(0, ChannelParam::send_a), 0.50f);
+        } else if (name == "brackets-shape") {
+            // SHAPE (with --demo-shape): T01's filter and envelope.
+            d.selected = 2;
+            using engine::SoundParam;
+            add(0, engine::sound_address(0, SoundParam::cutoff), 0.25f);
+            add(2, engine::sound_address(0, SoundParam::resonance), 0.80f);
+            add(6, engine::sound_address(0, SoundParam::attack), 0.30f);
+            add(3, engine::sound_address(0, SoundParam::release), 0.40f); // off
+            add(1, engine::sound_address(0, SoundParam::cutoff), 0.15f);
+            add(10, engine::sound_address(0, SoundParam::sustain), -0.50f);
+        } else if (name == "brackets-master") {
+            // MASTER: DELAY, REVERB, the returns, LIMIT, the master Level.
+            d.assign_tab = Tab::master;
+            add(0, engine::return_address(0, static_cast<std::size_t>(engine::DelayParam::feedback)), 0.35f);
+            add(2, engine::return_address(1, static_cast<std::size_t>(engine::ReverbParam::size)), 0.80f);
+            add(6, engine::return_address(1, static_cast<std::size_t>(engine::ReverbParam::decay)), 0.25f);
+            add(3, engine::return_address(0, engine::return_level_param), 0.30f); // off
+            add(1, engine::master_address(engine::master_level_slot, 0), -0.30f);
+            add(10, engine::master_address(engine::master_limit_slot,
+                                           static_cast<std::size_t>(engine::LimitParam::ceiling)),
+                0.20f);
+        } else if (name == "brackets-busy") {
+            // The frame budget's case: all 16 typed, each on four of T01's
+            // TRACK FX and channel targets (with --demo-track-fx=n4).
+            d.assign_tab = Tab::track_fx;
+            const std::array<engine::ModAddress, 17> targets{
+                track_fx_address(0, 0, engine::TremoloEffect::depth),
+                track_fx_address(0, 0, engine::TremoloEffect::stereo_phase),
+                track_fx_address(0, 0, mix),
+                track_fx_address(0, 1, engine::DistortionEffect::drive),
+                track_fx_address(0, 1, engine::DistortionEffect::tone),
+                track_fx_address(0, 1, engine::DistortionEffect::output),
+                track_fx_address(0, 1, mix),
+                track_fx_address(0, 2, engine::BitcrusherEffect::bits),
+                track_fx_address(0, 2, engine::BitcrusherEffect::downsample),
+                track_fx_address(0, 2, mix),
+                track_fx_address(0, 3, engine::FilterEffect::cutoff),
+                track_fx_address(0, 3, engine::FilterEffect::reso),
+                track_fx_address(0, 3, mix),
+                channel_address(0, ChannelParam::level),
+                channel_address(0, ChannelParam::pan),
+                channel_address(0, ChannelParam::send_a),
+                channel_address(0, ChannelParam::send_b),
+            };
+            for (std::size_t m = 0; m < engine::modulator_count; ++m) {
+                for (std::size_t k = 0; k < 4; ++k) {
+                    add(m, targets[(m + k * 5) % targets.size()], (k % 2 == 0 ? 0.1f : -0.1f) * static_cast<float>(1 + k));
+                }
+            }
+        } else {
+            return std::nullopt;
+        }
     }
     // Assign mode (issue #125).
     if (name.starts_with("assign")) {

@@ -438,7 +438,11 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
                 }
                 ui::demo_mod_readouts(
                     v, [this](const engine::ModAddress& a) { return model_.mod_target_kind(a); },
-                    model_.mod_selected_track());
+                    model_.mod_selected_track(),
+                    [this](const engine::ModAddress& a, std::uint8_t kind) -> std::optional<float> {
+                        // Issue #126: from what the controls show.
+                        return brackets_ ? brackets_->shown_base(a, kind) : std::nullopt;
+                    });
             });
         }
         (void)model_.update(now_ms());
@@ -596,6 +600,8 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
     // the whole frame, the banner in the top bar's place. The tiles, PAGE,
     // HEIGHT, the switcher and PANIC still take taps.
     assign_ = std::make_unique<AssignOverlay>(model_, *this);
+    brackets_ = std::make_unique<ModBracketsDriver>(model_, *this);
+    brackets_->set_keep_bases(options_.demo_modulators.has_value());
     modulators_.on_asn = [this](std::size_t m) { assign_->latch(m); };
     assign_->banner_area = [this]() -> std::optional<juce::Rectangle<int>> {
         if (options_.fullscreen || layout_.top_bar.empty()) {
@@ -637,14 +643,16 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
     assign_->post_message = [this](const juce::String& text, bool failure) {
         post_message(text, failure ? ui::MessageKind::failure : ui::MessageKind::info);
     };
-    if (options_.demo_modulators && options_.demo_modulators->assign) {
+    if (options_.demo_modulators) {
         const auto& d = *options_.demo_modulators;
         if (d.assign_tab) {
             const double now = now_ms();
-            switcher_.press(*d.assign_tab, now); // the tab the demo assigns on
+            switcher_.press(*d.assign_tab, now); // the tab the demo assigns on (or shows brackets on, #126)
             switcher_.release(*d.assign_tab, now);
         }
-        assign_->latch(*d.assign);
+        if (d.assign) {
+            assign_->latch(*d.assign);
+        }
     }
 
     if (options_.opengl) {
@@ -1056,6 +1064,9 @@ void FrameComponent::tick()
     }
     free_knob_->tick(start); // issue #131: a gone target cleared, the KNOB tag
     update_blocks(dirty, start);
+    // Issue #126: the brackets on the targets on screen (~30 Hz; at once when
+    // the bank changed).
+    brackets_->tick(start, (dirty & ui::dirty_modulators) != 0);
     // Assign mode (issue #125): MIDI learn ends it; the outlines follow
     // what is on screen.
     if (assign_->active() && (top_bar_.learn().on() || options_.fullscreen)) {

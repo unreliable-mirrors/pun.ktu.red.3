@@ -680,7 +680,7 @@ bool ModTargetBin::confirm(std::size_t row, double now_ms) noexcept
 // Debug
 
 void demo_mod_readouts(ViewModel::ModulatorsView& view, const std::function<std::uint8_t(const ModAddress&)>& kind,
-                       std::size_t selected_track)
+                       std::size_t selected_track, const DemoModBase& base_of)
 {
     view.readouts.clear();
     for (const auto& a : view.list) {
@@ -707,15 +707,37 @@ void demo_mod_readouts(ViewModel::ModulatorsView& view, const std::function<std:
         const unsigned h = static_cast<unsigned>(a.target.domain) * 37u + a.target.track * 11u + a.target.slot * 5u +
                            a.target.param * 3u;
         e.base = 0.25f + static_cast<float>(h % 50u) / 100.0f;
+        if (base_of) {
+            if (const auto b = base_of(e.resolved, e.kind)) {
+                e.base = std::clamp(*b, 0.0f, 1.0f);
+            }
+        }
         const bool on = a.modulator < engine::modulator_count && view.sounding[a.modulator];
         const float out = a.modulator < engine::modulator_count ? view.output[a.modulator] : 0.0f;
         const bool bi = a.polarity == engine::ModPolarity::bi;
         e.contribution = on ? a.depth * (bi ? 2.0f * out - 1.0f : out) : 0.0f;
         e.value = std::clamp(e.base + e.contribution, 0.0f, 1.0f);
         const float from = a.depth * (bi ? -1.0f : 0.0f);
-        e.lo = std::clamp(e.base + std::min(from, a.depth), 0.0f, 1.0f);
-        e.hi = std::clamp(e.base + std::max(from, a.depth), 0.0f, 1.0f);
+        const float lo = e.base + std::min(from, a.depth);
+        const float hi = e.base + std::max(from, a.depth);
+        e.lo = std::clamp(lo, 0.0f, 1.0f);
+        e.hi = std::clamp(hi, 0.0f, 1.0f);
+        e.lo_clipped = lo < 0.0f;
+        e.hi_clipped = hi > 1.0f;
         view.readouts.push_back(e);
+    }
+    // Several on one target add, then clamp (0064).
+    for (auto& e : view.readouts) {
+        if (!e.active) {
+            continue;
+        }
+        float sum = 0.0f;
+        for (const auto& o : view.readouts) {
+            if (o.active && o.resolved == e.resolved) {
+                sum += o.contribution;
+            }
+        }
+        e.value = std::clamp(e.base + sum, 0.0f, 1.0f);
     }
 }
 
