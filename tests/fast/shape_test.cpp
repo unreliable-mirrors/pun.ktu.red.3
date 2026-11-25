@@ -240,7 +240,7 @@ TEST_CASE("shape: a sound as the waveform shows it: S, E, the loop, the snap; fr
     CHECK_FALSE(pun::ui::shape_sound(z, SoundSlot::b).present);
 
     auto file = z;
-    file.shape.mode = pun::engine::TimeMode::seconds; // a loaded file: ZERO-X
+    file.shape.mode = pun::engine::TimeMode::seconds; // in S: ZERO-X (0112)
     CHECK(pun::ui::shape_sound(file, SoundSlot::a).snap == TrimSnap::zero_x);
 
     // A sound without a source (the test tone): drawn, not shapeable.
@@ -539,7 +539,7 @@ TEST_CASE("shape: dragging S, E and L is free; SHIFT lands on 1/16 or ZERO-X; A,
     CHECK(e.source == z.source);
     CHECK(e.shape.bars == z.shape.bars);
 
-    // ZERO-X with SHIFT for a loaded file: S lands on a zero crossing of the
+    // ZERO-X with SHIFT for a sound in S: S lands on a zero crossing of the
     // 100 Hz sine (every 240 frames); without SHIFT, free.
     auto file = z;
     file.shape.mode = pun::engine::TimeMode::seconds;

@@ -474,8 +474,8 @@ bool Engine::try_copy_locked(const PendingTake& take)
 
     const double rate = b.sample_rate();
     info.sound = channels == 2 ? Sample::make_stereo(rate, data[0], data[1]) : Sample::make_mono(rate, data[0]);
-    // BAR defaults (ADR 0026): duration in bars at the take's tempo. The
-    // bars are the take's exact length, so it plays as is (speed 1).
+    // SPEED 1x (ADR 0148): the take as is, its tempo stored with the shape;
+    // a trim changes the duration, never the pitch.
     const SoundShape shape = take_shape(n, rate, m.tempo_bpm, m.beats_per_bar);
     info.shape = shape;
     info.result = TakeResult::kept;

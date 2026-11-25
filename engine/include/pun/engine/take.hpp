@@ -99,14 +99,14 @@ struct TakeInfo {
     std::uint32_t beats_per_bar = 4;
     float peak = 0.0f;            // of the copied audio
     std::shared_ptr<const Sample> sound; // kept: the take (the zone's source)
-    SoundShape shape;             // kept: the shape it was published with (bars, at the take's tempo)
+    SoundShape shape;             // kept: the shape it was published with (SPEED 1x, at the take's tempo)
     SoundSlot into = SoundSlot::a; // the sound it was kept into: A (STOP) or B (STOP INTO B, issue #17)
 };
 
 
-// Any thread. The shape a take is published with (BAR default, ADR 0026):
-// duration in bars at the take's tempo, the take's exact length, so it plays
-// as is (speed 1). Used by the copier, and for a take loaded back from the
+// Any thread. The shape a take is published with (SPEED 1x, ADR 0148):
+// the take's exact length at speed 1, so it plays as is and a trim keeps the
+// pitch; its tempo and duration in bars are stored with it. Used by the copier, and for a take loaded back from the
 // library (RECENT SOUNDS, issue #20).
 [[nodiscard]] SoundShape take_shape(std::int64_t frames, double sample_rate, double tempo_bpm,
                                     std::uint32_t beats_per_bar) noexcept;

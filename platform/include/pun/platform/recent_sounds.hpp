@@ -22,8 +22,8 @@
 // Loading an entry (load_recent_sound, or load() on the worker thread):
 // reads its WAV (our float-32 format, mono or stereo), converts it to the
 // engine's rate with the sinc resampler (engine::resample, ADR 0031) if the
-// rates differ, and returns the sound with the shape a fresh take gets (BAR:
-// duration in bars at the take's tempo, engine::take_shape) and the stored
+// rates differ, and returns the sound with the shape a fresh take gets (SPEED
+// 1x at the take's tempo, engine::take_shape, ADR 0148) and the stored
 // root. apply_to() makes it a zone's source with the stored root as its
 // given root; publishing it shapes it and runs key detection again, as for
 // a fresh take (the detected root replaces the stored one when it lands).
@@ -94,7 +94,7 @@ struct RecentSoundsOpen {
 };
 
 // A take read back from the library (LoadedSound, sound_file.hpp): origin
-// take, BAR shape and snap, the stored root, the WAV as read kept as its
+// take, SPEED 1x shape (ADR 0148) and 1/16 snap, the stored root, the WAV as read kept as its
 // original. Any thread but the audio thread (reads the file, allocates). An
 // engine_rate of 0 or less keeps the file's rate. Never throws.
 [[nodiscard]] LoadedSound load_recent_sound(const RecentSound& entry, double engine_rate);

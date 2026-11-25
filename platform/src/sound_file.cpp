@@ -139,7 +139,7 @@ LoadedSound decode(const fs::path& path)
 {
     LoadedSound out;
     out.origin = SoundOrigin::file;
-    out.snap = engine::TrimSnap::zero_x;
+    out.snap = engine::TrimSnap::sixteenth; // SPEED 1x: the snap follows the mode (ADR 0112, 0149)
     out.path = path;
     out.name = path.filename().string();
     const std::string& name = out.name;
@@ -310,10 +310,10 @@ LoadedSound load_sound_file(const fs::path& path, double engine_rate, double tem
         if (out.ok) {
             out.sound = detail::convert_to_rate(out.original, engine_rate);
             out.resampled = out.sound != out.original;
-            // Not a take: the whole file, as is, its time as its own length.
+            // Not a take: the whole file, as is, at SPEED 1x (ADR 0149).
             const bool tempo_ok = tempo_bpm > 0.0 && std::isfinite(tempo_bpm) && beats_per_bar > 0;
             engine::SoundShape shape;
-            shape.mode = engine::TimeMode::seconds;
+            shape.mode = engine::TimeMode::speed; // ADR 0149: SPEED 1x, the song tempo stored
             shape.speed = 1.0;
             shape.tempo_bpm = tempo_ok ? tempo_bpm : 120.0;
             shape.beats_per_bar = tempo_ok ? beats_per_bar : 4u;

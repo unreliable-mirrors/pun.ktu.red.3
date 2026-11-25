@@ -48,7 +48,8 @@ std::uint32_t fitting_take_bars(std::uint32_t chosen, double tempo_bpm, std::uin
 SoundShape take_shape(std::int64_t frames, double sample_rate, double tempo_bpm, std::uint32_t beats_per_bar) noexcept
 {
     SoundShape shape;
-    shape.mode = TimeMode::bars;
+    shape.mode = TimeMode::speed; // ADR 0148: SPEED 1x, so a trim never changes the pitch
+    shape.speed = 1.0;
     shape.tempo_bpm = tempo_bpm;
     shape.beats_per_bar = beats_per_bar;
     if (sample_rate > 0.0 && beats_per_bar > 0) {

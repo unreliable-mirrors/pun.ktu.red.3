@@ -246,6 +246,43 @@ TEST_CASE("shape controls: TIME as SPEED, BARS or S keeps the sound; the snap fo
     CHECK(pun::ui::time_label(TimeMode::bars) == "Bars");
 }
 
+TEST_CASE("shape controls: takes and loaded files start at SPEED 1x; a trim keeps the pitch; SHIFT snaps 1/16",
+          "[ui][shape]")
+{
+    // ADR 0148 / 0149: a take or a loaded file, shaped as it arrives: SPEED
+    // 1.000x with the tempo stored (here 100 BPM, the song tempo at load).
+    pun::ui::ShapeCtlContext c;
+    c.tempo_bpm = 100.0;
+    SamplerZone z;
+    z.source = sine(240000, 220.0); // 5 s
+    z.sample = z.source;
+    z.shape.mode = TimeMode::speed;
+    z.shape.speed = 1.0;
+    z.shape.tempo_bpm = 100.0;
+    z.shape.beats_per_bar = 4;
+    auto s = pun::ui::shape_ctl_states(z, {}, c);
+    CHECK(at(s, ShapeCtl::time_mode).index == 0);
+    CHECK(at(s, ShapeCtl::time_value).value == Approx(1.0));
+    CHECK(pun::engine::read_shape(*z.source, z.shape).as_is);
+    // SHIFT snaps to 1/16 at the stored tempo (0112), not to zero crossings.
+    CHECK(pun::ui::shape_sound(z, SoundSlot::a).snap == TrimSnap::sixteenth);
+    const auto trimmed = pun::ui::drag_handle(z, SoundSlot::a, pun::ui::Handle::start, 50000.0, 0.0, true);
+    CHECK(trimmed.shape.start ==
+          pun::engine::snap_trim_point(*z.source, 50000, TrimSnap::sixteenth, 100.0, 4));
+    CHECK(trimmed.shape.start == 50400); // 1/16 at 100 BPM = 7200 frames; 7 of them
+    // The trim changes the duration, never the speed or the pitch.
+    const auto r = pun::engine::read_shape(*trimmed.source, trimmed.shape);
+    CHECK(r.speed == 1.0);
+    CHECK(r.semitones == 0.0);
+    s = pun::ui::shape_ctl_states(trimmed, {}, c);
+    CHECK(at(s, ShapeCtl::time_readout).text.ends_with("PITCH +0.00 ST"));
+    // TIME to S: ZERO-X comes back.
+    const auto secs = pun::ui::set_shape_choice(trimmed, ShapeCtl::time_mode, 2, c);
+    CHECK(secs.shape.mode == TimeMode::seconds);
+    CHECK(pun::ui::shape_sound(secs, SoundSlot::a).snap == TrimSnap::zero_x);
+    CHECK(pun::engine::read_shape(*secs.source, secs.shape).speed == Approx(1.0));
+}
+
 TEST_CASE("shape controls: direction, P-P struck without the loop; the loop on the last bar, X-Fade", "[ui][shape]")
 {
     const pun::ui::ShapeCtlContext c;

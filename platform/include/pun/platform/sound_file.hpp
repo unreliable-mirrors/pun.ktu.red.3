@@ -18,9 +18,10 @@
 // from an already converted copy.
 //
 // A loaded file is not a take: it has no length in bars and is not added to
-// the take library. Its shape is the whole file in SECONDS mode at speed 1
-// (its time shows as its own length; it plays as is), and its snap is
-// ZERO-X (ADR 0025). The bars readout is derived from the song tempo at
+// the take library. Its shape is the whole file in SPEED mode at 1x (ADR
+// 0149: it plays as is, and a trim changes the duration, never the pitch),
+// and its snap follows the mode: 1/16 at the stored tempo (ADR 0112). The
+// bars readout is derived from the song tempo at
 // load time, stored with the shape as for any duration setting (ADR 0026):
 // it is a readout only and does not change the sound. Its root is C3 (60)
 // given until key detection lands; publishing it shapes it and runs key
@@ -68,8 +69,8 @@ struct LoadedSound {
     std::shared_ptr<const engine::Sample> original; // as read, at the file's rate (== sound if not converted)
     double file_rate = 0.0;             // the file's rate
     bool resampled = false;             // file_rate != the engine's rate
-    engine::SoundShape shape;           // takes: BAR at the take's tempo; files: SECONDS, the whole file
-    engine::TrimSnap snap = engine::TrimSnap::sixteenth; // with SHIFT; takes: 1/16; files: ZERO-X (ADR 0025, 0126)
+    engine::SoundShape shape;           // SPEED 1x, the whole sound, at the take's / song tempo (ADR 0148, 0149)
+    engine::TrimSnap snap = engine::TrimSnap::sixteenth; // with SHIFT: 1/16 for takes and files at SPEED 1x (ADR 0126, 0149)
     std::uint8_t root_note = 60;        // takes: the stored root; files: C3
     double root_cents = 0.0;
     std::string root_state;             // takes: as stored ("detected", "by hand", ...); files: empty

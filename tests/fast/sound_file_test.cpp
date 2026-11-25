@@ -8,6 +8,8 @@
 #include "support/temp_path.hpp"
 
 #include <pun/engine/engine.hpp>
+#include <pun/engine/sound_shape.hpp>
+#include <pun/engine/trim_snap.hpp>
 #include <pun/platform/recent_sounds.hpp>
 #include <pun/platform/sound_file.hpp>
 
@@ -197,9 +199,10 @@ TEST_CASE("sound files: WAV, AIFF and FLAC, mono and stereo, 44.1 and 48 kHz loa
                 CHECK(loaded.sound->sample_rate() == engine_rate);
                 CHECK(loaded.sound->channel_count() == static_cast<std::uint32_t>(channels));
                 CHECK(std::abs(loaded.sound->frames() - converted_frames(frames, file_rate, engine_rate)) <= 1);
-                // Not a take: the whole file, as is, its own length; ZERO-X snap.
-                CHECK(loaded.snap == pun::engine::TrimSnap::zero_x);
-                CHECK(loaded.shape.mode == pun::engine::TimeMode::seconds);
+                // Not a take: the whole file, as is, at SPEED 1x with the song tempo;
+                // the snap follows the mode: 1/16 (ADR 0149).
+                CHECK(loaded.snap == pun::engine::TrimSnap::sixteenth);
+                CHECK(loaded.shape.mode == pun::engine::TimeMode::speed);
                 CHECK(loaded.shape.speed == 1.0);
                 CHECK(loaded.shape.start == 0);
                 CHECK(loaded.shape.end == -1);
@@ -258,6 +261,32 @@ TEST_CASE("sound files: a loaded file plays as is and is analysed like a take", 
     CHECK(key.origin == pun::engine::RootOrigin::detected);
     CHECK(key.root_note == 57); // A2
     CHECK(std::abs(key.root_cents) <= 5.0);
+}
+
+TEST_CASE("sound files: a loaded file is SPEED 1x: a trim changes the duration, never the pitch", "[soundfile][platform]")
+{
+    // ADR 0149.
+    TempFolder folder;
+    const fs::path path = folder.path / "tone.wav";
+    REQUIRE(write_file(path, Format::wav, engine_rate, 1, 24, 96000));
+    const LoadedSound loaded = load_sound_file(path, engine_rate, 100.0, 4);
+    INFO(loaded.error);
+    REQUIRE(loaded.ok);
+    CHECK(loaded.shape.mode == pun::engine::TimeMode::speed);
+    CHECK(loaded.shape.speed == 1.0);
+    CHECK(loaded.shape.tempo_bpm == 100.0); // the song tempo at load, for the 1/16 snap and the bars
+    CHECK(loaded.snap == pun::engine::TrimSnap::sixteenth);
+    auto shape = loaded.shape;
+    CHECK(pun::engine::read_shape(*loaded.sound, shape).as_is);
+    // Trimmed to its middle half: half as long, same speed, same pitch.
+    shape.start = 24000;
+    shape.end = 72000;
+    const auto r = pun::engine::read_shape(*loaded.sound, shape);
+    CHECK(r.speed == 1.0);
+    CHECK(r.semitones == 0.0);
+    CHECK(r.seconds == Catch::Approx(1.0).margin(1e-9));
+    CHECK(r.bars == Catch::Approx(100.0 / 240.0).margin(1e-9));
+    CHECK_FALSE(r.as_is);
 }
 
 TEST_CASE("sound files: broken, truncated and unsupported files report an error and leave the track unchanged",

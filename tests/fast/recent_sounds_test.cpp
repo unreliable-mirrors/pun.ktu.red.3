@@ -465,7 +465,9 @@ TEST_CASE("recent sounds: picking an entry makes it the zone's source, shaped an
         const auto expected = static_cast<std::int64_t>(
             std::ceil(static_cast<double>(take.sound->frames()) * 44100.0 / 48000.0 - 1e-9));
         CHECK(std::abs(loaded.sound->frames() - expected) <= 1);
-        CHECK(loaded.shape.mode == pun::engine::TimeMode::bars);
+        CHECK(loaded.shape.mode == pun::engine::TimeMode::speed); // SPEED 1x like a new take (ADR 0148)
+        CHECK(loaded.shape.speed == 1.0);
+        CHECK(loaded.snap == pun::engine::TrimSnap::sixteenth);
         CHECK(loaded.shape.bars == Catch::Approx(take.shape.bars).margin(1e-4));
         CHECK(loaded.shape.tempo_bpm == 130.0);
         std::printf("recent sounds: a %.2f s stereo take loaded and converted to 44.1 kHz in %.1f ms\n",

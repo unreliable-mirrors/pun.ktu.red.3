@@ -142,7 +142,7 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
     time_mode_.addItem("Bars", 1);
     time_mode_.addItem("Seconds", 2);
     time_mode_.addItem("Speed x", 3);
-    time_mode_.setSelectedId(1, juce::dontSendNotification); // bars by default (ADR 0026)
+    time_mode_.setSelectedId(1, juce::dontSendNotification); // the test tone: bars (ADR 0026)
     const double length_seconds = static_cast<double>(source_frames) / sound_->zone.source->sample_rate();
     time_value_.setText(
         juce::String(length_seconds * engine_.tempo_bpm() / 60.0 / static_cast<double>(engine_.beats_per_bar()), 3),
@@ -2995,9 +2995,9 @@ void DeviceSetupComponent::take_kept(std::size_t track)
     snap_ = engine::TrimSnap::sixteenth;
     start_.setText("0", false);
     end_.setText(juce::String(static_cast<juce::int64>(info.sound->frames())), false);
-    time_mode_.setSelectedId(1, juce::dontSendNotification);
-    time_value_.setText(juce::String(info.shape.bars, 3), false);
-    shape_title_.setText("Shape (take, track " + juce::String(static_cast<int>(track) + 1) + ", snap BAR): S, E, time",
+    time_mode_.setSelectedId(3, juce::dontSendNotification); // SPEED 1x (ADR 0148)
+    time_value_.setText(juce::String(info.shape.speed, 3), false);
+    shape_title_.setText("Shape (take, track " + juce::String(static_cast<int>(track) + 1) + ", snap 1/16): S, E, time",
                          juce::dontSendNotification);
 }
 
@@ -3214,9 +3214,9 @@ void DeviceSetupComponent::sound_loaded(const platform::LoadedSound& loaded)
     const bool file = loaded.origin == platform::SoundOrigin::file;
     start_.setText("0", false);
     end_.setText(juce::String(static_cast<juce::int64>(loaded.sound->frames())), false);
-    // A take shows its bars; a file its own length in seconds (it has no bars).
-    time_mode_.setSelectedId(file ? 2 : 1, juce::dontSendNotification);
-    time_value_.setText(juce::String(file ? loaded.shape.seconds : loaded.shape.bars, 3), false);
+    // Takes and files alike start at SPEED 1x (ADR 0148, 0149).
+    time_mode_.setSelectedId(3, juce::dontSendNotification);
+    time_value_.setText(juce::String(loaded.shape.speed, 3), false);
     shape_title_.setText(juce::String(file ? "Shape (file" : "Shape (recent sound") + ", snap " +
                              engine::trim_snap_name(loaded.snap) + "): S, E, time",
                          juce::dontSendNotification);

@@ -8,6 +8,7 @@
 #include "support/realtime_stress.hpp"
 
 #include <pun/engine/engine.hpp>
+#include <pun/engine/sound_shape.hpp>
 #include <pun/engine/take.hpp>
 
 #include <catch2/catch_approx.hpp>
@@ -437,7 +438,8 @@ TEST_CASE("take: the take becomes the zone's sound, as is, then its key is detec
     CHECK(shape.up_to_date);
     CHECK(shape.requested.as_is); // its length is exactly its bars
     CHECK(shape.requested.bars == Catch::Approx(1.0).margin(1e-9));
-    CHECK(take.shape.mode == pun::engine::TimeMode::bars);
+    CHECK(take.shape.mode == pun::engine::TimeMode::speed); // ADR 0148: SPEED 1x
+    CHECK(take.shape.speed == 1.0);
     CHECK(take.shape.tempo_bpm == 120.0);
     CHECK(engine.key_status().analyzing);
     REQUIRE(engine.analyze_key_next());
@@ -445,6 +447,30 @@ TEST_CASE("take: the take becomes the zone's sound, as is, then its key is detec
     CHECK(key.keyed);
     CHECK(key.detected);
     CHECK(key.root_note == 57);
+}
+
+TEST_CASE("take: a take is SPEED 1x, as is; a trim keeps speed 1 and the pitch", "[take][engine]")
+{
+    // ADR 0148: a trim changes the duration, never the speed or the pitch.
+    const std::vector<float> v(96000, 0.25f); // 1 bar at 120 BPM
+    const auto sound = pun::engine::Sample::make_mono(rate, v);
+    auto shape = pun::engine::take_shape(sound->frames(), rate, 120.0, 4);
+    CHECK(shape.mode == pun::engine::TimeMode::speed);
+    CHECK(shape.speed == 1.0);
+    CHECK(shape.tempo_bpm == 120.0);
+    CHECK(shape.beats_per_bar == 4u);
+    CHECK(shape.bars == Catch::Approx(1.0).margin(1e-12));
+    auto r = pun::engine::read_shape(*sound, shape);
+    CHECK(r.as_is);
+    CHECK(r.speed == 1.0);
+    // Trimmed to its last 3 beats: 3/4 bar long, speed 1, pitch +0.00 ST.
+    shape.start = 24000;
+    r = pun::engine::read_shape(*sound, shape);
+    CHECK_FALSE(r.as_is);
+    CHECK(r.speed == 1.0);
+    CHECK(r.semitones == 0.0);
+    CHECK(r.seconds == Catch::Approx(1.5).margin(1e-12));
+    CHECK(r.bars == Catch::Approx(0.75).margin(1e-12));
 }
 
 TEST_CASE("take: all 16 tracks listen and keep their takes; only live tracks hold a buffer", "[take][engine][track]")

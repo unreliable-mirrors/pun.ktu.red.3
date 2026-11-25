@@ -276,8 +276,8 @@ struct ShapeSound {
     WaveView view;
 };
 
-// The snap of a sound while SHIFT is held (0025, 0126): ZERO-X in SECONDS
-// (a loaded file, as SoundFile loads it), 1/16 in BARS or SPEED.
+// The snap of a sound while SHIFT is held (0025, 0126): ZERO-X in SECONDS,
+// 1/16 in BARS or SPEED (takes and loaded files start in SPEED, 0148/0149).
 [[nodiscard]] engine::TrimSnap sound_snap(const engine::SoundShape& shape) noexcept;
 [[nodiscard]] ShapeSound shape_sound(const engine::SamplerZone& zone, engine::SoundSlot slot);
 
