@@ -1017,6 +1017,12 @@ public:
     {
         return modulator < modulator_count ? mod_outputs_[modulator].load(std::memory_order_relaxed) : 0.0f;
     }
+    // Any thread, as of the last block: a STEP modulator's playing step
+    // (0..count-1; issue #113, the tap grid of #123), -1 for other types.
+    [[nodiscard]] int modulator_step(std::size_t modulator) const noexcept
+    {
+        return modulator < modulator_count ? mod_steps_[modulator].load(std::memory_order_relaxed) : -1;
+    }
 
     // Offline export (ADR 0008) sets this: no click and no count-in.
     void set_export(bool on) noexcept { export_.store(on, std::memory_order_relaxed); }
@@ -2130,6 +2136,7 @@ private:
     std::uint32_t mod_synced_serial_ = 0; // set by prepare()
     ModMatrix mod_;
     std::array<std::atomic<float>, modulator_count> mod_outputs_{};
+    std::array<std::atomic<int>, modulator_count> mod_steps_{};
     [[nodiscard]] ModResult push_mod(const ModRequest& request) noexcept;
     void prepare_modulation(double sample_rate, std::uint32_t max_block_size);
     void mod_command(std::uint32_t serial) noexcept;

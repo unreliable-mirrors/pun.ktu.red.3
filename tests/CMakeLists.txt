@@ -108,6 +108,7 @@ pun_add_test_suite(tests_fast fast
     fast/modulation_env_test.cpp
     fast/modulation_note_test.cpp
     fast/modulation_random_test.cpp
+    fast/modulation_step_test.cpp
     fast/panic_test.cpp
     fast/return_delay_test.cpp
     fast/return_reverb_test.cpp

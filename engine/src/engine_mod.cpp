@@ -126,6 +126,7 @@ void Engine::prepare_modulation(double sample_rate, std::uint32_t max_block_size
     mod_.prepare(sample_rate, max_block_size, mod_bank_);
     for (std::size_t m = 0; m < modulator_count; ++m) {
         mod_outputs_[m].store(mod_.output(m), std::memory_order_relaxed);
+        mod_steps_[m].store(mod_.step_index(m), std::memory_order_relaxed);
     }
 }
 
@@ -148,6 +149,7 @@ void Engine::mod_end_block() noexcept
     mod_.end_block();
     for (std::size_t m = 0; m < modulator_count; ++m) {
         mod_outputs_[m].store(mod_.output(m), std::memory_order_relaxed);
+        mod_steps_[m].store(mod_.step_index(m), std::memory_order_relaxed);
     }
 }
 

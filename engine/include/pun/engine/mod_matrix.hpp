@@ -22,9 +22,8 @@
 //   false) adds nothing.
 //
 // The types (ADR 0064): LFO, ENV, NOTE, RANDOM, STEP and MACRO. MACRO (#108)
-// LFO (#109, ADR 0137), ENV (#110, ADR 0138), NOTE (#111, ADR 0139) and
-// RANDOM (#112, ADR 0140) run; STEP comes with #113 (a modulator
-// of a type not built yet puts out 0). A type's settings are its slots in
+// LFO (#109, ADR 0137), ENV (#110, ADR 0138), NOTE (#111, ADR 0139),
+// RANDOM (#112, ADR 0140) and STEP (#113, ADR 0141) run. A type's settings are its slots in
 // ModulatorSettings::values, named by its own enum (MacroSetting, ...).
 //
 // Time and events (ADR 0137): the render loop tells the matrix where the
@@ -51,7 +50,9 @@ namespace pun::engine {
 inline constexpr std::size_t modulator_count = 16;
 inline constexpr std::size_t mod_assignment_capacity = 256;
 inline constexpr std::uint32_t mod_sub_block = 32; // frames
-inline constexpr std::size_t mod_setting_count = 16;
+// 20 settings per modulator: STEP's 4 settings and its 16 step values (ADR
+// 0141; 16 until #113).
+inline constexpr std::size_t mod_setting_count = 20;
 
 enum class ModType : std::uint8_t { none, lfo, env, note, random, step, macro };
 enum class ModPolarity : std::uint8_t { bi, uni };
@@ -192,6 +193,41 @@ inline constexpr float random_smoothing_max_ms = 5000.0f;
 // The k-th value (0..1) of a RANDOM modulator with `seed`.
 [[nodiscard]] float random_value(std::uint32_t seed, std::size_t modulator, std::int64_t k) noexcept;
 
+// STEP's settings (issue #113, ADR 0064, 0141). Choices are whole numbers.
+// - count: StepCount 4, 8 or 16 steps (stored as 0, 1, 2).
+// - length: each step's length on the bar grid, 0..4: 1/16, 1/8, 1/4, 1/2,
+//   1 bar (RANDOM's divisions).
+// - glide_ms: 0..5000 ms, a linear glide to each step's value that takes
+//   this long whatever the distance (0: hard steps), latched at the step.
+// - retrigger: StepRetrigger FREE (locked to the grid's origin) or SCENE
+//   (step 1 again at each scene launch).
+// - value_0 ..: the 16 step values, 0..1 each (step_value_setting(i));
+//   the steps past count are kept but not played.
+// The playing step is floor((beat - anchor) / length) mod count, the anchor
+// being the grid's origin (FREE) or the beat of the last scene launch
+// (SCENE): FREE repeats from any start, at any block size.
+enum class StepSetting : std::uint8_t { count, length, glide_ms, retrigger, value_0 };
+enum class StepCount : std::uint8_t { four, eight, sixteen };
+enum class StepRetrigger : std::uint8_t { free, scene };
+inline constexpr std::size_t step_max_count = 16;
+inline constexpr std::size_t step_length_count = 5;
+inline constexpr std::size_t step_default_count = 2;  // 16 steps
+inline constexpr std::size_t step_default_length = 0; // 1/16
+inline constexpr float step_glide_max_ms = 5000.0f;
+// The setting that holds step `i` (0..15).
+[[nodiscard]] constexpr std::size_t step_value_setting(std::size_t i) noexcept
+{
+    return static_cast<std::size_t>(StepSetting::value_0) + i;
+}
+// 4, 8 or 16.
+[[nodiscard]] constexpr std::size_t step_count_of(StepCount count) noexcept
+{
+    return count == StepCount::four ? 4u : count == StepCount::eight ? 8u : 16u;
+}
+// A step's length in beats: 1/4, 1/2, 1, 2, or a bar of `beats_per_bar`.
+[[nodiscard]] double step_length_beats(std::size_t length, std::uint32_t beats_per_bar) noexcept;
+static_assert(step_value_setting(step_max_count - 1) < mod_setting_count);
+
 // A note of a track after its MIDI FX (issue #109; ENV, NOTE and RANDOM
 // hear the same feed, #110-#112).
 struct ModNote {
@@ -325,6 +361,12 @@ public:
     [[nodiscard]] std::uint32_t sub_blocks() const noexcept { return sub_count_; }
     // The modulator's output (0..1) in the last evaluated sub-block.
     [[nodiscard]] float output(std::size_t m) const noexcept { return state_[m].out; }
+    // A STEP modulator's playing step (0..count-1) in the last evaluated
+    // sub-block; -1 for other types and before its first sub-block.
+    [[nodiscard]] int step_index(std::size_t m) const noexcept
+    {
+        return state_[m].type == ModType::step ? state_[m].stp_index : -1;
+    }
 
 private:
     struct State {
@@ -389,6 +431,17 @@ private:
         RandomTrigger rnd_trigger = RandomTrigger::grid;
         bool rnd_synced = false; // GRID: rnd_period is known
         bool rnd_jump = false;   // GRID: the first value lands without a glide
+        // STEP (#113): glides on the NOTE fields too. The step number counted
+        // from the anchor (unbounded; the playing step is it mod count) and
+        // the beat from the anchor at the last sub-block's first frame.
+        std::int64_t stp_period = 0;
+        double stp_beat = 0.0;
+        double stp_span = 0.0;
+        int stp_index = -1;
+        StepRetrigger stp_retrigger = StepRetrigger::free;
+        bool stp_synced = false; // stp_period is known
+        bool stp_dirty = false;  // a setting changed: check the value again
+        bool stp_jump = false;   // the first value lands without a glide
     };
     void settle(std::size_t m) noexcept;      // jumps to its settings
     void configure(std::size_t m) noexcept;   // follows a change of its settings (glides)
@@ -411,6 +464,11 @@ private:
     // GRID's boundary check at a sub-block's first frame.
     void random_glide(std::size_t m, double after, double target) noexcept;
     void random_grid(std::size_t m, std::uint32_t start) noexcept;
+    // STEP: the glide, the step check at a sub-block's first frame, the
+    // playing step's value.
+    void step_glide(std::size_t m, double after, double target) noexcept;
+    void step_grid(std::size_t m, std::uint32_t start) noexcept;
+    [[nodiscard]] double step_value(std::size_t m, std::int64_t period) const noexcept;
     [[nodiscard]] double after_frame(std::uint32_t frame) const noexcept;
     [[nodiscard]] double beat_at(std::uint32_t frame) const noexcept;
     void resolve() noexcept;                  // assignments -> target slots for this block

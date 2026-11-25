@@ -20,7 +20,7 @@ namespace {
 [[nodiscard]] bool runs(ModType type) noexcept
 {
     return type == ModType::macro || type == ModType::lfo || type == ModType::env || type == ModType::note ||
-           type == ModType::random;
+           type == ModType::random || type == ModType::step;
 }
 
 [[nodiscard]] constexpr std::size_t at(LfoSetting s) noexcept
@@ -39,6 +39,11 @@ namespace {
 }
 
 [[nodiscard]] constexpr std::size_t at(RandomSetting s) noexcept
+{
+    return static_cast<std::size_t>(s);
+}
+
+[[nodiscard]] constexpr std::size_t at(StepSetting s) noexcept
 {
     return static_cast<std::size_t>(s);
 }
@@ -137,6 +142,11 @@ float random_value(std::uint32_t seed, std::size_t modulator, std::int64_t k) no
     return static_cast<float>(static_cast<double>(h >> 40) / 16777216.0); // 24 bits: 0..1
 }
 
+double step_length_beats(std::size_t length, std::uint32_t beats_per_bar) noexcept
+{
+    return random_grid_beats(length, beats_per_bar); // the same five lengths
+}
+
 float note_window(float x, float low, float high) noexcept
 {
     if (low == high) {
@@ -173,6 +183,11 @@ ModulatorSettings default_modulator_settings(ModType type) noexcept
         s.values[at(RandomSetting::trigger)] = static_cast<float>(RandomTrigger::grid);
         s.values[at(RandomSetting::division)] = static_cast<float>(random_default_division);
         // seed 0, smoothing 0, track 0: all 0.
+    }
+    if (type == ModType::step) {
+        s.values[at(StepSetting::count)] = static_cast<float>(step_default_count);
+        s.values[at(StepSetting::length)] = static_cast<float>(step_default_length);
+        // glide 0 (hard steps), FREE, every step 0 (nothing until tapped).
     }
     return s;
 }
@@ -234,6 +249,15 @@ bool clamp_modulator_setting(ModType type, std::size_t setting, float& value) no
         case at(RandomSetting::smoothing_ms): value = std::clamp(value, 0.0f, random_smoothing_max_ms); break;
         case at(RandomSetting::note_track): value = choice(value, 256.0f); break;
         default: break;
+        }
+    }
+    if (type == ModType::step) {
+        switch (setting) {
+        case at(StepSetting::count): value = choice(value, 3.0f); break;
+        case at(StepSetting::length): value = choice(value, static_cast<float>(step_length_count)); break;
+        case at(StepSetting::glide_ms): value = std::clamp(value, 0.0f, step_glide_max_ms); break;
+        case at(StepSetting::retrigger): value = choice(value, 2.0f); break;
+        default: value = std::clamp(value, 0.0f, 1.0f); break; // the step values
         }
     }
     return true;
@@ -407,6 +431,12 @@ void ModMatrix::settle(std::size_t m) noexcept
         st.note_from = st.note_to = 0.5;
         st.rnd_jump = st.rnd_trigger == RandomTrigger::grid;
     }
+    if (s.type == ModType::step) {
+        // The grid's step at the first sub-block, without a glide; anchored
+        // at the grid's origin until a scene launch (SCENE).
+        st.stp_retrigger = static_cast<StepRetrigger>(index_of(s.values[at(StepSetting::retrigger)]));
+        st.stp_jump = true;
+    }
     refresh();
 }
 
@@ -495,6 +525,20 @@ void ModMatrix::configure(std::size_t m) noexcept
         if (listens) {
             refresh();
         }
+        return;
+    }
+    if (s.type == ModType::step) {
+        // Any change (a step value, the count, the length) resyncs at the
+        // next sub-block, gliding to the playing step's value if it moved.
+        // Back to FREE: locked to the grid's origin again. The glide time
+        // latches at the next step.
+        const auto retrigger = static_cast<StepRetrigger>(index_of(s.values[at(StepSetting::retrigger)]));
+        if (retrigger != st.stp_retrigger && retrigger == StepRetrigger::free && st.anchor_beat != 0.0) {
+            st.anchor_beat = 0.0;
+            st.stp_synced = false; // the step number jumps: no boundary to find
+        }
+        st.stp_retrigger = retrigger;
+        st.stp_dirty = true;
         return;
     }
     if (s.type == ModType::macro) {
@@ -818,6 +862,68 @@ void ModMatrix::random_grid(std::size_t m, std::uint32_t start) noexcept
     random_glide(m, t, target);
 }
 
+double ModMatrix::step_value(std::size_t m, std::int64_t period) const noexcept
+{
+    const auto& v = bank_.modulator(m).values;
+    const auto count = static_cast<std::int64_t>(
+        step_count_of(static_cast<StepCount>(std::min<std::size_t>(index_of(v[at(StepSetting::count)]), 2))));
+    const std::int64_t i = ((period % count) + count) % count;
+    return v[step_value_setting(static_cast<std::size_t>(i))];
+}
+
+void ModMatrix::step_glide(std::size_t m, double after, double target) noexcept
+{
+    State& st = state_[m];
+    st.note_from = note_level(m, st.note_t - after); // from where it is at the step
+    st.note_to = target;
+    st.note_glide = ms_to_frames(bank_.modulator(m).values[at(StepSetting::glide_ms)], sample_rate_);
+    st.note_t = after;
+}
+
+void ModMatrix::step_grid(std::size_t m, std::uint32_t start) noexcept
+{
+    State& st = state_[m];
+    const auto& v = bank_.modulator(m).values;
+    const double length = step_length_beats(index_of(v[at(StepSetting::length)]), beats_per_bar_);
+    const double beat = beat_at(start) - st.anchor_beat;
+    const auto p = static_cast<std::int64_t>(std::floor(beat / length + 1e-9));
+    const bool synced = st.stp_synced;
+    const bool dirty = st.stp_dirty;
+    const std::int64_t was = st.stp_period;
+    const double prev = st.stp_beat;
+    st.stp_beat = beat;
+    st.stp_period = p;
+    st.stp_synced = true;
+    st.stp_dirty = false;
+    const auto count = static_cast<std::int64_t>(
+        step_count_of(static_cast<StepCount>(std::min<std::size_t>(index_of(v[at(StepSetting::count)]), 2))));
+    st.stp_index = static_cast<int>(((p % count) + count) % count);
+    if (synced && p == was && !dirty) {
+        return;
+    }
+    const double target = step_value(m, p);
+    if (st.stp_jump) {
+        st.stp_jump = false; // the first value lands at once
+        st.note_from = st.note_to = target;
+        st.note_glide = 0.0;
+        st.note_t = 0.0;
+        return;
+    }
+    if (target == st.note_to) {
+        return; // already there or on its way: the glide goes on
+    }
+    // A step boundary crossed since the last sub-block's first frame starts
+    // the glide at its frame, found between the two (as RANDOM's GRID, ADR
+    // 0140); a changed setting, a resync or a jump of the grid glides from
+    // this sub-block.
+    const double boundary = static_cast<double>(p) * length;
+    double t = 0.0;
+    if (synced && p != was && beat > prev && boundary > prev - 1e-9 * length) {
+        t = std::clamp(st.stp_span * (beat - boundary) / (beat - prev), 0.0, st.stp_span);
+    }
+    step_glide(m, t, target);
+}
+
 void ModMatrix::pressure(std::uint32_t track, float value, std::uint32_t frame) noexcept
 {
     if (track >= pressure_.size() || value != value) {
@@ -866,6 +972,25 @@ void ModMatrix::scene_launch(std::uint32_t frame) noexcept
         if (st.type == ModType::lfo && st.retrigger == LfoRetrigger::scene) {
             restart(m, frame);
         }
+        if (st.type == ModType::step && st.stp_retrigger == StepRetrigger::scene) {
+            State& s = state_[m];
+            s.anchor_beat = beat_at(frame);
+            if (s.stp_jump) {
+                s.stp_synced = false; // its first sub-block lands on step 1
+                continue;
+            }
+            // Step 1 from the launch's frame: the next sub-block measures
+            // from here (beat 0 from the anchor, after_frame frames back).
+            const double after = after_frame(frame);
+            s.stp_period = 0;
+            s.stp_beat = 0.0;
+            s.stp_span = after;
+            s.stp_synced = true;
+            const double target = step_value(m, 0);
+            if (target != s.note_to) {
+                step_glide(m, after, target);
+            }
+        }
     }
 }
 
@@ -893,6 +1018,13 @@ void ModMatrix::run(std::size_t m, std::uint32_t start, std::uint32_t frames) no
         st.out = static_cast<float>(std::clamp(note_level(m, st.note_t), 0.0, 1.0));
         st.note_t += static_cast<double>(frames);
         st.rnd_span = static_cast<double>(frames);
+        return;
+    }
+    if (st.type == ModType::step) {
+        step_grid(m, start);
+        st.out = static_cast<float>(std::clamp(note_level(m, st.note_t), 0.0, 1.0));
+        st.note_t += static_cast<double>(frames);
+        st.stp_span = static_cast<double>(frames);
         return;
     }
     if (st.type == ModType::lfo) {
