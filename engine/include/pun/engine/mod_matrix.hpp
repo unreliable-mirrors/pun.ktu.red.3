@@ -22,8 +22,8 @@
 //   false) adds nothing.
 //
 // The types (ADR 0064): LFO, ENV, NOTE, RANDOM, STEP and MACRO. MACRO (#108)
-// LFO (#109, ADR 0137), ENV (#110, ADR 0138) and NOTE (#111, ADR 0139) run;
-// the others come with #112-#113 (a modulator
+// LFO (#109, ADR 0137), ENV (#110, ADR 0138), NOTE (#111, ADR 0139) and
+// RANDOM (#112, ADR 0140) run; STEP comes with #113 (a modulator
 // of a type not built yet puts out 0). A type's settings are its slots in
 // ModulatorSettings::values, named by its own enum (MacroSetting, ...).
 //
@@ -166,6 +166,32 @@ inline constexpr double note_bend_semitones = 2.0;
 // The window: `x` (0..127 units) to 0..1.
 [[nodiscard]] float note_window(float x, float low, float high) noexcept;
 
+// RANDOM's settings (issue #112, ADR 0064, 0140). Choices are whole numbers.
+// - trigger: RandomTrigger NOTE (a new value at each note-on on note_track,
+//   after its MIDI FX) or GRID (a new value at each division of the bar
+//   grid).
+// - division: GRID's period, 0..4: 1/16, 1/8, 1/4, 1/2, 1 bar.
+// - seed: 0..9999 (whole numbers).
+// - smoothing_ms: 0..5000 ms, a linear glide to each new value that takes
+//   this long whatever the distance (0 jumps), latched at the trigger.
+// - note_track: 0..255 (a track the engine doesn't have never triggers;
+//   SEL is #118).
+// The k-th value is random_value(seed, modulator, k), uniform in 0..1: GRID's
+// k is the grid's period number counted from its origin (floor(beat /
+// period)), so a render repeats at any block size and from any start; NOTE's
+// k counts the note-ons since the type, the seed, the trigger or the track
+// was set (or since prepare), and it puts out 0.5 before the first one.
+enum class RandomSetting : std::uint8_t { trigger, division, seed, smoothing_ms, note_track };
+enum class RandomTrigger : std::uint8_t { note, grid };
+inline constexpr std::size_t random_division_count = 5;
+inline constexpr std::size_t random_default_division = 2; // 1/4
+inline constexpr float random_seed_max = 9999.0f;
+inline constexpr float random_smoothing_max_ms = 5000.0f;
+// A GRID RANDOM's period in beats: 1/4, 1/2, 1, 2, or a bar of `beats_per_bar`.
+[[nodiscard]] double random_grid_beats(std::size_t division, std::uint32_t beats_per_bar) noexcept;
+// The k-th value (0..1) of a RANDOM modulator with `seed`.
+[[nodiscard]] float random_value(std::uint32_t seed, std::size_t modulator, std::int64_t k) noexcept;
+
 // A note of a track after its MIDI FX (issue #109; ENV, NOTE and RANDOM
 // hear the same feed, #110-#112).
 struct ModNote {
@@ -280,7 +306,7 @@ public:
     // A modulator has a type (set_time is worth calling).
     [[nodiscard]] bool running() const noexcept { return running_; }
     // A modulator listens to notes (an LFO set to NOTE, an ENV set to NOTE,
-    // a NOTE: it hears note-offs too).
+    // a NOTE, a RANDOM set to NOTE: it hears note-offs too).
     [[nodiscard]] bool hears_notes() const noexcept { return hears_notes_; }
     // Evaluates every sub-block that starts before frame `to` (in this
     // block) and is not evaluated yet.
@@ -349,6 +375,20 @@ private:
         float note_last_velocity = 0.0f;
         bool note_has_last = false;
         std::uint32_t note_track = 0;
+        // RANDOM (#112): glides on the NOTE fields above (note_t, note_from,
+        // note_to, note_glide; note_level). The note-ons counted (NOTE), the
+        // grid's period number and the beat at the last sub-block's first
+        // frame (GRID), and the settings a change is detected against.
+        std::uint64_t rnd_count = 0;
+        std::int64_t rnd_period = 0;
+        double rnd_beat = 0.0;
+        double rnd_span = 0.0;
+        std::uint32_t rnd_seed = 0;
+        std::uint32_t rnd_division = 0;
+        std::uint32_t rnd_track = 0;
+        RandomTrigger rnd_trigger = RandomTrigger::grid;
+        bool rnd_synced = false; // GRID: rnd_period is known
+        bool rnd_jump = false;   // GRID: the first value lands without a glide
     };
     void settle(std::size_t m) noexcept;      // jumps to its settings
     void configure(std::size_t m) noexcept;   // follows a change of its settings (glides)
@@ -366,6 +406,11 @@ private:
     // `after` frames before the next sub-block's first frame.
     [[nodiscard]] double note_level(std::size_t m, double t) const noexcept;
     void note_retarget(std::size_t m, double after) noexcept;
+    // RANDOM: a glide to `target` from `after` frames before the next
+    // sub-block's first frame (from run(): before the sub-block being run);
+    // GRID's boundary check at a sub-block's first frame.
+    void random_glide(std::size_t m, double after, double target) noexcept;
+    void random_grid(std::size_t m, std::uint32_t start) noexcept;
     [[nodiscard]] double after_frame(std::uint32_t frame) const noexcept;
     [[nodiscard]] double beat_at(std::uint32_t frame) const noexcept;
     void resolve() noexcept;                  // assignments -> target slots for this block

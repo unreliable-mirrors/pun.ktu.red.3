@@ -19,7 +19,8 @@ namespace {
 // The types that run so far (the others put out 0 until their issue).
 [[nodiscard]] bool runs(ModType type) noexcept
 {
-    return type == ModType::macro || type == ModType::lfo || type == ModType::env || type == ModType::note;
+    return type == ModType::macro || type == ModType::lfo || type == ModType::env || type == ModType::note ||
+           type == ModType::random;
 }
 
 [[nodiscard]] constexpr std::size_t at(LfoSetting s) noexcept
@@ -33,6 +34,11 @@ namespace {
 }
 
 [[nodiscard]] constexpr std::size_t at(NoteSetting s) noexcept
+{
+    return static_cast<std::size_t>(s);
+}
+
+[[nodiscard]] constexpr std::size_t at(RandomSetting s) noexcept
 {
     return static_cast<std::size_t>(s);
 }
@@ -115,6 +121,22 @@ double env_grid_beats(EnvGrid division, std::uint32_t beats_per_bar) noexcept
     return static_cast<double>(beats_per_bar > 0 ? beats_per_bar : 4u);
 }
 
+double random_grid_beats(std::size_t division, std::uint32_t beats_per_bar) noexcept
+{
+    constexpr std::array<double, random_division_count - 1> table{0.25, 0.5, 1.0, 2.0};
+    if (division < table.size()) {
+        return table[division];
+    }
+    return static_cast<double>(beats_per_bar > 0 ? beats_per_bar : 4u);
+}
+
+float random_value(std::uint32_t seed, std::size_t modulator, std::int64_t k) noexcept
+{
+    const std::uint64_t key = (static_cast<std::uint64_t>(seed) << 8) | (modulator & 0xFFu);
+    const std::uint64_t h = mix(mix(key) ^ mix(static_cast<std::uint64_t>(k)));
+    return static_cast<float>(static_cast<double>(h >> 40) / 16777216.0); // 24 bits: 0..1
+}
+
 float note_window(float x, float low, float high) noexcept
 {
     if (low == high) {
@@ -146,6 +168,11 @@ ModulatorSettings default_modulator_settings(ModType type) noexcept
     if (type == ModType::note) {
         s.values[at(NoteSetting::high)] = note_window_max;
         // VELOCITY, low 0, glide 0, HOLD, track 0: all 0.
+    }
+    if (type == ModType::random) {
+        s.values[at(RandomSetting::trigger)] = static_cast<float>(RandomTrigger::grid);
+        s.values[at(RandomSetting::division)] = static_cast<float>(random_default_division);
+        // seed 0, smoothing 0, track 0: all 0.
     }
     return s;
 }
@@ -196,6 +223,16 @@ bool clamp_modulator_setting(ModType type, std::size_t setting, float& value) no
         case at(NoteSetting::glide_ms): value = std::clamp(value, 0.0f, note_glide_max_ms); break;
         case at(NoteSetting::release): value = choice(value, 2.0f); break;
         case at(NoteSetting::note_track): value = choice(value, 256.0f); break;
+        default: break;
+        }
+    }
+    if (type == ModType::random) {
+        switch (setting) {
+        case at(RandomSetting::trigger): value = choice(value, 2.0f); break;
+        case at(RandomSetting::division): value = choice(value, static_cast<float>(random_division_count)); break;
+        case at(RandomSetting::seed): value = choice(value, random_seed_max + 1.0f); break;
+        case at(RandomSetting::smoothing_ms): value = std::clamp(value, 0.0f, random_smoothing_max_ms); break;
+        case at(RandomSetting::note_track): value = choice(value, 256.0f); break;
         default: break;
         }
     }
@@ -359,6 +396,17 @@ void ModMatrix::settle(std::size_t m) noexcept
         note_retarget(m, 0.0);
         st.note_from = st.note_to;
     }
+    if (s.type == ModType::random) {
+        // NOTE: the middle until the first note-on. GRID: the value of the
+        // grid's period at the first sub-block, without a glide.
+        const auto& v = s.values;
+        st.rnd_trigger = static_cast<RandomTrigger>(index_of(v[at(RandomSetting::trigger)]));
+        st.rnd_division = static_cast<std::uint32_t>(index_of(v[at(RandomSetting::division)]));
+        st.rnd_seed = static_cast<std::uint32_t>(index_of(v[at(RandomSetting::seed)]));
+        st.rnd_track = static_cast<std::uint32_t>(index_of(v[at(RandomSetting::note_track)]));
+        st.note_from = st.note_to = 0.5;
+        st.rnd_jump = st.rnd_trigger == RandomTrigger::grid;
+    }
     refresh();
 }
 
@@ -370,7 +418,8 @@ void ModMatrix::refresh() noexcept
         running_ = running_ || x.type != ModType::none;
         hears_notes_ = hears_notes_ || (x.type == ModType::lfo && x.retrigger == LfoRetrigger::note) ||
                        (x.type == ModType::env && x.env_trigger == EnvTrigger::note) ||
-                       x.type == ModType::note;
+                       x.type == ModType::note ||
+                       (x.type == ModType::random && x.rnd_trigger == RandomTrigger::note);
     }
 }
 
@@ -420,6 +469,32 @@ void ModMatrix::configure(std::size_t m) noexcept
             st.note_has_last = false;
         }
         note_retarget(m, 0.0); // from the next sub-block
+        return;
+    }
+    if (s.type == ModType::random) {
+        // A new seed, trigger or track starts the count afresh. GRID resyncs
+        // at the next sub-block and glides to the value of the period it is
+        // in (a new seed or division redraws it). The smoothing latches at
+        // the next trigger.
+        const auto& v = s.values;
+        const auto trigger = static_cast<RandomTrigger>(index_of(v[at(RandomSetting::trigger)]));
+        const auto division = static_cast<std::uint32_t>(index_of(v[at(RandomSetting::division)]));
+        const auto seed = static_cast<std::uint32_t>(index_of(v[at(RandomSetting::seed)]));
+        const auto track = static_cast<std::uint32_t>(index_of(v[at(RandomSetting::note_track)]));
+        if (trigger != st.rnd_trigger || seed != st.rnd_seed || track != st.rnd_track) {
+            st.rnd_count = 0;
+        }
+        if (trigger != st.rnd_trigger || seed != st.rnd_seed || division != st.rnd_division) {
+            st.rnd_synced = false;
+        }
+        const bool listens = trigger != st.rnd_trigger;
+        st.rnd_trigger = trigger;
+        st.rnd_division = division;
+        st.rnd_seed = seed;
+        st.rnd_track = track;
+        if (listens) {
+            refresh();
+        }
         return;
     }
     if (s.type == ModType::macro) {
@@ -605,6 +680,10 @@ void ModMatrix::note(const ModNote& n, std::uint32_t frame) noexcept
                 }
             }
         }
+        if (st.type == ModType::random && n.on && st.rnd_trigger == RandomTrigger::note && st.rnd_track == n.track) {
+            const auto k = static_cast<std::int64_t>(st.rnd_count++);
+            random_glide(m, after_frame(frame), random_value(st.rnd_seed, m, k));
+        }
         if (st.type == ModType::note && st.note_track == n.track) {
             const std::uint8_t pitch = n.pitch & 127u;
             // Out of the held list (a note-on again moves it to the latest).
@@ -696,6 +775,49 @@ void ModMatrix::note_retarget(std::size_t m, double after) noexcept
     st.note_t = after;
 }
 
+void ModMatrix::random_glide(std::size_t m, double after, double target) noexcept
+{
+    State& st = state_[m];
+    st.note_from = note_level(m, st.note_t - after); // from where it is at the trigger
+    st.note_to = target;
+    st.note_glide = ms_to_frames(bank_.modulator(m).values[at(RandomSetting::smoothing_ms)], sample_rate_);
+    st.note_t = after;
+}
+
+void ModMatrix::random_grid(std::size_t m, std::uint32_t start) noexcept
+{
+    State& st = state_[m];
+    const double period = random_grid_beats(st.rnd_division, beats_per_bar_);
+    const double beat = beat_at(start);
+    const auto p = static_cast<std::int64_t>(std::floor(beat / period + 1e-9));
+    const bool synced = st.rnd_synced;
+    const std::int64_t was = st.rnd_period;
+    const double prev = st.rnd_beat;
+    st.rnd_beat = beat;
+    st.rnd_period = p;
+    st.rnd_synced = true;
+    if (synced && p == was) {
+        return;
+    }
+    const double target = random_value(st.rnd_seed, m, p);
+    if (st.rnd_jump) {
+        st.rnd_jump = false; // the first value lands at once
+        st.note_from = st.note_to = target;
+        st.note_glide = 0.0;
+        st.note_t = 0.0;
+        return;
+    }
+    // A boundary crossed since the last sub-block's first frame starts the
+    // glide at its frame, found between the two (as ENV's GRID, ADR 0138);
+    // a resync or a jump of the grid glides from this sub-block.
+    const double boundary = static_cast<double>(p) * period;
+    double t = 0.0;
+    if (synced && beat > prev && boundary > prev - 1e-9 * period) {
+        t = std::clamp(st.rnd_span * (beat - boundary) / (beat - prev), 0.0, st.rnd_span);
+    }
+    random_glide(m, t, target);
+}
+
 void ModMatrix::pressure(std::uint32_t track, float value, std::uint32_t frame) noexcept
 {
     if (track >= pressure_.size() || value != value) {
@@ -762,6 +884,15 @@ void ModMatrix::run(std::size_t m, std::uint32_t start, std::uint32_t frames) no
     if (st.type == ModType::note) {
         st.out = static_cast<float>(std::clamp(note_level(m, st.note_t), 0.0, 1.0));
         st.note_t += static_cast<double>(frames);
+        return;
+    }
+    if (st.type == ModType::random) {
+        if (st.rnd_trigger == RandomTrigger::grid) {
+            random_grid(m, start);
+        }
+        st.out = static_cast<float>(std::clamp(note_level(m, st.note_t), 0.0, 1.0));
+        st.note_t += static_cast<double>(frames);
+        st.rnd_span = static_cast<double>(frames);
         return;
     }
     if (st.type == ModType::lfo) {
