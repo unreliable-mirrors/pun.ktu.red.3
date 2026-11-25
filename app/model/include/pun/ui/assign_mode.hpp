@@ -15,6 +15,20 @@
 //   picks up its depth (and polarity); a drag to 0 removes the assignment.
 // - Controls never change their own value while assign mode is on (the
 //   overlay takes the pointer).
+// - One-shot (issue #127): a long press on ASN (the press gesture's 500 ms)
+//   latches assign mode for one gesture: it ends when the first press on a
+//   target is released (assigned, changed, removed or only picked up), and
+//   releasing ASN doesn't end it (one pointer can't hold ASN and tap). DONE,
+//   ASN or Esc end it as before.
+// - Hardware hold (issue #127): while a learned ASN pad is held, a turned
+//   knob (a learned value action, or a free knob on the control touched
+//   last) whose control maps to a target assigns the modulator there instead
+//   of moving the control: depth = the depth it had (0 when new) + the
+//   knob's movement since the hold began on it, as a share of its range
+//   (127 steps = 100%), whole percent, -100..+100, 0 removes. Another knob
+//   starts its own gesture. The pad's release ends assign mode when a knob
+//   was turned or the pad was held for a long press; a short tap latches as
+//   before. A pad pressed while its modulator is latched (not held) ends it.
 //
 // The mapping (mod_target_of): a control's value action (its learn name,
 // ValueControl::knob_action) names the parameter it writes, and that
@@ -62,6 +76,7 @@ namespace assign {
 inline constexpr float tap_depth = 0.25f;  // a tap on an unassigned control
 inline constexpr int px_per_percent = 1;   // the vertical drag: 100 px per 100%
 inline constexpr int slop = 4;             // px before a press becomes a drag
+inline constexpr double hold_ms = 500.0;   // a pad held this long is a hold (PressGesture::long_press_ms)
 } // namespace assign
 
 // The parameter a control's value action writes, when a modulator can
@@ -76,8 +91,11 @@ inline constexpr int slop = 4;             // px before a press becomes a drag
 // a per-track domain when `target` is on the selected track.
 [[nodiscard]] std::optional<engine::ModAssignment> find_assignment(const ViewModel& model, std::size_t modulator,
                                                                    const engine::ModAddress& target);
-// "ASSIGN M03 LFO \xc2\xb7 TAP A CONTROL \xc2\xb7 DRAG FOR DEPTH".
-[[nodiscard]] std::string assign_banner_text(std::size_t modulator, engine::ModType type);
+// "ASSIGN M03 LFO \xc2\xb7 TAP A CONTROL \xc2\xb7 DRAG FOR DEPTH"; one-shot
+// "ASSIGN M03 LFO ONCE \xc2\xb7 ..."; while a pad is held "ASSIGN M03 LFO \xc2\xb7
+// TURN A KNOB FOR DEPTH".
+[[nodiscard]] std::string assign_banner_text(std::size_t modulator, engine::ModType type, bool one_shot = false,
+                                             bool holding = false);
 
 enum class AssignResult : std::uint8_t {
     none,     // nothing written (a tap on an assigned control: picked up)
@@ -97,8 +115,28 @@ public:
     // the one assigning, switches to it otherwise. An empty slot doesn't
     // latch (returns false and changes nothing).
     bool latch(const ViewModel& model, std::size_t modulator);
+    // A long press on ASN (issue #127): one-shot assign mode for `modulator`
+    // (switching to it, or making a latched one one-shot). False for an
+    // empty slot.
+    bool latch_one_shot(const ViewModel& model, std::size_t modulator);
+    [[nodiscard]] bool one_shot() const noexcept { return active_ && one_shot_; }
     // DONE, Esc, MIDI learn starting.
     void end() noexcept;
+
+    // A learned ASN pad (issue #127). Down: holds assign mode for
+    // `modulator` (latching or switching), or ends it when that modulator is
+    // latched and not held (returns false then). Up: the hold ends; assign
+    // mode ends too when a knob was turned or the pad was held hold_ms
+    // (returns true then). Another modulator's release is ignored.
+    bool pad_down(const ViewModel& model, std::size_t modulator, double now_ms);
+    bool pad_up(std::size_t modulator, double now_ms);
+    [[nodiscard]] bool holding() const noexcept { return active_ && holding_; }
+    // While holding: knob `knob` (any name, one per physical knob) turned by
+    // `delta` (its 0..1 range; 1/127 a step) on the control mapping to
+    // `target` (assign_target). The first turn of a knob (or a new target)
+    // picks the target up; the depth follows the sum of its turns.
+    AssignResult turn(ViewModel& model, std::string_view knob, const engine::ModAddress& target, float delta);
+    [[nodiscard]] bool turned() const noexcept { return turned_; }
     // Every frame: ends when the modulator was emptied.
     void validate(const ViewModel& model) noexcept;
 
@@ -120,8 +158,17 @@ public:
 
 private:
     AssignResult write(ViewModel& model, float depth);
+    AssignResult set_percent(ViewModel& model, float percent); // live: clamped, whole percent, written
+    void start(std::size_t modulator) noexcept;                // active for it, nothing pressed or held
 
     bool active_ = false;
+    bool one_shot_ = false;
+    bool holding_ = false;
+    bool turned_ = false;
+    double pad_ms_ = 0.0;
+    std::string knob_;               // the knob turning now (holding)
+    engine::ModAddress turn_target_{}; // where it lands (as asked; target_ may be a SEL one's)
+    float turn_sum_ = 0.0f;          // its turns since it picked the target up
     std::size_t modulator_ = 0;
     bool down_ = false;
     bool dragged_ = false;

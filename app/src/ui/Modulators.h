@@ -60,14 +60,18 @@ public:
     void set_look(const juce::String& look); // repaints only on a change
     [[nodiscard]] Kind kind() const noexcept { return kind_; }
     [[nodiscard]] int index() const noexcept { return index_; }
+    // Where the press now held went down (none: no press, or a right-click).
+    [[nodiscard]] std::optional<juce::Point<int>> down_at() const noexcept { return down_at_; }
 
 private:
+    void pointer_down(const juce::MouseEvent& e) override;
     void pointer_up(const juce::MouseEvent& e, ui::PressGesture::Release release) override;
 
     ModulatorsComponent& owner_;
     Kind kind_;
     int index_;
     juce::String look_;
+    std::optional<juce::Point<int>> down_at_;
 };
 
 // STEP's tap grid (issue #123): one bar per step, its height the value, the
@@ -201,6 +205,11 @@ public:
     // Assign mode (issue #125): a tap on a tile's ASN (or a learned ASN
     // press) after it selected the modulator.
     std::function<void(std::size_t modulator)> on_asn;
+    // Issue #127: a long press on a tile's ASN (one-shot assign mode), after
+    // it selected; a learned ASN pad's press and release (the hold). Unset
+    // on_asn_pad: a learned press calls on_asn.
+    std::function<void(std::size_t modulator)> on_asn_hold;
+    std::function<void(std::size_t modulator, bool pressed)> on_asn_pad;
     // Where taps reach the tab while assigning (tab coordinates): the tiles,
     // PAGE and HEIGHT. A modulator's ASN zone (none when its tile isn't
     // shown). STEP's shown steps as targets (their value actions).
@@ -235,6 +244,10 @@ public:
     // ModPart's callbacks.
     void paint_part(juce::Graphics& g, const ModPart& part) const;
     void part_released(const ModPart& part, ui::PressGesture::Release release, juce::Point<int> at);
+    // A still press held for the long press (issue #127): on a tile's ASN it
+    // selects and calls on_asn_hold; elsewhere nothing (its release is then
+    // a tap, as before).
+    void part_long_pressed(const ModPart& part, juce::Point<int> at);
     [[nodiscard]] bool learning() const noexcept { return learn_ != nullptr && learn_->on(); }
 
 private:

@@ -444,3 +444,160 @@ TEST_CASE("assign mode: a full bank refuses a new target; a SEL assignment is ed
     // Another track's Level doesn't find it.
     CHECK_FALSE(u::find_assignment(m, 0, e::channel_address(1, e::ChannelParam::level)));
 }
+
+TEST_CASE("assign mode: a long press on ASN is one-shot; the first target gesture ends it", "[ui][assign]")
+{
+    Rig r;
+    auto& m = *r.model;
+    REQUIRE(m.set_modulator(0, e::default_modulator_settings(ModType::lfo)));
+    REQUIRE(m.set_modulator(2, e::default_modulator_settings(ModType::env)));
+    r.frame();
+    AssignMode mode;
+    const auto level = e::channel_address(0, e::ChannelParam::level);
+    const auto pan = e::channel_address(0, e::ChannelParam::pan);
+
+    CHECK_FALSE(mode.latch_one_shot(m, 1)); // an empty slot
+    CHECK_FALSE(mode.active());
+
+    // One-shot: a tap assigns at +25% and ends it.
+    REQUIRE(mode.latch_one_shot(m, 0));
+    CHECK(mode.active());
+    CHECK(mode.one_shot());
+    CHECK(u::assign_banner_text(0, ModType::lfo, true, false).starts_with("ASSIGN M01 LFO ONCE"));
+    CHECK(mode.release(m) == AssignResult::none); // no press: nothing, still on
+    CHECK(mode.active());
+    REQUIRE(mode.press(m, level));
+    CHECK(mode.release(m) == AssignResult::assigned);
+    CHECK_FALSE(mode.active());
+    CHECK_FALSE(mode.one_shot());
+    REQUIRE(r.bank(0, level) != nullptr);
+    CHECK(r.bank(0, level)->depth == Approx(0.25f));
+
+    // One-shot: a drag sets the depth live, the release ends it.
+    REQUIRE(mode.latch_one_shot(m, 0));
+    REQUIRE(mode.press(m, pan));
+    CHECK(mode.drag(m, -30) == AssignResult::assigned);
+    CHECK(mode.active()); // still pressed
+    CHECK(mode.drag(m, -40) == AssignResult::changed);
+    CHECK(mode.release(m) == AssignResult::none);
+    CHECK_FALSE(mode.active());
+    REQUIRE(r.bank(0, pan) != nullptr);
+    CHECK(r.bank(0, pan)->depth == Approx(0.40f));
+
+    // One-shot: a pick-up (a tap on an assigned control) ends it too.
+    REQUIRE(mode.latch_one_shot(m, 0));
+    REQUIRE(mode.press(m, level));
+    CHECK(mode.release(m) == AssignResult::none);
+    CHECK_FALSE(mode.active());
+
+    // A latched one turned one-shot; a tap of ASN (latch) ends either; the
+    // excluded target (its own settings) doesn't count as a gesture.
+    REQUIRE(mode.latch(m, 0));
+    CHECK_FALSE(mode.one_shot());
+    REQUIRE(mode.latch_one_shot(m, 0));
+    CHECK(mode.one_shot());
+    CHECK_FALSE(mode.press(m, e::modulator_setting_address(0, 0)));
+    CHECK(mode.release(m) == AssignResult::none);
+    CHECK(mode.active());
+    REQUIRE(mode.latch(m, 0));
+    CHECK_FALSE(mode.active());
+    // Another modulator's ASN tapped switches to it latched (not one-shot).
+    REQUIRE(mode.latch_one_shot(m, 0));
+    REQUIRE(mode.latch(m, 2));
+    CHECK(mode.active());
+    CHECK(mode.modulator() == 2);
+    CHECK_FALSE(mode.one_shot());
+    REQUIRE(mode.press(m, level));
+    CHECK(mode.release(m) == AssignResult::assigned);
+    CHECK(mode.active()); // latched: stays
+}
+
+TEST_CASE("assign mode: a held ASN pad and a turned knob assign with the turn's depth; the release ends it",
+          "[ui][assign]")
+{
+    Rig r;
+    auto& m = *r.model;
+    REQUIRE(m.set_modulator(0, e::default_modulator_settings(ModType::lfo)));
+    REQUIRE(m.set_modulator(2, e::default_modulator_settings(ModType::env)));
+    r.frame();
+    AssignMode mode;
+    const auto level = e::channel_address(0, e::ChannelParam::level);
+    const auto pan = e::channel_address(0, e::ChannelParam::pan);
+    constexpr float step = 1.0f / 127.0f;
+
+    // Not held: a turn does nothing.
+    CHECK(mode.turn(m, "knob1", level, 10 * step) == AssignResult::none);
+    CHECK_FALSE(mode.pad_down(m, 1, 0.0)); // an empty slot
+    CHECK_FALSE(mode.holding());
+
+    // Held: the turn's movement is the depth (127 steps = 100%), whole
+    // percent, live; LFO's BI.
+    REQUIRE(mode.pad_down(m, 0, 1000.0));
+    CHECK(mode.active());
+    CHECK(mode.holding());
+    CHECK(u::assign_banner_text(0, ModType::lfo, false, true) == "ASSIGN M01 LFO \xc2\xb7 TURN A KNOB FOR DEPTH");
+    CHECK(mode.turn(m, "knob1", level, 0.0f) == AssignResult::none); // a first message: where it is
+    CHECK(r.bank(0, level) == nullptr);
+    CHECK(mode.turn(m, "knob1", level, 32 * step) == AssignResult::assigned);
+    REQUIRE(r.bank(0, level) != nullptr);
+    CHECK(r.bank(0, level)->depth == Approx(0.25f)); // 32/127 = 25.2%
+    CHECK(r.bank(0, level)->polarity == ModPolarity::bi);
+    CHECK(mode.turn(m, "knob1", level, 32 * step) == AssignResult::changed);
+    CHECK(r.bank(0, level)->depth == Approx(0.50f));
+    CHECK(mode.turn(m, "knob1", level, 127 * step) == AssignResult::changed);
+    CHECK(r.bank(0, level)->depth == Approx(1.0f)); // clamped
+    CHECK(mode.gesture_depth() == Approx(1.0f));
+    // Back down: the sum counts past the clamp (relative to where the knob began).
+    CHECK(mode.turn(m, "knob1", level, -191 * step) == AssignResult::removed); // back to where it began: 0
+    CHECK(r.bank(0, level) == nullptr);
+    CHECK(mode.turn(m, "knob1", level, -32 * step) == AssignResult::assigned);
+    CHECK(r.bank(0, level)->depth == Approx(-0.25f));
+
+    // Another knob: its own gesture on its own target, from 0.
+    CHECK(mode.turn(m, "knob2", pan, -64 * step) == AssignResult::assigned);
+    REQUIRE(r.bank(0, pan) != nullptr);
+    CHECK(r.bank(0, pan)->depth == Approx(-0.50f));
+    // The first knob again picks up its depth (-25%) and adds to it.
+    CHECK(mode.turn(m, "knob1", level, 13 * step) == AssignResult::changed);
+    CHECK(r.bank(0, level)->depth == Approx(-0.15f));
+    // Its own settings are refused (the caller moves the control instead).
+    CHECK(mode.turn(m, "knob3", e::modulator_setting_address(0, 0), 10 * step) == AssignResult::refused);
+
+    // The release ends it (a knob was turned).
+    CHECK_FALSE(mode.pad_up(2, 1100.0)); // another pad: ignored
+    CHECK(mode.holding());
+    CHECK(mode.pad_up(0, 1100.0));
+    CHECK_FALSE(mode.active());
+    CHECK_FALSE(mode.holding());
+    CHECK(mode.turn(m, "knob1", level, 10 * step) == AssignResult::none);
+    CHECK(r.bank(0, level)->depth == Approx(-0.15f));
+
+    // A short tap latches (0162); the pad again ends it.
+    REQUIRE(mode.pad_down(m, 2, 2000.0));
+    CHECK_FALSE(mode.pad_up(2, 2100.0));
+    CHECK(mode.active());
+    CHECK_FALSE(mode.holding());
+    CHECK(mode.turn(m, "knob1", level, 10 * step) == AssignResult::none); // latched, not held: knobs move controls
+    CHECK_FALSE(mode.pad_down(m, 2, 3000.0));
+    CHECK_FALSE(mode.active());
+    CHECK_FALSE(mode.pad_up(2, 3050.0));
+
+    // Held a long press without a turn: the release ends it.
+    REQUIRE(mode.pad_down(m, 2, 4000.0));
+    CHECK(mode.pad_up(2, 4000.0 + u::assign::hold_ms));
+    CHECK_FALSE(mode.active());
+
+    // A held pad switches from a latched other modulator; ENV is UNI.
+    REQUIRE(mode.latch(m, 0));
+    REQUIRE(mode.pad_down(m, 2, 5000.0));
+    CHECK(mode.modulator() == 2);
+    CHECK(mode.turn(m, "free:1:20", pan, 20 * step) == AssignResult::assigned);
+    REQUIRE(r.bank(2, pan) != nullptr);
+    CHECK(r.bank(2, pan)->depth == Approx(0.16f));
+    CHECK(r.bank(2, pan)->polarity == ModPolarity::uni);
+    // Esc while held ends it; the release then does nothing.
+    mode.end();
+    CHECK_FALSE(mode.holding());
+    CHECK_FALSE(mode.pad_up(2, 5100.0));
+    CHECK_FALSE(mode.active());
+}

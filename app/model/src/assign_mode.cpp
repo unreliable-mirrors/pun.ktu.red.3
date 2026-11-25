@@ -240,28 +240,59 @@ std::optional<engine::ModAssignment> find_assignment(const ViewModel& model, std
     return std::nullopt;
 }
 
-std::string assign_banner_text(std::size_t modulator, engine::ModType type)
+std::string assign_banner_text(std::size_t modulator, engine::ModType type, bool one_shot, bool holding)
 {
-    return "ASSIGN M" + two_digits(modulator + 1) + " " + std::string(mod_type_name(type)) +
-           " \xc2\xb7 TAP A CONTROL \xc2\xb7 DRAG FOR DEPTH";
+    std::string s = "ASSIGN M" + two_digits(modulator + 1) + " " + std::string(mod_type_name(type));
+    if (holding) {
+        return s + " \xc2\xb7 TURN A KNOB FOR DEPTH";
+    }
+    if (one_shot) {
+        s += " ONCE";
+    }
+    return s + " \xc2\xb7 TAP A CONTROL \xc2\xb7 DRAG FOR DEPTH";
 }
 
 // ---------------------------------------------------------------------------
 // The mode
 
+namespace {
+
+bool assignable(const ViewModel& model, std::size_t modulator) noexcept
+{
+    return modulator < engine::modulator_count && model.modulators().settings[modulator].type != engine::ModType::none;
+}
+
+} // namespace
+
+void AssignMode::start(std::size_t modulator) noexcept
+{
+    end();
+    active_ = true;
+    modulator_ = modulator;
+}
+
 bool AssignMode::latch(const ViewModel& model, std::size_t modulator)
 {
-    if (modulator >= engine::modulator_count ||
-        model.modulators().settings[modulator].type == engine::ModType::none) {
+    if (!assignable(model, modulator)) {
         return false;
     }
     if (active_ && modulator_ == modulator) {
         end();
         return true;
     }
-    cancel();
-    active_ = true;
-    modulator_ = modulator;
+    start(modulator);
+    return true;
+}
+
+bool AssignMode::latch_one_shot(const ViewModel& model, std::size_t modulator)
+{
+    if (!assignable(model, modulator)) {
+        return false;
+    }
+    if (!active_ || modulator_ != modulator || holding_) {
+        start(modulator);
+    }
+    one_shot_ = true;
     return true;
 }
 
@@ -269,6 +300,9 @@ void AssignMode::end() noexcept
 {
     cancel();
     active_ = false;
+    one_shot_ = false;
+    holding_ = false;
+    turned_ = false;
 }
 
 void AssignMode::validate(const ViewModel& model) noexcept
@@ -276,6 +310,57 @@ void AssignMode::validate(const ViewModel& model) noexcept
     if (active_ && model.modulators().settings[modulator_].type == engine::ModType::none) {
         end();
     }
+}
+
+bool AssignMode::pad_down(const ViewModel& model, std::size_t modulator, double now_ms)
+{
+    if (!assignable(model, modulator)) {
+        return false;
+    }
+    if (active_ && modulator_ == modulator && !holding_) {
+        end(); // ASN again (0162)
+        return false;
+    }
+    start(modulator);
+    holding_ = true;
+    pad_ms_ = now_ms;
+    return true;
+}
+
+bool AssignMode::pad_up(std::size_t modulator, double now_ms)
+{
+    if (!holding() || modulator != modulator_) {
+        return false;
+    }
+    holding_ = false;
+    cancel();
+    if (turned_ || now_ms - pad_ms_ >= assign::hold_ms) {
+        end();
+        return true;
+    }
+    return false; // a tap: latched (0162)
+}
+
+AssignResult AssignMode::turn(ViewModel& model, std::string_view knob, const ModAddress& target, float delta)
+{
+    if (!holding()) {
+        return AssignResult::none;
+    }
+    if (assign_excluded(target, modulator_)) {
+        return AssignResult::refused;
+    }
+    if (!down_ || knob_ != knob || !(turn_target_ == target)) {
+        if (!press(model, target)) {
+            return AssignResult::none;
+        }
+        knob_ = std::string(knob);
+        turn_target_ = target;
+        turn_sum_ = 0.0f;
+    }
+    dragged_ = true;
+    turned_ = true;
+    turn_sum_ += delta;
+    return set_percent(model, std::round(start_depth_ * 100.0f) + turn_sum_ * 100.0f);
 }
 
 bool AssignMode::press(const ViewModel& model, const ModAddress& target)
@@ -328,16 +413,8 @@ AssignResult AssignMode::write(ViewModel& model, float depth)
     return was ? AssignResult::changed : AssignResult::assigned;
 }
 
-AssignResult AssignMode::drag(ViewModel& model, int dy)
+AssignResult AssignMode::set_percent(ViewModel& model, float percent)
 {
-    if (!down_ || !active_) {
-        return AssignResult::none;
-    }
-    if (!dragged_ && std::abs(dy) < assign::slop) {
-        return AssignResult::none;
-    }
-    dragged_ = true;
-    const float percent = std::round(start_depth_ * 100.0f) - static_cast<float>(dy) / assign::px_per_percent;
     const float depth = std::clamp(std::round(percent), -100.0f, 100.0f) / 100.0f;
     if (depth == depth_ && (exists_ || depth == 0.0f)) {
         return AssignResult::none;
@@ -347,6 +424,18 @@ AssignResult AssignMode::drag(ViewModel& model, int dy)
         depth_ = depth;
     }
     return r;
+}
+
+AssignResult AssignMode::drag(ViewModel& model, int dy)
+{
+    if (!down_ || !active_) {
+        return AssignResult::none;
+    }
+    if (!dragged_ && std::abs(dy) < assign::slop) {
+        return AssignResult::none;
+    }
+    dragged_ = true;
+    return set_percent(model, std::round(start_depth_ * 100.0f) - static_cast<float>(dy) / assign::px_per_percent);
 }
 
 AssignResult AssignMode::release(ViewModel& model)
@@ -363,6 +452,9 @@ AssignResult AssignMode::release(ViewModel& model)
     }
     down_ = false;
     dragged_ = false;
+    if (one_shot_ && active_) {
+        end(); // one-shot (issue #127): the first target gesture ends it
+    }
     return r;
 }
 
@@ -374,6 +466,8 @@ void AssignMode::cancel() noexcept
     follow_selected_ = false;
     start_depth_ = 0.0f;
     depth_ = 0.0f;
+    knob_.clear();
+    turn_sum_ = 0.0f;
 }
 
 } // namespace pun::ui

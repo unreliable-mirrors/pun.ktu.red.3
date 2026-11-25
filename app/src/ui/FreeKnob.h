@@ -57,6 +57,9 @@ public:
     // Where the tag goes for a target with no knob (a SHAPE handle), in the
     // root's coordinates; none: no tag.
     std::function<std::optional<juce::Rectangle<int>>(const std::string& action)> rect_of;
+    // Issue #127: sees a turn (its move `delta` on the target) before it
+    // moves the target; true: taken (assign mode's hold assigned it).
+    std::function<bool(const engine::AppAction& knob, const std::string& target, float delta)> intercept;
 
     void touch(const std::string& action);
     // The mapper's free_knob action (engine::free_knob_action).

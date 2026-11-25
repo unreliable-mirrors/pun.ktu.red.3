@@ -659,8 +659,14 @@ void ModPart::set_look(const juce::String& look)
     }
 }
 
+void ModPart::pointer_down(const juce::MouseEvent& e)
+{
+    down_at_ = e.getPosition();
+}
+
 void ModPart::pointer_up(const juce::MouseEvent& e, ui::PressGesture::Release release)
 {
+    down_at_.reset();
     owner_.part_released(*this, release, e.getPosition());
 }
 
@@ -674,6 +680,11 @@ ModulatorsComponent::ModulatorsComponent(ui::ViewModel& model) : model_(model)
     setOpaque(true);
     for (std::size_t m = 0; m < engine::modulator_count; ++m) {
         tiles_[m] = std::make_unique<ModPart>(*this, Kind::tile, static_cast<int>(m));
+        tiles_[m]->on_edit = [this, m] { // issue #127: a long press (a right-click has no press)
+            if (const auto at = tiles_[m]->down_at()) {
+                part_long_pressed(*tiles_[m], *at);
+            }
+        };
         addChildComponent(*tiles_[m]);
     }
     addChildComponent(editor_);
@@ -1154,6 +1165,10 @@ void ModulatorsComponent::refresh()
 
 void ModulatorsComponent::part_released(const ModPart& part, ui::PressGesture::Release release, juce::Point<int> at)
 {
+    if (release == ui::PressGesture::Release::long_press && part.kind() == Kind::tile &&
+        ui::mod_tile_zone(part.getWidth(), part.getHeight(), layout_.mini, at.x, at.y) != ui::ModZone::asn) {
+        release = ui::PressGesture::Release::tap; // only ASN has a long press (issue #127): a slow tap
+    }
     if (release != ui::PressGesture::Release::tap) {
         return;
     }
@@ -1187,12 +1202,33 @@ void ModulatorsComponent::part_released(const ModPart& part, ui::PressGesture::R
     after_change();
 }
 
+void ModulatorsComponent::part_long_pressed(const ModPart& part, juce::Point<int> at)
+{
+    if (part.kind() != Kind::tile) {
+        return;
+    }
+    const auto m = static_cast<std::size_t>(part.index());
+    if (ui::mod_tile_zone(part.getWidth(), part.getHeight(), layout_.mini, at.x, at.y) != ui::ModZone::asn) {
+        return;
+    }
+    (void)ui::tap_modulator(model_, ui_, m, ui::ModZone::asn); // selects, as a tap does
+    if (on_asn_hold) {
+        on_asn_hold(m); // one-shot assign mode
+    }
+    after_change();
+}
+
 void ModulatorsComponent::perform(const ui::ModAction& action, const engine::AppAction& app)
 {
     if (app.continuous && action.kind == ui::ModAction::Kind::target) {
         (void)ui::perform_mod_target_value(model_, ui_, action, app.value); // a row's depth (issue #124)
     } else if (app.continuous) {
         (void)ui::perform_mod_value(model_, action, app.value); // an editor's knob (issue #121)
+    } else if (action.kind == ui::ModAction::Kind::asn && on_asn_pad) {
+        if (app.pressed) {
+            (void)ui::perform_mod_action(model_, ui_, action); // selects
+        }
+        on_asn_pad(action.modulator, app.pressed); // issue #127: held, a turned knob assigns
     } else if (app.pressed) {
         (void)ui::perform_mod_action(model_, ui_, action);
         if (action.kind == ui::ModAction::Kind::asn && on_asn) {

@@ -603,6 +603,13 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
     brackets_ = std::make_unique<ModBracketsDriver>(model_, *this);
     brackets_->set_keep_bases(options_.demo_modulators.has_value());
     modulators_.on_asn = [this](std::size_t m) { assign_->latch(m); };
+    // Issue #127: a long press on ASN is one-shot; a held learned ASN pad
+    // and a turned knob (learned or free) assign with depth.
+    modulators_.on_asn_hold = [this](std::size_t m) { assign_->latch_one_shot(m); };
+    modulators_.on_asn_pad = [this](std::size_t m, bool pressed) { assign_->pad(m, pressed, now_ms()); };
+    free_knob_->intercept = [this](const engine::AppAction& knob, const std::string& target, float delta) {
+        return assign_->free_turn(knob, target, delta);
+    };
     assign_->banner_area = [this]() -> std::optional<juce::Rectangle<int>> {
         if (options_.fullscreen || layout_.top_bar.empty()) {
             return std::nullopt;
@@ -1342,6 +1349,9 @@ void FrameComponent::attach_inputs(platform::InputManager& inputs, juce::File ma
         if (a.name == engine::free_knob_action) {
             free_knob_->turn(a, now_ms()); // issue #131: an unlearned CC turns the control touched last
             return;
+        }
+        if (a.continuous && assign_->learned_turn(a)) {
+            return; // issue #127: the held ASN pad assigns the knob's control instead
         }
         perform_app_action(a);
     };

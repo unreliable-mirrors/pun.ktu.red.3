@@ -9,6 +9,7 @@
 // bank.
 
 #include "AssignMode.h"
+#include "FreeKnob.h"
 #include "Modulators.h"
 #include "TrackFx.h"
 
@@ -16,6 +17,7 @@
 
 #include <pun/engine/effect.hpp>
 #include <pun/engine/engine.hpp>
+#include <pun/engine/input_mapping.hpp>
 #include <pun/ui/assign_mode.hpp>
 #include <pun/ui/modulators.hpp>
 #include <pun/ui/track_fx.hpp>
@@ -25,6 +27,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <string>
 
 using Catch::Approx;
@@ -306,6 +309,281 @@ TEST_CASE("assign mode ui: a tap and drags on TRACK FX in a 220 px window write 
 
     overlay.end();
     frame();
+    CHECK_FALSE(overlay.isVisible());
+    window.removeFromDesktop();
+}
+
+// Issue #127 without a window, through the frame's routing of learned
+// actions (FrameComponent::attach_inputs: free_knob to the free knob, a
+// value action to the overlay's hold first, else to its block): a long press
+// on ASN is one-shot; a held learned ASN pad lets a learned knob and a free
+// knob assign with the turn's depth, the controls kept; its release ends it;
+// a short tap of the pad latches.
+TEST_CASE("assign mode ui: a long press on ASN is one-shot; a held ASN pad and turned knobs assign", "[ui][assign]")
+{
+    juce::ScopedJuceInitialiser_GUI juce_init;
+    e::Engine engine;
+    engine.prepare(48000.0, 512);
+    u::ViewModel model(engine, [&](const e::Command& c) { return engine.push_command(c); });
+    REQUIRE(model.set_modulator(0, e::default_modulator_settings(ModType::lfo)));
+    REQUIRE(model.set_modulator(2, e::default_modulator_settings(ModType::env)));
+    REQUIRE(model.set_track_fx(0, 1, EffectType::distortion));
+
+    juce::Component root;
+    root.setBounds(0, 0, 1096, 488);
+    ModulatorsComponent mods(model);
+    TrackFxComponent fx(model);
+    root.addAndMakeVisible(mods);
+    root.addAndMakeVisible(fx);
+    mods.setBounds(0, 48, 1096, 220);
+    fx.setBounds(0, 268, 1096, 220);
+    AssignOverlay overlay(model, root);
+    pun::app::FreeKnobController knob(root);
+    double now = 0.0;
+    int changes = 0;
+    overlay.on_active = [&](bool) { ++changes; };
+
+    // The frame's wiring.
+    mods.on_asn = [&](std::size_t m) { overlay.latch(m); };
+    mods.on_asn_hold = [&](std::size_t m) { overlay.latch_one_shot(m); };
+    mods.on_asn_pad = [&](std::size_t m, bool pressed) { overlay.pad(m, pressed, now); };
+    const auto perform = [&](const e::AppAction& a) {
+        if (const auto mod = u::parse_mod_action(a.name)) {
+            mods.perform(*mod, a);
+        } else if (const auto t = u::parse_track_fx_action(a.name)) {
+            fx.perform(*t, a);
+        }
+    };
+    knob.read = [&](const std::string& action) -> std::optional<float> {
+        const auto a = u::parse_track_fx_action(action);
+        return a ? fx.knob_normal(*a) : std::nullopt;
+    };
+    knob.perform = perform;
+    knob.intercept = [&](const e::AppAction& k, const std::string& target, float delta) {
+        return overlay.free_turn(k, target, delta);
+    };
+    const auto route = [&](const e::AppAction& a) {
+        if (a.name == e::free_knob_action) {
+            knob.turn(a, now);
+            return;
+        }
+        if (a.continuous && overlay.learned_turn(a)) {
+            return;
+        }
+        perform(a);
+    };
+    // The mapping: a pad learned as M1's ASN, CC 74 as Drive; CC 20 is free.
+    auto mapping = e::default_mapping();
+    const auto asn1 = u::mod_action_name({u::ModAction::Kind::asn, 0});
+    mapping.bindings.insert(mapping.bindings.begin(), {"midi:ch1:note:36", e::app_action(asn1)});
+    mapping.bindings.insert(mapping.bindings.begin(), {"midi:ch1:cc:74", e::app_value_action("trackfx_fx2_drive")});
+    e::InputMapper mapper(mapping);
+    const auto send = [&](const e::ControlEvent& ev) {
+        std::vector<e::Command> out;
+        std::vector<e::AppAction> app;
+        mapper.handle(ev, out, &app);
+        for (const auto& a : app) {
+            route(a);
+        }
+    };
+    const auto cc = [&](int number, int value) {
+        send(e::ControlEvent::axis("midi:ch1:cc:" + std::to_string(number), static_cast<float>(value) / 127.0f));
+    };
+    const auto pad = [&](bool down) {
+        send(down ? e::ControlEvent::press("midi:ch1:note:36", 1.0f) : e::ControlEvent::release("midi:ch1:note:36"));
+    };
+    const auto frame = [&] {
+        now += 20.0;
+        const auto dirty = model.update(now);
+        mods.tick(dirty, now);
+        fx.tick(dirty, now);
+        knob.tick(now);
+        overlay.tick();
+    };
+    frame();
+    const auto drive_target = e::track_fx_address(0, 1, DistortionEffect::drive);
+    const auto level_target = e::channel_address(0, e::ChannelParam::level);
+    const auto drive_value = [&] { return engine.track_fx(0).slots[1].params.values[DistortionEffect::drive]; };
+
+    // A long press on a tile's body does nothing; its release is a slow tap.
+    mods.part_long_pressed(mods.tile(2), {64, 70});
+    CHECK_FALSE(overlay.active());
+    mods.part_released(mods.tile(2), u::PressGesture::Release::long_press, {64, 70});
+    CHECK(mods.tab_ui().selected() == 2);
+    CHECK_FALSE(overlay.active());
+
+    // A long press on M1's ASN: selects it, one-shot.
+    auto& tile = mods.tile(0);
+    const auto z = u::mod_tile_zones(tile.getWidth(), tile.getHeight(), false).asn;
+    const juce::Point<int> asn(z.x + z.w / 2, z.y + z.h / 2);
+    mods.part_long_pressed(tile, asn);
+    frame();
+    REQUIRE(overlay.active());
+    CHECK(overlay.mode().one_shot());
+    CHECK(overlay.isVisible());
+    CHECK(mods.tab_ui().selected() == 0);
+    CHECK(overlay.banner_text().startsWith("ASSIGN M01 LFO ONCE"));
+    // Releasing ASN doesn't end it.
+    mods.part_released(tile, u::PressGesture::Release::long_press, asn);
+    frame();
+    REQUIRE(overlay.active());
+    // A tap on Drive: +25%, and one-shot ends.
+    REQUIRE(item(overlay, "trackfx_fx2_drive") != nullptr);
+    const auto at = item(overlay, "trackfx_fx2_drive")->rect.getCentre();
+    overlay.press_at(at);
+    overlay.release_at(at);
+    frame();
+    REQUIRE(bank(engine, 0, drive_target) != nullptr);
+    CHECK(bank(engine, 0, drive_target)->depth == Approx(0.25f));
+    CHECK_FALSE(overlay.active());
+    CHECK_FALSE(overlay.isVisible());
+    CHECK(changes == 2);
+
+    // CC 74 before the hold moves Drive (and says where the knob is).
+    const float drive_start = drive_value();
+    cc(74, 64);
+    frame();
+    const float drive0 = drive_value();
+    CHECK(drive0 != Approx(drive_start));
+    knob.touch("trackfx_level"); // the free knob's target: the track's Level
+    cc(20, 50);                  // CC 20's first message: where it is
+    frame();
+    const float level0 = engine.track_channel(0).level_db;
+
+    // The pad held: assign mode shows, for turning.
+    pad(true);
+    frame();
+    REQUIRE(overlay.active());
+    CHECK(overlay.mode().holding());
+    CHECK(overlay.isVisible());
+    CHECK(overlay.banner_text() == juce::String::fromUTF8("ASSIGN M01 LFO \xc2\xb7 TURN A KNOB FOR DEPTH"));
+    // The learned knob +32: Drive's +25% picked up, +25% more; Drive itself stays.
+    cc(74, 96);
+    frame();
+    CHECK(bank(engine, 0, drive_target)->depth == Approx(0.50f));
+    CHECK(drive_value() == Approx(drive0));
+    CHECK(overlay.hold_action() == "trackfx_fx2_drive");
+    REQUIRE(item(overlay, "trackfx_fx2_drive") != nullptr);
+    CHECK(item(overlay, "trackfx_fx2_drive")->pressed);
+    REQUIRE(item(overlay, "trackfx_fx2_drive")->depth);
+    CHECK(*item(overlay, "trackfx_fx2_drive")->depth == Approx(0.50f));
+    // The free knob -20 on Level: -16% (LFO: BI), the Level kept.
+    cc(20, 30);
+    frame();
+    REQUIRE(bank(engine, 0, level_target) != nullptr);
+    CHECK(bank(engine, 0, level_target)->depth == Approx(-0.16f));
+    CHECK(engine.track_channel(0).level_db == Approx(level0));
+    CHECK(overlay.hold_action() == "trackfx_level");
+    CHECK_FALSE(item(overlay, "trackfx_fx2_drive")->pressed);
+
+    // Released: it ends; the knobs move their controls again, from where they are.
+    pad(false);
+    frame();
+    CHECK_FALSE(overlay.active());
+    CHECK_FALSE(overlay.isVisible());
+    cc(74, 100);
+    frame();
+    CHECK(drive_value() != Approx(drive0));
+    cc(20, 40); // +10 steps from 30 (not from 50): the Level moves up
+    frame();
+    CHECK(engine.track_channel(0).level_db > level0);
+    CHECK(bank(engine, 0, drive_target)->depth == Approx(0.50f));
+    CHECK(bank(engine, 0, level_target)->depth == Approx(-0.16f));
+
+    // A short tap of the pad latches (0162); the pad again ends it.
+    pad(true);
+    now += 10.0;
+    pad(false);
+    frame();
+    CHECK(overlay.active());
+    CHECK_FALSE(overlay.mode().holding());
+    CHECK(overlay.banner_text().startsWith(juce::String::fromUTF8("ASSIGN M01 LFO \xc2\xb7 TAP A CONTROL")));
+    pad(true);
+    pad(false);
+    frame();
+    CHECK_FALSE(overlay.active());
+}
+
+// Issue #127 through a real window 220 px tall: a press held on M1's ASN
+// latches one-shot assign mode while it is still down; after the release a
+// tap on another modulator's Value assigns it and ends the mode.
+TEST_CASE("assign mode ui: a long press on ASN in a 220 px window is one-shot", "[ui][assign][desktop]")
+{
+    juce::ScopedJuceInitialiser_GUI juce_init;
+    e::Engine engine;
+    engine.prepare(48000.0, 512);
+    u::ViewModel model(engine, [&](const e::Command& c) { return engine.push_command(c); });
+    REQUIRE(model.set_modulator(0, e::default_modulator_settings(ModType::lfo)));
+    REQUIRE(model.set_modulator(1, e::default_modulator_settings(ModType::macro)));
+
+    juce::Component window;
+    ModulatorsComponent mods(model);
+    window.setSize(1096, 220);
+    mods.setBounds(0, 0, 1096, 220);
+    window.addAndMakeVisible(mods);
+    AssignOverlay overlay(model, window);
+    overlay.pass_through = [&] { return mods.assign_pass_rects(); };
+    mods.on_asn = [&](std::size_t m) { overlay.latch(m); };
+    mods.on_asn_hold = [&](std::size_t m) { overlay.latch_one_shot(m); };
+    window.addToDesktop(0);
+    window.setVisible(true);
+    auto* peer = window.getPeer();
+    REQUIRE(peer != nullptr);
+
+    double now = 0.0;
+    const auto frame = [&] {
+        now += 20.0;
+        mods.tick(model.update(now), now);
+        overlay.tick();
+    };
+    frame();
+    juce::int64 time = juce::Time::currentTimeMillis();
+    const auto mouse = [&](juce::Point<int> p, bool down) {
+        time += 20;
+        peer->handleMouseEvent(juce::MouseInputSource::InputSourceType::mouse, p.toFloat(),
+                               down ? juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier) : juce::ModifierKeys(),
+                               juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation, time);
+    };
+    const auto tile2 = window.getLocalArea(&mods.tile(1), mods.tile(1).getLocalBounds());
+    const auto body2 = juce::Point<int>(tile2.getCentreX(), tile2.getBottom() - 6);
+
+    // M2 selected (a tap on its tile's body).
+    mouse(body2, true);
+    mouse(body2, false);
+    frame();
+    REQUIRE(mods.tab_ui().selected() == 1);
+
+    // Held on M1's ASN: after the long press, one-shot while still down.
+    auto& tile = mods.tile(0);
+    const auto z = u::mod_tile_zones(tile.getWidth(), tile.getHeight(), false).asn;
+    const auto asn = window.getLocalPoint(&tile, juce::Point<int>(z.x + z.w / 2, z.y + z.h / 2));
+    mouse(asn, true);
+    CHECK(pun::test::pump_messages_until([&] { return overlay.active(); }, std::chrono::seconds(3)));
+    frame();
+    REQUIRE(overlay.active());
+    CHECK(overlay.mode().one_shot());
+    CHECK(mods.tab_ui().selected() == 0);
+    mouse(asn, false);
+    frame();
+    REQUIRE(overlay.active()); // the release doesn't end it
+    CHECK(overlay.isVisible());
+    // M2 selected again (its tile passes through), then a tap on its Value.
+    mouse(body2, true);
+    mouse(body2, false);
+    frame();
+    REQUIRE(mods.tab_ui().selected() == 1);
+    REQUIRE(overlay.active());
+    const auto value_action = u::mod_action_name({u::ModAction::Kind::ctl, 1, u::ModCtl::macro_value});
+    const auto* value = item(overlay, value_action);
+    REQUIRE(value != nullptr);
+    const auto v = value->rect.getCentre();
+    mouse(v, true);
+    mouse(v, false);
+    frame();
+    const auto target = e::modulator_setting_address(1, static_cast<std::size_t>(e::MacroSetting::value));
+    REQUIRE(bank(engine, 0, target) != nullptr);
+    CHECK(bank(engine, 0, target)->depth == Approx(0.25f));
+    CHECK_FALSE(overlay.active());
     CHECK_FALSE(overlay.isVisible());
     window.removeFromDesktop();
 }

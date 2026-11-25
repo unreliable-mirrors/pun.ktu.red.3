@@ -16,6 +16,8 @@
 //   the press, so they don't change their own value. The tiles, PAGE,
 //   HEIGHT, the F1-F4 switcher and PANIC take their taps as usual
 //   (pass-through: hitTest is false there).
+// - Issue #127: a long press on ASN latches it one-shot; a held learned ASN
+//   pad shows it while held, and a turned knob assigns (ui::AssignMode).
 //
 // It finds the controls by walking the root's children each frame (the same
 // way the free knob finds its target, 0156), and repaints only what changed:
@@ -23,14 +25,17 @@
 // chip changed. Drawing follows 0117: dashed frames filled as rectangles,
 // texts through the text cache, outlines outside the clip skipped.
 
+#include <pun/engine/input_mapping.hpp>
 #include <pun/ui/assign_mode.hpp>
 #include <pun/ui/view_model.hpp>
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include <functional>
+#include <map>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
 
@@ -62,6 +67,23 @@ public:
     // ASN of `modulator` (latch, end or switch); DONE / Esc.
     void latch(std::size_t modulator);
     void end();
+    // Issue #127: a long press on ASN, one-shot (the first target gesture
+    // ends it).
+    void latch_one_shot(std::size_t modulator);
+    // Issue #127: a learned ASN pad's press and release (now_ms: the pad's
+    // hold time). While it is held, a turned knob assigns:
+    // - learned_turn: every learned value action's move, held or not (each
+    //   action's last value is kept, so a turn is relative); true when it
+    //   assigned (the caller doesn't perform it then).
+    // - free_turn: a free knob moved by `delta` on its target (the action
+    //   touched last); true when it assigned.
+    // A knob whose control has no target (or is the modulator's own) moves
+    // its control as usual.
+    void pad(std::size_t modulator, bool pressed, double now_ms);
+    bool learned_turn(const engine::AppAction& action);
+    bool free_turn(const engine::AppAction& knob, const std::string& target, float delta);
+    // The control the held pad's knob assigns now ("": none).
+    [[nodiscard]] const std::string& hold_action() const noexcept { return hold_action_; }
     [[nodiscard]] bool active() const noexcept { return mode_.active(); }
     [[nodiscard]] const ui::AssignMode& mode() const noexcept { return mode_; }
 
@@ -105,6 +127,11 @@ private:
     juce::String banner_;
     // The press: on an item (its action), on DONE, or nothing.
     std::optional<std::string> down_action_;
+    // Issue #127: the hold's knob on this control; the learned knobs' last values.
+    std::string hold_action_;
+    std::map<std::string, float, std::less<>> learned_;
+    bool hold_turn(std::string_view knob, const std::string& action, float delta);
+    void announce(bool was, std::size_t before); // on_active after a change
     bool down_done_ = false;
     juce::Point<int> down_at_;
 };

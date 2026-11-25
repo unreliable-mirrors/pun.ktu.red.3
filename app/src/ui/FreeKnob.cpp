@@ -66,6 +66,9 @@ void FreeKnobController::turn(const engine::AppAction& knob, double now_ms)
         return;
     }
     const std::string target = model_.target();
+    if (intercept && intercept(knob, target, *delta)) {
+        return;
+    }
     const auto now = read(target);
     if (!now) {
         model_.clear();

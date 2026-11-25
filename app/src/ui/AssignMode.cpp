@@ -45,6 +45,7 @@ void AssignOverlay::latch(std::size_t modulator)
     }
     down_action_.reset();
     down_done_ = false;
+    hold_action_.clear();
     tick();
     if (on_active && (was != mode_.active() || before != mode_.modulator())) {
         on_active(mode_.active());
@@ -59,10 +60,86 @@ void AssignOverlay::end()
     mode_.end();
     down_action_.reset();
     down_done_ = false;
+    hold_action_.clear();
     tick();
     if (on_active) {
         on_active(false);
     }
+}
+
+void AssignOverlay::announce(bool was, std::size_t before)
+{
+    if (on_active && (was != mode_.active() || (mode_.active() && before != mode_.modulator()))) {
+        on_active(mode_.active());
+    }
+}
+
+void AssignOverlay::latch_one_shot(std::size_t modulator)
+{
+    const bool was = mode_.active();
+    const auto before = mode_.modulator();
+    if (!mode_.latch_one_shot(model_, modulator)) {
+        return;
+    }
+    down_action_.reset();
+    down_done_ = false;
+    hold_action_.clear();
+    tick();
+    announce(was, before);
+}
+
+void AssignOverlay::pad(std::size_t modulator, bool pressed, double now_ms)
+{
+    const bool was = mode_.active();
+    const auto before = mode_.modulator();
+    if (pressed) {
+        (void)mode_.pad_down(model_, modulator, now_ms);
+        down_action_.reset();
+        down_done_ = false;
+    } else {
+        (void)mode_.pad_up(modulator, now_ms);
+    }
+    if (!mode_.holding()) {
+        hold_action_.clear();
+    }
+    tick();
+    announce(was, before);
+}
+
+bool AssignOverlay::hold_turn(std::string_view knob, const std::string& action, float delta)
+{
+    if (!mode_.holding()) {
+        return false;
+    }
+    const auto target = ui::assign_target(model_, action, mode_.modulator());
+    if (!target) {
+        return false; // no target here: the control moves as usual
+    }
+    report(mode_.turn(model_, knob, *target, delta));
+    hold_action_ = action;
+    tick();
+    return true;
+}
+
+bool AssignOverlay::learned_turn(const engine::AppAction& action)
+{
+    if (!action.continuous) {
+        return false;
+    }
+    float delta = 0.0f; // a knob not heard before: its first move only says where it is
+    if (const auto it = learned_.find(action.name); it != learned_.end()) {
+        delta = action.value - it->second;
+        it->second = action.value;
+    } else {
+        learned_.emplace(action.name, action.value);
+    }
+    return hold_turn(action.name, action.name, delta);
+}
+
+bool AssignOverlay::free_turn(const engine::AppAction& knob, const std::string& target, float delta)
+{
+    const std::string name = "midi:ch" + std::to_string(knob.channel) + ":cc:" + std::to_string(knob.cc);
+    return hold_turn(name, target, delta);
 }
 
 void AssignOverlay::collect(juce::Component& in, std::vector<Item>& out) const
@@ -130,16 +207,18 @@ void AssignOverlay::tick()
         if (const auto a = ui::find_assignment(model_, mode_.modulator(), it.address)) {
             it.depth = a->depth;
         }
-        it.pressed = mode_.pressing() && down_action_ && *down_action_ == it.action;
+        it.pressed = mode_.pressing() && ((down_action_ && *down_action_ == it.action) ||
+                                         (mode_.holding() && hold_action_ == it.action));
     }
-    if (mode_.pressing() && !down_action_) {
+    if (mode_.pressing() && !down_action_ && !mode_.holding()) {
         mode_.cancel();
     }
 
     auto pass = pass_through ? pass_through() : std::vector<juce::Rectangle<int>>{};
     const auto area = banner_area ? banner_area() : std::nullopt;
     const auto asn = asn_area ? asn_area(mode_.modulator()) : std::nullopt;
-    const auto text = str(ui::assign_banner_text(mode_.modulator(), model_.modulators().settings[mode_.modulator()].type));
+    const auto text = str(ui::assign_banner_text(mode_.modulator(), model_.modulators().settings[mode_.modulator()].type,
+                                                 mode_.one_shot(), mode_.holding()));
     juce::Rectangle<int> done;
     if (area) {
         int right = area->getRight() - 8;
@@ -236,9 +315,12 @@ void AssignOverlay::release_at(juce::Point<int> p)
         return;
     }
     if (down_action_) {
+        const bool was = mode_.active();
+        const auto before = mode_.modulator();
         report(mode_.release(model_));
         down_action_.reset();
         tick();
+        announce(was, before); // one-shot: ended
     }
 }
 
