@@ -502,7 +502,7 @@ void ModMatrix::settle(std::size_t m) noexcept
     }
     if (s.type == ModType::note) {
         // No notes held: 0, or AFTERTOUCH's pressure now, without a glide.
-        st.note_track = static_cast<std::uint32_t>(index_of(values(m)[at(NoteSetting::note_track)]));
+        st.note_track = heard_track(values(m)[at(NoteSetting::note_track)]);
         note_retarget(m, 0.0);
         st.note_from = st.note_to;
     }
@@ -513,7 +513,7 @@ void ModMatrix::settle(std::size_t m) noexcept
         st.rnd_trigger = static_cast<RandomTrigger>(index_of(v[at(RandomSetting::trigger)]));
         st.rnd_division = static_cast<std::uint32_t>(index_of(v[at(RandomSetting::division)]));
         st.rnd_seed = static_cast<std::uint32_t>(index_of(v[at(RandomSetting::seed)]));
-        st.rnd_track = static_cast<std::uint32_t>(index_of(v[at(RandomSetting::note_track)]));
+        st.rnd_track = heard_track(v[at(RandomSetting::note_track)]);
         st.note_from = st.note_to = 0.5;
         st.rnd_jump = st.rnd_trigger == RandomTrigger::grid;
     }
@@ -578,7 +578,7 @@ void ModMatrix::configure(std::size_t m) noexcept
     if (s.type == ModType::note) {
         // A new track starts afresh (no notes held, nothing to HOLD). Any
         // change glides to the value it gives, from the next sub-block.
-        const auto track = static_cast<std::uint32_t>(index_of(values(m)[at(NoteSetting::note_track)]));
+        const std::uint32_t track = heard_track(values(m)[at(NoteSetting::note_track)]);
         if (track != st.note_track) {
             st.note_track = track;
             st.note_count = 0;
@@ -596,7 +596,7 @@ void ModMatrix::configure(std::size_t m) noexcept
         const auto trigger = static_cast<RandomTrigger>(index_of(v[at(RandomSetting::trigger)]));
         const auto division = static_cast<std::uint32_t>(index_of(v[at(RandomSetting::division)]));
         const auto seed = static_cast<std::uint32_t>(index_of(v[at(RandomSetting::seed)]));
-        const auto track = static_cast<std::uint32_t>(index_of(v[at(RandomSetting::note_track)]));
+        const std::uint32_t track = heard_track(v[at(RandomSetting::note_track)]);
         if (trigger != st.rnd_trigger || seed != st.rnd_seed || track != st.rnd_track) {
             st.rnd_count = 0;
         }
@@ -789,11 +789,11 @@ void ModMatrix::note(const ModNote& n, std::uint32_t frame) noexcept
     for (std::size_t m = 0; m < modulator_count; ++m) {
         State& st = state_[m];
         if (st.type == ModType::lfo && n.on && st.retrigger == LfoRetrigger::note &&
-            index_of(values(m)[at(LfoSetting::note_track)]) == n.track) {
+            heard_track(values(m)[at(LfoSetting::note_track)]) == n.track) {
             restart(m, frame);
         }
         if (st.type == ModType::env && st.env_trigger == EnvTrigger::note &&
-            index_of(values(m)[at(EnvSetting::note_track)]) == n.track) {
+            heard_track(values(m)[at(EnvSetting::note_track)]) == n.track) {
             // Relative to the next sub-block's first frame, where env_t is.
             const std::uint32_t next = std::min(evaluated_ * mod_sub_block, frames_);
             const double after = static_cast<double>(next) - static_cast<double>(frame);
@@ -1169,8 +1169,56 @@ void ModMatrix::begin_block(std::uint32_t frames, std::size_t selected) noexcept
     frames_ = frames;
     sub_count_ = (frames + mod_sub_block - 1) / mod_sub_block;
     evaluated_ = 0;
-    selected_ = selected;
-    dirty_ = true;
+    dirty_ = true; // SEL targets resolve to `selected` (resolve)
+    if (selected != selected_) {
+        selected_ = selected;
+        if (running_) {
+            follow_selection();
+        }
+    }
+}
+
+std::uint32_t ModMatrix::heard_track(float setting) const noexcept
+{
+    const std::size_t track = index_of(setting);
+    return track == mod_note_track_selected ? static_cast<std::uint32_t>(selected_)
+                                            : static_cast<std::uint32_t>(track);
+}
+
+void ModMatrix::follow_selection() noexcept
+{
+    // Issue #118 (ADR 0146): the sources with a SEL note track hear the new
+    // track from this block's first frame (0 frames before the next
+    // sub-block's). The old track's notes are let go: their note-offs go to
+    // the old track, which is no longer heard.
+    for (std::size_t m = 0; m < modulator_count; ++m) {
+        State& st = state_[m];
+        const auto& v = values(m);
+        if (st.type == ModType::env) {
+            if (index_of(v[at(EnvSetting::note_track)]) == mod_note_track_selected &&
+                (st.env_held[0] != 0 || st.env_held[1] != 0)) {
+                st.env_held = {};
+                env_stop(m, 0.0); // ADSR releases; AD runs its course
+            }
+        } else if (st.type == ModType::note) {
+            if (index_of(v[at(NoteSetting::note_track)]) == mod_note_track_selected &&
+                st.note_track != selected_) {
+                if (st.note_count > 0) { // as a note-off of every held note: HOLD keeps the latest's value
+                    st.note_last_pitch = st.note_order[st.note_count - 1];
+                    st.note_last_velocity = st.note_velocity[st.note_last_pitch];
+                    st.note_has_last = true;
+                    st.note_count = 0;
+                }
+                st.note_track = static_cast<std::uint32_t>(selected_);
+                note_retarget(m, 0.0); // FALL glides to 0; AFTERTOUCH / PITCH to the new track's
+            }
+        } else if (st.type == ModType::random) {
+            if (index_of(v[at(RandomSetting::note_track)]) == mod_note_track_selected) {
+                st.rnd_track = static_cast<std::uint32_t>(selected_); // the count goes on
+            }
+        }
+        // LFO: heard_track() reads the selection at each note; its phase goes on.
+    }
 }
 
 void ModMatrix::resolve() noexcept

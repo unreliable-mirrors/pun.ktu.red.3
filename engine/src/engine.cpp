@@ -1304,7 +1304,8 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
 
     // MODULATION (issue #108): this block's sub-blocks, SEL resolved to the
     // selected track; evaluated as the frames are reached (mod_.advance).
-    mod_.begin_block(frames, selected_track_.load(std::memory_order_relaxed));
+    block_selected_ = selected_track_.load(std::memory_order_relaxed);
+    mod_.begin_block(frames, block_selected_);
     sound_mod_begin_block(); // issue #114
     midi_fx_mod_begin_block(); // issue #115
 
@@ -2118,7 +2119,7 @@ void Engine::note_on(std::uint32_t track, std::uint8_t note, float velocity, std
     }
     // Only the selected track may play un-cached keys live (ADR 0027): the
     // others play from their caches (or a stale copy) only.
-    const bool selected = track == selected_track_.load(std::memory_order_relaxed);
+    const bool selected = track == block_selected_;
     const SamplerZone& zone = in.snapshot->zone;
     const KeySource source = pool_.note_on(track, zone, selected && zone.may_play_uncached, in.snapshot,
                                            in.pitches[0], in.pitches[1], note, velocity, now);
@@ -2277,7 +2278,7 @@ void Engine::apply(const Command& command, std::int64_t now) noexcept
         if (to != to_selected_track) {
             track = to;
         } else if (on) {
-            track = selected_track_.load(std::memory_order_relaxed);
+            track = block_selected_;
         } else {
             track = note_track_[note];
         }
@@ -2317,7 +2318,7 @@ void Engine::apply(const Command& command, std::int64_t now) noexcept
         // processor parameters yet.
         const SetParameterCommand& p = command.payload.set_parameter;
         if (p.parameter == midi_pressure_parameter || p.parameter == midi_pitch_parameter) {
-            const auto track = static_cast<std::uint32_t>(selected_track_.load(std::memory_order_relaxed));
+            const auto track = static_cast<std::uint32_t>(block_selected_);
             if (track < track_count_) {
                 if (p.parameter == midi_pressure_parameter) {
                     mod_.pressure(track, p.value, block_frame(now));

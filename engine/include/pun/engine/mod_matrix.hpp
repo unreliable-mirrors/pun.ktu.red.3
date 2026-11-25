@@ -61,6 +61,14 @@ inline constexpr std::uint32_t mod_sub_block = 32; // frames
 // 20 settings per modulator: STEP's 4 settings and its 16 step values (ADR
 // 0141; 16 until #113).
 inline constexpr std::size_t mod_setting_count = 20;
+// SEL for a note-driven source's note_track (issue #118, ADR 0146): 255
+// hears the selected track (as the block starts) instead of a fixed one.
+// On a selection change an ENV holding notes releases, a NOTE lets go of
+// its held notes (HOLD keeps the latest's value, FALL glides to 0;
+// AFTERTOUCH and PITCH glide to the new track's pressure and bend), a
+// RANDOM keeps its count and an LFO its phase; the new track's notes are
+// heard from the block's start.
+inline constexpr std::uint32_t mod_note_track_selected = 255;
 
 enum class ModType : std::uint8_t { none, lfo, env, note, random, step, macro };
 enum class ModPolarity : std::uint8_t { bi, uni };
@@ -89,8 +97,8 @@ inline constexpr float macro_default_smoothing_ms = 20.0f;
 // - phase_deg: the phase offset, 0..360 degrees (added before the shape).
 // - retrigger: LfoRetrigger FREE / NOTE / SCENE.
 // - note_track: the track whose note-ons (after its MIDI FX) restart a NOTE
-//   LFO, 0..255 (a track the engine doesn't have never restarts it; SEL is
-//   #118).
+//   LFO, 0..255 (a track the engine doesn't have never restarts it;
+//   mod_note_track_selected: SEL).
 enum class LfoSetting : std::uint8_t { shape, rate_mode, division, feel, free_hz, phase_deg, retrigger, note_track };
 enum class LfoShape : std::uint8_t { sine, triangle, saw, square, sample_hold };
 enum class LfoRateMode : std::uint8_t { synced, free };
@@ -120,8 +128,8 @@ inline constexpr float lfo_default_hz = 1.0f;
 // - grid_division: EnvGrid 1/4, 1/2 or 1 bar.
 // - velocity: 0..1, how far the note's velocity scales the peak:
 //   peak = 1 - velocity + velocity x note velocity (GRID: velocity 1).
-// - note_track: 0..255 (a track the engine doesn't have never fires; SEL
-//   is #118).
+// - note_track: 0..255 (a track the engine doesn't have never fires;
+//   mod_note_track_selected: SEL).
 // The curves are the amp envelope's (ADR 0055): a linear attack, decay and
 // release on AmpEnvelope::curve. A note-on retriggers from the level it has
 // reached (the attack rises from there to the peak at the attack's slope).
@@ -163,7 +171,7 @@ inline constexpr float env_default_release_ms = 300.0f;
 //   FALL (glide to 0). The note sources only: AFTERTOUCH follows the
 //   pressure whether a note is held or not.
 // - note_track: 0..255 (a track the engine doesn't have never moves it;
-//   SEL is #118).
+//   mod_note_track_selected: SEL).
 // With several notes held the latest wins; letting it go returns to the
 // latest still held. 0 before the first note.
 enum class NoteSetting : std::uint8_t { source, low, high, glide_ms, release, note_track };
@@ -184,7 +192,7 @@ inline constexpr double note_bend_semitones = 2.0;
 // - smoothing_ms: 0..5000 ms, a linear glide to each new value that takes
 //   this long whatever the distance (0 jumps), latched at the trigger.
 // - note_track: 0..255 (a track the engine doesn't have never triggers;
-//   SEL is #118).
+//   mod_note_track_selected: SEL).
 // The k-th value is random_value(seed, modulator, k), uniform in 0..1: GRID's
 // k is the grid's period number counted from its origin (floor(beat /
 // period)), so a render repeats at any block size and from any start; NOTE's
@@ -277,9 +285,12 @@ struct ModAssignment {
     ModAddress target{};
     float depth = 0.25f;        // -1..1 (clamped)
     ModPolarity polarity = ModPolarity::uni;
-    // SEL (ADR 0064, 0135): the target follows the selected track (its
-    // track field is replaced by the selected track, by slot). One
-    // assignment per (modulator, target, follow_selected).
+    // SEL (ADR 0064, 0135, 0146): the target follows the selected track:
+    // in a per-track domain (sound, MIDI FX, TRACK FX, channel, track
+    // compressor) the track field is replaced by the selected track and the
+    // domain, slot and parameter kept; the global domains (returns, master,
+    // modulator settings) ignore it. Resolved once per block, at its start.
+    // One assignment per (modulator, target, follow_selected).
     bool follow_selected = false;
 };
 
@@ -342,7 +353,8 @@ public:
     // the next one.
     void apply(const ModRequest& request) noexcept;
     // The start of an engine block of `frames` frames; `selected` resolves
-    // SEL targets for this block.
+    // SEL targets and SEL note tracks for this block (issue #118: a change
+    // is followed here, mod_note_track_selected).
     void begin_block(std::uint32_t frames, std::size_t selected) noexcept;
     // Where the bar grid is at frame `frame` of this block (`grid` as the
     // clock gives it there): synced LFOs read the grid's beat at each
@@ -483,6 +495,9 @@ private:
         bool stp_dirty = false;  // a setting changed: check the value again
         bool stp_jump = false;   // the first value lands without a glide
     };
+    // A note_track setting's track: the selected one for SEL (issue #118).
+    [[nodiscard]] std::uint32_t heard_track(float setting) const noexcept;
+    void follow_selection() noexcept;         // issue #118: SEL note tracks move to selected_
     void settle(std::size_t m) noexcept;      // jumps to its settings
     void configure(std::size_t m) noexcept;   // follows a change of its settings (glides)
     void refresh() noexcept;                  // running_, hears_notes_

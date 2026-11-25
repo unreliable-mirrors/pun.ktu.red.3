@@ -1882,6 +1882,10 @@ private:
     // worker pools (declared below) have stopped.
     std::vector<std::unique_ptr<Instrument>> instruments_;
     std::atomic<std::size_t> selected_track_{0};
+    // Audio thread: the selected track as this block started (issue #118):
+    // live notes, pressure and bend, SEL targets and SEL note tracks all
+    // hear the same one within a block.
+    std::size_t block_selected_ = 0;
     std::atomic<float> master_gain_{1.0f};
     // Audio thread: the track each live note (sent to the selected track)
     // went to, so its note off follows it (issue #29).
