@@ -2,6 +2,8 @@
 
 #include <pun/engine/mod_matrix.hpp>
 
+#include <pun/engine/amp_envelope.hpp>
+
 #include <algorithm>
 #include <cmath>
 
@@ -17,12 +19,22 @@ namespace {
 // The types that run so far (the others put out 0 until their issue).
 [[nodiscard]] bool runs(ModType type) noexcept
 {
-    return type == ModType::macro || type == ModType::lfo;
+    return type == ModType::macro || type == ModType::lfo || type == ModType::env;
 }
 
 [[nodiscard]] constexpr std::size_t at(LfoSetting s) noexcept
 {
     return static_cast<std::size_t>(s);
+}
+
+[[nodiscard]] constexpr std::size_t at(EnvSetting s) noexcept
+{
+    return static_cast<std::size_t>(s);
+}
+
+[[nodiscard]] double ms_to_frames(float ms, double sample_rate) noexcept
+{
+    return std::round(static_cast<double>(ms) * 0.001 * sample_rate);
 }
 
 // A whole-number choice 0..count-1.
@@ -88,6 +100,16 @@ float lfo_value(LfoShape shape, double position, std::uint32_t seed) noexcept
     return 0.0f;
 }
 
+double env_grid_beats(EnvGrid division, std::uint32_t beats_per_bar) noexcept
+{
+    switch (division) {
+    case EnvGrid::quarter: return 1.0;
+    case EnvGrid::half: return 2.0;
+    case EnvGrid::bar: break;
+    }
+    return static_cast<double>(beats_per_bar > 0 ? beats_per_bar : 4u);
+}
+
 ModulatorSettings default_modulator_settings(ModType type) noexcept
 {
     ModulatorSettings s;
@@ -100,6 +122,13 @@ ModulatorSettings default_modulator_settings(ModType type) noexcept
         s.values[at(LfoSetting::division)] = static_cast<float>(lfo_default_division);
         s.values[at(LfoSetting::free_hz)] = lfo_default_hz;
         // SINE, synced, straight, phase 0, FREE, track 0: all 0.
+    }
+    if (type == ModType::env) {
+        s.values[at(EnvSetting::attack_ms)] = env_default_attack_ms;
+        s.values[at(EnvSetting::decay_ms)] = env_default_decay_ms;
+        s.values[at(EnvSetting::sustain)] = env_default_sustain;
+        s.values[at(EnvSetting::release_ms)] = env_default_release_ms;
+        // ADSR, NOTE, 1/4, velocity 0, track 0: all 0.
     }
     return s;
 }
@@ -125,6 +154,20 @@ bool clamp_modulator_setting(ModType type, std::size_t setting, float& value) no
         case at(LfoSetting::phase_deg): value = std::clamp(value, 0.0f, 360.0f); break;
         case at(LfoSetting::retrigger): value = choice(value, 3.0f); break;
         case at(LfoSetting::note_track): value = choice(value, 256.0f); break;
+        default: break;
+        }
+    }
+    if (type == ModType::env) {
+        switch (setting) {
+        case at(EnvSetting::mode): value = choice(value, 2.0f); break;
+        case at(EnvSetting::attack_ms):
+        case at(EnvSetting::decay_ms):
+        case at(EnvSetting::release_ms): value = std::clamp(value, 0.0f, env_max_ms); break;
+        case at(EnvSetting::sustain):
+        case at(EnvSetting::velocity): value = std::clamp(value, 0.0f, 1.0f); break;
+        case at(EnvSetting::trigger): value = choice(value, 2.0f); break;
+        case at(EnvSetting::grid_division): value = choice(value, 3.0f); break;
+        case at(EnvSetting::note_track): value = choice(value, 256.0f); break;
         default: break;
         }
     }
@@ -272,6 +315,10 @@ void ModMatrix::settle(std::size_t m) noexcept
         // Starts at phase 0 here (FREE) or on the grid's origin (synced).
         st.retrigger = static_cast<LfoRetrigger>(index_of(s.values[at(LfoSetting::retrigger)]));
     }
+    if (s.type == ModType::env) {
+        // Silent until its first trigger.
+        st.env_trigger = static_cast<EnvTrigger>(index_of(s.values[at(EnvSetting::trigger)]));
+    }
     refresh();
 }
 
@@ -281,7 +328,8 @@ void ModMatrix::refresh() noexcept
     hears_notes_ = false;
     for (const State& x : state_) {
         running_ = running_ || x.type != ModType::none;
-        hears_notes_ = hears_notes_ || (x.type == ModType::lfo && x.retrigger == LfoRetrigger::note);
+        hears_notes_ = hears_notes_ || (x.type == ModType::lfo && x.retrigger == LfoRetrigger::note) ||
+                       (x.type == ModType::env && x.env_trigger == EnvTrigger::note);
     }
 }
 
@@ -304,6 +352,19 @@ void ModMatrix::configure(std::size_t m) noexcept
             if (retrigger == LfoRetrigger::free) {
                 st.anchor_beat = 0.0;
             }
+            refresh();
+        }
+        return;
+    }
+    if (s.type == ModType::env) {
+        // Times latch at the next trigger, the sustain is read live. A new
+        // trigger source keeps the envelope in progress and starts listening
+        // afresh (no notes held; the grid's next boundary).
+        const auto trigger = static_cast<EnvTrigger>(index_of(s.values[at(EnvSetting::trigger)]));
+        if (trigger != st.env_trigger) {
+            st.env_trigger = trigger;
+            st.env_held = {};
+            st.env_synced = false;
             refresh();
         }
         return;
@@ -364,16 +425,132 @@ void ModMatrix::restart(std::size_t m, std::uint32_t frame) noexcept
     st.anchor_beat = beat_at(frame);
 }
 
+double ModMatrix::env_level(std::size_t m, double t) const noexcept
+{
+    const State& st = state_[m];
+    if (!st.env_active) {
+        return 0.0;
+    }
+    t = std::max(t, 0.0);
+    if (st.env_released && t >= st.env_release_at) {
+        const double r = t - st.env_release_at;
+        return r < st.env_release ? st.env_release_level * AmpEnvelope::curve(r / st.env_release) : 0.0;
+    }
+    if (t < st.env_attack) {
+        return st.env_from + (st.env_peak - st.env_from) * (t / st.env_attack);
+    }
+    // From the peak (or from a louder level a retrigger started at).
+    const double top = st.env_attack > 0.0 ? st.env_peak : std::max(st.env_from, st.env_peak);
+    const double sustain =
+        st.env_ad ? 0.0 : static_cast<double>(bank_.modulator(m).values[at(EnvSetting::sustain)]) * st.env_peak;
+    const double d = t - st.env_attack;
+    if (d < st.env_decay) {
+        return sustain + (top - sustain) * AmpEnvelope::curve(d / st.env_decay);
+    }
+    return sustain;
+}
+
+void ModMatrix::env_start(std::size_t m, double after, float velocity) noexcept
+{
+    State& st = state_[m];
+    const auto& v = bank_.modulator(m).values;
+    const double from = env_level(m, st.env_t - after); // retrigger from where it is
+    const double amount = v[at(EnvSetting::velocity)];
+    const double peak = 1.0 - amount + amount * static_cast<double>(std::clamp(velocity, 0.0f, 1.0f));
+    const double attack = ms_to_frames(v[at(EnvSetting::attack_ms)], sample_rate_);
+    st.env_from = from;
+    st.env_peak = peak;
+    // The attack's slope is the full attack's: from a level part way up it
+    // takes the rest of the time; from at or above the peak it is skipped.
+    st.env_attack = from < peak ? attack * (peak - from) / peak : 0.0;
+    st.env_decay = ms_to_frames(v[at(EnvSetting::decay_ms)], sample_rate_);
+    st.env_ad = static_cast<EnvMode>(index_of(v[at(EnvSetting::mode)])) == EnvMode::ad;
+    st.env_released = false;
+    st.env_active = true;
+    st.env_t = after;
+}
+
+void ModMatrix::env_stop(std::size_t m, double after) noexcept
+{
+    State& st = state_[m];
+    if (!st.env_active || st.env_released || st.env_ad) {
+        return; // AD runs its course
+    }
+    const double at_frame = std::max(st.env_t - after, 0.0);
+    st.env_release_level = env_level(m, at_frame);
+    st.env_release_at = at_frame;
+    st.env_release = ms_to_frames(bank_.modulator(m).values[at(EnvSetting::release_ms)], sample_rate_);
+    st.env_released = true;
+}
+
+void ModMatrix::env_grid(std::size_t m, std::uint32_t start) noexcept
+{
+    State& st = state_[m];
+    const auto& v = bank_.modulator(m).values;
+    const double half =
+        0.5 * env_grid_beats(static_cast<EnvGrid>(index_of(v[at(EnvSetting::grid_division)])), beats_per_bar_);
+    const double beat = beat_at(start);
+    const auto h = static_cast<std::int64_t>(std::floor(beat / half + 1e-9));
+    const bool synced = st.env_synced;
+    const std::int64_t was = st.env_half;
+    const double prev = st.env_beat;
+    st.env_beat = beat;
+    st.env_half = h;
+    st.env_synced = true;
+    if (synced && h == was) {
+        return;
+    }
+    // A boundary crossed since the last sub-block's first frame fires at
+    // its frame, found between the two (the tempo is the same across one
+    // sub-block's span, or the grid's step at a boundary is sub-frame); the
+    // first time, only one right on the sub-block's first frame. A jump of
+    // the grid elsewhere (backwards, or more than a span) only resyncs.
+    const double boundary = static_cast<double>(h) * half;
+    double t = 0.0;
+    if (!synced) {
+        if (beat - boundary > 1e-6 * half) {
+            return;
+        }
+    } else {
+        if (!(beat > prev) || boundary <= prev - 1e-9 * half) {
+            return;
+        }
+        t = std::clamp(st.env_span * (beat - boundary) / (beat - prev), 0.0, st.env_span);
+    }
+    if (h % 2 == 0) {
+        env_start(m, t, 1.0f);
+    } else {
+        env_stop(m, t); // the gate is half the period
+    }
+}
+
 void ModMatrix::note(const ModNote& n, std::uint32_t frame) noexcept
 {
-    if (!hears_notes_ || !n.on) {
+    if (!hears_notes_) {
         return;
     }
     for (std::size_t m = 0; m < modulator_count; ++m) {
-        const State& st = state_[m];
-        if (st.type == ModType::lfo && st.retrigger == LfoRetrigger::note &&
+        State& st = state_[m];
+        if (st.type == ModType::lfo && n.on && st.retrigger == LfoRetrigger::note &&
             index_of(bank_.modulator(m).values[at(LfoSetting::note_track)]) == n.track) {
             restart(m, frame);
+        }
+        if (st.type == ModType::env && st.env_trigger == EnvTrigger::note &&
+            index_of(bank_.modulator(m).values[at(EnvSetting::note_track)]) == n.track) {
+            // Relative to the next sub-block's first frame, where env_t is.
+            const std::uint32_t next = std::min(evaluated_ * mod_sub_block, frames_);
+            const double after = static_cast<double>(next) - static_cast<double>(frame);
+            std::uint64_t& word = st.env_held[(n.pitch >> 6) & 1u];
+            const std::uint64_t bit = std::uint64_t{1} << (n.pitch & 63u);
+            if (n.on) {
+                word |= bit;
+                env_start(m, after, n.velocity); // every note-on retriggers
+            } else if ((word & bit) != 0) {
+                word &= ~bit;
+                if (st.env_held[0] == 0 && st.env_held[1] == 0) {
+                    env_stop(m, after); // the last held note let go
+                }
+            }
         }
     }
 }
@@ -394,6 +571,15 @@ void ModMatrix::scene_launch(std::uint32_t frame) noexcept
 void ModMatrix::run(std::size_t m, std::uint32_t start, std::uint32_t frames) noexcept
 {
     State& st = state_[m];
+    if (st.type == ModType::env) {
+        if (st.env_trigger == EnvTrigger::grid) {
+            env_grid(m, start);
+        }
+        st.out = static_cast<float>(std::clamp(env_level(m, st.env_t), 0.0, 1.0));
+        st.env_t += static_cast<double>(frames);
+        st.env_span = static_cast<double>(frames);
+        return;
+    }
     if (st.type == ModType::lfo) {
         const ModulatorSettings& s = bank_.modulator(m);
         const auto& v = s.values;

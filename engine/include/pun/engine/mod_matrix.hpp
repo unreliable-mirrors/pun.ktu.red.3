@@ -22,7 +22,8 @@
 //   false) adds nothing.
 //
 // The types (ADR 0064): LFO, ENV, NOTE, RANDOM, STEP and MACRO. MACRO (#108)
-// and LFO (#109, ADR 0137) run; the others come with #110-#113 (a modulator
+// LFO (#109, ADR 0137) and ENV (#110, ADR 0138) run; the others come with
+// #111-#113 (a modulator
 // of a type not built yet puts out 0). A type's settings are its slots in
 // ModulatorSettings::values, named by its own enum (MacroSetting, ...).
 //
@@ -99,6 +100,45 @@ inline constexpr float lfo_default_hz = 1.0f;
 // TRIANGLE start at the middle rising, SAW at its bottom rising, SQUARE high
 // for the first half; S&H holds a value per cycle.
 [[nodiscard]] float lfo_value(LfoShape shape, double position, std::uint32_t seed) noexcept;
+
+// ENV's settings (issue #110, ADR 0064, 0138). Choices are whole numbers.
+// - mode: EnvMode ADSR (holds the sustain while a note is held, releases on
+//   the last note-off) or AD (attack, then decay to 0; note-offs ignored).
+// - attack_ms, decay_ms, release_ms: 0..30000 ms (the amp envelope's 30 s).
+// - sustain: 0..1 of the peak (ADSR only), read live.
+// - trigger: EnvTrigger NOTE (note-ons on note_track after its MIDI FX) or
+//   GRID (every grid_division on the bar grid; the gate is half the period).
+// - grid_division: EnvGrid 1/4, 1/2 or 1 bar.
+// - velocity: 0..1, how far the note's velocity scales the peak:
+//   peak = 1 - velocity + velocity x note velocity (GRID: velocity 1).
+// - note_track: 0..255 (a track the engine doesn't have never fires; SEL
+//   is #118).
+// The curves are the amp envelope's (ADR 0055): a linear attack, decay and
+// release on AmpEnvelope::curve. A note-on retriggers from the level it has
+// reached (the attack rises from there to the peak at the attack's slope).
+// Attack, decay and release times latch at the trigger (release at the
+// note-off); a change is heard from the next one.
+enum class EnvSetting : std::uint8_t {
+    mode,
+    attack_ms,
+    decay_ms,
+    sustain,
+    release_ms,
+    trigger,
+    grid_division,
+    velocity,
+    note_track,
+};
+enum class EnvMode : std::uint8_t { adsr, ad };
+enum class EnvTrigger : std::uint8_t { note, grid };
+enum class EnvGrid : std::uint8_t { quarter, half, bar };
+inline constexpr float env_max_ms = 30000.0f;
+inline constexpr float env_default_attack_ms = 10.0f;
+inline constexpr float env_default_decay_ms = 300.0f;
+inline constexpr float env_default_sustain = 0.5f;
+inline constexpr float env_default_release_ms = 300.0f;
+// A GRID ENV's period in beats: 1, 2, or a bar of `beats_per_bar`.
+[[nodiscard]] double env_grid_beats(EnvGrid division, std::uint32_t beats_per_bar) noexcept;
 
 // A note of a track after its MIDI FX (issue #109; ENV, NOTE and RANDOM
 // hear the same feed, #110-#112).
@@ -197,7 +237,8 @@ public:
     // sub-block's first frame from it, up to the next beat boundary
     // exactly and past it at the tempo from that beat. The engine calls it
     // at the block's start and at each stretch's first frame, before that
-    // frame's notes. Only needed while running().
+    // frame's notes. At every block's start; the stretches only while
+    // running().
     void set_time(std::uint32_t frame, const GridState& grid) noexcept;
     // A note of a track after its MIDI FX, at frame `frame` of this block
     // (the frame of the stretch being rendered). Cheap to skip when
@@ -207,7 +248,8 @@ public:
     void scene_launch(std::uint32_t frame) noexcept;
     // A modulator has a type (set_time is worth calling).
     [[nodiscard]] bool running() const noexcept { return running_; }
-    // A modulator listens to notes (an LFO set to NOTE).
+    // A modulator listens to notes (an LFO set to NOTE, an ENV set to NOTE:
+    // it hears note-offs too).
     [[nodiscard]] bool hears_notes() const noexcept { return hears_notes_; }
     // Evaluates every sub-block that starts before frame `to` (in this
     // block) and is not evaluated yet.
@@ -241,12 +283,38 @@ private:
         double position = 0.0;
         double anchor_beat = 0.0;
         LfoRetrigger retrigger = LfoRetrigger::free;
+        // ENV (#110): the run since its last trigger. env_t is the frames
+        // since the trigger at the next sub-block's first frame; the stage
+        // times (frames) latch at the trigger, the release at the note-off.
+        double env_t = 0.0;
+        double env_from = 0.0;   // the level the trigger started from
+        double env_peak = 0.0;
+        double env_attack = 0.0; // from env_from to the peak
+        double env_decay = 0.0;
+        double env_release = 0.0;
+        double env_release_at = 0.0; // frames since the trigger
+        double env_release_level = 0.0;
+        double env_span = 0.0;   // GRID: the last sub-block's frames
+        double env_beat = 0.0;   // GRID: the beat at its first frame
+        std::int64_t env_half = 0; // GRID: the half-period the grid was in
+        std::array<std::uint64_t, 2> env_held{}; // NOTE: pitches held on the track
+        bool env_active = false;
+        bool env_ad = false;
+        bool env_released = false;
+        bool env_synced = false; // GRID: env_half is known
+        EnvTrigger env_trigger = EnvTrigger::note;
     };
     void settle(std::size_t m) noexcept;      // jumps to its settings
     void configure(std::size_t m) noexcept;   // follows a change of its settings (glides)
     void refresh() noexcept;                  // running_, hears_notes_
     void restart(std::size_t m, std::uint32_t frame) noexcept; // an LFO restarts at `frame`
     void run(std::size_t m, std::uint32_t start, std::uint32_t frames) noexcept;
+    // ENV: a trigger / release `after` frames before the next sub-block's
+    // first frame (or, from run(), before the sub-block being run).
+    void env_start(std::size_t m, double after, float velocity) noexcept;
+    void env_stop(std::size_t m, double after) noexcept;
+    void env_grid(std::size_t m, std::uint32_t start) noexcept;
+    [[nodiscard]] double env_level(std::size_t m, double t) const noexcept;
     [[nodiscard]] double beat_at(std::uint32_t frame) const noexcept;
     void resolve() noexcept;                  // assignments -> target slots for this block
     void evaluate(std::uint32_t k) noexcept;  // sub-block k

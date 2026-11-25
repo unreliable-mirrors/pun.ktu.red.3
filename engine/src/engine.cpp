@@ -1306,9 +1306,10 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
     mod_.begin_block(frames, selected_track_.load(std::memory_order_relaxed));
 
     clock_->begin_block(frames);
-    if (mod_.running()) {
-        mod_.set_time(0, clock_->grid()); // issue #109: synced LFOs follow the grid
-    }
+    // Issue #109: synced LFOs and GRID ENVs follow the grid. Always, so a
+    // modulator typed by this block's commands reads this block's grid
+    // (issue #110).
+    mod_.set_time(0, clock_->grid());
     drain_commands();
     // MIDI FX (issue #54): each chain takes up a change at the block's
     // first frame (a relaxed load when nothing changed).
