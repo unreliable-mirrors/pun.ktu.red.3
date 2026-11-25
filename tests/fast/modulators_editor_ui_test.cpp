@@ -1,8 +1,9 @@
-// The MODULATORS tab's editor (issue #121) through a real window's peer, at
-// 1280 x 220: an LFO's Shape tapped and its Rate dragged change the engine;
-// the RANDOM type square sets that type's defaults; its Seed dragged; the
-// two-step CLEAR empties the slot; MIDI learn picks the Rate knob and a
-// learned value sets it; nothing takes the keyboard focus.
+// The MODULATORS tab's editor (issues #121, #122) through a real window's
+// peer, at 1280 x 220: an LFO's Shape tapped and its Rate dragged change the
+// engine; the RANDOM type square sets that type's defaults; its Seed dragged;
+// the two-step CLEAR empties the slot; MIDI learn picks the Rate knob and a
+// learned value sets it; ENV's and NOTE's controls; nothing takes the
+// keyboard focus.
 
 #include "Modulators.h"
 
@@ -14,8 +15,12 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <cmath>
+
 using pun::app::ModulatorsComponent;
+using pun::engine::EnvSetting;
 using pun::engine::LfoSetting;
+using pun::engine::NoteSetting;
 using pun::engine::ModType;
 using pun::engine::RandomSetting;
 using pun::ui::ModCtl;
@@ -160,6 +165,97 @@ TEST_CASE("modulator editor ui: an LFO's shape and rate, a type change and CLEAR
     window.removeFromDesktop();
 }
 
+// ENV and NOTE (issue #122) through a real window at 1280 x 220: ENV's Mode
+// tapped, its Attack and Track dragged; the NOTE square, its Source tapped
+// and its Low dragged; nothing takes the keyboard focus.
+TEST_CASE("modulator editor ui: ENV and NOTE controls through a real window; no focus", "[ui][modulators][desktop]")
+{
+    juce::ScopedJuceInitialiser_GUI juce_init;
+    pun::engine::Engine engine;
+    engine.prepare(48000.0, 512);
+    pun::ui::ViewModel model(engine, [&](const pun::engine::Command& c) { return engine.push_command(c); });
+    const auto demo = pun::ui::parse_modulators_demo("env");
+    REQUIRE(demo);
+    pun::ui::demo_modulators_setup(model, *demo);
+
+    juce::Component window; // at most 220 px tall (see the MASTER tab's test)
+    ModulatorsComponent tab(model);
+    const auto area = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay()->userBounds.toNearestInt();
+    window.setBounds(area.getX(), area.getY(), 1096, 220);
+    tab.setBounds(0, 0, 1096, 220);
+    window.addAndMakeVisible(tab);
+    window.addToDesktop(0);
+    window.setVisible(true);
+    auto* peer = window.getPeer();
+    REQUIRE(peer != nullptr);
+
+    double now = 0.0;
+    const auto frame = [&] {
+        now += 20.0;
+        tab.tick(model.update(now), now);
+    };
+    frame();
+    tab.show_demo(*demo);
+    frame();
+
+    juce::int64 time = juce::Time::currentTimeMillis();
+    const auto mouse = [&](juce::Point<int> at, juce::ModifierKeys mods) {
+        time += 20;
+        peer->handleMouseEvent(juce::MouseInputSource::InputSourceType::mouse, at.toFloat(), mods,
+                               juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation, time);
+    };
+    const auto tap = [&](juce::Component& c) {
+        REQUIRE(c.isShowing());
+        CHECK_FALSE(c.getWantsKeyboardFocus());
+        const auto p = window.getLocalPoint(&c, c.getLocalBounds().getCentre());
+        time += 1000;
+        mouse(p, juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier));
+        mouse(p, juce::ModifierKeys());
+        frame();
+    };
+    const auto drag_up = [&](juce::Component& c, int pixels) {
+        REQUIRE(c.isShowing());
+        const auto from = window.getLocalPoint(&c, c.getLocalBounds().getCentre());
+        time += 1000;
+        mouse(from, juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier));
+        for (int k = 1; k <= 5; ++k) {
+            mouse(from - juce::Point<int>(0, pixels * k / 5), juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier));
+            frame();
+        }
+        mouse(from - juce::Point<int>(0, pixels), juce::ModifierKeys());
+        frame();
+    };
+    const auto setting = [&](std::size_t m, auto e) { return engine.modulation().modulator(m).values[static_cast<std::size_t>(e)]; };
+
+    // M3: ENV, ADSR on NOTE T01; its 9 controls show in 5 columns.
+    REQUIRE(tab.tab_ui().selected() == 2);
+    CHECK(tab.tab_layout().ed.columns == 5);
+    CHECK(tab.knob(ModCtl::env_velocity)->isShowing());
+    CHECK(tab.knob(ModCtl::env_track)->getHeight() == pun::ui::mods::choice_h); // in the top row
+    CHECK(tab.knob(ModCtl::env_attack)->getWidth() >= 44);
+    tap(*tab.choice(ModCtl::env_mode));
+    CHECK(setting(2, EnvSetting::mode) == 1.0f); // AD
+    CHECK(tab.knob(ModCtl::env_sustain)->dim());
+    const float attack = setting(2, EnvSetting::attack_ms);
+    drag_up(*tab.knob(ModCtl::env_attack), 40);
+    CHECK(setting(2, EnvSetting::attack_ms) > attack);
+    drag_up(*tab.knob(ModCtl::env_track), 30);
+    CHECK(setting(2, EnvSetting::note_track) > 0.0f);
+
+    // The NOTE square: its defaults; Source to PITCH, Low dragged up.
+    tap(tab.type_button(2));
+    CHECK(engine.modulation().modulator(2).type == ModType::note);
+    CHECK_FALSE(tab.knob(ModCtl::env_attack)->isVisible());
+    tap(*tab.choice(ModCtl::note_source));
+    CHECK(setting(2, NoteSetting::source) == 1.0f);
+    drag_up(*tab.knob(ModCtl::note_low), 40);
+    CHECK(setting(2, NoteSetting::low) > 0.0f);
+    CHECK(setting(2, NoteSetting::low) == std::round(setting(2, NoteSetting::low))); // whole notes
+
+    CHECK_FALSE(tab.hasKeyboardFocus(true));
+    window.removeFromDesktop();
+}
+
 // The same wiring without a desktop window (the parts' callbacks called as
 // their gestures call them, a learn pick through the tab's mouseDown), so it
 // holds where the desktop's mouse events can't be delivered.
@@ -252,11 +348,91 @@ TEST_CASE("modulator editor ui: the parts' callbacks, the layout and learn picks
     CHECK(engine.modulation().modulator(1).type == ModType::macro);
     CHECK(tab.knob(ModCtl::macro_value)->isVisible());
     CHECK_FALSE(tab.part(pun::app::ModPart::Kind::ed_note).isVisible());
-    // ENV: the placeholder where its controls come (#122).
+    // A knob's readout: the text its format gives for its value.
+    const auto readout = [&](ModCtl c) {
+        return pun::ui::mod_ctl_text(c, model.modulators().settings[1], tab.knob(c)->value());
+    };
+    // ENV (issue #122): 5 columns; Mode, Trigger, Every and Track (a knob) on
+    // top, A D S R and Velocity below, in the layout's places.
     tab.type_button(1).on_tap();
     frame();
-    CHECK(tab.part(pun::app::ModPart::Kind::ed_note).isVisible());
+    CHECK(engine.modulation().modulator(1).type == ModType::env);
+    CHECK_FALSE(tab.part(pun::app::ModPart::Kind::ed_note).isVisible());
     CHECK_FALSE(tab.knob(ModCtl::macro_value)->isVisible());
+    {
+        const auto& e = tab.tab_layout().ed;
+        CHECK(e.columns == 5);
+        const auto at = [&](const pun::ui::Rect& r) { return juce::Rectangle<int>(r.x, r.y, r.w, r.h); };
+        CHECK(in_tab(*tab.choice(ModCtl::env_mode)) == at(e.choice[0]));
+        CHECK(in_tab(*tab.choice(ModCtl::env_every)) == at(e.choice[2]));
+        CHECK(in_tab(*tab.knob(ModCtl::env_track)) == at(e.choice[3]));
+        CHECK(in_tab(*tab.knob(ModCtl::env_attack)) == at(e.knob[0]));
+        CHECK(in_tab(*tab.knob(ModCtl::env_velocity)) == at(e.knob[4]));
+        CHECK_FALSE(e.targets.empty()); // still beside them at 1920
+    }
+    for (const auto ctl : {ModCtl::env_mode, ModCtl::env_trigger, ModCtl::env_every}) {
+        CHECK(tab.choice(ctl)->isVisible());
+    }
+    for (const auto ctl : {ModCtl::env_track, ModCtl::env_attack, ModCtl::env_decay, ModCtl::env_sustain,
+                         ModCtl::env_release, ModCtl::env_velocity}) {
+        CHECK(tab.knob(ctl)->isVisible());
+    }
+    CHECK(tab.choice(ModCtl::env_every)->dim()); // NOTE triggers it
+    CHECK(tab.knob(ModCtl::env_attack)->knob_action() == "mod_m02_env_attack");
+    tab.choice(ModCtl::env_mode)->on_change(1); // AD: no sustain or release
+    frame();
+    CHECK(setting(1, EnvSetting::mode) == 1.0f);
+    CHECK(tab.knob(ModCtl::env_sustain)->dim());
+    CHECK(tab.knob(ModCtl::env_release)->dim());
+    tab.choice(ModCtl::env_trigger)->on_change(1); // GRID: Every heard, Track not
+    frame();
+    CHECK_FALSE(tab.choice(ModCtl::env_every)->dim());
+    CHECK(tab.knob(ModCtl::env_track)->dim());
+    tab.knob(ModCtl::env_attack)->on_change(1.0f);
+    frame();
+    CHECK(setting(1, EnvSetting::attack_ms) == 30000.0f);
+    CHECK(readout(ModCtl::env_attack) == "30.0 S");
+    // A learn pick on the Track knob in the top row.
+    learn.start();
+    frame();
+    {
+        const auto t = tab.tab_layout().ed.choice[3];
+        tab.mouseDown(juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(),
+                                       juce::Point<float>(t.x + 20.0f, t.y + 30.0f), {}, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                                       &tab, &tab, juce::Time(), {}, juce::Time(), 1, false));
+    }
+    CHECK(learn.target() == "mod_m02_env_track");
+    learn.stop();
+    frame();
+
+    // NOTE: back to 4 columns; Low / High as note names on PITCH.
+    tab.type_button(2).on_tap();
+    frame();
+    CHECK(engine.modulation().modulator(1).type == ModType::note);
+    CHECK(tab.tab_layout().ed.columns == 4);
+    CHECK_FALSE(tab.knob(ModCtl::env_attack)->isVisible());
+    CHECK(tab.choice(ModCtl::note_source)->isVisible());
+    CHECK(tab.knob(ModCtl::note_track)->isVisible());
+    CHECK(in_tab(*tab.knob(ModCtl::note_low)) ==
+          juce::Rectangle<int>(tab.tab_layout().ed.knob[0].x, tab.tab_layout().ed.knob[0].y, tab.tab_layout().ed.knob[0].w,
+                               tab.tab_layout().ed.knob[0].h));
+    CHECK(readout(ModCtl::note_low) == "0");
+    tab.choice(ModCtl::note_source)->on_change(1); // PITCH
+    frame();
+    tab.knob(ModCtl::note_low)->on_change(60.0f);
+    frame();
+    CHECK(setting(1, NoteSetting::low) == 60.0f);
+    CHECK(readout(ModCtl::note_low) == "C3");
+    tab.choice(ModCtl::note_source)->on_change(3); // AFTERTOUCH: a number; Release dimmed
+    frame();
+    CHECK(readout(ModCtl::note_low) == "60");
+    CHECK(tab.choice(ModCtl::note_release)->dim());
+
+    // STEP: the placeholder where its grid comes (#123).
+    tab.type_button(4).on_tap();
+    frame();
+    CHECK(tab.part(pun::app::ModPart::Kind::ed_note).isVisible());
+    CHECK_FALSE(tab.knob(ModCtl::note_low)->isVisible());
 
     // Folded: the editor hides.
     tab.set_height(pun::ui::BottomHeight::folded);

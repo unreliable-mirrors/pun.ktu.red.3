@@ -13,8 +13,9 @@
 //   modulator's editor (issue #121, ADR 0158): the number, six type squares
 //   (a tap sets that type's defaults), the key settings, the two-step CLEAR;
 //   the live scope; the type's choices (choice tiles) over its knobs (tile
-//   knobs); the target list's place (#124). ENV and NOTE (#122) and STEP
-//   (#123) show a placeholder for their controls.
+//   knobs; ENV and NOTE too, issue #122: ENV in 5 columns, its Track a knob
+//   in the top row); the target list's place (#124). STEP (#123) shows a
+//   placeholder for its controls.
 // - A mini tile's tap selects and unfolds the row to 220; its ASN strip
 //   selects. ASN's assign mode is #125 (a tap on ASN selects for now).
 // - MIDI learn: every tile's ON, select and ASN, and PAGE; the editor's

@@ -111,6 +111,7 @@ inline constexpr int ed_type_min = 40;  // a type square's width
 inline constexpr int ed_type_max = 64;
 inline constexpr int ed_summary_min = 100; // the header's settings line, when it fits
 inline constexpr int ctl_cols = 4;      // the controls: up to 4 choices on top, 4 knobs below
+inline constexpr int ctl_cols_max = 5;  // ENV: 4 on top (Mode Trigger Every Track), 5 below (A D S R Velocity); issue #122
 inline constexpr int ctl_w = 80;
 inline constexpr int ctl_min_w = 48;
 inline constexpr int ctl_gap = 6;
@@ -138,12 +139,15 @@ struct ModEditorLayout {
     Rect summary;                // empty when it doesn't fit
     Rect clear;
     Rect scope;
-    Rect controls;               // the controls' block (a placeholder for ENV / NOTE / STEP)
-    std::array<Rect, mods::ctl_cols> choice{}; // the top row, left to right
-    std::array<Rect, mods::ctl_cols> knob{};   // the row below
+    Rect controls;               // the controls' block (a placeholder for STEP and an empty slot)
+    int columns = mods::ctl_cols; // 4, or 5 for ENV (mod_type_columns)
+    std::array<Rect, mods::ctl_cols_max> choice{}; // the top row, left to right (empty past `columns`)
+    std::array<Rect, mods::ctl_cols_max> knob{};   // the row below
     Rect targets;                // #124's place; may be empty
 };
-[[nodiscard]] ModEditorLayout layout_mod_editor(const Rect& editor, BottomHeight height);
+// `columns`: the controls' columns (mod_type_columns: 4, ENV 5); narrower than
+// 80 px each when the scope would be under 100 px (ENV at 1280: 72 px).
+[[nodiscard]] ModEditorLayout layout_mod_editor(const Rect& editor, BottomHeight height, int columns = mods::ctl_cols);
 
 struct ModulatorsLayout {
     BottomHeight height = BottomHeight::normal;
@@ -195,8 +199,8 @@ bool tap_modulator(ViewModel& model, ModulatorsUi& ui, std::size_t modulator, Mo
 
 // ---------------------------------------------------------------------------
 // The editor's controls (issue #121; 0136, 0137, 0140): LFO, RANDOM and
-// MACRO here; ENV and NOTE are #122, STEP's grid #123 (their editors show a
-// placeholder until then). Each control is one setting of the modulator's
+// MACRO; ENV and NOTE (issue #122; 0138, 0139); STEP's grid is #123 (its
+// editor shows a placeholder until then). Each control is one setting of the modulator's
 // type, written with set_modulator_setting.
 
 // The type squares, left to right.
@@ -219,6 +223,23 @@ enum class ModCtl : std::uint8_t {
     random_track,    // knob: T01 .. T16, SEL (NOTE only)
     macro_value,     // knob: 0 .. 100%
     macro_smoothing, // knob: 0 .. 10000 MS (log from 1 ms)
+    // ENV (issue #122; 0138).
+    env_mode,        // choice: ADSR AD
+    env_trigger,     // choice: NOTE GRID
+    env_every,       // choice: 1/4 1/2 1 BAR (GRID only)
+    env_track,       // knob: T01 .. T16, SEL (NOTE only)
+    env_attack,      // knob: 0 .. 30 S (log from 1 ms)
+    env_decay,       // knob: 0 .. 30 S
+    env_sustain,     // knob: 0 .. 100% (ADSR only)
+    env_release,     // knob: 0 .. 30 S (ADSR only)
+    env_velocity,    // knob: 0 .. 100% (NOTE only: GRID peaks at 1)
+    // NOTE (issue #122; 0139).
+    note_source,     // choice: VELOCITY PITCH NOTE NUMBER AFTERTOUCH
+    note_low,        // knob: 0 .. 127 (note names for PITCH and NOTE NUMBER)
+    note_high,       // knob: 0 .. 127
+    note_glide,      // knob: 0 .. 5000 MS (log from 1 ms)
+    note_release,    // choice: HOLD FALL (not for AFTERTOUCH)
+    note_track,      // knob: T01 .. T16, SEL
     count
 };
 inline constexpr std::size_t mod_ctl_count = static_cast<std::size_t>(ModCtl::count);
@@ -229,17 +250,29 @@ inline constexpr std::size_t mod_ctl_count = static_cast<std::size_t>(ModCtl::co
 [[nodiscard]] std::string_view mod_ctl_key(ModCtl ctl) noexcept;
 // Its label line: "Shape", "Rate", "Seed", "Smooth".
 [[nodiscard]] std::string_view mod_ctl_label(ModCtl ctl) noexcept;
-// The type's controls in the editor's order: the choices (the top row) and
-// the knobs (the row below). Empty for ENV, NOTE, STEP (not built yet) and
-// none.
+// The type's controls: its choices and its knobs, in the editor's order.
+// Empty for STEP (its grid is #123) and none.
 [[nodiscard]] std::span<const ModCtl> mod_type_choices(engine::ModType type) noexcept;
 [[nodiscard]] std::span<const ModCtl> mod_type_knobs(engine::ModType type) noexcept;
 [[nodiscard]] bool mod_type_has_controls(engine::ModType type) noexcept;
+// Where they go: the top row (choice tiles, 62 px) and the row below (tile
+// knobs). The choices on top and the knobs below, except ENV: Mode, Trigger,
+// Every and Track on top (Track a knob, beside the trigger it belongs to),
+// Attack, Decay, Sustain, Release and Velocity below (issue #122).
+struct ModCtlRows {
+    std::span<const ModCtl> top;
+    std::span<const ModCtl> bottom;
+};
+[[nodiscard]] ModCtlRows mod_type_rows(engine::ModType type) noexcept;
+// The controls' columns: 4; 5 for ENV.
+[[nodiscard]] int mod_type_columns(engine::ModType type) noexcept;
 // The setting a control writes (LFO Rate: division when synced, free_hz in
 // FREE).
 [[nodiscard]] std::size_t mod_ctl_setting(ModCtl ctl, const engine::ModulatorSettings& s) noexcept;
 // Dimmed (40%) where the setting isn't heard: LFO Feel in FREE, LFO Track
-// unless NOTE retriggers it, RANDOM's division on NOTE, its Track on GRID.
+// unless NOTE retriggers it, RANDOM's division on NOTE, its Track on GRID;
+// ENV's Every on NOTE, its Track and Velocity on GRID, Sustain and Release
+// on AD; NOTE's Release on AFTERTOUCH.
 [[nodiscard]] bool mod_ctl_dim(ModCtl ctl, const engine::ModulatorSettings& s) noexcept;
 
 // Choices.
@@ -249,7 +282,9 @@ inline constexpr std::size_t mod_ctl_count = static_cast<std::size_t>(ModCtl::co
 // Knobs: the tile's range (in its own units: steps, Hz in 0..1 of the
 // engine's log scale, %, ms in 0..1 of the log scale), its value from the
 // settings, the setting a tile value writes, and its readout ("1/8T",
-// "2.50 HZ", "90 DEG", "T02", "SEL", "SEED 42" ...).
+// "2.50 HZ", "90 DEG", "T02", "SEL", "42", "300 MS", "1.5 S", "50%"; NOTE's
+// Low / High "C3" (note_name, C3 = 60) for PITCH and NOTE NUMBER, "100" for
+// VELOCITY and AFTERTOUCH).
 [[nodiscard]] ValueSpec mod_ctl_spec(ModCtl ctl, const engine::ModulatorSettings& s);
 [[nodiscard]] float mod_ctl_value(ModCtl ctl, const engine::ModulatorSettings& s) noexcept;
 [[nodiscard]] float mod_ctl_setting_value(ModCtl ctl, const engine::ModulatorSettings& s, float value) noexcept;
@@ -279,7 +314,8 @@ struct ModAction {
 };
 // "mod_m01_on", "mod_m16_select", "mod_m03_asn", "mod_page"; the editor's
 // controls by modulator (absolute, as the tiles): "mod_m03_lfo_rate",
-// "mod_m07_random_seed", "mod_m11_macro_value".
+// "mod_m07_random_seed", "mod_m11_macro_value", "mod_m03_env_attack",
+// "mod_m06_note_low".
 [[nodiscard]] std::string mod_action_name(const ModAction& action);
 [[nodiscard]] std::optional<ModAction> parse_mod_action(std::string_view name);
 // A knob: a value action (a CC sets it on every move), and a free knob's
@@ -311,7 +347,8 @@ struct ModulatorsDemo {
 // bank (two of each type, some off, target counts), empty, page2 (bank, M11
 // selected on page 2), full (all 16 typed), off (bank, all switched off);
 // the editor (issue #121) on the bank with a type selected: lfo (M2), random
-// (M7), macro (M11), env (M3: its controls come next).
+// (M7), macro (M11), env (M3: ADSR on NOTE T01), note (M6: PITCH C1-C5, SEL,
+// FALL; issue #122).
 [[nodiscard]] std::optional<ModulatorsDemo> parse_modulators_demo(std::string_view name);
 // The demo's bank and assignments into the engine (through the view model).
 void demo_modulators_setup(ViewModel& model, const ModulatorsDemo& demo);

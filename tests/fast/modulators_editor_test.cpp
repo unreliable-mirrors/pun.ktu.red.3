@@ -1,12 +1,14 @@
-// The MODULATORS tab's editor (issue #121), the plain part: each type's
-// controls (LFO, RANDOM, MACRO; none yet for ENV, NOTE, STEP), their values
-// and the settings they write, their readouts and dimming, the learn names
-// (knobs value actions, choices presses), the editor's layout at 1280 / 1920
-// for 220 / 400, the demo states; and with an engine: knobs, choices, a
-// type change (defaults, ON and assignments kept), learned values and the
-// free knob's reading.
+// The MODULATORS tab's editor (issues #121, #122), the plain part: each
+// type's controls (LFO, ENV, NOTE, RANDOM, MACRO; none yet for STEP) and
+// their rows (ENV in 5 columns), their values and the settings they write,
+// their readouts (NOTE's note names) and dimming, the learn names (knobs
+// value actions, choices presses), the editor's layout at 1280 / 1920 for
+// 220 / 400, the demo states; and with an engine: knobs, choices, a type
+// change (defaults, ON and assignments kept), learned values and the free
+// knob's reading.
 
 #include <pun/engine/engine.hpp>
+#include <pun/engine/mod_params.hpp>
 #include <pun/ui/frame_layout.hpp>
 #include <pun/ui/modulators.hpp>
 #include <pun/ui/view_model.hpp>
@@ -17,6 +19,7 @@
 #include <algorithm>
 #include <set>
 #include <string>
+#include <tuple>
 #include <vector>
 
 using Catch::Approx;
@@ -67,17 +70,39 @@ TEST_CASE("modulator editor: each type's controls", "[ui][modulators]")
     CHECK(mod_type_knobs(ModType::random).size() == 4);
     CHECK(mod_type_choices(ModType::macro).empty());
     CHECK(mod_type_knobs(ModType::macro).size() == 2);
-    for (const auto t : {ModType::none, ModType::env, ModType::note, ModType::step}) {
+    // ENV and NOTE (issue #122).
+    CHECK(std::vector<ModCtl>(mod_type_choices(ModType::env).begin(), mod_type_choices(ModType::env).end()) ==
+          std::vector<ModCtl>{ModCtl::env_mode, ModCtl::env_trigger, ModCtl::env_every});
+    CHECK(std::vector<ModCtl>(mod_type_knobs(ModType::env).begin(), mod_type_knobs(ModType::env).end()) ==
+          std::vector<ModCtl>{ModCtl::env_track, ModCtl::env_attack, ModCtl::env_decay, ModCtl::env_sustain,
+                              ModCtl::env_release, ModCtl::env_velocity});
+    CHECK(std::vector<ModCtl>(mod_type_choices(ModType::note).begin(), mod_type_choices(ModType::note).end()) ==
+          std::vector<ModCtl>{ModCtl::note_source, ModCtl::note_release});
+    CHECK(std::vector<ModCtl>(mod_type_knobs(ModType::note).begin(), mod_type_knobs(ModType::note).end()) ==
+          std::vector<ModCtl>{ModCtl::note_low, ModCtl::note_high, ModCtl::note_glide, ModCtl::note_track});
+    // ENV's rows: Mode, Trigger, Every and Track on top; A D S R and Velocity
+    // below, in 5 columns. The others: choices on top, knobs below, 4.
+    {
+        const auto rows = pun::ui::mod_type_rows(ModType::env);
+        CHECK(std::vector<ModCtl>(rows.top.begin(), rows.top.end()) ==
+              std::vector<ModCtl>{ModCtl::env_mode, ModCtl::env_trigger, ModCtl::env_every, ModCtl::env_track});
+        CHECK(std::vector<ModCtl>(rows.bottom.begin(), rows.bottom.end()) ==
+              std::vector<ModCtl>{ModCtl::env_attack, ModCtl::env_decay, ModCtl::env_sustain, ModCtl::env_release,
+                                  ModCtl::env_velocity});
+        CHECK(pun::ui::mod_type_columns(ModType::env) == 5);
+        CHECK(pun::ui::mod_type_columns(ModType::note) == 4);
+        CHECK(pun::ui::mod_type_columns(ModType::lfo) == 4);
+    }
+    for (const auto t : {ModType::none, ModType::step}) {
         CHECK(mod_type_choices(t).empty());
         CHECK(mod_type_knobs(t).empty());
         CHECK_FALSE(pun::ui::mod_type_has_controls(t));
     }
-    for (const auto t : {ModType::lfo, ModType::random, ModType::macro}) {
+    for (const auto t : {ModType::lfo, ModType::env, ModType::note, ModType::random, ModType::macro}) {
+        INFO(static_cast<int>(t));
         CHECK(pun::ui::mod_type_has_controls(t));
-        // At most 4 a row (the layout's columns); each its type's, choices on
-        // top, knobs below.
-        CHECK(mod_type_choices(t).size() <= pun::ui::mods::ctl_cols);
-        CHECK(mod_type_knobs(t).size() <= pun::ui::mods::ctl_cols);
+        // Each its type's; the rows hold every control once, each row within
+        // the type's columns.
         for (const auto c : mod_type_choices(t)) {
             CHECK(pun::ui::mod_ctl_type(c) == t);
             CHECK(pun::ui::mod_ctl_is_choice(c));
@@ -86,6 +111,14 @@ TEST_CASE("modulator editor: each type's controls", "[ui][modulators]")
         for (const auto c : mod_type_knobs(t)) {
             CHECK(pun::ui::mod_ctl_type(c) == t);
             CHECK_FALSE(pun::ui::mod_ctl_is_choice(c));
+        }
+        const auto rows = pun::ui::mod_type_rows(t);
+        const auto cols = static_cast<std::size_t>(pun::ui::mod_type_columns(t));
+        CHECK(rows.top.size() <= cols);
+        CHECK(rows.bottom.size() <= cols);
+        CHECK(rows.top.size() + rows.bottom.size() == mod_type_choices(t).size() + mod_type_knobs(t).size());
+        for (const auto c : rows.bottom) {
+            CHECK_FALSE(pun::ui::mod_ctl_is_choice(c)); // choices only on top (their 62 px tiles)
         }
     }
     // Every control is in its type's list once; keys and labels are set.
@@ -209,7 +242,7 @@ TEST_CASE("modulator editor: values to settings and back, readouts, dimming", "[
     CHECK(mod_ctl_setting_value(ModCtl::macro_smoothing, mac, 1.0f) == Approx(10000.0f));
 
     // Every knob's value maps back to its own setting (within the rounding).
-    for (const auto t : {ModType::lfo, ModType::random, ModType::macro}) {
+    for (const auto t : {ModType::lfo, ModType::random, ModType::macro, ModType::env, ModType::note}) {
         const auto s = defaults(t);
         for (const auto c : mod_type_knobs(t)) {
             const float v = mod_ctl_value(c, s);
@@ -221,11 +254,109 @@ TEST_CASE("modulator editor: values to settings and back, readouts, dimming", "[
     }
 }
 
+TEST_CASE("modulator editor: ENV and NOTE values, readouts, note names and dimming", "[ui][modulators]")
+{
+    using namespace pun::ui;
+    using pun::engine::EnvSetting;
+    using pun::engine::NoteSetting;
+
+    // ENV: ADSR on NOTE T01 by default, every 1/4 (dimmed on NOTE).
+    auto env = defaults(ModType::env);
+    CHECK(mod_ctl_index(ModCtl::env_mode, env) == 0);
+    CHECK(mod_ctl_choices(ModCtl::env_mode)[1] == "AD");
+    CHECK(mod_ctl_index(ModCtl::env_trigger, env) == 0);
+    CHECK(mod_ctl_choices(ModCtl::env_every).size() == 3);
+    CHECK(mod_ctl_choices(ModCtl::env_every)[2] == "1 BAR");
+    CHECK(mod_ctl_setting(ModCtl::env_every, env) == at(EnvSetting::grid_division));
+    CHECK(mod_ctl_dim(ModCtl::env_every, env));
+    CHECK_FALSE(mod_ctl_dim(ModCtl::env_track, env));
+    CHECK_FALSE(mod_ctl_dim(ModCtl::env_velocity, env));
+    CHECK_FALSE(mod_ctl_dim(ModCtl::env_sustain, env));
+    CHECK_FALSE(mod_ctl_dim(ModCtl::env_release, env));
+    CHECK(mod_ctl_text(ModCtl::env_track, env, mod_ctl_value(ModCtl::env_track, env)) == "T01");
+    CHECK(mod_ctl_setting_value(ModCtl::env_track, env, 16.0f) == 255.0f); // SEL (0146)
+    // Times: 0..1 of the engine's log scale (1 ms .. 30 s), the bottom 0 ms.
+    for (const auto [ctl, ms, text] : std::vector<std::tuple<ModCtl, float, std::string>>{
+             {ModCtl::env_attack, 10.0f, "10 MS"}, {ModCtl::env_decay, 300.0f, "300 MS"}, {ModCtl::env_release, 300.0f, "300 MS"}}) {
+        INFO(text);
+        const float u = mod_ctl_value(ctl, env);
+        CHECK(u > 0.0f);
+        CHECK(u < 1.0f);
+        CHECK(mod_ctl_spec(ctl, env).max == 1.0f);
+        CHECK(mod_ctl_spec(ctl, env).def == Approx(u));
+        CHECK(mod_ctl_setting_value(ctl, env, u) == Approx(ms).epsilon(1e-3));
+        CHECK(mod_ctl_text(ctl, env, u) == text);
+        CHECK(mod_ctl_setting_value(ctl, env, 0.0f) == 0.0f);
+        CHECK(mod_ctl_setting_value(ctl, env, 1.0f) == Approx(30000.0f));
+        CHECK(mod_ctl_text(ctl, env, 1.0f) == "30.0 S");
+        // The same scale as a modulation of the setting (0145).
+        const auto* spec = pun::engine::modulator_setting_mod_spec(ModType::env, mod_ctl_setting(ctl, env));
+        REQUIRE(spec != nullptr);
+        CHECK(pun::engine::mod_to_unit(*spec, ms) == Approx(u));
+    }
+    CHECK(mod_ctl_value(ModCtl::env_sustain, env) == Approx(50.0f));
+    CHECK(mod_ctl_text(ModCtl::env_sustain, env, 50.0f) == "50%");
+    CHECK(mod_ctl_setting_value(ModCtl::env_sustain, env, 25.0f) == Approx(0.25f));
+    CHECK(mod_ctl_value(ModCtl::env_velocity, env) == 0.0f);
+    CHECK(mod_ctl_setting_value(ModCtl::env_velocity, env, 100.0f) == 1.0f);
+    {
+        auto t = env;
+        t.values[at(EnvSetting::mode)] = 1.0f;    // AD: no sustain or release
+        t.values[at(EnvSetting::trigger)] = 1.0f; // GRID: Every; no track or velocity
+        CHECK(mod_ctl_dim(ModCtl::env_sustain, t));
+        CHECK(mod_ctl_dim(ModCtl::env_release, t));
+        CHECK_FALSE(mod_ctl_dim(ModCtl::env_every, t));
+        CHECK(mod_ctl_dim(ModCtl::env_track, t));
+        CHECK(mod_ctl_dim(ModCtl::env_velocity, t));
+        CHECK_FALSE(mod_ctl_dim(ModCtl::env_attack, t));
+        CHECK_FALSE(mod_ctl_dim(ModCtl::env_decay, t));
+    }
+
+    // NOTE: VELOCITY 0..127 by default, HOLD, T01.
+    auto note = defaults(ModType::note);
+    CHECK(mod_ctl_choices(ModCtl::note_source).size() == 4);
+    CHECK(mod_ctl_choices(ModCtl::note_source)[2] == "NOTE NUMBER");
+    CHECK(mod_ctl_choices(ModCtl::note_release)[1] == "FALL");
+    CHECK(mod_ctl_spec(ModCtl::note_low, note).max == 127.0f);
+    CHECK(mod_ctl_value(ModCtl::note_high, note) == 127.0f);
+    CHECK(mod_ctl_spec(ModCtl::note_high, note).def == 127.0f);
+    CHECK(mod_ctl_text(ModCtl::note_low, note, 0.0f) == "0");     // a velocity: a number
+    CHECK(mod_ctl_text(ModCtl::note_high, note, 127.0f) == "127");
+    CHECK(mod_ctl_setting_value(ModCtl::note_low, note, 59.6f) == 60.0f); // whole values
+    CHECK(mod_ctl_setting_value(ModCtl::note_high, note, 200.0f) == 127.0f);
+    CHECK_FALSE(mod_ctl_dim(ModCtl::note_release, note));
+    CHECK(mod_ctl_value(ModCtl::note_glide, note) == 0.0f);
+    CHECK(mod_ctl_setting_value(ModCtl::note_glide, note, 1.0f) == Approx(5000.0f));
+    CHECK(mod_ctl_text(ModCtl::note_glide, note, 1.0f) == "5.0 S");
+    CHECK(mod_ctl_text(ModCtl::note_track, note, 16.0f) == "SEL");
+    for (const float src : {1.0f, 2.0f}) { // PITCH, NOTE NUMBER: note names, C3 = 60
+        auto t = note;
+        t.values[at(NoteSetting::source)] = src;
+        CHECK(mod_ctl_text(ModCtl::note_low, t, 60.0f) == "C3");
+        CHECK(mod_ctl_text(ModCtl::note_low, t, 36.0f) == "C1");
+        CHECK(mod_ctl_text(ModCtl::note_high, t, 61.0f) == "C#3");
+        CHECK(mod_ctl_text(ModCtl::note_high, t, 127.0f) == "G8");
+        CHECK_FALSE(mod_ctl_dim(ModCtl::note_release, t));
+    }
+    {
+        auto t = note;
+        t.values[at(NoteSetting::source)] = 3.0f; // AFTERTOUCH: a number; HOLD / FALL don't apply
+        CHECK(mod_ctl_text(ModCtl::note_low, t, 60.0f) == "60");
+        CHECK(mod_ctl_dim(ModCtl::note_release, t));
+    }
+}
+
 TEST_CASE("modulator editor: learn names, value actions and presses", "[ui][modulators]")
 {
     using namespace pun::ui;
     CHECK(mod_action_name({ModAction::Kind::ctl, 2, ModCtl::lfo_rate}) == "mod_m03_lfo_rate");
     CHECK(mod_action_name({ModAction::Kind::ctl, 15, ModCtl::macro_value}) == "mod_m16_macro_value");
+    CHECK(mod_action_name({ModAction::Kind::ctl, 2, ModCtl::env_attack}) == "mod_m03_env_attack");
+    CHECK(mod_action_name({ModAction::Kind::ctl, 5, ModCtl::note_low}) == "mod_m06_note_low");
+    CHECK(is_mod_value_action("mod_m03_env_sustain"));
+    CHECK(is_mod_value_action("mod_m03_env_track"));
+    CHECK_FALSE(is_mod_value_action("mod_m03_env_every")); // a choice: a press
+    CHECK_FALSE(is_mod_value_action("mod_m06_note_source"));
     for (std::size_t m = 0; m < 16; ++m) {
         for (std::size_t c = 0; c < mod_ctl_count; ++c) {
             const ModAction a{ModAction::Kind::ctl, m, static_cast<ModCtl>(c)};
@@ -316,10 +447,55 @@ TEST_CASE("modulator editor: layout at 1280 / 1920 for 220 / 400", "[ui][modulat
         CHECK(wg.targets.x > wg.controls.right());
         CHECK(wg.scope.bottom() == wg.area.bottom()); // the scope takes the height
     }
+    // ENV's 5 columns (issue #122): 80 px at 1920; at 1280 narrower (72 px),
+    // the scope at its 100 px least; each still a 44 px target under its
+    // label line, inside the editor, nothing overlapping.
+    for (const int width : {1096, 1736}) {
+        for (const auto h : {BottomHeight::normal, BottomHeight::grown}) {
+            INFO("ENV width " << width << " height " << static_cast<int>(h));
+            const auto L = layout_modulators(width, h, 0);
+            const auto E = layout_mod_editor(L.editor, h, mod_type_columns(ModType::env));
+            CHECK(E.columns == 5);
+            CHECK(E.name == L.ed.name);
+            CHECK(E.types == L.ed.types);
+            CHECK(E.clear == L.ed.clear);
+            CHECK(E.scope.w >= mods::scope_min_w);
+            CHECK(E.controls.x > E.scope.right());
+            CHECK(inside(E.controls, E.area));
+            for (std::size_t i = 0; i < 5; ++i) {
+                CHECK(inside(E.choice[i], E.controls));
+                CHECK(inside(E.knob[i], E.controls));
+                CHECK(E.choice[i].h - 18 >= 44);
+                CHECK(E.knob[i].h - 18 >= 44);
+                CHECK(E.choice[i].w >= (width == 1096 ? 72 : 80));
+                if (i > 0) {
+                    CHECK(E.knob[i].x > E.knob[i - 1].right());
+                }
+            }
+            if (!E.targets.empty()) {
+                CHECK_FALSE(overlaps(E.targets, E.controls));
+                CHECK_FALSE(overlaps(E.targets, E.scope));
+                CHECK(inside(E.targets, E.area));
+                CHECK((E.targets.w >= mods::targets_min_w || E.targets.y > E.controls.bottom()));
+            }
+        }
+    }
+    {
+        const auto n = layout_mod_editor(layout_modulators(1096, BottomHeight::normal, 0).editor, BottomHeight::normal, 5);
+        CHECK(n.choice[0].w == 72);
+        CHECK(n.scope.w == 100);
+        CHECK(n.controls.right() == n.area.right());
+        CHECK(n.targets.empty());
+        const auto w = layout_mod_editor(layout_modulators(1736, BottomHeight::normal, 0).editor, BottomHeight::normal, 5);
+        CHECK(w.scope.w == mods::scope_max_w);
+        CHECK(w.targets.x > w.controls.right()); // the list stays beside them at 1920
+        CHECK(layout_modulators(1736, BottomHeight::normal, 0).ed.choice[4].empty()); // 4 columns: no fifth
+    }
     // Folded: no editor.
     CHECK(layout_modulators(1736, BottomHeight::folded, 0).ed.scope.empty());
     // The demo states that select a type for the editor.
-    for (const auto& [name, m] : std::vector<std::pair<std::string, std::size_t>>{{"lfo", 1}, {"random", 6}, {"macro", 10}, {"env", 2}}) {
+    for (const auto& [name, m] : std::vector<std::pair<std::string, std::size_t>>{
+             {"lfo", 1}, {"random", 6}, {"macro", 10}, {"env", 2}, {"note", 5}}) {
         const auto d = parse_modulators_demo(name);
         REQUIRE(d);
         CHECK(d->selected == m);
@@ -331,6 +507,14 @@ TEST_CASE("modulator editor: layout at 1280 / 1920 for 220 / 400", "[ui][modulat
     CHECK(parse_modulators_demo("random")->bank[6].type == ModType::random);
     CHECK(parse_modulators_demo("macro")->bank[10].type == ModType::macro);
     CHECK(parse_modulators_demo("env")->bank[2].type == ModType::env);
+    {
+        const auto note = parse_modulators_demo("note");
+        const auto& s = note->bank[5];
+        CHECK(s.type == ModType::note);
+        CHECK(mod_ctl_text(ModCtl::note_low, s, mod_ctl_value(ModCtl::note_low, s)) == "C1"); // PITCH 36..84
+        CHECK(mod_ctl_text(ModCtl::note_high, s, mod_ctl_value(ModCtl::note_high, s)) == "C5");
+        CHECK(mod_ctl_text(ModCtl::note_track, s, mod_ctl_value(ModCtl::note_track, s)) == "SEL");
+    }
 }
 
 TEST_CASE("modulator editor: controls and the type square drive the engine", "[ui][modulators]")
@@ -405,8 +589,47 @@ TEST_CASE("modulator editor: controls and the type square drive the engine", "[u
     CHECK(perform_mod_value(model, {ModAction::Kind::ctl, 0, ModCtl::macro_value}, 1.0f));
     CHECK(bank(0).values[at(MacroSetting::value)] == 1.0f);
 
-    // ENV: no controls here yet (#122), but the type square sets it.
+    // ENV (issue #122): choices, times on the log scale, sustain, track, a
+    // learned attack and a learned press.
+    using pun::engine::EnvSetting;
+    using pun::engine::NoteSetting;
     CHECK(set_mod_type(model, 0, ModType::env));
     CHECK(bank(0).type == ModType::env);
+    CHECK(set_mod_choice(model, 0, ModCtl::env_mode, 1));
+    CHECK(bank(0).values[at(EnvSetting::mode)] == 1.0f);
+    CHECK(set_mod_choice(model, 0, ModCtl::env_trigger, 1));
+    CHECK(set_mod_choice(model, 0, ModCtl::env_every, 2));
+    CHECK(bank(0).values[at(EnvSetting::grid_division)] == 2.0f);
+    CHECK_FALSE(set_mod_choice(model, 0, ModCtl::env_every, 3));
+    CHECK(set_mod_ctl(model, 0, ModCtl::env_attack, 1.0f));
+    CHECK(bank(0).values[at(EnvSetting::attack_ms)] == Approx(30000.0f));
+    CHECK(set_mod_ctl(model, 0, ModCtl::env_release, 0.0f));
+    CHECK(bank(0).values[at(EnvSetting::release_ms)] == 0.0f);
+    CHECK(set_mod_ctl(model, 0, ModCtl::env_sustain, 80.0f));
+    CHECK(bank(0).values[at(EnvSetting::sustain)] == Approx(0.8f));
+    CHECK(set_mod_ctl(model, 0, ModCtl::env_track, 16.0f));
+    CHECK(bank(0).values[at(EnvSetting::note_track)] == 255.0f);
+    const ModAction decay{ModAction::Kind::ctl, 0, ModCtl::env_decay};
+    CHECK(perform_mod_value(model, decay, 0.5f));
+    CHECK(mod_knob_normal(model, decay) == Approx(0.5f));
+    CHECK(perform_mod_action(model, ui, {ModAction::Kind::ctl, 0, ModCtl::env_every})); // 1 BAR -> 1/4
+    CHECK(bank(0).values[at(EnvSetting::grid_division)] == 0.0f);
+    CHECK_FALSE(set_mod_ctl(model, 0, ModCtl::note_low, 10.0f)); // not its type
+
+    // NOTE: source, window, glide, release, track.
+    CHECK(set_mod_type(model, 0, ModType::note));
+    CHECK(set_mod_choice(model, 0, ModCtl::note_source, 1)); // PITCH
+    CHECK(set_mod_ctl(model, 0, ModCtl::note_low, 36.0f));
+    CHECK(set_mod_ctl(model, 0, ModCtl::note_high, 84.4f));
+    CHECK(bank(0).values[at(NoteSetting::low)] == 36.0f);
+    CHECK(bank(0).values[at(NoteSetting::high)] == 84.0f);
+    CHECK(set_mod_ctl(model, 0, ModCtl::note_glide, 1.0f));
+    CHECK(bank(0).values[at(NoteSetting::glide_ms)] == Approx(5000.0f));
+    CHECK(perform_mod_action(model, ui, {ModAction::Kind::ctl, 0, ModCtl::note_release})); // HOLD -> FALL
+    CHECK(bank(0).values[at(NoteSetting::release)] == 1.0f);
+    CHECK(perform_mod_value(model, {ModAction::Kind::ctl, 0, ModCtl::note_high}, 1.0f));
+    CHECK(bank(0).values[at(NoteSetting::high)] == 127.0f);
+    CHECK(set_mod_ctl(model, 0, ModCtl::note_track, 3.0f));
+    CHECK(bank(0).values[at(NoteSetting::note_track)] == 3.0f);
     CHECK_FALSE(model.set_modulator_setting(16, 0, 0.0f));
 }

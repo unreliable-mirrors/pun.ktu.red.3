@@ -1,6 +1,7 @@
 #include <pun/ui/modulators.hpp>
 
 #include <pun/engine/mod_params.hpp>
+#include <pun/ui/note_name.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -289,11 +290,13 @@ ModulatorsLayout layout_modulators(int width, BottomHeight height, std::size_t p
     return L;
 }
 
-ModEditorLayout layout_mod_editor(const Rect& E, BottomHeight height)
+ModEditorLayout layout_mod_editor(const Rect& E, BottomHeight height, int columns)
 {
     using namespace mods;
     ModEditorLayout L;
     L.area = E;
+    const int cols = std::clamp(columns, 1, ctl_cols_max);
+    L.columns = cols;
     if (E.empty() || height == BottomHeight::folded) {
         return L;
     }
@@ -310,7 +313,7 @@ ModEditorLayout layout_mod_editor(const Rect& E, BottomHeight height)
     if (L.clear.x - ed_gap - sx >= ed_summary_min) {
         L.summary = {sx, E.y, L.clear.x - ed_gap - sx, ed_head_h};
     }
-    // The body: the scope, then the controls (4 columns).
+    // The body: the scope, then the controls (4 columns; ENV 5).
     const int by = E.y + ed_head_h + ed_gap;
     const int bh = E.bottom() - by;
     if (bh <= 0) {
@@ -318,15 +321,15 @@ ModEditorLayout layout_mod_editor(const Rect& E, BottomHeight height)
     }
     const int ch = std::min(controls_h, bh);
     int cw = ctl_w;
-    if (E.w - ed_gap - scope_min_w - (ctl_cols - 1) * ctl_gap < ctl_cols * ctl_w) {
-        cw = std::max(ctl_min_w, (E.w - ed_gap - scope_min_w - (ctl_cols - 1) * ctl_gap) / ctl_cols);
+    if (E.w - ed_gap - scope_min_w - (cols - 1) * ctl_gap < cols * ctl_w) {
+        cw = std::max(ctl_min_w, (E.w - ed_gap - scope_min_w - (cols - 1) * ctl_gap) / cols);
     }
-    const int block_w = ctl_cols * cw + (ctl_cols - 1) * ctl_gap;
+    const int block_w = cols * cw + (cols - 1) * ctl_gap;
     const int sw = std::clamp(E.w - ed_gap - block_w, 0, scope_max_w);
     L.scope = {E.x, by, sw, ch};
     L.controls = {L.scope.right() + ed_gap, by, block_w, ch};
     const int knob_y = L.controls.y + choice_h + ctl_gap;
-    for (int i = 0; i < ctl_cols; ++i) {
+    for (int i = 0; i < cols; ++i) {
         const int x = L.controls.x + i * (cw + ctl_gap);
         L.choice[static_cast<std::size_t>(i)] = {x, L.controls.y, cw, choice_h};
         L.knob[static_cast<std::size_t>(i)] = {x, knob_y, cw, L.controls.bottom() - knob_y};
@@ -398,8 +401,10 @@ bool tap_modulator(ViewModel& model, ModulatorsUi& ui, std::size_t modulator, Mo
 
 namespace {
 
+using engine::EnvSetting;
 using engine::LfoSetting;
 using engine::MacroSetting;
+using engine::NoteSetting;
 using engine::RandomSetting;
 
 constexpr std::array<ModCtl, 4> lfo_choices{ModCtl::lfo_shape, ModCtl::lfo_rate_mode, ModCtl::lfo_feel,
@@ -409,12 +414,43 @@ constexpr std::array<ModCtl, 1> random_choices{ModCtl::random_trigger};
 constexpr std::array<ModCtl, 4> random_knobs{ModCtl::random_division, ModCtl::random_seed, ModCtl::random_smoothing,
                                              ModCtl::random_track};
 constexpr std::array<ModCtl, 2> macro_knobs{ModCtl::macro_value, ModCtl::macro_smoothing};
+constexpr std::array<ModCtl, 3> env_choices{ModCtl::env_mode, ModCtl::env_trigger, ModCtl::env_every};
+constexpr std::array<ModCtl, 6> env_knobs{ModCtl::env_track,   ModCtl::env_attack,  ModCtl::env_decay,
+                                          ModCtl::env_sustain, ModCtl::env_release, ModCtl::env_velocity};
+constexpr std::array<ModCtl, 4> env_top{ModCtl::env_mode, ModCtl::env_trigger, ModCtl::env_every, ModCtl::env_track};
+constexpr std::array<ModCtl, 5> env_bottom{ModCtl::env_attack, ModCtl::env_decay, ModCtl::env_sustain,
+                                           ModCtl::env_release, ModCtl::env_velocity};
+constexpr std::array<ModCtl, 2> note_choices{ModCtl::note_source, ModCtl::note_release};
+constexpr std::array<ModCtl, 4> note_knobs{ModCtl::note_low, ModCtl::note_high, ModCtl::note_glide,
+                                           ModCtl::note_track};
 
 constexpr std::array<std::string_view, 5> shape_choices{"SINE", "TRI", "SAW", "SQUARE", "S&H"};
 constexpr std::array<std::string_view, 2> rate_mode_choices{"SYNC", "FREE"};
 constexpr std::array<std::string_view, 3> feel_choices{"STRAIGHT", "TRIPLET", "DOTTED"};
 constexpr std::array<std::string_view, 3> retrigger_choices{"FREE", "NOTE", "SCENE"};
 constexpr std::array<std::string_view, 2> trigger_choices{"NOTE", "GRID"};
+constexpr std::array<std::string_view, 2> env_mode_choices{"ADSR", "AD"};
+constexpr std::array<std::string_view, 3> env_every_choices{"1/4", "1/2", "1 BAR"};
+constexpr std::array<std::string_view, 4> note_source_choices{"VELOCITY", "PITCH", "NOTE NUMBER", "AFTERTOUCH"};
+constexpr std::array<std::string_view, 2> note_release_choices{"HOLD", "FALL"};
+
+bool env_grid(const ModulatorSettings& s) noexcept
+{
+    return choice(s, EnvSetting::trigger) == static_cast<int>(engine::EnvTrigger::grid);
+}
+
+bool env_ad(const ModulatorSettings& s) noexcept
+{
+    return choice(s, EnvSetting::mode) == static_cast<int>(engine::EnvMode::ad);
+}
+
+// NOTE's window in note numbers (PITCH, NOTE NUMBER) or in 0..127 values.
+bool note_pitched(const ModulatorSettings& s) noexcept
+{
+    const int src = choice(s, NoteSetting::source);
+    return src == static_cast<int>(engine::NoteSource::pitch) || src == static_cast<int>(engine::NoteSource::note_number);
+}
+
 
 // A note-driven source's track as a tile: T01 .. T16, then SEL.
 constexpr float track_sel_step = static_cast<float>(max_tracks);
@@ -460,6 +496,10 @@ const engine::ModParamSpec& log_spec(ModCtl ctl) noexcept
     case ModCtl::macro_smoothing:
         p = engine::modulator_setting_mod_spec(ModType::macro, at(MacroSetting::smoothing_ms));
         break;
+    case ModCtl::env_attack: p = engine::modulator_setting_mod_spec(ModType::env, at(EnvSetting::attack_ms)); break;
+    case ModCtl::env_decay: p = engine::modulator_setting_mod_spec(ModType::env, at(EnvSetting::decay_ms)); break;
+    case ModCtl::env_release: p = engine::modulator_setting_mod_spec(ModType::env, at(EnvSetting::release_ms)); break;
+    case ModCtl::note_glide: p = engine::modulator_setting_mod_spec(ModType::note, at(NoteSetting::glide_ms)); break;
     default: break;
     }
     return p != nullptr ? *p : none;
@@ -487,7 +527,13 @@ ModType mod_ctl_type(ModCtl ctl) noexcept
     if (ctl <= ModCtl::random_track) {
         return ModType::random;
     }
-    return ctl < ModCtl::count ? ModType::macro : ModType::none;
+    if (ctl <= ModCtl::macro_smoothing) {
+        return ModType::macro;
+    }
+    if (ctl <= ModCtl::env_velocity) {
+        return ModType::env;
+    }
+    return ctl < ModCtl::count ? ModType::note : ModType::none;
 }
 
 bool mod_ctl_is_choice(ModCtl ctl) noexcept
@@ -497,7 +543,12 @@ bool mod_ctl_is_choice(ModCtl ctl) noexcept
     case ModCtl::lfo_rate_mode:
     case ModCtl::lfo_feel:
     case ModCtl::lfo_retrigger:
-    case ModCtl::random_trigger: return true;
+    case ModCtl::random_trigger:
+    case ModCtl::env_mode:
+    case ModCtl::env_trigger:
+    case ModCtl::env_every:
+    case ModCtl::note_source:
+    case ModCtl::note_release: return true;
     default: return false;
     }
 }
@@ -519,6 +570,21 @@ std::string_view mod_ctl_key(ModCtl ctl) noexcept
     case ModCtl::random_track: return "random_track";
     case ModCtl::macro_value: return "macro_value";
     case ModCtl::macro_smoothing: return "macro_smoothing";
+    case ModCtl::env_mode: return "env_mode";
+    case ModCtl::env_trigger: return "env_trigger";
+    case ModCtl::env_every: return "env_every";
+    case ModCtl::env_track: return "env_track";
+    case ModCtl::env_attack: return "env_attack";
+    case ModCtl::env_decay: return "env_decay";
+    case ModCtl::env_sustain: return "env_sustain";
+    case ModCtl::env_release: return "env_release";
+    case ModCtl::env_velocity: return "env_velocity";
+    case ModCtl::note_source: return "note_source";
+    case ModCtl::note_low: return "note_low";
+    case ModCtl::note_high: return "note_high";
+    case ModCtl::note_glide: return "note_glide";
+    case ModCtl::note_release: return "note_release";
+    case ModCtl::note_track: return "note_track";
     case ModCtl::count: break;
     }
     return "";
@@ -541,6 +607,21 @@ std::string_view mod_ctl_label(ModCtl ctl) noexcept
     case ModCtl::random_smoothing:
     case ModCtl::macro_smoothing: return "Smooth";
     case ModCtl::macro_value: return "Value";
+    case ModCtl::env_mode: return "Mode";
+    case ModCtl::env_trigger: return "Trigger";
+    case ModCtl::env_every: return "Every";
+    case ModCtl::env_track:
+    case ModCtl::note_track: return "Track";
+    case ModCtl::env_attack: return "Attack";
+    case ModCtl::env_decay: return "Decay";
+    case ModCtl::env_sustain: return "Sustain";
+    case ModCtl::env_release:
+    case ModCtl::note_release: return "Release";
+    case ModCtl::env_velocity: return "Velocity";
+    case ModCtl::note_source: return "Source";
+    case ModCtl::note_low: return "Low";
+    case ModCtl::note_high: return "High";
+    case ModCtl::note_glide: return "Glide";
     case ModCtl::count: break;
     }
     return "";
@@ -551,6 +632,8 @@ std::span<const ModCtl> mod_type_choices(ModType type) noexcept
     switch (type) {
     case ModType::lfo: return lfo_choices;
     case ModType::random: return random_choices;
+    case ModType::env: return env_choices;
+    case ModType::note: return note_choices;
     default: return {};
     }
 }
@@ -561,13 +644,28 @@ std::span<const ModCtl> mod_type_knobs(ModType type) noexcept
     case ModType::lfo: return lfo_knobs;
     case ModType::random: return random_knobs;
     case ModType::macro: return macro_knobs;
+    case ModType::env: return env_knobs;
+    case ModType::note: return note_knobs;
     default: return {};
     }
 }
 
 bool mod_type_has_controls(ModType type) noexcept
 {
-    return type == ModType::lfo || type == ModType::random || type == ModType::macro;
+    return !mod_type_choices(type).empty() || !mod_type_knobs(type).empty();
+}
+
+ModCtlRows mod_type_rows(ModType type) noexcept
+{
+    if (type == ModType::env) {
+        return {env_top, env_bottom};
+    }
+    return {mod_type_choices(type), mod_type_knobs(type)};
+}
+
+int mod_type_columns(ModType type) noexcept
+{
+    return type == ModType::env ? mods::ctl_cols_max : mods::ctl_cols;
 }
 
 std::size_t mod_ctl_setting(ModCtl ctl, const ModulatorSettings& s) noexcept
@@ -587,6 +685,21 @@ std::size_t mod_ctl_setting(ModCtl ctl, const ModulatorSettings& s) noexcept
     case ModCtl::random_track: return at(RandomSetting::note_track);
     case ModCtl::macro_value: return at(MacroSetting::value);
     case ModCtl::macro_smoothing: return at(MacroSetting::smoothing_ms);
+    case ModCtl::env_mode: return at(EnvSetting::mode);
+    case ModCtl::env_trigger: return at(EnvSetting::trigger);
+    case ModCtl::env_every: return at(EnvSetting::grid_division);
+    case ModCtl::env_track: return at(EnvSetting::note_track);
+    case ModCtl::env_attack: return at(EnvSetting::attack_ms);
+    case ModCtl::env_decay: return at(EnvSetting::decay_ms);
+    case ModCtl::env_sustain: return at(EnvSetting::sustain);
+    case ModCtl::env_release: return at(EnvSetting::release_ms);
+    case ModCtl::env_velocity: return at(EnvSetting::velocity);
+    case ModCtl::note_source: return at(NoteSetting::source);
+    case ModCtl::note_low: return at(NoteSetting::low);
+    case ModCtl::note_high: return at(NoteSetting::high);
+    case ModCtl::note_glide: return at(NoteSetting::glide_ms);
+    case ModCtl::note_release: return at(NoteSetting::release);
+    case ModCtl::note_track: return at(NoteSetting::note_track);
     case ModCtl::count: break;
     }
     return 0;
@@ -600,6 +713,12 @@ bool mod_ctl_dim(ModCtl ctl, const ModulatorSettings& s) noexcept
     case ModCtl::lfo_track: return choice(s, LfoSetting::retrigger) != static_cast<int>(engine::LfoRetrigger::note);
     case ModCtl::random_division: return random_note;
     case ModCtl::random_track: return !random_note;
+    case ModCtl::env_every: return !env_grid(s);
+    case ModCtl::env_track:
+    case ModCtl::env_velocity: return env_grid(s); // GRID peaks at 1 (0138)
+    case ModCtl::env_sustain:
+    case ModCtl::env_release: return env_ad(s);
+    case ModCtl::note_release: return choice(s, NoteSetting::source) == static_cast<int>(engine::NoteSource::aftertouch);
     default: return false;
     }
 }
@@ -611,7 +730,12 @@ std::span<const std::string_view> mod_ctl_choices(ModCtl ctl) noexcept
     case ModCtl::lfo_rate_mode: return rate_mode_choices;
     case ModCtl::lfo_feel: return feel_choices;
     case ModCtl::lfo_retrigger: return retrigger_choices;
-    case ModCtl::random_trigger: return trigger_choices;
+    case ModCtl::random_trigger:
+    case ModCtl::env_trigger: return trigger_choices;
+    case ModCtl::env_mode: return env_mode_choices;
+    case ModCtl::env_every: return env_every_choices;
+    case ModCtl::note_source: return note_source_choices;
+    case ModCtl::note_release: return note_release_choices;
     default: return {};
     }
 }
@@ -641,13 +765,23 @@ ValueSpec mod_ctl_spec(ModCtl ctl, const ModulatorSettings& s)
         return ValueSpec{0.0f, static_cast<float>(engine::lfo_division_count - 1), d, 0, Curve::linear, ""};
     case ModCtl::lfo_phase: return ValueSpec{0.0f, 360.0f, d, 0, Curve::linear, "DEG"};
     case ModCtl::lfo_track:
-    case ModCtl::random_track: return ValueSpec{0.0f, track_sel_step, d, 0, Curve::linear, ""};
+    case ModCtl::random_track:
+    case ModCtl::env_track:
+    case ModCtl::note_track: return ValueSpec{0.0f, track_sel_step, d, 0, Curve::linear, ""};
     case ModCtl::random_division:
         return ValueSpec{0.0f, static_cast<float>(engine::random_division_count - 1), d, 0, Curve::linear, ""};
     case ModCtl::random_seed: return ValueSpec{0.0f, engine::random_seed_max, d, 0, Curve::linear, ""};
     case ModCtl::random_smoothing:
-    case ModCtl::macro_smoothing: return ValueSpec{0.0f, 1.0f, d, 2, Curve::linear, ""};
-    case ModCtl::macro_value: return ValueSpec{0.0f, 100.0f, d, 0, Curve::linear, "%"};
+    case ModCtl::macro_smoothing:
+    case ModCtl::env_attack:
+    case ModCtl::env_decay:
+    case ModCtl::env_release:
+    case ModCtl::note_glide: return ValueSpec{0.0f, 1.0f, d, 2, Curve::linear, ""};
+    case ModCtl::macro_value:
+    case ModCtl::env_sustain:
+    case ModCtl::env_velocity: return ValueSpec{0.0f, 100.0f, d, 0, Curve::linear, "%"};
+    case ModCtl::note_low:
+    case ModCtl::note_high: return ValueSpec{0.0f, engine::note_window_max, d, 0, Curve::linear, ""};
     default: break;
     }
     return ValueSpec{};
@@ -659,10 +793,18 @@ float mod_ctl_value(ModCtl ctl, const ModulatorSettings& s) noexcept
     switch (ctl) {
     case ModCtl::lfo_rate: return lfo_free(s) ? to_unit(log_spec(ctl), v) : std::round(v);
     case ModCtl::lfo_track:
-    case ModCtl::random_track: return track_step(v);
+    case ModCtl::random_track:
+    case ModCtl::env_track:
+    case ModCtl::note_track: return track_step(v);
     case ModCtl::random_smoothing:
-    case ModCtl::macro_smoothing: return to_unit(log_spec(ctl), v);
-    case ModCtl::macro_value: return v * 100.0f;
+    case ModCtl::macro_smoothing:
+    case ModCtl::env_attack:
+    case ModCtl::env_decay:
+    case ModCtl::env_release:
+    case ModCtl::note_glide: return to_unit(log_spec(ctl), v);
+    case ModCtl::macro_value:
+    case ModCtl::env_sustain:
+    case ModCtl::env_velocity: return v * 100.0f;
     default: return v;
     }
 }
@@ -674,14 +816,24 @@ float mod_ctl_setting_value(ModCtl ctl, const ModulatorSettings& s, float value)
         return lfo_free(s) ? from_unit(log_spec(ctl), value)
                            : std::clamp(std::round(value), 0.0f, static_cast<float>(engine::lfo_division_count - 1));
     case ModCtl::lfo_track:
-    case ModCtl::random_track: return track_setting(value);
+    case ModCtl::random_track:
+    case ModCtl::env_track:
+    case ModCtl::note_track: return track_setting(value);
     case ModCtl::random_division:
         return std::clamp(std::round(value), 0.0f, static_cast<float>(engine::random_division_count - 1));
     case ModCtl::random_seed: return std::clamp(std::round(value), 0.0f, engine::random_seed_max);
     case ModCtl::random_smoothing:
-    case ModCtl::macro_smoothing: return from_unit(log_spec(ctl), value);
-    case ModCtl::macro_value: return std::clamp(value / 100.0f, 0.0f, 1.0f);
+    case ModCtl::macro_smoothing:
+    case ModCtl::env_attack:
+    case ModCtl::env_decay:
+    case ModCtl::env_release:
+    case ModCtl::note_glide: return from_unit(log_spec(ctl), value);
+    case ModCtl::macro_value:
+    case ModCtl::env_sustain:
+    case ModCtl::env_velocity: return std::clamp(value / 100.0f, 0.0f, 1.0f);
     case ModCtl::lfo_phase: return std::clamp(value, 0.0f, 360.0f);
+    case ModCtl::note_low:
+    case ModCtl::note_high: return std::clamp(std::round(value), 0.0f, engine::note_window_max); // whole notes
     default: return value; // a choice's index
     }
 }
@@ -700,12 +852,25 @@ std::string mod_ctl_text(ModCtl ctl, const ModulatorSettings& s, float value)
     }
     case ModCtl::lfo_phase: return std::to_string(static_cast<int>(std::lround(v))) + " DEG";
     case ModCtl::lfo_track:
-    case ModCtl::random_track: return mod_track_text(v);
+    case ModCtl::random_track:
+    case ModCtl::env_track:
+    case ModCtl::note_track: return mod_track_text(v);
     case ModCtl::random_division: return std::string(pick(grid_names, static_cast<int>(v)));
     case ModCtl::random_seed: return std::to_string(static_cast<int>(v));
     case ModCtl::random_smoothing:
-    case ModCtl::macro_smoothing: return ms_text(v);
-    case ModCtl::macro_value: return std::to_string(static_cast<int>(std::lround(v * 100.0f))) + "%";
+    case ModCtl::macro_smoothing:
+    case ModCtl::env_attack:
+    case ModCtl::env_decay:
+    case ModCtl::env_release:
+    case ModCtl::note_glide: return ms_text(v);
+    case ModCtl::macro_value:
+    case ModCtl::env_sustain:
+    case ModCtl::env_velocity: return std::to_string(static_cast<int>(std::lround(v * 100.0f))) + "%";
+    case ModCtl::note_low:
+    case ModCtl::note_high: {
+        const int n = static_cast<int>(std::lround(v));
+        return note_pitched(s) ? note_name(n) : std::to_string(n); // C3 = 60
+    }
     default: break;
     }
     const auto names = mod_ctl_choices(ctl);
@@ -998,7 +1163,7 @@ std::optional<ModulatorsDemo> parse_modulators_demo(std::string_view name)
     ModulatorsDemo d;
     d.name = std::string(name);
     // The editor (issue #121): the bank with a type selected.
-    const bool editor = name == "lfo" || name == "random" || name == "macro" || name == "env";
+    const bool editor = name == "lfo" || name == "random" || name == "macro" || name == "env" || name == "note";
     const bool bank = editor || name == "bank" || name == "page2" || name == "full" || name == "off";
     if (!bank && name != "empty") {
         return std::nullopt;
@@ -1033,7 +1198,9 @@ std::optional<ModulatorsDemo> parse_modulators_demo(std::string_view name)
     } else if (name == "random") {
         d.selected = 6; // M7: 1/16, SEED 42
     } else if (name == "env") {
-        d.selected = 2; // M3: ENV (its controls are #122)
+        d.selected = 2; // M3: ENV, ADSR on NOTE T01
+    } else if (name == "note") {
+        d.selected = 5; // M6: NOTE, PITCH C1-C5, SEL, FALL (issue #122)
     }
     d.page = d.selected / mods::page_size;
     d.outputs = bank;

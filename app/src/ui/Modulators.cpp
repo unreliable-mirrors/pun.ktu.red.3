@@ -403,11 +403,15 @@ void ModulatorsComponent::apply_layout()
 void ModulatorsComponent::place_editor()
 {
     const bool shown = editor_shown();
-    const auto& E = layout_.ed;
     const auto m = ui_.selected();
     const auto& s = selected_settings();
     const bool typed = s.type != ModType::none;
     const bool controls = ui::mod_type_has_controls(s.type);
+    // The type's columns (ENV: 5, issue #122).
+    if (layout_.ed.columns != ui::mod_type_columns(s.type) && shown) {
+        layout_.ed = ui::layout_mod_editor(layout_.editor, height_, ui::mod_type_columns(s.type));
+    }
+    const auto& E = layout_.ed;
     // The parts in the editor's box (its own coordinates).
     place(editor_, layout_.editor, shown);
     const auto place_ed = [&](juce::Component& c, const ui::Rect& r, bool visible) {
@@ -435,10 +439,12 @@ void ModulatorsComponent::place_editor()
         }
     }
     if (shown && controls) {
-        const auto row = [&](std::span<const ui::ModCtl> ctls, const auto& rects, bool knob_row) {
+        // Each row's controls in its places: choice tiles or tile knobs (ENV's
+        // Track is a knob in the top row).
+        const auto row = [&](std::span<const ui::ModCtl> ctls, const auto& rects) {
             for (std::size_t i = 0; i < ctls.size() && i < rects.size(); ++i) {
                 const auto c = static_cast<std::size_t>(ctls[i]);
-                if (knob_row) {
+                if (knobs_[c] != nullptr) {
                     place_ed(*knobs_[c], rects[i], true);
                     knobs_[c]->set_knob_action(ui::mod_action_name({ui::ModAction::Kind::ctl, m, ctls[i]})); // issue #131
                 } else {
@@ -446,8 +452,9 @@ void ModulatorsComponent::place_editor()
                 }
             }
         };
-        row(ui::mod_type_choices(s.type), E.choice, false);
-        row(ui::mod_type_knobs(s.type), E.knob, true);
+        const auto rows = ui::mod_type_rows(s.type);
+        row(rows.top, E.choice);
+        row(rows.bottom, E.knob);
     }
     refresh_editor(true);
     build_hits();
@@ -907,7 +914,7 @@ void ModulatorsComponent::paint_part(juce::Graphics& g, const ModPart& part) con
     }
     case Kind::scope: paint_scope(g, part); break;
     case Kind::ed_note: {
-        // ENV and NOTE (#122), STEP (#123), or an empty slot.
+        // STEP (#123), or an empty slot.
         theme::draw_frame(g, r, dimv);
         const auto m = ui_.selected();
         const auto& s = v.settings[m];
