@@ -68,8 +68,8 @@ public:
     // A learned control (a "shape_..." app action): a knob or a handle
     // follows a CC, the rest act on the press.
     void perform(const engine::AppAction& action);
-    // LOAD INTO B: the frame shows RECENT SOUNDS for B.
-    std::function<void()> on_load_into_b;
+    // LOAD INTO A / B: the frame shows RECENT SOUNDS for that sound.
+    std::function<void(engine::SoundSlot into)> on_load_into;
     [[nodiscard]] ShapeControls& controls() noexcept { return *controls_; }
     // An edited zone: shown at once, published at the next tick.
     void edit_zone(const engine::SamplerZone& zone);

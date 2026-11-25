@@ -346,6 +346,8 @@ bool ViewModel::press_keep(std::size_t track, std::uint32_t bars, engine::SoundS
     if (track >= max_tracks || track >= engine_.track_count() || !engine::is_take_length(bars)) {
         return false;
     }
+    // The KEEP tile SHAPE lights while armed: A's or B's (issue #102).
+    state_.tracks[track].take_keep_into = into == engine::SoundSlot::b ? 1 : 0;
     return send_(engine::Command::make_stop_take(static_cast<std::uint32_t>(track), 0,
                                                  static_cast<std::uint8_t>(into), static_cast<std::uint8_t>(bars)));
 }

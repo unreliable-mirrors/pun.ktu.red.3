@@ -246,18 +246,22 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
     sound_in_.set_learn(&top_bar_.learn());
     sound_in_.on_load = [this] { latch_context(); };
     recent_.set_learn(&top_bar_.learn());
-    // A pick loads into the selected track; after LOAD INTO B, into its B.
+    // A pick loads into the selected track; after LOAD INTO A / B, into that
+    // sound, the rest of its zone kept (issue #102).
     recent_.on_pick = [this](std::size_t row) {
-        const auto into = load_into_b_ ? engine::SoundSlot::b : engine::SoundSlot::a;
-        end_load_into_b();
-        load_recent(row, model_.state().selected, into);
+        const bool zone = load_into_.has_value();
+        const auto into = zone ? load_into_slot_ : engine::SoundSlot::a;
+        end_load_into();
+        load_recent(row, model_.state().selected, into, zone);
     };
     recent_.on_open_file = [this] {
-        const auto into = load_into_b_ ? engine::SoundSlot::b : engine::SoundSlot::a;
-        end_load_into_b();
-        open_file(model_.state().selected, into);
+        const bool zone = load_into_.has_value();
+        const auto into = zone ? load_into_slot_ : engine::SoundSlot::a;
+        end_load_into();
+        open_file(model_.state().selected, into, zone);
     };
-    sound_in_.shape().on_load_into_b = [this] { start_load_into_b(); };
+    sound_in_.shape().on_load_into = [this](engine::SoundSlot into) { start_load_into(into); };
+    sound_in_.on_message = [this](const std::string& text) { post_message(juce::String(text), ui::MessageKind::failure); };
     // The MIDI FX row (issue #84): MIDI learn is the bar's session; an effect's
     // detail takes its 160 px from SOUND, so the frame lays out again.
     midi_fx_row_.set_learn(&top_bar_.learn());
@@ -1079,15 +1083,15 @@ void FrameComponent::update_blocks(std::uint32_t dirty, double now)
 
     // CONTEXT on an empty track is RECENT SOUNDS (0048, issue #81): the list
     // in place of the placeholder.
-    // LOAD INTO B (issue #83): also on a track with a sound, for its B.
-    if (load_into_b_ && *load_into_b_ != model_.state().selected) {
-        end_load_into_b(); // another track: LOAD INTO B is over
+    // LOAD INTO A / B (issue #83, #102): also on a track with a sound.
+    if (load_into_ && *load_into_ != model_.state().selected) {
+        end_load_into(); // another track: LOAD INTO is over
     }
     const bool recent = !options_.fullscreen && switcher_.shown() == ui::Tab::context &&
-                        situation_.view == ui::View::instrument && (!situation_.has_sound || load_into_b_);
+                        situation_.view == ui::View::instrument && (!situation_.has_sound || load_into_);
     // On a track with a sound CONTEXT is the CLIP BAR (0048, 0056; issue #85).
     const bool clip = !options_.fullscreen && switcher_.shown() == ui::Tab::context &&
-                      situation_.view == ui::View::instrument && situation_.has_sound && !load_into_b_;
+                      situation_.view == ui::View::instrument && situation_.has_sound && !load_into_;
     // F2 is TRACK FX (0060; issue #86), in both views.
     const bool fx = !options_.fullscreen && switcher_.shown() == ui::Tab::track_fx;
     // F4 is MASTER (0066; issue #87), in both views.
@@ -1383,35 +1387,38 @@ void FrameComponent::sound_action(const ui::SoundAction& action, bool pressed)
     }
 }
 
-void FrameComponent::load_recent(std::size_t row, std::size_t track, engine::SoundSlot into)
+void FrameComponent::load_recent(std::size_t row, std::size_t track, engine::SoundSlot into, bool keep_zone)
 {
     if (row < recent_entries_.size()) {
-        (void)loader_.load_recent(recent_entries_[row], track, now_ms(), into);
+        (void)loader_.load_recent(recent_entries_[row], track, now_ms(), into, keep_zone);
     }
 }
 
-void FrameComponent::load_file(const juce::File& file, std::size_t track, engine::SoundSlot into)
+void FrameComponent::load_file(const juce::File& file, std::size_t track, engine::SoundSlot into, bool keep_zone)
 {
-    (void)loader_.load_file(std::filesystem::path(file.getFullPathName().toWideCharPointer()), track, now_ms(), into);
+    (void)loader_.load_file(std::filesystem::path(file.getFullPathName().toWideCharPointer()), track, now_ms(), into,
+                            keep_zone);
 }
 
-void FrameComponent::start_load_into_b()
+void FrameComponent::start_load_into(engine::SoundSlot into)
 {
-    // LOAD INTO B (0025): RECENT SOUNDS in CONTEXT, its next pick into B.
-    load_into_b_ = model_.state().selected;
-    recent_.set_note("LOAD INTO B: TAP A SOUND");
+    // LOAD INTO A / B (0025, 0127): RECENT SOUNDS in CONTEXT, its next pick
+    // into that sound.
+    load_into_ = model_.state().selected;
+    load_into_slot_ = into;
+    recent_.set_note(into == engine::SoundSlot::b ? "LOAD INTO B: TAP A SOUND" : "LOAD INTO A: TAP A SOUND");
     latch_context();
 }
 
-void FrameComponent::end_load_into_b()
+void FrameComponent::end_load_into()
 {
-    if (load_into_b_) {
-        load_into_b_.reset();
+    if (load_into_) {
+        load_into_.reset();
         recent_.set_note({});
     }
 }
 
-void FrameComponent::open_file(std::size_t track, engine::SoundSlot into)
+void FrameComponent::open_file(std::size_t track, engine::SoundSlot into, bool keep_zone)
 {
     if (recent_sounds_ == nullptr) {
         return;
@@ -1421,13 +1428,14 @@ void FrameComponent::open_file(std::size_t track, engine::SoundSlot into)
                                                    juce::File::getSpecialLocation(juce::File::userMusicDirectory),
                                                    "*.wav;*.wave;*.bwf;*.aif;*.aiff;*.aifc;*.flac");
     chooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-                          [safe = juce::Component::SafePointer<FrameComponent>(this), track, into](const juce::FileChooser& c) {
+                          [safe = juce::Component::SafePointer<FrameComponent>(this), track, into,
+                           keep_zone](const juce::FileChooser& c) {
                               if (safe == nullptr) {
                                   return;
                               }
                               const juce::File file = c.getResult();
                               if (file != juce::File()) {
-                                  safe->load_file(file, track, into);
+                                  safe->load_file(file, track, into, keep_zone);
                               }
                               safe->grabKeyboardFocus(); // the instrument keys again
                           });

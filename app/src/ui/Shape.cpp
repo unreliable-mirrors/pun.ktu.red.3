@@ -69,9 +69,9 @@ ShapeComponent::ShapeComponent(ui::ViewModel& model)
 {
     setOpaque(true);
     controls_->on_edit = [this](const engine::SamplerZone& zone) { edit_zone(zone); };
-    controls_->on_load_into_b = [this] {
-        if (on_load_into_b) {
-            on_load_into_b();
+    controls_->on_load_into = [this](engine::SoundSlot into) {
+        if (on_load_into) {
+            on_load_into(into);
         }
     };
     addAndMakeVisible(*controls_);

@@ -33,6 +33,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace pun::ui {
@@ -128,6 +129,10 @@ public:
     // while its new sound is loading, analysed and LOADED; else SHAPE.
     [[nodiscard]] bool shows_sound_in(const ViewState& state, std::size_t track) const noexcept;
 
+    // Issue #102: messages for the top bar's slot since the last call (a
+    // take that kept nothing on a track with a sound, where SHAPE shows).
+    [[nodiscard]] std::vector<std::string> take_messages() { return std::exchange(messages_, {}); }
+
     // Debug (--demo-sound-in): puts a track in a phase and holds it there
     // (the timed steps, ANALYZING... to LOADED to SHAPE, wait).)
     void force(std::size_t track, SoundInPhase phase, LoadInfo info, std::string error, double now_ms);
@@ -138,8 +143,14 @@ private:
     std::array<SoundInTrack, max_tracks> tracks_{};
     std::array<std::uint32_t, max_tracks> kept_seen_{};
     std::array<std::uint32_t, max_tracks> nothing_seen_{};
+    std::vector<std::string> messages_;
     bool primed_ = false;
 };
+
+// Issue #102 (ADR 0127): a REC / KEEP from SHAPE that kept nothing, for the
+// message slot: "NOTHING TO KEEP: NO SOURCE" (the track listens to nothing)
+// or "NOTHING TO KEEP: SILENCE".
+[[nodiscard]] std::string shape_nothing_to_keep_text(const TrackView& track);
 
 // ---------------------------------------------------------------------------
 // Text

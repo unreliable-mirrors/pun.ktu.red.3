@@ -316,6 +316,11 @@ void SoundInComponent::tick(std::uint32_t dirty, double now)
         beat_ms_ = now;
     }
     (void)sound_in_.update(s, now);
+    for (const auto& text : sound_in_.take_messages()) {
+        if (on_message) {
+            on_message(text);
+        }
+    }
     const bool showing = sound_in_.shows_sound_in(s, track());
     if (showing != showing_sound_in_) {
         showing_sound_in_ = showing;

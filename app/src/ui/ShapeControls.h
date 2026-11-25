@@ -8,7 +8,8 @@
 // - Zone edits (TIME, direction, loop, envelope, tape, filter, A/B) go to
 //   `on_edit` (ShapeComponent publishes them once per frame, as a drag).
 // - ROOT goes to the engine's root by hand through the view model (Fine
-//   once per frame); REC / KEEP into B to the take (issue #98); LOAD INTO B to `on_load_into_b`.
+//   once per frame); REC / KEEP into A or B to the take (issue #98, #102);
+//   LOAD INTO A / B to `on_load_into`.
 // - MIDI learn: while learning, a tap picks a control (the children stop
 //   taking the mouse) and the tags show; knobs are value actions (a CC sets
 //   them, every move), the rest presses (perform()).
@@ -38,8 +39,8 @@ public:
 
     // An edited zone, to publish.
     std::function<void(const engine::SamplerZone& zone)> on_edit;
-    // LOAD INTO B: the frame shows RECENT SOUNDS for B.
-    std::function<void()> on_load_into_b;
+    // LOAD INTO A / B: the frame shows RECENT SOUNDS for that sound.
+    std::function<void(engine::SoundSlot into)> on_load_into;
 
     void set_learn(ui::LearnSession* learn) noexcept { learn_ = learn; }
     void set_mapping(const engine::Mapping* mapping);

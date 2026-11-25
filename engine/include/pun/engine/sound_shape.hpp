@@ -85,6 +85,12 @@ struct ShapeReadout {
 // 1 is 1 exactly (a duration matching the trimmed length plays it as is).
 [[nodiscard]] ShapeReadout read_shape(const Sample& source, const SoundShape& shape) noexcept;
 
+// Any thread. `shape` with its time set in `mode`, playing as it does now:
+// the new mode's value is the current speed, seconds or bars (at the
+// shape's own tempo). A new sound A keeps the old A's time mode this way
+// (issue #102, ADR 0127).
+[[nodiscard]] SoundShape in_time_mode(const Sample& source, SoundShape shape, TimeMode mode) noexcept;
+
 // Off the audio thread (allocates, computes). Renders source frames
 // [shape.start, shape.end) at shape.speed through resample() into a new
 // sample at the source's rate (zero outside the trim). shape.frames frames.

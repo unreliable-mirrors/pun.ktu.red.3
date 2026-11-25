@@ -10,13 +10,14 @@
 //   ROOT), direction (FWD / REV / P-P, struck "P-P NEEDS LOOP" without the
 //   loop), the loop (on, X-Fade), the amp envelope (A, D, S, R), the tape
 //   (on, Length, Rewind, RESTART / RESUME, tape left per note), the filter
-//   (type, Cutoff, Reso, Env) and A/B (Balance, B offset, REC B, KEEP B 1 /
-//   2 / 4, LOAD INTO B; issue #98 replaced STOP INTO B).
+//   (type, Cutoff, Reso, Env), a new A (REC A, KEEP A 1 / 2 / 4, LOAD A;
+//   issue #102) and A/B (Balance, B offset, REC B, KEEP B 1 / 2 / 4,
+//   LOAD INTO B; issue #98 replaced STOP INTO B).
 // - shape_ctl_states(): what each control shows for a zone and the keys of
 //   its sounds; set_shape_*(): the zone with one control changed (what the
 //   app publishes through ViewModel::publish_zone). ROOT goes to the
-//   engine's root by hand (ViewModel::nudge_root...), REC / KEEP into B and
-//   LOAD INTO B to the take and the loader: the app does those.
+//   engine's root by hand (ViewModel::nudge_root...), REC / KEEP into A or
+//   B and LOAD A / LOAD INTO B to the take and the loader: the app does those.
 // - layout_shape_controls(): sections flowing into rows of 44 px targets
 //   (label line + 44 px); pages with a page button when the rows needed do
 //   not fit (1280 with A/B: one row).
@@ -67,6 +68,13 @@ enum class ShapeCtl : std::uint8_t {
     cutoff,
     reso,
     filter_env,
+    // Issue #102 (ADR 0127): a new sound A, as B's below: REC, KEEP 1 / 2 /
+    // 4, LOAD A (80 px). The rest of the zone stays.
+    rec_into_a,
+    keep_into_a_1,
+    keep_into_a_2,
+    keep_into_a_4,
+    load_into_a,
     balance,      // slider: A/B
     b_offset,     // tile: semitones
     rec_into_b,   // tap: REC into B (issue #98: a tap starts, a tap stops and keeps)
@@ -79,7 +87,9 @@ enum class ShapeCtl : std::uint8_t {
 inline constexpr std::size_t shape_ctl_count = static_cast<std::size_t>(ShapeCtl::count);
 
 enum class CtlKind : std::uint8_t { choice, tile, slider, on, tap, display };
-enum class CtlSection : std::uint8_t { time, root, play, env, tape, filter, ab, count };
+// new_a (issue #102): REC A, KEEP A, LOAD A, after the envelope: the rows
+// flow in this order, so it keeps 1280 at four rows (two pages of two).
+enum class CtlSection : std::uint8_t { time, root, play, env, new_a, tape, filter, ab, count };
 
 struct ShapeCtlSpec {
     ShapeCtl id = ShapeCtl::sound;
@@ -103,12 +113,15 @@ struct ShapeCtlContext {
     double tempo_bpm = 120.0;                        // the song's, now: a duration in BARS is set at it
     std::uint32_t beats_per_bar = 4;
     bool fine = false;                               // SHIFT: BARS in halves
-    // Issue #98: the track's takes, for REC / KEEP into B. A REC take running
-    // (into either sound: the tile stops it) and its seconds; the KEEP armed
-    // (its bars, 0: none); which KEEP lengths fit the 30 s at the tempo.
+    // Issue #98: the track's takes, for REC / KEEP into A and B. A REC take
+    // running (into either sound: both REC tiles stop it), the sound it goes
+    // into and its seconds; the KEEP armed (its bars, 0: none) and the sound
+    // its last press was for; which KEEP lengths fit the 30 s at the tempo.
     bool recording = false;
+    engine::SoundSlot rec_into = engine::SoundSlot::b;
     double rec_seconds = 0.0;
     std::uint32_t keep_armed_bars = 0;
+    engine::SoundSlot keep_into = engine::SoundSlot::b;
     std::array<bool, 3> keep_fits{true, true, true};
 };
 

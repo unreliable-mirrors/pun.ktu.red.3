@@ -295,3 +295,104 @@ TEST_CASE("shape ui: the controls drive the engine through a real window; MIDI l
     CHECK_FALSE(shape.hasKeyboardFocus(true));
     window.removeFromDesktop();
 }
+
+TEST_CASE("shape ui: REC A, KEEP A and LOAD A drive the take into A through a real window (issue #102)",
+          "[ui][shape][desktop]")
+{
+    using pun::ui::ShapeCtl;
+    juce::ScopedJuceInitialiser_GUI juce_init;
+    constexpr double rate = 48000.0;
+    pun::engine::Engine engine;
+    engine.prepare(rate, 512);
+    pun::ui::ViewModel model(engine, [&](const pun::engine::Command& c) { return engine.push_command(c); });
+    std::vector<float> v(96000);
+    for (std::size_t i = 0; i < v.size(); ++i) {
+        v[i] = static_cast<float>(0.8 * std::sin(2.0 * 3.14159265358979 * 100.0 * static_cast<double>(i) / rate));
+    }
+    pun::engine::SamplerZone z;
+    z.source = pun::engine::Sample::make_mono(rate, v);
+    z.sample = z.source;
+    REQUIRE(model.publish_zone(0, z));
+
+    // The controls alone, 1440 wide (1920's column) in a 220 px window: all on one page.
+    juce::Component window;
+    pun::app::ShapeControls controls(model);
+    controls.setSize(1440, 220);
+    window.setSize(1440, 220);
+    window.addAndMakeVisible(controls);
+    window.addToDesktop(0);
+    window.setVisible(true);
+    auto* peer = window.getPeer();
+    REQUIRE(peer != nullptr);
+    std::vector<pun::engine::SoundSlot> loads;
+    controls.on_load_into = [&](pun::engine::SoundSlot into) { loads.push_back(into); };
+
+    double now = 0.0;
+    std::vector<float> l(512), r(512);
+    const auto frame = [&] {
+        float* out[] = {l.data(), r.data()};
+        engine.render(out, 2, 512); // the commands reach the audio side
+        now += 20.0;
+        (void)model.update(now);
+        controls.update(*model.track_zone(0), true, 0, {});
+    };
+    frame();
+    REQUIRE(controls.pages() == 1);
+    juce::int64 time = juce::Time::currentTimeMillis();
+    const auto tap = [&](ShapeCtl c) {
+        auto* control = controls.control(c);
+        REQUIRE(control != nullptr);
+        REQUIRE(control->isShowing());
+        CHECK_FALSE(control->getWantsKeyboardFocus());
+        const auto at = window.getLocalPoint(control, control->getLocalBounds().getCentre()).toFloat();
+        for (const bool down : {true, false}) {
+            time += 20;
+            peer->handleMouseEvent(juce::MouseInputSource::InputSourceType::mouse, at,
+                                   down ? juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier)
+                                        : juce::ModifierKeys(),
+                                   juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation,
+                                   time);
+        }
+        frame();
+        frame();
+    };
+    const auto state = [&](ShapeCtl c) { return controls.states()[static_cast<std::size_t>(c)]; };
+
+    // REC A: a take into A runs; its tile is lit, B's reads STOP.
+    tap(ShapeCtl::rec_into_a);
+    CHECK(model.state().tracks[0].take_recording);
+    CHECK(model.state().tracks[0].take_rec_into == 0);
+    CHECK(state(ShapeCtl::rec_into_a).active);
+    CHECK(state(ShapeCtl::rec_into_a).text.rfind("STOP ", 0) == 0);
+    CHECK(state(ShapeCtl::rec_into_b).text == "STOP");
+    // Again: it stops; no source here, so nothing is kept and A stays.
+    const auto takes_nothing = model.state().tracks[0].takes_nothing;
+    tap(ShapeCtl::rec_into_a);
+    CHECK_FALSE(model.state().tracks[0].take_recording);
+    CHECK(model.state().tracks[0].takes_nothing == takes_nothing + 1);
+    CHECK(engine.track_zone(0)->source == z.source);
+    CHECK(state(ShapeCtl::rec_into_a).text == "REC");
+
+    // KEEP A 2: armed for A, the A tile lit, not B's.
+    tap(ShapeCtl::keep_into_a_2);
+    CHECK(model.state().tracks[0].take_armed);
+    CHECK(model.state().tracks[0].take_keep_into == 0);
+    CHECK(state(ShapeCtl::keep_into_a_2).active);
+    CHECK_FALSE(state(ShapeCtl::keep_into_b_2).active);
+
+    // LOAD A: the frame is asked for RECENT SOUNDS into A.
+    tap(ShapeCtl::load_into_a);
+    REQUIRE(loads.size() == 1);
+    CHECK(loads[0] == pun::engine::SoundSlot::a);
+
+    // MIDI learn: a tap picks the control.
+    pun::ui::LearnSession learn;
+    controls.set_learn(&learn);
+    learn.start();
+    frame();
+    tap(ShapeCtl::keep_into_a_4);
+    CHECK(learn.target() == "shape_keep_into_a_4");
+    learn.stop();
+    CHECK_FALSE(controls.hasKeyboardFocus(true));
+    window.removeFromDesktop();
+}

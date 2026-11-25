@@ -62,6 +62,9 @@ struct TrackView {
     bool take_armed = false;
     std::uint32_t take_beats_left = 0;
     std::uint32_t take_bars = 0;
+    // Issue #102: the sound the last KEEP press was for (0 A, 1 B; set by
+    // ViewModel::press_keep): SHAPE lights KEEP A or KEEP B while armed.
+    std::uint8_t take_keep_into = 0;
     std::uint32_t takes_kept = 0;       // counts kept takes (a sound loaded)
     // Issue #98 (ADR 0121): a REC take running since take_rec_start (engine
     // sample time), into A or B; whether the last one was stopped by the take
@@ -72,6 +75,9 @@ struct TrackView {
     bool take_rec_capped = false;
     std::uint32_t takes_capped = 0;     // REC takes the limit stopped, so far
     std::uint32_t last_take_frames = 0;
+    // Issue #102 (ADR 0127): the last kept take came over a sound the track
+    // already had (REC / KEEP A or B from SHAPE): SHAPE stays, no ANALYZING...
+    bool last_take_over_sound = false;
     // The key of sound A (0025).
     std::uint8_t root_note = 60;
     engine::RootOrigin root_origin = engine::RootOrigin::given;

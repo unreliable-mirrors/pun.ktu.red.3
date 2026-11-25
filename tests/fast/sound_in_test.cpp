@@ -14,6 +14,7 @@
 #include "support/wav_file.hpp"
 
 #include <pun/engine/engine.hpp>
+#include <pun/engine/sound_shape.hpp>
 #include <pun/platform/recent_sounds.hpp>
 #include <pun/platform/take_library.hpp>
 #include <pun/ui/shape_controls.hpp>
@@ -783,4 +784,73 @@ TEST_CASE("sound in: a file, a broken file and a RECENT SOUNDS pick load end to 
     REQUIRE(pun::test::pump_messages_until([&] { return si.track(4).phase == SoundInPhase::analyzing; },
                                            std::chrono::seconds(5)));
     CHECK(si.track(4).error.empty());
+
+    // LOAD A from SHAPE (issue #102): into track 1's A over its sound; the
+    // rest of the zone and A's time mode stay, SOUND IN does not show.
+    {
+        auto z = *engine.track_zone(1);
+        z.amp.attack_seconds = 0.25;
+        z.direction = pun::engine::PlayDirection::reverse;
+        z.shape = pun::engine::in_time_mode(*z.source, z.shape, pun::engine::TimeMode::speed);
+        z.shape.speed = 1.5;
+        REQUIRE(model.publish_zone(1, z));
+    }
+    const auto old_a = engine.track_zone(1)->source;
+    messages.clear();
+    frame(5000.0);
+    const auto phase = si.track(1).phase;
+    REQUIRE(loader.load_file(file, 1, ms, pun::engine::SoundSlot::a, true));
+    CHECK(si.track(1).phase == phase); // no LOADING
+    REQUIRE(messages.size() == 1);
+    CHECK(messages[0] == "LOADING BREAKS.WAV INTO A");
+    (void)recent.process();
+    REQUIRE(pun::test::pump_messages_until([&] { return engine.track_zone(1)->source != old_a; },
+                                           std::chrono::seconds(5)));
+    const auto za = *engine.track_zone(1);
+    CHECK(za.amp.attack_seconds == 0.25);
+    CHECK(za.direction == pun::engine::PlayDirection::reverse);
+    CHECK(za.shape.mode == pun::engine::TimeMode::speed);
+    CHECK(za.shape.speed == 1.0);
+    CHECK(za.shape.start == 0);
+    CHECK(za.shape.end < 0);
+    REQUIRE(messages.size() == 2);
+    CHECK(messages[1] == "breaks.wav LOADED INTO A"); // the sound's name, as LOAD INTO B
+    frame(5000.0); // past LOADED of the earlier load
+    CHECK_FALSE(si.shows_sound_in(model.state(), 1));
+}
+
+TEST_CASE("sound in: a take over a sound from SHAPE stays in SHAPE; NOTHING TO KEEP goes to the message slot (#102)",
+          "[ui][sound-in]")
+{
+    ViewState s;
+    SoundIn si;
+    (void)si.update(s, 0.0);
+    s.tracks[0].has_sound = true; // SHAPE shows
+    // KEEP A over the sound: kept, no ANALYZING..., SHAPE stays.
+    (void)fold_event(s, Event::make_take(0, TakeResult::kept, 1, 96000, 0));
+    CHECK(s.tracks[0].last_take_over_sound);
+    (void)si.update(s, 10.0);
+    CHECK(si.track(0).phase == SoundInPhase::listening);
+    CHECK_FALSE(si.shows_sound_in(s, 0));
+    CHECK(si.take_messages().empty());
+    // No source: NOTHING TO KEEP in the message slot, once.
+    (void)fold_event(s, Event::make_take(0, TakeResult::nothing_to_keep, 1, 0, 0));
+    (void)si.update(s, 20.0);
+    CHECK_FALSE(si.shows_sound_in(s, 0));
+    auto m = si.take_messages();
+    REQUIRE(m.size() == 1);
+    CHECK(m[0] == "NOTHING TO KEEP: NO SOURCE");
+    CHECK(si.take_messages().empty());
+    // With a source: silence.
+    s.tracks[0].source = TrackSource::stereo(0);
+    (void)fold_event(s, Event::make_take(0, TakeResult::nothing_to_keep, 1, 0, 0));
+    (void)si.update(s, 30.0);
+    m = si.take_messages();
+    REQUIRE(m.size() == 1);
+    CHECK(m[0] == "NOTHING TO KEEP: SILENCE");
+    // An empty track (SOUND IN shows): its first take still goes ANALYZING....
+    (void)fold_event(s, Event::make_take(1, TakeResult::kept, 1, 96000, 0));
+    CHECK_FALSE(s.tracks[1].last_take_over_sound);
+    (void)si.update(s, 40.0);
+    CHECK(si.track(1).phase == SoundInPhase::analyzing);
 }

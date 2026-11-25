@@ -66,6 +66,18 @@ ShapeReadout read_shape(const Sample& source, const SoundShape& shape) noexcept
     return r;
 }
 
+SoundShape in_time_mode(const Sample& source, SoundShape shape, TimeMode mode) noexcept
+{
+    const ShapeReadout r = read_shape(source, shape);
+    shape.mode = mode;
+    switch (mode) {
+    case TimeMode::speed: shape.speed = r.speed; break;
+    case TimeMode::bars: shape.bars = r.bars; break;
+    case TimeMode::seconds: shape.seconds = r.seconds; break;
+    }
+    return shape;
+}
+
 std::shared_ptr<const Sample> render_shape(const Sample& source, const ShapeReadout& shape, const SincTable& table)
 {
     const auto length = static_cast<std::size_t>(shape.end - shape.start);

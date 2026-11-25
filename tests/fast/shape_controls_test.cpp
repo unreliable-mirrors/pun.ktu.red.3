@@ -20,6 +20,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <cmath>
+#include <tuple>
 #include <vector>
 
 using Catch::Approx;
@@ -131,10 +132,11 @@ TEST_CASE("shape controls: 44 px targets at 1280 and 1920, A alone and A/B; page
             check_pages(shape.controls);
         }
     }
-    // 1920: everything on one page, two rows.
+    // 1920: everything on one page, three rows (two before REC A / KEEP A /
+    // LOAD A, issue #102).
     const auto big = pun::ui::layout_shape_controls(pun::ui::layout_shape(1440, 652, true).controls, 0);
     CHECK(big.pages == 1);
-    CHECK(big.rows == 2);
+    CHECK(big.rows == 3);
     CHECK(big.page_button.empty());
     // 1280 A alone: two rows a page; with A/B one row a page (the waves at 34 px).
     const auto a = pun::ui::layout_shape_controls(pun::ui::layout_shape(960, 372, false).controls, 0);
@@ -497,4 +499,90 @@ TEST_CASE("shape controls: end to end, the keys polled; ROOT by hand, Fine, SET 
     CHECK(engine.track_zone(0)->filter.type == pun::engine::FilterType::high_pass);
     CHECK(model.track_zone(0)->filter.type == pun::engine::FilterType::high_pass);
     CHECK_FALSE(model.track_zone(16).has_value());
+}
+
+TEST_CASE("shape controls: REC A, KEEP A 1 / 2 / 4 and LOAD A (issue #102): tiles, layout at 1280 and 1920, learn",
+          "[ui][shape]")
+{
+    SamplerZone z;
+    z.source = sine(96000, 220.0);
+    z.sample = z.source;
+
+    // Idle: REC, the lengths, LOAD A; B's beside them.
+    const auto idle = pun::ui::shape_ctl_states(z, {}, {});
+    CHECK(at(idle, ShapeCtl::rec_into_a).text == "REC");
+    CHECK_FALSE(at(idle, ShapeCtl::rec_into_a).active);
+    CHECK(at(idle, ShapeCtl::keep_into_a_1).text == "1");
+    CHECK(at(idle, ShapeCtl::keep_into_a_4).text == "4");
+    CHECK(at(idle, ShapeCtl::load_into_a).text == "LOAD A");
+    CHECK(at(idle, ShapeCtl::load_into_a).reason.empty());
+    CHECK(at(idle, ShapeCtl::load_into_b).text == "LOAD INTO B");
+
+    // A REC take into A: REC A lit with its seconds; REC B reads STOP (a tap
+    // stops it too) unlit. A KEEP armed from A lights A's length only.
+    pun::ui::ShapeCtlContext ctx;
+    ctx.recording = true;
+    ctx.rec_into = SoundSlot::a;
+    ctx.rec_seconds = 1.26;
+    ctx.keep_armed_bars = 4;
+    ctx.keep_into = SoundSlot::a;
+    ctx.keep_fits = {true, false, false};
+    const auto st = pun::ui::shape_ctl_states(z, {}, ctx);
+    CHECK(at(st, ShapeCtl::rec_into_a).active);
+    CHECK(at(st, ShapeCtl::rec_into_a).text == "STOP 1.2");
+    CHECK_FALSE(at(st, ShapeCtl::rec_into_b).active);
+    CHECK(at(st, ShapeCtl::rec_into_b).text == "STOP");
+    CHECK(at(st, ShapeCtl::keep_into_a_4).active);
+    CHECK_FALSE(at(st, ShapeCtl::keep_into_b_4).active);
+    CHECK(at(st, ShapeCtl::keep_into_a_2).reason == "TOO LONG");
+    CHECK(at(st, ShapeCtl::keep_into_b_2).reason == "TOO LONG");
+    CHECK(at(st, ShapeCtl::keep_into_a_1).reason.empty());
+
+    // No sound: unavailable.
+    CHECK(at(pun::ui::shape_ctl_states(SamplerZone{}, {}, {}), ShapeCtl::rec_into_a).reason == "NO SOUND");
+
+    // Learnable, as presses.
+    for (const auto* name : {"shape_rec_into_a", "shape_keep_into_a_1", "shape_keep_into_a_2", "shape_keep_into_a_4",
+                             "shape_load_into_a"}) {
+        INFO(name);
+        const auto a = pun::ui::parse_shape_action(name);
+        REQUIRE(a.has_value());
+        REQUIRE(a->ctl.has_value());
+        CHECK(pun::ui::shape_action_name(*a->ctl) == name);
+        CHECK_FALSE(pun::ui::is_shape_value_action(name));
+    }
+
+    // Layout: one section, REC (80), KEEP 44 x 3, LOAD A (80), in a row.
+    // 1280 A alone keeps its two rows a page and two pages (REC A after the
+    // envelope); 1920 shows all on one page in three rows (A's first in the
+    // second, A/B in the third).
+    for (const auto [w, h, b] : {std::tuple{960, 372, false}, std::tuple{1440, 652, true}}) {
+        const auto area = pun::ui::layout_shape(w, h, b).controls;
+        const auto l0 = pun::ui::layout_shape_controls(area, 0);
+        int page = -1;
+        for (int p = 0; p < l0.pages; ++p) {
+            if (pun::ui::layout_shape_controls(area, p).shown[static_cast<std::size_t>(ShapeCtl::rec_into_a)]) {
+                page = p;
+            }
+        }
+        REQUIRE(page >= 0);
+        const auto l = pun::ui::layout_shape_controls(area, page);
+        const auto r = [&](ShapeCtl c) { return l.rects[static_cast<std::size_t>(c)]; };
+        CHECK(r(ShapeCtl::rec_into_a).w == 80);
+        CHECK(r(ShapeCtl::keep_into_a_1).w == 44);
+        CHECK(r(ShapeCtl::load_into_a).w == 80);
+        CHECK(r(ShapeCtl::keep_into_a_1).y == r(ShapeCtl::rec_into_a).y);
+        CHECK(r(ShapeCtl::load_into_a).y == r(ShapeCtl::rec_into_a).y);
+        CHECK(r(ShapeCtl::keep_into_a_1).x > r(ShapeCtl::rec_into_a).x);
+        CHECK(r(ShapeCtl::load_into_a).x > r(ShapeCtl::keep_into_a_4).x);
+        if (w == 960) {
+            CHECK(l0.pages == 2);
+            CHECK(r(ShapeCtl::rec_into_a).y == r(ShapeCtl::release).y); // after the envelope
+        } else {
+            CHECK(l0.pages == 1);
+            CHECK(l0.rows == 3);
+            CHECK(r(ShapeCtl::rec_into_a).y == r(ShapeCtl::tape_on).y); // the second row, before the tape
+            CHECK(r(ShapeCtl::rec_into_b).y > r(ShapeCtl::rec_into_a).y);
+        }
+    }
 }

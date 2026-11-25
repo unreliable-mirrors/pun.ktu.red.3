@@ -157,13 +157,17 @@ public:
     [[nodiscard]] SoundInComponent& sound_in() noexcept { return sound_in_; }
     [[nodiscard]] RecentSoundsComponent& recent_sounds() noexcept { return recent_; }
     // Loads into an engine track (a drop, a pick, OPEN FILE...).
-    void load_file(const juce::File& file, std::size_t track, engine::SoundSlot into = engine::SoundSlot::a);
-    void load_recent(std::size_t row, std::size_t track, engine::SoundSlot into = engine::SoundSlot::a);
-    void open_file(std::size_t track, engine::SoundSlot into = engine::SoundSlot::a);
-    // LOAD INTO B (issue #83): RECENT SOUNDS shows in CONTEXT for the track
-    // whose B the next pick (or OPEN FILE...) fills; another track ends it.
-    void start_load_into_b();
-    void end_load_into_b();
+    // `keep_zone`: into A over the track's sound (LOAD INTO A, issue #102).
+    void load_file(const juce::File& file, std::size_t track, engine::SoundSlot into = engine::SoundSlot::a,
+                   bool keep_zone = false);
+    void load_recent(std::size_t row, std::size_t track, engine::SoundSlot into = engine::SoundSlot::a,
+                     bool keep_zone = false);
+    void open_file(std::size_t track, engine::SoundSlot into = engine::SoundSlot::a, bool keep_zone = false);
+    // LOAD INTO A / B (issue #83, #102): RECENT SOUNDS shows in CONTEXT for
+    // the track whose A or B the next pick (or OPEN FILE...) fills, the rest
+    // of its zone kept; another track ends it.
+    void start_load_into(engine::SoundSlot into);
+    void end_load_into();
     void post_message(const juce::String& text, ui::MessageKind kind);
     [[nodiscard]] TopBarComponent& top_bar() noexcept { return top_bar_; }
     [[nodiscard]] TracksRowComponent& tracks_row() noexcept { return tracks_row_; }
@@ -235,7 +239,8 @@ private:
     std::uint64_t recent_revision_ = ~0ull;
     std::unique_ptr<juce::FileChooser> chooser_;
     bool recent_shown_ = false;
-    std::optional<std::size_t> load_into_b_; // the track LOAD INTO B is for
+    std::optional<std::size_t> load_into_;                   // the track LOAD INTO A / B is for
+    engine::SoundSlot load_into_slot_ = engine::SoundSlot::b; // and the sound
     bool force_bottom_ = true;
     void apply_mapping(engine::Mapping mapping, const juce::String& done);
 

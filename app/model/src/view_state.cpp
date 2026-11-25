@@ -282,6 +282,7 @@ std::uint32_t fold_event(ViewState& state, const engine::Event& e) noexcept
         t->take_lost = r.result == engine::TakeResult::lost;
         if (r.result == engine::TakeResult::kept) {
             ++t->takes_kept;
+            t->last_take_over_sound = t->has_sound; // issue #102: SHAPE stays
             t->has_sound = true;
             if (r.sound == 0) {
                 t->key_events_at_take = t->key_events; // its ANALYZING... ends at a later key event

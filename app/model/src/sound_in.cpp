@@ -65,7 +65,15 @@ bool SoundIn::update(const ViewState& state, double now_ms)
         }
 
         // Take results (the take event disarms too).
-        if (v.takes_kept != kept_seen_[i]) {
+        if (v.takes_kept != kept_seen_[i] && v.last_take_over_sound && !holds_sound_in(t.phase)) {
+            // A new A or B over a sound while SHAPE shows (its REC / KEEP,
+            // issue #102, ADR 0127): SHAPE stays, no ANALYZING... screen change.
+            kept_seen_[i] = v.takes_kept;
+            ++t.serial; // a load still on its way is stale now
+            if (t.phase == SoundInPhase::nothing_to_keep) {
+                enter(t, SoundInPhase::listening, now_ms);
+            }
+        } else if (v.takes_kept != kept_seen_[i]) {
             kept_seen_[i] = v.takes_kept;
             ++t.serial; // a load still on its way is stale now
             t.load = LoadInfo{};
@@ -80,6 +88,10 @@ bool SoundIn::update(const ViewState& state, double now_ms)
         } else if (v.takes_nothing != nothing_seen_[i]) {
             nothing_seen_[i] = v.takes_nothing;
             enter(t, SoundInPhase::nothing_to_keep, now_ms);
+            if (v.has_sound) {
+                // SHAPE shows, not SOUND IN: the message slot says it (ADR 0127).
+                messages_.push_back(shape_nothing_to_keep_text(v));
+            }
         }
         if (v.take_lost && taking == SoundInPhase::listening && t.phase != SoundInPhase::take_lost &&
             !holds_sound_in(t.phase)) {
@@ -182,6 +194,11 @@ void SoundIn::force(std::size_t track, SoundInPhase phase, LoadInfo info, std::s
     t.error = std::move(error);
     t.key_at = 0xFFFFFFFFu;
     enter(t, phase, now_ms + 1.0e12); // held: no timed step moves it on
+}
+
+std::string shape_nothing_to_keep_text(const TrackView& track)
+{
+    return track.source.live() ? "NOTHING TO KEEP: SILENCE" : "NOTHING TO KEEP: NO SOURCE";
 }
 
 // ---------------------------------------------------------------------------

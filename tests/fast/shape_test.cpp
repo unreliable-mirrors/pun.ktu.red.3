@@ -198,17 +198,19 @@ TEST_CASE("shape: the layout at 1280 and 1920, A alone and A/B stacked", "[ui][s
     CHECK(ab.controls.bottom() <= 372);
 
     // 1920: the 1440 x 652 column; the wave stops growing at max_wave_h and
-    // every control fits on one page (two rows).
+    // every control fits on one page (three rows since REC A / KEEP A /
+    // LOAD A, issue #102; two before).
     const auto big = pun::ui::layout_shape(1440, 652, false);
     CHECK(big.strips[0].wave.h == max_wave_h - overview_h - overview_gap); // 212
-    CHECK(big.control_rows == 2);
-    CHECK(pun::ui::shape_control_rows(1440 - 2 * pad) == 2);
+    CHECK(big.control_rows == 3);
+    CHECK(pun::ui::shape_control_rows(1440 - 2 * pad) == 3);
     CHECK(big.controls.h > 200);
     const auto big_ab = pun::ui::layout_shape(1440, 652, true);
     CHECK(big_ab.strips[1].wave.h == big_ab.strips[0].wave.h);
     CHECK(big_ab.strips[0].wave.h > min_wave_h);
-    CHECK(big_ab.control_rows == 2);
-    CHECK(big_ab.controls.h >= shape_controls_height(2));
+    CHECK(big_ab.control_rows == 3);
+    CHECK(big_ab.controls.h >= shape_controls_height(3));
+    CHECK(big_ab.strips[0].wave.h >= 90); // 106 - the overview (140 with two rows)
 
     // A very short block: the controls give way, the waves keep 16 px.
     const auto tiny = pun::ui::layout_shape(960, 200, true);

@@ -80,6 +80,8 @@ public:
 
     // LOAD: the frame shows RECENT SOUNDS in CONTEXT.
     std::function<void()> on_load;
+    // A take from SHAPE that kept nothing (issue #102): the message slot.
+    std::function<void(const std::string& text)> on_message;
 
     void set_learn(ui::LearnSession* learn) noexcept
     {

@@ -39,6 +39,11 @@ constexpr std::array<ShapeCtlSpec, shape_ctl_count> specs{{
     {ShapeCtl::cutoff, CtlKind::tile, CtlSection::filter, 80, "Cutoff", "cutoff"},
     {ShapeCtl::reso, CtlKind::tile, CtlSection::filter, 64, "Reso", "reso"},
     {ShapeCtl::filter_env, CtlKind::tile, CtlSection::filter, 72, "Env", "filter_env"},
+    {ShapeCtl::rec_into_a, CtlKind::tap, CtlSection::new_a, 80, "Rec A", "rec_into_a"},
+    {ShapeCtl::keep_into_a_1, CtlKind::tap, CtlSection::new_a, 44, "Keep A", "keep_into_a_1"},
+    {ShapeCtl::keep_into_a_2, CtlKind::tap, CtlSection::new_a, 44, "", "keep_into_a_2"},
+    {ShapeCtl::keep_into_a_4, CtlKind::tap, CtlSection::new_a, 44, "", "keep_into_a_4"},
+    {ShapeCtl::load_into_a, CtlKind::tap, CtlSection::new_a, 80, "", "load_into_a"},
     {ShapeCtl::balance, CtlKind::slider, CtlSection::ab, 140, "A/B", "balance"},
     {ShapeCtl::b_offset, CtlKind::tile, CtlSection::ab, 72, "B Offset", "b_offset"},
     {ShapeCtl::rec_into_b, CtlKind::tap, CtlSection::ab, 80, "Rec B", "rec_into_b"},
@@ -343,27 +348,48 @@ ShapeCtlStates shape_ctl_states(const engine::SamplerZone& zone, const ShapeKeys
         set(ShapeCtl::balance).reason = "NO B";
         set(ShapeCtl::b_offset).reason = "NO B";
     }
-    // REC / KEEP into B (issue #98, ADR 0121), as SOUND IN's: REC starts and
-    // stops (a take running into A stops too); a KEEP arms, armed it keeps
-    // now; a length that doesn't fit the 30 s is crossed out.
-    set(ShapeCtl::rec_into_b).active = context.recording;
-    set(ShapeCtl::rec_into_b).text =
-        context.recording ? "STOP " + fmt("%.1f", std::floor(context.rec_seconds * 10.0 + 1e-6) / 10.0) : "REC";
-    constexpr std::array<std::pair<ShapeCtl, std::uint32_t>, 3> keeps{
-        {{ShapeCtl::keep_into_b_1, 1}, {ShapeCtl::keep_into_b_2, 2}, {ShapeCtl::keep_into_b_4, 4}}};
-    for (std::size_t i = 0; i < keeps.size(); ++i) {
-        auto& k = set(keeps[i].first);
-        k.text = std::to_string(keeps[i].second);
-        k.active = context.keep_armed_bars == keeps[i].second;
-        if (!context.keep_fits[i]) {
-            k.reason = "TOO LONG";
+    // REC / KEEP into A (issue #102, ADR 0127) and B (issue #98, ADR 0121),
+    // as SOUND IN's: REC starts and stops (a take running into the other
+    // sound stops too: that tile reads STOP, the take's own is lit with its
+    // seconds); a KEEP arms, armed it keeps now (the sound of its last press
+    // lit); a length that doesn't fit the 30 s is crossed out.
+    struct Takes {
+        SoundSlot slot;
+        ShapeCtl rec;
+        std::array<ShapeCtl, 3> keep;
+        ShapeCtl load;
+        const char* load_text;
+    };
+    const std::array<Takes, 2> takes{{
+        {SoundSlot::a, ShapeCtl::rec_into_a,
+         {ShapeCtl::keep_into_a_1, ShapeCtl::keep_into_a_2, ShapeCtl::keep_into_a_4}, ShapeCtl::load_into_a,
+         "LOAD A"},
+        {SoundSlot::b, ShapeCtl::rec_into_b,
+         {ShapeCtl::keep_into_b_1, ShapeCtl::keep_into_b_2, ShapeCtl::keep_into_b_4}, ShapeCtl::load_into_b,
+         "LOAD INTO B"},
+    }};
+    constexpr std::array<std::uint32_t, 3> keep_bars{1, 2, 4};
+    for (const auto& tk : takes) {
+        const bool own = context.rec_into == tk.slot;
+        set(tk.rec).active = context.recording && own;
+        set(tk.rec).text = !context.recording ? "REC"
+                           : own ? "STOP " + fmt("%.1f", std::floor(context.rec_seconds * 10.0 + 1e-6) / 10.0)
+                                 : "STOP";
+        for (std::size_t i = 0; i < keep_bars.size(); ++i) {
+            auto& k = set(tk.keep[i]);
+            k.text = std::to_string(keep_bars[i]);
+            k.active = context.keep_armed_bars == keep_bars[i] && context.keep_into == tk.slot;
+            if (!context.keep_fits[i]) {
+                k.reason = "TOO LONG";
+            }
         }
-    }
-    set(ShapeCtl::load_into_b).text = "LOAD INTO B";
-    if (!has_a(zone)) {
-        for (const auto c : {ShapeCtl::rec_into_b, ShapeCtl::keep_into_b_1, ShapeCtl::keep_into_b_2,
-                             ShapeCtl::keep_into_b_4, ShapeCtl::load_into_b}) {
-            set(c).reason = "NO SOUND";
+        set(tk.load).text = tk.load_text;
+        if (!has_a(zone)) {
+            set(tk.rec).reason = "NO SOUND";
+            for (const auto c : tk.keep) {
+                set(c).reason = "NO SOUND";
+            }
+            set(tk.load).reason = "NO SOUND";
         }
     }
     return st;

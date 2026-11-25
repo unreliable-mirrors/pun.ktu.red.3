@@ -46,23 +46,29 @@ public:
     // Message thread. False (nothing done) when not attached. Into B (issue
     // #83, LOAD INTO B): the sound becomes the track's B, the rest of its
     // zone (A included) as it was; SOUND IN does not show (the track has a
-    // sound), the message slot says it.
+    // sound), the message slot says it. Into A with `keep_zone` (issue #102,
+    // SHAPE's LOAD INTO A): the same for A over the track's sound; B, the
+    // envelope, the filter... stay, and the new A keeps the old A's time
+    // mode. Into A without it: a new sound for the track (SOUND IN).
     bool load_recent(const platform::RecentSound& entry, std::size_t track, double now_ms,
-                     engine::SoundSlot into = engine::SoundSlot::a);
+                     engine::SoundSlot into = engine::SoundSlot::a, bool keep_zone = false);
     bool load_file(const std::filesystem::path& path, std::size_t track, double now_ms,
-                   engine::SoundSlot into = engine::SoundSlot::a);
+                   engine::SoundSlot into = engine::SoundSlot::a, bool keep_zone = false);
 
     // Message thread: a load's result (from callAsync; tests may call it).
     void loaded(std::size_t track, std::uint32_t serial, const platform::LoadedSound& sound, double now_ms,
-                engine::SoundSlot into = engine::SoundSlot::a);
+                engine::SoundSlot into = engine::SoundSlot::a, bool keep_zone = false);
 
     // A failed load on a track that has a sound (its SHAPE shows, not the
     // red line): the top bar's message slot.
     std::function<void(const std::string& text, ui::MessageKind kind)> post_message;
 
 private:
-    [[nodiscard]] platform::RecentSounds::LoadDone deliver(std::size_t track, std::uint32_t serial, engine::SoundSlot into);
-    void loaded_into_b(std::size_t track, std::uint32_t serial, const platform::LoadedSound& sound);
+    [[nodiscard]] platform::RecentSounds::LoadDone deliver(std::size_t track, std::uint32_t serial, engine::SoundSlot into,
+                                                           bool keep_zone);
+    void loaded_into_zone(std::size_t track, std::uint32_t serial, const platform::LoadedSound& sound,
+                          engine::SoundSlot into);
+    static constexpr std::size_t slot_of(engine::SoundSlot s) noexcept { return s == engine::SoundSlot::b ? 1 : 0; }
 
     ui::ViewModel& model_;
     ui::SoundIn& sound_in_;
@@ -70,7 +76,8 @@ private:
     platform::TakeLibrary* library_ = nullptr;
     platform::RecentSounds* recent_ = nullptr;
     std::shared_ptr<SoundLoader*> self_; // callAsync's way back: null once destroyed
-    std::array<std::uint32_t, ui::max_tracks> b_serial_{}; // the newest load into each track's B
+    // The newest load into each track's A (over its sound) and B.
+    std::array<std::array<std::uint32_t, ui::max_tracks>, 2> zone_serial_{};
 };
 
 } // namespace pun::app

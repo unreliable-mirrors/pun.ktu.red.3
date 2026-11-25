@@ -491,6 +491,72 @@ TEST_CASE("A/B: STOP INTO B keeps the take into B and leaves A untouched", "[ab]
     CHECK(engine.playing_sound(SoundSlot::b) == b_take);
 }
 
+TEST_CASE("A/B: KEEP A and REC A over a sound replace A alone, the zone and A's time mode kept (ADR 0127)",
+          "[ab][take][engine]")
+{
+    EngineConfig config = pun::test::manual_pitch_cache();
+    config.sound_shaper.background = false;
+    config.key_analyzer.background = false;
+    config.take_copier_background = false;
+    Engine engine(config);
+    engine.prepare(rate, 512);
+    auto s = ab_snapshot(0.3f, -12);
+    // A with a source in SPEED (x1.5), a set-up zone around it.
+    s->zone.source = s->zone.sample;
+    s->zone.shape.mode = pun::engine::TimeMode::speed;
+    s->zone.shape.speed = 1.5;
+    s->zone.amp.attack_seconds = 0.25;
+    s->zone.filter.type = pun::engine::FilterType::low_pass;
+    s->zone.filter.cutoff_hz = 900.0;
+    s->zone.direction = PlayDirection::reverse;
+    s->zone.tape.on = true;
+    s->zone.loop = pun::engine::ZoneLoop{true, 100, 4000};
+    const auto b_sample = s->zone.b.sample;
+    engine.publish(std::move(s));
+    REQUIRE(engine.set_track_source(0, TrackSource::mono(0)));
+    ToneFeeder feed{engine};
+    feed.run_to(static_cast<std::int64_t>(2.5 * rate));
+    REQUIRE(engine.press_keep(0, 1, SoundSlot::a)); // KEEP A 1
+    feed.run_to(static_cast<std::int64_t>(4.0 * rate) + 1024);
+    const auto take = engine.last_take(0);
+    REQUIRE(take.result == TakeResult::kept);
+    CHECK(take.into == SoundSlot::a);
+    auto z = engine.track_zone(0);
+    REQUIRE(z.has_value());
+    CHECK(z->source == take.sound);
+    // The rest of the zone as it was; B untouched.
+    CHECK(z->amp.attack_seconds == 0.25);
+    CHECK(z->filter.type == pun::engine::FilterType::low_pass);
+    CHECK(z->filter.cutoff_hz == 900.0);
+    CHECK(z->direction == PlayDirection::reverse);
+    CHECK(z->tape.on);
+    CHECK(z->balance == 0.3f);
+    CHECK(z->b_offset_semitones == -12);
+    CHECK(z->b.sample == b_sample);
+    // The new A: SPEED kept, played as taken (x1); S..E the whole take; loop default.
+    CHECK(z->shape.mode == pun::engine::TimeMode::speed);
+    CHECK(z->shape.speed == 1.0);
+    CHECK(z->shape.start == 0);
+    CHECK(z->shape.end < 0);
+    CHECK_FALSE(z->loop.on);
+    CHECK(z->loop.end < 0);
+    CHECK(engine.key_status(SoundSlot::a).analyzing); // the root found again
+
+    // REC A: a tap starts, a tap stops and keeps, into A; B still as it was.
+    REQUIRE(engine.press_take_rec(0, SoundSlot::a));
+    feed.run_to(feed.now + 24000);
+    REQUIRE(engine.press_take_rec(0, SoundSlot::b)); // either REC stops it, into A
+    feed.run_to(feed.now + 2048);
+    REQUIRE(engine.last_take(0).result == TakeResult::kept);
+    CHECK(engine.last_take(0).into == SoundSlot::a);
+    z = engine.track_zone(0);
+    CHECK(z->source == engine.last_take(0).sound);
+    CHECK(z->shape.mode == pun::engine::TimeMode::speed);
+    CHECK(z->b.sample == b_sample);
+    CHECK(z->direction == PlayDirection::reverse);
+}
+
+
 TEST_CASE("A/B: note on/off, steals, balance, offset, loop, reverse and tape don't allocate or lock", "[ab][engine][realtime][rt-guard]")
 {
     if constexpr (pun::engine::audio_thread_guard_enabled) {

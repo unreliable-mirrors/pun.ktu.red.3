@@ -10,6 +10,7 @@
 // makes it the zone's sound.
 
 #include <pun/engine/engine.hpp>
+#include <pun/engine/sound_shape.hpp>
 
 #include <algorithm>
 #include <chrono>
@@ -517,6 +518,11 @@ bool Engine::try_copy_locked(const PendingTake& take)
         Instrument& in = instrument(m.track);
         SamplerZone zone = in.given.zone;
         // Its roots go to the sink while it is the sound's source (post_take_root_locked).
+        // A new A over a sound keeps the old A's time mode, playing the take
+        // as it was played (issue #102, ADR 0127); the rest of A is the take's.
+        if (into == SoundSlot::a && zone.source != nullptr && zone.shape.mode != kept.shape.mode) {
+            kept.shape = in_time_mode(*info.sound, kept.shape, zone.shape.mode);
+        }
         SoundState& s = in.sounds[index(into)];
         s.take_source = info.sound;
         s.take_source_id = info.id;
