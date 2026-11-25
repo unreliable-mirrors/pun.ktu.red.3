@@ -1089,6 +1089,16 @@ bool ViewModel::set_modulator_on(std::size_t modulator, bool on)
     return set_modulator(modulator, s);
 }
 
+bool ViewModel::set_modulator_setting(std::size_t modulator, std::size_t setting, float value)
+{
+    if (modulator >= engine::modulator_count ||
+        engine_.set_modulator_setting(modulator, setting, value) != engine::ModResult::ok) {
+        return false;
+    }
+    pending_dirty_ |= poll_bank();
+    return true;
+}
+
 bool ViewModel::assign_modulation(const engine::ModAssignment& assignment)
 {
     if (engine_.assign_modulation(assignment) != engine::ModResult::ok) {

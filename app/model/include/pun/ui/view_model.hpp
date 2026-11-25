@@ -327,6 +327,9 @@ public:
     [[nodiscard]] const ModulatorsView& modulators() const noexcept { return modulators_; }
     bool set_modulator(std::size_t modulator, const engine::ModulatorSettings& settings);
     bool set_modulator_on(std::size_t modulator, bool on);
+    // Issue #121 (the editor): one setting, by the type's enum (the engine
+    // clamps and rounds it to the type's range).
+    bool set_modulator_setting(std::size_t modulator, std::size_t setting, float value);
     bool clear_modulator(std::size_t modulator);
     // Adds an assignment (or changes its depth and polarity): the demo's
     // target counts; assign mode itself is #125.

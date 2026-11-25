@@ -12,19 +12,22 @@
 // - Heights: 64, a row of 16 mini tiles (number and type, the live bar, ASN
 //   with its count); 220, 8 tiles of 128 x 99 in 4 x 2, paged (M1-8, M9-16);
 //   400, all 16 in 4 x 4 (128 x 95). Left of the tiles a 56 px column (the
-//   bank's count, PAGE at 220, HEIGHT); right of them the editor's place
-//   (#121; a placeholder here).
+//   bank's count, PAGE at 220, HEIGHT); right of them the selected
+//   modulator's editor (issue #121; layout_mod_editor).
 // - Tile zones: the top left 44 px is ON, the top right 44 px ASN, the rest
 //   selects. A mini tile: its lower 20 px are ASN, the rest selects (and
 //   unfolds the row to 220). ASN's assign mode is #125: a tap on ASN selects
 //   the modulator for now.
 // - MIDI learn (absolute, by modulator: the bank is global, 0064): app
 //   actions "mod_m01_on", "mod_m01_select", "mod_m01_asn" .. "mod_m16_*",
-//   and "mod_page". Presses only (no value actions yet; #128 maps the rest).
+//   and "mod_page" (presses); the editor's controls "mod_m03_lfo_rate" ..
+//   (knobs: value actions and free-knob targets; choices: presses; #121).
+//   #128 maps the rest.
 //
 // Message thread only.
 
 #include <pun/engine/mod_matrix.hpp>
+#include <pun/ui/controls.hpp>
 #include <pun/ui/frame_layout.hpp>
 #include <pun/ui/view_model.hpp>
 
@@ -32,6 +35,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -97,7 +101,49 @@ inline constexpr int height_w = 56;   // 64: HEIGHT at the row's right end
 inline constexpr std::size_t page_size = 8;
 inline constexpr std::size_t pages = 2;
 inline constexpr int editor_min = 160; // narrower than this, no editor's place
+// The editor (issue #121).
+inline constexpr int ed_head_h = 44;    // the header row
+inline constexpr int ed_name_w = 56;    // the number
+inline constexpr int ed_clear_w = 88;   // the two-step CLEAR (bin; cross and check)
+inline constexpr int ed_gap = 8;
+inline constexpr int ed_type_gap = 4;
+inline constexpr int ed_type_min = 40;  // a type square's width
+inline constexpr int ed_type_max = 64;
+inline constexpr int ed_summary_min = 100; // the header's settings line, when it fits
+inline constexpr int ctl_cols = 4;      // the controls: up to 4 choices on top, 4 knobs below
+inline constexpr int ctl_w = 80;
+inline constexpr int ctl_min_w = 48;
+inline constexpr int ctl_gap = 6;
+inline constexpr int choice_h = 62;     // the label line (18) and a 44 px tile
+inline constexpr int controls_h = 160;  // the controls' block (and the scope beside it)
+inline constexpr int scope_min_w = 100;
+inline constexpr int scope_max_w = 360;
+inline constexpr int targets_min_w = 200; // the target list's place (#124) right of the controls
 } // namespace mods
+
+// The selected modulator's editor (issue #121; 0064: inline, the 0060
+// family) in the editor's place, block coordinates:
+// - the header: the number, the six type squares (LFO ENV NOTE RANDOM STEP
+//   MACRO; the current one filled), the key settings when they fit, and the
+//   two-step CLEAR at the right end;
+// - below it, left: the live scope (the output's trace); right of it the
+//   controls: the type's choices on top (choice tiles), its knobs below
+//   (tile knobs), 4 columns;
+// - the target list's place (#124): right of the controls when 200 px fit
+//   (1920), else below everything at 400 (1280); none at 1280 x 220.
+struct ModEditorLayout {
+    Rect area;
+    Rect name;
+    std::array<Rect, 6> types{}; // by mod_editor_types
+    Rect summary;                // empty when it doesn't fit
+    Rect clear;
+    Rect scope;
+    Rect controls;               // the controls' block (a placeholder for ENV / NOTE / STEP)
+    std::array<Rect, mods::ctl_cols> choice{}; // the top row, left to right
+    std::array<Rect, mods::ctl_cols> knob{};   // the row below
+    Rect targets;                // #124's place; may be empty
+};
+[[nodiscard]] ModEditorLayout layout_mod_editor(const Rect& editor, BottomHeight height);
 
 struct ModulatorsLayout {
     BottomHeight height = BottomHeight::normal;
@@ -109,6 +155,7 @@ struct ModulatorsLayout {
     Rect page;                // 220: M1-8 / M9-16
     Rect height_tile;
     Rect editor;              // 220 / 400: the selected modulator's editor (#121)
+    ModEditorLayout ed;       // its parts (empty without an editor)
 };
 // The tab in a `width` x `height` block (64, 220 or 400; block coordinates);
 // `page` 0 or 1 (220 only).
@@ -147,20 +194,107 @@ private:
 bool tap_modulator(ViewModel& model, ModulatorsUi& ui, std::size_t modulator, ModZone zone);
 
 // ---------------------------------------------------------------------------
+// The editor's controls (issue #121; 0136, 0137, 0140): LFO, RANDOM and
+// MACRO here; ENV and NOTE are #122, STEP's grid #123 (their editors show a
+// placeholder until then). Each control is one setting of the modulator's
+// type, written with set_modulator_setting.
+
+// The type squares, left to right.
+inline constexpr std::array<engine::ModType, 6> mod_editor_types{
+    engine::ModType::lfo,    engine::ModType::env,  engine::ModType::note,
+    engine::ModType::random, engine::ModType::step, engine::ModType::macro};
+
+enum class ModCtl : std::uint8_t {
+    lfo_shape,       // choice: SINE TRI SAW SQUARE S&H
+    lfo_rate_mode,   // choice: SYNC FREE
+    lfo_feel,        // choice: STRAIGHT TRIPLET DOTTED (synced only)
+    lfo_retrigger,   // choice: FREE NOTE SCENE
+    lfo_rate,        // knob: synced, 9 steps 1/32 .. 8 BARS; FREE, 0.01 .. 40 HZ (log)
+    lfo_phase,       // knob: 0 .. 360 DEG
+    lfo_track,       // knob: T01 .. T16, SEL (NOTE retrigger only)
+    random_trigger,  // choice: NOTE GRID
+    random_division, // knob: 5 steps 1/16 .. 1 BAR (GRID only)
+    random_seed,     // knob: 0 .. 9999
+    random_smoothing,// knob: 0 .. 5000 MS (log from 1 ms)
+    random_track,    // knob: T01 .. T16, SEL (NOTE only)
+    macro_value,     // knob: 0 .. 100%
+    macro_smoothing, // knob: 0 .. 10000 MS (log from 1 ms)
+    count
+};
+inline constexpr std::size_t mod_ctl_count = static_cast<std::size_t>(ModCtl::count);
+
+[[nodiscard]] engine::ModType mod_ctl_type(ModCtl ctl) noexcept;
+[[nodiscard]] bool mod_ctl_is_choice(ModCtl ctl) noexcept;
+// Its learn name's part: "lfo_shape", "random_seed", "macro_value".
+[[nodiscard]] std::string_view mod_ctl_key(ModCtl ctl) noexcept;
+// Its label line: "Shape", "Rate", "Seed", "Smooth".
+[[nodiscard]] std::string_view mod_ctl_label(ModCtl ctl) noexcept;
+// The type's controls in the editor's order: the choices (the top row) and
+// the knobs (the row below). Empty for ENV, NOTE, STEP (not built yet) and
+// none.
+[[nodiscard]] std::span<const ModCtl> mod_type_choices(engine::ModType type) noexcept;
+[[nodiscard]] std::span<const ModCtl> mod_type_knobs(engine::ModType type) noexcept;
+[[nodiscard]] bool mod_type_has_controls(engine::ModType type) noexcept;
+// The setting a control writes (LFO Rate: division when synced, free_hz in
+// FREE).
+[[nodiscard]] std::size_t mod_ctl_setting(ModCtl ctl, const engine::ModulatorSettings& s) noexcept;
+// Dimmed (40%) where the setting isn't heard: LFO Feel in FREE, LFO Track
+// unless NOTE retriggers it, RANDOM's division on NOTE, its Track on GRID.
+[[nodiscard]] bool mod_ctl_dim(ModCtl ctl, const engine::ModulatorSettings& s) noexcept;
+
+// Choices.
+[[nodiscard]] std::span<const std::string_view> mod_ctl_choices(ModCtl ctl) noexcept;
+[[nodiscard]] int mod_ctl_index(ModCtl ctl, const engine::ModulatorSettings& s) noexcept;
+
+// Knobs: the tile's range (in its own units: steps, Hz in 0..1 of the
+// engine's log scale, %, ms in 0..1 of the log scale), its value from the
+// settings, the setting a tile value writes, and its readout ("1/8T",
+// "2.50 HZ", "90 DEG", "T02", "SEL", "SEED 42" ...).
+[[nodiscard]] ValueSpec mod_ctl_spec(ModCtl ctl, const engine::ModulatorSettings& s);
+[[nodiscard]] float mod_ctl_value(ModCtl ctl, const engine::ModulatorSettings& s) noexcept;
+[[nodiscard]] float mod_ctl_setting_value(ModCtl ctl, const engine::ModulatorSettings& s, float value) noexcept;
+[[nodiscard]] std::string mod_ctl_text(ModCtl ctl, const engine::ModulatorSettings& s, float value);
+
+// Writes, through the view model's set_modulator_setting. False when the
+// modulator isn't of the control's type, or the engine refused.
+bool set_mod_ctl(ViewModel& model, std::size_t modulator, ModCtl ctl, float value); // a knob, tile units
+bool set_mod_choice(ViewModel& model, std::size_t modulator, ModCtl ctl, int index);
+bool press_mod_choice(ViewModel& model, std::size_t modulator, ModCtl ctl); // the next choice, wrapping
+// A type's settings when the type square is tapped: its defaults, ON kept.
+[[nodiscard]] engine::ModulatorSettings mod_type_settings(engine::ModType type, bool on);
+// The type square: set_modulator with mod_type_settings (the assignments
+// stay); the same type again changes nothing (false). An empty slot gets the
+// type, on.
+bool set_mod_type(ViewModel& model, std::size_t modulator, engine::ModType type);
+
+// ---------------------------------------------------------------------------
 // MIDI learn
 
 struct ModAction {
-    enum class Kind : std::uint8_t { on, select, asn, page };
+    enum class Kind : std::uint8_t { on, select, asn, page, ctl };
     Kind kind = Kind::select;
     std::size_t modulator = 0; // 0..15 (not for page)
+    ModCtl ctl = ModCtl::count; // ctl only
     friend bool operator==(const ModAction&, const ModAction&) = default;
 };
-// "mod_m01_on", "mod_m16_select", "mod_m03_asn", "mod_page".
+// "mod_m01_on", "mod_m16_select", "mod_m03_asn", "mod_page"; the editor's
+// controls by modulator (absolute, as the tiles): "mod_m03_lfo_rate",
+// "mod_m07_random_seed", "mod_m11_macro_value".
 [[nodiscard]] std::string mod_action_name(const ModAction& action);
 [[nodiscard]] std::optional<ModAction> parse_mod_action(std::string_view name);
+// A knob: a value action (a CC sets it on every move), and a free knob's
+// target. The choices are presses.
+[[nodiscard]] bool is_mod_value_action(std::string_view name);
 // A learned press, as a tap: ON toggles, select and ASN select (an empty slot
-// is not filled from MIDI), page turns. True when the engine took a change.
+// is not filled from MIDI), page turns, a choice moves to its next choice.
+// True when the engine took a change.
 bool perform_mod_action(ViewModel& model, ModulatorsUi& ui, const ModAction& action);
+// A learned knob (or a free knob) at `normal` (0..1 along the tile). False
+// when it isn't a knob or the modulator isn't of its type.
+bool perform_mod_value(ViewModel& model, const ModAction& action, float normal);
+// A knob's 0..1 now; none when the modulator isn't of its type (the free
+// knob's target is gone).
+[[nodiscard]] std::optional<float> mod_knob_normal(const ViewModel& model, const ModAction& action);
 
 // ---------------------------------------------------------------------------
 // Debug (--demo-modulators=<state>): a bank in the engine, outputs drawn
@@ -175,7 +309,9 @@ struct ModulatorsDemo {
     bool outputs = true; // the overlay's outputs
 };
 // bank (two of each type, some off, target counts), empty, page2 (bank, M11
-// selected on page 2), full (all 16 typed), off (bank, all switched off).
+// selected on page 2), full (all 16 typed), off (bank, all switched off);
+// the editor (issue #121) on the bank with a type selected: lfo (M2), random
+// (M7), macro (M11), env (M3: its controls come next).
 [[nodiscard]] std::optional<ModulatorsDemo> parse_modulators_demo(std::string_view name);
 // The demo's bank and assignments into the engine (through the view model).
 void demo_modulators_setup(ViewModel& model, const ModulatorsDemo& demo);

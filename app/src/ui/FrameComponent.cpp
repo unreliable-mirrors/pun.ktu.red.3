@@ -1291,6 +1291,9 @@ std::optional<float> FrameComponent::knob_normal(const std::string& action)
     if (const auto fx = ui::parse_midi_fx_action(action)) {
         return ui::is_midi_fx_value_action(action) ? midi_fx_row_.knob_normal(*fx) : std::nullopt;
     }
+    if (const auto mod = ui::parse_mod_action(action)) {
+        return ui::is_mod_value_action(action) ? modulators_.knob_normal(*mod) : std::nullopt; // issue #121
+    }
     if (ui::parse_shape_action(action)) {
         return sound_in_.shape().knob_normal(action);
     }
@@ -1357,7 +1360,8 @@ void FrameComponent::apply_learned(const std::string& control, const std::string
     const bool value = ui::is_shape_value_action(app) || ui::is_midi_fx_value_action(app) ||
                        ui::is_track_fx_value_action(app) || // issue #86
                        ui::is_master_value_action(app) ||   // issue #87
-                       ui::visuals::is_value_action(app);   // issue #89: intensity
+                       ui::visuals::is_value_action(app) ||  // issue #89: intensity
+                       ui::is_mod_value_action(app);         // issue #121: the modulator editor's knobs
     apply_mapping(ui::learn_binding(inputs_->mapper().mapping(), control, app, value),
                   tag + " > " + juce::String(app).toUpperCase().replace("_", " "));
 }

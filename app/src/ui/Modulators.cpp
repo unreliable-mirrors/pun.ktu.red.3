@@ -39,42 +39,151 @@ juce::String dot_j()
     return juce::String(juce::CharPointer_UTF8(" \xc2\xb7 "));
 }
 
-// The learn tag at a part's bottom right, and the 3 px frame of the one
-// waiting for a MIDI control (as MASTER's, 0052).
-void learn_box(juce::Graphics& g, juce::Rectangle<int> r, const juce::String& tag, bool target)
+// theme::dashed_frame(g, r.toFloat(), 2, 2, 2) on a whole-pixel box, as integer
+// rectangles (the same pixels; the float path costs more, and learn mode
+// draws ~55 of these in this tab, issue #121).
+void dashed_box(juce::Graphics& g, juce::Rectangle<int> r)
 {
-    if (target) {
-        g.setColour(theme::lavender);
-        g.drawRect(r, 3);
+    const int x0 = r.getX();
+    const int y0 = r.getY();
+    const int x1 = r.getRight();
+    const int y1 = r.getBottom();
+    for (int d = 0; d < r.getWidth(); d += 4) {
+        const int len = std::min(2, r.getWidth() - d);
+        g.fillRect(x0 + d, y0 - 1, len, 2);
+        g.fillRect(x1 - d - len, y1 - 1, len, 2);
     }
-    const juce::String label = tag.isNotEmpty() ? tag : juce::String("+ LEARN");
-    const int w = std::min(r.getWidth() - 4, 7 * label.length() + 6);
-    const juce::Rectangle<int> box(r.getRight() - w - 2, r.getBottom() - 15, w, 13);
-    g.setFont(theme::font(10.0f));
-    g.setColour(tag.isNotEmpty() ? theme::lavender : theme::background);
-    g.fillRect(box);
-    if (tag.isEmpty()) {
-        g.setColour(theme::lavender);
-        theme::dashed_frame(g, box.toFloat(), 2.0f, 2.0f);
+    for (int d = 0; d < r.getHeight(); d += 4) {
+        const int len = std::min(2, r.getHeight() - d);
+        g.fillRect(x1 - 1, y0 + d, 2, len);
+        g.fillRect(x0 - 1, y1 - d - len, 2, len);
     }
-    text_cache::draw(g, label, box, juce::Justification::centred, false,
-                     tag.isNotEmpty() ? theme::background : theme::lavender);
 }
 
-// The trace: a 2 px polyline of filled rectangles (integer geometry, no
-// path), each spanning from the point before to this one.
-void draw_trace(juce::Graphics& g, const ui::ModTrace& trace, juce::Rectangle<int> box, juce::Colour c)
+// The learn tags at the parts' bottom right, and the 3 px frame of the one
+// waiting for a MIDI control (as MASTER's, 0052). Drawn in passes by colour
+// (the fills, then the lavender frames and dashes, then the labels), so the
+// renderer doesn't switch between fills and text images for every tag
+// (issue #121: ~55 tags at 400).
+struct LearnBox {
+    juce::Rectangle<int> part;
+    juce::Rectangle<int> box;
+    juce::String label;
+    bool mapped = false;
+    bool target = false;
+};
+
+LearnBox learn_box_of(juce::Rectangle<int> r, const juce::String& tag, bool target)
 {
-    const auto pts = ui::trace_points(trace, box.getWidth(), box.getHeight() - 1);
+    LearnBox b;
+    b.part = r;
+    b.mapped = tag.isNotEmpty();
+    b.label = b.mapped ? tag : juce::String("+ LEARN");
+    const int w = std::min(r.getWidth() - 4, 7 * b.label.length() + 6);
+    b.box = {r.getRight() - w - 2, r.getBottom() - 15, w, 13};
+    b.target = target;
+    return b;
+}
+
+// An unmapped tag ("+ LEARN" in a dashed box), drawn directly.
+void draw_unmapped(juce::Graphics& g, const LearnBox& b)
+{
+    g.setColour(theme::background);
+    g.fillRect(b.box);
+    g.setColour(theme::lavender);
+    dashed_box(g, b.box); // theme::dashed_frame(2, 2, 2 px)'s pixels, in whole-pixel rectangles
+    g.setFont(theme::font(10.0f));
+    text_cache::draw(g, b.label, b.box, juce::Justification::centred, false, theme::lavender);
+}
+
+// The unmapped tag as one image (its dashes reach 1 px outside the box), made
+// once per size: ~55 of them at 400 cost one image each instead of ~40
+// rectangles and a text (issue #121). Only at a display scale of 1 (else
+// drawn directly).
+const juce::Image* unmapped_image(juce::Graphics& g, const LearnBox& b)
+{
+    if (std::abs(g.getInternalContext().getPhysicalPixelScaleFactor() - 1.0f) > 1.0e-4f) {
+        return nullptr;
+    }
+    struct Made {
+        int w = 0;
+        int h = 0;
+        juce::Image image;
+    };
+    static std::vector<Made> made;
+    for (const auto& m : made) {
+        if (m.w == b.box.getWidth() && m.h == b.box.getHeight()) {
+            return &m.image;
+        }
+    }
+    if (made.size() >= 8) {
+        made.clear();
+    }
+    Made m{b.box.getWidth(), b.box.getHeight(), juce::Image(juce::Image::ARGB, b.box.getWidth() + 2, b.box.getHeight() + 2, true)};
+    {
+        juce::Graphics ig(m.image);
+        LearnBox at = b;
+        at.box = {1, 1, b.box.getWidth(), b.box.getHeight()};
+        draw_unmapped(ig, at);
+    }
+    made.push_back(std::move(m));
+    return &made.back().image;
+}
+
+void draw_learn_boxes(juce::Graphics& g, const std::vector<LearnBox>& boxes)
+{
+    g.setColour(theme::lavender);
+    for (const auto& b : boxes) {
+        if (b.target) {
+            g.drawRect(b.part, 3);
+        }
+        if (b.mapped) {
+            g.fillRect(b.box);
+        }
+    }
+    g.setFont(theme::font(10.0f));
+    for (const auto& b : boxes) {
+        if (b.mapped) {
+            text_cache::draw(g, b.label, b.box, juce::Justification::centred, false, theme::background);
+        } else if (const auto* image = unmapped_image(g, b)) {
+            g.setOpacity(1.0f);
+            g.drawImageAt(*image, b.box.getX() - 1, b.box.getY() - 1);
+        } else {
+            draw_unmapped(g, b);
+            g.setFont(theme::font(10.0f));
+        }
+    }
+}
+
+// The trace: a polyline `thick` px wide of filled rectangles (integer
+// geometry, no path), each spanning from the point before to this one. A
+// run of level steps (S&H, STEP, RANDOM, MACRO) fills as one rectangle: the
+// same pixels, fewer rectangles (issue #121).
+void draw_trace(juce::Graphics& g, const ui::ModTrace& trace, juce::Rectangle<int> box, juce::Colour c, int thick = 2)
+{
+    const auto pts = ui::trace_points(trace, box.getWidth(), box.getHeight() - thick + 1);
     g.setColour(c);
+    juce::Rectangle<int> run;
     for (std::size_t i = 0; i < pts.size(); ++i) {
         const auto& p = pts[i];
         const auto& q = i == 0 ? p : pts[i - 1];
         const int x0 = i == 0 ? p.x : q.x;
         const int x1 = std::max(p.x, x0 + 1);
         const int y0 = std::min(p.y, q.y);
-        const int y1 = std::max(p.y, q.y) + 2;
-        g.fillRect(box.getX() + x0, box.getY() + y0, x1 - x0 + 1, y1 - y0);
+        const int y1 = std::max(p.y, q.y) + thick;
+        const juce::Rectangle<int> rect(box.getX() + x0, box.getY() + y0, x1 - x0 + 1, y1 - y0);
+        if (!run.isEmpty() && rect.getY() == run.getY() && rect.getHeight() == run.getHeight() &&
+            rect.getX() <= run.getRight()) {
+            run = run.getUnion(rect);
+            continue;
+        }
+        if (!run.isEmpty()) {
+            g.fillRect(run);
+        }
+        run = rect;
+    }
+    if (!run.isEmpty()) {
+        g.fillRect(run);
     }
 }
 
@@ -84,6 +193,22 @@ std::string action(ui::ModAction::Kind kind, std::size_t m)
 }
 
 } // namespace
+
+// ---------------------------------------------------------------------------
+// The editor's box
+
+ModulatorsComponent::EditorBox::EditorBox()
+{
+    setWantsKeyboardFocus(false);
+    setMouseClickGrabsKeyboardFocus(false);
+    setOpaque(true);
+    setInterceptsMouseClicks(false, true);
+}
+
+void ModulatorsComponent::EditorBox::paint(juce::Graphics& g)
+{
+    g.fillAll(theme::background);
+}
 
 // ---------------------------------------------------------------------------
 // ModPart
@@ -124,9 +249,60 @@ ModulatorsComponent::ModulatorsComponent(ui::ViewModel& model) : model_(model)
         tiles_[m] = std::make_unique<ModPart>(*this, Kind::tile, static_cast<int>(m));
         addChildComponent(*tiles_[m]);
     }
-    for (int k = 0; k < 4; ++k) {
-        fixed_[static_cast<std::size_t>(k)] = std::make_unique<ModPart>(*this, static_cast<Kind>(k + 1));
-        addChildComponent(*fixed_[static_cast<std::size_t>(k)]);
+    addChildComponent(editor_);
+    for (std::size_t k = 0; k < fixed_.size(); ++k) {
+        const auto kind = static_cast<Kind>(k + 1);
+        fixed_[k] = std::make_unique<ModPart>(*this, kind);
+        const bool in_editor = kind != Kind::info && kind != Kind::page && kind != Kind::height;
+        (in_editor ? static_cast<juce::Component&>(editor_) : *this).addChildComponent(*fixed_[k]);
+    }
+    // The editor (issue #121): the type squares, CLEAR, each type's controls.
+    for (std::size_t i = 0; i < types_.size(); ++i) {
+        const auto type = ui::mod_editor_types[i];
+        auto b = std::make_unique<TapButton>(str(ui::mod_type_name(type)));
+        b->set_colour(theme::lavender);
+        b->on_tap = [this, type] {
+            (void)ui::set_mod_type(model_, ui_.selected(), type);
+            after_change();
+        };
+        editor_.addChildComponent(*b);
+        types_[i] = std::move(b);
+    }
+    clear_ = std::make_unique<DeleteButton>();
+    clear_->set_colour(theme::lavender);
+    clear_->on_delete = [this] {
+        (void)model_.clear_modulator(ui_.selected());
+        after_change();
+    };
+    editor_.addChildComponent(*clear_);
+    for (std::size_t c = 0; c < ui::mod_ctl_count; ++c) {
+        const auto ctl = static_cast<ui::ModCtl>(c);
+        const auto label = str(ui::mod_ctl_label(ctl));
+        if (ui::mod_ctl_is_choice(ctl)) {
+            juce::StringArray names;
+            for (const auto& n : ui::mod_ctl_choices(ctl)) {
+                names.add(str(n));
+            }
+            auto tile = std::make_unique<ChoiceTile>(label, names);
+            tile->set_colour(theme::lavender);
+            tile->on_change = [this, ctl](int index) {
+                (void)ui::set_mod_choice(model_, ui_.selected(), ctl, index);
+                after_change();
+            };
+            editor_.addChildComponent(*tile);
+            choices_[c] = std::move(tile);
+        } else {
+            const auto spec = ui::mod_ctl_spec(ctl, ui::mod_type_settings(ui::mod_ctl_type(ctl), true));
+            auto k = std::make_unique<TileKnob>(label, spec, spec.def);
+            k->set_colour(theme::lavender);
+            k->set_format([this, ctl](float v) { return str(ui::mod_ctl_text(ctl, selected_settings(), v)); });
+            k->on_change = [this, ctl](float v) {
+                (void)ui::set_mod_ctl(model_, ui_.selected(), ctl, v);
+                after_change();
+            };
+            editor_.addChildComponent(*k);
+            knobs_[c] = std::move(k);
+        }
     }
 }
 
@@ -195,6 +371,13 @@ void ModulatorsComponent::after_change()
         laid_key_ = key;
         apply_layout();
     }
+    // The editor's parts follow the selected modulator and its type.
+    juce::String ed;
+    ed << laid_key_ << "|" << static_cast<int>(ui_.selected()) << "|" << static_cast<int>(selected_settings().type);
+    if (ed != editor_key_) {
+        editor_key_ = ed;
+        place_editor();
+    }
     refresh();
     const auto lk = learn_key();
     if (lk != learn_key_) {
@@ -213,10 +396,96 @@ void ModulatorsComponent::apply_layout()
     place(part(Kind::info), layout_.info, true);
     place(part(Kind::page), layout_.page, true);
     place(part(Kind::height), layout_.height_tile, true);
-    place(part(Kind::editor), layout_.editor, true);
+    editor_key_.clear(); // place_editor next
+    repaint();
+}
+
+void ModulatorsComponent::place_editor()
+{
+    const bool shown = editor_shown();
+    const auto& E = layout_.ed;
+    const auto m = ui_.selected();
+    const auto& s = selected_settings();
+    const bool typed = s.type != ModType::none;
+    const bool controls = ui::mod_type_has_controls(s.type);
+    // The parts in the editor's box (its own coordinates).
+    place(editor_, layout_.editor, shown);
+    const auto place_ed = [&](juce::Component& c, const ui::Rect& r, bool visible) {
+        place(c, {r.x - layout_.editor.x, r.y - layout_.editor.y, r.w, r.h}, visible);
+    };
+    place_ed(part(Kind::ed_name), E.name, shown);
+    place_ed(part(Kind::ed_summary), E.summary, shown);
+    place_ed(part(Kind::scope), E.scope, shown);
+    place_ed(part(Kind::ed_note), E.controls, shown && !controls);
+    place_ed(part(Kind::targets), E.targets, shown);
+    for (std::size_t i = 0; i < types_.size(); ++i) {
+        place_ed(*types_[i], E.types[i], shown);
+    }
+    place_ed(*clear_, E.clear, shown && typed);
+    if (m != shown_selected_) {
+        clear_->reset(); // an armed CLEAR doesn't follow to another modulator
+        shown_selected_ = m;
+    }
+    for (std::size_t c = 0; c < ui::mod_ctl_count; ++c) {
+        if (choices_[c] != nullptr) {
+            choices_[c]->setVisible(false);
+        }
+        if (knobs_[c] != nullptr) {
+            knobs_[c]->setVisible(false);
+        }
+    }
+    if (shown && controls) {
+        const auto row = [&](std::span<const ui::ModCtl> ctls, const auto& rects, bool knob_row) {
+            for (std::size_t i = 0; i < ctls.size() && i < rects.size(); ++i) {
+                const auto c = static_cast<std::size_t>(ctls[i]);
+                if (knob_row) {
+                    place_ed(*knobs_[c], rects[i], true);
+                    knobs_[c]->set_knob_action(ui::mod_action_name({ui::ModAction::Kind::ctl, m, ctls[i]})); // issue #131
+                } else {
+                    place_ed(*choices_[c], rects[i], true);
+                }
+            }
+        };
+        row(ui::mod_type_choices(s.type), E.choice, false);
+        row(ui::mod_type_knobs(s.type), E.knob, true);
+    }
+    refresh_editor(true);
     build_hits();
     apply_learn_mode();
-    repaint();
+}
+
+void ModulatorsComponent::refresh_editor(bool force)
+{
+    if (!editor_shown()) {
+        return;
+    }
+    const auto& s = selected_settings();
+    for (std::size_t i = 0; i < types_.size(); ++i) {
+        types_[i]->set_selected(s.type == ui::mod_editor_types[i]);
+    }
+    const bool same = s.type == shown_.type && s.on == shown_.on && s.values == shown_.values;
+    if (same && !force) {
+        return;
+    }
+    shown_ = s;
+    for (const auto ctl : ui::mod_type_choices(s.type)) {
+        auto& tile = *choices_[static_cast<std::size_t>(ctl)];
+        tile.set_dim(!s.on || ui::mod_ctl_dim(ctl, s));
+        tile.set_index(ui::mod_ctl_index(ctl, s));
+    }
+    for (const auto ctl : ui::mod_type_knobs(s.type)) {
+        auto& k = *knobs_[static_cast<std::size_t>(ctl)];
+        k.set_dim(!s.on || ui::mod_ctl_dim(ctl, s));
+        const auto spec = ui::mod_ctl_spec(ctl, s);
+        if (spec.min != k.spec().min || spec.max != k.spec().max || spec.unit != k.spec().unit ||
+            spec.decimals != k.spec().decimals || spec.def != k.spec().def) {
+            k.set_spec(spec); // LFO Rate: synced steps or FREE Hz
+        }
+        if (!k.dragging()) {
+            k.set_value(ui::mod_ctl_value(ctl, s));
+        }
+        k.repaint(); // the readout may follow other settings (Rate with Feel)
+    }
 }
 
 juce::String ModulatorsComponent::look_of(const ModPart& part) const
@@ -244,11 +513,24 @@ juce::String ModulatorsComponent::look_of(const ModPart& part) const
     case Kind::info: k << static_cast<int>(ui::mod_typed_count(v)) << "," << static_cast<int>(v.assignments); break;
     case Kind::page: k << static_cast<int>(ui_.page()); break;
     case Kind::height: break;
-    case Kind::editor: {
+    case Kind::ed_name:
+    case Kind::ed_summary:
+    case Kind::ed_note:
+    case Kind::targets: {
         const auto m = ui_.selected();
         const auto& s = v.settings[m];
-        k << static_cast<int>(m) << static_cast<int>(s.type) << (s.on ? 1 : 0) << static_cast<int>(v.targets[m]) << "|"
-          << str(ui::modulator_summary(s));
+        k << static_cast<int>(m) << static_cast<int>(s.type) << (s.on ? 1 : 0) << static_cast<int>(v.targets[m]);
+        if (part.kind() == Kind::ed_summary) {
+            k << "|" << str(ui::modulator_summary(s));
+        }
+        break;
+    }
+    case Kind::scope: {
+        // Repainted at the trace's 30 Hz: its revision, the newest point.
+        const auto m = ui_.selected();
+        const auto& s = v.settings[m];
+        k << static_cast<int>(m) << static_cast<int>(s.type) << (s.on ? 1 : 0) << "|"
+          << static_cast<juce::int64>(v.traces[m].revision());
         break;
     }
     }
@@ -267,6 +549,7 @@ void ModulatorsComponent::refresh()
             p->set_look(look_of(*p));
         }
     }
+    refresh_editor(false);
 }
 
 // ---------------------------------------------------------------------------
@@ -293,20 +576,26 @@ void ModulatorsComponent::part_released(const ModPart& part, ui::PressGesture::R
             on_height();
         }
         break;
-    case Kind::info:
-    case Kind::editor: break;
+    default: break; // the editor's painted parts take no taps
     }
     after_change();
 }
 
 void ModulatorsComponent::perform(const ui::ModAction& action, const engine::AppAction& app)
 {
-    if (app.pressed && !app.continuous) {
+    if (app.continuous) {
+        (void)ui::perform_mod_value(model_, action, app.value); // an editor's knob (issue #121)
+    } else if (app.pressed) {
         (void)ui::perform_mod_action(model_, ui_, action);
     }
     if (isVisible()) {
         after_change();
     }
+}
+
+std::optional<float> ModulatorsComponent::knob_normal(const ui::ModAction& action) const
+{
+    return ui::mod_knob_normal(model_, action);
 }
 
 // ---------------------------------------------------------------------------
@@ -335,6 +624,16 @@ void ModulatorsComponent::build_hits()
         add(layout_.mini ? at(z.body) : t, action(K::select, m)); // after ON and ASN: the rest of the tile
     }
     add(layout_.page, ui::mod_action_name({K::page, 0}));
+    // The editor's controls (issue #121), by the selected modulator.
+    for (std::size_t c = 0; c < ui::mod_ctl_count; ++c) {
+        const juce::Component* ctl = choices_[c] != nullptr ? static_cast<const juce::Component*>(choices_[c].get())
+                                                            : knobs_[c].get();
+        if (ctl != nullptr && ctl->isVisible()) {
+            const auto b = ctl->getBounds() + editor_.getPosition(); // in the tab
+            add({b.getX(), b.getY(), b.getWidth(), b.getHeight()},
+                ui::mod_action_name({K::ctl, ui_.selected(), static_cast<ui::ModCtl>(c)}));
+        }
+    }
 }
 
 juce::String ModulatorsComponent::learn_tag(const std::string& name) const
@@ -363,11 +662,18 @@ juce::String ModulatorsComponent::learn_key() const
 void ModulatorsComponent::apply_learn_mode()
 {
     const bool learn = learning();
+    // The tags, looked up once (not per paint: a scan of the mapping per hit).
+    for (auto& h : hits_) {
+        h.tag = learn ? learn_tag(h.action) : juce::String();
+    }
     for (auto* c : getChildren()) {
         c->setInterceptsMouseClicks(!learn, !learn);
     }
+    editor_.setInterceptsMouseClicks(false, !learn); // its parts take taps (not while learning)
     part(Kind::info).setInterceptsMouseClicks(false, false);
-    part(Kind::editor).setInterceptsMouseClicks(false, false);
+    for (const auto k : {Kind::ed_name, Kind::ed_summary, Kind::scope, Kind::ed_note, Kind::targets}) {
+        part(k).setInterceptsMouseClicks(false, false);
+    }
 }
 
 void ModulatorsComponent::mouseDown(const juce::MouseEvent& e)
@@ -398,9 +704,12 @@ void ModulatorsComponent::paintOverChildren(juce::Graphics& g)
     if (!learning()) {
         return;
     }
+    std::vector<LearnBox> boxes;
+    boxes.reserve(hits_.size());
     for (const auto& h : hits_) {
-        learn_box(g, to_juce(h.rect), learn_tag(h.action), learn_->target() == h.action);
+        boxes.push_back(learn_box_of(to_juce(h.rect), h.tag, learn_->target() == h.action));
     }
+    draw_learn_boxes(g, boxes);
 }
 
 void ModulatorsComponent::paint_tile(juce::Graphics& g, const ModPart& part) const
@@ -467,6 +776,8 @@ void ModulatorsComponent::paint_tile(juce::Graphics& g, const ModPart& part) con
         return;
     }
 
+    // The shapes first, then the texts (issue #121: the renderer then
+    // switches between fills and text images once per tile, not per line).
     // The ON square (its zone: the top left 44 px).
     const juce::Rectangle<int> square(12, 12, 20, 20);
     g.setColour(ink);
@@ -475,28 +786,10 @@ void ModulatorsComponent::paint_tile(juce::Graphics& g, const ModPart& part) con
     } else {
         g.drawRect(square, 1);
     }
-    // Number and type.
+    // ASN's box (the top right 44 px).
     const int zone = ui::mods::zone;
-    g.setFont(theme::font(16.0f));
-    text_cache::draw(g, name, juce::Rectangle<int>(zone, 5, r.getWidth() - 2 * zone, 19), juce::Justification::centredLeft,
-                     false, ink);
-    g.setFont(theme::font(11.0f));
-    text_cache::draw_fitted(g, type, juce::Rectangle<int>(zone, 24, r.getWidth() - 2 * zone, 14),
-                            juce::Justification::centredLeft, 1, 0.6f, ink);
-    // ASN with its target count (the top right 44 px).
-    {
-        const juce::Rectangle<int> asn(r.getWidth() - zone + 4, 4, zone - 8, zone - 8);
-        g.setColour(ink);
-        g.drawRect(asn, 1);
-        g.setFont(theme::font(9.0f));
-        text_cache::draw(g, "ASN", asn.withHeight(13).translated(0, 2), juce::Justification::centred, false, ink);
-        g.setFont(theme::font(15.0f));
-        text_cache::draw(g, targets, asn.withTrimmedTop(14), juce::Justification::centred, false, ink);
-    }
-    // The key settings.
-    g.setFont(theme::font(11.0f));
-    text_cache::draw_fitted(g, str(ui::modulator_summary(s)), juce::Rectangle<int>(6, zone + 2, r.getWidth() - 12, 14),
-                            juce::Justification::centredLeft, 1, 0.6f, ink);
+    const juce::Rectangle<int> asn(r.getWidth() - zone + 4, 4, zone - 8, zone - 8);
+    g.drawRect(asn, 1);
     // The trace and the output bar.
     const int top = zone + 20;
     const juce::Rectangle<int> bar(r.getWidth() - 14, top, 8, r.getHeight() - top - 6);
@@ -508,6 +801,22 @@ void ModulatorsComponent::paint_tile(juce::Graphics& g, const ModPart& part) con
     g.setColour(ink);
     g.fillRect(bar.withTop(bar.getBottom() - fill));
     draw_trace(g, v.traces[m], box, ink);
+    // Number and type.
+    g.setFont(theme::font(16.0f));
+    text_cache::draw(g, name, juce::Rectangle<int>(zone, 5, r.getWidth() - 2 * zone, 19), juce::Justification::centredLeft,
+                     false, ink);
+    g.setFont(theme::font(11.0f));
+    text_cache::draw_fitted(g, type, juce::Rectangle<int>(zone, 24, r.getWidth() - 2 * zone, 14),
+                            juce::Justification::centredLeft, 1, 0.6f, ink);
+    // ASN with its target count.
+    g.setFont(theme::font(9.0f));
+    text_cache::draw(g, "ASN", asn.withHeight(13).translated(0, 2), juce::Justification::centred, false, ink);
+    g.setFont(theme::font(15.0f));
+    text_cache::draw(g, targets, asn.withTrimmedTop(14), juce::Justification::centred, false, ink);
+    // The key settings.
+    g.setFont(theme::font(11.0f));
+    text_cache::draw_fitted(g, str(ui::modulator_summary(s)), juce::Rectangle<int>(6, zone + 2, r.getWidth() - 12, 14),
+                            juce::Justification::centredLeft, 1, 0.6f, ink);
 }
 
 void ModulatorsComponent::paint_part(juce::Graphics& g, const ModPart& part) const
@@ -564,29 +873,122 @@ void ModulatorsComponent::paint_part(juce::Graphics& g, const ModPart& part) con
         text_cache::draw(g, juce::String(static_cast<int>(height_)), a, juce::Justification::centred, false, lav);
         break;
     }
-    case Kind::editor: {
-        // The editor's place (#121): the selected modulator's head.
-        theme::draw_frame(g, r, dimv);
-        auto a = r.reduced(10, 8);
+    case Kind::ed_name: {
+        // The number, the target count, OFF.
         const auto m = ui_.selected();
         const auto& s = v.settings[m];
         const bool typed = s.type != ModType::none;
-        g.setFont(theme::font(18.0f));
-        text_cache::draw_fitted(g, str(ui::mod_slot_name(m)) + dot_j() + (typed ? str(ui::mod_type_name(s.type)) : "EMPTY"),
-                                a.removeFromTop(24), juce::Justification::centredLeft, 1, 0.6f, typed && s.on ? lav : dimv);
-        g.setFont(theme::font(12.0f));
-        const juce::String line = typed ? str(ui::modulator_summary(s)) + dot_j() +
-                                              (v.targets[m] == 1 ? juce::String("1 TARGET")
-                                                                 : juce::String(static_cast<int>(v.targets[m])) + " TARGETS") +
-                                              (s.on ? juce::String() : dot_j() + "OFF")
-                                        : "TAP + " + str(ui::mod_slot_name(m)) + " TO ADD AN LFO";
-        text_cache::draw_fitted(g, line, a.removeFromTop(18), juce::Justification::centredLeft, 1, 0.6f, lav);
+        const auto ink = typed && s.on ? lav : dimv;
+        auto a = r.reduced(2, 2);
+        g.setFont(theme::font(22.0f));
+        text_cache::draw_fitted(g, str(ui::mod_slot_name(m)), a.removeFromTop(24), juce::Justification::centredLeft, 1,
+                                0.6f, ink);
         g.setFont(theme::font(10.0f));
-        text_cache::draw_fitted(g, "THE EDITOR IS NOT BUILT YET" + dot_j() + "ITS CONTROLS AND TARGETS COME HERE",
-                                a.removeFromBottom(14), juce::Justification::centredLeft, 1, 0.6f, dimv);
+        const juce::String line = !typed ? juce::String("EMPTY")
+                                  : !s.on ? juce::String("OFF")
+                                          : juce::String(static_cast<int>(v.targets[m])) + " TGT";
+        text_cache::draw_fitted(g, line, a, juce::Justification::centredLeft, 1, 0.6f, ink);
+        break;
+    }
+    case Kind::ed_summary: {
+        const auto m = ui_.selected();
+        const auto& s = v.settings[m];
+        if (s.type == ModType::none) {
+            break;
+        }
+        const auto ink = s.on ? lav : dimv;
+        auto a = r.reduced(4, 4);
+        g.setFont(theme::font(10.0f));
+        text_cache::draw(g, "SETTINGS", a.removeFromTop(14), juce::Justification::centredLeft, false, dimv);
+        g.setFont(theme::font(14.0f));
+        text_cache::draw_fitted(g, str(ui::modulator_summary(s)) + (s.on ? juce::String() : dot_j() + "OFF"), a,
+                                juce::Justification::centredLeft, 1, 0.6f, ink);
+        break;
+    }
+    case Kind::scope: paint_scope(g, part); break;
+    case Kind::ed_note: {
+        // ENV and NOTE (#122), STEP (#123), or an empty slot.
+        theme::draw_frame(g, r, dimv);
+        const auto m = ui_.selected();
+        const auto& s = v.settings[m];
+        auto a = r.reduced(10, 8).withSizeKeepingCentre(r.getWidth() - 20, 44);
+        g.setFont(theme::font(16.0f));
+        const bool typed = s.type != ModType::none;
+        text_cache::draw_fitted(g, typed ? str(ui::mod_type_name(s.type)) + " CONTROLS COME NEXT" : juce::String("PICK A TYPE"),
+                                a.removeFromTop(24), juce::Justification::centred, 1, 0.6f, lav);
+        g.setFont(theme::font(11.0f));
+        text_cache::draw_fitted(g,
+                                typed ? str(ui::modulator_summary(s))
+                                      : "TAP LFO, ENV, NOTE, RANDOM, STEP OR MACRO TO ADD " + str(ui::mod_slot_name(m)),
+                                a, juce::Justification::centred, 1, 0.6f, dimv);
+        break;
+    }
+    case Kind::targets: {
+        // The target list's place (#124): a plain dim frame (a dashed one this
+        // size costs ~200 rectangles a repaint).
+        theme::draw_frame(g, r, dimv);
+        const auto m = ui_.selected();
+        auto a = r.reduced(10, 8);
+        g.setFont(theme::font(10.0f));
+        text_cache::draw(g, "TARGETS", a.removeFromTop(14), juce::Justification::centredLeft, false, dimv);
+        g.setFont(theme::font(14.0f));
+        const auto n = static_cast<int>(v.targets[m]);
+        text_cache::draw_fitted(g, n == 0 ? juce::String("NONE YET") : juce::String(n) + (n == 1 ? " TARGET" : " TARGETS"),
+                                a.removeFromTop(20), juce::Justification::centredLeft, 1, 0.6f, lav);
+        g.setFont(theme::font(10.0f));
+        text_cache::draw_fitted(g, "THE LIST COMES NEXT", a.removeFromTop(14), juce::Justification::centredLeft, 1,
+                                0.6f, dimv);
         break;
     }
     }
+}
+
+void ModulatorsComponent::paint_scope(juce::Graphics& g, const ModPart& part) const
+{
+    // The live scope (issue #121): the selected modulator's trace, larger
+    // than a tile's, with a mid line for a BI type, the output bar and its
+    // value (the newest point, so it repaints with the trace).
+    const auto r = part.getLocalBounds();
+    const auto& v = view();
+    const auto m = ui_.selected();
+    const auto& s = v.settings[m];
+    const auto lav = theme::lavender;
+    const auto ink = s.on ? lav : theme::dim(lav);
+    const auto faint = theme::dim(ink);
+    theme::draw_frame(g, r, faint);
+    auto a = r.reduced(6, 4);
+    auto head = a.removeFromTop(16);
+    if (s.type == ModType::none) {
+        g.setFont(theme::font(12.0f));
+        text_cache::draw(g, "EMPTY", a, juce::Justification::centred, false, faint);
+        g.setFont(theme::font(10.0f));
+        text_cache::draw(g, "SCOPE", head, juce::Justification::centredLeft, false, faint);
+        return;
+    }
+    const auto& trace = v.traces[m];
+    const float last = trace.last();
+    a.removeFromBottom(2);
+    const auto bar = a.removeFromRight(10);
+    a.removeFromRight(6);
+    const auto box = a;
+    g.setColour(faint);
+    g.fillRect(box.getX(), box.getBottom() - 1, box.getWidth(), 1); // 0
+    g.fillRect(box.getX(), box.getY(), box.getWidth(), 1);          // 1
+    if (engine::default_polarity(s.type) == engine::ModPolarity::bi) {
+        for (int x = box.getX(); x < box.getRight(); x += 8) {
+            g.fillRect(x, box.getCentreY(), 4, 1); // BI swings around the middle
+        }
+    }
+    g.drawRect(bar, 1);
+    const int fill = ui::output_bar_fill(last, bar.getHeight());
+    g.setColour(ink);
+    g.fillRect(bar.withTop(bar.getBottom() - fill));
+    draw_trace(g, trace, box, ink, 3);
+    g.setFont(theme::font(10.0f)); // the texts after the shapes (see paint_tile)
+    text_cache::draw(g, "SCOPE", head, juce::Justification::centredLeft, false, faint);
+    g.setFont(theme::font(13.0f));
+    text_cache::draw(g, juce::String(juce::roundToInt(last * 100.0f)) + "%", head, juce::Justification::centredRight,
+                     false, ink);
 }
 
 } // namespace pun::app

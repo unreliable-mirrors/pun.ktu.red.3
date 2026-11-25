@@ -47,7 +47,8 @@
 //                        click, off, pick; issue #87; device, lost, pickdevice: CUE on a second device,
 //                        issue #104): engine settings, meters and GR in the view state
 //   --demo-modulators=<s> debug: a modulator bank in the engine, MODULATORS (F3) latched, the outputs drawn
-//                        from the settings (bank, empty, page2, full, off; issue #120)
+//                        from the settings (bank, empty, page2, full, off; issue #120; the editor on a
+//                        selected type: lfo, random, macro, env; issue #121)
 //   --demo-scenes=<s>    debug: scenes and clips in the engine, SCENES shown, the tracks' clips and launches
 //                        in the polled view (empty, grid, playing, pending, follow, cell, scrolled, put,
 //                        strip, cellstrip; issue #88)
