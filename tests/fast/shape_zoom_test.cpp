@@ -141,7 +141,7 @@ TEST_CASE("shape zoom: a handle dragged to the edge scrolls the view, and moves 
     double last = 1e30;
     for (int tick = 0; tick < 30; ++tick) {
         view = scroll_view(view, frames, edge_scroll_frames(view, wave, x, 1.0 / 60.0));
-        zone = drag_handle(zone, SoundSlot::a, Handle::end, x_frame(wave, view, x), 0.6, true);
+        zone = drag_handle(zone, SoundSlot::a, Handle::end, x_frame(wave, view, x), 0.6, false);
         const auto end = static_cast<double>(shape_sound(zone, SoundSlot::a).end);
         CHECK(end <= last);
         last = end;

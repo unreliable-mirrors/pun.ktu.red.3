@@ -81,7 +81,8 @@ struct LoopPoints {
 
 // Turning the loop on (ADR 0025): the last bar of S..E, as played (a bar at
 // the shape's tempo, times its speed, in source frames), with its start on
-// the sound's snap (BAR: the bar line; ZERO-X: the nearest zero crossing).
+// the sound's snap (1/16: the nearest 1/16 note as played; ZERO-X: the
+// nearest zero crossing; ADR 0126).
 // The end is E. A sound shorter than a bar loops S..E whole. `source`: the
 // sound S and E are frames of; `shape`: the zone's resolved shape (its
 // start, end and speed); tempo and beats per bar: the shape's.

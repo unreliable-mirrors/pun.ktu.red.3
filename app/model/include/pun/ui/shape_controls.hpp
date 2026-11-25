@@ -233,8 +233,8 @@ struct ShapeAction {
 // it, every move); the rest are presses.
 [[nodiscard]] bool is_shape_value_action(std::string_view name);
 
-// A wave handle set from a value action (0-1 across the whole sound), on
-// the sound's snap.
+// A wave handle set from a value action (0-1 across the whole sound),
+// free (ADR 0126).
 [[nodiscard]] engine::SamplerZone set_shape_handle(const engine::SamplerZone& zone, Handle handle,
                                                    engine::SoundSlot slot, float normal);
 

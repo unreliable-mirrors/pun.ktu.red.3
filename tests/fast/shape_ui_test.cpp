@@ -1,8 +1,8 @@
 // SHAPE's waveform as a JUCE component (issue #82): it takes no keyboard
 // focus; the wave image comes from the peaks worker; outside S..E is drawn
-// at 40%; dragging the S tab moves the engine's S live on the BAR snap
-// (SHIFT: free), dragging E and the envelope's A as well; a tap on a tab
-// changes nothing. Driven through a real window's peer, like SOUND IN's.
+// at 40%; dragging the S tab moves the engine's S live, free (SHIFT: the
+// 1/16 snap, also when pressed mid-drag; ADR 0126), dragging E and the
+// envelope's A as well; a tap on a tab changes nothing. Driven through a real window's peer, like SOUND IN's.
 
 #include "Shape.h"
 #include "Theme.h"
@@ -19,6 +19,7 @@
 
 #include <chrono>
 #include <cmath>
+#include <cstdlib>
 #include <vector>
 
 using Catch::Approx;
@@ -124,20 +125,46 @@ TEST_CASE("shape ui: the wave, 40% outside S..E, dragging S / E / A moves the en
     frame();
     CHECK(engine.track_zone(0)->shape.start == 96000);
 
-    // S dragged left by most of a bar: BAR snap puts it on bar 1.
+    // S dragged left by most of a bar: free (ADR 0126), under the pointer
+    // (400 frames a px here).
     drag({x_of(96000), tabs_y}, {x_of(10000), tabs_y});
-    CHECK(engine.track_zone(0)->shape.start == 0);
-    CHECK(model.shape().zone.shape.start == 0);
+    const auto s = engine.track_zone(0)->shape.start;
+    CHECK(std::llabs(s - 10000) <= 1000);
+    CHECK(model.shape().zone.shape.start == s);
     CHECK(shape.dragging().handle == pun::ui::Handle::none);
 
-    // With SHIFT: free.
-    drag({x_of(0) + 2, tabs_y}, {x_of(30000), tabs_y}, juce::ModifierKeys(juce::ModifierKeys::shiftModifier));
-    const auto s = engine.track_zone(0)->shape.start;
-    CHECK(s > 20000);
-    CHECK(s < 40000);
+    // With SHIFT: the nearest 1/16 (6000 frames at 120 BPM), not the bar line.
+    const juce::ModifierKeys shift(juce::ModifierKeys::shiftModifier);
+    drag({x_of(static_cast<double>(s)), tabs_y}, {x_of(31000), tabs_y}, shift);
+    CHECK(engine.track_zone(0)->shape.start == 30000);
 
-    // E: from the end (whole sound) to bar 3's line.
-    drag({x_of(384000) - 2, tabs_y}, {x_of(290000), tabs_y});
+    // E: from the end (whole sound) towards bar 3, free; SHIFT pressed while
+    // the handle is held still snaps it at once (to 288000), and let go
+    // frees it again.
+    {
+        const juce::Point<int> from{x_of(384000) - 2, tabs_y};
+        const juce::Point<int> to{x_of(290000), tabs_y};
+        mouse(from, true);
+        frame();
+        for (int k = 1; k <= 8; ++k) {
+            mouse(from + (to - from) * k / 8, true);
+            frame();
+        }
+        const auto free_end = model.shape().zone.shape.end;
+        CHECK(std::llabs(free_end - 290000) <= 2000); // a few px off: the press's offset, the rounding
+        CHECK(free_end != 288000);
+        juce::ModifierKeys::currentModifiers = shift;
+        frame();
+        CHECK(model.shape().zone.shape.end == 288000);
+        juce::ModifierKeys::currentModifiers = juce::ModifierKeys();
+        frame();
+        CHECK(model.shape().zone.shape.end == free_end);
+        juce::ModifierKeys::currentModifiers = shift;
+        frame();
+        mouse(to, false, shift);
+        juce::ModifierKeys::currentModifiers = juce::ModifierKeys();
+        frame();
+    }
     CHECK(engine.track_zone(0)->shape.end == 288000);
 
     // The envelope's A, to the right by about half a second.

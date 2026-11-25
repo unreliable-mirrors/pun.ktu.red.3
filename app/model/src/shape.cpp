@@ -318,7 +318,7 @@ ShapeLayout layout_shape(int w, int h, bool has_b)
 
 engine::TrimSnap sound_snap(const engine::SoundShape& shape) noexcept
 {
-    return shape.mode == engine::TimeMode::seconds ? engine::TrimSnap::zero_x : engine::TrimSnap::bar;
+    return shape.mode == engine::TimeMode::seconds ? engine::TrimSnap::zero_x : engine::TrimSnap::sixteenth;
 }
 
 ShapeSound shape_sound(const engine::SamplerZone& zone, engine::SoundSlot slot)
@@ -597,15 +597,39 @@ std::vector<Playhead> playheads_of(const PlayheadsView& view, std::size_t track,
     return out;
 }
 
-std::vector<double> bar_lines(const ShapeSound& sound)
+std::vector<GridLine> sixteenth_lines(const ShapeSound& sound, const WaveView& view, double width_px, double min_px)
 {
-    std::vector<double> out;
-    if (!(sound.tempo_bpm > 0.0) || sound.beats_per_bar == 0 || sound.frames <= 0) {
+    std::vector<GridLine> out;
+    if (!(sound.tempo_bpm > 0.0) || !std::isfinite(sound.tempo_bpm) || sound.beats_per_bar == 0 ||
+        sound.frames <= 0 || !(sound.rate > 0.0) || !view.valid() || !(width_px > 0.0)) {
         return out;
     }
-    const double bar = 60.0 * static_cast<double>(sound.beats_per_bar) * sound.rate / sound.tempo_bpm;
-    for (double f = bar; f < static_cast<double>(sound.frames) && out.size() < 1024; f += bar) {
-        out.push_back(f);
+    const double step = 15.0 * sound.rate / sound.tempo_bpm; // a 1/16 note in source frames
+    const double px = width_px / view.span();                // px per frame
+    // Every `stride` 1/16s: 1 (all), 4 (beats), or bars (and multiples of
+    // bars when even those crowd).
+    const std::int64_t bar16 = 4 * static_cast<std::int64_t>(sound.beats_per_bar);
+    std::int64_t stride = 1;
+    if (step * px < min_px) {
+        stride = 4;
+    }
+    if (static_cast<double>(stride) * step * px < min_px) {
+        stride = bar16;
+        while (static_cast<double>(stride) * step * px < min_px && stride < (std::int64_t{1} << 40)) {
+            stride *= 2;
+        }
+    }
+    const double to = std::min(view.to, static_cast<double>(sound.frames));
+    auto n = static_cast<std::int64_t>(std::ceil(std::max(view.from, 0.0) / step));
+    n = std::max<std::int64_t>(stride, (n + stride - 1) / stride * stride);
+    out.reserve(256);
+    for (; static_cast<double>(n) * step < to && out.size() < 1024; n += stride) {
+        GridLine line;
+        line.frame = static_cast<double>(n) * step;
+        line.level = n % bar16 == 0 ? GridLine::Level::bar
+                     : n % 4 == 0   ? GridLine::Level::beat
+                                    : GridLine::Level::sixteenth;
+        out.push_back(line);
     }
     return out;
 }
@@ -777,7 +801,7 @@ HandleHit hit_handle(const ShapeLayout& layout, const std::array<ShapeSound, 2>&
 }
 
 engine::SamplerZone drag_handle(const engine::SamplerZone& zone, engine::SoundSlot slot, Handle handle, double frame,
-                                double level, bool free_snap)
+                                double level, bool snap)
 {
     engine::SamplerZone z = zone;
     const ShapeSound s = shape_sound(zone, slot);
@@ -787,7 +811,7 @@ engine::SamplerZone drag_handle(const engine::SamplerZone& zone, engine::SoundSl
     engine::SamplerSound snd = engine::sound_of(z, slot);
     const auto snapped = [&](double f) {
         auto i = static_cast<std::int64_t>(std::llround(std::clamp(f, 0.0, static_cast<double>(s.frames))));
-        if (!free_snap && snd.source != nullptr) {
+        if (snap && snd.source != nullptr) {
             i = engine::snap_trim_point(*snd.source, i, s.snap, s.tempo_bpm, s.beats_per_bar);
         }
         return i;
@@ -878,13 +902,13 @@ std::string bar_position_text(const ShapeSound& s, double frame)
     return "BAR " + std::to_string(bar) + "." + std::to_string(beat) + "." + std::to_string(sixteenth);
 }
 
-std::string snap_text(engine::TrimSnap snap, bool free_snap)
+std::string snap_text(engine::TrimSnap snap, bool snapping)
 {
-    return std::string("SNAP: ") + (free_snap ? "FREE" : engine::trim_snap_name(snap));
+    return std::string("SNAP: ") + (snapping ? engine::trim_snap_name(snap) : "FREE");
 }
 
 std::string shape_readout(const engine::SamplerZone& zone, const std::array<ShapeSound, 2>& sounds,
-                          const HandleHit& dragging, bool free_snap)
+                          const HandleHit& dragging, bool snapping)
 {
     const auto& a = sounds[0];
     if (!a.present) {
@@ -896,9 +920,9 @@ std::string shape_readout(const engine::SamplerZone& zone, const std::array<Shap
         const auto& s = is_b ? sounds[1] : a;
         std::string out = is_b ? "B " : "";
         out += std::string(handle_name(dragging.handle)) + "  ";
-        const std::string how = free_snap ? "FREE" : s.snap == engine::TrimSnap::bar ? "" : "ZERO-X";
+        const std::string how = !snapping ? "FREE" : engine::trim_snap_name(s.snap);
         const auto landed = [&](double f) {
-            return s.snap == engine::TrimSnap::bar && !free_snap ? bar_position_text(s, f) : how;
+            return snapping && s.snap == engine::TrimSnap::sixteenth ? bar_position_text(s, f) : how;
         };
         const auto& amp = zone.amp;
         switch (dragging.handle) {

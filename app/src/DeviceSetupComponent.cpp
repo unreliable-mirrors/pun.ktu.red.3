@@ -2992,7 +2992,7 @@ void DeviceSetupComponent::take_kept(std::size_t track)
     reset_loop(); // the engine published the take with the loop off
     replace_loaded(engine::SoundSlot::a, platform::LoadedSound{}, 0); // a fresh take is at the engine's rate
     ++load_serial_;
-    snap_ = engine::TrimSnap::bar;
+    snap_ = engine::TrimSnap::sixteenth;
     start_.setText("0", false);
     end_.setText(juce::String(static_cast<juce::int64>(info.sound->frames())), false);
     time_mode_.setSelectedId(1, juce::dontSendNotification);
@@ -3388,7 +3388,7 @@ void DeviceSetupComponent::take_kept_into_b(std::size_t track, const engine::Tak
         return;
     }
     replace_loaded(engine::SoundSlot::b, platform::LoadedSound{}, 0); // a fresh take is at the engine's rate
-    b_snap_ = engine::TrimSnap::bar;
+    b_snap_ = engine::TrimSnap::sixteenth;
     b_start_.setText("0", false);
     b_end_.setText(juce::String(static_cast<juce::int64>(info.sound->frames())), false);
     update_b_text();

@@ -79,13 +79,23 @@ TEST_CASE("zero-x snap on stereo uses the mid; no crossing in reach keeps the fr
     CHECK(snap_trim_point(*dc, 500, TrimSnap::zero_x) == 0); // the start is in reach
 }
 
-TEST_CASE("bar snap lands on the nearest bar line at the shape's tempo", "[snap]")
+TEST_CASE("1/16 snap lands on the nearest 1/16 note at the shape's tempo (ADR 0126)", "[snap]")
 {
     const auto sound = Sample::make_mono(rate, sine(48000 * 9));
-    // 120 BPM, 4/4: a bar is 2 s = 96000 frames.
-    CHECK(snap_trim_point(*sound, 40000, TrimSnap::bar, 120.0, 4) == 0);
-    CHECK(snap_trim_point(*sound, 50000, TrimSnap::bar, 120.0, 4) == 96000);
-    CHECK(snap_trim_point(*sound, 48000 * 9, TrimSnap::bar, 120.0, 4) == 48000 * 9); // clamped to the end
-    CHECK(snap_trim_point(*sound, 50000, TrimSnap::bar, 0.0, 4) == 50000);           // no tempo: as given
+    // 120 BPM: a beat is 0.5 s = 24000 frames, a 1/16 6000 frames, from frame 0.
+    CHECK(snap_trim_point(*sound, 2900, TrimSnap::sixteenth, 120.0, 4) == 0);
+    CHECK(snap_trim_point(*sound, 3100, TrimSnap::sixteenth, 120.0, 4) == 6000);
+    CHECK(snap_trim_point(*sound, 50000, TrimSnap::sixteenth, 120.0, 4) == 48000);
+    CHECK(snap_trim_point(*sound, 96000 + 8900, TrimSnap::sixteenth, 120.0, 4) == 96000 + 6000);
+    CHECK(snap_trim_point(*sound, 96000 + 9100, TrimSnap::sixteenth, 120.0, 4) == 96000 + 12000);
+    // The grid does not depend on the bar: 3/4 lands on the same 1/16s.
+    CHECK(snap_trim_point(*sound, 50000, TrimSnap::sixteenth, 120.0, 3) == 48000);
+    // 90 BPM: a 1/16 is 8000 frames.
+    CHECK(snap_trim_point(*sound, 13000, TrimSnap::sixteenth, 90.0, 4) == 16000);
+    CHECK(snap_trim_point(*sound, 48000 * 9, TrimSnap::sixteenth, 120.0, 4) == 48000 * 9); // clamped to the end
+    CHECK(snap_trim_point(*sound, 50000, TrimSnap::sixteenth, 0.0, 4) == 50000);           // no tempo: as given
+    CHECK(snap_trim_point(*sound, 50000, TrimSnap::sixteenth, 120.0, 0) == 50000);         // no bar: as given
+    CHECK(std::string(pun::engine::trim_snap_name(TrimSnap::sixteenth)) == "1/16");
     CHECK(std::string(pun::engine::trim_snap_name(TrimSnap::zero_x)) == "ZERO-X");
+    CHECK(std::string(pun::engine::trim_snap_name(TrimSnap::free)) == "FREE");
 }

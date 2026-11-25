@@ -9,10 +9,10 @@
 // - S / E tabs above, L tabs below when the loop is on (44 px squares,
 //   solid while dragged), the loop as a solid bar under the wave, the
 //   envelope (0055's curves) as a lavender line with A, D and R handles,
-//   bar lines while dragging with BAR snap, the snap named in a lavender
-//   box, a playhead per sounding voice with its note tag and direction.
+//   the 1/16 grid while SHIFT-dragging in BARS or SPEED (ADR 0126), the
+//   snap named in a lavender box (filled while SHIFT is held), a playhead per sounding voice with its note tag and direction.
 // - Dragging S, E, L, A, D or R publishes the edited zone at once (at most
-//   once per frame); SHIFT drags free.
+//   once per frame); S, E and L drag free, SHIFT snaps (ADR 0126).
 // - The values printed under the wave (ui::shape_readout).
 // - Zoom (issue #97): each strip shows a view (fitted to S..E when its sound
 //   arrives); the wheel or a pinch zooms about the pointer, Shift + wheel
@@ -104,7 +104,8 @@ private:
     void paint_envelope(juce::Graphics& g, const ui::WaveStripLayout& strip) const;
     [[nodiscard]] juce::Rectangle<int> strips_area() const;
     [[nodiscard]] ui::Rect bounds_rect() const;
-    [[nodiscard]] bool free_snap() const;
+    // SHIFT held: the drag's, or the keyboard's when not dragging (ADR 0126).
+    [[nodiscard]] bool snapping() const;
     [[nodiscard]] bool learning() const noexcept { return learn_ != nullptr && learn_->on(); }
     void paint_learn_tag(juce::Graphics& g, juce::Rectangle<int> r, const std::string& action, bool below = false) const;
 
@@ -154,7 +155,7 @@ private:
     ui::HandleHit drag_;
     double grab_dx_ = 0.0; // the press's offset from the handle, so it does not jump
     double grab_dy_ = 0.0;
-    bool drag_free_ = false;
+    bool drag_snap_ = false; // SHIFT at the drag's last event
     std::optional<engine::SamplerZone> pending_; // published at the next tick
     bool demo_drag_ = false;
 

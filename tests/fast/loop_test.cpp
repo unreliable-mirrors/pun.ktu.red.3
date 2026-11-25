@@ -222,20 +222,21 @@ TEST_CASE("turning the loop on places it on the last bar of S..E, snapped", "[lo
     const auto take = pun::test::sine_sample(110.0, rate48, 8.0, 0.5);
     SoundShape shape;
     shape.tempo_bpm = 120.0;
-    SECTION("BAR, as is")
+    SECTION("1/16, as is")
     {
         const ShapeReadout r = pun::engine::read_shape(*take, shape);
-        const ZoneLoop l = pun::engine::default_loop(*take, r, TrimSnap::bar, 120.0, 4);
+        const ZoneLoop l = pun::engine::default_loop(*take, r, TrimSnap::sixteenth, 120.0, 4);
         CHECK(l.on);
         CHECK(l.start == 288000);
         CHECK(l.end == 384000);
         CHECK(l.crossfade_ms == ZoneLoop::default_crossfade_ms);
     }
-    SECTION("BAR, E off the bar line: the start lands on the nearest bar line")
+    SECTION("1/16, E off the grid: the start lands on the nearest 1/16 (ADR 0126)")
     {
+        // A bar before E is 284000; the 1/16s (6000 frames) round it to 282000.
         shape.end = 380000;
-        const ZoneLoop l = pun::engine::default_loop(*take, pun::engine::read_shape(*take, shape), TrimSnap::bar, 120.0, 4);
-        CHECK(l.start == 288000);
+        const ZoneLoop l = pun::engine::default_loop(*take, pun::engine::read_shape(*take, shape), TrimSnap::sixteenth, 120.0, 4);
+        CHECK(l.start == 282000);
         CHECK(l.end == 380000);
     }
     SECTION("at speed 2 the last bar as played is two bars of the source")
@@ -244,7 +245,7 @@ TEST_CASE("turning the loop on places it on the last bar of S..E, snapped", "[lo
         shape.bars = 2.0;
         const ShapeReadout r = pun::engine::read_shape(*take, shape);
         REQUIRE(r.speed == 2.0);
-        const ZoneLoop l = pun::engine::default_loop(*take, r, TrimSnap::bar, 120.0, 4);
+        const ZoneLoop l = pun::engine::default_loop(*take, r, TrimSnap::sixteenth, 120.0, 4);
         CHECK(l.start == 192000);
         CHECK(l.end == 384000);
     }
@@ -259,7 +260,7 @@ TEST_CASE("turning the loop on places it on the last bar of S..E, snapped", "[lo
     {
         shape.start = 1000;
         shape.end = 50000;
-        const ZoneLoop l = pun::engine::default_loop(*take, pun::engine::read_shape(*take, shape), TrimSnap::bar, 120.0, 4);
+        const ZoneLoop l = pun::engine::default_loop(*take, pun::engine::read_shape(*take, shape), TrimSnap::sixteenth, 120.0, 4);
         CHECK(l.start == 1000);
         CHECK(l.end == 50000);
     }

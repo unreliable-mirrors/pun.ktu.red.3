@@ -670,6 +670,7 @@ engine::SamplerZone set_shape_handle(const engine::SamplerZone& zone, Handle han
         return zone;
     }
     const double frame = static_cast<double>(std::clamp(normal, 0.0f, 1.0f)) * static_cast<double>(s.frames);
+    // Free, like a drag without SHIFT (ADR 0126).
     return drag_handle(zone, slot, handle, frame, static_cast<double>(zone.amp.sustain_level), false);
 }
 

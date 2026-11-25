@@ -69,7 +69,7 @@ struct LoadedSound {
     double file_rate = 0.0;             // the file's rate
     bool resampled = false;             // file_rate != the engine's rate
     engine::SoundShape shape;           // takes: BAR at the take's tempo; files: SECONDS, the whole file
-    engine::TrimSnap snap = engine::TrimSnap::bar; // takes: BAR; files: ZERO-X (ADR 0025)
+    engine::TrimSnap snap = engine::TrimSnap::sixteenth; // with SHIFT; takes: 1/16; files: ZERO-X (ADR 0025, 0126)
     std::uint8_t root_note = 60;        // takes: the stored root; files: C3
     double root_cents = 0.0;
     std::string root_state;             // takes: as stored ("detected", "by hand", ...); files: empty

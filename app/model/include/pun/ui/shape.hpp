@@ -268,16 +268,16 @@ struct ShapeSound {
     std::int64_t loop_start = 0;  // resolved into S..E
     std::int64_t loop_end = 0;
     double crossfade_ms = 0.0;
-    engine::TrimSnap snap = engine::TrimSnap::bar;
-    double tempo_bpm = 120.0;     // the shape's (BAR snap and the bar readout)
+    engine::TrimSnap snap = engine::TrimSnap::sixteenth; // with SHIFT (ADR 0126)
+    double tempo_bpm = 120.0;     // the shape's (the 1/16 snap and the bar readout)
     std::uint32_t beats_per_bar = 4;
     // Issue #97: the visible range (shape_sound: the whole sound; the app
     // sets its own). Handles, tabs and hits map frames to x through it.
     WaveView view;
 };
 
-// The snap of a sound (0025): ZERO-X for a loaded file (shaped in SECONDS,
-// as SoundFile loads it), BAR for the rest (takes from STOP, RECENT SOUNDS).
+// The snap of a sound while SHIFT is held (0025, 0126): ZERO-X in SECONDS
+// (a loaded file, as SoundFile loads it), 1/16 in BARS or SPEED.
 [[nodiscard]] engine::TrimSnap sound_snap(const engine::SoundShape& shape) noexcept;
 [[nodiscard]] ShapeSound shape_sound(const engine::SamplerZone& zone, engine::SoundSlot slot);
 
@@ -298,9 +298,20 @@ struct ShapeSound {
 // The selected track's playheads of one sound, in the round's order.
 [[nodiscard]] std::vector<Playhead> playheads_of(const PlayheadsView& view, std::size_t track, engine::SoundSlot slot);
 
-// The source frames of the bar lines (BAR snap, at the shape's tempo,
-// counted from the sound's first frame), drawn while dragging.
-[[nodiscard]] std::vector<double> bar_lines(const ShapeSound& sound);
+// The 1/16 grid drawn while SHIFT-dragging a wave handle in BARS or SPEED
+// (ADR 0126): the lines inside `view` (source frames, at the shape's tempo,
+// counted from the sound's first frame; frame 0 itself is not drawn), each
+// a 1/16, a beat or a bar. A level is left out where its lines would be
+// closer than `min_px` on a wave `width_px` wide (1/16s first, then beats;
+// bars are always drawn, at most 1024 lines).
+struct GridLine {
+    enum class Level : std::uint8_t { sixteenth, beat, bar };
+    double frame = 0.0;
+    Level level = Level::sixteenth;
+    friend bool operator==(const GridLine&, const GridLine&) = default;
+};
+[[nodiscard]] std::vector<GridLine> sixteenth_lines(const ShapeSound& sound, const WaveView& view, double width_px,
+                                                   double min_px = 6.0);
 
 // ---------------------------------------------------------------------------
 // The envelope on the wave (0055)
@@ -355,12 +366,12 @@ struct HandleHit {
                                    const engine::AmpEnvelopeSettings& amp, int x, int y, const Rect& bounds);
 
 // The zone with `handle` of `slot` moved to `frame` (source frames) and, for
-// D and R, the sustain to `level`. S, E and L land on the sound's snap
-// unless `free_snap`; S stays before E, L inside S..E and at least 64
+// D and R, the sustain to `level`. S, E and L land on the frame given, or
+// on the sound's snap when `snap` (SHIFT held, ADR 0126); S stays before E, L inside S..E and at least 64
 // frames long. A, D and R are clamped to 0..30 s. The rest of the zone is
 // unchanged.
 [[nodiscard]] engine::SamplerZone drag_handle(const engine::SamplerZone& zone, engine::SoundSlot slot, Handle handle,
-                                              double frame, double level, bool free_snap);
+                                              double frame, double level, bool snap);
 
 // ---------------------------------------------------------------------------
 // Text
@@ -370,14 +381,16 @@ struct HandleHit {
 // "BAR 3.2.1": bar, beat and sixteenth (1-based) of a source frame at the
 // sound's tempo.
 [[nodiscard]] std::string bar_position_text(const ShapeSound& sound, double frame);
-// The snap box: "SNAP · BAR", "SNAP · ZERO-X", "SNAP · FREE".
-[[nodiscard]] std::string snap_text(engine::TrimSnap snap, bool free_snap);
+// The snap box: "SNAP: FREE"; with SHIFT held (`snapping`), "SNAP: 1/16" or
+// "SNAP: ZERO-X" (ADR 0126).
+[[nodiscard]] std::string snap_text(engine::TrimSnap snap, bool snapping);
 
 // The line under the waves. Idle: S, E, the length, the loop and the
 // direction ("REV · PLAYS E -> S", "P-P · ALTERNATING", "P-P NEEDS LOOP");
-// while dragging: that handle's value and how it landed.
+// while dragging: that handle's value and how it landed (FREE; with SHIFT,
+// bar.beat.sixteenth on the 1/16 snap, or ZERO-X).
 [[nodiscard]] std::string shape_readout(const engine::SamplerZone& zone, const std::array<ShapeSound, 2>& sounds,
-                                        const HandleHit& dragging, bool free_snap);
+                                        const HandleHit& dragging, bool snapping);
 
 // ---------------------------------------------------------------------------
 // Debug (--demo-shape=<state>)

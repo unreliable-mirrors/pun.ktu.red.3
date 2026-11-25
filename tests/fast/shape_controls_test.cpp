@@ -193,7 +193,7 @@ TEST_CASE("shape controls: TIME as SPEED, BARS or S keeps the sound; the snap fo
     pun::ui::ShapeCtlContext c;
     c.tempo_bpm = 120.0;
     auto z = take_zone(); // 4 bars at 120: speed 1, 8 s
-    CHECK(pun::ui::sound_snap(z.shape) == TrimSnap::bar);
+    CHECK(pun::ui::sound_snap(z.shape) == TrimSnap::sixteenth);
     auto s = pun::ui::shape_ctl_states(z, {}, c);
     CHECK(at(s, ShapeCtl::time_mode).index == 1);
     CHECK(at(s, ShapeCtl::time_value).value == Approx(4.0));
@@ -213,11 +213,11 @@ TEST_CASE("shape controls: TIME as SPEED, BARS or S keeps the sound; the snap fo
     s = pun::ui::shape_ctl_states(z, {}, c);
     CHECK(at(s, ShapeCtl::time_readout).text == "SPEED 2.000 X\n4.00 S  2.00 BARS\nPITCH +12.00 ST");
 
-    // To SPEED: still x2, BAR snap again.
+    // To SPEED: still x2, the 1/16 snap again.
     z = pun::ui::set_shape_choice(z, ShapeCtl::time_mode, 0, c);
     CHECK(z.shape.mode == TimeMode::speed);
     CHECK(z.shape.speed == Approx(2.0));
-    CHECK(pun::ui::shape_sound(z, SoundSlot::a).snap == TrimSnap::bar);
+    CHECK(pun::ui::shape_sound(z, SoundSlot::a).snap == TrimSnap::sixteenth);
     z = pun::ui::set_shape_value(z, ShapeCtl::time_value, 1.5f, c);
     CHECK(pun::engine::read_shape(*z.source, z.shape).semitones == Approx(7.02).margin(0.01));
 
@@ -378,9 +378,9 @@ TEST_CASE("shape controls: MIDI learn names, value actions for knobs and handles
     CHECK(m.bindings[0].action.app_value);
     CHECK_FALSE(pun::ui::learn_binding(m, "midi:ch1:cc:75", "shape_loop").bindings[0].action.app_value);
 
-    // A handle from a CC: across the whole sound, on its snap (BAR).
+    // A handle from a CC: across the whole sound, free (ADR 0126).
     const auto z = pun::ui::set_shape_handle(take_zone(), Handle::end, SoundSlot::a, 0.74f);
-    CHECK(z.shape.end == 288000);
+    CHECK(z.shape.end == 284160);
     const auto s = pun::ui::set_shape_handle(take_zone(), Handle::start, SoundSlot::a, 0.0f);
     CHECK(s.shape.start == 0);
 

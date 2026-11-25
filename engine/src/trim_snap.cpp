@@ -36,7 +36,7 @@ bool crossing_at(const Sample& sound, std::int64_t f) noexcept
 const char* trim_snap_name(TrimSnap snap) noexcept
 {
     switch (snap) {
-    case TrimSnap::bar: return "BAR";
+    case TrimSnap::sixteenth: return "1/16";
     case TrimSnap::zero_x: return "ZERO-X";
     case TrimSnap::free: break;
     }
@@ -74,13 +74,13 @@ std::int64_t snap_trim_point(const Sample& sound, std::int64_t frame, TrimSnap s
         const std::int64_t f = nearest_zero_crossing(sound, frame);
         return f >= 0 ? f : frame;
     }
-    case TrimSnap::bar: {
+    case TrimSnap::sixteenth: {
         if (!(tempo_bpm > 0.0) || !std::isfinite(tempo_bpm) || beats_per_bar == 0 || !(sound.sample_rate() > 0.0)) {
             return frame;
         }
-        const double bar = 60.0 * static_cast<double>(beats_per_bar) * sound.sample_rate() / tempo_bpm;
-        const double n = std::round(static_cast<double>(frame) / bar);
-        return std::clamp<std::int64_t>(std::llround(n * bar), 0, frames);
+        const double step = 15.0 * sound.sample_rate() / tempo_bpm; // a quarter of a beat
+        const double n = std::round(static_cast<double>(frame) / step);
+        return std::clamp<std::int64_t>(std::llround(n * step), 0, frames);
     }
     case TrimSnap::free: break;
     }

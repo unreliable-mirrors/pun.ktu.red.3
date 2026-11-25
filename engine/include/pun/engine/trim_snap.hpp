@@ -1,10 +1,10 @@
 #pragma once
 
-// Where the S and E handles land (ADR 0025): BAR for takes from STOP
-// (already N bars long), ZERO-X for loaded files, free while SHIFT is held.
+// Where the S and E handles land (ADR 0025, 0126): free by default; while
+// SHIFT is held, 1/16 for a sound in BARS or SPEED, ZERO-X for one in SECONDS.
 //
-//   - bar: the nearest bar line, counted from the sound's first frame, at
-//     the shape's tempo;
+//   - sixteenth: the nearest 1/16 note (a quarter of a beat), counted from
+//     the sound's first frame, at the shape's tempo; bar lines are on it;
 //   - zero_x: the nearest zero crossing of the sound (the mid of its
 //     channels), within `zero_x_radius` frames; the sound's two ends always
 //     count as crossings. No crossing in reach: the frame as given;
@@ -21,11 +21,11 @@ namespace pun::engine {
 
 enum class TrimSnap : std::uint8_t {
     free,
-    bar,
+    sixteenth,
     zero_x,
 };
 
-[[nodiscard]] const char* trim_snap_name(TrimSnap snap) noexcept; // "FREE", "BAR", "ZERO-X"
+[[nodiscard]] const char* trim_snap_name(TrimSnap snap) noexcept; // "FREE", "1/16", "ZERO-X"
 
 // About 20 ms at 48 kHz: further than half a period of anything above 25 Hz.
 inline constexpr std::int64_t zero_x_radius = 1024;
@@ -39,7 +39,8 @@ inline constexpr std::int64_t zero_x_radius = 1024;
                                                  std::int64_t radius = zero_x_radius) noexcept;
 
 // The S or E handle at `frame`, snapped. `tempo_bpm` and `beats_per_bar`
-// are used by bar only.
+// are used by sixteenth only (the grid does not depend on beats_per_bar,
+// which is kept for the callers' symmetry; 0 still means no grid).
 [[nodiscard]] std::int64_t snap_trim_point(const Sample& sound, std::int64_t frame, TrimSnap snap,
                                            double tempo_bpm = 120.0, std::uint32_t beats_per_bar = 4) noexcept;
 

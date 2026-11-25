@@ -93,6 +93,7 @@ void ShapeComponent::set_demo_drag(ui::Handle handle)
 {
     demo_drag_ = handle != ui::Handle::none;
     drag_ = {handle, engine::SoundSlot::a};
+    drag_snap_ = demo_drag_; // shown as a SHIFT drag: the snap box filled, the 1/16 grid
     repaint();
 }
 
@@ -106,9 +107,12 @@ ui::Rect ShapeComponent::bounds_rect() const
     return {ui::shape::pad, 0, getWidth() - 2 * ui::shape::pad, getHeight()};
 }
 
-bool ShapeComponent::free_snap() const
+bool ShapeComponent::snapping() const
 {
-    return drag_free_;
+    if (drag_.handle != ui::Handle::none) {
+        return drag_snap_;
+    }
+    return juce::ModifierKeys::currentModifiers.isShiftDown();
 }
 
 juce::Rectangle<int> ShapeComponent::strips_area() const
@@ -270,9 +274,15 @@ void ShapeComponent::tick(std::uint32_t dirty, double now_ms)
             const auto before = views_[i];
             set_view(i, ui::scroll_view(views_[i], sounds_[i].frames, delta));
             if (!(views_[i] == before)) {
-                drag_at(last_x_, last_y_, drag_free_);
+                drag_at(last_x_, last_y_, drag_snap_);
             }
         }
+    }
+    // SHIFT pressed or let go while a wave handle is held still: the handle
+    // snaps or comes free at once (ADR 0126).
+    if (dragging && drag_moved_ && is_tab(drag_.handle) &&
+        juce::ModifierKeys::currentModifiers.isShiftDown() != drag_snap_) {
+        drag_at(last_x_, last_y_, juce::ModifierKeys::currentModifiers.isShiftDown());
     }
     // A drag's zone goes to the engine once per frame (it shapes the newest).
     if (pending_) {
@@ -306,13 +316,13 @@ void ShapeComponent::tick(std::uint32_t dirty, double now_ms)
     const auto snap_sound = drag_.slot == engine::SoundSlot::b && sounds_[1].present ? sounds_[1] : sounds_[0];
     juce::String header;
     header << number_ << name_ << colour_.toString() << str(ui::shape_root_text(zone_, shape.keys, target))
-           << (key.analyzing ? "1" : "0") << str(ui::snap_text(snap_sound.snap, free_snap()))
+           << (key.analyzing ? "1" : "0") << str(ui::snap_text(snap_sound.snap, snapping()))
            << (drag_.handle != ui::Handle::none ? "1" : "0");
     if (header != header_key_) {
         header_key_ = header;
         repaint(to_juce(layout_.header));
     }
-    const auto readout = str(ui::shape_readout(zone_, sounds_, drag_, free_snap()));
+    const auto readout = str(ui::shape_readout(zone_, sounds_, drag_, snapping()));
     if (readout != readout_key_) {
         readout_key_ = readout;
         repaint(to_juce(layout_.readout));
@@ -363,7 +373,7 @@ void ShapeComponent::perform(const engine::AppAction& action)
         return;
     }
     if (a->handle != ui::Handle::none) {
-        // A wave handle follows a CC across the whole sound, on its snap.
+        // A wave handle follows a CC across the whole sound, free (ADR 0126).
         if (action.continuous) {
             edit_zone(ui::set_shape_handle(zone_, a->handle, a->slot, action.value));
         }
@@ -410,7 +420,7 @@ void ShapeComponent::pointer_down(const juce::MouseEvent& e)
         return;
     }
     drag_ = hit;
-    drag_free_ = e.mods.isShiftDown();
+    drag_snap_ = e.mods.isShiftDown();
     drag_moved_ = false;
     last_x_ = e.x;
     last_y_ = e.y;
@@ -455,14 +465,14 @@ void ShapeComponent::drag_to(const juce::MouseEvent& e)
     drag_at(e.x, e.y, e.mods.isShiftDown());
 }
 
-void ShapeComponent::drag_at(double x, double y, bool free)
+void ShapeComponent::drag_at(double x, double y, bool snap)
 {
     const auto i = drag_.slot == engine::SoundSlot::b ? 1u : 0u;
     const auto& strip = layout_.strips[i];
-    drag_free_ = free;
+    drag_snap_ = snap;
     const double frame = ui::x_frame(strip.wave, views_[i], x - grab_dx_);
     const double level = ui::y_level(layout_.strips[0].wave, y - grab_dy_);
-    auto zone = ui::drag_handle(zone_, drag_.slot, drag_.handle, frame, level, drag_free_);
+    auto zone = ui::drag_handle(zone_, drag_.slot, drag_.handle, frame, level, drag_snap_);
     set_zone(zone, has_zone_);
     pending_ = std::move(zone);
     repaint();
@@ -498,7 +508,7 @@ void ShapeComponent::pointer_up(const juce::MouseEvent& e, ui::PressGesture::Rel
         pending_.reset();
     }
     drag_ = {};
-    drag_free_ = false;
+    drag_snap_ = false;
     drag_moved_ = false;
     repaint();
 }
@@ -625,13 +635,14 @@ void ShapeComponent::paint_header(juce::Graphics& g) const
     g.fillRect(h.removeFromLeft(6).withSizeKeepingCentre(6, 18));
     h.removeFromLeft(8);
     text(g, number_ + "  " + name_, h.removeFromLeft(std::min(h.getWidth(), 260)), colour_, 16.0f);
-    // The snap, in a lavender box (0025); filled while dragging.
+    // The snap, in a lavender box (0025): FREE, or filled with the snap while
+    // SHIFT is held (0126).
     const auto& s = drag_.slot == engine::SoundSlot::b && sounds_[1].present ? sounds_[1] : sounds_[0];
     if (s.present && s.shapeable) {
-        const auto label = str(ui::snap_text(s.snap, free_snap()));
+        const bool active = snapping();
+        const auto label = str(ui::snap_text(s.snap, active));
         const int w = text_width(label, 13.0f) + 14;
         const auto box = h.removeFromLeft(w).withSizeKeepingCentre(w, 22);
-        const bool active = drag_.handle != ui::Handle::none && is_tab(drag_.handle);
         g.setColour(theme::lavender);
         if (active) {
             g.fillRect(box);
@@ -695,15 +706,16 @@ void ShapeComponent::paint_strip(juce::Graphics& g, std::size_t i) const
         }
     }
     const bool dragging_here = drag_.handle != ui::Handle::none && (drag_.slot == engine::SoundSlot::b) == (i == 1);
-    // Bar lines, only while dragging a tab with BAR snap.
-    if (dragging_here && is_tab(drag_.handle) && s.snap == engine::TrimSnap::bar && !free_snap()) {
-        g.setColour(theme::dim(theme::lavender));
-        for (const double f : ui::bar_lines(s)) {
-            if (!ui::in_view(view, f)) {
-                continue;
-            }
-            g.fillRect(juce::Rectangle<float>(xf(f), static_cast<float>(wave.getY()), 1.0f,
-                                              static_cast<float>(wave.getHeight())));
+    // The 1/16 grid, only while SHIFT-dragging a tab in BARS or SPEED (0126):
+    // 1/16s faint, beats stronger, bars strongest; 1 px fills, no paths.
+    if (dragging_here && is_tab(drag_.handle) && s.snap == engine::TrimSnap::sixteenth && snapping()) {
+        const juce::Colour ink[3] = {theme::lavender.withAlpha(0.18f), theme::lavender.withAlpha(0.4f),
+                                     theme::lavender.withAlpha(0.8f)};
+        const auto y = static_cast<float>(wave.getY());
+        const auto h = static_cast<float>(wave.getHeight());
+        for (const auto& line : ui::sixteenth_lines(s, view, static_cast<double>(wave.getWidth()))) {
+            g.setColour(ink[static_cast<std::size_t>(line.level)]);
+            g.fillRect(juce::Rectangle<float>(xf(line.frame), y, 1.0f, h));
         }
     }
     // The loop: a solid bar under the wave.

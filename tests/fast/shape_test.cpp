@@ -234,7 +234,7 @@ TEST_CASE("shape: a sound as the waveform shows it: S, E, the loop, the snap; fr
     CHECK(a.loop_on);
     CHECK(a.loop_start == 288000);
     CHECK(a.loop_end == 372000);
-    CHECK(a.snap == TrimSnap::bar);
+    CHECK(a.snap == TrimSnap::sixteenth);
     CHECK_FALSE(pun::ui::shape_sound(z, SoundSlot::b).present);
 
     auto file = z;
@@ -388,55 +388,68 @@ TEST_CASE("shape: what a press grabs: S / E tabs, L tabs with the loop on, the e
     CHECK(r.w == pun::ui::shape::tab);
 }
 
-TEST_CASE("shape: dragging S, E and L lands on BAR, ZERO-X or free; A, D, R and S", "[ui][shape]")
+TEST_CASE("shape: dragging S, E and L is free; SHIFT lands on 1/16 or ZERO-X; A, D, R and S", "[ui][shape]")
 {
-    const auto z = take_zone(); // a bar = 96000 frames
-    // S on BAR: the nearest bar line.
+    const auto z = take_zone(); // a bar = 96000 frames, a 1/16 = 6000 (ADR 0126)
+    // Free by default: the frame given.
     auto s = pun::ui::drag_handle(z, SoundSlot::a, Handle::start, 100000.0, 0.0, false);
-    CHECK(s.shape.start == 96000);
-    // SHIFT: free.
-    s = pun::ui::drag_handle(z, SoundSlot::a, Handle::start, 100000.0, 0.0, true);
     CHECK(s.shape.start == 100000);
+    // SHIFT: the nearest 1/16, not the bar line.
+    s = pun::ui::drag_handle(z, SoundSlot::a, Handle::start, 100000.0, 0.0, true);
+    CHECK(s.shape.start == 102000);
+    s = pun::ui::drag_handle(z, SoundSlot::a, Handle::start, 98000.0, 0.0, true);
+    CHECK(s.shape.start == 96000);
+    // SPEED snaps to 1/16 as well.
+    auto speed = z;
+    speed.shape.mode = pun::engine::TimeMode::speed;
+    CHECK(pun::ui::drag_handle(speed, SoundSlot::a, Handle::start, 100000.0, 0.0, true).shape.start == 102000);
     // S never reaches E.
     auto e = z;
     e.shape.end = 192000;
-    s = pun::ui::drag_handle(e, SoundSlot::a, Handle::start, 300000.0, 0.0, true);
+    s = pun::ui::drag_handle(e, SoundSlot::a, Handle::start, 300000.0, 0.0, false);
     CHECK(s.shape.start == 191999);
-    // E on BAR, and never before S.
-    e = pun::ui::drag_handle(z, SoundSlot::a, Handle::end, 290000.0, 0.0, false);
+    // E on 1/16 with SHIFT, and never before S.
+    e = pun::ui::drag_handle(z, SoundSlot::a, Handle::end, 290000.0, 0.0, true);
     CHECK(e.shape.end == 288000);
+    e = pun::ui::drag_handle(z, SoundSlot::a, Handle::end, 296000.0, 0.0, true);
+    CHECK(e.shape.end == 294000);
+    e = pun::ui::drag_handle(z, SoundSlot::a, Handle::end, 290000.0, 0.0, false);
+    CHECK(e.shape.end == 290000);
     auto e2 = z;
     e2.shape.start = 96000;
-    e = pun::ui::drag_handle(e2, SoundSlot::a, Handle::end, -500.0, 0.0, true);
+    e = pun::ui::drag_handle(e2, SoundSlot::a, Handle::end, -500.0, 0.0, false);
     CHECK(e.shape.end == 96001);
     // The rest of the zone is unchanged.
     CHECK(e.source == z.source);
     CHECK(e.shape.bars == z.shape.bars);
 
-    // ZERO-X for a loaded file: S lands on a zero crossing of the 100 Hz sine
-    // (every 240 frames).
+    // ZERO-X with SHIFT for a loaded file: S lands on a zero crossing of the
+    // 100 Hz sine (every 240 frames); without SHIFT, free.
     auto file = z;
     file.shape.mode = pun::engine::TimeMode::seconds;
-    s = pun::ui::drag_handle(file, SoundSlot::a, Handle::start, 1000.0, 0.0, false);
+    s = pun::ui::drag_handle(file, SoundSlot::a, Handle::start, 1000.0, 0.0, true);
     CHECK(s.shape.start == pun::engine::snap_trim_point(*z.source, 1000, TrimSnap::zero_x));
     CHECK(s.shape.start % 240 <= 1);
+    CHECK(pun::ui::drag_handle(file, SoundSlot::a, Handle::start, 1000.0, 0.0, false).shape.start == 1000);
 
     // L: inside S..E, at least 64 frames long; the loop's other end is kept.
     auto l = z;
     l.loop.on = true;
     l.loop.start = 192000;
     l.shape.start = 48000;
-    auto moved = pun::ui::drag_handle(l, SoundSlot::a, Handle::loop_start, 10.0, 0.0, true);
+    auto moved = pun::ui::drag_handle(l, SoundSlot::a, Handle::loop_start, 10.0, 0.0, false);
     CHECK(moved.loop.start == 48000);
     CHECK(moved.loop.end == 384000);
-    moved = pun::ui::drag_handle(l, SoundSlot::a, Handle::loop_start, 383990.0, 0.0, true);
+    moved = pun::ui::drag_handle(l, SoundSlot::a, Handle::loop_start, 383990.0, 0.0, false);
     CHECK(moved.loop.start == 384000 - 64);
+    moved = pun::ui::drag_handle(l, SoundSlot::a, Handle::loop_end, 250000.0, 0.0, true);
+    CHECK(moved.loop.end == 252000); // 1/16
     moved = pun::ui::drag_handle(l, SoundSlot::a, Handle::loop_end, 250000.0, 0.0, false);
-    CHECK(moved.loop.end == 288000); // BAR
-    moved = pun::ui::drag_handle(l, SoundSlot::a, Handle::loop_end, 0.0, 0.0, true);
+    CHECK(moved.loop.end == 250000); // free
+    moved = pun::ui::drag_handle(l, SoundSlot::a, Handle::loop_end, 0.0, 0.0, false);
     CHECK(moved.loop.end == 192000 + 64);
     // The loop off: L does nothing.
-    CHECK(pun::ui::drag_handle(z, SoundSlot::a, Handle::loop_end, 1000.0, 0.0, true).loop == z.loop);
+    CHECK(pun::ui::drag_handle(z, SoundSlot::a, Handle::loop_end, 1000.0, 0.0, false).loop == z.loop);
 
     // The envelope: A, D (and S), R (and S), clamped to 0..30 s.
     auto env = z;
@@ -458,7 +471,7 @@ TEST_CASE("shape: dragging S, E and L lands on BAR, ZERO-X or free; A, D, R and 
     ab.b.source = sine(96000, 50.0);
     ab.b.sample = ab.b.source;
     ab.b.shape.mode = pun::engine::TimeMode::seconds;
-    auto bm = pun::ui::drag_handle(ab, SoundSlot::b, Handle::start, 5000.0, 0.0, true);
+    auto bm = pun::ui::drag_handle(ab, SoundSlot::b, Handle::start, 5000.0, 0.0, false);
     CHECK(bm.b.shape.start == 5000);
     CHECK(bm.shape.start == 0);
     // Without a source nothing moves.
@@ -472,9 +485,11 @@ TEST_CASE("shape: the readout under the wave, the snap box, times and bars", "[u
     CHECK(pun::ui::time_text(0.0) == "00:00.000");
     CHECK(pun::ui::time_text(4.25) == "00:04.250");
     CHECK(pun::ui::time_text(75.5) == "01:15.500");
-    CHECK(pun::ui::snap_text(TrimSnap::bar, false) == "SNAP: BAR");
-    CHECK(pun::ui::snap_text(TrimSnap::zero_x, false) == "SNAP: ZERO-X");
-    CHECK(pun::ui::snap_text(TrimSnap::bar, true) == "SNAP: FREE");
+    // ADR 0126: FREE; with SHIFT, the sound's snap.
+    CHECK(pun::ui::snap_text(TrimSnap::sixteenth, false) == "SNAP: FREE");
+    CHECK(pun::ui::snap_text(TrimSnap::zero_x, false) == "SNAP: FREE");
+    CHECK(pun::ui::snap_text(TrimSnap::sixteenth, true) == "SNAP: 1/16");
+    CHECK(pun::ui::snap_text(TrimSnap::zero_x, true) == "SNAP: ZERO-X");
 
     auto z = take_zone();
     z.shape.start = 96000;
@@ -482,13 +497,18 @@ TEST_CASE("shape: the readout under the wave, the snap box, times and bars", "[u
     const std::array<ShapeSound, 2> sounds{pun::ui::shape_sound(z, SoundSlot::a), ShapeSound{}};
     CHECK(pun::ui::bar_position_text(sounds[0], 96000.0) == "BAR 2.1.1");
     CHECK(pun::ui::bar_position_text(sounds[0], 96000.0 + 24000.0 + 6000.0) == "BAR 2.2.2");
-    CHECK(pun::ui::bar_lines(sounds[0]).size() == 3);
+    CHECK(pun::ui::bar_position_text(sounds[0], 96000.0 + 3 * 24000.0 + 3 * 6000.0) == "BAR 2.4.4");
 
     CHECK(pun::ui::shape_readout(z, sounds, {}, false) == "S 00:02.000  E 00:08.000  3.00 BARS");
-    CHECK(pun::ui::shape_readout(z, sounds, {Handle::start, SoundSlot::a}, false) == "START  00:02.000, BAR 2.1.1");
-    CHECK(pun::ui::shape_readout(z, sounds, {Handle::end, SoundSlot::a}, false) ==
+    CHECK(pun::ui::shape_readout(z, sounds, {Handle::start, SoundSlot::a}, true) == "START  00:02.000, BAR 2.1.1");
+    CHECK(pun::ui::shape_readout(z, sounds, {Handle::end, SoundSlot::a}, true) ==
           "END  00:08.000, BAR 5.1.1, 3.00 BARS");
-    CHECK(pun::ui::shape_readout(z, sounds, {Handle::start, SoundSlot::a}, true) == "START  00:02.000, FREE");
+    CHECK(pun::ui::shape_readout(z, sounds, {Handle::start, SoundSlot::a}, false) == "START  00:02.000, FREE");
+    auto secs = z;
+    secs.shape.mode = pun::engine::TimeMode::seconds;
+    const std::array<ShapeSound, 2> file{pun::ui::shape_sound(secs, SoundSlot::a), ShapeSound{}};
+    CHECK(pun::ui::shape_readout(secs, file, {Handle::start, SoundSlot::a}, true).ends_with(", ZERO-X"));
+    CHECK(pun::ui::shape_readout(secs, file, {Handle::start, SoundSlot::a}, false).ends_with(", FREE"));
 
     z.loop.on = true;
     z.loop.start = 288000;
@@ -496,7 +516,7 @@ TEST_CASE("shape: the readout under the wave, the snap box, times and bars", "[u
     const std::array<ShapeSound, 2> looped{pun::ui::shape_sound(z, SoundSlot::a), ShapeSound{}};
     CHECK(pun::ui::shape_readout(z, looped, {}, false) ==
           "S 00:02.000  E 00:08.000  3.00 BARS  LOOP 00:06.000 -> 00:08.000  REV: PLAYS E -> S");
-    CHECK(pun::ui::shape_readout(z, looped, {Handle::loop_start, SoundSlot::a}, false) ==
+    CHECK(pun::ui::shape_readout(z, looped, {Handle::loop_start, SoundSlot::a}, true) ==
           "LOOP START  00:06.000 -> 00:08.000, BAR 4.1.1, X-FADE 10 MS");
     z.direction = pun::engine::PlayDirection::ping_pong;
     CHECK(pun::ui::shape_readout(z, looped, {}, false).ends_with("P-P: ALTERNATING"));
@@ -509,6 +529,47 @@ TEST_CASE("shape: the readout under the wave, the snap box, times and bars", "[u
     CHECK(pun::ui::shape_readout(z, unlooped, {Handle::decay, SoundSlot::a}, false) ==
           "DECAY  0.300 S, SUSTAIN 0.60");
     CHECK(pun::ui::shape_readout(SamplerZone{}, {}, {}, false) == "NO SOUND");
+}
+
+TEST_CASE("shape: the 1/16 grid while SHIFT-dragging: 1/16s, beats, bars, thinned when they crowd",
+          "[ui][shape]")
+{
+    using Level = pun::ui::GridLine::Level;
+    const auto a = pun::ui::shape_sound(take_zone(), SoundSlot::a); // 384000 frames, 120 BPM, 4/4
+    const auto count = [](const std::vector<pun::ui::GridLine>& lines, Level level) {
+        return std::count_if(lines.begin(), lines.end(), [&](const auto& l) { return l.level == level; });
+    };
+    // The whole sound 960 px wide: a 1/16 is 15 px, every one is drawn
+    // (frame 0 and the end are not).
+    const auto whole = pun::ui::whole_view(a.frames);
+    auto lines = pun::ui::sixteenth_lines(a, whole, 960.0);
+    REQUIRE(lines.size() == 63);
+    CHECK(lines.front().frame == 6000.0);
+    CHECK(lines.front().level == Level::sixteenth);
+    CHECK(lines[3].level == Level::beat);   // 24000
+    CHECK(lines[15].level == Level::bar);   // 96000
+    CHECK(lines[15].frame == 96000.0);
+    CHECK(count(lines, Level::bar) == 3);
+    CHECK(count(lines, Level::beat) == 12);
+    // 300 px: the 1/16s crowd (under 6 px), beats and bars stay.
+    lines = pun::ui::sixteenth_lines(a, whole, 300.0);
+    CHECK(lines.size() == 15);
+    CHECK(count(lines, Level::sixteenth) == 0);
+    CHECK(count(lines, Level::bar) == 3);
+    // 60 px: bars only.
+    lines = pun::ui::sixteenth_lines(a, whole, 60.0);
+    CHECK(lines.size() == 3);
+    CHECK(count(lines, Level::bar) == 3);
+    // A zoomed view: only the lines inside it, counted from frame 0.
+    lines = pun::ui::sixteenth_lines(a, pun::ui::WaveView{100000.0, 200000.0}, 960.0);
+    REQUIRE(lines.size() == 17);
+    CHECK(lines.front().frame == 102000.0);
+    CHECK(lines.back().frame == 198000.0);
+    CHECK(count(lines, Level::bar) == 1); // 192000
+    // No tempo: no grid.
+    auto no_tempo = a;
+    no_tempo.tempo_bpm = 0.0;
+    CHECK(pun::ui::sixteenth_lines(no_tempo, whole, 960.0).empty());
 }
 
 TEST_CASE("shape: the demo states parse and make a zone with what they show", "[ui][shape]")
@@ -576,8 +637,8 @@ TEST_CASE("shape: end to end, the zone is polled, an edit is published live, pla
     while (engine.render_shape_next() || engine.analyze_key_next()) {
     }
 
-    // Dragging S to bar 2 (as the waveform does): published live, the engine's zone moves.
-    const auto edited = pun::ui::drag_handle(model.shape().zone, SoundSlot::a, Handle::start, 95000.0, 0.0, false);
+    // SHIFT-dragging S to bar 2 (as the waveform does): published live, the engine's zone moves.
+    const auto edited = pun::ui::drag_handle(model.shape().zone, SoundSlot::a, Handle::start, 95000.0, 0.0, true);
     REQUIRE(model.publish_zone(3, edited));
     const auto in_engine = engine.track_zone(3);
     REQUIRE(in_engine.has_value());

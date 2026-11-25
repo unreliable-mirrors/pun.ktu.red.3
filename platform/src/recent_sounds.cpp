@@ -258,7 +258,7 @@ LoadedSound load_recent_sound(const RecentSound& entry, double engine_rate)
     LoadedSound out;
     out.name = entry.name;
     out.origin = SoundOrigin::take;
-    out.snap = engine::TrimSnap::bar;
+    out.snap = engine::TrimSnap::sixteenth;
     out.path = entry.audio;
     out.metadata = entry.metadata;
     out.format = "WAV";
