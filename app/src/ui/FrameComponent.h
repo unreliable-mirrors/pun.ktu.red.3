@@ -16,6 +16,7 @@
 // - Diagnostics: measure_frames() times the frame loop; save_snapshot()
 //   renders the frame to a PNG.
 
+#include "AssignMode.h"
 #include "ClipBar.h"
 #include "FreeKnob.h"
 #include "MasterTab.h"
@@ -240,6 +241,11 @@ private:
     // its control is gone), for the free knob.
     [[nodiscard]] std::optional<float> knob_normal(const std::string& action);
     std::unique_ptr<FreeKnobController> free_knob_;
+    std::unique_ptr<AssignOverlay> assign_; // issue #125: assign mode
+public:
+    [[nodiscard]] AssignOverlay& assign() noexcept { return *assign_; }
+
+private:
     void sound_action(const ui::SoundAction& action, bool pressed);
     void latch_context();
     void poll_recent();

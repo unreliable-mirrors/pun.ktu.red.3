@@ -1162,6 +1162,9 @@ void ModulatorsComponent::part_released(const ModPart& part, ui::PressGesture::R
         const auto m = static_cast<std::size_t>(part.index());
         const auto zone = ui::mod_tile_zone(part.getWidth(), part.getHeight(), layout_.mini, at.x, at.y);
         (void)ui::tap_modulator(model_, ui_, m, zone);
+        if (zone == ui::ModZone::asn && on_asn) {
+            on_asn(m); // issue #125: assign mode latches (or ends, or switches)
+        }
         if (layout_.mini && zone == ui::ModZone::body && on_unfold) {
             on_unfold(); // a tap on a mini tile opens the row at 220, on its page
         }
@@ -1192,6 +1195,9 @@ void ModulatorsComponent::perform(const ui::ModAction& action, const engine::App
         (void)ui::perform_mod_value(model_, action, app.value); // an editor's knob (issue #121)
     } else if (app.pressed) {
         (void)ui::perform_mod_action(model_, ui_, action);
+        if (action.kind == ui::ModAction::Kind::asn && on_asn) {
+            on_asn(action.modulator); // issue #125: a learned ASN latches too
+        }
     }
     if (isVisible()) {
         after_change();
@@ -1293,6 +1299,50 @@ std::optional<juce::Rectangle<int>> ModulatorsComponent::knob_rect(const std::st
     }
     const auto& r = g.step[a->step];
     return getLocalArea(grid_.get(), juce::Rectangle<int>(r.x, r.y, r.w, r.h));
+}
+
+// ---------------------------------------------------------------------------
+// Assign mode (issue #125)
+
+std::vector<juce::Rectangle<int>> ModulatorsComponent::assign_pass_rects() const
+{
+    std::vector<juce::Rectangle<int>> out;
+    for (std::size_t m = 0; m < engine::modulator_count; ++m) {
+        if (!layout_.tile[m].empty()) {
+            out.push_back(to_juce(layout_.tile[m]));
+        }
+    }
+    for (const auto& r : {layout_.page, layout_.height_tile}) {
+        if (!r.empty()) {
+            out.push_back(to_juce(r));
+        }
+    }
+    return out;
+}
+
+std::optional<juce::Rectangle<int>> ModulatorsComponent::asn_rect(std::size_t modulator) const
+{
+    if (modulator >= engine::modulator_count || layout_.tile[modulator].empty()) {
+        return std::nullopt;
+    }
+    const auto& t = layout_.tile[modulator];
+    const auto z = ui::mod_tile_zones(t.w, t.h, layout_.mini).asn;
+    return juce::Rectangle<int>(t.x + z.x, t.y + z.y, z.w, z.h);
+}
+
+std::vector<std::pair<std::string, juce::Rectangle<int>>> ModulatorsComponent::assign_extra() const
+{
+    std::vector<std::pair<std::string, juce::Rectangle<int>>> out;
+    if (!grid_->isVisible() || !editor_.isVisible()) {
+        return out;
+    }
+    const auto& g = grid_->grid();
+    for (std::size_t i = 0; i < g.count; ++i) {
+        const auto& r = g.step[i];
+        out.emplace_back(ui::mod_action_name({ui::ModAction::Kind::step, ui_.selected(), ui::ModCtl::count, i}),
+                         getLocalArea(grid_.get(), juce::Rectangle<int>(r.x, r.y, r.w, r.h)));
+    }
+    return out;
 }
 
 juce::String ModulatorsComponent::learn_tag(const std::string& name) const

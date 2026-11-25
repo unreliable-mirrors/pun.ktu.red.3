@@ -26,6 +26,8 @@ juce_add_binary_data(ui_visuals
 add_library(ui_controls STATIC
     src/ui/Theme.cpp
     src/ui/Theme.h
+    src/ui/AssignMode.cpp
+    src/ui/AssignMode.h
     src/ui/ClipBar.cpp
     src/ui/ClipBar.h
     src/ui/Controls.cpp

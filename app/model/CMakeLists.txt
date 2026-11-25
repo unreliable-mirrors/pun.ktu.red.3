@@ -5,6 +5,7 @@
 # components (app/src/ui) draw from it.
 
 add_library(ui_model STATIC
+    src/assign_mode.cpp
     src/clip_bar.cpp
     src/controls.cpp
     src/cpu_monitor.cpp

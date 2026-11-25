@@ -16,8 +16,9 @@
 //   modulator's editor (issue #121; layout_mod_editor).
 // - Tile zones: the top left 44 px is ON, the top right 44 px ASN, the rest
 //   selects. A mini tile: its lower 20 px are ASN, the rest selects (and
-//   unfolds the row to 220). ASN's assign mode is #125: a tap on ASN selects
-//   the modulator for now.
+//   unfolds the row to 220). A tap on ASN selects the modulator and latches
+//   assign mode for it (issue #125, assign_mode.hpp; the folded row's ASN
+//   strip too).
 // - MIDI learn (absolute, by modulator: the bank is global, 0064): app
 //   actions "mod_m01_on", "mod_m01_select", "mod_m01_asn" .. "mod_m16_*",
 //   and "mod_page" (presses); the editor's controls "mod_m03_lfo_rate" ..
@@ -29,6 +30,7 @@
 #include <pun/engine/mod_matrix.hpp>
 #include <pun/ui/controls.hpp>
 #include <pun/ui/frame_layout.hpp>
+#include <pun/ui/switcher.hpp>
 #include <pun/ui/view_model.hpp>
 
 #include <array>
@@ -454,6 +456,10 @@ struct ModulatorsDemo {
     bool outputs = true; // the overlay's outputs
     bool targets = false; // issue #124: T05 FX2 DISTORTION and T03 MFX1 ARP added; the TARGETS toggle open
     std::size_t target_first = 0; // the list scrolled (targets-end: to its last rows)
+    // Issue #125: assign mode latched for this modulator, on this tab (none:
+    // MODULATORS).
+    std::optional<std::size_t> assign;
+    std::optional<Tab> assign_tab;
 };
 // bank (two of each type, some off, target counts), empty, page2 (bank, M11
 // selected on page 2), full (all 16 typed), off (bank, all switched off);
@@ -462,7 +468,11 @@ struct ModulatorsDemo {
 // FALL; issue #122), step (M9: 16 steps of 1/16, a pattern; issue #123);
 // the target list (issue #124): targets (M1, 14 targets of every domain:
 // active, an empty slot, a choice, SEL), targets-step (M9 with them),
-// targets-end (as targets, scrolled to the last rows).
+// targets-end (as targets, scrolled to the last rows); assign mode (issue
+// #125): assign (M1 assigning, M3 ENV selected: its knobs outlined, two of
+// them assigned), assign-fx (M1 on TRACK FX: T01 FX2 DRIVE -40%, FX4 CUTOFF
+// +60%; with --demo-track-fx=n4), assign-shape (M3 on CONTEXT: T01 CUTOFF
+// +60%; with --demo-shape), assign-master (M1 on MASTER: DELAY FDBK +35%).
 [[nodiscard]] std::optional<ModulatorsDemo> parse_modulators_demo(std::string_view name);
 // The demo's bank and assignments into the engine (through the view model).
 void demo_modulators_setup(ViewModel& model, const ModulatorsDemo& demo);

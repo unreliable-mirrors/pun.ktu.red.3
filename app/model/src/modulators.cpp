@@ -1489,7 +1489,8 @@ std::optional<ModulatorsDemo> parse_modulators_demo(std::string_view name)
     d.name = std::string(name);
     // The editor (issue #121): the bank with a type selected.
     const bool editor = name == "lfo" || name == "random" || name == "macro" || name == "env" || name == "note" ||
-                        name == "step" || name == "targets" || name == "targets-step" || name == "targets-end";
+                        name == "step" || name == "targets" || name == "targets-step" || name == "targets-end" ||
+                        name.starts_with("assign");
     const bool bank = editor || name == "bank" || name == "page2" || name == "full" || name == "off";
     if (!bank && name != "empty") {
         return std::nullopt;
@@ -1551,7 +1552,38 @@ std::optional<ModulatorsDemo> parse_modulators_demo(std::string_view name)
         add(engine::master_address(engine::master_limit_slot, static_cast<std::size_t>(engine::LimitParam::ceiling)),
             0.10f);
     }
-    if (name == "targets" || name == "targets-end") {
+    // Assign mode (issue #125).
+    if (name.starts_with("assign")) {
+        const auto add = [&](std::size_t m, const engine::ModAddress& t, float depth) {
+            engine::ModAssignment a;
+            a.modulator = static_cast<std::uint8_t>(m);
+            a.target = t;
+            a.depth = depth;
+            a.polarity = engine::default_polarity(d.bank[m].type);
+            d.assignments.push_back(a);
+        };
+        if (name == "assign") {
+            d.assign = 0; // M1 (LFO) assigning; M3's ENV knobs outlined
+            d.selected = 2;
+            add(0, engine::modulator_setting_address(2, static_cast<std::size_t>(engine::EnvSetting::attack_ms)), 0.40f);
+            add(0, engine::modulator_setting_address(2, static_cast<std::size_t>(engine::EnvSetting::sustain)), -0.25f);
+        } else if (name == "assign-fx") {
+            d.assign = 0;
+            d.assign_tab = Tab::track_fx;
+            add(0, engine::track_fx_address(0, 1, engine::DistortionEffect::drive), -0.40f);
+            add(0, engine::track_fx_address(0, 3, engine::FilterEffect::cutoff), 0.60f);
+        } else if (name == "assign-shape") {
+            d.assign = 2; // M3 (ENV) on SHAPE, the tab beside it
+            d.selected = 2;
+            add(2, engine::sound_address(0, engine::SoundParam::cutoff), 0.60f);
+        } else if (name == "assign-master") {
+            d.assign = 0;
+            d.assign_tab = Tab::master;
+            add(0, engine::return_address(0, static_cast<std::size_t>(engine::DelayParam::feedback)), 0.35f);
+        } else {
+            return std::nullopt;
+        }
+    } else if (name == "targets" || name == "targets-end") {
         d.selected = 0; // M1: LFO SINE, 14 targets
     } else if (name == "targets-step") {
         d.selected = 8; // M9: STEP, 15 targets

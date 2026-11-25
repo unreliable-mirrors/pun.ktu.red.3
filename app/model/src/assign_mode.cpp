@@ -1,0 +1,379 @@
+#include <pun/ui/assign_mode.hpp>
+
+#include <pun/engine/effect.hpp>
+#include <pun/engine/midi_fx.hpp>
+#include <pun/ui/master_tab.hpp>
+#include <pun/ui/midi_fx_row.hpp>
+#include <pun/ui/mod_targets.hpp>
+#include <pun/ui/modulators.hpp>
+#include <pun/ui/shape_controls.hpp>
+#include <pun/ui/track_fx.hpp>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+
+namespace pun::ui {
+
+namespace {
+
+using engine::CompParam;
+using engine::DelayParam;
+using engine::LimitParam;
+using engine::ModAddress;
+using engine::ReverbParam;
+using engine::SoundParam;
+
+std::optional<SoundParam> sound_param_of(ShapeCtl ctl) noexcept
+{
+    switch (ctl) {
+    case ShapeCtl::cutoff: return SoundParam::cutoff;
+    case ShapeCtl::reso: return SoundParam::resonance;
+    case ShapeCtl::filter_env: return SoundParam::filter_env;
+    case ShapeCtl::attack: return SoundParam::attack;
+    case ShapeCtl::decay: return SoundParam::decay;
+    case ShapeCtl::sustain: return SoundParam::sustain;
+    case ShapeCtl::release: return SoundParam::release;
+    case ShapeCtl::balance: return SoundParam::balance;
+    case ShapeCtl::b_offset: return SoundParam::b_offset;
+    default: break;
+    }
+    return std::nullopt;
+}
+
+std::optional<ModAddress> master_target(const ViewModel& model, MasterCtl ctl)
+{
+    const auto ret = [](std::size_t r, auto p) {
+        return engine::return_address(r, static_cast<std::size_t>(p));
+    };
+    switch (ctl) {
+    case MasterCtl::delay_time:
+        if (model.master_tab().delay.params[static_cast<std::size_t>(DelayParam::time_mode)] < 0.5f) {
+            return std::nullopt; // SYNC: a division and a feel (choices)
+        }
+        return ret(0, DelayParam::free_ms);
+    case MasterCtl::delay_fdbk: return ret(0, DelayParam::feedback);
+    case MasterCtl::delay_hp: return ret(0, DelayParam::hp_hz);
+    case MasterCtl::delay_lp: return ret(0, DelayParam::lp_hz);
+    case MasterCtl::delay_mix: return ret(0, DelayParam::mix);
+    case MasterCtl::return_a: return engine::return_address(0, engine::return_level_param);
+    case MasterCtl::reverb_size: return ret(1, ReverbParam::size);
+    case MasterCtl::reverb_decay: return ret(1, ReverbParam::decay);
+    case MasterCtl::reverb_pre: return ret(1, ReverbParam::pre_delay);
+    case MasterCtl::reverb_damp: return ret(1, ReverbParam::damp);
+    case MasterCtl::reverb_width: return ret(1, ReverbParam::width);
+    case MasterCtl::return_b: return engine::return_address(1, engine::return_level_param);
+    case MasterCtl::comp_thresh: return engine::master_address(engine::master_comp_slot, static_cast<std::size_t>(CompParam::threshold));
+    case MasterCtl::comp_ratio: return engine::master_address(engine::master_comp_slot, static_cast<std::size_t>(CompParam::ratio));
+    case MasterCtl::comp_makeup: return engine::master_address(engine::master_comp_slot, static_cast<std::size_t>(CompParam::makeup));
+    case MasterCtl::comp_attack: return engine::master_address(engine::master_comp_slot, static_cast<std::size_t>(CompParam::attack));
+    case MasterCtl::comp_release: return engine::master_address(engine::master_comp_slot, static_cast<std::size_t>(CompParam::release));
+    case MasterCtl::comp_knee: return engine::master_address(engine::master_comp_slot, static_cast<std::size_t>(CompParam::knee));
+    case MasterCtl::limit_ceiling: return engine::master_address(engine::master_limit_slot, static_cast<std::size_t>(LimitParam::ceiling));
+    case MasterCtl::limit_release: return engine::master_address(engine::master_limit_slot, static_cast<std::size_t>(LimitParam::release));
+    case MasterCtl::level: return engine::master_address(engine::master_level_slot, 0);
+    default: break; // Lookahead (the latency), the CUE, the click
+    }
+    return std::nullopt;
+}
+
+// The one parameter a write list goes to.
+template <typename Writes>
+std::optional<std::size_t> single_param(const Writes& writes)
+{
+    if (writes.size() != 1) {
+        return std::nullopt;
+    }
+    return writes.front().first;
+}
+
+std::optional<ModAddress> track_fx_target(const ViewModel& model, const TrackFxAction& a, std::size_t track)
+{
+    if (a.kind == TrackFxAction::Kind::end_knob) {
+        switch (a.knob) {
+        case EndCtl::level: return engine::channel_address(track, engine::ChannelParam::level);
+        case EndCtl::pan: return engine::channel_address(track, engine::ChannelParam::pan);
+        case EndCtl::send_a: return engine::channel_address(track, engine::ChannelParam::send_a);
+        case EndCtl::send_b: return engine::channel_address(track, engine::ChannelParam::send_b);
+        case EndCtl::count: return std::nullopt;
+        default: return engine::track_comp_address(track, static_cast<std::size_t>(comp_param_of(a.knob)));
+        }
+    }
+    if (a.kind != TrackFxAction::Kind::fx_control || a.slot >= engine::track_fx_mod_slots) {
+        return std::nullopt;
+    }
+    const auto& view = model.track_fx();
+    const auto chain = view.track == track ? view.chain : model.track_fx_of(track).chain;
+    const auto& slot = chain.slots[a.slot];
+    const auto ctl = track_fx_control_index(slot.type, a.key);
+    if (!ctl || track_fx_controls(slot.type)[*ctl].kind != TfxCtlKind::tile) {
+        return std::nullopt;
+    }
+    const auto spec = track_fx_ctl_value_spec(slot, *ctl);
+    const auto param = single_param(track_fx_set_value(slot, *ctl, spec.min));
+    if (!param) {
+        return std::nullopt;
+    }
+    if (*param != mix_index && engine::effect_mod_spec(slot.type, *param) == nullptr) {
+        return std::nullopt;
+    }
+    return engine::track_fx_address(track, a.slot, *param == mix_index ? engine::track_fx_mix_param : *param);
+}
+
+std::optional<ModAddress> midi_fx_target(const ViewModel& model, const MidiFxAction& a, std::size_t track)
+{
+    if (a.kind != MidiFxAction::Kind::control || a.slot >= engine::midi_fx_mod_slots) {
+        return std::nullopt;
+    }
+    const auto& view = model.midi_fx();
+    const auto chain = view.track == track ? view.chain : model.track_midi_fx(track);
+    const auto type = chain.slots[a.slot].type;
+    const auto ctl = midi_fx_control_index(type, a.key);
+    if (!ctl || midi_fx_controls(type)[*ctl].kind != FxCtlKind::tile) {
+        return std::nullopt;
+    }
+    const auto param = single_param(midi_fx_set_value(type, *ctl, midi_fx_ctl_value_spec(type, *ctl).min));
+    if (!param || engine::midi_fx_mod_spec(type, *param) == nullptr) {
+        return std::nullopt;
+    }
+    return engine::midi_fx_address(track, a.slot, *param);
+}
+
+std::optional<ModAddress> modulator_target(const ViewModel& model, const ModAction& a)
+{
+    if (a.modulator >= engine::modulator_count) {
+        return std::nullopt;
+    }
+    const auto& s = model.modulators().settings[a.modulator];
+    std::size_t setting = 0;
+    if (a.kind == ModAction::Kind::ctl) {
+        if (a.ctl >= ModCtl::count || mod_ctl_is_choice(a.ctl) || mod_ctl_type(a.ctl) != s.type) {
+            return std::nullopt;
+        }
+        setting = mod_ctl_setting(a.ctl, s);
+    } else if (a.kind == ModAction::Kind::step) {
+        if (s.type != engine::ModType::step || a.step >= step_count_of(s)) {
+            return std::nullopt;
+        }
+        setting = engine::step_value_setting(a.step);
+    } else {
+        return std::nullopt;
+    }
+    if (engine::modulator_setting_mod_spec(s.type, setting) == nullptr) {
+        return std::nullopt;
+    }
+    return engine::modulator_setting_address(a.modulator, setting);
+}
+
+std::string two_digits(std::size_t n)
+{
+    return (n < 10 ? "0" : "") + std::to_string(n);
+}
+
+} // namespace
+
+std::optional<ModAddress> mod_target_of(const ViewModel& model, std::string_view action)
+{
+    const std::size_t selected = model.state().selected;
+    std::optional<ModAddress> target;
+    if (action.starts_with("shape_")) {
+        if (const auto a = parse_shape_action(action); a && a->ctl && a->handle == Handle::none) {
+            if (const auto p = sound_param_of(*a->ctl)) {
+                target = engine::sound_address(selected, *p);
+            }
+        }
+    } else if (action.starts_with("trackfx_")) {
+        if (const auto a = parse_track_fx_action(action)) {
+            target = track_fx_target(model, *a, a->track.value_or(selected));
+        }
+    } else if (action.starts_with("midifx_")) {
+        if (const auto a = parse_midi_fx_action(action)) {
+            target = midi_fx_target(model, *a, a->track.value_or(selected));
+        }
+    } else if (action.starts_with("master_")) {
+        if (const auto a = parse_master_action(action); a && a->kind == MasterAction::Kind::ctl) {
+            target = master_target(model, a->ctl);
+        }
+    } else if (action.starts_with("mod_")) {
+        if (const auto a = parse_mod_action(action)) {
+            target = modulator_target(model, *a);
+        }
+    }
+    if (target && mod_target_per_track(*target) && target->track >= model.mod_track_count()) {
+        return std::nullopt; // past the engine's tracks
+    }
+    return target;
+}
+
+bool assign_excluded(const ModAddress& target, std::size_t modulator) noexcept
+{
+    return target.domain == engine::ModDomain::modulator && target.slot == modulator;
+}
+
+std::optional<ModAddress> assign_target(const ViewModel& model, std::string_view action, std::size_t modulator)
+{
+    auto t = mod_target_of(model, action);
+    if (t && assign_excluded(*t, modulator)) {
+        return std::nullopt;
+    }
+    return t;
+}
+
+std::optional<engine::ModAssignment> find_assignment(const ViewModel& model, std::size_t modulator,
+                                                     const ModAddress& target)
+{
+    const auto& list = model.modulators().list;
+    for (const auto& a : list) {
+        if (a.modulator == modulator && !a.follow_selected && a.target == target) {
+            return a;
+        }
+    }
+    if (!mod_target_per_track(target) || target.track != model.state().selected) {
+        return std::nullopt;
+    }
+    for (const auto& a : list) {
+        if (a.modulator == modulator && a.follow_selected && a.target.domain == target.domain &&
+            a.target.slot == target.slot && a.target.param == target.param) {
+            return a;
+        }
+    }
+    return std::nullopt;
+}
+
+std::string assign_banner_text(std::size_t modulator, engine::ModType type)
+{
+    return "ASSIGN M" + two_digits(modulator + 1) + " " + std::string(mod_type_name(type)) +
+           " \xc2\xb7 TAP A CONTROL \xc2\xb7 DRAG FOR DEPTH";
+}
+
+// ---------------------------------------------------------------------------
+// The mode
+
+bool AssignMode::latch(const ViewModel& model, std::size_t modulator)
+{
+    if (modulator >= engine::modulator_count ||
+        model.modulators().settings[modulator].type == engine::ModType::none) {
+        return false;
+    }
+    if (active_ && modulator_ == modulator) {
+        end();
+        return true;
+    }
+    cancel();
+    active_ = true;
+    modulator_ = modulator;
+    return true;
+}
+
+void AssignMode::end() noexcept
+{
+    cancel();
+    active_ = false;
+}
+
+void AssignMode::validate(const ViewModel& model) noexcept
+{
+    if (active_ && model.modulators().settings[modulator_].type == engine::ModType::none) {
+        end();
+    }
+}
+
+bool AssignMode::press(const ViewModel& model, const ModAddress& target)
+{
+    cancel();
+    if (!active_ || assign_excluded(target, modulator_)) {
+        return false;
+    }
+    down_ = true;
+    target_ = target;
+    const auto found = find_assignment(model, modulator_, target);
+    exists_ = found.has_value();
+    follow_selected_ = found && found->follow_selected;
+    if (found) {
+        target_ = found->target; // a SEL one keeps its own address
+        polarity_ = found->polarity;
+        start_depth_ = found->depth;
+    } else {
+        polarity_ = engine::default_polarity(model.modulators().settings[modulator_].type);
+        start_depth_ = 0.0f;
+    }
+    depth_ = start_depth_;
+    return true;
+}
+
+AssignResult AssignMode::write(ViewModel& model, float depth)
+{
+    if (depth == 0.0f) {
+        if (!exists_) {
+            return AssignResult::none;
+        }
+        if (!model.remove_modulation(modulator_, target_, follow_selected_)) {
+            return AssignResult::refused;
+        }
+        exists_ = false;
+        return AssignResult::removed;
+    }
+    engine::ModAssignment a;
+    a.modulator = static_cast<std::uint8_t>(modulator_);
+    a.target = target_;
+    a.depth = depth;
+    a.polarity = polarity_;
+    a.follow_selected = follow_selected_;
+    if (!model.assign_modulation(a)) {
+        return !exists_ && model.modulators().assignments >= engine::mod_assignment_capacity ? AssignResult::full
+                                                                                               : AssignResult::refused;
+    }
+    const bool was = exists_;
+    exists_ = true;
+    return was ? AssignResult::changed : AssignResult::assigned;
+}
+
+AssignResult AssignMode::drag(ViewModel& model, int dy)
+{
+    if (!down_ || !active_) {
+        return AssignResult::none;
+    }
+    if (!dragged_ && std::abs(dy) < assign::slop) {
+        return AssignResult::none;
+    }
+    dragged_ = true;
+    const float percent = std::round(start_depth_ * 100.0f) - static_cast<float>(dy) / assign::px_per_percent;
+    const float depth = std::clamp(std::round(percent), -100.0f, 100.0f) / 100.0f;
+    if (depth == depth_ && (exists_ || depth == 0.0f)) {
+        return AssignResult::none;
+    }
+    const auto r = write(model, depth);
+    if (r != AssignResult::full && r != AssignResult::refused) {
+        depth_ = depth;
+    }
+    return r;
+}
+
+AssignResult AssignMode::release(ViewModel& model)
+{
+    if (!down_) {
+        return AssignResult::none;
+    }
+    AssignResult r = AssignResult::none;
+    if (!dragged_ && !exists_ && active_) {
+        r = write(model, assign::tap_depth);
+        if (r == AssignResult::assigned) {
+            depth_ = assign::tap_depth;
+        }
+    }
+    down_ = false;
+    dragged_ = false;
+    return r;
+}
+
+void AssignMode::cancel() noexcept
+{
+    down_ = false;
+    dragged_ = false;
+    exists_ = false;
+    follow_selected_ = false;
+    start_depth_ = 0.0f;
+    depth_ = 0.0f;
+}
+
+} // namespace pun::ui

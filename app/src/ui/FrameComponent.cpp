@@ -592,6 +592,61 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
     sound_in_.shape().on_knob_touch = [this](const std::string& action) { free_knob_->touch(action); };
     modulators_.on_knob_touch = [this](const std::string& action) { free_knob_->touch(action); }; // a STEP's step (issue #123)
 
+    // Assign mode (issue #125, ADR 0064): ASN latches it; the overlay over
+    // the whole frame, the banner in the top bar's place. The tiles, PAGE,
+    // HEIGHT, the switcher and PANIC still take taps.
+    assign_ = std::make_unique<AssignOverlay>(model_, *this);
+    modulators_.on_asn = [this](std::size_t m) { assign_->latch(m); };
+    assign_->banner_area = [this]() -> std::optional<juce::Rectangle<int>> {
+        if (options_.fullscreen || layout_.top_bar.empty()) {
+            return std::nullopt;
+        }
+        return to_juce(layout_.top_bar);
+    };
+    assign_->pass_through = [this] {
+        std::vector<juce::Rectangle<int>> out;
+        if (!layout_.switcher.empty()) {
+            out.push_back(to_juce(layout_.switcher));
+        }
+        if (const auto& panic = top_bar_.bar_layout()[ui::BarPart::panic]; !panic.empty()) {
+            out.push_back(to_juce(panic) + top_bar_.getPosition());
+        }
+        if (modulators_.isShowing()) {
+            for (const auto& r : modulators_.assign_pass_rects()) {
+                out.push_back(r + modulators_.getPosition());
+            }
+        }
+        return out;
+    };
+    assign_->asn_area = [this](std::size_t m) -> std::optional<juce::Rectangle<int>> {
+        if (!modulators_.isShowing()) {
+            return std::nullopt;
+        }
+        const auto r = modulators_.asn_rect(m);
+        return r ? std::optional<juce::Rectangle<int>>(*r + modulators_.getPosition()) : std::nullopt;
+    };
+    assign_->extra_targets = [this] {
+        std::vector<std::pair<std::string, juce::Rectangle<int>>> out;
+        if (modulators_.isShowing()) {
+            for (auto& [action, r] : modulators_.assign_extra()) {
+                out.emplace_back(action, r + modulators_.getPosition());
+            }
+        }
+        return out;
+    };
+    assign_->post_message = [this](const juce::String& text, bool failure) {
+        post_message(text, failure ? ui::MessageKind::failure : ui::MessageKind::info);
+    };
+    if (options_.demo_modulators && options_.demo_modulators->assign) {
+        const auto& d = *options_.demo_modulators;
+        if (d.assign_tab) {
+            const double now = now_ms();
+            switcher_.press(*d.assign_tab, now); // the tab the demo assigns on
+            switcher_.release(*d.assign_tab, now);
+        }
+        assign_->latch(*d.assign);
+    }
+
     if (options_.opengl) {
         gl_.setRenderer(this);
         gl_.setComponentPaintingEnabled(true);
@@ -788,6 +843,11 @@ bool FrameComponent::keyPressed(const juce::KeyPress& key)
         if (on_toggle_fullscreen_window) {
             on_toggle_fullscreen_window();
         }
+        return true;
+    }
+    // Esc ends assign mode first (issue #125).
+    if (key.getKeyCode() == juce::KeyPress::escapeKey && assign_->active()) {
+        assign_->end();
         return true;
     }
     // The TRACKS row's keys (1-8, [ ], Ctrl+T / R / M / arrows / Del, `, and
@@ -996,6 +1056,12 @@ void FrameComponent::tick()
     }
     free_knob_->tick(start); // issue #131: a gone target cleared, the KNOB tag
     update_blocks(dirty, start);
+    // Assign mode (issue #125): MIDI learn ends it; the outlines follow
+    // what is on screen.
+    if (assign_->active() && (top_bar_.learn().on() || options_.fullscreen)) {
+        assign_->end();
+    }
+    assign_->tick();
     if (force_full_repaint_) {
         repaint();
     }

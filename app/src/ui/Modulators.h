@@ -18,7 +18,8 @@
 //   behind the TARGETS toggle, the number). STEP (issue #123): Count and
 //   Length over Glide and Retrig, and the tap grid (StepGrid) beside them.
 // - A mini tile's tap selects and unfolds the row to 220; its ASN strip
-//   selects. ASN's assign mode is #125 (a tap on ASN selects for now).
+//   selects and latches assign mode (issue #125: on_asn; the frame's
+//   AssignOverlay), as ASN on a full tile does.
 // - MIDI learn: every tile's ON, select and ASN, and PAGE; the editor's
 //   choices (presses) and knobs (value actions, also free-knob targets), by
 //   modulator (ui::ModAction).
@@ -197,6 +198,15 @@ public:
     // A shown step's column for the free knob's tag (tab coordinates); none
     // when the action isn't a step on the grid shown.
     [[nodiscard]] std::optional<juce::Rectangle<int>> knob_rect(const std::string& action) const;
+    // Assign mode (issue #125): a tap on a tile's ASN (or a learned ASN
+    // press) after it selected the modulator.
+    std::function<void(std::size_t modulator)> on_asn;
+    // Where taps reach the tab while assigning (tab coordinates): the tiles,
+    // PAGE and HEIGHT. A modulator's ASN zone (none when its tile isn't
+    // shown). STEP's shown steps as targets (their value actions).
+    [[nodiscard]] std::vector<juce::Rectangle<int>> assign_pass_rects() const;
+    [[nodiscard]] std::optional<juce::Rectangle<int>> asn_rect(std::size_t modulator) const;
+    [[nodiscard]] std::vector<std::pair<std::string, juce::Rectangle<int>>> assign_extra() const;
     [[nodiscard]] StepGrid& step_grid() noexcept { return *grid_; }
     [[nodiscard]] TargetList& target_list() noexcept { return *list_; }
     // The track colours for the list's stripes (the TRACKS row's); unset:

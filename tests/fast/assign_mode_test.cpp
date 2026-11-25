@@ -1,0 +1,446 @@
+// Assign mode (issue #125, ADR 0064, 0162): a control's value action to its
+// modulation target for every block (SHAPE, TRACK FX, MIDI FX, MASTER, the
+// modulators' settings), the exclusions, and the mode's state machine
+// (latch, tap, drag depth, pickup, remove at 0, end, a full bank, SEL)
+// against an engine.
+
+#include <pun/engine/effect.hpp>
+#include <pun/engine/engine.hpp>
+#include <pun/engine/master_limiter.hpp>
+#include <pun/engine/midi_fx.hpp>
+#include <pun/engine/return_delay.hpp>
+#include <pun/engine/return_reverb.hpp>
+#include <pun/engine/track_compressor.hpp>
+#include <pun/ui/assign_mode.hpp>
+#include <pun/ui/master_tab.hpp>
+#include <pun/ui/midi_fx_row.hpp>
+#include <pun/ui/modulators.hpp>
+#include <pun/ui/shape_controls.hpp>
+#include <pun/ui/track_fx.hpp>
+#include <pun/ui/view_model.hpp>
+
+#include <catch2/catch_approx.hpp>
+#include <catch2/catch_test_macros.hpp>
+
+#include <optional>
+#include <string>
+#include <vector>
+
+using Catch::Approx;
+using pun::engine::ModAddress;
+using pun::engine::ModPolarity;
+using pun::engine::ModType;
+using pun::ui::AssignMode;
+using pun::ui::AssignResult;
+
+namespace {
+
+namespace e = pun::engine;
+namespace u = pun::ui;
+
+struct Rig {
+    e::Engine engine;
+    std::optional<u::ViewModel> model;
+    double now = 0.0;
+    Rig()
+    {
+        engine.prepare(48000.0, 512);
+        model.emplace(engine, [this](const e::Command& c) { return engine.push_command(c); });
+        frame();
+    }
+    void frame()
+    {
+        now += 20.0;
+        (void)model->update(now);
+    }
+    // A block, so the engine takes the changes queued for the audio thread.
+    void render()
+    {
+        std::vector<float> l(64);
+        std::vector<float> r(64);
+        float* out[] = {l.data(), r.data()};
+        engine.render(nullptr, 0, out, 2, 64);
+        e::Event ev{};
+        while (engine.pop_event(ev)) {
+        }
+    }
+    [[nodiscard]] std::optional<ModAddress> target(const std::string& action) const
+    {
+        return u::mod_target_of(*model, action);
+    }
+    // The bank's assignment, as the engine has it.
+    [[nodiscard]] const e::ModAssignment* bank(std::size_t m, const ModAddress& t, bool sel = false) const
+    {
+        const auto& b = engine.modulation();
+        const auto i = b.find(m, t, sel);
+        return i < b.assignment_count() ? &b.assignments()[i] : nullptr;
+    }
+};
+
+std::string shape(u::ShapeCtl c)
+{
+    return u::shape_action_name(c);
+}
+
+std::string tfx_end(u::EndCtl knob, std::optional<std::size_t> track = std::nullopt)
+{
+    u::TrackFxAction a;
+    a.kind = u::TrackFxAction::Kind::end_knob;
+    a.knob = knob;
+    a.track = track;
+    return u::track_fx_action_name(a);
+}
+
+std::string master(u::MasterCtl c)
+{
+    u::MasterAction a;
+    a.kind = u::MasterAction::Kind::ctl;
+    a.ctl = c;
+    return u::master_action_name(a);
+}
+
+std::string mod_ctl(std::size_t m, u::ModCtl c)
+{
+    return u::mod_action_name({u::ModAction::Kind::ctl, m, c});
+}
+
+std::string mod_step(std::size_t m, std::size_t step)
+{
+    return u::mod_action_name({u::ModAction::Kind::step, m, u::ModCtl::count, step});
+}
+
+std::size_t idx(auto e)
+{
+    return static_cast<std::size_t>(e);
+}
+
+} // namespace
+
+TEST_CASE("assign mode: SHAPE knobs map to the selected track's sound, pinned; the rest have none", "[ui][assign]")
+{
+    Rig r;
+    using S = u::ShapeCtl;
+    using P = e::SoundParam;
+    CHECK(r.target(shape(S::cutoff)) == e::sound_address(0, P::cutoff));
+    CHECK(r.target(shape(S::reso)) == e::sound_address(0, P::resonance));
+    CHECK(r.target(shape(S::filter_env)) == e::sound_address(0, P::filter_env));
+    CHECK(r.target(shape(S::attack)) == e::sound_address(0, P::attack));
+    CHECK(r.target(shape(S::decay)) == e::sound_address(0, P::decay));
+    CHECK(r.target(shape(S::sustain)) == e::sound_address(0, P::sustain));
+    CHECK(r.target(shape(S::release)) == e::sound_address(0, P::release));
+    CHECK(r.target(shape(S::balance)) == e::sound_address(0, P::balance));
+    CHECK(r.target(shape(S::b_offset)) == e::sound_address(0, P::b_offset)); // slot B
+    CHECK(r.target(shape(S::b_offset))->slot == e::sound_slot_b);
+    // Not engine parameters: time, fine root, X-Fade, the tape, choices, handles.
+    for (const auto c : {S::time_value, S::root_fine, S::crossfade, S::tape_length, S::tape_rewind, S::filter_type,
+                         S::direction, S::sound}) {
+        CHECK_FALSE(r.target(shape(c)));
+    }
+    CHECK_FALSE(r.target(u::shape_handle_action_name(u::Handle::start, e::SoundSlot::a)));
+    CHECK_FALSE(r.target("shape_page"));
+
+    // Another track selected: SHAPE addresses it.
+    REQUIRE(r.model->select_track(2));
+    r.frame();
+    REQUIRE(r.model->state().selected == 2);
+    CHECK(r.target(shape(S::cutoff)) == e::sound_address(2, P::cutoff));
+}
+
+TEST_CASE("assign mode: TRACK FX tiles map to the parameter they write; the channel end to the comp and channel",
+          "[ui][assign]")
+{
+    Rig r;
+    REQUIRE(r.model->set_track_fx(0, 0, e::EffectType::tremolo));
+    REQUIRE(r.model->set_track_fx(0, 1, e::EffectType::distortion));
+    REQUIRE(r.model->set_track_fx(0, 3, e::EffectType::filter));
+    r.frame();
+    CHECK(r.target("trackfx_fx2_drive") == e::track_fx_address(0, 1, e::DistortionEffect::drive));
+    CHECK(r.target("trackfx_fx2_tone") == e::track_fx_address(0, 1, e::DistortionEffect::tone));
+    CHECK(r.target("trackfx_fx2_mix") == e::track_fx_address(0, 1, e::track_fx_mix_param));
+    CHECK(r.target("trackfx_fx4_cutoff") == e::track_fx_address(0, 3, e::FilterEffect::cutoff));
+    CHECK_FALSE(r.target("trackfx_fx2_type"));   // a choice
+    CHECK_FALSE(r.target("trackfx_fx2_on"));     // a switch
+    CHECK_FALSE(r.target("trackfx_fx3_drive"));  // an empty slot
+    CHECK_FALSE(r.target("trackfx_fx2_cutoff")); // not the slot's type
+    // TREMOLO's Rate: synced writes a division and a feel (no target); FREE its Hz.
+    CHECK_FALSE(r.target("trackfx_fx1_rate"));
+    REQUIRE(r.model->set_track_fx_param(0, 0, e::TremoloEffect::rate_mode, 1.0f));
+    r.frame();
+    CHECK(r.target("trackfx_fx1_rate") == e::track_fx_address(0, 0, e::TremoloEffect::free_hz));
+    CHECK(r.target("trackfx_fx1_depth") == e::track_fx_address(0, 0, e::TremoloEffect::depth));
+
+    // The channel end.
+    using E = u::EndCtl;
+    CHECK(r.target(tfx_end(E::comp_thresh)) == e::track_comp_address(0, idx(e::CompParam::threshold)));
+    CHECK(r.target(tfx_end(E::comp_knee)) == e::track_comp_address(0, idx(e::CompParam::knee)));
+    CHECK(r.target(tfx_end(E::level)) == e::channel_address(0, e::ChannelParam::level));
+    CHECK(r.target(tfx_end(E::pan)) == e::channel_address(0, e::ChannelParam::pan));
+    CHECK(r.target(tfx_end(E::send_a)) == e::channel_address(0, e::ChannelParam::send_a));
+    CHECK(r.target(tfx_end(E::send_b)) == e::channel_address(0, e::ChannelParam::send_b));
+    CHECK_FALSE(r.target("trackfx_mute"));
+    CHECK_FALSE(r.target("trackfx_comp_on"));
+    CHECK_FALSE(r.target("trackfx_send_a_pre"));
+    // Pinned to a track: that one, not the selected.
+    CHECK(r.target(tfx_end(E::send_b, 2)) == e::channel_address(2, e::ChannelParam::send_b));
+    REQUIRE(r.model->set_track_fx(4, 1, e::EffectType::distortion));
+    r.frame();
+    CHECK(r.target("trackfx_t05_fx2_drive") == e::track_fx_address(4, 1, e::DistortionEffect::drive));
+    CHECK_FALSE(r.target("trackfx_t05_fx1_depth")); // T05's slot 1 is empty
+}
+
+TEST_CASE("assign mode: MIDI FX knobs map to their parameter; choices and taps have none", "[ui][assign]")
+{
+    Rig r;
+    REQUIRE(r.model->add_midi_fx(0, e::MidiFxType::arp));
+    REQUIRE(r.model->add_midi_fx(0, e::MidiFxType::chord));
+    REQUIRE(r.model->add_midi_fx(0, e::MidiFxType::offset));
+    r.frame();
+    CHECK(r.target("midifx_fx1_gate") == e::midi_fx_address(0, 0, e::ArpMidiEffect::gate));
+    CHECK(r.target("midifx_fx1_swing") == e::midi_fx_address(0, 0, e::ArpMidiEffect::swing));
+    CHECK(r.target("midifx_fx2_strum") == e::midi_fx_address(0, 1, e::ChorderMidiEffect::strum));
+    CHECK(r.target("midifx_fx3_offset") == e::midi_fx_address(0, 2, e::OffsetMidiEffect::offset));
+    CHECK_FALSE(r.target("midifx_fx1_mode"));  // a choice
+    CHECK_FALSE(r.target("midifx_fx1_latch")); // a switch
+    CHECK_FALSE(r.target("midifx_fx4_gate"));  // an empty slot
+    CHECK_FALSE(r.target("midifx_bypass"));
+    // Each mapped one is a target the engine takes.
+    for (const auto* a : {"midifx_fx1_gate", "midifx_fx1_swing", "midifx_fx2_strum", "midifx_fx3_offset"}) {
+        INFO(a);
+        CHECK(r.engine.mod_target_spec(*r.target(a)) != nullptr);
+    }
+}
+
+TEST_CASE("assign mode: MASTER knobs map to the returns, the master COMP, LIMIT and Level", "[ui][assign]")
+{
+    Rig r;
+    using M = u::MasterCtl;
+    CHECK_FALSE(r.target(master(M::delay_time))); // SYNC: choices
+    REQUIRE(r.model->set_return_delay_param(e::DelayParam::time_mode, 1.0f));
+    r.frame();
+    CHECK(r.target(master(M::delay_time)) == e::return_address(0, idx(e::DelayParam::free_ms)));
+    CHECK(r.target(master(M::delay_fdbk)) == e::return_address(0, idx(e::DelayParam::feedback)));
+    CHECK(r.target(master(M::delay_hp)) == e::return_address(0, idx(e::DelayParam::hp_hz)));
+    CHECK(r.target(master(M::delay_lp)) == e::return_address(0, idx(e::DelayParam::lp_hz)));
+    CHECK(r.target(master(M::delay_mix)) == e::return_address(0, idx(e::DelayParam::mix)));
+    CHECK(r.target(master(M::return_a)) == e::return_address(0, e::return_level_param));
+    CHECK(r.target(master(M::reverb_size)) == e::return_address(1, idx(e::ReverbParam::size)));
+    CHECK(r.target(master(M::reverb_decay)) == e::return_address(1, idx(e::ReverbParam::decay)));
+    CHECK(r.target(master(M::reverb_pre)) == e::return_address(1, idx(e::ReverbParam::pre_delay)));
+    CHECK(r.target(master(M::reverb_damp)) == e::return_address(1, idx(e::ReverbParam::damp)));
+    CHECK(r.target(master(M::reverb_width)) == e::return_address(1, idx(e::ReverbParam::width)));
+    CHECK(r.target(master(M::return_b)) == e::return_address(1, e::return_level_param));
+    CHECK(r.target(master(M::comp_ratio)) == e::master_address(e::master_comp_slot, idx(e::CompParam::ratio)));
+    CHECK(r.target(master(M::comp_makeup)) == e::master_address(e::master_comp_slot, idx(e::CompParam::makeup)));
+    CHECK(r.target(master(M::limit_ceiling)) == e::master_address(e::master_limit_slot, idx(e::LimitParam::ceiling)));
+    CHECK(r.target(master(M::limit_release)) == e::master_address(e::master_limit_slot, idx(e::LimitParam::release)));
+    CHECK(r.target(master(M::level)) == e::master_address(e::master_level_slot, 0));
+    for (const auto c : {M::limit_lookahead, M::cue_mix, M::cue_level, M::click_level}) {
+        CHECK_FALSE(r.target(master(c)));
+    }
+    CHECK_FALSE(r.target("master_delay_on"));
+    // Each mapped one is a target the engine takes.
+    for (std::size_t c = 0; c < u::master_ctl_count; ++c) {
+        if (const auto t = r.target(master(static_cast<M>(c)))) {
+            CHECK(r.engine.mod_target_spec(*t) != nullptr);
+        }
+    }
+}
+
+TEST_CASE("assign mode: modulator settings map by type; a modulator's own settings are excluded", "[ui][assign]")
+{
+    Rig r;
+    REQUIRE(r.model->set_modulator(0, e::default_modulator_settings(ModType::lfo))); // synced
+    REQUIRE(r.model->set_modulator(1, e::default_modulator_settings(ModType::macro)));
+    REQUIRE(r.model->set_modulator(2, e::default_modulator_settings(ModType::step)));
+    REQUIRE(r.model->set_modulator(3, e::default_modulator_settings(ModType::env)));
+    r.frame();
+    using C = u::ModCtl;
+    CHECK_FALSE(r.target(mod_ctl(0, C::lfo_rate))); // synced: a division (a choice)
+    CHECK(r.target(mod_ctl(0, C::lfo_phase)) == e::modulator_setting_address(0, idx(e::LfoSetting::phase_deg)));
+    CHECK_FALSE(r.target(mod_ctl(0, C::lfo_shape)));
+    CHECK_FALSE(r.target(mod_ctl(0, C::lfo_track)));
+    CHECK(r.target(mod_ctl(1, C::macro_value)) == e::modulator_setting_address(1, idx(e::MacroSetting::value)));
+    CHECK(r.target(mod_ctl(1, C::macro_smoothing)) ==
+          e::modulator_setting_address(1, idx(e::MacroSetting::smoothing_ms)));
+    CHECK_FALSE(r.target(mod_ctl(1, C::lfo_phase))); // not its type
+    CHECK(r.target(mod_ctl(3, C::env_attack)) == e::modulator_setting_address(3, idx(e::EnvSetting::attack_ms)));
+    CHECK(r.target(mod_step(2, 0)) == e::modulator_setting_address(2, e::step_value_setting(0)));
+    CHECK(r.target(mod_step(2, 15)) == e::modulator_setting_address(2, e::step_value_setting(15)));
+    CHECK_FALSE(r.target(mod_ctl(5, C::lfo_phase))); // an empty slot
+    // FREE: the Rate is its Hz.
+    REQUIRE(r.model->set_modulator_setting(0, idx(e::LfoSetting::rate_mode), static_cast<float>(e::LfoRateMode::free)));
+    r.frame();
+    CHECK(r.target(mod_ctl(0, C::lfo_rate)) == e::modulator_setting_address(0, idx(e::LfoSetting::free_hz)));
+
+    // Exclusion: M1's own settings aren't M1's targets, but are M2's.
+    CHECK_FALSE(u::assign_target(*r.model, mod_ctl(0, C::lfo_phase), 0));
+    CHECK(u::assign_target(*r.model, mod_ctl(0, C::lfo_phase), 1));
+    CHECK(u::assign_excluded(e::modulator_setting_address(4, 0), 4));
+    CHECK_FALSE(u::assign_excluded(e::modulator_setting_address(4, 0), 3));
+    CHECK_FALSE(u::assign_excluded(e::channel_address(4, e::ChannelParam::level), 4));
+    // Not a block's value action.
+    CHECK_FALSE(r.target(""));
+    CHECK_FALSE(r.target("tracks_select"));
+    CHECK_FALSE(r.target("mod_m01_asn"));
+    CHECK(u::assign_banner_text(2, ModType::env) == "ASSIGN M03 ENV \xc2\xb7 TAP A CONTROL \xc2\xb7 DRAG FOR DEPTH");
+}
+
+TEST_CASE("assign mode: latch, tap at 25%, drag depth live, pick up, remove at 0, end", "[ui][assign]")
+{
+    Rig r;
+    auto& m = *r.model;
+    REQUIRE(m.set_modulator(0, e::default_modulator_settings(ModType::lfo)));
+    REQUIRE(m.set_modulator(2, e::default_modulator_settings(ModType::env)));
+    r.frame();
+    AssignMode mode;
+    const auto level = e::channel_address(0, e::ChannelParam::level);
+    const auto pan = e::channel_address(0, e::ChannelParam::pan);
+
+    // Latching: not on an empty slot; ASN again ends; another switches.
+    CHECK_FALSE(mode.latch(m, 1));
+    CHECK_FALSE(mode.active());
+    CHECK_FALSE(mode.press(m, level)); // not active
+    REQUIRE(mode.latch(m, 0));
+    CHECK(mode.active());
+    CHECK(mode.modulator() == 0);
+    REQUIRE(mode.latch(m, 0));
+    CHECK_FALSE(mode.active());
+    REQUIRE(mode.latch(m, 2));
+    REQUIRE(mode.latch(m, 0));
+    CHECK(mode.active());
+    CHECK(mode.modulator() == 0);
+
+    // A tap: +25%, LFO's BI.
+    REQUIRE(mode.press(m, level));
+    CHECK(mode.release(m) == AssignResult::assigned);
+    REQUIRE(r.bank(0, level) != nullptr);
+    CHECK(r.bank(0, level)->depth == Approx(0.25f));
+    CHECK(r.bank(0, level)->polarity == ModPolarity::bi);
+    CHECK(u::find_assignment(m, 0, level)->depth == Approx(0.25f));
+    // A tap on it again picks it up: nothing changes.
+    REQUIRE(mode.press(m, level));
+    CHECK(mode.gesture_depth() == Approx(0.25f));
+    CHECK(mode.release(m) == AssignResult::none);
+    CHECK(r.bank(0, level)->depth == Approx(0.25f));
+
+    // A drag within the slop is still a tap's press.
+    REQUIRE(mode.press(m, pan));
+    CHECK(mode.drag(m, -(u::assign::slop - 1)) == AssignResult::none);
+    CHECK_FALSE(mode.dragging());
+    CHECK(r.bank(0, pan) == nullptr);
+    // Past it: 1 px per 1%, up positive, live.
+    CHECK(mode.drag(m, -30) == AssignResult::assigned);
+    CHECK(mode.dragging());
+    REQUIRE(r.bank(0, pan) != nullptr);
+    CHECK(r.bank(0, pan)->depth == Approx(0.30f));
+    CHECK(mode.drag(m, -60) == AssignResult::changed);
+    CHECK(r.bank(0, pan)->depth == Approx(0.60f));
+    CHECK(mode.drag(m, 20) == AssignResult::changed); // below the press: inverted
+    CHECK(r.bank(0, pan)->depth == Approx(-0.20f));
+    CHECK(mode.drag(m, -500) == AssignResult::changed); // clamped
+    CHECK(r.bank(0, pan)->depth == Approx(1.0f));
+    CHECK(mode.drag(m, 20) == AssignResult::changed);
+    CHECK(mode.release(m) == AssignResult::none); // a drag's release adds nothing
+    CHECK(r.bank(0, pan)->depth == Approx(-0.20f));
+
+    // Pick-up: a press on the assigned control starts from its depth.
+    REQUIRE(mode.press(m, pan));
+    CHECK(mode.drag(m, -10) == AssignResult::changed);
+    CHECK(r.bank(0, pan)->depth == Approx(-0.10f));
+    // To 0: removed; on past 0 it comes back, with the polarity it had.
+    CHECK(mode.drag(m, -20) == AssignResult::removed);
+    CHECK(r.bank(0, pan) == nullptr);
+    CHECK(mode.drag(m, -25) == AssignResult::assigned);
+    CHECK(r.bank(0, pan)->depth == Approx(0.05f));
+    CHECK(mode.drag(m, -20) == AssignResult::removed);
+    CHECK(mode.release(m) == AssignResult::none);
+    CHECK(r.bank(0, pan) == nullptr);
+    CHECK(m.modulators().targets[0] == 1);
+
+    // ENV's default: UNI.
+    REQUIRE(mode.latch(m, 2));
+    REQUIRE(mode.press(m, pan));
+    CHECK(mode.release(m) == AssignResult::assigned);
+    CHECK(r.bank(2, pan)->polarity == ModPolarity::uni);
+    // An inverted (polarity changed) assignment keeps its polarity when dragged.
+    e::ModAssignment a = *r.bank(2, pan);
+    a.polarity = ModPolarity::bi;
+    REQUIRE(m.assign_modulation(a));
+    REQUIRE(mode.press(m, pan));
+    CHECK(mode.drag(m, -10) == AssignResult::changed);
+    CHECK(r.bank(2, pan)->polarity == ModPolarity::bi);
+    CHECK(r.bank(2, pan)->depth == Approx(0.35f));
+    (void)mode.release(m);
+
+    // Its own settings are refused.
+    CHECK_FALSE(mode.press(m, e::modulator_setting_address(2, idx(e::EnvSetting::attack_ms))));
+    CHECK(mode.press(m, e::modulator_setting_address(0, idx(e::LfoSetting::phase_deg))));
+    mode.cancel();
+
+    // End: DONE / Esc; then presses do nothing.
+    mode.end();
+    CHECK_FALSE(mode.active());
+    CHECK_FALSE(mode.press(m, level));
+    // Emptying the modulator ends it.
+    REQUIRE(mode.latch(m, 2));
+    REQUIRE(m.clear_modulator(2));
+    r.frame();
+    mode.validate(m);
+    CHECK_FALSE(mode.active());
+}
+
+TEST_CASE("assign mode: a full bank refuses a new target; a SEL assignment is edited as it is", "[ui][assign]")
+{
+    Rig r;
+    auto& m = *r.model;
+    for (std::size_t k = 0; k < e::modulator_count; ++k) {
+        REQUIRE(m.set_modulator(k, e::default_modulator_settings(ModType::macro)));
+    }
+    // 256: every modulator on 16 sound targets of tracks 1-2.
+    for (std::size_t k = 0; k < e::modulator_count; ++k) {
+        for (std::size_t t = 0; t < 2; ++t) {
+            for (std::size_t p = 0; p < 8; ++p) {
+                e::ModAssignment a;
+                a.modulator = static_cast<std::uint8_t>(k);
+                a.target = e::sound_address(t, static_cast<e::SoundParam>(p));
+                REQUIRE(m.assign_modulation(a));
+            }
+            r.render();
+        }
+    }
+    r.frame();
+    REQUIRE(m.modulators().assignments == e::mod_assignment_capacity);
+    AssignMode mode;
+    REQUIRE(mode.latch(m, 0));
+    const auto level = e::channel_address(0, e::ChannelParam::level);
+    REQUIRE(mode.press(m, level));
+    CHECK(mode.release(m) == AssignResult::full);
+    CHECK(r.bank(0, level) == nullptr);
+    // An existing one still changes.
+    const auto cutoff = e::sound_address(0, e::SoundParam::cutoff);
+    REQUIRE(mode.press(m, cutoff));
+    CHECK(mode.drag(m, -10) == AssignResult::changed);
+    CHECK(r.bank(0, cutoff)->depth == Approx(0.35f));
+    (void)mode.release(m);
+    REQUIRE(m.remove_modulation(0, cutoff, false));
+
+    // SEL: M1 on SEL's Level (stored as T05's); the selected track's Level
+    // finds it and a drag edits it, SEL kept.
+    e::ModAssignment sel;
+    sel.modulator = 0;
+    sel.target = e::channel_address(4, e::ChannelParam::level);
+    sel.depth = 0.5f;
+    sel.follow_selected = true;
+    REQUIRE(m.assign_modulation(sel));
+    r.frame();
+    const auto found = u::find_assignment(m, 0, level);
+    REQUIRE(found);
+    CHECK(found->follow_selected);
+    REQUIRE(mode.press(m, level));
+    CHECK(mode.drag(m, -10) == AssignResult::changed);
+    CHECK(r.bank(0, sel.target, true)->depth == Approx(0.6f));
+    CHECK(r.bank(0, level) == nullptr);
+    (void)mode.release(m);
+    // Another track's Level doesn't find it.
+    CHECK_FALSE(u::find_assignment(m, 0, e::channel_address(1, e::ChannelParam::level)));
+}
