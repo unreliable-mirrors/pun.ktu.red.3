@@ -216,10 +216,35 @@ TEST_CASE("visuals: looks: 1-BIT dithers, CRT quantises with afterglow and scanl
     CHECK(v::block_sample(-3, 0, 16, 0) == -8);
 }
 
-TEST_CASE("visuals: the GIF covers its area; colours by source, never red; CPU render", "[visuals]")
+TEST_CASE("visuals: the GIF covers its area", "[visuals]")
 {
     CHECK(v::cover(200, 154, Rect{0, 48, 240, 1032}) == Rect{-550, 48, 1341, 1032});
     CHECK(v::cover(100, 100, Rect{10, 10, 50, 100}) == Rect{-15, 10, 100, 100});
+}
+
+TEST_CASE("visuals: the side columns anchor the picture outward", "[visuals]")
+{
+    // A wide GIF in a tall column: the horizontal crop follows the anchor.
+    const Rect col{0, 48, 240, 1032};
+    CHECK(v::cover(200, 154, col, v::Anchor::left) == Rect{0, 48, 1341, 1032});
+    CHECK(v::cover(200, 154, col, v::Anchor::centre) == Rect{-550, 48, 1341, 1032});
+    CHECK(v::cover(200, 154, col, v::Anchor::right) == Rect{240 - 1341, 48, 1341, 1032});
+    const Rect col_r{1680, 48, 240, 1032};
+    CHECK(v::cover(200, 154, col_r, v::Anchor::left).x == 1680);
+    CHECK(v::cover(200, 154, col_r, v::Anchor::right).x + 1341 == 1920);
+    // A tall GIF in a wide area: the vertical crop stays centred and the
+    // anchor changes nothing (the picture already spans the width).
+    const Rect wide{10, 10, 100, 50};
+    for (const auto a : {v::Anchor::left, v::Anchor::centre, v::Anchor::right}) {
+        CHECK(v::cover(100, 200, wide, a) == Rect{10, -65, 100, 200});
+    }
+    // An exact fit is the area itself, whatever the anchor.
+    CHECK(v::cover(240, 1032, col, v::Anchor::left) == col);
+    CHECK(v::cover(240, 1032, col, v::Anchor::right) == col);
+}
+
+TEST_CASE("visuals: colours by source, never red; CPU render", "[visuals]")
+{
     CHECK(v::lane_rgb(v::ColourSource::mono, 3) == v::green_rgb);
     CHECK(v::lane_rgb(v::ColourSource::palette, 3) == v::lavender_rgb);
     CHECK(v::lane_rgb(v::ColourSource::track, 1) == 0xff8a00u);

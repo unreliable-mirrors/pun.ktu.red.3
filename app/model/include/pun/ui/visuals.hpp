@@ -145,8 +145,13 @@ inline constexpr float grid_dim = 0.4f;
 // ---------------------------------------------------------------------------
 // Looks and the picture
 
-// The GIF covers the area (filled, centred, cropped).
-[[nodiscard]] Rect cover(int gif_w, int gif_h, const Rect& target) noexcept;
+// Where a covering picture sits across its area when it is wider than the
+// area: its left edge on the area's left, centred, or its right edge on the
+// area's right (the IN / OUT columns anchor outward, 0154).
+enum class Anchor { left, centre, right };
+// The GIF covers the area (filled, cropped). The horizontal crop follows
+// `anchor`; the vertical crop is always centred.
+[[nodiscard]] Rect cover(int gif_w, int gif_h, const Rect& target, Anchor anchor = Anchor::centre) noexcept;
 // BLOCK's cell: a sixteenth of the area's width, at least 4 px.
 [[nodiscard]] int block_size(int area_w) noexcept;
 // A pixel's brightness from the GIF, 0-1, for a look: 1-BIT dithers to 0 or

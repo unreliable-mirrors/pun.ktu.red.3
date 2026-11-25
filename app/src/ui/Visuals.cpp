@@ -1608,10 +1608,11 @@ void VisualsController::tick(double now, const ui::KeysView& keys_in, std::span<
         }
         return m;
     };
-    const auto area = [&](const juce::Rectangle<int>& r, const juce::Rectangle<int>& cover_target, const vis::Mask& m) {
+    const auto area = [&](const juce::Rectangle<int>& r, const juce::Rectangle<int>& cover_target, const vis::Mask& m,
+                          vis::Anchor anchor) {
         vis::Area a;
         a.area = to_rect(r);
-        a.image = vis::cover(gw, gh, to_rect(cover_target));
+        a.image = vis::cover(gw, gh, to_rect(cover_target), anchor);
         a.mask = m;
         a.look = set.look;
         a.colour = set.colour;
@@ -1630,12 +1631,16 @@ void VisualsController::tick(double now, const ui::KeysView& keys_in, std::span<
         const auto w = window_;
         const auto lh = w.withWidth(w.getWidth() / 2);
         const auto rh = w.withLeft(lh.getRight());
-        scene.areas.push_back(area(lh, w, guard(feed_.in(), strobe_in_, w.getHeight())));
-        scene.areas.push_back(area(rh, w, guard(feed_.out(), strobe_out_, w.getHeight())));
+        scene.areas.push_back(area(lh, w, guard(feed_.in(), strobe_in_, w.getHeight()), vis::Anchor::centre));
+        scene.areas.push_back(area(rh, w, guard(feed_.out(), strobe_out_, w.getHeight()), vis::Anchor::centre));
         scene.areas[0].block = scene.areas[1].block = vis::block_size(w.getWidth() / 4);
     } else {
-        scene.areas.push_back(area(left_area_, left_area_, guard(feed_.in(), strobe_in_, left_area_.getHeight())));
-        scene.areas.push_back(area(right_area_, right_area_, guard(feed_.out(), strobe_out_, right_area_.getHeight())));
+        // The side columns anchor outward: IN shows the picture's left edge,
+        // OUT its right edge (0154).
+        scene.areas.push_back(area(left_area_, left_area_, guard(feed_.in(), strobe_in_, left_area_.getHeight()),
+                                   vis::Anchor::left));
+        scene.areas.push_back(area(right_area_, right_area_, guard(feed_.out(), strobe_out_, right_area_.getHeight()),
+                                   vis::Anchor::right));
     }
     if (scene == last_scene_) {
         return;

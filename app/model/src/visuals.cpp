@@ -280,7 +280,7 @@ Mask scaled(Mask m, float k) noexcept
 // ---------------------------------------------------------------------------
 // Looks and the picture
 
-Rect cover(int gif_w, int gif_h, const Rect& target) noexcept
+Rect cover(int gif_w, int gif_h, const Rect& target, Anchor anchor) noexcept
 {
     if (gif_w <= 0 || gif_h <= 0 || target.empty()) {
         return target;
@@ -288,7 +288,13 @@ Rect cover(int gif_w, int gif_h, const Rect& target) noexcept
     const double s = std::max(static_cast<double>(target.w) / gif_w, static_cast<double>(target.h) / gif_h);
     const int w = static_cast<int>(std::ceil(gif_w * s - 1e-9));
     const int h = static_cast<int>(std::ceil(gif_h * s - 1e-9));
-    return {target.x + (target.w - w) / 2, target.y + (target.h - h) / 2, w, h};
+    int x = target.x + (target.w - w) / 2;
+    if (anchor == Anchor::left) {
+        x = target.x;
+    } else if (anchor == Anchor::right) {
+        x = target.x + target.w - w;
+    }
+    return {x, target.y + (target.h - h) / 2, w, h};
 }
 
 int block_size(int area_w) noexcept
