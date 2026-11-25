@@ -207,7 +207,7 @@ std::string shape_nothing_to_keep_text(const TrackView& track)
 std::string root_text(const TrackView& t)
 {
     if (t.root_origin == engine::RootOrigin::unknown) {
-        return "ROOT UNKNOWN: PLAYS ON C3";
+        return "ROOT UNKNOWN: C3 = ORIGINAL PITCH"; // ADR 0150
     }
     // The root in effect plays the sound in tune: its cents (the sound's
     // pitch above the note) are what detection found.

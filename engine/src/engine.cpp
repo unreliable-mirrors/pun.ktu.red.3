@@ -794,18 +794,23 @@ bool Engine::publish_current_locked(Instrument& in)
 Engine::Root Engine::root_locked(const Instrument& in, SoundSlot sound) const noexcept
 {
     const SoundState& s = in.sounds[index(sound)];
+    // A pitch as a root: the nearest note, and the cents above it.
+    const auto root_at = [](double pitch, RootOrigin origin) -> Root {
+        const double note = std::clamp(std::round(pitch), 0.0, 127.0);
+        return {static_cast<std::uint8_t>(note), (pitch - note) * 100.0, origin};
+    };
     if (s.by_hand) {
         // Varispeed moves the pitch by exactly its semitones.
-        const double pitch = s.hand_pitch + (s.playing_shape.semitones - s.hand_semitones);
-        const double note = std::clamp(std::round(pitch), 0.0, 127.0);
-        return {static_cast<std::uint8_t>(note), (pitch - note) * 100.0, RootOrigin::by_hand};
+        return root_at(s.hand_pitch + (s.playing_shape.semitones - s.hand_semitones), RootOrigin::by_hand);
     }
     if (s.detected) {
         if (s.detection.known) {
             // Whole cents: a perfectly tuned sound keeps its root playing as is.
             return {s.detection.note, std::round(s.detection.cents), RootOrigin::detected};
         }
-        return {60, 0.0, RootOrigin::unknown}; // plays at its own pitch on C3
+        // The original recording is taken to sit on C3 (ADR 0150): C3 plays
+        // it at its own pitch at any speed; at 1x the root is C3 +0, as is.
+        return root_at(60.0 + s.playing_shape.semitones, RootOrigin::unknown);
     }
     if (in.given_set) {
         const std::uint8_t note = sound == SoundSlot::b ? in.given.zone.b.root_key : in.given.zone.root_key;

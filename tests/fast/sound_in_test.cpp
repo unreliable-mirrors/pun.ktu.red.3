@@ -286,7 +286,7 @@ TEST_CASE("sound in: the state line by source, the take lengths, the root and le
     CHECK(pun::ui::note_name(60) == "C3"); // 0021
     CHECK(pun::ui::note_name(57) == "A2"); // 220 Hz
     v.root_origin = pun::engine::RootOrigin::unknown;
-    CHECK(pun::ui::root_text(v) == "ROOT UNKNOWN: PLAYS ON C3");
+    CHECK(pun::ui::root_text(v) == "ROOT UNKNOWN: C3 = ORIGINAL PITCH");
     v.root_origin = pun::engine::RootOrigin::by_hand;
     v.root_note = 50;
     v.root_cents = -12.4f;

@@ -245,6 +245,12 @@ TEST_CASE("tracks row: each cell state reads by shape, from the track's engine s
     REQUIRE(l.state == "IDLE F#3"); // C3 = 60 (#94)
     REQUIRE_FALSE(l.meter_source);
     REQUIRE(l.meter_lit == 0);
+    // An unknown root after a speed change: C3 plays the original (ADR 0150).
+    t.root_origin = pun::engine::RootOrigin::unknown;
+    t.root_note = 67;
+    REQUIRE(pun::ui::cell_look(t, ctx).state == "IDLE C3");
+    t.root_origin = pun::engine::RootOrigin::given;
+    t.root_note = 66;
     t.key_analyzing = true;
     REQUIRE(pun::ui::cell_look(t, ctx).state == "ANALYZING");
     t.key_analyzing = false;

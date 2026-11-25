@@ -421,7 +421,8 @@ CellLook cell_look(const TrackView& t, const CellContext& c)
     } else if (t.key_analyzing) {
         l.state = "ANALYZING";
     } else if (t.has_sound) {
-        l.state = "IDLE " + note_name(t.root_note);
+        // An unknown root: C3 plays the original pitch (ADR 0150).
+        l.state = "IDLE " + note_name(t.root_origin == engine::RootOrigin::unknown ? 60 : t.root_note);
     } else if (t.source.live()) {
         l.state = "LISTENING";
     } else {

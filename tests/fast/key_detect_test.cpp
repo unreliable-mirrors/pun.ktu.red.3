@@ -19,6 +19,7 @@
 #include <cstdio>
 #include <memory>
 #include <numbers>
+#include <utility>
 #include <vector>
 
 using pun::engine::Command;
@@ -228,6 +229,72 @@ TEST_CASE("key: noise and silence are unknown and play as C3")
         options.script = {{0, Command::make_note_on(60, 1.0f)}};
         (void)render_seconds(engine, 0.01, options);
         CHECK(engine.voices().info(0).source == KeySource::root);
+    }
+}
+
+TEST_CASE("key: an unknown root keeps the original pitch on C3 at any speed (ADR 0150)")
+{
+    // A tone detection is told not to trust: its root is unknown, but its
+    // pitch can still be measured in what plays.
+    EngineConfig config = manual_engine();
+    config.key_analyzer.detect.min_confidence = 2.0;
+    const auto take = mono(tone(Wave::saw, note_frequency(57.0), 4.0));
+
+    SECTION("at 1.5x: C3 plays the original pitch, other keys shift from there")
+    {
+        Engine engine(config);
+        engine.prepare(rate, 128);
+        engine.publish(shaped(take, 1.5));
+        REQUIRE(engine.render_shape_next());
+        REQUIRE(engine.analyze_key_next());
+        const Engine::KeyStatus k = engine.key_status();
+        CHECK(k.origin == RootOrigin::unknown);
+        // 60 + 7.02 ST: G3 +1.96 cents.
+        CHECK(k.root_note == 67);
+        CHECK(std::abs(k.root_cents - 1.955) < 0.01);
+
+        engine.request_pitch_keys(std::vector<std::uint8_t>{60, 62});
+        REQUIRE(engine.pitch_cache().render_next());
+        REQUIRE(engine.pitch_cache().render_next());
+        for (const auto [key, expected] : {std::pair{60, 57.0}, std::pair{62, 59.0}}) {
+            INFO("key " << key);
+            pun::test::OfflineRenderOptions options;
+            options.channels = 1;
+            const std::int64_t t = engine.sample_time();
+            options.script = {{t, Command::make_note_on(static_cast<std::uint8_t>(key), 1.0f)},
+                              {t + 47000, Command::make_note_off(static_cast<std::uint8_t>(key))}};
+            const auto out = render_seconds(engine, 1.5, options);
+            CHECK(engine.voices().active_voices() == 0);
+            std::vector<float> held(out.channels[0].begin(), out.channels[0].begin() + 47000);
+            const PitchDetection d = detect_pitch(*mono(held));
+            std::printf("key: unknown root at 1.5x, key %d plays %.3f (the source: 57)\n", key, d.pitch);
+            CHECK(std::abs(d.pitch - expected) < 0.05);
+        }
+    }
+
+    SECTION("at 1x: C3 plays the sound as is, bit-exact as before the analysis")
+    {
+        pun::test::OfflineRenderOptions options;
+        options.channels = 1;
+        options.script = {{0, Command::make_note_on(60, 1.0f)}};
+        Engine given(config); // the given root, C3, until the analysis lands
+        given.prepare(rate, 128);
+        given.publish(shaped(take, 1.0, 0, -1, 60));
+        const auto before = render_seconds(given, 0.5, options);
+        CHECK(given.key_status().origin == RootOrigin::given);
+
+        Engine engine(config);
+        engine.prepare(rate, 128);
+        engine.publish(shaped(take, 1.0, 0, -1, 60));
+        REQUIRE(engine.analyze_key_next());
+        const Engine::KeyStatus k = engine.key_status();
+        CHECK(k.origin == RootOrigin::unknown);
+        CHECK(k.root_note == 60);
+        CHECK(k.root_cents == 0.0);
+        const auto after = render_seconds(engine, 0.5, options);
+        CHECK(engine.voices().info(0).source == KeySource::root);
+        CHECK(after.channels[0] == before.channels[0]);
+        CHECK(peak_of(after) > 0.1);
     }
 }
 

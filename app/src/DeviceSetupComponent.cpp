@@ -2020,7 +2020,7 @@ void DeviceSetupComponent::update_root_text()
         case engine::RootOrigin::detected:
             text << "(detected, " << juce::String(juce::roundToInt(100.0 * k.detection.confidence)) << "%)";
             break;
-        case engine::RootOrigin::unknown: text << "(unknown: plays on C3; SET ROOT?)"; break;
+        case engine::RootOrigin::unknown: text << "(unknown: C3 = original pitch; SET ROOT?)"; break;
         case engine::RootOrigin::by_hand:
             text << "(by hand";
             if (k.detected && k.detection.known) {

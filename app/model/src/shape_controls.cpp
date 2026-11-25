@@ -230,7 +230,7 @@ std::string shape_root_text(const engine::SamplerZone& zone, const ShapeKeys& ke
     const auto& k = keys[slot_index(sound)];
     std::string out = b ? (sound == SoundSlot::b ? "B " : "A ") : "";
     if (k.keyed && k.origin == engine::RootOrigin::unknown) {
-        return out + "ROOT UNKNOWN: PLAYS ON " + note_name(k.note);
+        return out + "ROOT UNKNOWN: C3 = ORIGINAL PITCH"; // ADR 0150
     }
     // Keyed: the engine's root in effect; else (no source: the engine's own
     // test tone) the zone's, as given. The cents are the sound's pitch above

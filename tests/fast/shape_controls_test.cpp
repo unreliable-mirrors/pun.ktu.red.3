@@ -186,7 +186,7 @@ TEST_CASE("shape controls: the test tone (no source) shows its own root, given; 
     keys[1].note = 64;
     keys[1].origin = pun::engine::RootOrigin::unknown;
     CHECK(pun::ui::shape_root_text(t, keys, SoundSlot::a) == "A ROOT D3 -12 CT (BY HAND)");
-    CHECK(pun::ui::shape_root_text(t, keys, SoundSlot::b) == "B ROOT UNKNOWN: PLAYS ON E3");
+    CHECK(pun::ui::shape_root_text(t, keys, SoundSlot::b) == "B ROOT UNKNOWN: C3 = ORIGINAL PITCH");
 }
 
 TEST_CASE("shape controls: TIME as SPEED, BARS or S keeps the sound; the snap follows the mode; BARS whole",
