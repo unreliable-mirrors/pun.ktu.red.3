@@ -396,3 +396,182 @@ TEST_CASE("shape ui: REC A, KEEP A and LOAD A drive the take into A through a re
     CHECK_FALSE(controls.hasKeyboardFocus(true));
     window.removeFromDesktop();
 }
+
+TEST_CASE("shape ui: holding S, E or a loop marker auditions its region through the engine (issue #106)",
+          "[ui][shape][audition][desktop]")
+{
+    juce::ScopedJuceInitialiser_GUI juce_init;
+    constexpr double rate = 48000.0;
+    constexpr std::int64_t frames = 192000;
+    pun::engine::Engine engine;
+    engine.prepare(rate, 512);
+    pun::ui::ViewModel model(engine, [&](const pun::engine::Command& c) { return engine.push_command(c); });
+
+    // Distinct values frame by frame, so the block's first frame tells where
+    // the audition reads.
+    std::vector<float> v(static_cast<std::size_t>(frames));
+    for (std::size_t i = 0; i < v.size(); ++i) {
+        v[i] = static_cast<float>(0.5 * std::sin(0.0123 * static_cast<double>(i)) +
+                                  0.2 * std::sin(0.71 * static_cast<double>(i)));
+    }
+    pun::engine::SamplerZone z;
+    z.source = pun::engine::Sample::make_mono(rate, v);
+    z.sample = z.source;
+    z.shape.mode = pun::engine::TimeMode::seconds;
+    z.shape.start = 24000;
+    z.shape.end = 168000;
+    z.loop.on = true;
+    z.loop.start = 48000;
+    z.loop.end = 96000;
+    z.loop.crossfade_ms = 10.0;
+    z.amp.attack_seconds = 1.0; // A at frame 72000, clear of the tabs
+    REQUIRE(model.publish_zone(0, z));
+    REQUIRE(engine.wait_for_shape(std::chrono::seconds(10))); // the shaped sound is live
+
+    juce::Component window;
+    ShapeComponent shape(model);
+    shape.setSize(960, 220);
+    window.setSize(960, 220);
+    window.addAndMakeVisible(shape);
+    window.addToDesktop(0);
+    window.setVisible(true);
+    auto* peer = window.getPeer();
+    REQUIRE(peer != nullptr);
+
+    // A frame: the view model, SHAPE's tick (it pushes the audition), then a
+    // block, so the commands reach the audio side.
+    double now = 0.0;
+    std::vector<float> l(512), r(512);
+    const auto frame = [&] {
+        now += 20.0;
+        shape.tick(model.update(now), now);
+        float* out[] = {l.data(), r.data()};
+        engine.render(out, 2, 512);
+    };
+    frame();
+    frame();
+    REQUIRE(shape.sounds()[0].shapeable);
+    shape.set_view(0, pun::ui::whole_view(frames));
+    const auto& strip = shape.shape_layout().strips[0];
+    const auto x_of = [&](double f) {
+        return static_cast<int>(std::lround(pun::ui::frame_x(strip.wave, frames, f)));
+    };
+    const int tabs_y = strip.top_tabs.y + strip.top_tabs.h / 2;
+    const int loop_y = strip.bottom_tabs.y + strip.bottom_tabs.h / 2;
+    juce::int64 time = juce::Time::currentTimeMillis();
+    const auto mouse = [&](juce::Point<int> at, bool down) {
+        time += 20;
+        peer->handleMouseEvent(juce::MouseInputSource::InputSourceType::mouse, at.toFloat(),
+                               down ? juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier) : juce::ModifierKeys(),
+                               juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation,
+                               time);
+    };
+    const auto& audition = model.trim_audition();
+    CHECK_FALSE(engine.audition_playing());
+    CHECK(shape.hearing().isEmpty());
+
+    // S grabbed: S..E loops from S, raw; the SNAP line reads HEARING ON MAIN.
+    const juce::Point<int> s_at{x_of(24000), tabs_y};
+    mouse(s_at, true);
+    CHECK(audition.held());
+    CHECK_FALSE(audition.sent()); // pushed at the tick, not on the event
+    frame();
+    REQUIRE(audition.sent());
+    CHECK(audition.sent()->region.start == 24000);
+    CHECK(audition.sent()->region.end == 168000);
+    CHECK(audition.sent()->region.crossfade == 0.0);
+    CHECK(engine.audition_playing());
+    CHECK(l[0] == v[24000]);
+    frame();
+    CHECK(shape.hearing() == "HEARING ON MAIN");
+
+    // Dragged left: each frame moves the region to the zone's newest S, and
+    // the read jumps there.
+    const juce::Point<int> s_to{x_of(12000), tabs_y};
+    for (int k = 1; k <= 6; ++k) {
+        mouse(s_at + (s_to - s_at) * k / 6, true);
+        mouse(s_at + (s_to - s_at) * k / 6 + juce::Point<int>(0, 1), true); // two events, one push
+        frame();
+        CHECK(audition.in_sync());
+        CHECK(audition.sent()->region.start == model.shape().zone.shape.start);
+    }
+    const auto s = model.shape().zone.shape.start;
+    CHECK(std::llabs(s - 12000) <= 1000);
+    CHECK(l[0] == v[static_cast<std::size_t>(s)]);
+    // Let go: it stops (a 5 ms fade), the line goes.
+    mouse(s_to, false);
+    CHECK_FALSE(audition.held());
+    frame();
+    frame();
+    CHECK_FALSE(audition.sent());
+    CHECK_FALSE(engine.audition_playing());
+    CHECK(shape.hearing().isEmpty());
+
+    // E grabbed: S..E too.
+    mouse({x_of(168000), tabs_y}, true);
+    frame();
+    REQUIRE(audition.sent());
+    CHECK(audition.sent()->region.start == s);
+    CHECK(audition.sent()->region.end == 168000);
+    mouse({x_of(168000), tabs_y}, false);
+    frame();
+    frame();
+    CHECK_FALSE(engine.audition_playing());
+
+    // A loop marker: the loop region with its X-Fade (10 ms: 480 frames).
+    mouse({x_of(48000), loop_y}, true);
+    frame();
+    REQUIRE(audition.sent());
+    CHECK(audition.sent()->region.start == 48000);
+    CHECK(audition.sent()->region.end == 96000);
+    CHECK(audition.sent()->region.crossfade == Approx(480.0));
+    CHECK(engine.audition_playing());
+    CHECK(l[0] == v[48000]);
+    // Another track selected mid-drag: the drag ends, the audition stops.
+    REQUIRE(model.select_track(1));
+    frame();
+    frame();
+    CHECK(shape.dragging().handle == pun::ui::Handle::none);
+    CHECK_FALSE(audition.held());
+    frame();
+    CHECK_FALSE(audition.sent());
+    CHECK_FALSE(engine.audition_playing());
+    mouse({x_of(48000), loop_y}, false);
+    REQUIRE(model.select_track(0));
+    frame();
+    frame();
+    shape.set_view(0, pun::ui::whole_view(frames));
+
+    // SHAPE hidden mid-drag: it stops too.
+    mouse({x_of(168000), tabs_y}, true);
+    frame();
+    CHECK(engine.audition_playing());
+    shape.setVisible(false);
+    CHECK_FALSE(audition.held());
+    frame();
+    frame();
+    CHECK_FALSE(engine.audition_playing());
+    mouse({x_of(168000), tabs_y}, false);
+    shape.setVisible(true);
+    frame();
+
+    // The envelope's A and a MIDI CC on S: no audition.
+    const auto geo = pun::ui::envelope_geometry(model.shape().zone.amp, shape.sounds()[0]);
+    mouse({x_of(geo.a[0]), static_cast<int>(std::lround(pun::ui::level_y(strip.wave, 1.0)))}, true);
+    CHECK(shape.dragging().handle == pun::ui::Handle::attack);
+    frame();
+    CHECK_FALSE(audition.held());
+    CHECK_FALSE(engine.audition_playing());
+    mouse({x_of(geo.a[0]), static_cast<int>(std::lround(pun::ui::level_y(strip.wave, 1.0)))}, false);
+    frame();
+    pun::engine::AppAction cc;
+    cc.name = pun::ui::shape_handle_action_name(pun::ui::Handle::start, SoundSlot::a);
+    cc.continuous = true;
+    cc.value = 0.05f;
+    shape.perform(cc);
+    frame();
+    CHECK(model.shape().zone.shape.start != s); // it moved
+    CHECK_FALSE(audition.held());
+    CHECK_FALSE(engine.audition_playing());
+    window.removeFromDesktop();
+}

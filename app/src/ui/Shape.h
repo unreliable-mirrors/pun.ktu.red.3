@@ -13,6 +13,9 @@
 //   snap named in a lavender box (filled while SHIFT is held), a playhead per sounding voice with its note tag and direction.
 // - Dragging S, E, L, A, D or R publishes the edited zone at once (at most
 //   once per frame); S, E and L drag free, SHIFT snaps (ADR 0126).
+// - Issue #106 (ADR 0130, 0133): holding S, E or a loop marker loops its
+//   region through the engine's audition voice (ui::TrimAudition, pushed
+//   once per frame); the SNAP box line reads HEARING ON CUE / ON MAIN.
 // - The values printed under the wave (ui::shape_readout).
 // - Zoom (issue #97): each strip shows a view (fitted to S..E when its sound
 //   arrives); the wheel or a pinch zooms about the pointer, Shift + wheel
@@ -25,6 +28,7 @@
 #include "ShapeControls.h"
 
 #include <pun/ui/shape.hpp>
+#include <pun/ui/trim_audition.hpp>
 #include <pun/ui/view_model.hpp>
 
 #include <juce_gui_basics/juce_gui_basics.h>
@@ -77,6 +81,8 @@ public:
     [[nodiscard]] const ui::ShapeLayout& shape_layout() const noexcept { return layout_; }
     [[nodiscard]] const std::array<ui::ShapeSound, 2>& sounds() const noexcept { return sounds_; }
     [[nodiscard]] ui::HandleHit dragging() const noexcept { return drag_; }
+    // The SNAP box line while a marker is heard (issue #106), else empty.
+    [[nodiscard]] const juce::String& hearing() const noexcept { return hearing_; }
     [[nodiscard]] const engine::SamplerZone& zone() const noexcept { return zone_; }
     [[nodiscard]] ui::WavePeaks& peaks() noexcept { return peaks_; }
     // The wave image of a strip is drawn (its peaks have arrived).
@@ -84,6 +90,7 @@ public:
 
     void paint(juce::Graphics& g) override;
     void resized() override;
+    void visibilityChanged() override;
 
 private:
     void pointer_down(const juce::MouseEvent& e) override;
@@ -92,6 +99,9 @@ private:
     void double_tap(const juce::MouseEvent& e) override;
     void drag_to(const juce::MouseEvent& e);
     void drag_at(double x, double y, bool free);
+    // The drag ends where it is (published) and its audition stops: another
+    // track selected, SHAPE hidden (issue #106).
+    void cancel_drag();
     // The strip under y (its tabs, overview and wave), or -1.
     [[nodiscard]] int strip_at(int y) const noexcept;
     [[nodiscard]] std::size_t view_strip(engine::SoundSlot slot) const noexcept;
@@ -164,6 +174,7 @@ private:
     juce::Colour colour_;
     juce::String header_key_;
     juce::String readout_key_;
+    juce::String hearing_; // "HEARING ON CUE / ON MAIN" while a marker is heard (issue #106)
 };
 
 } // namespace pun::app

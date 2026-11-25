@@ -21,6 +21,7 @@ add_library(ui_model STATIC
     src/top_bar.cpp
     src/track_fx.cpp
     src/tracks_row.cpp
+    src/trim_audition.cpp
     src/view_state.cpp
     src/view_model.cpp
     src/view_model_scenes.cpp

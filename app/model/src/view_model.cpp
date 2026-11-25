@@ -407,6 +407,35 @@ bool ViewModel::publish_zone(std::size_t track, const engine::SamplerZone& zone)
     return true;
 }
 
+bool ViewModel::sync_audition()
+{
+    // An audition of a track no longer selected stops (issue #106).
+    if (const auto& w = audition_.wanted(); w && w->track != state_.selected) {
+        audition_.release();
+    }
+    struct Port final : AuditionPort {
+        engine::Engine& engine;
+        explicit Port(engine::Engine& e) : engine(e) {}
+        bool start(std::size_t track, engine::SoundSlot sound, const engine::AuditionRegion& region) override
+        {
+            return engine.start_audition(track, sound, region);
+        }
+        bool move(std::int64_t start, std::int64_t end) override { return engine.move_audition(start, end); }
+        bool stop() override { return engine.stop_audition(); }
+    } port(engine_);
+    return audition_.apply(port);
+}
+
+bool ViewModel::audition_playing() const noexcept
+{
+    return engine_.audition_playing();
+}
+
+bool ViewModel::audition_on_cue() const noexcept
+{
+    return engine_.audition_on_cue();
+}
+
 std::uint32_t ViewModel::poll_shape()
 {
     const std::size_t track = state_.selected;

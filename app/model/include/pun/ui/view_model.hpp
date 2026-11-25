@@ -22,6 +22,7 @@
 #include <pun/engine/project_snapshot.hpp>
 #include <pun/engine/take.hpp>
 #include <pun/engine/track.hpp>
+#include <pun/ui/trim_audition.hpp>
 #include <pun/ui/view_state.hpp>
 
 #include <array>
@@ -136,6 +137,18 @@ public:
     // Issue #83: the zone last published for any track (a copy; nullopt for
     // none), e.g. to put a loaded sound into its B.
     [[nodiscard]] std::optional<engine::SamplerZone> track_zone(std::size_t track) const;
+    // Issue #106 (ADR 0130, 0133): SHAPE's trim audition. SHAPE grabs,
+    // follows and releases it (trim_audition()); sync_audition(), once per
+    // frame after SHAPE's drag, pushes it to the engine's audition voice (a
+    // push refused by a full queue goes again at the next sync) and lets go
+    // of an audition whose track is no longer the selected one. True when
+    // the engine has what SHAPE wants. The engine's audition_playing() /
+    // audition_on_cue() as of its last block (the HEARING line).
+    [[nodiscard]] TrimAudition& trim_audition() noexcept { return audition_; }
+    [[nodiscard]] const TrimAudition& trim_audition() const noexcept { return audition_; }
+    bool sync_audition();
+    [[nodiscard]] bool audition_playing() const noexcept;
+    [[nodiscard]] bool audition_on_cue() const noexcept;
     // Issue #83, SHAPE's ROOT (the engine's root by hand, ADR 0034): - / + by
     // semitones, the Fine (the sound's cents above the root), SET ROOT armed
     // for a sound (the next played note), back to the detected root. Shown
@@ -453,6 +466,7 @@ private:
     double launched_ms_ = 0.0;
 
     engine::Engine& engine_;
+    TrimAudition audition_; // issue #106
     CommandSink send_;
     EventTap tap_;
     StateOverlay overlay_;

@@ -242,6 +242,11 @@ void ShapeComponent::tick(std::uint32_t dirty, double now_ms)
 {
     const auto& shape = model_.shape();
     const auto& state = model_.state();
+    // Another track selected, or SHAPE not on screen, mid-drag: the drag
+    // ends where it is and its audition stops (issue #106).
+    if (drag_.handle != ui::Handle::none && !demo_drag_ && (shape.track != track_ || !isShowing())) {
+        cancel_drag();
+    }
     const bool dragging = drag_.handle != ui::Handle::none && !demo_drag_;
     // The zone: from the engine unless a drag is moving it here.
     if (!dragging && (shape.serial != serial_ || shape.track != track_)) {
@@ -290,6 +295,11 @@ void ShapeComponent::tick(std::uint32_t dirty, double now_ms)
         serial_ = model_.shape().serial;
         pending_.reset();
     }
+    // The trim audition (issue #106): started, moved or stopped once per
+    // frame, as the zone is published; a full queue tries again next frame.
+    (void)model_.sync_audition();
+    hearing_ = str(ui::hearing_text(model_.trim_audition().held(), model_.audition_playing(),
+                                    model_.audition_on_cue()));
     // Playheads (100 rounds a second while voices sound).
     if ((dirty & ui::dirty_playheads) != 0 || (dirty & ui::dirty_selection) != 0 || demo_drag_ ||
         state.playheads.count > 0 || !heads_[0].empty() || !heads_[1].empty()) {
@@ -317,7 +327,7 @@ void ShapeComponent::tick(std::uint32_t dirty, double now_ms)
     juce::String header;
     header << number_ << name_ << colour_.toString() << str(ui::shape_root_text(zone_, shape.keys, target))
            << (key.analyzing ? "1" : "0") << str(ui::snap_text(snap_sound.snap, snapping()))
-           << (drag_.handle != ui::Handle::none ? "1" : "0");
+           << (drag_.handle != ui::Handle::none ? "1" : "0") << hearing_;
     if (header != header_key_) {
         header_key_ = header;
         repaint(to_juce(layout_.header));
@@ -426,6 +436,13 @@ void ShapeComponent::pointer_down(const juce::MouseEvent& e)
     last_y_ = e.y;
     const auto i = hit.slot == engine::SoundSlot::b ? 1u : 0u;
     const auto& s = sounds_[i];
+    // A wave marker held: its region loops (issue #106, ADR 0130, 0133),
+    // pushed at the next tick; the envelope's handles do not audition.
+    if (const auto region = ui::audition_region(s, hit.handle); region && track_ < ui::max_tracks) {
+        model_.trim_audition().grab(track_, hit.slot, *region);
+    } else {
+        model_.trim_audition().release();
+    }
     const auto& strip = layout_.strips[i];
     double hx = 0.0;
     double hy = static_cast<double>(e.y);
@@ -475,7 +492,37 @@ void ShapeComponent::drag_at(double x, double y, bool snap)
     auto zone = ui::drag_handle(zone_, drag_.slot, drag_.handle, frame, level, drag_snap_);
     set_zone(zone, has_zone_);
     pending_ = std::move(zone);
+    // The audition's region follows (pushed once per frame, at the tick).
+    if (model_.trim_audition().held()) {
+        if (const auto region = ui::audition_region(sounds_[i], drag_.handle)) {
+            model_.trim_audition().follow(region->start, region->end);
+        }
+    }
     repaint();
+}
+
+void ShapeComponent::cancel_drag()
+{
+    model_.trim_audition().release();
+    if (demo_drag_ || drag_.handle == ui::Handle::none) {
+        return;
+    }
+    if (pending_) {
+        (void)model_.publish_zone(track_, *pending_);
+        serial_ = model_.shape().serial;
+        pending_.reset();
+    }
+    drag_ = {};
+    drag_snap_ = false;
+    drag_moved_ = false;
+    repaint();
+}
+
+void ShapeComponent::visibilityChanged()
+{
+    if (!isVisible()) {
+        cancel_drag(); // SHAPE hidden mid-drag: the audition stops
+    }
 }
 
 void ShapeComponent::pointer_drag(const juce::MouseEvent& e)
@@ -507,6 +554,7 @@ void ShapeComponent::pointer_up(const juce::MouseEvent& e, ui::PressGesture::Rel
         serial_ = model_.shape().serial;
         pending_.reset();
     }
+    model_.trim_audition().release(); // stopped at the next tick
     drag_ = {};
     drag_snap_ = false;
     drag_moved_ = false;
@@ -650,6 +698,12 @@ void ShapeComponent::paint_header(juce::Graphics& g) const
             g.drawRect(box, 1);
         }
         text(g, label, box, active ? theme::background : theme::lavender, 13.0f, juce::Justification::centred);
+        // While a marker's region is heard (issue #106): where it goes.
+        if (hearing_.isNotEmpty()) {
+            h.removeFromLeft(12);
+            text(g, hearing_, h.removeFromLeft(std::min(h.getWidth(), text_width(hearing_, 13.0f) + 4)),
+                 theme::lavender, 13.0f);
+        }
     }
     // The root of the sound the controls edit: the engine's key, or the
     // zone's own for a sound without a source (issue #83).
