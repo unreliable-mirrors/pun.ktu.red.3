@@ -55,7 +55,9 @@ add_library(ui_controls STATIC
     src/ui/TextCache.cpp
     src/ui/TextCache.h
     src/ui/Visuals.cpp
-    src/ui/Visuals.h)
+    src/ui/Visuals.h
+    src/ui/WindowPlacement.cpp
+    src/ui/WindowPlacement.h)
 target_include_directories(ui_controls PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src/ui")
 target_link_libraries(ui_controls PUBLIC ui_model platform juce_modules PRIVATE ui_fonts ui_visuals)
 pun_target_defaults(ui_controls)

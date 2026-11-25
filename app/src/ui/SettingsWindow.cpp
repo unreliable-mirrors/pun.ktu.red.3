@@ -1,6 +1,7 @@
 #include "SettingsWindow.h"
 
 #include "Theme.h"
+#include "WindowPlacement.h"
 
 namespace pun::app {
 
@@ -124,13 +125,14 @@ void SettingsComponent::resized()
     selector_.setBounds(area);
 }
 
-SettingsWindow::SettingsWindow(const juce::String& name, platform::AudioDeviceAdapter& adapter)
+SettingsWindow::SettingsWindow(const juce::String& name, platform::AudioDeviceAdapter& adapter,
+                               const juce::Component* beside)
     : juce::DocumentWindow(name + " SETTINGS", theme::background, juce::DocumentWindow::closeButton)
 {
     setUsingNativeTitleBar(true);
     setContentOwned(new SettingsComponent(adapter), true);
     setResizable(true, false);
-    centreWithSize(getWidth(), getHeight());
+    window_placement::place_fitted(*this, getWidth(), getHeight(), beside);
     setVisible(true);
 }
 

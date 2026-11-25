@@ -136,6 +136,9 @@ public:
     // The logo's set menu (issue #79).
     std::function<void()> on_open_settings;
     std::function<void()> on_open_utility;
+    // Alt+Enter (issue #99, ADR 0121): the window toggles borderless
+    // full-screen. Seen first, whatever holds the keys.
+    std::function<void()> on_toggle_fullscreen_window;
 
     // Issue #79: the input manager feeds the KEYS readout, runs the bar's
     // learned MIDI controls and MIDI learn; learned bindings are saved to

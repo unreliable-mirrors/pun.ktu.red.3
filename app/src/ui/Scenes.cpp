@@ -2,6 +2,7 @@
 
 #include "TextCache.h"
 #include "Theme.h"
+#include "WindowPlacement.h"
 
 #include <algorithm>
 #include <cmath>
@@ -160,6 +161,9 @@ public:
 
     bool keyPressed(const juce::KeyPress& key) override
     {
+        if (window_placement::is_fullscreen_key(key)) {
+            return false; // Alt+Enter goes on to the frame (issue #99)
+        }
         owner_.typing_key(key);
         return true;
     }

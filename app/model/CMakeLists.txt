@@ -24,7 +24,8 @@ add_library(ui_model STATIC
     src/view_state.cpp
     src/view_model.cpp
     src/view_model_scenes.cpp
-    src/visuals.cpp)
+    src/visuals.cpp
+    src/window_placement.cpp)
 add_library(pun::ui_model ALIAS ui_model)
 
 target_include_directories(ui_model PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")

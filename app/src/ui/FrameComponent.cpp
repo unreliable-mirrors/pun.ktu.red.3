@@ -2,6 +2,7 @@
 
 #include "TextCache.h"
 #include "Theme.h"
+#include "WindowPlacement.h"
 
 #include <pun/platform/mapping_file.hpp>
 
@@ -716,6 +717,13 @@ void FrameComponent::paintOverChildren(juce::Graphics&)
 bool FrameComponent::keyPressed(const juce::KeyPress& key)
 {
     const auto mods = key.getModifiers();
+    // Alt+Enter: the full-screen window (issue #99), before every other key.
+    if (window_placement::is_fullscreen_key(key)) {
+        if (on_toggle_fullscreen_window) {
+            on_toggle_fullscreen_window();
+        }
+        return true;
+    }
     // The TRACKS row's keys (1-8, [ ], Ctrl+T / R / M / arrows / Del, `, and
     // Esc / Enter while its edit strip is open); Esc leaves MIDI learn first.
     const bool learn_esc = key.getKeyCode() == juce::KeyPress::escapeKey && top_bar_.learn().on();

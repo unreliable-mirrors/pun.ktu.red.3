@@ -12,7 +12,12 @@
 //   --utility            also open the utility window (device setup, diagnostics, engine tests)
 //   --gallery            also open the control gallery (every control primitive in every state)
 //   --gallery-snapshot=<file>  open the gallery; 1.5 s after start render it into a PNG and log its paint time
-//   --size=<w>x<h>       the frame's size (default 1920x1080)
+//   --size=<w>x<h>       the frame's size, exact (default: 1920x1080 fitted inside the monitor's work area
+//                        with the title bar, or the window as it was left: window.xml next to the settings;
+//                        a --snapshot or --measure-frames run without --size is 1920x1080 exact)
+//   --fullscreen         start in the borderless full-screen window (Alt+Enter toggles it); with --size,
+//                        --snapshot, --measure-frames or --fullscreen the window state is neither restored
+//                        nor saved
 //   --view=scenes        start on SCENES (default INSTRUMENT; TAB switches)
 //   --bottom=<px>        the bottom row's height: 64, 220 (default) or 400
 //   --no-visuals         the visuals off (the column fills the width)
@@ -69,6 +74,7 @@
 #include "ui/SettingsWindow.h"
 #include "ui/TextCache.h"
 #include "ui/Theme.h"
+#include "ui/WindowPlacement.h"
 
 #include <pun/engine/engine.hpp>
 #include <pun/platform/audio_device_adapter.hpp>
@@ -96,6 +102,7 @@
 
 #include <algorithm>
 #include <memory>
+#include <optional>
 
 namespace pun::app {
 namespace {
@@ -146,28 +153,77 @@ juce::String describe(const platform::DeviceStatus& s)
 }
 
 // The main window: the screen frame (issue #76), drawn through OpenGL.
+// Issue #99 (ADR 0121): it opens fitted inside its monitor's work area, title
+// bar included, or where it was left (maximised, full-screen); Alt+Enter
+// toggles a borderless full-screen window on its monitor. --size is exact.
 class FrameWindow final : public juce::DocumentWindow {
 public:
+    struct Placement {
+        bool exact = false;                          // --size (or a snapshot / measurement): as given, centred
+        std::optional<ui::window::State> saved;      // window.xml
+        bool fullscreen = false;                     // --fullscreen
+    };
+
     FrameWindow(const juce::String& name, ui::ViewModel& model, FrameComponent::Options options, int width,
-                int height)
-        : juce::DocumentWindow(name, theme::background, juce::DocumentWindow::allButtons)
+                int height, const Placement& placement)
+        : juce::DocumentWindow(name, theme::background, juce::DocumentWindow::allButtons), fullscreen_(*this)
     {
         setUsingNativeTitleBar(true);
         content_ = new FrameComponent(model, options);
         content_->setSize(width, height);
         setContentOwned(content_, true);
         setResizable(true, false);
-        centreWithSize(getWidth(), getHeight());
+        const std::optional<ui::window::State> saved = placement.exact ? std::nullopt : placement.saved;
+        if (placement.exact) {
+            centreWithSize(getWidth(), getHeight());
+        } else {
+            window_placement::place_restored(*this, saved ? std::optional(saved->bounds) : std::nullopt, width,
+                                             height);
+        }
         setVisible(true);
+        if (placement.fullscreen || (saved && saved->fullscreen)) {
+            fullscreen_.set(true, saved && saved->maximised);
+        } else if (saved && saved->maximised) {
+            setFullScreen(true); // JUCE's name for maximised
+        }
+        content_->on_toggle_fullscreen_window = [this] { toggle_fullscreen(); };
         content_->grabKeyboardFocus();
     }
 
     void closeButtonPressed() override { juce::JUCEApplication::getInstance()->systemRequestedQuit(); }
 
+    // Alt+Enter when the frame did not see it (nothing focused in it).
+    bool keyPressed(const juce::KeyPress& key) override
+    {
+        if (window_placement::is_fullscreen_key(key)) {
+            toggle_fullscreen();
+            return true;
+        }
+        return juce::DocumentWindow::keyPressed(key);
+    }
+
+    void toggle_fullscreen()
+    {
+        fullscreen_.toggle();
+        log(juce::String("full-screen window ") + (fullscreen_.on() ? "on" : "off") + " (" + juce::String(getWidth())
+            + "x" + juce::String(getHeight()) + ")");
+        if (!hasKeyboardFocus(true)) {
+            content_->grabKeyboardFocus();
+        }
+        if (on_state_changed) {
+            on_state_changed();
+        }
+    }
+
+    [[nodiscard]] bool fullscreen() const noexcept { return fullscreen_.on(); }
+    [[nodiscard]] ui::window::State window_state() { return fullscreen_.state(); }
+    std::function<void()> on_state_changed; // full-screen toggled
+
     [[nodiscard]] FrameComponent& content() noexcept { return *content_; }
 
 private:
     FrameComponent* content_ = nullptr; // owned by the window
+    window_placement::FullScreen fullscreen_;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(FrameWindow)
 };
@@ -178,7 +234,7 @@ class UtilityWindow final : public juce::DocumentWindow {
 public:
     UtilityWindow(const juce::String& name, engine::Engine& engine, platform::AudioDeviceAdapter& adapter,
                   platform::InputManager& inputs, platform::TakeLibrary* library, platform::RecentSounds* recent,
-                  platform::ClipLibrary* clips, bool quit_on_close)
+                  platform::ClipLibrary* clips, bool quit_on_close, const juce::Component* beside)
         : juce::DocumentWindow(name + " UTILITY",
                                juce::Desktop::getInstance().getDefaultLookAndFeel().findColour(
                                    juce::ResizableWindow::backgroundColourId),
@@ -189,7 +245,7 @@ public:
         content_ = new DeviceSetupComponent(engine, adapter, inputs, library, recent, clips);
         setContentOwned(content_, false);
         setResizable(true, true);
-        centreWithSize(1180, 1498);
+        window_placement::place_fitted(*this, 1180, 1498, beside); // fitted to the work area (issue #99)
         setVisible(true);
         content_->grabKeyboardFocus();
     }
@@ -218,14 +274,19 @@ private:
 // with --gallery. Closing it closes only it.
 class GalleryWindow final : public juce::DocumentWindow {
 public:
-    explicit GalleryWindow(const juce::String& name)
+    // Fitted to the work area (issue #99), or exactly its size for --gallery-snapshot.
+    GalleryWindow(const juce::String& name, const juce::Component* beside, bool exact)
         : juce::DocumentWindow(name + " CONTROL GALLERY", theme::background, juce::DocumentWindow::allButtons)
     {
         setUsingNativeTitleBar(true);
         content_ = new ControlGallery();
         setContentOwned(content_, true);
         setResizable(true, false);
-        centreWithSize(getWidth(), getHeight());
+        if (exact) {
+            centreWithSize(getWidth(), getHeight());
+        } else {
+            window_placement::place_fitted(*this, getWidth(), getHeight(), beside);
+        }
         setVisible(true);
         content_->grabKeyboardFocus();
     }
@@ -417,12 +478,30 @@ public:
                                                : ui::BottomHeight::normal;
         int width = 1920;
         int height = 1080;
+        // Issue #99: the window opens fitted to its monitor's work area, or
+        // as it was left (window.xml). --size is exact; so is a snapshot or a
+        // frame measurement without --size (1920 x 1080, as before), so their
+        // pictures and numbers don't depend on the screen or the saved window.
+        FrameWindow::Placement placement;
         if (const auto size = juce::StringArray::fromTokens(args.getValueForOption("--size"), "x", ""); size.size() == 2) {
             width = std::max(320, size[0].getIntValue());
             height = std::max(240, size[1].getIntValue());
+            placement.exact = true;
         }
-        main_window_ = std::make_unique<FrameWindow>(getApplicationName(), *view_model_, frame_options, width, height);
+        placement.exact = placement.exact || args.getValueForOption("--snapshot").isNotEmpty()
+                          || args.getValueForOption("--measure-frames").getDoubleValue() > 0.0;
+        placement.fullscreen = args.containsOption("--fullscreen");
+        // A test run (exact, --fullscreen) neither restores nor saves the window.
+        window_state_file_ = settings_->file().getSiblingFile("window.xml");
+        save_window_state_ = !placement.exact && !placement.fullscreen;
+        if (save_window_state_) {
+            placement.saved = window_placement::load_state(window_state_file_);
+        }
+        main_window_ =
+            std::make_unique<FrameWindow>(getApplicationName(), *view_model_, frame_options, width, height, placement);
+        main_window_->on_state_changed = [this] { save_window_state(); };
         auto& frame = main_window_->content();
+        log_window_placement(placement);
         frame.on_first_paint = [] { log("window painted at " + since_start()); };
         frame.on_tick = [this](double now) {
             adapter_->poll(now);
@@ -460,15 +539,17 @@ public:
         // window, fed with the events the view model drains.
         if (args.containsOption("--utility")) {
             utility_window_ = std::make_unique<UtilityWindow>(getApplicationName(), *engine_, *adapter_, *inputs_,
-                                                              library_.get(), recent_.get(), clips_.get(), true);
+                                                              library_.get(), recent_.get(), clips_.get(), true,
+                                                              main_window_.get());
             install_utility_tap();
-            log("utility window shown at " + since_start());
+            log("utility window shown at " + since_start() + " (" + utility_window_->getBounds().toString() + ")");
         }
 
         // The control gallery (--gallery, issue #77).
         const juce::String gallery_snapshot = args.getValueForOption("--gallery-snapshot");
         if (args.containsOption("--gallery") || gallery_snapshot.isNotEmpty()) {
-            gallery_window_ = std::make_unique<GalleryWindow>(getApplicationName());
+            gallery_window_ = std::make_unique<GalleryWindow>(getApplicationName(), main_window_.get(),
+                                                              gallery_snapshot.isNotEmpty());
             log("control gallery shown: " + juce::String(gallery_window_->content().control_count()) + " controls");
         }
 
@@ -572,6 +653,7 @@ public:
     void shutdown() override
     {
         save_settings();
+        save_window_state();
         if (main_window_ != nullptr) {
             main_window_->content().detach_inputs();
             main_window_->content().detach_sounds();
@@ -647,7 +729,8 @@ private:
     {
         if (utility_window_ == nullptr) {
             utility_window_ = std::make_unique<UtilityWindow>(getApplicationName(), *engine_, *adapter_, *inputs_,
-                                                              library_.get(), recent_.get(), clips_.get(), false);
+                                                              library_.get(), recent_.get(), clips_.get(), false,
+                                                              main_window_.get());
             install_utility_tap();
             (void)inputs_->add_source("keyboard-utility");
             log("utility window shown from the set menu");
@@ -660,7 +743,7 @@ private:
     void open_settings()
     {
         if (settings_window_ == nullptr) {
-            settings_window_ = std::make_unique<SettingsWindow>(getApplicationName(), *adapter_);
+            settings_window_ = std::make_unique<SettingsWindow>(getApplicationName(), *adapter_, main_window_.get());
             settings_window_->on_close = [this] {
                 if (main_window_ != nullptr) {
                     main_window_->toFront(true);
@@ -741,6 +824,41 @@ private:
         }
     }
 
+    // Issue #99: the frame's bounds, state and frame (title bar, borders), and
+    // the monitor's work area it was fitted to.
+    void log_window_placement(const FrameWindow::Placement& placement)
+    {
+        if (main_window_ == nullptr) {
+            return;
+        }
+        const auto m = window_placement::monitors();
+        const auto frame = window_placement::frame_of(*main_window_);
+        const auto state = main_window_->window_state();
+        const auto b = main_window_->getBounds();
+        juce::String line;
+        line << "frame window: " << b.getWidth() << "x" << b.getHeight() << " at " << b.getX() << "," << b.getY()
+             << (placement.exact ? " (exact)" : placement.saved ? " (restored)" : " (first run: fitted)")
+             << (state.fullscreen ? " full-screen" : "") << (state.maximised ? " maximised" : "") << "; restored "
+             << state.bounds.w << "x" << state.bounds.h << " at " << state.bounds.x << "," << state.bounds.y
+             << "; native frame " << frame.top << "/" << frame.left << "/" << frame.bottom << "/" << frame.right;
+        for (std::size_t i = 0; i < m.work_areas.size(); ++i) {
+            const auto& w = m.work_areas[i];
+            line << "; work area " << static_cast<int>(i) << (i == m.primary ? " (primary) " : " ") << w.w << "x"
+                 << w.h << " at " << w.x << "," << w.y;
+        }
+        log(line);
+    }
+
+    void save_window_state()
+    {
+        if (!save_window_state_ || main_window_ == nullptr) {
+            return;
+        }
+        if (!window_placement::save_state(window_state_file_, main_window_->window_state())) {
+            log("could not save the window state to " + window_state_file_.getFullPathName());
+        }
+    }
+
     void log_summary()
     {
         const auto& s = view_model_->state();
@@ -805,6 +923,8 @@ private:
     platform::InputSource* keyboard_ = nullptr;      // owned by inputs_
     juce::String last_logged_status_;
     juce::String last_problem_;
+    juce::File window_state_file_;   // window.xml next to the device settings (issue #99)
+    bool save_window_state_ = false; // not for a test run (--size, --snapshot, --fullscreen)
 };
 
 } // namespace

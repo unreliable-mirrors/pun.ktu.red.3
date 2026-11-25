@@ -154,6 +154,10 @@ TEST_CASE("top bar: parts act on the press, never take focus; a typed tempo hand
         CHECK(peer->handleKeyPress(juce::KeyPress('8', {}, '8')));
         CHECK(peer->handleKeyPress(juce::KeyPress('A', {}, 'a'))); // refused, and not played
         CHECK(played.size() == played_before);
+        // Alt+Enter is not the capture's (issue #99): it goes on to the frame
+        // (here the host, which leaves it), and the typing goes on.
+        CHECK_FALSE(peer->handleKeyPress(juce::KeyPress(juce::KeyPress::returnKey, juce::ModifierKeys::altModifier, 0)));
+        CHECK(host.bar.typing());
         CHECK(peer->handleKeyPress(juce::KeyPress(juce::KeyPress::returnKey)));
         CHECK_FALSE(host.bar.typing());
         CHECK(model.state().transport.tempo_bpm == 98.0);

@@ -39,7 +39,9 @@ private:
 
 class SettingsWindow final : public juce::DocumentWindow {
 public:
-    SettingsWindow(const juce::String& name, platform::AudioDeviceAdapter& adapter);
+    // Fitted and centred on the monitor `beside` is on (issue #99).
+    SettingsWindow(const juce::String& name, platform::AudioDeviceAdapter& adapter,
+                   const juce::Component* beside = nullptr);
 
     std::function<void()> on_close;
     void closeButtonPressed() override;
