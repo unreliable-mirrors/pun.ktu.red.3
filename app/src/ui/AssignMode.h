@@ -81,6 +81,9 @@ public:
     // its control as usual.
     void pad(std::size_t modulator, bool pressed, double now_ms);
     bool learned_turn(const engine::AppAction& action);
+    // Issue #128: as above for a knob (`action`, keyed by its name) whose
+    // control is `target` (a macro knob: its MACRO's Value).
+    bool learned_turn(const engine::AppAction& action, const std::string& target);
     bool free_turn(const engine::AppAction& knob, const std::string& target, float delta);
     // The control the held pad's knob assigns now ("": none).
     [[nodiscard]] const std::string& hold_action() const noexcept { return hold_action_; }

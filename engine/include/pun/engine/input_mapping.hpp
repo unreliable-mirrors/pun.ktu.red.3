@@ -109,6 +109,10 @@ struct Mapping {
     std::vector<Binding> bindings;
     int octave_min = -4; // octave shift range
     int octave_max = 4;
+    // Issue #128 (ADR 0064, 0165): an app-side setting saved with the
+    // mapping, which the mapper ignores: the MACROs Mn that JUMP to a
+    // hardware knob (bit n - 1); the others PICKUP.
+    std::uint16_t macro_jump = 0;
 
     friend bool operator==(const Mapping&, const Mapping&) = default;
 };
@@ -137,7 +141,9 @@ struct AppAction {
     bool continuous = false; // issue #83: a value action's move, not an edge
     // Issue #131 (ADR 0151): a free knob (free_knob_action) is a MIDI CC with
     // no learned binding; its channel (1-16) and number. `value` is the CC's
-    // value / 127 and `continuous` is true.
+    // value / 127 and `continuous` is true. Issue #128: a value action from a
+    // MIDI CC carries them too (a macro knob with no macro hands its turn to
+    // the free knob).
     int channel = 0;
     int cc = -1;
 };
@@ -158,6 +164,16 @@ struct MidiCc {
 };
 [[nodiscard]] std::optional<MidiCc> midi_cc_of(std::string_view control) noexcept;
 
+// The macro knobs K1-K8 (issue #128, ADR 0064, 0165): the hardware knobs the
+// MACROs go on. The default mapping binds CC 70-77 on any channel (the MIDI
+// spec's sound controllers 1-8, the knob row of many pad controllers) to
+// the app value actions "mod_macro_k1" .. "mod_macro_k8"; the app turns the
+// Nth MACRO in bank order with Kn. Learned (exact) bindings win over them.
+inline constexpr int macro_knob_count = 8;
+inline constexpr int macro_knob_first_cc = 70;
+// "mod_macro_k1" .. "mod_macro_k8" (k = 1..8).
+[[nodiscard]] std::string macro_knob_action(int k);
+
 // A double press: the second press within this many seconds of the first.
 inline constexpr double double_press_seconds = 0.5;
 
@@ -174,6 +190,7 @@ inline constexpr int default_keyboard_velocity = 100;  // of 127
 //                             the frame takes 1-8 for the TRACKS row, ADR 0107);
 //   key:Escape, twice      -> PANIC (Esc Esc, ADR 0066, 0070);
 //   midi:*:note:*          -> that note, the device's velocity;
+//   midi:*:cc:70 .. 77     -> the macro knobs K1-K8 (app value actions, issue #128);
 //   midi:*:cc:*            -> set_parameter(midi_cc_parameter_base + cc);
 //   midi:*:pitch           -> set_parameter(midi_pitch_parameter, -1..1);
 //   midi:*:pressure        -> set_parameter(midi_pressure_parameter).

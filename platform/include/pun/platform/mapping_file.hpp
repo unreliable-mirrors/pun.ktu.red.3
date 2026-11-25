@@ -17,6 +17,7 @@
 //       { "control": "midi:*:note:*", "action": "note" },
 //       { "control": "midi:*:cc:*", "action": "parameter", "parameter": 4096, "add_control_number": true }
 //     ]
+//     "macro_jump": [3, 7]   (issue #128: optional; the MACROs M3, M7 JUMP)
 //   }
 //
 // "note" without "note" takes the note from the control id; without

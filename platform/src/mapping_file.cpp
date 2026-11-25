@@ -157,6 +157,15 @@ juce::String mapping_to_json(const engine::Mapping& mapping)
         bindings.add(binding_to_var(b));
     }
     root->setProperty("bindings", bindings);
+    if (mapping.macro_jump != 0) { // issue #128: the MACROs that JUMP (1-based numbers)
+        juce::Array<juce::var> jump;
+        for (int n = 0; n < 16; ++n) {
+            if ((mapping.macro_jump & (1u << n)) != 0) {
+                jump.add(n + 1);
+            }
+        }
+        root->setProperty("macro_jump", jump);
+    }
     return juce::JSON::toString(juce::var(root));
 }
 
@@ -198,6 +207,18 @@ MappingLoadResult mapping_from_json(const juce::String& json)
         m.octave_max = int_property(range, "max", 0, 10, m.octave_max, error);
         if (error.isNotEmpty()) {
             result.problems.add("octave_range: " + error);
+        }
+    }
+    if (const juce::var jump = root.getProperty("macro_jump", juce::var()); jump.isArray()) { // issue #128
+        for (const juce::var& n : *jump.getArray()) {
+            const int i = static_cast<int>(n);
+            if (n.isInt() || n.isInt64() || n.isDouble()) {
+                if (i >= 1 && i <= 16) {
+                    m.macro_jump = static_cast<std::uint16_t>(m.macro_jump | (1u << (i - 1)));
+                    continue;
+                }
+            }
+            result.problems.add("macro_jump: " + n.toString() + " is not a modulator 1-16");
         }
     }
     int index = 0;

@@ -216,6 +216,8 @@ if(TARGET ui_model AND TARGET ui_controls)
         fast/free_knob_test.cpp
         fast/free_knob_ui_test.cpp
         fast/gif_decoder_test.cpp
+        fast/macro_knobs_test.cpp
+        fast/macro_knobs_ui_test.cpp
         fast/master_cue_device_ui_test.cpp
         fast/master_tab_test.cpp
         fast/master_tab_ui_test.cpp

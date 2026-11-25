@@ -3,6 +3,8 @@
 #include "TextCache.h"
 #include "Theme.h"
 
+#include <pun/ui/macro_knobs.hpp>
+
 #include <algorithm>
 #include <cmath>
 
@@ -742,6 +744,16 @@ ModulatorsComponent::ModulatorsComponent(ui::ViewModel& model) : model_(model)
             knobs_[c] = std::move(k);
         }
     }
+    // MACRO's Knob choice (issue #128): PICKUP / JUMP for its hardware knob.
+    knob_mode_ = std::make_unique<ChoiceTile>("Knob", juce::StringArray{"PICKUP", "JUMP"});
+    knob_mode_->set_colour(theme::lavender);
+    knob_mode_->on_change = [this](int index) {
+        if (on_macro_jump) {
+            on_macro_jump(ui_.selected(), index == 1);
+        }
+        refresh_knob_mode();
+    };
+    editor_.addChildComponent(*knob_mode_);
     // STEP's tap grid (issue #123): a press sets a step, a drag paints.
     grid_ = std::make_unique<StepGrid>();
     grid_->on_press = [this](int x, int y) {
@@ -888,6 +900,9 @@ void ModulatorsComponent::set_mapping(const engine::Mapping* mapping)
 {
     mapping_ = mapping;
     learn_key_.clear();
+    if (knob_mode_ != nullptr && knob_mode_->isVisible()) {
+        refresh_knob_mode(); // issue #128: the choice shows the mapping's
+    }
 }
 
 void ModulatorsComponent::set_height(ui::BottomHeight height)
@@ -1045,6 +1060,8 @@ void ModulatorsComponent::place_editor()
         row(rows.top, E.choice);
         row(rows.bottom, E.knob);
     }
+    // Issue #128: MACRO's Knob choice, in its empty top row.
+    place_ed(*knob_mode_, E.choice[0], controls && s.type == ModType::macro);
     refresh_editor(true);
     build_hits();
     apply_learn_mode();
@@ -1067,6 +1084,9 @@ void ModulatorsComponent::refresh_editor(bool force)
             values[i] = s.values[engine::step_value_setting(i)];
         }
         grid_->show(values, ui::step_count_of(s), view().step[ui_.selected()], s.on, painter_.touched());
+    }
+    if (knob_mode_->isVisible()) {
+        refresh_knob_mode(); // issue #128 (cheap: repaints only on a change)
     }
     const bool same = s.type == shown_.type && s.on == shown_.on && s.values == shown_.values;
     if (same && !force) {
@@ -1093,6 +1113,40 @@ void ModulatorsComponent::refresh_editor(bool force)
     }
 }
 
+bool ModulatorsComponent::jumps(std::size_t modulator) const noexcept
+{
+    return mapping_ != nullptr && ui::macro_jumps(*mapping_, modulator);
+}
+
+juce::String ModulatorsComponent::tile_type(std::size_t modulator) const
+{
+    const auto& s = view().settings[modulator];
+    auto type = str(ui::mod_type_name(s.type));
+    if (const auto k = ui::knob_of_macro(view().settings, modulator)) {
+        type << " " << str(ui::macro_knob_label(*k)); // issue #128: the knob it is on
+    }
+    return type;
+}
+
+int ModulatorsComponent::hint_key(std::size_t modulator, int length) const
+{
+    const auto hint = pickup_hint ? pickup_hint(modulator) : std::nullopt;
+    return hint ? static_cast<int>(std::lround(*hint * static_cast<float>(length))) : -1;
+}
+
+void ModulatorsComponent::refresh_knob_mode()
+{
+    // Issue #128: the mapping's PICKUP / JUMP; struck for a MACRO with no
+    // knob (the 9th or later).
+    const auto m = ui_.selected();
+    const auto& s = selected_settings();
+    if (mapping_ != nullptr) {
+        knob_mode_->set_index(jumps(m) ? 1 : 0);
+    }
+    knob_mode_->set_dim(!s.on);
+    knob_mode_->set_struck(ui::knob_of_macro(view().settings, m) ? juce::String() : juce::String("NO K1-K8"));
+}
+
 juce::String ModulatorsComponent::look_of(const ModPart& part) const
 {
     const auto& v = view();
@@ -1112,6 +1166,9 @@ juce::String ModulatorsComponent::look_of(const ModPart& part) const
         } else {
             k << static_cast<juce::int64>(v.traces[m].revision()) << ","
               << ui::output_bar_fill(v.output[m], part.getHeight() - ui::mods::zone - 26);
+        }
+        if (s.type == ModType::macro) { // issue #128: its knob, the PICKUP marker
+            k << "|" << tile_type(m) << "|" << hint_key(m, layout_.mini ? part.getWidth() - 8 : part.getHeight() - ui::mods::zone - 26);
         }
         break;
     }
@@ -1229,6 +1286,12 @@ void ModulatorsComponent::perform(const ui::ModAction& action, const engine::App
             (void)ui::perform_mod_action(model_, ui_, action); // selects
         }
         on_asn_pad(action.modulator, app.pressed); // issue #127: held, a turned knob assigns
+    } else if (action.kind == ui::ModAction::Kind::pickup) {
+        // Issue #128: a learned press toggles a MACRO's PICKUP / JUMP.
+        if (app.pressed && action.modulator < engine::modulator_count &&
+            view().settings[action.modulator].type == ModType::macro && on_macro_jump) {
+            on_macro_jump(action.modulator, !jumps(action.modulator));
+        }
     } else if (app.pressed) {
         (void)ui::perform_mod_action(model_, ui_, action);
         if (action.kind == ui::ModAction::Kind::asn && on_asn) {
@@ -1283,6 +1346,10 @@ void ModulatorsComponent::build_hits()
             add({b.getX(), b.getY(), b.getWidth(), b.getHeight()},
                 ui::mod_action_name({K::ctl, ui_.selected(), static_cast<ui::ModCtl>(c)}));
         }
+    }
+    if (knob_mode_->isVisible()) { // issue #128: MACRO's Knob choice
+        const auto b = knob_mode_->getBounds() + editor_.getPosition();
+        add({b.getX(), b.getY(), b.getWidth(), b.getHeight()}, ui::mod_action_name({K::pickup, ui_.selected()}));
     }
     // STEP's steps (issue #123): each shown step's column, a value action.
     if (grid_->isVisible()) {
@@ -1501,7 +1568,8 @@ void ModulatorsComponent::paint_tile(juce::Graphics& g, const ModPart& part) con
     }
     const auto faint = selected ? theme::background.withAlpha(0.45f) : theme::dim(body);
     const auto name = str(ui::mod_slot_name(m));
-    const auto type = str(ui::mod_type_name(s.type));
+    const auto type = tile_type(m);
+    const auto hint = pickup_hint ? pickup_hint(m) : std::nullopt; // issue #128
     const auto targets = str(ui::mod_targets_text(v.targets[m]));
 
     if (mini) {
@@ -1515,6 +1583,11 @@ void ModulatorsComponent::paint_tile(juce::Graphics& g, const ModPart& part) con
         g.drawRect(bar, 1);
         g.setColour(ink);
         g.fillRect(bar.withWidth(ui::output_bar_fill(v.output[m], bar.getWidth())));
+        if (hint) { // issue #128: the knob's place, hollow, until it picks the value up
+            const int x = bar.getX() + static_cast<int>(std::lround(*hint * static_cast<float>(bar.getWidth())));
+            g.setColour(ink);
+            g.drawRect(juce::Rectangle<int>(x - 3, bar.getY() - 3, 6, bar.getHeight() + 6), 2);
+        }
         const auto asn = r.withTop(r.getBottom() - ui::mods::mini_asn_h);
         g.setColour(faint);
         g.fillRect(asn.getX() + 3, asn.getY(), asn.getWidth() - 6, 1);
@@ -1547,6 +1620,10 @@ void ModulatorsComponent::paint_tile(juce::Graphics& g, const ModPart& part) con
     const int fill = ui::output_bar_fill(v.output[m], bar.getHeight());
     g.setColour(ink);
     g.fillRect(bar.withTop(bar.getBottom() - fill));
+    if (hint) { // issue #128: the knob's place, hollow, until it picks the value up
+        const int y = bar.getBottom() - static_cast<int>(std::lround(*hint * static_cast<float>(bar.getHeight())));
+        g.drawRect(juce::Rectangle<int>(bar.getX() - 4, y - 3, bar.getWidth() + 8, 6), 2);
+    }
     draw_trace(g, v.traces[m], box, ink);
     // Number and type.
     g.setFont(theme::font(16.0f));

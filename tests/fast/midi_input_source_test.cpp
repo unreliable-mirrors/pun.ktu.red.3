@@ -161,7 +161,7 @@ TEST_CASE("MIDI notes and CCs reach the engine commands through the default mapp
     juce::ScopedJuceInitialiser_GUI juce_init;
     Rig rig;
     rig.send("keys-id", juce::MidiMessage::noteOn(1, 64, static_cast<juce::uint8>(127)));
-    rig.send("keys-id", juce::MidiMessage::controllerEvent(1, 74, 64));
+    rig.send("keys-id", juce::MidiMessage::controllerEvent(1, 80, 64));
     rig.send("keys-id", juce::MidiMessage::pitchWheel(1, 12288));
     rig.send("keys-id", juce::MidiMessage::noteOn(1, 64, static_cast<juce::uint8>(0)));
     REQUIRE(rig.commands.size() == 4);
@@ -169,7 +169,7 @@ TEST_CASE("MIDI notes and CCs reach the engine commands through the default mapp
     CHECK(rig.commands[0].payload.note_on.note == 64);
     CHECK(rig.commands[0].payload.note_on.velocity == 1.0f);
     CHECK(rig.commands[1].type == CommandType::set_parameter);
-    CHECK(rig.commands[1].payload.set_parameter.parameter == pun::engine::midi_cc_parameter_base + 74);
+    CHECK(rig.commands[1].payload.set_parameter.parameter == pun::engine::midi_cc_parameter_base + 80);
     CHECK(rig.commands[2].payload.set_parameter.parameter == pun::engine::midi_pitch_parameter);
     CHECK(rig.commands[2].payload.set_parameter.value == Catch::Approx(4096.0f / 8191.0f));
     CHECK(rig.commands[3].type == CommandType::note_off); // velocity 0 = note off

@@ -1226,6 +1226,9 @@ std::string mod_action_name(const ModAction& a)
     if (a.kind == ModAction::Kind::ctl) {
         return std::string(prefix) + b + std::string(mod_ctl_key(a.ctl));
     }
+    if (a.kind == ModAction::Kind::pickup) {
+        return std::string(prefix) + b + "macro_pickup"; // issue #128
+    }
     if (a.kind == ModAction::Kind::step) {
         char v[16];
         std::snprintf(v, sizeof v, "step_v%02u", static_cast<unsigned>(a.step + 1));
@@ -1282,6 +1285,8 @@ std::optional<ModAction> parse_mod_action(std::string_view name)
         a.kind = ModAction::Kind::select;
     } else if (kind == "asn") {
         a.kind = ModAction::Kind::asn;
+    } else if (kind == "macro_pickup") {
+        a.kind = ModAction::Kind::pickup; // issue #128
     } else if (kind.size() == 8 && kind.starts_with("step_v") && kind[6] >= '0' && kind[6] <= '9' && kind[7] >= '0' &&
                kind[7] <= '9') {
         const int v = (kind[6] - '0') * 10 + (kind[7] - '0'); // step_v01 .. step_v16
@@ -1328,6 +1333,7 @@ bool perform_mod_action(ViewModel& model, ModulatorsUi& ui, const ModAction& act
     case ModAction::Kind::step: return false; // a value action
     case ModAction::Kind::targets: ui.toggle_targets(); return false;
     case ModAction::Kind::target: return false; // a value action (perform_mod_target_value)
+    case ModAction::Kind::pickup: return false; // the app's (the mapping), ModulatorsComponent::perform
     }
     return false;
 }

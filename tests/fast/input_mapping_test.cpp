@@ -360,7 +360,7 @@ TEST_CASE("an unlearned CC is a free knob; learned, excluded and non-CC controls
     using pun::engine::free_knob_action;
     using pun::engine::is_free_knob_cc;
     Mapping m = pun::engine::default_mapping();
-    m.bindings.insert(m.bindings.begin(), {"midi:ch1:cc:74", pun::engine::app_value_action("shape_cutoff")});
+    m.bindings.insert(m.bindings.begin(), {"midi:ch1:cc:84", pun::engine::app_value_action("shape_cutoff")});
     m.bindings.insert(m.bindings.begin(), {"midi:ch1:cc:21", pun::engine::app_action("play")});
     m.bindings.insert(m.bindings.begin(), {"midi:ch1:cc:30", pun::engine::parameter_action(7)});
     InputMapper mapper(m);
@@ -389,7 +389,7 @@ TEST_CASE("an unlearned CC is a free knob; learned, excluded and non-CC controls
     CHECK(app[0].cc == 119);
 
     // Learned (a value action, a press action, an exact parameter): not free.
-    turn("midi:ch1:cc:74", 0.5f);
+    turn("midi:ch1:cc:84", 0.5f);
     REQUIRE(app.size() == 1);
     CHECK(app[0].name == "shape_cutoff");
     turn("midi:ch1:cc:21", 0.9f);
@@ -398,7 +398,7 @@ TEST_CASE("an unlearned CC is a free knob; learned, excluded and non-CC controls
     turn("midi:ch1:cc:30", 0.5f);
     CHECK(app.empty());
     // The same number on another channel is not learned.
-    turn("midi:ch2:cc:74", 0.5f);
+    turn("midi:ch2:cc:84", 0.5f);
     REQUIRE(app.size() == 1);
     CHECK(app[0].name == free_knob_action);
 

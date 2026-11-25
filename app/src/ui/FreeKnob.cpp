@@ -87,6 +87,13 @@ void FreeKnobController::turn(const engine::AppAction& knob, double now_ms)
     place_tag(now_ms);
 }
 
+void FreeKnobController::hear(const engine::AppAction& knob)
+{
+    if (knob.cc >= 0) {
+        (void)model_.turn(knob.channel, knob.cc, ui::FreeKnob::cc_value(knob.value));
+    }
+}
+
 void FreeKnobController::tick(double now_ms)
 {
     if (model_.has_target() && read && !read(model_.target())) {

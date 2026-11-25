@@ -64,6 +64,10 @@ public:
     void touch(const std::string& action);
     // The mapper's free_knob action (engine::free_knob_action).
     void turn(const engine::AppAction& knob, double now_ms);
+    // Issue #128: a knob's message that moved something else (a macro knob
+    // on its MACRO): only where it is now, so a later free turn is relative
+    // from here.
+    void hear(const engine::AppAction& knob);
     void tick(double now_ms);
 
     [[nodiscard]] const ui::FreeKnob& model() const noexcept { return model_; }

@@ -23,7 +23,8 @@
 //   actions "mod_m01_on", "mod_m01_select", "mod_m01_asn" .. "mod_m16_*",
 //   and "mod_page" (presses); the editor's controls "mod_m03_lfo_rate" ..
 //   (knobs: value actions and free-knob targets; choices: presses; #121).
-//   #128 maps the rest.
+//   Issue #128: MACRO's Knob choice "mod_m03_macro_pickup" (a press), and
+//   the macro knobs K1-K8 (macro_knobs.hpp).
 //
 // Message thread only.
 
@@ -411,7 +412,9 @@ private:
 struct ModAction {
     // target (issue #124): the depth of the selected modulator's row `row`;
     // targets: the TARGETS toggle (1280 x 220).
-    enum class Kind : std::uint8_t { on, select, asn, page, ctl, step, target, targets };
+    // pickup (issue #128): MACRO's Knob choice, PICKUP / JUMP (an app-side
+    // setting, Mapping::macro_jump; macro_knobs.hpp).
+    enum class Kind : std::uint8_t { on, select, asn, page, ctl, step, target, targets, pickup };
     Kind kind = Kind::select;
     std::size_t modulator = 0; // 0..15 (not for page, target, targets)
     ModCtl ctl = ModCtl::count; // ctl only
@@ -426,7 +429,8 @@ struct ModAction {
 // "mod_m09_step_v01" .. "mod_m09_step_v16" (value actions, free-knob targets);
 // the target list's depths by row of the selected modulator,
 // "mod_sel_target_01_depth" .. (value actions, free-knob targets; issue
-// #124), and "mod_targets" (a press: the TARGETS toggle).
+// #124), and "mod_targets" (a press: the TARGETS toggle). Issue #128: MACRO's
+// Knob choice "mod_m03_macro_pickup" (a press toggles PICKUP / JUMP).
 [[nodiscard]] std::string mod_action_name(const ModAction& action);
 [[nodiscard]] std::optional<ModAction> parse_mod_action(std::string_view name);
 // A knob: a value action (a CC sets it on every move), and a free knob's

@@ -19,6 +19,7 @@
 #include "AssignMode.h"
 #include "ClipBar.h"
 #include "FreeKnob.h"
+#include "MacroKnobs.h"
 #include "MasterTab.h"
 #include "MidiFxRow.h"
 #include "ModBrackets.h"
@@ -243,6 +244,7 @@ private:
     [[nodiscard]] std::optional<float> knob_normal(const std::string& action);
     std::unique_ptr<FreeKnobController> free_knob_;
     std::unique_ptr<AssignOverlay> assign_; // issue #125: assign mode
+    std::unique_ptr<MacroKnobController> macro_knobs_; // issue #128: K1-K8
     std::unique_ptr<ModBracketsDriver> brackets_; // issue #126: brackets on the targets
 public:
     [[nodiscard]] AssignOverlay& assign() noexcept { return *assign_; }

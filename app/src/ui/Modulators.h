@@ -23,6 +23,9 @@
 // - MIDI learn: every tile's ON, select and ASN, and PAGE; the editor's
 //   choices (presses) and knobs (value actions, also free-knob targets), by
 //   modulator (ui::ModAction).
+// - Issue #128: a MACRO's tile names its knob (MACRO K2) and, until the
+//   knob picks the value up, shows a hollow marker at the knob's place on
+//   the output bar; MACRO's editor has the Knob choice PICKUP / JUMP.
 // No part takes keyboard focus (Control, 0102). The logic is in
 // pun/ui/modulators.hpp, unit tested.
 
@@ -210,6 +213,14 @@ public:
     // on_asn_pad: a learned press calls on_asn.
     std::function<void(std::size_t modulator)> on_asn_hold;
     std::function<void(std::size_t modulator, bool pressed)> on_asn_pad;
+    // Issue #128 (macro_knobs.hpp): MACRO's Knob choice was tapped (or its
+    // learned press came): PICKUP (false) or JUMP for the modulator; the
+    // frame writes it into the mapping (Mapping::macro_jump), which the
+    // choice shows. Unset: the choice shows the tap only.
+    std::function<void(std::size_t modulator, bool jump)> on_macro_jump;
+    // The hollow PICKUP marker on a MACRO's tile (its knob's place, 0..1);
+    // none: no marker. Read each frame.
+    std::function<std::optional<float>(std::size_t modulator)> pickup_hint;
     // Where taps reach the tab while assigning (tab coordinates): the tiles,
     // PAGE and HEIGHT. A modulator's ASN zone (none when its tile isn't
     // shown). STEP's shown steps as targets (their value actions).
@@ -232,6 +243,8 @@ public:
     [[nodiscard]] DeleteButton& clear_button() noexcept { return *clear_; }
     [[nodiscard]] ChoiceTile* choice(ui::ModCtl ctl) noexcept { return choices_[static_cast<std::size_t>(ctl)].get(); }
     [[nodiscard]] TileKnob* knob(ui::ModCtl ctl) noexcept { return knobs_[static_cast<std::size_t>(ctl)].get(); }
+    // Issue #128: MACRO's Knob choice (PICKUP / JUMP; in the top row).
+    [[nodiscard]] ChoiceTile& knob_mode() noexcept { return *knob_mode_; }
     // Debug (--demo-modulators): the selection and page.
     void show_demo(const ui::ModulatorsDemo& demo);
 
@@ -298,6 +311,11 @@ private:
     std::unique_ptr<DeleteButton> clear_;
     std::array<std::unique_ptr<ChoiceTile>, ui::mod_ctl_count> choices_; // null for a knob
     std::array<std::unique_ptr<TileKnob>, ui::mod_ctl_count> knobs_;      // null for a choice
+    std::unique_ptr<ChoiceTile> knob_mode_; // issue #128: MACRO's PICKUP / JUMP
+    [[nodiscard]] bool jumps(std::size_t modulator) const noexcept;
+    void refresh_knob_mode();
+    [[nodiscard]] juce::String tile_type(std::size_t modulator) const; // "LFO", "MACRO K2"
+    [[nodiscard]] int hint_key(std::size_t modulator, int length) const; // the marker's pixel; -1: none
     engine::ModulatorSettings shown_{};   // the selected modulator's settings the controls show
     std::size_t shown_selected_ = 0;
     std::unique_ptr<StepGrid> grid_;      // STEP's tap grid (issue #123)

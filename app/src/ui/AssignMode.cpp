@@ -123,6 +123,11 @@ bool AssignOverlay::hold_turn(std::string_view knob, const std::string& action, 
 
 bool AssignOverlay::learned_turn(const engine::AppAction& action)
 {
+    return learned_turn(action, action.name);
+}
+
+bool AssignOverlay::learned_turn(const engine::AppAction& action, const std::string& target)
+{
     if (!action.continuous) {
         return false;
     }
@@ -133,7 +138,7 @@ bool AssignOverlay::learned_turn(const engine::AppAction& action)
     } else {
         learned_.emplace(action.name, action.value);
     }
-    return hold_turn(action.name, action.name, delta);
+    return hold_turn(action.name, target, delta);
 }
 
 bool AssignOverlay::free_turn(const engine::AppAction& knob, const std::string& target, float delta)

@@ -40,6 +40,8 @@ add_library(ui_controls STATIC
     src/ui/FreeKnob.h
     src/ui/TopBar.cpp
     src/ui/TopBar.h
+    src/ui/MacroKnobs.cpp
+    src/ui/MacroKnobs.h
     src/ui/MasterTab.cpp
     src/ui/MasterTab.h
     src/ui/Modulators.cpp

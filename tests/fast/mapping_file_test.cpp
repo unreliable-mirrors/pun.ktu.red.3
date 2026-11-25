@@ -132,3 +132,23 @@ TEST_CASE("app value actions (issue #83) round-trip with \"value\": true", "[inp
     CHECK_FALSE(back.mapping->bindings[0].action.app_value);
     CHECK(back.mapping->bindings[1].action.app_value);
 }
+
+TEST_CASE("the MACROs' JUMP setting (issue #128) round-trips; the K1-K8 bindings too", "[input][mapping][file]")
+{
+    Mapping m = pun::engine::default_mapping();
+    CHECK_FALSE(mapping_to_json(m).contains("macro_jump")); // none: not written
+    m.macro_jump = static_cast<std::uint16_t>((1u << 2) | (1u << 15));
+    const auto text = mapping_to_json(m);
+    CHECK(text.contains("\"macro_jump\""));
+    const auto back = mapping_from_json(text);
+    CHECK(back.problems.isEmpty());
+    REQUIRE(back.mapping.has_value());
+    CHECK(*back.mapping == m); // the K bindings (value actions on CC 70-77) included
+    CHECK(back.mapping->macro_jump == m.macro_jump);
+
+    // Numbers outside 1-16 are reported and skipped.
+    const auto bad = mapping_from_json(R"({ "bindings": [], "macro_jump": [3, 0, 17, "x"] })");
+    REQUIRE(bad.mapping.has_value());
+    CHECK(bad.mapping->macro_jump == (1u << 2));
+    CHECK(bad.problems.size() == 3);
+}

@@ -64,6 +64,11 @@ Action app_value_action(std::string name)
     return a;
 }
 
+std::string macro_knob_action(int k)
+{
+    return "mod_macro_k" + std::to_string(k);
+}
+
 Mapping default_mapping()
 {
     Mapping m;
@@ -79,7 +84,11 @@ Mapping default_mapping()
     }
     m.bindings.push_back({"key:Escape", panic_action(false, 2)}); // Esc Esc (issue #53)
     m.bindings.push_back({"midi:*:note:*", play_note_action(-1)});
-    m.bindings.push_back({"midi:*:cc:*", parameter_action(midi_cc_parameter_base, true)});
+    for (int k = 1; k <= macro_knob_count; ++k) { // issue #128: before the catch-all CC pattern
+        m.bindings.push_back(
+            {"midi:*:cc:" + std::to_string(macro_knob_first_cc + k - 1), app_value_action(macro_knob_action(k))});
+    }
+    m.bindings.push_back({"midi:*:cc:*",parameter_action(midi_cc_parameter_base, true)});
     m.bindings.push_back({"midi:*:pitch", parameter_action(midi_pitch_parameter)});
     m.bindings.push_back({"midi:*:pressure", parameter_action(midi_pressure_parameter)});
     return m;
@@ -222,7 +231,12 @@ void InputMapper::handle(const ControlEvent& event, std::vector<Command>& out, s
         if (action.app_value && event.type == ControlEventType::axis) {
             // A value action (issue #83): every move, with its value.
             if (app != nullptr) {
-                app->push_back({action.app, true, event.time, event.value, true});
+                AppAction moved{action.app, true, event.time, event.value, true};
+                if (const auto cc = midi_cc_of(event.control.view())) { // issue #128: its CC, for a fallback
+                    moved.channel = cc->channel;
+                    moved.cc = cc->cc;
+                }
+                app->push_back(std::move(moved));
             }
         } else if (event.type == ControlEventType::press) {
             app_edge(event, action, true, app);

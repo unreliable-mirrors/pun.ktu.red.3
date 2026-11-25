@@ -610,6 +610,19 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
     free_knob_->intercept = [this](const engine::AppAction& knob, const std::string& target, float delta) {
         return assign_->free_turn(knob, target, delta);
     };
+    // Issue #128: the macro knobs K1-K8, PICKUP / JUMP from the mapping; the
+    // PICKUP marker on the tiles; MACRO's Knob choice writes the mapping.
+    macro_knobs_ = std::make_unique<MacroKnobController>(model_, *free_knob_, *assign_);
+    macro_knobs_->mapping = [this]() -> const engine::Mapping* {
+        return inputs_ != nullptr ? &inputs_->mapper().mapping() : nullptr;
+    };
+    modulators_.pickup_hint = [this](std::size_t m) { return macro_knobs_->hint(m); };
+    modulators_.on_macro_jump = [this](std::size_t m, bool jump) {
+        if (inputs_ != nullptr) {
+            apply_mapping(ui::with_macro_jump(inputs_->mapper().mapping(), m, jump),
+                          juce::String(std::string(ui::mod_slot_name(m))) + (jump ? " KNOB JUMP" : " KNOB PICKUP"));
+        }
+    };
     assign_->banner_area = [this]() -> std::optional<juce::Rectangle<int>> {
         if (options_.fullscreen || layout_.top_bar.empty()) {
             return std::nullopt;
@@ -1332,6 +1345,18 @@ void FrameComponent::attach_inputs(platform::InputManager& inputs, juce::File ma
             post_message("MAPPING: STOP ACTIONS ARE NOW KEEP 4 / KEEP N BARS", ui::MessageKind::info);
         }
     }
+    // Issue #128: a mapping saved before has no macro knobs; K1-K8 (CC 70-77)
+    // are added, unless their CC patterns or actions are already bound.
+    {
+        engine::Mapping mapping = inputs.mapper().mapping();
+        if (ui::add_macro_knobs(mapping) > 0) {
+            inputs.set_mapping(std::move(mapping));
+            if (mapping_file_ != juce::File()) {
+                (void)platform::save_mapping_file(inputs.mapper().mapping(), mapping_file_);
+            }
+            post_message("MAPPING: MACROS ON K1-K8 (CC 70-77)", ui::MessageKind::info);
+        }
+    }
     top_bar_.set_mapping(&inputs.mapper().mapping());
     tracks_row_.set_mapping(&inputs.mapper().mapping());
     midi_fx_row_.set_mapping(&inputs.mapper().mapping());
@@ -1349,6 +1374,9 @@ void FrameComponent::attach_inputs(platform::InputManager& inputs, juce::File ma
         if (a.name == engine::free_knob_action) {
             free_knob_->turn(a, now_ms()); // issue #131: an unlearned CC turns the control touched last
             return;
+        }
+        if (macro_knobs_->route(a, now_ms())) {
+            return; // issue #128: K1-K8 turn the MACROs (or are free knobs)
         }
         if (a.continuous && assign_->learned_turn(a)) {
             return; // issue #127: the held ASN pad assigns the knob's control instead
