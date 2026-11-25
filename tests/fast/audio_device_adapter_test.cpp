@@ -59,6 +59,7 @@ struct FakeDrivers {
                 list.add(type);
             }
         };
+        o.cue_device_types = {}; // issue #103: no real DirectSound in tests
         return o;
     }
 };

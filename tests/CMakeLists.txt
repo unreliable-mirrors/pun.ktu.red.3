@@ -168,6 +168,7 @@ if(TARGET platform)
     add_executable(tests_platform_fast
         fast/audio_device_adapter_test.cpp
         fast/audio_device_opening_test.cpp
+        fast/cue_device_test.cpp
         fast/computer_keyboard_source_test.cpp
         fast/input_manager_test.cpp
         fast/mapping_file_test.cpp

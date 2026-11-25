@@ -41,7 +41,8 @@ target_compile_definitions(juce_modules
         JUCE_USE_CURL=0
         JUCE_DISABLE_JUCE_VERSION_PRINTING=1
         JUCE_WASAPI=1
-        JUCE_DIRECTSOUND=0
+        # DirectSound only as a cue device when WASAPI lists none (issue #103).
+        JUCE_DIRECTSOUND=1
         JUCE_USE_WINDOWS_MIDI_SERVICES=0)
 
 # ASIO (issue #5). The Steinberg ASIO SDK is not in this repo: its licence

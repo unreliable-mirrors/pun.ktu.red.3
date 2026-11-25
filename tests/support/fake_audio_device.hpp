@@ -27,6 +27,10 @@ struct FakeDeviceOptions {
     int output_latency = 160;
     int inputs = 2;
     int outputs = 2;
+    // Issue #103: what the device offers (a cue device that lacks the main rate).
+    juce::Array<double> rates{44100.0, 48000.0, 96000.0};
+    juce::Array<int> buffer_sizes{32, 64, 128, 256, 512};
+    int default_buffer = 128;
 };
 
 class FakeAudioDevice final : public juce::AudioIODevice {
@@ -39,9 +43,9 @@ public:
 
     juce::StringArray getOutputChannelNames() override { return names("Out", options_.outputs); }
     juce::StringArray getInputChannelNames() override { return names("In", options_.inputs); }
-    juce::Array<double> getAvailableSampleRates() override { return {44100.0, 48000.0, 96000.0}; }
-    juce::Array<int> getAvailableBufferSizes() override { return {32, 64, 128, 256, 512}; }
-    int getDefaultBufferSize() override { return 128; }
+    juce::Array<double> getAvailableSampleRates() override { return options_.rates; }
+    juce::Array<int> getAvailableBufferSizes() override { return options_.buffer_sizes; }
+    int getDefaultBufferSize() override { return options_.default_buffer; }
 
     juce::String open(const juce::BigInteger& inputs, const juce::BigInteger& outputs, double rate,
                       int buffer) override
@@ -51,6 +55,9 @@ public:
         outputs_ = outputs;
         outputs_.setRange(options_.outputs, 256, false);
         rate_ = rate > 0.0 ? rate : 48000.0;
+        if (!options_.rates.isEmpty() && !options_.rates.contains(rate_)) {
+            rate_ = options_.rates[0]; // a rate it lacks: its own
+        }
         buffer_ = buffer > 0 ? buffer : getDefaultBufferSize();
         open_ = true;
         return {};
@@ -76,6 +83,21 @@ public:
         }
     }
     bool isPlaying() override { return callback_ != nullptr; }
+
+    // Issue #103: a driver reset (stops and starts with the same callback,
+    // which hears audioDeviceAboutToStart again) and a driver error.
+    void restart()
+    {
+        auto* callback = callback_;
+        stop();
+        start(callback);
+    }
+    void report_error(const juce::String& message)
+    {
+        if (callback_ != nullptr) {
+            callback_->audioDeviceError(message);
+        }
+    }
     juce::String getLastError() override { return {}; }
     int getCurrentBufferSizeSamples() override { return buffer_; }
     double getCurrentSampleRate() override { return rate_; }
@@ -156,10 +178,13 @@ public:
         if (!devices_.contains(name) || failing_.contains(name)) {
             return nullptr; // "cannot open"
         }
-        return new FakeAudioDevice(name, getTypeName(), options_);
+        const auto own = device_options_.find(name);
+        return new FakeAudioDevice(name, getTypeName(), own != device_options_.end() ? own->second : options_);
     }
 
     void fail_to_open(const juce::String& name) { failing_.add(name); }
+    // Issue #103: `name` opens with these options instead of the type's.
+    void set_device_options(const juce::String& name, FakeDeviceOptions options) { device_options_[name] = options; }
     void open_again(const juce::String& name) { failing_.removeString(name); }
 
     // Opening (or failing to open) `name` blocks for `ms` milliseconds.
@@ -199,6 +224,7 @@ private:
     juce::StringArray failing_;
     std::map<juce::String, int> slow_;
     std::map<juce::String, int> creations_;
+    std::map<juce::String, FakeDeviceOptions> device_options_;
     bool whole_;
     FakeDeviceOptions options_;
 };

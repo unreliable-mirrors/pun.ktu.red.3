@@ -2,7 +2,9 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <exception>
+#include <thread>
 
 namespace pun::platform {
 
@@ -27,6 +29,13 @@ void create_default_device_types(juce::OwnedArray<juce::AudioIODeviceType>& type
 #endif
     add(juce::AudioIODeviceType::createAudioIODeviceType_WASAPI(juce::WASAPIDeviceMode::exclusive));
     add(juce::AudioIODeviceType::createAudioIODeviceType_WASAPI(juce::WASAPIDeviceMode::shared));
+}
+
+void create_cue_fallback_device_types(juce::OwnedArray<juce::AudioIODeviceType>& types)
+{
+    if (auto* type = juce::AudioIODeviceType::createAudioIODeviceType_DirectSound()) {
+        types.add(type);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -178,7 +187,8 @@ AudioDeviceAdapter::AudioDeviceAdapter(engine::Engine& engine, Options options)
     : engine_(engine),
       options_(std::move(options)),
       session_(std::make_unique<Session>()),
-      manager_(options_.device_types, *session_)
+      manager_(options_.device_types, *session_),
+      cue_output_(engine.audio_thread_guard())
 {
     manager_.addChangeListener(this);
     manager_.addAudioCallback(this);
@@ -187,6 +197,8 @@ AudioDeviceAdapter::AudioDeviceAdapter(engine::Engine& engine, Options options)
 AudioDeviceAdapter::~AudioDeviceAdapter()
 {
     stop_steps();
+    close_cue_device();
+    listen_cue_type(nullptr);
     manager_.removeChangeListener(this);
     manager_.removeAudioCallback(this);
     manager_.closeAudioDevice();
@@ -212,10 +224,21 @@ void AudioDeviceAdapter::plan(const juce::XmlElement* saved_state)
 
     // Tell the manager how many channels to open, without opening anything
     // (and without JUCE loading every driver to choose a default).
+    close_cue_device();
     manager_.closeAudioDevice();
     ++session_->refuse_all;
     (void)manager_.initialise(options_.input_channels, options_.output_channels, nullptr, false);
     --session_->refuse_all;
+    if (saved_ != nullptr) { // issue #103: the saved cue device, opened once a main device is
+        cue_type_ = saved_->getStringAttribute("cueDeviceType");
+        cue_name_ = saved_->getStringAttribute("cueDeviceName");
+        if (cue_name_.isEmpty()) {
+            cue_type_.clear();
+        }
+        cue_problem_.clear();
+        cue_tried_ = false;
+        listen_cue_type(cue_name_.isNotEmpty() ? find_type(cue_type_) : nullptr);
+    }
 
     juce::String saved_type;
     if (saved_ != nullptr) {
@@ -385,6 +408,7 @@ void AudioDeviceAdapter::finish_opening()
         error = open_error_.isNotEmpty() ? open_error_ : juce::String("No audio device could be opened");
     }
     open_error_ = error;
+    update_cue_device();
     notify();
     if (on_open_finished) {
         on_open_finished(error);
@@ -470,18 +494,371 @@ std::unique_ptr<juce::XmlElement> AudioDeviceAdapter::state() const
         && (xml == nullptr || xml->isEquivalentTo(xml_after_saved_failed_.get(), false))) {
         xml = std::make_unique<juce::XmlElement>(*saved_);
     }
+    auto* device = manager_.getCurrentAudioDevice();
+    if (xml == nullptr && cue_name_.isNotEmpty() && device != nullptr) {
+        // Issue #103: choosing a cue device makes the open setup the
+        // player's (as picking a pair does), in JUCE's own format.
+        const auto setup = manager_.getAudioDeviceSetup();
+        xml = std::make_unique<juce::XmlElement>("DEVICESETUP");
+        xml->setAttribute("deviceType", manager_.getCurrentAudioDeviceType());
+        xml->setAttribute("audioOutputDeviceName", setup.outputDeviceName);
+        xml->setAttribute("audioInputDeviceName", setup.inputDeviceName);
+        xml->setAttribute("audioDeviceRate", device->getCurrentSampleRate());
+        xml->setAttribute("audioDeviceBufferSize", device->getCurrentBufferSizeSamples());
+        if (!setup.useDefaultInputChannels) {
+            xml->setAttribute("audioDeviceInChans", setup.inputChannels.toString(2));
+        }
+        if (!setup.useDefaultOutputChannels) {
+            xml->setAttribute("audioDeviceOutChans", setup.outputChannels.toString(2));
+        }
+    }
     if (xml != nullptr) { // issue #52: the cue pair, beside JUCE's own attributes (none: absent)
         if (cue_pair() > 0) {
             xml->setAttribute("cuePair", cue_pair());
         } else {
             xml->removeAttribute("cuePair");
         }
+        if (cue_name_.isNotEmpty()) { // issue #103: the cue device
+            xml->setAttribute("cueDeviceType", cue_type_);
+            xml->setAttribute("cueDeviceName", cue_name_);
+        } else {
+            xml->removeAttribute("cueDeviceType");
+            xml->removeAttribute("cueDeviceName");
+        }
     }
     return xml;
 }
 
+// ---------------------------------------------------------------------------
+// CUE on a second device (issue #103, ADR 0128)
+
+juce::AudioIODeviceType* AudioDeviceAdapter::find_type(const juce::String& name)
+{
+    if (name.isEmpty()) {
+        return nullptr;
+    }
+    for (auto* type : manager_.getAvailableDeviceTypes()) {
+        if (type->getTypeName() == name) {
+            return type;
+        }
+    }
+    if (!cue_extra_created_) {
+        cue_extra_created_ = true;
+        if (options_.cue_device_types) {
+            juce::OwnedArray<juce::AudioIODeviceType> extra;
+            options_.cue_device_types(extra);
+            while (!extra.isEmpty()) {
+                std::unique_ptr<juce::AudioIODeviceType> type(extra.removeAndReturn(0));
+                bool known = false;
+                for (auto* t : manager_.getAvailableDeviceTypes()) {
+                    known = known || t->getTypeName() == type->getTypeName();
+                }
+                if (!known) {
+                    type->scanForDevices();
+                    cue_extra_types_.add(type.release());
+                }
+            }
+        }
+    }
+    for (auto* type : cue_extra_types_) {
+        if (type->getTypeName() == name) {
+            return type;
+        }
+    }
+    return nullptr;
+}
+
+juce::AudioIODeviceType* AudioDeviceAdapter::cue_list_type()
+{
+    const juce::String main = manager_.getCurrentAudioDeviceType();
+    const juce::String main_output =
+        manager_.getCurrentAudioDevice() != nullptr ? manager_.getAudioDeviceSetup().outputDeviceName : juce::String();
+    if (main.isNotEmpty() && main != asio_type_name) {
+        if (auto* type = find_type(main)) {
+            return type;
+        }
+    }
+    auto* wasapi = find_type(wasapi_shared_type_name);
+    if (wasapi != nullptr) {
+        for (const auto& name : wasapi->getDeviceNames(false)) {
+            if (!(main == wasapi_shared_type_name && name == main_output)) {
+                return wasapi;
+            }
+        }
+    }
+    if (auto* ds = find_type(directsound_type_name)) {
+        return ds;
+    }
+    return wasapi;
+}
+
+std::vector<CueChoice> AudioDeviceAdapter::cue_choices()
+{
+    std::vector<CueChoice> choices;
+    choices.push_back({CueChoice::Kind::none, 0, {}, {}, "None"});
+    auto* device = manager_.getCurrentAudioDevice();
+    if (device != nullptr) {
+        const int outputs = device->getOutputChannelNames().size();
+        for (int p = 1; 2 * p + 2 <= outputs; ++p) {
+            choices.push_back({CueChoice::Kind::pair, p, {}, {},
+                               "Out " + juce::String(2 * p + 1) + "/" + juce::String(2 * p + 2)});
+        }
+    }
+    if (auto* type = cue_list_type()) {
+        const juce::String main = manager_.getCurrentAudioDeviceType();
+        const juce::String main_output = device != nullptr ? manager_.getAudioDeviceSetup().outputDeviceName
+                                                           : juce::String();
+        for (const auto& name : type->getDeviceNames(false)) {
+            if (type->getTypeName() == main && name == main_output) {
+                continue; // the main device itself
+            }
+            choices.push_back({CueChoice::Kind::device, 0, type->getTypeName(), name, name + " 1/2"});
+        }
+    }
+    return choices;
+}
+
+CueChoice AudioDeviceAdapter::cue_choice() const
+{
+    if (cue_name_.isNotEmpty()) {
+        return {CueChoice::Kind::device, 0, cue_type_, cue_name_, cue_name_ + " 1/2"};
+    }
+    const int p = cue_pair();
+    if (p > 0) {
+        return {CueChoice::Kind::pair, p, {}, {}, "Out " + juce::String(2 * p + 1) + "/" + juce::String(2 * p + 2)};
+    }
+    return {CueChoice::Kind::none, 0, {}, {}, "None"};
+}
+
+juce::String AudioDeviceAdapter::choose_cue(const CueChoice& choice)
+{
+    switch (choice.kind) {
+    case CueChoice::Kind::pair:
+        return set_cue_pair(std::max(choice.pair, 1));
+    case CueChoice::Kind::device:
+        return set_cue_device(choice.type, choice.device);
+    case CueChoice::Kind::none:
+        break;
+    }
+    return set_cue_pair(0);
+}
+
+juce::String AudioDeviceAdapter::set_cue_device(const juce::String& type, const juce::String& name)
+{
+    close_cue_device();
+    cue_problem_.clear();
+    cue_tried_ = false;
+    if (name.isEmpty()) {
+        cue_type_.clear();
+        cue_name_.clear();
+        listen_cue_type(nullptr);
+        map_cue(manager_.getCurrentAudioDevice());
+        notify();
+        return {};
+    }
+    cue_pair_.store(0, std::memory_order_relaxed); // a device replaces a pair
+    cue_type_ = type;
+    cue_name_ = name;
+    listen_cue_type(find_type(type));
+    juce::String error;
+    if (manager_.getCurrentAudioDevice() != nullptr) {
+        error = open_cue_device();
+    }
+    map_cue(manager_.getCurrentAudioDevice());
+    notify();
+    return error;
+}
+
+void AudioDeviceAdapter::listen_cue_type(juce::AudioIODeviceType* type)
+{
+    if (cue_listened_ == type) {
+        return;
+    }
+    if (cue_listened_ != nullptr) {
+        cue_listened_->removeListener(this);
+    }
+    cue_listened_ = type;
+    if (cue_listened_ != nullptr) {
+        cue_listened_->addListener(this);
+    }
+}
+
+juce::String AudioDeviceAdapter::open_cue_device()
+{
+    close_cue_device();
+    cue_tried_ = true;
+    cue_opened_for_ = prepares();
+    auto* main = manager_.getCurrentAudioDevice();
+    if (main == nullptr || cue_name_.isEmpty()) {
+        return {};
+    }
+    auto fail = [this](const juce::String& why) {
+        cue_problem_ = why + ". Cued tracks are on MAIN.";
+        return cue_problem_;
+    };
+    auto* type = find_type(cue_type_);
+    listen_cue_type(type);
+    if (type == nullptr || !type->getDeviceNames(false).contains(cue_name_)) {
+        return fail("CUE device not found: " + cue_name_);
+    }
+    if (cue_type_ == manager_.getCurrentAudioDeviceType() && cue_name_ == manager_.getAudioDeviceSetup().outputDeviceName) {
+        return fail("CUE device is the main device: " + cue_name_);
+    }
+    std::unique_ptr<juce::AudioIODevice> device(type->createDevice(cue_name_, {}));
+    if (device == nullptr || device->getLastError().isNotEmpty()) {
+        const juce::String why = device != nullptr ? device->getLastError() : juce::String();
+        return fail("CUE device did not open: " + cue_name_ + (why.isNotEmpty() ? " (" + why + ")" : juce::String()));
+    }
+    const int outputs = device->getOutputChannelNames().size();
+    if (outputs <= 0) {
+        return fail("CUE device has no outputs: " + cue_name_);
+    }
+    // The main rate if the device has it, else the nearest it has.
+    const double main_rate = main->getCurrentSampleRate() > 0.0 ? main->getCurrentSampleRate() : 48000.0;
+    double rate = main_rate;
+    const auto rates = device->getAvailableSampleRates();
+    if (!rates.isEmpty()) {
+        rate = rates[0];
+        for (double r : rates) {
+            if (std::abs(r - main_rate) < std::abs(rate - main_rate)) {
+                rate = r;
+            }
+        }
+    }
+    // The smallest buffer it lists; its default if that does not open.
+    int buffer = device->getDefaultBufferSize();
+    for (int b : device->getAvailableBufferSizes()) {
+        if (b > 0 && b < buffer) {
+            buffer = b;
+        }
+    }
+    juce::BigInteger channels;
+    channels.setRange(0, std::min(outputs, 2), true);
+    juce::String error = device->open({}, channels, rate, buffer);
+    if (error.isNotEmpty() && buffer != device->getDefaultBufferSize()) {
+        device->close();
+        error = device->open({}, channels, rate, device->getDefaultBufferSize());
+    }
+    if (error.isNotEmpty()) {
+        device->close();
+        return fail("CUE device did not open: " + cue_name_ + " (" + error + ")");
+    }
+    const double cue_rate = device->getCurrentSampleRate() > 0.0 ? device->getCurrentSampleRate() : rate;
+    const int cue_block = std::max(device->getCurrentBufferSizeSamples(), 1);
+    const int main_block = std::max(main->getCurrentBufferSizeSamples(), 1);
+    const double ratio = main_rate / cue_rate;
+    const CueFill fill = CueFill::for_blocks(static_cast<std::uint32_t>(cue_block), ratio,
+                                             static_cast<std::uint32_t>(main_block));
+    cue_ring_owned_ = std::make_unique<CueRing>(fill.ring_frames);
+    cue_output_.reader.reset(cue_ring_owned_.get(), ratio, fill);
+    cue_output_.error.store(false, std::memory_order_relaxed);
+    device->start(&cue_output_);
+    cue_device_ = std::move(device);
+    cue_ring_.store(cue_ring_owned_.get(), std::memory_order_seq_cst);
+    cue_problem_.clear();
+    map_cue(main);
+    return {};
+}
+
+void AudioDeviceAdapter::close_cue_device() noexcept
+{
+    if (cue_ring_.load(std::memory_order_seq_cst) != nullptr) {
+        // The main callback stops using the ring before it is freed.
+        cue_ring_.store(nullptr, std::memory_order_seq_cst);
+        while (cue_in_use_.load(std::memory_order_seq_cst)) {
+            std::this_thread::yield();
+        }
+        map_cue(manager_.getCurrentAudioDevice());
+    }
+    if (cue_device_ != nullptr) {
+        cue_device_->stop();
+        cue_device_->close();
+        cue_device_.reset();
+    }
+    cue_output_.reader.reset(nullptr, 1.0, {});
+    cue_ring_owned_.reset();
+}
+
+void AudioDeviceAdapter::lose_cue_device(const juce::String& why)
+{
+    close_cue_device();
+    cue_problem_ = why + ". Cued tracks are on MAIN.";
+    cue_tried_ = true;
+    cue_opened_for_ = prepares(); // retried when it comes back or the main device restarts
+}
+
+void AudioDeviceAdapter::update_cue_device()
+{
+    if (cue_name_.isEmpty()) {
+        return;
+    }
+    if (manager_.getCurrentAudioDevice() == nullptr) {
+        close_cue_device(); // reopened with the next main device
+        cue_tried_ = false;
+        return;
+    }
+    if (cue_tried_ && prepares() == cue_opened_for_) {
+        return; // open (or tried) for this start of the main device
+    }
+    (void)open_cue_device();
+}
+
+void AudioDeviceAdapter::audioDeviceListChanged()
+{
+    if (cue_name_.isEmpty() || cue_listened_ == nullptr) {
+        return;
+    }
+    const bool present = cue_listened_->getDeviceNames(false).contains(cue_name_);
+    if (cue_device_ != nullptr && !present) {
+        lose_cue_device("CUE device lost: " + cue_name_);
+    } else if (cue_device_ == nullptr && present) {
+        cue_tried_ = false; // back: open it again
+        update_cue_device();
+    } else {
+        return;
+    }
+    notify();
+}
+
+void AudioDeviceAdapter::CueOutput::audioDeviceIOCallbackWithContext(const float* const*, int, float* const* outputs,
+                                                                     int num_outputs, int num_samples,
+                                                                     const juce::AudioIODeviceCallbackContext&)
+{
+    engine::AudioThreadScope scope(guard_);
+    if (num_samples <= 0) {
+        return;
+    }
+    const auto frames = static_cast<std::uint32_t>(num_samples);
+    float* left = nullptr;
+    float* right = nullptr;
+    for (int c = 0; c < num_outputs; ++c) {
+        float* out = outputs[c];
+        if (out == nullptr) {
+            continue;
+        }
+        if (left == nullptr) {
+            left = out;
+        } else if (right == nullptr) {
+            right = out;
+        } else {
+            std::fill_n(out, frames, 0.0f);
+        }
+    }
+    if (left != nullptr) {
+        reader.read(left, right, frames);
+    }
+    callbacks.fetch_add(1, std::memory_order_relaxed);
+}
+
 juce::String AudioDeviceAdapter::set_cue_pair(int pair)
 {
+    if (cue_name_.isNotEmpty()) { // issue #103: a pair (or none) replaces a cue device
+        close_cue_device();
+        cue_type_.clear();
+        cue_name_.clear();
+        cue_problem_.clear();
+        listen_cue_type(nullptr);
+    }
     pair = std::max(pair, 0);
     cue_pair_.store(pair, std::memory_order_relaxed);
     auto* device = manager_.getCurrentAudioDevice();
@@ -508,7 +885,14 @@ void AudioDeviceAdapter::map_cue(juce::AudioIODevice* device) noexcept
 {
     const int pair = cue_pair();
     std::uint32_t first = engine::Engine::cue_output_none;
-    if (device != nullptr && pair > 0) {
+    if (cue_ring_.load(std::memory_order_seq_cst) != nullptr) {
+        // Issue #103: a cue device; the callback adds two channels after the
+        // device's active outputs (MAIN needs two of its own).
+        const int active = device != nullptr ? device->getActiveOutputChannels().countNumberOfSetBits() : 0;
+        if (active >= 2) {
+            first = static_cast<std::uint32_t>(active);
+        }
+    } else if (device != nullptr && pair > 0) {
         const juce::BigInteger active = device->getActiveOutputChannels();
         if (active[2 * pair] && active[2 * pair + 1]) {
             // The callback gets the active outputs only, in order.
@@ -535,6 +919,8 @@ void AudioDeviceAdapter::close()
     opening_ = false;
     pending_ = false;
     trying_.clear();
+    close_cue_device();
+    cue_tried_ = false;
     manager_.closeAudioDevice();
     last_identity_ = {};
 }
@@ -552,6 +938,22 @@ DeviceStatus AudioDeviceAdapter::status() const
     s.stalled = stalled_;
     s.opening = opening_;
     s.trying = trying_;
+    // Issue #103: the cue device. Listing devices goes through the driver
+    // types' (cached) lists, which JUCE's API offers non-const only.
+    auto& self = const_cast<AudioDeviceAdapter&>(*this);
+    for (const auto& choice : self.cue_choices()) {
+        s.cue_devices += choice.kind == CueChoice::Kind::device ? 1 : 0;
+    }
+    s.cue_device_type = cue_type_;
+    s.cue_device_name = cue_name_;
+    s.cue_problem = cue_problem_;
+    if (cue_device_ != nullptr) {
+        s.cue_device_open = true;
+        s.cue_device_rate = cue_device_->getCurrentSampleRate();
+        s.cue_device_buffer = cue_device_->getCurrentBufferSizeSamples();
+        s.cue_drops = cue_output_.reader.drops();
+        s.cue_underruns = cue_output_.reader.underruns();
+    }
     auto* device = manager_.getCurrentAudioDevice();
     if (device == nullptr) {
         s.type_name = manager_.getCurrentAudioDeviceType();
@@ -572,7 +974,8 @@ DeviceStatus AudioDeviceAdapter::status() const
     s.device_outputs = device->getOutputChannelNames().size(); // issue #52
     s.cue_available = s.device_outputs >= 4;
     s.cue_pair = cue_pair();
-    s.cue_live = engine_.cue_output() != engine::Engine::cue_output_none;
+    s.cue_live = engine_.cue_output() != engine::Engine::cue_output_none
+              && (cue_name_.isEmpty() || cue_device_ != nullptr);
     return s;
 }
 
@@ -599,6 +1002,15 @@ void AudioDeviceAdapter::poll(double now_ms)
         stalled_ = stalled;
         changed = true;
     }
+    // Issue #103: a cue device driver error closes it (cued tracks to MAIN);
+    // a main device restart that sent no change message reopens it.
+    if (cue_device_ != nullptr && cue_output_.error.exchange(false, std::memory_order_acquire)) {
+        lose_cue_device("CUE device error: " + cue_name_);
+        changed = true;
+    }
+    const bool cue_was_open = cue_device_ != nullptr;
+    update_cue_device();
+    changed = changed || cue_was_open != (cue_device_ != nullptr);
     if (changed) {
         notify();
     }
@@ -641,6 +1053,7 @@ void AudioDeviceAdapter::changeListenerCallback(juce::ChangeBroadcaster*)
         problem_.clear(); // the player (or the adapter) picked a working device
     }
     last_identity_ = now;
+    update_cue_device(); // issue #103: reopened for a restarted main device
     notify();
 }
 
@@ -668,6 +1081,10 @@ void AudioDeviceAdapter::audioDeviceAboutToStart(juce::AudioIODevice* device)
         error_pending_.store(true, std::memory_order_release);
     }
     seconds_per_tick_ = 1.0 / static_cast<double>(juce::Time::getHighResolutionTicksPerSecond());
+    // Issue #103: the engine's cue channels for a cue device (not the audio
+    // callback: allocating here is fine).
+    cue_left_.assign(std::max<std::size_t>(max_block_, 1), 0.0f);
+    cue_right_.assign(std::max<std::size_t>(max_block_, 1), 0.0f);
     map_cue(device); // issue #52: the active outputs may have changed
     prepares_.fetch_add(1, std::memory_order_relaxed);
 }
@@ -699,7 +1116,19 @@ void AudioDeviceAdapter::audioDeviceIOCallbackWithContext(const float* const* in
 
     const std::int64_t start = juce::Time::getHighResolutionTicks();
     const std::int64_t sample_time = engine_.sample_time();
-    render_chunked(inputs, ins, outputs, outs, frames);
+    // Issue #103: with a cue device the engine gets two more channels after
+    // the device's, written into the cue ring (the message thread waits for
+    // cue_in_use_ to clear before it frees the ring).
+    cue_in_use_.store(true, std::memory_order_seq_cst);
+    CueRing* cue = cue_ring_.load(std::memory_order_seq_cst);
+    if (cue != nullptr && (outs < 2 || outs + 2 > max_render_channels || max_block_ == 0)) {
+        cue = nullptr;
+    }
+    if (cue != nullptr && engine_.cue_output() != outs) {
+        engine_.set_cue_output(outs); // the active outputs the callback gets
+    }
+    render_chunked(inputs, ins, outputs, outs, frames, cue);
+    cue_in_use_.store(false, std::memory_order_release);
     const std::int64_t end = juce::Time::getHighResolutionTicks();
 
     if (sample_rate_ > 0.0) {
@@ -711,33 +1140,42 @@ void AudioDeviceAdapter::audioDeviceIOCallbackWithContext(const float* const* in
 }
 
 void AudioDeviceAdapter::render_chunked(const float* const* inputs, std::uint32_t num_inputs, float* const* outputs,
-                                        std::uint32_t num_outputs, std::uint32_t frames) noexcept
+                                        std::uint32_t num_outputs, std::uint32_t frames, CueRing* cue) noexcept
 {
-    if (max_block_ == 0 || frames <= max_block_) {
+    if (cue == nullptr && (max_block_ == 0 || frames <= max_block_)) {
         engine_.render(inputs, num_inputs, outputs, num_outputs, frames);
         return;
     }
     // A callback longer than the prepared block (JUCE normally prevents
-    // this): render it in pieces through offset channel pointers.
-    constexpr std::uint32_t max_channels = 64;
-    std::array<const float*, max_channels> in{};
-    std::array<float*, max_channels> out{};
-    const std::uint32_t n_in = std::min(num_inputs, max_channels);
-    const std::uint32_t n_out = std::min(num_outputs, max_channels);
-    for (std::uint32_t c = max_channels; c < num_outputs; ++c) {
+    // this), or one with a cue device (issue #103: the cue channels are the
+    // block-sized scratch buffers, so blocks of at most max_block_): render
+    // it in pieces through offset channel pointers.
+    std::array<const float*, max_render_channels> in{};
+    std::array<float*, max_render_channels> out{};
+    const std::uint32_t n_in = std::min(num_inputs, max_render_channels);
+    const std::uint32_t n_out = std::min(num_outputs, max_render_channels);
+    for (std::uint32_t c = max_render_channels; c < num_outputs; ++c) {
         if (outputs[c] != nullptr) {
             std::fill_n(outputs[c], frames, 0.0f);
         }
     }
+    const std::uint32_t chunk = max_block_ > 0 ? max_block_ : frames;
     for (std::uint32_t done = 0; done < frames;) {
-        const std::uint32_t n = std::min(max_block_, frames - done);
+        const std::uint32_t n = std::min(chunk, frames - done);
         for (std::uint32_t c = 0; c < n_in; ++c) {
             in[c] = inputs[c] != nullptr ? inputs[c] + done : nullptr;
         }
         for (std::uint32_t c = 0; c < n_out; ++c) {
             out[c] = outputs[c] != nullptr ? outputs[c] + done : nullptr;
         }
-        engine_.render(in.data(), n_in, out.data(), n_out, n);
+        if (cue != nullptr) { // the caller checked n_out + 2 <= max_render_channels
+            out[n_out] = cue_left_.data();
+            out[n_out + 1] = cue_right_.data();
+            engine_.render(in.data(), n_in, out.data(), n_out + 2, n);
+            (void)cue->write(cue_left_.data(), cue_right_.data(), n); // full: dropped (counted)
+        } else {
+            engine_.render(in.data(), n_in, out.data(), n_out, n);
+        }
         done += n;
     }
 }

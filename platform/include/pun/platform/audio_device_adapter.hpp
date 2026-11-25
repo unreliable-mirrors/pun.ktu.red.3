@@ -35,12 +35,26 @@
 //   two active outputs. A device with fewer than 4 outputs can't cue
 //   (DeviceStatus::cue_available). The pair is saved with the device
 //   settings (attribute "cuePair" of state()) and restored by open().
+// - CUE on a second device (issue #103, ADR 0128): instead of a pair, the
+//   player can pick another output device (cue_choices / choose_cue). It is
+//   opened output-only (its first two outputs) with the smallest buffer it
+//   accepts, at the main rate if it has it (else the nearest; the cue is
+//   converted linearly). The main callback hands the engine two extra
+//   output channels (scratch buffers after the device's own) and writes
+//   them into a CueRing; the cue device's callback plays it through a
+//   CueReader (cue_ring.hpp: no clock sync, drops and underruns). While the
+//   cue device is not open (not chosen, failed, lost, the main device
+//   closed) the engine gets no cue channels and cued tracks play on MAIN.
+//   A main device restart (rate, buffer, device) reopens the cue device; a
+//   lost one reopens when it comes back. Saved as "cueDeviceType" /
+//   "cueDeviceName" in state(), restored by open() when the device is there.
 //
 // Threads: everything here is message-thread only, except callbacks(),
 // prepares() and the JUCE callback overrides. Events are drained from the
 // engine by the caller, on the message thread.
 
 #include <pun/engine/engine.hpp>
+#include <pun/platform/cue_ring.hpp>
 
 #include <juce_audio_devices/juce_audio_devices.h>
 
@@ -56,6 +70,7 @@ namespace pun::platform {
 inline constexpr const char* asio_type_name = "ASIO";
 inline constexpr const char* wasapi_exclusive_type_name = "Windows Audio (Exclusive Mode)";
 inline constexpr const char* wasapi_shared_type_name = "Windows Audio";
+inline constexpr const char* directsound_type_name = "DirectSound";
 
 // True when this build has ASIO (configured with the ASIO SDK, see README).
 [[nodiscard]] bool asio_enabled() noexcept;
@@ -65,6 +80,24 @@ using DeviceTypeFactory = std::function<void(juce::OwnedArray<juce::AudioIODevic
 
 // ASIO (if enabled), WASAPI exclusive, WASAPI shared.
 void create_default_device_types(juce::OwnedArray<juce::AudioIODeviceType>& types);
+
+// Issue #103: driver types only for a cue device, looked up when the main
+// list lacks them: DirectSound.
+void create_cue_fallback_device_types(juce::OwnedArray<juce::AudioIODeviceType>& types);
+
+// Issue #103 (ADR 0128): one entry of the CUE OUT picker.
+struct CueChoice {
+    enum class Kind { none, pair, device };
+    Kind kind = Kind::none;
+    int pair = 0;        // Kind::pair: 1 for outs 3/4, ...
+    juce::String type;   // Kind::device: the driver type and device name
+    juce::String device;
+    juce::String label;  // "None", "Out 3/4", "Headphones 1/2"
+    bool operator==(const CueChoice& o) const
+    {
+        return kind == o.kind && pair == o.pair && type == o.type && device == o.device;
+    }
+};
 
 struct DeviceStatus {
     bool open = false;
@@ -88,7 +121,25 @@ struct DeviceStatus {
     int device_outputs = 0;
     bool cue_available = false;
     int cue_pair = 0;
-    bool cue_live = false;
+    bool cue_live = false;   // the pair, or the cue device, takes the cue now
+    // CUE on a second device (issue #103): how many other output devices
+    // the picker offers, the chosen one (empty: none), whether it is open
+    // and running, its rate and buffer, why it is not (lost, failed, not
+    // found; cued tracks are then on MAIN), and its ring's drops (the main
+    // device ran ahead) and underruns (the cue device ran ahead).
+    int cue_devices = 0;
+    juce::String cue_device_type;
+    juce::String cue_device_name;
+    bool cue_device_open = false;
+    double cue_device_rate = 0.0;
+    int cue_device_buffer = 0;
+    juce::String cue_problem;
+    std::uint64_t cue_drops = 0;
+    std::uint64_t cue_underruns = 0;
+
+    // ADR 0128: CUE is possible with a pair on this device or another device
+    // (cue_available alone is the pair: 4 or more outputs).
+    [[nodiscard]] bool can_cue() const noexcept { return cue_available || cue_devices > 0; }
 
     [[nodiscard]] double to_ms(int samples) const noexcept
     {
@@ -108,6 +159,7 @@ struct OpenAttempt {
 };
 
 class AudioDeviceAdapter final : private juce::AudioIODeviceCallback,
+                                 private juce::AudioIODeviceType::Listener,
                                  private juce::ChangeListener,
                                  private juce::Timer,
                                  private juce::AsyncUpdater {
@@ -116,6 +168,8 @@ public:
         int input_channels = 2;  // opened by default; the player can change them
         int output_channels = 2;
         DeviceTypeFactory device_types = create_default_device_types;
+        // Issue #103: types for a cue device that device_types lacks.
+        DeviceTypeFactory cue_device_types = create_cue_fallback_device_types;
         double stall_timeout_ms = 1500.0;
         // open_async(): the pause before each attempt, during which the
         // message loop runs (paints the window, shows what is being tried).
@@ -179,8 +233,27 @@ public:
     // choice, so it is saved) and the engine writes CUE there. Returns an
     // error message (the device refused the channels), else empty; a pair
     // the device doesn't have is kept, but not live.
+    // A pair closes a chosen cue device; pair 0 chooses no cue at all.
     juce::String set_cue_pair(int pair);
     [[nodiscard]] int cue_pair() const noexcept { return cue_pair_.load(std::memory_order_relaxed); }
+
+    // CUE on a second device (issue #103, ADR 0128). The picker's entries:
+    // None, the open device's pairs past the first (Out 3/4, ...), then the
+    // other output devices: of the main device's driver type unless it is
+    // ASIO, else WASAPI shared, else (WASAPI listing none) DirectSound; the
+    // main output device itself is left out.
+    [[nodiscard]] std::vector<CueChoice> cue_choices();
+    // The chosen entry (a device that is not there now is still chosen).
+    [[nodiscard]] CueChoice cue_choice() const;
+    // Picks an entry (a pair: set_cue_pair; a device: set_cue_device).
+    juce::String choose_cue(const CueChoice& choice);
+    // Chooses another output device for CUE (an empty name: none) and opens
+    // it if a main device is open. Returns why it did not open, else empty;
+    // the choice is kept either way (status().cue_problem says why it is
+    // not live) and saved with the device settings.
+    juce::String set_cue_device(const juce::String& type, const juce::String& name);
+    // The open cue device, or nullptr (for tests).
+    [[nodiscard]] juce::AudioIODevice* cue_device() const noexcept { return cue_device_.get(); }
 
     // Called (message thread) when the device opens, closes, changes or is
     // lost, and when poll() sees a new problem.
@@ -236,8 +309,42 @@ private:
     // juce::ChangeListener (the device manager's change messages)
     void changeListenerCallback(juce::ChangeBroadcaster* source) override;
 
+    static constexpr std::uint32_t max_render_channels = 64;
     void render_chunked(const float* const* inputs, std::uint32_t num_inputs, float* const* outputs,
-                        std::uint32_t num_outputs, std::uint32_t frames) noexcept;
+                        std::uint32_t num_outputs, std::uint32_t frames, CueRing* cue) noexcept;
+
+    // Issue #103: the cue device's callback (its own thread).
+    class CueOutput final : public juce::AudioIODeviceCallback {
+    public:
+        explicit CueOutput(const engine::AudioThreadGuard& guard) : guard_(guard) {}
+        void audioDeviceIOCallbackWithContext(const float* const* inputs, int num_inputs, float* const* outputs,
+                                              int num_outputs, int num_samples,
+                                              const juce::AudioIODeviceCallbackContext& context) override;
+        void audioDeviceAboutToStart(juce::AudioIODevice*) override {}
+        void audioDeviceStopped() override {}
+        void audioDeviceError(const juce::String&) override { error.store(true, std::memory_order_release); }
+
+        CueReader reader; // reset on the message thread while the device is stopped
+        std::atomic<bool> error{false};
+        std::atomic<std::uint64_t> callbacks{0};
+
+    private:
+        const engine::AudioThreadGuard& guard_;
+    };
+
+    // juce::AudioIODeviceType::Listener (the cue device's driver type)
+    void audioDeviceListChanged() override;
+
+    [[nodiscard]] juce::AudioIODeviceType* find_type(const juce::String& name);
+    [[nodiscard]] juce::AudioIODeviceType* cue_list_type();
+    // Opens the chosen cue device for the open main device (closing the old
+    // one); sets cue_problem_ and returns it when it does not open.
+    juce::String open_cue_device();
+    void close_cue_device() noexcept;
+    // Opens, reopens or closes the cue device as the main device now is.
+    void update_cue_device();
+    void lose_cue_device(const juce::String& why);
+    void listen_cue_type(juce::AudioIODeviceType* type);
     [[nodiscard]] Identity current_identity() const;
     [[nodiscard]] bool still_present(const Identity& id);
     // Issue #52: where the cue pair is among `device`'s active outputs, to
@@ -311,6 +418,27 @@ private:
     // The cue pair (issue #52): set on the message thread, read in
     // audioDeviceAboutToStart too.
     std::atomic<int> cue_pair_{0};
+
+    // CUE on a second device (issue #103). Message thread, except where said.
+    juce::OwnedArray<juce::AudioIODeviceType> cue_extra_types_;
+    bool cue_extra_created_ = false;
+    juce::String cue_type_;   // the chosen device; empty: none
+    juce::String cue_name_;
+    juce::String cue_problem_;
+    CueOutput cue_output_;
+    std::unique_ptr<CueRing> cue_ring_owned_;
+    std::unique_ptr<juce::AudioIODevice> cue_device_;
+    juce::AudioIODeviceType* cue_listened_ = nullptr;
+    std::uint64_t cue_opened_for_ = 0; // prepares() when the cue device was last opened or tried
+    bool cue_tried_ = false;           // an open was tried for that start
+    // The ring as the main callback sees it, and whether that callback is
+    // using it (the message thread waits for false before freeing it).
+    std::atomic<CueRing*> cue_ring_{nullptr};
+    std::atomic<bool> cue_in_use_{false};
+    // Main callback scratch for the engine's cue channels (sized in
+    // audioDeviceAboutToStart).
+    std::vector<float> cue_left_;
+    std::vector<float> cue_right_;
 };
 
 } // namespace pun::platform
