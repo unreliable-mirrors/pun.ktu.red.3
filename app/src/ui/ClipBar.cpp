@@ -530,6 +530,17 @@ bool ClipBarComponent::row_sounding(std::uint8_t pitch) const
     return s.selected < ui::max_tracks && playhead().has_value() && s.tracks[s.selected].clip_pitch_on(pitch);
 }
 
+namespace {
+
+// The gap after cell i (0 after the page's last): a cell paints into it when
+// its note runs on (ADR 0153), so its repaint and clip area include it.
+int gap_after(const ui::ClipBarLayout& l, std::size_t i) noexcept
+{
+    return i + 1 < l.cells ? l.cell_x(i + 1) - l.cell_x(i) - l.cell_w : 0;
+}
+
+} // namespace
+
 void ClipBarComponent::tick(std::uint32_t dirty, double now_ms)
 {
     now_ms_ = now_ms;
@@ -651,7 +662,11 @@ void ClipBarComponent::refresh(double now_ms)
         auto look = element_look(kind, index, row, now_ms);
         if (look != cached) {
             cached = std::move(look);
-            part->repaint(element_rect(kind, index, row));
+            auto area = element_rect(kind, index, row);
+            if (kind == Kind::cell) {
+                area.setWidth(area.getWidth() + gap_after(layout_, static_cast<std::size_t>(index)));
+            }
+            part->repaint(area);
         }
     };
     if (grid_->isVisible()) {
@@ -832,7 +847,8 @@ juce::String ClipBarComponent::element_look(Kind kind, int index, int row_index_
         return colour + "|" + juce::String(static_cast<int>(cl.kind)) + "," + juce::String(static_cast<int>(cl.velocity)) +
                "," + juce::String(static_cast<int>(cl.accent)) + juce::String(static_cast<int>(cl.on_grid)) +
                juce::String(static_cast<int>(cl.playhead)) + juce::String(static_cast<int>(cl.sounding)) +
-               juce::String(static_cast<int>(cl.dashed_row)) + "|" +
+               juce::String(static_cast<int>(cl.dashed_row)) + juce::String(static_cast<int>(cl.run)) +
+               juce::String(static_cast<int>(cl.open_left)) + juce::String(static_cast<int>(cl.open_right)) + "|" +
                (cl.sounding ? juce::String(static_cast<int>(rows_[ui_.row_offset() + r].pitch)) : juce::String());
     }
     case Kind::lane_label: return colour + "|" + juce::String(static_cast<int>(lane_has_row_)) + juce::String(static_cast<int>(lane_pitch_));
@@ -1073,28 +1089,44 @@ void ClipBarComponent::paint_element(juce::Graphics& g, Kind kind, int index, in
         }
         case ui::StepKind::start:
         case ui::StepKind::tie: {
+            // A note is one bar from its start through its last tie (ADR 0153):
+            // a joined side runs to the cell's edge (left) or across the gap
+            // to the next cell (right), with no edge of its own.
+            const bool jl = ui::joined_left(cl.run);
+            const bool jr = ui::joined_right(cl.run);
+            const int left = jl ? r.getX() : box.getX();
+            const int right = jr ? r.getRight() + (cl.open_right ? 0 : gap_after(layout_, i)) : box.getRight();
+            const juce::Rectangle<int> bar(left, box.getY(), right - left, box.getHeight());
+            g.setColour(tc);
             if (cl.sounding) {
-                g.setColour(tc);
-                g.fillRect(box);
-                g.setFont(theme::font(12.0f));
-                const auto row_index = ui_.row_offset() + row;
-                if (row_index < rows_.size()) {
-                    text_cache::draw(g, str(ui::note_name(rows_[row_index].pitch)), box.reduced(4, 2),
-                                     juce::Justification::topLeft, false, theme::background);
+                g.fillRect(bar);
+                if (!jl || i == 0) { // the name in the run's first cell on the page
+                    g.setFont(theme::font(12.0f));
+                    const auto row_index = ui_.row_offset() + row;
+                    if (row_index < rows_.size()) {
+                        text_cache::draw(g, str(ui::note_name(rows_[row_index].pitch)), box.reduced(4, 2),
+                                         juce::Justification::topLeft, false, theme::background);
+                    }
                 }
             } else {
-                g.setColour(tc);
-                g.drawRect(box, 1);
+                g.fillRect(bar.getX(), bar.getY(), bar.getWidth(), 1); // one outline round the note
+                g.fillRect(bar.getX(), bar.getBottom() - 1, bar.getWidth(), 1);
+                if (!jl) {
+                    g.fillRect(bar.getX(), bar.getY(), 1, bar.getHeight());
+                }
+                if (!jr) {
+                    g.fillRect(bar.getRight() - 1, bar.getY(), 1, bar.getHeight());
+                }
                 const float level = cl.accent ? 1.0f : static_cast<float>(cl.velocity) / 127.0f;
                 const int h = std::max(1, static_cast<int>(std::lround(static_cast<float>(box.getHeight()) * level)));
-                g.fillRect(box.withTop(box.getBottom() - h));
-                if (cl.kind == ui::StepKind::tie) {
-                    // Joined to the cell before, across the gap.
-                    g.fillRect(r.getX(), box.getBottom() - h, box.getX() + 1 - r.getX(), h);
+                g.fillRect(bar.withTop(bar.getBottom() - h));
+                if (cl.kind == ui::StepKind::start) {
+                    g.setColour(theme::lavender);
+                    g.fillRect(box.getX(), box.getY(), 3, box.getHeight()); // where the note begins
                 }
                 if (cl.accent && cl.kind == ui::StepKind::start) {
                     g.setColour(theme::background);
-                    arrow(g, {static_cast<float>(box.getX()) + 4.0f, static_cast<float>(box.getY()) + 4.0f, 10.0f, 10.0f}, 0); // ▲
+                    arrow(g, {static_cast<float>(box.getX()) + 6.0f, static_cast<float>(box.getY()) + 4.0f, 10.0f, 10.0f}, 0); // ▲
                 }
                 if (!cl.on_grid && cl.kind == ui::StepKind::start) {
                     g.setColour(theme::background);
@@ -1243,6 +1275,11 @@ void ClipBarComponent::paint_element(juce::Graphics& g, Kind kind, int index, in
                 const float h = vel == 1 ? 3.0f : inner.getHeight() * static_cast<float>(vel) / 127.0f;
                 g.setColour(vel == 1 ? theme::dim(tc) : tc);
                 g.fillRect(juce::Rectangle<float>(x, inner.getBottom() - h, bw, h));
+                if (i + 1 < overview_.size() && overview_[i + 1] == 1) {
+                    // A tie run is one stub, across the gap (ADR 0153).
+                    g.setColour(theme::dim(tc));
+                    g.fillRect(juce::Rectangle<float>(x + bw, inner.getBottom() - 3.0f, w - bw, 3.0f));
+                }
             } else {
                 g.setColour(theme::dim(tc));
                 g.fillRect(juce::Rectangle<float>(x, inner.getBottom() - 2.0f, bw, 2.0f));
@@ -1551,9 +1588,13 @@ void ClipBarComponent::paint_part(juce::Graphics& g, const ClipPart& p) const
     g.fillAll(theme::background);
     const auto one = [&](Kind kind, int index, int row) {
         const auto r = element_rect(kind, index, row);
-        if (g.clipRegionIntersects(r)) {
+        auto area = r;
+        if (kind == Kind::cell) {
+            area.setWidth(area.getWidth() + gap_after(layout_, static_cast<std::size_t>(index)));
+        }
+        if (g.clipRegionIntersects(area)) {
             juce::Graphics::ScopedSaveState save(g);
-            g.reduceClipRegion(r);
+            g.reduceClipRegion(area);
             paint_element(g, kind, index, row, r);
         }
     };

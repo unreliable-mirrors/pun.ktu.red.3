@@ -176,16 +176,36 @@ enum class StepKind : std::uint8_t {
     past_end, // the clip is shorter than the page: dotted, no target
 };
 
+// A cell's place in its note's run (ADR 0153): a note is one bar from its
+// start through its last tie. `none`: no note in the cell.
+enum class RunPlace : std::uint8_t {
+    none,
+    alone,  // a one-step note: its own box
+    start,  // the first cell of a longer run: open to the right
+    middle, // joined on both sides
+    end,    // the last cell: open to the left
+};
+[[nodiscard]] constexpr bool joined_left(RunPlace p) noexcept { return p == RunPlace::middle || p == RunPlace::end; }
+[[nodiscard]] constexpr bool joined_right(RunPlace p) noexcept { return p == RunPlace::start || p == RunPlace::middle; }
+
 struct StepLook {
     StepKind kind = StepKind::off;
     std::uint8_t velocity = 0;
     bool accent = false;
     bool on_grid = true;
     bool playhead = false;  // the step playing: a green outline
-    bool sounding = false;  // its note sounds now: inverted with its name
+    bool sounding = false;  // its note sounds now (the whole run): inverted, the name in its first cell
     bool dashed_row = false; // the + ROW row
+    RunPlace run = RunPlace::none;
+    bool open_left = false;  // the first cell, carrying on a note from the page before: no left edge, no start mark
+    bool open_right = false; // the last cell, its note going on to the next page: no right edge
     friend bool operator==(const StepLook&, const StepLook&) = default;
 };
+
+// Gives each cell of a row's page its place in a note's run, and spreads
+// `sounding` over the run of a sounding cell. `continues_right`: the step
+// after the page's last cell is a tie of the same note (row_cells calls it).
+void mark_runs(std::vector<StepLook>& cells, bool continues_right) noexcept;
 
 // The cells of one row on one page. `playhead`: the step playing (nullopt:
 // none); `sounding`: the row's pitch sounds now.

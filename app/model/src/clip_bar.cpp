@@ -342,7 +342,49 @@ std::vector<StepLook> row_cells(const ClipContents& contents, const ClipRow& row
         }
         c.sounding = c.playhead && sounding && (c.kind == StepKind::start || c.kind == StepKind::tie);
     }
+    const std::uint32_t next = (page + 1) * static_cast<std::uint32_t>(cells);
+    const bool continues_right = cells > 0 && !row.plus && next < count &&
+                                 steps[next].kind == engine::StepCellKind::tie &&
+                                 (out.back().kind == StepKind::start || out.back().kind == StepKind::tie);
+    mark_runs(out, continues_right);
     return out;
+}
+
+void mark_runs(std::vector<StepLook>& cells, bool continues_right) noexcept
+{
+    const auto note = [](const StepLook& c) { return c.kind == StepKind::start || c.kind == StepKind::tie; };
+    const std::size_t n = cells.size();
+    for (std::size_t i = 0; i < n; ++i) {
+        StepLook& c = cells[i];
+        c.run = RunPlace::none;
+        c.open_left = false;
+        c.open_right = false;
+        if (!note(c)) {
+            continue;
+        }
+        c.open_left = i == 0 && c.kind == StepKind::tie;
+        c.open_right = i + 1 == n && continues_right;
+        const bool left = c.kind == StepKind::tie && (i == 0 || note(cells[i - 1]));
+        const bool right = i + 1 < n ? cells[i + 1].kind == StepKind::tie : continues_right;
+        c.run = left ? (right ? RunPlace::middle : RunPlace::end) : (right ? RunPlace::start : RunPlace::alone);
+    }
+    // A sounding note lights its whole run.
+    for (std::size_t i = 0; i < n;) {
+        if (cells[i].run == RunPlace::none) {
+            ++i;
+            continue;
+        }
+        std::size_t j = i;
+        bool lit = cells[j].sounding;
+        while (joined_right(cells[j].run) && j + 1 < n) {
+            ++j;
+            lit = lit || cells[j].sounding;
+        }
+        for (std::size_t k = i; k <= j; ++k) {
+            cells[k].sounding = lit;
+        }
+        i = j + 1;
+    }
 }
 
 std::optional<std::uint32_t> note_start_step(const ClipContents& contents, std::uint8_t pitch, std::uint32_t step)

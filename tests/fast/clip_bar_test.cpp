@@ -31,7 +31,9 @@ using pun::ui::ClipBarHeight;
 using pun::ui::ClipBarUi;
 using pun::ui::ClipRow;
 using pun::ui::RowsMode;
+using pun::ui::RunPlace;
 using pun::ui::StepKind;
+using pun::ui::StepLook;
 
 namespace {
 
@@ -173,6 +175,63 @@ TEST_CASE("clip bar: rows are USED with heard pitches and + ROW, SCALE, or KEYS"
     CHECK(keys[offset].pitch == 71);
 }
 
+TEST_CASE("clip bar: a note is one run from its start through its last tie, open at page edges", "[ui][clip_bar]")
+{
+    // mark_runs alone: back-to-back notes stay separate runs.
+    const auto look = [](StepKind k) {
+        StepLook l;
+        l.kind = k;
+        return l;
+    };
+    std::vector<StepLook> row{look(StepKind::start), look(StepKind::start), look(StepKind::tie),
+                              look(StepKind::off),   look(StepKind::start), look(StepKind::tie),
+                              look(StepKind::tie),   look(StepKind::heard)};
+    row[5].sounding = true;
+    pun::ui::mark_runs(row, false);
+    CHECK(row[0].run == RunPlace::alone);
+    CHECK(row[1].run == RunPlace::start);
+    CHECK(row[2].run == RunPlace::end);
+    CHECK(row[3].run == RunPlace::none);
+    CHECK(row[4].run == RunPlace::start);
+    CHECK(row[5].run == RunPlace::middle);
+    CHECK(row[6].run == RunPlace::end);
+    CHECK(row[7].run == RunPlace::none);
+    CHECK((row[4].sounding && row[5].sounding && row[6].sounding));
+    CHECK_FALSE((row[0].sounding || row[1].sounding || row[2].sounding));
+    CHECK(pun::ui::joined_right(RunPlace::start));
+    CHECK_FALSE(pun::ui::joined_left(RunPlace::start));
+    CHECK(pun::ui::joined_left(RunPlace::end));
+    CHECK_FALSE(pun::ui::joined_right(RunPlace::alone));
+
+    // A note over a page edge: open right on its page, open left on the next.
+    ClipContents c;
+    c.bars = 2;
+    c.notes = {note(60, 14, 4, 100), note(60, 20, 1, 90)};
+    c = pun::engine::normalize(c);
+    const auto p0 = pun::ui::row_cells(c, ClipRow{60}, 0, 16, {}, std::nullopt, false);
+    CHECK(p0[14].run == RunPlace::start);
+    CHECK(p0[15].run == RunPlace::middle);
+    CHECK(p0[15].open_right);
+    CHECK_FALSE(p0[14].open_right);
+    const auto p1 = pun::ui::row_cells(c, ClipRow{60}, 1, 16, {}, std::nullopt, false);
+    CHECK(p1[0].kind == StepKind::tie);
+    CHECK(p1[0].open_left);
+    CHECK(p1[0].run == RunPlace::middle);
+    CHECK(p1[1].run == RunPlace::end);
+    CHECK_FALSE(p1[1].open_left);
+    CHECK(p1[2].run == RunPlace::none);
+    CHECK(p1[4].run == RunPlace::alone);
+    // A one-step note in the page's last cell isn't open.
+    ClipContents e;
+    e.bars = 2;
+    e.notes = {note(60, 15, 1, 100), note(60, 16, 1, 100)};
+    e = pun::engine::normalize(e);
+    const auto q0 = pun::ui::row_cells(e, ClipRow{60}, 0, 16, {}, std::nullopt, false);
+    CHECK(q0[15].run == RunPlace::alone);
+    CHECK_FALSE(q0[15].open_right);
+    CHECK_FALSE(pun::ui::row_cells(e, ClipRow{60}, 1, 16, {}, std::nullopt, false)[0].open_left);
+}
+
 TEST_CASE("clip bar: cells show starts, ties, heard notes, the end, the playhead and what sounds", "[ui][clip_bar]")
 {
     ClipContents c;
@@ -214,6 +273,19 @@ TEST_CASE("clip bar: cells show starts, ties, heard notes, the end, the playhead
     CHECK(lane[2] == 1);  // a tie
     CHECK(lane[6] == 127);
     CHECK(lane[1 + 12] == 0);
+
+    // Runs (ADR 0153): the 3-step note is start / middle / end and sounds as
+    // a whole; the accented one-step note is alone.
+    CHECK(cells[0].run == RunPlace::start);
+    CHECK(cells[1].run == RunPlace::middle);
+    CHECK(cells[2].run == RunPlace::end);
+    CHECK(cells[3].run == RunPlace::none);
+    CHECK(cells[6].run == RunPlace::alone);
+    CHECK(cells[0].sounding);
+    CHECK(cells[2].sounding);
+    CHECK_FALSE(cells[6].sounding);
+    CHECK_FALSE(cells[0].open_left);
+    CHECK_FALSE(cells[15].open_right);
 
     // Pages: 16 cells, 12 for triplets.
     ClipContents t = c;
