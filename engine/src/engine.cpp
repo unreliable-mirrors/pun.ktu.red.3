@@ -1306,6 +1306,9 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
     mod_.begin_block(frames, selected_track_.load(std::memory_order_relaxed));
 
     clock_->begin_block(frames);
+    if (mod_.running()) {
+        mod_.set_time(0, clock_->grid()); // issue #109: synced LFOs follow the grid
+    }
     drain_commands();
     // MIDI FX (issue #54): each chain takes up a change at the block's
     // first frame (a relaxed load when nothing changed).
@@ -1354,6 +1357,9 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
     std::uint32_t pos = 0;
     while (pos < frames) {
         const std::int64_t now = sample_time_ + pos;
+        if (mod_.running() && pos > 0) {
+            mod_.set_time(pos, clock_->grid()); // issue #109: the grid here, before this frame's notes
+        }
         while (schedule_count_ > 0 && schedule_[schedule_count_ - 1].due <= now) {
             --schedule_count_;
             apply(schedule_[schedule_count_].command, now);
@@ -2120,6 +2126,9 @@ void Engine::TrackNoteSink::midi_fx_step(std::size_t slot, const MidiFxStep& ste
 
 void Engine::instrument_note(std::uint32_t track, const MidiNote& note, std::int64_t now) noexcept
 {
+    if (mod_.hears_notes()) { // issue #109: the track's notes after its MIDI FX, at their frame
+        mod_.note(ModNote{track, note.pitch, note.velocity, note.on}, block_frame(now));
+    }
     if (note.on) {
         note_on(track, note.pitch, note.velocity, now);
     } else {
@@ -3115,6 +3124,7 @@ std::uint32_t Engine::play_clips(std::uint32_t pos, std::uint32_t end) noexcept
             scene_playing_ = fired;
             scene_run_ = SceneRun{0, !at_bar, source}; // issue #60: it counts from here
             if (fired != no_scene) {
+                mod_.scene_launch(block_frame(now)); // issue #109: LFOs set to SCENE restart here
                 post_scene(fired, SceneLaunchKind::started, LaunchQuantize::project, now, source);
                 if (const Scene* sc = scenes_now_ != nullptr ? scenes_now_->find(fired) : nullptr; sc != nullptr) {
                     post_scene_position(*sc, scene_bars(sc->contents(), clips_now_), now);

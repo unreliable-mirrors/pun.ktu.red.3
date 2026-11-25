@@ -1899,6 +1899,11 @@ private:
     void track_note(std::uint32_t track, std::uint8_t note, float velocity, bool on, std::int64_t now) noexcept;
     // The chain's output into the instrument.
     void instrument_note(std::uint32_t track, const MidiNote& note, std::int64_t now) noexcept;
+    // `now` as a frame of the block being rendered (issue #109).
+    [[nodiscard]] std::uint32_t block_frame(std::int64_t now) const noexcept
+    {
+        return now > sample_time_ ? static_cast<std::uint32_t>(now - sample_time_) : 0u;
+    }
     [[nodiscard]] MidiFxTime midi_fx_time(std::int64_t now) const noexcept;
     // Every running chain's events due at block frame `pos`; returns the
     // frame (<= end) of the next one.

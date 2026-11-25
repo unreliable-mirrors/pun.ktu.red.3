@@ -104,6 +104,7 @@ pun_add_test_suite(tests_fast fast
     fast/click_test.cpp
     fast/audition_test.cpp
     fast/modulation_test.cpp
+    fast/modulation_lfo_test.cpp
     fast/panic_test.cpp
     fast/return_delay_test.cpp
     fast/return_reverb_test.cpp

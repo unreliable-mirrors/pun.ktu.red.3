@@ -17,10 +17,76 @@ namespace {
 // The types that run so far (the others put out 0 until their issue).
 [[nodiscard]] bool runs(ModType type) noexcept
 {
-    return type == ModType::macro;
+    return type == ModType::macro || type == ModType::lfo;
 }
 
+[[nodiscard]] constexpr std::size_t at(LfoSetting s) noexcept
+{
+    return static_cast<std::size_t>(s);
+}
+
+// A whole-number choice 0..count-1.
+[[nodiscard]] float choice(float v, float count) noexcept
+{
+    return std::clamp(std::round(v), 0.0f, count - 1.0f);
+}
+
+[[nodiscard]] std::size_t index_of(float v) noexcept
+{
+    return v > 0.0f ? static_cast<std::size_t>(v) : 0;
+}
+
+// splitmix64: a well-mixed 64-bit value from a 64-bit key.
+[[nodiscard]] std::uint64_t mix(std::uint64_t x) noexcept
+{
+    x += 0x9E3779B97F4A7C15ull;
+    x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ull;
+    x = (x ^ (x >> 27)) * 0x94D049BB133111EBull;
+    return x ^ (x >> 31);
+}
+
+constexpr double two_pi = 6.283185307179586476925286766559;
+
 } // namespace
+
+double lfo_cycle_beats(std::size_t division, LfoFeel feel, std::uint32_t beats_per_bar) noexcept
+{
+    // 1/32, 1/16, 1/8, 1/4, 1/2 in beats; then 1, 2, 4, 8 bars.
+    constexpr std::array<double, lfo_division_count> table{0.125, 0.25, 0.5, 1.0, 2.0, -1.0, -2.0, -4.0, -8.0};
+    const double d = table[std::min(division, lfo_division_count - 1)];
+    const double beats = d > 0.0 ? d : -d * static_cast<double>(beats_per_bar > 0 ? beats_per_bar : 4u);
+    switch (feel) {
+    case LfoFeel::triplet: return beats * (2.0 / 3.0);
+    case LfoFeel::dotted: return beats * 1.5;
+    case LfoFeel::straight: break;
+    }
+    return beats;
+}
+
+float lfo_value(LfoShape shape, double position, std::uint32_t seed) noexcept
+{
+    // A position a rounding error off a whole cycle is on it (a restart's
+    // first sub-block reads 0, not 0.999...).
+    const double whole = std::round(position);
+    if (std::abs(position - whole) < 1e-9) {
+        position = whole;
+    }
+    const double cycle = std::floor(position);
+    const double x = position - cycle; // 0..1
+    switch (shape) {
+    case LfoShape::sine: return static_cast<float>(0.5 + 0.5 * std::sin(two_pi * x));
+    case LfoShape::triangle:
+        return static_cast<float>(x < 0.25 ? 0.5 + 2.0 * x : x < 0.75 ? 1.5 - 2.0 * x : 2.0 * x - 1.5);
+    case LfoShape::saw: return static_cast<float>(x);
+    case LfoShape::square: return x < 0.5 ? 1.0f : 0.0f;
+    case LfoShape::sample_hold: {
+        const auto n = static_cast<std::uint64_t>(static_cast<std::int64_t>(cycle));
+        const std::uint64_t h = mix((static_cast<std::uint64_t>(seed) << 40) ^ mix(n));
+        return static_cast<float>(static_cast<double>(h >> 40) / 16777216.0); // 24 bits: 0..1
+    }
+    }
+    return 0.0f;
+}
 
 ModulatorSettings default_modulator_settings(ModType type) noexcept
 {
@@ -29,6 +95,11 @@ ModulatorSettings default_modulator_settings(ModType type) noexcept
     if (type == ModType::macro) {
         s.values[static_cast<std::size_t>(MacroSetting::value)] = 0.0f;
         s.values[static_cast<std::size_t>(MacroSetting::smoothing_ms)] = macro_default_smoothing_ms;
+    }
+    if (type == ModType::lfo) {
+        s.values[at(LfoSetting::division)] = static_cast<float>(lfo_default_division);
+        s.values[at(LfoSetting::free_hz)] = lfo_default_hz;
+        // SINE, synced, straight, phase 0, FREE, track 0: all 0.
     }
     return s;
 }
@@ -42,6 +113,19 @@ bool clamp_modulator_setting(ModType type, std::size_t setting, float& value) no
         switch (static_cast<MacroSetting>(setting)) {
         case MacroSetting::value: value = std::clamp(value, 0.0f, 1.0f); break;
         case MacroSetting::smoothing_ms: value = std::clamp(value, 0.0f, macro_smoothing_max_ms); break;
+        }
+    }
+    if (type == ModType::lfo) {
+        switch (setting) {
+        case at(LfoSetting::shape): value = choice(value, static_cast<float>(lfo_shape_count)); break;
+        case at(LfoSetting::rate_mode): value = choice(value, 2.0f); break;
+        case at(LfoSetting::division): value = choice(value, static_cast<float>(lfo_division_count)); break;
+        case at(LfoSetting::feel): value = choice(value, 3.0f); break;
+        case at(LfoSetting::free_hz): value = std::clamp(value, lfo_min_hz, lfo_max_hz); break;
+        case at(LfoSetting::phase_deg): value = std::clamp(value, 0.0f, 360.0f); break;
+        case at(LfoSetting::retrigger): value = choice(value, 3.0f); break;
+        case at(LfoSetting::note_track): value = choice(value, 256.0f); break;
+        default: break;
         }
     }
     return true;
@@ -158,6 +242,13 @@ void ModMatrix::prepare(double sample_rate, std::uint32_t max_block_size, const 
     slot_count_ = 0;
     bank_ = bank;
     running_ = false;
+    // No grid yet: beat 0 at 120 BPM until the first set_time().
+    time_frame_ = 0;
+    time_beat_ = 0.0;
+    time_after_ = time_slope_ = 2.0 / sample_rate_;
+    time_to_next_ = -1.0;
+    time_next_beat_ = 0.0;
+    beats_per_bar_ = 4;
     for (std::size_t m = 0; m < modulator_count; ++m) {
         settle(m);
     }
@@ -177,9 +268,20 @@ void ModMatrix::settle(std::size_t m) noexcept
     if (s.type == ModType::macro) {
         st.out = st.target = s.values[static_cast<std::size_t>(MacroSetting::value)];
     }
+    if (s.type == ModType::lfo) {
+        // Starts at phase 0 here (FREE) or on the grid's origin (synced).
+        st.retrigger = static_cast<LfoRetrigger>(index_of(s.values[at(LfoSetting::retrigger)]));
+    }
+    refresh();
+}
+
+void ModMatrix::refresh() noexcept
+{
     running_ = false;
+    hears_notes_ = false;
     for (const State& x : state_) {
         running_ = running_ || x.type != ModType::none;
+        hears_notes_ = hears_notes_ || (x.type == ModType::lfo && x.retrigger == LfoRetrigger::note);
     }
 }
 
@@ -192,6 +294,20 @@ void ModMatrix::configure(std::size_t m) noexcept
         return;
     }
     st.sounding = s.on && runs(s.type);
+    if (s.type == ModType::lfo) {
+        // Rate, shape and phase changes take effect from the next sub-block
+        // (FREE keeps its position: no jump in phase). Back to FREE: a
+        // synced LFO locks to the grid's origin again.
+        const auto retrigger = static_cast<LfoRetrigger>(index_of(s.values[at(LfoSetting::retrigger)]));
+        if (retrigger != st.retrigger) {
+            st.retrigger = retrigger;
+            if (retrigger == LfoRetrigger::free) {
+                st.anchor_beat = 0.0;
+            }
+            refresh();
+        }
+        return;
+    }
     if (s.type == ModType::macro) {
         const float target = s.values[static_cast<std::size_t>(MacroSetting::value)];
         if (target == st.target) {
@@ -210,9 +326,92 @@ void ModMatrix::configure(std::size_t m) noexcept
     }
 }
 
-void ModMatrix::run(std::size_t m, std::uint32_t frames) noexcept
+double ModMatrix::beat_at(std::uint32_t frame) const noexcept
+{
+    const double d = static_cast<double>(frame) - static_cast<double>(time_frame_);
+    if (time_to_next_ < 0.0 || d <= time_to_next_) {
+        return time_beat_ + d * time_slope_;
+    }
+    return time_next_beat_ + (d - time_to_next_) * time_after_;
+}
+
+void ModMatrix::set_time(std::uint32_t frame, const GridState& grid) noexcept
+{
+    time_frame_ = frame;
+    time_beat_ = grid.beat_position;
+    beats_per_bar_ = grid.beats_per_bar > 0 ? grid.beats_per_bar : 4u;
+    time_after_ = (grid.next_tempo_bpm > 0.0 ? grid.next_tempo_bpm : 120.0) / (60.0 * sample_rate_);
+    if (grid.frames_to_next_beat > 0) {
+        time_to_next_ = static_cast<double>(grid.frames_to_next_beat);
+        time_next_beat_ = static_cast<double>(grid.next_beat);
+        time_slope_ = (time_next_beat_ - time_beat_) / time_to_next_;
+    } else {
+        time_to_next_ = -1.0; // on the boundary: the new tempo from here
+        time_slope_ = time_after_;
+    }
+}
+
+void ModMatrix::restart(std::size_t m, std::uint32_t frame) noexcept
 {
     State& st = state_[m];
+    const ModulatorSettings& s = bank_.modulator(m);
+    // FREE's position refers to the next sub-block's first frame; it is
+    // where a restart at `frame` has got to by then (frame may be before
+    // it: a note inside a sub-block already evaluated).
+    const std::uint32_t next = std::min(evaluated_ * mod_sub_block, frames_);
+    const double hz = s.values[at(LfoSetting::free_hz)];
+    st.position = (static_cast<double>(next) - static_cast<double>(frame)) * hz / sample_rate_;
+    st.anchor_beat = beat_at(frame);
+}
+
+void ModMatrix::note(const ModNote& n, std::uint32_t frame) noexcept
+{
+    if (!hears_notes_ || !n.on) {
+        return;
+    }
+    for (std::size_t m = 0; m < modulator_count; ++m) {
+        const State& st = state_[m];
+        if (st.type == ModType::lfo && st.retrigger == LfoRetrigger::note &&
+            index_of(bank_.modulator(m).values[at(LfoSetting::note_track)]) == n.track) {
+            restart(m, frame);
+        }
+    }
+}
+
+void ModMatrix::scene_launch(std::uint32_t frame) noexcept
+{
+    if (!running_) {
+        return;
+    }
+    for (std::size_t m = 0; m < modulator_count; ++m) {
+        const State& st = state_[m];
+        if (st.type == ModType::lfo && st.retrigger == LfoRetrigger::scene) {
+            restart(m, frame);
+        }
+    }
+}
+
+void ModMatrix::run(std::size_t m, std::uint32_t start, std::uint32_t frames) noexcept
+{
+    State& st = state_[m];
+    if (st.type == ModType::lfo) {
+        const ModulatorSettings& s = bank_.modulator(m);
+        const auto& v = s.values;
+        double position = 0.0;
+        if (static_cast<LfoRateMode>(index_of(v[at(LfoSetting::rate_mode)])) == LfoRateMode::synced) {
+            const double cycle = lfo_cycle_beats(index_of(v[at(LfoSetting::division)]),
+                                                 static_cast<LfoFeel>(index_of(v[at(LfoSetting::feel)])),
+                                                 beats_per_bar_);
+            position = (beat_at(start) - st.anchor_beat) / cycle;
+        } else {
+            position = st.position;
+            st.position += static_cast<double>(frames) * static_cast<double>(v[at(LfoSetting::free_hz)]) / sample_rate_;
+        }
+        position += static_cast<double>(v[at(LfoSetting::phase_deg)]) / 360.0;
+        st.out = lfo_value(static_cast<LfoShape>(index_of(v[at(LfoSetting::shape)])), position,
+                           static_cast<std::uint32_t>(m));
+        return;
+    }
     if (st.type == ModType::macro) {
         if (st.left == 0) {
             return;
@@ -290,7 +489,7 @@ void ModMatrix::evaluate(std::uint32_t k) noexcept
     if (running_) {
         for (std::size_t m = 0; m < modulator_count; ++m) { // bank order, M1 first
             if (state_[m].type != ModType::none) {
-                run(m, n);
+                run(m, start, n);
             }
         }
     }
