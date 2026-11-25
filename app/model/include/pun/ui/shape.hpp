@@ -328,9 +328,26 @@ struct EnvelopeGeometry {
     std::array<double, 2> d{};
     std::array<double, 2> r{};
     double note_off_seconds = 0.0;
+    // ADR 0134: with the loop off the sound stops at E, so what runs past it
+    // is never heard. `cut`: the loop is off and the drawn envelope runs
+    // past E. `cut_at` is where E cuts it (E, the curve's level there); it is
+    // also in `points`, at `cut_index`: points [0, cut_index] are heard,
+    // [cut_index, end) past E (drawn at 40%).
+    bool cut = false;
+    std::array<double, 2> cut_at{};
+    std::size_t cut_index = 0;
 };
 [[nodiscard]] EnvelopeGeometry envelope_geometry(const engine::AmpEnvelopeSettings& amp, const ShapeSound& sound,
                                                  int points_per_curve = 24);
+// A handle's point past E on a cut envelope (drawn dim, still grabbed).
+[[nodiscard]] bool past_e(const EnvelopeGeometry& g, const std::array<double, 2>& point) noexcept;
+// The "CUT AT E" tag (ADR 0134), tag_h tall and `text_w` + 10 wide: beside
+// E's line, past it (before it when it would leave the wave), centred on the
+// level where E cuts the curve and kept inside the wave. Only on a cut
+// envelope with E in the view (issue #97's zoom).
+inline constexpr std::string_view cut_tag_text = "CUT AT E";
+[[nodiscard]] std::optional<Rect> cut_tag_rect(const Rect& wave, const WaveView& view, const EnvelopeGeometry& g,
+                                               int text_w) noexcept;
 // A level (0-1) <-> y in the wave's rectangle (1 at the top, a few px in).
 [[nodiscard]] double level_y(const Rect& wave, double level) noexcept;
 [[nodiscard]] double y_level(const Rect& wave, double y) noexcept;
@@ -406,6 +423,7 @@ struct ShapeDemo {
     bool filter = false;   // the filter on (LP)
     int page = 0;          // the controls' page shown
     bool trim = false;     // issue #97 ("take"): A trimmed to bar 2 .. bar 4 beat 3
+    bool cut = false;      // ADR 0134 ("cut", "cutdrag"): the envelope runs past E
     // Issue #97: the view after the sound arrives: fitted to S..E (the
     // default, as after a take), zoomed in on E, the whole sound, or zooming
     // in and out about E (a 6 s cycle, for timing the frame).
@@ -414,7 +432,8 @@ struct ShapeDemo {
 };
 // a, ab, loop, pingpong, reverse, playheads, drag; issue #83: tape (loop,
 // tape on with tape left, the filter on), struck (P-P without the loop);
-// issue #97: take (A trimmed to bars 2-4, so its fit is not the whole sound).
+// issue #97: take (A trimmed to bars 2-4, so its fit is not the whole sound);
+// ADR 0134: cut (the envelope past E, CUT AT E), cutdrag (and D dragged).
 // A suffix "-p<n>" shows the controls' page n (from 1): "ab-p3".
 // Issue #97: a view suffix before it: "-zoom", "-whole", "-zooming" ("-fit" is
 // the default): "ab-zoom", "drag-zoom-p2".

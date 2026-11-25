@@ -682,7 +682,45 @@ EnvelopeGeometry envelope_geometry(const engine::AmpEnvelopeSettings& amp, const
     g.a = {at(A), 1.0};
     g.d = {at(A + D), sus};
     g.r = {at(off), sus};
+    // ADR 0134: the loop off, the drawn envelope past E is cut there (half a
+    // frame of slack: a release that ends at E is not cut).
+    const double E = static_cast<double>(s.end);
+    if (!s.loop_on && g.points.back()[0] > E + 0.5) {
+        std::size_t k = 1;
+        while (k < g.points.size() && g.points[k][0] <= E) {
+            ++k;
+        }
+        const auto& p0 = g.points[k - 1];
+        const auto& p1 = g.points[k];
+        const double t = p1[0] > p0[0] ? (E - p0[0]) / (p1[0] - p0[0]) : 0.0;
+        g.cut = true;
+        g.cut_at = {E, p0[1] + std::clamp(t, 0.0, 1.0) * (p1[1] - p0[1])};
+        g.cut_index = k;
+        g.points.insert(g.points.begin() + static_cast<std::ptrdiff_t>(k), g.cut_at);
+    }
     return g;
+}
+
+bool past_e(const EnvelopeGeometry& g, const std::array<double, 2>& point) noexcept
+{
+    return g.cut && point[0] > g.cut_at[0] + 0.5;
+}
+
+std::optional<Rect> cut_tag_rect(const Rect& wave, const WaveView& view, const EnvelopeGeometry& g,
+                                 int text_w) noexcept
+{
+    if (!g.cut || !view.valid() || !in_view(view, g.cut_at[0])) {
+        return std::nullopt;
+    }
+    const int w = std::max(0, text_w) + 10;
+    const int h = shape::tag_h;
+    const int ex = static_cast<int>(std::lround(frame_x(wave, view, g.cut_at[0])));
+    int x = ex + 4;
+    if (x + w > wave.right()) {
+        x = ex - 4 - w;
+    }
+    const int y = static_cast<int>(std::lround(level_y(wave, g.cut_at[1]))) - h / 2;
+    return Rect{x, std::clamp(y, wave.y, std::max(wave.y, wave.bottom() - h)), w, h};
 }
 
 double level_y(const Rect& wave, double level) noexcept
@@ -949,6 +987,11 @@ std::string shape_readout(const engine::SamplerZone& zone, const std::array<Shap
             break;
         case Handle::none: break;
         }
+        const bool envelope = dragging.handle == Handle::attack || dragging.handle == Handle::decay ||
+                              dragging.handle == Handle::release;
+        if (envelope && envelope_geometry(amp, a, 2).cut) {
+            out += " \xc2\xb7 CUT AT E"; // ADR 0134
+        }
         return out;
     }
     std::string out = "S " + secs(a, static_cast<double>(a.start)) + "  E " + secs(a, static_cast<double>(a.end));
@@ -1060,6 +1103,16 @@ std::optional<ShapeDemo> parse_shape_demo_state(std::string_view name)
         d.drag = Handle::end;
         return d;
     }
+    // ADR 0134: the envelope runs past E with the loop off.
+    if (name == "cut") {
+        d.cut = true;
+        return d;
+    }
+    if (name == "cutdrag") {
+        d.cut = true;
+        d.drag = Handle::decay;
+        return d;
+    }
     return std::nullopt;
 }
 
@@ -1112,6 +1165,14 @@ engine::SamplerZone demo_shape_zone(const ShapeDemo& demo, double rate)
     z.amp.decay_seconds = 0.6;
     z.amp.sustain_level = 0.6f;
     z.amp.release_seconds = 1.2;
+    if (demo.cut) {
+        // ADR 0134: a slow swell whose decay ends past E (D and R dim), its
+        // release cut off.
+        z.amp.attack_seconds = 2.0;
+        z.amp.decay_seconds = 5.7;
+        z.amp.sustain_level = 0.5f;
+        z.amp.release_seconds = 3.0;
+    }
     z.direction = demo.direction;
     if (demo.tape) {
         z.tape.on = true;

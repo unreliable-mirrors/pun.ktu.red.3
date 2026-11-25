@@ -912,17 +912,26 @@ void ShapeComponent::paint_envelope(juce::Graphics& g, const ui::WaveStripLayout
     {
         juce::Graphics::ScopedSaveState save(g);
         g.reduceClipRegion(to_juce(strip.wave));
-        juce::Path path;
-        for (std::size_t k = 0; k < geo.points.size(); ++k) {
-            const auto p = pt(geo.points[k]);
-            if (k == 0) {
-                path.startNewSubPath(p);
-            } else {
-                path.lineTo(p);
+        // ADR 0134: cut at E (the loop off), the part past E at 40%, like
+        // the wave outside S..E.
+        const auto stroke = [&](std::size_t from, std::size_t to, juce::Colour c) {
+            juce::Path path;
+            for (std::size_t k = from; k < to; ++k) {
+                const auto p = pt(geo.points[k]);
+                if (k == from) {
+                    path.startNewSubPath(p);
+                } else {
+                    path.lineTo(p);
+                }
             }
+            g.setColour(c);
+            g.strokePath(path, juce::PathStrokeType(2.0f));
+        };
+        const std::size_t heard = geo.cut ? geo.cut_index + 1 : geo.points.size();
+        stroke(0, heard, theme::lavender);
+        if (geo.cut) {
+            stroke(geo.cut_index, geo.points.size(), theme::dim(theme::lavender));
         }
-        g.setColour(theme::lavender);
-        g.strokePath(path, juce::PathStrokeType(2.0f));
     }
     const auto handle = [&](const std::array<double, 2>& p, ui::Handle h, const char* letter) {
         if (!ui::in_view(ui::view_of(s), p[0])) {
@@ -932,22 +941,35 @@ void ShapeComponent::paint_envelope(juce::Graphics& g, const ui::WaveStripLayout
         const int r = ui::shape::env_handle / 2;
         const juce::Rectangle<int> box(c[0] - r, c[1] - r, ui::shape::env_handle, ui::shape::env_handle);
         const bool active = drag_.handle == h;
+        // Past E (ADR 0134): drawn dim, still grabbed; the one held stays filled.
+        const auto ink = ui::past_e(geo, p) && !active ? theme::dim(theme::lavender) : theme::lavender;
         if (active) {
-            g.setColour(theme::lavender);
+            g.setColour(ink);
             g.fillRect(box);
         } else {
             g.setColour(theme::background);
             g.fillRect(box);
-            g.setColour(theme::lavender);
+            g.setColour(ink);
             g.drawRect(box, 1);
         }
-        text(g, letter, box, active ? theme::background : theme::lavender, 14.0f, juce::Justification::centred);
+        text(g, letter, box, active ? theme::background : ink, 14.0f, juce::Justification::centred);
         if (learning()) {
             paint_learn_tag(g, box, ui::shape_handle_action_name(h, engine::SoundSlot::a), true);
         }
     };
     // A last, on top: where handles meet (a short attack, no decay) a press
     // grabs A first.
+    // "CUT AT E" (ADR 0134): beside E's line at the level E cuts the curve,
+    // while cut and E is in view; under the handles (they are grabbed).
+    {
+        const juce::String label(ui::cut_tag_text.data(), ui::cut_tag_text.size());
+        if (const auto tag = ui::cut_tag_rect(strip.wave, ui::view_of(s), geo, text_width(label, 13.0f))) {
+            const auto r = to_juce(*tag);
+            g.setColour(theme::lavender);
+            g.fillRect(r);
+            text(g, label, r, theme::background, 13.0f, juce::Justification::centred);
+        }
+    }
     handle(geo.r, ui::Handle::release, "R");
     handle(geo.d, ui::Handle::decay, "D");
     handle(geo.a, ui::Handle::attack, "A");

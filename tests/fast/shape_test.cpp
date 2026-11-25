@@ -342,6 +342,120 @@ TEST_CASE("shape: the envelope on the wave follows 0055's curves; A, D, R handle
     CHECK(pun::ui::y_level(wave, -50.0) == 1.0);
 }
 
+TEST_CASE("shape: the envelope past E, loop off: cut at E, the handles past it, the CUT AT E tag (ADR 0134)",
+          "[ui][shape]")
+{
+    auto z = take_zone(); // 8 s
+    z.shape.mode = pun::engine::TimeMode::speed;
+    z.shape.speed = 1.0;
+    z.shape.start = 0;
+    z.shape.end = 288000; // E at 6 s, 2 s of the sound past it
+    z.amp.attack_seconds = 0.5;
+    z.amp.decay_seconds = 1.0;
+    z.amp.sustain_level = 0.5f;
+    z.amp.release_seconds = 2.0;
+    const auto a = pun::ui::shape_sound(z, SoundSlot::a);
+    REQUIRE(a.end == 288000);
+    const double E = 288000.0;
+
+    // The release ends at E: not cut.
+    const auto inside = pun::ui::envelope_geometry(z.amp, a);
+    CHECK_FALSE(inside.cut);
+    CHECK(inside.points.back()[0] == Approx(E));
+    const pun::ui::Rect wave{0, 100, 900, 108};
+    CHECK_FALSE(pun::ui::cut_tag_rect(wave, a.view, inside, 60).has_value());
+
+    // A release longer than what is left: the note off at the end of the
+    // decay (1.5 s), the release runs to 21.5 s; E cuts it.
+    z.amp.release_seconds = 20.0;
+    const auto rel = pun::ui::envelope_geometry(z.amp, a);
+    REQUIRE(rel.cut);
+    CHECK(rel.cut_at[0] == Approx(E));
+    CHECK(rel.cut_at[1] == Approx(0.5 * pun::engine::AmpEnvelope::curve(4.5 / 20.0)).margin(0.02));
+    REQUIRE(rel.cut_index < rel.points.size());
+    CHECK(rel.points[rel.cut_index] == rel.cut_at);
+    for (std::size_t k = 0; k < rel.points.size(); ++k) {
+        CHECK((k <= rel.cut_index ? rel.points[k][0] <= E : rel.points[k][0] > E));
+    }
+    CHECK(rel.points.size() == pun::ui::envelope_geometry(z.amp, [&] {
+                                   auto looped = a;
+                                   looped.loop_on = true;
+                                   return looped;
+                               }()).points.size() + 1);
+    CHECK_FALSE(pun::ui::past_e(rel, rel.a));
+    CHECK_FALSE(pun::ui::past_e(rel, rel.d));
+    CHECK_FALSE(pun::ui::past_e(rel, rel.r)); // the release starts at 1.5 s
+
+    // An attack past E: cut on its straight rise (6 / 10 of the way up), every
+    // handle past E.
+    z.amp.attack_seconds = 10.0;
+    const auto swell = pun::ui::envelope_geometry(z.amp, a);
+    REQUIRE(swell.cut);
+    CHECK(swell.cut_index == 1);
+    CHECK(swell.cut_at[1] == Approx(0.6));
+    CHECK(pun::ui::past_e(swell, swell.a));
+    CHECK(pun::ui::past_e(swell, swell.d));
+    CHECK(pun::ui::past_e(swell, swell.r));
+
+    // The tag: past E's line, centred on the cut's level, inside the wave.
+    const double ex = pun::ui::frame_x(wave, a.view, E);
+    const auto tag = pun::ui::cut_tag_rect(wave, a.view, swell, 60);
+    REQUIRE(tag.has_value());
+    CHECK(tag->w == 70);
+    CHECK(tag->h == pun::ui::shape::tag_h);
+    CHECK(tag->x == static_cast<int>(std::lround(ex)) + 4);
+    CHECK(tag->y + tag->h / 2 == Approx(pun::ui::level_y(wave, 0.6)).margin(1.0));
+    // E near the wave's right edge: the tag before the line.
+    const pun::ui::WaveView near_e{E - 380000.0, E + 2000.0};
+    const auto left = pun::ui::cut_tag_rect(wave, near_e, swell, 60);
+    REQUIRE(left.has_value());
+    CHECK(left->right() <= static_cast<int>(std::lround(pun::ui::frame_x(wave, near_e, E))) - 4);
+    // A cut at the top or the bottom stays inside the wave.
+    auto top = swell;
+    top.cut_at[1] = 1.0;
+    CHECK(pun::ui::cut_tag_rect(wave, a.view, top, 60)->y == wave.y);
+    top.cut_at[1] = 0.0;
+    CHECK(pun::ui::cut_tag_rect(wave, a.view, top, 60)->bottom() == wave.bottom());
+    // Zoomed with E out of view: no tag.
+    CHECK_FALSE(pun::ui::cut_tag_rect(wave, pun::ui::WaveView{0.0, 96000.0}, swell, 60).has_value());
+    CHECK_FALSE(pun::ui::cut_tag_rect(wave, pun::ui::WaveView{300000.0, 384000.0}, swell, 60).has_value());
+
+    // The loop on: drawn as before, not cut, no tag.
+    auto looped = a;
+    looped.loop_on = true;
+    const auto held = pun::ui::envelope_geometry(z.amp, looped);
+    CHECK_FALSE(held.cut);
+    CHECK_FALSE(pun::ui::past_e(held, held.a));
+    CHECK_FALSE(pun::ui::cut_tag_rect(wave, a.view, held, 60).has_value());
+
+    // The readout while dragging an envelope handle: " · CUT AT E" while cut.
+    z.amp.attack_seconds = 2.0;
+    const std::array<pun::ui::ShapeSound, 2> sounds{a, {}};
+    using pun::ui::Handle;
+    CHECK(pun::ui::shape_readout(z, sounds, {Handle::attack, SoundSlot::a}, false) ==
+          "ATTACK  2.000 S \xc2\xb7 CUT AT E");
+    CHECK(pun::ui::shape_readout(z, sounds, {Handle::release, SoundSlot::a}, false) ==
+          "RELEASE  20.000 S, SUSTAIN 0.50 \xc2\xb7 CUT AT E");
+    CHECK(pun::ui::shape_readout(z, sounds, {Handle::end, SoundSlot::a}, false).find("CUT AT E") == std::string::npos);
+    CHECK(pun::ui::shape_readout(z, sounds, {}, false).find("CUT AT E") == std::string::npos);
+    const std::array<pun::ui::ShapeSound, 2> held_sounds{looped, {}};
+    CHECK(pun::ui::shape_readout(z, held_sounds, {Handle::attack, SoundSlot::a}, false) == "ATTACK  2.000 S");
+    z.amp.attack_seconds = 0.5;
+    z.amp.release_seconds = 2.0;
+    CHECK(pun::ui::shape_readout(z, sounds, {Handle::attack, SoundSlot::a}, false) == "ATTACK  0.500 S");
+
+    // The demo states.
+    const auto cut = pun::ui::parse_shape_demo("cut");
+    REQUIRE(cut.has_value());
+    const auto demo = pun::ui::demo_shape_zone(*cut, rate);
+    const auto da = pun::ui::shape_sound(demo, SoundSlot::a);
+    const auto dg = pun::ui::envelope_geometry(demo.amp, da);
+    CHECK(dg.cut);
+    CHECK(pun::ui::past_e(dg, dg.d));
+    CHECK(pun::ui::in_view(pun::ui::fit_view(da), dg.d[0])); // drawn dim in the fitted view
+    CHECK(pun::ui::parse_shape_demo("cutdrag-zoom")->drag == Handle::decay);
+}
+
 TEST_CASE("shape: what a press grabs: S / E tabs, L tabs with the loop on, the envelope's handles", "[ui][shape]")
 {
     auto z = take_zone();
