@@ -5,21 +5,24 @@
 // view and the bottom row's RECENT SOUNDS, unit tested without a window; the
 // app's SoundInComponent and RecentSoundsComponent (app/src/ui) draw it.
 //
-// - SoundIn: per engine track, where its sound-in is: LISTENING, ARMED,
-//   NOTHING TO KEEP, TAKE LOST, LOADING, ANALYZING... (the checklist), then
-//   LOADED, then the SOUND block opens SHAPE by itself. Folded from the view
-//   state (take_armed, take results, key events) and from the app's loads.
-//   A load error is the red line until the next action.
+// - SoundIn: per engine track, where its sound-in is: LISTENING, RECORDING
+//   (REC), ARMED (a KEEP), NOTHING TO KEEP, TAKE LOST, LOADING, ANALYZING...
+//   (the checklist), then LOADED, then the SOUND block opens SHAPE by
+//   itself. Folded from the view state (take_recording, take_armed, take
+//   results, key events) and from the app's loads. A load error is the red
+//   line until the next action.
 // - layout_sound_in(): the block at any width (a 960 px column at 1280).
-// - The text the block shows: levels in dB, the STOP tile, the status line,
-//   the checklist, the root (C3 = 60, 0021).
+// - The text the block shows: levels in dB, the REC tile (elapsed and time
+//   left, ADR 0121), the KEEP 1 / 2 / 4 BARS tiles, the status line, the
+//   checklist, the root (C3 = 60, 0021).
 // - RecentList: RECENT SOUNDS' rows (newest first, no cap), then OPEN
 //   FILE...; scrolling by whole rows, a highlight for MIDI.
-// - Sound actions: the names MIDI learn binds (sound_stop, sound_take_4,
-//   recent_next...).
+// - Sound actions: the names MIDI learn binds (sound_rec, sound_keep_4,
+//   recent_next...); old mapping files' STOP actions are migrated.
 //
 // Message thread only.
 
+#include <pun/engine/input_mapping.hpp>
 #include <pun/engine/track.hpp>
 #include <pun/ui/frame_layout.hpp>
 #include <pun/ui/view_state.hpp>
@@ -42,13 +45,18 @@ inline constexpr int control_h = 44;        // the smallest pressable size
 inline constexpr int row_h = label_h + control_h;
 inline constexpr int source_w = 150;
 inline constexpr int monitor_w = 96;
-inline constexpr int take_w = 72;           // each of 1, 2, 4, 8 BARS
-inline constexpr int take_gap = 6;
 inline constexpr int load_w = 120;
 inline constexpr int level_min_w = 160;
-inline constexpr int reason_h = 20;         // a crossed-out length's reason
-inline constexpr int stop_min_h = 88;
-inline constexpr int stop_max_h = 240;
+inline constexpr int reason_h = 20;         // a crossed-out KEEP's reason
+// Issue #98 (ADR 0121): REC and the three KEEP tiles share the big row.
+inline constexpr int rec_min_h = 88;
+inline constexpr int rec_max_h = 240;
+inline constexpr int keep_min_w = 104;      // each of KEEP 1 / 2 / 4 BARS
+inline constexpr int keep_max_w = 180;
+inline constexpr int keep_gap = 8;
+inline constexpr std::array<std::uint32_t, 3> keep_bars{1, 2, 4};
+// REC's last seconds before the cap: the time left is marked.
+inline constexpr double near_cap_seconds = 5.0;
 inline constexpr int status_h = 30;
 inline constexpr int error_h = 28;
 // After the take: ANALYZING... shows at least this long (a 2 s sound is
@@ -63,13 +71,14 @@ inline constexpr double analyzing_timeout_ms = 15000.0;
 // Where a track's sound-in is
 
 enum class SoundInPhase : std::uint8_t {
-    listening,       // waiting for STOP or a load
-    armed,           // STOP armed: the countdown to the bar line
-    nothing_to_keep, // STOP on silence: nothing kept, still listening
+    listening,       // waiting for REC, a KEEP or a load
+    armed,           // a KEEP armed: the countdown to the bar line
+    nothing_to_keep, // a take of silence: nothing kept, still listening
     take_lost,       // the take could not be copied (the red line)
     loading,         // a RECENT SOUNDS pick, a file or a drop on its way
     analyzing,       // ANALYZING...: the checklist
     loaded,          // LOADED: SHAPE opens next, by itself
+    recording,       // REC running (issue #98): the next REC stops and keeps it
 };
 
 enum class LoadOrigin : std::uint8_t { take, recent, file };
@@ -81,7 +90,8 @@ struct LoadInfo {
     std::string format;       // files: "WAV", "AIFF", "FLAC"
     std::uint32_t bits = 0;   // files: the bit depth
     double seconds = 0.0;     // its length
-    double bars = 0.0;        // takes: their length in bars
+    double bars = 0.0;        // takes: their length in bars (0: a REC take, `seconds` long)
+    bool capped = false;      // a REC take the 30 s limit stopped
     bool converted = false;   // its rate was converted to the engine's
     double file_rate = 0.0;
 };
@@ -153,22 +163,47 @@ struct ChecklistStep {
 [[nodiscard]] std::string_view mark_text(StepMark mark) noexcept;
 [[nodiscard]] std::vector<ChecklistStep> checklist(const SoundInTrack& sound_in, const TrackView& track);
 
+// One KEEP N BARS tile (issue #98, ADR 0121).
+struct KeepTileText {
+    std::uint32_t bars = 4;
+    std::string label;         // "1 BAR", "2 BARS", "4 BARS"
+    bool fits = true;          // else crossed out, with its reason (it does nothing)
+    bool armed = false;        // this one is armed: 40% fill on the beat, ARMED, the squares
+    friend bool operator==(const KeepTileText&, const KeepTileText&) = default;
+};
+
 // What the block's lines say.
 struct SoundInText {
-    std::string stop_title;    // "STOP"
-    std::string stop_line;     // "KEEP LAST 4 BARS", "STOP AGAIN: KEEP NOW"
-    bool armed = false;        // the armed look (40% fill on the beat, ARMED, squares)
+    // REC (issue #98): a tap starts, a tap stops and keeps; free length.
+    bool recording = false;
+    std::string rec_title;     // "REC"
+    std::string rec_line;      // "TAP: START. AGAIN: KEEP IT", "TAP: STOP AND KEEP", "STOPS AT 30 S"
+    std::string rec_elapsed;   // recording: "7.4 S"
+    std::string rec_left;      // recording: "22.6 S LEFT"
+    float rec_fraction = 0.0f; // recording: elapsed / the 30 s cap
+    bool near_cap = false;     // recording, the last near_cap_seconds
+    // KEEP 1 / 2 / 4 BARS.
+    std::array<KeepTileText, 3> keep{};
+    std::string keep_reason;   // why a KEEP is crossed out, e.g. "4 BARS = 32.00 S > 30.00 S BUFFER"
+    bool armed = false;        // a KEEP armed (the countdown)
     int beats = 0;             // the countdown squares
     int beats_lit = 0;
-    std::string status;        // LISTENING ON IN 1-2..., ANALYZING..., LOADED...
+    std::string status;        // LISTENING ON IN 1-2..., RECORDING..., ANALYZING..., LOADED...
     bool status_lavender = false; // NO SIGNAL
     std::vector<ChecklistStep> steps; // while ANALYZING... / LOADED
     std::string error;         // the red line: empty for none
     friend bool operator==(const SoundInText&, const SoundInText&) = default;
 };
+// `rec_elapsed_s`: how long the track's REC take has run (take_rec_elapsed).
 [[nodiscard]] SoundInText sound_in_text(const SoundInTrack& sound_in, const TrackView& track,
                                         const TakeLengthView& lengths, int input_channels,
-                                        std::uint32_t beats_per_bar = 4);
+                                        std::uint32_t beats_per_bar = 4, double rec_elapsed_s = 0.0);
+// A REC take's elapsed seconds on `track` (0 when none runs): from its start
+// to the engine's latest sample time, at most the take limit.
+[[nodiscard]] double take_rec_elapsed(const ViewState& state, std::size_t track) noexcept;
+// "7.4 S", "22.6 S LEFT" (tenths, rounded down; the time left rounded up).
+[[nodiscard]] std::string rec_elapsed_text(double seconds);
+[[nodiscard]] std::string rec_left_text(double seconds);
 
 // ---------------------------------------------------------------------------
 // Layout (in the SOUND block's coordinates)
@@ -178,10 +213,10 @@ struct SoundInLayout {
     Rect source;        // the source tile (label line above)
     Rect monitor;
     Rect level;         // numbers and the flat bars
-    std::array<Rect, 4> take{}; // 1, 2, 4, 8 BARS
     Rect load;          // LOAD (RECENT SOUNDS in CONTEXT)
-    Rect reason;        // a crossed-out take length's reason
-    Rect stop;          // the big STOP tile
+    Rect rec;           // the big REC tile (issue #98)
+    std::array<Rect, 3> keep{}; // KEEP 1 / 2 / 4 BARS, right of REC, as tall
+    Rect reason;        // under the KEEP tiles: a crossed-out KEEP's reason
     Rect status;        // the state line, or the checklist
     Rect error;         // the red line
     Rect hint;          // what is left: DROP A FILE HERE...
@@ -265,8 +300,8 @@ private:
 // row's): everything the block offers.
 
 enum class SoundActionKind : std::uint8_t {
-    stop,        // STOP on the selected track (arm; armed: keep now)
-    take_length, // 1, 2, 4 or 8 bars (n)
+    rec,         // REC on the selected track (start; recording: stop and keep)
+    keep,        // KEEP n BARS (1, 2 or 4: arm; armed: keep now)
     source,      // the next source
     monitor,     // monitor on / off
     load,        // LOAD: RECENT SOUNDS in CONTEXT
@@ -277,15 +312,25 @@ enum class SoundActionKind : std::uint8_t {
 };
 
 struct SoundAction {
-    SoundActionKind kind = SoundActionKind::stop;
-    int n = 0; // bars, for take_length
+    SoundActionKind kind = SoundActionKind::rec;
+    int n = 0; // bars, for keep
     friend bool operator==(const SoundAction&, const SoundAction&) = default;
 };
 
-// "sound_stop", "sound_take_4", "sound_source", "sound_monitor",
-// "sound_load", "recent_prev", "recent_next", "recent_load", "recent_open_file".
+// "sound_rec", "sound_keep_1", "sound_keep_2", "sound_keep_4", "sound_source",
+// "sound_monitor", "sound_load", "recent_prev", "recent_next", "recent_load",
+// "recent_open_file". The STOP actions before issue #98 still parse:
+// "sound_stop" as KEEP 4 (STOP's default length), "sound_take_1/2/4" as
+// KEEP 1 / 2 / 4 (the length is the tile now); "sound_take_8" is gone.
 [[nodiscard]] std::string sound_action_name(const SoundAction& action);
 [[nodiscard]] std::optional<SoundAction> parse_sound_action(std::string_view name);
+
+// Issue #98: renames the STOP actions of a mapping made before ADR 0121 to
+// the actions that do the same now: sound_stop -> sound_keep_4,
+// sound_take_N -> sound_keep_N (sound_take_8's binding is dropped: there is
+// no 8 bars tile), shape_stop_into_b -> shape_keep_into_b_4. Returns how
+// many bindings changed (0: the mapping is as it was).
+std::size_t migrate_take_actions(engine::Mapping& mapping);
 
 // ---------------------------------------------------------------------------
 // Debug (--demo-sound-in=<phase>): the selected track as an empty track in a
@@ -296,8 +341,11 @@ struct SoundInDemo {
     bool failed = false; // listening, with a load error on the red line
     bool drop = false;   // listening, a file over the block (DROP TO LOAD)
     bool no_source = false; // an empty track with no source
+    bool near_cap = false;  // recording, in its last seconds (issue #98)
+    bool rec_kept = false;  // analyzing a REC take (issue #98)
 };
-// listening, armed, nothing, lost, loading, analyzing, loaded, failed, drop, nosource.
+// listening, recording, nearcap, armed (KEEP 2 armed), nothing, lost,
+// loading, analyzing, analyzingrec, loaded, failed, drop, nosource.
 [[nodiscard]] std::optional<SoundInDemo> parse_sound_in_demo(std::string_view name);
 void demo_sound_in_state(ViewState& state, const SoundInDemo& demo, double now_ms);
 void demo_sound_in(SoundIn& sound_in, std::size_t track, const SoundInDemo& demo, double now_ms);

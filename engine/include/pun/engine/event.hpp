@@ -48,6 +48,7 @@ enum class EventType : std::uint8_t {
     midi_fx_step,   // a MIDI effect (the arpeggiator) played a step, or stopped stepping (issue #55)
     scene_launch,   // a scene launch (or STOP ALL) is pending, took effect, or was cancelled; a scene stopped (issue #59)
     scene_position, // the playing scene started or crossed a bar line: where it is in its length x repeat (issue #60)
+    take_rec,       // a REC take started, or stopped (at a press or the cap) (issue #98)
 };
 
 struct VoiceCountEvent {
@@ -136,6 +137,18 @@ struct TakeArmEvent {
     std::uint32_t beats_left;
     std::uint32_t bars;
     bool armed;
+};
+
+// REC (issue #98, ADR 0121): a take from a press to a press. Posted by the
+// audio thread at the frame the take starts (recording true) and at the
+// frame it stops (recording false): the second press, or the cap (the take
+// limit, 30 s, after its start; `capped`). Its take event follows from the
+// copier, with bars 0.
+struct TakeRecEvent {
+    std::uint32_t track;
+    bool recording;
+    bool capped;       // stopped by the take limit, not by a press
+    std::uint8_t into; // 0 A, 1 B
 };
 
 enum class TakeResult : std::uint8_t {
@@ -417,6 +430,7 @@ struct Event {
         TrackLevelEvent track_level;
         BeatEvent beat;
         TakeArmEvent take_armed;
+        TakeRecEvent take_rec;
         TakeEvent take;
         VoicePositionEvent voice_position;
         ClipNoteEvent clip_note;
@@ -504,6 +518,14 @@ struct Event {
     {
         Event e{EventType::take_armed, sample_time, {}};
         e.payload.take_armed = TakeArmEvent{track, beats_left, bars, armed};
+        return e;
+    }
+
+    [[nodiscard]] static constexpr Event make_take_rec(std::uint32_t track, bool recording, bool capped,
+                                                       std::uint8_t into, std::int64_t sample_time = 0) noexcept
+    {
+        Event e{EventType::take_rec, sample_time, {}};
+        e.payload.take_rec = TakeRecEvent{track, recording, capped, into};
         return e;
     }
 

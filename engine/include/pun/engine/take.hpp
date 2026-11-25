@@ -23,6 +23,11 @@
 // default), so a take of the full 30 s stays readable for the margin after
 // its last frame is written.
 //
+// REC (issue #98, ADR 0121): a press starts a take at its frame, the next
+// press stops it at its frame (or the take limit does, 30 s after the
+// start); the audio thread only stamps the two frames, and the same copier
+// keeps exactly that range. KEEP N BARS is STOP with the length given.
+//
 // Take length vs. the 30 s: a length that does not fit at the current tempo
 // is refused with its reason (check_take_length). A chosen length that no
 // longer fits after a tempo change falls back to the longest one that fits
@@ -81,7 +86,7 @@ struct TakeInfo {
     bool taken = false;           // a take has been copied (or refused) on this track
     std::uint64_t id = 0;         // kept: its KeptTake::id (issue #15); else 0
     bool at_press = false;        // cut at a second press, not at the bar line
-    std::uint32_t bars = 0;       // the length kept (after any fallback)
+    std::uint32_t bars = 0;       // the length kept (after any fallback); 0: a REC take, free length (issue #98)
     std::int64_t start = 0;       // its range in engine sample time, before the latency shift
     std::int64_t end = 0;
     std::int64_t frames = 0;      // end - start

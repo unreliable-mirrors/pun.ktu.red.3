@@ -75,9 +75,15 @@ struct SetTempoCommand {
 // STOP pressed on a track (issue #14, ADR 0021). Not armed: arms, and the
 // take is kept at the next bar line. Armed: keeps the take at once, cut at
 // the sample this command is due.
+//
+// Issue #98 (ADR 0121): KEEP N BARS is the same press with `bars` set (1, 2,
+// 4 or 8; 0: the track's take length, as STOP); REC (`rec` true) starts a
+// take at the sample this command is due, and the next REC stops it there.
 struct StopTakeCommand {
     std::uint32_t track;
     std::uint8_t into; // the sound the take goes into: 0 A (STOP), 1 B (STOP INTO B, issue #17)
+    std::uint8_t bars; // KEEP N BARS: N; 0: the track's take length
+    bool rec;          // REC: start, or stop and keep (issue #98)
 };
 
 // The clip a track plays (issue #32): looping, in phase with the transport,
@@ -225,10 +231,19 @@ struct Command {
     }
 
     [[nodiscard]] static constexpr Command make_stop_take(std::uint32_t track, std::uint32_t sample_offset = 0,
-                                                          std::uint8_t into = 0) noexcept
+                                                          std::uint8_t into = 0, std::uint8_t bars = 0) noexcept
     {
         Command c{CommandType::stop_take, sample_offset, {}};
-        c.payload.stop_take = StopTakeCommand{track, into};
+        c.payload.stop_take = StopTakeCommand{track, into, bars, false};
+        return c;
+    }
+
+    // REC (issue #98): starts a take on the track, or stops and keeps it.
+    [[nodiscard]] static constexpr Command make_take_rec(std::uint32_t track, std::uint32_t sample_offset = 0,
+                                                         std::uint8_t into = 0) noexcept
+    {
+        Command c{CommandType::stop_take, sample_offset, {}};
+        c.payload.stop_take = StopTakeCommand{track, into, 0, true};
         return c;
     }
 

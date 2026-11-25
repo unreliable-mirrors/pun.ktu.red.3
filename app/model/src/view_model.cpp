@@ -323,6 +323,8 @@ std::uint32_t ViewModel::poll_take_length()
         v.fits[i] = check.fits;
         v.reasons[i] = check.reason();
     }
+    v.limit_seconds = engine_.take_limit_seconds();
+    v.sample_rate = engine_.sample_rate() > 0.0 ? engine_.sample_rate() : 48000.0;
     if (v == state_.take_length) {
         return dirty_none;
     }
@@ -337,6 +339,23 @@ bool ViewModel::press_stop(std::size_t track, engine::SoundSlot into)
     }
     return send_(
         engine::Command::make_stop_take(static_cast<std::uint32_t>(track), 0, static_cast<std::uint8_t>(into)));
+}
+
+bool ViewModel::press_keep(std::size_t track, std::uint32_t bars, engine::SoundSlot into)
+{
+    if (track >= max_tracks || track >= engine_.track_count() || !engine::is_take_length(bars)) {
+        return false;
+    }
+    return send_(engine::Command::make_stop_take(static_cast<std::uint32_t>(track), 0,
+                                                 static_cast<std::uint8_t>(into), static_cast<std::uint8_t>(bars)));
+}
+
+bool ViewModel::press_take_rec(std::size_t track, engine::SoundSlot into)
+{
+    if (track >= max_tracks || track >= engine_.track_count()) {
+        return false;
+    }
+    return send_(engine::Command::make_take_rec(static_cast<std::uint32_t>(track), 0, static_cast<std::uint8_t>(into)));
 }
 
 engine::TakeLengthCheck ViewModel::set_take_length(std::size_t track, std::uint32_t bars)

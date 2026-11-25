@@ -977,6 +977,30 @@ public:
         return push_command(
             Command::make_stop_take(static_cast<std::uint32_t>(track), 0, static_cast<std::uint8_t>(into)));
     }
+    // Issue #98 (ADR 0121). KEEP N BARS: STOP with its length given (1, 2, 4
+    // or 8; one that does not fit falls back as the take length does): arms,
+    // and keeps the last `bars` bars at the bar line; a second press while
+    // armed keeps at once (that press's length and sound).
+    [[nodiscard]] bool press_keep(std::size_t track, std::uint32_t bars, SoundSlot into = SoundSlot::a) noexcept
+    {
+        return push_command(Command::make_stop_take(static_cast<std::uint32_t>(track), 0,
+                                                    static_cast<std::uint8_t>(into),
+                                                    static_cast<std::uint8_t>(bars > 255 ? 255 : bars)));
+    }
+    // REC: the first press starts a take at the frame it is due; the next
+    // stops it there and keeps exactly what was played between (free length,
+    // into the sound of the first press). It stops by itself at the take
+    // limit (30 s) after its start, keeping what it has. Independent of STOP /
+    // KEEP: the track keeps listening, and a KEEP while REC runs works. A
+    // press due within take_rec_grace_seconds after the limit stopped a take
+    // was meant to stop it: it does nothing.
+    static constexpr double take_rec_grace_seconds = 0.5;
+    // (Not press_rec: that is ● REC into a clip, issue #36.)
+    [[nodiscard]] bool press_take_rec(std::size_t track, SoundSlot into = SoundSlot::a) noexcept
+    {
+        return push_command(
+            Command::make_take_rec(static_cast<std::uint32_t>(track), 0, static_cast<std::uint8_t>(into)));
+    }
     // Any thread but the audio thread. Chooses the take length (1, 2, 4 or 8
     // bars) at the current tempo. Refused (nothing changed; .fits false, with
     // its reason()) if it does not fit in the take limit, is not a take length,
@@ -1530,9 +1554,22 @@ private:
         bool armed = false;
         std::uint32_t beats_left = 0;
         std::uint8_t into = 0; // the sound of the last press
+        std::uint32_t bars = 0; // KEEP N BARS (issue #98): the last press's N; 0: the track's take length
+        // REC (issue #98): a take from rec_start, on the buffer it started on.
+        bool recording = false;
+        std::uint8_t rec_into = 0;
+        std::int64_t rec_start = 0;
+        const ListenBuffer* rec_buffer = nullptr; // compared, never dereferenced
+        // Where the take limit last stopped a REC take: a press just after it
+        // was meant to stop that take, and does nothing (take_rec_grace_seconds).
+        std::int64_t rec_capped_at = INT64_MIN / 2;
     };
     // Audio thread.
-    void stop_pressed(std::uint32_t track, std::uint8_t into, std::int64_t now) noexcept;
+    void stop_pressed(std::uint32_t track, std::uint8_t into, std::uint8_t bars, std::int64_t now) noexcept;
+    void take_rec_pressed(std::uint32_t track, std::uint8_t into, std::int64_t now) noexcept;
+    void end_take_rec(std::size_t track, std::int64_t end, bool capped) noexcept;
+    void take_rec_cap(std::int64_t block_end) noexcept;
+    [[nodiscard]] const ListenBuffer* listen_buffer_now(std::size_t track) const noexcept;
     void keep_take(std::size_t track, std::int64_t end, const GridState& grid, bool at_press) noexcept;
     void take_beat(const GridState& grid, std::int64_t at) noexcept;
     [[nodiscard]] std::int64_t bar_span(std::uint32_t bars, double frames_per_bar) const noexcept;
@@ -1741,6 +1778,7 @@ private:
     bool take_copier_background_;
     std::vector<TakeArm> take_arms_;    // one per track, sized at construction
     std::uint32_t armed_count_ = 0;
+    std::uint32_t take_recording_ = 0;  // tracks with a REC take running (issue #98)
     static constexpr std::size_t bar_history = take_lengths.back() + 1;
     std::array<std::int64_t, bar_history> bar_lines_{};
     std::uint64_t bar_line_count_ = 0;  // bar lines recorded since prepare()

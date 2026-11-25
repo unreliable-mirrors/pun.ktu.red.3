@@ -10,13 +10,13 @@
 //   ROOT), direction (FWD / REV / P-P, struck "P-P NEEDS LOOP" without the
 //   loop), the loop (on, X-Fade), the amp envelope (A, D, S, R), the tape
 //   (on, Length, Rewind, RESTART / RESUME, tape left per note), the filter
-//   (type, Cutoff, Reso, Env) and A/B (Balance, B offset, STOP INTO B, LOAD
-//   INTO B).
+//   (type, Cutoff, Reso, Env) and A/B (Balance, B offset, REC B, KEEP B 1 /
+//   2 / 4, LOAD INTO B; issue #98 replaced STOP INTO B).
 // - shape_ctl_states(): what each control shows for a zone and the keys of
 //   its sounds; set_shape_*(): the zone with one control changed (what the
 //   app publishes through ViewModel::publish_zone). ROOT goes to the
-//   engine's root by hand (ViewModel::nudge_root...), STOP INTO B and LOAD
-//   INTO B to the take and the loader: the app does those.
+//   engine's root by hand (ViewModel::nudge_root...), REC / KEEP into B and
+//   LOAD INTO B to the take and the loader: the app does those.
 // - layout_shape_controls(): sections flowing into rows of 44 px targets
 //   (label line + 44 px); pages with a page button when the rows needed do
 //   not fit (1280 with A/B: one row).
@@ -69,7 +69,10 @@ enum class ShapeCtl : std::uint8_t {
     filter_env,
     balance,      // slider: A/B
     b_offset,     // tile: semitones
-    stop_into_b,  // tap
+    rec_into_b,   // tap: REC into B (issue #98: a tap starts, a tap stops and keeps)
+    keep_into_b_1, // tap: KEEP 1 BAR into B (arms; armed: keeps now)
+    keep_into_b_2,
+    keep_into_b_4,
     load_into_b,  // tap
     count
 };
@@ -100,6 +103,13 @@ struct ShapeCtlContext {
     double tempo_bpm = 120.0;                        // the song's, now: a duration in BARS is set at it
     std::uint32_t beats_per_bar = 4;
     bool fine = false;                               // SHIFT: BARS in halves
+    // Issue #98: the track's takes, for REC / KEEP into B. A REC take running
+    // (into either sound: the tile stops it) and its seconds; the KEEP armed
+    // (its bars, 0: none); which KEEP lengths fit the 30 s at the tempo.
+    bool recording = false;
+    double rec_seconds = 0.0;
+    std::uint32_t keep_armed_bars = 0;
+    std::array<bool, 3> keep_fits{true, true, true};
 };
 
 // What one control shows.

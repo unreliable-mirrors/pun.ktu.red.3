@@ -265,8 +265,9 @@ void Engine::prepare(double sample_rate, std::uint32_t max_block_size)
     next_voice_positions_ = 0;
     posted_positions_ = 0;
     keys_not_cached_ = 0;
-    take_arms_.assign(take_arms_.size(), TakeArm{});
+    take_arms_.assign(take_arms_.size(), TakeArm{}); // a REC take running is dropped: its buffer goes
     armed_count_ = 0;
+    take_recording_ = 0;
     for (std::size_t t = 0; t < rec_arms_.size(); ++t) { // issue #36: a pass ends here (not on the audio thread)
         if (rec_arms_[t].phase != RecPhase::idle) {
             const bool started = rec_arms_[t].phase != RecPhase::armed;
@@ -1441,6 +1442,9 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
             std::fill_n(out, frames, 0.0f);
         }
     }
+    if (take_recording_ > 0) {
+        take_rec_cap(sample_time_ + frames); // issue #98: a REC take stops at the take limit
+    }
     sample_time_ += frames;
 }
 
@@ -1765,6 +1769,11 @@ void Engine::clear_track_now(std::size_t track, std::int64_t now) noexcept
         take_arms_[track].armed = false;
         --armed_count_;
         post(Event::make_take_armed(static_cast<std::uint32_t>(track), false, 0, 0, now));
+    }
+    if (track < take_arms_.size() && take_arms_[track].recording) { // issue #98: a REC take ends, nothing kept
+        take_arms_[track].recording = false;
+        --take_recording_;
+        post(Event::make_take_rec(static_cast<std::uint32_t>(track), false, false, take_arms_[track].rec_into, now));
     }
 }
 
@@ -2242,7 +2251,12 @@ void Engine::apply(const Command& command, std::int64_t now) noexcept
         }
         break;
     case CommandType::stop_take:
-        stop_pressed(command.payload.stop_take.track, command.payload.stop_take.into, now);
+        if (command.payload.stop_take.rec) {
+            take_rec_pressed(command.payload.stop_take.track, command.payload.stop_take.into, now); // issue #98
+        } else {
+            stop_pressed(command.payload.stop_take.track, command.payload.stop_take.into,
+                         command.payload.stop_take.bars, now);
+        }
         break;
     case CommandType::rec:
         rec_pressed(command.payload.rec.track, now);

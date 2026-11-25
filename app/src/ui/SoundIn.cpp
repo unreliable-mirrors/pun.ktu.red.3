@@ -186,11 +186,11 @@ SoundInComponent::SoundInComponent(ui::ViewModel& model) : model_(model), colour
     };
     source_ = make(source, 0);
     monitor_ = make(monitor, 0);
-    for (int i = 0; i < 4; ++i) {
-        takes_[static_cast<std::size_t>(i)] = make(take, i);
+    for (int i = 0; i < 3; ++i) {
+        keeps_[static_cast<std::size_t>(i)] = make(keep, i);
     }
     load_ = make(load, 0);
-    stop_ = make(stop, 0);
+    rec_ = make(rec, 0);
     shape_ = std::make_unique<ShapeComponent>(model_);
     addChildComponent(*shape_);
 }
@@ -202,11 +202,11 @@ OwnedTile& SoundInComponent::part(Part p, int index) noexcept
     switch (p) {
     case source: return *source_;
     case monitor: return *monitor_;
-    case take: return *takes_[static_cast<std::size_t>(std::clamp(index, 0, 3))];
+    case keep: return *keeps_[static_cast<std::size_t>(std::clamp(index, 0, 2))];
     case load: return *load_;
-    case stop: break;
+    case rec: break;
     }
-    return *stop_;
+    return *rec_;
 }
 
 void SoundInComponent::set_mapping(const engine::Mapping* mapping)
@@ -272,12 +272,12 @@ std::string SoundInComponent::action_of(const OwnedTile& tile) const
     switch (tile.kind()) {
     case source: return ui::sound_action_name({ui::SoundActionKind::source});
     case monitor: return ui::sound_action_name({ui::SoundActionKind::monitor});
-    case take:
+    case keep:
         return ui::sound_action_name(
-            {ui::SoundActionKind::take_length,
-             static_cast<int>(engine::take_lengths[static_cast<std::size_t>(tile.index())])});
+            {ui::SoundActionKind::keep,
+             static_cast<int>(ui::sound_in::keep_bars[static_cast<std::size_t>(tile.index())])});
     case load: return ui::sound_action_name({ui::SoundActionKind::load});
-    default: return ui::sound_action_name({ui::SoundActionKind::stop});
+    default: return ui::sound_action_name({ui::SoundActionKind::rec});
     }
 }
 
@@ -295,16 +295,11 @@ void SoundInComponent::apply_layout()
     };
     place(*source_, layout_.source);
     place(*monitor_, layout_.monitor);
-    for (std::size_t i = 0; i < takes_.size(); ++i) {
-        // The four share one label ("Take Length", painted by the block): each
-        // tile is its 44 px control only.
-        auto r = layout_.take[i];
-        r.y += ui::sound_in::label_h;
-        r.h -= ui::sound_in::label_h;
-        place(*takes_[i], r);
+    for (std::size_t i = 0; i < keeps_.size(); ++i) {
+        place(*keeps_[i], layout_.keep[i]);
     }
     place(*load_, layout_.load);
-    place(*stop_, layout_.stop);
+    place(*rec_, layout_.rec);
     shape_->setBounds(getLocalBounds());
     shape_->setVisible(!showing_sound_in_);
     refresh();
@@ -346,16 +341,19 @@ juce::String SoundInComponent::look_of(const OwnedTile& tile) const
         k << str(ui::source_text(t.source)) << b(ui::source_lost(t.source, s.input_channels));
         break;
     case monitor: k << b(t.monitor) << static_cast<int>(t.source.kind); break;
-    case take: {
-        const auto i = static_cast<std::size_t>(tile.index());
-        k << b(s.take_length.fits[i]) << static_cast<int>(s.take_length.chosen) << "/"
-          << static_cast<int>(s.take_length.effective);
+    case keep: {
+        const auto& kt = text_.keep[static_cast<std::size_t>(std::clamp(tile.index(), 0, 2))];
+        k << b(kt.fits) << b(kt.armed) << b(t.source.live());
+        if (kt.armed) {
+            k << b(blink_on()) << text_.beats << "/" << text_.beats_lit;
+        }
         break;
     }
     case load: break;
     default:
-        k << str(text_.stop_line) << b(text_.armed) << b(text_.armed && blink_on()) << text_.beats << "/"
-          << text_.beats_lit << b(t.source.live()) << colour_.toString();
+        k << b(text_.recording) << str(text_.rec_line) << str(text_.rec_elapsed) << str(text_.rec_left)
+          << b(text_.near_cap) << juce::roundToInt(text_.rec_fraction * 400.0f) << b(t.source.live())
+          << colour_.toString();
         break;
     }
     return k;
@@ -365,10 +363,11 @@ void SoundInComponent::refresh()
 {
     const auto& s = model_.state();
     const auto& t = track_view();
-    text_ = ui::sound_in_text(sound_in_.track(track()), t, s.take_length, s.input_channels, s.transport.beats_per_bar);
+    text_ = ui::sound_in_text(sound_in_.track(track()), t, s.take_length, s.input_channels, s.transport.beats_per_bar,
+                              ui::take_rec_elapsed(s, track()));
     if (showing_sound_in_) {
-        for (auto* tile : {source_.get(), monitor_.get(), load_.get(), stop_.get(), takes_[0].get(), takes_[1].get(),
-                           takes_[2].get(), takes_[3].get()}) {
+        for (auto* tile :
+             {source_.get(), monitor_.get(), load_.get(), rec_.get(), keeps_[0].get(), keeps_[1].get(), keeps_[2].get()}) {
             tile->set_look(look_of(*tile));
         }
     }
@@ -396,10 +395,7 @@ void SoundInComponent::refresh()
     for (const auto& step : text_.steps) {
         lines << static_cast<int>(step.mark) << str(step.text) << ";";
     }
-    for (std::size_t i = 0; i < 4; ++i) {
-        lines << b(s.take_length.fits[i]) << str(s.take_length.reasons[i]);
-    }
-    lines << static_cast<int>(s.take_length.chosen) << static_cast<int>(s.take_length.effective);
+    lines << str(text_.keep_reason);
     if (lines != lines_key_) {
         lines_key_ = lines;
         repaint(to_juce(layout_.reason));
@@ -418,10 +414,14 @@ void SoundInComponent::perform(const ui::SoundAction& action, bool is_pressed)
     const auto& s = model_.state();
     sound_in_.action(e); // the red line and NOTHING TO KEEP clear at the next action
     switch (action.kind) {
-    case ui::SoundActionKind::stop: (void)model_.press_stop(e); break;
-    case ui::SoundActionKind::take_length:
+    case ui::SoundActionKind::rec: (void)model_.press_take_rec(e); break; // issue #98
+    case ui::SoundActionKind::keep:
         // A length that does not fit does nothing (0021): it is crossed out.
-        (void)model_.set_take_length(e, static_cast<std::uint32_t>(action.n));
+        for (std::size_t i = 0; i < ui::sound_in::keep_bars.size(); ++i) {
+            if (static_cast<int>(ui::sound_in::keep_bars[i]) == action.n && s.take_length.fits[i]) {
+                (void)model_.press_keep(e, ui::sound_in::keep_bars[i]);
+            }
+        }
         break;
     case ui::SoundActionKind::source:
         (void)model_.set_track_source(e, ui::next_source(t.source, s.input_channels));
@@ -454,13 +454,13 @@ void SoundInComponent::pressed(const OwnedTile& tile)
     switch (tile.kind()) {
     case source: perform({ui::SoundActionKind::source}, true); break;
     case monitor: perform({ui::SoundActionKind::monitor}, true); break;
-    case take:
-        perform({ui::SoundActionKind::take_length,
-                 static_cast<int>(engine::take_lengths[static_cast<std::size_t>(tile.index())])},
+    case keep:
+        perform({ui::SoundActionKind::keep,
+                 static_cast<int>(ui::sound_in::keep_bars[static_cast<std::size_t>(tile.index())])},
                 true);
         break;
     case load: perform({ui::SoundActionKind::load}, true); break;
-    default: perform({ui::SoundActionKind::stop}, true); break;
+    default: perform({ui::SoundActionKind::rec}, true); break;
     }
 }
 
@@ -522,25 +522,10 @@ void SoundInComponent::paint_level(juce::Graphics& g, juce::Rectangle<int> r) co
 
 void SoundInComponent::paint_lines(juce::Graphics& g) const
 {
-    const auto& s = model_.state();
-    // "Take Length" over the four tiles.
-    const auto first = to_juce(layout_.take[0]);
-    text(g, "Take Length", {first.getX(), first.getY(), layout_.take[3].right() - first.getX(), Control::label_height},
-         theme::dim(theme::green), 13.0f);
-
-    // The reason a length is crossed out (0021): printed, dimmed.
-    juce::String reason;
-    for (std::size_t i = 0; i < 4; ++i) {
-        if (!s.take_length.fits[i]) {
-            reason = str(s.take_length.reasons[i]);
-        }
-    }
-    if (s.take_length.chosen != s.take_length.effective) {
-        reason = juce::String(static_cast<int>(s.take_length.chosen)) + " BARS CHOSEN, " +
-                 juce::String(static_cast<int>(s.take_length.effective)) + " KEPT AT THIS TEMPO";
-    }
-    if (reason.isNotEmpty()) {
-        text(g, reason, to_juce(layout_.reason), theme::dim(theme::lavender), 12.0f, juce::Justification::centredRight);
+    // The reason a KEEP is crossed out (0021): printed, dimmed, under the KEEPs.
+    if (!text_.keep_reason.empty()) {
+        text(g, str(text_.keep_reason), to_juce(layout_.reason), theme::dim(theme::lavender), 12.0f,
+             juce::Justification::centredRight);
     }
 
     // The state line, or ANALYZING... / LOADED with the checklist.
@@ -587,36 +572,95 @@ void SoundInComponent::paint_part(juce::Graphics& g, const OwnedTile& tile) cons
     g.fillRect(r);
     const bool learn = learning();
 
-    if (tile.kind() == stop) {
-        // The big STOP (0021): KEEP LAST N BARS; armed, 40% fill on the
-        // beat (hard on / off), ARMED and the squares steady.
-        const bool live = t.source.live();
+    // Two sizes only in the big row: each size is its own set of cached glyphs.
+    const bool big = r.getHeight() >= 160;
+    const float title = big ? 56.0f : 40.0f;
+    const float line = big ? 20.0f : 16.0f;
+    const bool live = t.source.live();
+
+    if (tile.kind() == rec) {
+        // The big REC (issue #98, ADR 0121): a tap starts, a tap stops and
+        // keeps. Recording, the tile fills (inverted) with the elapsed time,
+        // the time left and a bar to the 30 s cap; its last seconds box the
+        // time left in lavender (red stays alarm-only, 0052).
         const juce::Colour c = live ? theme::green : theme::dim(theme::green);
-        if (text_.armed && blink_on()) {
+        const bool on = text_.recording;
+        if (on) {
+            g.setColour(theme::green);
+            g.fillRect(r);
+        } else {
+            g.setColour(c);
+            g.drawRect(r, 2);
+        }
+        const juce::Colour ink = on ? theme::background : c;
+        auto in = r.reduced(18, 10);
+        // The progress bar to the cap, along the bottom.
+        if (on) {
+            auto bar = in.removeFromBottom(big ? 14 : 10);
+            g.setColour(ink);
+            g.drawRect(bar, 1);
+            g.fillRect(bar.reduced(2).withWidth(
+                juce::roundToInt(text_.rec_fraction * static_cast<float>(bar.getWidth() - 4))));
+            in.removeFromBottom(6);
+        }
+        const int dot = juce::roundToInt(title * 0.72f);
+        g.setColour(ink);
+        g.fillEllipse(in.removeFromLeft(dot).withSizeKeepingCentre(dot, dot).toFloat());
+        in.removeFromLeft(18);
+        auto top = in.removeFromTop(in.getHeight() / 2 + juce::roundToInt(title * 0.2f));
+        if (on) {
+            // The elapsed time big on the right, the time left under it.
+            auto right = top.removeFromRight(std::min(top.getWidth() * 3 / 5, 420));
+            text(g, str(text_.rec_elapsed), right, ink, title, juce::Justification::bottomRight);
+            const juce::String left = str(text_.rec_left);
+            const int left_w = std::min(in.getWidth() / 2, text_width(left, line) + 24);
+            auto left_line = in.withTrimmedTop(4).removeFromRight(left_w);
+            if (text_.near_cap) {
+                const int w = std::min(left_line.getWidth(), text_width(left, line) + 16);
+                const auto box = left_line.removeFromRight(w).withHeight(juce::roundToInt(line) + 10);
+                g.setColour(theme::lavender);
+                g.fillRect(box);
+                text(g, left, box, theme::background, line, juce::Justification::centred);
+            } else {
+                text(g, left, left_line, ink, line, juce::Justification::topRight);
+            }
+            in.removeFromRight(left_w);
+        }
+        text(g, str(text_.rec_title), top, ink, title, juce::Justification::bottomLeft);
+        text(g, str(text_.rec_line), in.withTrimmedTop(4), ink, line, juce::Justification::topLeft);
+        if (learn) {
+            paint_learn(g, r, action_of(tile));
+        }
+        return;
+    }
+
+    if (tile.kind() == keep) {
+        // KEEP N BARS (0021's STOP, issue #98): armed, 40% fill on the beat
+        // (hard on / off), ARMED and the squares steady; a length that does
+        // not fit the 30 s is crossed out (dotted, a diagonal) and does nothing.
+        const auto& kt = text_.keep[static_cast<std::size_t>(std::clamp(tile.index(), 0, 2))];
+        const juce::Colour c = live && kt.fits ? theme::green : theme::dim(theme::green);
+        if (kt.armed && blink_on()) {
             g.setColour(theme::green.withAlpha(0.4f));
             g.fillRect(r);
         }
         g.setColour(c);
-        g.drawRect(r, text_.armed ? 3 : 2);
-        auto in = r.reduced(18, 10);
-        // Two sizes only: each size is its own set of cached glyphs.
-        const bool big = r.getHeight() >= 160;
-        const float title = big ? 56.0f : 40.0f;
-        const int sq = juce::roundToInt(title * 0.72f);
-        g.setColour(c);
-        g.fillRect(in.removeFromLeft(sq).withSizeKeepingCentre(sq, sq));
-        in.removeFromLeft(18);
-        auto top = in.removeFromTop(in.getHeight() / 2 + juce::roundToInt(title * 0.2f));
-        if (text_.armed) {
-            // ARMED and the beat squares, steady, on the right.
-            auto right = top.removeFromRight(std::min(top.getWidth() / 2, 260));
-            const int bsq = juce::roundToInt(big ? 18.0f : 14.0f);
-            auto squares = right.removeFromBottom(bsq + 6);
-            text(g, "ARMED", right, theme::green, big ? 24.0f : 18.0f, juce::Justification::bottomRight);
-            const int total = text_.beats * (bsq + 6);
-            auto row = squares.removeFromRight(total);
+        if (kt.fits) {
+            g.drawRect(r, kt.armed ? 3 : 2);
+        } else {
+            pattern_rect(g, r.toFloat().reduced(0.5f), 1.5f, 3.0f, 1.0f);
+        }
+        auto in = r.reduced(8, 8);
+        const float small = big ? 16.0f : 13.0f;
+        text(g, kt.armed ? juce::String("ARMED") : juce::String("KEEP"), in.removeFromTop(juce::roundToInt(small) + 6),
+             c, small, juce::Justification::centredLeft);
+        auto bottom = in.removeFromBottom(juce::roundToInt(small) + 6);
+        if (kt.armed) {
+            const int bsq = big ? 14 : 10;
+            const int total = text_.beats * (bsq + 4);
+            auto row = bottom.withSizeKeepingCentre(std::min(bottom.getWidth(), total), bsq);
             for (int i = 0; i < text_.beats; ++i) {
-                const auto q = row.removeFromLeft(bsq + 6).withSizeKeepingCentre(bsq, bsq);
+                const auto q = row.removeFromLeft(bsq + 4).withSizeKeepingCentre(bsq, bsq);
                 g.setColour(theme::green);
                 if (i < text_.beats_lit) {
                     g.fillRect(q);
@@ -624,19 +668,23 @@ void SoundInComponent::paint_part(juce::Graphics& g, const OwnedTile& tile) cons
                     g.drawRect(q, 1);
                 }
             }
+        } else {
+            text(g, kt.bars == 1 ? "BAR" : "BARS", bottom, c, small, juce::Justification::centredLeft);
         }
-        text(g, str(text_.stop_title), top, c, title, juce::Justification::bottomLeft);
-        text(g, live ? str(text_.stop_line) : juce::String("NO SOURCE: STOP KEEPS NOTHING"), in.withTrimmedTop(4), c,
-             big ? 20.0f : 16.0f, juce::Justification::topLeft);
+        text(g, juce::String(static_cast<int>(kt.bars)), in, c, title, juce::Justification::centredLeft);
+        if (!kt.fits) {
+            g.setColour(c); // crossed out (0021), never hidden
+            g.drawLine(static_cast<float>(r.getX() + 6), static_cast<float>(r.getBottom() - 6),
+                       static_cast<float>(r.getRight() - 6), static_cast<float>(r.getY() + 6), 1.5f);
+        }
         if (learn) {
             paint_learn(g, r, action_of(tile));
         }
         return;
     }
 
-    // The small parts: a label line, then the 44 px control (a take tile is
-    // its control only).
-    auto label = tile.kind() == take ? juce::Rectangle<int>() : r.removeFromTop(ui::sound_in::label_h);
+    // The small parts: a label line, then the 44 px control.
+    auto label = r.removeFromTop(ui::sound_in::label_h);
     auto box = r;
     switch (tile.kind()) {
     case source: {
@@ -676,39 +724,6 @@ void SoundInComponent::paint_part(juce::Graphics& g, const OwnedTile& tile) cons
                                : t.monitor                                  ? "ON"
                                                                             : "OFF";
         text(g, v, in, c, 18.0f);
-        break;
-    }
-    case take: {
-        const auto i = static_cast<std::size_t>(tile.index());
-        const auto bars = engine::take_lengths[i];
-        const bool fits = s.take_length.fits[i];
-        const bool effective = s.take_length.effective == bars;
-        const bool chosen = s.take_length.chosen == bars;
-        const juce::Colour c = fits ? theme::green : theme::dim(theme::green);
-        if (effective) {
-            g.setColour(theme::green);
-            g.fillRect(box);
-        } else if (chosen) {
-            g.setColour(theme::green); // chosen, but it does not fit now: it comes back when the tempo allows
-            pattern_rect(g, box.toFloat().reduced(1.0f), 4.0f, 3.0f, 2.0f);
-        } else if (fits) {
-            g.setColour(theme::dim(theme::green));
-            g.drawRect(box, 1);
-        } else {
-            g.setColour(c);
-            pattern_rect(g, box.toFloat().reduced(0.5f), 1.5f, 3.0f, 1.0f);
-        }
-        const juce::Colour ink = effective ? theme::background : c;
-        auto in = box.reduced(6, 2);
-        text(g, juce::String(static_cast<int>(bars)), in.removeFromLeft(in.getWidth() / 2), ink, 24.0f,
-             juce::Justification::centred);
-        text(g, bars == 1 ? "BAR" : "BARS", in, ink, 11.0f);
-        if (!fits) {
-            // Crossed out (0021), never hidden.
-            g.setColour(c);
-            g.drawLine(static_cast<float>(box.getX() + 4), static_cast<float>(box.getBottom() - 4),
-                       static_cast<float>(box.getRight() - 4), static_cast<float>(box.getY() + 4), 1.5f);
-        }
         break;
     }
     case load: {
@@ -941,7 +956,7 @@ void RecentSoundsComponent::paint(juce::Graphics& g)
     auto h = to_juce(layout_.header);
     const juce::String title = "RECENT SOUNDS (" + juce::String(static_cast<int>(list_.rows().size())) + ")";
     text(g, title, h.removeFromLeft(text_width(title, 16.0f) + 16), theme::green, 16.0f);
-    const juce::String sub = list_.rows().empty() ? "NONE KEPT YET: STOP KEEPS ONE, OR OPEN FILE..."
+    const juce::String sub = list_.rows().empty() ? "NONE KEPT YET: REC OR KEEP MAKES ONE, OR OPEN FILE..."
                                                   : "NEWEST FIRST, ALL SESSIONS: A TAP LOADS IT";
     text(g, sub, h.removeFromLeft(std::min(h.getWidth(), text_width(sub, 12.0f) + 16)), theme::dim(theme::lavender),
          12.0f);

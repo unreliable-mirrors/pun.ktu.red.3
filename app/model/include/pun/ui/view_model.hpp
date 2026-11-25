@@ -99,6 +99,11 @@ public:
     // in state().take_length at once. False / refused for a track out of
     // range.
     bool press_stop(std::size_t track, engine::SoundSlot into = engine::SoundSlot::a); // B: STOP INTO B (#83)
+    // Issue #98 (ADR 0121): KEEP N BARS (1, 2 or 4; arms, a second press
+    // keeps at once) and REC (starts a take; the next press stops and keeps
+    // it), through the sink. False for a track out of range or another N.
+    bool press_keep(std::size_t track, std::uint32_t bars, engine::SoundSlot into = engine::SoundSlot::a);
+    bool press_take_rec(std::size_t track, engine::SoundSlot into = engine::SoundSlot::a);
     engine::TakeLengthCheck set_take_length(std::size_t track, std::uint32_t bars);
     // A loaded sound (RECENT SOUNDS, a file): `snapshot` becomes the track's
     // instrument (Engine::publish, on this thread: the control thread), and

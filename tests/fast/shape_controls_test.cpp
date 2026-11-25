@@ -5,7 +5,7 @@
 // halves; P-P struck without the loop; the loop on the last bar; envelope,
 // tape, filter, A/B), the header's root (the zone's, not a default), tape
 // left, MIDI learn names and value actions; and end to end with an engine:
-// the keys polled, ROOT - / + and Fine by hand, STOP INTO B, an edit
+// the keys polled, ROOT - / + and Fine by hand, REC / KEEP into B, an edit
 // published.
 
 #include <pun/engine/engine.hpp>
@@ -164,7 +164,8 @@ TEST_CASE("shape controls: the test tone (no source) shows its own root, given; 
     CHECK(at(s, ShapeCtl::set_root).reason == "GIVEN");
     CHECK(at(s, ShapeCtl::sound).reason == "NO B");
     CHECK(at(s, ShapeCtl::balance).reason == "NO B");
-    CHECK(at(s, ShapeCtl::stop_into_b).reason.empty());
+    CHECK(at(s, ShapeCtl::rec_into_b).reason.empty());
+    CHECK(at(s, ShapeCtl::keep_into_b_4).reason.empty());
     CHECK(at(s, ShapeCtl::direction).struck.empty());
     // A fine tune shows as the sound's cents above the root.
     SamplerZone tuned = z;
@@ -396,7 +397,7 @@ TEST_CASE("shape controls: MIDI learn names, value actions for knobs and handles
     CHECK_FALSE(pun::ui::parse_shape_demo("a-px"));
 }
 
-TEST_CASE("shape controls: end to end, the keys polled; ROOT by hand, Fine, SET ROOT, STOP INTO B", "[ui][shape]")
+TEST_CASE("shape controls: end to end, the keys polled; ROOT by hand, Fine, SET ROOT, REC / KEEP into B", "[ui][shape]")
 {
     EngineConfig config;
     config.sound_shaper.background = false;
@@ -460,11 +461,35 @@ TEST_CASE("shape controls: end to end, the keys polled; ROOT by hand, Fine, SET 
     CHECK_FALSE(model.shape().keys[0].armed);
     CHECK(model.shape().keys[0].note == 64);
 
-    // STOP INTO B: a stop_take command into B.
+    // REC / KEEP into B (issue #98): take commands into B.
     sent.clear();
-    REQUIRE(model.press_stop(0, SoundSlot::b));
-    REQUIRE(sent.size() == 1);
+    REQUIRE(model.press_take_rec(0, SoundSlot::b));
+    REQUIRE(model.press_keep(0, 2, SoundSlot::b));
+    REQUIRE(sent.size() == 2);
     CHECK(sent[0].type == pun::engine::CommandType::stop_take);
+    CHECK(sent[0].payload.stop_take.rec);
+    CHECK(sent[0].payload.stop_take.into == 1);
+    CHECK(sent[1].payload.stop_take.bars == 2);
+    CHECK(sent[1].payload.stop_take.into == 1);
+
+    // Their tiles: REC B shows the take running and its seconds; the KEEP
+    // armed is lit; a KEEP that doesn't fit is unavailable (crossed out).
+    pun::ui::ShapeCtlContext ctx;
+    ctx.recording = true;
+    ctx.rec_seconds = 4.27;
+    ctx.keep_armed_bars = 2;
+    ctx.keep_fits = {true, true, false};
+    const auto st = pun::ui::shape_ctl_states(model.shape().zone, model.shape().keys, ctx);
+    CHECK(at(st, ShapeCtl::rec_into_b).active);
+    CHECK(at(st, ShapeCtl::rec_into_b).text == "STOP 4.2");
+    CHECK(at(st, ShapeCtl::keep_into_b_2).active);
+    CHECK_FALSE(at(st, ShapeCtl::keep_into_b_1).active);
+    CHECK(at(st, ShapeCtl::keep_into_b_4).reason == "TOO LONG");
+    CHECK(at(pun::ui::shape_ctl_states(model.shape().zone, model.shape().keys, {}), ShapeCtl::rec_into_b).text ==
+          "REC");
+    CHECK(pun::ui::parse_shape_action("shape_rec_into_b").has_value());
+    CHECK(pun::ui::parse_shape_action("shape_keep_into_b_4").has_value());
+    CHECK_FALSE(pun::ui::parse_shape_action("shape_stop_into_b"));
 
     // A filter edit published: the engine's zone has it.
     const auto edited = pun::ui::set_shape_choice(model.shape().zone, ShapeCtl::filter_type, 2, {});

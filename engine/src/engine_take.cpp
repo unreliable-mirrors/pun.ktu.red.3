@@ -49,7 +49,9 @@ std::int64_t Engine::bar_span(std::uint32_t bars, double fpb) const noexcept
 std::uint32_t Engine::take_bars_now(std::size_t track, double fpb, std::int64_t* span) const noexcept
 {
     std::uint32_t bars = default_take_bars;
-    if (listen_now_ != nullptr && track < listen_now_->tracks.size()) {
+    if (track < take_arms_.size() && take_arms_[track].bars > 0) {
+        bars = take_arms_[track].bars; // KEEP N BARS (issue #98)
+    } else if (listen_now_ != nullptr && track < listen_now_->tracks.size()) {
         bars = listen_now_->tracks[track].take_bars;
     }
     std::int64_t s = bar_span(bars, fpb);
@@ -61,7 +63,7 @@ std::uint32_t Engine::take_bars_now(std::size_t track, double fpb, std::int64_t*
     return bars;
 }
 
-void Engine::stop_pressed(std::uint32_t track, std::uint8_t into, std::int64_t now) noexcept
+void Engine::stop_pressed(std::uint32_t track, std::uint8_t into, std::uint8_t keep_bars, std::int64_t now) noexcept
 {
     if (track >= take_arms_.size()) {
         return;
@@ -69,6 +71,7 @@ void Engine::stop_pressed(std::uint32_t track, std::uint8_t into, std::int64_t n
     TakeArm& arm = take_arms_[track];
     const GridState g = clock_->grid(); // at `now`
     arm.into = static_cast<std::uint8_t>(into > 0 ? 1 : 0); // STOP or STOP INTO B: the last press says where the take goes (issue #17)
+    arm.bars = is_take_length(keep_bars) ? keep_bars : 0u; // KEEP N BARS (issue #98): the last press's length
     if (arm.armed) {
         keep_take(track, now, g, true); // STOP again: keep at once, cut here
         return;
@@ -136,6 +139,88 @@ void Engine::keep_take(std::size_t track, std::int64_t end, const GridState& g, 
     mark.into = arm.into;
     if (!take_marks_.try_push(mark)) {
         post(Event::make_take(t, TakeResult::lost, bars, 0, 0, end, arm.into));
+    }
+}
+
+// ---- REC (issue #98, ADR 0121): a take from a press to a press ---------------
+
+const ListenBuffer* Engine::listen_buffer_now(std::size_t track) const noexcept
+{
+    if (listen_now_ != nullptr && track < listen_now_->tracks.size()) {
+        return listen_now_->tracks[track].buffer.get(); // no count touched
+    }
+    return nullptr;
+}
+
+void Engine::take_rec_pressed(std::uint32_t track, std::uint8_t into, std::int64_t now) noexcept
+{
+    if (track >= take_arms_.size()) {
+        return;
+    }
+    TakeArm& arm = take_arms_[track];
+    if (arm.recording) {
+        // The second press stops it there; never past the take limit (the
+        // cap is checked at the end of each block, a press may come first).
+        const std::int64_t cap = arm.rec_start + take_limit_frames_;
+        end_take_rec(track, std::min(now, cap), now > cap);
+        return;
+    }
+    if (now - arm.rec_capped_at < std::llround(take_rec_grace_seconds * sample_rate_)) {
+        return; // meant to stop the take the limit has just stopped
+    }
+    arm.recording = true;
+    arm.rec_into = static_cast<std::uint8_t>(into > 0 ? 1 : 0);
+    arm.rec_start = now;
+    arm.rec_buffer = listen_buffer_now(track);
+    ++take_recording_;
+    post(Event::make_take_rec(track, true, false, arm.rec_into, now));
+}
+
+void Engine::end_take_rec(std::size_t track, std::int64_t end, bool capped) noexcept
+{
+    TakeArm& arm = take_arms_[track];
+    if (!arm.recording) {
+        return;
+    }
+    arm.recording = false;
+    --take_recording_;
+    if (capped) {
+        arm.rec_capped_at = end;
+    }
+    const auto t = static_cast<std::uint32_t>(track);
+    post(Event::make_take_rec(t, false, capped, arm.rec_into, end));
+    const ListenBuffer* buffer = listen_buffer_now(track);
+    if (buffer == nullptr || arm.rec_buffer == nullptr) {
+        post(Event::make_take(t, TakeResult::nothing_to_keep, 0, 0, 0, end, arm.rec_into)); // no live source
+        return;
+    }
+    if (buffer != arm.rec_buffer) {
+        post(Event::make_take(t, TakeResult::lost, 0, 0, 0, end, arm.rec_into)); // the source changed meanwhile
+        return;
+    }
+    const GridState g = clock_->grid();
+    TakeMark mark;
+    mark.track = t;
+    mark.bars = 0; // free length
+    mark.buffer = buffer;
+    mark.start = arm.rec_start;
+    mark.end = end;
+    mark.tempo_bpm = g.tempo_bpm;
+    mark.beats_per_bar = g.beats_per_bar == 0 ? 4u : g.beats_per_bar;
+    mark.at_press = true;
+    mark.into = arm.rec_into;
+    if (!take_marks_.try_push(mark)) {
+        post(Event::make_take(t, TakeResult::lost, 0, 0, 0, end, arm.rec_into));
+    }
+}
+
+void Engine::take_rec_cap(std::int64_t block_end) noexcept
+{
+    for (std::size_t t = 0; t < take_arms_.size() && take_recording_ > 0; ++t) {
+        const TakeArm& arm = take_arms_[t];
+        if (arm.recording && block_end - arm.rec_start >= take_limit_frames_) {
+            end_take_rec(t, arm.rec_start + take_limit_frames_, true); // keeps the full 30 s
+        }
     }
 }
 

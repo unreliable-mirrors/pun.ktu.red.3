@@ -6,10 +6,11 @@
 // SoundInComponent fills the SOUND block:
 // - on an empty track (and while its new sound loads, is analysed and is
 //   LOADED): the source (a tap cycles, as the edit strip's), the monitor,
-//   the live level (dB numbers and flat bars per side), the take length
-//   (1, 2, 4, 8 BARS; one that does not fit is crossed out with its reason),
-//   LOAD (RECENT SOUNDS in CONTEXT) and the big STOP tile, "KEEP LAST 4
-//   BARS" (armed: 40% fill on the beat, ARMED and the beat squares steady);
+//   the live level (dB numbers and flat bars per side), LOAD (RECENT SOUNDS
+//   in CONTEXT), the big REC tile (issue #98: a tap starts, a tap stops and
+//   keeps; elapsed, time left, the 30 s cap) and KEEP 1 / 2 / 4 BARS beside
+//   it (armed: 40% fill on the beat, ARMED and the beat squares steady; one
+//   that does not fit is crossed out with its reason);
 //   under it the state line (LISTENING, NOTHING TO KEEP, ANALYZING... with
 //   its checklist, LOADED) and the red error line;
 // - once the track has a sound: SHAPE (ShapeComponent, issue #82: the
@@ -72,7 +73,7 @@ private:
 
 class SoundInComponent final : public juce::Component {
 public:
-    enum Part { source, monitor, take, load, stop };
+    enum Part { source, monitor, keep, load, rec };
 
     explicit SoundInComponent(ui::ViewModel& model);
     ~SoundInComponent() override;
@@ -94,7 +95,7 @@ public:
 
     // Once per frame, after the view model's update.
     void tick(std::uint32_t dirty, double now_ms);
-    // A learned control or key (acts on the press): STOP, a take length, the
+    // A learned control or key (acts on the press): REC, a KEEP, the
     // source, the monitor, LOAD.
     void perform(const ui::SoundAction& action, bool pressed);
 
@@ -135,9 +136,9 @@ private:
 
     std::unique_ptr<OwnedTile> source_;
     std::unique_ptr<OwnedTile> monitor_;
-    std::array<std::unique_ptr<OwnedTile>, 4> takes_;
+    std::array<std::unique_ptr<OwnedTile>, 3> keeps_; // KEEP 1 / 2 / 4 BARS (issue #98)
     std::unique_ptr<OwnedTile> load_;
-    std::unique_ptr<OwnedTile> stop_;
+    std::unique_ptr<OwnedTile> rec_;   // REC (issue #98)
     std::unique_ptr<ShapeComponent> shape_;
 
     juce::String number_ = "01";

@@ -8,7 +8,7 @@
 // - Zone edits (TIME, direction, loop, envelope, tape, filter, A/B) go to
 //   `on_edit` (ShapeComponent publishes them once per frame, as a drag).
 // - ROOT goes to the engine's root by hand through the view model (Fine
-//   once per frame); STOP INTO B to the take; LOAD INTO B to `on_load_into_b`.
+//   once per frame); REC / KEEP into B to the take (issue #98); LOAD INTO B to `on_load_into_b`.
 // - MIDI learn: while learning, a tap picks a control (the children stop
 //   taking the mouse) and the tags show; knobs are value actions (a CC sets
 //   them, every move), the rest presses (perform()).

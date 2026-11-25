@@ -1153,6 +1153,19 @@ void FrameComponent::attach_inputs(platform::InputManager& inputs, juce::File ma
 {
     inputs_ = &inputs;
     mapping_file_ = std::move(mapping_file);
+    // Issue #98 (ADR 0121): a mapping learned before REC / KEEP had STOP and
+    // the take length; their bindings move to the actions that do that now,
+    // and the file is saved so.
+    {
+        engine::Mapping mapping = inputs.mapper().mapping();
+        if (ui::migrate_take_actions(mapping) > 0) {
+            inputs.set_mapping(std::move(mapping));
+            if (mapping_file_ != juce::File()) {
+                (void)platform::save_mapping_file(inputs.mapper().mapping(), mapping_file_);
+            }
+            post_message("MAPPING: STOP ACTIONS ARE NOW KEEP 4 / KEEP N BARS", ui::MessageKind::info);
+        }
+    }
     top_bar_.set_mapping(&inputs.mapper().mapping());
     tracks_row_.set_mapping(&inputs.mapper().mapping());
     midi_fx_row_.set_mapping(&inputs.mapper().mapping());

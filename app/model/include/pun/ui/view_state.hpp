@@ -63,6 +63,15 @@ struct TrackView {
     std::uint32_t take_beats_left = 0;
     std::uint32_t take_bars = 0;
     std::uint32_t takes_kept = 0;       // counts kept takes (a sound loaded)
+    // Issue #98 (ADR 0121): a REC take running since take_rec_start (engine
+    // sample time), into A or B; whether the last one was stopped by the take
+    // limit; the last kept take's length in frames (a REC take's bars are 0).
+    bool take_recording = false;
+    std::int64_t take_rec_start = 0;
+    std::uint8_t take_rec_into = 0;
+    bool take_rec_capped = false;
+    std::uint32_t takes_capped = 0;     // REC takes the limit stopped, so far
+    std::uint32_t last_take_frames = 0;
     // The key of sound A (0025).
     std::uint8_t root_note = 60;
     engine::RootOrigin root_origin = engine::RootOrigin::given;
@@ -197,6 +206,10 @@ struct TakeLengthView {
     std::array<std::string, 4> reasons{};
     std::uint32_t chosen = 4;
     std::uint32_t effective = 4;
+    // Issue #98: the take limit (REC's cap) and the engine's rate (a REC
+    // take's elapsed time from engine sample times).
+    double limit_seconds = 30.0;
+    double sample_rate = 48000.0;
     friend bool operator==(const TakeLengthView&, const TakeLengthView&) = default;
 };
 
@@ -264,6 +277,9 @@ struct ViewState {
     TakeLengthView take_length;       // issue #81: the selected track's, polled
     PlayheadsView playheads;          // issue #82
     NoteLogView notes;                // issue #89
+    // Issue #98: the engine's sample time, from the latest playhead event
+    // (one per block): a REC take's elapsed time.
+    std::int64_t engine_time = 0;
     std::uint64_t events = 0;         // events folded so far
 };
 

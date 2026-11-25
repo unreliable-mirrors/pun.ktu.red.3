@@ -16,7 +16,9 @@
 #include <pun/engine/engine.hpp>
 #include <pun/platform/recent_sounds.hpp>
 #include <pun/platform/take_library.hpp>
+#include <pun/ui/shape_controls.hpp>
 #include <pun/ui/sound_in.hpp>
+#include <pun/ui/tracks_row.hpp>
 #include <pun/ui/view_model.hpp>
 
 #include <catch2/catch_test_macros.hpp>
@@ -147,7 +149,7 @@ TEST_CASE("sound in: listening, armed, the take, ANALYZING..., LOADED, then SHAP
     CHECK(si.track(0).phase == SoundInPhase::listening);
     CHECK(si.shows_sound_in(s, 0));
 
-    // STOP armed: the countdown.
+    // KEEP 4 armed: the countdown, on the 4 BARS tile.
     (void)fold_event(s, Event::make_take_armed(0, true, 3, 4));
     REQUIRE(si.update(s, 10.0));
     CHECK(si.track(0).phase == SoundInPhase::armed);
@@ -155,7 +157,9 @@ TEST_CASE("sound in: listening, armed, the take, ANALYZING..., LOADED, then SHAP
     CHECK(text.armed);
     CHECK(text.beats == 4);
     CHECK(text.beats_lit == 3);
-    CHECK(text.stop_line == "ARMED: KEEPS 4 BARS AT THE BAR LINE");
+    CHECK(text.keep[2].armed);
+    CHECK_FALSE(text.keep[1].armed);
+    CHECK(text.status == "ARMED: KEEPS THE LAST 4 BARS AT THE BAR LINE. TAP AGAIN: KEEP NOW");
 
     // Kept: the analysis was asked for just before the take's event.
     (void)fold_event(s, Event::make_key({60, pun::engine::RootOrigin::given, true, false, 0.0f, 0.0f, 0, 0}));
@@ -258,11 +262,25 @@ TEST_CASE("sound in: the state line by source, the take lengths, the root and le
     CHECK(lost.status == "NO SIGNAL: IN 3-4 IS NOT ON THE DEVICE");
     CHECK(lost.status_lavender);
     v.source = TrackSource::master();
-    CHECK(pun::ui::sound_in_text(t, v, lengths, 2).status == "LISTENING ON MST: THE LAST 30 S, ALWAYS");
-    lengths.effective = 2;
-    CHECK(pun::ui::sound_in_text(t, v, lengths, 2).stop_line == "KEEP LAST 2 BARS");
-    lengths.effective = 1;
-    CHECK(pun::ui::sound_in_text(t, v, lengths, 2).stop_line == "KEEP LAST 1 BAR");
+    const auto listening = pun::ui::sound_in_text(t, v, lengths, 2);
+    CHECK(listening.status == "LISTENING ON MST: THE LAST 30 S, ALWAYS");
+    // REC and the three KEEPs (issue #98).
+    CHECK(listening.rec_title == "REC");
+    CHECK(listening.rec_line == "TAP: START. AGAIN: KEEP IT");
+    CHECK_FALSE(listening.recording);
+    CHECK(listening.keep[0].label == "1 BAR");
+    CHECK(listening.keep[1].label == "2 BARS");
+    CHECK(listening.keep[2].label == "4 BARS");
+    CHECK(listening.keep_reason.empty());
+    // A KEEP that does not fit is crossed out, with its reason.
+    lengths.fits = {true, true, false, false};
+    lengths.reasons = {"", "", "4 BARS = 32.00 S > 30.00 S BUFFER", "8 BARS = 64.00 S > 30.00 S BUFFER"};
+    const auto slow = pun::ui::sound_in_text(t, v, lengths, 2);
+    CHECK(slow.keep[1].fits);
+    CHECK_FALSE(slow.keep[2].fits);
+    CHECK(slow.keep_reason == "4 BARS = 32.00 S > 30.00 S BUFFER");
+    v.source = TrackSource::none();
+    CHECK(pun::ui::sound_in_text(t, v, lengths, 2).rec_line == "NO SOURCE: REC KEEPS NOTHING");
 
     CHECK(pun::ui::note_name(60) == "C3"); // 0021
     CHECK(pun::ui::note_name(57) == "A2"); // 220 Hz
@@ -286,21 +304,28 @@ TEST_CASE("sound in: the block fits a 960 px column at 1280 and spreads at 1920;
     // 1280 x 800 and 1920 x 1080 with the bottom row at 220 (the frame's SOUND block).
     for (const auto [w, h] : {std::pair{960, 372}, std::pair{1440, 652}, std::pair{1024, 292}}) {
         const auto l = pun::ui::layout_sound_in(w, h);
-        std::vector<Rect> parts{l.source, l.monitor, l.level, l.load, l.stop};
-        for (const auto& t : l.take) {
-            parts.push_back(t);
+        std::vector<Rect> parts{l.source, l.monitor, l.level, l.load, l.rec, l.reason, l.status};
+        for (const auto& k : l.keep) {
+            parts.push_back(k);
         }
         for (std::size_t i = 0; i < parts.size(); ++i) {
             INFO("width " << w << " part " << i);
             CHECK(inside(parts[i], w, h));
-            CHECK(parts[i].h >= pun::ui::sound_in::control_h);
+            CHECK((parts[i].h >= pun::ui::sound_in::control_h || i == 5 || i == 6)); // not the two lines
             for (std::size_t j = i + 1; j < parts.size(); ++j) {
                 CHECK_FALSE(overlap(parts[i], parts[j]));
             }
         }
         CHECK(l.level.w >= 200);
-        CHECK(l.stop.h >= pun::ui::sound_in::stop_min_h);
-        CHECK(l.take[0].w >= pun::ui::sound_in::control_h);
+        // Issue #98: REC and the KEEPs share the big row, as tall; REC is the big one.
+        CHECK(l.rec.h >= pun::ui::sound_in::rec_min_h);
+        CHECK(l.rec.w >= 2 * l.keep[0].w);
+        for (const auto& k : l.keep) {
+            CHECK(k.y == l.rec.y);
+            CHECK(k.h == l.rec.h);
+            CHECK(k.w >= pun::ui::sound_in::keep_min_w);
+        }
+        CHECK(l.keep[2].right() == l.load.right()); // to the block's right edge
         CHECK(l.status.bottom() <= h);
     }
 }
@@ -354,23 +379,140 @@ TEST_CASE("sound in: RECENT SOUNDS rows, OPEN FILE... last, whole-row scrolling 
 
 TEST_CASE("sound in: every part has a name MIDI learn binds, and back", "[ui][sound-in]")
 {
-    std::vector<SoundAction> all{{SoundActionKind::stop},        {SoundActionKind::source},
+    std::vector<SoundAction> all{{SoundActionKind::rec},         {SoundActionKind::source},
                                  {SoundActionKind::monitor},     {SoundActionKind::load},
                                  {SoundActionKind::recent_prev}, {SoundActionKind::recent_next},
                                  {SoundActionKind::recent_load}, {SoundActionKind::open_file}};
-    for (const std::uint32_t b : pun::engine::take_lengths) {
-        all.push_back({SoundActionKind::take_length, static_cast<int>(b)});
+    for (const std::uint32_t b : pun::ui::sound_in::keep_bars) {
+        all.push_back({SoundActionKind::keep, static_cast<int>(b)});
     }
     for (const auto& a : all) {
         const auto name = pun::ui::sound_action_name(a);
         INFO(name);
         CHECK(pun::ui::parse_sound_action(name) == std::optional<SoundAction>(a));
     }
-    CHECK(pun::ui::sound_action_name({SoundActionKind::take_length, 8}) == "sound_take_8");
+    // Issue #98: the names the issue gives.
+    CHECK(pun::ui::sound_action_name({SoundActionKind::rec}) == "sound_rec");
+    CHECK(pun::ui::sound_action_name({SoundActionKind::keep, 1}) == "sound_keep_1");
+    CHECK(pun::ui::sound_action_name({SoundActionKind::keep, 2}) == "sound_keep_2");
+    CHECK(pun::ui::sound_action_name({SoundActionKind::keep, 4}) == "sound_keep_4");
+    // The STOP actions before it still act: STOP as KEEP 4, a take length as that KEEP.
+    CHECK(pun::ui::parse_sound_action("sound_stop") == std::optional<SoundAction>({SoundActionKind::keep, 4}));
+    CHECK(pun::ui::parse_sound_action("sound_take_2") == std::optional<SoundAction>({SoundActionKind::keep, 2}));
+    CHECK_FALSE(pun::ui::parse_sound_action("sound_take_8"));
+    CHECK_FALSE(pun::ui::parse_sound_action("sound_keep_8"));
     CHECK_FALSE(pun::ui::parse_sound_action("sound_take_3"));
     CHECK_FALSE(pun::ui::parse_sound_action("track_add"));
-    CHECK(pun::ui::parse_sound_in_demo("armed").has_value());
+    for (const char* demo : {"armed", "recording", "nearcap", "analyzingrec"}) {
+        CHECK(pun::ui::parse_sound_in_demo(demo).has_value());
+    }
     CHECK_FALSE(pun::ui::parse_sound_in_demo("bogus").has_value());
+}
+
+TEST_CASE("sound in: a mapping learned before REC / KEEP is migrated to them", "[ui][sound-in]")
+{
+    pun::engine::Mapping m;
+    const auto bind = [&](std::string control, std::string app) {
+        m.bindings.push_back({std::move(control), pun::engine::app_action(std::move(app))});
+    };
+    bind("midi:ch1:note:36", "sound_stop");
+    bind("midi:ch1:note:37", "sound_take_1");
+    bind("midi:ch1:note:38", "sound_take_2");
+    bind("midi:ch1:note:39", "sound_take_4");
+    bind("midi:ch1:note:40", "sound_take_8");
+    bind("midi:ch1:note:41", "shape_stop_into_b");
+    bind("midi:ch1:note:42", "play");
+    m.bindings.push_back({"key:A", pun::engine::play_note_action(60)});
+    REQUIRE(pun::ui::migrate_take_actions(m) == 6);
+    REQUIRE(m.bindings.size() == 7); // sound_take_8 dropped: no 8 bars tile
+    CHECK(m.bindings[0].action.app == "sound_keep_4");
+    CHECK(m.bindings[1].action.app == "sound_keep_1");
+    CHECK(m.bindings[2].action.app == "sound_keep_2");
+    CHECK(m.bindings[3].action.app == "sound_keep_4");
+    CHECK(m.bindings[4].control == "midi:ch1:note:41");
+    CHECK(m.bindings[4].action.app == "shape_keep_into_b_4");
+    CHECK(m.bindings[5].action.app == "play");
+    CHECK(m.bindings[6].action.type == pun::engine::ActionType::play_note);
+    // Each still parses to what it does now; a second pass changes nothing.
+    CHECK(pun::ui::parse_sound_action(m.bindings[0].action.app) == std::optional<SoundAction>({SoundActionKind::keep, 4}));
+    CHECK(pun::ui::parse_shape_action(m.bindings[4].action.app).has_value());
+    CHECK(pun::ui::migrate_take_actions(m) == 0);
+}
+
+TEST_CASE("sound in: REC in the view state and on the tile: elapsed, time left, near the cap, then the take",
+          "[ui][sound-in]")
+{
+    ViewState s;
+    s.tracks[0].source = TrackSource::stereo(0);
+    s.take_length.sample_rate = 48000.0;
+    s.take_length.limit_seconds = 30.0;
+    SoundIn si;
+    (void)si.update(s, 0.0);
+
+    // Started at engine frame 96000; the playhead's blocks move the time on.
+    (void)fold_event(s, Event::make_take_rec(0, true, false, 0, 96000));
+    (void)fold_event(s, Event::make_playhead(0, 0.0, 96000 + 355200)); // 7.4 s later
+    CHECK(s.tracks[0].take_recording);
+    CHECK(s.tracks[0].take_rec_start == 96000);
+    REQUIRE(si.update(s, 10.0));
+    CHECK(si.track(0).phase == SoundInPhase::recording);
+    CHECK(si.shows_sound_in(s, 0));
+    const auto cell = pun::ui::cell_look(s.tracks[0], pun::ui::CellContext{}); // the TRACKS row's cell
+    CHECK(cell.state == "TAKE REC");
+    CHECK(cell.frame == pun::ui::CellFrame::doubled);
+    const double elapsed = pun::ui::take_rec_elapsed(s, 0);
+    CHECK(std::abs(elapsed - 7.4) < 1e-9);
+    auto text = pun::ui::sound_in_text(si.track(0), s.tracks[0], s.take_length, 2, 4, elapsed);
+    CHECK(text.recording);
+    CHECK(text.rec_elapsed == "7.4 S");
+    CHECK(text.rec_left == "22.6 S LEFT");
+    CHECK(text.rec_line == "TAP: STOP AND KEEP");
+    CHECK_FALSE(text.near_cap);
+    CHECK(std::abs(text.rec_fraction - 7.4f / 30.0f) < 1e-6f);
+    CHECK(text.status == "RECORDING ON IN 1-2: TAP REC TO STOP AND KEEP");
+
+    // A KEEP armed while REC runs: REC shows, the KEEP tile is armed.
+    (void)fold_event(s, Event::make_take_armed(0, true, 2, 1));
+    (void)si.update(s, 20.0);
+    CHECK(si.track(0).phase == SoundInPhase::recording);
+    text = pun::ui::sound_in_text(si.track(0), s.tracks[0], s.take_length, 2, 4, elapsed);
+    CHECK(text.keep[0].armed);
+    CHECK(text.status == "RECORDING ON IN 1-2: TAP REC TO STOP AND KEEP. 1 BAR KEPT AT THE BAR LINE");
+    (void)fold_event(s, Event::make_take_armed(0, false, 0, 1));
+    (void)fold_event(s, Event::make_take(0, TakeResult::kept, 1, 96000, 0));
+    (void)si.update(s, 30.0);
+    CHECK(si.track(0).phase == SoundInPhase::analyzing); // the KEEP's take
+    CHECK(s.tracks[0].take_recording);                    // REC runs on
+
+    // Near the cap: the last 5 s; the time never goes past 30 s.
+    (void)fold_event(s, Event::make_playhead(0, 0.0, 96000 + 26 * 48000 + 4800));
+    text = pun::ui::sound_in_text(si.track(0), s.tracks[0], s.take_length, 2, 4, pun::ui::take_rec_elapsed(s, 0));
+    CHECK(text.rec_elapsed == "26.1 S");
+    CHECK(text.rec_left == "3.9 S LEFT");
+    CHECK(text.near_cap);
+    CHECK(text.rec_line == "STOPS AT 30 S");
+    (void)fold_event(s, Event::make_playhead(0, 0.0, 96000 + 31 * 48000));
+    CHECK(pun::ui::take_rec_elapsed(s, 0) == 30.0);
+
+    // The cap stops it, keeping 30 s: the checklist says so.
+    (void)fold_event(s, Event::make_take_rec(0, false, true, 0, 96000 + 30 * 48000));
+    CHECK_FALSE(s.tracks[0].take_recording);
+    CHECK(s.tracks[0].take_rec_capped);
+    CHECK(pun::ui::take_rec_elapsed(s, 0) == 0.0);
+    (void)fold_event(s, Event::make_take(0, TakeResult::kept, 0, 30 * 48000, 0));
+    CHECK(s.tracks[0].last_take_bars == 0);
+    CHECK(s.tracks[0].last_take_frames == 30u * 48000u);
+    (void)si.update(s, 40.0);
+    CHECK(si.track(0).phase == SoundInPhase::analyzing);
+    const auto steps = pun::ui::checklist(si.track(0), s.tracks[0]);
+    CHECK(steps.front().text == "RECORDED 30.00 S (STOPPED AT THE 30 S LIMIT)");
+
+    // REC's take event leaves a KEEP armed as it is.
+    (void)fold_event(s, Event::make_take_armed(0, true, 4, 2));
+    (void)fold_event(s, Event::make_take(0, TakeResult::kept, 0, 4800, 0));
+    CHECK(s.tracks[0].take_armed);
+    CHECK(pun::ui::rec_elapsed_text(0.09) == "0.0 S");
+    CHECK(pun::ui::rec_left_text(0.01) == "0.1 S LEFT");
 }
 
 TEST_CASE("sound in: the view model sends STOP, sets the take length with its reason, and publishes a sound",
@@ -390,6 +532,19 @@ TEST_CASE("sound in: the view model sends STOP, sets the take length with its re
     REQUIRE(model.press_stop(0));
     REQUIRE(sent.back().type == CommandType::stop_take);
     CHECK_FALSE(model.press_stop(16));
+    // Issue #98: REC and KEEP N through the sink; the limit and the rate polled.
+    REQUIRE(model.press_take_rec(3, pun::engine::SoundSlot::b));
+    CHECK(sent.back().type == CommandType::stop_take);
+    CHECK(sent.back().payload.stop_take.rec);
+    CHECK(sent.back().payload.stop_take.track == 3);
+    CHECK(sent.back().payload.stop_take.into == 1);
+    REQUIRE(model.press_keep(0, 2));
+    CHECK_FALSE(sent.back().payload.stop_take.rec);
+    CHECK(sent.back().payload.stop_take.bars == 2);
+    CHECK_FALSE(model.press_keep(0, 3));
+    CHECK_FALSE(model.press_take_rec(16));
+    CHECK(model.state().take_length.limit_seconds == 30.0);
+    CHECK(model.state().take_length.sample_rate == rate);
 
     // At 60 BPM, 8 bars are 32 s: refused with the reason, and crossed out.
     REQUIRE(engine.push_command(Command::make_set_tempo(60.0)));
@@ -427,7 +582,6 @@ TEST_CASE("sound in: a take end to end: STOP arms, keeps 2 bars at the bar line,
     SoundIn si;
     REQUIRE(model.set_track_source(0, TrackSource::stereo(0)));
     REQUIRE(engine.push_command(Command::make_set_tempo(130.0)));
-    REQUIRE(model.set_take_length(0, 2).fits);
     double ms = 0.0;
     const auto frame = [&](double step = 20.0) {
         ms += step;
@@ -440,9 +594,9 @@ TEST_CASE("sound in: a take end to end: STOP arms, keeps 2 bars at the bar line,
     render_to(engine, now, bar_frame(2, 130.0) + 300);
     frame();
 
-    // STOP (as the block's tile does): armed until the bar line.
+    // KEEP 2 BARS (as the block's tile does, issue #98): armed until the bar line.
     si.action(0);
-    REQUIRE(model.press_stop(0));
+    REQUIRE(model.press_keep(0, 2));
     render_to(engine, now, now + block);
     frame();
     CHECK(si.track(0).phase == SoundInPhase::armed);
@@ -466,11 +620,54 @@ TEST_CASE("sound in: a take end to end: STOP arms, keeps 2 bars at the bar line,
     frame(1000.0);
     CHECK_FALSE(si.shows_sound_in(model.state(), 0));
 
-    // STOP on a track with no source: NOTHING TO KEEP at once.
-    REQUIRE(model.press_stop(2));
+    // A KEEP on a track with no source: NOTHING TO KEEP at once.
+    REQUIRE(model.press_keep(2, 1));
     render_to(engine, now, now + bar_frame(1, 130.0) + block);
     frame();
     CHECK(si.track(2).phase == SoundInPhase::nothing_to_keep);
+}
+
+TEST_CASE("sound in: a REC take end to end: a tap starts, the elapsed time runs, a tap stops and keeps it",
+          "[ui][sound-in]")
+{
+    Engine engine(manual_config());
+    engine.prepare(rate, block);
+    ViewModel model(engine, [&](const Command& c) { return engine.push_command(c); });
+    SoundIn si;
+    REQUIRE(model.set_track_source(0, TrackSource::stereo(0)));
+    double ms = 0.0;
+    const auto frame = [&] {
+        ms += 20.0;
+        (void)model.update(ms);
+        (void)si.update(model.state(), ms);
+    };
+    frame();
+    std::int64_t now = 0;
+    render_to(engine, now, 10 * block);
+    frame();
+
+    REQUIRE(model.press_take_rec(0));
+    const std::int64_t start = now; // due at the next block's first frame
+    render_to(engine, now, start + 120000); // 2.5 s
+    frame();
+    CHECK(si.track(0).phase == SoundInPhase::recording);
+    CHECK(model.state().tracks[0].take_recording);
+    const double elapsed = pun::ui::take_rec_elapsed(model.state(), 0);
+    CHECK(elapsed > 2.48);
+    CHECK(elapsed <= 2.5);
+
+    REQUIRE(model.press_take_rec(0));
+    const std::int64_t stop = now;
+    render_to(engine, now, now + 2 * block);
+    frame();
+    CHECK_FALSE(model.state().tracks[0].take_recording);
+    const auto take = engine.last_take(0);
+    REQUIRE(take.result == TakeResult::kept);
+    CHECK(take.start == start);
+    CHECK(take.end == stop);
+    CHECK(take.bars == 0);
+    CHECK(si.track(0).phase == SoundInPhase::analyzing);
+    CHECK(pun::ui::checklist(si.track(0), model.state().tracks[0]).front().text == "RECORDED 2.50 S");
 }
 
 TEST_CASE("sound in: a file, a broken file and a RECENT SOUNDS pick load end to end, off the message thread",

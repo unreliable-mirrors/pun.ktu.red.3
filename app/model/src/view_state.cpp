@@ -128,6 +128,7 @@ std::uint32_t fold_event(ViewState& state, const engine::Event& e) noexcept
         return dirty_cpu;
     case engine::EventType::playhead:
         state.transport.song_beats = e.payload.playhead.beat_position;
+        state.engine_time = e.sample_time; // issue #98: REC's elapsed time
         return dirty_none; // the bar.beat readout moves on beat events
     case engine::EventType::midi_fx_step: { // issue #84: the arp's step strip
         const auto& s = e.payload.midi_fx_step;
@@ -244,13 +245,35 @@ std::uint32_t fold_event(ViewState& state, const engine::Event& e) noexcept
         }
         return dirty_tracks;
     }
+    case engine::EventType::take_rec: { // issue #98
+        const auto& r = e.payload.take_rec;
+        auto* t = track_of(state, r.track);
+        if (t == nullptr) {
+            return dirty_none;
+        }
+        t->take_recording = r.recording;
+        t->take_rec_into = r.into;
+        if (r.recording) {
+            t->take_rec_start = e.sample_time;
+            t->take_rec_capped = false;
+            t->take_lost = false; // a new take clears the last one's error
+        } else {
+            t->take_rec_capped = r.capped;
+            if (r.capped) {
+                ++t->takes_capped;
+            }
+        }
+        return dirty_tracks;
+    }
     case engine::EventType::take: {
         const auto& r = e.payload.take;
         auto* t = track_of(state, r.track);
         if (t == nullptr) {
             return dirty_none;
         }
-        t->take_armed = false;
+        if (r.bars > 0) {
+            t->take_armed = false; // a KEEP's result (a REC take's, bars 0, leaves a KEEP armed as it is)
+        }
         t->take_lost = r.result == engine::TakeResult::lost;
         if (r.result == engine::TakeResult::kept) {
             ++t->takes_kept;
@@ -258,6 +281,7 @@ std::uint32_t fold_event(ViewState& state, const engine::Event& e) noexcept
             if (r.sound == 0) {
                 t->key_events_at_take = t->key_events; // its ANALYZING... ends at a later key event
                 t->last_take_bars = r.bars;
+                t->last_take_frames = r.frames;
             }
         } else if (r.result == engine::TakeResult::nothing_to_keep) {
             ++t->takes_nothing;

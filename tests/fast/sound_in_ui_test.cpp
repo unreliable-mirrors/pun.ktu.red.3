@@ -1,7 +1,6 @@
 // SOUND IN and RECENT SOUNDS as JUCE components (issue #81): no part takes
-// keyboard focus; STOP sends the engine's stop_take for the selected track;
-// a take length tile sets it (one that does not fit does nothing); the
-// source cycles and MST turns monitoring off; LOAD asks for RECENT SOUNDS; a
+// keyboard focus; REC sends the engine's take command for the selected
+// track, a KEEP tile STOP with its length (issue #98); the source cycles and MST turns monitoring off; LOAD asks for RECENT SOUNDS; a
 // tap on a row loads it at once, OPEN FILE... opens the chooser; the arrows
 // scroll; MIDI learn picks a part; once the track has a sound the block
 // shows SHAPE. Driven through a real window's peer, like the row's test.
@@ -48,7 +47,7 @@ struct Host final : juce::Component {
 
 } // namespace
 
-TEST_CASE("sound in: STOP, take length, source, monitor, LOAD, RECENT SOUNDS taps and learn; no focus",
+TEST_CASE("sound in: REC, KEEP, source, monitor, LOAD, RECENT SOUNDS taps and learn; no focus",
           "[ui][sound-in][focus][desktop]")
 {
     juce::ScopedJuceInitialiser_GUI juce_init;
@@ -111,23 +110,31 @@ TEST_CASE("sound in: STOP, take length, source, monitor, LOAD, RECENT SOUNDS tap
     using P = SoundInComponent::Part;
 
     // No part wants the keys.
-    for (auto* c : {&block.part(P::source), &block.part(P::monitor), &block.part(P::load), &block.part(P::stop),
-                    &block.part(P::take, 0), &block.part(P::take, 3), &recent.part(RecentSoundsComponent::rows),
+    for (auto* c : {&block.part(P::source), &block.part(P::monitor), &block.part(P::load), &block.part(P::rec),
+                    &block.part(P::keep, 0), &block.part(P::keep, 2), &recent.part(RecentSoundsComponent::rows),
                     &recent.part(RecentSoundsComponent::up), &recent.part(RecentSoundsComponent::down)}) {
         CHECK_FALSE(c->getWantsKeyboardFocus());
     }
+    // Issue #98: REC and KEEP 1 / 2 / 4 BARS share the big row, as tall; no take length.
+    CHECK(block.part(P::rec).getHeight() == block.part(P::keep, 0).getHeight());
+    CHECK(block.part(P::rec).getRight() < block.part(P::keep, 0).getX());
+    CHECK(block.part(P::rec).getWidth() > block.part(P::keep, 0).getWidth());
 
-    // STOP: the engine's stop_take for the selected track; the press acts.
+    // REC: the engine's take command, a start; the press acts.
     sent.clear();
-    click(block.part(P::stop));
-    REQUIRE_FALSE(sent.empty());
+    click(block.part(P::rec));
+    REQUIRE(sent.size() == 1);
     CHECK(sent.back().type == CommandType::stop_take);
+    CHECK(sent.back().payload.stop_take.rec);
+    CHECK(sent.back().payload.stop_take.track == 0);
     CHECK(focus_kept());
 
-    // A take length: 2 bars, in the engine and shown at once.
-    click(block.part(P::take, 1));
-    CHECK(engine.take_length(0) == 2);
-    CHECK(model.state().take_length.chosen == 2);
+    // KEEP 2 BARS: STOP with its length; the track's take length is not touched.
+    click(block.part(P::keep, 1));
+    REQUIRE(sent.size() == 2);
+    CHECK_FALSE(sent.back().payload.stop_take.rec);
+    CHECK(sent.back().payload.stop_take.bars == 2);
+    CHECK(engine.take_length(0) == 4);
 
     // Monitor, then the source cycles (IN 1-2 -> MST: monitoring off).
     click(block.part(P::monitor));
@@ -173,11 +180,11 @@ TEST_CASE("sound in: STOP, take length, source, monitor, LOAD, RECENT SOUNDS tap
     learn.start();
     frame();
     sent.clear();
-    click(block.part(P::stop));
-    CHECK(learn.target() == "sound_stop");
+    click(block.part(P::rec));
+    CHECK(learn.target() == "sound_rec");
     CHECK(sent.empty());
-    click(block.part(P::take, 2));
-    CHECK(learn.target() == "sound_take_4");
+    click(block.part(P::keep, 2));
+    CHECK(learn.target() == "sound_keep_4");
     press_at(rows, {100, 10});
     CHECK(learn.target() == "recent_load");
     click(recent.part(RecentSoundsComponent::down));
@@ -191,7 +198,7 @@ TEST_CASE("sound in: STOP, take length, source, monitor, LOAD, RECENT SOUNDS tap
     REQUIRE(model.publish_sound(0, std::move(snapshot)));
     frame();
     CHECK_FALSE(block.showing_sound_in());
-    CHECK_FALSE(block.part(P::stop).isVisible());
+    CHECK_FALSE(block.part(P::rec).isVisible());
 
     // A file over the block: DROP TO LOAD.
     block.set_drop(true);

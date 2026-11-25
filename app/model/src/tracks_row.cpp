@@ -382,6 +382,11 @@ CellLook cell_look(const TrackView& t, const CellContext& c)
         l.glyph = CellGlyph::rec;
         l.state = t.rec_stopping ? "STOP" : "ARMED";
         squares(t.rec_beats_left);
+    } else if (t.take_recording) {
+        // SOUND IN's REC take (issue #98): the double frame, steady, no ● (not a clip).
+        l.frame = CellFrame::doubled;
+        l.frame_px = 4;
+        l.state = "TAKE REC";
     } else if (t.take_armed) {
         // STOP ARMED (0021): the frame jumps to 4 px and the stripe shows in
         // the first half of each beat; ARMED and the squares stay steady.

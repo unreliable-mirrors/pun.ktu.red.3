@@ -3,6 +3,8 @@
 #include "TextCache.h"
 #include "Theme.h"
 
+#include <pun/ui/sound_in.hpp>
+
 #include <algorithm>
 #include <cmath>
 
@@ -186,6 +188,17 @@ ui::ShapeCtlContext ShapeControls::context() const
     c.tempo_bpm = model_.state().transport.tempo_bpm;
     c.beats_per_bar = model_.state().transport.beats_per_bar;
     c.fine = juce::ModifierKeys::currentModifiers.isShiftDown();
+    // Issue #98: the track's REC / KEEP, for REC / KEEP into B.
+    const auto& s = model_.state();
+    if (track_ < ui::max_tracks) {
+        const auto& t = s.tracks[track_];
+        c.recording = t.take_recording;
+        c.rec_seconds = ui::take_rec_elapsed(s, track_);
+        c.keep_armed_bars = t.take_armed ? t.take_bars : 0;
+    }
+    for (std::size_t i = 0; i < c.keep_fits.size(); ++i) {
+        c.keep_fits[i] = s.take_length.fits[i];
+    }
     return c;
 }
 
@@ -339,7 +352,11 @@ void ShapeControls::tapped(ShapeCtl ctl)
         model_.arm_set_root(target_, !armed);
         break;
     }
-    case ShapeCtl::stop_into_b: (void)model_.press_stop(track_, engine::SoundSlot::b); break;
+    // Issue #98: REC / KEEP into B; a crossed-out KEEP does nothing (unavailable).
+    case ShapeCtl::rec_into_b: (void)model_.press_take_rec(track_, engine::SoundSlot::b); break;
+    case ShapeCtl::keep_into_b_1: (void)model_.press_keep(track_, 1, engine::SoundSlot::b); break;
+    case ShapeCtl::keep_into_b_2: (void)model_.press_keep(track_, 2, engine::SoundSlot::b); break;
+    case ShapeCtl::keep_into_b_4: (void)model_.press_keep(track_, 4, engine::SoundSlot::b); break;
     case ShapeCtl::load_into_b:
         if (on_load_into_b) {
             on_load_into_b();
@@ -468,7 +485,10 @@ void ShapeControls::paint(juce::Graphics& g)
         const auto& s = states_[i];
         const auto ink = s.dim || !s.reason.empty() ? theme::dim(theme::green) : theme::green;
         // "Root" spans - and + (and their gap).
-        const int w = c == ShapeCtl::root_down ? 2 * r.getWidth() + ui::shape_ctl::item_gap : r.getWidth();
+        // "Keep B" spans its three lengths (issue #98).
+        const int w = c == ShapeCtl::root_down       ? 2 * r.getWidth() + ui::shape_ctl::item_gap
+                      : c == ShapeCtl::keep_into_b_1 ? 3 * r.getWidth() + 2 * ui::shape_ctl::item_gap
+                                                     : r.getWidth();
         text_cache::draw(g, str(spec.label), r.withHeight(ui::shape_ctl::label_h).withWidth(w),
                          juce::Justification::centredLeft, true, ink);
     }

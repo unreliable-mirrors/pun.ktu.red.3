@@ -50,13 +50,17 @@ bool SoundIn::update(const ViewState& state, double now_ms)
         const SoundInPhase before = t.phase;
         const std::string error_before = t.error;
 
-        // STOP armed, and disarmed without a result yet.
-        if (v.take_armed && t.phase != SoundInPhase::loading) {
-            if (t.phase != SoundInPhase::armed) {
-                enter(t, SoundInPhase::armed, now_ms);
+        // REC running (issue #98) shows over a KEEP armed beside it; each
+        // ends without a result yet back to LISTENING.
+        const SoundInPhase taking = v.take_recording ? SoundInPhase::recording
+                                    : v.take_armed   ? SoundInPhase::armed
+                                                     : SoundInPhase::listening;
+        if (taking != SoundInPhase::listening && t.phase != SoundInPhase::loading) {
+            if (t.phase != taking) {
+                enter(t, taking, now_ms);
                 t.error.clear();
             }
-        } else if (t.phase == SoundInPhase::armed && !v.take_armed) {
+        } else if ((t.phase == SoundInPhase::armed || t.phase == SoundInPhase::recording) && taking != t.phase) {
             enter(t, SoundInPhase::listening, now_ms);
         }
 
@@ -67,6 +71,9 @@ bool SoundIn::update(const ViewState& state, double now_ms)
             t.load = LoadInfo{};
             t.load.origin = LoadOrigin::take;
             t.load.bars = static_cast<double>(v.last_take_bars);
+            const double rate = state.take_length.sample_rate > 0.0 ? state.take_length.sample_rate : 48000.0;
+            t.load.seconds = static_cast<double>(v.last_take_frames) / rate;
+            t.load.capped = v.last_take_bars == 0 && v.take_rec_capped;
             t.key_at = v.key_events_at_take;
             t.error.clear();
             enter(t, SoundInPhase::analyzing, now_ms);
@@ -74,10 +81,11 @@ bool SoundIn::update(const ViewState& state, double now_ms)
             nothing_seen_[i] = v.takes_nothing;
             enter(t, SoundInPhase::nothing_to_keep, now_ms);
         }
-        if (v.take_lost && !v.take_armed && t.phase != SoundInPhase::take_lost && !holds_sound_in(t.phase)) {
+        if (v.take_lost && taking == SoundInPhase::listening && t.phase != SoundInPhase::take_lost &&
+            !holds_sound_in(t.phase)) {
             enter(t, SoundInPhase::take_lost, now_ms);
         } else if (t.phase == SoundInPhase::take_lost && !v.take_lost) {
-            enter(t, v.take_armed ? SoundInPhase::armed : SoundInPhase::listening, now_ms);
+            enter(t, taking, now_ms);
         }
 
         // ANALYZING... ends at the first key event after it began that is not
@@ -240,7 +248,13 @@ std::vector<ChecklistStep> checklist(const SoundInTrack& s, const TrackView& tra
     const bool key_done = s.phase == SoundInPhase::loaded;
     switch (l.origin) {
     case LoadOrigin::take:
-        steps.push_back({StepMark::done, "KEPT " + std::to_string(static_cast<int>(std::lround(l.bars))) + " BARS"});
+        if (l.bars > 0.0) {
+            const int n = static_cast<int>(std::lround(l.bars));
+            steps.push_back({StepMark::done, "KEPT " + std::to_string(n) + (n == 1 ? " BAR" : " BARS")});
+        } else { // a REC take (issue #98): free length
+            steps.push_back({StepMark::done, "RECORDED " + fixed(l.seconds, 2) + " S" +
+                                                 (l.capped ? " (STOPPED AT THE 30 S LIMIT)" : "")});
+        }
         steps.push_back({StepMark::done, "SHAPED: BAR, PLAYS AS IS"});
         break;
     case LoadOrigin::recent:
@@ -270,31 +284,85 @@ std::vector<ChecklistStep> checklist(const SoundInTrack& s, const TrackView& tra
     return steps;
 }
 
+double take_rec_elapsed(const ViewState& state, std::size_t track) noexcept
+{
+    if (track >= max_tracks || !state.tracks[track].take_recording) {
+        return 0.0;
+    }
+    const double rate = state.take_length.sample_rate > 0.0 ? state.take_length.sample_rate : 48000.0;
+    const double s = static_cast<double>(state.engine_time - state.tracks[track].take_rec_start) / rate;
+    return std::clamp(s, 0.0, state.take_length.limit_seconds);
+}
+
+std::string rec_elapsed_text(double seconds)
+{
+    const double tenths = std::floor(std::max(0.0, seconds) * 10.0 + 1e-6) / 10.0;
+    return fixed(tenths, 1) + " S";
+}
+
+std::string rec_left_text(double seconds)
+{
+    const double tenths = std::ceil(std::max(0.0, seconds) * 10.0 - 1e-6) / 10.0;
+    return fixed(tenths, 1) + " S LEFT";
+}
+
 SoundInText sound_in_text(const SoundInTrack& s, const TrackView& t, const TakeLengthView& lengths, int input_channels,
-                          std::uint32_t beats_per_bar)
+                          std::uint32_t beats_per_bar, double rec_elapsed_s)
 {
     SoundInText out;
-    out.stop_title = "STOP";
-    const auto bars = std::to_string(t.take_armed && t.take_bars > 0 ? t.take_bars : lengths.effective);
-    out.stop_line = "KEEP LAST " + bars + (bars == "1" ? " BAR" : " BARS");
     const bool live = t.source.live();
     const bool lost = source_lost(t.source, input_channels);
     const std::string src = source_text(t.source);
+    const auto bars_word = [](std::uint32_t n) { return std::to_string(n) + (n == 1 ? " BAR" : " BARS"); };
 
-    switch (s.phase) {
-    case SoundInPhase::armed:
+    // REC (issue #98, ADR 0121).
+    out.rec_title = "REC";
+    out.rec_line = live ? std::string("TAP: START. AGAIN: KEEP IT")
+                        : "NO SOURCE: REC KEEPS NOTHING";
+    out.recording = t.take_recording;
+    if (out.recording) {
+        const double limit = std::max(0.1, lengths.limit_seconds);
+        const double left = std::max(0.0, limit - rec_elapsed_s);
+        out.rec_elapsed = rec_elapsed_text(rec_elapsed_s);
+        out.rec_left = rec_left_text(left);
+        out.rec_fraction = static_cast<float>(std::clamp(rec_elapsed_s / limit, 0.0, 1.0));
+        out.near_cap = left <= sound_in::near_cap_seconds;
+        out.rec_line = out.near_cap ? "STOPS AT " + fixed(limit, 0) + " S" : "TAP: STOP AND KEEP";
+    }
+
+    // KEEP 1 / 2 / 4 BARS: as 0021's STOP. take_lengths' first three are 1, 2, 4.
+    for (std::size_t i = 0; i < out.keep.size(); ++i) {
+        KeepTileText& k = out.keep[i];
+        k.bars = sound_in::keep_bars[i];
+        k.label = bars_word(k.bars);
+        k.fits = lengths.fits[i];
+        k.armed = t.take_armed && t.take_bars == k.bars;
+        if (!k.fits) {
+            out.keep_reason = lengths.reasons[i];
+        }
+    }
+    if (t.take_armed) {
         out.armed = true;
         out.beats = static_cast<int>(std::max(t.take_beats_left, std::max(1u, beats_per_bar)));
         out.beats_lit = static_cast<int>(t.take_beats_left);
-        out.stop_line = "ARMED: KEEPS " + bars + (bars == "1" ? " BAR" : " BARS") + " AT THE BAR LINE";
-        out.status = "STOP AGAIN: KEEP NOW, CUT AT THE PRESS";
+    }
+
+    switch (s.phase) {
+    case SoundInPhase::recording:
+        out.status = "RECORDING ON " + src + ": TAP REC TO STOP AND KEEP";
+        if (t.take_armed) {
+            out.status += ". " + bars_word(t.take_bars) + " KEPT AT THE BAR LINE";
+        }
+        break;
+    case SoundInPhase::armed:
+        out.status = "ARMED: KEEPS THE LAST " + bars_word(t.take_bars) + " AT THE BAR LINE. TAP AGAIN: KEEP NOW";
         break;
     case SoundInPhase::nothing_to_keep:
         out.status = "NOTHING TO KEEP: SILENCE. STILL LISTENING" + (src.empty() ? std::string() : " ON " + src);
         break;
     case SoundInPhase::take_lost:
         out.status = live ? "LISTENING ON " + src : "NO SOURCE";
-        out.error = "TAKE LOST: IT COULD NOT BE COPIED IN TIME. STOP KEEPS THE LAST " + bars + " BARS AGAIN";
+        out.error = "TAKE LOST: IT COULD NOT BE COPIED IN TIME. REC OR KEEP AGAIN";
         break;
     case SoundInPhase::loading:
         out.status = "LOADING " + s.load.name + "...";
@@ -336,31 +404,32 @@ SoundInLayout layout_sound_in(int width, int height) noexcept
     l.header = {pad, y, w, 22};
     y += 22 + 4;
 
-    // The control row: source, monitor, level, take lengths, LOAD.
-    const int takes_w = 4 * take_w + 3 * take_gap;
-    const int fixed_w = source_w + monitor_w + takes_w + load_w + 4 * gap;
+    // The control row: source, monitor, level, LOAD.
+    const int fixed_w = source_w + monitor_w + load_w + 3 * gap;
     int x = pad;
     l.source = {x, y, source_w, row_h};
     x += source_w + gap;
     l.monitor = {x, y, monitor_w, row_h};
     x += monitor_w + gap;
     l.level = {x, y, std::max(0, w - fixed_w), row_h};
-    x += l.level.w + gap;
-    for (int i = 0; i < 4; ++i) {
-        l.take[static_cast<std::size_t>(i)] = {x + i * (take_w + take_gap), y, take_w, row_h};
-    }
     l.load = {pad + w - load_w, y, load_w, row_h};
-    y += row_h;
-    l.reason = {l.take[0].x, y, std::max(0, l.load.right() - l.take[0].x), reason_h};
-    y += reason_h + 2;
+    y += row_h + 8;
 
-    // STOP takes what is left, between its minimum and maximum, above the
-    // status and error lines.
-    const int below = status_h + error_h + 4;
+    // The big row (issue #98): REC, then KEEP 1 / 2 / 4 BARS on the right,
+    // as tall, taking what is left between the minimum and maximum, above
+    // the KEEPs' reason line, the status and the error lines.
+    const int below = reason_h + 2 + status_h + error_h + 4;
     const int room = std::max(0, height - pad - y - below);
-    const int stop_h = std::clamp(room, std::min(stop_min_h, room), stop_max_h);
-    l.stop = {pad, y, w, stop_h};
-    y += stop_h + 4;
+    const int big_h = std::clamp(room, std::min(rec_min_h, room), rec_max_h);
+    const int keep_w = std::clamp((w - 3 * keep_gap) * 16 / 100, keep_min_w, keep_max_w);
+    const int keeps_w = 3 * keep_w + 3 * keep_gap;
+    l.rec = {pad, y, std::max(0, w - keeps_w), big_h};
+    for (std::size_t i = 0; i < l.keep.size(); ++i) {
+        l.keep[i] = {l.rec.right() + keep_gap + static_cast<int>(i) * (keep_w + keep_gap), y, keep_w, big_h};
+    }
+    y += big_h + 2;
+    l.reason = {l.keep[0].x, y, std::max(0, l.keep[2].right() - l.keep[0].x), reason_h};
+    y += reason_h + 2;
     l.status = {pad, y, w, status_h};
     y += status_h;
     l.error = {pad, y, w, error_h};
@@ -508,8 +577,8 @@ void RecentList::move_highlight(int direction, int visible) noexcept
 std::string sound_action_name(const SoundAction& a)
 {
     switch (a.kind) {
-    case SoundActionKind::stop: return "sound_stop";
-    case SoundActionKind::take_length: return "sound_take_" + std::to_string(a.n);
+    case SoundActionKind::rec: return "sound_rec";
+    case SoundActionKind::keep: return "sound_keep_" + std::to_string(a.n);
     case SoundActionKind::source: return "sound_source";
     case SoundActionKind::monitor: return "sound_monitor";
     case SoundActionKind::load: return "sound_load";
@@ -529,7 +598,7 @@ std::optional<SoundAction> parse_sound_action(std::string_view name)
         K kind;
     };
     static constexpr Fixed fixed_names[] = {
-        {"sound_stop", K::stop},          {"sound_source", K::source},     {"sound_monitor", K::monitor},
+        {"sound_rec", K::rec},            {"sound_source", K::source},     {"sound_monitor", K::monitor},
         {"sound_load", K::load},          {"recent_prev", K::recent_prev}, {"recent_next", K::recent_next},
         {"recent_load", K::recent_load},  {"recent_open_file", K::open_file},
     };
@@ -538,16 +607,50 @@ std::optional<SoundAction> parse_sound_action(std::string_view name)
             return SoundAction{f.kind, 0};
         }
     }
-    constexpr std::string_view take = "sound_take_";
-    if (name.substr(0, take.size()) == take) {
-        const auto rest = name.substr(take.size());
-        for (const std::uint32_t b : engine::take_lengths) {
-            if (rest == std::to_string(b)) {
-                return SoundAction{K::take_length, static_cast<int>(b)};
+    if (name == "sound_stop") {
+        return SoundAction{K::keep, 4}; // before issue #98: STOP kept 4 bars by default
+    }
+    for (const std::string_view prefix : {std::string_view("sound_keep_"), std::string_view("sound_take_")}) {
+        if (name.substr(0, prefix.size()) == prefix) {
+            const auto rest = name.substr(prefix.size());
+            for (const std::uint32_t b : sound_in::keep_bars) {
+                if (rest == std::to_string(b)) {
+                    return SoundAction{K::keep, static_cast<int>(b)};
+                }
             }
         }
     }
     return std::nullopt;
+}
+
+std::size_t migrate_take_actions(engine::Mapping& mapping)
+{
+    std::size_t changed = 0;
+    std::vector<engine::Binding> kept;
+    kept.reserve(mapping.bindings.size());
+    for (auto& b : mapping.bindings) {
+        if (b.action.type == engine::ActionType::app) {
+            std::string& app = b.action.app;
+            if (app == "sound_take_8") {
+                ++changed; // no 8 bars tile any more: dropped
+                continue;
+            }
+            const std::string before = app;
+            if (app == "sound_stop" || app == "sound_take_4") {
+                app = "sound_keep_4";
+            } else if (app == "sound_take_1") {
+                app = "sound_keep_1";
+            } else if (app == "sound_take_2") {
+                app = "sound_keep_2";
+            } else if (app == "shape_stop_into_b") {
+                app = "shape_keep_into_b_4";
+            }
+            changed += app != before ? 1 : 0;
+        }
+        kept.push_back(std::move(b));
+    }
+    mapping.bindings = std::move(kept);
+    return changed;
 }
 
 // ---------------------------------------------------------------------------
@@ -557,6 +660,14 @@ std::optional<SoundInDemo> parse_sound_in_demo(std::string_view name)
 {
     SoundInDemo d;
     if (name == "listening" || name.empty()) {
+    } else if (name == "recording") {
+        d.phase = SoundInPhase::recording;
+    } else if (name == "nearcap") {
+        d.phase = SoundInPhase::recording;
+        d.near_cap = true;
+    } else if (name == "analyzingrec") {
+        d.phase = SoundInPhase::analyzing;
+        d.rec_kept = true;
     } else if (name == "armed") {
         d.phase = SoundInPhase::armed;
     } else if (name == "nothing") {
@@ -601,22 +712,34 @@ void demo_sound_in_state(ViewState& state, const SoundInDemo& demo, double now_m
         t.source_peak = {};
     }
     t.take_armed = demo.phase == SoundInPhase::armed;
-    t.take_bars = 4;
-    // The countdown: beats left to the bar line at 120 BPM.
-    t.take_beats_left = 4u - static_cast<std::uint32_t>(std::fmod(now_ms / 500.0, 4.0));
+    t.take_bars = 2; // KEEP 2 BARS armed
+    // The countdown: beats left to the bar line at 30 BPM.
+    t.take_beats_left = 4u - static_cast<std::uint32_t>(std::fmod(now_ms / 2000.0, 4.0));
+    // REC (issue #98): running for a few seconds, or near the 30 s cap; the
+    // elapsed time moves with the clock.
+    t.take_recording = demo.phase == SoundInPhase::recording;
+    if (t.take_recording) {
+        const double rate = 48000.0;
+        const double elapsed = demo.near_cap ? 26.0 + std::fmod(now_ms / 1000.0, 3.5) : 7.4 + std::fmod(now_ms / 1000.0, 12.0);
+        state.engine_time = 10'000'000;
+        t.take_rec_start = state.engine_time - static_cast<std::int64_t>(elapsed * rate);
+        t.take_rec_into = 0;
+    }
     t.take_lost = demo.phase == SoundInPhase::take_lost;
     t.key_analyzing = demo.phase == SoundInPhase::analyzing;
     t.root_note = 57; // A2 (C3 = 60)
     t.root_cents = 6.0f;
     t.root_origin = demo.phase == SoundInPhase::loaded ? engine::RootOrigin::detected : engine::RootOrigin::given;
-    // A slow tempo, so 8 bars is crossed out with its reason.
-    state.transport.grid_tempo_bpm = 60.0f;
-    state.transport.tempo_bpm = 60.0;
+    // A slow tempo, so KEEP 4 BARS is crossed out with its reason (issue #98).
+    state.transport.grid_tempo_bpm = 30.0f;
+    state.transport.tempo_bpm = 30.0;
     TakeLengthView lengths;
-    lengths.fits = {true, true, true, false};
-    lengths.reasons = {"", "", "", "8 BARS = 32.00 S > 30.00 S BUFFER"};
+    lengths.fits = {true, true, false, false};
+    lengths.reasons = {"", "", "4 BARS = 32.00 S > 30.00 S BUFFER", "8 BARS = 64.00 S > 30.00 S BUFFER"};
     lengths.chosen = 4;
-    lengths.effective = 4;
+    lengths.effective = 2;
+    lengths.limit_seconds = 30.0;
+    lengths.sample_rate = 48000.0;
     state.take_length = lengths;
 }
 
@@ -630,6 +753,11 @@ void demo_sound_in(SoundIn& sound_in, std::size_t track, const SoundInDemo& demo
         break;
     case SoundInPhase::analyzing:
     case SoundInPhase::loaded:
+        if (demo.rec_kept) { // a REC take (issue #98)
+            info.origin = LoadOrigin::take;
+            info.seconds = 7.42;
+            break;
+        }
         info.origin = LoadOrigin::file;
         info.name = "BREAKS_174_FULL.WAV";
         info.format = "WAV";
