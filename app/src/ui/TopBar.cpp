@@ -433,10 +433,14 @@ juce::String TopBarComponent::look_of(BarPart part, double now_ms) const
     case BarPart::play:
         k << b(tr.playing) << b(tr.armed) << b(tr.armed && blink_on(now_ms));
         break;
-    case BarPart::position:
-        k << b(tr.playing) << b(tr.armed) << static_cast<int>(tr.bar) << "." << static_cast<int>(tr.beat) << "/"
-          << static_cast<int>(tr.beats_per_bar) << "/" << static_cast<int>(s.click.count_in_left);
+    case BarPart::position: {
+        // The squares follow the grid's beat; the number is the song's (0125).
+        const auto song = ui::song_position(tr);
+        k << b(tr.playing) << b(tr.armed) << static_cast<int>(tr.beat) << "/" << static_cast<int>(song.bar) << "."
+          << static_cast<int>(song.beat) << "/" << static_cast<int>(tr.beats_per_bar) << "/"
+          << static_cast<int>(s.click.count_in_left);
         break;
+    }
     case BarPart::tempo:
         k << juce::String(tr.tempo_bpm, 2) << b(tr.tempo_pending()) << b(typing_.active()) << str(typing_.text())
           << b(typing_.fresh()) << b(fullscreen_);
@@ -951,7 +955,9 @@ void TopBarComponent::paint_position(juce::Graphics& g, juce::Rectangle<int> r) 
             g.drawRect(box, 1);
         }
     }
-    text(g, padded(static_cast<int>(tr.bar) + 1, 3) + "." + juce::String(static_cast<int>(tr.beat) + 1),
+    // The song position (0125): counts from 001.1 on PLAY, STOP holds it.
+    const auto song = ui::song_position(tr);
+    text(g, padded(static_cast<int>(song.bar) + 1, 3) + "." + juce::String(static_cast<int>(song.beat) + 1),
          in.withTrimmedRight(4), ink, 21.0f);
 }
 

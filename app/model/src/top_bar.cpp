@@ -448,4 +448,17 @@ TopBarLayout layout_top_bar(const TopBarOptions& options) noexcept
     return layout;
 }
 
+SongPosition song_position(const TransportView& transport) noexcept
+{
+    if (transport.armed) {
+        return {}; // 001.1 with the countdown squares
+    }
+    // The playhead's beat position: 0 before the first PLAY, held while
+    // stopped. The epsilon keeps a beat line that lands a hair short.
+    const double beats = std::floor(std::max(0.0, transport.song_beats) + 1e-9);
+    const std::uint32_t bpb = std::max<std::uint32_t>(1, transport.beats_per_bar);
+    const auto whole = static_cast<std::uint64_t>(beats);
+    return {static_cast<std::uint32_t>(whole / bpb), static_cast<std::uint32_t>(whole % bpb)};
+}
+
 } // namespace pun::ui

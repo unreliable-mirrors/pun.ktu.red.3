@@ -129,7 +129,7 @@ std::uint32_t fold_event(ViewState& state, const engine::Event& e) noexcept
     case engine::EventType::playhead:
         state.transport.song_beats = e.payload.playhead.beat_position;
         state.engine_time = e.sample_time; // issue #98: REC's elapsed time
-        return dirty_none; // the bar.beat readout moves on beat events
+        return dirty_none; // the TOP BAR reads the song position each frame (0125)
     case engine::EventType::midi_fx_step: { // issue #84: the arp's step strip
         const auto& s = e.payload.midi_fx_step;
         if (s.track >= max_tracks || s.slot >= 4) {
@@ -153,6 +153,11 @@ std::uint32_t fold_event(ViewState& state, const engine::Event& e) noexcept
     }
     case engine::EventType::transport: {
         const auto& t = e.payload.transport;
+        if (t.playing && !state.transport.playing) {
+            // PLAY starts the song at its bar line (0061); the block's
+            // playhead event came before the start, holding the old position.
+            state.transport.song_beats = 0.0;
+        }
         state.transport.playing = t.playing;
         state.transport.armed = t.armed;
         state.transport.tempo_bpm = t.tempo_bpm;

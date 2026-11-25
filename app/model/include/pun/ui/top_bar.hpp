@@ -23,6 +23,7 @@
 #include <pun/engine/input_mapping.hpp>
 #include <pun/ui/frame_layout.hpp>
 #include <pun/ui/note_name.hpp>
+#include <pun/ui/view_state.hpp>
 
 #include <array>
 #include <cstddef>
@@ -87,6 +88,20 @@ private:
     std::array<double, max_intervals + 1> times_{};
     std::size_t count_ = 0;
 };
+
+// ---------------------------------------------------------------------------
+// Position readout (0070, 0125): the bar.beat number is the song (transport)
+// position, not the always-running grid's. It counts from 001.1 on PLAY,
+// STOP holds it, and it is 001.1 while armed and before the first PLAY. The
+// beat squares beside it keep following the grid.
+
+struct SongPosition {
+    std::uint32_t bar = 0;  // 0-based (shown + 1)
+    std::uint32_t beat = 0; // 0-based within the bar (shown + 1)
+    friend bool operator==(const SongPosition&, const SongPosition&) = default;
+};
+
+[[nodiscard]] SongPosition song_position(const TransportView& transport) noexcept;
 
 // ---------------------------------------------------------------------------
 // KEYS readout (0071)

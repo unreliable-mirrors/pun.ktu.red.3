@@ -421,6 +421,86 @@ TEST_CASE("view model: a new tempo shows at once and is ON NEXT BEAT until the g
     CHECK_FALSE(model.state().transport.tempo_pending());
 }
 
+TEST_CASE("top bar: the position number is the song's: 001.1 before PLAY and armed, counting, held after STOP")
+{
+    using pun::ui::song_position;
+    using pun::ui::SongPosition;
+    pun::ui::TransportView t;
+    t.bar = 7; // the grid runs all the time; the number ignores it (0125)
+    t.beat = 2;
+    CHECK(song_position(t) == SongPosition{0, 0}); // before the first PLAY: 001.1
+    t.armed = true;
+    t.song_beats = 13.5; // armed after an earlier run: 001.1, PLAY starts over
+    CHECK(song_position(t) == SongPosition{0, 0});
+    t.armed = false;
+    t.playing = true;
+    t.song_beats = 0.25;
+    CHECK(song_position(t) == SongPosition{0, 0});
+    t.song_beats = 5.0 - 1e-12; // a beat line a hair short still counts
+    CHECK(song_position(t) == SongPosition{1, 1}); // 002.2
+    t.song_beats = 15.99;
+    CHECK(song_position(t) == SongPosition{3, 3}); // 004.4
+    t.beats_per_bar = 3;
+    CHECK(song_position(t) == SongPosition{5, 0}); // 006.1 in 3/4
+    t.beats_per_bar = 4;
+    t.playing = false; // STOP holds where it stopped
+    t.song_beats = 22.0;
+    t.bar = 40;
+    CHECK(song_position(t) == SongPosition{5, 2}); // 006.3
+    t.beats_per_bar = 0; // never divides by zero
+    CHECK(song_position(t) == SongPosition{22, 0});
+}
+
+TEST_CASE("view model: the song position counts from PLAY and holds on STOP while the grid runs on")
+{
+    pun::engine::Engine engine;
+    engine.prepare(48000.0, 512);
+    pun::ui::ViewModel model(engine, [&](const pun::engine::Command& c) { return engine.push_command(c); });
+    std::array<float, 512> left{};
+    std::array<float, 512> right{};
+    float* outputs[] = {left.data(), right.data()};
+    double now = 0.0;
+    const auto render_seconds = [&](double seconds) {
+        for (int block = 0; block < static_cast<int>(seconds * 48000.0 / 512.0); ++block) {
+            engine.render(outputs, 2, 512);
+            now += 16.0;
+            (void)model.update(now);
+        }
+    };
+    const auto& tr = model.state().transport;
+    render_seconds(1.3); // the grid ticks while stopped; the song stays at 001.1
+    CHECK(tr.bar * 4 + tr.beat >= 2);
+    CHECK(pun::ui::song_position(tr) == pun::ui::SongPosition{0, 0});
+
+    REQUIRE(model.play());
+    render_seconds(0.02);
+    CHECK(tr.armed);
+    CHECK(pun::ui::song_position(tr) == pun::ui::SongPosition{0, 0}); // armed: 001.1
+    render_seconds(2.0); // the bar line comes within a bar (2 s at 120)
+    REQUIRE(tr.playing);
+    const auto playing = pun::ui::song_position(tr);
+    CHECK(playing.bar * 4 + playing.beat >= 1);
+    CHECK(playing.bar * 4 + playing.beat < 4 * 4);
+
+    REQUIRE(model.stop());
+    render_seconds(0.05);
+    REQUIRE_FALSE(tr.playing);
+    REQUIRE_FALSE(tr.armed);
+    const auto held = pun::ui::song_position(tr);
+    const std::uint32_t grid_before = tr.bar * 4 + tr.beat;
+    render_seconds(1.5); // three grid beats later
+    CHECK(tr.bar * 4 + tr.beat > grid_before);
+    CHECK(pun::ui::song_position(tr) == held); // STOP holds it
+
+    REQUIRE(model.play()); // PLAY again starts over from 001.1
+    render_seconds(0.02);
+    CHECK(pun::ui::song_position(tr) == pun::ui::SongPosition{0, 0});
+    while (!tr.playing && now < 1e6) {
+        render_seconds(0.02);
+    }
+    CHECK(pun::ui::song_position(tr) == pun::ui::SongPosition{0, 0}); // the first beat after the start
+}
+
 TEST_CASE("view model: callbacks over budget and driver xruns raise the CPU alarm until it is cleared")
 {
     pun::engine::Engine engine;
