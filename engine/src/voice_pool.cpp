@@ -708,17 +708,30 @@ void VoicePool::set_modulation(std::size_t zi, const ZoneModFrame* frames, std::
     z.mod_b_offset = b_offset;
 }
 
-std::uint32_t VoicePool::apply_modulation(Zone& z, std::int64_t at) noexcept
+std::uint32_t VoicePool::apply_modulation(Zone& z, std::int64_t at, bool filter_heard) noexcept
 {
     const std::int64_t rel = at > z.mod_start ? at - z.mod_start : 0;
     const auto sub = static_cast<std::int64_t>(z.mod_sub_block);
-    const auto k = static_cast<std::uint32_t>(std::min<std::int64_t>(rel / sub, z.mod_count - 1));
+    auto k = static_cast<std::uint32_t>(std::min<std::int64_t>(rel / sub, z.mod_count - 1));
     const ZoneModFrame& f = z.mod[k];
     z.mix_target[0] = f.balance.a;
     z.mix_target[1] = f.balance.b;
     z.envelope_times = f.envelope;
     z.filter_targets = f.filter;
-    return static_cast<std::uint32_t>(sub - rel % sub);
+    auto n = static_cast<std::uint32_t>(sub - rel % sub);
+    // Issue #119: the sub-blocks after it that change nothing this voice
+    // hears render with it, as one stretch.
+    filter_heard = filter_heard || f.filter.on;
+    while (k + 1 < z.mod_count) {
+        const ZoneModFrame& next = z.mod[k + 1];
+        if (!(next.envelope == f.envelope) || next.balance.a != f.balance.a || next.balance.b != f.balance.b ||
+            (filter_heard && !(next.filter == f.filter))) {
+            break;
+        }
+        n += z.mod_sub_block;
+        ++k;
+    }
+    return n;
 }
 
 void VoicePool::restart_fresh(std::size_t s, const Zone& z) noexcept
@@ -1734,7 +1747,8 @@ void VoicePool::render(float* const* lefts, float* const* rights, std::uint32_t 
         } else { // issue #114: sub-block by sub-block, at each one's values
             std::uint32_t done = 0;
             while (done < frames) {
-                const std::uint32_t n = std::min(frames - done, apply_modulation(z, start + done));
+                const std::uint32_t n =
+                    std::min(frames - done, apply_modulation(z, start + done, filters_[s].active()));
                 if (a.fresh) {
                     restart_fresh(s, z);
                     a.fresh = false;

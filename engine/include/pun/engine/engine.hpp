@@ -334,6 +334,7 @@
 #include <pun/engine/key_analyzer.hpp>
 #include <pun/engine/mod_matrix.hpp>
 #include <pun/engine/mod_params.hpp>
+#include <pun/engine/mod_readout.hpp>
 #include <pun/engine/played_notes.hpp>
 #include <pun/engine/pitch_cache.hpp>
 #include <pun/engine/project_snapshot.hpp>
@@ -1023,6 +1024,24 @@ public:
     {
         return modulator < modulator_count ? mod_steps_[modulator].load(std::memory_order_relaxed) : -1;
     }
+    // Readouts (issue #119, ADR 0135, 0147; mod_readout.hpp). One reader
+    // thread (the UI, once per frame): the newest snapshot the audio thread
+    // published: every modulator's output and, per assignment of the bank
+    // playing, its target's base and effective value in 0..1 and the range
+    // it can swing it over, all from one block. Published at the end of a
+    // block, at most every mod_readout_interval_ms (the first block after
+    // prepare() publishes). The reference stays valid and unchanged until
+    // the next call; serial says whether it is new. Never waits.
+    [[nodiscard]] const ModReadout& mod_readout() noexcept { return mod_readout_.read(); }
+    // Control thread: the type in the slot of `address` (an EffectType for
+    // TRACK FX, a MidiFxType for MIDI FX, the target modulator's ModType for
+    // modulator settings, 0 elsewhere), its spec in units (mod_target_spec)
+    // and a 0..1 value of it in its units (mod_display_value; NaN when it is
+    // not a continuous parameter there). For a SEL assignment pass the
+    // resolved address (ModAssignmentReadout::resolved).
+    [[nodiscard]] std::uint8_t mod_target_kind(const ModAddress& address) const;
+    [[nodiscard]] const ModParamSpec* mod_target_spec(const ModAddress& address) const;
+    [[nodiscard]] float mod_display_value(const ModAddress& address, float unit) const;
 
     // Offline export (ADR 0008) sets this: no click and no count-in.
     void set_export(bool on) noexcept { export_.store(on, std::memory_order_relaxed); }
@@ -2144,7 +2163,24 @@ private:
     [[nodiscard]] ModResult push_mod(const ModRequest& request) noexcept;
     void prepare_modulation(double sample_rate, std::uint32_t max_block_size);
     void mod_command(std::uint32_t serial) noexcept;
-    void mod_end_block() noexcept;
+    void mod_end_block(std::uint32_t frames) noexcept;
+    // Readouts (issue #119, ADR 0147; engine_mod.cpp): published at the end of
+    // a block, at most every mod_readout_interval_ms.
+    ModReadoutBuffer mod_readout_;
+    std::uint64_t mod_readout_serial_ = 0;
+    std::uint32_t mod_readout_due_ = 0;      // frames until the next publish
+    std::uint32_t mod_readout_interval_ = 0; // frames (prepare)
+    struct ModTargetBase {
+        float base = 0.0f;
+        std::uint8_t kind = 0;
+        bool active = false;
+        bool known = false; // worked out in this publish
+    };
+    std::array<ModTargetBase, mod_assignment_capacity> mod_target_base_{}; // by the matrix's target slot
+    // The base (0..1) of a resolved address as its processor reads it, and
+    // the type in its slot; false when it is not a continuous parameter now.
+    bool mod_base(const ModAddress& address, float& unit, std::uint8_t& kind) const noexcept;
+    void mod_publish_readout(std::uint32_t frames) noexcept;
     // Sound targets (issue #114; engine_mod.cpp): each modulated track's
     // effective envelope, filter, balance and B offset per sub-block, worked
     // out once per track (not per voice) as the sub-blocks are evaluated,
@@ -2157,6 +2193,7 @@ private:
         int b_offset = 0;
         std::uint32_t done = 0; // sub-blocks worked out in this block
         bool on = false;        // the pool has this track's frames
+        const ProjectSnapshot* base_of = nullptr; // issue #119: the snapshot the values above are of
     };
     std::vector<SoundModTrack> sound_mod_;
     std::vector<ZoneModFrame> sound_mod_frames_; // track_count_ x sound_mod_stride_

@@ -412,6 +412,22 @@ public:
     {
         return eff_[m][setting];
     }
+    // Readouts (issue #119, ADR 0147), after the block's last advance() and
+    // before end_block(): the selected track of this block, whether a
+    // modulator sounds (on, of a type that runs: its assignments add), and
+    // the target slot (0..255) assignment `i` (bank order) reaches in this
+    // block (-1: none: an address that does not exist here, or the
+    // assignments changed since), and a slot's sums, one per sub-block.
+    [[nodiscard]] std::size_t selected() const noexcept { return selected_; }
+    [[nodiscard]] bool sounding(std::size_t m) const noexcept { return state_[m].sounding; }
+    [[nodiscard]] int assignment_slot(std::size_t i) const noexcept
+    {
+        return dirty_ || i >= bank_.assignment_count() ? -1 : slot_of_assignment_[i];
+    }
+    [[nodiscard]] const float* slot_sums(int slot) const noexcept
+    {
+        return sums_.data() + static_cast<std::size_t>(slot) * stride_;
+    }
 
 private:
     using Values = std::array<float, mod_setting_count>;

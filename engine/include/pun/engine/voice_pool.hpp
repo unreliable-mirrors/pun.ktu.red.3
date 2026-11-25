@@ -651,8 +651,11 @@ private:
     [[nodiscard]] double tape_used(const Zone& z, const KeyTape& k, std::int64_t now) const noexcept;
     // Issue #114: zone z's modulated values at engine sample time `at` into
     // its mix_target, envelope_times and filter_targets; returns the frames
-    // from `at` to the end of that sub-block.
-    std::uint32_t apply_modulation(Zone& z, std::int64_t at) noexcept;
+    // from `at` to the end of that sub-block, and of the sub-blocks after it
+    // that change nothing the voice hears (issue #119: the same envelope and
+    // balance, and the same filter when `filter_heard`: the filter is on or
+    // still active), so that they render as one stretch.
+    std::uint32_t apply_modulation(Zone& z, std::int64_t at, bool filter_heard) noexcept;
     // Renders slot s for `frames` frames with its zone's values as they are
     // (the envelopes retimed, the filter woken): false when it ended (at `ended`).
     bool render_slot(std::size_t s, const Zone& z, float* left, float* right, std::uint32_t frames,

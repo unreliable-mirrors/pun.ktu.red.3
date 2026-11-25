@@ -613,6 +613,25 @@ void FxChain::reset_effects() noexcept
     }
 }
 
+bool FxChain::mod_base(std::size_t slot, std::size_t param, EffectType& type, float& value) const noexcept
+{
+    const FxChainSnapshot* current = exchange_.current();
+    if (current == nullptr || slot >= fx_slot_count || current->slots[slot] == nullptr) {
+        return false;
+    }
+    const FxUnit& u = *current->slots[slot];
+    type = u.type;
+    if (param == track_fx_mix_param) {
+        value = u.mix.load(std::memory_order_relaxed);
+        return u.on.load(std::memory_order_relaxed);
+    }
+    if (param >= effect_param_count) {
+        return false;
+    }
+    value = u.params[param].load(std::memory_order_relaxed);
+    return true;
+}
+
 bool FxChain::process(float* left, float* right, std::uint32_t frames, bool has_input, FxScratch& scratch,
                       const EffectTime& time, const float* mod) noexcept
 {

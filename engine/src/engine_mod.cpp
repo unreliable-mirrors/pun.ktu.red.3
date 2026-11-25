@@ -21,6 +21,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 
 namespace pun::engine {
 
@@ -246,6 +247,13 @@ void Engine::prepare_modulation(double sample_rate, std::uint32_t max_block_size
     while (mod_requests_.try_pop(r)) {
     }
     mod_synced_serial_ = mod_serial_;
+    // Issue #119: the readouts from the first block on.
+    mod_readout_interval_ = std::max<std::uint32_t>(
+        1u, static_cast<std::uint32_t>(std::lround(sample_rate * mod_readout_interval_ms / 1000.0)));
+    mod_readout_due_ = 0;
+    for (ModTargetBase& b : mod_target_base_) {
+        b.known = false;
+    }
     mod_.prepare(sample_rate, max_block_size, mod_bank_);
     // Issue #114: every track's sub-block frames, up front (the pool's zones
     // were reset by its prepare()).
@@ -275,13 +283,259 @@ void Engine::mod_command(std::uint32_t serial) noexcept
     }
 }
 
-void Engine::mod_end_block() noexcept
+void Engine::mod_end_block(std::uint32_t frames) noexcept
 {
+    // Issue #119: the readouts, before the block's target slots go.
+    if (mod_readout_due_ <= frames) {
+        mod_publish_readout(frames);
+        mod_readout_due_ = mod_readout_interval_;
+    } else {
+        mod_readout_due_ -= frames;
+    }
     mod_.end_block();
     for (std::size_t m = 0; m < modulator_count; ++m) {
         mod_outputs_[m].store(mod_.output(m), std::memory_order_relaxed);
         mod_steps_[m].store(mod_.step_index(m), std::memory_order_relaxed);
     }
+}
+
+bool Engine::mod_base(const ModAddress& a, float& unit, std::uint8_t& kind) const noexcept
+{
+    // Issue #119: each processor's own base, read where it reads it (ADR
+    // 0136, 0142-0145), in the spec it is modulated by.
+    unit = 0.0f;
+    kind = 0;
+    const std::size_t t = a.track;
+    const ModParamSpec* spec = nullptr;
+    float value = 0.0f;
+    switch (a.domain) {
+    case ModDomain::channel:
+        if (t >= track_count_) {
+            return false;
+        }
+        switch (static_cast<ChannelParam>(a.param)) {
+        case ChannelParam::level: unit = channels_[t].level_unit(); return true;
+        case ChannelParam::pan: unit = channels_[t].pan_unit(); return true;
+        case ChannelParam::send_a: unit = sends_[t].amount_unit(0); return true;
+        case ChannelParam::send_b: unit = sends_[t].amount_unit(1); return true;
+        }
+        return false;
+    case ModDomain::sound: {
+        const ProjectSnapshot* snapshot = t < instruments_.size() ? instruments_[t]->snapshot : nullptr;
+        if (snapshot == nullptr || a.param >= sound_param_count) {
+            return false;
+        }
+        const SamplerZone& zone = snapshot->zone;
+        const auto p = static_cast<SoundParam>(a.param);
+        switch (p) {
+        case SoundParam::cutoff: value = static_cast<float>(zone.filter.cutoff_hz); break;
+        case SoundParam::resonance: value = zone.filter.resonance; break;
+        case SoundParam::filter_env: value = static_cast<float>(zone.filter.env_octaves); break;
+        case SoundParam::attack: value = static_cast<float>(zone.amp.attack_seconds); break;
+        case SoundParam::decay: value = static_cast<float>(zone.amp.decay_seconds); break;
+        case SoundParam::sustain: value = zone.amp.sustain_level; break;
+        case SoundParam::release: value = static_cast<float>(zone.amp.release_seconds); break;
+        case SoundParam::balance: value = zone.balance; break;
+        case SoundParam::b_offset:
+            value = static_cast<float>(
+                std::clamp(zone.b_offset_semitones, -SamplerZone::max_b_offset, SamplerZone::max_b_offset));
+            break;
+        }
+        spec = &sound_param_spec(p);
+        break;
+    }
+    case ModDomain::track_fx: {
+        if (t >= track_count_) {
+            return false;
+        }
+        EffectType type = EffectType::none;
+        const bool there = fx_[t]->mod_base(a.slot, a.param, type, value);
+        kind = static_cast<std::uint8_t>(type);
+        if (!there) {
+            return false;
+        }
+        spec = pun::engine::mod_target_spec(a, kind);
+        break;
+    }
+    case ModDomain::midi_fx: {
+        if (t >= track_count_) {
+            return false;
+        }
+        MidiFxType type = MidiFxType::none;
+        const bool there = midi_fx_[t]->mod_base(a.slot, a.param, type, value);
+        kind = static_cast<std::uint8_t>(type);
+        if (!there) {
+            return false;
+        }
+        spec = pun::engine::mod_target_spec(a, kind);
+        break;
+    }
+    case ModDomain::track_comp:
+        if (t >= track_count_) {
+            return false;
+        }
+        spec = comp_mod_spec(a.param);
+        if (spec != nullptr) {
+            value = comps_[t].param(static_cast<CompParam>(a.param));
+        }
+        break;
+    case ModDomain::returns:
+        if (a.slot >= return_count) {
+            return false;
+        }
+        if (a.param == return_level_param) {
+            spec = &return_level_spec;
+            value = returns_[a.slot].level_db();
+        } else if (a.slot == 0) {
+            spec = delay_mod_spec(a.param);
+            if (spec != nullptr) {
+                value = return_delay_.param(static_cast<DelayParam>(a.param));
+            }
+        } else {
+            spec = reverb_mod_spec(a.param);
+            if (spec != nullptr) {
+                value = return_reverb_.param(static_cast<ReverbParam>(a.param));
+            }
+        }
+        break;
+    case ModDomain::master:
+        if (a.slot == master_comp_slot) {
+            spec = comp_mod_spec(a.param);
+            if (spec != nullptr) {
+                value = master_comp_.param(static_cast<CompParam>(a.param));
+            }
+        } else if (a.slot == master_limit_slot) {
+            spec = limit_mod_spec(a.param);
+            if (spec != nullptr) {
+                value = limiter_.param(static_cast<LimitParam>(a.param));
+            }
+        } else if (a.slot == master_level_slot && a.param == 0) {
+            spec = &master_level_spec;
+            value = master_fader_.level_db();
+        }
+        break;
+    case ModDomain::modulator: {
+        if (a.slot >= modulator_count || a.param >= mod_setting_count) {
+            return false;
+        }
+        const ModulatorSettings& s = mod_.bank().modulator(a.slot);
+        kind = static_cast<std::uint8_t>(s.type);
+        spec = modulator_setting_mod_spec(s.type, a.param);
+        value = s.values[a.param];
+        break;
+    }
+    }
+    if (spec == nullptr) {
+        return false;
+    }
+    unit = mod_to_unit(*spec, value);
+    return true;
+}
+
+void Engine::mod_publish_readout(std::uint32_t frames) noexcept
+{
+    ModReadout& r = mod_readout_.back();
+    r.serial = ++mod_readout_serial_;
+    r.sample_time = sample_time_ + frames;
+    r.block_frames = frames;
+    const std::size_t selected = mod_.selected();
+    r.selected = static_cast<std::uint32_t>(selected);
+    const ModBank& bank = mod_.bank();
+    for (std::size_t m = 0; m < modulator_count; ++m) {
+        ModulatorReadout& o = r.modulators[m];
+        const ModulatorSettings& s = bank.modulator(m);
+        o.type = s.type;
+        o.on = s.on;
+        o.sounding = mod_.sounding(m);
+        o.output = mod_.output(m);
+        o.step = mod_.step_index(m);
+    }
+    const std::span<const ModAssignment> list = bank.assignments();
+    const std::uint32_t last = mod_.evaluated(); // the sums of sub-block last - 1
+    for (std::size_t i = 0; i < list.size(); ++i) {
+        const ModAssignment& a = list[i];
+        ModAssignmentReadout& e = r.assignments[i];
+        e.target = a.target;
+        e.resolved = a.target;
+        if (a.follow_selected && mod_domain_layout(a.target.domain).per_track) {
+            e.resolved.track = static_cast<std::uint8_t>(selected);
+        }
+        e.modulator = a.modulator;
+        e.follow_selected = a.follow_selected;
+        e.depth = a.depth;
+        e.polarity = a.polarity;
+        const bool bi = a.polarity == ModPolarity::bi;
+        const float out = mod_.output(a.modulator);
+        e.contribution = mod_.sounding(a.modulator) ? a.depth * (bi ? 2.0f * out - 1.0f : out) : 0.0f;
+        e.kind = 0;
+        e.active = false;
+        e.base = e.lo = e.hi = e.value = 0.0f;
+        e.lo_clipped = e.hi_clipped = false;
+        const int slot = mod_.assignment_slot(i);
+        if (slot < 0) {
+            continue;
+        }
+        ModTargetBase& tb = mod_target_base_[static_cast<std::size_t>(slot)];
+        if (!tb.known) { // once per target
+            tb.known = true;
+            tb.active = mod_base(e.resolved, tb.base, tb.kind);
+        }
+        e.kind = tb.kind;
+        if (!tb.active) {
+            continue;
+        }
+        e.active = true;
+        const float base = tb.base;
+        e.base = base;
+        const float sum = last > 0 ? mod_.slot_sums(slot)[last - 1] : 0.0f;
+        e.value = sum == 0.0f ? base : std::clamp(base + sum, 0.0f, 1.0f);
+        const float from = a.depth * (bi ? -1.0f : 0.0f);
+        const float lo = base + std::min(from, a.depth);
+        const float hi = base + std::max(from, a.depth);
+        e.lo = std::clamp(lo, 0.0f, 1.0f);
+        e.hi = std::clamp(hi, 0.0f, 1.0f);
+        e.lo_clipped = lo < 0.0f;
+        e.hi_clipped = hi > 1.0f;
+    }
+    for (std::size_t i = 0; i < list.size(); ++i) {
+        const int slot = mod_.assignment_slot(i);
+        if (slot >= 0) {
+            mod_target_base_[static_cast<std::size_t>(slot)].known = false;
+        }
+    }
+    r.count = static_cast<std::uint32_t>(list.size());
+    mod_readout_.publish();
+}
+
+std::uint8_t Engine::mod_target_kind(const ModAddress& a) const
+{
+    switch (a.domain) {
+    case ModDomain::track_fx:
+        return a.track < track_count_ && a.slot < fx_slot_count
+                   ? static_cast<std::uint8_t>(fx_[a.track]->status().slots[a.slot].type)
+                   : std::uint8_t{0};
+    case ModDomain::midi_fx:
+        return a.track < track_count_ && a.slot < midi_fx_slot_count
+                   ? static_cast<std::uint8_t>(midi_fx_[a.track]->status().slots[a.slot].type)
+                   : std::uint8_t{0};
+    case ModDomain::modulator:
+        return a.slot < modulator_count ? static_cast<std::uint8_t>(mod_bank_.modulator(a.slot).type) : std::uint8_t{0};
+    default: return 0;
+    }
+}
+
+const ModParamSpec* Engine::mod_target_spec(const ModAddress& address) const
+{
+    if (mod_domain_layout(address.domain).per_track && address.track >= track_count_) {
+        return nullptr;
+    }
+    return pun::engine::mod_target_spec(address, mod_target_kind(address));
+}
+
+float Engine::mod_display_value(const ModAddress& address, float unit) const
+{
+    const ModParamSpec* spec = mod_target_spec(address);
+    return spec != nullptr ? mod_from_unit(*spec, unit) : std::numeric_limits<float>::quiet_NaN();
 }
 
 void Engine::sound_mod_begin_block() noexcept
@@ -318,13 +572,21 @@ void Engine::sound_mod_update() noexcept
                 pool_.set_modulation(t, nullptr, 0, 0, 0, false);
                 st.on = false;
             }
+            st.base_of = nullptr;
             continue;
         }
         any = true;
         const SamplerZone& zone = snapshot->zone;
-        if (!st.on || st.done == 0) { // the zone's own values, once per block
+        if (!st.on) {
             st.on = true;
             st.done = 0;
+        }
+        // The zone's own values, once per snapshot (issue #119: not every
+        // block). A snapshot is replaced, never changed, and the one held
+        // here is compared at every block while the track is modulated, so a
+        // new one at an old one's address is always seen as new.
+        if (st.base_of != snapshot) {
+            st.base_of = snapshot;
             st.unit[static_cast<std::size_t>(SoundParam::cutoff)] =
                 mod_to_unit(sound_cutoff_spec, static_cast<float>(zone.filter.cutoff_hz));
             st.unit[static_cast<std::size_t>(SoundParam::resonance)] = mod_to_unit(sound_resonance_spec, zone.filter.resonance);
@@ -367,10 +629,18 @@ void Engine::sound_mod_update() noexcept
             f.envelope = moved ? AmpEnvelope::times(amp, sample_rate_) : st.envelope;
             moved = false;
             FilterSettings filter = zone.filter;
-            filter.cutoff_hz = value(SoundParam::cutoff, filter.cutoff_hz);
             filter.resonance = static_cast<float>(value(SoundParam::resonance, filter.resonance));
             filter.env_octaves = value(SoundParam::filter_env, filter.env_octaves);
-            f.filter = moved ? VoiceFilter::targets(filter, sample_rate_) : st.filter;
+            const bool others = moved;
+            filter.cutoff_hz = value(SoundParam::cutoff, filter.cutoff_hz);
+            if (others) {
+                f.filter = VoiceFilter::targets(filter, sample_rate_);
+            } else {
+                f.filter = st.filter;
+                if (moved) { // the cutoff alone (issue #119): its pitch, as targets() works it out
+                    f.filter.pitch = VoiceFilter::cutoff_pitch(filter.cutoff_hz, f.filter.max_pitch);
+                }
+            }
             moved = false;
             const double balance = value(SoundParam::balance, zone.balance);
             f.balance = moved ? balance_gains(static_cast<float>(balance), zone.sample != nullptr, zone.b.sample != nullptr)

@@ -633,6 +633,10 @@ public:
     // nullptr: no modulation (the effects go back to their base).
     void modulate(const float* sums) noexcept;
     [[nodiscard]] bool modulated() const noexcept { return mod_on_; }
+    // Audio thread (issue #119, the readouts): the type in `slot` of the
+    // structure taken up last and the base of its parameter `param`. False
+    // for an empty slot.
+    bool mod_base(std::size_t slot, std::size_t param, MidiFxType& type, float& value) const noexcept;
     // Effects running (0: notes go straight through).
     [[nodiscard]] std::size_t running() const noexcept { return count_; }
     // Notes held at a boundary (0: the input, running(): the output), per

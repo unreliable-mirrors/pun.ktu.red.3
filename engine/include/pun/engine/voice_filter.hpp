@@ -91,6 +91,14 @@ public:
         return butterworth_k * std::pow(1.0 / (max_q * butterworth_k), reso);
     }
 
+    // The pitch targets() gives a cutoff, under `max_pitch` (issue #119: a
+    // modulated cutoff alone moves only this).
+    [[nodiscard]] static double cutoff_pitch(double cutoff_hz, double max_pitch) noexcept
+    {
+        const double cutoff = cutoff_hz > FilterSettings::min_cutoff_hz ? cutoff_hz : FilterSettings::min_cutoff_hz;
+        const double pitch = std::log2(cutoff);
+        return pitch < max_pitch ? pitch : max_pitch;
+    }
     [[nodiscard]] static FilterTargets targets(const FilterSettings& s, double sample_rate) noexcept
     {
         FilterTargets t;
@@ -99,9 +107,7 @@ public:
         t.min_pitch = std::log2(FilterSettings::min_cutoff_hz);
         const double top = 0.49 * rate < FilterSettings::max_cutoff_hz ? 0.49 * rate : FilterSettings::max_cutoff_hz;
         t.max_pitch = std::log2(top);
-        const double cutoff = s.cutoff_hz > FilterSettings::min_cutoff_hz ? s.cutoff_hz : FilterSettings::min_cutoff_hz;
-        t.pitch = std::log2(cutoff);
-        t.pitch = t.pitch < t.max_pitch ? t.pitch : t.max_pitch;
+        t.pitch = cutoff_pitch(s.cutoff_hz, t.max_pitch);
         const double env = s.env_octaves == s.env_octaves ? s.env_octaves : 0.0; // NaN: 0
         t.env = env < -FilterSettings::max_env_octaves  ? -FilterSettings::max_env_octaves
                 : env > FilterSettings::max_env_octaves ? FilterSettings::max_env_octaves

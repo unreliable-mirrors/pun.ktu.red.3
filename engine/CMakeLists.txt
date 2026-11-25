@@ -27,6 +27,7 @@ add_library(engine STATIC
     src/engine_mod.cpp
     src/mod_matrix.cpp
     src/mod_params.cpp
+    src/mod_readout.cpp
     src/audition.cpp
     src/take.cpp
     src/internal_clock.cpp

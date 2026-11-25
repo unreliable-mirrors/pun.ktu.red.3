@@ -247,6 +247,12 @@ public:
     // Starts the next window. Returns how many it wrote.
     std::size_t take_meters(std::array<FxSlotMeter, fx_slot_count>& out) noexcept;
 
+    // Audio thread (issue #119, the readouts): the type in `slot` of the
+    // current structure and the base of its parameter `param` (0..7, or
+    // track_fx_mix_param: the Mix). False for an empty slot, and for the
+    // Mix of a slot that is OFF (a Mix sum is not heard then).
+    bool mod_base(std::size_t slot, std::size_t param, EffectType& type, float& value) const noexcept;
+
     // Audio thread (tests): effects in the running order, with those
     // fading out; a move crossfade in progress.
     [[nodiscard]] std::size_t run_count() const noexcept { return run_count_; }

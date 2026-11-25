@@ -26,6 +26,10 @@
 // are gated like the single-zone rows.
 // TRACK FX rows (issue #42; "t16-fx"): t16-c with 4 pass-through effects on
 // every track (64 effects; the chain's own cost). Gated.
+// Modulation rows (issue #119, ADR 0135; "mod16"): t16-fx with 16 LFOs, each on
+// 16 targets over the 16 tracks (cutoff, Level, a TRACK FX parameter; one
+// REVERB Size). Gated; its mean is reported against t16-fx's (same layout
+// and resampler) when both ran (ADR 0135's 5% target, ADR 0147).
 // DISTORTION rows (issue #44; "t16-dist"): t16-c with one distortion
 // (default settings) on every track: 16 distortions. Gated.
 // "t16-dist50" (issue #63): the same at Mix 0.5, where the chain also runs
@@ -70,7 +74,7 @@
 //
 // Quick mode (issue #67): the environment variable PUN_BENCH_ROWS, a comma
 // list of row families (Row::family(): root, cache, live, c+4 ... c+24,
-// ab-r, ab-c, flt-r, flt-c, t16-r, t16-c, t16-fx, t16-dist, t16-dist50,
+// ab-r, ab-c, flt-r, flt-c, t16-r, t16-c, t16-fx, mod16, t16-dist, t16-dist50,
 // t16-comp, t16-send, ret-delay, ret-reverb, master, blocks, rates, churn, clips, swaps; "smoke" for none), runs only those
 // rows, every layout and resampler, plus a fixed smoke set (in_smoke_set),
 // with the same plan and gate. Unset: every row. An unknown name fails.
@@ -203,6 +207,7 @@ struct Row {
     bool delay = false;       // issue #49: ... and return A's DELAY ON (else OFF)
     bool reverb = false;      // issue #50: ... and return B's REVERB ON (else OFF)
     bool master = false;      // issue #51: the master COMP (reducing, AUTO makeup) driving the LIMIT (TP); else both OFF
+    bool mod = false;         // issue #119: t16-fx with 16 LFOs x 16 targets over the 16 tracks ("mod16")
     std::uint32_t block = 128;
     double rate = 48000.0;
 
@@ -241,6 +246,9 @@ struct Row {
                 return "ret-reverb";
             }
             return "t" + std::to_string(tracks) + "-send";
+        }
+        if (mod) {
+            return "mod16";
         }
         if (fx) {
             return "t" + std::to_string(tracks) + "-fx";
@@ -562,6 +570,63 @@ Result run_row(const Row& row, const Plan& plan, const Samples& samples, Engine&
             }
         }
     }
+    // Modulation rows (issue #119, ADR 0135; "mod16"): the t16-fx engine
+    // with 16 FREE LFOs (0.5-6 Hz, four shapes, spread phases), each with 16
+    // BI targets, one on every track: by (m + t) % 3 the sound's cutoff, the
+    // channel Level, or a TRACK FX parameter (a pass-through's Gain for even
+    // m, its slot's Mix for odd m, in slot (m + t) % 4). M16's target on
+    // track 16 is return B's REVERB Size instead (ADR 0144: its line lengths
+    // are worked out again at each moved sub-block). 256 assignments, the
+    // matrix's capacity, on 3-6 targets per track and the REVERB. Every
+    // modulated track's chain runs once per 32-frame sub-block. Cleared after
+    // the row.
+    if (row.mod) {
+        using namespace pun::engine;
+        // The request queue holds 256: a prepare() (not rendering) takes up
+        // what waits, and the next push goes through.
+        const auto push = [&](auto&& call) {
+            ModResult result = call();
+            if (result == ModResult::queue_full) {
+                engine.prepare(row.rate, row.block);
+                result = call();
+            }
+            REQUIRE(result == ModResult::ok);
+        };
+        for (std::uint8_t m = 0; m < modulator_count; ++m) {
+            ModulatorSettings s = default_modulator_settings(ModType::lfo);
+            s.values[static_cast<std::size_t>(LfoSetting::shape)] = static_cast<float>(m % 4);
+            s.values[static_cast<std::size_t>(LfoSetting::rate_mode)] = static_cast<float>(LfoRateMode::free);
+            s.values[static_cast<std::size_t>(LfoSetting::free_hz)] = 0.5f + 0.35f * static_cast<float>(m);
+            s.values[static_cast<std::size_t>(LfoSetting::phase_deg)] = 22.5f * static_cast<float>(m);
+            push([&] { return engine.set_modulator(m, s); });
+            for (std::uint32_t t = 0; t < row.tracks; ++t) {
+                ModAssignment a;
+                a.modulator = m;
+                a.polarity = ModPolarity::bi;
+                switch ((m + t) % 3) {
+                case 0:
+                    a.target = sound_address(t, SoundParam::cutoff);
+                    a.depth = 0.2f;
+                    break;
+                case 1:
+                    a.target = channel_address(t, ChannelParam::level);
+                    a.depth = 0.1f;
+                    break;
+                default:
+                    a.target = track_fx_address(t, (m + t) % 4,
+                                                m % 2 == 0 ? PassThroughEffect::gain : std::size_t{track_fx_mix_param});
+                    a.depth = 0.1f;
+                    break;
+                }
+                if (m == modulator_count - 1 && t == row.tracks - 1) {
+                    a.target = return_address(1, static_cast<std::size_t>(ReverbParam::size));
+                    a.depth = 0.2f;
+                }
+                push([&] { return engine.assign_modulation(a); });
+            }
+        }
+        REQUIRE(engine.modulation().assignment_count() == 16 * row.tracks);
+    }
     // DISTORTION rows (issue #44): one distortion per track, default settings.
     if (row.dist) {
         for (std::uint32_t t = 0; t < row.tracks; ++t) {
@@ -785,6 +850,15 @@ Result run_row(const Row& row, const Plan& plan, const Samples& samples, Engine&
             (void)engine.set_track_comp_on(t, false);
         }
     }
+    if (row.mod) { // no modulation for the next rows (from their prepare)
+        for (std::size_t m = 0; m < pun::engine::modulator_count; ++m) {
+            if (engine.clear_modulator(m) == pun::engine::ModResult::queue_full) {
+                engine.prepare(row.rate, row.block);
+                REQUIRE(engine.clear_modulator(m) == pun::engine::ModResult::ok);
+            }
+        }
+        REQUIRE(engine.modulation().assignment_count() == 0);
+    }
     if (row.fx) { // leave the engine as the other tracks rows expect it (settled at their next prepare)
         for (std::uint32_t t = 0; t < row.tracks; ++t) {
             for (std::size_t s = 0; s < pun::engine::fx_slot_count; ++s) {
@@ -849,6 +923,12 @@ std::vector<Row> benchmark_rows()
             add(Kind::sustained, Keys::cached, 64, 128, 48000.0);
             rows.back().tracks = 16;
             rows.back().fx = true;
+            // Modulation (issue #119, ADR 0135): t16-fx with 16 LFOs on 256 targets. Gated;
+            // its mean is reported against t16-fx's.
+            add(Kind::sustained, Keys::cached, 64, 128, 48000.0);
+            rows.back().tracks = 16;
+            rows.back().fx = true;
+            rows.back().mod = true;
             // DISTORTION (issue #44): t16-c with a distortion on every track. Gated.
             add(Kind::sustained, Keys::cached, 64, 128, 48000.0);
             rows.back().tracks = 16;
@@ -1135,6 +1215,9 @@ TEST_CASE("render benchmark: CPU per voice and worst-case block time", "[benchma
     std::printf("keys:     t16-r / t16-c = root / cache with the voices over 16 tracks, each its own zone and "
                 "pitch cache (issue #29)\n");
     std::printf("keys:     t16-fx = t16-c with 4 pass-through effects on every track's TRACK FX chain (issue #42)\n");
+    std::printf("keys:     mod16 = t16-fx with 16 FREE LFOs, each on 16 BI targets, one per track (cutoff, Level, a "
+                "pass-through's Gain or Mix; M16 on track 16: the REVERB Size): 256 assignments (issue #119); gated, "
+                "its mean reported against t16-fx's (ADR 0147)\n");
     std::printf("keys:     t16-dist = t16-c with a DISTORTION (default settings: SOFT, Drive 12 dB, 4x) on every "
                 "track (issue #44); t16-dist50 = the same at Mix 0.5, with the phase-matched dry (issue #63)\n");
     std::printf("keys:     t16-comp = t16-c with every track's compressor ON (threshold -40 dB, ratio 4, knee 6 dB, "
@@ -1236,6 +1319,31 @@ TEST_CASE("render benchmark: CPU per voice and worst-case block time", "[benchma
         std::printf("  live pool, %s: up to %u live voices pass next to 64 cached (tried up to %u); default %zu\n",
                     stereo ? "stereo" : "mono", largest, max_live_pool, VoicePool::default_live_shifters);
     }
+    // Issue #119 (ADR 0135, 0147): the modulation load's mean against the
+    // t16-fx row it builds on (same layout and resampler), when both ran.
+    // 0135's target is under 5% over; reported alongside the gate above,
+    // not gated (ADR 0147: the sub-block design costs about 20 us per block
+    // for this load, a fixed amount that is 8-56% of t16-fx's mean).
+    std::printf("\nmodulation (ADR 0135 target: mod16 mean < 5%% over t16-fx's, same layout and resampler; "
+                "reported, ADR 0147):\n");
+    for (const Result& r : results) {
+        if (!r.row.mod || !r.row.gate_setting()) {
+            continue;
+        }
+        const auto base = std::find_if(results.begin(), results.end(), [&](const Result& b) {
+            return b.row.family() == "t16-fx" && b.row.stereo == r.row.stereo &&
+                   b.row.resampler.kind == r.row.resampler.kind && b.row.gate_setting();
+        });
+        if (base == results.end()) {
+            std::printf("  %-6s %-6s mod16 mean %.1f us: no t16-fx row ran (run mod16,t16-fx)\n",
+                        r.row.stereo ? "stereo" : "mono", r.row.resampler.name, r.mean_us);
+            continue;
+        }
+        const double over = 100.0 * (r.mean_us / base->mean_us - 1.0);
+        std::printf("  %-6s %-6s mod16 mean %.1f us, t16-fx %.1f us: %+.1f%% (%+.1f us = %+.2f%% of the block): %s\n",
+                    r.row.stereo ? "stereo" : "mono", r.row.resampler.name, r.mean_us, base->mean_us, over,
+                    r.mean_us - base->mean_us, r.pct(r.mean_us - base->mean_us), over < 5.0 ? "within" : "over");
+    }
     std::printf("  %s%s\n", pun::test::is_release_build() ? (gate_ok ? "PASS" : "FAIL")
                                                          : (gate_ok ? "pass (debug: not gated)"
                                                                     : "over (debug: not gated)"),
@@ -1246,13 +1354,15 @@ TEST_CASE("render benchmark: CPU per voice and worst-case block time", "[benchma
                           "p99_us,p999_us,max_us,worst_us,worst_pct,p999_pct,max_pct,ns_per_voice_frame,realtime_x,"
                           "run_max_median_us,run_mean_spread_pct,average_voices,steals_per_run,publishes_per_run,"
                           "gated,worst_block,build,machine,keys,live_voices,best_run_max_us,best_run_max_pct,"
-                          "best_run_block,gate_window_blocks,ab,filter,tracks,fx,dist,dist_mix,comp,send,delay,reverb,master\n");
+                          "best_run_block,gate_window_blocks,ab,filter,tracks,fx,dist,dist_mix,comp,send,delay,reverb,master,"
+                          "mod\n");
         const std::string build = pun::test::build_description();
         const std::string machine = pun::test::machine_description();
         for (const Result& r : results) {
             std::fprintf(csv,
                          "%s,%s,%s,%u,%u,%.0f,%d,%zu,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.3f,%.2f,%.2f,%.2f,%.3f,%.1f,"
-                         "%.3f,%.2f,%.2f,%.1f,%.1f,%d,%zu,\"%s\",\"%s\",%s,%u,%.3f,%.2f,%zu,%zu,%d,%d,%u,%d,%d,%.2f,%d,%d,%d,%d,%d\n",
+                         "%.3f,%.2f,%.2f,%.1f,%.1f,%d,%zu,\"%s\",\"%s\",%s,%u,%.3f,%.2f,%zu,%zu,%d,%d,%u,%d,%d,%.2f,%d,%d,%d,%d,%d,"
+                         "%d\n",
                          kind_name(r.row.kind), r.row.stereo ? "stereo" : "mono", r.row.resampler.name, r.row.voices,
                          r.row.block, r.row.rate, r.runs, r.blocks_per_run, r.budget_us, r.mean_us, r.p50_us,
                          r.p99_us, r.p999_us, r.max_us, r.worst_us, r.pct(r.worst_us), r.pct(r.p999_us),
@@ -1262,7 +1372,7 @@ TEST_CASE("render benchmark: CPU per voice and worst-case block time", "[benchma
                          keys_name(r.row.keys), r.row.live, r.best_run_max_us, r.pct(r.best_run_max_us),
                          r.best_run_block, gate_window_blocks, r.row.ab ? 1 : 0, r.row.filter ? 1 : 0, r.row.tracks, r.row.fx ? 1 : 0,
                          r.row.dist ? 1 : 0, static_cast<double>(r.row.dist_mix), r.row.comp ? 1 : 0, r.row.send ? 1 : 0,
-                         r.row.delay ? 1 : 0, r.row.reverb ? 1 : 0, r.row.master ? 1 : 0);
+                         r.row.delay ? 1 : 0, r.row.reverb ? 1 : 0, r.row.master ? 1 : 0, r.row.mod ? 1 : 0);
         }
         std::fclose(csv);
     }

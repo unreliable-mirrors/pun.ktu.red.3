@@ -1454,7 +1454,7 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
     }
     mix_tracks(left, right, gain, frames, fx_time, clock_->state().playing);
     master(left, right, frames); // issue #51
-    mod_end_block(); // issue #108
+    mod_end_block(frames); // issue #108
     if (hush_ != Hush::none) {
         hush_step(frames);
     }

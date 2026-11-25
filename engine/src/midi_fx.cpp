@@ -1185,6 +1185,18 @@ void MidiFxChain::sync(const MidiFxTime& time, MidiNoteSink& sink) noexcept
     }
 }
 
+bool MidiFxChain::mod_base(std::size_t slot, std::size_t param, MidiFxType& type, float& value) const noexcept
+{
+    if (snap_ == nullptr || slot >= midi_fx_slot_count || param >= midi_fx_param_count ||
+        snap_->slots[slot] == nullptr) {
+        return false;
+    }
+    const MidiFxUnit& u = *snap_->slots[slot];
+    type = u.type;
+    value = u.params[param].load(std::memory_order_relaxed);
+    return true;
+}
+
 MidiFxParams MidiFxChain::params_for(const MidiFxUnit& u, std::size_t slot) const noexcept
 {
     MidiFxParams p;
