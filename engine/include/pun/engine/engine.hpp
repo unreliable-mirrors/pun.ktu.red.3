@@ -332,6 +332,8 @@
 #include <pun/engine/event.hpp>
 #include <pun/engine/housekeeping_thread.hpp>
 #include <pun/engine/key_analyzer.hpp>
+#include <pun/engine/mod_matrix.hpp>
+#include <pun/engine/mod_params.hpp>
 #include <pun/engine/played_notes.hpp>
 #include <pun/engine/pitch_cache.hpp>
 #include <pun/engine/project_snapshot.hpp>
@@ -975,6 +977,46 @@ public:
     // "HEARING ON CUE / ON MAIN" line (issue #106).
     [[nodiscard]] bool audition_playing() const noexcept { return audition_playing_.load(std::memory_order_relaxed); }
     [[nodiscard]] bool audition_on_cue() const noexcept { return audition_on_cue_.load(std::memory_order_relaxed); }
+
+    // MODULATION (issue #108, ADR 0064, 0135, 0136; mod_params.hpp,
+    // mod_matrix.hpp): one global bank of 16 modulators (M1..M16 = 0..15)
+    // and up to 256 assignments, summed on the audio thread once per
+    // 32-frame sub-block: effective = clamp(base + sum of depth x source,
+    // 0, 1) in the target's 0..1 (its spec), the base being the player's
+    // value from the setters.
+    // Control thread (one): each call changes the control thread's copy of
+    // the bank at once (modulation() reads it; a refusal changes nothing)
+    // and sends the change to the audio thread, which applies it at its
+    // next block (heard from the sub-block after). Results: ok; invalid (a
+    // modulator out of range, a target that is not modulatable, NaN, a
+    // modulator's own setting); full (256 assignments: assign refused; a
+    // change to an existing one still works); not_found (remove);
+    // queue_full (nothing sent, nothing changed).
+    // - set_modulator: its type and all its settings (a new type starts at
+    //   its settings; MACRO to MACRO glides to a new value over its
+    //   smoothing). Its assignments stay.
+    // - set_modulator_setting: one setting (by the type's enum, e.g.
+    //   MacroSetting::value), clamped to its range.
+    // - assign_modulation: adds an assignment, or changes the depth and
+    //   polarity of the one with the same modulator, target and SEL flag.
+    // - remove_modulation: removes that one.
+    // - clear_modulator: no type, default settings, none of its assignments.
+    // Targets so far: the channel (channel_address: level, pan, sends A / B).
+    [[nodiscard]] ModResult set_modulator(std::size_t modulator, const ModulatorSettings& settings) noexcept;
+    [[nodiscard]] ModResult set_modulator_setting(std::size_t modulator, std::size_t setting, float value) noexcept;
+    [[nodiscard]] ModResult assign_modulation(const ModAssignment& assignment) noexcept;
+    [[nodiscard]] ModResult remove_modulation(std::size_t modulator, const ModAddress& target,
+                                              bool follow_selected = false) noexcept;
+    [[nodiscard]] ModResult clear_modulator(std::size_t modulator) noexcept;
+    // Control thread: the bank as the calls above left it.
+    [[nodiscard]] const ModBank& modulation() const noexcept { return mod_bank_; }
+    // This engine's parameter addresses (dense indices, validity).
+    [[nodiscard]] const ModParamIndex& mod_params() const noexcept { return mod_.index(); }
+    // Any thread, as of the last block: a modulator's output (0..1).
+    [[nodiscard]] float modulator_output(std::size_t modulator) const noexcept
+    {
+        return modulator < modulator_count ? mod_outputs_[modulator].load(std::memory_order_relaxed) : 0.0f;
+    }
 
     // Offline export (ADR 0008) sets this: no click and no count-in.
     void set_export(bool on) noexcept { export_.store(on, std::memory_order_relaxed); }
@@ -2072,6 +2114,30 @@ private:
         return (audition_[0].active() && audition_owner_[0] == snapshot) ||
                (audition_[1].active() && audition_owner_[1] == snapshot);
     }
+    // MODULATION (issue #108; engine_mod.cpp). The control thread's bank and
+    // the requests behind the modulation commands (paired by serial); the
+    // audio thread's matrix. A request at or below mod_synced_serial_ was in
+    // the bank prepare() copied to the matrix: skipped.
+    static constexpr std::size_t mod_queue_capacity = 256;
+    ModBank mod_bank_;
+    SpscQueue<ModRequest> mod_requests_{mod_queue_capacity};
+    std::uint32_t mod_serial_ = 0;        // control thread
+    std::uint32_t mod_synced_serial_ = 0; // set by prepare()
+    ModMatrix mod_;
+    std::array<std::atomic<float>, modulator_count> mod_outputs_{};
+    [[nodiscard]] ModResult push_mod(const ModRequest& request) noexcept;
+    void prepare_modulation(double sample_rate, std::uint32_t max_block_size);
+    void mod_command(std::uint32_t serial) noexcept;
+    void mod_end_block() noexcept;
+    // Audio thread, in mix_tracks: track t's channel and sends under
+    // modulation, sub-block by sub-block (false: not modulated, the block
+    // goes as one).
+    bool mix_track_modulated(std::size_t t, float* left, float* right, std::uint32_t frames, bool to_cue,
+                             unsigned& returns_written) noexcept;
+    // One stretch [offset, offset + n) of track t's channel, sends and CUE
+    // route (their begin_block done); returns the returns written.
+    unsigned mix_track(std::size_t t, float* left, float* right, std::uint32_t offset, std::uint32_t n,
+                       std::uint32_t frames) noexcept;
     [[nodiscard]] float* bus(std::size_t track, std::size_t side) noexcept
     {
         return buses_.data() + (track * 2 + side) * max_block_size_;

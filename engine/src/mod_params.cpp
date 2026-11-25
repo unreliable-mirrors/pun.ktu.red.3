@@ -1,0 +1,119 @@
+#include <pun/engine/mod_params.hpp>
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+
+namespace pun::engine {
+
+float mod_to_unit(const ModParamSpec& spec, float value) noexcept
+{
+    if (value != value) {
+        return 0.0f;
+    }
+    switch (spec.curve) {
+    case ModCurve::linear:
+    case ModCurve::db:
+        if (value <= spec.min) {
+            return 0.0f;
+        }
+        if (value >= spec.max) {
+            return 1.0f;
+        }
+        return (value - spec.min) / (spec.max - spec.min);
+    case ModCurve::log:
+        if (value <= spec.min) {
+            return 0.0f;
+        }
+        if (value >= spec.max) {
+            return 1.0f;
+        }
+        return static_cast<float>(std::log(static_cast<double>(value) / spec.min) /
+                                  std::log(static_cast<double>(spec.max) / spec.min));
+    }
+    return 0.0f;
+}
+
+float mod_from_unit(const ModParamSpec& spec, float unit) noexcept
+{
+    if (!(unit > 0.0f)) { // 0, below, NaN
+        return spec.curve == ModCurve::db ? -std::numeric_limits<float>::infinity() : spec.min;
+    }
+    if (unit >= 1.0f) {
+        return spec.max;
+    }
+    switch (spec.curve) {
+    case ModCurve::linear:
+    case ModCurve::db: return spec.min + unit * (spec.max - spec.min);
+    case ModCurve::log:
+        return static_cast<float>(spec.min * std::pow(static_cast<double>(spec.max) / spec.min, static_cast<double>(unit)));
+    }
+    return spec.min;
+}
+
+ModDomainLayout mod_domain_layout(ModDomain domain) noexcept
+{
+    switch (domain) {
+    case ModDomain::channel: return {true, 1, static_cast<std::uint8_t>(channel_param_count)};
+    // Not modulatable yet (ADR 0135's order of work): later issues fill these in.
+    case ModDomain::sound: return {true, 0, 0};
+    case ModDomain::midi_fx: return {true, 0, 0};
+    case ModDomain::track_fx: return {true, 0, 0};
+    case ModDomain::track_comp: return {true, 0, 0};
+    case ModDomain::returns: return {false, 0, 0};
+    case ModDomain::master: return {false, 0, 0};
+    case ModDomain::modulator: return {false, 0, 0};
+    }
+    return {};
+}
+
+const ModParamSpec* mod_param_spec(const ModAddress& address) noexcept
+{
+    switch (address.domain) {
+    case ModDomain::channel:
+        if (address.slot != 0) {
+            return nullptr;
+        }
+        switch (static_cast<ChannelParam>(address.param)) {
+        case ChannelParam::level: return &channel_level_spec;
+        case ChannelParam::pan: return &channel_pan_spec;
+        case ChannelParam::send_a:
+        case ChannelParam::send_b: return &send_amount_spec;
+        }
+        return nullptr;
+    default: return nullptr;
+    }
+}
+
+ModParamIndex::ModParamIndex(std::size_t track_count) noexcept : track_count_(track_count)
+{
+    std::size_t at = 0;
+    for (std::size_t d = 0; d < mod_domain_count; ++d) {
+        offset_[d] = at;
+        const ModDomainLayout l = mod_domain_layout(static_cast<ModDomain>(d));
+        at += (l.per_track ? track_count : 1) * static_cast<std::size_t>(l.slots) * l.params;
+    }
+    size_ = at;
+}
+
+std::size_t ModParamIndex::index(const ModAddress& address) const noexcept
+{
+    const auto d = static_cast<std::size_t>(address.domain);
+    if (d >= mod_domain_count) {
+        return npos;
+    }
+    const ModDomainLayout l = mod_domain_layout(address.domain);
+    if (address.slot >= l.slots || address.param >= l.params) {
+        return npos;
+    }
+    if (l.per_track ? address.track >= track_count_ : address.track != 0) {
+        return npos;
+    }
+    if (mod_param_spec(address) == nullptr) {
+        return npos;
+    }
+    const std::size_t track = l.per_track ? address.track : 0;
+    return offset_[d] + (track * l.slots + address.slot) * l.params + address.param;
+}
+
+} // namespace pun::engine

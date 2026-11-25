@@ -87,6 +87,7 @@ Engine::Engine(const EngineConfig& config)
         midi_sinks_[t].track = static_cast<std::uint32_t>(t);
     }
     comps_ = std::make_unique<TrackCompressor[]>(track_count_); // issue #47
+    mod_.init(track_count_); // issue #108
     sends_ = std::make_unique<TrackSends[]>(track_count_);      // issue #48
     cue_on_ = std::make_unique<std::atomic<bool>[]>(track_count_); // issue #52
     cue_routes_ = std::make_unique<CueRoute[]>(track_count_);
@@ -326,6 +327,7 @@ void Engine::prepare(double sample_rate, std::uint32_t max_block_size)
     max_block_size_ = max_block_size;
     prepare_click(sample_rate); // issue #78: its sounds and block; no count-in
     prepare_audition(sample_rate); // issue #105: its block; no audition
+    prepare_modulation(sample_rate, max_block_size); // issue #108: the bank as the control thread has it
     {
         // New buffers for every live track, at this rate: listening starts
         // over with engine sample time.
@@ -1299,6 +1301,10 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
         audition_[1].stop_now();
     }
 
+    // MODULATION (issue #108): this block's sub-blocks, SEL resolved to the
+    // selected track; evaluated as the frames are reached (mod_.advance).
+    mod_.begin_block(frames, selected_track_.load(std::memory_order_relaxed));
+
     clock_->begin_block(frames);
     drain_commands();
     // MIDI FX (issue #54): each chain takes up a change at the block's
@@ -1369,6 +1375,7 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
             bus_lefts[t] = bus(t, 0) + pos;
             bus_rights[t] = bus(t, 1) + pos;
         }
+        mod_.advance(end); // the sub-blocks this stretch reaches (issue #108)
         pool_.render(bus_lefts, bus_rights, end - pos, now);
         for (const std::int64_t t : pool_.finished()) {
             --posted_voice_count_;
@@ -1377,6 +1384,7 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
         advance_clock(pos, end);
         pos = end;
     }
+    mod_.advance(frames); // issue #108: every sub-block (the channels read them below)
     click_render(frames); // issue #78: the rest of the block's click
     audition_render(frames); // issue #105: the rest of the block's audition
     audition_end_block();    // an audition that ended lets go of its snapshot
@@ -1423,6 +1431,7 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
     }
     mix_tracks(left, right, gain, frames, fx_time, clock_->state().playing);
     master(left, right, frames); // issue #51
+    mod_end_block(); // issue #108
     if (hush_ != Hush::none) {
         hush_step(frames);
     }
@@ -1508,6 +1517,63 @@ void Engine::monitor(const ListenSet* set, const float* const* inputs, std::uint
     }
 }
 
+unsigned Engine::mix_track(std::size_t t, float* left, float* right, std::uint32_t offset, std::uint32_t n,
+                           std::uint32_t frames) noexcept
+{
+    TrackChannel& c = channels_[t];
+    TrackSends& s = sends_[t];
+    CueRoute& route = cue_routes_[t];
+    unsigned returns_written = 0;
+    if (bus_used_[t] == 0) {
+        c.skip(n);
+        s.skip(n);
+        route.skip(n);
+        return 0;
+    }
+    float* ret_l[return_count];
+    float* ret_r[return_count];
+    for (std::size_t r = 0; r < return_count; ++r) {
+        ret_l[r] = return_left_[r] + offset;
+        ret_r[r] = return_right_[r] + offset;
+    }
+    float* bl = bus(t, 0) + offset;
+    float* br = bus(t, 1) + offset;
+    left += offset;
+    right += offset;
+    if (s.active(SendTap::pre)) {
+        returns_written |= s.process(SendTap::pre, bl, br, ret_l, ret_r, n);
+    } else {
+        s.skip(SendTap::pre, n);
+    }
+    if (!route.on_main()) {
+        // On CUE or moving: the channel in place, POST taps it, then
+        // it splits between MAIN and the CUE bus.
+        c.apply(bl, br, n);
+        if (s.active(SendTap::post)) {
+            returns_written |= s.process(SendTap::post, bl, br, ret_l, ret_r, n);
+        } else {
+            s.skip(SendTap::post, n);
+        }
+        if (!cue_used_) { // the whole block's CUE bus, silent before this
+            std::fill_n(cue_left_.data(), frames, 0.0f);
+            std::fill_n(cue_right_.data(), frames, 0.0f);
+            cue_used_ = true;
+        }
+        route.split(bl, br, left, right, cue_left_.data() + offset, cue_right_.data() + offset, n);
+    } else if (s.active(SendTap::post) && !c.silent()) {
+        c.apply(bl, br, n);
+        for (std::uint32_t i = 0; i < n; ++i) {
+            left[i] += bl[i];
+            right[i] += br[i];
+        }
+        returns_written |= s.process(SendTap::post, bl, br, ret_l, ret_r, n);
+    } else {
+        c.mix_into(bl, br, left, right, n);
+        s.skip(SendTap::post, n);
+    }
+    return returns_written;
+}
+
 void Engine::mix_tracks(float* left, float* right, float gain, std::uint32_t frames, const EffectTime& time,
                         bool playing) noexcept
 {
@@ -1518,59 +1584,24 @@ void Engine::mix_tracks(float* left, float* right, float gain, std::uint32_t fra
     // with a POST send active the channel's gain is applied to the bus in
     // place (the same samples mix_into adds), the bus is added to MAIN and
     // POST taps it. A send at -inf (or cut, settled) is not run.
-    float* const* ret_l = return_left_.data();
-    float* const* ret_r = return_right_.data();
+    // MODULATION (issue #108): a track whose Level, Pan or a send is
+    // modulated goes sub-block by sub-block (mix_track_modulated); the
+    // others, and every track without modulation, as one stretch.
     unsigned returns_written = 0;
+    const bool modulated = mod_.any_target();
     for (std::size_t t = 0; t < track_count_; ++t) {
-        TrackChannel& c = channels_[t];
-        TrackSends& s = sends_[t];
-        CueRoute& route = cue_routes_[t];
-        c.begin_block();
         // CUE (issue #52): a cued track goes to CUE while the pair is live
         // (else it stays on MAIN), its sends held.
         const bool to_cue = cue_now_ && cue_on_[t].load(std::memory_order_relaxed);
-        route.begin_block(to_cue, cue_rose_);
-        // MUTE cuts both sends: POST with the channel's fade, PRE here.
-        s.begin_block(c.cut(), to_cue, cue_rose_ && to_cue);
-        if (bus_used_[t] != 0) {
-            float* bl = bus(t, 0);
-            float* br = bus(t, 1);
-            if (s.active(SendTap::pre)) {
-                returns_written |= s.process(SendTap::pre, bl, br, ret_l, ret_r, frames);
-            } else {
-                s.skip(SendTap::pre, frames);
-            }
-            if (!route.on_main()) {
-                // On CUE or moving: the channel in place, POST taps it, then
-                // it splits between MAIN and the CUE bus.
-                c.apply(bl, br, frames);
-                if (s.active(SendTap::post)) {
-                    returns_written |= s.process(SendTap::post, bl, br, ret_l, ret_r, frames);
-                } else {
-                    s.skip(SendTap::post, frames);
-                }
-                if (!cue_used_) {
-                    std::fill_n(cue_left_.data(), frames, 0.0f);
-                    std::fill_n(cue_right_.data(), frames, 0.0f);
-                    cue_used_ = true;
-                }
-                route.split(bl, br, left, right, cue_left_.data(), cue_right_.data(), frames);
-            } else if (s.active(SendTap::post) && !c.silent()) {
-                c.apply(bl, br, frames);
-                for (std::uint32_t i = 0; i < frames; ++i) {
-                    left[i] += bl[i];
-                    right[i] += br[i];
-                }
-                returns_written |= s.process(SendTap::post, bl, br, ret_l, ret_r, frames);
-            } else {
-                c.mix_into(bl, br, left, right, frames);
-                s.skip(SendTap::post, frames);
-            }
-        } else {
-            c.skip(frames);
-            s.skip(frames);
-            route.skip(frames);
+        if (modulated && mix_track_modulated(t, left, right, frames, to_cue, returns_written)) {
+            continue;
         }
+        TrackChannel& c = channels_[t];
+        c.begin_block();
+        cue_routes_[t].begin_block(to_cue, cue_rose_);
+        // MUTE cuts both sends: POST with the channel's fade, PRE here.
+        sends_[t].begin_block(c.cut(), to_cue, cue_rose_ && to_cue);
+        returns_written |= mix_track(t, left, right, 0, frames, frames);
     }
 
     // The returns (issue #48), after the tracks, before the master gain:
@@ -2328,6 +2359,9 @@ void Engine::apply(const Command& command, std::int64_t now) noexcept
         break;
     case CommandType::audition:
         audition_command(command.payload.audition.serial, now); // issue #105
+        break;
+    case CommandType::modulation:
+        mod_command(command.payload.modulation.serial); // issue #108
         break;
     }
 }

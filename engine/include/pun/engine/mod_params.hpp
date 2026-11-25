@@ -1,0 +1,122 @@
+#pragma once
+
+// The registry of modulatable parameters (issue #108, ADR 0135, 0136).
+//
+// Every parameter a modulator can reach has an address (the domain, the
+// track, the slot, the parameter) and a spec: its range and the curve that
+// maps its units to and from the control's normalised 0..1 (what a tile's
+// fill and a learned CC use, ADR 0112). The modulation matrix (mod_matrix.hpp)
+// sums in 0..1: effective = clamp(base + sum of depth x source, 0, 1), mapped
+// back to units by the parameter's spec.
+//
+// Curves:
+// - linear: value = min + u (max - min);
+// - log:    value = min (max / min)^u (min > 0: frequencies, times);
+// - db:     linear in dB from min to max, and u = 0 is -inf (min is the
+//           knob's bottom, heard as off: Level and the sends, -60..+6).
+//
+// Domains (ADR 0135). A domain whose layout has 0 parameters is not
+// modulatable yet; later issues fill its layout and its specs in
+// (mod_params.cpp): the sound (#114), MIDI FX and TRACK FX (#115), the
+// track compressor, the returns and the master (#116), the modulators' own
+// settings (#117). Discrete choices, switches and buttons are never
+// modulatable (ADR 0064).
+//
+// ModParamIndex gives every address of an engine (its track count) a dense
+// index, so the matrix and the processors find a parameter's modulation
+// with an array lookup.
+
+#include <cstddef>
+#include <cstdint>
+
+namespace pun::engine {
+
+enum class ModDomain : std::uint8_t {
+    sound,      // A / B by slot (#114)
+    midi_fx,    // by slot (#115)
+    track_fx,   // by slot, with its Mix (#115)
+    channel,    // level, pan, sends (#108)
+    track_comp, // the track compressor (#116)
+    returns,    // the returns' DELAY (slot 0) and REVERB (slot 1) (#116)
+    master,     // COMP, LIMIT, level (#116)
+    modulator,  // the modulators' own settings, by modulator (#117)
+};
+inline constexpr std::size_t mod_domain_count = 8;
+
+enum class ModCurve : std::uint8_t { linear, log, db };
+
+// The channel domain: per track, slot 0.
+enum class ChannelParam : std::uint8_t { level, pan, send_a, send_b };
+inline constexpr std::size_t channel_param_count = 4;
+
+struct ModAddress {
+    ModDomain domain = ModDomain::channel;
+    std::uint8_t track = 0; // per-track domains; 0 otherwise
+    std::uint8_t slot = 0;  // sound A / B, an FX slot, a return, a modulator; 0 where there is one
+    std::uint8_t param = 0; // the domain's parameter (ChannelParam, ...)
+
+    friend constexpr bool operator==(const ModAddress&, const ModAddress&) = default;
+};
+
+[[nodiscard]] constexpr ModAddress channel_address(std::size_t track, ChannelParam param) noexcept
+{
+    return {ModDomain::channel, static_cast<std::uint8_t>(track), 0, static_cast<std::uint8_t>(param)};
+}
+
+struct ModParamSpec {
+    float min = 0.0f;
+    float max = 1.0f;
+    ModCurve curve = ModCurve::linear;
+};
+
+// The channel's specs: the same scales as the TRACK FX knobs (ui::knob_db:
+// the bottom, -60, is -inf).
+inline constexpr ModParamSpec channel_level_spec{-60.0f, 6.0f, ModCurve::db};
+inline constexpr ModParamSpec channel_pan_spec{-1.0f, 1.0f, ModCurve::linear};
+inline constexpr ModParamSpec send_amount_spec{-60.0f, 6.0f, ModCurve::db};
+
+// Units to 0..1 (clamped; NaN: 0) and back (u clamped to 0..1). The ends
+// map exactly: to_unit(min) = 0, from_unit(1) = max; for db, anything at or
+// below min (-inf too) is 0, and from_unit(0) is -inf.
+[[nodiscard]] float mod_to_unit(const ModParamSpec& spec, float value) noexcept;
+[[nodiscard]] float mod_from_unit(const ModParamSpec& spec, float unit) noexcept;
+
+// How a domain is laid out: per track or global, how many slots, how many
+// parameters per slot. params == 0: not modulatable (yet).
+struct ModDomainLayout {
+    bool per_track = false;
+    std::uint8_t slots = 0;
+    std::uint8_t params = 0;
+};
+[[nodiscard]] ModDomainLayout mod_domain_layout(ModDomain domain) noexcept;
+
+// The spec of a parameter, or nullptr when the address is not a
+// modulatable parameter (track not checked: ModParamIndex does).
+[[nodiscard]] const ModParamSpec* mod_param_spec(const ModAddress& address) noexcept;
+
+// Dense indices for an engine's addresses: [0, size()).
+class ModParamIndex {
+public:
+    static constexpr std::size_t npos = static_cast<std::size_t>(-1);
+
+    explicit ModParamIndex(std::size_t track_count = 0) noexcept;
+
+    [[nodiscard]] std::size_t track_count() const noexcept { return track_count_; }
+    [[nodiscard]] std::size_t size() const noexcept { return size_; }
+    // npos for an address out of range or not modulatable.
+    [[nodiscard]] std::size_t index(const ModAddress& address) const noexcept;
+    [[nodiscard]] bool valid(const ModAddress& address) const noexcept { return index(address) != npos; }
+    // The channel domain directly (track < track_count).
+    [[nodiscard]] std::size_t channel(std::size_t track, ChannelParam param) const noexcept
+    {
+        return offset_[static_cast<std::size_t>(ModDomain::channel)] + track * channel_param_count +
+               static_cast<std::size_t>(param);
+    }
+
+private:
+    std::size_t track_count_ = 0;
+    std::size_t size_ = 0;
+    std::size_t offset_[mod_domain_count]{};
+};
+
+} // namespace pun::engine

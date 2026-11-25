@@ -31,8 +31,9 @@
 // Parameters: any thread sets them (atomics); the audio thread reads them
 // once per block (begin_block), turns them into a per-side gain and ramps
 // to it linearly over the smoothing time, frame by frame, so a move never
-// zips and MUTE never clicks. The block-rate read is where modulation
-// (ADR 0064) will add to them.
+// zips and MUTE never clicks. Modulation (ADR 0064, 0135) adds to them:
+// with a modulator on the channel, the Engine calls begin_block(level_db,
+// pan) once per 32-frame sub-block with the effective values (issue #108).
 //
 // Level: -inf to +6 dB (a gain of 0 to 1.995). 0 dB is a gain of exactly 1.
 // Pan: -1 (left) to +1 (right), equal-power (sin / cos) normalised so the
@@ -86,6 +87,10 @@ public:
     [[nodiscard]] float level_db() const noexcept { return level_db_.load(std::memory_order_relaxed); }
     [[nodiscard]] float pan() const noexcept { return pan_.load(std::memory_order_relaxed); }
     [[nodiscard]] bool muted() const noexcept { return mute_.load(std::memory_order_relaxed); }
+    // The bases in 0..1 (mod_params.hpp: channel_level_spec, channel_pan_spec),
+    // stored by the setters (issue #108): what modulation adds to.
+    [[nodiscard]] float level_unit() const noexcept { return level_unit_.load(std::memory_order_relaxed); }
+    [[nodiscard]] float pan_unit() const noexcept { return pan_unit_.load(std::memory_order_relaxed); }
 
     // Audio thread (or the control thread, not while rendering): jumps to
     // the parameters' gains (no ramp) and clears the meter. `ramp_frames`:
@@ -94,7 +99,11 @@ public:
 
     // Audio thread, once per block: picks up changed parameters and starts
     // a ramp to their gains from where the gains are now.
-    void begin_block() noexcept;
+    void begin_block() noexcept { begin_block(level_db(), pan()); }
+    // The same with this level and pan in place of the parameters: the
+    // effective values under modulation (issue #108), once per 32-frame
+    // sub-block, through the same smoothing. MUTE is the parameter.
+    void begin_block(float level_db, float pan) noexcept;
 
     // Audio thread: main += bus × gain for `frames` frames (the ramp moves
     // on), metering what it adds. A settled gain of 1 adds the bus as it
@@ -127,6 +136,8 @@ private:
     std::atomic<float> level_db_{0.0f};
     std::atomic<float> pan_{0.0f};
     std::atomic<bool> mute_{false};
+    std::atomic<float> level_unit_{60.0f / 66.0f}; // 0 dB
+    std::atomic<float> pan_unit_{0.5f};            // centre
 
     // Audio thread.
     float seen_db_ = 0.0f;

@@ -32,6 +32,7 @@ enum class CommandType : std::uint8_t {
     launch_cell,  // launch a scene cell: its clip on its track, quantized, tagged with its scene (issue #75)
     clear_track,  // a cleared track's sound (issue #92): its voices end, its STOP disarms
     audition,     // the audition voice's start / move / stop (issue #105; Engine::start_audition)
+    modulation,   // a change to the modulation bank (issue #108; Engine::set_modulator, assign_modulation, ...)
 };
 
 enum class TransportAction : std::uint8_t {
@@ -171,6 +172,14 @@ struct AuditionCommand {
     std::uint32_t serial;
 };
 
+// The modulation bank (issue #108, ADR 0135): the request it stands for
+// (mod_matrix.hpp: ModRequest) waits in the Engine's modulation queue;
+// `serial` pairs the two. Always due at once (offset 0), so they apply in
+// order.
+struct ModulationCommand {
+    std::uint32_t serial;
+};
+
 struct Command {
     CommandType type;
     // Sample-accurate timing (ADR 0003, 0016): delay in samples from the start
@@ -196,6 +205,7 @@ struct Command {
         LaunchCellCommand launch_cell;
         ClearTrackCommand clear_track;
         AuditionCommand audition;
+        ModulationCommand modulation;
     } payload;
 
     [[nodiscard]] static constexpr Command make_note_on(std::uint8_t note, float velocity,
@@ -329,6 +339,13 @@ struct Command {
     {
         Command c{CommandType::audition, 0, {}};
         c.payload.audition = AuditionCommand{serial};
+        return c;
+    }
+    // Sent by the Engine's modulation calls, with their request (issue #108).
+    [[nodiscard]] static constexpr Command make_modulation(std::uint32_t serial) noexcept
+    {
+        Command c{CommandType::modulation, 0, {}};
+        c.payload.modulation = ModulationCommand{serial};
         return c;
     }
 };

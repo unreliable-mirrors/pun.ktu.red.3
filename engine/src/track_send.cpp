@@ -1,5 +1,6 @@
 #include <pun/engine/track_send.hpp>
 
+#include <pun/engine/mod_params.hpp>
 #include <pun/engine/track_channel.hpp>
 
 #include <algorithm>
@@ -37,6 +38,7 @@ TrackSends::TrackSends() noexcept
     for (std::size_t s = 0; s < send_count; ++s) {
         amount_db_[s].store(-std::numeric_limits<float>::infinity(), std::memory_order_relaxed);
         tap_[s].store(static_cast<std::uint8_t>(SendTap::post), std::memory_order_relaxed);
+        amount_unit_[s].store(0.0f, std::memory_order_relaxed);
         seen_db_[s] = -std::numeric_limits<float>::infinity();
         seen_tap_[s] = SendTap::post;
     }
@@ -48,6 +50,7 @@ bool TrackSends::set_amount_db(std::size_t send, float db) noexcept
         return false;
     }
     amount_db_[send].store(std::min(db, send_max_db), std::memory_order_relaxed);
+    amount_unit_[send].store(mod_to_unit(send_amount_spec, db), std::memory_order_relaxed);
     return true;
 }
 
@@ -64,6 +67,11 @@ float TrackSends::amount_db(std::size_t send) const noexcept
 {
     return send < send_count ? amount_db_[send].load(std::memory_order_relaxed)
                              : -std::numeric_limits<float>::infinity();
+}
+
+float TrackSends::amount_unit(std::size_t send) const noexcept
+{
+    return send < send_count ? amount_unit_[send].load(std::memory_order_relaxed) : 0.0f;
 }
 
 SendTap TrackSends::tap(std::size_t send) const noexcept
@@ -103,13 +111,13 @@ void TrackSends::prepare(std::uint32_t ramp_frames) noexcept
     }
 }
 
-void TrackSends::begin_block(bool mute, bool held, bool at_once) noexcept
+void TrackSends::begin_block(bool mute, bool held, bool at_once, const float* effective_db) noexcept
 {
     if (at_once) {
         seen_mute_ = mute;
         seen_held_ = held;
         for (std::size_t s = 0; s < send_count; ++s) {
-            seen_db_[s] = amount_db(s);
+            seen_db_[s] = effective_db != nullptr ? effective_db[s] : amount_db(s);
             seen_tap_[s] = tap(s);
             for (const SendTap t : {SendTap::post, SendTap::pre}) {
                 ramp_[s][static_cast<std::size_t>(t)].jump(target(s, t));
@@ -121,7 +129,7 @@ void TrackSends::begin_block(bool mute, bool held, bool at_once) noexcept
     seen_mute_ = mute;
     seen_held_ = held;
     for (std::size_t s = 0; s < send_count; ++s) {
-        const float db = amount_db(s);
+        const float db = effective_db != nullptr ? effective_db[s] : amount_db(s);
         const SendTap t = tap(s);
         if (db != seen_db_[s] || t != seen_tap_[s]) {
             seen_db_[s] = db;

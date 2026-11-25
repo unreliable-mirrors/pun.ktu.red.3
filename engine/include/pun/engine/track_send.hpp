@@ -33,7 +33,8 @@
 // back so it lands exactly. Each send has one gain per tap: the tap it is
 // not on is at 0, so a PRE / POST switch crossfades the two taps over the
 // ramp instead of jumping. Parameters are atomics, read once per block
-// (begin_block), where modulation (ADR 0064) will add to them.
+// (begin_block); under modulation (ADR 0064, 0135) the Engine passes the
+// effective amounts to begin_block once per 32-frame sub-block (issue #108).
 
 #include <array>
 #include <atomic>
@@ -81,6 +82,9 @@ public:
     bool set_tap(std::size_t send, SendTap tap) noexcept;
     [[nodiscard]] float amount_db(std::size_t send) const noexcept;
     [[nodiscard]] SendTap tap(std::size_t send) const noexcept;
+    // The amount in 0..1 (mod_params.hpp: send_amount_spec), stored by
+    // set_amount_db (issue #108): what modulation adds to. 0 out of range.
+    [[nodiscard]] float amount_unit(std::size_t send) const noexcept;
     [[nodiscard]] TrackSendsStatus status() const noexcept;
 
     // Audio thread (or the control thread, not while rendering): jumps to
@@ -93,7 +97,10 @@ public:
     // both; CUE, issue #52) and starts ramps to their gains. `at_once`
     // jumps to them instead (a cued track as the cue pair turns live,
     // issue #73).
-    void begin_block(bool mute, bool held = false, bool at_once = false) noexcept;
+    // `effective_db`, when given: the amounts to use in place of the parameters
+    // (send_count values; the effective ones under modulation, issue #108,
+    // once per 32-frame sub-block).
+    void begin_block(bool mute, bool held = false, bool at_once = false, const float* effective_db = nullptr) noexcept;
 
     // Audio thread: any send active at this tap (ramping or not at 0).
     [[nodiscard]] bool active(SendTap tap) const noexcept;
@@ -121,6 +128,7 @@ private:
 
     std::array<std::atomic<float>, send_count> amount_db_;
     std::array<std::atomic<std::uint8_t>, send_count> tap_;
+    std::array<std::atomic<float>, send_count> amount_unit_;
 
     // Audio thread.
     std::array<float, send_count> seen_db_{};

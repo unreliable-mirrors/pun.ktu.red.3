@@ -1,5 +1,7 @@
 #include <pun/engine/track_channel.hpp>
 
+#include <pun/engine/mod_params.hpp>
+
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -53,6 +55,7 @@ bool TrackChannel::set_level_db(float db) noexcept
         return false;
     }
     level_db_.store(std::min(db, track_level_max_db), std::memory_order_relaxed);
+    level_unit_.store(mod_to_unit(channel_level_spec, db), std::memory_order_relaxed);
     return true;
 }
 
@@ -62,6 +65,7 @@ bool TrackChannel::set_pan(float pan) noexcept
         return false;
     }
     pan_.store(std::clamp(pan, -1.0f, 1.0f), std::memory_order_relaxed);
+    pan_unit_.store(mod_to_unit(channel_pan_spec, pan), std::memory_order_relaxed);
     return true;
 }
 
@@ -89,10 +93,8 @@ void TrackChannel::prepare(std::uint32_t ramp_frames) noexcept
     meter.reset();
 }
 
-void TrackChannel::begin_block() noexcept
+void TrackChannel::begin_block(float db, float pan) noexcept
 {
-    const float db = level_db();
-    const float pan = pan_.load(std::memory_order_relaxed);
     const bool mute = muted();
     if (db == seen_db_ && pan == seen_pan_ && mute == seen_mute_) {
         return;
