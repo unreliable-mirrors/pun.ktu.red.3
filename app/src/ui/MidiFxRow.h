@@ -118,6 +118,8 @@ public:
     void tick(std::uint32_t dirty, double now_ms);
     // A learned MIDI control: a value action sets a knob, a press acts.
     void perform(const ui::MidiFxAction& action, const engine::AppAction& app);
+    // Issue #131: a knob's value as 0..1 now, for the free knob (none: no such knob).
+    [[nodiscard]] std::optional<float> knob_normal(const ui::MidiFxAction& action) const;
 
     [[nodiscard]] bool detail_open() const noexcept { return ui_.open().has_value(); }
     // Closes the open detail (the frame lays out again on the next tick).

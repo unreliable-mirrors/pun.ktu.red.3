@@ -250,5 +250,9 @@ struct ShapeAction {
 // free (ADR 0126).
 [[nodiscard]] engine::SamplerZone set_shape_handle(const engine::SamplerZone& zone, Handle handle,
                                                    engine::SoundSlot slot, float normal);
+// Issue #131: where a wave handle (S, E, L) is, 0-1 across the whole sound
+// (set_shape_handle's inverse); none without that sound or for another handle.
+[[nodiscard]] std::optional<float> shape_handle_normal(const engine::SamplerZone& zone, Handle handle,
+                                                       engine::SoundSlot slot);
 
 } // namespace pun::ui

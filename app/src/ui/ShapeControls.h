@@ -50,6 +50,9 @@ public:
     void update(const engine::SamplerZone& zone, bool has_zone, std::size_t track, const std::vector<ui::Playhead>& heads);
     // A learned MIDI control: a value action sets a knob, a press acts.
     void perform(const ui::ShapeAction& action, const engine::AppAction& app);
+    // Issue #131: a tile's or slider's value as 0..1, for the free knob;
+    // none for other controls or an unavailable one.
+    [[nodiscard]] std::optional<float> knob_normal(ui::ShapeCtl ctl) const;
 
     [[nodiscard]] engine::SoundSlot target() const noexcept { return target_; }
     void set_target(engine::SoundSlot target);

@@ -17,6 +17,7 @@
 //   renders the frame to a PNG.
 
 #include "ClipBar.h"
+#include "FreeKnob.h"
 #include "MasterTab.h"
 #include "MidiFxRow.h"
 #include "Scenes.h"
@@ -228,6 +229,12 @@ private:
     ui::Situation situation_;
 
     void apply_learned(const std::string& control, const std::string& app);
+    // An app action from the mapping (a learned control), to its block.
+    void perform_app_action(const engine::AppAction& a);
+    // Issue #131: a value action's 0..1 now (none: not a value action, or
+    // its control is gone), for the free knob.
+    [[nodiscard]] std::optional<float> knob_normal(const std::string& action);
+    std::unique_ptr<FreeKnobController> free_knob_;
     void sound_action(const ui::SoundAction& action, bool pressed);
     void latch_context();
     void poll_recent();

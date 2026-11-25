@@ -392,6 +392,51 @@ void ShapeComponent::perform(const engine::AppAction& action)
     controls_->perform(*a, action);
 }
 
+std::optional<float> ShapeComponent::knob_normal(std::string_view action) const
+{
+    const auto a = ui::parse_shape_action(action);
+    if (!a || !has_zone_ || !ui::is_shape_value_action(action)) {
+        return std::nullopt;
+    }
+    if (a->handle != ui::Handle::none) {
+        return ui::shape_handle_normal(zone_, a->handle, a->slot);
+    }
+    if (a->ctl) {
+        return controls_->knob_normal(*a->ctl);
+    }
+    return std::nullopt; // the zoom and the scroll: not touched
+}
+
+std::optional<juce::Rectangle<int>> ShapeComponent::knob_rect(std::string_view action) const
+{
+    const auto a = ui::parse_shape_action(action);
+    if (!a || !has_zone_ || a->handle == ui::Handle::none) {
+        return std::nullopt;
+    }
+    const auto i = a->slot == engine::SoundSlot::b ? 1u : 0u;
+    const auto& s = sounds_[i];
+    if (!s.present || i >= layout_.strips.size()) {
+        return std::nullopt;
+    }
+    double frame = 0.0;
+    bool top = true;
+    switch (a->handle) {
+    case ui::Handle::start: frame = static_cast<double>(s.start); break;
+    case ui::Handle::end: frame = static_cast<double>(s.end); break;
+    case ui::Handle::loop_start:
+    case ui::Handle::loop_end:
+        if (!s.loop_on) {
+            return std::nullopt;
+        }
+        frame = static_cast<double>(a->handle == ui::Handle::loop_start ? s.loop_start : s.loop_end);
+        top = false;
+        break;
+    default: return std::nullopt; // the envelope's: its knobs carry the tag
+    }
+    const auto r = to_juce(ui::tab_rect(layout_.strips[i], ui::view_of(s), frame, top, bounds_rect()));
+    return r.isEmpty() ? std::nullopt : std::optional<juce::Rectangle<int>>(r);
+}
+
 // ---------------------------------------------------------------------------
 // Dragging
 
@@ -430,6 +475,9 @@ void ShapeComponent::pointer_down(const juce::MouseEvent& e)
         return;
     }
     drag_ = hit;
+    if (on_knob_touch) {
+        on_knob_touch(ui::shape_handle_action_name(hit.handle, hit.slot)); // issue #131
+    }
     drag_snap_ = e.mods.isShiftDown();
     drag_moved_ = false;
     last_x_ = e.x;

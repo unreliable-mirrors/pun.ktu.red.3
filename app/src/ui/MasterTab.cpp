@@ -282,6 +282,11 @@ MasterTabComponent::MasterTabComponent(ui::ViewModel& model) : model_(model)
             (void)ui::set_master_ctl(model_, ctl, v);
             after_change();
         };
+        {
+            ui::MasterAction a{ui::MasterAction::Kind::ctl};
+            a.ctl = ctl;
+            k->set_knob_action(ui::master_action_name(a)); // issue #131
+        }
         addChildComponent(*k);
         knobs_[c] = std::move(k);
     }
@@ -295,6 +300,9 @@ MasterTabComponent::MasterTabComponent(ui::ViewModel& model) : model_(model)
             (void)ui::set_master_ctl(model_, MasterCtl::level, v);
             after_change();
         };
+        ui::MasterAction a{ui::MasterAction::Kind::ctl};
+        a.ctl = MasterCtl::level;
+        level_folded_->set_knob_action(ui::master_action_name(a)); // issue #131
         addChildComponent(*level_folded_);
     }
     for (std::size_t s = 0; s < ui::master_switch_count; ++s) {
@@ -804,6 +812,15 @@ void MasterTabComponent::perform(const ui::MasterAction& action, const engine::A
     if (isVisible()) {
         after_change();
     }
+}
+
+std::optional<float> MasterTabComponent::knob_normal(const ui::MasterAction& action) const
+{
+    if (action.kind != ui::MasterAction::Kind::ctl || action.ctl == MasterCtl::count) {
+        return std::nullopt;
+    }
+    const auto& v = view();
+    return ui::to_normal(ui::master_ctl_spec(action.ctl, v), ui::master_ctl_value(action.ctl, v, model_.state().click));
 }
 
 // ---------------------------------------------------------------------------

@@ -91,6 +91,8 @@ public:
     // A learned MIDI control (shown or not): a value action sets a knob, a
     // press acts.
     void perform(const ui::TrackFxAction& action, const engine::AppAction& app);
+    // Issue #131: a knob's value as 0..1 now, for the free knob (none: no such knob).
+    [[nodiscard]] std::optional<float> knob_normal(const ui::TrackFxAction& action) const;
 
     [[nodiscard]] const ui::TrackFxUi& tab_ui() const noexcept { return ui_; }
     [[nodiscard]] const ui::TrackFxLayout& tab_layout() const noexcept { return layout_; }

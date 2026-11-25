@@ -354,6 +354,83 @@ TEST_CASE("app value actions report every move of a CC with its value (issue #83
     CHECK(pun::engine::app_value_action("x").type == ActionType::app);
 }
 
+TEST_CASE("an unlearned CC is a free knob; learned, excluded and non-CC controls are not (issue #131)",
+          "[input][mapping]")
+{
+    using pun::engine::free_knob_action;
+    using pun::engine::is_free_knob_cc;
+    Mapping m = pun::engine::default_mapping();
+    m.bindings.insert(m.bindings.begin(), {"midi:ch1:cc:74", pun::engine::app_value_action("shape_cutoff")});
+    m.bindings.insert(m.bindings.begin(), {"midi:ch1:cc:21", pun::engine::app_action("play")});
+    m.bindings.insert(m.bindings.begin(), {"midi:ch1:cc:30", pun::engine::parameter_action(7)});
+    InputMapper mapper(m);
+    std::vector<Command> out;
+    std::vector<pun::engine::AppAction> app;
+    const auto turn = [&](std::string_view control, float value) {
+        app.clear();
+        mapper.handle(from(ControlEvent::axis(control, value, 4.0), 2), out, &app);
+    };
+
+    // Unlearned: reported with its channel, number and value, every move.
+    turn("midi:ch3:cc:20", 64.0f / 127.0f);
+    REQUIRE(app.size() == 1);
+    CHECK(app[0].name == free_knob_action);
+    CHECK(app[0].continuous);
+    CHECK(app[0].channel == 3);
+    CHECK(app[0].cc == 20);
+    CHECK(app[0].value == 64.0f / 127.0f);
+    CHECK(app[0].time == 4.0);
+    turn("midi:ch3:cc:20", 65.0f / 127.0f);
+    CHECK(app.size() == 1);
+    // The default mapping's placeholder parameter still goes out.
+    turn("midi:ch16:cc:119", 0.5f);
+    REQUIRE(app.size() == 1);
+    CHECK(app[0].channel == 16);
+    CHECK(app[0].cc == 119);
+
+    // Learned (a value action, a press action, an exact parameter): not free.
+    turn("midi:ch1:cc:74", 0.5f);
+    REQUIRE(app.size() == 1);
+    CHECK(app[0].name == "shape_cutoff");
+    turn("midi:ch1:cc:21", 0.9f);
+    REQUIRE(app.size() == 1);
+    CHECK(app[0].name == "play");
+    turn("midi:ch1:cc:30", 0.5f);
+    CHECK(app.empty());
+    // The same number on another channel is not learned.
+    turn("midi:ch2:cc:74", 0.5f);
+    REQUIRE(app.size() == 1);
+    CHECK(app[0].name == free_knob_action);
+
+    // The mod wheel, the pedals and the channel mode messages: never.
+    for (int cc : {1, 64, 65, 66, 67, 68, 69, 120, 121, 123, 127}) {
+        CHECK_FALSE(is_free_knob_cc(cc));
+        turn("midi:ch1:cc:" + std::to_string(cc), 0.5f);
+        CHECK(app.empty());
+    }
+    for (int cc : {0, 2, 7, 63, 70, 119}) {
+        CHECK(is_free_knob_cc(cc));
+    }
+    // Not CCs: notes, pitch, keys, a press on a CC id.
+    turn("midi:ch1:pitch", 0.5f);
+    CHECK(app.empty());
+    app.clear();
+    mapper.handle(from(ControlEvent::press("midi:ch1:note:60", 1.0f), 2), out, &app);
+    mapper.handle(from(ControlEvent::press("midi:ch1:cc:20", 1.0f), 2), out, &app);
+    CHECK(app.empty());
+    // With no mapping for CCs at all, still a free knob.
+    InputMapper bare(Mapping{});
+    app.clear();
+    bare.handle(from(ControlEvent::axis("midi:ch1:cc:20", 0.5f), 2), out, &app);
+    CHECK(app.size() == 1);
+
+    CHECK(pun::engine::midi_cc_of("midi:ch1:cc:7")->cc == 7);
+    CHECK(pun::engine::midi_cc_of("midi:ch12:cc:0")->channel == 12);
+    CHECK_FALSE(pun::engine::midi_cc_of("midi:ch1:note:7"));
+    CHECK_FALSE(pun::engine::midi_cc_of("midi:ch1:cc:"));
+    CHECK_FALSE(pun::engine::midi_cc_of("key:A"));
+}
+
 TEST_CASE("the mapper lists the notes held at the input, with their velocity (KEYS readout, issue #79)",
           "[input][mapping]")
 {

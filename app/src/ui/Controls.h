@@ -34,6 +34,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <string>
 #include <vector>
 
 namespace pun::app {
@@ -117,6 +118,12 @@ public:
     // The gallery draws the dragged state without a pointer.
     void set_force_dragging(bool on);
 
+    // Issue #131 (ADR 0151): the learn action this knob sets (its owner's
+    // name for it, following the selected track where the block does). A
+    // click, drag or tap on it makes it the free knob's target. Empty: none.
+    void set_knob_action(std::string action) { knob_action_ = std::move(action); }
+    [[nodiscard]] const std::string& knob_action() const noexcept { return knob_action_; }
+
     std::function<void(float value)> on_change;
 
 protected:
@@ -146,6 +153,7 @@ protected:
 
 private:
     void apply_normal(float normal);
+    std::string knob_action_;
 };
 
 class TileKnob final : public ValueControl {

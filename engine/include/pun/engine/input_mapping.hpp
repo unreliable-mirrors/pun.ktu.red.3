@@ -17,6 +17,9 @@
 //     the second within double_press_seconds, e.g. Esc Esc). An app action (issue
 //     #79) names something the app does (PLAY, TAP, CLICK...): handle()
 //     reports its press and release edges and sends no command.
+//   - Free knobs (issue #131, ADR 0151): a MIDI CC with no exact (learned)
+//     binding, and not bound to an app action by a pattern, is also
+//     reported as the app action free_knob (see free_knob_action).
 //
 // Held notes: the mapper remembers which note each pressed control started,
 // per (source, device, control), so a release always ends the note its
@@ -132,7 +135,28 @@ struct AppAction {
     double time = 0.0; // the event's timestamp
     float value = 0.0f;      // issue #83: the axis value of a value action
     bool continuous = false; // issue #83: a value action's move, not an edge
+    // Issue #131 (ADR 0151): a free knob (free_knob_action) is a MIDI CC with
+    // no learned binding; its channel (1-16) and number. `value` is the CC's
+    // value / 127 and `continuous` is true.
+    int channel = 0;
+    int cc = -1;
 };
+
+// Issue #131 (ADR 0151): a MIDI CC with no learned binding is reported as
+// this app action, every move, carrying its channel, number and value; the
+// app turns the control touched last with it. Except the mod wheel (CC 1),
+// the pedals (64-69) and the channel mode messages (120-127).
+inline constexpr std::string_view free_knob_action = "free_knob";
+[[nodiscard]] constexpr bool is_free_knob_cc(int cc) noexcept
+{
+    return cc >= 0 && cc <= 119 && cc != 1 && (cc < 64 || cc > 69);
+}
+// `midi:ch<N>:cc:<M>` -> {N, M}.
+struct MidiCc {
+    int channel = 0;
+    int cc = 0;
+};
+[[nodiscard]] std::optional<MidiCc> midi_cc_of(std::string_view control) noexcept;
 
 // A double press: the second press within this many seconds of the first.
 inline constexpr double double_press_seconds = 0.5;

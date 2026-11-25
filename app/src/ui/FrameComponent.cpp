@@ -535,6 +535,23 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
     }
     situation_ = situation();
 
+    // A free knob turns the control touched last (issue #131, ADR 0151).
+    free_knob_ = std::make_unique<FreeKnobController>(*this);
+    free_knob_->read = [this](const std::string& action) { return knob_normal(action); };
+    free_knob_->perform = [this](const engine::AppAction& a) { perform_app_action(a); };
+    free_knob_->paused = [this] { return top_bar_.learn().on(); };
+    free_knob_->rect_of = [this](const std::string& action) -> std::optional<juce::Rectangle<int>> {
+        auto& shape = sound_in_.shape();
+        if (!shape.isShowing()) {
+            return std::nullopt;
+        }
+        if (const auto r = shape.knob_rect(action)) {
+            return getLocalArea(&shape, *r);
+        }
+        return std::nullopt;
+    };
+    sound_in_.shape().on_knob_touch = [this](const std::string& action) { free_knob_->touch(action); };
+
     if (options_.opengl) {
         gl_.setRenderer(this);
         gl_.setComponentPaintingEnabled(true);
@@ -934,6 +951,7 @@ void FrameComponent::tick()
         const ui::KeysView keys = inputs_ != nullptr ? ui::keys_view(inputs_->mapper()) : ui::KeysView{};
         visuals_->tick(start, keys, lanes);
     }
+    free_knob_->tick(start); // issue #131: a gone target cleared, the KNOB tag
     update_blocks(dirty, start);
     if (force_full_repaint_) {
         repaint();
@@ -1194,27 +1212,11 @@ void FrameComponent::attach_inputs(platform::InputManager& inputs, juce::File ma
     // Learned MIDI controls drive the bar and the TRACKS row (0070, 0052:
     // everything is mappable).
     inputs.on_app_action = [this](const engine::AppAction& a) {
-        if (const auto row = ui::parse_row_action(a.name)) {
-            tracks_row_.perform(*row, a.pressed);
-        } else if (const auto sound = ui::parse_sound_action(a.name)) {
-            sound_action(*sound, a.pressed); // SOUND IN and RECENT SOUNDS (issue #81)
-        } else if (const auto clip = ui::parse_clip_bar_action(a.name)) {
-            clip_bar_.perform(*clip, a.pressed); // the CLIP BAR, following the selected track (issue #85)
-        } else if (const auto tfx = ui::parse_track_fx_action(a.name)) {
-            track_fx_.perform(*tfx, a); // TRACK FX, following the selected track (issue #86)
-        } else if (const auto mt = ui::parse_master_action(a.name)) {
-            master_tab_.perform(*mt, a); // MASTER (issue #87)
-        } else if (const auto sc = ui::parse_scene_action(a.name)) {
-            scenes_.perform(*sc, a.pressed); // SCENES and the mapping's scenes, in both views (issue #88)
-        } else if (const auto fx = ui::parse_midi_fx_action(a.name)) {
-            midi_fx_row_.perform(*fx, a); // the MIDI FX row, following the selected track (issue #84)
-        } else if (ui::parse_shape_action(a.name)) {
-            sound_in_.shape().perform(a); // SHAPE's controls and handles (issue #83)
-        } else if (const auto v = ui::visuals::parse_action(a.name)) {
-            visuals_->perform(*v, a.pressed, a.value, now_ms()); // the VIS strip's parts (issue #89)
-        } else {
-            top_bar_.perform(a.name, a.pressed, now_ms());
+        if (a.name == engine::free_knob_action) {
+            free_knob_->turn(a, now_ms()); // issue #131: an unlearned CC turns the control touched last
+            return;
         }
+        perform_app_action(a);
     };
     // MIDI learn: with a part picked, the next MIDI control is bound to it.
     inputs.intercept = [this](const engine::ControlEvent& e) {
@@ -1238,6 +1240,51 @@ void FrameComponent::attach_inputs(platform::InputManager& inputs, juce::File ma
         });
         return true;
     };
+}
+
+std::optional<float> FrameComponent::knob_normal(const std::string& action)
+{
+    // Issue #131: only value actions are a free knob's targets.
+    if (const auto tfx = ui::parse_track_fx_action(action)) {
+        return ui::is_track_fx_value_action(action) ? track_fx_.knob_normal(*tfx) : std::nullopt;
+    }
+    if (const auto mt = ui::parse_master_action(action)) {
+        return ui::is_master_value_action(action) ? master_tab_.knob_normal(*mt) : std::nullopt;
+    }
+    if (const auto fx = ui::parse_midi_fx_action(action)) {
+        return ui::is_midi_fx_value_action(action) ? midi_fx_row_.knob_normal(*fx) : std::nullopt;
+    }
+    if (ui::parse_shape_action(action)) {
+        return sound_in_.shape().knob_normal(action);
+    }
+    return std::nullopt;
+}
+
+void FrameComponent::perform_app_action(const engine::AppAction& a)
+{
+    {
+        if (const auto row = ui::parse_row_action(a.name)) {
+            tracks_row_.perform(*row, a.pressed);
+        } else if (const auto sound = ui::parse_sound_action(a.name)) {
+            sound_action(*sound, a.pressed); // SOUND IN and RECENT SOUNDS (issue #81)
+        } else if (const auto clip = ui::parse_clip_bar_action(a.name)) {
+            clip_bar_.perform(*clip, a.pressed); // the CLIP BAR, following the selected track (issue #85)
+        } else if (const auto tfx = ui::parse_track_fx_action(a.name)) {
+            track_fx_.perform(*tfx, a); // TRACK FX, following the selected track (issue #86)
+        } else if (const auto mt = ui::parse_master_action(a.name)) {
+            master_tab_.perform(*mt, a); // MASTER (issue #87)
+        } else if (const auto sc = ui::parse_scene_action(a.name)) {
+            scenes_.perform(*sc, a.pressed); // SCENES and the mapping's scenes, in both views (issue #88)
+        } else if (const auto fx = ui::parse_midi_fx_action(a.name)) {
+            midi_fx_row_.perform(*fx, a); // the MIDI FX row, following the selected track (issue #84)
+        } else if (ui::parse_shape_action(a.name)) {
+            sound_in_.shape().perform(a); // SHAPE's controls and handles (issue #83)
+        } else if (const auto v = ui::visuals::parse_action(a.name)) {
+            visuals_->perform(*v, a.pressed, a.value, now_ms()); // the VIS strip's parts (issue #89)
+        } else {
+            top_bar_.perform(a.name, a.pressed, now_ms());
+        }
+    }
 }
 
 void FrameComponent::detach_inputs()

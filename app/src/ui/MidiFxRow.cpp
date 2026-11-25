@@ -497,6 +497,28 @@ void MidiFxRowComponent::perform(const ui::MidiFxAction& action, const engine::A
     after_change();
 }
 
+std::optional<float> MidiFxRowComponent::knob_normal(const ui::MidiFxAction& action) const
+{
+    if (action.kind != ui::MidiFxAction::Kind::control || action.slot >= ui::midi_fx_slots) {
+        return std::nullopt;
+    }
+    const auto selected = track();
+    const auto t = action.track.value_or(selected);
+    std::optional<engine::MidiFxChainStatus> pinned;
+    if (t != selected) {
+        pinned = model_.track_midi_fx(t);
+    }
+    const auto& s = (pinned ? *pinned : chain()).slots[action.slot];
+    if (s.type == MidiFxType::none) {
+        return std::nullopt;
+    }
+    const auto ctl = ui::midi_fx_control_index(s.type, action.key);
+    if (!ctl || ui::midi_fx_controls(s.type)[*ctl].kind != FxCtlKind::tile) {
+        return std::nullopt;
+    }
+    return ui::to_normal(ui::midi_fx_ctl_value_spec(s.type, *ctl), ui::midi_fx_ctl_state(s.type, *ctl, s.params).value);
+}
+
 // ---------------------------------------------------------------------------
 // MIDI learn
 
@@ -802,6 +824,7 @@ void MidiFxDetailComponent::update(std::size_t slot, const engine::MidiFxSlotSta
                                    const std::vector<std::uint8_t>& out, juce::Colour colour)
 {
     const bool rebuilt = status.type != type_;
+    const bool moved = slot != slot_;
     slot_ = slot;
     status_ = status;
     steps_ = steps;
@@ -810,6 +833,20 @@ void MidiFxDetailComponent::update(std::size_t slot, const engine::MidiFxSlotSta
     if (rebuilt) {
         type_ = status.type;
         rebuild();
+    }
+    if (rebuilt || moved) {
+        // Issue #131: the knobs' learn actions, for the free knob (the
+        // selected track's slot).
+        const auto specs = ui::midi_fx_controls(type_);
+        for (std::size_t i = 0; i < controls_.size() && i < specs.size(); ++i) {
+            if (specs[i].kind == FxCtlKind::tile) {
+                ui::MidiFxAction a;
+                a.kind = ui::MidiFxAction::Kind::control;
+                a.slot = slot_;
+                a.key = std::string(specs[i].key);
+                static_cast<ValueControl*>(controls_[i].get())->set_knob_action(ui::midi_fx_action_name(a));
+            }
+        }
     }
     if (colour != colour_) {
         colour_ = colour;

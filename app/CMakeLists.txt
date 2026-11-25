@@ -34,6 +34,8 @@ add_library(ui_controls STATIC
     src/ui/ControlGallery.h
     src/ui/CueOutputs.cpp
     src/ui/CueOutputs.h
+    src/ui/FreeKnob.cpp
+    src/ui/FreeKnob.h
     src/ui/TopBar.cpp
     src/ui/TopBar.h
     src/ui/MasterTab.cpp

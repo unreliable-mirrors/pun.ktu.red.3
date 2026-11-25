@@ -97,6 +97,7 @@ ShapeControls::ShapeControls(ui::ViewModel& model) : model_(model)
         case CtlKind::tile: {
             auto tile = std::make_unique<TileKnob>(str(spec.label), ui::shape_ctl_value_spec(c), 0.0f);
             tile->on_change = [this, c](float v) { value_changed(c, v); };
+            tile->set_knob_action(ui::shape_action_name(c)); // issue #131
             control = std::move(tile);
             break;
         }
@@ -104,6 +105,7 @@ ShapeControls::ShapeControls(ui::ViewModel& model) : model_(model)
             auto slider = std::make_unique<SliderKnob>(str(spec.label), ui::shape_ctl_value_spec(c), 0.0f,
                                                        SliderKnob::Orientation::horizontal);
             slider->on_change = [this, c](float v) { value_changed(c, v); };
+            slider->set_knob_action(ui::shape_action_name(c)); // issue #131
             control = std::move(slider);
             break;
         }
@@ -416,6 +418,16 @@ void ShapeControls::perform(const ui::ShapeAction& action, const engine::AppActi
     case CtlKind::tap: tapped(c); break;
     default: break;
     }
+}
+
+std::optional<float> ShapeControls::knob_normal(ShapeCtl c) const
+{
+    const auto kind = ui::shape_ctl_spec(c).kind;
+    const auto* control = controls_[idx(c)].get();
+    if ((kind != CtlKind::tile && kind != CtlKind::slider) || control == nullptr || control->unavailable()) {
+        return std::nullopt;
+    }
+    return static_cast<const ValueControl*>(control)->normal();
 }
 
 // ---------------------------------------------------------------------------

@@ -120,6 +120,33 @@ std::optional<int> last_number(std::string_view control) noexcept
     return value;
 }
 
+std::optional<MidiCc> midi_cc_of(std::string_view control) noexcept
+{
+    // midi:ch<N>:cc:<M>
+    if (!control.starts_with("midi:ch")) {
+        return std::nullopt;
+    }
+    control.remove_prefix(7);
+    const auto colon = control.find(':');
+    if (colon == std::string_view::npos || control.substr(colon).substr(0, 4) != ":cc:") {
+        return std::nullopt;
+    }
+    const auto number = [](std::string_view s) -> std::optional<int> {
+        int v = 0;
+        const auto [end, error] = std::from_chars(s.data(), s.data() + s.size(), v);
+        if (s.empty() || error != std::errc{} || end != s.data() + s.size()) {
+            return std::nullopt;
+        }
+        return v;
+    };
+    const auto channel = number(control.substr(0, colon));
+    const auto cc = number(control.substr(colon + 4));
+    if (!channel || !cc || *cc < 0 || *cc > 127) {
+        return std::nullopt;
+    }
+    return MidiCc{*channel, *cc};
+}
+
 InputMapper::InputMapper(Mapping mapping) : mapping_(std::move(mapping))
 {
     index();
@@ -176,6 +203,16 @@ void InputMapper::handle(const ControlEvent& event, std::vector<Command>& out, s
         return;
     }
     const Binding* binding = find(event.control.view());
+    // A free knob (issue #131, ADR 0151): a CC no one learned.
+    if (app != nullptr && event.type == ControlEventType::axis &&
+        (binding == nullptr || (binding->action.type != ActionType::app && !exact_.contains(event.control.view())))) {
+        if (const auto cc = midi_cc_of(event.control.view()); cc && is_free_knob_cc(cc->cc)) {
+            AppAction knob{std::string(free_knob_action), true, event.time, event.value, true};
+            knob.channel = cc->channel;
+            knob.cc = cc->cc;
+            app->push_back(std::move(knob));
+        }
+    }
     if (binding == nullptr) {
         return;
     }

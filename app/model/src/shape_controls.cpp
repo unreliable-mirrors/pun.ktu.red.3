@@ -700,4 +700,21 @@ engine::SamplerZone set_shape_handle(const engine::SamplerZone& zone, Handle han
     return drag_handle(zone, slot, handle, frame, static_cast<double>(zone.amp.sustain_level), false);
 }
 
+std::optional<float> shape_handle_normal(const engine::SamplerZone& zone, Handle handle, SoundSlot slot)
+{
+    const ShapeSound s = shape_sound(zone, slot);
+    if (!s.present || s.frames <= 0) {
+        return std::nullopt;
+    }
+    std::int64_t frame = 0;
+    switch (handle) {
+    case Handle::start: frame = s.start; break;
+    case Handle::end: frame = s.end; break;
+    case Handle::loop_start: frame = s.loop_start; break;
+    case Handle::loop_end: frame = s.loop_end; break;
+    default: return std::nullopt;
+    }
+    return std::clamp(static_cast<float>(static_cast<double>(frame) / static_cast<double>(s.frames)), 0.0f, 1.0f);
+}
+
 } // namespace pun::ui

@@ -158,6 +158,27 @@ juce::String dot_j()
 constexpr std::array<const char*, ui::track_fx_edit_count> edit_names{"\xe2\x97\x80 MOVE", "MOVE \xe2\x96\xb6",
                                                                        "DUPLICATE", "REPLACE"};
 
+// A channel end knob's value (its ValueSpec's units) in a track's view.
+float end_value(const ui::ViewModel::TrackFxView& v, EndCtl ctl)
+{
+    const auto& cp = v.comp.params;
+    const auto p = [&](engine::CompParam c) { return cp[static_cast<std::size_t>(c)]; };
+    switch (ctl) {
+    case EndCtl::comp_thresh: return p(engine::CompParam::threshold);
+    case EndCtl::comp_ratio: return p(engine::CompParam::ratio);
+    case EndCtl::comp_makeup: return v.comp.auto_makeup ? v.comp.makeup_applied_db : p(engine::CompParam::makeup);
+    case EndCtl::comp_attack: return p(engine::CompParam::attack);
+    case EndCtl::comp_release: return p(engine::CompParam::release);
+    case EndCtl::comp_knee: return p(engine::CompParam::knee);
+    case EndCtl::level: return ui::db_knob(v.channel.level_db);
+    case EndCtl::pan: return v.channel.pan * 100.0f;
+    case EndCtl::send_a: return ui::db_knob(v.sends.amount_db[0]);
+    case EndCtl::send_b: return ui::db_knob(v.sends.amount_db[1]);
+    case EndCtl::count: break;
+    }
+    return 0.0f;
+}
+
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -265,6 +286,11 @@ TrackFxComponent::TrackFxComponent(ui::ViewModel& model) : model_(model), colour
             return t ? str(*t) : str(ui::format_value(ui::end_ctl_value_spec(ctl), v));
         });
         knob->on_change = [this, ctl](float v) { set_end_value(track(), ctl, v); };
+        {
+            ui::TrackFxAction a{ui::TrackFxAction::Kind::end_knob};
+            a.knob = ctl;
+            knob->set_knob_action(ui::track_fx_action_name(a)); // issue #131
+        }
         addChildComponent(*knob);
         end_[c] = std::move(knob);
     }
@@ -274,6 +300,9 @@ TrackFxComponent::TrackFxComponent(ui::ViewModel& model) : model_(model), colour
         level_folded_->set_notch(ui::to_normal(spec, 0.0f));
         level_folded_->set_format([](float v) { return str(*ui::end_ctl_value_text(EndCtl::level, v)); });
         level_folded_->on_change = [this](float v) { set_end_value(track(), EndCtl::level, v); };
+        ui::TrackFxAction a{ui::TrackFxAction::Kind::end_knob};
+        a.knob = EndCtl::level;
+        level_folded_->set_knob_action(ui::track_fx_action_name(a)); // issue #131
         addChildComponent(*level_folded_);
     }
     comp_auto_ = std::make_unique<ChoiceTile>("Auto", juce::StringArray{"OFF", "ON"});
@@ -511,6 +540,10 @@ void TrackFxComponent::rebuild_slot(std::size_t slot)
                 }
                 return str(ui::format_value(ui::track_fx_ctl_value_spec(st, i), value));
             });
+            ui::TrackFxAction a{ui::TrackFxAction::Kind::fx_control};
+            a.slot = slot;
+            a.key = std::string(s.key);
+            knob->set_knob_action(ui::track_fx_action_name(a)); // issue #131
             c = std::move(knob);
         }
         c->set_colour(colour_);
@@ -752,25 +785,23 @@ void TrackFxComponent::refresh(bool force)
             end_shown_[c] = value;
         }
     };
-    const auto& cp = v.comp.params;
     const bool comp_dim = !v.comp.on;
-    set_knob(EndCtl::comp_thresh, cp[static_cast<std::size_t>(engine::CompParam::threshold)], comp_dim);
-    set_knob(EndCtl::comp_ratio, cp[static_cast<std::size_t>(engine::CompParam::ratio)], comp_dim);
-    set_knob(EndCtl::comp_makeup, v.comp.auto_makeup ? v.comp.makeup_applied_db : cp[static_cast<std::size_t>(engine::CompParam::makeup)],
-             comp_dim || v.comp.auto_makeup);
-    set_knob(EndCtl::comp_attack, cp[static_cast<std::size_t>(engine::CompParam::attack)], comp_dim);
-    set_knob(EndCtl::comp_release, cp[static_cast<std::size_t>(engine::CompParam::release)], comp_dim);
-    set_knob(EndCtl::comp_knee, cp[static_cast<std::size_t>(engine::CompParam::knee)], comp_dim);
-    const float level = ui::db_knob(v.channel.level_db);
+    set_knob(EndCtl::comp_thresh, end_value(v, EndCtl::comp_thresh), comp_dim);
+    set_knob(EndCtl::comp_ratio, end_value(v, EndCtl::comp_ratio), comp_dim);
+    set_knob(EndCtl::comp_makeup, end_value(v, EndCtl::comp_makeup), comp_dim || v.comp.auto_makeup);
+    set_knob(EndCtl::comp_attack, end_value(v, EndCtl::comp_attack), comp_dim);
+    set_knob(EndCtl::comp_release, end_value(v, EndCtl::comp_release), comp_dim);
+    set_knob(EndCtl::comp_knee, end_value(v, EndCtl::comp_knee), comp_dim);
+    const float level = end_value(v, EndCtl::level);
     set_knob(EndCtl::level, level, v.channel.mute);
     level_folded_->set_dim(v.channel.mute);
     if (!level_folded_->dragging()) {
         level_folded_->set_value(level);
     }
-    set_knob(EndCtl::pan, v.channel.pan * 100.0f, v.channel.mute);
+    set_knob(EndCtl::pan, end_value(v, EndCtl::pan), v.channel.mute);
     const bool held = v.cue || v.channel.mute;
-    set_knob(EndCtl::send_a, ui::db_knob(v.sends.amount_db[0]), held);
-    set_knob(EndCtl::send_b, ui::db_knob(v.sends.amount_db[1]), held);
+    set_knob(EndCtl::send_a, end_value(v, EndCtl::send_a), held);
+    set_knob(EndCtl::send_b, end_value(v, EndCtl::send_b), held);
     comp_auto_->set_dim(comp_dim);
     const int auto_index = v.comp.auto_makeup ? 1 : 0;
     if (force || auto_index != auto_shown_) {
@@ -982,6 +1013,36 @@ void TrackFxComponent::perform(const ui::TrackFxAction& action, const engine::Ap
     if (isVisible()) {
         after_change();
     }
+}
+
+std::optional<float> TrackFxComponent::knob_normal(const ui::TrackFxAction& action) const
+{
+    using K = ui::TrackFxAction::Kind;
+    const auto selected = track();
+    const auto t = action.track.value_or(selected);
+    std::optional<ui::ViewModel::TrackFxView> pinned;
+    if (t != selected) {
+        pinned = model_.track_fx_of(t);
+    }
+    const auto& v = pinned ? *pinned : view();
+    if (v.track >= ui::max_tracks) {
+        return std::nullopt;
+    }
+    if (action.kind == K::end_knob && action.knob != EndCtl::count) {
+        return ui::to_normal(ui::end_ctl_value_spec(action.knob), end_value(v, action.knob));
+    }
+    if (action.kind != K::fx_control || action.slot >= ui::track_fx_slots) {
+        return std::nullopt;
+    }
+    const auto& s = v.chain.slots[action.slot];
+    if (s.type == EffectType::none) {
+        return std::nullopt; // removed
+    }
+    const auto ctl = ui::track_fx_control_index(s.type, action.key);
+    if (!ctl || ui::track_fx_controls(s.type)[*ctl].kind != TfxCtlKind::tile) {
+        return std::nullopt;
+    }
+    return ui::to_normal(ui::track_fx_ctl_value_spec(s, *ctl), ui::track_fx_ctl_state(s, *ctl).value);
 }
 
 // ---------------------------------------------------------------------------

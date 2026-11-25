@@ -72,6 +72,12 @@ public:
     // A learned control (a "shape_..." app action): a knob or a handle
     // follows a CC, the rest act on the press.
     void perform(const engine::AppAction& action);
+    // Issue #131 (ADR 0151): a free knob's target. A grabbed handle is
+    // touched (its learn action); a value action's 0..1 now (none: gone, or
+    // not a value action); a wave handle's tab, in this component.
+    std::function<void(const std::string& action)> on_knob_touch;
+    [[nodiscard]] std::optional<float> knob_normal(std::string_view action) const;
+    [[nodiscard]] std::optional<juce::Rectangle<int>> knob_rect(std::string_view action) const;
     // LOAD INTO A / B: the frame shows RECENT SOUNDS for that sound.
     std::function<void(engine::SoundSlot into)> on_load_into;
     [[nodiscard]] ShapeControls& controls() noexcept { return *controls_; }
