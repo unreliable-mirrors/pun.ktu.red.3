@@ -347,6 +347,129 @@ ModEditorLayout layout_mod_editor(const Rect& E, BottomHeight height, int column
     return L;
 }
 
+ModEditorLayout layout_mod_editor(const Rect& E, BottomHeight height, ModType type)
+{
+    using namespace mods;
+    if (type != ModType::step) {
+        return layout_mod_editor(E, height, mod_type_columns(type));
+    }
+    // The header as for every type; the body: [scope] controls grid [targets].
+    ModEditorLayout L = layout_mod_editor(E, height, step_cols);
+    if (E.empty() || height == BottomHeight::folded) {
+        return L;
+    }
+    const int by = E.y + ed_head_h + ed_gap;
+    const int bh = E.bottom() - by;
+    if (bh <= 0) {
+        return L;
+    }
+    const int ch = std::min(controls_h, bh);
+    const bool grown = height == BottomHeight::grown;
+    int cw = ctl_w;
+    int block_w = step_cols * cw + (step_cols - 1) * ctl_gap;
+    const int rest = E.w - block_w - ed_gap; // the grid, and the scope and the list where they fit
+    L.targets = {};
+    L.scope = {};
+    int x = E.x;
+    int grid_w = 0;
+    bool beside = false; // the list beside the grid
+    if (rest >= scope_min_w + ed_gap + step_grid_min_w + ed_gap + targets_min_w) {
+        // Wide (1920): the grid at most 16 x 32 px, the scope and the list share the rest.
+        grid_w = std::clamp(rest - 2 * ed_gap - 2 * targets_min_w, step_grid_min_w, step_grid_max_w);
+        const int left = rest - grid_w - 2 * ed_gap;
+        const int sw = std::clamp(left - targets_min_w, scope_min_w, scope_max_w);
+        L.scope = {E.x, by, sw, grown ? bh : ch};
+        x = L.scope.right() + ed_gap;
+        beside = true;
+    } else {
+        // Narrow (1280): no scope; the columns narrow so the grid keeps 20 px steps.
+        if (rest < step_grid_min_w) {
+            cw = std::max(step_ctl_min_w, (E.w - ed_gap - step_grid_min_w - (step_cols - 1) * ctl_gap) / step_cols);
+            block_w = step_cols * cw + (step_cols - 1) * ctl_gap;
+        }
+        grid_w = std::min(E.w - block_w - ed_gap, step_grid_max_w);
+    }
+    L.controls = {x, by, block_w, ch};
+    const int knob_y = L.controls.y + choice_h + ctl_gap;
+    for (int i = 0; i < ctl_cols_max; ++i) {
+        L.choice[static_cast<std::size_t>(i)] = {};
+        L.knob[static_cast<std::size_t>(i)] = {};
+    }
+    for (int i = 0; i < step_cols; ++i) {
+        const int cx = L.controls.x + i * (cw + ctl_gap);
+        L.choice[static_cast<std::size_t>(i)] = {cx, L.controls.y, cw, choice_h};
+        L.knob[static_cast<std::size_t>(i)] = {cx, knob_y, cw, L.controls.bottom() - knob_y};
+    }
+    L.grid = {L.controls.right() + ed_gap, by, std::max(0, grid_w), beside && grown ? bh : ch};
+    if (beside) {
+        const int tx = L.grid.right() + ed_gap;
+        L.targets = {tx, by, E.right() - tx, bh};
+    } else if (grown && bh - ch - ed_gap > 0) {
+        L.targets = {E.x, by + ch + ed_gap, E.w, bh - ch - ed_gap};
+    }
+    return L;
+}
+
+std::size_t step_count_of(const ModulatorSettings& s) noexcept
+{
+    using engine::StepSetting;
+    return engine::step_count_of(static_cast<engine::StepCount>(std::clamp(choice(s, StepSetting::count), 0, 2)));
+}
+
+StepGridLayout layout_step_grid(const Rect& grid, std::size_t count)
+{
+    using namespace mods;
+    StepGridLayout G;
+    G.count = std::min(count, engine::step_max_count);
+    G.label = {grid.x, grid.y, grid.w, std::min(step_label_h, grid.h)};
+    G.bars = {grid.x, G.label.bottom(), grid.w, std::max(0, grid.h - G.label.h - step_tick_h)};
+    if (G.count == 0 || G.bars.w <= 0 || G.bars.h <= 0) {
+        G.count = 0;
+        return G;
+    }
+    // Step i spans [i (w + gap) / n, (i + 1)(w + gap) / n - gap): equal widths
+    // within a pixel, the last ending at the right edge.
+    const int n = static_cast<int>(G.count);
+    const int span = G.bars.w + step_gap;
+    for (int i = 0; i < n; ++i) {
+        const int x0 = G.bars.x + i * span / n;
+        const int x1 = G.bars.x + (i + 1) * span / n - step_gap;
+        G.step[static_cast<std::size_t>(i)] = {x0, G.bars.y, std::max(1, x1 - x0), G.bars.h};
+    }
+    return G;
+}
+
+int step_at(const StepGridLayout& G, int x) noexcept
+{
+    if (G.count == 0) {
+        return -1;
+    }
+    const int n = static_cast<int>(G.count);
+    const int span = G.bars.w + mods::step_gap;
+    const int i = (x - G.bars.x) * n / span;
+    return std::clamp(x < G.bars.x ? 0 : i, 0, n - 1);
+}
+
+float step_value_at(const StepGridLayout& G, int y) noexcept
+{
+    if (G.bars.h <= 1) {
+        return 0.0f;
+    }
+    const float v = static_cast<float>(G.bars.bottom() - 1 - y) / static_cast<float>(G.bars.h - 1);
+    return std::round(std::clamp(v, 0.0f, 1.0f) * 100.0f) / 100.0f;
+}
+
+int step_bar_fill(float value, int h) noexcept
+{
+    return output_bar_fill(value, h);
+}
+
+bool step_on_beat(std::size_t step, std::size_t count) noexcept
+{
+    const std::size_t every = count >= 16 ? 4 : count >= 8 ? 2 : 1;
+    return step % every == 0;
+}
+
 ModTileZones mod_tile_zones(int w, int h, bool mini) noexcept
 {
     using namespace mods;
@@ -406,6 +529,7 @@ using engine::LfoSetting;
 using engine::MacroSetting;
 using engine::NoteSetting;
 using engine::RandomSetting;
+using engine::StepSetting;
 
 constexpr std::array<ModCtl, 4> lfo_choices{ModCtl::lfo_shape, ModCtl::lfo_rate_mode, ModCtl::lfo_feel,
                                             ModCtl::lfo_retrigger};
@@ -423,6 +547,10 @@ constexpr std::array<ModCtl, 5> env_bottom{ModCtl::env_attack, ModCtl::env_decay
 constexpr std::array<ModCtl, 2> note_choices{ModCtl::note_source, ModCtl::note_release};
 constexpr std::array<ModCtl, 4> note_knobs{ModCtl::note_low, ModCtl::note_high, ModCtl::note_glide,
                                            ModCtl::note_track};
+constexpr std::array<ModCtl, 3> step_choices{ModCtl::step_count, ModCtl::step_length, ModCtl::step_retrigger};
+constexpr std::array<ModCtl, 1> step_knobs{ModCtl::step_glide};
+constexpr std::array<ModCtl, 2> step_top{ModCtl::step_count, ModCtl::step_length};
+constexpr std::array<ModCtl, 2> step_bottom{ModCtl::step_glide, ModCtl::step_retrigger};
 
 constexpr std::array<std::string_view, 5> shape_choices{"SINE", "TRI", "SAW", "SQUARE", "S&H"};
 constexpr std::array<std::string_view, 2> rate_mode_choices{"SYNC", "FREE"};
@@ -433,6 +561,8 @@ constexpr std::array<std::string_view, 2> env_mode_choices{"ADSR", "AD"};
 constexpr std::array<std::string_view, 3> env_every_choices{"1/4", "1/2", "1 BAR"};
 constexpr std::array<std::string_view, 4> note_source_choices{"VELOCITY", "PITCH", "NOTE NUMBER", "AFTERTOUCH"};
 constexpr std::array<std::string_view, 2> note_release_choices{"HOLD", "FALL"};
+constexpr std::array<std::string_view, 3> step_count_choices{"4", "8", "16"};
+constexpr std::array<std::string_view, 2> step_retrigger_choices{"FREE", "SCENE"};
 
 bool env_grid(const ModulatorSettings& s) noexcept
 {
@@ -500,6 +630,7 @@ const engine::ModParamSpec& log_spec(ModCtl ctl) noexcept
     case ModCtl::env_decay: p = engine::modulator_setting_mod_spec(ModType::env, at(EnvSetting::decay_ms)); break;
     case ModCtl::env_release: p = engine::modulator_setting_mod_spec(ModType::env, at(EnvSetting::release_ms)); break;
     case ModCtl::note_glide: p = engine::modulator_setting_mod_spec(ModType::note, at(NoteSetting::glide_ms)); break;
+    case ModCtl::step_glide: p = engine::modulator_setting_mod_spec(ModType::step, at(StepSetting::glide_ms)); break;
     default: break;
     }
     return p != nullptr ? *p : none;
@@ -533,7 +664,10 @@ ModType mod_ctl_type(ModCtl ctl) noexcept
     if (ctl <= ModCtl::env_velocity) {
         return ModType::env;
     }
-    return ctl < ModCtl::count ? ModType::note : ModType::none;
+    if (ctl <= ModCtl::note_track) {
+        return ModType::note;
+    }
+    return ctl < ModCtl::count ? ModType::step : ModType::none;
 }
 
 bool mod_ctl_is_choice(ModCtl ctl) noexcept
@@ -548,7 +682,10 @@ bool mod_ctl_is_choice(ModCtl ctl) noexcept
     case ModCtl::env_trigger:
     case ModCtl::env_every:
     case ModCtl::note_source:
-    case ModCtl::note_release: return true;
+    case ModCtl::note_release:
+    case ModCtl::step_count:
+    case ModCtl::step_length:
+    case ModCtl::step_retrigger: return true;
     default: return false;
     }
 }
@@ -585,6 +722,10 @@ std::string_view mod_ctl_key(ModCtl ctl) noexcept
     case ModCtl::note_glide: return "note_glide";
     case ModCtl::note_release: return "note_release";
     case ModCtl::note_track: return "note_track";
+    case ModCtl::step_count: return "step_count";
+    case ModCtl::step_length: return "step_length";
+    case ModCtl::step_glide: return "step_glide";
+    case ModCtl::step_retrigger: return "step_retrigger";
     case ModCtl::count: break;
     }
     return "";
@@ -621,7 +762,11 @@ std::string_view mod_ctl_label(ModCtl ctl) noexcept
     case ModCtl::note_source: return "Source";
     case ModCtl::note_low: return "Low";
     case ModCtl::note_high: return "High";
-    case ModCtl::note_glide: return "Glide";
+    case ModCtl::note_glide:
+    case ModCtl::step_glide: return "Glide";
+    case ModCtl::step_count: return "Count";
+    case ModCtl::step_length: return "Length";
+    case ModCtl::step_retrigger: return "Retrig";
     case ModCtl::count: break;
     }
     return "";
@@ -634,6 +779,7 @@ std::span<const ModCtl> mod_type_choices(ModType type) noexcept
     case ModType::random: return random_choices;
     case ModType::env: return env_choices;
     case ModType::note: return note_choices;
+    case ModType::step: return step_choices;
     default: return {};
     }
 }
@@ -646,6 +792,7 @@ std::span<const ModCtl> mod_type_knobs(ModType type) noexcept
     case ModType::macro: return macro_knobs;
     case ModType::env: return env_knobs;
     case ModType::note: return note_knobs;
+    case ModType::step: return step_knobs;
     default: return {};
     }
 }
@@ -660,12 +807,15 @@ ModCtlRows mod_type_rows(ModType type) noexcept
     if (type == ModType::env) {
         return {env_top, env_bottom};
     }
+    if (type == ModType::step) {
+        return {step_top, step_bottom};
+    }
     return {mod_type_choices(type), mod_type_knobs(type)};
 }
 
 int mod_type_columns(ModType type) noexcept
 {
-    return type == ModType::env ? mods::ctl_cols_max : mods::ctl_cols;
+    return type == ModType::env ? mods::ctl_cols_max : type == ModType::step ? mods::step_cols : mods::ctl_cols;
 }
 
 std::size_t mod_ctl_setting(ModCtl ctl, const ModulatorSettings& s) noexcept
@@ -700,6 +850,10 @@ std::size_t mod_ctl_setting(ModCtl ctl, const ModulatorSettings& s) noexcept
     case ModCtl::note_glide: return at(NoteSetting::glide_ms);
     case ModCtl::note_release: return at(NoteSetting::release);
     case ModCtl::note_track: return at(NoteSetting::note_track);
+    case ModCtl::step_count: return at(StepSetting::count);
+    case ModCtl::step_length: return at(StepSetting::length);
+    case ModCtl::step_glide: return at(StepSetting::glide_ms);
+    case ModCtl::step_retrigger: return at(StepSetting::retrigger);
     case ModCtl::count: break;
     }
     return 0;
@@ -736,6 +890,9 @@ std::span<const std::string_view> mod_ctl_choices(ModCtl ctl) noexcept
     case ModCtl::env_every: return env_every_choices;
     case ModCtl::note_source: return note_source_choices;
     case ModCtl::note_release: return note_release_choices;
+    case ModCtl::step_count: return step_count_choices;
+    case ModCtl::step_length: return grid_names;
+    case ModCtl::step_retrigger: return step_retrigger_choices;
     default: return {};
     }
 }
@@ -776,7 +933,8 @@ ValueSpec mod_ctl_spec(ModCtl ctl, const ModulatorSettings& s)
     case ModCtl::env_attack:
     case ModCtl::env_decay:
     case ModCtl::env_release:
-    case ModCtl::note_glide: return ValueSpec{0.0f, 1.0f, d, 2, Curve::linear, ""};
+    case ModCtl::note_glide:
+    case ModCtl::step_glide: return ValueSpec{0.0f, 1.0f, d, 2, Curve::linear, ""};
     case ModCtl::macro_value:
     case ModCtl::env_sustain:
     case ModCtl::env_velocity: return ValueSpec{0.0f, 100.0f, d, 0, Curve::linear, "%"};
@@ -801,7 +959,8 @@ float mod_ctl_value(ModCtl ctl, const ModulatorSettings& s) noexcept
     case ModCtl::env_attack:
     case ModCtl::env_decay:
     case ModCtl::env_release:
-    case ModCtl::note_glide: return to_unit(log_spec(ctl), v);
+    case ModCtl::note_glide:
+    case ModCtl::step_glide: return to_unit(log_spec(ctl), v);
     case ModCtl::macro_value:
     case ModCtl::env_sustain:
     case ModCtl::env_velocity: return v * 100.0f;
@@ -827,7 +986,8 @@ float mod_ctl_setting_value(ModCtl ctl, const ModulatorSettings& s, float value)
     case ModCtl::env_attack:
     case ModCtl::env_decay:
     case ModCtl::env_release:
-    case ModCtl::note_glide: return from_unit(log_spec(ctl), value);
+    case ModCtl::note_glide:
+    case ModCtl::step_glide: return from_unit(log_spec(ctl), value);
     case ModCtl::macro_value:
     case ModCtl::env_sustain:
     case ModCtl::env_velocity: return std::clamp(value / 100.0f, 0.0f, 1.0f);
@@ -862,7 +1022,8 @@ std::string mod_ctl_text(ModCtl ctl, const ModulatorSettings& s, float value)
     case ModCtl::env_attack:
     case ModCtl::env_decay:
     case ModCtl::env_release:
-    case ModCtl::note_glide: return ms_text(v);
+    case ModCtl::note_glide:
+    case ModCtl::step_glide: return ms_text(v);
     case ModCtl::macro_value:
     case ModCtl::env_sustain:
     case ModCtl::env_velocity: return std::to_string(static_cast<int>(std::lround(v * 100.0f))) + "%";
@@ -931,6 +1092,81 @@ bool set_mod_type(ViewModel& model, std::size_t modulator, ModType type)
     return model.set_modulator(modulator, mod_type_settings(type, s.type == ModType::none || s.on));
 }
 
+bool set_mod_step(ViewModel& model, std::size_t modulator, std::size_t step, float value)
+{
+    if (modulator >= engine::modulator_count || step >= engine::step_max_count) {
+        return false;
+    }
+    const auto& s = model.modulators().settings[modulator];
+    if (s.type != ModType::step) {
+        return false;
+    }
+    const float v = std::clamp(value, 0.0f, 1.0f);
+    const auto setting = engine::step_value_setting(step);
+    if (s.values[setting] == v) {
+        return true; // already there: no command
+    }
+    return model.set_modulator_setting(modulator, setting, v);
+}
+
+std::optional<float> mod_step_value(const ViewModel& model, std::size_t modulator, std::size_t step)
+{
+    if (modulator >= engine::modulator_count || step >= engine::step_max_count) {
+        return std::nullopt;
+    }
+    const auto& s = model.modulators().settings[modulator];
+    if (s.type != ModType::step) {
+        return std::nullopt;
+    }
+    return s.values[engine::step_value_setting(step)];
+}
+
+bool StepPainter::press(ViewModel& model, std::size_t modulator, const StepGridLayout& grid, int x, int y)
+{
+    down_ = false;
+    const int step = step_at(grid, x);
+    if (step < 0 || !mod_step_value(model, modulator, 0)) {
+        return false;
+    }
+    const float v = step_value_at(grid, y);
+    if (!set_mod_step(model, modulator, static_cast<std::size_t>(step), v)) {
+        return false;
+    }
+    down_ = true;
+    last_step_ = step;
+    last_value_ = v;
+    return true;
+}
+
+bool StepPainter::drag(ViewModel& model, std::size_t modulator, const StepGridLayout& grid, int x, int y)
+{
+    if (!down_) {
+        return false;
+    }
+    const int step = step_at(grid, x);
+    if (step < 0) {
+        return false;
+    }
+    const float v = step_value_at(grid, y);
+    bool ok = true;
+    if (step == last_step_ || last_step_ < 0) {
+        ok = set_mod_step(model, modulator, static_cast<std::size_t>(step), v);
+    } else {
+        // Each step from the one after the last to this one, on the line
+        // between the two values (a swipe faster than a step a move).
+        const int dir = step > last_step_ ? 1 : -1;
+        const int n = std::abs(step - last_step_);
+        for (int k = 1; k <= n; ++k) {
+            const float t = static_cast<float>(k) / static_cast<float>(n);
+            const float vk = std::round((last_value_ + (v - last_value_) * t) * 100.0f) / 100.0f;
+            ok = set_mod_step(model, modulator, static_cast<std::size_t>(last_step_ + dir * k), vk) && ok;
+        }
+    }
+    last_step_ = step;
+    last_value_ = v;
+    return ok;
+}
+
 // ---------------------------------------------------------------------------
 // MIDI learn
 
@@ -944,6 +1180,11 @@ std::string mod_action_name(const ModAction& a)
     std::snprintf(b, sizeof b, "m%02u_", static_cast<unsigned>(a.modulator + 1));
     if (a.kind == ModAction::Kind::ctl) {
         return std::string(prefix) + b + std::string(mod_ctl_key(a.ctl));
+    }
+    if (a.kind == ModAction::Kind::step) {
+        char v[16];
+        std::snprintf(v, sizeof v, "step_v%02u", static_cast<unsigned>(a.step + 1));
+        return std::string(prefix) + b + v;
     }
     return std::string(prefix) + b + std::string(kinds[static_cast<std::size_t>(a.kind)]);
 }
@@ -975,6 +1216,14 @@ std::optional<ModAction> parse_mod_action(std::string_view name)
         a.kind = ModAction::Kind::select;
     } else if (kind == "asn") {
         a.kind = ModAction::Kind::asn;
+    } else if (kind.size() == 8 && kind.starts_with("step_v") && kind[6] >= '0' && kind[6] <= '9' && kind[7] >= '0' &&
+               kind[7] <= '9') {
+        const int v = (kind[6] - '0') * 10 + (kind[7] - '0'); // step_v01 .. step_v16
+        if (v < 1 || v > static_cast<int>(engine::step_max_count)) {
+            return std::nullopt;
+        }
+        a.kind = ModAction::Kind::step;
+        a.step = static_cast<std::size_t>(v - 1);
     } else {
         for (std::size_t c = 0; c < mod_ctl_count; ++c) {
             if (kind == mod_ctl_key(static_cast<ModCtl>(c))) {
@@ -991,7 +1240,7 @@ std::optional<ModAction> parse_mod_action(std::string_view name)
 bool is_mod_value_action(std::string_view name)
 {
     const auto a = parse_mod_action(name);
-    return a && a->kind == ModAction::Kind::ctl && !mod_ctl_is_choice(a->ctl);
+    return a && ((a->kind == ModAction::Kind::ctl && !mod_ctl_is_choice(a->ctl)) || a->kind == ModAction::Kind::step);
 }
 
 bool perform_mod_action(ViewModel& model, ModulatorsUi& ui, const ModAction& action)
@@ -1009,12 +1258,16 @@ bool perform_mod_action(ViewModel& model, ModulatorsUi& ui, const ModAction& act
     }
     case ModAction::Kind::ctl:
         return mod_ctl_is_choice(action.ctl) && press_mod_choice(model, action.modulator, action.ctl);
+    case ModAction::Kind::step: return false; // a value action
     }
     return false;
 }
 
 bool perform_mod_value(ViewModel& model, const ModAction& action, float normal)
 {
+    if (action.kind == ModAction::Kind::step) {
+        return set_mod_step(model, action.modulator, action.step, std::round(std::clamp(normal, 0.0f, 1.0f) * 100.0f) / 100.0f);
+    }
     if (action.kind != ModAction::Kind::ctl || action.ctl >= ModCtl::count || mod_ctl_is_choice(action.ctl) ||
         action.modulator >= engine::modulator_count) {
         return false;
@@ -1028,6 +1281,9 @@ bool perform_mod_value(ViewModel& model, const ModAction& action, float normal)
 
 std::optional<float> mod_knob_normal(const ViewModel& model, const ModAction& action)
 {
+    if (action.kind == ModAction::Kind::step) {
+        return mod_step_value(model, action.modulator, action.step);
+    }
     if (action.kind != ModAction::Kind::ctl || action.ctl >= ModCtl::count || mod_ctl_is_choice(action.ctl) ||
         action.modulator >= engine::modulator_count) {
         return std::nullopt;
@@ -1163,7 +1419,8 @@ std::optional<ModulatorsDemo> parse_modulators_demo(std::string_view name)
     ModulatorsDemo d;
     d.name = std::string(name);
     // The editor (issue #121): the bank with a type selected.
-    const bool editor = name == "lfo" || name == "random" || name == "macro" || name == "env" || name == "note";
+    const bool editor =
+        name == "lfo" || name == "random" || name == "macro" || name == "env" || name == "note" || name == "step";
     const bool bank = editor || name == "bank" || name == "page2" || name == "full" || name == "off";
     if (!bank && name != "empty") {
         return std::nullopt;
@@ -1201,6 +1458,8 @@ std::optional<ModulatorsDemo> parse_modulators_demo(std::string_view name)
         d.selected = 2; // M3: ENV, ADSR on NOTE T01
     } else if (name == "note") {
         d.selected = 5; // M6: NOTE, PITCH C1-C5, SEL, FALL (issue #122)
+    } else if (name == "step") {
+        d.selected = 8; // M9: STEP, 16 steps of 1/16, a pattern (issue #123)
     }
     d.page = d.selected / mods::page_size;
     d.outputs = bank;
@@ -1263,14 +1522,24 @@ float demo_modulator_output(const ModulatorSettings& s, std::size_t modulator, d
                             static_cast<std::int64_t>(std::floor(beat / period)));
     }
     case ModType::step: {
-        const auto count = step_count_of(static_cast<StepCount>(std::clamp(choice(s, StepSetting::count), 0, 2)));
-        const double len = step_length_beats(static_cast<std::size_t>(std::clamp(choice(s, StepSetting::length), 0, 4)), 4);
-        const auto k = static_cast<std::size_t>(static_cast<std::int64_t>(std::floor(beat / len)) % static_cast<std::int64_t>(count));
-        return s.values[step_value_setting(k)];
+        const int k = demo_modulator_step(s, now_ms, bpm);
+        return s.values[step_value_setting(static_cast<std::size_t>(std::max(0, k)))];
     }
     case ModType::macro: return get(s, MacroSetting::value);
     }
     return 0.0f;
+}
+
+int demo_modulator_step(const ModulatorSettings& s, double now_ms, double bpm)
+{
+    using namespace engine;
+    if (s.type != ModType::step) {
+        return -1;
+    }
+    const double beat = now_ms / 1000.0 * std::max(1.0, bpm) / 60.0;
+    const auto count = static_cast<std::int64_t>(ui::step_count_of(s));
+    const double len = step_length_beats(static_cast<std::size_t>(std::clamp(choice(s, StepSetting::length), 0, 4)), 4);
+    return static_cast<int>(static_cast<std::int64_t>(std::floor(beat / len)) % count);
 }
 
 } // namespace pun::ui

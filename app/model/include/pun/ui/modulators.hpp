@@ -120,6 +120,16 @@ inline constexpr int controls_h = 160;  // the controls' block (and the scope be
 inline constexpr int scope_min_w = 100;
 inline constexpr int scope_max_w = 360;
 inline constexpr int targets_min_w = 200; // the target list's place (#124) right of the controls
+// STEP's tap grid (issue #123): right of its 2 control columns.
+inline constexpr int step_cols = 2;       // Count, Length on top; Glide, Retrig below
+inline constexpr int step_ctl_min_w = 64; // the columns narrow to this (1280) so 16 steps keep 20 px
+inline constexpr int step_label_h = 18;   // the grid's label line (as a control's)
+inline constexpr int step_tick_h = 6;     // under the bars: the beat marks
+inline constexpr int step_gap = 2;
+inline constexpr int step_min_w = 20;     // a step at 16 steps (1280 x 220)
+inline constexpr int step_max_w = 32;     // the grid grows to 16 of these at most (1920)
+inline constexpr int step_grid_min_w = 16 * step_min_w + 15 * step_gap; // 350
+inline constexpr int step_grid_max_w = 16 * step_max_w + 15 * step_gap; // 542
 } // namespace mods
 
 // The selected modulator's editor (issue #121; 0064: inline, the 0060
@@ -144,10 +154,45 @@ struct ModEditorLayout {
     std::array<Rect, mods::ctl_cols_max> choice{}; // the top row, left to right (empty past `columns`)
     std::array<Rect, mods::ctl_cols_max> knob{};   // the row below
     Rect targets;                // #124's place; may be empty
+    Rect grid;                   // STEP's tap grid (issue #123); empty for the other types
 };
 // `columns`: the controls' columns (mod_type_columns: 4, ENV 5); narrower than
 // 80 px each when the scope would be under 100 px (ENV at 1280: 72 px).
 [[nodiscard]] ModEditorLayout layout_mod_editor(const Rect& editor, BottomHeight height, int columns = mods::ctl_cols);
+// The layout for a type: its columns, and for STEP (issue #123) the tap grid
+// right of 2 control columns:
+// - 1920: the scope (200 px), the columns (80 px), the grid (542: 16 steps of
+//   32 px), the target list's place (200 px) right of it; at 400 the scope,
+//   the grid and the list take the body's height;
+// - 1280: no scope (the grid shows the values and the playing step), the
+//   columns at 64 px, the grid 350 px (16 steps of 20 px); at 400 the list's
+//   place below, as for the other types.
+[[nodiscard]] ModEditorLayout layout_mod_editor(const Rect& editor, BottomHeight height, engine::ModType type);
+
+// STEP's tap grid inside ModEditorLayout::grid (issue #123; 0064, 0141), its
+// own coordinates being the grid's: the label line on top, then one bar per
+// step (`count` of them across the whole width; the steps past the count
+// hidden), the beat marks under them. A bar's height is its value.
+struct StepGridLayout {
+    Rect label;                                       // the label line: "Steps", the touched step's value
+    Rect bars;                                        // where the steps are
+    std::size_t count = 0;                            // 4, 8 or 16
+    std::array<Rect, engine::step_max_count> step{};  // each step's column (full height); empty past count
+};
+[[nodiscard]] StepGridLayout layout_step_grid(const Rect& grid, std::size_t count);
+// STEP's count from its settings: 4, 8 or 16.
+[[nodiscard]] std::size_t step_count_of(const engine::ModulatorSettings& s) noexcept;
+// The step under x: the column holding it, a gap to the step left of it,
+// clamped to the first / last step (a drag past the ends paints them); -1
+// without steps.
+[[nodiscard]] int step_at(const StepGridLayout& grid, int x) noexcept;
+// The value at y: 1 at the bars' top row, 0 at the bottom row, clamped,
+// in whole percent.
+[[nodiscard]] float step_value_at(const StepGridLayout& grid, int y) noexcept;
+// A bar's filled height in a column of `h` px.
+[[nodiscard]] int step_bar_fill(float value, int h) noexcept;
+// A beat mark under the step: every 4th step at 16, every 2nd at 8, each at 4.
+[[nodiscard]] bool step_on_beat(std::size_t step, std::size_t count) noexcept;
 
 struct ModulatorsLayout {
     BottomHeight height = BottomHeight::normal;
@@ -199,8 +244,8 @@ bool tap_modulator(ViewModel& model, ModulatorsUi& ui, std::size_t modulator, Mo
 
 // ---------------------------------------------------------------------------
 // The editor's controls (issue #121; 0136, 0137, 0140): LFO, RANDOM and
-// MACRO; ENV and NOTE (issue #122; 0138, 0139); STEP's grid is #123 (its
-// editor shows a placeholder until then). Each control is one setting of the modulator's
+// MACRO; ENV and NOTE (issue #122; 0138, 0139); STEP's controls and its tap
+// grid (issue #123; 0141). Each control is one setting of the modulator's
 // type, written with set_modulator_setting.
 
 // The type squares, left to right.
@@ -240,6 +285,11 @@ enum class ModCtl : std::uint8_t {
     note_glide,      // knob: 0 .. 5000 MS (log from 1 ms)
     note_release,    // choice: HOLD FALL (not for AFTERTOUCH)
     note_track,      // knob: T01 .. T16, SEL
+    // STEP (issue #123; 0141); its step values are the tap grid's.
+    step_count,      // choice: 4 8 16
+    step_length,     // choice: 1/16 1/8 1/4 1/2 1 BAR
+    step_glide,      // knob: 0 .. 5000 MS (log from 1 ms)
+    step_retrigger,  // choice: FREE SCENE
     count
 };
 inline constexpr std::size_t mod_ctl_count = static_cast<std::size_t>(ModCtl::count);
@@ -251,20 +301,21 @@ inline constexpr std::size_t mod_ctl_count = static_cast<std::size_t>(ModCtl::co
 // Its label line: "Shape", "Rate", "Seed", "Smooth".
 [[nodiscard]] std::string_view mod_ctl_label(ModCtl ctl) noexcept;
 // The type's controls: its choices and its knobs, in the editor's order.
-// Empty for STEP (its grid is #123) and none.
+// Empty for none. STEP's step values are its grid's, not controls.
 [[nodiscard]] std::span<const ModCtl> mod_type_choices(engine::ModType type) noexcept;
 [[nodiscard]] std::span<const ModCtl> mod_type_knobs(engine::ModType type) noexcept;
 [[nodiscard]] bool mod_type_has_controls(engine::ModType type) noexcept;
 // Where they go: the top row (choice tiles, 62 px) and the row below (tile
 // knobs). The choices on top and the knobs below, except ENV: Mode, Trigger,
 // Every and Track on top (Track a knob, beside the trigger it belongs to),
-// Attack, Decay, Sustain, Release and Velocity below (issue #122).
+// Attack, Decay, Sustain, Release and Velocity below (issue #122); STEP:
+// Count and Length on top, Glide and Retrig (a choice) below (issue #123).
 struct ModCtlRows {
     std::span<const ModCtl> top;
     std::span<const ModCtl> bottom;
 };
 [[nodiscard]] ModCtlRows mod_type_rows(engine::ModType type) noexcept;
-// The controls' columns: 4; 5 for ENV.
+// The controls' columns: 4; 5 for ENV; 2 for STEP (its grid beside them).
 [[nodiscard]] int mod_type_columns(engine::ModType type) noexcept;
 // The setting a control writes (LFO Rate: division when synced, free_hz in
 // FREE).
@@ -302,20 +353,51 @@ bool press_mod_choice(ViewModel& model, std::size_t modulator, ModCtl ctl); // t
 // type, on.
 bool set_mod_type(ViewModel& model, std::size_t modulator, engine::ModType type);
 
+// STEP's step values (issue #123): step `step` (0..15, also past the count:
+// kept, not played) to `value` (0..1). False when the modulator isn't a STEP,
+// the step is out of range, or the engine refused; true without a write when
+// the step already has the value.
+bool set_mod_step(ViewModel& model, std::size_t modulator, std::size_t step, float value);
+[[nodiscard]] std::optional<float> mod_step_value(const ViewModel& model, std::size_t modulator, std::size_t step);
+
+// A press and drag on the tap grid: the press sets the step under the
+// pointer to the pointer's height; a drag sets each step it enters, and the
+// steps it skipped (a fast swipe) on the line between the two points. The
+// touched step is the last one set.
+class StepPainter {
+public:
+    // False when the modulator isn't a STEP or has no steps laid out. A
+    // point above or below the bars is clamped (the label line is 100%).
+    bool press(ViewModel& model, std::size_t modulator, const StepGridLayout& grid, int x, int y);
+    // While pressed: the steps from the last one to the one under (x, y).
+    bool drag(ViewModel& model, std::size_t modulator, const StepGridLayout& grid, int x, int y);
+    void release() noexcept { down_ = false; }
+    [[nodiscard]] bool down() const noexcept { return down_; }
+    [[nodiscard]] int touched() const noexcept { return last_step_; } // -1 before a press
+    void reset() noexcept { *this = StepPainter{}; }
+
+private:
+    bool down_ = false;
+    int last_step_ = -1;
+    float last_value_ = 0.0f;
+};
+
 // ---------------------------------------------------------------------------
 // MIDI learn
 
 struct ModAction {
-    enum class Kind : std::uint8_t { on, select, asn, page, ctl };
+    enum class Kind : std::uint8_t { on, select, asn, page, ctl, step };
     Kind kind = Kind::select;
     std::size_t modulator = 0; // 0..15 (not for page)
     ModCtl ctl = ModCtl::count; // ctl only
+    std::size_t step = 0;       // step only: STEP's step value 0..15 (issue #123)
     friend bool operator==(const ModAction&, const ModAction&) = default;
 };
 // "mod_m01_on", "mod_m16_select", "mod_m03_asn", "mod_page"; the editor's
 // controls by modulator (absolute, as the tiles): "mod_m03_lfo_rate",
 // "mod_m07_random_seed", "mod_m11_macro_value", "mod_m03_env_attack",
-// "mod_m06_note_low".
+// "mod_m06_note_low", "mod_m09_step_glide"; STEP's step values
+// "mod_m09_step_v01" .. "mod_m09_step_v16" (value actions, free-knob targets).
 [[nodiscard]] std::string mod_action_name(const ModAction& action);
 [[nodiscard]] std::optional<ModAction> parse_mod_action(std::string_view name);
 // A knob: a value action (a CC sets it on every move), and a free knob's
@@ -348,7 +430,7 @@ struct ModulatorsDemo {
 // selected on page 2), full (all 16 typed), off (bank, all switched off);
 // the editor (issue #121) on the bank with a type selected: lfo (M2), random
 // (M7), macro (M11), env (M3: ADSR on NOTE T01), note (M6: PITCH C1-C5, SEL,
-// FALL; issue #122).
+// FALL; issue #122), step (M9: 16 steps of 1/16, a pattern; issue #123).
 [[nodiscard]] std::optional<ModulatorsDemo> parse_modulators_demo(std::string_view name);
 // The demo's bank and assignments into the engine (through the view model).
 void demo_modulators_setup(ViewModel& model, const ModulatorsDemo& demo);
@@ -356,5 +438,8 @@ void demo_modulators_setup(ViewModel& model, const ModulatorsDemo& demo);
 // settings (the engine's shapes; ENV, NOTE: a stand-in pattern).
 [[nodiscard]] float demo_modulator_output(const engine::ModulatorSettings& s, std::size_t modulator, double now_ms,
                                           double bpm);
+// A STEP's playing step at `now_ms` (the readout's `step`); -1 for the other
+// types.
+[[nodiscard]] int demo_modulator_step(const engine::ModulatorSettings& s, double now_ms, double bpm);
 
 } // namespace pun::ui

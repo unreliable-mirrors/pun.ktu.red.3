@@ -14,8 +14,8 @@
 //   (a tap sets that type's defaults), the key settings, the two-step CLEAR;
 //   the live scope; the type's choices (choice tiles) over its knobs (tile
 //   knobs; ENV and NOTE too, issue #122: ENV in 5 columns, its Track a knob
-//   in the top row); the target list's place (#124). STEP (#123) shows a
-//   placeholder for its controls.
+//   in the top row); the target list's place (#124). STEP (issue #123): Count
+//   and Length over Glide and Retrig, and the tap grid (StepGrid) beside them.
 // - A mini tile's tap selects and unfolds the row to 220; its ASN strip
 //   selects. ASN's assign mode is #125 (a tap on ASN selects for now).
 // - MIDI learn: every tile's ON, select and ASN, and PAGE; the editor's
@@ -66,6 +66,44 @@ private:
     juce::String look_;
 };
 
+// STEP's tap grid (issue #123): one bar per step, its height the value, the
+// playing step in a green outline, the beat marks under the bars. A press
+// sets the step under the pointer to its height; a drag paints the steps it
+// passes. Repaints only what changed: a step's column, the outline's two
+// columns, the label line.
+class StepGrid final : public Control {
+public:
+    StepGrid();
+
+    // What it shows; repaints the parts that differ.
+    void show(const std::array<float, engine::step_max_count>& values, std::size_t count, int playing, bool on, int touched);
+    [[nodiscard]] const ui::StepGridLayout& grid() const noexcept { return grid_; }
+    [[nodiscard]] int playing() const noexcept { return playing_; }
+    [[nodiscard]] std::size_t count() const noexcept { return count_; }
+    [[nodiscard]] float shown_value(std::size_t step) const noexcept { return values_[step]; }
+
+    void paint(juce::Graphics& g) override;
+    void resized() override;
+
+    // Local coordinates.
+    std::function<void(int x, int y)> on_press;
+    std::function<void(int x, int y)> on_drag;
+    std::function<void()> on_release;
+
+private:
+    void pointer_down(const juce::MouseEvent& e) override;
+    void pointer_drag(const juce::MouseEvent& e) override;
+    void pointer_up(const juce::MouseEvent& e, ui::PressGesture::Release release) override;
+    void repaint_step(int step);
+
+    ui::StepGridLayout grid_;
+    std::array<float, engine::step_max_count> values_{};
+    std::size_t count_ = 0;
+    int playing_ = -1;
+    bool on_ = true;
+    int touched_ = -1;
+};
+
 class ModulatorsComponent final : public juce::Component {
 public:
     explicit ModulatorsComponent(ui::ViewModel& model);
@@ -74,6 +112,9 @@ public:
     // HEIGHT (64 -> 220 -> 400) and a tap on a mini tile (back to 220).
     std::function<void()> on_height;
     std::function<void()> on_unfold;
+    // A step pressed or painted on the tap grid: it becomes the free knob's
+    // target (its value action, issue #123).
+    std::function<void(const std::string& action)> on_knob_touch;
 
     void set_learn(ui::LearnSession* learn) noexcept { learn_ = learn; }
     void set_mapping(const engine::Mapping* mapping);
@@ -86,6 +127,11 @@ public:
     // A knob's 0..1 for the free knob (issue #131); none: not a knob of the
     // modulator's type.
     [[nodiscard]] std::optional<float> knob_normal(const ui::ModAction& action) const;
+    // A shown step's column for the free knob's tag (tab coordinates); none
+    // when the action isn't a step on the grid shown.
+    [[nodiscard]] std::optional<juce::Rectangle<int>> knob_rect(const std::string& action) const;
+    [[nodiscard]] StepGrid& step_grid() noexcept { return *grid_; }
+    [[nodiscard]] const ui::StepPainter& step_painter() const noexcept { return painter_; }
 
     [[nodiscard]] const ui::ModulatorsUi& tab_ui() const noexcept { return ui_; }
     [[nodiscard]] const ui::ModulatorsLayout& tab_layout() const noexcept { return layout_; }
@@ -160,6 +206,9 @@ private:
     std::array<std::unique_ptr<TileKnob>, ui::mod_ctl_count> knobs_;      // null for a choice
     engine::ModulatorSettings shown_{};   // the selected modulator's settings the controls show
     std::size_t shown_selected_ = 0;
+    std::unique_ptr<StepGrid> grid_;      // STEP's tap grid (issue #123)
+    ui::StepPainter painter_;
+    void step_touched(int before);
 
     std::vector<Hit> hits_;
     juce::String laid_key_;

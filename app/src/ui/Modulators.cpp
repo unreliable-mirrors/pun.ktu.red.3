@@ -78,7 +78,7 @@ LearnBox learn_box_of(juce::Rectangle<int> r, const juce::String& tag, bool targ
     LearnBox b;
     b.part = r;
     b.mapped = tag.isNotEmpty();
-    b.label = b.mapped ? tag : juce::String("+ LEARN");
+    b.label = b.mapped ? tag : juce::String(r.getWidth() < 59 ? "+" : "+ LEARN"); // a step (issue #123): "+"
     const int w = std::min(r.getWidth() - 4, 7 * b.label.length() + 6);
     b.box = {r.getRight() - w - 2, r.getBottom() - 15, w, 13};
     b.target = target;
@@ -108,18 +108,19 @@ const juce::Image* unmapped_image(juce::Graphics& g, const LearnBox& b)
     struct Made {
         int w = 0;
         int h = 0;
+        juce::String label;
         juce::Image image;
     };
     static std::vector<Made> made;
     for (const auto& m : made) {
-        if (m.w == b.box.getWidth() && m.h == b.box.getHeight()) {
+        if (m.w == b.box.getWidth() && m.h == b.box.getHeight() && m.label == b.label) {
             return &m.image;
         }
     }
     if (made.size() >= 8) {
         made.clear();
     }
-    Made m{b.box.getWidth(), b.box.getHeight(), juce::Image(juce::Image::ARGB, b.box.getWidth() + 2, b.box.getHeight() + 2, true)};
+    Made m{b.box.getWidth(), b.box.getHeight(), b.label, juce::Image(juce::Image::ARGB, b.box.getWidth() + 2, b.box.getHeight() + 2, true)};
     {
         juce::Graphics ig(m.image);
         LearnBox at = b;
@@ -143,7 +144,9 @@ void draw_learn_boxes(juce::Graphics& g, const std::vector<LearnBox>& boxes)
     }
     g.setFont(theme::font(10.0f));
     for (const auto& b : boxes) {
-        if (b.mapped) {
+        if (b.mapped && b.box.getWidth() < 7 * b.label.length() + 6) {
+            text_cache::draw_fitted(g, b.label, b.box, juce::Justification::centred, 1, 0.5f, theme::background); // a step's narrow tag
+        } else if (b.mapped) {
             text_cache::draw(g, b.label, b.box, juce::Justification::centred, false, theme::background);
         } else if (const auto* image = unmapped_image(g, b)) {
             g.setOpacity(1.0f);
@@ -208,6 +211,125 @@ ModulatorsComponent::EditorBox::EditorBox()
 void ModulatorsComponent::EditorBox::paint(juce::Graphics& g)
 {
     g.fillAll(theme::background);
+}
+
+// ---------------------------------------------------------------------------
+// StepGrid (issue #123)
+
+StepGrid::StepGrid()
+{
+    setOpaque(true);
+    set_colour(theme::lavender);
+}
+
+void StepGrid::resized()
+{
+    grid_ = ui::layout_step_grid({0, 0, getWidth(), getHeight()}, count_);
+    repaint();
+}
+
+void StepGrid::repaint_step(int step)
+{
+    if (step >= 0 && step < static_cast<int>(grid_.count)) {
+        repaint(to_juce(grid_.step[static_cast<std::size_t>(step)]));
+    }
+}
+
+void StepGrid::show(const std::array<float, engine::step_max_count>& values, std::size_t count, int playing, bool on,
+                    int touched)
+{
+    if (count != count_ || on != on_) {
+        count_ = count;
+        on_ = on;
+        values_ = values;
+        playing_ = playing;
+        touched_ = touched;
+        grid_ = ui::layout_step_grid({0, 0, getWidth(), getHeight()}, count_);
+        repaint();
+        return;
+    }
+    bool label = touched != touched_;
+    for (std::size_t i = 0; i < count_; ++i) {
+        if (values[i] != values_[i]) {
+            values_[i] = values[i];
+            repaint_step(static_cast<int>(i));
+            label = label || static_cast<int>(i) == touched;
+        }
+    }
+    values_ = values;
+    if (playing != playing_) {
+        repaint_step(playing_); // the outline moves
+        repaint_step(playing);
+        playing_ = playing;
+    }
+    if (label) {
+        touched_ = touched;
+        repaint(to_juce(grid_.label));
+    }
+}
+
+void StepGrid::paint(juce::Graphics& g)
+{
+    g.fillAll(theme::background);
+    const auto clip = g.getClipBounds();
+    const auto ink = on_ ? theme::lavender : theme::dim(theme::lavender);
+    const auto faint = ink.withMultipliedAlpha(0.18f);
+    // The shapes: each shown step's empty part and its bar, the outline on
+    // the playing step, the beat marks (only where the clip reaches).
+    for (std::size_t i = 0; i < grid_.count; ++i) {
+        const auto c = to_juce(grid_.step[i]);
+        if (!clip.intersects(c.withHeight(c.getHeight() + ui::mods::step_tick_h))) {
+            continue;
+        }
+        const int fill = ui::step_bar_fill(values_[i], c.getHeight());
+        g.setColour(faint);
+        g.fillRect(c.withBottom(c.getBottom() - fill));
+        g.setColour(ink);
+        g.fillRect(c.withTop(c.getBottom() - fill));
+        if (ui::step_on_beat(i, grid_.count)) {
+            g.fillRect(c.getX(), c.getBottom() + 2, c.getWidth(), 3);
+        }
+        if (static_cast<int>(i) == playing_) {
+            g.setColour(theme::green);
+            g.drawRect(c, 3);
+        }
+    }
+    // The label line: "Steps", the touched step's value.
+    if (clip.intersects(to_juce(grid_.label))) {
+        const auto r = to_juce(grid_.label);
+        g.setFont(theme::font(11.0f));
+        text_cache::draw(g, "Steps", r.withTrimmedLeft(2), juce::Justification::centredLeft, false, ink);
+        if (touched_ >= 0 && touched_ < static_cast<int>(grid_.count)) {
+            text_cache::draw(g,
+                             "STEP " + juce::String(touched_ + 1) + dot_j() +
+                                 juce::String(juce::roundToInt(values_[static_cast<std::size_t>(touched_)] * 100.0f)) + "%",
+                             r.withTrimmedRight(2), juce::Justification::centredRight, false, ink);
+        }
+    }
+}
+
+void StepGrid::pointer_down(const juce::MouseEvent& e)
+{
+    if (on_press) {
+        on_press(e.getPosition().x, e.getPosition().y);
+    }
+}
+
+void StepGrid::pointer_drag(const juce::MouseEvent& e)
+{
+    if (on_drag) {
+        on_drag(e.getPosition().x, e.getPosition().y);
+    }
+}
+
+void StepGrid::pointer_up(const juce::MouseEvent& e, ui::PressGesture::Release release)
+{
+    if (release == ui::PressGesture::Release::drag && on_drag) {
+        on_drag(e.getPosition().x, e.getPosition().y); // where it was let go
+    }
+    if (on_release) {
+        on_release();
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -304,6 +426,30 @@ ModulatorsComponent::ModulatorsComponent(ui::ViewModel& model) : model_(model)
             knobs_[c] = std::move(k);
         }
     }
+    // STEP's tap grid (issue #123): a press sets a step, a drag paints.
+    grid_ = std::make_unique<StepGrid>();
+    grid_->on_press = [this](int x, int y) {
+        (void)painter_.press(model_, ui_.selected(), grid_->grid(), x, y);
+        step_touched(-1); // a press always makes its step the target
+        after_change();
+    };
+    grid_->on_drag = [this](int x, int y) {
+        const int before = painter_.touched();
+        (void)painter_.drag(model_, ui_.selected(), grid_->grid(), x, y);
+        step_touched(before);
+        after_change();
+    };
+    grid_->on_release = [this] { painter_.release(); };
+    editor_.addChildComponent(*grid_);
+}
+
+void ModulatorsComponent::step_touched(int before)
+{
+    const int now = painter_.touched();
+    if (now >= 0 && now != before && on_knob_touch) {
+        on_knob_touch(ui::mod_action_name({ui::ModAction::Kind::step, ui_.selected(), ui::ModCtl::count,
+                                           static_cast<std::size_t>(now)})); // the free knob's target
+    }
 }
 
 ModulatorsComponent::~ModulatorsComponent() = default;
@@ -374,6 +520,9 @@ void ModulatorsComponent::after_change()
     // The editor's parts follow the selected modulator and its type.
     juce::String ed;
     ed << laid_key_ << "|" << static_cast<int>(ui_.selected()) << "|" << static_cast<int>(selected_settings().type);
+    if (selected_settings().type == ModType::step) {
+        ed << "|" << static_cast<int>(ui::step_count_of(selected_settings())); // the learn hits per step
+    }
     if (ed != editor_key_) {
         editor_key_ = ed;
         place_editor();
@@ -407,9 +556,10 @@ void ModulatorsComponent::place_editor()
     const auto& s = selected_settings();
     const bool typed = s.type != ModType::none;
     const bool controls = ui::mod_type_has_controls(s.type);
-    // The type's columns (ENV: 5, issue #122).
-    if (layout_.ed.columns != ui::mod_type_columns(s.type) && shown) {
-        layout_.ed = ui::layout_mod_editor(layout_.editor, height_, ui::mod_type_columns(s.type));
+    // The type's columns (ENV: 5, issue #122; STEP: 2 and its grid, #123).
+    const bool step = s.type == ModType::step;
+    if (shown && (layout_.ed.columns != ui::mod_type_columns(s.type) || layout_.ed.grid.empty() == step)) {
+        layout_.ed = ui::layout_mod_editor(layout_.editor, height_, s.type);
     }
     const auto& E = layout_.ed;
     // The parts in the editor's box (its own coordinates).
@@ -422,12 +572,14 @@ void ModulatorsComponent::place_editor()
     place_ed(part(Kind::scope), E.scope, shown);
     place_ed(part(Kind::ed_note), E.controls, shown && !controls);
     place_ed(part(Kind::targets), E.targets, shown);
+    place_ed(*grid_, E.grid, shown && step);
     for (std::size_t i = 0; i < types_.size(); ++i) {
         place_ed(*types_[i], E.types[i], shown);
     }
     place_ed(*clear_, E.clear, shown && typed);
     if (m != shown_selected_) {
         clear_->reset(); // an armed CLEAR doesn't follow to another modulator
+        painter_.reset(); // nor the touched step
         shown_selected_ = m;
     }
     for (std::size_t c = 0; c < ui::mod_ctl_count; ++c) {
@@ -469,6 +621,15 @@ void ModulatorsComponent::refresh_editor(bool force)
     const auto& s = selected_settings();
     for (std::size_t i = 0; i < types_.size(); ++i) {
         types_[i]->set_selected(s.type == ui::mod_editor_types[i]);
+    }
+    if (s.type == ModType::step && grid_->isVisible()) {
+        // The grid: its values, count, the playing step (each frame; it
+        // repaints only the columns that changed).
+        std::array<float, engine::step_max_count> values{};
+        for (std::size_t i = 0; i < values.size(); ++i) {
+            values[i] = s.values[engine::step_value_setting(i)];
+        }
+        grid_->show(values, ui::step_count_of(s), view().step[ui_.selected()], s.on, painter_.touched());
     }
     const bool same = s.type == shown_.type && s.on == shown_.on && s.values == shown_.values;
     if (same && !force) {
@@ -641,6 +802,31 @@ void ModulatorsComponent::build_hits()
                 ui::mod_action_name({K::ctl, ui_.selected(), static_cast<ui::ModCtl>(c)}));
         }
     }
+    // STEP's steps (issue #123): each shown step's column, a value action.
+    if (grid_->isVisible()) {
+        const auto g = ui::layout_step_grid({0, 0, grid_->getWidth(), grid_->getHeight()},
+                                            ui::step_count_of(selected_settings()));
+        const auto o = grid_->getPosition() + editor_.getPosition();
+        for (std::size_t i = 0; i < g.count; ++i) {
+            const auto& r = g.step[i];
+            add({r.x + o.x, r.y + o.y, r.w, r.h}, ui::mod_action_name({K::step, ui_.selected(), ui::ModCtl::count, i}));
+        }
+    }
+}
+
+std::optional<juce::Rectangle<int>> ModulatorsComponent::knob_rect(const std::string& action) const
+{
+    const auto a = ui::parse_mod_action(action);
+    if (!a || a->kind != ui::ModAction::Kind::step || a->modulator != ui_.selected() || !grid_->isVisible() ||
+        !editor_.isVisible()) {
+        return std::nullopt;
+    }
+    const auto& g = grid_->grid();
+    if (a->step >= g.count) {
+        return std::nullopt;
+    }
+    const auto& r = g.step[a->step];
+    return getLocalArea(grid_.get(), juce::Rectangle<int>(r.x, r.y, r.w, r.h));
 }
 
 juce::String ModulatorsComponent::learn_tag(const std::string& name) const

@@ -430,6 +430,7 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
             model_.set_modulators_overlay([](ui::ViewModel::ModulatorsView& v, double now) {
                 for (std::size_t m = 0; m < engine::modulator_count; ++m) {
                     v.output[m] = ui::demo_modulator_output(v.settings[m], m, now, 120.0);
+                    v.step[m] = ui::demo_modulator_step(v.settings[m], now, 120.0); // issue #123
                     v.sounding[m] = v.settings[m].type != engine::ModType::none && v.settings[m].on;
                 }
             });
@@ -568,6 +569,11 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
     free_knob_->perform = [this](const engine::AppAction& a) { perform_app_action(a); };
     free_knob_->paused = [this] { return top_bar_.learn().on(); };
     free_knob_->rect_of = [this](const std::string& action) -> std::optional<juce::Rectangle<int>> {
+        if (modulators_.isShowing()) { // STEP's steps (issue #123)
+            if (const auto r = modulators_.knob_rect(action)) {
+                return getLocalArea(&modulators_, *r);
+            }
+        }
         auto& shape = sound_in_.shape();
         if (!shape.isShowing()) {
             return std::nullopt;
@@ -578,6 +584,7 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
         return std::nullopt;
     };
     sound_in_.shape().on_knob_touch = [this](const std::string& action) { free_knob_->touch(action); };
+    modulators_.on_knob_touch = [this](const std::string& action) { free_knob_->touch(action); }; // a STEP's step (issue #123)
 
     if (options_.opengl) {
         gl_.setRenderer(this);

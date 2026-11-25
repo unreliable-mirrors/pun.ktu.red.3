@@ -1,5 +1,5 @@
-// The MODULATORS tab's editor (issues #121, #122), the plain part: each
-// type's controls (LFO, ENV, NOTE, RANDOM, MACRO; none yet for STEP) and
+// The MODULATORS tab's editor (issues #121-#123), the plain part: each
+// type's controls (LFO, ENV, NOTE, RANDOM, STEP, MACRO) and STEP's tap grid,
 // their rows (ENV in 5 columns), their values and the settings they write,
 // their readouts (NOTE's note names) and dimming, the learn names (knobs
 // value actions, choices presses), the editor's layout at 1280 / 1920 for
@@ -17,6 +17,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <set>
 #include <string>
 #include <tuple>
@@ -93,12 +94,27 @@ TEST_CASE("modulator editor: each type's controls", "[ui][modulators]")
         CHECK(pun::ui::mod_type_columns(ModType::note) == 4);
         CHECK(pun::ui::mod_type_columns(ModType::lfo) == 4);
     }
-    for (const auto t : {ModType::none, ModType::step}) {
-        CHECK(mod_type_choices(t).empty());
-        CHECK(mod_type_knobs(t).empty());
-        CHECK_FALSE(pun::ui::mod_type_has_controls(t));
+    // STEP (issue #123): Count and Length on top, Glide and Retrig below, in
+    // 2 columns (its grid beside them).
+    {
+        CHECK(std::vector<ModCtl>(mod_type_choices(ModType::step).begin(), mod_type_choices(ModType::step).end()) ==
+              std::vector<ModCtl>{ModCtl::step_count, ModCtl::step_length, ModCtl::step_retrigger});
+        CHECK(std::vector<ModCtl>(mod_type_knobs(ModType::step).begin(), mod_type_knobs(ModType::step).end()) ==
+              std::vector<ModCtl>{ModCtl::step_glide});
+        const auto rows = pun::ui::mod_type_rows(ModType::step);
+        CHECK(std::vector<ModCtl>(rows.top.begin(), rows.top.end()) ==
+              std::vector<ModCtl>{ModCtl::step_count, ModCtl::step_length});
+        CHECK(std::vector<ModCtl>(rows.bottom.begin(), rows.bottom.end()) ==
+              std::vector<ModCtl>{ModCtl::step_glide, ModCtl::step_retrigger});
+        CHECK(pun::ui::mod_type_columns(ModType::step) == 2);
+        CHECK(pun::ui::mod_ctl_label(ModCtl::step_retrigger) == "Retrig");
+        CHECK(pun::ui::mod_ctl_choices(ModCtl::step_count).size() == 3);
+        CHECK(pun::ui::mod_ctl_choices(ModCtl::step_length).size() == 5);
     }
-    for (const auto t : {ModType::lfo, ModType::env, ModType::note, ModType::random, ModType::macro}) {
+    CHECK(mod_type_choices(ModType::none).empty());
+    CHECK(mod_type_knobs(ModType::none).empty());
+    CHECK_FALSE(pun::ui::mod_type_has_controls(ModType::none));
+    for (const auto t : {ModType::lfo, ModType::env, ModType::note, ModType::random, ModType::step, ModType::macro}) {
         INFO(static_cast<int>(t));
         CHECK(pun::ui::mod_type_has_controls(t));
         // Each its type's; the rows hold every control once, each row within
@@ -118,7 +134,8 @@ TEST_CASE("modulator editor: each type's controls", "[ui][modulators]")
         CHECK(rows.bottom.size() <= cols);
         CHECK(rows.top.size() + rows.bottom.size() == mod_type_choices(t).size() + mod_type_knobs(t).size());
         for (const auto c : rows.bottom) {
-            CHECK_FALSE(pun::ui::mod_ctl_is_choice(c)); // choices only on top (their 62 px tiles)
+            // Choices only on top (their 62 px tiles), but STEP's Retrig.
+            CHECK((!pun::ui::mod_ctl_is_choice(c) || c == ModCtl::step_retrigger));
         }
     }
     // Every control is in its type's list once; keys and labels are set.
@@ -365,6 +382,23 @@ TEST_CASE("modulator editor: learn names, value actions and presses", "[ui][modu
             CHECK(is_mod_value_action(name) == !mod_ctl_is_choice(a.ctl));
         }
     }
+    // STEP (issue #123): its controls, and a value action per step.
+    CHECK(mod_action_name({ModAction::Kind::ctl, 8, ModCtl::step_glide}) == "mod_m09_step_glide");
+    CHECK(is_mod_value_action("mod_m09_step_glide"));
+    CHECK_FALSE(is_mod_value_action("mod_m09_step_count"));
+    CHECK(mod_action_name({ModAction::Kind::step, 8, ModCtl::count, 0}) == "mod_m09_step_v01");
+    CHECK(mod_action_name({ModAction::Kind::step, 15, ModCtl::count, 15}) == "mod_m16_step_v16");
+    for (std::size_t m = 0; m < 16; ++m) {
+        for (std::size_t i = 0; i < 16; ++i) {
+            const ModAction a{ModAction::Kind::step, m, ModCtl::count, i};
+            const auto name = mod_action_name(a);
+            CHECK(parse_mod_action(name) == a);
+            CHECK(is_mod_value_action(name));
+        }
+    }
+    CHECK_FALSE(parse_mod_action("mod_m09_step_v00"));
+    CHECK_FALSE(parse_mod_action("mod_m09_step_v17"));
+    CHECK_FALSE(parse_mod_action("mod_m09_step_v1"));
     CHECK_FALSE(is_mod_value_action("mod_m01_on"));
     CHECK_FALSE(is_mod_value_action("mod_page"));
     CHECK_FALSE(is_mod_value_action("master_level"));
@@ -491,11 +525,95 @@ TEST_CASE("modulator editor: layout at 1280 / 1920 for 220 / 400", "[ui][modulat
         CHECK(w.targets.x > w.controls.right()); // the list stays beside them at 1920
         CHECK(layout_modulators(1736, BottomHeight::normal, 0).ed.choice[4].empty()); // 4 columns: no fifth
     }
+    // STEP (issue #123): 2 columns and the grid beside them; 16 steps of at
+    // least 20 px at 1280 x 220.
+    for (const int width : {1096, 1736}) {
+        for (const auto h : {BottomHeight::normal, BottomHeight::grown}) {
+            INFO("STEP width " << width << " height " << static_cast<int>(h));
+            const auto L = layout_modulators(width, h, 0);
+            const auto E = layout_mod_editor(L.editor, h, ModType::step);
+            CHECK(E.columns == 2);
+            CHECK(E.types == L.ed.types);
+            CHECK(E.clear == L.ed.clear);
+            REQUIRE_FALSE(E.grid.empty());
+            CHECK(E.grid.x > E.controls.right());
+            CHECK(E.grid.y == E.controls.y);
+            CHECK(inside(E.grid, E.area));
+            CHECK(E.grid.w >= mods::step_grid_min_w);
+            CHECK(E.grid.w <= mods::step_grid_max_w);
+            for (std::size_t i = 0; i < 2; ++i) {
+                CHECK(inside(E.choice[i], E.controls));
+                CHECK(inside(E.knob[i], E.controls));
+                CHECK(E.choice[i].w >= 64);
+                CHECK(E.knob[i].h - 18 >= 44);
+            }
+            CHECK(E.choice[2].empty());
+            CHECK(E.knob[2].empty());
+            std::vector<Rect> parts{E.controls, E.grid};
+            if (!E.scope.empty()) {
+                parts.push_back(E.scope);
+            }
+            if (!E.targets.empty()) {
+                parts.push_back(E.targets);
+            }
+            for (std::size_t i = 0; i < parts.size(); ++i) {
+                CHECK(inside(parts[i], E.area));
+                for (std::size_t j = i + 1; j < parts.size(); ++j) {
+                    CHECK_FALSE(overlaps(parts[i], parts[j]));
+                }
+            }
+            const auto G = layout_step_grid(E.grid, 16);
+            CHECK(G.count == 16);
+            for (std::size_t i = 0; i < 16; ++i) {
+                CHECK(G.step[i].w >= mods::step_min_w);
+                CHECK(inside(G.step[i], G.bars));
+                CHECK(G.step[i].h >= 120);
+            }
+        }
+    }
+    {
+        // 1280: no scope, 64 px columns, 350 px (20 px steps); at 400 the
+        // list below. 1920: scope 200, 80 px columns, 542 (32 px), list 200
+        // beside; at 400 the grid takes the body's height.
+        const auto n = layout_mod_editor(layout_modulators(1096, BottomHeight::normal, 0).editor, BottomHeight::normal,
+                                         ModType::step);
+        CHECK(n.scope.empty());
+        CHECK(n.choice[0].w == 64);
+        CHECK(n.grid.w == 350);
+        CHECK(n.grid.h == mods::controls_h);
+        CHECK(n.grid.right() == n.area.right());
+        CHECK(n.targets.empty());
+        CHECK(layout_step_grid(n.grid, 16).step[0].w == 20);
+        const auto ng = layout_mod_editor(layout_modulators(1096, BottomHeight::grown, 0).editor, BottomHeight::grown,
+                                          ModType::step);
+        CHECK(ng.targets.y > ng.grid.bottom());
+        CHECK(ng.targets.w == ng.area.w);
+        const auto w = layout_mod_editor(layout_modulators(1736, BottomHeight::normal, 0).editor, BottomHeight::normal,
+                                         ModType::step);
+        CHECK(w.scope.w == 200);
+        CHECK(w.choice[0].w == 80);
+        CHECK(w.grid.w == 542);
+        CHECK(w.targets.x > w.grid.right());
+        CHECK(w.targets.w == 200);
+        CHECK(layout_step_grid(w.grid, 16).step[0].w == 32);
+        const auto wg = layout_mod_editor(layout_modulators(1736, BottomHeight::grown, 0).editor, BottomHeight::grown,
+                                          ModType::step);
+        CHECK(wg.grid.bottom() == wg.area.bottom());
+        CHECK(wg.scope.bottom() == wg.area.bottom());
+        CHECK(wg.targets.x > wg.grid.right());
+        // The other types are laid as before (and get no grid).
+        CHECK(layout_mod_editor(w.area, BottomHeight::normal, ModType::lfo).grid.empty());
+        CHECK(layout_mod_editor(w.area, BottomHeight::normal, ModType::env).columns == 5);
+        CHECK(layout_mod_editor(w.area, BottomHeight::normal, ModType::lfo).controls ==
+              layout_modulators(1736, BottomHeight::normal, 0).ed.controls);
+    }
     // Folded: no editor.
     CHECK(layout_modulators(1736, BottomHeight::folded, 0).ed.scope.empty());
+    CHECK(layout_mod_editor(layout_modulators(1736, BottomHeight::folded, 0).editor, BottomHeight::folded, ModType::step)
+              .grid.empty());
     // The demo states that select a type for the editor.
     for (const auto& [name, m] : std::vector<std::pair<std::string, std::size_t>>{
-             {"lfo", 1}, {"random", 6}, {"macro", 10}, {"env", 2}, {"note", 5}}) {
+             {"lfo", 1}, {"random", 6}, {"macro", 10}, {"env", 2}, {"note", 5}, {"step", 8}}) {
         const auto d = parse_modulators_demo(name);
         REQUIRE(d);
         CHECK(d->selected == m);
@@ -507,6 +625,7 @@ TEST_CASE("modulator editor: layout at 1280 / 1920 for 220 / 400", "[ui][modulat
     CHECK(parse_modulators_demo("random")->bank[6].type == ModType::random);
     CHECK(parse_modulators_demo("macro")->bank[10].type == ModType::macro);
     CHECK(parse_modulators_demo("env")->bank[2].type == ModType::env);
+    CHECK(parse_modulators_demo("step")->bank[8].type == ModType::step);
     {
         const auto note = parse_modulators_demo("note");
         const auto& s = note->bank[5];
@@ -632,4 +751,203 @@ TEST_CASE("modulator editor: controls and the type square drive the engine", "[u
     CHECK(set_mod_ctl(model, 0, ModCtl::note_track, 3.0f));
     CHECK(bank(0).values[at(NoteSetting::note_track)] == 3.0f);
     CHECK_FALSE(model.set_modulator_setting(16, 0, 0.0f));
+}
+
+TEST_CASE("modulator editor: STEP's controls, its tap grid, painting and the playing step", "[ui][modulators]")
+{
+    using namespace pun::ui;
+    using pun::engine::StepSetting;
+    using pun::engine::step_value_setting;
+
+    // The controls' values and readouts.
+    auto s = defaults(ModType::step);
+    CHECK(step_count_of(s) == 16);
+    CHECK(mod_ctl_index(ModCtl::step_count, s) == 2);
+    CHECK(mod_ctl_text(ModCtl::step_count, s, 2.0f) == "16");
+    CHECK(mod_ctl_text(ModCtl::step_length, s, 4.0f) == "1 BAR");
+    CHECK(mod_ctl_text(ModCtl::step_retrigger, s, 1.0f) == "SCENE");
+    CHECK(mod_ctl_value(ModCtl::step_glide, s) == 0.0f);
+    CHECK(mod_ctl_setting_value(ModCtl::step_glide, s, 1.0f) == Approx(5000.0f));
+    CHECK(mod_ctl_setting_value(ModCtl::step_glide, s, 0.0f) == 0.0f);
+    CHECK(mod_ctl_text(ModCtl::step_glide, s, 1.0f) == "5.0 S");
+    CHECK(mod_ctl_setting(ModCtl::step_glide, s) == at(StepSetting::glide_ms));
+    CHECK(mod_ctl_spec(ModCtl::step_glide, s).max == 1.0f);
+    for (const auto c : {ModCtl::step_count, ModCtl::step_length, ModCtl::step_glide, ModCtl::step_retrigger}) {
+        CHECK(mod_ctl_type(c) == ModType::step);
+        CHECK_FALSE(mod_ctl_dim(c, s));
+    }
+    s.values[at(StepSetting::count)] = 0.0f;
+    CHECK(step_count_of(s) == 4);
+    s.values[at(StepSetting::count)] = 1.0f;
+    CHECK(step_count_of(s) == 8);
+
+    // The grid's geometry: the label line, the bars, the steps across the
+    // whole width (4 wide ones at 4, none past the count), the beat marks.
+    const Rect area{100, 50, 350, 160};
+    const auto g16 = layout_step_grid(area, 16);
+    CHECK(g16.label == Rect{100, 50, 350, mods::step_label_h});
+    CHECK(g16.bars == Rect{100, 50 + mods::step_label_h, 350, 160 - mods::step_label_h - mods::step_tick_h});
+    for (std::size_t i = 0; i < 16; ++i) {
+        CHECK(g16.step[i].x == 100 + static_cast<int>(i) * 22);
+        CHECK(g16.step[i].w == 20);
+        CHECK(g16.step[i].h == g16.bars.h);
+    }
+    CHECK(g16.step[15].right() == area.right());
+    const auto g4 = layout_step_grid(area, 4);
+    CHECK(g4.count == 4);
+    CHECK(g4.step[0].w == 86);
+    CHECK(g4.step[3].right() == area.right());
+    CHECK(g4.step[4].empty());
+    CHECK(layout_step_grid(area, 8).step[8].empty());
+    CHECK(step_on_beat(0, 16));
+    CHECK_FALSE(step_on_beat(1, 16));
+    CHECK(step_on_beat(4, 16));
+    CHECK(step_on_beat(2, 8));
+    CHECK(step_on_beat(3, 4));
+    CHECK(layout_step_grid({0, 0, 0, 0}, 16).count == 0);
+    CHECK(step_at(layout_step_grid({0, 0, 0, 0}, 16), 5) == -1);
+
+    // Pointer to step and value: the column, a gap to the left step, clamped
+    // at the ends; 1 at the bars' top row, 0 at the bottom, whole percent.
+    CHECK(step_at(g16, 100) == 0);
+    CHECK(step_at(g16, 119) == 0);
+    CHECK(step_at(g16, 121) == 0); // the gap after step 1
+    CHECK(step_at(g16, 122) == 1);
+    CHECK(step_at(g16, 449) == 15);
+    CHECK(step_at(g16, 20) == 0);    // left of the grid
+    CHECK(step_at(g16, 2000) == 15); // right of it
+    CHECK(step_at(g4, 100 + 88) == 1);
+    CHECK(step_value_at(g16, g16.bars.y) == 1.0f);
+    CHECK(step_value_at(g16, g16.bars.bottom() - 1) == 0.0f);
+    CHECK(step_value_at(g16, g16.label.y) == 1.0f); // the label line: 100%
+    CHECK(step_value_at(g16, area.bottom() + 40) == 0.0f);
+    const float mid = step_value_at(g16, g16.bars.y + (g16.bars.h - 1) / 2);
+    CHECK(mid == Approx(0.5f).margin(0.01f));
+    CHECK(mid * 100.0f == Approx(std::round(mid * 100.0f)));
+    CHECK(step_bar_fill(1.0f, 136) == 136);
+    CHECK(step_bar_fill(0.0f, 136) == 0);
+    CHECK(step_bar_fill(0.5f, 136) == 68);
+
+    // Through an engine: a press, a drag, a swipe that skips steps, the
+    // learned value, the free knob's reading, the count and the playing step.
+    pun::engine::Engine engine;
+    engine.prepare(48000.0, 256);
+    ViewModel model(engine, [&](const pun::engine::Command& c) { return engine.push_command(c); });
+    (void)model.update(0.0);
+    const auto value = [&](std::size_t m, std::size_t i) { return engine.modulation().modulator(m).values[step_value_setting(i)]; };
+    StepPainter painter;
+    CHECK_FALSE(painter.press(model, 0, g16, 110, g16.bars.y)); // an empty slot
+    CHECK_FALSE(set_mod_step(model, 0, 0, 1.0f));
+    REQUIRE(set_mod_type(model, 0, ModType::step));
+    CHECK_FALSE(painter.down());
+    CHECK(painter.touched() == -1);
+    // The press: step 3 to the top.
+    CHECK(painter.press(model, 0, g16, g16.step[2].x + 5, g16.bars.y));
+    CHECK(painter.down());
+    CHECK(painter.touched() == 2);
+    CHECK(value(0, 2) == 1.0f);
+    CHECK(model.modulators().settings[0].values[step_value_setting(2)] == 1.0f); // shows at once
+    // Dragged up and down within the step: its value follows.
+    CHECK(painter.drag(model, 0, g16, g16.step[2].x + 8, g16.bars.bottom() - 1));
+    CHECK(value(0, 2) == 0.0f);
+    // Sideways into the next step: it gets the pointer's height.
+    CHECK(painter.drag(model, 0, g16, g16.step[3].x + 2, g16.bars.y));
+    CHECK(value(0, 3) == 1.0f);
+    CHECK(value(0, 2) == 0.0f);
+    CHECK(painter.touched() == 3);
+    // A swipe from step 4 (100%) to step 8 (0%): steps 5-7 on the line.
+    CHECK(painter.drag(model, 0, g16, g16.step[7].x + 2, g16.bars.bottom() - 1));
+    CHECK(value(0, 4) == Approx(0.75f));
+    CHECK(value(0, 5) == Approx(0.5f));
+    CHECK(value(0, 6) == Approx(0.25f));
+    CHECK(value(0, 7) == 0.0f);
+    // And back leftwards to step 6 at the top.
+    CHECK(painter.drag(model, 0, g16, g16.step[5].x + 2, g16.bars.y));
+    CHECK(value(0, 6) == Approx(0.5f));
+    CHECK(value(0, 5) == 1.0f);
+    CHECK(painter.touched() == 5);
+    painter.release();
+    CHECK_FALSE(painter.down());
+    CHECK_FALSE(painter.drag(model, 0, g16, g16.step[9].x, g16.bars.y)); // not pressed: nothing
+    CHECK(value(0, 9) == 0.0f);
+    CHECK(painter.touched() == 5);
+    // A drag past the right end paints up to the last step.
+    CHECK(painter.press(model, 0, g16, g16.step[14].x + 1, g16.bars.y));
+    CHECK(painter.drag(model, 0, g16, area.right() + 50, g16.bars.y));
+    CHECK(value(0, 15) == 1.0f);
+    painter.release();
+
+    // The step values as value actions (a CC, the free knob).
+    const ModAction v5{ModAction::Kind::step, 0, ModCtl::count, 4};
+    CHECK(perform_mod_value(model, v5, 0.333f));
+    CHECK(value(0, 4) == Approx(0.33f));
+    CHECK(mod_knob_normal(model, v5) == Approx(0.33f));
+    ModulatorsUi ui;
+    CHECK_FALSE(perform_mod_action(model, ui, v5)); // not a press
+    CHECK(set_mod_step(model, 0, 4, 0.33f)); // the same value: no write, still true
+    CHECK_FALSE(set_mod_step(model, 0, 16, 0.5f));
+    CHECK(set_mod_step(model, 0, 1, 7.0f)); // clamped
+    CHECK(value(0, 1) == 1.0f);
+
+    // The controls write their settings.
+    CHECK(set_mod_choice(model, 0, ModCtl::step_count, 0));
+    CHECK(engine.modulation().modulator(0).values[at(StepSetting::count)] == 0.0f);
+    CHECK(step_count_of(model.modulators().settings[0]) == 4);
+    CHECK(set_mod_choice(model, 0, ModCtl::step_length, 3));
+    CHECK(engine.modulation().modulator(0).values[at(StepSetting::length)] == 3.0f);
+    CHECK(press_mod_choice(model, 0, ModCtl::step_retrigger));
+    CHECK(engine.modulation().modulator(0).values[at(StepSetting::retrigger)] == 1.0f);
+    CHECK(set_mod_ctl(model, 0, ModCtl::step_glide, 1.0f));
+    CHECK(engine.modulation().modulator(0).values[at(StepSetting::glide_ms)] == Approx(5000.0f));
+    CHECK(perform_mod_value(model, {ModAction::Kind::ctl, 0, ModCtl::step_glide}, 0.0f));
+    CHECK(engine.modulation().modulator(0).values[at(StepSetting::glide_ms)] == 0.0f);
+    // 4 steps: the grid shows 4 wide steps; a value past them is kept.
+    const auto g = layout_step_grid(area, step_count_of(model.modulators().settings[0]));
+    CHECK(g.count == 4);
+    CHECK(painter.press(model, 0, g, g.step[3].x + 40, g.bars.y));
+    CHECK(painter.touched() == 3);
+    CHECK(value(0, 15) == 1.0f);
+    painter.release();
+    // Back to 16: the values past 4 are still there.
+    CHECK(set_mod_choice(model, 0, ModCtl::step_count, 2));
+    CHECK(value(0, 7) == 0.0f);
+    CHECK(value(0, 5) == 1.0f);
+
+    // The playing step from the readout: 4 steps a beat each (the grid runs
+    // from its origin, 0141), as the engine's modulator_step.
+    CHECK(set_mod_choice(model, 0, ModCtl::step_count, 0));
+    CHECK(set_mod_choice(model, 0, ModCtl::step_length, 2));
+    std::vector<float> l(256), r(256);
+    float* outputs[] = {l.data(), r.data()};
+    std::set<int> seen;
+    double now = 0.0;
+    for (int k = 0; k < 40; ++k) {
+        for (int b = 0; b < 10; ++b) { // 53 ms
+            engine.render(nullptr, 0, outputs, 2, 256);
+            pun::engine::Event e{};
+            while (engine.pop_event(e)) {
+            }
+        }
+        now += 60.0;
+        (void)model.update(now);
+        CHECK(model.modulators().step[0] == engine.modulator_step(0));
+        seen.insert(model.modulators().step[0]);
+    }
+    CHECK(seen.size() == 4); // 2.1 s at 120 BPM: over 4 beats
+    CHECK(*seen.begin() == 0);
+    CHECK(*seen.rbegin() == 3);
+    CHECK(model.modulators().step[1] == -1); // an empty slot
+    // Another type refuses the steps.
+    CHECK(set_mod_type(model, 0, ModType::lfo));
+    CHECK_FALSE(set_mod_step(model, 0, 0, 1.0f));
+    CHECK_FALSE(mod_knob_normal(model, v5));
+    CHECK_FALSE(painter.press(model, 0, g16, g16.step[0].x, g16.bars.y));
+
+    // The demo's playing step: 1/16 at 120 BPM is 125 ms a step.
+    const auto d = parse_modulators_demo("step");
+    REQUIRE(d);
+    CHECK(demo_modulator_step(d->bank[8], 0.0, 120.0) == 0);
+    CHECK(demo_modulator_step(d->bank[8], 130.0, 120.0) == 1);
+    CHECK(demo_modulator_step(d->bank[8], 125.0 * 17 + 1.0, 120.0) == 1);
+    CHECK(demo_modulator_step(d->bank[1], 130.0, 120.0) == -1);
 }
