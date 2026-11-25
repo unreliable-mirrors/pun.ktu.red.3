@@ -851,6 +851,28 @@ MidiFxParams default_midi_fx_params(MidiFxType type) noexcept
     return MidiFxParams{}; // the test effect: no transpose, no delay
 }
 
+const ModParamSpec* midi_fx_mod_spec(MidiFxType type, std::size_t index) noexcept
+{
+    // The MIDI FX tiles' ranges (app midi_fx_row.cpp), all linear, in the
+    // parameters' own units (ADR 0143).
+    static constexpr ModParamSpec semitones{-static_cast<float>(OffsetMidiEffect::max_offset),
+                                            static_cast<float>(OffsetMidiEffect::max_offset), ModCurve::linear};
+    static constexpr ModParamSpec gate{ArpMidiEffect::min_gate, 1.0f, ModCurve::linear};
+    static constexpr ModParamSpec swing{ArpMidiEffect::min_swing, ArpMidiEffect::max_swing, ModCurve::linear};
+    static constexpr ModParamSpec strum{0.0f, ChorderMidiEffect::max_strum_ms, ModCurve::linear};
+    static constexpr ModParamSpec tilt{-1.0f, 1.0f, ModCurve::linear};
+    switch (type) {
+    case MidiFxType::arp:
+        return index == ArpMidiEffect::gate ? &gate : index == ArpMidiEffect::swing ? &swing : nullptr;
+    case MidiFxType::chord:
+        return index == ChorderMidiEffect::strum ? &strum : index == ChorderMidiEffect::vel_tilt ? &tilt : nullptr;
+    case MidiFxType::offset: return index == OffsetMidiEffect::offset ? &semitones : nullptr; // rounded by the effect
+    case MidiFxType::pass_through: return index == PassThroughMidiEffect::transpose ? &semitones : nullptr; // tests
+    case MidiFxType::none: break;
+    }
+    return nullptr;
+}
+
 MidiFxUnit::MidiFxUnit(MidiFxType t) : type(t), effect(make_midi_effect(t))
 {
     const MidiFxParams p = default_midi_fx_params(t);
@@ -1060,6 +1082,8 @@ void MidiFxChain::prepare(double sample_rate)
     for (Held& h : held_) {
         h.clear();
     }
+    mod_on_ = false; // the engine's modulation starts again (issue #115)
+    mod_sums_.fill(0.0f);
     resync_ = true;
 }
 
@@ -1104,11 +1128,7 @@ void MidiFxChain::sync(const MidiFxTime& time, MidiNoteSink& sink) noexcept
         }
     }
     for (std::size_t i = 0; i < n; ++i) {
-        MidiFxParams p;
-        for (std::size_t k = 0; k < midi_fx_param_count; ++k) {
-            p.values[k] = next[i]->params[k].load(std::memory_order_relaxed);
-        }
-        next[i]->effect->set_params(p);
+        next[i]->effect->set_params(params_for(*next[i], next_slot[i])); // with its modulation (issue #115)
     }
 
     // From the first effect that differs on (see the top of midi_fx.hpp).
@@ -1162,6 +1182,38 @@ void MidiFxChain::sync(const MidiFxTime& time, MidiNoteSink& sink) noexcept
     }
     if (replaced != nullptr && !exchange_.retire(replaced)) {
         retiring_ = replaced;
+    }
+}
+
+MidiFxParams MidiFxChain::params_for(const MidiFxUnit& u, std::size_t slot) const noexcept
+{
+    MidiFxParams p;
+    const float* sums = mod_on_ ? mod_sums_.data() + slot * midi_fx_param_count : nullptr;
+    for (std::size_t k = 0; k < midi_fx_param_count; ++k) {
+        p.values[k] = u.params[k].load(std::memory_order_relaxed);
+        if (sums != nullptr && sums[k] != 0.0f) {
+            if (const ModParamSpec* spec = midi_fx_mod_spec(u.type, k)) {
+                p.values[k] = mod_from_unit(*spec, std::clamp(mod_to_unit(*spec, p.values[k]) + sums[k], 0.0f, 1.0f));
+            }
+        }
+    }
+    return p;
+}
+
+void MidiFxChain::modulate(const float* sums) noexcept
+{
+    if (sums == nullptr) {
+        if (!mod_on_) {
+            return;
+        }
+        mod_on_ = false;
+        mod_sums_.fill(0.0f);
+    } else {
+        mod_on_ = true;
+        std::copy_n(sums, midi_fx_mod_size, mod_sums_.begin());
+    }
+    for (std::size_t i = 0; i < count_; ++i) {
+        run_[i]->effect->set_params(params_for(*run_[i], run_slot_[i]));
     }
 }
 

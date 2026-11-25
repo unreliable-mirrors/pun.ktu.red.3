@@ -57,6 +57,48 @@ EffectParams default_effect_params(EffectType type) noexcept
     return p;
 }
 
+const ModParamSpec* effect_mod_spec(EffectType type, std::size_t index) noexcept
+{
+    // The TRACK FX tiles' ranges and curves (app track_fx.cpp), in the
+    // parameters' own units (ADR 0143).
+    static constexpr ModParamSpec unit{0.0f, 1.0f, ModCurve::linear};
+    static constexpr ModParamSpec pass_gain{0.0f, 2.0f, ModCurve::linear};
+    static constexpr ModParamSpec pass_offset{-1.0f, 1.0f, ModCurve::linear};
+    static constexpr ModParamSpec tremolo_hz{TremoloEffect::min_hz, TremoloEffect::max_hz, ModCurve::log};
+    static constexpr ModParamSpec tremolo_phase{0.0f, TremoloEffect::max_stereo_degrees, ModCurve::linear};
+    static constexpr ModParamSpec drive{0.0f, DistortionEffect::max_drive_db, ModCurve::linear};
+    static constexpr ModParamSpec output{DistortionEffect::min_output_db, DistortionEffect::max_output_db,
+                                         ModCurve::linear};
+    static constexpr ModParamSpec bits{static_cast<float>(BitcrusherEffect::min_bits),
+                                       static_cast<float>(BitcrusherEffect::max_bits), ModCurve::linear};
+    static constexpr ModParamSpec downsample{BitcrusherEffect::min_downsample, BitcrusherEffect::max_downsample,
+                                             ModCurve::log};
+    static constexpr ModParamSpec cutoff{FilterEffect::min_cutoff_hz, FilterEffect::max_cutoff_hz, ModCurve::log};
+    switch (type) {
+    case EffectType::pass_through: // the test effect (no tile): gain and offset
+        return index == PassThroughEffect::gain     ? &pass_gain
+               : index == PassThroughEffect::offset ? &pass_offset
+                                                    : nullptr;
+    case EffectType::tremolo:
+        return index == TremoloEffect::free_hz        ? &tremolo_hz // FREE's Rate (the synced Rate is a choice)
+               : index == TremoloEffect::depth        ? &unit
+               : index == TremoloEffect::stereo_phase ? &tremolo_phase
+                                                      : nullptr;
+    case EffectType::distortion:
+        return index == DistortionEffect::drive    ? &drive
+               : index == DistortionEffect::tone   ? &unit // 0..1 is the tile's 500 Hz-20 kHz, log
+               : index == DistortionEffect::output ? &output
+                                                   : nullptr;
+    case EffectType::bitcrusher:
+        return index == BitcrusherEffect::bits         ? &bits // whole bits (the effect rounds)
+               : index == BitcrusherEffect::downsample ? &downsample
+                                                       : nullptr;
+    case EffectType::filter:
+        return index == FilterEffect::cutoff ? &cutoff : index == FilterEffect::reso ? &unit : nullptr;
+    default: return nullptr;
+    }
+}
+
 std::unique_ptr<Effect> make_effect(EffectType type)
 {
     switch (type) {

@@ -47,6 +47,7 @@
 // (panic(): everything dropped, the engine releases the voices) and
 // prepare().
 
+#include <pun/engine/mod_params.hpp>
 #include <pun/engine/mutex.hpp>
 #include <pun/engine/snapshot_exchange.hpp>
 
@@ -528,6 +529,13 @@ private:
 // Off the audio thread. nullptr for none / an unknown type.
 [[nodiscard]] std::unique_ptr<MidiEffect> make_midi_effect(MidiFxType type);
 [[nodiscard]] MidiFxParams default_midi_fx_params(MidiFxType type) noexcept;
+// Modulation (issue #115, ADR 0143): the range and curve of parameter
+// `index` of `type`, matching its MIDI FX tile's 0..1, or nullptr when it is
+// not modulatable (a choice, a switch, the CUSTOM chord, unused).
+[[nodiscard]] const ModParamSpec* midi_fx_mod_spec(MidiFxType type, std::size_t index) noexcept;
+// Modulation sums of one chain (MidiFxChain::modulate).
+inline constexpr std::size_t midi_fx_mod_size = midi_fx_slot_count * midi_fx_param_count;
+static_assert(midi_fx_slot_count == midi_fx_mod_slots && midi_fx_param_count == midi_fx_mod_params);
 
 // One effect in a slot.
 struct MidiFxUnit {
@@ -616,6 +624,15 @@ public:
     // (OFF, or paused under BYPASS: a latched arp) get panic() too. With a
     // sink, an effect that was stepping says it stopped (midi_fx_step).
     void panic(MidiNoteSink* sink = nullptr, std::int64_t now = 0) noexcept;
+    // Modulation (issue #115, ADR 0143): `sums` (midi_fx_mod_size of them,
+    // sums[slot * midi_fx_param_count + p], in 0..1) are added to each slot's
+    // base parameters in its type's 0..1 (midi_fx_mod_spec), clamped and
+    // mapped back. The running effects get them at once (set_params), and
+    // sync() keeps them when it reads the parameters again. A sum of exactly
+    // 0, or a parameter the type does not modulate, keeps the base as it is.
+    // nullptr: no modulation (the effects go back to their base).
+    void modulate(const float* sums) noexcept;
+    [[nodiscard]] bool modulated() const noexcept { return mod_on_; }
     // Effects running (0: notes go straight through).
     [[nodiscard]] std::size_t running() const noexcept { return count_; }
     // Notes held at a boundary (0: the input, running(): the output), per
@@ -652,6 +669,8 @@ private:
     // Into the effect at `level` (level == count_: out to the sink).
     void deliver(std::size_t level, const MidiNote& n, const MidiFxTime& time, MidiNoteSink& sink) noexcept;
     void drain(std::size_t level, const MidiFxTime& time, MidiNoteSink& sink) noexcept;
+    // The parameters of `u` in `slot`, its base with the modulation sums.
+    [[nodiscard]] MidiFxParams params_for(const MidiFxUnit& u, std::size_t slot) const noexcept;
 
     // Control side.
     mutable Mutex mutex_;
@@ -673,6 +692,8 @@ private:
     std::size_t count_ = 0;
     std::array<Held, midi_fx_slot_count + 1> held_{};
     std::array<MidiNoteOut, midi_fx_slot_count> out_{};
+    std::array<float, midi_fx_mod_size> mod_sums_{}; // issue #115
+    bool mod_on_ = false;
 };
 
 } // namespace pun::engine

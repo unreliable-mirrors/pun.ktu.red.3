@@ -17,6 +17,8 @@
 // after its input falls silent, so the chain knows when it may stop
 // running it on a silent bus.
 
+#include <pun/engine/mod_params.hpp>
+
 #include <array>
 #include <cstddef>
 #include <cstdint>
@@ -52,6 +54,10 @@ struct EffectTime {
 [[nodiscard]] const char* effect_type_name(EffectType type) noexcept;
 // A new effect's parameters.
 [[nodiscard]] EffectParams default_effect_params(EffectType type) noexcept;
+// Modulation (issue #115, ADR 0143): the range and curve of parameter
+// `index` of `type`, matching its TRACK FX tile's 0..1, or nullptr when it
+// is not modulatable (a choice, a switch, unused). Mix is fx_mix_spec.
+[[nodiscard]] const ModParamSpec* effect_mod_spec(EffectType type, std::size_t index) noexcept;
 
 class Effect {
 public:

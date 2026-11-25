@@ -15,10 +15,10 @@
 // - db:     linear in dB from min to max, and u = 0 is -inf (min is the
 //           knob's bottom, heard as off: Level and the sends, -60..+6).
 //
-// Domains (ADR 0135). The channel (#108) and the sound (#114, ADR 0142) are
-// built. A domain whose layout has 0 parameters is not modulatable yet;
-// later issues fill its layout and its specs in (mod_params.cpp): MIDI FX
-// and TRACK FX (#115), the track compressor, the returns and the master
+// Domains (ADR 0135). The channel (#108), the sound (#114, ADR 0142), TRACK
+// FX and MIDI FX (#115, ADR 0143) are built. A domain whose layout has 0
+// parameters is not modulatable yet; later issues fill its layout and its
+// specs in (mod_params.cpp): the track compressor, the returns and the master
 // (#116), the modulators' own settings (#117). Discrete choices, switches
 // and buttons are never modulatable (ADR 0064).
 //
@@ -63,6 +63,20 @@ inline constexpr std::uint8_t sound_slot_b = 1;
 enum class ChannelParam : std::uint8_t { level, pan, send_a, send_b };
 inline constexpr std::size_t channel_param_count = 4;
 
+// TRACK FX and MIDI FX (issue #115, ADR 0143): per track, by slot (4 each,
+// as fx_chain.hpp / midi_fx.hpp), by the slot's parameter index. What an
+// index means, and whether it is modulatable, is the type's in the slot
+// (effect_mod_spec in effect.hpp, midi_fx_mod_spec in midi_fx.hpp): the
+// address stays when the type changes, and reaches the new type's parameter
+// of that index if it is continuous; otherwise it is ignored. TRACK FX: the
+// effect's 8 parameters (0..7) and the slot's Mix (8). MIDI FX: the 9
+// parameters (0..8).
+inline constexpr std::size_t track_fx_mod_slots = 4;
+inline constexpr std::size_t track_fx_mod_params = 9;
+inline constexpr std::uint8_t track_fx_mix_param = 8;
+inline constexpr std::size_t midi_fx_mod_slots = 4;
+inline constexpr std::size_t midi_fx_mod_params = 9;
+
 struct ModAddress {
     ModDomain domain = ModDomain::channel;
     std::uint8_t track = 0; // per-track domains; 0 otherwise
@@ -83,11 +97,32 @@ struct ModAddress {
     return {ModDomain::sound, static_cast<std::uint8_t>(track), sound_param_slot(param), static_cast<std::uint8_t>(param)};
 }
 
+// A TRACK FX parameter (0..7) or the Mix (track_fx_mix_param) of a slot.
+[[nodiscard]] constexpr ModAddress track_fx_address(std::size_t track, std::size_t slot, std::size_t param) noexcept
+{
+    return {ModDomain::track_fx, static_cast<std::uint8_t>(track), static_cast<std::uint8_t>(slot),
+            static_cast<std::uint8_t>(param)};
+}
+
+// A MIDI FX parameter of a slot.
+[[nodiscard]] constexpr ModAddress midi_fx_address(std::size_t track, std::size_t slot, std::size_t param) noexcept
+{
+    return {ModDomain::midi_fx, static_cast<std::uint8_t>(track), static_cast<std::uint8_t>(slot),
+            static_cast<std::uint8_t>(param)};
+}
+
 struct ModParamSpec {
     float min = 0.0f;
     float max = 1.0f;
     ModCurve curve = ModCurve::linear;
 };
+
+// TRACK FX and MIDI FX addresses (issue #115): the registry's spec is this
+// placeholder (0..1, linear), as the range and curve belong to the type in
+// the slot (effect_mod_spec, midi_fx_mod_spec).
+inline constexpr ModParamSpec fx_slot_param_spec{0.0f, 1.0f, ModCurve::linear};
+// The TRACK FX Mix: 0..1, linear (the tile's 0-100%).
+inline constexpr ModParamSpec fx_mix_spec{0.0f, 1.0f, ModCurve::linear};
 
 // The channel's specs: the same scales as the TRACK FX knobs (ui::knob_db:
 // the bottom, -60, is -inf).
@@ -145,6 +180,17 @@ public:
     {
         return offset_[static_cast<std::size_t>(ModDomain::sound)] +
                (track * 2 + sound_param_slot(param)) * sound_param_count + static_cast<std::size_t>(param);
+    }
+    // TRACK FX / MIDI FX directly (track < track_count, slot < 4, param < 9).
+    [[nodiscard]] std::size_t track_fx(std::size_t track, std::size_t slot, std::size_t param) const noexcept
+    {
+        return offset_[static_cast<std::size_t>(ModDomain::track_fx)] +
+               (track * track_fx_mod_slots + slot) * track_fx_mod_params + param;
+    }
+    [[nodiscard]] std::size_t midi_fx(std::size_t track, std::size_t slot, std::size_t param) const noexcept
+    {
+        return offset_[static_cast<std::size_t>(ModDomain::midi_fx)] +
+               (track * midi_fx_mod_slots + slot) * midi_fx_mod_params + param;
     }
     // The channel domain directly (track < track_count).
     [[nodiscard]] std::size_t channel(std::size_t track, ChannelParam param) const noexcept

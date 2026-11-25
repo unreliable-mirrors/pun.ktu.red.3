@@ -2161,6 +2161,19 @@ private:
     void sound_mod_begin_block() noexcept;
     // After each mod_.advance(): the newly evaluated sub-blocks to the pool.
     void sound_mod_update() noexcept;
+    // TRACK FX and MIDI FX targets (issue #115, ADR 0143; engine_mod.cpp).
+    // A track whose TRACK FX sums move in this block runs its chain once per
+    // sub-block with that sub-block's sums (false: not modulated, or every
+    // sum 0: the block goes as one; `alive` as FxChain::process).
+    bool fx_process_modulated(std::size_t t, std::uint32_t frames, const EffectTime& time, bool& alive) noexcept;
+    // At each stretch's first frame, before its notes, and at the block's
+    // end: each MIDI FX chain gets the sums of the last sub-block evaluated
+    // (the stretch's own, or the one before; at a block's start, the last of
+    // the block before).
+    void midi_fx_mod_update() noexcept;
+    void midi_fx_mod_begin_block() noexcept;
+    std::vector<std::int32_t> midi_mod_sub_; // per track: the sub-block its chain has, this block (-1: none)
+    bool midi_mod_any_ = false;              // a chain is modulated
     // Audio thread, in mix_tracks: track t's channel and sends under
     // modulation, sub-block by sub-block (false: not modulated, the block
     // goes as one).

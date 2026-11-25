@@ -614,7 +614,7 @@ void FxChain::reset_effects() noexcept
 }
 
 bool FxChain::process(float* left, float* right, std::uint32_t frames, bool has_input, FxScratch& scratch,
-                      const EffectTime& time) noexcept
+                      const EffectTime& time, const float* mod) noexcept
 {
     // Structure: a finished change hands its old snapshot to the collector
     // (retried if its queue is full); then a newer snapshot may start one.
@@ -663,9 +663,24 @@ bool FxChain::process(float* left, float* right, std::uint32_t frames, bool has_
         }
     }
     std::uint32_t tail = 0;
+    const FxChainSnapshot* const current = mod != nullptr ? exchange_.current() : nullptr;
     for (std::size_t i = 0; i < run_count_; ++i) {
         FxUnit& u = *run_[i];
-        const float target = wet_target(u);
+        // Modulation (issue #115): the sums of this unit's slot, unless it
+        // is fading out of the chain.
+        const float* sums = nullptr;
+        if (current != nullptr && !u.leaving) {
+            for (std::size_t s = 0; s < fx_slot_count; ++s) {
+                if (current->slots[s].get() == &u) {
+                    sums = mod + s * track_fx_mod_params;
+                    break;
+                }
+            }
+        }
+        float target = wet_target(u); // the Mix while ON (0 when OFF)
+        if (sums != nullptr && sums[track_fx_mix_param] != 0.0f && u.on.load(std::memory_order_relaxed)) {
+            target = std::clamp(target + sums[track_fx_mix_param], 0.0f, 1.0f); // Mix: linear 0..1
+        }
         if (target > 0.0f && !u.running) {
             start_running(u); // turned on: from silence, fading in
         }
@@ -677,6 +692,11 @@ bool FxChain::process(float* left, float* right, std::uint32_t frames, bool has_
         EffectParams p;
         for (std::size_t k = 0; k < effect_param_count; ++k) {
             p.values[k] = u.params[k].load(std::memory_order_relaxed);
+            if (sums != nullptr && sums[k] != 0.0f) {
+                if (const ModParamSpec* spec = effect_mod_spec(u.type, k)) {
+                    p.values[k] = mod_from_unit(*spec, std::clamp(mod_to_unit(*spec, p.values[k]) + sums[k], 0.0f, 1.0f));
+                }
+            }
         }
         u.instance[u.live]->set_params(p);
         if (crossfading_ && u.spare_in_new) {

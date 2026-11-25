@@ -72,9 +72,11 @@ ModDomainLayout mod_domain_layout(ModDomain domain) noexcept
     switch (domain) {
     case ModDomain::channel: return {true, 1, static_cast<std::uint8_t>(channel_param_count)};
     case ModDomain::sound: return {true, 2, static_cast<std::uint8_t>(sound_param_count)}; // A, B (issue #114)
+    case ModDomain::midi_fx: // issue #115
+        return {true, static_cast<std::uint8_t>(midi_fx_mod_slots), static_cast<std::uint8_t>(midi_fx_mod_params)};
+    case ModDomain::track_fx: // issue #115: the 8 parameters and Mix
+        return {true, static_cast<std::uint8_t>(track_fx_mod_slots), static_cast<std::uint8_t>(track_fx_mod_params)};
     // Not modulatable yet (ADR 0135's order of work): later issues fill these in.
-    case ModDomain::midi_fx: return {true, 0, 0};
-    case ModDomain::track_fx: return {true, 0, 0};
     case ModDomain::track_comp: return {true, 0, 0};
     case ModDomain::returns: return {false, 0, 0};
     case ModDomain::master: return {false, 0, 0};
@@ -105,6 +107,16 @@ const ModParamSpec* mod_param_spec(const ModAddress& address) noexcept
             return nullptr; // the zone's parameters at A, B offset at B
         }
         return &sound_param_spec(static_cast<SoundParam>(address.param));
+    case ModDomain::track_fx:
+        if (address.slot >= track_fx_mod_slots || address.param >= track_fx_mod_params) {
+            return nullptr;
+        }
+        return address.param == track_fx_mix_param ? &fx_mix_spec : &fx_slot_param_spec; // the type's (effect_mod_spec)
+    case ModDomain::midi_fx:
+        if (address.slot >= midi_fx_mod_slots || address.param >= midi_fx_mod_params) {
+            return nullptr;
+        }
+        return &fx_slot_param_spec; // the type's (midi_fx_mod_spec)
     default: return nullptr;
     }
 }

@@ -131,6 +131,8 @@ void Engine::prepare_modulation(double sample_rate, std::uint32_t max_block_size
     sound_mod_frames_.assign(track_count_ * sound_mod_stride_, ZoneModFrame{});
     sound_mod_.assign(track_count_, SoundModTrack{});
     sound_mod_any_ = false;
+    midi_mod_sub_.assign(track_count_, -1); // issue #115 (the chains' own state: MidiFxChain::prepare)
+    midi_mod_any_ = false;
     for (std::size_t m = 0; m < modulator_count; ++m) {
         mod_outputs_[m].store(mod_.output(m), std::memory_order_relaxed);
         mod_steps_[m].store(mod_.step_index(m), std::memory_order_relaxed);
@@ -264,6 +266,99 @@ void Engine::sound_mod_update() noexcept
         }
     }
     sound_mod_any_ = any;
+}
+
+bool Engine::fx_process_modulated(std::size_t t, std::uint32_t frames, const EffectTime& time, bool& alive) noexcept
+{
+    const ModParamIndex& index = mod_.index();
+    const float* off[fx_mod_size];
+    bool any = false;
+    for (std::size_t i = 0; i < fx_mod_size; ++i) {
+        off[i] = mod_.offsets(index.track_fx(t, i / track_fx_mod_params, i % track_fx_mod_params));
+        any = any || off[i] != nullptr;
+    }
+    if (!any) {
+        return false;
+    }
+    // Every sum 0 (an assignment that adds nothing): the block as one, as
+    // without modulation (bit-identical).
+    const std::uint32_t subs = mod_.sub_blocks();
+    bool moves = false;
+    for (std::size_t i = 0; i < fx_mod_size && !moves; ++i) {
+        if (off[i] != nullptr) {
+            for (std::uint32_t k = 0; k < subs; ++k) {
+                if (off[i][k] != 0.0f) {
+                    moves = true;
+                    break;
+                }
+            }
+        }
+    }
+    if (!moves) {
+        return false;
+    }
+    alive = false;
+    const bool has_input = bus_used_[t] != 0;
+    for (std::uint32_t k = 0; k < subs; ++k) {
+        const std::uint32_t offset = k * mod_sub_block;
+        const std::uint32_t n = std::min(mod_sub_block, frames - offset);
+        float sums[fx_mod_size];
+        for (std::size_t i = 0; i < fx_mod_size; ++i) {
+            sums[i] = off[i] != nullptr ? off[i][k] : 0.0f;
+        }
+        const EffectTime piece{time.beat_position + time.beats_per_frame * offset, time.beats_per_frame};
+        if (fx_[t]->process(bus(t, 0) + offset, bus(t, 1) + offset, n, has_input, fx_scratch_, piece, sums)) {
+            alive = true;
+        }
+    }
+    return true;
+}
+
+void Engine::midi_fx_mod_begin_block() noexcept
+{
+    if (midi_mod_any_) {
+        std::fill(midi_mod_sub_.begin(), midi_mod_sub_.end(), -1);
+    }
+}
+
+void Engine::midi_fx_mod_update() noexcept
+{
+    if (!midi_mod_any_ && !mod_.any_target()) {
+        return; // no cost without modulation
+    }
+    const ModParamIndex& index = mod_.index();
+    const std::uint32_t evaluated = mod_.evaluated();
+    bool any = false;
+    for (std::size_t t = 0; t < track_count_; ++t) {
+        MidiFxChain& chain = *midi_fx_[t];
+        const float* off[midi_fx_mod_size] = {};
+        bool modulated = false;
+        if (mod_.any_target()) {
+            for (std::size_t i = 0; i < midi_fx_mod_size; ++i) {
+                off[i] = mod_.offsets(index.midi_fx(t, i / midi_fx_mod_params, i % midi_fx_mod_params));
+                modulated = modulated || off[i] != nullptr;
+            }
+        }
+        if (!modulated) {
+            chain.modulate(nullptr); // back to the base (nothing when it was not modulated)
+            continue;
+        }
+        any = true;
+        if (evaluated == 0) {
+            continue; // the block's start: the chain keeps the last sub-block's (the block before)
+        }
+        const auto k = static_cast<std::int32_t>(evaluated - 1);
+        if (midi_mod_sub_[t] == k) {
+            continue; // it has this sub-block's
+        }
+        midi_mod_sub_[t] = k;
+        float sums[midi_fx_mod_size];
+        for (std::size_t i = 0; i < midi_fx_mod_size; ++i) {
+            sums[i] = off[i] != nullptr ? off[i][k] : 0.0f;
+        }
+        chain.modulate(sums);
+    }
+    midi_mod_any_ = any;
 }
 
 bool Engine::mix_track_modulated(std::size_t t, float* left, float* right, std::uint32_t frames, bool to_cue,

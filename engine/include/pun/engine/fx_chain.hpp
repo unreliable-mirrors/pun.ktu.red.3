@@ -86,6 +86,10 @@
 namespace pun::engine {
 
 inline constexpr std::size_t fx_slot_count = 4;
+// Modulation sums per call of FxChain::process (issue #115).
+inline constexpr std::size_t fx_mod_size = fx_slot_count * track_fx_mod_params;
+static_assert(fx_slot_count == track_fx_mod_slots && effect_param_count + 1 == track_fx_mod_params &&
+              track_fx_mix_param == effect_param_count);
 
 // A linear ramp per frame, computed back from the target so it lands on it
 // exactly (as TrackChannel's).
@@ -224,8 +228,17 @@ public:
     // the block (issue #43), given to every effect at the block's start.
     // Returns true if the bus may hold sound after it (input, or an
     // effect's tail).
+    // `mod` (issue #115, ADR 0143): modulation sums for this call, in 0..1,
+    // fx_mod_size of them: mod[slot * track_fx_mod_params + p], p the
+    // effect's parameter (0..7) or track_fx_mix_param (the Mix). Each is
+    // added to the slot's base in its type's 0..1 (effect_mod_spec), clamped,
+    // and mapped back before set_params() and the Mix ramp, so the effects
+    // smooth it as any move. A sum of exactly 0, a parameter the type does
+    // not modulate, and an effect fading out of the chain keep the base as
+    // it is. The engine calls process() once per 32-frame sub-block for a
+    // modulated track (nullptr: none).
     bool process(float* left, float* right, std::uint32_t frames, bool has_input, FxScratch& scratch,
-                 const EffectTime& time = {}) noexcept;
+                 const EffectTime& time = {}, const float* mod = nullptr) noexcept;
 
     // Audio thread, at the end of a meter window (issue #62): into `out`,
     // per slot of the current structure whose window had sound, its peak

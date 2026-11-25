@@ -1306,6 +1306,7 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
     // selected track; evaluated as the frames are reached (mod_.advance).
     mod_.begin_block(frames, selected_track_.load(std::memory_order_relaxed));
     sound_mod_begin_block(); // issue #114
+    midi_fx_mod_begin_block(); // issue #115
 
     clock_->begin_block(frames);
     // Issue #109: synced LFOs and GRID ENVs follow the grid. Always, so a
@@ -1363,6 +1364,7 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
         if (mod_.running() && pos > 0) {
             mod_.set_time(pos, clock_->grid()); // issue #109: the grid here, before this frame's notes
         }
+        midi_fx_mod_update(); // issue #115: the MIDI FX take the last sub-block evaluated, before this frame's notes
         while (schedule_count_ > 0 && schedule_[schedule_count_ - 1].due <= now) {
             --schedule_count_;
             apply(schedule_[schedule_count_].command, now);
@@ -1395,6 +1397,7 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
         pos = end;
     }
     mod_.advance(frames); // issue #108: every sub-block (the channels read them below)
+    midi_fx_mod_update(); // issue #115: the block's last sub-block, which the next block starts with
     click_render(frames); // issue #78: the rest of the block's click
     audition_render(frames); // issue #105: the rest of the block's audition
     audition_end_block();    // an audition that ended lets go of its snapshot
@@ -1429,7 +1432,12 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
     const EffectTime fx_time{block_beat,
                              frames > 0 ? (clock_->grid().beat_position - block_beat) / frames : 0.0};
     for (std::size_t t = 0; t < track_count_; ++t) {
-        if (fx_[t]->process(bus(t, 0), bus(t, 1), frames, bus_used_[t] != 0, fx_scratch_, fx_time)) {
+        // Issue #115: a track whose TRACK FX are modulated runs them sub-block by sub-block.
+        bool alive = false;
+        if (!(mod_.any_target() && fx_process_modulated(t, frames, fx_time, alive))) {
+            alive = fx_[t]->process(bus(t, 0), bus(t, 1), frames, bus_used_[t] != 0, fx_scratch_, fx_time);
+        }
+        if (alive) {
             bus_used_[t] = 1;
         }
         // The track compressor (issue #47), after the chain, in place; the
