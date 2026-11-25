@@ -112,6 +112,7 @@ pun_add_test_suite(tests_fast fast
     fast/modulation_sound_test.cpp
     fast/modulation_fx_test.cpp
     fast/modulation_master_test.cpp
+    fast/modulation_settings_test.cpp
     fast/panic_test.cpp
     fast/return_delay_test.cpp
     fast/return_reverb_test.cpp

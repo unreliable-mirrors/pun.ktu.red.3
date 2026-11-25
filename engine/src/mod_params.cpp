@@ -151,8 +151,8 @@ ModDomainLayout mod_domain_layout(ModDomain domain) noexcept
         return {false, static_cast<std::uint8_t>(return_mod_slots), static_cast<std::uint8_t>(return_mod_params)};
     case ModDomain::master:
         return {false, static_cast<std::uint8_t>(master_mod_slots), static_cast<std::uint8_t>(master_mod_params)};
-    // Not modulatable yet (ADR 0135's order of work): #117 fills it in.
-    case ModDomain::modulator: return {false, 0, 0};
+    case ModDomain::modulator: // issue #117: by modulator, by setting
+        return {false, static_cast<std::uint8_t>(modulator_mod_slots), static_cast<std::uint8_t>(modulator_mod_params)};
     }
     return {};
 }
@@ -205,8 +205,13 @@ const ModParamSpec* mod_param_spec(const ModAddress& address) noexcept
         case master_level_slot: return address.param == 0 ? &master_level_spec : nullptr;
         default: return nullptr;
         }
-    default: return nullptr;
+    case ModDomain::modulator:
+        if (address.slot >= modulator_mod_slots || address.param >= modulator_mod_params) {
+            return nullptr;
+        }
+        return &modulator_setting_slot_spec; // the target modulator type's (modulator_setting_mod_spec)
     }
+    return nullptr;
 }
 
 ModParamIndex::ModParamIndex(std::size_t track_count) noexcept : track_count_(track_count)

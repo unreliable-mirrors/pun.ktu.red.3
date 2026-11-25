@@ -26,6 +26,14 @@
 // RANDOM (#112, ADR 0140) and STEP (#113, ADR 0141) run. A type's settings are its slots in
 // ModulatorSettings::values, named by its own enum (MacroSetting, ...).
 //
+// Modulator settings as targets (issue #117, ADR 0145): another modulator's
+// continuous settings (modulator_setting_mod_spec) are targets in the
+// modulator domain. Every sum of sub-block k on a setting is heard from
+// sub-block k + 1, whatever the bank order (no loop can feed back within a
+// sub-block); the modulator then runs on the effective setting as if it had
+// been set (an LFO keeps its phase, ENV times latch at the trigger, a MACRO
+// glides over its smoothing).
+//
 // Time and events (ADR 0137): the render loop tells the matrix where the
 // bar grid is (set_time: at the block's start and at the start of each
 // stretch, before that stretch's notes), feeds it every track's notes after
@@ -243,6 +251,22 @@ struct ModulatorSettings {
     std::array<float, mod_setting_count> values{};
 };
 
+static_assert(modulator_mod_slots == modulator_count && modulator_mod_params == mod_setting_count);
+
+// Modulator settings as targets (issue #117, ADR 0145): the range and curve
+// of setting `setting` of a modulator of type `type`, in its own units, or
+// nullptr for a choice, the seed, a track or an unused index. Continuous:
+// MACRO value (linear) and smoothing (log); LFO FREE rate (log) and phase
+// (linear); ENV attack, decay, release (log), sustain and velocity
+// (linear); NOTE low and high (linear) and glide (log); RANDOM smoothing
+// (log); STEP glide (log) and the 16 step values (linear). The times are
+// log from 1 ms: a time of 0 maps to 0, and a sum that lands on 0 gives 0.
+[[nodiscard]] const ModParamSpec* modulator_setting_mod_spec(ModType type, std::size_t setting) noexcept;
+// A setting's effective value under a sum (0..1 space): `base` as it is when
+// the sum is 0 or the setting is not a target, else mapped through its spec
+// (a log time landing on 0 gives 0) and clamped to the setting's range.
+[[nodiscard]] float modulator_setting_effective(ModType type, std::size_t setting, float base, float sum) noexcept;
+
 // A type's defaults (MACRO: value 0, 20 ms).
 [[nodiscard]] ModulatorSettings default_modulator_settings(ModType type) noexcept;
 // A setting clamped to its range for the type; NaN is refused (false).
@@ -369,8 +393,22 @@ public:
     {
         return state_[m].type == ModType::step ? state_[m].stp_index : -1;
     }
+    // A modulator's setting as it runs (issue #117): its own value, moved by
+    // the sums other modulators put on it in the sub-block before the last
+    // one evaluated (ADR 0145).
+    [[nodiscard]] float effective_setting(std::size_t m, std::size_t setting) const noexcept
+    {
+        return eff_[m][setting];
+    }
 
 private:
+    using Values = std::array<float, mod_setting_count>;
+    // The settings a modulator runs on (issue #117): eff_, the bank's with
+    // the sums of modulator-setting targets applied.
+    [[nodiscard]] const Values& values(std::size_t m) const noexcept { return eff_[m]; }
+    // eff_[m] worked out again from the bank and set_sum_[m]; true if it moved.
+    bool update_effective(std::size_t m) noexcept;
+
     struct State {
         float out = 0.0f;
         float target = 0.0f;
@@ -475,10 +513,23 @@ private:
     [[nodiscard]] double beat_at(std::uint32_t frame) const noexcept;
     void resolve() noexcept;                  // assignments -> target slots for this block
     void evaluate(std::uint32_t k) noexcept;  // sub-block k
+    void apply_setting_sums() noexcept;       // issue #117: the last sub-block's sums on modulator settings
+    void collect_setting_sums(std::uint32_t k) noexcept;
 
     ModParamIndex index_;
     ModBank bank_;
     std::array<State, modulator_count> state_{};
+    // Issue #117: the settings each modulator runs on, the sums of the last
+    // sub-block evaluated on each setting (applied from the next one), the
+    // modulators those sums reach (now or in the sub-block before: a bit
+    // each), and this block's target slots in the modulator domain.
+    std::array<Values, modulator_count> eff_{};
+    std::array<Values, modulator_count> set_sum_{};
+    std::uint32_t set_mask_ = 0;
+    std::uint32_t set_update_ = 0; // the modulators to work out again at the next sub-block
+    bool set_pending_ = false; // set_sum_ changed: apply at the next sub-block
+    std::array<std::int16_t, mod_assignment_capacity> set_slot_{};
+    std::size_t set_slot_count_ = 0;
     double sample_rate_ = 48000.0;
 
     // Target slots of this block: slot_of_[dense] (-1: none), the dense

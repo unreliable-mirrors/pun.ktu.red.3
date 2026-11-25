@@ -5,6 +5,7 @@
 #include <pun/engine/amp_envelope.hpp>
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 
 namespace pun::engine {
@@ -263,6 +264,84 @@ bool clamp_modulator_setting(ModType type, std::size_t setting, float& value) no
     return true;
 }
 
+namespace {
+
+// Issue #117: the continuous settings' ranges and curves (the settings' own
+// clamp ranges; times log from 1 ms, see modulator_setting_effective).
+constexpr ModParamSpec setting_unit_spec{0.0f, 1.0f, ModCurve::linear};
+constexpr ModParamSpec macro_smoothing_spec{1.0f, macro_smoothing_max_ms, ModCurve::log};
+constexpr ModParamSpec lfo_hz_spec{lfo_min_hz, lfo_max_hz, ModCurve::log};
+constexpr ModParamSpec lfo_phase_spec{0.0f, 360.0f, ModCurve::linear};
+constexpr ModParamSpec env_time_spec{1.0f, env_max_ms, ModCurve::log};
+constexpr ModParamSpec note_window_spec{0.0f, note_window_max, ModCurve::linear};
+constexpr ModParamSpec glide_spec{1.0f, 5000.0f, ModCurve::log}; // NOTE, RANDOM, STEP (all 5000 ms)
+static_assert(note_glide_max_ms == 5000.0f && random_smoothing_max_ms == 5000.0f && step_glide_max_ms == 5000.0f);
+
+} // namespace
+
+const ModParamSpec* modulator_setting_mod_spec(ModType type, std::size_t setting) noexcept
+{
+    switch (type) {
+    case ModType::macro:
+        switch (setting) {
+        case static_cast<std::size_t>(MacroSetting::value): return &setting_unit_spec;
+        case static_cast<std::size_t>(MacroSetting::smoothing_ms): return &macro_smoothing_spec;
+        default: return nullptr;
+        }
+    case ModType::lfo:
+        switch (setting) {
+        case at(LfoSetting::free_hz): return &lfo_hz_spec;
+        case at(LfoSetting::phase_deg): return &lfo_phase_spec;
+        default: return nullptr; // shape, rate mode, division, feel, retrigger, track
+        }
+    case ModType::env:
+        switch (setting) {
+        case at(EnvSetting::attack_ms):
+        case at(EnvSetting::decay_ms):
+        case at(EnvSetting::release_ms): return &env_time_spec;
+        case at(EnvSetting::sustain):
+        case at(EnvSetting::velocity): return &setting_unit_spec;
+        default: return nullptr; // mode, trigger, grid division, track
+        }
+    case ModType::note:
+        switch (setting) {
+        case at(NoteSetting::low):
+        case at(NoteSetting::high): return &note_window_spec;
+        case at(NoteSetting::glide_ms): return &glide_spec;
+        default: return nullptr; // source, release, track
+        }
+    case ModType::random:
+        // The seed is a whole number that names a sequence: not a target.
+        return setting == at(RandomSetting::smoothing_ms) ? &glide_spec : nullptr;
+    case ModType::step:
+        if (setting == at(StepSetting::glide_ms)) {
+            return &glide_spec;
+        }
+        if (setting >= step_value_setting(0) && setting < step_value_setting(step_max_count)) {
+            return &setting_unit_spec;
+        }
+        return nullptr; // count, length, retrigger
+    case ModType::none: return nullptr;
+    }
+    return nullptr;
+}
+
+float modulator_setting_effective(ModType type, std::size_t setting, float base, float sum) noexcept
+{
+    if (sum == 0.0f) {
+        return base;
+    }
+    const ModParamSpec* spec = modulator_setting_mod_spec(type, setting);
+    if (spec == nullptr) {
+        return base;
+    }
+    const float u = std::clamp(mod_to_unit(*spec, base) + sum, 0.0f, 1.0f);
+    // A log time that lands on 0 is 0 ms (the setting's own bottom), not 1.
+    float v = u <= 0.0f && spec->curve == ModCurve::log ? 0.0f : mod_from_unit(*spec, u);
+    (void)clamp_modulator_setting(type, setting, v); // FREE rate: at least 0.01 Hz
+    return v;
+}
+
 std::size_t ModBank::find(std::size_t m, const ModAddress& target, bool follow_selected) const noexcept
 {
     for (std::size_t i = 0; i < count_; ++i) {
@@ -375,6 +454,13 @@ void ModMatrix::prepare(double sample_rate, std::uint32_t max_block_size, const 
     std::fill(slot_of_.begin(), slot_of_.end(), std::int16_t{-1});
     slot_count_ = 0;
     bank_ = bank;
+    for (std::size_t m = 0; m < modulator_count; ++m) {
+        eff_[m] = bank_.modulator(m).values; // no sums yet (issue #117)
+        set_sum_[m].fill(0.0f);
+    }
+    set_mask_ = 0;
+    set_pending_ = false;
+    set_slot_count_ = 0;
     running_ = false;
     // No grid yet: beat 0 at 120 BPM until the first set_time().
     time_frame_ = 0;
@@ -404,26 +490,26 @@ void ModMatrix::settle(std::size_t m) noexcept
     st.type = s.type;
     st.sounding = s.on && runs(s.type);
     if (s.type == ModType::macro) {
-        st.out = st.target = s.values[static_cast<std::size_t>(MacroSetting::value)];
+        st.out = st.target = values(m)[static_cast<std::size_t>(MacroSetting::value)];
     }
     if (s.type == ModType::lfo) {
         // Starts at phase 0 here (FREE) or on the grid's origin (synced).
-        st.retrigger = static_cast<LfoRetrigger>(index_of(s.values[at(LfoSetting::retrigger)]));
+        st.retrigger = static_cast<LfoRetrigger>(index_of(values(m)[at(LfoSetting::retrigger)]));
     }
     if (s.type == ModType::env) {
         // Silent until its first trigger.
-        st.env_trigger = static_cast<EnvTrigger>(index_of(s.values[at(EnvSetting::trigger)]));
+        st.env_trigger = static_cast<EnvTrigger>(index_of(values(m)[at(EnvSetting::trigger)]));
     }
     if (s.type == ModType::note) {
         // No notes held: 0, or AFTERTOUCH's pressure now, without a glide.
-        st.note_track = static_cast<std::uint32_t>(index_of(s.values[at(NoteSetting::note_track)]));
+        st.note_track = static_cast<std::uint32_t>(index_of(values(m)[at(NoteSetting::note_track)]));
         note_retarget(m, 0.0);
         st.note_from = st.note_to;
     }
     if (s.type == ModType::random) {
         // NOTE: the middle until the first note-on. GRID: the value of the
         // grid's period at the first sub-block, without a glide.
-        const auto& v = s.values;
+        const auto& v = values(m);
         st.rnd_trigger = static_cast<RandomTrigger>(index_of(v[at(RandomSetting::trigger)]));
         st.rnd_division = static_cast<std::uint32_t>(index_of(v[at(RandomSetting::division)]));
         st.rnd_seed = static_cast<std::uint32_t>(index_of(v[at(RandomSetting::seed)]));
@@ -434,7 +520,7 @@ void ModMatrix::settle(std::size_t m) noexcept
     if (s.type == ModType::step) {
         // The grid's step at the first sub-block, without a glide; anchored
         // at the grid's origin until a scene launch (SCENE).
-        st.stp_retrigger = static_cast<StepRetrigger>(index_of(s.values[at(StepSetting::retrigger)]));
+        st.stp_retrigger = static_cast<StepRetrigger>(index_of(values(m)[at(StepSetting::retrigger)]));
         st.stp_jump = true;
     }
     refresh();
@@ -466,7 +552,7 @@ void ModMatrix::configure(std::size_t m) noexcept
         // Rate, shape and phase changes take effect from the next sub-block
         // (FREE keeps its position: no jump in phase). Back to FREE: a
         // synced LFO locks to the grid's origin again.
-        const auto retrigger = static_cast<LfoRetrigger>(index_of(s.values[at(LfoSetting::retrigger)]));
+        const auto retrigger = static_cast<LfoRetrigger>(index_of(values(m)[at(LfoSetting::retrigger)]));
         if (retrigger != st.retrigger) {
             st.retrigger = retrigger;
             if (retrigger == LfoRetrigger::free) {
@@ -480,7 +566,7 @@ void ModMatrix::configure(std::size_t m) noexcept
         // Times latch at the next trigger, the sustain is read live. A new
         // trigger source keeps the envelope in progress and starts listening
         // afresh (no notes held; the grid's next boundary).
-        const auto trigger = static_cast<EnvTrigger>(index_of(s.values[at(EnvSetting::trigger)]));
+        const auto trigger = static_cast<EnvTrigger>(index_of(values(m)[at(EnvSetting::trigger)]));
         if (trigger != st.env_trigger) {
             st.env_trigger = trigger;
             st.env_held = {};
@@ -492,7 +578,7 @@ void ModMatrix::configure(std::size_t m) noexcept
     if (s.type == ModType::note) {
         // A new track starts afresh (no notes held, nothing to HOLD). Any
         // change glides to the value it gives, from the next sub-block.
-        const auto track = static_cast<std::uint32_t>(index_of(s.values[at(NoteSetting::note_track)]));
+        const auto track = static_cast<std::uint32_t>(index_of(values(m)[at(NoteSetting::note_track)]));
         if (track != st.note_track) {
             st.note_track = track;
             st.note_count = 0;
@@ -506,7 +592,7 @@ void ModMatrix::configure(std::size_t m) noexcept
         // at the next sub-block and glides to the value of the period it is
         // in (a new seed or division redraws it). The smoothing latches at
         // the next trigger.
-        const auto& v = s.values;
+        const auto& v = values(m);
         const auto trigger = static_cast<RandomTrigger>(index_of(v[at(RandomSetting::trigger)]));
         const auto division = static_cast<std::uint32_t>(index_of(v[at(RandomSetting::division)]));
         const auto seed = static_cast<std::uint32_t>(index_of(v[at(RandomSetting::seed)]));
@@ -532,7 +618,7 @@ void ModMatrix::configure(std::size_t m) noexcept
         // next sub-block, gliding to the playing step's value if it moved.
         // Back to FREE: locked to the grid's origin again. The glide time
         // latches at the next step.
-        const auto retrigger = static_cast<StepRetrigger>(index_of(s.values[at(StepSetting::retrigger)]));
+        const auto retrigger = static_cast<StepRetrigger>(index_of(values(m)[at(StepSetting::retrigger)]));
         if (retrigger != st.stp_retrigger && retrigger == StepRetrigger::free && st.anchor_beat != 0.0) {
             st.anchor_beat = 0.0;
             st.stp_synced = false; // the step number jumps: no boundary to find
@@ -542,12 +628,12 @@ void ModMatrix::configure(std::size_t m) noexcept
         return;
     }
     if (s.type == ModType::macro) {
-        const float target = s.values[static_cast<std::size_t>(MacroSetting::value)];
+        const float target = values(m)[static_cast<std::size_t>(MacroSetting::value)];
         if (target == st.target) {
             return;
         }
         st.target = target;
-        const double ms = s.values[static_cast<std::size_t>(MacroSetting::smoothing_ms)];
+        const double ms = values(m)[static_cast<std::size_t>(MacroSetting::smoothing_ms)];
         const auto frames = static_cast<std::uint32_t>(std::llround(ms * 0.001 * sample_rate_));
         if (frames == 0) {
             st.out = target;
@@ -587,12 +673,11 @@ void ModMatrix::set_time(std::uint32_t frame, const GridState& grid) noexcept
 void ModMatrix::restart(std::size_t m, std::uint32_t frame) noexcept
 {
     State& st = state_[m];
-    const ModulatorSettings& s = bank_.modulator(m);
     // FREE's position refers to the next sub-block's first frame; it is
     // where a restart at `frame` has got to by then (frame may be before
     // it: a note inside a sub-block already evaluated).
     const std::uint32_t next = std::min(evaluated_ * mod_sub_block, frames_);
-    const double hz = s.values[at(LfoSetting::free_hz)];
+    const double hz = values(m)[at(LfoSetting::free_hz)];
     st.position = (static_cast<double>(next) - static_cast<double>(frame)) * hz / sample_rate_;
     st.anchor_beat = beat_at(frame);
 }
@@ -614,7 +699,7 @@ double ModMatrix::env_level(std::size_t m, double t) const noexcept
     // From the peak (or from a louder level a retrigger started at).
     const double top = st.env_attack > 0.0 ? st.env_peak : std::max(st.env_from, st.env_peak);
     const double sustain =
-        st.env_ad ? 0.0 : static_cast<double>(bank_.modulator(m).values[at(EnvSetting::sustain)]) * st.env_peak;
+        st.env_ad ? 0.0 : static_cast<double>(values(m)[at(EnvSetting::sustain)]) * st.env_peak;
     const double d = t - st.env_attack;
     if (d < st.env_decay) {
         return sustain + (top - sustain) * AmpEnvelope::curve(d / st.env_decay);
@@ -625,7 +710,7 @@ double ModMatrix::env_level(std::size_t m, double t) const noexcept
 void ModMatrix::env_start(std::size_t m, double after, float velocity) noexcept
 {
     State& st = state_[m];
-    const auto& v = bank_.modulator(m).values;
+    const auto& v = values(m);
     const double from = env_level(m, st.env_t - after); // retrigger from where it is
     const double amount = v[at(EnvSetting::velocity)];
     const double peak = 1.0 - amount + amount * static_cast<double>(std::clamp(velocity, 0.0f, 1.0f));
@@ -651,14 +736,14 @@ void ModMatrix::env_stop(std::size_t m, double after) noexcept
     const double at_frame = std::max(st.env_t - after, 0.0);
     st.env_release_level = env_level(m, at_frame);
     st.env_release_at = at_frame;
-    st.env_release = ms_to_frames(bank_.modulator(m).values[at(EnvSetting::release_ms)], sample_rate_);
+    st.env_release = ms_to_frames(values(m)[at(EnvSetting::release_ms)], sample_rate_);
     st.env_released = true;
 }
 
 void ModMatrix::env_grid(std::size_t m, std::uint32_t start) noexcept
 {
     State& st = state_[m];
-    const auto& v = bank_.modulator(m).values;
+    const auto& v = values(m);
     const double half =
         0.5 * env_grid_beats(static_cast<EnvGrid>(index_of(v[at(EnvSetting::grid_division)])), beats_per_bar_);
     const double beat = beat_at(start);
@@ -704,11 +789,11 @@ void ModMatrix::note(const ModNote& n, std::uint32_t frame) noexcept
     for (std::size_t m = 0; m < modulator_count; ++m) {
         State& st = state_[m];
         if (st.type == ModType::lfo && n.on && st.retrigger == LfoRetrigger::note &&
-            index_of(bank_.modulator(m).values[at(LfoSetting::note_track)]) == n.track) {
+            index_of(values(m)[at(LfoSetting::note_track)]) == n.track) {
             restart(m, frame);
         }
         if (st.type == ModType::env && st.env_trigger == EnvTrigger::note &&
-            index_of(bank_.modulator(m).values[at(EnvSetting::note_track)]) == n.track) {
+            index_of(values(m)[at(EnvSetting::note_track)]) == n.track) {
             // Relative to the next sub-block's first frame, where env_t is.
             const std::uint32_t next = std::min(evaluated_ * mod_sub_block, frames_);
             const double after = static_cast<double>(next) - static_cast<double>(frame);
@@ -779,7 +864,7 @@ double ModMatrix::note_level(std::size_t m, double t) const noexcept
 void ModMatrix::note_retarget(std::size_t m, double after) noexcept
 {
     State& st = state_[m];
-    const auto& v = bank_.modulator(m).values;
+    const auto& v = values(m);
     const auto source = static_cast<NoteSource>(index_of(v[at(NoteSetting::source)]));
     const bool on_track = st.note_track < pressure_.size();
     double target = 0.0;
@@ -824,7 +909,7 @@ void ModMatrix::random_glide(std::size_t m, double after, double target) noexcep
     State& st = state_[m];
     st.note_from = note_level(m, st.note_t - after); // from where it is at the trigger
     st.note_to = target;
-    st.note_glide = ms_to_frames(bank_.modulator(m).values[at(RandomSetting::smoothing_ms)], sample_rate_);
+    st.note_glide = ms_to_frames(values(m)[at(RandomSetting::smoothing_ms)], sample_rate_);
     st.note_t = after;
 }
 
@@ -864,7 +949,7 @@ void ModMatrix::random_grid(std::size_t m, std::uint32_t start) noexcept
 
 double ModMatrix::step_value(std::size_t m, std::int64_t period) const noexcept
 {
-    const auto& v = bank_.modulator(m).values;
+    const auto& v = values(m);
     const auto count = static_cast<std::int64_t>(
         step_count_of(static_cast<StepCount>(std::min<std::size_t>(index_of(v[at(StepSetting::count)]), 2))));
     const std::int64_t i = ((period % count) + count) % count;
@@ -876,14 +961,14 @@ void ModMatrix::step_glide(std::size_t m, double after, double target) noexcept
     State& st = state_[m];
     st.note_from = note_level(m, st.note_t - after); // from where it is at the step
     st.note_to = target;
-    st.note_glide = ms_to_frames(bank_.modulator(m).values[at(StepSetting::glide_ms)], sample_rate_);
+    st.note_glide = ms_to_frames(values(m)[at(StepSetting::glide_ms)], sample_rate_);
     st.note_t = after;
 }
 
 void ModMatrix::step_grid(std::size_t m, std::uint32_t start) noexcept
 {
     State& st = state_[m];
-    const auto& v = bank_.modulator(m).values;
+    const auto& v = values(m);
     const double length = step_length_beats(index_of(v[at(StepSetting::length)]), beats_per_bar_);
     const double beat = beat_at(start) - st.anchor_beat;
     const auto p = static_cast<std::int64_t>(std::floor(beat / length + 1e-9));
@@ -936,7 +1021,7 @@ void ModMatrix::pressure(std::uint32_t track, float value, std::uint32_t frame) 
     for (std::size_t m = 0; m < modulator_count; ++m) {
         const State& st = state_[m];
         if (st.type == ModType::note && st.note_track == track &&
-            static_cast<NoteSource>(index_of(bank_.modulator(m).values[at(NoteSetting::source)])) ==
+            static_cast<NoteSource>(index_of(values(m)[at(NoteSetting::source)])) ==
                 NoteSource::aftertouch) {
             note_retarget(m, after_frame(frame));
         }
@@ -955,7 +1040,7 @@ void ModMatrix::bend(std::uint32_t track, float value, std::uint32_t frame) noex
     for (std::size_t m = 0; m < modulator_count; ++m) {
         const State& st = state_[m];
         if (st.type == ModType::note && st.note_track == track &&
-            static_cast<NoteSource>(index_of(bank_.modulator(m).values[at(NoteSetting::source)])) ==
+            static_cast<NoteSource>(index_of(values(m)[at(NoteSetting::source)])) ==
                 NoteSource::pitch) {
             note_retarget(m, after_frame(frame));
         }
@@ -1028,8 +1113,7 @@ void ModMatrix::run(std::size_t m, std::uint32_t start, std::uint32_t frames) no
         return;
     }
     if (st.type == ModType::lfo) {
-        const ModulatorSettings& s = bank_.modulator(m);
-        const auto& v = s.values;
+        const auto& v = values(m);
         double position = 0.0;
         if (static_cast<LfoRateMode>(index_of(v[at(LfoSetting::rate_mode)])) == LfoRateMode::synced) {
             const double cycle = lfo_cycle_beats(index_of(v[at(LfoSetting::division)]),
@@ -1066,8 +1150,12 @@ void ModMatrix::apply(const ModRequest& request) noexcept
     }
     switch (request.op) {
     case ModOp::set_modulator:
-    case ModOp::set_setting: configure(request.modulator); break;
+    case ModOp::set_setting:
+        (void)update_effective(request.modulator); // the new base under the sums it has (issue #117)
+        configure(request.modulator);
+        break;
     case ModOp::clear:
+        (void)update_effective(request.modulator);
         configure(request.modulator);
         dirty_ = true;
         break;
@@ -1108,6 +1196,9 @@ void ModMatrix::resolve() noexcept
             slot = static_cast<std::int16_t>(slot_count_++);
             slot_of_[dense] = slot;
             slot_index_[static_cast<std::size_t>(slot)] = static_cast<std::uint32_t>(dense);
+            if (address.domain == ModDomain::modulator) {
+                set_slot_[set_slot_count_++] = slot; // issue #117
+            }
             // New in the middle of a block: nothing in the sub-blocks before.
             std::fill_n(sums_.data() + static_cast<std::size_t>(slot) * stride_, evaluated_, 0.0f);
         }
@@ -1119,6 +1210,9 @@ void ModMatrix::evaluate(std::uint32_t k) noexcept
 {
     const std::uint32_t start = k * mod_sub_block;
     const std::uint32_t n = std::min(mod_sub_block, frames_ - start);
+    if (set_pending_) {
+        apply_setting_sums(); // the sums of the sub-block before (issue #117)
+    }
     if (running_) {
         for (std::size_t m = 0; m < modulator_count; ++m) { // bank order, M1 first
             if (state_[m].type != ModType::none) {
@@ -1141,6 +1235,59 @@ void ModMatrix::evaluate(std::uint32_t k) noexcept
         const float source = a.polarity == ModPolarity::bi ? 2.0f * st.out - 1.0f : st.out;
         sums[static_cast<std::size_t>(slot) * stride_ + k] += a.depth * source;
     }
+    if (set_slot_count_ > 0 || set_mask_ != 0) {
+        collect_setting_sums(k);
+    }
+}
+
+bool ModMatrix::update_effective(std::size_t m) noexcept
+{
+    const ModulatorSettings& s = bank_.modulator(m);
+    Values& e = eff_[m];
+    const Values& sum = set_sum_[m];
+    bool moved = false;
+    for (std::size_t i = 0; i < mod_setting_count; ++i) {
+        const float v = modulator_setting_effective(s.type, i, s.values[i], sum[i]);
+        if (v != e[i]) {
+            e[i] = v;
+            moved = true;
+        }
+    }
+    return moved;
+}
+
+void ModMatrix::apply_setting_sums() noexcept
+{
+    set_pending_ = false;
+    for (std::uint32_t mask = set_update_; mask != 0; mask &= mask - 1) {
+        const auto m = static_cast<std::size_t>(std::countr_zero(mask));
+        if (update_effective(m)) {
+            configure(m); // as a set setting: a NOTE glides, a STEP checks its value, a MACRO glides
+        }
+    }
+}
+
+void ModMatrix::collect_setting_sums(std::uint32_t k) noexcept
+{
+    // Every sum of sub-block k on a modulator's setting is heard from
+    // sub-block k + 1, whatever the bank order. A modulator whose sums went
+    // to 0 is worked out once more, back to its own settings.
+    for (std::uint32_t mask = set_mask_; mask != 0; mask &= mask - 1) {
+        set_sum_[static_cast<std::size_t>(std::countr_zero(mask))].fill(0.0f);
+    }
+    const std::size_t base = index_.modulator(0, 0);
+    std::uint32_t now = 0;
+    for (std::size_t j = 0; j < set_slot_count_; ++j) {
+        const auto slot = static_cast<std::size_t>(set_slot_[j]);
+        const float v = sums_[slot * stride_ + k];
+        const std::size_t at = slot_index_[slot] - base;
+        const std::size_t m = at / mod_setting_count;
+        set_sum_[m][at % mod_setting_count] = v;
+        now |= v != 0.0f ? std::uint32_t{1} << m : 0u;
+    }
+    set_update_ = set_mask_ | now;
+    set_mask_ = now;
+    set_pending_ = set_update_ != 0;
 }
 
 void ModMatrix::advance(std::uint32_t to) noexcept
@@ -1150,6 +1297,13 @@ void ModMatrix::advance(std::uint32_t to) noexcept
         // count as evaluated, so an assignment made later in the block
         // starts from the next one.
         evaluated_ = std::min(sub_count_, std::max(evaluated_, (to + mod_sub_block - 1) / mod_sub_block));
+        if (set_mask_ != 0 || set_pending_) { // no modulator typed: nothing left on a setting (issue #117)
+            for (Values& s : set_sum_) {
+                s.fill(0.0f);
+            }
+            set_mask_ = set_update_ = 0;
+            set_pending_ = false;
+        }
         return;
     }
     if (dirty_) {
@@ -1166,6 +1320,7 @@ void ModMatrix::end_block() noexcept
         slot_of_[slot_index_[s]] = -1;
     }
     slot_count_ = 0;
+    set_slot_count_ = 0;
     dirty_ = true;
 }
 

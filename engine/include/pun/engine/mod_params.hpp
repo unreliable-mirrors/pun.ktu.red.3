@@ -17,10 +17,9 @@
 //
 // Domains (ADR 0135). The channel (#108), the sound (#114, ADR 0142), TRACK
 // FX and MIDI FX (#115, ADR 0143), the track compressor, the returns and the
-// master (#116, ADR 0144) are built. A domain whose layout has 0 parameters
-// is not modulatable yet; a later issue fills its layout and its specs in
-// (mod_params.cpp): the modulators' own settings (#117). Discrete choices,
-// switches and buttons are never modulatable (ADR 0064).
+// master (#116, ADR 0144) and the modulators' own settings (#117, ADR 0145)
+// are built. A domain whose layout has 0 parameters is not modulatable.
+// Discrete choices, switches and buttons are never modulatable (ADR 0064).
 //
 // ModParamIndex gives every address of an engine (its track count) a dense
 // index, so the matrix and the processors find a parameter's modulation
@@ -101,6 +100,17 @@ inline constexpr std::uint8_t master_comp_slot = 0;
 inline constexpr std::uint8_t master_limit_slot = 1;
 inline constexpr std::uint8_t master_level_slot = 2;
 
+// The modulators' own settings (issue #117, ADR 0145): global; the slot is
+// the modulator (0..15, M1..M16), the parameter its setting's index (0..19,
+// ModulatorSettings::values). What an index means, and whether it is
+// modulatable, is the type's of the target modulator
+// (modulator_setting_mod_spec in mod_matrix.hpp): the address stays when
+// the type changes, and reaches the new type's setting of that index if it
+// is continuous; otherwise it is ignored (as TRACK FX, ADR 0143). A
+// modulator can't target its own settings (the bank refuses it).
+inline constexpr std::size_t modulator_mod_slots = 16;  // modulator_count
+inline constexpr std::size_t modulator_mod_params = 20; // mod_setting_count
+
 struct ModAddress {
     ModDomain domain = ModDomain::channel;
     std::uint8_t track = 0; // per-track domains; 0 otherwise
@@ -155,6 +165,12 @@ struct ModAddress {
     return {ModDomain::master, 0, static_cast<std::uint8_t>(slot), static_cast<std::uint8_t>(param)};
 }
 
+// A setting (0..19) of modulator `m` (0..15).
+[[nodiscard]] constexpr ModAddress modulator_setting_address(std::size_t m, std::size_t setting) noexcept
+{
+    return {ModDomain::modulator, 0, static_cast<std::uint8_t>(m), static_cast<std::uint8_t>(setting)};
+}
+
 struct ModParamSpec {
     float min = 0.0f;
     float max = 1.0f;
@@ -187,6 +203,10 @@ inline constexpr ModParamSpec master_level_spec{-60.0f, 0.0f, ModCurve::db};
 inline constexpr ModParamSpec fx_slot_param_spec{0.0f, 1.0f, ModCurve::linear};
 // The TRACK FX Mix: 0..1, linear (the tile's 0-100%).
 inline constexpr ModParamSpec fx_mix_spec{0.0f, 1.0f, ModCurve::linear};
+// Modulator settings (issue #117): the registry's placeholder (0..1,
+// linear); the range and curve are the target modulator's type's
+// (modulator_setting_mod_spec).
+inline constexpr ModParamSpec modulator_setting_slot_spec{0.0f, 1.0f, ModCurve::linear};
 
 // The channel's specs: the same scales as the TRACK FX knobs (ui::knob_db:
 // the bottom, -60, is -inf).
@@ -272,6 +292,11 @@ public:
     [[nodiscard]] std::size_t master(std::size_t slot, std::size_t param) const noexcept
     {
         return offset_[static_cast<std::size_t>(ModDomain::master)] + slot * master_mod_params + param;
+    }
+    // A modulator's setting directly (issue #117: m < 16, setting < 20).
+    [[nodiscard]] std::size_t modulator(std::size_t m, std::size_t setting) const noexcept
+    {
+        return offset_[static_cast<std::size_t>(ModDomain::modulator)] + m * modulator_mod_params + setting;
     }
     // The channel domain directly (track < track_count).
     [[nodiscard]] std::size_t channel(std::size_t track, ChannelParam param) const noexcept
