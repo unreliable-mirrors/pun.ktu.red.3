@@ -590,7 +590,7 @@ juce::String MasterTabComponent::look_of(const MasterPart& part) const
     }
     case Kind::clip: k << (m.clip ? "clip" : "") << str(ui::peak_text(m.peak_bars.back())); break;
     case Kind::main_out: k << str(ui::main_output_text(s.outputs)); break;
-    case Kind::cue_out: k << str(ui::cue_output_text(s.outputs)) << (v.cue_live ? 1 : 0); break;
+    case Kind::cue_out: k << str(ui::cue_output_text(s.outputs)) << str(ui::cue_out_title(s.outputs, v.cue_live)); break;
     case Kind::cue_list: {
         k << str(ui::cue_unavailable_reason(s.outputs)) << (v.cue_live ? 1 : 0) << "|";
         for (const auto t : ui::cued_tracks(v)) {
@@ -610,8 +610,16 @@ juce::String MasterTabComponent::look_of(const MasterPart& part) const
           << (v.panic_holding ? 1 : 0);
         break;
     case Kind::height: k << static_cast<int>(height_); break;
-    case Kind::pick_title: k << static_cast<int>(ui_.mode()); break;
-    case Kind::pick: k << static_cast<int>(ui_.mode()) << s.outputs.cue_pair << s.outputs.device_outputs; break;
+    case Kind::pick_title: k << static_cast<int>(ui_.mode()) << (s.outputs.cue_devices.empty() ? 0 : 1); break;
+    case Kind::pick:
+        k << static_cast<int>(ui_.mode()) << s.outputs.cue_pair << s.outputs.device_outputs << "|"
+          << str(s.outputs.cue_device) << "|" << static_cast<int>(s.outputs.cue_devices.size());
+        if (ui_.mode() == Mode::pick_cue) { // only while the picker is open
+            const auto i = static_cast<std::size_t>(part.index());
+            const auto choices = ui::cue_output_choices(s.outputs);
+            k << "|" << (i < choices.size() ? str(choices[i].name) : juce::String());
+        }
+        break;
     case Kind::pick_cancel: break;
     }
     return k;
@@ -750,10 +758,11 @@ void MasterTabComponent::part_released(const MasterPart& part, ui::PressGesture:
             const auto choices = ui::cue_output_choices(s.outputs);
             const auto i = static_cast<std::size_t>(part.index());
             if (i < choices.size()) {
-                if (on_pick_cue_pair) {
-                    on_pick_cue_pair(choices[i].pair);
+                // Shows at once; the app may report what the adapter has.
+                model_.report_outputs(ui::with_cue_choice(s.outputs, choices[i]));
+                if (on_pick_cue) {
+                    on_pick_cue(choices[i]);
                 }
-                model_.report_outputs(s.outputs.device_outputs, choices[i].pair); // shows at once
             }
         }
         ui_.back();
@@ -1063,13 +1072,11 @@ void MasterTabComponent::paint_part(juce::Graphics& g, const MasterPart& part) c
         }
         auto a = r.reduced(6, 3);
         g.setFont(theme::font(10.0f));
-        text_cache::draw(g, cue ? (v.cue_live || off ? juce::String("CUE OUT") : "CUE OUT" + dot_j() + "NOT LIVE")
-                                : juce::String("MAIN OUT"),
-                         a.removeFromTop(14),
-                         juce::Justification::centredLeft, false, ink);
+        text_cache::draw(g, cue ? str(ui::cue_out_title(s.outputs, v.cue_live)) : juce::String("MAIN OUT"),
+                         a.removeFromTop(14), juce::Justification::centredLeft, false, ink);
         g.setFont(theme::font(16.0f));
         juce::String text = str(cue ? ui::cue_output_text(s.outputs) : ui::main_output_text(s.outputs));
-        if (cue && reason.empty() && s.outputs.cue_pair <= 0) {
+        if (cue && reason.empty() && s.outputs.cue_pair <= 0 && s.outputs.cue_device.empty()) {
             text << dot_j() << "TAP TO PICK";
         }
         text_cache::draw_fitted(g, text, a, juce::Justification::centredLeft, 1, 0.6f, ink);
@@ -1200,19 +1207,23 @@ void MasterTabComponent::paint_part(juce::Graphics& g, const MasterPart& part) c
         g.setFont(theme::font(12.0f));
         text_cache::draw(g, cue ? "CUE OUTPUT" : "MAIN OUTPUT", a.removeFromTop(16), juce::Justification::topLeft, false, grey);
         g.setFont(theme::font(11.0f));
-        text_cache::draw_fitted(g, cue ? "PICK A PAIR" : "MAIN IS THE FIRST PAIR", a, juce::Justification::centredLeft, 2,
-                                0.6f, grey);
+        text_cache::draw_fitted(g,
+                                cue ? (model_.state().outputs.cue_devices.empty() ? "PICK A PAIR" : "PICK A PAIR OR A DEVICE")
+                                    : "MAIN IS THE FIRST PAIR",
+                                a, juce::Justification::centredLeft, 2, 0.6f, grey);
         break;
     }
     case Kind::pick: {
         const auto i = static_cast<std::size_t>(part.index());
         juce::String name;
         bool selected = false;
+        int lines = 1;
         if (ui_.mode() == Mode::pick_cue) {
             const auto choices = ui::cue_output_choices(s.outputs);
             if (i < choices.size()) {
                 name = str(choices[i].name);
-                selected = choices[i].pair == s.outputs.cue_pair;
+                selected = ui::cue_choice_selected(s.outputs, choices[i]);
+                lines = choices[i].is_device() ? 2 : 1; // a device's name may be long
             }
         } else {
             name = str(ui::main_output_text(s.outputs));
@@ -1225,7 +1236,7 @@ void MasterTabComponent::paint_part(juce::Graphics& g, const MasterPart& part) c
             theme::draw_frame(g, r, grey);
         }
         g.setFont(theme::font(16.0f));
-        text_cache::draw_fitted(g, name, r.reduced(4, 0), juce::Justification::centred, 1, 0.6f,
+        text_cache::draw_fitted(g, name, r.reduced(4, 0), juce::Justification::centred, lines, 0.6f,
                                 selected ? theme::background : grey);
         break;
     }

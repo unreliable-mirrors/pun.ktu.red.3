@@ -401,6 +401,114 @@ TEST_CASE("master: heads, GR, the cue list, feeds and the output picker", "[ui][
     CHECK(f.model.state().outputs == eight);
 }
 
+TEST_CASE("master: CUE on a second device: the picker's devices, the texts, a lost device, the problem once",
+          "[ui][master][cue]")
+{
+    Fixture f;
+    const std::string phones = "HEADPHONES (REALTEK) 1/2";
+    const std::string usb = "USB DAC 1/2";
+
+    // A 2-output device with another output device: CUE is available.
+    OutputsView two{2, 0};
+    two.cue_devices = {phones, usb};
+    CHECK_FALSE(two.has_pair());
+    CHECK(two.cue_available());
+    CHECK(pun::ui::cue_unavailable_reason(two).empty());
+    CHECK(pun::ui::cue_output_text(two) == "NONE");
+    auto choices = pun::ui::cue_output_choices(two);
+    REQUIRE(choices.size() == 3);
+    CHECK(choices[0].name == "NONE");
+    CHECK_FALSE(choices[0].is_device());
+    CHECK(choices[1].name == phones);
+    CHECK(choices[1].device == 0);
+    CHECK(choices[2].name == usb);
+    CHECK(pun::ui::cue_choice_selected(two, choices[0]));
+    CHECK_FALSE(pun::ui::cue_choice_selected(two, choices[1]));
+    // Only a 2-output device, nothing else: NEEDS 4 OUTS as before.
+    CHECK(pun::ui::cue_unavailable_reason(OutputsView{2, 0}) == "NEEDS 4 OUTS");
+
+    // Pairs first, then the devices; at most cue_choices_max in all.
+    OutputsView four{4, 1};
+    four.cue_devices = {phones, usb};
+    choices = pun::ui::cue_output_choices(four);
+    REQUIRE(choices.size() == 4);
+    CHECK(choices[1].name == "OUT 3/4");
+    CHECK(choices[1].pair == 1);
+    CHECK(choices[2].name == phones);
+    CHECK(choices[3].device == 1);
+    CHECK(pun::ui::cue_choice_selected(four, choices[1]));
+    OutputsView many{16, 0};
+    for (int d = 0; d < 10; ++d) {
+        many.cue_devices.push_back("DEVICE " + std::to_string(d) + " 1/2");
+    }
+    choices = pun::ui::cue_output_choices(many);
+    CHECK(choices.size() == pun::ui::cue_choices_max);
+    CHECK(choices[8].name == "DEVICE 0 1/2"); // NONE, 7 pairs, then the devices
+    const auto pick = pun::ui::layout_master_pick(1096, BottomHeight::normal, choices.size());
+    REQUIRE(pick.choices.size() == pun::ui::cue_choices_max);
+    for (const auto& r : pick.choices) {
+        CHECK(r.w >= 44);
+        CHECK(r.h >= 44);
+        CHECK_FALSE(overlaps(r, pick.cancel));
+    }
+
+    // A device picked: shown at once, selected, its label in CUE OUT.
+    choices = pun::ui::cue_output_choices(four);
+    auto picked = pun::ui::with_cue_choice(four, choices[2]);
+    CHECK(picked.cue_pair == 0);
+    CHECK(picked.cue_device == phones);
+    CHECK(picked.cue_device_open);
+    CHECK(pun::ui::cue_choice_selected(picked, choices[2]));
+    CHECK_FALSE(pun::ui::cue_choice_selected(picked, choices[1]));
+    CHECK_FALSE(pun::ui::cue_choice_selected(picked, choices[0]));
+    CHECK(pun::ui::cue_output_text(picked) == phones);
+    CHECK(pun::ui::cue_out_title(picked, true) == "CUE OUT");
+    CHECK(pun::ui::cue_out_title(picked, false) == "CUE OUT \xc2\xb7 NOT LIVE");
+    // NONE and a pair replace it.
+    CHECK(pun::ui::with_cue_choice(picked, choices[0]).cue_device.empty());
+    CHECK(pun::ui::with_cue_choice(picked, choices[1]).cue_pair == 1);
+    CHECK(pun::ui::with_cue_choice(picked, choices[1]).cue_device.empty());
+
+    // It did not open (still listed), or it is lost (no longer listed).
+    picked.cue_device_open = false;
+    CHECK(pun::ui::cue_out_title(picked, false) == "CUE OUT \xc2\xb7 DID NOT OPEN");
+    OutputsView lost{2, 0};
+    lost.cue_device = phones; // chosen, unplugged, nothing else to pick
+    CHECK_FALSE(lost.cue_device_listed());
+    CHECK(lost.cue_available()); // the picker still opens, to pick NONE
+    CHECK(pun::ui::cue_out_title(lost, false) == "CUE OUT \xc2\xb7 LOST");
+    CHECK(pun::ui::cue_output_text(lost) == phones);
+    MasterUi ui;
+    ui.open_cue(lost);
+    CHECK(ui.mode() == MasterUi::Mode::pick_cue);
+    REQUIRE(pun::ui::cue_output_choices(lost).size() == 1);
+    CHECK_FALSE(pun::ui::cue_choice_selected(lost, pun::ui::cue_output_choices(lost)[0]));
+    ui.validate(OutputsView{2, 0}); // the choice gone too: closes
+    CHECK(ui.mode() == MasterUi::Mode::controls);
+
+    // The model keeps the devices and dirties MASTER and TRACK FX.
+    (void)f.update();
+    f.model.report_outputs(two);
+    CHECK((f.update() & (pun::ui::dirty_master_tab | pun::ui::dirty_track_fx)) ==
+          (pun::ui::dirty_master_tab | pun::ui::dirty_track_fx));
+    CHECK(f.model.state().outputs == two);
+    f.model.report_outputs(two);
+    CHECK((f.update() & pun::ui::dirty_master_tab) == 0);
+
+    // The cue problem: posted once when it appears, again only when it is new
+    // or comes back after clearing.
+    pun::ui::CueProblemWatch watch;
+    CHECK(watch.update("").empty());
+    const std::string gone = "CUE DEVICE LOST: HEADPHONES (REALTEK). CUED TRACKS ARE ON MAIN.";
+    CHECK(watch.update(gone) == gone);
+    CHECK(watch.update(gone).empty());
+    CHECK(watch.update("").empty());
+    CHECK(watch.update(gone) == gone);
+    const std::string failed = "CUE DEVICE DID NOT OPEN: USB DAC. CUED TRACKS ARE ON MAIN.";
+    watch.shown(failed); // posted by the pick
+    CHECK(watch.update(failed).empty());
+}
+
 TEST_CASE("master: the delay's taps and the reverb's decay at 400", "[ui][master]")
 {
     Fixture f;
@@ -470,13 +578,21 @@ TEST_CASE("master: MIDI learn names, value actions and the demo states", "[ui][m
     CHECK_FALSE(pun::ui::parse_master_action("master_nothing"));
     CHECK_FALSE(pun::ui::parse_master_action("trackfx_level"));
 
-    for (const auto* name : {"default", "reducing", "clip", "returns", "cue", "nocue", "click", "off", "pick"}) {
+    for (const auto* name : {"default", "reducing", "clip", "returns", "cue", "nocue", "click", "off", "pick", "device",
+                             "lost", "pickdevice"}) {
         INFO(name);
         const auto d = pun::ui::parse_master_demo(name);
         REQUIRE(d.has_value());
         pun::ui::ViewState s;
         pun::ui::demo_master_state(s, *d, 1000.0);
         CHECK(s.outputs.device_outputs == d->outputs);
+        CHECK(s.outputs == pun::ui::demo_outputs(*d));
+    }
+    {
+        pun::ui::ViewState s;
+        pun::ui::demo_master_state(s, *pun::ui::parse_master_demo("lost"), 0.0);
+        CHECK(pun::ui::cue_out_title(s.outputs, false) == "CUE OUT \xc2\xb7 LOST");
+        CHECK(pun::ui::cue_output_text(s.outputs) == "HEADPHONES (REALTEK) 1/2");
     }
     CHECK_FALSE(pun::ui::parse_master_demo("nothing"));
     const auto clip = *pun::ui::parse_master_demo("clip");

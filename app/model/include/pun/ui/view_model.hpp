@@ -257,6 +257,8 @@ public:
     // The device's outputs (all of them; -1: no device) and the cue pair
     // chosen, reported by the app (the device adapter); state().outputs.
     void report_outputs(int device_outputs, int cue_pair);
+    // Issue #104: with the other output devices and the chosen cue device.
+    void report_outputs(const OutputsView& outputs);
     // Debug (--demo-master): changes the polled view (a live cue pair
     // without a 4-output device).
     using MasterOverlay = std::function<void(MasterTabView& view)>;

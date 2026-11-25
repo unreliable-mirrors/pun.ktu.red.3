@@ -1057,9 +1057,13 @@ void ViewModel::cue_all_to_main()
 
 void ViewModel::report_outputs(int device_outputs, int cue_pair)
 {
-    const OutputsView o{device_outputs, cue_pair};
-    if (!(o == state_.outputs)) {
-        state_.outputs = o;
+    report_outputs(OutputsView{device_outputs, cue_pair});
+}
+
+void ViewModel::report_outputs(const OutputsView& outputs)
+{
+    if (!(outputs == state_.outputs)) {
+        state_.outputs = outputs;
         pending_dirty_ |= dirty_master_tab | dirty_track_fx;
     }
 }

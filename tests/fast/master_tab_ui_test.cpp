@@ -52,7 +52,7 @@ TEST_CASE("master ui: heads, knobs, the picker, CUE, PANIC and learn drive the e
     int picked = -1;
     tab.on_height = [&] { ++heights; };
     tab.on_unfold = [&] { ++unfolds; };
-    tab.on_pick_cue_pair = [&](int pair) { picked = pair; };
+    tab.on_pick_cue = [&](const pun::ui::OutputChoice& choice) { picked = choice.pair; };
     window.addToDesktop(0);
     window.setVisible(true);
     auto* peer = window.getPeer();

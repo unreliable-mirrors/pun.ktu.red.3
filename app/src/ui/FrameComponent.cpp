@@ -404,7 +404,10 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
         if (d.cue_live) {
             model_.set_master_overlay([](ui::ViewModel::MasterTabView& v) { v.cue_live = true; });
         }
-        model_.report_outputs(d.outputs, d.cue_pair);
+        model_.report_outputs(ui::demo_outputs(d));
+        if (d.name == "lost") { // issue #104: as the app posts the adapter's cue problem
+            post_message("CUE DEVICE LOST: HEADPHONES (REALTEK). CUED TRACKS ARE ON MAIN.", ui::MessageKind::failure);
+        }
         (void)model_.update(now_ms());
         const double now = now_ms();
         switcher_.press(ui::Tab::master, now); // F4 latched

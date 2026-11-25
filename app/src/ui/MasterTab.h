@@ -78,8 +78,9 @@ public:
     // HEIGHT (64 -> 220 -> 400) and a tap on a folded head (back to 220).
     std::function<void()> on_height;
     std::function<void()> on_unfold;
-    // The CUE output picked (the app's device adapter: 0 none, 1 outs 3/4, ...).
-    std::function<void(int pair)> on_pick_cue_pair;
+    // The CUE output picked (the app's device adapter: NONE, a pair, or
+    // another output device, issue #104).
+    std::function<void(const ui::OutputChoice& choice)> on_pick_cue;
     // The TRACKS row's labels and colours for engine tracks ("T02").
     std::function<juce::String(std::size_t track)> track_label;
     std::function<juce::Colour(std::size_t track)> track_colour;

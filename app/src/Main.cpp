@@ -43,7 +43,8 @@
 //                        (F2) latched, meters in the view state (empty, n4, tremolo, distortion, bitcrusher,
 //                        filter, comp, sends, mute, cue, clip, bypass, off, edit, add, replace; issue #86)
 //   --demo-master=<s>    debug: MASTER (F4) latched in a state (default, reducing, clip, returns, cue, nocue,
-//                        click, off, pick; issue #87): engine settings, meters and GR in the view state
+//                        click, off, pick; issue #87; device, lost, pickdevice: CUE on a second device,
+//                        issue #104): engine settings, meters and GR in the view state
 //   --demo-scenes=<s>    debug: scenes and clips in the engine, SCENES shown, the tracks' clips and launches
 //                        in the polled view (empty, grid, playing, pending, follow, cell, scrolled, put,
 //                        strip, cellstrip; issue #88)
@@ -70,6 +71,7 @@
 
 #include "DeviceSetupComponent.h"
 #include "ui/ControlGallery.h"
+#include "ui/CueOutputs.h"
 #include "ui/FrameComponent.h"
 #include "ui/SettingsWindow.h"
 #include "ui/TextCache.h"
@@ -511,9 +513,10 @@ public:
                 view_model_->report_xruns(adapter_->xrun_count());
                 // The device's inputs: an input source beyond them is lost (#80).
                 // The outputs and the cue pair: MASTER's CUE (issue #87).
+                // Issue #104: also the other output devices and the chosen one.
                 if (!demo_master_) { // the demo sets its own
-                    const auto status = adapter_->status();
-                    view_model_->report_outputs(status.open ? status.device_outputs : -1, status.cue_pair);
+                    view_model_->report_outputs(cue_outputs_view(*adapter_));
+                    post_cue_problem(adapter_->status());
                 }
                 if (!demo_tracks_) { // the demo sets its own
                     const auto status = adapter_->status();
@@ -523,13 +526,23 @@ public:
         };
         frame.on_open_settings = [this] { open_settings(); };
         frame.on_open_utility = [this] { open_utility(); };
-        // MASTER's CUE output picker (issue #87): the device adapter opens the pair.
-        frame.master_tab().on_pick_cue_pair = [this](int pair) {
-            const auto error = adapter_->set_cue_pair(pair);
+        // MASTER's CUE output picker (issue #87): the device adapter opens the
+        // pair, or another output device (issue #104); saved with the device
+        // settings.
+        frame.master_tab().on_pick_cue = [this](const ui::OutputChoice& choice) {
+            const auto error = pick_cue(*adapter_, choice);
             if (error.isNotEmpty() && main_window_ != nullptr) {
-                main_window_->content().post_message("CUE: " + error.toUpperCase(), ui::MessageKind::failure);
+                // A device's error is its cue problem: shown now, also when it is the one shown before.
+                const auto text = choice.is_device() ? error.toUpperCase() : "CUE: " + error.toUpperCase();
+                main_window_->content().post_message(text, ui::MessageKind::failure);
+                cue_problem_watch_.shown(cue_problem_text(adapter_->status()));
             }
-            log("cue pair " + juce::String(pair) + (error.isNotEmpty() ? ": " + error : juce::String()));
+            log("cue " + juce::String(juce::CharPointer_UTF8(choice.name.c_str()))
+                + (error.isNotEmpty() ? ": " + error : juce::String()));
+            if (!demo_master_) {
+                view_model_->report_outputs(cue_outputs_view(*adapter_));
+            }
+            save_settings();
         };
         log("window shown at " + since_start() + " (" + juce::String(frame.getWidth()) + "x"
             + juce::String(frame.getHeight()) + ", type " + theme::type_family() + ", logo " + theme::logo_family()
@@ -795,6 +808,7 @@ private:
                 main_window_->content().post_message("AUDIO: " + status.problem, ui::MessageKind::failure);
             }
         }
+        post_cue_problem(status);
         const juce::String now = describe(adapter_->status());
         if (now != last_logged_status_) {
             log(now);
@@ -809,6 +823,17 @@ private:
             }
         }
         save_settings();
+    }
+
+    // Issue #104: the cue device lost or failing (cued tracks are then on
+    // MAIN): one red line in the bar, once per new problem.
+    void post_cue_problem(const platform::DeviceStatus& status)
+    {
+        const auto text = cue_problem_watch_.update(cue_problem_text(status));
+        if (!text.empty() && main_window_ != nullptr) {
+            main_window_->content().post_message(juce::String(juce::CharPointer_UTF8(text.c_str())),
+                                                 ui::MessageKind::failure);
+        }
     }
 
     // Only what the player chose is saved; an automatic choice is not.
@@ -919,6 +944,7 @@ private:
     double xrun_poll_ms_ = 0.0;
     bool demo_tracks_ = false; // --demo-tracks: the row's demo sets the inputs
     bool demo_master_ = false; // --demo-master: its demo sets the outputs
+    ui::CueProblemWatch cue_problem_watch_; // issue #104
     std::unique_ptr<platform::InputManager> inputs_; // destroyed first (see shutdown)
     platform::InputSource* keyboard_ = nullptr;      // owned by inputs_
     juce::String last_logged_status_;

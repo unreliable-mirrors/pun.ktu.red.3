@@ -15,6 +15,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace pun::ui {
 
@@ -151,12 +152,36 @@ struct MasterView {
 
 // Issue #87: the device's outputs as the app reports them (the device
 // adapter, polled): all its outputs (-1: no device), the cue pair chosen
-// (0: none, 1: outs 3/4, ...). CUE needs 4 outputs (0066, 0093).
+// (0: none, 1: outs 3/4, ...). CUE needs 4 outputs (0066, 0093) or another
+// output device (issue #104, ADR 0128).
 struct OutputsView {
     int device_outputs = -1;
     int cue_pair = 0;
+    // Issue #104: the other output devices the CUE picker offers, by their
+    // labels in the adapter's order ("HEADPHONES (REALTEK) 1/2"), the chosen
+    // one (its label; empty: none, or a pair) and whether it is open now.
+    std::vector<std::string> cue_devices;
+    std::string cue_device;
+    bool cue_device_open = false;
     [[nodiscard]] bool known() const noexcept { return device_outputs >= 0; }
-    [[nodiscard]] bool cue_available() const noexcept { return device_outputs >= 4; }
+    // A cue pair on the device (4 outputs or more).
+    [[nodiscard]] bool has_pair() const noexcept { return device_outputs >= 4; }
+    // CUE can be used: a pair, another device, or a device already chosen
+    // (so a lost one can still be changed); NEEDS 4 OUTS otherwise (0128).
+    [[nodiscard]] bool cue_available() const noexcept
+    {
+        return has_pair() || !cue_devices.empty() || !cue_device.empty();
+    }
+    // The chosen device is in the list now (false: lost or not plugged in).
+    [[nodiscard]] bool cue_device_listed() const noexcept
+    {
+        for (const auto& d : cue_devices) {
+            if (d == cue_device) {
+                return true;
+            }
+        }
+        return false;
+    }
     friend bool operator==(const OutputsView&, const OutputsView&) = default;
 };
 

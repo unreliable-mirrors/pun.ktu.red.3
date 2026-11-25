@@ -491,7 +491,54 @@ std::vector<OutputChoice> cue_output_choices(const OutputsView& outputs)
     for (int p = 1; p <= 7 && 2 * p + 2 <= outputs.device_outputs; ++p) {
         out.push_back({p, "OUT " + std::to_string(2 * p + 1) + "/" + std::to_string(2 * p + 2)});
     }
+    for (std::size_t d = 0; d < outputs.cue_devices.size() && out.size() < cue_choices_max; ++d) {
+        out.push_back({0, outputs.cue_devices[d], static_cast<int>(d)});
+    }
     return out;
+}
+
+bool cue_choice_selected(const OutputsView& outputs, const OutputChoice& choice)
+{
+    if (choice.is_device()) {
+        return static_cast<std::size_t>(choice.device) < outputs.cue_devices.size() &&
+               outputs.cue_devices[static_cast<std::size_t>(choice.device)] == outputs.cue_device;
+    }
+    return outputs.cue_device.empty() && choice.pair == std::max(outputs.cue_pair, 0);
+}
+
+OutputsView with_cue_choice(OutputsView outputs, const OutputChoice& choice)
+{
+    if (choice.is_device() && static_cast<std::size_t>(choice.device) < outputs.cue_devices.size()) {
+        outputs.cue_pair = 0;
+        outputs.cue_device = outputs.cue_devices[static_cast<std::size_t>(choice.device)];
+        outputs.cue_device_open = true; // the next poll says whether it opened
+    } else {
+        outputs.cue_pair = std::max(choice.pair, 0);
+        outputs.cue_device.clear();
+        outputs.cue_device_open = false;
+    }
+    return outputs;
+}
+
+std::string cue_out_title(const OutputsView& outputs, bool cue_live)
+{
+    std::string title = "CUE OUT";
+    if (!cue_unavailable_reason(outputs).empty()) {
+        return title;
+    }
+    if (!outputs.cue_device.empty() && !outputs.cue_device_open) {
+        return title + std::string(dot) + (outputs.cue_device_listed() ? "DID NOT OPEN" : "LOST");
+    }
+    return cue_live ? title : title + std::string(dot) + "NOT LIVE";
+}
+
+std::string CueProblemWatch::update(const std::string& problem)
+{
+    if (problem == last_) {
+        return {};
+    }
+    last_ = problem;
+    return problem;
 }
 
 std::string main_output_text(const OutputsView& outputs)
@@ -503,6 +550,9 @@ std::string cue_output_text(const OutputsView& outputs)
 {
     if (const auto reason = cue_unavailable_reason(outputs); !reason.empty()) {
         return reason;
+    }
+    if (!outputs.cue_device.empty()) {
+        return outputs.cue_device;
     }
     if (outputs.cue_pair <= 0) {
         return "NONE";
@@ -875,16 +925,39 @@ std::optional<MasterDemo> parse_master_demo(std::string_view name)
         d.cue_pair = 1;
         d.cue_live = true;
         d.mode = MasterUi::Mode::pick_cue;
+    } else if (name == "device" || name == "lost" || name == "pickdevice") { // issue #104
+        d.outputs = name == "pickdevice" ? 4 : 2;
+        d.cue_devices = {"HEADPHONES (REALTEK) 1/2", "SPEAKERS (USB DAC) 1/2"};
+        d.cue_device = "HEADPHONES (REALTEK) 1/2";
+        d.cue_device_open = true;
+        d.cue_live = true;
+        d.cued = {1, 2};
+        if (name == "lost") {
+            d.cue_devices.erase(d.cue_devices.begin());
+            d.cue_device_open = false;
+            d.cue_live = false;
+        } else if (name == "pickdevice") {
+            d.mode = MasterUi::Mode::pick_cue;
+        }
     } else {
         return std::nullopt;
     }
     return d;
 }
 
+OutputsView demo_outputs(const MasterDemo& demo)
+{
+    OutputsView o{demo.outputs, demo.cue_pair};
+    o.cue_devices = demo.cue_devices;
+    o.cue_device = demo.cue_device;
+    o.cue_device_open = demo.cue_device_open;
+    return o;
+}
+
 void demo_master_state(ViewState& state, const MasterDemo& demo, double now_ms)
 {
     auto& m = state.master;
-    state.outputs = OutputsView{demo.outputs, demo.cue_pair};
+    state.outputs = demo_outputs(demo);
     if (demo.meters) {
         const double phase = now_ms / 1000.0;
         const auto wobble = [&](double speed, double offset, double base, double depth) {

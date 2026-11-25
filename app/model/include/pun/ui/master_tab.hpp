@@ -121,19 +121,47 @@ inline constexpr int gr_segments = 12;
 [[nodiscard]] std::string feeds_text(const std::vector<std::string>& labels, std::size_t max);
 
 // The output picker's choices (0066: tap MAIN or CUE). CUE: NONE, then each
-// pair past the first the device has ("OUT 3/4", ...; at most 7); MAIN: the
-// first pair only (the engine's MAIN is the first two outputs, 0093).
+// pair past the first the device has ("OUT 3/4", ...; at most 7), then the
+// other output devices (issue #104, 0128: "HEADPHONES 1/2"; up to
+// `cue_choices_max` choices in all); MAIN: the first pair only (the
+// engine's MAIN is the first two outputs, 0093).
+inline constexpr std::size_t cue_choices_max = 12;
 struct OutputChoice {
     int pair = 0;     // CUE: 0 none, 1 outs 3/4, ...; MAIN: 0
-    std::string name; // "NONE", "OUT 3/4"
+    std::string name; // "NONE", "OUT 3/4", "HEADPHONES 1/2"
+    int device = -1;  // CUE: the index in OutputsView::cue_devices; -1: NONE or a pair
+    [[nodiscard]] bool is_device() const noexcept { return device >= 0; }
 };
 [[nodiscard]] std::vector<OutputChoice> cue_output_choices(const OutputsView& outputs);
+// The choice is the one in use (lit in the picker).
+[[nodiscard]] bool cue_choice_selected(const OutputsView& outputs, const OutputChoice& choice);
+// `outputs` as they will be once `choice` is picked (shown at once, before
+// the next poll of the device adapter).
+[[nodiscard]] OutputsView with_cue_choice(OutputsView outputs, const OutputChoice& choice);
 // "OUT 1/2"; "NO DEVICE".
 [[nodiscard]] std::string main_output_text(const OutputsView& outputs);
-// "OUT 3/4", "NONE", "NEEDS 4 OUTS", "NO DEVICE".
+// "OUT 3/4", "HEADPHONES 1/2", "NONE", "NEEDS 4 OUTS", "NO DEVICE".
 [[nodiscard]] std::string cue_output_text(const OutputsView& outputs);
+// The CUE OUT box's title: "CUE OUT"; "CUE OUT · LOST" (the chosen device is
+// not listed), "CUE OUT · DID NOT OPEN", "CUE OUT · NOT LIVE" (cued tracks
+// are on MAIN).
+[[nodiscard]] std::string cue_out_title(const OutputsView& outputs, bool cue_live);
 // Why the cue controls are unavailable ("NEEDS 4 OUTS", "NO DEVICE"); empty: they are not.
 [[nodiscard]] std::string cue_unavailable_reason(const OutputsView& outputs);
+
+// Issue #104 (0128): the cue device's problem as the adapter reports it
+// ("CUE DEVICE LOST: HEADPHONES. CUED TRACKS ARE ON MAIN."), for the message
+// slot once each time a new one appears.
+class CueProblemWatch {
+public:
+    // The text to post now, or empty (no problem, or the one already shown).
+    [[nodiscard]] std::string update(const std::string& problem);
+    // `problem` was posted another way (a pick that failed).
+    void shown(const std::string& problem) { last_ = problem; }
+
+private:
+    std::string last_;
+};
 
 // The live pictures at 400 (FxPicture: `a` solid, `b` dashed).
 // DELAY: its repeats over the first 8 (left; PING: right dashed).
@@ -202,7 +230,7 @@ public:
     enum class Mode : std::uint8_t { controls, pick_main, pick_cue };
     [[nodiscard]] Mode mode() const noexcept { return mode_; }
     void open_main() noexcept { mode_ = Mode::pick_main; }
-    void open_cue(const OutputsView& outputs) noexcept; // not without 4 outputs
+    void open_cue(const OutputsView& outputs) noexcept; // not while CUE is unavailable
     void back() noexcept { mode_ = Mode::controls; }
     // Every frame: the CUE picker closes when the device can no longer cue.
     void validate(const OutputsView& outputs) noexcept;
@@ -247,12 +275,20 @@ struct MasterDemo {
     int outputs = 2;            // the device's outputs (the view state)
     int cue_pair = 0;
     bool cue_live = false;      // the polled view (no 4-output device needed)
+    // Issue #104: other output devices, the chosen one and whether it is open.
+    std::vector<std::string> cue_devices;
+    std::string cue_device;
+    bool cue_device_open = false;
     std::vector<std::size_t> cued;
     bool click = false;         // CLICK on, count-in 1, counting
     MasterUi::Mode mode = MasterUi::Mode::controls;
 };
-// default, reducing, clip, returns, cue, nocue, click, off, pick.
+// default, reducing, clip, returns, cue, nocue, click, off, pick; issue #104:
+// device (CUE on a second device), lost (that device unplugged),
+// pickdevice (the picker with pairs and devices).
 [[nodiscard]] std::optional<MasterDemo> parse_master_demo(std::string_view name);
+// The outputs the demo reports.
+[[nodiscard]] OutputsView demo_outputs(const MasterDemo& demo);
 void demo_master_state(ViewState& state, const MasterDemo& demo, double now_ms);
 
 } // namespace pun::ui
