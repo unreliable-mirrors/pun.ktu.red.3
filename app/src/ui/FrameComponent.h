@@ -164,9 +164,10 @@ public:
     // thread). Not owned; nullptr before it goes.
     void attach_clips(platform::ClipLibrary* library);
     // Issue #140 (SETS): NEW, OPEN..., SAVE, SAVE AS... and the unsaved box,
-    // on `engine` (not owned), the choosers starting in `folder`.
+    // on `engine` (not owned), the choosers starting in `folder`; OPEN
+    // RECENT (issue #141) kept in `recent_file` (empty: in memory only).
     // detach_sets() before the engine goes (a save in flight finishes).
-    void attach_sets(engine::Engine& engine, std::filesystem::path folder);
+    void attach_sets(engine::Engine& engine, std::filesystem::path folder, std::filesystem::path recent_file = {});
     void detach_sets();
     [[nodiscard]] SetSession* sets() noexcept { return sets_.get(); }
     // The window's close or Alt+F4: `quit` runs once the set is saved or let

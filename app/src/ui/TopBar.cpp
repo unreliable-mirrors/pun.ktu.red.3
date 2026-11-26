@@ -21,6 +21,8 @@ constexpr int clip_zone = 40;            // MASTER's CLIP latch, at its right
 constexpr int done_zone = 56;            // the learn strip's DONE
 constexpr int forget_zone = 76;          // and FORGET
 constexpr int set_menu_id = 10;          // the set menu's NEW, OPEN..., SAVE, SAVE AS... (issue #140)
+constexpr int recent_clear_id = 39;      // OPEN RECENT's CLEAR LIST (issue #141)
+constexpr int recent_menu_id = 40;       // and its entries, newest first
 
 juce::String str(std::string_view s)
 {
@@ -774,12 +776,29 @@ void TopBarComponent::show_set_menu()
     menu.addSectionHeader("SET  " + set_name_ + (set_dirty_ ? "  (UNSAVED)" : ""));
     // SETS (issue #140): above SETTINGS, each with its shortcut.
     const auto entries = ui::set_menu_entries(set_menu_state ? set_menu_state() : ui::SetMenuState{});
+    // OPEN RECENT (issue #141): taken now; a choice opens the path shown.
+    auto recent = std::make_shared<ui::RecentSetMenu>(recent_sets ? recent_sets() : ui::RecentSetMenu{});
     for (const auto& e : entries) {
         juce::PopupMenu::Item item(str(e.label));
         item.itemID = set_menu_id + static_cast<int>(e.command);
         item.shortcutKeyDescription = str(e.shortcut);
         item.isEnabled = e.enabled && static_cast<bool>(on_set_command);
         menu.addItem(std::move(item));
+        if (e.command == ui::SetCommand::open && recent_sets) {
+            // After OPEN...: the last sets, a missing one greyed, CLEAR LIST.
+            juce::PopupMenu sub;
+            sub.setLookAndFeel(menu_look_.get());
+            for (std::size_t i = 0; i < recent->items.size(); ++i) {
+                const auto& r = recent->items[i];
+                sub.addItem(recent_menu_id + static_cast<int>(i), str(r.label),
+                            e.enabled && !r.missing && static_cast<bool>(on_open_recent));
+            }
+            if (!recent->items.empty()) {
+                sub.addSeparator();
+            }
+            sub.addItem(recent_clear_id, "CLEAR LIST", recent->clear_enabled && static_cast<bool>(on_clear_recent));
+            menu.addSubMenu("OPEN RECENT", std::move(sub), e.enabled);
+        }
     }
     menu.addSeparator();
     menu.addItem(1, "SETTINGS: AUDIO, MIDI, CUE");
@@ -789,8 +808,27 @@ void TopBarComponent::show_set_menu()
                            .withTargetComponent(&tile(BarPart::logo))
                            .withMinimumWidth(420)
                            .withStandardItemHeight(44),
-                       [safe = juce::Component::SafePointer<TopBarComponent>(this)](int result) {
+                       [safe = juce::Component::SafePointer<TopBarComponent>(this), recent](int result) {
                            if (safe == nullptr) {
+                               return;
+                           }
+                           const auto recent_index = static_cast<std::size_t>(result - recent_menu_id);
+                           if (result >= recent_menu_id && recent_index < recent->items.size()) {
+                               if (safe->return_focus) {
+                                   safe->return_focus();
+                               }
+                               if (safe->on_open_recent) {
+                                   safe->on_open_recent(recent->items[recent_index].path);
+                               }
+                               return;
+                           }
+                           if (result == recent_clear_id) {
+                               if (safe->on_clear_recent) {
+                                   safe->on_clear_recent();
+                               }
+                               if (safe->return_focus) {
+                                   safe->return_focus();
+                               }
                                return;
                            }
                            if (result >= set_menu_id && result < set_menu_id + 4) {

@@ -19,6 +19,7 @@ add_library(ui_model STATIC
     src/mod_targets.cpp
     src/modulators.cpp
     src/note_name.cpp
+    src/recent_sets.cpp
     src/scenes_view.cpp
     src/set_session.cpp
     src/shape.cpp

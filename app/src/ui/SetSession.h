@@ -21,10 +21,14 @@
 //   set.
 // - The audio thread does no work for any of it.
 //
-// OPEN RECENT (#141) uses open_path(); autosave and recovery (#142) reuse
-// the set thread, capture() and the box (StagePrompt).
+// OPEN RECENT (#141): the last 8 sets opened or saved (ui::RecentSets),
+// kept in recent-sets.txt next to the device settings and written when it
+// changes; an entry opens through open_path(), and one whose file is gone
+// says SET NOT FOUND and stays in the list. Autosave and recovery (#142)
+// reuse the set thread, capture() and the box (StagePrompt).
 
 #include <pun/platform/set_io.hpp>
+#include <pun/ui/recent_sets.hpp>
 #include <pun/ui/set_session.hpp>
 #include <pun/ui/top_bar.hpp>
 #include <pun/ui/tracks_row.hpp>
@@ -102,9 +106,10 @@ public:
     };
 
     // `host`: the frame; the box is its child. `folder`: where the choosers
-    // start (made on first use).
+    // start (made on first use). `recent_file`: OPEN RECENT's list, read
+    // here and written when it changes (empty: kept in memory only).
     SetSession(engine::Engine& engine, ui::ViewModel& model, juce::Component& host, Hooks hooks,
-               std::filesystem::path folder);
+               std::filesystem::path folder, std::filesystem::path recent_file = {});
     ~SetSession(); // a save in flight finishes first
 
     SetSession(const SetSession&) = delete;
@@ -122,6 +127,14 @@ public:
     // A save to `path` (with .punset added); it becomes the set's file
     // once written.
     void save_to(const std::filesystem::path& path);
+
+    // OPEN RECENT (#141): the submenu as it shows now (each file checked on
+    // disk), an entry chosen (SET NOT FOUND when its file is gone; it stays
+    // in the list), and CLEAR LIST.
+    [[nodiscard]] ui::RecentSetMenu recent_menu() const;
+    void open_recent(const std::filesystem::path& path);
+    void clear_recent();
+    [[nodiscard]] const ui::RecentSets& recent() const noexcept { return recent_; }
 
     // Once per frame (polls the set thread, runs an open's steps).
     void tick(double now_ms);
@@ -181,12 +194,16 @@ private:
     void focus_back();
     void choose(bool save, const juce::File& initial, std::function<void(const juce::File&)> done);
     [[nodiscard]] juce::File folder_file() const;
+    void remember(const std::filesystem::path& path); // opened or saved: on top of OPEN RECENT
+    void write_recent() const;
 
     engine::Engine& engine_;
     ui::ViewModel& model_;
     juce::Component& host_;
     Hooks hooks_;
     std::filesystem::path folder_;
+    std::filesystem::path recent_file_;
+    ui::RecentSets recent_;
     std::unique_ptr<platform::SetIo> io_;
     std::unique_ptr<StagePrompt> prompt_;
     std::unique_ptr<juce::FileChooser> chooser_;

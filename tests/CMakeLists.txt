@@ -236,6 +236,7 @@ if(TARGET ui_model AND TARGET ui_controls)
         fast/modulators_editor_ui_test.cpp
         fast/modulators_tab_test.cpp
         fast/modulators_tab_ui_test.cpp
+        fast/recent_sets_test.cpp
         fast/scenes_view_test.cpp
         fast/scenes_view_ui_test.cpp
         fast/set_session_test.cpp

@@ -14,6 +14,7 @@
 
 #include <pun/engine/engine.hpp>
 #include <pun/platform/set_file.hpp>
+#include <pun/ui/recent_sets.hpp>
 #include <pun/ui/set_session.hpp>
 #include <pun/ui/tracks_row.hpp>
 #include <pun/ui/view_model.hpp>
@@ -23,6 +24,7 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -79,7 +81,8 @@ struct Rig {
             last_chooser_saves = save;
             done(next_choice.empty() ? juce::File() : to_juce(next_choice));
         };
-        session = std::make_unique<SetSession>(engine, model, host, std::move(hooks), temp.dir / "sets");
+        session = std::make_unique<SetSession>(engine, model, host, std::move(hooks), temp.dir / "sets",
+                                               temp.dir / "settings" / "recent-sets.txt");
     }
 
     // Frames until `done` (the set thread and an open's wait), 10 ms apart.
@@ -349,4 +352,93 @@ TEST_CASE("set session: the top bar's keys and the name under the logo", "[ui][s
     bar.set_set_name("FRIDAY GIG", true);
     CHECK(bar.set_name() == "FRIDAY GIG");
     CHECK(bar.set_dirty());
+}
+
+TEST_CASE("set session: OPEN RECENT lists the sets opened and saved, kept in the settings", "[ui][sets]")
+{
+    Rig r;
+    auto& s = *r.session;
+    const fs::path recent_file = r.temp.dir / "settings" / "recent-sets.txt";
+    CHECK(s.recent().empty());
+    CHECK_FALSE(s.recent_menu().clear_enabled);
+    CHECK_FALSE(fs::exists(recent_file)); // written when it changes
+
+    // SAVE AS twice, then OPEN the first: newest first, no duplicates.
+    REQUIRE(r.model.set_tempo(101.0));
+    r.next_choice = r.temp.dir / "one";
+    s.command(u::SetCommand::save_as);
+    REQUIRE(r.settle());
+    REQUIRE(r.model.set_tempo(102.0));
+    r.next_choice = r.temp.dir / "two";
+    s.command(u::SetCommand::save_as);
+    REQUIRE(r.settle());
+    r.next_choice = r.temp.dir / "one.punset";
+    s.command(u::SetCommand::open);
+    REQUIRE(r.settle());
+    REQUIRE(r.last() == "OPENED ONE");
+    auto menu = s.recent_menu();
+    REQUIRE(menu.items.size() == 2);
+    CHECK(menu.items[0].label == "ONE");
+    CHECK(menu.items[1].label == "TWO");
+    CHECK(menu.clear_enabled);
+    CHECK(u::same_set_path(menu.items[0].path, r.temp.dir / "one.punset"));
+
+    // On disk, in the settings form; a new session reads it back.
+    {
+        std::ifstream in(recent_file, std::ios::binary);
+        const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        CHECK(u::parse_recent_sets(text).paths() == s.recent().paths());
+    }
+    {
+        SetSession::Hooks hooks;
+        hooks.row = [&r]() -> const u::TrackList& { return r.row; };
+        juce::Component other;
+        SetSession again(r.engine, r.model, other, std::move(hooks), r.temp.dir / "sets", recent_file);
+        CHECK(again.recent().paths() == s.recent().paths());
+    }
+
+    // A file gone: greyed; chosen anyway, SET NOT FOUND, and it stays.
+    fs::remove(r.temp.dir / "two.punset");
+    menu = s.recent_menu();
+    REQUIRE(menu.items.size() == 2);
+    CHECK_FALSE(menu.items[0].missing);
+    CHECK(menu.items[1].missing);
+    const int opened = r.opened;
+    s.open_recent(menu.items[1].path);
+    CHECK(r.last() == "SET NOT FOUND");
+    CHECK(r.messages.back().second == u::MessageKind::failure);
+    CHECK_FALSE(s.prompt().asking());
+    CHECK_FALSE(s.opening());
+    CHECK(s.recent().size() == 2);
+
+    // An entry with unsaved changes: the box asks first; DON'T SAVE opens it.
+    REQUIRE(r.model.set_tempo(140.0));
+    s.open_recent(menu.items[0].path);
+    REQUIRE(s.prompt().asking());
+    CHECK(s.prompt().detail() == "SAVE THEM BEFORE OPENING ANOTHER SET?");
+    s.prompt().press(1);
+    REQUIRE(r.settle());
+    CHECK(r.opened == opened + 1);
+    CHECK(r.tempo() == 101.0);
+    CHECK_FALSE(s.dirty());
+
+    // CLEAR LIST: empty, greyed, written.
+    s.clear_recent();
+    CHECK(s.recent().empty());
+    CHECK_FALSE(s.recent_menu().clear_enabled);
+    {
+        std::ifstream in(recent_file, std::ios::binary);
+        const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        CHECK(text == std::string(u::recent_sets_header) + "\n");
+    }
+
+    // A corrupt settings file: an empty list.
+    { std::ofstream(recent_file, std::ios::binary) << "\xff\xfe garbage\nC:\\x.punset\n"; }
+    {
+        SetSession::Hooks hooks;
+        hooks.row = [&r]() -> const u::TrackList& { return r.row; };
+        juce::Component other;
+        SetSession again(r.engine, r.model, other, std::move(hooks), r.temp.dir / "sets", recent_file);
+        CHECK(again.recent().empty());
+    }
 }

@@ -614,7 +614,10 @@ public:
                                   : juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)
                                         .getChildFile("pun.ktu.red.3")
                                         .getChildFile("sets");
-        main_window_->content().attach_sets(*engine_, std::filesystem::path(sets_folder.getFullPathName().toWideCharPointer()));
+        // OPEN RECENT (issue #141): recent-sets.txt next to the device settings.
+        const juce::File recent_sets = settings_->file().getSiblingFile("recent-sets.txt");
+        main_window_->content().attach_sets(*engine_, std::filesystem::path(sets_folder.getFullPathName().toWideCharPointer()),
+                                            std::filesystem::path(recent_sets.getFullPathName().toWideCharPointer()));
         if (args.containsOption("--demo-unsaved")) { // debug: the unsaved box over the frame
             juce::Timer::callAfterDelay(800, [this] {
                 if (main_window_ != nullptr && main_window_->content().sets() != nullptr) {

@@ -3,6 +3,9 @@
 #include "Theme.h"
 
 #include <algorithm>
+#include <fstream>
+#include <iterator>
+#include <system_error>
 #include <utility>
 
 namespace pun::app {
@@ -154,13 +157,88 @@ void StagePrompt::pick(int index)
 // SetSession
 
 SetSession::SetSession(engine::Engine& engine, ui::ViewModel& model, juce::Component& host, Hooks hooks,
-                       std::filesystem::path folder)
+                       std::filesystem::path folder, std::filesystem::path recent_file)
     : engine_(engine), model_(model), host_(host), hooks_(std::move(hooks)), folder_(std::move(folder)),
-      io_(std::make_unique<platform::SetIo>()), prompt_(std::make_unique<StagePrompt>()),
-      self_(std::make_shared<SetSession*>(this))
+      recent_file_(std::move(recent_file)), io_(std::make_unique<platform::SetIo>()),
+      prompt_(std::make_unique<StagePrompt>()), self_(std::make_shared<SetSession*>(this))
 {
     host_.addChildComponent(*prompt_);
     dirty_.mark_clean(mark()); // the set the app started with
+    if (!recent_file_.empty()) { // OPEN RECENT (#141): a missing or corrupt file is an empty list
+        std::ifstream in(recent_file_, std::ios::binary);
+        if (in) {
+            const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            recent_ = ui::parse_recent_sets(text);
+        }
+    }
+}
+
+// ---- OPEN RECENT --------------------------------------------------------------
+
+ui::RecentSetMenu SetSession::recent_menu() const
+{
+    return ui::recent_set_menu(recent_, [](const std::filesystem::path& p) {
+        std::error_code ec;
+        return std::filesystem::is_regular_file(p, ec);
+    });
+}
+
+void SetSession::open_recent(const std::filesystem::path& path)
+{
+    if (opening() || flow_.busy() || choosing_) {
+        return; // greyed in the menu
+    }
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(path, ec)) {
+        message("SET NOT FOUND", ui::MessageKind::failure); // it stays in the list
+        focus_back();
+        return;
+    }
+    open_path(path);
+}
+
+void SetSession::clear_recent()
+{
+    if (recent_.clear()) {
+        write_recent();
+    }
+}
+
+void SetSession::remember(const std::filesystem::path& path)
+{
+    if (recent_.push(path)) {
+        write_recent();
+    }
+}
+
+void SetSession::write_recent() const
+{
+    // Next to the device settings; a temp file renamed over the old one, so
+    // a failed write leaves the old list.
+    if (recent_file_.empty()) {
+        return;
+    }
+    std::error_code ec;
+    std::filesystem::create_directories(recent_file_.parent_path(), ec);
+    std::filesystem::path tmp = recent_file_;
+    tmp += ".tmp";
+    {
+        std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
+        if (!out) {
+            return;
+        }
+        out << ui::recent_sets_text(recent_);
+        out.flush();
+        if (!out) {
+            out.close();
+            std::filesystem::remove(tmp, ec);
+            return;
+        }
+    }
+    std::filesystem::rename(tmp, recent_file_, ec);
+    if (ec) {
+        std::filesystem::remove(tmp, ec);
+    }
 }
 
 SetSession::~SetSession()
@@ -386,6 +464,7 @@ void SetSession::save_done(const platform::SetIo::Done& done)
             path_ = w.request.path;
             dirty_.mark_clean(w.mark); // changed since the capture: the dot stays
         }
+        remember(w.request.path); // OPEN RECENT (#141): SAVE AS included
         message("SAVED " + str(ui::set_display_name(w.request.path)));
     } else {
         message("NOT SAVED: " + str(done.written.reason), ui::MessageKind::failure);
@@ -486,6 +565,9 @@ void SetSession::replace()
         message("NEW SET");
     } else {
         message("OPENED " + str(name()));
+    }
+    if (!path_.empty()) {
+        remember(path_); // OPEN RECENT (#141)
     }
 }
 

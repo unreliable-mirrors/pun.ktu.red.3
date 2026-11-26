@@ -30,6 +30,7 @@
 #include "Controls.h"
 
 #include <pun/engine/input_mapping.hpp>
+#include <pun/ui/recent_sets.hpp>
 #include <pun/ui/set_session.hpp>
 #include <pun/ui/top_bar.hpp>
 #include <pun/ui/view_model.hpp>
@@ -37,6 +38,7 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include <array>
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <string>
@@ -89,6 +91,11 @@ public:
     // Ctrl+N / O / S / Shift+S, and whether they are available now.
     std::function<void(ui::SetCommand command)> on_set_command;
     std::function<ui::SetMenuState()> set_menu_state;
+    // OPEN RECENT ▸ (issue #141), after OPEN...: the submenu as it shows when
+    // the menu opens, an entry chosen, and CLEAR LIST.
+    std::function<ui::RecentSetMenu()> recent_sets;
+    std::function<void(const std::filesystem::path& path)> on_open_recent;
+    std::function<void()> on_clear_recent;
 
     void set_view(ui::View view);
     void set_fullscreen(bool on);
