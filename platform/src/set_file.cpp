@@ -29,6 +29,9 @@ namespace {
 constexpr const char* set_json_name = "set.json";
 constexpr const char* samples_folder = "samples/";
 constexpr int json_compression = 6; // set.json is deflated; the WAVs are stored (0)
+// ADR 0195: a set without an amp Release is from before 200 ms became the
+// default; it opens with the old 30 ms, so it sounds as it did.
+constexpr double release_before_0195 = 0.030;
 
 juce::File to_juce(const fs::path& path) { return juce::File(juce::String(path.wstring().c_str())); }
 
@@ -499,7 +502,9 @@ void track_from_json(const juce::var& o, std::size_t index, engine::SetTrack& t,
         t.amp.attack_seconds = number_or(amp, "attack_seconds", t.amp.attack_seconds);
         t.amp.decay_seconds = number_or(amp, "decay_seconds", t.amp.decay_seconds);
         t.amp.sustain_level = static_cast<float>(number_or(amp, "sustain_level", t.amp.sustain_level));
-        t.amp.release_seconds = number_or(amp, "release_seconds", t.amp.release_seconds);
+        t.amp.release_seconds = number_or(amp, "release_seconds", release_before_0195);
+    } else {
+        t.amp.release_seconds = release_before_0195;
     }
     if (const juce::var& filter = o["filter"]; filter.isObject()) {
         t.filter.type = enum_or(filter, "type", filter_types, t.filter.type);

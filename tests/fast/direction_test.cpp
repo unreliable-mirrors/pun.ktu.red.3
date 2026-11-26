@@ -151,7 +151,7 @@ TEST_CASE("REV on the root key is bit-exact against the reversed buffer played f
                 const auto wave = pluck(12000, 300);
                 const auto sound = stereo ? Sample::make_stereo(rate48, wave, pun::test::sine_wave(331.0, rate48, 12000, 0.4))
                                           : Sample::make_mono(rate48, wave);
-                const AmpEnvelopeSettings amp; // defaults: 2 ms attack, 30 ms release
+                const AmpEnvelopeSettings amp; // defaults: 2 ms attack, 200 ms release
                 auto render = [&](std::shared_ptr<const Sample> sample, PlayDirection direction) {
                     Engine engine(pun::test::manual_pitch_cache({}, 0));
                     engine.prepare(rate48, 128);

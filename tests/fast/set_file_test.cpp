@@ -173,6 +173,32 @@ TEST_CASE("a set written before the filter envelope opens with the amp ADSR in i
     CHECK(wild.state->tracks[0].filter.env_velocity == 1.0f);
 }
 
+TEST_CASE("a set without an amp Release opens with the old 30 ms; a saved one is kept (ADR 0195)", "[sets][file]")
+{
+    // New sounds start at 200 ms; a set from before that keeps its 30 ms.
+    REQUIRE(pun::engine::AmpEnvelopeSettings{}.release_seconds == 0.2);
+    const auto r = SetFile::from_json(R"({ "format": 1, "tracks": [
+        { "amp": { "attack_seconds": 0.01, "decay_seconds": 0.1, "sustain_level": 0.5 } },
+        { "filter": { "type": "low_pass" } },
+        { "amp": { "release_seconds": 0.75 } } ] })");
+    REQUIRE(r.state.has_value());
+    REQUIRE(r.state->tracks.size() == 3);
+    CHECK(r.state->tracks[0].amp.release_seconds == 0.030); // the amp without a Release
+    CHECK(r.state->tracks[0].amp.attack_seconds == 0.01);
+    CHECK(r.state->tracks[1].amp.release_seconds == 0.030); // no amp at all
+    CHECK(r.state->tracks[2].amp.release_seconds == 0.75);  // saved: kept
+    // A set without a filter envelope copies the amp in, its 30 ms too (0174).
+    CHECK(r.state->tracks[0].filter.envelope.release_seconds == 0.030);
+    // Written and read back, a 200 ms Release stays 200 ms.
+    pun::engine::SetState s;
+    s.tracks.resize(1);
+    REQUIRE(s.tracks[0].amp.release_seconds == 0.2);
+    const auto back = SetFile::from_json(SetFile::to_json(s));
+    REQUIRE(back.state.has_value());
+    REQUIRE(back.state->tracks.size() == 1);
+    CHECK(back.state->tracks[0].amp.release_seconds == 0.2);
+}
+
 TEST_CASE("a set file that can't be opened says why", "[sets][file]")
 {
     TempDir t;

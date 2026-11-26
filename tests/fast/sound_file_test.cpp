@@ -248,6 +248,8 @@ TEST_CASE("sound files: a loaded file plays as is and is analysed like a take", 
     CHECK(snapshot->zone.source == loaded.sound);
     CHECK(snapshot->zone.root_key == 60); // given until detection lands
     player.publish(std::move(snapshot));
+    REQUIRE(player.track_zone(0).has_value());
+    CHECK(player.track_zone(0)->amp.release_seconds == 0.2); // a new sound's Release (ADR 0195)
     const auto shape = player.shape_status();
     CHECK(shape.shaping);
     CHECK(shape.playing.as_is);

@@ -268,7 +268,7 @@ TEST_CASE("note on, note off and a stolen voice don't click", "[sampler][clicks]
         CHECK(s[1000] != 0.0f);
         CHECK(max_step(s, 990, 1500) <= attack_bound);
         CHECK(max_step(s, 29990, 40000) <= release_bound);
-        CHECK(pun::test::all_zero(s.subspan(30000 + 1440 + 1)));
+        CHECK(pun::test::all_zero(s.subspan(30000 + static_cast<std::size_t>(amp.release_seconds * rate48) + 1)));
 
         // The same check catches the click the envelope prevents.
         const AudioBuffer raw = render(pun::test::instant_envelope());
@@ -420,7 +420,8 @@ TEST_CASE("a note off at offset k releases from output frame k", "[sampler][timi
 TEST_CASE("a full pool steals the quietest released voice, else the oldest", "[sampler][stealing]")
 {
     const auto dc = pun::test::dc_sample(1.0f, 48000);
-    const AmpEnvelopeSettings amp; // attack 96 frames, release 1440 frames at 48 kHz
+    AmpEnvelopeSettings amp; // attack 96 frames, release 1440 frames at 48 kHz
+    amp.release_seconds = 0.030; // the Release this test was written for (ADR 0195 made 200 ms the default)
     EngineConfig config = pun::test::manual_pitch_cache({}, 0);
     config.voices = 4;
     // Keys other than the root play their cached copies (issue #9): a copy's

@@ -301,7 +301,7 @@ TEST_CASE("issue #164: Release from a clip note and through the ARP's gate", "[u
     }
 }
 
-TEST_CASE("issue #164: a note that runs to E ends there; the default 30 ms release", "[ui][shape][release]")
+TEST_CASE("issue #164: a note that runs to E ends there; the default 200 ms release", "[ui][shape][release]")
 {
     SECTION("released with room after it: the fade is heard to its end")
     {
@@ -320,14 +320,12 @@ TEST_CASE("issue #164: a note that runs to E ends there; the default 30 ms relea
         const double t = heard_for(out, 48000);
         CHECK(t == Approx(0.1 + 1.3 - 1.0).margin(0.02)); // E at 0.1 + 1.3 s; released at 1 s
     }
-    SECTION("the default Release (30 ms): -60 dB within 30 ms of the key")
+    SECTION("the default Release (200 ms, ADR 0195): -60 dB within 200 ms of the key")
     {
         Rig r;
+        REQUIRE(file_zone().amp.release_seconds == 0.2); // a new sound's
         r.publish(file_zone(), static_cast<float>(pun::engine::AmpEnvelopeSettings{}.release_seconds));
-        const AudioBuffer out = r.key();
-        const double t = heard_for(out, 48000);
-        CHECK(t > 0.015);
-        CHECK(t < 0.035);
+        check_fade(r.key(), 48000, 0.2);
     }
 }
 

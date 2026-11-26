@@ -111,7 +111,8 @@
 // base values: modulation is not in them.
 // and
 //   <track> = { "a": <sound>, "b": <sound>,
-//     "amp": { "attack_seconds", "decay_seconds", "sustain_level", "release_seconds" },
+//     "amp": { "attack_seconds", "decay_seconds", "sustain_level", "release_seconds" }
+//            (ADR 0195; a set without "release_seconds" opens with 30 ms),
 //     "filter": { "type": "off" | "low_pass" | "high_pass" | "band_pass",
 //                 "cutoff_hz", "resonance", "env_octaves" },
 //     "filter_env": { "attack_seconds", "decay_seconds", "sustain_level",

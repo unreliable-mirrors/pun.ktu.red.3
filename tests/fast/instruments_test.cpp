@@ -229,6 +229,37 @@ TEST_CASE("instruments: a take on track 3 lands in track 3's zone", "[instrument
     CHECK(voices_in(engine, 0) == 0);
 }
 
+TEST_CASE("instruments: a take into an empty track and a reset track start with a 200 ms Release (ADR 0195)",
+          "[instruments][engine][take]")
+{
+    Engine engine(manual_config());
+    engine.prepare(rate, block);
+    REQUIRE(engine.set_track_source(3, TrackSource::mono(0)));
+    REQUIRE(engine.set_take_length(3, 1).fits);
+    std::vector<float> in(block, 0.5f);
+    std::vector<float> out(block);
+    const float* inputs[] = {in.data()};
+    float* outputs[] = {out.data()};
+    for (std::int64_t f = 0; f < 96000 + 4 * block; f += block) {
+        if (f == 64 * block) {
+            REQUIRE(engine.press_stop(3, SoundSlot::a));
+        }
+        engine.render(inputs, 1, outputs, 1, block);
+        (void)engine.copy_takes();
+    }
+    REQUIRE(engine.last_take(3).result == TakeResult::kept);
+    REQUIRE(engine.track_zone(3).has_value());
+    CHECK(engine.track_zone(3)->amp.release_seconds == 0.2);
+    CHECK(engine.track_zone(3)->filter.envelope.release_seconds == 0.3); // unchanged (0174)
+
+    // A track with a Release of its own, reset (#172): 200 ms again.
+    engine.publish(0, dc_instrument(0.25f, 60)); // instant envelope: Release 0
+    REQUIRE(engine.track_zone(0)->amp.release_seconds == 0.0);
+    REQUIRE(engine.reset_track(0));
+    REQUIRE(engine.track_zone(0).has_value());
+    CHECK(engine.track_zone(0)->amp.release_seconds == 0.2);
+}
+
 TEST_CASE("instruments: only the selected track plays un-cached keys live", "[instruments][engine][pitch]")
 {
     Engine engine(manual_config());

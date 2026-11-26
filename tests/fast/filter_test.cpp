@@ -456,7 +456,9 @@ TEST_CASE("a note's filter rings out over 1 ms instead of being cut", "[filter]"
     Engine engine(pun::test::manual_pitch_cache({}, 0));
     engine.set_master_limit_on(false); // timing / bit-exact MAIN: no limiter delay (issue #51)
     engine.prepare(rate, 512);
-    engine.publish(a440(filter(FilterType::low_pass, 300.0, 1.0f)));
+    AmpEnvelopeSettings amp; // the 30 ms Release this test was written for (ADR 0195 made 200 ms the default)
+    amp.release_seconds = 0.030;
+    engine.publish(a440(filter(FilterType::low_pass, 300.0, 1.0f), amp));
     const AudioBuffer out =
         play(engine, 24000, {{0, Command::make_note_on(69, 1.0f)}, {12000, Command::make_note_off(69)}});
     const std::span<const float> s(out.channels[0]);

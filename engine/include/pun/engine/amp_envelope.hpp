@@ -49,7 +49,7 @@ struct AmpEnvelopeSettings {
     double attack_seconds = 0.002;  // 0: start at full level (clicks unless the sample starts at 0)
     double decay_seconds = 0.0;     // time from full level to sustain_level
     float sustain_level = 1.0f;     // 0-1; 0 ends the note after the decay (one-shot)
-    double release_seconds = 0.030; // 0: stop at once on note off
+    double release_seconds = 0.200; // 0: stop at once on note off; 200 ms since ADR 0195 (was 30 ms)
 
     friend bool operator==(const AmpEnvelopeSettings&, const AmpEnvelopeSettings&) noexcept = default;
 };

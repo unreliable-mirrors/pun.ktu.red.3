@@ -221,7 +221,8 @@ ValueSpec shape_ctl_value_spec(ShapeCtl ctl, engine::TimeMode mode)
     case ShapeCtl::decay:
         return {0.001f, static_cast<float>(AmpEnvelopeSettings::max_seconds), 0.001f, 3, Curve::exponential, "S"};
     case ShapeCtl::release:
-        return {0.001f, static_cast<float>(AmpEnvelopeSettings::max_seconds), 0.03f, 3, Curve::exponential, "S"};
+        return {0.001f, static_cast<float>(AmpEnvelopeSettings::max_seconds),
+                static_cast<float>(AmpEnvelopeSettings{}.release_seconds), 3, Curve::exponential, "S"}; // ADR 0195
     case ShapeCtl::sustain: return {0.0f, 1.0f, 1.0f, 2, Curve::linear, ""};
     case ShapeCtl::tape_length:
         return {0.1f, static_cast<float>(TapeLength::max_length_seconds),

@@ -215,7 +215,7 @@ TEST_CASE("the root key plays the sound as is, bit-exact with the rate-based voi
         INFO("sample at " << sample_rate << " Hz");
         const auto wave = pun::test::sine_wave(331.0, sample_rate, 20000, 0.7, 0.3);
         const auto sample = Sample::make_mono(sample_rate, wave);
-        const AmpEnvelopeSettings amp; // defaults: 2 ms attack, 30 ms release
+        const AmpEnvelopeSettings amp; // defaults: 2 ms attack, 200 ms release
         const float velocity = 0.8f;
         const std::int64_t on = 100;
         const std::int64_t off = 15000;
@@ -418,7 +418,9 @@ TEST_CASE("when every live shifter is busy, an un-cached key is not sounded", "[
     config.live_shifters = 2;
     Engine engine(config);
     engine.prepare(rate48, 128);
-    engine.publish(zone_snapshot(sample, 60, true));
+    AmpEnvelopeSettings amp; // the 30 ms Release this test was written for (ADR 0195 made 200 ms the default)
+    amp.release_seconds = 0.030;
+    engine.publish(zone_snapshot(sample, 60, true, amp));
     std::vector<Event> events;
     (void)play(engine, 2048,
                {{0, Command::make_note_on(62, 1.0f)},

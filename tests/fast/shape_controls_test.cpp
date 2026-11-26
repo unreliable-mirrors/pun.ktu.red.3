@@ -315,6 +315,26 @@ TEST_CASE("shape controls: direction, P-P struck without the loop; the loop on t
     CHECK(pun::ui::set_shape_choice(z, ShapeCtl::direction, 1, c).direction == pun::engine::PlayDirection::reverse);
 }
 
+TEST_CASE("shape controls: a new sound's Release is 200 ms, and a double-click on the tile gives 200 ms (ADR 0195)",
+          "[ui][shape]")
+{
+    // A take or a loaded file goes into the track's zone; an empty track's
+    // zone is a new SamplerZone, with the default envelope.
+    CHECK(SamplerZone{}.amp.release_seconds == 0.2);
+    CHECK(take_zone().amp.release_seconds == 0.2);
+    // The double-click sets the tile to its spec's default through the normal.
+    pun::ui::ShapeCtlContext c;
+    const auto spec = pun::ui::shape_ctl_value_spec(ShapeCtl::release);
+    CHECK(spec.def == Approx(0.2f));
+    auto z = pun::ui::set_shape_value(take_zone(), ShapeCtl::release, 3.0f, c);
+    REQUIRE(z.amp.release_seconds == Approx(3.0));
+    z = pun::ui::set_shape_value(z, ShapeCtl::release, pun::ui::from_normal(spec, pun::ui::to_normal(spec, spec.def)), c);
+    CHECK(z.amp.release_seconds == Approx(0.2).margin(1e-4));
+    // The filter envelope's default stays 300 ms (0174).
+    CHECK(pun::ui::shape_ctl_value_spec(ShapeCtl::filter_release).def == Approx(0.3f));
+    CHECK(SamplerZone{}.filter.envelope.release_seconds == 0.3);
+}
+
 TEST_CASE("shape controls: envelope, tape, filter and A/B edit the zone; tape left per note", "[ui][shape]")
 {
     pun::ui::ShapeCtlContext c;

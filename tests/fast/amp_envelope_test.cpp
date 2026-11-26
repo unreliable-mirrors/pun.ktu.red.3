@@ -195,7 +195,7 @@ TEST_CASE("defaults stay click-free and zero times still jump", "[envelope]")
     CHECK(defaults.attack_seconds == 0.002);
     CHECK(defaults.decay_seconds == 0.0);
     CHECK(defaults.sustain_level == 1.0f);
-    CHECK(defaults.release_seconds == 0.030);
+    CHECK(defaults.release_seconds == 0.200); // ADR 0195 (was 30 ms)
     // Clamped: times to 0..max_seconds, sustain to 0-1.
     const AmpEnvelopeTimes t = AmpEnvelope::times(adsr(-1.0, 100.0, 2.0f, 0.0), rate);
     CHECK(t.attack == 0);
