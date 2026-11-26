@@ -404,6 +404,11 @@ bool ViewModel::chain_resume()
     return engine_.chain_resume();
 }
 
+std::size_t ViewModel::chain_steps_of(engine::SceneId scene) const noexcept
+{
+    return engine_.chain_steps_of(scene);
+}
+
 bool ViewModel::set_chain_loop(bool loop)
 {
     const auto r = engine_.set_chain_loop(loop);

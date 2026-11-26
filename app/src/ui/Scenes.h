@@ -156,6 +156,8 @@ private:
     [[nodiscard]] std::optional<std::size_t> scene_in(int row) const noexcept; // the scene index on row `row`
     [[nodiscard]] juce::Colour column_colour(int column) const;
     [[nodiscard]] bool blink_on() const noexcept;
+    // Scene `index`'s launch column look, with the SONG CHAIN (issue #148).
+    [[nodiscard]] ui::SceneRowLook row_look(std::size_t index) const;
     [[nodiscard]] engine::ClipId put_clip() const noexcept;
     [[nodiscard]] std::size_t scroll_count() const noexcept { return view().scenes.size() + 1; } // + SCENE
 

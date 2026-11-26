@@ -10,8 +10,8 @@
 //   (under + ADD / MUTE: STOP ALL and PUT in the ■ row).
 // - Rows of 88 px (4 px apart), one per scene in the store's order, then the
 //   + SCENE row; they scroll by whole rows (RowScroll). A playing or pending
-//   scene (later the chain's next) scrolled off pins a 22 px tab to that edge of the
-//   launch column; no auto-scroll.
+//   scene, or the chain's next (issue #148), scrolled off pins a 22 px tab
+//   to that edge of the launch column; no auto-scroll.
 // - A cell: its clip's name, length and first bar as 16 steps, in the
 //   column's (track's) colour; its state by shape: filled = sounding, the
 //   armed 40% fill blinking = launch pending, fill alternating with a dashed
@@ -20,7 +20,7 @@
 //   target. A 5 px playhead along the bottom while it plays.
 // - The launch column: the 60 x 88 play tile, the name, the follow line (the
 //   length: "8 BARS", "AUTO 4 BARS"; ADR 0170), a status line (bars counted,
-//   WAIT).
+//   WAIT, the SONG CHAIN's STEP n, CHAIN NEXT and IN CHAIN ×N: issue #148).
 // - Strips (a long press, 0052): the scene strip (name, length / AUTO,
 //   quantize, + CHAIN, DUP, MOVE, undo / redo, the two-step
 //   delete) and the cell strip (PUT, SHARE, the clip's launch quantize,
@@ -112,21 +112,51 @@ struct ScenesLayout {
 // ---------------------------------------------------------------------------
 // The launch column
 
-enum class ScenePlay : std::uint8_t { idle, playing, pending };
+// next: the SONG CHAIN's next step (issue #148): a dashed frame, steady.
+enum class ScenePlay : std::uint8_t { idle, playing, pending, next };
 
 struct SceneRowLook {
     std::string number;       // "02"
     std::string name;
     std::string follow;       // "8 BARS", "AUTO 4 BARS"
-    std::string status;       // "HAND · BAR 3/8", "WAIT · NEXT BAR"
-    bool status_dashed = false; // steady and dashed (nobody pressed it: the chain's CHAIN NEXT, #145+)
+    std::string status;       // "HAND · BAR 3/8", "STEP 3 · BAR 5/16", "WAIT · NEXT BAR", "CHAIN NEXT", "IN CHAIN ×2"
+    bool status_dashed = false; // steady and dashed (nobody pressed it: CHAIN NEXT)
+    bool status_dim = false;    // CHAIN NEXT while the chain is HELD ("NEXT ON RESUME")
     ScenePlay play = ScenePlay::idle;
     bool armed_fill = false;  // pending: the 40% fill, in the first half of the beat
-    std::string play_text;    // "PLAYING", "3 TO GO"
+    std::string play_text;    // "PLAYING", "3 TO GO", "NEXT"
     float progress = -1.0f;   // playing: bars counted of its length (0..1), -1: none
     friend bool operator==(const SceneRowLook&, const SceneRowLook&) = default;
 };
 
+// The scene the SONG CHAIN launches next (issue #148, ADR 0170, 0171): the
+// position's next step (step or loop) while the chain plays; while HELD the
+// step RESUME would play (on_resume). None when stopped, at the end, or for
+// a step out of the view's range.
+struct SceneChainNext {
+    engine::SceneId scene = engine::no_scene;
+    std::size_t step = 0;
+    bool on_resume = false;
+    friend bool operator==(const SceneChainNext&, const SceneChainNext&) = default;
+};
+[[nodiscard]] std::optional<SceneChainNext> chain_next_scene(const ViewModel::ChainView& chain,
+                                                             const engine::ChainPositionEvent& position) noexcept;
+
+// The launch column's row (issue #148: the status line). The status line's
+// precedence, first that applies:
+// 1. a launch waits: "WAIT · NEXT BAR" / "NEXT BEAT" / "NOW" (blinking);
+//    the chain's cued step: "WAIT · STEP n";
+// 2. it plays: launched by the chain (the playing step's scene, source
+//    chain), "STEP n · BAR b/N" over the step's bars x repeat; else
+//    "HAND · BAR b/N" over the scene's own count (HELD: the hand scene);
+// 3. the chain launches it next: "CHAIN NEXT", dashed and steady; HELD:
+//    "NEXT ON RESUME", dimmed;
+// 4. in the chain: "IN CHAIN ×N" (`in_chain`: Engine::chain_steps_of);
+// 5. "Q <quantize>".
+// The chain is ViewModel::chain(), its position ViewState::chain.
+[[nodiscard]] SceneRowLook scene_row_look(const ViewModel::ScenesView& view, std::size_t index, const ViewState& state,
+                                          bool blink_on, const ViewModel::ChainView& chain, std::size_t in_chain);
+// Without a chain.
 [[nodiscard]] SceneRowLook scene_row_look(const ViewModel::ScenesView& view, std::size_t index, const ViewState& state,
                                           bool blink_on);
 
@@ -184,11 +214,13 @@ struct StopLook {
 // ---------------------------------------------------------------------------
 // Scrolling: the pinned tabs
 
-// next: the chain's next step (#145+), steady and dashed.
+// next: the chain's next step (issue #148), steady and dashed; on_resume:
+// HELD, the step RESUME plays (dimmed).
 enum class ScenePinKind : std::uint8_t { playing, pending, next };
 struct ScenePin {
     std::size_t index = 0;
     ScenePinKind kind = ScenePinKind::playing;
+    bool on_resume = false;
     friend bool operator==(const ScenePin&, const ScenePin&) = default;
 };
 struct ScenePins {
@@ -196,10 +228,12 @@ struct ScenePins {
     std::optional<ScenePin> bottom;
 };
 // Scenes above the rows on screen pin to the top, below to the bottom;
-// playing first, then pending, then next.
+// playing first, then pending, then next (a scene already playing or
+// pending isn't pinned again as next).
 [[nodiscard]] ScenePins scene_pins(const RowScroll& scroll, int rows, std::optional<std::size_t> playing,
-                                   std::optional<std::size_t> pending, std::optional<std::size_t> next);
-// "02 VERSE A · PLAYING" (the arrow is drawn).
+                                   std::optional<std::size_t> pending, std::optional<std::size_t> next,
+                                   bool next_on_resume = false);
+// "02 VERSE A · PLAYING", "· WAIT", "· CHAIN NEXT", "· ON RESUME" (the arrow is drawn).
 [[nodiscard]] std::string pin_text(const ViewModel::ScenesView& view, const ScenePin& pin);
 
 // ---------------------------------------------------------------------------

@@ -287,6 +287,13 @@ bool ScenesComponent::blink_on() const noexcept
     return now_ms_ - beat_ms_ < beat * 0.5;
 }
 
+ui::SceneRowLook ScenesComponent::row_look(std::size_t index) const
+{
+    const auto& v = view();
+    const auto in_chain = index < v.scenes.size() ? model_.chain_steps_of(v.scenes[index].id) : 0;
+    return ui::scene_row_look(v, index, model_.state(), blink_on(), model_.chain(), in_chain);
+}
+
 engine::ClipId ScenesComponent::put_clip() const noexcept
 {
     return model_.clip_bar().clip; // the CLIP BAR's clip (0074)
@@ -459,17 +466,24 @@ void ScenesComponent::refresh_looks()
         };
         const auto playing = at(v.launch.playing != engine::no_scene ? v.launch.playing : s.scene.playing);
         const auto pending = at(v.launch.pending);
-        const auto pins = ui::scene_pins(scroll_, layout_.rows, playing, pending, std::nullopt); // next: the chain (#145+)
+        // Issue #148: the SONG CHAIN's next scene (HELD: the one RESUME plays).
+        const auto chain_next = ui::chain_next_scene(model_.chain(), s.chain);
+        const auto next = chain_next ? at(chain_next->scene) : std::nullopt;
+        const auto pins = ui::scene_pins(scroll_, layout_.rows, playing, pending, next, chain_next && chain_next->on_resume);
         pinned_top_ = pins.top;
         pinned_bottom_ = pins.bottom;
         pin_top_->setVisible(pins.top.has_value());
         pin_bottom_->setVisible(pins.bottom.has_value());
+        // Only a pending pin blinks (a next one is steady: repainted only when it changes).
+        const auto pin_look = [&](const ui::ScenePin& pin) {
+            return str(ui::pin_text(v, pin)) + juce::String(static_cast<int>(pin.kind)) +
+                   (pin.kind == ui::ScenePinKind::pending ? (blink ? "1" : "0") : "");
+        };
         if (pins.top) {
-            pin_top_->set_look(str(ui::pin_text(v, *pins.top)) + juce::String(static_cast<int>(pins.top->kind)) + (blink ? "1" : "0"));
+            pin_top_->set_look(pin_look(*pins.top));
         }
         if (pins.bottom) {
-            pin_bottom_->set_look(str(ui::pin_text(v, *pins.bottom)) + juce::String(static_cast<int>(pins.bottom->kind)) +
-                                  (blink ? "1" : "0"));
+            pin_bottom_->set_look(pin_look(*pins.bottom));
         }
     }
     // The rows.
@@ -498,14 +512,15 @@ void ScenesComponent::refresh_looks()
         play.setVisible(scene);
         info.setVisible(scene);
         if (scene) {
-            const auto l = ui::scene_row_look(v, index, s, blink);
+            const auto l = row_look(index);
             juce::String k;
             k << str(l.number) << "|" << str(l.name) << "|" << static_cast<int>(l.play) << (l.armed_fill ? "A" : "") << "|"
-              << str(l.play_text);
+              << str(l.play_text) << (l.status_dim ? "M" : "");
             k << pinned_inset(r);
             play.set_look(k);
             juce::String ki;
-            ki << str(l.name) << "|" << str(l.follow) << "|" << str(l.status) << (l.status_dashed ? "D" : "") << "|"
+            ki << str(l.name) << "|" << str(l.follow) << "|" << str(l.status) << (l.status_dashed ? "D" : "")
+               << (l.status_dim ? "M" : "") << "|"
                << static_cast<int>(l.play) << "|" << juce::String(l.progress, 3);
             ki << pinned_inset(r);
             info.set_look(ki);
@@ -1508,9 +1523,9 @@ void ScenesComponent::paint_part(juce::Graphics& g, const ScenePart& part) const
         const bool filled = pin->kind == ui::ScenePinKind::playing || (pin->kind == ui::ScenePinKind::pending && blink);
         g.setColour(filled ? G : theme::background);
         g.fillRect(r);
-        const auto ink = filled ? theme::background : G;
+        const auto ink = filled ? theme::background : (pin->on_resume ? theme::dim(G) : G);
         if (pin->kind == ui::ScenePinKind::next) {
-            g.setColour(G);
+            g.setColour(ink); // steady; HELD (ON RESUME): dimmed
             theme::dashed_frame(g, r.toFloat().reduced(0.5f), 4.0f, 3.0f);
         } else {
             theme::draw_frame(g, r, G);
@@ -1663,7 +1678,7 @@ void ScenesComponent::paint_play(juce::Graphics& g, juce::Rectangle<int> full, i
     if (!i) {
         return;
     }
-    const auto l = ui::scene_row_look(view(), *i, model_.state(), blink_on());
+    const auto l = row_look(*i);
     const auto G = theme::green;
     const bool filled = l.play == ui::ScenePlay::playing;
     if (filled) {
@@ -1673,8 +1688,13 @@ void ScenesComponent::paint_play(juce::Graphics& g, juce::Rectangle<int> full, i
         g.setColour(G.withAlpha(theme::dim_alpha));
         g.fillRect(r.withTrimmedTop(r.getHeight() * 6 / 10));
     }
-    theme::draw_frame(g, r, l.play == ui::ScenePlay::idle ? theme::dim(G) : G);
-    const auto ink = filled ? theme::background : G;
+    if (l.play == ui::ScenePlay::next) { // the chain's next (issue #148): dashed, steady; HELD: dimmed
+        g.setColour(l.status_dim ? theme::dim(G) : G);
+        theme::dashed_frame(g, r.toFloat().reduced(0.5f), 4.0f, 3.0f);
+    } else {
+        theme::draw_frame(g, r, l.play == ui::ScenePlay::idle ? theme::dim(G) : G);
+    }
+    const auto ink = filled ? theme::background : (l.status_dim ? theme::dim(G) : G);
     auto in = r.reduced(6, 4);
     text(g, str(l.number), in.removeFromTop(16), ink, 13.0f);
     const auto tri = juce::Rectangle<float>(static_cast<float>(r.getCentreX() - 9), static_cast<float>(r.getCentreY() - 11), 18.0f, 22.0f);
@@ -1693,7 +1713,7 @@ void ScenesComponent::paint_info(juce::Graphics& g, juce::Rectangle<int> full, i
     if (!i) {
         return;
     }
-    const auto l = ui::scene_row_look(view(), *i, model_.state(), blink_on());
+    const auto l = row_look(*i);
     const auto G = theme::green;
     g.setColour(theme::dim(G));
     g.fillRect(r.withTop(r.getBottom() - 1)); // the row's hairline
@@ -1703,12 +1723,13 @@ void ScenesComponent::paint_info(juce::Graphics& g, juce::Rectangle<int> full, i
     text(g, str(l.follow), in.removeFromTop(16), theme::lavender, 11.0f);
     in.removeFromTop(tight ? 1 : 6);
     auto status = in.removeFromTop(18);
+    const auto status_ink = (l.play == ui::ScenePlay::idle && !l.status_dashed) || l.status_dim ? theme::dim(G) : G;
     if (l.status_dashed) {
-        g.setColour(G);
+        g.setColour(status_ink);
         theme::dashed_frame(g, status.toFloat().reduced(0.5f), 4.0f, 3.0f);
         status = status.reduced(4, 0);
     }
-    text(g, str(l.status), status, l.play == ui::ScenePlay::idle && !l.status_dashed ? theme::dim(G) : G, 11.0f);
+    text(g, str(l.status), status, status_ink, 11.0f);
     if (l.progress >= 0.0f) {
         const int w = static_cast<int>(std::lround(static_cast<float>(r.getWidth()) * l.progress));
         g.setColour(G);

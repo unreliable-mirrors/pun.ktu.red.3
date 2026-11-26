@@ -149,7 +149,32 @@ int beats_to_go(engine::LaunchQuantize quantize, const TransportView& transport)
 // ---------------------------------------------------------------------------
 // The launch column
 
+std::optional<SceneChainNext> chain_next_scene(const ViewModel::ChainView& chain,
+                                               const engine::ChainPositionEvent& position) noexcept
+{
+    using Next = engine::ChainPositionEvent::Next;
+    if (!position.is_playing()) {
+        return std::nullopt;
+    }
+    const auto kind = position.next_kind();
+    if (kind != Next::step && kind != Next::loop) {
+        return std::nullopt;
+    }
+    const std::size_t step = kind == Next::loop ? 0 : position.next;
+    if (step >= chain.steps.size()) {
+        return std::nullopt;
+    }
+    return SceneChainNext{chain.steps[step].step.scene, step, position.is_held()};
+}
+
 SceneRowLook scene_row_look(const ViewModel::ScenesView& view, std::size_t index, const ViewState& state, bool blink_on)
+{
+    static const ViewModel::ChainView none;
+    return scene_row_look(view, index, state, blink_on, none, 0);
+}
+
+SceneRowLook scene_row_look(const ViewModel::ScenesView& view, std::size_t index, const ViewState& state, bool blink_on,
+                            const ViewModel::ChainView& chain, std::size_t in_chain)
 {
     SceneRowLook l;
     if (index >= view.scenes.size()) {
@@ -160,6 +185,8 @@ SceneRowLook scene_row_look(const ViewModel::ScenesView& view, std::size_t index
     l.name = cut_name(scene.contents.name, scenes::name_max_shown);
     l.follow = follow_text(scene, view);
     const auto playing = playing_scene(view, state);
+    const auto& position = state.chain;
+    constexpr auto from_chain = static_cast<std::uint8_t>(engine::SceneLaunchSource::chain);
     if (view.launch.pending == scene.id) {
         l.play = ScenePlay::pending;
         l.armed_fill = blink_on;
@@ -173,19 +200,54 @@ SceneRowLook scene_row_look(const ViewModel::ScenesView& view, std::size_t index
         l.status = resolved == engine::LaunchQuantize::beat        ? "WAIT" + std::string(dot) + "NEXT BEAT"
                    : resolved == engine::LaunchQuantize::immediate ? "WAIT" + std::string(dot) + "NOW"
                                                                    : "WAIT" + std::string(dot) + "NEXT BAR";
+        // The chain's cued step (a jump, ▶ CHAIN): which step it is.
+        if (state.scene.pending == scene.id && state.scene.pending_source == from_chain && position.is_cued() &&
+            position.next_kind() == engine::ChainPositionEvent::Next::step && position.next < chain.steps.size() &&
+            chain.steps[position.next].step.scene == scene.id) {
+            l.status = "WAIT" + std::string(dot) + "STEP " + std::to_string(position.next + 1u);
+        }
         return l;
     }
     if (playing == scene.id) {
         l.play = ScenePlay::playing;
         l.play_text = "PLAYING";
         const auto& s = state.scene;
-        const std::string who = "HAND"; // the SONG CHAIN (#145+) adds STEP n
+        // Launched by the chain: the playing step names it and the launch was
+        // the chain's (a hand launch of the same scene says HAND).
+        const bool by_chain = s.playing == scene.id && s.source == from_chain && position.is_playing() &&
+                              position.step_id != engine::no_chain_step && position.step < chain.steps.size() &&
+                              chain.steps[position.step].step.scene == scene.id;
+        if (by_chain) {
+            const std::string who = "STEP " + std::to_string(position.step + 1u);
+            const std::uint32_t total = static_cast<std::uint32_t>(position.bars) * std::max<std::uint8_t>(1, position.repeats);
+            if (total > 0) {
+                const auto bar = std::min(position.bar_in_step(), total - 1u);
+                l.status = who + dot + "BAR " + std::to_string(bar + 1u) + "/" + std::to_string(total);
+                l.progress = std::clamp((static_cast<float>(bar) + 1.0f) / static_cast<float>(total), 0.0f, 1.0f);
+            } else {
+                l.status = who;
+            }
+            return l;
+        }
+        const std::string who = "HAND";
         if (s.playing == scene.id && s.bars > 0) {
             l.status = who + dot + "BAR " + std::to_string(s.bar + 1u) + "/" + std::to_string(s.bars);
             l.progress = std::clamp((static_cast<float>(s.bar) + 1.0f) / static_cast<float>(s.bars), 0.0f, 1.0f);
         } else {
             l.status = who;
         }
+        return l;
+    }
+    if (const auto next = chain_next_scene(chain, position); next && next->scene == scene.id) {
+        l.play = ScenePlay::next;
+        l.play_text = "NEXT";
+        l.status_dashed = true; // steady: nobody pressed it
+        l.status_dim = next->on_resume;
+        l.status = next->on_resume ? std::string("NEXT ON RESUME") : std::string("CHAIN NEXT");
+        return l;
+    }
+    if (in_chain > 0) {
+        l.status = std::string("IN CHAIN ") + times + std::to_string(in_chain);
         return l;
     }
     l.status = "Q " + quantize_text(scene.contents.quantize);
@@ -302,28 +364,30 @@ StopLook stop_look(const ViewModel::ScenesView& view, std::size_t track, const V
 // Pins
 
 ScenePins scene_pins(const RowScroll& scroll, int rows, std::optional<std::size_t> playing,
-                     std::optional<std::size_t> pending, std::optional<std::size_t> next)
+                     std::optional<std::size_t> pending, std::optional<std::size_t> next, bool next_on_resume)
 {
     ScenePins pins;
     const auto first = scroll.offset();
     const auto end = first + static_cast<std::size_t>(std::max(1, rows));
-    const auto consider = [&](std::optional<std::size_t> index, ScenePinKind kind) {
+    const auto consider = [&](std::optional<std::size_t> index, ScenePinKind kind, bool on_resume) {
         if (!index) {
             return;
         }
         if (*index < first) {
             if (!pins.top) {
-                pins.top = ScenePin{*index, kind};
+                pins.top = ScenePin{*index, kind, on_resume};
             }
         } else if (*index >= end) {
             if (!pins.bottom) {
-                pins.bottom = ScenePin{*index, kind};
+                pins.bottom = ScenePin{*index, kind, on_resume};
             }
         }
     };
-    consider(playing, ScenePinKind::playing);
-    consider(pending, ScenePinKind::pending);
-    consider(next, ScenePinKind::next);
+    consider(playing, ScenePinKind::playing, false);
+    consider(pending, ScenePinKind::pending, false);
+    if (next != playing && next != pending) { // its row says PLAYING or WAIT
+        consider(next, ScenePinKind::next, next_on_resume);
+    }
     return pins;
 }
 
@@ -336,7 +400,7 @@ std::string pin_text(const ViewModel::ScenesView& view, const ScenePin& pin)
     switch (pin.kind) {
     case ScenePinKind::playing: return title + dot + "PLAYING";
     case ScenePinKind::pending: return title + dot + "WAIT";
-    case ScenePinKind::next: return title + dot + "NEXT";
+    case ScenePinKind::next: return title + dot + (pin.on_resume ? "ON RESUME" : "CHAIN NEXT");
     }
     return title;
 }

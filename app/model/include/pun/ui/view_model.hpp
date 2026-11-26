@@ -514,6 +514,9 @@ public:
         [[nodiscard]] bool empty() const noexcept { return steps.empty(); }
     };
     [[nodiscard]] const ChainView& chain() const noexcept { return chain_; }
+    // Issue #148: how many steps name the scene (Engine::chain_steps_of; the
+    // launch column's IN CHAIN ×N).
+    [[nodiscard]] std::size_t chain_steps_of(engine::SceneId scene) const noexcept;
     // ▶ CHAIN (from a step: past the end, nothing), a jump on the next bar
     // line (while it plays), NEXT / PREVIOUS, RESUME (while HELD), LOOP.
     bool play_chain(std::size_t from_step = 0);

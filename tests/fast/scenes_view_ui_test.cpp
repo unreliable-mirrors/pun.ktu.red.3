@@ -317,3 +317,87 @@ TEST_CASE("scenes ui: launches, stops, PUT, scrolling, the strips, keys and lear
     CHECK_FALSE(grid.hasKeyboardFocus(true));
     window.removeFromDesktop();
 }
+
+TEST_CASE("scenes ui: the SONG CHAIN's status lines and the CHAIN NEXT pin through a real window; no focus",
+          "[ui][scenes][chain][desktop]")
+{
+    // Issue #148: STEP n on the playing row, the CHAIN NEXT scene scrolled
+    // off pins a tab (a tap scrolls to it), its line steady across the beat.
+    juce::ScopedJuceInitialiser_GUI juce_init;
+    pun::engine::Engine engine;
+    engine.prepare(48000.0, 512);
+    pun::ui::ViewModel model(engine, [&](const Command& c) { return engine.push_command(c); });
+    std::vector<float> buffer(512);
+    double now = 0.0;
+    pun::ui::TrackList list(16, 3);
+    pun::ui::RowScroll row_scroll;
+    ClipContents kc;
+    kc.name = "KICK_4F";
+    const ClipId kick = model.create_clip(kc);
+    SceneContents a;
+    a.name = "VERSE";
+    a.slots = {kick};
+    a.bars = 1;
+    const auto verse = model.create_scene(a);
+    a.name = "DROP";
+    const auto drop = model.create_scene(a);
+    REQUIRE(model.append_chain_step(verse));
+    REQUIRE(model.append_chain_step(drop));
+
+    juce::Component window;
+    ScenesComponent grid(model);
+    grid.set_row(&list, &row_scroll);
+    const auto area = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay()->userBounds.toNearestInt();
+    window.setBounds(area.getX(), area.getY(), 960, 220);
+    grid.setBounds(0, 0, 960, 220);
+    window.addAndMakeVisible(grid);
+    window.addToDesktop(0);
+    window.setVisible(true);
+    auto* peer = window.getPeer();
+    REQUIRE(peer != nullptr);
+    const auto frame = [&] {
+        float* out = buffer.data();
+        engine.render(&out, 1, 512);
+        now += 512 / 48.0;
+        grid.tick(model.update(now), now);
+    };
+    frame();
+    REQUIRE(grid.scenes_layout().rows == 1);
+
+    // ▶ CHAIN: VERSE (step 1) plays on row 0; DROP, next, is off screen below.
+    CHECK(model.play_chain(0));
+    for (int k = 0; k < 4 * 96000 / 512 && model.scenes().launch.playing != verse; ++k) {
+        frame();
+    }
+    REQUIRE(model.scenes().launch.playing == verse);
+    for (int k = 0; k < 20; ++k) {
+        frame();
+    }
+    CHECK(grid.info(0).look().contains(juce::String::fromUTF8("STEP 1 \xc2\xb7 BAR 1/1")));
+    REQUIRE(grid.pin(false).isShowing());
+    CHECK(grid.pin(false).look().contains("CHAIN NEXT"));
+    CHECK_FALSE(grid.pin(true).isShowing());
+
+    // A tap on the pin scrolls to DROP: its line says CHAIN NEXT, dashed and
+    // steady (the same look through the beat's blink); VERSE pins at the top.
+    juce::int64 time = juce::Time::currentTimeMillis() + 1000;
+    const auto p = window.getLocalPoint(&grid.pin(false), grid.pin(false).getLocalBounds().getCentre());
+    CHECK_FALSE(grid.pin(false).getWantsKeyboardFocus());
+    peer->handleMouseEvent(juce::MouseInputSource::InputSourceType::mouse, p.toFloat(),
+                           juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier),
+                           juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation, time);
+    peer->handleMouseEvent(juce::MouseInputSource::InputSourceType::mouse, p.toFloat(), juce::ModifierKeys(),
+                           juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation, time + 20);
+    frame();
+    CHECK(grid.scene_scroll().offset() == 1);
+    const auto next_look = grid.info(0).look();
+    CHECK(next_look.contains("CHAIN NEXTD|")); // D: dashed
+    REQUIRE(grid.pin(true).isShowing());
+    CHECK(grid.pin(true).look().contains("PLAYING"));
+    for (int k = 0; k < 24; ++k) { // a quarter of a bar: a beat's blink on and off
+        frame();
+        CHECK(grid.info(0).look() == next_look);
+    }
+    CHECK_FALSE(grid.hasKeyboardFocus(true));
+    window.removeFromDesktop();
+}

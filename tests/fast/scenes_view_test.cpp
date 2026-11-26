@@ -7,6 +7,7 @@
 #include <pun/engine/engine.hpp>
 #include <pun/ui/frame_layout.hpp>
 #include <pun/ui/scenes_view.hpp>
+#include <pun/ui/song_chain.hpp>
 #include <pun/ui/view_model.hpp>
 
 #include <catch2/catch_test_macros.hpp>
@@ -575,4 +576,260 @@ TEST_CASE("scenes: the demo states make scenes and clips and set the launches", 
     CHECK(pun::ui::scene_cell_look(v, 1, 1, model.state(), ctx).kind == SceneCellKind::replaced);
     CHECK(pun::ui::scene_cell_look(v, 1, 4, model.state(), ctx).kind == SceneCellKind::stop_pending);
     CHECK(pun::ui::scene_cell_look(v, 3, 1, model.state(), ctx).kind == SceneCellKind::pending);
+}
+
+TEST_CASE("scenes: the launch column's SONG CHAIN status lines and the CHAIN NEXT pin", "[ui][scenes][chain]")
+{
+    // Issue #148 (ADR 0170): STEP n, HAND, WAIT · STEP n, CHAIN NEXT (dashed,
+    // steady), NEXT ON RESUME (HELD, dimmed), IN CHAIN ×N; the precedence;
+    // the next pin.
+    using namespace pun::ui;
+    using pun::engine::ChainPositionEvent;
+    using pun::engine::SceneLaunchSource;
+    const auto flags = [](std::uint8_t f, ChainPositionEvent::Next next) {
+        return static_cast<std::uint8_t>(f | (static_cast<std::uint8_t>(next) << ChainPositionEvent::next_shift));
+    };
+    ViewModel::ScenesView v;
+    v.scenes.resize(4);
+    const char* const names[] = {"INTRO", "VERSE", "DROP", "OUTRO"};
+    for (std::size_t i = 0; i < 4; ++i) {
+        v.scenes[i].id = static_cast<SceneId>(i + 1);
+        v.scenes[i].contents.name = names[i];
+        v.scenes[i].contents.slots.assign(16, no_clip);
+        v.scenes[i].length_bars = 4;
+    }
+    // The chain: INTRO, VERSE x2 (4 bars), DROP, VERSE.
+    ViewModel::ChainView chain;
+    const auto add = [&](SceneId scene, std::uint32_t length, std::uint32_t repeat) {
+        ViewModel::ChainStepRow r;
+        r.step.id = static_cast<pun::engine::ChainStepId>(chain.steps.size() + 1);
+        r.step.scene = scene;
+        r.step.length = length;
+        r.step.repeat = repeat;
+        r.bars = length == 0 ? 4 : length;
+        chain.steps.push_back(r);
+    };
+    add(1, 0, 1);
+    add(2, 4, 2);
+    add(3, 0, 1);
+    add(2, 0, 1);
+    REQUIRE(chain_uses(chain, 2) == 2);
+    ViewState st;
+    st.transport.beats_per_bar = 4;
+
+    // Stopped: IN CHAIN xN for the scenes in it, Q for the one that isn't.
+    CHECK(scene_row_look(v, 0, st, true, chain, 1).status == "IN CHAIN \xc3\x97" "1");
+    CHECK(scene_row_look(v, 1, st, true, chain, 2).status == "IN CHAIN \xc3\x97" "2");
+    CHECK(scene_row_look(v, 3, st, true, chain, 0).status == "Q GLOBAL");
+    CHECK_FALSE(chain_next_scene(chain, st.chain));
+
+    // Step 2 (VERSE) plays from the chain, its second pass, bar 2 of 4.
+    v.launch.playing = 2;
+    st.scene.playing = 2;
+    st.scene.source = static_cast<std::uint8_t>(SceneLaunchSource::chain);
+    st.scene.bars = 4;
+    st.scene.bar = 1;
+    st.chain.flags = flags(ChainPositionEvent::playing, ChainPositionEvent::Next::step);
+    st.chain.step_id = 2;
+    st.chain.step = 1;
+    st.chain.bars = 4;
+    st.chain.repeats = 2;
+    st.chain.pass = 1;
+    st.chain.bar = 1;
+    st.chain.next = 2;
+    auto row = scene_row_look(v, 1, st, true, chain, 2);
+    CHECK(row.play == ScenePlay::playing);
+    CHECK(row.play_text == "PLAYING");
+    CHECK(row.status == "STEP 2 \xc2\xb7 BAR 6/8"); // across the passes: 4 x 2
+    CHECK(row.progress > 0.74f);
+    CHECK(row.progress < 0.76f);
+    CHECK_FALSE(row.status_dashed);
+    // DROP is next: dashed, steady (the same look in both halves of the beat).
+    const auto next = chain_next_scene(chain, st.chain);
+    REQUIRE(next);
+    CHECK(next->scene == 3);
+    CHECK(next->step == 2);
+    CHECK_FALSE(next->on_resume);
+    row = scene_row_look(v, 2, st, true, chain, 1);
+    CHECK(row.status == "CHAIN NEXT");
+    CHECK(row.status_dashed);
+    CHECK_FALSE(row.status_dim);
+    CHECK(row.play == ScenePlay::next);
+    CHECK(row.play_text == "NEXT");
+    CHECK_FALSE(row.armed_fill);
+    CHECK(row == scene_row_look(v, 2, st, false, chain, 1));
+    // INTRO is in the chain, neither playing nor next.
+    CHECK(scene_row_look(v, 0, st, true, chain, 1).status == "IN CHAIN \xc3\x97" "1");
+
+    // The same scene launched by hand (source hand): HAND, the scene's own count.
+    st.scene.source = static_cast<std::uint8_t>(SceneLaunchSource::hand);
+    CHECK(scene_row_look(v, 1, st, true, chain, 2).status == "HAND \xc2\xb7 BAR 2/4");
+    st.scene.source = static_cast<std::uint8_t>(SceneLaunchSource::chain);
+
+    // The last step: LOOP names step 1 (INTRO); without LOOP the end: no next.
+    st.chain.step = 3;
+    st.chain.step_id = 4;
+    st.chain.repeats = 1;
+    st.chain.pass = 0;
+    st.chain.next = 0;
+    st.chain.flags = flags(ChainPositionEvent::playing, ChainPositionEvent::Next::loop);
+    CHECK(scene_row_look(v, 1, st, true, chain, 2).status == "STEP 4 \xc2\xb7 BAR 2/4");
+    CHECK(scene_row_look(v, 0, st, true, chain, 1).status == "CHAIN NEXT");
+    st.chain.flags = flags(ChainPositionEvent::playing, ChainPositionEvent::Next::end);
+    CHECK_FALSE(chain_next_scene(chain, st.chain));
+    CHECK(scene_row_look(v, 0, st, true, chain, 1).status == "IN CHAIN \xc3\x97" "1");
+
+    // HELD: OUTRO launched by hand plays (HAND); the step RESUME plays
+    // (DROP, after step 2) says NEXT ON RESUME, dimmed.
+    st.chain.step = 1;
+    st.chain.step_id = 2;
+    st.chain.next = 2;
+    st.chain.flags =
+        flags(ChainPositionEvent::playing | ChainPositionEvent::held, ChainPositionEvent::Next::step);
+    v.launch.playing = 4;
+    st.scene.playing = 4;
+    st.scene.source = static_cast<std::uint8_t>(SceneLaunchSource::hand);
+    CHECK(scene_row_look(v, 3, st, true, chain, 0).status == "HAND \xc2\xb7 BAR 2/4");
+    row = scene_row_look(v, 2, st, true, chain, 1);
+    CHECK(row.status == "NEXT ON RESUME");
+    CHECK(row.status_dashed);
+    CHECK(row.status_dim);
+    CHECK(row.play == ScenePlay::next);
+    CHECK(scene_row_look(v, 1, st, true, chain, 2).status == "IN CHAIN \xc3\x97" "2"); // VERSE no longer plays
+
+    // Precedence: a launch waiting beats CHAIN NEXT; the chain's cued step
+    // names it.
+    v.launch.pending = 3;
+    st.scene.pending = 3;
+    st.scene.pending_quantize = static_cast<std::uint8_t>(LaunchQuantize::bar);
+    st.scene.pending_source = static_cast<std::uint8_t>(SceneLaunchSource::hand);
+    row = scene_row_look(v, 2, st, true, chain, 1);
+    CHECK(row.play == ScenePlay::pending);
+    CHECK(row.status == "WAIT \xc2\xb7 NEXT BAR");
+    st.scene.pending_source = static_cast<std::uint8_t>(SceneLaunchSource::chain);
+    st.chain.flags =
+        flags(ChainPositionEvent::playing | ChainPositionEvent::cued, ChainPositionEvent::Next::step);
+    CHECK(scene_row_look(v, 2, st, true, chain, 1).status == "WAIT \xc2\xb7 STEP 3");
+    // A playing scene that is also next (the same scene twice): PLAYING wins.
+    v.launch.pending = no_scene;
+    st.scene.pending = 0;
+    v.launch.playing = 3;
+    st.scene.playing = 3;
+    CHECK(scene_row_look(v, 2, st, true, chain, 1).play == ScenePlay::playing);
+
+    // The pin: CHAIN NEXT scrolled off pins, steady; HELD: ON RESUME. Not
+    // pinned again when it's the playing or pending scene.
+    RowScroll scroll;
+    scroll.set_offset(0, 5, 2); // rows 0-1 on screen
+    auto pins = scene_pins(scroll, 2, 0, std::nullopt, 3);
+    CHECK_FALSE(pins.top);
+    REQUIRE(pins.bottom);
+    CHECK(pins.bottom->index == 3);
+    CHECK(pins.bottom->kind == ScenePinKind::next);
+    CHECK_FALSE(pins.bottom->on_resume);
+    CHECK(pin_text(v, *pins.bottom) == "04 OUTRO \xc2\xb7 CHAIN NEXT");
+    pins = scene_pins(scroll, 2, 0, std::nullopt, 3, true);
+    REQUIRE(pins.bottom);
+    CHECK(pins.bottom->on_resume);
+    CHECK(pin_text(v, *pins.bottom) == "04 OUTRO \xc2\xb7 ON RESUME");
+    // Playing first: OUTRO playing and next pins once, as PLAYING.
+    pins = scene_pins(scroll, 2, 3, std::nullopt, 3);
+    REQUIRE(pins.bottom);
+    CHECK(pins.bottom->kind == ScenePinKind::playing);
+    // Next above, pending below: one pin each side.
+    scroll.set_offset(2, 5, 2); // rows 2-3
+    pins = scene_pins(scroll, 2, std::nullopt, 4, 0);
+    REQUIRE(pins.top);
+    CHECK(pins.top->kind == ScenePinKind::next);
+    REQUIRE(pins.bottom);
+    CHECK(pins.bottom->kind == ScenePinKind::pending);
+    // On screen: no pin.
+    pins = scene_pins(scroll, 2, std::nullopt, std::nullopt, 2);
+    CHECK_FALSE(pins.top);
+    CHECK_FALSE(pins.bottom);
+}
+
+TEST_CASE("scenes: the launch column follows the engine's SONG CHAIN: STEP n, CHAIN NEXT, HELD and IN CHAIN",
+          "[ui][scenes][chain]")
+{
+    pun::engine::Engine engine;
+    engine.prepare(48000.0, 512);
+    ViewModel model(engine, [&](const Command& c) { return engine.push_command(c); });
+    double now = 0.0;
+    std::vector<float> buffer(512);
+    const auto run = [&](std::int64_t frames) {
+        float* out = buffer.data();
+        while (frames > 0) {
+            const auto n = static_cast<std::uint32_t>(std::min<std::int64_t>(512, frames));
+            engine.render(&out, 1, n);
+            frames -= n;
+            now += n / 48.0;
+            (void)model.update(now);
+        }
+    };
+    (void)model.update(now);
+    const auto kick = model.create_clip(clip("KICK_4F", 1, {0, 4, 8, 12}));
+    const auto a = model.create_scene(scene("A", {kick}, 1));
+    const auto b = model.create_scene(scene("B", {kick}, 1));
+    const auto c = model.create_scene(scene("C", {kick}, 1));
+    REQUIRE(c != no_scene);
+    // The chain: A, B, A (2 bars).
+    REQUIRE(model.append_chain_step(a));
+    REQUIRE(model.append_chain_step(b));
+    REQUIRE(model.append_chain_step(a, 2));
+    run(512);
+    const auto& v = model.scenes();
+    REQUIRE(v.scenes.size() == 3);
+    const auto look = [&](std::size_t i) {
+        return pun::ui::scene_row_look(v, i, model.state(), true, model.chain(), model.chain_steps_of(v.scenes[i].id));
+    };
+    // The count is the engine's, and the strip's.
+    CHECK(model.chain_steps_of(a) == 2);
+    CHECK(model.chain_steps_of(c) == 0);
+    CHECK(model.chain_steps_of(a) == pun::ui::chain_uses(model.chain(), a));
+    CHECK(look(0).status == "IN CHAIN \xc3\x97" "2");
+    CHECK(look(1).status == "IN CHAIN \xc3\x97" "1");
+    CHECK(look(2).status == "Q GLOBAL");
+
+    // ▶ CHAIN: the step waits (the count-in), then step 1 (A) plays, B is next.
+    CHECK(model.play_chain(0));
+    run(512);
+    REQUIRE(model.state().chain.is_playing());
+    CHECK(look(0).status == "WAIT \xc2\xb7 STEP 1");
+    for (int k = 0; k < 4 * 96000 / 512 && v.launch.playing != a; ++k) {
+        run(512);
+    }
+    REQUIRE(v.launch.playing == a);
+    run(96000 / 2); // mid-bar from here on
+    CHECK(v.launch.playing == a);
+    CHECK(look(0).status == "STEP 1 \xc2\xb7 BAR 1/1");
+    CHECK(look(1).status == "CHAIN NEXT");
+    CHECK(look(1).status_dashed);
+    // Step 2 (B); then step 3 (A again, 2 bars), nothing next (no LOOP).
+    run(96000);
+    CHECK(v.launch.playing == b);
+    CHECK(look(1).status == "STEP 2 \xc2\xb7 BAR 1/1");
+    CHECK(look(0).status == "CHAIN NEXT");
+    run(96000);
+    CHECK(v.launch.playing == a);
+    CHECK(look(0).status == "STEP 3 \xc2\xb7 BAR 1/2");
+    CHECK(look(1).status == "IN CHAIN \xc3\x97" "1");
+    // A jump back to step 1, then C by hand holds the chain there.
+    CHECK(model.chain_jump(0));
+    run(96000);
+    CHECK(look(0).status == "STEP 1 \xc2\xb7 BAR 1/1");
+    CHECK(model.launch_scene(c));
+    run(96000);
+    CHECK(model.state().chain.is_held());
+    CHECK(v.launch.playing == c);
+    CHECK(look(2).status.rfind("HAND", 0) == 0);
+    // B, after step 1, is what RESUME plays.
+    CHECK(look(1).status == "NEXT ON RESUME");
+    CHECK(look(1).status_dim);
+    CHECK(look(0).status == "IN CHAIN \xc3\x97" "2");
+    CHECK(model.chain_resume());
+    run(96000);
+    CHECK_FALSE(model.state().chain.is_held());
+    CHECK(v.launch.playing == b);
+    CHECK(look(1).status == "STEP 2 \xc2\xb7 BAR 1/1");
 }
