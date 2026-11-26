@@ -9,6 +9,7 @@ add_library(ui_model STATIC
     src/clip_bar.cpp
     src/controls.cpp
     src/cpu_monitor.cpp
+    src/export_panel.cpp
     src/frame_layout.cpp
     src/free_knob.cpp
     src/gif_decoder.cpp

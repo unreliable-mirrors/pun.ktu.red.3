@@ -263,10 +263,20 @@ TEST_CASE("song chain: the line and strip layout, and scrolling to the playing s
             CHECK(l.loop.right() + 4 == l.height.x);
             CHECK(held == !l.resume.empty());
             CHECK(l.now.x == l.play.right() + 4);
+            // EXPORT (issue #160) between the step slot and LOOP.
+            CHECK(l.export_.right() + 4 == l.loop.x);
+            CHECK(l.step.right() + 4 == l.export_.x);
+            CHECK(l.export_.w == pun::ui::chain::export_w);
+            if (width == 1096 && held) {
+                // At 1280 while HELD the map gives its room to NOW · NEXT.
+                CHECK(l.map.empty());
+                CHECK(l.now.right() + 4 == l.time.x);
+                continue;
+            }
             CHECK_FALSE(l.map.empty());
             CHECK(l.map.right() + 4 == l.time.x);
             CHECK(l.map.w >= pun::ui::chain::map_min_w);
-            for (const auto& r : {l.play, l.now, l.map, l.time, l.loop, l.height}) {
+            for (const auto& r : {l.play, l.now, l.map, l.time, l.loop, l.height, l.export_}) {
                 CHECK(r.h == line_h);
                 CHECK(r.w >= 44); // targets
             }
@@ -686,7 +696,7 @@ TEST_CASE("song chain: the learn actions' names, the mapping file, the learn tar
         names.emplace_back(pun::ui::chain_action_name(a));
     }
     CHECK(names == std::vector<std::string>{"chain_play", "chain_stop", "chain_resume", "chain_loop", "chain_next",
-                                            "chain_previous", "chain_play_from_sel"});
+                                            "chain_previous", "chain_play_from_sel", "chain_export", "chain_render"});
     CHECK_FALSE(pun::ui::parse_chain_action("chain_"));
     CHECK_FALSE(pun::ui::parse_chain_action("play"));
     CHECK_FALSE(pun::ui::parse_chain_action("chain_play_"));
@@ -713,7 +723,7 @@ TEST_CASE("song chain: the learn actions' names, the mapping file, the learn tar
     for (const auto h : {BottomHeight::folded, BottomHeight::normal, BottomHeight::grown}) {
         const auto layout = pun::ui::layout_chain(1920, h, true);
         const auto hits = pun::ui::chain_learn_hits(layout, h == BottomHeight::grown);
-        REQUIRE(hits.size() == (h == BottomHeight::grown ? 7u : 6u));
+        REQUIRE(hits.size() == (h == BottomHeight::grown ? 8u : 7u)); // EXPORT (issue #160)
         const auto& l = layout.line;
         CHECK(hits[0].action == ChainAction::play);
         CHECK(hits[1].action == ChainAction::stop);
@@ -725,6 +735,8 @@ TEST_CASE("song chain: the learn actions' names, the mapping file, the learn tar
         CHECK(hits[4].action == ChainAction::resume);
         CHECK(hits[4].rect == l.resume);
         CHECK(hits.back().action == ChainAction::loop);
+        CHECK(hits[hits.size() - 2].action == ChainAction::export_panel);
+        CHECK(hits[hits.size() - 2].rect == l.export_);
         for (const auto& hit : hits) {
             CHECK(hit.rect.w >= 44); // targets
             CHECK(hit.rect.h == pun::ui::chain::line_h);

@@ -18,6 +18,7 @@
 
 #include "AssignMode.h"
 #include "Chain.h"
+#include "ExportPanel.h"
 #include "ClipBar.h"
 #include "FreeKnob.h"
 #include "MacroKnobs.h"
@@ -114,6 +115,13 @@ public:
         // debug: a SONG CHAIN over the scenes demo's scenes, its position from the
         // clock (--demo-chain=<state>, issue #146; implies --demo-scenes=grid)
         std::optional<ui::ChainDemo> demo_chain;
+        // debug: the EXPORT panel open over the chain, and (render) an export
+        // running, started again when one ends (--demo-export=open|render,
+        // issue #160; implies --demo-chain=playing)
+        std::string demo_export;
+        // debug, tests: exports go to this folder instead of the set's
+        // exports folder (--export-folder=<path>)
+        std::filesystem::path export_folder;
         // debug: music in the view state, KEYS held and the VISUALS block in a
         // state (--demo-visuals=<state>, issue #89)
         std::optional<ui::visuals::Demo> demo_visuals;
@@ -160,6 +168,12 @@ public:
                      SetSession::Recovery recovery = {});
     void detach_sets(bool clean = true);
     [[nodiscard]] SetSession* sets() noexcept { return sets_.get(); }
+    // Issue #160: the EXPORT panel's choices kept in `settings_file` (empty:
+    // in memory only).
+    void attach_export(std::filesystem::path settings_file);
+    [[nodiscard]] ExportPanel& export_panel() noexcept { return export_panel_; }
+    [[nodiscard]] bool export_open() const noexcept { return export_open_; }
+    void set_export_open(bool open);
     // The window's close or Alt+F4: `quit` runs once the set is saved or let
     // go (at once without sets, or with no unsaved changes).
     void request_quit(std::function<void()> quit);
@@ -304,6 +318,9 @@ private:
     ChainComponent chain_; // CONTEXT in SCENES: the SONG CHAIN (issue #146)
     bool chain_shown_ = false;
     bool demo_chain_shown_ = false;
+    ExportPanel export_panel_; // EXPORT, above the chain (issue #160)
+    bool export_open_ = false;
+    bool demo_export_started_ = false;
     ui::ScenesUndoFocus undo_focus_; // Ctrl+Z in SCENES: the scenes or the chain (issue #147)
     int chain_undo_key_ = 0;         // the chain's undo key held (once per press)
     BlockPlaceholder bottom_content_;

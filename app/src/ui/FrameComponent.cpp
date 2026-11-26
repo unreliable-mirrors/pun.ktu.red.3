@@ -135,6 +135,7 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
       loader_(model, sound_in_.sound_in()),
       scenes_(model),
       chain_(model),
+      export_panel_(model),
       bottom_content_("CONTEXT", theme::green)
 {
     setOpaque(true);
@@ -151,6 +152,7 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
     addChildComponent(master_tab_);       // F4 (issue #87)
     addChildComponent(modulators_);       // F3 (issue #120)
     addChildComponent(chain_);            // CONTEXT in SCENES: the SONG CHAIN (issue #146)
+    addChildComponent(export_panel_);     // EXPORT, above the chain (issue #160)
     // The VIS strip over the bar and its GIF picker, on top (issue #89).
     addChildComponent(visuals_->strip());
     addChildComponent(visuals_->picker());
@@ -280,6 +282,46 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
     };
     chain_.post_message = [this](const juce::String& text, ui::MessageKind kind) { post_message(text, kind); };
     chain_.set_undo_focus(&undo_focus_);
+    // EXPORT (issue #160): EXPORT on the line opens the panel; a learned
+    // EXPORT or RENDER acts whether or not the chain shows.
+    chain_.on_export = [this] { set_export_open(!export_open_); };
+    chain_.on_app_action = [this](ui::ChainAction a) {
+        if (a == ui::ChainAction::export_panel) {
+            set_export_open(!export_open_);
+        } else if (a == ui::ChainAction::render) {
+            (void)export_panel_.render();
+        }
+    };
+    {
+        ExportPanel::Hooks h;
+        h.capture = [this] { return sets_ != nullptr ? sets_->capture() : engine::SetState{}; };
+        h.set_path = [this] { return sets_ != nullptr ? sets_->path() : std::filesystem::path{}; };
+        h.set_name = [this] { return sets_ != nullptr && !sets_->path().empty() ? sets_->name() : std::string(); };
+        h.selected_step = [this] { return chain_.selected(); };
+        h.scene = [this] {
+            // The scene strip's scene, else the playing one, else the one edited last.
+            if (scenes_.strip_scene() != engine::no_scene) {
+                return scenes_.strip_scene();
+            }
+            if (model_.scenes().launch.playing != engine::no_scene) {
+                return model_.scenes().launch.playing;
+            }
+            return scenes_.last_edited();
+        };
+        h.track_count = [this] { return tracks_row_.track_list().count(); };
+        h.post_message = [this](const juce::String& text, ui::MessageKind kind) { post_message(text, kind); };
+        h.post_done = [this](const juce::String& text, const std::filesystem::path& file) {
+            top_bar_.post_message(text, ui::MessageKind::info, "OPEN FOLDER", [file] {
+                juce::File(juce::String(file.wstring().c_str())).revealToUser();
+            });
+        };
+        h.on_close = [this] { set_export_open(false); };
+        export_panel_.set_hooks(std::move(h));
+        export_panel_.set_learn(&top_bar_.learn());
+        if (!options_.export_folder.empty()) {
+            export_panel_.set_base_folder(options_.export_folder);
+        }
+    }
     scenes_.set_undo_focus(&undo_focus_);
     scenes_.on_added_to_chain = [this](std::size_t index) {
         if (switcher_.shown() != ui::Tab::context) {
@@ -804,7 +846,7 @@ void FrameComponent::apply_layout()
         // Full-screen visuals (0070, 0076): the visuals and the bar's strip.
         for (auto* c : std::initializer_list<juce::Component*>{&tracks_row_,
                                                               &midi_fx_row_, &midi_fx_row_.detail(), &sound_in_, &recent_,
-                                                              &clip_bar_, &clip_bar_.recent(), &track_fx_, &master_tab_, &modulators_, &scenes_, &chain_,
+                                                              &clip_bar_, &clip_bar_.recent(), &track_fx_, &master_tab_, &modulators_, &scenes_, &chain_, &export_panel_,
                                                               &bottom_content_, &switcher_tiles_}) {
             c->setVisible(false);
         }
@@ -824,6 +866,14 @@ void FrameComponent::apply_layout()
         place(master_tab_, layout_.bottom_content);
         place(modulators_, layout_.bottom_content);
         place(chain_, layout_.bottom_content);
+        // EXPORT (issue #160, 0074): opens upward from the chain, over what is
+        // above it; nothing under it moves.
+        {
+            const auto& b = layout_.bottom_content;
+            const int top = layout_.tracks_row.empty() ? layout_.column.y : layout_.tracks_row.y;
+            const int h = std::min(ui::export_panel::height, std::max(0, layout_.bottom_row.y - top));
+            export_panel_.setBounds(b.x, layout_.bottom_row.y - h, b.w, h);
+        }
         place(switcher_tiles_, layout_.switcher);
         // RECENT CLIPS (issue #85, 0056): opens upward from the bottom row
         // over the column; nothing under it moves.
@@ -1124,6 +1174,21 @@ void FrameComponent::tick()
             chain_.show_demo(*options_.demo_chain);
         }
     }
+    // EXPORT (issue #160): the job is polled whether the panel shows or not.
+    export_panel_.tick(start);
+    {
+        const auto p = export_panel_.progress();
+        chain_.set_export_look(export_open_, export_panel_.running(), ui::export_fill(p));
+    }
+    if (!options_.demo_export.empty() && chain_.isVisible()) {
+        if (!demo_export_started_) {
+            demo_export_started_ = true;
+            set_export_open(true);
+        }
+        if (options_.demo_export == "render" && !export_panel_.running()) {
+            (void)export_panel_.render(); // again when one ends: a render runs throughout
+        }
+    }
     sound_in_.tick(dirty, start);
     poll_recent();
     recent_.tick(start, juce::Time::currentTimeMillis());
@@ -1368,6 +1433,7 @@ void FrameComponent::update_blocks(std::uint32_t dirty, double now)
         master_tab_.setVisible(master && !layout_.bottom_content.empty());
         modulators_.setVisible(mods && !layout_.bottom_content.empty());
         chain_.setVisible(chain && !layout_.bottom_content.empty());
+        export_panel_.setVisible(chain && export_open_ && !layout_.bottom_content.empty()); // issue #160
         bottom_content_.setVisible(!recent && !clip && !fx && !master && !mods && !chain && !options_.fullscreen &&
                                    !layout_.bottom_content.empty());
         if (!clip) {
@@ -1462,6 +1528,7 @@ void FrameComponent::attach_inputs(platform::InputManager& inputs, juce::File ma
     modulators_.set_mapping(&inputs.mapper().mapping());
     scenes_.set_mapping(&inputs.mapper().mapping());
     chain_.set_mapping(&inputs.mapper().mapping()); // issue #149
+    export_panel_.set_mapping(&inputs.mapper().mapping()); // issue #160
     clip_bar_.set_mapping(&inputs.mapper().mapping());
     sound_in_.set_mapping(&inputs.mapper().mapping());
     recent_.set_mapping(&inputs.mapper().mapping());
@@ -1575,6 +1642,7 @@ void FrameComponent::detach_inputs()
     modulators_.set_mapping(nullptr);
     scenes_.set_mapping(nullptr);
     chain_.set_mapping(nullptr);
+    export_panel_.set_mapping(nullptr);
     clip_bar_.set_mapping(nullptr);
     sound_in_.set_mapping(nullptr);
     recent_.set_mapping(nullptr);
@@ -1612,6 +1680,7 @@ void FrameComponent::apply_mapping(engine::Mapping mapping, const juce::String& 
     modulators_.set_mapping(&inputs_->mapper().mapping());
     scenes_.set_mapping(&inputs_->mapper().mapping());
     chain_.set_mapping(&inputs_->mapper().mapping());
+    export_panel_.set_mapping(&inputs_->mapper().mapping());
     clip_bar_.set_mapping(&inputs_->mapper().mapping());
     sound_in_.set_mapping(&inputs_->mapper().mapping());
     recent_.set_mapping(&inputs_->mapper().mapping());
@@ -1689,6 +1758,30 @@ void FrameComponent::attach_sets(engine::Engine& engine, std::filesystem::path f
     top_bar_.set_set_name(juce::String(sets_->name()), sets_->dirty());
 }
 
+void FrameComponent::attach_export(std::filesystem::path settings_file)
+{
+    export_panel_.set_settings_file(std::move(settings_file));
+}
+
+void FrameComponent::set_export_open(bool open)
+{
+    if (open == export_open_) {
+        return;
+    }
+    export_open_ = open;
+    force_bottom_ = true; // update_blocks shows or hides it
+    update_blocks(~0u, now_ms());
+    if (open) {
+        export_panel_.toFront(false);
+        if (visuals_->strip_open()) {
+            visuals_->strip().toFront(false);
+        }
+        if (visuals_->picker_open()) {
+            visuals_->picker().toFront(false);
+        }
+    }
+}
+
 void FrameComponent::detach_sets(bool clean)
 {
     top_bar_.on_set_command = {};
@@ -1723,6 +1816,7 @@ void FrameComponent::set_opened(ui::TrackList row)
     clip_bar_.set_opened();
     scenes_.set_opened();
     chain_.set_opened(); // issue #147: no selection
+    export_panel_.set_opened(); // issue #160
     undo_focus_.reset();
     tracks_row_.set_row(std::move(row));
     update_blocks(~0u, now_ms());

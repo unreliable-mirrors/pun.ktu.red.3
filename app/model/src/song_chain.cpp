@@ -255,6 +255,8 @@ ChainLineLayout layout_chain_line(int width, int y, bool held) noexcept
     right = l.height.x - gap;
     l.loop = Rect{right - loop_w, y, loop_w, line_h};
     right = l.loop.x - gap;
+    l.export_ = Rect{right - export_w, y, export_w, line_h}; // EXPORT (issue #160)
+    right = l.export_.x - gap;
     l.step = Rect{right - step_w, y, step_w, line_h}; // + STEP / ▶ FROM SEL (issue #147)
     right = l.step.x - gap;
     if (held) {
@@ -496,6 +498,8 @@ std::string_view chain_action_name(ChainAction action) noexcept
     case ChainAction::next: return "chain_next";
     case ChainAction::previous: return "chain_previous";
     case ChainAction::play_from_sel: return "chain_play_from_sel";
+    case ChainAction::export_panel: return "chain_export";
+    case ChainAction::render: return "chain_render";
     }
     return {};
 }
@@ -531,6 +535,7 @@ std::vector<ChainLearnHit> chain_learn_hits(const ChainLayout& layout, bool edit
     if (editing) {
         add(l.step, ChainAction::play_from_sel);
     }
+    add(l.export_, ChainAction::export_panel); // issue #160 (RENDER is the panel's)
     add(l.loop, ChainAction::loop);
     return hits;
 }
@@ -564,6 +569,8 @@ ChainPerformed perform_chain_action(ViewModel& model, ChainAction action, bool p
         }
         ok = model.play_chain(*selected);
         break;
+    case ChainAction::export_panel:
+    case ChainAction::render: return ChainPerformed::app; // the app opens the panel, renders
     }
     return ok ? ChainPerformed::done : ChainPerformed::ignored;
 }

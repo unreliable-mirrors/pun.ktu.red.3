@@ -120,6 +120,14 @@ public:
     void set_mapping(const engine::Mapping* mapping);
     void set_keys(ui::KeysView keys);
     void post_message(const juce::String& text, ui::MessageKind kind);
+    // Issue #160: a message with a button at its right (EXPORTED ... with OPEN
+    // FOLDER), shown while that message is; a tap on it calls `on_action`.
+    void post_message(const juce::String& text, ui::MessageKind kind, const juce::String& action,
+                      std::function<void()> on_action);
+    // The button's word while its message shows (empty: none), its x range
+    // in the message tile (tests).
+    [[nodiscard]] juce::String message_action() const;
+    [[nodiscard]] juce::Range<int> message_action_button() const;
     // The set's name under the logo (UNTITLED, or the file's) and the unsaved dot.
     void set_set_name(const juce::String& name, bool dirty);
     [[nodiscard]] const juce::String& set_name() const noexcept { return set_name_; }
@@ -203,6 +211,9 @@ private:
     bool offer_shown_ = false;
     bool offer_can_recover_ = false;
     std::uint32_t offer_serial_ = 0; // the message slot's serial when the offer came
+    juce::String action_text_;              // issue #160: the message's button
+    std::function<void()> action_fn_;
+    std::uint32_t action_serial_ = 0;      // the message it belongs to
     std::array<std::unique_ptr<BarTile>, ui::bar_part_count> tiles_;
     std::unique_ptr<KeyCapture> capture_;
     std::unique_ptr<juce::LookAndFeel_V4> menu_look_;

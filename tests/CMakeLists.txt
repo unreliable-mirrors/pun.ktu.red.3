@@ -225,6 +225,8 @@ if(TARGET ui_model AND TARGET ui_controls)
         fast/controls_test.cpp
         fast/controls_ui_test.cpp
         fast/desktop_window_ui_test.cpp
+        fast/export_panel_test.cpp
+        fast/export_panel_ui_test.cpp
         fast/frame_layout_test.cpp
         fast/free_knob_test.cpp
         fast/free_knob_ui_test.cpp
@@ -285,7 +287,7 @@ if(TARGET ui_model AND TARGET ui_controls)
     pun_target_defaults(tests_app_fast)
     pun_precompile_juce_tests(tests_app_fast)
     catch_discover_tests(tests_app_fast
-        TEST_SPEC "~[desktop]"
+        TEST_SPEC "~[desktop]~[slow]"
         TEST_PREFIX "fast."
         PROPERTIES LABELS fast
         DISCOVERY_MODE PRE_TEST)
@@ -296,9 +298,16 @@ if(TARGET ui_model AND TARGET ui_controls)
     # Issue #156: across ctest runs (two worktrees at once) a named lock in
     # the test executable does the same (support/desktop_lock.cpp).
     catch_discover_tests(tests_app_fast
-        TEST_SPEC "[desktop]"
+        TEST_SPEC "[desktop]~[slow]"
         TEST_PREFIX "fast."
         PROPERTIES LABELS fast RESOURCE_LOCK desktop_focus
+        DISCOVERY_MODE PRE_TEST)
+    # Issue #160: cases tagged [slow] (timed: the live engine's deadline while
+    # an export runs) are in the slow suite, one test at a time.
+    catch_discover_tests(tests_app_fast
+        TEST_SPEC "[slow]"
+        TEST_PREFIX "slow."
+        PROPERTIES LABELS slow RUN_SERIAL TRUE
         DISCOVERY_MODE PRE_TEST)
 endif()
 

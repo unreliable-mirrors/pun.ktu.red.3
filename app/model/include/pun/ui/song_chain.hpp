@@ -55,6 +55,7 @@ inline constexpr int loop_w = 96;
 inline constexpr int resume_w = 128;
 inline constexpr int height_w = 44;
 inline constexpr int step_w = 136;     // + STEP / ▶ FROM SEL (issue #147)
+inline constexpr int export_w = 104;   // EXPORT (issue #160): opens the panel upward
 inline constexpr int now_min_w = 220;
 inline constexpr int now_max_w = 420;
 inline constexpr int map_min_w = 120;  // narrower: no map, NOW · NEXT takes it
@@ -137,7 +138,8 @@ struct ChainNowNext {
 struct ChainLineLayout {
     // resume empty unless HELD; map empty when narrow. step (issue #147): + STEP
     // at 64 and 220, ▶ FROM SEL at 400.
-    Rect play, now, map, time, loop, resume, height, step;
+    // export_ (issue #160): EXPORT, between the step slot and LOOP.
+    Rect play, now, map, time, loop, resume, height, step, export_;
 };
 [[nodiscard]] ChainLineLayout layout_chain_line(int width, int y, bool held) noexcept;
 
@@ -396,8 +398,11 @@ private:
 // their own), and ▶ FROM SEL (400 only) picks chain_play_from_sel. The map,
 // the tiles, + STEP and HEIGHT have no action and do nothing.
 
-enum class ChainAction : std::uint8_t { play, stop, resume, loop, next, previous, play_from_sel };
-inline constexpr std::size_t chain_action_count = 7;
+// Issue #160: export_panel (EXPORT: opens or closes the panel) and render
+// (the panel's RENDER: starts an export with the panel's choices), acted on
+// by the app (ChainPerformed::app).
+enum class ChainAction : std::uint8_t { play, stop, resume, loop, next, previous, play_from_sel, export_panel, render };
+inline constexpr std::size_t chain_action_count = 9;
 
 [[nodiscard]] std::string_view chain_action_name(ChainAction action) noexcept;
 [[nodiscard]] std::optional<ChainAction> parse_chain_action(std::string_view name) noexcept;
@@ -416,6 +421,7 @@ enum class ChainPerformed : std::uint8_t {
     ignored,      // a release, or the command was not taken
     empty,        // ▶ CHAIN on the empty chain
     no_selection, // ▶ FROM SEL without a selected step
+    app,          // EXPORT, RENDER (issue #160): the app acts on it
 };
 // What a learned control does, through the view model's commands (as the
 // part's tap would). `selected`: the selected step (▶ FROM SEL).

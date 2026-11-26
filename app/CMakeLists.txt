@@ -38,6 +38,10 @@ add_library(ui_controls STATIC
     src/ui/ControlGallery.h
     src/ui/CueOutputs.cpp
     src/ui/CueOutputs.h
+    src/ui/ExportJob.cpp
+    src/ui/ExportJob.h
+    src/ui/ExportPanel.cpp
+    src/ui/ExportPanel.h
     src/ui/FreeKnob.cpp
     src/ui/FreeKnob.h
     src/ui/TopBar.cpp

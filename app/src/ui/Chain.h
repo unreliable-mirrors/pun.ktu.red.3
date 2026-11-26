@@ -54,8 +54,8 @@ class ChainComponent;
 // One painted part of the line (and the edit strip's texts).
 class ChainPart final : public Control {
 public:
-    enum class Kind { play, now, map, time, loop, resume, height, step, hint, info, pick_label };
-    static constexpr std::size_t kinds = 11;
+    enum class Kind { play, now, map, time, loop, resume, height, step, hint, info, pick_label, export_ };
+    static constexpr std::size_t kinds = 12;
     ChainPart(ChainComponent& owner, Kind kind);
 
     void paint(juce::Graphics& g) override;
@@ -147,6 +147,13 @@ public:
     // Issue #147: a height asked for (+ STEP, a long press: 400; ▶ CHAIN: 64).
     std::function<void(ui::BottomHeight height)> on_set_height;
     std::function<void(const juce::String& text, ui::MessageKind kind)> post_message;
+    // Issue #160: EXPORT tapped (the frame opens or closes the panel), and a
+    // learned EXPORT or RENDER (ui::ChainPerformed::app).
+    std::function<void()> on_export;
+    std::function<void(ui::ChainAction action)> on_app_action;
+    // EXPORT's look: filled while the panel is open, the progress along its
+    // bottom while an export runs (0..1; repaints only on a change).
+    void set_export_look(bool open, bool running, float fill);
 
     void set_height(ui::BottomHeight height);
     // The undo focus shared with the scene grid (not owned; may be null).
@@ -267,6 +274,9 @@ private:
     int playhead_ = 0;
     int offset_ = 0;
     ui::ChainFollow follow_;
+    bool export_open_ = false; // issue #160
+    bool export_running_ = false;
+    float export_fill_ = 0.0f;
 };
 
 } // namespace pun::app

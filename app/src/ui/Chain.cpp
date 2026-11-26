@@ -484,6 +484,7 @@ void ChainComponent::apply_layout()
     place(part(Kind::resume), L.resume);
     place(part(Kind::height), L.height);
     place(part(Kind::step), L.step);
+    place(part(Kind::export_), L.export_); // issue #160
     place(*strip_, layout_.strip);
     layout_edit();
     hits_ = laid_learn_ ? ui::chain_learn_hits(layout_, editing()) : std::vector<ui::ChainLearnHit>{};
@@ -668,9 +669,29 @@ void ChainComponent::paintOverChildren(juce::Graphics& g)
     }
 }
 
+void ChainComponent::set_export_look(bool open, bool running, float fill)
+{
+    if (open == export_open_ && running == export_running_ && fill == export_fill_) {
+        return;
+    }
+    export_open_ = open;
+    export_running_ = running;
+    export_fill_ = running ? std::clamp(fill, 0.0f, 1.0f) : 0.0f;
+    juce::String k;
+    k << (export_open_ ? 1 : 0) << (export_running_ ? 1 : 0) << "|"
+      << static_cast<int>(export_fill_ * static_cast<float>(layout_.line.export_.w));
+    part(Kind::export_).set_look(k);
+}
+
 void ChainComponent::perform(ui::ChainAction action, bool pressed)
 {
     const auto r = ui::perform_chain_action(model_, action, pressed, selected());
+    if (r == ui::ChainPerformed::app) { // EXPORT, RENDER (issue #160)
+        if (on_app_action) {
+            on_app_action(action);
+        }
+        return;
+    }
     if (r == ui::ChainPerformed::no_selection) {
         message("NO STEP SELECTED", ui::MessageKind::failure);
     } else if (r == ui::ChainPerformed::done && action == ui::ChainAction::play && !head_.playing && isShowing()) {
@@ -749,6 +770,13 @@ void ChainComponent::refresh(bool force)
     part(Kind::loop).set_look(juce::String(head_.loop ? 1 : 0));
     part(Kind::resume).set_look(juce::String(head_.held ? 1 : 0));
     part(Kind::height).set_look(juce::String(static_cast<int>(height_)));
+    {
+        // EXPORT (issue #160): open, and the progress in whole pixels.
+        juce::String k;
+        k << (export_open_ ? 1 : 0) << (export_running_ ? 1 : 0) << "|"
+          << static_cast<int>(export_fill_ * static_cast<float>(layout_.line.export_.w));
+        part(Kind::export_).set_look(k);
+    }
     {
         // + STEP (64, 220), ▶ FROM SEL (400; unavailable without a selection).
         juce::String k;
@@ -1058,6 +1086,11 @@ void ChainComponent::part_tapped(const ChainPart& part, juce::Point<int> at)
             (void)model_.play_chain(*sel); // ▶ FROM SEL
         }
         break;
+    case Kind::export_:
+        if (on_export) {
+            on_export(); // the frame opens or closes the panel (issue #160)
+        }
+        break;
     case Kind::loop: (void)model_.set_chain_loop(!head_.loop); break;
     case Kind::resume: (void)model_.chain_resume(); break;
     case Kind::height:
@@ -1253,6 +1286,24 @@ void ChainComponent::paint_part(juce::Graphics& g, const ChainPart& part) const
         } else {
             text(g, "+ STEP", r, ink, 16.0f, juce::Justification::centred);
         }
+        break;
+    }
+    case Kind::export_: {
+        // EXPORT (issue #160): filled while the panel is open; while an
+        // export runs, its progress along the bottom.
+        const auto fg = export_open_ ? theme::background : green;
+        if (export_open_) {
+            g.setColour(green);
+            g.fillRect(r);
+        } else {
+            theme::draw_frame(g, r, green);
+        }
+        if (export_running_) {
+            g.setColour(export_open_ ? theme::background : theme::lavender);
+            g.fillRect(r.getX() + 3, r.getBottom() - 7,
+                       static_cast<int>(export_fill_ * static_cast<float>(r.getWidth() - 6)), 4);
+        }
+        text(g, "EXPORT", r.withTrimmedBottom(export_running_ ? 6 : 0), fg, 16.0f, juce::Justification::centred);
         break;
     }
     case Kind::hint: text(g, str(edit_look_.hint), r.reduced(6, 2), theme::dim(green).brighter(0.6f), 16.0f); break;

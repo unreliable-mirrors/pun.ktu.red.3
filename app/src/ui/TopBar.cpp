@@ -22,6 +22,8 @@ constexpr int done_zone = 56;            // the learn strip's DONE
 constexpr int forget_zone = 76;          // and FORGET
 constexpr int offer_zone = 104;          // the recovery offer's RECOVER and DISCARD (issue #142)
 constexpr int offer_zone_compact = 84;   //   below 1366
+constexpr int action_zone = 152;         // a message's button (OPEN FOLDER, issue #160)
+constexpr int action_zone_compact = 128; //   below 1366
 constexpr int set_menu_id = 10;          // the set menu's NEW, OPEN..., SAVE, SAVE AS... (issue #140)
 constexpr int recent_clear_id = 39;      // OPEN RECENT's CLEAR LIST (issue #141)
 constexpr int recent_menu_id = 40;       // and its entries, newest first
@@ -252,6 +254,32 @@ void TopBarComponent::post_message(const juce::String& text_in, ui::MessageKind 
     } else {
         refresh_looks(now_ms_);
     }
+}
+
+void TopBarComponent::post_message(const juce::String& text, ui::MessageKind kind, const juce::String& action,
+                                   std::function<void()> on_action)
+{
+    action_text_ = action.toUpperCase();
+    action_fn_ = std::move(on_action);
+    action_serial_ = message_.serial() + 1; // the serial the post below gives
+    post_message(text, kind);
+}
+
+juce::String TopBarComponent::message_action() const
+{
+    const bool shown = message_.shown() && message_.serial() == action_serial_ && action_text_.isNotEmpty() &&
+                       !learn_.on() && !offer_shown_;
+    return shown ? action_text_ : juce::String();
+}
+
+juce::Range<int> TopBarComponent::message_action_button() const
+{
+    if (message_action().isEmpty()) {
+        return {};
+    }
+    const int w = layout_[BarPart::message].w;
+    const int zone = layout_.width_class == ui::BarWidth::compact ? action_zone_compact : action_zone;
+    return {w - zone, w};
 }
 
 void TopBarComponent::show_offer(const juce::String& text, bool can_recover)
@@ -499,7 +527,7 @@ juce::String TopBarComponent::look_of(BarPart part, double now_ms) const
     case BarPart::click: k << b(s.click.on) << static_cast<int>(s.click.count_in_left); break;
     case BarPart::message:
         k << static_cast<int>(message_.serial()) << b(learn_.on()) << str(learn_.target()) << b(offer_shown_)
-          << b(offer_can_recover_) << offer_text_;
+          << b(offer_can_recover_) << offer_text_ << "|" << message_action();
         break;
     case BarPart::keys:
         for (const auto& c : keys_.chips) {
@@ -577,6 +605,13 @@ void TopBarComponent::part_pressed(BarPart part, float x)
                 message_.tap();
                 sync_layout(now_ms_);
             }
+        } else if (message_action().isNotEmpty() && message_action_button().contains(static_cast<int>(x))) {
+            // A message's button (issue #160: OPEN FOLDER); the message stays.
+            if (action_fn_) {
+                const auto fn = action_fn_; // it may post a message
+                fn();
+            }
+            refresh_looks(now_ms_);
         } else {
             message_.tap();
             apply_layout();
@@ -1183,6 +1218,14 @@ void TopBarComponent::paint_message(juce::Graphics& g, juce::Rectangle<int> r) c
     }
     const bool failure = message_.kind() == ui::MessageKind::failure;
     auto in = r.reduced(6, 0);
+    if (const auto action = message_action(); action.isNotEmpty()) {
+        // A message's button at the right (issue #160: OPEN FOLDER).
+        const auto zone = message_action_button();
+        const auto b = juce::Rectangle<int>(r.getX() + zone.getStart(), r.getY(), zone.getLength(), r.getHeight());
+        theme::draw_frame(g, b.reduced(2), theme::lavender);
+        text(g, action, b.reduced(6), theme::lavender, 15.0f, juce::Justification::centred);
+        in.setRight(b.getX() - 2);
+    }
     auto square = in.removeFromLeft(12);
     g.setColour(failure ? theme::alarm : theme::lavender);
     g.fillRect(square.withSizeKeepingCentre(10, 10));

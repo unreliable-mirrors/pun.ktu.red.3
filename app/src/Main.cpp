@@ -56,6 +56,10 @@
 //   --demo-chain=<s>     debug: a 40-step SONG CHAIN over the scenes demo, its position from the clock (playing,
 //                        held, cued, stopped, empty, loop, scrolled; issue #146; edit: step 6 selected, with
 //                        --bottom=400, issue #147)
+//   --demo-export=<s>    debug: the EXPORT panel open over the chain (open), or with an export running
+//                        throughout (render: started again when one ends); implies --demo-chain=playing
+//                        (issue #160)
+//   --export-folder=<p>  debug, tests: exports go to this folder instead of the set's exports folder
 //   --demo-visuals=<s>   debug: music in the view state, KEYS held and the VISUALS in a state (playing, idle,
 //                        in, out, calm, crt, block, mono, palette, strip, picker, nogif, slowed, frozen,
 //                        toobig, off; issue #89); the choice is not saved
@@ -495,6 +499,19 @@ public:
                 log("--demo-chain: unknown state \"" + args.getValueForOption("--demo-chain") + "\"");
             }
         }
+        if (args.containsOption("--demo-export")) { // issue #160
+            frame_options.demo_export = args.getValueForOption("--demo-export").toStdString();
+            if (frame_options.demo_export != "open" && frame_options.demo_export != "render") {
+                log("--demo-export: unknown state \"" + args.getValueForOption("--demo-export") + "\"");
+                frame_options.demo_export.clear();
+            } else if (!frame_options.demo_chain) {
+                frame_options.demo_chain = ui::parse_chain_demo("playing");
+            }
+        }
+        if (const auto folder = args.getValueForOption("--export-folder"); folder.isNotEmpty()) {
+            frame_options.export_folder = std::filesystem::path(
+                juce::File::getCurrentWorkingDirectory().getChildFile(folder).getFullPathName().toWideCharPointer());
+        }
         if (args.containsOption("--demo-midi-fx")) { // issue #84
             frame_options.demo_midi_fx = ui::parse_midi_fx_demo(args.getValueForOption("--demo-midi-fx").toStdString());
             if (!frame_options.demo_midi_fx) {
@@ -648,6 +665,9 @@ public:
         main_window_->content().attach_sets(*engine_, std::filesystem::path(sets_folder.getFullPathName().toWideCharPointer()),
                                             std::filesystem::path(recent_sets.getFullPathName().toWideCharPointer()),
                                             std::move(recovery));
+        // EXPORT (issue #160): the panel's choices next to the device settings.
+        main_window_->content().attach_export(std::filesystem::path(
+            settings_->file().getSiblingFile("export-settings.txt").getFullPathName().toWideCharPointer()));
         if (args.containsOption("--demo-change")) { // debug: the dot, no box (autosave, issue #142)
             juce::Timer::callAfterDelay(800, [this] {
                 if (view_model_ != nullptr) {

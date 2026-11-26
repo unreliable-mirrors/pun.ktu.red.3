@@ -50,8 +50,8 @@ TEST_CASE("song chain ui: play, the bar cells, jumps, LOOP, HELD / RESUME, scrol
     ChainComponent chain(model);
     chain.set_height(pun::ui::BottomHeight::normal);
     const auto area = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay()->userBounds.toNearestInt();
-    window.setBounds(area.getX(), area.getY(), 960, 220);
-    chain.setBounds(0, 0, 960, 220);
+    window.setBounds(area.getX(), area.getY(), 1096, 220);
+    chain.setBounds(0, 0, 1096, 220);
     window.addAndMakeVisible(chain);
     pun::test::show_on_desktop(window);
     auto* peer = window.getPeer();
@@ -508,7 +508,7 @@ TEST_CASE("song chain ui: MIDI learn picks a part, its tag shows, the learned co
     // picks it without playing.
     learn.start();
     frame();
-    REQUIRE(chain.learn_hits().size() == 6);
+    REQUIRE(chain.learn_hits().size() == 7); // with EXPORT (issue #160)
     CHECK(chain.part(ChainPart::Kind::resume).isVisible());
     click(hit(pun::ui::ChainAction::play));
     CHECK(learn.target() == "chain_play");
