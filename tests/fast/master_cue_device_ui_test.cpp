@@ -9,6 +9,7 @@
 #include "CueOutputs.h"
 #include "MasterTab.h"
 
+#include "support/desktop_window.hpp"
 #include "support/fake_audio_device.hpp"
 
 #include <pun/engine/engine.hpp>
@@ -69,8 +70,7 @@ TEST_CASE("master cue device ui: the picker opens another output device, a lost 
         pick_error = pun::app::pick_cue(adapter, choice);
         model.report_outputs(pun::app::cue_outputs_view(adapter));
     };
-    window.addToDesktop(0);
-    window.setVisible(true);
+    pun::test::show_on_desktop(window);
     auto* peer = window.getPeer();
     REQUIRE(peer != nullptr);
 

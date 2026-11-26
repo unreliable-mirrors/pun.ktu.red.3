@@ -7,6 +7,7 @@
 
 #include "Shape.h"
 
+#include "support/desktop_window.hpp"
 #include "support/pump_messages.hpp"
 
 #include <pun/engine/engine.hpp>
@@ -56,8 +57,7 @@ TEST_CASE("shape zoom ui: fit after a take, wheel about the pointer, double-clic
     shape.setSize(960, 220);
     window.setSize(960, 220);
     window.addAndMakeVisible(shape);
-    window.addToDesktop(0);
-    window.setVisible(true);
+    pun::test::show_on_desktop(window);
     auto* peer = window.getPeer();
     REQUIRE(peer != nullptr);
 

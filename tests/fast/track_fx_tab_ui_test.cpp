@@ -8,6 +8,7 @@
 
 #include "TrackFx.h"
 
+#include "support/desktop_window.hpp"
 #include "support/pump_messages.hpp"
 
 #include <pun/engine/engine.hpp>
@@ -43,8 +44,7 @@ TEST_CASE("track fx ui: slots, the strips, the channel end and learn drive the e
     int unfolds = 0;
     tab.on_height = [&] { ++heights; };
     tab.on_unfold = [&] { ++unfolds; };
-    window.addToDesktop(0);
-    window.setVisible(true);
+    pun::test::show_on_desktop(window);
     auto* peer = window.getPeer();
     REQUIRE(peer != nullptr);
 

@@ -7,6 +7,8 @@
 
 #include "SwitcherTiles.h"
 
+#include "support/desktop_window.hpp"
+
 #include <pun/ui/frame_layout.hpp>
 #include <pun/ui/switcher.hpp>
 #include <pun/ui/top_bar.hpp>
@@ -75,8 +77,7 @@ TEST_CASE("switcher tiles ui: a click latches a tab, a hold peeks, at 220 and 64
     window.setSize(layout.switcher.w, layout.switcher.h);
     tiles.setBounds(0, 0, layout.switcher.w, layout.switcher.h);
     window.addAndMakeVisible(tiles);
-    window.addToDesktop(0);
-    window.setVisible(true);
+    pun::test::show_on_desktop(window);
     auto* peer = window.getPeer();
     REQUIRE(peer != nullptr);
     CHECK_FALSE(tiles.getWantsKeyboardFocus());

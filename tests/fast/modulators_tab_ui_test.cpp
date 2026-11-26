@@ -7,6 +7,7 @@
 
 #include "Modulators.h"
 
+#include "support/desktop_window.hpp"
 #include "support/pump_messages.hpp"
 
 #include <pun/engine/engine.hpp>
@@ -44,8 +45,7 @@ TEST_CASE("modulators ui: tiles, ON, PAGE, HEIGHT and learn drive the engine thr
     int unfolds = 0;
     tab.on_height = [&] { ++heights; };
     tab.on_unfold = [&] { ++unfolds; };
-    window.addToDesktop(0);
-    window.setVisible(true);
+    pun::test::show_on_desktop(window);
     auto* peer = window.getPeer();
     REQUIRE(peer != nullptr);
 

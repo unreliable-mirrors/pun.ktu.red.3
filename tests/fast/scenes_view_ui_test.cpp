@@ -10,6 +10,7 @@
 
 #include "Scenes.h"
 
+#include "support/desktop_window.hpp"
 #include "support/pump_messages.hpp"
 
 #include <pun/engine/engine.hpp>
@@ -70,8 +71,7 @@ TEST_CASE("scenes ui: launches, stops, PUT, scrolling, the strips, keys and lear
     window.setBounds(area.getX(), area.getY(), 960, 220);
     grid.setBounds(0, 0, 960, 220);
     window.addAndMakeVisible(grid);
-    window.addToDesktop(0);
-    window.setVisible(true);
+    pun::test::show_on_desktop(window);
     auto* peer = window.getPeer();
     REQUIRE(peer != nullptr);
 
@@ -351,8 +351,7 @@ TEST_CASE("scenes ui: the SONG CHAIN's status lines and the CHAIN NEXT pin throu
     window.setBounds(area.getX(), area.getY(), 960, 220);
     grid.setBounds(0, 0, 960, 220);
     window.addAndMakeVisible(grid);
-    window.addToDesktop(0);
-    window.setVisible(true);
+    pun::test::show_on_desktop(window);
     auto* peer = window.getPeer();
     REQUIRE(peer != nullptr);
     const auto frame = [&] {

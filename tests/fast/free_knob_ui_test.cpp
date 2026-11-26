@@ -8,6 +8,7 @@
 #include "FreeKnob.h"
 #include "TrackFx.h"
 
+#include "support/desktop_window.hpp"
 #include "support/pump_messages.hpp"
 
 #include <pun/engine/engine.hpp>
@@ -52,8 +53,7 @@ TEST_CASE("free knob ui: a clicked TRACK FX tile follows unlearned CCs; a learne
         }
     };
     knob.paused = [&] { return learn.on(); };
-    window.addToDesktop(0);
-    window.setVisible(true);
+    pun::test::show_on_desktop(window);
     auto* peer = window.getPeer();
     REQUIRE(peer != nullptr);
 

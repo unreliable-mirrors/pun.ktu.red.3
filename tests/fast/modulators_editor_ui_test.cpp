@@ -7,6 +7,7 @@
 
 #include "Modulators.h"
 
+#include "support/desktop_window.hpp"
 #include "support/pump_messages.hpp"
 
 #include <pun/engine/engine.hpp>
@@ -48,8 +49,7 @@ TEST_CASE("modulator editor ui: an LFO's shape and rate, a type change and CLEAR
     window.setBounds(area.getX(), area.getY(), 1096, 220);
     tab.setBounds(0, 0, 1096, 220);
     window.addAndMakeVisible(tab);
-    window.addToDesktop(0);
-    window.setVisible(true);
+    pun::test::show_on_desktop(window);
     auto* peer = window.getPeer();
     REQUIRE(peer != nullptr);
 
@@ -186,8 +186,7 @@ TEST_CASE("modulator editor ui: ENV and NOTE controls through a real window; no 
     window.setBounds(area.getX(), area.getY(), 1096, 220);
     tab.setBounds(0, 0, 1096, 220);
     window.addAndMakeVisible(tab);
-    window.addToDesktop(0);
-    window.setVisible(true);
+    pun::test::show_on_desktop(window);
     auto* peer = window.getPeer();
     REQUIRE(peer != nullptr);
 
@@ -279,8 +278,7 @@ TEST_CASE("modulator editor ui: STEP's tap grid tapped and dragged through a rea
     window.setBounds(area.getX(), area.getY(), 1096, 220);
     tab.setBounds(0, 0, 1096, 220);
     window.addAndMakeVisible(tab);
-    window.addToDesktop(0);
-    window.setVisible(true);
+    pun::test::show_on_desktop(window);
     auto* peer = window.getPeer();
     REQUIRE(peer != nullptr);
     std::string touched;

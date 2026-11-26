@@ -13,6 +13,7 @@
 #include "Modulators.h"
 #include "TrackFx.h"
 
+#include "support/desktop_window.hpp"
 #include "support/pump_messages.hpp"
 
 #include <pun/engine/effect.hpp>
@@ -240,8 +241,7 @@ TEST_CASE("assign mode ui: a tap and drags on TRACK FX in a 220 px window write 
     tab.setBounds(0, 0, 1096, 220);
     window.addAndMakeVisible(tab);
     AssignOverlay overlay(model, window);
-    window.addToDesktop(0);
-    window.setVisible(true);
+    pun::test::show_on_desktop(window);
     auto* peer = window.getPeer();
     REQUIRE(peer != nullptr);
 
@@ -525,8 +525,7 @@ TEST_CASE("assign mode ui: a long press on ASN in a 220 px window is one-shot", 
     overlay.pass_through = [&] { return mods.assign_pass_rects(); };
     mods.on_asn = [&](std::size_t m) { overlay.latch(m); };
     mods.on_asn_hold = [&](std::size_t m) { overlay.latch_one_shot(m); };
-    window.addToDesktop(0);
-    window.setVisible(true);
+    pun::test::show_on_desktop(window);
     auto* peer = window.getPeer();
     REQUIRE(peer != nullptr);
 

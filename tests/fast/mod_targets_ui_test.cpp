@@ -8,6 +8,7 @@
 #include "Modulators.h"
 #include "Theme.h"
 
+#include "support/desktop_window.hpp"
 #include "support/pump_messages.hpp"
 
 #include <pun/engine/engine.hpp>
@@ -229,8 +230,7 @@ TEST_CASE("mod targets ui: at 1280 x 220 the toggle, a depth drag and the bin th
     window.setBounds(area.getX(), area.getY(), 1096, 220);
     tab.setBounds(0, 0, 1096, 220);
     window.addAndMakeVisible(tab);
-    window.addToDesktop(0);
-    window.setVisible(true);
+    pun::test::show_on_desktop(window);
     auto* peer = window.getPeer();
     REQUIRE(peer != nullptr);
 

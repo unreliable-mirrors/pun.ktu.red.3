@@ -9,6 +9,7 @@
 #include "Controls.h"
 #include "Theme.h"
 
+#include "support/desktop_window.hpp"
 #include "support/pump_messages.hpp"
 
 #include <pun/engine/input_mapping.hpp>
@@ -196,8 +197,7 @@ TEST_CASE("controls: clicking, dragging or touching a control leaves keyboard fo
 
     // The gallery in a real window, holding keyboard focus like the frame.
     ControlGallery gallery;
-    gallery.addToDesktop(0);
-    gallery.setVisible(true);
+    pun::test::show_on_desktop(gallery);
     auto* peer = gallery.getPeer();
     REQUIRE(peer != nullptr);
 

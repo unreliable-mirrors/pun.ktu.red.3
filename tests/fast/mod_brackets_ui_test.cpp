@@ -15,6 +15,8 @@
 #include "Theme.h"
 #include "TrackFx.h"
 
+#include "support/desktop_window.hpp"
+
 #include <pun/engine/effect.hpp>
 #include <pun/engine/engine.hpp>
 #include <pun/ui/mod_brackets.hpp>
@@ -213,8 +215,7 @@ TEST_CASE("mod brackets ui: a bracket appears on TRACK FX's Drive in a 220 px wi
     tab.setBounds(0, 0, 1096, 220);
     window.addAndMakeVisible(tab);
     ModBracketsDriver driver(model, window);
-    window.addToDesktop(0);
-    window.setVisible(true);
+    pun::test::show_on_desktop(window);
     REQUIRE(window.getPeer() != nullptr);
 
     double now = 0.0;

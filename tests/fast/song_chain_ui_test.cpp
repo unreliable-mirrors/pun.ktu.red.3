@@ -9,6 +9,7 @@
 
 #include "Chain.h"
 
+#include "support/desktop_window.hpp"
 #include "support/pump_messages.hpp"
 
 #include <pun/engine/engine.hpp>
@@ -52,8 +53,7 @@ TEST_CASE("song chain ui: play, the bar cells, jumps, LOOP, HELD / RESUME, scrol
     window.setBounds(area.getX(), area.getY(), 960, 220);
     chain.setBounds(0, 0, 960, 220);
     window.addAndMakeVisible(chain);
-    window.addToDesktop(0);
-    window.setVisible(true);
+    pun::test::show_on_desktop(window);
     auto* peer = window.getPeer();
     REQUIRE(peer != nullptr);
 
@@ -237,8 +237,7 @@ TEST_CASE("song chain ui at 400: select, the edit strip, the picker, FROM SEL, t
     window.setBounds(area.getX(), area.getY(), 960, 220);
     chain.setBounds(0, 0, 960, 400);
     window.addAndMakeVisible(chain);
-    window.addToDesktop(0);
-    window.setVisible(true);
+    pun::test::show_on_desktop(window);
     auto* peer = window.getPeer();
     REQUIRE(peer != nullptr);
 
@@ -465,8 +464,7 @@ TEST_CASE("song chain ui: MIDI learn picks a part, its tag shows, the learned co
     window.setBounds(area.getX(), area.getY(), 1280, 220);
     chain.setBounds(0, 0, 1280, 220);
     window.addAndMakeVisible(chain);
-    window.addToDesktop(0);
-    window.setVisible(true);
+    pun::test::show_on_desktop(window);
     auto* peer = window.getPeer();
     REQUIRE(peer != nullptr);
 

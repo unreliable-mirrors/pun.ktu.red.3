@@ -8,6 +8,7 @@
 
 #include "MasterTab.h"
 
+#include "support/desktop_window.hpp"
 #include "support/pump_messages.hpp"
 
 #include <pun/engine/engine.hpp>
@@ -53,8 +54,7 @@ TEST_CASE("master ui: heads, knobs, the picker, CUE, PANIC and learn drive the e
     tab.on_height = [&] { ++heights; };
     tab.on_unfold = [&] { ++unfolds; };
     tab.on_pick_cue = [&](const pun::ui::OutputChoice& choice) { picked = choice.pair; };
-    window.addToDesktop(0);
-    window.setVisible(true);
+    pun::test::show_on_desktop(window);
     auto* peer = window.getPeer();
     REQUIRE(peer != nullptr);
 

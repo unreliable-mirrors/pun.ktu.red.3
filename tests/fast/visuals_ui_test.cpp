@@ -7,6 +7,7 @@
 
 #include "Visuals.h"
 
+#include "support/desktop_window.hpp"
 #include "support/pump_messages.hpp"
 #include "support/temp_path.hpp"
 
@@ -37,14 +38,12 @@ TEST_CASE("visuals ui: the VIS strip and the picker through a real window; GIF 0
     juce::Component window;
     const auto area = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay()->userBounds.toNearestInt();
     window.setBounds(area.getX(), area.getY() + area.getHeight() / 2 - 110, 1280, 220);
-    window.setAlwaysOnTop(true); // nothing else on the desktop covers the points clicked
     window.addAndMakeVisible(visuals.left());
     window.addAndMakeVisible(visuals.right());
     window.addChildComponent(visuals.strip());
     window.addChildComponent(visuals.picker());
     visuals.set_layout({0, 48, 160, 172}, {1120, 48, 160, 172}, false, window.getLocalBounds(), 1190);
-    window.addToDesktop(0);
-    window.setVisible(true);
+    pun::test::show_on_desktop(window);
     auto* peer = window.getPeer();
     REQUIRE(peer != nullptr);
 

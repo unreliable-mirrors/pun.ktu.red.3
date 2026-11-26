@@ -7,6 +7,7 @@
 #include "Shape.h"
 #include "Theme.h"
 
+#include "support/desktop_window.hpp"
 #include "support/pump_messages.hpp"
 
 #include <pun/engine/engine.hpp>
@@ -54,8 +55,7 @@ TEST_CASE("shape ui: the wave, 40% outside S..E, dragging S / E / A moves the en
     shape.setSize(960, 372);
     window.setSize(960, 372);
     window.addAndMakeVisible(shape);
-    window.addToDesktop(0);
-    window.setVisible(true);
+    pun::test::show_on_desktop(window);
     auto* peer = window.getPeer();
     REQUIRE(peer != nullptr);
     CHECK_FALSE(shape.getWantsKeyboardFocus());
@@ -205,8 +205,7 @@ TEST_CASE("shape ui: the controls drive the engine through a real window; MIDI l
     shape.setSize(1440, 652);
     window.setSize(1440, 652);
     window.addAndMakeVisible(shape);
-    window.addToDesktop(0);
-    window.setVisible(true);
+    pun::test::show_on_desktop(window);
     auto* peer = window.getPeer();
     REQUIRE(peer != nullptr);
 
@@ -320,8 +319,7 @@ TEST_CASE("shape ui: REC A, KEEP A and LOAD A drive the take into A through a re
     controls.setSize(1440, 220);
     window.setSize(1440, 220);
     window.addAndMakeVisible(controls);
-    window.addToDesktop(0);
-    window.setVisible(true);
+    pun::test::show_on_desktop(window);
     auto* peer = window.getPeer();
     REQUIRE(peer != nullptr);
     std::vector<pun::engine::SoundSlot> loads;
@@ -433,8 +431,7 @@ TEST_CASE("shape ui: holding S, E or a loop marker auditions its region through 
     shape.setSize(960, 220);
     window.setSize(960, 220);
     window.addAndMakeVisible(shape);
-    window.addToDesktop(0);
-    window.setVisible(true);
+    pun::test::show_on_desktop(window);
     auto* peer = window.getPeer();
     REQUIRE(peer != nullptr);
 
@@ -601,8 +598,7 @@ TEST_CASE("shape ui: the AMP | FILTER switch shows and edits the filter's envelo
     controls.setSize(1440, h);
     window.setSize(1440, h);
     window.addAndMakeVisible(controls);
-    window.addToDesktop(0);
-    window.setVisible(true);
+    pun::test::show_on_desktop(window);
     auto* peer = window.getPeer();
     REQUIRE(peer != nullptr);
     int edits = 0;

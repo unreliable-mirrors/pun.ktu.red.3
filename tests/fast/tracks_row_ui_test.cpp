@@ -8,6 +8,7 @@
 
 #include "TracksRow.h"
 
+#include "support/desktop_window.hpp"
 #include "support/pump_messages.hpp"
 
 #include <pun/engine/engine.hpp>
@@ -66,8 +67,7 @@ TEST_CASE("tracks row: taps select the engine's track, + ADD, MUTE MODE, the edi
     Host host(model);
     window.setSize(host.getWidth(), host.getHeight());
     window.addAndMakeVisible(host);
-    window.addToDesktop(0);
-    window.setVisible(true);
+    pun::test::show_on_desktop(window);
     auto* peer = window.getPeer();
     REQUIRE(peer != nullptr);
     auto& row = host.row;

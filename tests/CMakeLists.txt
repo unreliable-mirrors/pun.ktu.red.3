@@ -221,6 +221,7 @@ if(TARGET ui_model AND TARGET ui_controls)
         fast/clip_bar_ui_test.cpp
         fast/controls_test.cpp
         fast/controls_ui_test.cpp
+        fast/desktop_window_ui_test.cpp
         fast/frame_layout_test.cpp
         fast/free_knob_test.cpp
         fast/free_knob_ui_test.cpp
@@ -272,6 +273,7 @@ if(TARGET ui_model AND TARGET ui_controls)
         fast/window_placement_test.cpp
         fast/window_placement_ui_test.cpp
         support/desktop_lock.cpp
+        support/desktop_window.cpp
         support/pump_messages.cpp)
     target_link_libraries(tests_app_fast PRIVATE ui_model ui_controls platform engine_alloc_hook Catch2::Catch2WithMain)
     target_include_directories(tests_app_fast PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")

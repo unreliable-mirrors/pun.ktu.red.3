@@ -7,6 +7,7 @@
 
 #include "MidiFxRow.h"
 
+#include "support/desktop_window.hpp"
 #include "support/pump_messages.hpp"
 
 #include <pun/engine/engine.hpp>
@@ -40,8 +41,7 @@ TEST_CASE("midi fx row ui: add, edit, the detail and learn drive the engine thro
     window.addAndMakeVisible(row.detail());
     int detail_changes = 0;
     row.on_detail_changed = [&] { ++detail_changes; };
-    window.addToDesktop(0);
-    window.setVisible(true);
+    pun::test::show_on_desktop(window);
     auto* peer = window.getPeer();
     REQUIRE(peer != nullptr);
 

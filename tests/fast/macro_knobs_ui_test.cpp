@@ -15,6 +15,8 @@
 #include "Modulators.h"
 #include "Theme.h"
 
+#include "support/desktop_window.hpp"
+
 #include <pun/engine/engine.hpp>
 #include <pun/engine/input_mapping.hpp>
 #include <pun/ui/macro_knobs.hpp>
@@ -258,8 +260,7 @@ TEST_CASE("macro knobs ui: the PICKUP marker and the Knob choice in a 220 px win
         mapping = u::with_macro_jump(mapping, m, jump);
         tab.set_mapping(&mapping);
     };
-    window.addToDesktop(0);
-    window.setVisible(true);
+    pun::test::show_on_desktop(window);
     auto* peer = window.getPeer();
     REQUIRE(peer != nullptr);
 
