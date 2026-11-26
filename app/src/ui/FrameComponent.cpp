@@ -1215,7 +1215,9 @@ void FrameComponent::tick()
         }
         std::vector<VisualsController::Lane> lanes;
         const auto& list = tracks_row_.track_list();
-        const std::size_t count = options_.demo_visuals ? std::max<std::size_t>(6, list.count()) : list.count();
+        const std::size_t count =
+            options_.demo_visuals ? std::max(static_cast<std::size_t>(options_.demo_visuals->tracks), list.count())
+                                  : list.count();
         for (std::size_t pos = 0; pos < count && pos < ui::max_tracks; ++pos) {
             VisualsController::Lane l;
             if (pos < list.count()) {

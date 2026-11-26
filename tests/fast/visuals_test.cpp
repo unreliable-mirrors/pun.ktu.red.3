@@ -116,18 +116,20 @@ TEST_CASE("visuals: the hash and the dither are exact whole-number maths", "[vis
     CHECK(levels.size() == 16);
 }
 
-TEST_CASE("visuals: the 1 px mask: bars fill from the bottom, the grid dims every other pixel", "[visuals]")
+TEST_CASE("visuals: the 1 px mask: layers fill from the bottom, the grid dims every other pixel", "[visuals]")
 {
     v::Mask m;
-    m.lanes = 2;
+    m.layers = 2;
     m.level = {};
     m.level[0] = 1.0f;
-    // Lane 0 (x < 50) full: lit from the bottom (at least 60% up, the 1 px
-    // jitter), on the grid at 1, off it at 0.4.
+    // Layer 0 full: lit from the bottom (at least 60% up, the 1 px jitter)
+    // across the whole width, on the grid at 1, off it at 0.4.
     CHECK(v::mask_value(m, 10, 99, 100, 100, 10, 100) == 1.0f);
     CHECK(v::mask_value(m, 11, 99, 100, 100, 11, 100) == Approx(v::grid_dim));
     CHECK(v::mask_value(m, 10, 40, 100, 100, 10, 40) == 1.0f);
-    // Lane 1 empty: dark.
+    CHECK(v::mask_value(m, 90, 40, 100, 100, 90, 40) == 1.0f);
+    // Nothing: dark.
+    m.level[0] = 0.0f;
     CHECK(v::mask_value(m, 60, 99, 100, 100, 60, 100) == 0.0f);
     // A half fill: the top stays dark, the bottom lights (the 1 px jitter
     // keeps the fill between 60% and 100% of the level).
@@ -136,12 +138,12 @@ TEST_CASE("visuals: the 1 px mask: bars fill from the bottom, the grid dims ever
     CHECK(v::mask_value(m, 60, 99, 100, 100, 60, 100) == 1.0f);
     int lit_top = 0;
     int lit_bottom = 0;
-    for (int x = 50; x < 100; ++x) {
+    for (int x = 0; x < 100; ++x) {
         lit_top += v::mask_value(m, x, 49, 100, 100, x, 50) > 0.0f ? 1 : 0;
         lit_bottom += v::mask_value(m, x, 71, 100, 100, x, 72) > 0.0f ? 1 : 0;
     }
     CHECK(lit_top == 0);
-    CHECK(lit_bottom == 50);
+    CHECK(lit_bottom == 100);
     // Neighbouring columns fill to different heights: 1 px bars, not blocks.
     std::set<int> heights;
     for (int x = 50; x < 60; ++x) {
@@ -155,7 +157,7 @@ TEST_CASE("visuals: the 1 px mask: bars fill from the bottom, the grid dims ever
 
     // A note band, the step line, the sparks and the idle rest.
     v::Mask n;
-    n.lanes = 1;
+    n.layers = 1;
     n.bands = 1;
     n.band_y[0] = 0.5f;
     CHECK(v::mask_value(n, 5, 50, 100, 100, 6, 50) == 1.0f);
@@ -177,11 +179,15 @@ TEST_CASE("visuals: the 1 px mask: bars fill from the bottom, the grid dims ever
     CHECK(sparks < 1600);
 
     // The estimate NO STROBE works from.
+    // Overlapping layers light the highest one's share, not their sum.
     v::Mask full;
-    full.lanes = 4;
+    full.layers = 4;
     full.level.fill(1.0f);
     CHECK(v::lit_fraction(full, 100) == Approx(0.8f));
     CHECK(v::lit_fraction(v::scaled(full, 0.5f), 100) == Approx(0.4f));
+    full.level = {};
+    full.level[2] = 0.5f;
+    CHECK(v::lit_fraction(full, 100) == Approx(0.4f));
     CHECK(v::lit_fraction(v::Mask{}, 100) == 0.0f);
 }
 
@@ -245,18 +251,34 @@ TEST_CASE("visuals: the side columns anchor the picture outward", "[visuals]")
 
 TEST_CASE("visuals: colours by source, never red; CPU render", "[visuals]")
 {
-    CHECK(v::lane_rgb(v::ColourSource::mono, 3) == v::green_rgb);
-    CHECK(v::lane_rgb(v::ColourSource::palette, 3) == v::lavender_rgb);
-    CHECK(v::lane_rgb(v::ColourSource::track, 1) == 0xff8a00u);
-    CHECK(v::lane_rgb(v::ColourSource::track, 9) == 0xff8a00u);
-    for (const auto c : v::track_rgb) {
+    CHECK(v::layer_rgb(v::ColourSource::mono, 3, 5) == v::green_rgb);
+    CHECK(v::layer_rgb(v::ColourSource::palette, 3, 0) == v::lavender_rgb);
+    CHECK(v::layer_rgb(v::ColourSource::track, 1, 0) == 0xff8a00u);
+    CHECK(v::layer_rgb(v::ColourSource::track, 9, 0) == 0xff8a00u);
+    CHECK(v::accent_rgb(v::ColourSource::mono) == v::green_rgb);
+    CHECK(v::accent_rgb(v::ColourSource::track) == v::lavender_rgb);
+    // PALETTE: lavender shades by track order, all different.
+    std::set<std::uint32_t> shades;
+    for (int i = 0; i < 8; ++i) {
+        shades.insert(v::layer_rgb(v::ColourSource::palette, 0, i));
+    }
+    CHECK(shades.size() == 8);
+    CHECK(v::layer_rgb(v::ColourSource::palette, 0, 9) == v::layer_rgb(v::ColourSource::palette, 0, 1));
+    const auto not_red = [](std::uint32_t c) {
         const int r = static_cast<int>(c >> 16);
         const int g = static_cast<int>((c >> 8) & 0xFF);
         const int b = static_cast<int>(c & 0xFF);
-        CHECK_FALSE((r > 200 && g < 60 && b < 60)); // no saturated red
+        return !(r > 200 && g < 60 && b < 60); // no saturated red
+    };
+    for (const auto c : v::track_rgb) {
+        CHECK(not_red(c));
+    }
+    for (const auto c : v::palette_rgb) {
+        CHECK(not_red(c));
+        CHECK((c & 0xFF) >= ((c >> 16) & 0xFF)); // lavender: blue at least as strong as red
     }
 
-    // Two lanes: TRACK colours; an unlit lane is the background.
+    // One layer in its TRACK colour across the width; nothing lit is the background.
     pun::ui::gif::Frames f;
     f.width = 2;
     f.height = 2;
@@ -265,17 +287,21 @@ TEST_CASE("visuals: colours by source, never red; CPU render", "[visuals]")
     a.area = {0, 0, 4, 4};
     a.image = a.area;
     a.look = v::Look::block;
-    a.mask.lanes = 2;
+    a.mask.layers = 2;
     a.mask.level[0] = 1.0f;
     a.mask.colour[0] = 1; // orange
     a.brightness = 1.0f;
     std::vector<std::uint32_t> px(16, 0);
     v::render(&f, 0, 0, a, px.data(), 4);
     CHECK(px[13] == 0xFFff8a00u);              // (1, 3): the bottom row, on the grid, full
-    CHECK(px[15] == (0xFF000000u | v::background_rgb)); // lane 1 unlit
+    CHECK(px[15] == 0xFFff8a00u);              // (3, 3): the layer spans the width
     CHECK(px[12] != px[13]);                   // (0, 3): off the grid, 40%
     CHECK(px[12] != (0xFF000000u | v::background_rgb));
+    a.mask.level[0] = 0.0f;
+    v::render(&f, 0, 0, a, px.data(), 4);
+    CHECK(px[13] == (0xFF000000u | v::background_rgb));
     // No GIF: dark.
+    a.mask.level[0] = 1.0f;
     v::render(nullptr, 0, 0, a, px.data(), 4);
     CHECK(px[13] == (0xFF000000u | v::background_rgb));
 }
@@ -365,13 +391,14 @@ TEST_CASE("visuals: the GPU budget steps 60 > 30 > 15 > frozen on late frames an
     CHECK(n30 <= 32);
 }
 
-TEST_CASE("visuals: the feed lights the left from the input and the right from the output", "[visuals]")
+TEST_CASE("visuals: the feed lights the left from each track's left channel and the right from its right",
+          "[visuals]")
 {
     pun::ui::ViewState s;
     s.track_count = 2;
     s.selected = 0;
-    s.tracks[1].out_peak = {1.0f, 1.0f};       // 0 dB out
-    s.tracks[1].source_peak = {0.0f, 0.0f};
+    s.tracks[0].source_peak = {1.0f, 1.0f};    // a live input at 0 dB: no longer drives the visuals
+    s.tracks[1].out_peak = {0.25f, 1.0f};      // out: -12 dB left, 0 dB right
     const std::array<std::size_t, 2> lanes{0, 1};
     const std::array<std::uint8_t, 2> colours{0, 1};
     std::vector<pun::ui::KeyChip> keys{{60, true}, {64, true}};
@@ -384,29 +411,29 @@ TEST_CASE("visuals: the feed lights the left from the input and the right from t
     in.velocity = 127;
     in.now_ms = 1000.0;
     feed.update(in);
-    CHECK(feed.in().lanes == 2);
-    CHECK(feed.in().level[0] == Approx(1.0f)); // the keys play the selected track
-    CHECK(feed.in().level[1] == 0.0f);
-    CHECK(feed.in().bands == 2);
-    CHECK(feed.in().band_y[0] == Approx(v::note_y(60)));
-    CHECK(feed.out().level[1] == Approx(1.0f));
-    CHECK(feed.out().level[0] == 0.0f);
-    CHECK(feed.out().colour[1] == 1);
-    CHECK(feed.in().rest == 0.0f);
+    CHECK(feed.left().layers == 2);
+    CHECK(feed.left().level[0] == 0.0f);       // the input and the keys light no layer
+    CHECK(feed.left().level[1] == Approx(v::level_fill(0.25f)));
+    CHECK(feed.left().bands == 2);             // the keys held: the left's note bands
+    CHECK(feed.left().band_y[0] == Approx(v::note_y(60)));
+    CHECK(feed.right().level[1] == Approx(1.0f));
+    CHECK(feed.right().level[0] == 0.0f);
+    CHECK(feed.right().colour[1] == 1);
+    CHECK(feed.left().colour[1] == 1);
+    CHECK(feed.left().rest == 0.0f);
 
-    // The keys let go: the level falls in 1/16 steps (125 ms at 120 BPM).
+    // Silence: the GIF rests faintly on both sides.
     keys.clear();
     in.keys = keys;
+    s.tracks[1].out_peak = {0.0f, 0.0f};
     in.now_ms = 2000.0;
     feed.update(in);
-    CHECK(feed.in().level[0] == Approx(1.0f));
-    in.now_ms = 2130.0;
+    in.now_ms = 2510.0; // the keys' fall (four 1/16 steps) is over
     feed.update(in);
-    CHECK(feed.in().level[0] == Approx(0.75f));
-    in.now_ms = 2510.0;
-    feed.update(in);
-    CHECK(feed.in().level[0] == 0.0f);
-    CHECK(feed.in().rest > 0.0f); // nothing in: the GIF rests faintly
+    CHECK(feed.left().level[1] == 0.0f);
+    CHECK(feed.left().rest > 0.0f);
+    CHECK(feed.right().rest > 0.0f);
+    s.tracks[1].out_peak = {1.0f, 1.0f};
 
     // Beats light sparks that fall in 1/16 steps; the step line follows the 1/16.
     s.transport.playing = true;
@@ -420,24 +447,25 @@ TEST_CASE("visuals: the feed lights the left from the input and the right from t
     s.transport.song_beats = 1.0;
     in.now_ms = 3500.0;
     feed.update(in);
-    CHECK(feed.out().spark == Approx(0.12f));
-    CHECK(feed.out().step_y == Approx(4.5f / 16.0f));
+    CHECK(feed.right().spark == Approx(0.12f));
+    CHECK(feed.right().step_y == Approx(4.5f / 16.0f));
+    CHECK(feed.left().spark == Approx(0.12f)); // both sides show the output: both spark
     in.now_ms = 3630.0;
     feed.update(in);
-    CHECK(feed.out().spark == Approx(0.09f));
+    CHECK(feed.right().spark == Approx(0.09f));
     in.now_ms = 4100.0;
     feed.update(in);
-    CHECK(feed.out().spark == 0.0f);
+    CHECK(feed.right().spark == 0.0f);
 
     // CALM: the masks hold until the bar line.
     s.tracks[1].out_peak = {0.0f, 0.0f};
     in.calm = true;
     in.now_ms = 4200.0;
     feed.update(in);
-    CHECK(feed.out().level[1] == Approx(1.0f));
+    CHECK(feed.right().level[1] == Approx(1.0f));
     s.transport.bar = 1;
     feed.update(in);
-    CHECK(feed.out().level[1] == 0.0f);
+    CHECK(feed.right().level[1] == 0.0f);
 
     CHECK(v::level_fill(1.0f) == 1.0f);
     CHECK(v::level_fill(0.0f) == 0.0f);
@@ -597,7 +625,7 @@ TEST_CASE("visuals: the control: GIF and LOOK land on the bar while playing; CAL
 
 TEST_CASE("visuals: the demo states", "[visuals]")
 {
-    for (const char* name : {"idle", "playing", "in", "out", "calm", "crt", "block", "mono", "palette", "strip",
+    for (const char* name : {"idle", "playing", "sixteen", "in", "out", "calm", "crt", "block", "mono", "palette", "strip",
                              "picker", "nogif", "slowed", "frozen", "toobig", "off"}) {
         CHECK(v::parse_demo(name));
     }
@@ -613,4 +641,291 @@ TEST_CASE("visuals: the demo states", "[visuals]")
     CHECK(s.playheads.count == 3);
     CHECK(v::demo_keys(d, 0.0).chips.size() == 3);
     CHECK(v::demo_keys(*v::parse_demo("out"), 0.0).chips.empty());
+    pun::ui::ViewState s16;
+    v::demo_state(s16, *v::parse_demo("sixteen"), 2600.0);
+    CHECK(s16.track_count == 16);
+    CHECK(s16.tracks[15].out_peak[0] > 0.0f);
+    CHECK(s.tracks[1].out_peak[1] == 0.0f); // track 2 hard left
+    CHECK(s.tracks[2].out_peak[0] == 0.0f); // track 3 hard right
+}
+
+// ---------------------------------------------------------------------------
+// ADR 0201: the left and right channels, colour layers across the width
+
+namespace {
+
+// A white GIF, so the mask and the colours alone set the pixels.
+pun::ui::gif::Frames white_gif()
+{
+    pun::ui::gif::Frames f;
+    f.width = 4;
+    f.height = 4;
+    f.frames = {std::vector<std::uint8_t>(16, 255)};
+    return f;
+}
+
+std::vector<std::uint32_t> render_area(const pun::ui::gif::Frames& f, const v::Area& a)
+{
+    std::vector<std::uint32_t> px(static_cast<std::size_t>(a.area.w) * static_cast<std::size_t>(a.area.h));
+    v::render(&f, 0, 0, a, px.data(), a.area.w);
+    return px;
+}
+
+int channel(std::uint32_t c, int shift)
+{
+    return static_cast<int>((c >> shift) & 0xFFu);
+}
+
+bool has_layer(std::uint32_t bits, int layer)
+{
+    return ((bits >> layer) & 1u) != 0u;
+}
+
+} // namespace
+
+TEST_CASE("visuals: a hard-panned track lights one side only", "[visuals]")
+{
+    pun::ui::ViewState s;
+    s.track_count = 2;
+    s.tracks[0].out_peak = {0.0f, 1.0f}; // panned hard right
+    const std::array<std::size_t, 2> lanes{0, 1};
+    const std::array<std::uint8_t, 2> colours{1, 2};
+    v::Feed feed;
+    v::FeedInput in;
+    in.state = &s;
+    in.lanes = lanes;
+    in.lane_colours = colours;
+    in.now_ms = 1000.0;
+    feed.update(in);
+    CHECK(feed.right().level[0] == Approx(1.0f));
+    CHECK(feed.left().level[0] == 0.0f);
+    CHECK(v::lit_fraction(feed.left(), 100) == 0.0f);
+
+    const auto gif = white_gif();
+    v::Area l;
+    l.area = {0, 0, 40, 100};
+    l.image = l.area;
+    l.mask = feed.left();
+    l.brightness = 1.0f;
+    v::Area r = l;
+    r.area = {40, 0, 40, 100};
+    r.image = r.area;
+    r.mask = feed.right();
+    const auto lp = render_area(gif, l);
+    const auto rp = render_area(gif, r);
+    // The left: no layer anywhere, only the idle rest (never the track's colour).
+    int left_layers = 0;
+    int left_coloured = 0;
+    for (int y = 0; y < 100; ++y) {
+        for (int x = 0; x < 40; ++x) {
+            left_layers += v::layers_at(l.mask, x, y, 100) != 0u ? 1 : 0;
+            left_coloured += lp[static_cast<std::size_t>(y * 40 + x)] == (0xFF000000u | v::track_rgb[1]) ? 1 : 0;
+        }
+    }
+    CHECK(left_layers == 0);
+    CHECK(left_coloured == 0);
+    // The right: lit from the bottom in the track's colour across its width.
+    int right_bottom = 0;
+    for (int x = 0; x < 40; ++x) {
+        const int gx = 40 + x;
+        if (((gx + 99) & 1) == 0) {
+            right_bottom += rp[static_cast<std::size_t>(99 * 40 + x)] == (0xFF000000u | v::track_rgb[1]) ? 1 : 0;
+        }
+    }
+    CHECK(right_bottom == 20);
+}
+
+TEST_CASE("visuals: overlapping layers add their colours, clamped", "[visuals]")
+{
+    const auto gif = white_gif();
+    v::Area a;
+    a.area = {0, 0, 4, 4};
+    a.image = a.area;
+    a.look = v::Look::block;
+    a.mask.layers = 2;
+    a.mask.colour = {};
+    a.mask.colour[0] = 0; // cyan 0x00e5ff
+    a.mask.colour[1] = 1; // orange 0xff8a00
+    a.brightness = 0.25f;
+    const std::size_t on_grid = 13; // (1, 3): bottom row, on the grid
+    a.mask.level[0] = 1.0f;
+    const auto cyan = render_area(gif, a)[on_grid];
+    a.mask.level = {};
+    a.mask.level[1] = 1.0f;
+    const auto orange = render_area(gif, a)[on_grid];
+    a.mask.level[0] = 1.0f;
+    const auto both = render_area(gif, a)[on_grid];
+    // The sum of the tints over the background, per channel.
+    const auto bg = v::background_rgb;
+    for (const int sh : {16, 8, 0}) {
+        const float want = static_cast<float>(channel(bg, sh)) +
+                           (static_cast<float>(channel(v::track_rgb[0], sh) + channel(v::track_rgb[1], sh)) -
+                            static_cast<float>(channel(bg, sh))) *
+                               0.25f;
+        CHECK(channel(both, sh) == std::clamp(static_cast<int>(std::lround(want)), 0, 255));
+        CHECK(channel(both, sh) >= channel(cyan, sh));
+        CHECK(channel(both, sh) >= channel(orange, sh));
+    }
+    CHECK(channel(both, 16) > channel(cyan, 16)); // the orange's red in the cyan
+    CHECK(channel(both, 0) > channel(orange, 0)); // the cyan's blue in the orange
+    // At full brightness the mix saturates: clamped to white, never wrapping.
+    a.brightness = 1.0f;
+    CHECK(render_area(gif, a)[on_grid] == 0xFFFFFFFFu);
+    // MONO: overlaps only get brighter (still green).
+    a.brightness = 0.25f;
+    a.colour = v::ColourSource::mono;
+    const auto mono2 = render_area(gif, a)[on_grid];
+    a.mask.level[1] = 0.0f;
+    const auto mono1 = render_area(gif, a)[on_grid];
+    CHECK(channel(mono2, 8) > channel(mono1, 8));
+    CHECK(channel(mono2, 16) <= channel(mono1, 16));
+}
+
+TEST_CASE("visuals: a layer's level sets its fill height, with the 60-100% column jitter", "[visuals]")
+{
+    constexpr int h = 200;
+    constexpr int w = 64;
+    v::Mask m;
+    m.layers = 3;
+    m.seed = 17.0f;
+    m.level = {};
+    m.level[0] = 0.25f;
+    m.level[1] = 0.5f;
+    m.level[2] = 1.0f;
+    for (int layer = 0; layer < 3; ++layer) {
+        const float lvl = m.level[static_cast<std::size_t>(layer)];
+        int lowest = h;
+        int highest = 0;
+        for (int x = 0; x < w; ++x) {
+            int height = 0;
+            for (int y = 0; y < h; ++y) {
+                height += has_layer(v::layers_at(m, x, y, h), layer) ? 1 : 0;
+            }
+            CHECK(height >= static_cast<int>(0.6f * lvl * h) - 1);
+            CHECK(height <= static_cast<int>(lvl * h) + 1);
+            // Filled from the bottom: the bottom pixel is in, the one above the top is out.
+            CHECK(has_layer(v::layers_at(m, x, h - 1, h), layer));
+            if (height < h) {
+                CHECK_FALSE(has_layer(v::layers_at(m, x, h - 1 - height, h), layer));
+            }
+            lowest = std::min(lowest, height);
+            highest = std::max(highest, height);
+        }
+        CHECK(highest > lowest); // a skyline, not a flat line
+    }
+    // The layers share the jitter: a quieter layer sits inside a louder one.
+    int outside = 0;
+    for (int x = 0; x < w; ++x) {
+        for (int y = 0; y < h; ++y) {
+            const auto bits = v::layers_at(m, x, y, h);
+            outside += (has_layer(bits, 0) && !has_layer(bits, 1)) || (has_layer(bits, 1) && !has_layer(bits, 2)) ? 1 : 0;
+        }
+    }
+    CHECK(outside == 0);
+    // The jitter is re-rolled each 1/16 (the seed).
+    v::Mask n = m;
+    n.seed = 18.0f;
+    int differ = 0;
+    for (int x = 0; x < w; ++x) {
+        int a = 0;
+        int b = 0;
+        for (int y = 0; y < h; ++y) {
+            a += has_layer(v::layers_at(m, x, y, h), 2) ? 1 : 0;
+            b += has_layer(v::layers_at(n, x, y, h), 2) ? 1 : 0;
+        }
+        differ += a != b ? 1 : 0;
+    }
+    CHECK(differ > w / 2);
+}
+
+TEST_CASE("visuals: full screen shows L on the left half and R on the right half", "[visuals]")
+{
+    const auto halves = v::fullscreen_halves(Rect{0, 0, 1921, 1080});
+    CHECK(halves.left == Rect{0, 0, 960, 1080});
+    CHECK(halves.right == Rect{960, 0, 961, 1080});
+    CHECK(halves.left.right() == halves.right.x); // no seam
+    const auto offset = v::fullscreen_halves(Rect{100, 20, 800, 600});
+    CHECK(offset.left == Rect{100, 20, 400, 600});
+    CHECK(offset.right == Rect{500, 20, 400, 600});
+
+    // A track hard left lights only the left half of one picture across the screen.
+    pun::ui::ViewState s;
+    s.track_count = 1;
+    s.tracks[0].out_peak = {1.0f, 0.0f};
+    const std::array<std::size_t, 1> lanes{0};
+    const std::array<std::uint8_t, 1> colours{4};
+    v::Feed feed;
+    v::FeedInput in;
+    in.state = &s;
+    in.lanes = lanes;
+    in.lane_colours = colours;
+    in.now_ms = 1000.0;
+    feed.update(in);
+    const auto gif = white_gif();
+    const Rect window{0, 0, 80, 40};
+    const auto hv = v::fullscreen_halves(window);
+    v::Area l;
+    l.area = hv.left;
+    l.image = window;
+    l.mask = feed.left();
+    l.brightness = 1.0f;
+    v::Area r = l;
+    r.area = hv.right;
+    r.mask = feed.right();
+    const auto lp = render_area(gif, l);
+    const auto rp = render_area(gif, r);
+    const auto lit = [](const std::vector<std::uint32_t>& px) {
+        return static_cast<int>(std::count(px.begin(), px.end(), 0xFF000000u | v::track_rgb[4]));
+    };
+    CHECK(lit(lp) > 0);
+    CHECK(lit(rp) == 0);
+}
+
+TEST_CASE("visuals: NO STROBE still holds with 16 layers flashing together", "[visuals][safety]")
+{
+    // 16 layers all jumping between silence and 0 dB at 10 Hz for 3 s.
+    v::StrobeGuard g;
+    v::Mask loud;
+    loud.layers = v::layers_max;
+    loud.level.fill(1.0f);
+    v::Mask quiet = loud;
+    quiet.level.fill(0.0f);
+    std::vector<std::pair<double, float>> shown;
+    for (double t = 0.0; t < 3000.0; t += 1000.0 / 60.0) {
+        v::Mask m = std::fmod(t, 100.0) < 50.0 ? loud : quiet;
+        const float wanted = v::lit_fraction(m, 100);
+        const float allowed = g.admit(wanted, t);
+        if (wanted > 0.0f && allowed < wanted - 1e-4f) {
+            m = v::scaled(m, allowed / wanted);
+        }
+        // What is drawn is what the guard allowed.
+        CHECK(v::lit_fraction(m, 100) == Approx(allowed).margin(1e-4));
+        shown.emplace_back(t, v::lit_fraction(m, 100));
+    }
+    std::vector<double> rises;
+    float low = 1.0f;
+    for (std::size_t i = 1; i < shown.size(); ++i) {
+        low = std::min(low, shown[i - 1].second);
+        if (shown[i].second - low > 0.25f) {
+            rises.push_back(shown[i].first);
+            low = shown[i].second;
+        }
+    }
+    REQUIRE(!rises.empty());
+    for (std::size_t i = 0; i < rises.size(); ++i) {
+        std::size_t in_window = 0;
+        for (std::size_t j = i; j < rises.size() && rises[j] < rises[i] + 1000.0; ++j) {
+            ++in_window;
+        }
+        CHECK(in_window <= 3);
+    }
+    // What the layers light matches the estimate (a full layer at the
+    // jitter's mean: 80% of the area).
+    int lit = 0;
+    for (int y = 0; y < 100; ++y) {
+        for (int x = 0; x < 100; ++x) {
+            lit += v::layers_at(loud, x, y, 100) != 0u ? 1 : 0;
+        }
+    }
+    CHECK(static_cast<float>(lit) / 10000.0f == Approx(v::lit_fraction(loud, 100)).margin(0.06));
 }

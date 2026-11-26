@@ -220,16 +220,30 @@ int band_half(int h) noexcept
     return std::max(1, h / 96);
 }
 
-float mask_value(const Mask& m, int x, int y, int w, int h, int gx, int gy) noexcept
+std::uint32_t layers_at(const Mask& m, int x, int y, int h) noexcept
 {
-    if (w <= 0 || h <= 0) {
-        return 0.0f;
+    if (h <= 0) {
+        return 0;
     }
-    const int lanes = std::clamp(m.lanes, 1, lanes_max);
-    const int lane = std::clamp(x * lanes / w, 0, lanes - 1);
+    const int layers = std::clamp(m.layers, 1, layers_max);
     const float jitter = 0.6f + 0.4f * hash289(static_cast<float>(x), m.seed, 7.0f);
-    const float fill = m.level[static_cast<std::size_t>(lane)] * jitter * static_cast<float>(h);
-    bool lit = static_cast<float>(h - 1 - y) < fill;
+    const float jh = jitter * static_cast<float>(h);
+    const float up = static_cast<float>(h - 1 - y);
+    std::uint32_t bits = 0;
+    for (int i = 0; i < layers; ++i) {
+        if (up < m.level[static_cast<std::size_t>(i)] * jh) {
+            bits |= 1u << i;
+        }
+    }
+    return bits;
+}
+
+namespace {
+
+// The mask at a pixel given the layers covering it.
+float mask_with(const Mask& m, std::uint32_t layer_bits, int y, int h, int gx, int gy) noexcept
+{
+    bool lit = layer_bits != 0;
     if (!lit) {
         const int half = band_half(h);
         for (int i = 0; i < std::min(m.bands, bands_max); ++i) {
@@ -253,14 +267,26 @@ float mask_value(const Mask& m, int x, int y, int w, int h, int gx, int gy) noex
     return on_grid ? m.rest : 0.0f;
 }
 
+} // namespace
+
+float mask_value(const Mask& m, int x, int y, int w, int h, int gx, int gy) noexcept
+{
+    if (w <= 0 || h <= 0) {
+        return 0.0f;
+    }
+    return mask_with(m, layers_at(m, x, y, h), y, h, gx, gy);
+}
+
 float lit_fraction(const Mask& m, int h) noexcept
 {
-    const int lanes = std::clamp(m.lanes, 1, lanes_max);
+    // The layers share the jitter, so what they light together is the
+    // highest one's fill.
+    const int layers = std::clamp(m.layers, 1, layers_max);
     float bars = 0.0f;
-    for (int i = 0; i < lanes; ++i) {
-        bars += m.level[static_cast<std::size_t>(i)];
+    for (int i = 0; i < layers; ++i) {
+        bars = std::max(bars, m.level[static_cast<std::size_t>(i)]);
     }
-    bars = bars * 0.8f / static_cast<float>(lanes);
+    bars *= 0.8f;
     const float hh = static_cast<float>(std::max(1, h));
     const float bands = static_cast<float>(std::min(m.bands, bands_max) * (2 * band_half(h) + 1)) / hh;
     const float step = m.step_y >= 0.0f ? 1.0f / hh : 0.0f;
@@ -328,14 +354,25 @@ int block_sample(int g, int origin, int block, int shift) noexcept
     return origin + floor_div(g - origin + off, block) * block + block / 2 - off;
 }
 
-std::uint32_t lane_rgb(ColourSource source, std::uint8_t track_colour) noexcept
+std::uint32_t layer_rgb(ColourSource source, std::uint8_t track_colour, int index) noexcept
 {
     switch (source) {
     case ColourSource::mono: return green_rgb;
-    case ColourSource::palette: return lavender_rgb;
+    case ColourSource::palette: return palette_rgb[static_cast<std::size_t>(std::max(0, index)) % palette_rgb.size()];
     case ColourSource::track: break;
     }
     return track_rgb[track_colour % track_rgb.size()];
+}
+
+std::uint32_t accent_rgb(ColourSource source) noexcept
+{
+    return source == ColourSource::mono ? green_rgb : lavender_rgb;
+}
+
+Halves fullscreen_halves(const Rect& window) noexcept
+{
+    const int lw = window.w / 2;
+    return {{window.x, window.y, lw, window.h}, {window.x + lw, window.y, window.w - lw, window.h}};
 }
 
 void render(const gif::Frames* frames, std::size_t frame, std::size_t prev_frame, const Area& a, std::uint32_t* pixels,
@@ -353,15 +390,25 @@ void render(const gif::Frames* frames, std::size_t frame, std::size_t prev_frame
         cur = &frames->frames[frame % frames->count()];
         prev = &frames->frames[prev_frame % frames->count()];
     }
-    const int lanes = std::clamp(a.mask.lanes, 1, lanes_max);
+    const int layers = std::clamp(a.mask.layers, 1, layers_max);
     const auto bg = background_rgb;
     const auto channel = [](std::uint32_t c, int shift) { return static_cast<float>((c >> shift) & 0xFFu); };
+    // Each layer's tint, per channel (0-255), and the accent.
+    std::array<std::array<float, 3>, layers_max> tint{};
+    for (int i = 0; i < layers; ++i) {
+        const auto rgb = layer_rgb(a.colour, a.mask.colour[static_cast<std::size_t>(i)], i);
+        tint[static_cast<std::size_t>(i)] = {channel(rgb, 16), channel(rgb, 8), channel(rgb, 0)};
+    }
+    const auto accent = accent_rgb(a.colour);
+    const std::array<float, 3> accent_c{channel(accent, 16), channel(accent, 8), channel(accent, 0)};
+    const std::array<float, 3> bg_c{channel(bg, 16), channel(bg, 8), channel(bg, 0)};
     for (int y = 0; y < h; ++y) {
         auto* row = pixels + static_cast<std::ptrdiff_t>(y) * stride;
         const int gy = a.area.y + y;
         for (int x = 0; x < w; ++x) {
             const int gx = a.area.x + x;
-            const float m = mask_value(a.mask, x, y, w, h, gx, gy);
+            const std::uint32_t bits = layers_at(a.mask, x, y, h);
+            const float m = mask_with(a.mask, bits, y, h, gx, gy);
             float v = 0.0f;
             if (m > 0.0f && have) {
                 int sx = gx;
@@ -387,12 +434,25 @@ void render(const gif::Frames* frames, std::size_t frame, std::size_t prev_frame
                 row[x] = 0xFF000000u | bg;
                 continue;
             }
-            const int lane = std::clamp(x * lanes / w, 0, lanes - 1);
-            const auto rgb = lane_rgb(a.colour, a.mask.colour[static_cast<std::size_t>(lane)]);
+            // The layers add: the sum of the tints covering the pixel (the
+            // accent where none does), clamped per channel.
+            std::array<float, 3> sum{};
+            if (bits == 0) {
+                sum = accent_c;
+            } else {
+                for (int i = 0; i < layers; ++i) {
+                    if ((bits >> i) & 1u) {
+                        const auto& t = tint[static_cast<std::size_t>(i)];
+                        sum[0] += t[0];
+                        sum[1] += t[1];
+                        sum[2] += t[2];
+                    }
+                }
+            }
             std::uint32_t out = 0xFF000000u;
-            for (const int s : {16, 8, 0}) {
-                const float c = channel(bg, s) + (channel(rgb, s) - channel(bg, s)) * k;
-                out |= static_cast<std::uint32_t>(std::clamp(static_cast<int>(std::lround(c)), 0, 255)) << s;
+            for (std::size_t c = 0; c < 3; ++c) {
+                const float v8 = bg_c[c] + (sum[c] - bg_c[c]) * k;
+                out |= static_cast<std::uint32_t>(std::clamp(static_cast<int>(std::lround(v8)), 0, 255)) << (16 - 8 * c);
             }
             row[x] = out;
         }
@@ -581,28 +641,30 @@ void Feed::update(const FeedInput& in)
     calm_bar_ = t.bar;
     first_ = false;
 
-    const int lanes = std::clamp(static_cast<int>(in.lanes.size()), 1, lanes_max);
+    // ADR 0201: a layer per track, the left side from its left output
+    // channel, the right side from its right (after Level, Pan, effects and
+    // MUTE: the channel_output meter).
+    const int layers = std::clamp(static_cast<int>(in.lanes.size()), 1, layers_max);
     Mask mi;
     Mask mo;
-    mi.lanes = lanes;
-    mo.lanes = lanes;
+    mi.layers = layers;
+    mo.layers = layers;
     bool in_active = held > 0 || keys_now > 0.0f;
     bool out_active = false;
-    for (int i = 0; i < lanes; ++i) {
-        const auto lane = static_cast<std::size_t>(i);
-        const std::size_t track = lane < in.lanes.size() ? in.lanes[lane] : max_tracks;
-        const std::uint8_t colour = lane < in.lane_colours.size() ? in.lane_colours[lane] : static_cast<std::uint8_t>(i % 8);
-        mi.colour[lane] = colour;
-        mo.colour[lane] = colour;
+    for (int i = 0; i < layers; ++i) {
+        const auto layer = static_cast<std::size_t>(i);
+        const std::size_t track = layer < in.lanes.size() ? in.lanes[layer] : max_tracks;
+        const std::uint8_t colour = layer < in.lane_colours.size() ? in.lane_colours[layer] : static_cast<std::uint8_t>(i % 8);
+        mi.colour[layer] = colour;
+        mo.colour[layer] = colour;
         if (track >= max_tracks) {
             continue;
         }
         const auto& tv = s.tracks[track];
-        const float src = level_fill(std::max(tv.source_peak[0], tv.source_peak[1]));
-        mi.level[lane] = std::max(src, track == s.selected ? keys_now : 0.0f);
-        mo.level[lane] = level_fill(std::max(tv.out_peak[0], tv.out_peak[1]));
-        in_active = in_active || src > 0.05f;
-        out_active = out_active || mo.level[lane] > 0.01f;
+        mi.level[layer] = level_fill(tv.out_peak[0]);
+        mo.level[layer] = level_fill(tv.out_peak[1]);
+        in_active = in_active || mi.level[layer] > 0.01f;
+        out_active = out_active || mo.level[layer] > 0.01f;
     }
     // Note bands: the keys held (in); the notes sounding (out).
     for (const auto& k : in.keys) {
@@ -625,9 +687,9 @@ void Feed::update(const FeedInput& in)
     for (std::size_t i = 0; i < s.playheads.count && i < s.playheads.shown.size(); ++i) {
         add_out(s.playheads.shown[i].note);
     }
-    for (int i = 0; i < lanes && mo.bands < bands_max; ++i) {
-        const auto lane = static_cast<std::size_t>(i);
-        const std::size_t track = lane < in.lanes.size() ? in.lanes[lane] : max_tracks;
+    for (int i = 0; i < layers && mo.bands < bands_max; ++i) {
+        const auto layer = static_cast<std::size_t>(i);
+        const std::size_t track = layer < in.lanes.size() ? in.lanes[layer] : max_tracks;
         if (track >= max_tracks) {
             continue;
         }
@@ -638,7 +700,9 @@ void Feed::update(const FeedInput& in)
             }
         }
     }
+    // Both sides show the output now (0201): playing, both spark and step.
     out_active = out_active || mo.bands > 0 || t.playing;
+    in_active = in_active || t.playing;
 
     const double since = std::floor((now - spark_ms_) / sixteenth);
     const float spark = since >= 0.0 && since < 4.0 ? 0.12f * static_cast<float>(1.0 - since / 4.0) : 0.0f;
@@ -1062,6 +1126,10 @@ std::optional<Demo> parse_demo(std::string_view name)
     if (name == "playing" || name.empty()) {
         return d;
     }
+    if (name == "sixteen") { // 16 tracks playing (ADR 0201's frame and GPU budgets)
+        d.tracks = 16;
+        return d;
+    }
     if (name == "idle") {
         d.playing = false;
         d.keys = false;
@@ -1129,7 +1197,7 @@ std::optional<Demo> parse_demo(std::string_view name)
 
 void demo_state(ViewState& state, const Demo& demo, double now_ms)
 {
-    constexpr std::size_t tracks = 6;
+    const auto tracks = static_cast<std::size_t>(std::clamp(demo.tracks, 1, layers_max));
     state.track_count = std::max(state.track_count, tracks);
     auto& t = state.transport;
     t.tempo_bpm = 120.0;
@@ -1157,7 +1225,10 @@ void demo_state(ViewState& state, const Demo& demo, double now_ms)
         const float beat_fall = 1.0f - static_cast<float>(std::fmod(beats, 1.0)) * (i == 0 ? 0.9f : 0.3f);
         const float db = -36.0f + 36.0f * h * beat_fall;
         const float peak = std::pow(10.0f, db / 20.0f);
-        tv.out_peak = {peak, peak * 0.9f};
+        // Panned around the stereo field (0201: L left, R right): track 2
+        // hard left, track 3 hard right, the rest in between.
+        const float pan = i == 1 ? -1.0f : i == 2 ? 1.0f : static_cast<float>(i % 3) * 0.5f - 0.5f;
+        tv.out_peak = {peak * std::min(1.0f, 1.0f - pan), peak * std::min(1.0f, 1.0f + pan)};
         const int pitch = 36 + static_cast<int>(i) * 7 + static_cast<int>(step % 4) * 2;
         tv.clip_pitches[static_cast<std::size_t>(pitch / 64)] |= std::uint64_t{1} << (pitch % 64);
         tv.clip_playing = true;

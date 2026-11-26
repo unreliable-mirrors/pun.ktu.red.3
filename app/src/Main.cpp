@@ -64,7 +64,7 @@
 //                        (issue #160)
 //   --export-folder=<p>  debug, tests: exports go to this folder instead of the set's exports folder
 //   --demo-visuals=<s>   debug: music in the view state, KEYS held and the VISUALS in a state (playing, idle,
-//                        in, out, calm, crt, block, mono, palette, strip, picker, nogif, slowed, frozen,
+//                        sixteen (16 tracks), in, out, calm, crt, block, mono, palette, strip, picker, nogif, slowed, frozen,
 //                        toobig, off; issue #89); the choice is not saved
 //   --snapshot=<file>    1.5 s after start, render the frame into a PNG (the visuals through their CPU
 //                        path; with OpenGL also <file>-gl.png, the GL visuals read back)

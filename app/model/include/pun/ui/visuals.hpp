@@ -1,12 +1,14 @@
 #pragma once
 
 // The VISUALS block (ADR 0076; issue #89): a monochrome GIF seen through a
-// 1 px mask that the music lights, in the two side columns (left: what is
-// played in; right: what comes out) and full-screen (VIS, F11).
+// 1 px mask that the music lights, in the two side columns (left: the
+// tracks' left output channel; right: their right channel, ADR 0201) and
+// full-screen (VIS, F11: the left half L, the right half R).
 //
 // This is the JUCE-free part, unit tested: the settings and the VIS strip's
-// actions, the tempo-synced frame index, the mask (bars that fill with the
-// levels, note bands, beat sparks, the step line, the 1 px grid) and the
+// actions, the tempo-synced frame index, the mask (a colour layer per track
+// across the full width, filling with its level; note bands, beat sparks,
+// the step line, the 1 px grid) and the
 // three looks, computed per pixel exactly as the GPU shader does (the CPU
 // path renders snapshots and --no-opengl), the safety caps (NO STROBE, GIF
 // SLOWED, the GPU budget), the track words (scrolling note lines) and the
@@ -102,13 +104,16 @@ private:
 // The mask: what lights which pixel. Computed per pixel on the GPU (the same
 // formulas, in the shader) and by mask_value() here.
 
-inline constexpr int lanes_max = 16; // one lane per track (0052: up to 16)
+inline constexpr int layers_max = 16; // one layer per track (0052: up to 16)
 inline constexpr int bands_max = 8;
 
+// ADR 0201: each track is one layer across the area's full width, filling
+// from the bottom to its level (times the per-column jitter, shared by the
+// layers); where layers overlap their colours add (clamped).
 struct Mask {
-    int lanes = 1;                              // vertical lanes across the area, one per track
-    std::array<float, lanes_max> level{};       // each lane's bar fill, 0-1 (from the bottom)
-    std::array<std::uint8_t, lanes_max> colour{}; // each lane's track colour (0-7)
+    int layers = 1;                               // layers, one per track in the TRACKS row's order
+    std::array<float, layers_max> level{};        // each layer's fill, 0-1 (from the bottom)
+    std::array<std::uint8_t, layers_max> colour{}; // each layer's track colour (0-7)
     int bands = 0;                              // note bands lit
     std::array<float, bands_max> band_y{};      // each band's centre, 0 top - 1 bottom
     float spark = 0.0f;                         // beat sparks: the share of pixels lit (falls in 1/16 steps)
@@ -135,11 +140,13 @@ inline constexpr float grid_dim = 0.4f;
 // size; gx, gy: in the frame (the grid and the sparks are the frame's, so
 // full-screen's halves meet with no seam).
 [[nodiscard]] float mask_value(const Mask& m, int x, int y, int w, int h, int gx, int gy) noexcept;
+// The layers that cover a pixel (bit i: layer i), x, y in the area.
+[[nodiscard]] std::uint32_t layers_at(const Mask& m, int x, int y, int h) noexcept;
 
-// About how much of the area is lit, 0-1 (the bars at their mean jitter, the
-// bands, the sparks, the step line): what NO STROBE limits.
+// About how much of the area is lit, 0-1 (the highest layer at its mean
+// jitter, the bands, the sparks, the step line): what NO STROBE limits.
 [[nodiscard]] float lit_fraction(const Mask& m, int h) noexcept;
-// The mask with its bars and sparks scaled by `k` (NO STROBE holding a rise).
+// The mask with its layers and sparks scaled by `k` (NO STROBE holding a rise).
 [[nodiscard]] Mask scaled(Mask m, float k) noexcept;
 
 // ---------------------------------------------------------------------------
@@ -170,7 +177,15 @@ inline constexpr std::uint32_t green_rgb = 0x00ff55u;
 inline constexpr std::uint32_t lavender_rgb = 0xede6ffu;
 inline constexpr std::array<std::uint32_t, 8> track_rgb{0x00e5ffu, 0xff8a00u, 0x4f8bffu, 0xffe600u,
                                                         0xa77bffu, 0xd8b27au, 0x00b39bu, 0xff6ec7u};
-[[nodiscard]] std::uint32_t lane_rgb(ColourSource source, std::uint8_t track_colour) noexcept;
+// PALETTE (0201): lavender shades by track order.
+inline constexpr std::array<std::uint32_t, 8> palette_rgb{0xede6ffu, 0xb9a3ffu, 0x8f7ae6u, 0xd9ccffu,
+                                                          0xa58fefu, 0xc6b5f7u, 0x7d6bd6u, 0xe3d9ffu};
+// A layer's tint: TRACK its track colour, MONO green, PALETTE the lavender
+// shade of its place (`index`) in the row.
+[[nodiscard]] std::uint32_t layer_rgb(ColourSource source, std::uint8_t track_colour, int index) noexcept;
+// What lights where no layer does (the note bands, sparks, step line, the
+// idle rest): green with MONO, lavender otherwise.
+[[nodiscard]] std::uint32_t accent_rgb(ColourSource source) noexcept;
 
 // One area to draw: where, the GIF's cover, the mask and the look.
 struct Area {
@@ -187,8 +202,18 @@ struct Area {
 
 // The CPU path (snapshots, --no-opengl): an area's pixels as 0xFFRRGGBB,
 // row by row (`stride` pixels apart). `frames` may be null (no GIF: dark).
+// A pixel is the background plus (the sum of the tints of the layers
+// covering it, or the accent) minus the background, times the GIF's shade,
+// the mask and the brightness; each channel clamped (0201).
 void render(const gif::Frames* frames, std::size_t frame, std::size_t prev_frame, const Area& area,
             std::uint32_t* pixels, int stride);
+
+// Full-screen (0201): the window's left half shows L, the right half R.
+struct Halves {
+    Rect left;
+    Rect right;
+};
+[[nodiscard]] Halves fullscreen_halves(const Rect& window) noexcept;
 
 // ---------------------------------------------------------------------------
 // Safety
@@ -237,7 +262,9 @@ private:
 };
 
 // ---------------------------------------------------------------------------
-// The feed: the view state into the two masks (left: in; right: out)
+// The feed: the view state into the two masks (left: each track's left
+// output channel and the KEYS' bands; right: the right channel and the
+// notes sounding). ADR 0201: live input no longer drives them.
 
 // A level (peak, linear) as a bar's fill: -48 dB empty, 0 dB full.
 [[nodiscard]] float level_fill(float peak) noexcept;
@@ -246,8 +273,8 @@ private:
 
 struct FeedInput {
     const ViewState* state = nullptr;
-    std::span<const std::size_t> lanes;          // the engine track of each lane, in the row's order
-    std::span<const std::uint8_t> lane_colours;  // each lane's track colour (0-7)
+    std::span<const std::size_t> lanes;          // the engine track of each layer, in the row's order
+    std::span<const std::uint8_t> lane_colours;  // each layer's track colour (0-7)
     std::span<const KeyChip> keys;               // the notes held at the input (KEYS)
     int velocity = 100;                          // the last one's
     double now_ms = 0.0;
@@ -257,8 +284,8 @@ struct FeedInput {
 class Feed {
 public:
     void update(const FeedInput& in);
-    [[nodiscard]] const Mask& in() const noexcept { return in_; }
-    [[nodiscard]] const Mask& out() const noexcept { return out_; }
+    [[nodiscard]] const Mask& left() const noexcept { return in_; }
+    [[nodiscard]] const Mask& right() const noexcept { return out_; }
     // Note hits so far (BLOCK's shift: every other one).
     [[nodiscard]] std::uint64_t hits() const noexcept { return hits_; }
 
@@ -425,9 +452,10 @@ struct Demo {
     bool frozen = false;        // the GPU budget frozen (VIS paused)
     bool too_big = false;       // a refused file's message
     bool off = false;           // visuals OFF (the columns stay, dark)
+    int tracks = 6;             // tracks playing (sixteen: 16)
 };
-// idle, playing, in, calm, crt, block, mono, palette, strip, picker, nogif,
-// slowed, frozen, toobig, off.
+// idle, playing, sixteen, in, calm, crt, block, mono, palette, strip, picker,
+// nogif, slowed, frozen, toobig, off.
 [[nodiscard]] std::optional<Demo> parse_demo(std::string_view name);
 // The view state: 6 tracks playing (levels, clip notes, playheads), a live
 // input on track 4, the transport at 120 BPM, from the time.

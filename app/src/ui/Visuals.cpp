@@ -213,9 +213,10 @@ uniform vec4 area;
 uniform vec4 img;
 uniform vec2 gif_size;
 uniform float frame_h;
-uniform float lanes;
+uniform float layers;
 uniform float level[16];
-uniform vec3 lane_rgb[16];
+uniform vec3 layer_rgb[16];
+uniform vec3 accent;
 uniform float bands;
 uniform float band_y[8];
 uniform float spark;
@@ -259,10 +260,22 @@ void main()
     float y = gy - area.y;
     float w = area.z;
     float h = area.w;
-    float lane = clamp(floor(x * lanes / w), 0.0, lanes - 1.0);
-    int li = int(lane);
+    // ADR 0201: every track a layer across the full width, sharing the
+    // column's jitter; the tints of the layers covering the pixel add.
     float jitter = 0.6 + 0.4 * hash289(x, seed, 7.0);
-    bool lit = (h - 1.0 - y) < level[li] * jitter * h;
+    float jh = jitter * h;
+    float up = h - 1.0 - y;
+    vec3 sum = vec3(0.0);
+    bool lit = false;
+    for (int i = 0; i < 16; ++i) {
+        if (float(i) < layers && up < level[i] * jh) {
+            sum += layer_rgb[i];
+            lit = true;
+        }
+    }
+    if (!lit) {
+        sum = accent;
+    }
     float half_h = max(1.0, floor(h / 96.0));
     for (int i = 0; i < 8; ++i) {
         if (float(i) < bands && abs(y - floor(band_y[i] * h)) <= half_h) {
@@ -301,7 +314,7 @@ void main()
         }
     }
     float k = v * m * brightness;
-    gl_FragColor = vec4(bg + (lane_rgb[li] - bg) * k, 1.0);
+    gl_FragColor = vec4(clamp(bg + (sum - bg) * k, 0.0, 1.0), 1.0);
 }
 )";
 
@@ -468,19 +481,23 @@ void VisualsRenderer::draw_area(const vis::Area& a, float scale, int frame_h_px,
     set4("img", px(a.image.x), px(a.image.y), std::max(1.0f, px(a.image.right()) - px(a.image.x)),
          std::max(1.0f, px(a.image.bottom()) - px(a.image.y)));
     set1("frame_h", static_cast<float>(frame_h_px));
-    set1("lanes", static_cast<float>(std::clamp(a.mask.lanes, 1, vis::lanes_max)));
+    set1("layers", static_cast<float>(std::clamp(a.mask.layers, 1, vis::layers_max)));
     if (const GLint loc = p.getUniformIDFromName("level"); loc >= 0) {
-        glUniform1fv(loc, vis::lanes_max, a.mask.level.data());
+        glUniform1fv(loc, vis::layers_max, a.mask.level.data());
     }
-    std::array<float, 3 * vis::lanes_max> rgb{};
-    for (std::size_t i = 0; i < static_cast<std::size_t>(vis::lanes_max); ++i) {
-        const auto c = rgb_of(vis::lane_rgb(a.colour, a.mask.colour[i]));
+    std::array<float, 3 * vis::layers_max> rgb{};
+    for (std::size_t i = 0; i < static_cast<std::size_t>(vis::layers_max); ++i) {
+        const auto c = rgb_of(vis::layer_rgb(a.colour, a.mask.colour[i], static_cast<int>(i)));
         rgb[i * 3] = c[0];
         rgb[i * 3 + 1] = c[1];
         rgb[i * 3 + 2] = c[2];
     }
-    if (const GLint loc = p.getUniformIDFromName("lane_rgb"); loc >= 0) {
-        glUniform3fv(loc, vis::lanes_max, rgb.data());
+    if (const GLint loc = p.getUniformIDFromName("layer_rgb"); loc >= 0) {
+        glUniform3fv(loc, vis::layers_max, rgb.data());
+    }
+    if (const GLint loc = p.getUniformIDFromName("accent"); loc >= 0) {
+        const auto c = rgb_of(vis::accent_rgb(a.colour));
+        glUniform3f(loc, c[0], c[1], c[2]);
     }
     set1("bands", static_cast<float>(std::min(a.mask.bands, vis::bands_max)));
     if (const GLint loc = p.getUniformIDFromName("band_y"); loc >= 0) {
@@ -1630,20 +1647,21 @@ void VisualsController::tick(double now, const ui::KeysView& keys_in, std::span<
     scene.frame = frame;
     scene.prev = prev;
     if (fullscreen_) {
-        // One picture across the screen: the left half masked by IN, the
-        // right half by OUT, with no seam (0076).
+        // One picture across the screen: the left half masked by L, the
+        // right half by R, with no seam (0076, 0201).
         const auto w = window_;
-        const auto lh = w.withWidth(w.getWidth() / 2);
-        const auto rh = w.withLeft(lh.getRight());
-        scene.areas.push_back(area(lh, w, guard(feed_.in(), strobe_in_, w.getHeight()), vis::Anchor::centre));
-        scene.areas.push_back(area(rh, w, guard(feed_.out(), strobe_out_, w.getHeight()), vis::Anchor::centre));
+        const auto halves = vis::fullscreen_halves(to_rect(w));
+        const auto lh = to_juce(halves.left);
+        const auto rh = to_juce(halves.right);
+        scene.areas.push_back(area(lh, w, guard(feed_.left(), strobe_in_, w.getHeight()), vis::Anchor::centre));
+        scene.areas.push_back(area(rh, w, guard(feed_.right(), strobe_out_, w.getHeight()), vis::Anchor::centre));
         scene.areas[0].block = scene.areas[1].block = vis::block_size(w.getWidth() / 4);
     } else {
-        // The side columns anchor outward: IN shows the picture's left edge,
-        // OUT its right edge (0154).
-        scene.areas.push_back(area(left_area_, left_area_, guard(feed_.in(), strobe_in_, left_area_.getHeight()),
+        // The side columns anchor outward: L shows the picture's left edge,
+        // R its right edge (0154).
+        scene.areas.push_back(area(left_area_, left_area_, guard(feed_.left(), strobe_in_, left_area_.getHeight()),
                                    vis::Anchor::left));
-        scene.areas.push_back(area(right_area_, right_area_, guard(feed_.out(), strobe_out_, right_area_.getHeight()),
+        scene.areas.push_back(area(right_area_, right_area_, guard(feed_.right(), strobe_out_, right_area_.getHeight()),
                                    vis::Anchor::right));
     }
     if (scene == last_scene_) {
