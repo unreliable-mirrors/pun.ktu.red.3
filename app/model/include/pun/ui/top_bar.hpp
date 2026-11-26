@@ -259,6 +259,7 @@ struct TopBarOptions {
     bool fullscreen = false;    // full-screen visuals: only the top-right strip
     bool alert = false;         // full-screen: the alert joins the strip
     bool message_shown = false; // below 1920 a message covers KEYS
+    bool offer = false;         // the recovery offer (issue #142) covers KEYS at every width
 };
 
 struct TopBarLayout {

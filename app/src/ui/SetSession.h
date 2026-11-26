@@ -24,11 +24,21 @@
 // OPEN RECENT (#141): the last 8 sets opened or saved (ui::RecentSets),
 // kept in recent-sets.txt next to the device settings and written when it
 // changes; an entry opens through open_path(), and one whose file is gone
-// says SET NOT FOUND and stays in the list. Autosave and recovery (#142)
-// reuse the set thread, capture() and the box (StagePrompt).
+// says SET NOT FOUND and stays in the list.
+//
+// Autosave and recovery (#142): every 2 minutes while the dot shows, the set
+// is captured and written on the same set thread to the recovery folder
+// (recovery.punset, then recovery.json), never while a save or open is
+// asked for or running; the dot stays. A save, DON'T SAVE, NEW, an opened
+// set and a clean quit (end_cleanly) delete it. At start a recovery file is
+// read on the set thread and offered in the message slot: RECOVER <name>
+// (<time>) with RECOVER / DISCARD, or CAN'T RECOVER: <reason> with DISCARD
+// only. ui::AutosaveTimer and ui::RecoveryRules hold the rules.
 
+#include <pun/platform/recovery_file.hpp>
 #include <pun/platform/set_io.hpp>
 #include <pun/ui/recent_sets.hpp>
+#include <pun/ui/recovery.hpp>
 #include <pun/ui/set_session.hpp>
 #include <pun/ui/top_bar.hpp>
 #include <pun/ui/tracks_row.hpp>
@@ -103,14 +113,25 @@ public:
         // Tests: instead of the system file chooser. `save`: SAVE AS...;
         // `done` gets the file, or juce::File() when cancelled.
         std::function<void(bool save, const juce::File& initial, std::function<void(const juce::File&)> done)> choose;
+        // The recovery offer in the message slot (#142): shown with its text
+        // (RECOVER as well as DISCARD when `can_recover`), and taken away.
+        std::function<void(const juce::String& text, bool can_recover)> show_offer;
+        std::function<void()> hide_offer;
+    };
+
+    // Autosave and recovery (#142). `folder`: <base>\recovery (empty: off,
+    // e.g. --quit-after runs); `interval_ms`: between autosaves.
+    struct Recovery {
+        std::filesystem::path folder;
+        double interval_ms = ui::autosave_interval_ms;
     };
 
     // `host`: the frame; the box is its child. `folder`: where the choosers
     // start (made on first use). `recent_file`: OPEN RECENT's list, read
     // here and written when it changes (empty: kept in memory only).
     SetSession(engine::Engine& engine, ui::ViewModel& model, juce::Component& host, Hooks hooks,
-               std::filesystem::path folder, std::filesystem::path recent_file = {});
-    ~SetSession(); // a save in flight finishes first
+               std::filesystem::path folder, std::filesystem::path recent_file = {}, Recovery recovery = {});
+    ~SetSession(); // a save in flight finishes first (not a clean quit: see end_cleanly)
 
     SetSession(const SetSession&) = delete;
     SetSession& operator=(const SetSession&) = delete;
@@ -135,6 +156,23 @@ public:
     void open_recent(const std::filesystem::path& path);
     void clear_recent();
     [[nodiscard]] const ui::RecentSets& recent() const noexcept { return recent_; }
+
+    // The recovery offer (#142): RECOVER opens the recovered set (through the
+    // unsaved box) at its own path or as UNTITLED, with the dot; DISCARD
+    // deletes the file.
+    void recover();
+    void discard_recovery();
+    // The app quits normally: the recovery file goes (written before the set
+    // thread finishes). Not called on a crash.
+    void end_cleanly();
+    [[nodiscard]] bool offering() const noexcept { return rules_.showing(); }
+    [[nodiscard]] bool offer_can_recover() const noexcept { return rules_.can_recover(); }
+    [[nodiscard]] const juce::String& offer_text() const noexcept { return offer_text_; }
+    [[nodiscard]] const ui::RecoveryRules& recovery_rules() const noexcept { return rules_; }
+    [[nodiscard]] const ui::AutosaveTimer& autosave() const noexcept { return timer_; }
+    [[nodiscard]] const std::filesystem::path& recovery_folder() const noexcept { return recovery_.folder; }
+    // "14:32" today, else "25 NOV 14:32" (local time).
+    [[nodiscard]] static juce::String recovery_time_text(std::int64_t written_ms);
 
     // Once per frame (polls the set thread, runs an open's steps).
     void tick(double now_ms);
@@ -168,6 +206,7 @@ private:
         std::optional<engine::SetState> state;
         double since_ms = -1.0;
         int idle_ticks = 0;
+        bool recovered = false; // RECOVER: the recovery file's set
     };
     struct Writing {
         std::uint64_t ticket = 0;
@@ -196,6 +235,14 @@ private:
     [[nodiscard]] juce::File folder_file() const;
     void remember(const std::filesystem::path& path); // opened or saved: on top of OPEN RECENT
     void write_recent() const;
+    // Autosave and recovery (#142).
+    void offer_read(platform::SetIo::Done done);
+    void start_recover();
+    void step_autosave(double now_ms);
+    void autosave_done(const platform::SetIo::Done& done);
+    void recovery_event(ui::RecoveryEvent event);
+    void delete_recovery();
+    void withdraw_offer();
 
     engine::Engine& engine_;
     ui::ViewModel& model_;
@@ -220,6 +267,16 @@ private:
     Open open_;
     double now_ms_ = 0.0;
     bool choosing_ = false;
+
+    Recovery recovery_;
+    ui::RecoveryRules rules_;
+    ui::AutosaveTimer timer_;
+    std::optional<platform::RecoveryInfo> recovery_info_; // the offered file's recovery.json
+    std::optional<engine::SetState> recovered_; // read at start, kept for RECOVER
+    std::uint64_t offer_ticket_ = 0;
+    std::uint64_t autosave_ticket_ = 0;
+    bool recover_next_ = false; // the unsaved box asks before RECOVER
+    juce::String offer_text_;
 };
 
 } // namespace pun::app

@@ -71,6 +71,9 @@
 //   --quit-after=<s>     quit after s seconds, logging a summary (unsaved changes or not)
 //   --sets-folder=<dir>  where OPEN... and SAVE AS... start (default Documents/pun.ktu.red.3/sets)
 //   --demo-unsaved       debug: a change, then NEW: the unsaved box shows
+//   --autosave-seconds=<s>  autosave every s seconds while unsaved (default 120; issue #142). Autosave
+//                        and recovery (<settings folder>/recovery) are off with --quit-after
+//   --demo-change        debug: a change (tempo 128) after 0.8 s, no box: the dot shows (autosave)
 //   --take-library=<dir> where kept takes are written and RECENT SOUNDS lists them
 //                        (default %APPDATA%/pun.ktu.red.3/recent-sounds)
 //   --clip-library=<dir> where KEEP writes clips and RECENT CLIPS lists them
@@ -93,6 +96,7 @@
 #include <pun/platform/mapping_file.hpp>
 #include <pun/platform/midi_input_source.hpp>
 #include <pun/platform/platform.hpp>
+#include <pun/platform/recovery_file.hpp>
 #include <pun/platform/settings_file.hpp>
 #include <pun/platform/recent_sounds.hpp>
 #include <pun/platform/take_library.hpp>
@@ -616,8 +620,32 @@ public:
                                         .getChildFile("sets");
         // OPEN RECENT (issue #141): recent-sets.txt next to the device settings.
         const juce::File recent_sets = settings_->file().getSiblingFile("recent-sets.txt");
+        // Autosave and recovery (issue #142): <base>\recovery next to the
+        // device settings. A --quit-after run (snapshots, measurements) has
+        // none: it neither offers a recovery file it didn't make, nor writes
+        // or deletes one.
+        SetSession::Recovery recovery;
+        const bool test_run = args.getValueForOption("--quit-after").getDoubleValue() > 0.0;
+        if (!test_run) {
+            recovery.folder = platform::RecoveryFiles::folder(
+                std::filesystem::path(settings_->file().getParentDirectory().getFullPathName().toWideCharPointer()));
+        }
+        if (const double s = args.getValueForOption("--autosave-seconds").getDoubleValue(); s > 0.0) {
+            recovery.interval_ms = s * 1000.0;
+        }
+        log(test_run ? juce::String("autosave and recovery: off (--quit-after)")
+                     : "autosave every " + juce::String(recovery.interval_ms / 1000.0, 1) + " s to "
+                           + juce::String(recovery.folder.wstring().c_str()));
         main_window_->content().attach_sets(*engine_, std::filesystem::path(sets_folder.getFullPathName().toWideCharPointer()),
-                                            std::filesystem::path(recent_sets.getFullPathName().toWideCharPointer()));
+                                            std::filesystem::path(recent_sets.getFullPathName().toWideCharPointer()),
+                                            std::move(recovery));
+        if (args.containsOption("--demo-change")) { // debug: the dot, no box (autosave, issue #142)
+            juce::Timer::callAfterDelay(800, [this] {
+                if (view_model_ != nullptr) {
+                    (void)view_model_->set_tempo(128.0);
+                }
+            });
+        }
         if (args.containsOption("--demo-unsaved")) { // debug: the unsaved box over the frame
             juce::Timer::callAfterDelay(800, [this] {
                 if (main_window_ != nullptr && main_window_->content().sets() != nullptr) {

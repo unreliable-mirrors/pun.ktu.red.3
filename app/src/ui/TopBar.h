@@ -96,6 +96,19 @@ public:
     std::function<ui::RecentSetMenu()> recent_sets;
     std::function<void(const std::filesystem::path& path)> on_open_recent;
     std::function<void()> on_clear_recent;
+    // The recovery offer (issue #142): in the message slot until answered or
+    // taken away, RECOVER (when it can) and DISCARD at its right. A message
+    // posted meanwhile takes the line until tapped or cleared; the MIDI learn
+    // strip comes first.
+    std::function<void()> on_recover;
+    std::function<void()> on_discard;
+    void show_offer(const juce::String& text, bool can_recover);
+    void hide_offer();
+    [[nodiscard]] bool offering() const noexcept { return offer_shown_; }
+    [[nodiscard]] bool offer_can_recover() const noexcept { return offer_can_recover_; }
+    [[nodiscard]] const juce::String& offer_text() const noexcept { return offer_text_; }
+    // A button's x range in the message tile (from its left; tests).
+    [[nodiscard]] juce::Range<int> offer_button(bool recover) const;
 
     void set_view(ui::View view);
     void set_fullscreen(bool on);
@@ -185,6 +198,11 @@ private:
     ui::TapTempo tap_;
     ui::TopBarLayout layout_;
     bool layout_message_shown_ = false;
+    bool layout_offer_ = false;
+    juce::String offer_text_;
+    bool offer_shown_ = false;
+    bool offer_can_recover_ = false;
+    std::uint32_t offer_serial_ = 0; // the message slot's serial when the offer came
     std::array<std::unique_ptr<BarTile>, ui::bar_part_count> tiles_;
     std::unique_ptr<KeyCapture> capture_;
     std::unique_ptr<juce::LookAndFeel_V4> menu_look_;

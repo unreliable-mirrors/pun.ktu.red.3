@@ -167,8 +167,11 @@ public:
     // on `engine` (not owned), the choosers starting in `folder`; OPEN
     // RECENT (issue #141) kept in `recent_file` (empty: in memory only).
     // detach_sets() before the engine goes (a save in flight finishes).
-    void attach_sets(engine::Engine& engine, std::filesystem::path folder, std::filesystem::path recent_file = {});
-    void detach_sets();
+    // Autosave and recovery (issue #142) in `recovery.folder` (empty: off);
+    // `clean`: a normal quit, which deletes the recovery file.
+    void attach_sets(engine::Engine& engine, std::filesystem::path folder, std::filesystem::path recent_file = {},
+                     SetSession::Recovery recovery = {});
+    void detach_sets(bool clean = true);
     [[nodiscard]] SetSession* sets() noexcept { return sets_.get(); }
     // The window's close or Alt+F4: `quit` runs once the set is saved or let
     // go (at once without sets, or with no unsaved changes).

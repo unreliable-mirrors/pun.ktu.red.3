@@ -7,6 +7,7 @@
 
 #include <pun/engine/set_state.hpp>
 #include <pun/platform/set_file.hpp>
+#include <pun/platform/recovery_file.hpp>
 #include <pun/platform/set_io.hpp>
 
 #include <catch2/catch_test_macros.hpp>
@@ -14,6 +15,7 @@
 #include <atomic>
 #include <chrono>
 #include <filesystem>
+#include <fstream>
 #include <string>
 #include <thread>
 
@@ -147,4 +149,63 @@ TEST_CASE("reading the TRACKS row skips broken entries and clamps the rest", "[s
     const auto odd = SetFile::from_json(R"({ "format": 1, "row": 5 })");
     REQUIRE(odd.state.has_value());
     CHECK_FALSE(odd.state->row.present);
+}
+
+TEST_CASE("the set thread runs other jobs in order; the recovery files", "[sets][file][recovery]")
+{
+    // Issue #142: autosave and its deletion run on the set thread, in order
+    // with saves; recovery.json is written after the set, both atomically.
+    using pun::platform::RecoveryFiles;
+    using pun::platform::RecoveryInfo;
+    TempDir t;
+    const fs::path folder = RecoveryFiles::folder(t.dir);
+    CHECK(folder == t.dir / "recovery");
+    CHECK_FALSE(RecoveryFiles::exists(folder));
+    {
+        SetIo io;
+        SetState s;
+        s.transport.tempo_bpm = 87.0;
+        RecoveryInfo info;
+        info.set_path = t.dir / L"Gig \u00e9t\u00e9.punset";
+        info.name = "GIG \xc3\x89T\xc3\x89";
+        const auto a = io.run([folder, s, info] { return RecoveryFiles::write(folder, s, info); });
+        const auto b = io.run([folder] { return RecoveryFiles::remove(folder); });
+        const auto c = io.run([folder, s, info] { return RecoveryFiles::write(folder, s, info); });
+        REQUIRE(io.wait_idle(std::chrono::seconds(10)));
+        const auto done = io.take_done();
+        REQUIRE(done.size() == 3);
+        CHECK(done[0].ticket == a);
+        CHECK(done[1].ticket == b);
+        CHECK(done[2].ticket == c);
+        for (const auto& d : done) {
+            CHECK(d.kind == SetIo::Kind::task);
+            CHECK(d.written.ok);
+        }
+    }
+    REQUIRE(RecoveryFiles::exists(folder));
+    const auto info = RecoveryFiles::read_info(folder);
+    REQUIRE(info);
+    CHECK(info->set_path == t.dir / L"Gig \u00e9t\u00e9.punset");
+    CHECK(info->name == "GIG \xc3\x89T\xc3\x89");
+    CHECK(info->written_ms > 0);
+    CHECK(SetFile::read(RecoveryFiles::set_file(folder)).state->transport.tempo_bpm == 87.0);
+    CHECK_FALSE(fs::exists(fs::path(RecoveryFiles::info_file(folder)).concat(".tmp")));
+
+    // Untitled: an empty path. Broken or partial JSON: none.
+    const auto untitled = RecoveryFiles::parse_info(RecoveryFiles::info_json({{}, "UNTITLED", 5}));
+    REQUIRE(untitled);
+    CHECK(untitled->set_path.empty());
+    CHECK(untitled->written_ms == 5);
+    CHECK_FALSE(RecoveryFiles::parse_info("{ broken"));
+    CHECK_FALSE(RecoveryFiles::parse_info("{\"path\": 3}"));
+
+    // A failed set write leaves no new info.
+    CHECK(RecoveryFiles::remove(folder).ok);
+    CHECK_FALSE(RecoveryFiles::exists(folder));
+    CHECK_FALSE(fs::exists(RecoveryFiles::info_file(folder)));
+    { std::ofstream(t.dir / "blocked") << "x"; }
+    const auto failed = RecoveryFiles::write(t.dir / "blocked", SetState{}, {});
+    CHECK_FALSE(failed.ok);
+    CHECK_FALSE(failed.reason.empty());
+    CHECK_FALSE(fs::exists(RecoveryFiles::info_file(t.dir / "blocked")));
 }

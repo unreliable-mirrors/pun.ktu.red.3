@@ -438,8 +438,9 @@ TopBarLayout layout_top_bar(const TopBarOptions& options) noexcept
         x += w;
     }
 
-    // Below 1920 a message covers KEYS until it clears (0070).
-    if (options.message_shown && layout.width_class < BarWidth::full) {
+    // Below 1920 a message covers KEYS until it clears (0070); the recovery
+    // offer (its RECOVER and DISCARD) at every width.
+    if ((options.message_shown && layout.width_class < BarWidth::full) || options.offer) {
         Rect& message = at(BarPart::message);
         const Rect& keys = at(BarPart::keys);
         message.w = keys.right() - message.x;

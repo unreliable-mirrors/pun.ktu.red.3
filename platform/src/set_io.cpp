@@ -40,6 +40,18 @@ std::uint64_t SetIo::read(std::filesystem::path path)
     return ticket;
 }
 
+std::uint64_t SetIo::run(std::function<SetWriteResult()> task)
+{
+    std::uint64_t ticket = 0;
+    {
+        std::lock_guard lock(mutex_);
+        ticket = next_ticket_++;
+        jobs_.push_back(Job{ticket, Kind::task, {}, {}, std::move(task)});
+    }
+    changed_.notify_all();
+    return ticket;
+}
+
 std::vector<SetIo::Done> SetIo::take_done()
 {
     std::vector<Done> out;
@@ -80,12 +92,15 @@ void SetIo::run()
         const auto start = std::chrono::steady_clock::now();
         if (job.kind == Kind::write) {
             done.written = SetFile::write(job.path, job.state);
+        } else if (job.kind == Kind::task) {
+            done.written = job.task ? job.task() : SetWriteResult{true, {}};
         } else {
             done.read = SetFile::read(job.path);
         }
         done.ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
         done.path = std::move(job.path);
         job.state = {}; // the captured samples go here, off the message thread
+        job.task = {};
         {
             std::lock_guard lock(mutex_);
             done_.push_back(std::move(done));

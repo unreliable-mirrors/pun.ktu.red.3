@@ -1554,15 +1554,28 @@ void FrameComponent::attach_clips(platform::ClipLibrary* library)
 }
 
 void FrameComponent::attach_sets(engine::Engine& engine, std::filesystem::path folder,
-                                 std::filesystem::path recent_file)
+                                 std::filesystem::path recent_file, SetSession::Recovery recovery)
 {
     SetSession::Hooks hooks;
     hooks.row = [this]() -> const ui::TrackList& { return tracks_row_.track_list(); };
     hooks.opened = [this](ui::TrackList row) { set_opened(std::move(row)); };
     hooks.post_message = [this](const juce::String& text, ui::MessageKind kind) { post_message(text, kind); };
     hooks.return_focus = [this] { grabKeyboardFocus(); };
+    // Autosave and recovery (issue #142): the offer in the message slot.
+    hooks.show_offer = [this](const juce::String& text, bool can_recover) { top_bar_.show_offer(text, can_recover); };
+    hooks.hide_offer = [this] { top_bar_.hide_offer(); };
+    top_bar_.on_recover = [this] {
+        if (sets_ != nullptr) {
+            sets_->recover();
+        }
+    };
+    top_bar_.on_discard = [this] {
+        if (sets_ != nullptr) {
+            sets_->discard_recovery();
+        }
+    };
     sets_ = std::make_unique<SetSession>(engine, model_, *this, std::move(hooks), std::move(folder),
-                                         std::move(recent_file));
+                                         std::move(recent_file), std::move(recovery));
     top_bar_.on_set_command = [this](ui::SetCommand c) {
         if (sets_ != nullptr) {
             sets_->command(c);
@@ -1584,13 +1597,19 @@ void FrameComponent::attach_sets(engine::Engine& engine, std::filesystem::path f
     top_bar_.set_set_name(juce::String(sets_->name()), sets_->dirty());
 }
 
-void FrameComponent::detach_sets()
+void FrameComponent::detach_sets(bool clean)
 {
     top_bar_.on_set_command = {};
     top_bar_.set_menu_state = {};
     top_bar_.recent_sets = {};
     top_bar_.on_open_recent = {};
     top_bar_.on_clear_recent = {};
+    top_bar_.on_recover = {};
+    top_bar_.on_discard = {};
+    top_bar_.hide_offer();
+    if (sets_ != nullptr && clean) {
+        sets_->end_cleanly(); // the recovery file goes (issue #142)
+    }
     sets_.reset();
 }
 

@@ -157,10 +157,11 @@ void StagePrompt::pick(int index)
 // SetSession
 
 SetSession::SetSession(engine::Engine& engine, ui::ViewModel& model, juce::Component& host, Hooks hooks,
-                       std::filesystem::path folder, std::filesystem::path recent_file)
+                       std::filesystem::path folder, std::filesystem::path recent_file, Recovery recovery)
     : engine_(engine), model_(model), host_(host), hooks_(std::move(hooks)), folder_(std::move(folder)),
       recent_file_(std::move(recent_file)), io_(std::make_unique<platform::SetIo>()),
-      prompt_(std::make_unique<StagePrompt>()), self_(std::make_shared<SetSession*>(this))
+      prompt_(std::make_unique<StagePrompt>()), self_(std::make_shared<SetSession*>(this)),
+      recovery_(std::move(recovery)), timer_(recovery_.interval_ms)
 {
     host_.addChildComponent(*prompt_);
     dirty_.mark_clean(mark()); // the set the app started with
@@ -170,6 +171,148 @@ SetSession::SetSession(engine::Engine& engine, ui::ViewModel& model, juce::Compo
             const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
             recent_ = ui::parse_recent_sets(text);
         }
+    }
+    // Recovery (#142): a file left by a session that didn't end cleanly is
+    // read on the set thread, then offered.
+    if (!recovery_.folder.empty() && platform::RecoveryFiles::exists(recovery_.folder)) {
+        rules_.found();
+        recovery_info_ = platform::RecoveryFiles::read_info(recovery_.folder);
+        offer_ticket_ = io_->read(platform::RecoveryFiles::set_file(recovery_.folder));
+    }
+}
+
+// ---- autosave and recovery ------------------------------------------------------
+
+juce::String SetSession::recovery_time_text(std::int64_t written_ms)
+{
+    const juce::Time t(static_cast<juce::int64>(written_ms));
+    const juce::Time now = juce::Time::getCurrentTime();
+    const bool today =
+        t.getYear() == now.getYear() && t.getMonth() == now.getMonth() && t.getDayOfMonth() == now.getDayOfMonth();
+    return (today ? t.formatted("%H:%M") : t.formatted("%d %b %H:%M")).toUpperCase();
+}
+
+void SetSession::offer_read(platform::SetIo::Done done)
+{
+    offer_ticket_ = 0;
+    if (rules_.offer() != ui::RecoveryRules::Offer::reading) {
+        return; // withdrawn meanwhile (another set opened): the file stays for the next start
+    }
+    const bool ok = done.read.state.has_value();
+    rules_.read(ok);
+    if (ok) {
+        recovered_ = std::move(*done.read.state);
+        std::string name = "UNTITLED";
+        std::int64_t written = 0;
+        if (recovery_info_) {
+            name = recovery_info_->name.empty() ? ui::set_display_name(recovery_info_->set_path) : recovery_info_->name;
+            written = recovery_info_->written_ms;
+        }
+        if (written == 0) { // no recovery.json: the set file's own time
+            written = file_of(done.path).getLastModificationTime().toMilliseconds();
+        }
+        offer_text_ = str(ui::recovery_offer_text(name, recovery_time_text(written).toStdString()));
+    } else {
+        offer_text_ = str(ui::recovery_broken_text(done.read.reason));
+    }
+    if (hooks_.show_offer) {
+        hooks_.show_offer(offer_text_, ok);
+    }
+}
+
+void SetSession::recover()
+{
+    if (!rules_.can_recover() || !recovered_ || opening() || flow_.busy() || choosing_) {
+        return;
+    }
+    recover_next_ = true; // through the unsaved box, as another OPEN
+    handle(flow_.request(ui::SetAction::open_recent, dirty()));
+}
+
+void SetSession::start_recover()
+{
+    if (!recovered_) {
+        return;
+    }
+    if (hooks_.hide_offer) {
+        hooks_.hide_offer();
+    }
+    engine::SetState state = std::move(*recovered_);
+    recovered_.reset();
+    std::filesystem::path own = recovery_info_ ? recovery_info_->set_path : std::filesystem::path();
+    start_replace(std::move(state), std::move(own)); // its own path, never the recovery file's
+    open_.recovered = true;
+}
+
+void SetSession::discard_recovery()
+{
+    if (!rules_.showing() || flow_.busy() || (opening() && open_.recovered)) {
+        return;
+    }
+    rules_.answered();
+    recovered_.reset();
+    offer_text_.clear();
+    if (hooks_.hide_offer) {
+        hooks_.hide_offer();
+    }
+    delete_recovery();
+    focus_back();
+}
+
+void SetSession::withdraw_offer()
+{
+    // Another set came in before the player answered: no offer, the file
+    // kept (the next start offers it again).
+    const bool shown = rules_.showing();
+    rules_.withdraw();
+    recovered_.reset();
+    offer_text_.clear();
+    if (shown && hooks_.hide_offer) {
+        hooks_.hide_offer();
+    }
+}
+
+void SetSession::end_cleanly() { recovery_event(ui::RecoveryEvent::clean_quit); }
+
+void SetSession::recovery_event(ui::RecoveryEvent event)
+{
+    if (!recovery_.folder.empty() && rules_.deletes(event)) {
+        delete_recovery();
+    }
+}
+
+void SetSession::delete_recovery()
+{
+    // On the set thread, after an autosave in flight: it can't come back.
+    timer_.forget();
+    (void)io_->run([folder = recovery_.folder] { return platform::RecoveryFiles::remove(folder); });
+}
+
+void SetSession::step_autosave(double now_ms)
+{
+    if (recovery_.folder.empty() || !rules_.may_autosave()) {
+        return;
+    }
+    // Never ahead of a save or an open: it waits until they are done.
+    const bool busy = io_->outstanding() > 0 || queue_.writing() || opening() || flow_.busy() || choosing_;
+    const ui::SetMark m = mark();
+    if (!timer_.due(now_ms, dirty_.dirty(m), m, busy)) {
+        return;
+    }
+    timer_.started(m, now_ms);
+    // Captured here like a save (not a save: the clean mark stays).
+    platform::RecoveryInfo info{path_, name(), 0};
+    autosave_ticket_ = io_->run([folder = recovery_.folder, state = capture(), info = std::move(info)] {
+        return platform::RecoveryFiles::write(folder, state, info);
+    });
+}
+
+void SetSession::autosave_done(const platform::SetIo::Done& done)
+{
+    autosave_ticket_ = 0;
+    if (timer_.finished(done.written.ok)) {
+        // Quiet, once: lavender, not red.
+        message(str(ui::autosave_failed_text(done.written.reason)), ui::MessageKind::info);
     }
 }
 
@@ -347,6 +490,7 @@ void SetSession::open_path(const std::filesystem::path& path)
         return;
     }
     open_after_ = path;
+    recover_next_ = false;
     handle(flow_.request(ui::SetAction::open_recent, dirty()));
 }
 
@@ -362,6 +506,9 @@ void SetSession::handle(const ui::UnsavedFlow::Result& r)
         if (r.action == ui::SetAction::quit) {
             quit_ = {};
         }
+        if (!flow_.busy()) {
+            recover_next_ = false; // cancelled
+        }
         focus_back();
         break;
     case ui::UnsavedFlow::Step::ask: ask(); break;
@@ -374,6 +521,9 @@ void SetSession::ask()
 {
     prompt_->ask(str(ui::unsaved_title(name())), str(ui::unsaved_detail(flow_.action())),
                  {{"SAVE", "ENTER"}, {"DON'T SAVE", ""}, {"CANCEL", "ESC"}}, 0, 2, [this](int i) {
+                     if (i == 1) {
+                         recovery_event(ui::RecoveryEvent::dont_save);
+                     }
                      handle(flow_.choose(i == 0   ? ui::UnsavedChoice::save
                                          : i == 1 ? ui::UnsavedChoice::dont_save
                                                   : ui::UnsavedChoice::cancel));
@@ -418,7 +568,14 @@ void SetSession::run_action(ui::SetAction action)
     switch (action) {
     case ui::SetAction::new_set: start_replace(engine::SetState{}, {}); break;
     case ui::SetAction::open: choose_open_path(); return;
-    case ui::SetAction::open_recent: start_open(open_after_); break;
+    case ui::SetAction::open_recent:
+        if (recover_next_) {
+            recover_next_ = false;
+            start_recover();
+        } else {
+            start_open(open_after_);
+        }
+        break;
     case ui::SetAction::quit:
         if (auto quit = std::move(quit_)) {
             quit_ = {};
@@ -463,6 +620,7 @@ void SetSession::save_done(const platform::SetIo::Done& done)
         if (w.generation == generation_) {
             path_ = w.request.path;
             dirty_.mark_clean(w.mark); // changed since the capture: the dot stays
+            recovery_event(ui::RecoveryEvent::saved);
         }
         remember(w.request.path); // OPEN RECENT (#141): SAVE AS included
         message("SAVED " + str(ui::set_display_name(w.request.path)));
@@ -558,9 +716,25 @@ void SetSession::replace()
     path_ = open_.path;
     ++generation_;
     dirty_.mark_clean(mark()); // after the restore: its own changes are the opened set
+    const bool recovered = open_.recovered;
     open_ = Open{};
+    if (recovered) {
+        // Recovered (#142): unsaved, whatever the mark; the recovery file
+        // holds it and is now this session's.
+        dirty_.force_dirty();
+        rules_.answered();
+        offer_text_.clear();
+        timer_.holds(mark());
+    } else {
+        if (rules_.offer() != ui::RecoveryRules::Offer::none) {
+            withdraw_offer();
+        }
+        recovery_event(path_.empty() ? ui::RecoveryEvent::new_set : ui::RecoveryEvent::opened);
+    }
     if (!ok) {
         message("SET PARTLY OPENED: THE ENGINE WAS BUSY", ui::MessageKind::failure);
+    } else if (recovered) {
+        message("RECOVERED " + str(name()));
     } else if (path_.empty()) {
         message("NEW SET");
     } else {
@@ -576,7 +750,13 @@ void SetSession::tick(double now_ms)
     now_ms_ = now_ms;
     if (io_->outstanding() > 0) {
         for (auto& done : io_->take_done()) {
-            if (done.kind == platform::SetIo::Kind::write) {
+            if (offer_ticket_ != 0 && done.ticket == offer_ticket_) {
+                offer_read(std::move(done));
+            } else if (done.kind == platform::SetIo::Kind::task) {
+                if (autosave_ticket_ != 0 && done.ticket == autosave_ticket_) {
+                    autosave_done(done);
+                } // a deletion: nothing to say
+            } else if (done.kind == platform::SetIo::Kind::write) {
                 save_done(done);
             } else {
                 open_read(std::move(done));
@@ -584,6 +764,7 @@ void SetSession::tick(double now_ms)
         }
     }
     step_open(now_ms);
+    step_autosave(now_ms);
 }
 
 } // namespace pun::app

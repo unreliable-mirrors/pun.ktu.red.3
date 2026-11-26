@@ -20,6 +20,8 @@ constexpr double peak_hold_ms = 2000.0;
 constexpr int clip_zone = 40;            // MASTER's CLIP latch, at its right
 constexpr int done_zone = 56;            // the learn strip's DONE
 constexpr int forget_zone = 76;          // and FORGET
+constexpr int offer_zone = 104;          // the recovery offer's RECOVER and DISCARD (issue #142)
+constexpr int offer_zone_compact = 84;   //   below 1366
 constexpr int set_menu_id = 10;          // the set menu's NEW, OPEN..., SAVE, SAVE AS... (issue #140)
 constexpr int recent_clear_id = 39;      // OPEN RECENT's CLEAR LIST (issue #141)
 constexpr int recent_menu_id = 40;       // and its entries, newest first
@@ -252,6 +254,40 @@ void TopBarComponent::post_message(const juce::String& text_in, ui::MessageKind 
     }
 }
 
+void TopBarComponent::show_offer(const juce::String& text, bool can_recover)
+{
+    offer_text_ = text.toUpperCase();
+    offer_can_recover_ = can_recover;
+    offer_serial_ = message_.serial();
+    const bool was = offer_shown_;
+    offer_shown_ = true;
+    if (!was) {
+        apply_layout(); // below 1920 it covers KEYS, as a message
+    } else {
+        refresh_looks(now_ms_);
+    }
+}
+
+void TopBarComponent::hide_offer()
+{
+    if (!offer_shown_) {
+        return;
+    }
+    offer_shown_ = false;
+    offer_text_.clear();
+    sync_layout(now_ms_);
+}
+
+juce::Range<int> TopBarComponent::offer_button(bool recover) const
+{
+    const int w = layout_[BarPart::message].w;
+    const int zone = layout_.width_class == ui::BarWidth::compact ? offer_zone_compact : offer_zone;
+    if (!offer_shown_ || (recover && !offer_can_recover_)) {
+        return {};
+    }
+    return recover ? juce::Range<int>(w - 2 * zone, w - zone) : juce::Range<int>(w - zone, w);
+}
+
 void TopBarComponent::set_set_name(const juce::String& name, bool dirty)
 {
     if (name != set_name_ || dirty != set_dirty_) {
@@ -288,8 +324,10 @@ void TopBarComponent::apply_layout()
     o.width = getWidth();
     o.fullscreen = fullscreen_;
     o.alert = alert_text().isNotEmpty();
-    o.message_shown = message_.shown() || learn_.on();
+    o.message_shown = message_.shown() || learn_.on() || offer_shown_;
+    o.offer = offer_shown_;
     layout_message_shown_ = o.message_shown;
+    layout_offer_ = offer_shown_;
     layout_ = ui::layout_top_bar(o);
     for (std::size_t i = 0; i < ui::bar_part_count; ++i) {
         const auto& r = layout_.parts[i];
@@ -310,7 +348,7 @@ void TopBarComponent::sync_layout(double now_ms)
 {
     // A message shown or cleared moves KEYS below 1920; the alert joins the
     // full-screen strip.
-    if ((message_.shown() || learn_.on()) != layout_message_shown_ ||
+    if ((message_.shown() || learn_.on() || offer_shown_) != layout_message_shown_ || offer_shown_ != layout_offer_ ||
         (fullscreen_ && layout_[BarPart::alert].empty() == alert_text().isNotEmpty())) {
         apply_layout();
     } else {
@@ -460,7 +498,8 @@ juce::String TopBarComponent::look_of(BarPart part, double now_ms) const
         break;
     case BarPart::click: k << b(s.click.on) << static_cast<int>(s.click.count_in_left); break;
     case BarPart::message:
-        k << static_cast<int>(message_.serial()) << b(learn_.on()) << str(learn_.target());
+        k << static_cast<int>(message_.serial()) << b(learn_.on()) << str(learn_.target()) << b(offer_shown_)
+          << b(offer_can_recover_) << offer_text_;
         break;
     case BarPart::keys:
         for (const auto& c : keys_.chips) {
@@ -521,6 +560,22 @@ void TopBarComponent::part_pressed(BarPart part, float x)
             } else if (x >= static_cast<float>(tile_bounds.w - done_zone - forget_zone) && !learn_.target().empty() &&
                        on_forget) {
                 on_forget(learn_.target()); // FORGET
+            }
+        } else if (offer_shown_) {
+            // The recovery offer (issue #142): DISCARD at the right, RECOVER
+            // before it; the text clears a message over it.
+            const int px = static_cast<int>(x);
+            if (offer_button(false).contains(px) || px >= tile_bounds.w) {
+                if (on_discard) {
+                    on_discard();
+                }
+            } else if (offer_button(true).contains(px)) {
+                if (on_recover) {
+                    on_recover();
+                }
+            } else {
+                message_.tap();
+                sync_layout(now_ms_);
             }
         } else {
             message_.tap();
@@ -1086,6 +1141,34 @@ void TopBarComponent::paint_message(juce::Graphics& g, juce::Rectangle<int> r) c
         const juce::String line = target.empty() ? juce::String("TAP A PART")
                                                  : str(target).toUpperCase().replace("_", " ") + ": MOVE A MIDI CONTROL";
         text(g, line, body, theme::lavender, 15.0f);
+        return;
+    }
+    if (offer_shown_) {
+        // The recovery offer (issue #142): a lavender strip, DISCARD at the
+        // right, RECOVER (filled) before it; a newer message takes the line.
+        theme::draw_frame(g, r, theme::lavender);
+        const auto discard = offer_button(false);
+        auto d = juce::Rectangle<int>(r.getX() + discard.getStart(), r.getY(), discard.getLength(), r.getHeight());
+        theme::draw_frame(g, d.reduced(2), theme::lavender);
+        text(g, "DISCARD", d.reduced(4), theme::lavender, 15.0f, juce::Justification::centred);
+        int right = d.getX();
+        if (offer_can_recover_) {
+            const auto recover = offer_button(true);
+            auto rr = juce::Rectangle<int>(r.getX() + recover.getStart(), r.getY(), recover.getLength(), r.getHeight());
+            g.setColour(theme::lavender);
+            g.fillRect(rr.reduced(2));
+            text(g, "RECOVER", rr.reduced(4), theme::background, 15.0f, juce::Justification::centred);
+            right = rr.getX();
+        }
+        auto body = r.withRight(right).reduced(8, 3);
+        const bool newer = message_.shown() && message_.serial() != offer_serial_;
+        if (newer) {
+            const bool failure = message_.kind() == ui::MessageKind::failure;
+            text(g, str(message_.text()), body, failure ? theme::alarm : theme::lavender, 15.0f);
+        } else {
+            text(g, "LAST SESSION DIDN'T END CLEANLY", body.removeFromTop(13), theme::dim(theme::lavender), 10.0f);
+            text(g, offer_text_, body, theme::lavender, 15.0f);
+        }
         return;
     }
     if (!message_.shown()) {

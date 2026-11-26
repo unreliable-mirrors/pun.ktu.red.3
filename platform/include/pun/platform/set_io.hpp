@@ -13,7 +13,8 @@
 // - The destructor finishes the jobs already asked for (a save in flight
 //   completes before the app quits), then joins.
 //
-// SAVE AS and OPEN RECENT (#141) and autosave (#142) reuse it.
+// SAVE AS and OPEN RECENT (#141) and autosave (#142) reuse it; run() takes
+// any other file job (the recovery files, #142), in the same order.
 
 #include <pun/platform/set_file.hpp>
 
@@ -31,13 +32,13 @@ namespace pun::platform {
 
 class SetIo {
 public:
-    enum class Kind : std::uint8_t { write, read };
+    enum class Kind : std::uint8_t { write, read, task };
 
     struct Done {
         std::uint64_t ticket = 0;
         Kind kind = Kind::write;
         std::filesystem::path path;
-        SetWriteResult written; // a write's result
+        SetWriteResult written; // a write's or a task's result
         SetReadResult read;     // a read's result
         double ms = 0.0;        // how long the job took on the thread
     };
@@ -52,6 +53,9 @@ public:
     // Any thread but the audio thread. The job's ticket (from 1).
     std::uint64_t write(std::filesystem::path path, engine::SetState state);
     std::uint64_t read(std::filesystem::path path);
+    // Another job, in order with the others; its result goes in `written`.
+    // The function (and what it holds) is destroyed on the set thread.
+    std::uint64_t run(std::function<SetWriteResult()> task);
 
     // The jobs finished since the last call, in order.
     [[nodiscard]] std::vector<Done> take_done();
@@ -66,6 +70,7 @@ private:
         Kind kind = Kind::write;
         std::filesystem::path path;
         engine::SetState state;
+        std::function<SetWriteResult()> task;
     };
     void run();
 
