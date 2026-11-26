@@ -50,6 +50,7 @@ add_library(engine STATIC
     src/engine_clip_edit.cpp
     src/scene.cpp
     src/engine_scene.cpp
+    src/engine_set.cpp
     src/worker_pool.cpp)
 add_library(pun::engine ALIAS engine)
 

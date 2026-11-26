@@ -130,6 +130,7 @@ pun_add_test_suite(tests_fast fast
     fast/pitch_shift_test.cpp
     fast/resampler_test.cpp
     fast/sampler_test.cpp
+    fast/set_state_test.cpp
     fast/snapshot_exchange_test.cpp
     fast/sound_shape_test.cpp
     fast/spsc_queue_test.cpp
@@ -190,6 +191,7 @@ if(TARGET platform)
         fast/recent_sounds_test.cpp
         fast/clip_library_test.cpp
         fast/sound_file_test.cpp
+        fast/set_file_test.cpp
         support/pump_messages.cpp)
     target_link_libraries(tests_platform_fast PRIVATE platform engine_alloc_hook Catch2::Catch2WithMain)
     target_include_directories(tests_platform_fast PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")

@@ -351,6 +351,7 @@
 #include <pun/engine/return_reverb.hpp>
 #include <pun/engine/scene_history.hpp>
 #include <pun/engine/scene_store.hpp>
+#include <pun/engine/set_state.hpp>
 #include <pun/engine/track_compressor.hpp>
 #include <pun/engine/master_limiter.hpp>
 #include <pun/engine/track_send.hpp>
@@ -535,7 +536,33 @@ public:
     [[nodiscard]] const AudioThreadGuard& audio_thread_guard() const noexcept { return guard_; }
 
     // Control thread. False if the command queue is full (nothing queued).
-    [[nodiscard]] bool push_command(const Command& command) noexcept { return commands_.try_push(command); }
+    // A queued command that changes set state bumps set_revision().
+    [[nodiscard]] bool push_command(const Command& command) noexcept
+    {
+        if (!commands_.try_push(command)) {
+            return false;
+        }
+        note_set_command(command);
+        return true;
+    }
+
+    // SETS (issue #135, ADR 0166; set_state.hpp). Control thread; the audio
+    // thread does no work for either.
+    //   capture_set: the set as asked for so far (a tempo just pushed is in
+    //     it, before the audio thread takes it at the next beat).
+    //   restore_set: clamps the state and applies it through the command
+    //     queue, as the controls would. False if the queue was full (the
+    //     set may then be partly applied). The engine is 4/4 only for now:
+    //     a set's metre is kept in the file but not applied.
+    [[nodiscard]] SetState capture_set() const noexcept;
+    bool restore_set(const SetState& state) noexcept;
+    // Any thread: bumped by every change to set state (for the unsaved dot):
+    // a new tempo, for now. A restore_set that changes something bumps it
+    // too, so take the revision after it as the opened set's.
+    [[nodiscard]] std::uint64_t set_revision() const noexcept
+    {
+        return set_revision_.load(std::memory_order_acquire);
+    }
 
     // PANIC (issue #53, ADR 0066; command.hpp): a panic command, as soon as
     // possible. False if the queue is full. Never stops the transport.
@@ -2255,6 +2282,11 @@ private:
     std::atomic<std::uint64_t> schedule_overflows_{0};
     std::atomic<double> tempo_bpm_{120.0};
     std::atomic<std::uint32_t> beats_per_bar_{4};
+    // SETS (issue #135): the set as asked for on the control thread, and its
+    // revision (read from any thread).
+    void note_set_command(const Command& command) noexcept;
+    double set_tempo_bpm_ = 120.0;
+    std::atomic<std::uint64_t> set_revision_{0};
     std::atomic<double> grid_beat_position_{0.0};
     std::atomic<double> transport_beat_position_{0.0};
     std::atomic<std::uint8_t> transport_mode_{transport_stopped};
