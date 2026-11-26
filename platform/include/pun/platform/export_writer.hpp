@@ -1,0 +1,215 @@
+#pragma once
+
+// EXPORT's file writer (issue #159, ADR 0182, 0008): the rendered mix, and
+// the stems if asked, as WAV 16 / 24 / 32-bit float or FLAC 16 / 24, at the
+// source rate or another one.
+//
+// It takes plain blocks of float stereo (planar or interleaved) at the
+// source rate, per output: output 0 is the mix, 1.. the stems in the order
+// the settings list them. It knows nothing of the engine's renderer.
+//
+//   ExportWriter w(settings);
+//   if (!w.begin()) ...                    names the files, makes the folders
+//   w.write(0, left, right, frames); ...   as the render goes, any output
+//   ExportResult r = w.finish();           the last pass, then the renames
+//
+// Signal path, per output: rate conversion (ExportResampler, when the
+// rate differs), then the gain (normalize), then the quantisation: 16-bit
+// gets TPDF dither of +-1 LSB (seeded per output: the same export gives the
+// same file), 24-bit is rounded, 32-bit float is written as is. Values past
+// full scale clip at 16 / 24 bits.
+//
+// Normalize: the mix's peak (sample peak, measured after the rate
+// conversion) goes to -0.3 dBFS over the whole export, and every stem gets
+// the same gain, so they still add up. That needs the whole export first:
+// the first pass converts the rate and writes 32-bit float temporary files
+// (`<file>.f32.tmp`, raw interleaved floats); finish() then applies the gain
+// and dither and writes the final files. Without normalize there is one
+// pass straight to the final format, with the same result (the same bytes;
+// `two_pass` forces the two passes, for tests).
+//
+// Files: the mix is `<set> <yyyy-mm-dd hhmm>.<ext>` in `folder` (made if
+// missing); the stems go in a folder of the same name: `01 <track>.<ext>`
+// (the track's number), `RETURN A`, `RETURN B`, `MASTER`. Names are
+// sanitised for Windows. If the mix's file or the stems folder exists,
+// ` 2`, ` 3`... is added to both. Everything is written to `<file>.tmp` and
+// renamed when all of it is complete; an existing file is never replaced.
+// Cancel, a failure, or a writer destroyed before finish() removes every
+// file it wrote, the stems folder and an `exports` folder it made (if
+// empty).
+//
+// Threads: begin(), write() and finish() on one thread (the export's
+// worker); cancel() and progress() from any thread. Not real-time safe.
+//
+// Failures come back with a short reason in capitals, for the message slot
+// (EXPORT FAILED: <reason>).
+
+#include <atomic>
+#include <cstddef>
+#include <cstdint>
+#include <filesystem>
+#include <functional>
+#include <memory>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace pun::platform {
+
+enum class ExportType : std::uint8_t { wav, flac };
+enum class ExportDepth : std::uint8_t { int16, int24, float32 }; // FLAC: 16 or 24
+
+struct ExportFormat {
+    ExportType type = ExportType::wav;
+    ExportDepth depth = ExportDepth::int24; // default: WAV 24 (ADR 0182)
+    double rate = 0.0;                      // Hz; 0: the source's rate
+};
+
+// One stem file.
+struct ExportStem {
+    enum class Kind : std::uint8_t { track, return_a, return_b, master };
+    Kind kind = Kind::track;
+    int track = 0;    // tracks: the track's number, from 1
+    std::string name; // tracks: the track's name (UTF-8)
+};
+
+// When the export was made, local time (the file name's stamp).
+struct ExportStamp {
+    int year = 2026, month = 1, day = 1, hour = 0, minute = 0;
+    [[nodiscard]] static ExportStamp now();
+};
+
+struct ExportSettings {
+    std::filesystem::path folder; // where the mix goes (default_export_folder)
+    std::string set_name;         // UTF-8; empty: UNTITLED
+    ExportStamp stamp;
+    double source_rate = 48000.0; // the rate of the blocks written
+    ExportFormat format;
+    bool normalize = false;
+    std::vector<ExportStem> stems; // empty: the mix alone
+    bool two_pass = false;         // tests: the two passes even without normalize
+    // Called on the worker thread after each block of finish()'s second
+    // pass with the progress (0..1); may call cancel(). May be empty.
+    std::function<void(float)> on_progress;
+};
+
+struct ExportResult {
+    bool ok = false;
+    std::string reason; // empty when ok
+    std::filesystem::path mix;          // the mix's file
+    std::filesystem::path stems_folder; // empty without stems
+    std::vector<std::filesystem::path> files; // the mix, then the stems in order
+    double peak = 0.0;        // the mix's sample peak after rate conversion, before the gain
+    double gain = 1.0;        // the gain applied (normalize), linear
+    std::int64_t frames = 0;  // the mix's length at the output rate
+
+    explicit operator bool() const noexcept { return ok; }
+};
+
+namespace export_reason {
+inline constexpr std::string_view cancelled = "CANCELLED";
+inline constexpr std::string_view bad_format = "FLAC IS 16 OR 24-BIT";
+inline constexpr std::string_view bad_rate = "BAD SAMPLE RATE";
+inline constexpr std::string_view cant_make_folder = "CAN'T MAKE THE FOLDER";
+inline constexpr std::string_view cant_write = "CAN'T WRITE THE FILE";
+inline constexpr std::string_view cant_rename = "CAN'T RENAME THE FILE";
+inline constexpr std::string_view file_exists = "THE FILE ALREADY EXISTS";
+inline constexpr std::string_view not_started = "NOT STARTED";
+} // namespace export_reason
+
+// The target peak of normalize: -0.3 dBFS.
+inline constexpr double export_normalize_db = -0.3;
+
+// FLAC's size in the estimate, as a share of the PCM size: a rough figure
+// for music (lossless FLAC at level 5 typically gives 50-70%; silence and
+// sparse material much less).
+inline constexpr double flac_size_ratio = 0.6;
+// The header JUCE's WAV writer puts before the audio (RIFF, a JUNK chunk
+// kept for an RF64 upgrade, fmt, data).
+inline constexpr std::uint64_t wav_header_bytes = 104;
+
+// ".wav" or ".flac".
+[[nodiscard]] std::string_view export_extension(ExportType type);
+[[nodiscard]] int export_bits(ExportDepth depth);
+// The output's rate: the format's, or the source's when 0.
+[[nodiscard]] double export_rate(const ExportFormat& format, double source_rate);
+
+// The files' size in bytes: `seconds` of audio at the output rate, the mix
+// plus `stems` stem files. WAV is exact (header and samples); FLAC is
+// flac_size_ratio of the PCM size.
+[[nodiscard]] std::uint64_t estimate_export_bytes(double seconds, int channels, const ExportFormat& format,
+                                                  double source_rate, int stems);
+
+// A name made safe as one Windows file name (UTF-8 in and out): control
+// characters and < > : " / \ | ? * become '_', leading spaces and trailing
+// dots and spaces go, a reserved device name (CON, PRN, AUX, NUL, COM1-9,
+// LPT1-9, with or without an extension) gets a '_', and it is cut to
+// `max_bytes` at a character boundary. May come back empty.
+[[nodiscard]] std::string sanitize_file_name(std::string_view name, std::size_t max_bytes = 64);
+// `<set> <yyyy-mm-dd hhmm>`, the set's name sanitised (UNTITLED if empty).
+[[nodiscard]] std::string export_base_name(std::string_view set_name, const ExportStamp& stamp);
+// A stem's file name without the extension: `01 KICK`, `RETURN A`, ...
+[[nodiscard]] std::string export_stem_name(const ExportStem& stem);
+
+// The default folder (ADR 0182): `exports` beside the set's file, or
+// `<documents>\pun.ktu.red.3\exports` for an untitled set (empty path).
+[[nodiscard]] std::filesystem::path default_export_folder(const std::filesystem::path& set_path,
+                                                          const std::filesystem::path& documents);
+// The same with the user's Documents folder.
+[[nodiscard]] std::filesystem::path default_export_folder(const std::filesystem::path& set_path);
+
+class ExportWriter {
+public:
+    explicit ExportWriter(ExportSettings settings);
+    ~ExportWriter(); // unfinished: removes what it wrote
+
+    ExportWriter(const ExportWriter&) = delete;
+    ExportWriter& operator=(const ExportWriter&) = delete;
+
+    // Picks the names (numbering a clash), makes the folders, opens the
+    // temporary files. On failure nothing is left behind.
+    ExportResult begin();
+
+    // `frames` frames of output `output` (0: the mix, 1..: the stems), at
+    // the source rate. False after a failure or a cancel (finish() then
+    // says why).
+    bool write(std::size_t output, const float* left, const float* right, std::size_t frames);
+    bool write_interleaved(std::size_t output, const float* left_right, std::size_t frames);
+
+    // The end of the input: the rest of the rate conversion, the second
+    // pass if any (gain, dither, the final files), then the renames.
+    ExportResult finish();
+
+    // Any thread. The worker stops at its next block and cleans up.
+    void cancel() noexcept { cancel_.store(true, std::memory_order_relaxed); }
+    [[nodiscard]] bool cancelled() const noexcept { return cancel_.load(std::memory_order_relaxed); }
+    // Any thread: how far finish() is, 0..1 (its second pass; a one-pass
+    // export goes to 1 when its files are closed).
+    [[nodiscard]] float progress() const noexcept { return progress_.load(std::memory_order_relaxed); }
+
+    [[nodiscard]] std::size_t outputs() const noexcept { return 1 + settings_.stems.size(); }
+    [[nodiscard]] double output_rate() const noexcept { return export_rate(settings_.format, settings_.source_rate); }
+
+    struct Output; // the writer's own
+
+private:
+    ExportResult fail(std::string_view reason);
+    void clean_up();
+    bool consume(Output& o, const float* left, const float* right, std::size_t frames);
+
+    ExportSettings settings_;
+    std::vector<std::unique_ptr<Output>> outputs_;
+    ExportResult result_;
+    std::filesystem::path made_exports_; // the folder made by begin(), if any
+    std::filesystem::path made_stems_;   // the stems folder made by begin(), if any
+    std::vector<float> scratch_l_, scratch_r_; // write_interleaved's channels
+    std::vector<float> raw_block_;             // the first pass's interleaved floats
+    std::vector<std::vector<float>> converted_;
+    std::atomic<bool> cancel_{false};
+    std::atomic<float> progress_{0.0f};
+    bool begun_ = false;
+    bool failed_ = false;
+    bool done_ = false;
+};
+
+} // namespace pun::platform
