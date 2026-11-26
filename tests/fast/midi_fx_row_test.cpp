@@ -17,6 +17,10 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <cmath>
+#include <optional>
+#include <set>
+#include <utility>
+#include <vector>
 
 using Catch::Approx;
 using pun::engine::ArpMidiEffect;
@@ -455,4 +459,76 @@ TEST_CASE("midi fx row: chain edits through the view model reach the engine, pac
     CHECK(model.midi_fx().track == 1);
     CHECK(pun::ui::midi_fx_count(model.midi_fx().chain) == 0);
     CHECK(pun::ui::midi_fx_count(model.track_midi_fx(0)) == 4);
+}
+
+TEST_CASE("midi fx row: CHORD then ARP built through the view model arpeggiates the chord", "[ui][midi_fx]")
+{
+    // Issue #153: the chain as the row builds it (+ ADD, MOVE, ON / OFF,
+    // BYPASS); one key in, the arp's step strip shows the chord's notes.
+    pun::engine::Engine engine;
+    engine.prepare(48000.0, 512);
+    pun::ui::ViewModel model(engine, [&](const pun::engine::Command& c) { return engine.push_command(c); });
+    std::vector<float> left(512);
+    std::vector<float> right(512);
+    double now = 0.0;
+    const auto render = [&](int blocks) {
+        for (int b = 0; b < blocks; ++b) {
+            float* outputs[] = {left.data(), right.data()};
+            engine.render(outputs, 2, 512);
+            now += 512.0 / 48.0;
+            model.update(now);
+        }
+    };
+    const auto strip = [&](std::size_t slot) {
+        std::set<std::uint8_t> pitches;
+        const auto& v = model.state().tracks[0].fx_steps[slot];
+        for (std::size_t i = 0; i < v.steps && i < v.pattern.size(); ++i) {
+            if (v.pattern[i] != 0) {
+                pitches.insert(static_cast<std::uint8_t>(v.pattern[i] - 1));
+            }
+        }
+        return std::make_pair(v.steps, pitches);
+    };
+    const std::set<std::uint8_t> chord{60, 64, 67};
+
+    // ARP added first, CHORD after it, then the CHORD moved in front.
+    REQUIRE(model.add_midi_fx(0, MidiFxType::arp) == std::optional<std::size_t>{0});
+    REQUIRE(model.add_midi_fx(0, MidiFxType::chord) == std::optional<std::size_t>{1});
+    REQUIRE(model.move_midi_fx(0, 1, -1));
+    REQUIRE(engine.track_midi_fx(0).slots[0].type == MidiFxType::chord);
+    render(2);
+    REQUIRE(engine.push_command(pun::engine::Command::make_note_on(60, 0.8f, 0, 0)));
+    render(100); // 1.07 s: 8 steps of 1/16 at 120 BPM
+    CHECK(strip(1) == std::make_pair(std::uint16_t{3}, chord));
+
+    // CHORD OFF: the key alone; ON again: the chord.
+    REQUIRE(model.set_midi_fx_on(0, 0, false));
+    render(100);
+    CHECK(strip(1).first == 1);
+    REQUIRE(model.set_midi_fx_on(0, 0, true));
+    render(100);
+    CHECK(strip(1) == std::make_pair(std::uint16_t{3}, chord));
+
+    // BYPASS on and off with the key held.
+    REQUIRE(model.set_midi_fx_bypass(0, true));
+    render(4);
+    REQUIRE(model.set_midi_fx_bypass(0, false));
+    render(100);
+    CHECK(strip(1) == std::make_pair(std::uint16_t{3}, chord));
+
+    // A hole made elsewhere packed by + ADD: CHORD, ARP, OFFSET.
+    REQUIRE(engine.push_command(pun::engine::Command::make_note_off(60, 0, 0)));
+    render(4);
+    REQUIRE(engine.remove_track_midi_fx(0, 0)); // ARP alone in slot 1
+    REQUIRE(engine.set_track_midi_fx(0, 2, MidiFxType::chord)); // CHORD after it
+    REQUIRE(model.add_midi_fx(0, MidiFxType::offset) == std::optional<std::size_t>{2});
+    auto c = engine.track_midi_fx(0);
+    REQUIRE(c.slots[0].type == MidiFxType::arp);
+    REQUIRE(c.slots[1].type == MidiFxType::chord);
+    REQUIRE(model.move_midi_fx(0, 1, -1)); // CHORD, ARP, OFFSET
+    REQUIRE(engine.track_midi_fx(0).slots[1].type == MidiFxType::arp);
+    render(2);
+    REQUIRE(engine.push_command(pun::engine::Command::make_note_on(60, 0.8f, 0, 0)));
+    render(100);
+    CHECK(strip(1) == std::make_pair(std::uint16_t{3}, chord));
 }

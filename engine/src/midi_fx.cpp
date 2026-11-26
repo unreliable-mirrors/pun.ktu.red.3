@@ -436,18 +436,30 @@ void ArpMidiEffect::note(const MidiNote& in, const MidiFxTime& time, MidiNoteOut
             }
         }
     }
-    advance(time, out);
+    // A step due now waits for the advance() at this frame (issue #153):
+    // the notes coming in on the same frame (a chord from the CHORD before
+    // this arp, a clip's chord, keys played together) all join it first.
+    take_regrid(time);
+    if (sounding_ >= 0 && off_due_ <= time.now) {
+        end_sounding(out);
+    }
+    update_next(time);
 }
 
-void ArpMidiEffect::advance(const MidiFxTime& time, MidiNoteOut& out) noexcept
+void ArpMidiEffect::take_regrid(const MidiFxTime& time) noexcept
 {
-    const std::int64_t now = time.now;
     if (regrid_) {
         regrid_ = false;
         if (running_) {
             step_ = first_step(time);
         }
     }
+}
+
+void ArpMidiEffect::advance(const MidiFxTime& time, MidiNoteOut& out) noexcept
+{
+    const std::int64_t now = time.now;
+    take_regrid(time);
     if (sounding_ >= 0 && off_due_ <= now) {
         end_sounding(out);
     }

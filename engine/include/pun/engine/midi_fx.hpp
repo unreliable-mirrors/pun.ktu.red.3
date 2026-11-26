@@ -187,7 +187,11 @@ public:
     virtual void panic() noexcept { reset(); }
     // At the start of a block where the settings may have changed.
     virtual void set_params(const MidiFxParams& /*params*/) noexcept {}
-    // A note in at time.now; what is due now goes into `out`.
+    // A note in at time.now; what is due now goes into `out`. An effect may
+    // keep an event due now for the advance() at the same time.now (its
+    // next_due() is then time.now), so that every note coming in on this
+    // frame is in first (the arp's step, issue #153): the chain's owner
+    // calls advance() after a frame's notes.
     virtual void note(const MidiNote& in, const MidiFxTime& time, MidiNoteOut& out) noexcept = 0;
     // Emits what has fallen due by time.now.
     virtual void advance(const MidiFxTime& /*time*/, MidiNoteOut& /*out*/) noexcept {}
@@ -227,7 +231,10 @@ public:
 // beats), every odd step later by (2 swing - 1) x L. A note sounds from its
 // step's frame for gate x the step's length (to the next step at gate 1).
 // It starts at the first step on or after the first key, from the
-// pattern's start; notes joining or leaving keep the pattern's place.
+// pattern's start; notes joining or leaving keep the pattern's place. A
+// step on a note's own frame plays in the advance() at that frame, after
+// every note of the frame is in (issue #153: a chord from a CHORD before
+// it, or a clip's chord, starts from its pattern's first note).
 // Latch: see the ADR (keys after all were up replace, added keys join,
 // LATCH off stops at the next step).
 class ArpMidiEffect final : public MidiEffect {
@@ -291,6 +298,7 @@ private:
     void remove(std::uint8_t pitch) noexcept;
     void build() noexcept;
     void update_next(const MidiFxTime& time) noexcept;
+    void take_regrid(const MidiFxTime& time) noexcept;
 
     // Parameters.
     int mode_ = up;
@@ -613,7 +621,9 @@ public:
     // Audio thread.
     // At a block's start: takes up a change (see the top of this file).
     void sync(const MidiFxTime& time, MidiNoteSink& sink) noexcept;
-    // A note into the chain at time.now.
+    // A note into the chain at time.now. Call advance() at the same time
+    // after the frame's notes: what fell due on this frame may wait for it
+    // (next_due() <= time.now; issue #153).
     void note(const MidiNote& n, const MidiFxTime& time, MidiNoteSink& sink) noexcept;
     // Every effect's events due by time.now, in chain order.
     void advance(const MidiFxTime& time, MidiNoteSink& sink) noexcept;

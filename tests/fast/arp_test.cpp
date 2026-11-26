@@ -267,10 +267,13 @@ TEST_CASE("arp: steps land on exact grid frames at every rate", "[midi-fx][arp]"
             CHECK(frames[i] == c.step * static_cast<std::int64_t>(i + 1));
         }
     }
-    // On a step's frame: at once.
+    // On a step's frame: at once, in the advance at that frame (after every
+    // note of the frame is in, issue #153).
     Rig r;
     r.now = 2 * sixteenth;
     r.key(60, true);
+    CHECK(r.chain.next_due() == 2 * sixteenth);
+    r.run(2 * sixteenth + 1);
     REQUIRE(r.sink.on_frames() == std::vector<std::int64_t>{2 * sixteenth});
     CHECK(std::abs(ArpMidiEffect::step_beats(2, 1) * 3.0 - 0.5) < 1e-12);
     CHECK(std::string(ArpMidiEffect::division_name(3, 2)) == "1/32D");
