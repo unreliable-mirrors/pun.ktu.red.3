@@ -98,6 +98,13 @@ ShapeControls::ShapeControls(ui::ViewModel& model) : model_(model)
             auto tile = std::make_unique<TileKnob>(str(spec.label), ui::shape_ctl_value_spec(c), 0.0f);
             tile->on_change = [this, c](float v) { value_changed(c, v); };
             tile->set_knob_action(ui::shape_action_name(c)); // issue #131
+            if (ui::shape_ctl_value_text(c, 0.0f)) {
+                // Issue #171: FM RATIO "×3.5", AMOUNT 0 "OFF".
+                tile->set_format([c](float v) {
+                    const auto t = ui::shape_ctl_value_text(c, v);
+                    return t ? str(*t) : str(ui::format_value(ui::shape_ctl_value_spec(c), v));
+                });
+            }
             control = std::move(tile);
             break;
         }
@@ -360,7 +367,8 @@ void ShapeControls::choice_changed(ShapeCtl ctl, int index)
         return;
     }
     if (ctl == ShapeCtl::envelope) {
-        set_env_view(index == 1 ? ui::EnvView::filter : ui::EnvView::amp); // issue #152: no zone edit
+        // Issue #152: no zone edit. Issue #171: AMP, FILTER, FM.
+        set_env_view(static_cast<ui::EnvView>(std::clamp(index, 0, static_cast<int>(ui::env_view_count) - 1)));
         return;
     }
     if (has_zone_) {

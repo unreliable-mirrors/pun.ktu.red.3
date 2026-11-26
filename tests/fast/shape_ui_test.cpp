@@ -697,16 +697,20 @@ TEST_CASE("shape ui: the AMP | FILTER switch shows and edits the filter's envelo
     learn.stop();
     update();
 
-    // The learned switch: a press flips it back to AMP.
+    // The learned switch: a press goes on to FM (issue #171), the next back
+    // to AMP.
     pun::engine::AppAction press;
     press.name = "shape_envelope";
     press.pressed = true;
     controls.perform(*pun::ui::parse_shape_action(press.name), press);
     update();
+    CHECK(controls.env_view() == EnvView::fm);
+    controls.perform(*pun::ui::parse_shape_action(press.name), press);
+    update();
     CHECK(controls.env_view() == EnvView::amp);
     CHECK(showing(ShapeCtl::attack));
     CHECK_FALSE(showing(ShapeCtl::filter_vel));
-    CHECK(views == std::vector<EnvView>{EnvView::filter, EnvView::amp});
+    CHECK(views == std::vector<EnvView>{EnvView::filter, EnvView::fm, EnvView::amp});
 
     CHECK_FALSE(controls.hasKeyboardFocus(true));
     window.removeFromDesktop();

@@ -236,6 +236,8 @@ if(TARGET ui_model AND TARGET ui_controls)
         fast/desktop_window_ui_test.cpp
         fast/export_panel_test.cpp
         fast/export_panel_ui_test.cpp
+        fast/fm_shape_test.cpp
+        fast/fm_shape_ui_test.cpp
         fast/frame_layout_test.cpp
         fast/free_knob_test.cpp
         fast/free_knob_ui_test.cpp

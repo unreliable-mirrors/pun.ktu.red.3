@@ -40,7 +40,10 @@
 //                                   F Env, Attack, Decay, Sustain, Release,
 //                                   A/B balance, B offset (pinned, 0064);
 //                                   the filter's Attack, Decay, Sustain,
-//                                   Release and VEL (issue #152)
+//                                   Release and VEL (issue #152); an
+//                                   oscillator's OCT and cents (#169); FM's
+//                                   RATIO, FINE, AMOUNT, FEEDBACK and its
+//                                   envelope's tiles and VEL (#171)
 //   TRACK FX   trackfx_[tNN_]fxS_<key>  the one parameter the tile writes now
 //                                   (track_fx_set_value), if the effect's spec
 //                                   says it's continuous; Mix is param 8

@@ -16,17 +16,17 @@ namespace {
 using engine::SoundSlot;
 
 constexpr std::array<ShapeCtlSpec, shape_ctl_count> specs{{
-    {ShapeCtl::sound, CtlKind::choice, CtlSection::time, 56, "Sound", "sound"},
-    {ShapeCtl::time_mode, CtlKind::choice, CtlSection::time, 80, "Time", "time_mode"},
-    {ShapeCtl::time_value, CtlKind::tile, CtlSection::time, 88, "Speed", "time"},
-    {ShapeCtl::time_readout, CtlKind::display, CtlSection::time, 168, "", "time_readout"},
+    {ShapeCtl::sound, CtlKind::choice, CtlSection::time, 48, "Sound", "sound"},
+    {ShapeCtl::time_mode, CtlKind::choice, CtlSection::time, 72, "Time", "time_mode"},
+    {ShapeCtl::time_value, CtlKind::tile, CtlSection::time, 80, "Speed", "time"},
+    {ShapeCtl::time_readout, CtlKind::display, CtlSection::time, 154, "", "time_readout"},
     {ShapeCtl::root_down, CtlKind::tap, CtlSection::root, 44, "Root", "root_down"},
     {ShapeCtl::root_up, CtlKind::tap, CtlSection::root, 44, "", "root_up"},
-    {ShapeCtl::root_fine, CtlKind::tile, CtlSection::root, 72, "Fine", "root_fine"},
-    {ShapeCtl::set_root, CtlKind::tap, CtlSection::root, 112, "", "set_root"},
-    {ShapeCtl::direction, CtlKind::choice, CtlSection::play, 80, "Direction", "direction"},
+    {ShapeCtl::root_fine, CtlKind::tile, CtlSection::root, 64, "Fine", "root_fine"},
+    {ShapeCtl::set_root, CtlKind::tap, CtlSection::root, 96, "", "set_root"},
+    {ShapeCtl::direction, CtlKind::choice, CtlSection::play, 72, "Direction", "direction"},
     {ShapeCtl::loop_on, CtlKind::on, CtlSection::play, 48, "Loop", "loop"},
-    {ShapeCtl::crossfade, CtlKind::tile, CtlSection::play, 80, "X-Fade", "crossfade"},
+    {ShapeCtl::crossfade, CtlKind::tile, CtlSection::play, 72, "X-Fade", "crossfade"},
     {ShapeCtl::envelope, CtlKind::choice, CtlSection::env, 78, "Envelope", "envelope"},
     {ShapeCtl::attack, CtlKind::tile, CtlSection::env, 72, "Attack", "attack"},
     {ShapeCtl::decay, CtlKind::tile, CtlSection::env, 72, "Decay", "decay"},
@@ -67,13 +67,24 @@ constexpr std::array<ShapeCtlSpec, shape_ctl_count> specs{{
     {ShapeCtl::osc_into_b, CtlKind::tap, CtlSection::ab, 52, "", "osc_into_b"},
     // In the places of time_mode, time_value (x2), time_readout, root_fine
     // (x2) and loop_on (their widths).
-    {ShapeCtl::osc_wave, CtlKind::choice, CtlSection::time, 80, "Wave", "osc_wave"},
-    {ShapeCtl::a_oct, CtlKind::tile, CtlSection::time, 88, "Oct", "a_oct"},
-    {ShapeCtl::b_oct, CtlKind::tile, CtlSection::time, 88, "Oct", "b_oct"},
-    {ShapeCtl::osc_readout, CtlKind::display, CtlSection::time, 168, "", "osc_readout"},
-    {ShapeCtl::a_cents, CtlKind::tile, CtlSection::root, 72, "Cents", "a_cents"},
-    {ShapeCtl::b_cents, CtlKind::tile, CtlSection::root, 72, "Cents", "b_cents"},
+    {ShapeCtl::osc_wave, CtlKind::choice, CtlSection::time, 72, "Wave", "osc_wave"},
+    {ShapeCtl::a_oct, CtlKind::tile, CtlSection::time, 80, "Oct", "a_oct"},
+    {ShapeCtl::b_oct, CtlKind::tile, CtlSection::time, 80, "Oct", "b_oct"},
+    {ShapeCtl::osc_readout, CtlKind::display, CtlSection::time, 154, "", "osc_readout"},
+    {ShapeCtl::a_cents, CtlKind::tile, CtlSection::root, 64, "Cents", "a_cents"},
+    {ShapeCtl::b_cents, CtlKind::tile, CtlSection::root, 64, "Cents", "b_cents"},
     {ShapeCtl::osc_free, CtlKind::on, CtlSection::play, 48, "Free", "osc_free"},
+    // Issue #171 (ADR 0192): the FM envelope in the amp's places (VEL in the
+    // filter VEL's); the FM row, 298 px, beside A/B at 1280.
+    {ShapeCtl::fm_attack, CtlKind::tile, CtlSection::env, 72, "Attack", "fm_attack"},
+    {ShapeCtl::fm_decay, CtlKind::tile, CtlSection::env, 72, "Decay", "fm_decay"},
+    {ShapeCtl::fm_sustain, CtlKind::tile, CtlSection::env, 64, "Sustain", "fm_sustain"},
+    {ShapeCtl::fm_release, CtlKind::tile, CtlSection::env, 72, "Release", "fm_release"},
+    {ShapeCtl::fm_vel, CtlKind::tile, CtlSection::env, 56, "Vel", "fm_vel"},
+    {ShapeCtl::fm_ratio, CtlKind::tile, CtlSection::fm, 72, "FM Ratio", "fm_ratio"},
+    {ShapeCtl::fm_fine, CtlKind::tile, CtlSection::fm, 64, "Fine", "fm_fine"},
+    {ShapeCtl::fm_amount, CtlKind::tile, CtlSection::fm, 72, "Amount", "fm_amount"},
+    {ShapeCtl::fm_feedback, CtlKind::tile, CtlSection::fm, 72, "Feedback", "fm_feedback"},
 }};
 
 constexpr std::size_t idx(ShapeCtl c) noexcept
@@ -115,8 +126,32 @@ std::optional<ShapeCtl> filter_twin(ShapeCtl ctl) noexcept
     case ShapeCtl::filter_decay: return ShapeCtl::decay;
     case ShapeCtl::filter_sustain: return ShapeCtl::sustain;
     case ShapeCtl::filter_release: return ShapeCtl::release;
+    // Issue #171: the FM envelope's too.
+    case ShapeCtl::fm_attack: return ShapeCtl::attack;
+    case ShapeCtl::fm_decay: return ShapeCtl::decay;
+    case ShapeCtl::fm_sustain: return ShapeCtl::sustain;
+    case ShapeCtl::fm_release: return ShapeCtl::release;
     default: return std::nullopt;
     }
+}
+
+bool is_fm_env(ShapeCtl c) noexcept
+{
+    return c == ShapeCtl::fm_attack || c == ShapeCtl::fm_decay || c == ShapeCtl::fm_sustain ||
+           c == ShapeCtl::fm_release || c == ShapeCtl::fm_vel;
+}
+
+std::string pad_left(std::string s, std::size_t width)
+{
+    // UTF-8: count code points, not bytes (the x sign is two).
+    std::size_t n = 0;
+    for (const char ch : s) {
+        n += (static_cast<unsigned char>(ch) & 0xc0u) != 0x80u ? 1 : 0;
+    }
+    if (n < width) {
+        s.insert(0, width - n, ' ');
+    }
+    return s;
 }
 
 // The sound the per-sound controls edit: B only when there is one.
@@ -147,7 +182,8 @@ float time_value_of(const engine::SoundShape& shape) noexcept
 bool zero_at_min(ShapeCtl c) noexcept
 {
     return c == ShapeCtl::attack || c == ShapeCtl::decay || c == ShapeCtl::release || c == ShapeCtl::tape_rewind ||
-           c == ShapeCtl::filter_attack || c == ShapeCtl::filter_decay || c == ShapeCtl::filter_release;
+           c == ShapeCtl::filter_attack || c == ShapeCtl::filter_decay || c == ShapeCtl::filter_release ||
+           c == ShapeCtl::fm_attack || c == ShapeCtl::fm_decay || c == ShapeCtl::fm_release;
 }
 
 // A filter tile's amp twin (the same range and curve, 0174).
@@ -186,6 +222,7 @@ std::optional<ShapeCtl> shape_ctl_place_of(ShapeCtl ctl) noexcept
     case ShapeCtl::a_cents:
     case ShapeCtl::b_cents: return ShapeCtl::root_fine;
     case ShapeCtl::osc_free: return ShapeCtl::loop_on;
+    case ShapeCtl::fm_vel: return ShapeCtl::filter_vel; // issue #171
     default: return std::nullopt;
     }
 }
@@ -208,6 +245,11 @@ bool shape_ctl_in_view(ShapeCtl ctl, EnvView env, ShapeSoundView sound) noexcept
     case ShapeCtl::filter_sustain:
     case ShapeCtl::filter_release:
     case ShapeCtl::filter_vel: return env == EnvView::filter;
+    case ShapeCtl::fm_attack:
+    case ShapeCtl::fm_decay:
+    case ShapeCtl::fm_sustain:
+    case ShapeCtl::fm_release:
+    case ShapeCtl::fm_vel: return env == EnvView::fm; // issue #171
     // Issue #169: a sample's TIME, ROOT, loop and X-Fade; an oscillator's
     // wave, OCT, cents and FREE (OCT and cents of the sound shown).
     case ShapeCtl::time_mode:
@@ -293,7 +335,7 @@ std::vector<std::string> shape_ctl_choices(ShapeCtl ctl)
     case ShapeCtl::direction: return {"FWD", "REV", "P-P"};
     case ShapeCtl::tape_mode: return {"RESTART", "RESUME"};
     case ShapeCtl::filter_type: return {"OFF", "LP", "HP", "BP"};
-    case ShapeCtl::envelope: return {"AMP", "FILTER"};
+    case ShapeCtl::envelope: return {"AMP", "FILTER", "FM"}; // issue #171: FM
     case ShapeCtl::osc_wave: {
         std::vector<std::string> out;
         for (const auto w : osc_waves) {
@@ -322,19 +364,37 @@ ValueSpec shape_ctl_value_spec(ShapeCtl ctl, engine::TimeMode mode)
     using engine::TapeLength;
     // Issue #152: the filter's A, D and R have the amp's ranges and curves
     // (0174); its Sustain starts at 0 (its default) on a double-click.
-    if (ctl == ShapeCtl::filter_sustain) {
-        return {0.0f, 1.0f, FilterSettings::default_envelope.sustain_level, 2, Curve::linear, ""};
+    // Issue #171: the FM envelope's likewise, with 0192's defaults (1 ms,
+    // 800 ms, 0.3, 300 ms).
+    using engine::FmSettings;
+    if (ctl == ShapeCtl::filter_sustain || ctl == ShapeCtl::fm_sustain) {
+        const float def = ctl == ShapeCtl::fm_sustain ? FmSettings::default_envelope.sustain_level
+                                                      : FilterSettings::default_envelope.sustain_level;
+        return {0.0f, 1.0f, def, 2, Curve::linear, ""};
     }
     if (filter_twin(ctl)) {
         auto spec = shape_ctl_value_spec(amp_twin(ctl), mode);
-        const auto& d = FilterSettings::default_envelope;
-        spec.def = static_cast<float>(ctl == ShapeCtl::filter_attack  ? d.attack_seconds
-                                      : ctl == ShapeCtl::filter_decay ? d.decay_seconds
-                                                                      : d.release_seconds);
+        const auto& d = is_fm_env(ctl) ? FmSettings::default_envelope : FilterSettings::default_envelope;
+        const auto twin = amp_twin(ctl);
+        spec.def = static_cast<float>(twin == ShapeCtl::attack  ? d.attack_seconds
+                                      : twin == ShapeCtl::decay ? d.decay_seconds
+                                                                : d.release_seconds);
         return spec;
     }
     switch (ctl) {
-    case ShapeCtl::filter_vel: return {0.0f, 100.0f, 0.0f, 0, Curve::linear, "%"};
+    case ShapeCtl::filter_vel:
+    case ShapeCtl::fm_vel: return {0.0f, 100.0f, 0.0f, 0, Curve::linear, "%"};
+    // Issue #171 (ADR 0192): the FM row. RATIO's readout is
+    // shape_ctl_value_text's ("×3.5").
+    case ShapeCtl::fm_ratio:
+        return {static_cast<float>(FmSettings::min_ratio), static_cast<float>(FmSettings::max_ratio), 1.0f, 1,
+                Curve::exponential, ""};
+    case ShapeCtl::fm_fine:
+        return {-static_cast<float>(FmSettings::max_fine_cents), static_cast<float>(FmSettings::max_fine_cents), 0.0f,
+                0, Curve::linear, " CT", true};
+    case ShapeCtl::fm_amount:
+        return {0.0f, static_cast<float>(FmSettings::max_amount), 0.0f, 1, Curve::linear, ""};
+    case ShapeCtl::fm_feedback: return {0.0f, 100.0f, 0.0f, 0, Curve::linear, "%"};
     // Issue #169: an oscillator's OCT and fine tune (ADR 0191).
     case ShapeCtl::a_oct:
     case ShapeCtl::b_oct:
@@ -384,6 +444,27 @@ ValueSpec shape_ctl_value_spec(ShapeCtl ctl, engine::TimeMode mode)
     default: break;
     }
     return {};
+}
+
+std::optional<std::string> shape_ctl_value_text(ShapeCtl ctl, float value)
+{
+    switch (ctl) {
+    case ShapeCtl::fm_ratio: {
+        // On a step one decimal, off one (SHIFT) two; one width either way.
+        const auto spec = shape_ctl_value_spec(ctl);
+        const double v = std::clamp(static_cast<double>(value), static_cast<double>(spec.min),
+                                    static_cast<double>(spec.max));
+        const double steps = v / fm_ratio_step;
+        const bool on_step = std::abs(steps - std::round(steps)) < 1e-3;
+        return pad_left("\xc3\x97" + fmt(on_step ? "%.1f" : "%.2f", v), 6);
+    }
+    case ShapeCtl::fm_amount:
+        if (!(value > 0.0f)) {
+            return std::string(" OFF");
+        }
+        return std::nullopt;
+    default: return std::nullopt;
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -514,7 +595,7 @@ ShapeCtlStates shape_ctl_states(const engine::SamplerZone& zone, const ShapeKeys
     set(ShapeCtl::release).value = static_cast<float>(zone.amp.release_seconds);
     // Issue #152 (ADR 0174): the switch, the filter's ADSR and VEL; those dim
     // with the filter off, as its other controls.
-    set(ShapeCtl::envelope).index = context.env == EnvView::filter ? 1 : 0;
+    set(ShapeCtl::envelope).index = static_cast<int>(context.env); // AMP, FILTER, FM (issue #171)
     {
         const auto& fe = zone.filter.envelope;
         set(ShapeCtl::filter_attack).value = static_cast<float>(fe.attack_seconds);
@@ -557,6 +638,25 @@ ShapeCtlStates shape_ctl_states(const engine::SamplerZone& zone, const ShapeKeys
                          ShapeCtl::filter_decay, ShapeCtl::filter_sustain, ShapeCtl::filter_release,
                          ShapeCtl::filter_vel}) {
         set(c).dim = !filter;
+    }
+
+    // FM (issue #171, ADR 0192): the row and the FM envelope; AMOUNT 0 is FM
+    // off (its tile reads OFF), and the rest dims as the filter's does.
+    {
+        const auto& fm = zone.fm;
+        set(ShapeCtl::fm_ratio).value = static_cast<float>(fm.ratio);
+        set(ShapeCtl::fm_fine).value = static_cast<float>(fm.fine_cents);
+        set(ShapeCtl::fm_amount).value = static_cast<float>(fm.amount);
+        set(ShapeCtl::fm_feedback).value = static_cast<float>(fm.feedback * 100.0);
+        set(ShapeCtl::fm_attack).value = static_cast<float>(fm.envelope.attack_seconds);
+        set(ShapeCtl::fm_decay).value = static_cast<float>(fm.envelope.decay_seconds);
+        set(ShapeCtl::fm_sustain).value = fm.envelope.sustain_level;
+        set(ShapeCtl::fm_release).value = static_cast<float>(fm.envelope.release_seconds);
+        set(ShapeCtl::fm_vel).value = fm.env_velocity * 100.0f;
+        for (const auto c : {ShapeCtl::fm_ratio, ShapeCtl::fm_fine, ShapeCtl::fm_feedback, ShapeCtl::fm_attack,
+                             ShapeCtl::fm_decay, ShapeCtl::fm_sustain, ShapeCtl::fm_release, ShapeCtl::fm_vel}) {
+            set(c).dim = !fm.on();
+        }
     }
 
     // A/B (0028, 0029, 0049).
@@ -695,6 +795,42 @@ engine::SamplerZone set_shape_value(const engine::SamplerZone& zone, ShapeCtl ct
     case ShapeCtl::filter_release: z.filter.envelope.release_seconds = knob_seconds(ctl, value); return z;
     case ShapeCtl::filter_sustain: z.filter.envelope.sustain_level = std::clamp(value, 0.0f, 1.0f); return z;
     case ShapeCtl::filter_vel: z.filter.env_velocity = std::clamp(value / 100.0f, 0.0f, 1.0f); return z;
+    // Issue #171: FM. RATIO in steps of 0.5, continuous with SHIFT (a fine
+    // drag); FEEDBACK and VEL 0-100% -> 0-1.
+    case ShapeCtl::fm_attack: z.fm.envelope.attack_seconds = knob_seconds(ctl, value); return z;
+    case ShapeCtl::fm_decay: z.fm.envelope.decay_seconds = knob_seconds(ctl, value); return z;
+    case ShapeCtl::fm_release: z.fm.envelope.release_seconds = knob_seconds(ctl, value); return z;
+    case ShapeCtl::fm_sustain: z.fm.envelope.sustain_level = std::clamp(value, 0.0f, 1.0f); return z;
+    case ShapeCtl::fm_vel: z.fm.env_velocity = std::clamp(value / 100.0f, 0.0f, 1.0f); return z;
+    case ShapeCtl::fm_ratio: {
+        if (!std::isfinite(value)) {
+            return z;
+        }
+        double r = std::clamp(static_cast<double>(value), engine::FmSettings::min_ratio,
+                              engine::FmSettings::max_ratio);
+        if (!context.fine) {
+            r = std::clamp(std::round(r / fm_ratio_step) * fm_ratio_step, engine::FmSettings::min_ratio,
+                           engine::FmSettings::max_ratio);
+        }
+        z.fm.ratio = r;
+        return z;
+    }
+    case ShapeCtl::fm_fine:
+        if (std::isfinite(value)) {
+            z.fm.fine_cents = std::clamp(static_cast<double>(value), -engine::FmSettings::max_fine_cents,
+                                         engine::FmSettings::max_fine_cents);
+        }
+        return z;
+    case ShapeCtl::fm_amount:
+        if (std::isfinite(value)) {
+            z.fm.amount = std::clamp(static_cast<double>(value), 0.0, engine::FmSettings::max_amount);
+        }
+        return z;
+    case ShapeCtl::fm_feedback:
+        if (std::isfinite(value)) {
+            z.fm.feedback = std::clamp(static_cast<double>(value) / 100.0, 0.0, 1.0);
+        }
+        return z;
     case ShapeCtl::tape_length: z.tape.length_seconds = knob_seconds(ctl, value); return z;
     case ShapeCtl::tape_rewind: z.tape.rewind_seconds = knob_seconds(ctl, value); return z;
     case ShapeCtl::cutoff:
@@ -940,15 +1076,18 @@ std::string shape_action_name(ShapeCtl ctl)
 std::string shape_handle_action_name(Handle handle, SoundSlot slot, EnvView env)
 {
     std::string s = slot == SoundSlot::b ? "shape_b_" : "shape_a_";
-    const bool f = env == EnvView::filter;
+    // The view's tile (issue #152; FM: issue #171).
+    const auto tile = [env](ShapeCtl amp, ShapeCtl filter, ShapeCtl fm) {
+        return shape_action_name(env == EnvView::filter ? filter : env == EnvView::fm ? fm : amp);
+    };
     switch (handle) {
     case Handle::start: return s + "start";
     case Handle::end: return s + "end";
     case Handle::loop_start: return s + "loop_start";
     case Handle::loop_end: return s + "loop_end";
-    case Handle::attack: return shape_action_name(f ? ShapeCtl::filter_attack : ShapeCtl::attack);
-    case Handle::decay: return shape_action_name(f ? ShapeCtl::filter_decay : ShapeCtl::decay);
-    case Handle::release: return shape_action_name(f ? ShapeCtl::filter_release : ShapeCtl::release);
+    case Handle::attack: return tile(ShapeCtl::attack, ShapeCtl::filter_attack, ShapeCtl::fm_attack);
+    case Handle::decay: return tile(ShapeCtl::decay, ShapeCtl::filter_decay, ShapeCtl::fm_decay);
+    case Handle::release: return tile(ShapeCtl::release, ShapeCtl::filter_release, ShapeCtl::fm_release);
     case Handle::none: break;
     }
     return {};

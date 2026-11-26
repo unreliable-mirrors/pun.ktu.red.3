@@ -361,15 +361,27 @@ struct EnvelopeGeometry {
 // Issue #152 (ADR 0174): which envelope the display and the A / D / S / R
 // tiles edit, AMP or FILTER; the other is drawn ghosted behind it. A view's
 // state (ShapeControls holds it), not the set's.
-enum class EnvView : std::uint8_t { amp, filter };
-// The zone's envelope of that view: the amp ADSR, or the filter's
-// (FilterSettings::envelope). Drawn with the same curves (0055).
+// Issue #171 (ADR 0192): and FM, the FM operator's envelope; the other two
+// are ghosted.
+enum class EnvView : std::uint8_t { amp, filter, fm };
+inline constexpr std::size_t env_view_count = 3;
+// The zone's envelope of that view: the amp ADSR, the filter's
+// (FilterSettings::envelope) or the FM operator's (FmSettings::envelope).
+// Drawn with the same curves (0055).
 [[nodiscard]] const engine::AmpEnvelopeSettings& shape_envelope(const engine::SamplerZone& zone, EnvView env) noexcept;
 [[nodiscard]] engine::AmpEnvelopeSettings& shape_envelope(engine::SamplerZone& zone, EnvView env) noexcept;
-[[nodiscard]] constexpr EnvView other_env(EnvView env) noexcept
+// The views ghosted behind `env`, in the switch's order.
+[[nodiscard]] constexpr std::array<EnvView, 2> other_envs(EnvView env) noexcept
 {
-    return env == EnvView::amp ? EnvView::filter : EnvView::amp;
+    switch (env) {
+    case EnvView::amp: return {EnvView::filter, EnvView::fm};
+    case EnvView::filter: return {EnvView::amp, EnvView::fm};
+    case EnvView::fm: break;
+    }
+    return {EnvView::amp, EnvView::filter};
 }
+// The view's word on the readout and the switch: "AMP", "FILTER", "FM".
+[[nodiscard]] std::string_view env_view_name(EnvView env) noexcept;
 // A handle's point past E on a cut envelope (drawn dim, still grabbed).
 [[nodiscard]] bool past_e(const EnvelopeGeometry& g, const std::array<double, 2>& point) noexcept;
 // The "CUT AT E" tag (ADR 0134), tag_h tall and `text_w` + 10 wide: beside
@@ -467,12 +479,16 @@ struct ShapeDemo {
     // Issue #169 ("osc", "oscab"): A an oscillator (SAW, OCT +1, -5 cents);
     // with "oscab" B a SQUARE oscillator too.
     bool osc = false;
+    // Issue #171 ("fm"): FM on (RATIO 3.5, AMOUNT 2.0, FEEDBACK 20%, its own
+    // ADSR and VEL), the FM view chosen (the amp's and the filter's ghosted).
+    bool fm = false;
 };
 // a, ab, loop, pingpong, reverse, playheads, drag; issue #83: tape (loop,
 // tape on with tape left, the filter on), struck (P-P without the loop);
 // issue #97: take (A trimmed to bars 2-4, so its fit is not the whole sound);
 // ADR 0134: cut (the envelope past E, CUT AT E), cutdrag (and D dragged);
-// issue #152: fenv (the FILTER envelope chosen, the amp's ghosted). A suffix "-p<n>" shows the controls' page n (from 1): "ab-p3".
+// issue #152: fenv (the FILTER envelope chosen, the amp's ghosted); issue
+// #171: fm (FM on, the FM envelope chosen). A suffix "-p<n>" shows the controls' page n (from 1): "ab-p3".
 // Issue #97: a view suffix before it: "-zoom", "-whole", "-zooming" ("-fit" is
 // the default): "ab-zoom", "drag-zoom-p2".
 [[nodiscard]] std::optional<ShapeDemo> parse_shape_demo(std::string_view name);

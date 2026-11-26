@@ -809,8 +809,10 @@ TEST_CASE("shape: the FILTER view's envelope (issue #152): its handles drag it, 
     z.filter.envelope = {0.02, 1.0, 0.3f, 0.6};
     CHECK(&pun::ui::shape_envelope(z, EnvView::amp) == &z.amp);
     CHECK(&pun::ui::shape_envelope(z, EnvView::filter) == &z.filter.envelope);
-    CHECK(pun::ui::other_env(EnvView::amp) == EnvView::filter);
-    CHECK(pun::ui::other_env(EnvView::filter) == EnvView::amp);
+    CHECK(&pun::ui::shape_envelope(z, EnvView::fm) == &z.fm.envelope); // issue #171
+    CHECK(pun::ui::other_envs(EnvView::amp) == std::array{EnvView::filter, EnvView::fm});
+    CHECK(pun::ui::other_envs(EnvView::filter) == std::array{EnvView::amp, EnvView::fm});
+    CHECK(pun::ui::other_envs(EnvView::fm) == std::array{EnvView::amp, EnvView::filter});
 
     // A, D (and S), R (and S) move the filter's envelope; the amp's stays.
     auto a = pun::ui::drag_handle(z, SoundSlot::a, Handle::attack, 0.25 * rate, 0.0, false, EnvView::filter);

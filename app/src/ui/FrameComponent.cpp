@@ -572,7 +572,8 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
         sound_in_.shape().set_demo_drag(options_.demo_shape->drag);
         sound_in_.shape().controls().set_page(options_.demo_shape->page); // "-p<n>" (issue #83)
         if (options_.demo_shape->filter_env) {
-            sound_in_.shape().controls().set_env_view(ui::EnvView::filter); // "fenv" (issue #152)
+            // "fenv" (issue #152); "fm" the FM view (issue #171)
+            sound_in_.shape().controls().set_env_view(options_.demo_shape->fm ? ui::EnvView::fm : ui::EnvView::filter);
         }
         sound_in_.shape().set_demo_view(*options_.demo_shape); // "-zoom", "-whole", "-zooming" (issue #97)
     }

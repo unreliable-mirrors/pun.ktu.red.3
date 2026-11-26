@@ -739,12 +739,22 @@ EnvelopeGeometry envelope_geometry(const engine::AmpEnvelopeSettings& amp, const
 
 const engine::AmpEnvelopeSettings& shape_envelope(const engine::SamplerZone& zone, EnvView env) noexcept
 {
-    return env == EnvView::filter ? zone.filter.envelope : zone.amp;
+    return env == EnvView::filter ? zone.filter.envelope : env == EnvView::fm ? zone.fm.envelope : zone.amp;
 }
 
 engine::AmpEnvelopeSettings& shape_envelope(engine::SamplerZone& zone, EnvView env) noexcept
 {
-    return env == EnvView::filter ? zone.filter.envelope : zone.amp;
+    return env == EnvView::filter ? zone.filter.envelope : env == EnvView::fm ? zone.fm.envelope : zone.amp;
+}
+
+std::string_view env_view_name(EnvView env) noexcept
+{
+    switch (env) {
+    case EnvView::amp: return "AMP";
+    case EnvView::filter: return "FILTER";
+    case EnvView::fm: return "FM";
+    }
+    return "AMP";
 }
 
 bool past_e(const EnvelopeGeometry& g, const std::array<double, 2>& point) noexcept
@@ -1006,8 +1016,8 @@ std::string shape_readout(const engine::SamplerZone& zone, const std::array<Shap
         const bool envelope = dragging.handle == Handle::attack || dragging.handle == Handle::decay ||
                               dragging.handle == Handle::release;
         std::string out = is_b ? "B " : "";
-        if (envelope && env == EnvView::filter) {
-            out += "FILTER ";
+        if (envelope && env != EnvView::amp) {
+            out += std::string(env_view_name(env)) + " "; // "FILTER ", "FM " (issue #171)
         }
         out += std::string(handle_name(dragging.handle)) + "  ";
         const std::string how = !snapping ? "FREE" : engine::trim_snap_name(s.snap);
@@ -1195,6 +1205,14 @@ std::optional<ShapeDemo> parse_shape_demo_state(std::string_view name)
         d.playheads = true;
         return d;
     }
+    // Issue #171: FM on, the FM envelope chosen, the other two ghosted.
+    if (name == "fm") {
+        d.filter = true;
+        d.filter_env = true;
+        d.fm = true;
+        d.playheads = true;
+        return d;
+    }
     return std::nullopt;
 }
 
@@ -1272,6 +1290,14 @@ engine::SamplerZone demo_shape_zone(const ShapeDemo& demo, double rate)
         z.filter.envelope = {0.01, 1.4, 0.25f, 0.5};
         z.filter.env_velocity = 0.5f;
         z.filter.env_octaves = 4.0;
+    }
+    if (demo.fm) {
+        // Issue #171: a bell-like index that falls to a low hold.
+        z.fm.ratio = 3.5;
+        z.fm.amount = 2.0;
+        z.fm.feedback = 0.2;
+        z.fm.envelope = {0.002, 2.4, 0.15f, 0.8};
+        z.fm.env_velocity = 0.4f;
     }
     if (demo.loop) {
         z.loop.on = true;

@@ -9,7 +9,7 @@
 //   BARS or S, its value and the three readouts), ROOT (- / + / Fine / SET
 //   ROOT), direction (FWD / REV / P-P, struck "P-P NEEDS LOOP" without the
 //   loop), the loop (on, X-Fade), the envelope (AMP | FILTER; A, D, S, R;
-//   FILTER adds VEL: issue #152, ADR 0174), the tape
+//   FILTER adds VEL: issue #152, ADR 0174; FM its own: issue #171), the tape
 //   (on, Length, Rewind, RESTART / RESUME, tape left per note), the filter
 //   (type, Cutoff, Reso, Env), a new A (REC A, KEEP A 1 / 2 / 4, LOAD A;
 //   issue #102) and A/B (Balance, B offset, REC B, KEEP B 1 / 2 / 4,
@@ -110,6 +110,18 @@ enum class ShapeCtl : std::uint8_t {
     a_cents,      // tile: -100..+100
     b_cents,
     osc_free,     // on square: the phase runs on between notes
+    // Issue #171 (ADR 0192): FM. The FM envelope's tiles (FM view) in the
+    // amp tiles' places, its VEL in the filter VEL's; the FM row (RATIO,
+    // FINE, AMOUNT, FEEDBACK) a section of its own, beside the filter's.
+    fm_attack,
+    fm_decay,
+    fm_sustain,
+    fm_release,
+    fm_vel,       // tile: VEL 0-100%
+    fm_ratio,     // tile: 0.5..16, steps of 0.5 (SHIFT: continuous), "×3.5"
+    fm_fine,      // tile: -50..+50 cents
+    fm_amount,    // tile: the index 0..10, "2.0"; 0 reads OFF
+    fm_feedback,  // tile: 0-100%
     count
 };
 inline constexpr std::size_t shape_ctl_count = static_cast<std::size_t>(ShapeCtl::count);
@@ -117,7 +129,11 @@ inline constexpr std::size_t shape_ctl_count = static_cast<std::size_t>(ShapeCtl
 enum class CtlKind : std::uint8_t { choice, tile, slider, on, tap, display };
 // new_a (issue #102): REC A, KEEP A, LOAD A, after the envelope: the rows
 // flow in this order, so it keeps 1280 at four rows (two pages of two).
-enum class CtlSection : std::uint8_t { time, root, play, env, new_a, tape, filter, ab, count };
+// Issue #171: fm after the filter. 1280 keeps two pages of two rows: TIME,
+// ROOT and the play row in the first (their tiles narrower), the envelope
+// and the new A in the second, the tape and the filter in the third, FM and
+// A/B in the fourth (878 px of 878).
+enum class CtlSection : std::uint8_t { time, root, play, env, new_a, tape, filter, fm, ab, count };
 
 struct ShapeCtlSpec {
     ShapeCtl id = ShapeCtl::sound;
@@ -132,6 +148,13 @@ struct ShapeCtlSpec {
 [[nodiscard]] std::vector<std::string> shape_ctl_choices(ShapeCtl ctl);
 // The range of a tile or slider. TIME's depends on the time mode.
 [[nodiscard]] ValueSpec shape_ctl_value_spec(ShapeCtl ctl, engine::TimeMode mode = engine::TimeMode::speed);
+// Issue #171: a tile's readout where format_value would not say it: FM
+// RATIO "×3.5" ("×3.47" off a step; padded to one width), AMOUNT 0 "OFF".
+// None for the others.
+[[nodiscard]] std::optional<std::string> shape_ctl_value_text(ShapeCtl ctl, float value);
+// FM RATIO's step (0.5): a drag, a CC or a free knob lands on it; SHIFT
+// (ShapeCtlContext::fine, a fine drag) sets it continuously.
+inline constexpr double fm_ratio_step = 0.5;
 // TIME's label: "Speed", "Bars", "Seconds".
 [[nodiscard]] std::string_view time_label(engine::TimeMode mode) noexcept;
 
@@ -140,7 +163,7 @@ struct ShapeCtlContext {
     engine::SoundSlot target = engine::SoundSlot::a; // the sound TIME, ROOT and the loop edit
     double tempo_bpm = 120.0;                        // the song's, now: a duration in BARS is set at it
     std::uint32_t beats_per_bar = 4;
-    bool fine = false;                               // SHIFT: BARS in halves
+    bool fine = false;                               // SHIFT: BARS in halves; FM RATIO continuous
     // Issue #98: the track's takes, for REC / KEEP into A and B. A REC take
     // running (into either sound: both REC tiles stop it), the sound it goes
     // into and its seconds; the KEEP armed (its bars, 0: none) and the sound
@@ -168,11 +191,13 @@ struct ShapeSoundView {
 
 // Issue #152: whether a control belongs to the envelope view `env` (the
 // amp's A / D / S / R only in AMP; the filter's and VEL only in FILTER;
-// every other control in both). Issue #169: and to the sound's view (the
+// every other control in both; issue #171: the FM envelope's and its VEL
+// only in FM). Issue #169: and to the sound's view (the
 // sample's TIME, ROOT, loop and X-Fade only for a sample; the wave, OCT,
 // cents and FREE only for an oscillator, OCT and cents of its own sound).
 [[nodiscard]] bool shape_ctl_in_view(ShapeCtl ctl, EnvView env, ShapeSoundView sound = {}) noexcept;
-// The amp tile a filter tile takes the place of (filter_attack: attack),
+// The amp tile a filter or FM tile takes the place of (filter_attack:
+// attack; fm_vel: filter_vel),
 // the sample control an oscillator's takes the place of (a_oct:
 // time_value); none for the others.
 [[nodiscard]] std::optional<ShapeCtl> shape_ctl_place_of(ShapeCtl ctl) noexcept;

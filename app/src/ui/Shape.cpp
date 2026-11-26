@@ -1046,11 +1046,15 @@ void ShapeComponent::paint_envelope(juce::Graphics& g, const ui::WaveStripLayout
                 stroke(eg, eg.cut_index, eg.points.size(), past_ink, width);
             }
         };
-        // Issue #152: the other envelope ghosted behind (thin, faint, no
-        // handles), cut at E by the same rule.
-        const auto ghost = ui::envelope_geometry(ui::shape_envelope(zone_, ui::other_env(view_env)), s, 12);
-        curve(ghost, theme::lavender.withAlpha(0.28f), theme::lavender.withAlpha(0.14f), 1.0f);
-        curve(geo, theme::lavender, theme::dim(theme::lavender), 2.0f);
+        // Issue #152: the other envelopes ghosted behind (thin, faint, no
+        // handles), cut at E by the same rule; issue #171: two of them.
+        for (const auto other : ui::other_envs(view_env)) {
+            const auto ghost = ui::envelope_geometry(ui::shape_envelope(zone_, other), s, 12);
+            curve(ghost, theme::lavender.withAlpha(0.28f), theme::lavender.withAlpha(0.14f), 1.0f);
+        }
+        // Issue #171: FM's at AMOUNT 0 (off) is drawn dim, as its tiles.
+        const bool off = view_env == ui::EnvView::fm && !zone_.fm.on();
+        curve(geo, off ? theme::dim(theme::lavender) : theme::lavender, theme::dim(theme::lavender), 2.0f);
     }
     const auto handle = [&](const std::array<double, 2>& p, ui::Handle h, const char* letter) {
         if (!ui::in_view(ui::view_of(s), p[0])) {

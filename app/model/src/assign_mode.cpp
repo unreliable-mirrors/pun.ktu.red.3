@@ -47,6 +47,16 @@ std::optional<SoundParam> sound_param_of(ShapeCtl ctl) noexcept
     case ShapeCtl::a_cents: return SoundParam::a_cents;
     case ShapeCtl::b_oct: return SoundParam::b_oct;
     case ShapeCtl::b_cents: return SoundParam::b_cents;
+    // Issue #171 (ADR 0192, 0198): the FM row, the FM envelope's tiles and VEL.
+    case ShapeCtl::fm_ratio: return SoundParam::fm_ratio;
+    case ShapeCtl::fm_fine: return SoundParam::fm_fine;
+    case ShapeCtl::fm_amount: return SoundParam::fm_amount;
+    case ShapeCtl::fm_feedback: return SoundParam::fm_feedback;
+    case ShapeCtl::fm_attack: return SoundParam::fm_attack;
+    case ShapeCtl::fm_decay: return SoundParam::fm_decay;
+    case ShapeCtl::fm_sustain: return SoundParam::fm_sustain;
+    case ShapeCtl::fm_release: return SoundParam::fm_release;
+    case ShapeCtl::fm_vel: return SoundParam::fm_vel;
     default: break;
     }
     return std::nullopt;

@@ -56,8 +56,8 @@ public:
 
     [[nodiscard]] engine::SoundSlot target() const noexcept { return target_; }
     void set_target(engine::SoundSlot target);
-    // Issue #152 (ADR 0174): AMP | FILTER, the envelope the display and the
-    // A / D / S / R tiles edit. This view's state, not the set's: it stays
+    // Issue #152 (ADR 0174): AMP | FILTER (issue #171: | FM), the envelope
+    // the display and the A / D / S / R tiles edit. This view's state, not the set's: it stays
     // across tracks and sets. `on_env_view` tells SHAPE to redraw.
     [[nodiscard]] ui::EnvView env_view() const noexcept { return env_view_; }
     [[nodiscard]] ui::ShapeSoundView sound_view() const noexcept { return sound_view_; }

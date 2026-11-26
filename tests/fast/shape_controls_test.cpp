@@ -133,6 +133,7 @@ TEST_CASE("shape controls: 44 px targets at 1280 and 1920, A alone and A/B; page
             INFO("width " << w << " B " << b);
             check_pages(shape.controls);
             check_pages(shape.controls, pun::ui::EnvView::filter);
+            check_pages(shape.controls, pun::ui::EnvView::fm); // issue #171
         }
     }
     // 1920: everything on one page, three rows (two before REC A / KEEP A /
@@ -615,9 +616,10 @@ TEST_CASE("shape controls: REC A, KEEP A 1 / 2 / 4 and LOAD A (issue #102): tile
     // Layout: one section, REC (80), KEEP 44 x 3, LOAD A (58; 80 before
     // OSC A came beside it, issue #169), in a row.
     // 1280 A alone keeps its two rows a page and two pages (REC A after the
-    // envelope: issue #152's switch and VEL move it to page 2, with the
-    // tape); 1920 shows all on one page in three rows (A's first in the
-    // second, A/B in the third).
+    // envelope: issue #152's switch and VEL moved it to page 2, with the
+    // tape; issue #171's FM row, with the first row's tiles narrower, brings
+    // it back to page 1, the envelope's row); 1920 shows all on one page in
+    // three rows (A's first in the second, A/B in the third).
     for (const auto [w, h, b] : {std::tuple{960, 372, false}, std::tuple{1440, 652, true}}) {
         const auto area = pun::ui::layout_shape(w, h, b).controls;
         const auto l0 = pun::ui::layout_shape_controls(area, 0);
@@ -639,8 +641,9 @@ TEST_CASE("shape controls: REC A, KEEP A 1 / 2 / 4 and LOAD A (issue #102): tile
         CHECK(r(ShapeCtl::load_into_a).x > r(ShapeCtl::keep_into_a_4).x);
         if (w == 960) {
             CHECK(l0.pages == 2);
-            CHECK(page == 1);
-            CHECK(r(ShapeCtl::rec_into_a).y == r(ShapeCtl::tape_on).y); // the first row of page 2, before the tape
+            CHECK(page == 0);
+            CHECK(r(ShapeCtl::rec_into_a).y == r(ShapeCtl::attack).y); // the second row of page 1, after the envelope
+            CHECK(r(ShapeCtl::rec_into_a).x > r(ShapeCtl::attack).x);
         } else {
             CHECK(l0.pages == 1);
             CHECK(l0.rows == 3);
@@ -662,7 +665,7 @@ TEST_CASE("shape controls: the AMP | FILTER switch (issue #152): views, places, 
     z.filter.envelope = pun::engine::FilterSettings::default_envelope;
 
     // The switch: AMP / FILTER, the view's state. Choosing changes no zone.
-    CHECK(pun::ui::shape_ctl_choices(ShapeCtl::envelope) == std::vector<std::string>{"AMP", "FILTER"});
+    CHECK(pun::ui::shape_ctl_choices(ShapeCtl::envelope) == std::vector<std::string>{"AMP", "FILTER", "FM"});
     CHECK(at(pun::ui::shape_ctl_states(z, {}, c), ShapeCtl::envelope).index == 0);
     c.env = EnvView::filter;
     CHECK(at(pun::ui::shape_ctl_states(z, {}, c), ShapeCtl::envelope).index == 1);
