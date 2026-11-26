@@ -1,8 +1,8 @@
-// SETS (issues #135, #136, ADR 0166): the .punset file. A zip with set.json
+// SETS (issues #135-#137, ADR 0166): the .punset file. A zip with set.json
 // and samples/, written atomically; reading refuses what it can't open with
 // a reason, ignores unknown fields and clamps. Each track's sounds and their
-// audio (32-bit float WAVs, each sample once) round-trip exactly. Platform
-// test.
+// audio (32-bit float WAVs, each sample once), the mixer and FX round-trip
+// exactly; an effect of an unknown type is skipped. Platform test.
 
 #include "support/temp_path.hpp"
 #include "support/test_samples.hpp"
@@ -22,6 +22,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <memory>
 #include <string>
 #include <vector>
@@ -516,6 +517,20 @@ TEST_CASE("a set saved and opened renders as the original does", "[sets][file]")
     settle(original);
     REQUIRE(original.set_root(1, 62, 0.0, SoundSlot::a));
     settle(original);
+    // The mixer and FX (issue #137): a channel, an effect, a MIDI effect,
+    // both sends into the returns, the master.
+    REQUIRE(original.set_track_level(1, -2.5f));
+    REQUIRE(original.set_track_pan(1, -0.3f));
+    REQUIRE(original.set_track_fx(1, 0, pun::engine::EffectType::bitcrusher));
+    REQUIRE(original.set_track_fx_mix(1, 0, 0.4f));
+    REQUIRE(original.set_track_midi_fx(1, 0, pun::engine::MidiFxType::chord));
+    REQUIRE(original.set_track_comp_on(1, true));
+    REQUIRE(original.set_track_send(1, 0, -4.0f));
+    REQUIRE(original.set_track_send(1, 1, -8.0f));
+    REQUIRE(original.set_return_delay_param(pun::engine::DelayParam::feedback, 0.7f));
+    REQUIRE(original.set_return_reverb_param(pun::engine::ReverbParam::size, 0.9f));
+    original.set_master_comp_on(true);
+    REQUIRE(original.set_master_level_db(-0.5f));
 
     REQUIRE(SetFile::write(path, original.capture_set()).ok);
     const auto read = SetFile::read(path);
@@ -577,4 +592,180 @@ TEST_CASE("every double in set.json reads back exactly", "[sets][file]")
     const auto r = SetFile::from_json(SetFile::to_json(s));
     REQUIRE(r.state.has_value());
     CHECK(*r.state == s);
+}
+
+// ---- the mixer and FX (issue #137) ------------------------------------------
+
+namespace {
+
+using pun::engine::EffectType;
+using pun::engine::MidiFxType;
+using pun::engine::SetChannel;
+
+constexpr float minus_inf = -std::numeric_limits<float>::infinity();
+
+// Every mixer and FX field away from its default (and in range).
+SetState rich_mixer()
+{
+    SetState s;
+    s.channels.resize(4);
+    SetChannel& c = s.channels[0];
+    c.level_db = -3.25f;
+    c.pan = 0.1f;
+    c.mute = true;
+    c.sends[0] = {-6.5f, pun::engine::SendTap::pre};
+    c.sends[1] = {2.0f, pun::engine::SendTap::post};
+    c.comp.on = true;
+    c.comp.auto_makeup = true;
+    c.comp.params = {-33.3f, 7.0f, 0.7f, 1234.5f, 3.5f, 11.0f};
+    const EffectType types[] = {EffectType::tremolo, EffectType::distortion, EffectType::bitcrusher,
+                                EffectType::filter};
+    for (std::size_t i = 0; i < pun::engine::fx_slot_count; ++i) {
+        auto& slot = c.fx.slots[i];
+        slot.type = types[i];
+        slot.on = i % 2 == 0;
+        slot.mix = 0.1f + 0.2f * static_cast<float>(i);
+        for (std::size_t k = 0; k < pun::engine::effect_param_count; ++k) {
+            slot.params[k] = 0.3f * static_cast<float>(k + 1) + static_cast<float>(i) / 7.0f;
+        }
+    }
+    c.fx.bypass = true;
+    const MidiFxType midi[] = {MidiFxType::arp, MidiFxType::chord, MidiFxType::none, MidiFxType::offset};
+    for (std::size_t i = 0; i < pun::engine::midi_fx_slot_count; ++i) {
+        auto& slot = c.midi_fx.slots[i];
+        if (midi[i] == MidiFxType::none) {
+            continue;
+        }
+        slot.type = midi[i];
+        slot.on = i != 1;
+        for (std::size_t k = 0; k < pun::engine::midi_fx_param_count; ++k) {
+            slot.params[k] = static_cast<float>(k) - 0.5f * static_cast<float>(i);
+        }
+    }
+    c.midi_fx.bypass = true;
+    s.channels[1].fx.slots[3] = {EffectType::pass_through, true, 1.0f,
+                                 pun::engine::default_effect_params(EffectType::pass_through).values};
+    s.channels[2].level_db = minus_inf;
+    s.channels[2].sends[1].amount_db = -0.125f;
+    s.channels[3].midi_fx.slots[0] = {MidiFxType::pass_through, true, {}};
+
+    s.returns.level_db = {minus_inf, -7.75f};
+    s.returns.delay_on = false;
+    s.returns.delay = {1.0f, 4.0f, 1.0f, 1999.5f, 0.9f, 120.0f, 6000.0f, 0.33f, 1.0f, 0.0f};
+    s.returns.reverb_on = false;
+    s.returns.reverb = {0.123f, 17.5f, 199.0f, 0.95f, 0.05f, 1.0f, 0.0f};
+    s.master.comp.on = true;
+    s.master.comp.params = {-1.0f, 20.0f, 100.0f, 5.0f, 24.0f, 0.0f};
+    s.master.limit_on = false;
+    s.master.limit_true_peak = false;
+    s.master.limit = {-11.5f, 999.0f, 4.75f};
+    s.master.level_db = minus_inf;
+    return s;
+}
+
+} // namespace
+
+TEST_CASE("every mixer and FX field round-trips through a .punset file", "[sets][file]")
+{
+    TempDir t;
+    const fs::path path = t.dir / "mixer.punset";
+    SetState s = rich_mixer();
+    const SetState unclamped = s;
+    pun::engine::clamp_set_state(s);
+    REQUIRE(s == unclamped); // the state is in range as it is
+
+    const auto from_text = SetFile::from_json(SetFile::to_json(s));
+    REQUIRE(from_text.state.has_value());
+    CHECK(*from_text.state == s);
+
+    REQUIRE(SetFile::write(path, s).ok);
+    const auto read = SetFile::read(path);
+    REQUIRE(read.state.has_value());
+    const SetState& r = *read.state;
+    REQUIRE(r.channels.size() == 4);
+    for (std::size_t i = 0; i < 4; ++i) {
+        CHECK(r.channels[i].level_db == s.channels[i].level_db);
+        CHECK(r.channels[i].sends == s.channels[i].sends);
+        CHECK(r.channels[i].comp == s.channels[i].comp);
+        CHECK(r.channels[i].fx == s.channels[i].fx);
+        CHECK(r.channels[i].midi_fx == s.channels[i].midi_fx);
+        CHECK(r.channels[i] == s.channels[i]);
+    }
+    CHECK(r.returns == s.returns);
+    CHECK(r.master == s.master);
+    CHECK(r == s);
+
+    // Effect types by name, never an enum's value; -inf as "-inf"; an
+    // empty slot as null; parameters by name.
+    const juce::var json = juce::JSON::parse(juce::String(entry_text(path, "set.json")));
+    const juce::var& fx = json["channels"][0]["fx"]["slots"];
+    CHECK(fx[0]["type"].toString() == "tremolo");
+    CHECK(fx[1]["type"].toString() == "distortion");
+    CHECK(fx[2]["type"].toString() == "bitcrusher");
+    CHECK(fx[3]["type"].toString() == "filter");
+    CHECK(fx[0]["params"].size() == 8);
+    CHECK(json["channels"][1]["fx"]["slots"][3]["type"].toString() == "test");
+    CHECK(json["channels"][1]["fx"]["slots"][0].isVoid());
+    const juce::var& midi = json["channels"][0]["midi_fx"]["slots"];
+    CHECK(midi[0]["type"].toString() == "arp");
+    CHECK(midi[1]["type"].toString() == "chord");
+    CHECK(midi[2].isVoid());
+    CHECK(midi[3]["type"].toString() == "offset");
+    CHECK(json["channels"][2]["level_db"].toString() == "-inf");
+    CHECK(json["channels"][0]["sends"][0]["tap"].toString() == "pre");
+    CHECK(json["returns"]["level_db"][0].toString() == "-inf");
+    CHECK(static_cast<double>(json["returns"]["delay"]["free_ms"]) == 1999.5);
+    CHECK(static_cast<double>(json["master"]["limit"]["lookahead_ms"]) == 4.75);
+    CHECK(static_cast<double>(json["channels"][0]["comp"]["threshold_db"]) == static_cast<double>(-33.3f));
+    CHECK(json["master"]["level_db"].toString() == "-inf");
+}
+
+TEST_CASE("an effect of a type set.json doesn't know is skipped, the rest of the chain kept", "[sets][file]")
+{
+    SetState s = rich_mixer();
+    std::string json = SetFile::to_json(s);
+    const auto rename = [&](const std::string& from, const std::string& to) {
+        const auto at = json.find(from);
+        REQUIRE(at != std::string::npos);
+        json.replace(at, from.size(), to);
+    };
+    rename("\"distortion\"", "\"warble\""); // TRACK FX slot 2
+    rename("\"chord\"", "\"harmonize\"");   // MIDI FX slot 2
+    const auto r = SetFile::from_json(json);
+    REQUIRE(r.state.has_value());
+    const SetChannel& c = r.state->channels[0];
+    CHECK(c.fx.slots[1] == pun::engine::SetFxSlot{});
+    CHECK(c.fx.slots[0] == s.channels[0].fx.slots[0]);
+    CHECK(c.fx.slots[2] == s.channels[0].fx.slots[2]);
+    CHECK(c.fx.slots[3] == s.channels[0].fx.slots[3]);
+    CHECK(c.fx.bypass);
+    CHECK(c.midi_fx.slots[1] == pun::engine::SetMidiFxSlot{});
+    CHECK(c.midi_fx.slots[0] == s.channels[0].midi_fx.slots[0]);
+    CHECK(c.midi_fx.slots[3] == s.channels[0].midi_fx.slots[3]);
+
+    // Missing fields keep their defaults: a slot's parameters its type's,
+    // a level 0 dB, a send off; out of range is clamped.
+    const auto bare = SetFile::from_json(R"({ "format": 1,
+        "channels": [ { "pan": 9, "sends": [ { "tap": "sideways" }, { "amount_db": "-inf" } ],
+                        "fx": { "slots": [ null, { "type": "tremolo", "params": [ 1, "x" ] } ] } } ],
+        "returns": { "level_db": [ "loud" ], "delay": { "feedback": 3 } },
+        "master": { "level_db": 6, "limit": { "true_peak": "yes" } } })");
+    REQUIRE(bare.state.has_value());
+    const SetChannel& b = bare.state->channels[0];
+    CHECK(b.level_db == 0.0f);
+    CHECK(b.pan == 1.0f);
+    CHECK(b.sends[0] == pun::engine::SetSend{});
+    CHECK(b.sends[1].amount_db == minus_inf);
+    CHECK(b.fx.slots[0] == pun::engine::SetFxSlot{});
+    auto tremolo = pun::engine::default_effect_params(EffectType::tremolo).values;
+    tremolo[0] = 1.0f;
+    CHECK(b.fx.slots[1].type == EffectType::tremolo);
+    CHECK(b.fx.slots[1].on);
+    CHECK(b.fx.slots[1].mix == 1.0f);
+    CHECK(b.fx.slots[1].params == tremolo);
+    CHECK(bare.state->returns.level_db[0] == 0.0f);
+    CHECK(bare.state->returns.delay[static_cast<std::size_t>(pun::engine::DelayParam::feedback)] ==
+          pun::engine::ReturnDelay::max_feedback);
+    CHECK(bare.state->master.level_db == 0.0f);
+    CHECK(bare.state->master.limit_true_peak);
 }

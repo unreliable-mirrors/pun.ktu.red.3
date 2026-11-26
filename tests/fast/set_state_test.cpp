@@ -1,6 +1,6 @@
-// SETS (issues #135, #136, ADR 0166): the engine's SetState, capture and
-// restore (the tempo, each track's sounds), and the change counter behind
-// the unsaved dot.
+// SETS (issues #135-#137, ADR 0166): the engine's SetState, capture and
+// restore (the tempo, each track's sounds, the mixer and FX), and the
+// change counter behind the unsaved dot.
 
 #include "support/test_samples.hpp"
 
@@ -482,4 +482,440 @@ TEST_CASE("edits to a track's sounds bump the set revision; derived changes don'
     CHECK(bumped());
     REQUIRE(engine.clear_track_sound(1));
     CHECK_FALSE(bumped());
+}
+
+// ---- the mixer and FX (issue #137) ------------------------------------------
+
+namespace {
+
+using pun::engine::CompParam;
+using pun::engine::DelayParam;
+using pun::engine::EffectType;
+using pun::engine::LimitParam;
+using pun::engine::MidiFxType;
+using pun::engine::ReverbParam;
+using pun::engine::SendTap;
+using pun::engine::SetChannel;
+
+constexpr float minus_inf = -std::numeric_limits<float>::infinity();
+
+// Every mixer and FX setting away from its default, through the setters
+// (tracks 1 and 3), and the set state that holds the same.
+SetState edit_mixer(Engine& e)
+{
+    using pun::engine::DistortionEffect;
+    using pun::engine::TremoloEffect;
+    SetState s;
+    s.channels.resize(3);
+    SetChannel& c = s.channels[0];
+
+    REQUIRE(e.set_track_level(0, -3.5f));
+    REQUIRE(e.set_track_pan(0, -0.25f));
+    REQUIRE(e.set_track_mute(0, true));
+    c.level_db = -3.5f;
+    c.pan = -0.25f;
+    c.mute = true;
+    REQUIRE(e.set_track_send(0, 0, -6.0f));
+    REQUIRE(e.set_track_send_tap(0, 0, SendTap::pre));
+    REQUIRE(e.set_track_send(0, 1, -12.25f));
+    c.sends[0] = {-6.0f, SendTap::pre};
+    c.sends[1] = {-12.25f, SendTap::post};
+    REQUIRE(e.set_track_comp_on(0, true));
+    REQUIRE(e.set_track_comp_auto_makeup(0, true));
+    const float comp[] = {-24.0f, 6.0f, 3.0f, 250.0f, 2.0f, 4.0f};
+    for (std::size_t i = 0; i < pun::engine::comp_param_count; ++i) {
+        REQUIRE(e.set_track_comp_param(0, static_cast<CompParam>(i), comp[i]));
+        c.comp.params[i] = comp[i];
+    }
+    c.comp.on = true;
+    c.comp.auto_makeup = true;
+
+    // TRACK FX: TREMOLO in slot 1, OFF, its Mix and two parameters; slot 2
+    // empty; DISTORTION in slot 3; the chain BYPASSed.
+    REQUIRE(e.set_track_fx(0, 0, EffectType::tremolo));
+    REQUIRE(e.set_track_fx_on(0, 0, false));
+    REQUIRE(e.set_track_fx_mix(0, 0, 0.75f));
+    REQUIRE(e.set_track_fx_param(0, 0, TremoloEffect::depth, 0.8f));
+    REQUIRE(e.set_track_fx_param(0, 0, TremoloEffect::free_hz, 7.5f));
+    REQUIRE(e.set_track_fx(0, 2, EffectType::distortion));
+    REQUIRE(e.set_track_fx_param(0, 2, DistortionEffect::drive, 20.0f));
+    REQUIRE(e.set_track_fx_bypass(0, true));
+    c.fx.slots[0] = {EffectType::tremolo, false, 0.75f, pun::engine::default_effect_params(EffectType::tremolo).values};
+    c.fx.slots[0].params[TremoloEffect::depth] = 0.8f;
+    c.fx.slots[0].params[TremoloEffect::free_hz] = 7.5f;
+    c.fx.slots[2] = {EffectType::distortion, true, 1.0f,
+                     pun::engine::default_effect_params(EffectType::distortion).values};
+    c.fx.slots[2].params[DistortionEffect::drive] = 20.0f;
+    c.fx.bypass = true;
+
+    // MIDI FX: ARP in slot 2, OFF, a parameter; the chain BYPASSed.
+    REQUIRE(e.set_track_midi_fx(0, 1, MidiFxType::arp));
+    REQUIRE(e.set_track_midi_fx_on(0, 1, false));
+    REQUIRE(e.set_track_midi_fx_param(0, 1, pun::engine::ArpMidiEffect::octaves, 3.0f));
+    REQUIRE(e.set_track_midi_fx_bypass(0, true));
+    c.midi_fx.slots[1] = {MidiFxType::arp, false, pun::engine::default_midi_fx_params(MidiFxType::arp).values};
+    c.midi_fx.slots[1].params[pun::engine::ArpMidiEffect::octaves] = 3.0f;
+    c.midi_fx.bypass = true;
+
+    // Track 3: its fader all the way down, a send up.
+    REQUIRE(e.set_track_level(2, minus_inf));
+    REQUIRE(e.set_track_send(2, 0, 3.0f));
+    s.channels[2].level_db = minus_inf;
+    s.channels[2].sends[0].amount_db = 3.0f;
+
+    // The returns.
+    REQUIRE(e.set_return_level(0, -2.0f));
+    REQUIRE(e.set_return_level(1, minus_inf));
+    s.returns.level_db = {-2.0f, minus_inf};
+    e.set_return_delay_on(false);
+    REQUIRE(e.set_return_delay_param(DelayParam::time_mode, 1.0f));
+    REQUIRE(e.set_return_delay_param(DelayParam::free_ms, 500.0f));
+    REQUIRE(e.set_return_delay_param(DelayParam::feedback, 0.5f));
+    REQUIRE(e.set_return_delay_param(DelayParam::ping_pong, 1.0f));
+    s.returns.delay_on = false;
+    s.returns.delay[static_cast<std::size_t>(DelayParam::time_mode)] = 1.0f;
+    s.returns.delay[static_cast<std::size_t>(DelayParam::free_ms)] = 500.0f;
+    s.returns.delay[static_cast<std::size_t>(DelayParam::feedback)] = 0.5f;
+    s.returns.delay[static_cast<std::size_t>(DelayParam::ping_pong)] = 1.0f;
+    e.set_return_reverb_on(false);
+    REQUIRE(e.set_return_reverb_param(ReverbParam::size, 0.7f));
+    REQUIRE(e.set_return_reverb_param(ReverbParam::freeze, 1.0f));
+    s.returns.reverb_on = false;
+    s.returns.reverb[static_cast<std::size_t>(ReverbParam::size)] = 0.7f;
+    s.returns.reverb[static_cast<std::size_t>(ReverbParam::freeze)] = 1.0f;
+
+    // The master.
+    e.set_master_comp_on(true);
+    e.set_master_comp_auto_makeup(true);
+    REQUIRE(e.set_master_comp_param(CompParam::threshold, -10.0f));
+    s.master.comp.on = true;
+    s.master.comp.auto_makeup = true;
+    s.master.comp.params[static_cast<std::size_t>(CompParam::threshold)] = -10.0f;
+    e.set_master_limit_on(false);
+    e.set_master_limit_true_peak(false);
+    REQUIRE(e.set_master_limit_param(LimitParam::ceiling, -1.0f));
+    REQUIRE(e.set_master_limit_param(LimitParam::release, 100.0f));
+    REQUIRE(e.set_master_limit_param(LimitParam::lookahead, 2.0f));
+    s.master.limit_on = false;
+    s.master.limit_true_peak = false;
+    s.master.limit = {-1.0f, 100.0f, 2.0f};
+    REQUIRE(e.set_master_level_db(-4.0f));
+    s.master.level_db = -4.0f;
+    return s;
+}
+
+} // namespace
+
+TEST_CASE("a set holds every mixer and FX setting, and restores them", "[sets]")
+{
+    Engine original(manual_config());
+    original.prepare(48000.0, 64);
+    const SetState expected = edit_mixer(original);
+    const SetState s = original.capture_set();
+    REQUIRE(s.channels.size() == 3); // trailing default channels left out
+    CHECK(s.channels[1].empty());
+    CHECK(s.channels[0].comp == expected.channels[0].comp);
+    CHECK(s.channels[0].fx == expected.channels[0].fx);
+    CHECK(s.channels[0].midi_fx == expected.channels[0].midi_fx);
+    CHECK(s.channels[0] == expected.channels[0]);
+    CHECK(s.channels[2] == expected.channels[2]);
+    CHECK(s.returns == expected.returns);
+    CHECK(s.master == expected.master);
+    CHECK(s == expected);
+
+    // Into another engine, and back to the defaults.
+    Engine restored(manual_config());
+    restored.prepare(48000.0, 64);
+    REQUIRE(restored.restore_set(s));
+    CHECK(restored.capture_set() == s);
+    CHECK(restored.track_channel(2).level_db == minus_inf);
+    CHECK(restored.track_fx(0).slots[0].type == EffectType::tremolo);
+    CHECK(restored.track_fx(0).slots[1].type == EffectType::none);
+    CHECK(restored.track_midi_fx(0).slots[1].type == MidiFxType::arp);
+    CHECK_FALSE(restored.return_delay_status().on);
+    CHECK_FALSE(restored.master_limit().on);
+    REQUIRE(restored.restore_set(SetState{}));
+    CHECK(restored.capture_set() == SetState{});
+    CHECK(restored.capture_set().channels.empty());
+
+    // A slot of another type gets a new effect, then the set's settings.
+    SetState other = s;
+    other.channels[0].fx.slots[0].type = EffectType::bitcrusher;
+    other.channels[0].fx.slots[0].params = pun::engine::default_effect_params(EffectType::bitcrusher).values;
+    other.channels[0].fx.slots[0].params[0] = 6.0f;
+    REQUIRE(original.restore_set(other));
+    CHECK(original.capture_set() == other);
+}
+
+TEST_CASE("restoring a set clamps its mixer and FX values", "[sets]")
+{
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    SetState s;
+    s.channels.resize(2);
+    SetChannel& c = s.channels[0];
+    c.level_db = 20.0f;
+    c.pan = nan;
+    c.sends[0].amount_db = nan;
+    c.sends[1].amount_db = 30.0f;
+    c.sends[1].tap = static_cast<SendTap>(7);
+    c.comp.params[static_cast<std::size_t>(CompParam::threshold)] = -100.0f;
+    c.comp.params[static_cast<std::size_t>(CompParam::ratio)] = nan;
+    c.fx.slots[0] = {static_cast<EffectType>(99), true, 0.5f, {}}; // a type this build doesn't know
+    c.fx.slots[1] = {EffectType::filter, true, 4.0f, pun::engine::default_effect_params(EffectType::filter).values};
+    c.fx.slots[1].params[1] = std::numeric_limits<float>::infinity();
+    c.fx.slots[2].on = false; // an empty slot holds the defaults
+    c.midi_fx.slots[3] = {static_cast<MidiFxType>(42), false, {}};
+    s.channels[1].pan = -3.0f;
+    s.returns.level_db[0] = 9.0f;
+    s.returns.delay[static_cast<std::size_t>(DelayParam::division)] = 2.6f;
+    s.returns.delay[static_cast<std::size_t>(DelayParam::feedback)] = 2.0f;
+    s.returns.reverb[static_cast<std::size_t>(ReverbParam::freeze)] = 0.7f;
+    s.returns.reverb[static_cast<std::size_t>(ReverbParam::decay)] = nan;
+    s.master.level_db = 3.0f;
+    s.master.limit[static_cast<std::size_t>(LimitParam::ceiling)] = 5.0f;
+
+    Engine engine;
+    REQUIRE(engine.restore_set(s));
+    pun::engine::clamp_set_state(s);
+    CHECK(engine.capture_set() == s);
+
+    CHECK(c.level_db == pun::engine::track_level_max_db);
+    CHECK(c.pan == 0.0f);
+    CHECK(c.sends[0].amount_db == minus_inf);
+    CHECK(c.sends[1].amount_db == pun::engine::send_max_db);
+    CHECK(c.sends[1].tap == SendTap::post);
+    CHECK(c.comp.params[static_cast<std::size_t>(CompParam::threshold)] == -60.0f);
+    CHECK(c.comp.params[static_cast<std::size_t>(CompParam::ratio)] == 4.0f);
+    CHECK(c.fx.slots[0] == pun::engine::SetFxSlot{});
+    CHECK(c.fx.slots[1].type == EffectType::filter);
+    CHECK(c.fx.slots[1].mix == 1.0f);
+    CHECK(c.fx.slots[1].params[1] == pun::engine::default_effect_params(EffectType::filter).values[1]);
+    CHECK(c.fx.slots[2] == pun::engine::SetFxSlot{});
+    CHECK(c.midi_fx.slots[3] == pun::engine::SetMidiFxSlot{});
+    CHECK(s.channels[1].pan == -1.0f);
+    CHECK(s.returns.level_db[0] == pun::engine::track_level_max_db);
+    CHECK(s.returns.delay[static_cast<std::size_t>(DelayParam::division)] == 3.0f);
+    CHECK(s.returns.delay[static_cast<std::size_t>(DelayParam::feedback)] == pun::engine::ReturnDelay::max_feedback);
+    CHECK(s.returns.reverb[static_cast<std::size_t>(ReverbParam::freeze)] == 1.0f);
+    CHECK(s.returns.reverb[static_cast<std::size_t>(ReverbParam::decay)] == 2.0f);
+    CHECK(s.master.level_db == 0.0f);
+    CHECK(s.master.limit[static_cast<std::size_t>(LimitParam::ceiling)] == 0.0f);
+
+    SetState many;
+    many.channels.resize(pun::engine::set_tracks_max + 3);
+    pun::engine::clamp_set_state(many);
+    CHECK(many.channels.size() == pun::engine::set_tracks_max);
+}
+
+TEST_CASE("a restored set's mixer and FX render as the original's do", "[sets]")
+{
+    using pun::engine::DistortionEffect;
+    using pun::engine::TremoloEffect;
+    const auto given = pun::test::sine_sample(330.0, 48000.0, 0.5, 0.4);
+    SamplerZone zone;
+    zone.sample = given;
+    zone.root_key = 62;
+    zone.amp = pun::test::instant_envelope();
+    zone.amp.release_seconds = 0.05;
+
+    Engine original(manual_config());
+    original.prepare(48000.0, 64);
+    publish_zone(original, 0, zone);
+    publish_zone(original, 2, zone);
+    // Track 1: Level, Pan, both sends (B PRE), the compressor, two effects
+    // and a chord; track 3: a filter and an offset; the returns and master
+    // all in play.
+    REQUIRE(original.set_track_level(0, -3.0f));
+    REQUIRE(original.set_track_pan(0, 0.4f));
+    REQUIRE(original.set_track_send(0, 0, -6.0f));
+    REQUIRE(original.set_track_send(0, 1, -10.0f));
+    REQUIRE(original.set_track_send_tap(0, 1, SendTap::pre));
+    REQUIRE(original.set_track_comp_on(0, true));
+    REQUIRE(original.set_track_comp_param(0, CompParam::threshold, -30.0f));
+    REQUIRE(original.set_track_fx(0, 0, EffectType::distortion));
+    REQUIRE(original.set_track_fx_param(0, 0, DistortionEffect::drive, 18.0f));
+    REQUIRE(original.set_track_fx_mix(0, 0, 0.6f));
+    REQUIRE(original.set_track_fx(0, 1, EffectType::tremolo));
+    REQUIRE(original.set_track_fx_param(0, 1, TremoloEffect::depth, 0.9f));
+    REQUIRE(original.set_track_midi_fx(0, 0, MidiFxType::chord));
+    REQUIRE(original.set_track_fx(2, 3, EffectType::filter));
+    REQUIRE(original.set_track_midi_fx(2, 0, MidiFxType::offset));
+    REQUIRE(original.set_track_midi_fx_param(2, 0, pun::engine::OffsetMidiEffect::offset, -5.0f));
+    REQUIRE(original.set_track_send(2, 1, 0.0f));
+    REQUIRE(original.set_return_level(0, -1.5f));
+    REQUIRE(original.set_return_delay_param(DelayParam::feedback, 0.6f));
+    REQUIRE(original.set_return_reverb_param(ReverbParam::decay, 4.0f));
+    original.set_master_comp_on(true);
+    REQUIRE(original.set_master_comp_param(CompParam::threshold, -20.0f));
+    REQUIRE(original.set_master_limit_param(LimitParam::lookahead, 2.0f));
+    REQUIRE(original.set_master_level_db(-1.0f));
+    settle(original);
+
+    Engine restored(manual_config());
+    restored.prepare(48000.0, 64);
+    REQUIRE(restored.restore_set(original.capture_set()));
+    settle(restored);
+    CHECK(restored.capture_set() == original.capture_set());
+
+    // Exact: both engines take their settings up at the first block.
+    const auto a = play(original);
+    const auto b = play(restored);
+    REQUIRE(a.size() == b.size());
+    double peak = 0.0;
+    for (const float v : a) {
+        peak = std::max(peak, static_cast<double>(std::abs(v)));
+    }
+    CHECK(peak > 0.05); // it plays
+    CHECK(std::memcmp(a.data(), b.data(), a.size() * sizeof(float)) == 0);
+}
+
+TEST_CASE("edits to the mixer and FX bump the set revision; the same value again doesn't", "[sets]")
+{
+    Engine engine(manual_config());
+    engine.prepare(48000.0, 64);
+    auto rev = engine.set_revision();
+    const auto bumped = [&] {
+        const auto now = engine.set_revision();
+        const bool changed = now != rev;
+        rev = now;
+        return changed;
+    };
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+
+    // Each setter: a change bumps; the same value, a refused one, or one
+    // that clamps to the value already there doesn't.
+    REQUIRE(engine.set_track_level(1, -6.0f));
+    CHECK(bumped());
+    REQUIRE(engine.set_track_level(1, -6.0f));
+    CHECK_FALSE(engine.set_track_level(1, nan));
+    CHECK_FALSE(engine.set_track_level(99, 0.0f));
+    CHECK_FALSE(bumped());
+    REQUIRE(engine.set_track_level(1, minus_inf));
+    CHECK(bumped());
+    REQUIRE(engine.set_track_level(1, minus_inf));
+    CHECK_FALSE(bumped());
+    REQUIRE(engine.set_track_pan(1, 0.5f));
+    CHECK(bumped());
+    REQUIRE(engine.set_track_pan(1, 0.5f));
+    CHECK_FALSE(bumped());
+    REQUIRE(engine.set_track_mute(1, true));
+    CHECK(bumped());
+    REQUIRE(engine.set_track_mute(1, true));
+    CHECK_FALSE(bumped());
+
+    REQUIRE(engine.set_track_send(1, 1, -3.0f));
+    CHECK(bumped());
+    REQUIRE(engine.set_track_send(1, 1, -3.0f));
+    CHECK_FALSE(bumped());
+    REQUIRE(engine.set_track_send_tap(1, 1, SendTap::pre));
+    CHECK(bumped());
+    REQUIRE(engine.set_track_send_tap(1, 1, SendTap::pre));
+    CHECK_FALSE(bumped());
+
+    REQUIRE(engine.set_track_comp_on(1, true));
+    CHECK(bumped());
+    REQUIRE(engine.set_track_comp_on(1, true));
+    CHECK_FALSE(bumped());
+    REQUIRE(engine.set_track_comp_auto_makeup(1, true));
+    CHECK(bumped());
+    REQUIRE(engine.set_track_comp_param(1, CompParam::threshold, -100.0f)); // clamps to -60
+    CHECK(bumped());
+    REQUIRE(engine.set_track_comp_param(1, CompParam::threshold, -90.0f)); // -60 again
+    CHECK_FALSE(bumped());
+
+    REQUIRE(engine.set_track_fx(1, 0, EffectType::tremolo));
+    CHECK(bumped());
+    REQUIRE(engine.set_track_fx_on(1, 0, true)); // a new effect is ON
+    REQUIRE(engine.set_track_fx_mix(1, 0, 1.0f));
+    CHECK_FALSE(bumped());
+    REQUIRE(engine.set_track_fx_mix(1, 0, 0.5f));
+    CHECK(bumped());
+    REQUIRE(engine.set_track_fx_param(1, 0, 4, 0.25f));
+    CHECK(bumped());
+    REQUIRE(engine.set_track_fx_param(1, 0, 4, 0.25f));
+    CHECK_FALSE(engine.set_track_fx_param(1, 2, 4, 0.25f)); // an empty slot: refused
+    CHECK_FALSE(bumped());
+    REQUIRE(engine.set_track_fx_bypass(1, true));
+    CHECK(bumped());
+    REQUIRE(engine.set_track_fx_bypass(1, true));
+    CHECK_FALSE(bumped());
+    REQUIRE(engine.move_track_fx(1, 0, +1));
+    CHECK(bumped());
+    REQUIRE(engine.duplicate_track_fx(1, 1));
+    CHECK(bumped());
+    REQUIRE(engine.remove_track_fx(1, 2));
+    CHECK(bumped());
+    REQUIRE(engine.set_track_fx_on(1, 1, false));
+    CHECK(bumped());
+
+    REQUIRE(engine.set_track_midi_fx(1, 0, MidiFxType::offset));
+    CHECK(bumped());
+    REQUIRE(engine.set_track_midi_fx_param(1, 0, 0, 7.0f));
+    CHECK(bumped());
+    REQUIRE(engine.set_track_midi_fx_param(1, 0, 0, 7.0f));
+    CHECK_FALSE(bumped());
+    REQUIRE(engine.set_track_midi_fx_on(1, 0, false));
+    CHECK(bumped());
+    REQUIRE(engine.set_track_midi_fx_bypass(1, false));
+    CHECK_FALSE(bumped());
+    REQUIRE(engine.move_track_midi_fx(1, 0, +1));
+    CHECK(bumped());
+    REQUIRE(engine.remove_track_midi_fx(1, 1));
+    CHECK(bumped());
+
+    REQUIRE(engine.set_return_level(1, -4.0f));
+    CHECK(bumped());
+    REQUIRE(engine.set_return_level(1, -4.0f));
+    CHECK_FALSE(bumped());
+    engine.set_return_delay_on(false);
+    CHECK(bumped());
+    engine.set_return_delay_on(false);
+    CHECK_FALSE(bumped());
+    REQUIRE(engine.set_return_delay_param(DelayParam::division, 1.0f));
+    CHECK(bumped());
+    REQUIRE(engine.set_return_delay_param(DelayParam::division, 1.2f)); // rounds to 1
+    CHECK_FALSE(bumped());
+    engine.set_return_reverb_on(false);
+    CHECK(bumped());
+    REQUIRE(engine.set_return_reverb_param(ReverbParam::width, 0.5f));
+    CHECK(bumped());
+    CHECK_FALSE(engine.set_return_reverb_param(ReverbParam::width, nan));
+    CHECK_FALSE(bumped());
+
+    engine.set_master_comp_on(true);
+    CHECK(bumped());
+    engine.set_master_comp_auto_makeup(true);
+    CHECK(bumped());
+    REQUIRE(engine.set_master_comp_param(CompParam::knee, 12.0f));
+    CHECK(bumped());
+    engine.set_master_limit_on(true); // ON already
+    CHECK_FALSE(bumped());
+    engine.set_master_limit_true_peak(false);
+    CHECK(bumped());
+    REQUIRE(engine.set_master_limit_param(LimitParam::release, 80.0f));
+    CHECK(bumped());
+    REQUIRE(engine.set_master_level_db(-2.0f));
+    CHECK(bumped());
+    REQUIRE(engine.set_master_level_db(-2.0f));
+    CHECK_FALSE(bumped());
+
+    // Playing (meters, gain reduction, the effects running) changes nothing.
+    SamplerZone zone;
+    zone.sample = pun::test::sine_sample(220.0, 48000.0, 0.5, 0.5);
+    publish_zone(engine, 0, zone);
+    publish_zone(engine, 2, zone);
+    CHECK(bumped());
+    play(engine);
+    CHECK_FALSE(bumped());
+
+    // Restoring what the engine holds changes nothing; restoring another set does.
+    REQUIRE(engine.restore_set(engine.capture_set()));
+    CHECK_FALSE(bumped());
+    SetState other = engine.capture_set();
+    other.channels[1].pan = -0.5f;
+    REQUIRE(engine.restore_set(other));
+    CHECK(bumped());
+    other.master.level_db = -3.0f;
+    REQUIRE(engine.restore_set(other));
+    CHECK(bumped());
 }

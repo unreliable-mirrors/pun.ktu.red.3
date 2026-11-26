@@ -392,14 +392,33 @@ bool Engine::set_track_monitor(std::size_t track, bool on)
     return true;
 }
 
+// The mixer and FX setters below bump the set revision when what they set
+// differs from before (issue #137).
+
 bool Engine::set_track_level(std::size_t track, float db) noexcept
 {
-    return track < track_count_ && channels_[track].set_level_db(db);
+    if (track >= track_count_) {
+        return false;
+    }
+    const float before = channels_[track].level_db();
+    if (!channels_[track].set_level_db(db)) {
+        return false;
+    }
+    note_set_change(before, channels_[track].level_db());
+    return true;
 }
 
 bool Engine::set_track_pan(std::size_t track, float pan) noexcept
 {
-    return track < track_count_ && channels_[track].set_pan(pan);
+    if (track >= track_count_) {
+        return false;
+    }
+    const float before = channels_[track].pan();
+    if (!channels_[track].set_pan(pan)) {
+        return false;
+    }
+    note_set_change(before, channels_[track].pan());
+    return true;
 }
 
 bool Engine::set_track_mute(std::size_t track, bool on) noexcept
@@ -407,7 +426,9 @@ bool Engine::set_track_mute(std::size_t track, bool on) noexcept
     if (track >= track_count_) {
         return false;
     }
+    const bool before = channels_[track].muted();
     channels_[track].set_mute(on);
+    note_set_change(before, on);
     return true;
 }
 
@@ -443,48 +464,75 @@ bool Engine::set_cue_mix(float main_share) noexcept
     return true;
 }
 
-bool Engine::set_track_fx(std::size_t track, std::size_t slot, EffectType type)
-{
-    return track < track_count_ && fx_[track]->set(slot, type);
-}
-
-bool Engine::remove_track_fx(std::size_t track, std::size_t slot)
-{
-    return track < track_count_ && fx_[track]->remove(slot);
-}
-
-bool Engine::duplicate_track_fx(std::size_t track, std::size_t slot)
-{
-    return track < track_count_ && fx_[track]->duplicate(slot);
-}
-
-bool Engine::move_track_fx(std::size_t track, std::size_t slot, int direction)
-{
-    return track < track_count_ && fx_[track]->move(slot, direction);
-}
-
-bool Engine::set_track_fx_on(std::size_t track, std::size_t slot, bool on)
-{
-    return track < track_count_ && fx_[track]->set_on(slot, on);
-}
-
-bool Engine::set_track_fx_mix(std::size_t track, std::size_t slot, float mix)
-{
-    return track < track_count_ && fx_[track]->set_mix(slot, mix);
-}
-
-bool Engine::set_track_fx_param(std::size_t track, std::size_t slot, std::size_t index, float value)
-{
-    return track < track_count_ && fx_[track]->set_param(slot, index, value);
-}
-
-bool Engine::set_track_fx_bypass(std::size_t track, bool on)
+template <typename Change>
+bool Engine::change_track_fx(std::size_t track, Change&& change)
 {
     if (track >= track_count_) {
         return false;
     }
-    fx_[track]->set_bypass(on);
+    const SetFxChain before = fx_set(track);
+    if (!change(*fx_[track])) {
+        return false;
+    }
+    note_set_change(before, fx_set(track));
     return true;
+}
+
+template <typename Change>
+bool Engine::change_track_midi_fx(std::size_t track, Change&& change)
+{
+    if (track >= track_count_) {
+        return false;
+    }
+    const SetMidiFxChain before = midi_fx_set(track);
+    if (!change(*midi_fx_[track])) {
+        return false;
+    }
+    note_set_change(before, midi_fx_set(track));
+    return true;
+}
+
+bool Engine::set_track_fx(std::size_t track, std::size_t slot, EffectType type)
+{
+    return change_track_fx(track, [&](FxChain& c) { return c.set(slot, type); });
+}
+
+bool Engine::remove_track_fx(std::size_t track, std::size_t slot)
+{
+    return change_track_fx(track, [&](FxChain& c) { return c.remove(slot); });
+}
+
+bool Engine::duplicate_track_fx(std::size_t track, std::size_t slot)
+{
+    return change_track_fx(track, [&](FxChain& c) { return c.duplicate(slot); });
+}
+
+bool Engine::move_track_fx(std::size_t track, std::size_t slot, int direction)
+{
+    return change_track_fx(track, [&](FxChain& c) { return c.move(slot, direction); });
+}
+
+bool Engine::set_track_fx_on(std::size_t track, std::size_t slot, bool on)
+{
+    return change_track_fx(track, [&](FxChain& c) { return c.set_on(slot, on); });
+}
+
+bool Engine::set_track_fx_mix(std::size_t track, std::size_t slot, float mix)
+{
+    return change_track_fx(track, [&](FxChain& c) { return c.set_mix(slot, mix); });
+}
+
+bool Engine::set_track_fx_param(std::size_t track, std::size_t slot, std::size_t index, float value)
+{
+    return change_track_fx(track, [&](FxChain& c) { return c.set_param(slot, index, value); });
+}
+
+bool Engine::set_track_fx_bypass(std::size_t track, bool on)
+{
+    return change_track_fx(track, [&](FxChain& c) {
+        c.set_bypass(on);
+        return true;
+    });
 }
 
 bool Engine::restart_track_fx(std::size_t track)
@@ -503,41 +551,40 @@ FxChainStatus Engine::track_fx(std::size_t track) const
 
 bool Engine::set_track_midi_fx(std::size_t track, std::size_t slot, MidiFxType type)
 {
-    return track < track_count_ && midi_fx_[track]->set(slot, type);
+    return change_track_midi_fx(track, [&](MidiFxChain& c) { return c.set(slot, type); });
 }
 
 bool Engine::remove_track_midi_fx(std::size_t track, std::size_t slot)
 {
-    return track < track_count_ && midi_fx_[track]->remove(slot);
+    return change_track_midi_fx(track, [&](MidiFxChain& c) { return c.remove(slot); });
 }
 
 bool Engine::duplicate_track_midi_fx(std::size_t track, std::size_t slot)
 {
-    return track < track_count_ && midi_fx_[track]->duplicate(slot);
+    return change_track_midi_fx(track, [&](MidiFxChain& c) { return c.duplicate(slot); });
 }
 
 bool Engine::move_track_midi_fx(std::size_t track, std::size_t slot, int direction)
 {
-    return track < track_count_ && midi_fx_[track]->move(slot, direction);
+    return change_track_midi_fx(track, [&](MidiFxChain& c) { return c.move(slot, direction); });
 }
 
 bool Engine::set_track_midi_fx_on(std::size_t track, std::size_t slot, bool on)
 {
-    return track < track_count_ && midi_fx_[track]->set_on(slot, on);
+    return change_track_midi_fx(track, [&](MidiFxChain& c) { return c.set_on(slot, on); });
 }
 
 bool Engine::set_track_midi_fx_param(std::size_t track, std::size_t slot, std::size_t index, float value)
 {
-    return track < track_count_ && midi_fx_[track]->set_param(slot, index, value);
+    return change_track_midi_fx(track, [&](MidiFxChain& c) { return c.set_param(slot, index, value); });
 }
 
 bool Engine::set_track_midi_fx_bypass(std::size_t track, bool on)
 {
-    if (track >= track_count_) {
-        return false;
-    }
-    midi_fx_[track]->set_bypass(on);
-    return true;
+    return change_track_midi_fx(track, [&](MidiFxChain& c) {
+        c.set_bypass(on);
+        return true;
+    });
 }
 
 MidiFxChainStatus Engine::track_midi_fx(std::size_t track) const
@@ -550,7 +597,9 @@ bool Engine::set_track_comp_on(std::size_t track, bool on) noexcept
     if (track >= track_count_) {
         return false;
     }
+    const SetCompressor before = comp_set(comps_[track]);
     comps_[track].set_on(on);
+    note_set_change(before, comp_set(comps_[track]));
     return true;
 }
 
@@ -559,13 +608,23 @@ bool Engine::set_track_comp_auto_makeup(std::size_t track, bool on) noexcept
     if (track >= track_count_) {
         return false;
     }
+    const SetCompressor before = comp_set(comps_[track]);
     comps_[track].set_auto_makeup(on);
+    note_set_change(before, comp_set(comps_[track]));
     return true;
 }
 
 bool Engine::set_track_comp_param(std::size_t track, CompParam p, float value) noexcept
 {
-    return track < track_count_ && comps_[track].set_param(p, value);
+    if (track >= track_count_) {
+        return false;
+    }
+    const SetCompressor before = comp_set(comps_[track]);
+    if (!comps_[track].set_param(p, value)) {
+        return false;
+    }
+    note_set_change(before, comp_set(comps_[track]));
+    return true;
 }
 
 TrackCompressorStatus Engine::track_comp(std::size_t track) const noexcept
@@ -575,12 +634,28 @@ TrackCompressorStatus Engine::track_comp(std::size_t track) const noexcept
 
 bool Engine::set_track_send(std::size_t track, std::size_t send, float db) noexcept
 {
-    return track < track_count_ && sends_[track].set_amount_db(send, db);
+    if (track >= track_count_) {
+        return false;
+    }
+    const auto before = sends_set(track);
+    if (!sends_[track].set_amount_db(send, db)) {
+        return false;
+    }
+    note_set_change(before, sends_set(track));
+    return true;
 }
 
 bool Engine::set_track_send_tap(std::size_t track, std::size_t send, SendTap tap) noexcept
 {
-    return track < track_count_ && sends_[track].set_tap(send, tap);
+    if (track >= track_count_) {
+        return false;
+    }
+    const auto before = sends_set(track);
+    if (!sends_[track].set_tap(send, tap)) {
+        return false;
+    }
+    note_set_change(before, sends_set(track));
+    return true;
 }
 
 TrackSendsStatus Engine::track_sends(std::size_t track) const noexcept
@@ -590,7 +665,97 @@ TrackSendsStatus Engine::track_sends(std::size_t track) const noexcept
 
 bool Engine::set_return_level(std::size_t ret, float db) noexcept
 {
-    return ret < return_count && returns_[ret].set_level_db(db);
+    if (ret >= return_count) {
+        return false;
+    }
+    const float before = returns_[ret].level_db();
+    if (!returns_[ret].set_level_db(db)) {
+        return false;
+    }
+    note_set_change(before, returns_[ret].level_db());
+    return true;
+}
+
+void Engine::set_return_delay_on(bool on) noexcept
+{
+    const SetReturns before = returns_set();
+    return_delay_.set_on(on);
+    note_set_change(before, returns_set());
+}
+
+bool Engine::set_return_delay_param(DelayParam p, float value) noexcept
+{
+    const SetReturns before = returns_set();
+    if (!return_delay_.set_param(p, value)) {
+        return false;
+    }
+    note_set_change(before, returns_set());
+    return true;
+}
+
+void Engine::set_return_reverb_on(bool on) noexcept
+{
+    const SetReturns before = returns_set();
+    return_reverb_.set_on(on);
+    note_set_change(before, returns_set());
+}
+
+bool Engine::set_return_reverb_param(ReverbParam p, float value) noexcept
+{
+    const SetReturns before = returns_set();
+    if (!return_reverb_.set_param(p, value)) {
+        return false;
+    }
+    note_set_change(before, returns_set());
+    return true;
+}
+
+void Engine::set_master_comp_on(bool on) noexcept
+{
+    const SetMaster before = master_set();
+    master_comp_.set_on(on);
+    note_set_change(before, master_set());
+}
+
+void Engine::set_master_comp_auto_makeup(bool on) noexcept
+{
+    const SetMaster before = master_set();
+    master_comp_.set_auto_makeup(on);
+    note_set_change(before, master_set());
+}
+
+bool Engine::set_master_comp_param(CompParam p, float value) noexcept
+{
+    const SetMaster before = master_set();
+    if (!master_comp_.set_param(p, value)) {
+        return false;
+    }
+    note_set_change(before, master_set());
+    return true;
+}
+
+void Engine::set_master_limit_on(bool on) noexcept
+{
+    const SetMaster before = master_set();
+    limiter_.set_on(on);
+    note_set_change(before, master_set());
+}
+
+void Engine::set_master_limit_true_peak(bool on) noexcept
+{
+    const SetMaster before = master_set();
+    limiter_.set_true_peak(on);
+    note_set_change(before, master_set());
+}
+
+bool Engine::set_master_limit_param(LimitParam p, float value) noexcept
+{
+    const SetMaster before = master_set();
+    if (!limiter_.set_param(p, value)) {
+        return false;
+    }
+    note_set_change(before, master_set());
+    return true;
 }
 
 float Engine::return_level(std::size_t ret) const noexcept
@@ -603,7 +768,12 @@ bool Engine::set_master_level_db(float db) noexcept
     if (!(db == db)) {
         return false;
     }
-    return master_fader_.set_level_db(std::min(db, 0.0f)); // cut only
+    const float before = master_fader_.level_db();
+    if (!master_fader_.set_level_db(std::min(db, 0.0f))) { // cut only
+        return false;
+    }
+    note_set_change(before, master_fader_.level_db());
+    return true;
 }
 
 Engine::TrackStatus Engine::track_status(std::size_t track) const

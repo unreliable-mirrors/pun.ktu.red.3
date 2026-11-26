@@ -1,4 +1,4 @@
-// SETS (issues #135, #136, ADR 0166): capture and restore a set's state, and
+// SETS (issues #135-#137, ADR 0166): capture and restore a set's state, and
 // the change counter behind the unsaved dot. Control thread only; the audio
 // thread does no work for any of it.
 
@@ -76,7 +76,115 @@ void set_sound_fields(SetSound& d, const std::shared_ptr<const Sample>& sample,
     d.fine_tune_cents = fine_tune_cents;
 }
 
+// A dB level: NaN becomes `fallback`, above `max` is `max`; -inf stays.
+float clamp_db(float db, float max, float fallback) noexcept
+{
+    return std::isnan(db) ? fallback : std::min(db, max);
+}
+
+template <typename P, std::size_t N, typename Info>
+void clamp_params(std::array<float, N>& params, Info info, bool (*is_switch)(P) = nullptr) noexcept
+{
+    for (std::size_t i = 0; i < N; ++i) {
+        const auto& in = info(static_cast<P>(i));
+        float v = finite_clamp(params[i], in.min, in.max, in.def);
+        if (is_switch != nullptr && is_switch(static_cast<P>(i))) {
+            v = std::round(v); // as the setters
+        }
+        params[i] = v;
+    }
+}
+
+// The DELAY's and REVERB's switches (rounded by their setters).
+bool delay_switch(DelayParam p) noexcept
+{
+    return p == DelayParam::time_mode || p == DelayParam::division || p == DelayParam::feel ||
+           p == DelayParam::ping_pong || p == DelayParam::tail_on_stop;
+}
+
+bool reverb_switch(ReverbParam p) noexcept { return p == ReverbParam::freeze || p == ReverbParam::tail_on_stop; }
+
+void clamp_comp(SetCompressor& c) noexcept { clamp_params<CompParam>(c.params, comp_param_info); }
+
+void clamp_fx_slot(SetFxSlot& s) noexcept
+{
+    if (!valid_effect_type(s.type)) {
+        s = SetFxSlot{}; // empty, or a type this build doesn't know
+        return;
+    }
+    s.mix = finite_clamp(s.mix, 0.0f, 1.0f, 1.0f);
+    const EffectParams d = default_effect_params(s.type);
+    for (std::size_t i = 0; i < effect_param_count; ++i) {
+        if (!std::isfinite(s.params[i])) {
+            s.params[i] = d.values[i];
+        }
+    }
+}
+
+void clamp_midi_fx_slot(SetMidiFxSlot& s) noexcept
+{
+    if (!valid_midi_fx_type(s.type)) {
+        s = SetMidiFxSlot{};
+        return;
+    }
+    const MidiFxParams d = default_midi_fx_params(s.type);
+    for (std::size_t i = 0; i < midi_fx_param_count; ++i) {
+        if (!std::isfinite(s.params[i])) {
+            s.params[i] = d.values[i];
+        }
+    }
+}
+
+template <typename P, std::size_t N, typename Info>
+std::array<float, N> defaults_of(Info info) noexcept
+{
+    std::array<float, N> out{};
+    for (std::size_t i = 0; i < N; ++i) {
+        out[i] = info(static_cast<P>(i)).def;
+    }
+    return out;
+}
+
 } // namespace
+
+std::array<float, comp_param_count> default_comp_params() noexcept
+{
+    return defaults_of<CompParam, comp_param_count>(comp_param_info);
+}
+
+std::array<float, delay_param_count> default_delay_params() noexcept
+{
+    return defaults_of<DelayParam, delay_param_count>(delay_param_info);
+}
+
+std::array<float, reverb_param_count> default_reverb_params() noexcept
+{
+    return defaults_of<ReverbParam, reverb_param_count>(reverb_param_info);
+}
+
+std::array<float, limit_param_count> default_limit_params() noexcept
+{
+    return defaults_of<LimitParam, limit_param_count>(limit_param_info);
+}
+
+void clamp_set_channel(SetChannel& c) noexcept
+{
+    c.level_db = clamp_db(c.level_db, track_level_max_db, 0.0f);
+    c.pan = finite_clamp(c.pan, -1.0f, 1.0f, 0.0f);
+    for (SetSend& s : c.sends) {
+        s.amount_db = clamp_db(s.amount_db, send_max_db, -std::numeric_limits<float>::infinity());
+        if (s.tap != SendTap::post && s.tap != SendTap::pre) {
+            s.tap = SendTap::post;
+        }
+    }
+    clamp_comp(c.comp);
+    for (SetFxSlot& s : c.fx.slots) {
+        clamp_fx_slot(s);
+    }
+    for (SetMidiFxSlot& s : c.midi_fx.slots) {
+        clamp_midi_fx_slot(s);
+    }
+}
 
 bool same_audio(const std::shared_ptr<const Sample>& a, const std::shared_ptr<const Sample>& b) noexcept
 {
@@ -156,6 +264,23 @@ void clamp_set_state(SetState& state) noexcept
     for (SetTrack& track : state.tracks) {
         clamp_set_track(track);
     }
+
+    if (state.channels.size() > set_tracks_max) {
+        state.channels.resize(set_tracks_max); // shrinking: no allocation
+    }
+    for (SetChannel& channel : state.channels) {
+        clamp_set_channel(channel);
+    }
+    SetReturns& r = state.returns;
+    for (float& db : r.level_db) {
+        db = clamp_db(db, track_level_max_db, 0.0f);
+    }
+    clamp_params<DelayParam>(r.delay, delay_param_info, delay_switch);
+    clamp_params<ReverbParam>(r.reverb, reverb_param_info, reverb_switch);
+    SetMaster& m = state.master;
+    clamp_comp(m.comp);
+    clamp_params<LimitParam>(m.limit, limit_param_info);
+    m.level_db = clamp_db(m.level_db, 0.0f, 0.0f);
 }
 
 SamplerZone zone_of(const SetTrack& t)
@@ -263,6 +388,257 @@ void Engine::restore_track_locked(Instrument& in, const SetTrack& track)
     note_track_change_locked(in, before);
 }
 
+// ---- the mixer and FX (issue #137) ------------------------------------------
+
+SetCompressor Engine::comp_set(const TrackCompressor& comp) noexcept
+{
+    SetCompressor c;
+    c.on = comp.on();
+    c.auto_makeup = comp.auto_makeup();
+    for (std::size_t i = 0; i < comp_param_count; ++i) {
+        c.params[i] = comp.param(static_cast<CompParam>(i));
+    }
+    return c;
+}
+
+std::array<SetSend, send_count> Engine::sends_set(std::size_t track) const noexcept
+{
+    std::array<SetSend, send_count> out{};
+    if (track < track_count_) {
+        for (std::size_t s = 0; s < send_count; ++s) {
+            out[s].amount_db = sends_[track].amount_db(s);
+            out[s].tap = sends_[track].tap(s);
+        }
+    }
+    return out;
+}
+
+SetFxChain Engine::fx_set(std::size_t track) const
+{
+    SetFxChain c;
+    if (track >= track_count_) {
+        return c;
+    }
+    const FxChainStatus s = fx_[track]->status();
+    c.bypass = s.bypass;
+    for (std::size_t i = 0; i < fx_slot_count; ++i) {
+        const FxSlotStatus& from = s.slots[i];
+        if (from.type != EffectType::none) {
+            c.slots[i] = {from.type, from.on, from.mix, from.params.values};
+        }
+    }
+    return c;
+}
+
+SetMidiFxChain Engine::midi_fx_set(std::size_t track) const
+{
+    SetMidiFxChain c;
+    if (track >= track_count_) {
+        return c;
+    }
+    const MidiFxChainStatus s = midi_fx_[track]->status();
+    c.bypass = s.bypass;
+    for (std::size_t i = 0; i < midi_fx_slot_count; ++i) {
+        const MidiFxSlotStatus& from = s.slots[i];
+        if (from.type != MidiFxType::none) {
+            c.slots[i] = {from.type, from.on, from.params.values};
+        }
+    }
+    return c;
+}
+
+SetChannel Engine::channel_set(std::size_t track) const
+{
+    SetChannel c;
+    if (track >= track_count_) {
+        return c;
+    }
+    const TrackChannel& ch = channels_[track];
+    c.level_db = ch.level_db();
+    c.pan = ch.pan();
+    c.mute = ch.muted();
+    c.sends = sends_set(track);
+    c.comp = comp_set(comps_[track]);
+    c.fx = fx_set(track);
+    c.midi_fx = midi_fx_set(track);
+    return c;
+}
+
+SetReturns Engine::returns_set() const noexcept
+{
+    SetReturns r;
+    for (std::size_t i = 0; i < return_count; ++i) {
+        r.level_db[i] = returns_[i].level_db();
+    }
+    r.delay_on = return_delay_.on();
+    for (std::size_t i = 0; i < delay_param_count; ++i) {
+        r.delay[i] = return_delay_.param(static_cast<DelayParam>(i));
+    }
+    r.reverb_on = return_reverb_.on();
+    for (std::size_t i = 0; i < reverb_param_count; ++i) {
+        r.reverb[i] = return_reverb_.param(static_cast<ReverbParam>(i));
+    }
+    return r;
+}
+
+SetMaster Engine::master_set() const noexcept
+{
+    SetMaster m;
+    m.comp = comp_set(master_comp_);
+    m.limit_on = limiter_.on();
+    m.limit_true_peak = limiter_.true_peak();
+    for (std::size_t i = 0; i < limit_param_count; ++i) {
+        m.limit[i] = limiter_.param(static_cast<LimitParam>(i));
+    }
+    m.level_db = master_fader_.level_db();
+    return m;
+}
+
+// Each through its setter, and only what differs (the setters bump the
+// revision). `want` is clamped.
+void Engine::restore_channel(std::size_t t, const SetChannel& want)
+{
+    const SetChannel have = channel_set(t);
+    if (have == want) {
+        return;
+    }
+    if (have.level_db != want.level_db) {
+        set_track_level(t, want.level_db);
+    }
+    if (have.pan != want.pan) {
+        set_track_pan(t, want.pan);
+    }
+    if (have.mute != want.mute) {
+        set_track_mute(t, want.mute);
+    }
+    for (std::size_t s = 0; s < send_count; ++s) {
+        if (have.sends[s].amount_db != want.sends[s].amount_db) {
+            set_track_send(t, s, want.sends[s].amount_db);
+        }
+        if (have.sends[s].tap != want.sends[s].tap) {
+            set_track_send_tap(t, s, want.sends[s].tap);
+        }
+    }
+    if (have.comp.on != want.comp.on) {
+        set_track_comp_on(t, want.comp.on);
+    }
+    if (have.comp.auto_makeup != want.comp.auto_makeup) {
+        set_track_comp_auto_makeup(t, want.comp.auto_makeup);
+    }
+    for (std::size_t i = 0; i < comp_param_count; ++i) {
+        if (have.comp.params[i] != want.comp.params[i]) {
+            set_track_comp_param(t, static_cast<CompParam>(i), want.comp.params[i]);
+        }
+    }
+
+    // TRACK FX: a slot of another type gets a new effect (at its defaults),
+    // then its settings.
+    for (std::size_t s = 0; s < fx_slot_count; ++s) {
+        const SetFxSlot& w = want.fx.slots[s];
+        SetFxSlot h = have.fx.slots[s];
+        if (h.type != w.type) {
+            set_track_fx(t, s, w.type);
+            h = fx_set(t).slots[s];
+        }
+        if (w.type == EffectType::none) {
+            continue;
+        }
+        if (h.on != w.on) {
+            set_track_fx_on(t, s, w.on);
+        }
+        if (h.mix != w.mix) {
+            set_track_fx_mix(t, s, w.mix);
+        }
+        for (std::size_t i = 0; i < effect_param_count; ++i) {
+            if (h.params[i] != w.params[i]) {
+                set_track_fx_param(t, s, i, w.params[i]);
+            }
+        }
+    }
+    if (have.fx.bypass != want.fx.bypass) {
+        set_track_fx_bypass(t, want.fx.bypass);
+    }
+
+    for (std::size_t s = 0; s < midi_fx_slot_count; ++s) {
+        const SetMidiFxSlot& w = want.midi_fx.slots[s];
+        SetMidiFxSlot h = have.midi_fx.slots[s];
+        if (h.type != w.type) {
+            set_track_midi_fx(t, s, w.type);
+            h = midi_fx_set(t).slots[s];
+        }
+        if (w.type == MidiFxType::none) {
+            continue;
+        }
+        if (h.on != w.on) {
+            set_track_midi_fx_on(t, s, w.on);
+        }
+        for (std::size_t i = 0; i < midi_fx_param_count; ++i) {
+            if (h.params[i] != w.params[i]) {
+                set_track_midi_fx_param(t, s, i, w.params[i]);
+            }
+        }
+    }
+    if (have.midi_fx.bypass != want.midi_fx.bypass) {
+        set_track_midi_fx_bypass(t, want.midi_fx.bypass);
+    }
+}
+
+void Engine::restore_returns(const SetReturns& want)
+{
+    const SetReturns have = returns_set();
+    for (std::size_t r = 0; r < return_count; ++r) {
+        if (have.level_db[r] != want.level_db[r]) {
+            set_return_level(r, want.level_db[r]);
+        }
+    }
+    if (have.delay_on != want.delay_on) {
+        set_return_delay_on(want.delay_on);
+    }
+    for (std::size_t i = 0; i < delay_param_count; ++i) {
+        if (have.delay[i] != want.delay[i]) {
+            set_return_delay_param(static_cast<DelayParam>(i), want.delay[i]);
+        }
+    }
+    if (have.reverb_on != want.reverb_on) {
+        set_return_reverb_on(want.reverb_on);
+    }
+    for (std::size_t i = 0; i < reverb_param_count; ++i) {
+        if (have.reverb[i] != want.reverb[i]) {
+            set_return_reverb_param(static_cast<ReverbParam>(i), want.reverb[i]);
+        }
+    }
+}
+
+void Engine::restore_master(const SetMaster& want)
+{
+    const SetMaster have = master_set();
+    if (have.comp.on != want.comp.on) {
+        set_master_comp_on(want.comp.on);
+    }
+    if (have.comp.auto_makeup != want.comp.auto_makeup) {
+        set_master_comp_auto_makeup(want.comp.auto_makeup);
+    }
+    for (std::size_t i = 0; i < comp_param_count; ++i) {
+        if (have.comp.params[i] != want.comp.params[i]) {
+            set_master_comp_param(static_cast<CompParam>(i), want.comp.params[i]);
+        }
+    }
+    if (have.limit_on != want.limit_on) {
+        set_master_limit_on(want.limit_on);
+    }
+    if (have.limit_true_peak != want.limit_true_peak) {
+        set_master_limit_true_peak(want.limit_true_peak);
+    }
+    for (std::size_t i = 0; i < limit_param_count; ++i) {
+        if (have.limit[i] != want.limit[i]) {
+            set_master_limit_param(static_cast<LimitParam>(i), want.limit[i]);
+        }
+    }
+    if (have.level_db != want.level_db) {
+        set_master_level_db(want.level_db);
+    }
+}
+
 SetState Engine::capture_set() const
 {
     SetState state;
@@ -279,6 +655,15 @@ SetState Engine::capture_set() const
     while (!state.tracks.empty() && state.tracks.back().empty()) {
         state.tracks.pop_back();
     }
+    state.channels.reserve(track_count_);
+    for (std::size_t i = 0; i < track_count_; ++i) {
+        state.channels.push_back(channel_set(i));
+    }
+    while (!state.channels.empty() && state.channels.back().empty()) {
+        state.channels.pop_back();
+    }
+    state.returns = returns_set();
+    state.master = master_set();
     return state;
 }
 
@@ -295,16 +680,28 @@ bool Engine::restore_set(const SetState& state)
     // Each track's instrument, through the publish path. A track the set
     // leaves out is emptied; one that already holds what the set holds is
     // left alone (nothing is published for it).
-    const SetTrack empty_track{};
-    std::lock_guard lock(shape_mutex_);
-    for (std::size_t i = 0; i < track_count_; ++i) {
-        const SetTrack& want = i < s.tracks.size() ? s.tracks[i] : empty_track;
-        Instrument& in = instrument(i);
-        if (track_set_locked(in) == want) {
-            continue;
+    {
+        const SetTrack empty_track{};
+        std::lock_guard lock(shape_mutex_);
+        for (std::size_t i = 0; i < track_count_; ++i) {
+            const SetTrack& want = i < s.tracks.size() ? s.tracks[i] : empty_track;
+            Instrument& in = instrument(i);
+            if (track_set_locked(in) == want) {
+                continue;
+            }
+            restore_track_locked(in, want);
         }
-        restore_track_locked(in, want);
     }
+
+    // The mixer and FX (issue #137), through their setters: the audio
+    // thread picks them up at its next block, as from the controls. A
+    // channel the set leaves out goes back to its defaults.
+    const SetChannel default_channel{};
+    for (std::size_t i = 0; i < track_count_; ++i) {
+        restore_channel(i, i < s.channels.size() ? s.channels[i] : default_channel);
+    }
+    restore_returns(s.returns);
+    restore_master(s.master);
     return ok;
 }
 

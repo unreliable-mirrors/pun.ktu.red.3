@@ -556,6 +556,9 @@ public:
     //     caches start over for new sounds on their own threads; a root by
     //     hand is applied with them). A track the set leaves out is emptied;
     //     one that already holds what the set holds is not published again.
+    //     The mixer and FX (issue #137) through their setters, only what
+    //     differs (a TRACK FX or MIDI FX slot of another type gets a new
+    //     effect); a channel the set leaves out goes back to its defaults.
     //     False if the queue was full (the set may then be partly applied).
     //     The engine is 4/4 only for now: a set's metre is kept in the file
     //     but not applied.
@@ -566,8 +569,10 @@ public:
     // Any thread: bumped by every change to set state (for the unsaved dot):
     // a new tempo, and any change to a track's sounds as the player set them
     // (a publish whose zone differs in what a set holds, a kept take, a
-    // cleared track, a root by hand set or cleared). Derived changes (a
-    // render or a key detection landing) don't bump it. A restore_set that
+    // cleared track, a root by hand set or cleared), and any mixer or FX
+    // setter whose value differs from before (issue #137; the same value
+    // again, or a refused one, doesn't). Derived changes (a render or a key
+    // detection landing, meters, modulation) don't bump it. A restore_set that
     // changes something bumps it too, so take the revision after it as the
     // opened set's.
     [[nodiscard]] std::uint64_t set_revision() const noexcept
@@ -856,16 +861,16 @@ public:
     // Return A's DELAY (issue #49, ADR 0066; return_delay.hpp): ON by
     // default; its parameters by DelayParam (clamped; NaN refused). Any
     // thread.
-    void set_return_delay_on(bool on) noexcept { return_delay_.set_on(on); }
-    bool set_return_delay_param(DelayParam p, float value) noexcept { return return_delay_.set_param(p, value); }
+    void set_return_delay_on(bool on) noexcept;
+    bool set_return_delay_param(DelayParam p, float value) noexcept;
     [[nodiscard]] ReturnDelayStatus return_delay_status() const noexcept { return return_delay_.status(tempo_bpm()); }
     // The DELAY itself (tests: its time, whether it runs).
     [[nodiscard]] const ReturnDelay& return_delay() const noexcept { return return_delay_; }
     // Return B's REVERB (issue #50, ADR 0066; return_reverb.hpp): ON by
     // default, always 100% wet; its parameters by ReverbParam (clamped; NaN
     // refused). Any thread.
-    void set_return_reverb_on(bool on) noexcept { return_reverb_.set_on(on); }
-    bool set_return_reverb_param(ReverbParam p, float value) noexcept { return return_reverb_.set_param(p, value); }
+    void set_return_reverb_on(bool on) noexcept;
+    bool set_return_reverb_param(ReverbParam p, float value) noexcept;
     [[nodiscard]] ReturnReverbStatus return_reverb_status() const noexcept { return return_reverb_.status(); }
     // The REVERB itself (tests: its line lengths, whether it runs).
     [[nodiscard]] const ReturnReverb& return_reverb() const noexcept { return return_reverb_; }
@@ -875,17 +880,17 @@ public:
     // out. Any thread; the audio thread picks a change up at its next block.
     // The master compressor is a TrackCompressor (track_compressor.hpp;
     // same parameters, detector, knee and AUTO): OFF by default.
-    void set_master_comp_on(bool on) noexcept { master_comp_.set_on(on); }
-    void set_master_comp_auto_makeup(bool on) noexcept { master_comp_.set_auto_makeup(on); }
-    bool set_master_comp_param(CompParam p, float value) noexcept { return master_comp_.set_param(p, value); }
+    void set_master_comp_on(bool on) noexcept;
+    void set_master_comp_auto_makeup(bool on) noexcept;
+    bool set_master_comp_param(CompParam p, float value) noexcept;
     [[nodiscard]] TrackCompressorStatus master_comp() const noexcept { return master_comp_.status(); }
     [[nodiscard]] const TrackCompressor& master_compressor() const noexcept { return master_comp_; }
     // The limiter (master_limiter.hpp): ON by default (ceiling -0.3 dBFS,
     // True Peak, lookahead 1 ms, release 50 ms). ON / OFF, Lookahead and
     // True Peak change MAIN's latency: a 5 ms fade out and in.
-    void set_master_limit_on(bool on) noexcept { limiter_.set_on(on); }
-    void set_master_limit_true_peak(bool on) noexcept { limiter_.set_true_peak(on); }
-    bool set_master_limit_param(LimitParam p, float value) noexcept { return limiter_.set_param(p, value); }
+    void set_master_limit_on(bool on) noexcept;
+    void set_master_limit_true_peak(bool on) noexcept;
+    bool set_master_limit_param(LimitParam p, float value) noexcept;
     [[nodiscard]] MasterLimiterStatus master_limit() const noexcept { return limiter_.status(); }
     [[nodiscard]] const MasterLimiter& master_limiter() const noexcept { return limiter_; }
     // The master fader, after the limiter: cut only, -inf to 0 dB (higher
@@ -2304,6 +2309,32 @@ private:
     // revision (read from any thread).
     void note_set_command(const Command& command) noexcept;
     void bump_set_revision() noexcept { set_revision_.fetch_add(1, std::memory_order_acq_rel); }
+    // The mixer and FX (issue #137): their setters compare the part they
+    // change before and after (what the controls set, read on the control
+    // side: atomics, or the chains' status under their control lock) and
+    // bump on a change. Out of range: defaults.
+    template <typename T>
+    void note_set_change(const T& before, const T& after) noexcept
+    {
+        if (!(before == after)) {
+            bump_set_revision();
+        }
+    }
+    [[nodiscard]] static SetCompressor comp_set(const TrackCompressor& comp) noexcept;
+    [[nodiscard]] std::array<SetSend, send_count> sends_set(std::size_t track) const noexcept;
+    [[nodiscard]] SetFxChain fx_set(std::size_t track) const;
+    [[nodiscard]] SetMidiFxChain midi_fx_set(std::size_t track) const;
+    [[nodiscard]] SetChannel channel_set(std::size_t track) const;
+    [[nodiscard]] SetReturns returns_set() const noexcept;
+    [[nodiscard]] SetMaster master_set() const noexcept;
+    // A change to a track's chain (false: refused), bumping on a difference.
+    template <typename Change>
+    bool change_track_fx(std::size_t track, Change&& change);
+    template <typename Change>
+    bool change_track_midi_fx(std::size_t track, Change&& change);
+    void restore_channel(std::size_t track, const SetChannel& want);
+    void restore_returns(const SetReturns& want);
+    void restore_master(const SetMaster& want);
     double set_tempo_bpm_ = 120.0;
     std::atomic<std::uint64_t> set_revision_{0};
     std::atomic<double> grid_beat_position_{0.0};

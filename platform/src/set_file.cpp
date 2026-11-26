@@ -8,6 +8,7 @@
 #include <charconv>
 #include <cmath>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <system_error>
@@ -502,6 +503,394 @@ void tracks_from_json(const juce::var& v, std::vector<engine::SetTrack>& tracks,
     }
 }
 
+// ---- the mixer and FX (issue #137) -------------------------------------------------
+
+// A dB level: a number, or "-inf" (a fader or send all the way down; JSON
+// has no infinity).
+juce::var db_to_json(float db)
+{
+    if (std::isinf(db) && db < 0.0f) {
+        return "-inf";
+    }
+    return static_cast<double>(db);
+}
+
+float db_or(const juce::var& object, const char* name, float fallback)
+{
+    const juce::var& v = object[name];
+    if (v.isString() && v.toString() == "-inf") {
+        return -std::numeric_limits<float>::infinity();
+    }
+    return static_cast<float>(number_or(object, name, fallback));
+}
+
+float float_or(const juce::var& object, const char* name, float fallback)
+{
+    return static_cast<float>(number_or(object, name, fallback));
+}
+
+// Parameters by name (the keys indexed by the parameter enums).
+template <std::size_t N>
+void params_to_json(juce::DynamicObject& o, const std::array<float, N>& params, const std::array<const char*, N>& keys)
+{
+    for (std::size_t i = 0; i < N; ++i) {
+        o.setProperty(keys[i], static_cast<double>(params[i]));
+    }
+}
+
+template <std::size_t N>
+void params_from_json(const juce::var& o, std::array<float, N>& params, const std::array<const char*, N>& keys)
+{
+    for (std::size_t i = 0; i < N; ++i) {
+        params[i] = float_or(o, keys[i], params[i]);
+    }
+}
+
+// Parameters by index (an effect's: their meaning is the type's).
+template <std::size_t N>
+juce::var param_list_to_json(const std::array<float, N>& params)
+{
+    juce::Array<juce::var> list;
+    for (const float v : params) {
+        list.add(static_cast<double>(v));
+    }
+    return list;
+}
+
+template <std::size_t N>
+void param_list_from_json(const juce::var& v, std::array<float, N>& params)
+{
+    if (const auto* list = v.getArray()) {
+        for (std::size_t i = 0; i < N && i < static_cast<std::size_t>(list->size()); ++i) {
+            const juce::var& x = (*list)[static_cast<int>(i)];
+            if (is_number(x) && !std::isnan(static_cast<double>(x))) {
+                params[i] = static_cast<float>(static_cast<double>(x));
+            }
+        }
+    }
+}
+
+// By CompParam, DelayParam, ReverbParam, LimitParam.
+constexpr std::array<const char*, engine::comp_param_count> comp_keys{"threshold_db", "ratio",   "attack_ms",
+                                                                      "release_ms",   "makeup_db", "knee_db"};
+constexpr std::array<const char*, engine::delay_param_count> delay_keys{
+    "time_mode", "division", "feel", "free_ms", "feedback", "hp_hz", "lp_hz", "mix", "ping_pong", "tail_on_stop"};
+constexpr std::array<const char*, engine::reverb_param_count> reverb_keys{
+    "size", "decay_seconds", "pre_delay_ms", "damp", "width", "freeze", "tail_on_stop"};
+constexpr std::array<const char*, engine::limit_param_count> limit_keys{"ceiling_db", "release_ms", "lookahead_ms"};
+static_assert(static_cast<int>(engine::CompParam::knee) == 5 && static_cast<int>(engine::DelayParam::tail_on_stop) == 9 &&
+              static_cast<int>(engine::ReverbParam::tail_on_stop) == 6 &&
+              static_cast<int>(engine::LimitParam::lookahead) == 2);
+constexpr std::array<const char*, 2> send_taps{"post", "pre"};
+static_assert(static_cast<int>(engine::SendTap::post) == 0 && static_cast<int>(engine::SendTap::pre) == 1);
+
+// Effect types by a name of their own, never their enum's value, so the
+// enums may be reordered. A name this build doesn't know reads as none.
+const char* effect_key(engine::EffectType t)
+{
+    using T = engine::EffectType;
+    switch (t) {
+    case T::pass_through: return "test";
+    case T::tremolo: return "tremolo";
+    case T::distortion: return "distortion";
+    case T::bitcrusher: return "bitcrusher";
+    case T::filter: return "filter";
+    case T::none: break;
+    }
+    return "none";
+}
+
+engine::EffectType effect_of_key(const juce::String& key)
+{
+    using T = engine::EffectType;
+    for (const T t : {T::pass_through, T::tremolo, T::distortion, T::bitcrusher, T::filter}) {
+        if (key == effect_key(t)) {
+            return t;
+        }
+    }
+    return T::none;
+}
+
+const char* midi_effect_key(engine::MidiFxType t)
+{
+    using T = engine::MidiFxType;
+    switch (t) {
+    case T::pass_through: return "test";
+    case T::arp: return "arp";
+    case T::chord: return "chord";
+    case T::offset: return "offset";
+    case T::none: break;
+    }
+    return "none";
+}
+
+engine::MidiFxType midi_effect_of_key(const juce::String& key)
+{
+    using T = engine::MidiFxType;
+    for (const T t : {T::pass_through, T::arp, T::chord, T::offset}) {
+        if (key == midi_effect_key(t)) {
+            return t;
+        }
+    }
+    return T::none;
+}
+
+juce::var comp_to_json(const engine::SetCompressor& c)
+{
+    auto* o = object();
+    const juce::var keep(o);
+    o->setProperty("on", c.on);
+    o->setProperty("auto_makeup", c.auto_makeup);
+    params_to_json(*o, c.params, comp_keys);
+    return keep;
+}
+
+void comp_from_json(const juce::var& o, engine::SetCompressor& c)
+{
+    if (!o.isObject()) {
+        return;
+    }
+    c.on = bool_or(o, "on", c.on);
+    c.auto_makeup = bool_or(o, "auto_makeup", c.auto_makeup);
+    params_from_json(o, c.params, comp_keys);
+}
+
+// A chain: { "bypass", "slots": [ <slot> | null, ... ] }, slot 1 first; an
+// empty slot is null.
+juce::var fx_to_json(const engine::SetFxChain& c)
+{
+    auto* o = object();
+    const juce::var keep(o);
+    o->setProperty("bypass", c.bypass);
+    juce::Array<juce::var> slots;
+    for (const auto& s : c.slots) {
+        if (s.type == engine::EffectType::none) {
+            slots.add(juce::var());
+            continue;
+        }
+        auto* slot = object();
+        slot->setProperty("type", effect_key(s.type));
+        slot->setProperty("on", s.on);
+        slot->setProperty("mix", static_cast<double>(s.mix));
+        slot->setProperty("params", param_list_to_json(s.params));
+        slots.add(juce::var(slot));
+    }
+    o->setProperty("slots", slots);
+    return keep;
+}
+
+void fx_from_json(const juce::var& o, engine::SetFxChain& c)
+{
+    if (!o.isObject()) {
+        return;
+    }
+    c.bypass = bool_or(o, "bypass", c.bypass);
+    const auto* slots = o["slots"].getArray();
+    if (slots == nullptr) {
+        return;
+    }
+    for (std::size_t i = 0; i < engine::fx_slot_count && i < static_cast<std::size_t>(slots->size()); ++i) {
+        const juce::var& v = (*slots)[static_cast<int>(i)];
+        engine::SetFxSlot s;
+        if (v.isObject()) {
+            // An unknown type leaves the slot empty; the others keep theirs.
+            s.type = effect_of_key(v["type"].toString());
+            if (s.type != engine::EffectType::none) {
+                const engine::EffectParams d = engine::default_effect_params(s.type);
+                s.params = d.values;
+                s.on = bool_or(v, "on", s.on);
+                s.mix = float_or(v, "mix", s.mix);
+                param_list_from_json(v["params"], s.params);
+            }
+        }
+        c.slots[i] = s;
+    }
+}
+
+juce::var midi_fx_to_json(const engine::SetMidiFxChain& c)
+{
+    auto* o = object();
+    const juce::var keep(o);
+    o->setProperty("bypass", c.bypass);
+    juce::Array<juce::var> slots;
+    for (const auto& s : c.slots) {
+        if (s.type == engine::MidiFxType::none) {
+            slots.add(juce::var());
+            continue;
+        }
+        auto* slot = object();
+        slot->setProperty("type", midi_effect_key(s.type));
+        slot->setProperty("on", s.on);
+        slot->setProperty("params", param_list_to_json(s.params));
+        slots.add(juce::var(slot));
+    }
+    o->setProperty("slots", slots);
+    return keep;
+}
+
+void midi_fx_from_json(const juce::var& o, engine::SetMidiFxChain& c)
+{
+    if (!o.isObject()) {
+        return;
+    }
+    c.bypass = bool_or(o, "bypass", c.bypass);
+    const auto* slots = o["slots"].getArray();
+    if (slots == nullptr) {
+        return;
+    }
+    for (std::size_t i = 0; i < engine::midi_fx_slot_count && i < static_cast<std::size_t>(slots->size()); ++i) {
+        const juce::var& v = (*slots)[static_cast<int>(i)];
+        engine::SetMidiFxSlot s;
+        if (v.isObject()) {
+            s.type = midi_effect_of_key(v["type"].toString());
+            if (s.type != engine::MidiFxType::none) {
+                s.params = engine::default_midi_fx_params(s.type).values;
+                s.on = bool_or(v, "on", s.on);
+                param_list_from_json(v["params"], s.params);
+            }
+        }
+        c.slots[i] = s;
+    }
+}
+
+juce::var channel_to_json(const engine::SetChannel& c)
+{
+    auto* o = object();
+    const juce::var keep(o);
+    o->setProperty("level_db", db_to_json(c.level_db));
+    o->setProperty("pan", static_cast<double>(c.pan));
+    o->setProperty("mute", c.mute);
+    juce::Array<juce::var> sends;
+    for (const auto& s : c.sends) {
+        auto* send = object();
+        send->setProperty("amount_db", db_to_json(s.amount_db));
+        send->setProperty("tap", enum_name(s.tap, send_taps));
+        sends.add(juce::var(send));
+    }
+    o->setProperty("sends", sends);
+    o->setProperty("comp", comp_to_json(c.comp));
+    o->setProperty("fx", fx_to_json(c.fx));
+    o->setProperty("midi_fx", midi_fx_to_json(c.midi_fx));
+    return keep;
+}
+
+void channel_from_json(const juce::var& o, engine::SetChannel& c)
+{
+    if (!o.isObject()) {
+        return;
+    }
+    c.level_db = db_or(o, "level_db", c.level_db);
+    c.pan = float_or(o, "pan", c.pan);
+    c.mute = bool_or(o, "mute", c.mute);
+    if (const auto* sends = o["sends"].getArray()) {
+        for (std::size_t i = 0; i < engine::send_count && i < static_cast<std::size_t>(sends->size()); ++i) {
+            const juce::var& s = (*sends)[static_cast<int>(i)];
+            if (s.isObject()) {
+                c.sends[i].amount_db = db_or(s, "amount_db", c.sends[i].amount_db);
+                c.sends[i].tap = enum_or(s, "tap", send_taps, c.sends[i].tap);
+            }
+        }
+    }
+    comp_from_json(o["comp"], c.comp);
+    fx_from_json(o["fx"], c.fx);
+    midi_fx_from_json(o["midi_fx"], c.midi_fx);
+}
+
+juce::var channels_to_json(const std::vector<engine::SetChannel>& channels)
+{
+    juce::Array<juce::var> list;
+    for (const auto& c : channels) {
+        list.add(channel_to_json(c));
+    }
+    return list;
+}
+
+void channels_from_json(const juce::var& v, std::vector<engine::SetChannel>& channels)
+{
+    const auto* list = v.getArray();
+    if (list == nullptr) {
+        return;
+    }
+    const auto n = std::min<std::size_t>(static_cast<std::size_t>(list->size()), engine::set_tracks_max);
+    channels.assign(n, engine::SetChannel{});
+    for (std::size_t i = 0; i < n; ++i) {
+        channel_from_json((*list)[static_cast<int>(i)], channels[i]);
+    }
+}
+
+juce::var returns_to_json(const engine::SetReturns& r)
+{
+    auto* o = object();
+    const juce::var keep(o);
+    juce::Array<juce::var> levels;
+    for (const float db : r.level_db) {
+        levels.add(db_to_json(db));
+    }
+    o->setProperty("level_db", levels);
+    auto* delay = object();
+    delay->setProperty("on", r.delay_on);
+    params_to_json(*delay, r.delay, delay_keys);
+    o->setProperty("delay", juce::var(delay));
+    auto* reverb = object();
+    reverb->setProperty("on", r.reverb_on);
+    params_to_json(*reverb, r.reverb, reverb_keys);
+    o->setProperty("reverb", juce::var(reverb));
+    return keep;
+}
+
+void returns_from_json(const juce::var& o, engine::SetReturns& r)
+{
+    if (!o.isObject()) {
+        return;
+    }
+    if (const auto* levels = o["level_db"].getArray()) {
+        for (std::size_t i = 0; i < engine::return_count && i < static_cast<std::size_t>(levels->size()); ++i) {
+            const juce::var& v = (*levels)[static_cast<int>(i)];
+            if (v.isString() && v.toString() == "-inf") {
+                r.level_db[i] = -std::numeric_limits<float>::infinity();
+            } else if (is_number(v) && !std::isnan(static_cast<double>(v))) {
+                r.level_db[i] = static_cast<float>(static_cast<double>(v));
+            }
+        }
+    }
+    if (const juce::var& delay = o["delay"]; delay.isObject()) {
+        r.delay_on = bool_or(delay, "on", r.delay_on);
+        params_from_json(delay, r.delay, delay_keys);
+    }
+    if (const juce::var& reverb = o["reverb"]; reverb.isObject()) {
+        r.reverb_on = bool_or(reverb, "on", r.reverb_on);
+        params_from_json(reverb, r.reverb, reverb_keys);
+    }
+}
+
+juce::var master_to_json(const engine::SetMaster& m)
+{
+    auto* o = object();
+    const juce::var keep(o);
+    o->setProperty("comp", comp_to_json(m.comp));
+    auto* limit = object();
+    limit->setProperty("on", m.limit_on);
+    limit->setProperty("true_peak", m.limit_true_peak);
+    params_to_json(*limit, m.limit, limit_keys);
+    o->setProperty("limit", juce::var(limit));
+    o->setProperty("level_db", db_to_json(m.level_db));
+    return keep;
+}
+
+void master_from_json(const juce::var& o, engine::SetMaster& m)
+{
+    if (!o.isObject()) {
+        return;
+    }
+    comp_from_json(o["comp"], m.comp);
+    if (const juce::var& limit = o["limit"]; limit.isObject()) {
+        m.limit_on = bool_or(limit, "on", m.limit_on);
+        m.limit_true_peak = bool_or(limit, "true_peak", m.limit_true_peak);
+        params_from_json(limit, m.limit, limit_keys);
+    }
+    m.level_db = db_or(o, "level_db", m.level_db);
+}
+
 // ---- set.json's text -------------------------------------------------------------
 //
 // Written here rather than with juce::JSON::toString so that every double
@@ -581,6 +970,9 @@ std::string json_text(const engine::SetState& state, const std::vector<NamedSamp
     root->setProperty("transport", transport_to_json(state.transport));
     root->setProperty("samples", samples_to_json(names));
     root->setProperty("tracks", tracks_to_json(state.tracks, names));
+    root->setProperty("channels", channels_to_json(state.channels));
+    root->setProperty("returns", returns_to_json(state.returns));
+    root->setProperty("master", master_to_json(state.master));
     std::string out;
     write_json(out, keep, 0);
     out += '\n';
@@ -612,6 +1004,9 @@ SetReadResult parse_json(std::string_view json, std::vector<SampleRef>* refs, ju
         engine::SetState state;
         transport_from_json(section(root, "transport"), state.transport);
         tracks_from_json(root["tracks"], state.tracks, refs);
+        channels_from_json(root["channels"], state.channels);
+        returns_from_json(section(root, "returns"), state.returns);
+        master_from_json(section(root, "master"), state.master);
         if (samples != nullptr) {
             *samples = root["samples"];
         }

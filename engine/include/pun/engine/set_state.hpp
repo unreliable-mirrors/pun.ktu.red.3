@@ -9,7 +9,11 @@
 // One section per domain, in the struct and in set.json alike:
 //   transport   the tempo and metre (issue #135)
 //   tracks      each track's sounds A and B and its zone settings (issue #136)
-// Later issues add theirs next to it (#137 the mixer and FX, #138 clips and
+//   channels    each track's Level, Pan, MUTE, sends, compressor, TRACK FX
+//               and MIDI FX (issue #137)
+//   returns     returns A and B: their levels, the DELAY and the REVERB
+//   master      the master COMP, LIMIT and fader
+// Later issues add theirs next to it (#138 clips and
 // scenes, #139 the modulators). Each section has its defaults (an empty
 // set) and its ranges; clamp_set_state() pulls every value into range, as a
 // value from MIDI would be.
@@ -21,15 +25,25 @@
 // audio thread, through the normal publish path.
 
 #include <pun/engine/amp_envelope.hpp>
+#include <pun/engine/effect.hpp>
+#include <pun/engine/fx_chain.hpp>
 #include <pun/engine/loop.hpp>
+#include <pun/engine/master_limiter.hpp>
+#include <pun/engine/midi_fx.hpp>
 #include <pun/engine/project_snapshot.hpp>
 #include <pun/engine/resampler.hpp>
+#include <pun/engine/return_delay.hpp>
+#include <pun/engine/return_reverb.hpp>
 #include <pun/engine/sample.hpp>
 #include <pun/engine/sound_shape.hpp>
+#include <pun/engine/track_compressor.hpp>
+#include <pun/engine/track_send.hpp>
 #include <pun/engine/voice_filter.hpp>
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <memory>
 #include <vector>
 
@@ -115,24 +129,132 @@ struct SetTrack {
     [[nodiscard]] bool empty() const noexcept { return *this == SetTrack{}; }
 };
 
+// ---- the mixer and FX (issue #137) ----------------------------------------
+//
+// What the player set, through the Engine's setters: the base values (what
+// modulation adds to, issue #139, is not here), never a meter, a readout or
+// a ramp's position. dB levels may be -inf (a fader or send all the way
+// down).
+
+// The parameters' defaults, by their enums (the info tables').
+[[nodiscard]] std::array<float, comp_param_count> default_comp_params() noexcept;
+[[nodiscard]] std::array<float, delay_param_count> default_delay_params() noexcept;
+[[nodiscard]] std::array<float, reverb_param_count> default_reverb_params() noexcept;
+[[nodiscard]] std::array<float, limit_param_count> default_limit_params() noexcept;
+
+// A track compressor, or the master's (TrackCompressor).
+struct SetCompressor {
+    bool on = false;
+    bool auto_makeup = false;
+    std::array<float, comp_param_count> params = default_comp_params(); // by CompParam
+
+    bool operator==(const SetCompressor&) const = default;
+};
+
+// A send (TrackSends): A to return A, B to return B.
+struct SetSend {
+    float amount_db = -std::numeric_limits<float>::infinity();
+    SendTap tap = SendTap::post;
+
+    bool operator==(const SetSend&) const = default;
+};
+
+// A TRACK FX slot (FxChain). An empty slot (type none) holds the defaults.
+struct SetFxSlot {
+    EffectType type = EffectType::none;
+    bool on = true;
+    float mix = 1.0f;
+    std::array<float, effect_param_count> params{}; // the type's, by index
+
+    bool operator==(const SetFxSlot&) const = default;
+};
+
+struct SetFxChain {
+    std::array<SetFxSlot, fx_slot_count> slots{};
+    bool bypass = false;
+
+    bool operator==(const SetFxChain&) const = default;
+};
+
+// A MIDI FX slot (MidiFxChain). An empty slot holds the defaults.
+struct SetMidiFxSlot {
+    MidiFxType type = MidiFxType::none;
+    bool on = true;
+    std::array<float, midi_fx_param_count> params{}; // the type's, by index
+
+    bool operator==(const SetMidiFxSlot&) const = default;
+};
+
+struct SetMidiFxChain {
+    std::array<SetMidiFxSlot, midi_fx_slot_count> slots{};
+    bool bypass = false;
+
+    bool operator==(const SetMidiFxChain&) const = default;
+};
+
+// A track's channel strip: Level, Pan, MUTE, the sends, the compressor,
+// TRACK FX and MIDI FX.
+struct SetChannel {
+    float level_db = 0.0f; // -inf to +6
+    float pan = 0.0f;      // -1 to +1
+    bool mute = false;
+    std::array<SetSend, send_count> sends{};
+    SetCompressor comp;
+    SetFxChain fx;
+    SetMidiFxChain midi_fx;
+
+    bool operator==(const SetChannel&) const = default;
+    [[nodiscard]] bool empty() const noexcept { return *this == SetChannel{}; }
+};
+
+// The returns: A (its DELAY) and B (its REVERB).
+struct SetReturns {
+    std::array<float, return_count> level_db{}; // -inf to +6
+    bool delay_on = true;
+    std::array<float, delay_param_count> delay = default_delay_params(); // by DelayParam
+    bool reverb_on = true;
+    std::array<float, reverb_param_count> reverb = default_reverb_params(); // by ReverbParam
+
+    bool operator==(const SetReturns&) const = default;
+};
+
+// MASTER: COMP, LIMIT and the fader.
+struct SetMaster {
+    SetCompressor comp;
+    bool limit_on = true;
+    bool limit_true_peak = true;
+    std::array<float, limit_param_count> limit = default_limit_params(); // by LimitParam
+    float level_db = 0.0f; // -inf to 0
+
+    bool operator==(const SetMaster&) const = default;
+};
+
 struct SetState {
     SetTransport transport;
     // Track 1 first. A track past the end is an empty track (SetTrack{}):
     // capture_set leaves trailing empty tracks out.
     std::vector<SetTrack> tracks;
+    // Track 1's channel first (issue #137). As tracks: one past the end is
+    // a default channel, and capture_set leaves trailing ones out.
+    std::vector<SetChannel> channels;
+    SetReturns returns;
+    SetMaster master;
 
-    // Missing tracks compare as empty ones.
+    // Missing tracks and channels compare as default ones.
     friend bool operator==(const SetState& x, const SetState& y) noexcept
     {
-        if (!(x.transport == y.transport)) {
-            return false;
-        }
-        const std::size_t n = x.tracks.size() > y.tracks.size() ? x.tracks.size() : y.tracks.size();
-        static const SetTrack empty_track{};
+        return x.transport == y.transport && same_list(x.tracks, y.tracks) && same_list(x.channels, y.channels) &&
+               x.returns == y.returns && x.master == y.master;
+    }
+
+private:
+    template <typename T>
+    static bool same_list(const std::vector<T>& x, const std::vector<T>& y) noexcept
+    {
+        const std::size_t n = x.size() > y.size() ? x.size() : y.size();
+        static const T empty{};
         for (std::size_t i = 0; i < n; ++i) {
-            const SetTrack& a = i < x.tracks.size() ? x.tracks[i] : empty_track;
-            const SetTrack& b = i < y.tracks.size() ? y.tracks[i] : empty_track;
-            if (!(a == b)) {
+            if (!((i < x.size() ? x[i] : empty) == (i < y.size() ? y[i] : empty))) {
                 return false;
             }
         }
@@ -144,8 +266,13 @@ struct SetState {
 // becomes the power of two at or below it). A sound without audio is
 // empty (its other fields to their defaults); a root by hand needs a
 // shaped sound.
+// A channel: an FX or MIDI FX slot of an unknown type is emptied (the
+// others keep their places); a parameter that isn't finite takes its
+// type's default (the effects clamp the rest themselves, as from the
+// setters); a dB level only NaN is refused (-inf stays).
 void clamp_set_state(SetState& state) noexcept;
 void clamp_set_track(SetTrack& track) noexcept;
+void clamp_set_channel(SetChannel& channel) noexcept;
 
 // The zone a track's set state publishes (SamplerZone: A's fields, b), and
 // the set state of a zone as given (root by hand left out: it lives in the

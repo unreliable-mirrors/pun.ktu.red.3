@@ -12,8 +12,34 @@
 //     "transport": { "tempo_bpm": 120.0, "beats_per_bar": 4, "beat_unit": 4 },
 //     "samples": [ { "name": "0001.wav", "sample_rate": 48000.0,
 //                    "channels": 2, "frames": 96000 }, ... ],
-//     "tracks": [ <track>, ... ] }      track 1 first
+//     "tracks": [ <track>, ... ],       track 1 first
+//     "channels": [ <channel>, ... ],   track 1's first (issue #137)
+//     "returns": { "level_db": [ <db>, <db> ],               A, B
+//       "delay": { "on", "time_mode", "division", "feel", "free_ms", "feedback",
+//                  "hp_hz", "lp_hz", "mix", "ping_pong", "tail_on_stop" },
+//       "reverb": { "on", "size", "decay_seconds", "pre_delay_ms", "damp",
+//                   "width", "freeze", "tail_on_stop" } },
+//     "master": { "comp": <comp>,
+//       "limit": { "on", "true_peak", "ceiling_db", "release_ms", "lookahead_ms" },
+//       "level_db": <db> } }
 // with
+//   <db> = a number, or "-inf" (all the way down)
+//   <channel> = { "level_db": <db>, "pan", "mute",
+//     "sends": [ { "amount_db": <db>, "tap": "post" | "pre" }, ... ],   A, B
+//     "comp": <comp>,
+//     "fx": { "bypass", "slots": [ <fx slot> | null, ... ] },          slot 1 first
+//     "midi_fx": { "bypass", "slots": [ <midi fx slot> | null, ... ] } }
+//   <comp> = { "on", "auto_makeup", "threshold_db", "ratio", "attack_ms",
+//              "release_ms", "makeup_db", "knee_db" }
+//   <fx slot> = { "type": "tremolo" | "distortion" | "bitcrusher" | "filter" | "test",
+//                 "on", "mix", "params": [ 8 numbers, by the type's index ] }
+//   <midi fx slot> = { "type": "arp" | "chord" | "offset" | "test",
+//                      "on", "params": [ 9 numbers, by the type's index ] }
+// An effect type is written by its name, never its enum's value. A slot of
+// a type this build doesn't know reads as empty; the other slots keep their
+// places. A missing parameter takes the type's default. Parameters are
+// base values: modulation is not in them.
+// and
 //   <track> = { "a": <sound>, "b": <sound>,
 //     "amp": { "attack_seconds", "decay_seconds", "sustain_level", "release_seconds" },
 //     "filter": { "type": "off" | "low_pass" | "high_pass" | "band_pass",
