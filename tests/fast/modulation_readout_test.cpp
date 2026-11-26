@@ -20,6 +20,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <iterator>
@@ -447,13 +448,40 @@ TEST_CASE("modulation readout: at 128 frames a snapshot comes every second block
     CHECK(engine.mod_readout().serial == 5);
 }
 
+namespace {
+
+// Issue #156: under load the other thread may not have run at all by the
+// time this one is done. Waits until `progressed` holds (returns as soon as
+// it does; false after 30 s).
+template <typename F>
+bool wait_until(F progressed)
+{
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+    while (!progressed()) {
+        if (std::chrono::steady_clock::now() > deadline) {
+            return false;
+        }
+        std::this_thread::yield();
+    }
+    return true;
+}
+
+} // namespace
+
 TEST_CASE("modulation readout: the triple buffer never hands the reader a torn snapshot", "[modulation][readout]")
 {
     ModReadoutBuffer buffer;
     constexpr std::uint64_t writes = 200000;
     std::atomic<bool> done{false};
+    std::atomic<std::uint64_t> seen{0}; // the reader's last serial
+    bool reader_kept_up = true;
     std::thread writer([&] {
         for (std::uint64_t n = 1; n <= writes; ++n) {
+            // Every 10000 writes, until the reader has read the latest:
+            // it reads while the writes go on, not only the last one.
+            if (n % 10000 == 1 && n > 1 && reader_kept_up) {
+                reader_kept_up = wait_until([&] { return seen.load(std::memory_order_acquire) == n - 1; });
+            }
             ModReadout& r = buffer.back();
             r.serial = n;
             r.sample_time = static_cast<std::int64_t>(n);
@@ -481,6 +509,7 @@ TEST_CASE("modulation readout: the triple buffer never hands the reader a torn s
         backwards = backwards || r.serial < last;
         last = r.serial;
         ++fresh;
+        seen.store(last, std::memory_order_release);
         const auto n = static_cast<float>(r.serial);
         torn = torn || r.sample_time != static_cast<std::int64_t>(r.serial) || r.count != r.serial % 64;
         for (std::size_t i = 0; i < 64; ++i) {
@@ -491,10 +520,11 @@ TEST_CASE("modulation readout: the triple buffer never hands the reader a torn s
         }
     }
     writer.join();
+    CHECK(reader_kept_up);
     CHECK_FALSE(torn);
     CHECK_FALSE(backwards);
     CHECK(last == writes);
-    CHECK(fresh > 1);
+    CHECK(fresh >= writes / 10000); // one at each of the 19 waits, and the last
 }
 
 TEST_CASE("modulation readout: snapshots stay consistent while the engine renders and the UI polls",
@@ -513,7 +543,7 @@ TEST_CASE("modulation readout: snapshots stay consistent while the engine render
         }
     }
     std::atomic<bool> stop{false};
-    std::uint64_t snapshots = 0;
+    std::atomic<std::uint64_t> snapshots{0};
     bool ok = true;
     bool backwards = false;
     std::thread ui([&] {
@@ -526,18 +556,28 @@ TEST_CASE("modulation readout: snapshots stay consistent while the engine render
             }
             backwards = backwards || r.serial < last;
             last = r.serial;
-            ++snapshots;
             ok = ok && r.count == 64 && consistent(r);
+            snapshots.fetch_add(1, std::memory_order_release);
         }
     });
+    // Every 300 blocks, until the UI has read another snapshot (it polls
+    // while the blocks render): under load it could otherwise start only
+    // after the last block.
+    bool ui_kept_up = true;
+    std::uint64_t polled = 0;
     for (int i = 0; i < 3000; ++i) {
+        if (i % 300 == 0 && i > 0 && ui_kept_up) {
+            ui_kept_up = wait_until([&] { return snapshots.load(std::memory_order_acquire) > polled; });
+            polled = snapshots.load(std::memory_order_acquire);
+        }
         (void)render(engine, i % 3 == 0 ? 77u : 256u);
     }
     stop.store(true, std::memory_order_release);
     ui.join();
+    CHECK(ui_kept_up);
     CHECK(ok);
     CHECK_FALSE(backwards);
-    CHECK(snapshots > 0);
+    CHECK(snapshots.load() >= 9); // a new one at each of the 9 waits
 }
 
 TEST_CASE("modulation readout: publishing allocates nothing and takes no lock on the audio thread",

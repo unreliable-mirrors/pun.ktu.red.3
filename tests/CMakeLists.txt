@@ -271,6 +271,7 @@ if(TARGET ui_model AND TARGET ui_controls)
         fast/visuals_ui_test.cpp
         fast/window_placement_test.cpp
         fast/window_placement_ui_test.cpp
+        support/desktop_lock.cpp
         support/pump_messages.cpp)
     target_link_libraries(tests_app_fast PRIVATE ui_model ui_controls platform engine_alloc_hook Catch2::Catch2WithMain)
     target_include_directories(tests_app_fast PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
@@ -287,6 +288,8 @@ if(TARGET ui_model AND TARGET ui_controls)
     # OS keyboard focus, which is one per desktop: run in parallel, they took
     # it from each other (the top bar's case failed under load, ADR 0106).
     # They share a lock, so they run one at a time; the rest stays parallel.
+    # Issue #156: across ctest runs (two worktrees at once) a named lock in
+    # the test executable does the same (support/desktop_lock.cpp).
     catch_discover_tests(tests_app_fast
         TEST_SPEC "[desktop]"
         TEST_PREFIX "fast."

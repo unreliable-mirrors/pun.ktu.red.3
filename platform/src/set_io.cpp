@@ -69,7 +69,7 @@ std::size_t SetIo::outstanding() const
 bool SetIo::wait_idle(std::chrono::milliseconds timeout) const
 {
     std::unique_lock lock(mutex_);
-    return changed_.wait_for(lock, timeout, [this] { return jobs_.empty() && running_ == 0; });
+    return changed_.wait_for(lock, timeout, [this] { return jobs_.empty() && running_ == 0 && waking_ == 0; });
 }
 
 void SetIo::run()
@@ -105,11 +105,17 @@ void SetIo::run()
             std::lock_guard lock(mutex_);
             done_.push_back(std::move(done));
             --running_;
+            ++waking_;
         }
         changed_.notify_all();
         if (wake_) {
-            wake_();
+            wake_(); // outside the lock: it may call take_done()
         }
+        {
+            std::lock_guard lock(mutex_);
+            --waking_;
+        }
+        changed_.notify_all();
     }
 }
 

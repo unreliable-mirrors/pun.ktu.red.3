@@ -7,6 +7,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <atomic>
+#include <chrono>
 #include <cstdint>
 #include <memory>
 #include <thread>
@@ -120,6 +121,7 @@ TEST_CASE("publishing clip versions while a clip plays doesn't glitch or allocat
     std::uint64_t unsorted = 0;
     std::uint64_t notes_played = 0;
     std::uint64_t last_version = 0;
+    std::atomic<std::uint64_t> seen{0}; // last_version, for the main thread
 
     std::thread audio([&] {
         AudioThreadGuard guard(&ViolationLog::record, &log);
@@ -135,6 +137,7 @@ TEST_CASE("publishing clip versions while a clip plays doesn't glitch or allocat
             const std::uint64_t v = clip->version();
             backwards += v < last_version ? 1 : 0;
             last_version = v;
+            seen.store(v, std::memory_order_release);
             const auto notes = clip->notes();
             const auto velocity = static_cast<std::uint8_t>(v % 127 + 1);
             torn += notes.size() != v % 8 + 1 ? 1 : 0;
@@ -164,7 +167,12 @@ TEST_CASE("publishing clip versions while a clip plays doesn't glitch or allocat
                 std::this_thread::yield();
             }
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds{20}); // let the audio thread see the last one
+        // Until the audio thread has seen the last one (issue #156: a fixed
+        // 20 ms wasn't always enough under load).
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{30};
+        while (seen.load(std::memory_order_acquire) != edits && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::yield();
+        }
         stop.store(true, std::memory_order_release);
         audio.join();
     } // housekeeping runs once more and stops

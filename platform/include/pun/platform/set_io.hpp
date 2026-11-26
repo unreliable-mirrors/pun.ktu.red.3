@@ -61,7 +61,9 @@ public:
     [[nodiscard]] std::vector<Done> take_done();
     // Jobs asked for and not yet taken back with take_done().
     [[nodiscard]] std::size_t outstanding() const;
-    // Tests: waits until every job asked for has finished (not taken).
+    // Tests: waits until every job asked for has finished (not taken) and
+    // its `wake` has returned (issue #156: a test that counted the wakes
+    // right after it could miss the last one).
     bool wait_idle(std::chrono::milliseconds timeout) const;
 
 private:
@@ -81,6 +83,7 @@ private:
     std::vector<Done> done_;
     std::uint64_t next_ticket_ = 1;
     std::size_t running_ = 0;
+    std::size_t waking_ = 0; // finished jobs whose wake hasn't returned yet
     bool stopping_ = false;
     std::thread thread_;
 };

@@ -85,7 +85,8 @@ struct Rig {
                                                temp.dir / "settings" / "recent-sets.txt");
     }
 
-    // Frames until `done` (the set thread and an open's wait), 10 ms apart.
+    // Frames until `done` (the set thread and an open's wait), 10 ms apart;
+    // after each, the set thread's jobs are waited for.
     template <typename F>
     bool frames_until(F done, int max_frames = 400)
     {
@@ -96,7 +97,11 @@ struct Rig {
             if (done()) {
                 return true;
             }
-            (void)session->io().wait_idle(std::chrono::milliseconds(20));
+            // The set thread's jobs finish before the next frame (issue #156:
+            // a 20 ms wait per frame ran out of frames under load).
+            if (!session->io().wait_idle(std::chrono::seconds(30))) {
+                return false;
+            }
         }
         return false;
     }

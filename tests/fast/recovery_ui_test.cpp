@@ -123,7 +123,11 @@ struct Rig {
             if (done()) {
                 return true;
             }
-            (void)session->io().wait_idle(std::chrono::milliseconds(20));
+            // The set thread's jobs finish before the next frame (issue #156:
+            // a 20 ms wait per frame ran out of frames under load).
+            if (!session->io().wait_idle(std::chrono::seconds(30))) {
+                return false;
+            }
         }
         return false;
     }

@@ -58,10 +58,12 @@ std::vector<SceneId> order_of(const SceneSet& set)
     return ids;
 }
 
-void render(Engine& engine, std::vector<float>& out, std::size_t blocks)
+template <typename BeforeBlock>
+void render(Engine& engine, std::vector<float>& out, std::size_t blocks, BeforeBlock&& before_block)
 {
     std::vector<float> right(block);
     for (std::size_t b = 0; b < blocks; ++b) {
+        before_block(b);
         const std::size_t at = out.size();
         out.resize(at + block);
         float* outputs[2] = {out.data() + at, right.data()};
@@ -179,6 +181,7 @@ TEST_CASE("scene store: old versions are freed by housekeeping; a reader never s
     std::uint64_t backwards = 0;
     std::uint64_t reads = 0;
     std::uint64_t last_version = 0;
+    std::atomic<std::uint64_t> seen{0}; // last_version, for the main thread
 
     std::thread audio([&] {
         AudioThreadGuard guard(&ViolationLog::record, &log);
@@ -192,6 +195,7 @@ TEST_CASE("scene store: old versions are freed by housekeeping; a reader never s
             const std::uint64_t v = s->version();
             backwards += v < last_version ? 1 : 0;
             last_version = v;
+            seen.store(v, std::memory_order_release);
             // Every slot of version v holds v; the length is v % 99 + 1.
             for (std::size_t t = 0; t < s->slot_count(); ++t) {
                 torn += s->slot(t) != (v == 1 ? no_clip : static_cast<ClipId>(v)) ? 1 : 0;
@@ -216,7 +220,12 @@ TEST_CASE("scene store: old versions are freed by housekeeping; a reader never s
                 std::this_thread::yield();
             }
         }
-        std::this_thread::sleep_for(std::chrono::milliseconds{20});
+        // Until the audio thread has seen the last one (issue #156: a fixed
+        // 20 ms wasn't always enough under load).
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds{30};
+        while (seen.load(std::memory_order_acquire) != edits && std::chrono::steady_clock::now() < deadline) {
+            std::this_thread::yield();
+        }
         stop.store(true, std::memory_order_release);
         audio.join();
     }
@@ -464,6 +473,7 @@ TEST_CASE("scene: publishing scenes while clips play doesn't change a sample or 
         REQUIRE(engine.push_command(Command::make_transport(TransportAction::start)));
         REQUIRE(engine.push_command(Command::make_play_clip(0, id)));
         std::atomic<bool> stop{false};
+        std::atomic<std::uint32_t> rounds{0}; // the editor's finished rounds
         std::thread editor;
         if (k == 1) {
             editor = std::thread([&] {
@@ -483,15 +493,39 @@ TEST_CASE("scene: publishing scenes while clips play doesn't change a sample or 
                         (void)engine.delete_scene(engine.scene_store().order().back());
                     }
                     ++n;
+                    rounds.store(n, std::memory_order_release);
                 }
             });
         }
-        render(engine, outs[k], static_cast<std::size_t>(2.0 * rate / block));
+        // Issue #156: under load the editor thread could start only after
+        // the whole render (no scene ever published during it). Every 32
+        // blocks the render waits until the editor has finished another
+        // round since the last wait (as soon as it has; it keeps editing
+        // while the blocks render), so edits land throughout.
+        std::uint32_t seen = 0;
+        bool editor_kept_up = true;
+        const auto wait_for_editor = [&](std::size_t b) {
+            if (k != 1 || b % 32 != 0 || !editor_kept_up) {
+                return;
+            }
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+            while (rounds.load(std::memory_order_acquire) == seen) {
+                if (std::chrono::steady_clock::now() > deadline) {
+                    editor_kept_up = false;
+                    return;
+                }
+                std::this_thread::yield();
+            }
+            seen = rounds.load(std::memory_order_acquire);
+        };
+        render(engine, outs[k], static_cast<std::size_t>(2.0 * rate / block), wait_for_editor);
         stop.store(true, std::memory_order_release);
         if (editor.joinable()) {
             editor.join();
         }
         if (k == 1) {
+            CHECK(editor_kept_up);
+            CHECK(rounds.load() >= 24); // a round before each of the 24 waits
             CHECK(engine.scene_store().size() > 0);
         }
     }
