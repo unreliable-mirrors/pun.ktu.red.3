@@ -52,6 +52,9 @@
 // into constant reduction. Every other row runs with both OFF. Gated.
 // Oscillator rows (issue #168; "osc"): cache with every voice a SAW
 // oscillator (ADR 0191) instead of the sample: no resampler, no cache. Gated.
+// FM rows (issue #170; "fm"): cache with FM on every voice (ADR 0192: RATIO
+// 2, AMOUNT 2, FEEDBACK 0.3, the default FM envelope): the operator per voice
+// and the moved reads. Gated.
 // Clips rows (issue #32; "clips"): the t16-c engine with every track looping a
 // 1-bar clip of 1/16 two-note chords of its two cached keys at 150 BPM, from
 // the transport's start on the run's first frame: at every 1/16 the 16
@@ -77,7 +80,7 @@
 // Quick mode (issue #67): the environment variable PUN_BENCH_ROWS, a comma
 // list of row families (Row::family(): root, cache, live, c+4 ... c+24,
 // ab-r, ab-c, flt-r, flt-c, t16-r, t16-c, t16-fx, mod16, t16-dist, t16-dist50,
-// t16-comp, t16-send, ret-delay, ret-reverb, master, osc, blocks, rates, churn, clips, swaps; "smoke" for none), runs only those
+// t16-comp, t16-send, ret-delay, ret-reverb, master, osc, fm, blocks, rates, churn, clips, swaps; "smoke" for none), runs only those
 // rows, every layout and resampler, plus a fixed smoke set (in_smoke_set),
 // with the same plan and gate. Unset: every row. An unknown name fails.
 //
@@ -211,6 +214,7 @@ struct Row {
     bool master = false;      // issue #51: the master COMP (reducing, AUTO makeup) driving the LIMIT (TP); else both OFF
     bool mod = false;         // issue #119: t16-fx with 16 LFOs x 16 targets over the 16 tracks ("mod16")
     bool osc = false;         // issue #168: every voice a SAW oscillator, no sample ("osc")
+    bool fm = false;          // issue #170: cache with FM on every voice ("fm")
     std::uint32_t block = 128;
     double rate = 48000.0;
 
@@ -223,6 +227,9 @@ struct Row {
     }
     [[nodiscard]] std::string keys_label() const
     {
+        if (fm) {
+            return "fm";
+        }
         if (osc) {
             return "osc";
         }
@@ -421,6 +428,11 @@ std::unique_ptr<ProjectSnapshot> snapshot_for(const Row& row, const Samples& sam
     }
     if (row.osc) { // issue #168: a SAW instead of the sample (ignored), no cache
         s->zone.osc.wave = pun::engine::OscWave::saw;
+    }
+    if (row.fm) { // issue #170: FM on every voice, the default FM envelope (S 0.3)
+        s->zone.fm.ratio = 2.0;
+        s->zone.fm.amount = 2.0;
+        s->zone.fm.feedback = 0.3;
     }
     if (row.filter) {
         s->zone.filter.type = pun::engine::FilterType::low_pass;
@@ -985,6 +997,9 @@ std::vector<Row> benchmark_rows()
             // ignored). Gated.
             add(Kind::sustained, Keys::cached, 64, 128, 48000.0);
             rows.back().osc = true;
+            // FM (issue #170): cache with FM on every voice, every layout. Gated.
+            add(Kind::sustained, Keys::cached, 64, 128, 48000.0);
+            rows.back().fm = true;
             // MASTER (issue #51): cache with the master COMP and LIMIT ON, reducing. Gated.
             add(Kind::sustained, Keys::cached, 64, 128, 48000.0);
             rows.back().master = true;
@@ -1102,7 +1117,7 @@ Fit fit_curve(const std::vector<Result>& results, bool stereo, const char* resam
     double n = 0, sx = 0, sy = 0, sxx = 0, sxy = 0;
     for (const Result& r : results) {
         if (r.row.kind != Kind::sustained || r.row.stereo != stereo || r.row.block != 128 || r.row.rate != 48000.0 ||
-            r.row.keys != keys || r.row.live != 0 || r.row.ab || r.row.filter || r.row.tracks != 1 || r.row.fx || r.row.dist || r.row.comp || r.row.send || r.row.osc || std::string(r.row.resampler.name) != resampler) {
+            r.row.keys != keys || r.row.live != 0 || r.row.ab || r.row.filter || r.row.tracks != 1 || r.row.fx || r.row.dist || r.row.comp || r.row.send || r.row.osc || r.row.fm || std::string(r.row.resampler.name) != resampler) {
             continue;
         }
         const double x = r.row.voices;
@@ -1245,6 +1260,8 @@ TEST_CASE("render benchmark: CPU per voice and worst-case block time", "[benchma
                 "pitch cache (issue #29)\n");
     std::printf("keys:     osc = cache with every voice a SAW oscillator instead of the sample (no cache, no "
                 "resampler; issue #168)\n");
+    std::printf("keys:     fm = cache with FM on every voice: RATIO 2, AMOUNT 2, FEEDBACK 0.3, the default FM "
+                "envelope (issue #170)\n");
     std::printf("keys:     t16-fx = t16-c with 4 pass-through effects on every track's TRACK FX chain (issue #42)\n");
     std::printf("keys:     mod16 = t16-fx with 16 FREE LFOs, each on 16 BI targets, one per track (cutoff, Level, a "
                 "pass-through's Gain or Mix; M16 on track 16: the REVERB Size): 256 assignments (issue #119); gated, "

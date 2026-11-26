@@ -100,6 +100,7 @@ pun_add_test_suite(tests_fast fast
     fast/filter_test.cpp
     fast/filter_envelope_test.cpp
     fast/oscillator_test.cpp
+    fast/fm_test.cpp
     fast/instruments_test.cpp
     fast/track_channels_test.cpp
     fast/track_fx_test.cpp

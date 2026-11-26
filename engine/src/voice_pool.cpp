@@ -29,6 +29,7 @@ VoicePool::VoicePool(std::size_t voices, std::size_t fade_slots, std::size_t liv
     filters_ = std::make_unique<VoiceFilter[]>(slots_);
     filter_stereo_ = std::make_unique<bool[]>(slots_);
     filter_envs_ = std::make_unique<FilterEnvelope[]>(slots_);
+    fm_ = std::make_unique<FmVoice[]>(slots_);
     for (std::vector<float>& f : fade_in_) {
         f.assign(declick_frames_, 0.0f);
     }
@@ -86,6 +87,8 @@ void VoicePool::reset_zone(Zone& z) noexcept
     z.rewind_per_frame = 0.0;
     z.osc_semitones[0] = z.osc_semitones[1] = 0.0;
     z.base_osc[0] = z.base_osc[1] = 0.0;
+    z.fm_settings = FmSettings{};
+    z.fm_targets = fm_targets(z.fm_settings, sample_rate_);
 }
 
 void VoicePool::prepare(double sample_rate)
@@ -116,6 +119,7 @@ void VoicePool::prepare(double sample_rate)
     inv_turn_ = 1.0 / static_cast<double>(turn_frames_);
     // The balance glide (issue #17): a one-pole with a 5 ms time constant.
     mix_coeff_ = static_cast<float>(1.0 - std::exp(-1.0 / (0.005 * sample_rate)));
+    fm_coeff_ = 1.0 - std::exp(-1.0 / (0.005 * sample_rate)); // issue #170: the same glide
     steals_ = 0;
     fade_cuts_ = 0;
     tape_ends_ = 0;
@@ -131,6 +135,7 @@ void VoicePool::reset() noexcept
         filters_[i].reset();
         filter_stereo_[i] = false;
         filter_envs_[i] = FilterEnvelope{};
+        fm_[i] = FmVoice{};
     }
     // The stack pops from the back: shifter 0 is used first.
     free_count_ = live_shifters_;
@@ -298,6 +303,7 @@ KeySource VoicePool::note_on(std::size_t zi, const SamplerZone& zone, bool may_p
             filters_[fade] = filters_[slot];
             filter_stereo_[fade] = filter_stereo_[slot];
             filter_envs_[fade] = filter_envs_[slot];
+            fm_[fade] = fm_[slot]; // and its FM (issue #170)
         }
         for (Voice* layers : {slots_array_.get(), b_array_.get()}) {
             Voice& victim = layers[slot];
@@ -328,6 +334,7 @@ KeySource VoicePool::note_on(std::size_t zi, const SamplerZone& zone, bool may_p
     set_envelope(zi, zone);
     set_filter(zi, zone);
     set_osc(zi, zone);
+    set_fm(zi, zone);
     // RESUME: where each layer's path is at the key's tape time. The path
     // goes on from there whether the layer sounds or not.
     KeyPath* paths[2] = {nullptr, nullptr};
@@ -370,6 +377,7 @@ KeySource VoicePool::note_on(std::size_t zi, const SamplerZone& zone, bool may_p
     // silence at the zone's settings.
     start_filter_envelope(slot, z.filter_targets, std::clamp(velocity, 0.0f, 1.0f));
     filters_[slot].start(z.filter_targets, filter_level(slot));
+    start_fm(slot, z.fm_targets, std::clamp(velocity, 0.0f, 1.0f)); // its FM (issue #170)
     // An oscillator is mono (issue #168).
     filter_stereo_[slot] = (sounds(a.source) && a.sample != nullptr && a.sample->channel_count() == 2) ||
                            (sounds(b.source) && b.sample != nullptr && b.sample->channel_count() == 2);
@@ -406,6 +414,8 @@ bool VoicePool::start_layer(Voice& v, const Pick& p, const SamplerZone& zone, st
         // engine time 0 is now (frequency x time).
         const double phase = p.free ? std::fmod(v.osc_step * static_cast<double>(now), 1.0) : 0.0;
         v.osc.start(v.wave, phase, osc_seed(zi, layer, key, now), v.osc_step);
+        v.fm_scale = 1.0 / (2.0 * std::numbers::pi); // FM (issue #170): radians to cycles
+        v.fm_last = 0.0f;
         v.start_time = now;
         v.tape_end = tape;
         v.tape_fade = tape < 0 ? 0u : static_cast<std::uint32_t>(std::min<std::int64_t>(tape, declick_frames_));
@@ -454,6 +464,11 @@ bool VoicePool::start_layer(Voice& v, const Pick& p, const SamplerZone& zone, st
     v.note = key; // the key (note_off, tape); the layer plays p.note
     v.resampler = zone.resampler;
     v.linear.reset();
+    // FM (issue #170): one period of the note / 2 pi, in frames of what the
+    // voice reads (the sample or copy; a live voice: its shifter's output).
+    v.fm_scale = (p.source == KeySource::live ? sample_rate_ : sample->sample_rate()) /
+                 (osc_frequency(static_cast<double>(p.note)) * 2.0 * std::numbers::pi);
+    v.fm_last = 0.0f;
     // RESUME: the voice records the key's path from its tape time; a start
     // part-way in fades in (a live one when its sound begins).
     v.path = path;
@@ -637,8 +652,9 @@ void VoicePool::note_off(std::size_t zi, std::uint8_t note, std::int64_t now) no
                 }
             }
         }
-        if (released) { // the note's filter envelope too (ADR 0174)
+        if (released) { // the note's filter envelope too (ADR 0174), and its FM's (issue #170)
             filter_envelope(i).release();
+            fm_envelope(i).release();
         }
         if (slot_idle(i)) {
             --active_;
@@ -680,6 +696,7 @@ void VoicePool::release_zones(std::size_t only, std::int64_t now, std::uint32_t 
         }
         if (all || slots_array_[i].zone == only) { // the note's filter envelope too (ADR 0174)
             filter_envelope(i).release_within(max_release_frames);
+            fm_envelope(i).release_within(max_release_frames); // issue #170
         }
         for (Voice* layers : {slots_array_.get(), b_array_.get()}) {
             Voice& v = layers[i];
@@ -713,6 +730,7 @@ void VoicePool::cut_all() noexcept
         }
         filters_[s].reset();
         filter_envs_[s] = FilterEnvelope{};
+        fm_[s] = FmVoice{};
     }
     active_ = 0;
 }
@@ -737,6 +755,16 @@ void VoicePool::set_filter(std::size_t zi, const FilterSettings& filter) noexcep
     z.filter_targets = VoiceFilter::targets(filter, sample_rate_); // the slots glide to it from their next chunk
 }
 
+void VoicePool::set_fm(std::size_t zi, const FmSettings& fm) noexcept
+{
+    Zone& z = zones_[zi];
+    if (fm == z.fm_settings) {
+        return;
+    }
+    z.fm_settings = fm;
+    z.fm_targets = fm_targets(fm, sample_rate_); // the slots follow from their next render
+}
+
 void VoicePool::set_modulation(std::size_t zi, const ZoneModFrame* frames, std::uint32_t count,
                                std::int64_t block_start, std::uint32_t sub_block, bool b_offset) noexcept
 {
@@ -755,6 +783,7 @@ void VoicePool::set_modulation(std::size_t zi, const ZoneModFrame* frames, std::
             z.filter_targets = VoiceFilter::targets(z.filter_settings, sample_rate_);
             z.osc_semitones[0] = z.base_osc[0];
             z.osc_semitones[1] = z.base_osc[1];
+            z.fm_targets = fm_targets(z.fm_settings, sample_rate_);
         }
         return;
     }
@@ -777,6 +806,7 @@ std::uint32_t VoicePool::apply_modulation(Zone& z, std::int64_t at, bool filter_
     z.filter_targets = f.filter;
     z.osc_semitones[0] = f.osc_semitones[0];
     z.osc_semitones[1] = f.osc_semitones[1];
+    z.fm_targets = f.fm;
     auto n = static_cast<std::uint32_t>(sub - rel % sub);
     // Issue #119: the sub-blocks after it that change nothing this voice
     // hears render with it, as one stretch.
@@ -785,7 +815,8 @@ std::uint32_t VoicePool::apply_modulation(Zone& z, std::int64_t at, bool filter_
         const ZoneModFrame& next = z.mod[k + 1];
         if (!(next.envelope == f.envelope) || next.balance.a != f.balance.a || next.balance.b != f.balance.b ||
             (filter_heard && !(next.filter == f.filter)) ||
-            next.osc_semitones[0] != f.osc_semitones[0] || next.osc_semitones[1] != f.osc_semitones[1]) {
+            next.osc_semitones[0] != f.osc_semitones[0] || next.osc_semitones[1] != f.osc_semitones[1] ||
+            !(next.fm == f.fm)) {
             break;
         }
         n += z.mod_sub_block;
@@ -811,6 +842,9 @@ void VoicePool::restart_fresh(std::size_t s, const Zone& z) noexcept
         start_filter_envelope(s, z.filter_targets, filter_envs_[s].velocity);
     }
     filters_[s].start(z.filter_targets, filter_level(s));
+    if (fm_[s].envelope.stage() != AmpEnvelope::Stage::release) { // issue #170: as the filter envelope
+        start_fm(s, z.fm_targets, fm_[s].velocity);
+    }
 }
 
 void VoicePool::set_direction(std::size_t zi, PlayDirection direction) noexcept
@@ -1070,6 +1104,7 @@ VoiceInfo VoicePool::info(std::size_t slot) const noexcept
     VoiceInfo i = layer_info(a.envelope.idle() && !b.envelope.idle() ? b : a);
     i.filter_cutoff_hz = filters_[slot].active() && !slot_idle(slot) ? filters_[slot].cutoff_hz() : 0.0;
     i.filter_envelope_level = slot_idle(slot) ? 0.0f : filter_envelope_now(slot);
+    fm_info(slot, i);
     return i;
 }
 
@@ -1081,7 +1116,89 @@ VoiceInfo VoicePool::info(std::size_t slot, SoundSlot layer) const noexcept
     VoiceInfo i = layer_info(layer == SoundSlot::a ? slots_array_[slot] : b_array_[slot]);
     i.filter_cutoff_hz = filters_[slot].active() && !slot_idle(slot) ? filters_[slot].cutoff_hz() : 0.0;
     i.filter_envelope_level = slot_idle(slot) ? 0.0f : filter_envelope_now(slot);
+    fm_info(slot, i);
     return i;
+}
+
+void VoicePool::fm_info(std::size_t slot, VoiceInfo& i) const noexcept
+{
+    if (slot_idle(slot)) {
+        return;
+    }
+    const FmVoice& f = fm_[slot];
+    AmpEnvelope e = f.envelope; // caught up on a copy
+    e.skip(f.behind);
+    i.fm_envelope_level = e.level();
+    i.fm_index = f.amount * static_cast<double>(e.level()) * static_cast<double>(f.scale);
+}
+
+void VoicePool::fm_run(std::size_t s, const Zone& z, std::uint32_t frames) noexcept
+{
+    FmVoice& f = fm_[s];
+    AmpEnvelope& envelope = fm_envelope(s); // caught up
+    // The note's frequency: the key, plus A's OCT and cents when A is an
+    // oscillator (read per render, as the oscillator's).
+    const Voice& a = slots_array_[s];
+    const double note = static_cast<double>(a.note) + (a.source == KeySource::osc ? z.osc_semitones[0] : 0.0);
+    const double step = std::min(z.fm_targets.ratio * osc_frequency(note) / sample_rate_, fm_max_step);
+    f.step = step;
+    const double amount = z.fm_targets.amount;
+    const double feedback = z.fm_targets.feedback;
+    const double c = fm_coeff_;
+    const double scale = static_cast<double>(f.scale);
+    double phase = f.phase;
+    double y1 = f.y1;
+    double y2 = f.y2;
+    double y3 = f.y3;
+    double index = f.amount;
+    double fb = f.feedback;
+    if (fb == 0.0 && feedback == 0.0 && index == amount) {
+        // No feedback, AMOUNT settled: the frames don't wait on each other.
+        for (std::uint32_t i = 0; i < frames; ++i) {
+            const double env = envelope.idle() ? 0.0 : static_cast<double>(envelope.next());
+            const double y = fm_sine(phase);
+            phase += step;
+            phase -= phase >= 1.0 ? 1.0 : 0.0;
+            fm_buf_[i] = static_cast<float>(index * env * scale * y);
+            y3 = y2;
+            y2 = y1;
+            y1 = y;
+        }
+        frames = 0; // done
+    }
+    for (std::uint32_t i = 0; i < frames; ++i) {
+        if (index != amount) { // glides to AMOUNT, landing on it within 1e-6
+            index += (amount - index) * c;
+            if (std::fabs(amount - index) < 1e-6) {
+                index = amount;
+            }
+        }
+        if (fb != feedback) {
+            fb += (feedback - fb) * c;
+            if (std::fabs(feedback - fb) < 1e-6) {
+                fb = feedback;
+            }
+        }
+        const double env = envelope.idle() ? 0.0 : static_cast<double>(envelope.next());
+        // FEEDBACK from the outputs two and three frames back (not one and
+        // two): two chains that don't wait on each other, twice as fast.
+        const double y = fm_sine(phase + fb * 0.5 * (y2 + y3) * (0.5 / std::numbers::pi));
+        y3 = y2;
+        y2 = y1;
+        y1 = y;
+        phase += step;
+        phase -= phase >= 1.0 ? 1.0 : 0.0;
+        fm_buf_[i] = static_cast<float>(index * env * scale * y);
+    }
+    f.phase = phase;
+    f.y1 = y1;
+    f.y2 = y2;
+    f.y3 = y3;
+    f.amount = index;
+    f.feedback = fb;
+    fm_base_[0] = slots_array_[s].frames_played;
+    fm_base_[1] = b_array_[s].frames_played;
+    fm_mod_ = fm_buf_;
 }
 
 namespace {
@@ -1118,9 +1235,25 @@ template <Resampler R>
     return rate >= 0.0 ? position >= loop.end : position < loop.start;
 }
 
+// FM (issue #170): where a read at `p` moved by `off` frames reads: folded
+// into `fold` (a FWD / REV loop) when p is inside it, and held within the
+// sound's playable positions [-1, end].
+[[nodiscard]] inline double fm_read_at(double p, double off, double end, const LoopPoints* fold) noexcept
+{
+    double q = p + off;
+    if (fold != nullptr && p >= fold->start && p < fold->end && (q < fold->start || q >= fold->end)) {
+        const double length = fold->end - fold->start;
+        if (length > 0.0) {
+            const double u = q - fold->start;
+            q = fold->start + (u - length * std::floor(u / length));
+        }
+    }
+    return q < -1.0 ? -1.0 : q > end ? end : q;
+}
+
 } // namespace
 
-template <Resampler R, bool Stereo, bool Looped>
+template <Resampler R, bool Stereo, bool Looped, bool Fm>
 VoicePool::Rendered VoicePool::render_voice(Voice& v, R& resampler, float* left, float* right,
                                             std::uint32_t frames) noexcept
 {
@@ -1154,10 +1287,10 @@ VoicePool::Rendered VoicePool::render_voice(Voice& v, R& resampler, float* left,
         }
         const bool turning = v.turn_left > 0;
         const Rendered r =
-            turning ? render_plain<R, Stereo, true, Looped>(v, resampler, left + done, right + done,
-                                                             std::min(frames - done, v.turn_left))
-                    : render_plain<R, Stereo, false, Looped>(v, resampler, left + done, right + done,
-                                                              waiting ? 1u : frames - done);
+            turning ? render_plain<R, Stereo, true, Looped, Fm>(v, resampler, left + done, right + done,
+                                                                 std::min(frames - done, v.turn_left))
+                    : render_plain<R, Stereo, false, Looped, Fm>(v, resampler, left + done, right + done,
+                                                                  waiting ? 1u : frames - done);
         if (r.ended) {
             return {done + r.frames, true};
         }
@@ -1173,7 +1306,7 @@ VoicePool::Rendered VoicePool::render_voice(Voice& v, R& resampler, float* left,
     return {frames, false};
 }
 
-template <Resampler R, bool Stereo, bool Turning, bool Looped>
+template <Resampler R, bool Stereo, bool Turning, bool Looped, bool Fm>
 VoicePool::Rendered VoicePool::render_plain(Voice& v, R& resampler, float* left, float* right,
                                             std::uint32_t frames) noexcept
 {
@@ -1196,6 +1329,15 @@ VoicePool::Rendered VoicePool::render_plain(Voice& v, R& resampler, float* left,
     [[maybe_unused]] const Seam seam = Looped && !pp ? seam_of(loop) : Seam{};
     [[maybe_unused]] const bool old_looped = Turning && Looped && v.turn_looped;
     [[maybe_unused]] const Seam old_seam = old_looped ? seam_of(loop) : Seam{};
+    // FM (issue #170): the reads move by the slot's operator output, in
+    // frames of the sample (fm_scale), from this voice's place in fm_mod_.
+    [[maybe_unused]] const float* fm = nullptr;
+    [[maybe_unused]] const double fm_scale = v.fm_scale;
+    [[maybe_unused]] const LoopPoints* fm_fold = Looped && !pp ? &loop : nullptr;
+    [[maybe_unused]] const LoopPoints* fm_old_fold = old_looped ? &loop : nullptr;
+    if constexpr (Fm) {
+        fm = fm_mod_ + (v.frames_played - fm_base_[v.layer]);
+    }
 
     bool ended = false;
     std::uint32_t i = 0;
@@ -1209,6 +1351,12 @@ VoicePool::Rendered VoicePool::render_plain(Voice& v, R& resampler, float* left,
         if (v.envelope.idle()) { // the release or fade landed on 0: this frame is silent
             ended = true;
             break;
+        }
+        double rp = position; // where the main read reads (FM moves it)
+        [[maybe_unused]] double fm_off = 0.0;
+        if constexpr (Fm) {
+            fm_off = static_cast<double>(fm[i]) * fm_scale;
+            rp = fm_read_at(position, fm_off, end, fm_fold);
         }
         // Short fade as the sample runs out, so a sample that does not end
         // at zero doesn't click. `remaining`: output frames left. A looped
@@ -1245,29 +1393,33 @@ VoicePool::Rendered VoicePool::render_plain(Voice& v, R& resampler, float* left,
             float r = 0.0f;
             if (main_in) {
                 if constexpr (Looped) {
-                    const float w = seam.weight(position);
-                    l += read_seam(resampler, c0, position, rate, seam, w) * main_gain;
+                    const float w = seam.weight(rp);
+                    l += read_seam(resampler, c0, rp, rate, seam, w) * main_gain;
                     if constexpr (Stereo) {
-                        r += read_seam(resampler, c1, position, rate, seam, w) * main_gain;
+                        r += read_seam(resampler, c1, rp, rate, seam, w) * main_gain;
                     }
                 } else {
-                    l += resampler.read(c0, position, rate) * main_gain;
+                    l += resampler.read(c0, rp, rate) * main_gain;
                     if constexpr (Stereo) {
-                        r += resampler.read(c1, position, rate) * main_gain;
+                        r += resampler.read(c1, rp, rate) * main_gain;
                     }
                 }
             }
             if (turn_in) {
+                double tq = tp; // the old read, moved by FM too
+                if constexpr (Fm) {
+                    tq = fm_read_at(tp, fm_off, end, fm_old_fold);
+                }
                 if constexpr (Looped) {
-                    const float w = old_seam.weight(tp);
-                    l += read_seam(resampler, c0, tp, v.turn_rate, old_seam, w) * old_gain;
+                    const float w = old_seam.weight(tq);
+                    l += read_seam(resampler, c0, tq, v.turn_rate, old_seam, w) * old_gain;
                     if constexpr (Stereo) {
-                        r += read_seam(resampler, c1, tp, v.turn_rate, old_seam, w) * old_gain;
+                        r += read_seam(resampler, c1, tq, v.turn_rate, old_seam, w) * old_gain;
                     }
                 } else {
-                    l += resampler.read(c0, tp, v.turn_rate) * old_gain;
+                    l += resampler.read(c0, tq, v.turn_rate) * old_gain;
                     if constexpr (Stereo) {
-                        r += resampler.read(c1, tp, v.turn_rate) * old_gain;
+                        r += resampler.read(c1, tq, v.turn_rate) * old_gain;
                     }
                 }
             }
@@ -1297,11 +1449,11 @@ VoicePool::Rendered VoicePool::render_plain(Voice& v, R& resampler, float* left,
                 gain *= static_cast<float>(remaining * inv_declick_);
             }
             if constexpr (Looped) {
-                const float w = seam.weight(position);
-                const float l = read_seam(resampler, c0, position, rate, seam, w);
+                const float w = seam.weight(rp);
+                const float l = read_seam(resampler, c0, rp, rate, seam, w);
                 if constexpr (Stereo) {
                     left[i] += l * gain;
-                    right[i] += read_seam(resampler, c1, position, rate, seam, w) * gain;
+                    right[i] += read_seam(resampler, c1, rp, rate, seam, w) * gain;
                 } else {
                     const float s = l * gain;
                     left[i] += s;
@@ -1309,10 +1461,10 @@ VoicePool::Rendered VoicePool::render_plain(Voice& v, R& resampler, float* left,
                 }
                 position = pp ? position + rate : wrap(position, rate, loop);
             } else {
-                const float l = resampler.read(c0, position, rate);
+                const float l = resampler.read(c0, rp, rate);
                 if constexpr (Stereo) {
                     left[i] += l * gain;
-                    right[i] += resampler.read(c1, position, rate) * gain;
+                    right[i] += resampler.read(c1, rp, rate) * gain;
                 } else {
                     const float s = l * gain;
                     left[i] += s;
@@ -1456,7 +1608,7 @@ void VoicePool::start_shifter(Voice& v, double start, bool resumed) noexcept
     }
     const float* in[2] = {feed_[0].data(), feed_[1].data()};
     shifter.start(v.shift, in);
-    v.shifter->read = shifter_chunk;
+    v.shifter->made = 0; // nothing made yet: output frame 0 is made when it is first heard
     // The shifted sound begins output_latency() frames after the note on and
     // lasts as long as the sample does: count the duration from there.
     const double latency = static_cast<double>(shifter.output_latency());
@@ -1464,19 +1616,58 @@ void VoicePool::start_shifter(Voice& v, double start, bool resumed) noexcept
 }
 
 template <Resampler R, bool Stereo>
+void VoicePool::make_shifted(Voice& v, R& resampler, double& position, double& rate) noexcept
+{
+    ShifterState& state = *v.shifter;
+    PitchShifter& shifter = Stereo ? state.stereo : state.mono;
+    // The output frame (frames_played) the chunk starts at: the frame being
+    // heard, or ahead of it while FM reads around it (issue #170).
+    const std::int64_t at = state.made;
+    // The input turns, takes a moved loop, or comes back into it, at a chunk
+    // boundary (issues #16, #22).
+    v.position = position; // a full queue applies its oldest entry to these
+    v.rate = rate;
+    adopt_loop(v, v.feed_position, v.feed_rate, at);
+    if (v.path != nullptr && path_mode_of(v) != v.path_mode) {
+        record(v, at); // RESUME: into or out of P-P
+    }
+    if (wants_turn(v)) {
+        turn(v, at);
+    } else {
+        loop_step(v, at);
+    }
+    feed_any<R, Stereo>(v, resampler, shifter_chunk, at);
+    position = v.position;
+    rate = v.rate;
+    const auto k = static_cast<std::uint32_t>(at) & ShifterState::ring_mask;
+    const float* in[2] = {feed_[0].data(), feed_[1].data()};
+    float* out[2] = {state.out[0] + k, state.out[1] + k};
+    shifter.process(in, out, shifter_chunk);
+    if (k < ShifterState::mirror) { // the ring's first frames again after its end
+        for (std::uint32_t c = 0; c < (Stereo ? 2u : 1u); ++c) {
+            std::copy_n(state.out[c] + k, shifter_chunk, state.out[c] + ShifterState::ring + k);
+        }
+    }
+    state.made = at + shifter_chunk;
+}
+
+template <Resampler R, bool Stereo, bool Fm>
 std::uint32_t VoicePool::render_shifted(Voice& v, R& resampler, float* left, float* right,
                                         std::uint32_t frames) noexcept
 {
     ShifterState& state = *v.shifter;
-    PitchShifter& shifter = Stereo ? state.stereo : state.mono;
     const double end = static_cast<double>(v.sample->frames());
     const double declick = static_cast<double>(declick_frames_);
     double rate = v.rate;
     double position = v.position;
-    const float* in[2] = {feed_[0].data(), feed_[1].data()};
-    float* out[2] = {state.out[0], state.out[1]};
     // Before its sound begins a live voice's position is outside the sample.
     const auto sounding_from = static_cast<std::int64_t>(shifter_latency_);
+    // FM (issue #170): the output is read around the frame heard, by the
+    // slot's operator output in output frames (fm_scale).
+    [[maybe_unused]] const float* fm = nullptr;
+    if constexpr (Fm) {
+        fm = fm_mod_ + (v.frames_played - fm_base_[v.layer]);
+    }
 
     std::uint32_t ended = still_sounding;
     std::uint32_t i = 0;
@@ -1487,25 +1678,15 @@ std::uint32_t VoicePool::render_shifted(Voice& v, R& resampler, float* left, flo
             break;
         }
         const std::int64_t played = v.frames_played + static_cast<std::int64_t>(i);
-        if (state.read == shifter_chunk) {
-            // The input turns, takes a moved loop, or comes back into it, at
-            // a chunk boundary (issues #16, #22).
-            v.position = position; // a full queue applies its oldest entry to these
-            v.rate = rate;
-            adopt_loop(v, v.feed_position, v.feed_rate, played);
-            if (v.path != nullptr && path_mode_of(v) != v.path_mode) {
-                record(v, played); // RESUME: into or out of P-P
+        while (state.made <= played) {
+            make_shifted<R, Stereo>(v, resampler, position, rate);
+        }
+        if constexpr (Fm) { // gains a chunk on what is heard per chunk, up to fm_lookahead ahead
+            if ((played & (shifter_chunk - 1)) == 0) {
+                for (int extra = 0; extra < 2 && state.made < played + fm_lookahead; ++extra) {
+                    make_shifted<R, Stereo>(v, resampler, position, rate);
+                }
             }
-            if (wants_turn(v)) {
-                turn(v, played);
-            } else {
-                loop_step(v, played);
-            }
-            feed_any<R, Stereo>(v, resampler, shifter_chunk, played);
-            position = v.position;
-            rate = v.rate;
-            shifter.process(in, out, shifter_chunk);
-            state.read = 0;
         }
         // Turns and loop wraps fed earlier are heard from this frame on.
         while (state.turn_count > 0 && played == state.turn_at[state.turn_head].at) {
@@ -1528,16 +1709,36 @@ std::uint32_t VoicePool::render_shifted(Voice& v, R& resampler, float* left, flo
         if (!looping && remaining < declick) {
             gain *= static_cast<float>(remaining * inv_declick_);
         }
-        const float l = state.out[0][state.read];
+        const auto k = static_cast<std::uint32_t>(played) & ShifterState::ring_mask;
+        float l = state.out[0][k];
+        [[maybe_unused]] float r = Stereo ? state.out[1][k] : 0.0f;
+        if constexpr (Fm) {
+            // As far as the ring reaches either side (the same both ways):
+            // back to what it still holds (and frame 0), on to what is made.
+            const std::int64_t back = played - std::max<std::int64_t>(
+                                                   state.made - (ShifterState::ring - ShifterState::mirror), 32);
+            const std::int64_t ahead = state.made - 34 - played;
+            const double reach = static_cast<double>(std::min(back, ahead));
+            const double off = static_cast<double>(fm[i]) * v.fm_scale;
+            if (reach > 0.0 && off != 0.0) {
+                const double x = static_cast<double>(played) + std::clamp(off, -reach, reach);
+                const double j = std::floor(x);
+                const auto base = static_cast<std::uint32_t>(static_cast<std::int64_t>(j) - 31) & ShifterState::ring_mask;
+                // 64 contiguous frames from base (the mirror): frame j at base + 31.
+                l = resampler.read(state.out[0] + base + 31, x - j, 1.0);
+                if constexpr (Stereo) {
+                    r = resampler.read(state.out[1] + base + 31, x - j, 1.0);
+                }
+            }
+        }
         if constexpr (Stereo) {
             left[i] += l * gain;
-            right[i] += state.out[1][state.read] * gain;
+            right[i] += r * gain;
         } else {
             const float s = l * gain;
             left[i] += s;
             right[i] += s;
         }
-        ++state.read;
         position += rate;
         if (!looping && played >= sounding_from && (position >= end || position <= -1.0)) {
             ended = i + 1;
@@ -1552,6 +1753,22 @@ std::uint32_t VoicePool::render_shifted(Voice& v, R& resampler, float* left, flo
 }
 
 template <Resampler R, bool Stereo>
+std::uint32_t VoicePool::render_plain_any(Voice& v, R& resampler, float* left, float* right,
+                                          std::uint32_t frames) noexcept
+{
+    return fm_mod_ != nullptr ? render_plain_voice<R, Stereo, true>(v, resampler, left, right, frames)
+                              : render_plain_voice<R, Stereo, false>(v, resampler, left, right, frames);
+}
+
+template <Resampler R, bool Stereo>
+std::uint32_t VoicePool::render_shifted_any(Voice& v, R& resampler, float* left, float* right,
+                                            std::uint32_t frames) noexcept
+{
+    return fm_mod_ != nullptr ? render_shifted<R, Stereo, true>(v, resampler, left, right, frames)
+                              : render_shifted<R, Stereo, false>(v, resampler, left, right, frames);
+}
+
+template <Resampler R, bool Stereo, bool Fm>
 std::uint32_t VoicePool::render_plain_voice(Voice& v, R& resampler, float* left, float* right,
                                             std::uint32_t frames) noexcept
 {
@@ -1559,9 +1776,9 @@ std::uint32_t VoicePool::render_plain_voice(Voice& v, R& resampler, float* left,
     // instance (at most a couple of times per render).
     std::uint32_t done = 0;
     while (done < frames) {
-        const Rendered r = v.loop.on
-                               ? render_voice<R, Stereo, true>(v, resampler, left + done, right + done, frames - done)
-                               : render_voice<R, Stereo, false>(v, resampler, left + done, right + done, frames - done);
+        const Rendered r =
+            v.loop.on ? render_voice<R, Stereo, true, Fm>(v, resampler, left + done, right + done, frames - done)
+                      : render_voice<R, Stereo, false, Fm>(v, resampler, left + done, right + done, frames - done);
         done += r.frames;
         if (r.ended) {
             return done;
@@ -1570,24 +1787,52 @@ std::uint32_t VoicePool::render_plain_voice(Voice& v, R& resampler, float* left,
     return still_sounding;
 }
 
-template <OscWave W>
+template <OscWave W, bool Fm>
 std::uint32_t VoicePool::render_osc_wave(Voice& v, float* left, float* right, std::uint32_t frames) noexcept
 {
     const double step = v.osc_step;
     const float level = osc_gain(W) * v.velocity;
     const float* table = osc_blep_table();
+    // FM (issue #170): the phase moves by the operator output's change since
+    // the last frame (fm_scale: radians to cycles).
+    [[maybe_unused]] const float* fm = nullptr;
+    [[maybe_unused]] float last = v.fm_last;
+    if constexpr (Fm) {
+        fm = fm_mod_ + (v.frames_played - fm_base_[v.layer]);
+    }
     for (std::uint32_t i = 0; i < frames; ++i) {
         const float env = v.envelope.next();
         if (v.envelope.idle()) { // the release or fade landed on 0: this frame is silent
             v.frames_played += i;
+            if constexpr (Fm) {
+                v.fm_last = last;
+            }
             return i;
         }
-        const float s = v.osc.template next<W>(table, step) * (env * level * next_mix(v));
+        float raw = 0.0f;
+        if constexpr (Fm) {
+            const double d = static_cast<double>(fm[i] - last) * v.fm_scale;
+            last = fm[i];
+            raw = v.osc.template next_pm<W>(table, step, d);
+        } else {
+            raw = v.osc.template next<W>(table, step);
+        }
+        const float s = raw * (env * level * next_mix(v));
         left[i] += s;
         right[i] += s;
     }
+    if constexpr (Fm) {
+        v.fm_last = last;
+    }
     v.frames_played += frames;
     return still_sounding;
+}
+
+template <OscWave W>
+std::uint32_t VoicePool::render_osc_any(Voice& v, float* left, float* right, std::uint32_t frames) noexcept
+{
+    return fm_mod_ != nullptr ? render_osc_wave<W, true>(v, left, right, frames)
+                              : render_osc_wave<W, false>(v, left, right, frames);
 }
 
 std::uint32_t VoicePool::render_osc(Voice& v, float* left, float* right, std::uint32_t frames) noexcept
@@ -1597,11 +1842,11 @@ std::uint32_t VoicePool::render_osc(Voice& v, float* left, float* right, std::ui
     const double step = osc_frequency(v.osc_note + zones_[v.zone].osc_semitones[v.layer]) / sample_rate_;
     v.osc_step = std::min(step, osc_max_step);
     switch (v.wave) {
-    case OscWave::sine: return render_osc_wave<OscWave::sine>(v, left, right, frames);
-    case OscWave::triangle: return render_osc_wave<OscWave::triangle>(v, left, right, frames);
-    case OscWave::saw: return render_osc_wave<OscWave::saw>(v, left, right, frames);
-    case OscWave::square: return render_osc_wave<OscWave::square>(v, left, right, frames);
-    case OscWave::noise: return render_osc_wave<OscWave::noise>(v, left, right, frames);
+    case OscWave::sine: return render_osc_any<OscWave::sine>(v, left, right, frames);
+    case OscWave::triangle: return render_osc_any<OscWave::triangle>(v, left, right, frames);
+    case OscWave::saw: return render_osc_any<OscWave::saw>(v, left, right, frames);
+    case OscWave::square: return render_osc_any<OscWave::square>(v, left, right, frames);
+    case OscWave::noise: return render_osc_wave<OscWave::noise, false>(v, left, right, frames); // FM: no effect
     case OscWave::none: break;
     }
     return 0;
@@ -1617,18 +1862,18 @@ std::uint32_t VoicePool::render_voice(Voice& v, float* left, float* right, std::
     switch (v.resampler) {
     case ResamplerKind::linear:
         if (live) {
-            return stereo ? render_shifted<LinearResampler, true>(v, v.linear, left, right, frames)
-                          : render_shifted<LinearResampler, false>(v, v.linear, left, right, frames);
+            return stereo ? render_shifted_any<LinearResampler, true>(v, v.linear, left, right, frames)
+                          : render_shifted_any<LinearResampler, false>(v, v.linear, left, right, frames);
         }
-        return stereo ? render_plain_voice<LinearResampler, true>(v, v.linear, left, right, frames)
-                      : render_plain_voice<LinearResampler, false>(v, v.linear, left, right, frames);
+        return stereo ? render_plain_any<LinearResampler, true>(v, v.linear, left, right, frames)
+                      : render_plain_any<LinearResampler, false>(v, v.linear, left, right, frames);
     case ResamplerKind::sinc:
         if (live) {
-            return stereo ? render_shifted<SincResampler, true>(v, sinc_, left, right, frames)
-                          : render_shifted<SincResampler, false>(v, sinc_, left, right, frames);
+            return stereo ? render_shifted_any<SincResampler, true>(v, sinc_, left, right, frames)
+                          : render_shifted_any<SincResampler, false>(v, sinc_, left, right, frames);
         }
-        return stereo ? render_plain_voice<SincResampler, true>(v, sinc_, left, right, frames)
-                      : render_plain_voice<SincResampler, false>(v, sinc_, left, right, frames);
+        return stereo ? render_plain_any<SincResampler, true>(v, sinc_, left, right, frames)
+                      : render_plain_any<SincResampler, false>(v, sinc_, left, right, frames);
     }
     return 0;
 }
@@ -1815,13 +2060,42 @@ bool VoicePool::render_slot(std::size_t s, const Zone& z, float* left, float* ri
     if (!fe.envelope.idle() && !(fe.envelope.current_times() == z.filter_targets.envelope)) {
         filter_envelope(s).retime(z.filter_targets.envelope);
     }
+    FmVoice& fm = fm_[s]; // issue #170: retimed as the layers are
+    if (!fm.envelope.idle() && !(fm.envelope.current_times() == z.fm_targets.envelope)) {
+        fm_envelope(s).retime(z.fm_targets.envelope);
+    }
     VoiceFilter& filter = filters_[s];
     if (z.filter_targets.on && !filter.active()) { // turned on under the note: wakes from the input
         filter.wake(z.filter_targets, filter_level(s));
     }
-    if (filter.active()) {
+    if (!fm_engaged(s, z)) { // FM off: its envelope and operator catch up when needed
+        fm.behind += frames;
+        return render_body(s, left, right, frames, tape_counted, ended);
+    }
+    // FM: in pieces, the operator's output for each first.
+    std::uint32_t done = 0;
+    while (done < frames) {
+        const std::uint32_t n = std::min(frames - done, fm_chunk);
+        fm_run(s, z, n);
+        std::uint32_t e = 0;
+        const bool sounding = render_body(s, left + done, right + done, n, tape_counted, e);
+        fm_mod_ = nullptr;
+        if (!sounding) {
+            ended = done + e;
+            return false;
+        }
+        done += n;
+    }
+    return true;
+}
+
+bool VoicePool::render_body(std::size_t s, float* left, float* right, std::uint32_t frames, bool& tape_counted,
+                            std::uint32_t& ended) noexcept
+{
+    if (filters_[s].active()) {
         return render_filtered(s, left, right, frames, tape_counted, ended);
     }
+    FilterEnvelope& fe = filter_envs_[s];
     if (!fe.envelope.idle()) { // not heard: it catches up when needed
         fe.behind += frames;
     }

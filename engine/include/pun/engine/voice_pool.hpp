@@ -163,6 +163,30 @@
 // RESUME path) and stealing are a sample layer's; direction and the loop
 // don't apply. NOISE is seeded from the zone, layer, key and note-on time.
 //
+// FM (issue #170, ADR 0192, fm.hpp): one operator per slot, a sine at the
+// zone's RATIO x the note's frequency (the key, plus A's OCT and cents when A
+// is an oscillator), with feedback, scaled by AMOUNT x the slot's FM envelope
+// (an AmpEnvelope at the zone's fm.envelope, started at the note on, released
+// at the note off, retimed and moved with a steal as the filter envelope) x
+// the VEL scale the note took at its start. AMOUNT and FEEDBACK glide to the
+// zone's over ~5 ms. Both layers take the same operator output m (radians):
+// an oscillator's phase moves by m (SINE exactly; SAW, SQUARE and TRIANGLE
+// through their band-limited steps, the modulation heard with their 8-sample
+// delay; NOISE ignores it); a root, cached or stale voice reads at its
+// position + m x (one period of its note in frames of its sample) / 2 pi,
+// folded into a FWD / REV loop it is inside of and held within the sound; a
+// live voice reads its shifter's output (kept in a ring) at the frame heard
+// + m x (one period in output frames) / 2 pi. While its slot has FM, a live
+// voice's shifter runs ahead of what is heard by up to fm_lookahead frames
+// (one extra chunk per chunk until then), and a read's offset is limited to
+// what the ring holds either side (fm_lookahead ahead): very low live notes
+// at a high AMOUNT are bounded there. Turns, loops and direction changes on
+// a live voice then reach its input that much later. A slot whose AMOUNT
+// (and its glide) is 0 does not run its operator: its envelope and phase
+// count the frames they are behind and catch up when FM is next needed, and
+// its layers render exactly as without FM. A slot with FM renders in pieces
+// of fm_chunk frames (the operator's output for a piece first).
+//
 // Voice stealing, when note_on finds no free voice:
 //   1. if any voice is released (in its release ramp), the quietest of them
 //      (envelope level x velocity; ties go to the oldest);
@@ -205,6 +229,7 @@
 // everything else on the audio thread. Real-time safe.
 
 #include <pun/engine/amp_envelope.hpp>
+#include <pun/engine/fm.hpp>
 #include <pun/engine/pitch_shifter.hpp>
 #include <pun/engine/project_snapshot.hpp>
 #include <pun/engine/resampler.hpp>
@@ -233,6 +258,7 @@ struct ZoneModFrame {
     // Issue #168: each sound's oscillator pitch offset (OCT x 12 + cents /
     // 100), A and B; ignored for a sample.
     double osc_semitones[2] = {0.0, 0.0};
+    FmTargets fm; // issue #170
 };
 
 // Where a note's sound comes from (see the top of this file).
@@ -276,6 +302,8 @@ struct VoiceInfo {
     float mix = 1.0f;               // the layer's balance gain now (issue #17)
     double filter_cutoff_hz = 0.0;  // the slot's filter cutoff now, envelope included (issue #24); 0: not filtering
     float filter_envelope_level = 0.0f; // the slot's filter envelope now, 0-1, before VEL (ADR 0174)
+    float fm_envelope_level = 0.0f;     // the slot's FM envelope now, 0-1, before VEL (ADR 0192)
+    double fm_index = 0.0;              // the slot's FM index now: AMOUNT x its envelope x VEL scale
     std::uint8_t zone = 0;          // the zone (track) the note was started in (issue #29)
 };
 
@@ -475,6 +503,18 @@ public:
         return zones_[z].osc_semitones[static_cast<std::size_t>(sound)];
     }
 
+    // Audio thread (issue #170). Sets the FM (zone.fm) every sounding note
+    // of the zone follows from its next render (AMOUNT and FEEDBACK glide
+    // over ~5 ms, the envelope retimes as the amp's); a note on sets it to
+    // its zone's too. The engine calls it once per block.
+    void set_fm(const SamplerZone& zone) noexcept { set_fm(0, zone.fm); }
+    void set_fm(std::size_t z, const SamplerZone& zone) noexcept { set_fm(z, zone.fm); }
+    void set_fm(std::size_t z, const FmSettings& fm) noexcept;
+    [[nodiscard]] const FmTargets& fm(std::size_t z = 0) const noexcept { return zones_[z].fm_targets; }
+    // Frames a live voice's shifter runs ahead of what is heard while FM
+    // reads its output (see the top of this file).
+    static constexpr std::uint32_t fm_lookahead = 1024;
+
     // Audio thread (issue #114, see the top of this file): zone z's values
     // for this block, frames[k] for the sub-block of `sub_block` frames that
     // starts at engine sample time block_start + k * sub_block, k < count
@@ -559,12 +599,16 @@ public:
     [[nodiscard]] const SincTable& sinc_table() const noexcept { return *sinc_table_; }
 
 private:
-    // A live shifter and the shifted output not yet played.
+    // A live shifter and its shifted output, kept in a ring (issue #170:
+    // FM reads it around the frame being heard).
     struct ShifterState {
+        static constexpr std::uint32_t ring = 4096; // frames; a power of two, a multiple of shifter_chunk
+        static constexpr std::uint32_t ring_mask = ring - 1;
+        static constexpr std::uint32_t mirror = 64; // the ring's first frames again after its end, so any 64 frames are contiguous
         PitchShifter mono;
         PitchShifter stereo;
-        float out[2][shifter_chunk] = {};
-        std::uint32_t read = shifter_chunk; // next frame of `out` to play; == shifter_chunk: empty
+        float out[2][ring + mirror] = {};
+        std::int64_t made = 0; // the voice's output frames made so far (frames_played units); output frame n is at n & ring_mask
         // Turns, loop wraps and jumps fed to the shifter but not heard yet,
         // oldest first (a ring): at the voice's frames_played `at`, the heard
         // rate flips (a turn) or the heard position moves to `position`.
@@ -664,6 +708,12 @@ private:
         double osc_note = 60.0;
         double osc_step = 0.0; // the phase step now (frequency / sample rate)
         OscState osc;
+        // FM (issue #170): what one radian of the slot's operator output moves
+        // this layer by (an oscillator: cycles of phase; a sample: frames of
+        // what it reads, one period of its note / 2 pi), and the modulation
+        // last applied (an oscillator's phase offset, radians).
+        double fm_scale = 0.0;
+        float fm_last = 0.0f;
     };
 
     // A key's tape (issue #23): `used` frames off the reel at engine time
@@ -696,6 +746,10 @@ private:
         // and the last set_osc() (osc_semitones while not modulated).
         double osc_semitones[2] = {0.0, 0.0};
         double base_osc[2] = {0.0, 0.0};
+        // Issue #170: the FM the voices read (fm_settings' targets, or the
+        // sub-block's while modulated), and the last set_fm().
+        FmSettings fm_settings;
+        FmTargets fm_targets = pun::engine::fm_targets(FmSettings{}, 48000.0);
         KeyTape keys[128] = {};
         double tape_length = 0.0;      // frames; 0: the tape is off (as of the zone's last note on)
         double rewind_per_frame = 0.0; // tape frames rewound per frame with the key up; 0: at once
@@ -713,6 +767,10 @@ private:
     // (the envelopes retimed, the filter woken): false when it ended (at `ended`).
     bool render_slot(std::size_t s, const Zone& z, float* left, float* right, std::uint32_t frames,
                      bool& tape_counted, std::uint32_t& ended) noexcept;
+    // render_slot's layers, through the filter if it is active (issue #170:
+    // once per FM piece).
+    bool render_body(std::size_t s, float* left, float* right, std::uint32_t frames, bool& tape_counted,
+                     std::uint32_t& ended) noexcept;
     // A note just started in a modulated zone: its layers and filter start
     // again at the zone's values now (nothing has been rendered yet).
     void restart_fresh(std::size_t s, const Zone& z) noexcept;
@@ -729,17 +787,26 @@ private:
     };
 
     // Renders one voice with `Looped` == v.loop.on: Rendered.ended, or
-    // fewer frames than asked when its loop went on or off.
-    template <Resampler R, bool Stereo, bool Looped>
+    // fewer frames than asked when its loop went on or off. `Fm` (issue
+    // #170): the read moves by the slot's FM (fm_mod_).
+    template <Resampler R, bool Stereo, bool Looped, bool Fm>
     Rendered render_voice(Voice& v, R& resampler, float* left, float* right, std::uint32_t frames) noexcept;
     // A root, cached or stale voice: render_voice with its loop on or off.
-    template <Resampler R, bool Stereo>
+    template <Resampler R, bool Stereo, bool Fm>
     std::uint32_t render_plain_voice(Voice& v, R& resampler, float* left, float* right, std::uint32_t frames) noexcept;
     // `Turning`: the frames are within a turn's crossfade (frames <= turn_left).
-    template <Resampler R, bool Stereo, bool Turning, bool Looped>
+    template <Resampler R, bool Stereo, bool Turning, bool Looped, bool Fm>
     Rendered render_plain(Voice& v, R& resampler, float* left, float* right, std::uint32_t frames) noexcept;
-    template <Resampler R, bool Stereo>
+    template <Resampler R, bool Stereo, bool Fm>
     std::uint32_t render_shifted(Voice& v, R& resampler, float* left, float* right, std::uint32_t frames) noexcept;
+    // Makes the live voice's next shifter_chunk frames of output (at its
+    // `made`), its input fed, turned and looped as of then.
+    template <Resampler R, bool Stereo>
+    void make_shifted(Voice& v, R& resampler, double& position, double& rate) noexcept;
+    template <Resampler R, bool Stereo>
+    std::uint32_t render_shifted_any(Voice& v, R& resampler, float* left, float* right, std::uint32_t frames) noexcept;
+    template <Resampler R, bool Stereo>
+    std::uint32_t render_plain_any(Voice& v, R& resampler, float* left, float* right, std::uint32_t frames) noexcept;
     // Reads `frames` frames of the sample from v.feed_position into
     // feed_[0..1], zero outside the sample. `played`: the voice's
     // frames_played when the first of them is fed (its loop's wraps and P-P
@@ -751,8 +818,10 @@ private:
     std::uint32_t render_voice(Voice& v, float* left, float* right, std::uint32_t frames) noexcept;
     // An oscillator layer (issue #168): the frame it ended at (its envelope), or still_sounding.
     std::uint32_t render_osc(Voice& v, float* left, float* right, std::uint32_t frames) noexcept;
-    template <OscWave W>
+    template <OscWave W, bool Fm>
     std::uint32_t render_osc_wave(Voice& v, float* left, float* right, std::uint32_t frames) noexcept;
+    template <OscWave W>
+    std::uint32_t render_osc_any(Voice& v, float* left, float* right, std::uint32_t frames) noexcept;
     // One layer for a block, with its tape and a resumed start's fade-in:
     // the frame it ended at, or still_sounding.
     std::uint32_t render_layer(Voice& v, float* left, float* right, std::uint32_t frames, bool& tape_counted) noexcept;
@@ -806,6 +875,57 @@ private:
     {
         return filter_envelope(s).level() * filter_envs_[s].scale;
     }
+
+    // A slot's FM operator and envelope (issue #170, ADR 0192, see the top
+    // of this file).
+    struct FmVoice {
+        AmpEnvelope envelope;
+        float velocity = 1.0f;    // the note's velocity, 0-1
+        float scale = 1.0f;       // the VEL scale, 1 - VEL (1 - velocity), taken at the note's start
+        std::uint64_t behind = 0; // frames the envelope and the operator are behind (FM was off)
+        double phase = 0.0;       // the operator's, 0..1
+        double y1 = 0.0;          // its last three outputs (FEEDBACK reads the 2nd and 3rd)
+        double y2 = 0.0;
+        double y3 = 0.0;
+        double amount = 0.0;   // the index now, gliding to the zone's AMOUNT
+        double feedback = 0.0; // the feedback index now, gliding to the zone's
+        double step = 0.0;     // the operator's phase step at its last render
+    };
+    // Slot s's FM envelope and operator, caught up.
+    AmpEnvelope& fm_envelope(std::size_t s) noexcept
+    {
+        FmVoice& f = fm_[s];
+        if (f.behind > 0) {
+            f.envelope.skip(f.behind);
+            const double p = f.phase + f.step * static_cast<double>(f.behind);
+            f.phase = p - std::floor(p);
+            f.behind = 0;
+        }
+        return f.envelope;
+    }
+    void start_fm(std::size_t s, const FmTargets& t, float velocity) noexcept
+    {
+        FmVoice& f = fm_[s];
+        f.envelope.start(t.envelope);
+        f.velocity = velocity;
+        f.scale = filter_velocity_scale(t.env_velocity, velocity);
+        f.behind = 0;
+        f.phase = 0.0;
+        f.y1 = f.y2 = f.y3 = 0.0;
+        f.amount = t.amount; // a note starts at the zone's values, no glide
+        f.feedback = t.feedback;
+        f.step = 0.0;
+    }
+    // True if slot s runs its operator now: AMOUNT, or its glide, above 0.
+    [[nodiscard]] bool fm_engaged(std::size_t s, const Zone& z) const noexcept
+    {
+        return z.fm_targets.amount > 0.0 || fm_[s].amount > 0.0;
+    }
+    // Slot s's operator output x index for its next `frames` frames into
+    // fm_buf_ (frames <= fm_chunk), and its layers' fm_base_.
+    void fm_run(std::size_t s, const Zone& z, std::uint32_t frames) noexcept;
+    void fm_info(std::size_t slot, VoiceInfo& i) const noexcept;
+    static constexpr std::uint32_t fm_chunk = 64;
 
     // The layer's balance gain for this frame (issue #17), gliding to its target.
     [[nodiscard]] float next_mix(Voice& v) noexcept
@@ -947,6 +1067,14 @@ private:
     std::unique_ptr<bool[]> filter_stereo_;      // per slot: the note has a stereo layer
     std::unique_ptr<FilterEnvelope[]> filter_envs_; // one per slot (ADR 0174)
     float filter_scratch_[2][VoiceFilter::chunk] = {};
+    // FM (issue #170): one operator per slot. While a slot renders with FM,
+    // fm_mod_ is its index x operator output per frame (fm_buf_), from each
+    // layer's frames_played fm_base_[layer] on; nullptr: no FM.
+    std::unique_ptr<FmVoice[]> fm_;
+    float fm_buf_[fm_chunk] = {};
+    const float* fm_mod_ = nullptr;
+    std::int64_t fm_base_[2] = {0, 0};
+    double fm_coeff_ = 1.0; // the AMOUNT and FEEDBACK glide per frame (~5 ms)
     KeySource last_b_source_ = KeySource::none;
     std::uint8_t last_b_note_ = 0;
     std::uint32_t active_ = 0;

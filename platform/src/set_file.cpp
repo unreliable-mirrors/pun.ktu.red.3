@@ -490,6 +490,19 @@ juce::var track_to_json(const engine::SetTrack& t, const std::vector<NamedSample
     filter_env->setProperty("release_seconds", t.filter.envelope.release_seconds);
     filter_env->setProperty("vel", static_cast<double>(t.filter.env_velocity));
     o->setProperty("filter_env", juce::var(filter_env));
+    auto* fm = object(); // issue #170 (ADR 0192)
+    fm->setProperty("ratio", t.fm.ratio);
+    fm->setProperty("fine_cents", t.fm.fine_cents);
+    fm->setProperty("amount", t.fm.amount);
+    fm->setProperty("feedback", t.fm.feedback);
+    auto* fm_env = object();
+    fm_env->setProperty("attack_seconds", t.fm.envelope.attack_seconds);
+    fm_env->setProperty("decay_seconds", t.fm.envelope.decay_seconds);
+    fm_env->setProperty("sustain_level", static_cast<double>(t.fm.envelope.sustain_level));
+    fm_env->setProperty("release_seconds", t.fm.envelope.release_seconds);
+    fm->setProperty("envelope", juce::var(fm_env));
+    fm->setProperty("vel", static_cast<double>(t.fm.env_velocity));
+    o->setProperty("fm", juce::var(fm));
     o->setProperty("resampler", enum_name(t.resampler, resamplers));
     o->setProperty("may_play_uncached", t.may_play_uncached);
     o->setProperty("direction", enum_name(t.direction, directions));
@@ -543,6 +556,24 @@ void track_from_json(const juce::var& o, std::size_t index, engine::SetTrack& t,
     } else {
         t.filter.envelope = t.amp;
         t.filter.env_velocity = 0.0f;
+    }
+    // Issue #170 (ADR 0192): a set without "fm" is from before FM: AMOUNT 0,
+    // so it sounds as it did.
+    if (const juce::var& fm = o["fm"]; fm.isObject()) {
+        t.fm.ratio = number_or(fm, "ratio", t.fm.ratio);
+        t.fm.fine_cents = number_or(fm, "fine_cents", t.fm.fine_cents);
+        t.fm.amount = number_or(fm, "amount", t.fm.amount);
+        t.fm.feedback = number_or(fm, "feedback", t.fm.feedback);
+        if (const juce::var& fe = fm["envelope"]; fe.isObject()) {
+            engine::AmpEnvelopeSettings& e = t.fm.envelope;
+            e.attack_seconds = number_or(fe, "attack_seconds", e.attack_seconds);
+            e.decay_seconds = number_or(fe, "decay_seconds", e.decay_seconds);
+            e.sustain_level = static_cast<float>(number_or(fe, "sustain_level", e.sustain_level));
+            e.release_seconds = number_or(fe, "release_seconds", e.release_seconds);
+        }
+        t.fm.env_velocity = static_cast<float>(number_or(fm, "vel", t.fm.env_velocity));
+    } else {
+        t.fm.amount = 0.0;
     }
     t.resampler = enum_or(o, "resampler", resamplers, t.resampler);
     t.may_play_uncached = bool_or(o, "may_play_uncached", t.may_play_uncached);
@@ -1331,11 +1362,14 @@ constexpr std::array<const char*, engine::sound_param_count> sound_param_keys{
     "cutoff",         "resonance",    "filter_env",     "attack",         "decay",
     "sustain",        "release",      "balance",        "b_offset",       "filter_attack",
     "filter_decay",   "filter_sustain", "filter_release", "filter_vel",     "a_oct",
-    "a_cents",        "b_oct",        "b_cents"};
+    "a_cents",        "b_oct",        "b_cents",
+    // FM (issue #170, ADR 0192)
+    "fm_ratio",       "fm_fine",      "fm_amount",      "fm_feedback",    "fm_attack",
+    "fm_decay",       "fm_sustain",   "fm_release",     "fm_vel"};
 constexpr std::array<const char*, engine::channel_param_count> channel_param_keys{"level", "pan", "send_a", "send_b"};
 constexpr std::array<const char*, engine::mod_domain_count> mod_domain_names{
     "sound", "midi_fx", "track_fx", "channel", "track_comp", "returns", "master", "modulator"};
-static_assert(static_cast<int>(engine::SoundParam::b_cents) == 17 && static_cast<int>(engine::ChannelParam::send_b) == 3 &&
+static_assert(static_cast<int>(engine::SoundParam::fm_vel) == 26 &&static_cast<int>(engine::ChannelParam::send_b) == 3 &&
               static_cast<int>(engine::ModDomain::modulator) == 7);
 
 template <std::size_t N>

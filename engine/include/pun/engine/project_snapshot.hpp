@@ -18,6 +18,7 @@
 // notes play is safe.
 
 #include <pun/engine/amp_envelope.hpp>
+#include <pun/engine/fm.hpp>
 #include <pun/engine/loop.hpp>
 #include <pun/engine/oscillator.hpp>
 #include <pun/engine/resampler.hpp>
@@ -180,6 +181,9 @@ struct SamplerZone {
     // envelopes, filter, balance, tape and modulation apply as for samples;
     // direction, the loop, S/E and the time mode don't.
     OscSettings osc;
+    // FM (issue #170, ADR 0192, fm.hpp): one operator per note, on A and B.
+    // Read by the voices every block; AMOUNT 0 (the default) is off.
+    FmSettings fm;
 };
 
 // Why the zone's direction cannot be used as set (ADR 0025), or nullptr:

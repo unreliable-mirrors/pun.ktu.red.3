@@ -199,6 +199,71 @@ TEST_CASE("a set without an amp Release opens with the old 30 ms; a saved one is
     CHECK(back.state->tracks[0].amp.release_seconds == 0.2);
 }
 
+TEST_CASE("a track's FM round-trips through set.json; a set without it opens with AMOUNT 0", "[sets][file][fm]")
+{
+    // Issue #170 (ADR 0192).
+    pun::engine::SetState s;
+    s.tracks.resize(2);
+    pun::engine::FmSettings& fm = s.tracks[1].fm;
+    fm.ratio = 3.5;
+    fm.fine_cents = -12.25;
+    fm.amount = 4.75;
+    fm.feedback = 0.3;
+    fm.envelope = {0.0125, 1.5, 0.45f, 0.625};
+    fm.env_velocity = 0.33333334f;
+    const std::string json = SetFile::to_json(s);
+    const auto back = SetFile::from_json(json);
+    REQUIRE(back.state.has_value());
+    REQUIRE(back.state->tracks.size() == 2);
+    CHECK(back.state->tracks[0].fm == pun::engine::FmSettings{});
+    CHECK(back.state->tracks[1].fm == fm);
+    const juce::var root = juce::JSON::parse(juce::String::fromUTF8(json.c_str()));
+    CHECK(static_cast<double>(root["tracks"][1]["fm"]["ratio"]) == 3.5);
+    CHECK(static_cast<double>(root["tracks"][1]["fm"]["envelope"]["decay_seconds"]) == 1.5);
+    CHECK(static_cast<double>(root["tracks"][1]["fm"]["vel"]) == static_cast<double>(0.33333334f));
+    // From before FM: no "fm", AMOUNT 0 (and the rest a new sound's).
+    const auto old = SetFile::from_json(R"({ "format": 1, "tracks": [ { "amp": { "attack_seconds": 0.01 } } ] })");
+    REQUIRE(old.state.has_value());
+    CHECK(old.state->tracks[0].fm.amount == 0.0);
+    CHECK(old.state->tracks[0].fm == pun::engine::FmSettings{});
+    // Partial and out of range: the rest default, the values clamped.
+    const auto wild = SetFile::from_json(
+        R"({ "format": 1, "tracks": [ { "fm": { "ratio": 40, "amount": 12, "feedback": -1,
+             "envelope": { "sustain_level": 2 }, "vel": 0.5 } } ] })");
+    REQUIRE(wild.state.has_value());
+    const pun::engine::FmSettings& w = wild.state->tracks[0].fm;
+    CHECK(w.ratio == pun::engine::FmSettings::max_ratio);
+    CHECK(w.amount == pun::engine::FmSettings::max_amount);
+    CHECK(w.feedback == 0.0);
+    CHECK(w.envelope.sustain_level == 1.0f);
+    CHECK(w.envelope.decay_seconds == pun::engine::FmSettings::default_envelope.decay_seconds);
+    CHECK(w.env_velocity == 0.5f);
+    CHECK(w.fine_cents == 0.0);
+    // Its modulation targets go by stable names and come back.
+    using P = pun::engine::SoundParam;
+    pun::engine::SetState m;
+    m.modulators.slots[0] = pun::engine::default_modulator_settings(pun::engine::ModType::lfo);
+    for (const P p : {P::fm_ratio, P::fm_fine, P::fm_amount, P::fm_feedback, P::fm_attack, P::fm_decay, P::fm_sustain,
+                      P::fm_release, P::fm_vel}) {
+        pun::engine::ModAssignment a;
+        a.modulator = 0;
+        a.target = pun::engine::sound_address(2, p);
+        a.from = -0.25f;
+        a.to = 0.5f;
+        m.modulators.assignments.push_back(a);
+    }
+    const std::string text = SetFile::to_json(m);
+    for (const char* name : {"sound/3/fm_ratio", "sound/3/fm_fine", "sound/3/fm_amount", "sound/3/fm_feedback",
+                             "sound/3/fm_attack", "sound/3/fm_decay", "sound/3/fm_sustain", "sound/3/fm_release",
+                             "sound/3/fm_vel"}) {
+        INFO(name);
+        CHECK(text.find(std::string("\"") + name + "\"") != std::string::npos);
+    }
+    const auto mb = SetFile::from_json(text);
+    REQUIRE(mb.state.has_value());
+    CHECK(mb.state->modulators.assignments == m.modulators.assignments);
+}
+
 TEST_CASE("a set file that can't be opened says why", "[sets][file]")
 {
     TempDir t;

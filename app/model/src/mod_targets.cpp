@@ -69,7 +69,9 @@ constexpr std::array<std::string_view, engine::sound_param_count> sound_names{
     // the filter envelope (ADR 0174)
     "F ATTACK", "F DECAY", "F SUSTAIN", "F RELEASE", "F VEL",
     // the oscillators (ADR 0191; SHAPE's shape_a_oct... tiles, issue #169)
-    "A OCT", "A CENTS", "B OCT", "B CENTS"};
+    "A OCT", "A CENTS", "B OCT", "B CENTS",
+    // FM (ADR 0192) // #171
+    "FM RATIO", "FM FINE", "FM AMOUNT", "FM FDBK", "FM ATTACK", "FM DECAY", "FM SUSTAIN", "FM RELEASE", "FM VEL"};
 constexpr std::array<std::string_view, engine::channel_param_count> channel_names{"LEVEL", "PAN", "SEND A", "SEND B"};
 constexpr std::array<std::string_view, engine::comp_param_count> comp_names{"THRESH", "RATIO",  "ATTACK",
                                                                             "RELEASE", "MAKEUP", "KNEE"};
@@ -171,7 +173,14 @@ Fmt fmt_of(const ModAddress& a, std::uint8_t kind) noexcept
         case engine::SoundParam::release:
         case engine::SoundParam::filter_attack:
         case engine::SoundParam::filter_decay:
-        case engine::SoundParam::filter_release: return Fmt::seconds;
+        case engine::SoundParam::filter_release:
+        case engine::SoundParam::fm_attack: // #171
+        case engine::SoundParam::fm_decay:
+        case engine::SoundParam::fm_release: return Fmt::seconds;
+        case engine::SoundParam::fm_ratio: return Fmt::times; // #171
+        case engine::SoundParam::fm_fine:
+        case engine::SoundParam::fm_amount:
+        case engine::SoundParam::fm_feedback: return Fmt::plain; // #171
         case engine::SoundParam::b_offset: return Fmt::st;
         case engine::SoundParam::a_oct:
         case engine::SoundParam::b_oct: return Fmt::oct;

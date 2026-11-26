@@ -62,6 +62,8 @@
 //       | release | balance | b_offset | filter_attack | filter_decay
 //       | filter_sustain | filter_release | filter_vel (ADR 0174)
 //       | a_oct | a_cents | b_oct | b_cents (ADR 0191: the oscillators)
+//       | fm_ratio | fm_fine | fm_amount | fm_feedback | fm_attack | fm_decay
+//       | fm_sustain | fm_release | fm_vel (ADR 0192: FM)
 //     "channel/<track>/level" | pan | send_a | send_b
 //     "track_fx/<track>/<slot>/p<n>" (n 1..8) | "track_fx/<track>/<slot>/mix"
 //     "midi_fx/<track>/<slot>/p<n>" (n 1..9)
@@ -119,6 +121,10 @@
 //     "filter_env": { "attack_seconds", "decay_seconds", "sustain_level",
 //                     "release_seconds", "vel" } (ADR 0174; a set without
 //                     it takes the amp's ADSR and vel 0),
+//     "fm": { "ratio", "fine_cents", "amount", "feedback",
+//             "envelope": { "attack_seconds", "decay_seconds", "sustain_level",
+//                           "release_seconds" }, "vel" }
+//            (ADR 0192; a set without it opens with AMOUNT 0: no FM),
 //     "resampler": "sinc" | "linear", "may_play_uncached": true,
 //     "direction": "forward" | "reverse" | "ping_pong",
 //     "tape": { "on", "length_seconds", "rewind_seconds", "mode": "restart" | "resume" },

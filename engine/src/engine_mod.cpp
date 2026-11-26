@@ -351,6 +351,19 @@ bool Engine::mod_base(const ModAddress& a, float& unit, std::uint8_t& kind) cons
             value = static_cast<float>(
                 std::clamp(zone.b_offset_semitones, -SamplerZone::max_b_offset, SamplerZone::max_b_offset));
             break;
+        case SoundParam::a_oct: value = static_cast<float>(zone.osc.oct); break;
+        case SoundParam::a_cents: value = static_cast<float>(zone.osc.cents); break;
+        case SoundParam::b_oct: value = static_cast<float>(zone.b.osc.oct); break;
+        case SoundParam::b_cents: value = static_cast<float>(zone.b.osc.cents); break;
+        case SoundParam::fm_ratio: value = static_cast<float>(zone.fm.ratio); break; // issue #170
+        case SoundParam::fm_fine: value = static_cast<float>(zone.fm.fine_cents); break;
+        case SoundParam::fm_amount: value = static_cast<float>(zone.fm.amount); break;
+        case SoundParam::fm_feedback: value = static_cast<float>(zone.fm.feedback); break;
+        case SoundParam::fm_attack: value = static_cast<float>(zone.fm.envelope.attack_seconds); break;
+        case SoundParam::fm_decay: value = static_cast<float>(zone.fm.envelope.decay_seconds); break;
+        case SoundParam::fm_sustain: value = zone.fm.envelope.sustain_level; break;
+        case SoundParam::fm_release: value = static_cast<float>(zone.fm.envelope.release_seconds); break;
+        case SoundParam::fm_vel: value = zone.fm.env_velocity; break;
         }
         spec = &sound_param_spec(p);
         break;
@@ -631,9 +644,23 @@ void Engine::sound_mod_update() noexcept
                 mod_to_unit(sound_osc_oct_spec, static_cast<float>(zone.b.osc.oct));
             st.unit[static_cast<std::size_t>(SoundParam::b_cents)] =
                 mod_to_unit(sound_osc_cents_spec, static_cast<float>(zone.b.osc.cents));
+            const FmSettings& fm = zone.fm; // issue #170
+            const auto set_unit = [&st](SoundParam p, const ModParamSpec& spec, double v) {
+                st.unit[static_cast<std::size_t>(p)] = mod_to_unit(spec, static_cast<float>(v));
+            };
+            set_unit(SoundParam::fm_ratio, sound_fm_ratio_spec, fm.ratio);
+            set_unit(SoundParam::fm_fine, sound_fm_fine_spec, fm.fine_cents);
+            set_unit(SoundParam::fm_amount, sound_fm_amount_spec, fm.amount);
+            set_unit(SoundParam::fm_feedback, sound_fm_feedback_spec, fm.feedback);
+            set_unit(SoundParam::fm_attack, sound_time_spec, fm.envelope.attack_seconds);
+            set_unit(SoundParam::fm_decay, sound_time_spec, fm.envelope.decay_seconds);
+            set_unit(SoundParam::fm_sustain, sound_sustain_spec, fm.envelope.sustain_level);
+            set_unit(SoundParam::fm_release, sound_time_spec, fm.envelope.release_seconds);
+            set_unit(SoundParam::fm_vel, sound_filter_vel_spec, fm.env_velocity);
             st.envelope = AmpEnvelope::times(zone.amp, sample_rate_);
             st.filter = VoiceFilter::targets(zone.filter, sample_rate_);
             st.balance = balance_gains(zone);
+            st.fm = fm_targets(zone.fm, sample_rate_);
         }
         ZoneModFrame* frames = sound_mod_frames_.data() + t * sound_mod_stride_;
         for (std::uint32_t k = st.done; k < upto; ++k) {
@@ -692,6 +719,19 @@ void Engine::sound_mod_update() noexcept
                 const double cents = value(l == 0 ? SoundParam::a_cents : SoundParam::b_cents, oscs[l]->cents);
                 f.osc_semitones[l] = 12.0 * std::round(oct) + cents / 100.0;
             }
+            // Issue #170: the FM, latched as the filter's.
+            moved = false;
+            FmSettings fm = zone.fm;
+            fm.ratio = value(SoundParam::fm_ratio, fm.ratio);
+            fm.fine_cents = value(SoundParam::fm_fine, fm.fine_cents);
+            fm.amount = value(SoundParam::fm_amount, fm.amount);
+            fm.feedback = value(SoundParam::fm_feedback, fm.feedback);
+            fm.envelope.attack_seconds = value(SoundParam::fm_attack, fm.envelope.attack_seconds);
+            fm.envelope.decay_seconds = value(SoundParam::fm_decay, fm.envelope.decay_seconds);
+            fm.envelope.sustain_level = static_cast<float>(value(SoundParam::fm_sustain, fm.envelope.sustain_level));
+            fm.envelope.release_seconds = value(SoundParam::fm_release, fm.envelope.release_seconds);
+            fm.env_velocity = static_cast<float>(value(SoundParam::fm_vel, fm.env_velocity));
+            f.fm = moved ? fm_targets(fm, sample_rate_) : st.fm;
         }
         st.done = std::max(st.done, upto);
         if (st.done > 0) {

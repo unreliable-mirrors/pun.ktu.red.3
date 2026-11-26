@@ -48,6 +48,7 @@
 #include <pun/engine/track_compressor.hpp>
 #include <pun/engine/track_send.hpp>
 #include <pun/engine/voice_filter.hpp>
+#include <pun/engine/fm.hpp>
 
 #include <array>
 #include <cstddef>
@@ -135,6 +136,7 @@ struct SetTrack {
     SetSound b;
     AmpEnvelopeSettings amp;
     FilterSettings filter;
+    FmSettings fm; // issue #170 (ADR 0192): AMOUNT 0, off, unless the set has "fm"
     ResamplerKind resampler = ResamplerKind::sinc;
     bool may_play_uncached = true;
     PlayDirection direction = PlayDirection::forward;

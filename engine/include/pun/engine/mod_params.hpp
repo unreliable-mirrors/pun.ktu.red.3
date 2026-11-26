@@ -71,8 +71,19 @@ enum class SoundParam : std::uint8_t {
     a_cents,
     b_oct,
     b_cents,
+    // ADR 0192 (issue #170): the FM operator (RATIO, FINE, AMOUNT, FEEDBACK)
+    // and its envelope (A, D, S, R and VEL), in slot A.
+    fm_ratio,
+    fm_fine,
+    fm_amount,
+    fm_feedback,
+    fm_attack,
+    fm_decay,
+    fm_sustain,
+    fm_release,
+    fm_vel,
 };
-inline constexpr std::size_t sound_param_count = 18;
+inline constexpr std::size_t sound_param_count = 27;
 inline constexpr std::uint8_t sound_slot_a = 0;
 inline constexpr std::uint8_t sound_slot_b = 1;
 // The slot a sound parameter lives in.
@@ -255,6 +266,13 @@ inline constexpr ModParamSpec sound_filter_vel_spec{0.0f, 1.0f, ModCurve::linear
 // tune in cents (ADR 0191).
 inline constexpr ModParamSpec sound_osc_oct_spec{-3.0f, 3.0f, ModCurve::linear};
 inline constexpr ModParamSpec sound_osc_cents_spec{-100.0f, 100.0f, ModCurve::linear};
+// FM (ADR 0192): RATIO 0.5..16 (log: equal steps are equal intervals), FINE
+// -50..+50 cents, AMOUNT 0..10, FEEDBACK 0..1; its envelope takes the amp
+// envelope's specs, VEL the filter's.
+inline constexpr ModParamSpec sound_fm_ratio_spec{0.5f, 16.0f, ModCurve::log};
+inline constexpr ModParamSpec sound_fm_fine_spec{-50.0f, 50.0f, ModCurve::linear};
+inline constexpr ModParamSpec sound_fm_amount_spec{0.0f, 10.0f, ModCurve::linear};
+inline constexpr ModParamSpec sound_fm_feedback_spec{0.0f, 1.0f, ModCurve::linear};
 // A sound parameter's spec.
 [[nodiscard]] const ModParamSpec& sound_param_spec(SoundParam param) noexcept;
 

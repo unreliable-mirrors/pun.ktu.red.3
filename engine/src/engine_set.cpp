@@ -414,6 +414,7 @@ void clamp_set_track(SetTrack& t) noexcept
     fe.sustain_level = finite_clamp(fe.sustain_level, 0.0f, 1.0f, dfe.sustain_level);
     fe.release_seconds = finite_clamp(fe.release_seconds, 0.0, AmpEnvelopeSettings::max_seconds, dfe.release_seconds);
     f.env_velocity = finite_clamp(f.env_velocity, 0.0f, 1.0f, df.env_velocity);
+    clamp_fm(t.fm); // issue #170
 
     if (t.resampler != ResamplerKind::linear && t.resampler != ResamplerKind::sinc) {
         t.resampler = ResamplerKind::sinc;
@@ -518,6 +519,7 @@ SamplerZone zone_of(const SetTrack& t)
     z.b.osc = t.b.osc;
     z.amp = t.amp;
     z.filter = t.filter;
+    z.fm = t.fm; // issue #170
     z.resampler = t.resampler;
     z.may_play_uncached = t.may_play_uncached;
     z.direction = t.direction;
@@ -536,6 +538,7 @@ SetTrack set_track_of(const SamplerZone& z)
     t.b.osc = z.b.osc;
     t.amp = z.amp;
     t.filter = z.filter;
+    t.fm = z.fm; // issue #170
     t.resampler = z.resampler;
     t.may_play_uncached = z.may_play_uncached;
     t.direction = z.direction;

@@ -34,6 +34,7 @@
 //
 // No allocation anywhere here: the per-sample code runs on the audio thread.
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -227,6 +228,84 @@ struct OscState {
             step(table, -2.0f, (phase - 0.5) / dt);
         }
         return emit(phase < 0.5 ? 1.0f : -1.0f);
+    }
+
+    // FM (issue #170): the phase moves by `move` (any sign or size; its
+    // band-limited steps at every edge it crosses, at most max_pm_steps per
+    // sample, the nearest).
+    static constexpr int max_pm_steps = 4;
+    [[nodiscard]] float saw_pm(const float* table, double move) noexcept
+    {
+        const double before = phase;
+        double after = before + move;
+        if (after >= 1.0 || after < 0.0) {
+            const double fl = std::floor(after);
+            if (move > 0.0) { // up through 1, 2, ... fl: each drops by 2
+                for (double k = std::max(1.0, fl - (max_pm_steps - 1)); k <= fl; k += 1.0) {
+                    step(table, -2.0f, (after - k) / move);
+                }
+            } else { // down through 0, -1, ... fl + 1: each rises by 2
+                for (double k = std::min(0.0, fl + max_pm_steps); k >= fl + 1.0; k -= 1.0) {
+                    step(table, 2.0f, (after - k) / move);
+                }
+            }
+            after -= fl;
+        }
+        phase = after;
+        return emit(static_cast<float>(2.0 * phase - 1.0));
+    }
+
+    [[nodiscard]] float square_pm(const float* table, double move) noexcept
+    {
+        // Edges at every half cycle: K / 2, rising (to +1) at even K, falling at odd.
+        const double before = phase;
+        double after = before + move;
+        const double ub = std::floor(2.0 * before);
+        const double ua = std::floor(2.0 * after);
+        if (ua != ub) {
+            if (move > 0.0) {
+                for (double k = std::max(ub + 1.0, ua - (max_pm_steps - 1)); k <= ua; k += 1.0) {
+                    const bool rising = std::fmod(k, 2.0) == 0.0;
+                    step(table, rising ? 2.0f : -2.0f, (after - 0.5 * k) / move);
+                }
+            } else {
+                for (double k = std::min(ub, ua + max_pm_steps); k >= ua + 1.0; k -= 1.0) {
+                    const bool rising = std::fmod(k, 2.0) == 0.0; // crossed downwards: the reverse
+                    step(table, rising ? -2.0f : 2.0f, (after - 0.5 * k) / move);
+                }
+            }
+        }
+        after -= std::floor(after);
+        phase = after;
+        return emit(phase < 0.5 ? 1.0f : -1.0f);
+    }
+
+    // The next raw sample of `W` at step dt, its phase first moved by `d`
+    // cycles (FM, issue #170). NOISE ignores it.
+    template <OscWave W>
+    [[nodiscard]] float next_pm(const float* table, double dt, double d) noexcept
+    {
+        if constexpr (W == OscWave::sine) {
+            double p = phase + d;
+            p -= std::floor(p);
+            const auto out = static_cast<float>(std::sin(2.0 * std::numbers::pi * p));
+            p += dt;
+            phase = p >= 1.0 ? p - 1.0 : p;
+            return out;
+        } else if constexpr (W == OscWave::saw) {
+            return saw_pm(table, dt + d);
+        } else if constexpr (W == OscWave::square) {
+            return square_pm(table, dt + d);
+        } else if constexpr (W == OscWave::triangle) {
+            const double move = dt + d;
+            const float s = square_pm(table, move);
+            tri = tri * (1.0 - 0.02 * std::fabs(move)) +
+                  2.0 * move * (static_cast<double>(s) + static_cast<double>(last_square));
+            last_square = s;
+            return static_cast<float>(tri);
+        } else {
+            return next<W>(table, dt);
+        }
     }
 
     // The next raw sample (-1..1) of `W` at step dt. `table`: osc_blep_table().

@@ -2451,6 +2451,7 @@ private:
         FilterTargets filter;
         BalanceGains balance;
         int b_offset = 0;
+        FmTargets fm; // issue #170
         std::uint32_t done = 0; // sub-blocks worked out in this block
         bool on = false;        // the pool has this track's frames
         const ProjectSnapshot* base_of = nullptr; // issue #119: the snapshot the values above are of
