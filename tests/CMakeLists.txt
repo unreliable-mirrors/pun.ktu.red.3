@@ -254,6 +254,7 @@ if(TARGET ui_model AND TARGET ui_controls)
         fast/set_session_test.cpp
         fast/set_session_ui_test.cpp
         fast/shape_controls_test.cpp
+        fast/shape_release_test.cpp
         fast/shape_test.cpp
         fast/shape_ui_test.cpp
         fast/shape_zoom_test.cpp
