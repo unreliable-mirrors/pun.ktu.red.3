@@ -34,6 +34,7 @@ add_library(engine STATIC
     src/sample.cpp
     src/resampler.cpp
     src/voice_pool.cpp
+    src/oscillator.cpp
     src/pitch_shifter.cpp
     src/pitch_cache.cpp
     src/sound_shape.cpp

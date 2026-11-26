@@ -19,6 +19,7 @@ SamplerSound sound_of(const SamplerZone& zone, SoundSlot slot)
     s.root_key = zone.root_key;
     s.fine_tune_cents = zone.fine_tune_cents;
     s.loop = zone.loop;
+    s.osc = zone.osc;
     return s;
 }
 
@@ -35,6 +36,7 @@ void set_sound(SamplerZone& zone, SoundSlot slot, const SamplerSound& sound)
     zone.root_key = sound.root_key;
     zone.fine_tune_cents = sound.fine_tune_cents;
     zone.loop = sound.loop;
+    zone.osc = sound.osc;
 }
 
 BalanceGains balance_gains(float balance, bool has_a, bool has_b) noexcept

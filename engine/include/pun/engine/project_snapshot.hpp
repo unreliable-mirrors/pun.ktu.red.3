@@ -19,6 +19,7 @@
 
 #include <pun/engine/amp_envelope.hpp>
 #include <pun/engine/loop.hpp>
+#include <pun/engine/oscillator.hpp>
 #include <pun/engine/resampler.hpp>
 #include <pun/engine/sample.hpp>
 #include <pun/engine/sound_shape.hpp>
@@ -89,6 +90,7 @@ struct SamplerSound {
     std::uint8_t root_key = 60;           // set by the Engine from B's key detection, as for A
     double fine_tune_cents = 0.0;
     ZoneLoop loop;
+    OscSettings osc; // issue #168: on, B is an oscillator (sample and the rest ignored)
 };
 
 // A read-only view of one of a zone's sounds, for the audio thread (no
@@ -100,7 +102,11 @@ struct SoundView {
     const ZoneLoop* loop = nullptr;
     std::uint8_t root_key = 60;
     double fine_tune_cents = 0.0;
+    OscSettings osc; // issue #168
 };
+
+// True if the sound plays: an oscillator, or a sample.
+[[nodiscard]] inline bool has_sound(const SoundView& s) noexcept { return s.osc.on() || s.sample != nullptr; }
 
 // One sample mapped to every key (ADR 0006, 0024, 0027). The root key (with
 // no fine tune) plays the sample as is, at
@@ -168,6 +174,12 @@ struct SamplerZone {
     // the balance. Read by the voices every block, so it can be moved (and
     // later modulated) while notes sound; the voices glide to it over ~5 ms.
     float balance = 0.5f;
+    // Oscillator sounds (issue #168, ADR 0191, oscillator.hpp): with
+    // osc.on(), sound A is an oscillator and its sample fields are ignored
+    // (no shaping, key detection or pitch cache); B's is b.osc. The zone's
+    // envelopes, filter, balance, tape and modulation apply as for samples;
+    // direction, the loop, S/E and the time mode don't.
+    OscSettings osc;
 };
 
 // Why the zone's direction cannot be used as set (ADR 0025), or nullptr:
@@ -182,10 +194,16 @@ struct SamplerZone {
 {
     if (slot == SoundSlot::a) {
         return {zone.sample.get(), zone.source.get(), &zone.shape_readout, &zone.loop, zone.root_key,
-                zone.fine_tune_cents};
+                zone.fine_tune_cents, zone.osc};
     }
     const SamplerSound& b = zone.b;
-    return {b.sample.get(), b.source.get(), &b.shape_readout, &b.loop, b.root_key, b.fine_tune_cents};
+    return {b.sample.get(), b.source.get(), &b.shape_readout, &b.loop, b.root_key, b.fine_tune_cents, b.osc};
+}
+
+// True if the zone's sound in `slot` plays (an oscillator, or a sample).
+[[nodiscard]] inline bool has_sound(const SamplerZone& zone, SoundSlot slot) noexcept
+{
+    return slot == SoundSlot::a ? zone.osc.on() || zone.sample != nullptr : zone.b.osc.on() || zone.b.sample != nullptr;
 }
 
 // Control side: a copy of the zone's sound in `slot`, and setting it.
@@ -201,7 +219,7 @@ struct BalanceGains {
 [[nodiscard]] BalanceGains balance_gains(float balance, bool has_a, bool has_b) noexcept;
 [[nodiscard]] inline BalanceGains balance_gains(const SamplerZone& zone) noexcept
 {
-    return balance_gains(zone.balance, zone.sample != nullptr, zone.b.sample != nullptr);
+    return balance_gains(zone.balance, has_sound(zone, SoundSlot::a), has_sound(zone, SoundSlot::b));
 }
 
 struct ProjectSnapshot {

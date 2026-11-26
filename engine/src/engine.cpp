@@ -868,6 +868,16 @@ void Engine::publish_zone_locked(Instrument& in, const SamplerZone& zone)
     const std::shared_ptr<const Sample> old_sources[2] = {in.given_set ? in.given.zone.source : nullptr,
                                                           in.given_set ? in.given.zone.b.source : nullptr};
     in.given.zone = zone;
+    // Issue #168: an oscillator sound has no sample, so nothing is shaped,
+    // analysed or cached for it.
+    if (zone.osc.on()) {
+        in.given.zone.sample = nullptr;
+        in.given.zone.source = nullptr;
+    }
+    if (zone.b.osc.on()) {
+        in.given.zone.b.sample = nullptr;
+        in.given.zone.b.source = nullptr;
+    }
     in.given_set = true;
     in.given_serial.fetch_add(1, std::memory_order_release);
     for (const SoundSlot sound : {SoundSlot::a, SoundSlot::b}) {
@@ -1455,6 +1465,7 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
             pool_.set_balance(in.track, zone);             // the voices glide to a moved A/B balance (issue #17)
             pool_.set_envelope(in.track, zone);            // sounding notes follow a changed ADSR (issue #18)
             pool_.set_filter(in.track, zone);              // sounding notes glide to a moved filter (issue #24)
+            pool_.set_osc(in.track, zone);                 // sounding oscillators follow OCT and cents (issue #168)
         }
     }
     const float gain = master_gain_.load(std::memory_order_relaxed);

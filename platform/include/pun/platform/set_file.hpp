@@ -61,6 +61,7 @@
 //     "sound/<track>/cutoff" | resonance | filter_env | attack | decay | sustain
 //       | release | balance | b_offset | filter_attack | filter_decay
 //       | filter_sustain | filter_release | filter_vel (ADR 0174)
+//       | a_oct | a_cents | b_oct | b_cents (ADR 0191: the oscillators)
 //     "channel/<track>/level" | pan | send_a | send_b
 //     "track_fx/<track>/<slot>/p<n>" (n 1..8) | "track_fx/<track>/<slot>/mix"
 //     "midi_fx/<track>/<slot>/p<n>" (n 1..9)
@@ -127,6 +128,9 @@
 //                "speed", "bars", "seconds", "tempo_bpm", "beats_per_bar" },
 //     "loop": { "on", "start", "end", "crossfade_ms" },
 //     "root": { "key", "fine_tune_cents", "by_hand", "hand_pitch", "hand_semitones" } }
+//   or, for an oscillator (ADR 0191), instead of all of that:
+//   <sound> = { "osc": { "wave": "sine" | "triangle" | "saw" | "square" | "noise",
+//     "oct": -3..3, "cents": -100..100, "free": false } }
 // A missing section or field keeps its default; unknown ones are ignored;
 // values out of range are clamped (engine::clamp_set_state). A sound naming
 // a sample the zip doesn't hold, or one that can't be decoded, fails the

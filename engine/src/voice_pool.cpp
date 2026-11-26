@@ -84,6 +84,8 @@ void VoicePool::reset_zone(Zone& z) noexcept
     }
     z.tape_length = 0.0;
     z.rewind_per_frame = 0.0;
+    z.osc_semitones[0] = z.osc_semitones[1] = 0.0;
+    z.base_osc[0] = z.base_osc[1] = 0.0;
 }
 
 void VoicePool::prepare(double sample_rate)
@@ -164,6 +166,14 @@ VoicePool::Pick VoicePool::pick(const SoundView& sound, const void* owner, const
 {
     Pick p;
     p.note = note;
+    if (sound.osc.on()) { // issue #168: an oscillator, at the note's own pitch
+        p.source = KeySource::osc;
+        p.owner = owner;
+        p.wave = sound.osc.wave;
+        p.free = sound.osc.free;
+        p.shift = static_cast<double>(note) - 60.0;
+        return p;
+    }
     if (sound.sample == nullptr) {
         return p;
     }
@@ -216,7 +226,7 @@ KeySource VoicePool::note_on(std::size_t zi, const SamplerZone& zone, bool may_p
                                        : std::clamp(zone.b_offset_semitones, -SamplerZone::max_b_offset,
                                                     SamplerZone::max_b_offset);
     const int b_note = static_cast<int>(note) + offset;
-    if (sound_b.sample != nullptr && b_note >= 0 && b_note <= 127) {
+    if (has_sound(sound_b) && b_note >= 0 && b_note <= 127) {
         b = pick(sound_b, owner, pitches_b, static_cast<std::uint8_t>(b_note), may_play_uncached,
                  free_count_ - (a.source == KeySource::live ? 1u : 0u));
     }
@@ -317,6 +327,7 @@ KeySource VoicePool::note_on(std::size_t zi, const SamplerZone& zone, bool may_p
     set_balance(zi, zone);
     set_envelope(zi, zone);
     set_filter(zi, zone);
+    set_osc(zi, zone);
     // RESUME: where each layer's path is at the key's tape time. The path
     // goes on from there whether the layer sounds or not.
     KeyPath* paths[2] = {nullptr, nullptr};
@@ -359,8 +370,9 @@ KeySource VoicePool::note_on(std::size_t zi, const SamplerZone& zone, bool may_p
     // silence at the zone's settings.
     start_filter_envelope(slot, z.filter_targets, std::clamp(velocity, 0.0f, 1.0f));
     filters_[slot].start(z.filter_targets, filter_level(slot));
-    filter_stereo_[slot] = (sounds(a.source) && a.sample->channel_count() == 2) ||
-                           (sounds(b.source) && b.sample->channel_count() == 2);
+    // An oscillator is mono (issue #168).
+    filter_stereo_[slot] = (sounds(a.source) && a.sample != nullptr && a.sample->channel_count() == 2) ||
+                           (sounds(b.source) && b.sample != nullptr && b.sample->channel_count() == 2);
     slots_array_[slot].fresh = true; // issue #114: a modulated zone starts it again at its sub-block's values
     if (slot_idle(slot)) { // e.g. attack 0, decay 0, sustain 0: nothing to play
         return a.source;
@@ -373,8 +385,37 @@ bool VoicePool::start_layer(Voice& v, const Pick& p, const SamplerZone& zone, st
                             float velocity, std::int64_t now, std::int64_t tape, KeyPath* path, const PathSegment* at,
                             double tape_time) noexcept
 {
-    const Sample* sample = p.sample;
     const Zone& z = zones_[zi];
+    if (p.source == KeySource::osc) {
+        // Issue #168: an oscillator at the note's pitch. No direction, loop or
+        // RESUME path; the tape, envelopes, balance and filter as a sample's.
+        v = Voice{};
+        v.layer = layer;
+        v.zone = static_cast<std::uint8_t>(zi);
+        v.owner = p.owner;
+        v.shift = p.shift;
+        v.source = KeySource::osc;
+        v.mix = z.mix_target[layer];
+        v.velocity = std::min(velocity, 1.0f);
+        v.note = key;
+        v.wave = p.wave;
+        v.osc_note = static_cast<double>(p.note);
+        const double step = osc_frequency(v.osc_note + z.osc_semitones[layer]) / sample_rate_;
+        v.osc_step = std::min(step, osc_max_step);
+        // Phase 0, or FREE: where an oscillator at this pitch running since
+        // engine time 0 is now (frequency x time).
+        const double phase = p.free ? std::fmod(v.osc_step * static_cast<double>(now), 1.0) : 0.0;
+        v.osc.start(v.wave, phase, osc_seed(zi, layer, key, now), v.osc_step);
+        v.start_time = now;
+        v.tape_end = tape;
+        v.tape_fade = tape < 0 ? 0u : static_cast<std::uint32_t>(std::min<std::int64_t>(tape, declick_frames_));
+        v.envelope.start(z.envelope_times);
+        if (v.envelope.idle()) {
+            free_slot(v);
+        }
+        return true;
+    }
+    const Sample* sample = p.sample;
     const LoopPoints& loop = z.loops[layer];
     const LoopPoints voice_loop = p.source == KeySource::stale ? clamp_loop(loop, sample->frames()) : loop;
     // RESUME (issue #26): from where the key's path is, heading its way in
@@ -712,6 +753,8 @@ void VoicePool::set_modulation(std::size_t zi, const ZoneModFrame* frames, std::
             z.mix_target[1] = z.base_mix[1];
             z.envelope_times = AmpEnvelope::times(z.envelope_settings, sample_rate_);
             z.filter_targets = VoiceFilter::targets(z.filter_settings, sample_rate_);
+            z.osc_semitones[0] = z.base_osc[0];
+            z.osc_semitones[1] = z.base_osc[1];
         }
         return;
     }
@@ -732,6 +775,8 @@ std::uint32_t VoicePool::apply_modulation(Zone& z, std::int64_t at, bool filter_
     z.mix_target[1] = f.balance.b;
     z.envelope_times = f.envelope;
     z.filter_targets = f.filter;
+    z.osc_semitones[0] = f.osc_semitones[0];
+    z.osc_semitones[1] = f.osc_semitones[1];
     auto n = static_cast<std::uint32_t>(sub - rel % sub);
     // Issue #119: the sub-blocks after it that change nothing this voice
     // hears render with it, as one stretch.
@@ -739,7 +784,8 @@ std::uint32_t VoicePool::apply_modulation(Zone& z, std::int64_t at, bool filter_
     while (k + 1 < z.mod_count) {
         const ZoneModFrame& next = z.mod[k + 1];
         if (!(next.envelope == f.envelope) || next.balance.a != f.balance.a || next.balance.b != f.balance.b ||
-            (filter_heard && !(next.filter == f.filter))) {
+            (filter_heard && !(next.filter == f.filter)) ||
+            next.osc_semitones[0] != f.osc_semitones[0] || next.osc_semitones[1] != f.osc_semitones[1]) {
             break;
         }
         n += z.mod_sub_block;
@@ -1000,8 +1046,8 @@ VoiceInfo VoicePool::layer_info(const Voice& v) const noexcept
     info.start_time = v.start_time;
     info.frames_played = v.frames_played;
     info.tape_left = v.tape_end < 0 ? -1 : std::max<std::int64_t>(0, v.tape_end - v.frames_played);
-    info.position = v.position;
-    info.rate = v.rate;
+    info.position = v.source == KeySource::osc ? v.osc.heard_phase(v.wave, v.osc_step) : v.position; // an oscillator: its phase (0-1)
+    info.rate = v.source == KeySource::osc ? v.osc_step : v.rate;          // and its phase step
     info.turning = v.turn_left > 0;
     info.loop = v.loop;
     info.source = v.source;
@@ -1524,8 +1570,48 @@ std::uint32_t VoicePool::render_plain_voice(Voice& v, R& resampler, float* left,
     return still_sounding;
 }
 
+template <OscWave W>
+std::uint32_t VoicePool::render_osc_wave(Voice& v, float* left, float* right, std::uint32_t frames) noexcept
+{
+    const double step = v.osc_step;
+    const float level = osc_gain(W) * v.velocity;
+    const float* table = osc_blep_table();
+    for (std::uint32_t i = 0; i < frames; ++i) {
+        const float env = v.envelope.next();
+        if (v.envelope.idle()) { // the release or fade landed on 0: this frame is silent
+            v.frames_played += i;
+            return i;
+        }
+        const float s = v.osc.template next<W>(table, step) * (env * level * next_mix(v));
+        left[i] += s;
+        right[i] += s;
+    }
+    v.frames_played += frames;
+    return still_sounding;
+}
+
+std::uint32_t VoicePool::render_osc(Voice& v, float* left, float* right, std::uint32_t frames) noexcept
+{
+    // The pitch: the note plus its zone's OCT and cents now (modulated per
+    // sub-block, issue #114), read once per render.
+    const double step = osc_frequency(v.osc_note + zones_[v.zone].osc_semitones[v.layer]) / sample_rate_;
+    v.osc_step = std::min(step, osc_max_step);
+    switch (v.wave) {
+    case OscWave::sine: return render_osc_wave<OscWave::sine>(v, left, right, frames);
+    case OscWave::triangle: return render_osc_wave<OscWave::triangle>(v, left, right, frames);
+    case OscWave::saw: return render_osc_wave<OscWave::saw>(v, left, right, frames);
+    case OscWave::square: return render_osc_wave<OscWave::square>(v, left, right, frames);
+    case OscWave::noise: return render_osc_wave<OscWave::noise>(v, left, right, frames);
+    case OscWave::none: break;
+    }
+    return 0;
+}
+
 std::uint32_t VoicePool::render_voice(Voice& v, float* left, float* right, std::uint32_t frames) noexcept
 {
+    if (v.source == KeySource::osc) {
+        return render_osc(v, left, right, frames);
+    }
     const bool live = v.source == KeySource::live; // a live voice takes a moved loop at its next chunk
     const bool stereo = v.sample->channel_count() == 2;
     switch (v.resampler) {

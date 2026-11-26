@@ -113,6 +113,10 @@ struct SetSound {
     bool root_by_hand = false;
     double hand_pitch = 60.0;
     double hand_semitones = 0.0;
+    // An oscillator (issue #168, ADR 0191): with osc.on() the sound is the
+    // oscillator, held instead of the audio (clamp_set_state empties the
+    // sample fields).
+    OscSettings osc;
 
     // The audio compares by content (same_audio), the rest by value.
     friend bool operator==(const SetSound& x, const SetSound& y) noexcept
@@ -120,7 +124,7 @@ struct SetSound {
         return same_audio(x.audio, y.audio) && x.shaped == y.shaped && x.shape == y.shape && x.loop == y.loop &&
                x.root_key == y.root_key && x.fine_tune_cents == y.fine_tune_cents &&
                x.root_by_hand == y.root_by_hand && x.hand_pitch == y.hand_pitch &&
-               x.hand_semitones == y.hand_semitones;
+               x.hand_semitones == y.hand_semitones && x.osc == y.osc;
     }
 };
 

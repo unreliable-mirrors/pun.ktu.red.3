@@ -186,7 +186,7 @@ std::size_t first_at(const AudioBuffer& b, float level)
 
 } // namespace
 
-TEST_CASE("modulation sound: the registry has the sound's fourteen targets, the zone's at A and B offset at B",
+TEST_CASE("modulation sound: the registry has the sound's eighteen targets, the zone's at A, B offset and B's oscillator at B",
           "[modulation][sound]")
 {
     const ModParamIndex index(16);
@@ -210,7 +210,8 @@ TEST_CASE("modulation sound: the registry has the sound's fourteen targets, the 
     CHECK(sound_address(0, SoundParam::balance).slot == pun::engine::sound_slot_a);
     CHECK(sound_address(0, SoundParam::b_offset).slot == pun::engine::sound_slot_b);
     CHECK(index.valid(ModAddress{ModDomain::sound, 0, 0, 9})); // the filter envelope's Attack (ADR 0174)
-    CHECK_FALSE(index.valid(ModAddress{ModDomain::sound, 0, 0, 14}));
+    CHECK_FALSE(index.valid(ModAddress{ModDomain::sound, 0, 0, 18}));
+    CHECK(sound_address(0, SoundParam::b_cents).slot == pun::engine::sound_slot_b); // ADR 0191
     CHECK(sound_address(0, SoundParam::filter_vel).slot == pun::engine::sound_slot_a);
     CHECK(mod_from_unit(sound_param_spec(SoundParam::filter_decay), 0.5f) == Approx(std::sqrt(0.001 * 30.0)).epsilon(1e-5));
     CHECK(mod_from_unit(sound_param_spec(SoundParam::filter_vel), 0.25f) == Approx(0.25f));

@@ -623,6 +623,14 @@ void Engine::sound_mod_update() noexcept
             st.b_offset = std::clamp(zone.b_offset_semitones, -SamplerZone::max_b_offset, SamplerZone::max_b_offset);
             st.unit[static_cast<std::size_t>(SoundParam::b_offset)] =
                 mod_to_unit(sound_b_offset_spec, static_cast<float>(st.b_offset));
+            st.unit[static_cast<std::size_t>(SoundParam::a_oct)] =
+                mod_to_unit(sound_osc_oct_spec, static_cast<float>(zone.osc.oct));
+            st.unit[static_cast<std::size_t>(SoundParam::a_cents)] =
+                mod_to_unit(sound_osc_cents_spec, static_cast<float>(zone.osc.cents));
+            st.unit[static_cast<std::size_t>(SoundParam::b_oct)] =
+                mod_to_unit(sound_osc_oct_spec, static_cast<float>(zone.b.osc.oct));
+            st.unit[static_cast<std::size_t>(SoundParam::b_cents)] =
+                mod_to_unit(sound_osc_cents_spec, static_cast<float>(zone.b.osc.cents));
             st.envelope = AmpEnvelope::times(zone.amp, sample_rate_);
             st.filter = VoiceFilter::targets(zone.filter, sample_rate_);
             st.balance = balance_gains(zone);
@@ -669,13 +677,21 @@ void Engine::sound_mod_update() noexcept
             }
             moved = false;
             const double balance = value(SoundParam::balance, zone.balance);
-            f.balance = moved ? balance_gains(static_cast<float>(balance), zone.sample != nullptr, zone.b.sample != nullptr)
+            f.balance = moved ? balance_gains(static_cast<float>(balance), has_sound(zone, SoundSlot::a),
+                                              has_sound(zone, SoundSlot::b))
                               : st.balance;
             moved = false;
             const double b_offset = value(SoundParam::b_offset, st.b_offset);
             f.b_offset = moved ? std::clamp(static_cast<int>(std::lround(b_offset)), -SamplerZone::max_b_offset,
                                             SamplerZone::max_b_offset)
                                : st.b_offset;
+            // Issue #168: the oscillators' OCT (whole octaves) and cents.
+            const OscSettings* oscs[2] = {&zone.osc, &zone.b.osc};
+            for (std::size_t l = 0; l < 2; ++l) {
+                const double oct = value(l == 0 ? SoundParam::a_oct : SoundParam::b_oct, oscs[l]->oct);
+                const double cents = value(l == 0 ? SoundParam::a_cents : SoundParam::b_cents, oscs[l]->cents);
+                f.osc_semitones[l] = 12.0 * std::round(oct) + cents / 100.0;
+            }
         }
         st.done = std::max(st.done, upto);
         if (st.done > 0) {

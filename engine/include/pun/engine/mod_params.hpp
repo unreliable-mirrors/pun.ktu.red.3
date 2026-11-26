@@ -65,14 +65,21 @@ enum class SoundParam : std::uint8_t {
     filter_sustain,
     filter_release,
     filter_vel,
+    // ADR 0191 (issue #168): an oscillator sound's OCT and fine tune, A's
+    // in slot A, B's in slot B.
+    a_oct,
+    a_cents,
+    b_oct,
+    b_cents,
 };
-inline constexpr std::size_t sound_param_count = 14;
+inline constexpr std::size_t sound_param_count = 18;
 inline constexpr std::uint8_t sound_slot_a = 0;
 inline constexpr std::uint8_t sound_slot_b = 1;
 // The slot a sound parameter lives in.
 [[nodiscard]] constexpr std::uint8_t sound_param_slot(SoundParam param) noexcept
 {
-    return param == SoundParam::b_offset ? sound_slot_b : sound_slot_a;
+    return param == SoundParam::b_offset || param == SoundParam::b_oct || param == SoundParam::b_cents ? sound_slot_b
+                                                                                                       : sound_slot_a;
 }
 
 // The channel domain: per track, slot 0.
@@ -244,6 +251,10 @@ inline constexpr ModParamSpec sound_sustain_spec{0.0f, 1.0f, ModCurve::linear};
 inline constexpr ModParamSpec sound_balance_spec{0.0f, 1.0f, ModCurve::linear};
 inline constexpr ModParamSpec sound_b_offset_spec{-24.0f, 24.0f, ModCurve::linear};
 inline constexpr ModParamSpec sound_filter_vel_spec{0.0f, 1.0f, ModCurve::linear}; // ADR 0174
+// An oscillator's OCT (rounded to whole octaves where it is read) and fine
+// tune in cents (ADR 0191).
+inline constexpr ModParamSpec sound_osc_oct_spec{-3.0f, 3.0f, ModCurve::linear};
+inline constexpr ModParamSpec sound_osc_cents_spec{-100.0f, 100.0f, ModCurve::linear};
 // A sound parameter's spec.
 [[nodiscard]] const ModParamSpec& sound_param_spec(SoundParam param) noexcept;
 

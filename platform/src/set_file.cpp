@@ -374,6 +374,9 @@ constexpr std::array<const char*, 4> filter_types{"off", "low_pass", "high_pass"
 constexpr std::array<const char*, 2> resamplers{"linear", "sinc"};
 constexpr std::array<const char*, 3> directions{"forward", "reverse", "ping_pong"};
 constexpr std::array<const char*, 2> tape_modes{"restart", "resume"};
+// Issue #168: "none" is never written (a sample sound has no "osc").
+constexpr std::array<const char*, engine::osc_wave_count> osc_waves{"none", "sine", "triangle", "saw", "square", "noise"};
+static_assert(static_cast<int>(engine::OscWave::noise) == 5);
 static_assert(static_cast<int>(engine::TimeMode::seconds) == 2 && static_cast<int>(engine::FilterType::band_pass) == 3 &&
               static_cast<int>(engine::ResamplerKind::sinc) == 1 &&
               static_cast<int>(engine::PlayDirection::ping_pong) == 2 &&
@@ -385,6 +388,15 @@ juce::var sound_to_json(const engine::SetSound& s, const std::vector<NamedSample
 {
     auto* o = object();
     const juce::var keep(o);
+    if (s.osc.on()) { // issue #168: an oscillator holds only its settings
+        auto* osc = object();
+        osc->setProperty("wave", enum_name(s.osc.wave, osc_waves));
+        osc->setProperty("oct", s.osc.oct);
+        osc->setProperty("cents", s.osc.cents);
+        osc->setProperty("free", s.osc.free);
+        o->setProperty("osc", juce::var(osc));
+        return keep;
+    }
     if (s.audio != nullptr) {
         o->setProperty("audio", name_of(names, s.audio));
     }
@@ -419,6 +431,12 @@ void sound_from_json(const juce::var& o, engine::SetSound& s)
 {
     if (!o.isObject()) {
         return;
+    }
+    if (const juce::var& osc = o["osc"]; osc.isObject()) { // issue #168
+        s.osc.wave = enum_or(osc, "wave", osc_waves, engine::OscWave::none);
+        s.osc.oct = static_cast<int>(std::clamp<std::int64_t>(int_or(osc, "oct", s.osc.oct), -1000, 1000));
+        s.osc.cents = number_or(osc, "cents", s.osc.cents);
+        s.osc.free = bool_or(osc, "free", s.osc.free);
     }
     s.shaped = bool_or(o, "shaped", s.shaped);
     if (const juce::var& shape = o["shape"]; shape.isObject()) {
@@ -1312,11 +1330,12 @@ void modulator_from_json(const juce::var& v, engine::ModulatorSettings& s)
 constexpr std::array<const char*, engine::sound_param_count> sound_param_keys{
     "cutoff",         "resonance",    "filter_env",     "attack",         "decay",
     "sustain",        "release",      "balance",        "b_offset",       "filter_attack",
-    "filter_decay",   "filter_sustain", "filter_release", "filter_vel"};
+    "filter_decay",   "filter_sustain", "filter_release", "filter_vel",     "a_oct",
+    "a_cents",        "b_oct",        "b_cents"};
 constexpr std::array<const char*, engine::channel_param_count> channel_param_keys{"level", "pan", "send_a", "send_b"};
 constexpr std::array<const char*, engine::mod_domain_count> mod_domain_names{
     "sound", "midi_fx", "track_fx", "channel", "track_comp", "returns", "master", "modulator"};
-static_assert(static_cast<int>(engine::SoundParam::filter_vel) == 13 && static_cast<int>(engine::ChannelParam::send_b) == 3 &&
+static_assert(static_cast<int>(engine::SoundParam::b_cents) == 17 && static_cast<int>(engine::ChannelParam::send_b) == 3 &&
               static_cast<int>(engine::ModDomain::modulator) == 7);
 
 template <std::size_t N>

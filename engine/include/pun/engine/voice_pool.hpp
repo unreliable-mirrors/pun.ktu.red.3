@@ -153,6 +153,16 @@
 // note's own one, or the one before when the note starts a sub-block). A
 // zone that is not modulated renders exactly as before.
 //
+// Oscillator sounds (issue #168, ADR 0191, oscillator.hpp): a layer whose
+// sound is an oscillator (SoundView::osc) plays KeySource::osc: no sample,
+// cache or live shifter. It sounds at the layer's note (B: key + offset)
+// plus its zone's OCT and cents (set_osc, or the sub-block's
+// ZoneModFrame::osc_semitones), read at each render; from phase 0, or FREE
+// (oscillator.hpp). It is mono. Its amp envelope, the slot's filter and
+// filter envelope, the balance, the tape (RESTART: an oscillator has no
+// RESUME path) and stealing are a sample layer's; direction and the loop
+// don't apply. NOISE is seeded from the zone, layer, key and note-on time.
+//
 // Voice stealing, when note_on finds no free voice:
 //   1. if any voice is released (in its release ramp), the quietest of them
 //      (envelope level x velocity; ties go to the oldest);
@@ -220,6 +230,9 @@ struct ZoneModFrame {
     FilterTargets filter;
     BalanceGains balance;
     int b_offset = 0; // semitones, -24..+24
+    // Issue #168: each sound's oscillator pitch offset (OCT x 12 + cents /
+    // 100), A and B; ignored for a sample.
+    double osc_semitones[2] = {0.0, 0.0};
 };
 
 // Where a note's sound comes from (see the top of this file).
@@ -230,11 +243,13 @@ enum class KeySource : std::uint8_t {
     stale,      // the pitch cache's copy of an older sound
     live,       // a live shifter
     not_cached, // no copy and no live shifter: not sounded
+    osc,        // issue #168: an oscillator (no sample, no cache)
 };
 
 [[nodiscard]] constexpr bool sounds(KeySource s) noexcept
 {
-    return s == KeySource::root || s == KeySource::cached || s == KeySource::stale || s == KeySource::live;
+    return s == KeySource::root || s == KeySource::cached || s == KeySource::stale || s == KeySource::live ||
+           s == KeySource::osc;
 }
 
 // A read-only view of one voice slot, for tests and diagnostics.
@@ -440,6 +455,26 @@ public:
     void set_filter(std::size_t z, const FilterSettings& filter) noexcept;
     [[nodiscard]] const FilterTargets& filter(std::size_t z = 0) const noexcept { return zones_[z].filter_targets; }
 
+    // Audio thread (issue #168). Sets the oscillator pitch offsets (OCT and
+    // cents of A and B) the zone's oscillator voices play at from their next
+    // render; a note on sets it to its zone's too. The engine calls it once
+    // per block.
+    void set_osc(const SamplerZone& zone) noexcept { set_osc(0, zone); }
+    void set_osc(std::size_t z, const SamplerZone& zone) noexcept
+    {
+        Zone& zn = zones_[z];
+        zn.base_osc[0] = osc_semitones(zone.osc);
+        zn.base_osc[1] = osc_semitones(zone.b.osc);
+        if (zn.mod == nullptr) {
+            zn.osc_semitones[0] = zn.base_osc[0];
+            zn.osc_semitones[1] = zn.base_osc[1];
+        }
+    }
+    [[nodiscard]] double osc_offset(std::size_t z, SoundSlot sound) const noexcept
+    {
+        return zones_[z].osc_semitones[static_cast<std::size_t>(sound)];
+    }
+
     // Audio thread (issue #114, see the top of this file): zone z's values
     // for this block, frames[k] for the sub-block of `sub_block` frames that
     // starts at engine sample time block_start + k * sub_block, k < count
@@ -623,6 +658,12 @@ private:
         std::uint32_t fade_in_left = 0;
         std::int64_t fade_in_from = 0;
         bool fresh = false; // layer A: the slot's note was started and not rendered yet (issue #114)
+        // An oscillator layer (issue #168, source osc): its wave, the note it
+        // plays (its zone's offset is added at each render), its state.
+        OscWave wave = OscWave::none;
+        double osc_note = 60.0;
+        double osc_step = 0.0; // the phase step now (frequency / sample rate)
+        OscState osc;
     };
 
     // A key's tape (issue #23): `used` frames off the reel at engine time
@@ -651,6 +692,10 @@ private:
         std::uint32_t mod_sub_block = 32;
         std::int64_t mod_start = 0;
         bool mod_b_offset = false;
+        // Issue #168: the oscillator pitch offsets the voices read (A, B),
+        // and the last set_osc() (osc_semitones while not modulated).
+        double osc_semitones[2] = {0.0, 0.0};
+        double base_osc[2] = {0.0, 0.0};
         KeyTape keys[128] = {};
         double tape_length = 0.0;      // frames; 0: the tape is off (as of the zone's last note on)
         double rewind_per_frame = 0.0; // tape frames rewound per frame with the key up; 0: at once
@@ -704,6 +749,10 @@ private:
     template <Resampler R, bool Stereo>
     void feed_any(Voice& v, R& resampler, std::uint32_t frames, std::int64_t played) noexcept;
     std::uint32_t render_voice(Voice& v, float* left, float* right, std::uint32_t frames) noexcept;
+    // An oscillator layer (issue #168): the frame it ended at (its envelope), or still_sounding.
+    std::uint32_t render_osc(Voice& v, float* left, float* right, std::uint32_t frames) noexcept;
+    template <OscWave W>
+    std::uint32_t render_osc_wave(Voice& v, float* left, float* right, std::uint32_t frames) noexcept;
     // One layer for a block, with its tape and a resumed start's fade-in:
     // the frame it ended at, or still_sounding.
     std::uint32_t render_layer(Voice& v, float* left, float* right, std::uint32_t frames, bool& tape_counted) noexcept;
@@ -777,6 +826,8 @@ private:
         const void* owner = nullptr;
         double shift = 0.0;
         std::uint8_t note = 0; // the note the layer plays
+        OscWave wave = OscWave::none; // source osc (issue #168)
+        bool free = false;            // FREE
     };
     [[nodiscard]] Pick pick(const SoundView& sound, const void* owner, const PitchSet* pitches, std::uint8_t note,
                             bool may_play_uncached, std::size_t free_shifters) const noexcept;

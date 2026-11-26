@@ -138,6 +138,10 @@ const ModParamSpec& sound_param_spec(SoundParam param) noexcept
     case SoundParam::filter_vel: return sound_filter_vel_spec;
     case SoundParam::balance: return sound_balance_spec;
     case SoundParam::b_offset: return sound_b_offset_spec;
+    case SoundParam::a_oct:
+    case SoundParam::b_oct: return sound_osc_oct_spec;
+    case SoundParam::a_cents:
+    case SoundParam::b_cents: return sound_osc_cents_spec;
     }
     return sound_sustain_spec;
 }

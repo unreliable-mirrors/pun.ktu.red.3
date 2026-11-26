@@ -33,6 +33,13 @@ float finite_clamp(float v, float lo, float hi, float fallback) noexcept
 void clamp_sound(SetSound& s) noexcept
 {
     const SetSound defaults;
+    clamp_osc(s.osc);
+    if (s.osc.on()) { // an oscillator holds nothing of a sample (issue #168)
+        const OscSettings osc = s.osc;
+        s = defaults;
+        s.osc = osc;
+        return;
+    }
     if (s.audio == nullptr) {
         s.shaped = false;
     }
@@ -507,6 +514,8 @@ SamplerZone zone_of(const SetTrack& t)
     z.b.loop = t.b.loop;
     z.b.root_key = t.b.root_key;
     z.b.fine_tune_cents = t.b.fine_tune_cents;
+    z.osc = t.a.osc; // issue #168
+    z.b.osc = t.b.osc;
     z.amp = t.amp;
     z.filter = t.filter;
     z.resampler = t.resampler;
@@ -523,6 +532,8 @@ SetTrack set_track_of(const SamplerZone& z)
     SetTrack t;
     set_sound_fields(t.a, z.sample, z.source, z.shape, z.loop, z.root_key, z.fine_tune_cents);
     set_sound_fields(t.b, z.b.sample, z.b.source, z.b.shape, z.b.loop, z.b.root_key, z.b.fine_tune_cents);
+    t.a.osc = z.osc; // issue #168
+    t.b.osc = z.b.osc;
     t.amp = z.amp;
     t.filter = z.filter;
     t.resampler = z.resampler;
