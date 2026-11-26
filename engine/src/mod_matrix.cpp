@@ -379,6 +379,7 @@ ModResult ModBank::apply(const ModRequest& request, const ModParamIndex& index) 
                 return ModResult::invalid;
             }
         }
+        changes_ += settings_[m] == s ? 0u : 1u;
         settings_[m] = s;
         return ModResult::ok;
     }
@@ -387,6 +388,7 @@ ModResult ModBank::apply(const ModRequest& request, const ModParamIndex& index) 
         if (!clamp_modulator_setting(settings_[m].type, request.setting, v)) {
             return ModResult::invalid;
         }
+        changes_ += settings_[m].values[request.setting] == v ? 0u : 1u;
         settings_[m].values[request.setting] = v;
         return ModResult::ok;
     }
@@ -403,6 +405,7 @@ ModResult ModBank::apply(const ModRequest& request, const ModParamIndex& index) 
         a.depth = std::clamp(a.depth, -1.0f, 1.0f);
         const std::size_t at = find(m, a.target, a.follow_selected);
         if (at < count_) {
+            changes_ += assignments_[at] == a ? 0u : 1u;
             assignments_[at] = a; // a change keeps its place in the table
             return ModResult::ok;
         }
@@ -410,6 +413,7 @@ ModResult ModBank::apply(const ModRequest& request, const ModParamIndex& index) 
             return ModResult::full;
         }
         assignments_[count_++] = a;
+        ++changes_;
         return ModResult::ok;
     }
     case ModOp::remove: {
@@ -421,19 +425,30 @@ ModResult ModBank::apply(const ModRequest& request, const ModParamIndex& index) 
                   assignments_.begin() + static_cast<std::ptrdiff_t>(count_),
                   assignments_.begin() + static_cast<std::ptrdiff_t>(at));
         --count_;
+        ++changes_;
         return ModResult::ok;
     }
     case ModOp::clear: {
-        settings_[m] = default_modulator_settings(ModType::none);
+        const ModulatorSettings cleared = default_modulator_settings(ModType::none);
+        bool changed = !(settings_[m] == cleared);
+        settings_[m] = cleared;
         std::size_t w = 0;
         for (std::size_t i = 0; i < count_; ++i) {
             if (assignments_[i].modulator != m) {
                 assignments_[w++] = assignments_[i];
             }
         }
+        changed = changed || w != count_;
         count_ = w;
+        changes_ += changed ? 1u : 0u;
         return ModResult::ok;
     }
+    case ModOp::truncate:
+        if (request.count < count_) {
+            count_ = request.count;
+            ++changes_;
+        }
+        return ModResult::ok;
     }
     return ModResult::invalid;
 }
@@ -1160,7 +1175,8 @@ void ModMatrix::apply(const ModRequest& request) noexcept
         dirty_ = true;
         break;
     case ModOp::assign:
-    case ModOp::remove: dirty_ = true; break;
+    case ModOp::remove:
+    case ModOp::truncate: dirty_ = true; break;
     }
 }
 

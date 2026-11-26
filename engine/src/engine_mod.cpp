@@ -168,9 +168,13 @@ ModResult Engine::push_mod(const ModRequest& request) noexcept
     if (!mod_requests_.can_push() || !commands_.can_push()) {
         return ModResult::queue_full;
     }
+    const std::uint64_t changes = mod_bank_.changes();
     const ModResult result = mod_bank_.apply(request, mod_.index());
     if (result != ModResult::ok) {
         return result;
+    }
+    if (mod_bank_.changes() != changes) {
+        bump_set_revision(); // issue #139: the same value again doesn't
     }
     ModRequest r = request;
     r.serial = ++mod_serial_;

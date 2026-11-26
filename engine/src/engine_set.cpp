@@ -1,4 +1,4 @@
-// SETS (issues #135-#138, ADR 0166): capture and restore a set's state, and
+// SETS (issues #135-#139, ADR 0166): capture and restore a set's state, and
 // the change counter behind the unsaved dot. Control thread only; the audio
 // thread does no work for any of it.
 
@@ -212,7 +212,91 @@ void clamp_clips_and_scenes(SetState& state)
     }
 }
 
+// ---- the modulators (issue #139) ----------------------------------------------
+
+bool valid_mod_type(ModType type) noexcept
+{
+    return static_cast<std::uint8_t>(type) <= static_cast<std::uint8_t>(ModType::macro);
+}
+
+void clamp_set_modulator(ModulatorSettings& s) noexcept
+{
+    if (!valid_mod_type(s.type) || s.type == ModType::none) {
+        s = ModulatorSettings{};
+        return;
+    }
+    const ModulatorSettings d = default_modulator_settings(s.type);
+    const std::size_t used = set_modulator_setting_count(s.type);
+    for (std::size_t i = 0; i < mod_setting_count; ++i) {
+        if (i >= used) {
+            s.values[i] = 0.0f;
+        } else if (!clamp_modulator_setting(s.type, i, s.values[i])) {
+            s.values[i] = d.values[i]; // NaN
+        }
+    }
+}
+
+// A target the registry knows (any track up to set_tracks_max; the engine
+// checks its own track count on restore).
+bool valid_mod_target(const ModAddress& a) noexcept
+{
+    return static_cast<std::size_t>(a.domain) < mod_domain_count && mod_param_spec(a) != nullptr;
+}
+
 } // namespace
+
+std::size_t set_modulator_setting_count(ModType type) noexcept
+{
+    switch (type) {
+    case ModType::macro: return 2;
+    case ModType::lfo: return 8;
+    case ModType::env: return 9;
+    case ModType::note: return 6;
+    case ModType::random: return 5;
+    case ModType::step: return mod_setting_count; // 4 + 16 step values
+    case ModType::none: break;
+    }
+    return 0;
+}
+
+static_assert(static_cast<std::size_t>(MacroSetting::smoothing_ms) == 1 &&
+              static_cast<std::size_t>(LfoSetting::note_track) == 7 &&
+              static_cast<std::size_t>(EnvSetting::note_track) == 8 &&
+              static_cast<std::size_t>(NoteSetting::note_track) == 5 &&
+              static_cast<std::size_t>(RandomSetting::note_track) == 4 &&
+              step_value_setting(step_max_count - 1) == mod_setting_count - 1);
+
+void clamp_set_modulators(SetModulators& mods) noexcept
+{
+    for (ModulatorSettings& s : mods.slots) {
+        clamp_set_modulator(s);
+    }
+    std::vector<ModAssignment>& list = mods.assignments;
+    std::size_t kept = 0;
+    for (std::size_t i = 0; i < list.size() && kept < mod_assignment_capacity; ++i) {
+        ModAssignment a = list[i];
+        if (a.modulator >= modulator_count || std::isnan(a.depth) ||
+            (a.polarity != ModPolarity::bi && a.polarity != ModPolarity::uni)) {
+            continue;
+        }
+        if (!mod_domain_layout(a.target.domain).per_track) {
+            a.target.track = 0;
+        }
+        if (!valid_mod_target(a.target) ||
+            (a.target.domain == ModDomain::modulator && a.target.slot == a.modulator)) {
+            continue;
+        }
+        a.depth = std::clamp(a.depth, -1.0f, 1.0f);
+        const bool twice = std::any_of(list.begin(), list.begin() + static_cast<std::ptrdiff_t>(kept), [&](const ModAssignment& b) {
+            return b.modulator == a.modulator && b.target == a.target && b.follow_selected == a.follow_selected;
+        });
+        if (!twice) {
+            list[kept++] = a;
+        }
+    }
+    list.resize(kept); // shrinking: no allocation
+}
+
 
 std::array<float, comp_param_count> default_comp_params() noexcept
 {
@@ -352,6 +436,7 @@ void clamp_set_state(SetState& state)
         t.launch_quantize = LaunchQuantize::bar;
     }
     clamp_clips_and_scenes(state);
+    clamp_set_modulators(state.modulators);
 }
 
 SamplerZone zone_of(const SetTrack& t)
@@ -759,6 +844,60 @@ bool Engine::restore_clips_and_scenes(const SetState& s)
     return ok;
 }
 
+// ---- the modulators (issue #139) ----------------------------------------------
+
+SetModulators Engine::modulators_set() const
+{
+    // The control thread's bank: what the calls left it as, never the audio
+    // thread's copy.
+    SetModulators s;
+    for (std::size_t m = 0; m < modulator_count; ++m) {
+        s.slots[m] = mod_bank_.modulator(m);
+        if (s.slots[m].type == ModType::none) {
+            s.slots[m] = ModulatorSettings{}; // empty, as a set holds it
+            continue;
+        }
+        const std::size_t used = set_modulator_setting_count(s.slots[m].type);
+        for (std::size_t i = used; i < mod_setting_count; ++i) {
+            s.slots[m].values[i] = 0.0f; // unused: as a set holds them
+        }
+    }
+    const std::span<const ModAssignment> list = mod_bank_.assignments();
+    s.assignments.assign(list.begin(), list.end());
+    return s;
+}
+
+bool Engine::restore_modulators(const SetModulators& want)
+{
+    // Through the side queue, as the controls change them (push_mod): a
+    // modulator whose settings differ gets them whole; the assignments keep
+    // the longest run they share with the set from the start of the table,
+    // then the rest are cut and the set's added in its order. One the
+    // engine refuses (a track it doesn't have) is left out.
+    const SetModulators have = modulators_set();
+    bool ok = true;
+    for (std::size_t m = 0; m < modulator_count; ++m) {
+        if (!(have.slots[m] == want.slots[m])) {
+            ok = set_modulator(m, want.slots[m]) != ModResult::queue_full && ok;
+        }
+    }
+    std::size_t same = 0;
+    while (same < have.assignments.size() && same < want.assignments.size() &&
+           have.assignments[same] == want.assignments[same]) {
+        ++same;
+    }
+    if (same < have.assignments.size()) {
+        ModRequest r;
+        r.op = ModOp::truncate;
+        r.count = static_cast<std::uint16_t>(same);
+        ok = push_mod(r) != ModResult::queue_full && ok;
+    }
+    for (std::size_t i = same; i < want.assignments.size(); ++i) {
+        ok = assign_modulation(want.assignments[i]) != ModResult::queue_full && ok;
+    }
+    return ok;
+}
+
 SetState Engine::capture_set() const
 {
     SetState state;
@@ -786,6 +925,7 @@ SetState Engine::capture_set() const
     state.returns = returns_set();
     state.master = master_set();
     capture_clips_and_scenes(state);
+    state.modulators = modulators_set();
     return state;
 }
 
@@ -828,6 +968,8 @@ bool Engine::restore_set(const SetState& state)
     }
     restore_returns(s.returns);
     restore_master(s.master);
+    // The modulators (issue #139) last, so their targets are in place.
+    ok = restore_modulators(s.modulators) && ok;
     return ok;
 }
 

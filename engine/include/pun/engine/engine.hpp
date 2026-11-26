@@ -566,6 +566,12 @@ public:
     //     one publish each (a clip or scene already holding the same
     //     contents keeps its version). Slots are fitted to the track count.
     //     Recording into a clip is not stopped here: the caller stops it.
+    //     The modulators (issue #139) last, through the side queue as from
+    //     the controls: a modulator whose settings differ gets them whole
+    //     (a new type starts at its settings; one left alone runs on), and
+    //     the assignment table ends up as the set's, in its order (the run
+    //     both share from the start is kept; an assignment to a track this
+    //     engine doesn't have is left out).
     //     False if the queue was full (the set may then be partly applied).
     //     The engine is 4/4 only for now: a set's metre is kept in the file
     //     but not applied.
@@ -581,8 +587,10 @@ public:
     // again, or a refused one, doesn't), and any change to the clips and
     // scenes (issue #138: the stores count them, ClipStore::changes,
     // SceneStore::changes; a new version with the same contents doesn't)
-    // or the project's launch quantize. Derived changes (a render or a key
-    // detection landing, meters, modulation) don't bump it. A restore_set that
+    // or the project's launch quantize, or any modulation call that changes
+    // the bank (issue #139: a setting, a MACRO's value, an assignment; the
+    // same value again doesn't). Derived changes (a render or a key
+    // detection landing, meters, a modulator running) don't bump it. A restore_set that
     // changes something bumps it too, so take the revision after it as the
     // opened set's.
     [[nodiscard]] std::uint64_t set_revision() const noexcept
@@ -2214,7 +2222,9 @@ private:
     // the requests behind the modulation commands (paired by serial); the
     // audio thread's matrix. A request at or below mod_synced_serial_ was in
     // the bank prepare() copied to the matrix: skipped.
-    static constexpr std::size_t mod_queue_capacity = 256;
+    // Room for a whole set's restore (issue #139: 16 modulators, a truncate
+    // and 256 assignments) on top of what the controls send.
+    static constexpr std::size_t mod_queue_capacity = 512;
     ModBank mod_bank_;
     SpscQueue<ModRequest> mod_requests_{mod_queue_capacity};
     std::uint32_t mod_serial_ = 0;        // control thread
@@ -2350,6 +2360,10 @@ private:
     // Clips and scenes (issue #138).
     void capture_clips_and_scenes(SetState& state) const;
     bool restore_clips_and_scenes(const SetState& state);
+    // The modulators (issue #139): from the control thread's bank, and back
+    // through the side queue.
+    [[nodiscard]] SetModulators modulators_set() const;
+    bool restore_modulators(const SetModulators& want);
     double set_tempo_bpm_ = 120.0;
     std::atomic<std::uint64_t> set_revision_{0};
     std::atomic<double> grid_beat_position_{0.0};

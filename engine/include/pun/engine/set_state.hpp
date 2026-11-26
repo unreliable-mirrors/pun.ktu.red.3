@@ -17,7 +17,8 @@
 //               STEP view, launch quantize, rows and LINKED (issue #138)
 //   scenes      every scene, in order, by id: its slots (the clip lanes,
 //               one clip id per track), length, THEN, repeat and quantize
-// Later issues add theirs next to it (#139 the modulators). Each section
+//   modulators  the 16 modulators and their assignments (issue #139)
+// Later issues add theirs next to it. Each section
 // has its defaults (an empty set) and its ranges; clamp_set_state() pulls
 // every value into range, as a value from MIDI would be.
 //
@@ -34,6 +35,7 @@
 #include <pun/engine/loop.hpp>
 #include <pun/engine/master_limiter.hpp>
 #include <pun/engine/midi_fx.hpp>
+#include <pun/engine/mod_matrix.hpp>
 #include <pun/engine/project_snapshot.hpp>
 #include <pun/engine/resampler.hpp>
 #include <pun/engine/return_delay.hpp>
@@ -269,6 +271,31 @@ struct SetScene {
     bool operator==(const SetScene&) const = default;
 };
 
+// ---- the modulators (issue #139) --------------------------------------------
+//
+// The bank as the player set it (Engine::modulation(), the control thread's
+// copy): each modulator's type, ON and settings (a MACRO's value is its
+// MacroSetting::value), and the assignments in the table's order. What a
+// modulator is doing as it runs (an LFO's phase, an envelope or a glide
+// under way, a RANDOM's count of note-ons, its output) is not in a set: on
+// restore a modulator whose settings change starts as a change from the
+// controls does (a new type at its settings), one left alone runs on. A
+// macro knob's PICKUP / JUMP belongs to the mapping file, not the set.
+
+// How many of the 20 settings a type uses (MACRO 2, LFO 8, ENV 9, NOTE 6,
+// RANDOM 5, STEP 4 + the 16 step values, none 0). A set holds the others
+// at 0, their default.
+[[nodiscard]] std::size_t set_modulator_setting_count(ModType type) noexcept;
+
+struct SetModulators {
+    std::array<ModulatorSettings, modulator_count> slots{};
+    // In the table's order (the order they are summed in), at most
+    // mod_assignment_capacity.
+    std::vector<ModAssignment> assignments;
+
+    bool operator==(const SetModulators&) const = default;
+};
+
 struct SetState {
     SetTransport transport;
     // Track 1 first. A track past the end is an empty track (SetTrack{}):
@@ -283,12 +310,15 @@ struct SetState {
     std::vector<SetClip> clips;
     // Every scene, in the order of the session grid.
     std::vector<SetScene> scenes;
+    // The 16 modulators and their assignments (issue #139).
+    SetModulators modulators;
 
     // Missing tracks and channels compare as default ones.
     friend bool operator==(const SetState& x, const SetState& y) noexcept
     {
         return x.transport == y.transport && same_list(x.tracks, y.tracks) && same_list(x.channels, y.channels) &&
-               x.returns == y.returns && x.master == y.master && x.clips == y.clips && x.scenes == y.scenes;
+               x.returns == y.returns && x.master == y.master && x.clips == y.clips && x.scenes == y.scenes &&
+               x.modulators == y.modulators;
     }
 
 private:
@@ -321,10 +351,19 @@ private:
 // normalised (clip.hpp, scene.hpp) and an empty name gets the store's
 // (CLIP_001, SCENE_001). A slot naming a clip the set doesn't hold is
 // emptied, a GO TO naming a scene it doesn't hold is cleared, and a scene
-// holds at most set_tracks_max slots. (Allocates: not noexcept.)
+// holds at most set_tracks_max slots.
+// The modulators: a slot of a type this build doesn't know is emptied; a
+// setting is clamped as the bank clamps it (NaN: the type's default), and
+// the settings a type doesn't use are 0. An assignment is dropped when its
+// modulator, polarity or target isn't one (mod_param_spec), its depth is
+// NaN, it targets its own modulator's settings, or an earlier one has the
+// same modulator, target and SEL flag; past 256 the rest are dropped. Depth
+// is clamped to -1..1, and a global target's track is 0. (Allocates: not
+// noexcept.)
 void clamp_set_state(SetState& state);
 void clamp_set_track(SetTrack& track) noexcept;
 void clamp_set_channel(SetChannel& channel) noexcept;
+void clamp_set_modulators(SetModulators& modulators) noexcept;
 
 // The zone a track's set state publishes (SamplerZone: A's fields, b), and
 // the set state of a zone as given (root by hand left out: it lives in the

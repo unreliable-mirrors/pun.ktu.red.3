@@ -24,8 +24,43 @@
 //       "limit": { "on", "true_peak", "ceiling_db", "release_ms", "lookahead_ms" },
 //       "level_db": <db> },
 //     "clips": [ <clip>, ... ],         by id (issue #138)
-//     "scenes": [ <scene>, ... ] }      in the session grid's order
+//     "scenes": [ <scene>, ... ],       in the session grid's order
+//     "modulators": {                   issue #139
+//       "slots": [ <modulator> | null, ... ],   M1 first, 16; null: empty
+//       "assignments": [ <assignment>, ... ] } } in the table's order
 // with
+//   <modulator> = { "type": "lfo" | "env" | "note" | "random" | "step" | "macro",
+//     "on": true, then the type's settings by name (MacroSetting, LfoSetting, ...):
+//       macro:  "value", "smoothing_ms"
+//       lfo:    "shape", "rate_mode", "division", "feel", "free_hz", "phase_deg",
+//               "retrigger", "note_track"
+//       env:    "mode", "attack_ms", "decay_ms", "sustain", "release_ms", "trigger",
+//               "grid_division", "velocity", "note_track"
+//       note:   "source", "low", "high", "glide_ms", "release", "note_track"
+//       random: "trigger", "division", "seed", "smoothing_ms", "note_track"
+//       step:   "count", "length", "glide_ms", "retrigger", "steps": [ 16 numbers ] }
+//     A choice is its whole number as the engine holds it (mod_matrix.hpp);
+//     "note_track" is a track's number from 1, or "sel" (the selected
+//     track). A MACRO's "value" is the macro's value; its knob's PICKUP /
+//     JUMP is the mapping file's. What a modulator is doing as it runs (a
+//     phase, an envelope, a glide) is not saved.
+//   <assignment> = { "modulator": 1..16, "target": <target>, "sel": false,
+//     "depth": -1..1, "polarity": "bi" | "uni" }
+//   <target> = what the parameter is, never its place in the registry:
+//     "sound/<track>/cutoff" | resonance | filter_env | attack | decay | sustain
+//       | release | balance | b_offset
+//     "channel/<track>/level" | pan | send_a | send_b
+//     "track_fx/<track>/<slot>/p<n>" (n 1..8) | "track_fx/<track>/<slot>/mix"
+//     "midi_fx/<track>/<slot>/p<n>" (n 1..9)
+//     "track_comp/<track>/<comp key>"
+//     "returns/a/<delay key>" | "returns/b/<reverb key>" | "returns/a|b/level_db"
+//     "master/comp/<comp key>" | "master/limit/<limit key>" | "master/level_db"
+//     "modulator/<m>/p<n>" (n 1..20)
+//   Tracks, slots and modulators count from 1. TRACK FX, MIDI FX and a
+//   modulator's settings go by index: an index means what the slot's type
+//   makes it (ADR 0143, 0145). An assignment whose target doesn't name a
+//   parameter (an unknown name, a choice) is dropped; the others are kept.
+// and
 //   <clip> = { "id": 1, "name": "CLIP_001", "bars": 2,
 //     "step": "1/16" | "1/8" | "1/32" | "1/8T" | "1/16T" | "1/32T" | "1/4" | "1/2" | "1 BAR",
 //     "quantize": <quantize>, "linked": false, "rows": [ <pitch>, ... ],

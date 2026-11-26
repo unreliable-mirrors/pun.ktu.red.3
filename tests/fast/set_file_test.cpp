@@ -1,9 +1,10 @@
-// SETS (issues #135-#137, ADR 0166): the .punset file. A zip with set.json
+// SETS (issues #135-#139, ADR 0166): the .punset file. A zip with set.json
 // and samples/, written atomically; reading refuses what it can't open with
 // a reason, ignores unknown fields and clamps. Each track's sounds and their
 // audio (32-bit float WAVs, each sample once), the mixer and FX round-trip
 // exactly; an effect of an unknown type is skipped. Platform test.
 
+#include "support/set_modulators.hpp"
 #include "support/temp_path.hpp"
 #include "support/test_samples.hpp"
 
@@ -971,4 +972,150 @@ TEST_CASE("a set's clips and scenes saved and opened play as the original's do",
     }
     CHECK(peak > 0.1f);
     CHECK(std::memcmp(x.data(), y.data(), x.size() * sizeof(float)) == 0);
+}
+
+// ---- the modulators (issue #139) ---------------------------------------------------
+
+TEST_CASE("every modulator setting and assignment round-trips through a .punset file, and plays alike", "[sets][file]")
+{
+    using pun::engine::Command;
+    using pun::engine::Engine;
+    TempDir t;
+    const fs::path path = t.dir / "mods.punset";
+
+    const auto prepare = [](Engine& engine) {
+        engine.prepare(48000.0, 64);
+        auto snapshot = std::make_unique<pun::engine::ProjectSnapshot>();
+        snapshot->zone.sample = pun::test::sine_sample(220.0, 48000.0, 1.0, 0.4);
+        snapshot->zone.root_key = 57;
+        snapshot->zone.amp = pun::test::instant_envelope();
+        snapshot->zone.filter.type = pun::engine::FilterType::low_pass;
+        engine.publish(0, std::move(snapshot));
+        settle(engine);
+        REQUIRE(engine.select_track(3));
+    };
+    Engine original(manual_config());
+    prepare(original);
+    REQUIRE(original.set_track_fx(0, 1, pun::engine::EffectType::tremolo));
+    REQUIRE(pun::test::set_rich_modulators(original));
+    const SetState s = original.capture_set();
+
+    REQUIRE(SetFile::write(path, s).ok);
+    const auto read = SetFile::read(path);
+    REQUIRE(read.state.has_value());
+    CHECK(read.state->modulators == s.modulators);
+    CHECK(*read.state == s);
+
+    // Targets by what they are, a SEL note track as "sel".
+    const juce::var json = juce::JSON::parse(juce::String(SetFile::to_json(s)));
+    const juce::var& mods = json["modulators"];
+    REQUIRE(mods["slots"].getArray() != nullptr);
+    CHECK(mods["slots"].getArray()->size() == 16);
+    CHECK(mods["slots"][0]["type"].toString() == "lfo");
+    CHECK(mods["slots"][1]["note_track"].toString() == "sel");
+    CHECK(static_cast<int>(mods["slots"][0]["note_track"]) == 4); // track 4 (index 3)
+    CHECK(mods["slots"][4]["steps"].getArray()->size() == 16);
+    CHECK(mods["slots"][5]["type"].toString() == "macro");
+    CHECK(static_cast<double>(mods["slots"][5]["value"]) == static_cast<double>(0.3f));
+    CHECK(mods["slots"][8].isVoid());
+    std::vector<std::string> targets;
+    for (const auto& a : *mods["assignments"].getArray()) {
+        targets.push_back(a["target"].toString().toStdString());
+    }
+    CHECK(targets == std::vector<std::string>{
+                         "channel/1/level", "channel/1/pan", "channel/6/level", "channel/4/send_b", "sound/1/cutoff",
+                         "sound/3/b_offset", "track_fx/1/2/p3", "track_fx/1/2/mix", "midi_fx/3/1/p5",
+                         "track_comp/2/threshold_db", "returns/a/feedback", "returns/b/size", "returns/a/level_db",
+                         "returns/b/level_db", "master/comp/knee_db", "master/limit/ceiling_db", "master/level_db",
+                         "modulator/1/p6", "sound/1/resonance"});
+    const juce::var& first = mods["assignments"][0];
+    CHECK(static_cast<int>(first["modulator"]) == 1);
+    CHECK(first["polarity"].toString() == "bi");
+    CHECK_FALSE(static_cast<bool>(first["sel"]));
+    CHECK(static_cast<bool>(mods["assignments"][2]["sel"]));
+
+    // Opened into another engine, it plays as the original does.
+    Engine restored(manual_config());
+    prepare(restored);
+    REQUIRE(restored.restore_set(*read.state));
+    CHECK(restored.capture_set() == s);
+    const auto play = [](Engine& engine) {
+        REQUIRE(engine.push_command(Command::make_transport(pun::engine::TransportAction::start)));
+        std::vector<float> out, l(64), r(64);
+        float* outputs[] = {l.data(), r.data()};
+        for (int n = 0; n < 3; ++n) {
+            REQUIRE(engine.push_command(Command::make_note_on(static_cast<std::uint8_t>(57 + n), 0.7f, 0, 0)));
+            for (int i = 0; i < 600; ++i) {
+                engine.render(outputs, 2, 64);
+                out.insert(out.end(), l.begin(), l.end());
+                out.insert(out.end(), r.begin(), r.end());
+            }
+            REQUIRE(engine.push_command(Command::make_note_off(static_cast<std::uint8_t>(57 + n), 0, 0)));
+        }
+        return out;
+    };
+    const auto x = play(original);
+    const auto y = play(restored);
+    REQUIRE(x.size() == y.size());
+    float peak = 0.0f;
+    for (const float v : x) {
+        peak = std::max(peak, std::abs(v));
+    }
+    CHECK(peak > 0.05f);
+    CHECK(std::memcmp(x.data(), y.data(), x.size() * sizeof(float)) == 0);
+}
+
+TEST_CASE("reading modulators drops a target name that doesn't resolve and keeps the rest", "[sets][file]")
+{
+    using pun::engine::ChannelParam;
+    using pun::engine::ModType;
+    const auto r = SetFile::from_json(R"({ "format": 1,
+        "modulators": {
+          "slots": [ { "type": "macro", "value": 0.75, "smoothing_ms": "slow", "wobble": 3 },
+                     { "type": "wobble", "rate": 2 },
+                     null,
+                     { "type": "env", "note_track": "sel", "attack_ms": 99999 },
+                     { "type": "note", "note_track": 2 },
+                     "lfo" ],
+          "assignments": [
+            { "modulator": 1, "target": "channel/2/pan", "depth": -0.5, "polarity": "bi" },
+            { "modulator": 1, "target": "channel/2/volume" },
+            { "modulator": 1, "target": "channel/0/level" },
+            { "modulator": 1, "target": "channel/2" },
+            { "modulator": 1, "target": "nowhere/1/level" },
+            { "modulator": 1, "target": "track_fx/1/5/p1" },
+            { "modulator": 1, "target": "track_fx/1/1/p9" },
+            { "modulator": 1, "target": "returns/a/time_mode" },
+            { "modulator": 1, "target": "returns/c/level_db" },
+            { "modulator": 1, "target": "master/limit/lookahead_ms" },
+            { "modulator": 1, "target": "modulator/17/p1" },
+            { "modulator": 1, "target": "modulator/2/p21" },
+            { "modulator": 17, "target": "channel/1/level" },
+            { "target": "channel/1/level" },
+            { "modulator": 1, "target": 12 },
+            { "modulator": 4, "target": "track_fx/1/1/mix", "sel": true, "polarity": "sideways" },
+            { "modulator": 5, "target": "modulator/1/p1", "depth": 9 },
+            { "modulator": 5, "target": "master/level_db" } ] } })");
+    REQUIRE(r.state.has_value());
+    const auto& m = r.state->modulators;
+    CHECK(m.slots[0].type == ModType::macro);
+    CHECK(m.slots[0].values[0] == 0.75f);
+    CHECK(m.slots[0].values[1] == pun::engine::macro_default_smoothing_ms); // not a number: the default
+    CHECK(m.slots[1] == pun::engine::ModulatorSettings{});                    // unknown type: empty
+    CHECK(m.slots[2] == pun::engine::ModulatorSettings{});
+    CHECK(m.slots[3].values[static_cast<std::size_t>(pun::engine::EnvSetting::note_track)] == 255.0f);
+    CHECK(m.slots[3].values[static_cast<std::size_t>(pun::engine::EnvSetting::attack_ms)] == pun::engine::env_max_ms);
+    CHECK(m.slots[4].values[static_cast<std::size_t>(pun::engine::NoteSetting::note_track)] == 1.0f);
+    CHECK(m.slots[5] == pun::engine::ModulatorSettings{});
+    REQUIRE(m.assignments.size() == 4);
+    CHECK(m.assignments[0].target == pun::engine::channel_address(1, ChannelParam::pan));
+    CHECK(m.assignments[0].depth == -0.5f);
+    CHECK(m.assignments[0].polarity == pun::engine::ModPolarity::bi);
+    CHECK(m.assignments[1].modulator == 3);
+    CHECK(m.assignments[1].target == pun::engine::track_fx_address(0, 0, pun::engine::track_fx_mix_param));
+    CHECK(m.assignments[1].follow_selected);
+    CHECK(m.assignments[1].polarity == pun::engine::ModPolarity::uni); // unknown: UNI
+    CHECK(m.assignments[2].target == pun::engine::modulator_setting_address(0, 0));
+    CHECK(m.assignments[2].depth == 1.0f);
+    CHECK(m.assignments[3].target == pun::engine::master_address(pun::engine::master_level_slot, 0));
 }

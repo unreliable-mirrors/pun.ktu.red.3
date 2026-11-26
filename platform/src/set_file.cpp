@@ -10,7 +10,10 @@
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <stdexcept>
+#include <string>
+#include <string_view>
 #include <system_error>
 #include <utility>
 #include <vector>
@@ -1119,6 +1122,362 @@ void list_from_json(const juce::var& v, std::vector<T>& items, std::size_t max, 
     }
 }
 
+// ---- the modulators (issue #139) ------------------------------------------------
+
+// Types by a name of their own; an empty slot is null.
+constexpr std::array<const char*, 7> mod_type_names{"none", "lfo", "env", "note", "random", "step", "macro"};
+static_assert(static_cast<int>(engine::ModType::macro) == 6);
+
+// Each type's settings by name, indexed by its setting enum (MacroSetting,
+// LfoSetting, ...). STEP's 16 values are "steps", a list.
+constexpr std::array<const char*, 2> macro_keys{"value", "smoothing_ms"};
+constexpr std::array<const char*, 8> lfo_keys{"shape",   "rate_mode", "division",  "feel",
+                                              "free_hz", "phase_deg", "retrigger", "note_track"};
+constexpr std::array<const char*, 9> env_keys{"mode",    "attack_ms",     "decay_ms", "sustain",   "release_ms",
+                                              "trigger", "grid_division", "velocity", "note_track"};
+constexpr std::array<const char*, 6> note_keys{"source", "low", "high", "glide_ms", "release", "note_track"};
+constexpr std::array<const char*, 5> random_keys{"trigger", "division", "seed", "smoothing_ms", "note_track"};
+constexpr std::array<const char*, 4> step_keys{"count", "length", "glide_ms", "retrigger"};
+static_assert(static_cast<int>(engine::LfoSetting::note_track) == 7 && static_cast<int>(engine::EnvSetting::note_track) == 8 &&
+              static_cast<int>(engine::NoteSetting::note_track) == 5 &&
+              static_cast<int>(engine::RandomSetting::note_track) == 4 &&
+              static_cast<int>(engine::StepSetting::value_0) == 4 &&
+              static_cast<int>(engine::MacroSetting::smoothing_ms) == 1);
+
+// The keys of a type's named settings (STEP: the four before its values).
+std::vector<const char*> mod_setting_keys(engine::ModType type)
+{
+    using T = engine::ModType;
+    const auto of = [](const auto& keys) { return std::vector<const char*>(keys.begin(), keys.end()); };
+    switch (type) {
+    case T::macro: return of(macro_keys);
+    case T::lfo: return of(lfo_keys);
+    case T::env: return of(env_keys);
+    case T::note: return of(note_keys);
+    case T::random: return of(random_keys);
+    case T::step: return of(step_keys);
+    case T::none: break;
+    }
+    return {};
+}
+
+bool is_note_track_key(const char* key) { return std::string_view(key) == "note_track"; }
+
+// A note track: "sel" (engine::mod_note_track_selected), or the track's
+// number from 1.
+juce::var note_track_to_json(float v)
+{
+    if (v == static_cast<float>(engine::mod_note_track_selected)) {
+        return "sel";
+    }
+    return static_cast<double>(v) + 1.0;
+}
+
+float note_track_or(const juce::var& object, const char* name, float fallback)
+{
+    const juce::var& v = object[name];
+    if (v.isString() && v.toString() == "sel") {
+        return static_cast<float>(engine::mod_note_track_selected);
+    }
+    return is_number(v) ? static_cast<float>(number_or(object, name, fallback + 1.0) - 1.0) : fallback;
+}
+
+juce::var modulator_to_json(const engine::ModulatorSettings& s)
+{
+    if (s.type == engine::ModType::none) {
+        return {};
+    }
+    auto* o = object();
+    const juce::var keep(o);
+    o->setProperty("type", enum_name(s.type, mod_type_names));
+    o->setProperty("on", s.on);
+    const auto keys = mod_setting_keys(s.type);
+    for (std::size_t i = 0; i < keys.size(); ++i) {
+        o->setProperty(keys[i], is_note_track_key(keys[i]) ? note_track_to_json(s.values[i])
+                                                           : juce::var(static_cast<double>(s.values[i])));
+    }
+    if (s.type == engine::ModType::step) {
+        juce::Array<juce::var> steps;
+        for (std::size_t i = 0; i < engine::step_max_count; ++i) {
+            steps.add(static_cast<double>(s.values[engine::step_value_setting(i)]));
+        }
+        o->setProperty("steps", steps);
+    }
+    return keep;
+}
+
+void modulator_from_json(const juce::var& v, engine::ModulatorSettings& s)
+{
+    s = engine::ModulatorSettings{};
+    if (!v.isObject()) {
+        return; // empty
+    }
+    const engine::ModType type = enum_or(v, "type", mod_type_names, engine::ModType::none);
+    if (type == engine::ModType::none) {
+        return; // a type this build doesn't know: empty
+    }
+    s = engine::default_modulator_settings(type);
+    s.on = bool_or(v, "on", s.on);
+    const auto keys = mod_setting_keys(type);
+    for (std::size_t i = 0; i < keys.size(); ++i) {
+        s.values[i] = is_note_track_key(keys[i]) ? note_track_or(v, keys[i], s.values[i])
+                                                 : float_or(v, keys[i], s.values[i]);
+    }
+    if (type == engine::ModType::step) {
+        std::array<float, engine::step_max_count> steps{};
+        for (std::size_t i = 0; i < steps.size(); ++i) {
+            steps[i] = s.values[engine::step_value_setting(i)];
+        }
+        param_list_from_json(v["steps"], steps);
+        for (std::size_t i = 0; i < steps.size(); ++i) {
+            s.values[engine::step_value_setting(i)] = steps[i];
+        }
+    }
+}
+
+// A target by what it is, never by its place in the registry (ModParamIndex):
+//   sound/<track>/<SoundParam>             channel/<track>/<ChannelParam>
+//   track_fx/<track>/<slot>/p<n> | mix     midi_fx/<track>/<slot>/p<n>
+//   track_comp/<track>/<comp key>
+//   returns/a/<delay key> | level_db       returns/b/<reverb key> | level_db
+//   master/comp/<comp key>   master/limit/<limit key>   master/level_db
+//   modulator/<m>/p<n>
+// Tracks, slots, modulators and p<n> count from 1. TRACK FX, MIDI FX and a
+// modulator's settings are by index: what an index means is the type's in
+// the slot, and the address keeps it when the type changes (ADR 0143, 0145).
+constexpr std::array<const char*, engine::sound_param_count> sound_param_keys{
+    "cutoff", "resonance", "filter_env", "attack", "decay", "sustain", "release", "balance", "b_offset"};
+constexpr std::array<const char*, engine::channel_param_count> channel_param_keys{"level", "pan", "send_a", "send_b"};
+constexpr std::array<const char*, engine::mod_domain_count> mod_domain_names{
+    "sound", "midi_fx", "track_fx", "channel", "track_comp", "returns", "master", "modulator"};
+static_assert(static_cast<int>(engine::SoundParam::b_offset) == 8 && static_cast<int>(engine::ChannelParam::send_b) == 3 &&
+              static_cast<int>(engine::ModDomain::modulator) == 7);
+
+template <std::size_t N>
+std::string key_of(const std::array<const char*, N>& keys, std::size_t i)
+{
+    return i < N ? keys[i] : "?";
+}
+
+std::string target_name(const engine::ModAddress& a)
+{
+    using D = engine::ModDomain;
+    const auto n = [](std::size_t i) { return std::to_string(i + 1); };
+    const std::string domain = enum_name(a.domain, mod_domain_names);
+    switch (a.domain) {
+    case D::sound: return domain + "/" + n(a.track) + "/" + key_of(sound_param_keys, a.param);
+    case D::channel: return domain + "/" + n(a.track) + "/" + key_of(channel_param_keys, a.param);
+    case D::track_fx:
+        return domain + "/" + n(a.track) + "/" + n(a.slot) + "/" +
+               (a.param == engine::track_fx_mix_param ? std::string("mix") : "p" + n(a.param));
+    case D::midi_fx: return domain + "/" + n(a.track) + "/" + n(a.slot) + "/p" + n(a.param);
+    case D::track_comp: return domain + "/" + n(a.track) + "/" + key_of(comp_keys, a.param);
+    case D::returns: {
+        const std::string ret = domain + (a.slot == 0 ? "/a/" : "/b/");
+        if (a.param == engine::return_level_param) {
+            return ret + "level_db";
+        }
+        return ret + (a.slot == 0 ? key_of(delay_keys, a.param) : key_of(reverb_keys, a.param));
+    }
+    case D::master:
+        if (a.slot == engine::master_level_slot) {
+            return domain + "/level_db";
+        }
+        return domain + (a.slot == engine::master_comp_slot ? "/comp/" + key_of(comp_keys, a.param)
+                                                            : "/limit/" + key_of(limit_keys, a.param));
+    case D::modulator: return domain + "/" + n(a.slot) + "/p" + n(a.param);
+    }
+    return "?";
+}
+
+// A number from 1 ("3") up to `count`, as its index from 0; nullopt for
+// anything else.
+std::optional<std::size_t> index_of_name(const juce::String& s, std::size_t count)
+{
+    if (s.isEmpty() || s.length() > 4 || !s.containsOnly("0123456789")) {
+        return std::nullopt;
+    }
+    const int v = s.getIntValue();
+    if (v < 1 || static_cast<std::size_t>(v) > count) {
+        return std::nullopt;
+    }
+    return static_cast<std::size_t>(v - 1);
+}
+
+template <std::size_t N>
+std::optional<std::size_t> key_index(const juce::String& s, const std::array<const char*, N>& keys)
+{
+    for (std::size_t i = 0; i < N; ++i) {
+        if (s == keys[i]) {
+            return i;
+        }
+    }
+    return std::nullopt;
+}
+
+// "p<n>" as its index from 0.
+std::optional<std::size_t> p_index(const juce::String& s, std::size_t count)
+{
+    return s.startsWith("p") ? index_of_name(s.substring(1), count) : std::nullopt;
+}
+
+// A target from its name; nullopt for one that doesn't name a parameter.
+std::optional<engine::ModAddress> target_of_name(const juce::String& name)
+{
+    using D = engine::ModDomain;
+    juce::StringArray parts;
+    parts.addTokens(name, "/", "");
+    const auto domain = key_index(parts[0], mod_domain_names);
+    if (!domain) {
+        return std::nullopt;
+    }
+    engine::ModAddress a;
+    a.domain = static_cast<D>(*domain);
+    std::optional<std::size_t> track = 0;
+    std::optional<std::size_t> slot = 0;
+    std::optional<std::size_t> param;
+    const int size = parts.size();
+    switch (a.domain) {
+    case D::sound:
+    case D::channel:
+    case D::track_comp:
+        if (size != 3) {
+            return std::nullopt;
+        }
+        track = index_of_name(parts[1], engine::set_tracks_max);
+        param = a.domain == D::sound     ? key_index(parts[2], sound_param_keys)
+                : a.domain == D::channel ? key_index(parts[2], channel_param_keys)
+                                         : key_index(parts[2], comp_keys);
+        if (a.domain == D::sound && param) {
+            slot = engine::sound_param_slot(static_cast<engine::SoundParam>(*param));
+        }
+        break;
+    case D::track_fx:
+    case D::midi_fx: {
+        if (size != 4) {
+            return std::nullopt;
+        }
+        const bool fx = a.domain == D::track_fx;
+        track = index_of_name(parts[1], engine::set_tracks_max);
+        slot = index_of_name(parts[2], fx ? engine::track_fx_mod_slots : engine::midi_fx_mod_slots);
+        param = fx && parts[3] == "mix" ? std::optional<std::size_t>(engine::track_fx_mix_param)
+                                        : p_index(parts[3], fx ? engine::track_fx_mix_param : engine::midi_fx_mod_params);
+        break;
+    }
+    case D::returns:
+        if (size != 3 || (parts[1] != "a" && parts[1] != "b")) {
+            return std::nullopt;
+        }
+        slot = parts[1] == "a" ? 0 : 1;
+        param = parts[2] == "level_db" ? std::optional<std::size_t>(engine::return_level_param)
+                : *slot == 0           ? key_index(parts[2], delay_keys)
+                                       : key_index(parts[2], reverb_keys);
+        break;
+    case D::master:
+        if (size == 2 && parts[1] == "level_db") {
+            slot = engine::master_level_slot;
+            param = 0;
+        } else if (size == 3 && parts[1] == "comp") {
+            slot = engine::master_comp_slot;
+            param = key_index(parts[2], comp_keys);
+        } else if (size == 3 && parts[1] == "limit") {
+            slot = engine::master_limit_slot;
+            param = key_index(parts[2], limit_keys);
+        }
+        break;
+    case D::modulator:
+        if (size != 3) {
+            return std::nullopt;
+        }
+        slot = index_of_name(parts[1], engine::modulator_count);
+        param = p_index(parts[2], engine::mod_setting_count);
+        break;
+    }
+    if (!track || !slot || !param) {
+        return std::nullopt;
+    }
+    a.track = static_cast<std::uint8_t>(*track);
+    a.slot = static_cast<std::uint8_t>(*slot);
+    a.param = static_cast<std::uint8_t>(*param);
+    if (engine::mod_param_spec(a) == nullptr) {
+        return std::nullopt; // a choice or a switch: not a target
+    }
+    return a;
+}
+
+constexpr std::array<const char*, 2> polarity_names{"bi", "uni"};
+static_assert(static_cast<int>(engine::ModPolarity::uni) == 1);
+
+juce::var assignment_to_json(const engine::ModAssignment& a)
+{
+    auto* o = object();
+    const juce::var keep(o);
+    o->setProperty("modulator", static_cast<int>(a.modulator) + 1);
+    o->setProperty("target", juce::String(target_name(a.target)));
+    o->setProperty("sel", a.follow_selected);
+    o->setProperty("depth", static_cast<double>(a.depth));
+    o->setProperty("polarity", enum_name(a.polarity, polarity_names));
+    return keep;
+}
+
+// False for one to drop: no modulator, or a target name that doesn't resolve.
+bool assignment_from_json(const juce::var& v, engine::ModAssignment& a)
+{
+    if (!v.isObject() || !v["target"].isString()) {
+        return false;
+    }
+    const auto m = int_or(v, "modulator", 0);
+    const auto target = target_of_name(v["target"].toString());
+    if (m < 1 || m > static_cast<std::int64_t>(engine::modulator_count) || !target) {
+        return false;
+    }
+    a.modulator = static_cast<std::uint8_t>(m - 1);
+    a.target = *target;
+    a.follow_selected = bool_or(v, "sel", false);
+    a.depth = float_or(v, "depth", a.depth);
+    a.polarity = enum_or(v, "polarity", polarity_names, engine::ModPolarity::uni);
+    return true;
+}
+
+juce::var modulators_to_json(const engine::SetModulators& m)
+{
+    auto* o = object();
+    const juce::var keep(o);
+    juce::Array<juce::var> slots;
+    for (const auto& s : m.slots) {
+        slots.add(modulator_to_json(s));
+    }
+    o->setProperty("slots", slots);
+    juce::Array<juce::var> list;
+    for (const auto& a : m.assignments) {
+        list.add(assignment_to_json(a));
+    }
+    o->setProperty("assignments", list);
+    return keep;
+}
+
+void modulators_from_json(const juce::var& o, engine::SetModulators& m)
+{
+    if (!o.isObject()) {
+        return;
+    }
+    if (const auto* slots = o["slots"].getArray()) {
+        for (std::size_t i = 0; i < engine::modulator_count && i < static_cast<std::size_t>(slots->size()); ++i) {
+            modulator_from_json((*slots)[static_cast<int>(i)], m.slots[i]);
+        }
+    }
+    if (const auto* list = o["assignments"].getArray()) {
+        const auto n = std::min<std::size_t>(static_cast<std::size_t>(list->size()), engine::mod_assignment_capacity * 2);
+        m.assignments.reserve(n);
+        for (std::size_t i = 0; i < n; ++i) {
+            engine::ModAssignment a;
+            if (assignment_from_json((*list)[static_cast<int>(i)], a)) {
+                m.assignments.push_back(a);
+            }
+        }
+    }
+}
+
 // ---- set.json's text -------------------------------------------------------------
 //
 // Written here rather than with juce::JSON::toString so that every double
@@ -1218,6 +1577,7 @@ std::string json_text(const engine::SetState& state, const std::vector<NamedSamp
     root->setProperty("master", master_to_json(state.master));
     root->setProperty("clips", list_to_json(state.clips, clip_to_json));
     root->setProperty("scenes", list_to_json(state.scenes, scene_to_json));
+    root->setProperty("modulators", modulators_to_json(state.modulators));
     std::string out;
     write_json(out, keep, 0);
     out += '\n';
@@ -1254,6 +1614,7 @@ SetReadResult parse_json(std::string_view json, std::vector<SampleRef>* refs, ju
         master_from_json(section(root, "master"), state.master);
         list_from_json(root["clips"], state.clips, engine::set_clips_max * 2, clip_from_json);
         list_from_json(root["scenes"], state.scenes, engine::set_scenes_max * 2, scene_from_json);
+        modulators_from_json(section(root, "modulators"), state.modulators);
         if (samples != nullptr) {
             *samples = root["samples"];
         }

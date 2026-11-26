@@ -132,6 +132,7 @@ pun_add_test_suite(tests_fast fast
     fast/sampler_test.cpp
     fast/set_state_test.cpp
     fast/set_clips_test.cpp
+    fast/set_modulators_test.cpp
     fast/snapshot_exchange_test.cpp
     fast/sound_shape_test.cpp
     fast/spsc_queue_test.cpp

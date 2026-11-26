@@ -257,6 +257,8 @@ struct ModulatorSettings {
     ModType type = ModType::none;
     bool on = true;
     std::array<float, mod_setting_count> values{};
+
+    friend bool operator==(const ModulatorSettings&, const ModulatorSettings&) = default;
 };
 
 static_assert(modulator_mod_slots == modulator_count && modulator_mod_params == mod_setting_count);
@@ -292,6 +294,8 @@ struct ModAssignment {
     // modulator settings) ignore it. Resolved once per block, at its start.
     // One assignment per (modulator, target, follow_selected).
     bool follow_selected = false;
+
+    friend bool operator==(const ModAssignment&, const ModAssignment&) = default;
 };
 
 enum class ModResult : std::uint8_t {
@@ -302,7 +306,8 @@ enum class ModResult : std::uint8_t {
     queue_full, // Engine: the command could not be sent; nothing changed
 };
 
-enum class ModOp : std::uint8_t { set_modulator, set_setting, assign, remove, clear };
+// truncate (issue #139, restoring a set): keeps the first `count` assignments.
+enum class ModOp : std::uint8_t { set_modulator, set_setting, assign, remove, clear, truncate };
 
 // One change to the bank. Built by the Engine's modulation calls.
 struct ModRequest {
@@ -313,6 +318,7 @@ struct ModRequest {
     float value = 0.0f;            // set_setting
     ModulatorSettings settings{};  // set_modulator
     ModAssignment assignment{};    // assign; remove (modulator, target, follow_selected)
+    std::uint16_t count = 0;       // truncate
 };
 
 class ModBank {
@@ -328,11 +334,15 @@ public:
     [[nodiscard]] std::size_t find(std::size_t m, const ModAddress& target, bool follow_selected) const noexcept;
     // Assignments of one modulator.
     [[nodiscard]] std::size_t targets_of(std::size_t m) const noexcept;
+    // Issue #139: counts the requests that changed something (a setting,
+    // an assignment); the same value again, or a refusal, doesn't count.
+    [[nodiscard]] std::uint64_t changes() const noexcept { return changes_; }
 
 private:
     std::array<ModulatorSettings, modulator_count> settings_{};
     std::array<ModAssignment, mod_assignment_capacity> assignments_{};
     std::size_t count_ = 0;
+    std::uint64_t changes_ = 0;
 };
 
 class ModMatrix {
