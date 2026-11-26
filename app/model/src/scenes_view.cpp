@@ -120,31 +120,9 @@ std::string quantize_text(engine::LaunchQuantize quantize)
     return std::string(quantize_name(quantize)); // the CLIP BAR's words: GLOBAL, BAR, BEAT, NOW
 }
 
-std::string then_text(const engine::SceneContents& scene, const ViewModel::ScenesView& view)
+std::string follow_text(const ViewModel::SceneRow& scene, const ViewModel::ScenesView&)
 {
-    switch (scene.then) {
-    case engine::SceneThen::loop: return "LOOP";
-    case engine::SceneThen::next: return "NEXT";
-    case engine::SceneThen::stop: return "STOP";
-    case engine::SceneThen::go_to: {
-        const auto i = view.index_of(scene.go_to);
-        return i < view.scenes.size() ? "GO TO " + scene_number(i) : std::string("GO TO ?");
-    }
-    }
-    return "LOOP";
-}
-
-std::string follow_text(const ViewModel::SceneRow& scene, const ViewModel::ScenesView& view)
-{
-    std::string s = scene.contents.is_auto() ? "AUTO " + bars_text(scene.length_bars) : bars_text(scene.length_bars);
-    s += arrow;
-    s += then_text(scene.contents, view);
-    if (scene.contents.repeat > 1) {
-        s += " ";
-        s += times;
-        s += std::to_string(scene.contents.repeat);
-    }
-    return s;
+    return scene.contents.is_auto() ? "AUTO " + bars_text(scene.length_bars) : bars_text(scene.length_bars);
 }
 
 std::string scene_title(const ViewModel::ScenesView& view, engine::SceneId scene)
@@ -170,20 +148,6 @@ int beats_to_go(engine::LaunchQuantize quantize, const TransportView& transport)
 
 // ---------------------------------------------------------------------------
 // The launch column
-
-engine::SceneId follow_next(const ViewModel::ScenesView& view, const ViewState& state) noexcept
-{
-    const auto playing = playing_scene(view, state);
-    const auto& s = state.scene;
-    if (playing == engine::no_scene || s.playing != playing || s.bars == 0) {
-        return engine::no_scene;
-    }
-    const bool last_bar = s.bar + 1u >= s.bars && s.pass + 1u >= std::max<std::uint8_t>(1, s.repeats);
-    if (!last_bar || s.then_scene == playing || view.launch.pending != engine::no_scene || view.launch.stop_pending) {
-        return engine::no_scene; // LOOP, or a hand launch overrides THEN (0100)
-    }
-    return s.then_scene;
-}
 
 SceneRowLook scene_row_look(const ViewModel::ScenesView& view, std::size_t index, const ViewState& state, bool blink_on)
 {
@@ -215,29 +179,13 @@ SceneRowLook scene_row_look(const ViewModel::ScenesView& view, std::size_t index
         l.play = ScenePlay::playing;
         l.play_text = "PLAYING";
         const auto& s = state.scene;
-        const std::string who = s.source == static_cast<std::uint8_t>(engine::SceneLaunchSource::follow) ? "FOLLOW" : "HAND";
+        const std::string who = "HAND"; // the SONG CHAIN (#145+) adds STEP n
         if (s.playing == scene.id && s.bars > 0) {
-            const auto repeats = std::max<std::uint32_t>(1, s.repeats);
             l.status = who + dot + "BAR " + std::to_string(s.bar + 1u) + "/" + std::to_string(s.bars);
-            if (repeats > 1) {
-                l.status += dot + std::to_string(s.pass + 1u) + "/" + std::to_string(repeats);
-            }
-            const auto total = static_cast<float>(s.bars) * static_cast<float>(repeats);
-            l.progress = std::clamp((static_cast<float>(s.pass) * static_cast<float>(s.bars) + static_cast<float>(s.bar) + 1.0f) / total,
-                                    0.0f, 1.0f);
-            // The last bar: where THEN goes on the coming bar line.
-            if (s.bar + 1u >= s.bars && s.pass + 1u >= repeats && s.then_scene != scene.id && !view.launch.waiting()) {
-                l.status = s.then_scene == engine::no_scene ? std::string("THEN") + arrow + "STOP"
-                                                            : std::string("THEN") + arrow + scene_title(view, s.then_scene);
-            }
+            l.progress = std::clamp((static_cast<float>(s.bar) + 1.0f) / static_cast<float>(s.bars), 0.0f, 1.0f);
         } else {
             l.status = who;
         }
-        return l;
-    }
-    if (follow_next(view, state) == scene.id) {
-        l.status = "FOLLOW NEXT";
-        l.status_dashed = true;
         return l;
     }
     l.status = "Q " + quantize_text(scene.contents.quantize);
@@ -375,7 +323,7 @@ ScenePins scene_pins(const RowScroll& scroll, int rows, std::optional<std::size_
     };
     consider(playing, ScenePinKind::playing);
     consider(pending, ScenePinKind::pending);
-    consider(next, ScenePinKind::follow_next);
+    consider(next, ScenePinKind::next);
     return pins;
 }
 
@@ -388,7 +336,7 @@ std::string pin_text(const ViewModel::ScenesView& view, const ScenePin& pin)
     switch (pin.kind) {
     case ScenePinKind::playing: return title + dot + "PLAYING";
     case ScenePinKind::pending: return title + dot + "WAIT";
-    case ScenePinKind::follow_next: return title + dot + "NEXT";
+    case ScenePinKind::next: return title + dot + "NEXT";
     }
     return title;
 }
@@ -408,44 +356,6 @@ engine::SceneContents with_auto(engine::SceneContents contents, std::uint32_t le
 {
     contents.bars = contents.is_auto() ? std::clamp<std::uint32_t>(length_now, 1, engine::SceneContents::max_bars)
                                        : engine::SceneContents::auto_bars;
-    return contents;
-}
-
-engine::SceneContents with_next_then(engine::SceneContents contents)
-{
-    switch (contents.then) {
-    case engine::SceneThen::loop: contents.then = engine::SceneThen::next; break;
-    case engine::SceneThen::next: contents.then = engine::SceneThen::go_to; break;
-    case engine::SceneThen::go_to: contents.then = engine::SceneThen::stop; break;
-    case engine::SceneThen::stop: contents.then = engine::SceneThen::loop; break;
-    }
-    return contents;
-}
-
-engine::SceneContents with_go_to(engine::SceneContents contents, engine::SceneId self, const ViewModel::ScenesView& view,
-                                 int direction)
-{
-    const auto n = view.scenes.size();
-    if (n == 0) {
-        return contents;
-    }
-    auto at = view.index_of(contents.go_to);
-    if (at >= n) {
-        at = view.index_of(self); // from itself
-        if (at >= n) {
-            at = 0;
-        }
-    }
-    const auto step = direction < 0 ? n - 1 : 1;
-    contents.go_to = view.scenes[(at + step) % n].id;
-    contents.then = engine::SceneThen::go_to;
-    return contents;
-}
-
-engine::SceneContents with_repeat(engine::SceneContents contents, int delta)
-{
-    contents.repeat = static_cast<std::uint32_t>(std::clamp<long long>(
-        static_cast<long long>(contents.repeat) + delta, 1, static_cast<long long>(engine::SceneContents::max_repeat)));
     return contents;
 }
 
@@ -481,17 +391,16 @@ SceneStripLayout layout_scene_strip(int width) noexcept
     SceneStripLayout l;
     constexpr int h = scenes::line_h;
     constexpr int y2 = scenes::row_h - h;
-    // Line 1: the fixed parts take 684 px and 13 gaps; the name 100..240, the
+    // Line 1: the fixed parts take 296 px and 6 gaps; the name 100..240, the
     // "reads as" line the rest (hidden under 60 px).
-    constexpr int fixed = 44 + 72 + 44 + 64 + 84 + 44 + 76 + 44 + 44 + 52 + 44 + 72 + 13 * 4;
+    constexpr int fixed = 44 + 72 + 44 + 64 + 72 + 6 * 4;
     const int avail = std::max(0, width - fixed - 4);
     const int name_w = std::clamp(avail, 100, 240);
     int reads_w = avail - name_w;
     if (reads_w < 60) {
         reads_w = 0;
     }
-    lay({{&l.name, name_w}, {&l.len_minus, 44}, {&l.len, 72}, {&l.len_plus, 44}, {&l.auto_len, 64}, {&l.then, 84},
-         {&l.go_prev, 44}, {&l.go_to, 76}, {&l.go_next, 44}, {&l.rep_minus, 44}, {&l.rep, 52}, {&l.rep_plus, 44},
+    lay({{&l.name, name_w}, {&l.len_minus, 44}, {&l.len, 72}, {&l.len_plus, 44}, {&l.auto_len, 64},
          {&l.quantize, 72}, {&l.reads, reads_w}},
         0, 0, h);
     lay({{&l.chain, 96}, {&l.dup, 64}, {&l.move_up, 64}, {&l.move_down, 64}, {&l.undo, 64}, {&l.redo, 64}, {&l.del, 88}},
@@ -617,9 +526,6 @@ std::optional<ScenesDemo> parse_scenes_demo(std::string_view name)
     } else if (name == "pending") {
         d.playing = 1;
         d.pending = 3;
-    } else if (name == "follow") {
-        d.playing = 1;
-        d.follow = true;
     } else if (name == "cell") {
         d.playing = 1;
         d.cells = true;
@@ -666,22 +572,19 @@ constexpr std::array<std::array<DemoClip, 3>, 8> demo_clips{{
 struct DemoScene {
     const char* name;
     std::uint32_t bars;
-    engine::SceneThen then;
-    int go_to; // index
-    std::uint32_t repeat;
     std::array<int, 8> slots; // clip variant per track (-1: empty)
 };
 
 const std::array<DemoScene, 9> demo_scene_list{{
-    {"INTRO", 4, engine::SceneThen::next, -1, 1, {-1, -1, 0, 0, -1, -1, -1, -1}},
-    {"VERSE A", 8, engine::SceneThen::next, -1, 2, {0, 0, 0, 0, 0, 0, -1, -1}},
-    {"BUILD", 4, engine::SceneThen::next, -1, 1, {0, 0, 2, 0, 2, 1, -1, 0}},
-    {"DROP", 8, engine::SceneThen::loop, -1, 1, {0, 2, 0, 0, -1, 0, 0, 0}},
-    {"BREAK", 4, engine::SceneThen::go_to, 1, 1, {-1, 1, 1, 1, 1, -1, -1, -1}},
-    {"VERSE B", 0, engine::SceneThen::next, -1, 1, {0, 1, 0, 1, 1, 0, 0, 1}},
-    {"OUTRO", 4, engine::SceneThen::stop, -1, 1, {1, -1, 1, -1, 1, -1, 1, -1}},
-    {"FILL X", 1, engine::SceneThen::go_to, 3, 1, {2, -1, 2, -1, -1, 1, 2, -1}},
-    {"DROP 2", 8, engine::SceneThen::next, -1, 1, {0, 2, 0, 2, -1, 2, 0, 2}},
+    {"INTRO", 4, {-1, -1, 0, 0, -1, -1, -1, -1}},
+    {"VERSE A", 8, {0, 0, 0, 0, 0, 0, -1, -1}},
+    {"BUILD", 4, {0, 0, 2, 0, 2, 1, -1, 0}},
+    {"DROP", 8, {0, 2, 0, 0, -1, 0, 0, 0}},
+    {"BREAK", 4, {-1, 1, 1, 1, 1, -1, -1, -1}},
+    {"VERSE B", 0, {0, 1, 0, 1, 1, 0, 0, 1}},
+    {"OUTRO", 4, {1, -1, 1, -1, 1, -1, 1, -1}},
+    {"FILL X", 1, {2, -1, 2, -1, -1, 1, 2, -1}},
+    {"DROP 2", 8, {0, 2, 0, 2, -1, 2, 0, 2}},
 }};
 
 } // namespace
@@ -719,8 +622,6 @@ ScenesDemoSetup demo_scenes_setup(ViewModel& model, const ScenesDemo& demo)
         engine::SceneContents c;
         c.name = s.name;
         c.bars = s.bars;
-        c.then = s.then;
-        c.repeat = s.repeat;
         c.slots.assign(max_tracks, engine::no_clip);
         for (std::size_t t = 0; t < 8; ++t) {
             if (s.slots[t] >= 0) {
@@ -728,16 +629,6 @@ ScenesDemoSetup demo_scenes_setup(ViewModel& model, const ScenesDemo& demo)
             }
         }
         setup.scenes.push_back(model.create_scene(std::move(c)));
-    }
-    // GO TO targets, now that the ids exist.
-    for (std::size_t i = 0; i < demo_scene_list.size(); ++i) {
-        if (demo_scene_list[i].go_to >= 0) {
-            if (const auto* row = model.scenes().find(setup.scenes[i])) {
-                auto c = row->contents;
-                c.go_to = setup.scenes[static_cast<std::size_t>(demo_scene_list[i].go_to)];
-                (void)model.edit_scene(setup.scenes[i], std::move(c));
-            }
-        }
     }
     setup.put_clip = ids[1][1]; // BASS_B
     return setup;
@@ -816,14 +707,7 @@ void demo_scenes_state(ViewState& state, const ViewModel::ScenesView& view, cons
         const auto* p = view.find(view.launch.playing);
         s.playing = view.launch.playing;
         s.bars = static_cast<std::uint16_t>(p != nullptr ? p->length_bars : 1);
-        s.repeats = static_cast<std::uint8_t>(p != nullptr ? p->contents.repeat : 1);
-        const auto total = static_cast<std::uint64_t>(s.bars) * s.repeats;
-        const auto counted = demo.follow ? total - 1 : (beats / 4 + 2) % std::max<std::uint64_t>(1, total - 1);
-        s.bar = static_cast<std::uint16_t>(counted % s.bars);
-        s.pass = static_cast<std::uint8_t>(counted / s.bars);
-        const auto i = view.index_of(s.playing);
-        s.then = static_cast<std::uint8_t>(p != nullptr ? p->contents.then : engine::SceneThen::loop);
-        s.then_scene = i + 1 < view.scenes.size() ? view.scenes[i + 1].id : 0;
+        s.bar = static_cast<std::uint16_t>((beats / 4 + 2) % std::max<std::uint16_t>(1, s.bars));
         s.source = static_cast<std::uint8_t>(engine::SceneLaunchSource::hand);
     }
     if (view.launch.pending != engine::no_scene) {

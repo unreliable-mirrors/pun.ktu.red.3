@@ -299,17 +299,14 @@
 // launch_clip, but tags the track with the cell's scene like a scene launch,
 // so a later edit from that cell moves the track to the copy too.
 //
-// Follow actions (issue #60, ADR 0004, 0074): the playing scene counts the
-// bar lines from the frame it started (a start off a bar line has a lead-in
-// to its first bar line, not counted). After its length (AUTO: its longest
-// clip, read at each bar line) x repeat, its THEN applies on that bar line:
-// LOOP counts again from 0; NEXT launches the next scene in the order (on
-// the last scene: STOP); GO TO launches its scene (deleted: STOP); STOP is a
-// STOP ALL. The follow launch goes through the pending scene launch with
-// source follow, due on that very bar line, so every track switches on its
-// frame. A launch already waiting there (a hand launch) overrides it. A
-// scene deleted while it plays has no follow action (it plays on).
-// scene_position events say where it is (bar, pass), at most once per bar.
+// The playing scene's bars (issue #60; ADR 0170 removed its follow
+// actions, THEN / GO TO / repeat): the playing scene counts the bar lines
+// from the frame it started (a start off a bar line has a lead-in to its
+// first bar line, not counted), on the grid's bar lines. Its length (AUTO:
+// its longest clip) is read at each bar line, so an edit counts from the
+// next one. A scene plays until something else is launched; scene_position
+// events say where it is in its length (bar, bars), at most once per bar.
+// The SONG CHAIN (#145) ends its steps on these bar lines (scene_bar_line).
 //
 // MIDI FX (issue #54, ADR 0059; midi_fx.hpp): every track has a chain of up
 // to 4 MIDI effects between its notes (live, after SET ROOT and the
@@ -1400,8 +1397,8 @@ public:
     // Scenes (issue #58, ADR 0074; scene.hpp, scene_store.hpp). Control
     // thread. Scenes are ordered rows of slots, one per track, each pointing
     // at a clip id or empty; the store publishes them to the audio thread as
-    // SceneSet snapshots (acquired at every block start). Launch (#59) and
-    // follow actions (#60) use them.
+    // SceneSet snapshots (acquired at every block start). Launch (#59) uses
+    // them, and the SONG CHAIN (#145) will.
     //   - create_scene: a new scene at `at` (past the end: last), its slots
     //     made one per track.
     //   - duplicate_scene: a copy right after its source (SCENE_002B), with
@@ -1688,15 +1685,13 @@ private:
     void post_scene(SceneId scene, SceneLaunchKind kind, LaunchQuantize quantize, std::int64_t now,
                     SceneLaunchSource source = SceneLaunchSource::hand) noexcept;
     void publish_scene_state() noexcept;
-    // Follow actions (issue #60). Audio thread. A bar line of the playing
-    // scene (not the one it started on): counts it, posts its position, and
-    // at the end of its length x repeat applies its THEN (a follow launch
-    // through the pending scene launch, due on this bar line) unless a launch
-    // already waits. follow_target: where THEN goes in this block's
-    // snapshot (no_scene: STOP).
+    // The playing scene's bars (issue #60, ADR 0170). Audio thread. A bar
+    // line of the playing scene (not the one it started on, nor one a launch
+    // lands on): counts it (scene_run_) and posts its position. The SONG
+    // CHAIN (#145) hooks in here: a step that has played its bars launches
+    // the next through the pending scene launch, due on this bar line.
     void scene_bar_line(std::int64_t now) noexcept;
     void post_scene_position(const Scene& scene, std::uint32_t bars, std::int64_t now) noexcept;
-    [[nodiscard]] SceneId follow_target(const Scene& scene) const noexcept;
     void post_launch(std::size_t track, ClipId clip, ClipLaunchKind kind, LaunchQuantize quantize,
                      std::int64_t now) noexcept;
     void count_players() noexcept;
@@ -2052,13 +2047,13 @@ private:
         SceneId scene = no_scene; // no_scene: STOP ALL
         std::uint32_t generation = 0; // the store's, when sent (24 bits)
         LaunchQuantize quantize = LaunchQuantize::project; // asked for; resolved: the point's
-        SceneLaunchSource source = SceneLaunchSource::hand; // issue #60 (Phase 6 adds the chain's)
+        SceneLaunchSource source = SceneLaunchSource::hand; // the SONG CHAIN (#145) adds chain
     };
     ScenePending scene_pending_;
     SceneId scene_playing_ = no_scene; // audio thread
-    // Follow actions (issue #60), audio thread: the playing scene's run.
+    // The playing scene's run (issue #60, ADR 0170), audio thread.
     struct SceneRun {
-        std::uint32_t bar = 0; // bar lines counted since it started (LOOP: since it looped)
+        std::uint32_t bar = 0; // bar lines counted since it started, within its length (0 again after its last bar)
         bool lead_in = false;  // started off a bar line: its first bar line isn't counted
         SceneLaunchSource source = SceneLaunchSource::hand; // the launch that started it
     };

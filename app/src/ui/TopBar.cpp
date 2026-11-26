@@ -530,7 +530,7 @@ juce::String TopBarComponent::look_of(BarPart part, double now_ms) const
         break;
     case BarPart::scene:
         k << static_cast<int>(s.scene.playing) << "|" << static_cast<int>(s.scene.pending) << b(s.scene.launch_pending)
-          << b(s.scene.stop_all_pending) << "|" << static_cast<int>(s.scene.then_scene);
+          << b(s.scene.stop_all_pending);
         break;
     case BarPart::alert: k << alert_text(); break;
     default: break;
@@ -1330,9 +1330,7 @@ void TopBarComponent::paint_scene(juce::Graphics& g, juce::Rectangle<int> r) con
     juce::String next = "--";
     if (sc.launch_pending) {
         next = sc.stop_all_pending ? juce::String("STOP") : padded(static_cast<int>(sc.pending), 2);
-    } else if (sc.then_scene != 0) {
-        next = padded(static_cast<int>(sc.then_scene), 2);
-    }
+    } // else nothing waits: the scene loops (the chain's next step: #145+)
     text(g, now + " > " + next, in, sc.playing != 0 ? theme::green : theme::dim(theme::green), 20.0f);
 }
 

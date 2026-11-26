@@ -2,10 +2,11 @@
 
 // The scene model (issue #58, ADR 0004, 0074): a row of the session grid.
 // A scene has a name, one slot per track (a clip id, or empty), a length
-// (whole bars, or AUTO: the longest clip in its slots), a follow action
-// (THEN: LOOP, NEXT, GO TO a scene, STOP) with a repeat count, and a launch
-// quantize. Launching a scene (#59) and running its follow action (#60)
-// build on this.
+// (whole bars, or AUTO: the longest clip in its slots) and a launch
+// quantize. Launching a scene (#59) builds on this. Scenes have no follow
+// action (ADR 0170: THEN, GO TO and repeat went; the SONG CHAIN is the one
+// follow mechanism): a scene launched by hand plays until something else
+// is launched.
 //
 // Like a clip (clip.hpp), a Scene is immutable: an edit builds new
 // SceneContents (a plain value) and the SceneStore turns it into a new
@@ -15,7 +16,6 @@
 //
 // Normalisation (done when a Scene is built, and by normalize()):
 //   - bars: 0 is AUTO; otherwise clamped to 1..max_bars;
-//   - repeat clamped to 1..max_repeat;
 //   - slots: normalize(contents, tracks) makes exactly one per track
 //     (missing ones empty, extra ones dropped); a Scene keeps the count it
 //     is given (the engine gives its track count).
@@ -33,37 +33,20 @@ using SceneId = std::uint32_t;
 
 inline constexpr SceneId no_scene = 0; // ids start at 1, never reused
 
-// THEN, the follow action at the end of the scene's length x repeat (#60).
-enum class SceneThen : std::uint8_t {
-    loop,  // play the scene again (the default)
-    next,  // the next scene in the order
-    go_to, // the scene `go_to`
-    stop,  // stop every track
-};
-
-// Who launched a scene (issue #60): a hand launch (Engine::launch_scene,
-// stop_all) or the playing scene's follow action (its THEN at the end of
-// its length x repeat). Phase 6 (the SONG CHAIN) adds its own source: a
-// hand launch is the one that HOLDs the chain (ADR 0074).
+// Who launched a scene: a hand launch (Engine::launch_scene, stop_all).
+// The SONG CHAIN (ADR 0170, #145) adds its own source, `chain`; a hand
+// launch is the one that HOLDs the chain (ADR 0074).
 enum class SceneLaunchSource : std::uint8_t {
     hand,
-    follow,
 };
 
 struct SceneContents {
     static constexpr std::uint32_t auto_bars = 0; // AUTO: the longest clip in the slots
     static constexpr std::uint32_t max_bars = 256;
-    static constexpr std::uint32_t max_repeat = 99;
 
     std::string name;
     std::vector<ClipId> slots; // one per track; no_clip: empty
     std::uint32_t bars = auto_bars;
-    SceneThen then = SceneThen::loop;
-    // THEN GO TO's scene. Kept while THEN is something else, so switching
-    // back to GO TO finds it again. A removed scene here is the follow
-    // action's case (#60).
-    SceneId go_to = no_scene;
-    std::uint32_t repeat = 1; // ×N: the length is played N times before THEN
     LaunchQuantize quantize = LaunchQuantize::project;
 
     [[nodiscard]] bool is_auto() const noexcept { return bars == auto_bars; }

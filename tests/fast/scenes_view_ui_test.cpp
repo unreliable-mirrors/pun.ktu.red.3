@@ -3,7 +3,7 @@
 // nothing, ■ STOP and STOP ALL, PUT (the tile, then a tap puts the CLIP BAR's
 // clip; the P key held), the wheel and a swipe scroll by whole rows, the
 // pinned tab, + SCENE and CAPTURE, the scene strip (right-click: length,
-// THEN, GO TO, repeat, DUP, the two-step delete, DONE) and the cell strip
+// quantize, DUP, the two-step delete, DONE) and the cell strip
 // (COPY, PASTE, CLEAR), Shift+1 / Ctrl+. / Ctrl+Z, MIDI learn picks; nothing
 // takes the keyboard focus. The window is 220 px tall (0118: a covered point
 // gets no mouse events), so one row shows.
@@ -27,7 +27,6 @@ using pun::engine::Command;
 using pun::engine::no_clip;
 using pun::engine::no_scene;
 using pun::engine::SceneContents;
-using pun::engine::SceneThen;
 
 TEST_CASE("scenes ui: launches, stops, PUT, scrolling, the strips, keys and learn through a real window; no focus",
           "[ui][scenes][desktop]")
@@ -198,7 +197,8 @@ TEST_CASE("scenes ui: launches, stops, PUT, scrolling, the strips, keys and lear
     CHECK(grid.key_pressed(juce::KeyPress('P')));
     CHECK(grid.put_mode().active());
 
-    // The scene strip (right-click ▶): length +, THEN, repeat, GO TO, DUP, DONE.
+    // The scene strip (right-click ▶): length +, quantize, DUP, DONE; no THEN,
+    // GO TO or repeat (ADR 0170).
     grid.key_state_changed(); // P is not down: PUT ends
     CHECK_FALSE(grid.put_mode().active());
     right_click(grid.play(0));
@@ -207,16 +207,16 @@ TEST_CASE("scenes ui: launches, stops, PUT, scrolling, the strips, keys and lear
     CHECK_FALSE(grid.cell(0, 0).isVisible()); // the row turned into the strip
     tap(*grid.strip_button("len+"));
     CHECK(model.scenes().find(drop)->contents.bars == 2);
-    tap(*grid.strip_button("then"));
-    CHECK(model.scenes().find(drop)->contents.then == SceneThen::next);
-    tap(*grid.strip_button("rep+"));
-    CHECK(model.scenes().find(drop)->contents.repeat == 2);
-    tap(*grid.strip_button("go+"));
-    CHECK(model.scenes().find(drop)->contents.then == SceneThen::go_to);
-    CHECK(model.scenes().find(drop)->contents.go_to != no_scene);
+    for (const char* gone : {"then", "go-", "goto", "go+", "rep-", "rep", "rep+"}) {
+        CHECK(grid.strip_button(gone) == nullptr);
+    }
+    const auto q = model.scenes().find(drop)->contents.quantize;
+    tap(*grid.strip_button("q"));
+    CHECK(model.scenes().find(drop)->contents.quantize != q);
     CHECK(grid.strip_button("chain")->unavailable()); // Phase 7
     tap(*grid.strip_button("undo"));
-    CHECK(model.scenes().find(drop)->contents.then == SceneThen::next);
+    CHECK(model.scenes().find(drop)->contents.quantize == q);
+    CHECK(model.scenes().find(drop)->contents.bars == 2);
     tap(*grid.strip_button("dup"));
     REQUIRE(model.scenes().scenes.size() == 4);
     const auto copy = model.scenes().scenes[2].id;

@@ -47,7 +47,7 @@ enum class EventType : std::uint8_t {
     meter,          // a track channel's, an FX slot's (issue #62) or MAIN's output peak, or a track compressor's gain reduction (issue #47), at EngineConfig::meter_hz (issue #41)
     midi_fx_step,   // a MIDI effect (the arpeggiator) played a step, or stopped stepping (issue #55)
     scene_launch,   // a scene launch (or STOP ALL) is pending, took effect, or was cancelled; a scene stopped (issue #59)
-    scene_position, // the playing scene started or crossed a bar line: where it is in its length x repeat (issue #60)
+    scene_position, // the playing scene started or crossed a bar line: where it is in its length (issue #60, ADR 0170)
     take_rec,       // a REC take started, or stopped (at a press or the cap) (issue #98)
 };
 
@@ -290,30 +290,22 @@ struct SceneLaunchEvent {
     std::uint32_t scene;    // SceneId (0: STOP ALL, pending or cancelled)
     SceneLaunchKind kind;
     std::uint8_t quantize;  // LaunchQuantize it waits for (pending; else 0)
-    // SceneLaunchSource (scene.hpp, issue #60): hand, or follow (the playing
-    // scene's THEN). pending, started, cancelled: the launch's; stopped: the
-    // launch that had started the scene.
+    // SceneLaunchSource (scene.hpp): hand (the SONG CHAIN adds chain).
+    // pending, started, cancelled: the launch's; stopped: the launch that
+    // had started the scene.
     std::uint8_t source;
 };
 
-// Follow actions (issue #60): where the playing scene is in its length x
-// repeat, at most once per bar. Posted when it starts (bar 0, pass 0) and
-// at each bar line it counts; a scene started off a bar line (beat or
-// immediate quantize) has a lead-in to its first bar line, which isn't
-// counted (no event there). At the end of the last pass its THEN applies
-// on that bar line: LOOP posts bar 0, pass 0 again; NEXT / GO TO / STOP
-// launch (scene_launch events with source follow) at that frame.
-// For the UI's "8 BARS > NEXT x2": bars, then, repeats, bar and pass.
+// Where the playing scene is in its length (issue #60, ADR 0170), at most
+// once per bar. Posted when it starts (bar 0) and at each bar line it
+// counts; a scene started off a bar line (beat or immediate quantize) has a
+// lead-in to its first bar line, which isn't counted (no event there).
+// After its last bar it goes on at bar 0 (a scene loops until something
+// else is launched). For the UI's "BAR 3/8".
 struct ScenePositionEvent {
-    std::uint32_t scene;  // SceneId playing
-    std::uint16_t bar;    // 0-based bar within its length
-    std::uint16_t bars;   // its length in bars now (AUTO: the longest clip)
-    std::uint8_t pass;    // 0-based repeat
-    std::uint8_t repeats; // xN
-    std::uint8_t then;    // SceneThen (scene.hpp)
-    // Where THEN goes now: LOOP the scene itself; NEXT the next scene (0 on
-    // the last one: STOP); GO TO its scene (0 if deleted: STOP); STOP 0.
-    std::uint32_t then_scene;
+    std::uint32_t scene; // SceneId playing
+    std::uint16_t bar;   // 0-based bar within its length
+    std::uint16_t bars;  // its length in bars now (AUTO: the longest clip)
 };
 
 // ● REC (issue #36). Per track, at the frame it happens:

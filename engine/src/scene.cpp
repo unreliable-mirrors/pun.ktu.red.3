@@ -16,10 +16,6 @@ SceneContents normalize(SceneContents contents)
     if (contents.bars != SceneContents::auto_bars) {
         contents.bars = std::min(contents.bars, SceneContents::max_bars);
     }
-    contents.repeat = std::clamp<std::uint32_t>(contents.repeat, 1, SceneContents::max_repeat);
-    if (static_cast<std::uint8_t>(contents.then) > static_cast<std::uint8_t>(SceneThen::stop)) {
-        contents.then = SceneThen::loop;
-    }
     if (static_cast<std::uint8_t>(contents.quantize) > static_cast<std::uint8_t>(LaunchQuantize::immediate)) {
         contents.quantize = LaunchQuantize::project;
     }

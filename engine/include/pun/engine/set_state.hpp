@@ -16,7 +16,7 @@
 //   clips       every clip in the clip store, by id: its notes, length,
 //               STEP view, launch quantize, rows and LINKED (issue #138)
 //   scenes      every scene, in order, by id: its slots (the clip lanes,
-//               one clip id per track), length, THEN, repeat and quantize
+//               one clip id per track), length and quantize
 //   modulators  the 16 modulators and their assignments (issue #139)
 // Later issues add theirs next to it. Each section
 // has its defaults (an empty set) and its ranges; clamp_set_state() pulls
@@ -243,7 +243,7 @@ struct SetMaster {
 // ---- clips and scenes (issue #138) ------------------------------------------
 //
 // Ids are the stores' own and stay the same through a save and an open, so
-// the scenes' slots and THEN GO TO keep pointing where they did. Undo
+// the scenes' slots keep pointing where they did. Undo
 // history and what is playing are not in a set: opening one stops every
 // track's clip and starts the undo history afresh.
 
@@ -377,8 +377,7 @@ private:
 // id of an earlier one is dropped, and clips are sorted by id. Each is
 // normalised (clip.hpp, scene.hpp) and an empty name gets the store's
 // (CLIP_001, SCENE_001). A slot naming a clip the set doesn't hold is
-// emptied, a GO TO naming a scene it doesn't hold is cleared, and a scene
-// holds at most set_tracks_max slots.
+// emptied, and a scene holds at most set_tracks_max slots.
 // The modulators: a slot of a type this build doesn't know is emptied; a
 // setting is clamped as the bank clamps it (NaN: the type's default), and
 // the settings a type doesn't use are 0. An assignment is dropped when its

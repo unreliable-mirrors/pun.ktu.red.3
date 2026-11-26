@@ -1,6 +1,6 @@
 // SETS (issue #138, ADR 0166): the clips and scenes in a set. Capture and
-// restore under their own ids (the scenes' slots and GO TO keep pointing
-// where they did), the clamp, a restored set playing as the original does,
+// restore under their own ids (the scenes' slots keep pointing where they
+// did), the clamp, a restored set playing as the original does,
 // opening a set stopping what plays, and the set revision.
 
 #include "support/test_samples.hpp"
@@ -27,7 +27,6 @@ using pun::engine::LaunchQuantize;
 using pun::engine::SamplerZone;
 using pun::engine::SceneContents;
 using pun::engine::SceneId;
-using pun::engine::SceneThen;
 using pun::engine::SetState;
 using pun::engine::StepLength;
 using pun::engine::TransportAction;
@@ -70,8 +69,8 @@ struct ClipSetup {
 };
 
 // Clips with every field away from its default, a gap in the ids, scenes
-// pointing at them (one clip in two scenes), GO TO, and an order that isn't
-// the ids'. Every note at `pitch` or an octave up.
+// pointing at them (one clip in two scenes), and an order that isn't the
+// ids'. Every note at `pitch` or an octave up.
 ClipSetup make_clips(Engine& e, std::uint8_t pitch = 62)
 {
     ClipSetup c;
@@ -104,18 +103,13 @@ ClipSetup make_clips(Engine& e, std::uint8_t pitch = 62)
     SceneContents intro;
     intro.name = "INTRO";
     intro.slots = {c.kicks, pun::engine::no_clip, c.bass};
-    intro.then = SceneThen::go_to;
-    intro.repeat = 3;
     intro.quantize = LaunchQuantize::immediate;
     c.intro = e.create_scene(intro);
     SceneContents drop;
     drop.slots = {c.hats, pun::engine::no_clip, c.kicks};
     drop.bars = 8;
-    drop.then = SceneThen::next;
     c.drop = e.create_scene(drop);
     REQUIRE(e.create_scene() != pun::engine::no_scene); // an empty one, last
-    intro.go_to = c.drop;
-    REQUIRE(e.edit_scene(c.intro, intro));
     REQUIRE(e.move_scene(c.drop, 0)); // DROP first
     e.set_launch_quantize(LaunchQuantize::beat);
     return c;
@@ -162,7 +156,7 @@ TEST_CASE("a set holds every clip and scene, and restores them under their own i
     REQUIRE(s.scenes.size() == 3);
     CHECK(s.scenes[0].id == c.drop); // in the grid's order
     CHECK(s.scenes[1].id == c.intro);
-    CHECK(s.scenes[1].contents.go_to == c.drop);
+    CHECK(s.scenes[1].contents.is_auto());
     CHECK(s.scenes[1].contents.slots.size() == original.track_count());
     CHECK(s.transport.launch_quantize == LaunchQuantize::beat);
 
@@ -230,12 +224,9 @@ TEST_CASE("restoring a set clamps its clips and scenes", "[sets]")
     s.scenes.resize(4);
     s.scenes[0].id = 4;
     s.scenes[0].contents.slots = {9, 5, 3}; // no clip 5
-    s.scenes[0].contents.then = SceneThen::go_to;
-    s.scenes[0].contents.go_to = 77; // no such scene
-    s.scenes[0].contents.repeat = 0;
+    s.scenes[0].contents.bars = 999;
     s.scenes[1].id = pun::engine::set_id_max + 1u; // out of range: dropped
     s.scenes[2].id = 2;
-    s.scenes[2].contents.go_to = 4;
     s.scenes[2].contents.slots.resize(pun::engine::set_tracks_max + 5);
     s.scenes[3].id = 4; // a second 4: dropped
     s.transport.launch_quantize = LaunchQuantize::project;
@@ -253,9 +244,7 @@ TEST_CASE("restoring a set clamps its clips and scenes", "[sets]")
     CHECK(s.scenes[0].id == 4);
     CHECK(s.scenes[0].contents.name == "SCENE_004");
     CHECK(s.scenes[0].contents.slots == std::vector<ClipId>{9, 0, 3});
-    CHECK(s.scenes[0].contents.go_to == pun::engine::no_scene);
-    CHECK(s.scenes[0].contents.repeat == 1);
-    CHECK(s.scenes[1].contents.go_to == 4);
+    CHECK(s.scenes[0].contents.bars == SceneContents::max_bars);
     CHECK(s.scenes[1].contents.slots.size() == pun::engine::set_tracks_max);
     CHECK(s.transport.launch_quantize == LaunchQuantize::bar);
 
@@ -278,7 +267,6 @@ TEST_CASE("opening a set stops what plays", "[sets]")
     const ClipId id = engine.clip_store().create(other);
     SceneContents sc;
     sc.slots = {id, id, id};
-    sc.then = SceneThen::next;
     const SceneId playing = engine.create_scene(sc);
     REQUIRE(engine.launch_scene(playing, LaunchQuantize::immediate));
     transport(engine, TransportAction::start);
@@ -324,7 +312,7 @@ TEST_CASE("a restored set's clips and scenes play as the original's do", "[sets]
         transport(engine, TransportAction::start);
         std::vector<float> out, l(64), r(64);
         float* outputs[] = {l.data(), r.data()};
-        for (int i = 0; i < 10500; ++i) { // 14 s: INTRO's 2 bars x 3 (12 s), then DROP (GO TO)
+        for (int i = 0; i < 10500; ++i) { // 14 s: INTRO (AUTO: 2 bars, 4 s) loops
             engine.render(outputs, 2, 64);
             out.insert(out.end(), l.begin(), l.end());
             out.insert(out.end(), r.begin(), r.end());
@@ -350,8 +338,8 @@ TEST_CASE("a restored set's clips and scenes play as the original's do", "[sets]
     }
     CHECK(peak > 0.1f); // the clips play
     CHECK(std::memcmp(a.data(), b.data(), a.size() * sizeof(float)) == 0);
-    CHECK(original.scene_launch_state().playing == c.drop); // INTRO's GO TO ran
-    CHECK(restored.scene_launch_state().playing == c.drop);
+    CHECK(original.scene_launch_state().playing == c.intro); // INTRO plays on: no follow action (ADR 0170)
+    CHECK(restored.scene_launch_state().playing == c.intro);
 }
 
 TEST_CASE("edits to clips and scenes bump the set revision; the same value again doesn't", "[sets]")
@@ -402,7 +390,7 @@ TEST_CASE("edits to clips and scenes bump the set revision; the same value again
     CHECK_FALSE(engine.set_scene_slot(a, 1, clip)); // unchanged
     CHECK_FALSE(bumped());
     SceneContents sc = engine.scene_store().get(a)->contents();
-    sc.repeat = 4;
+    sc.bars = 4;
     REQUIRE(engine.edit_scene(a, sc));
     CHECK(bumped());
     REQUIRE(engine.move_scene(b, 0));

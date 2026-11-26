@@ -1,6 +1,6 @@
 // Scenes: model and store (issue #58, ADR 0004, 0074). A scene is a row of
 // slots (one per track, a clip id or empty) with a name, a length (bars or
-// AUTO), THEN, repeat and a launch quantize. The store publishes them by
+// AUTO) and a launch quantize (ADR 0170: no THEN, GO TO or repeat). The store publishes them by
 // snapshot like the clip store; edits have per-scene undo; slots count as
 // uses of their clips (copy on edit, ADR 0075).
 
@@ -78,24 +78,19 @@ TEST_CASE("scene: contents are normalised", "[scene]")
 {
     SceneContents c;
     c.bars = 1000;
-    c.repeat = 0;
     c.slots = {1, 2, 3};
     SceneContents n = normalize(c, 5);
     CHECK(n.bars == SceneContents::max_bars);
-    CHECK(n.repeat == 1);
     CHECK(n.slots == std::vector<ClipId>{1, 2, 3, no_clip, no_clip});
     CHECK(normalize(c, 2).slots == std::vector<ClipId>{1, 2});
     c.bars = SceneContents::auto_bars;
-    c.repeat = 500;
     n = normalize(c);
     CHECK(n.is_auto());
-    CHECK(n.repeat == SceneContents::max_repeat);
     CHECK(n.slots.size() == 3); // the slot count stays without a track count
 
     const Scene s(7, 1, c);
     CHECK(s.slot(1) == 2);
     CHECK(s.slot(9) == no_clip);
-    CHECK(s.contents().repeat == SceneContents::max_repeat);
 }
 
 TEST_CASE("scene store: create, update, duplicate, move, remove, restore; snapshots in order", "[scene]")
@@ -110,9 +105,6 @@ TEST_CASE("scene store: create, update, duplicate, move, remove, restore; snapsh
     CHECK(store.order() == std::vector<SceneId>{c, a, b});
 
     SceneContents edited = store.get(a)->contents();
-    edited.then = SceneThen::go_to;
-    edited.go_to = b;
-    edited.repeat = 4;
     edited.bars = 8;
     edited.quantize = LaunchQuantize::beat;
     REQUIRE(store.update(a, edited));
@@ -125,7 +117,7 @@ TEST_CASE("scene store: create, update, duplicate, move, remove, restore; snapsh
     CHECK(store.order() == std::vector<SceneId>{c, a, d, b});
     CHECK(store.get(d)->name() == "SCENE_001B");
     CHECK(store.get(d)->version() == 1);
-    CHECK(store.get(d)->contents().repeat == 4);
+    CHECK(store.get(d)->contents().bars == 8);
     const SceneId e = store.duplicate(d);
     CHECK(store.get(e)->name() == "SCENE_001C");
     CHECK(store.order() == std::vector<SceneId>{c, a, d, e, b});
@@ -200,11 +192,11 @@ TEST_CASE("scene store: old versions are freed by housekeeping; a reader never s
             const std::uint64_t v = s->version();
             backwards += v < last_version ? 1 : 0;
             last_version = v;
-            // Every slot of version v holds v; the repeat is v % 99 + 1.
+            // Every slot of version v holds v; the length is v % 99 + 1.
             for (std::size_t t = 0; t < s->slot_count(); ++t) {
                 torn += s->slot(t) != (v == 1 ? no_clip : static_cast<ClipId>(v)) ? 1 : 0;
             }
-            torn += v > 1 && s->contents().repeat != v % 99 + 1 ? 1 : 0;
+            torn += v > 1 && s->contents().bars != v % 99 + 1 ? 1 : 0;
             torn += set->at(set->index_of(id)) != s ? 1 : 0;
             ++reads;
         }
@@ -217,7 +209,7 @@ TEST_CASE("scene store: old versions are freed by housekeeping; a reader never s
             versions.push_back(store.get(id));
             SceneContents c;
             c.slots.assign(16, static_cast<ClipId>(v));
-            c.repeat = static_cast<std::uint32_t>(v % 99 + 1);
+            c.bars = static_cast<std::uint32_t>(v % 99 + 1);
             c.name = "S";
             store.update(id, c);
             if (v % 64 == 0) {
@@ -261,8 +253,6 @@ TEST_CASE("scene: create, edit, duplicate, delete, reorder, with undo per scene"
     SceneContents c = engine.scene_store().get(a)->contents();
     c.name = "VERSE";
     c.bars = 8;
-    c.then = SceneThen::next;
-    c.repeat = 2;
     c.quantize = LaunchQuantize::beat;
     REQUIRE(engine.edit_scene(a, c));
     CHECK(engine.scene_length_bars(a) == 8);
@@ -278,14 +268,14 @@ TEST_CASE("scene: create, edit, duplicate, delete, reorder, with undo per scene"
     CHECK(engine.scene_history().undo_count(a) == 3);
 
     // A drag folds into one step.
-    REQUIRE(engine.edit_scene(a, [&] { auto d = c; d.repeat = 3; return d; }()));
-    REQUIRE(engine.edit_scene(a, [&] { auto d = c; d.repeat = 4; return d; }(), true));
+    REQUIRE(engine.edit_scene(a, [&] { auto d = c; d.bars = 3; return d; }()));
+    REQUIRE(engine.edit_scene(a, [&] { auto d = c; d.bars = 4; return d; }(), true));
     CHECK(engine.scene_history().undo_count(a) == 4);
-    CHECK(engine.scene_store().get(a)->contents().repeat == 4);
+    CHECK(engine.scene_store().get(a)->contents().bars == 4);
 
     // Undo is per scene: b's step stays.
     REQUIRE(engine.undo_scene(a));
-    CHECK(engine.scene_store().get(a)->contents().repeat == 2);
+    CHECK(engine.scene_store().get(a)->contents().bars == 8);
     REQUIRE(engine.undo_scene(a));
     CHECK(engine.scene_store().get(a)->contents().name == "SCENE_001");
     CHECK(engine.scene_store().get(a)->contents().is_auto());
@@ -301,7 +291,7 @@ TEST_CASE("scene: create, edit, duplicate, delete, reorder, with undo per scene"
         REQUIRE(engine.redo_scene(a));
     }
     CHECK(engine.redo_scene(a).status == SceneEditStatus::nothing);
-    CHECK(engine.scene_store().get(a)->contents().repeat == 4);
+    CHECK(engine.scene_store().get(a)->contents().bars == 4);
     const std::uint64_t version = engine.scene_store().get(a)->version();
     CHECK(version == 16); // versions only go up
 
@@ -309,7 +299,7 @@ TEST_CASE("scene: create, edit, duplicate, delete, reorder, with undo per scene"
     const SceneId d = engine.duplicate_scene(a);
     CHECK(engine.scene_store().order() == std::vector<SceneId>{a, d, b});
     CHECK(engine.scene_store().get(d)->slot(3) == y);
-    CHECK(engine.scene_store().get(d)->contents().repeat == 4);
+    CHECK(engine.scene_store().get(d)->contents().bars == 4);
     CHECK(engine.scene_history().undo_count(d) == 0);
 
     // Reorder.
@@ -329,7 +319,7 @@ TEST_CASE("scene: create, edit, duplicate, delete, reorder, with undo per scene"
     CHECK(engine.scene_store().get(a)->version() == version);
     CHECK(engine.scene_history().undo_count(a) == 4);
     REQUIRE(engine.undo_scene(a));
-    CHECK(engine.scene_store().get(a)->contents().repeat == 2);
+    CHECK(engine.scene_store().get(a)->contents().bars == 8);
 
     SECTION("a slot whose clip went while the scene was deleted comes back empty")
     {
@@ -482,7 +472,7 @@ TEST_CASE("scene: publishing scenes while clips play doesn't change a sample or 
                     const SceneId s = engine.create_scene();
                     (void)engine.set_scene_slot(s, n % 8, id);
                     SceneContents sc = engine.scene_store().get(s)->contents();
-                    sc.repeat = n % 7 + 1;
+                    sc.bars = n % 7 + 1;
                     (void)engine.edit_scene(s, sc);
                     const SceneId d = engine.duplicate_scene(s);
                     (void)engine.move_scene(d, 0);

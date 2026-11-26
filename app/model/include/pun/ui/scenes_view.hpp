@@ -9,8 +9,8 @@
 //   the same horizontal scroll), the launch column its fixed 192 px column
 //   (under + ADD / MUTE: STOP ALL and PUT in the ■ row).
 // - Rows of 88 px (4 px apart), one per scene in the store's order, then the
-//   + SCENE row; they scroll by whole rows (RowScroll). A playing, pending or
-//   follow-next scene scrolled off pins a 22 px tab to that edge of the
+//   + SCENE row; they scroll by whole rows (RowScroll). A playing or pending
+//   scene (later the chain's next) scrolled off pins a 22 px tab to that edge of the
 //   launch column; no auto-scroll.
 // - A cell: its clip's name, length and first bar as 16 steps, in the
 //   column's (track's) colour; its state by shape: filled = sounding, the
@@ -18,10 +18,11 @@
 //   frame = stop pending, an inverted NEXT > line = being replaced, xN / LNK
 //   tags = shared / linked, a double frame = recording, dashed + PUT = a PUT
 //   target. A 5 px playhead along the bottom while it plays.
-// - The launch column: the 60 x 88 play tile, the name, the follow action
-//   ("8 BARS > NEXT x2"), a status line (bars counted, WAIT, FOLLOW NEXT).
-// - Strips (a long press, 0052): the scene strip (name, length / AUTO, THEN,
-//   GO TO, repeat, quantize, + CHAIN, DUP, MOVE, undo / redo, the two-step
+// - The launch column: the 60 x 88 play tile, the name, the follow line (the
+//   length: "8 BARS", "AUTO 4 BARS"; ADR 0170), a status line (bars counted,
+//   WAIT).
+// - Strips (a long press, 0052): the scene strip (name, length / AUTO,
+//   quantize, + CHAIN, DUP, MOVE, undo / redo, the two-step
 //   delete) and the cell strip (PUT, SHARE, the clip's launch quantize,
 //   COPY, PASTE, the two-step CLEAR), each across the scene's row.
 // - PUT mode: P held or latched (MUTE MODE's gesture): a tap on a cell points
@@ -99,9 +100,7 @@ struct ScenesLayout {
 [[nodiscard]] std::string bars_text(std::uint32_t bars);
 // "GLOBAL", "BAR", "BEAT", "NOW" (the CLIP BAR's words; next_quantize is the CLIP BAR's).
 [[nodiscard]] std::string quantize_text(engine::LaunchQuantize quantize);
-// LOOP, NEXT, "GO TO 02" (the target's number; "GO TO ?" with none), STOP.
-[[nodiscard]] std::string then_text(const engine::SceneContents& scene, const ViewModel::ScenesView& view);
-// "8 BARS > NEXT x2", "AUTO 4 BARS > LOOP".
+// The follow line: the length, "8 BARS", "AUTO 4 BARS" (ADR 0170).
 [[nodiscard]] std::string follow_text(const ViewModel::SceneRow& scene, const ViewModel::ScenesView& view);
 // "02 VERSE A".
 [[nodiscard]] std::string scene_title(const ViewModel::ScenesView& view, engine::SceneId scene);
@@ -118,22 +117,18 @@ enum class ScenePlay : std::uint8_t { idle, playing, pending };
 struct SceneRowLook {
     std::string number;       // "02"
     std::string name;
-    std::string follow;       // "8 BARS > NEXT x2"
-    std::string status;       // "HAND · BAR 3/8 · 1/2", "WAIT · NEXT BAR", "FOLLOW NEXT", "THEN > 03 BUILD"
-    bool status_dashed = false; // FOLLOW NEXT: steady and dashed (nobody pressed it)
+    std::string follow;       // "8 BARS", "AUTO 4 BARS"
+    std::string status;       // "HAND · BAR 3/8", "WAIT · NEXT BAR"
+    bool status_dashed = false; // steady and dashed (nobody pressed it: the chain's CHAIN NEXT, #145+)
     ScenePlay play = ScenePlay::idle;
     bool armed_fill = false;  // pending: the 40% fill, in the first half of the beat
     std::string play_text;    // "PLAYING", "3 TO GO"
-    float progress = -1.0f;   // playing: bars counted of length x repeat (0..1), -1: none
+    float progress = -1.0f;   // playing: bars counted of its length (0..1), -1: none
     friend bool operator==(const SceneRowLook&, const SceneRowLook&) = default;
 };
 
 [[nodiscard]] SceneRowLook scene_row_look(const ViewModel::ScenesView& view, std::size_t index, const ViewState& state,
                                           bool blink_on);
-
-// The scene the playing one's THEN goes to in its last bar (none: LOOP, STOP,
-// not in its last bar).
-[[nodiscard]] engine::SceneId follow_next(const ViewModel::ScenesView& view, const ViewState& state) noexcept;
 
 // ---------------------------------------------------------------------------
 // A cell
@@ -189,7 +184,8 @@ struct StopLook {
 // ---------------------------------------------------------------------------
 // Scrolling: the pinned tabs
 
-enum class ScenePinKind : std::uint8_t { playing, pending, follow_next };
+// next: the chain's next step (#145+), steady and dashed.
+enum class ScenePinKind : std::uint8_t { playing, pending, next };
 struct ScenePin {
     std::size_t index = 0;
     ScenePinKind kind = ScenePinKind::playing;
@@ -200,7 +196,7 @@ struct ScenePins {
     std::optional<ScenePin> bottom;
 };
 // Scenes above the rows on screen pin to the top, below to the bottom;
-// playing first, then pending, then follow-next.
+// playing first, then pending, then next.
 [[nodiscard]] ScenePins scene_pins(const RowScroll& scroll, int rows, std::optional<std::size_t> playing,
                                    std::optional<std::size_t> pending, std::optional<std::size_t> next);
 // "02 VERSE A · PLAYING" (the arrow is drawn).
@@ -213,14 +209,6 @@ struct ScenePins {
 [[nodiscard]] engine::SceneContents with_length(engine::SceneContents contents, std::uint32_t length_now, int delta);
 // AUTO on (bars 0) or off (its length now).
 [[nodiscard]] engine::SceneContents with_auto(engine::SceneContents contents, std::uint32_t length_now);
-// THEN: LOOP > NEXT > GO TO > STOP > LOOP.
-[[nodiscard]] engine::SceneContents with_next_then(engine::SceneContents contents);
-// GO TO ◀ ▶: the previous / next scene in the order (itself included: GO
-// TO itself restarts it, 0100), from the target now; THEN becomes GO TO.
-[[nodiscard]] engine::SceneContents with_go_to(engine::SceneContents contents, engine::SceneId self,
-                                               const ViewModel::ScenesView& view, int direction);
-// Repeat - / +: 1..99.
-[[nodiscard]] engine::SceneContents with_repeat(engine::SceneContents contents, int delta);
 [[nodiscard]] engine::SceneContents with_next_quantize(engine::SceneContents contents);
 
 // ---------------------------------------------------------------------------
@@ -228,7 +216,7 @@ struct ScenePins {
 
 struct SceneStripLayout {
     // Line 1
-    Rect name, len_minus, len, len_plus, auto_len, then, go_prev, go_to, go_next, rep_minus, rep, rep_plus, quantize, reads;
+    Rect name, len_minus, len, len_plus, auto_len, quantize, reads;
     // Line 2
     Rect chain, dup, move_up, move_down, undo, redo, del, done;
 };
@@ -278,7 +266,6 @@ struct ScenesDemo {
     bool scenes = true;        // false: none (only + SCENE)
     int playing = -1;          // the scene playing (index), -1: none
     int pending = -1;          // a scene launch waiting
-    bool follow = false;       // the playing scene in its last bar, THEN NEXT
     bool cells = false;        // a cell launched alone, one waiting, one recording
     int scroll_rows = 0;
     int scroll_cells = 0;
@@ -286,7 +273,7 @@ struct ScenesDemo {
     int strip_scene = -1;      // the scene strip open on this scene
     int cell_strip_scene = -1; // the cell strip open on (scene, track 1)
 };
-// empty, grid, playing, pending, follow, cell, scrolled, put, strip, cellstrip.
+// empty, grid, playing, pending, cell, scrolled, put, strip, cellstrip.
 [[nodiscard]] std::optional<ScenesDemo> parse_scenes_demo(std::string_view name);
 // Clips and scenes into the engine (through the view model), and the CLIP
 // BAR's clip for PUT: the clip ids made.

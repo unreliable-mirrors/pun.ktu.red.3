@@ -1251,7 +1251,7 @@ void FrameComponent::update_blocks(std::uint32_t dirty, double now)
     // then a placeholder says so (issue #88).
     bottom_content_.set_detail(situation_.view == ui::View::scenes && look.shown == ui::Tab::context
                                    ? juce::String::fromUTF8("PHASE 7 \xc2\xb7 THE SONG CHAIN IS NOT BUILT YET \xc2\xb7 "
-                                                            "SCENES LAUNCH BY HAND AND FOLLOW THEIR OWN THEN")
+                                                            "SCENES LAUNCH BY HAND AND LOOP")
                                    : "BOTTOM ROW " + juce::String(static_cast<int>(options_.bottom)) +
                                          " PX  F1-F4: TAP LATCHES, HOLD PEEKS");
 

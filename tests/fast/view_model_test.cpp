@@ -160,11 +160,9 @@ TEST_CASE("view state: scene launch and position")
     (void)fold_event(s, Event::make_scene_launch(SceneLaunchEvent{4, ClipLaunchKind::started, 0, 0}));
     REQUIRE(s.scene.playing == 4);
     REQUIRE_FALSE(s.scene.launch_pending);
-    (void)fold_event(s, Event::make_scene_position(ScenePositionEvent{4, 3, 8, 1, 2, 1, 5}));
+    (void)fold_event(s, Event::make_scene_position(ScenePositionEvent{4, 3, 8}));
     REQUIRE(s.scene.bar == 3);
     REQUIRE(s.scene.bars == 8);
-    REQUIRE(s.scene.pass == 1);
-    REQUIRE(s.scene.then_scene == 5);
     (void)fold_event(s, Event::make_scene_launch(SceneLaunchEvent{0, ClipLaunchKind::pending, 2, 0}));
     REQUIRE(s.scene.stop_all_pending);
     (void)fold_event(s, Event::make_scene_launch(SceneLaunchEvent{4, ClipLaunchKind::stopped, 0, 0}));

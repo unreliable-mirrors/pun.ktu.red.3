@@ -73,11 +73,11 @@
 //     (the clip's STEP view is "step"; ticks are 960 per beat, clip.hpp)
 //   <scene> = { "id": 1, "name": "SCENE_001",
 //     "slots": [ <clip id> | 0, ... ],   track 1's first; 0: empty
-//     "bars": 0 (AUTO) | 1..256, "then": "loop" | "next" | "go_to" | "stop",
-//     "go_to": <scene id> | 0, "repeat": 1, "quantize": <quantize> }
+//     "bars": 0 (AUTO) | 1..256, "quantize": <quantize> }
+//     (sets written before ADR 0170 also have "then", "go_to" and
+//     "repeat": read and ignored)
 //   <quantize> = "project" | "bar" | "beat" | "now"
-// Ids are the stores' own: a scene's slots and GO TO name clips and scenes
-// by them. A note that isn't a list of numbers is skipped; a slot naming a
+// Ids are the stores' own: a scene's slots name clips by them. A note that isn't a list of numbers is skipped; a slot naming a
 // clip the set doesn't hold reads as empty. A list of numbers is written on
 // one line.
 // and

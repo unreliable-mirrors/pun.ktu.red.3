@@ -396,7 +396,6 @@ std::uint32_t fold_event(ViewState& state, const engine::Event& e) noexcept
             s.playing = l.scene;
             s.source = l.source;
             s.bar = 0;
-            s.pass = 0;
             if (s.pending == l.scene) {
                 s.launch_pending = false;
                 s.pending = 0;
@@ -427,10 +426,6 @@ std::uint32_t fold_event(ViewState& state, const engine::Event& e) noexcept
         s.playing = p.scene;
         s.bar = p.bar;
         s.bars = p.bars;
-        s.pass = p.pass;
-        s.repeats = p.repeats;
-        s.then_scene = p.then_scene;
-        s.then = p.then;
         return dirty_scenes;
     }
     }

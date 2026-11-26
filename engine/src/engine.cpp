@@ -2880,40 +2880,13 @@ void Engine::park_scene(std::int64_t now) noexcept
     publish_scene_state();
 }
 
-SceneId Engine::follow_target(const Scene& scene) const noexcept
-{
-    const SceneContents& c = scene.contents();
-    switch (c.then) {
-    case SceneThen::loop:
-        return scene.id();
-    case SceneThen::next: {
-        // The next in the order; past the last scene: STOP.
-        const std::size_t i = scenes_now_ != nullptr ? scenes_now_->index_of(scene.id()) : no_index;
-        const Scene* n = i != no_index ? scenes_now_->at(i + 1) : nullptr;
-        return n != nullptr ? n->id() : no_scene;
-    }
-    case SceneThen::go_to:
-        // A GO TO naming a deleted scene (or none): STOP.
-        return c.go_to != no_scene && scenes_now_ != nullptr && scenes_now_->find(c.go_to) != nullptr ? c.go_to
-                                                                                                       : no_scene;
-    case SceneThen::stop:
-        break;
-    }
-    return no_scene;
-}
-
 void Engine::post_scene_position(const Scene& scene, std::uint32_t bars, std::int64_t now) noexcept
 {
-    const SceneContents& c = scene.contents();
     bars = std::max(bars, 1u);
     ScenePositionEvent e{};
     e.scene = scene.id();
-    e.bar = static_cast<std::uint16_t>(scene_run_.bar % bars);
+    e.bar = static_cast<std::uint16_t>(std::min<std::uint32_t>(scene_run_.bar % bars, 0xFFFFu));
     e.bars = static_cast<std::uint16_t>(std::min<std::uint32_t>(bars, 0xFFFFu));
-    e.pass = static_cast<std::uint8_t>(std::min<std::uint32_t>(scene_run_.bar / bars, 0xFFu));
-    e.repeats = static_cast<std::uint8_t>(std::min<std::uint32_t>(c.repeat, 0xFFu));
-    e.then = static_cast<std::uint8_t>(c.then);
-    e.then_scene = follow_target(scene);
     post(Event::make_scene_position(e, now));
 }
 
@@ -2929,35 +2902,16 @@ void Engine::scene_bar_line(std::int64_t now) noexcept
     }
     const Scene* s = scenes_now_ != nullptr ? scenes_now_->find(scene_playing_) : nullptr;
     if (s == nullptr) {
-        return; // deleted while it plays: no follow action, it plays on
+        return; // deleted while it plays: it plays on, uncounted
     }
-    const SceneContents& c = s->contents();
-    // Read now: an edit of its length, repeat or THEN (or of an AUTO scene's
-    // clips) counts from the next bar line.
-    const std::uint32_t bars = std::max(scene_bars(c, clips_now_), 1u);
-    const std::uint64_t total = static_cast<std::uint64_t>(bars) * std::max(c.repeat, 1u);
-    if (r.bar < total) {
-        post_scene_position(*s, bars, now);
-        return;
-    }
-    if (scene_pending_.active) {
-        return; // a launch waits (one not resolved yet): it overrides THEN
-    }
-    if (c.then == SceneThen::loop) {
+    // Read now: an edit of its length (or of an AUTO scene's clips) counts
+    // from the next bar line. Past its length it goes on at bar 0 (a scene
+    // loops until something else is launched; ADR 0170).
+    const std::uint32_t bars = std::max(scene_bars(s->contents(), clips_now_), 1u);
+    if (r.bar >= bars) {
         r.bar = 0;
-        post_scene_position(*s, bars, now);
-        return;
     }
-    // NEXT, GO TO, STOP: a scene launch (STOP: STOP ALL) due on this bar line,
-    // through the pending scene launch: every track switches on this frame.
-    ScenePending& sp = scene_pending_;
-    sp.active = true;
-    sp.resolved = false;
-    sp.scene = follow_target(*s);
-    sp.generation = scenes_now_->generation();
-    sp.quantize = LaunchQuantize::bar;
-    sp.source = SceneLaunchSource::follow;
-    resolve_scene_launch(now);
+    post_scene_position(*s, bars, now);
 }
 
 void Engine::count_players() noexcept
@@ -3336,9 +3290,9 @@ std::uint32_t Engine::play_clips(std::uint32_t pos, std::uint32_t end) noexcept
         return scene_pending_.active && scene_pending_.resolved &&
                (q == LaunchQuantize::immediate || (q == LaunchQuantize::beat ? at_beat : at_bar));
     };
-    // The playing scene's bar lines (issue #60): where it is in its length x
-    // repeat; at its end its THEN, a follow launch due on this bar line. Not
-    // on a frame a launch lands on: the scene playing ends there.
+    // The playing scene's bar lines (issue #60, ADR 0170): where it is in
+    // its length. Not on a frame a launch lands on: the scene playing ends
+    // there.
     if (scene_playing_ != no_scene && at_bar && !scene_due()) {
         scene_bar_line(now);
     }

@@ -23,7 +23,6 @@ using pun::engine::no_clip;
 using pun::engine::no_scene;
 using pun::engine::SceneContents;
 using pun::engine::SceneId;
-using pun::engine::SceneThen;
 using pun::engine::TransportAction;
 using pun::ui::SceneCellKind;
 using pun::ui::ScenePlay;
@@ -63,13 +62,12 @@ ClipContents clip(const char* name, std::uint32_t bars, std::initializer_list<in
     return c;
 }
 
-SceneContents scene(const char* name, std::vector<ClipId> slots, std::uint32_t bars, SceneThen then = SceneThen::loop)
+SceneContents scene(const char* name, std::vector<ClipId> slots, std::uint32_t bars)
 {
     SceneContents c;
     c.name = name;
     c.slots = std::move(slots);
     c.bars = bars;
-    c.then = then;
     return c;
 }
 
@@ -144,18 +142,15 @@ TEST_CASE("scenes: texts, scene edits and the actions' names", "[ui][scenes]")
     }
     auto& c = v.scenes[0].contents;
     c.bars = 8;
-    c.then = SceneThen::next;
-    c.repeat = 2;
     v.scenes[0].length_bars = 8;
-    CHECK(follow_text(v.scenes[0], v) == "8 BARS \xe2\x96\xb8 NEXT \xc3\x97" "2");
+    // The follow line is the length (ADR 0170: no THEN, GO TO or repeat).
+    CHECK(follow_text(v.scenes[0], v) == "8 BARS");
+    c.bars = 1;
+    v.scenes[0].length_bars = 1;
+    CHECK(follow_text(v.scenes[0], v) == "1 BAR");
     c.bars = SceneContents::auto_bars;
-    c.then = SceneThen::go_to;
-    c.go_to = 12;
-    c.repeat = 1;
     v.scenes[0].length_bars = 4;
-    CHECK(follow_text(v.scenes[0], v) == "AUTO 4 BARS \xe2\x96\xb8 GO TO 03");
-    c.go_to = 99; // deleted
-    CHECK(then_text(c, v) == "GO TO ?");
+    CHECK(follow_text(v.scenes[0], v) == "AUTO 4 BARS");
     CHECK(scene_title(v, 11) == "02 S1");
 
     // Length: AUTO starts from its length now; 1..256.
@@ -167,21 +162,8 @@ TEST_CASE("scenes: texts, scene edits and the actions' names", "[ui][scenes]")
     CHECK(with_auto(with_auto(e, 3), 3).bars == 3);
     e.bars = 256;
     CHECK(with_length(e, 256, 1).bars == 256);
-    // THEN cycles; GO TO cycles over the order (itself included) and sets THEN.
+    // Quantize cycles.
     SceneContents t;
-    CHECK(with_next_then(t).then == SceneThen::next);
-    CHECK(with_next_then(with_next_then(with_next_then(with_next_then(t)))).then == SceneThen::loop);
-    auto g = with_go_to(t, 10, v, 1);
-    CHECK(g.then == SceneThen::go_to);
-    CHECK(g.go_to == 11);
-    g = with_go_to(g, 10, v, 1);
-    CHECK(g.go_to == 12);
-    g = with_go_to(g, 10, v, 1);
-    CHECK(g.go_to == 10);
-    CHECK(with_go_to(g, 10, v, -1).go_to == 12);
-    // Repeat 1..99; quantize cycles.
-    CHECK(with_repeat(t, -1).repeat == 1);
-    CHECK(with_repeat(t, 200).repeat == 99);
     CHECK(with_next_quantize(t).quantize != t.quantize);
 
     // Beats to go: bar (bpb - beat), beat 1, now 0.
@@ -228,7 +210,6 @@ TEST_CASE("scenes: every cell state reads by shape, the launch column, the STOP 
     v.scenes[0].contents.slots[1] = 200; // BASS_A in VERSE, BASS_B in DROP
     v.scenes[1].contents.slots[1] = 201;
     v.scenes[0].contents.slots[2] = 300; // LEAD (linked) in VERSE only
-    v.scenes[0].contents.then = SceneThen::next;
     const auto add_clip = [&](ClipId id, const char* name, std::uint32_t bars, std::size_t uses, bool linked) {
         ViewModel::SceneClip c;
         c.id = id;
@@ -278,8 +259,6 @@ TEST_CASE("scenes: every cell state reads by shape, the launch column, the STOP 
     st.scene.playing = 1;
     st.scene.bars = 4;
     st.scene.bar = 1;
-    st.scene.repeats = 2;
-    st.scene.then_scene = 2;
     k = scene_cell_look(v, 0, 1, st, ctx);
     CHECK(k.kind == SceneCellKind::playing);
     CHECK(k.filled);
@@ -291,23 +270,19 @@ TEST_CASE("scenes: every cell state reads by shape, the launch column, the STOP 
     auto row = scene_row_look(v, 0, st, true);
     CHECK(row.play == ScenePlay::playing);
     CHECK(row.play_text == "PLAYING");
-    CHECK(row.status == "HAND \xc2\xb7 BAR 2/4 \xc2\xb7 1/2");
-    CHECK(row.progress > 0.24f);
-    CHECK(row.progress < 0.26f);
+    CHECK(row.status == "HAND \xc2\xb7 BAR 2/4");
+    CHECK(row.progress > 0.49f);
+    CHECK(row.progress < 0.51f);
     CHECK(stop_look(v, 0, st).lit);
     CHECK_FALSE(stop_look(v, 5, st).lit);
 
-    // The last bar of the last pass: THEN on the playing row, FOLLOW NEXT
-    // (dashed, steady) on the target.
+    // Its last bar: no THEN, and nothing follows (ADR 0170): it loops.
     st.scene.bar = 3;
-    st.scene.pass = 1;
-    CHECK(follow_next(v, st) == 2);
-    CHECK(scene_row_look(v, 0, st, true).status == "THEN \xe2\x96\xb8 02 DROP");
+    CHECK(scene_row_look(v, 0, st, true).status == "HAND \xc2\xb7 BAR 4/4");
     row = scene_row_look(v, 1, st, true);
-    CHECK(row.status == "FOLLOW NEXT");
-    CHECK(row.status_dashed);
+    CHECK(row.status == "Q GLOBAL");
+    CHECK_FALSE(row.status_dashed);
     st.scene.bar = 1;
-    st.scene.pass = 0;
 
     // DROP launched: its cells wait (the armed fill blinks), KICK is the same
     // clip (it restarts with DROP: VERSE's cell stays filled), BASS_A is being
@@ -349,10 +324,6 @@ TEST_CASE("scenes: every cell state reads by shape, the launch column, the STOP 
     CHECK(row.play_text == "3 TO GO");
     CHECK(row.status == "WAIT \xc2\xb7 NEXT BAR");
     CHECK_FALSE(scene_row_look(v, 1, st, false).armed_fill);
-    // A hand launch waits: no FOLLOW NEXT.
-    st.scene.bar = 3;
-    st.scene.pass = 1;
-    CHECK(follow_next(v, st) == no_scene);
 
     // Recording into the clip that plays: the double frame.
     st.tracks[1].recording = true;
@@ -384,7 +355,7 @@ TEST_CASE("scenes: every cell state reads by shape, the launch column, the STOP 
     pins = scene_pins(scroll, 1, 1, std::nullopt, 2);
     CHECK_FALSE(pins.top);
     REQUIRE(pins.bottom);
-    CHECK(pins.bottom->kind == ScenePinKind::follow_next);
+    CHECK(pins.bottom->kind == ScenePinKind::next);
 }
 
 TEST_CASE("scenes: the strips fit 44 px targets on one row at 1280, 1920 and 2560", "[ui][scenes]")
@@ -395,8 +366,7 @@ TEST_CASE("scenes: the strips fit 44 px targets on one row at 1280, 1920 and 256
         const int w = scene_row_rect(l, 0).w;
         INFO(window << " " << w);
         const auto s = layout_scene_strip(w);
-        const std::vector<Rect> parts{s.name, s.len_minus, s.len,  s.len_plus, s.auto_len, s.then, s.go_prev,
-                                      s.go_to, s.go_next,  s.rep_minus, s.rep, s.rep_plus, s.quantize, s.chain,
+        const std::vector<Rect> parts{s.name, s.len_minus, s.len,  s.len_plus, s.auto_len, s.quantize, s.chain,
                                       s.dup,  s.move_up,   s.move_down, s.undo, s.redo,  s.del,  s.done};
         for (std::size_t i = 0; i < parts.size(); ++i) {
             INFO(i);
@@ -450,7 +420,7 @@ TEST_CASE("scenes: the view model polls scenes and clips, launches scenes and ce
     const auto bass = model.create_clip(clip("BASS_A", 2, {0, 3}));
     const auto lead = model.create_clip(clip("LEAD", 1, {2}));
     REQUIRE(kick != no_clip);
-    const auto verse = model.create_scene(scene("VERSE", {kick, bass, lead}, 1, SceneThen::next));
+    const auto verse = model.create_scene(scene("VERSE", {kick, bass, lead}, 1));
     const auto drop = model.create_scene(scene("DROP", {kick}, 1));
     REQUIRE(verse != no_scene);
     run(512);
@@ -482,14 +452,20 @@ TEST_CASE("scenes: the view model polls scenes and clips, launches scenes and ce
     CHECK(v.tracks[1].playing == bass);
     CHECK(pun::ui::scene_cell_look(v, 0, 1, model.state(), ctx).kind == SceneCellKind::playing);
     CHECK(pun::ui::scene_cell_look(v, 1, 0, model.state(), ctx).kind == SceneCellKind::clip);
-    // VERSE is 1 bar, THEN NEXT: its last bar now, DROP follows next.
-    CHECK(pun::ui::follow_next(v, model.state()) == drop);
-    CHECK(pun::ui::scene_row_look(v, 1, model.state(), true).status == "FOLLOW NEXT");
-    CHECK(pun::ui::scene_row_look(v, 0, model.state(), true).status == "THEN \xe2\x96\xb8 02 DROP");
-    run(96000); // the follow action lands
+    // VERSE is 1 bar: it loops (ADR 0170: no follow action), its follow
+    // line the length.
+    CHECK(pun::ui::scene_row_look(v, 0, model.state(), true).status == "HAND \xc2\xb7 BAR 1/1");
+    CHECK(pun::ui::scene_row_look(v, 0, model.state(), true).follow == "1 BAR");
+    CHECK(pun::ui::scene_row_look(v, 1, model.state(), true).status == "Q GLOBAL");
+    run(96000);
+    CHECK(v.launch.playing == verse);
+    CHECK(v.tracks[1].playing == bass);
+    // DROP by hand.
+    CHECK(model.launch_scene(drop));
+    run(96000);
     CHECK(v.launch.playing == drop);
-    CHECK(model.state().scene.source == static_cast<std::uint8_t>(pun::engine::SceneLaunchSource::follow));
-    CHECK(pun::ui::scene_row_look(v, 1, model.state(), true).status.rfind("FOLLOW", 0) == 0);
+    CHECK(model.state().scene.source == static_cast<std::uint8_t>(pun::engine::SceneLaunchSource::hand));
+    CHECK(pun::ui::scene_row_look(v, 1, model.state(), true).status.rfind("HAND", 0) == 0);
     CHECK(v.tracks[1].playing == no_clip); // DROP's empty slot stopped BASS
     CHECK(pun::ui::scene_cell_look(v, 1, 0, model.state(), ctx).kind == SceneCellKind::playing);
 
@@ -527,10 +503,10 @@ TEST_CASE("scenes: the view model polls scenes and clips, launches scenes and ce
     CHECK(v.find(drop)->redo == 1);
     REQUIRE(model.redo_scene(drop));
     CHECK(v.find(drop)->contents.slots[2] == lead);
-    // Length, THEN, repeat through edit_scene.
-    REQUIRE(model.edit_scene(drop, pun::ui::with_repeat(pun::ui::with_length(v.find(drop)->contents, 1, 3), 2)));
+    // Length and quantize through edit_scene.
+    REQUIRE(model.edit_scene(drop, pun::ui::with_next_quantize(pun::ui::with_length(v.find(drop)->contents, 1, 3))));
     CHECK(v.find(drop)->contents.bars == 4);
-    CHECK(v.find(drop)->contents.repeat == 3);
+    CHECK(v.find(drop)->contents.quantize != LaunchQuantize::project);
     CHECK(v.find(drop)->length_bars == 4);
     // DUP right after, MOVE, the two-step delete and its undo.
     const auto copy = model.duplicate_scene(verse);
@@ -573,11 +549,12 @@ TEST_CASE("scenes: the demo states make scenes and clips and set the launches", 
     pun::engine::Engine engine;
     engine.prepare(48000.0, 512);
     ViewModel model(engine, [&](const Command& c) { return engine.push_command(c); });
-    for (const char* name : {"empty", "grid", "playing", "pending", "follow", "cell", "scrolled", "put", "strip", "cellstrip"}) {
+    for (const char* name : {"empty", "grid", "playing", "pending", "cell", "scrolled", "put", "strip", "cellstrip"}) {
         INFO(name);
         CHECK(pun::ui::parse_scenes_demo(name));
     }
     CHECK_FALSE(pun::ui::parse_scenes_demo("nope"));
+    CHECK_FALSE(pun::ui::parse_scenes_demo("follow")); // ADR 0170: no follow actions
     const auto d = *pun::ui::parse_scenes_demo("pending");
     const auto setup = pun::ui::demo_scenes_setup(model, d);
     CHECK(setup.scenes.size() == 9);
@@ -592,8 +569,7 @@ TEST_CASE("scenes: the demo states make scenes and clips and set the launches", 
     CHECK(v.launch.playing == setup.scenes[1]);
     CHECK(v.launch.pending == setup.scenes[3]);
     CHECK(model.state().scene.playing == setup.scenes[1]);
-    CHECK(v.find(setup.scenes[4])->contents.then == SceneThen::go_to);
-    CHECK(v.find(setup.scenes[4])->contents.go_to == setup.scenes[1]);
+    CHECK(v.find(setup.scenes[4])->contents.bars == 4);
     pun::ui::SceneCellContext ctx;
     CHECK(pun::ui::scene_cell_look(v, 1, 0, model.state(), ctx).kind == SceneCellKind::playing);
     CHECK(pun::ui::scene_cell_look(v, 1, 1, model.state(), ctx).kind == SceneCellKind::replaced);

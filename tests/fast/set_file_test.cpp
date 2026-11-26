@@ -777,7 +777,6 @@ namespace {
 
 using pun::engine::ClipNote;
 using pun::engine::LaunchQuantize;
-using pun::engine::SceneThen;
 using pun::engine::StepLength;
 
 // Clips and scenes with every field away from its default (and in range).
@@ -811,9 +810,6 @@ SetState rich_clips()
         sc.contents.name = "SCENE " + std::to_string(i);
         sc.contents.slots = {s.clips[i].id, 0, s.clips[8 - i].id, 0, s.clips[2].id};
         sc.contents.bars = i * 50;
-        sc.contents.then = static_cast<SceneThen>(i);
-        sc.contents.go_to = i == 2 ? 10u : 0u;
-        sc.contents.repeat = 1 + i * 30;
         sc.contents.quantize = quantizes[3 - i];
         s.scenes.push_back(sc);
     }
@@ -859,8 +855,11 @@ TEST_CASE("every clip and scene field round-trips through a .punset file", "[set
     CHECK(json["clips"][7]["step"].toString() == "1 BAR");
     CHECK(json["clips"][3]["quantize"].toString() == "now");
     CHECK(static_cast<int>(json["clips"][1]["id"]) == 10);
-    CHECK(json["scenes"][1]["then"].toString() == "next");
-    CHECK(static_cast<int>(json["scenes"][2]["go_to"]) == 10);
+    // THEN, GO TO and repeat are no longer written (ADR 0170).
+    for (const char* gone : {"then", "go_to", "repeat"}) {
+        CHECK_FALSE(json["scenes"][1].getDynamicObject()->hasProperty(gone));
+    }
+    CHECK(static_cast<int>(json["scenes"][1]["bars"]) == 50);
     CHECK(json["transport"]["launch_quantize"].toString() == "now");
     CHECK(text.find("[36, 0, 1, 1, false]") != std::string::npos);
 }
@@ -895,12 +894,37 @@ TEST_CASE("reading clips and scenes skips what is broken and keeps the rest", "[
     CHECK(s.clips[1].contents.name == "SEVEN");
     REQUIRE(s.scenes.size() == 2);
     CHECK(s.scenes[0].contents.slots == std::vector<pun::engine::ClipId>{2, 0, 0, 7, 0});
-    CHECK(s.scenes[0].contents.then == SceneThen::loop);
-    CHECK(s.scenes[0].contents.go_to == 9);
-    CHECK(s.scenes[0].contents.repeat == pun::engine::SceneContents::max_repeat);
     CHECK(s.scenes[0].contents.bars == pun::engine::SceneContents::auto_bars);
-    CHECK(s.scenes[1].contents.go_to == 3);
     CHECK(s.scenes[1].contents.name == "SCENE_009");
+}
+
+TEST_CASE("a set written with THEN, GO TO and repeat (before ADR 0170) opens with them ignored", "[sets][file]")
+{
+    const auto r = SetFile::from_json(R"({ "format": 1,
+        "clips": [ { "id": 2, "bars": 2 } ],
+        "scenes": [ { "id": 1, "name": "INTRO", "slots": [ 2 ], "bars": 4, "then": "next", "go_to": 0,
+                      "repeat": 3, "quantize": "beat" },
+                    { "id": 5, "name": "DROP", "slots": [ 0, 2 ], "bars": 0, "then": "go_to", "go_to": 1,
+                      "repeat": 1, "quantize": "now" } ] })");
+    REQUIRE(r.state.has_value());
+    const SetState& s = *r.state;
+    REQUIRE(s.scenes.size() == 2);
+    CHECK(s.scenes[0].id == 1);
+    CHECK(s.scenes[0].contents.name == "INTRO");
+    CHECK(s.scenes[0].contents.slots == std::vector<pun::engine::ClipId>{2});
+    CHECK(s.scenes[0].contents.bars == 4);
+    CHECK(s.scenes[0].contents.quantize == LaunchQuantize::beat);
+    CHECK(s.scenes[1].id == 5);
+    CHECK(s.scenes[1].contents.is_auto());
+    CHECK(s.scenes[1].contents.quantize == LaunchQuantize::immediate);
+
+    // Written again: without them.
+    const juce::var json = juce::JSON::parse(juce::String::fromUTF8(SetFile::to_json(s).c_str()));
+    for (const char* gone : {"then", "go_to", "repeat"}) {
+        CHECK_FALSE(json["scenes"][0].getDynamicObject()->hasProperty(gone));
+        CHECK_FALSE(json["scenes"][1].getDynamicObject()->hasProperty(gone));
+    }
+    CHECK(static_cast<int>(json["format"]) == 1);
 }
 
 TEST_CASE("a set's clips and scenes saved and opened play as the original's do", "[sets][file]")
@@ -933,14 +957,10 @@ TEST_CASE("a set's clips and scenes saved and opened play as the original's do",
     const auto clip_b = original.clip_store().create(b);
     SceneContents first;
     first.slots = {0, clip_a};
-    first.then = SceneThen::next;
     SceneContents second;
     second.slots = {0, clip_b};
-    second.then = SceneThen::go_to;
     const auto scene_1 = original.create_scene(first);
     const auto scene_2 = original.create_scene(second);
-    second.go_to = scene_1;
-    REQUIRE(original.edit_scene(scene_2, second));
 
     REQUIRE(SetFile::write(path, original.capture_set()).ok);
     const auto read = SetFile::read(path);
@@ -956,7 +976,7 @@ TEST_CASE("a set's clips and scenes saved and opened play as the original's do",
         REQUIRE(engine.push_command(Command::make_transport(pun::engine::TransportAction::start)));
         std::vector<float> out, l(64), r(64);
         float* outputs[] = {l.data(), r.data()};
-        for (int i = 0; i < 7500; ++i) { // 10 s: both scenes, and back
+        for (int i = 0; i < 7500; ++i) { // 10 s: scene 1 loops
             engine.render(outputs, 2, 64);
             out.insert(out.end(), l.begin(), l.end());
             out.insert(out.end(), r.begin(), r.end());

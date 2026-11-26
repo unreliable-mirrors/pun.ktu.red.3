@@ -957,9 +957,6 @@ engine::StepLength step_or(const juce::var& object, const char* name, engine::St
     return fallback;
 }
 
-constexpr std::array<const char*, 4> scene_thens{"loop", "next", "go_to", "stop"};
-static_assert(static_cast<int>(engine::SceneThen::stop) == 3);
-
 // An id: a whole number in 1..set_id_max, else 0 (dropped by the clamp).
 std::uint32_t id_value(const juce::var& v)
 {
@@ -1068,9 +1065,6 @@ juce::var scene_to_json(const engine::SetScene& s)
     }
     o->setProperty("slots", slots);
     o->setProperty("bars", static_cast<int>(k.bars));
-    o->setProperty("then", enum_name(k.then, scene_thens));
-    o->setProperty("go_to", static_cast<juce::int64>(k.go_to));
-    o->setProperty("repeat", static_cast<int>(k.repeat));
     o->setProperty("quantize", quantize_name(k.quantize));
     return keep;
 }
@@ -1092,9 +1086,7 @@ void scene_from_json(const juce::var& o, engine::SetScene& s)
         }
     }
     k.bars = whole_in(o["bars"], 0, engine::SceneContents::max_bars, k.bars);
-    k.then = enum_or(o, "then", scene_thens, k.then);
-    k.go_to = id_or_zero(o, "go_to");
-    k.repeat = whole_in(o["repeat"], 1, engine::SceneContents::max_repeat, k.repeat);
+    // "then", "go_to" and "repeat" (written before ADR 0170) are ignored.
     k.quantize = quantize_or(o, "quantize", k.quantize);
 }
 

@@ -456,8 +456,7 @@ void ScenesComponent::refresh_looks()
         };
         const auto playing = at(v.launch.playing != engine::no_scene ? v.launch.playing : s.scene.playing);
         const auto pending = at(v.launch.pending);
-        const auto next = at(ui::follow_next(v, s));
-        const auto pins = ui::scene_pins(scroll_, layout_.rows, playing, pending, next);
+        const auto pins = ui::scene_pins(scroll_, layout_.rows, playing, pending, std::nullopt); // next: the chain (#145+)
         pinned_top_ = pins.top;
         pinned_bottom_ = pins.bottom;
         pin_top_->setVisible(pins.top.has_value());
@@ -557,8 +556,7 @@ TapButton* ScenesComponent::strip_button(const std::string& name) noexcept
 }
 
 namespace {
-const std::array<const char*, 24> strip_names{"name", "len-", "len",  "len+", "auto", "then", "go-",  "goto",
-                                              "go+",  "rep-", "rep",  "rep+", "q",    "chain", "dup", "up",
+const std::array<const char*, 17> strip_names{"name", "len-", "len",  "len+", "auto", "q",    "chain", "dup", "up",
                                               "down", "undo", "redo", "done", "put",  "share", "copy", "paste"};
 } // namespace
 
@@ -669,13 +667,6 @@ void ScenesComponent::layout_strip()
         place("len", l.len);
         place("len+", l.len_plus);
         place("auto", l.auto_len);
-        place("then", l.then);
-        place("go-", l.go_prev);
-        place("goto", l.go_to);
-        place("go+", l.go_next);
-        place("rep-", l.rep_minus);
-        place("rep", l.rep);
-        place("rep+", l.rep_plus);
         place("q", l.quantize);
         place("chain", l.chain);
         place("dup", l.dup);
@@ -729,19 +720,6 @@ void ScenesComponent::refresh_strip()
         if (auto* b = strip_button("auto")) {
             b->set_selected(c.is_auto());
         }
-        set("then", "THEN " + str(c.then == engine::SceneThen::go_to ? std::string("GO TO") : ui::then_text(c, v)));
-        set("go-", "<");
-        set("go+", ">");
-        {
-            const auto gi = v.index_of(c.go_to);
-            set("goto", gi < v.scenes.size() ? "GO " + str(ui::scene_number(gi)) : juce::String("GO --"));
-            if (auto* b = strip_button("goto")) {
-                b->set_dim(c.then != engine::SceneThen::go_to);
-            }
-        }
-        set("rep-", "-");
-        set("rep+", "+");
-        set("rep", juce::String::fromUTF8("\xc3\x97") + juce::String(static_cast<int>(c.repeat)));
         set("q", "Q " + str(ui::quantize_text(c.quantize)));
         set("dup", "DUP");
         set("up", "MOVE UP");
@@ -817,16 +795,6 @@ void ScenesComponent::strip_action(const std::string& name)
             edit(id, ui::with_length(c, scene->length_bars, +1));
         } else if (name == "auto") {
             edit(id, ui::with_auto(c, scene->length_bars));
-        } else if (name == "then") {
-            edit(id, ui::with_next_then(c));
-        } else if (name == "go-" || name == "goto") {
-            edit(id, ui::with_go_to(c, id, v, name == "go-" ? -1 : 1));
-        } else if (name == "go+") {
-            edit(id, ui::with_go_to(c, id, v, 1));
-        } else if (name == "rep-") {
-            edit(id, ui::with_repeat(c, -1));
-        } else if (name == "rep+") {
-            edit(id, ui::with_repeat(c, +1));
         } else if (name == "q") {
             edit(id, ui::with_next_quantize(c));
         } else if (name == "dup") {
@@ -1494,7 +1462,7 @@ void ScenesComponent::paint_part(juce::Graphics& g, const ScenePart& part) const
         g.setColour(filled ? G : theme::background);
         g.fillRect(r);
         const auto ink = filled ? theme::background : G;
-        if (pin->kind == ui::ScenePinKind::follow_next) {
+        if (pin->kind == ui::ScenePinKind::next) {
             g.setColour(G);
             theme::dashed_frame(g, r.toFloat().reduced(0.5f), 4.0f, 3.0f);
         } else {

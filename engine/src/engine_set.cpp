@@ -205,9 +205,6 @@ void clamp_clips_and_scenes(SetState& state)
                 slot = no_clip;
             }
         }
-        if (c.go_to != no_scene && seen.count(c.go_to) == 0) {
-            c.go_to = no_scene;
-        }
         default_name(c.name, "SCENE", s.id);
     }
 }
@@ -832,8 +829,8 @@ void Engine::capture_clips_and_scenes(SetState& state) const
 
 bool Engine::restore_clips_and_scenes(const SetState& s)
 {
-    // Nothing plays on: a STOP ALL at once (the playing scene with it, so no
-    // follow action runs into the new set) and every track's clip stopped
+    // Nothing plays on: a STOP ALL at once (the playing scene with it, so it
+    // doesn't play into the new set) and every track's clip stopped
     // (a launch waiting for PLAY cancelled).
     bool ok = stop_all(LaunchQuantize::immediate);
     for (std::size_t t = 0; t < players_.size(); ++t) {
