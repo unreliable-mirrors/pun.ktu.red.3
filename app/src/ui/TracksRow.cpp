@@ -88,7 +88,7 @@ juce::String cell_look_key(const ui::CellLook& l)
     k << static_cast<int>(l.frame) << l.frame_px << b(l.stripe) << b(l.selected) << static_cast<int>(l.glyph) << "|"
       << str(l.state) << "|" << b(l.state_alarm) << b(l.state_lavender) << l.beats << "/" << l.beats_lit << b(l.meter)
       << l.meter_lit << b(l.meter_over) << b(l.meter_hollow) << "|" << str(l.hint) << "|" << str(l.source_tag)
-      << b(l.source_lost) << b(l.muted);
+      << b(l.source_lost) << b(l.muted) << b(l.soloed) << b(l.solo_dim);
     return k;
 }
 
@@ -101,6 +101,10 @@ RowTile::RowTile(TracksRowComponent& owner, Kind kind, int index) : owner_(owner
 {
     if (kind == Kind::cell) {
         on_edit = [this] { owner_.tile_long_pressed(*this); }; // long press or right-click: the edit strip
+    } else if (kind == Kind::solo_mode) {
+        // SOLO MODE (issue #177): a long press is a hold, so its release
+        // ends the mode rather than latching it (a tap latches).
+        on_edit = [] {};
     }
 }
 
@@ -180,9 +184,10 @@ TracksRowComponent::TracksRowComponent(ui::ViewModel& model)
     }
     add_ = std::make_unique<RowTile>(*this, Kind::add);
     mute_tile_ = std::make_unique<RowTile>(*this, Kind::mute_mode);
+    solo_tile_ = std::make_unique<RowTile>(*this, Kind::solo_mode);
     pin_ = std::make_unique<RowTile>(*this, Kind::pin);
     bar_ = std::make_unique<RowTile>(*this, Kind::bar);
-    for (auto* t : {add_.get(), mute_tile_.get(), bar_.get(), pin_.get()}) {
+    for (auto* t : {add_.get(), mute_tile_.get(), solo_tile_.get(), bar_.get(), pin_.get()}) {
         addChildComponent(*t);
     }
     for (const Kind k : {Kind::done, Kind::name, Kind::colour}) {
@@ -191,7 +196,7 @@ TracksRowComponent::TracksRowComponent(ui::ViewModel& model)
     for (int i = 0; i < static_cast<int>(ui::tracks::colours); ++i) {
         strip_parts_.push_back(std::make_unique<RowTile>(*this, Kind::swatch, i));
     }
-    for (const Kind k : {Kind::source, Kind::monitor, Kind::mute, Kind::move_left, Kind::move_right}) {
+    for (const Kind k : {Kind::source, Kind::monitor, Kind::mute, Kind::solo, Kind::move_left, Kind::move_right}) {
         strip_parts_.push_back(std::make_unique<RowTile>(*this, k));
     }
     for (auto& p : strip_parts_) {
@@ -210,6 +215,7 @@ RowTile& TracksRowComponent::part(Kind kind, int index) noexcept
     case Kind::cell: return *cells_[static_cast<std::size_t>(index)];
     case Kind::add: return *add_;
     case Kind::mute_mode: return *mute_tile_;
+    case Kind::solo_mode: return *solo_tile_;
     case Kind::pin: return *pin_;
     case Kind::bar: return *bar_;
     default: break;
@@ -254,6 +260,7 @@ ui::CellLook TracksRowComponent::cell_look_at(std::size_t position) const
     c.selected = e == s.selected;
     c.blink_on = blink_on();
     c.input_channels = s.input_channels;
+    c.any_solo = s.any_solo();
     return ui::cell_look(e < ui::max_tracks ? s.tracks[e] : ui::TrackView{}, c);
 }
 
@@ -306,6 +313,7 @@ void TracksRowComponent::apply_layout()
     }
     place(*add_, layout_.add, !strip);
     place(*mute_tile_, layout_.mute, !strip);
+    place(*solo_tile_, layout_.solo, !strip);
     place(*bar_, layout_.position_bar, !strip && count > 0);
     const auto sel = selected_position();
     const auto pin = sel ? scroll_.pin(*sel, count, layout_.visible) : ui::PinSide::none;
@@ -325,6 +333,7 @@ void TracksRowComponent::apply_layout()
         case Kind::source: r = l.source; break;
         case Kind::monitor: r = l.monitor; break;
         case Kind::mute: r = l.mute; break;
+        case Kind::solo: r = l.solo; break;
         case Kind::move_left: r = l.move_left; break;
         case Kind::move_right: r = l.move_right; break;
         default: break;
@@ -344,7 +353,7 @@ juce::String TracksRowComponent::look_of(const RowTile& tile) const
     const auto& s = model_.state();
     const bool learn = learning();
     juce::String k;
-    k << b(learn) << b(mute_mode_.active()) << "|";
+    k << b(learn) << b(mute_mode_.active()) << b(solo_mode_.active()) << "|";
     if (learn) {
         k << str(learn_->target()) << "|";
     }
@@ -356,10 +365,17 @@ juce::String TracksRowComponent::look_of(const RowTile& tile) const
         k << b(drop_track_ == tracks_.engine_track(pos));
         if (learn) {
             k << learn_tag(ui::row_action_name({ui::RowActionKind::select, static_cast<int>(pos) + 1}))
-              << learn_tag(ui::row_action_name({ui::RowActionKind::mute, static_cast<int>(pos) + 1}));
+              << learn_tag(ui::row_action_name({ui::RowActionKind::mute, static_cast<int>(pos) + 1}))
+              << learn_tag(ui::row_action_name({ui::RowActionKind::solo, static_cast<int>(pos) + 1}));
         }
         break;
     }
+    case Kind::solo_mode:
+        k << b(solo_mode_.latched()) << b(solo_mode_.held());
+        if (learn) {
+            k << learn_tag("track_solo_mode");
+        }
+        break;
     case Kind::add:
         k << b(tracks_.full());
         if (learn) {
@@ -384,7 +400,7 @@ juce::String TracksRowComponent::look_of(const RowTile& tile) const
             const auto& t = s.tracks[e];
             k << static_cast<int>(*pos) << "|" << static_cast<juce::int64>(tracks_.serial()) << "|"
               << str(tracks_.name(*pos)) << "|" << str(ui::source_text(t.source)) << b(t.monitor) << b(t.mute)
-              << b(typing_.active()) << str(typing_.text()) << "|" << static_cast<int>(tracks_.count());
+              << b(t.solo) << b(typing_.active()) << str(typing_.text()) << "|" << static_cast<int>(tracks_.count());
         }
         break;
     }
@@ -399,7 +415,7 @@ void TracksRowComponent::refresh_looks()
             c->set_look(look_of(*c));
         }
     }
-    for (auto* t : {add_.get(), mute_tile_.get(), pin_.get(), bar_.get()}) {
+    for (auto* t : {add_.get(), mute_tile_.get(), solo_tile_.get(), pin_.get(), bar_.get()}) {
         if (t->isVisible()) {
             t->set_look(look_of(*t));
         }
@@ -511,6 +527,7 @@ void TracksRowComponent::set_row(ui::TrackList list)
     strip_.close();
     delete_.reset();
     mute_mode_.exit();
+    solo_mode_.exit();
     tracks_.replace(std::move(list));
     scroll_.set_offset(0, tracks_.count(), layout_.visible);
     if (tracks_.count() > 0) {
@@ -542,6 +559,25 @@ void TracksRowComponent::toggle_mute(std::size_t position)
     }
     const auto e = tracks_.engine_track(position);
     (void)model_.set_track_mute(e, !model_.state().tracks[e].mute);
+    refresh_looks();
+}
+
+void TracksRowComponent::toggle_solo(std::size_t position)
+{
+    if (position >= tracks_.count()) {
+        return;
+    }
+    const auto e = tracks_.engine_track(position);
+    (void)model_.set_track_solo(e, !model_.state().tracks[e].solo);
+    refresh_looks(); // every cell: the others dim or light again
+}
+
+void TracksRowComponent::latch_solo_mode()
+{
+    mute_mode_.exit();
+    if (!solo_mode_.latched()) {
+        solo_mode_.toggle_latch();
+    }
     refresh_looks();
 }
 
@@ -625,6 +661,16 @@ void TracksRowComponent::perform(const ui::RowAction& action, bool pressed)
     case K::mute:
         toggle_mute(static_cast<std::size_t>(action.n - 1));
         break;
+    case K::solo:
+        toggle_solo(static_cast<std::size_t>(action.n - 1));
+        break;
+    case K::solo_mode:
+        solo_mode_.toggle_latch();
+        if (solo_mode_.active()) {
+            mute_mode_.exit(); // one mode at a time
+        }
+        refresh_looks();
+        break;
     case K::slot: {
         const auto pos = scroll_.offset() + static_cast<std::size_t>(action.n - 1);
         if (pos < count) {
@@ -651,6 +697,9 @@ void TracksRowComponent::perform(const ui::RowAction& action, bool pressed)
     case K::add: add_track(); break;
     case K::mute_mode:
         mute_mode_.toggle_latch();
+        if (mute_mode_.active()) {
+            solo_mode_.exit();
+        }
         refresh_looks();
         break;
     case K::mute_selected:
@@ -687,8 +736,9 @@ void TracksRowComponent::tile_pressed(const RowTile& tile, juce::Point<float> at
     case Kind::add:
         if (learning()) {
             learn_select("track_add");
-        } else if (mute_mode_.active()) {
-            mute_mode_.exit(); // + ADD is MUTE MODE's exit while it is on
+        } else if (mute_mode_.active() || solo_mode_.active()) {
+            mute_mode_.exit(); // + ADD is MUTE MODE's (and SOLO MODE's) exit while it is on
+            solo_mode_.exit();
             refresh_looks();
         } else {
             add_track();
@@ -699,6 +749,18 @@ void TracksRowComponent::tile_pressed(const RowTile& tile, juce::Point<float> at
             learn_select("track_mute_mode");
         } else {
             mute_mode_.toggle_latch();
+            if (mute_mode_.active()) {
+                solo_mode_.exit();
+            }
+            refresh_looks();
+        }
+        return;
+    case Kind::solo_mode:
+        if (learning()) {
+            learn_select("track_solo_mode");
+        } else {
+            solo_mode_.tile_down(); // held while down; a tap latches (issue #177)
+            mute_mode_.exit();
             refresh_looks();
         }
         return;
@@ -748,6 +810,7 @@ void TracksRowComponent::tile_pressed(const RowTile& tile, juce::Point<float> at
         break;
     case Kind::monitor: (void)model_.set_track_monitor(e, !t.monitor); break;
     case Kind::mute: (void)model_.set_track_mute(e, !t.mute); break;
+    case Kind::solo: (void)model_.set_track_solo(e, !t.solo); break;
     case Kind::move_left: move_strip_track(-1); return;
     case Kind::move_right: move_strip_track(1); return;
     default: break;
@@ -770,8 +833,28 @@ void TracksRowComponent::tile_dragged(const RowTile& tile, float dx)
     }
 }
 
+namespace {
+
+// The action a tap on a cell takes now (MIDI learn picks it).
+ui::RowActionKind cell_action_kind(const ui::MuteMode& mute, const ui::SoloMode& solo) noexcept
+{
+    if (solo.active()) {
+        return ui::RowActionKind::solo;
+    }
+    return mute.active() ? ui::RowActionKind::mute : ui::RowActionKind::select;
+}
+
+} // namespace
+
 void TracksRowComponent::tile_released(const RowTile& tile, ui::PressGesture::Release release)
 {
+    if (tile.kind() == Kind::solo_mode) {
+        if (solo_mode_.held()) {
+            solo_mode_.tile_up(release == ui::PressGesture::Release::tap);
+            refresh_looks();
+        }
+        return;
+    }
     if (tile.kind() != Kind::cell || release != ui::PressGesture::Release::tap || dragged_) {
         return;
     }
@@ -780,9 +863,12 @@ void TracksRowComponent::tile_released(const RowTile& tile, ui::PressGesture::Re
         return;
     }
     if (learning()) {
-        const auto kind = mute_mode_.active() ? ui::RowActionKind::mute : ui::RowActionKind::select;
-        learn_->select(ui::row_action_name({kind, static_cast<int>(pos) + 1}));
+        learn_->select(ui::row_action_name({cell_action_kind(mute_mode_, solo_mode_), static_cast<int>(pos) + 1}));
         refresh_looks();
+        return;
+    }
+    if (solo_mode_.active()) {
+        toggle_solo(pos); // SOLO MODE: taps solo instead of selecting (issue #177)
         return;
     }
     if (mute_mode_.active()) {
@@ -891,8 +977,9 @@ bool TracksRowComponent::key_pressed(const juce::KeyPress& key)
             }
             return true;
         }
-        if (mute_mode_.latched()) {
+        if (mute_mode_.latched() || solo_mode_.latched()) {
             mute_mode_.exit();
+            solo_mode_.exit();
             refresh_looks();
             return true;
         }
@@ -911,6 +998,7 @@ bool TracksRowComponent::key_pressed(const juce::KeyPress& key)
         if (!mute_key_down_) {
             mute_key_down_ = true;
             mute_mode_.key_down(now_ms());
+            solo_mode_.exit(); // one mode at a time
             refresh_looks();
         }
         return true;
@@ -1017,6 +1105,7 @@ void TracksRowComponent::paint(juce::Graphics& g)
     label(l.source, "SOURCE");
     label(l.monitor, "MONITOR");
     label(l.mute, "MUTE");
+    label(l.solo, "SOLO");
     label(l.move_left, "MOVE");
     label(l.del, "DELETE");
 }
@@ -1036,6 +1125,7 @@ void TracksRowComponent::paint_tile(juce::Graphics& g, const RowTile& tile) cons
     }
     case Kind::add: paint_add(g, r, false); return;
     case Kind::mute_mode: paint_mute_mode(g, r); return;
+    case Kind::solo_mode: paint_solo_mode(g, r); return;
     case Kind::pin: paint_pin(g, r); return;
     case Kind::bar: paint_bar(g, r); return;
     default: paint_strip_part(g, r, tile); return;
@@ -1045,7 +1135,8 @@ void TracksRowComponent::paint_tile(juce::Graphics& g, const RowTile& tile) cons
 void TracksRowComponent::paint_cell(juce::Graphics& g, juce::Rectangle<int> r, std::size_t pos) const
 {
     const auto l = cell_look_at(pos);
-    const juce::Colour c = colour_at(pos);
+    // Silenced by another track's solo (issue #177): the whole cell dims.
+    const juce::Colour c = l.solo_dim ? theme::dim(colour_at(pos)) : colour_at(pos);
     const bool sel = l.selected;
     const juce::Colour fg = sel ? theme::background : c;
     const juce::Colour dim_fg = sel ? theme::dim(theme::background) : theme::dim(c);
@@ -1107,6 +1198,20 @@ void TracksRowComponent::paint_cell(juce::Graphics& g, juce::Rectangle<int> r, s
         }
         line1.removeFromRight(24);
     }
+    // The S block beside it when soloed (hollow in SOLO MODE; issue #177).
+    if (l.soloed || solo_mode_.active()) {
+        const juce::Rectangle<int> box(line1.getRight() - 20, line1.getY(), 20, 18);
+        if (l.soloed) {
+            g.setColour(fg);
+            g.fillRect(box);
+            text(g, "S", box, sel ? c : theme::background, 15.0f, juce::Justification::centred);
+        } else {
+            g.setColour(dim_fg);
+            pattern_rect(g, box.toFloat().reduced(0.5f), 2.0f, 2.0f, 1.0f);
+            text(g, "S", box, dim_fg, 15.0f, juce::Justification::centred);
+        }
+        line1.removeFromRight(24);
+    }
     {
         const juce::String number = str(ui::track_number(pos));
         g.setColour(fg);
@@ -1160,9 +1265,8 @@ void TracksRowComponent::paint_cell(juce::Graphics& g, juce::Rectangle<int> r, s
     // The meter and the source tag.
     auto line3 = in.removeFromBottom(12);
     if (learning()) {
-        // MIDI learn: the cell's tag (SELECT, or MUTE in MUTE MODE).
-        const auto kind = mute_mode_.active() ? ui::RowActionKind::mute : ui::RowActionKind::select;
-        paint_learn(g, r, ui::row_action_name({kind, static_cast<int>(pos) + 1}));
+        // MIDI learn: the cell's tag (SELECT, MUTE in MUTE MODE, SOLO in SOLO MODE).
+        paint_learn(g, r, ui::row_action_name({cell_action_kind(mute_mode_, solo_mode_), static_cast<int>(pos) + 1}));
     }
     juce::String tag = str(l.source_tag);
     const int tag_w = tag.isEmpty() ? 0 : juce::roundToInt(text_cache::width(theme::font(12.0f), tag)) + (l.source_lost ? 14 : 2);
@@ -1171,7 +1275,7 @@ void TracksRowComponent::paint_cell(juce::Graphics& g, juce::Rectangle<int> r, s
         for (int i = 0; i < ui::tracks::meter_segments; ++i) {
             const juce::Rectangle<int> seg(line3.getX() + i * 9, line3.getY() + 1, 7, 10);
             const bool lit = i < l.meter_lit;
-            const juce::Colour sc = lit && i == ui::tracks::meter_segments - 1 ? theme::alarm : fg;
+            const juce::Colour sc = lit && i == ui::tracks::meter_segments - 1 && !l.solo_dim ? theme::alarm : fg; // dimmed: never red
             if (lit && !l.meter_hollow) {
                 g.setColour(sc);
                 g.fillRect(seg);
@@ -1234,12 +1338,13 @@ void TracksRowComponent::paint_add(juce::Graphics& g, juce::Rectangle<int> r, bo
 {
     g.fillAll(theme::background);
     auto in = r.reduced(8, 6);
-    if (mute_mode_.active()) {
-        // MUTE MODE: + ADD is its exit.
+    if (mute_mode_.active() || solo_mode_.active()) {
+        // MUTE MODE and SOLO MODE: + ADD is their exit.
         g.setColour(theme::lavender);
         g.fillRect(r);
         text(g, "EXIT", in.removeFromTop(34), theme::background, 20.0f, juce::Justification::centred);
-        text(g, "MUTE MODE", in, theme::background, 12.0f, juce::Justification::centred);
+        text(g, solo_mode_.active() ? "SOLO MODE" : "MUTE MODE", in, theme::background, 12.0f,
+             juce::Justification::centred);
     } else if (tracks_.full()) {
         g.setColour(theme::dim(theme::green));
         pattern_rect(g, r.toFloat().reduced(0.5f), 1.5f, 2.5f, 1.0f);
@@ -1256,24 +1361,48 @@ void TracksRowComponent::paint_add(juce::Graphics& g, juce::Rectangle<int> r, bo
     }
 }
 
-void TracksRowComponent::paint_mute_mode(juce::Graphics& g, juce::Rectangle<int> r) const
+namespace {
+
+// MUTE MODE and SOLO MODE (issue #177): two 66 x 44 tiles in the column
+// beside + ADD; each paints 2 px short of the edge they share.
+void paint_mode_tile(juce::Graphics& g, juce::Rectangle<int> r, const char* word, bool on, const char* sub,
+                     juce::Colour colour)
 {
     g.fillAll(theme::background);
-    auto in = r.reduced(4, 6);
-    const bool on = mute_mode_.active();
-    const juce::Colour ink = on ? theme::background : theme::green;
+    const juce::Colour ink = on ? theme::background : colour;
     if (on) {
-        g.setColour(theme::green);
+        g.setColour(colour);
         g.fillRect(r);
     } else {
-        theme::draw_frame(g, r, theme::green);
+        theme::draw_frame(g, r, colour);
     }
-    text(g, "MUTE", in.removeFromTop(20), ink, 16.0f, juce::Justification::centred);
-    text(g, "MODE", in.removeFromTop(18), ink, 13.0f, juce::Justification::centred);
-    text(g, on ? (mute_mode_.latched() ? "ON" : "HELD") : "HOLD `", in, on ? ink : theme::lavender, 11.0f,
-         juce::Justification::centred);
+    auto in = r.reduced(3, 3);
+    text(g, word, in.removeFromTop(20), ink, 15.0f, juce::Justification::centred);
+    text(g, sub, in, on ? ink : theme::lavender, 10.0f, juce::Justification::centred);
+}
+
+} // namespace
+
+void TracksRowComponent::paint_mute_mode(juce::Graphics& g, juce::Rectangle<int> r) const
+{
+    const bool on = mute_mode_.active();
+    g.fillAll(theme::background);
+    const auto box = r.withTrimmedBottom(2);
+    paint_mode_tile(g, box, "MUTE", on, on ? (mute_mode_.latched() ? "ON" : "HELD") : "HOLD `", theme::green);
     if (learning()) {
-        paint_learn(g, r, "track_mute_mode");
+        paint_learn(g, box, "track_mute_mode");
+    }
+}
+
+void TracksRowComponent::paint_solo_mode(juce::Graphics& g, juce::Rectangle<int> r) const
+{
+    // No key of its own (0203): hold the tile, or tap it to latch.
+    const bool on = solo_mode_.active();
+    g.fillAll(theme::background);
+    const auto box = r.withTrimmedTop(2);
+    paint_mode_tile(g, box, "SOLO", on, on ? (solo_mode_.latched() ? "ON" : "HELD") : "TAP / HOLD", theme::green);
+    if (learning()) {
+        paint_learn(g, box, "track_solo_mode");
     }
 }
 
@@ -1377,6 +1506,7 @@ void TracksRowComponent::paint_strip_part(juce::Graphics& g, juce::Rectangle<int
     }
     case Kind::monitor: boxed(t.monitor ? "ON" : "OFF", t.monitor); return;
     case Kind::mute: boxed("M", t.mute, 18.0f); return;
+    case Kind::solo: boxed("S", t.solo, 18.0f); return;
     case Kind::move_left:
     case Kind::move_right: {
         const bool right = tile.kind() == Kind::move_right;

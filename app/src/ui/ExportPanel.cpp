@@ -433,9 +433,10 @@ void ExportPanel::refresh(bool force)
     const auto& master = model_.master_tab();
     const auto bars = scene_bars();
     const bool learn = learning();
+    const bool any_solo = model_.state().any_solo(); // issue #177: SOLO ON
     // What the panel is made from; nothing else moves it (cheap to compare).
     juce::String k;
-    k << static_cast<int>(chain.version) << "|" << static_cast<int>(chain.steps.size()) << "|"
+    k << (any_solo ? 1 : 0) << "|" << static_cast<int>(chain.version) << "|" << static_cast<int>(chain.steps.size()) << "|"
       << (sel ? static_cast<int>(*sel) : -1) << "|" << static_cast<int>(sc) << "|" << static_cast<int>(bars) << "|"
       << tr.tempo_bpm << "|" << static_cast<int>(tr.beats_per_bar) << "|" << (run ? 1 : 0) << "|"
       << (master.comp.on ? 1 : 0) << (master.limit.on ? 1 : 0) << "|" << str(ui::export_choices_text(choices_)) << "|"
@@ -493,6 +494,9 @@ void ExportPanel::refresh(bool force)
             str(ui::export_size_text(bytes, approx));
     if (choices_.stems) {
         info_ << utf8(" \xc2\xb7 STEMS");
+    }
+    if (const auto solo = ui::export_solo_note(any_solo); !solo.empty()) {
+        info_ << utf8(" \xc2\xb7 ") << str(solo); // the render is the set as captured, solo included (0203)
     }
     note_ = str(ui::export_stems_note(choices_.stems, master.comp.on, master.limit.on));
     if (note_.isEmpty() && scene_range && sc != engine::no_scene) {

@@ -26,6 +26,12 @@ juce::String str(std::string_view s)
     return juce::String(juce::CharPointer_UTF8(s.data()), s.size());
 }
 
+// Issue #177 (ADR 0203): silenced by another track's solo (dimmed, never red).
+bool solo_silenced(const ui::ViewModel::TrackFxView& v) noexcept
+{
+    return v.any_solo && !v.solo && !v.channel.mute;
+}
+
 juce::Rectangle<int> to_juce(const ui::Rect& r)
 {
     return {r.x, r.y, r.w, r.h};
@@ -261,6 +267,7 @@ TrackFxComponent::TrackFxComponent(ui::ViewModel& model) : model_(model), colour
     clip_ = make(Kind::clip);
     history_ = make(Kind::history);
     mute_ = make(Kind::mute);
+    solo_ = make(Kind::solo);
     cue_ = make(Kind::cue);
     sends_ = make(Kind::sends);
     master_ = make(Kind::master);
@@ -361,6 +368,7 @@ TfxPart& TrackFxComponent::part(Kind kind, int index) noexcept
     case Kind::clip: return *clip_;
     case Kind::history: return *history_;
     case Kind::mute: return *mute_;
+    case Kind::solo: return *solo_;
     case Kind::cue: return *cue_;
     case Kind::sends: return *sends_;
     case Kind::master: break;
@@ -624,6 +632,7 @@ void TrackFxComponent::apply_layout()
     place(*clip_, layout_.clip, slots && !folded);
     place(*history_, layout_.history, slots && grown);
     place(*mute_, layout_.mute, slots);
+    place(*solo_, layout_.solo, slots);
     place(*cue_, layout_.cue, slots);
     place(*sends_, layout_.sends_text, slots);
     place(*master_, layout_.master, slots && grown);
@@ -688,7 +697,7 @@ juce::String TrackFxComponent::look_of(const TfxPart& part) const
         k << juce::roundToInt(ui::meter_fill(tv.out_peak[0]) * static_cast<float>(segs)) << ","
           << juce::roundToInt(ui::meter_fill(tv.out_peak[1]) * static_cast<float>(segs)) << ","
           << (tv.out_peak[0] > 1.0f ? 1 : 0) << (tv.out_peak[1] > 1.0f ? 1 : 0) << (tv.clip_latched ? 1 : 0)
-          << (v.channel.mute ? 1 : 0);
+          << (v.channel.mute ? 1 : 0) << (solo_silenced(v) ? 1 : 0);
         if (height_ == ui::BottomHeight::folded) {
             k << str(ui::peak_text(tv.bar_peaks.back()));
         }
@@ -701,11 +710,12 @@ juce::String TrackFxComponent::look_of(const TfxPart& part) const
         }
         break;
     case Kind::mute: k << (v.channel.mute ? 1 : 0); break;
+    case Kind::solo: k << (v.solo ? 1 : 0) << (solo_silenced(v) ? 1 : 0); break;
     case Kind::cue:
         k << (v.cue ? 1 : 0) << (v.cue_live ? 1 : 0) << (model_.state().outputs.known() && !model_.state().outputs.cue_available() ? 1 : 0);
         break;
     case Kind::sends:
-        k << (v.cue ? 1 : 0) << (v.channel.mute ? 1 : 0) << static_cast<int>(height_) << "|"
+        k << (v.cue ? 1 : 0) << (v.channel.mute ? 1 : 0) << (solo_silenced(v) ? 1 : 0) << static_cast<int>(height_) << "|"
           << str(ui::send_amount_text(v.sends.amount_db[0])) << str(ui::send_amount_text(v.sends.amount_db[1]))
           << (v.sends.tap[0] == engine::SendTap::pre ? "P" : "") << (v.sends.tap[1] == engine::SendTap::pre ? "P" : "");
         if (height_ == ui::BottomHeight::grown) {
@@ -726,7 +736,7 @@ void TrackFxComponent::refresh(bool force)
         looks_[i] = ui::track_fx_slot_look(i, v.chain.slots[i], v.chain.bypass, tv.fx_peak[i], v.sample_rate);
     }
     for (auto* p : {chain_.get(), info_.get(), height_tile_.get(), add_title_.get(), comp_on_.get(), comp_head_.get(),
-                    comp_gr_.get(), comp_curve_.get(), meter_.get(), clip_.get(), history_.get(), mute_.get(), cue_.get(),
+                    comp_gr_.get(), comp_curve_.get(), meter_.get(), clip_.get(), history_.get(), mute_.get(), solo_.get(), cue_.get(),
                     sends_.get(), master_.get(), cancel_.get()}) {
         if (p->isVisible()) {
             p->set_look(look_of(*p));
@@ -886,6 +896,7 @@ void TrackFxComponent::part_released(const TfxPart& part, ui::PressGesture::Rele
     case Kind::meter:
     case Kind::clip: model_.clear_track_clip(t); break;
     case Kind::mute: (void)model_.set_track_mute(t, !v.channel.mute); break;
+    case Kind::solo: (void)model_.set_track_solo(t, !v.solo); break;
     case Kind::cue: (void)model_.set_track_cue(t, !v.cue); break;
     case Kind::master:
         if (on_open_master) {
@@ -992,6 +1003,11 @@ void TrackFxComponent::perform(const ui::TrackFxAction& action, const engine::Ap
             (void)model_.set_track_mute(t, !v.channel.mute);
         }
         break;
+    case K::solo:
+        if (press) {
+            (void)model_.set_track_solo(t, !v.solo);
+        }
+        break;
     case K::cue:
         if (press) {
             (void)model_.set_track_cue(t, !v.cue);
@@ -1089,6 +1105,7 @@ void TrackFxComponent::build_hits()
         add(layout_.ctl[c], a);
     }
     add(layout_.mute, {K::mute});
+    add(layout_.solo, {K::solo});
     add(layout_.cue, {K::cue});
     add(layout_.clip, {K::clip});
     for (std::size_t s = 0; s < 2; ++s) {
@@ -1347,7 +1364,7 @@ void TrackFxComponent::paint_part(juce::Graphics& g, const TfxPart& part) const
     }
     case Kind::comp_curve: draw_picture(g, ui::comp_picture(v.comp, 96), r, v.comp.on ? colour_ : theme::dim(colour_)); break;
     case Kind::meter: {
-        const auto ink = v.channel.mute ? theme::dim(colour_) : colour_;
+        const auto ink = v.channel.mute || solo_silenced(v) ? theme::dim(colour_) : colour_;
         if (folded) {
             // Two bars and the bar's peak; a red frame while CLIP is latched (a tap clears).
             if (tv.clip_latched) {
@@ -1361,7 +1378,7 @@ void TrackFxComponent::paint_part(juce::Graphics& g, const TfxPart& part) const
                 g.setColour(theme::dim(colour_));
                 g.drawRect(bar, 1);
                 const float pk = tv.out_peak[static_cast<std::size_t>(s)];
-                g.setColour(pk > 1.0f ? theme::alarm : ink);
+                g.setColour(pk > 1.0f && !solo_silenced(v) ? theme::alarm : ink);
                 g.fillRect(bar.withWidth(juce::roundToInt(ui::meter_fill(pk) * static_cast<float>(bar.getWidth()))));
             }
             g.setFont(theme::font(11.0f));
@@ -1423,6 +1440,30 @@ void TrackFxComponent::paint_part(juce::Graphics& g, const TfxPart& part) const
                                 on ? theme::background : colour_);
         break;
     }
+    case Kind::solo: {
+        // Issue #177 (ADR 0203): filled when soloed, as the row's S block;
+        // dim (never red) while another track's solo silences this one.
+        const bool on = v.solo;
+        const bool silenced = solo_silenced(v);
+        const auto ink = silenced ? theme::dim(colour_) : colour_;
+        if (on) {
+            g.setColour(colour_);
+            g.fillRect(r);
+        } else {
+            theme::draw_frame(g, r, ink);
+        }
+        auto a = r.reduced(2, 4);
+        g.setFont(theme::font(13.0f));
+        if (silenced && !folded) {
+            text_cache::draw(g, "SOLO", a.removeFromTop(18), juce::Justification::centred, false, ink);
+            g.setFont(theme::font(9.0f));
+            text_cache::draw_fitted(g, "OTHER SOLO", a, juce::Justification::centred, 2, 0.6f, ink);
+        } else {
+            text_cache::draw_fitted(g, "SOLO", a, juce::Justification::centred, 1, 0.6f,
+                                    on ? theme::background : ink);
+        }
+        break;
+    }
     case Kind::cue: {
         const bool on = v.cue;
         const auto& outs = model_.state().outputs;
@@ -1471,9 +1512,11 @@ void TrackFxComponent::paint_part(juce::Graphics& g, const TfxPart& part) const
             break;
         }
         g.setFont(theme::font(11.0f));
-        if (v.cue || v.channel.mute) {
-            text_cache::draw_fitted(g, v.cue ? "SENDS HELD ON CUE" : "MUTE CUTS BOTH SENDS", a.removeFromTop(16),
-                                    juce::Justification::centredLeft, 1, 0.6f, colour_);
+        if (v.cue || v.channel.mute || solo_silenced(v)) {
+            text_cache::draw_fitted(g,
+                                    v.cue ? "SENDS HELD ON CUE"
+                                          : (v.channel.mute ? "MUTE CUTS BOTH SENDS" : "OTHER SOLO CUTS BOTH SENDS"),
+                                    a.removeFromTop(16), juce::Justification::centredLeft, 1, 0.6f, colour_);
         }
         if (height_ == ui::BottomHeight::grown) {
             a.removeFromTop(4);

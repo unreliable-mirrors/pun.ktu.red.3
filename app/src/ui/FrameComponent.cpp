@@ -583,7 +583,7 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
     const bool demo_steps = options_.demo_midi_fx && options_.demo_midi_fx->steps;
     if (options_.demo_tracks || options_.demo_sound_in || options_.demo_shape || demo_steps || options_.demo_clip_bar ||
         options_.demo_track_fx || options_.demo_master || options_.demo_scenes || options_.demo_visuals) {
-        model_.set_state_overlay([tracks = options_.demo_tracks, sound = options_.demo_sound_in,
+        model_.set_state_overlay([tracks = options_.demo_tracks, solo = options_.demo_solo, sound = options_.demo_sound_in,
                                   shape = options_.demo_shape, demo_zone, demo_steps, clip_demo = options_.demo_clip_bar,
                                   demo_clip, demo_contents, fx_demo = options_.demo_track_fx,
                                   master_demo = options_.demo_master, scenes_demo = options_.demo_scenes,
@@ -614,6 +614,9 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
             }
             if (tracks) {
                 ui::demo_track_states(state, now);
+                if (solo) {
+                    ui::demo_solo_states(state); // issue #177
+                }
             }
             if (sound) {
                 ui::demo_sound_in_state(state, *sound, now);
@@ -624,6 +627,9 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
         });
         if (options_.demo_tracks) {
             tracks_row_.load_demo();
+            if (options_.demo_solo) {
+                tracks_row_.latch_solo_mode();
+            }
         }
     }
     situation_ = situation();

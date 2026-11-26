@@ -47,6 +47,7 @@ class TfxPart final : public Control {
 public:
     enum class Kind {
         chain, info, height, slot, pick, cancel, add_title, comp_on, comp_head, comp_gr, meter, clip, history, mute,
+        solo,
         cue, sends, master, picture, comp_curve,
     };
     TfxPart(TrackFxComponent& owner, Kind kind, int index = 0);
@@ -167,7 +168,7 @@ private:
     std::unique_ptr<TfxPart> cancel_;
     EditStrip strip_;
     // The channel end.
-    std::unique_ptr<TfxPart> comp_on_, comp_head_, comp_gr_, comp_curve_, meter_, clip_, history_, mute_, cue_, sends_,
+    std::unique_ptr<TfxPart> comp_on_, comp_head_, comp_gr_, comp_curve_, meter_, clip_, history_, mute_, solo_, cue_, sends_,
         master_;
     std::array<std::unique_ptr<ValueControl>, ui::end_ctl_count> end_;
     std::unique_ptr<SliderKnob> level_folded_; // horizontal at 64

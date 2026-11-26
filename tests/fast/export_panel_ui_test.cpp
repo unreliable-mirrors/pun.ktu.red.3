@@ -148,6 +148,15 @@ TEST_CASE("export panel ui: EXPORT opens it, the choices, CHANGE, RENDER's progr
     CHECK(panel.button("range0")->isShowing());
     CHECK(panel.info_text().startsWith("LENGTH 1:04"));
     CHECK(panel.info_text().contains("MB"));
+    // SOLO ON while a track is soloed (issue #177): the render is the set as
+    // captured, solo included.
+    CHECK_FALSE(panel.info_text().contains("SOLO ON"));
+    REQUIRE(model.set_track_solo(1, true));
+    frame();
+    CHECK(panel.info_text().endsWith("SOLO ON"));
+    REQUIRE(model.set_track_solo(1, false));
+    frame();
+    CHECK_FALSE(panel.info_text().contains("SOLO ON"));
     // No selection: FROM SEL and STEP greyed; SCENE and its bars.
     CHECK(panel.button("range1")->unavailable());
     CHECK(panel.button("range2")->unavailable());

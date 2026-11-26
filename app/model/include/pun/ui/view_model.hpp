@@ -110,6 +110,7 @@ public:
     // state() at once (and polled four times a second, as anything else may
     // change them too). False for a track out of range.
     bool set_track_mute(std::size_t track, bool on);
+    bool set_track_solo(std::size_t track, bool on); // issue #177 (ADR 0203)
     bool set_track_source(std::size_t track, const engine::TrackSource& source);
     bool set_track_monitor(std::size_t track, bool on);
     // Stops the track's clip at once (a deleted track).
@@ -241,6 +242,8 @@ public:
         engine::TrackSendsStatus sends;
         bool cue = false;
         bool cue_live = false;        // the cue pair is live (else a cued track stays on MAIN, 0093)
+        bool solo = false;            // issue #177: the track's SOLO
+        bool any_solo = false;        // some track is soloed (this one silent unless soloed or muted)
         engine::ReturnDelayStatus delay; // where the sends go (400)
         engine::ReturnReverbStatus reverb;
         double sample_rate = 48000.0;

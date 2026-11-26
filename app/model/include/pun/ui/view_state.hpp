@@ -96,6 +96,7 @@ struct TrackView {
     // once by the view model's own commands. MUTE (the channel's), the
     // source and its monitor switch.
     bool mute = false;
+    bool solo = false; // SOLO (issue #177, ADR 0203), polled and set at once like MUTE
     engine::TrackSource source;
     bool monitor = false;
     // The last take could not be copied (TakeResult::lost): the cell's red
@@ -318,6 +319,18 @@ struct ViewState {
     // (one per block): a REC take's elapsed time.
     std::int64_t engine_time = 0;
     std::uint64_t events = 0;         // events folded so far
+
+    // Issue #177: some track (of the engine's) is soloed: the others are
+    // silent on MAIN (ADR 0203).
+    [[nodiscard]] bool any_solo() const noexcept
+    {
+        for (std::size_t t = 0; t < track_count && t < max_tracks; ++t) {
+            if (tracks[t].solo) {
+                return true;
+            }
+        }
+        return false;
+    }
 };
 
 // What an event (or a poll) changed, for repainting only what shows it.

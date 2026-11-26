@@ -88,6 +88,7 @@ public:
         bool fullscreen = false; // full-screen visuals (VIS, F11)
         bool learn = false;      // start in MIDI learn (Ctrl+L)
         bool demo_tracks = false; // debug: 14 tracks in every state (--demo-tracks)
+        bool demo_solo = false;   // debug: with demo_tracks, 01 and 04 soloed and SOLO MODE latched (--demo-solo, #177)
         // debug: the selected track as an empty track in a SOUND IN phase, and
         // RECENT SOUNDS rows (--demo-sound-in=<phase>)
         std::optional<ui::SoundInDemo> demo_sound_in;

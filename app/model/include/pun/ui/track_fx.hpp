@@ -13,9 +13,9 @@
 //   Slots never move: an empty slot is + ADD (the add strip for that slot).
 // - The channel end: COMP (ON, Thresh, Ratio, Makeup, Attack, Release, AUTO,
 //   the grey GR bar), the output (Level, the stereo meter, the bar's peak and
-//   the CLIP latch), Pan, MUTE, CUE, and sends A / B with POST / PRE.
+//   the CLIP latch), Pan, MUTE, SOLO, CUE, and sends A / B with POST / PRE.
 // - Heights: 64 folded (ON squares, names, meters, COMP ON and GR, a
-//   horizontal Level, MUTE, CUE, the send amounts as text), 220 (every
+//   horizontal Level, MUTE, SOLO, CUE, the send amounts as text), 220 (every
 //   control), 400 (+ a live picture per effect, the second-level settings,
 //   COMP's Knee and transfer curve, the peak of the last 8 bars, where each
 //   send goes).
@@ -227,6 +227,7 @@ struct TrackFxLayout {
     Rect clip;        // CLIP / the bar's peak (tap clears)
     Rect history;     // 400: the last 8 bars
     Rect mute;
+    Rect solo;        // issue #177 (ADR 0203): beside MUTE
     Rect cue;
     std::array<Rect, 2> send_tap{}; // POST / PRE
     Rect sends_text;  // 64: the amounts; 400: where they go
@@ -284,6 +285,7 @@ inline constexpr std::size_t track_fx_edit_count = static_cast<std::size_t>(Trac
 struct TrackFxAction {
     enum class Kind : std::uint8_t {
         bypass, fx_on, fx_control, comp_on, comp_auto, end_knob, mute, cue, clip, send_tap,
+        solo, // issue #177
     };
     Kind kind = Kind::bypass;
     std::size_t slot = 0;             // fx_on, fx_control
@@ -295,8 +297,8 @@ struct TrackFxAction {
 };
 // "trackfx_bypass", "trackfx_fx2_on", "trackfx_fx2_drive", "trackfx_comp_on",
 // "trackfx_comp_auto", "trackfx_comp_thresh", "trackfx_level", "trackfx_pan",
-// "trackfx_send_a", "trackfx_send_a_pre", "trackfx_mute", "trackfx_cue",
-// "trackfx_clip"; pinned: "trackfx_t03_fx1_on" (engine track 3, 1-based).
+// "trackfx_send_a", "trackfx_send_a_pre", "trackfx_mute", "trackfx_solo",
+// "trackfx_cue", "trackfx_clip"; pinned: "trackfx_t03_fx1_on" (engine track 3, 1-based).
 [[nodiscard]] std::string track_fx_action_name(const TrackFxAction& action);
 [[nodiscard]] std::optional<TrackFxAction> parse_track_fx_action(std::string_view name);
 // A knob (an effect's tile, COMP's, Level, Pan, the sends): a value action.

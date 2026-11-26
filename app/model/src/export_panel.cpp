@@ -353,6 +353,11 @@ std::string shorten_folder(std::string_view folder, std::size_t max_chars)
     return out;
 }
 
+std::string export_solo_note(bool any_solo)
+{
+    return any_solo ? "SOLO ON" : "";
+}
+
 std::string export_stems_note(bool stems, bool master_comp_on, bool master_limit_on)
 {
     if (!stems || (!master_comp_on && !master_limit_on)) {

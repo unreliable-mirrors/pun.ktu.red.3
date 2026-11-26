@@ -26,6 +26,7 @@
 //   --fullscreen-visuals start in full-screen visuals (the top bar's strip; F11 / Esc leave)
 //   --learn              start in MIDI learn (Ctrl+L)
 //   --demo-tracks        debug: the TRACKS row with 14 tracks in every state it shows (not engine state)
+//   --demo-solo          debug: with --demo-tracks, tracks 01 and 04 soloed and SOLO MODE latched (issue #177)
 //   --tracks-scroll=<n>  1 s after start, scroll the TRACKS row to its n-th cell (0-based)
 //   --tracks-edit        1 s after start, open the TRACKS row's edit strip on the selected track
 //   --demo-sound-in=<p>  debug: the selected track as an empty track in a SOUND IN phase (listening, armed,
@@ -441,6 +442,7 @@ public:
         frame_options.fullscreen = args.containsOption("--fullscreen-visuals");
         frame_options.learn = args.containsOption("--learn");
         frame_options.demo_tracks = args.containsOption("--demo-tracks");
+        frame_options.demo_solo = args.containsOption("--demo-solo");
         demo_tracks_ = frame_options.demo_tracks;
         if (args.containsOption("--demo-sound-in")) {
             frame_options.demo_sound_in = ui::parse_sound_in_demo(args.getValueForOption("--demo-sound-in").toStdString());

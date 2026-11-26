@@ -859,9 +859,11 @@ TrackFxLayout layout_track_fx(int width, BottomHeight height)
         l.chain = Rect{pad, ry, chain_w, 44};
         l.height_tile = Rect{W - pad - 44, ry, 44, 44};
         right = l.height_tile.x - gap;
-        // The channel end, one row: meter (CLIP), COMP ON, GR, Level, MUTE, CUE, sends.
+        // The channel end, one row: meter (CLIP), COMP ON, GR, Level, MUTE,
+        // SOLO, CUE, sends. With SOLO (issue #177) Level is 104 and the
+        // three squares 44, so the slots keep 120 px at 1280.
         constexpr int g = 6;
-        const int end_w = 44 + g + 44 + g + 10 + g + 112 + g + 52 + g + 52 + g + 80;
+        const int end_w = 44 + g + 44 + g + 10 + g + 104 + g + 44 + g + 44 + g + 44 + g + 80;
         l.end = Rect{right - end_w, ry, end_w, 44};
         int x = l.end.x;
         const auto take = [&](int w) {
@@ -873,9 +875,10 @@ TrackFxLayout layout_track_fx(int width, BottomHeight height)
         l.clip = l.meter;
         l.comp_on = take(44);
         l.comp_gr = take(10);
-        l.ctl[static_cast<std::size_t>(EndCtl::level)] = take(112);
-        l.mute = take(52);
-        l.cue = take(52);
+        l.ctl[static_cast<std::size_t>(EndCtl::level)] = take(104);
+        l.mute = take(44);
+        l.solo = take(44); // issue #177
+        l.cue = take(44);
         l.sends_text = take(80);
         const int left = l.chain.right() + gap;
         const int space = l.end.x - gap - left;
@@ -942,11 +945,12 @@ TrackFxLayout layout_track_fx(int width, BottomHeight height)
     at(EndCtl::level) = Rect{x1, y0, 44, out_bottom - y0};
     l.meter = Rect{x1 + 48, y0 + label_h, out_w - 48, out_bottom - y0 - label_h};
 
-    // Pan, MUTE, CUE; the sends and their taps.
+    // Pan, MUTE, SOLO (issue #177), CUE; the sends and their taps.
     const int x2 = x1 + out_w + gap;
     const int c = (mix_w - 12) / 4;
-    at(EndCtl::pan) = Rect{x2, y0, 2 * c + 4, kh};
-    l.mute = Rect{x2 + 2 * (c + 4), y0 + label_h, c, 44};
+    at(EndCtl::pan) = Rect{x2, y0, c, kh};
+    l.mute = Rect{x2 + (c + 4), y0 + label_h, c, 44};
+    l.solo = Rect{x2 + 2 * (c + 4), y0 + label_h, c, 44};
     l.cue = Rect{x2 + 3 * (c + 4), y0 + label_h, c, 44};
     const int s1 = y0 + kh + 4;
     at(EndCtl::send_a) = Rect{x2, s1, c, kh};
@@ -1069,6 +1073,7 @@ std::string track_fx_action_name(const TrackFxAction& a)
     case Kd::comp_auto: return s + "comp_auto";
     case Kd::end_knob: return s + comp_key(a.knob);
     case Kd::mute: return s + "mute";
+    case Kd::solo: return s + "solo";
     case Kd::cue: return s + "cue";
     case Kd::clip: return s + "clip";
     case Kd::send_tap: return s + (a.send == 0 ? "send_a_pre" : "send_b_pre");
@@ -1107,6 +1112,9 @@ std::optional<TrackFxAction> parse_track_fx_action(std::string_view name)
     }
     if (name == "mute") {
         return simple(Kd::mute);
+    }
+    if (name == "solo") {
+        return simple(Kd::solo);
     }
     if (name == "cue") {
         return simple(Kd::cue);

@@ -127,6 +127,10 @@ inline constexpr std::uint32_t export_max_bars = 256;
 // The note when stems are on and the master COMP or LIMIT is on (0182: the
 // stems then add up to the master's input, not the master file).
 [[nodiscard]] std::string export_stems_note(bool stems, bool master_comp_on, bool master_limit_on);
+// Issue #177 (ADR 0203): the export renders the set as captured, solo
+// included; while any track is soloed the length line says so: "SOLO ON"
+// ("" otherwise).
+[[nodiscard]] std::string export_solo_note(bool any_solo);
 
 // ---------------------------------------------------------------------------
 // The render

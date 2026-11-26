@@ -16,6 +16,8 @@
 // - cell_look(): what a cell shows for a track's engine state (frame by
 //   state class, the state line, the meter and its source tag).
 // - MuteMode: held (the ` key) or latched (double tap, or the MUTE tile).
+//   SOLO MODE (issue #177, ADR 0203) is the same: held (the SOLO tile held
+//   down) or latched (a tap on the tile, a learned control).
 // - Row actions: the names MIDI learn binds (track_select_3, track_add...).
 // - NameTyping: typing a track's name (Ctrl+R, the edit strip's Name).
 // - The edit strip's layout at any width.
@@ -130,8 +132,9 @@ struct TracksRowLayout {
     int visible = 0;    // whole cells that fit
     Rect cells;         // the area the cells scroll in (visible cells wide)
     Rect position_bar;  // under the cells, as wide
-    Rect add;           // + ADD (and EXIT in MUTE MODE)
-    Rect mute;          // MUTE MODE
+    Rect add;           // + ADD (and EXIT in MUTE MODE or SOLO MODE)
+    Rect mute;          // MUTE MODE: the top half of the column beside + ADD (44 px)
+    Rect solo;          // SOLO MODE: under it, to the row's bottom (44 px; issue #177)
 };
 
 [[nodiscard]] TracksRowLayout layout_tracks_row(int width) noexcept;
@@ -199,6 +202,7 @@ struct CellContext {
     bool selected = false;
     bool blink_on = false;       // the first half of the beat (0021: hard on / off)
     int input_channels = -1;     // the device's active inputs (-1: unknown)
+    bool any_solo = false;       // some track is soloed (ViewState::any_solo)
 };
 
 struct CellLook {
@@ -222,10 +226,16 @@ struct CellLook {
     std::string source_tag;     // IN 1-2, IN 3, MST; empty for none
     bool source_lost = false;   // the tag gets ∅
     bool muted = false;         // the inverted M block
+    bool soloed = false;        // the filled S block beside it (issue #177)
+    // Silenced by another track's solo (some track soloed, not this one, and
+    // it is not muted): the cell and its meter dim, never red (ADR 0203).
+    bool solo_dim = false;
     friend bool operator==(const CellLook&, const CellLook&) = default;
 };
 
 [[nodiscard]] CellLook cell_look(const TrackView& track, const CellContext& context);
+// ADR 0203's dim rule: some track soloed, not this one, and not muted.
+[[nodiscard]] bool solo_silenced(const TrackView& track, bool any_solo) noexcept;
 
 // Lit segments for a peak (linear): -48, -36, -24, -18, -12, -6, -3 and
 // over 0 dB; the 8th is the red one.
@@ -256,6 +266,11 @@ public:
     void key_up(double now_ms) noexcept;
     void toggle_latch() noexcept; // the MUTE tile, a learned control, EXIT
     void exit() noexcept;
+    // A tile that holds (SOLO MODE, issue #177): down holds it; the release
+    // of a tap latches it (or unlatches it, when it was latched at the
+    // press); the release of a longer hold ends it.
+    void tile_down() noexcept;
+    void tile_up(bool tap) noexcept;
 
     [[nodiscard]] bool active() const noexcept { return held_ || latched_; }
     [[nodiscard]] bool latched() const noexcept { return latched_; }
@@ -268,12 +283,19 @@ private:
     double last_down_ms_ = -1.0e9;
 };
 
+// SOLO MODE (issue #177, ADR 0203): MUTE MODE's gesture; while on, a tap on
+// a cell toggles that track's solo. It has no key of its own (0203): the
+// tile held or tapped, or a learned control.
+using SoloMode = MuteMode;
+
 // ---------------------------------------------------------------------------
 // Row actions (MIDI learn and the mapping's "app" actions, as the bar's)
 
 enum class RowActionKind : std::uint8_t {
     select,       // SELECT NN: absolute, by position (pads)
     mute,         // MUTE NN
+    solo,         // SOLO NN (issue #177)
+    solo_mode,    // SOLO MODE (a learned control latches it)
     slot,         // SLOT 1-8: the cells on screen (8-pad controllers with banks)
     prev,         // [
     next,         // ]
@@ -287,13 +309,14 @@ enum class RowActionKind : std::uint8_t {
 
 struct RowAction {
     RowActionKind kind = RowActionKind::select;
-    int n = 0; // 1-based track position or slot, for select, mute and slot
+    int n = 0; // 1-based track position or slot, for select, mute, solo and slot
     friend bool operator==(const RowAction&, const RowAction&) = default;
 };
 
-// "track_select_3", "track_mute_12", "track_slot_1", "track_prev",
-// "track_next", "track_scroll_left", "track_scroll_right", "track_add",
-// "track_mute_mode", "track_mute_selected", "track_edit".
+// "track_select_3", "track_mute_12", "track_solo_12", "track_slot_1",
+// "track_prev", "track_next", "track_scroll_left", "track_scroll_right",
+// "track_add", "track_mute_mode", "track_solo_mode", "track_mute_selected",
+// "track_edit".
 [[nodiscard]] std::string row_action_name(const RowAction& action);
 [[nodiscard]] std::optional<RowAction> parse_row_action(std::string_view name);
 
@@ -321,7 +344,8 @@ private:
 // ---------------------------------------------------------------------------
 // The edit strip (0052): the row turns into the track's controls, in the
 // row's own height: DONE, Name, Colour (8 swatches where they fit, else
-// one tile that cycles), Source, Monitor, Mute, Move ◀ ▶, two-step delete.
+// one tile that cycles), Source, Monitor, Mute, Solo, Move ◀ ▶, two-step
+// delete.
 
 struct EditStripLayout {
     Rect done;
@@ -332,6 +356,7 @@ struct EditStripLayout {
     Rect source;
     Rect monitor;
     Rect mute;
+    Rect solo;                       // issue #177
     Rect move_left;
     Rect move_right;
     Rect del;                        // two 44 px cells (bin; then cross and check)
@@ -350,5 +375,8 @@ struct EditStripLayout {
 inline constexpr std::size_t demo_track_count = 14;
 [[nodiscard]] const char* demo_track_name(std::size_t track) noexcept;
 void demo_track_states(ViewState& state, double now_ms);
+// --demo-solo (issue #177): on top of the demo, tracks 01 and 04 soloed (the
+// frame also latches SOLO MODE), for snapshots and the frame timing.
+void demo_solo_states(ViewState& state) noexcept;
 
 } // namespace pun::ui

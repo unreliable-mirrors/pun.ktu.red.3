@@ -78,11 +78,11 @@ TEST_CASE("track fx: the tab fits 44 px targets at 1280, 1920 and 2560 and every
             INFO("width " << w << ", height " << static_cast<int>(h));
             const auto l = pun::ui::layout_track_fx(w, h);
             const Rect block{0, 0, w, static_cast<int>(h)};
-            for (const auto& r : {l.chain, l.height_tile, l.comp_on, l.mute, l.cue, l.meter}) {
+            for (const auto& r : {l.chain, l.height_tile, l.comp_on, l.mute, l.solo, l.cue, l.meter}) {
                 CHECK(inside(r, block));
                 CHECK(r.w >= 10);
             }
-            for (const auto& r : {l.chain, l.height_tile, l.comp_on, l.mute, l.cue}) {
+            for (const auto& r : {l.chain, l.height_tile, l.comp_on, l.mute, l.solo, l.cue}) {
                 CHECK(r.w >= 44);
                 CHECK(r.h >= 44);
             }
@@ -99,7 +99,7 @@ TEST_CASE("track fx: the tab fits 44 px targets at 1280, 1920 and 2560 and every
             }
             CHECK(inside(l.end, block));
             // The channel end's knobs and taps: 44 px, inside, apart.
-            std::vector<Rect> parts{l.comp_on, l.mute, l.cue};
+            std::vector<Rect> parts{l.comp_on, l.mute, l.solo, l.cue};
             for (const auto& r : l.ctl) {
                 if (!r.empty()) {
                     parts.push_back(r);
@@ -432,6 +432,7 @@ TEST_CASE("track fx: MIDI learn names follow the selected track or pin one", "[u
     tap.send = 1;
     CHECK(round(tap) == "trackfx_send_b_pre");
     CHECK(round({K::mute}) == "trackfx_mute");
+    CHECK(round({K::solo}) == "trackfx_solo"); // issue #177
     CHECK(round({K::cue}) == "trackfx_cue");
     CHECK(round({K::clip}) == "trackfx_clip");
     CHECK_FALSE(pun::ui::parse_track_fx_action("trackfx_fx5_on"));
@@ -522,6 +523,17 @@ TEST_CASE("track fx: edits through the view model reach the engine; slots stay w
     CHECK(engine.track_cue(0));
     CHECK(model.track_fx().cue);
     CHECK_FALSE(model.track_fx().cue_live); // no device: the pair is not live (0093)
+    // SOLO (issue #177): the tab shows the track's and whether another's
+    // silences it.
+    CHECK(model.set_track_solo(1, true));
+    CHECK(model.track_fx().any_solo);
+    CHECK_FALSE(model.track_fx().solo);
+    CHECK(model.set_track_solo(0, true));
+    CHECK(model.track_fx().solo);
+    CHECK(engine.track_solo(0));
+    CHECK(model.set_track_solo(0, false));
+    CHECK(model.set_track_solo(1, false));
+    CHECK_FALSE(model.track_fx().any_solo);
 
     // A change made elsewhere (the utility window) shows at the next update.
     frame();

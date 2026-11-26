@@ -10,6 +10,7 @@
 
 #include "support/desktop_window.hpp"
 #include "support/pump_messages.hpp"
+#include "support/ui_clock.hpp"
 
 #include <pun/engine/engine.hpp>
 #include <pun/platform/computer_keyboard_source.hpp>
@@ -274,6 +275,143 @@ TEST_CASE("tracks row: taps select the engine's track, + ADD, MUTE MODE, the edi
     row.perform({pun::ui::RowActionKind::add, 0}, true);
     CHECK(row.track_list().count() == 4);
     CHECK(focus_kept());
+
+    window.removeFromDesktop();
+}
+
+TEST_CASE("tracks row: SOLO MODE latched by its tile, taps solo two tracks, the edit strip's SOLO; unlatched",
+          "[ui][tracks][solo][desktop]")
+{
+    // Issue #177 (ADR 0203).
+    juce::ScopedJuceInitialiser_GUI juce_init;
+    pun::engine::Engine engine;
+    engine.prepare(48000.0, 512);
+    pun::ui::ViewModel model(engine, [&](const Command& c) { return engine.push_command(c); });
+
+    juce::Component window;
+    Host host(model);
+    window.setSize(host.getWidth(), host.getHeight());
+    window.addAndMakeVisible(host);
+    pun::test::show_on_desktop(window);
+    auto* peer = window.getPeer();
+    REQUIRE(peer != nullptr);
+    auto& row = host.row;
+
+    double now = 0.0;
+    const auto frame = [&] {
+        now += 20.0;
+        (void)model.update(now);
+        row.tick(0, now);
+    };
+    frame();
+    juce::int64 time = juce::Time::currentTimeMillis();
+    const auto press = [&](juce::Component& c, juce::ModifierKeys button, int hold_ms) {
+        REQUIRE(c.isShowing());
+        CHECK_FALSE(c.getWantsKeyboardFocus());
+        const auto at = window.getLocalPoint(&c, c.getLocalBounds().getCentre()).toFloat();
+        time += 1000;
+        pun::test::send_mouse(*peer, juce::MouseInputSource::InputSourceType::mouse, at, button,
+                              juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation,
+                              time);
+        frame();
+        pun::test::send_mouse(*peer, juce::MouseInputSource::InputSourceType::mouse, at, juce::ModifierKeys(),
+                              juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation,
+                              time + hold_ms);
+        frame();
+    };
+    const auto left = juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier);
+    const auto click = [&](juce::Component& c) { press(c, left, 30); };
+
+    // Three tracks on the row.
+    click(row.part(Kind::add));
+    click(row.part(Kind::add));
+    REQUIRE(row.track_list().count() == 3);
+    click(row.cell(0));
+    REQUIRE(engine.selected_track() == 0);
+
+    // The SOLO tile sits under MUTE, beside + ADD.
+    auto& solo_tile = row.part(Kind::solo_mode);
+    CHECK(solo_tile.getX() == row.part(Kind::mute_mode).getX());
+    CHECK(solo_tile.getY() == row.part(Kind::mute_mode).getBottom());
+
+    // A tap latches it (and MUTE MODE ends: one mode at a time).
+    click(row.part(Kind::mute_mode));
+    REQUIRE(row.mute_mode().latched());
+    click(solo_tile);
+    REQUIRE(row.solo_mode().latched());
+    CHECK_FALSE(row.mute_mode().active());
+
+    // Taps solo two tracks instead of selecting; solos add up.
+    click(row.cell(1));
+    click(row.cell(2));
+    CHECK(engine.track_solo(1));
+    CHECK(engine.track_solo(2));
+    CHECK_FALSE(engine.track_solo(0));
+    CHECK(engine.any_track_solo());
+    CHECK(engine.selected_track() == 0);
+    CHECK_FALSE(engine.track_channel(1).mute);
+    CHECK(model.state().tracks[1].solo);
+
+    // Unlatched by a tap on the tile; taps select again, the solos stay.
+    click(solo_tile);
+    CHECK_FALSE(row.solo_mode().active());
+    click(row.cell(2));
+    CHECK(engine.selected_track() == 2);
+    CHECK(engine.track_solo(1));
+    CHECK(engine.track_solo(2));
+
+    // The tile held (past the long press): SOLO MODE only while it is down.
+    {
+        const auto at = window.getLocalPoint(&solo_tile, solo_tile.getLocalBounds().getCentre()).toFloat();
+        time += 1000;
+        pun::test::send_mouse(*peer, juce::MouseInputSource::InputSourceType::mouse, at, left,
+                              juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation,
+                              time);
+        frame();
+        CHECK(row.solo_mode().held());
+        pun::test::advance_ui_clock(900.0); // past the long press: a hold
+        pun::test::send_mouse(*peer, juce::MouseInputSource::InputSourceType::mouse, at, juce::ModifierKeys(),
+                              juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation,
+                              time + 30);
+        frame();
+        CHECK_FALSE(row.solo_mode().active());
+    }
+
+    // + ADD is SOLO MODE's exit while it is on; Esc unlatches too.
+    click(solo_tile);
+    REQUIRE(row.solo_mode().latched());
+    click(row.part(Kind::add));
+    CHECK_FALSE(row.solo_mode().active());
+    CHECK(row.track_list().count() == 3); // EXIT, not + ADD
+    click(solo_tile);
+    CHECK(host.keyPressed(juce::KeyPress(juce::KeyPress::escapeKey)));
+    CHECK_FALSE(row.solo_mode().active());
+
+    // The edit strip's SOLO.
+    press(row.cell(1), juce::ModifierKeys(juce::ModifierKeys::rightButtonModifier), 30);
+    REQUIRE(row.strip_open());
+    click(row.part(Kind::solo));
+    CHECK_FALSE(engine.track_solo(1));
+    click(row.part(Kind::solo));
+    CHECK(engine.track_solo(1));
+    click(row.part(Kind::done));
+
+    // Learned: SOLO n and SOLO MODE; in SOLO MODE learn picks a cell's SOLO.
+    row.perform({pun::ui::RowActionKind::solo, 3}, true);
+    CHECK_FALSE(engine.track_solo(2));
+    row.perform({pun::ui::RowActionKind::solo_mode, 0}, true);
+    CHECK(row.solo_mode().latched());
+    pun::ui::LearnSession learn;
+    row.set_learn(&learn);
+    learn.start();
+    click(row.cell(0));
+    CHECK(learn.target() == "track_solo_1");
+    CHECK_FALSE(engine.track_solo(0));
+    click(solo_tile);
+    CHECK(learn.target() == "track_solo_mode");
+    learn.stop();
+    row.perform({pun::ui::RowActionKind::solo_mode, 0}, true);
+    CHECK_FALSE(row.solo_mode().active());
 
     window.removeFromDesktop();
 }

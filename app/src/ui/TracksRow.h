@@ -16,8 +16,12 @@
 //   view); a selected track scrolled off screen pins a 44 x 80 tab.
 // - + ADD enables the next of the engine's 16 tracks (listening on IN 1-2);
 //   MUTE MODE (the tile, or hold `, double tap latches): taps mute instead.
+//   SOLO MODE under it (issue #177, ADR 0203; hold the tile, or tap it to
+//   latch): taps solo instead. One mode at a time. A soloed track shows a
+//   filled S block beside the M block; tracks another's solo silences dim
+//   (cell and meter, never red).
 // - The edit strip (the row turns into it): DONE, Name (typed: a capture
-//   takes the keys only while typing), Colour, Source, Monitor, Mute,
+//   takes the keys only while typing), Colour, Source, Monitor, Mute, Solo,
 //   Move ◀ ▶, the two-step delete.
 // - Keys (from the frame): 1-8 the cells on screen, [ ] previous / next,
 //   Shift+[ ] scroll 8, Ctrl+T add, Ctrl+R rename, Ctrl+M mute, Ctrl+← →
@@ -50,8 +54,8 @@ class TracksRowComponent;
 class RowTile final : public Control {
 public:
     enum class Kind {
-        cell, add, mute_mode, pin, bar,
-        done, name, colour, swatch, source, monitor, mute, move_left, move_right,
+        cell, add, mute_mode, solo_mode, pin, bar,
+        done, name, colour, swatch, source, monitor, mute, solo, move_left, move_right,
     };
     RowTile(TracksRowComponent& owner, Kind kind, int index = 0);
 
@@ -109,6 +113,9 @@ public:
     [[nodiscard]] const ui::RowScroll& row_scroll() const noexcept { return scroll_; }
     [[nodiscard]] const ui::TracksRowLayout& row_layout() const noexcept { return layout_; }
     [[nodiscard]] const ui::MuteMode& mute_mode() const noexcept { return mute_mode_; }
+    [[nodiscard]] const ui::SoloMode& solo_mode() const noexcept { return solo_mode_; }
+    // --demo-solo: SOLO MODE latched (the frame timing with it on).
+    void latch_solo_mode();
     [[nodiscard]] bool strip_open() const noexcept { return strip_.open_for().has_value(); }
     [[nodiscard]] bool typing() const noexcept { return typing_.active(); }
     [[nodiscard]] std::optional<std::size_t> selected_position() const noexcept;
@@ -144,6 +151,7 @@ private:
 
     void select_position(std::size_t position);
     void toggle_mute(std::size_t position);
+    void toggle_solo(std::size_t position);
     void add_track();
     void open_strip(std::size_t position);
     void close_strip();
@@ -158,6 +166,7 @@ private:
     void paint_cell(juce::Graphics& g, juce::Rectangle<int> r, std::size_t position) const;
     void paint_add(juce::Graphics& g, juce::Rectangle<int> r, bool down) const;
     void paint_mute_mode(juce::Graphics& g, juce::Rectangle<int> r) const;
+    void paint_solo_mode(juce::Graphics& g, juce::Rectangle<int> r) const;
     void paint_pin(juce::Graphics& g, juce::Rectangle<int> r) const;
     void paint_bar(juce::Graphics& g, juce::Rectangle<int> r) const;
     void paint_strip_part(juce::Graphics& g, juce::Rectangle<int> r, const RowTile& tile) const;
@@ -170,6 +179,7 @@ private:
     ui::EditStripLayout strip_layout_;
     ui::EditStripState strip_;   // open for an engine track
     ui::MuteMode mute_mode_;
+    ui::SoloMode solo_mode_;
     ui::NameTyping typing_;
     ui::LearnSession* learn_ = nullptr;
     const engine::Mapping* mapping_ = nullptr;
@@ -177,9 +187,10 @@ private:
     std::array<std::unique_ptr<RowTile>, ui::max_tracks> cells_;
     std::unique_ptr<RowTile> add_;
     std::unique_ptr<RowTile> mute_tile_;
+    std::unique_ptr<RowTile> solo_tile_;
     std::unique_ptr<RowTile> pin_;
     std::unique_ptr<RowTile> bar_;
-    std::vector<std::unique_ptr<RowTile>> strip_parts_; // done, name, colour, 8 swatches, source, monitor, mute, move ◀ ▶
+    std::vector<std::unique_ptr<RowTile>> strip_parts_; // done, name, colour, 8 swatches, source, monitor, mute, solo, move ◀ ▶
     DeleteButton delete_;
     std::unique_ptr<KeyCapture> capture_;
 

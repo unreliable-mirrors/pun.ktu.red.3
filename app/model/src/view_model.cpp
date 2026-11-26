@@ -118,12 +118,14 @@ std::uint32_t ViewModel::update(double now_ms)
             const auto osc = poll_osc_wave(t);
             const bool has = engine_.playing_sound(t, engine::SoundSlot::a) != nullptr || osc != engine::OscWave::none;
             const bool mute = engine_.track_channel(t).mute;
+            const bool solo = engine_.track_solo(t);
             const auto status = engine_.track_status(t);
-            if (has != track.has_sound || mute != track.mute || !(status.source == track.source) ||
-                status.monitor != track.monitor || osc != track.osc_wave) {
+            if (has != track.has_sound || mute != track.mute || solo != track.solo ||
+                !(status.source == track.source) || status.monitor != track.monitor || osc != track.osc_wave) {
                 track.has_sound = has;
                 track.osc_wave = osc;
                 track.mute = mute;
+                track.solo = solo;
                 track.source = status.source;
                 track.monitor = status.monitor;
                 dirty |= dirty_tracks;
@@ -174,6 +176,22 @@ bool ViewModel::set_track_mute(std::size_t track, bool on)
     state_.tracks[track].mute = on;
     pending_dirty_ |= dirty_tracks;
     track_fx_changed(track); // the TRACK FX tab's MUTE (issue #86)
+    return true;
+}
+
+bool ViewModel::set_track_solo(std::size_t track, bool on)
+{
+    if (track >= max_tracks || !engine_.set_track_solo(track, on)) {
+        return false;
+    }
+    state_.tracks[track].solo = on;
+    pending_dirty_ |= dirty_tracks;
+    // The TRACK FX tab's SOLO, and every track's sends in MASTER (a solo
+    // silences the others).
+    if (state_.selected < max_tracks) {
+        pending_dirty_ |= poll_track_fx();
+    }
+    pending_dirty_ |= poll_master_tab();
     return true;
 }
 
@@ -238,6 +256,7 @@ void ViewModel::reset_track(std::size_t track)
     view.has_sound = false;
     view.osc_wave = engine::OscWave::none;
     view.mute = false;
+    view.solo = false;
     view.monitor = false;
     view.source = engine::TrackSource::none();
     view.clip_latched = false;
@@ -793,7 +812,7 @@ bool same_track_fx(const ViewModel::TrackFxView& a, const ViewModel::TrackFxView
            a.comp.makeup_applied_db == b.comp.makeup_applied_db && a.channel.level_db == b.channel.level_db &&
            a.channel.pan == b.channel.pan && a.channel.mute == b.channel.mute &&
            a.sends.amount_db == b.sends.amount_db && a.sends.tap == b.sends.tap && a.cue == b.cue &&
-           a.cue_live == b.cue_live && a.delay.on == b.delay.on && a.delay.params == b.delay.params &&
+           a.cue_live == b.cue_live && a.solo == b.solo && a.any_solo == b.any_solo && a.delay.on == b.delay.on && a.delay.params == b.delay.params &&
            a.delay.time_ms == b.delay.time_ms && a.reverb.on == b.reverb.on && a.reverb.params == b.reverb.params &&
            a.sample_rate == b.sample_rate;
 }
@@ -813,6 +832,8 @@ ViewModel::TrackFxView ViewModel::track_fx_of(std::size_t track) const
     v.sends = engine_.track_sends(track);
     v.cue = engine_.track_cue(track);
     v.cue_live = engine_.cue_live();
+    v.solo = engine_.track_solo(track);
+    v.any_solo = engine_.any_track_solo();
     v.delay = engine_.return_delay_status();
     v.reverb = engine_.return_reverb_status();
     v.sample_rate = engine_.sample_rate() > 0.0 ? engine_.sample_rate() : 48000.0;
@@ -1023,10 +1044,13 @@ std::uint32_t ViewModel::poll_master_tab()
     v.cue_mix = engine_.cue_mix();
     v.cue_level_db = engine_.cue_level_db();
     v.track_count = std::min(engine_.track_count(), max_tracks);
+    const bool any_solo = engine_.any_track_solo();
     for (std::size_t t = 0; t < v.track_count; ++t) {
         v.cue[t] = engine_.track_cue(t);
         const auto sends = engine_.track_sends(t);
-        const bool cut = engine_.track_channel(t).mute || (v.cue[t] && v.cue_live);
+        // A track silenced by another's solo has its sends cut too (issue #177).
+        const bool cut = engine_.track_channel(t).mute || (v.cue[t] && v.cue_live) ||
+                         (any_solo && !engine_.track_solo(t));
         for (std::size_t s = 0; s < 2; ++s) {
             if (!cut && sends.amount_db[s] > -std::numeric_limits<float>::infinity()) {
                 v.feeds[s] |= 1u << t;

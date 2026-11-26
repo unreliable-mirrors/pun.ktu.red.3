@@ -246,6 +246,9 @@ TEST_CASE("export panel: the range's bars, the length and the size texts", "[ui]
     CHECK(ui::export_stems_note(true, false, true) == "MASTER LIMIT ON: THE STEMS ADD UP TO THE MASTER'S INPUT");
     CHECK(ui::export_stems_note(true, true, true) ==
           "MASTER COMP AND LIMIT ON: THE STEMS ADD UP TO THE MASTER'S INPUT");
+    // SOLO ON while any track is soloed (issue #177, ADR 0203).
+    CHECK(ui::export_solo_note(true) == "SOLO ON");
+    CHECK(ui::export_solo_note(false).empty());
 
     // The words.
     CHECK(ui::export_format_word(ui::ExportFormatChoice::wav32f) == "WAV 32F");
