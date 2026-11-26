@@ -5,13 +5,14 @@
 // the wheel and a drag scroll the strip and hold the following until the
 // next step, the map at 64 jumps too, ■ stops; nothing takes the keyboard
 // focus. The window is 220 px tall (0118). Issue #147: editing at 400 (the
-// second case).
+// second case). Issue #149: MIDI learn on the line (the third case).
 
 #include "Chain.h"
 
 #include "support/pump_messages.hpp"
 
 #include <pun/engine/engine.hpp>
+#include <pun/engine/input_mapping.hpp>
 #include <pun/ui/view_model.hpp>
 
 #include <catch2/catch_test_macros.hpp>
@@ -434,6 +435,124 @@ TEST_CASE("song chain ui at 400: select, the edit strip, the picker, FROM SEL, t
 
     for (auto* c : chain.getChildren()) {
         CHECK_FALSE(c->getWantsKeyboardFocus());
+        CHECK_FALSE(c->hasKeyboardFocus(true));
+    }
+    window.removeFromDesktop();
+}
+
+TEST_CASE("song chain ui: MIDI learn picks a part, its tag shows, the learned control performs it (issue #149)",
+          "[ui][chain][desktop]")
+{
+    juce::ScopedJuceInitialiser_GUI juce_init;
+    pun::engine::Engine engine;
+    engine.prepare(48000.0, 512);
+    pun::ui::ViewModel model(engine, [&](const Command& c) { return engine.push_command(c); });
+    std::vector<float> buffer(512);
+    double now = 0.0;
+    for (const auto* name : {"A", "B", "C"}) {
+        SceneContents s;
+        s.name = name;
+        s.bars = 2;
+        REQUIRE(model.append_chain_step(model.create_scene(s)));
+    }
+
+    juce::Component window;
+    ChainComponent chain(model);
+    pun::ui::LearnSession learn;
+    chain.set_learn(&learn);
+    chain.set_height(pun::ui::BottomHeight::normal);
+    const auto area = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay()->userBounds.toNearestInt();
+    window.setBounds(area.getX(), area.getY(), 1280, 220);
+    chain.setBounds(0, 0, 1280, 220);
+    window.addAndMakeVisible(chain);
+    window.addToDesktop(0);
+    window.setVisible(true);
+    auto* peer = window.getPeer();
+    REQUIRE(peer != nullptr);
+
+    const auto frame = [&] {
+        float* out = buffer.data();
+        engine.render(&out, 1, 512);
+        now += 512 / 48.0;
+        chain.tick(model.update(now), now);
+    };
+    const auto run_until = [&](auto&& done, int blocks) {
+        for (int k = 0; k < blocks && !done(); ++k) {
+            frame();
+        }
+        return done();
+    };
+    const auto playing = [&] { return pun::ui::chain_playing_index(model.chain(), model.state().chain); };
+    juce::int64 time = juce::Time::currentTimeMillis();
+    const auto click = [&](juce::Point<int> at) {
+        time += 1000;
+        peer->handleMouseEvent(juce::MouseInputSource::InputSourceType::mouse, at.toFloat(),
+                               juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier),
+                               juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation, time);
+        time += 20;
+        peer->handleMouseEvent(juce::MouseInputSource::InputSourceType::mouse, at.toFloat(), juce::ModifierKeys(),
+                               juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation, time);
+        frame();
+    };
+    const auto hit = [&](pun::ui::ChainAction a) {
+        for (const auto& h : chain.learn_hits()) {
+            if (h.action == a) {
+                return juce::Rectangle<int>(h.rect.x, h.rect.y, h.rect.w, h.rect.h).getCentre();
+            }
+        }
+        return juce::Point<int>(-1, -1); // none: the pick fails below
+    };
+    frame();
+    CHECK(chain.learn_hits().empty());
+    CHECK_FALSE(chain.part(ChainPart::Kind::resume).isVisible());
+
+    // Learn on: the targets show (RESUME too, not HELD), and a tap on ▶
+    // picks it without playing.
+    learn.start();
+    frame();
+    REQUIRE(chain.learn_hits().size() == 6);
+    CHECK(chain.part(ChainPart::Kind::resume).isVisible());
+    click(hit(pun::ui::ChainAction::play));
+    CHECK(learn.target() == "chain_play");
+    for (int k = 0; k < 40; ++k) {
+        frame();
+    }
+    CHECK_FALSE(model.state().chain.is_playing());
+    CHECK_FALSE(model.state().transport.playing);
+
+    // NEXT ▶ (over NOW · NEXT): picked, then a MIDI note is learned for it.
+    click(hit(pun::ui::ChainAction::next));
+    REQUIRE(learn.target() == "chain_next");
+    const auto learned = learn.take(pun::engine::ControlEvent::press("midi:ch1:note:50", 1.0f));
+    REQUIRE(learned);
+    CHECK(learned->app == "chain_next");
+    pun::engine::InputMapper mapper(pun::ui::learn_binding(pun::engine::default_mapping(), learned->control, learned->app));
+    chain.set_mapping(&mapper.mapping());
+    frame();
+    CHECK(pun::ui::learned_tag(mapper.mapping(), "chain_next") == "N50");
+
+    // Learn off: the line as before; ▶ CHAIN plays.
+    learn.stop();
+    frame();
+    CHECK(chain.learn_hits().empty());
+    CHECK_FALSE(chain.part(ChainPart::Kind::resume).isVisible());
+    click(chain.part(ChainPart::Kind::play).getBounds().getCentre());
+    REQUIRE(run_until([&] { return playing() == std::optional<std::size_t>(0); }, 400));
+
+    // The learned note jumps to the next step, as a tap would.
+    std::vector<Command> commands;
+    std::vector<pun::engine::AppAction> actions;
+    mapper.handle(pun::engine::ControlEvent::press("midi:ch1:note:50", 1.0f), commands, &actions);
+    mapper.handle(pun::engine::ControlEvent::release("midi:ch1:note:50"), commands, &actions);
+    REQUIRE(actions.size() == 2);
+    for (const auto& a : actions) {
+        const auto action = pun::ui::parse_chain_action(a.name);
+        REQUIRE(action);
+        chain.perform(*action, a.pressed);
+    }
+    REQUIRE(run_until([&] { return playing() == std::optional<std::size_t>(1); }, 400));
+
+    for (auto* c : chain.getChildren()) {
         CHECK_FALSE(c->hasKeyboardFocus(true));
     }
     window.removeFromDesktop();

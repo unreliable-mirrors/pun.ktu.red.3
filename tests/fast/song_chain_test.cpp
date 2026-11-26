@@ -6,9 +6,15 @@
 // edit strip and picker layouts, the selection, the picker, values and
 // drags, the edit strip's texts, the heights, IN CHAIN, the undo focus, and
 // the view model's edits with undo.
+// Issue #149: the learn actions (names, the mapping file, the targets) and
+// what a learned control does.
 
 #include <pun/engine/engine.hpp>
+#include <pun/platform/mapping_file.hpp>
+#include <pun/ui/scenes_view.hpp>
 #include <pun/ui/song_chain.hpp>
+#include <pun/ui/switcher.hpp>
+#include <pun/ui/top_bar.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -657,4 +663,133 @@ TEST_CASE("song chain at 400: the view model's edits, a drag as one undo step, u
     }
     CHECK(model.chain().empty());
     CHECK(model.undo_chain().status == pun::engine::ChainEditStatus::nothing);
+}
+
+TEST_CASE("song chain: the learn actions' names, the mapping file, the learn targets (issue #149)", "[ui][chain]")
+{
+    using pun::ui::ChainAction;
+    std::vector<std::string> names;
+    for (std::size_t i = 0; i < pun::ui::chain_action_count; ++i) {
+        const auto a = static_cast<ChainAction>(i);
+        REQUIRE(pun::ui::parse_chain_action(pun::ui::chain_action_name(a)) == a);
+        names.emplace_back(pun::ui::chain_action_name(a));
+    }
+    CHECK(names == std::vector<std::string>{"chain_play", "chain_stop", "chain_resume", "chain_loop", "chain_next",
+                                            "chain_previous", "chain_play_from_sel"});
+    CHECK_FALSE(pun::ui::parse_chain_action("chain_"));
+    CHECK_FALSE(pun::ui::parse_chain_action("play"));
+    CHECK_FALSE(pun::ui::parse_chain_action("chain_play_"));
+    // No other part's action takes them.
+    for (const auto& n : names) {
+        CHECK_FALSE(pun::ui::parse_scene_action(n));
+        CHECK_FALSE(pun::ui::parse_tab_action(n));
+    }
+
+    // Learned, they save and load with the mapping file.
+    auto m = pun::engine::default_mapping();
+    for (std::size_t i = 0; i < names.size(); ++i) {
+        m = pun::ui::learn_binding(m, "midi:ch1:note:" + std::to_string(40 + i), names[i]);
+    }
+    const auto back = pun::platform::mapping_from_json(pun::platform::mapping_to_json(m));
+    REQUIRE(back.mapping.has_value());
+    CHECK(*back.mapping == m);
+    for (std::size_t i = 0; i < names.size(); ++i) {
+        CHECK(pun::ui::learned_tag(*back.mapping, names[i]) == "N" + std::to_string(40 + i));
+    }
+
+    // The targets: a layout for learn shows RESUME; ▶ / ■ and PREV / NEXT
+    // split their parts; ▶ FROM SEL only at 400.
+    for (const auto h : {BottomHeight::folded, BottomHeight::normal, BottomHeight::grown}) {
+        const auto layout = pun::ui::layout_chain(1920, h, true);
+        const auto hits = pun::ui::chain_learn_hits(layout, h == BottomHeight::grown);
+        REQUIRE(hits.size() == (h == BottomHeight::grown ? 7u : 6u));
+        const auto& l = layout.line;
+        CHECK(hits[0].action == ChainAction::play);
+        CHECK(hits[1].action == ChainAction::stop);
+        CHECK(hits[0].rect.x == l.play.x);
+        CHECK(hits[0].rect.w + hits[1].rect.w == l.play.w);
+        CHECK(hits[2].action == ChainAction::previous);
+        CHECK(hits[3].action == ChainAction::next);
+        CHECK(hits[3].rect.right() == l.now.right());
+        CHECK(hits[4].action == ChainAction::resume);
+        CHECK(hits[4].rect == l.resume);
+        CHECK(hits.back().action == ChainAction::loop);
+        for (const auto& hit : hits) {
+            CHECK(hit.rect.w >= 44); // targets
+            CHECK(hit.rect.h == pun::ui::chain::line_h);
+        }
+    }
+}
+
+TEST_CASE("song chain: a learned control performs the action through the view model (issue #149)", "[ui][chain]")
+{
+    using pun::ui::ChainAction;
+    using pun::ui::ChainPerformed;
+    pun::engine::Engine engine;
+    engine.prepare(48000.0, 512);
+    ViewModel model(engine, [&](const Command& c) { return engine.push_command(c); });
+    std::vector<float> buffer(512);
+    double now = 0.0;
+    const auto frame = [&] {
+        float* out = buffer.data();
+        engine.render(&out, 1, 512);
+        now += 512 / 48.0;
+        (void)model.update(now);
+    };
+    const auto run_until = [&](auto&& done) {
+        for (int k = 0; k < 800 && !done(); ++k) {
+            frame();
+        }
+        return done();
+    };
+    const auto perform = [&](ChainAction a, std::optional<std::size_t> sel = std::nullopt) {
+        return pun::ui::perform_chain_action(model, a, true, sel);
+    };
+    const auto playing = [&] { return pun::ui::chain_playing_index(model.chain(), model.state().chain); };
+    frame();
+
+    // The empty chain: ▶ CHAIN does nothing.
+    CHECK(perform(ChainAction::play) == ChainPerformed::empty);
+
+    std::vector<pun::engine::SceneId> scenes;
+    for (const auto* name : {"A", "B", "C"}) {
+        pun::engine::SceneContents s;
+        s.name = name;
+        s.bars = 4;
+        scenes.push_back(model.create_scene(s));
+        REQUIRE(model.append_chain_step(scenes.back()));
+    }
+    frame();
+    REQUIRE(model.chain().steps.size() == 3);
+
+    // A release does nothing.
+    CHECK(pun::ui::perform_chain_action(model, ChainAction::loop, false, std::nullopt) == ChainPerformed::ignored);
+    // LOOP toggles.
+    CHECK(perform(ChainAction::loop) == ChainPerformed::done);
+    frame();
+    CHECK(model.chain().loop);
+    CHECK(perform(ChainAction::loop) == ChainPerformed::done);
+    frame();
+    CHECK_FALSE(model.chain().loop);
+
+    // ▶ CHAIN plays from step 1; NEXT and PREV jump on the next bar line.
+    CHECK(perform(ChainAction::play) == ChainPerformed::done);
+    REQUIRE(run_until([&] { return playing() == 0u; }));
+    CHECK(perform(ChainAction::next) == ChainPerformed::done);
+    REQUIRE(run_until([&] { return playing() == 1u; }));
+    CHECK(perform(ChainAction::previous) == ChainPerformed::done);
+    REQUIRE(run_until([&] { return playing() == 0u; }));
+    // ▶ CHAIN while it plays is ■, as its tap.
+    CHECK(perform(ChainAction::play) == ChainPerformed::done);
+    REQUIRE(run_until([&] { return !model.state().chain.is_playing(); }));
+
+    // ▶ FROM SEL: needs a selected step.
+    CHECK(perform(ChainAction::play_from_sel) == ChainPerformed::no_selection);
+    CHECK(perform(ChainAction::play_from_sel, 7) == ChainPerformed::no_selection);
+    CHECK(perform(ChainAction::play_from_sel, 2) == ChainPerformed::done);
+    REQUIRE(run_until([&] { return playing() == 2u; }));
+    // ■: the transport's STOP.
+    CHECK(perform(ChainAction::stop) == ChainPerformed::done);
+    REQUIRE(run_until([&] { return !model.state().chain.is_playing(); }));
+    CHECK_FALSE(model.state().transport.playing);
 }

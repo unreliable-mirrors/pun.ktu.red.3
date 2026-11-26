@@ -436,6 +436,7 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
     // SCENES (issue #88): the ■ row and the grid under the TRACKS row, its
     // columns the row's; MIDI learn is the bar's session.
     scenes_.set_learn(&top_bar_.learn());
+    chain_.set_learn(&top_bar_.learn()); // the SONG CHAIN's actions (issue #149)
     scenes_.set_row(&tracks_row_.track_list(), &tracks_row_.row_scroll());
     scenes_.post_message = [this](const juce::String& text, ui::MessageKind kind) { post_message(text, kind); };
     scenes_.return_focus = [this] { grabKeyboardFocus(); };
@@ -1411,6 +1412,7 @@ void FrameComponent::attach_inputs(platform::InputManager& inputs, juce::File ma
     master_tab_.set_mapping(&inputs.mapper().mapping());
     modulators_.set_mapping(&inputs.mapper().mapping());
     scenes_.set_mapping(&inputs.mapper().mapping());
+    chain_.set_mapping(&inputs.mapper().mapping()); // issue #149
     clip_bar_.set_mapping(&inputs.mapper().mapping());
     sound_in_.set_mapping(&inputs.mapper().mapping());
     recent_.set_mapping(&inputs.mapper().mapping());
@@ -1494,6 +1496,8 @@ void FrameComponent::perform_app_action(const engine::AppAction& a)
             modulators_.perform(*mod, a); // MODULATORS (issue #120)
         } else if (const auto sc = ui::parse_scene_action(a.name)) {
             scenes_.perform(*sc, a.pressed); // SCENES and the mapping's scenes, in both views (issue #88)
+        } else if (const auto ch = ui::parse_chain_action(a.name)) {
+            chain_.perform(*ch, a.pressed); // the SONG CHAIN, shown or not (issue #149)
         } else if (const auto fx = ui::parse_midi_fx_action(a.name)) {
             midi_fx_row_.perform(*fx, a); // the MIDI FX row, following the selected track (issue #84)
         } else if (ui::parse_shape_action(a.name)) {
@@ -1521,6 +1525,7 @@ void FrameComponent::detach_inputs()
     master_tab_.set_mapping(nullptr);
     modulators_.set_mapping(nullptr);
     scenes_.set_mapping(nullptr);
+    chain_.set_mapping(nullptr);
     clip_bar_.set_mapping(nullptr);
     sound_in_.set_mapping(nullptr);
     recent_.set_mapping(nullptr);
@@ -1557,6 +1562,7 @@ void FrameComponent::apply_mapping(engine::Mapping mapping, const juce::String& 
     master_tab_.set_mapping(&inputs_->mapper().mapping());
     modulators_.set_mapping(&inputs_->mapper().mapping());
     scenes_.set_mapping(&inputs_->mapper().mapping());
+    chain_.set_mapping(&inputs_->mapper().mapping());
     clip_bar_.set_mapping(&inputs_->mapper().mapping());
     sound_in_.set_mapping(&inputs_->mapper().mapping());
     recent_.set_mapping(&inputs_->mapper().mapping());

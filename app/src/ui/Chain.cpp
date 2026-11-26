@@ -459,7 +459,9 @@ void ChainComponent::place(juce::Component& c, const ui::Rect& r)
 void ChainComponent::apply_layout()
 {
     laid_held_ = head_.held;
-    layout_ = ui::layout_chain(getWidth(), height_, laid_held_);
+    laid_learn_ = learning();
+    // MIDI learn: laid out as if HELD, so RESUME shows to be learned (issue #149).
+    layout_ = ui::layout_chain(getWidth(), height_, laid_held_ || laid_learn_);
     const auto& L = layout_.line;
     place(part(Kind::play), L.play);
     place(part(Kind::now), L.now);
@@ -471,6 +473,8 @@ void ChainComponent::apply_layout()
     place(part(Kind::step), L.step);
     place(*strip_, layout_.strip);
     layout_edit();
+    hits_ = laid_learn_ ? ui::chain_learn_hits(layout_, editing()) : std::vector<ui::ChainLearnHit>{};
+    apply_learn_mode();
     refresh(true);
 }
 
@@ -553,7 +557,116 @@ bool ChainComponent::undo(bool redo)
 
 void ChainComponent::tick(std::uint32_t, double)
 {
+    const auto lk = learn_key();
+    if (lk != learn_key_) {
+        // Learn on or off, the target or the mapping moved: the line again
+        // (RESUME, the split parts) and the tags.
+        learn_key_ = lk;
+        apply_layout();
+        repaint();
+        return;
+    }
     refresh(false);
+}
+
+// ---------------------------------------------------------------------------
+// MIDI learn (issue #149)
+
+void ChainComponent::set_mapping(const engine::Mapping* mapping)
+{
+    mapping_ = mapping;
+    learn_key_.clear(); // the tags again on the next tick
+}
+
+juce::String ChainComponent::learn_key() const
+{
+    if (!learning()) {
+        return "off";
+    }
+    juce::String k = "on|" + str(learn_->target()) + "|" +
+                     juce::String::toHexString(reinterpret_cast<juce::pointer_sized_int>(mapping_));
+    if (mapping_ != nullptr) {
+        k << "|" << static_cast<int>(mapping_->bindings.size());
+    }
+    return k;
+}
+
+juce::String ChainComponent::learn_tag(ui::ChainAction action) const
+{
+    if (mapping_ != nullptr) {
+        if (const auto tag = ui::learned_tag(*mapping_, ui::chain_action_name(action))) {
+            return str(*tag);
+        }
+    }
+    return {};
+}
+
+void ChainComponent::apply_learn_mode()
+{
+    // In learn the parts stop acting: the taps come here and pick a target.
+    for (auto* c : getChildren()) {
+        c->setInterceptsMouseClicks(!laid_learn_, !laid_learn_);
+    }
+}
+
+void ChainComponent::mouseDown(const juce::MouseEvent& e)
+{
+    if (!learning() || e.mods.isPopupMenu()) {
+        return;
+    }
+    for (const auto& h : hits_) {
+        if (juce::Rectangle<int>(h.rect.x, h.rect.y, h.rect.w, h.rect.h).contains(e.getPosition())) {
+            learn_->select(ui::chain_action_name(h.action));
+            learn_key_.clear(); // the target frame moves
+            repaint();
+            return;
+        }
+    }
+}
+
+void ChainComponent::paintOverChildren(juce::Graphics& g)
+{
+    if (!laid_learn_ || learn_ == nullptr) {
+        return;
+    }
+    for (const auto& h : hits_) {
+        const juce::Rectangle<int> r(h.rect.x, h.rect.y, h.rect.w, h.rect.h);
+        if (!g.clipRegionIntersects(r)) {
+            continue; // a part's repaint (the map's playhead) draws only its own
+        }
+        const auto name = ui::chain_action_name(h.action);
+        if (learn_->target() == name) {
+            g.setColour(theme::lavender);
+            g.drawRect(r, 3);
+        }
+        // The tag at the part's bottom right (as the other parts', 0052, 0070).
+        const auto tag = learn_tag(h.action);
+        const juce::String label = tag.isNotEmpty() ? tag : juce::String("+ LEARN");
+        const int w = std::min(r.getWidth() - 4, 7 * label.length() + 6);
+        const juce::Rectangle<int> box(r.getRight() - w - 2, r.getBottom() - 15, w, 13);
+        g.setFont(theme::font(10.0f));
+        g.setColour(tag.isNotEmpty() ? theme::lavender : theme::background);
+        g.fillRect(box);
+        if (tag.isEmpty()) {
+            g.setColour(theme::lavender);
+            theme::dashed_frame(g, box.toFloat(), 2.0f, 2.0f);
+        }
+        text_cache::draw(g, label, box, juce::Justification::centred, false,
+                         tag.isNotEmpty() ? theme::background : theme::lavender);
+    }
+}
+
+void ChainComponent::perform(ui::ChainAction action, bool pressed)
+{
+    const auto r = ui::perform_chain_action(model_, action, pressed, selected());
+    if (r == ui::ChainPerformed::no_selection) {
+        message("NO STEP SELECTED", ui::MessageKind::failure);
+    } else if (r == ui::ChainPerformed::done && action == ui::ChainAction::play && !head_.playing && isShowing()) {
+        ask_height(ui::ChainHeightCause::play_chain); // ▶ CHAIN folds it to 64, as the tap (0074)
+    }
+    if (r == ui::ChainPerformed::done && isShowing()) {
+        refresh(true);
+    }
 }
 
 void ChainComponent::refresh(bool force)
@@ -956,6 +1069,28 @@ void ChainComponent::paint_part(juce::Graphics& g, const ChainPart& part) const
     const auto r = part.getLocalBounds();
     g.fillAll(theme::background);
     const auto green = theme::green;
+    if (laid_learn_ && (part.kind() == Kind::play || part.kind() == Kind::now)) {
+        // MIDI learn (issue #149): two targets in the part, ▶ / ■ and
+        // ◀ PREV / NEXT ▶; their tags are drawn over them.
+        const bool play = part.kind() == Kind::play;
+        auto left = r.withWidth(r.getWidth() / 2);
+        auto right = r.withTrimmedLeft(left.getWidth());
+        theme::draw_frame(g, left, green);
+        theme::draw_frame(g, right, green);
+        const float cy = static_cast<float>(r.getCentreY()) - 8.0f - 6.0f;
+        if (play) {
+            play_triangle(g, juce::Rectangle<float>(static_cast<float>(left.getCentreX()) - 8.0f, cy, 16.0f, 16.0f),
+                          green);
+            g.setColour(green);
+            g.fillRect(juce::Rectangle<float>(static_cast<float>(right.getCentreX()) - 7.0f, cy + 1.0f, 14.0f, 14.0f));
+        } else {
+            text(g, utf8("\xe2\x97\x80 PREV"), left.reduced(6, 2).withTrimmedBottom(14), green, 15.0f,
+                 juce::Justification::centred);
+            text(g, utf8("NEXT \xe2\x96\xb6"), right.reduced(6, 2).withTrimmedBottom(14), green, 15.0f,
+                 juce::Justification::centred);
+        }
+        return;
+    }
     switch (part.kind()) {
     case Kind::play: {
         // ▶ CHAIN, ■ CHAIN while it plays (filled); greyed for the empty chain.
@@ -1053,6 +1188,16 @@ void ChainComponent::paint_part(juce::Graphics& g, const ChainPart& part) const
         break;
     }
     case Kind::resume: {
+        if (!head_.held) {
+            // Shown only for MIDI learn (issue #149): framed, not HELD.
+            theme::draw_frame(g, r, green);
+            auto a = r.reduced(6, 2).withTrimmedBottom(12);
+            play_triangle(g, juce::Rectangle<float>(static_cast<float>(a.getX()), static_cast<float>(a.getCentreY()) - 6.0f,
+                                                    12.0f, 12.0f),
+                          green);
+            text(g, "RESUME", a.withTrimmedLeft(18), green, 16.0f);
+            break;
+        }
         // HELD clearly marked: lavender, inverted, over RESUME.
         g.setColour(theme::lavender);
         g.fillRect(r);

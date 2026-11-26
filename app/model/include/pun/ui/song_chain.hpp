@@ -380,6 +380,48 @@ private:
 };
 
 // ---------------------------------------------------------------------------
+// MIDI learn and the mapping (issue #149; ADR 0170)
+//
+// The chain's learnable actions, by stable names saved in the mapping file:
+// chain_play (▶ CHAIN, as its tap: plays the chain from step 1, ■ while it
+// plays), chain_stop (■: the transport's STOP), chain_resume, chain_loop
+// (toggles), chain_next / chain_previous (the jump to the next / previous
+// step on the next bar line) and chain_play_from_sel (▶ FROM SEL: plays from
+// the selected step). A press acts; a release does nothing.
+//
+// In MIDI learn the line is laid out as if HELD (RESUME shows to be learned)
+// and its parts pick actions instead of acting: ▶ CHAIN splits into ▶ and ■,
+// NOW · NEXT into ◀ PREV and NEXT ▶ (next and previous have no button of
+// their own), and ▶ FROM SEL (400 only) picks chain_play_from_sel. The map,
+// the tiles, + STEP and HEIGHT have no action and do nothing.
+
+enum class ChainAction : std::uint8_t { play, stop, resume, loop, next, previous, play_from_sel };
+inline constexpr std::size_t chain_action_count = 7;
+
+[[nodiscard]] std::string_view chain_action_name(ChainAction action) noexcept;
+[[nodiscard]] std::optional<ChainAction> parse_chain_action(std::string_view name) noexcept;
+
+struct ChainLearnHit {
+    Rect rect;
+    ChainAction action = ChainAction::play;
+    friend bool operator==(const ChainLearnHit&, const ChainLearnHit&) = default;
+};
+// The learn targets of a layout made for MIDI learn (layout_chain with
+// held: true). `editing`: at 400, ▶ FROM SEL.
+[[nodiscard]] std::vector<ChainLearnHit> chain_learn_hits(const ChainLayout& layout, bool editing);
+
+enum class ChainPerformed : std::uint8_t {
+    done,
+    ignored,      // a release, or the command was not taken
+    empty,        // ▶ CHAIN on the empty chain
+    no_selection, // ▶ FROM SEL without a selected step
+};
+// What a learned control does, through the view model's commands (as the
+// part's tap would). `selected`: the selected step (▶ FROM SEL).
+ChainPerformed perform_chain_action(ViewModel& model, ChainAction action, bool pressed,
+                                    std::optional<std::size_t> selected);
+
+// ---------------------------------------------------------------------------
 // Debug (--demo-chain=<state>): a chain over the scenes demo's scenes, its
 // position in the view state from the time.
 

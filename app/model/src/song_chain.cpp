@@ -474,6 +474,91 @@ bool ChainFollow::update(const engine::ChainPositionEvent& position) noexcept
 }
 
 // ---------------------------------------------------------------------------
+// MIDI learn and the mapping (issue #149)
+
+std::string_view chain_action_name(ChainAction action) noexcept
+{
+    switch (action) {
+    case ChainAction::play: return "chain_play";
+    case ChainAction::stop: return "chain_stop";
+    case ChainAction::resume: return "chain_resume";
+    case ChainAction::loop: return "chain_loop";
+    case ChainAction::next: return "chain_next";
+    case ChainAction::previous: return "chain_previous";
+    case ChainAction::play_from_sel: return "chain_play_from_sel";
+    }
+    return {};
+}
+
+std::optional<ChainAction> parse_chain_action(std::string_view name) noexcept
+{
+    for (std::size_t i = 0; i < chain_action_count; ++i) {
+        const auto a = static_cast<ChainAction>(i);
+        if (name == chain_action_name(a)) {
+            return a;
+        }
+    }
+    return std::nullopt;
+}
+
+std::vector<ChainLearnHit> chain_learn_hits(const ChainLayout& layout, bool editing)
+{
+    std::vector<ChainLearnHit> hits;
+    const auto add = [&](const Rect& r, ChainAction a) {
+        if (!r.empty()) {
+            hits.push_back({r, a});
+        }
+    };
+    const auto halves = [&](const Rect& r, ChainAction left, ChainAction right) {
+        const int lw = r.w / 2;
+        add(Rect{r.x, r.y, lw, r.h}, left);
+        add(Rect{r.x + lw, r.y, r.w - lw, r.h}, right);
+    };
+    const auto& l = layout.line;
+    halves(l.play, ChainAction::play, ChainAction::stop);
+    halves(l.now, ChainAction::previous, ChainAction::next);
+    add(l.resume, ChainAction::resume);
+    if (editing) {
+        add(l.step, ChainAction::play_from_sel);
+    }
+    add(l.loop, ChainAction::loop);
+    return hits;
+}
+
+ChainPerformed perform_chain_action(ViewModel& model, ChainAction action, bool pressed,
+                                    std::optional<std::size_t> selected)
+{
+    if (!pressed) {
+        return ChainPerformed::ignored;
+    }
+    const auto head = chain_head_look(model.chain(), model.state().chain);
+    bool ok = false;
+    switch (action) {
+    case ChainAction::play:
+        if (head.playing) {
+            ok = model.stop(); // ■: the transport's STOP stops the chain
+        } else if (head.empty) {
+            return ChainPerformed::empty;
+        } else {
+            ok = model.play_chain(0);
+        }
+        break;
+    case ChainAction::stop: ok = model.stop(); break;
+    case ChainAction::resume: ok = model.chain_resume(); break;
+    case ChainAction::loop: ok = model.set_chain_loop(!head.loop); break;
+    case ChainAction::next: ok = model.chain_next(); break;
+    case ChainAction::previous: ok = model.chain_previous(); break;
+    case ChainAction::play_from_sel:
+        if (!selected || *selected >= model.chain().steps.size()) {
+            return ChainPerformed::no_selection;
+        }
+        ok = model.play_chain(*selected);
+        break;
+    }
+    return ok ? ChainPerformed::done : ChainPerformed::ignored;
+}
+
+// ---------------------------------------------------------------------------
 // Editing at 400 (issue #147)
 
 ChainEditLayout layout_chain_edit(int width) noexcept

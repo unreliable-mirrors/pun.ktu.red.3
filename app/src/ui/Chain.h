@@ -22,6 +22,11 @@
 // - Repaints only what changed: each part when its look changes, and in the
 //   strip only the tiles whose look changed (the playing tile on a bar line).
 //
+// - MIDI learn (issue #149): the parts stop acting; a tap picks a learn
+//   target (ui::chain_learn_hits: ▶ / ■, ◀ PREV / NEXT ▶ over NOW · NEXT,
+//   RESUME, ▶ FROM SEL at 400, LOOP), each wearing its tag. A learned
+//   control performs the action (perform), shown or not.
+//
 // No part takes keyboard focus (Control, 0102). The logic is in
 // pun/ui/song_chain.hpp, unit tested.
 
@@ -156,6 +161,13 @@ public:
     bool undo(bool redo);
     // Another set was opened: no selection, the picker back to + SCENE.
     void set_opened();
+    // MIDI learn (issue #149): the bar's session and the mapping (not owned).
+    void set_learn(ui::LearnSession* learn) noexcept { learn_ = learn; }
+    void set_mapping(const engine::Mapping* mapping);
+    // A learned MIDI control: the action, as the part's tap.
+    void perform(ui::ChainAction action, bool pressed);
+    [[nodiscard]] bool learning() const noexcept { return learn_ != nullptr && learn_->on(); }
+    [[nodiscard]] const std::vector<ui::ChainLearnHit>& learn_hits() const noexcept { return hits_; }
 
     // For tests.
     [[nodiscard]] const ui::ChainLayout& chain_layout() const noexcept { return layout_; }
@@ -177,7 +189,9 @@ public:
     [[nodiscard]] TapButton* picker_tile(std::size_t i) noexcept;
 
     void paint(juce::Graphics& g) override;
+    void paintOverChildren(juce::Graphics& g) override;
     void resized() override;
+    void mouseDown(const juce::MouseEvent& e) override;
 
     // The parts' callbacks.
     void paint_part(juce::Graphics& g, const ChainPart& part) const;
@@ -202,11 +216,19 @@ private:
     void picked(std::size_t tile);
     void reveal(std::size_t index);
     void message(const juce::String& text, ui::MessageKind kind = ui::MessageKind::info);
+    [[nodiscard]] juce::String learn_key() const;
+    [[nodiscard]] juce::String learn_tag(ui::ChainAction action) const;
+    void apply_learn_mode();
 
     ui::ViewModel& model_;
     ui::BottomHeight height_ = ui::BottomHeight::normal;
     ui::ChainLayout layout_;
     bool laid_held_ = false;
+    bool laid_learn_ = false; // laid out for MIDI learn (RESUME shows; issue #149)
+    ui::LearnSession* learn_ = nullptr;
+    const engine::Mapping* mapping_ = nullptr;
+    juce::String learn_key_ = "off";
+    std::vector<ui::ChainLearnHit> hits_;
     std::array<std::unique_ptr<ChainPart>, ChainPart::kinds> parts_;
     std::unique_ptr<ChainStrip> strip_;
 
