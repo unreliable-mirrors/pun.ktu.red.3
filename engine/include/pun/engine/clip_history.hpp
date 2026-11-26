@@ -83,6 +83,8 @@ public:
 
     // The clip is gone: its steps go too.
     void forget(ClipId clip) { clips_.erase(clip); }
+    // Every clip's steps go (a set opened, issue #138).
+    void clear() noexcept { clips_.clear(); }
     [[nodiscard]] std::size_t depth() const noexcept { return depth_; }
 
 private:

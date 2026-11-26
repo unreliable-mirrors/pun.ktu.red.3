@@ -1,4 +1,4 @@
-// SETS (issues #135-#137, ADR 0166): capture and restore a set's state, and
+// SETS (issues #135-#138, ADR 0166): capture and restore a set's state, and
 // the change counter behind the unsaved dot. Control thread only; the audio
 // thread does no work for any of it.
 
@@ -7,7 +7,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <cstring>
+#include <set>
+#include <utility>
 
 namespace pun::engine {
 
@@ -145,6 +148,70 @@ std::array<float, N> defaults_of(Info info) noexcept
     return out;
 }
 
+// ---- clips and scenes (issue #138) ------------------------------------------
+
+bool valid_id(std::uint32_t id) noexcept { return id != 0 && id <= set_id_max; }
+
+// The store's name for an unnamed clip or scene (clip_store.cpp, scene.cpp).
+void default_name(std::string& name, const char* prefix, std::uint32_t id)
+{
+    if (name.empty()) {
+        char text[24];
+        std::snprintf(text, sizeof text, "%s_%03u", prefix, static_cast<unsigned>(id));
+        name = text;
+    }
+}
+
+void clamp_clips_and_scenes(SetState& state)
+{
+    std::vector<SetClip>& clips = state.clips;
+    clips.erase(std::remove_if(clips.begin(), clips.end(), [](const SetClip& c) { return !valid_id(c.id); }),
+                clips.end());
+    std::stable_sort(clips.begin(), clips.end(), [](const SetClip& a, const SetClip& b) { return a.id < b.id; });
+    clips.erase(std::unique(clips.begin(), clips.end(), [](const SetClip& a, const SetClip& b) { return a.id == b.id; }),
+                clips.end()); // the first of each id
+    if (clips.size() > set_clips_max) {
+        clips.resize(set_clips_max);
+    }
+    for (SetClip& c : clips) {
+        c.contents = normalize(std::move(c.contents));
+        default_name(c.contents.name, "CLIP", c.id);
+    }
+    const auto has_clip = [&](ClipId id) {
+        const auto it = std::lower_bound(clips.begin(), clips.end(), id,
+                                         [](const SetClip& c, ClipId v) { return c.id < v; });
+        return it != clips.end() && it->id == id;
+    };
+
+    std::vector<SetScene>& scenes = state.scenes;
+    std::set<SceneId> seen;
+    scenes.erase(std::remove_if(scenes.begin(), scenes.end(),
+                                [&](const SetScene& s) { return !valid_id(s.id) || !seen.insert(s.id).second; }),
+                 scenes.end());
+    if (scenes.size() > set_scenes_max) {
+        for (std::size_t i = set_scenes_max; i < scenes.size(); ++i) {
+            seen.erase(scenes[i].id);
+        }
+        scenes.resize(set_scenes_max);
+    }
+    for (SetScene& s : scenes) {
+        SceneContents& c = s.contents;
+        c = normalize(std::move(c));
+        if (c.slots.size() > set_tracks_max) {
+            c.slots.resize(set_tracks_max);
+        }
+        for (ClipId& slot : c.slots) {
+            if (slot != no_clip && !has_clip(slot)) {
+                slot = no_clip;
+            }
+        }
+        if (c.go_to != no_scene && seen.count(c.go_to) == 0) {
+            c.go_to = no_scene;
+        }
+        default_name(c.name, "SCENE", s.id);
+    }
+}
+
 } // namespace
 
 std::array<float, comp_param_count> default_comp_params() noexcept
@@ -245,7 +312,7 @@ void clamp_set_track(SetTrack& t) noexcept
     t.balance = finite_clamp(t.balance, 0.0f, 1.0f, 0.5f);
 }
 
-void clamp_set_state(SetState& state) noexcept
+void clamp_set_state(SetState& state)
 {
     SetTransport& t = state.transport;
     t.tempo_bpm = std::isnan(t.tempo_bpm) ? SetTransport{}.tempo_bpm
@@ -281,6 +348,10 @@ void clamp_set_state(SetState& state) noexcept
     clamp_comp(m.comp);
     clamp_params<LimitParam>(m.limit, limit_param_info);
     m.level_db = clamp_db(m.level_db, 0.0f, 0.0f);
+    if (t.launch_quantize != LaunchQuantize::beat && t.launch_quantize != LaunchQuantize::immediate) {
+        t.launch_quantize = LaunchQuantize::bar;
+    }
+    clamp_clips_and_scenes(state);
 }
 
 SamplerZone zone_of(const SetTrack& t)
@@ -639,12 +710,62 @@ void Engine::restore_master(const SetMaster& want)
     }
 }
 
+// ---- clips and scenes (issue #138) ------------------------------------------
+
+void Engine::capture_clips_and_scenes(SetState& state) const
+{
+    const std::vector<ClipId> ids = clip_store_.ids();
+    state.clips.reserve(ids.size());
+    for (const ClipId id : ids) {
+        state.clips.push_back({id, clip_store_.get(id)->contents(), clip_store_.linked(id)});
+    }
+    state.scenes.reserve(scene_store_.size());
+    for (const SceneId id : scene_store_.order()) {
+        state.scenes.push_back({id, scene_store_.get(id)->contents()});
+    }
+}
+
+bool Engine::restore_clips_and_scenes(const SetState& s)
+{
+    // Nothing plays on: a STOP ALL at once (the playing scene with it, so no
+    // follow action runs into the new set) and every track's clip stopped
+    // (a launch waiting for PLAY cancelled).
+    bool ok = stop_all(LaunchQuantize::immediate);
+    for (std::size_t t = 0; t < players_.size(); ++t) {
+        ok = play_clip(t, no_clip) && ok;
+    }
+    // The undo history belongs to the set it was made in.
+    clip_history_.clear();
+    scene_history_.clear();
+    deleted_scenes_.clear();
+
+    std::vector<std::pair<ClipId, ClipContents>> clips;
+    clips.reserve(s.clips.size());
+    for (const SetClip& c : s.clips) {
+        clips.emplace_back(c.id, c.contents);
+    }
+    (void)clip_store_.assign(clips);
+    for (const SetClip& c : s.clips) {
+        (void)clip_store_.set_linked(c.id, c.linked);
+    }
+    // After the clips, so every slot finds its clip (scene_contents_for_store
+    // fits the slots to the track count and empties any that don't).
+    std::vector<std::pair<SceneId, SceneContents>> scenes;
+    scenes.reserve(s.scenes.size());
+    for (const SetScene& sc : s.scenes) {
+        scenes.emplace_back(sc.id, scene_contents_for_store(sc.contents));
+    }
+    (void)scene_store_.assign(scenes);
+    return ok;
+}
+
 SetState Engine::capture_set() const
 {
     SetState state;
     state.transport.tempo_bpm = set_tempo_bpm_;
     state.transport.beats_per_bar = beats_per_bar();
     state.transport.beat_unit = 4; // the engine is 4/4 only for now
+    state.transport.launch_quantize = launch_quantize();
     {
         std::lock_guard lock(shape_mutex_);
         state.tracks.reserve(track_count_);
@@ -664,6 +785,7 @@ SetState Engine::capture_set() const
     }
     state.returns = returns_set();
     state.master = master_set();
+    capture_clips_and_scenes(state);
     return state;
 }
 
@@ -676,6 +798,10 @@ bool Engine::restore_set(const SetState& state)
         ok = push_command(Command::make_set_tempo(s.transport.tempo_bpm)) && ok;
     }
     // The metre: kept in the set, not applied (the clock is 4/4 only).
+    set_launch_quantize(s.transport.launch_quantize); // bumps only on a change
+    // Clips and scenes (issue #138) first: what plays stops before the
+    // tracks' sounds change under it.
+    ok = restore_clips_and_scenes(s) && ok;
 
     // Each track's instrument, through the publish path. A track the set
     // leaves out is emptied; one that already holds what the set holds is

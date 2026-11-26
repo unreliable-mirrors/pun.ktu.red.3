@@ -24,6 +24,7 @@
 #include <pun/engine/scene.hpp>
 #include <pun/engine/snapshot_exchange.hpp>
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <map>
@@ -113,6 +114,19 @@ public:
     // How many snapshots were published (SceneSet::generation of the latest).
     [[nodiscard]] std::uint32_t generation() const noexcept { return generation_; }
 
+    // SETS (issue #138, ADR 0166). Opening a set: the store holds exactly
+    // `scenes` (id and contents), in this order, in one publish. A scene
+    // already holding the same contents keeps its version; one with other
+    // contents gets a new version, a new id version 1 (an empty name named
+    // as create() names it). Scenes not listed are removed. Ids must be
+    // non-zero; a repeated id is skipped. True if anything changed.
+    bool assign(const std::vector<std::pair<SceneId, SceneContents>>& scenes);
+    // Any thread: counts every change to what the store holds (a scene made,
+    // removed, moved or its contents changed). A new version with the same
+    // contents, or a move to where it is, doesn't count. The engine's set
+    // revision adds it (Engine::set_revision).
+    [[nodiscard]] std::uint64_t changes() const noexcept { return changes_.load(std::memory_order_acquire); }
+
     // --- audio thread ---
 
     // At block start: the snapshot to use for this block (nullptr before the
@@ -127,12 +141,14 @@ public:
 private:
     void publish();
     void insert(SceneId id, std::size_t at);
+    void changed() noexcept { changes_.fetch_add(1, std::memory_order_acq_rel); }
 
     std::map<SceneId, std::shared_ptr<const Scene>> scenes_;
     std::map<SceneId, std::string> copy_base_; // a copy: the name its copies are named after
     std::vector<SceneId> order_;
     SceneId next_id_ = 1;
     std::uint32_t generation_ = 0;
+    std::atomic<std::uint64_t> changes_{0};
     SnapshotExchange<SceneSet> exchange_;
 };
 

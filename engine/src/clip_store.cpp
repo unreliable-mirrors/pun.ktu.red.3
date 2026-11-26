@@ -5,6 +5,19 @@
 
 namespace pun::engine {
 
+namespace {
+
+void name_clip(ClipContents& contents, ClipId id)
+{
+    if (contents.name.empty()) {
+        char name[16];
+        std::snprintf(name, sizeof name, "CLIP_%03u", static_cast<unsigned>(id));
+        contents.name = name;
+    }
+}
+
+} // namespace
+
 const Clip* ClipSet::find(ClipId id) const noexcept
 {
     const auto it = std::partition_point(clips_.begin(), clips_.end(),
@@ -17,12 +30,9 @@ ClipStore::ClipStore(std::size_t retire_capacity) : exchange_(retire_capacity) {
 ClipId ClipStore::create(ClipContents contents)
 {
     const ClipId id = next_id_++;
-    if (contents.name.empty()) {
-        char name[16];
-        std::snprintf(name, sizeof name, "CLIP_%03u", static_cast<unsigned>(id));
-        contents.name = name;
-    }
+    name_clip(contents, id);
     clips_.emplace(id, std::make_shared<const Clip>(id, 1, std::move(contents)));
+    changed();
     publish();
     return id;
 }
@@ -35,7 +45,11 @@ bool ClipStore::update(ClipId id, ClipContents contents)
     }
     // The old version stays alive in the snapshots that hold it; the last of
     // them is freed by collect().
-    it->second = std::make_shared<const Clip>(id, it->second->version() + 1, std::move(contents));
+    auto next = std::make_shared<const Clip>(id, it->second->version() + 1, std::move(contents));
+    if (!(next->contents() == it->second->contents())) {
+        changed();
+    }
+    it->second = std::move(next);
     publish();
     return true;
 }
@@ -46,10 +60,10 @@ bool ClipStore::remove(ClipId id)
         return false;
     }
     meta_.erase(id);
+    changed();
     publish();
     return true;
 }
-
 ClipId ClipStore::duplicate(ClipId of, ClipContents contents)
 {
     const auto it = clips_.find(of);
@@ -94,6 +108,9 @@ bool ClipStore::set_linked(ClipId id, bool linked)
     if (clips_.find(id) == clips_.end()) {
         return false;
     }
+    if (this->linked(id) != linked) {
+        changed();
+    }
     meta_[id].linked = linked;
     return true;
 }
@@ -102,6 +119,58 @@ bool ClipStore::linked(ClipId id) const
 {
     const auto it = meta_.find(id);
     return it != meta_.end() && it->second.linked;
+}
+
+std::vector<ClipId> ClipStore::ids() const
+{
+    std::vector<ClipId> out;
+    out.reserve(clips_.size());
+    for (const auto& [id, clip] : clips_) {
+        out.push_back(id);
+    }
+    return out;
+}
+
+bool ClipStore::assign(const std::vector<std::pair<ClipId, ClipContents>>& clips)
+{
+    std::map<ClipId, std::shared_ptr<const Clip>> next;
+    bool any = false;
+    for (const auto& [id, given] : clips) {
+        if (id == no_clip || next.count(id) != 0) {
+            continue;
+        }
+        ClipContents contents = given;
+        name_clip(contents, id);
+        const auto have = clips_.find(id);
+        if (have != clips_.end()) {
+            auto clip = std::make_shared<const Clip>(id, have->second->version() + 1, std::move(contents));
+            if (clip->contents() == have->second->contents()) {
+                next.emplace(id, have->second); // the same: its version stays
+                continue;
+            }
+            next.emplace(id, std::move(clip));
+        } else {
+            next.emplace(id, std::make_shared<const Clip>(id, 1, std::move(contents)));
+        }
+        meta_.erase(id); // a new clip under this id: not a copy of anything
+        any = true;
+    }
+    for (const auto& [id, clip] : clips_) {
+        if (next.count(id) == 0) {
+            meta_.erase(id);
+            any = true;
+        }
+    }
+    if (!next.empty()) {
+        next_id_ = std::max(next_id_, next.rbegin()->first + 1);
+    }
+    if (!any) {
+        return false;
+    }
+    clips_ = std::move(next);
+    changed();
+    publish();
+    return true;
 }
 
 std::shared_ptr<const Clip> ClipStore::get(ClipId id) const

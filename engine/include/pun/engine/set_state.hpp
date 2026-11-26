@@ -13,10 +13,13 @@
 //               and MIDI FX (issue #137)
 //   returns     returns A and B: their levels, the DELAY and the REVERB
 //   master      the master COMP, LIMIT and fader
-// Later issues add theirs next to it (#138 clips and
-// scenes, #139 the modulators). Each section has its defaults (an empty
-// set) and its ranges; clamp_set_state() pulls every value into range, as a
-// value from MIDI would be.
+//   clips       every clip in the clip store, by id: its notes, length,
+//               STEP view, launch quantize, rows and LINKED (issue #138)
+//   scenes      every scene, in order, by id: its slots (the clip lanes,
+//               one clip id per track), length, THEN, repeat and quantize
+// Later issues add theirs next to it (#139 the modulators). Each section
+// has its defaults (an empty set) and its ranges; clamp_set_state() pulls
+// every value into range, as a value from MIDI would be.
 //
 // Samples are held as the engine's immutable samples (shared, ADR 0003): a
 // capture copies pointers, not audio. Only what the player set is held;
@@ -25,6 +28,7 @@
 // audio thread, through the normal publish path.
 
 #include <pun/engine/amp_envelope.hpp>
+#include <pun/engine/clip.hpp>
 #include <pun/engine/effect.hpp>
 #include <pun/engine/fx_chain.hpp>
 #include <pun/engine/loop.hpp>
@@ -35,6 +39,7 @@
 #include <pun/engine/return_delay.hpp>
 #include <pun/engine/return_reverb.hpp>
 #include <pun/engine/sample.hpp>
+#include <pun/engine/scene.hpp>
 #include <pun/engine/sound_shape.hpp>
 #include <pun/engine/track_compressor.hpp>
 #include <pun/engine/track_send.hpp>
@@ -65,6 +70,9 @@ struct SetTransport {
     double tempo_bpm = 120.0;
     std::uint32_t beats_per_bar = 4;
     std::uint32_t beat_unit = 4;
+    // The project's launch quantize (issue #138; Engine::set_launch_quantize):
+    // bar, beat or immediate (project reads as bar).
+    LaunchQuantize launch_quantize = LaunchQuantize::bar;
 
     bool operator==(const SetTransport&) const = default;
 };
@@ -229,6 +237,38 @@ struct SetMaster {
     bool operator==(const SetMaster&) const = default;
 };
 
+// ---- clips and scenes (issue #138) ------------------------------------------
+//
+// Ids are the stores' own and stay the same through a save and an open, so
+// the scenes' slots and THEN GO TO keep pointing where they did. Undo
+// history and what is playing are not in a set: opening one stops every
+// track's clip and starts the undo history afresh.
+
+// The most clips and scenes a set holds (more are dropped by
+// clamp_set_state), and the highest id it takes.
+inline constexpr std::size_t set_clips_max = 16384;
+inline constexpr std::size_t set_scenes_max = 1024;
+inline constexpr std::uint32_t set_id_max = 0x7fffffff;
+
+// A clip: its contents as the store holds them (the notes with every field,
+// the length in bars, the STEP view, its launch quantize, the rows added by
+// hand, the name) and LINKED.
+struct SetClip {
+    ClipId id = no_clip;
+    ClipContents contents;
+    bool linked = false;
+
+    bool operator==(const SetClip&) const = default;
+};
+
+// A scene: its contents (the slots: one clip id per track, no_clip empty).
+struct SetScene {
+    SceneId id = no_scene;
+    SceneContents contents;
+
+    bool operator==(const SetScene&) const = default;
+};
+
 struct SetState {
     SetTransport transport;
     // Track 1 first. A track past the end is an empty track (SetTrack{}):
@@ -239,12 +279,16 @@ struct SetState {
     std::vector<SetChannel> channels;
     SetReturns returns;
     SetMaster master;
+    // Every clip, by id ascending (issue #138).
+    std::vector<SetClip> clips;
+    // Every scene, in the order of the session grid.
+    std::vector<SetScene> scenes;
 
     // Missing tracks and channels compare as default ones.
     friend bool operator==(const SetState& x, const SetState& y) noexcept
     {
         return x.transport == y.transport && same_list(x.tracks, y.tracks) && same_list(x.channels, y.channels) &&
-               x.returns == y.returns && x.master == y.master;
+               x.returns == y.returns && x.master == y.master && x.clips == y.clips && x.scenes == y.scenes;
     }
 
 private:
@@ -270,7 +314,15 @@ private:
 // others keep their places); a parameter that isn't finite takes its
 // type's default (the effects clamp the rest themselves, as from the
 // setters); a dB level only NaN is refused (-inf stays).
-void clamp_set_state(SetState& state) noexcept;
+// The transport's launch quantize: project, or a value it doesn't know, is
+// bar.
+// Clips and scenes: one without an id (0, or past set_id_max) or with the
+// id of an earlier one is dropped, and clips are sorted by id. Each is
+// normalised (clip.hpp, scene.hpp) and an empty name gets the store's
+// (CLIP_001, SCENE_001). A slot naming a clip the set doesn't hold is
+// emptied, a GO TO naming a scene it doesn't hold is cleared, and a scene
+// holds at most set_tracks_max slots. (Allocates: not noexcept.)
+void clamp_set_state(SetState& state);
 void clamp_set_track(SetTrack& track) noexcept;
 void clamp_set_channel(SetChannel& channel) noexcept;
 

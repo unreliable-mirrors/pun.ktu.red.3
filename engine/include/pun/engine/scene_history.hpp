@@ -64,6 +64,8 @@ public:
     [[nodiscard]] Steps extract(SceneId scene);
     void put_back(SceneId scene, Steps steps);
     void forget(SceneId scene) { scenes_.erase(scene); }
+    // Every scene's steps go (a set opened, issue #138).
+    void clear() noexcept { scenes_.clear(); }
     [[nodiscard]] std::size_t depth() const noexcept { return depth_; }
 
 private:

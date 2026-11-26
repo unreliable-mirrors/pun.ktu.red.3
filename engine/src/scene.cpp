@@ -77,6 +77,19 @@ std::uint32_t scene_bars(const SceneContents& scene, const ClipSet* clips) noexc
     return bars > 0 ? bars : 1u;
 }
 
+namespace {
+
+void name_scene(SceneContents& contents, SceneId id)
+{
+    if (contents.name.empty()) {
+        char name[20];
+        std::snprintf(name, sizeof name, "SCENE_%03u", static_cast<unsigned>(id));
+        contents.name = name;
+    }
+}
+
+} // namespace
+
 SceneStore::SceneStore(std::size_t retire_capacity) : exchange_(retire_capacity) {}
 
 void SceneStore::insert(SceneId id, std::size_t at)
@@ -88,13 +101,10 @@ void SceneStore::insert(SceneId id, std::size_t at)
 SceneId SceneStore::create(SceneContents contents, std::size_t at)
 {
     const SceneId id = next_id_++;
-    if (contents.name.empty()) {
-        char name[20];
-        std::snprintf(name, sizeof name, "SCENE_%03u", static_cast<unsigned>(id));
-        contents.name = name;
-    }
+    name_scene(contents, id);
     scenes_.emplace(id, std::make_shared<const Scene>(id, 1, std::move(contents)));
     insert(id, at);
+    changed();
     publish();
     return id;
 }
@@ -105,7 +115,11 @@ bool SceneStore::update(SceneId id, SceneContents contents)
     if (it == scenes_.end()) {
         return false;
     }
-    it->second = std::make_shared<const Scene>(id, it->second->version() + 1, std::move(contents));
+    auto next = std::make_shared<const Scene>(id, it->second->version() + 1, std::move(contents));
+    if (!(next->contents() == it->second->contents())) {
+        changed();
+    }
+    it->second = std::move(next);
     publish();
     return true;
 }
@@ -117,6 +131,7 @@ bool SceneStore::remove(SceneId id)
     }
     copy_base_.erase(id);
     order_.erase(std::remove(order_.begin(), order_.end(), id), order_.end());
+    changed();
     publish();
     return true;
 }
@@ -162,6 +177,7 @@ bool SceneStore::move(SceneId id, std::size_t to)
     }
     order_.erase(order_.begin() + static_cast<std::ptrdiff_t>(from));
     insert(id, to);
+    changed();
     publish();
     return true;
 }
@@ -175,6 +191,54 @@ bool SceneStore::restore(std::shared_ptr<const Scene> scene, std::size_t at)
     next_id_ = std::max(next_id_, id + 1);
     scenes_.emplace(id, std::move(scene));
     insert(id, at);
+    changed();
+    publish();
+    return true;
+}
+
+bool SceneStore::assign(const std::vector<std::pair<SceneId, SceneContents>>& scenes)
+{
+    std::map<SceneId, std::shared_ptr<const Scene>> next;
+    std::vector<SceneId> order;
+    order.reserve(scenes.size());
+    bool any = false;
+    for (const auto& [id, given] : scenes) {
+        if (id == no_scene || next.count(id) != 0) {
+            continue;
+        }
+        SceneContents contents = given;
+        name_scene(contents, id);
+        order.push_back(id);
+        const auto have = scenes_.find(id);
+        if (have != scenes_.end()) {
+            auto scene = std::make_shared<const Scene>(id, have->second->version() + 1, std::move(contents));
+            if (scene->contents() == have->second->contents()) {
+                next.emplace(id, have->second); // the same: its version stays
+                continue;
+            }
+            next.emplace(id, std::move(scene));
+        } else {
+            next.emplace(id, std::make_shared<const Scene>(id, 1, std::move(contents)));
+        }
+        copy_base_.erase(id);
+        any = true;
+    }
+    for (const auto& [id, scene] : scenes_) {
+        if (next.count(id) == 0) {
+            copy_base_.erase(id);
+            any = true;
+        }
+    }
+    any = any || order != order_;
+    if (!next.empty()) {
+        next_id_ = std::max(next_id_, next.rbegin()->first + 1);
+    }
+    if (!any) {
+        return false;
+    }
+    scenes_ = std::move(next);
+    order_ = std::move(order);
+    changed();
     publish();
     return true;
 }

@@ -25,6 +25,7 @@
 #include <pun/engine/clip.hpp>
 #include <pun/engine/snapshot_exchange.hpp>
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <map>
@@ -89,6 +90,21 @@ public:
     bool set_linked(ClipId id, bool linked);
     [[nodiscard]] bool linked(ClipId id) const;
 
+    // SETS (issue #138, ADR 0166). Every clip's id, ascending.
+    [[nodiscard]] std::vector<ClipId> ids() const;
+    // Opening a set: the store holds exactly `clips` (id and contents), in
+    // one publish. A clip already holding the same contents keeps its
+    // version; one with other contents gets a new version, a new id version
+    // 1 (an empty name named as create() names it). Clips not listed are
+    // removed. Ids must be non-zero; a repeated id is skipped. New clips go
+    // on from past the highest id. True if anything changed.
+    bool assign(const std::vector<std::pair<ClipId, ClipContents>>& clips);
+    // Any thread: counts every change to what the store holds (a clip made
+    // or removed, its contents changed, LINKED switched). A new version with
+    // the same contents, or LINKED set to what it is, doesn't count. The
+    // engine's set revision adds it (Engine::set_revision).
+    [[nodiscard]] std::uint64_t changes() const noexcept { return changes_.load(std::memory_order_acquire); }
+
     // --- audio thread ---
 
     // At block start: the snapshot to use for this block (nullptr before the
@@ -103,6 +119,7 @@ public:
 
 private:
     void publish();
+    void changed() noexcept { changes_.fetch_add(1, std::memory_order_acq_rel); }
 
     struct Meta {
         bool linked = false;
@@ -112,6 +129,7 @@ private:
     std::map<ClipId, std::shared_ptr<const Clip>> clips_;
     std::map<ClipId, Meta> meta_; // only clips with something set
     ClipId next_id_ = 1;
+    std::atomic<std::uint64_t> changes_{0};
     SnapshotExchange<ClipSet> exchange_;
 };
 

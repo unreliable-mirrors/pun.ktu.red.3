@@ -559,6 +559,13 @@ public:
     //     The mixer and FX (issue #137) through their setters, only what
     //     differs (a TRACK FX or MIDI FX slot of another type gets a new
     //     effect); a channel the set leaves out goes back to its defaults.
+    //     Clips and scenes (issue #138): what plays stops (a STOP ALL at
+    //     once, and every track's clip stopped), the clip and scene undo
+    //     history and the deleted scenes are forgotten, then each store
+    //     holds exactly the set's clips and scenes under their own ids, in
+    //     one publish each (a clip or scene already holding the same
+    //     contents keeps its version). Slots are fitted to the track count.
+    //     Recording into a clip is not stopped here: the caller stops it.
     //     False if the queue was full (the set may then be partly applied).
     //     The engine is 4/4 only for now: a set's metre is kept in the file
     //     but not applied.
@@ -571,13 +578,16 @@ public:
     // (a publish whose zone differs in what a set holds, a kept take, a
     // cleared track, a root by hand set or cleared), and any mixer or FX
     // setter whose value differs from before (issue #137; the same value
-    // again, or a refused one, doesn't). Derived changes (a render or a key
+    // again, or a refused one, doesn't), and any change to the clips and
+    // scenes (issue #138: the stores count them, ClipStore::changes,
+    // SceneStore::changes; a new version with the same contents doesn't)
+    // or the project's launch quantize. Derived changes (a render or a key
     // detection landing, meters, modulation) don't bump it. A restore_set that
     // changes something bumps it too, so take the revision after it as the
     // opened set's.
     [[nodiscard]] std::uint64_t set_revision() const noexcept
     {
-        return set_revision_.load(std::memory_order_acquire);
+        return set_revision_.load(std::memory_order_acquire) + clip_store_.changes() + scene_store_.changes();
     }
 
     // PANIC (issue #53, ADR 0066; command.hpp): a panic command, as soon as
@@ -1289,11 +1299,13 @@ public:
     [[nodiscard]] SceneLaunchState scene_launch_state() const noexcept;
     // Control thread. The project's launch quantize (bar by default; project
     // means bar), used by clips that follow it. Taken when a launch is due.
+    // A change bumps set_revision() (issue #138).
     void set_launch_quantize(LaunchQuantize quantize) noexcept
     {
-        launch_quantize_.store(static_cast<std::uint8_t>(quantize == LaunchQuantize::project ? LaunchQuantize::bar
-                                                                                            : quantize),
-                               std::memory_order_relaxed);
+        const auto v = static_cast<std::uint8_t>(quantize == LaunchQuantize::project ? LaunchQuantize::bar : quantize);
+        if (launch_quantize_.exchange(v, std::memory_order_relaxed) != v) {
+            bump_set_revision();
+        }
     }
     [[nodiscard]] LaunchQuantize launch_quantize() const noexcept
     {
@@ -2335,6 +2347,9 @@ private:
     void restore_channel(std::size_t track, const SetChannel& want);
     void restore_returns(const SetReturns& want);
     void restore_master(const SetMaster& want);
+    // Clips and scenes (issue #138).
+    void capture_clips_and_scenes(SetState& state) const;
+    bool restore_clips_and_scenes(const SetState& state);
     double set_tempo_bpm_ = 120.0;
     std::atomic<std::uint64_t> set_revision_{0};
     std::atomic<double> grid_beat_position_{0.0};

@@ -9,7 +9,8 @@
 //
 // set.json has one object per SetState section (set_state.hpp):
 //   { "format": 1, "app": "pun.ktu.red.3",
-//     "transport": { "tempo_bpm": 120.0, "beats_per_bar": 4, "beat_unit": 4 },
+//     "transport": { "tempo_bpm": 120.0, "beats_per_bar": 4, "beat_unit": 4,
+//                    "launch_quantize": "bar" | "beat" | "now" },
 //     "samples": [ { "name": "0001.wav", "sample_rate": 48000.0,
 //                    "channels": 2, "frames": 96000 }, ... ],
 //     "tracks": [ <track>, ... ],       track 1 first
@@ -21,8 +22,25 @@
 //                   "width", "freeze", "tail_on_stop" } },
 //     "master": { "comp": <comp>,
 //       "limit": { "on", "true_peak", "ceiling_db", "release_ms", "lookahead_ms" },
-//       "level_db": <db> } }
+//       "level_db": <db> },
+//     "clips": [ <clip>, ... ],         by id (issue #138)
+//     "scenes": [ <scene>, ... ] }      in the session grid's order
 // with
+//   <clip> = { "id": 1, "name": "CLIP_001", "bars": 2,
+//     "step": "1/16" | "1/8" | "1/32" | "1/8T" | "1/16T" | "1/32T" | "1/4" | "1/2" | "1 BAR",
+//     "quantize": <quantize>, "linked": false, "rows": [ <pitch>, ... ],
+//     "notes": [ [ <pitch>, <start tick>, <length ticks>, <velocity>, <accent> ], ... ] }
+//     (the clip's STEP view is "step"; ticks are 960 per beat, clip.hpp)
+//   <scene> = { "id": 1, "name": "SCENE_001",
+//     "slots": [ <clip id> | 0, ... ],   track 1's first; 0: empty
+//     "bars": 0 (AUTO) | 1..256, "then": "loop" | "next" | "go_to" | "stop",
+//     "go_to": <scene id> | 0, "repeat": 1, "quantize": <quantize> }
+//   <quantize> = "project" | "bar" | "beat" | "now"
+// Ids are the stores' own: a scene's slots and GO TO name clips and scenes
+// by them. A note that isn't a list of numbers is skipped; a slot naming a
+// clip the set doesn't hold reads as empty. A list of numbers is written on
+// one line.
+// and
 //   <db> = a number, or "-inf" (all the way down)
 //   <channel> = { "level_db": <db>, "pan", "mute",
 //     "sends": [ { "amount_db": <db>, "tap": "post" | "pre" }, ... ],   A, B

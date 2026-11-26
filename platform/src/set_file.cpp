@@ -68,6 +68,32 @@ juce::var section(const juce::var& root, const char* name)
     return v.isObject() ? v : juce::var();
 }
 
+// Launch quantize by name, as the clip library writes it (clip_library.cpp).
+const char* quantize_name(engine::LaunchQuantize q)
+{
+    switch (q) {
+    case engine::LaunchQuantize::project: return "project";
+    case engine::LaunchQuantize::bar: return "bar";
+    case engine::LaunchQuantize::beat: return "beat";
+    case engine::LaunchQuantize::immediate: return "now";
+    }
+    return "project";
+}
+
+engine::LaunchQuantize quantize_or(const juce::var& object, const char* name, engine::LaunchQuantize fallback)
+{
+    const juce::var& v = object[name];
+    if (v.isString()) {
+        for (const auto q : {engine::LaunchQuantize::project, engine::LaunchQuantize::bar, engine::LaunchQuantize::beat,
+                             engine::LaunchQuantize::immediate}) {
+            if (v.toString() == quantize_name(q)) {
+                return q;
+            }
+        }
+    }
+    return fallback;
+}
+
 // ---- transport -------------------------------------------------------------
 
 juce::var transport_to_json(const engine::SetTransport& t)
@@ -76,6 +102,7 @@ juce::var transport_to_json(const engine::SetTransport& t)
     o->setProperty("tempo_bpm", t.tempo_bpm);
     o->setProperty("beats_per_bar", static_cast<int>(t.beats_per_bar));
     o->setProperty("beat_unit", static_cast<int>(t.beat_unit));
+    o->setProperty("launch_quantize", quantize_name(t.launch_quantize));
     return juce::var(o);
 }
 
@@ -87,6 +114,7 @@ void transport_from_json(const juce::var& o, engine::SetTransport& t)
     t.tempo_bpm = number_or(o, "tempo_bpm", t.tempo_bpm);
     t.beats_per_bar = count_or(o, "beats_per_bar", t.beats_per_bar);
     t.beat_unit = count_or(o, "beat_unit", t.beat_unit);
+    t.launch_quantize = quantize_or(o, "launch_quantize", t.launch_quantize);
 }
 
 // ---- samples (issue #136) ------------------------------------------------------
@@ -891,6 +919,206 @@ void master_from_json(const juce::var& o, engine::SetMaster& m)
     m.level_db = db_or(o, "level_db", m.level_db);
 }
 
+// ---- clips and scenes (issue #138) -----------------------------------------------
+
+// Step lengths by name, as the clip library writes them (clip_library.cpp).
+const char* step_name(engine::StepLength step)
+{
+    using S = engine::StepLength;
+    switch (step) {
+    case S::sixteenth: return "1/16";
+    case S::eighth: return "1/8";
+    case S::thirty_second: return "1/32";
+    case S::eighth_triplet: return "1/8T";
+    case S::sixteenth_triplet: return "1/16T";
+    case S::thirty_second_triplet: return "1/32T";
+    case S::quarter: return "1/4";
+    case S::half: return "1/2";
+    case S::bar: return "1 BAR";
+    }
+    return "1/16";
+}
+
+engine::StepLength step_or(const juce::var& object, const char* name, engine::StepLength fallback)
+{
+    using S = engine::StepLength;
+    const juce::var& v = object[name];
+    if (v.isString()) {
+        for (const S s : {S::sixteenth, S::eighth, S::thirty_second, S::eighth_triplet, S::sixteenth_triplet,
+                          S::thirty_second_triplet, S::quarter, S::half, S::bar}) {
+            if (v.toString() == step_name(s)) {
+                return s;
+            }
+        }
+    }
+    return fallback;
+}
+
+constexpr std::array<const char*, 4> scene_thens{"loop", "next", "go_to", "stop"};
+static_assert(static_cast<int>(engine::SceneThen::stop) == 3);
+
+// An id: a whole number in 1..set_id_max, else 0 (dropped by the clamp).
+std::uint32_t id_value(const juce::var& v)
+{
+    if (!is_number(v)) {
+        return 0;
+    }
+    const double d = static_cast<double>(v);
+    return d >= 1.0 && d <= static_cast<double>(engine::set_id_max) && d == std::floor(d) ? static_cast<std::uint32_t>(d)
+                                                                                          : 0u;
+}
+
+std::uint32_t id_or_zero(const juce::var& object, const char* name) { return id_value(object[name]); }
+
+std::uint32_t whole_in(const juce::var& v, std::int64_t lo, std::int64_t hi, std::uint32_t fallback)
+{
+    if (!is_number(v) || !std::isfinite(static_cast<double>(v))) {
+        return fallback;
+    }
+    const double d = std::round(static_cast<double>(v));
+    return static_cast<std::uint32_t>(std::clamp<double>(d, static_cast<double>(lo), static_cast<double>(hi)));
+}
+
+juce::var clip_to_json(const engine::SetClip& c)
+{
+    auto* o = object();
+    const juce::var keep(o);
+    const engine::ClipContents& k = c.contents;
+    o->setProperty("id", static_cast<juce::int64>(c.id));
+    o->setProperty("name", juce::String::fromUTF8(k.name.c_str()));
+    o->setProperty("bars", static_cast<int>(k.bars));
+    o->setProperty("step", step_name(k.step));
+    o->setProperty("quantize", quantize_name(k.quantize));
+    o->setProperty("linked", c.linked);
+    juce::Array<juce::var> rows;
+    for (const std::uint8_t r : k.rows) {
+        rows.add(static_cast<int>(r));
+    }
+    o->setProperty("rows", rows);
+    juce::Array<juce::var> notes;
+    for (const engine::ClipNote& n : k.notes) {
+        juce::Array<juce::var> note;
+        note.add(static_cast<int>(n.pitch));
+        note.add(static_cast<juce::int64>(n.start));
+        note.add(static_cast<juce::int64>(n.length));
+        note.add(static_cast<int>(n.velocity));
+        note.add(n.accent);
+        notes.add(note);
+    }
+    o->setProperty("notes", notes);
+    return keep;
+}
+
+void clip_from_json(const juce::var& o, engine::SetClip& c)
+{
+    if (!o.isObject()) {
+        return;
+    }
+    engine::ClipContents& k = c.contents;
+    c.id = id_or_zero(o, "id");
+    if (o["name"].isString()) {
+        k.name = o["name"].toString().toStdString();
+    }
+    k.bars = whole_in(o["bars"], 1, engine::ClipContents::max_bars, k.bars);
+    k.step = step_or(o, "step", k.step);
+    k.quantize = quantize_or(o, "quantize", k.quantize);
+    c.linked = bool_or(o, "linked", c.linked);
+    if (const auto* rows = o["rows"].getArray()) {
+        for (const auto& r : *rows) {
+            if (is_number(r)) {
+                k.rows.push_back(static_cast<std::uint8_t>(whole_in(r, 0, 255, 255))); // over 127: dropped
+            }
+        }
+    }
+    // A note: [pitch, start, length, velocity, accent]; a broken one is skipped.
+    if (const auto* notes = o["notes"].getArray()) {
+        constexpr std::int64_t tick_max = engine::ClipContents::max_bars * engine::ticks_per_bar;
+        for (const auto& v : *notes) {
+            const auto* n = v.getArray();
+            if (n == nullptr || n->size() < 4 || !is_number((*n)[0]) || !is_number((*n)[1]) || !is_number((*n)[2])) {
+                continue;
+            }
+            engine::ClipNote note;
+            note.pitch = static_cast<std::uint8_t>(whole_in((*n)[0], 0, 255, 255));
+            note.start = whole_in((*n)[1], 0, tick_max, 0);
+            note.length = whole_in((*n)[2], 1, tick_max, 1);
+            note.velocity = static_cast<std::uint8_t>(whole_in((*n)[3], 1, 127, note.velocity));
+            if (n->size() > 4) {
+                const juce::var& a = (*n)[4];
+                note.accent = a.isBool() ? static_cast<bool>(a) : (is_number(a) && static_cast<double>(a) != 0.0);
+            }
+            k.notes.push_back(note);
+        }
+    }
+}
+
+juce::var scene_to_json(const engine::SetScene& s)
+{
+    auto* o = object();
+    const juce::var keep(o);
+    const engine::SceneContents& k = s.contents;
+    o->setProperty("id", static_cast<juce::int64>(s.id));
+    o->setProperty("name", juce::String::fromUTF8(k.name.c_str()));
+    juce::Array<juce::var> slots;
+    for (const engine::ClipId clip : k.slots) {
+        slots.add(static_cast<juce::int64>(clip));
+    }
+    o->setProperty("slots", slots);
+    o->setProperty("bars", static_cast<int>(k.bars));
+    o->setProperty("then", enum_name(k.then, scene_thens));
+    o->setProperty("go_to", static_cast<juce::int64>(k.go_to));
+    o->setProperty("repeat", static_cast<int>(k.repeat));
+    o->setProperty("quantize", quantize_name(k.quantize));
+    return keep;
+}
+
+void scene_from_json(const juce::var& o, engine::SetScene& s)
+{
+    if (!o.isObject()) {
+        return;
+    }
+    engine::SceneContents& k = s.contents;
+    s.id = id_or_zero(o, "id");
+    if (o["name"].isString()) {
+        k.name = o["name"].toString().toStdString();
+    }
+    if (const auto* slots = o["slots"].getArray()) {
+        const auto n = std::min<std::size_t>(static_cast<std::size_t>(slots->size()), engine::set_tracks_max);
+        for (std::size_t i = 0; i < n; ++i) {
+            k.slots.push_back(id_value((*slots)[static_cast<int>(i)])); // not a clip id: empty
+        }
+    }
+    k.bars = whole_in(o["bars"], 0, engine::SceneContents::max_bars, k.bars);
+    k.then = enum_or(o, "then", scene_thens, k.then);
+    k.go_to = id_or_zero(o, "go_to");
+    k.repeat = whole_in(o["repeat"], 1, engine::SceneContents::max_repeat, k.repeat);
+    k.quantize = quantize_or(o, "quantize", k.quantize);
+}
+
+template <typename T, typename F>
+juce::var list_to_json(const std::vector<T>& items, F to_json)
+{
+    juce::Array<juce::var> list;
+    for (const auto& item : items) {
+        list.add(to_json(item));
+    }
+    return list;
+}
+
+template <typename T, typename F>
+void list_from_json(const juce::var& v, std::vector<T>& items, std::size_t max, F from_json)
+{
+    const auto* list = v.getArray();
+    if (list == nullptr) {
+        return;
+    }
+    const auto n = std::min<std::size_t>(static_cast<std::size_t>(list->size()), max);
+    items.assign(n, T{});
+    for (std::size_t i = 0; i < n; ++i) {
+        from_json((*list)[static_cast<int>(i)], items[i]);
+    }
+}
+
 // ---- set.json's text -------------------------------------------------------------
 //
 // Written here rather than with juce::JSON::toString so that every double
@@ -915,6 +1143,13 @@ std::string number_text(double d)
     return std::string(buffer, sci.ptr);
 }
 
+bool is_flat(const juce::Array<juce::var>& list)
+{
+    return !list.isEmpty() && std::all_of(list.begin(), list.end(), [](const juce::var& x) {
+        return x.isVoid() || x.isUndefined() || x.isBool() || is_number(x);
+    });
+}
+
 void write_json(std::string& out, const juce::var& v, int depth)
 {
     const auto newline = [&](int d) {
@@ -931,7 +1166,15 @@ void write_json(std::string& out, const juce::var& v, int depth)
         out += number_text(static_cast<double>(v));
     } else if (v.isString()) {
         out += juce::JSON::toString(v).toStdString(); // quoted and escaped
-    } else if (const auto* list = v.getArray()) {
+    } else if (const auto* list = v.getArray(); list != nullptr && is_flat(*list)) {
+        // Numbers, bools and nulls only (a note, slots, parameters): one line.
+        out += '[';
+        for (int i = 0; i < list->size(); ++i) {
+            out += i == 0 ? "" : ", ";
+            write_json(out, (*list)[i], depth + 1);
+        }
+        out += ']';
+    } else if (list != nullptr) {
         out += '[';
         for (int i = 0; i < list->size(); ++i) {
             out += i == 0 ? "" : ",";
@@ -973,6 +1216,8 @@ std::string json_text(const engine::SetState& state, const std::vector<NamedSamp
     root->setProperty("channels", channels_to_json(state.channels));
     root->setProperty("returns", returns_to_json(state.returns));
     root->setProperty("master", master_to_json(state.master));
+    root->setProperty("clips", list_to_json(state.clips, clip_to_json));
+    root->setProperty("scenes", list_to_json(state.scenes, scene_to_json));
     std::string out;
     write_json(out, keep, 0);
     out += '\n';
@@ -1007,6 +1252,8 @@ SetReadResult parse_json(std::string_view json, std::vector<SampleRef>* refs, ju
         channels_from_json(root["channels"], state.channels);
         returns_from_json(section(root, "returns"), state.returns);
         master_from_json(section(root, "master"), state.master);
+        list_from_json(root["clips"], state.clips, engine::set_clips_max * 2, clip_from_json);
+        list_from_json(root["scenes"], state.scenes, engine::set_scenes_max * 2, scene_from_json);
         if (samples != nullptr) {
             *samples = root["samples"];
         }

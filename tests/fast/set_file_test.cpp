@@ -769,3 +769,206 @@ TEST_CASE("an effect of a type set.json doesn't know is skipped, the rest of the
     CHECK(bare.state->master.level_db == 0.0f);
     CHECK(bare.state->master.limit_true_peak);
 }
+
+// ---- clips and scenes (issue #138) --------------------------------------------
+
+namespace {
+
+using pun::engine::ClipNote;
+using pun::engine::LaunchQuantize;
+using pun::engine::SceneThen;
+using pun::engine::StepLength;
+
+// Clips and scenes with every field away from its default (and in range).
+SetState rich_clips()
+{
+    SetState s;
+    s.transport.launch_quantize = LaunchQuantize::immediate;
+    const StepLength steps[] = {StepLength::eighth,        StepLength::thirty_second, StepLength::eighth_triplet,
+                                StepLength::sixteenth_triplet, StepLength::thirty_second_triplet, StepLength::quarter,
+                                StepLength::half,          StepLength::bar,           StepLength::sixteenth};
+    const LaunchQuantize quantizes[] = {LaunchQuantize::project, LaunchQuantize::bar, LaunchQuantize::beat,
+                                        LaunchQuantize::immediate};
+    for (std::uint32_t i = 0; i < 9; ++i) {
+        pun::engine::SetClip c;
+        c.id = 3 + i * 7; // gaps
+        c.contents.name = i == 4 ? "BASS \xc3\xa9t\xc3\xa9 \"2\"" : "CLIP_" + std::to_string(c.id);
+        c.contents.bars = 1 + i * 7;
+        c.contents.step = steps[i];
+        c.contents.quantize = quantizes[i % 4];
+        c.contents.rows = {static_cast<std::uint8_t>(100 - i), static_cast<std::uint8_t>(20 + i)};
+        for (std::uint32_t n = 0; n < 5 + i; ++n) {
+            c.contents.notes.push_back(ClipNote{static_cast<std::uint8_t>(36 + n * 7 % 90), n * 333 + i, 1 + n * 41,
+                                                static_cast<std::uint8_t>(1 + n * 10), n % 2 == 1});
+        }
+        c.linked = i % 3 == 0;
+        s.clips.push_back(c);
+    }
+    for (std::uint32_t i = 0; i < 4; ++i) {
+        pun::engine::SetScene sc;
+        sc.id = 10 - i * 3; // 10, 7, 4, 1: not in id order
+        sc.contents.name = "SCENE " + std::to_string(i);
+        sc.contents.slots = {s.clips[i].id, 0, s.clips[8 - i].id, 0, s.clips[2].id};
+        sc.contents.bars = i * 50;
+        sc.contents.then = static_cast<SceneThen>(i);
+        sc.contents.go_to = i == 2 ? 10u : 0u;
+        sc.contents.repeat = 1 + i * 30;
+        sc.contents.quantize = quantizes[3 - i];
+        s.scenes.push_back(sc);
+    }
+    return s;
+}
+
+} // namespace
+
+TEST_CASE("every clip and scene field round-trips through a .punset file", "[sets][file]")
+{
+    TempDir t;
+    const fs::path path = t.dir / "clips.punset";
+    SetState s = rich_clips();
+    const SetState unclamped = s;
+    pun::engine::clamp_set_state(s);
+    REQUIRE(s == unclamped); // in range as it is
+
+    const auto from_text = SetFile::from_json(SetFile::to_json(s));
+    REQUIRE(from_text.state.has_value());
+    CHECK(*from_text.state == s);
+
+    REQUIRE(SetFile::write(path, s).ok);
+    const auto read = SetFile::read(path);
+    REQUIRE(read.state.has_value());
+    const SetState& r = *read.state;
+    REQUIRE(r.clips.size() == s.clips.size());
+    for (std::size_t i = 0; i < s.clips.size(); ++i) {
+        CHECK(r.clips[i].contents.notes == s.clips[i].contents.notes);
+        CHECK(r.clips[i] == s.clips[i]);
+    }
+    REQUIRE(r.scenes.size() == s.scenes.size());
+    for (std::size_t i = 0; i < s.scenes.size(); ++i) {
+        CHECK(r.scenes[i] == s.scenes[i]);
+    }
+    CHECK(r.transport.launch_quantize == LaunchQuantize::immediate);
+    CHECK(r == s);
+
+    // Steps and quantizes by name; ids as numbers; a note as one line.
+    const std::string text = entry_text(path, "set.json");
+    const juce::var json = juce::JSON::parse(juce::String::fromUTF8(text.c_str()));
+    CHECK(json["clips"][0]["step"].toString() == "1/8");
+    CHECK(json["clips"][2]["step"].toString() == "1/8T");
+    CHECK(json["clips"][7]["step"].toString() == "1 BAR");
+    CHECK(json["clips"][3]["quantize"].toString() == "now");
+    CHECK(static_cast<int>(json["clips"][1]["id"]) == 10);
+    CHECK(json["scenes"][1]["then"].toString() == "next");
+    CHECK(static_cast<int>(json["scenes"][2]["go_to"]) == 10);
+    CHECK(json["transport"]["launch_quantize"].toString() == "now");
+    CHECK(text.find("[36, 0, 1, 1, false]") != std::string::npos);
+}
+
+TEST_CASE("reading clips and scenes skips what is broken and keeps the rest", "[sets][file]")
+{
+    const auto r = SetFile::from_json(R"({ "format": 1,
+        "clips": [ { "id": 2, "bars": 99, "step": "1/7", "quantize": "soon", "linked": "yes",
+                     "notes": [ [60, 0, 240, 100, true], "x", [61], [62, 480, 0, 300, 1], [999, 0, 10, 50] ],
+                     "rows": [ 64, 300, "a" ], "colour": "red" },
+                   { "name": "NO ID" },
+                   { "id": 5.5 },
+                   { "id": 7, "name": "SEVEN" } ],
+        "scenes": [ { "id": 3, "slots": [ 2, 4, "x", 7, -1 ], "then": "jump", "go_to": 9, "repeat": 500,
+                      "bars": -4 },
+                    { "id": 9, "then": "go_to", "go_to": 3 } ] })");
+    REQUIRE(r.state.has_value());
+    const SetState& s = *r.state;
+    REQUIRE(s.clips.size() == 2);
+    const auto& c = s.clips[0];
+    CHECK(c.id == 2);
+    CHECK(c.contents.name == "CLIP_002");
+    CHECK(c.contents.bars == pun::engine::ClipContents::max_bars);
+    CHECK(c.contents.step == StepLength::sixteenth);
+    CHECK(c.contents.quantize == LaunchQuantize::project);
+    CHECK_FALSE(c.linked);
+    CHECK(c.contents.rows == std::vector<std::uint8_t>{64});
+    REQUIRE(c.contents.notes.size() == 2);
+    CHECK(c.contents.notes[0] == ClipNote{60, 0, 240, 100, true});
+    CHECK(c.contents.notes[1] == ClipNote{62, 480, 1, 127, true});
+    CHECK(s.clips[1].id == 7);
+    CHECK(s.clips[1].contents.name == "SEVEN");
+    REQUIRE(s.scenes.size() == 2);
+    CHECK(s.scenes[0].contents.slots == std::vector<pun::engine::ClipId>{2, 0, 0, 7, 0});
+    CHECK(s.scenes[0].contents.then == SceneThen::loop);
+    CHECK(s.scenes[0].contents.go_to == 9);
+    CHECK(s.scenes[0].contents.repeat == pun::engine::SceneContents::max_repeat);
+    CHECK(s.scenes[0].contents.bars == pun::engine::SceneContents::auto_bars);
+    CHECK(s.scenes[1].contents.go_to == 3);
+    CHECK(s.scenes[1].contents.name == "SCENE_009");
+}
+
+TEST_CASE("a set's clips and scenes saved and opened play as the original's do", "[sets][file]")
+{
+    using pun::engine::ClipContents;
+    using pun::engine::Command;
+    using pun::engine::Engine;
+    using pun::engine::SceneContents;
+    TempDir t;
+    const fs::path path = t.dir / "song.punset";
+
+    const auto prepare = [](Engine& engine) {
+        engine.prepare(48000.0, 64);
+        auto snapshot = std::make_unique<pun::engine::ProjectSnapshot>();
+        snapshot->zone.sample = pun::test::sine_sample(294.0, 48000.0, 1.0, 0.4);
+        snapshot->zone.root_key = 62;
+        snapshot->zone.amp = pun::test::instant_envelope();
+        engine.publish(1, std::move(snapshot));
+        settle(engine);
+    };
+    Engine original(manual_config());
+    prepare(original);
+    ClipContents a;
+    a.bars = 2;
+    a.step = StepLength::eighth_triplet;
+    a.notes = {ClipNote{62, 0, 320, 120, false}, ClipNote{62, 1280, 640, 70, true}, ClipNote{62, 4000, 100, 100, false}};
+    const auto clip_a = original.clip_store().create(a);
+    ClipContents b;
+    b.notes = {ClipNote{62, 960, 960, 90, false}};
+    const auto clip_b = original.clip_store().create(b);
+    SceneContents first;
+    first.slots = {0, clip_a};
+    first.then = SceneThen::next;
+    SceneContents second;
+    second.slots = {0, clip_b};
+    second.then = SceneThen::go_to;
+    const auto scene_1 = original.create_scene(first);
+    const auto scene_2 = original.create_scene(second);
+    second.go_to = scene_1;
+    REQUIRE(original.edit_scene(scene_2, second));
+
+    REQUIRE(SetFile::write(path, original.capture_set()).ok);
+    const auto read = SetFile::read(path);
+    REQUIRE(read.state.has_value());
+    Engine restored(manual_config());
+    prepare(restored);
+    REQUIRE(restored.restore_set(*read.state));
+    CHECK(restored.capture_set() == original.capture_set());
+    CHECK(restored.scene_store().get(scene_2)->slot(1) == clip_b);
+
+    const auto play = [&](Engine& engine) {
+        REQUIRE(engine.launch_scene(scene_1));
+        REQUIRE(engine.push_command(Command::make_transport(pun::engine::TransportAction::start)));
+        std::vector<float> out, l(64), r(64);
+        float* outputs[] = {l.data(), r.data()};
+        for (int i = 0; i < 7500; ++i) { // 10 s: both scenes, and back
+            engine.render(outputs, 2, 64);
+            out.insert(out.end(), l.begin(), l.end());
+            out.insert(out.end(), r.begin(), r.end());
+        }
+        return out;
+    };
+    const auto x = play(original);
+    const auto y = play(restored);
+    REQUIRE(x.size() == y.size());
+    float peak = 0.0f;
+    for (const float v : x) {
+        peak = std::max(peak, std::abs(v));
+    }
+    CHECK(peak > 0.1f);
+    CHECK(std::memcmp(x.data(), y.data(), x.size() * sizeof(float)) == 0);
+}
