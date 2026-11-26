@@ -47,6 +47,7 @@ inline constexpr int row_h = label_h + control_h;
 inline constexpr int source_w = 150;
 inline constexpr int monitor_w = 96;
 inline constexpr int load_w = 120;
+inline constexpr int osc_w = 96;            // OSC, left of LOAD (issue #169)
 inline constexpr int level_min_w = 160;
 inline constexpr int reason_h = 20;         // a crossed-out KEEP's reason
 // Issue #98 (ADR 0121): REC and the three KEEP tiles share the big row.
@@ -122,6 +123,9 @@ public:
     // Refused (the track keeps its sound): the red line.
     void load_failed(std::size_t track, std::uint32_t serial, std::string error, double now_ms);
     [[nodiscard]] bool current(std::size_t track, std::uint32_t serial) const noexcept;
+    // Issue #169: OSC made A an oscillator (no analysis, no LOADED): a load
+    // still on its way is stale, the red line clears; SHAPE shows next.
+    void osc_made(std::size_t track, double now_ms);
 
     [[nodiscard]] const SoundInTrack& track(std::size_t track) const noexcept;
 
@@ -225,6 +229,7 @@ struct SoundInLayout {
     Rect monitor;
     Rect level;         // numbers and the flat bars
     Rect load;          // LOAD (RECENT SOUNDS in CONTEXT)
+    Rect osc;           // OSC, left of LOAD (issue #169)
     Rect rec;           // the big REC tile (issue #98)
     std::array<Rect, 3> keep{}; // KEEP 1 / 2 / 4 BARS, right of REC, as tall
     Rect reason;        // under the KEEP tiles: a crossed-out KEEP's reason
@@ -320,6 +325,7 @@ enum class SoundActionKind : std::uint8_t {
     recent_next, // the highlight down
     recent_load, // load the highlighted row (OPEN FILE... on that row)
     open_file,   // OPEN FILE...
+    osc,         // OSC (issue #169, ADR 0191): A becomes an oscillator at once
 };
 
 struct SoundAction {
@@ -330,7 +336,7 @@ struct SoundAction {
 
 // "sound_rec", "sound_keep_1", "sound_keep_2", "sound_keep_4", "sound_source",
 // "sound_monitor", "sound_load", "recent_prev", "recent_next", "recent_load",
-// "recent_open_file". The STOP actions before issue #98 still parse:
+// "recent_open_file", "sound_osc" (issue #169). The STOP actions before issue #98 still parse:
 // "sound_stop" as KEEP 4 (STOP's default length), "sound_take_1/2/4" as
 // KEEP 1 / 2 / 4 (the length is the tile now); "sound_take_8" is gone.
 [[nodiscard]] std::string sound_action_name(const SoundAction& action);

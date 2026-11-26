@@ -152,7 +152,17 @@ void ShapeControls::set_target(engine::SoundSlot target)
 {
     if (target != target_) {
         target_ = target;
+        sync_sound_view();
         apply(false);
+    }
+}
+
+void ShapeControls::sync_sound_view()
+{
+    const auto view = ui::shape_sound_view(zone_, target_);
+    if (!(view == sound_view_)) {
+        sound_view_ = view;
+        resized(); // the oscillator's controls in the sample's places, or back
     }
 }
 
@@ -178,7 +188,7 @@ void ShapeControls::set_page(int page)
 
 void ShapeControls::resized()
 {
-    layout_ = ui::layout_shape_controls({0, 0, getWidth(), getHeight()}, page_wanted_, env_view_);
+    layout_ = ui::layout_shape_controls({0, 0, getWidth(), getHeight()}, page_wanted_, env_view_, sound_view_);
     for (std::size_t i = 0; i < controls_.size(); ++i) {
         auto* c = controls_[i].get();
         if (c == nullptr) {
@@ -240,10 +250,11 @@ void ShapeControls::update(const engine::SamplerZone& zone, bool has_zone, std::
         tape_left_ = std::move(tape);
         repaint(to_juce(layout_.rects[idx(ShapeCtl::tape_left)]));
     }
-    const bool b = zone.b.sample != nullptr || zone.b.source != nullptr;
+    const bool b = engine::has_sound(zone, engine::SoundSlot::b); // issue #169: an oscillator B too
     if (!b && target_ == engine::SoundSlot::b) {
         target_ = engine::SoundSlot::a; // B went: the controls edit A
     }
+    sync_sound_view();
     states_ = ui::shape_ctl_states(zone, model_.shape().keys, context(), heads);
     apply(false);
     const auto key = learn_key();
@@ -320,6 +331,7 @@ void ShapeControls::apply(bool force)
 void ShapeControls::edit(const engine::SamplerZone& zone)
 {
     zone_ = zone;
+    sync_sound_view();
     states_ = ui::shape_ctl_states(zone_, model_.shape().keys, context());
     apply(false);
     if (on_edit) {
@@ -389,6 +401,19 @@ void ShapeControls::tapped(ShapeCtl ctl)
     case ShapeCtl::load_into_b:
         if (on_load_into) {
             on_load_into(ctl == ShapeCtl::load_into_a ? engine::SoundSlot::a : engine::SoundSlot::b);
+        }
+        break;
+    // Issue #169 (ADR 0191): the sound an oscillator at once (lit: it is one).
+    case ShapeCtl::osc_into_a:
+    case ShapeCtl::osc_into_b:
+        if (has_zone_) {
+            const auto slot = ctl == ShapeCtl::osc_into_a ? engine::SoundSlot::a : engine::SoundSlot::b;
+            const auto z = ui::with_osc(zone_, slot);
+            if (slot == engine::SoundSlot::b) {
+                target_ = engine::SoundSlot::b; // the controls show the new B
+            }
+            edit(z);
+            return;
         }
         break;
     default: break;
@@ -536,8 +561,13 @@ void ShapeControls::paint(juce::Graphics& g)
         text_cache::draw(g, "Page", to_juce(layout_.page_button).withHeight(ui::shape_ctl::label_h),
                          juce::Justification::centredLeft, true, theme::green);
     }
-    // TIME's readouts: speed, duration, pitch change (0025, 0026).
-    if (const auto i = idx(ShapeCtl::time_readout); layout_.shown[i]) {
+    // TIME's readouts: speed, duration, pitch change (0025, 0026); an
+    // oscillator's in their place (issue #169): the wave, C3's pitch, the shift.
+    for (const auto c : {ShapeCtl::time_readout, ShapeCtl::osc_readout}) {
+        const auto i = idx(c);
+        if (!layout_.shown[i]) {
+            continue;
+        }
         const auto r = to_juce(layout_.rects[i]).reduced(4, 0);
         const auto& s = states_[i];
         const auto lines = juce::StringArray::fromLines(str(s.text));

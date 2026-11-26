@@ -1,6 +1,7 @@
 #include <pun/ui/tracks_row.hpp>
 
 #include <pun/ui/note_name.hpp>
+#include <pun/ui/shape_controls.hpp> // osc_wave_name (issue #169)
 #include <pun/ui/top_bar.hpp>
 
 #include <algorithm>
@@ -424,6 +425,9 @@ CellLook cell_look(const TrackView& t, const CellContext& c)
         l.state = "MUTED";
     } else if (t.key_analyzing) {
         l.state = "ANALYZING";
+    } else if (t.has_sound && t.osc_wave != engine::OscWave::none) {
+        // Issue #169: an oscillator has no root; the cell names its wave.
+        l.state = "IDLE " + std::string(osc_wave_name(t.osc_wave));
     } else if (t.has_sound) {
         // An unknown root: C3 plays the original pitch (ADR 0150).
         l.state = "IDLE " + note_name(t.root_origin == engine::RootOrigin::unknown ? 60 : t.root_note);

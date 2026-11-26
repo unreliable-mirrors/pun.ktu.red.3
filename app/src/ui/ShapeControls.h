@@ -60,6 +60,7 @@ public:
     // A / D / S / R tiles edit. This view's state, not the set's: it stays
     // across tracks and sets. `on_env_view` tells SHAPE to redraw.
     [[nodiscard]] ui::EnvView env_view() const noexcept { return env_view_; }
+    [[nodiscard]] ui::ShapeSoundView sound_view() const noexcept { return sound_view_; }
     void set_env_view(ui::EnvView env);
     std::function<void(ui::EnvView env)> on_env_view;
     [[nodiscard]] int page() const noexcept { return layout_.page; }
@@ -101,6 +102,10 @@ private:
     std::size_t track_ = 0;
     engine::SoundSlot target_ = engine::SoundSlot::a;
     ui::EnvView env_view_ = ui::EnvView::amp;
+    // Issue #169: the sound shown is a sample or an oscillator (its
+    // controls in the sample's places); a change lays the controls out again.
+    ui::ShapeSoundView sound_view_;
+    void sync_sound_view();
     ui::ShapeCtlStates states_{};
     ui::ShapeCtlStates shown_{}; // as last applied
     bool applied_ = false;

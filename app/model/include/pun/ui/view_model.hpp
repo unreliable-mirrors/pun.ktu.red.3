@@ -171,6 +171,11 @@ public:
     };
     [[nodiscard]] const ShapeZone& shape() const noexcept { return shape_; }
     bool publish_zone(std::size_t track, const engine::SamplerZone& zone);
+    // Issue #169 (ADR 0191): OSC. The track's sound in `slot` becomes an
+    // oscillator at once (SINE, OCT 0, 0 cents, phase 0; ui::with_osc), the
+    // rest of its zone kept; published as publish_zone. False for a track
+    // out of range.
+    bool make_osc(std::size_t track, engine::SoundSlot slot = engine::SoundSlot::a);
     // Issue #83: the zone last published for any track (a copy; nullopt for
     // none), e.g. to put a loaded sound into its B.
     [[nodiscard]] std::optional<engine::SamplerZone> track_zone(std::size_t track) const;
@@ -577,6 +582,12 @@ private:
     // The selected track's root for a sound without a source (issue #83).
     std::uint32_t given_root();
     ShapeZone shape_;
+    // Issue #169: sound A's oscillator wave per track, from the zone (copied
+    // only when its serial moved).
+    engine::OscWave poll_osc_wave(std::size_t track);
+    std::array<std::uint64_t, max_tracks> osc_serial_{};
+    std::array<engine::OscWave, max_tracks> osc_wave_{};
+    std::array<bool, max_tracks> osc_polled_{};
     // The selected track's MIDI FX chain (issue #84).
     std::uint32_t poll_midi_fx();
     void midi_fx_changed(std::size_t track);

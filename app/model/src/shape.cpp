@@ -325,6 +325,12 @@ ShapeSound shape_sound(const engine::SamplerZone& zone, engine::SoundSlot slot)
 {
     const engine::SamplerSound s = engine::sound_of(zone, slot);
     ShapeSound out;
+    if (s.osc.on()) {
+        // Issue #169: an oscillator (its sample fields are ignored).
+        out.present = true;
+        out.osc = s.osc;
+        return out;
+    }
     out.wave = s.source != nullptr ? s.source : s.sample;
     if (out.wave == nullptr) {
         return out;
@@ -352,6 +358,36 @@ ShapeSound shape_sound(const engine::SamplerZone& zone, engine::SoundSlot slot)
     out.loop_start = std::clamp(s.loop.start, out.start, out.end);
     out.loop_end = std::clamp(le, out.loop_start, out.end);
     out.view = whole_view(out.frames);
+    return out;
+}
+
+OscCycle osc_cycle(engine::OscWave wave, int points)
+{
+    OscCycle out;
+    if (wave == engine::OscWave::none || points <= 0) {
+        return out;
+    }
+    out.band = wave == engine::OscWave::noise;
+    out.y.resize(static_cast<std::size_t>(points) + 1);
+    std::uint32_t seed = 0x2545F491u; // NOISE: the same band every time
+    for (int i = 0; i <= points; ++i) {
+        const double p = static_cast<double>(i) / static_cast<double>(points);
+        double v = 0.0;
+        switch (wave) {
+        case engine::OscWave::sine: v = std::sin(2.0 * 3.14159265358979323846 * p); break;
+        case engine::OscWave::triangle: v = p < 0.5 ? -1.0 + 4.0 * p : 3.0 - 4.0 * p; break;
+        case engine::OscWave::saw: v = i == points ? 1.0 : 2.0 * p - 1.0; break;
+        case engine::OscWave::square: v = p < 0.5 ? 1.0 : -1.0; break;
+        case engine::OscWave::noise:
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            v = static_cast<double>(seed >> 8) / 8388608.0 - 1.0;
+            break;
+        case engine::OscWave::none: break;
+        }
+        out.y[static_cast<std::size_t>(i)] = static_cast<float>(v);
+    }
     return out;
 }
 
@@ -828,8 +864,8 @@ HandleHit hit_handle(const ShapeLayout& layout, const std::array<ShapeSound, 2>&
                      slot);
         }
     }
-    if (best.handle != Handle::none || !sounds[0].present) {
-        return best;
+    if (best.handle != Handle::none || !sounds[0].present || sounds[0].is_osc()) {
+        return best; // issue #169: an oscillator's display has no envelope handles
     }
     // The envelope, on A's wave.
     const auto& strip = layout.strips[0];
@@ -1008,6 +1044,23 @@ std::string shape_readout(const engine::SamplerZone& zone, const std::array<Shap
         }
         return out;
     }
+    if (a.is_osc()) {
+        // Issue #169: an oscillator has no S, E or loop: its wave, the
+        // shift and the phase; B's after it.
+        const auto osc_line = [](const engine::OscSettings& o) {
+            char c[16];
+            std::snprintf(c, sizeof c, "%+03d", static_cast<int>(std::lround(o.cents)));
+            std::string s = "OSC " + std::string(osc_wave_name(o.wave));
+            s += std::string("  OCT ") + (o.oct >= 0 ? "+" : "") + std::to_string(o.oct) + "  " + c + " CT  " +
+                 (o.free ? "FREE" : "PHASE 0");
+            return s;
+        };
+        std::string out = osc_line(a.osc);
+        if (sounds[1].is_osc()) {
+            out = "A " + out + "  \xc2\xb7  B " + osc_line(sounds[1].osc);
+        }
+        return out;
+    }
     std::string out = "S " + secs(a, static_cast<double>(a.start)) + "  E " + secs(a, static_cast<double>(a.end));
     if (a.shapeable) {
         out += "  " + fixed(a.readout.bars, 2) + " BARS";
@@ -1127,6 +1180,14 @@ std::optional<ShapeDemo> parse_shape_demo_state(std::string_view name)
         d.drag = Handle::decay;
         return d;
     }
+    // Issue #169: oscillators (A; A and B).
+    if (name == "osc" || name == "oscab") {
+        d.osc = true;
+        d.b = name == "oscab";
+        d.filter = true;
+        d.playheads = true;
+        return d;
+    }
     // Issue #152: the FILTER envelope chosen, the amp's ghosted.
     if (name == "fenv") {
         d.filter = true;
@@ -1236,6 +1297,18 @@ engine::SamplerZone demo_shape_zone(const ShapeDemo& demo, double rate)
         z.b.shape.seconds = 5.1;
         z.b.shape.tempo_bpm = 120.0;
         z.balance = 0.4f;
+    }
+    if (demo.osc) {
+        // Issue #169: A an oscillator (B a SQUARE one with "oscab").
+        z = with_osc(z, engine::SoundSlot::a);
+        z.osc.wave = engine::OscWave::saw;
+        z.osc.oct = 1;
+        z.osc.cents = -5.0;
+        if (demo.b) {
+            z = with_osc(z, engine::SoundSlot::b);
+            z.b.osc.wave = engine::OscWave::square;
+        }
+        z.loop.on = false;
     }
     return z;
 }

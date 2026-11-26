@@ -8,6 +8,7 @@
 // and grid, key, CPU, MAIN, scenes).
 
 #include <pun/engine/event.hpp>
+#include <pun/engine/oscillator.hpp>
 #include <pun/engine/track.hpp>
 #include <pun/ui/cpu_monitor.hpp>
 
@@ -86,6 +87,11 @@ struct TrackView {
     bool key_detected = false;
     // Polled (not an event): the track has a sound playing.
     bool has_sound = false;
+    // Issue #169 (ADR 0191): sound A's wave when it is an oscillator (none:
+    // a sample, or no sound); polled with has_sound, set at once by the view
+    // model's publishes. An oscillator has no root: the TRACKS cell names
+    // the wave.
+    engine::OscWave osc_wave = engine::OscWave::none;
     // Issue #80 (the TRACKS row): polled four times a second, and set at
     // once by the view model's own commands. MUTE (the channel's), the
     // source and its monitor switch.

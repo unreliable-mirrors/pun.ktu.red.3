@@ -1,6 +1,7 @@
 #include <pun/ui/view_model.hpp>
 
 #include <pun/engine/engine.hpp>
+#include <pun/ui/shape_controls.hpp> // with_osc (issue #169)
 
 #include <algorithm>
 
@@ -112,12 +113,16 @@ std::uint32_t ViewModel::update(double now_ms)
         sound_poll_ms_ = now_ms;
         for (std::size_t t = 0; t < count; ++t) {
             auto& track = state_.tracks[t];
-            const bool has = engine_.playing_sound(t, engine::SoundSlot::a) != nullptr;
+            // Issue #169: an oscillator A plays with no sample; its wave from
+            // the zone, copied only when the zone's serial moved.
+            const auto osc = poll_osc_wave(t);
+            const bool has = engine_.playing_sound(t, engine::SoundSlot::a) != nullptr || osc != engine::OscWave::none;
             const bool mute = engine_.track_channel(t).mute;
             const auto status = engine_.track_status(t);
             if (has != track.has_sound || mute != track.mute || !(status.source == track.source) ||
-                status.monitor != track.monitor) {
+                status.monitor != track.monitor || osc != track.osc_wave) {
                 track.has_sound = has;
+                track.osc_wave = osc;
                 track.mute = mute;
                 track.source = status.source;
                 track.monitor = status.monitor;
@@ -231,6 +236,7 @@ void ViewModel::reset_track(std::size_t track)
     // Shown at once; the polls confirm it.
     auto& view = state_.tracks[track];
     view.has_sound = false;
+    view.osc_wave = engine::OscWave::none;
     view.mute = false;
     view.monitor = false;
     view.source = engine::TrackSource::none();
@@ -420,11 +426,28 @@ bool ViewModel::publish_sound(std::size_t track, std::unique_ptr<const engine::P
     if (track >= max_tracks || track >= engine_.track_count() || snapshot == nullptr) {
         return false;
     }
-    const bool sound = snapshot->zone.sample != nullptr || snapshot->zone.source != nullptr;
+    const auto osc = snapshot->zone.osc.wave; // issue #169
+    const bool sound = snapshot->zone.sample != nullptr || snapshot->zone.source != nullptr || snapshot->zone.osc.on();
     engine_.publish(track, std::move(snapshot));
     state_.tracks[track].has_sound = sound;
+    state_.tracks[track].osc_wave = osc;
     pending_dirty_ |= dirty_tracks;
     return true;
+}
+
+engine::OscWave ViewModel::poll_osc_wave(std::size_t track)
+{
+    if (track >= max_tracks) {
+        return engine::OscWave::none;
+    }
+    const std::uint64_t serial = engine_.track_zone_serial(track);
+    if (!osc_polled_[track] || serial != osc_serial_[track]) {
+        const auto zone = engine_.track_zone(track);
+        osc_wave_[track] = zone ? zone->osc.wave : engine::OscWave::none;
+        osc_serial_[track] = serial;
+        osc_polled_[track] = true;
+    }
+    return osc_wave_[track];
 }
 
 bool ViewModel::publish_zone(std::size_t track, const engine::SamplerZone& zone)
@@ -445,9 +468,18 @@ bool ViewModel::publish_zone(std::size_t track, const engine::SamplerZone& zone)
         pending_dirty_ |= dirty_shape;
         pending_dirty_ |= given_root();
     }
-    state_.tracks[track].has_sound = zone.sample != nullptr || zone.source != nullptr;
+    state_.tracks[track].has_sound = zone.sample != nullptr || zone.source != nullptr || zone.osc.on();
+    state_.tracks[track].osc_wave = zone.osc.wave; // issue #169
     pending_dirty_ |= dirty_tracks;
     return true;
+}
+
+bool ViewModel::make_osc(std::size_t track, engine::SoundSlot slot)
+{
+    if (track >= max_tracks || track >= engine_.track_count()) {
+        return false;
+    }
+    return publish_zone(track, with_osc(engine_.track_zone(track).value_or(engine::SamplerZone{}), slot));
 }
 
 bool ViewModel::sync_audition()

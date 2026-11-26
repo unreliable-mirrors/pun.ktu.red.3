@@ -148,6 +148,7 @@ private:
         int columns = 0;
         ui::WaveView view; // what the image shows
         juce::Image image;
+        engine::OscWave osc = engine::OscWave::none; // issue #169: the cycle drawn, for an oscillator
     };
     std::array<Wave, 2> waves_{};
     double last_wave_ms_ = 0.0;

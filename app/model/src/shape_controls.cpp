@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <tuple>
 
 namespace pun::ui {
 
@@ -50,14 +51,29 @@ constexpr std::array<ShapeCtlSpec, shape_ctl_count> specs{{
     {ShapeCtl::keep_into_a_1, CtlKind::tap, CtlSection::new_a, 44, "Keep A", "keep_into_a_1"},
     {ShapeCtl::keep_into_a_2, CtlKind::tap, CtlSection::new_a, 44, "", "keep_into_a_2"},
     {ShapeCtl::keep_into_a_4, CtlKind::tap, CtlSection::new_a, 44, "", "keep_into_a_4"},
-    {ShapeCtl::load_into_a, CtlKind::tap, CtlSection::new_a, 80, "", "load_into_a"},
+    // Issue #169: LOAD A 80 -> 58 and LOAD INTO B (116) -> LOAD B (58), so
+    // OSC A and OSC B fit and 1280 keeps its two pages (A/B's row: 878 px
+    // of 878, as before).
+    {ShapeCtl::load_into_a, CtlKind::tap, CtlSection::new_a, 58, "", "load_into_a"},
     {ShapeCtl::balance, CtlKind::slider, CtlSection::ab, 126, "A/B", "balance"}, // issue #152: 140 -> 126, 1280 keeps two pages
     {ShapeCtl::b_offset, CtlKind::tile, CtlSection::ab, 72, "B Offset", "b_offset"},
     {ShapeCtl::rec_into_b, CtlKind::tap, CtlSection::ab, 80, "Rec B", "rec_into_b"},
     {ShapeCtl::keep_into_b_1, CtlKind::tap, CtlSection::ab, 44, "Keep B", "keep_into_b_1"},
     {ShapeCtl::keep_into_b_2, CtlKind::tap, CtlSection::ab, 44, "", "keep_into_b_2"},
     {ShapeCtl::keep_into_b_4, CtlKind::tap, CtlSection::ab, 44, "", "keep_into_b_4"},
-    {ShapeCtl::load_into_b, CtlKind::tap, CtlSection::ab, 116, "", "load_into_b"},
+    {ShapeCtl::load_into_b, CtlKind::tap, CtlSection::ab, 58, "", "load_into_b"},
+    // Issue #169 (ADR 0191): the oscillators.
+    {ShapeCtl::osc_into_a, CtlKind::tap, CtlSection::new_a, 52, "", "osc_into_a"},
+    {ShapeCtl::osc_into_b, CtlKind::tap, CtlSection::ab, 52, "", "osc_into_b"},
+    // In the places of time_mode, time_value (x2), time_readout, root_fine
+    // (x2) and loop_on (their widths).
+    {ShapeCtl::osc_wave, CtlKind::choice, CtlSection::time, 80, "Wave", "osc_wave"},
+    {ShapeCtl::a_oct, CtlKind::tile, CtlSection::time, 88, "Oct", "a_oct"},
+    {ShapeCtl::b_oct, CtlKind::tile, CtlSection::time, 88, "Oct", "b_oct"},
+    {ShapeCtl::osc_readout, CtlKind::display, CtlSection::time, 168, "", "osc_readout"},
+    {ShapeCtl::a_cents, CtlKind::tile, CtlSection::root, 72, "Cents", "a_cents"},
+    {ShapeCtl::b_cents, CtlKind::tile, CtlSection::root, 72, "Cents", "b_cents"},
+    {ShapeCtl::osc_free, CtlKind::on, CtlSection::play, 48, "Free", "osc_free"},
 }};
 
 constexpr std::size_t idx(ShapeCtl c) noexcept
@@ -70,14 +86,37 @@ std::size_t slot_index(SoundSlot s) noexcept
     return s == SoundSlot::b ? 1 : 0;
 }
 
+// A sound is there: a sample (or its source), or an oscillator (issue #169).
 bool has_b(const engine::SamplerZone& zone) noexcept
 {
-    return zone.b.sample != nullptr || zone.b.source != nullptr;
+    return zone.b.sample != nullptr || zone.b.source != nullptr || zone.b.osc.on();
 }
 
 bool has_a(const engine::SamplerZone& zone) noexcept
 {
-    return zone.sample != nullptr || zone.source != nullptr;
+    return zone.sample != nullptr || zone.source != nullptr || zone.osc.on();
+}
+
+const engine::OscSettings& osc_of(const engine::SamplerZone& zone, SoundSlot slot) noexcept
+{
+    return slot == SoundSlot::b ? zone.b.osc : zone.osc;
+}
+
+engine::OscSettings& osc_of(engine::SamplerZone& zone, SoundSlot slot) noexcept
+{
+    return slot == SoundSlot::b ? zone.b.osc : zone.osc;
+}
+
+// The filter envelope's tiles, in the amp's places (issue #152).
+std::optional<ShapeCtl> filter_twin(ShapeCtl ctl) noexcept
+{
+    switch (ctl) {
+    case ShapeCtl::filter_attack: return ShapeCtl::attack;
+    case ShapeCtl::filter_decay: return ShapeCtl::decay;
+    case ShapeCtl::filter_sustain: return ShapeCtl::sustain;
+    case ShapeCtl::filter_release: return ShapeCtl::release;
+    default: return std::nullopt;
+    }
 }
 
 // The sound the per-sound controls edit: B only when there is one.
@@ -114,7 +153,7 @@ bool zero_at_min(ShapeCtl c) noexcept
 // A filter tile's amp twin (the same range and curve, 0174).
 ShapeCtl amp_twin(ShapeCtl c) noexcept
 {
-    return shape_ctl_place_of(c).value_or(c);
+    return filter_twin(c).value_or(c);
 }
 
 double knob_seconds(ShapeCtl c, float value)
@@ -135,16 +174,29 @@ const ShapeCtlSpec& shape_ctl_spec(ShapeCtl ctl) noexcept
 
 std::optional<ShapeCtl> shape_ctl_place_of(ShapeCtl ctl) noexcept
 {
+    if (const auto f = filter_twin(ctl)) {
+        return f;
+    }
     switch (ctl) {
-    case ShapeCtl::filter_attack: return ShapeCtl::attack;
-    case ShapeCtl::filter_decay: return ShapeCtl::decay;
-    case ShapeCtl::filter_sustain: return ShapeCtl::sustain;
-    case ShapeCtl::filter_release: return ShapeCtl::release;
+    // Issue #169: an oscillator's controls in the sample's places.
+    case ShapeCtl::osc_wave: return ShapeCtl::time_mode;
+    case ShapeCtl::a_oct:
+    case ShapeCtl::b_oct: return ShapeCtl::time_value;
+    case ShapeCtl::osc_readout: return ShapeCtl::time_readout;
+    case ShapeCtl::a_cents:
+    case ShapeCtl::b_cents: return ShapeCtl::root_fine;
+    case ShapeCtl::osc_free: return ShapeCtl::loop_on;
     default: return std::nullopt;
     }
 }
 
-bool shape_ctl_in_view(ShapeCtl ctl, EnvView env) noexcept
+ShapeSoundView shape_sound_view(const engine::SamplerZone& zone, SoundSlot target) noexcept
+{
+    const SoundSlot t = target == SoundSlot::b && has_b(zone) ? SoundSlot::b : SoundSlot::a;
+    return {osc_of(zone, t).on(), t};
+}
+
+bool shape_ctl_in_view(ShapeCtl ctl, EnvView env, ShapeSoundView sound) noexcept
 {
     switch (ctl) {
     case ShapeCtl::attack:
@@ -156,8 +208,81 @@ bool shape_ctl_in_view(ShapeCtl ctl, EnvView env) noexcept
     case ShapeCtl::filter_sustain:
     case ShapeCtl::filter_release:
     case ShapeCtl::filter_vel: return env == EnvView::filter;
+    // Issue #169: a sample's TIME, ROOT, loop and X-Fade; an oscillator's
+    // wave, OCT, cents and FREE (OCT and cents of the sound shown).
+    case ShapeCtl::time_mode:
+    case ShapeCtl::time_value:
+    case ShapeCtl::time_readout:
+    case ShapeCtl::root_down:
+    case ShapeCtl::root_up:
+    case ShapeCtl::root_fine:
+    case ShapeCtl::set_root:
+    case ShapeCtl::loop_on:
+    case ShapeCtl::crossfade: return !sound.osc;
+    case ShapeCtl::osc_wave:
+    case ShapeCtl::osc_readout:
+    case ShapeCtl::osc_free: return sound.osc;
+    case ShapeCtl::a_oct:
+    case ShapeCtl::a_cents: return sound.osc && sound.target == SoundSlot::a;
+    case ShapeCtl::b_oct:
+    case ShapeCtl::b_cents: return sound.osc && sound.target == SoundSlot::b;
     default: return true;
     }
+}
+
+engine::SamplerZone with_osc(const engine::SamplerZone& zone, SoundSlot slot)
+{
+    engine::SamplerZone z = zone;
+    if (osc_of(z, slot).on()) {
+        return z;
+    }
+    engine::SamplerSound s; // no sample, shape, loop; root 60
+    s.osc.wave = engine::OscWave::sine;
+    engine::set_sound(z, slot, s);
+    if (slot == SoundSlot::a) {
+        z.shape_readout = engine::ShapeReadout{};
+    } else {
+        z.b.shape_readout = engine::ShapeReadout{};
+    }
+    return z;
+}
+
+std::string_view osc_wave_name(engine::OscWave wave) noexcept
+{
+    switch (wave) {
+    case engine::OscWave::sine: return "SINE";
+    case engine::OscWave::triangle: return "TRI";
+    case engine::OscWave::saw: return "SAW";
+    case engine::OscWave::square: return "SQR";
+    case engine::OscWave::noise: return "NOISE";
+    case engine::OscWave::none: break;
+    }
+    return "";
+}
+
+int osc_wave_index(engine::OscWave wave) noexcept
+{
+    for (std::size_t i = 0; i < osc_waves.size(); ++i) {
+        if (osc_waves[i] == wave) {
+            return static_cast<int>(i);
+        }
+    }
+    return 0;
+}
+
+std::array<std::string, 3> osc_readouts(const engine::OscSettings& osc)
+{
+    if (!osc.on()) {
+        return {};
+    }
+    const double semis = engine::osc_semitones(osc);
+    const double hz = engine::osc_reference_hz * std::pow(2.0, (60.0 + semis - engine::osc_reference_note) / 12.0);
+    std::string first(osc_wave_name(osc.wave));
+    first += osc.free ? "  FREE" : "  PHASE 0";
+    if (osc.wave == engine::OscWave::noise) {
+        return {first, "NO PITCH", fmt("SHIFT %+.2f ST", semis)};
+    }
+    return {first, fmt("C3 = %.2f HZ", hz), fmt("SHIFT %+.2f ST", semis)};
 }
 
 std::vector<std::string> shape_ctl_choices(ShapeCtl ctl)
@@ -169,6 +294,13 @@ std::vector<std::string> shape_ctl_choices(ShapeCtl ctl)
     case ShapeCtl::tape_mode: return {"RESTART", "RESUME"};
     case ShapeCtl::filter_type: return {"OFF", "LP", "HP", "BP"};
     case ShapeCtl::envelope: return {"AMP", "FILTER"};
+    case ShapeCtl::osc_wave: {
+        std::vector<std::string> out;
+        for (const auto w : osc_waves) {
+            out.emplace_back(osc_wave_name(w));
+        }
+        return out;
+    }
     default: return {};
     }
 }
@@ -193,7 +325,7 @@ ValueSpec shape_ctl_value_spec(ShapeCtl ctl, engine::TimeMode mode)
     if (ctl == ShapeCtl::filter_sustain) {
         return {0.0f, 1.0f, FilterSettings::default_envelope.sustain_level, 2, Curve::linear, ""};
     }
-    if (shape_ctl_place_of(ctl)) {
+    if (filter_twin(ctl)) {
         auto spec = shape_ctl_value_spec(amp_twin(ctl), mode);
         const auto& d = FilterSettings::default_envelope;
         spec.def = static_cast<float>(ctl == ShapeCtl::filter_attack  ? d.attack_seconds
@@ -203,6 +335,15 @@ ValueSpec shape_ctl_value_spec(ShapeCtl ctl, engine::TimeMode mode)
     }
     switch (ctl) {
     case ShapeCtl::filter_vel: return {0.0f, 100.0f, 0.0f, 0, Curve::linear, "%"};
+    // Issue #169: an oscillator's OCT and fine tune (ADR 0191).
+    case ShapeCtl::a_oct:
+    case ShapeCtl::b_oct:
+        return {static_cast<float>(engine::OscSettings::min_oct), static_cast<float>(engine::OscSettings::max_oct),
+                0.0f, 0, Curve::linear, "", true};
+    case ShapeCtl::a_cents:
+    case ShapeCtl::b_cents:
+        return {-static_cast<float>(engine::OscSettings::max_cents), static_cast<float>(engine::OscSettings::max_cents),
+                0.0f, 0, Curve::linear, " CT", true};
     case ShapeCtl::time_value:
         switch (mode) {
         case engine::TimeMode::speed:
@@ -281,11 +422,18 @@ std::string shape_root_text(const engine::SamplerZone& zone, const ShapeKeys& ke
         sound = SoundSlot::a;
     }
     const engine::SamplerSound s = engine::sound_of(zone, sound);
+    std::string out = b ? (sound == SoundSlot::b ? "B " : "A ") : "";
+    if (s.osc.on()) {
+        // Issue #169: an oscillator has no root; its wave and shift.
+        char c[16];
+        std::snprintf(c, sizeof c, "%+03d", static_cast<int>(std::lround(s.osc.cents)));
+        return out + "OSC " + std::string(osc_wave_name(s.osc.wave)) + "  OCT " + (s.osc.oct >= 0 ? "+" : "") +
+               std::to_string(s.osc.oct) + "  " + c + " CT";
+    }
     if (s.sample == nullptr && s.source == nullptr) {
         return {};
     }
     const auto& k = keys[slot_index(sound)];
-    std::string out = b ? (sound == SoundSlot::b ? "B " : "A ") : "";
     if (k.keyed && k.origin == engine::RootOrigin::unknown) {
         return out + "ROOT UNKNOWN: C3 = ORIGINAL PITCH"; // ADR 0150
     }
@@ -436,7 +584,7 @@ ShapeCtlStates shape_ctl_states(const engine::SamplerZone& zone, const ShapeKeys
          "LOAD A"},
         {SoundSlot::b, ShapeCtl::rec_into_b,
          {ShapeCtl::keep_into_b_1, ShapeCtl::keep_into_b_2, ShapeCtl::keep_into_b_4}, ShapeCtl::load_into_b,
-         "LOAD INTO B"},
+         "LOAD B"}, // issue #169: was LOAD INTO B (116 px)
     }};
     constexpr std::array<std::uint32_t, 3> keep_bars{1, 2, 4};
     for (const auto& tk : takes) {
@@ -461,6 +609,41 @@ ShapeCtlStates shape_ctl_states(const engine::SamplerZone& zone, const ShapeKeys
             }
             set(tk.load).reason = "NO SOUND";
         }
+    }
+
+    // Oscillators (issue #169, ADR 0191). OSC A / OSC B lit while the sound
+    // is one (a tap on a lit one changes nothing); B needs an A, as its REC.
+    set(ShapeCtl::osc_into_a).text = "OSC A";
+    set(ShapeCtl::osc_into_a).active = zone.osc.on();
+    set(ShapeCtl::osc_into_b).text = "OSC B";
+    set(ShapeCtl::osc_into_b).active = zone.b.osc.on();
+    if (!has_a(zone)) {
+        set(ShapeCtl::osc_into_b).reason = "NO SOUND";
+    }
+    const auto& osc = osc_of(zone, target);
+    set(ShapeCtl::osc_wave).index = osc_wave_index(osc.wave);
+    set(ShapeCtl::osc_free).on = osc.free;
+    if (!osc.on()) {
+        set(ShapeCtl::osc_wave).reason = "NOT OSC";
+        set(ShapeCtl::osc_free).reason = "NOT OSC";
+    }
+    {
+        const auto lines = osc_readouts(osc);
+        set(ShapeCtl::osc_readout).text = lines[0] + "\n" + lines[1] + "\n" + lines[2];
+    }
+    for (const auto [slot, oct, cents] : {std::tuple{SoundSlot::a, ShapeCtl::a_oct, ShapeCtl::a_cents},
+                                          std::tuple{SoundSlot::b, ShapeCtl::b_oct, ShapeCtl::b_cents}}) {
+        const auto& o = osc_of(zone, slot);
+        set(oct).value = static_cast<float>(o.oct);
+        set(cents).value = static_cast<float>(o.cents);
+        const char* why = o.on() ? "" : (slot == SoundSlot::b && !b ? "NO B" : "NOT OSC");
+        set(oct).reason = why;
+        set(cents).reason = why;
+    }
+    // The direction does nothing when every sound is an oscillator.
+    if (zone.osc.on() && (!b || zone.b.osc.on())) {
+        set(ShapeCtl::direction).reason = "OSC";
+        set(ShapeCtl::direction).struck.clear();
     }
     return st;
 }
@@ -528,6 +711,26 @@ engine::SamplerZone set_shape_value(const engine::SamplerZone& zone, ShapeCtl ct
         z.b_offset_semitones = std::clamp(static_cast<int>(std::lround(value)), -engine::SamplerZone::max_b_offset,
                                           engine::SamplerZone::max_b_offset);
         return z;
+    // Issue #169: OCT in whole octaves, the cents; each of its own sound,
+    // only while that sound is an oscillator.
+    case ShapeCtl::a_oct:
+    case ShapeCtl::b_oct: {
+        auto& o = osc_of(z, ctl == ShapeCtl::b_oct ? SoundSlot::b : SoundSlot::a);
+        if (o.on() && std::isfinite(value)) {
+            o.oct = std::clamp(static_cast<int>(std::lround(value)), engine::OscSettings::min_oct,
+                               engine::OscSettings::max_oct);
+        }
+        return z;
+    }
+    case ShapeCtl::a_cents:
+    case ShapeCtl::b_cents: {
+        auto& o = osc_of(z, ctl == ShapeCtl::b_cents ? SoundSlot::b : SoundSlot::a);
+        if (o.on() && std::isfinite(value)) {
+            o.cents = std::clamp(static_cast<double>(value), -engine::OscSettings::max_cents,
+                                 engine::OscSettings::max_cents);
+        }
+        return z;
+    }
     default: return z;
     }
 }
@@ -567,6 +770,13 @@ engine::SamplerZone set_shape_choice(const engine::SamplerZone& zone, ShapeCtl c
     case ShapeCtl::direction: z.direction = static_cast<engine::PlayDirection>(index); return z;
     case ShapeCtl::tape_mode: z.tape.mode = static_cast<engine::TapeMode>(index); return z;
     case ShapeCtl::filter_type: z.filter.type = static_cast<engine::FilterType>(index); return z;
+    case ShapeCtl::osc_wave: { // issue #169: the sound the controls edit
+        auto& o = osc_of(z, target_of(zone, context));
+        if (o.on()) {
+            o.wave = osc_waves[static_cast<std::size_t>(index)];
+        }
+        return z;
+    }
     default: return z;
     }
 }
@@ -593,6 +803,13 @@ engine::SamplerZone set_shape_on(const engine::SamplerZone& zone, ShapeCtl ctl, 
         return z;
     }
     case ShapeCtl::tape_on: z.tape.on = on; return z;
+    case ShapeCtl::osc_free: { // issue #169
+        auto& o = osc_of(z, target_of(zone, context));
+        if (o.on()) {
+            o.free = on;
+        }
+        return z;
+    }
     default: return z;
     }
 }
@@ -651,7 +868,7 @@ int shape_control_rows(int width) noexcept
     return rows;
 }
 
-ShapeControlsLayout layout_shape_controls(const Rect& area, int page, EnvView env)
+ShapeControlsLayout layout_shape_controls(const Rect& area, int page, EnvView env, ShapeSoundView sound)
 {
     using namespace shape_ctl;
     ShapeControlsLayout l;
@@ -693,7 +910,8 @@ ShapeControlsLayout layout_shape_controls(const Rect& area, int page, EnvView en
         l.rects[idx(spec.id)] = {area.x + x, area.y + top + row * (row_h + row_gap), spec.width, row_h};
         l.shown[idx(spec.id)] = true;
     }
-    // Issue #152: the filter's tiles in the amp's places; each view shows its own.
+    // Issue #152: the filter's tiles in the amp's places; each view shows its
+    // own. Issue #169: an oscillator's controls in the sample's.
     for (const auto& spec : specs) {
         if (const auto twin = shape_ctl_place_of(spec.id)) {
             l.rects[idx(spec.id)] = l.rects[idx(*twin)];
@@ -701,7 +919,7 @@ ShapeControlsLayout layout_shape_controls(const Rect& area, int page, EnvView en
         }
     }
     for (const auto& spec : specs) {
-        if (!shape_ctl_in_view(spec.id, env)) {
+        if (!shape_ctl_in_view(spec.id, env, sound)) {
             l.shown[idx(spec.id)] = false;
         }
     }

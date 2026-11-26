@@ -2,6 +2,7 @@
 
 #include <pun/engine/take.hpp>
 #include <pun/ui/note_name.hpp>
+#include <pun/ui/shape_controls.hpp> // osc_wave_name (issue #169)
 #include <pun/ui/tracks_row.hpp>
 
 #include <algorithm>
@@ -149,6 +150,19 @@ bool SoundIn::current(std::size_t track, std::uint32_t serial) const noexcept
     return track < max_tracks && tracks_[track].serial == serial;
 }
 
+void SoundIn::osc_made(std::size_t track, double now_ms)
+{
+    if (track >= max_tracks) {
+        return;
+    }
+    SoundInTrack& t = tracks_[track];
+    ++t.serial;
+    t.error.clear();
+    if (holds_sound_in(t.phase) || t.phase == SoundInPhase::nothing_to_keep || t.phase == SoundInPhase::take_lost) {
+        enter(t, SoundInPhase::listening, now_ms);
+    }
+}
+
 void SoundIn::load_done(std::size_t track, std::uint32_t serial, LoadInfo info, const ViewState& state, double now_ms)
 {
     if (!current(track, serial)) {
@@ -206,6 +220,9 @@ std::string shape_nothing_to_keep_text(const TrackView& track)
 
 std::string root_text(const TrackView& t)
 {
+    if (t.has_sound && t.osc_wave != engine::OscWave::none) {
+        return "OSC " + std::string(osc_wave_name(t.osc_wave)) + ": NO ROOT"; // issue #169
+    }
     if (t.root_origin == engine::RootOrigin::unknown) {
         return "ROOT UNKNOWN: C3 = ORIGINAL PITCH"; // ADR 0150
     }
@@ -421,8 +438,8 @@ SoundInLayout layout_sound_in(int width, int height) noexcept
     l.header = {pad, y, w, 22};
     y += 22 + 4;
 
-    // The control row: source, monitor, level, LOAD.
-    const int fixed_w = source_w + monitor_w + load_w + 3 * gap;
+    // The control row: source, monitor, level, OSC (issue #169), LOAD.
+    const int fixed_w = source_w + monitor_w + osc_w + load_w + 4 * gap;
     int x = pad;
     l.source = {x, y, source_w, row_h};
     x += source_w + gap;
@@ -430,6 +447,7 @@ SoundInLayout layout_sound_in(int width, int height) noexcept
     x += monitor_w + gap;
     l.level = {x, y, std::max(0, w - fixed_w), row_h};
     l.load = {pad + w - load_w, y, load_w, row_h};
+    l.osc = {l.load.x - gap - osc_w, y, osc_w, row_h};
     y += row_h + 8;
 
     // The big row (issue #98): REC, then KEEP 1 / 2 / 4 BARS on the right,
@@ -603,6 +621,7 @@ std::string sound_action_name(const SoundAction& a)
     case SoundActionKind::recent_next: return "recent_next";
     case SoundActionKind::recent_load: return "recent_load";
     case SoundActionKind::open_file: return "recent_open_file";
+    case SoundActionKind::osc: return "sound_osc";
     }
     return {};
 }
@@ -617,7 +636,7 @@ std::optional<SoundAction> parse_sound_action(std::string_view name)
     static constexpr Fixed fixed_names[] = {
         {"sound_rec", K::rec},            {"sound_source", K::source},     {"sound_monitor", K::monitor},
         {"sound_load", K::load},          {"recent_prev", K::recent_prev}, {"recent_next", K::recent_next},
-        {"recent_load", K::recent_load},  {"recent_open_file", K::open_file},
+        {"recent_load", K::recent_load},  {"recent_open_file", K::open_file}, {"sound_osc", K::osc},
     };
     for (const auto& f : fixed_names) {
         if (name == f.name) {

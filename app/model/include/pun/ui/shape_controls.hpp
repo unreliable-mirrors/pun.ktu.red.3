@@ -93,6 +93,23 @@ enum class ShapeCtl : std::uint8_t {
     keep_into_b_2,
     keep_into_b_4,
     load_into_b,  // tap
+    // Issue #169 (ADR 0191): oscillator sounds. OSC A beside LOAD A, OSC B
+    // beside LOAD B: the sound becomes an oscillator (SINE, OCT 0, 0 cents).
+    osc_into_a,
+    osc_into_b,
+    // For an oscillator, in the places of the sample's controls (the layout
+    // doesn't jump): the wave in TIME's mode, OCT in its value, the readout
+    // in its readouts, the cents in ROOT's Fine, FREE in the loop's square.
+    // OCT and cents per sound (their learn names and modulation targets
+    // name the sound: shape_a_oct, shape_b_cents); the wave and FREE edit
+    // the sound the controls edit.
+    osc_wave,     // choice SINE / TRI / SAW / SQR / NOISE
+    a_oct,        // tile: -3..+3
+    b_oct,
+    osc_readout,  // display: the wave, C3's pitch, the shift
+    a_cents,      // tile: -100..+100
+    b_cents,
+    osc_free,     // on square: the phase runs on between notes
     count
 };
 inline constexpr std::size_t shape_ctl_count = static_cast<std::size_t>(ShapeCtl::count);
@@ -138,13 +155,43 @@ struct ShapeCtlContext {
     EnvView env = EnvView::amp;
 };
 
+// Issue #169: what the sound the controls edit is, for the layout: a
+// sample (the sample's controls) or an oscillator (the wave, OCT, cents and
+// FREE in their places), and which sound (OCT and cents are per sound).
+struct ShapeSoundView {
+    bool osc = false;
+    engine::SoundSlot target = engine::SoundSlot::a;
+    friend bool operator==(const ShapeSoundView&, const ShapeSoundView&) = default;
+};
+// The view of `zone` with the controls on `target` (B only when it has one).
+[[nodiscard]] ShapeSoundView shape_sound_view(const engine::SamplerZone& zone, engine::SoundSlot target) noexcept;
+
 // Issue #152: whether a control belongs to the envelope view `env` (the
 // amp's A / D / S / R only in AMP; the filter's and VEL only in FILTER;
-// every other control in both).
-[[nodiscard]] bool shape_ctl_in_view(ShapeCtl ctl, EnvView env) noexcept;
-// The amp tile a filter tile takes the place of (filter_attack: attack);
-// none for the others.
+// every other control in both). Issue #169: and to the sound's view (the
+// sample's TIME, ROOT, loop and X-Fade only for a sample; the wave, OCT,
+// cents and FREE only for an oscillator, OCT and cents of its own sound).
+[[nodiscard]] bool shape_ctl_in_view(ShapeCtl ctl, EnvView env, ShapeSoundView sound = {}) noexcept;
+// The amp tile a filter tile takes the place of (filter_attack: attack),
+// the sample control an oscillator's takes the place of (a_oct:
+// time_value); none for the others.
 [[nodiscard]] std::optional<ShapeCtl> shape_ctl_place_of(ShapeCtl ctl) noexcept;
+
+// Issue #169 (ADR 0191): the zone with `slot` an oscillator (SINE, OCT 0,
+// 0 cents, phase 0): its sample, shape, loop and root cleared; the rest of
+// the zone stays. A sound already an oscillator stays as it is.
+[[nodiscard]] engine::SamplerZone with_osc(const engine::SamplerZone& zone, engine::SoundSlot slot);
+// The waves the picker offers, in its order, and their names.
+inline constexpr std::array<engine::OscWave, 5> osc_waves{engine::OscWave::sine, engine::OscWave::triangle,
+                                                          engine::OscWave::saw, engine::OscWave::square,
+                                                          engine::OscWave::noise};
+// "SINE", "TRI", "SAW", "SQR", "NOISE"; "" for none.
+[[nodiscard]] std::string_view osc_wave_name(engine::OscWave wave) noexcept;
+// The picker's index of a wave (0 for none).
+[[nodiscard]] int osc_wave_index(engine::OscWave wave) noexcept;
+// The oscillator readout's lines: "SAW  PHASE 0" (or "FREE"), "C3 = 523.25 HZ",
+// "SHIFT +12.00 ST"; empty for a sample.
+[[nodiscard]] std::array<std::string, 3> osc_readouts(const engine::OscSettings& osc);
 
 // What one control shows.
 struct ShapeCtlState {
@@ -200,7 +247,8 @@ struct TapeLeft {
 // SHAPE's header root, of the sound the controls edit: "ROOT A3 +06 CT
 // (DETECTED)" from the engine's key; a sound without a source (the engine's
 // own test tone) shows the zone's root, "ROOT A3 +00 CT (GIVEN)". With B,
-// prefixed "A " or "B ". Empty with no sound.
+// prefixed "A " or "B ". Empty with no sound. An oscillator (issue #169)
+// has no root: "OSC SAW  OCT +1  -05 CT".
 [[nodiscard]] std::string shape_root_text(const engine::SamplerZone& zone, const ShapeKeys& keys,
                                           engine::SoundSlot sound);
 
@@ -236,7 +284,10 @@ struct ShapeControlsLayout {
 // The controls in `area` (ShapeLayout::controls), on `page`. `env` (issue
 // #152) picks which envelope tiles are shown; the places are the same in
 // both views, so the switch never moves another control.
-[[nodiscard]] ShapeControlsLayout layout_shape_controls(const Rect& area, int page, EnvView env = EnvView::amp);
+// Issue #169: `sound` picks the sample's or the oscillator's controls, in
+// the same places.
+[[nodiscard]] ShapeControlsLayout layout_shape_controls(const Rect& area, int page, EnvView env = EnvView::amp,
+                                                        ShapeSoundView sound = {});
 
 // ---------------------------------------------------------------------------
 // MIDI learn (0104, 0107: app actions in the mapping; issue #83 adds value

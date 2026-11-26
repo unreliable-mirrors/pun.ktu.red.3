@@ -576,7 +576,7 @@ TEST_CASE("shape controls: REC A, KEEP A 1 / 2 / 4 and LOAD A (issue #102): tile
     CHECK(at(idle, ShapeCtl::keep_into_a_4).text == "4");
     CHECK(at(idle, ShapeCtl::load_into_a).text == "LOAD A");
     CHECK(at(idle, ShapeCtl::load_into_a).reason.empty());
-    CHECK(at(idle, ShapeCtl::load_into_b).text == "LOAD INTO B");
+    CHECK(at(idle, ShapeCtl::load_into_b).text == "LOAD B"); // issue #169: was LOAD INTO B
 
     // A REC take into A: REC A lit with its seconds; REC B reads STOP (a tap
     // stops it too) unlit. A KEEP armed from A lights A's length only.
@@ -612,7 +612,8 @@ TEST_CASE("shape controls: REC A, KEEP A 1 / 2 / 4 and LOAD A (issue #102): tile
         CHECK_FALSE(pun::ui::is_shape_value_action(name));
     }
 
-    // Layout: one section, REC (80), KEEP 44 x 3, LOAD A (80), in a row.
+    // Layout: one section, REC (80), KEEP 44 x 3, LOAD A (58; 80 before
+    // OSC A came beside it, issue #169), in a row.
     // 1280 A alone keeps its two rows a page and two pages (REC A after the
     // envelope: issue #152's switch and VEL move it to page 2, with the
     // tape); 1920 shows all on one page in three rows (A's first in the
@@ -631,7 +632,7 @@ TEST_CASE("shape controls: REC A, KEEP A 1 / 2 / 4 and LOAD A (issue #102): tile
         const auto r = [&](ShapeCtl c) { return l.rects[static_cast<std::size_t>(c)]; };
         CHECK(r(ShapeCtl::rec_into_a).w == 80);
         CHECK(r(ShapeCtl::keep_into_a_1).w == 44);
-        CHECK(r(ShapeCtl::load_into_a).w == 80);
+        CHECK(r(ShapeCtl::load_into_a).w == 58);
         CHECK(r(ShapeCtl::keep_into_a_1).y == r(ShapeCtl::rec_into_a).y);
         CHECK(r(ShapeCtl::load_into_a).y == r(ShapeCtl::rec_into_a).y);
         CHECK(r(ShapeCtl::keep_into_a_1).x > r(ShapeCtl::rec_into_a).x);

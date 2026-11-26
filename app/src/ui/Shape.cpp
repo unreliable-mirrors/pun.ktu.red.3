@@ -186,6 +186,44 @@ void ShapeComponent::update_waves()
         const auto& rect = layout_.strips[i].wave;
         const int columns = std::max(1, juce::roundToInt(static_cast<float>(rect.w) * scale));
         const int rows = std::max(1, juce::roundToInt(static_cast<float>(rect.h) * scale));
+        if (s.is_osc()) {
+            // Issue #169: one cycle of the wave (NOISE: a band), drawn once
+            // into an image per wave and size.
+            if (w.osc == s.osc.wave && w.columns == columns && w.image.isValid() && w.image.getHeight() == rows) {
+                continue;
+            }
+            const double t0 = juce::Time::getMillisecondCounterHiRes();
+            const bool band = s.osc.wave == engine::OscWave::noise;
+            const auto cycle = ui::osc_cycle(s.osc.wave, band ? std::max(8, columns / 3) : std::min(columns, 512));
+            juce::Image image(juce::Image::ARGB, columns, rows, true, juce::SoftwareImageType());
+            {
+                juce::Graphics g(image);
+                const float mid = static_cast<float>(rows) * 0.5f;
+                const float amp = std::max(1.0f, mid * 0.8f);
+                const auto n = static_cast<float>(cycle.y.size() - 1);
+                juce::Path path;
+                for (std::size_t k = 0; k < cycle.y.size(); ++k) {
+                    const float x = static_cast<float>(k) / n * static_cast<float>(columns - 1);
+                    const float y = mid - cycle.y[k] * amp;
+                    if (k == 0) {
+                        path.startNewSubPath(x, y);
+                    } else {
+                        path.lineTo(x, y);
+                    }
+                }
+                g.setColour(theme::dim(theme::green));
+                g.fillRect(0.0f, mid, static_cast<float>(columns), 1.0f); // the zero line
+                g.setColour(cycle.band ? theme::green.withAlpha(0.7f) : theme::green);
+                g.strokePath(path, juce::PathStrokeType(std::max(1.5f, 2.0f * scale)));
+            }
+            last_wave_ms_ = juce::Time::getMillisecondCounterHiRes() - t0;
+            w = {};
+            w.osc = s.osc.wave;
+            w.columns = columns;
+            w.image = image;
+            repaint(to_juce(layout_.strips[i].wave));
+            continue;
+        }
         const auto view = ui::view_of(s);
         if (w.sound == s.wave.get() && w.columns == columns && w.image.isValid() && w.image.getHeight() == rows &&
             w.view == view) {
@@ -423,7 +461,7 @@ std::optional<juce::Rectangle<int>> ShapeComponent::knob_rect(std::string_view a
     }
     const auto i = a->slot == engine::SoundSlot::b ? 1u : 0u;
     const auto& s = sounds_[i];
-    if (!s.present || i >= layout_.strips.size()) {
+    if (!s.has_wave() || i >= layout_.strips.size()) {
         return std::nullopt;
     }
     double frame = 0.0;
@@ -467,7 +505,7 @@ void ShapeComponent::pointer_down(const juce::MouseEvent& e)
             }
             return;
         }
-        if (o >= 0 && sounds_[static_cast<std::size_t>(o)].present) {
+        if (o >= 0 && sounds_[static_cast<std::size_t>(o)].has_wave()) {
             overview_drag_ = o;
             const auto i = static_cast<std::size_t>(o);
             set_view(i, ui::view_around(sounds_[i].frames,
@@ -627,7 +665,7 @@ ui::WaveView ShapeComponent::view(std::size_t strip) const noexcept
 
 void ShapeComponent::set_view(std::size_t strip, const ui::WaveView& view)
 {
-    if (strip >= views_.size() || !sounds_[strip].present) {
+    if (strip >= views_.size() || !sounds_[strip].has_wave()) {
         return;
     }
     const auto v = ui::clamp_view(view, sounds_[strip].frames);
@@ -670,7 +708,7 @@ int ShapeComponent::strip_at(int y) const noexcept
 void ShapeComponent::mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel)
 {
     const int i = strip_at(e.y);
-    if (i < 0 || !sounds_[static_cast<std::size_t>(i)].present) {
+    if (i < 0 || !sounds_[static_cast<std::size_t>(i)].has_wave()) {
         Component::mouseWheelMove(e, wheel);
         return;
     }
@@ -692,7 +730,7 @@ void ShapeComponent::mouseWheelMove(const juce::MouseEvent& e, const juce::Mouse
 void ShapeComponent::mouseMagnify(const juce::MouseEvent& e, float scale)
 {
     const int i = strip_at(e.y);
-    if (i < 0 || !sounds_[static_cast<std::size_t>(i)].present || !(scale > 0.0f)) {
+    if (i < 0 || !sounds_[static_cast<std::size_t>(i)].has_wave() || !(scale > 0.0f)) {
         return;
     }
     const auto k = static_cast<std::size_t>(i);
@@ -710,7 +748,7 @@ void ShapeComponent::double_tap(const juce::MouseEvent& e)
         return;
     }
     const int i = ui::hit_wave(layout_, e.x, e.y);
-    if (i < 0 || !sounds_[static_cast<std::size_t>(i)].present) {
+    if (i < 0 || !sounds_[static_cast<std::size_t>(i)].has_wave()) {
         return;
     }
     const auto k = static_cast<std::size_t>(i);
@@ -786,6 +824,21 @@ void ShapeComponent::paint_strip(juce::Graphics& g, std::size_t i) const
     g.fillRect(wave.getX(), wave.getBottom() - 1, wave.getWidth(), 1);
     if (!s.present) {
         text(g, i == 1 ? "B: EMPTY" : "NO SOUND", wave.reduced(8, 0), theme::dim(theme::lavender), 14.0f);
+        return;
+    }
+    if (s.is_osc()) {
+        // Issue #169 (ADR 0191): an oscillator has no frames: one cycle of
+        // its wave, its name under it; no S / E, loop, envelope or view.
+        const auto& w = waves_[i];
+        if (w.image.isValid()) {
+            g.setOpacity(1.0f);
+            g.drawImage(w.image, wave.getX(), wave.getY(), wave.getWidth(), wave.getHeight(), 0, 0,
+                        w.image.getWidth(), w.image.getHeight());
+        }
+        juce::String name = layout_.strip_count > 1 ? (i == 0 ? "A  " : "B  ") : "";
+        name << "OSC " << str(std::string(ui::osc_wave_name(s.osc.wave)))
+             << (s.osc.wave == engine::OscWave::noise ? "  (NO CYCLE)" : "  ONE CYCLE");
+        text(g, name, to_juce(strip.bottom_tabs).withTrimmedLeft(4).withWidth(320), theme::lavender, 14.0f);
         return;
     }
     const auto view = ui::view_of(s);

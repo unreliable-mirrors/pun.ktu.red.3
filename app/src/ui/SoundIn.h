@@ -73,7 +73,7 @@ private:
 
 class SoundInComponent final : public juce::Component {
 public:
-    enum Part { source, monitor, keep, load, rec };
+    enum Part { source, monitor, keep, load, rec, osc }; // osc: issue #169
 
     explicit SoundInComponent(ui::ViewModel& model);
     ~SoundInComponent() override;
@@ -98,7 +98,7 @@ public:
     // Once per frame, after the view model's update.
     void tick(std::uint32_t dirty, double now_ms);
     // A learned control or key (acts on the press): REC, a KEEP, the
-    // source, the monitor, LOAD.
+    // source, the monitor, LOAD, OSC.
     void perform(const ui::SoundAction& action, bool pressed);
 
     [[nodiscard]] ui::SoundIn& sound_in() noexcept { return sound_in_; }
@@ -141,6 +141,7 @@ private:
     std::array<std::unique_ptr<OwnedTile>, 3> keeps_; // KEEP 1 / 2 / 4 BARS (issue #98)
     std::unique_ptr<OwnedTile> load_;
     std::unique_ptr<OwnedTile> rec_;   // REC (issue #98)
+    std::unique_ptr<OwnedTile> osc_;   // OSC (issue #169)
     std::unique_ptr<ShapeComponent> shape_;
 
     juce::String number_ = "01";

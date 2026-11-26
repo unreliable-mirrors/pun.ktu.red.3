@@ -42,6 +42,11 @@ std::optional<SoundParam> sound_param_of(ShapeCtl ctl) noexcept
     case ShapeCtl::filter_vel: return SoundParam::filter_vel;
     case ShapeCtl::balance: return SoundParam::balance;
     case ShapeCtl::b_offset: return SoundParam::b_offset;
+    // Issue #169 (ADR 0191, 0196): an oscillator's OCT and cents, per sound.
+    case ShapeCtl::a_oct: return SoundParam::a_oct;
+    case ShapeCtl::a_cents: return SoundParam::a_cents;
+    case ShapeCtl::b_oct: return SoundParam::b_oct;
+    case ShapeCtl::b_cents: return SoundParam::b_cents;
     default: break;
     }
     return std::nullopt;

@@ -274,7 +274,25 @@ struct ShapeSound {
     // Issue #97: the visible range (shape_sound: the whole sound; the app
     // sets its own). Handles, tabs and hits map frames to x through it.
     WaveView view;
+    // Issue #169 (ADR 0191): an oscillator. Present, not shapeable, with no
+    // wave and no frames: no S, E, loop, envelope handles or view; the
+    // display draws one cycle (osc_cycle).
+    engine::OscSettings osc;
+    [[nodiscard]] bool is_osc() const noexcept { return osc.on(); }
+    // A sample drawn from its frames (the wave, the tabs, the view).
+    [[nodiscard]] bool has_wave() const noexcept { return present && wave != nullptr; }
 };
+
+// Issue #169: one cycle of an oscillator's wave as the display draws it,
+// `points` + 1 values in -1..1 at x = i / points across the cycle, from
+// phase 0 (the naive shape: a picture, not the band-limited signal). NOISE
+// has no cycle: `band`, with a fixed pseudo-random line for the band.
+struct OscCycle {
+    std::vector<float> y;
+    bool band = false;
+    friend bool operator==(const OscCycle&, const OscCycle&) = default;
+};
+[[nodiscard]] OscCycle osc_cycle(engine::OscWave wave, int points);
 
 // The snap of a sound while SHIFT is held (0025, 0126): ZERO-X in SECONDS,
 // 1/16 in BARS or SPEED (takes and loaded files start in SPEED, 0148/0149).
@@ -446,6 +464,9 @@ struct ShapeDemo {
     // in and out about E (a 6 s cycle, for timing the frame).
     enum class View : std::uint8_t { fit, zoom, whole, zooming };
     View view = View::fit;
+    // Issue #169 ("osc", "oscab"): A an oscillator (SAW, OCT +1, -5 cents);
+    // with "oscab" B a SQUARE oscillator too.
+    bool osc = false;
 };
 // a, ab, loop, pingpong, reverse, playheads, drag; issue #83: tape (loop,
 // tape on with tape left, the filter on), struck (P-P without the loop);
