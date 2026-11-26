@@ -676,13 +676,14 @@ juce::Rectangle<int> VisualsComponent::patch() const
     return {6, 6, std::max(0, w), h};
 }
 
-void VisualsComponent::set_words(const std::deque<std::string>& lines, bool show)
+void VisualsComponent::set_words(const std::deque<std::string>& lines, bool show, const std::string& next)
 {
     std::vector<juce::String> words;
     words.reserve(lines.size());
     for (const auto& l : lines) {
         words.push_back(str(l));
     }
+    next_word_ = str(next);
     if (words != words_ || show != show_words_) {
         words_ = std::move(words);
         show_words_ = show;
@@ -766,6 +767,9 @@ void VisualsComponent::paint(juce::Graphics& g)
                              juce::Justification::centredLeft, false, c);
             y += 16;
         }
+        // The next bar line, at any row (the rows are whole pixels apart).
+        text_cache::prepare(g, next_word_, juce::Rectangle<int>(p.getX() + 4, p.getBottom() - 16, p.getWidth() - 6, 16),
+                            juce::Justification::centredLeft, false, theme::green);
     }
     (void)full_;
 }
@@ -785,15 +789,14 @@ void learn_box(juce::Graphics& g, juce::Rectangle<int> r, const juce::String& ta
     const juce::String label = tag.isNotEmpty() ? tag : juce::String("+ LEARN");
     const int w = std::min(r.getWidth() - 4, 7 * label.length() + 6);
     const juce::Rectangle<int> box(r.getRight() - w - 2, r.getBottom() - 15, w, 13);
-    g.setFont(theme::font(10.0f));
-    g.setColour(tag.isNotEmpty() ? theme::lavender : theme::background);
-    g.fillRect(box);
     if (tag.isEmpty()) {
-        g.setColour(theme::lavender);
-        theme::dashed_frame(g, box.toFloat(), 2.0f, 2.0f);
+        theme::unlearned_tag(g, box, label); // one cached picture (issue #150)
+        return;
     }
-    text_cache::draw(g, label, box, juce::Justification::centred, false,
-                     tag.isNotEmpty() ? theme::background : theme::lavender);
+    g.setFont(theme::font(10.0f));
+    g.setColour(theme::lavender);
+    g.fillRect(box);
+    text_cache::draw(g, label, box, juce::Justification::centred, false, theme::background);
 }
 
 // A tile: filled when selected, framed otherwise; dashed when it waits for the bar.
@@ -1442,6 +1445,7 @@ void VisualsController::push_words(double now, const ui::KeysView& keys, std::sp
     }
     last_voices_ = std::move(voices);
     // The bar lines, and the live inputs heard in the bar.
+    next_bar_word_ = t.playing ? vis::bar_line(t.bar + 1u) : std::string();
     if (t.playing && t.bar != last_bar_ && last_bar_ != ~0u) {
         words_in_.push(vis::bar_line(t.bar));
         words_out_.push(vis::bar_line(t.bar));
@@ -1542,9 +1546,9 @@ void VisualsController::tick(double now, const ui::KeysView& keys_in, std::span<
     left_.set_note(note);
     right_.set_note(note);
     full_.set_note(note);
-    left_.set_words(words_in_.lines(), on);
-    right_.set_words(words_out_.lines(), on);
-    full_.set_words(words_in_.lines(), on); // full-screen: only the left one (0076)
+    left_.set_words(words_in_.lines(), on, next_bar_word_);
+    right_.set_words(words_out_.lines(), on, next_bar_word_);
+    full_.set_words(words_in_.lines(), on, next_bar_word_); // full-screen: only the left one (0076)
 
     const bool visible = fullscreen_ || !left_area_.isEmpty();
     if (!visible || !on) {

@@ -263,6 +263,7 @@ private:
     ui::ChainHeadLook head_;
     ui::ChainNowNext now_next_;
     ui::ChainTimeText time_;
+    ui::ChainTimeText time_next_; // one bar on, while it plays: made ahead (issue #150)
     int playhead_ = 0;
     int offset_ = 0;
     ui::ChainFollow follow_;

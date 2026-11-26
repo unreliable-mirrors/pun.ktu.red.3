@@ -1131,11 +1131,18 @@ void TracksRowComponent::paint_cell(juce::Graphics& g, juce::Rectangle<int> r, s
             glyph(g, l.glyph, line2.removeFromLeft(10).withSizeKeepingCentre(10, 10).toFloat(), ink);
             line2.removeFromLeft(5);
         }
-        const auto s = str(l.state);
-        const int w = juce::roundToInt(text_cache::width(theme::font(14.0f), s));
-        text(g, s, line2.removeFromLeft(std::min(line2.getWidth(), w + 2)), ink, 14.0f);
+        // Fitted from the line's left: the same glyphs as in a box of the
+        // text's own width, and a box that does not move with the text, so
+        // the next step's counter (CLIP_012 06/16) is made ahead in the
+        // same box (issue #150).
+        text(g, str(l.state), line2, ink, 14.0f);
+        if (!l.state_next.empty()) {
+            text_cache::prepare_fitted(g, str(l.state_next), line2, juce::Justification::centredLeft, 1, 0.75f, ink);
+        }
         if (l.beats > 0) {
             // The countdown squares (0021): beats left to the bar line, steady.
+            const int w = juce::roundToInt(text_cache::width(theme::font(14.0f), str(l.state)));
+            line2.removeFromLeft(std::min(line2.getWidth(), w + 2));
             line2.removeFromLeft(4);
             for (int i = 0; i < l.beats && line2.getWidth() >= 9; ++i) {
                 const auto sq = line2.removeFromLeft(9).withSizeKeepingCentre(9, 9);

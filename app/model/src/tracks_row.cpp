@@ -376,6 +376,9 @@ CellLook cell_look(const TrackView& t, const CellContext& c)
         l.state = t.clip_playing && t.steps > 0
                       ? "REC " + two_digits(t.step + 1u) + "/" + two_digits(t.steps)
                       : std::string("REC");
+        if (t.clip_playing && t.steps > 0) {
+            l.state_next = "REC " + two_digits((t.step + 1u) % t.steps + 1u) + "/" + two_digits(t.steps);
+        }
     } else if (t.rec_armed) {
         l.frame = CellFrame::doubled;
         l.frame_px = 4;
@@ -414,6 +417,7 @@ CellLook cell_look(const TrackView& t, const CellContext& c)
         l.glyph = CellGlyph::play;
         l.state = clip_text(t.clip);
         if (t.steps > 0) {
+            l.state_next = l.state + " " + two_digits((t.step + 1u) % t.steps + 1u) + "/" + two_digits(t.steps);
             l.state += " " + two_digits(t.step + 1u) + "/" + two_digits(t.steps);
         }
     } else if (t.mute) {

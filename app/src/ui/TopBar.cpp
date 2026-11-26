@@ -1085,8 +1085,15 @@ void TopBarComponent::paint_position(juce::Graphics& g, juce::Rectangle<int> r) 
     }
     // The song position (0125): counts from 001.1 on PLAY, STOP holds it.
     const auto song = ui::song_position(tr);
-    text(g, padded(static_cast<int>(song.bar) + 1, 3) + "." + juce::String(static_cast<int>(song.beat) + 1),
-         in.withTrimmedRight(4), ink, 21.0f);
+    const auto readout = [](ui::SongPosition p) {
+        return padded(static_cast<int>(p.bar) + 1, 3) + "." + juce::String(static_cast<int>(p.beat) + 1);
+    };
+    text(g, readout(song), in.withTrimmedRight(4), ink, 21.0f);
+    if (const auto next = ui::song_position_next(tr)) {
+        // The next beat's readout, made ahead (issue #150).
+        text_cache::prepare_fitted(g, readout(*next), in.withTrimmedRight(4), juce::Justification::centredLeft, 1, 0.75f,
+                                   ink);
+    }
 }
 
 void TopBarComponent::paint_tempo(juce::Graphics& g, juce::Rectangle<int> r) const

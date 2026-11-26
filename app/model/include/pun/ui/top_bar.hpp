@@ -103,6 +103,10 @@ struct SongPosition {
 
 [[nodiscard]] SongPosition song_position(const TransportView& transport) noexcept;
 
+// While it plays, the position at the next beat (its readout is made ahead,
+// issue #150); otherwise none.
+[[nodiscard]] std::optional<SongPosition> song_position_next(const TransportView& transport) noexcept;
+
 // ---------------------------------------------------------------------------
 // KEYS readout (0071)
 

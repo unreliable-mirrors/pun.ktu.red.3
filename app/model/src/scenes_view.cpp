@@ -223,6 +223,9 @@ SceneRowLook scene_row_look(const ViewModel::ScenesView& view, std::size_t index
             if (total > 0) {
                 const auto bar = std::min(position.bar_in_step(), total - 1u);
                 l.status = who + dot + "BAR " + std::to_string(bar + 1u) + "/" + std::to_string(total);
+                if (bar + 1u < total) { // past the step's last bar the chain moves on
+                    l.status_next = who + dot + "BAR " + std::to_string(bar + 2u) + "/" + std::to_string(total);
+                }
                 l.progress = std::clamp((static_cast<float>(bar) + 1.0f) / static_cast<float>(total), 0.0f, 1.0f);
             } else {
                 l.status = who;
@@ -232,6 +235,7 @@ SceneRowLook scene_row_look(const ViewModel::ScenesView& view, std::size_t index
         const std::string who = "HAND";
         if (s.playing == scene.id && s.bars > 0) {
             l.status = who + dot + "BAR " + std::to_string(s.bar + 1u) + "/" + std::to_string(s.bars);
+            l.status_next = who + dot + "BAR " + std::to_string((s.bar + 1u) % s.bars + 1u) + "/" + std::to_string(s.bars);
             l.progress = std::clamp((static_cast<float>(s.bar) + 1.0f) / static_cast<float>(s.bars), 0.0f, 1.0f);
         } else {
             l.status = who;
@@ -309,6 +313,9 @@ SceneCellLook scene_cell_look(const ViewModel::ScenesView& view, std::size_t sce
             const auto per_bar = std::max<std::uint32_t>(1, steps_total / std::max<std::uint32_t>(1, clip->bars));
             const auto step = static_cast<std::uint32_t>(tv.step) % steps_total;
             l.meta = std::to_string(step / per_bar + 1) + "/" + std::to_string(clip->bars) + dot + bars_text(clip->bars);
+            const auto bars = std::max<std::uint32_t>(1, clip->bars);
+            l.meta_next =
+                std::to_string((step / per_bar + 1) % bars + 1) + "/" + std::to_string(clip->bars) + dot + bars_text(clip->bars);
             l.playhead = static_cast<float>(step + 1) / static_cast<float>(steps_total);
         } else {
             l.meta = std::string("1/") + std::to_string(clip->bars) + dot + bars_text(clip->bars);

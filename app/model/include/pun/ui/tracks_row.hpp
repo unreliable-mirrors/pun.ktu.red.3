@@ -208,6 +208,7 @@ struct CellLook {
     bool selected = false;      // filled: the only filled cell in the row
     CellGlyph glyph = CellGlyph::none;
     std::string state;          // NO SOURCE, LISTENING, ARMED, IDLE F#2, CLIP_012 05/16, REC, MUTED...
+    std::string state_next;     // a playing clip: the state at the next step (prepared ahead, issue #150)
     bool state_alarm = false;   // the red inverted state line (an error)
     bool state_lavender = false;// NO SIGNAL: lavender, not red
     int beats = 0;              // the countdown squares (ARMED): how many

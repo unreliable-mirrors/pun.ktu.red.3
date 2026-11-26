@@ -462,4 +462,17 @@ SongPosition song_position(const TransportView& transport) noexcept
     return {static_cast<std::uint32_t>(whole / bpb), static_cast<std::uint32_t>(whole % bpb)};
 }
 
+std::optional<SongPosition> song_position_next(const TransportView& transport) noexcept
+{
+    if (!transport.playing || transport.armed) {
+        return std::nullopt;
+    }
+    auto p = song_position(transport);
+    if (++p.beat >= std::max<std::uint32_t>(1, transport.beats_per_bar)) {
+        p.beat = 0;
+        ++p.bar;
+    }
+    return p;
+}
+
 } // namespace pun::ui

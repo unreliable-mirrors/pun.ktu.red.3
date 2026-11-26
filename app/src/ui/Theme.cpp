@@ -1,6 +1,7 @@
 #include "Theme.h"
 
 #include "PunFonts.h"
+#include "TextCache.h"
 
 #include <algorithm>
 
@@ -29,7 +30,44 @@ const juce::Typeface::Ptr& bundled_type()
     return typeface;
 }
 
+// The non-ASCII characters the UI draws (·, ×, the arrows and marks). OCR A
+// has none of them: JUCE then asks DirectWrite for a system fallback for
+// each string anew and gets a new typeface every time, without a glyph
+// cache (issue #150: 0.1-1.4 ms a string, the bar-line spikes).
+constexpr const char* fallback_probe = "\xc2\xb7\xc3\x97\xe2\x96\xb6\xe2\x96\xa0\xe2\x97\x8f\xe2\x97\x80\xe2\x96\xbc"
+                                       "\xe2\x96\xb2\xe2\x97\x86\xe2\x96\xa1\xe2\x9c\x93\xe2\x96\xb8\xe2\x96\xb7\xe2\x88\x92"
+                                       "\xe2\x88\x85\xe2\x80\x94\xe2\x80\xa6";
+
+// The families DirectWrite falls back to for those characters, found once,
+// in the order first needed. Named as the font's preferred fallbacks, JUCE
+// takes them from its typeface cache (the same faces, the same glyphs).
+const std::vector<juce::String>& fallback_families()
+{
+    static const std::vector<juce::String> families = [] {
+        std::vector<juce::String> names;
+        const auto& typeface = bundled_type();
+        if (typeface == nullptr) {
+            return names;
+        }
+        const juce::Font base(juce::FontOptions(typeface).withHeight(14.0f));
+        const auto probe = juce::String::fromUTF8(fallback_probe);
+        for (auto p = probe.getCharPointer(); !p.isEmpty(); ++p) {
+            const auto c = juce::String::charToString(*p);
+            const auto found = base.findSuitableFontForText(c);
+            if (found.getTypefacePtr() != typeface) {
+                if (const auto name = found.getTypefaceName(); std::find(names.begin(), names.end(), name) == names.end()) {
+                    names.push_back(name);
+                }
+            }
+        }
+        return names;
+    }();
+    return families;
+}
+
 } // namespace
+
+const std::vector<juce::String>& fallback_type_families() { return fallback_families(); }
 
 const juce::String& type_family()
 {
@@ -48,7 +86,7 @@ const juce::String& logo_family()
 juce::Font font(float height)
 {
     if (const auto& typeface = bundled_type(); typeface != nullptr) {
-        return juce::Font(juce::FontOptions(typeface).withHeight(height));
+        return juce::Font(juce::FontOptions(typeface).withHeight(height).withFallbacks(fallback_families()));
     }
     return juce::Font(juce::FontOptions(type_family(), height, juce::Font::plain));
 }
@@ -62,6 +100,19 @@ void draw_frame(juce::Graphics& g, juce::Rectangle<int> bounds, juce::Colour col
 {
     g.setColour(colour);
     g.drawRect(bounds, 1);
+}
+
+void unlearned_tag(juce::Graphics& g, juce::Rectangle<int> box, const juce::String& label)
+{
+    // The dashes are centred on the box's edges: half a pixel outside it.
+    text_cache::draw_picture(g, "unlearned|" + label, box.expanded(1), [&](juce::Graphics& p) {
+        p.setFont(font(10.0f));
+        p.setColour(background);
+        p.fillRect(box);
+        p.setColour(lavender);
+        dashed_frame(p, box.toFloat(), 2.0f, 2.0f);
+        text_cache::draw(p, label, box, juce::Justification::centred, false, lavender);
+    });
 }
 
 void dashed_frame(juce::Graphics& g, juce::Rectangle<float> r, float on, float off, float thickness)

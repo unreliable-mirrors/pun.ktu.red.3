@@ -142,6 +142,132 @@ TEST_CASE("text cache: a second draw reuses the image; a new colour or string ma
     text_cache::set_enabled(true);
 }
 
+TEST_CASE("text cache: a prepared string is made by warm(), outside the paint, and its draw makes nothing", "[ui][text]")
+{
+    // Issue #150: the next step's counter noted in one paint, made between
+    // paints, drawn from the cache in the paint that shows it.
+    juce::ScopedJuceInitialiser_GUI juce_init;
+    text_cache::set_enabled(true);
+    text_cache::clear();
+    const juce::Rectangle<int> box(10, 30, 200, 17);
+    const juce::Rectangle<float> line(10.25f, 60.0f, 220.0f, 16.0f);
+    const auto colour = theme::track_colour(2);
+    const auto paint = [&](const juce::String& fitted, const juce::String& plain, bool prepare) {
+        return render([&](juce::Graphics& g) {
+            g.setFont(theme::font(14.0f));
+            if (prepare) {
+                text_cache::prepare_fitted(g, fitted, box, juce::Justification::centredLeft, 1, 0.75f, colour);
+                g.setFont(theme::font(11.0f));
+                text_cache::prepare(g, plain, line, juce::Justification::centredLeft, false, colour);
+                return;
+            }
+            text_cache::draw_fitted(g, fitted, box, juce::Justification::centredLeft, 1, 0.75f, colour);
+            g.setFont(theme::font(11.0f));
+            text_cache::draw(g, plain, line, juce::Justification::centredLeft, false, colour);
+        });
+    };
+    const juce::String next = "CLIP_012 06/16";
+    const auto plain = juce::String::fromUTF8("HAND \xc2\xb7 BAR 3/8");
+
+    // Noted: nothing is made in the paint; twice is noted once.
+    const auto s0 = text_cache::stats();
+    (void)paint(next, plain, true);
+    (void)paint(next, plain, true);
+    CHECK(text_cache::stats().made == s0.made);
+    CHECK(text_cache::stats().prepared == 2);
+
+    // warm() makes at most what it is given, oldest first.
+    CHECK(text_cache::warm(1) == 1);
+    CHECK(text_cache::stats().prepared == 1);
+    CHECK(text_cache::warm(8) == 1);
+    CHECK(text_cache::warm(8) == 0);
+    CHECK(text_cache::stats().made == s0.made + 2);
+    CHECK(text_cache::stats().warmed == s0.warmed + 2);
+
+    // The paint that shows them makes nothing, and they look as drawn
+    // directly.
+    const auto shown = paint(next, plain, false);
+    CHECK(text_cache::stats().made == s0.made + 2);
+
+    // A string already cached is not noted again.
+    (void)paint(next, plain, true);
+    CHECK(text_cache::stats().prepared == 0);
+
+    text_cache::set_enabled(false); // (this clears the cache)
+    const auto direct = paint(next, plain, false);
+    text_cache::set_enabled(true);
+    REQUIRE(lit_pixels(direct) > 100);
+    CHECK(compare(direct, shown).max <= 2);
+
+    // Past 128 noted, the oldest goes.
+    for (int i = 0; i < 140; ++i) {
+        (void)render([&](juce::Graphics& g) {
+            g.setFont(theme::font(14.0f));
+            text_cache::prepare(g, "BAR " + juce::String(i), line, juce::Justification::centredLeft, false, colour);
+        });
+    }
+    CHECK(text_cache::stats().prepared == 128);
+    text_cache::clear();
+    CHECK(text_cache::stats().prepared == 0);
+}
+
+TEST_CASE("theme: a + LEARN tag drawn as its cached picture looks as drawn directly, anywhere", "[ui][text]")
+{
+    // Issue #150: the dark box, the 2 / 2 dashes half a pixel outside it
+    // and the label, one image.
+    juce::ScopedJuceInitialiser_GUI juce_init;
+    text_cache::set_enabled(true);
+    text_cache::clear();
+    const auto tags = [](juce::Graphics& g) {
+        g.setColour(theme::track_colour(3).withAlpha(0.3f)); // something under the tags' outer half pixel
+        g.fillRect(0, 0, 320, 90);
+        theme::unlearned_tag(g, {20, 20, 55, 13}, "+ LEARN");
+        theme::unlearned_tag(g, {101, 47, 55, 13}, "+ LEARN"); // the same picture elsewhere
+        theme::unlearned_tag(g, {200, 30, 40, 13}, "+ LEARN"); // another size: its own
+    };
+    const auto cached = render(tags);
+    const auto again = render(tags);
+    text_cache::set_enabled(false);
+    const auto direct = render(tags);
+    text_cache::set_enabled(true);
+    REQUIRE(lit_pixels(direct) > 300);
+    CHECK(compare(cached, again).pixels == 0);
+    CHECK(compare(direct, cached).max <= 2);
+}
+
+TEST_CASE("theme: the characters OCR A lacks come from the same fallback faces, named once", "[ui][text]")
+{
+    // Issue #150: JUCE asked DirectWrite for a fallback for each new string
+    // with ·, × or a mark in it (a new typeface each time, 0.1-1.4 ms); the
+    // font now names the fallback families. The same glyphs either way.
+    juce::ScopedJuceInitialiser_GUI juce_init;
+    text_cache::set_enabled(false); // the glyphs themselves, not the cache
+    const auto& families = theme::fallback_type_families();
+    REQUIRE_FALSE(families.empty());
+    for (const char* utf8 : {"HAND \xc2\xb7 BAR 3/8", "IN CHAIN \xc3\x97" "3", "4 BARS \xc3\x97 2", "\xe2\x96\xa0 STOP",
+                             "\xe2\x96\xb6 \xe2\x97\x80 \xe2\x96\xb2 \xe2\x96\xbc \xe2\x97\x8f \xe2\x97\x86 \xe2\x96\xa1",
+                             "\xe2\x9c\x93 \xe2\x96\xb8 \xe2\x96\xb7 \xe2\x88\x92 \xe2\x88\x85"}) {
+        const auto s = juce::String::fromUTF8(utf8);
+        for (const float size : {9.0f, 11.0f, 14.0f, 18.0f}) {
+            INFO(utf8 << " at " << size);
+            auto named = theme::font(size);
+            auto system = named;
+            system.setPreferredFallbackFamilies({});
+            const auto draw = [&](const juce::Font& f) {
+                return render([&](juce::Graphics& g) {
+                    g.setColour(theme::green);
+                    g.setFont(f);
+                    g.drawText(s, juce::Rectangle<float>(6.0f, 20.0f, 300.0f, 30.0f), juce::Justification::centredLeft, false);
+                });
+            };
+            const auto a = draw(system);
+            REQUIRE(lit_pixels(a) > 20);
+            CHECK(compare(a, draw(named)).pixels == 0);
+        }
+    }
+    text_cache::set_enabled(true);
+}
+
 TEST_CASE("text cache: a string's width is remembered and equals the measured one", "[ui][text]")
 {
     text_cache::set_enabled(true);

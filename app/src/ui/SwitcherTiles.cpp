@@ -21,15 +21,14 @@ void learn_box(juce::Graphics& g, juce::Rectangle<int> r, const juce::String& ta
     const juce::String label = tag.isNotEmpty() ? tag : juce::String("+ LEARN");
     const int w = std::min(r.getWidth() - 4, 7 * label.length() + 6);
     const juce::Rectangle<int> box(r.getRight() - w - 2, r.getBottom() - 15, w, 13);
-    g.setFont(theme::font(10.0f));
-    g.setColour(tag.isNotEmpty() ? theme::lavender : theme::background);
-    g.fillRect(box);
     if (tag.isEmpty()) {
-        g.setColour(theme::lavender);
-        theme::dashed_frame(g, box.toFloat(), 2.0f, 2.0f);
+        theme::unlearned_tag(g, box, label); // one cached picture (issue #150)
+        return;
     }
-    text_cache::draw(g, label, box, juce::Justification::centred, false,
-                     tag.isNotEmpty() ? theme::background : theme::lavender);
+    g.setFont(theme::font(10.0f));
+    g.setColour(theme::lavender);
+    g.fillRect(box);
+    text_cache::draw(g, label, box, juce::Justification::centred, false, theme::background);
 }
 
 } // namespace

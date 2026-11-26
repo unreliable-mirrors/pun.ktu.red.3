@@ -264,6 +264,7 @@ TEST_CASE("scenes: every cell state reads by shape, the launch column, the STOP 
     CHECK(k.kind == SceneCellKind::playing);
     CHECK(k.filled);
     CHECK(k.meta == "2/2 \xc2\xb7 2 BARS");
+    CHECK(k.meta_next == "1/2 \xc2\xb7 2 BARS"); // issue #150: the next bar, made ahead (it loops)
     CHECK(k.playhead > 0.6f);
     CHECK(k.playhead < 0.7f);
     // The same clip in DROP's row is not sounding (one filled cell per column).
@@ -272,6 +273,7 @@ TEST_CASE("scenes: every cell state reads by shape, the launch column, the STOP 
     CHECK(row.play == ScenePlay::playing);
     CHECK(row.play_text == "PLAYING");
     CHECK(row.status == "HAND \xc2\xb7 BAR 2/4");
+    CHECK(row.status_next == "HAND \xc2\xb7 BAR 3/4"); // issue #150
     CHECK(row.progress > 0.49f);
     CHECK(row.progress < 0.51f);
     CHECK(stop_look(v, 0, st).lit);
@@ -280,6 +282,7 @@ TEST_CASE("scenes: every cell state reads by shape, the launch column, the STOP 
     // Its last bar: no THEN, and nothing follows (ADR 0170): it loops.
     st.scene.bar = 3;
     CHECK(scene_row_look(v, 0, st, true).status == "HAND \xc2\xb7 BAR 4/4");
+    CHECK(scene_row_look(v, 0, st, true).status_next == "HAND \xc2\xb7 BAR 1/4"); // it loops
     row = scene_row_look(v, 1, st, true);
     CHECK(row.status == "Q GLOBAL");
     CHECK_FALSE(row.status_dashed);
@@ -641,9 +644,15 @@ TEST_CASE("scenes: the launch column's SONG CHAIN status lines and the CHAIN NEX
     CHECK(row.play == ScenePlay::playing);
     CHECK(row.play_text == "PLAYING");
     CHECK(row.status == "STEP 2 \xc2\xb7 BAR 6/8"); // across the passes: 4 x 2
+    CHECK(row.status_next == "STEP 2 \xc2\xb7 BAR 7/8"); // issue #150
     CHECK(row.progress > 0.74f);
     CHECK(row.progress < 0.76f);
     CHECK_FALSE(row.status_dashed);
+    // The step's last bar: the chain moves on after it, nothing to make ahead.
+    st.chain.bar = 3;
+    CHECK(scene_row_look(v, 1, st, true, chain, 2).status == "STEP 2 \xc2\xb7 BAR 8/8");
+    CHECK(scene_row_look(v, 1, st, true, chain, 2).status_next.empty());
+    st.chain.bar = 1;
     // DROP is next: dashed, steady (the same look in both halves of the beat).
     const auto next = chain_next_scene(chain, st.chain);
     REQUIRE(next);

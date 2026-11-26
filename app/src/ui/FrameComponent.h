@@ -52,6 +52,7 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <optional>
 #include <vector>
 
@@ -322,6 +323,20 @@ private:
     std::atomic<double> paint_ms_total_{0.0};
     std::atomic<double> paint_ms_max_{0.0};
     double paint_start_ms_ = 0.0;
+    // The slowest paints of a measurement and the text-cache images each
+    // made (issue #150). Written in paintOverChildren, read in the tick.
+    struct SlowPaint {
+        double ms = 0.0;
+        std::uint64_t made = 0;
+        double make_ms = 0.0;
+        std::uint64_t cycles = 0; // the painting thread's CPU cycles (QueryThreadCycleTime)
+    };
+    std::atomic<bool> measuring_{false};
+    std::mutex slow_mutex_;
+    std::array<SlowPaint, 4> slow_{};
+    std::uint64_t paint_made0_ = 0;
+    double paint_make_ms0_ = 0.0;
+    std::uint64_t paint_cycles0_ = 0;
     bool force_full_repaint_ = false;
     // The frame's size for the GL thread (the visuals' areas are in it).
     std::atomic<int> gl_width_{0};

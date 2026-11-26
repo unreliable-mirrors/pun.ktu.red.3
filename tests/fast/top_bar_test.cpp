@@ -451,6 +451,25 @@ TEST_CASE("top bar: the position number is the song's: 001.1 before PLAY and arm
     CHECK(song_position(t) == SongPosition{22, 0});
 }
 
+TEST_CASE("top bar: while it plays, the next beat's position is known (made ahead, issue #150)")
+{
+    using pun::ui::song_position_next;
+    using pun::ui::SongPosition;
+    pun::ui::TransportView t;
+    t.beats_per_bar = 4;
+    CHECK_FALSE(song_position_next(t).has_value()); // stopped: it holds
+    t.playing = true;
+    t.song_beats = 5.5; // 002.2
+    CHECK(song_position_next(t) == SongPosition{1, 2}); // 002.3
+    t.song_beats = 7.2; // 002.4: the bar line is next
+    CHECK(song_position_next(t) == SongPosition{2, 0}); // 003.1
+    t.beats_per_bar = 3;
+    t.song_beats = 8.0; // 003.3 in 3/4
+    CHECK(song_position_next(t) == SongPosition{3, 0});
+    t.armed = true; // 001.1 with the countdown: nothing counts
+    CHECK_FALSE(song_position_next(t).has_value());
+}
+
 TEST_CASE("view model: the song position counts from PLAY and holds on STOP while the grid runs on")
 {
     pun::engine::Engine engine;

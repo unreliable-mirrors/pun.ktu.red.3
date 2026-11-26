@@ -31,6 +31,15 @@ void text(juce::Graphics& g, const juce::String& s, juce::Rectangle<int> r, juce
     text_cache::draw_fitted(g, s, r, just, 1, 0.75f, c);
 }
 
+// What text() will draw soon (the next bar's counter), made ahead (issue #150).
+void prepare(juce::Graphics& g, const juce::String& s, juce::Rectangle<int> r, juce::Colour c, float size)
+{
+    if (s.isNotEmpty()) {
+        g.setFont(theme::font(size));
+        text_cache::prepare_fitted(g, s, r, juce::Justification::centredLeft, 1, 0.75f, c);
+    }
+}
+
 void triangle(juce::Graphics& g, juce::Rectangle<float> r, bool right, juce::Colour c)
 {
     juce::Path p;
@@ -90,15 +99,14 @@ void learn_box(juce::Graphics& g, juce::Rectangle<int> r, const juce::String& ta
     const juce::String label = tag.isNotEmpty() ? tag : juce::String("+ LEARN");
     const int w = std::min(r.getWidth() - 4, 7 * label.length() + 6);
     const juce::Rectangle<int> box(r.getRight() - w - 2, r.getBottom() - 15, w, 13);
-    g.setFont(theme::font(10.0f));
-    g.setColour(tag.isNotEmpty() ? theme::lavender : theme::background);
-    g.fillRect(box);
     if (tag.isEmpty()) {
-        g.setColour(theme::lavender);
-        theme::dashed_frame(g, box.toFloat(), 2.0f, 2.0f);
+        theme::unlearned_tag(g, box, label); // one cached picture (issue #150)
+        return;
     }
-    text_cache::draw(g, label, box, juce::Justification::centred, false,
-                     tag.isNotEmpty() ? theme::background : theme::lavender);
+    g.setFont(theme::font(10.0f));
+    g.setColour(theme::lavender);
+    g.fillRect(box);
+    text_cache::draw(g, label, box, juce::Justification::centred, false, theme::background);
 }
 
 } // namespace
@@ -1634,6 +1642,7 @@ void ScenesComponent::paint_cell(juce::Graphics& g, juce::Rectangle<int> r, cons
             line2.removeFromLeft(12);
         }
         text(g, str(l.meta), line2, ink, 10.0f);
+        prepare(g, str(l.meta_next), line2, ink, 10.0f);
     }
     // The first bar as 16 steps, 6 x 12 px.
     if (l.show_steps) {
@@ -1730,6 +1739,7 @@ void ScenesComponent::paint_info(juce::Graphics& g, juce::Rectangle<int> full, i
         status = status.reduced(4, 0);
     }
     text(g, str(l.status), status, status_ink, 11.0f);
+    prepare(g, str(l.status_next), status, status_ink, 11.0f);
     if (l.progress >= 0.0f) {
         const int w = static_cast<int>(std::lround(static_cast<float>(r.getWidth()) * l.progress));
         g.setColour(G);

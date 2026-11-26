@@ -441,6 +441,16 @@ ChainTileLook chain_tile_look(const ViewModel::ChainView& chain, const ViewModel
             if (repeat > 1) {
                 l.status += dot + std::to_string(position.pass + 1) + "/" + std::to_string(repeat);
             }
+            // The next bar within the step: the next bar of this pass, or
+            // the next pass's first (past the last, the chain moves on).
+            const bool next_pass = position.bar + 1u >= bars;
+            if (!next_pass || position.pass + 1u < repeat) {
+                const auto bar = next_pass ? 0u : position.bar + 1u;
+                l.status_next = "BAR " + std::to_string(bar + 1u) + "/" + std::to_string(bars);
+                if (repeat > 1) {
+                    l.status_next += dot + std::to_string(position.pass + (next_pass ? 2u : 1u)) + "/" + std::to_string(repeat);
+                }
+            }
         }
     } else if (const auto c = chain_cued_index(chain, position); c && *c == index) {
         l.state = ChainTileState::cued;

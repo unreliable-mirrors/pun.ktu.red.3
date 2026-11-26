@@ -4,6 +4,9 @@
 #include <cmath>
 #include <cstdint>
 #include <atomic>
+#include <deque>
+#include <map>
+#include <tuple>
 #include <mutex>
 #include <unordered_map>
 
@@ -77,14 +80,27 @@ struct Entry {
 
 constexpr std::size_t keep_entries = 1536; // past this, entries not drawn lately go
 constexpr std::uint64_t recent_draws = 2048;
+constexpr std::size_t max_prepared = 128; // past this, the oldest prepared string goes
+
+// A string prepare() noted: its key and box, made by warm().
+struct Prepared {
+    Key key;
+    float w = 0.0f;
+    float h = 0.0f;
+    juce::Colour colour;
+};
 
 struct Cache final : juce::DeletedAtShutdown {
     ~Cache() override;
     std::mutex mutex;
     std::unordered_map<Key, Entry, KeyHash> map;
     std::unordered_map<WidthKey, float, WidthKeyHash> widths; // width(): (text, font) -> px (issue #96)
+    std::deque<Prepared> prepared;                             // issue #150
+    std::map<std::tuple<juce::String, int, int, int>, juce::Image> pictures; // draw_picture(): (name, w, h, scale)
     std::uint64_t draws = 0;
     std::uint64_t made = 0;
+    std::uint64_t warmed = 0;
+    double make_ms = 0.0;
     std::size_t purge_at = keep_entries;
     std::atomic<bool> enabled{true};
 };
@@ -160,10 +176,10 @@ std::uint8_t sub_pixel(float v, int& whole)
     return static_cast<std::uint8_t>(std::min(255, static_cast<int>((v - f) * 256.0f)));
 }
 
-// Draws the cached image of `k` with its origin at `origin`. False when it
-// cannot (switched off, or a display scale other than 1 or 2): draw directly
-// then.
-bool draw_cached(juce::Graphics& g, Key&& k, juce::Point<float> origin, float w, float h, juce::Colour colour)
+// Completes `k` for a draw in g at `origin`: the display scale, the origin's
+// sub-pixel offset (its whole pixel in ix, iy) and the colour. False when it
+// cannot be cached (switched off, or a display scale other than 1 or 2).
+bool complete_key(juce::Graphics& g, Key& k, juce::Point<float> origin, juce::Colour colour, int& ix, int& iy)
 {
     if (!cache().enabled.load(std::memory_order_relaxed)) {
         return false;
@@ -176,12 +192,41 @@ bool draw_cached(juce::Graphics& g, Key&& k, juce::Point<float> origin, float w,
     } else {
         return false;
     }
-    const int image_scale = k.scale;
-    int ix = 0;
-    int iy = 0;
     k.fx = sub_pixel(origin.x, ix);
     k.fy = sub_pixel(origin.y, iy);
     k.argb = colour.getARGB();
+    return true;
+}
+
+// Makes the image of `k` and adds it (c.mutex held), dropping entries not
+// drawn lately first when the cache has grown.
+std::unordered_map<Key, Entry, KeyHash>::iterator add(Cache& c, Key&& k, float w, float h, juce::Colour colour)
+{
+    if (c.map.size() >= c.purge_at) {
+        for (auto i = c.map.begin(); i != c.map.end();) {
+            i = i->second.last_use + recent_draws < c.draws ? c.map.erase(i) : std::next(i);
+        }
+        c.purge_at = std::max(keep_entries, c.map.size() + keep_entries / 2);
+    }
+    const double t0 = juce::Time::getMillisecondCounterHiRes();
+    auto e = make(k, w, h, colour);
+    c.make_ms += juce::Time::getMillisecondCounterHiRes() - t0;
+    ++c.made;
+    e.last_use = c.draws;
+    return c.map.emplace(std::move(k), std::move(e)).first;
+}
+
+// Draws the cached image of `k` with its origin at `origin`. False when it
+// cannot (switched off, or a display scale other than 1 or 2): draw directly
+// then.
+bool draw_cached(juce::Graphics& g, Key&& k, juce::Point<float> origin, float w, float h, juce::Colour colour)
+{
+    int ix = 0;
+    int iy = 0;
+    if (!complete_key(g, k, origin, colour, ix, iy)) {
+        return false;
+    }
+    const int image_scale = k.scale;
 
     auto& c = cache();
     juce::Image image;
@@ -191,15 +236,7 @@ bool draw_cached(juce::Graphics& g, Key&& k, juce::Point<float> origin, float w,
         ++c.draws;
         auto it = c.map.find(k);
         if (it == c.map.end()) {
-            if (c.map.size() >= c.purge_at) {
-                for (auto i = c.map.begin(); i != c.map.end();) {
-                    i = i->second.last_use + recent_draws < c.draws ? c.map.erase(i) : std::next(i);
-                }
-                c.purge_at = std::max(keep_entries, c.map.size() + keep_entries / 2);
-            }
-            auto e = make(k, w, h, colour);
-            ++c.made;
-            it = c.map.emplace(std::move(k), std::move(e)).first;
+            it = add(c, std::move(k), w, h, colour);
         }
         it->second.last_use = c.draws;
         image = it->second.image;
@@ -222,14 +259,9 @@ bool draw_cached(juce::Graphics& g, Key&& k, juce::Point<float> origin, float w,
     return true;
 }
 
-} // namespace
-
-void draw(juce::Graphics& g, const juce::String& s, juce::Rectangle<float> area, juce::Justification just,
-          bool use_ellipses, juce::Colour colour)
+Key text_key(juce::Graphics& g, const juce::String& s, juce::Rectangle<float> area, juce::Justification just,
+             bool use_ellipses)
 {
-    if (s.isEmpty() || !g.clipRegionIntersects(area.getSmallestIntegerContainer())) {
-        return;
-    }
     Key k;
     k.s = s;
     k.font = g.getCurrentFont();
@@ -238,7 +270,34 @@ void draw(juce::Graphics& g, const juce::String& s, juce::Rectangle<float> area,
     k.w = juce::roundToInt(area.getWidth() * 256.0f);
     k.h = juce::roundToInt(area.getHeight() * 256.0f);
     k.just = just.getFlags();
-    if (!draw_cached(g, std::move(k), area.getPosition(), area.getWidth(), area.getHeight(), colour)) {
+    return k;
+}
+
+Key fitted_key(juce::Graphics& g, const juce::String& s, juce::Rectangle<int> area, juce::Justification just,
+               int max_lines, float min_horizontal_scale)
+{
+    Key k;
+    k.s = s;
+    k.font = g.getCurrentFont();
+    k.kind = Kind::fitted;
+    k.w = area.getWidth();
+    k.h = area.getHeight();
+    k.just = just.getFlags();
+    k.lines = max_lines;
+    k.min_scale = min_horizontal_scale;
+    return k;
+}
+
+} // namespace
+
+void draw(juce::Graphics& g, const juce::String& s, juce::Rectangle<float> area, juce::Justification just,
+          bool use_ellipses, juce::Colour colour)
+{
+    if (s.isEmpty() || !g.clipRegionIntersects(area.getSmallestIntegerContainer())) {
+        return;
+    }
+    if (!draw_cached(g, text_key(g, s, area, just, use_ellipses), area.getPosition(), area.getWidth(), area.getHeight(),
+                     colour)) {
         g.setColour(colour);
         g.drawText(s, area, just, use_ellipses);
     }
@@ -256,16 +315,8 @@ void draw_fitted(juce::Graphics& g, const juce::String& s, juce::Rectangle<int> 
     if (s.isEmpty() || area.isEmpty() || !g.clipRegionIntersects(area)) {
         return;
     }
-    Key k;
-    k.s = s;
-    k.font = g.getCurrentFont();
-    k.kind = Kind::fitted;
-    k.w = area.getWidth();
-    k.h = area.getHeight();
-    k.just = just.getFlags();
-    k.lines = max_lines;
-    k.min_scale = min_horizontal_scale;
-    if (!draw_cached(g, std::move(k), area.getPosition().toFloat(), static_cast<float>(area.getWidth()),
+    if (!draw_cached(g, fitted_key(g, s, area, just, max_lines, min_horizontal_scale), area.getPosition().toFloat(),
+                     static_cast<float>(area.getWidth()),
                      static_cast<float>(area.getHeight()), colour)) {
         g.setColour(colour);
         g.drawFittedText(s, area, just, max_lines, min_horizontal_scale);
@@ -290,11 +341,78 @@ void draw_line(juce::Graphics& g, const juce::String& s, const juce::Font& font,
     }
 }
 
+namespace {
+
+void prepare_key(juce::Graphics& g, Key&& k, juce::Point<float> origin, float w, float h, juce::Colour colour)
+{
+    int ix = 0;
+    int iy = 0;
+    if (!complete_key(g, k, origin, colour, ix, iy)) {
+        return;
+    }
+    auto& c = cache();
+    const std::lock_guard lock(c.mutex);
+    if (c.map.contains(k) ||
+        std::any_of(c.prepared.begin(), c.prepared.end(), [&k](const Prepared& p) { return p.key == k; })) {
+        return;
+    }
+    if (c.prepared.size() >= max_prepared) {
+        c.prepared.pop_front();
+    }
+    c.prepared.push_back({std::move(k), w, h, colour});
+}
+
+} // namespace
+
+void prepare(juce::Graphics& g, const juce::String& s, juce::Rectangle<float> area, juce::Justification just,
+             bool use_ellipses, juce::Colour colour)
+{
+    if (s.isEmpty() || !g.clipRegionIntersects(area.getSmallestIntegerContainer())) {
+        return;
+    }
+    prepare_key(g, text_key(g, s, area, just, use_ellipses), area.getPosition(), area.getWidth(), area.getHeight(),
+                colour);
+}
+
+void prepare_fitted(juce::Graphics& g, const juce::String& s, juce::Rectangle<int> area, juce::Justification just,
+                    int max_lines, float min_horizontal_scale, juce::Colour colour)
+{
+    if (s.isEmpty() || area.isEmpty() || !g.clipRegionIntersects(area)) {
+        return;
+    }
+    prepare_key(g, fitted_key(g, s, area, just, max_lines, min_horizontal_scale), area.getPosition().toFloat(),
+                static_cast<float>(area.getWidth()), static_cast<float>(area.getHeight()), colour);
+}
+
+void prepare(juce::Graphics& g, const juce::String& s, juce::Rectangle<int> area, juce::Justification just,
+             bool use_ellipses, juce::Colour colour)
+{
+    prepare(g, s, area.toFloat(), just, use_ellipses, colour);
+}
+
+int warm(int max_count)
+{
+    auto& c = cache();
+    const std::lock_guard lock(c.mutex);
+    int n = 0;
+    while (n < max_count && !c.prepared.empty()) {
+        auto p = std::move(c.prepared.front());
+        c.prepared.pop_front();
+        if (c.map.contains(p.key)) {
+            continue; // drawn meanwhile
+        }
+        (void)add(c, std::move(p.key), p.w, p.h, p.colour);
+        ++c.warmed;
+        ++n;
+    }
+    return n;
+}
+
 Stats stats()
 {
     auto& c = cache();
     const std::lock_guard lock(c.mutex);
-    return {c.map.size(), c.made, c.draws};
+    return {c.map.size(), c.made, c.draws, c.make_ms, c.warmed, c.prepared.size()};
 }
 
 float width(const juce::Font& font, const juce::String& s)
@@ -319,12 +437,56 @@ float width(const juce::Font& font, const juce::String& s)
     return w;
 }
 
+void draw_picture(juce::Graphics& g, const juce::String& name, juce::Rectangle<int> area,
+                  const std::function<void(juce::Graphics&)>& paint)
+{
+    if (area.isEmpty() || !g.clipRegionIntersects(area)) {
+        return;
+    }
+    auto& c = cache();
+    const float scale = g.getInternalContext().getPhysicalPixelScaleFactor();
+    const int s = std::abs(scale - 1.0f) < 1.0e-4f ? 1 : std::abs(scale - 2.0f) < 1.0e-4f ? 2 : 0;
+    if (s == 0 || !c.enabled.load(std::memory_order_relaxed)) {
+        paint(g);
+        return;
+    }
+    const auto key = std::make_tuple(name, area.getWidth(), area.getHeight(), s);
+    juce::Image image;
+    {
+        const std::lock_guard lock(c.mutex);
+        if (const auto it = c.pictures.find(key); it != c.pictures.end()) {
+            image = it->second;
+        }
+    }
+    if (image.isNull()) {
+        // Painted unlocked: the painter draws text through the cache.
+        image = juce::Image(juce::Image::ARGB, area.getWidth() * s, area.getHeight() * s, true, juce::SoftwareImageType());
+        {
+            juce::Graphics ig(image);
+            ig.addTransform(juce::AffineTransform::translation(static_cast<float>(-area.getX()), static_cast<float>(-area.getY()))
+                                .scaled(static_cast<float>(s)));
+            paint(ig);
+        }
+        const std::lock_guard lock(c.mutex);
+        c.pictures.emplace(key, image);
+    }
+    g.setColour(juce::Colours::black); // opaque: the image is drawn at the colour's opacity
+    if (s == 1) {
+        g.drawImageAt(image, area.getX(), area.getY());
+    } else {
+        g.drawImageTransformed(image, juce::AffineTransform::scale(0.5f).translated(static_cast<float>(area.getX()),
+                                                                                    static_cast<float>(area.getY())));
+    }
+}
+
 void clear()
 {
     auto& c = cache();
     const std::lock_guard lock(c.mutex);
     c.map.clear();
     c.widths.clear();
+    c.prepared.clear();
+    c.pictures.clear();
 }
 
 void set_enabled(bool on)

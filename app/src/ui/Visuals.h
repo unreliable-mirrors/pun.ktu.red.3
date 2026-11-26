@@ -169,7 +169,8 @@ public:
     // The CPU path's picture: repaints when it changed (areas in the frame).
     void set_picture(const GifFrames& gif, std::size_t frame, std::size_t prev, std::vector<ui::visuals::Area> areas);
     // The track words (top left on a dark patch), and a dim note (NO GIF...).
-    void set_words(const std::deque<std::string>& lines, bool show);
+    // `next`: a line soon pushed (the next bar), its image made ahead (issue #150).
+    void set_words(const std::deque<std::string>& lines, bool show, const std::string& next = {});
     void set_note(const juce::String& note);
     // The patch's bounds in this component (the words fit in it).
     [[nodiscard]] juce::Rectangle<int> patch() const;
@@ -187,6 +188,7 @@ private:
     bool image_dirty_ = true;
     std::vector<juce::String> words_;
     bool show_words_ = true;
+    juce::String next_word_;
     juce::String note_;
 };
 
@@ -378,6 +380,7 @@ private:
     double settings_changed_ms_ = 0.0;
     double now_ms_ = 0.0;
     std::uint32_t last_bar_ = ~0u;
+    std::string next_bar_word_; // the next bar line (BAR 031), made ahead (issue #150)
     bool was_playing_ = false;
     VisualsRenderer::Scene last_scene_;
     std::uint64_t updates_ = 0;

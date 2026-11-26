@@ -266,6 +266,12 @@ TEST_CASE("tracks row: each cell state reads by shape, from the track's engine s
     REQUIRE(l.state == "CLIP_012 05/16");
     REQUIRE(l.meter_lit == tracks::meter_segments);
     REQUIRE(l.meter_over);
+    // Issue #150: the next step's line, made ahead; the last step wraps to 01.
+    REQUIRE(l.state_next == "CLIP_012 06/16");
+    t.step = 15;
+    REQUIRE(pun::ui::cell_look(t, ctx).state == "CLIP_012 16/16");
+    REQUIRE(pun::ui::cell_look(t, ctx).state_next == "CLIP_012 01/16");
+    t.step = 4;
 
     // A launch pending, a stop pending.
     t.launch_pending = true;
@@ -273,6 +279,7 @@ TEST_CASE("tracks row: each cell state reads by shape, from the track's engine s
     l = pun::ui::cell_look(t, ctx);
     REQUIRE(l.glyph == CellGlyph::wait);
     REQUIRE(l.state == "CLIP_031");
+    REQUIRE(l.state_next.empty()); // nothing counts: nothing to make ahead
     t.stop_pending = true;
     REQUIRE(pun::ui::cell_look(t, ctx).glyph == CellGlyph::stop);
     t.launch_pending = false;
@@ -296,6 +303,7 @@ TEST_CASE("tracks row: each cell state reads by shape, from the track's engine s
     REQUIRE(l.frame_px == 4);
     REQUIRE(l.glyph == CellGlyph::rec);
     REQUIRE(l.state == "REC 05/16");
+    REQUIRE(l.state_next == "REC 06/16");
     REQUIRE_FALSE(l.state_alarm);
     t.recording = false;
     t.rec_armed = true;

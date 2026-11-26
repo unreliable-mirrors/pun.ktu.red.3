@@ -187,6 +187,17 @@ TEST_CASE("song chain: spans, the diamond, NOW / NEXT and the tiles' looks", "[u
     CHECK(look.cells == 12);
     CHECK(look.bar == 8); // pass 2, bar 3
     CHECK(look.status == "BAR 3/6 " + dot + " 2/2");
+    // Issue #150: the next bar's status, made ahead; past the step's last
+    // bar the chain moves on (nothing); the end of a pass goes to the next.
+    CHECK(look.status_next == "BAR 4/6 " + dot + " 2/2");
+    {
+        auto last = p;
+        last.bar = 5;
+        CHECK(pun::ui::chain_tile_look(chain, scenes, last, 1).status_next.empty());
+        last.pass = 0;
+        CHECK(pun::ui::chain_tile_look(chain, scenes, last, 1).status == "BAR 6/6 " + dot + " 1/2");
+        CHECK(pun::ui::chain_tile_look(chain, scenes, last, 1).status_next == "BAR 1/6 " + dot + " 2/2");
+    }
     CHECK(look.meta == "6 BARS \xc3\x97 2");
     CHECK(look.diamond);
     CHECK(pun::ui::chain_tile_look(chain, scenes, p, 2).state == pun::ui::ChainTileState::next);

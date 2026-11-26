@@ -120,6 +120,7 @@ struct SceneRowLook {
     std::string name;
     std::string follow;       // "8 BARS", "AUTO 4 BARS"
     std::string status;       // "HAND · BAR 3/8", "STEP 3 · BAR 5/16", "WAIT · NEXT BAR", "CHAIN NEXT", "IN CHAIN ×2"
+    std::string status_next;  // playing: the status at the next bar, when it is known (prepared ahead, issue #150)
     bool status_dashed = false; // steady and dashed (nobody pressed it: CHAIN NEXT)
     bool status_dim = false;    // CHAIN NEXT while the chain is HELD ("NEXT ON RESUME")
     ScenePlay play = ScenePlay::idle;
@@ -183,6 +184,7 @@ struct SceneCellLook {
     bool pending_fill = false;// the 40% fill (blink on)
     std::string name;
     std::string meta;         // "2 BARS", "1/2 · 2 BARS", "WAIT · 3 TO GO"
+    std::string meta_next;    // sounding: the meta at the next bar (prepared ahead, issue #150)
     SceneGlyph glyph = SceneGlyph::none;
     std::string next;         // "NEXT > BASS_B" (replaced)
     std::string tag;          // "x3" (shared) or "LNK" (linked)

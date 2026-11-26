@@ -27,6 +27,16 @@ void text(juce::Graphics& g, const juce::String& s, juce::Rectangle<int> r, juce
     text_cache::draw_fitted(g, s, r, just, 1, 0.75f, c);
 }
 
+// What text() will draw soon (the next bar's counter), made ahead (issue #150).
+void prepare(juce::Graphics& g, const juce::String& s, juce::Rectangle<int> r, juce::Colour c, float size,
+             juce::Justification just = juce::Justification::centredLeft)
+{
+    if (s.isNotEmpty()) {
+        g.setFont(theme::font(size));
+        text_cache::prepare_fitted(g, s, r, just, 1, 0.75f, c);
+    }
+}
+
 void play_triangle(juce::Graphics& g, juce::Rectangle<float> r, juce::Colour c)
 {
     juce::Path p;
@@ -230,7 +240,10 @@ void ChainStrip::paint_tile(juce::Graphics& g, std::size_t index) const
         }
     }
     if (!l.status.empty()) {
-        text(g, str(l.status), a.removeFromTop(18), filled ? ink : (l.held ? theme::lavender : green), 12.0f);
+        const auto status = a.removeFromTop(18);
+        const auto status_ink = filled ? ink : (l.held ? theme::lavender : green);
+        text(g, str(l.status), status, status_ink, 12.0f);
+        prepare(g, str(l.status_next), status, status_ink, 12.0f);
     }
     if (playing && l.cells > 0) {
         const int y = r.getBottom() - 4 - ui::chain::cells_h;
@@ -644,15 +657,14 @@ void ChainComponent::paintOverChildren(juce::Graphics& g)
         const juce::String label = tag.isNotEmpty() ? tag : juce::String("+ LEARN");
         const int w = std::min(r.getWidth() - 4, 7 * label.length() + 6);
         const juce::Rectangle<int> box(r.getRight() - w - 2, r.getBottom() - 15, w, 13);
-        g.setFont(theme::font(10.0f));
-        g.setColour(tag.isNotEmpty() ? theme::lavender : theme::background);
-        g.fillRect(box);
         if (tag.isEmpty()) {
-            g.setColour(theme::lavender);
-            theme::dashed_frame(g, box.toFloat(), 2.0f, 2.0f);
+            theme::unlearned_tag(g, box, label); // one cached picture (issue #150)
+            continue;
         }
-        text_cache::draw(g, label, box, juce::Justification::centred, false,
-                         tag.isNotEmpty() ? theme::background : theme::lavender);
+        g.setFont(theme::font(10.0f));
+        g.setColour(theme::lavender);
+        g.fillRect(box);
+        text_cache::draw(g, label, box, juce::Justification::centred, false, theme::background);
     }
 }
 
@@ -702,6 +714,9 @@ void ChainComponent::refresh(bool force)
     const auto total = ui::chain_total_bars(spans_, p);
     const auto elapsed = ui::chain_elapsed_bars(p);
     time_ = ui::chain_time_text(elapsed, total, tr.tempo_bpm, tr.beats_per_bar);
+    time_next_ = p.is_playing() && !p.is_held() && elapsed < total
+                     ? ui::chain_time_text(elapsed + 1u, total, tr.tempo_bpm, tr.beats_per_bar)
+                     : ui::ChainTimeText{};
     const auto playing = ui::chain_playing_index(c, p);
     const auto cued = ui::chain_cued_index(c, p);
     const auto sel = selection_.index(c);
@@ -1171,8 +1186,11 @@ void ChainComponent::paint_part(juce::Graphics& g, const ChainPart& part) const
     case Kind::time: {
         auto a = r.reduced(6, 2);
         const auto ink = head_.empty ? theme::dim(green) : green;
-        text(g, str(time_.bars), a.removeFromTop(a.getHeight() / 2), ink, 14.0f, juce::Justification::centredRight);
+        const auto top = a.removeFromTop(a.getHeight() / 2);
+        text(g, str(time_.bars), top, ink, 14.0f, juce::Justification::centredRight);
         text(g, str(time_.clock), a, ink, 14.0f, juce::Justification::centredRight);
+        prepare(g, str(time_next_.bars), top, ink, 14.0f, juce::Justification::centredRight);
+        prepare(g, str(time_next_.clock), a, ink, 14.0f, juce::Justification::centredRight);
         break;
     }
     case Kind::loop: {

@@ -200,6 +200,7 @@ struct ChainTileLook {
     bool diamond = false;
     ChainTileState state = ChainTileState::idle;
     std::string status;      // "BAR 3/8 · 1/2", "HELD", "CUED · NEXT BAR", "NEXT", "END" ...
+    std::string status_next; // playing: the status at the next bar within the step (prepared ahead, issue #150)
     std::uint32_t cells = 0; // the playing tile's bar cells (bars x repeat)
     int bar = -1;            // the playing cell (bars before it are played)
     bool held = false;

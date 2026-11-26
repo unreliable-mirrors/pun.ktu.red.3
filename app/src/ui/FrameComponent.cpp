@@ -104,6 +104,10 @@ struct FrameComponent::Measure {
 
 namespace {
 
+// Noted strings made per tick (issue #150): a new string is 0.05-0.2 ms;
+// a step at 120 BPM is 18 ticks at 144 Hz, room for 36.
+constexpr int warm_per_tick = 2;
+
 std::uint64_t thread_cycles(void* thread)
 {
     ULONG64 cycles = 0;
@@ -716,6 +720,12 @@ void FrameComponent::renderOpenGL()
 {
     frames_.fetch_add(1, std::memory_order_relaxed);
     paint_start_ms_ = now_ms(); // the components paint next, on this thread (paintOverChildren ends it)
+    if (measuring_.load(std::memory_order_relaxed)) {
+        const auto cached = text_cache::stats();
+        paint_made0_ = cached.made;
+        paint_make_ms0_ = cached.make_ms;
+        paint_cycles0_ = thread_cycles(GetCurrentThread());
+    }
     // The visuals first (issue #89): the components are drawn over them, and
     // the areas they leave transparent show the GL picture.
     visuals_->renderer().render(gl_, gl_width_.load(), gl_height_.load());
@@ -832,6 +842,12 @@ void FrameComponent::paint(juce::Graphics& g)
 {
     if (!options_.opengl) {
         paint_start_ms_ = now_ms(); // with OpenGL: renderOpenGL(), before the components paint
+        if (measuring_.load(std::memory_order_relaxed)) {
+            const auto cached = text_cache::stats();
+            paint_made0_ = cached.made;
+            paint_make_ms0_ = cached.make_ms;
+            paint_cycles0_ = thread_cycles(GetCurrentThread());
+        }
     }
     if (gl_visuals_ && visuals_->on()) {
         // The GL renderer draws the visuals under the components (issue #89):
@@ -852,6 +868,16 @@ void FrameComponent::paintOverChildren(juce::Graphics&)
     paint_ms_total_.store(paint_ms_total_.load(std::memory_order_relaxed) + ms, std::memory_order_relaxed);
     if (ms > paint_ms_max_.load(std::memory_order_relaxed)) {
         paint_ms_max_.store(ms, std::memory_order_relaxed);
+    }
+    if (measuring_.load(std::memory_order_relaxed)) { // issue #150: the slowest paints and their text-cache misses
+        const auto cached = text_cache::stats();
+        const SlowPaint p{ms, cached.made - paint_made0_, cached.make_ms - paint_make_ms0_,
+                          thread_cycles(GetCurrentThread()) - paint_cycles0_};
+        const std::lock_guard lock(slow_mutex_);
+        auto least = std::min_element(slow_.begin(), slow_.end(), [](const auto& a, const auto& b) { return a.ms < b.ms; });
+        if (p.ms > least->ms) {
+            *least = p;
+        }
     }
     if (!painted_) {
         painted_ = true;
@@ -1143,6 +1169,9 @@ void FrameComponent::tick()
     if (force_full_repaint_) {
         repaint();
     }
+    // Issue #150: the strings the paints noted for the next step or bar are
+    // made here, a few a tick, so the bar line's paint finds them cached.
+    (void)text_cache::warm(warm_per_tick);
 
     if (measure_ == nullptr) {
         return;
@@ -1178,11 +1207,25 @@ void FrameComponent::tick()
     if (text_cache::enabled()) { // issue #93
         const auto cached = text_cache::stats();
         line << "; text cache " << static_cast<juce::int64>(cached.entries) << " strings, "
-             << static_cast<juce::int64>(cached.made) << " made, " << static_cast<juce::int64>(cached.drawn) << " drawn";
+             << static_cast<juce::int64>(cached.made) << " made (" << static_cast<juce::int64>(cached.warmed)
+             << " warmed ahead), " << static_cast<juce::int64>(cached.drawn) << " drawn";
     }
     if (m.report) {
         m.report(line);
         m.report("  " + visuals_->stats()); // issue #89
+        juce::String slow = "  slowest paints:";
+        {
+            const std::lock_guard lock(slow_mutex_);
+            auto sorted = slow_;
+            std::sort(sorted.begin(), sorted.end(), [](const auto& a, const auto& b) { return a.ms > b.ms; });
+            for (const auto& p : sorted) {
+                slow << " " << juce::String(p.ms, 3) << " ms (CPU "
+                     << juce::String(static_cast<double>(p.cycles) / cycles_per_ms, 3) << " ms, "
+                     << static_cast<juce::int64>(p.made) << " strings made in " << juce::String(p.make_ms, 3) << " ms)";
+            }
+            slow_ = {};
+        }
+        m.report(slow);
     }
     if (m.phase == 0) {
         m.phase = 1;
@@ -1199,6 +1242,7 @@ void FrameComponent::tick()
         paint_ms_max_.store(0.0, std::memory_order_relaxed);
     } else {
         force_full_repaint_ = false;
+        measuring_.store(false, std::memory_order_relaxed);
         measure_.reset();
     }
 }
@@ -1216,6 +1260,11 @@ void FrameComponent::measure_frames(double seconds, std::function<void(const juc
     m.paints0 = paints_.load(std::memory_order_relaxed);
     m.paint_total0 = paint_ms_total_.load(std::memory_order_relaxed);
     paint_ms_max_.store(0.0, std::memory_order_relaxed);
+    {
+        const std::lock_guard lock(slow_mutex_);
+        slow_ = {};
+    }
+    measuring_.store(true, std::memory_order_relaxed);
 }
 
 bool FrameComponent::save_snapshot(const juce::File& file)

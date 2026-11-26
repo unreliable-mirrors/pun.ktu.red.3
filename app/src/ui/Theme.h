@@ -13,6 +13,7 @@
 #include <juce_graphics/juce_graphics.h>
 
 #include <array>
+#include <vector>
 
 namespace pun::app::theme {
 
@@ -48,6 +49,9 @@ inline constexpr float border = 1.0f;
 [[nodiscard]] const juce::String& type_family();
 [[nodiscard]] const juce::String& logo_family();
 
+// The family font() falls back to for characters OCR A lacks (issue #150).
+[[nodiscard]] const std::vector<juce::String>& fallback_type_families();
+
 [[nodiscard]] juce::Font font(float height);
 [[nodiscard]] juce::Font logo_font(float height);
 
@@ -60,5 +64,10 @@ void draw_frame(juce::Graphics& g, juce::Rectangle<int> bounds, juce::Colour col
 // line), but filled as rectangles instead of stroked paths (issue #96: the
 // MIDI learn tags' dashed boxes were a third of a full repaint).
 void dashed_frame(juce::Graphics& g, juce::Rectangle<float> r, float on, float off, float thickness = 1.0f);
+
+// A MIDI learn tag with nothing learned (+ LEARN): `box` filled dark, a
+// lavender 2 / 2 dashed frame, the label centred in 10 px lavender type.
+// Drawn as one cached picture (issue #150: a SCENES grid has a hundred).
+void unlearned_tag(juce::Graphics& g, juce::Rectangle<int> box, const juce::String& label);
 
 } // namespace pun::app::theme
