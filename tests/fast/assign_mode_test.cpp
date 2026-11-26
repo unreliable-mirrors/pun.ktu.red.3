@@ -1,8 +1,8 @@
 // Assign mode (issue #125, ADR 0064, 0162): a control's value action to its
 // modulation target for every block (SHAPE, TRACK FX, MIDI FX, MASTER, the
 // modulators' settings), the exclusions, and the mode's state machine
-// (latch, tap, drag depth, pickup, remove at 0, end, a full bank, SEL)
-// against an engine.
+// (latch, tap, drag the range's span, pickup, remove at 0, end, a full bank,
+// SEL) against an engine; the range's scale by shape (ADR 0188).
 
 #include <pun/engine/effect.hpp>
 #include <pun/engine/engine.hpp>
@@ -22,13 +22,14 @@
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
+#include <cmath>
+#include <cstdio>
 #include <optional>
 #include <string>
 #include <vector>
 
 using Catch::Approx;
 using pun::engine::ModAddress;
-using pun::engine::ModPolarity;
 using pun::engine::ModType;
 using pun::ui::AssignMode;
 using pun::ui::AssignResult;
@@ -112,6 +113,18 @@ std::string mod_step(std::size_t m, std::size_t step)
 std::size_t idx(auto e)
 {
     return static_cast<std::size_t>(e);
+}
+
+// An assignment's range, "FROM..TO" ("-0.250..0.250"); "none".
+std::string rs(const e::ModAssignment* a)
+{
+    if (a == nullptr) {
+        return "none";
+    }
+    char b[48];
+    const auto z = [](float v) { return std::abs(v) < 5e-4f ? 0.0f : v; }; // no "-0.000"
+    std::snprintf(b, sizeof b, "%.3f..%.3f", static_cast<double>(z(a->from)), static_cast<double>(z(a->to)));
+    return b;
 }
 
 } // namespace
@@ -292,10 +305,10 @@ TEST_CASE("assign mode: modulator settings map by type; a modulator's own settin
     CHECK_FALSE(r.target(""));
     CHECK_FALSE(r.target("tracks_select"));
     CHECK_FALSE(r.target("mod_m01_asn"));
-    CHECK(u::assign_banner_text(2, ModType::env) == "ASSIGN M03 ENV \xc2\xb7 TAP A CONTROL \xc2\xb7 DRAG FOR DEPTH");
+    CHECK(u::assign_banner_text(2, ModType::env) == "ASSIGN M03 ENV \xc2\xb7 TAP A CONTROL \xc2\xb7 DRAG FOR RANGE");
 }
 
-TEST_CASE("assign mode: latch, tap at 25%, drag depth live, pick up, remove at 0, end", "[ui][assign]")
+TEST_CASE("assign mode: latch, tap the default range, drag its span live, pick up, remove at 0, end", "[ui][assign]")
 {
     Rig r;
     auto& m = *r.model;
@@ -320,66 +333,88 @@ TEST_CASE("assign mode: latch, tap at 25%, drag depth live, pick up, remove at 0
     CHECK(mode.active());
     CHECK(mode.modulator() == 0);
 
-    // A tap: +25%, LFO's BI.
+    // A tap: LFO's default range, -25..+25% (ADR 0188).
     REQUIRE(mode.press(m, level));
     CHECK(mode.release(m) == AssignResult::assigned);
     REQUIRE(r.bank(0, level) != nullptr);
-    CHECK(pun::ui::mod_depth_of(*r.bank(0, level)) == Approx(0.25f));
-    CHECK(pun::ui::mod_polarity_of(*r.bank(0, level)) == ModPolarity::bi);
-    CHECK(pun::ui::mod_depth_of(*u::find_assignment(m, 0, level)) == Approx(0.25f));
+    CHECK(rs(r.bank(0, level)) == "-0.250..0.250");
+    const auto found = u::find_assignment(m, 0, level);
+    REQUIRE(found);
+    CHECK(rs(&*found) == "-0.250..0.250");
     // A tap on it again picks it up: nothing changes.
     REQUIRE(mode.press(m, level));
-    CHECK(mode.gesture_depth() == Approx(0.25f));
+    CHECK(mode.gesture_range() == e::ModRange{-0.25f, 0.25f});
     CHECK(mode.release(m) == AssignResult::none);
-    CHECK(pun::ui::mod_depth_of(*r.bank(0, level)) == Approx(0.25f));
+    CHECK(rs(r.bank(0, level)) == "-0.250..0.250");
 
     // A drag within the slop is still a tap's press.
     REQUIRE(mode.press(m, pan));
     CHECK(mode.drag(m, -(u::assign::slop - 1)) == AssignResult::none);
     CHECK_FALSE(mode.dragging());
     CHECK(r.bank(0, pan) == nullptr);
-    // Past it: 1 px per 1%, up positive, live.
+    // Past it: 1 px per 1% of TO - FROM, up positive, live; symmetric stays
+    // symmetric.
     CHECK(mode.drag(m, -30) == AssignResult::assigned);
     CHECK(mode.dragging());
     REQUIRE(r.bank(0, pan) != nullptr);
-    CHECK(pun::ui::mod_depth_of(*r.bank(0, pan)) == Approx(0.30f));
+    CHECK(rs(r.bank(0, pan)) == "-0.150..0.150");
     CHECK(mode.drag(m, -60) == AssignResult::changed);
-    CHECK(pun::ui::mod_depth_of(*r.bank(0, pan)) == Approx(0.60f));
+    CHECK(rs(r.bank(0, pan)) == "-0.300..0.300");
     CHECK(mode.drag(m, 20) == AssignResult::changed); // below the press: inverted
-    CHECK(pun::ui::mod_depth_of(*r.bank(0, pan)) == Approx(-0.20f));
-    CHECK(mode.drag(m, -500) == AssignResult::changed); // clamped
-    CHECK(pun::ui::mod_depth_of(*r.bank(0, pan)) == Approx(1.0f));
+    CHECK(rs(r.bank(0, pan)) == "0.100..-0.100");
+    CHECK(mode.drag(m, -500) == AssignResult::changed); // clamped: a span of 200%
+    CHECK(rs(r.bank(0, pan)) == "-1.000..1.000");
     CHECK(mode.drag(m, 20) == AssignResult::changed);
     CHECK(mode.release(m) == AssignResult::none); // a drag's release adds nothing
-    CHECK(pun::ui::mod_depth_of(*r.bank(0, pan)) == Approx(-0.20f));
+    CHECK(rs(r.bank(0, pan)) == "0.100..-0.100");
 
-    // Pick-up: a press on the assigned control starts from its depth.
+    // Pick-up: a press on the assigned control starts from its span (-20%).
     REQUIRE(mode.press(m, pan));
     CHECK(mode.drag(m, -10) == AssignResult::changed);
-    CHECK(pun::ui::mod_depth_of(*r.bank(0, pan)) == Approx(-0.10f));
-    // To 0: removed; on past 0 it comes back, with the polarity it had.
+    CHECK(rs(r.bank(0, pan)) == "0.050..-0.050");
+    // To 0: removed; on past 0 it comes back, with the shape it had.
     CHECK(mode.drag(m, -20) == AssignResult::removed);
     CHECK(r.bank(0, pan) == nullptr);
     CHECK(mode.drag(m, -25) == AssignResult::assigned);
-    CHECK(pun::ui::mod_depth_of(*r.bank(0, pan)) == Approx(0.05f));
+    CHECK(rs(r.bank(0, pan)) == "-0.025..0.025");
     CHECK(mode.drag(m, -20) == AssignResult::removed);
     CHECK(mode.release(m) == AssignResult::none);
     CHECK(r.bank(0, pan) == nullptr);
     CHECK(m.modulators().targets[0] == 1);
 
-    // ENV's default: UNI.
+    // ENV's default: 0..+25%; a drag keeps it one-sided, up to 100%, and
+    // inverts it past 0.
     REQUIRE(mode.latch(m, 2));
     REQUIRE(mode.press(m, pan));
     CHECK(mode.release(m) == AssignResult::assigned);
-    CHECK(pun::ui::mod_polarity_of(*r.bank(2, pan)) == ModPolarity::uni);
-    // An inverted (polarity changed) assignment keeps its polarity when dragged.
+    CHECK(rs(r.bank(2, pan)) == "0.000..0.250");
+    REQUIRE(mode.press(m, level));
+    CHECK(mode.drag(m, -40) == AssignResult::assigned);
+    CHECK(rs(r.bank(2, level)) == "0.000..0.400");
+    CHECK(mode.drag(m, -500) == AssignResult::changed);
+    CHECK(rs(r.bank(2, level)) == "0.000..1.000");
+    CHECK(mode.drag(m, 30) == AssignResult::changed);
+    CHECK(rs(r.bank(2, level)) == "0.000..-0.300");
+    (void)mode.release(m);
+    // A lopsided range scales both ends in proportion, within -1..1.
     e::ModAssignment a = *r.bank(2, pan);
-    pun::ui::set_mod_depth(a, pun::ui::mod_depth_of(a), ModPolarity::bi);
+    a.from = -0.1f;
+    a.to = 0.4f;
+    REQUIRE(m.assign_modulation(a));
+    REQUIRE(mode.press(m, pan));
+    CHECK(mode.gesture_range() == e::ModRange{-0.1f, 0.4f});
+    CHECK(mode.drag(m, -10) == AssignResult::changed);
+    CHECK(rs(r.bank(2, pan)) == "-0.120..0.480");
+    CHECK(mode.drag(m, -500) == AssignResult::changed); // TO reaches +100% at a span of 125%
+    CHECK(rs(r.bank(2, pan)) == "-0.250..1.000");
+    (void)mode.release(m);
+    // FROM = TO (a constant offset, from the target list): the type's shape.
+    a.from = 0.2f;
+    a.to = 0.2f;
     REQUIRE(m.assign_modulation(a));
     REQUIRE(mode.press(m, pan));
     CHECK(mode.drag(m, -10) == AssignResult::changed);
-    CHECK(pun::ui::mod_polarity_of(*r.bank(2, pan)) == ModPolarity::bi);
-    CHECK(pun::ui::mod_depth_of(*r.bank(2, pan)) == Approx(0.35f));
+    CHECK(rs(r.bank(2, pan)) == "0.000..0.100");
     (void)mode.release(m);
 
     // Its own settings are refused.
@@ -397,6 +432,39 @@ TEST_CASE("assign mode: latch, tap at 25%, drag depth live, pick up, remove at 0
     r.frame();
     mode.validate(m);
     CHECK_FALSE(mode.active());
+}
+
+TEST_CASE("assign mode: the range's scale keeps its shape", "[ui][assign]")
+{
+    const e::ModRange none{};
+    // Symmetric, one-sided, lopsided, inverted; spans in -2..2.
+    CHECK(u::scale_mod_range({-0.25f, 0.25f}, 0.8f, none) == e::ModRange{-0.4f, 0.4f});
+    CHECK(u::scale_mod_range({0.0f, 0.25f}, 0.8f, none) == e::ModRange{0.0f, 0.8f});
+    CHECK(u::scale_mod_range({0.0f, -0.25f}, -0.5f, none) == e::ModRange{0.0f, -0.5f});
+    const auto l = u::scale_mod_range({-0.1f, 0.4f}, 1.0f, none);
+    CHECK(l.from == Approx(-0.2f));
+    CHECK(l.to == Approx(0.8f));
+    CHECK(u::scale_mod_range({-0.25f, 0.25f}, -0.5f, none) == e::ModRange{0.25f, -0.25f}); // inverts
+    const auto i = u::scale_mod_range({0.3f, -0.1f}, -0.2f, none); // an inverted one keeps its side
+    CHECK(i.from == Approx(0.15f));
+    CHECK(i.to == Approx(-0.05f));
+    // The span stops where an end reaches 100%.
+    CHECK(u::max_span_percent({-0.25f, 0.25f}) == 200);
+    CHECK(u::max_span_percent({0.0f, 0.25f}) == 100);
+    CHECK(u::max_span_percent({-0.1f, 0.4f}) == 125);
+    CHECK(u::max_span_percent({0.2f, 0.2f}) == 0);
+    CHECK(u::scale_mod_range({-0.25f, 0.25f}, 5.0f, none) == e::ModRange{-1.0f, 1.0f});
+    CHECK(u::scale_mod_range({0.0f, 0.25f}, -3.0f, none) == e::ModRange{0.0f, -1.0f});
+    // No span: the fallback's shape (the type's default); none at all: 0 / 0.
+    CHECK(u::scale_mod_range({0.2f, 0.2f}, 0.5f, e::default_mod_range(ModType::lfo)) == e::ModRange{-0.25f, 0.25f});
+    CHECK(u::scale_mod_range({0.2f, 0.2f}, 0.5f, none) == none);
+    // Each type's tap.
+    CHECK(e::default_mod_range(ModType::lfo) == e::ModRange{-0.25f, 0.25f});
+    CHECK(e::default_mod_range(ModType::random) == e::ModRange{-0.25f, 0.25f});
+    CHECK(e::default_mod_range(ModType::step) == e::ModRange{-0.25f, 0.25f});
+    CHECK(e::default_mod_range(ModType::env) == e::ModRange{0.0f, 0.25f});
+    CHECK(e::default_mod_range(ModType::note) == e::ModRange{0.0f, 0.25f});
+    CHECK(e::default_mod_range(ModType::macro) == e::ModRange{0.0f, 0.25f});
 }
 
 TEST_CASE("assign mode: a full bank refuses a new target; a SEL assignment is edited as it is", "[ui][assign]")
@@ -430,7 +498,7 @@ TEST_CASE("assign mode: a full bank refuses a new target; a SEL assignment is ed
     const auto cutoff = e::sound_address(0, e::SoundParam::cutoff);
     REQUIRE(mode.press(m, cutoff));
     CHECK(mode.drag(m, -10) == AssignResult::changed);
-    CHECK(pun::ui::mod_depth_of(*r.bank(0, cutoff)) == Approx(0.35f));
+    CHECK(rs(r.bank(0, cutoff)) == "0.000..0.350"); // 0..+25% one-sided
     (void)mode.release(m);
     REQUIRE(m.remove_modulation(0, cutoff, false));
 
@@ -448,7 +516,7 @@ TEST_CASE("assign mode: a full bank refuses a new target; a SEL assignment is ed
     CHECK(found->follow_selected);
     REQUIRE(mode.press(m, level));
     CHECK(mode.drag(m, -10) == AssignResult::changed);
-    CHECK(pun::ui::mod_depth_of(*r.bank(0, sel.target, true)) == Approx(0.6f));
+    CHECK(rs(r.bank(0, sel.target, true)) == "0.000..0.600");
     CHECK(r.bank(0, level) == nullptr);
     (void)mode.release(m);
     // Another track's Level doesn't find it.
@@ -469,7 +537,7 @@ TEST_CASE("assign mode: a long press on ASN is one-shot; the first target gestur
     CHECK_FALSE(mode.latch_one_shot(m, 1)); // an empty slot
     CHECK_FALSE(mode.active());
 
-    // One-shot: a tap assigns at +25% and ends it.
+    // One-shot: a tap assigns the default range and ends it.
     REQUIRE(mode.latch_one_shot(m, 0));
     CHECK(mode.active());
     CHECK(mode.one_shot());
@@ -481,9 +549,9 @@ TEST_CASE("assign mode: a long press on ASN is one-shot; the first target gestur
     CHECK_FALSE(mode.active());
     CHECK_FALSE(mode.one_shot());
     REQUIRE(r.bank(0, level) != nullptr);
-    CHECK(pun::ui::mod_depth_of(*r.bank(0, level)) == Approx(0.25f));
+    CHECK(rs(r.bank(0, level)) == "-0.250..0.250");
 
-    // One-shot: a drag sets the depth live, the release ends it.
+    // One-shot: a drag sets the range live, the release ends it.
     REQUIRE(mode.latch_one_shot(m, 0));
     REQUIRE(mode.press(m, pan));
     CHECK(mode.drag(m, -30) == AssignResult::assigned);
@@ -492,7 +560,7 @@ TEST_CASE("assign mode: a long press on ASN is one-shot; the first target gestur
     CHECK(mode.release(m) == AssignResult::none);
     CHECK_FALSE(mode.active());
     REQUIRE(r.bank(0, pan) != nullptr);
-    CHECK(pun::ui::mod_depth_of(*r.bank(0, pan)) == Approx(0.40f));
+    CHECK(rs(r.bank(0, pan)) == "-0.200..0.200");
 
     // One-shot: a pick-up (a tap on an assigned control) ends it too.
     REQUIRE(mode.latch_one_shot(m, 0));
@@ -522,7 +590,7 @@ TEST_CASE("assign mode: a long press on ASN is one-shot; the first target gestur
     CHECK(mode.active()); // latched: stays
 }
 
-TEST_CASE("assign mode: a held ASN pad and a turned knob assign with the turn's depth; the release ends it",
+TEST_CASE("assign mode: a held ASN pad and a turned knob assign with the turn's span; the release ends it",
           "[ui][assign]")
 {
     Rig r;
@@ -540,36 +608,35 @@ TEST_CASE("assign mode: a held ASN pad and a turned knob assign with the turn's 
     CHECK_FALSE(mode.pad_down(m, 1, 0.0)); // an empty slot
     CHECK_FALSE(mode.holding());
 
-    // Held: the turn's movement is the depth (127 steps = 100%), whole
-    // percent, live; LFO's BI.
+    // Held: the turn's movement is the span (1 step per 1%, ADR 0188), live;
+    // LFO's shape, symmetric.
     REQUIRE(mode.pad_down(m, 0, 1000.0));
     CHECK(mode.active());
     CHECK(mode.holding());
-    CHECK(u::assign_banner_text(0, ModType::lfo, false, true) == "ASSIGN M01 LFO \xc2\xb7 TURN A KNOB FOR DEPTH");
+    CHECK(u::assign_banner_text(0, ModType::lfo, false, true) == "ASSIGN M01 LFO \xc2\xb7 TURN A KNOB FOR RANGE");
     CHECK(mode.turn(m, "knob1", level, 0.0f) == AssignResult::none); // a first message: where it is
     CHECK(r.bank(0, level) == nullptr);
     CHECK(mode.turn(m, "knob1", level, 32 * step) == AssignResult::assigned);
     REQUIRE(r.bank(0, level) != nullptr);
-    CHECK(pun::ui::mod_depth_of(*r.bank(0, level)) == Approx(0.25f)); // 32/127 = 25.2%
-    CHECK(pun::ui::mod_polarity_of(*r.bank(0, level)) == ModPolarity::bi);
+    CHECK(rs(r.bank(0, level)) == "-0.160..0.160");
     CHECK(mode.turn(m, "knob1", level, 32 * step) == AssignResult::changed);
-    CHECK(pun::ui::mod_depth_of(*r.bank(0, level)) == Approx(0.50f));
-    CHECK(mode.turn(m, "knob1", level, 127 * step) == AssignResult::changed);
-    CHECK(pun::ui::mod_depth_of(*r.bank(0, level)) == Approx(1.0f)); // clamped
-    CHECK(mode.gesture_depth() == Approx(1.0f));
+    CHECK(rs(r.bank(0, level)) == "-0.320..0.320");
+    CHECK(mode.turn(m, "knob1", level, 200 * step) == AssignResult::changed);
+    CHECK(rs(r.bank(0, level)) == "-1.000..1.000"); // clamped: a span of 200%
+    CHECK(mode.gesture_range() == e::ModRange{-1.0f, 1.0f});
     // Back down: the sum counts past the clamp (relative to where the knob began).
-    CHECK(mode.turn(m, "knob1", level, -191 * step) == AssignResult::removed); // back to where it began: 0
+    CHECK(mode.turn(m, "knob1", level, -264 * step) == AssignResult::removed); // back to where it began: 0
     CHECK(r.bank(0, level) == nullptr);
     CHECK(mode.turn(m, "knob1", level, -32 * step) == AssignResult::assigned);
-    CHECK(pun::ui::mod_depth_of(*r.bank(0, level)) == Approx(-0.25f));
+    CHECK(rs(r.bank(0, level)) == "0.160..-0.160");
 
     // Another knob: its own gesture on its own target, from 0.
     CHECK(mode.turn(m, "knob2", pan, -64 * step) == AssignResult::assigned);
     REQUIRE(r.bank(0, pan) != nullptr);
-    CHECK(pun::ui::mod_depth_of(*r.bank(0, pan)) == Approx(-0.50f));
-    // The first knob again picks up its depth (-25%) and adds to it.
+    CHECK(rs(r.bank(0, pan)) == "0.320..-0.320");
+    // The first knob again picks up its span (-32%) and adds to it.
     CHECK(mode.turn(m, "knob1", level, 13 * step) == AssignResult::changed);
-    CHECK(pun::ui::mod_depth_of(*r.bank(0, level)) == Approx(-0.15f));
+    CHECK(rs(r.bank(0, level)) == "0.095..-0.095");
     // Its own settings are refused (the caller moves the control instead).
     CHECK(mode.turn(m, "knob3", e::modulator_setting_address(0, 0), 10 * step) == AssignResult::refused);
 
@@ -580,7 +647,7 @@ TEST_CASE("assign mode: a held ASN pad and a turned knob assign with the turn's 
     CHECK_FALSE(mode.active());
     CHECK_FALSE(mode.holding());
     CHECK(mode.turn(m, "knob1", level, 10 * step) == AssignResult::none);
-    CHECK(pun::ui::mod_depth_of(*r.bank(0, level)) == Approx(-0.15f));
+    CHECK(rs(r.bank(0, level)) == "0.095..-0.095");
 
     // A short tap latches (0162); the pad again ends it.
     REQUIRE(mode.pad_down(m, 2, 2000.0));
@@ -597,14 +664,13 @@ TEST_CASE("assign mode: a held ASN pad and a turned knob assign with the turn's 
     CHECK(mode.pad_up(2, 4000.0 + u::assign::hold_ms));
     CHECK_FALSE(mode.active());
 
-    // A held pad switches from a latched other modulator; ENV is UNI.
+    // A held pad switches from a latched other modulator; ENV one-sided.
     REQUIRE(mode.latch(m, 0));
     REQUIRE(mode.pad_down(m, 2, 5000.0));
     CHECK(mode.modulator() == 2);
     CHECK(mode.turn(m, "free:1:20", pan, 20 * step) == AssignResult::assigned);
     REQUIRE(r.bank(2, pan) != nullptr);
-    CHECK(pun::ui::mod_depth_of(*r.bank(2, pan)) == Approx(0.16f));
-    CHECK(pun::ui::mod_polarity_of(*r.bank(2, pan)) == ModPolarity::uni);
+    CHECK(rs(r.bank(2, pan)) == "0.000..0.200");
     // Esc while held ends it; the release then does nothing.
     mode.end();
     CHECK_FALSE(mode.holding());

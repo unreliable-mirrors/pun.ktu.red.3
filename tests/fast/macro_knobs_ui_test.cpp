@@ -206,7 +206,8 @@ TEST_CASE("macro knobs ui: K1-K8 through the frame's routing; PICKUP / JUMP; a h
     frame();
     CHECK_FALSE(mods.knob_mode().isVisible());
 
-    // M1's ASN pad held: K1 assigns M2's Value (+10 steps: +8%), the value kept.
+    // M1's ASN pad held: K1 assigns M2's Value (+10 steps: a span of 10%, an
+    // LFO's -5..+5%; ADR 0188), the value kept.
     note(36, true);
     frame();
     REQUIRE(overlay.active());
@@ -216,7 +217,8 @@ TEST_CASE("macro knobs ui: K1-K8 through the frame's routing; PICKUP / JUMP; a h
     const auto& bank = engine.modulation();
     const auto i = bank.find(0, macro_value_address(1), false);
     REQUIRE(i < bank.assignment_count());
-    CHECK(pun::ui::mod_depth_of(bank.assignments()[i]) == Approx(0.08f));
+    CHECK(bank.assignments()[i].from == Approx(-0.05f));
+    CHECK(bank.assignments()[i].to == Approx(0.05f));
     CHECK(macro(model, 1) == Approx(101.0f / 127.0f));
     CHECK(overlay.hold_action() == u::mod_action_name({u::ModAction::Kind::ctl, 1, u::ModCtl::macro_value}));
     note(36, false);

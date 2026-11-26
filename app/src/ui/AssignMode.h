@@ -4,16 +4,18 @@
 // whole frame, on top while assign mode is on:
 //
 // - the lavender banner in the top bar's place ("ASSIGN M03 LFO · TAP A
-//   CONTROL · DRAG FOR DEPTH" and DONE; PANIC stays reachable), a 4 px
+//   CONTROL · DRAG FOR RANGE" and DONE; PANIC stays reachable), a 4 px
 //   lavender frame round the screen;
 // - every modulatable control on screen (a ValueControl whose knob action
 //   maps to a target, ui::assign_target, and STEP's steps) with a dashed
-//   lavender outline and a "+" chip, or a solid one and its depth ("+25%")
-//   when the modulator already reaches it; everything else under a veil that
-//   leaves it at 30%; the assigning tile's ASN lit;
-// - the pointer: a tap on a control assigns it at +25%, a vertical drag sets
-//   the depth live, 0 removes (ui::AssignMode). Controls underneath never see
-//   the press, so they don't change their own value. The tiles, PAGE,
+//   lavender outline and a "+" chip, or a solid one and its range ("+25%",
+//   "-25..+25%"; ADR 0188) when the modulator already reaches it;
+//   everything else under a veil that leaves it at 30%; the assigning
+//   tile's ASN lit;
+// - the pointer: a tap on a control assigns the type's default range, a
+//   vertical drag scales it live, 0 removes (ui::AssignMode). Controls
+//   underneath never see the press, so they don't change their own value.
+//   The tiles, PAGE,
 //   HEIGHT, the F1-F4 switcher and PANIC take their taps as usual
 //   (pass-through: hitTest is false there).
 // - Issue #127: a long press on ASN latches it one-shot; a held learned ASN
@@ -48,7 +50,7 @@ public:
         std::string action;
         engine::ModAddress address{};
         juce::Rectangle<int> rect;
-        std::optional<float> depth; // assigned: its depth
+        std::optional<engine::ModRange> range; // assigned: its range (ADR 0188)
         bool pressed = false;
         friend bool operator==(const Item&, const Item&) = default;
     };

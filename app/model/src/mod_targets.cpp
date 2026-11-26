@@ -395,25 +395,109 @@ std::string mod_target_value_text(const ModAddress& address, std::uint8_t kind, 
 }
 
 // ---------------------------------------------------------------------------
-// Depth
+// The range
 
-float mod_depth_normal(float depth) noexcept
+float mod_offset_normal(float offset) noexcept
 {
-    return (std::clamp(depth, -1.0f, 1.0f) + 1.0f) * 0.5f;
+    return (std::clamp(offset, -1.0f, 1.0f) + 1.0f) * 0.5f;
 }
 
-float mod_depth_from_normal(float normal) noexcept
+float mod_offset_from_normal(float normal) noexcept
 {
     const float d = std::clamp(normal, 0.0f, 1.0f) * 2.0f - 1.0f;
     return static_cast<float>(std::lround(d * 100.0f)) / 100.0f;
 }
 
-std::string mod_depth_text(float depth)
+std::string mod_offset_text(float offset)
 {
-    const int p = static_cast<int>(std::lround(std::clamp(depth, -1.0f, 1.0f) * 100.0f));
+    const int p = static_cast<int>(std::lround(std::clamp(offset, -1.0f, 1.0f) * 100.0f));
     char b[16];
     std::snprintf(b, sizeof b, p > 0 ? "+%d%%" : "%d%%", p);
     return b;
+}
+
+std::string mod_range_percent_text(const engine::ModRange& r)
+{
+    const int f = static_cast<int>(std::lround(std::clamp(r.from, -1.0f, 1.0f) * 100.0f));
+    const int t = static_cast<int>(std::lround(std::clamp(r.to, -1.0f, 1.0f) * 100.0f));
+    if (f == 0) {
+        return mod_offset_text(r.to);
+    }
+    char b[32];
+    std::snprintf(b, sizeof b, "%+d..%+d%%", f, t);
+    return b;
+}
+
+namespace {
+
+// A change of `d` in a target's display units, signed.
+std::string signed_delta(Fmt f, float d)
+{
+    char b[32];
+    const char* sign = d < 0.0f ? "-" : "+";
+    const float m = std::abs(d);
+    const double dd = static_cast<double>(d);
+    switch (f) {
+    case Fmt::db: std::snprintf(b, sizeof b, "%s%.1f DB", sign, static_cast<double>(m)); break;
+    case Fmt::hz:
+    case Fmt::tone: return sign + format(Fmt::hz, m); // tone: worked out in Hz by the caller
+    case Fmt::seconds: return sign + format(Fmt::ms, m * 1000.0f);
+    case Fmt::ms: return sign + format(Fmt::ms, m);
+    case Fmt::pct: std::snprintf(b, sizeof b, "%+d%%", static_cast<int>(std::lround(dd * 100.0))); break;
+    case Fmt::pan: {
+        const int p = static_cast<int>(std::lround(dd * 100.0));
+        std::snprintf(b, sizeof b, p < 0 ? "L%d" : "R%d", std::abs(p));
+        break;
+    }
+    case Fmt::oct: std::snprintf(b, sizeof b, "%+.1f OCT", dd); break;
+    case Fmt::st: std::snprintf(b, sizeof b, "%+d ST", static_cast<int>(std::lround(dd))); break;
+    case Fmt::deg: std::snprintf(b, sizeof b, "%+.0f DEG", dd); break;
+    case Fmt::ratio: std::snprintf(b, sizeof b, "%+.1f:1", dd); break;
+    case Fmt::bits: std::snprintf(b, sizeof b, "%+d BIT", static_cast<int>(std::lround(dd))); break;
+    case Fmt::times: std::snprintf(b, sizeof b, "%+.1fX", dd); break;
+    case Fmt::tilt: std::snprintf(b, sizeof b, "%+.2f", dd); break;
+    case Fmt::plain: std::snprintf(b, sizeof b, m >= 10.0f ? "%+.0f" : "%+.2f", dd); break;
+    }
+    return b;
+}
+
+} // namespace
+
+std::string mod_offset_unit_text(const ModAddress& address, std::uint8_t kind, std::optional<float> base, float offset)
+{
+    const float o = std::clamp(offset, -1.0f, 1.0f);
+    if (o == 0.0f) {
+        return "0";
+    }
+    if (!base || !(*base == *base) || engine::mod_target_spec(address, kind) == nullptr) {
+        return mod_offset_text(o);
+    }
+    const float b = std::clamp(*base, 0.0f, 1.0f);
+    const float e = std::clamp(b + o, 0.0f, 1.0f);
+    const Fmt f = fmt_of(address, kind);
+    float v0 = engine::mod_display_value(address, kind, b);
+    float v1 = engine::mod_display_value(address, kind, e);
+    if (!(v0 == v0) || !(v1 == v1)) {
+        return mod_offset_text(o);
+    }
+    if (v1 == v0) {
+        return "0"; // clamped at the end it pushes past: no change
+    }
+    if (f == Fmt::db && (!std::isfinite(v0) || v0 <= -60.0f || !std::isfinite(v1) || v1 <= -60.0f)) {
+        return format(Fmt::db, v1); // from or to -INF: the value it reaches
+    }
+    if (f == Fmt::tone) {
+        v0 = 500.0f * std::pow(40.0f, std::clamp(v0, 0.0f, 1.0f));
+        v1 = 500.0f * std::pow(40.0f, std::clamp(v1, 0.0f, 1.0f));
+    }
+    return signed_delta(f, v1 - v0);
+}
+
+std::string mod_range_unit_text(const ModAddress& address, std::uint8_t kind, std::optional<float> base,
+                                const engine::ModRange& range)
+{
+    return mod_offset_unit_text(address, kind, base, range.from) + " .. " +
+           mod_offset_unit_text(address, kind, base, range.to);
 }
 
 // ---------------------------------------------------------------------------
@@ -449,10 +533,13 @@ ModTargetRow mod_target_row(const engine::ModAssignment& a, const engine::ModAss
         r.reason = a.target.domain == ModDomain::sound ? "NO SOUND" : "OFF";
     }
     r.active = r.reason.empty();
+    std::optional<float> base;
     if (readout != nullptr && readout->active) {
         r.known = true;
         r.value = mod_target_value_text(resolved, r.kind, readout->value);
+        base = readout->base;
     }
+    r.range = mod_range_unit_text(resolved, r.kind, base, mod_range_of(a));
     return r;
 }
 
@@ -499,29 +586,41 @@ std::vector<ModTargetRow> mod_target_rows(const ViewModel& model, std::size_t mo
 // ---------------------------------------------------------------------------
 // Writes
 
-bool set_mod_target_depth(ViewModel& model, std::size_t modulator, std::size_t row, float depth)
+namespace {
+
+float whole_percent(float v) noexcept
+{
+    return static_cast<float>(std::lround(std::clamp(v, -1.0f, 1.0f) * 100.0f)) / 100.0f;
+}
+
+} // namespace
+
+bool set_mod_target_range(ViewModel& model, std::size_t modulator, std::size_t row, const engine::ModRange& range)
 {
     auto a = nth(model, modulator, row);
-    if (!a || !(depth == depth)) {
+    if (!a || !(range.from == range.from) || !(range.to == range.to)) {
         return false;
     }
-    const float d = std::clamp(depth, -1.0f, 1.0f);
-    if (mod_depth_of(*a) == d) { // #163
+    const engine::ModRange r{whole_percent(range.from), whole_percent(range.to)};
+    if (r.from == 0.0f && r.to == 0.0f) {
+        return false; // the bin removes, not the slider
+    }
+    if (mod_range_of(*a) == r) {
         return true;
     }
-    set_mod_depth(*a, d, mod_polarity_of(*a)); // #163
+    set_mod_range(*a, r);
     return model.assign_modulation(*a);
 }
 
-bool toggle_mod_target_polarity(ViewModel& model, std::size_t modulator, std::size_t row)
+bool set_mod_target_end(ViewModel& model, std::size_t modulator, std::size_t row, ModHandle handle, float offset)
 {
-    auto a = nth(model, modulator, row);
+    const auto a = nth(model, modulator, row);
     if (!a) {
         return false;
     }
-    set_mod_depth(*a, mod_depth_of(*a), // #163
-                  mod_polarity_of(*a) == engine::ModPolarity::bi ? engine::ModPolarity::uni : engine::ModPolarity::bi);
-    return model.assign_modulation(*a);
+    auto r = mod_range_of(*a);
+    (handle == ModHandle::from ? r.from : r.to) = offset;
+    return set_mod_target_range(model, modulator, row, r);
 }
 
 bool toggle_mod_target_sel(ViewModel& model, std::size_t modulator, std::size_t row)
@@ -562,7 +661,7 @@ bool perform_mod_target_value(ViewModel& model, const ModulatorsUi& ui, const Mo
     if (action.kind != ModAction::Kind::target || !(normal == normal)) {
         return false;
     }
-    return set_mod_target_depth(model, ui.selected(), action.row, mod_depth_from_normal(normal));
+    return set_mod_target_end(model, ui.selected(), action.row, action.handle, mod_offset_from_normal(normal));
 }
 
 std::optional<float> mod_target_normal(const ViewModel& model, const ModulatorsUi& ui, const ModAction& action)
@@ -574,7 +673,108 @@ std::optional<float> mod_target_normal(const ViewModel& model, const ModulatorsU
     if (!a) {
         return std::nullopt;
     }
-    return mod_depth_normal(mod_depth_of(*a)); // #163
+    return mod_offset_normal(action.handle == ModHandle::from ? a->from : a->to);
+}
+
+// ---------------------------------------------------------------------------
+// The range slider
+
+int mod_range_x(const Rect& track, float offset) noexcept
+{
+    if (track.w <= 1) {
+        return track.x;
+    }
+    const float n = mod_offset_normal(offset);
+    return track.x + static_cast<int>(std::lround(n * static_cast<float>(track.w - 1)));
+}
+
+ModRangeGrab mod_range_grab(const Rect& track, const engine::ModRange& r, int x) noexcept
+{
+    if (track.empty()) {
+        return ModRangeGrab::none;
+    }
+    const int xf = mod_range_x(track, r.from);
+    const int xt = mod_range_x(track, r.to);
+    const int df = std::abs(x - xf);
+    const int dt = std::abs(x - xt);
+    const auto nearer = [&] {
+        if (df != dt) {
+            return df < dt ? ModRangeGrab::from : ModRangeGrab::to;
+        }
+        if (xf == xt) {
+            return x < xf ? ModRangeGrab::from : ModRangeGrab::to; // on one place: TO right, FROM left
+        }
+        return ModRangeGrab::to; // half way: TO
+    };
+    if (std::min(df, dt) <= mod_targets::grab_px) {
+        return nearer();
+    }
+    if (x > std::min(xf, xt) && x < std::max(xf, xt)) {
+        return ModRangeGrab::both;
+    }
+    return nearer();
+}
+
+engine::ModRange mod_range_drag(const Rect& track, const engine::ModRange& start, ModRangeGrab grab, int dx,
+                                bool fine) noexcept
+{
+    if (track.w <= 1 || grab == ModRangeGrab::none) {
+        return start;
+    }
+    // The track's width is 200%: an offset of dx px.
+    float d = static_cast<float>(dx) * 2.0f / static_cast<float>(track.w - 1);
+    if (fine) {
+        d *= 0.25f;
+    }
+    d = static_cast<float>(std::lround(d * 100.0f)) / 100.0f;
+    engine::ModRange r{whole_percent(start.from), whole_percent(start.to)};
+    switch (grab) {
+    case ModRangeGrab::from: r.from = whole_percent(r.from + d); break;
+    case ModRangeGrab::to: r.to = whole_percent(r.to + d); break;
+    case ModRangeGrab::both: {
+        const float lo = std::min(r.from, r.to);
+        const float hi = std::max(r.from, r.to);
+        d = std::clamp(d, -1.0f - lo, 1.0f - hi); // the width kept
+        r.from = whole_percent(r.from + d);
+        r.to = whole_percent(r.to + d);
+        break;
+    }
+    case ModRangeGrab::none: break;
+    }
+    return r;
+}
+
+Rect mod_range_handle_rect(const Rect& track, const Rect& zone, float offset) noexcept
+{
+    if (track.empty() || zone.empty()) {
+        return {};
+    }
+    const int x = mod_range_x(track, offset);
+    const int l = std::max(zone.x, x - mod_targets::grab_px);
+    const int r = std::min(zone.right(), x + mod_targets::grab_px + 1);
+    return {l, zone.y, std::max(0, r - l), zone.h};
+}
+
+ModRangeHalves mod_range_learn_halves(const Rect& track, const Rect& zone, const engine::ModRange& r) noexcept
+{
+    ModRangeHalves h;
+    if (track.empty() || zone.empty()) {
+        return h;
+    }
+    const int xf = mod_range_x(track, r.from);
+    const int xt = mod_range_x(track, r.to);
+    // Split half way between them (round up: on one place, FROM gets the left).
+    const int split = std::clamp((xf + xt + 1) / 2, zone.x, zone.right());
+    const Rect left{zone.x, zone.y, split - zone.x, zone.h};
+    const Rect right{split, zone.y, zone.right() - split, zone.h};
+    if (xf <= xt) {
+        h.from = left;
+        h.to = right;
+    } else {
+        h.from = right;
+        h.to = left;
+    }
+    return h;
 }
 
 // ---------------------------------------------------------------------------
@@ -615,14 +815,20 @@ ModTargetRowLayout layout_mod_target_row(const Rect& row, bool sel)
         L.sel = {x - toggle_w, y, toggle_w, h};
         x = L.sel.x - gap;
     }
-    L.polarity = {x - toggle_w, y, toggle_w, h};
-    x = L.polarity.x - gap;
     const int sx = L.stripe.right() + 4;
     L.slider = {sx, y, std::max(0, x - sx - 2), h};
     L.text = {L.slider.x, y, L.slider.w, std::min(text_h, h)};
     L.bar = {L.slider.x, L.text.bottom() + 2, L.slider.w, std::max(0, L.slider.bottom() - L.text.bottom() - 4)};
+    // The track, the handles' half width in from each side (an end at -100%
+    // or +100% stays whole), the current value right of it.
+    const int vw = std::min(value_w, L.bar.w / 3);
+    L.value = {L.bar.right() - vw, L.bar.y, vw, L.bar.h};
+    const int inset = handle_w / 2 + 1;
+    const int tw = std::max(0, L.bar.w - vw - 2 * inset - 4);
+    const int th = std::min(track_h, L.bar.h);
+    L.track = {L.bar.x + inset, L.bar.y + (L.bar.h - th) / 2, tw, th};
     L.check = L.bin;
-    L.cross = sel ? L.sel : L.polarity;
+    L.cross = sel ? L.sel : Rect{L.bin.x - gap - toggle_w, y, toggle_w, h};
     return L;
 }
 
@@ -641,9 +847,6 @@ ModRowZone mod_target_row_zone(const ModTargetRowLayout& r, bool armed, int x, i
     }
     if (!r.sel.empty() && hit(r.sel, x, y)) {
         return ModRowZone::sel;
-    }
-    if (hit(r.polarity, x, y)) {
-        return ModRowZone::polarity;
     }
     if (hit(r.slider, x, y) || hit(r.stripe, x, y)) {
         return ModRowZone::slider;

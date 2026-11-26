@@ -1519,6 +1519,17 @@ void FrameComponent::attach_inputs(platform::InputManager& inputs, juce::File ma
             post_message("MAPPING: MACROS ON K1-K8 (CC 70-77)", ui::MessageKind::info);
         }
     }
+    // ADR 0188: a target row's depth learned before is its TO now.
+    {
+        engine::Mapping mapping = inputs.mapper().mapping();
+        if (ui::migrate_mod_depth_actions(mapping) > 0) {
+            inputs.set_mapping(std::move(mapping));
+            if (mapping_file_ != juce::File()) {
+                (void)platform::save_mapping_file(inputs.mapper().mapping(), mapping_file_);
+            }
+            post_message("MAPPING: TARGET DEPTHS ARE NOW TO", ui::MessageKind::info);
+        }
+    }
     top_bar_.set_mapping(&inputs.mapper().mapping());
     switcher_tiles_.set_mapping(&inputs.mapper().mapping());
     tracks_row_.set_mapping(&inputs.mapper().mapping());

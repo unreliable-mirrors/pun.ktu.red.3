@@ -367,8 +367,9 @@ juce::String TargetList::row_look(std::size_t i) const
     const auto& s = rows_[i];
     const auto& r = s.row;
     juce::String k;
-    k << static_cast<int>(first_ + i) << "|" << str(r.name) << "|" << str(r.value) << "|" << str(r.reason) << "|"
-      << juce::roundToInt(r.assignment.from * 1000.0f) << "," << juce::roundToInt(r.assignment.to * 1000.0f) // #163
+    k << static_cast<int>(first_ + i) << "|" << str(r.name) << "|" << str(r.value) << "|" << str(r.range) << "|"
+      << str(r.reason) << "|" << juce::roundToInt(r.assignment.from * 1000.0f) << ","
+      << juce::roundToInt(r.assignment.to * 1000.0f)
       << (r.assignment.follow_selected ? "S" : "-") << (s.sel ? "s" : "-") << (on_ ? "1" : "0")
       << (armed_ && *armed_ == first_ + i ? "A" : "-") << static_cast<int>(s.stripe.getARGB());
     return k;
@@ -437,10 +438,14 @@ void TargetList::pointer_down(const juce::MouseEvent& e)
     const bool armed = armed_ && *armed_ == first_ + *i;
     down_row_ = first_ + *i;
     down_zone_ = ui::mod_target_row_zone(r, armed, p.x, p.y);
+    grab_ = ui::ModRangeGrab::none;
     if (down_zone_ == ui::ModRowZone::slider) {
-        knob_.begin(ui::mod_depth_normal(ui::mod_depth_of(rows_[*i].row.assignment)) /* #163 */, static_cast<float>(p.x));
-        if (on_depth_touch) {
-            on_depth_touch(*down_row_); // the free knob's target
+        down_range_ = ui::mod_range_of(rows_[*i].row.assignment);
+        down_track_ = r.track;
+        grab_ = ui::mod_range_grab(r.track, down_range_, p.x);
+        if (on_range_touch) {
+            on_range_touch(*down_row_, grab_ == ui::ModRangeGrab::from ? ui::ModHandle::from
+                                                                       : ui::ModHandle::to); // the free knob's target
         }
     }
 }
@@ -448,16 +453,18 @@ void TargetList::pointer_down(const juce::MouseEvent& e)
 void TargetList::pointer_drag(const juce::MouseEvent& e)
 {
     if (drag_ == Drag::none) {
-        // The first move past the slop decides: sideways sets the depth (on a
-        // slider), up or down scrolls.
+        // The first move past the slop decides: sideways moves the range (on
+        // a slider), up or down scrolls.
         const int dx = std::abs(e.getDistanceFromDragStartX());
         const int dy = std::abs(e.getDistanceFromDragStartY());
-        drag_ = dy > dx || down_zone_ != ui::ModRowZone::slider ? Drag::scroll : Drag::depth;
+        drag_ = dy > dx || down_zone_ != ui::ModRowZone::slider || grab_ == ui::ModRangeGrab::none ? Drag::scroll
+                                                                                                    : Drag::range;
     }
-    if (drag_ == Drag::depth && down_row_) {
-        const float n = knob_.move(static_cast<float>(e.getPosition().x), e.mods.isShiftDown());
-        if (on_depth) {
-            on_depth(*down_row_, ui::mod_depth_from_normal(n));
+    if (drag_ == Drag::range && down_row_) {
+        const auto r = ui::mod_range_drag(down_track_, down_range_, grab_, e.getDistanceFromDragStartX(),
+                                          e.mods.isShiftDown());
+        if (on_range) {
+            on_range(*down_row_, r);
         }
         return;
     }
@@ -471,7 +478,7 @@ void TargetList::pointer_drag(const juce::MouseEvent& e)
 
 void TargetList::pointer_up(const juce::MouseEvent& e, ui::PressGesture::Release release)
 {
-    knob_.end();
+    grab_ = ui::ModRangeGrab::none;
     const auto drag = drag_;
     drag_ = Drag::none;
     if (release != ui::PressGesture::Release::tap || drag != Drag::none) {
@@ -562,30 +569,51 @@ void TargetList::paint_row(juce::Graphics& g, std::size_t i) const
     g.fillRect(row.getX(), row.getBottom() - 1, row.getWidth(), 1); // the line between rows
     g.setColour(live ? s.stripe : theme::dim(s.stripe));
     g.fillRect(to_juce(L.stripe));
-    // The depth bar: a track with 0 in the middle, filled from 0 to the depth.
+    // The range slider (ADR 0188): the track with 0 in the middle, the range
+    // between the handles filled (hatched when inverted: TO below FROM), FROM
+    // a framed handle, TO a solid one, standing the bar line's height.
+    const auto track = to_juce(L.track);
     const auto bar = to_juce(L.bar);
-    auto track = bar.withTrimmedRight(std::min(52, bar.getWidth() / 2)); // the depth's text right of it
-    track = track.withSizeKeepingCentre(track.getWidth(), std::min(12, bar.getHeight()));
+    const auto range = ui::mod_range_of(r.assignment);
+    const int xf = ui::mod_range_x(L.track, range.from);
+    const int xt = ui::mod_range_x(L.track, range.to);
     g.setColour(faint);
     g.drawRect(track, 1);
-    const int mid = track.getX() + track.getWidth() / 2;
-    const float depth = std::clamp(ui::mod_depth_of(r.assignment), -1.0f, 1.0f); // #163
-    const int reach = juce::roundToInt(depth * static_cast<float>(track.getWidth() / 2 - 1));
     g.setColour(lav);
-    if (reach > 0) {
-        g.fillRect(mid, track.getY() + 1, reach, track.getHeight() - 2);
-    } else if (reach < 0) {
-        g.fillRect(mid + reach, track.getY() + 1, -reach, track.getHeight() - 2);
+    if (xf != xt) {
+        const auto span = juce::Rectangle<int>(std::min(xf, xt), track.getY() + 1, std::abs(xt - xf),
+                                               std::max(0, track.getHeight() - 2));
+        if (range.to >= range.from) {
+            g.fillRect(span);
+        } else {
+            // Inverted: diagonal stripes, 2 px every 5 px, in the span.
+            juce::Graphics::ScopedSaveState keep(g);
+            g.reduceClipRegion(span);
+            const int h = span.getHeight();
+            for (int x = span.getX() - h; x < span.getRight(); x += 5) {
+                g.drawLine(static_cast<float>(x), static_cast<float>(span.getBottom()), static_cast<float>(x + h),
+                           static_cast<float>(span.getY()), 2.0f);
+            }
+        }
     }
-    g.fillRect(mid - 1, track.getY() - 3, 2, track.getHeight() + 6); // 0
-    // BI / UNI, SEL: framed; SEL filled when on; the bin (armed: cross, check).
-    const auto pol = to_juce(L.polarity);
+    const int mid = ui::mod_range_x(L.track, 0.0f);
+    g.fillRect(mid, track.getY() - 3, 1, track.getHeight() + 6); // 0
+    {
+        using ui::mod_targets::handle_w;
+        const int top = bar.getY();
+        const int hh = bar.getHeight();
+        const auto from = juce::Rectangle<int>(xf - handle_w / 2, top, handle_w, hh);
+        const auto to = juce::Rectangle<int>(xt - handle_w / 2, top, handle_w, hh);
+        g.setColour(theme::background);
+        g.fillRect(from);
+        g.setColour(lav);
+        g.drawRect(from, 2);
+        g.fillRect(to);
+    }
+    // SEL: framed, filled when on; the bin (armed: cross, check).
     const auto sel = to_juce(L.sel);
     const auto bin = to_juce(L.bin);
     const auto cross = to_juce(L.cross);
-    if (!(armed && L.cross == L.polarity)) {
-        g.drawRect(pol, 1);
-    }
     if (!sel.isEmpty() && !(armed && L.cross == L.sel)) {
         if (r.assignment.follow_selected) {
             g.fillRect(sel);
@@ -594,6 +622,9 @@ void TargetList::paint_row(juce::Graphics& g, std::size_t i) const
         }
     }
     if (armed) {
+        g.setColour(theme::background);
+        g.fillRect(cross); // no SEL: over the slider's right end
+        g.setColour(lav);
         g.drawRect(cross, 1);
         const auto c = cross.toFloat().getCentre();
         g.drawLine(c.x - 7.0f, c.y - 7.0f, c.x + 7.0f, c.y + 7.0f, 2.5f);
@@ -614,26 +645,30 @@ void TargetList::paint_row(juce::Graphics& g, std::size_t i) const
         g.drawRect(juce::Rectangle<float>(c.x - 3.0f, c.y - 10.0f, 6.0f, 4.0f), 1.5f);      // handle
         g.drawRect(juce::Rectangle<float>(c.x - 6.0f, c.y - 4.0f, 12.0f, 14.0f), 1.5f);     // body
     }
-    // The texts: name, value or reason; the depth; BI / UNI; SEL.
-    const auto text = to_juce(L.text);
+    // The texts: the name, the range in units or the reason; the current
+    // value; SEL. Armed without SEL, the cross covers the slider's right end.
+    auto text = to_juce(L.text);
+    auto value = to_juce(L.value);
+    if (armed && sel.isEmpty()) {
+        text.setRight(std::min(text.getRight(), cross.getX() - 2));
+        value = {};
+    }
     g.setFont(theme::font(13.0f));
-    const auto detail = r.active ? str(r.value) : str(r.reason);
-    const int dw = detail.isEmpty() ? 0 : std::min(text.getWidth() / 2, 8 * detail.length() + 4);
+    const auto detail = r.active ? str(r.range) : str(r.reason);
+    const int dw = detail.isEmpty() ? 0 : std::min(text.getWidth() * 3 / 5, 7 * detail.length() + 4);
     text_cache::draw_fitted(g, str(r.name), text.withTrimmedRight(dw), juce::Justification::centredLeft, 1, 0.6f, lav);
     if (dw > 0) {
         g.setFont(theme::font(11.0f));
         text_cache::draw_fitted(g, detail, text.withTrimmedLeft(text.getWidth() - dw), juce::Justification::centredRight, 1,
                                 0.6f, r.active ? lav : theme::lavender.withAlpha(on_ ? 0.75f : theme::dim_alpha));
     }
-    g.setFont(theme::font(13.0f));
-    text_cache::draw(g, str(ui::mod_depth_text(depth)), bar.withTrimmedLeft(track.getWidth() + 4),
-                     juce::Justification::centredRight, false, lav);
-    g.setFont(theme::font(12.0f));
-    if (!(armed && L.cross == L.polarity)) {
-        text_cache::draw(g, ui::mod_polarity_of(r.assignment) == engine::ModPolarity::bi ? "BI" : "UNI", pol, // #163
-                         juce::Justification::centred, false, lav);
+    if (!value.isEmpty()) {
+        g.setFont(theme::font(11.0f));
+        const auto v = r.active ? str(r.value) : str(ui::mod_range_percent_text(range));
+        text_cache::draw_fitted(g, v, value, juce::Justification::centredRight, 1, 0.6f, r.active ? lav : faint);
     }
     if (!sel.isEmpty() && !(armed && L.cross == L.sel)) {
+        g.setFont(theme::font(12.0f));
         text_cache::draw(g, "SEL", sel, juce::Justification::centred, false,
                          r.assignment.follow_selected ? theme::background : lav);
     }
@@ -769,26 +804,26 @@ ModulatorsComponent::ModulatorsComponent(ui::ViewModel& model) : model_(model)
     };
     grid_->on_release = [this] { painter_.release(); };
     editor_.addChildComponent(*grid_);
-    // The target list (issue #124): depth, BI / UNI, SEL, the two-step bin;
-    // scroll and page.
+    // The target list (issue #124): the range (ADR 0188), SEL, the two-step
+    // bin; scroll and page.
     list_ = std::make_unique<TargetList>();
-    list_->on_depth_touch = [this](std::size_t row) {
+    list_->on_range_touch = [this](std::size_t row, ui::ModHandle handle) {
         if (on_knob_touch) {
             ui::ModAction a;
             a.kind = ui::ModAction::Kind::target;
             a.row = row;
+            a.handle = handle;
             on_knob_touch(ui::mod_action_name(a)); // the free knob's target
         }
     };
-    list_->on_depth = [this](std::size_t row, float depth) {
-        (void)ui::set_mod_target_depth(model_, ui_.selected(), row, depth);
+    list_->on_range = [this](std::size_t row, const engine::ModRange& range) {
+        (void)ui::set_mod_target_range(model_, ui_.selected(), row, range);
         after_change();
     };
     list_->on_tap = [this](std::size_t row, ui::ModRowZone zone) {
         const auto m = ui_.selected();
         const double now = juce::Time::getMillisecondCounterHiRes();
         switch (zone) {
-        case ui::ModRowZone::polarity: bin_.cancel(); (void)ui::toggle_mod_target_polarity(model_, m, row); break;
         case ui::ModRowZone::sel: bin_.cancel(); (void)ui::toggle_mod_target_sel(model_, m, row); break;
         case ui::ModRowZone::bin: bin_.arm(row, now); break;
         case ui::ModRowZone::cross: bin_.cancel(); break;
@@ -969,6 +1004,10 @@ void ModulatorsComponent::after_change()
        << static_cast<int>(ui_.target_first());
     for (std::size_t i = ui_.target_first(); i < rows_.size() && i < ui_.target_first() + ui::mod_targets::max_rows; ++i) {
         ed << (rows_[i].per_track ? "p" : "g"); // SEL shown or not moves the slider's hit
+        if (learning()) { // FROM's and TO's learn halves follow the handles (ADR 0188)
+            ed << juce::roundToInt(rows_[i].assignment.from * 100.0f) << ","
+               << juce::roundToInt(rows_[i].assignment.to * 100.0f);
+        }
     }
     if (ed != editor_key_) {
         editor_key_ = ed;
@@ -1278,7 +1317,7 @@ void ModulatorsComponent::part_long_pressed(const ModPart& part, juce::Point<int
 void ModulatorsComponent::perform(const ui::ModAction& action, const engine::AppAction& app)
 {
     if (app.continuous && action.kind == ui::ModAction::Kind::target) {
-        (void)ui::perform_mod_target_value(model_, ui_, action, app.value); // a row's depth (issue #124)
+        (void)ui::perform_mod_target_value(model_, ui_, action, app.value); // a row's FROM / TO (issue #124, ADR 0188)
     } else if (app.continuous) {
         (void)ui::perform_mod_value(model_, action, app.value); // an editor's knob (issue #121)
     } else if (action.kind == ui::ModAction::Kind::asn && on_asn_pad) {
@@ -1306,7 +1345,7 @@ void ModulatorsComponent::perform(const ui::ModAction& action, const engine::App
 std::optional<float> ModulatorsComponent::knob_normal(const ui::ModAction& action) const
 {
     if (action.kind == ui::ModAction::Kind::target) {
-        return ui::mod_target_normal(model_, ui_, action); // a row's depth (issue #124)
+        return ui::mod_target_normal(model_, ui_, action); // a row's FROM / TO (issue #124, ADR 0188)
     }
     return ui::mod_knob_normal(model_, action);
 }
@@ -1361,7 +1400,7 @@ void ModulatorsComponent::build_hits()
             add({r.x + o.x, r.y + o.y, r.w, r.h}, ui::mod_action_name({K::step, ui_.selected(), ui::ModCtl::count, i}));
         }
     }
-    // The TARGETS toggle (1280 x 220) and the rows' depths (issue #124), by
+    // The TARGETS toggle (1280 x 220) and the rows' FROM / TO (ADR 0188), by
     // row of the selected modulator.
     if (editor_shown() && !layout_.ed.targets_swap.empty()) {
         add(layout_.ed.name, ui::mod_action_name({K::targets, 0}));
@@ -1371,11 +1410,17 @@ void ModulatorsComponent::build_hits()
         const auto L = ui::layout_mod_target_list({0, 0, list_->getWidth(), list_->getHeight()});
         const auto first = ui_.target_first();
         for (std::size_t i = 0; i < L.fit && first + i < rows_.size(); ++i) {
-            const auto r = ui::layout_mod_target_row(L.row[i], ui::mod_target_sel_shown(height_, rows_[first + i])).slider;
+            // FROM and TO (ADR 0188): the slider zone split between the handles.
+            const auto R = ui::layout_mod_target_row(L.row[i], ui::mod_target_sel_shown(height_, rows_[first + i]));
+            const auto halves = ui::mod_range_learn_halves(R.track, R.slider, ui::mod_range_of(rows_[first + i].assignment));
             ui::ModAction a;
             a.kind = K::target;
             a.row = first + i;
-            add({r.x + o.x, r.y + o.y, r.w, r.h}, ui::mod_action_name(a));
+            for (const auto h : {ui::ModHandle::from, ui::ModHandle::to}) {
+                const auto& r = h == ui::ModHandle::from ? halves.from : halves.to;
+                a.handle = h;
+                add({r.x + o.x, r.y + o.y, r.w, r.h}, ui::mod_action_name(a));
+            }
         }
     }
 }
@@ -1384,12 +1429,14 @@ std::optional<juce::Rectangle<int>> ModulatorsComponent::knob_rect(const std::st
 {
     const auto a = ui::parse_mod_action(action);
     if (a && a->kind == ui::ModAction::Kind::target && list_->isVisible() && editor_.isVisible()) {
-        // A shown row's slider (issue #124).
+        // A shown row's FROM or TO handle (issue #124, ADR 0188).
         const auto first = list_->first();
         if (a->row < first || a->row - first >= list_->shown_rows()) {
             return std::nullopt;
         }
-        const auto r = list_->row_layout(a->row - first).slider;
+        const auto R = list_->row_layout(a->row - first);
+        const auto& as = list_->shown(a->row - first).row.assignment;
+        const auto r = ui::mod_range_handle_rect(R.track, R.slider, a->handle == ui::ModHandle::from ? as.from : as.to);
         return getLocalArea(list_.get(), juce::Rectangle<int>(r.x, r.y, r.w, r.h));
     }
     if (!a || a->kind != ui::ModAction::Kind::step || a->modulator != ui_.selected() || !grid_->isVisible() ||
@@ -1765,7 +1812,7 @@ void ModulatorsComponent::paint_part(juce::Graphics& g, const ModPart& part) con
 void ModulatorsComponent::paint_scope(juce::Graphics& g, const ModPart& part) const
 {
     // The live scope (issue #121): the selected modulator's trace, larger
-    // than a tile's, with a mid line for a BI type, the output bar and its
+    // than a tile's (no BI mid line: a range, ADR 0188), the output bar and its
     // value (the newest point, so it repaints with the trace).
     const auto r = part.getLocalBounds();
     const auto& v = view();
@@ -1793,11 +1840,6 @@ void ModulatorsComponent::paint_scope(juce::Graphics& g, const ModPart& part) co
     g.setColour(faint);
     g.fillRect(box.getX(), box.getBottom() - 1, box.getWidth(), 1); // 0
     g.fillRect(box.getX(), box.getY(), box.getWidth(), 1);          // 1
-    if (ui::default_polarity(s.type) == engine::ModPolarity::bi) { // #163
-        for (int x = box.getX(); x < box.getRight(); x += 8) {
-            g.fillRect(x, box.getCentreY(), 4, 1); // BI swings around the middle
-        }
-    }
     g.drawRect(bar, 1);
     const int fill = ui::output_bar_fill(last, bar.getHeight());
     g.setColour(ink);

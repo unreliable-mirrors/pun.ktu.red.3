@@ -2,10 +2,10 @@
 // on a MODULATORS tile latches it through the tab's callback; the overlay
 // outlines TRACK FX's knobs and the editor's knobs of other modulators (not
 // the assigning one's), lets the tiles and the switcher's place through,
-// assigns on a tap, sets the depth on a drag, shows depths, and DONE ends it;
+// assigns on a tap, scales the range on a drag, shows ranges, and DONE ends it;
 // the controls never change their own value. Through a real window at
-// 1096 x 220 (TRACK FX): a tap on Drive assigns it at +25%, a drag on Level
-// sets its depth, a drag back to 0 removes Drive, checked in the engine's
+// 1096 x 220 (TRACK FX): a tap on Drive assigns ENV's 0..+25%, a drag on Level
+// sets its range, a drag back to 0 removes Drive, checked in the engine's
 // bank.
 
 #include "AssignMode.h"
@@ -29,6 +29,8 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
+#include <cstdio>
 #include <string>
 
 using Catch::Approx;
@@ -50,6 +52,18 @@ const e::ModAssignment* bank(const e::Engine& engine, std::size_t m, const e::Mo
     const auto& b = engine.modulation();
     const auto i = b.find(m, t, false);
     return i < b.assignment_count() ? &b.assignments()[i] : nullptr;
+}
+
+// An assignment's range, "FROM..TO" ("-0.250..0.250"); "none" (ADR 0188).
+std::string rs(const e::ModAssignment* a)
+{
+    if (a == nullptr) {
+        return "none";
+    }
+    char b[48];
+    const auto z = [](float v) { return std::abs(v) < 5e-4f ? 0.0f : v; };
+    std::snprintf(b, sizeof b, "%.3f..%.3f", static_cast<double>(z(a->from)), static_cast<double>(z(a->to)));
+    return b;
 }
 
 const AssignOverlay::Item* item(const AssignOverlay& o, const std::string& action)
@@ -161,7 +175,7 @@ TEST_CASE("assign mode ui: ASN latches; outlines, pass-through, tap, drag and DO
     REQUIRE(value != nullptr);
     CHECK(value->address == e::modulator_setting_address(1, static_cast<std::size_t>(e::MacroSetting::value)));
 
-    // A tap on Drive: +25% (LFO: BI); the Drive itself doesn't move.
+    // A tap on Drive: LFO's -25..+25% (ADR 0188); the Drive itself doesn't move.
     const float drive0 = engine.track_fx(0).slots[1].params.values[DistortionEffect::drive];
     REQUIRE(item(overlay, "trackfx_fx2_drive") != nullptr);
     const auto at = item(overlay, "trackfx_fx2_drive")->rect.getCentre();
@@ -170,13 +184,12 @@ TEST_CASE("assign mode ui: ASN latches; outlines, pass-through, tap, drag and DO
     frame();
     const auto drive_target = e::track_fx_address(0, 1, DistortionEffect::drive);
     REQUIRE(bank(engine, 0, drive_target) != nullptr);
-    CHECK(pun::ui::mod_depth_of(*bank(engine, 0, drive_target)) == Approx(0.25f));
-    CHECK(pun::ui::mod_polarity_of(*bank(engine, 0, drive_target)) == e::ModPolarity::bi);
+    CHECK(rs(bank(engine, 0, drive_target)) == "-0.250..0.250"); // LFO's default range
     CHECK(engine.track_fx(0).slots[1].params.values[DistortionEffect::drive] == Approx(drive0));
-    REQUIRE(item(overlay, "trackfx_fx2_drive")->depth);
-    CHECK(*item(overlay, "trackfx_fx2_drive")->depth == Approx(0.25f));
+    REQUIRE(item(overlay, "trackfx_fx2_drive")->range);
+    CHECK(*item(overlay, "trackfx_fx2_drive")->range == e::ModRange{-0.25f, 0.25f});
 
-    // A drag on M2's Value: 40 px up, +40%, shown while pressed.
+    // A drag on M2's Value: 40 px up, a span of 40% (-20..+20%), shown while pressed.
     const auto v = item(overlay, value_action)->rect.getCentre();
     const auto value_target = e::modulator_setting_address(1, static_cast<std::size_t>(e::MacroSetting::value));
     const float value0 = model.modulators().settings[1].values[static_cast<std::size_t>(e::MacroSetting::value)];
@@ -187,7 +200,7 @@ TEST_CASE("assign mode ui: ASN latches; outlines, pass-through, tap, drag and DO
     overlay.release_at(v.translated(0, -40));
     frame();
     REQUIRE(bank(engine, 0, value_target) != nullptr);
-    CHECK(pun::ui::mod_depth_of(*bank(engine, 0, value_target)) == Approx(0.40f));
+    CHECK(rs(bank(engine, 0, value_target)) == "-0.200..0.200"); // a span of 40%
     CHECK(model.modulators().settings[1].values[static_cast<std::size_t>(e::MacroSetting::value)] == Approx(value0));
     CHECK_FALSE(item(overlay, value_action)->pressed);
 
@@ -232,7 +245,7 @@ TEST_CASE("assign mode ui: a tap and drags on TRACK FX in a 220 px window write 
     e::Engine engine;
     engine.prepare(48000.0, 512);
     u::ViewModel model(engine, [&](const e::Command& c) { return engine.push_command(c); });
-    REQUIRE(model.set_modulator(2, e::default_modulator_settings(ModType::env))); // M3: UNI
+    REQUIRE(model.set_modulator(2, e::default_modulator_settings(ModType::env))); // M3: 0..+25%
     REQUIRE(model.set_track_fx(0, 1, EffectType::distortion));
 
     juce::Component window;
@@ -285,18 +298,17 @@ TEST_CASE("assign mode ui: a tap and drags on TRACK FX in a 220 px window write 
     const auto drive_target = e::track_fx_address(0, 1, DistortionEffect::drive);
     const auto level_target = e::channel_address(0, e::ChannelParam::level);
 
-    // A tap on Drive: +25%, ENV's UNI.
+    // A tap on Drive: ENV's 0..+25%.
     mouse(drive_at, true);
     mouse(drive_at, false);
     frame();
     REQUIRE(bank(engine, 2, drive_target) != nullptr);
-    CHECK(pun::ui::mod_depth_of(*bank(engine, 2, drive_target)) == Approx(0.25f));
-    CHECK(pun::ui::mod_polarity_of(*bank(engine, 2, drive_target)) == e::ModPolarity::uni);
+    CHECK(rs(bank(engine, 2, drive_target)) == "0.000..0.250"); // ENV's default range
 
-    // A drag up on Level: +36%.
+    // A drag up on Level: 0..+36%.
     drag(level_at, -36);
     REQUIRE(bank(engine, 2, level_target) != nullptr);
-    CHECK(pun::ui::mod_depth_of(*bank(engine, 2, level_target)) == Approx(0.36f));
+    CHECK(rs(bank(engine, 2, level_target)) == "0.000..0.360");
 
     // Drive picked up and dragged down 25 px: 0, removed.
     drag(drive_at, 25);
@@ -317,7 +329,7 @@ TEST_CASE("assign mode ui: a tap and drags on TRACK FX in a 220 px window write 
 // actions (FrameComponent::attach_inputs: free_knob to the free knob, a
 // value action to the overlay's hold first, else to its block): a long press
 // on ASN is one-shot; a held learned ASN pad lets a learned knob and a free
-// knob assign with the turn's depth, the controls kept; its release ends it;
+// knob assign with the turn's span, the controls kept; its release ends it;
 // a short tap of the pad latches.
 TEST_CASE("assign mode ui: a long press on ASN is one-shot; a held ASN pad and turned knobs assign", "[ui][assign]")
 {
@@ -427,14 +439,14 @@ TEST_CASE("assign mode ui: a long press on ASN is one-shot; a held ASN pad and t
     mods.part_released(tile, u::PressGesture::Release::long_press, asn);
     frame();
     REQUIRE(overlay.active());
-    // A tap on Drive: +25%, and one-shot ends.
+    // A tap on Drive: -25..+25%, and one-shot ends.
     REQUIRE(item(overlay, "trackfx_fx2_drive") != nullptr);
     const auto at = item(overlay, "trackfx_fx2_drive")->rect.getCentre();
     overlay.press_at(at);
     overlay.release_at(at);
     frame();
     REQUIRE(bank(engine, 0, drive_target) != nullptr);
-    CHECK(pun::ui::mod_depth_of(*bank(engine, 0, drive_target)) == Approx(0.25f));
+    CHECK(rs(bank(engine, 0, drive_target)) == "-0.250..0.250"); // LFO's default range
     CHECK_FALSE(overlay.active());
     CHECK_FALSE(overlay.isVisible());
     CHECK(changes == 2);
@@ -456,22 +468,23 @@ TEST_CASE("assign mode ui: a long press on ASN is one-shot; a held ASN pad and t
     REQUIRE(overlay.active());
     CHECK(overlay.mode().holding());
     CHECK(overlay.isVisible());
-    CHECK(overlay.banner_text() == juce::String::fromUTF8("ASSIGN M01 LFO \xc2\xb7 TURN A KNOB FOR DEPTH"));
-    // The learned knob +32: Drive's +25% picked up, +25% more; Drive itself stays.
+    CHECK(overlay.banner_text() == juce::String::fromUTF8("ASSIGN M01 LFO \xc2\xb7 TURN A KNOB FOR RANGE"));
+    // The learned knob +32: Drive's span of 50% picked up, 32% more; Drive itself stays.
     cc(74, 96);
     frame();
-    CHECK(pun::ui::mod_depth_of(*bank(engine, 0, drive_target)) == Approx(0.50f));
+    CHECK(rs(bank(engine, 0, drive_target)) == "-0.410..0.410");
     CHECK(drive_value() == Approx(drive0));
     CHECK(overlay.hold_action() == "trackfx_fx2_drive");
     REQUIRE(item(overlay, "trackfx_fx2_drive") != nullptr);
     CHECK(item(overlay, "trackfx_fx2_drive")->pressed);
-    REQUIRE(item(overlay, "trackfx_fx2_drive")->depth);
-    CHECK(*item(overlay, "trackfx_fx2_drive")->depth == Approx(0.50f));
-    // The free knob -20 on Level: -16% (LFO: BI), the Level kept.
+    REQUIRE(item(overlay, "trackfx_fx2_drive")->range);
+    CHECK(rs(bank(engine, 0, drive_target)) == "-0.410..0.410");
+    CHECK(item(overlay, "trackfx_fx2_drive")->range->to == Approx(0.41f));
+    // The free knob -20 on Level: a span of -20% (+10..-10%), the Level kept.
     cc(20, 30);
     frame();
     REQUIRE(bank(engine, 0, level_target) != nullptr);
-    CHECK(pun::ui::mod_depth_of(*bank(engine, 0, level_target)) == Approx(-0.16f));
+    CHECK(rs(bank(engine, 0, level_target)) == "0.100..-0.100");
     CHECK(engine.track_channel(0).level_db == Approx(level0));
     CHECK(overlay.hold_action() == "trackfx_level");
     CHECK_FALSE(item(overlay, "trackfx_fx2_drive")->pressed);
@@ -487,8 +500,8 @@ TEST_CASE("assign mode ui: a long press on ASN is one-shot; a held ASN pad and t
     cc(20, 40); // +10 steps from 30 (not from 50): the Level moves up
     frame();
     CHECK(engine.track_channel(0).level_db > level0);
-    CHECK(pun::ui::mod_depth_of(*bank(engine, 0, drive_target)) == Approx(0.50f));
-    CHECK(pun::ui::mod_depth_of(*bank(engine, 0, level_target)) == Approx(-0.16f));
+    CHECK(rs(bank(engine, 0, drive_target)) == "-0.410..0.410");
+    CHECK(rs(bank(engine, 0, level_target)) == "0.100..-0.100");
 
     // A short tap of the pad latches (0162); the pad again ends it.
     pad(true);
@@ -581,7 +594,7 @@ TEST_CASE("assign mode ui: a long press on ASN in a 220 px window is one-shot", 
     frame();
     const auto target = e::modulator_setting_address(1, static_cast<std::size_t>(e::MacroSetting::value));
     REQUIRE(bank(engine, 0, target) != nullptr);
-    CHECK(pun::ui::mod_depth_of(*bank(engine, 0, target)) == Approx(0.25f));
+    CHECK(rs(bank(engine, 0, target)) == "-0.250..0.250");
     CHECK_FALSE(overlay.active());
     CHECK_FALSE(overlay.isVisible());
     window.removeFromDesktop();

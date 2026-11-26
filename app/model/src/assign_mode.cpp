@@ -250,12 +250,37 @@ std::string assign_banner_text(std::size_t modulator, engine::ModType type, bool
 {
     std::string s = "ASSIGN M" + two_digits(modulator + 1) + " " + std::string(mod_type_name(type));
     if (holding) {
-        return s + " \xc2\xb7 TURN A KNOB FOR DEPTH";
+        return s + " \xc2\xb7 TURN A KNOB FOR RANGE";
     }
     if (one_shot) {
         s += " ONCE";
     }
-    return s + " \xc2\xb7 TAP A CONTROL \xc2\xb7 DRAG FOR DEPTH";
+    return s + " \xc2\xb7 TAP A CONTROL \xc2\xb7 DRAG FOR RANGE";
+}
+
+// ---------------------------------------------------------------------------
+// The range's scale (ADR 0188)
+
+int max_span_percent(const engine::ModRange& shape) noexcept
+{
+    const float s = shape.to - shape.from;
+    if (s == 0.0f || !(s == s)) {
+        return 0;
+    }
+    const float reach = std::max(std::abs(shape.from / s), std::abs(shape.to / s)); // the larger end per unit of span
+    return reach > 0.0f ? static_cast<int>(std::floor(100.0f / reach + 1e-3f)) : 0;
+}
+
+engine::ModRange scale_mod_range(const engine::ModRange& shape, float span, const engine::ModRange& fallback) noexcept
+{
+    const engine::ModRange& base = shape.to != shape.from ? shape : fallback;
+    const float s = base.to - base.from;
+    if (s == 0.0f || !(span == span)) {
+        return {};
+    }
+    const float limit = static_cast<float>(max_span_percent(base)) / 100.0f;
+    const float k = std::clamp(span, -limit, limit) / s;
+    return {std::clamp(base.from * k, -1.0f, 1.0f), std::clamp(base.to * k, -1.0f, 1.0f)};
 }
 
 // ---------------------------------------------------------------------------
@@ -366,7 +391,7 @@ AssignResult AssignMode::turn(ViewModel& model, std::string_view knob, const Mod
     dragged_ = true;
     turned_ = true;
     turn_sum_ += delta;
-    return set_percent(model, std::round(start_depth_ * 100.0f) + turn_sum_ * 100.0f);
+    return set_span(model, start_span_ + std::round(turn_sum_ * assign::steps_per_unit));
 }
 
 bool AssignMode::press(const ViewModel& model, const ModAddress& target)
@@ -377,24 +402,27 @@ bool AssignMode::press(const ViewModel& model, const ModAddress& target)
     }
     down_ = true;
     target_ = target;
+    fallback_ = engine::default_mod_range(model.modulators().settings[modulator_].type);
     const auto found = find_assignment(model, modulator_, target);
     exists_ = found.has_value();
     follow_selected_ = found && found->follow_selected;
     if (found) {
         target_ = found->target; // a SEL one keeps its own address
-        polarity_ = mod_polarity_of(*found); // #163
-        start_depth_ = mod_depth_of(*found); // #163
+        range_ = mod_range_of(*found);
+        shape_ = range_.to != range_.from ? range_ : fallback_; // FROM = TO: the default's shape
+        start_span_ = std::round((range_.to - range_.from) * 100.0f);
     } else {
-        polarity_ = default_polarity(model.modulators().settings[modulator_].type); // #163
-        start_depth_ = 0.0f;
+        range_ = {};
+        shape_ = fallback_;
+        start_span_ = 0.0f;
     }
-    depth_ = start_depth_;
+    span_ = start_span_;
     return true;
 }
 
-AssignResult AssignMode::write(ViewModel& model, float depth)
+AssignResult AssignMode::write(ViewModel& model, const engine::ModRange& range)
 {
-    if (depth == 0.0f) {
+    if (range.from == 0.0f && range.to == 0.0f) {
         if (!exists_) {
             return AssignResult::none;
         }
@@ -407,7 +435,7 @@ AssignResult AssignMode::write(ViewModel& model, float depth)
     engine::ModAssignment a;
     a.modulator = static_cast<std::uint8_t>(modulator_);
     a.target = target_;
-    set_mod_depth(a, depth, polarity_); // #163
+    set_mod_range(a, range);
     a.follow_selected = follow_selected_;
     if (!model.assign_modulation(a)) {
         return !exists_ && model.modulators().assignments >= engine::mod_assignment_capacity ? AssignResult::full
@@ -418,15 +446,18 @@ AssignResult AssignMode::write(ViewModel& model, float depth)
     return was ? AssignResult::changed : AssignResult::assigned;
 }
 
-AssignResult AssignMode::set_percent(ViewModel& model, float percent)
+AssignResult AssignMode::set_span(ViewModel& model, float percent)
 {
-    const float depth = std::clamp(std::round(percent), -100.0f, 100.0f) / 100.0f;
-    if (depth == depth_ && (exists_ || depth == 0.0f)) {
+    const float limit = static_cast<float>(max_span_percent(shape_));
+    const float p = std::clamp(std::round(percent), -limit, limit);
+    if (p == span_ && (exists_ || p == 0.0f)) {
         return AssignResult::none;
     }
-    const auto r = write(model, depth);
+    const auto range = p == 0.0f ? engine::ModRange{} : scale_mod_range(shape_, p / 100.0f, fallback_);
+    const auto r = write(model, range);
     if (r != AssignResult::full && r != AssignResult::refused) {
-        depth_ = depth;
+        span_ = p;
+        range_ = range;
     }
     return r;
 }
@@ -440,7 +471,7 @@ AssignResult AssignMode::drag(ViewModel& model, int dy)
         return AssignResult::none;
     }
     dragged_ = true;
-    return set_percent(model, std::round(start_depth_ * 100.0f) - static_cast<float>(dy) / assign::px_per_percent);
+    return set_span(model, start_span_ - static_cast<float>(dy) / assign::px_per_percent);
 }
 
 AssignResult AssignMode::release(ViewModel& model)
@@ -450,9 +481,10 @@ AssignResult AssignMode::release(ViewModel& model)
     }
     AssignResult r = AssignResult::none;
     if (!dragged_ && !exists_ && active_) {
-        r = write(model, assign::tap_depth);
+        r = write(model, fallback_);
         if (r == AssignResult::assigned) {
-            depth_ = assign::tap_depth;
+            range_ = fallback_;
+            span_ = std::round((fallback_.to - fallback_.from) * 100.0f);
         }
     }
     down_ = false;
@@ -469,8 +501,11 @@ void AssignMode::cancel() noexcept
     dragged_ = false;
     exists_ = false;
     follow_selected_ = false;
-    start_depth_ = 0.0f;
-    depth_ = 0.0f;
+    shape_ = {};
+    fallback_ = {};
+    start_span_ = 0.0f;
+    span_ = 0.0f;
+    range_ = {};
     knob_.clear();
     turn_sum_ = 0.0f;
 }

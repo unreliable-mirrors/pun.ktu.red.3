@@ -117,11 +117,13 @@ private:
 
 // The selected modulator's target list (issue #124, ADR 0161): one row per
 // assignment, in bank order: the target's colour stripe, its name and
-// current value (or why it adds nothing, dimmed), the lavender depth slider
-// (-100..+100%, 0 in the middle; drag sideways), BI / UNI, SEL (at 400, for
-// per-track targets) and the two-step bin (armed: a cross and a check). A
-// vertical drag or the wheel scrolls; the head's pager shows the next rows.
-// Repaints only the rows whose look changed.
+// range in its units (or why it adds nothing, dimmed), the lavender range
+// slider (ADR 0188: FROM and TO handles over -100..+100%, 0 in the middle;
+// drag a handle sideways, or between them to move both; an inverted range
+// hatched) with the current value right of it, SEL (at 400, for per-track
+// targets) and the two-step bin (armed: a cross and a check). A vertical
+// drag or the wheel scrolls; the head's pager shows the next rows. Repaints
+// only the rows whose look changed.
 class TargetList final : public Control {
 public:
     // What a row shows.
@@ -147,8 +149,9 @@ public:
     void mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& wheel) override;
 
     // `row` is the row in the whole list (bank order).
-    std::function<void(std::size_t row)> on_depth_touch;            // a press on a slider (the free knob)
-    std::function<void(std::size_t row, float depth)> on_depth;     // dragged
+    // A press on a slider: the handle grabbed (TO for both), the free knob's target.
+    std::function<void(std::size_t row, ui::ModHandle handle)> on_range_touch;
+    std::function<void(std::size_t row, const engine::ModRange& range)> on_range; // dragged
     std::function<void(std::size_t row, ui::ModRowZone zone)> on_tap; // a toggle, the bin, the cross, the check
     std::function<void(int rows)> on_scroll;
     std::function<void()> on_page;
@@ -170,12 +173,14 @@ private:
     std::size_t count_ = 0;
     std::optional<std::size_t> armed_;
     bool on_ = true;
-    // The gesture: the row and zone pressed, a depth drag or a scroll.
-    enum class Drag { none, depth, scroll };
+    // The gesture: the row and zone pressed, a range drag or a scroll.
+    enum class Drag { none, range, scroll };
     Drag drag_ = Drag::none;
     std::optional<std::size_t> down_row_; // in the whole list
     ui::ModRowZone down_zone_ = ui::ModRowZone::none;
-    ui::KnobDrag knob_;
+    ui::ModRangeGrab grab_ = ui::ModRangeGrab::none; // what the press took
+    engine::ModRange down_range_{};                  // the range at the press
+    ui::Rect down_track_;                            // its row's track
     int scrolled_ = 0; // rows a vertical drag has scrolled so far
 };
 

@@ -28,6 +28,7 @@
 //
 // Message thread only.
 
+#include <pun/engine/input_mapping.hpp>
 #include <pun/engine/mod_matrix.hpp>
 #include <pun/ui/controls.hpp>
 #include <pun/ui/frame_layout.hpp>
@@ -46,28 +47,26 @@
 namespace pun::ui {
 
 // ---------------------------------------------------------------------------
-// #163: the UI still edits an assignment as a depth and a polarity; the
-// engine holds FROM / TO (ADR 0188). These map one to the other until the
-// target list's range slider and assign mode's range drag replace them:
-// the depth is TO, BI when the range is symmetric (FROM = -TO), else UNI. A
-// lopsided range reads as UNI TO (lossy until #163).
-[[nodiscard]] inline float mod_depth_of(const engine::ModAssignment& a) noexcept { return a.to; } // #163
-[[nodiscard]] inline engine::ModPolarity mod_polarity_of(const engine::ModAssignment& a) noexcept // #163
+// An assignment's range (ADR 0188): FROM and TO, offsets of -1..1 of the
+// target's range; TO below FROM inverts.
+
+[[nodiscard]] constexpr engine::ModRange mod_range_of(const engine::ModAssignment& a) noexcept
 {
-    return a.from == -a.to && a.to != 0.0f ? engine::ModPolarity::bi : engine::ModPolarity::uni;
+    return {a.from, a.to};
 }
-inline void set_mod_depth(engine::ModAssignment& a, float depth, engine::ModPolarity polarity) noexcept // #163
+constexpr void set_mod_range(engine::ModAssignment& a, const engine::ModRange& r) noexcept
 {
-    const engine::ModRange r = engine::mod_range_of(depth, polarity);
     a.from = r.from;
     a.to = r.to;
 }
-// ADR 0064's polarity of a type (LFO and RANDOM BI, the rest UNI), what a tap
-// assigns until #163 moves assign mode to engine::default_mod_range.
-[[nodiscard]] constexpr engine::ModPolarity default_polarity(engine::ModType type) noexcept // #163
+// The type's default range (engine::default_mod_range) scaled so that its
+// larger end is `reach`: LFO -0.4..+0.4, ENV 0..+0.4 for 0.4; a negative
+// reach inverts (the demos' and tests' shorthand).
+[[nodiscard]] constexpr engine::ModRange mod_range_reaching(engine::ModType type, float reach) noexcept
 {
-    return type == engine::ModType::lfo || type == engine::ModType::random ? engine::ModPolarity::bi
-                                                                           : engine::ModPolarity::uni;
+    const auto d = engine::default_mod_range(type);
+    const float k = reach / d.to; // d.to is +0.25 for every type
+    return {d.from * k, d.to * k};
 }
 
 // ---------------------------------------------------------------------------
@@ -434,8 +433,12 @@ private:
 // ---------------------------------------------------------------------------
 // MIDI learn
 
+// The target list's range slider handles (ADR 0188).
+enum class ModHandle : std::uint8_t { from, to };
+
 struct ModAction {
-    // target (issue #124): the depth of the selected modulator's row `row`;
+    // target (issue #124, ADR 0188): FROM or TO (`handle`) of the selected
+    // modulator's row `row`;
     // targets: the TARGETS toggle (1280 x 220).
     // pickup (issue #128): MACRO's Knob choice, PICKUP / JUMP (an app-side
     // setting, Mapping::macro_jump; macro_knobs.hpp).
@@ -445,6 +448,7 @@ struct ModAction {
     ModCtl ctl = ModCtl::count; // ctl only
     std::size_t step = 0;       // step only: STEP's step value 0..15 (issue #123)
     std::size_t row = 0;        // target only: the row in bank order, 0..255
+    ModHandle handle = ModHandle::to; // target only
     friend bool operator==(const ModAction&, const ModAction&) = default;
 };
 // "mod_m01_on", "mod_m16_select", "mod_m03_asn", "mod_page"; the editor's
@@ -452,12 +456,17 @@ struct ModAction {
 // "mod_m07_random_seed", "mod_m11_macro_value", "mod_m03_env_attack",
 // "mod_m06_note_low", "mod_m09_step_glide"; STEP's step values
 // "mod_m09_step_v01" .. "mod_m09_step_v16" (value actions, free-knob targets);
-// the target list's depths by row of the selected modulator,
-// "mod_sel_target_01_depth" .. (value actions, free-knob targets; issue
-// #124), and "mod_targets" (a press: the TARGETS toggle). Issue #128: MACRO's
-// Knob choice "mod_m03_macro_pickup" (a press toggles PICKUP / JUMP).
+// the target list's range handles by row of the selected modulator,
+// "mod_sel_target_01_from", "mod_sel_target_01_to" .. (value actions,
+// free-knob targets; issue #124, ADR 0188; the old "mod_sel_target_01_depth"
+// parses as _to), and "mod_targets" (a press: the TARGETS toggle). Issue
+// #128: MACRO's Knob choice "mod_m03_macro_pickup" (a press toggles PICKUP /
+// JUMP).
 [[nodiscard]] std::string mod_action_name(const ModAction& action);
 [[nodiscard]] std::optional<ModAction> parse_mod_action(std::string_view name);
+// A mapping saved before ADR 0188 binds "mod_sel_target_NN_depth": renamed
+// to "mod_sel_target_NN_to". Returns how many were renamed.
+std::size_t migrate_mod_depth_actions(engine::Mapping& mapping);
 // A knob: a value action (a CC sets it on every move), and a free knob's
 // target. The choices are presses.
 [[nodiscard]] bool is_mod_value_action(std::string_view name);

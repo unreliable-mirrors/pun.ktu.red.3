@@ -210,7 +210,7 @@ void AssignOverlay::tick()
     }
     for (auto& it : items) {
         if (const auto a = ui::find_assignment(model_, mode_.modulator(), it.address)) {
-            it.depth = ui::mod_depth_of(*a); // #163
+            it.range = ui::mod_range_of(*a);
         }
         it.pressed = mode_.pressing() && ((down_action_ && *down_action_ == it.action) ||
                                          (mode_.holding() && hold_action_ == it.action));
@@ -358,12 +358,12 @@ void AssignOverlay::mouseUp(const juce::MouseEvent& e)
 
 juce::String AssignOverlay::chip_text(const Item& item)
 {
-    return item.depth ? str(ui::mod_depth_text(*item.depth)) : juce::String("+");
+    return item.range ? str(ui::mod_range_percent_text(*item.range)) : juce::String("+");
 }
 
 juce::Rectangle<int> AssignOverlay::chip_rect(const Item& item)
 {
-    const int w = item.depth ? 40 : 16;
+    const int w = item.range ? std::max(40, 8 + 7 * chip_text(item).length()) : 16; // "-25..+25%": 72
     return juce::Rectangle<int>(item.rect.getRight() - w, item.rect.getY(), w, 14).getIntersection(item.rect);
 }
 
@@ -374,7 +374,7 @@ void AssignOverlay::paint_item(juce::Graphics& g, const Item& item) const
     const auto r = item.rect;
     if (item.pressed) {
         g.drawRect(r, 3);
-    } else if (item.depth) {
+    } else if (item.range) {
         g.drawRect(r, 2);
     } else {
         theme::dashed_frame(g, r.toFloat().reduced(1.0f), 4.0f, 3.0f, 2.0f);

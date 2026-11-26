@@ -1,8 +1,9 @@
-// The MODULATORS editor's target list (issue #124): without a window, its
-// callbacks (depth, BI / UNI, SEL, the two-step bin, scroll, page, the free
-// knob's touch), learn picks and learned depths drive the engine at 1920 x
-// 400; at 1280 x 220 the TARGETS toggle swaps the controls for the list.
-// Through a real window at 1280 x 220: the toggle tapped, a depth dragged
+// The MODULATORS editor's target list (issue #124, ADR 0188): without a
+// window, its callbacks (the range, SEL, the two-step bin, scroll, page, the
+// free knob's touch of a handle), learn picks of FROM and TO and learned ends
+// drive the engine at 1920 x 400; at 1280 x 220 the TARGETS toggle swaps the
+// controls for the list. Through a real window at 1280 x 220: the toggle
+// tapped, a handle dragged, the middle dragged (both move), a handle learned,
 // and a target removed with the bin and its check.
 
 #include "Modulators.h"
@@ -25,7 +26,8 @@
 using Catch::Approx;
 using pun::app::ModPart;
 using pun::app::ModulatorsComponent;
-using pun::engine::ModPolarity;
+using pun::engine::ModRange;
+using pun::ui::ModHandle;
 using pun::ui::ModRowZone;
 
 namespace {
@@ -69,7 +71,9 @@ TEST_CASE("mod targets ui: the list's callbacks, scroll, learn and the free knob
     frame();
     tab.show_demo(*pun::ui::parse_modulators_demo("targets"));
     frame();
-    const auto depth = [&](std::size_t i) { return pun::ui::mod_depth_of(pun::ui::mod_assignments_of(model.modulators(), 0).at(i)); }; // M1's row i
+    const auto range = [&](std::size_t i) { // M1's row i
+        return pun::ui::mod_range_of(pun::ui::mod_assignments_of(model.modulators(), 0).at(i));
+    };
 
     // M1's 14 targets: the list beside the controls, 7 rows shown.
     REQUIRE(tab.tab_ui().selected() == 0);
@@ -91,34 +95,51 @@ TEST_CASE("mod targets ui: the list's callbacks, scroll, learn and the free knob
     CHECK(tab.tab_layout().ed.targets_swap.empty()); // no TARGETS toggle at 1920
     CHECK_FALSE(takes_clicks(tab.part(ModPart::Kind::ed_name)));
 
-    // Depth: the slider's drag writes the engine.
-    list.on_depth(3, -0.5f);
+    // The range: the slider's drag writes the engine; the row shows it in
+    // units (percent before a readout).
+    list.on_range(3, {-0.5f, 0.2f});
     frame();
-    CHECK(depth(3) == Approx(-0.5f));
-    CHECK(pun::ui::mod_depth_of(list.shown(3).row.assignment) == Approx(-0.5f));
-    // The free knob: a press on a slider makes its row the target.
-    list.on_depth_touch(2);
-    CHECK(touched == "mod_sel_target_03_depth");
+    CHECK(range(3) == ModRange{-0.5f, 0.2f});
+    CHECK(pun::ui::mod_range_of(list.shown(3).row.assignment) == ModRange{-0.5f, 0.2f});
+    CHECK_FALSE(list.shown(3).row.range.empty());
+    list.on_range(3, {0.0f, 0.0f}); // 0 / 0: not written, the row stays
+    frame();
+    CHECK(range(3) == ModRange{-0.5f, 0.2f});
+    // The free knob: a press on a handle makes it the target.
+    list.on_range_touch(2, ModHandle::from);
+    CHECK(touched == "mod_sel_target_03_from");
     const auto r = tab.knob_rect(touched);
     REQUIRE(r);
     CHECK(tab.getLocalBounds().contains(*r));
-    CHECK(tab.knob_normal(*pun::ui::parse_mod_action(touched)) == Approx(pun::ui::mod_depth_normal(depth(2))));
-    // A learned depth: 0..1 over -100..+100%.
+    CHECK(r->getWidth() == 2 * pun::ui::mod_targets::grab_px + 1); // the handle, not the whole slider
+    CHECK(tab.knob_normal(*pun::ui::parse_mod_action(touched)) == Approx(pun::ui::mod_offset_normal(range(2).from)));
+    list.on_range_touch(2, ModHandle::to);
+    CHECK(touched == "mod_sel_target_03_to");
+    CHECK(tab.knob_normal(*pun::ui::parse_mod_action(touched)) == Approx(pun::ui::mod_offset_normal(range(2).to)));
+    // A learned end: 0..1 over -100..+100%; the other end kept. A mapping's
+    // old _depth is TO.
     {
+        const float from1 = range(1).from;
         pun::engine::AppAction v;
-        v.name = "mod_sel_target_02_depth";
+        v.name = "mod_sel_target_02_to";
         v.continuous = true;
         v.value = 0.0f;
         tab.perform(*pun::ui::parse_mod_action(v.name), v);
         frame();
-        CHECK(depth(1) == -1.0f);
-        CHECK(pun::ui::mod_depth_of(list.shown(1).row.assignment) == -1.0f);
+        CHECK(range(1).to == -1.0f);
+        CHECK(range(1).from == from1);
+        CHECK(list.shown(1).row.assignment.to == -1.0f);
+        v.name = "mod_sel_target_02_from";
+        v.value = 1.0f;
+        tab.perform(*pun::ui::parse_mod_action(v.name), v);
+        frame();
+        CHECK(range(1) == ModRange{1.0f, -1.0f}); // crossed: inverted
+        v.name = "mod_sel_target_02_depth";
+        v.value = 0.75f;
+        tab.perform(*pun::ui::parse_mod_action(v.name), v);
+        frame();
+        CHECK(range(1) == ModRange{1.0f, 0.5f});
     }
-    // BI -> UNI.
-    REQUIRE(pun::ui::mod_polarity_of(engine.modulation().assignments()[0]) == ModPolarity::bi);
-    list.on_tap(0, ModRowZone::polarity);
-    frame();
-    CHECK(pun::ui::mod_polarity_of(engine.modulation().assignments()[0]) == ModPolarity::uni);
     // SEL: T02 CUTOFF follows the selected track, at the bank's end.
     list.on_tap(3, ModRowZone::sel);
     frame();
@@ -157,17 +178,25 @@ TEST_CASE("mod targets ui: the list's callbacks, scroll, learn and the free knob
     frame();
     CHECK(list.first() == 0);
 
-    // MIDI learn: a press on a row's slider picks its depth.
+    // MIDI learn: a press on a row's slider picks the handle on its side
+    // (M11 VALUE, 0..+50%: FROM left of half way, TO right of it).
     pun::ui::LearnSession learn;
     tab.set_learn(&learn);
     learn.start();
     frame();
     {
-        const auto row = list.row_layout(4).slider;
-        const auto p = tab.getLocalPoint(&list, juce::Point<int>(row.x + 10, row.y + 10)).toFloat();
-        tab.mouseDown(juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), p, {}, 0.0f, 0.0f, 0.0f, 0.0f,
-                                       0.0f, &tab, &tab, juce::Time(), {}, juce::Time(), 1, false));
-        CHECK(learn.target() == "mod_sel_target_05_depth");
+        REQUIRE(list.shown(4).row.name == "M11 VALUE");
+        const auto R = list.row_layout(4);
+        const auto press = [&](int x) {
+            const auto p = tab.getLocalPoint(&list, juce::Point<int>(x, R.slider.y + 10)).toFloat();
+            tab.mouseDown(juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), p, {}, 0.0f, 0.0f, 0.0f,
+                                           0.0f, 0.0f, &tab, &tab, juce::Time(), {}, juce::Time(), 1, false));
+            frame();
+        };
+        press(R.slider.x + 10);
+        CHECK(learn.target() == "mod_sel_target_05_from");
+        press(pun::ui::mod_range_x(R.track, 0.5f));
+        CHECK(learn.target() == "mod_sel_target_05_to");
     }
     learn.stop();
     frame();
@@ -177,8 +206,8 @@ TEST_CASE("mod targets ui: the list's callbacks, scroll, learn and the free knob
     frame();
     CHECK(list.isVisible());
     CHECK(list.shown_rows() == 0);
-    CHECK_FALSE(tab.knob_normal(*pun::ui::parse_mod_action("mod_sel_target_01_depth")));
-    CHECK_FALSE(tab.knob_rect("mod_sel_target_01_depth"));
+    CHECK_FALSE(tab.knob_normal(*pun::ui::parse_mod_action("mod_sel_target_01_to")));
+    CHECK_FALSE(tab.knob_rect("mod_sel_target_01_to"));
 
     // 1280 x 220: no place for the list; the number is the TARGETS toggle.
     tab.show_demo(*pun::ui::parse_modulators_demo("lfo")); // M2: one target, toggle closed
@@ -213,7 +242,8 @@ TEST_CASE("mod targets ui: the list's callbacks, scroll, learn and the free knob
     CHECK(tab.knob(pun::ui::ModCtl::lfo_rate)->isVisible());
 }
 
-TEST_CASE("mod targets ui: at 1280 x 220 the toggle, a depth drag and the bin through a real window; no focus",
+TEST_CASE("mod targets ui: at 1280 x 220 the toggle, a handle and the middle dragged, a handle learned and the bin "
+          "through a real window; no focus",
           "[ui][modulators][desktop]")
 {
     juce::ScopedJuceInitialiser_GUI juce_init;
@@ -257,10 +287,25 @@ TEST_CASE("mod targets ui: at 1280 x 220 the toggle, a depth drag and the bin th
         mouse(p, juce::ModifierKeys());
         frame();
     };
-    const auto depth = [&](std::size_t i) { return pun::ui::mod_depth_of(pun::ui::mod_assignments_of(model.modulators(), 0).at(i)); }; // M1's row i
+    // A drag in the list from `x` (list coordinates, on row 1's slider) by dx, in 5 moves.
+    const auto drag = [&](auto& list, int x, int dx) {
+        const auto s = list.row_layout(1).slider;
+        const auto from = window.getLocalPoint(&list, juce::Point<int>(x, s.y + s.h / 2));
+        time += 1000;
+        mouse(from, down);
+        for (int k = 1; k <= 5; ++k) {
+            mouse(from + juce::Point<int>(dx * k / 5, 0), down);
+            frame();
+        }
+        mouse(from + juce::Point<int>(dx, 0), juce::ModifierKeys());
+        frame();
+    };
+    const auto range = [&](std::size_t i) { // M1's row i
+        return pun::ui::mod_range_of(pun::ui::mod_assignments_of(model.modulators(), 0).at(i));
+    };
 
-    // M1 (3 targets: T01 LEVEL, T02 PAN, T03 SEND A at 25%): the list is
-    // behind the TARGETS toggle, the number.
+    // M1 (3 targets: T01 LEVEL, T02 PAN, T03 SEND A at an LFO's -25..+25%):
+    // the list is behind the TARGETS toggle, the number.
     REQUIRE(tab.tab_ui().selected() == 0);
     auto& list = tab.target_list();
     CHECK_FALSE(list.isVisible());
@@ -271,32 +316,55 @@ TEST_CASE("mod targets ui: at 1280 x 220 the toggle, a depth drag and the bin th
     REQUIRE(list.shown_rows() == 3);
     CHECK_FALSE(tab.knob(pun::ui::ModCtl::lfo_rate)->isVisible());
     CHECK_FALSE(list.getWantsKeyboardFocus());
-    REQUIRE(depth(1) == Approx(0.25f));
+    REQUIRE(range(1) == ModRange{-0.25f, 0.25f});
+    const auto track = list.row_layout(1).track;
+    REQUIRE(track.w > 200);
+    CHECK(pun::ui::mod_range_grab(track, range(1), pun::ui::mod_range_x(track, 0.0f)) ==
+          pun::ui::ModRangeGrab::both); // the middle is out of the handles' reach
 
-    // T02 PAN's slider dragged 50 px right: +50% more depth (200 px is the
-    // whole -100..+100% range).
+    // T02 PAN's TO handle dragged 50 px right: TO moves, FROM stays (the
+    // track's width is the whole -100..+100%).
+    const auto start = range(1);
+    drag(list, pun::ui::mod_range_x(track, start.to), 50);
+    const auto moved = pun::ui::mod_range_drag(track, start, pun::ui::ModRangeGrab::to, 50);
+    CHECK(moved.to > 0.3f);
+    CHECK(range(1).from == start.from);
+    CHECK(range(1).to == Approx(moved.to).margin(0.011f));
+    CHECK(list.shown(1).row.assignment.to == range(1).to);
+
+    // The middle dragged 40 px left: both move, the width kept.
+    const auto before_mid = range(1);
+    drag(list, (pun::ui::mod_range_x(track, before_mid.from) + pun::ui::mod_range_x(track, before_mid.to)) / 2, -40);
+    const auto mid = pun::ui::mod_range_drag(track, before_mid, pun::ui::ModRangeGrab::both, -40);
+    CHECK(range(1).from < before_mid.from);
+    CHECK(range(1).from == Approx(mid.from).margin(0.011f));
+    CHECK(range(1).to == Approx(mid.to).margin(0.011f));
+    CHECK(range(1).to - range(1).from == Approx(before_mid.to - before_mid.from).margin(0.001f));
+
+    // FROM dragged past TO: inverted.
+    const auto before_cross = range(1);
+    const int gap = pun::ui::mod_range_x(track, before_cross.to) - pun::ui::mod_range_x(track, before_cross.from);
+    drag(list, pun::ui::mod_range_x(track, before_cross.from), gap + 60);
+    CHECK(range(1).from > range(1).to);
+    CHECK(range(1).to == before_cross.to);
+
+    // MIDI learn through the window: a press on the TO handle picks it, on
+    // the FROM handle FROM.
+    pun::ui::LearnSession learn;
+    tab.set_learn(&learn);
+    learn.start();
+    frame();
     {
+        const auto r = range(1);
         const auto s = list.row_layout(1).slider;
-        const auto from = window.getLocalPoint(&list, juce::Point<int>(s.x + s.w / 2, s.y + s.h / 2));
-        time += 1000;
-        mouse(from, down);
-        for (int k = 1; k <= 5; ++k) {
-            mouse(from + juce::Point<int>(10 * k, 0), down);
-            frame();
-        }
-        mouse(from + juce::Point<int>(50, 0), juce::ModifierKeys());
-        frame();
+        click(tab, tab.getLocalPoint(&list, juce::Point<int>(pun::ui::mod_range_x(track, r.to), s.y + 6)));
+        CHECK(learn.target() == "mod_sel_target_02_to");
+        click(tab, tab.getLocalPoint(&list, juce::Point<int>(pun::ui::mod_range_x(track, r.from), s.y + 6)));
+        CHECK(learn.target() == "mod_sel_target_02_from");
+        CHECK(range(1) == r); // learning moves nothing
     }
-    CHECK(depth(1) == Approx(0.75f).margin(0.03f));
-    CHECK(pun::ui::mod_depth_of(list.shown(1).row.assignment) == Approx(depth(1)));
-
-    // BI / UNI tapped.
-    const auto pol = pun::ui::mod_polarity_of(engine.modulation().assignments()[1]);
-    {
-        const auto p = list.row_layout(1).polarity;
-        click(list, {p.x + p.w / 2, p.y + p.h / 2});
-    }
-    CHECK(pun::ui::mod_polarity_of(engine.modulation().assignments()[1]) != pol);
+    learn.stop();
+    frame();
 
     // The bin, then its check: T02 PAN goes; M1 keeps the other two.
     const auto before = engine.modulation().assignment_count();

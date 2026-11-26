@@ -1218,7 +1218,8 @@ std::string mod_action_name(const ModAction& a)
     }
     char b[32];
     if (a.kind == ModAction::Kind::target) {
-        std::snprintf(b, sizeof b, "sel_target_%02u_depth", static_cast<unsigned>(a.row + 1));
+        std::snprintf(b, sizeof b, "sel_target_%02u_%s", static_cast<unsigned>(a.row + 1),
+                      a.handle == ModHandle::from ? "from" : "to");
         return std::string(prefix) + b;
     }
     static constexpr std::array<std::string_view, 3> kinds{"on", "select", "asn"};
@@ -1249,7 +1250,8 @@ std::optional<ModAction> parse_mod_action(std::string_view name)
     if (name == "targets") {
         return ModAction{ModAction::Kind::targets, 0};
     }
-    // sel_target_NN_depth (issue #124): the selected modulator's row NN.
+    // sel_target_NN_from / _to (issue #124, ADR 0188): the selected
+    // modulator's row NN; the old _depth is TO.
     if (constexpr std::string_view t = "sel_target_"; name.starts_with(t)) {
         auto rest = name.substr(t.size());
         std::size_t digits = 0;
@@ -1258,13 +1260,15 @@ std::optional<ModAction> parse_mod_action(std::string_view name)
             n = n * 10 + (rest[digits] - '0');
             ++digits;
         }
-        if (digits < 2 || rest.substr(digits) != "_depth" || n < 1 ||
+        const auto end = rest.substr(digits);
+        if (digits < 2 || (end != "_from" && end != "_to" && end != "_depth") || n < 1 ||
             n > static_cast<int>(engine::mod_assignment_capacity)) {
             return std::nullopt;
         }
         ModAction a;
         a.kind = ModAction::Kind::target;
         a.row = static_cast<std::size_t>(n - 1);
+        a.handle = end == "_from" ? ModHandle::from : ModHandle::to;
         return a;
     }
     // mNN_<kind>
@@ -1306,6 +1310,22 @@ std::optional<ModAction> parse_mod_action(std::string_view name)
         return std::nullopt;
     }
     return a;
+}
+
+std::size_t migrate_mod_depth_actions(engine::Mapping& mapping)
+{
+    std::size_t renamed = 0;
+    for (auto& b : mapping.bindings) {
+        if (b.action.type != engine::ActionType::app || !b.action.app.ends_with("_depth")) {
+            continue;
+        }
+        const auto a = parse_mod_action(b.action.app);
+        if (a && a->kind == ModAction::Kind::target) {
+            b.action.app = mod_action_name(*a); // _to
+            ++renamed;
+        }
+    }
+    return renamed;
 }
 
 bool is_mod_value_action(std::string_view name)
@@ -1518,7 +1538,7 @@ std::optional<ModulatorsDemo> parse_modulators_demo(std::string_view name)
                 engine::ModAssignment a;
                 a.modulator = static_cast<std::uint8_t>(m);
                 a.target = engine::channel_address(k, static_cast<ChannelParam>((m + k) % 4));
-                set_mod_depth(a, 0.25f, default_polarity(d.bank[m].type)); // #163
+                set_mod_range(a, engine::default_mod_range(d.bank[m].type));
                 d.assignments.push_back(a);
             }
         }
@@ -1527,26 +1547,25 @@ std::optional<ModulatorsDemo> parse_modulators_demo(std::string_view name)
         // The target list (issue #124): M1 (LFO, BI) or M9 (STEP, UNI) with
         // targets in every domain, after the bank's: an FX slot and a MIDI FX
         // slot filled (T05 FX2 DISTORTION, T03 MFX1 ARP), an empty slot, a
-        // choice, SEL, inverted depths.
+        // choice, SEL, inverted ranges (ADR 0188: one-sided, lopsided too).
         d.targets = true; // also opens the TARGETS toggle (1280 x 220)
         const std::size_t m = name == "targets-step" ? 8 : 0;
         d.target_first = name == "targets-end" ? 99 : 0; // clamped to the last rows
-        const auto pol = default_polarity(d.bank[m].type); // #163
-        const auto add = [&](const engine::ModAddress& t, float depth, bool sel = false,
-                             std::optional<engine::ModPolarity> p = std::nullopt) {
+        const auto add = [&](const engine::ModAddress& t, float reach, bool sel = false,
+                             std::optional<engine::ModRange> range = std::nullopt) {
             engine::ModAssignment a;
             a.modulator = static_cast<std::uint8_t>(m);
             a.target = t;
-            set_mod_depth(a, depth, p.value_or(pol)); // #163
+            set_mod_range(a, range.value_or(mod_range_reaching(d.bank[m].type, reach)));
             a.follow_selected = sel;
             d.assignments.push_back(a);
         };
         using engine::SoundParam;
-        add(engine::sound_address(1, SoundParam::cutoff), 0.40f);
+        add(engine::sound_address(1, SoundParam::cutoff), 0.0f, false, engine::ModRange{-0.10f, 0.40f});
         add(engine::track_fx_address(4, 1, engine::DistortionEffect::drive), 0.25f);
         add(engine::master_address(engine::master_level_slot, 0), -0.30f);
-        add(engine::modulator_setting_address(10, static_cast<std::size_t>(engine::MacroSetting::value)), 0.50f, false,
-            engine::ModPolarity::uni);
+        add(engine::modulator_setting_address(10, static_cast<std::size_t>(engine::MacroSetting::value)), 0.0f, false,
+            engine::ModRange{0.0f, 0.50f});
         add(engine::track_comp_address(3, static_cast<std::size_t>(engine::CompParam::threshold)), -0.20f, true);
         add(engine::return_address(0, static_cast<std::size_t>(engine::DelayParam::feedback)), 0.35f);
         add(engine::midi_fx_address(2, 0, engine::ArpMidiEffect::gate), 0.60f);
@@ -1564,7 +1583,7 @@ std::optional<ModulatorsDemo> parse_modulators_demo(std::string_view name)
             engine::ModAssignment a;
             a.modulator = static_cast<std::uint8_t>(m);
             a.target = t;
-            set_mod_depth(a, depth, default_polarity(d.bank[m].type)); // #163
+            set_mod_range(a, mod_range_reaching(d.bank[m].type, depth));
             d.assignments.push_back(a);
         };
         using engine::ChannelParam;
@@ -1646,7 +1665,7 @@ std::optional<ModulatorsDemo> parse_modulators_demo(std::string_view name)
             engine::ModAssignment a;
             a.modulator = static_cast<std::uint8_t>(m);
             a.target = t;
-            set_mod_depth(a, depth, default_polarity(d.bank[m].type)); // #163
+            set_mod_range(a, mod_range_reaching(d.bank[m].type, depth));
             d.assignments.push_back(a);
         };
         if (name == "assign") {

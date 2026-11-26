@@ -251,11 +251,12 @@ TEST_CASE("macro knobs: every modulator control is learnable by modulator, not b
     CHECK(u::mod_action_name({K::asn, 15}) == "mod_m16_asn");
     CHECK(u::mod_action_name({K::ctl, 10, u::ModCtl::macro_value}) == "mod_m11_macro_value");
     // The bank-wide ones: PAGE, the TARGETS toggle (presses), and the target
-    // list's depths, by row of the selected modulator (0161).
+    // list's FROM / TO, by row of the selected modulator (0161, 0188).
     CHECK(u::mod_action_name({K::page, 0}) == "mod_page");
     CHECK_FALSE(u::is_mod_value_action("mod_page"));
     CHECK_FALSE(u::is_mod_value_action("mod_targets"));
-    CHECK(u::is_mod_value_action("mod_sel_target_01_depth"));
+    CHECK(u::is_mod_value_action("mod_sel_target_01_from"));
+    CHECK(u::is_mod_value_action("mod_sel_target_01_to"));
     CHECK_FALSE(u::parse_mod_action("mod_m17_on"));
     CHECK_FALSE(u::parse_mod_action("mod_m03_macro_pick"));
 
