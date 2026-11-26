@@ -30,6 +30,7 @@
 #include "Controls.h"
 
 #include <pun/engine/input_mapping.hpp>
+#include <pun/ui/set_session.hpp>
 #include <pun/ui/top_bar.hpp>
 #include <pun/ui/view_model.hpp>
 
@@ -84,6 +85,10 @@ public:
     std::function<void()> on_learn_changed;
     std::function<void(const std::string& app)> on_forget; // the learn strip's FORGET
     std::function<void()> return_focus;      // after typing or a menu
+    // SETS (issue #140): the set menu's NEW / OPEN... / SAVE / SAVE AS... and
+    // Ctrl+N / O / S / Shift+S, and whether they are available now.
+    std::function<void(ui::SetCommand command)> on_set_command;
+    std::function<ui::SetMenuState()> set_menu_state;
 
     void set_view(ui::View view);
     void set_fullscreen(bool on);
@@ -95,6 +100,10 @@ public:
     void set_mapping(const engine::Mapping* mapping);
     void set_keys(ui::KeysView keys);
     void post_message(const juce::String& text, ui::MessageKind kind);
+    // The set's name under the logo (UNTITLED, or the file's) and the unsaved dot.
+    void set_set_name(const juce::String& name, bool dirty);
+    [[nodiscard]] const juce::String& set_name() const noexcept { return set_name_; }
+    [[nodiscard]] bool set_dirty() const noexcept { return set_dirty_; }
 
     // Once per frame, after the view model's update.
     void tick(std::uint32_t dirty, double now_ms);
@@ -161,6 +170,8 @@ private:
     bool fullscreen_ = false;
     const engine::Mapping* mapping_ = nullptr;
     ui::KeysView keys_;
+    juce::String set_name_ = "UNTITLED";
+    bool set_dirty_ = false;
     ui::MessageSlot message_;
     ui::LearnSession learn_;
     ui::TempoTyping typing_;

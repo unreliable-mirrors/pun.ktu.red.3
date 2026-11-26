@@ -635,6 +635,18 @@ void ScenesComponent::close_strip()
     refresh_looks(); // the row's cells come back
 }
 
+void ScenesComponent::set_opened()
+{
+    close_strip();
+    put_.exit();
+    clipboard_ = engine::no_clip;
+    last_edited_ = engine::no_scene;
+    scroll_.set_offset(0, 0, 0);
+    last_offset_ = ~std::size_t{0};
+    last_list_serial_ = ~0u;
+    refresh_looks();
+}
+
 void ScenesComponent::layout_strip()
 {
     const auto i = view().index_of(strip_scene_);

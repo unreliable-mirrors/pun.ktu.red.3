@@ -16,7 +16,8 @@ add_library(platform STATIC
     src/midi_input_source.cpp
     src/computer_keyboard_source.cpp
     src/mapping_file.cpp
-    src/set_file.cpp)
+    src/set_file.cpp
+    src/set_io.cpp)
 add_library(pun::platform ALIAS platform)
 
 target_include_directories(platform PUBLIC

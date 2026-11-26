@@ -194,6 +194,7 @@ if(TARGET platform)
         fast/clip_library_test.cpp
         fast/sound_file_test.cpp
         fast/set_file_test.cpp
+        fast/set_io_test.cpp
         support/pump_messages.cpp)
     target_link_libraries(tests_platform_fast PRIVATE platform engine_alloc_hook Catch2::Catch2WithMain)
     target_include_directories(tests_platform_fast PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
@@ -237,6 +238,8 @@ if(TARGET ui_model AND TARGET ui_controls)
         fast/modulators_tab_ui_test.cpp
         fast/scenes_view_test.cpp
         fast/scenes_view_ui_test.cpp
+        fast/set_session_test.cpp
+        fast/set_session_ui_test.cpp
         fast/shape_controls_test.cpp
         fast/shape_test.cpp
         fast/shape_ui_test.cpp

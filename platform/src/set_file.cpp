@@ -1563,6 +1563,57 @@ void write_json(std::string& out, const juce::var& v, int depth)
     }
 }
 
+// ---- the TRACKS row (issue #140) ------------------------------------------------
+
+juce::var row_to_json(const engine::SetRow& r)
+{
+    auto* o = object();
+    const juce::var keep(o);
+    juce::Array<juce::var> list;
+    for (const auto& t : r.tracks) {
+        auto* e = object();
+        const juce::var entry(e);
+        e->setProperty("track", static_cast<juce::int64>(t.track) + 1);
+        e->setProperty("name", juce::String::fromUTF8(t.name.c_str()));
+        e->setProperty("colour", static_cast<juce::int64>(t.colour));
+        list.add(entry);
+    }
+    o->setProperty("tracks", list);
+    return keep;
+}
+
+void row_from_json(const juce::var& o, engine::SetRow& r)
+{
+    if (!o.isObject()) {
+        return; // absent: the app works the row out
+    }
+    r.present = true;
+    const auto* list = o["tracks"].getArray();
+    if (list == nullptr) {
+        return;
+    }
+    for (const auto& v : *list) {
+        // An entry without a track number in range is skipped.
+        if (!v.isObject() || !is_number(v["track"])) {
+            continue;
+        }
+        const std::uint32_t track = whole_in(v["track"], 0, static_cast<std::int64_t>(engine::set_tracks_max) + 1, 0);
+        if (track < 1 || track > engine::set_tracks_max) {
+            continue;
+        }
+        engine::SetRowTrack t;
+        t.track = track - 1;
+        if (v["name"].isString()) {
+            t.name = v["name"].toString().toStdString();
+        }
+        t.colour = whole_in(v["colour"], 0, 255, 0);
+        r.tracks.push_back(std::move(t));
+        if (r.tracks.size() >= engine::set_tracks_max * 2) {
+            break;
+        }
+    }
+}
+
 std::string json_text(const engine::SetState& state, const std::vector<NamedSample>& names)
 {
     auto* root = new juce::DynamicObject();
@@ -1578,6 +1629,9 @@ std::string json_text(const engine::SetState& state, const std::vector<NamedSamp
     root->setProperty("clips", list_to_json(state.clips, clip_to_json));
     root->setProperty("scenes", list_to_json(state.scenes, scene_to_json));
     root->setProperty("modulators", modulators_to_json(state.modulators));
+    if (state.row.present) {
+        root->setProperty("row", row_to_json(state.row));
+    }
     std::string out;
     write_json(out, keep, 0);
     out += '\n';
@@ -1615,6 +1669,7 @@ SetReadResult parse_json(std::string_view json, std::vector<SampleRef>* refs, ju
         list_from_json(root["clips"], state.clips, engine::set_clips_max * 2, clip_from_json);
         list_from_json(root["scenes"], state.scenes, engine::set_scenes_max * 2, scene_from_json);
         modulators_from_json(section(root, "modulators"), state.modulators);
+        row_from_json(root["row"], state.row);
         if (samples != nullptr) {
             *samples = root["samples"];
         }

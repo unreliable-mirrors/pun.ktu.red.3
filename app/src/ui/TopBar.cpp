@@ -20,6 +20,7 @@ constexpr double peak_hold_ms = 2000.0;
 constexpr int clip_zone = 40;            // MASTER's CLIP latch, at its right
 constexpr int done_zone = 56;            // the learn strip's DONE
 constexpr int forget_zone = 76;          // and FORGET
+constexpr int set_menu_id = 10;          // the set menu's NEW, OPEN..., SAVE, SAVE AS... (issue #140)
 
 juce::String str(std::string_view s)
 {
@@ -249,6 +250,15 @@ void TopBarComponent::post_message(const juce::String& text_in, ui::MessageKind 
     }
 }
 
+void TopBarComponent::set_set_name(const juce::String& name, bool dirty)
+{
+    if (name != set_name_ || dirty != set_dirty_) {
+        set_name_ = name;
+        set_dirty_ = dirty;
+        refresh_looks(now_ms_);
+    }
+}
+
 void TopBarComponent::set_learn(bool on)
 {
     if (on == learn_.on()) {
@@ -428,6 +438,7 @@ juce::String TopBarComponent::look_of(BarPart part, double now_ms) const
     juce::String k;
     k << static_cast<int>(layout_.width_class) << "|" << learn_text(part) << "|";
     switch (part) {
+    case BarPart::logo: k << set_name_ << b(set_dirty_); break;
     case BarPart::view_a:
     case BarPart::view_b: k << static_cast<int>(view_); break;
     case BarPart::play:
@@ -637,10 +648,16 @@ bool TopBarComponent::key_pressed(const juce::KeyPress& key)
             }
             return true;
         }
-        if (code == 'S' || code == 's') {
+        // SETS (issue #140): Ctrl+N, Ctrl+O, Ctrl+S, Ctrl+Shift+S.
+        if (const auto set = ui::set_shortcut(code, true, mods.isShiftDown(), mods.isAltDown())) {
             if (!repeat) {
                 held_keys_.push_back(code);
-                post_message("SAVE COMES WITH SETS", ui::MessageKind::info);
+                if (typing_.active()) {
+                    end_typing(false);
+                }
+                if (on_set_command) {
+                    on_set_command(*set);
+                }
             }
             return true;
         }
@@ -754,19 +771,35 @@ void TopBarComponent::show_set_menu()
 {
     juce::PopupMenu menu;
     menu.setLookAndFeel(menu_look_.get());
-    menu.addSectionHeader("SET  UNTITLED");
+    menu.addSectionHeader("SET  " + set_name_ + (set_dirty_ ? "  (UNSAVED)" : ""));
+    // SETS (issue #140): above SETTINGS, each with its shortcut.
+    const auto entries = ui::set_menu_entries(set_menu_state ? set_menu_state() : ui::SetMenuState{});
+    for (const auto& e : entries) {
+        juce::PopupMenu::Item item(str(e.label));
+        item.itemID = set_menu_id + static_cast<int>(e.command);
+        item.shortcutKeyDescription = str(e.shortcut);
+        item.isEnabled = e.enabled && static_cast<bool>(on_set_command);
+        menu.addItem(std::move(item));
+    }
+    menu.addSeparator();
     menu.addItem(1, "SETTINGS: AUDIO, MIDI, CUE");
     menu.addItem(2, "MIDI LEARN   CTRL+L", true, learn_.on());
     menu.addItem(3, "UTILITY WINDOW");
-    menu.addSeparator();
-    menu.addItem(4, "SAVE   CTRL+S   (WITH SETS)", false);
-    menu.addItem(5, "OPEN   (WITH SETS)", false);
     menu.showMenuAsync(juce::PopupMenu::Options()
                            .withTargetComponent(&tile(BarPart::logo))
-                           .withMinimumWidth(320)
+                           .withMinimumWidth(420)
                            .withStandardItemHeight(44),
                        [safe = juce::Component::SafePointer<TopBarComponent>(this)](int result) {
                            if (safe == nullptr) {
+                               return;
+                           }
+                           if (result >= set_menu_id && result < set_menu_id + 4) {
+                               if (safe->return_focus) {
+                                   safe->return_focus();
+                               }
+                               if (safe->on_set_command) {
+                                   safe->on_set_command(static_cast<ui::SetCommand>(result - set_menu_id));
+                               }
                                return;
                            }
                            if (result == 1 && safe->on_open_settings) {
@@ -882,11 +915,13 @@ void TopBarComponent::paint_logo(juce::Graphics& g, juce::Rectangle<int> r) cons
     text_cache::draw_line(g, "PUN.K", font, juce::Point<int>(top.getX(), baseline).toFloat(), theme::magenta); // never truncated
     g.setColour(theme::lavender);
     text_cache::draw_line(g, "TU.RED", font, juce::Point<int>(top.getX() + w, baseline).toFloat(), theme::lavender);
-    // The set's name, with a dot while unsaved (no sets yet: always).
+    // The set's name (issue #140), with a dot while unsaved.
     auto name = in;
-    text(g, "UNTITLED", name.removeFromLeft(name.getWidth() - 12), theme::dim(theme::lavender), 11.0f);
-    g.setColour(theme::lavender);
-    g.fillEllipse(name.withSizeKeepingCentre(6, 6).toFloat());
+    text(g, set_name_, name.removeFromLeft(name.getWidth() - 12), theme::dim(theme::lavender), 11.0f);
+    if (set_dirty_) {
+        g.setColour(theme::lavender);
+        g.fillEllipse(name.withSizeKeepingCentre(6, 6).toFloat());
+    }
 }
 
 void TopBarComponent::paint_view(juce::Graphics& g, juce::Rectangle<int> r, BarPart part, bool down) const

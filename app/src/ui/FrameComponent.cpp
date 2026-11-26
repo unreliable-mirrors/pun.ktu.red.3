@@ -688,6 +688,7 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
 
 FrameComponent::~FrameComponent()
 {
+    sets_.reset();
     stopTimer();
     vblank_.reset();
     if (options_.opengl) {
@@ -741,6 +742,9 @@ ui::Situation FrameComponent::situation() const
 void FrameComponent::resized()
 {
     apply_layout();
+    if (sets_ != nullptr && sets_->prompt().isVisible()) {
+        sets_->prompt().setBounds(getLocalBounds());
+    }
 }
 
 void FrameComponent::make_room_for_bottom()
@@ -873,6 +877,11 @@ bool FrameComponent::keyPressed(const juce::KeyPress& key)
         }
         return true;
     }
+    // SETS (issue #140): Ctrl+N / O / S / Shift+S, wherever the frame has the keys.
+    if (ui::set_shortcut(key.getKeyCode(), mods.isCtrlDown() || mods.isCommandDown(), mods.isShiftDown(),
+                         mods.isAltDown())) {
+        return top_bar_.key_pressed(key);
+    }
     // Esc ends assign mode first (issue #125).
     if (key.getKeyCode() == juce::KeyPress::escapeKey && assign_->active()) {
         assign_->end();
@@ -976,6 +985,10 @@ void FrameComponent::tick()
             midi_fx_row_.set_keys(std::move(held));
         }
         top_bar_.set_keys(std::move(keys)); // KEYS (0071)
+    }
+    if (sets_ != nullptr) { // issue #140: the set thread, an open's steps, the name and the dot
+        sets_->tick(start);
+        top_bar_.set_set_name(juce::String(sets_->name()), sets_->dirty());
     }
     top_bar_.tick(dirty, start);
     tracks_row_.tick(dirty, start);
@@ -1538,6 +1551,52 @@ void FrameComponent::attach_sounds(engine::Engine& engine, platform::TakeLibrary
 void FrameComponent::attach_clips(platform::ClipLibrary* library)
 {
     clip_bar_.set_library(library);
+}
+
+void FrameComponent::attach_sets(engine::Engine& engine, std::filesystem::path folder)
+{
+    SetSession::Hooks hooks;
+    hooks.row = [this]() -> const ui::TrackList& { return tracks_row_.track_list(); };
+    hooks.opened = [this](ui::TrackList row) { set_opened(std::move(row)); };
+    hooks.post_message = [this](const juce::String& text, ui::MessageKind kind) { post_message(text, kind); };
+    hooks.return_focus = [this] { grabKeyboardFocus(); };
+    sets_ = std::make_unique<SetSession>(engine, model_, *this, std::move(hooks), std::move(folder));
+    top_bar_.on_set_command = [this](ui::SetCommand c) {
+        if (sets_ != nullptr) {
+            sets_->command(c);
+        }
+    };
+    top_bar_.set_menu_state = [this] { return sets_ != nullptr ? sets_->menu_state() : ui::SetMenuState{}; };
+    top_bar_.set_set_name(juce::String(sets_->name()), sets_->dirty());
+}
+
+void FrameComponent::detach_sets()
+{
+    top_bar_.on_set_command = {};
+    top_bar_.set_menu_state = {};
+    sets_.reset();
+}
+
+void FrameComponent::request_quit(std::function<void()> quit)
+{
+    if (sets_ == nullptr) {
+        quit();
+        return;
+    }
+    sets_->request_quit(std::move(quit));
+}
+
+void FrameComponent::set_opened(ui::TrackList row)
+{
+    // Another set replaced the old one: what pointed into it goes (issue #140).
+    assign_->end();
+    midi_fx_row_.close_detail();
+    end_load_into();
+    clip_bar_.set_opened();
+    scenes_.set_opened();
+    tracks_row_.set_row(std::move(row));
+    update_blocks(~0u, now_ms());
+    apply_layout();
 }
 
 juce::String FrameComponent::track_label(std::size_t engine_track) const

@@ -437,6 +437,26 @@ void clamp_set_state(SetState& state)
     }
     clamp_clips_and_scenes(state);
     clamp_set_modulators(state.modulators);
+
+    // The TRACKS row (issue #140).
+    std::vector<SetRowTrack>& row = state.row.tracks;
+    std::vector<bool> seen(set_tracks_max, false);
+    std::erase_if(row, [&seen](const SetRowTrack& e) {
+        if (e.track >= set_tracks_max || seen[e.track]) {
+            return true;
+        }
+        seen[e.track] = true;
+        return false;
+    });
+    for (SetRowTrack& entry : row) {
+        if (entry.name.size() > set_row_name_max) {
+            std::size_t cut = set_row_name_max;
+            while (cut > 0 && (static_cast<unsigned char>(entry.name[cut]) & 0xC0u) == 0x80u) {
+                --cut; // not inside a UTF-8 character
+            }
+            entry.name.resize(cut);
+        }
+    }
 }
 
 SamplerZone zone_of(const SetTrack& t)

@@ -1,0 +1,208 @@
+#pragma once
+
+// SETS in the app (issue #140; ADR 0166): NEW, OPEN..., SAVE and SAVE AS...
+// from the logo's set menu and Ctrl+N / O / S / Shift+S, the set's name and
+// unsaved dot under the logo, and the stage-styled box that asks before
+// unsaved changes are lost (NEW, OPEN, quitting).
+//
+// - Saving: the set is captured here, on the control (message) thread, in
+//   one go (Engine::capture_set, plus the TRACKS row), and written on the
+//   set thread (platform::SetIo). The message slot says SAVING..., then
+//   SAVED <name> or a red NOT SAVED: <reason>. The set is clean at the mark
+//   taken at its capture, so a change made while it writes keeps the dot.
+//   One save at a time: one asked for meanwhile waits, and several fold
+//   into one more save.
+// - Opening: the file is read, checked and decoded on the set thread; the
+//   current set is untouched until that succeeded (else a red CAN'T OPEN:
+//   <reason>). Then playback stops, recording stops, the notes fade (PANIC),
+//   and once no track records (and the fade had its time) the new set
+//   replaces the old one in one go (Engine::restore_set); the frame resets
+//   what pointed into the old set (`opened`). NEW is the same with an empty
+//   set.
+// - The audio thread does no work for any of it.
+//
+// OPEN RECENT (#141) uses open_path(); autosave and recovery (#142) reuse
+// the set thread, capture() and the box (StagePrompt).
+
+#include <pun/platform/set_io.hpp>
+#include <pun/ui/set_session.hpp>
+#include <pun/ui/top_bar.hpp>
+#include <pun/ui/tracks_row.hpp>
+#include <pun/ui/view_model.hpp>
+
+#include <juce_gui_basics/juce_gui_basics.h>
+
+#include <array>
+#include <filesystem>
+#include <functional>
+#include <memory>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace pun::app {
+
+// A stage-styled box over the whole frame: a title, a line and up to three
+// big buttons. Enter is the default button, Esc the cancel button. It takes
+// the keys while shown (nothing plays) and a press outside the box does
+// nothing. Never an OS dialog.
+class StagePrompt final : public juce::Component {
+public:
+    struct Button {
+        juce::String text;
+        juce::String key; // the key shown under it ("ENTER", "ESC")
+    };
+    StagePrompt();
+
+    // Shows it over its parent with the buttons; `chosen` gets the index.
+    void ask(const juce::String& title, const juce::String& detail, std::vector<Button> buttons, int enter_index,
+             int escape_index, std::function<void(int)> chosen);
+    void dismiss();
+    [[nodiscard]] bool asking() const noexcept { return isVisible(); }
+    [[nodiscard]] juce::Rectangle<int> box_bounds() const;
+    [[nodiscard]] juce::Rectangle<int> button_bounds(int index) const;
+    [[nodiscard]] const juce::String& title() const noexcept { return title_; }
+    [[nodiscard]] const juce::String& detail() const noexcept { return detail_; }
+    // A button pressed (a tap on it; tests).
+    void press(int index) { pick(index); }
+
+    void paint(juce::Graphics& g) override;
+    void mouseDown(const juce::MouseEvent& e) override;
+    bool keyPressed(const juce::KeyPress& key) override;
+
+    static constexpr int box_w = 760;
+    static constexpr int box_h = 248;
+    static constexpr int button_w = 220;
+    static constexpr int button_h = 88;
+
+private:
+    void pick(int index);
+
+    juce::String title_;
+    juce::String detail_;
+    std::vector<Button> buttons_;
+    int enter_ = 0;
+    int escape_ = 0;
+    std::function<void(int)> chosen_;
+};
+
+class SetSession {
+public:
+    struct Hooks {
+        // The TRACKS row as it is now (its serial is part of the dot).
+        std::function<const ui::TrackList&()> row;
+        // A new set is in (opened, or NEW): its row. The frame resets what
+        // pointed into the old set (open strips and editors, selection).
+        std::function<void(ui::TrackList)> opened;
+        std::function<void(const juce::String& text, ui::MessageKind kind)> post_message;
+        std::function<void()> return_focus; // after the box or a chooser
+        // Tests: instead of the system file chooser. `save`: SAVE AS...;
+        // `done` gets the file, or juce::File() when cancelled.
+        std::function<void(bool save, const juce::File& initial, std::function<void(const juce::File&)> done)> choose;
+    };
+
+    // `host`: the frame; the box is its child. `folder`: where the choosers
+    // start (made on first use).
+    SetSession(engine::Engine& engine, ui::ViewModel& model, juce::Component& host, Hooks hooks,
+               std::filesystem::path folder);
+    ~SetSession(); // a save in flight finishes first
+
+    SetSession(const SetSession&) = delete;
+    SetSession& operator=(const SetSession&) = delete;
+
+    // The menu and the keys.
+    void command(ui::SetCommand command);
+    [[nodiscard]] ui::SetMenuState menu_state() const noexcept;
+    // The window's close or Alt+F4: `quit` runs once the set is saved or let
+    // go (at once when clean); CANCEL keeps the app running.
+    void request_quit(std::function<void()> quit);
+
+    // Without a chooser (OPEN RECENT #141, tests): through the unsaved box.
+    void open_path(const std::filesystem::path& path);
+    // A save to `path` (with .punset added); it becomes the set's file
+    // once written.
+    void save_to(const std::filesystem::path& path);
+
+    // Once per frame (polls the set thread, runs an open's steps).
+    void tick(double now_ms);
+
+    // The set as a save writes it (the engine's, plus the TRACKS row) and
+    // the mark it is clean at once written.
+    [[nodiscard]] engine::SetState capture() const;
+    [[nodiscard]] ui::SetMark mark() const;
+
+    [[nodiscard]] const std::filesystem::path& path() const noexcept { return path_; }
+    [[nodiscard]] std::string name() const { return ui::set_display_name(path_); }
+    [[nodiscard]] bool dirty() const { return dirty_.dirty(mark()); }
+    [[nodiscard]] bool saving() const noexcept { return queue_.writing(); }
+    [[nodiscard]] bool opening() const noexcept { return open_.phase != OpenPhase::idle; }
+    [[nodiscard]] const ui::UnsavedFlow& flow() const noexcept { return flow_; }
+    [[nodiscard]] StagePrompt& prompt() noexcept { return *prompt_; }
+    [[nodiscard]] platform::SetIo& io() noexcept { return *io_; }
+    [[nodiscard]] const std::filesystem::path& folder() const noexcept { return folder_; }
+
+    // How long an open waits for the PANIC fade before replacing the set,
+    // and at most for recording to stop.
+    static constexpr double fade_wait_ms = 60.0;
+    static constexpr double record_wait_ms = 1500.0;
+
+private:
+    enum class OpenPhase : std::uint8_t { idle, reading, stopping };
+    struct Open {
+        OpenPhase phase = OpenPhase::idle;
+        std::uint64_t ticket = 0;
+        std::filesystem::path path; // empty: NEW
+        std::optional<engine::SetState> state;
+        double since_ms = -1.0;
+        int idle_ticks = 0;
+    };
+    struct Writing {
+        std::uint64_t ticket = 0;
+        ui::SaveRequest request;
+        ui::SetMark mark;
+        std::uint64_t generation = 0;
+    };
+
+    void handle(const ui::UnsavedFlow::Result& r);
+    void run_action(ui::SetAction action);
+    void ask();
+    void save_for_flow();
+    void choose_save_path(bool continues);
+    void choose_open_path();
+    void request_save(ui::SaveRequest request);
+    void start_save(const ui::SaveRequest& request);
+    void save_done(const platform::SetIo::Done& done);
+    void start_open(const std::filesystem::path& path);
+    void start_replace(engine::SetState state, std::filesystem::path path);
+    void open_read(platform::SetIo::Done done);
+    void step_open(double now_ms);
+    void replace();
+    void message(const juce::String& text, ui::MessageKind kind = ui::MessageKind::info);
+    void focus_back();
+    void choose(bool save, const juce::File& initial, std::function<void(const juce::File&)> done);
+    [[nodiscard]] juce::File folder_file() const;
+
+    engine::Engine& engine_;
+    ui::ViewModel& model_;
+    juce::Component& host_;
+    Hooks hooks_;
+    std::filesystem::path folder_;
+    std::unique_ptr<platform::SetIo> io_;
+    std::unique_ptr<StagePrompt> prompt_;
+    std::unique_ptr<juce::FileChooser> chooser_;
+    std::shared_ptr<SetSession*> self_; // the choosers' way back: null once destroyed
+
+    std::filesystem::path path_; // empty: UNTITLED
+    ui::SetDirty dirty_;
+    ui::SaveQueue queue_;
+    std::optional<Writing> writing_;
+    std::uint64_t generation_ = 0; // counts the sets opened (a save of an older one doesn't clean this)
+    ui::UnsavedFlow flow_;
+    std::filesystem::path open_after_; // OPEN RECENT's file, while the box asks
+    std::function<void()> quit_;
+    Open open_;
+    double now_ms_ = 0.0;
+    bool choosing_ = false;
+};
+
+} // namespace pun::app

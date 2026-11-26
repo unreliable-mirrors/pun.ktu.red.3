@@ -95,6 +95,9 @@ public:
 
     // The debug demo (--demo-tracks): 14 named tracks.
     void load_demo();
+    // Issue #140: an opened set's row. Its edit strip, typing and MUTE MODE
+    // end, the row scrolls home and its first track is selected.
+    void set_row(ui::TrackList list);
     void scroll_to(std::size_t offset);
     // Issue #81: a file dragged over the frame would load into this engine
     // track (its cell inverts, DROP TO LOAD); none when no file is over.

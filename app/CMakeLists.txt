@@ -52,6 +52,8 @@ add_library(ui_controls STATIC
     src/ui/ModBrackets.h
     src/ui/Scenes.cpp
     src/ui/Scenes.h
+    src/ui/SetSession.cpp
+    src/ui/SetSession.h
     src/ui/TrackFx.cpp
     src/ui/TrackFx.h
     src/ui/TracksRow.cpp

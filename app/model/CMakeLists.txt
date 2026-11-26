@@ -20,6 +20,7 @@ add_library(ui_model STATIC
     src/modulators.cpp
     src/note_name.cpp
     src/scenes_view.cpp
+    src/set_session.cpp
     src/shape.cpp
     src/shape_controls.cpp
     src/switcher.cpp

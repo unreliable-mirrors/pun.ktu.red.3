@@ -27,7 +27,12 @@
 //     "scenes": [ <scene>, ... ],       in the session grid's order
 //     "modulators": {                   issue #139
 //       "slots": [ <modulator> | null, ... ],   M1 first, 16; null: empty
-//       "assignments": [ <assignment>, ... ] } } in the table's order
+//       "assignments": [ <assignment>, ... ] },  in the table's order
+//     "row": { "tracks": [                issue #140, the app's; absent: none
+//       { "track": 1, "name": "KICK" | "", "colour": 0 }, ... ] } }
+//       the TRACKS row left to right: the engine track (from 1), its name
+//       ("": the default) and colour (the palette's index). An entry
+//       without a track number in range is skipped.
 // with
 //   <modulator> = { "type": "lfo" | "env" | "note" | "random" | "step" | "macro",
 //     "on": true, then the type's settings by name (MacroSetting, LfoSetting, ...):

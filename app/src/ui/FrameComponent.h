@@ -25,6 +25,7 @@
 #include "ModBrackets.h"
 #include "Modulators.h"
 #include "Scenes.h"
+#include "SetSession.h"
 #include "SoundIn.h"
 #include "SoundLoader.h"
 #include "TopBar.h"
@@ -46,6 +47,7 @@
 #include <array>
 #include <atomic>
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -161,6 +163,15 @@ public:
     // Issue #85: KEEP and RECENT CLIPS in the CLIP BAR (the clip library's
     // thread). Not owned; nullptr before it goes.
     void attach_clips(platform::ClipLibrary* library);
+    // Issue #140 (SETS): NEW, OPEN..., SAVE, SAVE AS... and the unsaved box,
+    // on `engine` (not owned), the choosers starting in `folder`.
+    // detach_sets() before the engine goes (a save in flight finishes).
+    void attach_sets(engine::Engine& engine, std::filesystem::path folder);
+    void detach_sets();
+    [[nodiscard]] SetSession* sets() noexcept { return sets_.get(); }
+    // The window's close or Alt+F4: `quit` runs once the set is saved or let
+    // go (at once without sets, or with no unsaved changes).
+    void request_quit(std::function<void()> quit);
     [[nodiscard]] ClipBarComponent& clip_bar() noexcept { return clip_bar_; }
     [[nodiscard]] SoundInComponent& sound_in() noexcept { return sound_in_; }
     [[nodiscard]] RecentSoundsComponent& recent_sounds() noexcept { return recent_; }
@@ -268,6 +279,8 @@ private:
     void apply_mapping(engine::Mapping mapping, const juce::String& done);
 
     TopBarComponent top_bar_;
+    std::unique_ptr<SetSession> sets_; // issue #140
+    void set_opened(ui::TrackList row);
     // The VISUALS (issue #89): the side columns, full-screen, the VIS strip.
     std::unique_ptr<VisualsController> visuals_;
     void open_gif_file();

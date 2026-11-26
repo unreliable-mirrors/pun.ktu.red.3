@@ -350,6 +350,15 @@ public:
     // The copy a clip is (0075): "COPY OF CLIP_012 · T04 KEEPS CLIP_012".
     [[nodiscard]] std::string copy_line(engine::ClipId clip) const;
     void forget_copy(engine::ClipId clip);
+    // Issue #140: another set was opened: the undo names and copies go (its
+    // history is gone), CLEAR ALL and + ROW disarm.
+    void forget_set() noexcept
+    {
+        labels_.clear();
+        copies_.clear();
+        clear_armed_ = false;
+        plus_row_armed_ = false;
+    }
 
 private:
     engine::ClipId clip_ = engine::no_clip;

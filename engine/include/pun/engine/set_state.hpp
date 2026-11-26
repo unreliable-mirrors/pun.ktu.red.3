@@ -52,6 +52,7 @@
 #include <cstdint>
 #include <limits>
 #include <memory>
+#include <string>
 #include <vector>
 
 namespace pun::engine {
@@ -296,6 +297,30 @@ struct SetModulators {
     bool operator==(const SetModulators&) const = default;
 };
 
+// ---- the TRACKS row (issue #140) --------------------------------------------
+//
+// Which engine tracks the TRACKS row shows, in its order, with their names
+// and colours. The app holds it (ui::TrackList), not the engine: capture_set
+// leaves it absent and restore_set ignores it; the app fills it before a
+// save and applies it after an open. A set without it (absent) gets a row
+// the app works out from the tracks that hold something.
+inline constexpr std::size_t set_row_name_max = 64; // bytes; the app cuts names shorter
+
+struct SetRowTrack {
+    std::uint32_t track = 0; // the engine track (0-based; "track" from 1 in set.json)
+    std::string name;        // empty: the default ("TRACK NN")
+    std::uint32_t colour = 0; // the palette's index
+
+    bool operator==(const SetRowTrack&) const = default;
+};
+
+struct SetRow {
+    bool present = false;
+    std::vector<SetRowTrack> tracks; // left to right
+
+    bool operator==(const SetRow&) const = default;
+};
+
 struct SetState {
     SetTransport transport;
     // Track 1 first. A track past the end is an empty track (SetTrack{}):
@@ -312,13 +337,15 @@ struct SetState {
     std::vector<SetScene> scenes;
     // The 16 modulators and their assignments (issue #139).
     SetModulators modulators;
+    // The TRACKS row (issue #140): the app's.
+    SetRow row;
 
     // Missing tracks and channels compare as default ones.
     friend bool operator==(const SetState& x, const SetState& y) noexcept
     {
         return x.transport == y.transport && same_list(x.tracks, y.tracks) && same_list(x.channels, y.channels) &&
                x.returns == y.returns && x.master == y.master && x.clips == y.clips && x.scenes == y.scenes &&
-               x.modulators == y.modulators;
+               x.modulators == y.modulators && x.row == y.row;
     }
 
 private:
@@ -358,8 +385,10 @@ private:
 // modulator, polarity or target isn't one (mod_param_spec), its depth is
 // NaN, it targets its own modulator's settings, or an earlier one has the
 // same modulator, target and SEL flag; past 256 the rest are dropped. Depth
-// is clamped to -1..1, and a global target's track is 0. (Allocates: not
-// noexcept.)
+// is clamped to -1..1, and a global target's track is 0.
+// The row (issue #140): an entry past set_tracks_max or repeating an
+// earlier track is dropped, and a name is cut to set_row_name_max bytes (at
+// a UTF-8 character's start). (Allocates: not noexcept.)
 void clamp_set_state(SetState& state);
 void clamp_set_track(SetTrack& track) noexcept;
 void clamp_set_channel(SetChannel& channel) noexcept;

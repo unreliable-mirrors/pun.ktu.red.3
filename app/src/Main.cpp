@@ -68,7 +68,9 @@
 //   --write-default-mapping=<file>  write the built-in mapping as JSON (a starting point to edit)
 //   --play-test-note     press key H (A4 in the default mapping) through the keyboard source
 //                        from 0.5 s to 1.5 s after start
-//   --quit-after=<s>     quit after s seconds, logging a summary
+//   --quit-after=<s>     quit after s seconds, logging a summary (unsaved changes or not)
+//   --sets-folder=<dir>  where OPEN... and SAVE AS... start (default Documents/pun.ktu.red.3/sets)
+//   --demo-unsaved       debug: a change, then NEW: the unsaved box shows
 //   --take-library=<dir> where kept takes are written and RECENT SOUNDS lists them
 //                        (default %APPDATA%/pun.ktu.red.3/recent-sounds)
 //   --clip-library=<dir> where KEEP writes clips and RECENT CLIPS lists them
@@ -605,6 +607,22 @@ public:
         // SOUND IN (issue #81): takes, RECENT SOUNDS and files load into the selected track.
         main_window_->content().attach_sounds(*engine_, library_.get(), recent_.get());
         main_window_->content().attach_clips(clips_.get()); // KEEP and RECENT CLIPS in the CLIP BAR (#85)
+        // SETS (issue #140): NEW, OPEN..., SAVE, SAVE AS... and the unsaved box.
+        const juce::String sets_arg = args.getValueForOption("--sets-folder");
+        const juce::File sets_folder =
+            sets_arg.isNotEmpty() ? juce::File::getCurrentWorkingDirectory().getChildFile(sets_arg)
+                                  : juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)
+                                        .getChildFile("pun.ktu.red.3")
+                                        .getChildFile("sets");
+        main_window_->content().attach_sets(*engine_, std::filesystem::path(sets_folder.getFullPathName().toWideCharPointer()));
+        if (args.containsOption("--demo-unsaved")) { // debug: the unsaved box over the frame
+            juce::Timer::callAfterDelay(800, [this] {
+                if (main_window_ != nullptr && main_window_->content().sets() != nullptr) {
+                    (void)view_model_->set_tempo(128.0);
+                    main_window_->content().sets()->command(ui::SetCommand::new_set);
+                }
+            });
+        }
 
         if (gallery_snapshot.isNotEmpty()) {
             const auto file = juce::File::getCurrentWorkingDirectory().getChildFile(gallery_snapshot);
@@ -670,7 +688,7 @@ public:
         if (quit_after > 0.0) {
             juce::Timer::callAfterDelay(juce::roundToInt(quit_after * 1000.0), [this] {
                 log_summary();
-                systemRequestedQuit();
+                quit(); // a test run: no unsaved box
             });
         }
     }
@@ -683,6 +701,7 @@ public:
             main_window_->content().detach_inputs();
             main_window_->content().detach_sounds();
             main_window_->content().attach_clips(nullptr);
+            main_window_->content().detach_sets(); // a save in flight is written first
         }
         settings_window_.reset();
         inputs_.reset();      // stops the sources (key listener, MIDI callback) and releases held notes
@@ -718,7 +737,19 @@ public:
         logger_.reset();
     }
 
-    void systemRequestedQuit() override { quit(); }
+    // The window's close, Alt+F4 (issue #140): unsaved changes ask first.
+    void systemRequestedQuit() override
+    {
+        if (main_window_ == nullptr) {
+            quit();
+            return;
+        }
+        main_window_->content().request_quit([] {
+            if (auto* app = juce::JUCEApplicationBase::getInstance()) {
+                app->quit();
+            }
+        });
+    }
 
 private:
     static engine::Mapping load_mapping(const juce::File& file)

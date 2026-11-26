@@ -1,0 +1,352 @@
+// SETS in the app (issue #140, ADR 0166): SetSession with a real engine and
+// the set thread, without a window (the file chooser is stood in for).
+// SAVE on an untitled set asks for a place and adds .punset; SAVING..., then
+// SAVED <name>; a change during the write keeps the dot; OPEN replaces the
+// set (tempo, the TRACKS row) and is clean; a bad file says CAN'T OPEN and
+// changes nothing; NEW, OPEN and quitting with the dot ask in the box:
+// Esc cancels, DON'T SAVE goes on, Enter saves and goes on, a failed save
+// stops; the box eats every key.
+
+#include "SetSession.h"
+#include "TopBar.h"
+
+#include "support/temp_path.hpp"
+
+#include <pun/engine/engine.hpp>
+#include <pun/platform/set_file.hpp>
+#include <pun/ui/set_session.hpp>
+#include <pun/ui/tracks_row.hpp>
+#include <pun/ui/view_model.hpp>
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <chrono>
+#include <filesystem>
+#include <fstream>
+#include <string>
+#include <vector>
+
+namespace fs = std::filesystem;
+namespace e = pun::engine;
+namespace u = pun::ui;
+using pun::app::SetSession;
+
+namespace {
+
+struct TempDir {
+    fs::path dir = pun::test::unique_temp_path("set-session");
+    TempDir() { fs::create_directories(dir); }
+    ~TempDir()
+    {
+        std::error_code ec;
+        fs::remove_all(dir, ec);
+    }
+};
+
+juce::File to_juce(const fs::path& p) { return juce::File(juce::String(p.wstring().c_str())); }
+
+struct Rig {
+    juce::ScopedJuceInitialiser_GUI juce_init;
+    TempDir temp;
+    e::Engine engine;
+    u::ViewModel model{engine, [this](const e::Command& c) { return engine.push_command(c); }};
+    juce::Component host;
+    u::TrackList row{u::max_tracks, 1};
+    std::vector<std::pair<std::string, u::MessageKind>> messages;
+    int opened = 0;
+    // The chooser stand-in: what the next chooser returns (empty: cancelled).
+    fs::path next_choice;
+    int choosers = 0;
+    bool last_chooser_saves = false;
+    double now = 1000.0;
+    std::unique_ptr<SetSession> session;
+
+    Rig()
+    {
+        engine.prepare(48000.0, 512);
+        host.setBounds(0, 0, 1280, 720);
+        SetSession::Hooks hooks;
+        hooks.row = [this]() -> const u::TrackList& { return row; };
+        hooks.opened = [this](u::TrackList r) {
+            row.replace(std::move(r));
+            ++opened;
+        };
+        hooks.post_message = [this](const juce::String& t, u::MessageKind k) {
+            messages.emplace_back(t.toStdString(), k);
+        };
+        hooks.choose = [this](bool save, const juce::File&, std::function<void(const juce::File&)> done) {
+            ++choosers;
+            last_chooser_saves = save;
+            done(next_choice.empty() ? juce::File() : to_juce(next_choice));
+        };
+        session = std::make_unique<SetSession>(engine, model, host, std::move(hooks), temp.dir / "sets");
+    }
+
+    // Frames until `done` (the set thread and an open's wait), 10 ms apart.
+    template <typename F>
+    bool frames_until(F done, int max_frames = 400)
+    {
+        for (int i = 0; i < max_frames; ++i) {
+            now += 10.0;
+            (void)model.update(now);
+            session->tick(now);
+            if (done()) {
+                return true;
+            }
+            (void)session->io().wait_idle(std::chrono::milliseconds(20));
+        }
+        return false;
+    }
+    bool settle()
+    {
+        return frames_until([this] { return !session->saving() && !session->opening(); });
+    }
+    [[nodiscard]] double tempo() const { return engine.capture_set().transport.tempo_bpm; }
+    [[nodiscard]] std::string last() const { return messages.empty() ? std::string() : messages.back().first; }
+};
+
+} // namespace
+
+TEST_CASE("set session: SAVE, SAVE AS and the dot", "[ui][sets]")
+{
+    Rig r;
+    auto& s = *r.session;
+    CHECK(s.name() == "UNTITLED");
+    CHECK_FALSE(s.dirty());
+    REQUIRE(r.model.set_tempo(133.0));
+    CHECK(s.dirty());
+
+    // SAVE on an untitled set asks for a place; .punset is added.
+    r.next_choice = r.temp.dir / "sets" / "Friday Gig";
+    s.command(u::SetCommand::save);
+    CHECK(r.choosers == 1);
+    CHECK(r.last_chooser_saves);
+    CHECK(fs::is_directory(r.temp.dir / "sets")); // the folder is made on first use
+    CHECK(r.last() == "SAVING...");
+    CHECK(s.saving());
+    REQUIRE(r.settle());
+    CHECK(r.last() == "SAVED FRIDAY GIG");
+    CHECK(s.path() == r.temp.dir / "sets" / "Friday Gig.punset");
+    CHECK(s.name() == "FRIDAY GIG");
+    CHECK_FALSE(s.dirty());
+    const auto file = pun::platform::SetFile::read(s.path());
+    REQUIRE(file.state);
+    CHECK(file.state->transport.tempo_bpm == 133.0);
+    CHECK(file.state->row.present);
+
+    // SAVE on a titled set writes to its file, no chooser; a change made
+    // while it writes keeps the dot.
+    REQUIRE(r.model.set_tempo(140.0));
+    s.command(u::SetCommand::save);
+    REQUIRE(r.model.set_tempo(141.0)); // after the capture
+    CHECK(r.choosers == 1);
+    REQUIRE(r.settle());
+    CHECK(r.last() == "SAVED FRIDAY GIG");
+    CHECK(s.dirty());
+    CHECK(pun::platform::SetFile::read(s.path()).state->transport.tempo_bpm == 140.0);
+
+    // Two saves asked for while one writes fold into one more.
+    s.command(u::SetCommand::save);
+    s.command(u::SetCommand::save);
+    s.command(u::SetCommand::save);
+    REQUIRE(r.settle());
+    CHECK_FALSE(s.dirty());
+    CHECK(pun::platform::SetFile::read(s.path()).state->transport.tempo_bpm == 141.0);
+
+    // A TRACKS row change is a change too.
+    r.row.rename(0, "LEAD");
+    CHECK(s.dirty());
+
+    // SAVE AS... moves the set to a new file; cancelled, nothing happens.
+    r.next_choice.clear();
+    s.command(u::SetCommand::save_as);
+    CHECK(r.choosers == 2);
+    CHECK_FALSE(s.saving());
+    r.next_choice = r.temp.dir / "other.punset";
+    s.command(u::SetCommand::save_as);
+    REQUIRE(r.settle());
+    CHECK(s.name() == "OTHER");
+    CHECK_FALSE(s.dirty());
+
+    // A failed save says why in red and keeps the dot and the file.
+    REQUIRE(r.model.set_tempo(90.0));
+    { std::ofstream(r.temp.dir / "blocker") << "x"; }
+    s.save_to(r.temp.dir / "blocker" / "x"); // the folder is a file
+    REQUIRE(r.settle());
+    CHECK(r.last().rfind("NOT SAVED: ", 0) == 0);
+    CHECK(r.messages.back().second == u::MessageKind::failure);
+    CHECK(s.name() == "OTHER");
+    CHECK(s.dirty());
+}
+
+TEST_CASE("set session: OPEN replaces the set; a bad file changes nothing; NEW", "[ui][sets]")
+{
+    Rig r;
+    auto& s = *r.session;
+    REQUIRE(r.model.set_tempo(97.5));
+    (void)r.row.add();
+    r.row.rename(1, "BASS");
+    r.next_choice = r.temp.dir / "a.punset";
+    s.command(u::SetCommand::save_as);
+    REQUIRE(r.settle());
+    REQUIRE_FALSE(s.dirty());
+
+    // NEW (clean: no box): an empty set, UNTITLED, the tempo's default.
+    s.command(u::SetCommand::new_set);
+    CHECK_FALSE(s.prompt().asking());
+    CHECK(s.opening());
+    CHECK(s.menu_state().opening);
+    CHECK_FALSE(u::set_menu_entries(s.menu_state())[0].enabled);
+    REQUIRE(r.settle());
+    CHECK(r.opened == 1);
+    CHECK(s.name() == "UNTITLED");
+    CHECK(r.tempo() == e::SetTransport{}.tempo_bpm);
+    CHECK(r.row.count() == 1);
+    CHECK_FALSE(s.dirty());
+    CHECK(r.last() == "NEW SET");
+
+    // OPEN: the chooser, then the set is read and replaces this one.
+    s.command(u::SetCommand::open);
+    CHECK(r.choosers == 2);
+    CHECK_FALSE(r.last_chooser_saves);
+    CHECK(r.last() == "OPENING A...");
+    REQUIRE(r.settle());
+    CHECK(r.opened == 2);
+    CHECK(r.last() == "OPENED A");
+    CHECK(s.name() == "A");
+    CHECK(r.tempo() == 97.5);
+    REQUIRE(r.row.count() == 2);
+    CHECK(r.row.name(1) == "BASS");
+    CHECK_FALSE(s.dirty()); // the restore's own changes are the opened set
+
+    // A bad file: CAN'T OPEN in red, the set as it was.
+    REQUIRE(r.model.set_tempo(111.0));
+    { std::ofstream(r.temp.dir / "bad.punset") << "not a zip"; }
+    s.open_path(r.temp.dir / "bad.punset"); // dirty: the box asks first
+    REQUIRE(s.prompt().asking());
+    s.prompt().press(1); // DON'T SAVE
+    REQUIRE(r.settle());
+    CHECK(r.last() == "CAN'T OPEN: NOT A ZIP");
+    CHECK(r.messages.back().second == u::MessageKind::failure);
+    CHECK(r.opened == 2);
+    CHECK(s.name() == "A");
+    CHECK(r.tempo() == 111.0);
+    CHECK(s.dirty());
+    s.open_path(r.temp.dir / "missing.punset");
+    s.prompt().press(1);
+    REQUIRE(r.settle());
+    CHECK(r.last() == "CAN'T OPEN: SET NOT FOUND");
+}
+
+TEST_CASE("set session: the unsaved box asks before NEW, OPEN and quitting", "[ui][sets]")
+{
+    Rig r;
+    auto& s = *r.session;
+    int quits = 0;
+    const auto quit = [&quits] { ++quits; };
+
+    // Clean: quitting goes at once.
+    s.request_quit(quit);
+    CHECK(quits == 1);
+    CHECK_FALSE(s.prompt().asking());
+
+    REQUIRE(r.model.set_tempo(150.0));
+    // Esc is CANCEL: nothing happens.
+    s.command(u::SetCommand::new_set);
+    REQUIRE(s.prompt().asking());
+    CHECK(s.prompt().title() == "UNSAVED CHANGES IN UNTITLED");
+    CHECK(s.prompt().detail() == "SAVE THEM BEFORE THE NEW SET?");
+    CHECK(s.menu_state().asking);
+    CHECK(s.prompt().keyPressed(juce::KeyPress('a'))); // every key is eaten
+    CHECK(s.prompt().asking());
+    CHECK(s.prompt().keyPressed(juce::KeyPress(juce::KeyPress::escapeKey)));
+    CHECK_FALSE(s.prompt().asking());
+    REQUIRE(r.settle());
+    CHECK(r.opened == 0);
+    CHECK(r.tempo() == 150.0);
+
+    // Untitled, Enter is SAVE: SAVE AS... first; cancelled there, the quit stops.
+    s.request_quit(quit);
+    REQUIRE(s.prompt().asking());
+    CHECK(s.prompt().detail() == "SAVE THEM BEFORE QUITTING?");
+    r.next_choice.clear();
+    CHECK(s.prompt().keyPressed(juce::KeyPress(juce::KeyPress::returnKey)));
+    CHECK(r.last_chooser_saves);
+    CHECK(quits == 1);
+    CHECK_FALSE(s.flow().busy());
+
+    // A failed save stops too: the app keeps running, the dot stays.
+    { std::ofstream(r.temp.dir / "blocker") << "x"; }
+    r.next_choice = r.temp.dir / "blocker" / "set";
+    s.request_quit(quit);
+    REQUIRE(s.prompt().asking());
+    s.prompt().press(0);
+    REQUIRE(r.settle());
+    CHECK(r.last().rfind("NOT SAVED: ", 0) == 0);
+    CHECK(quits == 1);
+    CHECK(s.dirty());
+    CHECK_FALSE(s.flow().busy());
+
+    // SAVE that succeeds goes on with the action once written.
+    r.next_choice = r.temp.dir / "keep";
+    s.request_quit(quit);
+    s.prompt().press(0);
+    CHECK(quits == 1); // not before the save is written
+    REQUIRE(r.frames_until([&] { return quits == 2; }));
+    CHECK(s.name() == "KEEP");
+    CHECK_FALSE(s.dirty());
+    CHECK(fs::is_regular_file(r.temp.dir / "keep.punset"));
+
+    // DON'T SAVE goes on: OPEN's chooser, then the file opens.
+    REQUIRE(r.model.set_tempo(160.0));
+    r.next_choice = r.temp.dir / "keep.punset";
+    s.command(u::SetCommand::open);
+    REQUIRE(s.prompt().asking());
+    CHECK(s.prompt().detail() == "SAVE THEM BEFORE OPENING ANOTHER SET?");
+    const int choosers = r.choosers;
+    s.prompt().press(1);
+    CHECK(r.choosers == choosers + 1);
+    REQUIRE(r.settle());
+    CHECK(r.tempo() == 150.0);
+    CHECK_FALSE(s.dirty());
+
+    // A titled set's SAVE in the box writes to its file, then NEW goes on.
+    REQUIRE(r.model.set_tempo(170.0));
+    s.command(u::SetCommand::new_set);
+    s.prompt().press(0);
+    REQUIRE(r.settle());
+    REQUIRE(r.settle());
+    CHECK(pun::platform::SetFile::read(r.temp.dir / "keep.punset").state->transport.tempo_bpm == 170.0);
+    CHECK(s.name() == "UNTITLED");
+    CHECK(r.tempo() == e::SetTransport{}.tempo_bpm);
+}
+
+TEST_CASE("set session: the top bar's keys and the name under the logo", "[ui][sets]")
+{
+    juce::ScopedJuceInitialiser_GUI juce_init;
+    e::Engine engine;
+    engine.prepare(48000.0, 512);
+    u::ViewModel model(engine, [&](const e::Command& c) { return engine.push_command(c); });
+    pun::app::TopBarComponent bar(model);
+    std::vector<u::SetCommand> got;
+    bar.on_set_command = [&](u::SetCommand c) { got.push_back(c); };
+    const auto ctrl = juce::ModifierKeys::ctrlModifier;
+    const auto shift = juce::ModifierKeys::shiftModifier;
+    CHECK(bar.key_pressed(juce::KeyPress('N', ctrl, 0)));
+    bar.key_state_changed(); // no key is really down: each press counts
+    CHECK(bar.key_pressed(juce::KeyPress('O', ctrl, 0)));
+    bar.key_state_changed();
+    CHECK(bar.key_pressed(juce::KeyPress('S', ctrl, 0)));
+    bar.key_state_changed();
+    CHECK(bar.key_pressed(juce::KeyPress('S', ctrl | shift, 0)));
+    CHECK(bar.key_pressed(juce::KeyPress('S', ctrl | shift, 0))); // OS repeat: eaten, once
+    CHECK_FALSE(bar.key_pressed(juce::KeyPress('Q', ctrl, 0)));
+    CHECK(got == std::vector<u::SetCommand>{u::SetCommand::new_set, u::SetCommand::open, u::SetCommand::save,
+                                            u::SetCommand::save_as});
+
+    CHECK(bar.set_name() == "UNTITLED");
+    CHECK_FALSE(bar.set_dirty());
+    bar.set_set_name("FRIDAY GIG", true);
+    CHECK(bar.set_name() == "FRIDAY GIG");
+    CHECK(bar.set_dirty());
+}

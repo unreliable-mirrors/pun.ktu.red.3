@@ -275,6 +275,19 @@ bool ViewModel::select_track(std::size_t track)
     return engine_.select_track(track);
 }
 
+void ViewModel::set_opened()
+{
+    clip_bar_ = ClipBarView{};
+    launched_track_ = ~std::size_t{0};
+    launched_clip_ = engine::no_clip;
+    scenes_polled_ = false;
+    usage_poll_ms_ = -1.0;
+    heard_poll_ms_ = -1.0;
+    scene_clips_poll_ms_ = -1.0;
+    sound_poll_ms_ = -1.0;
+    pending_dirty_ = ~0u;
+}
+
 bool ViewModel::panic(bool hold)
 {
     return send_(engine::Command::make_panic(hold));

@@ -502,6 +502,22 @@ void TracksRowComponent::load_demo()
     apply_layout();
 }
 
+void TracksRowComponent::set_row(ui::TrackList list)
+{
+    if (typing_.active()) {
+        end_typing(false);
+    }
+    strip_.close();
+    delete_.reset();
+    mute_mode_.exit();
+    tracks_.replace(std::move(list));
+    scroll_.set_offset(0, tracks_.count(), layout_.visible);
+    if (tracks_.count() > 0) {
+        (void)model_.select_track(tracks_.engine_track(0));
+    }
+    apply_layout();
+}
+
 // ---------------------------------------------------------------------------
 // Actions
 

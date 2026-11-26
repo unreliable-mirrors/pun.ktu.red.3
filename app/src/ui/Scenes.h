@@ -95,6 +95,9 @@ public:
     void key_state_changed();
     // Debug (--demo-scenes): scroll, PUT, a strip open.
     void show_demo(const ui::ScenesDemo& demo, const ui::ScenesDemoSetup& setup);
+    // Issue #140: another set was opened: the strips close, PUT ends, the
+    // clipboard and the last edited scene are forgotten, the grid scrolls home.
+    void set_opened();
 
     // For tests.
     [[nodiscard]] const ui::ScenesLayout& scenes_layout() const noexcept { return layout_; }

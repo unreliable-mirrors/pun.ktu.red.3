@@ -143,6 +143,9 @@ public:
     // Debug (--demo-clip-bar): the demo's own pieces (heard notes, RECENT
     // CLIPS rows) and a few edits to undo.
     void show_demo(const ui::ClipBarDemo& demo);
+    // Issue #140: another set was opened (RECENT CLIPS closes, the undo
+    // names go).
+    void set_opened();
 
     void paint(juce::Graphics& g) override;
     void paintOverChildren(juce::Graphics& g) override;

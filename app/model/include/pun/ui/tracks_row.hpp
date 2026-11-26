@@ -98,6 +98,14 @@ public:
 
     // Changes with every change (for repainting).
     [[nodiscard]] std::uint32_t serial() const noexcept { return serial_; }
+    // Issue #140: becomes `other` (an opened set's row); the serial moves on
+    // from this one's, so whatever watches it sees a change.
+    void replace(TrackList other) noexcept
+    {
+        const std::uint32_t before = serial_;
+        *this = std::move(other);
+        serial_ += before + 1u;
+    }
 
 private:
     [[nodiscard]] std::uint8_t free_colour() const noexcept;

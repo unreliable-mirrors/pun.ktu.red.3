@@ -499,6 +499,12 @@ public:
     using StateOverlay = std::function<void(ViewState& state, double now_ms)>;
     void set_state_overlay(StateOverlay overlay) { overlay_ = std::move(overlay); }
 
+    // Issue #140 (SETS): another set replaced this one (Engine::restore_set).
+    // What the view model keeps from the old set goes (the clip the CLIP BAR
+    // kept from another track, a launch waiting to be taken); everything is
+    // polled again at the next update().
+    void set_opened();
+
     // Frame statistics: events drained by the last update().
     [[nodiscard]] std::size_t last_drained() const noexcept { return last_drained_; }
 

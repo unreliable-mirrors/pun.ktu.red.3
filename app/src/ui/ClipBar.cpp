@@ -1641,6 +1641,15 @@ bool ClipBarComponent::key_pressed(const juce::KeyPress& key)
     return false;
 }
 
+void ClipBarComponent::set_opened()
+{
+    if (recent_open_) {
+        open_recent(false);
+    }
+    ui_.forget_set();
+    repaint();
+}
+
 void ClipBarComponent::open_recent(bool open)
 {
     if (open == recent_open_) {
