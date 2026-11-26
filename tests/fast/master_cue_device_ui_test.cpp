@@ -90,8 +90,8 @@ TEST_CASE("master cue device ui: the picker opens another output device, a lost 
     juce::int64 time = juce::Time::currentTimeMillis();
     const auto mouse = [&](juce::Point<int> at, juce::ModifierKeys mods) {
         time += 20;
-        peer->handleMouseEvent(juce::MouseInputSource::InputSourceType::mouse, at.toFloat(), mods,
-                               juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation, time);
+        pun::test::send_mouse(*peer, juce::MouseInputSource::InputSourceType::mouse, at.toFloat(), mods,
+                              juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation, time);
     };
     const auto tap = [&](juce::Component& c) {
         REQUIRE(c.isShowing());

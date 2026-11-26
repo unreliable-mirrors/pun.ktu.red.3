@@ -39,6 +39,12 @@ void place_restored(juce::ResizableWindow& window, const std::optional<ui::Rect>
 // Alt+Enter (ui::window::toggles_fullscreen).
 [[nodiscard]] bool is_fullscreen_key(const juce::KeyPress& key) noexcept;
 
+// Whether is_fullscreen_key also reads the real Alt and Ctrl keys
+// (GetKeyState, on by default). Tests turn it off (issue #166): the real
+// keyboard is the user's, and a Ctrl held in another window while a test
+// sent Alt+Enter made it AltGr+Enter (the test window had the OS focus).
+void read_real_modifiers(bool read) noexcept;
+
 // The borderless full-screen window on its current monitor (JUCE's kiosk
 // mode: the native frame goes, the window covers the whole monitor, taskbar
 // included). Entering from a maximised window restores it first and

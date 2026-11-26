@@ -1,6 +1,7 @@
 #include "FrameComponent.h"
 
 #include "TextCache.h"
+#include "UiClock.h"
 #include "Theme.h"
 #include "WindowPlacement.h"
 
@@ -36,7 +37,15 @@ void place(juce::Component& c, const ui::Rect& r)
 const std::array<int, ui::tab_count> tab_keys{juce::KeyPress::F1Key, juce::KeyPress::F2Key, juce::KeyPress::F3Key,
                                                    juce::KeyPress::F4Key};
 
+// The frame's time for the model, the gestures and the blocks' ticks: the
+// UI clock (issue #166; the real clock in the app).
 double now_ms()
+{
+    return ui_clock::now_ms();
+}
+
+// Timing measurements (the tick's and paints' cost, the GL thread): the real clock.
+double real_ms()
 {
     return juce::Time::getMillisecondCounterHiRes();
 }
@@ -761,7 +770,7 @@ void FrameComponent::openGLContextClosing()
 void FrameComponent::renderOpenGL()
 {
     frames_.fetch_add(1, std::memory_order_relaxed);
-    paint_start_ms_ = now_ms(); // the components paint next, on this thread (paintOverChildren ends it)
+    paint_start_ms_ = real_ms(); // the components paint next, on this thread (paintOverChildren ends it)
     if (measuring_.load(std::memory_order_relaxed)) {
         const auto cached = text_cache::stats();
         paint_made0_ = cached.made;
@@ -891,7 +900,7 @@ void FrameComponent::apply_layout()
 void FrameComponent::paint(juce::Graphics& g)
 {
     if (!options_.opengl) {
-        paint_start_ms_ = now_ms(); // with OpenGL: renderOpenGL(), before the components paint
+        paint_start_ms_ = real_ms(); // with OpenGL: renderOpenGL(), before the components paint
         if (measuring_.load(std::memory_order_relaxed)) {
             const auto cached = text_cache::stats();
             paint_made0_ = cached.made;
@@ -913,7 +922,7 @@ void FrameComponent::paint(juce::Graphics& g)
 
 void FrameComponent::paintOverChildren(juce::Graphics&)
 {
-    const double ms = now_ms() - paint_start_ms_;
+    const double ms = real_ms() - paint_start_ms_;
     paints_.fetch_add(1, std::memory_order_relaxed);
     paint_ms_total_.store(paint_ms_total_.load(std::memory_order_relaxed) + ms, std::memory_order_relaxed);
     if (ms > paint_ms_max_.load(std::memory_order_relaxed)) {
@@ -1060,7 +1069,7 @@ void FrameComponent::check_tab_release(double now)
 
 void FrameComponent::timerCallback()
 {
-    if (now_ms() - last_tick_ms_ >= 100.0) {
+    if (real_ms() - last_tick_ms_ >= 100.0) {
         tick();
     }
 }
@@ -1068,7 +1077,8 @@ void FrameComponent::timerCallback()
 void FrameComponent::tick()
 {
     const double start = now_ms();
-    last_tick_ms_ = start;
+    const double tick_t0 = real_ms(); // the tick's own timing: the real clock
+    last_tick_ms_ = tick_t0;
     const auto dirty = model_.update(start);
     if (on_tick) {
         on_tick(start);
@@ -1242,10 +1252,10 @@ void FrameComponent::tick()
         return;
     }
     auto& m = *measure_;
-    const double end = now_ms();
+    const double end = real_ms();
     ++m.ticks;
-    m.tick_total_ms += end - start;
-    m.tick_max_ms = std::max(m.tick_max_ms, end - start);
+    m.tick_total_ms += end - tick_t0;
+    m.tick_max_ms = std::max(m.tick_max_ms, end - tick_t0);
     if (end - m.start_ms < m.seconds * 1000.0) {
         return;
     }
@@ -1298,7 +1308,7 @@ void FrameComponent::tick()
         m.ticks = 0;
         m.tick_total_ms = 0.0;
         m.tick_max_ms = 0.0;
-        m.start_ms = now_ms();
+        m.start_ms = real_ms();
         m.frames0 = frames_.load(std::memory_order_relaxed);
         m.cycles0 = thread_cycles(gl_thread_.load());
         m.tsc0 = __rdtsc();
@@ -1318,7 +1328,7 @@ void FrameComponent::measure_frames(double seconds, std::function<void(const juc
     auto& m = *measure_;
     m.seconds = seconds;
     m.report = std::move(report);
-    m.start_ms = now_ms();
+    m.start_ms = real_ms();
     m.frames0 = frames_.load(std::memory_order_relaxed);
     m.cycles0 = thread_cycles(gl_thread_.load());
     m.tsc0 = __rdtsc();

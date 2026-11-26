@@ -93,8 +93,8 @@ TEST_CASE("scenes ui: launches, stops, PUT, scrolling, the strips, keys and lear
     juce::int64 time = juce::Time::currentTimeMillis();
     const auto mouse = [&](juce::Point<int> at, juce::ModifierKeys mods) {
         time += 20;
-        peer->handleMouseEvent(juce::MouseInputSource::InputSourceType::mouse, at.toFloat(), mods,
-                               juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation, time);
+        pun::test::send_mouse(*peer, juce::MouseInputSource::InputSourceType::mouse, at.toFloat(), mods,
+                              juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation, time);
     };
     const auto click_at = [&](juce::Component& c, juce::Point<int> at, juce::ModifierKeys button) {
         INFO("a click on " << c.getBounds().toString() << " visible " << (c.isVisible() ? 1 : 0) << " offset " << grid.scene_scroll().offset());
@@ -382,11 +382,11 @@ TEST_CASE("scenes ui: the SONG CHAIN's status lines and the CHAIN NEXT pin throu
     juce::int64 time = juce::Time::currentTimeMillis() + 1000;
     const auto p = window.getLocalPoint(&grid.pin(false), grid.pin(false).getLocalBounds().getCentre());
     CHECK_FALSE(grid.pin(false).getWantsKeyboardFocus());
-    peer->handleMouseEvent(juce::MouseInputSource::InputSourceType::mouse, p.toFloat(),
-                           juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier),
-                           juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation, time);
-    peer->handleMouseEvent(juce::MouseInputSource::InputSourceType::mouse, p.toFloat(), juce::ModifierKeys(),
-                           juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation, time + 20);
+    pun::test::send_mouse(*peer, juce::MouseInputSource::InputSourceType::mouse, p.toFloat(),
+                          juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier),
+                          juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation, time);
+    pun::test::send_mouse(*peer, juce::MouseInputSource::InputSourceType::mouse, p.toFloat(), juce::ModifierKeys(),
+                          juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation, time + 20);
     frame();
     CHECK(grid.scene_scroll().offset() == 1);
     const auto next_look = grid.info(0).look();

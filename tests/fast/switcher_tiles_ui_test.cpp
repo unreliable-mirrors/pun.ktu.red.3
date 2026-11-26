@@ -88,9 +88,9 @@ TEST_CASE("switcher tiles ui: a click latches a tab, a hold peeks, at 220 and 64
     juce::int64 time = juce::Time::currentTimeMillis();
     const auto mouse = [&](juce::Point<int> at, bool down) {
         time += 20;
-        peer->handleMouseEvent(juce::MouseInputSource::InputSourceType::mouse, at.toFloat(),
-                               down ? juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier) : juce::ModifierKeys(),
-                               juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation, time);
+        pun::test::send_mouse(*peer, juce::MouseInputSource::InputSourceType::mouse, at.toFloat(),
+                              down ? juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier) : juce::ModifierKeys(),
+                              juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation, time);
     };
     // A tap: press and release 50 ms apart.
     const auto tap = [&](Tab tab) {

@@ -80,8 +80,8 @@ TEST_CASE("song chain ui: play, the bar cells, jumps, LOOP, HELD / RESUME, scrol
     juce::int64 time = juce::Time::currentTimeMillis();
     const auto mouse = [&](juce::Point<int> at, juce::ModifierKeys mods) {
         time += 20;
-        peer->handleMouseEvent(juce::MouseInputSource::InputSourceType::mouse, at.toFloat(), mods,
-                               juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation, time);
+        pun::test::send_mouse(*peer, juce::MouseInputSource::InputSourceType::mouse, at.toFloat(), mods,
+                              juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation, time);
     };
     const auto left = juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier);
     const auto click_at = [&](juce::Component& c, juce::Point<int> at) {
@@ -259,8 +259,8 @@ TEST_CASE("song chain ui at 400: select, the edit strip, the picker, FROM SEL, t
     juce::int64 time = juce::Time::currentTimeMillis();
     const auto mouse = [&](juce::Point<int> at, juce::ModifierKeys mods) {
         time += 20;
-        peer->handleMouseEvent(juce::MouseInputSource::InputSourceType::mouse, at.toFloat(), mods,
-                               juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation, time);
+        pun::test::send_mouse(*peer, juce::MouseInputSource::InputSourceType::mouse, at.toFloat(), mods,
+                              juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation, time);
     };
     const auto left = juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier);
     const auto click_at = [&](juce::Component& c, juce::Point<int> at, juce::ModifierKeys button) {
@@ -484,12 +484,12 @@ TEST_CASE("song chain ui: MIDI learn picks a part, its tag shows, the learned co
     juce::int64 time = juce::Time::currentTimeMillis();
     const auto click = [&](juce::Point<int> at) {
         time += 1000;
-        peer->handleMouseEvent(juce::MouseInputSource::InputSourceType::mouse, at.toFloat(),
-                               juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier),
-                               juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation, time);
+        pun::test::send_mouse(*peer, juce::MouseInputSource::InputSourceType::mouse, at.toFloat(),
+                              juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier),
+                              juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation, time);
         time += 20;
-        peer->handleMouseEvent(juce::MouseInputSource::InputSourceType::mouse, at.toFloat(), juce::ModifierKeys(),
-                               juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation, time);
+        pun::test::send_mouse(*peer, juce::MouseInputSource::InputSourceType::mouse, at.toFloat(), juce::ModifierKeys(),
+                              juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation, time);
         frame();
     };
     const auto hit = [&](pun::ui::ChainAction a) {

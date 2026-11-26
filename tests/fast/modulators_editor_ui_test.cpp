@@ -63,8 +63,8 @@ TEST_CASE("modulator editor ui: an LFO's shape and rate, a type change and CLEAR
     juce::int64 time = juce::Time::currentTimeMillis();
     const auto mouse = [&](juce::Point<int> at, juce::ModifierKeys mods) {
         time += 20;
-        peer->handleMouseEvent(juce::MouseInputSource::InputSourceType::mouse, at.toFloat(), mods,
-                               juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation, time);
+        pun::test::send_mouse(*peer, juce::MouseInputSource::InputSourceType::mouse, at.toFloat(), mods,
+                              juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation, time);
     };
     const auto click = [&](juce::Component& c, juce::Point<int> at) {
         REQUIRE(c.isShowing());
@@ -202,8 +202,8 @@ TEST_CASE("modulator editor ui: ENV and NOTE controls through a real window; no 
     juce::int64 time = juce::Time::currentTimeMillis();
     const auto mouse = [&](juce::Point<int> at, juce::ModifierKeys mods) {
         time += 20;
-        peer->handleMouseEvent(juce::MouseInputSource::InputSourceType::mouse, at.toFloat(), mods,
-                               juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation, time);
+        pun::test::send_mouse(*peer, juce::MouseInputSource::InputSourceType::mouse, at.toFloat(), mods,
+                              juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation, time);
     };
     const auto tap = [&](juce::Component& c) {
         REQUIRE(c.isShowing());
@@ -296,8 +296,8 @@ TEST_CASE("modulator editor ui: STEP's tap grid tapped and dragged through a rea
     juce::int64 time = juce::Time::currentTimeMillis();
     const auto mouse = [&](juce::Point<int> at, juce::ModifierKeys mods) {
         time += 20;
-        peer->handleMouseEvent(juce::MouseInputSource::InputSourceType::mouse, at.toFloat(), mods,
-                               juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation, time);
+        pun::test::send_mouse(*peer, juce::MouseInputSource::InputSourceType::mouse, at.toFloat(), mods,
+                              juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation, time);
     };
     const auto down = juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier);
     auto& grid = tab.step_grid();

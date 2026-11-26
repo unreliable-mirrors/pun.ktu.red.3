@@ -1,6 +1,7 @@
 #include "TopBar.h"
 
 #include "TextCache.h"
+#include "UiClock.h"
 #include "Theme.h"
 #include "WindowPlacement.h"
 
@@ -655,24 +656,24 @@ void TopBarComponent::part_pressed(BarPart part, float x)
     if (part == BarPart::vis && on_hold_visuals) {
         // Issue #89 (0076): a tap on VIS goes full-screen on the release; held
         // 500 ms it opens the VIS strip instead (tick()).
-        vis_down_ms_ = juce::Time::getMillisecondCounterHiRes();
+        vis_down_ms_ = ui_clock::now_ms();
         vis_held_fired_ = false;
         return;
     }
-    perform(action, true, juce::Time::getMillisecondCounterHiRes()); // TAP needs the press time
+    perform(action, true, ui_clock::now_ms()); // TAP needs the press time
 }
 
 void TopBarComponent::part_released(BarPart part)
 {
     if (part == BarPart::panic) {
-        perform(ui::bar_action::panic, false, juce::Time::getMillisecondCounterHiRes());
+        perform(ui::bar_action::panic, false, ui_clock::now_ms());
     }
     if (part == BarPart::vis && vis_down_ms_ >= 0.0) {
         const bool held = vis_held_fired_;
         vis_down_ms_ = -1.0;
         vis_held_fired_ = false;
         if (!held) {
-            perform(ui::bar_action::vis, true, juce::Time::getMillisecondCounterHiRes());
+            perform(ui::bar_action::vis, true, ui_clock::now_ms());
         }
     }
 }
@@ -792,7 +793,7 @@ bool TopBarComponent::key_pressed(const juce::KeyPress& key)
     if (typing_.active()) {
         end_typing(false);
     }
-    perform(action, true, juce::Time::getMillisecondCounterHiRes(), fine);
+    perform(action, true, ui_clock::now_ms(), fine);
     return true;
 }
 

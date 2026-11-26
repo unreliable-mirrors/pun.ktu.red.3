@@ -1,6 +1,7 @@
 #include "Controls.h"
 
 #include "TextCache.h"
+#include "UiClock.h"
 #include "Theme.h"
 
 #include <algorithm>
@@ -12,7 +13,7 @@ namespace {
 
 double now_ms()
 {
-    return juce::Time::getMillisecondCounterHiRes();
+    return ui_clock::now_ms(); // long presses and the delete timeout (issue #166)
 }
 
 void no_focus(juce::Component& c)

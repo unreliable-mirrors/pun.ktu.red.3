@@ -118,8 +118,8 @@ TEST_CASE("export panel ui: EXPORT opens it, the choices, CHANGE, RENDER's progr
     juce::int64 time = juce::Time::currentTimeMillis();
     const auto mouse = [&](juce::Point<int> at, juce::ModifierKeys mods) {
         time += 20;
-        peer->handleMouseEvent(juce::MouseInputSource::InputSourceType::mouse, at.toFloat(), mods,
-                               juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation, time);
+        pun::test::send_mouse(*peer, juce::MouseInputSource::InputSourceType::mouse, at.toFloat(), mods,
+                              juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation, time);
     };
     const auto left = juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier);
     const auto tap = [&](juce::Component& c) {

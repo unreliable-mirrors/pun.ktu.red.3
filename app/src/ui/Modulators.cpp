@@ -1,6 +1,7 @@
 #include "Modulators.h"
 
 #include "TextCache.h"
+#include "UiClock.h"
 #include "Theme.h"
 
 #include <pun/ui/macro_knobs.hpp>
@@ -822,7 +823,7 @@ ModulatorsComponent::ModulatorsComponent(ui::ViewModel& model) : model_(model)
     };
     list_->on_tap = [this](std::size_t row, ui::ModRowZone zone) {
         const auto m = ui_.selected();
-        const double now = juce::Time::getMillisecondCounterHiRes();
+        const double now = ui_clock::now_ms();
         switch (zone) {
         case ui::ModRowZone::sel: bin_.cancel(); (void)ui::toggle_mod_target_sel(model_, m, row); break;
         case ui::ModRowZone::bin: bin_.arm(row, now); break;
@@ -869,7 +870,7 @@ void ModulatorsComponent::refresh_targets()
     rows_ = ui::mod_target_rows(model_, ui_.selected());
     const auto fit = ui::layout_mod_target_list(targets_rect()).fit;
     ui_.clamp_targets(rows_.size(), fit);
-    if (bin_.update(juce::Time::getMillisecondCounterHiRes()) || (bin_.armed() && *bin_.armed() >= rows_.size())) {
+    if (bin_.update(ui_clock::now_ms()) || (bin_.armed() && *bin_.armed() >= rows_.size())) {
         bin_.cancel(); // timed out, or its row is gone
     }
 }

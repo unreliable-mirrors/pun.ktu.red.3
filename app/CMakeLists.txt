@@ -64,6 +64,8 @@ add_library(ui_controls STATIC
     src/ui/TrackFx.h
     src/ui/TracksRow.cpp
     src/ui/TracksRow.h
+    src/ui/UiClock.cpp
+    src/ui/UiClock.h
     src/ui/SoundIn.cpp
     src/ui/SoundIn.h
     src/ui/SoundLoader.cpp

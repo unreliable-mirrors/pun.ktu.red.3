@@ -1,6 +1,7 @@
 #include "MasterTab.h"
 
 #include "TextCache.h"
+#include "UiClock.h"
 #include "Theme.h"
 
 #include <algorithm>
@@ -713,7 +714,7 @@ void MasterTabComponent::part_down(const MasterPart& part)
 {
     if (part.kind() == Kind::panic && !learning()) {
         (void)model_.panic(false); // at once; a 1 s hold adds PANIC HOLD
-        panic_down_ms_ = now_ms_ > 0.0 ? now_ms_ : juce::Time::getMillisecondCounterHiRes();
+        panic_down_ms_ = now_ms_ > 0.0 ? now_ms_ : ui_clock::now_ms();
         panic_held_fired_ = false;
         after_change();
     }

@@ -92,10 +92,9 @@ TEST_CASE("top bar: parts act on the press, never take focus; a typed tempo hand
         "keyboard", [&window, hooks] { return std::make_unique<ComputerKeyboardSource>(&window, hooks); });
     REQUIRE(manager.add_source("keyboard") != nullptr);
 
-    host.grabKeyboardFocus();
-    (void)pun::test::pump_messages_until([] { return false; }, std::chrono::milliseconds(100));
+    // Issue #166: until the focus has settled, not a fixed 100 ms.
+    const bool os_focus = pun::test::take_keyboard_focus(host);
     juce::Component* const before = juce::Component::getCurrentlyFocusedComponent();
-    const bool os_focus = before == &host;
     if (!os_focus) {
         WARN("the OS did not give the test window focus; the typing part is skipped");
     }
@@ -111,13 +110,13 @@ TEST_CASE("top bar: parts act on the press, never take focus; a typed tempo hand
         REQUIRE(t.isShowing());
         const auto at = window.getLocalPoint(&t, t.getLocalBounds().getCentre()).toFloat();
         time += 1000;
-        peer->handleMouseEvent(juce::MouseInputSource::InputSourceType::mouse, at,
-                               juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier),
-                               juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation,
-                               time);
-        peer->handleMouseEvent(juce::MouseInputSource::InputSourceType::mouse, at, juce::ModifierKeys(),
-                               juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation,
-                               time + 30);
+        pun::test::send_mouse(*peer, juce::MouseInputSource::InputSourceType::mouse, at,
+                              juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier),
+                              juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation,
+                              time);
+        pun::test::send_mouse(*peer, juce::MouseInputSource::InputSourceType::mouse, at, juce::ModifierKeys(),
+                              juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation,
+                              time + 30);
     };
 
     // No part wants the keys.
@@ -142,7 +141,13 @@ TEST_CASE("top bar: parts act on the press, never take focus; a typed tempo hand
     CHECK(key(juce::KeyPress(juce::KeyPress::spaceKey)));
     CHECK(count(sent, CommandType::transport) == 3);
 
-    if (os_focus) {
+    // The typing part needs the OS focus now: another window (a shell
+    // flyout, another process) may have taken it since (issue #166).
+    const bool typing_focus = os_focus && pun::test::take_keyboard_focus(host);
+    if (os_focus && !typing_focus) {
+        WARN("another window took the OS focus and kept it; the typing part is skipped");
+    }
+    if (typing_focus) {
         // A tap on the tempo types: the capture holds the keys meanwhile, so
         // the instrument keys don't play; Enter sets it and hands them back.
         click(BarPart::tempo);

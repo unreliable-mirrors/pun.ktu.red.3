@@ -87,16 +87,16 @@ TEST_CASE("shape zoom ui: fit after a take, wheel about the pointer, double-clic
     const auto mouse = [&](juce::Point<int> at, bool down) {
         time += 20;
         const auto mods = down ? juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier) : juce::ModifierKeys();
-        peer->handleMouseEvent(juce::MouseInputSource::InputSourceType::mouse, at.toFloat(), mods,
-                               juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation,
-                               time);
+        pun::test::send_mouse(*peer, juce::MouseInputSource::InputSourceType::mouse, at.toFloat(), mods,
+                              juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation,
+                              time);
     };
     const auto wheel = [&](juce::Point<int> at, float dy, juce::ModifierKeys mods = {}) {
         juce::ModifierKeys::currentModifiers = mods;
         time += 20;
         juce::MouseWheelDetails d{};
         d.deltaY = dy;
-        peer->handleMouseWheel(juce::MouseInputSource::InputSourceType::mouse, at.toFloat(), time, d);
+        pun::test::send_wheel(*peer, juce::MouseInputSource::InputSourceType::mouse, at.toFloat(), time, d);
         juce::ModifierKeys::currentModifiers = juce::ModifierKeys();
         frame();
     };

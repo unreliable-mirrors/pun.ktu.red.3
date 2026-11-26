@@ -28,9 +28,9 @@ void tap(juce::Component& window, juce::Point<int> at)
     REQUIRE(peer != nullptr);
     const auto time = juce::Time::currentTimeMillis();
     for (const auto mods : {juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier), juce::ModifierKeys()}) {
-        peer->handleMouseEvent(juce::MouseInputSource::InputSourceType::mouse, at.toFloat(), mods,
-                               juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation,
-                               time);
+        pun::test::send_mouse(*peer, juce::MouseInputSource::InputSourceType::mouse, at.toFloat(), mods,
+                              juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation,
+                              time);
     }
 }
 
@@ -81,4 +81,47 @@ TEST_CASE("desktop window: a test window over another window, or moved from unde
     CHECK(area.contains(moved.getScreenBounds()));
     tap(moved, {548, 110});
     CHECK(moved.downs == 1);
+}
+
+// Issue #166: a window that comes over the test's after it was placed (a
+// shell flyout did, over the EXPORT panel) takes the point, so a tap waits
+// until it has gone instead of going nowhere.
+TEST_CASE("desktop window: a tap on a point another window covers for a while waits for it to go", "[ui][desktop]")
+{
+    juce::ScopedJuceInitialiser_GUI juce_init;
+    Target window;
+    window.setOpaque(true);
+    window.setSize(300, 200);
+    pun::test::show_on_desktop(window);
+
+    // Our own always-on-top window over it, in front, gone after 300 ms.
+    Cover cover;
+    cover.setOpaque(true);
+    cover.setAlwaysOnTop(true);
+    cover.setBounds(window.getScreenBounds());
+    cover.addToDesktop(0);
+    cover.setVisible(true);
+    cover.toFront(false);
+    REQUIRE_FALSE(window.getPeer()->contains({150, 100}, true));
+    // The timer runs only while the tap waits (it pumps the messages).
+    struct Remove final : juce::Timer {
+        Cover* c = nullptr;
+        Target* t = nullptr;
+        int downs_before = -1;
+        void timerCallback() override
+        {
+            stopTimer();
+            downs_before = t->downs;
+            c->removeFromDesktop();
+        }
+    } remove;
+    remove.c = &cover;
+    remove.t = &window;
+    remove.startTimer(300);
+
+    tap(window, {150, 100});
+    CHECK(remove.downs_before == 0); // the cover went first: the tap waited for it
+    CHECK(window.downs == 1);        // then the tap arrived
+    CHECK_FALSE(cover.isOnDesktop());
+    window.removeFromDesktop();
 }

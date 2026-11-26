@@ -12,7 +12,11 @@
 
 #include <dwmapi.h>
 
+#include "support/pump_messages.hpp"
+
+#include <chrono>
 #include <cstdio>
+#include <optional>
 #include <vector>
 
 #pragma comment(lib, "dwmapi.lib")
@@ -149,6 +153,79 @@ void show_on_desktop(juce::Component& window)
     window.toFront(false);
     std::fprintf(stderr, "desktop window: no free place (another always-on-top window or the cursor is over it "
                          "everywhere); its clicks may be lost\n");
+}
+
+namespace {
+
+// Waits, pumping messages, until `at` (inside the window) is the peer's again.
+void wait_until_ours(juce::ComponentPeer& peer, juce::Point<float> at)
+{
+    const auto p = at.roundToInt();
+    if (!peer.getComponent().getLocalBounds().contains(p) || peer.contains(p, true)) {
+        return;
+    }
+    // What covers it, for the note (the window at the point, as contains() asks).
+    auto* hwnd = static_cast<HWND>(peer.getNativeHandle());
+    const double scale = peer.getPlatformScaleFactor();
+    POINT screen{static_cast<LONG>(p.x * scale), static_cast<LONG>(p.y * scale)};
+    (void)ClientToScreen(hwnd, &screen);
+    const HWND cover = WindowFromPoint(screen);
+    char cls[128] = {};
+    DWORD process = 0;
+    if (cover != nullptr) {
+        (void)GetClassNameA(cover, cls, sizeof(cls));
+        (void)GetWindowThreadProcessId(cover, &process);
+    }
+
+    const auto start = std::chrono::steady_clock::now();
+    const bool ours = pump_messages_until(
+        [&] { return !juce::ComponentPeer::isValidPeer(&peer) || peer.contains(p, true); }, std::chrono::seconds(10));
+    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start);
+    std::fprintf(stderr, "desktop window: (%d, %d) was covered by another window (%s, process %lu%s); %s after %lld ms\n",
+                 p.x, p.y, cls, static_cast<unsigned long>(process), process == GetCurrentProcessId() ? ", ours" : "",
+                 ours ? "free again" : "still covered, sent anyway", static_cast<long long>(ms.count()));
+}
+
+} // namespace
+
+void send_mouse(juce::ComponentPeer& peer, juce::MouseInputSource::InputSourceType type, juce::Point<float> at,
+                juce::ModifierKeys mods, float pressure, float orientation, juce::int64 time)
+{
+    wait_until_ours(peer, at);
+    peer.handleMouseEvent(type, at, mods, pressure, orientation, time);
+}
+
+void send_wheel(juce::ComponentPeer& peer, juce::MouseInputSource::InputSourceType type, juce::Point<float> at,
+                juce::int64 time, const juce::MouseWheelDetails& wheel)
+{
+    wait_until_ours(peer, at);
+    peer.handleMouseWheel(type, at, time, wheel);
+}
+
+bool take_keyboard_focus(juce::Component& c)
+{
+    auto* peer = c.getPeer();
+    if (peer == nullptr) {
+        return false;
+    }
+    using clock = std::chrono::steady_clock;
+    std::optional<clock::time_point> since;
+    return pump_messages_until(
+        [&] {
+            if (!juce::ComponentPeer::isValidPeer(peer)) {
+                return false;
+            }
+            if (peer->isFocused() && c.hasKeyboardFocus(false)) {
+                if (!since) {
+                    since = clock::now();
+                }
+                return clock::now() - *since >= std::chrono::milliseconds(50);
+            }
+            since.reset();
+            c.grabKeyboardFocus();
+            return false;
+        },
+        std::chrono::seconds(3));
 }
 
 } // namespace pun::test

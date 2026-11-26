@@ -15,6 +15,7 @@
 
 #include "support/desktop_window.hpp"
 #include "support/pump_messages.hpp"
+#include "support/ui_clock.hpp"
 
 #include <pun/engine/effect.hpp>
 #include <pun/engine/engine.hpp>
@@ -272,9 +273,9 @@ TEST_CASE("assign mode ui: a tap and drags on TRACK FX in a 220 px window write 
     juce::int64 time = juce::Time::currentTimeMillis();
     const auto mouse = [&](juce::Point<int> p, bool down) {
         time += 20;
-        peer->handleMouseEvent(juce::MouseInputSource::InputSourceType::mouse, p.toFloat(),
-                               down ? juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier) : juce::ModifierKeys(),
-                               juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation, time);
+        pun::test::send_mouse(*peer, juce::MouseInputSource::InputSourceType::mouse, p.toFloat(),
+                              down ? juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier) : juce::ModifierKeys(),
+                              juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation, time);
     };
     const auto drag = [&](juce::Point<int> from, int dy) {
         mouse(from, true);
@@ -552,9 +553,9 @@ TEST_CASE("assign mode ui: a long press on ASN in a 220 px window is one-shot", 
     juce::int64 time = juce::Time::currentTimeMillis();
     const auto mouse = [&](juce::Point<int> p, bool down) {
         time += 20;
-        peer->handleMouseEvent(juce::MouseInputSource::InputSourceType::mouse, p.toFloat(),
-                               down ? juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier) : juce::ModifierKeys(),
-                               juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation, time);
+        pun::test::send_mouse(*peer, juce::MouseInputSource::InputSourceType::mouse, p.toFloat(),
+                              down ? juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier) : juce::ModifierKeys(),
+                              juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation, time);
     };
     const auto tile2 = window.getLocalArea(&mods.tile(1), mods.tile(1).getLocalBounds());
     const auto body2 = juce::Point<int>(tile2.getCentreX(), tile2.getBottom() - 6);
@@ -570,7 +571,12 @@ TEST_CASE("assign mode ui: a long press on ASN in a 220 px window is one-shot", 
     const auto z = u::mod_tile_zones(tile.getWidth(), tile.getHeight(), false).asn;
     const auto asn = window.getLocalPoint(&tile, juce::Point<int>(z.x + z.w / 2, z.y + z.h / 2));
     mouse(asn, true);
-    CHECK(pun::test::pump_messages_until([&] { return overlay.active(); }, std::chrono::seconds(3)));
+    // Still a press until the UI clock passes 500 ms (issue #166: the test's
+    // clock, so the machine's load doesn't decide), then the long-press
+    // timer latches it.
+    CHECK_FALSE(pun::test::pump_messages_until([&] { return overlay.active(); }, std::chrono::milliseconds(100)));
+    pun::test::advance_ui_clock(600.0);
+    CHECK(pun::test::pump_messages_until([&] { return overlay.active(); }, std::chrono::seconds(10)));
     frame();
     REQUIRE(overlay.active());
     CHECK(overlay.mode().one_shot());

@@ -11,6 +11,7 @@
 
 #include "support/desktop_window.hpp"
 #include "support/pump_messages.hpp"
+#include "support/ui_clock.hpp"
 
 #include <pun/engine/input_mapping.hpp>
 #include <pun/platform/computer_keyboard_source.hpp>
@@ -215,10 +216,8 @@ TEST_CASE("controls: clicking, dragging or touching a control leaves keyboard fo
                              [&gallery, hooks] { return std::make_unique<ComputerKeyboardSource>(&gallery, hooks); });
     REQUIRE(manager.add_source("keyboard") != nullptr);
 
-    gallery.grabKeyboardFocus();
-    (void)pun::test::pump_messages_until([] { return false; }, std::chrono::milliseconds(100));
+    const bool os_focus = pun::test::take_keyboard_focus(gallery); // until it settles (issue #166)
     juce::Component* const before = juce::Component::getCurrentlyFocusedComponent();
-    const bool os_focus = before == &gallery;
     if (!os_focus) {
         WARN("the OS did not give the test window focus; checking that the focus owner does not change");
     }
@@ -228,14 +227,14 @@ TEST_CASE("controls: clicking, dragging or touching a control leaves keyboard fo
         const auto at = gallery.getLocalPoint(&c, c.getLocalBounds().getCentre()).toFloat();
         const auto pressed = juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier);
         time += 1000; // far apart: no double-clicks
-        peer->handleMouseEvent(type, at, pressed, juce::MouseInputSource::defaultPressure,
-                               juce::MouseInputSource::defaultOrientation, time);
-        peer->handleMouseEvent(type, at + move * 0.5f, pressed, juce::MouseInputSource::defaultPressure,
-                               juce::MouseInputSource::defaultOrientation, time + 10);
-        peer->handleMouseEvent(type, at + move, pressed, juce::MouseInputSource::defaultPressure,
-                               juce::MouseInputSource::defaultOrientation, time + 20);
-        peer->handleMouseEvent(type, at + move, juce::ModifierKeys(), juce::MouseInputSource::defaultPressure,
-                               juce::MouseInputSource::defaultOrientation, time + 30);
+        pun::test::send_mouse(*peer, type, at, pressed, juce::MouseInputSource::defaultPressure,
+                              juce::MouseInputSource::defaultOrientation, time);
+        pun::test::send_mouse(*peer, type, at + move * 0.5f, pressed, juce::MouseInputSource::defaultPressure,
+                              juce::MouseInputSource::defaultOrientation, time + 10);
+        pun::test::send_mouse(*peer, type, at + move, pressed, juce::MouseInputSource::defaultPressure,
+                              juce::MouseInputSource::defaultOrientation, time + 20);
+        pun::test::send_mouse(*peer, type, at + move, juce::ModifierKeys(), juce::MouseInputSource::defaultPressure,
+                              juce::MouseInputSource::defaultOrientation, time + 30);
     };
 
     // A drag on the first tile knob reaches it (the events are real).
@@ -301,4 +300,53 @@ TEST_CASE("theme: the UI type is the bundled OCR A, loaded from the exe's data (
     juce::GlyphArrangement b;
     b.addLineOfText(font, "WM", 0.0f, 0.0f);
     CHECK(a.getBoundingBox(0, -1, false).getWidth() == b.getBoundingBox(0, -1, false).getWidth());
+}
+
+// Issue #166: a long press is timed by the UI clock, which the tests drive
+// (support/ui_clock.hpp). A release after a long stall of the machine is
+// still a tap when the clock didn't move; a press held while the clock passes
+// 500 ms is a long press, from the control's own timer.
+TEST_CASE("controls: a long press is timed by the UI clock, not the machine's", "[ui][controls][desktop]")
+{
+    juce::ScopedJuceInitialiser_GUI juce_init;
+    juce::Component window;
+    TargetTile tile("TILE", "DETAIL");
+    int taps = 0;
+    int edits = 0;
+    tile.on_tap = [&] { ++taps; };
+    tile.on_edit = [&] { ++edits; };
+    window.setOpaque(true);
+    window.setSize(200, 120);
+    tile.setBounds(0, 0, 200, 120);
+    window.addAndMakeVisible(tile);
+    pun::test::show_on_desktop(window);
+    auto* peer = window.getPeer();
+    REQUIRE(peer != nullptr);
+    juce::int64 time = juce::Time::currentTimeMillis();
+    const auto mouse = [&](bool down) {
+        time += 1000; // never a double-click
+        pun::test::send_mouse(*peer, juce::MouseInputSource::InputSourceType::mouse, {100.0f, 60.0f},
+                              down ? juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier) : juce::ModifierKeys(),
+                              juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation, time);
+    };
+
+    // 700 ms of real time between the press and the release, the timer
+    // running meanwhile: a tap.
+    mouse(true);
+    (void)pun::test::pump_messages_until([] { return false; }, std::chrono::milliseconds(700));
+    mouse(false);
+    CHECK(taps == 1);
+    CHECK(edits == 0);
+
+    // Held while the clock passes 500 ms: the timer opens the edit, once,
+    // before the release; the release is not a tap.
+    mouse(true);
+    pun::test::advance_ui_clock(499.0);
+    CHECK_FALSE(pun::test::pump_messages_until([&] { return edits > 0; }, std::chrono::milliseconds(100)));
+    pun::test::advance_ui_clock(2.0);
+    CHECK(pun::test::pump_messages_until([&] { return edits > 0; }, std::chrono::seconds(10)));
+    mouse(false);
+    CHECK(edits == 1);
+    CHECK(taps == 1);
+    window.removeFromDesktop();
 }

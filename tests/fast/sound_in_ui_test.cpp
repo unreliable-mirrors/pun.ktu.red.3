@@ -84,10 +84,8 @@ TEST_CASE("sound in: REC, KEEP, source, monitor, LOAD, RECENT SOUNDS taps and le
     frame();
     REQUIRE(block.showing_sound_in());
 
-    host.grabKeyboardFocus();
-    (void)pun::test::pump_messages_until([] { return false; }, std::chrono::milliseconds(100));
+    const bool os_focus = pun::test::take_keyboard_focus(host); // until it settles (issue #166)
     juce::Component* const before = juce::Component::getCurrentlyFocusedComponent();
-    const bool os_focus = before == &host;
     if (!os_focus) {
         WARN("the OS did not give the test window focus; the focus checks are skipped");
     }
@@ -98,12 +96,12 @@ TEST_CASE("sound in: REC, KEEP, source, monitor, LOAD, RECENT SOUNDS taps and le
         REQUIRE(c.isShowing());
         const auto at = window.getLocalPoint(&c, local).toFloat();
         time += 1000;
-        peer->handleMouseEvent(juce::MouseInputSource::InputSourceType::mouse, at,
-                               juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier),
-                               juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation, time);
-        peer->handleMouseEvent(juce::MouseInputSource::InputSourceType::mouse, at, juce::ModifierKeys(),
-                               juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation,
-                               time + 30);
+        pun::test::send_mouse(*peer, juce::MouseInputSource::InputSourceType::mouse, at,
+                              juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier),
+                              juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation, time);
+        pun::test::send_mouse(*peer, juce::MouseInputSource::InputSourceType::mouse, at, juce::ModifierKeys(),
+                              juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation,
+                              time + 30);
         frame();
     };
     const auto click = [&](juce::Component& c) { press_at(c, c.getLocalBounds().getCentre()); };

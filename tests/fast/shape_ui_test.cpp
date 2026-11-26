@@ -100,9 +100,9 @@ TEST_CASE("shape ui: the wave, 40% outside S..E, dragging S / E / A moves the en
     const auto mouse = [&](juce::Point<int> at, bool down, juce::ModifierKeys extra = {}) {
         time += 20;
         const auto mods = down ? extra.withFlags(juce::ModifierKeys::leftButtonModifier) : extra;
-        peer->handleMouseEvent(juce::MouseInputSource::InputSourceType::mouse, at.toFloat(), mods,
-                               juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation,
-                               time);
+        pun::test::send_mouse(*peer, juce::MouseInputSource::InputSourceType::mouse, at.toFloat(), mods,
+                              juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation,
+                              time);
     };
     // The keys held come from JUCE's current modifiers (a real SHIFT sets them).
     const auto drag = [&](juce::Point<int> from, juce::Point<int> to, juce::ModifierKeys extra = {}) {
@@ -220,10 +220,10 @@ TEST_CASE("shape ui: the controls drive the engine through a real window; MIDI l
     juce::int64 time = juce::Time::currentTimeMillis();
     const auto mouse = [&](juce::Point<int> at, bool down) {
         time += 20;
-        peer->handleMouseEvent(juce::MouseInputSource::InputSourceType::mouse, at.toFloat(),
-                               down ? juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier) : juce::ModifierKeys(),
-                               juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation,
-                               time);
+        pun::test::send_mouse(*peer, juce::MouseInputSource::InputSourceType::mouse, at.toFloat(),
+                              down ? juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier) : juce::ModifierKeys(),
+                              juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation,
+                              time);
     };
     const auto centre = [&](ShapeCtl c) {
         auto* control = shape.controls().control(c);
@@ -345,11 +345,11 @@ TEST_CASE("shape ui: REC A, KEEP A and LOAD A drive the take into A through a re
         const auto at = window.getLocalPoint(control, control->getLocalBounds().getCentre()).toFloat();
         for (const bool down : {true, false}) {
             time += 20;
-            peer->handleMouseEvent(juce::MouseInputSource::InputSourceType::mouse, at,
-                                   down ? juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier)
-                                        : juce::ModifierKeys(),
-                                   juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation,
-                                   time);
+            pun::test::send_mouse(*peer, juce::MouseInputSource::InputSourceType::mouse, at,
+                                  down ? juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier)
+                                       : juce::ModifierKeys(),
+                                  juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation,
+                                  time);
         }
         frame();
         frame();
@@ -458,10 +458,10 @@ TEST_CASE("shape ui: holding S, E or a loop marker auditions its region through 
     juce::int64 time = juce::Time::currentTimeMillis();
     const auto mouse = [&](juce::Point<int> at, bool down) {
         time += 20;
-        peer->handleMouseEvent(juce::MouseInputSource::InputSourceType::mouse, at.toFloat(),
-                               down ? juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier) : juce::ModifierKeys(),
-                               juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation,
-                               time);
+        pun::test::send_mouse(*peer, juce::MouseInputSource::InputSourceType::mouse, at.toFloat(),
+                              down ? juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier) : juce::ModifierKeys(),
+                              juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation,
+                              time);
     };
     const auto& audition = model.trim_audition();
     CHECK_FALSE(engine.audition_playing());
@@ -614,10 +614,10 @@ TEST_CASE("shape ui: the AMP | FILTER switch shows and edits the filter's envelo
     juce::int64 time = juce::Time::currentTimeMillis();
     const auto mouse = [&](juce::Point<int> at, bool down) {
         time += 20;
-        peer->handleMouseEvent(juce::MouseInputSource::InputSourceType::mouse, at.toFloat(),
-                               down ? juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier) : juce::ModifierKeys(),
-                               juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation,
-                               time);
+        pun::test::send_mouse(*peer, juce::MouseInputSource::InputSourceType::mouse, at.toFloat(),
+                              down ? juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier) : juce::ModifierKeys(),
+                              juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation,
+                              time);
     };
     const auto showing = [&](ShapeCtl c) { return controls.control(c)->isShowing(); };
     const auto centre = [&](ShapeCtl c) {

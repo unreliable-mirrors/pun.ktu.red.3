@@ -1,6 +1,7 @@
 #include "TracksRow.h"
 
 #include "TextCache.h"
+#include "UiClock.h"
 #include "Theme.h"
 #include "WindowPlacement.h"
 
@@ -25,7 +26,7 @@ const char* b(bool v)
 
 double now_ms()
 {
-    return juce::Time::getMillisecondCounterHiRes();
+    return ui_clock::now_ms(); // the MUTE MODE key's hold (issue #166)
 }
 
 void pattern_rect(juce::Graphics& g, juce::Rectangle<float> r, float on, float off, float thickness)

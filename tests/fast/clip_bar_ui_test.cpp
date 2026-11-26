@@ -57,8 +57,8 @@ TEST_CASE("clip bar ui: steps, drags, undo, clear and learn drive the engine thr
     juce::int64 time = juce::Time::currentTimeMillis();
     const auto mouse = [&](juce::Point<int> at, juce::ModifierKeys mods) {
         time += 20;
-        peer->handleMouseEvent(juce::MouseInputSource::InputSourceType::mouse, at.toFloat(), mods,
-                               juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation, time);
+        pun::test::send_mouse(*peer, juce::MouseInputSource::InputSourceType::mouse, at.toFloat(), mods,
+                              juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation, time);
     };
     const auto tap = [&](juce::Component& p) {
         REQUIRE(p.isShowing());
@@ -193,8 +193,8 @@ TEST_CASE("clip bar ui: the arrow moves half a page; a length drag held at the e
     juce::int64 time = juce::Time::currentTimeMillis();
     const auto mouse = [&](juce::Point<int> at, juce::ModifierKeys mods) {
         time += 20;
-        peer->handleMouseEvent(juce::MouseInputSource::InputSourceType::mouse, at.toFloat(), mods,
-                               juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation, time);
+        pun::test::send_mouse(*peer, juce::MouseInputSource::InputSourceType::mouse, at.toFloat(), mods,
+                              juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation, time);
     };
     const auto at = [&](const pun::ui::Rect& r) { return window.getLocalPoint(&bar, juce::Point<int>(r.x + r.w / 2, r.y + r.h / 2)); };
     const auto cell = [&](int i) { return at(bar.bar_layout().cell(0, static_cast<std::size_t>(i))); };

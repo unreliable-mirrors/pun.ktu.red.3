@@ -69,15 +69,31 @@ void place_restored(juce::ResizableWindow& window, const std::optional<ui::Rect>
         to_juce(ui::window::restore_bounds(saved, width, height, frame_of(window), m.work_areas, m.primary)));
 }
 
+namespace {
+
+bool real_modifiers = true; // message thread only
+
+bool real_key_down(int virtual_key) noexcept
+{
+    return real_modifiers && (GetKeyState(virtual_key) & 0x8000) != 0;
+}
+
+} // namespace
+
+void read_real_modifiers(bool read) noexcept
+{
+    real_modifiers = read;
+}
+
 bool is_fullscreen_key(const juce::KeyPress& key) noexcept
 {
     const auto mods = key.getModifiers();
     // JUCE reads the modifiers when it handles the key (GetAsyncKeyState):
     // on a busy message thread a quick Alt+Enter arrives after Alt went up
     // and reads as Enter. GetKeyState is the state as of this key's message.
-    const bool alt = mods.isAltDown() || (GetKeyState(VK_MENU) & 0x8000) != 0;
+    const bool alt = mods.isAltDown() || real_key_down(VK_MENU);
     // AltGr is Ctrl+Alt to Windows (JUCE reports it as Alt alone).
-    const bool ctrl = mods.isCtrlDown() || (GetKeyState(VK_CONTROL) & 0x8000) != 0;
+    const bool ctrl = mods.isCtrlDown() || real_key_down(VK_CONTROL);
     return ui::window::toggles_fullscreen(key.getKeyCode() == juce::KeyPress::returnKey, alt, ctrl);
 }
 
