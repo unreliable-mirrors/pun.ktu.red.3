@@ -2,6 +2,7 @@
 // restore (the tempo, each track's sounds, the mixer and FX), and the
 // change counter behind the unsaved dot.
 
+#include "support/realtime_stress.hpp"
 #include "support/test_samples.hpp"
 
 #include <pun/engine/engine.hpp>
@@ -923,4 +924,59 @@ TEST_CASE("edits to the mixer and FX bump the set revision; the same value again
     other.master.level_db = -3.0f;
     REQUIRE(engine.restore_set(other));
     CHECK(bumped());
+}
+
+TEST_CASE("resetting tracks while they play doesn't allocate or lock on the audio thread (issue 172)",
+          "[sets][tracks][engine][realtime][rt-guard]")
+{
+    if constexpr (pun::engine::audio_thread_guard_enabled) {
+        pun::test::ViolationLog log;
+        EngineConfig config = manual_config();
+        config.violation_handler = &pun::test::ViolationLog::record;
+        config.violation_context = &log;
+        Engine engine(config);
+        engine.prepare(48000.0, 512);
+        std::vector<float> left(512), right(512);
+        float* outputs[] = {left.data(), right.data()};
+        const auto run = [&](int blocks) {
+            for (int b = 0; b < blocks; ++b) {
+                engine.render(outputs, 2, 512);
+                pun::engine::Event e{};
+                while (engine.pop_event(e)) {
+                }
+            }
+        };
+        REQUIRE(engine.push_command(Command::make_transport(pun::engine::TransportAction::start)));
+        for (int round = 0; round < 4; ++round) {
+            // Every track busy: a sound, notes, effects, a compressor, a
+            // clip and modulation; then reset each between blocks.
+            for (std::size_t t = 0; t < engine.track_count(); ++t) {
+                engine.publish(t, pun::test::sampler_snapshot(pun::test::dc_sample(0.01f, 9600), 60,
+                                                              pun::test::instant_envelope()));
+                REQUIRE(engine.push_command(Command::make_note_on(60, 1.0f, 0, static_cast<std::uint8_t>(t))));
+                REQUIRE(engine.set_track_fx(t, 0, pun::engine::EffectType::distortion));
+                REQUIRE(engine.set_track_midi_fx(t, 0, pun::engine::MidiFxType::arp));
+                REQUIRE(engine.set_track_comp_on(t, true));
+                REQUIRE(engine.set_track_cue(t, true));
+                REQUIRE(engine.play_clip(t, engine.clip_store().create({})));
+                (void)engine.assign_modulation(
+                    {0, pun::engine::channel_address(t, pun::engine::ChannelParam::level), 0.0f, 0.5f, false});
+            }
+            auto lfo = pun::engine::default_modulator_settings(pun::engine::ModType::lfo);
+            REQUIRE(engine.set_modulator(0, lfo) == pun::engine::ModResult::ok);
+            run(10);
+            for (std::size_t t = 0; t < engine.track_count(); ++t) {
+                CHECK(engine.reset_track(t));
+                run(1);
+            }
+            run(10);
+            CHECK(engine.modulation().assignments().empty());
+        }
+        CHECK(log.total() == 0);
+        for (const float v : left) {
+            REQUIRE(std::isfinite(v));
+        }
+    } else {
+        SUCCEED("the guard is compiled out of release builds");
+    }
 }

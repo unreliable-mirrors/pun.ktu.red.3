@@ -681,6 +681,22 @@ public:
     // sound is still cleared) if the command queue was full: then voices
     // already sounding play out their own releases.
     bool clear_track_sound(std::size_t track);
+    // Control thread (issue #172): the track as in a fresh set, for a
+    // deleted track (and one + ADD takes), so nothing of what it held
+    // carries over to the next track in its place. Its clip stops (a REC
+    // pass is pressed once: armed disarms, recording stops at the bar line);
+    // its sound goes (clear_track_sound) and its zone takes the defaults
+    // (SetTrack{}, a root by hand too); its channel goes back to SetChannel{}
+    // (Level, Pan, MUTE, sends and taps, compressor, TRACK FX, MIDI FX);
+    // CUE off, no source, monitor off, the take length back to
+    // default_take_bars; its slot in every scene is emptied (no scene undo
+    // step: the delete is not undone either); the assignments that target
+    // it (per-track domains, not SEL) are removed, and the LFO / ENV / NOTE
+    // / RANDOM modulators listening to it listen to the selected track
+    // (SEL) instead. All through the setters and publishes as from the
+    // controls; the audio thread only takes them up. False for a track out
+    // of range, or if a command could not be sent (the rest is done).
+    bool reset_track(std::size_t track);
 
     // Shaping (issue #11). What was asked for and what plays.
     struct ShapeStatus {

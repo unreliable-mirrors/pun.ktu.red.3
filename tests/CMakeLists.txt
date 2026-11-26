@@ -270,6 +270,7 @@ if(TARGET ui_model AND TARGET ui_controls)
         fast/top_bar_ui_test.cpp
         fast/track_fx_tab_test.cpp
         fast/track_fx_tab_ui_test.cpp
+        fast/track_reset_test.cpp
         fast/tracks_row_test.cpp
         fast/tracks_row_ui_test.cpp
         fast/trim_audition_test.cpp

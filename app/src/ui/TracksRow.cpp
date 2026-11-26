@@ -551,11 +551,9 @@ void TracksRowComponent::add_track()
         message("16 TRACKS: THE ROW IS FULL", ui::MessageKind::failure);
         return;
     }
-    // A new track listens on IN 1-2 (0052), monitor off, not muted.
-    const auto e = tracks_.engine_track(*pos);
-    (void)model_.set_track_source(e, engine::TrackSource::stereo(0));
-    (void)model_.set_track_monitor(e, false);
-    (void)model_.set_track_mute(e, false);
+    // A new track starts clean (issue #172) and listens on IN 1-2 (0052),
+    // monitor off, not muted.
+    (void)model_.new_track(tracks_.engine_track(*pos));
     select_position(*pos);
     apply_layout();
 }

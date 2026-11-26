@@ -117,9 +117,18 @@ public:
     // Issue #92: deletes the track from the engine's side: its clip stops,
     // it unmutes, its monitor goes off, its source to none and its sound is
     // cleared (Engine::clear_track_sound; the master and other tracks stay),
-    // so + ADD taking the engine track again gets an empty track. Shown in
-    // state() at once. False for a track out of range.
+    // so + ADD taking the engine track again gets an empty track. Issue
+    // #172: everything else goes back to a fresh set's too
+    // (Engine::reset_track: zone settings, channel, sends and taps, COMP,
+    // TRACK FX, MIDI FX, CUE, take length, its scene slots, the
+    // modulation assigned to it; modulators listening to it go to SEL).
+    // Shown in state() at once. False for a track out of range.
     bool delete_track(std::size_t track);
+    // + ADD's engine side (0052, issue #172): the track reset as above (an
+    // engine track may hold what a set saved for a deleted track), then
+    // listening on IN 1-2, monitor off, not muted. False for a track out of
+    // range.
+    bool new_track(std::size_t track);
     // The device's active input channels (-1: no device), polled by the app.
     void report_input_channels(int channels);
     // Issue #81 (SOUND IN), by engine track. STOP: a stop_take command
@@ -559,6 +568,8 @@ public:
     [[nodiscard]] std::size_t last_drained() const noexcept { return last_drained_; }
 
 private:
+    // Issue #172: Engine::reset_track, shown in state() at once.
+    void reset_track(std::size_t track);
     // The selected track's take lengths (issue #81) into state().take_length.
     std::uint32_t poll_take_length();
     std::uint32_t poll_shape();

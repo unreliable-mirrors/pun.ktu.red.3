@@ -205,16 +205,39 @@ bool ViewModel::delete_track(std::size_t track)
     if (track >= max_tracks || track >= engine_.track_count()) {
         return false;
     }
-    // The track goes quiet and stops listening; its engine track is free for
-    // the next + ADD.
-    (void)stop_track_clip(track);
-    (void)set_track_mute(track, false);
-    (void)set_track_monitor(track, false);
-    (void)set_track_source(track, engine::TrackSource::none());
-    (void)engine_.clear_track_sound(track); // the sound goes too (issue #92)
-    state_.tracks[track].has_sound = false;
-    pending_dirty_ |= dirty_tracks;
+    // The track goes quiet, stops listening and loses its sound (issue #92),
+    // and everything else it held (issue #172): its engine track is free for
+    // the next + ADD, clean.
+    reset_track(track);
     return true;
+}
+
+bool ViewModel::new_track(std::size_t track)
+{
+    if (track >= max_tracks || track >= engine_.track_count()) {
+        return false;
+    }
+    // Clean, whatever the engine track held (a set saved before issue #172
+    // may keep a deleted track's settings), then listening on IN 1-2 (0052).
+    reset_track(track);
+    (void)set_track_source(track, engine::TrackSource::stereo(0));
+    return true;
+}
+
+void ViewModel::reset_track(std::size_t track)
+{
+    (void)stop_track_clip(track); // through the sink, as the row's other commands
+    (void)engine_.reset_track(track);
+    // Shown at once; the polls confirm it.
+    auto& view = state_.tracks[track];
+    view.has_sound = false;
+    view.mute = false;
+    view.monitor = false;
+    view.source = engine::TrackSource::none();
+    view.clip_latched = false;
+    pending_dirty_ |= dirty_tracks | dirty_meters | dirty_scenes;
+    track_fx_changed(track);
+    midi_fx_changed(track);
 }
 
 void ViewModel::report_input_channels(int channels)

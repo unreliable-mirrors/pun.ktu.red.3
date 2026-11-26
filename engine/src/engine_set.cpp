@@ -9,8 +9,11 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <optional>
 #include <set>
+#include <span>
 #include <utility>
+#include <vector>
 
 namespace pun::engine {
 
@@ -942,6 +945,97 @@ bool Engine::restore_modulators(const SetModulators& want)
     }
     for (std::size_t i = same; i < want.assignments.size(); ++i) {
         ok = assign_modulation(want.assignments[i]) != ModResult::queue_full && ok;
+    }
+    return ok;
+}
+
+// ---- a track as in a fresh set (issue #172) -----------------------------------
+
+namespace {
+
+// The setting a note-driven modulator's note_track is (none: the type has none).
+std::optional<std::size_t> note_track_setting(ModType type) noexcept
+{
+    switch (type) {
+    case ModType::lfo: return static_cast<std::size_t>(LfoSetting::note_track);
+    case ModType::env: return static_cast<std::size_t>(EnvSetting::note_track);
+    case ModType::note: return static_cast<std::size_t>(NoteSetting::note_track);
+    case ModType::random: return static_cast<std::size_t>(RandomSetting::note_track);
+    case ModType::step:
+    case ModType::macro:
+    case ModType::none: break;
+    }
+    return std::nullopt;
+}
+
+} // namespace
+
+bool Engine::reset_track(std::size_t t)
+{
+    if (t >= track_count_) {
+        return false;
+    }
+    bool ok = true;
+    // What plays on it stops first.
+    if (rec_status(t).phase != RecPhase::idle) {
+        ok = press_rec(t) && ok;
+    }
+    ok = stop_clip(t) && ok;
+
+    // The sound and the zone: clear_track_sound ends its voices and its take;
+    // then the zone's settings as an empty set holds them (a root by hand
+    // goes with the sound).
+    ok = clear_track_sound(t) && ok;
+    {
+        const SetTrack empty_track{};
+        std::lock_guard lock(shape_mutex_);
+        Instrument& in = instrument(t);
+        if (!(track_set_locked(in) == empty_track)) {
+            restore_track_locked(in, empty_track);
+        }
+    }
+
+    // The channel strip, CUE, the source, the monitor and the take length.
+    restore_channel(t, SetChannel{});
+    (void)set_track_cue(t, false);
+    (void)set_track_source(t, TrackSource::none());
+    (void)set_track_monitor(t, false);
+    {
+        std::lock_guard lock(tracks_mutex_);
+        if (tracks_[t].take_bars != default_take_bars) {
+            tracks_[t].take_bars = default_take_bars;
+            publish_tracks_locked();
+        }
+    }
+
+    // Its clip lane: the scenes' slots for it (published, no undo step).
+    for (const SceneId id : std::vector<SceneId>(scene_store_.order())) {
+        const std::shared_ptr<const Scene> scene = scene_store_.get(id);
+        if (scene == nullptr || t >= scene->slot_count() || scene->contents().slots[t] == no_clip) {
+            continue;
+        }
+        SceneContents contents = scene->contents();
+        contents.slots[t] = no_clip;
+        ok = scene_store_.update(id, std::move(contents)) && ok;
+    }
+
+    // Modulation: the assignments to it go; a modulator listening to its
+    // notes listens to the selected track (SEL).
+    const std::span<const ModAssignment> list = mod_bank_.assignments();
+    const std::vector<ModAssignment> assignments(list.begin(), list.end());
+    for (const ModAssignment& a : assignments) {
+        if (!a.follow_selected && a.target.track == t && mod_domain_layout(a.target.domain).per_track) {
+            ok = remove_modulation(a.modulator, a.target, a.follow_selected) != ModResult::queue_full && ok;
+        }
+    }
+    for (std::size_t m = 0; m < modulator_count; ++m) {
+        const ModulatorSettings& s = mod_bank_.modulator(m);
+        const std::optional<std::size_t> setting = note_track_setting(s.type);
+        if (setting && s.values[*setting] == static_cast<float>(t)) {
+            ok = set_modulator_setting(m, *setting, static_cast<float>(mod_note_track_selected)) !=
+                     ModResult::queue_full &&
+                 ok;
+        }
     }
     return ok;
 }
