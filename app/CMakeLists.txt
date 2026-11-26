@@ -64,6 +64,8 @@ add_library(ui_controls STATIC
     src/ui/SoundIn.h
     src/ui/SoundLoader.cpp
     src/ui/SoundLoader.h
+    src/ui/SwitcherTiles.cpp
+    src/ui/SwitcherTiles.h
     src/ui/Shape.cpp
     src/ui/Shape.h
     src/ui/ShapeControls.cpp

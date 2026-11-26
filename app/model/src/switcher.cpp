@@ -2,13 +2,14 @@
 
 namespace pun::ui {
 
-void Switcher::press(Tab tab, double now_ms) noexcept
+void Switcher::press(Tab tab, double now_ms, Source source) noexcept
 {
     if (held_ == tab) {
-        return; // OS key repeat
+        return; // OS key repeat (or the same tab pressed a second way)
     }
     held_ = tab;
     held_since_ms_ = now_ms;
+    held_by_ = source;
 }
 
 void Switcher::release(Tab tab, double now_ms) noexcept
@@ -44,6 +45,27 @@ std::string_view tab_name(Tab tab, const Situation& situation) noexcept
     case Tab::master: return "MASTER";
     }
     return {};
+}
+
+std::string_view tab_action_name(Tab tab) noexcept
+{
+    switch (tab) {
+    case Tab::context: return "tab_context";
+    case Tab::track_fx: return "tab_track_fx";
+    case Tab::modulators: return "tab_modulators";
+    case Tab::master: return "tab_master";
+    }
+    return {};
+}
+
+std::optional<Tab> parse_tab_action(std::string_view name) noexcept
+{
+    for (std::size_t i = 0; i < tab_count; ++i) {
+        if (name == tab_action_name(static_cast<Tab>(i))) {
+            return static_cast<Tab>(i);
+        }
+    }
+    return std::nullopt;
 }
 
 } // namespace pun::ui

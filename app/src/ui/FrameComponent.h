@@ -29,6 +29,7 @@
 #include "SetSession.h"
 #include "SoundIn.h"
 #include "SoundLoader.h"
+#include "SwitcherTiles.h"
 #include "TopBar.h"
 #include "TrackFx.h"
 #include "TracksRow.h"
@@ -70,25 +71,6 @@ private:
     juce::String detail_;
     juce::Colour colour_;
     bool dim_;
-};
-
-// The F1-F4 switcher's tiles: the shown tab filled, a peek dashed.
-class SwitcherTiles final : public juce::Component {
-public:
-    struct Look {
-        std::array<juce::String, ui::tab_count> names;
-        ui::Tab shown = ui::Tab::context;
-        ui::Tab latched = ui::Tab::context;
-        bool peeking = false;
-        bool folded = false;
-        std::array<juce::Rectangle<int>, ui::tab_count> tiles; // in this component's coordinates
-        bool operator==(const Look&) const = default;
-    };
-    void set(const Look& look); // repaints only on a change
-    void paint(juce::Graphics& g) override;
-
-private:
-    Look look_;
 };
 
 class FrameComponent final : public juce::Component,
@@ -243,6 +225,7 @@ private:
     void make_room_for_bottom();
     void update_blocks(std::uint32_t dirty, double now_ms);
     void check_tab_release(double now_ms);
+    void tab_press(ui::Tab tab, bool pressed, ui::Source source); // a click or a learned MIDI control (#154)
     [[nodiscard]] ui::Situation situation() const;
 
     // juce::OpenGLRenderer (GL thread): counts frames for measure_frames().

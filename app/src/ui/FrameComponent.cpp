@@ -87,52 +87,6 @@ void BlockPlaceholder::paint(juce::Graphics& g)
 
 // ---------------------------------------------------------------------------
 
-void SwitcherTiles::set(const Look& look)
-{
-    if (!(look == look_)) {
-        look_ = look;
-        repaint();
-    }
-}
-
-void SwitcherTiles::paint(juce::Graphics& g)
-{
-    g.fillAll(theme::background);
-    for (std::size_t i = 0; i < ui::tab_count; ++i) {
-        const auto tile = look_.tiles[i];
-        const bool shown = static_cast<std::size_t>(look_.shown) == i;
-        const bool latched = static_cast<std::size_t>(look_.latched) == i;
-        const juce::String key = "F" + juce::String(static_cast<int>(i) + 1);
-        if (shown && !look_.peeking) {
-            g.setColour(theme::green);
-            g.fillRect(tile);
-            g.setColour(theme::background); // text on a solid fill
-        } else if (shown) {
-            // A peek: dashed frame, not latched.
-            g.setColour(theme::green);
-            theme::dashed_frame(g, tile.toFloat().reduced(0.5f), 4.0f, 3.0f); // filled, not stroked (issue #96)
-        } else {
-            theme::draw_frame(g, tile, latched ? theme::green : theme::dim(theme::green));
-            g.setColour(latched ? theme::green : theme::dim(theme::green));
-        }
-        const juce::Colour ink = shown && !look_.peeking ? theme::background
-                                 : shown || latched     ? theme::green
-                                                        : theme::dim(theme::green);
-        auto area = tile.reduced(6, 4);
-        if (look_.folded) {
-            g.setFont(theme::font(14.0f));
-            text_cache::draw(g, key, area, juce::Justification::centred, false, ink);
-        } else {
-            g.setFont(theme::font(13.0f));
-            text_cache::draw(g, key, area.removeFromTop(16), juce::Justification::topLeft, false, ink);
-            g.setFont(theme::font(15.0f));
-            text_cache::draw_fitted(g, look_.names[i], area, juce::Justification::topLeft, 2, 0.0f, ink);
-        }
-    }
-}
-
-// ---------------------------------------------------------------------------
-
 struct FrameComponent::Measure {
     double seconds = 5.0;
     std::function<void(const juce::String&)> report;
@@ -198,6 +152,10 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
     addChildComponent(visuals_->picker());
     bottom_.set(options_.bottom);
     switcher_tiles_.setOpaque(true);
+    // A click on a tile is an F key's press, the mouse-up its release (#154).
+    switcher_tiles_.set_learn(&top_bar_.learn());
+    switcher_tiles_.on_press = [this](ui::Tab tab) { tab_press(tab, true, ui::Source::mouse); };
+    switcher_tiles_.on_release = [this](ui::Tab tab) { tab_press(tab, false, ui::Source::mouse); };
     top_bar_.on_toggle_view = [this] { toggle_view(); };
     top_bar_.on_toggle_visuals = [this] { toggle_fullscreen(); };
     // VISUALS (issue #89): hold VIS for the strip; messages in the bar's slot;
@@ -998,9 +956,21 @@ bool FrameComponent::keyStateChanged(bool)
     return false; // the keyboard source sees every key change too
 }
 
+void FrameComponent::tab_press(ui::Tab tab, bool pressed, ui::Source source)
+{
+    const double now = now_ms();
+    if (pressed) {
+        switcher_.press(tab, now, source);
+    } else {
+        switcher_.release(tab, now);
+    }
+    update_blocks(~0u, now);
+}
+
 void FrameComponent::check_tab_release(double now)
 {
-    if (const auto held = switcher_.held()) {
+    // Only a key's press: a click's ends on the mouse-up, a MIDI one's on its release.
+    if (const auto held = switcher_.held(); held && switcher_.held_by() == ui::Source::key) {
         if (!juce::KeyPress::isKeyCurrentlyDown(tab_keys[static_cast<std::size_t>(*held)])) {
             switcher_.release(*held, now);
             update_blocks(~0u, now);
@@ -1431,6 +1401,7 @@ void FrameComponent::attach_inputs(platform::InputManager& inputs, juce::File ma
         }
     }
     top_bar_.set_mapping(&inputs.mapper().mapping());
+    switcher_tiles_.set_mapping(&inputs.mapper().mapping());
     tracks_row_.set_mapping(&inputs.mapper().mapping());
     midi_fx_row_.set_mapping(&inputs.mapper().mapping());
     track_fx_.set_mapping(&inputs.mapper().mapping());
@@ -1506,6 +1477,8 @@ void FrameComponent::perform_app_action(const engine::AppAction& a)
     {
         if (const auto row = ui::parse_row_action(a.name)) {
             tracks_row_.perform(*row, a.pressed);
+        } else if (const auto tab = ui::parse_tab_action(a.name)) {
+            tab_press(*tab, a.pressed, ui::Source::midi); // F1-F4 learned (#154)
         } else if (const auto sound = ui::parse_sound_action(a.name)) {
             sound_action(*sound, a.pressed); // SOUND IN and RECENT SOUNDS (issue #81)
         } else if (const auto clip = ui::parse_clip_bar_action(a.name)) {
@@ -1538,6 +1511,7 @@ void FrameComponent::detach_inputs()
     }
     inputs_ = nullptr;
     top_bar_.set_mapping(nullptr);
+    switcher_tiles_.set_mapping(nullptr);
     tracks_row_.set_mapping(nullptr);
     midi_fx_row_.set_mapping(nullptr);
     track_fx_.set_mapping(nullptr);

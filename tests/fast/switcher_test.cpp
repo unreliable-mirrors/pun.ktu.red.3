@@ -103,6 +103,37 @@ TEST_CASE("switcher: CONTEXT is named by the situation")
     REQUIRE(tab_name(Tab::master, s) == "MASTER");
 }
 
+TEST_CASE("switcher: the press remembers what holds it (issue #154)")
+{
+    Switcher s;
+    s.press(Tab::master, 0.0); // an F key by default
+    REQUIRE(s.held_by() == pun::ui::Source::key);
+    s.release(Tab::master, 10.0);
+    s.press(Tab::track_fx, 100.0, pun::ui::Source::mouse);
+    REQUIRE(s.held_by() == pun::ui::Source::mouse);
+    // The same tab pressed another way meanwhile (F2 during the click) is a repeat.
+    s.press(Tab::track_fx, 150.0, pun::ui::Source::key);
+    REQUIRE(s.held_by() == pun::ui::Source::mouse);
+    s.release(Tab::track_fx, 200.0);
+    REQUIRE(s.latched() == Tab::track_fx);
+    s.press(Tab::modulators, 300.0, pun::ui::Source::midi);
+    REQUIRE(s.held_by() == pun::ui::Source::midi);
+}
+
+TEST_CASE("switcher: the tabs' learn actions (issue #154)")
+{
+    for (std::size_t i = 0; i < pun::ui::tab_count; ++i) {
+        const auto tab = static_cast<Tab>(i);
+        REQUIRE(pun::ui::parse_tab_action(pun::ui::tab_action_name(tab)) == tab);
+    }
+    REQUIRE(pun::ui::tab_action_name(Tab::context) == "tab_context");
+    REQUIRE(pun::ui::tab_action_name(Tab::track_fx) == "tab_track_fx");
+    REQUIRE(pun::ui::tab_action_name(Tab::modulators) == "tab_modulators");
+    REQUIRE(pun::ui::tab_action_name(Tab::master) == "tab_master");
+    REQUIRE_FALSE(pun::ui::parse_tab_action("tab_"));
+    REQUIRE_FALSE(pun::ui::parse_tab_action("play"));
+}
+
 TEST_CASE("switcher: a sound loading, REC, a view switch and a track switch are situation changes")
 {
     const Situation base;
