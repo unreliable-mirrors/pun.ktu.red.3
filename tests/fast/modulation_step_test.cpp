@@ -97,8 +97,8 @@ struct Rig {
         a.op = ModOp::assign;
         a.modulator = 0;
         a.assignment.target = channel_address(0, ChannelParam::level);
-        a.assignment.depth = 1.0f;
-        a.assignment.polarity = ModPolarity::uni;
+        a.assignment.from = 0.0f;
+        a.assignment.to = 1.0f;
         REQUIRE(bank.apply(a, index) == ModResult::ok);
         matrix.prepare(rate, 512, bank);
         level = matrix.index().channel(0, ChannelParam::level);
@@ -217,7 +217,7 @@ TEST_CASE("step: settings default and clamp; the lengths and the setting slots",
     for (std::size_t i = 0; i < step_max_count; ++i) {
         CHECK(d.values[step_value_setting(i)] == 0.0f);
     }
-    CHECK(default_polarity(ModType::step) == ModPolarity::uni);
+    CHECK(pun::engine::default_mod_range(ModType::step) == pun::engine::ModRange{-0.25f, 0.25f}); // ADR 0188: symmetric
     CHECK(step_value_setting(0) == 4);
     CHECK(step_value_setting(15) == 19);
     CHECK(step_count_of(StepCount::four) == 4);
@@ -416,8 +416,8 @@ TEST_CASE("step: through the engine, the steps move a track's Level on the beat"
     ModAssignment a;
     a.modulator = 0;
     a.target = channel_address(0, ChannelParam::level);
-    a.depth = -1.0f; // pulls track 0 down by the step's value
-    a.polarity = ModPolarity::uni;
+    a.from = 0.0f;
+    a.to = -1.0f; // pulls track 0 down by the step's value
     REQUIRE(engine.assign_modulation(a) == ModResult::ok);
     REQUIRE(engine.push_command(Command::make_note_on(60, 1.0f, 0, 0)));
     std::array<float, 4> peaks{};
@@ -461,8 +461,8 @@ TEST_CASE("step: running, tapped and retriggered does not allocate or lock",
             ModAssignment a;
             a.modulator = m;
             a.target = channel_address(0, static_cast<ChannelParam>(m % 4));
-            a.depth = 0.3f;
-            a.polarity = ModPolarity::uni;
+            a.from = 0.0f;
+            a.to = 0.3f;
             REQUIRE(engine.assign_modulation(a) == ModResult::ok);
         }
         float l[512];

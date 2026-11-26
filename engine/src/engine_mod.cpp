@@ -473,11 +473,10 @@ void Engine::mod_publish_readout(std::uint32_t frames) noexcept
         }
         e.modulator = a.modulator;
         e.follow_selected = a.follow_selected;
-        e.depth = a.depth;
-        e.polarity = a.polarity;
-        const bool bi = a.polarity == ModPolarity::bi;
+        e.from = a.from;
+        e.to = a.to;
         const float out = mod_.output(a.modulator);
-        e.contribution = mod_.sounding(a.modulator) ? a.depth * (bi ? 2.0f * out - 1.0f : out) : 0.0f;
+        e.contribution = mod_.sounding(a.modulator) ? mod_contribution(a.from, a.to, out) : 0.0f;
         e.kind = 0;
         e.active = false;
         e.base = e.lo = e.hi = e.value = 0.0f;
@@ -500,9 +499,8 @@ void Engine::mod_publish_readout(std::uint32_t frames) noexcept
         e.base = base;
         const float sum = last > 0 ? mod_.slot_sums(slot)[last - 1] : 0.0f;
         e.value = sum == 0.0f ? base : std::clamp(base + sum, 0.0f, 1.0f);
-        const float from = a.depth * (bi ? -1.0f : 0.0f);
-        const float lo = base + std::min(from, a.depth);
-        const float hi = base + std::max(from, a.depth);
+        const float lo = base + std::min(a.from, a.to);
+        const float hi = base + std::max(a.from, a.to);
         e.lo = std::clamp(lo, 0.0f, 1.0f);
         e.hi = std::clamp(hi, 0.0f, 1.0f);
         e.lo_clipped = lo < 0.0f;

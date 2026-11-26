@@ -11,15 +11,15 @@
 // - ModMatrix: the audio thread's side. Once per 32-frame sub-block of an
 //   engine block (sub-block k: frames [32k, min(32k + 32, frames))), the
 //   modulators run in bank order (M1 first), then every assignment adds
-//   depth x source into its target's sum for that sub-block. A target is
+//   FROM + v x (TO - FROM) into its target's sum for that sub-block
+//   (mod_contribution, ADR 0188). A target is
 //   found by its dense index (ModParamIndex); offsets() gives the block's
 //   per-sub-block sums of one target, or nullptr when nothing modulates it.
 //   The processor adds the sum to its base in 0..1, clamps and maps back:
 //   effective = clamp(base + sum, 0, 1).
-// - Sources: every modulator puts out 0..1. A BI assignment hears it as
-//   2v - 1 (-1..1, swinging around the base), a UNI one as v (0..1, pushing
-//   from it); a negative depth inverts. A modulator switched off (`on`
-//   false) adds nothing.
+// - Sources: every modulator puts out v in 0..1; an assignment maps it onto
+//   its range FROM..TO (ADR 0188; TO below FROM inverts). A modulator
+//   switched off (`on` false) adds nothing.
 //
 // The types (ADR 0064): LFO, ENV, NOTE, RANDOM, STEP and MACRO. MACRO (#108)
 // LFO (#109, ADR 0137), ENV (#110, ADR 0138), NOTE (#111, ADR 0139),
@@ -71,12 +71,42 @@ inline constexpr std::size_t mod_setting_count = 20;
 inline constexpr std::uint32_t mod_note_track_selected = 255;
 
 enum class ModType : std::uint8_t { none, lfo, env, note, random, step, macro };
-enum class ModPolarity : std::uint8_t { bi, uni };
 
-// ADR 0064: LFO and RANDOM swing (BI); ENV, NOTE, STEP and MACRO push (UNI).
-[[nodiscard]] constexpr ModPolarity default_polarity(ModType type) noexcept
+// An assignment's range (issue #162, ADR 0188): FROM and TO, offsets of
+// -1..+1 of the target's control range from its value. The assignment adds
+// FROM + v x (TO - FROM) with the modulator's output v (0..1); TO below FROM
+// inverts it.
+struct ModRange {
+    float from = 0.0f;
+    float to = 0.0f;
+
+    friend bool operator==(const ModRange&, const ModRange&) = default;
+};
+
+// The form before ADR 0188 (sets and settings written before it): a depth d
+// (-1..1) and a polarity. BI d is FROM -d, TO +d; UNI d is FROM 0, TO d (a
+// negative d gives a TO below 0).
+enum class ModPolarity : std::uint8_t { bi, uni };
+[[nodiscard]] constexpr ModRange mod_range_of(float depth, ModPolarity polarity) noexcept
 {
-    return type == ModType::lfo || type == ModType::random ? ModPolarity::bi : ModPolarity::uni;
+    return polarity == ModPolarity::bi ? ModRange{-depth, depth} : ModRange{0.0f, depth};
+}
+
+// The range a tap assigns (ADR 0188): LFO, RANDOM and STEP -25%..+25%; ENV,
+// NOTE and MACRO 0..+25%.
+[[nodiscard]] constexpr ModRange default_mod_range(ModType type) noexcept
+{
+    return type == ModType::lfo || type == ModType::random || type == ModType::step ? ModRange{-0.25f, 0.25f}
+                                                                                    : ModRange{0.0f, 0.25f};
+}
+
+// What an assignment with range from..to adds at the modulator's output v
+// (0..1): FROM + v x (TO - FROM), one multiply-add. A symmetric range (FROM =
+// -TO) is worked out as TO x (2v - 1), the same value, so that a BI
+// assignment of a set written before ADR 0188 sums bit-identically.
+[[nodiscard]] constexpr float mod_contribution(float from, float to, float v) noexcept
+{
+    return from == -to ? to * (2.0f * v - 1.0f) : from + v * (to - from);
 }
 
 // MACRO's settings: its value (0..1) and how long it glides to a new one
@@ -285,8 +315,10 @@ static_assert(modulator_mod_slots == modulator_count && modulator_mod_params == 
 struct ModAssignment {
     std::uint8_t modulator = 0; // 0..15 (M1..M16)
     ModAddress target{};
-    float depth = 0.25f;        // -1..1 (clamped)
-    ModPolarity polarity = ModPolarity::uni;
+    // The range (ADR 0188): each -1..1 (clamped), TO below FROM allowed.
+    // FROM = TO = 0 removes the assignment (assign), or drops it (a set).
+    float from = 0.0f;
+    float to = 0.25f;
     // SEL (ADR 0064, 0135, 0146): the target follows the selected track:
     // in a per-track domain (sound, MIDI FX, TRACK FX, channel, track
     // compressor) the track field is replaced by the selected track and the

@@ -82,8 +82,8 @@ ModAssignment assign(std::uint8_t m, SoundParam p, float depth, std::size_t trac
     ModAssignment a;
     a.modulator = m;
     a.target = sound_address(track, p);
-    a.depth = depth;
-    a.polarity = ModPolarity::uni;
+    a.from = 0.0f;
+    a.to = depth;
     return a;
 }
 

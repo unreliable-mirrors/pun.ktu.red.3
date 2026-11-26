@@ -89,8 +89,8 @@ struct Rig {
         a.op = ModOp::assign;
         a.modulator = 0;
         a.assignment.target = channel_address(0, ChannelParam::level);
-        a.assignment.depth = 1.0f;
-        a.assignment.polarity = ModPolarity::uni;
+        a.assignment.from = 0.0f;
+        a.assignment.to = 1.0f;
         REQUIRE(bank.apply(a, index) == ModResult::ok);
         matrix.prepare(rate, 512, bank);
         level = matrix.index().channel(0, ChannelParam::level);
@@ -179,7 +179,7 @@ TEST_CASE("lfo: settings default and clamp", "[modulation][lfo]")
     CHECK(d.values[static_cast<std::size_t>(LfoSetting::division)] == 5.0f);
     CHECK(d.values[static_cast<std::size_t>(LfoSetting::free_hz)] == 1.0f);
     CHECK(d.values[static_cast<std::size_t>(LfoSetting::retrigger)] == 0.0f);
-    CHECK(default_polarity(ModType::lfo) == ModPolarity::bi);
+    CHECK(pun::engine::default_mod_range(ModType::lfo) == pun::engine::ModRange{-0.25f, 0.25f}); // ADR 0188
 
     const auto clamped = [](LfoSetting s, float v) {
         REQUIRE(clamp_modulator_setting(ModType::lfo, static_cast<std::size_t>(s), v));
@@ -517,8 +517,8 @@ TEST_CASE("lfo: running, retriggered and changed does not allocate or lock",
             ModAssignment a;
             a.modulator = m;
             a.target = channel_address(0, static_cast<ChannelParam>(m % 4));
-            a.depth = 0.3f;
-            a.polarity = ModPolarity::bi;
+            a.from = -0.3f;
+            a.to = 0.3f;
             REQUIRE(engine.assign_modulation(a) == ModResult::ok);
         }
         float l[512];

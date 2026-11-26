@@ -151,8 +151,8 @@ TestSet make_set(bool rich = false, bool mixer = false)
         ModAssignment random_level; // M4 (RANDOM) on track 1's Level, so its SEED is heard
         random_level.modulator = 3;
         random_level.target = channel_address(1, ChannelParam::level);
-        random_level.depth = 0.5f;
-        random_level.polarity = ModPolarity::bi;
+        random_level.from = -0.5f;
+        random_level.to = 0.5f;
         REQUIRE(engine.assign_modulation(random_level) == ModResult::ok);
         REQUIRE(engine.set_track_midi_fx(1, 0, MidiFxType::arp));
         REQUIRE(engine.set_track_midi_fx_param(1, 0, ArpMidiEffect::mode, static_cast<float>(ArpMidiEffect::random)));

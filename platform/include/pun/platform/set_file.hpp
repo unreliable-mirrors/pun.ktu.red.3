@@ -53,7 +53,10 @@
 //     JUMP is the mapping file's. What a modulator is doing as it runs (a
 //     phase, an envelope, a glide) is not saved.
 //   <assignment> = { "modulator": 1..16, "target": <target>, "sel": false,
-//     "depth": -1..1, "polarity": "bi" | "uni" }
+//     "from": -1..1, "to": -1..1 }   the range (ADR 0188; TO below FROM inverts)
+//     A set written before ADR 0188 has "depth": -1..1, "polarity": "bi" |
+//     "uni" instead: BI d reads as FROM -d, TO d; UNI d as FROM 0, TO d.
+//     An assignment of 0 / 0 is dropped.
 //   <target> = what the parameter is, never its place in the registry:
 //     "sound/<track>/cutoff" | resonance | filter_env | attack | decay | sustain
 //       | release | balance | b_offset | filter_attack | filter_decay

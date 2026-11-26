@@ -2,7 +2,8 @@
 // parameter registry (addresses, specs, 0..1 mapping), the bank (assign,
 // change, remove, clear, refused when full), MACRO, and the first targets:
 // a track's Level, Pan and sends, summed per 32-frame sub-block as
-// clamp(base + sum of depth x source, 0, 1) and smoothed by the channel.
+// clamp(base + sum of FROM + v x (TO - FROM), 0, 1) and smoothed by the
+// channel (ADR 0188).
 //
 // The renders are offline: a DC sound on track 0 (0.5 on both sides), the
 // returns as pass-through, no limiter, so MAIN reads the channel's gains.
@@ -143,8 +144,9 @@ ModAssignment assign(std::uint8_t m, ChannelParam p, float depth, ModPolarity po
     ModAssignment a;
     a.modulator = m;
     a.target = channel_address(track, p);
-    a.depth = depth;
-    a.polarity = polarity;
+    const pun::engine::ModRange range = pun::engine::mod_range_of(depth, polarity);
+    a.from = range.from;
+    a.to = range.to;
     return a;
 }
 
@@ -219,18 +221,18 @@ TEST_CASE("modulation: the bank assigns, changes, removes and clears; refused wh
     r.assignment = assign(2, ChannelParam::level, 0.4f);
     CHECK(bank.apply(r, index) == ModResult::ok);
     CHECK(bank.assignment_count() == 1);
-    r.assignment.depth = -3.0f; // a change, clamped
-    r.assignment.polarity = ModPolarity::bi;
+    r.assignment.from = 3.0f;
+    r.assignment.to = -3.0f; // a change, clamped
     CHECK(bank.apply(r, index) == ModResult::ok);
     REQUIRE(bank.assignment_count() == 1);
-    CHECK(bank.assignments()[0].depth == -1.0f);
-    CHECK(bank.assignments()[0].polarity == ModPolarity::bi);
+    CHECK(bank.assignments()[0].from == 1.0f);
+    CHECK(bank.assignments()[0].to == -1.0f); // TO below FROM: kept, inverted
     r.assignment.follow_selected = true; // SEL is another assignment
     CHECK(bank.apply(r, index) == ModResult::ok);
     CHECK(bank.assignment_count() == 2);
-    r.assignment.depth = std::numeric_limits<float>::quiet_NaN();
+    r.assignment.to = std::numeric_limits<float>::quiet_NaN();
     CHECK(bank.apply(r, index) == ModResult::invalid);
-    r.assignment.depth = 0.5f;
+    r.assignment.to = 0.5f;
     r.assignment.target = ModAddress{ModDomain::modulator, 0, 2, 0}; // its own settings (M3 is r.modulator)
     CHECK(bank.apply(r, index) == ModResult::invalid);
     r.modulator = 16;
@@ -274,7 +276,7 @@ TEST_CASE("modulation: the bank assigns, changes, removes and clears; refused wh
     change.modulator = 1;
     change.assignment = assign(1, ChannelParam::pan, 0.9f, ModPolarity::uni, 7);
     CHECK(bank.apply(change, index) == ModResult::ok);
-    CHECK(bank.assignments()[bank.find(1, channel_address(7, ChannelParam::pan), false)].depth == 0.9f);
+    CHECK(bank.assignments()[bank.find(1, channel_address(7, ChannelParam::pan), false)].to == 0.9f);
     clear.modulator = 3;
     CHECK(bank.apply(clear, index) == ModResult::ok);
     CHECK(bank.assignment_count() == 192);
@@ -412,6 +414,91 @@ TEST_CASE("modulation: two modulators add, then clamp; BI, UNI and a negative de
         s.on = false;
         REQUIRE(e->set_modulator(0, s) == ModResult::ok);
         REQUIRE(e->assign_modulation(assign(0, ChannelParam::level, 0.5f)) == ModResult::ok);
+        CHECK(settled(*e).left == 0.5f * level_gain(-30.0f));
+    }
+}
+
+TEST_CASE("modulation: a FROM / TO range adds FROM + v x (TO - FROM); inverted; 0 / 0 removes", "[modulation][engine]")
+{
+    using pun::engine::mod_contribution;
+    using pun::engine::mod_range_of;
+    using pun::engine::ModRange;
+    // The formula (ADR 0188), and the old forms it takes over exactly.
+    CHECK(mod_contribution(-0.2f, 0.6f, 0.0f) == -0.2f);
+    CHECK(mod_contribution(-0.2f, 0.6f, 1.0f) == 0.6f);
+    CHECK(mod_contribution(-0.2f, 0.6f, 0.25f) == Approx(0.0f).margin(1e-7));
+    CHECK(mod_contribution(0.5f, 0.1f, 0.0f) == 0.5f); // inverted: v = 0 at FROM, the top
+    CHECK(mod_contribution(0.5f, 0.1f, 1.0f) == Approx(0.1f));
+    CHECK(mod_contribution(0.5f, 0.1f, 0.5f) == Approx(0.3f));
+    CHECK(mod_range_of(0.4f, ModPolarity::bi) == ModRange{-0.4f, 0.4f});
+    CHECK(mod_range_of(0.4f, ModPolarity::uni) == ModRange{0.0f, 0.4f});
+    CHECK(mod_range_of(-0.6f, ModPolarity::uni) == ModRange{0.0f, -0.6f}); // a TO below 0
+    CHECK(mod_range_of(-0.3f, ModPolarity::bi) == ModRange{0.3f, -0.3f});
+    for (const float v : {0.0f, 0.1f, 0.25f, 0.37f, 0.5f, 0.9f, 1.0f}) {
+        for (const float d : {0.2f, -0.5f, 0.05f, 1.0f}) {
+            const ModRange bi = mod_range_of(d, ModPolarity::bi);
+            const ModRange uni = mod_range_of(d, ModPolarity::uni);
+            CHECK(mod_contribution(bi.from, bi.to, v) == d * (2.0f * v - 1.0f)); // as BI summed
+            CHECK(mod_contribution(uni.from, uni.to, v) == d * v);              // as UNI summed
+        }
+    }
+
+    const auto ranged = [](std::uint8_t m, float from, float to) {
+        ModAssignment a;
+        a.modulator = m;
+        a.target = channel_address(0, ChannelParam::level);
+        a.from = from;
+        a.to = to;
+        return a;
+    };
+    SECTION("a lopsided range follows the macro from FROM to TO")
+    {
+        auto e = dc_engine([](Engine& x) { REQUIRE(x.set_track_level(0, -30.0f)); });
+        REQUIRE(e->set_modulator(0, macro(0.0f)) == ModResult::ok);
+        REQUIRE(e->assign_modulation(ranged(0, -0.1f, 0.3f)) == ModResult::ok);
+        CHECK(settled(*e).left == Approx(0.5f * level_at(-30.0f, -0.1f)).epsilon(1e-5));
+        REQUIRE(e->set_modulator_setting(0, static_cast<std::size_t>(MacroSetting::value), 0.75f) == ModResult::ok);
+        CHECK(settled(*e).left == Approx(0.5f * level_at(-30.0f, 0.2f)).epsilon(1e-5));
+        REQUIRE(e->set_modulator_setting(0, static_cast<std::size_t>(MacroSetting::value), 1.0f) == ModResult::ok);
+        CHECK(settled(*e).left == Approx(0.5f * level_at(-30.0f, 0.3f)).epsilon(1e-5));
+    }
+    SECTION("TO below FROM inverts")
+    {
+        auto e = dc_engine([](Engine& x) { REQUIRE(x.set_track_level(0, -30.0f)); });
+        REQUIRE(e->set_modulator(0, macro(0.0f)) == ModResult::ok);
+        REQUIRE(e->assign_modulation(ranged(0, 0.3f, -0.1f)) == ModResult::ok);
+        CHECK(settled(*e).left == Approx(0.5f * level_at(-30.0f, 0.3f)).epsilon(1e-5));
+        REQUIRE(e->set_modulator_setting(0, static_cast<std::size_t>(MacroSetting::value), 1.0f) == ModResult::ok);
+        CHECK(settled(*e).left == Approx(0.5f * level_at(-30.0f, -0.1f)).epsilon(1e-5));
+        REQUIRE(e->modulation().assignments()[0].from == 0.3f);
+        CHECK(e->modulation().assignments()[0].to == -0.1f);
+    }
+    SECTION("ranges clamp to -1..1; the sum clamps as before")
+    {
+        auto e = dc_engine([](Engine& x) { REQUIRE(x.set_track_level(0, -30.0f)); });
+        REQUIRE(e->set_modulator(0, macro(1.0f)) == ModResult::ok);
+        REQUIRE(e->assign_modulation(ranged(0, -4.0f, 2.0f)) == ModResult::ok);
+        CHECK(e->modulation().assignments()[0].from == -1.0f);
+        CHECK(e->modulation().assignments()[0].to == 1.0f);
+        CHECK(settled(*e).left == 0.5f * level_gain(6.0f));
+        CHECK(e->assign_modulation(ranged(0, std::numeric_limits<float>::quiet_NaN(), 0.2f)) == ModResult::invalid);
+    }
+    SECTION("FROM = TO = 0 removes the assignment; nothing there: nothing to do")
+    {
+        auto e = dc_engine([](Engine& x) { REQUIRE(x.set_track_level(0, -30.0f)); });
+        REQUIRE(e->set_modulator(0, macro(1.0f)) == ModResult::ok);
+        REQUIRE(e->set_modulator(1, macro(1.0f)) == ModResult::ok);
+        REQUIRE(e->assign_modulation(ranged(0, 0.0f, 0.2f)) == ModResult::ok);
+        REQUIRE(e->assign_modulation(ranged(1, 0.0f, 0.1f)) == ModResult::ok);
+        CHECK(settled(*e).left == Approx(0.5f * level_at(-30.0f, 0.3f)).epsilon(1e-5));
+        CHECK(e->assign_modulation(ranged(0, 0.0f, 0.0f)) == ModResult::ok);
+        REQUIRE(e->modulation().assignment_count() == 1);
+        CHECK(e->modulation().assignments()[0].modulator == 1);
+        CHECK(settled(*e).left == Approx(0.5f * level_at(-30.0f, 0.1f)).epsilon(1e-5));
+        CHECK(e->assign_modulation(ranged(0, 0.0f, 0.0f)) == ModResult::ok); // not there
+        CHECK(e->modulation().assignment_count() == 1);
+        CHECK(e->assign_modulation(ranged(1, -0.0f, 0.0f)) == ModResult::ok);
+        CHECK(e->modulation().assignment_count() == 0);
         CHECK(settled(*e).left == 0.5f * level_gain(-30.0f));
     }
 }
@@ -568,6 +655,50 @@ TEST_CASE("modulation: changing the bank while rendering does not allocate or lo
                     outputs[c] = buffers[c].data();
                 }
                 engine.render(nullptr, 0, outputs, round % 4 == 0 ? 2u : 4u, round % 3 == 0 ? 512u : 77u);
+                Event e{};
+                while (engine.pop_event(e)) {
+                }
+            }
+        }
+        CHECK(log.total() == 0);
+    }
+}
+
+TEST_CASE("modulation: FROM / TO ranges (lopsided, inverted, 0 / 0) while rendering do not allocate or lock",
+          "[modulation][engine][realtime][rt-guard]")
+{
+    if constexpr (pun::engine::audio_thread_guard_enabled) {
+        pun::test::ViolationLog log;
+        EngineConfig config = manual_config();
+        config.violation_handler = &pun::test::ViolationLog::record;
+        config.violation_context = &log;
+        Engine engine(config);
+        engine.prepare(rate, 512);
+        engine.publish(0, dc_instrument(0.5f));
+        REQUIRE(engine.push_command(Command::make_note_on(60, 1.0f)));
+        REQUIRE(engine.set_modulator(0, macro(0.3f, 5.0f)) == ModResult::ok);
+        REQUIRE(engine.set_modulator(1, macro(0.8f, 5.0f)) == ModResult::ok);
+        for (int round = 0; round < 48; ++round) {
+            const auto m = static_cast<std::uint8_t>(round % 2);
+            ModAssignment a;
+            a.modulator = m;
+            a.target = channel_address(0, static_cast<ChannelParam>(round % 4));
+            switch (round % 4) {
+            case 0: a.from = -0.1f; a.to = 0.4f; break; // lopsided
+            case 1: a.from = 0.5f; a.to = -0.3f; break; // inverted
+            case 2: a.from = -0.2f; a.to = 0.2f; break; // symmetric
+            default: a.from = 0.0f; a.to = 0.0f; break; // removes
+            }
+            REQUIRE(engine.assign_modulation(a) == ModResult::ok);
+            for (int b = 0; b < 3; ++b) {
+                float* outputs[2]{};
+                std::vector<float> buffers[2];
+                for (std::uint32_t c = 0; c < 2; ++c) {
+                    buffers[c].assign(512, 0.0f);
+                    outputs[c] = buffers[c].data();
+                }
+                engine.render(nullptr, 0, outputs, 2u, round % 3 == 0 ? 512u : 77u);
+                (void)engine.mod_readout(); // the readouts' lo / hi from the ranges
                 Event e{};
                 while (engine.pop_event(e)) {
                 }

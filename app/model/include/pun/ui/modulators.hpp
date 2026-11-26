@@ -46,6 +46,31 @@
 namespace pun::ui {
 
 // ---------------------------------------------------------------------------
+// #163: the UI still edits an assignment as a depth and a polarity; the
+// engine holds FROM / TO (ADR 0188). These map one to the other until the
+// target list's range slider and assign mode's range drag replace them:
+// the depth is TO, BI when the range is symmetric (FROM = -TO), else UNI. A
+// lopsided range reads as UNI TO (lossy until #163).
+[[nodiscard]] inline float mod_depth_of(const engine::ModAssignment& a) noexcept { return a.to; } // #163
+[[nodiscard]] inline engine::ModPolarity mod_polarity_of(const engine::ModAssignment& a) noexcept // #163
+{
+    return a.from == -a.to && a.to != 0.0f ? engine::ModPolarity::bi : engine::ModPolarity::uni;
+}
+inline void set_mod_depth(engine::ModAssignment& a, float depth, engine::ModPolarity polarity) noexcept // #163
+{
+    const engine::ModRange r = engine::mod_range_of(depth, polarity);
+    a.from = r.from;
+    a.to = r.to;
+}
+// ADR 0064's polarity of a type (LFO and RANDOM BI, the rest UNI), what a tap
+// assigns until #163 moves assign mode to engine::default_mod_range.
+[[nodiscard]] constexpr engine::ModPolarity default_polarity(engine::ModType type) noexcept // #163
+{
+    return type == engine::ModType::lfo || type == engine::ModType::random ? engine::ModPolarity::bi
+                                                                           : engine::ModPolarity::uni;
+}
+
+// ---------------------------------------------------------------------------
 // What a tile says
 
 // "LFO", "ENV", "NOTE", "RANDOM", "STEP", "MACRO"; "" for none.

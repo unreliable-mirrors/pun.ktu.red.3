@@ -602,25 +602,28 @@ Result run_row(const Row& row, const Plan& plan, const Samples& samples, Engine&
             for (std::uint32_t t = 0; t < row.tracks; ++t) {
                 ModAssignment a;
                 a.modulator = m;
-                a.polarity = ModPolarity::bi;
                 switch ((m + t) % 3) {
                 case 0:
                     a.target = sound_address(t, SoundParam::cutoff);
-                    a.depth = 0.2f;
+                    a.from = -0.2f; // BI (ADR 0188)
+                    a.to = 0.2f;
                     break;
                 case 1:
                     a.target = channel_address(t, ChannelParam::level);
-                    a.depth = 0.1f;
+                    a.from = -0.1f; // BI (ADR 0188)
+                    a.to = 0.1f;
                     break;
                 default:
                     a.target = track_fx_address(t, (m + t) % 4,
                                                 m % 2 == 0 ? PassThroughEffect::gain : std::size_t{track_fx_mix_param});
-                    a.depth = 0.1f;
+                    a.from = -0.1f; // BI (ADR 0188)
+                    a.to = 0.1f;
                     break;
                 }
                 if (m == modulator_count - 1 && t == row.tracks - 1) {
                     a.target = return_address(1, static_cast<std::size_t>(ReverbParam::size));
-                    a.depth = 0.2f;
+                    a.from = -0.2f; // BI (ADR 0188)
+                    a.to = 0.2f;
                 }
                 push([&] { return engine.assign_modulation(a); });
             }

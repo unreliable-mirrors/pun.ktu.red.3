@@ -1046,13 +1046,13 @@ std::uint32_t ViewModel::poll_bank()
         const auto& b = modulators_.settings[m];
         same = a.type == b.type && a.on == b.on && a.values == b.values;
     }
-    // The assignments themselves (issue #124: depth, polarity, SEL).
+    // The assignments themselves (issue #124: the range, SEL).
     const auto list = bank.assignments();
     same = same && list.size() == modulators_.list.size();
     for (std::size_t i = 0; same && i < list.size(); ++i) {
         const auto& a = list[i];
         const auto& b = modulators_.list[i];
-        same = a.modulator == b.modulator && a.target == b.target && a.depth == b.depth && a.polarity == b.polarity &&
+        same = a.modulator == b.modulator && a.target == b.target && a.from == b.from && a.to == b.to &&
                a.follow_selected == b.follow_selected;
     }
     if (same) {

@@ -28,7 +28,6 @@ using pun::engine::MacroSetting;
 using pun::engine::MidiFxType;
 using pun::engine::ModAddress;
 using pun::engine::ModAssignment;
-using pun::engine::ModPolarity;
 using pun::engine::ModResult;
 using pun::engine::ModType;
 using pun::engine::ModulatorSettings;
@@ -156,7 +155,7 @@ TEST_CASE("a set holds every modulator setting and assignment, and restores them
         REQUIRE(busy.assign_modulation(assignments[i]) == ModResult::ok);
     }
     ModAssignment other = assignments[5];
-    other.depth = 0.9f; // the set's sixth, at another depth, fourth
+    other.to = 0.9f; // the set's sixth, at another range, fourth
     REQUIRE(busy.assign_modulation(other) == ModResult::ok);
     REQUIRE(busy.assign_modulation(assignments[1]) == ModResult::ok); // already there
     ModAssignment extra;
@@ -221,25 +220,28 @@ TEST_CASE("restoring a set clamps its modulators", "[sets][modulation]")
         ModAssignment x;
         x.modulator = static_cast<std::uint8_t>(m);
         x.target = target;
-        x.depth = depth;
+        x.from = 0.0f;
+        x.to = depth;
         return x;
     };
     const ModAddress level = channel_address(0, ChannelParam::level);
-    ModAssignment bad_polarity = a(1, level, 0.5f);
-    bad_polarity.polarity = static_cast<ModPolarity>(7);
+    ModAssignment no_range = a(1, channel_address(2, ChannelParam::pan), 0.0f); // 0 / 0: dropped (ADR 0188)
+    ModAssignment nan_from = a(1, channel_address(2, ChannelParam::level), 0.5f);
+    nan_from.from = nan;
     ModAssignment master = a(1, pun::engine::master_address(pun::engine::master_level_slot, 0), 0.2f);
     master.target.track = 9; // a global target's track: 0
     auto& list = s.modulators.assignments;
     list = {
-        a(1, level, 3.0f),                                                    // depth 1
+        a(1, level, 3.0f),                                                    // TO 1
         a(16, level, 0.5f),                                                   // no modulator
         a(1, level, -0.5f),                                                   // twice: the first kept
-        bad_polarity,                                                         //
+        no_range,                                                             //
+        nan_from,                                                             // NaN FROM
         a(1, channel_address(0, static_cast<ChannelParam>(9)), 0.5f),         // not a parameter
         a(1, pun::engine::return_address(0, 0), 0.5f),                        // DELAY time mode: a choice
         a(1, pun::engine::modulator_setting_address(1, 0), 0.5f),             // its own setting
-        a(2, pun::engine::modulator_setting_address(1, 0), nan),              // NaN depth
-        a(2, pun::engine::modulator_setting_address(1, 0), -2.0f),            // depth -1
+        a(2, pun::engine::modulator_setting_address(1, 0), nan),              // NaN TO
+        a(2, pun::engine::modulator_setting_address(1, 0), -2.0f),            // TO -1
         master,                                                               //
     };
     ModAssignment sel = a(1, level, 0.25f);
@@ -261,9 +263,9 @@ TEST_CASE("restoring a set clamps its modulators", "[sets][modulation]")
     CHECK(slots[2].values[static_cast<std::size_t>(LfoSetting::note_track)] == 255.0f);
     CHECK(slots[3] == ModulatorSettings{});
     REQUIRE(list.size() == pun::engine::mod_assignment_capacity);
-    CHECK(list[0].depth == 1.0f);
+    CHECK(list[0].to == 1.0f);
     CHECK(list[1].modulator == 2);
-    CHECK(list[1].depth == -1.0f);
+    CHECK(list[1].to == -1.0f);
     CHECK(list[2].target.track == 0);
     CHECK(list[2].target.domain == pun::engine::ModDomain::master);
     CHECK(list[3].follow_selected);
@@ -347,7 +349,7 @@ TEST_CASE("edits to the modulators bump the set revision; running and the same v
     REQUIRE(engine.set_modulator(0, macro) == ModResult::ok); // OFF
     CHECK(bumped());
 
-    // Assignments: added, a depth or polarity changed, removed, cleared.
+    // Assignments: added, FROM or TO changed, removed, cleared.
     ModAssignment a;
     a.modulator = 0;
     a.target = channel_address(0, ChannelParam::level);
@@ -355,10 +357,10 @@ TEST_CASE("edits to the modulators bump the set revision; running and the same v
     CHECK(bumped());
     REQUIRE(engine.assign_modulation(a) == ModResult::ok);
     CHECK_FALSE(bumped());
-    a.depth = -0.4f;
+    a.to = -0.4f;
     REQUIRE(engine.assign_modulation(a) == ModResult::ok);
     CHECK(bumped());
-    a.polarity = ModPolarity::bi;
+    a.from = 0.4f;
     REQUIRE(engine.assign_modulation(a) == ModResult::ok);
     CHECK(bumped());
     ModAssignment own = a;

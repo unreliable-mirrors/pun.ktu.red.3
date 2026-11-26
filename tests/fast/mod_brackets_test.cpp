@@ -304,8 +304,8 @@ TEST_CASE("mod brackets: TRACK FX tiles and channel knobs map the readout's base
         e::ModAssignment a;
         a.modulator = 0;
         a.target = c.target;
-        a.depth = 0.1f;
-        a.polarity = e::ModPolarity::uni;
+        a.from = 0.0f;
+        a.to = 0.1f;
         REQUIRE(model.assign_modulation(a));
     }
     render();

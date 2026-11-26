@@ -292,8 +292,7 @@ void clamp_set_modulators(SetModulators& mods) noexcept
     std::size_t kept = 0;
     for (std::size_t i = 0; i < list.size() && kept < mod_assignment_capacity; ++i) {
         ModAssignment a = list[i];
-        if (a.modulator >= modulator_count || std::isnan(a.depth) ||
-            (a.polarity != ModPolarity::bi && a.polarity != ModPolarity::uni)) {
+        if (a.modulator >= modulator_count || std::isnan(a.from) || std::isnan(a.to)) {
             continue;
         }
         if (!mod_domain_layout(a.target.domain).per_track) {
@@ -303,7 +302,11 @@ void clamp_set_modulators(SetModulators& mods) noexcept
             (a.target.domain == ModDomain::modulator && a.target.slot == a.modulator)) {
             continue;
         }
-        a.depth = std::clamp(a.depth, -1.0f, 1.0f);
+        a.from = std::clamp(a.from, -1.0f, 1.0f);
+        a.to = std::clamp(a.to, -1.0f, 1.0f);
+        if (a.from == 0.0f && a.to == 0.0f) {
+            continue; // ADR 0188: no range, no assignment
+        }
         const bool twice = std::any_of(list.begin(), list.begin() + static_cast<std::ptrdiff_t>(kept), [&](const ModAssignment& b) {
             return b.modulator == a.modulator && b.target == a.target && b.follow_selected == a.follow_selected;
         });

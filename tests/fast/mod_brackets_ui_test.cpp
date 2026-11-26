@@ -62,8 +62,8 @@ bool assign(u::ViewModel& model, std::size_t m, const e::ModAddress& t, float de
     e::ModAssignment a;
     a.modulator = static_cast<std::uint8_t>(m);
     a.target = t;
-    a.depth = depth;
-    a.polarity = e::ModPolarity::bi;
+    a.from = -depth;
+    a.to = depth;
     a.follow_selected = sel;
     return model.assign_modulation(a);
 }

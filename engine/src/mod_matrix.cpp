@@ -395,15 +395,25 @@ ModResult ModBank::apply(const ModRequest& request, const ModParamIndex& index) 
     case ModOp::assign: {
         ModAssignment a = request.assignment;
         a.modulator = static_cast<std::uint8_t>(m);
-        if (!index.valid(a.target) || a.depth != a.depth ||
-            (a.polarity != ModPolarity::bi && a.polarity != ModPolarity::uni)) {
+        if (!index.valid(a.target) || a.from != a.from || a.to != a.to) {
             return ModResult::invalid;
         }
         if (a.target.domain == ModDomain::modulator && a.target.slot == m) {
             return ModResult::invalid; // not its own settings (ADR 0064)
         }
-        a.depth = std::clamp(a.depth, -1.0f, 1.0f);
+        a.from = std::clamp(a.from, -1.0f, 1.0f);
+        a.to = std::clamp(a.to, -1.0f, 1.0f);
         const std::size_t at = find(m, a.target, a.follow_selected);
+        if (a.from == 0.0f && a.to == 0.0f) { // ADR 0188: 0 / 0 removes it (none: nothing to do)
+            if (at < count_) {
+                std::copy(assignments_.begin() + static_cast<std::ptrdiff_t>(at + 1),
+                          assignments_.begin() + static_cast<std::ptrdiff_t>(count_),
+                          assignments_.begin() + static_cast<std::ptrdiff_t>(at));
+                --count_;
+                ++changes_;
+            }
+            return ModResult::ok;
+        }
         if (at < count_) {
             changes_ += assignments_[at] == a ? 0u : 1u;
             assignments_[at] = a; // a change keeps its place in the table
@@ -1296,8 +1306,7 @@ void ModMatrix::evaluate(std::uint32_t k) noexcept
         if (slot < 0 || !st.sounding) {
             continue;
         }
-        const float source = a.polarity == ModPolarity::bi ? 2.0f * st.out - 1.0f : st.out;
-        sums[static_cast<std::size_t>(slot) * stride_ + k] += a.depth * source;
+        sums[static_cast<std::size_t>(slot) * stride_ + k] += mod_contribution(a.from, a.to, st.out);
     }
     if (set_slot_count_ > 0 || set_mask_ != 0) {
         collect_setting_sums(k);

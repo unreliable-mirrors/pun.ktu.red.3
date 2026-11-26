@@ -57,8 +57,8 @@ ModRequest assign(std::uint8_t m, const ModAddress& target, float depth, bool se
     r.modulator = m;
     r.assignment.modulator = m;
     r.assignment.target = target;
-    r.assignment.depth = depth;
-    r.assignment.polarity = ModPolarity::uni;
+    r.assignment.from = 0.0f;
+    r.assignment.to = depth;
     r.assignment.follow_selected = sel;
     return r;
 }
@@ -213,8 +213,8 @@ ModAssignment channel(std::uint8_t m, std::size_t track, ChannelParam p, float d
     ModAssignment a;
     a.modulator = m;
     a.target = channel_address(track, p);
-    a.depth = depth;
-    a.polarity = ModPolarity::uni;
+    a.from = 0.0f;
+    a.to = depth;
     a.follow_selected = sel;
     return a;
 }
@@ -539,7 +539,8 @@ TEST_CASE("sel: SEL targets and SEL notes followed while rendering do not alloca
         ModAssignment cutoff;
         cutoff.modulator = 2;
         cutoff.target = sound_address(0, SoundParam::cutoff);
-        cutoff.depth = -0.4f;
+        cutoff.from = 0.0f;
+        cutoff.to = -0.4f;
         cutoff.follow_selected = true;
         REQUIRE(engine.assign_modulation(cutoff) == ModResult::ok);
         for (int round = 0; round < 40; ++round) {

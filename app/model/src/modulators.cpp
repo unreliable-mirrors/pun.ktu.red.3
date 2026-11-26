@@ -1518,8 +1518,7 @@ std::optional<ModulatorsDemo> parse_modulators_demo(std::string_view name)
                 engine::ModAssignment a;
                 a.modulator = static_cast<std::uint8_t>(m);
                 a.target = engine::channel_address(k, static_cast<ChannelParam>((m + k) % 4));
-                a.depth = 0.25f;
-                a.polarity = engine::default_polarity(d.bank[m].type);
+                set_mod_depth(a, 0.25f, default_polarity(d.bank[m].type)); // #163
                 d.assignments.push_back(a);
             }
         }
@@ -1532,14 +1531,13 @@ std::optional<ModulatorsDemo> parse_modulators_demo(std::string_view name)
         d.targets = true; // also opens the TARGETS toggle (1280 x 220)
         const std::size_t m = name == "targets-step" ? 8 : 0;
         d.target_first = name == "targets-end" ? 99 : 0; // clamped to the last rows
-        const auto pol = engine::default_polarity(d.bank[m].type);
+        const auto pol = default_polarity(d.bank[m].type); // #163
         const auto add = [&](const engine::ModAddress& t, float depth, bool sel = false,
                              std::optional<engine::ModPolarity> p = std::nullopt) {
             engine::ModAssignment a;
             a.modulator = static_cast<std::uint8_t>(m);
             a.target = t;
-            a.depth = depth;
-            a.polarity = p.value_or(pol);
+            set_mod_depth(a, depth, p.value_or(pol)); // #163
             a.follow_selected = sel;
             d.assignments.push_back(a);
         };
@@ -1566,8 +1564,7 @@ std::optional<ModulatorsDemo> parse_modulators_demo(std::string_view name)
             engine::ModAssignment a;
             a.modulator = static_cast<std::uint8_t>(m);
             a.target = t;
-            a.depth = depth;
-            a.polarity = engine::default_polarity(d.bank[m].type);
+            set_mod_depth(a, depth, default_polarity(d.bank[m].type)); // #163
             d.assignments.push_back(a);
         };
         using engine::ChannelParam;
@@ -1649,8 +1646,7 @@ std::optional<ModulatorsDemo> parse_modulators_demo(std::string_view name)
             engine::ModAssignment a;
             a.modulator = static_cast<std::uint8_t>(m);
             a.target = t;
-            a.depth = depth;
-            a.polarity = engine::default_polarity(d.bank[m].type);
+            set_mod_depth(a, depth, default_polarity(d.bank[m].type)); // #163
             d.assignments.push_back(a);
         };
         if (name == "assign") {

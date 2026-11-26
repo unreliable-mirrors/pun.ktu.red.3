@@ -97,8 +97,8 @@ struct Rig {
             a.op = ModOp::assign;
             a.modulator = m;
             a.assignment.target = channel_address(0, m == 0 ? ChannelParam::level : ChannelParam::pan);
-            a.assignment.depth = 1.0f;
-            a.assignment.polarity = ModPolarity::uni;
+            a.assignment.from = 0.0f;
+            a.assignment.to = 1.0f;
             REQUIRE(bank.apply(a, index) == ModResult::ok);
         }
         matrix.prepare(rate, 512, bank);
@@ -173,7 +173,7 @@ TEST_CASE("random: settings default and clamp; the values", "[modulation][random
     CHECK(v(RandomSetting::seed) == 0.0f);
     CHECK(v(RandomSetting::smoothing_ms) == 0.0f);
     CHECK(v(RandomSetting::note_track) == 0.0f);
-    CHECK(default_polarity(ModType::random) == ModPolarity::bi);
+    CHECK(pun::engine::default_mod_range(ModType::random) == pun::engine::ModRange{-0.25f, 0.25f}); // ADR 0188
 
     const auto clamp = [](RandomSetting s, float x) {
         REQUIRE(clamp_modulator_setting(ModType::random, static_cast<std::size_t>(s), x));
@@ -409,8 +409,8 @@ TEST_CASE("random: through the engine, GRID and NOTE move a track's Level", "[mo
         ModAssignment a;
         a.modulator = 0;
         a.target = channel_address(0, ChannelParam::level);
-        a.depth = 0.5f;
-        a.polarity = ModPolarity::bi;
+        a.from = -0.5f;
+        a.to = 0.5f;
         REQUIRE(engine.assign_modulation(a) == ModResult::ok);
         std::set<std::int64_t> beats;
         for (int b = 0; b < 3000; ++b) {
@@ -437,8 +437,8 @@ TEST_CASE("random: through the engine, GRID and NOTE move a track's Level", "[mo
         ModAssignment a;
         a.modulator = 0;
         a.target = channel_address(0, ChannelParam::level);
-        a.depth = -1.0f; // pulls track 0 down by the value
-        a.polarity = ModPolarity::uni;
+        a.from = 0.0f;
+        a.to = -1.0f; // pulls track 0 down by the value
         REQUIRE(engine.assign_modulation(a) == ModResult::ok);
         REQUIRE(engine.push_command(Command::make_note_on(60, 1.0f, 0, 0))); // track 0 sounds; not heard
         std::vector<float> peaks;
@@ -492,8 +492,8 @@ TEST_CASE("random: running, triggered and changed does not allocate or lock",
             ModAssignment a;
             a.modulator = m;
             a.target = channel_address(0, static_cast<ChannelParam>(m % 4));
-            a.depth = 0.3f;
-            a.polarity = ModPolarity::bi;
+            a.from = -0.3f;
+            a.to = 0.3f;
             REQUIRE(engine.assign_modulation(a) == ModResult::ok);
         }
         float l[512];

@@ -105,8 +105,8 @@ struct Rig {
         a.op = ModOp::assign;
         a.modulator = 0;
         a.assignment.target = channel_address(0, ChannelParam::level);
-        a.assignment.depth = 1.0f;
-        a.assignment.polarity = ModPolarity::uni;
+        a.assignment.from = 0.0f;
+        a.assignment.to = 1.0f;
         REQUIRE(bank.apply(a, index) == ModResult::ok);
         matrix.prepare(rate, 512, bank);
         level = matrix.index().channel(0, ChannelParam::level);
@@ -197,7 +197,7 @@ TEST_CASE("env: settings default and clamp", "[modulation][env]")
     CHECK(v(EnvSetting::grid_division) == 0.0f);
     CHECK(v(EnvSetting::velocity) == 0.0f);
     CHECK(v(EnvSetting::note_track) == 0.0f);
-    CHECK(default_polarity(ModType::env) == ModPolarity::uni);
+    CHECK(pun::engine::default_mod_range(ModType::env) == pun::engine::ModRange{0.0f, 0.25f}); // ADR 0188
 
     const auto clamp = [](EnvSetting s, float x) {
         REQUIRE(clamp_modulator_setting(ModType::env, static_cast<std::size_t>(s), x));
@@ -440,8 +440,8 @@ TEST_CASE("env: through the engine, a track's notes shape another track's Level"
     ModAssignment a;
     a.modulator = 0;
     a.target = channel_address(0, ChannelParam::level);
-    a.depth = -1.0f; // the envelope pulls track 0 down
-    a.polarity = ModPolarity::uni;
+    a.from = 0.0f;
+    a.to = -1.0f; // the envelope pulls track 0 down
     REQUIRE(engine.assign_modulation(a) == ModResult::ok);
     // Track 0 sounds throughout; its own note does not trigger the ENV.
     REQUIRE(engine.push_command(Command::make_note_on(60, 1.0f, 0, 0)));
@@ -525,8 +525,8 @@ TEST_CASE("env: running, retriggered and changed does not allocate or lock",
             ModAssignment a;
             a.modulator = m;
             a.target = channel_address(0, static_cast<ChannelParam>(m % 4));
-            a.depth = 0.3f;
-            a.polarity = ModPolarity::uni;
+            a.from = 0.0f;
+            a.to = 0.3f;
             REQUIRE(engine.assign_modulation(a) == ModResult::ok);
         }
         float l[512];

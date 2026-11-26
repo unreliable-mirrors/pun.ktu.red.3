@@ -100,8 +100,8 @@ struct Rig {
         a.op = ModOp::assign;
         a.modulator = 0;
         a.assignment.target = channel_address(0, ChannelParam::level);
-        a.assignment.depth = 1.0f;
-        a.assignment.polarity = ModPolarity::uni;
+        a.assignment.from = 0.0f;
+        a.assignment.to = 1.0f;
         REQUIRE(bank.apply(a, index) == ModResult::ok);
         matrix.prepare(rate, 512, bank);
         level = matrix.index().channel(0, ChannelParam::level);
@@ -178,7 +178,7 @@ TEST_CASE("note: settings default and clamp; the window", "[modulation][note]")
     CHECK(v(NoteSetting::glide_ms) == 0.0f);
     CHECK(v(NoteSetting::release) == 0.0f); // HOLD
     CHECK(v(NoteSetting::note_track) == 0.0f);
-    CHECK(default_polarity(ModType::note) == ModPolarity::uni);
+    CHECK(pun::engine::default_mod_range(ModType::note) == pun::engine::ModRange{0.0f, 0.25f}); // ADR 0188
 
     const auto clamp = [](NoteSetting s, float x) {
         REQUIRE(clamp_modulator_setting(ModType::note, static_cast<std::size_t>(s), x));
@@ -385,8 +385,8 @@ TEST_CASE("note: through the engine, a track's velocity, pressure and bend move 
     ModAssignment a;
     a.modulator = 0;
     a.target = channel_address(0, ChannelParam::level);
-    a.depth = -1.0f; // pulls track 0 down
-    a.polarity = ModPolarity::uni;
+    a.from = 0.0f;
+    a.to = -1.0f; // pulls track 0 down
     REQUIRE(engine.assign_modulation(a) == ModResult::ok);
     REQUIRE(engine.push_command(Command::make_note_on(60, 1.0f, 0, 0))); // track 0 sounds; not heard
     float before = 0.0f;
@@ -455,8 +455,8 @@ TEST_CASE("note: running, fed and changed does not allocate or lock", "[modulati
             ModAssignment a;
             a.modulator = m;
             a.target = channel_address(0, static_cast<ChannelParam>(m % 4));
-            a.depth = 0.3f;
-            a.polarity = ModPolarity::uni;
+            a.from = 0.0f;
+            a.to = 0.3f;
             REQUIRE(engine.assign_modulation(a) == ModResult::ok);
         }
         float l[512];

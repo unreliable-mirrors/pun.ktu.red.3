@@ -1,9 +1,10 @@
 #pragma once
 
 // SETS (issue #139): a bank of modulators with every type, every setting
-// away from its default, and assignments to every target domain (with BI /
-// UNI, negative depths, SEL targets and a SEL note track), for the set
-// round-trip tests of the engine and the file. Test code only.
+// away from its default, and assignments to every target domain (BI and
+// UNI depths as ranges (ADR 0188), negative ones, SEL targets and a SEL
+// note track), for the set round-trip tests of the engine and the file.
+// Test code only.
 
 #include <pun/engine/engine.hpp>
 #include <pun/engine/mod_matrix.hpp>
@@ -93,8 +94,9 @@ namespace pun::test {
         ModAssignment x;
         x.modulator = static_cast<std::uint8_t>(m);
         x.target = target;
-        x.depth = depth;
-        x.polarity = polarity;
+        const ModRange r = mod_range_of(depth, polarity); // the bank before ADR 0188, as ranges
+        x.from = r.from;
+        x.to = r.to;
         x.follow_selected = sel;
         return x;
     };

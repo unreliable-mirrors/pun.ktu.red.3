@@ -1092,7 +1092,10 @@ TEST_CASE("every modulator setting and assignment round-trips through a .punset 
                          "modulator/1/p6", "sound/1/resonance"});
     const juce::var& first = mods["assignments"][0];
     CHECK(static_cast<int>(first["modulator"]) == 1);
-    CHECK(first["polarity"].toString() == "bi");
+    CHECK(static_cast<double>(first["from"]) == static_cast<double>(-0.2f)); // ranges: FROM / TO (ADR 0188)
+    CHECK(static_cast<double>(first["to"]) == static_cast<double>(0.2f));
+    CHECK_FALSE(first.hasProperty("depth"));
+    CHECK_FALSE(first.hasProperty("polarity"));
     CHECK_FALSE(static_cast<bool>(first["sel"]));
     CHECK(static_cast<bool>(mods["assignments"][2]["sel"]));
 
@@ -1171,15 +1174,140 @@ TEST_CASE("reading modulators drops a target name that doesn't resolve and keeps
     CHECK(m.slots[5] == pun::engine::ModulatorSettings{});
     REQUIRE(m.assignments.size() == 4);
     CHECK(m.assignments[0].target == pun::engine::channel_address(1, ChannelParam::pan));
-    CHECK(m.assignments[0].depth == -0.5f);
-    CHECK(m.assignments[0].polarity == pun::engine::ModPolarity::bi);
+    CHECK(m.assignments[0].from == 0.5f); // BI -0.5: FROM +0.5, TO -0.5
+    CHECK(m.assignments[0].to == -0.5f);
     CHECK(m.assignments[1].modulator == 3);
     CHECK(m.assignments[1].target == pun::engine::track_fx_address(0, 0, pun::engine::track_fx_mix_param));
     CHECK(m.assignments[1].follow_selected);
-    CHECK(m.assignments[1].polarity == pun::engine::ModPolarity::uni); // unknown: UNI
+    CHECK(m.assignments[1].from == 0.0f); // an unknown polarity: UNI, the default depth
+    CHECK(m.assignments[1].to == 0.25f);
     CHECK(m.assignments[2].target == pun::engine::modulator_setting_address(0, 0));
-    CHECK(m.assignments[2].depth == 1.0f);
+    CHECK(m.assignments[2].to == 1.0f);
     CHECK(m.assignments[3].target == pun::engine::master_address(pun::engine::master_level_slot, 0));
+}
+
+namespace {
+
+// The rich bank's assignments (support/set_modulators.hpp) as a set written
+// before ADR 0188 holds them: a depth and a polarity each.
+constexpr const char* depth_polarity_json = R"({ "format": 1,
+    "modulators": { "assignments": [
+      { "modulator": 1, "target": "channel/1/level", "depth": 0.2, "polarity": "bi" },
+      { "modulator": 8, "target": "channel/1/pan", "depth": -0.5, "polarity": "bi" },
+      { "modulator": 1, "target": "channel/6/level", "sel": true, "depth": 0.3, "polarity": "uni" },
+      { "modulator": 7, "target": "channel/4/send_b", "depth": 0.7, "polarity": "uni" },
+      { "modulator": 2, "target": "sound/1/cutoff", "depth": -0.6, "polarity": "uni" },
+      { "modulator": 2, "target": "sound/3/b_offset", "depth": 0.1, "polarity": "uni" },
+      { "modulator": 3, "target": "track_fx/1/2/p3", "depth": 0.3, "polarity": "uni" },
+      { "modulator": 8, "target": "track_fx/1/2/mix", "depth": 0.4, "polarity": "bi" },
+      { "modulator": 4, "target": "midi_fx/3/1/p5", "depth": 0.25, "polarity": "bi" },
+      { "modulator": 4, "target": "track_comp/2/threshold_db", "depth": -0.3, "polarity": "bi" },
+      { "modulator": 5, "target": "returns/a/feedback", "depth": 0.5, "polarity": "uni" },
+      { "modulator": 5, "target": "returns/b/size", "depth": 0.15, "polarity": "bi" },
+      { "modulator": 5, "target": "returns/a/level_db", "depth": -0.2, "polarity": "uni" },
+      { "modulator": 6, "target": "returns/b/level_db", "depth": 0.2, "polarity": "uni" },
+      { "modulator": 6, "target": "master/comp/knee_db", "depth": 0.4, "polarity": "uni" },
+      { "modulator": 6, "target": "master/limit/ceiling_db", "depth": -0.1, "polarity": "uni" },
+      { "modulator": 8, "target": "master/level_db", "depth": -0.05, "polarity": "bi" },
+      { "modulator": 6, "target": "modulator/1/p6", "depth": 0.2, "polarity": "uni" },
+      { "modulator": 8, "target": "sound/1/resonance", "sel": true, "depth": 1.0, "polarity": "uni" } ] } })";
+
+std::uint64_t fnv1a(const std::vector<float>& v)
+{
+    std::uint64_t h = 1469598103934665603ull;
+    for (const float x : v) {
+        std::uint32_t bits = 0;
+        std::memcpy(&bits, &x, sizeof bits);
+        for (int b = 0; b < 4; ++b) {
+            h ^= (bits >> (8 * b)) & 0xffu;
+            h *= 1099511628211ull;
+        }
+    }
+    return h;
+}
+
+} // namespace
+
+TEST_CASE("a set with depths and polarities (before ADR 0188) converts and plays bit-identically", "[sets][file]")
+{
+    using pun::engine::Command;
+    using pun::engine::Engine;
+    const auto read = SetFile::from_json(depth_polarity_json);
+    REQUIRE(read.state.has_value());
+    REQUIRE(read.state->modulators.assignments.size() == 19);
+    // BI d as -d..+d, UNI d as 0..d (a negative d: a TO below 0).
+    CHECK(read.state->modulators.assignments == pun::test::rich_assignments());
+    CHECK(read.state->modulators.assignments[1].from == 0.5f); // BI -0.5
+    CHECK(read.state->modulators.assignments[1].to == -0.5f);
+    CHECK(read.state->modulators.assignments[4].from == 0.0f); // UNI -0.6
+    CHECK(read.state->modulators.assignments[4].to == -0.6f);
+
+    Engine engine(manual_config());
+    engine.prepare(48000.0, 64);
+    auto snapshot = std::make_unique<pun::engine::ProjectSnapshot>();
+    snapshot->zone.sample = pun::test::sine_sample(220.0, 48000.0, 1.0, 0.4);
+    snapshot->zone.root_key = 57;
+    snapshot->zone.amp = pun::test::instant_envelope();
+    snapshot->zone.filter.type = pun::engine::FilterType::low_pass;
+    engine.publish(0, std::move(snapshot));
+    settle(engine);
+    REQUIRE(engine.select_track(3));
+    REQUIRE(engine.set_track_fx(0, 1, pun::engine::EffectType::tremolo));
+    SetState s = engine.capture_set();
+    const auto mods = pun::test::rich_modulators();
+    std::copy(mods.begin(), mods.end(), s.modulators.slots.begin());
+    s.modulators.assignments = read.state->modulators.assignments;
+    REQUIRE(engine.restore_set(s));
+    settle(engine);
+
+    REQUIRE(engine.push_command(Command::make_transport(pun::engine::TransportAction::start)));
+    std::vector<float> out, l(64), r(64);
+    float* outputs[] = {l.data(), r.data()};
+    for (int n = 0; n < 3; ++n) {
+        REQUIRE(engine.push_command(Command::make_note_on(static_cast<std::uint8_t>(57 + n), 0.7f, 0, 0)));
+        for (int i = 0; i < 600; ++i) {
+            engine.render(outputs, 2, 64);
+            out.insert(out.end(), l.begin(), l.end());
+            out.insert(out.end(), r.begin(), r.end());
+        }
+        REQUIRE(engine.push_command(Command::make_note_off(static_cast<std::uint8_t>(57 + n), 0, 0)));
+    }
+    // The same render, hashed at d22a009, before ADR 0188 (depth and
+    // polarity summed as depth x (2v - 1) / depth x v).
+    CHECK(fnv1a(out) == 0x30a62426d51a9545ull);
+}
+
+TEST_CASE("FROM / TO round-trip through set.json: lopsided, inverted, a TO below 0; 0 / 0 dropped", "[sets][file]")
+{
+    using pun::engine::ChannelParam;
+    SetState s;
+    s.modulators.slots[0] = pun::engine::default_modulator_settings(pun::engine::ModType::macro);
+    const auto a = [](ChannelParam p, float from, float to) {
+        pun::engine::ModAssignment x;
+        x.target = pun::engine::channel_address(0, p);
+        x.from = from;
+        x.to = to;
+        return x;
+    };
+    s.modulators.assignments = {a(ChannelParam::level, -0.1f, 0.3f), a(ChannelParam::pan, 0.7f, -0.2f),
+                                a(ChannelParam::send_a, 0.0f, -0.6f), a(ChannelParam::send_b, 0.0f, 0.0f)};
+    const auto read = SetFile::from_json(SetFile::to_json(s));
+    REQUIRE(read.state.has_value());
+    const auto& list = read.state->modulators.assignments;
+    REQUIRE(list.size() == 3); // 0 / 0 is no assignment
+    for (std::size_t i = 0; i < 3; ++i) {
+        CHECK(list[i] == s.modulators.assignments[i]);
+    }
+    // Only one of the two given: the other is 0; a range wins over a depth.
+    const auto mixed = SetFile::from_json(R"({ "format": 1, "modulators": { "assignments": [
+        { "modulator": 1, "target": "channel/1/level", "to": 0.4 },
+        { "modulator": 1, "target": "channel/1/pan", "from": -0.3, "depth": 0.9, "polarity": "bi" } ] } })");
+    REQUIRE(mixed.state.has_value());
+    REQUIRE(mixed.state->modulators.assignments.size() == 2);
+    CHECK(mixed.state->modulators.assignments[0].from == 0.0f);
+    CHECK(mixed.state->modulators.assignments[0].to == 0.4f);
+    CHECK(mixed.state->modulators.assignments[1].from == -0.3f);
+    CHECK(mixed.state->modulators.assignments[1].to == 0.0f);
 }
 
 // ---- the SONG CHAIN (issue #144) ---------------------------------------------------

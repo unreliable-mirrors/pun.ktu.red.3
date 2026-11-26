@@ -210,7 +210,7 @@ void AssignOverlay::tick()
     }
     for (auto& it : items) {
         if (const auto a = ui::find_assignment(model_, mode_.modulator(), it.address)) {
-            it.depth = a->depth;
+            it.depth = ui::mod_depth_of(*a); // #163
         }
         it.pressed = mode_.pressing() && ((down_action_ && *down_action_ == it.action) ||
                                          (mode_.holding() && hold_action_ == it.action));

@@ -190,7 +190,7 @@ TEST_CASE("mod targets: a row's reasons, stripe and value from its readout", "[u
     ModAssignment a;
     a.modulator = 0;
     a.target = e::sound_address(1, e::SoundParam::cutoff);
-    a.depth = 0.4f;
+    a.to = 0.4f;
     // Before a readout: no value, active where the target has a spec.
     auto r = mod_target_row(a, nullptr, 0, c);
     CHECK(r.name == "T02 CUTOFF");
@@ -273,9 +273,9 @@ TEST_CASE("mod targets: rows from the bank in bank order; depth, polarity, SEL a
         CHECK(rows[i].active == (i != 10 && i != 11));
         CHECK_FALSE(rows[i].known); // no readout yet
     }
-    CHECK(rows[0].assignment.polarity == ModPolarity::bi); // an LFO's default
-    CHECK(rows[6].assignment.polarity == ModPolarity::uni);
-    CHECK(rows[5].assignment.depth == Approx(-0.3f)); // inverted
+    CHECK(pun::ui::mod_polarity_of(rows[0].assignment) == ModPolarity::bi); // an LFO's default
+    CHECK(pun::ui::mod_polarity_of(rows[6].assignment) == ModPolarity::uni);
+    CHECK(pun::ui::mod_depth_of(rows[5].assignment) == Approx(-0.3f)); // inverted
     CHECK(rows[7].assignment.follow_selected);
     // Other modulators keep their own rows.
     CHECK(pun::ui::mod_target_rows(model, 8).size() == 4);
@@ -306,16 +306,16 @@ TEST_CASE("mod targets: rows from the bank in bank order; depth, polarity, SEL a
         return out.at(i);
     };
     REQUIRE(pun::ui::set_mod_target_depth(model, 0, 3, -0.6f));
-    CHECK(m1(3).depth == Approx(-0.6f));
-    CHECK(pun::ui::mod_target_rows(model, 0)[3].assignment.depth == Approx(-0.6f));
+    CHECK(pun::ui::mod_depth_of(m1(3)) == Approx(-0.6f));
+    CHECK(pun::ui::mod_depth_of(pun::ui::mod_target_rows(model, 0)[3].assignment) == Approx(-0.6f));
     CHECK(pun::ui::set_mod_target_depth(model, 0, 3, 7.0f)); // clamped
-    CHECK(m1(3).depth == 1.0f);
+    CHECK(pun::ui::mod_depth_of(m1(3)) == 1.0f);
     CHECK_FALSE(pun::ui::set_mod_target_depth(model, 0, 14, 0.5f)); // no such row
     // Polarity: BI <-> UNI.
     REQUIRE(pun::ui::toggle_mod_target_polarity(model, 0, 0));
-    CHECK(m1(0).polarity == ModPolarity::uni);
+    CHECK(pun::ui::mod_polarity_of(m1(0)) == ModPolarity::uni);
     REQUIRE(pun::ui::toggle_mod_target_polarity(model, 0, 0));
-    CHECK(m1(0).polarity == ModPolarity::bi);
+    CHECK(pun::ui::mod_polarity_of(m1(0)) == ModPolarity::bi);
     // SEL: the assignment with the flag replaces it, at the bank's end;
     // global domains refuse.
     const auto cutoff = pun::ui::mod_target_rows(model, 0)[3].assignment;
@@ -323,8 +323,8 @@ TEST_CASE("mod targets: rows from the bank in bank order; depth, polarity, SEL a
     rows = pun::ui::mod_target_rows(model, 0);
     REQUIRE(rows.size() == 14);
     CHECK(rows.back().name == "SEL CUTOFF");
-    CHECK(rows.back().assignment.depth == cutoff.depth);
-    CHECK(rows.back().assignment.polarity == cutoff.polarity);
+    CHECK(pun::ui::mod_depth_of(rows.back().assignment) == pun::ui::mod_depth_of(cutoff));
+    CHECK(pun::ui::mod_polarity_of(rows.back().assignment) == pun::ui::mod_polarity_of(cutoff));
     CHECK(rows[3].name == "T05 FX2 DRIVE");
     CHECK_FALSE(pun::ui::toggle_mod_target_sel(model, 0, 4)); // MASTER LEVEL
     REQUIRE(pun::ui::toggle_mod_target_sel(model, 0, 13));     // back off
@@ -344,10 +344,10 @@ TEST_CASE("mod targets: rows from the bank in bank order; depth, polarity, SEL a
     a.kind = pun::ui::ModAction::Kind::target;
     a.row = 1;
     REQUIRE(pun::ui::perform_mod_target_value(model, ui, a, 0.0f));
-    CHECK(pun::ui::mod_target_rows(model, 0)[1].assignment.depth == -1.0f);
+    CHECK(pun::ui::mod_depth_of(pun::ui::mod_target_rows(model, 0)[1].assignment) == -1.0f);
     CHECK(pun::ui::mod_target_normal(model, ui, a) == Approx(0.0f));
     REQUIRE(pun::ui::perform_mod_target_value(model, ui, a, 0.75f));
-    CHECK(pun::ui::mod_target_rows(model, 0)[1].assignment.depth == Approx(0.5f));
+    CHECK(pun::ui::mod_depth_of(pun::ui::mod_target_rows(model, 0)[1].assignment) == Approx(0.5f));
     a.row = 40;
     CHECK_FALSE(pun::ui::perform_mod_target_value(model, ui, a, 0.5f));
     CHECK_FALSE(pun::ui::mod_target_normal(model, ui, a));
@@ -362,8 +362,8 @@ TEST_CASE("mod targets: the demo readouts follow the outputs", "[ui][modulators]
     ModAssignment a;
     a.modulator = 2;
     a.target = e::channel_address(0, e::ChannelParam::level);
-    a.depth = 0.5f;
-    a.polarity = ModPolarity::uni;
+    a.from = 0.0f;
+    a.to = 0.5f;
     v.list.push_back(a);
     a.target = e::track_fx_address(0, 0, 0); // an empty slot
     v.list.push_back(a);

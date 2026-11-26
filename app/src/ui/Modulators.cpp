@@ -368,7 +368,7 @@ juce::String TargetList::row_look(std::size_t i) const
     const auto& r = s.row;
     juce::String k;
     k << static_cast<int>(first_ + i) << "|" << str(r.name) << "|" << str(r.value) << "|" << str(r.reason) << "|"
-      << juce::roundToInt(r.assignment.depth * 100.0f) << (r.assignment.polarity == engine::ModPolarity::bi ? "B" : "U")
+      << juce::roundToInt(r.assignment.from * 1000.0f) << "," << juce::roundToInt(r.assignment.to * 1000.0f) // #163
       << (r.assignment.follow_selected ? "S" : "-") << (s.sel ? "s" : "-") << (on_ ? "1" : "0")
       << (armed_ && *armed_ == first_ + i ? "A" : "-") << static_cast<int>(s.stripe.getARGB());
     return k;
@@ -438,7 +438,7 @@ void TargetList::pointer_down(const juce::MouseEvent& e)
     down_row_ = first_ + *i;
     down_zone_ = ui::mod_target_row_zone(r, armed, p.x, p.y);
     if (down_zone_ == ui::ModRowZone::slider) {
-        knob_.begin(ui::mod_depth_normal(rows_[*i].row.assignment.depth), static_cast<float>(p.x));
+        knob_.begin(ui::mod_depth_normal(ui::mod_depth_of(rows_[*i].row.assignment)) /* #163 */, static_cast<float>(p.x));
         if (on_depth_touch) {
             on_depth_touch(*down_row_); // the free knob's target
         }
@@ -569,7 +569,7 @@ void TargetList::paint_row(juce::Graphics& g, std::size_t i) const
     g.setColour(faint);
     g.drawRect(track, 1);
     const int mid = track.getX() + track.getWidth() / 2;
-    const float depth = std::clamp(r.assignment.depth, -1.0f, 1.0f);
+    const float depth = std::clamp(ui::mod_depth_of(r.assignment), -1.0f, 1.0f); // #163
     const int reach = juce::roundToInt(depth * static_cast<float>(track.getWidth() / 2 - 1));
     g.setColour(lav);
     if (reach > 0) {
@@ -630,7 +630,7 @@ void TargetList::paint_row(juce::Graphics& g, std::size_t i) const
                      juce::Justification::centredRight, false, lav);
     g.setFont(theme::font(12.0f));
     if (!(armed && L.cross == L.polarity)) {
-        text_cache::draw(g, r.assignment.polarity == engine::ModPolarity::bi ? "BI" : "UNI", pol,
+        text_cache::draw(g, ui::mod_polarity_of(r.assignment) == engine::ModPolarity::bi ? "BI" : "UNI", pol, // #163
                          juce::Justification::centred, false, lav);
     }
     if (!sel.isEmpty() && !(armed && L.cross == L.sel)) {
@@ -1793,7 +1793,7 @@ void ModulatorsComponent::paint_scope(juce::Graphics& g, const ModPart& part) co
     g.setColour(faint);
     g.fillRect(box.getX(), box.getBottom() - 1, box.getWidth(), 1); // 0
     g.fillRect(box.getX(), box.getY(), box.getWidth(), 1);          // 1
-    if (engine::default_polarity(s.type) == engine::ModPolarity::bi) {
+    if (ui::default_polarity(s.type) == engine::ModPolarity::bi) { // #163
         for (int x = box.getX(); x < box.getRight(); x += 8) {
             g.fillRect(x, box.getCentreY(), 4, 1); // BI swings around the middle
         }

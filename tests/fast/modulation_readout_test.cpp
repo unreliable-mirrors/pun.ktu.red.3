@@ -105,8 +105,9 @@ ModAssignment assign(std::uint8_t m, ModAddress target, float depth, ModPolarity
     ModAssignment a;
     a.modulator = m;
     a.target = target;
-    a.depth = depth;
-    a.polarity = polarity;
+    const pun::engine::ModRange range = pun::engine::mod_range_of(depth, polarity);
+    a.from = range.from;
+    a.to = range.to;
     a.follow_selected = sel;
     return a;
 }
@@ -140,17 +141,17 @@ const ModAssignmentReadout* find(const ModReadout& r, std::uint8_t m, const ModA
 float source_of(const ModReadout& r, const ModAssignmentReadout& e)
 {
     const float out = r.modulators[e.modulator].output;
-    return e.polarity == ModPolarity::bi ? 2.0f * out - 1.0f : out;
+    return out;
 }
 
-// Every entry of `r` against the others: the contribution is depth x
-// source (0 when its modulator does not sound), and the value is the base
+// Every entry of `r` against the others: the contribution is FROM + v x
+// (TO - FROM) (0 when its modulator does not sound), and the value is the base
 // plus every contribution on the same resolved target, clamped.
 bool consistent(const ModReadout& r)
 {
     const auto list = r.list();
     for (const ModAssignmentReadout& e : list) {
-        const float c = r.modulators[e.modulator].sounding ? e.depth * source_of(r, e) : 0.0f;
+        const float c = r.modulators[e.modulator].sounding ? e.from + source_of(r, e) * (e.to - e.from) : 0.0f;
         if (std::abs(c - e.contribution) > 1e-6f) {
             return false;
         }
@@ -632,4 +633,61 @@ TEST_CASE("modulation readout: publishing allocates nothing and takes no lock on
         CHECK(log.total() == 0);
         CHECK(reads > 0);
     }
+}
+
+TEST_CASE("modulation readout: a FROM / TO range's brackets are base + min .. base + max, clipped", "[modulation][readout][engine]")
+{
+    Engine engine(manual_config());
+    engine.prepare(rate, 512);
+    pun::test::publish_a440(engine);
+    REQUIRE(engine.set_track_level(0, -12.0f)); // 48 / 66 of Level's 0..1
+    REQUIRE(engine.set_modulator(0, macro(0.5f)) == ModResult::ok);
+    REQUIRE(engine.set_modulator(1, macro(0.25f)) == ModResult::ok);
+    const ModAddress level = channel_address(0, ChannelParam::level);
+    const ModAddress pan = channel_address(0, ChannelParam::pan);
+    const auto ranged = [](std::uint8_t m, const ModAddress& target, float from, float to) {
+        ModAssignment a;
+        a.modulator = m;
+        a.target = target;
+        a.from = from;
+        a.to = to;
+        return a;
+    };
+    REQUIRE(engine.assign_modulation(ranged(0, level, -0.1f, 0.2f)) == ModResult::ok);
+    REQUIRE(engine.assign_modulation(ranged(1, level, 0.2f, -0.1f)) == ModResult::ok); // inverted: the same bracket
+    REQUIRE(engine.assign_modulation(ranged(0, pan, -0.7f, 0.2f)) == ModResult::ok);
+    (void)render(engine, 256);
+    (void)render(engine, 256);
+    const ModReadout& r = engine.mod_readout();
+    REQUIRE(r.count == 3);
+    CHECK(consistent(r));
+
+    const float base = 48.0f / 66.0f;
+    const ModAssignmentReadout* a = find(r, 0, level);
+    const ModAssignmentReadout* b = find(r, 1, level);
+    REQUIRE(a != nullptr);
+    REQUIRE(b != nullptr);
+    CHECK(a->from == -0.1f);
+    CHECK(a->to == 0.2f);
+    CHECK(b->from == 0.2f);
+    CHECK(b->to == -0.1f);
+    for (const auto* e : {a, b}) {
+        CHECK(e->base == Approx(base));
+        CHECK(e->lo == Approx(base - 0.1f));
+        CHECK(e->hi == Approx(base + 0.2f));
+        CHECK_FALSE(e->lo_clipped);
+        CHECK_FALSE(e->hi_clipped);
+    }
+    CHECK(a->contribution == Approx(-0.1f + 0.5f * 0.3f));  // at 0.5: +0.05
+    CHECK(b->contribution == Approx(0.2f - 0.25f * 0.3f)); // at 0.25: +0.125
+    CHECK(a->value == Approx(base + 0.175f));
+    // Pan from the centre: -0.7 passes 0 (clipped), +0.2 doesn't.
+    const ModAssignmentReadout* p = find(r, 0, pan);
+    REQUIRE(p != nullptr);
+    CHECK(p->base == 0.5f);
+    CHECK(p->lo == 0.0f);
+    CHECK(p->lo_clipped);
+    CHECK(p->hi == Approx(0.7f));
+    CHECK_FALSE(p->hi_clipped);
+    CHECK(p->value == Approx(0.5f - 0.25f));
 }

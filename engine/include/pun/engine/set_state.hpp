@@ -407,10 +407,11 @@ private:
 // The modulators: a slot of a type this build doesn't know is emptied; a
 // setting is clamped as the bank clamps it (NaN: the type's default), and
 // the settings a type doesn't use are 0. An assignment is dropped when its
-// modulator, polarity or target isn't one (mod_param_spec), its depth is
-// NaN, it targets its own modulator's settings, or an earlier one has the
-// same modulator, target and SEL flag; past 256 the rest are dropped. Depth
-// is clamped to -1..1, and a global target's track is 0.
+// modulator or target isn't one (mod_param_spec), its FROM or TO is NaN, its
+// range is 0 / 0 once clamped (ADR 0188), it targets its own modulator's
+// settings, or an earlier one has the same modulator, target and SEL flag;
+// past 256 the rest are dropped. FROM and TO are clamped to -1..1, and a
+// global target's track is 0.
 // The row (issue #140): an entry past set_tracks_max or repeating an
 // earlier track is dropped, and a name is cut to set_row_name_max bytes (at
 // a UTF-8 character's start). (Allocates: not noexcept.)

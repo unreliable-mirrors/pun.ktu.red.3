@@ -382,10 +382,10 @@ bool AssignMode::press(const ViewModel& model, const ModAddress& target)
     follow_selected_ = found && found->follow_selected;
     if (found) {
         target_ = found->target; // a SEL one keeps its own address
-        polarity_ = found->polarity;
-        start_depth_ = found->depth;
+        polarity_ = mod_polarity_of(*found); // #163
+        start_depth_ = mod_depth_of(*found); // #163
     } else {
-        polarity_ = engine::default_polarity(model.modulators().settings[modulator_].type);
+        polarity_ = default_polarity(model.modulators().settings[modulator_].type); // #163
         start_depth_ = 0.0f;
     }
     depth_ = start_depth_;
@@ -407,8 +407,7 @@ AssignResult AssignMode::write(ViewModel& model, float depth)
     engine::ModAssignment a;
     a.modulator = static_cast<std::uint8_t>(modulator_);
     a.target = target_;
-    a.depth = depth;
-    a.polarity = polarity_;
+    set_mod_depth(a, depth, polarity_); // #163
     a.follow_selected = follow_selected_;
     if (!model.assign_modulation(a)) {
         return !exists_ && model.modulators().assignments >= engine::mod_assignment_capacity ? AssignResult::full

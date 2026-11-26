@@ -1066,9 +1066,9 @@ public:
     // MODULATION (issue #108, ADR 0064, 0135, 0136; mod_params.hpp,
     // mod_matrix.hpp): one global bank of 16 modulators (M1..M16 = 0..15)
     // and up to 256 assignments, summed on the audio thread once per
-    // 32-frame sub-block: effective = clamp(base + sum of depth x source,
-    // 0, 1) in the target's 0..1 (its spec), the base being the player's
-    // value from the setters.
+    // 32-frame sub-block: effective = clamp(base + the sum of each
+    // assignment's FROM + v x (TO - FROM), 0, 1) in the target's 0..1 (its
+    // spec; ADR 0188), the base being the player's value from the setters.
     // Control thread (one): each call changes the control thread's copy of
     // the bank at once (modulation() reads it; a refusal changes nothing)
     // and sends the change to the audio thread, which applies it at its
@@ -1082,8 +1082,9 @@ public:
     //   smoothing). Its assignments stay.
     // - set_modulator_setting: one setting (by the type's enum, e.g.
     //   MacroSetting::value), clamped to its range.
-    // - assign_modulation: adds an assignment, or changes the depth and
-    //   polarity of the one with the same modulator, target and SEL flag.
+    // - assign_modulation: adds an assignment, or changes the range (FROM,
+    //   TO) of the one with the same modulator, target and SEL flag; a
+    //   range of 0 / 0 removes it (ok whether it was there or not).
     // - remove_modulation: removes that one.
     // - clear_modulator: no type, default settings, none of its assignments.
     // Targets so far: the channel (channel_address: level, pan, sends A / B).

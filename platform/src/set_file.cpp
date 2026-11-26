@@ -1476,8 +1476,8 @@ juce::var assignment_to_json(const engine::ModAssignment& a)
     o->setProperty("modulator", static_cast<int>(a.modulator) + 1);
     o->setProperty("target", juce::String(target_name(a.target)));
     o->setProperty("sel", a.follow_selected);
-    o->setProperty("depth", static_cast<double>(a.depth));
-    o->setProperty("polarity", enum_name(a.polarity, polarity_names));
+    o->setProperty("from", static_cast<double>(a.from));
+    o->setProperty("to", static_cast<double>(a.to));
     return keep;
 }
 
@@ -1495,8 +1495,15 @@ bool assignment_from_json(const juce::var& v, engine::ModAssignment& a)
     a.modulator = static_cast<std::uint8_t>(m - 1);
     a.target = *target;
     a.follow_selected = bool_or(v, "sel", false);
-    a.depth = float_or(v, "depth", a.depth);
-    a.polarity = enum_or(v, "polarity", polarity_names, engine::ModPolarity::uni);
+    if (v.hasProperty("from") || v.hasProperty("to")) { // ADR 0188
+        a.from = float_or(v, "from", 0.0f);
+        a.to = float_or(v, "to", 0.0f);
+    } else { // before ADR 0188: a depth and a polarity
+        const auto range = engine::mod_range_of(float_or(v, "depth", 0.25f),
+                                                enum_or(v, "polarity", polarity_names, engine::ModPolarity::uni));
+        a.from = range.from;
+        a.to = range.to;
+    }
     return true;
 }
 

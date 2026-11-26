@@ -88,8 +88,8 @@ ModAssignment assign(std::uint8_t m, ModAddress target, float depth)
     ModAssignment a;
     a.modulator = m;
     a.target = target;
-    a.depth = depth;
-    a.polarity = ModPolarity::uni;
+    a.from = 0.0f;
+    a.to = depth;
     return a;
 }
 

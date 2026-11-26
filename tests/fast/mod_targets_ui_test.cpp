@@ -69,7 +69,7 @@ TEST_CASE("mod targets ui: the list's callbacks, scroll, learn and the free knob
     frame();
     tab.show_demo(*pun::ui::parse_modulators_demo("targets"));
     frame();
-    const auto depth = [&](std::size_t i) { return pun::ui::mod_assignments_of(model.modulators(), 0).at(i).depth; }; // M1's row i
+    const auto depth = [&](std::size_t i) { return pun::ui::mod_depth_of(pun::ui::mod_assignments_of(model.modulators(), 0).at(i)); }; // M1's row i
 
     // M1's 14 targets: the list beside the controls, 7 rows shown.
     REQUIRE(tab.tab_ui().selected() == 0);
@@ -95,7 +95,7 @@ TEST_CASE("mod targets ui: the list's callbacks, scroll, learn and the free knob
     list.on_depth(3, -0.5f);
     frame();
     CHECK(depth(3) == Approx(-0.5f));
-    CHECK(list.shown(3).row.assignment.depth == Approx(-0.5f));
+    CHECK(pun::ui::mod_depth_of(list.shown(3).row.assignment) == Approx(-0.5f));
     // The free knob: a press on a slider makes its row the target.
     list.on_depth_touch(2);
     CHECK(touched == "mod_sel_target_03_depth");
@@ -112,13 +112,13 @@ TEST_CASE("mod targets ui: the list's callbacks, scroll, learn and the free knob
         tab.perform(*pun::ui::parse_mod_action(v.name), v);
         frame();
         CHECK(depth(1) == -1.0f);
-        CHECK(list.shown(1).row.assignment.depth == -1.0f);
+        CHECK(pun::ui::mod_depth_of(list.shown(1).row.assignment) == -1.0f);
     }
     // BI -> UNI.
-    REQUIRE(engine.modulation().assignments()[0].polarity == ModPolarity::bi);
+    REQUIRE(pun::ui::mod_polarity_of(engine.modulation().assignments()[0]) == ModPolarity::bi);
     list.on_tap(0, ModRowZone::polarity);
     frame();
-    CHECK(engine.modulation().assignments()[0].polarity == ModPolarity::uni);
+    CHECK(pun::ui::mod_polarity_of(engine.modulation().assignments()[0]) == ModPolarity::uni);
     // SEL: T02 CUTOFF follows the selected track, at the bank's end.
     list.on_tap(3, ModRowZone::sel);
     frame();
@@ -257,7 +257,7 @@ TEST_CASE("mod targets ui: at 1280 x 220 the toggle, a depth drag and the bin th
         mouse(p, juce::ModifierKeys());
         frame();
     };
-    const auto depth = [&](std::size_t i) { return pun::ui::mod_assignments_of(model.modulators(), 0).at(i).depth; }; // M1's row i
+    const auto depth = [&](std::size_t i) { return pun::ui::mod_depth_of(pun::ui::mod_assignments_of(model.modulators(), 0).at(i)); }; // M1's row i
 
     // M1 (3 targets: T01 LEVEL, T02 PAN, T03 SEND A at 25%): the list is
     // behind the TARGETS toggle, the number.
@@ -288,15 +288,15 @@ TEST_CASE("mod targets ui: at 1280 x 220 the toggle, a depth drag and the bin th
         frame();
     }
     CHECK(depth(1) == Approx(0.75f).margin(0.03f));
-    CHECK(list.shown(1).row.assignment.depth == Approx(depth(1)));
+    CHECK(pun::ui::mod_depth_of(list.shown(1).row.assignment) == Approx(depth(1)));
 
     // BI / UNI tapped.
-    const auto pol = engine.modulation().assignments()[1].polarity;
+    const auto pol = pun::ui::mod_polarity_of(engine.modulation().assignments()[1]);
     {
         const auto p = list.row_layout(1).polarity;
         click(list, {p.x + p.w / 2, p.y + p.h / 2});
     }
-    CHECK(engine.modulation().assignments()[1].polarity != pol);
+    CHECK(pun::ui::mod_polarity_of(engine.modulation().assignments()[1]) != pol);
 
     // The bin, then its check: T02 PAN goes; M1 keeps the other two.
     const auto before = engine.modulation().assignment_count();

@@ -6,7 +6,7 @@
 // track, the slot, the parameter) and a spec: its range and the curve that
 // maps its units to and from the control's normalised 0..1 (what a tile's
 // fill and a learned CC use, ADR 0112). The modulation matrix (mod_matrix.hpp)
-// sums in 0..1: effective = clamp(base + sum of depth x source, 0, 1), mapped
+// sums in 0..1: effective = clamp(base + sum of FROM + v x (TO - FROM), 0, 1), mapped
 // back to units by the parameter's spec.
 //
 // Curves:

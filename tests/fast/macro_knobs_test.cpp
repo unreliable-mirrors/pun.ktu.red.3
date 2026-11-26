@@ -180,7 +180,7 @@ TEST_CASE("macro knobs: PICKUP waits for the value, JUMP moves at once; base val
     e::ModAssignment a;
     a.modulator = 0;
     a.target = e::modulator_setting_address(1, static_cast<std::size_t>(e::MacroSetting::value));
-    a.depth = 1.0f;
+    a.to = 1.0f;
     REQUIRE(model.assign_modulation(a));
     CHECK(macro(model, 1) == Approx(0.3f));
     CHECK(pickup.picked(model, 0));

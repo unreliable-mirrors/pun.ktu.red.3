@@ -216,7 +216,7 @@ TEST_CASE("macro knobs ui: K1-K8 through the frame's routing; PICKUP / JUMP; a h
     const auto& bank = engine.modulation();
     const auto i = bank.find(0, macro_value_address(1), false);
     REQUIRE(i < bank.assignment_count());
-    CHECK(bank.assignments()[i].depth == Approx(0.08f));
+    CHECK(pun::ui::mod_depth_of(bank.assignments()[i]) == Approx(0.08f));
     CHECK(macro(model, 1) == Approx(101.0f / 127.0f));
     CHECK(overlay.hold_action() == u::mod_action_name({u::ModAction::Kind::ctl, 1, u::ModCtl::macro_value}));
     note(36, false);

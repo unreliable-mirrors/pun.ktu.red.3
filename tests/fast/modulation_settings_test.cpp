@@ -62,8 +62,9 @@ ModAssignment on_setting(std::uint8_t from, std::size_t to, std::size_t setting,
     ModAssignment a;
     a.modulator = from;
     a.target = modulator_setting_address(to, setting);
-    a.depth = depth;
-    a.polarity = polarity;
+    const pun::engine::ModRange range = pun::engine::mod_range_of(depth, polarity);
+    a.from = range.from;
+    a.to = range.to;
     return a;
 }
 
@@ -72,8 +73,9 @@ ModAssignment on_level(std::uint8_t from, float depth = 1.0f, ModPolarity polari
     ModAssignment a;
     a.modulator = from;
     a.target = channel_address(0, ChannelParam::level);
-    a.depth = depth;
-    a.polarity = polarity;
+    const pun::engine::ModRange range = pun::engine::mod_range_of(depth, polarity);
+    a.from = range.from;
+    a.to = range.to;
     return a;
 }
 

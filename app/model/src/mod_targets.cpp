@@ -506,10 +506,10 @@ bool set_mod_target_depth(ViewModel& model, std::size_t modulator, std::size_t r
         return false;
     }
     const float d = std::clamp(depth, -1.0f, 1.0f);
-    if (a->depth == d) {
+    if (mod_depth_of(*a) == d) { // #163
         return true;
     }
-    a->depth = d;
+    set_mod_depth(*a, d, mod_polarity_of(*a)); // #163
     return model.assign_modulation(*a);
 }
 
@@ -519,7 +519,8 @@ bool toggle_mod_target_polarity(ViewModel& model, std::size_t modulator, std::si
     if (!a) {
         return false;
     }
-    a->polarity = a->polarity == engine::ModPolarity::bi ? engine::ModPolarity::uni : engine::ModPolarity::bi;
+    set_mod_depth(*a, mod_depth_of(*a), // #163
+                  mod_polarity_of(*a) == engine::ModPolarity::bi ? engine::ModPolarity::uni : engine::ModPolarity::bi);
     return model.assign_modulation(*a);
 }
 
@@ -573,7 +574,7 @@ std::optional<float> mod_target_normal(const ViewModel& model, const ModulatorsU
     if (!a) {
         return std::nullopt;
     }
-    return mod_depth_normal(a->depth);
+    return mod_depth_normal(mod_depth_of(*a)); // #163
 }
 
 // ---------------------------------------------------------------------------
@@ -697,8 +698,8 @@ void demo_mod_readouts(ViewModel::ModulatorsView& view, const std::function<std:
         }
         e.modulator = a.modulator;
         e.follow_selected = a.follow_selected;
-        e.depth = a.depth;
-        e.polarity = a.polarity;
+        e.from = a.from;
+        e.to = a.to;
         e.kind = kind ? kind(e.resolved) : std::uint8_t{0};
         const bool slot_empty = (a.target.domain == ModDomain::track_fx || a.target.domain == ModDomain::midi_fx ||
                                  a.target.domain == ModDomain::modulator) &&
@@ -719,12 +720,10 @@ void demo_mod_readouts(ViewModel::ModulatorsView& view, const std::function<std:
         }
         const bool on = a.modulator < engine::modulator_count && view.sounding[a.modulator];
         const float out = a.modulator < engine::modulator_count ? view.output[a.modulator] : 0.0f;
-        const bool bi = a.polarity == engine::ModPolarity::bi;
-        e.contribution = on ? a.depth * (bi ? 2.0f * out - 1.0f : out) : 0.0f;
+        e.contribution = on ? engine::mod_contribution(a.from, a.to, out) : 0.0f;
         e.value = std::clamp(e.base + e.contribution, 0.0f, 1.0f);
-        const float from = a.depth * (bi ? -1.0f : 0.0f);
-        const float lo = e.base + std::min(from, a.depth);
-        const float hi = e.base + std::max(from, a.depth);
+        const float lo = e.base + std::min(a.from, a.to);
+        const float hi = e.base + std::max(a.from, a.to);
         e.lo = std::clamp(lo, 0.0f, 1.0f);
         e.hi = std::clamp(hi, 0.0f, 1.0f);
         e.lo_clipped = lo < 0.0f;

@@ -54,23 +54,23 @@ struct ModAssignmentReadout {
     // ModType (modulator settings); 0 for the other domains.
     std::uint8_t kind = 0;
     bool follow_selected = false;
-    float depth = 0.0f;
-    ModPolarity polarity = ModPolarity::uni;
+    float from = 0.0f; // the range, as assigned (ADR 0188)
+    float to = 0.0f;
     // The target is a continuous parameter in this block (the track exists,
     // the sound has a zone, the slot's type moves that index, a TRACK FX Mix
     // is ON). False: ignored, it adds nothing; base, lo, hi and value are 0.
     bool active = false;
     // The rest in the target's 0..1 (mod_target_spec gives the units):
     float base = 0.0f;  // the player's value
-    // The range this assignment alone swings the base over: base + depth x
-    // the source's range (BI -1..1, UNI 0..1; a negative depth inverts),
-    // clamped to 0..1. lo_clipped / hi_clipped: the unclamped range passes 0
-    // / 1 (the bracket stops at the edge, â–²MAX).
+    // The range this assignment alone swings the base over (ADR 0188): base
+    // + min(FROM, TO) .. base + max(FROM, TO), clamped to 0..1. lo_clipped /
+    // hi_clipped: the unclamped range passes 0 / 1 (the bracket stops at the
+    // edge, â–²MAX).
     float lo = 0.0f;
     float hi = 0.0f;
     bool lo_clipped = false;
     bool hi_clipped = false;
-    float contribution = 0.0f; // depth x source in the last sub-block (0 when its modulator does not sound)
+    float contribution = 0.0f; // FROM + v x (TO - FROM) in the last sub-block (0 when its modulator does not sound)
     // The target's effective value in the last sub-block: clamp(base + the
     // sum of every assignment on it, 0, 1). Equal for every assignment on
     // one resolved target. A modulator setting hears it from the next
