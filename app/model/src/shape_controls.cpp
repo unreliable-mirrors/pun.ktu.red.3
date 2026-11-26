@@ -3,6 +3,7 @@
 #include <pun/engine/loop.hpp>
 #include <pun/engine/sound_shape.hpp>
 #include <pun/ui/note_name.hpp>
+#include <pun/ui/top_bar.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -85,6 +86,8 @@ constexpr std::array<ShapeCtlSpec, shape_ctl_count> specs{{
     {ShapeCtl::fm_fine, CtlKind::tile, CtlSection::fm, 64, "Fine", "fm_fine"},
     {ShapeCtl::fm_amount, CtlKind::tile, CtlSection::fm, 72, "Amount", "fm_amount"},
     {ShapeCtl::fm_feedback, CtlKind::tile, CtlSection::fm, 72, "Feedback", "fm_feedback"},
+    // Issue #174 (ADR 0200, 0202): 46 px, so 1280's second row is 878 of 878.
+    {ShapeCtl::tempo, CtlKind::tap, CtlSection::tempo, 46, "Tempo", "tempo"},
 }};
 
 constexpr std::size_t idx(ShapeCtl c) noexcept
@@ -260,7 +263,8 @@ bool shape_ctl_in_view(ShapeCtl ctl, EnvView env, ShapeSoundView sound) noexcept
     case ShapeCtl::root_fine:
     case ShapeCtl::set_root:
     case ShapeCtl::loop_on:
-    case ShapeCtl::crossfade: return !sound.osc;
+    case ShapeCtl::crossfade:
+    case ShapeCtl::tempo: return !sound.osc; // issue #174: no region for an oscillator
     case ShapeCtl::osc_wave:
     case ShapeCtl::osc_readout:
     case ShapeCtl::osc_free: return sound.osc;
@@ -480,6 +484,112 @@ std::array<std::string, 3> time_readouts(const ShapeSound& sound)
             fmt("PITCH %+.2f ST", r.semitones)};
 }
 
+// ---------------------------------------------------------------------------
+// TEMPO FROM LOOP (issue #174, ADR 0200)
+
+std::uint32_t tempo_count_beats(std::size_t index, std::uint32_t beats_per_bar) noexcept
+{
+    const std::uint32_t bar = beats_per_bar == 0 ? 4u : beats_per_bar;
+    index = std::min(index, tempo_count_n - 1);
+    if (index < 2) {
+        return static_cast<std::uint32_t>(index + 1); // 1 beat, 2 beats
+    }
+    return bar << (index - 2); // 1, 2, 4 ... 64 bars
+}
+
+std::string tempo_count_name(std::size_t index)
+{
+    index = std::min(index, tempo_count_n - 1);
+    if (index < 2) {
+        return index == 0 ? "1 BEAT" : "2 BEATS";
+    }
+    const unsigned bars = 1u << (index - 2);
+    return std::to_string(bars) + (bars == 1 ? " BAR" : " BARS");
+}
+
+std::optional<double> heard_region_seconds(const engine::SamplerZone& zone, SoundSlot slot)
+{
+    const ShapeSound s = shape_sound(zone, slot);
+    if (!s.present || s.is_osc() || !s.has_wave()) {
+        return std::nullopt;
+    }
+    const std::int64_t from = s.loop_on ? s.loop_start : s.start;
+    const std::int64_t to = s.loop_on ? s.loop_end : s.end;
+    // The sound's speed: its time mode's (SPEED, BARS at the shape's tempo,
+    // SECONDS), as the TIME readouts say; 1 for a sample without a source.
+    const double speed = s.shapeable ? s.readout.speed : 1.0;
+    if (to <= from || !(s.rate > 0.0) || !(speed > 0.0)) {
+        return std::nullopt;
+    }
+    return static_cast<double>(to - from) / (s.rate * speed);
+}
+
+std::size_t guess_tempo_count(double seconds, std::uint32_t beats_per_bar) noexcept
+{
+    std::optional<std::size_t> in_range;
+    std::size_t nearest = 0;
+    double in_d = 0.0;
+    double near_d = 0.0;
+    for (std::size_t i = 0; i < tempo_count_n; ++i) {
+        const double bpm = static_cast<double>(tempo_count_beats(i, beats_per_bar)) * 60.0 / seconds;
+        const double d = std::abs(bpm - tempo_guess_centre);
+        if (bpm >= tempo_guess_low && bpm <= tempo_guess_high && (!in_range || d < in_d)) {
+            in_range = i;
+            in_d = d;
+        }
+        if (i == 0 || d < near_d) {
+            nearest = i;
+            near_d = d;
+        }
+    }
+    return in_range.value_or(nearest);
+}
+
+double TempoFromLoop::bpm() const noexcept
+{
+    return seconds > 0.0 ? static_cast<double>(beats()) * 60.0 / seconds : 0.0;
+}
+
+bool TempoFromLoop::settable() const noexcept
+{
+    const double t = bpm();
+    return std::isfinite(t) && t >= tempo_min && t <= tempo_max;
+}
+
+TempoFromLoop TempoFromLoop::halved() const noexcept
+{
+    TempoFromLoop t = *this;
+    t.count = can_halve() ? count - 1 : count;
+    return t;
+}
+
+TempoFromLoop TempoFromLoop::doubled() const noexcept
+{
+    TempoFromLoop t = *this;
+    t.count = can_double() ? count + 1 : count;
+    return t;
+}
+
+std::string TempoFromLoop::text() const
+{
+    return tempo_count_name(count) + fmt(" = %.2f BPM", bpm());
+}
+
+std::optional<TempoFromLoop> tempo_from_loop(const engine::SamplerZone& zone, SoundSlot slot,
+                                             std::uint32_t beats_per_bar)
+{
+    const auto seconds = heard_region_seconds(zone, slot);
+    if (!seconds) {
+        return std::nullopt;
+    }
+    TempoFromLoop t;
+    t.seconds = *seconds;
+    t.beats_per_bar = beats_per_bar == 0 ? 4u : beats_per_bar;
+    t.count = guess_tempo_count(*seconds, t.beats_per_bar);
+    t.loop = engine::sound_of(zone, slot).loop.on;
+    return t;
+}
+
 std::vector<TapeLeft> tape_left(const std::vector<Playhead>& heads, const engine::TapeLength& tape)
 {
     std::vector<TapeLeft> out;
@@ -587,6 +697,14 @@ ShapeCtlStates shape_ctl_states(const engine::SamplerZone& zone, const ShapeKeys
     set(ShapeCtl::loop_on).on = snd.loop.on;
     set(ShapeCtl::crossfade).value = static_cast<float>(snd.loop.crossfade_ms);
     set(ShapeCtl::crossfade).dim = !snd.loop.on;
+
+    // TEMPO FROM LOOP (issue #174, ADR 0200): needs a region to measure.
+    set(ShapeCtl::tempo).text = "BPM";
+    if (!has_a(zone)) {
+        set(ShapeCtl::tempo).reason = "NO SOUND";
+    } else if (!heard_region_seconds(zone, target)) {
+        set(ShapeCtl::tempo).reason = snd.osc.on() ? "OSC" : "NO REGION";
+    }
 
     // The amp envelope (0055).
     set(ShapeCtl::attack).value = static_cast<float>(zone.amp.attack_seconds);
@@ -1065,6 +1183,42 @@ ShapeControlsLayout layout_shape_controls(const Rect& area, int page, EnvView en
     return l;
 }
 
+TempoStripLayout layout_tempo_strip(const ShapeControlsLayout& layout, const Rect& area)
+{
+    using namespace shape_ctl;
+    TempoStripLayout t;
+    const auto i = idx(ShapeCtl::tempo);
+    if (!layout.shown[i] || area.empty()) {
+        return t;
+    }
+    const Rect& tile = layout.rects[i];
+    const int right = layout.pages > 1 ? area.right() - page_w - item_gap : area.right();
+    t.strip = {tile.x, tile.y, std::max(tile.w, right - tile.x), tile.h};
+    const int y = tile.y + label_h;
+    const int h = tile.h - label_h;
+    constexpr int buttons = tempo_strip::halve_w + tempo_strip::double_w + tempo_strip::set_w +
+                            tempo_strip::cancel_w + 4 * item_gap;
+    const int text_w = std::clamp(t.strip.w - buttons, 0, tempo_strip::text_w);
+    int x = t.strip.x;
+    const auto next = [&](int w) {
+        const Rect r{x, y, w, h};
+        x += w + item_gap;
+        return r;
+    };
+    t.text = next(text_w);
+    t.halve = next(tempo_strip::halve_w);
+    t.dbl = next(tempo_strip::double_w);
+    t.set = next(tempo_strip::set_w);
+    t.cancel = next(tempo_strip::cancel_w);
+    return t;
+}
+
+bool tempo_strip_covers(const TempoStripLayout& strip, const Rect& r) noexcept
+{
+    const Rect& s = strip.strip;
+    return !s.empty() && !r.empty() && r.x < s.right() && s.x < r.right() && r.y < s.bottom() && s.y < r.bottom();
+}
+
 // ---------------------------------------------------------------------------
 // MIDI learn
 
@@ -1105,6 +1259,11 @@ std::optional<ShapeAction> parse_shape_action(std::string_view name)
         a.page = true;
         return a;
     }
+    if (name == shape_tempo_set_action) { // issue #174
+        ShapeAction a;
+        a.tempo_set = true;
+        return a;
+    }
     for (const auto& s : specs) {
         if (s.kind != CtlKind::display && name == shape_action_name(s.id)) {
             ShapeAction a;
@@ -1128,7 +1287,7 @@ std::optional<ShapeAction> parse_shape_action(std::string_view name)
 bool is_shape_value_action(std::string_view name)
 {
     const auto a = parse_shape_action(name);
-    if (!a || a->page) {
+    if (!a || a->page || a->tempo_set) {
         return false;
     }
     if (a->handle != Handle::none || a->view != ShapeAction::View::none) {

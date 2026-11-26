@@ -139,6 +139,29 @@ ShapeControls::ShapeControls(ui::ViewModel& model) : model_(model)
     page_.set_colour(theme::green);
     page_.on_tap = [this] { set_page(layout_.page + 1 >= layout_.pages ? 0 : layout_.page + 1); };
     addChildComponent(page_);
+    // Issue #174: the tempo strip's buttons, over TEMPO's row while open.
+    for (auto* b : {&tempo_halve_, &tempo_double_, &tempo_set_, &tempo_cancel_}) {
+        b->set_colour(theme::green);
+        addChildComponent(*b);
+    }
+    tempo_halve_.on_tap = [this] {
+        if (tempo_) {
+            tempo_ = tempo_->halved();
+            refresh_tempo();
+        }
+    };
+    tempo_double_.on_tap = [this] {
+        if (tempo_) {
+            tempo_ = tempo_->doubled();
+            refresh_tempo();
+        }
+    };
+    tempo_set_.on_tap = [this] {
+        if (tempo_) {
+            set_tempo_from_loop(*tempo_);
+        }
+    };
+    tempo_cancel_.on_tap = [this] { close_tempo(); };
 }
 
 ShapeControls::~ShapeControls() = default;
@@ -206,12 +229,81 @@ void ShapeControls::resized()
             r = r.withTrimmedTop(ui::shape_ctl::label_h);
         }
         c->setBounds(r);
-        c->setVisible(layout_.shown[i]);
+    }
+    // Issue #174: the open tempo strip covers the rest of TEMPO's row.
+    tempo_layout_ = ui::layout_tempo_strip(layout_, {0, 0, getWidth(), getHeight()});
+    const bool strip = tempo_ && !tempo_layout_.empty();
+    for (std::size_t i = 0; i < controls_.size(); ++i) {
+        if (auto* c = controls_[i].get()) {
+            c->setVisible(layout_.shown[i] && !covered(i));
+        }
+    }
+    const std::array<std::pair<TapButton*, ui::Rect>, 4> buttons{{{&tempo_halve_, tempo_layout_.halve},
+                                                                  {&tempo_double_, tempo_layout_.dbl},
+                                                                  {&tempo_set_, tempo_layout_.set},
+                                                                  {&tempo_cancel_, tempo_layout_.cancel}}};
+    for (const auto& [b, r] : buttons) {
+        b->setBounds(to_juce(r));
+        b->setVisible(strip);
     }
     page_.setBounds(to_juce(layout_.page_button).withTrimmedTop(ui::shape_ctl::label_h));
     page_.set_text(juce::String(layout_.page + 1) + "/" + juce::String(layout_.pages) + " >");
     page_.setVisible(layout_.pages > 1);
     repaint();
+}
+
+bool ShapeControls::covered(std::size_t i) const noexcept
+{
+    return tempo_ && i < layout_.rects.size() && ui::tempo_strip_covers(tempo_layout_, layout_.rects[i]);
+}
+
+// ---------------------------------------------------------------------------
+// TEMPO FROM LOOP (issue #174, ADR 0200)
+
+std::optional<ui::TempoFromLoop> ShapeControls::tempo_guess() const
+{
+    if (!has_zone_) {
+        return std::nullopt;
+    }
+    return ui::tempo_from_loop(zone_, target_, model_.state().transport.beats_per_bar);
+}
+
+void ShapeControls::open_tempo()
+{
+    const bool was = tempo_open();
+    tempo_ = tempo_guess();
+    if (tempo_open() != was) {
+        resized();
+    }
+    refresh_tempo();
+}
+
+void ShapeControls::close_tempo()
+{
+    if (tempo_) {
+        tempo_.reset();
+        resized();
+    }
+}
+
+void ShapeControls::refresh_tempo()
+{
+    if (!tempo_) {
+        return;
+    }
+    tempo_halve_.set_unavailable(tempo_->can_halve() ? "" : "1 BEAT");
+    tempo_double_.set_unavailable(tempo_->can_double() ? "" : "64 BARS");
+    tempo_set_.set_unavailable(tempo_->settable() ? "" : "20-300");
+    repaint(to_juce(tempo_layout_.strip).withWidth(tempo_layout_.text.right() - tempo_layout_.strip.x));
+}
+
+void ShapeControls::set_tempo_from_loop(const ui::TempoFromLoop& t)
+{
+    // Exactly, through the normal tempo path; the sound stays as it is.
+    if (t.settable()) {
+        (void)model_.set_tempo(t.bpm());
+        close_tempo();
+    }
 }
 
 ui::ShapeCtlContext ShapeControls::context() const
@@ -264,6 +356,23 @@ void ShapeControls::update(const engine::SamplerZone& zone, bool has_zone, std::
     sync_sound_view();
     states_ = ui::shape_ctl_states(zone, model_.shape().keys, context(), heads);
     apply(false);
+    // Issue #174: the strip follows the region (a moved marker, the time,
+    // the metre), keeping its count; it closes when there is none.
+    if (tempo_wanted_ && has_zone_ && !tempo_) {
+        open_tempo();
+        tempo_wanted_ = !tempo_open();
+    }
+    if (tempo_) {
+        if (auto t = tempo_guess(); t && !sound_view_.osc) {
+            t->count = tempo_->count;
+            if (!(*t == *tempo_)) {
+                tempo_ = *t;
+                refresh_tempo();
+            }
+        } else {
+            close_tempo();
+        }
+    }
     const auto key = learn_key();
     if (key != learn_key_) {
         learn_key_ = key;
@@ -424,6 +533,14 @@ void ShapeControls::tapped(ShapeCtl ctl)
             return;
         }
         break;
+    // Issue #174: TEMPO opens the strip (open: closes it).
+    case ShapeCtl::tempo:
+        if (tempo_open()) {
+            close_tempo();
+        } else {
+            open_tempo();
+        }
+        break;
     default: break;
     }
     states_ = ui::shape_ctl_states(zone_, model_.shape().keys, context());
@@ -435,6 +552,15 @@ void ShapeControls::perform(const ui::ShapeAction& action, const engine::AppActi
     if (action.page) {
         if (app.pressed && !app.continuous) {
             set_page(layout_.page + 1 >= layout_.pages ? 0 : layout_.page + 1);
+        }
+        return;
+    }
+    if (action.tempo_set) {
+        // Issue #174: SET, the strip's tempo; closed, the guess's.
+        if (app.pressed && !app.continuous && !sound_view_.osc) {
+            if (const auto t = tempo_ ? tempo_ : tempo_guess()) {
+                set_tempo_from_loop(*t);
+            }
         }
         return;
     }
@@ -517,6 +643,9 @@ void ShapeControls::apply_learn_mode()
         }
     }
     page_.setInterceptsMouseClicks(!learn, !learn);
+    for (auto* b : {&tempo_halve_, &tempo_double_, &tempo_set_, &tempo_cancel_}) {
+        b->setInterceptsMouseClicks(!learn, !learn);
+    }
 }
 
 void ShapeControls::mouseDown(const juce::MouseEvent& e)
@@ -526,10 +655,12 @@ void ShapeControls::mouseDown(const juce::MouseEvent& e)
     }
     if (layout_.pages > 1 && to_juce(layout_.page_button).contains(e.getPosition())) {
         learn_->select(ui::shape_page_action);
+    } else if (tempo_set_.isVisible() && to_juce(tempo_layout_.set).contains(e.getPosition())) {
+        learn_->select(ui::shape_tempo_set_action); // issue #174
     } else {
         for (std::size_t i = 0; i < ui::shape_ctl_count; ++i) {
             const auto c = static_cast<ShapeCtl>(i);
-            if (layout_.shown[i] && ui::shape_ctl_spec(c).kind != CtlKind::display &&
+            if (layout_.shown[i] && !covered(i) && ui::shape_ctl_spec(c).kind != CtlKind::display &&
                 to_juce(layout_.rects[i]).contains(e.getPosition())) {
                 learn_->select(ui::shape_action_name(c));
                 break;
@@ -550,7 +681,7 @@ void ShapeControls::paint(juce::Graphics& g)
     for (std::size_t i = 0; i < ui::shape_ctl_count; ++i) {
         const auto c = static_cast<ShapeCtl>(i);
         const auto& spec = ui::shape_ctl_spec(c);
-        if (!layout_.shown[i] || !parent_labels(spec.kind) || spec.label.empty()) {
+        if (!layout_.shown[i] || covered(i) || !parent_labels(spec.kind) || spec.label.empty()) {
             continue;
         }
         const auto r = to_juce(layout_.rects[i]);
@@ -573,7 +704,7 @@ void ShapeControls::paint(juce::Graphics& g)
     // oscillator's in their place (issue #169): the wave, C3's pitch, the shift.
     for (const auto c : {ShapeCtl::time_readout, ShapeCtl::osc_readout}) {
         const auto i = idx(c);
-        if (!layout_.shown[i]) {
+        if (!layout_.shown[i] || covered(i)) {
             continue;
         }
         const auto r = to_juce(layout_.rects[i]).reduced(4, 0);
@@ -588,7 +719,7 @@ void ShapeControls::paint(juce::Graphics& g)
         }
     }
     // Tape left per sounding note (0025): a bar each.
-    if (const auto i = idx(ShapeCtl::tape_left); layout_.shown[i]) {
+    if (const auto i = idx(ShapeCtl::tape_left); layout_.shown[i] && !covered(i)) {
         const auto r = to_juce(layout_.rects[i]);
         const auto& s = states_[i];
         const auto ink = s.dim ? theme::dim(theme::green) : theme::green;
@@ -618,6 +749,23 @@ void ShapeControls::paint(juce::Graphics& g)
             }
         }
     }
+    // Issue #174: the tempo strip, "Tempo From Loop" (or S-E) over the
+    // guess, framed in lavender like the readouts' values.
+    if (tempo_ && !tempo_layout_.empty()) {
+        const auto strip = to_juce(tempo_layout_.strip);
+        g.setColour(theme::background);
+        g.fillRect(strip);
+        g.setFont(theme::font(14.0f));
+        text_cache::draw(g, tempo_->loop ? "Tempo From Loop" : "Tempo From S-E",
+                         strip.withHeight(ui::shape_ctl::label_h), juce::Justification::centredLeft, true,
+                         theme::green);
+        const auto text = to_juce(tempo_layout_.text);
+        g.setColour(theme::lavender);
+        g.drawRect(text, 1);
+        g.setFont(theme::font(16.0f));
+        text_cache::draw_fitted(g, str(tempo_->text()), text.reduced(8, 2), juce::Justification::centredLeft, 1, 0.7f,
+                                tempo_->settable() ? theme::lavender : theme::dim(theme::lavender));
+    }
 }
 
 void ShapeControls::paintOverChildren(juce::Graphics& g)
@@ -627,11 +775,15 @@ void ShapeControls::paintOverChildren(juce::Graphics& g)
     }
     for (std::size_t i = 0; i < ui::shape_ctl_count; ++i) {
         const auto c = static_cast<ShapeCtl>(i);
-        if (!layout_.shown[i] || ui::shape_ctl_spec(c).kind == CtlKind::display) {
+        if (!layout_.shown[i] || covered(i) || ui::shape_ctl_spec(c).kind == CtlKind::display) {
             continue;
         }
         const auto name = ui::shape_action_name(c);
         learn_box(g, to_juce(layout_.rects[i]), learn_tag(name), learn_->target() == name);
+    }
+    if (tempo_set_.isVisible()) {
+        const std::string name(ui::shape_tempo_set_action);
+        learn_box(g, to_juce(tempo_layout_.set), learn_tag(name), learn_->target() == name);
     }
     if (layout_.pages > 1) {
         learn_box(g, to_juce(layout_.page_button), learn_tag(std::string(ui::shape_page_action)),

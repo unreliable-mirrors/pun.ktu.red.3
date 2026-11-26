@@ -1213,6 +1213,13 @@ std::optional<ShapeDemo> parse_shape_demo_state(std::string_view name)
         d.playheads = true;
         return d;
     }
+    // Issue #174: the loop on, the tempo strip open.
+    if (name == "tempo") {
+        d.loop = true;
+        d.tempo = true;
+        d.playheads = true;
+        return d;
+    }
     return std::nullopt;
 }
 

@@ -278,6 +278,8 @@ if(TARGET ui_model AND TARGET ui_controls)
         fast/sound_in_ui_test.cpp
         fast/switcher_test.cpp
         fast/switcher_tiles_ui_test.cpp
+        fast/tempo_from_loop_test.cpp
+        fast/tempo_from_loop_ui_test.cpp
         fast/text_cache_test.cpp
         fast/top_bar_test.cpp
         fast/top_bar_ui_test.cpp

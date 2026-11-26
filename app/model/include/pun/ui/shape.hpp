@@ -482,6 +482,8 @@ struct ShapeDemo {
     // Issue #171 ("fm"): FM on (RATIO 3.5, AMOUNT 2.0, FEEDBACK 20%, its own
     // ADSR and VEL), the FM view chosen (the amp's and the filter's ghosted).
     bool fm = false;
+    // Issue #174 ("tempo"): the loop on, the TEMPO strip open.
+    bool tempo = false;
 };
 // a, ab, loop, pingpong, reverse, playheads, drag; issue #83: tape (loop,
 // tape on with tape left, the filter on), struck (P-P without the loop);

@@ -122,6 +122,9 @@ enum class ShapeCtl : std::uint8_t {
     fm_fine,      // tile: -50..+50 cents
     fm_amount,    // tile: the index 0..10, "2.0"; 0 reads OFF
     fm_feedback,  // tile: 0-100%
+    // Issue #174 (ADR 0200): TEMPO FROM LOOP. A tap opens the tempo strip
+    // ("2 BARS = 96.40 BPM", ÷2, ×2, SET, CANCEL); hidden for an oscillator.
+    tempo,
     count
 };
 inline constexpr std::size_t shape_ctl_count = static_cast<std::size_t>(ShapeCtl::count);
@@ -133,7 +136,10 @@ enum class CtlKind : std::uint8_t { choice, tile, slider, on, tap, display };
 // ROOT and the play row in the first (their tiles narrower), the envelope
 // and the new A in the second, the tape and the filter in the third, FM and
 // A/B in the fourth (878 px of 878).
-enum class CtlSection : std::uint8_t { time, root, play, env, new_a, tape, filter, fm, ab, count };
+// Issue #174 (ADR 0200, 0202): tempo, TEMPO alone (46 px), after the play
+// row: at 1920 it ends the first row (beside TIME, ROOT and the play row),
+// at 1280 it starts the second, under TIME (878 px of 878).
+enum class CtlSection : std::uint8_t { time, root, play, tempo, env, new_a, tape, filter, fm, ab, count };
 
 struct ShapeCtlSpec {
     ShapeCtl id = ShapeCtl::sound;
@@ -260,6 +266,54 @@ using ShapeKeys = std::array<ViewModel::ShapeKey, 2>;
 // "PITCH +7.02 ST" (empty for a sound without a source).
 [[nodiscard]] std::array<std::string, 3> time_readouts(const ShapeSound& sound);
 
+// ---------------------------------------------------------------------------
+// TEMPO FROM LOOP (issue #174, ADR 0200)
+
+// The counts the guess picks from: 1 beat, 2 beats, then 1, 2, 4, 8, 16, 32
+// and 64 bars, in the set's metre.
+inline constexpr std::size_t tempo_count_n = 9;
+// The beats of count `index` at `beats_per_bar` (0 counts as 4).
+[[nodiscard]] std::uint32_t tempo_count_beats(std::size_t index, std::uint32_t beats_per_bar) noexcept;
+// "1 BEAT", "2 BEATS", "1 BAR", "2 BARS" ... "64 BARS".
+[[nodiscard]] std::string tempo_count_name(std::size_t index);
+// The guess lands nearest 120 BPM within 70-180.
+inline constexpr double tempo_guess_centre = 120.0;
+inline constexpr double tempo_guess_low = 70.0;
+inline constexpr double tempo_guess_high = 180.0;
+
+// The region of `slot`'s sound, as heard: the loop markers with the loop on,
+// else S..E; its source frames at the sound's speed (its time mode's), at
+// the root key, in seconds. None for an oscillator, no sound or an empty
+// region.
+[[nodiscard]] std::optional<double> heard_region_seconds(const engine::SamplerZone& zone, engine::SoundSlot slot);
+// The count whose tempo lands nearest 120 within 70-180; else the one
+// nearest 120.
+[[nodiscard]] std::size_t guess_tempo_count(double seconds, std::uint32_t beats_per_bar) noexcept;
+
+struct TempoFromLoop {
+    double seconds = 0.0;          // the region as heard
+    std::uint32_t beats_per_bar = 4;
+    std::size_t count = 0;         // into the counts
+    bool loop = false;             // the region is the loop (else S..E)
+
+    [[nodiscard]] std::uint32_t beats() const noexcept { return tempo_count_beats(count, beats_per_bar); }
+    [[nodiscard]] double bpm() const noexcept;
+    // Within the top bar's range (20-300, 0070): SET is greyed outside it.
+    [[nodiscard]] bool settable() const noexcept;
+    [[nodiscard]] bool can_halve() const noexcept { return count > 0; }
+    [[nodiscard]] bool can_double() const noexcept { return count + 1 < tempo_count_n; }
+    // ÷2 / ×2: the previous / next count (clamped at the ends).
+    [[nodiscard]] TempoFromLoop halved() const noexcept;
+    [[nodiscard]] TempoFromLoop doubled() const noexcept;
+    // "2 BARS = 96.40 BPM".
+    [[nodiscard]] std::string text() const;
+    friend bool operator==(const TempoFromLoop&, const TempoFromLoop&) = default;
+};
+// The guess for `slot`'s sound in the metre `beats_per_bar`; none where
+// heard_region_seconds has none (an oscillator: the tile is hidden).
+[[nodiscard]] std::optional<TempoFromLoop> tempo_from_loop(const engine::SamplerZone& zone, engine::SoundSlot slot,
+                                                           std::uint32_t beats_per_bar);
+
 // Tape left per sounding note (ADR 0025): the note's name and the share of
 // the tape it has left (0-1), in the round's order.
 struct TapeLeft {
@@ -314,6 +368,29 @@ struct ShapeControlsLayout {
 [[nodiscard]] ShapeControlsLayout layout_shape_controls(const Rect& area, int page, EnvView env = EnvView::amp,
                                                         ShapeSoundView sound = {});
 
+// Issue #174: the tempo strip, over TEMPO's row from TEMPO to the row's end
+// (before the page button): its label line ("Tempo From Loop"), then the
+// text and ÷2, ×2, SET, CANCEL (44 px). Empty when TEMPO isn't shown.
+namespace tempo_strip {
+inline constexpr int text_w = 220;
+inline constexpr int halve_w = 52;
+inline constexpr int double_w = 52;
+inline constexpr int set_w = 64;
+inline constexpr int cancel_w = 88;
+} // namespace tempo_strip
+struct TempoStripLayout {
+    Rect strip;
+    Rect text;
+    Rect halve;
+    Rect dbl;
+    Rect set;
+    Rect cancel;
+    [[nodiscard]] bool empty() const noexcept { return strip.empty(); }
+};
+[[nodiscard]] TempoStripLayout layout_tempo_strip(const ShapeControlsLayout& layout, const Rect& area);
+// True for a control the open strip covers (its rect overlaps the strip).
+[[nodiscard]] bool tempo_strip_covers(const TempoStripLayout& strip, const Rect& r) noexcept;
+
 // ---------------------------------------------------------------------------
 // MIDI learn (0104, 0107: app actions in the mapping; issue #83 adds value
 // actions for the knobs and the wave's handles)
@@ -324,6 +401,9 @@ inline constexpr std::string_view shape_page_action = "shape_page";
 // scroll from the start to the end.
 inline constexpr std::string_view shape_zoom_action = "shape_zoom";
 inline constexpr std::string_view shape_scroll_action = "shape_scroll";
+// Issue #174: the tempo strip's SET, a press ("shape_tempo" is TEMPO's).
+// With the strip open it sets the strip's tempo; closed, the guess's.
+inline constexpr std::string_view shape_tempo_set_action = "shape_tempo_set";
 
 // "shape_cutoff", "shape_time_mode"...
 [[nodiscard]] std::string shape_action_name(ShapeCtl ctl);
@@ -340,6 +420,7 @@ struct ShapeAction {
     bool page = false;                // the page button
     enum class View : std::uint8_t { none, zoom, scroll };
     View view = View::none;           // issue #97: the wave's zoom or scroll
+    bool tempo_set = false;           // issue #174: the tempo strip's SET
     friend bool operator==(const ShapeAction&, const ShapeAction&) = default;
 };
 [[nodiscard]] std::optional<ShapeAction> parse_shape_action(std::string_view name);

@@ -34,7 +34,8 @@
 //   --demo-shape=<s>     debug: a generated sound published to the selected track in a SHAPE state (a, ab,
 //                        loop, pingpong, reverse, playheads, drag, tape, struck, take, cut, cutdrag, fenv; osc,
 //                        oscab: oscillators, issue #169; fm: FM on, the FM
-//                        envelope chosen, issue #171; "-zoom", "-whole",
+//                        envelope chosen, issue #171; tempo: the loop on and
+//                        the TEMPO strip open, issue #174; "-zoom", "-whole",
 //                        "-zooming" set the wave's view, then "-p<n>" shows the
 //                        controls' page n, e.g. ab-zoom-p2), playheads in the view state
 //   --demo-midi-fx=<s>   debug: a MIDI FX chain on the selected track (engine state) in a state of the row

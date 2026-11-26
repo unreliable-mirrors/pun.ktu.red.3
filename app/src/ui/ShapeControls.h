@@ -71,6 +71,22 @@ public:
     [[nodiscard]] Control* control(ui::ShapeCtl ctl) const noexcept;
     [[nodiscard]] TapButton& page_button() noexcept { return page_; }
 
+    // Issue #174 (ADR 0200): TEMPO FROM LOOP. TEMPO (a tap or a learned
+    // press) opens the strip over its row: "2 BARS = 96.40 BPM", ÷2, ×2,
+    // SET (greyed outside 20-300) and CANCEL. SET sets the song tempo
+    // through the view model and closes it; the sound stays as it is.
+    void open_tempo();
+    void close_tempo();
+    [[nodiscard]] bool tempo_open() const noexcept { return tempo_.has_value(); }
+    [[nodiscard]] const std::optional<ui::TempoFromLoop>& tempo() const noexcept { return tempo_; }
+    [[nodiscard]] const ui::TempoStripLayout& tempo_layout() const noexcept { return tempo_layout_; }
+    [[nodiscard]] TapButton& tempo_halve_button() noexcept { return tempo_halve_; }
+    [[nodiscard]] TapButton& tempo_double_button() noexcept { return tempo_double_; }
+    [[nodiscard]] TapButton& tempo_set_button() noexcept { return tempo_set_; }
+    [[nodiscard]] TapButton& tempo_cancel_button() noexcept { return tempo_cancel_; }
+    // Debug (--demo-shape=tempo): open the strip once the sound is there.
+    void open_tempo_when_ready() noexcept { tempo_wanted_ = true; }
+
     void paint(juce::Graphics& g) override;
     void paintOverChildren(juce::Graphics& g) override;
     void resized() override;
@@ -113,6 +129,19 @@ private:
     std::vector<ui::TapeLeft> tape_left_;
     std::optional<double> pending_cents_; // Fine, to the engine once per frame
     juce::String learn_key_;
+
+    // Issue #174: the tempo strip (open while set), its layout and buttons.
+    [[nodiscard]] std::optional<ui::TempoFromLoop> tempo_guess() const;
+    void refresh_tempo();
+    void set_tempo_from_loop(const ui::TempoFromLoop& t);
+    [[nodiscard]] bool covered(std::size_t i) const noexcept;
+    std::optional<ui::TempoFromLoop> tempo_;
+    ui::TempoStripLayout tempo_layout_;
+    TapButton tempo_halve_{juce::String(juce::CharPointer_UTF8("\xc3\xb7" "2"))};  // ÷2
+    TapButton tempo_double_{juce::String(juce::CharPointer_UTF8("\xc3\x97" "2"))}; // ×2
+    TapButton tempo_set_{"SET"};
+    TapButton tempo_cancel_{"CANCEL"};
+    bool tempo_wanted_ = false;
 };
 
 } // namespace pun::app
