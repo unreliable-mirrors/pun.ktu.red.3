@@ -1,11 +1,11 @@
 #pragma once
 
 // The recovery files (issue #142, ADR 0166): autosave writes the set to
-// `<base>\recovery\recovery.punset`, the base being the folder of the device
-// settings (%APPDATA%\pun.ktu.red.3, or next to --settings=<file>), and
-// `recovery.json` beside it:
+// `<base>\recovery\recovery.punk3` (ADR 0189), the base being the folder of
+// the device settings (%APPDATA%\pun.ktu.red.3, or next to
+// --settings=<file>), and `recovery.json` beside it:
 //
-//   { "format": 1, "path": "C:\\sets\\Gig.punset", "name": "GIG",
+//   { "format": 1, "path": "C:\\sets\\Gig.punk3", "name": "GIG",
 //     "written": 1764150000000 }
 //
 // "path" is the set's own file ("" for an untitled set), "name" the name
@@ -14,7 +14,11 @@
 // - write(): the set (SetFile::write: a .tmp renamed over the file), then,
 //   only once that succeeded, recovery.json the same way. Run on the set
 //   thread (SetIo::run), so it is ordered with saves, opens and remove().
-// - remove(): both files (missing ones are fine).
+//   An older recovery.punset (before ADR 0189) is removed once it has
+//   been replaced.
+// - remove(): every file, recovery.punset too (missing ones are fine).
+// - exists(): recovery.punk3 or an older recovery.punset is there; it is
+//   offered (found_set_file()) and deleted by the same rules.
 // - read_info(): recovery.json; none when missing or broken.
 
 #include <pun/platform/set_file.hpp>
@@ -37,10 +41,18 @@ struct RecoveryFiles {
 
     // `<base>\recovery`.
     [[nodiscard]] static std::filesystem::path folder(const std::filesystem::path& base) { return base / folder_name; }
+    // The set file write() makes (ADR 0189), and the one written before 0189.
     [[nodiscard]] static std::filesystem::path set_file(const std::filesystem::path& folder)
+    {
+        return folder / "recovery.punk3";
+    }
+    [[nodiscard]] static std::filesystem::path old_set_file(const std::filesystem::path& folder)
     {
         return folder / "recovery.punset";
     }
+    // The set file to offer: set_file() when it is there, else an older
+    // old_set_file() when that is, else set_file().
+    [[nodiscard]] static std::filesystem::path found_set_file(const std::filesystem::path& folder);
     [[nodiscard]] static std::filesystem::path info_file(const std::filesystem::path& folder)
     {
         return folder / "recovery.json";

@@ -1,6 +1,7 @@
 #pragma once
 
-// A set's file (issue #135, ADR 0166): `<name>.punset`, a zip holding
+// A set's file (issue #135, ADR 0166, 0189): `<name>.punk3` (`.punset` before
+// 0189; the reader doesn't check the extension), a zip holding
 //   set.json    every setting, with "format": 1 (engine::set_format)
 //   samples/    each sound's audio as 32-bit float WAV at its own rate and
 //               channels, stored (not deflated): 0001.wav, 0002.wav, ...
@@ -170,8 +171,9 @@ inline constexpr std::string_view bad_sample = "A SAMPLE IS DAMAGED";
 
 class SetFile {
 public:
-    // The file extension, with its dot.
-    static constexpr std::string_view extension = ".punset";
+    // The file extension, with its dot (ADR 0189), and the older one.
+    static constexpr std::string_view extension = ".punk3";
+    static constexpr std::string_view old_extension = ".punset";
 
     // Writes `state` to `<path>.tmp`, flushes it, then renames it over
     // `path` (made with its folder if missing). On failure `path` is left

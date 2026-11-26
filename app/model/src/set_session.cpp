@@ -20,13 +20,31 @@ std::string upper(std::string s)
     return s;
 }
 
-bool ends_with_extension(const std::string& name)
+bool ends_with(const std::string& name, std::string_view ext)
 {
-    if (name.size() < set_extension.size()) {
+    if (name.size() < ext.size()) {
         return false;
     }
-    const std::string tail = upper(name.substr(name.size() - set_extension.size()));
-    return tail == upper(std::string(set_extension));
+    return upper(name.substr(name.size() - ext.size())) == upper(std::string(ext));
+}
+
+// The length of the set extension `name` ends in (.punk3 or .punset, any
+// case), or 0.
+std::size_t extension_length(const std::string& name)
+{
+    if (ends_with(name, set_extension)) {
+        return set_extension.size();
+    }
+    if (ends_with(name, old_set_extension)) {
+        return old_set_extension.size();
+    }
+    return 0;
+}
+
+std::string filename_of(const std::filesystem::path& path)
+{
+    const auto name = path.filename().u8string();
+    return std::string(name.begin(), name.end());
 }
 
 } // namespace
@@ -36,11 +54,8 @@ std::string set_display_name(const std::filesystem::path& path)
     if (path.empty()) {
         return std::string(untitled_set);
     }
-    auto name = path.filename().u8string();
-    std::string s(name.begin(), name.end());
-    if (ends_with_extension(s)) {
-        s.resize(s.size() - set_extension.size());
-    }
+    std::string s = filename_of(path);
+    s.resize(s.size() - extension_length(s));
     return s.empty() ? std::string(untitled_set) : upper(std::move(s));
 }
 
@@ -49,11 +64,21 @@ std::filesystem::path with_set_extension(std::filesystem::path path)
     if (path.empty()) {
         return path;
     }
-    const auto name = path.filename().u8string();
-    if (!ends_with_extension(std::string(name.begin(), name.end()))) {
+    if (extension_length(filename_of(path)) == 0) {
         path += std::string(set_extension);
     }
     return path;
+}
+
+std::filesystem::path with_new_set_extension(std::filesystem::path path)
+{
+    std::string name = filename_of(path);
+    if (!ends_with(name, old_set_extension)) {
+        return path;
+    }
+    name.resize(name.size() - old_set_extension.size());
+    name += set_extension;
+    return path.replace_filename(std::filesystem::path(std::u8string(name.begin(), name.end())));
 }
 
 std::filesystem::path default_set_folder(const std::filesystem::path& documents)

@@ -81,6 +81,7 @@ SetWriteResult RecoveryFiles::write(const std::filesystem::path& folder, const e
         std::filesystem::remove(tmp, ec);
         return {false, "CAN'T WRITE RECOVERY.JSON"};
     }
+    std::filesystem::remove(old_set_file(folder), ec); // replaced (ADR 0189); missing is fine
     return {true, {}};
 }
 
@@ -92,7 +93,9 @@ SetWriteResult RecoveryFiles::remove(const std::filesystem::path& folder)
     std::filesystem::remove(info_file(folder), ec);
     const bool info_ok = !ec;
     std::filesystem::remove(set_file(folder), ec);
-    if (ec || !info_ok) {
+    const bool set_ok = !ec;
+    std::filesystem::remove(old_set_file(folder), ec);
+    if (ec || !info_ok || !set_ok) {
         return {false, "CAN'T DELETE THE RECOVERY FILE"};
     }
     return {true, {}};
@@ -101,7 +104,18 @@ SetWriteResult RecoveryFiles::remove(const std::filesystem::path& folder)
 bool RecoveryFiles::exists(const std::filesystem::path& folder)
 {
     std::error_code ec;
-    return std::filesystem::is_regular_file(set_file(folder), ec);
+    return std::filesystem::is_regular_file(set_file(folder), ec) ||
+           std::filesystem::is_regular_file(old_set_file(folder), ec);
+}
+
+std::filesystem::path RecoveryFiles::found_set_file(const std::filesystem::path& folder)
+{
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(set_file(folder), ec) &&
+        std::filesystem::is_regular_file(old_set_file(folder), ec)) {
+        return old_set_file(folder);
+    }
+    return set_file(folder);
 }
 
 std::optional<RecoveryInfo> RecoveryFiles::read_info(const std::filesystem::path& folder)

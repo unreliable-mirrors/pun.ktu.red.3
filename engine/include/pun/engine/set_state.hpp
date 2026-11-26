@@ -3,7 +3,7 @@
 // A set's state (issue #135, ADR 0166): everything that changes what plays
 // or how it sounds, as plain values, for saving and opening sets. The
 // engine hands one out (Engine::capture_set) and takes one in
-// (Engine::restore_set); platform/ reads and writes it as a .punset file
+// (Engine::restore_set); platform/ reads and writes it as a .punk3 file
 // (SetFile). No I/O and no JUCE here (ADR 0001).
 //
 // One section per domain, in the struct and in set.json alike:

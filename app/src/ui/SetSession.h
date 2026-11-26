@@ -28,7 +28,8 @@
 //
 // Autosave and recovery (#142): every 2 minutes while the dot shows, the set
 // is captured and written on the same set thread to the recovery folder
-// (recovery.punset, then recovery.json), never while a save or open is
+// (recovery.punk3, then recovery.json; an older recovery.punset is still
+// offered and deleted alike, ADR 0189), never while a save or open is
 // asked for or running; the dot stays. A save, DON'T SAVE, NEW, an opened
 // set and a clean quit (end_cleanly) delete it. At start a recovery file is
 // read on the set thread and offered in the message slot: RECOVER <name>
@@ -145,8 +146,8 @@ public:
 
     // Without a chooser (OPEN RECENT #141, tests): through the unsaved box.
     void open_path(const std::filesystem::path& path);
-    // A save to `path` (with .punset added); it becomes the set's file
-    // once written.
+    // A save to `path` (with .punk3 added unless it ends in .punk3 or
+    // .punset); it becomes the set's file once written.
     void save_to(const std::filesystem::path& path);
 
     // OPEN RECENT (#141): the submenu as it shows now (each file checked on

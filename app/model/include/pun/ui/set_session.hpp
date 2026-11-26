@@ -5,8 +5,8 @@
 // SetSession (app/src/ui) runs it with the file chooser, the set thread
 // (platform::SetIo) and the stage-styled box.
 //
-// - Names and paths: the name under the logo, the .punset extension, the
-//   default folder.
+// - Names and paths: the name under the logo, the .punk3 extension (ADR
+//   0189; older sets are .punset and still open), the default folder.
 // - The set menu's entries and the shortcuts (Ctrl+N, Ctrl+O, Ctrl+S,
 //   Ctrl+Shift+S).
 // - SetDirty: the unsaved dot. A set is clean at a mark (the engine's
@@ -37,14 +37,21 @@ namespace pun::ui {
 // ---------------------------------------------------------------------------
 // Names and paths
 
-inline constexpr std::string_view set_extension = ".punset";
+inline constexpr std::string_view set_extension = ".punk3";      // new sets (ADR 0189)
+inline constexpr std::string_view old_set_extension = ".punset"; // sets saved before 0189: still open
 inline constexpr std::string_view untitled_set = "UNTITLED";
 
-// The name under the logo: the file name without .punset, in capitals, or
-// UNTITLED for an empty path.
+// The name under the logo: the file name without .punk3 or .punset, in
+// capitals, or UNTITLED for an empty path.
 [[nodiscard]] std::string set_display_name(const std::filesystem::path& path);
-// `path` with .punset added when it doesn't end in it (any case).
+// `path` with .punk3 added when it ends in neither .punk3 nor .punset (any
+// case): an older set keeps its name.
 [[nodiscard]] std::filesystem::path with_set_extension(std::filesystem::path path);
+// `path` with an ending .punset (any case) replaced by .punk3, else as it is:
+// what SAVE AS... offers for an older set.
+[[nodiscard]] std::filesystem::path with_new_set_extension(std::filesystem::path path);
+// OPEN...'s file chooser filter: both extensions.
+inline constexpr std::string_view open_set_filter = "*.punk3;*.punset";
 // Documents\pun.ktu.red.3\sets.
 [[nodiscard]] std::filesystem::path default_set_folder(const std::filesystem::path& documents);
 

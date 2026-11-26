@@ -177,7 +177,7 @@ SetSession::SetSession(engine::Engine& engine, ui::ViewModel& model, juce::Compo
     if (!recovery_.folder.empty() && platform::RecoveryFiles::exists(recovery_.folder)) {
         rules_.found();
         recovery_info_ = platform::RecoveryFiles::read_info(recovery_.folder);
-        offer_ticket_ = io_->read(platform::RecoveryFiles::set_file(recovery_.folder));
+        offer_ticket_ = io_->read(platform::RecoveryFiles::found_set_file(recovery_.folder));
     }
 }
 
@@ -449,7 +449,7 @@ void SetSession::choose(bool save, const juce::File& initial, std::function<void
     }
     // Asynchronous: the message thread never waits on the dialog.
     chooser_ = std::make_unique<juce::FileChooser>(save ? "Save the set" : "Open a set", initial,
-                                                   "*" + str(ui::set_extension));
+                                                   save ? "*" + str(ui::set_extension) : str(ui::open_set_filter));
     const int flags = save ? juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles |
                                  juce::FileBrowserComponent::warnAboutOverwriting
                            : juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles;
@@ -542,7 +542,8 @@ void SetSession::save_for_flow()
 void SetSession::choose_save_path(bool continues)
 {
     const juce::File initial =
-        path_.empty() ? folder_file().getChildFile(str(ui::untitled_set) + str(ui::set_extension)) : file_of(path_);
+        path_.empty() ? folder_file().getChildFile(str(ui::untitled_set) + str(ui::set_extension))
+                      : file_of(ui::with_new_set_extension(path_)); // an older .punset set: SAVE AS offers .punk3
     choose(true, initial, [this, continues](const juce::File& f) {
         if (f == juce::File()) {
             if (continues) {

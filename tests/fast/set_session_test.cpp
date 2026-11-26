@@ -1,6 +1,6 @@
 // SETS in the app (issue #140, ADR 0166): the plain logic. The name under
-// the logo and the .punset extension; the set menu's entries and their
-// enabled state; the shortcuts; the unsaved dot (a mark of the engine's
+// the logo and the .punk3 extension (and the older .punset, ADR 0189); the
+// set menu's entries and their enabled state; the shortcuts; the unsaved dot (a mark of the engine's
 // revision and the TRACKS row's serial); one save at a time; the unsaved
 // box's flow; and the TRACKS row in a set.
 
@@ -22,20 +22,36 @@ using Step = u::UnsavedFlow::Step;
 TEST_CASE("sets: the name under the logo is the file's, in capitals, or UNTITLED", "[sets]")
 {
     CHECK(u::set_display_name({}) == "UNTITLED");
+    CHECK(u::set_display_name(fs::path("C:/sets/Friday Gig.punk3")) == "FRIDAY GIG");
+    CHECK(u::set_display_name(fs::path("C:/sets/friday.PUNK3")) == "FRIDAY");
+    CHECK(u::set_display_name(fs::path("C:/sets/v2.final.punk3")) == "V2.FINAL");
+    CHECK(u::set_display_name(fs::path("C:/sets/no extension")) == "NO EXTENSION");
+    CHECK(u::set_display_name(fs::path("C:/sets/.punk3")) == "UNTITLED");
+    // An older set (before ADR 0189): either extension is dropped.
     CHECK(u::set_display_name(fs::path("C:/sets/Friday Gig.punset")) == "FRIDAY GIG");
     CHECK(u::set_display_name(fs::path("C:/sets/friday.PUNSET")) == "FRIDAY");
-    CHECK(u::set_display_name(fs::path("C:/sets/v2.final.punset")) == "V2.FINAL");
-    CHECK(u::set_display_name(fs::path("C:/sets/no extension")) == "NO EXTENSION");
     CHECK(u::set_display_name(fs::path("C:/sets/.punset")) == "UNTITLED");
+    CHECK(u::set_display_name(fs::path("C:/sets/old.punset.punk3")) == "OLD.PUNSET");
 }
 
-TEST_CASE("sets: .punset is added when missing, kept when there in any case", "[sets]")
+TEST_CASE("sets: .punk3 is added when missing, either extension kept when there in any case", "[sets]")
 {
-    CHECK(u::with_set_extension(fs::path("C:/sets/gig")) == fs::path("C:/sets/gig.punset"));
+    CHECK(u::set_extension == ".punk3");
+    CHECK(u::with_set_extension(fs::path("C:/sets/gig")) == fs::path("C:/sets/gig.punk3"));
+    CHECK(u::with_set_extension(fs::path("C:/sets/gig.punk3")) == fs::path("C:/sets/gig.punk3"));
+    CHECK(u::with_set_extension(fs::path("C:/sets/gig.PunK3")) == fs::path("C:/sets/gig.PunK3"));
     CHECK(u::with_set_extension(fs::path("C:/sets/gig.punset")) == fs::path("C:/sets/gig.punset"));
     CHECK(u::with_set_extension(fs::path("C:/sets/gig.PunSet")) == fs::path("C:/sets/gig.PunSet"));
-    CHECK(u::with_set_extension(fs::path("C:/sets/gig.wav")) == fs::path("C:/sets/gig.wav.punset"));
-    CHECK(u::with_set_extension(fs::path("C:/sets/v1.2")) == fs::path("C:/sets/v1.2.punset"));
+    CHECK(u::with_set_extension(fs::path("C:/sets/gig.wav")) == fs::path("C:/sets/gig.wav.punk3"));
+    CHECK(u::with_set_extension(fs::path("C:/sets/v1.2")) == fs::path("C:/sets/v1.2.punk3"));
+    // SAVE AS... on an older set offers .punk3.
+    CHECK(u::with_new_set_extension(fs::path("C:/sets/gig.punset")) == fs::path("C:/sets/gig.punk3"));
+    CHECK(u::with_new_set_extension(fs::path("C:/sets/gig.PUNSET")) == fs::path("C:/sets/gig.punk3"));
+    CHECK(u::with_new_set_extension(fs::path("C:/sets/.punset")) == fs::path("C:/sets/.punk3"));
+    CHECK(u::with_new_set_extension(fs::path("C:/sets/gig.punk3")) == fs::path("C:/sets/gig.punk3"));
+    CHECK(u::with_new_set_extension(fs::path("C:/sets/gig")) == fs::path("C:/sets/gig"));
+    CHECK(u::with_new_set_extension({}).empty());
+    CHECK(u::open_set_filter == "*.punk3;*.punset");
     CHECK(u::with_set_extension({}).empty());
     CHECK(u::default_set_folder(fs::path("C:/Users/me/Documents")) ==
           fs::path("C:/Users/me/Documents") / "pun.ktu.red.3" / "sets");

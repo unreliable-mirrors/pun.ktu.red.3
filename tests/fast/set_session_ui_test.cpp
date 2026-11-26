@@ -1,11 +1,12 @@
 // SETS in the app (issue #140, ADR 0166): SetSession with a real engine and
 // the set thread, without a window (the file chooser is stood in for).
-// SAVE on an untitled set asks for a place and adds .punset; SAVING..., then
+// SAVE on an untitled set asks for a place and adds .punk3; SAVING..., then
 // SAVED <name>; a change during the write keeps the dot; OPEN replaces the
 // set (tempo, the TRACKS row) and is clean; a bad file says CAN'T OPEN and
 // changes nothing; NEW, OPEN and quitting with the dot ask in the box:
 // Esc cancels, DON'T SAVE goes on, Enter saves and goes on, a failed save
-// stops; the box eats every key.
+// stops; the box eats every key. An older .punset set (ADR 0189) opens, by
+// OPEN... and OPEN RECENT; SAVE keeps its name, SAVE AS... offers .punk3.
 
 #include "SetSession.h"
 #include "TopBar.h"
@@ -60,6 +61,7 @@ struct Rig {
     fs::path next_choice;
     int choosers = 0;
     bool last_chooser_saves = false;
+    fs::path last_initial; // the file or folder the chooser started at
     double now = 1000.0;
     std::unique_ptr<SetSession> session;
 
@@ -76,8 +78,9 @@ struct Rig {
         hooks.post_message = [this](const juce::String& t, u::MessageKind k) {
             messages.emplace_back(t.toStdString(), k);
         };
-        hooks.choose = [this](bool save, const juce::File&, std::function<void(const juce::File&)> done) {
+        hooks.choose = [this](bool save, const juce::File& initial, std::function<void(const juce::File&)> done) {
             ++choosers;
+            last_initial = fs::path(initial.getFullPathName().toWideCharPointer());
             last_chooser_saves = save;
             done(next_choice.empty() ? juce::File() : to_juce(next_choice));
         };
@@ -124,7 +127,7 @@ TEST_CASE("set session: SAVE, SAVE AS and the dot", "[ui][sets]")
     REQUIRE(r.model.set_tempo(133.0));
     CHECK(s.dirty());
 
-    // SAVE on an untitled set asks for a place; .punset is added.
+    // SAVE on an untitled set asks for a place; .punk3 is added.
     r.next_choice = r.temp.dir / "sets" / "Friday Gig";
     s.command(u::SetCommand::save);
     CHECK(r.choosers == 1);
@@ -134,7 +137,8 @@ TEST_CASE("set session: SAVE, SAVE AS and the dot", "[ui][sets]")
     CHECK(s.saving());
     REQUIRE(r.settle());
     CHECK(r.last() == "SAVED FRIDAY GIG");
-    CHECK(s.path() == r.temp.dir / "sets" / "Friday Gig.punset");
+    CHECK(r.last_initial == r.temp.dir / "sets" / "UNTITLED.punk3");
+    CHECK(s.path() == r.temp.dir / "sets" / "Friday Gig.punk3");
     CHECK(s.name() == "FRIDAY GIG");
     CHECK_FALSE(s.dirty());
     const auto file = pun::platform::SetFile::read(s.path());
@@ -194,7 +198,7 @@ TEST_CASE("set session: OPEN replaces the set; a bad file changes nothing; NEW",
     REQUIRE(r.model.set_tempo(97.5));
     (void)r.row.add();
     r.row.rename(1, "BASS");
-    r.next_choice = r.temp.dir / "a.punset";
+    r.next_choice = r.temp.dir / "a.punk3";
     s.command(u::SetCommand::save_as);
     REQUIRE(r.settle());
     REQUIRE_FALSE(s.dirty());
@@ -244,6 +248,58 @@ TEST_CASE("set session: OPEN replaces the set; a bad file changes nothing; NEW",
     s.prompt().press(1);
     REQUIRE(r.settle());
     CHECK(r.last() == "CAN'T OPEN: SET NOT FOUND");
+}
+
+TEST_CASE("set session: an older .punset set opens; SAVE keeps its name, SAVE AS offers .punk3", "[ui][sets]")
+{
+    Rig r;
+    auto& s = *r.session;
+    // A set saved before ADR 0189: the same contents, the old name.
+    const fs::path old = r.temp.dir / "Old Gig.punset";
+    e::SetState state;
+    state.transport.tempo_bpm = 101.0;
+    REQUIRE(pun::platform::SetFile::write(old, state).ok);
+
+    // OPEN... (both extensions in the filter) opens it, named without .punset.
+    r.next_choice = old;
+    s.command(u::SetCommand::open);
+    REQUIRE(r.settle());
+    CHECK(r.last() == "OPENED OLD GIG");
+    CHECK(s.name() == "OLD GIG");
+    CHECK(s.path() == old);
+    CHECK(r.tempo() == 101.0);
+
+    // SAVE writes back to the same .punset file, not renamed.
+    REQUIRE(r.model.set_tempo(102.0));
+    const int choosers = r.choosers;
+    s.command(u::SetCommand::save);
+    REQUIRE(r.settle());
+    CHECK(r.choosers == choosers); // no chooser
+    CHECK(r.last() == "SAVED OLD GIG");
+    CHECK(s.path() == old);
+    CHECK_FALSE(fs::exists(r.temp.dir / "Old Gig.punk3"));
+    CHECK(pun::platform::SetFile::read(old).state->transport.tempo_bpm == 102.0);
+
+    // SAVE AS... offers the .punk3 name beside it.
+    r.next_choice.clear();
+    s.command(u::SetCommand::save_as);
+    CHECK(r.last_initial == r.temp.dir / "Old Gig.punk3");
+
+    // OPEN RECENT opens it too, by its .punset path; then a new .punk3 one.
+    s.command(u::SetCommand::new_set);
+    REQUIRE(r.settle());
+    s.open_recent(old);
+    REQUIRE(r.settle());
+    CHECK(s.name() == "OLD GIG");
+    CHECK(r.tempo() == 102.0);
+    r.next_choice = r.temp.dir / "New Gig";
+    s.command(u::SetCommand::save_as);
+    REQUIRE(r.settle());
+    CHECK(s.path() == r.temp.dir / "New Gig.punk3");
+    CHECK(pun::platform::SetFile::read(r.temp.dir / "New Gig.punk3").state->transport.tempo_bpm == 102.0);
+    s.open_recent(old);
+    REQUIRE(r.settle());
+    CHECK(s.path() == old);
 }
 
 TEST_CASE("set session: the unsaved box asks before NEW, OPEN and quitting", "[ui][sets]")
@@ -303,11 +359,11 @@ TEST_CASE("set session: the unsaved box asks before NEW, OPEN and quitting", "[u
     REQUIRE(r.frames_until([&] { return quits == 2; }));
     CHECK(s.name() == "KEEP");
     CHECK_FALSE(s.dirty());
-    CHECK(fs::is_regular_file(r.temp.dir / "keep.punset"));
+    CHECK(fs::is_regular_file(r.temp.dir / "keep.punk3"));
 
     // DON'T SAVE goes on: OPEN's chooser, then the file opens.
     REQUIRE(r.model.set_tempo(160.0));
-    r.next_choice = r.temp.dir / "keep.punset";
+    r.next_choice = r.temp.dir / "keep.punk3";
     s.command(u::SetCommand::open);
     REQUIRE(s.prompt().asking());
     CHECK(s.prompt().detail() == "SAVE THEM BEFORE OPENING ANOTHER SET?");
@@ -324,7 +380,7 @@ TEST_CASE("set session: the unsaved box asks before NEW, OPEN and quitting", "[u
     s.prompt().press(0);
     REQUIRE(r.settle());
     REQUIRE(r.settle());
-    CHECK(pun::platform::SetFile::read(r.temp.dir / "keep.punset").state->transport.tempo_bpm == 170.0);
+    CHECK(pun::platform::SetFile::read(r.temp.dir / "keep.punk3").state->transport.tempo_bpm == 170.0);
     CHECK(s.name() == "UNTITLED");
     CHECK(r.tempo() == e::SetTransport{}.tempo_bpm);
 }
@@ -377,7 +433,7 @@ TEST_CASE("set session: OPEN RECENT lists the sets opened and saved, kept in the
     r.next_choice = r.temp.dir / "two";
     s.command(u::SetCommand::save_as);
     REQUIRE(r.settle());
-    r.next_choice = r.temp.dir / "one.punset";
+    r.next_choice = r.temp.dir / "one.punk3";
     s.command(u::SetCommand::open);
     REQUIRE(r.settle());
     REQUIRE(r.last() == "OPENED ONE");
@@ -386,7 +442,7 @@ TEST_CASE("set session: OPEN RECENT lists the sets opened and saved, kept in the
     CHECK(menu.items[0].label == "ONE");
     CHECK(menu.items[1].label == "TWO");
     CHECK(menu.clear_enabled);
-    CHECK(u::same_set_path(menu.items[0].path, r.temp.dir / "one.punset"));
+    CHECK(u::same_set_path(menu.items[0].path, r.temp.dir / "one.punk3"));
 
     // On disk, in the settings form; a new session reads it back.
     {
@@ -403,7 +459,7 @@ TEST_CASE("set session: OPEN RECENT lists the sets opened and saved, kept in the
     }
 
     // A file gone: greyed; chosen anyway, SET NOT FOUND, and it stays.
-    fs::remove(r.temp.dir / "two.punset");
+    fs::remove(r.temp.dir / "two.punk3");
     menu = s.recent_menu();
     REQUIRE(menu.items.size() == 2);
     CHECK_FALSE(menu.items[0].missing);

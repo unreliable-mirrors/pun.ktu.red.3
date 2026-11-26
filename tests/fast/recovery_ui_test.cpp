@@ -3,7 +3,7 @@
 // folder (never the real %APPDATA%). The clock is the test's: frames are
 // ticked with whatever time the test says.
 //
-// - Autosave writes recovery.punset and recovery.json 2 minutes after the
+// - Autosave writes recovery.punk3 and recovery.json 2 minutes after the
 //   dot, the dot stays; a simulated crash (no clean quit) leaves them; the
 //   next start offers RECOVER <name> (<time>); RECOVER restores the set at
 //   its own path, dirty, and OPEN RECENT gets the set's path.
@@ -12,6 +12,8 @@
 //   set takes the offer away and keeps the file for the next start.
 // - A failed autosave says AUTOSAVE FAILED once, in lavender; an autosave
 //   waits for a save.
+// - An older recovery.punset (before ADR 0189) is offered, recovered and
+//   deleted alike; an autosave replaces it with recovery.punk3.
 // - The top bar's offer strip: RECOVER and DISCARD in the message slot.
 
 #include "SetSession.h"
@@ -166,7 +168,7 @@ TEST_CASE("recovery: autosave, a crash, the offer at the next start, RECOVER", "
     r.next_choice = r.temp.dir / "Friday Gig";
     s.command(u::SetCommand::save_as);
     REQUIRE(r.settle());
-    const fs::path gig = r.temp.dir / "Friday Gig.punset";
+    const fs::path gig = r.temp.dir / "Friday Gig.punk3";
     REQUIRE(s.path() == gig);
     REQUIRE(r.model.set_tempo(123.0));
     (void)r.row.add();
@@ -308,7 +310,7 @@ TEST_CASE("recovery: a save, DON'T SAVE, NEW, an opened set and a clean quit del
     REQUIRE(r.model.set_tempo(103.0));
     REQUIRE(r.autosave());
     REQUIRE(r.file_there());
-    s.open_path(r.temp.dir / "a.punset");
+    s.open_path(r.temp.dir / "a.punk3");
     REQUIRE(s.prompt().asking());
     s.prompt().press(1);
     REQUIRE(r.settle());
@@ -402,6 +404,83 @@ TEST_CASE("recovery: a broken recovery file offers only DISCARD", "[ui][sets][re
     REQUIRE(r.settle());
     CHECK_FALSE(s.offering());
     CHECK_FALSE(r.file_there());
+}
+
+TEST_CASE("recovery: an older recovery.punset is offered, recovered and deleted alike", "[ui][sets][recovery]")
+{
+    Rig r;
+    CHECK(p::RecoveryFiles::set_file(r.recovery).filename() == "recovery.punk3");
+    CHECK(p::RecoveryFiles::old_set_file(r.recovery).filename() == "recovery.punset");
+    // Left by a version before ADR 0189: recovery.punset and its info.
+    const fs::path gig = r.temp.dir / "Old Gig.punset";
+    auto leave_old = [&](double tempo) {
+        r.session.reset();
+        e::SetState state;
+        state.transport.tempo_bpm = tempo;
+        REQUIRE(p::SetFile::write(p::RecoveryFiles::old_set_file(r.recovery), state).ok);
+        const p::RecoveryInfo info{gig, "OLD GIG", 1764150000000};
+        std::ofstream(p::RecoveryFiles::info_file(r.recovery), std::ios::binary)
+            << p::RecoveryFiles::info_json(info);
+    };
+    auto old_there = [&] { return fs::is_regular_file(p::RecoveryFiles::old_set_file(r.recovery)); };
+
+    // Offered, and RECOVER restores it at its own (.punset) path.
+    leave_old(131.0);
+    CHECK(p::RecoveryFiles::exists(r.recovery));
+    CHECK(p::RecoveryFiles::found_set_file(r.recovery) == p::RecoveryFiles::old_set_file(r.recovery));
+    r.start();
+    {
+        auto& s = *r.session;
+        REQUIRE(r.frames_until([&] { return s.offering(); }));
+        CHECK(s.offer_can_recover());
+        CHECK(r.offer.rfind("RECOVER OLD GIG (", 0) == 0);
+        s.recover();
+        REQUIRE(r.settle());
+        CHECK(r.last() == "RECOVERED OLD GIG");
+        CHECK(r.tempo() == 131.0);
+        CHECK(s.path() == gig);
+        CHECK(s.name() == "OLD GIG");
+        CHECK(old_there()); // kept, as the new name would be
+        // An autosave writes recovery.punk3 and the old file goes.
+        REQUIRE(r.model.set_tempo(132.0));
+        REQUIRE(r.autosave());
+        CHECK(r.file_there());
+        CHECK_FALSE(old_there());
+        CHECK(p::RecoveryFiles::found_set_file(r.recovery) == p::RecoveryFiles::set_file(r.recovery));
+        CHECK(p::SetFile::read(p::RecoveryFiles::set_file(r.recovery)).state->transport.tempo_bpm == 132.0);
+        // A clean quit deletes it.
+        s.end_cleanly();
+        REQUIRE(r.settle());
+        CHECK_FALSE(r.file_there());
+        CHECK_FALSE(r.info_there());
+    }
+
+    // DISCARD deletes an old one; nothing comes back.
+    leave_old(133.0);
+    r.start();
+    {
+        auto& s = *r.session;
+        REQUIRE(r.frames_until([&] { return s.offering(); }));
+        s.discard_recovery();
+        REQUIRE(r.settle());
+        CHECK_FALSE(old_there());
+        CHECK_FALSE(r.info_there());
+        CHECK_FALSE(p::RecoveryFiles::exists(r.recovery));
+    }
+
+    // A clean quit with the offer unanswered keeps an old one, as it keeps
+    // a new one: offered again at the next start.
+    leave_old(134.0);
+    r.start();
+    {
+        auto& s = *r.session;
+        REQUIRE(r.frames_until([&] { return s.offering(); }));
+        s.end_cleanly();
+        REQUIRE(r.settle());
+        CHECK(old_there());
+    }
+    r.start();
+    REQUIRE(r.frames_until([&] { return r.session->offering(); }));
 }
 
 TEST_CASE("recovery: a failed autosave says so once, quietly; an autosave waits for a save", "[ui][sets][recovery]")
