@@ -66,6 +66,21 @@ inline constexpr std::uint32_t max_undo_labels = 50; // the engine's history dep
 [[nodiscard]] std::uint32_t page_count(const engine::ClipContents& contents) noexcept;
 [[nodiscard]] std::uint32_t page_of_step(engine::StepLength step, std::uint32_t clip_step) noexcept;
 
+// The view (ADR 0190): ◀ ▶ move it by half a page, 8 steps (6 for
+// triplets), so it starts on any half page. Its start is counted in half
+// pages; the last view is the first that reaches the clip's end.
+[[nodiscard]] std::uint32_t half_page(engine::StepLength step) noexcept;
+// The views of the clip (at least 1).
+[[nodiscard]] std::uint32_t view_count(const engine::ClipContents& contents) noexcept;
+// The view starting on the half page that holds `clip_step` (the last view
+// at most).
+[[nodiscard]] std::uint32_t view_of_step(const engine::ClipContents& contents, std::uint32_t clip_step) noexcept;
+// The first step of a view.
+[[nodiscard]] std::uint32_t view_first_step(engine::StepLength step, std::uint32_t view) noexcept;
+// The page readout: the bars in view, the first step's bar.beat to the last
+// one's within the clip: "BARS 1.3–2.4", or "BAR 1.1" for one beat.
+[[nodiscard]] std::string view_bars(const engine::ClipContents& contents, std::uint32_t view);
+
 // ---------------------------------------------------------------------------
 // Layout, in the bottom row's content rectangle (x and y from its corner).
 
@@ -74,7 +89,7 @@ enum class ClipHeaderTile : std::uint8_t {
     rows_up,     // ▲ scroll the rows
     rows_down,   // ▼
     page_prev,   // ◀
-    page,        // BAR 2/4 and FOLLOW (a tap toggles FOLLOW)
+    page,        // BARS 1.3–2.4 and FOLLOW (a tap toggles FOLLOW)
     page_next,   // ▶
     step,        // 1/16 ... (never moves a note)
     length,      // bars
@@ -207,10 +222,11 @@ struct StepLook {
 // after the page's last cell is a tie of the same note (row_cells calls it).
 void mark_runs(std::vector<StepLook>& cells, bool continues_right) noexcept;
 
-// The cells of one row on one page. `playhead`: the step playing (nullopt:
-// none); `sounding`: the row's pitch sounds now.
+// The cells of one row in view: `cells` steps from `first_step` (any half
+// page, ADR 0190; 0153's open edges are the view's). `playhead`: the step
+// playing (nullopt: none); `sounding`: the row's pitch sounds now.
 [[nodiscard]] std::vector<StepLook> row_cells(const engine::ClipContents& contents, const ClipRow& row,
-                                              std::uint32_t page, std::size_t cells,
+                                              std::uint32_t first_step, std::size_t cells,
                                               const std::vector<engine::ClipNote>& heard,
                                               std::optional<std::uint32_t> playhead, bool sounding);
 // The step a note shown in `step` starts in (a tie walks back to its
@@ -234,6 +250,7 @@ struct CellDrag {
     std::uint8_t pitch = 60;
     std::uint32_t start_step = 0;    // the note's start
     std::uint32_t first_length = 1;  // in steps, at the press
+    std::uint32_t grab_step = 0;     // the step pressed (of the clip)
     std::uint8_t first_velocity = 100;
     bool sent = false;               // an edit went out (later ones continue the gesture)
 
@@ -241,8 +258,28 @@ struct CellDrag {
     Axis decide(float dx, float dy) noexcept;
     // The length for a pointer `steps` cells right of the press (at least 1).
     [[nodiscard]] std::uint32_t length_for(int steps) const noexcept;
+    // The length for a pointer over the clip's step `step` (in any view,
+    // ADR 0190), up to the clip's end (`clip_steps` steps).
+    [[nodiscard]] std::uint32_t length_at(std::uint32_t step, std::uint32_t clip_steps) const noexcept;
     // The velocity for a pointer `dy` px below the press (up is louder).
     [[nodiscard]] std::uint8_t velocity_for(float dy) const noexcept;
+};
+
+// A length drag held at the grid's edge (ADR 0190): after hold_ms there the
+// view moves on by half a page, and again after every hold_ms more.
+class EdgeHold {
+public:
+    static constexpr double hold_ms = 400.0;
+    // Each pointer move and each frame. `edge`: +1 at the grid's last
+    // column (with a view after it), -1 at its first (with the note's start
+    // before it), 0 elsewhere. The view's move due now: +1, -1 or 0.
+    int update(int edge, double now_ms) noexcept;
+    void reset() noexcept { edge_ = 0; }
+    [[nodiscard]] int edge() const noexcept { return edge_; }
+
+private:
+    int edge_ = 0;
+    double since_ms_ = 0.0;
 };
 
 // ---------------------------------------------------------------------------
@@ -306,14 +343,23 @@ public:
     // The rows the grid shows: `visible` from the offset (clamped).
     [[nodiscard]] std::size_t clamp_offset(std::size_t rows, std::size_t visible) noexcept;
 
-    // Pages and FOLLOW (on by default: the page follows the playhead; a page
-    // button turns it off).
-    [[nodiscard]] std::uint32_t page() const noexcept { return page_; }
+    // The view and FOLLOW (ADR 0190; FOLLOW on by default, ◀ ▶ turn it
+    // off). The view's start, in half pages (view_first_step).
+    [[nodiscard]] std::uint32_t view() const noexcept { return view_; }
+    [[nodiscard]] std::uint32_t first_step(engine::StepLength step) const noexcept
+    {
+        return view_first_step(step, view_);
+    }
     [[nodiscard]] bool follow() const noexcept { return follow_; }
     void toggle_follow() noexcept { follow_ = !follow_; }
-    void page_by(int delta, std::uint32_t pages) noexcept; // wraps; FOLLOW off
-    // Each frame: the page in view (FOLLOW moves it with the playhead).
-    void update_page(std::uint32_t pages, std::optional<std::uint32_t> playhead_page) noexcept;
+    // ◀ ▶: half a page; wraps; FOLLOW off.
+    void view_by(int delta, std::uint32_t views) noexcept;
+    // The edge hold's move: half a page, no wrap; FOLLOW off. False: the
+    // view was at that end.
+    bool move_view(int delta, std::uint32_t views) noexcept;
+    // Each frame: FOLLOW keeps the view while the playhead (a step of the
+    // clip) is in it; when the playhead leaves, the view starts where it is.
+    void update_view(const engine::ClipContents& contents, std::optional<std::uint32_t> playhead) noexcept;
 
     // + ROW: armed by a tap, it takes the next key held.
     [[nodiscard]] bool plus_row_armed() const noexcept { return plus_row_armed_; }
@@ -365,7 +411,7 @@ private:
     RowsMode rows_mode_ = RowsMode::used;
     std::size_t row_offset_ = 0;
     bool offset_set_ = false;
-    std::uint32_t page_ = 0;
+    std::uint32_t view_ = 0;
     bool follow_ = true;
     bool plus_row_armed_ = false;
     bool clear_armed_ = false;

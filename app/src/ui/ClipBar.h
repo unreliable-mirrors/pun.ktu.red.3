@@ -8,8 +8,8 @@
 //   lines (who uses it, a copy's original, a clip kept from the track
 //   before), SHARE (COPY / LINKED), LAUNCH Q (GLOBAL, BAR, BEAT, NOW), NEW,
 //   KEEP and RECENT ▲ (RECENT CLIPS opens upward over the column).
-// - The grid (220, 400): a header of tools (ROWS, ▲ ▼, ◀ BAR n/N ▶ with
-//   FOLLOW, STEP, LENGTH, ×2, SHIFT ◀ ▶, TRANS −1 +1, CLEAR ALL in two taps,
+// - The grid (220, 400): a header of tools (ROWS, ▲ ▼, ◀ BARS 1.3–2.4 ▶ with
+//   FOLLOW (half a page a press, ADR 0190), STEP, LENGTH, ×2, SHIFT ◀ ▶, TRANS −1 +1, CLEAR ALL in two taps,
 //   HEIGHT), a ruler, rows of step cells (tap toggles, Shift+tap an accent;
 //   a drag decides in 8 px: sideways the length, up or down the velocity)
 //   with the playhead, the notes sounding now, heard notes dashed, and at
@@ -211,9 +211,18 @@ private:
     double added_until_ms_ = 0.0;                  // + ADD LAST's ADDED flash
     juce::String added_text_;
 
-    // A drag on a cell or the lane.
+    // A drag on a cell or the lane. A length drag held at the grid's edge
+    // moves the view on (ADR 0190): `tick` times the hold.
     ui::CellDrag drag_;
     int drag_column_ = 0;
+    bool length_drag_ = false;  // a length drag is on
+    int length_column_ = 0;     // the column the pointer is over
+    ui::EdgeHold edge_hold_;
+    // The length drag at length_column_ (in the view now): `moved` (the
+    // pointer moved) sends the length; then the edge hold, whose move
+    // sends it again for the new view.
+    void drag_length(bool moved, double now_ms);
+    [[nodiscard]] std::uint32_t view_first() const noexcept; // the first step in view
 
     std::vector<std::unique_ptr<ClipPart>> parts_;
     std::array<ClipPart*, ui::clip_header_tiles> header_{};

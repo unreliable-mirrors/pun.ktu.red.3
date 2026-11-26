@@ -147,6 +147,25 @@ void draw_face(juce::Graphics& g, juce::Rectangle<int> r, const Face& f, juce::C
     }
 }
 
+// A value the face will show next, made ahead as draw_face draws it (issue
+// #150).
+void prepare_face_value(juce::Graphics& g, juce::Rectangle<int> r, const Face& f, juce::Colour colour,
+                        const juce::String& value, float value_size = 15.0f)
+{
+    if (value.isEmpty()) {
+        return;
+    }
+    const juce::Colour ink = f.dim ? theme::dim(colour) : colour;
+    auto area = r.reduced(6, 3);
+    if (f.label.isNotEmpty()) {
+        area.removeFromTop(12);
+    }
+    g.setFont(theme::font(value_size));
+    text_cache::prepare_fitted(g, value, area,
+                               f.label.isNotEmpty() ? juce::Justification::bottomLeft : juce::Justification::centredLeft,
+                               1, 0.6f, f.on ? theme::background : ink);
+}
+
 juce::String names(const std::vector<std::uint32_t>& tracks, const std::function<juce::String(std::size_t)>& label)
 {
     juce::String s;
@@ -546,6 +565,11 @@ void ClipBarComponent::tick(std::uint32_t dirty, double now_ms)
     now_ms_ = now_ms;
     ui_.update(now_ms);
     poll_library();
+    // A length drag held at the grid's edge (ADR 0190): timed here, as the
+    // pointer may not move.
+    if (length_drag_) {
+        drag_length(false, now_ms);
+    }
     // A REC pass that changed its clip is one undo step (0069, 0072).
     for (const auto& r : model_.finished_passes()) {
         if (!r.changed || r.clip == engine::no_clip) {
@@ -611,12 +635,11 @@ void ClipBarComponent::refresh(double now_ms)
     const std::size_t visible = layout_.rows;
     const std::size_t offset = ui_.clamp_offset(rows_.size(), visible);
     const auto ph = playhead();
-    const std::uint32_t pages = ui::page_count(contents_now);
-    ui_.update_page(pages, ph ? std::optional<std::uint32_t>(ui::page_of_step(contents_now.step, *ph)) : std::nullopt);
+    ui_.update_view(contents_now, ph);
     cells_.clear();
     for (std::size_t r = 0; r < visible && offset + r < rows_.size(); ++r) {
         const auto& row = rows_[offset + r];
-        cells_.push_back(ui::row_cells(contents_now, row, ui_.page(), layout_.cells, heard(), ph,
+        cells_.push_back(ui::row_cells(contents_now, row, ui_.first_step(contents_now.step), layout_.cells, heard(), ph,
                                        !row.plus && row_sounding(row.pitch)));
     }
     if (height_ == ui::BottomHeight::folded) {
@@ -640,7 +663,7 @@ void ClipBarComponent::refresh(double now_ms)
     if (lane_has_row_ && c != nullptr) {
         for (std::size_t i = 0; i < layout_.cells; ++i) {
             lane_[i] = ui::step_velocity(contents_now, lane_pitch_,
-                                         ui_.page() * static_cast<std::uint32_t>(layout_.cells) + static_cast<std::uint32_t>(i));
+                                         view_first() + static_cast<std::uint32_t>(i));
         }
     }
     // The hint under the rows of an empty clip (or no clip), in the grid.
@@ -701,14 +724,13 @@ Face header_face(ClipHeaderTile t, const engine::ClipContents* c, const ui::Clip
     case ClipHeaderTile::rows: f = {"Rows", str(ui::rows_mode_name(ui.rows_mode())), false, none}; break;
     case ClipHeaderTile::rows_up: f = {"Rows", {}, false, none || ui.row_offset() == 0, false, 0}; break;
     case ClipHeaderTile::rows_down: f = {{}, {}, false, none || ui.row_offset() + visible >= rows, false, 1}; break;
-    case ClipHeaderTile::page_prev: f = {"Bar", {}, false, none || (c != nullptr && ui::page_count(*c) < 2), false, 2}; break;
-    case ClipHeaderTile::page: {
-        const std::uint32_t pages = none ? 1 : ui::page_count(*c);
-        f = {ui.follow() ? "Follow" : "Page", juce::String(static_cast<int>(ui.page()) + 1) + "/" + juce::String(static_cast<int>(pages)),
+    case ClipHeaderTile::page_prev: f = {"Bar", {}, false, none || (c != nullptr && ui::view_count(*c) < 2), false, 2}; break;
+    case ClipHeaderTile::page:
+        // The bars in view (ADR 0190).
+        f = {ui.follow() ? "Follow" : "View", none ? juce::String("-") : str(ui::view_bars(*c, ui.view())),
              ui.follow() && !none, none};
         break;
-    }
-    case ClipHeaderTile::page_next: f = {{}, {}, false, none || (c != nullptr && ui::page_count(*c) < 2), false, 3}; break;
+    case ClipHeaderTile::page_next: f = {{}, {}, false, none || (c != nullptr && ui::view_count(*c) < 2), false, 3}; break;
     case ClipHeaderTile::step: f = {"Step", none ? "-" : str(ui::step_name(c->step)), false, !edits}; break;
     case ClipHeaderTile::length:
         f = {"Length", none ? "-" : juce::String(static_cast<int>(c->bars)) + (c->bars == 1 ? " BAR" : " BARS"), false, !edits};
@@ -813,7 +835,7 @@ juce::String ClipBarComponent::element_look(Kind kind, int index, int row_index_
         return look_of_face(f, colour_);
     }
     case Kind::ruler: {
-        juce::String l = colour + "|" + juce::String(static_cast<int>(ui_.page())) + "|" +
+        juce::String l = colour + "|" + juce::String(static_cast<int>(view_first())) + "|" +
                          juce::String(static_cast<int>(layout_.cells)) + "|";
         if (c != nullptr) {
             l << static_cast<int>(c->step) << "|" << static_cast<int>(engine::step_count(*c));
@@ -855,7 +877,7 @@ juce::String ClipBarComponent::element_look(Kind kind, int index, int row_index_
     case Kind::lane_cell: {
         const auto i = static_cast<std::size_t>(index);
         const auto ph = playhead();
-        const bool here = ph && *ph == ui_.page() * static_cast<std::uint32_t>(layout_.cells) + static_cast<std::uint32_t>(i);
+        const bool here = ph && *ph == view_first() + static_cast<std::uint32_t>(i);
         return colour + "|" + juce::String(i < lane_.size() ? static_cast<int>(lane_[i]) : 0) + juce::String(static_cast<int>(here));
     }
     case Kind::hint:
@@ -994,6 +1016,20 @@ void ClipBarComponent::paint_element(juce::Graphics& g, Kind kind, int index, in
             break;
         }
         draw_face(g, r, f, theme::green);
+        if (kind == Kind::header && static_cast<ClipHeaderTile>(index) == ClipHeaderTile::page && c != nullptr) {
+            // The readouts next (ADR 0190), made ahead: ◀ ▶, and the view
+            // FOLLOW turns to when the playhead leaves this one.
+            const std::uint32_t views = ui::view_count(*c);
+            const std::uint32_t at = ui_.view();
+            const std::uint32_t after = ui::view_of_step(
+                *c, (ui_.first_step(c->step) + static_cast<std::uint32_t>(ui::cells_per_page(c->step))) %
+                        std::max<std::uint32_t>(1, engine::step_count(*c)));
+            for (const std::uint32_t next : {(at + 1) % views, (at + views - 1) % views, after}) {
+                if (next != at) {
+                    prepare_face_value(g, r, f, theme::green, str(ui::view_bars(*c, next)));
+                }
+            }
+        }
         break;
     }
     case Kind::ruler: {
@@ -1005,7 +1041,7 @@ void ClipBarComponent::paint_element(juce::Graphics& g, Kind kind, int index, in
         const engine::ClipTick t = engine::ticks_per_step(c->step);
         g.setFont(theme::font(10.0f));
         for (std::size_t i = 0; i < layout_.cells; ++i) {
-            const std::uint32_t step = ui_.page() * static_cast<std::uint32_t>(layout_.cells) + static_cast<std::uint32_t>(i);
+            const std::uint32_t step = view_first() + static_cast<std::uint32_t>(i);
             if (step >= count) {
                 break;
             }
@@ -1167,7 +1203,7 @@ void ClipBarComponent::paint_element(juce::Graphics& g, Kind kind, int index, in
             g.fillRect(box.getX(), box.getBottom() - h, box.getWidth(), 2);
         }
         const auto ph = playhead();
-        if (ph && *ph == ui_.page() * static_cast<std::uint32_t>(layout_.cells) + static_cast<std::uint32_t>(i)) {
+        if (ph && *ph == view_first() + static_cast<std::uint32_t>(i)) {
             g.setColour(theme::green);
             g.drawRect(r, 2);
         }
@@ -1466,11 +1502,14 @@ void ClipBarComponent::element_down(const Element& el)
     }
     drag_ = {};
     drag_column_ = el.index;
+    length_drag_ = false;
+    edge_hold_.reset();
     const auto* c = contents();
     if (c == nullptr) {
         return;
     }
-    const std::uint32_t step = ui_.page() * static_cast<std::uint32_t>(layout_.cells) + static_cast<std::uint32_t>(el.index);
+    const std::uint32_t step = view_first() + static_cast<std::uint32_t>(el.index);
+    drag_.grab_step = step;
     std::uint8_t pitch = lane_pitch_;
     if (el.kind == Kind::cell) {
         const auto r = ui_.row_offset() + static_cast<std::size_t>(el.row);
@@ -1517,10 +1556,9 @@ void ClipBarComponent::element_drag(const Element& el, const juce::MouseEvent& e
                 column = static_cast<int>(i);
             }
         }
-        const std::uint32_t len = drag_.length_for(column - el.index);
-        // Only an edit that changed the clip starts the gesture (an unchanged
-        // one is no step to fold into).
-        drag_.sent = edit(engine::ClipEdit::length(drag_.pitch, drag_.start_step, len), drag_.sent) || drag_.sent;
+        length_drag_ = el.kind == Kind::cell;
+        length_column_ = column;
+        drag_length(true, now_ms_);
     } else if (axis == ui::CellDrag::Axis::velocity) {
         const std::uint8_t vel = drag_.velocity_for(dy);
         drag_.sent = edit(engine::ClipEdit::velocity_of(drag_.pitch, drag_.start_step, vel), drag_.sent) || drag_.sent;
@@ -1528,8 +1566,47 @@ void ClipBarComponent::element_drag(const Element& el, const juce::MouseEvent& e
     }
 }
 
+std::uint32_t ClipBarComponent::view_first() const noexcept
+{
+    const auto* c = contents();
+    return ui_.first_step(c != nullptr ? c->step : engine::StepLength::sixteenth);
+}
+
+void ClipBarComponent::drag_length(bool moved, double now_ms)
+{
+    const auto* c = contents();
+    if (!length_drag_ || c == nullptr || drag_.first_velocity == 0 || view().locked) {
+        return;
+    }
+    const std::uint32_t steps = engine::step_count(*c);
+    const auto send = [&] {
+        const std::uint32_t at = view_first() + static_cast<std::uint32_t>(length_column_);
+        const std::uint32_t len = drag_.length_at(at, steps);
+        // Only an edit that changed the clip starts the gesture (an unchanged
+        // one is no step to fold into).
+        drag_.sent = edit(engine::ClipEdit::length(drag_.pitch, drag_.start_step, len), drag_.sent) || drag_.sent;
+    };
+    if (moved) {
+        send();
+    }
+    // ADR 0190: held at the grid's edge, the view moves on by half a page:
+    // right while a view follows, left while the note starts before the view.
+    const std::uint32_t views = ui::view_count(*c);
+    const auto last = static_cast<int>(layout_.cells) - 1;
+    const int edge = length_column_ >= last && ui_.view() + 1 < views          ? 1
+                     : length_column_ == 0 && view_first() > drag_.start_step ? -1
+                                                                               : 0;
+    const int move = edge_hold_.update(edge, now_ms);
+    if (move != 0 && ui_.move_view(move, views)) {
+        send();
+        refresh(now_ms);
+    }
+}
+
 void ClipBarComponent::element_up(const Element& el, const juce::MouseEvent& e, ui::PressGesture::Release release)
 {
+    length_drag_ = false;
+    edge_hold_.reset();
     if (release != ui::PressGesture::Release::tap) {
         drag_ = {};
         return;
@@ -1540,7 +1617,7 @@ void ClipBarComponent::element_up(const Element& el, const juce::MouseEvent& e, 
         if (r >= rows_.size() || rows_[r].plus || contents() == nullptr) {
             return;
         }
-        const std::uint32_t step = ui_.page() * static_cast<std::uint32_t>(layout_.cells) + static_cast<std::uint32_t>(el.index);
+        const std::uint32_t step = view_first() + static_cast<std::uint32_t>(el.index);
         if (step >= engine::step_count(*contents())) {
             return;
         }
@@ -1751,8 +1828,8 @@ void ClipBarComponent::act(ClipBarAction a)
     case A::rows: ui_.next_rows_mode(); break;
     case A::rows_up: ui_.scroll_rows(-1, rows_.size(), layout_.rows); break;
     case A::rows_down: ui_.scroll_rows(1, rows_.size(), layout_.rows); break;
-    case A::page_prev: ui_.page_by(-1, c != nullptr ? ui::page_count(*c) : 1); break;
-    case A::page_next: ui_.page_by(1, c != nullptr ? ui::page_count(*c) : 1); break;
+    case A::page_prev: ui_.view_by(-1, c != nullptr ? ui::view_count(*c) : 1); break;
+    case A::page_next: ui_.view_by(1, c != nullptr ? ui::view_count(*c) : 1); break;
     case A::follow: ui_.toggle_follow(); break;
     case A::step:
         if (c != nullptr) {

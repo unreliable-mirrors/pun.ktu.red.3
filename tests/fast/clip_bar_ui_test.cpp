@@ -154,3 +154,116 @@ TEST_CASE("clip bar ui: steps, drags, undo, clear and learn drive the engine thr
     }
     CHECK(juce::Component::getCurrentlyFocusedComponent() == nullptr);
 }
+
+TEST_CASE("clip bar ui: the arrow moves half a page; a length drag held at the edge goes on across views (ADR 0190)",
+          "[ui][clip_bar][desktop]")
+{
+    juce::ScopedJuceInitialiser_GUI juce_init;
+    pun::engine::Engine engine;
+    engine.prepare(48000.0, 512);
+    pun::ui::ViewModel model(engine, [&](const pun::engine::Command& c) { return engine.push_command(c); });
+    juce::Component window;
+    ClipBarComponent bar(model);
+    window.setSize(1096, 220);
+    bar.setBounds(0, 0, 1096, 220);
+    window.addAndMakeVisible(bar);
+    pun::test::show_on_desktop(window);
+    auto* peer = window.getPeer();
+    REQUIRE(peer != nullptr);
+
+    double now = 0.0; // the frames' clock: the edge hold is timed by it
+    const auto frame = [&] {
+        now += 20.0;
+        bar.tick(model.update(now), now);
+    };
+    ClipContents c;
+    c.bars = 4; // 64 steps at 1/16: views 8 steps apart
+    c.notes = {ClipNote{67, 4 * 240, 240, 100, false}};
+    REQUIRE(model.add_clip(c) != pun::engine::no_clip);
+    frame();
+    REQUIRE(bar.rows().size() == 2); // G3, + ROW
+    const auto first = [&] { return bar.bar_ui().first_step(pun::engine::StepLength::sixteenth); };
+    const auto g3_length = [&] {
+        const auto n = engine.clip_store().get(model.clip_bar().clip)->notes();
+        const auto g = std::find_if(n.begin(), n.end(), [](const ClipNote& x) { return x.pitch == 67 && x.start == 960; });
+        return g == n.end() ? 0u : g->length / 240;
+    };
+    REQUIRE(g3_length() == 1);
+
+    juce::int64 time = juce::Time::currentTimeMillis();
+    const auto mouse = [&](juce::Point<int> at, juce::ModifierKeys mods) {
+        time += 20;
+        peer->handleMouseEvent(juce::MouseInputSource::InputSourceType::mouse, at.toFloat(), mods,
+                               juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation, time);
+    };
+    const auto at = [&](const pun::ui::Rect& r) { return window.getLocalPoint(&bar, juce::Point<int>(r.x + r.w / 2, r.y + r.h / 2)); };
+    const auto cell = [&](int i) { return at(bar.bar_layout().cell(0, static_cast<std::size_t>(i))); };
+    const auto& header = bar.bar_layout().header;
+    const auto tap_at = [&](juce::Point<int> p) {
+        mouse(p, juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier));
+        mouse(p, juce::ModifierKeys());
+        frame();
+    };
+
+    // ▶ and ◀: half a page; the readout shows the bars in view.
+    const auto readout = [&] { return bar.part(ClipPart::Kind::header, static_cast<int>(pun::ui::ClipHeaderTile::page))->look(); };
+    CHECK(readout().contains(juce::String(juce::CharPointer_UTF8("BARS 1.1\xe2\x80\x93" "1.4"))));
+    tap_at(at(header[static_cast<std::size_t>(pun::ui::ClipHeaderTile::page_next)]));
+    CHECK(first() == 8);
+    CHECK_FALSE(bar.bar_ui().follow());
+    CHECK(readout().contains(juce::String(juce::CharPointer_UTF8("BARS 1.3\xe2\x80\x93" "2.2"))));
+    bar.perform(pun::ui::ClipBarAction::page_prev, true); // the learned press: the same half page
+    CHECK(first() == 0);
+
+    // Drag G3's length from step 5 to the last column and hold there.
+    const int undo_before = static_cast<int>(model.clip_bar().undo);
+    const juce::ModifierKeys held(juce::ModifierKeys::leftButtonModifier);
+    const auto from = cell(4);
+    const auto to = cell(15);
+    mouse(from, held);
+    for (int i = 1; i <= 10; ++i) {
+        mouse(from + (to - from) * i / 10, held);
+    }
+    frame();
+    CHECK(g3_length() == 12); // steps 5-16
+    for (int i = 0; i < 18; ++i) { // the edge since the frame before: 380 ms, not yet
+        frame();
+    }
+    CHECK(first() == 0);
+    for (int i = 0; i < 2; ++i) {
+        frame();
+    }
+    CHECK(first() == 8); // 400 ms: half a page on
+    CHECK(g3_length() == 20);
+    for (int i = 0; i < 20; ++i) {
+        frame();
+    }
+    CHECK(first() == 16); // and on: a second view
+    CHECK(g3_length() == 28);
+    // The pointer moves back a little: the drag carries on in this view.
+    mouse(cell(13), held);
+    frame();
+    CHECK(g3_length() == 26);
+    mouse(cell(13), juce::ModifierKeys());
+    frame();
+    CHECK(g3_length() == 26);
+    CHECK(static_cast<int>(model.clip_bar().undo) == undo_before + 1); // one gesture, one undo step
+    for (int i = 0; i < 40; ++i) { // released: no more moves
+        frame();
+    }
+    CHECK(first() == 16);
+
+    // Held at the edge to the clip's end: the last view, up to step 64.
+    const auto from2 = cell(13);
+    mouse(from2, held);
+    for (int i = 1; i <= 10; ++i) {
+        mouse(from2 + (to - from2) * i / 10, held);
+    }
+    for (int i = 0; i < 200; ++i) {
+        frame();
+    }
+    CHECK(first() == 48);
+    CHECK(g3_length() == 60);
+    mouse(to, juce::ModifierKeys());
+    frame();
+}

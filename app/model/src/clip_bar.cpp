@@ -68,6 +68,46 @@ std::uint32_t page_of_step(StepLength step, std::uint32_t clip_step) noexcept
     return clip_step / static_cast<std::uint32_t>(cells_per_page(step));
 }
 
+std::uint32_t half_page(StepLength step) noexcept
+{
+    return static_cast<std::uint32_t>(cells_per_page(step) / 2);
+}
+
+std::uint32_t view_count(const ClipContents& contents) noexcept
+{
+    const auto cells = static_cast<std::uint32_t>(cells_per_page(contents.step));
+    const std::uint32_t half = half_page(contents.step);
+    const std::uint32_t steps = engine::step_count(contents);
+    return steps <= cells ? 1 : (steps - cells + half - 1) / half + 1;
+}
+
+std::uint32_t view_of_step(const ClipContents& contents, std::uint32_t clip_step) noexcept
+{
+    return std::min(clip_step / half_page(contents.step), view_count(contents) - 1);
+}
+
+std::uint32_t view_first_step(StepLength step, std::uint32_t view) noexcept
+{
+    return view * half_page(step);
+}
+
+std::string view_bars(const ClipContents& contents, std::uint32_t view)
+{
+    const engine::ClipTick t = engine::ticks_per_step(contents.step);
+    const std::uint32_t steps = engine::step_count(contents);
+    const std::uint32_t first = view_first_step(contents.step, view);
+    const std::uint32_t end = std::min<std::uint32_t>(first + static_cast<std::uint32_t>(cells_per_page(contents.step)),
+                                                      std::max<std::uint32_t>(steps, first + 1));
+    const auto at = [&](std::uint32_t s) {
+        const engine::ClipTick ticks = s * t;
+        return std::to_string(ticks / engine::ticks_per_bar + 1) + "." +
+               std::to_string((ticks % engine::ticks_per_bar) / engine::ticks_per_beat + 1);
+    };
+    const std::string a = at(first);
+    const std::string b = at(end - 1);
+    return a == b ? "BAR " + a : "BARS " + a + "\xe2\x80\x93" + b;
+}
+
 // ---------------------------------------------------------------------------
 // Layout
 
@@ -199,11 +239,14 @@ ClipBarLayout layout_clip_bar(int width, BottomHeight height, std::size_t cells,
     const int gx = x0 + left + gap;
     const int gw = rx - gap - gx;
     l.grid = {gx, y0, gw, inner};
-    const int tile_w = (gw - static_cast<int>(clip_header_tiles - 1) * tile_gap) / static_cast<int>(clip_header_tiles);
+    // The page readout ("BARS 2.3–4.2", ADR 0190) is two tiles wide.
+    const int tile_w = (gw - static_cast<int>(clip_header_tiles - 1) * tile_gap) / static_cast<int>(clip_header_tiles + 1);
+    int tx = gx;
     for (std::size_t i = 0; i < clip_header_tiles; ++i) {
-        const int tx = gx + static_cast<int>(i) * (tile_w + tile_gap);
-        const int tw = i + 1 == clip_header_tiles ? gx + gw - tx : tile_w;
+        const int w = i == static_cast<std::size_t>(ClipHeaderTile::page) ? 2 * tile_w + tile_gap : tile_w;
+        const int tw = i + 1 == clip_header_tiles ? gx + gw - tx : w;
         l.header[i] = {tx, y0, tw, header_height};
+        tx += w + tile_gap;
     }
     const GridMetrics* m = &full_metrics;
     const int cmax = l.cells == 12 ? triplet_cell_max : cell_max;
@@ -299,7 +342,7 @@ std::size_t initial_row_offset(const std::vector<ClipRow>& rows, RowsMode mode, 
 // ---------------------------------------------------------------------------
 // Cells
 
-std::vector<StepLook> row_cells(const ClipContents& contents, const ClipRow& row, std::uint32_t page,
+std::vector<StepLook> row_cells(const ClipContents& contents, const ClipRow& row, std::uint32_t first_step,
                                 std::size_t cells, const std::vector<ClipNote>& heard,
                                 std::optional<std::uint32_t> playhead, bool sounding)
 {
@@ -311,7 +354,7 @@ std::vector<StepLook> row_cells(const ClipContents& contents, const ClipRow& row
         steps = engine::row_steps(contents, row.pitch);
     }
     for (std::size_t i = 0; i < cells; ++i) {
-        const std::uint32_t s = page * static_cast<std::uint32_t>(cells) + static_cast<std::uint32_t>(i);
+        const std::uint32_t s = first_step + static_cast<std::uint32_t>(i);
         StepLook& c = out[i];
         c.dashed_row = row.plus;
         if (s >= count) {
@@ -342,7 +385,7 @@ std::vector<StepLook> row_cells(const ClipContents& contents, const ClipRow& row
         }
         c.sounding = c.playhead && sounding && (c.kind == StepKind::start || c.kind == StepKind::tie);
     }
-    const std::uint32_t next = (page + 1) * static_cast<std::uint32_t>(cells);
+    const std::uint32_t next = first_step + static_cast<std::uint32_t>(cells);
     const bool continues_right = cells > 0 && !row.plus && next < count &&
                                  steps[next].kind == engine::StepCellKind::tie &&
                                  (out.back().kind == StepKind::start || out.back().kind == StepKind::tie);
@@ -439,6 +482,27 @@ CellDrag::Axis CellDrag::decide(float dx, float dy) noexcept
 std::uint32_t CellDrag::length_for(int steps) const noexcept
 {
     return static_cast<std::uint32_t>(std::max(1, static_cast<int>(first_length) + steps));
+}
+
+std::uint32_t CellDrag::length_at(std::uint32_t step, std::uint32_t clip_steps) const noexcept
+{
+    const std::uint32_t len = length_for(static_cast<int>(step) - static_cast<int>(grab_step));
+    const std::uint32_t room = clip_steps > start_step ? clip_steps - start_step : 1;
+    return std::min(len, room);
+}
+
+int EdgeHold::update(int edge, double now_ms) noexcept
+{
+    if (edge != edge_) {
+        edge_ = edge;
+        since_ms_ = now_ms;
+        return 0;
+    }
+    if (edge_ == 0 || now_ms - since_ms_ < hold_ms) {
+        return 0;
+    }
+    since_ms_ = now_ms;
+    return edge_;
 }
 
 std::uint8_t CellDrag::velocity_for(float dy) const noexcept
@@ -572,7 +636,7 @@ void ClipBarUi::clip_changed(engine::ClipId clip) noexcept
     clip_ = clip;
     offset_set_ = false;
     row_offset_ = 0;
-    page_ = 0;
+    view_ = 0;
     plus_row_armed_ = false;
     clear_armed_ = false;
     lane_pitch_.reset();
@@ -605,23 +669,40 @@ std::size_t ClipBarUi::clamp_offset(std::size_t rows, std::size_t visible) noexc
     return row_offset_;
 }
 
-void ClipBarUi::page_by(int delta, std::uint32_t pages) noexcept
+void ClipBarUi::view_by(int delta, std::uint32_t views) noexcept
 {
     follow_ = false;
-    if (pages == 0) {
-        page_ = 0;
+    if (views == 0) {
+        view_ = 0;
         return;
     }
-    const int p = (static_cast<int>(page_) + delta) % static_cast<int>(pages);
-    page_ = static_cast<std::uint32_t>(p < 0 ? p + static_cast<int>(pages) : p);
+    const int v = (static_cast<int>(std::min(view_, views - 1)) + delta) % static_cast<int>(views);
+    view_ = static_cast<std::uint32_t>(v < 0 ? v + static_cast<int>(views) : v);
 }
 
-void ClipBarUi::update_page(std::uint32_t pages, std::optional<std::uint32_t> playhead_page) noexcept
+bool ClipBarUi::move_view(int delta, std::uint32_t views) noexcept
 {
-    if (follow_ && playhead_page) {
-        page_ = *playhead_page;
+    const int last = static_cast<int>(views > 0 ? views - 1 : 0);
+    const int v = std::clamp(static_cast<int>(view_) + delta, 0, last);
+    if (v == static_cast<int>(view_)) {
+        return false;
     }
-    page_ = std::min(page_, pages > 0 ? pages - 1 : 0);
+    follow_ = false;
+    view_ = static_cast<std::uint32_t>(v);
+    return true;
+}
+
+void ClipBarUi::update_view(const ClipContents& contents, std::optional<std::uint32_t> playhead) noexcept
+{
+    const std::uint32_t views = view_count(contents);
+    view_ = std::min(view_, views - 1);
+    if (follow_ && playhead) {
+        const std::uint32_t first = first_step(contents.step);
+        const auto cells = static_cast<std::uint32_t>(cells_per_page(contents.step));
+        if (*playhead < first || *playhead >= first + cells) {
+            view_ = view_of_step(contents, *playhead);
+        }
+    }
 }
 
 bool ClipBarUi::tap_clear(double now_ms) noexcept
