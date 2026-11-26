@@ -550,15 +550,26 @@ public:
     // thread does no work for either.
     //   capture_set: the set as asked for so far (a tempo just pushed is in
     //     it, before the audio thread takes it at the next beat).
-    //   restore_set: clamps the state and applies it through the command
-    //     queue, as the controls would. False if the queue was full (the
-    //     set may then be partly applied). The engine is 4/4 only for now:
-    //     a set's metre is kept in the file but not applied.
-    [[nodiscard]] SetState capture_set() const noexcept;
-    bool restore_set(const SetState& state) noexcept;
+    //   restore_set: clamps the state and applies it as the controls would:
+    //     the tempo through the command queue, each track's sounds (issue
+    //     #136) through the publish path (shaping, key detection and pitch
+    //     caches start over for new sounds on their own threads; a root by
+    //     hand is applied with them). A track the set leaves out is emptied;
+    //     one that already holds what the set holds is not published again.
+    //     False if the queue was full (the set may then be partly applied).
+    //     The engine is 4/4 only for now: a set's metre is kept in the file
+    //     but not applied.
+    // Both copy sample pointers, never audio; both allocate and take the
+    // shaping lock (never the audio thread's).
+    [[nodiscard]] SetState capture_set() const;
+    bool restore_set(const SetState& state);
     // Any thread: bumped by every change to set state (for the unsaved dot):
-    // a new tempo, for now. A restore_set that changes something bumps it
-    // too, so take the revision after it as the opened set's.
+    // a new tempo, and any change to a track's sounds as the player set them
+    // (a publish whose zone differs in what a set holds, a kept take, a
+    // cleared track, a root by hand set or cleared). Derived changes (a
+    // render or a key detection landing) don't bump it. A restore_set that
+    // changes something bumps it too, so take the revision after it as the
+    // opened set's.
     [[nodiscard]] std::uint64_t set_revision() const noexcept
     {
         return set_revision_.load(std::memory_order_acquire);
@@ -1851,8 +1862,15 @@ private:
     {
         return in.given_set && given_source(in, sound) != nullptr;
     }
-    // The zone of `in` is now `zone` (publish(), and a kept take).
+    // The zone of `in` is now `zone` (publish(), and a kept take). Bumps the
+    // set revision if what a set holds of the track changed (issue #136).
     void publish_zone_locked(Instrument& in, const SamplerZone& zone);
+    // SETS (issue #136; engine_set.cpp): the track's set state as given (its
+    // zone and roots by hand), bumping the revision when it moved from
+    // `before`, and restoring it.
+    [[nodiscard]] SetTrack track_set_locked(const Instrument& in) const;
+    void note_track_change_locked(const Instrument& in, const SetTrack& before);
+    void restore_track_locked(Instrument& in, const SetTrack& track);
     void update_sound_locked(Instrument& in, SoundSlot sound, const std::shared_ptr<const Sample>& old_source);
     void set_playing_locked(Instrument& in, SoundSlot sound, std::shared_ptr<const Sample> playing,
                             const ShapeReadout& shape);
@@ -2285,6 +2303,7 @@ private:
     // SETS (issue #135): the set as asked for on the control thread, and its
     // revision (read from any thread).
     void note_set_command(const Command& command) noexcept;
+    void bump_set_revision() noexcept { set_revision_.fetch_add(1, std::memory_order_acq_rel); }
     double set_tempo_bpm_ = 120.0;
     std::atomic<std::uint64_t> set_revision_{0};
     std::atomic<double> grid_beat_position_{0.0};

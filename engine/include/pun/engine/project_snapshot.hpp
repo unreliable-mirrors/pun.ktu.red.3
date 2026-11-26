@@ -66,6 +66,8 @@ struct TapeLength {
     double length_seconds = default_length_seconds;
     double rewind_seconds = 0.0;
     TapeMode mode = TapeMode::restart; // issue #26
+
+    friend bool operator==(const TapeLength&, const TapeLength&) noexcept = default;
 };
 
 // A/B dual sample (issue #17, ADR 0006, 0025, 0028, 0029): which of a zone's

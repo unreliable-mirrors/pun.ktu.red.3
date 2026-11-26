@@ -690,6 +690,7 @@ bool Engine::clear_track_sound(std::size_t track)
 void Engine::publish_zone_locked(Instrument& in, const SamplerZone& zone)
 {
     pool_.reserve_zone(in.track); // the track's RESUME paths, once it has a zone (allocates)
+    const SetTrack before = track_set_locked(in); // issue #136: the unsaved dot
     const std::shared_ptr<const Sample> old_sources[2] = {in.given_set ? in.given.zone.source : nullptr,
                                                           in.given_set ? in.given.zone.b.source : nullptr};
     in.given.zone = zone;
@@ -698,6 +699,7 @@ void Engine::publish_zone_locked(Instrument& in, const SamplerZone& zone)
     for (const SoundSlot sound : {SoundSlot::a, SoundSlot::b}) {
         update_sound_locked(in, sound, old_sources[index(sound)]);
     }
+    note_track_change_locked(in, before);
     (void)publish_current_locked(in);
 }
 
@@ -855,9 +857,11 @@ bool Engine::set_root_locked(Instrument& in, SoundSlot sound, double pitch)
     if (!keyed_locked(in, sound) || s.playing == nullptr || !std::isfinite(pitch)) {
         return false;
     }
+    const SetTrack before = track_set_locked(in); // issue #136: the unsaved dot
     s.by_hand = true;
     s.hand_pitch = std::clamp(pitch, 0.0, 127.0);
     s.hand_semitones = s.playing_shape.semitones;
+    note_track_change_locked(in, before);
     republish_root_locked(in, sound);
     return true;
 }
@@ -976,6 +980,9 @@ bool Engine::clear_root(std::size_t track, SoundSlot sound)
         return false;
     }
     s.by_hand = false;
+    if (keyed_locked(in, sound)) {
+        bump_set_revision(); // issue #136: a root by hand is set state
+    }
     republish_root_locked(in, sound);
     return true;
 }
