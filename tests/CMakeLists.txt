@@ -86,6 +86,7 @@ pun_add_test_suite(tests_fast fast
     fast/scene_bars_test.cpp
     fast/chain_test.cpp
     fast/chain_play_test.cpp
+    fast/export_render_test.cpp
     fast/clock_test.cpp
     fast/direction_test.cpp
     fast/engine_render_test.cpp

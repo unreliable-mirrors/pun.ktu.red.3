@@ -150,6 +150,10 @@ public:
     // Not the audio thread; only when not background. render_next() until
     // it returns false; returns the keys rendered.
     std::size_t render_all();
+    // Not the audio thread: how many keys are left to render for the
+    // current sound (keys being played, requested and in the range; each
+    // once). For progress (an offline export's PREPARING, issue #157).
+    [[nodiscard]] std::size_t pending_keys() const;
     // Control thread, background only: waits until nothing is left to
     // render (or `timeout`); true if idle.
     bool wait_until_idle(std::chrono::milliseconds timeout);

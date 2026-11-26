@@ -234,6 +234,37 @@ bool PitchCache::render_next_impl()
     return true;
 }
 
+std::size_t PitchCache::pending_keys() const
+{
+    std::lock_guard lock(mutex_);
+    if (current_.source == nullptr) {
+        return 0;
+    }
+    std::array<bool, 128> want{};
+    for (std::size_t w = 0; w < 2; ++w) {
+        const std::uint64_t bits = played_[w].load(std::memory_order_relaxed);
+        for (std::size_t b = 0; b < 64; ++b) {
+            if (((bits >> b) & 1u) != 0 || played_pending_[w * 64 + b]) {
+                want[w * 64 + b] = true;
+            }
+        }
+    }
+    for (const std::uint8_t n : requested_) {
+        want[n & 127] = true;
+    }
+    const int root = current_.root_key;
+    for (int d = -settings_.range_semitones; d <= settings_.range_semitones; ++d) {
+        if (root + d >= 0 && root + d <= 127) {
+            want[static_cast<std::size_t>(root + d)] = true;
+        }
+    }
+    std::size_t n = 0;
+    for (int k = 0; k < 128; ++k) {
+        n += want[static_cast<std::size_t>(k)] && needs(k) ? 1 : 0;
+    }
+    return n;
+}
+
 std::size_t PitchCache::render_all()
 {
     const std::uint64_t before = stats().keys_rendered;
