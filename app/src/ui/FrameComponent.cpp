@@ -176,6 +176,7 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
       sound_in_(model),
       loader_(model, sound_in_.sound_in()),
       scenes_(model),
+      chain_(model),
       bottom_content_("CONTEXT", theme::green)
 {
     setOpaque(true);
@@ -191,6 +192,7 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
     addChildComponent(track_fx_);         // F2 (issue #86)
     addChildComponent(master_tab_);       // F4 (issue #87)
     addChildComponent(modulators_);       // F3 (issue #120)
+    addChildComponent(chain_);            // CONTEXT in SCENES: the SONG CHAIN (issue #146)
     // The VIS strip over the bar and its GIF picker, on top (issue #89).
     addChildComponent(visuals_->strip());
     addChildComponent(visuals_->picker());
@@ -305,6 +307,7 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
         apply_layout();
     };
     clip_bar_.on_recent_changed = [this] { apply_layout(); };
+    chain_.on_height = clip_bar_.on_height; // the SONG CHAIN's HEIGHT (issue #146)
     // TRACK FX (issue #86): MIDI learn is the bar's session; HEIGHT and a tap
     // on a folded effect set the bottom row's height; F4 MASTER latches MASTER.
     track_fx_.set_learn(&top_bar_.learn());
@@ -463,11 +466,17 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
     };
     // --demo-scenes: clips and scenes in the engine, SCENES shown; the
     // tracks' clips and launches over the polled view (no device takes them).
+    if (options_.demo_chain && !options_.demo_scenes) {
+        options_.demo_scenes = ui::parse_scenes_demo("grid"); // the chain's scenes (issue #146)
+    }
     if (options_.demo_scenes) {
         const auto d = *options_.demo_scenes;
         options_.view = ui::View::scenes;
         top_bar_.set_view(options_.view);
         demo_scenes_setup_ = ui::demo_scenes_setup(model_, d);
+        if (options_.demo_chain) { // issue #146: a chain over them
+            ui::demo_chain_setup(model_, demo_scenes_setup_.scenes, *options_.demo_chain);
+        }
         model_.set_scenes_overlay([d, setup = demo_scenes_setup_](ui::ViewModel::ScenesView& v) {
             ui::demo_scenes_view(v, d, setup);
         });
@@ -537,12 +546,16 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
                                   demo_clip, demo_contents, fx_demo = options_.demo_track_fx,
                                   master_demo = options_.demo_master, scenes_demo = options_.demo_scenes,
                                   visuals_demo = options_.demo_visuals, visuals_t0 = now_ms(),
+                                  chain_demo = options_.demo_chain, chain_t0 = now_ms(),
                                   model = &model_](ui::ViewState& state, double now) {
             if (visuals_demo) {
                 ui::visuals::demo_state(state, *visuals_demo, now - visuals_t0); // issue #89
             }
             if (scenes_demo) {
                 ui::demo_scenes_state(state, model->scenes(), *scenes_demo, now); // issue #88
+            }
+            if (chain_demo) {
+                ui::demo_chain_state(state, model->chain(), *chain_demo, now - chain_t0); // issue #146
             }
             if (master_demo) {
                 ui::demo_master_state(state, *master_demo, now); // issue #87
@@ -777,6 +790,7 @@ void FrameComponent::apply_layout()
     track_fx_.set_height(layout_.bottom);
     master_tab_.set_height(layout_.bottom);
     modulators_.set_height(layout_.bottom);
+    chain_.set_height(layout_.bottom);
 
     place(top_bar_, layout_.top_bar);
     // The VISUALS (issue #89): the side columns, or the whole window in
@@ -797,7 +811,7 @@ void FrameComponent::apply_layout()
         // Full-screen visuals (0070, 0076): the visuals and the bar's strip.
         for (auto* c : std::initializer_list<juce::Component*>{&tracks_row_,
                                                               &midi_fx_row_, &midi_fx_row_.detail(), &sound_in_, &recent_,
-                                                              &clip_bar_, &clip_bar_.recent(), &track_fx_, &master_tab_, &modulators_, &scenes_,
+                                                              &clip_bar_, &clip_bar_.recent(), &track_fx_, &master_tab_, &modulators_, &scenes_, &chain_,
                                                               &bottom_content_, &switcher_tiles_}) {
             c->setVisible(false);
         }
@@ -816,6 +830,7 @@ void FrameComponent::apply_layout()
         place(track_fx_, layout_.bottom_content);
         place(master_tab_, layout_.bottom_content);
         place(modulators_, layout_.bottom_content);
+        place(chain_, layout_.bottom_content);
         place(switcher_tiles_, layout_.switcher);
         // RECENT CLIPS (issue #85, 0056): opens upward from the bottom row
         // over the column; nothing under it moves.
@@ -1064,6 +1079,14 @@ void FrameComponent::tick()
         }
         scenes_.tick(dirty, start);
     }
+    // The SONG CHAIN (issue #146); the demo's hand scroll once laid out.
+    if (chain_.isVisible()) {
+        chain_.tick(dirty, start);
+        if (options_.demo_chain && !demo_chain_shown_) {
+            demo_chain_shown_ = true;
+            chain_.show_demo(*options_.demo_chain);
+        }
+    }
     sound_in_.tick(dirty, start);
     poll_recent();
     recent_.tick(start, juce::Time::currentTimeMillis());
@@ -1247,13 +1270,8 @@ void FrameComponent::update_blocks(std::uint32_t dirty, double now)
     const bool peek_long = switcher_.peeking(now);
     bottom_content_.set_title(look.names[static_cast<std::size_t>(look.shown)] +
                               (look.peeking ? (peek_long ? " (PEEK)" : " (TAP TO LATCH)") : juce::String()));
-    // In SCENES, CONTEXT is the SONG CHAIN (0074): Phase 7 builds it; until
-    // then a placeholder says so (issue #88).
-    bottom_content_.set_detail(situation_.view == ui::View::scenes && look.shown == ui::Tab::context
-                                   ? juce::String::fromUTF8("PHASE 7 \xc2\xb7 THE SONG CHAIN IS NOT BUILT YET \xc2\xb7 "
-                                                            "SCENES LAUNCH BY HAND AND LOOP")
-                                   : "BOTTOM ROW " + juce::String(static_cast<int>(options_.bottom)) +
-                                         " PX  F1-F4: TAP LATCHES, HOLD PEEKS");
+    bottom_content_.set_detail("BOTTOM ROW " + juce::String(static_cast<int>(options_.bottom)) +
+                               " PX  F1-F4: TAP LATCHES, HOLD PEEKS");
 
     // CONTEXT on an empty track is RECENT SOUNDS (0048, issue #81): the list
     // in place of the placeholder.
@@ -1272,20 +1290,25 @@ void FrameComponent::update_blocks(std::uint32_t dirty, double now)
     const bool master = !options_.fullscreen && switcher_.shown() == ui::Tab::master;
     // F3 is MODULATORS (0064; issue #120), in both views.
     const bool mods = !options_.fullscreen && switcher_.shown() == ui::Tab::modulators;
+    // In SCENES, CONTEXT is the SONG CHAIN (0074, 0170; issue #146).
+    const bool chain = !options_.fullscreen && switcher_.shown() == ui::Tab::context &&
+                       situation_.view == ui::View::scenes;
     if (recent != recent_shown_ || clip != clip_shown_ || fx != fx_shown_ || master != master_shown_ ||
-        mods != mods_shown_ || force_bottom_) {
+        mods != mods_shown_ || chain != chain_shown_ || force_bottom_) {
         recent_shown_ = recent;
         clip_shown_ = clip;
         fx_shown_ = fx;
         master_shown_ = master;
         mods_shown_ = mods;
+        chain_shown_ = chain;
         force_bottom_ = false;
         recent_.setVisible(recent && !layout_.bottom_content.empty());
         clip_bar_.setVisible(clip && !layout_.bottom_content.empty());
         track_fx_.setVisible(fx && !layout_.bottom_content.empty());
         master_tab_.setVisible(master && !layout_.bottom_content.empty());
         modulators_.setVisible(mods && !layout_.bottom_content.empty());
-        bottom_content_.setVisible(!recent && !clip && !fx && !master && !mods && !options_.fullscreen &&
+        chain_.setVisible(chain && !layout_.bottom_content.empty());
+        bottom_content_.setVisible(!recent && !clip && !fx && !master && !mods && !chain && !options_.fullscreen &&
                                    !layout_.bottom_content.empty());
         if (!clip) {
             clip_bar_.open_recent(false);

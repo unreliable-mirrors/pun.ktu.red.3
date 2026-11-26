@@ -299,6 +299,9 @@ struct ViewState {
     ClickView click;
     CpuView cpu;
     SceneView scene;
+    // Issue #146 (ADR 0170, 0171): the SONG CHAIN's last chain_position event
+    // (all zero: stopped).
+    engine::ChainPositionEvent chain{};
     // Issue #80: the device's active input channels, reported by the app
     // (-1: unknown, no device). An input source beyond them is lost.
     int input_channels = -1;
@@ -329,6 +332,7 @@ enum Dirty : std::uint32_t {
     dirty_track_fx = 1u << 12, // the selected track's FX chain, COMP, channel, sends, CUE (issue #86; ViewModel::track_fx())
     dirty_master_tab = 1u << 13, // the returns, the master chain, CUE and the outputs (issue #87; ViewModel::master_tab())
     dirty_modulators = 1u << 14, // the modulator bank: types, settings, ON, target counts (issue #120; ViewModel::modulators())
+    dirty_chain = 1u << 15,      // the SONG CHAIN: its steps, LOOP, or a chain_position event (issue #146; ViewModel::chain())
 };
 
 // Folds one engine event into the state. Meter peaks take the larger of

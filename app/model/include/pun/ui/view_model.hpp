@@ -494,6 +494,39 @@ public:
     using ScenesOverlay = std::function<void(ScenesView& view)>;
     void set_scenes_overlay(ScenesOverlay overlay) { scenes_overlay_ = std::move(overlay); }
 
+    // Issue #146 (the SONG CHAIN strip, ADR 0170, 0171): the chain's steps
+    // and LOOP as the engine's store has them, each with its length in bars
+    // (one pass: its own, or its scene's, AUTO now; 0 for a scene that is
+    // gone), polled every update(): copied when the store's version moves or
+    // the scenes changed (an AUTO length). dirty_chain when any of it
+    // changes; the position is ViewState::chain (the chain_position events).
+    // Commands go to the engine's chain calls (the command queue) on this
+    // thread.
+    struct ChainStepRow {
+        engine::ChainStep step;
+        std::uint32_t bars = 0; // one pass
+        friend bool operator==(const ChainStepRow&, const ChainStepRow&) = default;
+    };
+    struct ChainView {
+        std::vector<ChainStepRow> steps; // in playing order
+        bool loop = false;
+        std::uint64_t version = 0;       // the store's
+        [[nodiscard]] bool empty() const noexcept { return steps.empty(); }
+    };
+    [[nodiscard]] const ChainView& chain() const noexcept { return chain_; }
+    // ▶ CHAIN (from a step: past the end, nothing), a jump on the next bar
+    // line (while it plays), NEXT / PREVIOUS, RESUME (while HELD), LOOP.
+    bool play_chain(std::size_t from_step = 0);
+    bool chain_jump(std::size_t step);
+    bool chain_next();
+    bool chain_previous();
+    bool chain_resume();
+    bool set_chain_loop(bool loop);
+    // A step after the last one (the demo, tests; editing is #147).
+    engine::ChainEditResult append_chain_step(engine::SceneId scene,
+                                              std::uint32_t length = engine::ChainStep::default_length,
+                                              std::uint32_t repeat = 1);
+
     // Debug (--demo-tracks): runs after every update() on the state, to show
     // the row's states without a set to play.
     using StateOverlay = std::function<void(ViewState& state, double now_ms)>;
@@ -543,6 +576,12 @@ private:
     ScenesOverlay scenes_overlay_;
     double scene_clips_poll_ms_ = -1.0;
     bool scenes_polled_ = false;
+    // The SONG CHAIN (issue #146).
+    std::uint32_t poll_chain(bool scenes_changed);
+    void refresh_chain();
+    ChainView chain_;
+    std::uint32_t chain_scenes_ = 0; // the scenes' generation its lengths were read at
+    bool chain_polled_ = false;
     // The CLIP BAR's clip (issue #85).
     std::uint32_t poll_clip_bar(double now_ms, bool force);
     void after_clip_edit(const engine::ClipEditResult& result);

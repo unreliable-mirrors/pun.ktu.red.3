@@ -428,6 +428,9 @@ std::uint32_t fold_event(ViewState& state, const engine::Event& e) noexcept
         s.bars = p.bars;
         return dirty_scenes;
     }
+    case engine::EventType::chain_position: // issue #146: the SONG CHAIN's position, as posted
+        state.chain = e.payload.chain_position;
+        return dirty_chain;
     }
     return dirty_none;
 }

@@ -17,6 +17,7 @@
 //   renders the frame to a PNG.
 
 #include "AssignMode.h"
+#include "Chain.h"
 #include "ClipBar.h"
 #include "FreeKnob.h"
 #include "MacroKnobs.h"
@@ -127,6 +128,9 @@ public:
         // debug: scenes and clips in the engine, SCENES shown, launches in the
         // polled view (--demo-scenes=<state>, issue #88)
         std::optional<ui::ScenesDemo> demo_scenes;
+        // debug: a SONG CHAIN over the scenes demo's scenes, its position from the
+        // clock (--demo-chain=<state>, issue #146; implies --demo-scenes=grid)
+        std::optional<ui::ChainDemo> demo_chain;
         // debug: music in the view state, KEYS held and the VISUALS block in a
         // state (--demo-visuals=<state>, issue #89)
         std::optional<ui::visuals::Demo> demo_visuals;
@@ -199,6 +203,7 @@ public:
     [[nodiscard]] MasterTabComponent& master_tab() noexcept { return master_tab_; }
     [[nodiscard]] ModulatorsComponent& modulators() noexcept { return modulators_; }
     [[nodiscard]] ScenesComponent& scenes() noexcept { return scenes_; }
+    [[nodiscard]] ChainComponent& song_chain() noexcept { return chain_; }
     void toggle_view();
     void toggle_fullscreen();
 
@@ -312,6 +317,9 @@ private:
     ScenesComponent scenes_; // the ■ row and the scene grid (issue #88)
     ui::ScenesDemoSetup demo_scenes_setup_;
     bool demo_scenes_shown_ = false;
+    ChainComponent chain_; // CONTEXT in SCENES: the SONG CHAIN (issue #146)
+    bool chain_shown_ = false;
+    bool demo_chain_shown_ = false;
     BlockPlaceholder bottom_content_;
     SwitcherTiles switcher_tiles_;
 

@@ -25,6 +25,7 @@ add_library(ui_model STATIC
     src/set_session.cpp
     src/shape.cpp
     src/shape_controls.cpp
+    src/song_chain.cpp
     src/switcher.cpp
     src/sound_in.cpp
     src/top_bar.cpp

@@ -342,4 +342,82 @@ engine::ClipId ViewModel::create_clip(engine::ClipContents contents)
     return id;
 }
 
+// ---------------------------------------------------------------------------
+// The SONG CHAIN (issue #146)
+
+void ViewModel::refresh_chain()
+{
+    const auto& c = engine_.chain();
+    chain_.steps.resize(c.steps.size());
+    for (std::size_t i = 0; i < c.steps.size(); ++i) {
+        chain_.steps[i].step = c.steps[i];
+        chain_.steps[i].bars = engine_.chain_step_bars(i);
+    }
+    chain_.loop = c.loop;
+    chain_.version = engine_.chain_store().version();
+    chain_scenes_ = scenes_.generation; // a scene edit from this side refreshes the scenes itself
+}
+
+std::uint32_t ViewModel::poll_chain(bool scenes_changed)
+{
+    // One integer read a frame; the steps are copied when the store moved,
+    // and their lengths read again when the scenes changed (AUTO, a length).
+    if (chain_polled_ && !scenes_changed && engine_.chain_store().version() == chain_.version &&
+        chain_scenes_ == scenes_.generation) {
+        return dirty_none;
+    }
+    const auto before_steps = chain_.steps;
+    const bool before_loop = chain_.loop;
+    const bool first = !chain_polled_;
+    chain_polled_ = true;
+    refresh_chain();
+    return first || before_steps != chain_.steps || before_loop != chain_.loop ? dirty_chain : dirty_none;
+}
+
+bool ViewModel::play_chain(std::size_t from_step)
+{
+    pending_dirty_ |= dirty_chain;
+    return engine_.play_chain(from_step);
+}
+
+bool ViewModel::chain_jump(std::size_t step)
+{
+    pending_dirty_ |= dirty_chain;
+    return engine_.chain_jump(step);
+}
+
+bool ViewModel::chain_next()
+{
+    pending_dirty_ |= dirty_chain;
+    return engine_.chain_next();
+}
+
+bool ViewModel::chain_previous()
+{
+    pending_dirty_ |= dirty_chain;
+    return engine_.chain_previous();
+}
+
+bool ViewModel::chain_resume()
+{
+    pending_dirty_ |= dirty_chain;
+    return engine_.chain_resume();
+}
+
+bool ViewModel::set_chain_loop(bool loop)
+{
+    const auto r = engine_.set_chain_loop(loop);
+    refresh_chain();
+    pending_dirty_ |= dirty_chain;
+    return r.status == engine::ChainEditStatus::done || r.status == engine::ChainEditStatus::unchanged;
+}
+
+engine::ChainEditResult ViewModel::append_chain_step(engine::SceneId scene, std::uint32_t length, std::uint32_t repeat)
+{
+    const auto r = engine_.append_chain_step(scene, length, repeat);
+    refresh_chain();
+    pending_dirty_ |= dirty_chain;
+    return r;
+}
+
 } // namespace pun::ui

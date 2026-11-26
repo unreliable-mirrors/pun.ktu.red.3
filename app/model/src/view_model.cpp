@@ -141,7 +141,12 @@ std::uint32_t ViewModel::update(double now_ms)
     // Issue #120: the modulator bank, the readout's outputs and the traces.
     dirty |= poll_modulators(now_ms);
     // Issue #88: the SCENES view's scenes, launch state, track clips and clips.
-    dirty |= poll_scenes(now_ms);
+    {
+        const auto scenes = poll_scenes(now_ms);
+        dirty |= scenes;
+        // Issue #146: the SONG CHAIN's steps (their lengths follow the scenes).
+        dirty |= poll_chain(scenes != dirty_none);
+    }
     // Issue #85: ● REC's passes go into their clips (at least once a bar,
     // 0069), then the CLIP BAR's clip.
     passes_ = engine_.update_recording();
