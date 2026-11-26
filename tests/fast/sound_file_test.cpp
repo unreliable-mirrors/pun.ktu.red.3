@@ -4,6 +4,7 @@
 // unsupported files refused with the track unchanged. The test files are
 // written here with JUCE's writers, into temporary folders.
 
+#include "support/live_note.hpp"
 #include "support/realtime_stress.hpp"
 #include "support/temp_path.hpp"
 
@@ -261,6 +262,49 @@ TEST_CASE("sound files: a loaded file plays as is and is analysed like a take", 
     CHECK(key.origin == pun::engine::RootOrigin::detected);
     CHECK(key.root_note == 57); // A2
     CHECK(std::abs(key.root_cents) <= 5.0);
+}
+
+TEST_CASE("sound files: a recorded note loaded from a file lands as its detected root (issue #161)", "[soundfile][platform]")
+{
+    // A quiet voice with a slow attack and vibrato in room noise, as a
+    // 24-bit 44.1 kHz WAV; loaded and converted to 48 kHz, then analysed on
+    // the engine's own threads as the app does.
+    TempFolder folder;
+    const fs::path path = folder.path / "voice.wav";
+    pun::test::LiveNote n;
+    n.note = 57.0;
+    n.seconds = 2.5;
+    n.start_seconds = 0.3;
+    n.attack_seconds = 0.25;
+    n.vibrato_cents = 40.0;
+    n.peak = 0.03;
+    n.noise_dbfs = -55.0;
+    const std::vector<float> voice = pun::test::live_note(44100.0, n);
+    {
+        const juce::File file(path.wstring().c_str());
+        std::unique_ptr<juce::OutputStream> out = std::make_unique<juce::FileOutputStream>(file);
+        auto options = juce::AudioFormatWriterOptions{}.withSampleRate(44100.0).withNumChannels(1).withBitsPerSample(24);
+        auto writer = juce::WavAudioFormat{}.createWriterFor(out, options);
+        REQUIRE(writer != nullptr);
+        const float* ptrs[] = {voice.data()};
+        REQUIRE(writer->writeFromFloatArrays(ptrs, 1, static_cast<int>(voice.size())));
+    }
+    const LoadedSound loaded = load_sound_file(path, engine_rate, 120.0, 4);
+    INFO(loaded.error);
+    REQUIRE(loaded.ok);
+
+    Engine player; // the app's config: background shaping and analysis
+    player.prepare(engine_rate, block);
+    auto snapshot = std::make_unique<pun::engine::ProjectSnapshot>();
+    loaded.apply_to(snapshot->zone);
+    player.publish(std::move(snapshot));
+    REQUIRE(player.wait_for_shape(std::chrono::seconds(10)));
+    REQUIRE(player.wait_for_key(std::chrono::seconds(10)));
+    const auto key = player.key_status();
+    CHECK_FALSE(key.analyzing);
+    CHECK(key.origin == pun::engine::RootOrigin::detected);
+    CHECK(key.root_note == 57);
+    CHECK(std::abs(key.root_cents) <= 10.0);
 }
 
 TEST_CASE("sound files: a loaded file is SPEED 1x: a trim changes the duration, never the pitch", "[soundfile][platform]")

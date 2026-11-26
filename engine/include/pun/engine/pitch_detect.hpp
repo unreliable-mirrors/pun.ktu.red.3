@@ -15,12 +15,15 @@
 //
 // The sound's pitch: the frames loud enough to count (within `quiet_db` of
 // the loudest, above `silence_dbfs`) are "considered"; the clear ones
-// (clarity >= voiced_clarity) are "voiced". The median voiced pitch is
-// taken, and the voiced frames within half a semitone of it agree; the
-// result is their mean pitch. Confidence = the agreeing frames' summed
-// clarity / the considered frames: a steady pitched sound scores near 1,
-// noise near 0, a sound that changes pitch in between. Below
-// min_confidence, or with no considered frame (silence), it is unknown.
+// (clarity >= voiced_clarity) are "voiced". Each frame counts with its
+// energy (RMS squared, issue #161), so a played note's loud body outweighs
+// its quiet tail and the room noise before and after it. The weighted
+// median voiced pitch is taken, and the voiced frames within half a
+// semitone of it agree; the result is their weighted mean pitch.
+// Confidence = the agreeing frames' clarity x energy / the considered
+// frames' energy: a steady pitched sound scores near 1, noise near 0, a
+// sound that changes pitch in between. Below min_confidence, or with no
+// considered frame (silence), it is unknown.
 //
 // Off the audio thread (allocates, computes): the Engine runs it on its key
 // analyser's thread (key_analyzer.hpp).
@@ -36,7 +39,7 @@ struct PitchDetectSettings {
     double max_hz = 4200.0; // about C8
     std::uint32_t max_frames = 64; // frames analysed across the sound (fewer if it is short)
     double peak_threshold = 0.9;   // MPM k: the first key maximum >= k x the highest
-    double voiced_clarity = 0.8;   // a frame's clarity needed to count as pitched
+    double voiced_clarity = 0.7;   // a frame's clarity needed to count as pitched (0.8 before issue #161)
     double min_confidence = 0.5;   // below this the root is unknown
     double quiet_db = -30.0;       // frames this far below the loudest are not considered
     double silence_dbfs = -70.0;   // frames below this RMS level are silent

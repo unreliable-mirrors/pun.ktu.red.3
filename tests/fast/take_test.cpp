@@ -5,6 +5,7 @@
 // to 2^24), so the take's first and last frames show exactly where it was
 // cut.
 
+#include "support/live_note.hpp"
 #include "support/realtime_stress.hpp"
 
 #include <pun/engine/engine.hpp>
@@ -447,6 +448,54 @@ TEST_CASE("take: the take becomes the zone's sound, as is, then its key is detec
     CHECK(key.keyed);
     CHECK(key.detected);
     CHECK(key.root_note == 57);
+}
+
+TEST_CASE("take: a played note in room noise, kept through SOUND IN, lands as its detected root (issue #161)",
+          "[take][engine]")
+{
+    // As the app runs it: shaping and key analysis on the engine's own
+    // threads. A plucked E2 half a beat into the bar, dying into the room
+    // noise for the rest of it: the old detector called this unknown.
+    EngineConfig config;
+    config.take_copier_background = false; // the feeder runs the copier after each block
+    Engine engine(config);
+    engine.prepare(rate, block);
+    REQUIRE(engine.set_track_source(0, TrackSource::mono(0)));
+    REQUIRE(engine.set_take_length(0, 1).fits);
+    pun::test::LiveNote n;
+    n.note = 52.0;
+    n.seconds = 4.5;
+    n.start_seconds = 2.25; // the take is the bar the STOP lands in: 2..4 s
+    n.decay_seconds = 0.25;
+    n.inharmonicity = 0.0005;
+    n.peak = 0.3;
+    n.noise_dbfs = -50.0;
+    const std::vector<float> played = pun::test::live_note(rate, n);
+    Feeder feed{engine, [&played](std::uint32_t, std::int64_t f) {
+                    return f >= 0 && f < static_cast<std::int64_t>(played.size()) ? played[static_cast<std::size_t>(f)] : 0.0f;
+                }};
+    feed.stop_at(0, bar_frame(1, 120.0) + 5000);
+    feed.run_to(bar_frame(2, 120.0) + block);
+    const TakeInfo take = engine.last_take(0);
+    REQUIRE(take.result == TakeResult::kept);
+    REQUIRE(engine.wait_for_shape(std::chrono::seconds(10)));
+    REQUIRE(engine.wait_for_key(std::chrono::seconds(10)));
+    const auto key = engine.key_status();
+    CHECK(key.keyed);
+    CHECK(key.detected);
+    CHECK_FALSE(key.analyzing);
+    CHECK(key.origin == pun::engine::RootOrigin::detected);
+    CHECK(key.root_note == 52);
+    // The key event the app's readout folds (ROOT E2 ... (DETECTED)).
+    Event e{};
+    while (engine.pop_event(e)) {
+        feed.events.push_back(e);
+    }
+    const auto keys = feed.of(EventType::key);
+    REQUIRE_FALSE(keys.empty());
+    CHECK(keys.back().payload.key.origin == pun::engine::RootOrigin::detected);
+    CHECK(keys.back().payload.key.detected);
+    CHECK(keys.back().payload.key.root_note == 52);
 }
 
 TEST_CASE("take: a take is SPEED 1x, as is; a trim keeps speed 1 and the pitch", "[take][engine]")

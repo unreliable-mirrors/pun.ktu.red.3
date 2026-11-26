@@ -1,6 +1,7 @@
 // Key detection on the shaped sound, the root by hand and SET ROOT
 // (issue #12, ADR 0006, 0024 step 4, 0021, 0025).
 
+#include "support/live_note.hpp"
 #include "support/offline_render.hpp"
 #include "support/test_samples.hpp"
 
@@ -495,4 +496,84 @@ TEST_CASE("key: background analysis lands on its own")
     CHECK(k.origin == RootOrigin::detected);
     CHECK(k.root_note == 49); // 45 + 3.86 ST
     std::printf("key analysis (2 s mono, this build): %.2f ms\n", k.analyses.last_seconds * 1000.0);
+}
+
+namespace {
+
+struct LiveCase {
+    const char* name;
+    pun::test::LiveNote note;
+};
+
+// Live material as SOUND IN records it (issue #161): a pause, a note with a
+// slow or fast attack, a decay into room noise, low levels.
+std::vector<LiveCase> live_cases()
+{
+    std::vector<LiveCase> cases;
+    pun::test::LiveNote n;
+    n = {};
+    n.note = 57.0; n.start_seconds = 0.3; n.attack_seconds = 0.25; n.vibrato_cents = 40.0; n.peak = 0.03; n.noise_dbfs = -55.0;
+    cases.push_back({"a quiet voice, slow attack, vibrato (A2, -30 dBFS)", n});
+    n = {};
+    n.note = 52.0; n.start_seconds = 0.1; n.decay_seconds = 0.25; n.inharmonicity = 0.0005; n.peak = 0.3; n.noise_dbfs = -50.0;
+    cases.push_back({"a plucked string dying into the room (E2)", n});
+    n = {};
+    n.note = 60.0; n.start_seconds = 0.15; n.decay_seconds = 0.5; n.inharmonicity = 0.0008; n.peak = 0.2; n.noise_dbfs = -45.0;
+    cases.push_back({"a piano note, noisy room (C3)", n});
+    n = {};
+    n.note = 40.0; n.start_seconds = 0.2; n.decay_seconds = 0.6; n.peak = 0.2; n.noise_dbfs = -50.0;
+    cases.push_back({"a bass note (E1)", n});
+    n = {};
+    n.note = 69.0; n.start_seconds = 0.5; n.attack_seconds = 0.1; n.vibrato_cents = 20.0; n.peak = 0.01; n.noise_dbfs = -60.0;
+    cases.push_back({"a hum at -40 dBFS (A3)", n});
+    return cases;
+}
+
+} // namespace
+
+TEST_CASE("key: live material is detected: quiet, slow attacks, decays into room noise (issue #161)")
+{
+    for (const LiveCase& c : live_cases()) {
+        INFO(c.name);
+        const PitchDetection d = detect_pitch(*mono(pun::test::live_note(rate, c.note)));
+        std::printf("key detection, live: %-52s pitch %6.2f, confidence %.3f (%u of %u frames voiced)\n", c.name,
+                    d.pitch, d.confidence, d.voiced, d.considered);
+        CHECK(d.known);
+        CHECK(d.note == static_cast<std::uint8_t>(c.note.note));
+        CHECK(std::abs(d.cents) <= 20.0); // the piano's stretched partials pull it ~17 cents sharp
+        CHECK(d.confidence >= 0.6);
+    }
+    // Room noise alone, and a noise hit dying into it, stay unknown.
+    pun::test::LiveNote room;
+    room.peak = 0.0;
+    std::vector<float> hit = pun::test::live_note(rate, room);
+    const auto burst = white_noise(hit.size(), 0.5f);
+    for (std::size_t i = 0; i < hit.size(); ++i) {
+        hit[i] += burst[i] * static_cast<float>(std::exp(-static_cast<double>(i) / (0.1 * rate)));
+    }
+    for (const auto& [name, v] : {std::pair{"room noise", pun::test::live_note(rate, room)}, std::pair{"a noise hit", hit}}) {
+        INFO(name);
+        const PitchDetection d = detect_pitch(*mono(v));
+        std::printf("key detection, live: %-52s confidence %.3f (%u of %u frames voiced)\n", name, d.confidence, d.voiced,
+                    d.considered);
+        CHECK_FALSE(d.known);
+    }
+}
+
+TEST_CASE("key: live material lands as the detected root on the engine's own threads (issue #161)")
+{
+    // As the app runs it: the default config, shaping and analysis on the
+    // engine's worker threads; the sound at SPEED 1x, as is.
+    for (const LiveCase& c : live_cases()) {
+        INFO(c.name);
+        Engine engine(pun::test::manual_pitch_cache());
+        engine.prepare(rate, 128);
+        engine.publish(shaped(mono(pun::test::live_note(rate, c.note))));
+        REQUIRE(engine.wait_for_shape(std::chrono::seconds(10)));
+        REQUIRE(engine.wait_for_key(std::chrono::seconds(10)));
+        const Engine::KeyStatus k = engine.key_status();
+        CHECK_FALSE(k.analyzing);
+        CHECK(k.origin == RootOrigin::detected);
+        CHECK(k.root_note == static_cast<std::uint8_t>(c.note.note));
+    }
 }

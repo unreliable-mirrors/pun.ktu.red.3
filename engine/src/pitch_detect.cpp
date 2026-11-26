@@ -230,41 +230,59 @@ PitchDetection detect_pitch(const Sample& sound, const PitchDetectSettings& sett
     }
 
     // The sound's pitch: the voiced frames that agree with their median.
+    // Every frame counts with its energy (issue #161): a played note's loud
+    // body outweighs its quiet tail and the room noise around it.
     struct Voiced {
         double pitch;
         double clarity;
+        double weight;
     };
+    double total_weight = 0.0;
     std::vector<Voiced> voiced;
-    for (const FramePitch& fp : pitches) {
+    for (std::size_t p = 0; p < considered.size(); ++p) {
+        const double weight = rms[considered[p]] * rms[considered[p]];
+        total_weight += weight;
+        const FramePitch& fp = pitches[p];
         if (fp.lag > 0.0 && fp.clarity >= settings.voiced_clarity) {
-            voiced.push_back({69.0 + 12.0 * std::log2(rate / fp.lag / 440.0), fp.clarity});
+            voiced.push_back({69.0 + 12.0 * std::log2(rate / fp.lag / 440.0), fp.clarity, weight});
         }
     }
     result.voiced = static_cast<std::uint32_t>(voiced.size());
-    if (voiced.empty()) {
+    if (voiced.empty() || !(total_weight > 0.0)) {
         return result;
     }
-    std::vector<double> sorted;
-    sorted.reserve(voiced.size());
-    for (const Voiced& v : voiced) {
-        sorted.push_back(v.pitch);
+    // The weighted median: the pitch below which half the voiced energy lies.
+    std::vector<Voiced> sorted = voiced;
+    std::sort(sorted.begin(), sorted.end(), [](const Voiced& a, const Voiced& b) { return a.pitch < b.pitch; });
+    double voiced_weight = 0.0;
+    for (const Voiced& v : sorted) {
+        voiced_weight += v.weight;
     }
-    std::nth_element(sorted.begin(), sorted.begin() + static_cast<std::ptrdiff_t>(sorted.size() / 2), sorted.end());
-    const double median = sorted[sorted.size() / 2];
+    double median = sorted.back().pitch;
+    double below = 0.0;
+    for (const Voiced& v : sorted) {
+        below += v.weight;
+        if (below >= 0.5 * voiced_weight) {
+            median = v.pitch;
+            break;
+        }
+    }
     double sum = 0.0;
+    double sum_weight = 0.0;
     double clarity = 0.0;
     std::uint32_t agreeing = 0;
     for (const Voiced& v : voiced) {
         if (std::abs(v.pitch - median) <= 0.5) {
-            sum += v.pitch;
-            clarity += v.clarity;
+            sum += v.pitch * v.weight;
+            sum_weight += v.weight;
+            clarity += v.clarity * v.weight;
             ++agreeing;
         }
     }
     result.agreeing = agreeing;
-    result.pitch = sum / agreeing;
+    result.pitch = sum_weight > 0.0 ? sum / sum_weight : median;
     result.frequency_hz = 440.0 * std::exp2((result.pitch - 69.0) / 12.0);
-    result.confidence = clarity / static_cast<double>(considered.size());
+    result.confidence = std::min(clarity / total_weight, 1.0);
     const double nearest = std::clamp(std::round(result.pitch), 0.0, 127.0);
     result.known = result.confidence >= settings.min_confidence;
     if (result.known) {
