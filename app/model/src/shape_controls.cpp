@@ -26,10 +26,17 @@ constexpr std::array<ShapeCtlSpec, shape_ctl_count> specs{{
     {ShapeCtl::direction, CtlKind::choice, CtlSection::play, 80, "Direction", "direction"},
     {ShapeCtl::loop_on, CtlKind::on, CtlSection::play, 48, "Loop", "loop"},
     {ShapeCtl::crossfade, CtlKind::tile, CtlSection::play, 80, "X-Fade", "crossfade"},
+    {ShapeCtl::envelope, CtlKind::choice, CtlSection::env, 78, "Envelope", "envelope"},
     {ShapeCtl::attack, CtlKind::tile, CtlSection::env, 72, "Attack", "attack"},
     {ShapeCtl::decay, CtlKind::tile, CtlSection::env, 72, "Decay", "decay"},
     {ShapeCtl::sustain, CtlKind::tile, CtlSection::env, 64, "Sustain", "sustain"},
     {ShapeCtl::release, CtlKind::tile, CtlSection::env, 72, "Release", "release"},
+    // Issue #152: in the places of the four above (their widths).
+    {ShapeCtl::filter_attack, CtlKind::tile, CtlSection::env, 72, "Attack", "filter_attack"},
+    {ShapeCtl::filter_decay, CtlKind::tile, CtlSection::env, 72, "Decay", "filter_decay"},
+    {ShapeCtl::filter_sustain, CtlKind::tile, CtlSection::env, 64, "Sustain", "filter_sustain"},
+    {ShapeCtl::filter_release, CtlKind::tile, CtlSection::env, 72, "Release", "filter_release"},
+    {ShapeCtl::filter_vel, CtlKind::tile, CtlSection::env, 56, "Vel", "filter_vel"},
     {ShapeCtl::tape_on, CtlKind::on, CtlSection::tape, 48, "Tape", "tape"},
     {ShapeCtl::tape_length, CtlKind::slider, CtlSection::tape, 140, "Length", "tape_length"},
     {ShapeCtl::tape_rewind, CtlKind::tile, CtlSection::tape, 72, "Rewind", "tape_rewind"},
@@ -44,7 +51,7 @@ constexpr std::array<ShapeCtlSpec, shape_ctl_count> specs{{
     {ShapeCtl::keep_into_a_2, CtlKind::tap, CtlSection::new_a, 44, "", "keep_into_a_2"},
     {ShapeCtl::keep_into_a_4, CtlKind::tap, CtlSection::new_a, 44, "", "keep_into_a_4"},
     {ShapeCtl::load_into_a, CtlKind::tap, CtlSection::new_a, 80, "", "load_into_a"},
-    {ShapeCtl::balance, CtlKind::slider, CtlSection::ab, 140, "A/B", "balance"},
+    {ShapeCtl::balance, CtlKind::slider, CtlSection::ab, 126, "A/B", "balance"}, // issue #152: 140 -> 126, 1280 keeps two pages
     {ShapeCtl::b_offset, CtlKind::tile, CtlSection::ab, 72, "B Offset", "b_offset"},
     {ShapeCtl::rec_into_b, CtlKind::tap, CtlSection::ab, 80, "Rec B", "rec_into_b"},
     {ShapeCtl::keep_into_b_1, CtlKind::tap, CtlSection::ab, 44, "Keep B", "keep_into_b_1"},
@@ -100,7 +107,14 @@ float time_value_of(const engine::SoundShape& shape) noexcept
 // their exponential range cannot reach 0 itself.
 bool zero_at_min(ShapeCtl c) noexcept
 {
-    return c == ShapeCtl::attack || c == ShapeCtl::decay || c == ShapeCtl::release || c == ShapeCtl::tape_rewind;
+    return c == ShapeCtl::attack || c == ShapeCtl::decay || c == ShapeCtl::release || c == ShapeCtl::tape_rewind ||
+           c == ShapeCtl::filter_attack || c == ShapeCtl::filter_decay || c == ShapeCtl::filter_release;
+}
+
+// A filter tile's amp twin (the same range and curve, 0174).
+ShapeCtl amp_twin(ShapeCtl c) noexcept
+{
+    return shape_ctl_place_of(c).value_or(c);
 }
 
 double knob_seconds(ShapeCtl c, float value)
@@ -119,6 +133,33 @@ const ShapeCtlSpec& shape_ctl_spec(ShapeCtl ctl) noexcept
     return specs[std::min(idx(ctl), shape_ctl_count - 1)];
 }
 
+std::optional<ShapeCtl> shape_ctl_place_of(ShapeCtl ctl) noexcept
+{
+    switch (ctl) {
+    case ShapeCtl::filter_attack: return ShapeCtl::attack;
+    case ShapeCtl::filter_decay: return ShapeCtl::decay;
+    case ShapeCtl::filter_sustain: return ShapeCtl::sustain;
+    case ShapeCtl::filter_release: return ShapeCtl::release;
+    default: return std::nullopt;
+    }
+}
+
+bool shape_ctl_in_view(ShapeCtl ctl, EnvView env) noexcept
+{
+    switch (ctl) {
+    case ShapeCtl::attack:
+    case ShapeCtl::decay:
+    case ShapeCtl::sustain:
+    case ShapeCtl::release: return env == EnvView::amp;
+    case ShapeCtl::filter_attack:
+    case ShapeCtl::filter_decay:
+    case ShapeCtl::filter_sustain:
+    case ShapeCtl::filter_release:
+    case ShapeCtl::filter_vel: return env == EnvView::filter;
+    default: return true;
+    }
+}
+
 std::vector<std::string> shape_ctl_choices(ShapeCtl ctl)
 {
     switch (ctl) {
@@ -127,6 +168,7 @@ std::vector<std::string> shape_ctl_choices(ShapeCtl ctl)
     case ShapeCtl::direction: return {"FWD", "REV", "P-P"};
     case ShapeCtl::tape_mode: return {"RESTART", "RESUME"};
     case ShapeCtl::filter_type: return {"OFF", "LP", "HP", "BP"};
+    case ShapeCtl::envelope: return {"AMP", "FILTER"};
     default: return {};
     }
 }
@@ -146,7 +188,21 @@ ValueSpec shape_ctl_value_spec(ShapeCtl ctl, engine::TimeMode mode)
     using engine::AmpEnvelopeSettings;
     using engine::FilterSettings;
     using engine::TapeLength;
+    // Issue #152: the filter's A, D and R have the amp's ranges and curves
+    // (0174); its Sustain starts at 0 (its default) on a double-click.
+    if (ctl == ShapeCtl::filter_sustain) {
+        return {0.0f, 1.0f, FilterSettings::default_envelope.sustain_level, 2, Curve::linear, ""};
+    }
+    if (shape_ctl_place_of(ctl)) {
+        auto spec = shape_ctl_value_spec(amp_twin(ctl), mode);
+        const auto& d = FilterSettings::default_envelope;
+        spec.def = static_cast<float>(ctl == ShapeCtl::filter_attack  ? d.attack_seconds
+                                      : ctl == ShapeCtl::filter_decay ? d.decay_seconds
+                                                                      : d.release_seconds);
+        return spec;
+    }
     switch (ctl) {
+    case ShapeCtl::filter_vel: return {0.0f, 100.0f, 0.0f, 0, Curve::linear, "%"};
     case ShapeCtl::time_value:
         switch (mode) {
         case engine::TimeMode::speed:
@@ -307,6 +363,17 @@ ShapeCtlStates shape_ctl_states(const engine::SamplerZone& zone, const ShapeKeys
     set(ShapeCtl::decay).value = static_cast<float>(zone.amp.decay_seconds);
     set(ShapeCtl::sustain).value = zone.amp.sustain_level;
     set(ShapeCtl::release).value = static_cast<float>(zone.amp.release_seconds);
+    // Issue #152 (ADR 0174): the switch, the filter's ADSR and VEL; those dim
+    // with the filter off, as its other controls.
+    set(ShapeCtl::envelope).index = context.env == EnvView::filter ? 1 : 0;
+    {
+        const auto& fe = zone.filter.envelope;
+        set(ShapeCtl::filter_attack).value = static_cast<float>(fe.attack_seconds);
+        set(ShapeCtl::filter_decay).value = static_cast<float>(fe.decay_seconds);
+        set(ShapeCtl::filter_sustain).value = fe.sustain_level;
+        set(ShapeCtl::filter_release).value = static_cast<float>(fe.release_seconds);
+        set(ShapeCtl::filter_vel).value = zone.filter.env_velocity * 100.0f;
+    }
 
     // The tape (0047, 0050, 0051).
     const bool tape = zone.tape.on;
@@ -337,7 +404,9 @@ ShapeCtlStates shape_ctl_states(const engine::SamplerZone& zone, const ShapeKeys
     set(ShapeCtl::cutoff).value = static_cast<float>(zone.filter.cutoff_hz);
     set(ShapeCtl::reso).value = zone.filter.resonance;
     set(ShapeCtl::filter_env).value = static_cast<float>(zone.filter.env_octaves);
-    for (const auto c : {ShapeCtl::cutoff, ShapeCtl::reso, ShapeCtl::filter_env}) {
+    for (const auto c : {ShapeCtl::cutoff, ShapeCtl::reso, ShapeCtl::filter_env, ShapeCtl::filter_attack,
+                         ShapeCtl::filter_decay, ShapeCtl::filter_sustain, ShapeCtl::filter_release,
+                         ShapeCtl::filter_vel}) {
         set(c).dim = !filter;
     }
 
@@ -436,6 +505,12 @@ engine::SamplerZone set_shape_value(const engine::SamplerZone& zone, ShapeCtl ct
     case ShapeCtl::decay: z.amp.decay_seconds = knob_seconds(ctl, value); return z;
     case ShapeCtl::release: z.amp.release_seconds = knob_seconds(ctl, value); return z;
     case ShapeCtl::sustain: z.amp.sustain_level = std::clamp(value, 0.0f, 1.0f); return z;
+    // Issue #152: the filter's envelope and VEL (0-100% -> 0-1).
+    case ShapeCtl::filter_attack: z.filter.envelope.attack_seconds = knob_seconds(ctl, value); return z;
+    case ShapeCtl::filter_decay: z.filter.envelope.decay_seconds = knob_seconds(ctl, value); return z;
+    case ShapeCtl::filter_release: z.filter.envelope.release_seconds = knob_seconds(ctl, value); return z;
+    case ShapeCtl::filter_sustain: z.filter.envelope.sustain_level = std::clamp(value, 0.0f, 1.0f); return z;
+    case ShapeCtl::filter_vel: z.filter.env_velocity = std::clamp(value / 100.0f, 0.0f, 1.0f); return z;
     case ShapeCtl::tape_length: z.tape.length_seconds = knob_seconds(ctl, value); return z;
     case ShapeCtl::tape_rewind: z.tape.rewind_seconds = knob_seconds(ctl, value); return z;
     case ShapeCtl::cutoff:
@@ -538,6 +613,9 @@ std::array<Section, static_cast<std::size_t>(CtlSection::count)> sections() noex
         out[i].id = static_cast<CtlSection>(i);
     }
     for (const auto& s : specs) {
+        if (shape_ctl_place_of(s.id)) {
+            continue; // a filter tile: in its amp twin's place (issue #152)
+        }
         auto& sec = out[static_cast<std::size_t>(s.section)];
         sec.width += (sec.width > 0 ? shape_ctl::item_gap : 0) + s.width;
     }
@@ -572,7 +650,7 @@ int shape_control_rows(int width) noexcept
     return rows;
 }
 
-ShapeControlsLayout layout_shape_controls(const Rect& area, int page)
+ShapeControlsLayout layout_shape_controls(const Rect& area, int page, EnvView env)
 {
     using namespace shape_ctl;
     ShapeControlsLayout l;
@@ -605,7 +683,7 @@ ShapeControlsLayout layout_shape_controls(const Rect& area, int page)
     for (const auto& spec : specs) {
         const auto sec = static_cast<std::size_t>(spec.section);
         const int row = row_of[sec] - first;
-        if (row < 0 || row >= fit) {
+        if (row < 0 || row >= fit || shape_ctl_place_of(spec.id)) {
             continue;
         }
         const int x = x_of[sec] + (started[sec] ? item_gap : 0);
@@ -613,6 +691,18 @@ ShapeControlsLayout layout_shape_controls(const Rect& area, int page)
         x_of[sec] = x + spec.width;
         l.rects[idx(spec.id)] = {area.x + x, area.y + top + row * (row_h + row_gap), spec.width, row_h};
         l.shown[idx(spec.id)] = true;
+    }
+    // Issue #152: the filter's tiles in the amp's places; each view shows its own.
+    for (const auto& spec : specs) {
+        if (const auto twin = shape_ctl_place_of(spec.id)) {
+            l.rects[idx(spec.id)] = l.rects[idx(*twin)];
+            l.shown[idx(spec.id)] = l.shown[idx(*twin)];
+        }
+    }
+    for (const auto& spec : specs) {
+        if (!shape_ctl_in_view(spec.id, env)) {
+            l.shown[idx(spec.id)] = false;
+        }
     }
     if (l.pages > 1) {
         l.page_button = {area.right() - page_w, area.y + top, page_w, row_h};
@@ -628,17 +718,18 @@ std::string shape_action_name(ShapeCtl ctl)
     return "shape_" + std::string(shape_ctl_spec(ctl).name);
 }
 
-std::string shape_handle_action_name(Handle handle, SoundSlot slot)
+std::string shape_handle_action_name(Handle handle, SoundSlot slot, EnvView env)
 {
     std::string s = slot == SoundSlot::b ? "shape_b_" : "shape_a_";
+    const bool f = env == EnvView::filter;
     switch (handle) {
     case Handle::start: return s + "start";
     case Handle::end: return s + "end";
     case Handle::loop_start: return s + "loop_start";
     case Handle::loop_end: return s + "loop_end";
-    case Handle::attack: return shape_action_name(ShapeCtl::attack);
-    case Handle::decay: return shape_action_name(ShapeCtl::decay);
-    case Handle::release: return shape_action_name(ShapeCtl::release);
+    case Handle::attack: return shape_action_name(f ? ShapeCtl::filter_attack : ShapeCtl::attack);
+    case Handle::decay: return shape_action_name(f ? ShapeCtl::filter_decay : ShapeCtl::decay);
+    case Handle::release: return shape_action_name(f ? ShapeCtl::filter_release : ShapeCtl::release);
     case Handle::none: break;
     }
     return {};

@@ -35,7 +35,9 @@
 // parameter's ModAddress is the target:
 //   SHAPE      shape_<ctl>          the selected track's sound: Cutoff, Reso,
 //                                   F Env, Attack, Decay, Sustain, Release,
-//                                   A/B balance, B offset (pinned, 0064)
+//                                   A/B balance, B offset (pinned, 0064);
+//                                   the filter's Attack, Decay, Sustain,
+//                                   Release and VEL (issue #152)
 //   TRACK FX   trackfx_[tNN_]fxS_<key>  the one parameter the tile writes now
 //                                   (track_fx_set_value), if the effect's spec
 //                                   says it's continuous; Mix is param 8

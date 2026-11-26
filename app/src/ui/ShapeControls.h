@@ -56,6 +56,12 @@ public:
 
     [[nodiscard]] engine::SoundSlot target() const noexcept { return target_; }
     void set_target(engine::SoundSlot target);
+    // Issue #152 (ADR 0174): AMP | FILTER, the envelope the display and the
+    // A / D / S / R tiles edit. This view's state, not the set's: it stays
+    // across tracks and sets. `on_env_view` tells SHAPE to redraw.
+    [[nodiscard]] ui::EnvView env_view() const noexcept { return env_view_; }
+    void set_env_view(ui::EnvView env);
+    std::function<void(ui::EnvView env)> on_env_view;
     [[nodiscard]] int page() const noexcept { return layout_.page; }
     [[nodiscard]] int pages() const noexcept { return layout_.pages; }
     void set_page(int page);
@@ -94,6 +100,7 @@ private:
     bool has_zone_ = false;
     std::size_t track_ = 0;
     engine::SoundSlot target_ = engine::SoundSlot::a;
+    ui::EnvView env_view_ = ui::EnvView::amp;
     ui::ShapeCtlStates states_{};
     ui::ShapeCtlStates shown_{}; // as last applied
     bool applied_ = false;

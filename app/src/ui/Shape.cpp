@@ -74,6 +74,14 @@ ShapeComponent::ShapeComponent(ui::ViewModel& model)
             on_load_into(into);
         }
     };
+    // Issue #152: AMP | FILTER flipped. An envelope handle held ends where it
+    // is (it was the other envelope's); the display redraws.
+    controls_->on_env_view = [this](ui::EnvView) {
+        if (!is_tab(drag_.handle) && drag_.handle != ui::Handle::none && !demo_drag_) {
+            cancel_drag();
+        }
+        repaint(strips_area());
+    };
     addAndMakeVisible(*controls_);
 }
 
@@ -332,7 +340,7 @@ void ShapeComponent::tick(std::uint32_t dirty, double now_ms)
         header_key_ = header;
         repaint(to_juce(layout_.header));
     }
-    const auto readout = str(ui::shape_readout(zone_, sounds_, drag_, snapping()));
+    const auto readout = str(ui::shape_readout(zone_, sounds_, drag_, snapping(), env()));
     if (readout != readout_key_) {
         readout_key_ = readout;
         repaint(to_juce(layout_.readout));
@@ -446,7 +454,7 @@ void ShapeComponent::pointer_down(const juce::MouseEvent& e)
         demo_drag_ = false;
         drag_ = {};
     }
-    const auto hit = ui::hit_handle(layout_, sounds_, zone_.amp, e.x, e.y, bounds_rect());
+    const auto hit = ui::hit_handle(layout_, sounds_, ui::shape_envelope(zone_, env()), e.x, e.y, bounds_rect());
     if (hit.handle == ui::Handle::none) {
         // The overview strip (issue #97): the view jumps to the press and
         // follows the drag. In MIDI learn: the overview picks the scroll, the
@@ -470,13 +478,13 @@ void ShapeComponent::pointer_down(const juce::MouseEvent& e)
     }
     if (learning()) {
         // MIDI learn (issue #83): a tap picks the handle; a CC then moves it.
-        learn_->select(ui::shape_handle_action_name(hit.handle, hit.slot));
+        learn_->select(ui::shape_handle_action_name(hit.handle, hit.slot, env()));
         learn_key_ = "?";
         return;
     }
     drag_ = hit;
     if (on_knob_touch) {
-        on_knob_touch(ui::shape_handle_action_name(hit.handle, hit.slot)); // issue #131
+        on_knob_touch(ui::shape_handle_action_name(hit.handle, hit.slot, env())); // issue #131, #152
     }
     drag_snap_ = e.mods.isShiftDown();
     drag_moved_ = false;
@@ -500,7 +508,7 @@ void ShapeComponent::pointer_down(const juce::MouseEvent& e)
     case ui::Handle::loop_start: hx = static_cast<double>(s.loop_start); break;
     case ui::Handle::loop_end: hx = static_cast<double>(s.loop_end); break;
     default: {
-        const auto g = ui::envelope_geometry(zone_.amp, sounds_[0], 2);
+        const auto g = ui::envelope_geometry(ui::shape_envelope(zone_, env()), sounds_[0], 2);
         const auto& p = hit.handle == ui::Handle::attack ? g.a : hit.handle == ui::Handle::decay ? g.d : g.r;
         // From the point itself (not the handle, which may be kept inside
         // the block), so the value moves from where it is.
@@ -537,7 +545,7 @@ void ShapeComponent::drag_at(double x, double y, bool snap)
     drag_snap_ = snap;
     const double frame = ui::x_frame(strip.wave, views_[i], x - grab_dx_);
     const double level = ui::y_level(layout_.strips[0].wave, y - grab_dy_);
-    auto zone = ui::drag_handle(zone_, drag_.slot, drag_.handle, frame, level, drag_snap_);
+    auto zone = ui::drag_handle(zone_, drag_.slot, drag_.handle, frame, level, drag_snap_, env());
     set_zone(zone, has_zone_);
     pending_ = std::move(zone);
     // The audition's region follows (pushed once per frame, at the tick).
@@ -698,7 +706,7 @@ void ShapeComponent::double_tap(const juce::MouseEvent& e)
     if (learning() || drag_.handle != ui::Handle::none) {
         return;
     }
-    if (ui::hit_handle(layout_, sounds_, zone_.amp, e.x, e.y, bounds_rect()).handle != ui::Handle::none) {
+    if (ui::hit_handle(layout_, sounds_, ui::shape_envelope(zone_, env()), e.x, e.y, bounds_rect()).handle != ui::Handle::none) {
         return;
     }
     const int i = ui::hit_wave(layout_, e.x, e.y);
@@ -952,7 +960,8 @@ void ShapeComponent::paint_overview(juce::Graphics& g, std::size_t i) const
 void ShapeComponent::paint_envelope(juce::Graphics& g, const ui::WaveStripLayout& strip) const
 {
     const auto& s = sounds_[0];
-    const auto geo = ui::envelope_geometry(zone_.amp, s);
+    const auto view_env = env();
+    const auto geo = ui::envelope_geometry(ui::shape_envelope(zone_, view_env), s);
     const auto pt = [&](const std::array<double, 2>& p) {
         return juce::Point<float>(static_cast<float>(std::clamp(ui::frame_x(strip.wave, ui::view_of(s), p[0]), -1e5, 1e5)),
                                   static_cast<float>(ui::level_y(strip.wave, p[1])));
@@ -962,10 +971,11 @@ void ShapeComponent::paint_envelope(juce::Graphics& g, const ui::WaveStripLayout
         g.reduceClipRegion(to_juce(strip.wave));
         // ADR 0134: cut at E (the loop off), the part past E at 40%, like
         // the wave outside S..E.
-        const auto stroke = [&](std::size_t from, std::size_t to, juce::Colour c) {
+        const auto stroke = [&](const ui::EnvelopeGeometry& eg, std::size_t from, std::size_t to, juce::Colour c,
+                                float width) {
             juce::Path path;
             for (std::size_t k = from; k < to; ++k) {
-                const auto p = pt(geo.points[k]);
+                const auto p = pt(eg.points[k]);
                 if (k == from) {
                     path.startNewSubPath(p);
                 } else {
@@ -973,13 +983,21 @@ void ShapeComponent::paint_envelope(juce::Graphics& g, const ui::WaveStripLayout
                 }
             }
             g.setColour(c);
-            g.strokePath(path, juce::PathStrokeType(2.0f));
+            g.strokePath(path, juce::PathStrokeType(width));
         };
-        const std::size_t heard = geo.cut ? geo.cut_index + 1 : geo.points.size();
-        stroke(0, heard, theme::lavender);
-        if (geo.cut) {
-            stroke(geo.cut_index, geo.points.size(), theme::dim(theme::lavender));
-        }
+        const auto curve = [&](const ui::EnvelopeGeometry& eg, juce::Colour heard_ink, juce::Colour past_ink,
+                               float width) {
+            const std::size_t heard = eg.cut ? eg.cut_index + 1 : eg.points.size();
+            stroke(eg, 0, heard, heard_ink, width);
+            if (eg.cut) {
+                stroke(eg, eg.cut_index, eg.points.size(), past_ink, width);
+            }
+        };
+        // Issue #152: the other envelope ghosted behind (thin, faint, no
+        // handles), cut at E by the same rule.
+        const auto ghost = ui::envelope_geometry(ui::shape_envelope(zone_, ui::other_env(view_env)), s, 12);
+        curve(ghost, theme::lavender.withAlpha(0.28f), theme::lavender.withAlpha(0.14f), 1.0f);
+        curve(geo, theme::lavender, theme::dim(theme::lavender), 2.0f);
     }
     const auto handle = [&](const std::array<double, 2>& p, ui::Handle h, const char* letter) {
         if (!ui::in_view(ui::view_of(s), p[0])) {
@@ -1002,7 +1020,7 @@ void ShapeComponent::paint_envelope(juce::Graphics& g, const ui::WaveStripLayout
         }
         text(g, letter, box, active ? theme::background : ink, 14.0f, juce::Justification::centred);
         if (learning()) {
-            paint_learn_tag(g, box, ui::shape_handle_action_name(h, engine::SoundSlot::a), true);
+            paint_learn_tag(g, box, ui::shape_handle_action_name(h, engine::SoundSlot::a, view_env), true);
         }
     };
     // A last, on top: where handles meet (a short attack, no decay) a press

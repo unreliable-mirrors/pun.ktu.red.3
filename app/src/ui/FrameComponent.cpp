@@ -515,6 +515,9 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
         (void)model_.publish_zone(model_.state().selected, *demo_zone);
         sound_in_.shape().set_demo_drag(options_.demo_shape->drag);
         sound_in_.shape().controls().set_page(options_.demo_shape->page); // "-p<n>" (issue #83)
+        if (options_.demo_shape->filter_env) {
+            sound_in_.shape().controls().set_env_view(ui::EnvView::filter); // "fenv" (issue #152)
+        }
         sound_in_.shape().set_demo_view(*options_.demo_shape); // "-zoom", "-whole", "-zooming" (issue #97)
     }
     const bool demo_steps = options_.demo_midi_fx && options_.demo_midi_fx->steps;

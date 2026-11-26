@@ -156,6 +156,20 @@ void ShapeControls::set_target(engine::SoundSlot target)
     }
 }
 
+void ShapeControls::set_env_view(ui::EnvView env)
+{
+    if (env == env_view_) {
+        return;
+    }
+    env_view_ = env;
+    resized(); // the other view's tiles in the same places
+    states_ = ui::shape_ctl_states(zone_, model_.shape().keys, context());
+    apply(true);
+    if (on_env_view) {
+        on_env_view(env);
+    }
+}
+
 void ShapeControls::set_page(int page)
 {
     page_wanted_ = page;
@@ -164,7 +178,7 @@ void ShapeControls::set_page(int page)
 
 void ShapeControls::resized()
 {
-    layout_ = ui::layout_shape_controls({0, 0, getWidth(), getHeight()}, page_wanted_);
+    layout_ = ui::layout_shape_controls({0, 0, getWidth(), getHeight()}, page_wanted_, env_view_);
     for (std::size_t i = 0; i < controls_.size(); ++i) {
         auto* c = controls_[i].get();
         if (c == nullptr) {
@@ -190,6 +204,7 @@ ui::ShapeCtlContext ShapeControls::context() const
     c.tempo_bpm = model_.state().transport.tempo_bpm;
     c.beats_per_bar = model_.state().transport.beats_per_bar;
     c.fine = juce::ModifierKeys::currentModifiers.isShiftDown();
+    c.env = env_view_;
     // Issue #98, #102: the track's REC / KEEP, for REC / KEEP into A and B.
     const auto& s = model_.state();
     if (track_ < ui::max_tracks) {
@@ -330,6 +345,10 @@ void ShapeControls::choice_changed(ShapeCtl ctl, int index)
         set_target(index == 1 ? engine::SoundSlot::b : engine::SoundSlot::a);
         states_ = ui::shape_ctl_states(zone_, model_.shape().keys, context());
         apply(true);
+        return;
+    }
+    if (ctl == ShapeCtl::envelope) {
+        set_env_view(index == 1 ? ui::EnvView::filter : ui::EnvView::amp); // issue #152: no zone edit
         return;
     }
     if (has_zone_) {

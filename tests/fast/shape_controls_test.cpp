@@ -79,13 +79,14 @@ bool overlaps(const pun::ui::Rect& a, const pun::ui::Rect& b)
 }
 
 // Every control of every page: inside the area, 44 px targets, no overlap;
-// each shown on exactly one page.
-void check_pages(const pun::ui::Rect& area)
+// each of the envelope view's shown on exactly one page, the other view's
+// never (issue #152).
+void check_pages(const pun::ui::Rect& area, pun::ui::EnvView env = pun::ui::EnvView::amp)
 {
-    const auto first = pun::ui::layout_shape_controls(area, 0);
+    const auto first = pun::ui::layout_shape_controls(area, 0, env);
     std::array<int, pun::ui::shape_ctl_count> seen{};
     for (int p = 0; p < first.pages; ++p) {
-        const auto l = pun::ui::layout_shape_controls(area, p);
+        const auto l = pun::ui::layout_shape_controls(area, p, env);
         CHECK(l.page == p);
         CHECK(l.rows >= 1);
         for (std::size_t i = 0; i < pun::ui::shape_ctl_count; ++i) {
@@ -116,7 +117,8 @@ void check_pages(const pun::ui::Rect& area)
         }
     }
     for (std::size_t i = 0; i < pun::ui::shape_ctl_count; ++i) {
-        CHECK(seen[i] == 1);
+        INFO("control " << i);
+        CHECK(seen[i] == (pun::ui::shape_ctl_in_view(static_cast<ShapeCtl>(i), env) ? 1 : 0));
     }
 }
 
@@ -130,6 +132,7 @@ TEST_CASE("shape controls: 44 px targets at 1280 and 1920, A alone and A/B; page
             const auto shape = pun::ui::layout_shape(w, h, b);
             INFO("width " << w << " B " << b);
             check_pages(shape.controls);
+            check_pages(shape.controls, pun::ui::EnvView::filter);
         }
     }
     // 1920: everything on one page, three rows (two before REC A / KEEP A /
@@ -591,7 +594,8 @@ TEST_CASE("shape controls: REC A, KEEP A 1 / 2 / 4 and LOAD A (issue #102): tile
 
     // Layout: one section, REC (80), KEEP 44 x 3, LOAD A (80), in a row.
     // 1280 A alone keeps its two rows a page and two pages (REC A after the
-    // envelope); 1920 shows all on one page in three rows (A's first in the
+    // envelope: issue #152's switch and VEL move it to page 2, with the
+    // tape); 1920 shows all on one page in three rows (A's first in the
     // second, A/B in the third).
     for (const auto [w, h, b] : {std::tuple{960, 372, false}, std::tuple{1440, 652, true}}) {
         const auto area = pun::ui::layout_shape(w, h, b).controls;
@@ -614,7 +618,8 @@ TEST_CASE("shape controls: REC A, KEEP A 1 / 2 / 4 and LOAD A (issue #102): tile
         CHECK(r(ShapeCtl::load_into_a).x > r(ShapeCtl::keep_into_a_4).x);
         if (w == 960) {
             CHECK(l0.pages == 2);
-            CHECK(r(ShapeCtl::rec_into_a).y == r(ShapeCtl::release).y); // after the envelope
+            CHECK(page == 1);
+            CHECK(r(ShapeCtl::rec_into_a).y == r(ShapeCtl::tape_on).y); // the first row of page 2, before the tape
         } else {
             CHECK(l0.pages == 1);
             CHECK(l0.rows == 3);
@@ -622,4 +627,129 @@ TEST_CASE("shape controls: REC A, KEEP A 1 / 2 / 4 and LOAD A (issue #102): tile
             CHECK(r(ShapeCtl::rec_into_b).y > r(ShapeCtl::rec_into_a).y);
         }
     }
+}
+
+TEST_CASE("shape controls: the AMP | FILTER switch (issue #152): views, places, the filter's tiles and VEL, learn",
+          "[ui][shape]")
+{
+    using pun::ui::EnvView;
+    using pun::ui::Handle;
+    pun::ui::ShapeCtlContext c;
+    auto z = take_zone();
+    // A set without a filter envelope copies the amp's in (0174); here they differ.
+    z.amp = {0.08, 0.6, 0.6f, 1.2};
+    z.filter.envelope = pun::engine::FilterSettings::default_envelope;
+
+    // The switch: AMP / FILTER, the view's state. Choosing changes no zone.
+    CHECK(pun::ui::shape_ctl_choices(ShapeCtl::envelope) == std::vector<std::string>{"AMP", "FILTER"});
+    CHECK(at(pun::ui::shape_ctl_states(z, {}, c), ShapeCtl::envelope).index == 0);
+    c.env = EnvView::filter;
+    CHECK(at(pun::ui::shape_ctl_states(z, {}, c), ShapeCtl::envelope).index == 1);
+    const auto same = pun::ui::set_shape_choice(z, ShapeCtl::envelope, 1, c);
+    CHECK(same.amp == z.amp);
+    CHECK(same.filter.envelope == z.filter.envelope);
+
+    // Each view shows its own envelope tiles in the same places; VEL only in
+    // FILTER, beside Release; every other control stays where it was.
+    for (const auto [w, h, b] : {std::tuple{960, 372, false}, std::tuple{1440, 652, true}}) {
+        const auto area = pun::ui::layout_shape(w, h, b).controls;
+        const auto amp = pun::ui::layout_shape_controls(area, 0, EnvView::amp);
+        const auto flt = pun::ui::layout_shape_controls(area, 0, EnvView::filter);
+        const auto i = [](ShapeCtl x) { return static_cast<std::size_t>(x); };
+        INFO("width " << w);
+        REQUIRE(amp.shown[i(ShapeCtl::attack)]);
+        CHECK(amp.pages == flt.pages);
+        for (const auto [f, a] : {std::pair{ShapeCtl::filter_attack, ShapeCtl::attack},
+                                  std::pair{ShapeCtl::filter_decay, ShapeCtl::decay},
+                                  std::pair{ShapeCtl::filter_sustain, ShapeCtl::sustain},
+                                  std::pair{ShapeCtl::filter_release, ShapeCtl::release}}) {
+            CHECK(pun::ui::shape_ctl_place_of(f) == a);
+            CHECK(flt.rects[i(f)] == amp.rects[i(a)]);
+            CHECK(flt.shown[i(f)]);
+            CHECK_FALSE(flt.shown[i(a)]);
+            CHECK_FALSE(amp.shown[i(f)]);
+        }
+        CHECK_FALSE(amp.shown[i(ShapeCtl::filter_vel)]);
+        CHECK(flt.shown[i(ShapeCtl::filter_vel)]);
+        CHECK(flt.rects[i(ShapeCtl::filter_vel)].y == flt.rects[i(ShapeCtl::filter_release)].y);
+        CHECK(flt.rects[i(ShapeCtl::filter_vel)].x > flt.rects[i(ShapeCtl::filter_release)].right());
+        CHECK(flt.rects[i(ShapeCtl::envelope)].right() < flt.rects[i(ShapeCtl::filter_attack)].x);
+        CHECK(amp.shown[i(ShapeCtl::envelope)]);
+        for (std::size_t k = 0; k < pun::ui::shape_ctl_count; ++k) {
+            const auto ctl = static_cast<ShapeCtl>(k);
+            if (pun::ui::shape_ctl_in_view(ctl, EnvView::amp) && pun::ui::shape_ctl_in_view(ctl, EnvView::filter)) {
+                CHECK(amp.rects[k] == flt.rects[k]);
+                CHECK(amp.shown[k] == flt.shown[k]);
+            }
+        }
+    }
+
+    // The filter's tiles have the amp's ranges; their defaults are 0174's.
+    for (const auto [f, a] : {std::pair{ShapeCtl::filter_attack, ShapeCtl::attack},
+                              std::pair{ShapeCtl::filter_decay, ShapeCtl::decay},
+                              std::pair{ShapeCtl::filter_release, ShapeCtl::release}}) {
+        const auto fs = pun::ui::shape_ctl_value_spec(f);
+        const auto as = pun::ui::shape_ctl_value_spec(a);
+        CHECK(fs.min == as.min);
+        CHECK(fs.max == as.max);
+        CHECK(fs.curve == as.curve);
+    }
+    CHECK(pun::ui::shape_ctl_value_spec(ShapeCtl::filter_attack).def == Approx(0.001f));
+    CHECK(pun::ui::shape_ctl_value_spec(ShapeCtl::filter_decay).def == Approx(0.5f));
+    CHECK(pun::ui::shape_ctl_value_spec(ShapeCtl::filter_sustain).def == 0.0f);
+    CHECK(pun::ui::shape_ctl_value_spec(ShapeCtl::filter_release).def == Approx(0.3f));
+    const auto vel = pun::ui::shape_ctl_value_spec(ShapeCtl::filter_vel);
+    CHECK(vel.min == 0.0f);
+    CHECK(vel.max == 100.0f);
+    CHECK(vel.def == 0.0f);
+    CHECK(vel.unit == "%");
+
+    // The tiles edit the filter's envelope and VEL, never the amp's.
+    auto e = pun::ui::set_shape_value(z, ShapeCtl::filter_attack, 0.25f, c);
+    e = pun::ui::set_shape_value(e, ShapeCtl::filter_decay, 2.0f, c);
+    e = pun::ui::set_shape_value(e, ShapeCtl::filter_sustain, 0.4f, c);
+    e = pun::ui::set_shape_value(e, ShapeCtl::filter_release, 0.001f, c); // the minimum is 0
+    e = pun::ui::set_shape_value(e, ShapeCtl::filter_vel, 60.0f, c);
+    CHECK(e.filter.envelope.attack_seconds == Approx(0.25));
+    CHECK(e.filter.envelope.decay_seconds == Approx(2.0));
+    CHECK(e.filter.envelope.sustain_level == Approx(0.4f));
+    CHECK(e.filter.envelope.release_seconds == 0.0);
+    CHECK(e.filter.env_velocity == Approx(0.6f));
+    CHECK(e.amp == z.amp);
+    CHECK(pun::ui::set_shape_value(e, ShapeCtl::filter_vel, 250.0f, c).filter.env_velocity == 1.0f);
+    // And the amp's tiles the amp's, in either view.
+    CHECK(pun::ui::set_shape_value(e, ShapeCtl::attack, 0.5f, c).filter.envelope == e.filter.envelope);
+
+    // What they show; dim with the filter off, as Cutoff.
+    auto s = pun::ui::shape_ctl_states(e, {}, c);
+    CHECK(at(s, ShapeCtl::filter_attack).value == Approx(0.25f));
+    CHECK(at(s, ShapeCtl::filter_decay).value == Approx(2.0f));
+    CHECK(at(s, ShapeCtl::filter_sustain).value == Approx(0.4f));
+    CHECK(at(s, ShapeCtl::filter_vel).value == Approx(60.0f));
+    CHECK(at(s, ShapeCtl::attack).value == Approx(0.08f));
+    for (const auto x : {ShapeCtl::filter_attack, ShapeCtl::filter_decay, ShapeCtl::filter_sustain,
+                         ShapeCtl::filter_release, ShapeCtl::filter_vel}) {
+        CHECK(at(s, x).dim);
+    }
+    CHECK_FALSE(at(s, ShapeCtl::attack).dim);
+    e.filter.type = pun::engine::FilterType::low_pass;
+    s = pun::ui::shape_ctl_states(e, {}, c);
+    CHECK_FALSE(at(s, ShapeCtl::filter_attack).dim);
+    CHECK_FALSE(at(s, ShapeCtl::filter_vel).dim);
+
+    // MIDI learn: the switch is a press (it flips), the tiles value actions;
+    // the envelope handles name the view's tiles.
+    CHECK(pun::ui::shape_action_name(ShapeCtl::envelope) == "shape_envelope");
+    CHECK(pun::ui::shape_action_name(ShapeCtl::filter_attack) == "shape_filter_attack");
+    CHECK(pun::ui::shape_action_name(ShapeCtl::filter_vel) == "shape_filter_vel");
+    CHECK_FALSE(pun::ui::is_shape_value_action("shape_envelope"));
+    for (const auto* name : {"shape_filter_attack", "shape_filter_decay", "shape_filter_sustain",
+                             "shape_filter_release", "shape_filter_vel"}) {
+        CHECK(pun::ui::is_shape_value_action(name));
+    }
+    CHECK(pun::ui::parse_shape_action("shape_filter")->ctl == ShapeCtl::filter_type); // the type, unchanged
+    CHECK(pun::ui::shape_handle_action_name(Handle::attack, SoundSlot::a, EnvView::filter) == "shape_filter_attack");
+    CHECK(pun::ui::shape_handle_action_name(Handle::release, SoundSlot::a, EnvView::filter) == "shape_filter_release");
+    CHECK(pun::ui::shape_handle_action_name(Handle::decay, SoundSlot::a, EnvView::amp) == "shape_decay");
+    CHECK(pun::ui::shape_handle_action_name(Handle::end, SoundSlot::b, EnvView::filter) == "shape_b_end");
 }

@@ -799,3 +799,59 @@ TEST_CASE("shape: end to end, the zone is polled, an edit is published live, pla
     CHECK(engine.track_zone(16) == std::nullopt);
     CHECK(engine.track_zone_serial(16) == 0);
 }
+
+TEST_CASE("shape: the FILTER view's envelope (issue #152): its handles drag it, its readout, cut at E as the amp's",
+          "[ui][shape]")
+{
+    using pun::ui::EnvView;
+    auto z = take_zone(); // 8 s
+    z.amp = {0.1, 0.5, 0.8f, 0.4};
+    z.filter.envelope = {0.02, 1.0, 0.3f, 0.6};
+    CHECK(&pun::ui::shape_envelope(z, EnvView::amp) == &z.amp);
+    CHECK(&pun::ui::shape_envelope(z, EnvView::filter) == &z.filter.envelope);
+    CHECK(pun::ui::other_env(EnvView::amp) == EnvView::filter);
+    CHECK(pun::ui::other_env(EnvView::filter) == EnvView::amp);
+
+    // A, D (and S), R (and S) move the filter's envelope; the amp's stays.
+    auto a = pun::ui::drag_handle(z, SoundSlot::a, Handle::attack, 0.25 * rate, 0.0, false, EnvView::filter);
+    CHECK(a.filter.envelope.attack_seconds == Approx(0.25));
+    CHECK(a.amp == z.amp);
+    auto d = pun::ui::drag_handle(z, SoundSlot::a, Handle::decay, 1.02 * rate, 0.6, false, EnvView::filter);
+    CHECK(d.filter.envelope.decay_seconds == Approx(1.0));
+    CHECK(d.filter.envelope.sustain_level == Approx(0.6f));
+    CHECK(d.amp == z.amp);
+    auto r = pun::ui::drag_handle(z, SoundSlot::a, Handle::release, 5.0 * rate, 0.2, false, EnvView::filter);
+    CHECK(r.filter.envelope.release_seconds == Approx(3.0)); // E (8 s) - 5 s
+    CHECK(r.filter.envelope.sustain_level == Approx(0.2f));
+    // The amp view as before.
+    CHECK(pun::ui::drag_handle(z, SoundSlot::a, Handle::attack, 0.25 * rate, 0.0, false).filter.envelope ==
+          z.filter.envelope);
+
+    // The readout names the FILTER envelope while its handle is held.
+    const std::array<ShapeSound, 2> sounds{pun::ui::shape_sound(d, SoundSlot::a), ShapeSound{}};
+    const pun::ui::HandleHit held{Handle::decay, SoundSlot::a};
+    CHECK(pun::ui::shape_readout(d, sounds, held, false, EnvView::filter) == "FILTER DECAY  1.000 S, SUSTAIN 0.60");
+    CHECK(pun::ui::shape_readout(d, sounds, held, false).starts_with("DECAY  0.500 S, SUSTAIN 0.80"));
+    // A tab held reads the same in both views.
+    const pun::ui::HandleHit end{Handle::end, SoundSlot::a};
+    CHECK(pun::ui::shape_readout(d, sounds, end, false, EnvView::filter) ==
+          pun::ui::shape_readout(d, sounds, end, false));
+
+    // Past E (loop off) the filter's envelope is cut at E as the amp's is
+    // (ADR 0134), and its handles past E are found the same way.
+    auto cut = z;
+    cut.filter.envelope = {0.5, 1.0, 0.5f, 20.0};
+    const auto g = pun::ui::envelope_geometry(pun::ui::shape_envelope(cut, EnvView::filter), sounds[0]);
+    CHECK(g.cut);
+    CHECK_FALSE(pun::ui::envelope_geometry(pun::ui::shape_envelope(cut, EnvView::amp), sounds[0]).cut);
+    CHECK(pun::ui::shape_readout(cut, sounds, held, false, EnvView::filter).ends_with("CUT AT E"));
+
+    // The demo state ("fenv"): the filter on with its own envelope and VEL.
+    const auto demo = pun::ui::parse_shape_demo("fenv");
+    REQUIRE(demo.has_value());
+    CHECK(demo->filter_env);
+    const auto dz = pun::ui::demo_shape_zone(*demo, rate);
+    CHECK(dz.filter.type == pun::engine::FilterType::low_pass);
+    CHECK_FALSE(dz.filter.envelope == dz.amp);
+    CHECK(dz.filter.env_velocity > 0.0f);
+}

@@ -34,6 +34,12 @@ std::optional<SoundParam> sound_param_of(ShapeCtl ctl) noexcept
     case ShapeCtl::decay: return SoundParam::decay;
     case ShapeCtl::sustain: return SoundParam::sustain;
     case ShapeCtl::release: return SoundParam::release;
+    // Issue #152 (ADR 0174, 0176): the filter envelope's tiles and VEL.
+    case ShapeCtl::filter_attack: return SoundParam::filter_attack;
+    case ShapeCtl::filter_decay: return SoundParam::filter_decay;
+    case ShapeCtl::filter_sustain: return SoundParam::filter_sustain;
+    case ShapeCtl::filter_release: return SoundParam::filter_release;
+    case ShapeCtl::filter_vel: return SoundParam::filter_vel;
     case ShapeCtl::balance: return SoundParam::balance;
     case ShapeCtl::b_offset: return SoundParam::b_offset;
     default: break;

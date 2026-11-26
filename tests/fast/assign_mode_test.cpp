@@ -131,9 +131,19 @@ TEST_CASE("assign mode: SHAPE knobs map to the selected track's sound, pinned; t
     CHECK(r.target(shape(S::balance)) == e::sound_address(0, P::balance));
     CHECK(r.target(shape(S::b_offset)) == e::sound_address(0, P::b_offset)); // slot B
     CHECK(r.target(shape(S::b_offset))->slot == e::sound_slot_b);
+    // Issue #152: the filter envelope's tiles and VEL; its handles in the
+    // FILTER view are those tiles.
+    CHECK(r.target(shape(S::filter_attack)) == e::sound_address(0, P::filter_attack));
+    CHECK(r.target(shape(S::filter_decay)) == e::sound_address(0, P::filter_decay));
+    CHECK(r.target(shape(S::filter_sustain)) == e::sound_address(0, P::filter_sustain));
+    CHECK(r.target(shape(S::filter_release)) == e::sound_address(0, P::filter_release));
+    CHECK(r.target(shape(S::filter_vel)) == e::sound_address(0, P::filter_vel));
+    CHECK(r.target(u::shape_handle_action_name(u::Handle::decay, e::SoundSlot::a, u::EnvView::filter)) ==
+          e::sound_address(0, P::filter_decay));
+    CHECK(r.target(u::shape_handle_action_name(u::Handle::decay, e::SoundSlot::a)) == e::sound_address(0, P::decay));
     // Not engine parameters: time, fine root, X-Fade, the tape, choices, handles.
     for (const auto c : {S::time_value, S::root_fine, S::crossfade, S::tape_length, S::tape_rewind, S::filter_type,
-                         S::direction, S::sound}) {
+                         S::direction, S::sound, S::envelope}) {
         CHECK_FALSE(r.target(shape(c)));
     }
     CHECK_FALSE(r.target(u::shape_handle_action_name(u::Handle::start, e::SoundSlot::a)));

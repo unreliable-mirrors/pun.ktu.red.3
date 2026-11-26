@@ -8,7 +8,9 @@
 //   size; outside S..E at 40%. A and B stacked when B is there.
 // - S / E tabs above, L tabs below when the loop is on (44 px squares,
 //   solid while dragged), the loop as a solid bar under the wave, the
-//   envelope (0055's curves) as a lavender line with A, D and R handles,
+//   envelope (0055's curves) as a lavender line with A, D and R handles
+//   (issue #152: the AMP or FILTER envelope, as the controls' switch has
+//   it; the other ghosted behind it, no handles),
 //   the 1/16 grid while SHIFT-dragging in BARS or SPEED (ADR 0126), the
 //   snap named in a lavender box (filled while SHIFT is held), a playhead per sounding voice with its note tag and direction.
 // - Dragging S, E, L, A, D or R publishes the edited zone at once (at most
@@ -123,6 +125,8 @@ private:
     // SHIFT held: the drag's, or the keyboard's when not dragging (ADR 0126).
     [[nodiscard]] bool snapping() const;
     [[nodiscard]] bool learning() const noexcept { return learn_ != nullptr && learn_->on(); }
+    // Issue #152: the envelope view the controls' switch shows.
+    [[nodiscard]] ui::EnvView env() const noexcept { return controls_->env_view(); }
     void paint_learn_tag(juce::Graphics& g, juce::Rectangle<int> r, const std::string& action, bool below = false) const;
 
     ui::ViewModel& model_;

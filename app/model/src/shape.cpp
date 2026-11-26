@@ -701,6 +701,16 @@ EnvelopeGeometry envelope_geometry(const engine::AmpEnvelopeSettings& amp, const
     return g;
 }
 
+const engine::AmpEnvelopeSettings& shape_envelope(const engine::SamplerZone& zone, EnvView env) noexcept
+{
+    return env == EnvView::filter ? zone.filter.envelope : zone.amp;
+}
+
+engine::AmpEnvelopeSettings& shape_envelope(engine::SamplerZone& zone, EnvView env) noexcept
+{
+    return env == EnvView::filter ? zone.filter.envelope : zone.amp;
+}
+
 bool past_e(const EnvelopeGeometry& g, const std::array<double, 2>& point) noexcept
 {
     return g.cut && point[0] > g.cut_at[0] + 0.5;
@@ -839,7 +849,7 @@ HandleHit hit_handle(const ShapeLayout& layout, const std::array<ShapeSound, 2>&
 }
 
 engine::SamplerZone drag_handle(const engine::SamplerZone& zone, engine::SoundSlot slot, Handle handle, double frame,
-                                double level, bool snap)
+                                double level, bool snap, EnvView env)
 {
     engine::SamplerZone z = zone;
     const ShapeSound s = shape_sound(zone, slot);
@@ -889,10 +899,11 @@ engine::SamplerZone drag_handle(const engine::SamplerZone& zone, engine::SoundSl
     case Handle::attack:
     case Handle::decay:
     case Handle::release: {
-        // The envelope is the zone's (both sounds), drawn on A.
+        // The envelope is the zone's (both sounds), drawn on A: the amp's or
+        // the filter's, as the view has it (issue #152).
         const ShapeSound a = slot == engine::SoundSlot::a ? s : shape_sound(zone, engine::SoundSlot::a);
         const double t = (frame - static_cast<double>(a.start)) / source_fps(a);
-        auto& amp = z.amp;
+        auto& amp = shape_envelope(z, env);
         const double max = engine::AmpEnvelopeSettings::max_seconds;
         const auto sus = static_cast<float>(std::clamp(level, 0.0, 1.0));
         if (handle == Handle::attack) {
@@ -946,7 +957,7 @@ std::string snap_text(engine::TrimSnap snap, bool snapping)
 }
 
 std::string shape_readout(const engine::SamplerZone& zone, const std::array<ShapeSound, 2>& sounds,
-                          const HandleHit& dragging, bool snapping)
+                          const HandleHit& dragging, bool snapping, EnvView env)
 {
     const auto& a = sounds[0];
     if (!a.present) {
@@ -956,13 +967,18 @@ std::string shape_readout(const engine::SamplerZone& zone, const std::array<Shap
     if (dragging.handle != Handle::none) {
         const bool is_b = dragging.slot == engine::SoundSlot::b;
         const auto& s = is_b ? sounds[1] : a;
+        const bool envelope = dragging.handle == Handle::attack || dragging.handle == Handle::decay ||
+                              dragging.handle == Handle::release;
         std::string out = is_b ? "B " : "";
+        if (envelope && env == EnvView::filter) {
+            out += "FILTER ";
+        }
         out += std::string(handle_name(dragging.handle)) + "  ";
         const std::string how = !snapping ? "FREE" : engine::trim_snap_name(s.snap);
         const auto landed = [&](double f) {
             return snapping && s.snap == engine::TrimSnap::sixteenth ? bar_position_text(s, f) : how;
         };
-        const auto& amp = zone.amp;
+        const auto& amp = shape_envelope(zone, env);
         switch (dragging.handle) {
         case Handle::start:
             out += secs(s, static_cast<double>(s.start)) + ", " + landed(static_cast<double>(s.start));
@@ -987,8 +1003,6 @@ std::string shape_readout(const engine::SamplerZone& zone, const std::array<Shap
             break;
         case Handle::none: break;
         }
-        const bool envelope = dragging.handle == Handle::attack || dragging.handle == Handle::decay ||
-                              dragging.handle == Handle::release;
         if (envelope && envelope_geometry(amp, a, 2).cut) {
             out += " \xc2\xb7 CUT AT E"; // ADR 0134
         }
@@ -1113,6 +1127,13 @@ std::optional<ShapeDemo> parse_shape_demo_state(std::string_view name)
         d.drag = Handle::decay;
         return d;
     }
+    // Issue #152: the FILTER envelope chosen, the amp's ghosted.
+    if (name == "fenv") {
+        d.filter = true;
+        d.filter_env = true;
+        d.playheads = true;
+        return d;
+    }
     return std::nullopt;
 }
 
@@ -1184,6 +1205,12 @@ engine::SamplerZone demo_shape_zone(const ShapeDemo& demo, double rate)
         z.filter.cutoff_hz = 1200.0;
         z.filter.resonance = 0.3f;
         z.filter.env_octaves = 2.0;
+    }
+    if (demo.filter_env) {
+        // A plucked sweep against the amp's slower shape.
+        z.filter.envelope = {0.01, 1.4, 0.25f, 0.5};
+        z.filter.env_velocity = 0.5f;
+        z.filter.env_octaves = 4.0;
     }
     if (demo.loop) {
         z.loop.on = true;

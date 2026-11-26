@@ -575,3 +575,143 @@ TEST_CASE("shape ui: holding S, E or a loop marker auditions its region through 
     CHECK_FALSE(engine.audition_playing());
     window.removeFromDesktop();
 }
+
+TEST_CASE("shape ui: the AMP | FILTER switch shows and edits the filter's envelope and VEL; learn; free knob (issue #152)",
+          "[ui][shape][desktop]")
+{
+    using pun::app::ShapeControls;
+    using pun::ui::EnvView;
+    using pun::ui::ShapeCtl;
+    juce::ScopedJuceInitialiser_GUI juce_init;
+    pun::engine::Engine engine;
+    engine.prepare(48000.0, 512);
+    pun::ui::ViewModel model(engine, [&](const pun::engine::Command& c) { return engine.push_command(c); });
+
+    std::vector<float> v(96000, 0.25f);
+    pun::engine::SamplerZone zone;
+    zone.source = pun::engine::Sample::make_mono(48000.0, v);
+    zone.sample = zone.source;
+    zone.filter.type = pun::engine::FilterType::low_pass;
+    zone.amp = {0.08, 0.6, 0.6f, 1.2};
+
+    // The controls alone, two rows of 1920's SOUND block (134 px tall).
+    juce::Component window;
+    ShapeControls controls(model);
+    const int h = pun::ui::shape_controls_height(2);
+    controls.setSize(1440, h);
+    window.setSize(1440, h);
+    window.addAndMakeVisible(controls);
+    window.addToDesktop(0);
+    window.setVisible(true);
+    auto* peer = window.getPeer();
+    REQUIRE(peer != nullptr);
+    int edits = 0;
+    controls.on_edit = [&](const pun::engine::SamplerZone& z) {
+        zone = z;
+        ++edits;
+    };
+    std::vector<EnvView> views;
+    controls.on_env_view = [&](EnvView e) { views.push_back(e); };
+    const auto update = [&] { controls.update(zone, true, 0, {}); };
+    update();
+
+    juce::int64 time = juce::Time::currentTimeMillis();
+    const auto mouse = [&](juce::Point<int> at, bool down) {
+        time += 20;
+        peer->handleMouseEvent(juce::MouseInputSource::InputSourceType::mouse, at.toFloat(),
+                               down ? juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier) : juce::ModifierKeys(),
+                               juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation,
+                               time);
+    };
+    const auto showing = [&](ShapeCtl c) { return controls.control(c)->isShowing(); };
+    const auto centre = [&](ShapeCtl c) {
+        auto* control = controls.control(c);
+        REQUIRE(control != nullptr);
+        REQUIRE(control->isShowing());
+        CHECK_FALSE(control->getWantsKeyboardFocus());
+        return window.getLocalPoint(control, control->getLocalBounds().getCentre());
+    };
+    const auto tap = [&](ShapeCtl c) {
+        const auto at = centre(c);
+        mouse(at, true);
+        mouse(at, false);
+        update();
+    };
+
+    // AMP first: the amp's tiles, no VEL.
+    CHECK(controls.env_view() == EnvView::amp);
+    CHECK(showing(ShapeCtl::envelope));
+    CHECK(showing(ShapeCtl::attack));
+    CHECK_FALSE(showing(ShapeCtl::filter_attack));
+    CHECK_FALSE(showing(ShapeCtl::filter_vel));
+    const auto attack_bounds = controls.control(ShapeCtl::attack)->getBounds();
+
+    // A tap on the switch: FILTER, its tiles in the same places, VEL beside.
+    tap(ShapeCtl::envelope);
+    CHECK(controls.env_view() == EnvView::filter);
+    CHECK(views == std::vector<EnvView>{EnvView::filter});
+    CHECK(edits == 0); // no zone edit
+    CHECK(controls.states()[static_cast<std::size_t>(ShapeCtl::envelope)].index == 1);
+    CHECK_FALSE(showing(ShapeCtl::attack));
+    CHECK(showing(ShapeCtl::filter_attack));
+    CHECK(showing(ShapeCtl::filter_vel));
+    CHECK(controls.control(ShapeCtl::filter_attack)->getBounds() == attack_bounds);
+
+    // Dragging the filter's Attack up lengthens it; the amp's stays.
+    {
+        const auto from = centre(ShapeCtl::filter_attack);
+        mouse(from, true);
+        for (int k = 1; k <= 8; ++k) {
+            mouse(from - juce::Point<int>(0, 8 * k), true);
+        }
+        mouse(from - juce::Point<int>(0, 64), false);
+        update();
+    }
+    CHECK(edits > 0);
+    CHECK(zone.filter.envelope.attack_seconds > pun::engine::FilterSettings::default_envelope.attack_seconds);
+    CHECK(zone.amp.attack_seconds == Approx(0.08));
+
+    // A learned CC on VEL sets it (0-100%), in either view; the free knob
+    // reads it back.
+    pun::engine::AppAction cc;
+    cc.name = "shape_filter_vel";
+    cc.continuous = true;
+    cc.value = 0.5f;
+    controls.perform(*pun::ui::parse_shape_action(cc.name), cc);
+    update();
+    CHECK(zone.filter.env_velocity == Approx(0.5f));
+    REQUIRE(controls.knob_normal(ShapeCtl::filter_vel).has_value());
+    CHECK(*controls.knob_normal(ShapeCtl::filter_vel) == Approx(0.5f));
+    auto* vel = dynamic_cast<pun::app::ValueControl*>(controls.control(ShapeCtl::filter_vel));
+    REQUIRE(vel != nullptr);
+    CHECK(vel->knob_action() == "shape_filter_vel"); // a free-knob, assign and bracket target
+
+    // MIDI learn: a tap picks the filter's tile (it changes nothing).
+    pun::ui::LearnSession learn;
+    controls.set_learn(&learn);
+    learn.start();
+    update();
+    const auto before = zone.filter.envelope;
+    tap(ShapeCtl::filter_decay);
+    CHECK(learn.target() == "shape_filter_decay");
+    tap(ShapeCtl::envelope);
+    CHECK(learn.target() == "shape_envelope");
+    CHECK(controls.env_view() == EnvView::filter); // picked, not flipped
+    CHECK(zone.filter.envelope == before);
+    learn.stop();
+    update();
+
+    // The learned switch: a press flips it back to AMP.
+    pun::engine::AppAction press;
+    press.name = "shape_envelope";
+    press.pressed = true;
+    controls.perform(*pun::ui::parse_shape_action(press.name), press);
+    update();
+    CHECK(controls.env_view() == EnvView::amp);
+    CHECK(showing(ShapeCtl::attack));
+    CHECK_FALSE(showing(ShapeCtl::filter_vel));
+    CHECK(views == std::vector<EnvView>{EnvView::filter, EnvView::amp});
+
+    CHECK_FALSE(controls.hasKeyboardFocus(true));
+    window.removeFromDesktop();
+}

@@ -8,7 +8,8 @@
 // - The controls: which sound the per-sound ones edit (A / B), TIME (SPEED,
 //   BARS or S, its value and the three readouts), ROOT (- / + / Fine / SET
 //   ROOT), direction (FWD / REV / P-P, struck "P-P NEEDS LOOP" without the
-//   loop), the loop (on, X-Fade), the amp envelope (A, D, S, R), the tape
+//   loop), the loop (on, X-Fade), the envelope (AMP | FILTER; A, D, S, R;
+//   FILTER adds VEL: issue #152, ADR 0174), the tape
 //   (on, Length, Rewind, RESTART / RESUME, tape left per note), the filter
 //   (type, Cutoff, Reso, Env), a new A (REC A, KEEP A 1 / 2 / 4, LOAD A;
 //   issue #102) and A/B (Balance, B offset, REC B, KEEP B 1 / 2 / 4,
@@ -55,10 +56,20 @@ enum class ShapeCtl : std::uint8_t {
     direction,    // choice FWD / REV / P-P
     loop_on,      // on square
     crossfade,    // tile: X-Fade
-    attack,
+    // Issue #152 (ADR 0174): AMP | FILTER, which envelope the display and
+    // the A / D / S / R tiles edit (a view's state, not the zone's).
+    envelope,     // choice AMP / FILTER
+    attack,       // the amp's (AMP view)
     decay,
     sustain,
     release,
+    // The filter's (FILTER view), in the amp tiles' places; VEL after them,
+    // its place kept empty in the AMP view.
+    filter_attack,
+    filter_decay,
+    filter_sustain,
+    filter_release,
+    filter_vel,   // tile: VEL 0-100%
     tape_on,      // on square
     tape_length,  // slider
     tape_rewind,  // tile
@@ -123,7 +134,17 @@ struct ShapeCtlContext {
     std::uint32_t keep_armed_bars = 0;
     engine::SoundSlot keep_into = engine::SoundSlot::b;
     std::array<bool, 3> keep_fits{true, true, true};
+    // Issue #152: the envelope view the switch shows.
+    EnvView env = EnvView::amp;
 };
+
+// Issue #152: whether a control belongs to the envelope view `env` (the
+// amp's A / D / S / R only in AMP; the filter's and VEL only in FILTER;
+// every other control in both).
+[[nodiscard]] bool shape_ctl_in_view(ShapeCtl ctl, EnvView env) noexcept;
+// The amp tile a filter tile takes the place of (filter_attack: attack);
+// none for the others.
+[[nodiscard]] std::optional<ShapeCtl> shape_ctl_place_of(ShapeCtl ctl) noexcept;
 
 // What one control shows.
 struct ShapeCtlState {
@@ -212,8 +233,10 @@ struct ShapeControlsLayout {
     int page = 0;      // clamped
     Rect page_button;  // empty with one page
 };
-// The controls in `area` (ShapeLayout::controls), on `page`.
-[[nodiscard]] ShapeControlsLayout layout_shape_controls(const Rect& area, int page);
+// The controls in `area` (ShapeLayout::controls), on `page`. `env` (issue
+// #152) picks which envelope tiles are shown; the places are the same in
+// both views, so the switch never moves another control.
+[[nodiscard]] ShapeControlsLayout layout_shape_controls(const Rect& area, int page, EnvView env = EnvView::amp);
 
 // ---------------------------------------------------------------------------
 // MIDI learn (0104, 0107: app actions in the mapping; issue #83 adds value
@@ -229,8 +252,10 @@ inline constexpr std::string_view shape_scroll_action = "shape_scroll";
 // "shape_cutoff", "shape_time_mode"...
 [[nodiscard]] std::string shape_action_name(ShapeCtl ctl);
 // A wave handle: "shape_a_start", "shape_b_loop_end". The envelope's
-// handles are the A, D and R knobs' ("shape_attack"...).
-[[nodiscard]] std::string shape_handle_action_name(Handle handle, engine::SoundSlot slot);
+// handles are the A, D and R knobs' of the view ("shape_attack"...; FILTER:
+// "shape_filter_attack"..., issue #152).
+[[nodiscard]] std::string shape_handle_action_name(Handle handle, engine::SoundSlot slot,
+                                                   EnvView env = EnvView::amp);
 
 struct ShapeAction {
     std::optional<ShapeCtl> ctl;

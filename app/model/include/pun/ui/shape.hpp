@@ -339,6 +339,19 @@ struct EnvelopeGeometry {
 };
 [[nodiscard]] EnvelopeGeometry envelope_geometry(const engine::AmpEnvelopeSettings& amp, const ShapeSound& sound,
                                                  int points_per_curve = 24);
+
+// Issue #152 (ADR 0174): which envelope the display and the A / D / S / R
+// tiles edit, AMP or FILTER; the other is drawn ghosted behind it. A view's
+// state (ShapeControls holds it), not the set's.
+enum class EnvView : std::uint8_t { amp, filter };
+// The zone's envelope of that view: the amp ADSR, or the filter's
+// (FilterSettings::envelope). Drawn with the same curves (0055).
+[[nodiscard]] const engine::AmpEnvelopeSettings& shape_envelope(const engine::SamplerZone& zone, EnvView env) noexcept;
+[[nodiscard]] engine::AmpEnvelopeSettings& shape_envelope(engine::SamplerZone& zone, EnvView env) noexcept;
+[[nodiscard]] constexpr EnvView other_env(EnvView env) noexcept
+{
+    return env == EnvView::amp ? EnvView::filter : EnvView::amp;
+}
 // A handle's point past E on a cut envelope (drawn dim, still grabbed).
 [[nodiscard]] bool past_e(const EnvelopeGeometry& g, const std::array<double, 2>& point) noexcept;
 // The "CUT AT E" tag (ADR 0134), tag_h tall and `text_w` + 10 wide: beside
@@ -386,9 +399,9 @@ struct HandleHit {
 // D and R, the sustain to `level`. S, E and L land on the frame given, or
 // on the sound's snap when `snap` (SHIFT held, ADR 0126); S stays before E, L inside S..E and at least 64
 // frames long. A, D and R are clamped to 0..30 s. The rest of the zone is
-// unchanged.
+// unchanged. A, D and R move the envelope of `env` (issue #152).
 [[nodiscard]] engine::SamplerZone drag_handle(const engine::SamplerZone& zone, engine::SoundSlot slot, Handle handle,
-                                              double frame, double level, bool snap);
+                                              double frame, double level, bool snap, EnvView env = EnvView::amp);
 
 // ---------------------------------------------------------------------------
 // Text
@@ -405,9 +418,10 @@ struct HandleHit {
 // The line under the waves. Idle: S, E, the length, the loop and the
 // direction ("REV · PLAYS E -> S", "P-P · ALTERNATING", "P-P NEEDS LOOP");
 // while dragging: that handle's value and how it landed (FREE; with SHIFT,
-// bar.beat.sixteenth on the 1/16 snap, or ZERO-X).
+// bar.beat.sixteenth on the 1/16 snap, or ZERO-X). An envelope handle of
+// the FILTER view reads "FILTER ATTACK  ..." (issue #152).
 [[nodiscard]] std::string shape_readout(const engine::SamplerZone& zone, const std::array<ShapeSound, 2>& sounds,
-                                        const HandleHit& dragging, bool snapping);
+                                        const HandleHit& dragging, bool snapping, EnvView env = EnvView::amp);
 
 // ---------------------------------------------------------------------------
 // Debug (--demo-shape=<state>)
@@ -424,6 +438,9 @@ struct ShapeDemo {
     int page = 0;          // the controls' page shown
     bool trim = false;     // issue #97 ("take"): A trimmed to bar 2 .. bar 4 beat 3
     bool cut = false;      // ADR 0134 ("cut", "cutdrag"): the envelope runs past E
+    // Issue #152 ("fenv"): the filter on with Env, its own ADSR and VEL, the
+    // FILTER view chosen (the amp's ghosted).
+    bool filter_env = false;
     // Issue #97: the view after the sound arrives: fitted to S..E (the
     // default, as after a take), zoomed in on E, the whole sound, or zooming
     // in and out about E (a 6 s cycle, for timing the frame).
@@ -433,8 +450,8 @@ struct ShapeDemo {
 // a, ab, loop, pingpong, reverse, playheads, drag; issue #83: tape (loop,
 // tape on with tape left, the filter on), struck (P-P without the loop);
 // issue #97: take (A trimmed to bars 2-4, so its fit is not the whole sound);
-// ADR 0134: cut (the envelope past E, CUT AT E), cutdrag (and D dragged).
-// A suffix "-p<n>" shows the controls' page n (from 1): "ab-p3".
+// ADR 0134: cut (the envelope past E, CUT AT E), cutdrag (and D dragged);
+// issue #152: fenv (the FILTER envelope chosen, the amp's ghosted). A suffix "-p<n>" shows the controls' page n (from 1): "ab-p3".
 // Issue #97: a view suffix before it: "-zoom", "-whole", "-zooming" ("-fit" is
 // the default): "ab-zoom", "drag-zoom-p2".
 [[nodiscard]] std::optional<ShapeDemo> parse_shape_demo(std::string_view name);
