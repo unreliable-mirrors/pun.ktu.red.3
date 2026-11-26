@@ -34,14 +34,21 @@ function(pun_discover_tests target label)
         # this ever stops working, e.g. after a Catch2 update.
         string(REPEAT "\\" 7 escape)
         catch_discover_tests(${target}
-            TEST_SPEC "[rt-guard]"
+            TEST_SPEC "[rt-guard]~[slow]"
             TEST_PREFIX "${label}."
             PROPERTIES LABELS "${label}${escape};rt-guard"
             DISCOVERY_MODE PRE_TEST)
         catch_discover_tests(${target}
-            TEST_SPEC "~[rt-guard]"
+            TEST_SPEC "~[rt-guard]~[slow]"
             TEST_PREFIX "${label}."
             PROPERTIES LABELS ${label}
+            DISCOVERY_MODE PRE_TEST)
+        # Issue #173: a case tagged [slow] (a wall-clock budget) is in the
+        # slow suite, one test at a time, as in tests_app_fast.
+        catch_discover_tests(${target}
+            TEST_SPEC "[slow]"
+            TEST_PREFIX "slow."
+            PROPERTIES LABELS slow RUN_SERIAL TRUE
             DISCOVERY_MODE PRE_TEST)
     else()
         # The slow suite (benchmarks, which measure CPU and time) runs one

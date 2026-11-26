@@ -737,8 +737,18 @@ TEST_CASE("recent sounds: the index and loads run on their own thread, off the a
     CHECK(result.shape.bars == Catch::Approx(1.0).margin(1e-4));
 }
 
-TEST_CASE("recent sounds: 1000 entries open in under 500 ms from the index, 3 s rebuilt from the sidecars",
-          "[recent][library][platform]")
+namespace {
+
+struct OpenTimes {
+    double index_ms = 0.0;   // open from the index (best of 3)
+    double rebuild_ms = 0.0; // open rebuilt from the sidecars
+    double update_ms = 0.0;  // a new take while open
+};
+
+// 1000 takes in a library: opened rebuilt from the sidecars, then from the
+// index, then one more take while open. Checks what each open found; returns
+// how long each took.
+OpenTimes open_1000_entries()
 {
     TempFolder folder;
     constexpr int count = 1000;
@@ -797,9 +807,30 @@ TEST_CASE("recent sounds: 1000 entries open in under 500 ms from the index, 3 s 
                 "a new take %.1f ms, entries() copy %.2f ms, index %.0f KB\n",
                 count, index_ms, rebuild_ms, update_ms, entries_ms,
                 static_cast<double>(fs::file_size(folder.path / RecentSounds::index_file_name)) / 1024.0);
-    CHECK(index_ms < 500.0);
-    CHECK(rebuild_ms < 3000.0);
-    CHECK(update_ms < 500.0);
+    return {index_ms, rebuild_ms, update_ms};
+}
+
+} // namespace
+
+// Issue #173: the fast suite checks what the opens find, with limits ten
+// times the budget (a parallel build is not the index's fault); the budget
+// itself is the slow suite's, which runs one test at a time.
+TEST_CASE("recent sounds: 1000 entries open from the index, rebuilt from the sidecars, and take a new one",
+          "[recent][library][platform]")
+{
+    const OpenTimes t = open_1000_entries();
+    CHECK(t.index_ms < 5000.0);
+    CHECK(t.rebuild_ms < 30000.0);
+    CHECK(t.update_ms < 5000.0);
+}
+
+TEST_CASE("recent sounds: 1000 entries open in under 500 ms from the index, 3 s rebuilt from the sidecars",
+          "[recent][library][platform][slow]")
+{
+    const OpenTimes t = open_1000_entries();
+    CHECK(t.index_ms < 500.0);
+    CHECK(t.rebuild_ms < 3000.0);
+    CHECK(t.update_ms < 500.0);
 }
 
 // ---- B follows device rate changes (issue #27, ADR 0041, 0049) ---------------

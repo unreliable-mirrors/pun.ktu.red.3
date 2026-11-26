@@ -12,11 +12,20 @@
 // beyond what a test asks for itself), and brought to the front of the
 // topmost windows. If another window is still above it, or another
 // process's always-on-top window (Task Manager's "always on top") overlaps
-// it and may come back above it, or the user's mouse is over it (its real
-// moves would end a press a test holds), it is moved to the first place on a
-// display's work area where none of these is the case. The cursor isn't moved. The tests send
-// window-local points, so a move doesn't change what they press. The user's
-// windows are never moved, minimised or closed. Windows only.
+// it and may come back above it, or the user's mouse is over it, it is moved
+// to the first place on a display's work area where none of these is the
+// case; if there is none, to the least bad one (issue #173: covered is worst,
+// then another's always-on-top window, then the cursor), still on top, and
+// send_mouse waits while a point is covered. The cursor isn't moved. The
+// tests send window-local points, so a move doesn't change what they press.
+// The user's windows are never moved, minimised or closed. Windows only.
+//
+// Issue #173: the user's real keyboard and mouse input never reaches the
+// test's windows. Thread hooks (WH_KEYBOARD, WH_MOUSE) on the calling thread,
+// for this process only, drop it before it is dispatched: a focus test that
+// holds the OS focus no longer types what the user types elsewhere, and the
+// real cursor's moves no longer end a press a test holds. The tests' own
+// events go through the peer, not the message queue.
 
 #include <juce_gui_basics/juce_gui_basics.h>
 

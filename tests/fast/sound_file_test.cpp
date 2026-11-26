@@ -505,10 +505,14 @@ TEST_CASE("sound files: decoding runs on the loader's thread, never on the audio
                          result = loaded;
                          done = true;
                      });
-    // The audio thread keeps rendering while the file decodes.
+    // The audio thread keeps rendering while the file decodes. Issue #173:
+    // the waits are for a state, with a deadline far beyond a debug build
+    // under a parallel load (they end as soon as it is reached).
+    constexpr auto patience = std::chrono::seconds(60);
     std::vector<float> l(block), r(block);
     float* outputs[] = {l.data(), r.data()};
-    for (int i = 0; i < 5000 && !done; ++i) {
+    auto deadline = std::chrono::steady_clock::now() + patience;
+    while (!done && std::chrono::steady_clock::now() < deadline) {
         engine.render(outputs, 2, block);
         std::this_thread::sleep_for(std::chrono::microseconds(200));
     }
@@ -523,10 +527,19 @@ TEST_CASE("sound files: decoding runs on the loader's thread, never on the audio
     auto snapshot = std::make_unique<pun::engine::ProjectSnapshot>();
     result.apply_to(snapshot->zone);
     engine.publish(std::move(snapshot));
+    // The analysis is asked for once the shape is rendered and published, so
+    // an idle analyser alone (wait_for_key) can come before it: wait until
+    // the detection has landed, rendering all the while.
     for (int i = 0; i < 200; ++i) {
         engine.render(outputs, 2, block);
     }
+    deadline = std::chrono::steady_clock::now() + patience;
+    while (!engine.key_status().detected && std::chrono::steady_clock::now() < deadline) {
+        engine.render(outputs, 2, block);
+        std::this_thread::sleep_for(std::chrono::microseconds(200));
+    }
     REQUIRE(engine.wait_for_key(std::chrono::milliseconds(5000)));
+    REQUIRE(engine.key_status().detected);
     CHECK(engine.key_status().root_note == 57);
     if constexpr (pun::engine::audio_thread_guard_enabled) {
         CHECK(log.total() == 0);

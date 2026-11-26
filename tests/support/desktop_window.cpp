@@ -92,9 +92,41 @@ bool under_cursor(juce::Component& window)
     return GetCursorPos(&cursor) != 0 && GetWindowRect(hwnd, &r) != 0 && PtInRect(&r, cursor) != 0;
 }
 
-bool free_here(juce::Component& window)
+// How far a place is from free: covered (its events would go nowhere) is
+// worst, then another process's always-on-top window over it (may come back
+// above it), then the cursor (harmless with the shield below). 0 is free.
+int place_cost(juce::Component& window)
 {
-    return desktop_window_uncovered(window) && !overlaps_others_topmost(window) && !under_cursor(window);
+    return (desktop_window_uncovered(window) ? 0 : 4) + (overlaps_others_topmost(window) ? 2 : 0) +
+           (under_cursor(window) ? 1 : 0);
+}
+
+// Issue #173: the user's real keyboard and mouse never reach a [desktop]
+// test's windows. While a focus test holds the OS focus, the user's keys
+// went to it whenever it pumped, and real mouse moves over it ended a press
+// the test held. Thread hooks on the test's own message thread drop the real
+// input before it is dispatched (this process only; nothing global). The
+// tests' own events go through the peer (handleKeyPress, handleMouseEvent),
+// not the message queue, so they are untouched.
+LRESULT CALLBACK drop_real_input(int code, WPARAM w, LPARAM l)
+{
+    if (code >= 0) {
+        return 1; // discarded
+    }
+    return CallNextHookEx(nullptr, code, w, l);
+}
+
+void shield_from_real_input()
+{
+    thread_local bool shielded = false;
+    if (shielded) {
+        return;
+    }
+    shielded = true;
+    const DWORD thread = GetCurrentThreadId();
+    // Kept until the thread ends (each test case is its own process).
+    (void)SetWindowsHookExW(WH_KEYBOARD, drop_real_input, nullptr, thread);
+    (void)SetWindowsHookExW(WH_MOUSE, drop_real_input, nullptr, thread);
 }
 
 } // namespace
@@ -121,38 +153,56 @@ bool desktop_window_uncovered(juce::Component& window)
 
 void show_on_desktop(juce::Component& window)
 {
+    shield_from_real_input();
     window.setAlwaysOnTop(true);
     window.addToDesktop(0);
     window.setVisible(true);
     window.toFront(false);
-    if (free_here(window)) {
+    int best_cost = place_cost(window);
+    if (best_cost == 0) {
         return;
     }
     const auto start = window.getPosition();
+    auto best = start;
+    // A 3 x 3 grid of each display's work area: the corners, the edges'
+    // middles and the centre.
     std::vector<juce::Point<int>> places;
     for (const auto& display : juce::Desktop::getInstance().getDisplays().displays) {
         const auto area = display.userBounds.toNearestInt();
         const auto right = juce::jmax(area.getX(), area.getRight() - window.getWidth());
         const auto bottom = juce::jmax(area.getY(), area.getBottom() - window.getHeight());
-        places.push_back({area.getX(), area.getY()});
-        places.push_back({right, area.getY()});
-        places.push_back({area.getX(), bottom});
-        places.push_back({right, bottom});
-        places.push_back({(area.getX() + right) / 2, (area.getY() + bottom) / 2});
+        for (const int y : {area.getY(), (area.getY() + bottom) / 2, bottom}) {
+            for (const int x : {area.getX(), (area.getX() + right) / 2, right}) {
+                places.push_back({x, y});
+            }
+        }
     }
     for (const auto& place : places) {
         window.setTopLeftPosition(place);
         window.toFront(false);
-        if (free_here(window)) {
-            std::fprintf(stderr, "desktop window: not free at (%d, %d), moved to (%d, %d)\n", start.x, start.y,
-                         place.x, place.y);
-            return;
+        const int cost = place_cost(window);
+        if (cost < best_cost) {
+            best_cost = cost;
+            best = place;
+        }
+        if (cost == 0) {
+            break;
         }
     }
-    window.setTopLeftPosition(start);
+    // Issue #173: with no free place, the least bad one. The window stays on
+    // top; a point covered when a test sends to it waits in send_mouse until
+    // it is the window's again, and the cursor's moves are dropped.
+    window.setTopLeftPosition(best);
     window.toFront(false);
-    std::fprintf(stderr, "desktop window: no free place (another always-on-top window or the cursor is over it "
-                         "everywhere); its clicks may be lost\n");
+    if (best != start) {
+        std::fprintf(stderr, "desktop window: not free at (%d, %d), moved to (%d, %d)%s\n", start.x, start.y, best.x,
+                     best.y, best_cost == 0 ? "" : " (the least covered place)");
+    }
+    if (best_cost >= 2) {
+        std::fprintf(stderr, "desktop window: no free place (%s); sends wait while a point is covered\n",
+                     best_cost >= 4 ? "another window is above it everywhere"
+                                    : "another process's always-on-top window overlaps it everywhere");
+    }
 }
 
 namespace {

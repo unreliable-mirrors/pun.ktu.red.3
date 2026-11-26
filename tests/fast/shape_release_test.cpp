@@ -119,10 +119,22 @@ struct Rig {
     pun::ui::ViewModel model{engine, [this](const Command& c) { return engine.push_command(c); }};
     ShapeCtlContext ctx; // the AMP view
 
-    explicit Rig(pun::engine::EngineConfig config = {}) : engine(config)
+    explicit Rig(pun::engine::EngineConfig config = {}) : engine(manual_workers(config))
     {
         engine.set_master_limit_on(false);
         engine.prepare(rate, 512);
+    }
+
+    // Issue #173: the shaper and the key analyser render on this thread,
+    // not their own. On their own, an analysis landed (the sine's A3 as the
+    // root) before or during the render depending on the machine's load,
+    // and the note's pitch moved with it. Here the root stays the given C3,
+    // and each publish is shaped before the render.
+    static pun::engine::EngineConfig manual_workers(pun::engine::EngineConfig config)
+    {
+        config.sound_shaper.background = false;
+        config.key_analyzer.background = false;
+        return config;
     }
 
     // SHAPE's Release tile in the AMP view at `seconds`, then `edit`, published.
@@ -135,6 +147,8 @@ struct Rig {
             zone = edit(zone);
         }
         REQUIRE(model.publish_zone(0, zone));
+        while (engine.render_shape_next()) {
+        }
         REQUIRE(engine.track_zone(0)->amp.release_seconds == Approx(seconds));
     }
 
