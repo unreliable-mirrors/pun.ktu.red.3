@@ -33,6 +33,7 @@ enum class CommandType : std::uint8_t {
     clear_track,  // a cleared track's sound (issue #92): its voices end, its STOP disarms
     audition,     // the audition voice's start / move / stop (issue #105; Engine::start_audition)
     modulation,   // a change to the modulation bank (issue #108; Engine::set_modulator, assign_modulation, ...)
+    chain,        // the SONG CHAIN: play from a step, jump, next / previous, RESUME (issue #145)
 };
 
 enum class TransportAction : std::uint8_t {
@@ -180,6 +181,21 @@ struct ModulationCommand {
     std::uint32_t serial;
 };
 
+// The SONG CHAIN (issue #145, ADR 0170; Engine::play_chain ...). `step`: the
+// step index for play and jump.
+enum class ChainAction : std::uint8_t {
+    play,     // play from `step`
+    jump,     // jump to `step` on the next bar line
+    next,     // the step after the playing (or cued) one
+    previous, // the step before it
+    resume,   // RESUME after HELD
+};
+
+struct ChainCommand {
+    ChainAction action;
+    std::uint16_t step;
+};
+
 struct Command {
     CommandType type;
     // Sample-accurate timing (ADR 0003, 0016): delay in samples from the start
@@ -206,6 +222,7 @@ struct Command {
         ClearTrackCommand clear_track;
         AuditionCommand audition;
         ModulationCommand modulation;
+        ChainCommand chain;
     } payload;
 
     [[nodiscard]] static constexpr Command make_note_on(std::uint8_t note, float velocity,
@@ -339,6 +356,14 @@ struct Command {
     {
         Command c{CommandType::audition, 0, {}};
         c.payload.audition = AuditionCommand{serial};
+        return c;
+    }
+    // The SONG CHAIN (issue #145): Engine::play_chain, chain_jump ...
+    [[nodiscard]] static constexpr Command make_chain(ChainAction action, std::uint16_t step = 0,
+                                                      std::uint32_t sample_offset = 0) noexcept
+    {
+        Command c{CommandType::chain, sample_offset, {}};
+        c.payload.chain = ChainCommand{action, step};
         return c;
     }
     // Sent by the Engine's modulation calls, with their request (issue #108).

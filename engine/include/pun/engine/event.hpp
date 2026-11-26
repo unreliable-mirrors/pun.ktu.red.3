@@ -49,6 +49,7 @@ enum class EventType : std::uint8_t {
     scene_launch,   // a scene launch (or STOP ALL) is pending, took effect, or was cancelled; a scene stopped (issue #59)
     scene_position, // the playing scene started or crossed a bar line: where it is in its length (issue #60, ADR 0170)
     take_rec,       // a REC take started, or stopped (at a press or the cap) (issue #98)
+    chain_position, // the SONG CHAIN: a step started, a bar line while it plays, or its state changed (issue #145)
 };
 
 struct VoiceCountEvent {
@@ -290,7 +291,7 @@ struct SceneLaunchEvent {
     std::uint32_t scene;    // SceneId (0: STOP ALL, pending or cancelled)
     SceneLaunchKind kind;
     std::uint8_t quantize;  // LaunchQuantize it waits for (pending; else 0)
-    // SceneLaunchSource (scene.hpp): hand (the SONG CHAIN adds chain).
+    // SceneLaunchSource (scene.hpp): hand, or chain (the SONG CHAIN).
     // pending, started, cancelled: the launch's; stopped: the launch that
     // had started the scene.
     std::uint8_t source;
@@ -306,6 +307,46 @@ struct ScenePositionEvent {
     std::uint32_t scene; // SceneId playing
     std::uint16_t bar;   // 0-based bar within its length
     std::uint16_t bars;  // its length in bars now (AUTO: the longest clip)
+};
+
+// Where the SONG CHAIN is (issue #145, ADR 0170, 0171). Posted when a step
+// starts (bar 0, pass 0), on every grid bar line while the chain plays and
+// isn't HELD, and on every change of state: started (a step cued), a jump,
+// HELD, RESUME, stopped (playing false). Engine::chain_position() reads the
+// last one posted. Counts past 16 bits saturate.
+struct ChainPositionEvent {
+    static constexpr std::uint8_t playing = 1; // flags: the chain plays (HELD included)
+    static constexpr std::uint8_t held = 2;    //   a hand scene launch holds it (RESUME rejoins)
+    static constexpr std::uint8_t cued = 4;    //   a step launch waits for the next bar line: `next` is it
+    // flags >> next_shift & 3: what comes after the playing step.
+    static constexpr std::uint8_t next_shift = 3;
+    enum class Next : std::uint8_t {
+        none, // not playing
+        step, // `next` (a cued step, or the one after this)
+        end,  // the transport STOPs where this step ends
+        loop, // LOOP: back to step 1 (`next` 0)
+    };
+
+    std::uint32_t step_id; // ChainStepId playing (no_chain_step: none yet, or stopped)
+    std::uint16_t bars;    // the step's length in bars, one pass (AUTO: taken when it started)
+    std::uint16_t elapsed; // the chain's bars played: the steps before this one, and this one's bars so far
+    std::uint16_t total;   // the chain's bars: every step's length x repeat
+    std::uint8_t step;     // the playing step's index
+    std::uint8_t bar;      // 0-based bar within the pass
+    std::uint8_t pass;     // 0-based pass (repeat)
+    std::uint8_t repeats;  // the step's repeat, 1-16
+    std::uint8_t next;     // the next step's index (Next::step, loop)
+    std::uint8_t flags;
+
+    [[nodiscard]] constexpr bool is_playing() const noexcept { return (flags & playing) != 0; }
+    [[nodiscard]] constexpr bool is_held() const noexcept { return (flags & held) != 0; }
+    [[nodiscard]] constexpr bool is_cued() const noexcept { return (flags & cued) != 0; }
+    [[nodiscard]] constexpr Next next_kind() const noexcept { return static_cast<Next>((flags >> next_shift) & 3u); }
+    // The bar within the step, across its passes.
+    [[nodiscard]] constexpr std::uint32_t bar_in_step() const noexcept
+    {
+        return static_cast<std::uint32_t>(pass) * bars + bar;
+    }
 };
 
 // ● REC (issue #36). Per track, at the frame it happens:
@@ -433,6 +474,7 @@ struct Event {
         MidiFxStepEvent midi_fx_step;
         SceneLaunchEvent scene_launch;
         ScenePositionEvent scene_position;
+        ChainPositionEvent chain_position;
     } payload;
 
     [[nodiscard]] static constexpr Event make_input_level(std::uint32_t channel, float peak,
@@ -573,6 +615,14 @@ struct Event {
     {
         Event e{EventType::scene_position, sample_time, {}};
         e.payload.scene_position = position;
+        return e;
+    }
+
+    [[nodiscard]] static constexpr Event make_chain_position(const ChainPositionEvent& position,
+                                                             std::int64_t sample_time = 0) noexcept
+    {
+        Event e{EventType::chain_position, sample_time, {}};
+        e.payload.chain_position = position;
         return e;
     }
 

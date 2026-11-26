@@ -33,11 +33,12 @@ using SceneId = std::uint32_t;
 
 inline constexpr SceneId no_scene = 0; // ids start at 1, never reused
 
-// Who launched a scene: a hand launch (Engine::launch_scene, stop_all).
-// The SONG CHAIN (ADR 0170, #145) adds its own source, `chain`; a hand
-// launch is the one that HOLDs the chain (ADR 0074).
+// Who launched a scene: a hand launch (Engine::launch_scene, stop_all), or
+// the SONG CHAIN playing its steps (ADR 0170, #145). A hand launch is the
+// one that HOLDs the chain (ADR 0074).
 enum class SceneLaunchSource : std::uint8_t {
     hand,
+    chain,
 };
 
 struct SceneContents {

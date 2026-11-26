@@ -306,6 +306,9 @@ void Engine::prepare(double sample_rate, std::uint32_t max_block_size)
         scene_pending_.source = scene_run_.source;
     }
     scene_playing_ = no_scene;
+    chain_ = ChainRun{}; // the SONG CHAIN stops (issue #145); its scene waits as above
+    chain_now_ = nullptr;
+    publish_chain_position(ChainPositionEvent{});
     for (ClipPlayer& p : players_) { // the voices are reset: every clip waits, and starts with the transport
         if (p.clip != no_clip && !p.pending) {
             p.pending = true;
@@ -1530,6 +1533,7 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
     const ListenSet* listen_set = listen_exchange_.acquire();
     listen_now_ = listen_set;
     clips_now_ = clip_store_.acquire(); // valid for this block only (issue #32)
+    chain_now_ = chain_store_.acquire(); // before the scenes: its steps' scenes are in them (issue #145)
     scenes_now_ = scene_store_.acquire(); // valid for this block only (issue #58; launch: #59)
 
     float* left = mix_left_.data();
@@ -2515,23 +2519,7 @@ void Engine::apply(const Command& command, std::int64_t now) noexcept
     case CommandType::transport: {
         bool changed = false;
         if (command.payload.transport.action == TransportAction::start) {
-            // The count-in (issue #78): PLAY from stopped waits for the next
-            // bar line, counts, and arms the clock on its last beat.
-            const TransportState s = clock_->state();
-            const std::uint32_t bars = count_in_bars_.load(std::memory_order_relaxed);
-            if (!command.payload.transport.count_in) {
-                const bool counting = count_in_ != CountIn::none;
-                count_in_ = CountIn::none;
-                changed = clock_->start() || counting;
-            } else if (count_in_ != CountIn::none) {
-                changed = false; // PLAY again while counting
-            } else if (bars > 0 && !s.playing && !s.armed && !export_.load(std::memory_order_relaxed)) {
-                count_in_ = CountIn::waiting;
-                count_in_bars_now_ = bars;
-                changed = true;
-            } else {
-                changed = clock_->start();
-            }
+            changed = start_transport(command.payload.transport.count_in); // with the count-in (issue #78)
         } else {
             const bool counting = count_in_ != CountIn::none;
             count_in_ = CountIn::none;
@@ -2539,6 +2527,9 @@ void Engine::apply(const Command& command, std::int64_t now) noexcept
         }
         if (changed) {
             post_transport(now);
+        }
+        if (changed && command.payload.transport.action == TransportAction::stop) {
+            stop_chain(now); // STOP stops the SONG CHAIN (issue #145)
         }
         if (changed && !clock_->state().playing) {
             park_scene(now); // issue #59: the playing scene waits for the transport again
@@ -2587,6 +2578,9 @@ void Engine::apply(const Command& command, std::int64_t now) noexcept
         break;
     case CommandType::launch_scene:
         launch_scene_command(command.payload.launch_scene, now);
+        break;
+    case CommandType::chain:
+        chain_command(command.payload.chain, now); // issue #145
         break;
     case CommandType::launch_cell:
         if (command.payload.launch_cell.track < players_.size()) {
@@ -2771,8 +2765,9 @@ void Engine::launch_scene_command(const LaunchSceneCommand& c, std::int64_t now)
 {
     ScenePending& sp = scene_pending_;
     const SceneId scene = c.scene;
+    chain_hand_launch(scene == no_scene, now); // HELD, or STOP ALL stops the chain (issue #145)
     if (sp.active && sp.scene != scene) {
-        post_scene(sp.scene, SceneLaunchKind::cancelled, LaunchQuantize::project, now); // replaced
+        post_scene(sp.scene, SceneLaunchKind::cancelled, LaunchQuantize::project, now, sp.source); // replaced
     }
     sp.active = true;
     sp.resolved = false;
@@ -2923,6 +2918,7 @@ void Engine::count_players() noexcept
     }
     n += scene_pending_.active ? 1u : 0u; // a scene launch waits (issue #59): play_clips runs
     n += scene_playing_ != no_scene ? 1u : 0u; // a scene plays (issue #60): play_clips counts its bar lines
+    n += chain_.active ? 1u : 0u; // the SONG CHAIN plays (issue #145): play_clips counts its bar lines
     players_with_clip_ = n;
     // Called on every launch, stop, park and prepare(): the tracks' current clips change here.
     for (std::size_t t = 0; t < players_.size(); ++t) {
@@ -3240,6 +3236,9 @@ std::uint32_t Engine::play_clips(std::uint32_t pos, std::uint32_t end) noexcept
     // An armed transport starts on this frame if it is a bar line (in advance_clock).
     const bool rolling = s.playing || (s.armed && at_beat && g.next_beat_in_bar() == 0);
     if (!rolling) {
+        if (chain_.active && chain_.step != no_chain_step) {
+            stop_chain(now); // a clock whose transport stopped on its own (issue #145)
+        }
         park_scene(now); // (issue #59)
         for (std::size_t t = 0; t < players_.size(); ++t) {
             park_player(t, players_[t], now); // (a clock whose transport stopped on its own)
@@ -3291,6 +3290,12 @@ std::uint32_t Engine::play_clips(std::uint32_t pos, std::uint32_t end) noexcept
         return scene_pending_.active && scene_pending_.resolved &&
                (q == LaunchQuantize::immediate || (q == LaunchQuantize::beat ? at_beat : at_bar));
     };
+    // The SONG CHAIN's bar lines (issue #145): a step that has played its
+    // bars launches the next here (due on this frame), or the chain ends and
+    // the transport stops here.
+    if (chain_.active && at_bar && chain_bar_line(now)) {
+        return end;
+    }
     // The playing scene's bar lines (issue #60, ADR 0170): where it is in
     // its length. Not on a frame a launch lands on: the scene playing ends
     // there.
@@ -3320,13 +3325,16 @@ std::uint32_t Engine::play_clips(std::uint32_t pos, std::uint32_t end) noexcept
                 }
             }
             publish_scene_state();
+            if (source == SceneLaunchSource::chain) {
+                chain_landed(at_bar, now); // the step starts here (issue #145)
+            }
             changed = true;
         } else {
             waiting = true;
         }
     }
-    if (scene_playing_ != no_scene) {
-        waiting = true; // back at every beat: its bar lines (issue #60)
+    if (scene_playing_ != no_scene || chain_.active) {
+        waiting = true; // back at every beat: its bar lines (issue #60, #145)
     }
 
     for (std::size_t t = 0; t < players_.size(); ++t) {

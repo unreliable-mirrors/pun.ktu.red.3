@@ -293,8 +293,8 @@
 // transport). Launched tracks restart their FX (restart_track_fx, ADR 0079).
 // Events: scene_launch (pending, started, stopped, cancelled), plus each
 // track's clip_launch; scene_launch_state() says which scene is playing and
-// which waits. Phase 6 (the SONG CHAIN) launches scenes through the same
-// audio-thread path; a hand launch (this one) is what will HOLD the chain.
+// which waits. The SONG CHAIN (issue #145) launches scenes through the same
+// audio-thread path (source chain); a hand launch (this one) HOLDs it.
 // launch_cell() (issue #75) launches one cell, its track alone, as
 // launch_clip, but tags the track with the cell's scene like a scene launch,
 // so a later edit from that cell moves the track to the copy too.
@@ -306,7 +306,7 @@
 // its longest clip) is read at each bar line, so an edit counts from the
 // next one. A scene plays until something else is launched; scene_position
 // events say where it is in its length (bar, bars), at most once per bar.
-// The SONG CHAIN (#145) ends its steps on these bar lines (scene_bar_line).
+// The SONG CHAIN (#145) counts its steps on the same bar lines (chain_bar_line).
 //
 // MIDI FX (issue #54, ADR 0059; midi_fx.hpp): every track has a chain of up
 // to 4 MIDI effects between its notes (live, after SET ROOT and the
@@ -1503,6 +1503,49 @@ public:
     // step.
     [[nodiscard]] std::uint32_t chain_step_bars(std::size_t index) const;
 
+    // Playing the SONG CHAIN (issue #145, ADR 0170, 0171). Control thread
+    // (each pushes a command; false if the queue is full). The audio thread
+    // plays the chain through the scene launch path (source chain):
+    //   - play_chain(from): transport stopped, it starts (as PLAY, with the
+    //     count-in) and the step launches at once, at its start (001.1);
+    //     running, the step launches on the next bar line. A step index
+    //     past the end (an empty chain) does nothing. Again while playing:
+    //     from that step, on the next bar line.
+    //   - Each step plays length x repeat bars, counted on the grid's bar
+    //     lines (a start off a bar line has an uncounted lead-in), and the
+    //     next step's scene launches on the bar line where it ends, whatever
+    //     the scene's quantize. Its length is read at each bar line (an
+    //     edit counts from the next); an AUTO length is taken when the step
+    //     starts. A step is always a launch: the same scene twice in a row
+    //     restarts its clips there, and every track takes its slot again.
+    //   - Edits while it plays: the playing step is followed by its id; one
+    //     deleted ends on the next bar line, and the step now at its index
+    //     plays; one shortened below the bars it has played ends on the next
+    //     bar line.
+    //   - After the last step the transport STOPs on that bar line (as STOP:
+    //     clips stop, tails ring); with LOOP, step 1 again.
+    //   - chain_jump(step), chain_next(), chain_previous(): on the next bar
+    //     line, while the chain plays (else nothing). Next / previous go from
+    //     the cued step if one waits, else the playing one; past either end
+    //     they wrap with LOOP and do nothing without. A jump while HELD
+    //     rejoins there.
+    //   - HELD: a hand scene launch (launch_scene) while the chain plays
+    //     holds it: it stops counting and advancing, the hand scene loops.
+    //     chain_resume() rejoins at the step after the one that was playing,
+    //     on the next bar line. A cell or clip launch doesn't hold (the next
+    //     step replaces it).
+    //   - Transport STOP and STOP ALL stop the chain.
+    // Events: chain_position (ChainPositionEvent), and the scene launches'
+    // scene_launch with source chain. chain_position() reads the last one.
+    [[nodiscard]] bool play_chain(std::size_t from_step = 0);
+    [[nodiscard]] bool chain_jump(std::size_t step);
+    [[nodiscard]] bool chain_next() { return push_command(Command::make_chain(ChainAction::next)); }
+    [[nodiscard]] bool chain_previous() { return push_command(Command::make_chain(ChainAction::previous)); }
+    [[nodiscard]] bool chain_resume() { return push_command(Command::make_chain(ChainAction::resume)); }
+    // Any thread: the chain's state as of the last chain_position posted
+    // (flags 0: not playing).
+    [[nodiscard]] ChainPositionEvent chain_position() const noexcept;
+
     // Control thread. Keys the pitch cache renders after the keys being
     // played (a stand-in for the keys in the track's clips; issue #9). B's
     // cache gets the notes B plays for them (+ the zone's B offset as last
@@ -1742,10 +1785,37 @@ private:
     // The playing scene's bars (issue #60, ADR 0170). Audio thread. A bar
     // line of the playing scene (not the one it started on, nor one a launch
     // lands on): counts it (scene_run_) and posts its position. The SONG
-    // CHAIN (#145) hooks in here: a step that has played its bars launches
-    // the next through the pending scene launch, due on this bar line.
+    // CHAIN counts its steps before it (chain_bar_line).
     void scene_bar_line(std::int64_t now) noexcept;
     void post_scene_position(const Scene& scene, std::uint32_t bars, std::int64_t now) noexcept;
+    // Playing the SONG CHAIN (issue #145; engine_chain_play.cpp). Audio thread.
+    void chain_command(const ChainCommand& c, std::int64_t now) noexcept;
+    // Launches step `index` of this block's chain (quantize bar or immediate).
+    void chain_launch(std::size_t index, LaunchQuantize quantize, std::int64_t now) noexcept;
+    // A launch on the next bar line (immediate while the transport stops).
+    void chain_cue(std::size_t index, std::int64_t now, bool at_start = false) noexcept;
+    // The chain's launch landed (play_clips): the step starts here.
+    void chain_landed(bool at_bar, std::int64_t now) noexcept;
+    // A grid bar line while the chain plays, before the scene's. True if the
+    // chain ended there and stopped the transport.
+    bool chain_bar_line(std::int64_t now) noexcept;
+    // Where the chain goes from `index` (a step ended before it, or was
+    // deleted from there): the step at `index`, step 1 with LOOP, else the
+    // end. True if it ended (the transport stopped).
+    bool chain_go(std::size_t index, std::int64_t now) noexcept;
+    // After the last step: the transport STOPs here, as STOP does.
+    void chain_end(std::int64_t now) noexcept;
+    // A hand scene launch (or STOP ALL) while the chain plays.
+    void chain_hand_launch(bool stop_all, std::int64_t now) noexcept;
+    void stop_chain(std::int64_t now) noexcept;
+    void publish_chain_position(const ChainPositionEvent& e) noexcept;
+    // PLAY (a transport start command, or play_chain): true if it changed anything.
+    bool start_transport(bool count_in) noexcept;
+    // Control thread: the pitch caches are asked for the chain's clips' keys.
+    void request_chain_keys();
+    // An effective length, one pass (the playing step: its AUTO length as taken).
+    [[nodiscard]] std::uint32_t chain_bars_of(const ChainStep& step) const noexcept;
+    void post_chain_position(std::int64_t now) noexcept;
     void post_launch(std::size_t track, ClipId clip, ClipLaunchKind kind, LaunchQuantize quantize,
                      std::int64_t now) noexcept;
     void count_players() noexcept;
@@ -2117,6 +2187,28 @@ private:
         SceneLaunchSource source = SceneLaunchSource::hand; // the launch that started it
     };
     SceneRun scene_run_;
+    // Playing the SONG CHAIN (issue #145), audio thread.
+    const Chain* chain_now_ = nullptr; // this block's (acquired before scenes_now_)
+    struct ChainRun {
+        bool active = false;  // the chain plays
+        bool held = false;    // a hand scene launch holds it
+        ChainStepId step = no_chain_step; // the playing step (none: its first launch hasn't landed)
+        std::size_t index = 0;            // its index at the last look
+        std::uint32_t played = 0;         // bar lines counted in the step, across its passes
+        bool lead_in = false;             // started off a bar line: its first bar line isn't counted
+        SceneId auto_scene = no_scene;    // an AUTO step's scene, and its length when the step started
+        std::uint32_t auto_bars = 0;
+        // A launch of the chain's waits in scene_pending_ (cued: a jump or a
+        // start, for the next bar line).
+        bool launching = false;
+        bool ending = false; // RESUME past the last step: the end on the next bar line
+        ChainStepId launch_step = no_chain_step;
+        std::size_t launch_index = 0;
+    };
+    ChainRun chain_;
+    // For other threads: the last chain_position posted, under a seqlock.
+    std::atomic<std::uint32_t> chain_seq_{0};
+    std::atomic<std::uint64_t> chain_words_[2] = {};
     // For other threads: playing (low 32 bits), pending (high 32; stop_all_pending: STOP ALL).
     static constexpr std::uint32_t stop_all_pending = 0xFFFFFFFFu;
     std::atomic<std::uint64_t> scene_state_{0};
