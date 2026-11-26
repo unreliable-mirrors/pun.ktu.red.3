@@ -2,7 +2,10 @@
 // widths and the bar cells, ◆, the map's proportions and playhead, the time
 // and NOW · NEXT texts, the line's layout at 64 / 220 / 400, scrolling to
 // keep the playing step in view, the tiles' looks, the view model's chain
-// against a rendering engine, and the demo.
+// against a rendering engine, and the demo. Issue #147, editing at 400: the
+// edit strip and picker layouts, the selection, the picker, values and
+// drags, the edit strip's texts, the heights, IN CHAIN, the undo focus, and
+// the view model's edits with undo.
 
 #include <pun/engine/engine.hpp>
 #include <pun/ui/song_chain.hpp>
@@ -253,7 +256,7 @@ TEST_CASE("song chain: the line and strip layout, and scrolling to the playing s
         }
     }
     // Narrow: no map, NOW · NEXT takes its room.
-    const auto narrow = pun::ui::layout_chain_line(700, 0, true);
+    const auto narrow = pun::ui::layout_chain_line(840, 0, true);
     CHECK(narrow.map.empty());
     CHECK(narrow.now.right() + 4 == narrow.time.x);
 
@@ -393,4 +396,265 @@ TEST_CASE("song chain: the view model's chain against a rendering engine, and th
     CHECK(pun::ui::chain_playing_index(demo_model.chain(), state.chain));
     pun::ui::demo_chain_state(state, demo_model.chain(), *pun::ui::parse_chain_demo("stopped"), 0.0);
     CHECK_FALSE(state.chain.is_playing());
+}
+
+// ---------------------------------------------------------------------------
+// Editing at 400 (issue #147)
+
+TEST_CASE("song chain at 400: the edit strip and the picker's layout", "[ui][chain]")
+{
+    using pun::ui::Rect;
+    using pun::ui::chain::line_h;
+    const auto overlaps = [](const Rect& a, const Rect& b) {
+        return !a.empty() && !b.empty() && a.x < b.right() && b.x < a.right() && a.y < b.bottom() && b.y < a.bottom();
+    };
+    // The edit strip: one line under 220's tiles, every part a target, in
+    // order; the scene 160..300 wide; the info line what is left (none at
+    // 1096, the 1280 window's content).
+    for (const int width : {1736, 1096}) {
+        INFO("width " << width);
+        const auto e = pun::ui::layout_chain_edit(width);
+        const std::vector<Rect> parts{e.move_left,   e.move_right, e.scene, e.len_minus, e.len, e.len_plus,
+                                      e.len_default, e.rep_minus,  e.rep,   e.rep_plus,  e.dup, e.del};
+        for (std::size_t i = 0; i < parts.size(); ++i) {
+            INFO(i);
+            CHECK(parts[i].w >= 44);
+            CHECK(parts[i].h == line_h);
+            CHECK(parts[i].y == 220);
+            CHECK(parts[i].right() <= width);
+            if (i > 0) {
+                CHECK(parts[i].x == parts[i - 1].right() + 4);
+            }
+            for (std::size_t j = i + 1; j < parts.size(); ++j) {
+                CHECK_FALSE(overlaps(parts[i], parts[j]));
+            }
+            CHECK_FALSE(overlaps(parts[i], e.info));
+        }
+        CHECK(e.del.w == 88); // the two-step delete
+        CHECK(e.hint == Rect{0, 220, width, line_h});
+        // Under the tiles (60..212) and within 400.
+        CHECK(e.scene.bottom() <= 400);
+        CHECK(pun::ui::layout_chain(width, BottomHeight::grown, false).strip.bottom() <= e.scene.y);
+    }
+    CHECK(pun::ui::layout_chain_edit(1736).scene.w == 300);
+    CHECK(pun::ui::layout_chain_edit(1736).info.right() == 1736);
+    CHECK(pun::ui::layout_chain_edit(1736).info.w >= pun::ui::chain::info_min_w);
+    CHECK(pun::ui::layout_chain_edit(1096).scene.w == 208);
+    CHECK(pun::ui::layout_chain_edit(1096).info.empty());
+
+    // The picker: the label, then the scenes 152 px wide on two lines;
+    // paged (prev / next under the label) when they don't fit.
+    const auto nine = pun::ui::layout_chain_picker(1736, 9, 0);
+    CHECK(nine.label == Rect{0, 272, 136, line_h});
+    CHECK(nine.pages == 1);
+    CHECK(nine.prev.empty());
+    CHECK(nine.next.empty());
+    REQUIRE(nine.tiles.size() == 9);
+    CHECK(nine.per_page == 20);
+    CHECK(nine.tiles[0] == Rect{140, 272, 152, line_h});
+    CHECK(nine.tiles[8].right() <= 1736);
+    for (const auto& t : nine.tiles) {
+        CHECK(t.y == 272);
+    }
+    const auto many = pun::ui::layout_chain_picker(1736, 30, 1);
+    CHECK(many.pages == 2);
+    CHECK(many.page == 1);
+    CHECK(many.first == 20);
+    REQUIRE(many.tiles.size() == 10);
+    CHECK_FALSE(many.prev.empty());
+    CHECK_FALSE(many.next.empty());
+    CHECK(many.prev.y == 320);
+    CHECK(many.next.right() == 136);
+    CHECK(pun::ui::layout_chain_picker(1736, 30, 0).tiles[10].y == 320); // the second line
+    CHECK(pun::ui::layout_chain_picker(1736, 30, 0).tiles[19].bottom() <= 400);
+    CHECK(pun::ui::layout_chain_picker(1736, 30, 7).page == 1); // clamped
+    const auto small = pun::ui::layout_chain_picker(1096, 30, 0);
+    CHECK(small.per_page == 12);
+    CHECK(small.pages == 3);
+    CHECK(small.tiles.back().right() <= 1096);
+    CHECK(pun::ui::layout_chain_picker(1096, 0, 0).tiles.empty());
+}
+
+TEST_CASE("song chain at 400: selection, the picker, values, the edit strip's texts, heights, IN CHAIN and undo focus",
+          "[ui][chain]")
+{
+    using pun::ui::ChainPickerMode;
+    const std::string times = "\xc3\x97";
+    ViewModel::ChainView chain;
+    chain.steps = {row(11, 1, 2), row(12, 2, 4, ChainStep::default_length, 2), row(13, 1, 2, 1)};
+    const auto scenes = scenes_of({{1, "INTRO"}, {2, "VERSE"}}, {2, 4});
+
+    // Selection: a tap selects, a tap on the selected step deselects; it
+    // follows its step by id; a step gone gives way to the one at its place.
+    pun::ui::ChainSelection sel;
+    CHECK_FALSE(sel.index(chain));
+    sel.tap(chain, 1);
+    CHECK(sel.index(chain) == 1u);
+    CHECK(sel.id() == 12u);
+    sel.tap(chain, 1);
+    CHECK_FALSE(sel.index(chain));
+    sel.tap(chain, 2);
+    sel.tap(chain, 0); // another step: selects it
+    CHECK(sel.index(chain) == 0u);
+    sel.select(chain, 7); // past the end: none
+    CHECK_FALSE(sel.index(chain));
+    sel.select(chain, 2);
+    auto moved = chain;
+    std::swap(moved.steps[0], moved.steps[2]); // step 13 moved first
+    sel.follow(moved);
+    CHECK(sel.index(moved) == 0u);
+    auto gone = moved;
+    gone.steps.erase(gone.steps.begin()); // 13 deleted: 12 is at its place
+    sel.follow(gone);
+    CHECK(sel.index(gone) == 0u);
+    CHECK(sel.id() == 12u);
+    sel.select(gone, 1);
+    gone.steps.pop_back(); // the last deleted: the new last
+    sel.follow(gone);
+    CHECK(sel.index(gone) == 0u);
+    gone.steps.clear();
+    sel.follow(gone);
+    CHECK_FALSE(sel.index(gone));
+    CHECK(sel.id() == pun::engine::no_chain_step);
+
+    // The picker's label and where + SCENE goes.
+    CHECK(pun::ui::chain_picker_label(ChainPickerMode::add, std::nullopt) ==
+          pun::ui::ChainPickerLabel{"+ SCENE", "AT END"});
+    CHECK(pun::ui::chain_picker_label(ChainPickerMode::add, 2) == pun::ui::ChainPickerLabel{"+ SCENE", "AFTER 03"});
+    CHECK(pun::ui::chain_picker_label(ChainPickerMode::scene, 2) == pun::ui::ChainPickerLabel{"SCENE OF", "STEP 03"});
+    CHECK(pun::ui::chain_picker_label(ChainPickerMode::scene, std::nullopt).top == "+ SCENE");
+    CHECK(pun::ui::chain_insert_at(chain, std::nullopt) == 3);
+    CHECK(pun::ui::chain_insert_at(chain, 1) == 2);
+    CHECK(pun::ui::chain_insert_at(chain, 9) == 3);
+
+    // - / + from the bars now (DEFAULT: the scene's), clamped; drags in
+    // whole steps towards zero.
+    CHECK(pun::ui::chain_length_after(chain.steps[1], -1) == 3);
+    CHECK(pun::ui::chain_length_after(chain.steps[1], 1) == 5);
+    CHECK(pun::ui::chain_length_after(chain.steps[2], -1) == 1);
+    CHECK(pun::ui::chain_length_after(row(1, 1, 256, 256), 1) == 256);
+    CHECK(pun::ui::chain_repeat_after(chain.steps[1], 1) == 3);
+    CHECK(pun::ui::chain_repeat_after(chain.steps[0], -1) == 1);
+    CHECK(pun::ui::chain_repeat_after(row(1, 1, 2, 0, 16), 1) == 16);
+    CHECK(pun::ui::chain_drag_steps(47.0f, 24) == 1);
+    CHECK(pun::ui::chain_drag_steps(23.0f, 24) == 0);
+    CHECK(pun::ui::chain_drag_steps(-50.0f, 24) == -2);
+    CHECK(pun::ui::chain_drag_steps(100.0f, 0) == 0);
+
+    // The edit strip's texts.
+    const auto none = pun::ui::chain_edit_look(chain, scenes, std::nullopt);
+    CHECK_FALSE(none.shown);
+    CHECK(none.hint == "TAP A STEP TO EDIT IT " + dot + " A SCENE BELOW GOES AT THE END");
+    const auto empty = pun::ui::chain_edit_look(ViewModel::ChainView{}, scenes, 0);
+    CHECK_FALSE(empty.shown);
+    CHECK(empty.hint == "THE CHAIN IS EMPTY " + dot + " TAP A SCENE BELOW TO ADD IT");
+    const auto two = pun::ui::chain_edit_look(chain, scenes, 1);
+    CHECK(two.shown);
+    CHECK(two.scene == "02 " + dot + " VERSE");
+    CHECK(two.len == "LEN 4");
+    CHECK(two.len_default);
+    CHECK(two.rep == times + "2");
+    CHECK(two.info == "STEP 02 / 03 " + dot + " FROM BAR 003 " + dot + " 8 BARS");
+    CHECK_FALSE(two.first);
+    CHECK_FALSE(two.last);
+    CHECK_FALSE(two.rep_min);
+    const auto last = pun::ui::chain_edit_look(chain, scenes, 2);
+    CHECK(last.last);
+    CHECK(last.len == "LEN 1");
+    CHECK_FALSE(last.len_default);
+    CHECK(last.len_min);
+    CHECK(last.rep_min);
+    CHECK(last.info == "STEP 03 / 03 " + dot + " FROM BAR 011 " + dot + " 2 BARS"); // its row's bars (2)
+    CHECK(pun::ui::chain_edit_look(chain, scenes, 0).first);
+
+    // The heights: + CHAIN, + STEP and a long press grow it to 400; ▶ CHAIN
+    // folds it to 64.
+    using pun::ui::ChainHeightCause;
+    for (const auto h : {BottomHeight::folded, BottomHeight::normal, BottomHeight::grown}) {
+        CHECK(pun::ui::chain_height_after(ChainHeightCause::add_chain, h) == BottomHeight::grown);
+        CHECK(pun::ui::chain_height_after(ChainHeightCause::add_step, h) == BottomHeight::grown);
+        CHECK(pun::ui::chain_height_after(ChainHeightCause::long_press, h) == BottomHeight::grown);
+        CHECK(pun::ui::chain_height_after(ChainHeightCause::play_chain, h) == BottomHeight::folded);
+    }
+
+    // IN CHAIN ×N.
+    CHECK(pun::ui::chain_uses(chain, 1) == 2);
+    CHECK(pun::ui::chain_uses(chain, 3) == 0);
+    CHECK(pun::ui::in_chain_text(2) == "IN CHAIN " + times + "2");
+    CHECK(pun::ui::in_chain_text(0).empty());
+
+    // The undo focus: the side touched last; the scenes' to begin with.
+    pun::ui::ScenesUndoFocus focus;
+    CHECK(focus.target() == pun::ui::UndoSide::scene);
+    focus.touched(pun::ui::UndoSide::chain);
+    CHECK(focus.target() == pun::ui::UndoSide::chain);
+    focus.touched(pun::ui::UndoSide::scene);
+    CHECK(focus.target() == pun::ui::UndoSide::scene);
+    focus.touched(pun::ui::UndoSide::chain);
+    focus.reset();
+    CHECK(focus.target() == pun::ui::UndoSide::scene);
+
+    // The edit demo selects step 6.
+    const auto demo = pun::ui::parse_chain_demo("edit");
+    REQUIRE(demo);
+    CHECK(demo->select == 5);
+    CHECK(demo->playing);
+}
+
+TEST_CASE("song chain at 400: the view model's edits, a drag as one undo step, undo and redo", "[ui][chain]")
+{
+    pun::engine::Engine engine;
+    engine.prepare(48000.0, 512);
+    ViewModel model(engine, [&](const Command& c) { return engine.push_command(c); });
+    (void)model.update(0.0);
+    pun::engine::SceneContents a;
+    a.name = "INTRO";
+    a.bars = 2;
+    const auto intro = model.create_scene(a);
+    pun::engine::SceneContents b;
+    b.name = "DROP";
+    b.bars = 4;
+    const auto drop = model.create_scene(b);
+
+    // Each edit shows in chain() at once.
+    REQUIRE(model.append_chain_step(intro));
+    REQUIRE(model.append_chain_step(drop));
+    const auto ins = model.insert_chain_step(1, drop);
+    REQUIRE(ins);
+    CHECK(ins.index == 1);
+    REQUIRE(model.chain().steps.size() == 3);
+    const auto first_id = model.chain().steps[0].step.id;
+    REQUIRE(model.move_chain_step(0, 1));
+    CHECK(model.chain().steps[1].step.id == first_id);
+    REQUIRE(model.set_chain_step_scene(1, drop));
+    CHECK(model.chain().steps[1].step.scene == drop);
+    CHECK(model.chain().steps[1].bars == 4);
+    REQUIRE(model.set_chain_step_repeat(1, 3));
+    CHECK(model.chain().steps[1].step.repeat == 3);
+    const auto dup = model.duplicate_chain_step(1);
+    REQUIRE(dup);
+    CHECK(dup.index == 2);
+    CHECK(model.chain().steps.size() == 4);
+    REQUIRE(model.delete_chain_step(2));
+    CHECK(model.chain().steps.size() == 3);
+
+    // A drag: three changes, one undo step.
+    const auto steps_before = engine.chain_history().undo_count();
+    REQUIRE(model.set_chain_step_length(1, 5, false));
+    REQUIRE(model.set_chain_step_length(1, 6, true));
+    REQUIRE(model.set_chain_step_length(1, 7, true));
+    CHECK(engine.chain_history().undo_count() == steps_before + 1);
+    CHECK(model.chain().steps[1].bars == 7);
+    REQUIRE(model.undo_chain());
+    CHECK(model.chain().steps[1].step.scene_length()); // back to DEFAULT, as before the drag
+    CHECK(model.chain().steps[1].bars == 4);
+    REQUIRE(model.redo_chain());
+    CHECK(model.chain().steps[1].bars == 7);
+    REQUIRE(model.set_chain_step_length(1, ChainStep::default_length));
+    CHECK(model.chain().steps[1].step.scene_length());
+    // Undo all the way; then nothing.
+    while (model.undo_chain()) {
+    }
+    CHECK(model.chain().empty());
+    CHECK(model.undo_chain().status == pun::engine::ChainEditStatus::nothing);
 }

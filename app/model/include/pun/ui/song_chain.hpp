@@ -9,7 +9,7 @@
 //   as its bars, the playhead at the bars played), the time (elapsed / total
 //   in bars, and in m:ss at the tempo now), LOOP, RESUME with HELD (only
 //   while HELD), HEIGHT.
-// - 220 (and 400 until #147's edit strip): the step tiles under the line, as
+// - 220 and 400: the step tiles under the line, as
 //   wide as they play (24 px a bar: bars x repeat; at least 44 px, a target),
 //   with the step's number, its scene's name, its length (◆ when the length
 //   or repeat differs from the default) and, in the playing tile, the bar
@@ -17,7 +17,9 @@
 //   step after the playing one is dashed (CHAIN NEXT). The strip scrolls by
 //   drag or wheel, and follows the playing step (a hand scroll waits for the
 //   next step).
-// - A tap on a step (a tile, or its block in the map) jumps to it on the
+// - At 400 (issue #147) a tap on a tile selects it, and the step edit strip
+//   and the + SCENE picker are under the tiles (see "Editing at 400").
+// - At 64 and 220 a tap on a step (a tile, or its block in the map) jumps to it on the
 //   next bar line while the chain plays, and plays the chain from it when
 //   stopped.
 // - The empty chain: "+ CHAIN ON A SCENE ADDS IT", ▶ CHAIN greyed.
@@ -52,6 +54,7 @@ inline constexpr int time_w = 168;
 inline constexpr int loop_w = 96;
 inline constexpr int resume_w = 128;
 inline constexpr int height_w = 44;
+inline constexpr int step_w = 136;     // + STEP / ▶ FROM SEL (issue #147)
 inline constexpr int now_min_w = 220;
 inline constexpr int now_max_w = 420;
 inline constexpr int map_min_w = 120;  // narrower: no map, NOW · NEXT takes it
@@ -132,7 +135,9 @@ struct ChainNowNext {
 // Layout (the bottom row's content, block coordinates)
 
 struct ChainLineLayout {
-    Rect play, now, map, time, loop, resume, height; // resume empty unless HELD; map empty when narrow
+    // resume empty unless HELD; map empty when narrow. step (issue #147): + STEP
+    // at 64 and 220, ▶ FROM SEL at 400.
+    Rect play, now, map, time, loop, resume, height, step;
 };
 [[nodiscard]] ChainLineLayout layout_chain_line(int width, int y, bool held) noexcept;
 
@@ -198,6 +203,7 @@ struct ChainTileLook {
     std::uint32_t cells = 0; // the playing tile's bar cells (bars x repeat)
     int bar = -1;            // the playing cell (bars before it are played)
     bool held = false;
+    bool selected = false; // at 400: outlined (issue #147)
     friend bool operator==(const ChainTileLook&, const ChainTileLook&) = default;
 };
 [[nodiscard]] ChainTileLook chain_tile_look(const ViewModel::ChainView& chain, const ViewModel::ScenesView& scenes,
@@ -230,6 +236,150 @@ private:
 };
 
 // ---------------------------------------------------------------------------
+// Editing at 400 (issue #147; ADR 0074, 0170)
+//
+// - A tap on a step selects it (outlined); a tap on the selected step
+//   deselects it. At 64 and 220 a tap still jumps (or plays from it).
+// - Under the tiles, the step edit strip for the selected step: MOVE ◀ ▶,
+//   its scene (a tap turns the picker to "the scene of this step"), LEN - /
+//   value / + and DEFAULT (the scene's own), REPEAT - / ×N / +, DUP, the
+//   two-step delete, and an info line. The values are tapped (one undo step
+//   each) or dragged (one undo step for the drag).
+// - Under it, the + SCENE picker: the scenes in order, two lines, paged
+//   when they don't fit. A tap appends the scene, or inserts it after the
+//   selection; in the scene mode it sets the selected step's scene.
+// - ▶ FROM SEL (in the line, at 400) plays from the selected step.
+
+namespace chain {
+inline constexpr int edit_y = static_cast<int>(BottomHeight::normal); // the edit strip's line, under 220's tiles
+inline constexpr int picker_y = edit_y + line_h + pad;                // the picker's two lines
+inline constexpr int picker_line_gap = 4;
+inline constexpr int move_w = 72;
+inline constexpr int scene_min_w = 160;
+inline constexpr int scene_max_w = 300;
+inline constexpr int step_button_w = 44; // - and +
+inline constexpr int len_w = 104;
+inline constexpr int default_w = 104;
+inline constexpr int repeat_w = 72;
+inline constexpr int dup_w = 64;
+inline constexpr int delete_w = 88;
+inline constexpr int info_min_w = 160;
+inline constexpr int pick_label_w = 136;
+inline constexpr int pick_tile_w = 152;
+inline constexpr int pick_page_w = 66;
+inline constexpr int drag_bar_px = 24;    // a length drag: a bar every 24 px (the tiles' scale)
+inline constexpr int drag_repeat_px = 32; // a repeat drag: one every 32 px
+} // namespace chain
+
+struct ChainEditLayout {
+    Rect hint; // no step selected (or the empty chain): the whole line
+    Rect move_left, move_right, scene, len_minus, len, len_plus, len_default, rep_minus, rep, rep_plus, dup, del;
+    Rect info; // empty when narrow
+};
+// The edit strip's line (block coordinates, at 400).
+[[nodiscard]] ChainEditLayout layout_chain_edit(int width) noexcept;
+
+struct ChainPickerLayout {
+    Rect label;             // "+ SCENE" / "AT END", "AFTER 05"; or "SCENE OF" / "STEP 05"
+    Rect prev, next;        // paging (empty when every scene fits)
+    std::vector<Rect> tiles; // this page's scenes, in order
+    std::size_t first = 0;   // the page's first scene
+    std::size_t page = 0;    // clamped
+    std::size_t pages = 1;
+    std::size_t per_page = 0;
+};
+// The picker under the edit strip (block coordinates): `scenes` scenes,
+// page `page`.
+[[nodiscard]] ChainPickerLayout layout_chain_picker(int width, std::size_t scenes, std::size_t page);
+
+// The selected step: by its id, so it stays with the step through moves and
+// edits.
+class ChainSelection {
+public:
+    // At 400: a tap selects the step, or deselects the selected one.
+    void tap(const ViewModel::ChainView& chain, std::size_t index) noexcept;
+    // Selects step `index` (none, or past the end: no selection).
+    void select(const ViewModel::ChainView& chain, std::optional<std::size_t> index) noexcept;
+    void clear() noexcept { id_ = engine::no_chain_step; }
+    // After the chain changed: the step by its id. A step that is gone gives
+    // way to the one now at its place (the last, past the end); none for
+    // the empty chain.
+    void follow(const ViewModel::ChainView& chain) noexcept;
+    [[nodiscard]] std::optional<std::size_t> index(const ViewModel::ChainView& chain) const noexcept;
+    [[nodiscard]] engine::ChainStepId id() const noexcept { return id_; }
+
+private:
+    engine::ChainStepId id_ = engine::no_chain_step;
+    std::size_t index_ = 0; // where it was last seen
+};
+
+// What a tap in the picker does.
+enum class ChainPickerMode : std::uint8_t {
+    add,   // + SCENE: append, or insert after the selection
+    scene, // the selected step's scene
+};
+struct ChainPickerLabel {
+    std::string top;    // "+ SCENE", "SCENE OF"
+    std::string bottom; // "AT END", "AFTER 05", "STEP 05"
+    friend bool operator==(const ChainPickerLabel&, const ChainPickerLabel&) = default;
+};
+[[nodiscard]] ChainPickerLabel chain_picker_label(ChainPickerMode mode, std::optional<std::size_t> selected);
+// Where + SCENE puts a step: after the selection, else at the end.
+[[nodiscard]] std::size_t chain_insert_at(const ViewModel::ChainView& chain, std::optional<std::size_t> selected) noexcept;
+
+// - / + on a step's length: from its bars now (the scene's when DEFAULT),
+// 1..256; on its repeat: 1..16.
+[[nodiscard]] std::uint32_t chain_length_after(const ViewModel::ChainStepRow& row, int delta) noexcept;
+[[nodiscard]] std::uint32_t chain_repeat_after(const ViewModel::ChainStepRow& row, int delta) noexcept;
+// A drag on a value: whole steps from the travel (right or up is more),
+// `px` a step, towards zero.
+[[nodiscard]] int chain_drag_steps(float travel_px, int px) noexcept;
+
+struct ChainEditLook {
+    bool shown = false;   // a step is selected: the controls; else the hint
+    std::string hint;     // "TAP A STEP TO EDIT IT ...", the empty chain's
+    std::string scene;    // "05 · DROP": the step's number and its scene's name
+    std::string len;      // "LEN 8"
+    bool len_default = false;
+    std::string rep;      // "×2"
+    std::string info;     // "STEP 05 / 40 · FROM BAR 033 · 16 BARS"
+    bool first = false, last = false;   // MOVE ◀ / ▶ unavailable
+    bool len_min = false, len_max = false;
+    bool rep_min = false, rep_max = false;
+    bool full = false;    // DUP unavailable (256 steps)
+    friend bool operator==(const ChainEditLook&, const ChainEditLook&) = default;
+};
+[[nodiscard]] ChainEditLook chain_edit_look(const ViewModel::ChainView& chain, const ViewModel::ScenesView& scenes,
+                                            std::optional<std::size_t> selected);
+
+// The heights (0074, 0170): + CHAIN on a scene, + STEP and a long press on a
+// step grow the chain to 400; ▶ CHAIN folds it to 64.
+enum class ChainHeightCause : std::uint8_t { add_chain, add_step, long_press, play_chain };
+[[nodiscard]] BottomHeight chain_height_after(ChainHeightCause cause, BottomHeight now) noexcept;
+
+// How many steps name the scene, and the scene's two-step delete's note
+// ("IN CHAIN ×3"; empty when it is in no step).
+[[nodiscard]] std::size_t chain_uses(const ViewModel::ChainView& chain, engine::SceneId scene) noexcept;
+[[nodiscard]] std::string in_chain_text(std::size_t uses);
+
+// Undo in SCENES (issue #147): Ctrl+Z / Ctrl+Y go to the side touched last.
+// A scene or cell edit, or opening a scene or cell strip, touches the scene
+// side (the last edited scene's undo, as 0119); a chain edit, + CHAIN, or
+// selecting a step at 400 touches the chain (its one history). Nothing
+// touched yet: the scene side ("NOTHING TO UNDO"). Ctrl+Shift+Z stays the
+// scene delete's undo.
+enum class UndoSide : std::uint8_t { scene, chain };
+class ScenesUndoFocus {
+public:
+    void touched(UndoSide side) noexcept { side_ = side; }
+    void reset() noexcept { side_ = UndoSide::scene; }
+    [[nodiscard]] UndoSide target() const noexcept { return side_; }
+
+private:
+    UndoSide side_ = UndoSide::scene;
+};
+
+// ---------------------------------------------------------------------------
 // Debug (--demo-chain=<state>): a chain over the scenes demo's scenes, its
 // position in the view state from the time.
 
@@ -241,8 +391,9 @@ struct ChainDemo {
     bool cued = false;      // a jump waits for the bar line
     bool loop = false;
     int scroll = -1;        // the strip scrolled by hand to this px (-1: follows)
+    int select = -1;        // issue #147: the step selected at 400 (-1: none)
 };
-// playing, held, cued, stopped, empty, loop.
+// playing, held, cued, stopped, empty, loop, scrolled, edit (step 6 selected).
 [[nodiscard]] std::optional<ChainDemo> parse_chain_demo(std::string_view name);
 // The chain's steps over `scenes` (lengths and repeats varied, a few ◆).
 void demo_chain_setup(ViewModel& model, std::span<const engine::SceneId> scenes, const ChainDemo& demo);

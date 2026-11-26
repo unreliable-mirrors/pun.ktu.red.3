@@ -219,6 +219,7 @@ struct SceneStripLayout {
     Rect name, len_minus, len, len_plus, auto_len, quantize, reads;
     // Line 2
     Rect chain, dup, move_up, move_down, undo, redo, del, done;
+    Rect in_chain; // issue #147: "IN CHAIN ×3" beside the delete (when the scene is in the chain)
 };
 [[nodiscard]] SceneStripLayout layout_scene_strip(int width) noexcept;
 

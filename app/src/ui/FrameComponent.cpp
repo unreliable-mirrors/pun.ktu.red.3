@@ -308,6 +308,27 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
     };
     clip_bar_.on_recent_changed = [this] { apply_layout(); };
     chain_.on_height = clip_bar_.on_height; // the SONG CHAIN's HEIGHT (issue #146)
+    // Issue #147: + STEP, a long press (400) and ▶ CHAIN (64) set the height;
+    // + CHAIN on a scene shows the chain (CONTEXT) at 400 with the new step
+    // selected. Undo in SCENES goes to the side touched last.
+    chain_.on_set_height = [this](ui::BottomHeight h) {
+        bottom_.set(h);
+        make_room_for_bottom();
+        apply_layout();
+    };
+    chain_.post_message = [this](const juce::String& text, ui::MessageKind kind) { post_message(text, kind); };
+    chain_.set_undo_focus(&undo_focus_);
+    scenes_.set_undo_focus(&undo_focus_);
+    scenes_.on_added_to_chain = [this](std::size_t index) {
+        if (switcher_.shown() != ui::Tab::context) {
+            const double now = now_ms();
+            switcher_.press(ui::Tab::context, now); // a tap latches CONTEXT: the chain
+            switcher_.release(ui::Tab::context, now);
+            update_blocks(~0u, now);
+        }
+        chain_.on_set_height(ui::chain_height_after(ui::ChainHeightCause::add_chain, bottom_.chosen()));
+        chain_.select_step(index);
+    };
     // TRACK FX (issue #86): MIDI learn is the bar's session; HEIGHT and a tap
     // on a folded effect set the bottom row's height; F4 MASTER latches MASTER.
     track_fx_.set_learn(&top_bar_.learn());
@@ -916,6 +937,19 @@ bool FrameComponent::keyPressed(const juce::KeyPress& key)
     }
     // SCENES (issue #88): Shift+1-8, P, Ctrl+. / I / D / R / Z / Y, PageUp /
     // PageDown and the strip's Esc / Enter, before the TRACKS row's.
+    // Ctrl+Z / Ctrl+Y on the SONG CHAIN when it was touched last (issue #147:
+    // ui::ScenesUndoFocus); once per press.
+    if (options_.view == ui::View::scenes && !options_.fullscreen && (mods.isCtrlDown() || mods.isCommandDown()) &&
+        !mods.isShiftDown() && !mods.isAltDown() && undo_focus_.target() == ui::UndoSide::chain) {
+        const int code = key.getKeyCode();
+        if (code == 'Z' || code == 'z' || code == 'Y' || code == 'y') {
+            if (chain_undo_key_ != code) {
+                chain_undo_key_ = code;
+                (void)chain_.undo(code == 'Y' || code == 'y');
+            }
+            return true;
+        }
+    }
     if (!learn_esc && options_.view == ui::View::scenes && !options_.fullscreen && scenes_.key_pressed(key)) {
         return true;
     }
@@ -955,6 +989,9 @@ bool FrameComponent::keyPressed(const juce::KeyPress& key)
 bool FrameComponent::keyStateChanged(bool)
 {
     check_tab_release(now_ms());
+    if (chain_undo_key_ != 0 && !juce::KeyPress::isKeyCurrentlyDown(chain_undo_key_)) {
+        chain_undo_key_ = 0;
+    }
     top_bar_.key_state_changed();
     tracks_row_.key_state_changed();
     scenes_.key_state_changed();
@@ -1653,6 +1690,8 @@ void FrameComponent::set_opened(ui::TrackList row)
     end_load_into();
     clip_bar_.set_opened();
     scenes_.set_opened();
+    chain_.set_opened(); // issue #147: no selection
+    undo_focus_.reset();
     tracks_row_.set_row(std::move(row));
     update_blocks(~0u, now_ms());
     apply_layout();

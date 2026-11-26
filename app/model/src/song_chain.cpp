@@ -255,6 +255,8 @@ ChainLineLayout layout_chain_line(int width, int y, bool held) noexcept
     right = l.height.x - gap;
     l.loop = Rect{right - loop_w, y, loop_w, line_h};
     right = l.loop.x - gap;
+    l.step = Rect{right - step_w, y, step_w, line_h}; // + STEP / ▶ FROM SEL (issue #147)
+    right = l.step.x - gap;
     if (held) {
         l.resume = Rect{right - resume_w, y, resume_w, line_h};
         right = l.resume.x - gap;
@@ -284,7 +286,8 @@ ChainLayout layout_chain(int width, BottomHeight height, bool held) noexcept
         return l;
     }
     l.line = layout_chain_line(width, chain::pad, held);
-    // At 400 the tiles keep 220's height: #147's edit strip goes under them.
+    // At 400 the tiles keep 220's height: the edit strip and the picker go
+    // under them (layout_chain_edit, layout_chain_picker).
     const int top = chain::pad + chain::line_h + chain::pad;
     l.strip = Rect{0, top, width, static_cast<int>(BottomHeight::normal) - top - chain::pad};
     return l;
@@ -471,6 +474,212 @@ bool ChainFollow::update(const engine::ChainPositionEvent& position) noexcept
 }
 
 // ---------------------------------------------------------------------------
+// Editing at 400 (issue #147)
+
+ChainEditLayout layout_chain_edit(int width) noexcept
+{
+    using namespace chain;
+    ChainEditLayout l;
+    const int y = edit_y;
+    l.hint = Rect{0, y, width, line_h};
+    // The fixed parts and 12 gaps; the scene 160..300; the info the rest.
+    constexpr int fixed = 2 * move_w + 6 * step_button_w + len_w + default_w + repeat_w + dup_w + delete_w + 12 * gap;
+    const int scene_w = std::clamp(width - fixed, scene_min_w, scene_max_w);
+    int x = 0;
+    const auto put = [&](Rect& r, int w) {
+        r = Rect{x, y, w, line_h};
+        x += w + gap;
+    };
+    put(l.move_left, move_w);
+    put(l.move_right, move_w);
+    put(l.scene, scene_w);
+    put(l.len_minus, step_button_w);
+    put(l.len, len_w);
+    put(l.len_plus, step_button_w);
+    put(l.len_default, default_w);
+    put(l.rep_minus, step_button_w);
+    put(l.rep, repeat_w);
+    put(l.rep_plus, step_button_w);
+    put(l.dup, dup_w);
+    put(l.del, delete_w);
+    if (width - x >= info_min_w) {
+        l.info = Rect{x, y, width - x, line_h};
+    }
+    return l;
+}
+
+ChainPickerLayout layout_chain_picker(int width, std::size_t scenes, std::size_t page)
+{
+    using namespace chain;
+    ChainPickerLayout l;
+    const int y1 = picker_y;
+    const int y2 = picker_y + line_h + picker_line_gap;
+    l.label = Rect{0, y1, pick_label_w, line_h};
+    const int left = pick_label_w + gap;
+    const int per_line = std::max(1, (width - left + gap) / (pick_tile_w + gap));
+    l.per_page = static_cast<std::size_t>(per_line) * 2;
+    l.pages = scenes == 0 ? 1 : (scenes + l.per_page - 1) / l.per_page;
+    l.page = std::min(page, l.pages - 1);
+    if (l.pages > 1) {
+        l.prev = Rect{0, y2, pick_page_w, line_h};
+        l.next = Rect{pick_label_w - pick_page_w, y2, pick_page_w, line_h};
+    }
+    l.first = l.page * l.per_page;
+    const std::size_t count = std::min(l.per_page, scenes - std::min(scenes, l.first));
+    l.tiles.reserve(count);
+    for (std::size_t i = 0; i < count; ++i) {
+        const int line = static_cast<int>(i) / per_line;
+        const int col = static_cast<int>(i) % per_line;
+        l.tiles.push_back(Rect{left + col * (pick_tile_w + gap), line == 0 ? y1 : y2, pick_tile_w, line_h});
+    }
+    return l;
+}
+
+void ChainSelection::tap(const ViewModel::ChainView& chain, std::size_t index) noexcept
+{
+    const auto now = this->index(chain);
+    if (now && *now == index) {
+        clear();
+    } else {
+        select(chain, index);
+    }
+}
+
+void ChainSelection::select(const ViewModel::ChainView& chain, std::optional<std::size_t> index) noexcept
+{
+    if (!index || *index >= chain.steps.size()) {
+        clear();
+        return;
+    }
+    id_ = chain.steps[*index].step.id;
+    index_ = *index;
+}
+
+void ChainSelection::follow(const ViewModel::ChainView& chain) noexcept
+{
+    if (id_ == engine::no_chain_step) {
+        return;
+    }
+    if (const auto i = index_of_id(chain, id_)) {
+        index_ = *i;
+        return;
+    }
+    if (chain.steps.empty()) {
+        clear();
+        return;
+    }
+    select(chain, std::min(index_, chain.steps.size() - 1));
+}
+
+std::optional<std::size_t> ChainSelection::index(const ViewModel::ChainView& chain) const noexcept
+{
+    if (id_ == engine::no_chain_step) {
+        return std::nullopt;
+    }
+    if (index_ < chain.steps.size() && chain.steps[index_].step.id == id_) {
+        return index_;
+    }
+    return index_of_id(chain, id_);
+}
+
+ChainPickerLabel chain_picker_label(ChainPickerMode mode, std::optional<std::size_t> selected)
+{
+    if (mode == ChainPickerMode::scene && selected) {
+        return {"SCENE OF", "STEP " + chain_step_number(*selected)};
+    }
+    return {"+ SCENE", selected ? "AFTER " + chain_step_number(*selected) : std::string("AT END")};
+}
+
+std::size_t chain_insert_at(const ViewModel::ChainView& chain, std::optional<std::size_t> selected) noexcept
+{
+    return selected && *selected < chain.steps.size() ? *selected + 1 : chain.steps.size();
+}
+
+std::uint32_t chain_length_after(const ViewModel::ChainStepRow& row, int delta) noexcept
+{
+    const long long now = row.step.scene_length() ? std::max<std::uint32_t>(1, row.bars) : row.step.length;
+    return static_cast<std::uint32_t>(
+        std::clamp<long long>(now + delta, 1, static_cast<long long>(engine::ChainStep::max_length)));
+}
+
+std::uint32_t chain_repeat_after(const ViewModel::ChainStepRow& row, int delta) noexcept
+{
+    return static_cast<std::uint32_t>(std::clamp<long long>(static_cast<long long>(row.step.repeat) + delta,
+                                                            engine::ChainStep::repeat_min,
+                                                            engine::ChainStep::repeat_max));
+}
+
+int chain_drag_steps(float travel_px, int px) noexcept
+{
+    if (px <= 0) {
+        return 0;
+    }
+    return static_cast<int>(travel_px / static_cast<float>(px)); // towards zero
+}
+
+ChainEditLook chain_edit_look(const ViewModel::ChainView& chain, const ViewModel::ScenesView& scenes,
+                              std::optional<std::size_t> selected)
+{
+    ChainEditLook l;
+    if (chain.empty()) {
+        l.hint = std::string("THE CHAIN IS EMPTY") + dot + "TAP A SCENE BELOW TO ADD IT";
+        return l;
+    }
+    if (!selected || *selected >= chain.steps.size()) {
+        l.hint = std::string("TAP A STEP TO EDIT IT") + dot + "A SCENE BELOW GOES AT THE END";
+        return l;
+    }
+    const auto i = *selected;
+    const auto& row = chain.steps[i];
+    l.shown = true;
+    l.scene = chain_step_number(i) + dot + chain_step_name(chain, scenes, i);
+    const std::uint32_t bars = row.step.scene_length() ? row.bars : row.step.length;
+    l.len = "LEN " + std::to_string(bars);
+    l.len_default = row.step.scene_length();
+    l.rep = std::string(times) + std::to_string(row.step.repeat);
+    std::uint32_t before = 0;
+    for (std::size_t k = 0; k < i; ++k) {
+        before += chain.steps[k].bars * std::max<std::uint32_t>(1, chain.steps[k].step.repeat);
+    }
+    const std::uint32_t span = row.bars * std::max<std::uint32_t>(1, row.step.repeat);
+    l.info = "STEP " + chain_step_number(i) + " / " + chain_step_number(chain.steps.size() - 1) + dot + "FROM BAR " +
+             padded(before + 1, 3) + dot + bars_text(span);
+    l.first = i == 0;
+    l.last = i + 1 >= chain.steps.size();
+    l.len_min = chain_length_after(row, 0) <= 1;
+    l.len_max = chain_length_after(row, 0) >= engine::ChainStep::max_length;
+    l.rep_min = row.step.repeat <= engine::ChainStep::repeat_min;
+    l.rep_max = row.step.repeat >= engine::ChainStep::repeat_max;
+    l.full = chain.steps.size() >= engine::chain_steps_max;
+    return l;
+}
+
+BottomHeight chain_height_after(ChainHeightCause cause, BottomHeight now) noexcept
+{
+    switch (cause) {
+    case ChainHeightCause::add_chain:
+    case ChainHeightCause::add_step:
+    case ChainHeightCause::long_press: return BottomHeight::grown;
+    case ChainHeightCause::play_chain: return BottomHeight::folded;
+    }
+    return now;
+}
+
+std::size_t chain_uses(const ViewModel::ChainView& chain, engine::SceneId scene) noexcept
+{
+    std::size_t n = 0;
+    for (const auto& r : chain.steps) {
+        n += r.step.scene == scene ? 1 : 0;
+    }
+    return n;
+}
+
+std::string in_chain_text(std::size_t uses)
+{
+    return uses == 0 ? std::string() : std::string("IN CHAIN ") + times + std::to_string(uses);
+}
+
+// ---------------------------------------------------------------------------
 // Debug
 
 std::optional<ChainDemo> parse_chain_demo(std::string_view name)
@@ -491,6 +700,8 @@ std::optional<ChainDemo> parse_chain_demo(std::string_view name)
         d.loop = true;
     } else if (name == "scrolled") {
         d.scroll = 1600;
+    } else if (name == "edit") { // issue #147: a step selected (with --bottom=400)
+        d.select = 5;
     } else {
         return std::nullopt;
     }

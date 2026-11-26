@@ -29,6 +29,7 @@
 
 #include <pun/engine/input_mapping.hpp>
 #include <pun/ui/scenes_view.hpp>
+#include <pun/ui/song_chain.hpp>
 #include <pun/ui/top_bar.hpp>
 #include <pun/ui/tracks_row.hpp>
 #include <pun/ui/view_model.hpp>
@@ -81,6 +82,11 @@ public:
     // its cells: one scroll for both).
     std::function<void(int cells)> scroll_tracks;
     std::function<void()> return_focus; // after typing a name
+    // Issue #147: + CHAIN appended the strip's scene as step `index` (the
+    // frame shows the chain at 400 with it selected).
+    std::function<void(std::size_t index)> on_added_to_chain;
+    // The undo focus shared with the SONG CHAIN (not owned; may be null).
+    void set_undo_focus(ui::ScenesUndoFocus* focus) noexcept { undo_focus_ = focus; }
 
     // The TRACKS row's list and scroll (not owned): the columns.
     void set_row(const ui::TrackList* list, const ui::RowScroll* scroll) noexcept;
@@ -176,6 +182,7 @@ private:
     void bring_into_view(std::size_t index);
     void add_scene(bool capture);
     void undo_last(bool redo);
+    void edited(engine::SceneId scene); // the last edited scene; the undo focus on the scenes
     void begin_typing();
     void typing_key(const juce::KeyPress& key);
     void end_typing(bool commit);
@@ -221,6 +228,7 @@ private:
     std::unique_ptr<KeyCapture> capture_key_;
     engine::ClipId clipboard_ = engine::no_clip;
     engine::SceneId last_edited_ = engine::no_scene;
+    ui::ScenesUndoFocus* undo_focus_ = nullptr;
 
     std::vector<Hit> hits_;
     juce::String learn_key_;

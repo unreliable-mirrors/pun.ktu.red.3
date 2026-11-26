@@ -522,10 +522,24 @@ public:
     bool chain_previous();
     bool chain_resume();
     bool set_chain_loop(bool loop);
-    // A step after the last one (the demo, tests; editing is #147).
+    // A step after the last one (+ CHAIN, the + SCENE picker, the demo).
     engine::ChainEditResult append_chain_step(engine::SceneId scene,
                                               std::uint32_t length = engine::ChainStep::default_length,
                                               std::uint32_t repeat = 1);
+    // Issue #147 (editing at 400): the engine's chain edits, each one chain
+    // undo step (continues_gesture folds a drag into the last one), the
+    // view's chain copied again at once.
+    engine::ChainEditResult insert_chain_step(std::size_t at, engine::SceneId scene);
+    engine::ChainEditResult move_chain_step(std::size_t index, std::size_t to);
+    engine::ChainEditResult set_chain_step_scene(std::size_t index, engine::SceneId scene);
+    engine::ChainEditResult set_chain_step_length(std::size_t index, std::uint32_t length,
+                                                  bool continues_gesture = false);
+    engine::ChainEditResult set_chain_step_repeat(std::size_t index, std::uint32_t repeat,
+                                                  bool continues_gesture = false);
+    engine::ChainEditResult duplicate_chain_step(std::size_t index);
+    engine::ChainEditResult delete_chain_step(std::size_t index);
+    engine::ChainEditResult undo_chain();
+    engine::ChainEditResult redo_chain();
 
     // Debug (--demo-tracks): runs after every update() on the state, to show
     // the row's states without a set to play.

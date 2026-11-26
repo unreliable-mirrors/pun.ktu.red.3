@@ -367,7 +367,7 @@ TEST_CASE("scenes: the strips fit 44 px targets on one row at 1280, 1920 and 256
         INFO(window << " " << w);
         const auto s = layout_scene_strip(w);
         const std::vector<Rect> parts{s.name, s.len_minus, s.len,  s.len_plus, s.auto_len, s.quantize, s.chain,
-                                      s.dup,  s.move_up,   s.move_down, s.undo, s.redo,  s.del,  s.done};
+                                      s.dup,  s.move_up,   s.move_down, s.undo, s.redo,  s.del,  s.done, s.in_chain};
         for (std::size_t i = 0; i < parts.size(); ++i) {
             INFO(i);
             CHECK(parts[i].w >= 44);

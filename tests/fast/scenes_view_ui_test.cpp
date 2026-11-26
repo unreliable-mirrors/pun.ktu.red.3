@@ -213,7 +213,23 @@ TEST_CASE("scenes ui: launches, stops, PUT, scrolling, the strips, keys and lear
     const auto q = model.scenes().find(drop)->contents.quantize;
     tap(*grid.strip_button("q"));
     CHECK(model.scenes().find(drop)->contents.quantize != q);
-    CHECK(grid.strip_button("chain")->unavailable()); // Phase 7
+    // + CHAIN (issue #147): the scene appended to the SONG CHAIN, the frame
+    // told; the delete then says IN CHAIN ×N beside it.
+    {
+        std::vector<std::size_t> added;
+        grid.on_added_to_chain = [&](std::size_t index) { added.push_back(index); };
+        CHECK_FALSE(grid.strip_button("in_chain")->isVisible());
+        REQUIRE_FALSE(grid.strip_button("chain")->unavailable());
+        tap(*grid.strip_button("chain"));
+        tap(*grid.strip_button("chain"));
+        CHECK(added == std::vector<std::size_t>{0, 1});
+        REQUIRE(model.chain().steps.size() == 2);
+        CHECK(model.chain().steps[1].step.scene == drop);
+        REQUIRE(grid.strip_button("in_chain")->isShowing());
+        CHECK(grid.strip_button("in_chain")->text() == juce::String::fromUTF8("IN CHAIN \xc3\x97" "2"));
+        CHECK(grid.strip_button("in_chain")->getX() > grid.strip_delete().getRight());
+        grid.on_added_to_chain = nullptr;
+    }
     tap(*grid.strip_button("undo"));
     CHECK(model.scenes().find(drop)->contents.quantize == q);
     CHECK(model.scenes().find(drop)->contents.bars == 2);

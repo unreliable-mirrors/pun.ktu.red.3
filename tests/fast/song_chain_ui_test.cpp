@@ -4,7 +4,8 @@
 // first), LOOP, a hand scene launch HOLDs it (RESUME shows, a tap rejoins),
 // the wheel and a drag scroll the strip and hold the following until the
 // next step, the map at 64 jumps too, ■ stops; nothing takes the keyboard
-// focus. The window is 220 px tall (0118).
+// focus. The window is 220 px tall (0118). Issue #147: editing at 400 (the
+// second case).
 
 #include "Chain.h"
 
@@ -186,6 +187,250 @@ TEST_CASE("song chain ui: play, the bar cells, jumps, LOOP, HELD / RESUME, scrol
     tap(chain.part(ChainPart::Kind::play));
     REQUIRE(run_until([&] { return !model.state().chain.is_playing(); }, 40));
     CHECK(chain.part(ChainPart::Kind::play).look() == "00");
+
+    for (auto* c : chain.getChildren()) {
+        CHECK_FALSE(c->getWantsKeyboardFocus());
+        CHECK_FALSE(c->hasKeyboardFocus(true));
+    }
+    window.removeFromDesktop();
+}
+
+// Issue #147: editing at 400 through the peer. The window is 220 px tall
+// (0118: a covered point gets no mouse events), so the 400 px chain is
+// moved up by 180 px to reach its edit strip and picker (the tiles' lower
+// part stays in view), and back down for the line.
+TEST_CASE("song chain ui at 400: select, the edit strip, the picker, FROM SEL, the heights and undo; no focus",
+          "[ui][chain][desktop]")
+{
+    juce::ScopedJuceInitialiser_GUI juce_init;
+    pun::engine::Engine engine;
+    engine.prepare(48000.0, 512);
+    pun::ui::ViewModel model(engine, [&](const Command& c) { return engine.push_command(c); });
+    std::vector<float> buffer(512);
+    double now = 0.0;
+
+    std::vector<pun::engine::SceneId> scenes;
+    for (const auto& [name, bars] : std::vector<std::pair<std::string, std::uint32_t>>{{"INTRO", 2}, {"VERSE", 4}, {"FILL", 1}}) {
+        SceneContents s;
+        s.name = name;
+        s.bars = bars;
+        scenes.push_back(model.create_scene(s));
+    }
+    for (int i = 0; i < 6; ++i) {
+        REQUIRE(model.append_chain_step(scenes[static_cast<std::size_t>(i % 3)]));
+    }
+
+    juce::Component window;
+    ChainComponent chain(model);
+    std::vector<pun::ui::BottomHeight> asked;
+    chain.on_set_height = [&](pun::ui::BottomHeight h) {
+        asked.push_back(h);
+        chain.set_height(h);
+    };
+    std::vector<juce::String> messages;
+    chain.post_message = [&](const juce::String& text, pun::ui::MessageKind) { messages.push_back(text); };
+    pun::ui::ScenesUndoFocus focus;
+    chain.set_undo_focus(&focus);
+    chain.set_height(pun::ui::BottomHeight::normal);
+    const auto area = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay()->userBounds.toNearestInt();
+    window.setBounds(area.getX(), area.getY(), 960, 220);
+    chain.setBounds(0, 0, 960, 400);
+    window.addAndMakeVisible(chain);
+    window.addToDesktop(0);
+    window.setVisible(true);
+    auto* peer = window.getPeer();
+    REQUIRE(peer != nullptr);
+
+    const auto frame = [&] {
+        float* out = buffer.data();
+        engine.render(&out, 1, 512);
+        now += 512 / 48.0;
+        chain.tick(model.update(now), now);
+    };
+    const auto run_until = [&](auto&& done, int blocks) {
+        for (int k = 0; k < blocks && !done(); ++k) {
+            frame();
+        }
+        return done();
+    };
+    const auto playing = [&] { return pun::ui::chain_playing_index(model.chain(), model.state().chain); };
+    frame();
+
+    juce::int64 time = juce::Time::currentTimeMillis();
+    const auto mouse = [&](juce::Point<int> at, juce::ModifierKeys mods) {
+        time += 20;
+        peer->handleMouseEvent(juce::MouseInputSource::InputSourceType::mouse, at.toFloat(), mods,
+                               juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation, time);
+    };
+    const auto left = juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier);
+    const auto click_at = [&](juce::Component& c, juce::Point<int> at, juce::ModifierKeys button) {
+        INFO("a click on " << c.getBounds().toString());
+        REQUIRE(c.isShowing());
+        CHECK_FALSE(c.getWantsKeyboardFocus());
+        const auto p = window.getLocalPoint(&c, at);
+        REQUIRE(window.getLocalBounds().contains(p));
+        time += 1000; // never a double-click
+        mouse(p, juce::ModifierKeys());
+        mouse(p, button);
+        mouse(p, juce::ModifierKeys());
+        frame();
+    };
+    const auto tap = [&](juce::Component& c) { click_at(c, c.getLocalBounds().getCentre(), left); };
+    auto& strip = chain.strip();
+    const auto tile_point = [&](std::size_t i) {
+        // Low in the tile: in view when the chain is moved up.
+        const auto r = strip.tile_bounds(i);
+        return juce::Point<int>(r.getCentreX(), r.getBottom() - 6);
+    };
+    const auto up = [&] { chain.setTopLeftPosition(0, -180); };
+    const auto down = [&] { chain.setTopLeftPosition(0, 0); };
+
+    // 220: + STEP grows it to 400; nothing is selected yet, the hint shows.
+    auto& step_part = chain.part(ChainPart::Kind::step);
+    REQUIRE(step_part.isShowing());
+    tap(step_part);
+    REQUIRE(asked.size() == 1);
+    CHECK(asked.back() == pun::ui::BottomHeight::grown);
+    CHECK_FALSE(chain.selected());
+    up();
+    frame();
+    REQUIRE(chain.part(ChainPart::Kind::hint).isShowing());
+    CHECK_FALSE(chain.len_value().isVisible());
+    CHECK(chain.part(ChainPart::Kind::pick_label).isShowing());
+    REQUIRE(chain.picker_layout().tiles.size() == 3);
+
+    // At 400 a tap selects (no jump), outlined; again deselects.
+    click_at(strip, tile_point(1), left);
+    CHECK(chain.selected() == 1u);
+    CHECK(strip.looks()[1].selected);
+    CHECK(focus.target() == pun::ui::UndoSide::chain);
+    CHECK_FALSE(model.state().chain.is_playing());
+    click_at(strip, tile_point(1), left);
+    CHECK_FALSE(chain.selected());
+    CHECK_FALSE(strip.looks()[1].selected);
+
+    // Back to 220: a long press (here a right-click) selects and grows it.
+    chain.set_height(pun::ui::BottomHeight::normal);
+    down();
+    frame();
+    click_at(strip, strip.tile_bounds(2).getCentre(), juce::ModifierKeys(juce::ModifierKeys::rightButtonModifier));
+    CHECK(asked.back() == pun::ui::BottomHeight::grown);
+    CHECK(chain.selected() == 2u);
+    up();
+    frame();
+    REQUIRE(chain.len_value().isShowing());
+    CHECK_FALSE(chain.part(ChainPart::Kind::hint).isVisible());
+    CHECK(chain.edit_button("scene")->text() == juce::String::fromUTF8("03 \xc2\xb7 FILL"));
+    CHECK(chain.len_value().text() == "LEN 1");
+    CHECK(chain.edit_button("default")->getBounds().getWidth() >= 44);
+
+    // REPEAT +, LEN +, DEFAULT.
+    tap(*chain.edit_button("rep+"));
+    CHECK(model.chain().steps[2].step.repeat == 2);
+    CHECK(chain.rep_value().text() == juce::String::fromUTF8("\xc3\x97" "2"));
+    tap(*chain.edit_button("len+"));
+    CHECK(model.chain().steps[2].step.length == 2);
+    CHECK(chain.len_value().text() == "LEN 2");
+    CHECK(strip.looks()[2].diamond);
+    tap(*chain.edit_button("default"));
+    CHECK(model.chain().steps[2].step.scene_length());
+    CHECK(chain.edit_button("rep-")->isShowing());
+
+    // A drag on LEN: three bars more, one undo step.
+    {
+        const auto before = engine.chain_history().undo_count();
+        auto& v = chain.len_value();
+        const auto from = window.getLocalPoint(&v, v.getLocalBounds().getCentre());
+        time += 1000;
+        mouse(from, juce::ModifierKeys());
+        mouse(from, left);
+        for (int k = 1; k <= 8; ++k) {
+            mouse(from + juce::Point<int>(80 * k / 8, 0), left);
+        }
+        mouse(from + juce::Point<int>(80, 0), juce::ModifierKeys());
+        frame();
+        CHECK(model.chain().steps[2].step.length == 4); // 1 + 80 / 24
+        CHECK(engine.chain_history().undo_count() == before + 1);
+        // Ctrl+Z (the frame's key, here the call) undoes the whole drag.
+        CHECK(chain.undo(false));
+        CHECK(model.chain().steps[2].step.scene_length());
+        CHECK(chain.undo(true));
+        CHECK(model.chain().steps[2].step.length == 4);
+    }
+
+    // MOVE ▶: the selection goes with the step.
+    const auto id = model.chain().steps[2].step.id;
+    tap(*chain.edit_button("move>"));
+    CHECK(model.chain().steps[3].step.id == id);
+    CHECK(chain.selected() == 3u);
+    // DUP: the copy is selected.
+    tap(*chain.edit_button("dup"));
+    REQUIRE(model.chain().steps.size() == 7);
+    CHECK(chain.selected() == 4u);
+    CHECK(model.chain().steps[4].step.id != id);
+
+    // The scene: the picker turns to this step's scene; a tap sets it.
+    tap(*chain.edit_button("scene"));
+    CHECK(chain.picker_mode() == pun::ui::ChainPickerMode::scene);
+    CHECK(chain.part(ChainPart::Kind::pick_label).look().startsWith("SCENE OF|STEP 05"));
+    CHECK(chain.picker_tile(2)->text() == "03 FILL");
+    tap(*chain.picker_tile(0));
+    CHECK(model.chain().steps[4].step.scene == scenes[0]);
+    CHECK(chain.picker_mode() == pun::ui::ChainPickerMode::add);
+
+    // + SCENE with a selection: inserted after it, and selected.
+    tap(*chain.picker_tile(1));
+    REQUIRE(model.chain().steps.size() == 8);
+    CHECK(model.chain().steps[5].step.scene == scenes[1]);
+    CHECK(chain.selected() == 5u);
+
+    // The two-step delete: the bin, then the check.
+    click_at(chain.step_delete(), {22, 22}, left);
+    CHECK(chain.step_delete().state() == pun::ui::TwoStepDelete::State::armed);
+    click_at(chain.step_delete(), {66, 22}, left);
+    REQUIRE(model.chain().steps.size() == 7);
+    CHECK(chain.selected() == 5u); // the step now at its place
+    CHECK(messages.back().startsWith("DELETED STEP 06"));
+
+    // Without a selection, + SCENE appends.
+    click_at(strip, tile_point(5), left); // deselects
+    REQUIRE_FALSE(chain.selected());
+    CHECK(chain.part(ChainPart::Kind::pick_label).look().startsWith("+ SCENE|AT END"));
+    tap(*chain.picker_tile(2));
+    REQUIRE(model.chain().steps.size() == 8);
+    CHECK(model.chain().steps[7].step.scene == scenes[2]);
+    CHECK(chain.selected() == 7u);
+
+    // ▶ FROM SEL (the line, at 400) plays from the selected step; a tap on
+    // a tile while it plays selects, it doesn't jump.
+    down();
+    frame();
+    click_at(strip, strip.tile_bounds(1).getCentre(), left);
+    REQUIRE(chain.selected() == 1u);
+    tap(step_part);
+    REQUIRE(run_until([&] { return playing().has_value(); }, 400));
+    CHECK(*playing() == 1u);
+    click_at(strip, strip.tile_bounds(3).getCentre(), left);
+    CHECK(chain.selected() == 3u);
+    frame();
+    CHECK_FALSE(pun::ui::chain_cued_index(model.chain(), model.state().chain));
+
+    // ■ stops; ▶ CHAIN plays from step 1 and folds the chain to 64.
+    tap(chain.part(ChainPart::Kind::play));
+    REQUIRE(run_until([&] { return !model.state().chain.is_playing(); }, 40));
+    asked.clear();
+    tap(chain.part(ChainPart::Kind::play));
+    REQUIRE(asked.size() == 1);
+    CHECK(asked.back() == pun::ui::BottomHeight::folded);
+    CHECK_FALSE(strip.isVisible());
+    CHECK_FALSE(chain.len_value().isVisible());
+    CHECK_FALSE(chain.part(ChainPart::Kind::pick_label).isVisible());
+    REQUIRE(run_until([&] { return playing() == std::optional<std::size_t>(0); }, 400));
+    // At 64, + STEP grows it again; the selection is kept.
+    REQUIRE(step_part.isShowing());
+    tap(step_part);
+    CHECK(asked.back() == pun::ui::BottomHeight::grown);
+    CHECK(chain.selected() == 3u);
 
     for (auto* c : chain.getChildren()) {
         CHECK_FALSE(c->getWantsKeyboardFocus());

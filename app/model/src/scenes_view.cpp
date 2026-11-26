@@ -403,7 +403,8 @@ SceneStripLayout layout_scene_strip(int width) noexcept
     lay({{&l.name, name_w}, {&l.len_minus, 44}, {&l.len, 72}, {&l.len_plus, 44}, {&l.auto_len, 64},
          {&l.quantize, 72}, {&l.reads, reads_w}},
         0, 0, h);
-    lay({{&l.chain, 96}, {&l.dup, 64}, {&l.move_up, 64}, {&l.move_down, 64}, {&l.undo, 64}, {&l.redo, 64}, {&l.del, 88}},
+    lay({{&l.chain, 96}, {&l.dup, 64}, {&l.move_up, 64}, {&l.move_down, 64}, {&l.undo, 64}, {&l.redo, 64}, {&l.del, 88},
+         {&l.in_chain, 136}},
         0, y2, h);
     l.done = {std::max(0, width - 76), y2, 76, h};
     return l;

@@ -3,6 +3,8 @@
 #include "TextCache.h"
 #include "Theme.h"
 
+#include <pun/ui/scenes_view.hpp>
+
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -99,6 +101,19 @@ void ChainPart::pointer_up(const juce::MouseEvent& e, ui::PressGesture::Release 
 ChainStrip::ChainStrip(ChainComponent& owner) : owner_(owner)
 {
     setOpaque(true);
+    // A long press (or right-click) on a tile selects it and grows the chain
+    // to 400 (issue #147). Where: the press, or for a right-click the last
+    // hover.
+    on_edit = [this] {
+        if (const auto i = ui::chain_tile_at(tiles_, down_x_ + offset_)) {
+            owner_.step_long_pressed(*i);
+        }
+    };
+}
+
+void ChainStrip::mouseMove(const juce::MouseEvent& e)
+{
+    down_x_ = e.x;
 }
 
 juce::Rectangle<int> ChainStrip::tile_bounds(std::size_t index) const
@@ -189,6 +204,10 @@ void ChainStrip::paint_tile(juce::Graphics& g, std::size_t index) const
     } else {
         theme::draw_frame(g, r, theme::dim(green));
     }
+    if (l.selected) { // 400 (issue #147): the selected step, outlined in lavender
+        g.setColour(theme::lavender);
+        g.drawRect(r, 3);
+    }
     auto a = r.reduced(6, 4);
     if (a.getWidth() < 8) {
         return;
@@ -241,9 +260,10 @@ void ChainStrip::paint_tile(juce::Graphics& g, std::size_t index) const
     }
 }
 
-void ChainStrip::pointer_down(const juce::MouseEvent&)
+void ChainStrip::pointer_down(const juce::MouseEvent& e)
 {
     drag_from_ = offset_;
+    down_x_ = e.x;
 }
 
 void ChainStrip::pointer_drag(const juce::MouseEvent& e)
@@ -278,7 +298,72 @@ void ChainStrip::mouseWheelMove(const juce::MouseEvent&, const juce::MouseWheelD
 }
 
 // ---------------------------------------------------------------------------
+// ChainValue
+
+ChainValue::ChainValue(int px_per_step) : px_(px_per_step) {}
+
+void ChainValue::set_text(const juce::String& text)
+{
+    if (text != text_) {
+        text_ = text;
+        repaint();
+    }
+}
+
+void ChainValue::pointer_down(const juce::MouseEvent&)
+{
+    steps_ = 0;
+    changed_ = false;
+}
+
+void ChainValue::pointer_drag(const juce::MouseEvent& e)
+{
+    if (!dragging_) {
+        dragging_ = true;
+        repaint();
+    }
+    const auto travel = static_cast<float>(e.getDistanceFromDragStartX() - e.getDistanceFromDragStartY());
+    const int steps = ui::chain_drag_steps(travel, px_);
+    if (steps != steps_) {
+        steps_ = steps;
+        if (on_drag) {
+            on_drag(steps, !changed_);
+        }
+        changed_ = true;
+    }
+}
+
+void ChainValue::pointer_up(const juce::MouseEvent&, ui::PressGesture::Release)
+{
+    if (dragging_) {
+        dragging_ = false;
+        repaint();
+    }
+}
+
+void ChainValue::paint(juce::Graphics& g)
+{
+    g.fillAll(theme::background);
+    const auto r = getLocalBounds();
+    draw_border(g, r, dragging_);
+    g.setFont(theme::font(16.0f));
+    text_cache::draw_fitted(g, text_, r.reduced(6, 2), juce::Justification::centred, 1, 0.7f, ink());
+}
+
+// ---------------------------------------------------------------------------
 // ChainComponent
+
+namespace {
+
+const std::array<const char*, 11> edit_names{"move<", "move>", "scene", "len-", "len+", "default",
+                                             "rep-",  "rep+",  "dup",   "prev", "next"};
+
+juce::String utf8(const char* s)
+{
+    return juce::String::fromUTF8(s);
+}
+
+} // namespace
 
 ChainComponent::ChainComponent(ui::ViewModel& model) : model_(model)
 {
@@ -293,9 +378,64 @@ ChainComponent::ChainComponent(ui::ViewModel& model) : model_(model)
     strip_ = std::make_unique<ChainStrip>(*this);
     strip_->set_colour(theme::green);
     addChildComponent(*strip_);
+
+    // The edit strip and the picker (issue #147): made once and kept, so a
+    // button is never destroyed inside its own callback.
+    for (const char* name : edit_names) {
+        auto b = std::make_unique<TapButton>(name);
+        const std::string n = name;
+        b->on_tap = [this, n] { edit_action(n); };
+        addChildComponent(*b);
+        buttons_.emplace_back(n, std::move(b));
+    }
+    edit_button("move<")->set_text(utf8("\xe2\x97\x80 MOVE"));
+    edit_button("move>")->set_text(utf8("MOVE \xe2\x96\xb6"));
+    edit_button("len-")->set_text("-");
+    edit_button("len+")->set_text("+");
+    edit_button("default")->set_text("DEFAULT");
+    edit_button("rep-")->set_text("-");
+    edit_button("rep+")->set_text("+");
+    edit_button("dup")->set_text("DUP");
+    edit_button("prev")->set_text(utf8("\xe2\x97\x80"));
+    edit_button("next")->set_text(utf8("\xe2\x96\xb6"));
+    len_ = std::make_unique<ChainValue>(ui::chain::drag_bar_px);
+    len_->on_drag = [this](int steps, bool first) { value_dragged(true, steps, first); };
+    rep_ = std::make_unique<ChainValue>(ui::chain::drag_repeat_px);
+    rep_->on_drag = [this](int steps, bool first) { value_dragged(false, steps, first); };
+    addChildComponent(*len_);
+    addChildComponent(*rep_);
+    delete_.set_colour(theme::green);
+    delete_.on_delete = [this] {
+        const auto sel = selected();
+        if (!sel) {
+            return;
+        }
+        const auto number = ui::chain_step_number(*sel);
+        if (model_.delete_chain_step(*sel)) {
+            touched_chain();
+            message("DELETED STEP " + str(number) + utf8(" \xc2\xb7 CTRL+Z UNDOES"));
+        }
+        refresh(true);
+    };
+    addChildComponent(delete_);
 }
 
 ChainComponent::~ChainComponent() = default;
+
+TapButton* ChainComponent::edit_button(const std::string& name) noexcept
+{
+    for (auto& [n, b] : buttons_) {
+        if (n == name) {
+            return b.get();
+        }
+    }
+    return nullptr;
+}
+
+TapButton* ChainComponent::picker_tile(std::size_t i) noexcept
+{
+    return i < picker_.tiles.size() && i < picks_.size() ? picks_[i].get() : nullptr;
+}
 
 void ChainComponent::set_height(ui::BottomHeight height)
 {
@@ -328,8 +468,48 @@ void ChainComponent::apply_layout()
     place(part(Kind::loop), L.loop);
     place(part(Kind::resume), L.resume);
     place(part(Kind::height), L.height);
+    place(part(Kind::step), L.step);
     place(*strip_, layout_.strip);
+    layout_edit();
     refresh(true);
+}
+
+void ChainComponent::layout_edit()
+{
+    const bool on = editing();
+    picker_scenes_ = model_.scenes().scenes.size();
+    edit_ = on ? ui::layout_chain_edit(getWidth()) : ui::ChainEditLayout{};
+    picker_ = on ? ui::layout_chain_picker(getWidth(), picker_scenes_, picker_page_) : ui::ChainPickerLayout{};
+    picker_page_ = picker_.page;
+    const auto at = [](const ui::Rect& r) { return juce::Rectangle<int>(r.x, r.y, r.w, r.h); };
+    edit_button("move<")->setBounds(at(edit_.move_left));
+    edit_button("move>")->setBounds(at(edit_.move_right));
+    edit_button("scene")->setBounds(at(edit_.scene));
+    edit_button("len-")->setBounds(at(edit_.len_minus));
+    edit_button("len+")->setBounds(at(edit_.len_plus));
+    edit_button("default")->setBounds(at(edit_.len_default));
+    edit_button("rep-")->setBounds(at(edit_.rep_minus));
+    edit_button("rep+")->setBounds(at(edit_.rep_plus));
+    edit_button("dup")->setBounds(at(edit_.dup));
+    edit_button("prev")->setBounds(at(picker_.prev));
+    edit_button("next")->setBounds(at(picker_.next));
+    len_->setBounds(at(edit_.len));
+    rep_->setBounds(at(edit_.rep));
+    delete_.setBounds(at(edit_.del));
+    part(Kind::hint).setBounds(at(edit_.hint));
+    part(Kind::info).setBounds(at(edit_.info));
+    part(Kind::pick_label).setBounds(at(picker_.label));
+    while (picks_.size() < picker_.tiles.size()) {
+        auto b = std::make_unique<TapButton>("");
+        const auto i = picks_.size();
+        b->set_colour(theme::green);
+        b->on_tap = [this, i] { picked(i); };
+        addChildComponent(*b);
+        picks_.push_back(std::move(b));
+    }
+    for (std::size_t i = 0; i < picks_.size(); ++i) {
+        picks_[i]->setBounds(i < picker_.tiles.size() ? at(picker_.tiles[i]) : juce::Rectangle<int>());
+    }
 }
 
 void ChainComponent::show_demo(const ui::ChainDemo& demo)
@@ -337,6 +517,38 @@ void ChainComponent::show_demo(const ui::ChainDemo& demo)
     if (demo.scroll >= 0) {
         hand_scroll(demo.scroll);
     }
+    if (demo.select >= 0) {
+        selection_.select(chain(), static_cast<std::size_t>(demo.select));
+        refresh(true);
+    }
+}
+
+void ChainComponent::select_step(std::optional<std::size_t> index)
+{
+    selection_.select(chain(), index);
+    if (const auto i = selection_.index(chain())) {
+        reveal(*i);
+    }
+    refresh(true);
+}
+
+void ChainComponent::set_opened()
+{
+    selection_.clear();
+    picker_mode_ = ui::ChainPickerMode::add;
+    picker_page_ = 0;
+    delete_.reset();
+    layout_edit();
+    refresh(true);
+}
+
+bool ChainComponent::undo(bool redo)
+{
+    const auto r = redo ? model_.redo_chain() : model_.undo_chain();
+    message(r ? utf8(redo ? "REDO \xc2\xb7 SONG CHAIN" : "UNDO \xc2\xb7 SONG CHAIN")
+              : juce::String(redo ? "NOTHING TO REDO IN THE CHAIN" : "NOTHING TO UNDO IN THE CHAIN"));
+    refresh(true);
+    return static_cast<bool>(r);
 }
 
 void ChainComponent::tick(std::uint32_t, double)
@@ -361,11 +573,15 @@ void ChainComponent::refresh(bool force)
     last_tempo_ = tr.tempo_bpm;
     last_bpb_ = tr.beats_per_bar;
     scenes_generation_ = model_.scenes().generation;
+    selection_.follow(c); // the selected step by its id (issue #147)
 
     head_ = ui::chain_head_look(c, p);
     if (head_.held != laid_held_) {
         apply_layout(); // RESUME comes or goes: the line is laid out again
         return;
+    }
+    if (editing() && model_.scenes().scenes.size() != picker_scenes_) {
+        layout_edit(); // the picker's scenes
     }
     const auto& scenes = model_.scenes();
     spans_ = ui::chain_spans(c, p);
@@ -375,6 +591,7 @@ void ChainComponent::refresh(bool force)
     time_ = ui::chain_time_text(elapsed, total, tr.tempo_bpm, tr.beats_per_bar);
     const auto playing = ui::chain_playing_index(c, p);
     const auto cued = ui::chain_cued_index(c, p);
+    const auto sel = selection_.index(c);
 
     // The line.
     {
@@ -404,9 +621,18 @@ void ChainComponent::refresh(bool force)
     part(Kind::loop).set_look(juce::String(head_.loop ? 1 : 0));
     part(Kind::resume).set_look(juce::String(head_.held ? 1 : 0));
     part(Kind::height).set_look(juce::String(static_cast<int>(height_)));
+    {
+        // + STEP (64, 220), ▶ FROM SEL (400; unavailable without a selection).
+        juce::String k;
+        k << (editing() ? 1 : 0) << (sel ? 1 : 0);
+        auto& s = part(Kind::step);
+        s.set_look(k);
+        s.set_unavailable(editing() && !sel ? "NO STEP" : "");
+    }
 
     // The tiles (220, 400).
     if (layout_.strip.empty()) {
+        refresh_edit();
         return;
     }
     tiles_ = ui::layout_chain_tiles(spans_);
@@ -421,13 +647,118 @@ void ChainComponent::refresh(bool force)
         }
         offset_ = ui::follow_chain_scroll(offset_, tile, focus, content, viewport);
     }
+    if (reveal_ && *reveal_ < tiles_.size()) {
+        // A step just selected (+ CHAIN, the picker, DUP, the map at 400): in
+        // view, and the following holds until the next step.
+        offset_ = ui::follow_chain_scroll(offset_, tiles_[*reveal_], std::nullopt, content, viewport);
+        follow_.hand_scrolled();
+    }
+    reveal_.reset();
     offset_ = ui::clamp_chain_scroll(offset_, content, viewport);
     std::vector<ui::ChainTileLook> looks;
     looks.reserve(c.steps.size());
     for (std::size_t i = 0; i < c.steps.size(); ++i) {
         looks.push_back(ui::chain_tile_look(c, scenes, p, i));
+        looks.back().selected = editing() && sel && *sel == i;
     }
     strip_->set(tiles_, std::move(looks), offset_, c.empty());
+    refresh_edit();
+}
+
+void ChainComponent::refresh_edit()
+{
+    const bool on = editing();
+    const auto sel = on ? selection_.index(chain()) : std::nullopt;
+    if (!sel && picker_mode_ == ui::ChainPickerMode::scene) {
+        picker_mode_ = ui::ChainPickerMode::add;
+    }
+    if (on) {
+        edit_look_ = ui::chain_edit_look(chain(), model_.scenes(), sel);
+    }
+    const bool shown = on && edit_look_.shown;
+    for (auto& [name, b] : buttons_) {
+        const bool page = name == "prev" || name == "next";
+        b->setVisible(on && (page ? !b->getBounds().isEmpty() : shown));
+    }
+    len_->setVisible(shown);
+    rep_->setVisible(shown);
+    delete_.setVisible(shown);
+    part(Kind::hint).setVisible(on && !shown);
+    part(Kind::info).setVisible(shown && !edit_.info.empty());
+    part(Kind::pick_label).setVisible(on);
+    const auto& scenes = model_.scenes();
+    for (std::size_t i = 0; i < picks_.size(); ++i) {
+        picks_[i]->setVisible(on && i < picker_.tiles.size());
+    }
+    if (!on) {
+        delete_.reset();
+        return;
+    }
+    part(Kind::hint).set_look(str(edit_look_.hint));
+    part(Kind::info).set_look(str(edit_look_.info));
+    {
+        const auto label = ui::chain_picker_label(picker_mode_, sel);
+        part(Kind::pick_label).set_look(str(label.top) + "|" + str(label.bottom) + "|" +
+                                        juce::String(static_cast<int>(picker_mode_)));
+    }
+    if (shown) {
+        const auto& l = edit_look_;
+        edit_button("scene")->set_text(str(l.scene));
+        edit_button("scene")->set_selected(picker_mode_ == ui::ChainPickerMode::scene);
+        len_->set_text(str(l.len));
+        rep_->set_text(str(l.rep));
+        edit_button("default")->set_selected(l.len_default);
+        edit_button("move<")->set_unavailable(l.first ? "FIRST" : "");
+        edit_button("move>")->set_unavailable(l.last ? "LAST" : "");
+        edit_button("len-")->set_unavailable(l.len_min ? "MIN" : "");
+        edit_button("len+")->set_unavailable(l.len_max ? "MAX" : "");
+        edit_button("rep-")->set_unavailable(l.rep_min ? "MIN" : "");
+        edit_button("rep+")->set_unavailable(l.rep_max ? "MAX" : "");
+        edit_button("dup")->set_unavailable(l.full ? "FULL" : "");
+    }
+    edit_button("prev")->set_unavailable(picker_.page == 0 ? "FIRST" : "");
+    edit_button("next")->set_unavailable(picker_.page + 1 >= picker_.pages ? "LAST" : "");
+    const engine::SceneId current = sel && *sel < chain().steps.size() ? chain().steps[*sel].step.scene : engine::no_scene;
+    for (std::size_t i = 0; i < picker_.tiles.size() && i < picks_.size(); ++i) {
+        const auto at = picker_.first + i;
+        if (at >= scenes.scenes.size()) {
+            continue;
+        }
+        const auto& s = scenes.scenes[at];
+        picks_[i]->set_text(str(ui::scene_number(at) + " " + (s.contents.name.empty() ? std::string("SCENE") : s.contents.name)));
+        picks_[i]->set_selected(picker_mode_ == ui::ChainPickerMode::scene && s.id == current);
+    }
+    // A new selection: the delete disarms.
+    if (selection_.id() != edit_selected_) {
+        edit_selected_ = selection_.id();
+        delete_.reset();
+    }
+}
+
+void ChainComponent::message(const juce::String& text, ui::MessageKind kind)
+{
+    if (post_message) {
+        post_message(text, kind);
+    }
+}
+
+void ChainComponent::touched_chain() noexcept
+{
+    if (undo_focus_ != nullptr) {
+        undo_focus_->touched(ui::UndoSide::chain);
+    }
+}
+
+void ChainComponent::ask_height(ui::ChainHeightCause cause)
+{
+    if (on_set_height) {
+        on_set_height(ui::chain_height_after(cause, height_));
+    }
+}
+
+void ChainComponent::reveal(std::size_t index)
+{
+    reveal_ = index;
 }
 
 void ChainComponent::hand_scroll(int offset)
@@ -439,6 +770,14 @@ void ChainComponent::hand_scroll(int offset)
 
 void ChainComponent::step_tapped(std::size_t index)
 {
+    // At 400 a tap selects the step (or deselects the selected one, issue
+    // #147).
+    if (editing()) {
+        selection_.tap(chain(), index);
+        touched_chain();
+        refresh(true);
+        return;
+    }
     // While the chain plays: on the next bar line. Stopped: the chain plays
     // from that step (0074: "it plays from that step at the next bar").
     if (position().is_playing()) {
@@ -446,6 +785,120 @@ void ChainComponent::step_tapped(std::size_t index)
     } else {
         (void)model_.play_chain(index);
     }
+}
+
+void ChainComponent::step_long_pressed(std::size_t index)
+{
+    // A long press: the step selected, the chain grown to 400 (0074).
+    selection_.select(chain(), index);
+    touched_chain();
+    if (!editing()) {
+        ask_height(ui::ChainHeightCause::long_press);
+    }
+    refresh(true);
+}
+
+void ChainComponent::edit_action(const std::string& name)
+{
+    if (name == "prev" || name == "next") {
+        if (name == "prev" && picker_page_ > 0) {
+            --picker_page_;
+        } else if (name == "next" && picker_page_ + 1 < picker_.pages) {
+            ++picker_page_;
+        }
+        layout_edit();
+        refresh(true);
+        return;
+    }
+    const auto sel = selected();
+    if (!sel || *sel >= chain().steps.size()) {
+        return;
+    }
+    const auto i = *sel;
+    const auto row = chain().steps[i];
+    engine::ChainEditResult r{engine::ChainEditStatus::unchanged, i, 0};
+    if (name == "move<" && i > 0) {
+        r = model_.move_chain_step(i, i - 1);
+    } else if (name == "move>") {
+        r = model_.move_chain_step(i, i + 1);
+    } else if (name == "scene") {
+        picker_mode_ = picker_mode_ == ui::ChainPickerMode::scene ? ui::ChainPickerMode::add : ui::ChainPickerMode::scene;
+    } else if (name == "len-" || name == "len+") {
+        r = model_.set_chain_step_length(i, ui::chain_length_after(row, name == "len-" ? -1 : 1));
+    } else if (name == "default") {
+        r = model_.set_chain_step_length(i, engine::ChainStep::default_length);
+    } else if (name == "rep-" || name == "rep+") {
+        r = model_.set_chain_step_repeat(i, ui::chain_repeat_after(row, name == "rep-" ? -1 : 1));
+    } else if (name == "dup") {
+        r = model_.duplicate_chain_step(i);
+        if (r) {
+            selection_.select(chain(), r.index);
+            reveal(r.index);
+        }
+    }
+    if (r.status == engine::ChainEditStatus::full) {
+        message(utf8("THE CHAIN IS FULL \xc2\xb7 256 STEPS"), ui::MessageKind::failure);
+    }
+    if (r) {
+        touched_chain();
+        if (name == "move<" || name == "move>") {
+            reveal(r.index);
+        }
+    }
+    refresh(true);
+}
+
+void ChainComponent::value_dragged(bool length, int steps, bool first)
+{
+    const auto sel = selected();
+    if (!sel || *sel >= chain().steps.size()) {
+        return;
+    }
+    const auto& row = chain().steps[*sel];
+    if (first) {
+        drag_base_ = length ? ui::chain_length_after(row, 0) : row.step.repeat;
+        drag_done_ = false;
+    }
+    const long long lo = length ? 1 : engine::ChainStep::repeat_min;
+    const long long hi = length ? engine::ChainStep::max_length : engine::ChainStep::repeat_max;
+    const auto value = static_cast<std::uint32_t>(std::clamp<long long>(static_cast<long long>(drag_base_) + steps, lo, hi));
+    // The drag's first change is an undo step, the rest fold into it.
+    const auto r = length ? model_.set_chain_step_length(*sel, value, drag_done_)
+                          : model_.set_chain_step_repeat(*sel, value, drag_done_);
+    if (r) {
+        drag_done_ = true;
+        touched_chain();
+    }
+    refresh(true);
+}
+
+void ChainComponent::picked(std::size_t tile)
+{
+    const auto& scenes = model_.scenes();
+    const auto at = picker_.first + tile;
+    if (at >= scenes.scenes.size()) {
+        return;
+    }
+    const auto id = scenes.scenes[at].id;
+    const auto sel = selected();
+    engine::ChainEditResult r;
+    if (picker_mode_ == ui::ChainPickerMode::scene && sel) {
+        r = model_.set_chain_step_scene(*sel, id);
+        picker_mode_ = ui::ChainPickerMode::add;
+    } else {
+        const auto where = ui::chain_insert_at(chain(), sel);
+        r = where >= chain().steps.size() ? model_.append_chain_step(id) : model_.insert_chain_step(where, id);
+        if (r) {
+            selection_.select(chain(), r.index);
+            reveal(r.index);
+        } else if (r.status == engine::ChainEditStatus::full) {
+            message(utf8("THE CHAIN IS FULL \xc2\xb7 256 STEPS"), ui::MessageKind::failure);
+        }
+    }
+    if (r) {
+        touched_chain();
+    }
+    refresh(true);
 }
 
 void ChainComponent::part_tapped(const ChainPart& part, juce::Point<int> at)
@@ -456,11 +909,25 @@ void ChainComponent::part_tapped(const ChainPart& part, juce::Point<int> at)
             (void)model_.stop(); // ■: the transport's STOP stops the chain
         } else if (!head_.empty) {
             (void)model_.play_chain(0);
+            ask_height(ui::ChainHeightCause::play_chain); // ▶ CHAIN folds it to 64 (0074)
         }
         break;
     case Kind::map:
         if (const auto i = ui::chain_map_step_at(map_, at.x - 4)) {
-            step_tapped(*i);
+            if (editing()) { // 400: selects it, and shows its tile
+                selection_.select(chain(), *i);
+                reveal(*i);
+                touched_chain();
+            } else {
+                step_tapped(*i);
+            }
+        }
+        break;
+    case Kind::step:
+        if (!editing()) {
+            ask_height(ui::ChainHeightCause::add_step); // + STEP
+        } else if (const auto sel = selected()) {
+            (void)model_.play_chain(*sel); // ▶ FROM SEL
         }
         break;
     case Kind::loop: (void)model_.set_chain_loop(!head_.loop); break;
@@ -471,7 +938,10 @@ void ChainComponent::part_tapped(const ChainPart& part, juce::Point<int> at)
         }
         break;
     case Kind::now:
-    case Kind::time: break;
+    case Kind::time:
+    case Kind::hint:
+    case Kind::info:
+    case Kind::pick_label: break;
     }
     refresh(true);
 }
@@ -601,6 +1071,36 @@ void ChainComponent::paint_part(juce::Graphics& g, const ChainPart& part) const
         text_cache::draw(g, "HEIGHT", a.removeFromTop(13), juce::Justification::centred, false, green);
         g.setFont(theme::font(14.0f));
         text_cache::draw(g, juce::String(static_cast<int>(height_)), a, juce::Justification::centred, false, green);
+        break;
+    }
+    case Kind::step: {
+        // 64 / 220: + STEP (dashed, as + ADD); 400: ▶ FROM SEL.
+        const bool from_sel = editing();
+        const auto ink = part.unavailable() ? theme::dim(green) : green;
+        g.setColour(ink);
+        if (!from_sel || part.unavailable()) {
+            theme::dashed_frame(g, r.toFloat().reduced(0.5f), 4.0f, 3.0f);
+        } else {
+            g.drawRect(r, 1);
+        }
+        if (from_sel) {
+            play_triangle(g, juce::Rectangle<float>(10.0f, static_cast<float>(r.getCentreY()) - 7.0f, 14.0f, 14.0f),
+                          ink);
+            text(g, "FROM SEL", r.withTrimmedLeft(30), ink, 15.0f);
+        } else {
+            text(g, "+ STEP", r, ink, 16.0f, juce::Justification::centred);
+        }
+        break;
+    }
+    case Kind::hint: text(g, str(edit_look_.hint), r.reduced(6, 2), theme::dim(green).brighter(0.6f), 16.0f); break;
+    case Kind::info: text(g, str(edit_look_.info), r.reduced(10, 2), theme::lavender, 14.0f); break;
+    case Kind::pick_label: {
+        // "+ SCENE / AFTER 05", or (lavender) "SCENE OF / STEP 05".
+        const auto label = ui::chain_picker_label(picker_mode_, selection_.index(chain()));
+        const auto ink = picker_mode_ == ui::ChainPickerMode::scene ? theme::lavender : green;
+        auto a = r.reduced(6, 2);
+        text(g, str(label.top), a.removeFromTop(a.getHeight() / 2), ink, 16.0f);
+        text(g, str(label.bottom), a, ink, 13.0f);
         break;
     }
     }

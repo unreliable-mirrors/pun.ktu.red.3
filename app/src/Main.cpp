@@ -54,7 +54,8 @@
 //                        in the polled view (empty, grid, playing, pending, follow, cell, scrolled, put,
 //                        strip, cellstrip; issue #88)
 //   --demo-chain=<s>     debug: a 40-step SONG CHAIN over the scenes demo, its position from the clock (playing,
-//                        held, cued, stopped, empty, loop, scrolled; issue #146)
+//                        held, cued, stopped, empty, loop, scrolled; issue #146; edit: step 6 selected, with
+//                        --bottom=400, issue #147)
 //   --demo-visuals=<s>   debug: music in the view state, KEYS held and the VISUALS in a state (playing, idle,
 //                        in, out, calm, crt, block, mono, palette, strip, picker, nogif, slowed, frozen,
 //                        toobig, off; issue #89); the choice is not saved

@@ -320,6 +320,8 @@ private:
     ChainComponent chain_; // CONTEXT in SCENES: the SONG CHAIN (issue #146)
     bool chain_shown_ = false;
     bool demo_chain_shown_ = false;
+    ui::ScenesUndoFocus undo_focus_; // Ctrl+Z in SCENES: the scenes or the chain (issue #147)
+    int chain_undo_key_ = 0;         // the chain's undo key held (once per press)
     BlockPlaceholder bottom_content_;
     SwitcherTiles switcher_tiles_;
 

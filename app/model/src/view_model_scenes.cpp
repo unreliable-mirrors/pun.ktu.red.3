@@ -420,4 +420,61 @@ engine::ChainEditResult ViewModel::append_chain_step(engine::SceneId scene, std:
     return r;
 }
 
+// Issue #147: editing at 400. Each edit: the engine's call, then the view's
+// chain copied again.
+#define PUN_CHAIN_EDIT(call)                                                                                           \
+    const auto r = engine_.call;                                                                                       \
+    refresh_chain();                                                                                                   \
+    pending_dirty_ |= dirty_chain;                                                                                     \
+    return r
+
+engine::ChainEditResult ViewModel::insert_chain_step(std::size_t at, engine::SceneId scene)
+{
+    PUN_CHAIN_EDIT(insert_chain_step(at, scene));
+}
+
+engine::ChainEditResult ViewModel::move_chain_step(std::size_t index, std::size_t to)
+{
+    PUN_CHAIN_EDIT(move_chain_step(index, to));
+}
+
+engine::ChainEditResult ViewModel::set_chain_step_scene(std::size_t index, engine::SceneId scene)
+{
+    PUN_CHAIN_EDIT(set_chain_step_scene(index, scene));
+}
+
+engine::ChainEditResult ViewModel::set_chain_step_length(std::size_t index, std::uint32_t length,
+                                                         bool continues_gesture)
+{
+    PUN_CHAIN_EDIT(set_chain_step_length(index, length, continues_gesture));
+}
+
+engine::ChainEditResult ViewModel::set_chain_step_repeat(std::size_t index, std::uint32_t repeat,
+                                                         bool continues_gesture)
+{
+    PUN_CHAIN_EDIT(set_chain_step_repeat(index, repeat, continues_gesture));
+}
+
+engine::ChainEditResult ViewModel::duplicate_chain_step(std::size_t index)
+{
+    PUN_CHAIN_EDIT(duplicate_chain_step(index));
+}
+
+engine::ChainEditResult ViewModel::delete_chain_step(std::size_t index)
+{
+    PUN_CHAIN_EDIT(delete_chain_step(index));
+}
+
+engine::ChainEditResult ViewModel::undo_chain()
+{
+    PUN_CHAIN_EDIT(undo_chain());
+}
+
+engine::ChainEditResult ViewModel::redo_chain()
+{
+    PUN_CHAIN_EDIT(redo_chain());
+}
+
+#undef PUN_CHAIN_EDIT
+
 } // namespace pun::ui

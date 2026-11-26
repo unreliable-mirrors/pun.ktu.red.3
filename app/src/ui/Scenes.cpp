@@ -206,13 +206,16 @@ ScenesComponent::ScenesComponent(ui::ViewModel& model)
         if (strip_ == StripKind::scene) {
             const auto id = strip_scene_;
             const auto title = ui::scene_title(view(), id);
+            const auto uses = ui::chain_uses(model_.chain(), id); // its steps go with it (0170)
             close_strip();
             if (model_.delete_scene(id)) {
-                message("DELETED " + str(title) + juce::String::fromUTF8(" \xc2\xb7 CTRL+SHIFT+Z BRINGS IT BACK"));
+                message("DELETED " + str(title) +
+                        (uses > 0 ? juce::String::fromUTF8(" \xc2\xb7 ") + str(ui::in_chain_text(uses)) : juce::String()) +
+                        juce::String::fromUTF8(" \xc2\xb7 CTRL+SHIFT+Z BRINGS IT BACK"));
             }
         } else if (strip_ == StripKind::cell) {
             if (model_.set_scene_slot(strip_scene_, strip_track_, engine::no_clip)) {
-                last_edited_ = strip_scene_;
+                edited(strip_scene_);
                 message("CLEARED " + str(ui::scene_title(view(), strip_scene_)) + juce::String::fromUTF8(" \xc2\xb7 CTRL+Z UNDOES"));
             }
             refresh_looks();
@@ -384,7 +387,7 @@ void ScenesComponent::tick(std::uint32_t dirty, double now)
     const auto serial = list_ != nullptr ? list_->serial() : 0u;
     const bool moved = offset != last_offset_ || serial != last_list_serial_;
     constexpr std::uint32_t shown = ui::dirty_scenes | ui::dirty_tracks | ui::dirty_selection | ui::dirty_transport |
-                                    ui::dirty_clip_bar;
+                                    ui::dirty_clip_bar | ui::dirty_chain; // the chain: + CHAIN, IN CHAIN ×N (issue #147)
     if (moved || blink != last_blink_ || (dirty & shown) != 0) {
         last_blink_ = blink;
         last_offset_ = offset;
@@ -556,8 +559,9 @@ TapButton* ScenesComponent::strip_button(const std::string& name) noexcept
 }
 
 namespace {
-const std::array<const char*, 17> strip_names{"name", "len-", "len",  "len+", "auto", "q",    "chain", "dup", "up",
-                                              "down", "undo", "redo", "done", "put",  "share", "copy", "paste"};
+const std::array<const char*, 18> strip_names{"name", "len-", "len",  "len+", "auto", "q",    "chain", "dup", "up",
+                                              "down", "undo", "redo", "done", "put",  "share", "copy", "paste",
+                                              "in_chain"};
 } // namespace
 
 void ScenesComponent::make_strip_buttons()
@@ -572,8 +576,7 @@ void ScenesComponent::make_strip_buttons()
         strip_buttons_.emplace_back(n, std::move(b));
     }
     if (auto* chain = strip_button("chain")) {
-        chain->set_text("+ CHAIN");
-        chain->set_unavailable("PHASE 7"); // the SONG CHAIN comes with its own issue
+        chain->set_text("+ CHAIN"); // issue #147: appends the scene to the SONG CHAIN
     }
 }
 
@@ -599,6 +602,12 @@ void ScenesComponent::open_strip(StripKind kind, engine::SceneId scene, std::siz
     delete_.set_colour(colour);
     delete_.reset();
     delete_.toFront(false);
+    if (auto* b = strip_button("in_chain")) {
+        b->set_colour(theme::lavender);
+    }
+    if (undo_focus_ != nullptr) { // opening a strip: Ctrl+Z is the scenes' (issue #147)
+        undo_focus_->touched(ui::UndoSide::scene);
+    }
     strip_text_->toFront(false);
     pin_top_->toFront(false);
     pin_bottom_->toFront(false);
@@ -675,6 +684,7 @@ void ScenesComponent::layout_strip()
         place("undo", l.undo);
         place("redo", l.redo);
         place("done", l.done);
+        place("in_chain", ui::chain_uses(model_.chain(), strip_scene_) > 0 ? l.in_chain : ui::Rect{});
         delete_.setBounds(at(l.del));
         strip_text_->setBounds(at(l.reads));
         strip_text_->setVisible(!l.reads.empty());
@@ -740,6 +750,19 @@ void ScenesComponent::refresh_strip()
         if (auto* b = strip_button("redo")) {
             b->set_unavailable(scene->redo == 0 ? "NONE" : "");
         }
+        // Issue #147: + CHAIN (unavailable at 256 steps), and the delete's
+        // IN CHAIN ×N beside it while the scene is in the chain.
+        if (auto* b = strip_button("chain")) {
+            b->set_unavailable(model_.chain().steps.size() >= engine::chain_steps_max ? "FULL" : "");
+        }
+        if (auto* b = strip_button("in_chain")) {
+            const auto uses = ui::chain_uses(model_.chain(), strip_scene_);
+            set("in_chain", str(ui::in_chain_text(uses)));
+            b->set_colour(theme::lavender);
+            if (b->isVisible() != (uses > 0)) {
+                layout_strip();
+            }
+        }
         strip_text_->set_look("READS AS " + str(ui::follow_text(*scene, v)));
     } else {
         const auto slot = strip_track_ < c.slots.size() ? c.slots[strip_track_] : engine::no_clip;
@@ -803,12 +826,28 @@ void ScenesComponent::strip_action(const std::string& name)
                 open_scene_strip(copy);
                 return;
             }
+        } else if (name == "chain") {
+            // + CHAIN (issue #147): the scene as the chain's last step; the
+            // frame grows the chain to 400 with it selected.
+            const auto r = model_.append_chain_step(id);
+            if (r) {
+                if (undo_focus_ != nullptr) {
+                    undo_focus_->touched(ui::UndoSide::chain);
+                }
+                message(str(ui::scene_title(v, id)) + juce::String::fromUTF8(" \xc2\xb7 STEP ") +
+                        str(ui::chain_step_number(r.index)) + " OF THE CHAIN");
+                if (on_added_to_chain) {
+                    on_added_to_chain(r.index);
+                }
+            } else if (r.status == engine::ChainEditStatus::full) {
+                message(juce::String::fromUTF8("THE CHAIN IS FULL \xc2\xb7 256 STEPS"), ui::MessageKind::failure);
+            }
         } else if (name == "up" || name == "down") {
             (void)model_.move_scene(id, name == "up" ? -1 : 1);
             bring_into_view(view().index_of(id));
         } else if (name == "undo" || name == "redo") {
             const auto r = name == "undo" ? model_.undo_scene(id) : model_.redo_scene(id);
-            last_edited_ = id;
+            edited(id);
             if (!r) {
                 message(name == "undo" ? "NOTHING TO UNDO" : "NOTHING TO REDO");
             }
@@ -828,7 +867,7 @@ void ScenesComponent::strip_action(const std::string& name)
             message("COPIED " + str(clip->name));
         } else if (name == "paste" && clipboard_ != engine::no_clip) {
             if (model_.set_scene_slot(id, track, clipboard_)) {
-                last_edited_ = id;
+                edited(id);
             }
         }
     }
@@ -838,7 +877,7 @@ void ScenesComponent::strip_action(const std::string& name)
 void ScenesComponent::edit(engine::SceneId scene, const engine::SceneContents& contents)
 {
     (void)model_.edit_scene(scene, contents);
-    last_edited_ = scene;
+    edited(scene);
     refresh_looks();
 }
 
@@ -951,7 +990,7 @@ void ScenesComponent::put_into(std::size_t scene_index, std::size_t engine_track
     }
     const auto id = v.scenes[scene_index].id;
     if (model_.set_scene_slot(id, engine_track, clip)) {
-        last_edited_ = id;
+        edited(id);
         message("PUT " + (c != nullptr ? str(c->name) : juce::String("CLIP")) + " INTO " + str(ui::scene_title(view(), id)) +
                 juce::String::fromUTF8(" \xc2\xb7 CTRL+Z UNDOES"));
     }
@@ -978,10 +1017,18 @@ void ScenesComponent::add_scene(bool capture)
     if (id == engine::no_scene) {
         return;
     }
-    last_edited_ = id;
+    edited(id);
     bring_into_view(view().index_of(id) + 1); // the + row stays in view under it
     message((capture ? "CAPTURED " : "NEW ") + str(ui::scene_title(view(), id)));
     refresh_looks();
+}
+
+void ScenesComponent::edited(engine::SceneId scene)
+{
+    last_edited_ = scene;
+    if (undo_focus_ != nullptr) {
+        undo_focus_->touched(ui::UndoSide::scene);
+    }
 }
 
 void ScenesComponent::undo_last(bool redo)
