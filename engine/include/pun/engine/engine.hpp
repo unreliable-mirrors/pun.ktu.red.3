@@ -485,6 +485,26 @@ struct EngineConfig {
     void* violation_context = nullptr;
 };
 
+// EXPORT stems (issue #158, ADR 0182): a tap on the mix, for an offline
+// export (ExportRender) only. Called from inside render(), on its thread and
+// under the audio-thread rules (no allocation, locks, I/O or waiting), once
+// per block for each track (source 0 .. track_count() - 1) and then each
+// return (source track_count() + r), with that source's share of MAIN for
+// the block:
+//   a track: its bus after TRACK FX, compressor, Level / Pan / MUTE (the
+//            samples it adds to MAIN; its sends still feed the returns);
+//   a return: its bus after its DELAY / REVERB and Return level.
+// nullptr (both sides): the source added nothing this block (silence).
+// The pointers are the mixer's own buses, valid during the call only.
+// MAIN's input to the master (COMP, LIMIT, fader) is the sources' sum times
+// `gain` (the master gain, ProjectSnapshot::master_gain).
+struct StemTap {
+    using Fn = void (*)(void* context, std::size_t source, const float* left, const float* right,
+                        std::uint32_t frames, float gain) noexcept;
+    Fn fn = nullptr; // nullptr: no tap (the live engine; nothing is called)
+    void* context = nullptr;
+};
+
 class Engine {
 public:
     explicit Engine(const EngineConfig& config = {});
@@ -1110,6 +1130,10 @@ public:
     // Offline export (ADR 0008) sets this: no click and no count-in.
     void set_export(bool on) noexcept { export_.store(on, std::memory_order_relaxed); }
     [[nodiscard]] bool export_render() const noexcept { return export_.load(std::memory_order_relaxed); }
+    // EXPORT stems (issue #158): the tap above, or {} for none. Control
+    // thread, not while rendering. With a tap every channel and return is
+    // applied in place on its bus (the same samples it adds to MAIN).
+    void set_stem_tap(StemTap tap) noexcept { stem_tap_ = tap; }
     // The click's samples at full level (accent: the bar line's), built in
     // prepare() for its rate; empty before. Control thread, not while
     // rendering (tests compare against them).
@@ -2296,6 +2320,7 @@ private:
     std::atomic<std::uint32_t> count_in_bars_{0};
     std::atomic<std::uint32_t> count_in_left_{0};
     std::atomic<bool> export_{false};
+    StemTap stem_tap_{}; // EXPORT stems (issue #158); set before rendering
     // The sounds, built in prepare().
     std::vector<float> click_beat_;
     std::vector<float> click_accent_;
@@ -2459,6 +2484,7 @@ private:
     // route (their begin_block done); returns the returns written.
     unsigned mix_track(std::size_t t, float* left, float* right, std::uint32_t offset, std::uint32_t n,
                        std::uint32_t frames) noexcept;
+    void return_apply(std::size_t r, float* left, float* right, std::uint32_t offset, std::uint32_t n) noexcept;
     [[nodiscard]] float* bus(std::size_t track, std::size_t side) noexcept
     {
         return buses_.data() + (track * 2 + side) * max_block_size_;

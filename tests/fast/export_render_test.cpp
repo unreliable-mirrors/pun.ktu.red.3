@@ -3,6 +3,9 @@
 // same set renders bit for bit the same (RANDOM modulators, an arpeggio's
 // RANDOM and the pitch cache in play), cancel and progress from another
 // thread, and a live engine rendering beside an export is not touched.
+// Stems (issue #158): tracks plus returns sum to the master's input, lined
+// up with it after the limiter's latency; silent tracks are reported; with
+// stems off the master is the same.
 
 #include "support/offline_render.hpp"
 #include "support/realtime_stress.hpp"
@@ -19,6 +22,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -94,7 +98,11 @@ struct TestSet {
 // sine (root 69) with a 0.1 s release. Chain: A x2, B (1 bar): 3 bars.
 // `rich`: the rich modulator bank (RANDOM, LFOs, ...) and a RANDOM arpeggio
 // over 2 octaves on track 1.
-TestSet make_set(bool rich = false)
+// `mixer` (stems, issue #158): track 0 compressed, panned right, POST send
+// A and PRE send B; track 1 panned left at -2 dB, sends A and B; track 2 a
+// DC note too, MUTEd (silent, its sends cut); the returns at -3 / -1 dB
+// with their DELAY and REVERB on; the master COMP on and reducing.
+TestSet make_set(bool rich = false, bool mixer = false)
 {
     Engine engine(manual_config());
     engine.prepare(rate, 256);
@@ -108,7 +116,33 @@ TestSet make_set(bool rich = false)
     const ClipId dc = engine.clip_store().create(held_bar(60));
     const ClipId sine = engine.clip_store().create(beats(69, 1));
     const ClipId fifth = engine.clip_store().create(beats(76, 2));
-    t.a = engine.create_scene(scene_of({dc, sine}));
+    std::vector<ClipId> slots_a = {dc, sine};
+    if (mixer) {
+        engine.publish(2, pun::test::sampler_snapshot(pun::test::dc_sample(0.5f, 480000), 60,
+                                                      pun::test::instant_envelope()));
+        slots_a.push_back(engine.clip_store().create(held_bar(60)));
+        REQUIRE(engine.set_track_comp_on(0, true));
+        REQUIRE(engine.set_track_comp_param(0, CompParam::threshold, -24.0f));
+        REQUIRE(engine.set_track_comp_param(0, CompParam::ratio, 4.0f));
+        REQUIRE(engine.set_track_pan(0, 0.4f));
+        REQUIRE(engine.set_track_send(0, 0, -6.0f));
+        REQUIRE(engine.set_track_send(0, 1, -12.0f));
+        REQUIRE(engine.set_track_send_tap(0, 1, SendTap::pre));
+        REQUIRE(engine.set_track_pan(1, -0.5f));
+        REQUIRE(engine.set_track_level(1, -2.0f));
+        REQUIRE(engine.set_track_send(1, 0, -9.0f));
+        REQUIRE(engine.set_track_send(1, 1, -3.0f));
+        REQUIRE(engine.set_track_send(2, 0, 0.0f));
+        REQUIRE(engine.set_track_mute(2, true));
+        REQUIRE(engine.set_return_level(0, -3.0f));
+        REQUIRE(engine.set_return_level(1, -1.0f));
+        engine.set_return_delay_on(true);
+        engine.set_return_reverb_on(true);
+        engine.set_master_comp_on(true);
+        REQUIRE(engine.set_master_comp_param(CompParam::threshold, -30.0f));
+        REQUIRE(engine.set_master_comp_param(CompParam::ratio, 8.0f));
+    }
+    t.a = engine.create_scene(scene_of(slots_a));
     t.b = engine.create_scene(scene_of({no_clip, fifth}));
     REQUIRE(engine.append_chain_step(t.a, 0, 2));
     REQUIRE(engine.append_chain_step(t.b, 1, 1));
@@ -528,6 +562,263 @@ TEST_CASE("export: the offline engine's blocks don't allocate or lock", "[export
         const Rendered r = render(t.state, s);
         CHECK(r.result.status == ExportStatus::done);
         CHECK(r.result.frames == 2 * bar + 4800);
+        CHECK(log.total() == 0);
+    }
+}
+
+// ---- stems (issue #158, ADR 0182) --------------------------------------------
+
+namespace {
+
+using Stereo = std::array<std::vector<float>, 2>;
+
+struct StemSink final : ExportSink {
+    bool begin(const ExportStart& s) override
+    {
+        start = s;
+        tracks.resize(s.tracks);
+        returns.resize(s.returns);
+        return true;
+    }
+    bool write(const ExportBlock& b) override
+    {
+        CHECK(b.first_frame == static_cast<std::int64_t>(master[0].size()));
+        CHECK(b.tracks.size() == tracks.size());
+        CHECK(b.returns.size() == returns.size());
+        const auto add = [&](Stereo& to, const ExportStereo& from) {
+            to[0].insert(to[0].end(), from.left, from.left + b.frames);
+            to[1].insert(to[1].end(), from.right, from.right + b.frames);
+        };
+        add(master, b.master);
+        for (std::size_t i = 0; i < tracks.size() && i < b.tracks.size(); ++i) {
+            add(tracks[i], b.tracks[i]);
+        }
+        for (std::size_t i = 0; i < returns.size() && i < b.returns.size(); ++i) {
+            add(returns[i], b.returns[i]);
+        }
+        return true;
+    }
+
+    ExportStart start;
+    Stereo master;
+    std::vector<Stereo> tracks;
+    std::vector<Stereo> returns;
+};
+
+struct StemRendered {
+    ExportResult result;
+    StemSink sink;
+};
+
+StemRendered render_stems(const SetState& set, ExportSettings s, bool stems = true)
+{
+    s.stems = stems;
+    StemRendered r;
+    ExportRender exporter(set, s);
+    r.result = exporter.run(r.sink);
+    return r;
+}
+
+// The largest |tracks + returns - master| over both sides, the master read
+// `shift` frames on; summed in MAIN's order (tracks, then the returns).
+float sum_error(const StemSink& stems, const Stereo& master, std::size_t shift = 0)
+{
+    float err = 0.0f;
+    for (std::size_t side = 0; side < 2; ++side) {
+        for (std::size_t i = 0; i + shift < master[side].size(); ++i) {
+            float sum = 0.0f;
+            for (const Stereo& t : stems.tracks) {
+                sum += t[side][i];
+            }
+            for (const Stereo& r : stems.returns) {
+                sum += r[side][i];
+            }
+            err = std::max(err, std::abs(sum - master[side][i + shift]));
+        }
+    }
+    return err;
+}
+
+bool same_samples(const Stereo& x, const Stereo& y)
+{
+    for (std::size_t side = 0; side < 2; ++side) {
+        if (x[side].size() != y[side].size() ||
+            std::memcmp(x[side].data(), y[side].data(), x[side].size() * sizeof(float)) != 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+float max_difference(const Stereo& x, const Stereo& y)
+{
+    float d = x[0].size() == y[0].size() && x[1].size() == y[1].size() ? 0.0f : 1.0f;
+    for (std::size_t side = 0; side < 2; ++side) {
+        for (std::size_t i = 0; i < x[side].size() && i < y[side].size(); ++i) {
+            d = std::max(d, std::abs(x[side][i] - y[side][i]));
+        }
+    }
+    return d;
+}
+
+// No modulation on the master (its fader stays at 0 dB).
+SetState no_master_mod(SetState s)
+{
+    std::erase_if(s.modulators.assignments,
+                  [](const ModAssignment& a) { return a.target.domain == ModDomain::master; });
+    return s;
+}
+
+SetState master_off(SetState s)
+{
+    s.master.comp.on = false;
+    s.master.limit_on = false;
+    return s;
+}
+
+} // namespace
+
+TEST_CASE("export stems: tracks plus returns sum to the master's input", "[export]")
+{
+    // Sends to both returns (POST and PRE, DELAY and REVERB ringing on),
+    // a track compressor, pans and a MUTEd track, with the master COMP
+    // reducing and LIMIT on, or both OFF.
+    const ExportSettings s = settings(ExportRange::song(), ExportTail::fixed(0.5));
+    {
+        // And the modulators (Level, sends, the returns' DELAY / REVERB /
+        // Level: the mixer's modulated paths), the master OFF.
+        const StemRendered mod = render_stems(master_off(no_master_mod(make_set(true, true).state)), s);
+        REQUIRE(mod.result.status == ExportStatus::done);
+        const float err = sum_error(mod.sink, mod.sink.master);
+        UNSCOPED_INFO("tracks + returns - master, modulated, COMP and LIMIT OFF: " << err);
+        CHECK(err <= 1e-6f);
+        CHECK(peak(mod.sink.returns[0][0], 0, mod.sink.master[0].size()) > 0.01f);
+    }
+    // Without the modulators: the limiter's latency moves the engine's
+    // block lines (it is rendered first, in blocks of its own), and the
+    // modulation sub-blocks and the synced DELAY's time are taken per
+    // block, so with LIMIT on and OFF a set's mix differs by float rounding
+    // (the DELAY), or more with modulators, stems or not.
+    const SetState on_set = make_set(false, true).state;
+    const SetState off_set = master_off(on_set);
+    const StemRendered on = render_stems(on_set, s);
+    const StemRendered off = render_stems(off_set, s);
+    REQUIRE(on.result.status == ExportStatus::done);
+    REQUIRE(off.result.status == ExportStatus::done);
+    CHECK(on.sink.start.tracks == EngineConfig{}.tracks);
+    CHECK(on.sink.start.returns == return_count);
+    REQUIRE(on.sink.tracks.size() == EngineConfig{}.tracks);
+    REQUIRE(on.sink.returns.size() == return_count);
+    REQUIRE(on.sink.tracks[0][0].size() == on.sink.master[0].size());
+    REQUIRE(on.sink.returns[1][1].size() == on.sink.master[1].size());
+
+    // COMP and LIMIT OFF: the master is the stems' sum.
+    const float err_off = sum_error(off.sink, off.sink.master);
+    UNSCOPED_INFO("tracks + returns - master, COMP and LIMIT OFF: " << err_off);
+    CHECK(err_off <= 1e-6f);
+
+    // The master's input doesn't depend on the master: with COMP and LIMIT
+    // on the stems are the same samples (the tracks bit for bit; the DELAY
+    // within rounding, above), shifted by the limiter's latency as the
+    // master is, so they still sum to its input (the master OFF).
+    for (std::size_t t = 0; t < on.sink.tracks.size(); ++t) {
+        CHECK(same_samples(on.sink.tracks[t], off.sink.tracks[t]));
+    }
+    CHECK(max_difference(on.sink.returns[0], off.sink.returns[0]) <= 1e-6f);
+    CHECK(same_samples(on.sink.returns[1], off.sink.returns[1]));
+    const float err_on = sum_error(on.sink, off.sink.master);
+    UNSCOPED_INFO("tracks + returns - master's input, COMP and LIMIT ON: " << err_on);
+    CHECK(err_on <= 1e-6f);
+    CHECK_FALSE(same_samples(on.sink.master, off.sink.master)); // the master COMP works on it
+
+    // The pans, the sends and the returns are heard in them.
+    const std::size_t end = on.sink.master[0].size();
+    CHECK(peak(on.sink.tracks[0][1], 0, bar) > 1.2f * peak(on.sink.tracks[0][0], 0, bar));
+    CHECK(peak(on.sink.tracks[1][0], 0, bar) > 1.2f * peak(on.sink.tracks[1][1], 0, bar));
+    CHECK(peak(on.sink.returns[0][0], 0, end) > 0.01f);
+    CHECK(peak(on.sink.returns[1][0], 0, end) > 0.01f);
+    // The REVERB rings on after the last bar line.
+    CHECK(peak(on.sink.returns[1][0], 3 * bar, end) > 0.001f);
+}
+
+TEST_CASE("export stems: lined up with the master after the limiter's latency", "[export]")
+{
+    // LIMIT on (the master COMP OFF) and not reducing: the master is the
+    // stems' sum delayed by the lookahead, which the export takes off both.
+    SetState set = no_master_mod(make_set(false, true).state);
+    set.master.comp.on = false;
+    REQUIRE(set.master.limit_on);
+    for (SetChannel& c : set.channels) {
+        c.level_db -= 12.0f; // far below the ceiling
+    }
+    {
+        Engine engine(manual_config());
+        engine.prepare(rate, 512);
+        REQUIRE(engine.restore_set(set));
+        CHECK(engine.output_latency() > 0);
+    }
+    const StemRendered r = render_stems(set, settings(ExportRange::song(), ExportTail::fixed(0.2)));
+    REQUIRE(r.result.status == ExportStatus::done);
+    CHECK(peak(r.sink.master[0], 0, r.sink.master[0].size()) > 0.02f);
+    const float err = sum_error(r.sink, r.sink.master);
+    UNSCOPED_INFO("tracks + returns - master, LIMIT ON (not reducing): " << err);
+    CHECK(err <= 1e-6f);
+    // A frame off, the DC notes' edges don't line up.
+    CHECK(sum_error(r.sink, r.sink.master, 1) > 0.01f);
+}
+
+TEST_CASE("export stems: silent tracks are reported", "[export]")
+{
+    const StemRendered r =
+        render_stems(make_set(false, true).state, settings(ExportRange::song(), ExportTail::fixed(0.2)));
+    REQUIRE(r.result.status == ExportStatus::done);
+    REQUIRE(r.result.track_peaks.size() == EngineConfig{}.tracks);
+    REQUIRE(r.result.return_peaks.size() == return_count);
+    CHECK(r.result.track_peaks[0] > 0.01f);
+    CHECK(r.result.track_peaks[1] > 0.01f);
+    CHECK(r.result.track_peaks[2] == 0.0f); // MUTEd: its clip plays, nothing reaches MAIN
+    for (std::size_t t = 3; t < r.result.track_peaks.size(); ++t) {
+        CHECK(r.result.track_peaks[t] == 0.0f); // nothing on them
+    }
+    CHECK(r.result.return_peaks[0] > 0.0f);
+    CHECK(r.result.return_peaks[1] > 0.0f);
+    // The peaks are the handed-out samples'.
+    const std::size_t end = r.sink.master[0].size();
+    CHECK(r.result.track_peaks[1] == std::max(peak(r.sink.tracks[1][0], 0, end), peak(r.sink.tracks[1][1], 0, end)));
+}
+
+TEST_CASE("export stems: off, the master is as without them", "[export]")
+{
+    // Stems on or off, the same master bit for bit; off, the blocks carry
+    // no stems and the result no peaks (and an export without stems is the
+    // set played in a plain engine: "an export equals the set played").
+    const SetState set = make_set(true, true).state;
+    const ExportSettings s = settings(ExportRange::song(), ExportTail::fixed(0.3));
+    const StemRendered off = render_stems(set, s, false);
+    const StemRendered on = render_stems(set, s, true);
+    REQUIRE(off.result.status == ExportStatus::done);
+    REQUIRE(on.result.status == ExportStatus::done);
+    CHECK(same_samples(off.sink.master, on.sink.master));
+    CHECK(peak(off.sink.master[0], 0, off.sink.master[0].size()) > 0.05f);
+    CHECK(off.sink.start.tracks == 0);
+    CHECK(off.sink.start.returns == 0);
+    CHECK(off.sink.tracks.empty());
+    CHECK(off.result.track_peaks.empty());
+    CHECK(off.result.return_peaks.empty());
+}
+
+TEST_CASE("export stems: the offline engine's blocks don't allocate or lock", "[export][rt-guard]")
+{
+    if constexpr (audio_thread_guard_enabled) {
+        const TestSet t = make_set(true, true);
+        pun::test::ViolationLog log;
+        ExportSettings s = settings(ExportRange::step_alone(0), ExportTail::fixed(0.1));
+        s.violation_handler = &pun::test::ViolationLog::record;
+        s.violation_context = &log;
+        const StemRendered r = render_stems(t.state, s);
+        CHECK(r.result.status == ExportStatus::done);
+        CHECK(r.result.frames == 2 * bar + 4800);
+        CHECK(r.result.track_peaks.size() == EngineConfig{}.tracks);
         CHECK(log.total() == 0);
     }
 }

@@ -1777,11 +1777,35 @@ unsigned Engine::mix_track(std::size_t t, float* left, float* right, std::uint32
             right[i] += br[i];
         }
         returns_written |= s.process(SendTap::post, bl, br, ret_l, ret_r, n);
+    } else if (stem_tap_.fn != nullptr) {
+        // EXPORT stems (issue #158): in place, so the bus holds what MAIN
+        // gets (the same samples mix_into adds).
+        c.apply(bl, br, n);
+        for (std::uint32_t i = 0; i < n; ++i) {
+            left[i] += bl[i];
+            right[i] += br[i];
+        }
+        s.skip(SendTap::post, n);
     } else {
         c.mix_into(bl, br, left, right, n);
         s.skip(SendTap::post, n);
     }
     return returns_written;
+}
+
+void Engine::return_apply(std::size_t r, float* left, float* right, std::uint32_t offset, std::uint32_t n) noexcept
+{
+    // EXPORT stems (issue #158): the Return level in place on the return's
+    // bus (what it adds to MAIN), then into MAIN.
+    float* rl = return_left_[r] + offset;
+    float* rr = return_right_[r] + offset;
+    returns_[r].apply(rl, rr, n);
+    left += offset;
+    right += offset;
+    for (std::uint32_t i = 0; i < n; ++i) {
+        left[i] += rl[i];
+        right[i] += rr[i];
+    }
 }
 
 void Engine::mix_tracks(float* left, float* right, float gain, std::uint32_t frames, const EffectTime& time,
@@ -1814,6 +1838,13 @@ void Engine::mix_tracks(float* left, float* right, float gain, std::uint32_t fra
         sends_[t].begin_block(c.cut(), to_cue, cue_rose_ && to_cue);
         returns_written |= mix_track(t, left, right, 0, frames, frames);
     }
+    const bool stems = stem_tap_.fn != nullptr;
+    if (stems) { // EXPORT stems (issue #158): each bus holds its track's share of MAIN
+        for (std::size_t t = 0; t < track_count_; ++t) {
+            const bool used = bus_used_[t] != 0;
+            stem_tap_.fn(stem_tap_.context, t, used ? bus(t, 0) : nullptr, used ? bus(t, 1) : nullptr, frames, gain);
+        }
+    }
 
     // The returns (issue #48), after the tracks, before the master gain:
     // return A through its DELAY in place (issue #49; it may sound on an
@@ -1842,11 +1873,17 @@ void Engine::mix_tracks(float* left, float* right, float gain, std::uint32_t fra
         if (!(modulated && return_level_modulated(r, left, right, frames, used))) {
             TrackChannel& rc = returns_[r];
             rc.begin_block();
-            if (used) {
+            if (used && stems) {
+                return_apply(r, left, right, 0, frames);
+            } else if (used) {
                 rc.mix_into(return_left_[r], return_right_[r], left, right, frames);
             } else {
                 rc.skip(frames);
             }
+        }
+        if (stems) {
+            stem_tap_.fn(stem_tap_.context, track_count_ + r, used ? return_left_[r] : nullptr,
+                         used ? return_right_[r] : nullptr, frames, gain);
         }
         if (used) {
             std::fill_n(return_left_[r], frames, 0.0f);

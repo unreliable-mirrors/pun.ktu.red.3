@@ -60,6 +60,7 @@
 #include <cstdint>
 #include <span>
 #include <string>
+#include <vector>
 
 namespace pun::engine {
 
@@ -106,6 +107,9 @@ struct ExportSettings {
     // PREPARING renders the keys this far either side of each sound's root,
     // after the keys the clips play (the live cache's default range).
     int pitch_range_semitones = PitchCacheSettings{}.range_semitones;
+    // Stems (issue #158): every block also carries each track and each
+    // return (ExportBlock::tracks, returns). Off: the mix alone, at no cost.
+    bool stems = false;
     // Debug builds: where the offline engine's audio-thread violations go
     // (nullptr: print and abort; EngineConfig). Ignored in release builds.
     ViolationHandler violation_handler = nullptr;
@@ -118,19 +122,33 @@ struct ExportStereo {
     const float* right = nullptr;
 };
 
-// One block handed to the sink. Issue #158 (stems) adds its taps beside
-// `master`: each track dry of the returns, each return, under the same
-// frame range (a sink that wants only the mix keeps reading `master`).
+// One block handed to the sink, with the stems (issue #158, ADR 0182) when
+// ExportSettings::stems is on, under the same frame range as `master`:
+//   tracks   one per offline-engine track (index = track): the track after
+//            its TRACK FX, compressor and Level / Pan / MUTE, without the
+//            returns (its sends still feed them);
+//   returns  one per return (A, B): its DELAY / REVERB after its Return
+//            level.
+// They are taken before the master, carry the master gain, and are shifted
+// by the limiter's latency like the master, so they line up with it sample
+// for sample: tracks + returns = the master's input (exact within float
+// rounding); with the master COMP and LIMIT off (and its fader at 0 dB),
+// the master. Stems off: both are empty.
 struct ExportBlock {
     std::int64_t first_frame = 0; // in the export: 0 is bar 1
     std::uint32_t frames = 0;
     ExportStereo master;          // MAIN: after the master COMP, LIMIT and fader
+    std::span<const ExportStereo> tracks;
+    std::span<const ExportStereo> returns;
 };
 
 struct ExportStart {
     double sample_rate = 48000.0;
     std::int64_t music_frames = 0;     // the range, to its last bar line
     std::int64_t estimated_frames = 0; // with the tail (until silence: the shortest)
+    // Stems: how many tracks and returns each block carries (0 when off).
+    std::size_t tracks = 0;
+    std::size_t returns = 0;
 };
 
 // Where an export's blocks go (platform's writer; tests' buffers). Called
@@ -168,6 +186,11 @@ struct ExportResult {
     std::int64_t frames = 0;       // handed to the sink
     std::int64_t music_frames = 0; // of them, the range (the rest is tail)
     std::string error;             // failed: why
+    // Stems: each track's and return's peak (absolute, both sides) over
+    // the frames handed to the sink; 0: silent throughout (the writer
+    // leaves it out). Empty when stems are off.
+    std::vector<float> track_peaks;
+    std::vector<float> return_peaks;
 };
 
 class ExportRender {

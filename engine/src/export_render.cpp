@@ -61,6 +61,69 @@ void drain(Engine& engine) noexcept
     }
 }
 
+// Stems (issue #158): the engine's StemTap copies each source's block into
+// its line (tracks, then the returns; left and right planar, `capacity`
+// frames each). The master comes out of the limiter `latency` frames late,
+// so the line holds the stems that long: after a block it holds `latency`
+// frames more than it hands out, and the first `given` frames line up with
+// the master's block.
+struct StemLine {
+    std::size_t sources = 0;
+    std::uint32_t capacity = 0; // the latency plus a block
+    std::uint32_t held = 0;     // frames in the line
+    std::vector<float> data;
+    std::vector<float> peaks; // per source, over the frames handed out
+
+    [[nodiscard]] float* side(std::size_t source, std::size_t s) noexcept
+    {
+        return data.data() + (source * 2 + s) * static_cast<std::size_t>(capacity);
+    }
+
+    // Audio thread (inside Engine::render): no allocation.
+    static void tap(void* context, std::size_t source, const float* left, const float* right, std::uint32_t frames,
+                    float gain) noexcept
+    {
+        StemLine& line = *static_cast<StemLine*>(context);
+        if (source >= line.sources || line.held + frames > line.capacity) {
+            return; // not one of ours (never: the line is sized for the engine)
+        }
+        const float* in[2] = {left, right};
+        for (std::size_t s = 0; s < 2; ++s) {
+            float* out = line.side(source, s) + line.held;
+            if (in[s] == nullptr) {
+                std::fill_n(out, frames, 0.0f);
+            } else if (gain == 1.0f) {
+                std::copy_n(in[s], frames, out);
+            } else {
+                for (std::uint32_t i = 0; i < frames; ++i) {
+                    out[i] = in[s][i] * gain;
+                }
+            }
+        }
+    }
+
+    // After the block's tap: `frames` more are held.
+    void rendered(std::uint32_t frames) noexcept { held += frames; }
+
+    // The first `given` frames went to the sink: their peaks, then the rest
+    // moves to the front.
+    void handed(std::uint32_t given) noexcept
+    {
+        for (std::size_t source = 0; source < sources; ++source) {
+            float p = peaks[source];
+            for (std::size_t s = 0; s < 2; ++s) {
+                float* d = side(source, s);
+                for (std::uint32_t i = 0; i < given; ++i) {
+                    p = std::max(p, std::abs(d[i]));
+                }
+                std::copy(d + given, d + held, d);
+            }
+            peaks[source] = p;
+        }
+        held -= given;
+    }
+};
+
 } // namespace
 
 ExportRender::ExportRender(SetState set, ExportSettings settings) : set_(std::move(set)), settings_(settings) {}
@@ -243,10 +306,30 @@ ExportResult ExportRender::run(ExportSink& sink)
         frames_total_.store(total, std::memory_order_relaxed);
         phase_.store(static_cast<std::uint8_t>(ExportPhase::rendering), std::memory_order_release);
 
+        // Stems (issue #158): the line and the blocks' views of it, sized
+        // here; the engine fills it from inside render().
+        const std::size_t track_stems = settings_.stems ? engine->track_count() : 0;
+        StemLine line;
+        std::vector<ExportStereo> stems;
+        if (settings_.stems) {
+            line.sources = track_stems + return_count;
+            line.capacity = static_cast<std::uint32_t>(latency) + block;
+            line.data.assign(line.sources * 2 * static_cast<std::size_t>(line.capacity), 0.0f);
+            line.peaks.assign(line.sources, 0.0f);
+            for (std::size_t source = 0; source < line.sources; ++source) {
+                stems.push_back({line.side(source, 0), line.side(source, 1)});
+            }
+            engine->set_stem_tap({&StemLine::tap, &line});
+        }
+        const std::span<const ExportStereo> track_views(stems.data(), track_stems);
+        const std::span<const ExportStereo> return_views(stems.data() + track_stems, stems.size() - track_stems);
+
         ExportStart start;
         start.sample_rate = rate;
         start.music_frames = music;
         start.estimated_frames = total;
+        start.tracks = track_views.size();
+        start.returns = return_views.size();
         if (!sink.begin(start)) {
             return finish(failed("the sink refused the export"));
         }
@@ -287,6 +370,9 @@ ExportResult ExportRender::run(ExportSink& sink)
             }
             engine->render(outs, 2, n);
             at += n;
+            if (settings_.stems) {
+                line.rendered(n);
+            }
             drain(*engine);
             if (const std::uint64_t now = engine->keys_not_cached(); now != missed) {
                 // A key without a copy was played (and was silent): render it
@@ -319,8 +405,13 @@ ExportResult ExportRender::run(ExportSink& sink)
             b.first_frame = out;
             b.frames = give;
             b.master = {left.data(), right.data()};
+            b.tracks = track_views;
+            b.returns = return_views;
             if (!sink.write(b)) {
                 return finish(failed("the sink refused a block", out, std::min(out, music)));
+            }
+            if (settings_.stems) {
+                line.handed(give);
             }
             out += give;
             frames_done_.store(out, std::memory_order_relaxed);
@@ -340,6 +431,10 @@ ExportResult ExportRender::run(ExportSink& sink)
         r.status = ExportStatus::done;
         r.frames = out;
         r.music_frames = std::min(out, music);
+        if (settings_.stems) {
+            r.track_peaks.assign(line.peaks.begin(), line.peaks.begin() + static_cast<std::ptrdiff_t>(track_stems));
+            r.return_peaks.assign(line.peaks.begin() + static_cast<std::ptrdiff_t>(track_stems), line.peaks.end());
+        }
         return finish(std::move(r));
     } catch (const std::exception& e) {
         return finish(failed(e.what()));

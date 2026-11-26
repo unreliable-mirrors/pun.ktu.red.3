@@ -132,7 +132,9 @@ bool Engine::return_level_modulated(std::size_t r, float* left, float* right, st
     return run_per_sub_block<1>(mod_, mod_.index().returns(r, return_level_param), frames,
                                 [&](std::uint32_t offset, std::uint32_t n, const float* sums) noexcept {
                                     rc.begin_block(mod_effective(return_level_spec, level_db, sums[0]), pan);
-                                    if (used) {
+                                    if (used && stem_tap_.fn != nullptr) { // EXPORT stems (issue #158)
+                                        return_apply(r, left, right, offset, n);
+                                    } else if (used) {
                                         rc.mix_into(return_left_[r] + offset, return_right_[r] + offset, left + offset,
                                                     right + offset, n);
                                     } else {
