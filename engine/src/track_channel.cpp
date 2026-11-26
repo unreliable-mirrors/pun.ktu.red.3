@@ -71,7 +71,7 @@ bool TrackChannel::set_pan(float pan) noexcept
 
 PanGains TrackChannel::target_gains() const noexcept
 {
-    if (seen_mute_) {
+    if (seen_mute_ || seen_solo_cut_) {
         return {0.0f, 0.0f};
     }
     const float level = level_gain(seen_db_);
@@ -85,6 +85,7 @@ void TrackChannel::prepare(std::uint32_t ramp_frames) noexcept
     seen_db_ = level_db();
     seen_pan_ = pan();
     seen_mute_ = muted();
+    seen_solo_cut_ = solo_cut_;
     const PanGains g = target_gains();
     gain_[0] = target_[0] = g.left;
     gain_[1] = target_[1] = g.right;
@@ -96,12 +97,13 @@ void TrackChannel::prepare(std::uint32_t ramp_frames) noexcept
 void TrackChannel::begin_block(float db, float pan) noexcept
 {
     const bool mute = muted();
-    if (db == seen_db_ && pan == seen_pan_ && mute == seen_mute_) {
+    if (db == seen_db_ && pan == seen_pan_ && mute == seen_mute_ && solo_cut_ == seen_solo_cut_) {
         return;
     }
     seen_db_ = db;
     seen_pan_ = pan;
     seen_mute_ = mute;
+    seen_solo_cut_ = solo_cut_;
     const PanGains g = target_gains();
     if (g.left == target_[0] && g.right == target_[1]) {
         return; // e.g. a level change while muted

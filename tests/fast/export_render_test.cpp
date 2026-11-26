@@ -787,6 +787,25 @@ TEST_CASE("export stems: silent tracks are reported", "[export]")
     CHECK(r.result.track_peaks[1] == std::max(peak(r.sink.tracks[1][0], 0, end), peak(r.sink.tracks[1][1], 0, end)));
 }
 
+TEST_CASE("export stems: a track silenced by a solo has a silent stem", "[export][solo]")
+{
+    // Issue #176 (ADR 0203): the set renders as captured, solo included.
+    SetState set = master_off(no_master_mod(make_set(false, true).state));
+    REQUIRE(set.channels.size() > 2);
+    set.channels[0].solo = true;
+    set.channels[2].solo = true; // soloed but MUTEd: still silent
+    const StemRendered r = render_stems(set, settings(ExportRange::song(), ExportTail::fixed(0.2)));
+    REQUIRE(r.result.status == ExportStatus::done);
+    CHECK(r.result.track_peaks[0] > 0.01f);
+    CHECK(r.result.track_peaks[1] == 0.0f); // silenced: its clip plays, nothing reaches MAIN
+    CHECK(r.result.track_peaks[2] == 0.0f);
+    CHECK(r.result.return_peaks[0] > 0.0f); // track 0's sends, through the returns
+    CHECK(r.result.return_peaks[1] > 0.0f);
+    const float err = sum_error(r.sink, r.sink.master);
+    UNSCOPED_INFO("tracks + returns - master, track 0 soloed: " << err);
+    CHECK(err <= 1e-6f);
+}
+
 TEST_CASE("export stems: off, the master is as without them", "[export]")
 {
     // Stems on or off, the same master bit for bit; off, the blocks carry

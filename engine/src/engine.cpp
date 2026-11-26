@@ -191,7 +191,9 @@ void Engine::prepare(double sample_rate, std::uint32_t max_block_size)
     buses_.assign(track_count_ * 2 * static_cast<std::size_t>(max_block_size), 0.0f);
     std::fill(bus_used_.begin(), bus_used_.end(), std::uint8_t{0});
     const auto ramp = static_cast<std::uint32_t>(std::llround(channel_smoothing_ms_ * sample_rate / 1000.0));
+    const bool any_solo = solo_count_.load(std::memory_order_relaxed) != 0;
     for (std::size_t t = 0; t < track_count_; ++t) {
+        channels_[t].set_solo_cut(any_solo && !channels_[t].soloed()); // issue #176: every track starts on MAIN
         channels_[t].prepare(ramp);
         sends_[t].prepare(ramp); // issue #48
     }
@@ -434,6 +436,33 @@ bool Engine::set_track_mute(std::size_t track, bool on) noexcept
     channels_[track].set_mute(on);
     note_set_change(before, on);
     return true;
+}
+
+bool Engine::set_track_solo(std::size_t track, bool on) noexcept
+{
+    if (track >= track_count_) {
+        return false;
+    }
+    const bool before = channels_[track].exchange_solo(on);
+    if (before != on) {
+        if (on) {
+            solo_count_.fetch_add(1, std::memory_order_relaxed);
+        } else {
+            solo_count_.fetch_sub(1, std::memory_order_relaxed);
+        }
+    }
+    note_set_change(before, on);
+    return true;
+}
+
+bool Engine::track_solo(std::size_t track) const noexcept
+{
+    return track < track_count_ && channels_[track].soloed();
+}
+
+bool Engine::any_track_solo() const noexcept
+{
+    return solo_count_.load(std::memory_order_relaxed) != 0;
 }
 
 Engine::TrackChannelStatus Engine::track_channel(std::size_t track) const noexcept
@@ -1836,14 +1865,19 @@ void Engine::mix_tracks(float* left, float* right, float gain, std::uint32_t fra
     // returns' DELAY / REVERB and Levels likewise (issue #116).
     unsigned returns_written = 0;
     const bool modulated = mod_.any_target();
+    const bool any_solo = solo_count_.load(std::memory_order_relaxed) != 0;
     for (std::size_t t = 0; t < track_count_; ++t) {
         // CUE (issue #52): a cued track goes to CUE while the pair is live
         // (else it stays on MAIN), its sends held.
         const bool to_cue = cue_now_ && cue_on_[t].load(std::memory_order_relaxed);
+        TrackChannel& c = channels_[t];
+        // SOLO (issue #176, ADR 0203): while any track is soloed, the others
+        // fade out like MUTE (their sends cut too); a cued track is left to
+        // CUE as it is.
+        c.set_solo_cut(any_solo && !to_cue && !c.soloed());
         if (modulated && mix_track_modulated(t, left, right, frames, to_cue, returns_written)) {
             continue;
         }
-        TrackChannel& c = channels_[t];
         c.begin_block();
         cue_routes_[t].begin_block(to_cue, cue_rose_);
         // MUTE cuts both sends: POST with the channel's fade, PRE here.

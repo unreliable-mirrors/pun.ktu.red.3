@@ -868,6 +868,7 @@ juce::var channel_to_json(const engine::SetChannel& c)
     o->setProperty("level_db", db_to_json(c.level_db));
     o->setProperty("pan", static_cast<double>(c.pan));
     o->setProperty("mute", c.mute);
+    o->setProperty("solo", c.solo); // issue #176
     juce::Array<juce::var> sends;
     for (const auto& s : c.sends) {
         auto* send = object();
@@ -890,6 +891,7 @@ void channel_from_json(const juce::var& o, engine::SetChannel& c)
     c.level_db = db_or(o, "level_db", c.level_db);
     c.pan = float_or(o, "pan", c.pan);
     c.mute = bool_or(o, "mute", c.mute);
+    c.solo = bool_or(o, "solo", c.solo); // issue #176: absent (an older set) is off
     if (const auto* sends = o["sends"].getArray()) {
         for (std::size_t i = 0; i < engine::send_count && i < static_cast<std::size_t>(sends->size()); ++i) {
             const juce::var& s = (*sends)[static_cast<int>(i)];

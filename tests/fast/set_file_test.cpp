@@ -747,6 +747,7 @@ SetState rich_mixer()
     c.level_db = -3.25f;
     c.pan = 0.1f;
     c.mute = true;
+    c.solo = true; // issue #176
     c.sends[0] = {-6.5f, pun::engine::SendTap::pre};
     c.sends[1] = {2.0f, pun::engine::SendTap::post};
     c.comp.on = true;
@@ -852,6 +853,21 @@ TEST_CASE("every mixer and FX field round-trips through a .punset file", "[sets]
     CHECK(static_cast<double>(json["master"]["limit"]["lookahead_ms"]) == 4.75);
     CHECK(static_cast<double>(json["channels"][0]["comp"]["threshold_db"]) == static_cast<double>(-33.3f));
     CHECK(json["master"]["level_db"].toString() == "-inf");
+    CHECK(static_cast<bool>(json["channels"][0]["solo"])); // issue #176
+    CHECK_FALSE(static_cast<bool>(json["channels"][1]["solo"]));
+}
+
+TEST_CASE("a set file without solo reads as no solo", "[sets][file]")
+{
+    // Sets saved before issue #176 have no "solo" key: off.
+    SetState s = rich_mixer();
+    const juce::var json = juce::JSON::parse(juce::String(SetFile::to_json(s)));
+    REQUIRE(json["channels"][0].getDynamicObject() != nullptr);
+    json["channels"][0].getDynamicObject()->removeProperty("solo");
+    const auto read = SetFile::from_json(juce::JSON::toString(json).toStdString());
+    REQUIRE(read.state.has_value());
+    CHECK_FALSE(read.state->channels[0].solo);
+    CHECK(read.state->channels[0].mute);
 }
 
 TEST_CASE("an effect of a type set.json doesn't know is skipped, the rest of the chain kept", "[sets][file]")

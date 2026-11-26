@@ -808,6 +808,14 @@ TEST_CASE("edits to the mixer and FX bump the set revision; the same value again
     CHECK(bumped());
     REQUIRE(engine.set_track_mute(1, true));
     CHECK_FALSE(bumped());
+    REQUIRE(engine.set_track_solo(1, true)); // issue #176
+    CHECK(bumped());
+    REQUIRE(engine.set_track_solo(1, true));
+    CHECK_FALSE(bumped());
+    REQUIRE(engine.set_track_solo(1, false));
+    CHECK(bumped());
+    CHECK_FALSE(engine.set_track_solo(99, true));
+    CHECK_FALSE(bumped());
 
     REQUIRE(engine.set_track_send(1, 1, -3.0f));
     CHECK(bumped());

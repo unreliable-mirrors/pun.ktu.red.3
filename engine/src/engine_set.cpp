@@ -678,6 +678,7 @@ SetChannel Engine::channel_set(std::size_t track) const
     c.level_db = ch.level_db();
     c.pan = ch.pan();
     c.mute = ch.muted();
+    c.solo = ch.soloed();
     c.sends = sends_set(track);
     c.comp = comp_set(comps_[track]);
     c.fx = fx_set(track);
@@ -731,6 +732,9 @@ void Engine::restore_channel(std::size_t t, const SetChannel& want)
     }
     if (have.mute != want.mute) {
         set_track_mute(t, want.mute);
+    }
+    if (have.solo != want.solo) {
+        set_track_solo(t, want.solo);
     }
     for (std::size_t s = 0; s < send_count; ++s) {
         if (have.sends[s].amount_db != want.sends[s].amount_db) {

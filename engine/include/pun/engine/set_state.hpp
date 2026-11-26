@@ -211,12 +211,13 @@ struct SetMidiFxChain {
     bool operator==(const SetMidiFxChain&) const = default;
 };
 
-// A track's channel strip: Level, Pan, MUTE, the sends, the compressor,
-// TRACK FX and MIDI FX.
+// A track's channel strip: Level, Pan, MUTE, SOLO (issue #176), the sends,
+// the compressor, TRACK FX and MIDI FX.
 struct SetChannel {
     float level_db = 0.0f; // -inf to +6
     float pan = 0.0f;      // -1 to +1
     bool mute = false;
+    bool solo = false;
     std::array<SetSend, send_count> sends{};
     SetCompressor comp;
     SetFxChain fx;

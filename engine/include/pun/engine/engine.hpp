@@ -819,6 +819,14 @@ public:
     bool set_track_level(std::size_t track, float db) noexcept;
     bool set_track_pan(std::size_t track, float pan) noexcept;
     bool set_track_mute(std::size_t track, bool on) noexcept;
+    // SOLO (issue #176, ADR 0203). Any thread. While any track is soloed,
+    // every track not soloed is silent on MAIN, its sends cut (MUTE's fade);
+    // a muted track stays silent soloed or not; the returns play on; a cued
+    // track goes to CUE as it would. A change bumps the set revision. False
+    // for a track out of range; track_solo() is false for one.
+    bool set_track_solo(std::size_t track, bool on) noexcept;
+    [[nodiscard]] bool track_solo(std::size_t track) const noexcept;
+    [[nodiscard]] bool any_track_solo() const noexcept;
     struct TrackChannelStatus {
         float level_db = 0.0f;
         float pan = 0.0f;
@@ -2308,6 +2316,7 @@ private:
     std::atomic<bool> cue_live_{false};
     std::atomic<float> cue_mix_{0.3f};
     std::unique_ptr<std::atomic<bool>[]> cue_on_; // per track
+    std::atomic<std::uint32_t> solo_count_{0};    // SOLO (issue #176): soloed tracks, kept by set_track_solo
     std::unique_ptr<CueRoute[]> cue_routes_;      // audio thread, per track
     TrackChannel cue_fader_;                      // the CUE level (pan and mute unused) and the CUE meter
     std::vector<float> cue_left_;                 // one block: the cued tracks' sum, then the CUE output

@@ -15,7 +15,7 @@
 //                            ├─> the PRE sends A / B tap the bus here
 //                            │   (issue #48; track_send.hpp)
 //                            ▼
-//                     Level × Pan × MUTE (smoothed per frame)
+//                     Level × Pan × MUTE × SOLO cut (smoothed per frame)
 //                            ├─> the POST sends A / B tap it here (issue
 //                            │   #48)
 //                            ├─> CUE (issue #52; CueRoute below): a
@@ -87,6 +87,14 @@ public:
     [[nodiscard]] float level_db() const noexcept { return level_db_.load(std::memory_order_relaxed); }
     [[nodiscard]] float pan() const noexcept { return pan_.load(std::memory_order_relaxed); }
     [[nodiscard]] bool muted() const noexcept { return mute_.load(std::memory_order_relaxed); }
+    // SOLO (issue #176, ADR 0203): the track's own flag; the Engine keeps
+    // the count of soloed tracks. Returns the flag as it was before.
+    bool exchange_solo(bool on) noexcept { return solo_.exchange(on, std::memory_order_relaxed); }
+    [[nodiscard]] bool soloed() const noexcept { return solo_.load(std::memory_order_relaxed); }
+    // Audio thread, before begin_block() / prepare(): silenced by another
+    // track's solo (some track soloed, not this one, and it is not cued).
+    // It fades like MUTE, and like MUTE it cuts the sends (cut()).
+    void set_solo_cut(bool on) noexcept { solo_cut_ = on; }
     // The bases in 0..1 (mod_params.hpp: channel_level_spec, channel_pan_spec),
     // stored by the setters (issue #108): what modulation adds to.
     [[nodiscard]] float level_unit() const noexcept { return level_unit_.load(std::memory_order_relaxed); }
@@ -117,9 +125,9 @@ public:
     void apply(float* bus_left, float* bus_right, std::uint32_t frames) noexcept;
     // Audio thread: `frames` frames of silence on the bus (the ramp moves on).
     void skip(std::uint32_t frames) noexcept;
-    // Audio thread: MUTE as picked up by the last begin_block() (it cuts
-    // the sends too, issue #48).
-    [[nodiscard]] bool cut() const noexcept { return seen_mute_; }
+    // Audio thread: MUTE (or the solo cut) as picked up by the last
+    // begin_block() (it cuts the sends too, issue #48, #176).
+    [[nodiscard]] bool cut() const noexcept { return seen_mute_ || seen_solo_cut_; }
 
     // Audio thread: the per-side gain now (after the last mix_into / skip).
     [[nodiscard]] PanGains gains() const noexcept { return {gain_[0], gain_[1]}; }
@@ -136,6 +144,7 @@ private:
     std::atomic<float> level_db_{0.0f};
     std::atomic<float> pan_{0.0f};
     std::atomic<bool> mute_{false};
+    std::atomic<bool> solo_{false};
     std::atomic<float> level_unit_{60.0f / 66.0f}; // 0 dB
     std::atomic<float> pan_unit_{0.5f};            // centre
 
@@ -143,6 +152,8 @@ private:
     float seen_db_ = 0.0f;
     float seen_pan_ = 0.0f;
     bool seen_mute_ = false;
+    bool solo_cut_ = false;
+    bool seen_solo_cut_ = false;
     float gain_[2] = {1.0f, 1.0f};
     float target_[2] = {1.0f, 1.0f};
     float step_[2] = {0.0f, 0.0f};
