@@ -1,5 +1,7 @@
 #include <pun/platform/set_file.hpp>
 
+#include <pun/engine/chain.hpp>
+
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_core/juce_core.h>
 
@@ -1090,6 +1092,50 @@ void scene_from_json(const juce::var& o, engine::SetScene& s)
     k.quantize = quantize_or(o, "quantize", k.quantize);
 }
 
+// ---- the SONG CHAIN (issue #144) ------------------------------------------------
+
+juce::var chain_to_json(const engine::SetChain& c)
+{
+    auto* o = object();
+    const juce::var keep(o);
+    o->setProperty("loop", c.loop);
+    juce::Array<juce::var> steps;
+    for (const engine::SetChainStep& s : c.steps) {
+        auto* step = object();
+        const juce::var keep_step(step);
+        step->setProperty("scene", static_cast<juce::int64>(s.scene));
+        if (s.length != engine::ChainStep::default_length) {
+            step->setProperty("length", static_cast<int>(s.length)); // absent: the scene's
+        }
+        step->setProperty("repeat", static_cast<int>(s.repeat));
+        steps.add(keep_step);
+    }
+    o->setProperty("steps", steps);
+    return keep;
+}
+
+void chain_from_json(const juce::var& o, engine::SetChain& c)
+{
+    c.loop = bool_or(o, "loop", c.loop);
+    const auto* steps = o["steps"].getArray();
+    if (steps == nullptr) {
+        return;
+    }
+    for (const juce::var& v : *steps) {
+        if (!v.isObject()) {
+            continue;
+        }
+        engine::SetChainStep s;
+        s.scene = id_or_zero(v, "scene"); // not an id: dropped by the clamp
+        s.length = whole_in(v["length"], 0, engine::ChainStep::max_length, s.length);
+        s.repeat = whole_in(v["repeat"], engine::ChainStep::repeat_min, engine::ChainStep::repeat_max, s.repeat);
+        c.steps.push_back(s);
+        if (c.steps.size() >= engine::chain_steps_max * 2) {
+            break;
+        }
+    }
+}
+
 template <typename T, typename F>
 juce::var list_to_json(const std::vector<T>& items, F to_json)
 {
@@ -1620,6 +1666,7 @@ std::string json_text(const engine::SetState& state, const std::vector<NamedSamp
     root->setProperty("master", master_to_json(state.master));
     root->setProperty("clips", list_to_json(state.clips, clip_to_json));
     root->setProperty("scenes", list_to_json(state.scenes, scene_to_json));
+    root->setProperty("chain", chain_to_json(state.chain));
     root->setProperty("modulators", modulators_to_json(state.modulators));
     if (state.row.present) {
         root->setProperty("row", row_to_json(state.row));
@@ -1660,6 +1707,7 @@ SetReadResult parse_json(std::string_view json, std::vector<SampleRef>* refs, ju
         master_from_json(section(root, "master"), state.master);
         list_from_json(root["clips"], state.clips, engine::set_clips_max * 2, clip_from_json);
         list_from_json(root["scenes"], state.scenes, engine::set_scenes_max * 2, scene_from_json);
+        chain_from_json(section(root, "chain"), state.chain);
         modulators_from_json(section(root, "modulators"), state.modulators);
         row_from_json(root["row"], state.row);
         if (samples != nullptr) {

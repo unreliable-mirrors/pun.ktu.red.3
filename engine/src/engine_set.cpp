@@ -209,6 +209,26 @@ void clamp_clips_and_scenes(SetState& state)
     }
 }
 
+// ---- the SONG CHAIN (issue #144) ----------------------------------------------
+
+// After the scenes' clamp: a step must name one of the set's scenes.
+void clamp_chain(SetState& state)
+{
+    std::set<SceneId> scenes;
+    for (const SetScene& s : state.scenes) {
+        scenes.insert(s.id);
+    }
+    std::vector<SetChainStep>& steps = state.chain.steps;
+    std::erase_if(steps, [&scenes](const SetChainStep& s) { return scenes.count(s.scene) == 0; });
+    if (steps.size() > chain_steps_max) {
+        steps.resize(chain_steps_max);
+    }
+    for (SetChainStep& s : steps) {
+        s.repeat = std::clamp(s.repeat, ChainStep::repeat_min, ChainStep::repeat_max);
+        s.length = std::min(s.length, ChainStep::max_length);
+    }
+}
+
 // ---- the modulators (issue #139) ----------------------------------------------
 
 bool valid_mod_type(ModType type) noexcept
@@ -433,6 +453,7 @@ void clamp_set_state(SetState& state)
         t.launch_quantize = LaunchQuantize::bar;
     }
     clamp_clips_and_scenes(state);
+    clamp_chain(state);
     clamp_set_modulators(state.modulators);
 
     // The TRACKS row (issue #140).
@@ -942,6 +963,7 @@ SetState Engine::capture_set() const
     state.returns = returns_set();
     state.master = master_set();
     capture_clips_and_scenes(state);
+    capture_chain(state);
     state.modulators = modulators_set();
     return state;
 }
@@ -959,6 +981,7 @@ bool Engine::restore_set(const SetState& state)
     // Clips and scenes (issue #138) first: what plays stops before the
     // tracks' sounds change under it.
     ok = restore_clips_and_scenes(s) && ok;
+    restore_chain(s); // after the scenes: its steps name them (issue #144)
 
     // Each track's instrument, through the publish path. A track the set
     // leaves out is emptied; one that already holds what the set holds is

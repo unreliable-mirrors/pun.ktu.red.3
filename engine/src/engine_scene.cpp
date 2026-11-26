@@ -85,7 +85,19 @@ bool Engine::delete_scene(SceneId scene)
     d.index = scene_store_.index_of(scene);
     d.steps = scene_history_.extract(scene);
     if (!scene_store_.remove(scene)) {
+        scene_history_.put_back(scene, std::move(d.steps));
         return false;
+    }
+    // Its chain steps go with it, in the same undo step (ADR 0170).
+    ChainContents chain = chain_store_.contents();
+    for (std::size_t i = 0; i < chain.steps.size(); ++i) {
+        if (chain.steps[i].scene == scene) {
+            d.chain_steps.emplace_back(i, chain.steps[i]);
+        }
+    }
+    if (!d.chain_steps.empty()) {
+        std::erase_if(chain.steps, [scene](const ChainStep& s) { return s.scene == scene; });
+        (void)chain_store_.set(std::move(chain));
     }
     deleted_scenes_.push_back(std::move(d));
     if (deleted_scenes_.size() > deleted_scenes_depth) {
@@ -111,6 +123,21 @@ SceneId Engine::undo_delete_scene()
         return no_scene;
     }
     scene_history_.put_back(id, std::move(d.steps));
+    // Its chain steps come back at their places (first first, so each
+    // lands where it was; past the end if the chain has shrunk since).
+    if (!d.chain_steps.empty()) {
+        ChainContents chain = chain_store_.contents();
+        for (const auto& [index, step] : d.chain_steps) {
+            const bool taken = std::any_of(chain.steps.begin(), chain.steps.end(),
+                                           [&](const ChainStep& s) { return s.id == step.id; });
+            if (taken || chain.steps.size() >= chain_steps_max) {
+                continue;
+            }
+            const std::size_t at = std::min(index, chain.steps.size());
+            chain.steps.insert(chain.steps.begin() + static_cast<std::ptrdiff_t>(at), step);
+        }
+        (void)chain_store_.set(std::move(chain));
+    }
     return id;
 }
 

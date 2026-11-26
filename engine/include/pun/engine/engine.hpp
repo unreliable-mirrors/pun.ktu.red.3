@@ -346,6 +346,7 @@
 #include <pun/engine/midi_fx.hpp>
 #include <pun/engine/return_delay.hpp>
 #include <pun/engine/return_reverb.hpp>
+#include <pun/engine/chain.hpp>
 #include <pun/engine/scene_history.hpp>
 #include <pun/engine/scene_store.hpp>
 #include <pun/engine/set_state.hpp>
@@ -563,6 +564,9 @@ public:
     //     one publish each (a clip or scene already holding the same
     //     contents keeps its version). Slots are fitted to the track count.
     //     Recording into a clip is not stopped here: the caller stops it.
+    //     The SONG CHAIN (issue #144) after the scenes: its undo history
+    //     is forgotten and the store holds the set's steps, numbered
+    //     afresh (nothing published if the steps and LOOP are the same).
     //     The modulators (issue #139) last, through the side queue as from
     //     the controls: a modulator whose settings differ gets them whole
     //     (a new type starts at its settings; one left alone runs on), and
@@ -584,6 +588,7 @@ public:
     // again, or a refused one, doesn't), and any change to the clips and
     // scenes (issue #138: the stores count them, ClipStore::changes,
     // SceneStore::changes; a new version with the same contents doesn't)
+    // or to the SONG CHAIN (issue #144, ChainStore::changes)
     // or the project's launch quantize, or any modulation call that changes
     // the bank (issue #139: a setting, a MACRO's value, an assignment; the
     // same value again doesn't). Derived changes (a render or a key
@@ -592,7 +597,8 @@ public:
     // opened set's.
     [[nodiscard]] std::uint64_t set_revision() const noexcept
     {
-        return set_revision_.load(std::memory_order_acquire) + clip_store_.changes() + scene_store_.changes();
+        return set_revision_.load(std::memory_order_acquire) + clip_store_.changes() + scene_store_.changes() +
+               chain_store_.changes();
     }
 
     // PANIC (issue #53, ADR 0066; command.hpp): a panic command, as soon as
@@ -1449,6 +1455,54 @@ public:
     ClipEditResult edit_scene_clip_contents(SceneId scene, std::size_t track, ClipContents contents,
                                             bool continues_gesture = false);
 
+    // The SONG CHAIN (issue #144, ADR 0170; chain.hpp). Control thread. One
+    // chain: up to 256 steps (a scene, a length in bars or the scene's own,
+    // a repeat x1..x16) and LOOP. The store publishes it to the audio thread
+    // as immutable Chain versions (#145 plays it). Steps go by their
+    // position (`index`); a step keeps its id (ChainStep::id) through every
+    // edit, and a duplicate gets a new one.
+    //   - append / insert: a new step (`at` past the end: last). A step
+    //     must name an existing scene (else no_scene); a 257th is refused
+    //     (full). Length and repeat are clamped (ChainStep).
+    //   - move (`to` past the end: last), set scene, set length
+    //     (ChainStep::default_length: back to the scene's), set repeat,
+    //     duplicate (the copy right after it), delete, set LOOP.
+    //   - Each edit that changes something is one undo step in the chain's
+    //     own history (ChainHistory: the scene history is one per scene,
+    //     the chain's one for the one chain), and bumps set_revision(); an
+    //     edit that changes nothing is `unchanged` (no step, no bump).
+    //     continues_gesture folds a drag of the length or repeat into the
+    //     last step. undo_chain / redo_chain put back the chain before /
+    //     after the step, without the steps whose scene has gone since.
+    //   - Deleting a scene (delete_scene) removes its steps as part of that
+    //     delete: undo_delete_scene puts them back at their places (no
+    //     chain undo step either way).
+    // Opening a set (restore_set) assigns the set's chain and clears its
+    // history.
+    [[nodiscard]] ChainStore& chain_store() noexcept { return chain_store_; }
+    [[nodiscard]] const ChainStore& chain_store() const noexcept { return chain_store_; }
+    [[nodiscard]] const ChainHistory& chain_history() const noexcept { return chain_history_; }
+    [[nodiscard]] const ChainContents& chain() const noexcept { return chain_store_.contents(); }
+    ChainEditResult append_chain_step(SceneId scene, std::uint32_t length = ChainStep::default_length,
+                                      std::uint32_t repeat = 1);
+    ChainEditResult insert_chain_step(std::size_t at, SceneId scene, std::uint32_t length = ChainStep::default_length,
+                                      std::uint32_t repeat = 1);
+    ChainEditResult move_chain_step(std::size_t index, std::size_t to);
+    ChainEditResult set_chain_step_scene(std::size_t index, SceneId scene);
+    ChainEditResult set_chain_step_length(std::size_t index, std::uint32_t length, bool continues_gesture = false);
+    ChainEditResult set_chain_step_repeat(std::size_t index, std::uint32_t repeat, bool continues_gesture = false);
+    ChainEditResult duplicate_chain_step(std::size_t index);
+    ChainEditResult delete_chain_step(std::size_t index);
+    ChainEditResult set_chain_loop(bool loop);
+    ChainEditResult undo_chain();
+    ChainEditResult redo_chain();
+    // How many steps name the scene (IN CHAIN xN).
+    [[nodiscard]] std::size_t chain_steps_of(SceneId scene) const noexcept { return chain_store_.steps_of(scene); }
+    // A step's length in bars now, one pass: its own, or its scene's
+    // (scene_length_bars: AUTO is the longest clip, 1 if none). 0: no such
+    // step.
+    [[nodiscard]] std::uint32_t chain_step_bars(std::size_t index) const;
+
     // Control thread. Keys the pitch cache renders after the keys being
     // played (a stand-in for the keys in the track's clips; issue #9). B's
     // cache gets the notes B plays for them (+ the zone's B offset as last
@@ -2019,9 +2073,14 @@ private:
         std::shared_ptr<const Scene> scene;
         std::size_t index = 0;
         SceneHistory::Steps steps;
+        // Its chain steps (issue #144), with their places, first first.
+        std::vector<std::pair<std::size_t, ChainStep>> chain_steps;
     };
     std::vector<DeletedScene> deleted_scenes_; // control thread, the newest last
     const SceneSet* scenes_now_ = nullptr;     // this block's (audio thread)
+    // The SONG CHAIN (issue #144).
+    ChainStore chain_store_;
+    ChainHistory chain_history_; // control thread
     // Shared clips (issue #39), control thread: per track, the repoints sent
     // (numbered from 1) that the audio thread may not have resolved yet.
     struct RepointSent {
@@ -2355,6 +2414,14 @@ private:
     // Clips and scenes (issue #138).
     void capture_clips_and_scenes(SetState& state) const;
     bool restore_clips_and_scenes(const SetState& state);
+    // The SONG CHAIN (issue #144).
+    void capture_chain(SetState& state) const;
+    void restore_chain(const SetState& state);
+    // The chain without the steps naming scenes the store doesn't hold.
+    [[nodiscard]] ChainContents chain_contents_for_store(ChainContents contents) const;
+    // An edit: `after` becomes the chain, one undo step (or folded into the
+    // last), `index` the step the result names.
+    ChainEditResult edit_chain(ChainContents after, std::size_t index, bool continues_gesture = false);
     // The modulators (issue #139): from the control thread's bank, and back
     // through the side queue.
     [[nodiscard]] SetModulators modulators_set() const;

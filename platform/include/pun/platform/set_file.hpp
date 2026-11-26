@@ -25,6 +25,8 @@
 //       "level_db": <db> },
 //     "clips": [ <clip>, ... ],         by id (issue #138)
 //     "scenes": [ <scene>, ... ],       in the session grid's order
+//     "chain": { "loop": false,         the SONG CHAIN (issue #144)
+//       "steps": [ <step>, ... ] },       in playing order
 //     "modulators": {                   issue #139
 //       "slots": [ <modulator> | null, ... ],   M1 first, 16; null: empty
 //       "assignments": [ <assignment>, ... ] },  in the table's order
@@ -76,6 +78,11 @@
 //     "bars": 0 (AUTO) | 1..256, "quantize": <quantize> }
 //     (sets written before ADR 0170 also have "then", "go_to" and
 //     "repeat": read and ignored)
+//   <step> = { "scene": <scene id>, "length": 1..256 (absent: the scene's own),
+//     "repeat": 1..16 }
+//     A step naming a scene the set doesn't hold is dropped; a length or
+//     repeat out of range is clamped, a missing or non-numeric one keeps
+//     its default (the scene's, x1). Past 256 steps the rest are dropped.
 //   <quantize> = "project" | "bar" | "beat" | "now"
 // Ids are the stores' own: a scene's slots name clips by them. A note that isn't a list of numbers is skipped; a slot naming a
 // clip the set doesn't hold reads as empty. A list of numbers is written on

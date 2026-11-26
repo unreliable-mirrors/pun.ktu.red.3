@@ -1139,3 +1139,95 @@ TEST_CASE("reading modulators drops a target name that doesn't resolve and keeps
     CHECK(m.assignments[2].depth == 1.0f);
     CHECK(m.assignments[3].target == pun::engine::master_address(pun::engine::master_level_slot, 0));
 }
+
+// ---- the SONG CHAIN (issue #144) ---------------------------------------------------
+
+TEST_CASE("the SONG CHAIN round-trips through the engine and a .punset file", "[sets][file][chain]")
+{
+    using pun::engine::ChainStep;
+    using pun::engine::Engine;
+    using pun::engine::SetChainStep;
+    TempDir t;
+    const fs::path path = t.dir / "chain.punset";
+
+    Engine original(manual_config());
+    original.prepare(48000.0, 64);
+    const auto a = original.create_scene();
+    const auto b = original.create_scene();
+    const auto c = original.create_scene();
+    REQUIRE(original.move_scene(c, 0));
+    REQUIRE(original.append_chain_step(b, 8, 2));
+    REQUIRE(original.append_chain_step(a));
+    REQUIRE(original.append_chain_step(c, 256, 16));
+    REQUIRE(original.append_chain_step(b, ChainStep::default_length, 5));
+    REQUIRE(original.set_chain_loop(true));
+    const SetState s = original.capture_set();
+
+    const auto from_text = SetFile::from_json(SetFile::to_json(s));
+    REQUIRE(from_text.state.has_value());
+    CHECK(from_text.state->chain == s.chain);
+
+    REQUIRE(SetFile::write(path, s).ok);
+    const auto read = SetFile::read(path);
+    REQUIRE(read.state.has_value());
+    CHECK(read.state->chain == s.chain);
+    CHECK(*read.state == s);
+
+    Engine restored(manual_config());
+    restored.prepare(48000.0, 64);
+    REQUIRE(restored.restore_set(*read.state));
+    CHECK(restored.capture_set() == s);
+    REQUIRE(restored.chain().steps.size() == 4);
+    for (std::size_t i = 0; i < 4; ++i) {
+        CHECK(restored.chain().steps[i].same_as(original.chain().steps[i]));
+    }
+    CHECK(restored.chain().loop);
+
+    // set.json: scene ids as numbers; a default length is absent.
+    const std::string text = entry_text(path, "set.json");
+    const juce::var json = juce::JSON::parse(juce::String::fromUTF8(text.c_str()));
+    const juce::var& chain = json["chain"];
+    CHECK(static_cast<bool>(chain["loop"]));
+    REQUIRE(chain["steps"].size() == 4);
+    CHECK(static_cast<int>(chain["steps"][0]["scene"]) == static_cast<int>(b));
+    CHECK(static_cast<int>(chain["steps"][0]["length"]) == 8);
+    CHECK(static_cast<int>(chain["steps"][0]["repeat"]) == 2);
+    CHECK_FALSE(chain["steps"][1].getDynamicObject()->hasProperty("length"));
+    CHECK(static_cast<int>(chain["steps"][1]["repeat"]) == 1);
+    CHECK(static_cast<int>(chain["steps"][2]["length"]) == 256);
+
+    // An empty chain is written too, and reads back empty.
+    const auto empty = SetFile::from_json(SetFile::to_json(SetState{}));
+    REQUIRE(empty.state.has_value());
+    CHECK(empty.state->chain == pun::engine::SetChain{});
+}
+
+TEST_CASE("reading the chain skips what is broken and keeps the rest", "[sets][file][chain]")
+{
+    using pun::engine::SetChainStep;
+    const auto r = SetFile::from_json(R"({ "format": 1,
+        "scenes": [ { "id": 3 }, { "id": 5 } ],
+        "chain": { "loop": "yes", "steps": [
+            { "scene": 3, "length": 4, "repeat": 2 },
+            "x",
+            { "scene": 5, "length": "long", "repeat": 99 },
+            { "scene": 7, "repeat": 1 },
+            { "scene": 3, "length": 9999, "repeat": 0 },
+            { "length": 2 },
+            { "scene": 5.5 },
+            { "scene": 5 } ] } })");
+    REQUIRE(r.state.has_value());
+    pun::engine::SetState s = *r.state;
+    CHECK_FALSE(s.chain.loop); // not a bool: the default
+    pun::engine::clamp_set_state(s);
+    REQUIRE(s.chain.steps.size() == 4);
+    CHECK(s.chain.steps[0] == SetChainStep{3, 4, 2});
+    CHECK(s.chain.steps[1] == SetChainStep{5, 0, 16}); // not a number: the scene's length
+    CHECK(s.chain.steps[2] == SetChainStep{3, 256, 1});
+    CHECK(s.chain.steps[3] == SetChainStep{5, 0, 1});
+
+    // No chain section (a set from before #144): an empty chain.
+    const auto old = SetFile::from_json(R"({ "format": 1, "scenes": [ { "id": 1 } ] })");
+    REQUIRE(old.state.has_value());
+    CHECK(old.state->chain == pun::engine::SetChain{});
+}

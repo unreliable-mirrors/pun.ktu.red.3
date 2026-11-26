@@ -17,6 +17,8 @@
 //               STEP view, launch quantize, rows and LINKED (issue #138)
 //   scenes      every scene, in order, by id: its slots (the clip lanes,
 //               one clip id per track), length and quantize
+//   chain       the SONG CHAIN: its steps (scene, length, repeat) and LOOP
+//               (issue #144)
 //   modulators  the 16 modulators and their assignments (issue #139)
 // Later issues add theirs next to it. Each section
 // has its defaults (an empty set) and its ranges; clamp_set_state() pulls
@@ -272,6 +274,25 @@ struct SetScene {
     bool operator==(const SetScene&) const = default;
 };
 
+// ---- the SONG CHAIN (issue #144, ADR 0170) -----------------------------------
+//
+// The steps by scene id (a step's own id is the store's, not the set's:
+// opening a set numbers them afresh) and LOOP.
+struct SetChainStep {
+    SceneId scene = no_scene;
+    std::uint32_t length = 0; // bars; 0: the scene's own (ChainStep::default_length)
+    std::uint32_t repeat = 1; // 1..16
+
+    bool operator==(const SetChainStep&) const = default;
+};
+
+struct SetChain {
+    bool loop = false;
+    std::vector<SetChainStep> steps; // in playing order, at most chain_steps_max
+
+    bool operator==(const SetChain&) const = default;
+};
+
 // ---- the modulators (issue #139) --------------------------------------------
 //
 // The bank as the player set it (Engine::modulation(), the control thread's
@@ -335,6 +356,8 @@ struct SetState {
     std::vector<SetClip> clips;
     // Every scene, in the order of the session grid.
     std::vector<SetScene> scenes;
+    // The SONG CHAIN (issue #144).
+    SetChain chain;
     // The 16 modulators and their assignments (issue #139).
     SetModulators modulators;
     // The TRACKS row (issue #140): the app's.
@@ -345,7 +368,7 @@ struct SetState {
     {
         return x.transport == y.transport && same_list(x.tracks, y.tracks) && same_list(x.channels, y.channels) &&
                x.returns == y.returns && x.master == y.master && x.clips == y.clips && x.scenes == y.scenes &&
-               x.modulators == y.modulators && x.row == y.row;
+               x.chain == y.chain && x.modulators == y.modulators && x.row == y.row;
     }
 
 private:
@@ -378,6 +401,9 @@ private:
 // normalised (clip.hpp, scene.hpp) and an empty name gets the store's
 // (CLIP_001, SCENE_001). A slot naming a clip the set doesn't hold is
 // emptied, and a scene holds at most set_tracks_max slots.
+// The chain (issue #144): a step naming a scene the set doesn't hold is
+// dropped; a repeat is clamped to 1..16, a length to 0..256 (0: the
+// scene's); past 256 steps the rest are dropped.
 // The modulators: a slot of a type this build doesn't know is emptied; a
 // setting is clamped as the bank clamps it (NaN: the type's default), and
 // the settings a type doesn't use are 0. An assignment is dropped when its

@@ -136,6 +136,7 @@ Engine::Engine(const EngineConfig& config)
             listen_exchange_.collect(); // replaced ListenSets, and buffers no one holds
             clip_store_.collect();      // replaced ClipSets, and clip versions no one holds (issue #32)
             scene_store_.collect();     // replaced SceneSets, and scene versions no one holds (issue #58)
+            chain_store_.collect();     // replaced Chain versions (issue #144)
             for (const auto& fx : fx_) {
                 (void)fx->collect();    // replaced FX chains, and effects no one holds (issue #42)
             }
