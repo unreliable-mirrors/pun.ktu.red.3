@@ -111,6 +111,8 @@ std::unique_ptr<ProjectSnapshot> rich_zone()
     s->zone.filter.cutoff_hz = 1200.0;
     s->zone.filter.resonance = 0.3f;
     s->zone.filter.env_octaves = 1.5;
+    s->zone.filter.envelope = {0.02, 0.08, 0.4f, 0.05}; // its own (ADR 0174)
+    s->zone.filter.env_velocity = 0.5f;                // heard on the second note (velocity 0.7)
     return s;
 }
 
@@ -184,7 +186,7 @@ std::size_t first_at(const AudioBuffer& b, float level)
 
 } // namespace
 
-TEST_CASE("modulation sound: the registry has the sound's nine targets, the zone's at A and B offset at B",
+TEST_CASE("modulation sound: the registry has the sound's fourteen targets, the zone's at A and B offset at B",
           "[modulation][sound]")
 {
     const ModParamIndex index(16);
@@ -207,7 +209,11 @@ TEST_CASE("modulation sound: the registry has the sound's nine targets, the zone
     CHECK(sound_address(0, SoundParam::cutoff).slot == pun::engine::sound_slot_a);
     CHECK(sound_address(0, SoundParam::balance).slot == pun::engine::sound_slot_a);
     CHECK(sound_address(0, SoundParam::b_offset).slot == pun::engine::sound_slot_b);
-    CHECK_FALSE(index.valid(ModAddress{ModDomain::sound, 0, 0, 9}));
+    CHECK(index.valid(ModAddress{ModDomain::sound, 0, 0, 9})); // the filter envelope's Attack (ADR 0174)
+    CHECK_FALSE(index.valid(ModAddress{ModDomain::sound, 0, 0, 14}));
+    CHECK(sound_address(0, SoundParam::filter_vel).slot == pun::engine::sound_slot_a);
+    CHECK(mod_from_unit(sound_param_spec(SoundParam::filter_decay), 0.5f) == Approx(std::sqrt(0.001 * 30.0)).epsilon(1e-5));
+    CHECK(mod_from_unit(sound_param_spec(SoundParam::filter_vel), 0.25f) == Approx(0.25f));
     CHECK_FALSE(index.valid(ModAddress{ModDomain::sound, 0, 2, 0}));
     CHECK_FALSE(index.valid(sound_address(16, SoundParam::cutoff)));
     // Curves: cutoff and the times are log, the rest linear.
@@ -234,7 +240,8 @@ TEST_CASE("modulation sound: a constant macro renders exactly as the zone set to
     const auto zone = rich_zone();
     const SoundParam p = GENERATE(SoundParam::cutoff, SoundParam::resonance, SoundParam::filter_env,
                                   SoundParam::attack, SoundParam::decay, SoundParam::sustain, SoundParam::release,
-                                  SoundParam::balance);
+                                  SoundParam::balance, SoundParam::filter_attack, SoundParam::filter_decay,
+                                  SoundParam::filter_sustain, SoundParam::filter_release, SoundParam::filter_vel);
     const float depth = GENERATE(0.15f, -0.2f);
     CAPTURE(static_cast<int>(p), depth);
     ProjectSnapshot set = *zone;
@@ -248,6 +255,17 @@ TEST_CASE("modulation sound: a constant macro renders exactly as the zone set to
     case SoundParam::sustain: z.amp.sustain_level = moved(p, z.amp.sustain_level, depth); break;
     case SoundParam::release: z.amp.release_seconds = moved(p, static_cast<float>(z.amp.release_seconds), depth); break;
     case SoundParam::balance: z.balance = moved(p, z.balance, depth); break;
+    case SoundParam::filter_attack:
+        z.filter.envelope.attack_seconds = moved(p, static_cast<float>(z.filter.envelope.attack_seconds), depth);
+        break;
+    case SoundParam::filter_decay:
+        z.filter.envelope.decay_seconds = moved(p, static_cast<float>(z.filter.envelope.decay_seconds), depth);
+        break;
+    case SoundParam::filter_sustain: z.filter.envelope.sustain_level = moved(p, z.filter.envelope.sustain_level, depth); break;
+    case SoundParam::filter_release:
+        z.filter.envelope.release_seconds = moved(p, static_cast<float>(z.filter.envelope.release_seconds), depth);
+        break;
+    case SoundParam::filter_vel: z.filter.env_velocity = moved(p, z.filter.env_velocity, depth); break;
     case SoundParam::b_offset: break;
     }
     Run plain;
@@ -312,6 +330,7 @@ TEST_CASE("modulation sound: cutoff, reso and filter env are heard", "[modulatio
                                             pun::test::instant_envelope());
     zone->zone.filter.type = FilterType::low_pass;
     zone->zone.filter.cutoff_hz = 500.0;
+    zone->zone.filter.envelope = pun::test::instant_envelope(); // the filter envelope sits at 1 (ADR 0174)
     const auto at = [&](const ProjectSnapshot& z, std::vector<ModAssignment> a, double hz) {
         Run run;
         run.macro = true;

@@ -28,6 +28,7 @@ VoicePool::VoicePool(std::size_t voices, std::size_t fade_slots, std::size_t liv
     reserve_zone(0);
     filters_ = std::make_unique<VoiceFilter[]>(slots_);
     filter_stereo_ = std::make_unique<bool[]>(slots_);
+    filter_envs_ = std::make_unique<FilterEnvelope[]>(slots_);
     for (std::vector<float>& f : fade_in_) {
         f.assign(declick_frames_, 0.0f);
     }
@@ -127,6 +128,7 @@ void VoicePool::reset() noexcept
         b_array_[i].layer = 1;
         filters_[i].reset();
         filter_stereo_[i] = false;
+        filter_envs_[i] = FilterEnvelope{};
     }
     // The stack pops from the back: shifter 0 is used first.
     free_count_ = live_shifters_;
@@ -285,6 +287,7 @@ KeySource VoicePool::note_on(std::size_t zi, const SamplerZone& zone, bool may_p
         if (fade < slots_) { // its filter goes with it (issue #24)
             filters_[fade] = filters_[slot];
             filter_stereo_[fade] = filter_stereo_[slot];
+            filter_envs_[fade] = filter_envs_[slot];
         }
         for (Voice* layers : {slots_array_.get(), b_array_.get()}) {
             Voice& victim = layers[slot];
@@ -352,7 +355,9 @@ KeySource VoicePool::note_on(std::size_t zi, const SamplerZone& zone, bool may_p
     b_array_[slot].serial = serial;
     slots_array_[slot].zone = static_cast<std::uint8_t>(zi); // both layers: the slot's filter follows the zone
     b_array_[slot].zone = static_cast<std::uint8_t>(zi);
-    // The note's filter (issue #24), from silence at the zone's settings.
+    // The note's filter envelope (ADR 0174) and filter (issue #24), from
+    // silence at the zone's settings.
+    start_filter_envelope(slot, z.filter_targets, std::clamp(velocity, 0.0f, 1.0f));
     filters_[slot].start(z.filter_targets, filter_level(slot));
     filter_stereo_[slot] = (sounds(a.source) && a.sample->channel_count() == 2) ||
                            (sounds(b.source) && b.sample->channel_count() == 2);
@@ -579,15 +584,20 @@ void VoicePool::note_off(std::size_t zi, std::uint8_t note, std::int64_t now) no
         if (slot_idle(i)) {
             continue;
         }
+        bool released = false;
         for (Voice* layers : {slots_array_.get(), b_array_.get()}) {
             Voice& v = layers[i];
             if (v.note == note && v.zone == zi && v.envelope.held()) {
                 v.envelope.release();
+                released = true;
                 v.path = nullptr; // RESUME: the key rewinds; its path stops here
                 if (v.envelope.idle()) { // release time 0
                     free_slot(v);
                 }
             }
+        }
+        if (released) { // the note's filter envelope too (ADR 0174)
+            filter_envelope(i).release();
         }
         if (slot_idle(i)) {
             --active_;
@@ -627,6 +637,9 @@ void VoicePool::release_zones(std::size_t only, std::int64_t now, std::uint32_t 
         if (slot_idle(i)) {
             continue;
         }
+        if (all || slots_array_[i].zone == only) { // the note's filter envelope too (ADR 0174)
+            filter_envelope(i).release_within(max_release_frames);
+        }
         for (Voice* layers : {slots_array_.get(), b_array_.get()}) {
             Voice& v = layers[i];
             if (v.envelope.idle() || (!all && v.zone != only)) {
@@ -658,6 +671,7 @@ void VoicePool::cut_all() noexcept
             }
         }
         filters_[s].reset();
+        filter_envs_[s] = FilterEnvelope{};
     }
     active_ = 0;
 }
@@ -746,6 +760,9 @@ void VoicePool::restart_fresh(std::size_t s, const Zone& z) noexcept
         if (v.envelope.idle()) {
             free_slot(v);
         }
+    }
+    if (filter_envs_[s].envelope.stage() != AmpEnvelope::Stage::release) { // let go at its first frame: as it is
+        start_filter_envelope(s, z.filter_targets, filter_envs_[s].velocity);
     }
     filters_[s].start(z.filter_targets, filter_level(s));
 }
@@ -1006,6 +1023,7 @@ VoiceInfo VoicePool::info(std::size_t slot) const noexcept
     const Voice& b = b_array_[slot];
     VoiceInfo i = layer_info(a.envelope.idle() && !b.envelope.idle() ? b : a);
     i.filter_cutoff_hz = filters_[slot].active() && !slot_idle(slot) ? filters_[slot].cutoff_hz() : 0.0;
+    i.filter_envelope_level = slot_idle(slot) ? 0.0f : filter_envelope_now(slot);
     return i;
 }
 
@@ -1016,6 +1034,7 @@ VoiceInfo VoicePool::info(std::size_t slot, SoundSlot layer) const noexcept
     }
     VoiceInfo i = layer_info(layer == SoundSlot::a ? slots_array_[slot] : b_array_[slot]);
     i.filter_cutoff_hz = filters_[slot].active() && !slot_idle(slot) ? filters_[slot].cutoff_hz() : 0.0;
+    i.filter_envelope_level = slot_idle(slot) ? 0.0f : filter_envelope_now(slot);
     return i;
 }
 
@@ -1652,6 +1671,9 @@ bool VoicePool::render_filtered(std::size_t s, float* left, float* right, std::u
         if (filter.left() == 0) {
             filter.begin_chunk(zones_[slots_array_[s].zone].filter_targets, filter_level(s));
             if (!filter.active()) { // turned off and back at the input: the rest unfiltered
+                if (!filter_envs_[s].envelope.idle()) {
+                    filter_envs_[s].behind += frames - done;
+                }
                 std::uint32_t e = 0;
                 const bool sounding = render_pair(s, left + done, right + done, frames - done, tape_counted, e);
                 ended = done + e;
@@ -1664,6 +1686,12 @@ bool VoicePool::render_filtered(std::size_t s, float* left, float* right, std::u
         std::uint32_t e = 0;
         const bool sounding = render_pair(s, l, r, n, tape_counted, e);
         const std::uint32_t got = sounding ? n : e;
+        AmpEnvelope& envelope = filter_envs_[s].envelope; // ADR 0174: frame by frame, as the layers'
+        if (!envelope.idle()) {
+            for (std::uint32_t i = 0; i < n; ++i) {
+                envelope.next();
+            }
+        }
         if (stereo) {
             filter.process<true>(l, r, got);
             for (std::uint32_t i = 0; i < got; ++i) {
@@ -1697,12 +1725,21 @@ bool VoicePool::render_slot(std::size_t s, const Zone& z, float* left, float* ri
     if (!b.envelope.idle()) {
         b.envelope.retime(z.envelope_times);
     }
+    FilterEnvelope& fe = filter_envs_[s]; // ADR 0174: retimed as the layers are
+    if (!fe.envelope.idle() && !(fe.envelope.current_times() == z.filter_targets.envelope)) {
+        filter_envelope(s).retime(z.filter_targets.envelope);
+    }
     VoiceFilter& filter = filters_[s];
     if (z.filter_targets.on && !filter.active()) { // turned on under the note: wakes from the input
         filter.wake(z.filter_targets, filter_level(s));
     }
-    return filter.active() ? render_filtered(s, left, right, frames, tape_counted, ended)
-                           : render_pair(s, left, right, frames, tape_counted, ended);
+    if (filter.active()) {
+        return render_filtered(s, left, right, frames, tape_counted, ended);
+    }
+    if (!fe.envelope.idle()) { // not heard: it catches up when needed
+        fe.behind += frames;
+    }
+    return render_pair(s, left, right, frames, tape_counted, ended);
 }
 
 void VoicePool::render(float* left, float* right, std::uint32_t frames, std::int64_t start) noexcept

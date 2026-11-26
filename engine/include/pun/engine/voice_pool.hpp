@@ -118,8 +118,15 @@
 // independent of the envelope.
 //
 // Filter (issue #24, ADR 0057, voice_filter.hpp): one filter per slot, on the
-// sum of its A and B layers (after the balance), driven by the amp envelope
-// (layer A's level; B's when A is not sounding). The zone's settings are read
+// sum of its A and B layers (after the balance), driven by the note's filter
+// envelope (ADR 0174): one per slot, an AmpEnvelope at the zone's
+// filter.envelope, started at the note on, released at the note off (PANIC:
+// within its cap, as the layers), retimed as the amp envelope is; its level
+// is scaled by the VEL scale the note took at its start. The note still ends
+// with its layers' amp envelopes. While the slot's filter is not active the
+// envelope is not run frame by frame: it counts the frames it is behind and
+// catches up (AmpEnvelope::skip) when it is next needed (the filter wakes, a
+// note off, a retime). The zone's settings are read
 // every block (set_filter); sounding notes glide to them. A slot renders its
 // layers into a scratch buffer in the filter's chunks (VoiceFilter::chunk
 // frames, counted from the note on), filters them and adds them to the
@@ -253,6 +260,7 @@ struct VoiceInfo {
     SoundSlot sound = SoundSlot::a; // the layer (issue #17): A, or B
     float mix = 1.0f;               // the layer's balance gain now (issue #17)
     double filter_cutoff_hz = 0.0;  // the slot's filter cutoff now, envelope included (issue #24); 0: not filtering
+    float filter_envelope_level = 0.0f; // the slot's filter envelope now, 0-1, before VEL (ADR 0174)
     std::uint8_t zone = 0;          // the zone (track) the note was started in (issue #29)
 };
 
@@ -711,11 +719,43 @@ private:
     // Adds what is left of slot s's filter tail (its ringing after the note
     // ended) into the first rames frames.
     void render_tail(std::size_t s, float* left, float* right, std::uint32_t frames) noexcept;
-    // The amp envelope level the slot's filter follows.
-    [[nodiscard]] float filter_level(std::size_t s) const noexcept
+    // A slot's filter envelope (ADR 0174, see the top of this file).
+    struct FilterEnvelope {
+        AmpEnvelope envelope;
+        float velocity = 1.0f;     // the note's velocity, 0-1
+        float scale = 1.0f;        // the sweep's VEL scale, 1 - VEL (1 - velocity), taken at the note's start
+        std::uint64_t behind = 0;  // frames not run yet (the filter was not active)
+    };
+    // Slot s's filter envelope, caught up.
+    AmpEnvelope& filter_envelope(std::size_t s) noexcept
     {
-        const Voice& a = slots_array_[s];
-        return !a.envelope.idle() ? a.envelope.level() : b_array_[s].envelope.level();
+        FilterEnvelope& f = filter_envs_[s];
+        if (f.behind > 0) {
+            f.envelope.skip(f.behind);
+            f.behind = 0;
+        }
+        return f.envelope;
+    }
+    // Starts slot s's filter envelope at the zone's filter targets.
+    void start_filter_envelope(std::size_t s, const FilterTargets& t, float velocity) noexcept
+    {
+        FilterEnvelope& f = filter_envs_[s];
+        f.envelope.start(t.envelope);
+        f.velocity = velocity;
+        f.scale = filter_velocity_scale(t.env_velocity, velocity);
+        f.behind = 0;
+    }
+    // Slot s's filter envelope level now (caught up on a copy), before the VEL scale.
+    [[nodiscard]] float filter_envelope_now(std::size_t s) const noexcept
+    {
+        AmpEnvelope e = filter_envs_[s].envelope;
+        e.skip(filter_envs_[s].behind);
+        return e.level();
+    }
+    // The level the slot's filter follows: its filter envelope's x the VEL scale.
+    [[nodiscard]] float filter_level(std::size_t s) noexcept
+    {
+        return filter_envelope(s).level() * filter_envs_[s].scale;
     }
 
     // The layer's balance gain for this frame (issue #17), gliding to its target.
@@ -854,6 +894,7 @@ private:
     float mix_coeff_ = 1.0f;             // the glide per frame (~5 ms)
     std::unique_ptr<VoiceFilter[]> filters_;     // one per slot (issue #24)
     std::unique_ptr<bool[]> filter_stereo_;      // per slot: the note has a stereo layer
+    std::unique_ptr<FilterEnvelope[]> filter_envs_; // one per slot (ADR 0174)
     float filter_scratch_[2][VoiceFilter::chunk] = {};
     KeySource last_b_source_ = KeySource::none;
     std::uint8_t last_b_note_ = 0;

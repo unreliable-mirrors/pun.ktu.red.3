@@ -55,7 +55,8 @@
 //     "depth": -1..1, "polarity": "bi" | "uni" }
 //   <target> = what the parameter is, never its place in the registry:
 //     "sound/<track>/cutoff" | resonance | filter_env | attack | decay | sustain
-//       | release | balance | b_offset
+//       | release | balance | b_offset | filter_attack | filter_decay
+//       | filter_sustain | filter_release | filter_vel (ADR 0174)
 //     "channel/<track>/level" | pan | send_a | send_b
 //     "track_fx/<track>/<slot>/p<n>" (n 1..8) | "track_fx/<track>/<slot>/mix"
 //     "midi_fx/<track>/<slot>/p<n>" (n 1..9)
@@ -109,6 +110,9 @@
 //     "amp": { "attack_seconds", "decay_seconds", "sustain_level", "release_seconds" },
 //     "filter": { "type": "off" | "low_pass" | "high_pass" | "band_pass",
 //                 "cutoff_hz", "resonance", "env_octaves" },
+//     "filter_env": { "attack_seconds", "decay_seconds", "sustain_level",
+//                     "release_seconds", "vel" } (ADR 0174; a set without
+//                     it takes the amp's ADSR and vel 0),
 //     "resampler": "sinc" | "linear", "may_play_uncached": true,
 //     "direction": "forward" | "reverse" | "ping_pong",
 //     "tape": { "on", "length_seconds", "rewind_seconds", "mode": "restart" | "resume" },

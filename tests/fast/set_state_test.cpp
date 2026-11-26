@@ -83,6 +83,11 @@ SamplerZone rich_zone(std::shared_ptr<const Sample> a_source, std::shared_ptr<co
     z.filter.cutoff_hz = 3100.0;
     z.filter.resonance = 0.375f;
     z.filter.env_octaves = 1.5;
+    z.filter.envelope.attack_seconds = 0.03; // the filter envelope (ADR 0174)
+    z.filter.envelope.decay_seconds = 0.7;
+    z.filter.envelope.sustain_level = 0.2f;
+    z.filter.envelope.release_seconds = 1.25;
+    z.filter.env_velocity = 0.75f;
     z.resampler = pun::engine::ResamplerKind::linear;
     z.may_play_uncached = false;
     z.direction = pun::engine::PlayDirection::reverse;

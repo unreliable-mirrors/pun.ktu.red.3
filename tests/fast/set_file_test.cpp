@@ -141,6 +141,38 @@ TEST_CASE("a failed save leaves the old set file untouched", "[sets][file]")
     CHECK(read.state->transport.tempo_bpm == 101.0);
 }
 
+TEST_CASE("a set written before the filter envelope opens with the amp ADSR in it and VEL 0", "[sets][file]")
+{
+    // ADR 0174: Env followed the amp envelope then; with the amp ADSR copied
+    // in the set renders as it did (filter_envelope_test.cpp compares the
+    // render with one made before the change).
+    const auto r = SetFile::from_json(R"({ "format": 1, "tracks": [
+        { "amp": { "attack_seconds": 0.004, "decay_seconds": 0.25, "sustain_level": 0.4, "release_seconds": 0.6 },
+          "filter": { "type": "low_pass", "cutoff_hz": 900, "resonance": 0.3, "env_octaves": 2.5 } },
+        { "amp": { "attack_seconds": 0.01 },
+          "filter_env": { "attack_seconds": 0.2, "vel": 0.5 } } ] })");
+    REQUIRE(r.state.has_value());
+    REQUIRE(r.state->tracks.size() == 2);
+    const pun::engine::SetTrack& old = r.state->tracks[0];
+    CHECK(old.filter.envelope == old.amp);
+    CHECK(old.filter.envelope.decay_seconds == 0.25);
+    CHECK(old.filter.env_velocity == 0.0f);
+    CHECK(old.filter.env_octaves == 2.5);
+    // A set with it reads it; a missing field takes a new sound's default.
+    const pun::engine::SetTrack& with = r.state->tracks[1];
+    CHECK(with.filter.envelope.attack_seconds == 0.2);
+    CHECK(with.filter.envelope.decay_seconds == pun::engine::FilterSettings::default_envelope.decay_seconds);
+    CHECK(with.filter.envelope.sustain_level == 0.0f);
+    CHECK(with.filter.env_velocity == 0.5f);
+    // Out of range: clamped.
+    const auto wild = SetFile::from_json(
+        R"({ "format": 1, "tracks": [ { "filter_env": { "attack_seconds": 99, "sustain_level": -1, "vel": 7 } } ] })");
+    REQUIRE(wild.state.has_value());
+    CHECK(wild.state->tracks[0].filter.envelope.attack_seconds == pun::engine::AmpEnvelopeSettings::max_seconds);
+    CHECK(wild.state->tracks[0].filter.envelope.sustain_level == 0.0f);
+    CHECK(wild.state->tracks[0].filter.env_velocity == 1.0f);
+}
+
 TEST_CASE("a set file that can't be opened says why", "[sets][file]")
 {
     TempDir t;
@@ -278,6 +310,11 @@ SetTrack rich_track(std::shared_ptr<const Sample> a, std::shared_ptr<const Sampl
     t.filter.cutoff_hz = 1234.5678;
     t.filter.resonance = 0.987654321f;
     t.filter.env_octaves = -2.25;
+    t.filter.envelope.attack_seconds = 0.0123; // the filter envelope (ADR 0174)
+    t.filter.envelope.decay_seconds = 2.5e-6;
+    t.filter.envelope.sustain_level = 0.765432109f;
+    t.filter.envelope.release_seconds = 12.75;
+    t.filter.env_velocity = 0.33333334f;
     t.resampler = pun::engine::ResamplerKind::linear;
     t.may_play_uncached = false;
     t.direction = pun::engine::PlayDirection::ping_pong;
@@ -400,6 +437,8 @@ TEST_CASE("every field of a set's tracks round-trips through a .punset file, the
     CHECK(static_cast<double>(json["samples"][1]["sample_rate"]) == 96000.0);
     CHECK(json["tracks"][0]["filter"]["type"].toString() == "band_pass");
     CHECK(json["tracks"][0]["direction"].toString() == "ping_pong");
+    CHECK(static_cast<double>(json["tracks"][0]["filter_env"]["release_seconds"]) == 12.75);
+    CHECK(static_cast<double>(json["tracks"][0]["filter_env"]["vel"]) == static_cast<double>(0.33333334f));
 
     // The WAVs are 32-bit float, stored.
     {
@@ -585,6 +624,9 @@ TEST_CASE("every double in set.json reads back exactly", "[sets][file]")
         t.amp.release_seconds = next() * 30.0;
         t.filter.cutoff_hz = 20.0 + next() * 19980.0;
         t.filter.env_octaves = -10.0 + 20.0 * next();
+        t.filter.envelope.attack_seconds = next() * 30.0;
+        t.filter.envelope.release_seconds = std::pow(10.0, -9.0 + 10.0 * next());
+        t.filter.env_velocity = static_cast<float>(next());
         t.a.shape.bars = std::pow(10.0, -4.0 + 9.0 * next());
         t.a.shape.seconds = next();
         t.balance = static_cast<float>(next());

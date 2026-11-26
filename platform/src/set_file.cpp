@@ -462,6 +462,13 @@ juce::var track_to_json(const engine::SetTrack& t, const std::vector<NamedSample
     filter->setProperty("resonance", static_cast<double>(t.filter.resonance));
     filter->setProperty("env_octaves", t.filter.env_octaves);
     o->setProperty("filter", juce::var(filter));
+    auto* filter_env = object(); // ADR 0174
+    filter_env->setProperty("attack_seconds", t.filter.envelope.attack_seconds);
+    filter_env->setProperty("decay_seconds", t.filter.envelope.decay_seconds);
+    filter_env->setProperty("sustain_level", static_cast<double>(t.filter.envelope.sustain_level));
+    filter_env->setProperty("release_seconds", t.filter.envelope.release_seconds);
+    filter_env->setProperty("vel", static_cast<double>(t.filter.env_velocity));
+    o->setProperty("filter_env", juce::var(filter_env));
     o->setProperty("resampler", enum_name(t.resampler, resamplers));
     o->setProperty("may_play_uncached", t.may_play_uncached);
     o->setProperty("direction", enum_name(t.direction, directions));
@@ -499,6 +506,20 @@ void track_from_json(const juce::var& o, std::size_t index, engine::SetTrack& t,
         t.filter.cutoff_hz = number_or(filter, "cutoff_hz", t.filter.cutoff_hz);
         t.filter.resonance = static_cast<float>(number_or(filter, "resonance", t.filter.resonance));
         t.filter.env_octaves = number_or(filter, "env_octaves", t.filter.env_octaves);
+    }
+    // ADR 0174: a set without "filter_env" is from before the filter envelope,
+    // when Env followed the amp envelope: it opens with the amp ADSR copied in
+    // and VEL 0, so it sounds as it did.
+    if (const juce::var& fe = o["filter_env"]; fe.isObject()) {
+        engine::AmpEnvelopeSettings& e = t.filter.envelope;
+        e.attack_seconds = number_or(fe, "attack_seconds", e.attack_seconds);
+        e.decay_seconds = number_or(fe, "decay_seconds", e.decay_seconds);
+        e.sustain_level = static_cast<float>(number_or(fe, "sustain_level", e.sustain_level));
+        e.release_seconds = number_or(fe, "release_seconds", e.release_seconds);
+        t.filter.env_velocity = static_cast<float>(number_or(fe, "vel", t.filter.env_velocity));
+    } else {
+        t.filter.envelope = t.amp;
+        t.filter.env_velocity = 0.0f;
     }
     t.resampler = enum_or(o, "resampler", resamplers, t.resampler);
     t.may_play_uncached = bool_or(o, "may_play_uncached", t.may_play_uncached);
@@ -1284,11 +1305,13 @@ void modulator_from_json(const juce::var& v, engine::ModulatorSettings& s)
 // modulator's settings are by index: what an index means is the type's in
 // the slot, and the address keeps it when the type changes (ADR 0143, 0145).
 constexpr std::array<const char*, engine::sound_param_count> sound_param_keys{
-    "cutoff", "resonance", "filter_env", "attack", "decay", "sustain", "release", "balance", "b_offset"};
+    "cutoff",         "resonance",    "filter_env",     "attack",         "decay",
+    "sustain",        "release",      "balance",        "b_offset",       "filter_attack",
+    "filter_decay",   "filter_sustain", "filter_release", "filter_vel"};
 constexpr std::array<const char*, engine::channel_param_count> channel_param_keys{"level", "pan", "send_a", "send_b"};
 constexpr std::array<const char*, engine::mod_domain_count> mod_domain_names{
     "sound", "midi_fx", "track_fx", "channel", "track_comp", "returns", "master", "modulator"};
-static_assert(static_cast<int>(engine::SoundParam::b_offset) == 8 && static_cast<int>(engine::ChannelParam::send_b) == 3 &&
+static_assert(static_cast<int>(engine::SoundParam::filter_vel) == 13 && static_cast<int>(engine::ChannelParam::send_b) == 3 &&
               static_cast<int>(engine::ModDomain::modulator) == 7);
 
 template <std::size_t N>

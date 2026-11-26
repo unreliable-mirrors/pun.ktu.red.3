@@ -394,6 +394,13 @@ void clamp_set_track(SetTrack& t) noexcept
     f.resonance = finite_clamp(f.resonance, 0.0f, 1.0f, df.resonance);
     f.env_octaves =
         finite_clamp(f.env_octaves, -FilterSettings::max_env_octaves, FilterSettings::max_env_octaves, df.env_octaves);
+    AmpEnvelopeSettings& fe = f.envelope; // ADR 0174
+    const AmpEnvelopeSettings& dfe = df.envelope;
+    fe.attack_seconds = finite_clamp(fe.attack_seconds, 0.0, AmpEnvelopeSettings::max_seconds, dfe.attack_seconds);
+    fe.decay_seconds = finite_clamp(fe.decay_seconds, 0.0, AmpEnvelopeSettings::max_seconds, dfe.decay_seconds);
+    fe.sustain_level = finite_clamp(fe.sustain_level, 0.0f, 1.0f, dfe.sustain_level);
+    fe.release_seconds = finite_clamp(fe.release_seconds, 0.0, AmpEnvelopeSettings::max_seconds, dfe.release_seconds);
+    f.env_velocity = finite_clamp(f.env_velocity, 0.0f, 1.0f, df.env_velocity);
 
     if (t.resampler != ResamplerKind::linear && t.resampler != ResamplerKind::sinc) {
         t.resampler = ResamplerKind::sinc;

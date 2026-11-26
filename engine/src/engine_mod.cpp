@@ -339,6 +339,11 @@ bool Engine::mod_base(const ModAddress& a, float& unit, std::uint8_t& kind) cons
         case SoundParam::decay: value = static_cast<float>(zone.amp.decay_seconds); break;
         case SoundParam::sustain: value = zone.amp.sustain_level; break;
         case SoundParam::release: value = static_cast<float>(zone.amp.release_seconds); break;
+        case SoundParam::filter_attack: value = static_cast<float>(zone.filter.envelope.attack_seconds); break;
+        case SoundParam::filter_decay: value = static_cast<float>(zone.filter.envelope.decay_seconds); break;
+        case SoundParam::filter_sustain: value = zone.filter.envelope.sustain_level; break;
+        case SoundParam::filter_release: value = static_cast<float>(zone.filter.envelope.release_seconds); break;
+        case SoundParam::filter_vel: value = zone.filter.env_velocity; break;
         case SoundParam::balance: value = zone.balance; break;
         case SoundParam::b_offset:
             value = static_cast<float>(
@@ -603,6 +608,17 @@ void Engine::sound_mod_update() noexcept
             st.unit[static_cast<std::size_t>(SoundParam::sustain)] = mod_to_unit(sound_sustain_spec, zone.amp.sustain_level);
             st.unit[static_cast<std::size_t>(SoundParam::release)] =
                 mod_to_unit(sound_time_spec, static_cast<float>(zone.amp.release_seconds));
+            const AmpEnvelopeSettings& fenv = zone.filter.envelope; // ADR 0174
+            st.unit[static_cast<std::size_t>(SoundParam::filter_attack)] =
+                mod_to_unit(sound_time_spec, static_cast<float>(fenv.attack_seconds));
+            st.unit[static_cast<std::size_t>(SoundParam::filter_decay)] =
+                mod_to_unit(sound_time_spec, static_cast<float>(fenv.decay_seconds));
+            st.unit[static_cast<std::size_t>(SoundParam::filter_sustain)] =
+                mod_to_unit(sound_sustain_spec, fenv.sustain_level);
+            st.unit[static_cast<std::size_t>(SoundParam::filter_release)] =
+                mod_to_unit(sound_time_spec, static_cast<float>(fenv.release_seconds));
+            st.unit[static_cast<std::size_t>(SoundParam::filter_vel)] =
+                mod_to_unit(sound_filter_vel_spec, zone.filter.env_velocity);
             st.unit[static_cast<std::size_t>(SoundParam::balance)] = mod_to_unit(sound_balance_spec, zone.balance);
             st.b_offset = std::clamp(zone.b_offset_semitones, -SamplerZone::max_b_offset, SamplerZone::max_b_offset);
             st.unit[static_cast<std::size_t>(SoundParam::b_offset)] =
@@ -635,6 +651,12 @@ void Engine::sound_mod_update() noexcept
             FilterSettings filter = zone.filter;
             filter.resonance = static_cast<float>(value(SoundParam::resonance, filter.resonance));
             filter.env_octaves = value(SoundParam::filter_env, filter.env_octaves);
+            filter.envelope.attack_seconds = value(SoundParam::filter_attack, filter.envelope.attack_seconds);
+            filter.envelope.decay_seconds = value(SoundParam::filter_decay, filter.envelope.decay_seconds);
+            filter.envelope.sustain_level =
+                static_cast<float>(value(SoundParam::filter_sustain, filter.envelope.sustain_level));
+            filter.envelope.release_seconds = value(SoundParam::filter_release, filter.envelope.release_seconds);
+            filter.env_velocity = static_cast<float>(value(SoundParam::filter_vel, filter.env_velocity));
             const bool others = moved;
             filter.cutoff_hz = value(SoundParam::cutoff, filter.cutoff_hz);
             if (others) {

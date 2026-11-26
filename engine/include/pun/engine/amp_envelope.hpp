@@ -250,6 +250,59 @@ public:
         return 0.0f;
     }
 
+    // Advances `n` frames at once: as n calls of next() would, but a stage's
+    // curve is jumped along in one step (so to within rounding, not
+    // bit-identical). For an envelope nobody hears that catches up (a filter
+    // envelope while its filter is off, ADR 0174). Cheap: a few steps per
+    // stage it crosses.
+    void skip(std::uint64_t n) noexcept
+    {
+        while (n > 0) {
+            switch (stage_) {
+            case Stage::idle: return;
+            case Stage::sustain:
+                if (sustain_now_ != times_.sustain) {
+                    glide_by(n);
+                    level_ = sustain_now_;
+                    if (level_ == 0.0f) {
+                        reset();
+                    }
+                }
+                return;
+            case Stage::attack:
+            case Stage::fade:
+                if (n < left_) {
+                    left_ -= static_cast<std::uint32_t>(n);
+                    level_ += step_ * static_cast<float>(n);
+                    return;
+                }
+                break;
+            case Stage::decay:
+                if (n < left_) {
+                    left_ -= static_cast<std::uint32_t>(n);
+                    x_ *= std::pow(r_, static_cast<double>(n));
+                    glide_by(n);
+                    level_ = sustain_now_ + (from_ - sustain_now_) * shape();
+                    return;
+                }
+                glide_by(left_ - 1u);
+                break;
+            case Stage::release:
+                if (n < left_) {
+                    left_ -= static_cast<std::uint32_t>(n);
+                    x_ *= std::pow(r_, static_cast<double>(n));
+                    level_ = from_ * shape();
+                    return;
+                }
+                break;
+            }
+            // The stage ends within n: its last frame, as next() lands it.
+            n -= left_;
+            left_ = 1;
+            next();
+        }
+    }
+
     [[nodiscard]] Stage stage() const noexcept { return stage_; }
     [[nodiscard]] float level() const noexcept { return level_; }
     [[nodiscard]] const AmpEnvelopeTimes& current_times() const noexcept { return times_; }
@@ -300,6 +353,17 @@ private:
         } else {
             sustain_now_ += times_.glide * d;
         }
+    }
+
+    // glide() n times (to within rounding).
+    void glide_by(std::uint64_t n) noexcept
+    {
+        const float d = times_.sustain - sustain_now_;
+        if (d == 0.0f || n == 0) {
+            return;
+        }
+        const double rest = static_cast<double>(d) * std::pow(1.0 - static_cast<double>(times_.glide), static_cast<double>(n));
+        sustain_now_ = std::fabs(rest) < 1e-5 ? times_.sustain : times_.sustain - static_cast<float>(rest);
     }
 
     void begin_attack(std::uint32_t frames) noexcept

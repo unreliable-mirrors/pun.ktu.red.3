@@ -48,8 +48,25 @@ enum class ModCurve : std::uint8_t { linear, log, db };
 // the zone-wide parameters (one filter, one amp envelope and one A/B balance
 // per note), and slot 1 is sound B, which holds its note offset. Every other
 // pair (A + b_offset, B + the rest) is not modulatable.
-enum class SoundParam : std::uint8_t { cutoff, resonance, filter_env, attack, decay, sustain, release, balance, b_offset };
-inline constexpr std::size_t sound_param_count = 9;
+// ADR 0174 adds the filter envelope (Attack, Decay, Sustain, Release and VEL)
+// at the end, in slot A.
+enum class SoundParam : std::uint8_t {
+    cutoff,
+    resonance,
+    filter_env,
+    attack,
+    decay,
+    sustain,
+    release,
+    balance,
+    b_offset,
+    filter_attack,
+    filter_decay,
+    filter_sustain,
+    filter_release,
+    filter_vel,
+};
+inline constexpr std::size_t sound_param_count = 14;
 inline constexpr std::uint8_t sound_slot_a = 0;
 inline constexpr std::uint8_t sound_slot_b = 1;
 // The slot a sound parameter lives in.
@@ -214,7 +231,8 @@ inline constexpr ModParamSpec channel_level_spec{-60.0f, 6.0f, ModCurve::db};
 inline constexpr ModParamSpec channel_pan_spec{-1.0f, 1.0f, ModCurve::linear};
 inline constexpr ModParamSpec send_amount_spec{-60.0f, 6.0f, ModCurve::db};
 
-// The sound's specs (issue #114): the SHAPE controls' ranges (ADR 0112).
+// The sound's specs (issue #114): the SHAPE controls' ranges (ADR 0112). The
+// filter envelope's A / D / S / R take the amp envelope's (ADR 0174).
 // Cutoff and the A / D / R times are log (a time of 0 is below the range:
 // it maps to 0, and any modulation lifts it to at least 1 ms); the rest
 // linear. B offset is rounded to whole semitones where it is read.
@@ -225,6 +243,7 @@ inline constexpr ModParamSpec sound_time_spec{0.001f, 30.0f, ModCurve::log}; // 
 inline constexpr ModParamSpec sound_sustain_spec{0.0f, 1.0f, ModCurve::linear};
 inline constexpr ModParamSpec sound_balance_spec{0.0f, 1.0f, ModCurve::linear};
 inline constexpr ModParamSpec sound_b_offset_spec{-24.0f, 24.0f, ModCurve::linear};
+inline constexpr ModParamSpec sound_filter_vel_spec{0.0f, 1.0f, ModCurve::linear}; // ADR 0174
 // A sound parameter's spec.
 [[nodiscard]] const ModParamSpec& sound_param_spec(SoundParam param) noexcept;
 

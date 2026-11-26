@@ -337,14 +337,16 @@ TEST_CASE("the filter off renders exactly as no filter, also after being on", "[
     CHECK(moved.voices().info(0).filter_cutoff_hz == 0.0);
 }
 
-TEST_CASE("the filter envelope follows the amp envelope in octaves", "[filter]")
+TEST_CASE("the filter envelope sweeps the cutoff in octaves", "[filter]")
 {
     for (const double env : {3.0, -2.0, 0.0}) {
         for (const float sustain : {1.0f, 0.5f}) {
             INFO("env " << env << " sustain " << sustain);
             Engine engine(pun::test::manual_pitch_cache({}, 0));
             engine.prepare(rate, 512);
-            engine.publish(a440(filter(FilterType::low_pass, 500.0, 0.2f, env), sustain_at(sustain)));
+            FilterSettings f = filter(FilterType::low_pass, 500.0, 0.2f, env);
+            f.envelope = sustain_at(sustain); // its own envelope (ADR 0174), not the amp's
+            engine.publish(a440(f, sustain_at(0.25f)));
             (void)play(engine, 4800, {{0, Command::make_note_on(69, 0.6f)}}); // velocity does not count
             const double expected = 500.0 * std::exp2(env * sustain);
             CHECK(engine.voices().info(0).filter_cutoff_hz == Catch::Approx(expected).epsilon(1e-6));
@@ -353,10 +355,14 @@ TEST_CASE("the filter envelope follows the amp envelope in octaves", "[filter]")
     // Clamped to the range.
     Engine engine(pun::test::manual_pitch_cache({}, 0));
     engine.prepare(rate, 512);
-    engine.publish(a440(filter(FilterType::high_pass, 5000.0, 0.0f, 10.0), sustain_at(1.0f)));
+    FilterSettings up = filter(FilterType::high_pass, 5000.0, 0.0f, 10.0);
+    up.envelope = sustain_at(1.0f);
+    engine.publish(a440(up, sustain_at(1.0f)));
     (void)play(engine, 4800, {{0, Command::make_note_on(69, 1.0f)}});
     CHECK(engine.voices().info(0).filter_cutoff_hz == Catch::Approx(20000.0).epsilon(1e-6));
-    engine.publish(a440(filter(FilterType::high_pass, 5000.0, 0.0f, -10.0), sustain_at(1.0f)));
+    FilterSettings down = up;
+    down.env_octaves = -10.0;
+    engine.publish(a440(down, sustain_at(1.0f)));
     (void)play(engine, 48000);
     CHECK(engine.voices().info(0).filter_cutoff_hz == Catch::Approx(20.0).epsilon(1e-4));
 }

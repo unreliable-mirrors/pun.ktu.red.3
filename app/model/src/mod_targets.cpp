@@ -65,7 +65,9 @@ std::string upper(std::string_view s)
 }
 
 constexpr std::array<std::string_view, engine::sound_param_count> sound_names{
-    "CUTOFF", "RESO", "F ENV", "ATTACK", "DECAY", "SUSTAIN", "RELEASE", "A/B BAL", "B OFFSET"};
+    "CUTOFF", "RESO", "F ENV", "ATTACK", "DECAY", "SUSTAIN", "RELEASE", "A/B BAL", "B OFFSET",
+    // the filter envelope (ADR 0174)
+    "F ATTACK", "F DECAY", "F SUSTAIN", "F RELEASE", "F VEL"};
 constexpr std::array<std::string_view, engine::channel_param_count> channel_names{"LEVEL", "PAN", "SEND A", "SEND B"};
 constexpr std::array<std::string_view, engine::comp_param_count> comp_names{"THRESH", "RATIO",  "ATTACK",
                                                                             "RELEASE", "MAKEUP", "KNEE"};
@@ -164,7 +166,10 @@ Fmt fmt_of(const ModAddress& a, std::uint8_t kind) noexcept
         case engine::SoundParam::filter_env: return Fmt::oct;
         case engine::SoundParam::attack:
         case engine::SoundParam::decay:
-        case engine::SoundParam::release: return Fmt::seconds;
+        case engine::SoundParam::release:
+        case engine::SoundParam::filter_attack:
+        case engine::SoundParam::filter_decay:
+        case engine::SoundParam::filter_release: return Fmt::seconds;
         case engine::SoundParam::b_offset: return Fmt::st;
         default: return Fmt::pct;
         }

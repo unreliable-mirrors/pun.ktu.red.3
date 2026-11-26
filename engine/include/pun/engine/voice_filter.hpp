@@ -19,9 +19,15 @@
 // - reso 0-1: Q = 0.7071 (Butterworth) at 0 to 25 at 1, exponential in
 //   between (k = 1 / Q);
 // - env in octaves, -10..+10, bipolar: the cutoff heard is
-//     cutoff * 2^(env * amp envelope level)
-//   clamped to the cutoff range. The filter follows the zone's amp envelope
-//   (ADR 0055: no second envelope): its level, 0-1, before velocity.
+//     cutoff * 2^(env * level * (1 - vel * (1 - velocity)))
+//   clamped to the cutoff range. `level` is the note's filter envelope
+//   (ADR 0174): an ADSR of its own (envelope, with the amp envelope's ranges
+//   and curves, amp_envelope.hpp), run per note by the voice pool from the
+//   note on and released at the note off, 0-1. `vel` (env_velocity, 0-1,
+//   default 0) scales the sweep by the note's velocity; at 0 every note
+//   sweeps the full Env. Before ADR 0174 the filter followed the amp
+//   envelope: a set from then opens with the amp ADSR copied in (vel 0), so
+//   it sounds as it did.
 //
 // Smoothing (no zipper, ready for modulation, ADR 0011, 0014): the cutoff
 // (in octaves), the reso and the type's weights glide to their settings
@@ -36,6 +42,8 @@
 // When a note ends (its envelope or a steal's fade reaches 0), the filter's
 // own ringing is not cut: it runs on with no input for ~1 ms, fading
 // linearly to 0 (begin_tail, tail).
+
+#include <pun/engine/amp_envelope.hpp>
 
 #include <cmath>
 #include <cstdint>
@@ -58,10 +66,23 @@ struct FilterSettings {
     FilterType type = FilterType::off;
     double cutoff_hz = max_cutoff_hz; // clamped to min..max
     float resonance = 0.0f;           // 0-1
-    double env_octaves = 0.0;         // -10..+10: octaves at full amp envelope level
+    double env_octaves = 0.0;         // -10..+10: octaves at full filter envelope level
+    // The filter envelope (ADR 0174): A 1 ms, D 500 ms, S 0, R 300 ms for a
+    // new sound.
+    static constexpr AmpEnvelopeSettings default_envelope{0.001, 0.5, 0.0f, 0.3};
+    AmpEnvelopeSettings envelope = default_envelope;
+    float env_velocity = 0.0f; // VEL, 0-1: how much velocity scales the sweep
 
     friend bool operator==(const FilterSettings&, const FilterSettings&) noexcept = default;
 };
+
+// The sweep's velocity scale (ADR 0174): 1 - vel * (1 - velocity), both 0-1.
+[[nodiscard]] inline float filter_velocity_scale(float vel, float velocity) noexcept
+{
+    const float v = vel > 0.0f ? (vel < 1.0f ? vel : 1.0f) : 0.0f; // NaN: 0
+    const float n = velocity > 0.0f ? (velocity < 1.0f ? velocity : 1.0f) : 0.0f;
+    return 1.0f - v * (1.0f - n);
+}
 
 // The settings as the voices run them at one sample rate.
 struct FilterTargets {
@@ -74,6 +95,8 @@ struct FilterTargets {
     double weights[3] = {1.0, 1.0, 1.0}; // low, k * band, high
     double glide = 1.0;   // the one-pole's coefficient per chunk (5 ms)
     double pi_over_rate = 0.0;
+    AmpEnvelopeTimes envelope = AmpEnvelope::times(FilterSettings::default_envelope, 48000.0); // ADR 0174
+    float env_velocity = 0.0f; // VEL, 0-1
 
     friend bool operator==(const FilterTargets&, const FilterTargets&) noexcept = default;
 };
@@ -121,6 +144,8 @@ public:
         }
         t.glide = 1.0 - std::exp(-static_cast<double>(chunk) / (glide_seconds * rate));
         t.pi_over_rate = std::numbers::pi / rate;
+        t.envelope = AmpEnvelope::times(s.envelope, rate);
+        t.env_velocity = s.env_velocity > 0.0f ? (s.env_velocity < 1.0f ? s.env_velocity : 1.0f) : 0.0f;
         return t;
     }
 

@@ -129,8 +129,13 @@ const ModParamSpec& sound_param_spec(SoundParam param) noexcept
     case SoundParam::filter_env: return sound_filter_env_spec;
     case SoundParam::attack:
     case SoundParam::decay:
-    case SoundParam::release: return sound_time_spec;
-    case SoundParam::sustain: return sound_sustain_spec;
+    case SoundParam::release:
+    case SoundParam::filter_attack:
+    case SoundParam::filter_decay:
+    case SoundParam::filter_release: return sound_time_spec;
+    case SoundParam::sustain:
+    case SoundParam::filter_sustain: return sound_sustain_spec;
+    case SoundParam::filter_vel: return sound_filter_vel_spec;
     case SoundParam::balance: return sound_balance_spec;
     case SoundParam::b_offset: return sound_b_offset_spec;
     }
