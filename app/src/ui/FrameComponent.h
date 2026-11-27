@@ -92,6 +92,7 @@ public:
         bool learn = false;      // start in MIDI learn (Ctrl+L)
         bool mappings = false;   // debug: MAPPINGS... open once the inputs are attached (--mappings, issue #181)
         bool sounds = false;     // debug: SOUNDS... open on the selected track (--sounds, issue #182)
+        bool sounds_mine = false; // debug: ... on its MINE tab (--sounds-mine, issue #195)
         bool save_sound = false; // debug: SAVE SOUND's box open (--save-sound, issue #194)
         bool demo_tracks = false; // debug: 14 tracks in every state (--demo-tracks)
         bool demo_solo = false;   // debug: with demo_tracks, 01 and 04 soloed and SOLO MODE latched (--demo-solo, #177)

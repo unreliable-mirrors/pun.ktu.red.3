@@ -147,7 +147,7 @@ constexpr Word parts[] = {
     {"last", "LAST"}, {"launch", "LAUNCH"}, {"left", "LEFT"}, {"length", "LENGTH"},
     {"level", "LEVEL"}, {"limit", "LIMIT"}, {"load", "LOAD"}, {"look", "LOOK"},
     {"lookahead", "LOOKAHEAD"}, {"loop", "LOOP"}, {"low", "LOW"}, {"macro", "MACRO"},
-    {"makeup", "MAKEUP"}, {"master", "MASTER"}, {"mix", "MIX"}, {"mode", "MODE"},
+    {"makeup", "MAKEUP"}, {"master", "MASTER"}, {"mine", "MINE"}, {"mix", "MIX"}, {"mode", "MODE"},
     {"modulators", "MODULATORS"}, {"monitor", "MONITOR"}, {"mono", "MONO"}, {"mute", "MUTE"},
     {"new", "NEW"}, {"next", "NEXT"}, {"note", "NOTE"}, {"on", "ON"}, {"one", "ONE"},
     {"open", "OPEN"}, {"page", "PAGE"}, {"palette", "PALETTE"}, {"pan", "PAN"}, {"phase", "PHASE"},

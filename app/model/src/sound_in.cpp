@@ -627,6 +627,7 @@ std::string sound_action_name(const SoundAction& a)
     case SoundActionKind::sounds: return "sound_sounds"; // issue #182
     case SoundActionKind::sounds_prev: return "sound_sounds_prev";
     case SoundActionKind::sounds_next: return "sound_sounds_next";
+    case SoundActionKind::sounds_mine: return "sound_sounds_mine"; // issue #195
     }
     return {};
 }
@@ -643,6 +644,7 @@ std::optional<SoundAction> parse_sound_action(std::string_view name)
         {"sound_load", K::load},          {"recent_prev", K::recent_prev}, {"recent_next", K::recent_next},
         {"recent_load", K::recent_load},  {"recent_open_file", K::open_file}, {"sound_osc", K::osc},
         {"sound_sounds", K::sounds}, {"sound_sounds_prev", K::sounds_prev}, {"sound_sounds_next", K::sounds_next},
+        {"sound_sounds_mine", K::sounds_mine},
     };
     for (const auto& f : fixed_names) {
         if (name == f.name) {

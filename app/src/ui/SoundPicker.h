@@ -16,19 +16,39 @@
 //   without them and the message slot says so.
 // - The track's name becomes the sound's (on_rename).
 //
-// No part takes keyboard focus: the instrument keys keep playing while it
-// is open. It acts on the press, as every control of the instrument. The
-// logic is pun/ui/factory_sounds.hpp's (SoundPicker, plan_factory_sound,
-// layout_sound_picker), unit tested.
+// Issue #195 (ADR 0223): the MINE tab after the families: your own sounds
+// (<sounds folder>\<category>\<name>.punk3sound, SAVE SOUND's).
+// - The categories as a second row (ALL first; MORE when they don't fit),
+//   the sounds as tiles (name, category), a page at a time (PAGE).
+// - A tap loads one (read_saved_sound, then load_saved: UNDO and DONE as for
+//   a factory sound); ◀ ▶ step through the shown category.
+// - RENAME (typed as SAVE SOUND's name: it takes the keys until Enter or
+//   Esc) and DELETE (two-step: TAP AGAIN) act on the chosen tile.
+// - The folder is listed off the message thread (names only) each time the
+//   tab opens; a file is read when it is loaded. A broken one is never
+//   loaded: its tile dims and a tap says why. An empty folder shows
+//   "SAVE SOUND IN SHAPE TO ADD YOURS".
+// - Learnable: MINE (sound_sounds_mine), ◀ ▶ as for the families.
+//
+// No part takes keyboard focus (except RENAME while typing): the instrument
+// keys keep playing while it is open. It acts on the press, as every control
+// of the instrument. The logic is pun/ui/factory_sounds.hpp's (SoundPicker,
+// plan_factory_sound, layout_sound_picker, layout_mine) and
+// pun/ui/own_sounds.hpp's (OwnSounds), unit tested.
 
 #include <pun/engine/input_mapping.hpp>
 #include <pun/ui/factory_sounds.hpp>
+#include <pun/ui/own_sounds.hpp>
 #include <pun/ui/top_bar.hpp>
+#include <pun/ui/tracks_row.hpp>
 #include <pun/ui/view_model.hpp>
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
+#include <filesystem>
 #include <functional>
+#include <future>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -46,8 +66,13 @@ public:
     std::function<void()> on_close;
     // SAVE SOUND in the header (issue #194): the frame asks for a name.
     std::function<void()> on_save_sound;
+    // RENAME's typing ended (issue #195): the keys back to the instrument.
+    std::function<void()> return_focus;
 
     void set_library(const std::vector<ui::FactorySound>* library);
+    // Issue #195: the sounds folder MINE lists (SAVE SOUND's).
+    void set_folder(std::filesystem::path folder);
+    [[nodiscard]] const std::filesystem::path& folder() const noexcept { return folder_; }
     void set_learn(ui::LearnSession* learn) noexcept { learn_ = learn; }
     void set_mapping(const engine::Mapping* mapping);
 
@@ -69,24 +94,62 @@ public:
     // the clips are untouched. False when the picker isn't open.
     bool load_saved(const ui::FactorySound& sound);
     // Once per frame: another track selected, or the SOUND block gone (SCENES),
-    // closes it (DONE).
+    // closes it (DONE). MINE's listing arrives here; DELETE's arm runs out.
     void tick(double now_ms, bool sound_block_shown);
 
-    enum class Button { prev, next, undo, done, save };
+    // Issue #195: the MINE tab. Shown, it lists the folder again (off the
+    // message thread; listing() until it is in).
+    void show_mine();
+    [[nodiscard]] bool listing() const noexcept { return listing_.valid(); }
+    // Waits for the listing and takes it (tests; tick takes it when ready).
+    void finish_listing();
+    [[nodiscard]] const ui::OwnSounds& own() const noexcept { return own_; }
+    // A category of the row (none: ALL); MORE; PAGE.
+    void show_category(std::optional<std::size_t> category);
+    void more_categories();
+    void next_page();
+    // A tile of the shown page (its place on it): chosen, and loaded unless broken.
+    void pick_own(std::size_t place);
+    // RENAME on the chosen sound: typing starts (it takes the keys); Enter
+    // (or RENAME again) renames the file, Esc keeps it.
+    void begin_rename();
+    void commit_rename();
+    void cancel_rename();
+    [[nodiscard]] bool renaming() const noexcept { return rename_.active(); }
+    [[nodiscard]] const std::string& rename_text() const noexcept { return rename_.text(); }
+    // DELETE on the chosen sound: the first press arms it, the second deletes.
+    void press_delete();
+    [[nodiscard]] bool delete_armed() const noexcept { return delete_armed_; }
+
+    enum class Button { prev, next, undo, done, save, more, page, rename, del };
     [[nodiscard]] const ui::SoundPicker& picker() const noexcept { return picker_; }
     [[nodiscard]] juce::Rectangle<int> tab_bounds(ui::SoundFamily family) const;
+    [[nodiscard]] juce::Rectangle<int> mine_bounds() const;
+    // ALL (none) or a category's tab (empty: not on the row).
+    [[nodiscard]] juce::Rectangle<int> category_bounds(std::optional<std::size_t> category) const;
     [[nodiscard]] juce::Rectangle<int> tile_bounds(std::size_t place) const;
     [[nodiscard]] juce::Rectangle<int> button_bounds(Button b) const;
     [[nodiscard]] const juce::String& line() const noexcept { return line_; }
+    [[nodiscard]] bool line_warns() const noexcept { return line_warn_; }
 
     void paint(juce::Graphics& g) override;
     void resized() override;
     void mouseDown(const juce::MouseEvent& e) override;
+    bool keyPressed(const juce::KeyPress& key) override;
+
+    static constexpr double arm_ms = 3000.0; // DELETE's TAP AGAIN
 
 private:
     void load(std::size_t index);
     void apply(const ui::FactorySound& sound);
+    void load_own(std::size_t index);
+    void refresh();
+    void take_listing();
+    void disarm() noexcept { delete_armed_ = false; }
+    void set_line(const juce::String& text, bool warn);
     void relayout();
+    void paint_mine(juce::Graphics& g);
+    [[nodiscard]] std::size_t per_page() const noexcept { return layout_.per_page; }
     [[nodiscard]] bool learning() const noexcept { return learn_ != nullptr && learn_->on(); }
     [[nodiscard]] juce::String learn_tag(const std::string& action) const;
     [[nodiscard]] static std::string action_of(Button b);
@@ -98,6 +161,19 @@ private:
     const engine::Mapping* mapping_ = nullptr;
     juce::String line_; // what was loaded, or why its modulators were left out
     bool line_warn_ = false;
+    std::string loaded_name_; // the last sound loaded (a factory or your own)
+
+    // MINE (issue #195).
+    std::filesystem::path folder_;
+    ui::OwnSounds own_;
+    std::future<ui::OwnSoundListing> listing_;
+    std::optional<std::filesystem::path> loaded_own_; // the file of yours loaded last (the track is named after it)
+    std::size_t first_category_ = 0;
+    ui::NameTyping rename_;
+    std::optional<std::size_t> rename_index_;
+    bool delete_armed_ = false;
+    double arm_until_ms_ = 0.0;
+    double now_ms_ = 0.0;
 };
 
 } // namespace pun::app

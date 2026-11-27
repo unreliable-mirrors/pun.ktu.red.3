@@ -266,6 +266,8 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
     sound_in_.shape().on_save_sound = [this] { open_save_sound(); };
     sound_picker_.on_save_sound = [this] { open_save_sound(); };
     save_sound_.set_folder(default_sounds_folder());
+    sound_picker_.set_folder(default_sounds_folder()); // issue #195: the MINE tab
+    sound_picker_.return_focus = [this] { grabKeyboardFocus(); }; // RENAME typed
     save_sound_.post_message = [this](const juce::String& text, ui::MessageKind kind) { post_message(text, kind); };
     save_sound_.return_focus = [this] { grabKeyboardFocus(); };
     sound_in_.on_message = [this](const std::string& text) { post_message(juce::String(text), ui::MessageKind::failure); };
@@ -1665,8 +1667,11 @@ void FrameComponent::attach_inputs(platform::InputManager& inputs, juce::File ma
     if (options_.mappings) {
         open_mappings(); // debug: --mappings (issue #181)
     }
-    if (options_.sounds) {
+    if (options_.sounds || options_.sounds_mine) {
         open_sounds(); // debug: --sounds (issue #182)
+        if (options_.sounds_mine) {
+            sound_picker_.show_mine(); // debug: --sounds-mine (issue #195)
+        }
     }
     if (options_.save_sound) {
         open_save_sound(); // debug: --save-sound (issue #194)
@@ -2069,6 +2074,7 @@ void FrameComponent::open_save_sound()
 
 void FrameComponent::set_sounds_folder(std::filesystem::path folder)
 {
+    sound_picker_.set_folder(folder); // issue #195: MINE lists it
     save_sound_.set_folder(std::move(folder));
 }
 
@@ -2083,13 +2089,18 @@ void FrameComponent::sound_action(const ui::SoundAction& action, bool pressed)
     case K::sounds: // issue #182: SOUNDS... and its ◀ ▶ (closed: they open it)
     case K::sounds_prev:
     case K::sounds_next:
+    case K::sounds_mine: // issue #195: the MINE tab
         if (!pressed) {
             break;
         }
         if (!sound_picker_.is_open()) {
             open_sounds();
         }
-        if (action.kind != K::sounds) {
+        if (action.kind == K::sounds_mine) {
+            if (sound_picker_.is_open()) {
+                sound_picker_.show_mine();
+            }
+        } else if (action.kind != K::sounds) {
             sound_picker_.step(action.kind == K::sounds_next ? 1 : -1);
         }
         break;

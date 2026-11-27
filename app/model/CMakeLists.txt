@@ -22,6 +22,7 @@ add_library(ui_model STATIC
     src/mod_targets.cpp
     src/modulators.cpp
     src/note_name.cpp
+    src/own_sounds.cpp
     src/recent_sets.cpp
     src/recovery.cpp
     src/scenes_view.cpp

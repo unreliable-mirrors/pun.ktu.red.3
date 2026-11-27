@@ -161,7 +161,15 @@ public:
     [[nodiscard]] std::size_t track() const noexcept { return track_; }
 
     [[nodiscard]] SoundFamily family() const noexcept { return family_; }
-    void show_family(SoundFamily family) noexcept { family_ = family; }
+    void show_family(SoundFamily family) noexcept
+    {
+        family_ = family;
+        mine_ = false;
+    }
+    // Issue #195: the MINE tab (your own sounds, OwnSounds) is shown instead
+    // of a family; it stays the last tab shown for the next open.
+    [[nodiscard]] bool mine() const noexcept { return mine_; }
+    void show_mine() noexcept { mine_ = true; }
     // The library indices of a family, in the library's order.
     [[nodiscard]] std::vector<std::size_t> in_family(SoundFamily family) const;
     [[nodiscard]] std::vector<std::size_t> shown() const { return in_family(family_); }
@@ -196,6 +204,7 @@ private:
     bool open_ = false;
     std::size_t track_ = 0;
     SoundFamily family_ = SoundFamily::pads;
+    bool mine_ = false;
     std::optional<std::size_t> chosen_;
     bool loaded_ = false;
     TrackSound before_;
@@ -213,7 +222,7 @@ inline constexpr int gap = 8;
 // (save_w) at its right.
 inline constexpr int header_h = 44;
 inline constexpr int save_w = 168;
-inline constexpr int tab_h = 52;     // the families
+inline constexpr int tab_h = 44;     // the families (issue #195: 52 -> 44, room for MINE's row)
 inline constexpr int bar_h = 60;     // ◀ ▶ ... UNDO DONE
 inline constexpr int arrow_w = 96;
 inline constexpr int undo_w = 132;
@@ -222,12 +231,23 @@ inline constexpr int tile_min_w = 168;
 inline constexpr int tile_min_h = 60;
 inline constexpr int tile_max_h = 140;
 inline constexpr int columns_max = 6;
+// Issue #195, the MINE tab: a second row (the categories: ALL first; MORE
+// when they don't all fit; PAGE when the tiles don't; RENAME and DELETE at
+// its right).
+inline constexpr int category_h = 44;
+inline constexpr int category_gap = 4; // between the tabs and the row
+inline constexpr int category_min_w = 112;
+inline constexpr int category_max_w = 200;
+inline constexpr int more_w = 96;
+inline constexpr int page_w = 104;
+inline constexpr int manage_w = 120; // RENAME, DELETE
 } // namespace sound_picker
 
 struct SoundPickerLayout {
     Rect header;
     Rect save;               // SAVE SOUND (issue #194), at the header's right
     std::array<Rect, sound_family_count> tabs{};
+    Rect mine;               // MINE (issue #195), after the families
     std::vector<Rect> tiles; // the shown family's, in order (one that doesn't fit: empty)
     int columns = 1;
     Rect prev;               // ◀
@@ -235,8 +255,24 @@ struct SoundPickerLayout {
     Rect line;               // between ▶ and UNDO: what was loaded, a message
     Rect undo;
     Rect done;
+    // MINE only (layout_mine): the category row and the page of tiles.
+    std::vector<Rect> categories; // ALL, then each category (one not shown: empty)
+    Rect more;                    // the next categories (empty: they all fit)
+    Rect page;                    // the next page of tiles (empty: one page)
+    Rect rename;
+    Rect del;
+    Rect hint;                    // the grid's room (the empty folder's hint)
+    std::size_t per_page = 0;     // tiles on a full page
+    std::size_t pages = 1;
 };
 
 [[nodiscard]] SoundPickerLayout layout_sound_picker(int width, int height, std::size_t tiles);
+
+// The MINE tab (issue #195): `sounds` in the shown category, page `page`
+// of them (its tiles only: at most per_page), `categories` of yours with
+// the row starting at `first_category` (MORE steps it on). The category row
+// is left out (empty rects) when the block is too low for it.
+[[nodiscard]] SoundPickerLayout layout_mine(int width, int height, std::size_t sounds, std::size_t page,
+                                            std::size_t categories, std::size_t first_category);
 
 } // namespace pun::ui

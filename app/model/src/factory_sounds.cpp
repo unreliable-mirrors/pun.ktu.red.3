@@ -420,6 +420,7 @@ void SoundPicker::open(std::size_t track, TrackSound before, std::string before_
         if (!current_name.empty() && lib[i].name == current_name) {
             chosen_ = i;
             family_ = lib[i].family;
+            mine_ = false;
             // Its modulators, if the bank still holds them as it put them:
             // the picker's own (a next sound takes their slots).
             std::vector<std::size_t> found;
@@ -467,6 +468,7 @@ std::optional<std::size_t> SoundPicker::pick(std::size_t index)
     }
     chosen_ = index;
     family_ = lib[index].family;
+    mine_ = false;
     loaded_ = true;
     return index;
 }
@@ -511,32 +513,43 @@ engine::SetModulators SoundPicker::release(engine::SetModulators bank) const
 // ---------------------------------------------------------------------------
 // Layout
 
-SoundPickerLayout layout_sound_picker(int width, int height, std::size_t tiles)
+namespace {
+
+// The header, the tabs (the five families and MINE) and the bar; `y` comes
+// back as the top of what is under the tabs, `bar_y` as the bar's top.
+SoundPickerLayout picker_frame(int width, int height, int extra_row, int& y, int& bar_y)
 {
     using namespace sound_picker;
     SoundPickerLayout l;
     const int w = std::max(0, width - 2 * pad);
-    int y = pad;
+    y = pad;
     l.save = {pad + std::max(0, w - save_w), y, std::min(w, save_w), header_h};
     l.header = {pad, y, std::max(0, l.save.x - gap - pad), header_h};
     y += header_h + 4;
-    // The five tabs across.
-    const int tab_w = std::max(0, (w - 4 * gap) / static_cast<int>(sound_family_count));
+    // The five families and MINE across.
+    constexpr int tab_count = static_cast<int>(sound_family_count) + 1;
+    const int tab_w = std::max(0, (w - (tab_count - 1) * gap) / tab_count);
     for (std::size_t i = 0; i < sound_family_count; ++i) {
         l.tabs[i] = {pad + static_cast<int>(i) * (tab_w + gap), y, tab_w, tab_h};
     }
-    y += tab_h + gap;
+    l.mine = {pad + static_cast<int>(sound_family_count) * (tab_w + gap), y, tab_w, tab_h};
+    y += tab_h + gap + extra_row;
     // The bar at the bottom: ◀ ▶, the line, UNDO, DONE.
-    const int bar_y = std::max(y, height - pad - bar_h);
+    bar_y = std::max(y, height - pad - bar_h);
     l.prev = {pad, bar_y, arrow_w, bar_h};
     l.next = {l.prev.right() + gap, bar_y, arrow_w, bar_h};
     l.done = {pad + w - done_w, bar_y, done_w, bar_h};
     l.undo = {l.done.x - gap - undo_w, bar_y, undo_w, bar_h};
     l.line = {l.next.right() + gap, bar_y, std::max(0, l.undo.x - gap - l.next.right() - gap), bar_h};
-    // The tiles: as many columns as fit (at most columns_max), rows as tall
-    // as the room lets them (min..max).
+    return l;
+}
+
+// The tiles: as many columns as fit (at most columns_max), rows as tall as
+// the room lets them (min..max), as even as they go.
+void grid_tiles(SoundPickerLayout& l, int w, int y, int bar_y, int n)
+{
+    using namespace sound_picker;
     const int grid_h = std::max(0, bar_y - gap - y);
-    const int n = static_cast<int>(tiles);
     int cols = std::clamp((w + gap) / (tile_min_w + gap), 1, columns_max);
     if (n > 0) {
         // Rows as even as they go: 7 at 5 columns is 4 + 3.
@@ -552,6 +565,93 @@ SoundPickerLayout layout_sound_picker(int width, int height, std::size_t tiles)
         const int c = i % cols;
         const Rect t{pad + c * (tile_w + gap), y + r * (tile_h + gap), tile_w, tile_h};
         l.tiles.push_back(t.bottom() <= bar_y - gap + 1 ? t : Rect{});
+    }
+}
+
+} // namespace
+
+SoundPickerLayout layout_sound_picker(int width, int height, std::size_t tiles)
+{
+    using namespace sound_picker;
+    int y = 0;
+    int bar_y = 0;
+    SoundPickerLayout l = picker_frame(width, height, 0, y, bar_y);
+    grid_tiles(l, std::max(0, width - 2 * pad), y, bar_y, static_cast<int>(tiles));
+    return l;
+}
+
+SoundPickerLayout layout_mine(int width, int height, std::size_t sounds, std::size_t page, std::size_t categories,
+                              std::size_t first_category)
+{
+    using namespace sound_picker;
+    const int w = std::max(0, width - 2 * pad);
+    // The category row only where it leaves room for the bar.
+    int y = 0;
+    int bar_y = 0;
+    (void)picker_frame(width, height, 0, y, bar_y);
+    const bool row = y + category_gap + category_h + bar_h + pad <= height;
+    SoundPickerLayout l = picker_frame(width, height, row ? category_gap + category_h : 0, y, bar_y);
+    l.categories.assign(categories + 1, Rect{});
+
+    // How many tiles a page holds: full rows at the smallest tile.
+    const int grid_h = std::max(0, bar_y - gap - y);
+    const int cols = std::clamp((w + gap) / (tile_min_w + gap), 1, columns_max);
+    const int rows = std::max(0, (grid_h + gap) / (tile_min_h + gap));
+    l.per_page = static_cast<std::size_t>(cols * rows);
+    l.pages = l.per_page == 0 || sounds == 0 ? 1 : (sounds + l.per_page - 1) / l.per_page;
+    page = std::min(page, l.pages - 1);
+    l.hint = {pad, y, w, grid_h};
+
+    if (row) {
+        const int ry = y - gap - category_h;
+        int right = pad + w;
+        l.del = {right - manage_w, ry, manage_w, category_h};
+        right = l.del.x - gap;
+        l.rename = {right - manage_w, ry, manage_w, category_h};
+        right = l.rename.x - gap;
+        if (l.pages > 1) {
+            l.page = {right - page_w, ry, page_w, category_h};
+            right = l.page.x - gap;
+        }
+        // ALL and the categories, as wide as they go; MORE when they don't fit.
+        const int room = std::max(0, right - gap - pad);
+        const int n = static_cast<int>(categories) + 1;
+        int cat_w = n > 0 ? std::min(category_max_w, (room - (n - 1) * gap) / n) : 0;
+        int shown = n;
+        if (cat_w < category_min_w) {
+            cat_w = category_min_w;
+            shown = std::max(1, (room - more_w) / (category_min_w + gap)); // ALL and some, then MORE
+            cat_w = std::clamp((room - more_w - shown * gap) / shown, category_min_w, category_max_w); // the row filled
+        }
+        int x = pad;
+        l.categories[0] = {x, ry, cat_w, category_h};
+        x += cat_w + gap;
+        const std::size_t first = shown < n && categories > 0 ? first_category % categories : 0;
+        for (int k = 1; k < shown; ++k) {
+            const std::size_t c = first + static_cast<std::size_t>(k - 1);
+            if (c >= categories) {
+                break;
+            }
+            l.categories[c + 1] = {x, ry, cat_w, category_h};
+            x += cat_w + gap;
+        }
+        if (shown < n) {
+            l.more = {x, ry, more_w, category_h};
+        }
+    }
+
+    // The page's tiles: as factory tiles when they all fit, else full rows.
+    const std::size_t from = page * l.per_page;
+    const std::size_t on_page = l.per_page == 0 ? 0 : std::min(l.per_page, sounds - std::min(sounds, from));
+    if (l.pages <= 1) {
+        grid_tiles(l, w, y, bar_y, static_cast<int>(on_page));
+    } else {
+        l.columns = cols;
+        const int tile_w = std::max(0, (w - (cols - 1) * gap) / cols);
+        const int tile_h = std::clamp((grid_h - (rows - 1) * gap) / std::max(1, rows), tile_min_h, tile_max_h);
+        for (int i = 0; i < static_cast<int>(on_page); ++i) {
+            l.tiles.push_back({pad + (i % cols) * (tile_w + gap), y + (i / cols) * (tile_h + gap), tile_w, tile_h});
+        }
     }
     return l;
 }

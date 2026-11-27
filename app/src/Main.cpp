@@ -27,6 +27,7 @@
 //   --learn              start in MIDI learn (Ctrl+L)
 //   --mappings           debug: start with MAPPINGS... open (the set menu's panel, issue #181)
 //   --sounds             debug: start with SOUNDS... open on the selected track (the factory sounds, issue #182)
+//   --sounds-mine        debug: start with SOUNDS... open on its MINE tab (your own sounds, issue #195)
 //   --save-sound         debug: start with SAVE SOUND's box open on the selected track (issue #194)
 //   --demo-tracks        debug: the TRACKS row with 14 tracks in every state it shows (not engine state)
 //   --demo-solo          debug: with --demo-tracks, tracks 01 and 04 soloed and SOLO MODE latched (issue #177)
@@ -87,7 +88,7 @@
 //                        from 0.5 s to 1.5 s after start
 //   --quit-after=<s>     quit after s seconds, logging a summary (unsaved changes or not)
 //   --sets-folder=<dir>  where OPEN... and SAVE AS... start (default Documents/pun.ktu.red.3/sets)
-//   --sounds-folder=<dir> where SAVE SOUND writes (default Documents/pun.ktu.red.3/sounds; issue #194)
+//   --sounds-folder=<dir> where SAVE SOUND writes and MINE lists (default Documents/pun.ktu.red.3/sounds; #194, #195)
 //   --demo-unsaved       debug: a change, then NEW: the unsaved box shows
 //   --autosave-seconds=<s>  autosave every s seconds while unsaved (default 120; issue #142). Autosave
 //                        and recovery (<settings folder>/recovery) are off with --quit-after
@@ -450,6 +451,7 @@ public:
         frame_options.learn = args.containsOption("--learn");
         frame_options.mappings = args.containsOption("--mappings");
         frame_options.sounds = args.containsOption("--sounds");
+        frame_options.sounds_mine = args.containsOption("--sounds-mine");
         frame_options.save_sound = args.containsOption("--save-sound");
         frame_options.demo_tracks = args.containsOption("--demo-tracks");
         frame_options.demo_solo = args.containsOption("--demo-solo");
