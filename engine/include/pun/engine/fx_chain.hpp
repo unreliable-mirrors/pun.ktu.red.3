@@ -177,7 +177,10 @@ struct FxChainStatus {
 
 class FxChain {
 public:
-    explicit FxChain(std::size_t retire_capacity = 16);
+    // `seed` (issue #192): the chain's seed; each effect made for a slot is
+    // seeded (Effect::seed) from it and the slot, so effects with random
+    // sources (LO-FI) differ between tracks and slots and repeat exactly.
+    explicit FxChain(std::size_t retire_capacity = 16, std::uint64_t seed = 0);
     ~FxChain();
     FxChain(const FxChain&) = delete;
     FxChain& operator=(const FxChain&) = delete;
@@ -262,7 +265,7 @@ private:
     using Units = std::array<FxUnit*, fx_slot_count * 2>;
 
     void publish_locked();
-    [[nodiscard]] std::shared_ptr<FxUnit> make_unit_locked(EffectType type) const;
+    [[nodiscard]] std::shared_ptr<FxUnit> make_unit_locked(EffectType type, std::size_t slot) const;
     void begin_change(const FxChainSnapshot* old_snapshot, const FxChainSnapshot* new_snapshot) noexcept;
     void settle() noexcept;
     void end_block(std::uint32_t frames) noexcept;
@@ -277,6 +280,7 @@ private:
     std::array<std::shared_ptr<FxUnit>, fx_slot_count> slots_;
     double rate_ = 0.0; // 0: not prepared
     std::uint32_t max_block_ = 0;
+    const std::uint64_t seed_; // issue #192
 
     SnapshotExchange<FxChainSnapshot> exchange_;
     std::atomic<bool> bypass_{false};

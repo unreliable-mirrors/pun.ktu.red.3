@@ -1080,6 +1080,29 @@ TEST_CASE("a GLIDE MIDI effect round-trips through set.json as type glide", "[se
     CHECK(*read.state == s);
 }
 
+TEST_CASE("a LO-FI effect round-trips through set.json as type lofi", "[sets][file][lofi]")
+{
+    using pun::engine::LofiEffect;
+    SetState s = rich_mixer();
+    auto& slot = s.channels[3].fx.slots[2]; // issue #192
+    slot.type = EffectType::lofi;
+    slot.on = true;
+    slot.mix = 0.625f;
+    slot.params = pun::engine::default_effect_params(EffectType::lofi).values;
+    slot.params[LofiEffect::age] = 0.75f;
+    slot.params[LofiEffect::wow] = 0.125f;
+    slot.params[LofiEffect::hiss] = 0.3f;
+    slot.params[LofiEffect::low_pass] = 0.9f;
+    slot.params[LofiEffect::high_pass] = 0.2f;
+    const std::string text = SetFile::to_json(s);
+    const juce::var json = juce::JSON::parse(juce::String(text));
+    CHECK(json["channels"][3]["fx"]["slots"][2]["type"].toString() == "lofi");
+    const auto read = SetFile::from_json(text);
+    REQUIRE(read.state.has_value());
+    CHECK(read.state->channels[3].fx == s.channels[3].fx);
+    CHECK(*read.state == s);
+}
+
 TEST_CASE("a set file without solo reads as no solo", "[sets][file]")
 {
     // Sets saved before issue #176 have no "solo" key: off.

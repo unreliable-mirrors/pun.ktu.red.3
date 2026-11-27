@@ -8,7 +8,7 @@ namespace pun::engine {
 bool valid_effect_type(EffectType type) noexcept
 {
     return type == EffectType::pass_through || type == EffectType::tremolo || type == EffectType::distortion
-           || type == EffectType::bitcrusher || type == EffectType::filter;
+           || type == EffectType::bitcrusher || type == EffectType::filter || type == EffectType::lofi;
 }
 
 const char* effect_type_name(EffectType type) noexcept
@@ -20,6 +20,7 @@ const char* effect_type_name(EffectType type) noexcept
     case EffectType::distortion: return "DISTORTION";
     case EffectType::bitcrusher: return "BITCRUSHER";
     case EffectType::filter: return "FILTER";
+    case EffectType::lofi: return "LO-FI";
     }
     return "?";
 }
@@ -54,6 +55,7 @@ EffectParams default_effect_params(EffectType type) noexcept
         p.values[FilterEffect::reso] = 0.0f;
         p.values[FilterEffect::slope] = static_cast<float>(FilterEffect::db12);
     }
+    // LO-FI (issue #192): every parameter 0 (neutral, the band open).
     return p;
 }
 
@@ -95,6 +97,8 @@ const ModParamSpec* effect_mod_spec(EffectType type, std::size_t index) noexcept
                                                        : nullptr;
     case EffectType::filter:
         return index == FilterEffect::cutoff ? &cutoff : index == FilterEffect::reso ? &unit : nullptr;
+    case EffectType::lofi: // all 8 are 0..1 (the band knobs' Hz are log inside: LofiEffect)
+        return index < effect_param_count ? &unit : nullptr;
     default: return nullptr;
     }
 }
@@ -107,6 +111,7 @@ std::unique_ptr<Effect> make_effect(EffectType type)
     case EffectType::distortion: return std::make_unique<DistortionEffect>();
     case EffectType::bitcrusher: return std::make_unique<BitcrusherEffect>();
     case EffectType::filter: return std::make_unique<FilterEffect>();
+    case EffectType::lofi: return std::make_unique<LofiEffect>();
     case EffectType::none: break;
     }
     return nullptr;

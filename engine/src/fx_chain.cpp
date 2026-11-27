@@ -136,7 +136,10 @@ void FxScratch::prepare(std::uint32_t max_block)
     data_.assign(scratch_buffers * static_cast<std::size_t>(max_block), 0.0f);
 }
 
-FxChain::FxChain(std::size_t retire_capacity) : exchange_(std::max<std::size_t>(retire_capacity, 2)) {}
+FxChain::FxChain(std::size_t retire_capacity, std::uint64_t seed)
+    : seed_(seed), exchange_(std::max<std::size_t>(retire_capacity, 2))
+{
+}
 
 FxChain::~FxChain()
 {
@@ -145,7 +148,7 @@ FxChain::~FxChain()
 
 // ---- control side ----
 
-std::shared_ptr<FxUnit> FxChain::make_unit_locked(EffectType type) const
+std::shared_ptr<FxUnit> FxChain::make_unit_locked(EffectType type, std::size_t slot) const
 {
     if (!valid_effect_type(type)) {
         return nullptr;
@@ -154,6 +157,13 @@ std::shared_ptr<FxUnit> FxChain::make_unit_locked(EffectType type) const
     if (!u->instance[0] || !u->instance[1]) {
         return nullptr;
     }
+    // Issue #192: a seed of its own per chain and slot (splitmix64 of both).
+    std::uint64_t z = seed_ * 0x9E3779B97F4A7C15ull + static_cast<std::uint64_t>(slot) + 1u;
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+    z ^= z >> 31;
+    u->instance[0]->seed(z);
+    u->instance[1]->seed(z);
     if (rate_ > 0.0) {
         u->instance[0]->prepare(rate_, max_block_);
         u->instance[1]->prepare(rate_, max_block_);
@@ -178,7 +188,7 @@ bool FxChain::set(std::size_t slot, EffectType type)
     }
     std::shared_ptr<FxUnit> replaced; // released after the lock
     std::lock_guard lock(mutex_);
-    auto u = make_unit_locked(type);
+    auto u = make_unit_locked(type, slot);
     if (!u) {
         return false;
     }
@@ -220,7 +230,7 @@ bool FxChain::duplicate(std::size_t slot)
     if (empty >= fx_slot_count) {
         return false;
     }
-    auto copy = make_unit_locked(source->type);
+    auto copy = make_unit_locked(source->type, slot + 1);
     if (!copy) {
         return false;
     }

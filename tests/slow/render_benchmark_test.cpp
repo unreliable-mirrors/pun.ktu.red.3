@@ -34,6 +34,8 @@
 // (default settings) on every track: 16 distortions. Gated.
 // "t16-dist50" (issue #63): the same at Mix 0.5, where the chain also runs
 // each distortion's phase-matched dry. Gated.
+// LO-FI rows (issue #192; "t16-lofi"): t16-c with a LO-FI at AGE 0.8 on every
+// track: 16 of them, every part on. Gated.
 // Track compressor rows (issue #47; "t16-comp"): t16-c with every track's
 // compressor ON, threshold -40 dB, ratio 4, knee 6 dB, attack 1 ms (always
 // reducing: the gain computer, the smoother and a gain per frame on all 16
@@ -88,7 +90,7 @@
 //
 // Quick mode (issue #67): the environment variable PUN_BENCH_ROWS, a comma
 // list of row families (Row::family(): root, cache, live, c+4 ... c+24,
-// ab-r, ab-c, flt-r, flt-c, t16-r, t16-c, t16-fx, mod16, t16-dist, t16-dist50,
+// ab-r, ab-c, flt-r, flt-c, t16-r, t16-c, t16-fx, mod16, t16-dist, t16-dist50, t16-lofi,
 // t16-comp, t16-send, ret-delay, ret-reverb, master, osc, fm, glide, stretch, blocks, rates, churn, clips, swaps; "smoke" for none), runs only those
 // rows, every layout and resampler, plus a fixed smoke set (in_smoke_set),
 // with the same plan and gate. Unset: every row. An unknown name fails.
@@ -216,6 +218,7 @@ struct Row {
     bool fx = false;          // issue #42: 4 pass-through effects on every track
     bool dist = false;        // issue #44: a distortion (defaults) in the first slot of every track
     float dist_mix = 1.0f;    // issue #63: its Mix (0.5: "t16-dist50", the phase-matched dry runs)
+    bool lofi = false;        // issue #192: a LO-FI (AGE 0.8) in the first slot of every track ("t16-lofi")
     bool comp = false;        // issue #47: every track's compressor ON, always reducing
     bool send = false;        // issue #48: both sends of every track on (A POST, B PRE)
     bool delay = false;       // issue #49: ... and return A's DELAY ON (else OFF)
@@ -264,6 +267,9 @@ struct Row {
         }
         if (dist) {
             return "t" + std::to_string(tracks) + (dist_mix < 1.0f ? "-dist50" : "-dist");
+        }
+        if (lofi) {
+            return "t" + std::to_string(tracks) + "-lofi";
         }
         if (comp) {
             return "t" + std::to_string(tracks) + "-comp";
@@ -748,6 +754,15 @@ Result run_row(const Row& row, const Plan& plan, const Samples& samples, Engine&
             REQUIRE(engine.set_track_fx_mix(t, 0, row.dist_mix));
         }
     }
+    // LO-FI rows (issue #192): one LO-FI per track at AGE 0.8 (every part on:
+    // drive, wow and flutter through the sinc-read delay, hiss, crackle, both
+    // band filters).
+    if (row.lofi) {
+        for (std::uint32_t t = 0; t < row.tracks; ++t) {
+            REQUIRE(engine.set_track_fx(t, 0, pun::engine::EffectType::lofi));
+            REQUIRE(engine.set_track_fx_param(t, 0, pun::engine::LofiEffect::age, 0.8f));
+        }
+    }
     // Track compressor rows (issue #47): ON on every track (settled from the
     // warm-up run's prepare), reducing all the time.
     // MASTER rows (issue #51): the master COMP ON and always reducing
@@ -945,7 +960,7 @@ Result run_row(const Row& row, const Plan& plan, const Samples& samples, Engine&
         }
     }
     r.publishes_per_run = static_cast<double>(publishes) / plan.runs;
-    if (row.dist) {
+    if (row.dist || row.lofi) {
         for (std::uint32_t t = 0; t < row.tracks; ++t) {
             (void)engine.remove_track_fx(t, 0);
         }
@@ -1057,6 +1072,10 @@ std::vector<Row> benchmark_rows()
             rows.back().tracks = 16;
             rows.back().dist = true;
             rows.back().dist_mix = 0.5f;
+            // LO-FI (issue #192): t16-c with a LO-FI at AGE 0.8 on every track. Gated.
+            add(Kind::sustained, Keys::cached, 64, 128, 48000.0);
+            rows.back().tracks = 16;
+            rows.back().lofi = true;
             // Track compressor (issue #47): t16-c with every compressor ON. Gated.
             add(Kind::sustained, Keys::cached, 64, 128, 48000.0);
             rows.back().tracks = 16;
@@ -1206,7 +1225,7 @@ Fit fit_curve(const std::vector<Result>& results, bool stereo, const char* resam
     double n = 0, sx = 0, sy = 0, sxx = 0, sxy = 0;
     for (const Result& r : results) {
         if (r.row.kind != Kind::sustained || r.row.stereo != stereo || r.row.block != 128 || r.row.rate != 48000.0 ||
-            r.row.keys != keys || r.row.live != 0 || r.row.ab || r.row.filter || r.row.tracks != 1 || r.row.fx || r.row.dist || r.row.comp || r.row.send || r.row.osc || r.row.fm || r.row.stretch || std::string(r.row.resampler.name) != resampler) {
+            r.row.keys != keys || r.row.live != 0 || r.row.ab || r.row.filter || r.row.tracks != 1 || r.row.fx || r.row.dist || r.row.lofi || r.row.comp || r.row.send || r.row.osc || r.row.fm || r.row.stretch || std::string(r.row.resampler.name) != resampler) {
             continue;
         }
         const double x = r.row.voices;
@@ -1357,6 +1376,8 @@ TEST_CASE("render benchmark: CPU per voice and worst-case block time", "[benchma
                 "its mean reported against t16-fx's (ADR 0147)\n");
     std::printf("keys:     t16-dist = t16-c with a DISTORTION (default settings: SOFT, Drive 12 dB, 4x) on every "
                 "track (issue #44); t16-dist50 = the same at Mix 0.5, with the phase-matched dry (issue #63)\n");
+    std::printf("keys:     t16-lofi = t16-c with a LO-FI at AGE 0.8 on every track (drive, wow and flutter, hiss, "
+                "crackle, both band filters) (issue #192)\n");
     std::printf("keys:     t16-comp = t16-c with every track's compressor ON (threshold -40 dB, ratio 4, knee 6 dB, "
                 "attack 1 ms: always reducing) (issue #47)\n");
     std::printf("keys:     t16-send = t16-c with both sends of every track on: A POST and B PRE at -10 dB, both "

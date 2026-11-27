@@ -23,6 +23,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <vector>
 
 namespace pun::engine {
 
@@ -40,6 +41,7 @@ enum class EffectType : std::uint8_t {
     distortion = 3,    // issue #44 (DistortionEffect below)
     bitcrusher = 4,    // issue #45 (BitcrusherEffect below)
     filter = 5,        // issue #46 (FilterEffect below)
+    lofi = 6,          // issue #192 (LofiEffect below)
 };
 
 // The bar grid's time over one block (issue #43, ADR 0061: the grid is the
@@ -82,6 +84,11 @@ public:
     // with a phase may restart it from the current block's start; others
     // ignore it.
     virtual void restart() noexcept {}
+    // Control side, before the effect runs (FxChain seeds both instances of
+    // a unit as it makes them, from the track and the slot): the seed of the
+    // effect's random sources, used from now on and by every reset().
+    // Effects without random sources ignore it (issue #192).
+    virtual void seed(std::uint64_t /*value*/) noexcept {}
     // Audio thread: `frames` (<= max_block) frames, in place.
     virtual void process(float* left, float* right, std::uint32_t frames) noexcept = 0;
     // A phase-matched dry (issue #63). An effect whose wet path shifts the
@@ -584,6 +591,210 @@ private:
 
     void update_targets() noexcept;
     void begin_chunk() noexcept;
+    template <bool Dry>
+    void run(float* left, float* right, float* dry_left, float* dry_right, std::uint32_t frames) noexcept;
+};
+
+// LO-FI (issue #192, ADR 0222): tape and vinyl wear in one slot.
+// Parameters (EffectParams indices, all 0..1, default 0; the slot's Mix is
+// the chain's):
+//   0 age        adds its own amount of every part on top of the part's
+//                setting (age_amount; clamped to 1)
+//   1 wow        slow pitch drift, 0.5..1.5 Hz, up to +-25 cents
+//   2 flutter    fast pitch drift, 6..12 Hz, up to +-8 cents
+//   3 drive      tape saturation, 0..+24 dB into a soft curve, level-matched
+//   4 hiss       filtered noise, up to -30 dBFS RMS per side (hiss^2)
+//   5 crackle    clicks and pops, density and level rising together
+//   6 low_pass   20 kHz (0) .. 1 kHz (1), log (low_pass_hz)
+//   7 high_pass  20 Hz (0) .. 1 kHz (1), log (high_pass_hz)
+// Out-of-range values are clamped; NaN reads as 0.
+//
+// The order: drive, then wow and flutter (a modulated delay), then hiss and
+// crackle are added, then the band filters. The ADR adds the noise after
+// the band filters and band-limits it too; the filters are linear, so
+// filtering the sum is the same and costs one pair of filters, not two.
+//
+// Latency: the delay is always there, latency_frames() (ceil(2 ms): 96
+// frames at 48 kHz), so turning WOW up never shifts the track. At the
+// defaults the output is the input delayed by exactly that many frames
+// (bit-exact). The dry path (Effect::has_dry_path) is the input through the
+// same whole-frame delay, so a partial Mix doesn't comb.
+//
+// Wow and flutter: each is a drift in -1..1, smoothed noise (half-cosine
+// glides to random targets of the other sign, each glide taking half a
+// cycle at a random rate in the part's range), read from the delay line
+// with an 8-tap Kaiser-windowed sinc (512 phases, linear between them;
+// exact at whole frames). The depth in frames is chosen so the steepest
+// glide gives the maximum pitch deviation; L and R take 0.88 of a shared
+// drift plus and minus 0.12 of a second one. Their amounts slew at most
+// 4 / s (wow) and 20 / s (flutter), so a fast move bends the pitch by
+// at most about 10 cents (wow) and 2 cents (flutter) on top.
+//
+// Drive: x * g through the soft curve (DistortionEffect's SOFT), times an
+// auto gain sqrt(P_in / P_out) of two 50 ms followers (stereo-linked,
+// clamped to -36..+12 dB, held in silence), crossfaded in from the input
+// over drive 0..0.1. So the level stays within about 1 dB of the input's.
+//
+// Hiss: white noise through a one-pole high-pass at 400 Hz and low-pass at
+// 9 kHz, normalised to unit RMS, at hiss^2 x -30 dBFS, its own on each side.
+// Crackle: clicks (a decaying impulse, 0.08 ms) at 4 + 196 c^2 per second
+// and pops (a softer 0.6 ms thump) at 0.3 + 2 c per second, Poisson-timed,
+// with random sign, size and balance; peak level up to (0.02 + 0.2 c)
+// for a click, about (0.06 + 0.24 c) for a pop.
+// Band: a 12 dB / octave state-variable low-pass and high-pass (Butterworth
+// Q); over the first 5% of each knob the filter fades in from the plain
+// signal (smoothstep), so 0 is no filter at all.
+//
+// Seeding: noise, crackle and the drifts come from one seed (seed(): the
+// chain gives each slot its own, from the track and the slot), restarted by
+// reset(), so renders repeat exactly.
+//
+// Smoothing: the settings are read every 16 frames (one-pole, 10 ms;
+// wow and flutter slew-limited as above) and ramp linearly in between.
+// Tail: endless while hiss or crackle is on (tape hiss sounds on its own),
+// else the delay plus 50 ms.
+class LofiEffect final : public Effect {
+public:
+    static constexpr std::size_t age = 0;
+    static constexpr std::size_t wow = 1;
+    static constexpr std::size_t flutter = 2;
+    static constexpr std::size_t drive = 3;
+    static constexpr std::size_t hiss = 4;
+    static constexpr std::size_t crackle = 5;
+    static constexpr std::size_t low_pass = 6;
+    static constexpr std::size_t high_pass = 7;
+
+    static constexpr float wow_min_hz = 0.5f;
+    static constexpr float wow_max_hz = 1.5f;
+    static constexpr float wow_max_cents = 25.0f;
+    static constexpr float flutter_min_hz = 6.0f;
+    static constexpr float flutter_max_hz = 12.0f;
+    static constexpr float flutter_max_cents = 8.0f;
+    static constexpr float max_drive_db = 24.0f;
+    static constexpr float hiss_db = -30.0f;
+    static constexpr float low_pass_top_hz = 20000.0f;
+    static constexpr float low_pass_bottom_hz = 1000.0f;
+    static constexpr float high_pass_bottom_hz = 20.0f;
+    static constexpr float high_pass_top_hz = 1000.0f;
+    static constexpr float band_open_until = 0.05f; // the filters fade in over 0..0.05
+    static constexpr double latency_seconds = 0.002;
+    static constexpr std::uint32_t chunk = 16;
+    static constexpr int taps = 8;
+    static constexpr int phases = 512;
+
+    // AGE's own share of a part (`index` 1..7) at `age_value`.
+    [[nodiscard]] static float age_amount(std::size_t index, float age_value) noexcept;
+    // A part's amount with AGE added, clamped to 0..1.
+    [[nodiscard]] static float effective(std::size_t index, float part, float age_value) noexcept;
+    [[nodiscard]] static float low_pass_hz(float value) noexcept;  // 20 kHz * 20^-value
+    [[nodiscard]] static float high_pass_hz(float value) noexcept; // 20 Hz * 50^value
+    // How far a band knob bypasses its filter: 1 at 0, falling smoothly to 0
+    // at band_open_until.
+    [[nodiscard]] static float band_open(float value) noexcept;
+    // The delay's latency at `sample_rate`: ceil(2 ms) in frames.
+    [[nodiscard]] static std::uint32_t latency_frames(double sample_rate) noexcept;
+
+    void prepare(double sample_rate, std::uint32_t max_block) override;
+    void reset() noexcept override;
+    void set_params(const EffectParams& params) noexcept override;
+    void seed(std::uint64_t value) noexcept override;
+    void process(float* left, float* right, std::uint32_t frames) noexcept override;
+    [[nodiscard]] bool has_dry_path() const noexcept override { return true; }
+    void process_with_dry(float* left, float* right, float* dry_left, float* dry_right,
+                          std::uint32_t frames) noexcept override;
+    [[nodiscard]] std::uint32_t tail_frames() const noexcept override;
+    void copy_state_from(const Effect& other) noexcept override;
+
+    // Tests: the latency in use, the seed, the drive's auto gain.
+    [[nodiscard]] std::uint32_t latency() const noexcept { return latency_; }
+    [[nodiscard]] std::uint64_t seed_value() const noexcept { return seed_; }
+    [[nodiscard]] float auto_gain_value() const noexcept { return state_.auto_gain; }
+
+private:
+    // A drift: half-cosine glides between random targets.
+    struct Drift {
+        float from = 0.0f;
+        float to = 0.0f;
+        float t = 1.0f;  // 0..1 through the glide
+        float dt = 0.0f; // per chunk
+    };
+    struct Settings { // the smoothed values (what the targets glide to)
+        float wow = 0.0f;
+        float flutter = 0.0f;
+        float drive = 0.0f;
+        float hiss = 0.0f;    // linear gain
+        float lp = 0.0f;      // the knobs, 0..1
+        float hp = 0.0f;
+    };
+    struct State {
+        std::uint32_t write = 0; // the delay line's write index
+        Drift wow[2];
+        Drift flutter[2];
+        Settings now{};
+        // At the chunk's start and per frame over it.
+        float delay[2] = {0.0f, 0.0f};
+        float drive_amount = 0.0f;
+        float drive_gain = 1.0f;
+        float auto_gain = 1.0f;
+        float hiss = 0.0f;
+        float lp_g = 0.0f;
+        float hp_g = 0.0f;
+        float lp_open = 1.0f;
+        float hp_open = 1.0f;
+        float p_in = 0.0f; // the drive's followers
+        float p_out = 0.0f;
+        float hiss_hp[2] = {0.0f, 0.0f}; // the hiss's one-poles
+        float hiss_x[2] = {0.0f, 0.0f};
+        float hiss_lp[2] = {0.0f, 0.0f};
+        float click[2] = {0.0f, 0.0f};
+        float pop[2] = {0.0f, 0.0f};
+        float pop_lp[2] = {0.0f, 0.0f};
+        float next_click = -1.0f; // frames to the next click / pop (< 0: to be drawn)
+        float next_pop = -1.0f;
+        bool crackle_live = false; // clicks or pops still sounding
+        float lp_s[2][2]{}; // the band SVFs: [channel][ic1, ic2]
+        float hp_s[2][2]{};
+        bool band_lp = false; // the filters ran on the last chunk
+        bool band_hp = false;
+        std::uint64_t rng[3] = {1, 1, 1}; // noise, drifts, crackle
+        bool primed = false; // false after reset: the settings jump to their targets
+        bool dry_warm = false;
+    };
+    static constexpr int noise_stream = 0;
+    static constexpr int drift_stream = 1;
+    static constexpr int crackle_stream = 2;
+
+    double rate_ = 48000.0;
+    std::uint32_t latency_ = 96;
+    std::uint32_t ring_ = 256;  // the delay line's length (a power of two)
+    float max_delay_ = 200.0f;  // frames
+    float wow_depth_ = 0.0f;     // frames at drift 1, wow 1
+    float flutter_depth_ = 0.0f;
+    float wow_slew_ = 0.0f;      // the amounts' slew per chunk
+    float flutter_slew_ = 0.0f;
+    float smooth_a_ = 0.0f;      // the one-pole per chunk
+    float follow_a_ = 0.0f;      // the drive's followers, per frame
+    float hiss_hp_a_ = 0.0f;
+    float hiss_lp_a_ = 0.0f;
+    float hiss_norm_ = 1.0f;
+    float click_decay_ = 0.0f;
+    float pop_decay_ = 0.0f;
+    float pop_lp_a_ = 0.0f;
+    std::uint32_t tail_frames_ = 0;
+    std::uint64_t seed_ = 0x5EEDu;
+    const float* kernel_ = nullptr; // (phases + 1) x taps, shared
+
+    // Targets (set_params), with AGE added.
+    Settings target_{};
+    float crackle_ = 0.0f;
+
+    std::vector<float> line_[2];     // the delay line, written twice (2 x ring_)
+    std::vector<float> dry_line_[2]; // the dry's whole-frame delay (ring_)
+    State state_;
+
+    void reseed() noexcept;
+    void next_drift(Drift& d, float min_hz, float max_hz) noexcept;
+    [[nodiscard]] float uniform(int stream) noexcept; // 0..1
     template <bool Dry>
     void run(float* left, float* right, float* dry_left, float* dry_right, std::uint32_t frames) noexcept;
 };

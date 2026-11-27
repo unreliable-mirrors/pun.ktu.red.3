@@ -766,6 +766,7 @@ const char* effect_key(engine::EffectType t)
     case T::distortion: return "distortion";
     case T::bitcrusher: return "bitcrusher";
     case T::filter: return "filter";
+    case T::lofi: return "lofi"; // issue #192
     case T::none: break;
     }
     return "none";
@@ -774,7 +775,7 @@ const char* effect_key(engine::EffectType t)
 engine::EffectType effect_of_key(const juce::String& key)
 {
     using T = engine::EffectType;
-    for (const T t : {T::pass_through, T::tremolo, T::distortion, T::bitcrusher, T::filter}) {
+    for (const T t : {T::pass_through, T::tremolo, T::distortion, T::bitcrusher, T::filter, T::lofi}) {
         if (key == effect_key(t)) {
             return t;
         }

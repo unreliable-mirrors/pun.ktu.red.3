@@ -78,7 +78,7 @@ Engine::Engine(const EngineConfig& config)
     fx_fade_ms_ = config.fx_fade_ms >= 0.0 ? config.fx_fade_ms : 0.0; // issue #42
     fx_.reserve(track_count_);
     for (std::size_t t = 0; t < track_count_; ++t) {
-        fx_.push_back(std::make_unique<FxChain>(config.snapshot_retire_capacity));
+        fx_.push_back(std::make_unique<FxChain>(config.snapshot_retire_capacity, t)); // seeded by track (#192)
     }
     midi_fx_.reserve(track_count_); // issue #54
     midi_sinks_.resize(track_count_);
