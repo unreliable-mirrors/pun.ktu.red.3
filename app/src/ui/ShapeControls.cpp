@@ -785,6 +785,11 @@ void ShapeControls::tapped(ShapeCtl ctl)
             on_sounds();
         }
         return;
+    case ShapeCtl::save_sound: // issue #194: SAVE SOUND (crossed out without a sound: unavailable)
+        if (on_save_sound && states_[idx(ShapeCtl::save_sound)].reason.empty()) {
+            on_save_sound();
+        }
+        return;
     // Issue #185: SLICE and UNDO.
     case ShapeCtl::slice_run: run_slice(); return;
     case ShapeCtl::slice_undo: undo_slices(); return;

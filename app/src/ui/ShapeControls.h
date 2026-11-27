@@ -46,6 +46,8 @@ public:
     std::function<void(engine::SoundSlot into)> on_load_into;
     // SOUNDS... (issue #182): the frame opens the factory sounds picker.
     std::function<void()> on_sounds;
+    // SAVE SOUND (issue #194): the frame asks for the name and category.
+    std::function<void()> on_save_sound;
     // Issue #186: a message for the top bar (SLICE TO CLIP's).
     std::function<void(const juce::String& text, ui::MessageKind kind)> post_message;
 

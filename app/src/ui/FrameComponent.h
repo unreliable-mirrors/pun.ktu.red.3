@@ -27,6 +27,7 @@
 #include "MidiFxRow.h"
 #include "ModBrackets.h"
 #include "Modulators.h"
+#include "SaveSound.h"
 #include "Scenes.h"
 #include "SetSession.h"
 #include "SoundIn.h"
@@ -91,6 +92,7 @@ public:
         bool learn = false;      // start in MIDI learn (Ctrl+L)
         bool mappings = false;   // debug: MAPPINGS... open once the inputs are attached (--mappings, issue #181)
         bool sounds = false;     // debug: SOUNDS... open on the selected track (--sounds, issue #182)
+        bool save_sound = false; // debug: SAVE SOUND's box open (--save-sound, issue #194)
         bool demo_tracks = false; // debug: 14 tracks in every state (--demo-tracks)
         bool demo_solo = false;   // debug: with demo_tracks, 01 and 04 soloed and SOLO MODE latched (--demo-solo, #177)
         // debug: the selected track as an empty track in a SOUND IN phase, and
@@ -187,6 +189,11 @@ public:
     // SOUNDS... (issue #182): the factory sounds picker over the SOUND block.
     [[nodiscard]] SoundPickerPanel& sound_picker() noexcept { return sound_picker_; }
     void open_sounds();
+    // SAVE SOUND (issue #194): the box on the selected track (open: SAVE).
+    [[nodiscard]] SaveSoundPanel& save_sound() noexcept { return save_sound_; }
+    void open_save_sound();
+    // Where SAVE SOUND writes (--sounds-folder; default Documents\pun.ktu.red.3\sounds).
+    void set_sounds_folder(std::filesystem::path folder);
     [[nodiscard]] RecentSoundsComponent& recent_sounds() noexcept { return recent_; }
     // Loads into an engine track (a drop, a pick, OPEN FILE...).
     // `keep_zone`: into A over the track's sound (LOAD INTO A, issue #102).
@@ -327,6 +334,7 @@ private:
     RecentSoundsComponent recent_;
     SoundLoader loader_; // after sound_in_, whose SoundIn it reports to
     SoundPickerPanel sound_picker_; // SOUNDS... (issue #182)
+    SaveSoundPanel save_sound_;     // SAVE SOUND (issue #194)
     ScenesComponent scenes_; // the ■ row and the scene grid (issue #88)
     ui::ScenesDemoSetup demo_scenes_setup_;
     bool demo_scenes_shown_ = false;

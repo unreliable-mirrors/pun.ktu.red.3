@@ -44,6 +44,8 @@ public:
     std::function<void(const juce::String& text, ui::MessageKind kind)> post_message;
     // DONE or UNDO closed it.
     std::function<void()> on_close;
+    // SAVE SOUND in the header (issue #194): the frame asks for a name.
+    std::function<void()> on_save_sound;
 
     void set_library(const std::vector<ui::FactorySound>* library);
     void set_learn(ui::LearnSession* learn) noexcept { learn_ = learn; }
@@ -60,11 +62,17 @@ public:
     // A tile of the shown family (its place in it).
     void pick_shown(std::size_t place);
     void show_family(ui::SoundFamily family);
+    // Issue #194: a sound of your own (read_saved_sound) loaded on the open
+    // picker's track as a factory sound is: the instrument and both chains,
+    // its modulators in free slots (the last sound's freed first), the
+    // track's name; UNDO and DONE as for a factory sound. The channel and
+    // the clips are untouched. False when the picker isn't open.
+    bool load_saved(const ui::FactorySound& sound);
     // Once per frame: another track selected, or the SOUND block gone (SCENES),
     // closes it (DONE).
     void tick(double now_ms, bool sound_block_shown);
 
-    enum class Button { prev, next, undo, done };
+    enum class Button { prev, next, undo, done, save };
     [[nodiscard]] const ui::SoundPicker& picker() const noexcept { return picker_; }
     [[nodiscard]] juce::Rectangle<int> tab_bounds(ui::SoundFamily family) const;
     [[nodiscard]] juce::Rectangle<int> tile_bounds(std::size_t place) const;
@@ -77,6 +85,7 @@ public:
 
 private:
     void load(std::size_t index);
+    void apply(const ui::FactorySound& sound);
     void relayout();
     [[nodiscard]] bool learning() const noexcept { return learn_ != nullptr && learn_->on(); }
     [[nodiscard]] juce::String learn_tag(const std::string& action) const;

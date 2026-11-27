@@ -263,8 +263,12 @@ TEST_CASE("tempo from loop: TEMPO at 1280 starts the second row under TIME, at 1
         CHECK(r(ShapeCtl::envelope).y == r(ShapeCtl::tempo).y);
         CHECK(r(ShapeCtl::envelope).x == r(ShapeCtl::tempo).right() + section_gap);
         const int edge = area.right() - page_w - item_gap;
-        CHECK(r(ShapeCtl::sounds).right() == edge); // issue #182: SOUNDS... after OSC A ends the row
-        CHECK(r(ShapeCtl::sounds).x == r(ShapeCtl::osc_into_a).right() + item_gap);
+        CHECK(r(ShapeCtl::sounds).x == r(ShapeCtl::osc_into_a).right() + item_gap); // issue #182: after OSC A
+        // Issue #194: SAVE SOUND after SOUNDS... ends the row (878 px of 878).
+        CHECK(r(ShapeCtl::save_sound).x == r(ShapeCtl::sounds).right() + item_gap);
+        CHECK(r(ShapeCtl::save_sound).y == r(ShapeCtl::sounds).y);
+        CHECK(r(ShapeCtl::save_sound).w == 44);
+        CHECK(r(ShapeCtl::save_sound).right() == edge);
         CHECK(r(ShapeCtl::crossfade).right() == edge);
 
         // The strip over the rest of the row, up to the page button.

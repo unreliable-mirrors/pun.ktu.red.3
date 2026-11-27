@@ -144,6 +144,7 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
       sound_in_(model),
       loader_(model, sound_in_.sound_in()),
       sound_picker_(model),
+      save_sound_(model),
       scenes_(model),
       chain_(model),
       export_panel_(model),
@@ -168,6 +169,7 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
     addChildComponent(visuals_->strip());
     addChildComponent(visuals_->picker());
     addChildComponent(sound_picker_); // SOUNDS... (issue #182), over the SOUND block
+    addChildComponent(save_sound_);   // SAVE SOUND (issue #194), over it
     addChildComponent(mappings_); // MAPPINGS... (issue #181), over the blocks under the bar
     bottom_.set(options_.bottom);
     switcher_tiles_.setOpaque(true);
@@ -259,6 +261,13 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
     sound_picker_.set_learn(&top_bar_.learn());
     sound_picker_.post_message = [this](const juce::String& text, ui::MessageKind kind) { post_message(text, kind); };
     sound_picker_.on_rename = [this](std::size_t track, const std::string& name) { tracks_row_.rename_track(track, name); };
+    // SAVE SOUND (issue #194, ADR 0223): in SHAPE and the picker's header; the
+    // box over the SOUND block asks for the name and the category.
+    sound_in_.shape().on_save_sound = [this] { open_save_sound(); };
+    sound_picker_.on_save_sound = [this] { open_save_sound(); };
+    save_sound_.set_folder(default_sounds_folder());
+    save_sound_.post_message = [this](const juce::String& text, ui::MessageKind kind) { post_message(text, kind); };
+    save_sound_.return_focus = [this] { grabKeyboardFocus(); };
     sound_in_.on_message = [this](const std::string& text) { post_message(juce::String(text), ui::MessageKind::failure); };
     // The MIDI FX row (issue #84): MIDI learn is the bar's session; an effect's
     // detail takes its 160 px from SOUND, so the frame lays out again.
@@ -907,6 +916,10 @@ void FrameComponent::apply_layout()
         if (sound_picker_.is_open()) {
             sound_picker_.toFront(false);
         }
+        save_sound_.setBounds(to_juce(layout_.sound));
+        if (save_sound_.is_open()) {
+            save_sound_.toFront(false);
+        }
         // SCENES (issue #88): the ■ row and the grid as one block.
         place(scenes_, layout_.stop_row.empty() ? ui::Rect{}
                                                 : ui::Rect{layout_.stop_row.x, layout_.stop_row.y, layout_.stop_row.w,
@@ -1148,6 +1161,7 @@ void FrameComponent::tick()
     top_bar_.tick(dirty, start);
     mappings_.tick(start); // issue #181: the two-step arms, the lit row
     sound_picker_.tick(start, !layout_.sound.empty() && !options_.fullscreen); // issue #182
+    save_sound_.tick(!layout_.sound.empty() && !options_.fullscreen);           // issue #194
     tracks_row_.tick(dirty, start);
     // SOUND IN acts on the selected track: its number, name and colour are the row's.
     {
@@ -1654,6 +1668,9 @@ void FrameComponent::attach_inputs(platform::InputManager& inputs, juce::File ma
     if (options_.sounds) {
         open_sounds(); // debug: --sounds (issue #182)
     }
+    if (options_.save_sound) {
+        open_save_sound(); // debug: --save-sound (issue #194)
+    }
 }
 
 std::optional<float> FrameComponent::knob_normal(const std::string& action)
@@ -2031,6 +2048,28 @@ void FrameComponent::open_sounds()
     const auto& list = tracks_row_.track_list();
     const auto pos = list.position_of(sel);
     sound_picker_.open(sel, list.custom_name(sel), pos ? list.name(*pos) : std::string());
+}
+
+void FrameComponent::open_save_sound()
+{
+    // Issue #194: on the selected track, over the SOUND block (and the picker).
+    // Pressed again while it is open (the learned control): SAVE.
+    if (save_sound_.is_open()) {
+        save_sound_.save();
+        return;
+    }
+    if (layout_.sound.empty() || options_.fullscreen) {
+        return;
+    }
+    const auto sel = model_.state().selected;
+    const auto& list = tracks_row_.track_list();
+    const auto pos = list.position_of(sel);
+    save_sound_.open(sel, pos ? list.name(*pos) : std::string());
+}
+
+void FrameComponent::set_sounds_folder(std::filesystem::path folder)
+{
+    save_sound_.set_folder(std::move(folder));
 }
 
 void FrameComponent::sound_action(const ui::SoundAction& action, bool pressed)

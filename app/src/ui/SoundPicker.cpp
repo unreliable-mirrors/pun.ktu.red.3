@@ -3,6 +3,7 @@
 #include "TextCache.h"
 #include "Theme.h"
 
+#include <pun/ui/shape_controls.hpp>
 #include <pun/ui/sound_in.hpp>
 
 #include <algorithm>
@@ -75,6 +76,9 @@ juce::String SoundPickerPanel::learn_tag(const std::string& action) const
 
 std::string SoundPickerPanel::action_of(Button b)
 {
+    if (b == Button::save) {
+        return ui::shape_action_name(ui::ShapeCtl::save_sound); // issue #194: SAVE SOUND is one action
+    }
     using K = ui::SoundActionKind;
     return ui::sound_action_name({b == Button::prev ? K::sounds_prev : K::sounds_next});
 }
@@ -128,7 +132,21 @@ void SoundPickerPanel::load(std::size_t index)
     if (index >= lib.size()) {
         return;
     }
-    const auto& sound = lib[index];
+    apply(lib[index]);
+}
+
+bool SoundPickerPanel::load_saved(const ui::FactorySound& sound)
+{
+    if (!picker_.is_open()) {
+        return false;
+    }
+    picker_.pick_saved();
+    apply(sound);
+    return true;
+}
+
+void SoundPickerPanel::apply(const ui::FactorySound& sound)
+{
     const std::size_t t = picker_.track();
     ui::TrackSound base = model_.track_sound(t);
     base.modulators = picker_.release(std::move(base.modulators)); // the last sound's slots are free again
@@ -211,6 +229,7 @@ juce::Rectangle<int> SoundPickerPanel::button_bounds(Button b) const
     case Button::prev: return to_juce(layout_.prev);
     case Button::next: return to_juce(layout_.next);
     case Button::undo: return to_juce(layout_.undo);
+    case Button::save: return to_juce(layout_.save);
     case Button::done: break;
     }
     return to_juce(layout_.done);
@@ -219,11 +238,15 @@ juce::Rectangle<int> SoundPickerPanel::button_bounds(Button b) const
 void SoundPickerPanel::mouseDown(const juce::MouseEvent& e)
 {
     const auto p = e.getPosition();
-    for (const Button b : {Button::prev, Button::next}) {
+    for (const Button b : {Button::prev, Button::next, Button::save}) {
         if (button_bounds(b).contains(p)) {
             if (learning()) {
                 learn_->select(action_of(b)); // the next MIDI control binds
                 repaint();
+            } else if (b == Button::save) {
+                if (on_save_sound) {
+                    on_save_sound(); // issue #194
+                }
             } else {
                 step(b == Button::prev ? -1 : 1);
             }
@@ -267,6 +290,29 @@ void SoundPickerPanel::paint(juce::Graphics& g)
         text(g, name, h.removeFromLeft(std::min(h.getWidth(), 320)), theme::lavender, 18.0f);
         text(g, "TAP: LOADS AT ONCE   UNDO: AS BEFORE   DONE: KEEP", h, theme::dim(theme::lavender), 12.0f,
              juce::Justification::centredRight);
+    }
+    // SAVE SOUND (issue #194): the track as a sound of your own.
+    {
+        const auto r = button_bounds(Button::save);
+        g.setColour(theme::lavender);
+        g.drawRect(r, 2);
+        text(g, "SAVE SOUND", r, theme::lavender, 18.0f, juce::Justification::centred);
+        if (learning()) {
+            const auto action = action_of(Button::save);
+            const auto tag = learn_tag(action);
+            if (learn_->marked() == action) {
+                g.drawRect(r, 3);
+            }
+            const auto box = juce::Rectangle<int>(r.getRight() - 64, r.getBottom() - 15, 60, 12);
+            g.setColour(tag.isNotEmpty() ? theme::lavender : theme::background);
+            g.fillRect(box);
+            if (tag.isEmpty()) {
+                g.setColour(theme::lavender);
+                g.drawRect(box, 1);
+            }
+            text(g, tag.isNotEmpty() ? tag : juce::String("+ LEARN"), box,
+                 tag.isNotEmpty() ? theme::background : theme::lavender, 10.0f, juce::Justification::centred);
+        }
     }
 
     // The families.

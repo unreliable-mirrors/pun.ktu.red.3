@@ -36,17 +36,19 @@ constexpr std::array<ShapeCtlSpec, shape_ctl_count> specs{{
     {ShapeCtl::direction, CtlKind::choice, CtlSection::play, 72, "Direction", "direction"},
     {ShapeCtl::loop_on, CtlKind::on, CtlSection::play, 44, "Loop", "loop"},
     {ShapeCtl::crossfade, CtlKind::tile, CtlSection::play, 64, "X-Fade", "crossfade"},
-    {ShapeCtl::envelope, CtlKind::choice, CtlSection::env, 72, "Envelope", "envelope"},
-    {ShapeCtl::attack, CtlKind::tile, CtlSection::env, 60, "Attack", "attack"},
-    {ShapeCtl::decay, CtlKind::tile, CtlSection::env, 60, "Decay", "decay"},
-    {ShapeCtl::sustain, CtlKind::tile, CtlSection::env, 64, "Sustain", "sustain"},
-    {ShapeCtl::release, CtlKind::tile, CtlSection::env, 60, "Release", "release"},
+    // Issue #194: the envelope 72 -> 66, A, D, R 60 -> 56, S 64 -> 58, VEL
+    // 56 -> 52 (with REC A, LOAD A, OSC A and SOUNDS below: SAVE SOUND's 50 px).
+    {ShapeCtl::envelope, CtlKind::choice, CtlSection::env, 66, "Envelope", "envelope"},
+    {ShapeCtl::attack, CtlKind::tile, CtlSection::env, 56, "Attack", "attack"},
+    {ShapeCtl::decay, CtlKind::tile, CtlSection::env, 56, "Decay", "decay"},
+    {ShapeCtl::sustain, CtlKind::tile, CtlSection::env, 58, "Sustain", "sustain"},
+    {ShapeCtl::release, CtlKind::tile, CtlSection::env, 56, "Release", "release"},
     // Issue #152: in the places of the four above (their widths).
-    {ShapeCtl::filter_attack, CtlKind::tile, CtlSection::env, 60, "Attack", "filter_attack"},
-    {ShapeCtl::filter_decay, CtlKind::tile, CtlSection::env, 60, "Decay", "filter_decay"},
-    {ShapeCtl::filter_sustain, CtlKind::tile, CtlSection::env, 64, "Sustain", "filter_sustain"},
-    {ShapeCtl::filter_release, CtlKind::tile, CtlSection::env, 60, "Release", "filter_release"},
-    {ShapeCtl::filter_vel, CtlKind::tile, CtlSection::env, 56, "Vel", "filter_vel"},
+    {ShapeCtl::filter_attack, CtlKind::tile, CtlSection::env, 56, "Attack", "filter_attack"},
+    {ShapeCtl::filter_decay, CtlKind::tile, CtlSection::env, 56, "Decay", "filter_decay"},
+    {ShapeCtl::filter_sustain, CtlKind::tile, CtlSection::env, 58, "Sustain", "filter_sustain"},
+    {ShapeCtl::filter_release, CtlKind::tile, CtlSection::env, 56, "Release", "filter_release"},
+    {ShapeCtl::filter_vel, CtlKind::tile, CtlSection::env, 52, "Vel", "filter_vel"},
     {ShapeCtl::tape_on, CtlKind::on, CtlSection::tape, 48, "Tape", "tape"},
     {ShapeCtl::tape_length, CtlKind::slider, CtlSection::tape, 140, "Length", "tape_length"},
     {ShapeCtl::tape_rewind, CtlKind::tile, CtlSection::tape, 72, "Rewind", "tape_rewind"},
@@ -56,14 +58,14 @@ constexpr std::array<ShapeCtlSpec, shape_ctl_count> specs{{
     {ShapeCtl::cutoff, CtlKind::tile, CtlSection::filter, 80, "Cutoff", "cutoff"},
     {ShapeCtl::reso, CtlKind::tile, CtlSection::filter, 64, "Reso", "reso"},
     {ShapeCtl::filter_env, CtlKind::tile, CtlSection::filter, 72, "Env", "filter_env"},
-    {ShapeCtl::rec_into_a, CtlKind::tap, CtlSection::new_a, 58, "Rec A", "rec_into_a"}, // issue #182: 80 -> 58
+    {ShapeCtl::rec_into_a, CtlKind::tap, CtlSection::new_a, 52, "Rec A", "rec_into_a"}, // issue #182: 80 -> 58; #194: 52
     {ShapeCtl::keep_into_a_1, CtlKind::tap, CtlSection::new_a, 44, "Keep A", "keep_into_a_1"},
     {ShapeCtl::keep_into_a_2, CtlKind::tap, CtlSection::new_a, 44, "", "keep_into_a_2"},
     {ShapeCtl::keep_into_a_4, CtlKind::tap, CtlSection::new_a, 44, "", "keep_into_a_4"},
     // Issue #169: LOAD A 80 -> 58 and LOAD INTO B (116) -> LOAD B (58), so
     // OSC A and OSC B fit and 1280 keeps its two pages (A/B's row: 878 px
     // of 878, as before).
-    {ShapeCtl::load_into_a, CtlKind::tap, CtlSection::new_a, 58, "", "load_into_a"},
+    {ShapeCtl::load_into_a, CtlKind::tap, CtlSection::new_a, 52, "", "load_into_a"}, // issue #194: 58 -> 52
     {ShapeCtl::balance, CtlKind::slider, CtlSection::ab, 126, "A/B", "balance"}, // issue #152: 140 -> 126, 1280 keeps two pages
     {ShapeCtl::b_offset, CtlKind::tile, CtlSection::ab, 72, "B Offset", "b_offset"},
     {ShapeCtl::rec_into_b, CtlKind::tap, CtlSection::ab, 80, "Rec B", "rec_into_b"},
@@ -72,7 +74,7 @@ constexpr std::array<ShapeCtlSpec, shape_ctl_count> specs{{
     {ShapeCtl::keep_into_b_4, CtlKind::tap, CtlSection::ab, 44, "", "keep_into_b_4"},
     {ShapeCtl::load_into_b, CtlKind::tap, CtlSection::ab, 58, "", "load_into_b"},
     // Issue #169 (ADR 0191): the oscillators.
-    {ShapeCtl::osc_into_a, CtlKind::tap, CtlSection::new_a, 52, "", "osc_into_a"},
+    {ShapeCtl::osc_into_a, CtlKind::tap, CtlSection::new_a, 48, "", "osc_into_a"}, // issue #194: 52 -> 48
     {ShapeCtl::osc_into_b, CtlKind::tap, CtlSection::ab, 52, "", "osc_into_b"},
     // In the places of time_mode, time_value (x2), time_readout, root_fine
     // (x2) and loop_on (their widths).
@@ -85,11 +87,11 @@ constexpr std::array<ShapeCtlSpec, shape_ctl_count> specs{{
     {ShapeCtl::osc_free, CtlKind::on, CtlSection::play, 44, "Free", "osc_free"},
     // Issue #171 (ADR 0192): the FM envelope in the amp's places (VEL in the
     // filter VEL's); the FM row, 298 px, beside A/B at 1280.
-    {ShapeCtl::fm_attack, CtlKind::tile, CtlSection::env, 60, "Attack", "fm_attack"},
-    {ShapeCtl::fm_decay, CtlKind::tile, CtlSection::env, 60, "Decay", "fm_decay"},
-    {ShapeCtl::fm_sustain, CtlKind::tile, CtlSection::env, 64, "Sustain", "fm_sustain"},
-    {ShapeCtl::fm_release, CtlKind::tile, CtlSection::env, 60, "Release", "fm_release"},
-    {ShapeCtl::fm_vel, CtlKind::tile, CtlSection::env, 56, "Vel", "fm_vel"},
+    {ShapeCtl::fm_attack, CtlKind::tile, CtlSection::env, 56, "Attack", "fm_attack"},
+    {ShapeCtl::fm_decay, CtlKind::tile, CtlSection::env, 56, "Decay", "fm_decay"},
+    {ShapeCtl::fm_sustain, CtlKind::tile, CtlSection::env, 58, "Sustain", "fm_sustain"},
+    {ShapeCtl::fm_release, CtlKind::tile, CtlSection::env, 56, "Release", "fm_release"},
+    {ShapeCtl::fm_vel, CtlKind::tile, CtlSection::env, 52, "Vel", "fm_vel"},
     {ShapeCtl::fm_ratio, CtlKind::tile, CtlSection::fm, 72, "FM Ratio", "fm_ratio"},
     {ShapeCtl::fm_fine, CtlKind::tile, CtlSection::fm, 64, "Fine", "fm_fine"},
     {ShapeCtl::fm_amount, CtlKind::tile, CtlSection::fm, 72, "Amount", "fm_amount"},
@@ -99,7 +101,9 @@ constexpr std::array<ShapeCtlSpec, shape_ctl_count> specs{{
     // Issue #182 (ADR 0208): SOUNDS..., after OSC A. Its 64 px come from REC A
     // (80 -> 58), the envelope's A, D and R (72 -> 60) and the envelope
     // choice (78 -> 72), so 1280's second row stays 878 px of 878.
-    {ShapeCtl::sounds, CtlKind::tap, CtlSection::new_a, 58, "Factory", "sounds"},
+    // Issue #194: 58 -> 52, its label "Load" (beside SAVE SOUND's "Save":
+    // "Factory" no longer fits, and the picker gets your own sounds, #195).
+    {ShapeCtl::sounds, CtlKind::tap, CtlSection::new_a, 52, "Load", "sounds"},
     // Issue #185 (ADR 0209): SLICES' controls in the places SLICES frees
     // (their widths those places'): the readouts' (the count, 84, and UNDO,
     // 64), ROOT's (MODE over - and +, SENS / PARTS / GRID in Fine's, SLICE
@@ -127,6 +131,9 @@ constexpr std::array<ShapeCtlSpec, shape_ctl_count> specs{{
     {ShapeCtl::warp_auto, CtlKind::tap, CtlSection::warp, 104, "", "auto_warp"},
     {ShapeCtl::warp_clear, CtlKind::tap, CtlSection::warp, 64, "", "warp_clear"},
     {ShapeCtl::warp_undo, CtlKind::tap, CtlSection::warp, 64, "", "warp_undo"},
+    // Issue #194 (ADR 0223): SAVE SOUND ("Save" over "SOUND"), 44 px, after
+    // SOUNDS... (it ends the new A's row; 1280's second row stays 878 of 878).
+    {ShapeCtl::save_sound, CtlKind::tap, CtlSection::new_a, 44, "Save", "save_sound"},
 }};
 
 constexpr std::size_t idx(ShapeCtl c) noexcept
@@ -990,6 +997,10 @@ ShapeCtlStates shape_ctl_states(const engine::SamplerZone& zone, const ShapeKeys
     set(ShapeCtl::osc_into_b).text = "OSC B";
     set(ShapeCtl::osc_into_b).active = zone.b.osc.on();
     set(ShapeCtl::sounds).text = "SOUNDS"; // issue #182: the factory sounds picker
+    set(ShapeCtl::save_sound).text = "SOUND"; // issue #194: "Save" over "SOUND"
+    if (!has_a(zone)) {
+        set(ShapeCtl::save_sound).reason = "NO SOUND";
+    }
     if (!has_a(zone)) {
         set(ShapeCtl::osc_into_b).reason = "NO SOUND";
     }

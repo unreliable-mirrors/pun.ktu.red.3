@@ -27,6 +27,7 @@
 //   --learn              start in MIDI learn (Ctrl+L)
 //   --mappings           debug: start with MAPPINGS... open (the set menu's panel, issue #181)
 //   --sounds             debug: start with SOUNDS... open on the selected track (the factory sounds, issue #182)
+//   --save-sound         debug: start with SAVE SOUND's box open on the selected track (issue #194)
 //   --demo-tracks        debug: the TRACKS row with 14 tracks in every state it shows (not engine state)
 //   --demo-solo          debug: with --demo-tracks, tracks 01 and 04 soloed and SOLO MODE latched (issue #177)
 //   --tracks-scroll=<n>  1 s after start, scroll the TRACKS row to its n-th cell (0-based)
@@ -86,6 +87,7 @@
 //                        from 0.5 s to 1.5 s after start
 //   --quit-after=<s>     quit after s seconds, logging a summary (unsaved changes or not)
 //   --sets-folder=<dir>  where OPEN... and SAVE AS... start (default Documents/pun.ktu.red.3/sets)
+//   --sounds-folder=<dir> where SAVE SOUND writes (default Documents/pun.ktu.red.3/sounds; issue #194)
 //   --demo-unsaved       debug: a change, then NEW: the unsaved box shows
 //   --autosave-seconds=<s>  autosave every s seconds while unsaved (default 120; issue #142). Autosave
 //                        and recovery (<settings folder>/recovery) are off with --quit-after
@@ -448,6 +450,7 @@ public:
         frame_options.learn = args.containsOption("--learn");
         frame_options.mappings = args.containsOption("--mappings");
         frame_options.sounds = args.containsOption("--sounds");
+        frame_options.save_sound = args.containsOption("--save-sound");
         frame_options.demo_tracks = args.containsOption("--demo-tracks");
         frame_options.demo_solo = args.containsOption("--demo-solo");
         demo_tracks_ = frame_options.demo_tracks;
@@ -645,6 +648,12 @@ public:
             (void)inputs_->add_source("keyboard-gallery");
         }
         (void)inputs_->add_source("midi");
+        // SAVE SOUND (issue #194): <dir>\<category>\<name>.punk3sound (before
+        // attach_inputs, which opens the box for --save-sound).
+        if (const juce::String sounds_arg = args.getValueForOption("--sounds-folder"); sounds_arg.isNotEmpty()) {
+            main_window_->content().set_sounds_folder(std::filesystem::path(
+                juce::File::getCurrentWorkingDirectory().getChildFile(sounds_arg).getFullPathName().toWideCharPointer()));
+        }
         main_window_->content().attach_inputs(*inputs_, mapping_file); // KEYS, learned controls, MIDI learn
         // SOUND IN (issue #81): takes, RECENT SOUNDS and files load into the selected track.
         main_window_->content().attach_sounds(*engine_, library_.get(), recent_.get());

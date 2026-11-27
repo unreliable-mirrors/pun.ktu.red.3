@@ -633,9 +633,9 @@ TEST_CASE("shape controls: REC A, KEEP A 1 / 2 / 4 and LOAD A (issue #102): tile
         REQUIRE(page >= 0);
         const auto l = pun::ui::layout_shape_controls(area, page);
         const auto r = [&](ShapeCtl c) { return l.rects[static_cast<std::size_t>(c)]; };
-        CHECK(r(ShapeCtl::rec_into_a).w == 58);
+        CHECK(r(ShapeCtl::rec_into_a).w == 52); // issue #194: 58 -> 52 (SAVE SOUND's room)
         CHECK(r(ShapeCtl::keep_into_a_1).w == 44);
-        CHECK(r(ShapeCtl::load_into_a).w == 58);
+        CHECK(r(ShapeCtl::load_into_a).w == 52);
         CHECK(r(ShapeCtl::keep_into_a_1).y == r(ShapeCtl::rec_into_a).y);
         CHECK(r(ShapeCtl::load_into_a).y == r(ShapeCtl::rec_into_a).y);
         CHECK(r(ShapeCtl::keep_into_a_1).x > r(ShapeCtl::rec_into_a).x);

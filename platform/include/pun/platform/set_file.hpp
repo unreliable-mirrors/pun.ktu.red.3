@@ -185,6 +185,11 @@ inline constexpr std::string_view cant_write = "CAN'T WRITE THE FILE";
 inline constexpr std::string_view cant_replace = "CAN'T REPLACE THE FILE";
 inline constexpr std::string_view missing_sample = "A SAMPLE IS MISSING";
 inline constexpr std::string_view bad_sample = "A SAMPLE IS DAMAGED";
+// A saved sound (issue #194): the file is gone; a zip without sound.json
+// (a set, say); a sound.json whose "kind" isn't "sound".
+inline constexpr std::string_view sound_not_found = "SOUND NOT FOUND";
+inline constexpr std::string_view no_sound_json = "NO SOUND.JSON";
+inline constexpr std::string_view not_a_sound = "NOT A SOUND";
 } // namespace set_reason
 
 // A sound library (issue #182, ADR 0208: the factory sounds; phase 9's
@@ -234,6 +239,31 @@ public:
     // sound comes back without audio (and so empty, once clamped).
     [[nodiscard]] static std::string to_json(const engine::SetState& state);
     [[nodiscard]] static SetReadResult from_json(std::string_view json);
+
+    // A saved sound (issue #194, ADR 0223): `<name>.punk3sound`, a zip like
+    // a set's that stands alone:
+    //   sound.json  { "format": 1, "kind": "sound", "app": "pun.ktu.red.3",
+    //                 "samples": [ ... ],        as set.json's
+    //                 "tracks": [ <track> ], "channels": [ <channel> ],
+    //                 "modulators": { "slots": [ <modulator>, ... ],
+    //                                 "assignments": [ <assignment>, ... ] } }
+    //   samples/    the sound's audio, as a set's (A and B; one sample once)
+    // The state is one track's, as a library sound's (track 1 the sound's
+    // track; the modulator slots its own, M1 first): what
+    // ui::sound_to_save makes of a track. Written with only those sections;
+    // the name is the file's.
+    static constexpr std::string_view sound_extension = ".punk3sound";
+    // As write(): `<path>.tmp`, flushed, renamed over `path` (its folder
+    // made if missing); on failure `path` is left as it was.
+    static SetWriteResult write_sound(const std::filesystem::path& path, const engine::SetState& sound);
+    // Reads and checks a saved sound: tracks and channels at most one each,
+    // the rest of the state its defaults, clamped with the audio in place.
+    // Reasons: SOUND NOT FOUND, NOT A ZIP, NO SOUND.JSON, NOT A SOUND (its
+    // kind), BROKEN JSON, MADE BY A NEWER VERSION, A SAMPLE IS MISSING / IS
+    // DAMAGED.
+    [[nodiscard]] static SetReadResult read_sound(const std::filesystem::path& path);
+    // sound.json's text (tests).
+    [[nodiscard]] static std::string sound_to_json(const engine::SetState& sound);
 };
 
 } // namespace pun::platform

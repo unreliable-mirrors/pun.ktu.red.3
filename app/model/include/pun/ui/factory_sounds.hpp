@@ -29,6 +29,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -61,6 +62,10 @@ struct FactorySound {
     // target on track 0 (the sound's track), a modulator target's slot an
     // index into `modulators` too.
     std::vector<engine::ModAssignment> assignments;
+    // A sound of your own (issue #194, ADR 0223: a .punk3sound): it loads as
+    // a factory one, but its tape stays as it was saved (a factory sound's
+    // is off) and `family` means nothing.
+    bool own = false;
 
     friend bool operator==(const FactorySound&, const FactorySound&) = default;
 };
@@ -103,6 +108,40 @@ struct SoundPlan {
 [[nodiscard]] std::string modulators_dropped_text(const FactorySound& sound, std::size_t dropped);
 
 // ---------------------------------------------------------------------------
+// Your own sounds (issue #194, ADR 0223): SAVE SOUND writes the track as
+// `<sounds folder>\<category>\<name>.punk3sound` (platform::SetFile::
+// write_sound); the MINE tab (#195) reads one back and loads it as a
+// factory sound (plan_factory_sound).
+
+// What a saved sound holds of engine track `track` as it is (`now`: the
+// track, its channel, the whole bank): the track's sound and its channel
+// (the TRACK FX and MIDI FX are what loading it applies), and the modulators
+// with an assignment on `track`, with only their assignments that act on
+// `track` (or on another of those modulators). As a library sound: track 1
+// is the sound's, the modulators its own (M1 first, in the bank's order), a
+// note-driven one listening to track 1. An assignment that follows the
+// selected track, or acts on the returns or the master, is not the track's.
+[[nodiscard]] engine::SetState sound_to_save(const TrackSound& now, std::size_t track);
+
+// A saved sound's state (platform::SetFile::read_sound) as a sound to load:
+// none for a track 1 without a sound. `name` is the file's.
+[[nodiscard]] std::optional<FactorySound> saved_sound_of(std::string name, const engine::SetState& state);
+
+// A name or a category as a file or folder name: upper case; A-Z, 0-9,
+// space, _ - # and . kept, the rest dropped; no leading or trailing spaces
+// or dots; at most saved_name_max characters; a name Windows keeps for
+// itself (CON, PRN, AUX, NUL, COM1-9, LPT1-9) gets a "_". Empty: nothing usable.
+inline constexpr std::size_t saved_name_max = 16;
+[[nodiscard]] std::string sanitize_sound_name(std::string_view name);
+// `<folder>\<category>\<name>.punk3sound` (both sanitized; empty when either is empty).
+[[nodiscard]] std::filesystem::path saved_sound_path(const std::filesystem::path& folder, std::string_view category,
+                                                     std::string_view name);
+// The categories: the folder's subfolders, by name (none when it doesn't exist).
+[[nodiscard]] std::vector<std::string> sound_categories(const std::filesystem::path& folder);
+// The first category when there are none yet.
+inline constexpr std::string_view default_sound_category = "MY SOUNDS";
+
+// ---------------------------------------------------------------------------
 // The picker
 
 class SoundPicker {
@@ -136,6 +175,9 @@ public:
     // ◀ ▶ (-1 / +1): the previous / next sound of the shown family, round
     // at the ends; with none of it chosen, the last / the first.
     std::optional<std::size_t> step(int direction);
+    // Issue #194: a sound of your own loaded (the MINE tab): no factory sound
+    // chosen, UNDO has something to undo.
+    void pick_saved() noexcept;
     // A sound was loaded since open (UNDO has something to undo).
     [[nodiscard]] bool loaded() const noexcept { return loaded_; }
 
@@ -167,7 +209,10 @@ private:
 namespace sound_picker {
 inline constexpr int pad = 8;
 inline constexpr int gap = 8;
-inline constexpr int header_h = 28;  // SOUNDS · the track · the sound loaded
+// SOUNDS · the track · the sound loaded; issue #194: 28 -> 44, SAVE SOUND
+// (save_w) at its right.
+inline constexpr int header_h = 44;
+inline constexpr int save_w = 168;
 inline constexpr int tab_h = 52;     // the families
 inline constexpr int bar_h = 60;     // ◀ ▶ ... UNDO DONE
 inline constexpr int arrow_w = 96;
@@ -181,6 +226,7 @@ inline constexpr int columns_max = 6;
 
 struct SoundPickerLayout {
     Rect header;
+    Rect save;               // SAVE SOUND (issue #194), at the header's right
     std::array<Rect, sound_family_count> tabs{};
     std::vector<Rect> tiles; // the shown family's, in order (one that doesn't fit: empty)
     int columns = 1;

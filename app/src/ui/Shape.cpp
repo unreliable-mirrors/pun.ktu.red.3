@@ -79,6 +79,11 @@ ShapeComponent::ShapeComponent(ui::ViewModel& model)
             on_sounds();
         }
     };
+    controls_->on_save_sound = [this] { // issue #194
+        if (on_save_sound) {
+            on_save_sound();
+        }
+    };
     controls_->post_message = [this](const juce::String& text, ui::MessageKind kind) {
         if (post_message) {
             post_message(text, kind);

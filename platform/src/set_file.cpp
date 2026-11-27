@@ -27,6 +27,7 @@ namespace fs = std::filesystem;
 namespace {
 
 constexpr const char* set_json_name = "set.json";
+constexpr const char* sound_json_name = "sound.json"; // a saved sound's (issue #194)
 constexpr const char* samples_folder = "samples/";
 constexpr int json_compression = 6; // set.json is deflated; the WAVs are stored (0)
 // ADR 0195: a set without an amp Release is from before 200 ms became the
@@ -1830,9 +1831,44 @@ std::string json_text(const engine::SetState& state, const std::vector<NamedSamp
     return out;
 }
 
+// sound.json's text (issue #194): one track's sections of set.json, with its
+// kind. `one` holds one track and one channel (or none).
+std::string sound_json_text(const engine::SetState& one, const std::vector<NamedSample>& names)
+{
+    auto* root = new juce::DynamicObject();
+    const juce::var keep(root);
+    root->setProperty("format", engine::set_format);
+    root->setProperty("kind", "sound");
+    root->setProperty("app", "pun.ktu.red.3");
+    root->setProperty("samples", samples_to_json(names));
+    root->setProperty("tracks", tracks_to_json(one.tracks, names));
+    root->setProperty("channels", channels_to_json(one.channels));
+    root->setProperty("modulators", modulators_to_json(one.modulators));
+    std::string out;
+    write_json(out, keep, 0);
+    out += '\n';
+    return out;
+}
+
+// A saved sound's state as written: its first track and channel, its modulators.
+engine::SetState sound_part(const engine::SetState& sound)
+{
+    engine::SetState one;
+    if (!sound.tracks.empty()) {
+        one.tracks.push_back(sound.tracks.front());
+    }
+    if (!sound.channels.empty()) {
+        one.channels.push_back(sound.channels.front());
+    }
+    one.modulators = sound.modulators;
+    return one;
+}
+
 // set.json's state, unclamped and without samples (`refs` gets the sounds'
-// sample names, `samples` the "samples" list).
-SetReadResult parse_json(std::string_view json, std::vector<SampleRef>* refs, juce::var* samples)
+// sample names, `samples` the "samples" list). With `kind` (a saved sound's
+// "sound"), a file of another kind is refused.
+SetReadResult parse_json(std::string_view json, std::vector<SampleRef>* refs, juce::var* samples,
+                         std::string_view kind = {})
 {
     try {
         juce::var root;
@@ -1850,6 +1886,12 @@ SetReadResult parse_json(std::string_view json, std::vector<SampleRef>* refs, ju
         }
         if (!(f >= 1.0)) {
             return failed_read(set_reason::broken_json);
+        }
+        if (!kind.empty()) {
+            const juce::var& k = root["kind"];
+            if (!k.isString() || k.toString().toStdString() != kind) {
+                return failed_read(set_reason::not_a_sound);
+            }
         }
         // Format 1 is the only one so far: older formats migrate here later.
         engine::SetState state;
@@ -1931,7 +1973,13 @@ LibraryReadResult SetFile::library_from_json(std::string_view json)
     return r;
 }
 
-SetWriteResult SetFile::write(const fs::path& path, const engine::SetState& state)
+namespace {
+
+// A set's or a saved sound's zip: `entry` holding `json` (the text
+// `make_json` gives for the samples' names), then samples/ (issue #194: one
+// writer for both).
+template <typename MakeJson>
+SetWriteResult write_zip(const fs::path& path, const engine::SetState& state, const char* entry, MakeJson make_json)
 {
     fs::path tmp = path;
     tmp += ".tmp";
@@ -1952,13 +2000,13 @@ SetWriteResult SetFile::write(const fs::path& path, const engine::SetState& stat
         drop_tmp(); // a stale one from a crash (FileOutputStream would append)
 
         const auto names = name_samples(state);
-        const std::string json = json_text(state, names);
+        const std::string json = make_json(state, names);
         const auto samples = collect_samples(names);
 
         juce::ZipFile::Builder zip;
         const auto now = juce::Time::getCurrentTime();
         zip.addEntry(std::make_unique<juce::MemoryInputStream>(json.data(), json.size(), true), json_compression,
-                     set_json_name, now);
+                     entry, now);
         // The samples folder, there even when empty.
         zip.addEntry(std::make_unique<juce::MemoryInputStream>(nullptr, 0, false), 0, samples_folder, now);
         for (const auto& s : samples) {
@@ -1993,12 +2041,15 @@ SetWriteResult SetFile::write(const fs::path& path, const engine::SetState& stat
     }
 }
 
-SetReadResult SetFile::read(const fs::path& path)
+// A set's or a saved sound's zip read: `entry`'s JSON (missing: `no_entry`;
+// with `kind`, one of another kind is refused), then its samples, clamped.
+SetReadResult read_zip(const fs::path& path, const char* entry_name, std::string_view not_found,
+                       std::string_view no_entry, std::string_view kind)
 {
     try {
         std::error_code ec;
         if (!fs::is_regular_file(path, ec)) {
-            return failed_read(set_reason::not_found);
+            return failed_read(not_found);
         }
         const juce::File file = to_juce(path);
         {
@@ -2013,9 +2064,9 @@ SetReadResult SetFile::read(const fs::path& path)
         if (zip.getNumEntries() == 0) {
             return failed_read(set_reason::not_a_zip);
         }
-        const auto* entry = zip.getEntry(set_json_name);
+        const auto* entry = zip.getEntry(entry_name);
         if (entry == nullptr) {
-            return failed_read(set_reason::no_set_json);
+            return failed_read(no_entry);
         }
         std::unique_ptr<juce::InputStream> stream(zip.createStreamForEntry(*entry));
         if (stream == nullptr) {
@@ -2026,7 +2077,7 @@ SetReadResult SetFile::read(const fs::path& path)
         std::vector<SampleRef> refs;
         juce::var samples;
         SetReadResult r = parse_json(std::string_view(static_cast<const char*>(bytes.getData()), bytes.getSize()),
-                                     &refs, &samples);
+                                     &refs, &samples, kind);
         if (!r.state) {
             return r;
         }
@@ -2038,6 +2089,41 @@ SetReadResult SetFile::read(const fs::path& path)
     } catch (...) {
         return failed_read(set_reason::not_a_zip);
     }
+}
+
+} // namespace
+
+SetWriteResult SetFile::write(const fs::path& path, const engine::SetState& state)
+{
+    return write_zip(path, state, set_json_name, json_text);
+}
+
+SetReadResult SetFile::read(const fs::path& path)
+{
+    return read_zip(path, set_json_name, set_reason::not_found, set_reason::no_set_json, {});
+}
+
+std::string SetFile::sound_to_json(const engine::SetState& sound)
+{
+    const auto one = sound_part(sound);
+    return sound_json_text(one, name_samples(one));
+}
+
+SetWriteResult SetFile::write_sound(const fs::path& path, const engine::SetState& sound)
+{
+    return write_zip(path, sound_part(sound), sound_json_name, sound_json_text);
+}
+
+SetReadResult SetFile::read_sound(const fs::path& path)
+{
+    SetReadResult r =
+        read_zip(path, sound_json_name, set_reason::sound_not_found, set_reason::no_sound_json, "sound");
+    if (r.state) {
+        // One track's: a second track or channel (written by hand) is not part of it.
+        r.state->tracks.resize(std::min<std::size_t>(r.state->tracks.size(), 1));
+        r.state->channels.resize(std::min<std::size_t>(r.state->channels.size(), 1));
+    }
+    return r;
 }
 
 } // namespace pun::platform

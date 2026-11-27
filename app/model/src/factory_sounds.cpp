@@ -122,7 +122,21 @@ std::optional<SoundFamily> parse_sound_family(std::string_view key) noexcept
 std::optional<FactorySound> factory_sound_of(std::string name, std::string_view family, const engine::SetState& state)
 {
     const auto f = parse_sound_family(family);
-    if (!f || state.tracks.empty()) {
+    if (!f) {
+        return std::nullopt;
+    }
+    auto s = saved_sound_of(std::move(name), state);
+    if (s) {
+        s->family = *f;
+        s->own = false;
+        s->track.tape.on = false; // ADR 0208: tape off
+    }
+    return s;
+}
+
+std::optional<FactorySound> saved_sound_of(std::string name, const engine::SetState& state)
+{
+    if (state.tracks.empty()) {
         return std::nullopt;
     }
     const engine::SetTrack& t = state.tracks[0];
@@ -131,9 +145,8 @@ std::optional<FactorySound> factory_sound_of(std::string name, std::string_view 
     }
     FactorySound s;
     s.name = std::move(name);
-    s.family = *f;
+    s.own = true;
     s.track = t;
-    s.track.tape.on = false; // ADR 0208: tape off
     if (!state.channels.empty()) {
         s.fx = state.channels[0].fx;
         s.midi_fx = state.channels[0].midi_fx;
@@ -212,7 +225,9 @@ SoundPlan plan_factory_sound(const FactorySound& sound, std::size_t track, const
     SoundPlan p;
     p.sound = base;
     p.sound.track = sound.track;
-    p.sound.track.tape.on = false;
+    if (!sound.own) {
+        p.sound.track.tape.on = false; // ADR 0208; a sound of your own keeps its tape (issue #194)
+    }
     p.sound.channel.fx = sound.fx;
     p.sound.channel.midi_fx = sound.midi_fx;
     engine::SetModulators& bank = p.sound.modulators;
@@ -256,6 +271,124 @@ std::string modulators_dropped_text(const FactorySound& sound, std::size_t dropp
         what = "ITS " + std::to_string(dropped) + " MODULATORS";
     }
     return "NO FREE MODULATOR: " + sound.name + " LOADED WITHOUT " + what;
+}
+
+// ---------------------------------------------------------------------------
+// Your own sounds (issue #194)
+
+engine::SetState sound_to_save(const TrackSound& now, std::size_t track)
+{
+    engine::SetState out;
+    out.tracks.push_back(now.track);
+    out.channels.push_back(now.channel);
+    const auto& bank = now.modulators;
+    const auto on_this_track = [track](const engine::ModAssignment& a) {
+        return per_track(a.target.domain) && a.target.track == track && !a.follow_selected;
+    };
+    // The modulators acting on the track, in the bank's order.
+    std::vector<bool> keep(engine::modulator_count, false);
+    for (const auto& a : bank.assignments) {
+        if (a.modulator < engine::modulator_count && bank.slots[a.modulator].type != engine::ModType::none &&
+            on_this_track(a)) {
+            keep[a.modulator] = true;
+        }
+    }
+    std::vector<int> own(engine::modulator_count, -1);
+    std::size_t next = 0;
+    for (std::size_t m = 0; m < engine::modulator_count; ++m) {
+        if (keep[m]) {
+            own[m] = static_cast<int>(next);
+            out.modulators.slots[next] = on_track(bank.slots[m], 0);
+            ++next;
+        }
+    }
+    for (engine::ModAssignment a : bank.assignments) {
+        if (a.modulator >= engine::modulator_count || own[a.modulator] < 0) {
+            continue;
+        }
+        if (on_this_track(a)) {
+            a.target.track = 0;
+        } else if (a.target.domain == engine::ModDomain::modulator && a.target.slot < engine::modulator_count &&
+                   own[a.target.slot] >= 0) {
+            a.target.slot = static_cast<std::uint8_t>(own[a.target.slot]);
+        } else {
+            continue; // another track's, the selected track's, the returns' or the master's
+        }
+        a.modulator = static_cast<std::uint8_t>(own[a.modulator]);
+        out.modulators.assignments.push_back(a);
+    }
+    return out;
+}
+
+std::string sanitize_sound_name(std::string_view name)
+{
+    std::string s;
+    for (char c : name) {
+        if (c >= 'a' && c <= 'z') {
+            c = static_cast<char>(c - 'a' + 'A');
+        }
+        const bool ok = (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == ' ' || c == '_' || c == '-' ||
+                        c == '.' || c == '#';
+        if (ok) {
+            s.push_back(c);
+        }
+    }
+    const auto trim = [&s] {
+        while (!s.empty() && (s.front() == ' ' || s.front() == '.')) {
+            s.erase(s.begin());
+        }
+        while (!s.empty() && (s.back() == ' ' || s.back() == '.')) {
+            s.pop_back();
+        }
+    };
+    trim();
+    if (s.size() > saved_name_max) {
+        s.resize(saved_name_max);
+        trim();
+    }
+    // Windows' own device names, with or without an extension ("CON.X").
+    const std::string stem = s.substr(0, s.find('.'));
+    static constexpr std::array<std::string_view, 4> devices{"CON", "PRN", "AUX", "NUL"};
+    bool reserved = std::find(devices.begin(), devices.end(), stem) != devices.end();
+    if (stem.size() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && stem[3] >= '1' && stem[3] <= '9') {
+        reserved = true;
+    }
+    if (reserved) {
+        if (s.size() >= saved_name_max) {
+            s.resize(saved_name_max - 1);
+        }
+        s.insert(stem.size(), "_");
+    }
+    return s;
+}
+
+std::filesystem::path saved_sound_path(const std::filesystem::path& folder, std::string_view category,
+                                       std::string_view name)
+{
+    const auto c = sanitize_sound_name(category);
+    const auto n = sanitize_sound_name(name);
+    if (c.empty() || n.empty()) {
+        return {};
+    }
+    return folder / std::filesystem::path(c) / std::filesystem::path(n + ".punk3sound");
+}
+
+std::vector<std::string> sound_categories(const std::filesystem::path& folder)
+{
+    std::vector<std::string> out;
+    std::error_code ec;
+    if (folder.empty() || !std::filesystem::is_directory(folder, ec)) {
+        return out;
+    }
+    for (std::filesystem::directory_iterator it(folder, ec), end; !ec && it != end; it.increment(ec)) {
+        std::error_code e2;
+        if (it->is_directory(e2)) {
+            const auto u8 = it->path().filename().u8string();
+            out.emplace_back(u8.begin(), u8.end());
+        }
+    }
+    std::sort(out.begin(), out.end());
+    return out;
 }
 
 // ---------------------------------------------------------------------------
@@ -356,6 +489,12 @@ std::optional<std::size_t> SoundPicker::step(int direction)
     return pick(list[i]);
 }
 
+void SoundPicker::pick_saved() noexcept
+{
+    chosen_.reset();
+    loaded_ = true;
+}
+
 engine::SetModulators SoundPicker::release(engine::SetModulators bank) const
 {
     for (const std::size_t s : slots_) {
@@ -378,7 +517,8 @@ SoundPickerLayout layout_sound_picker(int width, int height, std::size_t tiles)
     SoundPickerLayout l;
     const int w = std::max(0, width - 2 * pad);
     int y = pad;
-    l.header = {pad, y, w, header_h};
+    l.save = {pad + std::max(0, w - save_w), y, std::min(w, save_w), header_h};
+    l.header = {pad, y, std::max(0, l.save.x - gap - pad), header_h};
     y += header_h + 4;
     // The five tabs across.
     const int tab_w = std::max(0, (w - 4 * gap) / static_cast<int>(sound_family_count));

@@ -67,6 +67,8 @@ add_library(ui_controls STATIC
     src/ui/MidiFxRow.h
     src/ui/ModBrackets.cpp
     src/ui/ModBrackets.h
+    src/ui/SaveSound.cpp
+    src/ui/SaveSound.h
     src/ui/Scenes.cpp
     src/ui/Scenes.h
     src/ui/SetSession.cpp

@@ -163,6 +163,9 @@ enum class ShapeCtl : std::uint8_t {
     warp_auto,  // tap AUTO WARP: detects and replaces the markers
     warp_clear, // tap CLEAR: no markers
     warp_undo,  // tap UNDO: the markers before the last edit
+    // Issue #194 (ADR 0223): SAVE SOUND, after SOUNDS...: names the track's
+    // sound and saves it as a .punk3sound ("Save" over "SOUND", 44 px).
+    save_sound,
     count
 };
 inline constexpr std::size_t shape_ctl_count = static_cast<std::size_t>(ShapeCtl::count);
