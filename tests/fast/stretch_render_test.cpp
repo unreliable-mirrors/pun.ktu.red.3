@@ -225,6 +225,39 @@ TEST_CASE("stretch: an old set (KEEP PITCH off) renders bit for bit as before", 
     CHECK(kept.hash != reference);
 }
 
+TEST_CASE("warp: a set without warp markers renders bit for bit as before", "[stretch][warp][sets]")
+{
+    // Issue #190: KEEP PITCH on, no markers; taken on origin/main (fa59ba2)
+    // before warp existed.
+    constexpr std::uint64_t reference = 6468234987368691509ull;
+    const HashSink kept = export_hash(bars_set(true));
+    CHECK(kept.frames == 201600);
+    CHECK(kept.hash == reference);
+}
+
+TEST_CASE("warp: an export of a warped set renders bit for bit the same", "[stretch][warp][export]")
+{
+    SetState set = bars_set(true);
+    // Track 1 (1.5 bars, 6 beats, over source frames 6000..90000): its
+    // clicks at 12000, 48000 and 84000 pinned near their uniform places.
+    const std::vector<WarpMarker> markers = {{12000, 0.5}, {48000, 3.25}, {84000, 5.5}};
+    set.tracks[1].a.shape.warp.set_markers(markers);
+    ExportProgress p;
+    const HashSink a = export_hash(set, &p);
+    const HashSink b = export_hash(set);
+    CHECK(a.frames == b.frames);
+    CHECK(a.hash == b.hash);
+    CHECK(a.hash != export_hash(bars_set(true)).hash); // the markers are heard
+    CHECK(p.prepare_done > 0);
+    Engine engine(manual_config());
+    engine.prepare(rate, 256);
+    REQUIRE(engine.restore_set(set));
+    while (engine.render_shape_next()) {
+    }
+    CHECK(engine.shape_status(1, SoundSlot::a).playing.warped());
+    CHECK(engine.shape_status(1, SoundSlot::a).playing.warp.count == 3);
+}
+
 TEST_CASE("stretch: BARS with KEEP PITCH keeps the pitch at the bars' length", "[stretch]")
 {
     const auto take = two_bar_tone();

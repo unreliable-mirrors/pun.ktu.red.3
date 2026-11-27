@@ -82,6 +82,19 @@ void clamp_sound(SetSound& s) noexcept
     sh.seconds = finite_clamp(sh.seconds, 0.0, 1.0e6, d.seconds);
     sh.tempo_bpm = finite_clamp(sh.tempo_bpm, set_tempo_min_bpm, set_tempo_max_bpm, d.tempo_bpm);
     sh.beats_per_bar = std::clamp(sh.beats_per_bar, set_beats_per_bar_min, set_beats_per_bar_max);
+    // Warp (issue #190): markers that can never be used (a negative frame,
+    // a beat that isn't a positive number) are dropped; read_shape() checks
+    // the rest against the trim and the bars.
+    {
+        std::array<WarpMarker, WarpMarkers::capacity> w{};
+        std::size_t n = 0;
+        for (const WarpMarker& m : sh.warp.markers()) {
+            if (m.source > 0 && std::isfinite(m.beat) && m.beat > 0.0) {
+                w[n++] = m;
+            }
+        }
+        sh.warp.set_markers(std::span<const WarpMarker>(w.data(), n));
+    }
 
     ZoneLoop& l = s.loop;
     l.start = std::max<std::int64_t>(l.start, 0);

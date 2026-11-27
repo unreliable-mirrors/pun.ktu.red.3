@@ -44,10 +44,18 @@
 
 namespace pun::engine {
 
+// Off the audio thread (allocates). The time map of `shape`'s stretched
+// copy, over a trim of `trim_frames` (shape.end - shape.start): uniform,
+// TimeMap::to_length(trim_frames, shape.frames); or, warped (issue #190,
+// ShapeReadout::warp), a point per marker in use, at shaped_frame() (S ->
+// 0, the markers at their beats, E -> shape.frames).
+[[nodiscard]] TimeMap stretch_map(const ShapeReadout& shape, std::int64_t trim_frames);
+
 // Off the audio thread (allocates). The stretched copy of `shape` (a
 // readout with stretch set, or any trim and speed): the source's frames
-// [shape.start, shape.end) stretched to shape.frames frames. nullptr if
-// `cancelled` returns true (checked every chunk).
+// [shape.start, shape.end) stretched to shape.frames frames along
+// stretch_map() (warped by its markers, if any). nullptr if `cancelled`
+// returns true (checked every chunk).
 [[nodiscard]] std::shared_ptr<const Sample> render_stretched_shape(
     const Sample& source, const ShapeReadout& shape, const StretchSettings& settings = {},
     const std::function<bool()>& cancelled = {}, const std::function<void(double)>& progress = {});

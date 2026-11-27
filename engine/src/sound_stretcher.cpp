@@ -4,8 +4,27 @@
 #include <mutex>
 #include <span>
 #include <utility>
+#include <vector>
 
 namespace pun::engine {
+
+TimeMap stretch_map(const ShapeReadout& shape, std::int64_t trim_frames)
+{
+    const std::int64_t frames = std::max<std::int64_t>(1, shape.frames);
+    trim_frames = std::max<std::int64_t>(1, trim_frames);
+    if (!shape.warped() || !(shape.beats > 0.0) || trim_frames != shape.end - shape.start) {
+        return TimeMap::to_length(trim_frames, frames);
+    }
+    // Warp (issue #190): S -> 0, each marker -> its beat, E -> the bars' end.
+    std::vector<TimeMapPoint> points;
+    points.reserve(shape.warp.count + 2);
+    points.push_back({0.0, 0.0});
+    for (const WarpMarker& m : shape.warp.markers()) {
+        points.push_back({static_cast<double>(m.source - shape.start), shaped_frame(shape, static_cast<double>(m.source))});
+    }
+    points.push_back({static_cast<double>(trim_frames), static_cast<double>(frames)});
+    return TimeMap(std::move(points));
+}
 
 std::shared_ptr<const Sample> render_stretched_shape(const Sample& source, const ShapeReadout& shape,
                                                      const StretchSettings& settings,
@@ -15,7 +34,7 @@ std::shared_ptr<const Sample> render_stretched_shape(const Sample& source, const
     const std::int64_t frames = source.frames();
     const std::int64_t start = std::clamp<std::int64_t>(shape.start, 0, frames - 1);
     const std::int64_t end = std::clamp<std::int64_t>(shape.end, start + 1, frames);
-    const TimeMap map = TimeMap::to_length(end - start, std::max<std::int64_t>(1, shape.frames));
+    const TimeMap map = stretch_map(shape, end - start);
     if (start == 0 && end == frames) {
         return render_time_stretched(source, map, settings, cancelled, progress);
     }

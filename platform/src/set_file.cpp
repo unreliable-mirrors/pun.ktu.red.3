@@ -412,6 +412,16 @@ juce::var sound_to_json(const engine::SetSound& s, const std::vector<NamedSample
     shape->setProperty("tempo_bpm", s.shape.tempo_bpm);
     shape->setProperty("beats_per_bar", static_cast<int>(s.shape.beats_per_bar));
     shape->setProperty("keep_pitch", s.shape.keep_pitch); // issue #188
+    if (!s.shape.warp.empty()) { // issue #190: [source frame, beat] pairs; none: not written
+        juce::Array<juce::var> warp;
+        for (const engine::WarpMarker& m : s.shape.warp.markers()) {
+            juce::Array<juce::var> pair;
+            pair.add(static_cast<juce::int64>(m.source));
+            pair.add(m.beat);
+            warp.add(pair);
+        }
+        shape->setProperty("warp", warp);
+    }
     o->setProperty("shape", juce::var(shape));
     auto* loop = object();
     loop->setProperty("on", s.loop.on);
@@ -463,6 +473,25 @@ void sound_from_json(const juce::var& o, engine::SetSound& s)
         sh.tempo_bpm = number_or(shape, "tempo_bpm", sh.tempo_bpm);
         sh.beats_per_bar = count_or(shape, "beats_per_bar", sh.beats_per_bar);
         sh.keep_pitch = bool_or(shape, "keep_pitch", false);
+        // Issue #190: warp markers; a set without them has none.
+        if (const auto* list = shape["warp"].getArray()) {
+            std::vector<engine::WarpMarker> markers;
+            for (const juce::var& pair : *list) {
+                if (markers.size() == engine::WarpMarkers::capacity) {
+                    break;
+                }
+                const auto* p = pair.getArray();
+                if (p == nullptr || p->size() != 2 || !is_number((*p)[0]) || !is_number((*p)[1])) {
+                    continue;
+                }
+                const double f = static_cast<double>((*p)[0]);
+                const double beat = static_cast<double>((*p)[1]);
+                if (std::isfinite(f) && std::isfinite(beat)) {
+                    markers.push_back({static_cast<std::int64_t>(std::clamp(std::round(f), 0.0, 9.0e15)), beat});
+                }
+            }
+            sh.warp.set_markers(markers);
+        }
     }
     if (const juce::var& loop = o["loop"]; loop.isObject()) {
         s.loop.on = bool_or(loop, "on", s.loop.on);

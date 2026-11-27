@@ -57,20 +57,21 @@ LoopPoints resolve_loop(const ZoneLoop& loop, const Sample& sound, const ShapeRe
     const double frames = static_cast<double>(sound.frames());
     // Source frames -> frames of the sound. A readout that does not
     // describe a render (none yet) maps as is.
-    double offset = 0.0;
-    double scale = 1.0;
+    // A warped sound (issue #190) maps along its warp map (shaped_frame), so
+    // the points stay on the same musical positions.
+    const bool mapped = shaped && shape.end > shape.start && shape.frames > 0;
     double lo = 0.0;
     double hi = frames;
-    if (shaped && shape.end > shape.start && shape.frames > 0) {
-        offset = static_cast<double>(shape.start);
-        scale = static_cast<double>(shape.frames) / static_cast<double>(shape.end - shape.start);
+    if (mapped) {
         lo = static_cast<double>(shape.start);
         hi = static_cast<double>(shape.end);
     }
     double start = std::clamp(static_cast<double>(loop.start), lo, hi);
     double end = loop.end < 0 ? hi : std::clamp(static_cast<double>(loop.end), lo, hi);
-    start = (start - offset) * scale;
-    end = (end - offset) * scale;
+    if (mapped) {
+        start = shaped_frame(shape, start);
+        end = shaped_frame(shape, end);
+    }
     return finish(start, end, loop.crossfade_ms, frames, sound.sample_rate());
 }
 

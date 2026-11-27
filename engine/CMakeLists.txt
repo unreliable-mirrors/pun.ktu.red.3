@@ -44,6 +44,7 @@ add_library(engine STATIC
     src/sound_stretcher.cpp
     src/trim_snap.cpp
     src/slice_detect.cpp
+    src/warp.cpp
     src/loop.cpp
     src/pitch_detect.cpp
     src/key_analyzer.cpp

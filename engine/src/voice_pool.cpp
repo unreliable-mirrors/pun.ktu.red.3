@@ -231,21 +231,20 @@ VoicePool::Pick VoicePool::pick_slice(const SoundView& sound, const void* owner,
     }
     const std::size_t i = key - slice_base_key;
     // Source frames -> frames of the playable sound, as resolve_loop maps
-    // the loop's points (loop.cpp), clamped to S..E, rounded to a frame.
+    // the loop's points (loop.cpp; along the warp map for a warped sound,
+    // issue #190), clamped to S..E, rounded to a frame.
     const double frames = static_cast<double>(sound.sample->frames());
-    double offset = 0.0;
-    double scale = 1.0;
+    const ShapeReadout* r = sound.shape_readout;
+    const bool mapped = sound.source != nullptr && r != nullptr && r->end > r->start && r->frames > 0;
     double lo = 0.0;
     double hi = frames;
-    if (const ShapeReadout* r = sound.shape_readout;
-        sound.source != nullptr && r != nullptr && r->end > r->start && r->frames > 0) {
-        offset = static_cast<double>(r->start);
-        scale = static_cast<double>(r->frames) / static_cast<double>(r->end - r->start);
+    if (mapped) {
         lo = static_cast<double>(r->start);
         hi = static_cast<double>(r->end);
     }
     const auto map = [&](double source_frame) noexcept {
-        return std::clamp(std::round((std::clamp(source_frame, lo, hi) - offset) * scale), 0.0, frames);
+        const double f = std::clamp(source_frame, lo, hi);
+        return std::clamp(std::round(mapped ? shaped_frame(*r, f) : f), 0.0, frames);
     };
     const double from = map(static_cast<double>(sl.starts[i]));
     const double to = i + 1 < sl.count ? map(static_cast<double>(sl.starts[i + 1])) : map(hi);

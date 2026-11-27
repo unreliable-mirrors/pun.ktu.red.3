@@ -228,6 +228,35 @@ TEST_CASE("KEEP PITCH round-trips through set.json; a set without it opens tape-
     }
 }
 
+TEST_CASE("warp markers round-trip through set.json; a set without them has none", "[sets][file][warp]")
+{
+    // Issue #190: [source frame, beat] pairs in the shape; none: not written.
+    const auto old = SetFile::from_json(R"({ "format": 1, "tracks": [
+        { "a": { "shaped": true, "shape": { "mode": "bars", "bars": 2, "keep_pitch": true } } },
+        { "a": { "shaped": true, "shape": { "warp": [[1000, 0.5], "x", [2000], [3000, null], [4000.4, 1.75]] } } } ] })");
+    REQUIRE(old.state.has_value());
+    REQUIRE(old.state->tracks.size() == 2);
+    CHECK(old.state->tracks[0].a.shape.warp.empty());
+    CHECK(old.state->tracks[0].b.shape.warp.empty());
+    const std::vector<pun::engine::WarpMarker> read = {{1000, 0.5}, {4000, 1.75}}; // the malformed ones skipped
+    CHECK(std::ranges::equal(old.state->tracks[1].a.shape.warp.markers(), read));
+
+    pun::engine::SetState s;
+    s.tracks.resize(1);
+    CHECK(SetFile::to_json(s).find("\"warp\"") == std::string::npos);
+    s.tracks[0].a.shape.mode = pun::engine::TimeMode::bars;
+    const std::vector<pun::engine::WarpMarker> markers = {
+        {12345, 0.25}, {48000, 1.0 / 3.0}, {9000000000LL, 7.123456789012345}};
+    s.tracks[0].a.shape.warp.set_markers(markers);
+    const std::string json = SetFile::to_json(s);
+    CHECK(json.find("\"warp\"") != std::string::npos);
+    const auto back = SetFile::from_json(json);
+    REQUIRE(back.state.has_value());
+    REQUIRE(back.state->tracks.size() == 1);
+    CHECK(back.state->tracks[0].a.shape.warp == s.tracks[0].a.shape.warp);
+    CHECK(back.state->tracks[0].b.shape.warp.empty());
+}
+
 TEST_CASE("a track's FM round-trips through set.json; a set without it opens with AMOUNT 0", "[sets][file][fm]")
 {
     // Issue #170 (ADR 0192).
