@@ -326,6 +326,15 @@ void ShapeComponent::tick(std::uint32_t dirty, double now_ms)
             }
         }
     }
+    // Debug (--demo-shape=stretch, issue #189): A flips between 4 and 3.5
+    // bars every 300 ms, so its stretched copy is always rendering.
+    if (demo_ && demo_->stretch && has_zone_ && !dragging && zone_.source != nullptr &&
+        (demo_stretch_ms_ < 0.0 || now_ms - demo_stretch_ms_ >= 300.0)) {
+        demo_stretch_ms_ = now_ms;
+        auto z = zone_;
+        z.shape.bars = z.shape.bars == 4.0 ? 3.5 : 4.0;
+        edit_zone(z);
+    }
     // A handle dragged to the wave's edge scrolls the view (issue #97), also
     // while the pointer rests there; the handle follows.
     if (dragging && drag_moved_ && dt_s > 0.0) {

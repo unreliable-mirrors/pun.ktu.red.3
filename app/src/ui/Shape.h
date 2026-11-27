@@ -176,6 +176,7 @@ private:
     double last_tick_ms_ = -1.0;
     std::optional<ui::ShapeDemo> demo_;
     double demo_t0_ = -1.0;
+    double demo_stretch_ms_ = -1.0; // issue #189 (--demo-shape=stretch): the last flip
 
     // Playheads of the selected track shown now, per strip.
     std::array<std::vector<ui::Playhead>, 2> heads_{};

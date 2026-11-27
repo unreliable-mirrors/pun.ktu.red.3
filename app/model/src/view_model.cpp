@@ -4,6 +4,7 @@
 #include <pun/ui/shape_controls.hpp> // with_osc (issue #169)
 
 #include <algorithm>
+#include <cmath>
 
 namespace pun::ui {
 
@@ -138,6 +139,8 @@ std::uint32_t ViewModel::update(double now_ms)
     dirty |= poll_shape();
     // Issue #83: the keys of its sounds (two short locks of the shaper).
     dirty |= poll_keys();
+    // Issue #189: STRETCHING... of a KEEP PITCH sound (only for one).
+    dirty |= poll_stretch();
     // Issue #84: its MIDI FX chain (the chain's short lock).
     dirty |= poll_midi_fx();
     // Issue #86: its TRACK FX chain (the chain's short lock), COMP, channel,
@@ -630,6 +633,31 @@ std::uint32_t ViewModel::poll_keys()
         return dirty_none;
     }
     shape_.keys = keys;
+    return dirty_shape;
+}
+
+std::uint32_t ViewModel::poll_stretch()
+{
+    std::array<ShapeStretch, 2> stretch{};
+    if (shape_.has_zone && shape_.track == state_.selected) {
+        for (const auto sound : {engine::SoundSlot::a, engine::SoundSlot::b}) {
+            const auto& z = shape_.zone;
+            const bool b = sound == engine::SoundSlot::b;
+            const auto& shape = b ? z.b.shape : z.shape;
+            if ((b ? z.b.source : z.source) == nullptr || shape.mode != engine::TimeMode::bars || !shape.keep_pitch) {
+                continue; // never stretched: no status to read
+            }
+            const auto st = engine_.shape_status(state_.selected, sound);
+            auto& out = stretch[static_cast<std::size_t>(sound)];
+            out.stretching = st.stretching;
+            out.percent = st.stretching ? static_cast<int>(std::floor(std::clamp(st.stretch_progress, 0.0, 1.0) * 100.0))
+                                        : 0;
+        }
+    }
+    if (stretch == shape_.stretch) {
+        return dirty_none;
+    }
+    shape_.stretch = stretch;
     return dirty_shape;
 }
 

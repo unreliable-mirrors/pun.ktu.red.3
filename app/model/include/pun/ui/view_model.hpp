@@ -164,12 +164,22 @@ public:
         double cents = 0.0;      // the sound's pitch above the root
         friend bool operator==(const ShapeKey&, const ShapeKey&) = default;
     };
+    // Issue #189 (ADR 0216): a BARS sound with KEEP PITCH waiting for its
+    // stretched copy (Engine::ShapeStatus::stretching), and how far the copy
+    // is, in whole percents; polled every update() only for such a sound
+    // (dirty_shape when it changes).
+    struct ShapeStretch {
+        bool stretching = false;
+        int percent = 0;
+        friend bool operator==(const ShapeStretch&, const ShapeStretch&) = default;
+    };
     struct ShapeZone {
         std::size_t track = ~std::size_t{0};
         bool has_zone = false;
         engine::SamplerZone zone;
         std::uint64_t serial = 0;
         std::array<ShapeKey, 2> keys{};
+        std::array<ShapeStretch, 2> stretch{};
     };
     [[nodiscard]] const ShapeZone& shape() const noexcept { return shape_; }
     bool publish_zone(std::size_t track, const engine::SamplerZone& zone);
@@ -596,6 +606,7 @@ private:
     std::uint32_t poll_take_length();
     std::uint32_t poll_shape();
     std::uint32_t poll_keys();
+    std::uint32_t poll_stretch(); // issue #189
     // The selected track's root for a sound without a source (issue #83).
     std::uint32_t given_root();
     ShapeZone shape_;

@@ -492,13 +492,18 @@ struct ShapeDemo {
     // Issue #185 ("slices"): A in SLICES, EQUAL 32 (32 markers), two slices
     // playing (D3 and A3).
     bool slices = false;
+    // Issue #189 ("stretch"): A in BARS with KEEP PITCH, 4 bars (stretched);
+    // the app flips it between 4 and 3.5 bars every 300 ms, so its copy is
+    // always rendering (STRETCHING..., for timing the frame).
+    bool stretch = false;
 };
 // a, ab, loop, pingpong, reverse, playheads, drag; issue #83: tape (loop,
 // tape on with tape left, the filter on), struck (P-P without the loop);
 // issue #97: take (A trimmed to bars 2-4, so its fit is not the whole sound);
 // ADR 0134: cut (the envelope past E, CUT AT E), cutdrag (and D dragged);
 // issue #152: fenv (the FILTER envelope chosen, the amp's ghosted); issue
-// #171: fm (FM on, the FM envelope chosen). A suffix "-p<n>" shows the controls' page n (from 1): "ab-p3".
+// #171: fm (FM on, the FM envelope chosen); issue #189: stretch (BARS with
+// KEEP PITCH, always stretching). A suffix "-p<n>" shows the controls' page n (from 1): "ab-p3".
 // Issue #97: a view suffix before it: "-zoom", "-whole", "-zooming" ("-fit" is
 // the default): "ab-zoom", "drag-zoom-p2".
 [[nodiscard]] std::optional<ShapeDemo> parse_shape_demo(std::string_view name);

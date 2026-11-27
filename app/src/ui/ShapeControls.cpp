@@ -331,6 +331,13 @@ ui::ShapeCtlContext ShapeControls::context() const
     c.slice = slice_settings_;
     c.slice_busy = slice_detector_.busy();
     c.slice_undo = slice_history_.can_undo(track_, sound_view_.target);
+    // Issue #189: STRETCHING... of the sound shown (the selected track's).
+    const auto& shape = model_.shape();
+    if (shape.track == track_) {
+        const auto& st = shape.stretch[sound_view_.target == engine::SoundSlot::b ? 1 : 0];
+        c.stretching = st.stretching;
+        c.stretch_progress = static_cast<double>(st.percent) / 100.0;
+    }
     return c;
 }
 
@@ -464,7 +471,7 @@ void ShapeControls::update(const engine::SamplerZone& zone, bool has_zone, std::
         tempo_wanted_ = !tempo_open();
     }
     if (tempo_) {
-        if (auto t = tempo_guess(); t && !sound_view_.osc) {
+        if (auto t = tempo_guess(); t && !sound_view_.osc && !sound_view_.bars) { // issue #189: KEEP PITCH there
             t->count = tempo_->count;
             if (!(*t == *tempo_)) {
                 tempo_ = *t;
@@ -677,6 +684,14 @@ void ShapeControls::tapped(ShapeCtl ctl)
     case ShapeCtl::slice_run: run_slice(); return;
     case ShapeCtl::slice_undo: undo_slices(); return;
     case ShapeCtl::slice_to_clip: (void)slice_to_clip(); return; // issue #186
+    // Issue #189: KEEP PITCH on and off (lit: on).
+    case ShapeCtl::keep_pitch:
+        if (has_zone_) {
+            const bool on = states_[idx(ShapeCtl::keep_pitch)].on;
+            edit(ui::set_shape_on(zone_, ctl, !on, context()));
+            return;
+        }
+        break;
     // Issue #174: TEMPO opens the strip (open: closes it).
     case ShapeCtl::tempo:
         if (tempo_open()) {
@@ -701,7 +716,7 @@ void ShapeControls::perform(const ui::ShapeAction& action, const engine::AppActi
     }
     if (action.tempo_set) {
         // Issue #174: SET, the strip's tempo; closed, the guess's.
-        if (app.pressed && !app.continuous && !sound_view_.osc) {
+        if (app.pressed && !app.continuous && !sound_view_.osc && !sound_view_.bars) { // issue #189: not in BARS
             if (const auto t = tempo_ ? tempo_ : tempo_guess()) {
                 set_tempo_from_loop(*t);
             }

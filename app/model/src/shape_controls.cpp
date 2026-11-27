@@ -114,6 +114,9 @@ constexpr std::array<ShapeCtlSpec, shape_ctl_count> specs{{
     {ShapeCtl::slice_run, CtlKind::tap, CtlSection::root, 80, "", "slice"},
     {ShapeCtl::slice_choke, CtlKind::on, CtlSection::play, 44, "Choke", "choke"},
     {ShapeCtl::slice_one_shot, CtlKind::on, CtlSection::play, 64, "One-Shot", "one_shot"},
+    // Issue #189 (ADR 0209): KEEP PITCH in TEMPO's place (46 px), in BARS:
+    // "Pitch" over "KEEP", so 1280 keeps its two pages.
+    {ShapeCtl::keep_pitch, CtlKind::tap, CtlSection::tempo, 46, "Pitch", "keep_pitch"},
 }};
 
 constexpr std::size_t idx(ShapeCtl c) noexcept
@@ -263,6 +266,7 @@ std::optional<ShapeCtl> shape_ctl_place_of(ShapeCtl ctl) noexcept
     case ShapeCtl::slice_run: return ShapeCtl::set_root;
     case ShapeCtl::slice_choke: return ShapeCtl::loop_on;
     case ShapeCtl::slice_one_shot: return ShapeCtl::crossfade;
+    case ShapeCtl::keep_pitch: return ShapeCtl::tempo; // issue #189
     default: return std::nullopt;
     }
 }
@@ -272,7 +276,8 @@ ShapeSoundView shape_sound_view(const engine::SamplerZone& zone, SoundSlot targe
     const SoundSlot t = target == SoundSlot::b && has_b(zone) ? SoundSlot::b : SoundSlot::a;
     const bool osc = osc_of(zone, t).on();
     const auto& slices = t == SoundSlot::b ? zone.b.slices : zone.slices;
-    return {osc, t, !osc && slices.slicing(), slice_mode};
+    const auto& shape = t == SoundSlot::b ? zone.b.shape : zone.shape;
+    return {osc, t, !osc && slices.slicing(), slice_mode, !osc && shape.mode == engine::TimeMode::bars};
 }
 
 bool shape_ctl_in_view(ShapeCtl ctl, EnvView env, ShapeSoundView sound) noexcept
@@ -297,6 +302,10 @@ bool shape_ctl_in_view(ShapeCtl ctl, EnvView env, ShapeSoundView sound) noexcept
     case ShapeCtl::slice_sens: return slices && sound.slice_mode == engine::SliceMode::transients;
     case ShapeCtl::slice_parts: return slices && sound.slice_mode == engine::SliceMode::equal;
     case ShapeCtl::slice_grid: return slices && sound.slice_mode == engine::SliceMode::grid;
+    // Issue #189: KEEP PITCH in BARS, TEMPO in the other modes (KEYS and
+    // SLICES alike).
+    case ShapeCtl::keep_pitch: return !sound.osc && sound.bars;
+    case ShapeCtl::tempo: return !sound.osc && !sound.bars;
     default: break;
     }
     switch (ctl) {
@@ -555,14 +564,26 @@ std::optional<std::string> shape_ctl_value_text(ShapeCtl ctl, float value)
 // ---------------------------------------------------------------------------
 // Text
 
-std::array<std::string, 3> time_readouts(const ShapeSound& sound)
+std::array<std::string, 3> time_readouts(const ShapeSound& sound, bool stretching, double progress)
 {
     if (!sound.present || !sound.shapeable) {
         return {};
     }
     const auto& r = sound.readout;
-    return {fmt("SPEED %.3f X", r.speed), fmt("%.2f S  ", r.seconds) + fmt("%.2f BARS", r.bars),
-            fmt("PITCH %+.2f ST", r.semitones)};
+    std::string length = fmt("%.2f S  ", r.seconds) + fmt("%.2f BARS", r.bars);
+    if (!r.stretch) {
+        return {fmt("SPEED %.3f X", r.speed), std::move(length), fmt("PITCH %+.2f ST", r.semitones)};
+    }
+    // Issue #189 (ADR 0216): stretched, its pitch kept; the ratio is its
+    // length's (a speed of 1.25 is x0.800 as long). The x sign is UTF-8.
+    const double ratio = r.speed > 0.0 ? 1.0 / r.speed : 1.0;
+    std::string stretch = (r.warped() ? "WARP \xc3\x97" : "STRETCH \xc3\x97") + fmt("%.3f", ratio);
+    if (stretching) {
+        // Whole percents (the text changes, and repaints, once a percent).
+        const double pct = std::floor(std::clamp(progress, 0.0, 1.0) * 100.0);
+        return {"STRETCHING\xe2\x80\xa6 " + fmt("%.0f%%", pct), std::move(stretch), "TAPE UNTIL DONE"};
+    }
+    return {std::move(stretch), std::move(length), "PITCH KEPT"};
 }
 
 // ---------------------------------------------------------------------------
@@ -758,9 +779,23 @@ ShapeCtlStates shape_ctl_states(const engine::SamplerZone& zone, const ShapeKeys
     set(ShapeCtl::time_value).value = time_value_of(snd.shape);
     set(ShapeCtl::time_value).reason = no_source;
     {
-        const auto lines = time_readouts(sound);
+        const auto lines = time_readouts(sound, context.stretching, context.stretch_progress);
         auto& t = set(ShapeCtl::time_readout).text;
         t = sound.shapeable ? lines[0] + "\n" + lines[1] + "\n" + lines[2] : std::string(no_source);
+    }
+    // KEEP PITCH (issue #189, ADR 0209, 0216): lit while on; only BARS reads it.
+    {
+        auto& k = set(ShapeCtl::keep_pitch);
+        k.text = "KEEP";
+        k.on = snd.shape.keep_pitch;
+        k.active = snd.shape.keep_pitch;
+        if (snd.osc.on()) {
+            k.reason = "OSC";
+        } else if (*no_source != '\0') {
+            k.reason = no_source;
+        } else if (snd.shape.mode != engine::TimeMode::bars) {
+            k.reason = "NOT BARS";
+        }
     }
 
     // ROOT (0025, 0034, 0037): the engine's root by hand; a sound without
@@ -791,6 +826,10 @@ ShapeCtlStates shape_ctl_states(const engine::SamplerZone& zone, const ShapeKeys
         set(ShapeCtl::tempo).reason = "NO SOUND";
     } else if (!heard_region_seconds(zone, target)) {
         set(ShapeCtl::tempo).reason = snd.osc.on() ? "OSC" : "NO REGION";
+    } else if (snd.shape.mode == engine::TimeMode::bars) {
+        // Issue #189: KEEP PITCH in its place; a tempo from a sound fitted
+        // to the tempo is the tempo it was fitted at.
+        set(ShapeCtl::tempo).reason = "BARS";
     }
 
     // The amp envelope (0055).
@@ -1205,6 +1244,19 @@ engine::SamplerZone set_shape_on(const engine::SamplerZone& zone, ShapeCtl ctl, 
         }
         auto& sl = slices_of(z, t);
         (ctl == ShapeCtl::slice_choke ? sl.choke : sl.one_shot) = on;
+        return z;
+    }
+    // Issue #189: KEEP PITCH of the sound the controls edit (a sample with a
+    // source; only BARS reads it). The engine stretches it, or plays it
+    // tape-style again.
+    case ShapeCtl::keep_pitch: {
+        const SoundSlot t = target_of(zone, context);
+        engine::SamplerSound snd = engine::sound_of(z, t);
+        if (snd.source == nullptr || snd.osc.on()) {
+            return z;
+        }
+        snd.shape.keep_pitch = on;
+        engine::set_sound(z, t, snd);
         return z;
     }
     default: return z;

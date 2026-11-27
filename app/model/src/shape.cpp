@@ -1234,6 +1234,12 @@ std::optional<ShapeDemo> parse_shape_demo_state(std::string_view name)
         d.playheads = true;
         return d;
     }
+    // Issue #189: BARS with KEEP PITCH, always stretching.
+    if (name == "stretch") {
+        d.stretch = true;
+        d.playheads = true;
+        return d;
+    }
     return std::nullopt;
 }
 
@@ -1282,6 +1288,16 @@ engine::SamplerZone demo_shape_zone(const ShapeDemo& demo, double rate)
         z.shape.end = beat * 14;
     }
     z.shape.bars = static_cast<double>(z.shape.end - z.shape.start) / static_cast<double>(beat * 4);
+    if (demo.tempo) {
+        // Issue #189: TEMPO is BARS-less (KEEP PITCH in its place); SPEED 1
+        // is the same sound.
+        z.shape.mode = engine::TimeMode::speed;
+        z.shape.speed = 1.0;
+    }
+    if (demo.stretch) {
+        z.shape.keep_pitch = true;
+        z.shape.bars = 4.0; // 3.75 bars of sound: stretched x1.067
+    }
     z.amp.attack_seconds = 0.08;
     z.amp.decay_seconds = 0.6;
     z.amp.sustain_level = 0.6f;

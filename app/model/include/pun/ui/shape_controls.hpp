@@ -147,6 +147,11 @@ enum class ShapeCtl : std::uint8_t {
     slice_run,      // tap SLICE: detects and replaces the markers
     slice_choke,    // on square: a new slice cuts the one playing
     slice_one_shot, // on square: a slice plays to its end
+    // Issue #189 (ADR 0209, 0216): KEEP PITCH, only while the sound shown is
+    // a sample in BARS, in TEMPO's place (BARS fits the sound to the tempo,
+    // so a tempo from the sound gives back the one it was set at). A tap
+    // ("Pitch" over "KEEP"), lit while on: off is tape-style.
+    keep_pitch,
     count
 };
 inline constexpr std::size_t shape_ctl_count = static_cast<std::size_t>(ShapeCtl::count);
@@ -209,6 +214,11 @@ struct ShapeCtlContext {
     engine::SliceSettings slice{};
     bool slice_busy = false;
     bool slice_undo = false;
+    // Issue #189: the sound the controls edit is waiting for its stretched
+    // copy (Engine::ShapeStatus::stretching; it plays tape-style meanwhile),
+    // and how far the copy is, 0-1.
+    bool stretching = false;
+    double stretch_progress = 0.0;
 };
 
 // Issue #169: what the sound the controls edit is, for the layout: a
@@ -222,6 +232,8 @@ struct ShapeSoundView {
     // GRID in Fine's place).
     bool slices = false;
     engine::SliceMode slice_mode = engine::SliceMode::transients;
+    // Issue #189: a sample in BARS (KEEP PITCH in TEMPO's place).
+    bool bars = false;
     friend bool operator==(const ShapeSoundView&, const ShapeSoundView&) = default;
 };
 // The view of `zone` with the controls on `target` (B only when it has one).
@@ -292,12 +304,19 @@ using ShapeKeys = std::array<ViewModel::ShapeKey, 2>;
 // The zone with an on square set. The loop, turned on for the first time,
 // goes on the last bar of S..E (engine::default_loop on the sound's snap);
 // turned on again it keeps its points.
+// Issue #189: also KEEP PITCH (a tap in the app: the zone with it `on`).
 [[nodiscard]] engine::SamplerZone set_shape_on(const engine::SamplerZone& zone, ShapeCtl ctl, bool on,
                                                const ShapeCtlContext& context);
 
 // The three TIME readouts of a sound: "SPEED 1.500 X", "2.67 S  1.33 BARS",
 // "PITCH +7.02 ST" (empty for a sound without a source).
-[[nodiscard]] std::array<std::string, 3> time_readouts(const ShapeSound& sound);
+// Issue #189 (ADR 0216): a stretched sound (BARS with KEEP PITCH,
+// ShapeReadout::stretch) reads its length's ratio and its pitch kept:
+// "STRETCH ×0.800", "2.67 S  1.33 BARS", "PITCH KEPT" ("WARP ×1.000" when
+// warped, 0218). While its copy renders (`stretching`, `progress` 0-1) it
+// plays tape-style: "STRETCHING… 42%", "STRETCH ×0.800", "TAPE UNTIL DONE".
+[[nodiscard]] std::array<std::string, 3> time_readouts(const ShapeSound& sound, bool stretching = false,
+                                                       double progress = 0.0);
 
 // ---------------------------------------------------------------------------
 // TEMPO FROM LOOP (issue #174, ADR 0200)
