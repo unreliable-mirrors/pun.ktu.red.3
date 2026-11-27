@@ -138,13 +138,19 @@ struct NamedSample {
 std::vector<NamedSample> name_samples(const engine::SetState& state)
 {
     std::vector<NamedSample> out;
+    const auto add = [&out](const std::shared_ptr<const engine::Sample>& sample) {
+        if (sample == nullptr ||
+            std::any_of(out.begin(), out.end(), [&](const NamedSample& n) { return n.sample == sample; })) {
+            return;
+        }
+        out.push_back({sample, juce::String(static_cast<int>(out.size()) + 1).paddedLeft('0', 4) + ".wav"});
+    };
     for (const auto& track : state.tracks) {
         for (const engine::SetSound* sound : {&track.a, &track.b}) {
-            if (sound->audio == nullptr ||
-                std::any_of(out.begin(), out.end(), [&](const NamedSample& n) { return n.sample == sound->audio; })) {
-                continue;
+            add(sound->audio);
+            for (const engine::KeymapZone& zone : sound->keymap) { // issue #196: a keymap's zones, in order
+                add(zone.sample);
             }
-            out.push_back({sound->audio, juce::String(static_cast<int>(out.size()) + 1).paddedLeft('0', 4) + ".wav"});
         }
     }
     return out;
@@ -224,6 +230,7 @@ struct SampleRef {
     std::size_t track = 0;
     bool b = false;
     juce::String name;
+    int zone = -1; // issue #196: a keymap zone's sample (-1: the sound's audio)
 };
 
 // What set.json says of a sample (its "samples" entry), if anything.
@@ -319,7 +326,12 @@ std::string read_samples(juce::ZipFile& zip, const juce::var& samples, const std
             decoded.push_back({sample, ref.name});
         }
         if (ref.track < state.tracks.size()) {
-            (ref.b ? state.tracks[ref.track].b : state.tracks[ref.track].a).audio = sample;
+            engine::SetSound& sound = ref.b ? state.tracks[ref.track].b : state.tracks[ref.track].a;
+            if (ref.zone < 0) {
+                sound.audio = sample;
+            } else if (static_cast<std::size_t>(ref.zone) < sound.keymap.size()) {
+                sound.keymap[static_cast<std::size_t>(ref.zone)].sample = sample;
+            }
         }
     }
     return {};
@@ -399,6 +411,39 @@ juce::var sound_to_json(const engine::SetSound& s, const std::vector<NamedSample
         o->setProperty("osc", juce::var(osc));
         return keep;
     }
+    if (!s.keymap.empty()) { // issue #196: a keymap holds only its zones
+        juce::Array<juce::var> zones;
+        for (const engine::KeymapZone& z : s.keymap) {
+            auto* zone = object();
+            if (z.sample != nullptr) {
+                zone->setProperty("audio", name_of(names, z.sample));
+            }
+            juce::Array<juce::var> keys;
+            keys.add(static_cast<int>(z.key_lo));
+            keys.add(static_cast<int>(z.key_hi));
+            zone->setProperty("keys", keys);
+            juce::Array<juce::var> vels;
+            vels.add(static_cast<int>(z.vel_lo));
+            vels.add(static_cast<int>(z.vel_hi));
+            zone->setProperty("vels", vels);
+            zone->setProperty("root", static_cast<int>(z.root_key));
+            zone->setProperty("fine_tune_cents", z.fine_tune_cents);
+            zone->setProperty("start", static_cast<juce::int64>(z.start));
+            zone->setProperty("end", static_cast<juce::int64>(z.end));
+            auto* loop = object();
+            loop->setProperty("on", z.loop.on);
+            loop->setProperty("start", static_cast<juce::int64>(z.loop.start));
+            loop->setProperty("end", static_cast<juce::int64>(z.loop.end));
+            loop->setProperty("crossfade_ms", z.loop.crossfade_ms);
+            zone->setProperty("loop", juce::var(loop));
+            zone->setProperty("gain_db", z.gain_db);
+            zone->setProperty("pan", z.pan);
+            zone->setProperty("group", static_cast<juce::int64>(z.group));
+            zones.add(juce::var(zone));
+        }
+        o->setProperty("keymap", zones);
+        return keep;
+    }
     if (s.audio != nullptr) {
         o->setProperty("audio", name_of(names, s.audio));
     }
@@ -461,6 +506,45 @@ void sound_from_json(const juce::var& o, engine::SetSound& s)
         s.osc.oct = static_cast<int>(std::clamp<std::int64_t>(int_or(osc, "oct", s.osc.oct), -1000, 1000));
         s.osc.cents = number_or(osc, "cents", s.osc.cents);
         s.osc.free = bool_or(osc, "free", s.osc.free);
+    }
+    if (const auto* zones = o["keymap"].getArray()) { // issue #196: the samples come from the refs
+        s.keymap.clear();
+        for (const juce::var& zv : *zones) {
+            if (s.keymap.size() == engine::Keymap::max_zones) {
+                break;
+            }
+            engine::KeymapZone z;
+            if (zv.isObject()) {
+                const auto range = [&zv](const char* name, std::uint8_t& lo, std::uint8_t& hi) {
+                    const auto* r = zv[name].getArray();
+                    if (r != nullptr && r->size() == 2 && is_number((*r)[0]) && is_number((*r)[1])) {
+                        const auto to_byte = [](const juce::var& v) {
+                            const double d = static_cast<double>(v);
+                            return static_cast<std::uint8_t>(std::isfinite(d) ? std::clamp(std::round(d), 0.0, 127.0) : 0.0);
+                        };
+                        lo = to_byte((*r)[0]);
+                        hi = to_byte((*r)[1]);
+                    }
+                };
+                range("keys", z.key_lo, z.key_hi);
+                range("vels", z.vel_lo, z.vel_hi);
+                z.root_key = static_cast<std::uint8_t>(std::min<std::uint32_t>(count_or(zv, "root", z.root_key), 127));
+                z.fine_tune_cents = number_or(zv, "fine_tune_cents", z.fine_tune_cents);
+                z.start = int_or(zv, "start", z.start);
+                z.end = int_or(zv, "end", z.end);
+                if (const juce::var& loop = zv["loop"]; loop.isObject()) {
+                    z.loop.on = bool_or(loop, "on", z.loop.on);
+                    z.loop.start = int_or(loop, "start", z.loop.start);
+                    z.loop.end = int_or(loop, "end", z.loop.end);
+                    z.loop.crossfade_ms = number_or(loop, "crossfade_ms", z.loop.crossfade_ms);
+                }
+                z.gain_db = number_or(zv, "gain_db", z.gain_db);
+                z.pan = number_or(zv, "pan", z.pan);
+                z.group = static_cast<std::uint32_t>(
+                    std::clamp<std::int64_t>(int_or(zv, "group", 0), 0, engine::KeymapZone::max_group));
+            }
+            s.keymap.push_back(z);
+        }
     }
     s.shaped = bool_or(o, "shaped", s.shaped);
     if (const juce::var& shape = o["shape"]; shape.isObject()) {
@@ -590,6 +674,13 @@ void track_from_json(const juce::var& o, std::size_t index, engine::SetTrack& t,
         sound_from_json(sound, b ? t.b : t.a);
         if (refs != nullptr && sound.isObject() && sound["audio"].isString()) {
             refs->push_back({index, b, sound["audio"].toString()});
+        }
+        if (const auto* zones = refs != nullptr && sound.isObject() ? sound["keymap"].getArray() : nullptr) {
+            for (int z = 0; z < zones->size() && static_cast<std::size_t>(z) < engine::Keymap::max_zones; ++z) {
+                if (const juce::var& audio = (*zones)[z]["audio"]; audio.isString()) { // issue #196
+                    refs->push_back({index, b, audio.toString(), z});
+                }
+            }
         }
     }
     if (const juce::var& amp = o["amp"]; amp.isObject()) {

@@ -47,6 +47,7 @@ add_library(engine STATIC
     src/slice_detect.cpp
     src/warp.cpp
     src/loop.cpp
+    src/keymap.cpp
     src/pitch_detect.cpp
     src/key_analyzer.cpp
     src/input_mapping.cpp

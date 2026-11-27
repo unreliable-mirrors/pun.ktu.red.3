@@ -66,6 +66,9 @@
 // with KEEP PITCH (the 6 s sample set to 4 bars at 120 BPM: 8 s, its pitch
 // kept), the stretched copy rendered first and cached like any sound, so
 // its voices play as cached ones. Gated.
+// KEYMAP rows (issue #196, ADR 0223; "keymap"): cache with the sound a keymap of 3
+// velocity layers x 8 key ranges (24 zones over keys 28-59), each voice's velocity picking a
+// layer, every zone's keys cached first: 64 cached voices across the zones. Gated.
 // Clips rows (issue #32; "clips"): the t16-c engine with every track looping a
 // 1-bar clip of 1/16 two-note chords of its two cached keys at 150 BPM, from
 // the transport's start on the run's first frame: at every 1/16 the 16
@@ -91,7 +94,7 @@
 // Quick mode (issue #67): the environment variable PUN_BENCH_ROWS, a comma
 // list of row families (Row::family(): root, cache, live, c+4 ... c+24,
 // ab-r, ab-c, flt-r, flt-c, t16-r, t16-c, t16-fx, mod16, t16-dist, t16-dist50, t16-lofi,
-// t16-comp, t16-send, ret-delay, ret-reverb, master, osc, fm, glide, stretch, blocks, rates, churn, clips, swaps; "smoke" for none), runs only those
+// t16-comp, t16-send, ret-delay, ret-reverb, master, osc, fm, glide, stretch, keymap, blocks, rates, churn, clips, swaps; "smoke" for none), runs only those
 // rows, every layout and resampler, plus a fixed smoke set (in_smoke_set),
 // with the same plan and gate. Unset: every row. An unknown name fails.
 //
@@ -229,6 +232,7 @@ struct Row {
     bool fm = false;          // issue #170: cache with FM on every voice ("fm")
     bool glide = false;       // issue #179: c+8 with the live voices GLIDE's, on tracks 1-8 ("glide")
     bool stretch = false;     // issue #188: cache on a BARS sound with KEEP PITCH, its stretched copy playing ("stretch")
+    bool keymap = false;      // issue #196: 64 voices over the zones of a 3-layer keymap, cached ("keymap")
     std::uint32_t block = 128;
     double rate = 48000.0;
 
@@ -241,6 +245,9 @@ struct Row {
     }
     [[nodiscard]] std::string keys_label() const
     {
+        if (keymap) {
+            return "keymap";
+        }
         if (stretch) {
             return "stretch";
         }
@@ -376,6 +383,7 @@ constexpr std::uint8_t first_live = 97;    // c+N rows: notes 97 up, never cache
 constexpr std::uint8_t churn_low = 36;
 constexpr std::uint8_t churn_high = 96;
 constexpr double clips_bpm = 150.0; // clips rows (issue #32)
+constexpr float keymap_velocities[3] = {0.2f, 0.5f, 0.9f}; // keymap rows (issue #196): MIDI 25, 64, 114
 
 // Root: every note on the root (two notes may share a key). Cached and
 // live: notes 28-59 (each key twice at 64 voices). Then `live` notes from
@@ -387,7 +395,9 @@ Script sustained_script(const Row& row)
         const auto note = row.keys == Keys::root ? root_key : static_cast<std::uint8_t>(first_shifted + i % 32);
         // Tracks rows (issue #29): spread over the tracks (the selected one, track 0, among them).
         const auto track = row.tracks > 1 ? static_cast<std::uint8_t>(i % row.tracks) : pun::engine::to_selected_track;
-        s.push_back({static_cast<std::int64_t>(i), Command::make_note_on(note, 0.5f, 0, track)});
+        // Keymap rows (issue #196): each voice's velocity picks one of the 3 layers.
+        const float velocity = row.keymap ? keymap_velocities[i % 3] : 0.5f;
+        s.push_back({static_cast<std::int64_t>(i), Command::make_note_on(note, velocity, 0, track)});
     }
     if (row.glide) {
         // GLIDE rows (issue #179): track 1 + j holds the root, then every 1/8 s
@@ -472,6 +482,22 @@ std::unique_ptr<ProjectSnapshot> snapshot_for(const Row& row, const Samples& sam
         s->zone.shape.bars = 4.0;
         s->zone.shape.keep_pitch = true;
     }
+    if (row.keymap) { // issue #196: 3 velocity layers x 8 key ranges of 4 keys over 28-59, rooted inside
+        std::vector<pun::engine::KeymapZone> zones;
+        for (int layer = 0; layer < 3; ++layer) {
+            for (int range = 0; range < 8; ++range) {
+                pun::engine::KeymapZone z;
+                z.sample = row.stereo ? (layer == 1 ? samples.stereo_alt : samples.stereo) : (layer == 1 ? samples.mono_alt : samples.mono);
+                z.key_lo = static_cast<std::uint8_t>(first_shifted + 4 * range);
+                z.key_hi = static_cast<std::uint8_t>(z.key_lo + 3);
+                z.root_key = static_cast<std::uint8_t>(z.key_lo + 1);
+                z.vel_lo = static_cast<std::uint8_t>(layer == 0 ? 1 : layer == 1 ? 43 : 85);
+                z.vel_hi = static_cast<std::uint8_t>(layer == 0 ? 42 : layer == 1 ? 84 : 127);
+                zones.push_back(z);
+            }
+        }
+        s->zone.keymap = pun::engine::Keymap::make(std::move(zones));
+    }
     if (row.osc) { // issue #168: a SAW instead of the sample (ignored), no cache
         s->zone.osc.wave = pun::engine::OscWave::saw;
     }
@@ -512,6 +538,8 @@ struct Engines {
     std::unique_ptr<Engine> glide[2];
     // KEEP PITCH (issue #188): the stretched copy rendered first, then cached.
     std::unique_ptr<Engine> stretch[2];
+    // Keymaps (issue #196): every zone's keys cached first.
+    std::unique_ptr<Engine> keymap[2];
     double fill_seconds[2] = {0.0, 0.0}; // of `cached`
 
     Engine& get(const Row& row, const Samples& samples)
@@ -539,6 +567,18 @@ struct Engines {
                     }
                 }
                 pun::test::fill_pitch_cache(*slot, keys);
+            }
+            return *slot;
+        }
+        if (row.keymap) {
+            auto& slot = keymap[s];
+            if (!slot) {
+                EngineConfig config = pun::test::manual_pitch_cache({}, 0);
+                config.command_capacity = 4096;
+                slot = std::make_unique<Engine>(config);
+                slot->prepare(48000.0, 128);
+                slot->publish(snapshot_for(row, samples, true));
+                (void)slot->pitch_cache(0, pun::engine::SoundSlot::a).render_all();
             }
             return *slot;
         }
@@ -1105,6 +1145,9 @@ std::vector<Row> benchmark_rows()
             // stretched copy playing, cached like any sound). Gated.
             add(Kind::sustained, Keys::cached, 64, 128, 48000.0);
             rows.back().stretch = true;
+            // KEYMAP (issue #196): 64 cached voices over the zones of a 3-layer keymap. Gated.
+            add(Kind::sustained, Keys::cached, 64, 128, 48000.0);
+            rows.back().keymap = true;
             // MASTER (issue #51): cache with the master COMP and LIMIT ON, reducing. Gated.
             add(Kind::sustained, Keys::cached, 64, 128, 48000.0);
             rows.back().master = true;
@@ -1225,7 +1268,7 @@ Fit fit_curve(const std::vector<Result>& results, bool stereo, const char* resam
     double n = 0, sx = 0, sy = 0, sxx = 0, sxy = 0;
     for (const Result& r : results) {
         if (r.row.kind != Kind::sustained || r.row.stereo != stereo || r.row.block != 128 || r.row.rate != 48000.0 ||
-            r.row.keys != keys || r.row.live != 0 || r.row.ab || r.row.filter || r.row.tracks != 1 || r.row.fx || r.row.dist || r.row.lofi || r.row.comp || r.row.send || r.row.osc || r.row.fm || r.row.stretch || std::string(r.row.resampler.name) != resampler) {
+            r.row.keys != keys || r.row.live != 0 || r.row.ab || r.row.filter || r.row.tracks != 1 || r.row.fx || r.row.dist || r.row.lofi || r.row.comp || r.row.send || r.row.osc || r.row.fm || r.row.stretch || r.row.keymap || std::string(r.row.resampler.name) != resampler) {
             continue;
         }
         const double x = r.row.voices;

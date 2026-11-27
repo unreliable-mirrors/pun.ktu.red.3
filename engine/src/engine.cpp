@@ -107,6 +107,7 @@ Engine::Engine(const EngineConfig& config)
     // Shared background threads (issue #29): a few for every track, not a
     // thread per sound per track.
     pitch_workers_ = std::make_unique<WorkerPool>(config.pitch_workers, config.pitch_cache.idle_poll);
+    keymap_cache_bytes_ = config.keymap_cache_bytes; // issue #196
     sound_workers_ = std::make_unique<WorkerPool>(config.sound_workers, std::chrono::milliseconds{50});
     stretch_workers_ = std::make_unique<WorkerPool>(std::max<std::size_t>(1, config.stretch_workers),
                                                     std::chrono::milliseconds{50});
@@ -925,6 +926,20 @@ void Engine::publish_zone_locked(Instrument& in, const SamplerZone& zone)
         in.given.zone.b.sample = nullptr;
         in.given.zone.b.source = nullptr;
     }
+    // Issue #196: a keymap sound has no sample of its own either (the
+    // oscillator wins over a keymap).
+    if (zone.osc.on()) {
+        in.given.zone.keymap = nullptr;
+    } else if (zone.keymap != nullptr) {
+        in.given.zone.sample = nullptr;
+        in.given.zone.source = nullptr;
+    }
+    if (zone.b.osc.on()) {
+        in.given.zone.b.keymap = nullptr;
+    } else if (zone.b.keymap != nullptr) {
+        in.given.zone.b.sample = nullptr;
+        in.given.zone.b.source = nullptr;
+    }
     in.given_set = true;
     in.given_serial.fetch_add(1, std::memory_order_release);
     for (const SoundSlot sound : {SoundSlot::a, SoundSlot::b}) {
@@ -1039,7 +1054,23 @@ bool Engine::publish_current_locked(Instrument& in)
             s.published_fine = shaped.fine_tune_cents;
             set_sound(snapshot->zone, sound, shaped);
         }
-        in.caches[index(sound)]->set_sound(shaped.sample, shaped.root_key, shaped.fine_tune_cents);
+        if (shaped.keymap != nullptr) {
+            // Issue #196: its zones' keys, within what the other keymap
+            // sounds' plans leave of the budget.
+            std::size_t others = 0;
+            for (const auto& other : instruments_) {
+                for (std::size_t c = 0; c < 2; ++c) {
+                    if (other.get() != &in || c != index(sound)) {
+                        others += other->keymap_planned[c];
+                    }
+                }
+            }
+            const std::size_t allowance = others < keymap_cache_bytes_ ? keymap_cache_bytes_ - others : 0;
+            in.keymap_planned[index(sound)] = in.caches[index(sound)]->set_keymap(shaped.keymap, allowance);
+        } else {
+            in.keymap_planned[index(sound)] = 0;
+            in.caches[index(sound)]->set_sound(shaped.sample, shaped.root_key, shaped.fine_tune_cents);
+        }
     }
     in.exchange.publish(std::move(snapshot));
     for (const SoundSlot sound : {SoundSlot::a, SoundSlot::b}) {
@@ -2760,6 +2791,11 @@ void Engine::apply(const Command& command, std::int64_t now) noexcept
         }
         if (changed) {
             post_transport(now);
+        }
+        if (changed && command.payload.transport.action == TransportAction::start) {
+            // Issue #196: PLAY (armed or at once) starts every keymap's round
+            // robin from its first zones, so a performance or export repeats.
+            pool_.reset_round_robin();
         }
         if (changed && command.payload.transport.action == TransportAction::stop) {
             stop_chain(now); // STOP stops the SONG CHAIN (issue #145)

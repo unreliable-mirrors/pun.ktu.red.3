@@ -203,6 +203,24 @@
 // A legato (GLIDE) in a zone with a sound in SLICES plays a fresh note. Per
 // frame, a slice layer costs what a root voice does.
 //
+// Keymaps (issue #196, ADR 0223, keymap.hpp): a note on a zone whose sound A
+// or B is a KEYMAP looks up the zones of each keymap sound that hold the
+// note (B's at the key + its offset) at its MIDI velocity
+// (Keymap::cell), round robin picking one per group (a counter per zone,
+// sound and group, reset_round_robin()), and each picked zone is a layer
+// decided like a sample sound (root, cached from its zone's set in the
+// sound's PitchSet, live, not_cached), at the zone's own root, read on the
+// zone's trimmed sample with the zone's own loop (never moved by set_loop)
+// and scaled by its gains (VoiceInfo::out_left / out_right; a panned layer
+// makes its slot's filter stereo). The note takes one slot per layer index:
+// slot i pairs A's i-th layer with B's i-th (a sample or oscillator sound is
+// its sound's only layer), each slot a note of its own for stealing, the
+// filter and FM (one filter and operator per slot), all released by the
+// key's note_off. note_on returns A's aggregate: not_cached if any of A's
+// zones wasn't sounded for want of a copy, else live if any plays live,
+// else the first layer's source (last_b_source(): B's). The tape is off and
+// RESUME records no path in such a zone; legato() refuses (a fresh note).
+//
 // Voice stealing, when note_on finds no free voice:
 //   1. if any voice is released (in its release ramp), the quietest of them
 //      (envelope level x velocity; ties go to the oldest);
@@ -331,6 +349,12 @@ struct VoiceInfo {
     bool one_shot = false;
     double slice_from = 0.0;
     double slice_to = 0.0;
+    // Keymaps (issue #196): the zone of its sound's keymap the layer plays
+    // (-1: not a keymap), and its gains (the zone's gain and pan; 1 / 1
+    // otherwise).
+    int keymap_zone = -1;
+    float out_left = 1.0f;
+    float out_right = 1.0f;
 };
 
 class VoicePool {
@@ -458,6 +482,10 @@ public:
     [[nodiscard]] double key_position(std::size_t z, std::uint8_t note, std::int64_t now, SoundSlot layer) const noexcept;
     // Notes stopped by their tape running out, since prepare().
     [[nodiscard]] std::uint64_t tape_ends() const noexcept { return tape_ends_; }
+
+    // Audio thread (issue #196): every keymap's round-robin counters back to
+    // the first zone of each group (the transport's start; prepare() too).
+    void reset_round_robin() noexcept;
 
     // Audio thread. Sets the direction every sounding voice of the zone
     // turns to, where it is (see the top of this file), when it is next
@@ -779,6 +807,11 @@ private:
         bool one_shot = false;
         double read_lo = -1.0;
         double read_end = 0.0;
+        // Keymaps (issue #196): the gains on its output (the zone's gain and
+        // pan; 1 / 1 for every other layer), and the keymap zone (-1: none).
+        float out_l = 1.0f;
+        float out_r = 1.0f;
+        std::int16_t keymap_zone = -1;
     };
     // The layer's slide at its frames_played `played`, in semitones.
     [[nodiscard]] static double glide_offset(const Voice& v, std::int64_t played) noexcept
@@ -855,6 +888,10 @@ private:
         double tape_length = 0.0;      // frames; 0: the tape is off (as of the zone's last note on)
         double rewind_per_frame = 0.0; // tape frames rewound per frame with the key up; 0: at once
         std::atomic<KeyPath*> paths{nullptr}; // RESUME (issue #26): 128 keys x 2 layers; owned
+        // Keymaps (issue #196): each sound's round-robin counters, by the
+        // keymap's dense group index, for the keymap they count for.
+        std::uint32_t rr[2][Keymap::max_zones + 1] = {};
+        const Keymap* rr_keymap[2] = {nullptr, nullptr};
     };
     [[nodiscard]] double tape_used(const Zone& z, const KeyTape& k, std::int64_t now) const noexcept;
     // Issue #114: zone z's modulated values at engine sample time `at` into
@@ -1058,9 +1095,31 @@ private:
         bool choke = false;
         double slice_from = 0.0;
         double slice_to = 0.0;
+        // Keymaps (issue #196): the layer's own loop (else its zone's), its
+        // gains and its keymap zone.
+        bool own_loop = false;
+        LoopPoints loop;
+        const Sample* loop_sound = nullptr;
+        float out_l = 1.0f;
+        float out_r = 1.0f;
+        std::int16_t keymap_zone = -1;
     };
     [[nodiscard]] Pick pick(const SoundView& sound, const void* owner, const PitchSet* pitches, std::uint8_t note,
                             bool may_play_uncached, std::size_t free_shifters) const noexcept;
+    // Keymaps (issue #196): a note on a zone with a keymap sound (see the top
+    // of this file).
+    KeySource note_on_keymap(std::size_t zi, const SamplerZone& zone, bool may_play_uncached, const void* owner,
+                             const PitchSet* pitches, const PitchSet* pitches_b, std::uint8_t note, float velocity,
+                             std::int64_t now) noexcept;
+    // The layers of keymap sound `layer` for `note` into picks (at most
+    // Keymap::max_note_zones), taking live shifters from `shifters`;
+    // returns how many, and the aggregate source.
+    std::size_t pick_keymap(std::size_t zi, std::uint8_t layer, const Keymap& km, const void* owner,
+                            const PitchSet* pitches, std::uint8_t note, std::uint8_t velocity, bool may_play_uncached,
+                            std::size_t& shifters, Pick* picks, KeySource& aggregate) noexcept;
+    // A free slot for a note, one whose filter is not ringing out first;
+    // else a stolen one (its pair moved to a fade slot).
+    std::size_t take_slot() noexcept;
     // A sound in SLICES (issue #183): the slice on `key`, or none.
     [[nodiscard]] static Pick pick_slice(const SoundView& sound, const void* owner, std::uint8_t key) noexcept;
     // CHOKE (issue #183): fades every playing slice layer `layer` of zone z.

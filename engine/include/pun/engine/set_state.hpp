@@ -122,6 +122,11 @@ struct SetSound {
     // frames), ONE-SHOT and CHOKE. A set without them is KEYS. clamp_set_state
     // sorts the markers, drops repeats and negatives, keeps the first 64.
     SoundSlices slices;
+    // A KEYMAP (issue #196, ADR 0223, keymap.hpp): its zones, each with its
+    // own sample. Not empty (and the oscillator off), the sound is the
+    // keymap, held instead of the audio (clamp_set_state empties the sample
+    // fields; a zone without a sample is dropped, past 256 the rest).
+    std::vector<KeymapZone> keymap;
 
     // The audio compares by content (same_audio), the rest by value.
     friend bool operator==(const SetSound& x, const SetSound& y) noexcept
@@ -129,7 +134,28 @@ struct SetSound {
         return same_audio(x.audio, y.audio) && x.shaped == y.shaped && x.shape == y.shape && x.loop == y.loop &&
                x.root_key == y.root_key && x.fine_tune_cents == y.fine_tune_cents &&
                x.root_by_hand == y.root_by_hand && x.hand_pitch == y.hand_pitch &&
-               x.hand_semitones == y.hand_semitones && x.osc == y.osc && x.slices == y.slices;
+               x.hand_semitones == y.hand_semitones && x.osc == y.osc && x.slices == y.slices &&
+               same_keymap(x.keymap, y.keymap);
+    }
+
+private:
+    [[nodiscard]] static bool same_keymap(const std::vector<KeymapZone>& x, const std::vector<KeymapZone>& y) noexcept
+    {
+        if (x.size() != y.size()) {
+            return false;
+        }
+        for (std::size_t i = 0; i < x.size(); ++i) {
+            KeymapZone a = x[i];
+            KeymapZone b = y[i];
+            if (!same_audio(a.sample, b.sample)) {
+                return false;
+            }
+            a.sample = b.sample = nullptr;
+            if (!(a == b)) {
+                return false;
+            }
+        }
+        return true;
     }
 };
 

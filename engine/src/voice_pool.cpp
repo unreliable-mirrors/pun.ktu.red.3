@@ -89,6 +89,19 @@ void VoicePool::reset_zone(Zone& z) noexcept
     z.base_osc[0] = z.base_osc[1] = 0.0;
     z.fm_settings = FmSettings{};
     z.fm_targets = fm_targets(z.fm_settings, sample_rate_);
+    for (auto& counters : z.rr) { // issue #196
+        std::fill(std::begin(counters), std::end(counters), 0u);
+    }
+    z.rr_keymap[0] = z.rr_keymap[1] = nullptr;
+}
+
+void VoicePool::reset_round_robin() noexcept
+{
+    for (std::size_t zi = 0; zi < zone_count_; ++zi) {
+        for (auto& counters : zones_[zi].rr) {
+            std::fill(std::begin(counters), std::end(counters), 0u);
+        }
+    }
 }
 
 void VoicePool::prepare(double sample_rate)
@@ -292,6 +305,9 @@ KeySource VoicePool::note_on(std::size_t zi, const SamplerZone& zone, bool may_p
         note_off(zi, note, now);
         return KeySource::none;
     }
+    if (has_keymap(zone)) {
+        return note_on_keymap(zi, zone, may_play_uncached, owner, pitches, pitches_b, note, velocity, now); // issue #196
+    }
     const SoundView sound_a = view_of(zone, SoundSlot::a);
     const SoundView sound_b = view_of(zone, SoundSlot::b);
     Pick a = pick(sound_a, owner, pitches, note, may_play_uncached, free_count_);
@@ -380,49 +396,7 @@ KeySource VoicePool::note_on(std::size_t zi, const SamplerZone& zone, bool may_p
         choke(zi, 1);
     }
 
-    // A free slot, one whose filter is not ringing out first (issue #24).
-    std::size_t slot = voices_;
-    for (std::size_t i = 0; i < voices_; ++i) {
-        if (slot_idle(i) && (slot == voices_ || filters_[slot].tail_left() > 0)) {
-            slot = i;
-            if (filters_[i].tail_left() == 0) {
-                break;
-            }
-        }
-    }
-    if (slot == voices_) {
-        slot = choose_victim();
-        // The whole pair is stolen: both layers fade out in one fade slot.
-        const std::size_t fade = slots_ > voices_ ? free_fade_slot() : slots_;
-        if (fade < slots_) { // its filter goes with it (issue #24)
-            filters_[fade] = filters_[slot];
-            filter_stereo_[fade] = filter_stereo_[slot];
-            filter_envs_[fade] = filter_envs_[slot];
-            fm_[fade] = fm_[slot]; // and its FM (issue #170)
-        }
-        for (Voice* layers : {slots_array_.get(), b_array_.get()}) {
-            Voice& victim = layers[slot];
-            if (fade < slots_) {
-                Voice& fading = layers[fade];
-                free_slot(fading); // a fade slot that was cut gives back its shifter
-                fading = victim;   // takes the victim's shifter and its pending output with it
-                victim.shifter = nullptr;
-                fading.live_pending = false; // GLIDE: it fades out as it is (the victim's free_slot counts it)
-                fading.tape_fade = 0; // it fades out anyway
-                fading.path = nullptr;
-                fading.fresh = false; // it fades out as it is (issue #114)
-                if (!fading.envelope.idle()) {
-                    fading.envelope.fade(declick_frames_);
-                }
-                if (fading.envelope.idle()) {
-                    free_slot(fading);
-                }
-            }
-            free_slot(victim);
-        }
-        --active_;
-        ++steals_;
-    }
+    const std::size_t slot = take_slot();
 
     z.direction = zone.direction; // the zone's direction, loop, balance, envelope and filter
     set_loop(zi, zone);
@@ -485,6 +459,229 @@ KeySource VoicePool::note_on(std::size_t zi, const SamplerZone& zone, bool may_p
     return a.source;
 }
 
+std::size_t VoicePool::take_slot() noexcept
+{
+    // A free slot, one whose filter is not ringing out first (issue #24).
+    std::size_t slot = voices_;
+    for (std::size_t i = 0; i < voices_; ++i) {
+        if (slot_idle(i) && (slot == voices_ || filters_[slot].tail_left() > 0)) {
+            slot = i;
+            if (filters_[i].tail_left() == 0) {
+                break;
+            }
+        }
+    }
+    if (slot == voices_) {
+        slot = choose_victim();
+        // The whole pair is stolen: both layers fade out in one fade slot.
+        const std::size_t fade = slots_ > voices_ ? free_fade_slot() : slots_;
+        if (fade < slots_) { // its filter goes with it (issue #24)
+            filters_[fade] = filters_[slot];
+            filter_stereo_[fade] = filter_stereo_[slot];
+            filter_envs_[fade] = filter_envs_[slot];
+            fm_[fade] = fm_[slot]; // and its FM (issue #170)
+        }
+        for (Voice* layers : {slots_array_.get(), b_array_.get()}) {
+            Voice& victim = layers[slot];
+            if (fade < slots_) {
+                Voice& fading = layers[fade];
+                free_slot(fading); // a fade slot that was cut gives back its shifter
+                fading = victim;   // takes the victim's shifter and its pending output with it
+                victim.shifter = nullptr;
+                fading.live_pending = false; // GLIDE: it fades out as it is (the victim's free_slot counts it)
+                fading.tape_fade = 0; // it fades out anyway
+                fading.path = nullptr;
+                fading.fresh = false; // it fades out as it is (issue #114)
+                if (!fading.envelope.idle()) {
+                    fading.envelope.fade(declick_frames_);
+                }
+                if (fading.envelope.idle()) {
+                    free_slot(fading);
+                }
+            }
+            free_slot(victim);
+        }
+        --active_;
+        ++steals_;
+    }
+    return slot;
+}
+
+std::size_t VoicePool::pick_keymap(std::size_t zi, std::uint8_t layer, const Keymap& km, const void* owner,
+                                   const PitchSet* pitches, std::uint8_t note, std::uint8_t velocity,
+                                   bool may_play_uncached, std::size_t& shifters, Pick* picks,
+                                   KeySource& aggregate) noexcept
+{
+    Zone& z = zones_[zi];
+    std::uint32_t* rr = z.rr[layer];
+    if (z.rr_keymap[layer] != &km) { // another keymap: its groups start at their first zone
+        std::fill_n(rr, Keymap::max_zones + 1, 0u);
+        z.rr_keymap[layer] = &km;
+    }
+    const std::span<const std::uint16_t> cell = km.cell(note, velocity);
+    const std::size_t groups = km.group_count();
+    // Round robin: of each group's zones holding the note, the one at the
+    // group's counter (mod their count) plays; each group that held it moves on.
+    std::uint16_t members[Keymap::max_zones + 1];
+    std::uint16_t seen[Keymap::max_zones + 1];
+    std::fill_n(members, groups + 1, std::uint16_t{0});
+    std::fill_n(seen, groups + 1, std::uint16_t{0});
+    for (const std::uint16_t k : cell) {
+        ++members[km.group_index(k)];
+    }
+    const std::span<const KeymapZone> zones = km.zones();
+    std::size_t n = 0;
+    bool uncached = false;
+    bool live = false;
+    for (const std::uint16_t k : cell) {
+        const std::uint16_t g = km.group_index(k);
+        if (g != 0) {
+            const bool turn = seen[g] == rr[g] % members[g];
+            ++seen[g];
+            if (!turn) {
+                continue;
+            }
+        }
+        if (n == Keymap::max_note_zones) {
+            continue;
+        }
+        SoundView view;
+        view.sample = km.playable(k);
+        view.root_key = zones[k].root_key;
+        view.fine_tune_cents = zones[k].fine_tune_cents;
+        Pick p = pick(view, owner, pitches != nullptr ? pitches->zone(&km, k) : nullptr, note, may_play_uncached,
+                      shifters);
+        if (p.source == KeySource::cached || p.source == KeySource::stale) {
+            p.owner = pitches; // the sound's set holds the zone's copies
+        }
+        if (p.source == KeySource::live) {
+            --shifters;
+            live = true;
+        }
+        if (p.source == KeySource::not_cached) {
+            uncached = true;
+            continue;
+        }
+        if (!sounds(p.source)) {
+            continue;
+        }
+        p.own_loop = true;
+        p.loop = km.loop(k);
+        p.loop_sound = km.playable(k);
+        const KeymapGains gains = km.gains(k);
+        p.out_l = gains.left;
+        p.out_r = gains.right;
+        p.keymap_zone = static_cast<std::int16_t>(k);
+        picks[n++] = p;
+    }
+    for (std::size_t g = 1; g <= groups; ++g) {
+        if (members[g] > 0) {
+            ++rr[g];
+        }
+    }
+    aggregate = uncached ? KeySource::not_cached : live ? KeySource::live : n > 0 ? picks[0].source : KeySource::none;
+    return n;
+}
+
+KeySource VoicePool::note_on_keymap(std::size_t zi, const SamplerZone& zone, bool may_play_uncached, const void* owner,
+                                    const PitchSet* pitches, const PitchSet* pitches_b, std::uint8_t note,
+                                    float velocity, std::int64_t now) noexcept
+{
+    const SoundView views[2] = {view_of(zone, SoundSlot::a), view_of(zone, SoundSlot::b)};
+    const PitchSet* sets[2] = {pitches, pitches_b};
+    const Zone& zm = zones_[zi];
+    const int offset = zm.mod_b_offset ? zm.mod[zm.mod_count - 1].b_offset
+                                       : std::clamp(zone.b_offset_semitones, -SamplerZone::max_b_offset,
+                                                    SamplerZone::max_b_offset);
+    // As note_on: B in SLICES maps from the key itself, else at key + offset.
+    const bool b_slices = views[1].keymap == nullptr && !views[1].osc.on() && views[1].slices != nullptr &&
+                          views[1].slices->slicing();
+    const int notes[2] = {static_cast<int>(note), b_slices ? static_cast<int>(note) : static_cast<int>(note) + offset};
+    const std::uint8_t vel = keymap_velocity(velocity);
+    Pick picks[2][Keymap::max_note_zones];
+    std::size_t counts[2] = {0, 0};
+    KeySource aggregate[2] = {KeySource::none, KeySource::none};
+    std::size_t shifters = free_count_; // A takes live shifters first, as note_on
+    for (std::uint8_t l = 0; l < 2; ++l) {
+        const SoundView& s = views[l];
+        if (!has_sound(s) || notes[l] < 0 || notes[l] > 127) {
+            continue;
+        }
+        const auto n = static_cast<std::uint8_t>(notes[l]);
+        if (s.keymap != nullptr) {
+            counts[l] = pick_keymap(zi, l, *s.keymap, owner, sets[l], n, vel, may_play_uncached, shifters, picks[l],
+                                    aggregate[l]);
+            continue;
+        }
+        Pick p = pick(s, owner, sets[l], n, may_play_uncached, shifters);
+        aggregate[l] = p.source;
+        if (p.source == KeySource::live) {
+            --shifters;
+        }
+        if (sounds(p.source)) {
+            picks[l][0] = p;
+            counts[l] = 1;
+        }
+    }
+    last_b_source_ = aggregate[1];
+    last_b_note_ = static_cast<std::uint8_t>(std::clamp(notes[1], 0, 127));
+    const std::size_t count = std::max(counts[0], counts[1]);
+    if (count == 0) {
+        return aggregate[0];
+    }
+    // The tape is off in a zone with a keymap sound: no tape, no RESUME path.
+    Zone& z = zones_[zi];
+    z.tape_length = 0.0;
+    z.keys[note] = KeyTape{};
+    for (std::size_t l = 0; l < 2; ++l) {
+        if (KeyPath* path = key_path(zi, note, l); path != nullptr) {
+            path->count = 0;
+        }
+    }
+    // CHOKE (issue #183): the other sound may be a sample in SLICES.
+    for (std::uint8_t l = 0; l < 2; ++l) {
+        if (counts[l] > 0 && picks[l][0].slice && picks[l][0].choke) {
+            choke(zi, l);
+        }
+    }
+    z.direction = zone.direction; // the zone's direction, loop, balance, envelope and filter
+    set_loop(zi, zone);
+    set_balance(zi, zone);
+    set_envelope(zi, zone);
+    set_filter(zi, zone);
+    set_osc(zi, zone);
+    set_fm(zi, zone);
+    const float level = std::clamp(velocity, 0.0f, 1.0f);
+    for (std::size_t i = 0; i < count; ++i) {
+        const std::size_t slot = take_slot();
+        bool stereo = false;
+        for (std::uint8_t l = 0; l < 2; ++l) {
+            if (i >= counts[l]) {
+                continue;
+            }
+            const Pick& p = picks[l][i];
+            Voice& v = l == 0 ? slots_array_[slot] : b_array_[slot];
+            (void)start_layer(v, p, zone, zi, l, note, velocity, now, -1, nullptr, nullptr, 0.0);
+            // A panned or stereo layer: the slot's filter runs in stereo.
+            stereo = stereo || (p.sample != nullptr && p.sample->channel_count() == 2) || p.out_l != p.out_r;
+        }
+        const std::uint64_t serial = next_serial_++;
+        slots_array_[slot].serial = serial;
+        b_array_[slot].serial = serial;
+        slots_array_[slot].zone = static_cast<std::uint8_t>(zi);
+        b_array_[slot].zone = static_cast<std::uint8_t>(zi);
+        start_filter_envelope(slot, z.filter_targets, level);
+        filters_[slot].start(z.filter_targets, filter_level(slot));
+        start_fm(slot, z.fm_targets, level);
+        filter_stereo_[slot] = stereo;
+        slots_array_[slot].fresh = true;
+        if (!slot_idle(slot)) {
+            ++active_;
+        }
+    }
+    return aggregate[0];
+}
+
 bool VoicePool::start_layer(Voice& v, const Pick& p, const SamplerZone& zone, std::size_t zi, std::uint8_t layer, std::uint8_t key,
                             float velocity, std::int64_t now, std::int64_t tape, KeyPath* path, const PathSegment* at,
                             double tape_time) noexcept
@@ -522,7 +719,7 @@ bool VoicePool::start_layer(Voice& v, const Pick& p, const SamplerZone& zone, st
         return true;
     }
     const Sample* sample = p.sample;
-    const LoopPoints& loop = z.loops[layer];
+    const LoopPoints& loop = p.own_loop ? p.loop : z.loops[layer]; // issue #196: a keymap zone's own
     const LoopPoints voice_loop = p.source == KeySource::stale ? clamp_loop(loop, sample->frames()) : loop;
     // RESUME (issue #26): from where the key's path is, heading its way in
     // P-P (FWD / REV: the zone's way). Outside the sound: not started.
@@ -554,8 +751,12 @@ bool VoicePool::start_layer(Voice& v, const Pick& p, const SamplerZone& zone, st
     v.turn_looped = false;
     // The loop (issue #22): the sound's, resolved onto it. A stale copy (an
     // older sound) keeps it, clamped to its length.
-    v.loop_sound = p.source == KeySource::stale ? nullptr : z.loop_sounds[layer];
+    v.loop_sound = p.own_loop ? p.loop_sound : p.source == KeySource::stale ? nullptr : z.loop_sounds[layer];
     v.loop = voice_loop;
+    // Keymaps (issue #196): the zone's gains (1 / 1 for every other layer).
+    v.out_l = p.out_l;
+    v.out_r = p.out_r;
+    v.keymap_zone = p.keymap_zone;
     // Slices (issue #183): the read held to the slice, no loop.
     v.slice = p.slice;
     v.one_shot = p.slice && p.one_shot;
@@ -778,6 +979,10 @@ bool VoicePool::legato(std::size_t zi, const SamplerZone& zone, const void* owne
     }
     // Issue #183: in SLICES each key is its own slice: a fresh note.
     if ((!zone.osc.on() && zone.slices.slicing()) || (!zone.b.osc.on() && zone.b.slices.slicing())) {
+        return false;
+    }
+    // Issue #196: a keymap's note may be several zones, each its own slot: a fresh note.
+    if (has_keymap(zone)) {
         return false;
     }
     // The newest held voice of `from` in the zone.
@@ -1383,6 +1588,9 @@ VoiceInfo VoicePool::layer_info(const Voice& v) const noexcept
         info.slice_from = v.read_lo + 1.0;
         info.slice_to = v.read_end;
     }
+    info.keymap_zone = v.keymap_zone; // issue #196
+    info.out_left = v.out_l;
+    info.out_right = v.out_r;
     return info;
 }
 
@@ -1631,6 +1839,9 @@ VoicePool::Rendered VoicePool::render_plain(Voice& v, R& resampler, float* left,
     const double declick = static_cast<double>(declick_frames_);
     const double rate = v.rate;
     double position = v.position;
+    // Keymaps (issue #196): the zone's gain and pan (1 / 1: exactly as before).
+    const float out_l = v.out_l;
+    const float out_r = v.out_r;
     // The loop (issue #22): a FWD / REV loop crossfades over its seam and
     // wraps; a P-P voice stops before a frame where it is due to turn
     // (render_voice turns it). In a turn's crossfade the old read is the
@@ -1735,12 +1946,12 @@ VoicePool::Rendered VoicePool::render_plain(Voice& v, R& resampler, float* left,
                 }
             }
             if constexpr (Stereo) {
-                left[i] += l * gain;
-                right[i] += r * gain;
+                left[i] += l * gain * out_l;
+                right[i] += r * gain * out_r;
             } else {
                 const float s = l * gain;
-                left[i] += s;
-                right[i] += s;
+                left[i] += s * out_l;
+                right[i] += s * out_r;
             }
             if constexpr (Looped) {
                 v.turn_position = old_looped ? wrap(tp, v.turn_rate, loop) : tp + v.turn_rate;
@@ -1763,23 +1974,23 @@ VoicePool::Rendered VoicePool::render_plain(Voice& v, R& resampler, float* left,
                 const float w = seam.weight(rp);
                 const float l = read_seam(resampler, c0, rp, rate, seam, w);
                 if constexpr (Stereo) {
-                    left[i] += l * gain;
-                    right[i] += read_seam(resampler, c1, rp, rate, seam, w) * gain;
+                    left[i] += l * gain * out_l;
+                    right[i] += read_seam(resampler, c1, rp, rate, seam, w) * gain * out_r;
                 } else {
                     const float s = l * gain;
-                    left[i] += s;
-                    right[i] += s;
+                    left[i] += s * out_l;
+                    right[i] += s * out_r;
                 }
                 position = pp ? position + rate : wrap(position, rate, loop);
             } else {
                 const float l = resampler.read(c0, rp, rate);
                 if constexpr (Stereo) {
-                    left[i] += l * gain;
-                    right[i] += resampler.read(c1, rp, rate) * gain;
+                    left[i] += l * gain * out_l;
+                    right[i] += resampler.read(c1, rp, rate) * gain * out_r;
                 } else {
                     const float s = l * gain;
-                    left[i] += s;
-                    right[i] += s;
+                    left[i] += s * out_l;
+                    right[i] += s * out_r;
                 }
                 position += rate;
             }
@@ -2052,12 +2263,12 @@ std::uint32_t VoicePool::render_shifted(Voice& v, R& resampler, float* left, flo
             }
         }
         if constexpr (Stereo) {
-            left[i] += l * gain;
-            right[i] += r * gain;
+            left[i] += l * gain * v.out_l; // issue #196: a keymap zone's gain and pan
+            right[i] += r * gain * v.out_r;
         } else {
             const float s = l * gain;
-            left[i] += s;
-            right[i] += s;
+            left[i] += s * v.out_l;
+            right[i] += s * v.out_r;
         }
         position += rate;
         if (!looping && played >= sounding_from && (position >= end || position <= -1.0)) {

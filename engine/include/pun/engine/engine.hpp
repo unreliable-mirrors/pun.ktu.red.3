@@ -450,6 +450,12 @@ struct EngineConfig {
     // The pitch cache (issue #9, ADR 0027): background thread, range, render
     // quality.
     PitchCacheSettings pitch_cache;
+    // Keymaps (issue #196, ADR 0223): the most audio every keymap sound's
+    // cached copies take together, in bytes (1 GB). Each keymap sound is
+    // given what the others' plans leave when it is published
+    // (PitchCache::set_keymap); past it, keys furthest from their zones'
+    // roots are not cached.
+    std::size_t keymap_cache_bytes = std::size_t{1} << 30;
     // The shaped-sound renderer (issue #11): background thread or manual.
     SoundShaperSettings sound_shaper;
     // The key analyser (issue #12): background thread or manual, detection settings.
@@ -1792,6 +1798,7 @@ private:
         std::array<SoundState, 2> sounds;         // A, B
         // A's and B's (issue #17).
         std::unique_ptr<PitchCache> caches[2];
+        std::size_t keymap_planned[2] = {0, 0}; // issue #196: each keymap sound's planned copies, bytes
         std::unique_ptr<KeyAnalyzer> analyzers[2];
         std::unique_ptr<SoundShaper> shapers[2];
         std::unique_ptr<SoundStretcher> stretchers[2]; // issue #188
@@ -2678,6 +2685,7 @@ private:
     // Background threads shared by every track (issue #29): the pitch caches
     // on one pool, the shapers and analysers on another. Stopped first.
     std::unique_ptr<WorkerPool> pitch_workers_;
+    std::size_t keymap_cache_bytes_ = 0; // issue #196: EngineConfig::keymap_cache_bytes
     std::unique_ptr<WorkerPool> sound_workers_;
     std::unique_ptr<WorkerPool> stretch_workers_; // issue #188
     // Destroyed before the instruments: its last collect() sees them alive.

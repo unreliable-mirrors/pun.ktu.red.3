@@ -91,6 +91,18 @@ struct PitchSet {
     }
     // Any copy for `note`, current or left from an older sound, or nullptr.
     [[nodiscard]] const Sample* any(std::uint8_t note) const noexcept { return keys[note & 127].sample.get(); }
+
+    // Keymap mode (issue #196): the set of a keymap sound has no copies of
+    // its own (source nullptr, keys empty) but one set per zone, each for
+    // the zone's playable sample, root and fine tune, holding the copies of
+    // the keys the zone covers. The zone sets live as long as this set.
+    std::shared_ptr<const Keymap> keymap;
+    std::vector<std::shared_ptr<const PitchSet>> zones;
+    // Audio thread: zone k's set if this set is for `km`, else nullptr.
+    [[nodiscard]] const PitchSet* zone(const Keymap* km, std::size_t k) const noexcept
+    {
+        return km != nullptr && keymap.get() == km && k < zones.size() ? zones[k].get() : nullptr;
+    }
 };
 
 struct PitchCacheSettings {
@@ -139,6 +151,27 @@ public:
     // publishes a set for it at once. The same sound again does nothing.
     void set_sound(std::shared_ptr<const Sample> sample, std::uint8_t root_key, double fine_tune_cents);
 
+    // Control thread (issue #196): the sound is the keymap `km` (nullptr:
+    // none, as set_sound(nullptr)). Each zone gets its own set (PitchSet::
+    // zones) and only the keys its key range covers are rendered (not the
+    // root without a fine tune), in this order: keys being played
+    // (note_played: every zone covering the note, nearest its root first),
+    // requested keys (every zone covering each), then every covered key,
+    // nearest its zone's root first (then by zone, then key; no
+    // range_semitones limit). `budget_bytes` caps the copies: the covered
+    // keys are taken in that order while their copies (each the size of its
+    // zone's playable sample) fit; the rest, furthest from their roots, are
+    // never cached (they play live, or not at all where the track may not).
+    // A new keymap keeps the copies of zones that play the same sample, S /
+    // E, root and fine tune as one of the old keymap's. Returns the bytes
+    // the plan takes (every allowed copy). The same keymap and budget again
+    // does nothing.
+    std::size_t set_keymap(std::shared_ptr<const Keymap> km, std::size_t budget_bytes);
+    // Control thread, diagnostics: whether zone k's key is in the plan, and
+    // its current copy.
+    [[nodiscard]] bool keymap_planned(std::size_t zone, std::uint8_t note) const;
+    [[nodiscard]] std::shared_ptr<const Sample> zone_copy(std::size_t zone, std::uint8_t note) const;
+
     // Control thread. Keys to render after the keys being played, in this
     // order (replaces the previous request).
     void request_keys(std::span<const std::uint8_t> notes);
@@ -186,10 +219,23 @@ private:
         std::uint64_t generation = 0;
         std::shared_ptr<const Sample> source;
         double semitones = 0.0;
+        int zone = -1; // keymap mode: the zone (issue #196)
+    };
+    // Keymap mode (issue #196): one zone's working set.
+    struct ZoneWork {
+        PitchSet set;                     // its copies (generation: current_'s)
+        std::array<bool, 128> planned{};  // the keys in the plan
+        // What it plays, to keep its copies under a new keymap.
+        std::shared_ptr<const Sample> original;
+        std::int64_t start = 0;
+        std::int64_t end = -1;
     };
 
     // With mutex_ held.
     [[nodiscard]] bool needs(int note) const noexcept;
+    [[nodiscard]] bool zone_needs(std::size_t zone, int note) const noexcept;
+    [[nodiscard]] bool next_keymap_job(Job& job);
+    void leave_keymap_locked();
     [[nodiscard]] bool next_job(Job& job);
     [[nodiscard]] bool has_stale_locked() const noexcept;
     void publish_locked();
@@ -210,6 +256,13 @@ private:
     std::vector<std::uint8_t> order_;        // rendered for the current generation
     bool rendering_ = false;
     Stats stats_;
+    // Keymap mode (issue #196): the keymap, its zones, its budget, and every
+    // planned (zone, key) in step 3's order.
+    std::shared_ptr<const Keymap> keymap_;
+    std::size_t keymap_budget_ = 0;
+    std::size_t keymap_bytes_ = 0;
+    std::vector<ZoneWork> zone_work_;
+    std::vector<std::pair<std::uint16_t, std::uint8_t>> keymap_order_;
 
     Mutex render_mutex_; // one render_next() at a time
     std::atomic<std::uint64_t> played_[2] = {0, 0};

@@ -41,6 +41,22 @@ void clamp_sound(SetSound& s) noexcept
         s.osc = osc;
         return;
     }
+    // Issue #196: a keymap holds only its zones, each clamped; zones without
+    // a sample are dropped, past Keymap::max_zones the rest. SPEED 1, no
+    // SLICES or warp: none of the sample fields apply.
+    std::erase_if(s.keymap, [](const KeymapZone& z) { return z.sample == nullptr; });
+    if (!s.keymap.empty()) {
+        std::vector<KeymapZone> zones = std::move(s.keymap);
+        if (zones.size() > Keymap::max_zones) {
+            zones.resize(Keymap::max_zones);
+        }
+        for (KeymapZone& z : zones) {
+            clamp_keymap_zone(z);
+        }
+        s = defaults;
+        s.keymap = std::move(zones);
+        return;
+    }
     if (s.audio == nullptr) {
         s.shaped = false;
     }
@@ -550,6 +566,8 @@ SamplerZone zone_of(const SetTrack& t)
     z.b.osc = t.b.osc;
     z.slices = t.a.slices; // issue #183
     z.b.slices = t.b.slices;
+    z.keymap = t.a.keymap.empty() ? nullptr : Keymap::make(t.a.keymap); // issue #196
+    z.b.keymap = t.b.keymap.empty() ? nullptr : Keymap::make(t.b.keymap);
     z.amp = t.amp;
     z.filter = t.filter;
     z.fm = t.fm; // issue #170
@@ -571,6 +589,13 @@ SetTrack set_track_of(const SamplerZone& z)
     t.b.osc = z.b.osc;
     t.a.slices = z.slices; // issue #183
     t.b.slices = z.b.slices;
+    for (const SoundSlot slot : {SoundSlot::a, SoundSlot::b}) { // issue #196
+        if (const Keymap* km = keymap_of(z, slot); km != nullptr) {
+            SetSound& s = slot == SoundSlot::a ? t.a : t.b;
+            s = SetSound{};
+            s.keymap.assign(km->zones().begin(), km->zones().end());
+        }
+    }
     t.amp = z.amp;
     t.filter = z.filter;
     t.fm = z.fm; // issue #170

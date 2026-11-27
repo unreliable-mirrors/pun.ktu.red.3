@@ -19,6 +19,7 @@
 
 #include <pun/engine/amp_envelope.hpp>
 #include <pun/engine/fm.hpp>
+#include <pun/engine/keymap.hpp>
 #include <pun/engine/loop.hpp>
 #include <pun/engine/oscillator.hpp>
 #include <pun/engine/resampler.hpp>
@@ -147,6 +148,10 @@ struct SamplerSound {
     ZoneLoop loop;
     OscSettings osc; // issue #168: on, B is an oscillator (sample and the rest ignored)
     SoundSlices slices; // issue #183: B's PLAY mode and slices
+    // Issue #196 (keymap.hpp): set (and the oscillator off), B is a KEYMAP:
+    // the sample fields above are ignored (no shaping, key detection or
+    // single-sound cache).
+    std::shared_ptr<const Keymap> keymap;
 };
 
 // A read-only view of one of a zone's sounds, for the audio thread (no
@@ -160,10 +165,14 @@ struct SoundView {
     double fine_tune_cents = 0.0;
     OscSettings osc; // issue #168
     const SoundSlices* slices = nullptr; // issue #183; nullptr: KEYS
+    const Keymap* keymap = nullptr;      // issue #196: a KEYMAP (sample nullptr); the oscillator wins
 };
 
-// True if the sound plays: an oscillator, or a sample.
-[[nodiscard]] inline bool has_sound(const SoundView& s) noexcept { return s.osc.on() || s.sample != nullptr; }
+// True if the sound plays: an oscillator, a keymap or a sample.
+[[nodiscard]] inline bool has_sound(const SoundView& s) noexcept
+{
+    return s.osc.on() || s.keymap != nullptr || s.sample != nullptr;
+}
 
 // One sample mapped to every key (ADR 0006, 0024, 0027). The root key (with
 // no fine tune) plays the sample as is, at
@@ -246,13 +255,37 @@ struct SamplerZone {
     // has one. B's slices map from the key itself (B's offset is a pitch, and
     // a slice has none).
     SoundSlices slices;
+    // Multi-sample keymaps (issue #196, ADR 0223, keymap.hpp): set (and the
+    // oscillator off), sound A is a KEYMAP and A's sample fields are ignored
+    // (the Engine publishes it without a sample: no shaping, key detection
+    // or single-sound cache; its pitch cache renders the zones' keys). B's
+    // is b.keymap. With either sound a keymap the zone plays with the tape
+    // off, and GLIDE plays fresh notes.
+    std::shared_ptr<const Keymap> keymap;
 };
 
+// The keymap the zone's sound in `slot` plays, or nullptr (none, or the
+// oscillator on).
+[[nodiscard]] inline const Keymap* keymap_of(const SamplerZone& zone, SoundSlot slot) noexcept
+{
+    if (slot == SoundSlot::a) {
+        return zone.osc.on() ? nullptr : zone.keymap.get();
+    }
+    return zone.b.osc.on() ? nullptr : zone.b.keymap.get();
+}
+[[nodiscard]] inline bool has_keymap(const SamplerZone& zone) noexcept
+{
+    return keymap_of(zone, SoundSlot::a) != nullptr || keymap_of(zone, SoundSlot::b) != nullptr;
+}
+
 // Why the zone's direction cannot be used as set (ADR 0025), or nullptr:
-// P-P without the loop. The engine then plays the zone forward.
+// P-P without the loop. The engine then plays the zone forward. A keymap A
+// (issue #196) has its loops per zone: its zones without one play forward.
 [[nodiscard]] inline const char* direction_refusal(const SamplerZone& zone) noexcept
 {
-    return zone.direction == PlayDirection::ping_pong && !zone.loop.on ? "P-P NEEDS LOOP" : nullptr;
+    return zone.direction == PlayDirection::ping_pong && !zone.loop.on && keymap_of(zone, SoundSlot::a) == nullptr
+               ? "P-P NEEDS LOOP"
+               : nullptr;
 }
 
 // The zone's sound in `slot`, as the audio thread reads it.
@@ -260,16 +293,18 @@ struct SamplerZone {
 {
     if (slot == SoundSlot::a) {
         return {zone.sample.get(), zone.source.get(), &zone.shape_readout, &zone.loop, zone.root_key,
-                zone.fine_tune_cents, zone.osc, &zone.slices};
+                zone.fine_tune_cents, zone.osc, &zone.slices, keymap_of(zone, slot)};
     }
     const SamplerSound& b = zone.b;
-    return {b.sample.get(), b.source.get(), &b.shape_readout, &b.loop, b.root_key, b.fine_tune_cents, b.osc, &b.slices};
+    return {b.sample.get(), b.source.get(), &b.shape_readout, &b.loop, b.root_key, b.fine_tune_cents, b.osc, &b.slices,
+            keymap_of(zone, slot)};
 }
 
-// True if the zone's sound in `slot` plays (an oscillator, or a sample).
+// True if the zone's sound in `slot` plays (an oscillator, a keymap or a sample).
 [[nodiscard]] inline bool has_sound(const SamplerZone& zone, SoundSlot slot) noexcept
 {
-    return slot == SoundSlot::a ? zone.osc.on() || zone.sample != nullptr : zone.b.osc.on() || zone.b.sample != nullptr;
+    return keymap_of(zone, slot) != nullptr ||
+           (slot == SoundSlot::a ? zone.osc.on() || zone.sample != nullptr : zone.b.osc.on() || zone.b.sample != nullptr);
 }
 
 // Control side: a copy of the zone's sound in `slot`, and setting it.
