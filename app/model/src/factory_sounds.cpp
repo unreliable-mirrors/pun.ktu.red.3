@@ -1,0 +1,419 @@
+#include <pun/ui/factory_sounds.hpp>
+
+#include <pun/engine/mod_params.hpp>
+
+#include <algorithm>
+
+namespace pun::ui {
+
+namespace {
+
+constexpr std::array<std::string_view, sound_family_count> family_names{"PADS", "BELLS & KEYS", "BASSES", "LEADS",
+                                                                         "TEXTURES"};
+constexpr std::array<std::string_view, sound_family_count> family_keys{"pads", "bells_keys", "basses", "leads",
+                                                                        "textures"};
+
+std::size_t family_index(SoundFamily f) noexcept
+{
+    return std::min(static_cast<std::size_t>(f), sound_family_count - 1);
+}
+
+bool per_track(engine::ModDomain domain) noexcept
+{
+    return engine::mod_domain_layout(domain).per_track;
+}
+
+// The setting a note-driven modulator's note_track is (none: the type has none).
+std::optional<std::size_t> note_track_setting(engine::ModType type) noexcept
+{
+    using T = engine::ModType;
+    switch (type) {
+    case T::lfo: return static_cast<std::size_t>(engine::LfoSetting::note_track);
+    case T::env: return static_cast<std::size_t>(engine::EnvSetting::note_track);
+    case T::note: return static_cast<std::size_t>(engine::NoteSetting::note_track);
+    case T::random: return static_cast<std::size_t>(engine::RandomSetting::note_track);
+    case T::step:
+    case T::macro:
+    case T::none: break;
+    }
+    return std::nullopt;
+}
+
+// A sound's modulator as it goes into the bank for `track`.
+engine::ModulatorSettings on_track(engine::ModulatorSettings s, std::size_t track) noexcept
+{
+    if (const auto setting = note_track_setting(s.type)) {
+        s.values[*setting] = static_cast<float>(track);
+    }
+    return s;
+}
+
+// A sound's assignment in the bank: its modulator in `slot_of[...]`, a
+// per-track target on `track`. None when a modulator it names has no slot.
+std::optional<engine::ModAssignment> retarget(engine::ModAssignment a, std::size_t track,
+                                              const std::vector<int>& slot_of) noexcept
+{
+    if (a.modulator >= slot_of.size() || slot_of[a.modulator] < 0) {
+        return std::nullopt;
+    }
+    a.modulator = static_cast<std::uint8_t>(slot_of[a.modulator]);
+    if (per_track(a.target.domain)) {
+        a.target.track = static_cast<std::uint8_t>(track);
+    } else if (a.target.domain == engine::ModDomain::modulator) {
+        if (a.target.slot >= slot_of.size() || slot_of[a.target.slot] < 0) {
+            return std::nullopt;
+        }
+        a.target.slot = static_cast<std::uint8_t>(slot_of[a.target.slot]);
+    }
+    return a;
+}
+
+std::string_view wave_word(engine::OscWave w) noexcept
+{
+    using W = engine::OscWave;
+    switch (w) {
+    case W::sine: return "SINE";
+    case W::triangle: return "TRI";
+    case W::saw: return "SAW";
+    case W::square: return "SQR";
+    case W::noise: return "NOISE";
+    case W::none: break;
+    }
+    return {};
+}
+
+std::string_view mod_word(engine::ModType t) noexcept
+{
+    using T = engine::ModType;
+    switch (t) {
+    case T::lfo: return "LFO";
+    case T::env: return "ENV";
+    case T::note: return "NOTE";
+    case T::random: return "RANDOM";
+    case T::step: return "STEP";
+    case T::macro: return "MACRO";
+    case T::none: break;
+    }
+    return "MODULATOR";
+}
+
+} // namespace
+
+std::string_view sound_family_name(SoundFamily family) noexcept
+{
+    return family_names[family_index(family)];
+}
+
+std::string_view sound_family_key(SoundFamily family) noexcept
+{
+    return family_keys[family_index(family)];
+}
+
+std::optional<SoundFamily> parse_sound_family(std::string_view key) noexcept
+{
+    for (std::size_t i = 0; i < sound_family_count; ++i) {
+        if (family_keys[i] == key) {
+            return sound_families[i];
+        }
+    }
+    return std::nullopt;
+}
+
+std::optional<FactorySound> factory_sound_of(std::string name, std::string_view family, const engine::SetState& state)
+{
+    const auto f = parse_sound_family(family);
+    if (!f || state.tracks.empty()) {
+        return std::nullopt;
+    }
+    const engine::SetTrack& t = state.tracks[0];
+    if (!t.a.osc.on() && t.a.audio == nullptr && !t.b.osc.on() && t.b.audio == nullptr) {
+        return std::nullopt; // no sound
+    }
+    FactorySound s;
+    s.name = std::move(name);
+    s.family = *f;
+    s.track = t;
+    s.track.tape.on = false; // ADR 0208: tape off
+    if (!state.channels.empty()) {
+        s.fx = state.channels[0].fx;
+        s.midi_fx = state.channels[0].midi_fx;
+    }
+    std::vector<int> own(engine::modulator_count, -1);
+    for (std::size_t m = 0; m < engine::modulator_count; ++m) {
+        if (state.modulators.slots[m].type != engine::ModType::none) {
+            own[m] = static_cast<int>(s.modulators.size());
+            s.modulators.push_back(state.modulators.slots[m]);
+        }
+    }
+    for (engine::ModAssignment a : state.modulators.assignments) {
+        if (a.modulator >= own.size() || own[a.modulator] < 0) {
+            continue;
+        }
+        if (per_track(a.target.domain) && (a.target.track != 0 || a.follow_selected)) {
+            continue; // only the sound's own track
+        }
+        a.modulator = static_cast<std::uint8_t>(own[a.modulator]);
+        if (a.target.domain == engine::ModDomain::modulator) {
+            if (a.target.slot >= own.size() || own[a.target.slot] < 0) {
+                continue;
+            }
+            a.target.slot = static_cast<std::uint8_t>(own[a.target.slot]);
+        }
+        s.assignments.push_back(a);
+    }
+    return s;
+}
+
+std::string factory_sound_tags(const FactorySound& sound)
+{
+    std::string out;
+    const auto add = [&out](std::string_view w) {
+        if (!w.empty()) {
+            out += out.empty() ? "" : "  ";
+            out += w;
+        }
+    };
+    const auto& t = sound.track;
+    std::string waves(wave_word(t.a.osc.wave));
+    if (t.b.osc.on()) {
+        waves += waves.empty() ? "" : "+";
+        waves += wave_word(t.b.osc.wave);
+    }
+    add(waves);
+    using F = engine::FilterType;
+    add(t.filter.type == F::low_pass    ? "LP"
+        : t.filter.type == F::high_pass ? "HP"
+        : t.filter.type == F::band_pass ? "BP"
+                                        : "");
+    if (t.fm.on()) {
+        add("FM");
+    }
+    for (const auto& slot : sound.fx.slots) {
+        using E = engine::EffectType;
+        add(slot.type == E::distortion   ? "DIST"
+            : slot.type == E::bitcrusher ? "CRUSH"
+            : slot.type == E::tremolo    ? "TREM"
+            : slot.type == E::filter     ? "FILTER"
+                                         : "");
+    }
+    for (const auto& slot : sound.midi_fx.slots) {
+        if (slot.type == engine::MidiFxType::glide) {
+            add("GLIDE");
+        }
+    }
+    for (const auto& m : sound.modulators) {
+        add(mod_word(m.type));
+    }
+    return out;
+}
+
+SoundPlan plan_factory_sound(const FactorySound& sound, std::size_t track, const TrackSound& base)
+{
+    SoundPlan p;
+    p.sound = base;
+    p.sound.track = sound.track;
+    p.sound.track.tape.on = false;
+    p.sound.channel.fx = sound.fx;
+    p.sound.channel.midi_fx = sound.midi_fx;
+    engine::SetModulators& bank = p.sound.modulators;
+
+    std::vector<int> slot_of(sound.modulators.size(), -1);
+    std::size_t next = 0;
+    std::size_t room = engine::mod_assignment_capacity - std::min(engine::mod_assignment_capacity, bank.assignments.size());
+    for (std::size_t i = 0; i < sound.modulators.size(); ++i) {
+        while (next < engine::modulator_count && bank.slots[next].type != engine::ModType::none) {
+            ++next;
+        }
+        const auto needs = static_cast<std::size_t>(std::count_if(
+            sound.assignments.begin(), sound.assignments.end(),
+            [i](const engine::ModAssignment& a) { return a.modulator == i; }));
+        if (next >= engine::modulator_count || needs > room) {
+            ++p.dropped;
+            continue;
+        }
+        bank.slots[next] = on_track(sound.modulators[i], track);
+        slot_of[i] = static_cast<int>(next);
+        p.slots.push_back(next);
+        room -= needs;
+        ++next;
+    }
+    for (const auto& a : sound.assignments) {
+        if (const auto b = retarget(a, track, slot_of)) {
+            bank.assignments.push_back(*b);
+        }
+    }
+    return p;
+}
+
+std::string modulators_dropped_text(const FactorySound& sound, std::size_t dropped)
+{
+    std::string what;
+    if (dropped == 1 && sound.modulators.size() == 1) {
+        what = "ITS " + std::string(mod_word(sound.modulators.front().type));
+    } else if (dropped == 1) {
+        what = "1 MODULATOR";
+    } else {
+        what = "ITS " + std::to_string(dropped) + " MODULATORS";
+    }
+    return "NO FREE MODULATOR: " + sound.name + " LOADED WITHOUT " + what;
+}
+
+// ---------------------------------------------------------------------------
+// The picker
+
+void SoundPicker::set_library(const std::vector<FactorySound>* library) noexcept
+{
+    library_ = library;
+    chosen_.reset();
+}
+
+const std::vector<FactorySound>& SoundPicker::library() const noexcept
+{
+    static const std::vector<FactorySound> none;
+    return library_ != nullptr ? *library_ : none;
+}
+
+void SoundPicker::open(std::size_t track, TrackSound before, std::string before_name, std::string_view current_name)
+{
+    open_ = true;
+    track_ = track;
+    before_ = std::move(before);
+    before_name_ = std::move(before_name);
+    loaded_ = false;
+    chosen_.reset();
+    slots_.clear();
+    const auto& lib = library();
+    for (std::size_t i = 0; i < lib.size(); ++i) {
+        if (!current_name.empty() && lib[i].name == current_name) {
+            chosen_ = i;
+            family_ = lib[i].family;
+            // Its modulators, if the bank still holds them as it put them:
+            // the picker's own (a next sound takes their slots).
+            std::vector<std::size_t> found;
+            std::vector<bool> taken(engine::modulator_count, false);
+            for (std::size_t k = 0; k < lib[i].modulators.size(); ++k) {
+                const auto want = on_track(lib[i].modulators[k], track);
+                for (std::size_t m = 0; m < engine::modulator_count; ++m) {
+                    if (!taken[m] && before_.modulators.slots[m] == want) {
+                        taken[m] = true;
+                        found.push_back(m);
+                        break;
+                    }
+                }
+            }
+            if (found.size() == lib[i].modulators.size()) {
+                slots_ = std::move(found);
+            }
+            break;
+        }
+    }
+}
+
+void SoundPicker::close() noexcept
+{
+    open_ = false;
+}
+
+std::vector<std::size_t> SoundPicker::in_family(SoundFamily family) const
+{
+    std::vector<std::size_t> out;
+    const auto& lib = library();
+    for (std::size_t i = 0; i < lib.size(); ++i) {
+        if (lib[i].family == family) {
+            out.push_back(i);
+        }
+    }
+    return out;
+}
+
+std::optional<std::size_t> SoundPicker::pick(std::size_t index)
+{
+    const auto& lib = library();
+    if (index >= lib.size()) {
+        return std::nullopt;
+    }
+    chosen_ = index;
+    family_ = lib[index].family;
+    loaded_ = true;
+    return index;
+}
+
+std::optional<std::size_t> SoundPicker::step(int direction)
+{
+    const auto list = shown();
+    if (list.empty() || direction == 0) {
+        return std::nullopt;
+    }
+    const auto at = chosen_ ? std::find(list.begin(), list.end(), *chosen_) : list.end();
+    std::size_t i = 0;
+    if (at == list.end()) {
+        i = direction > 0 ? 0 : list.size() - 1;
+    } else {
+        const auto n = static_cast<std::ptrdiff_t>(list.size());
+        const auto pos = (static_cast<std::ptrdiff_t>(at - list.begin()) + (direction > 0 ? 1 : -1) + n) % n;
+        i = static_cast<std::size_t>(pos);
+    }
+    return pick(list[i]);
+}
+
+engine::SetModulators SoundPicker::release(engine::SetModulators bank) const
+{
+    for (const std::size_t s : slots_) {
+        if (s < engine::modulator_count) {
+            bank.slots[s] = engine::ModulatorSettings{};
+        }
+    }
+    std::erase_if(bank.assignments, [this](const engine::ModAssignment& a) {
+        return std::find(slots_.begin(), slots_.end(), static_cast<std::size_t>(a.modulator)) != slots_.end();
+    });
+    return bank;
+}
+
+// ---------------------------------------------------------------------------
+// Layout
+
+SoundPickerLayout layout_sound_picker(int width, int height, std::size_t tiles)
+{
+    using namespace sound_picker;
+    SoundPickerLayout l;
+    const int w = std::max(0, width - 2 * pad);
+    int y = pad;
+    l.header = {pad, y, w, header_h};
+    y += header_h + 4;
+    // The five tabs across.
+    const int tab_w = std::max(0, (w - 4 * gap) / static_cast<int>(sound_family_count));
+    for (std::size_t i = 0; i < sound_family_count; ++i) {
+        l.tabs[i] = {pad + static_cast<int>(i) * (tab_w + gap), y, tab_w, tab_h};
+    }
+    y += tab_h + gap;
+    // The bar at the bottom: ◀ ▶, the line, UNDO, DONE.
+    const int bar_y = std::max(y, height - pad - bar_h);
+    l.prev = {pad, bar_y, arrow_w, bar_h};
+    l.next = {l.prev.right() + gap, bar_y, arrow_w, bar_h};
+    l.done = {pad + w - done_w, bar_y, done_w, bar_h};
+    l.undo = {l.done.x - gap - undo_w, bar_y, undo_w, bar_h};
+    l.line = {l.next.right() + gap, bar_y, std::max(0, l.undo.x - gap - l.next.right() - gap), bar_h};
+    // The tiles: as many columns as fit (at most columns_max), rows as tall
+    // as the room lets them (min..max).
+    const int grid_h = std::max(0, bar_y - gap - y);
+    const int n = static_cast<int>(tiles);
+    int cols = std::clamp((w + gap) / (tile_min_w + gap), 1, columns_max);
+    if (n > 0) {
+        // Rows as even as they go: 7 at 5 columns is 4 + 3.
+        const int rows_needed = (std::min(cols, n) + n - 1) / std::min(cols, n);
+        cols = (n + rows_needed - 1) / rows_needed;
+    }
+    l.columns = cols;
+    const int rows = n > 0 ? (n + cols - 1) / cols : 0;
+    const int tile_w = std::max(0, (w - (cols - 1) * gap) / cols);
+    const int tile_h = rows > 0 ? std::clamp((grid_h - (rows - 1) * gap) / rows, tile_min_h, tile_max_h) : 0;
+    for (int i = 0; i < n; ++i) {
+        const int r = i / cols;
+        const int c = i % cols;
+        const Rect t{pad + c * (tile_w + gap), y + r * (tile_h + gap), tile_w, tile_h};
+        l.tiles.push_back(t.bottom() <= bar_y - gap + 1 ? t : Rect{});
+    }
+    return l;
+}
+
+} // namespace pun::ui

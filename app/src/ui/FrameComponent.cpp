@@ -1,5 +1,6 @@
 #include "FrameComponent.h"
 
+#include "FactorySounds.h"
 #include "TextCache.h"
 #include "UiClock.h"
 #include "Theme.h"
@@ -142,6 +143,7 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
       modulators_(model),
       sound_in_(model),
       loader_(model, sound_in_.sound_in()),
+      sound_picker_(model),
       scenes_(model),
       chain_(model),
       export_panel_(model),
@@ -165,6 +167,7 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
     // The VIS strip over the bar and its GIF picker, on top (issue #89).
     addChildComponent(visuals_->strip());
     addChildComponent(visuals_->picker());
+    addChildComponent(sound_picker_); // SOUNDS... (issue #182), over the SOUND block
     addChildComponent(mappings_); // MAPPINGS... (issue #181), over the blocks under the bar
     bottom_.set(options_.bottom);
     switcher_tiles_.setOpaque(true);
@@ -246,6 +249,14 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
         open_file(model_.state().selected, into, zone);
     };
     sound_in_.shape().on_load_into = [this](engine::SoundSlot into) { start_load_into(into); };
+    // SOUNDS... (issue #182, ADR 0208): the factory sounds picker over the SOUND
+    // block; a loaded sound names the track.
+    sound_in_.on_sounds = [this] { open_sounds(); };
+    sound_in_.shape().on_sounds = [this] { open_sounds(); };
+    sound_picker_.set_library(&factory_sounds());
+    sound_picker_.set_learn(&top_bar_.learn());
+    sound_picker_.post_message = [this](const juce::String& text, ui::MessageKind kind) { post_message(text, kind); };
+    sound_picker_.on_rename = [this](std::size_t track, const std::string& name) { tracks_row_.rename_track(track, name); };
     sound_in_.on_message = [this](const std::string& text) { post_message(juce::String(text), ui::MessageKind::failure); };
     // The MIDI FX row (issue #84): MIDI learn is the bar's session; an effect's
     // detail takes its 160 px from SOUND, so the frame lays out again.
@@ -887,6 +898,10 @@ void FrameComponent::apply_layout()
         place(midi_fx_row_, layout_.midi_fx_row);
         place(midi_fx_row_.detail(), layout_.midi_fx_detail);
         place(sound_in_, layout_.sound);
+        sound_picker_.setBounds(to_juce(layout_.sound));
+        if (sound_picker_.is_open()) {
+            sound_picker_.toFront(false);
+        }
         // SCENES (issue #88): the ■ row and the grid as one block.
         place(scenes_, layout_.stop_row.empty() ? ui::Rect{}
                                                 : ui::Rect{layout_.stop_row.x, layout_.stop_row.y, layout_.stop_row.w,
@@ -1127,6 +1142,7 @@ void FrameComponent::tick()
     }
     top_bar_.tick(dirty, start);
     mappings_.tick(start); // issue #181: the two-step arms, the lit row
+    sound_picker_.tick(start, !layout_.sound.empty() && !options_.fullscreen); // issue #182
     tracks_row_.tick(dirty, start);
     // SOUND IN acts on the selected track: its number, name and colour are the row's.
     {
@@ -1578,6 +1594,7 @@ void FrameComponent::attach_inputs(platform::InputManager& inputs, juce::File ma
     export_panel_.set_mapping(&inputs.mapper().mapping()); // issue #160
     clip_bar_.set_mapping(&inputs.mapper().mapping());
     sound_in_.set_mapping(&inputs.mapper().mapping());
+    sound_picker_.set_mapping(&inputs.mapper().mapping());
     recent_.set_mapping(&inputs.mapper().mapping());
     visuals_->set_mapping(&inputs.mapper().mapping());
     // Learned MIDI controls drive the bar and the TRACKS row (0070, 0052:
@@ -1628,6 +1645,9 @@ void FrameComponent::attach_inputs(platform::InputManager& inputs, juce::File ma
     };
     if (options_.mappings) {
         open_mappings(); // debug: --mappings (issue #181)
+    }
+    if (options_.sounds) {
+        open_sounds(); // debug: --sounds (issue #182)
     }
 }
 
@@ -1704,6 +1724,7 @@ void FrameComponent::detach_inputs()
     export_panel_.set_mapping(nullptr);
     clip_bar_.set_mapping(nullptr);
     sound_in_.set_mapping(nullptr);
+    sound_picker_.set_mapping(nullptr);
     recent_.set_mapping(nullptr);
     visuals_->set_mapping(nullptr);
     mappings_.set_mapping(nullptr);
@@ -1795,6 +1816,7 @@ void FrameComponent::apply_mapping(engine::Mapping mapping, const juce::String& 
     export_panel_.set_mapping(&inputs_->mapper().mapping());
     clip_bar_.set_mapping(&inputs_->mapper().mapping());
     sound_in_.set_mapping(&inputs_->mapper().mapping());
+    sound_picker_.set_mapping(&inputs_->mapper().mapping());
     recent_.set_mapping(&inputs_->mapper().mapping());
     visuals_->set_mapping(&inputs_->mapper().mapping());
     mappings_.set_mapping(&inputs_->mapper().mapping()); // issue #181
@@ -1994,6 +2016,18 @@ void FrameComponent::latch_context()
     update_blocks(~0u, now);
 }
 
+void FrameComponent::open_sounds()
+{
+    // Issue #182: on the selected track, over the SOUND block (INSTRUMENT).
+    if (layout_.sound.empty() || options_.fullscreen) {
+        return;
+    }
+    const auto sel = model_.state().selected;
+    const auto& list = tracks_row_.track_list();
+    const auto pos = list.position_of(sel);
+    sound_picker_.open(sel, list.custom_name(sel), pos ? list.name(*pos) : std::string());
+}
+
 void FrameComponent::sound_action(const ui::SoundAction& action, bool pressed)
 {
     using K = ui::SoundActionKind;
@@ -2002,6 +2036,19 @@ void FrameComponent::sound_action(const ui::SoundAction& action, bool pressed)
     case K::recent_next:
     case K::recent_load:
     case K::open_file: recent_.perform(action, pressed); break;
+    case K::sounds: // issue #182: SOUNDS... and its ◀ ▶ (closed: they open it)
+    case K::sounds_prev:
+    case K::sounds_next:
+        if (!pressed) {
+            break;
+        }
+        if (!sound_picker_.is_open()) {
+            open_sounds();
+        }
+        if (action.kind != K::sounds) {
+            sound_picker_.step(action.kind == K::sounds_next ? 1 : -1);
+        }
+        break;
     default: sound_in_.perform(action, pressed); break;
     }
 }

@@ -600,6 +600,24 @@ public:
     // shaping lock (never the audio thread's).
     [[nodiscard]] SetState capture_set() const;
     bool restore_set(const SetState& state);
+    // Issue #182 (ADR 0208, factory sounds): one track's parts of a set, for
+    // a factory sound and its UNDO. Control thread, as restore_set; nothing
+    // else (the clips, the scenes, the other tracks) is touched.
+    //   capture_track / restore_track: the track's instrument (SetTrack),
+    //     through the publish path; nothing is published when it holds that
+    //     already. False for a track out of range.
+    //   capture_channel / restore_track_channel: its channel strip, each
+    //     setting through its setter, only what differs.
+    //   capture_modulators / restore_modulator_bank: the bank and the
+    //     assignment table, through the side queue (false: the queue was
+    //     full, and the bank may be partly applied).
+    // Each restore clamps what it is given (clamp_set_track, ...).
+    [[nodiscard]] SetTrack capture_track(std::size_t track) const;
+    bool restore_track(std::size_t track, const SetTrack& want);
+    [[nodiscard]] SetChannel capture_channel(std::size_t track) const { return channel_set(track); }
+    bool restore_track_channel(std::size_t track, const SetChannel& want);
+    [[nodiscard]] SetModulators capture_modulators() const { return modulators_set(); }
+    bool restore_modulator_bank(const SetModulators& want);
     // Any thread: bumped by every change to set state (for the unsaved dot):
     // a new tempo, and any change to a track's sounds as the player set them
     // (a publish whose zone differs in what a set holds, a kept take, a

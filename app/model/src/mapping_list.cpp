@@ -155,7 +155,7 @@ constexpr Word parts[] = {
     {"root", "ROOT"}, {"route", "ROUTE"}, {"rows", "ROWS"}, {"scroll", "SCROLL"}, {"seed", "SEED"},
     {"select", "SELECT"}, {"selected", "SELECTED"}, {"send", "SEND"}, {"set", "SET"},
     {"shape", "SHAPE"}, {"share", "SHARE"}, {"shift", "SHIFT"}, {"size", "SIZE"}, {"slot", "SLOT"},
-    {"smoothing", "SMOOTHING"}, {"solo", "SOLO"}, {"source", "SOURCE"}, {"start", "START"}, {"step", "STEP"},
+    {"smoothing", "SMOOTHING"}, {"solo", "SOLO"}, {"sounds", "SOUNDS"}, {"source", "SOURCE"}, {"start", "START"}, {"step", "STEP"},
     {"stop", "STOP"}, {"strip", "STRIP"}, {"sustain", "SUSTAIN"}, {"sync", "SYNC"}, {"tail", "TAIL"},
     {"target", "TARGET"}, {"targets", "TARGETS"}, {"tempo", "TEMPO"}, {"time", "TIME"}, {"to", "TO"},
     {"track", "TRACK"}, {"trigger", "TRIGGER"}, {"two", "TWO"}, {"undo", "UNDO"}, {"up", "UP"},

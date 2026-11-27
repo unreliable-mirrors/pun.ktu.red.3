@@ -110,6 +110,8 @@ public:
     [[nodiscard]] std::optional<std::size_t> engine_track_at(juce::Point<int> p) const;
 
     [[nodiscard]] const ui::TrackList& track_list() const noexcept { return tracks_; }
+    // Issue #182: a factory sound names its track ("": back to the default).
+    void rename_track(std::size_t engine_track, std::string name);
     [[nodiscard]] const ui::RowScroll& row_scroll() const noexcept { return scroll_; }
     [[nodiscard]] const ui::TracksRowLayout& row_layout() const noexcept { return layout_; }
     [[nodiscard]] const ui::MuteMode& mute_mode() const noexcept { return mute_mode_; }

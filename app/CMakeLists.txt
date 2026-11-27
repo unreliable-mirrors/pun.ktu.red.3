@@ -21,6 +21,13 @@ juce_add_binary_data(ui_visuals
     HEADER_NAME PunVisuals.h
     SOURCES ${pun_default_gifs})
 
+# ui_sounds (issue #182, ADR 0208): the factory sounds library, our own JSON
+# (assets/sounds/factory-sounds.json, the set's per-track format), compiled in.
+juce_add_binary_data(ui_sounds
+    NAMESPACE PunSounds
+    HEADER_NAME PunSounds.h
+    SOURCES "${PROJECT_SOURCE_DIR}/assets/sounds/factory-sounds.json")
+
 # ui_controls (issue #77): the theme, the control primitives and their
 # gallery, as a library so tests_app_fast can click them in a real window.
 add_library(ui_controls STATIC
@@ -42,6 +49,8 @@ add_library(ui_controls STATIC
     src/ui/ExportJob.h
     src/ui/ExportPanel.cpp
     src/ui/ExportPanel.h
+    src/ui/FactorySounds.cpp
+    src/ui/FactorySounds.h
     src/ui/FreeKnob.cpp
     src/ui/FreeKnob.h
     src/ui/TopBar.cpp
@@ -72,6 +81,8 @@ add_library(ui_controls STATIC
     src/ui/SoundIn.h
     src/ui/SoundLoader.cpp
     src/ui/SoundLoader.h
+    src/ui/SoundPicker.cpp
+    src/ui/SoundPicker.h
     src/ui/SwitcherTiles.cpp
     src/ui/SwitcherTiles.h
     src/ui/Shape.cpp
@@ -85,7 +96,7 @@ add_library(ui_controls STATIC
     src/ui/WindowPlacement.cpp
     src/ui/WindowPlacement.h)
 target_include_directories(ui_controls PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src/ui")
-target_link_libraries(ui_controls PUBLIC ui_model platform juce_modules PRIVATE ui_fonts ui_visuals)
+target_link_libraries(ui_controls PUBLIC ui_model platform juce_modules PRIVATE ui_fonts ui_visuals ui_sounds)
 pun_target_defaults(ui_controls)
 pun_precompile_juce(ui_controls)
 

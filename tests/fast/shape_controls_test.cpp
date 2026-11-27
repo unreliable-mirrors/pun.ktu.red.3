@@ -613,8 +613,9 @@ TEST_CASE("shape controls: REC A, KEEP A 1 / 2 / 4 and LOAD A (issue #102): tile
         CHECK_FALSE(pun::ui::is_shape_value_action(name));
     }
 
-    // Layout: one section, REC (80), KEEP 44 x 3, LOAD A (58; 80 before
-    // OSC A came beside it, issue #169), in a row.
+    // Layout: one section, REC (58; 80 before SOUNDS... came after OSC A,
+    // issue #182), KEEP 44 x 3, LOAD A (58; 80 before OSC A came beside it,
+    // issue #169), in a row.
     // 1280 A alone keeps its two rows a page and two pages (REC A after the
     // envelope: issue #152's switch and VEL moved it to page 2, with the
     // tape; issue #171's FM row, with the first row's tiles narrower, brings
@@ -632,7 +633,7 @@ TEST_CASE("shape controls: REC A, KEEP A 1 / 2 / 4 and LOAD A (issue #102): tile
         REQUIRE(page >= 0);
         const auto l = pun::ui::layout_shape_controls(area, page);
         const auto r = [&](ShapeCtl c) { return l.rects[static_cast<std::size_t>(c)]; };
-        CHECK(r(ShapeCtl::rec_into_a).w == 80);
+        CHECK(r(ShapeCtl::rec_into_a).w == 58);
         CHECK(r(ShapeCtl::keep_into_a_1).w == 44);
         CHECK(r(ShapeCtl::load_into_a).w == 58);
         CHECK(r(ShapeCtl::keep_into_a_1).y == r(ShapeCtl::rec_into_a).y);

@@ -10,6 +10,7 @@ add_library(ui_model STATIC
     src/controls.cpp
     src/cpu_monitor.cpp
     src/export_panel.cpp
+    src/factory_sounds.cpp
     src/frame_layout.cpp
     src/free_knob.cpp
     src/gif_decoder.cpp

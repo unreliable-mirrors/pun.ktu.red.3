@@ -41,6 +41,8 @@ public:
     std::function<void(const engine::SamplerZone& zone)> on_edit;
     // LOAD INTO A / B: the frame shows RECENT SOUNDS for that sound.
     std::function<void(engine::SoundSlot into)> on_load_into;
+    // SOUNDS... (issue #182): the frame opens the factory sounds picker.
+    std::function<void()> on_sounds;
 
     void set_learn(ui::LearnSession* learn) noexcept { learn_ = learn; }
     void set_mapping(const engine::Mapping* mapping);

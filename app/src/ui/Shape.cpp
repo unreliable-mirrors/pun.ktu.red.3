@@ -74,6 +74,11 @@ ShapeComponent::ShapeComponent(ui::ViewModel& model)
             on_load_into(into);
         }
     };
+    controls_->on_sounds = [this] {
+        if (on_sounds) {
+            on_sounds();
+        }
+    };
     // Issue #152: AMP | FILTER flipped. An envelope handle held ends where it
     // is (it was the other envelope's); the display redraws.
     controls_->on_env_view = [this](ui::EnvView) {

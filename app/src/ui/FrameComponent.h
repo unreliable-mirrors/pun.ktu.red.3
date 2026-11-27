@@ -31,6 +31,7 @@
 #include "SetSession.h"
 #include "SoundIn.h"
 #include "SoundLoader.h"
+#include "SoundPicker.h"
 #include "SwitcherTiles.h"
 #include "TopBar.h"
 #include "TrackFx.h"
@@ -89,6 +90,7 @@ public:
         bool fullscreen = false; // full-screen visuals (VIS, F11)
         bool learn = false;      // start in MIDI learn (Ctrl+L)
         bool mappings = false;   // debug: MAPPINGS... open once the inputs are attached (--mappings, issue #181)
+        bool sounds = false;     // debug: SOUNDS... open on the selected track (--sounds, issue #182)
         bool demo_tracks = false; // debug: 14 tracks in every state (--demo-tracks)
         bool demo_solo = false;   // debug: with demo_tracks, 01 and 04 soloed and SOLO MODE latched (--demo-solo, #177)
         // debug: the selected track as an empty track in a SOUND IN phase, and
@@ -182,6 +184,9 @@ public:
     void request_quit(std::function<void()> quit);
     [[nodiscard]] ClipBarComponent& clip_bar() noexcept { return clip_bar_; }
     [[nodiscard]] SoundInComponent& sound_in() noexcept { return sound_in_; }
+    // SOUNDS... (issue #182): the factory sounds picker over the SOUND block.
+    [[nodiscard]] SoundPickerPanel& sound_picker() noexcept { return sound_picker_; }
+    void open_sounds();
     [[nodiscard]] RecentSoundsComponent& recent_sounds() noexcept { return recent_; }
     // Loads into an engine track (a drop, a pick, OPEN FILE...).
     // `keep_zone`: into A over the track's sound (LOAD INTO A, issue #102).
@@ -321,6 +326,7 @@ private:
     SoundInComponent sound_in_;
     RecentSoundsComponent recent_;
     SoundLoader loader_; // after sound_in_, whose SoundIn it reports to
+    SoundPickerPanel sound_picker_; // SOUNDS... (issue #182)
     ScenesComponent scenes_; // the ■ row and the scene grid (issue #88)
     ui::ScenesDemoSetup demo_scenes_setup_;
     bool demo_scenes_shown_ = false;

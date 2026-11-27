@@ -155,6 +155,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace pun::platform {
 
@@ -186,8 +187,36 @@ inline constexpr std::string_view missing_sample = "A SAMPLE IS MISSING";
 inline constexpr std::string_view bad_sample = "A SAMPLE IS DAMAGED";
 } // namespace set_reason
 
+// A sound library (issue #182, ADR 0208: the factory sounds; phase 9's
+// presets later): a JSON file of named sounds, each in the set's format for
+// one track:
+//   { "format": 1, "sounds": [
+//     { "name": "VOID BASS", "family": "basses",
+//       "tracks": [ <track> ], "channels": [ <channel> ],
+//       "modulators": { "slots": [ <modulator>, ... ],
+//                       "assignments": [ <assignment>, ... ] } }, ... ] }
+// read with the set's own readers (above), track 1 being the sound's track.
+// Each sound's state is clamped (engine::clamp_set_state). A sound without a
+// name is skipped; a sound's modulator slots are its own (M1 first), not
+// the bank's.
+struct LibrarySound {
+    std::string name;
+    std::string family;   // as written: the app knows the families
+    engine::SetState state; // tracks[0], channels[0], modulators
+};
+
+struct LibraryReadResult {
+    std::vector<LibrarySound> sounds;
+    std::string reason; // empty when read (set_reason::broken_json, newer_version)
+
+    explicit operator bool() const noexcept { return reason.empty(); }
+};
+
 class SetFile {
 public:
+    // A sound library's JSON text (above).
+    [[nodiscard]] static LibraryReadResult library_from_json(std::string_view json);
+
     // The file extension, with its dot (ADR 0189), and the older one.
     static constexpr std::string_view extension = ".punk3";
     static constexpr std::string_view old_extension = ".punset";

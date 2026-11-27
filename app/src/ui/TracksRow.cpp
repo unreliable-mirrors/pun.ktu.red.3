@@ -1063,6 +1063,12 @@ void TracksRowComponent::typing_key(const juce::KeyPress& key)
     refresh_looks();
 }
 
+void TracksRowComponent::rename_track(std::size_t engine_track, std::string name)
+{
+    tracks_.rename(engine_track, std::move(name));
+    refresh_looks();
+}
+
 void TracksRowComponent::end_typing(bool commit)
 {
     if (!typing_.active()) {

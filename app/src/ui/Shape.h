@@ -82,6 +82,8 @@ public:
     [[nodiscard]] std::optional<juce::Rectangle<int>> knob_rect(std::string_view action) const;
     // LOAD INTO A / B: the frame shows RECENT SOUNDS for that sound.
     std::function<void(engine::SoundSlot into)> on_load_into;
+    // SOUNDS... (issue #182): the frame opens the factory sounds picker.
+    std::function<void()> on_sounds;
     [[nodiscard]] ShapeControls& controls() noexcept { return *controls_; }
     // An edited zone: shown at once, published at the next tick.
     void edit_zone(const engine::SamplerZone& zone);

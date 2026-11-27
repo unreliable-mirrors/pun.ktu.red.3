@@ -1112,6 +1112,50 @@ SetState Engine::capture_set() const
     return state;
 }
 
+// ---- one track's parts (issue #182, ADR 0208) ----------------------------------
+
+SetTrack Engine::capture_track(std::size_t t) const
+{
+    if (t >= track_count_) {
+        return SetTrack{};
+    }
+    std::lock_guard lock(shape_mutex_);
+    return track_set_locked(instrument(t));
+}
+
+bool Engine::restore_track(std::size_t t, const SetTrack& track)
+{
+    if (t >= track_count_) {
+        return false;
+    }
+    SetTrack want = track;
+    clamp_set_track(want);
+    std::lock_guard lock(shape_mutex_);
+    Instrument& in = instrument(t);
+    if (!(track_set_locked(in) == want)) {
+        restore_track_locked(in, want);
+    }
+    return true;
+}
+
+bool Engine::restore_track_channel(std::size_t t, const SetChannel& channel)
+{
+    if (t >= track_count_) {
+        return false;
+    }
+    SetChannel want = channel;
+    clamp_set_channel(want);
+    restore_channel(t, want);
+    return true;
+}
+
+bool Engine::restore_modulator_bank(const SetModulators& modulators)
+{
+    SetModulators want = modulators;
+    clamp_set_modulators(want);
+    return restore_modulators(want);
+}
+
 bool Engine::restore_set(const SetState& state)
 {
     SetState s = state;

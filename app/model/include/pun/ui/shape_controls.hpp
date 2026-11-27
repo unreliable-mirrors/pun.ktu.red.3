@@ -125,6 +125,8 @@ enum class ShapeCtl : std::uint8_t {
     // Issue #174 (ADR 0200): TEMPO FROM LOOP. A tap opens the tempo strip
     // ("2 BARS = 96.40 BPM", ÷2, ×2, SET, CANCEL); hidden for an oscillator.
     tempo,
+    // Issue #182 (ADR 0208): SOUNDS..., after OSC A: the factory sounds picker.
+    sounds,
     count
 };
 inline constexpr std::size_t shape_ctl_count = static_cast<std::size_t>(ShapeCtl::count);

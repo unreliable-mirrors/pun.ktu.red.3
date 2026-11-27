@@ -73,13 +73,15 @@ private:
 
 class SoundInComponent final : public juce::Component {
 public:
-    enum Part { source, monitor, keep, load, rec, osc }; // osc: issue #169
+    enum Part { source, monitor, keep, load, rec, osc, sounds }; // osc: issue #169; sounds: #182
 
     explicit SoundInComponent(ui::ViewModel& model);
     ~SoundInComponent() override;
 
     // LOAD: the frame shows RECENT SOUNDS in CONTEXT.
     std::function<void()> on_load;
+    // SOUNDS... (issue #182, here and in SHAPE): the frame opens the picker.
+    std::function<void()> on_sounds;
     // A take from SHAPE that kept nothing (issue #102): the message slot.
     std::function<void(const std::string& text)> on_message;
 
@@ -142,6 +144,7 @@ private:
     std::unique_ptr<OwnedTile> load_;
     std::unique_ptr<OwnedTile> rec_;   // REC (issue #98)
     std::unique_ptr<OwnedTile> osc_;   // OSC (issue #169)
+    std::unique_ptr<OwnedTile> sounds_; // SOUNDS... (issue #182)
     std::unique_ptr<ShapeComponent> shape_;
 
     juce::String number_ = "01";

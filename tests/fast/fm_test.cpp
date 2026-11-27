@@ -478,6 +478,35 @@ TEST_CASE("fm: FEEDBACK turns the operator from a sine towards a saw", "[fm]")
     }
 }
 
+TEST_CASE("fm: a TRIANGLE under FM keeps its level, and holds it", "[fm]")
+{
+    // Issue #182: the integrator took the move of the sample being made, not
+    // the delayed square's it is output with, and under FM a TRIANGLE grew
+    // far past its level (+20 dB at RATIO 2, AMOUNT 1.2, an octave up).
+    // (A DC of its own is fine: a sideband of a whole RATIO lands on 0 Hz.)
+    constexpr std::size_t from = 4800;
+    constexpr std::size_t n = 48000;
+    const auto triangle = [](const FmSettings& f) {
+        auto z = sine_zone(f);
+        z->zone.osc.wave = OscWave::triangle;
+        return z;
+    };
+    const AudioBuffer plain = render_zone(triangle(fm(2.0, 0.0)), 72, from + n);
+    const double level = pun::test::rms(window(plain, from, n));
+    REQUIRE(level > 0.3);
+    for (const double ratio : {1.0, 2.0, 5.0}) {
+        for (const double index : {0.5, 1.2, 3.0}) {
+            const AudioBuffer out = render_zone(triangle(fm(ratio, index)), 72, from + 2 * n);
+            const auto w = window(out, from, n);
+            INFO("ratio " << ratio << " index " << index);
+            CHECK(pun::test::rms(w) == Approx(level).epsilon(0.25)); // phase modulation keeps the level
+            CHECK(pun::test::peak(w) < 0.75);
+            // A second later it is where it was: nothing builds up.
+            CHECK(pun::test::rms(window(out, from + n, n)) == Approx(pun::test::rms(w)).epsilon(0.05));
+        }
+    }
+}
+
 TEST_CASE("fm: on a sample the read moves by index x one period / 2 pi; the pitch stays", "[fm]")
 {
     // On a ramp the move is exact: index 1.5 at the root (440 Hz) moves the

@@ -22,6 +22,7 @@
 #include <pun/engine/project_snapshot.hpp>
 #include <pun/engine/take.hpp>
 #include <pun/engine/track.hpp>
+#include <pun/ui/factory_sounds.hpp>
 #include <pun/ui/trim_audition.hpp>
 #include <pun/ui/view_state.hpp>
 
@@ -177,6 +178,14 @@ public:
     // rest of its zone kept; published as publish_zone. False for a track
     // out of range.
     bool make_osc(std::size_t track, engine::SoundSlot slot = engine::SoundSlot::a);
+    // Issue #182 (ADR 0208): what a factory sound sets on a track, as the
+    // engine has it (Engine::capture_track, capture_channel,
+    // capture_modulators), and setting it (restore_track, the channel's
+    // TRACK FX and MIDI FX only: its level, pan, sends, MUTE and SOLO stay as
+    // they are now, and restore_modulator_bank). Shown in state() at once.
+    // False for a track out of range or a full queue.
+    [[nodiscard]] TrackSound track_sound(std::size_t track) const;
+    bool apply_track_sound(std::size_t track, const TrackSound& sound);
     // Issue #83: the zone last published for any track (a copy; nullopt for
     // none), e.g. to put a loaded sound into its B.
     [[nodiscard]] std::optional<engine::SamplerZone> track_zone(std::size_t track) const;

@@ -139,6 +139,10 @@ struct OscState {
     std::uint32_t pos = 0;   // the ring slot of the sample being made
     std::uint64_t noise = 1; // NOISE: xorshift64 (never 0)
     float ring[ring_size] = {}; // samples made, not output yet, with the steps' residuals
+    // TRIANGLE under FM (issue #182): each sample's phase move, by its ring
+    // slot, so the integrator takes the move of the square sample it is
+    // output with (osc_blep_half behind), not the one being made.
+    double moves[ring_size] = {};
 
     // Starts `wave` at `phase` (0..1, heard at the first output) with step
     // dt. `seed`: NOISE's sequence (0 is replaced).
@@ -150,6 +154,9 @@ struct OscState {
         pos = 0;
         for (float& r : ring) {
             r = 0.0f;
+        }
+        for (double& m : moves) {
+            m = dt > 0.0 ? dt : 0.0;
         }
         const double p = start_phase - std::floor(start_phase);
         if (wave != OscWave::saw && wave != OscWave::square && wave != OscWave::triangle) {
@@ -297,10 +304,17 @@ struct OscState {
         } else if constexpr (W == OscWave::square) {
             return square_pm(table, dt + d);
         } else if constexpr (W == OscWave::triangle) {
+            // The square sample output now was made osc_blep_half samples
+            // ago: it is integrated over that sample's move (issue #182:
+            // with this sample's, the moves and the delayed square drifted
+            // apart under FM and the triangle grew far past its level).
             const double move = dt + d;
+            const std::uint32_t made = pos;
+            moves[made] = move;
             const float s = square_pm(table, move);
-            tri = tri * (1.0 - 0.02 * std::fabs(move)) +
-                  2.0 * move * (static_cast<double>(s) + static_cast<double>(last_square));
+            const double heard = moves[(made + osc_blep_half) & ring_mask];
+            tri = tri * (1.0 - 0.02 * std::fabs(heard)) +
+                  2.0 * heard * (static_cast<double>(s) + static_cast<double>(last_square));
             last_square = s;
             return static_cast<float>(tri);
         } else {
@@ -325,6 +339,7 @@ struct OscState {
             // A half period of the +-1 square, integrated at 4 dt per
             // sample, rises by 2: a +-1 triangle. The leak (2% of dt per
             // sample) keeps it centred.
+            moves[pos] = dt; // for FM's integrator (next_pm), should it start
             const float s = square(table, dt);
             tri = tri * (1.0 - 0.02 * dt) + 2.0 * dt * (static_cast<double>(s) + static_cast<double>(last_square));
             last_square = s;

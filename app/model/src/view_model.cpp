@@ -501,6 +501,46 @@ bool ViewModel::make_osc(std::size_t track, engine::SoundSlot slot)
     return publish_zone(track, with_osc(engine_.track_zone(track).value_or(engine::SamplerZone{}), slot));
 }
 
+TrackSound ViewModel::track_sound(std::size_t track) const
+{
+    TrackSound s;
+    if (track < max_tracks && track < engine_.track_count()) {
+        s.track = engine_.capture_track(track);
+        s.channel = engine_.capture_channel(track);
+    }
+    s.modulators = engine_.capture_modulators();
+    return s;
+}
+
+bool ViewModel::apply_track_sound(std::size_t track, const TrackSound& sound)
+{
+    if (track >= max_tracks || track >= engine_.track_count()) {
+        return false;
+    }
+    bool ok = engine_.restore_track(track, sound.track);
+    // Only the chains: the rest of the channel is the player's.
+    engine::SetChannel channel = engine_.capture_channel(track);
+    channel.fx = sound.channel.fx;
+    channel.midi_fx = sound.channel.midi_fx;
+    ok = engine_.restore_track_channel(track, channel) && ok;
+    ok = engine_.restore_modulator_bank(sound.modulators) && ok;
+    // Shown at once (the polls confirm it).
+    const auto zone = engine_.track_zone(track).value_or(engine::SamplerZone{});
+    state_.tracks[track].has_sound = zone.sample != nullptr || zone.source != nullptr || zone.osc.on();
+    state_.tracks[track].osc_wave = zone.osc.wave;
+    if (track == shape_.track) {
+        shape_.zone = zone;
+        shape_.has_zone = true;
+        shape_.serial = engine_.track_zone_serial(track);
+        pending_dirty_ |= dirty_shape;
+        pending_dirty_ |= given_root();
+    }
+    pending_dirty_ |= dirty_tracks | dirty_modulators;
+    track_fx_changed(track);
+    midi_fx_changed(track);
+    return ok;
+}
+
 bool ViewModel::sync_audition()
 {
     // An audition of a track no longer selected stops (issue #106).

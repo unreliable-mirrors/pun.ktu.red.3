@@ -533,6 +533,11 @@ void ShapeControls::tapped(ShapeCtl ctl)
             return;
         }
         break;
+    case ShapeCtl::sounds: // issue #182: the factory sounds picker
+        if (on_sounds) {
+            on_sounds();
+        }
+        return;
     // Issue #174: TEMPO opens the strip (open: closes it).
     case ShapeCtl::tempo:
         if (tempo_open()) {

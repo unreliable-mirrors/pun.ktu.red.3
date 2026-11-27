@@ -1,0 +1,196 @@
+#pragma once
+
+// Factory sounds (issue #182, ADR 0208): the plain part, unit tested
+// without a window. The library itself is a JSON file built into the app
+// (assets/sounds/factory-sounds.json, read by platform::SetFile's library
+// reader); the app's SoundPickerPanel (app/src/ui/SoundPicker) draws the
+// picker from this.
+//
+// - FactorySound: one sound as the library holds it (the set's per-track
+//   format: the instrument, the TRACK FX and MIDI FX chains, the sound's own
+//   modulators and their assignments, track 1 being the sound's track), in
+//   one of five families.
+// - TrackSound: what a factory sound sets on a track (the instrument, the
+//   channel's TRACK FX and MIDI FX, the modulator bank), taken before the
+//   picker opens so UNDO can put it back.
+// - plan_factory_sound(): the TrackSound a sound makes of a track: the whole
+//   instrument (tape off), both chains, its modulators in free slots of the
+//   bank (none free: it loads without them and says so); the channel's
+//   level, pan, sends, MUTE, SOLO and the clips are not part of it.
+// - SoundPicker: the picker's state (family tabs, the chosen sound, ◀ ▶
+//   through a family, the slots its sound's modulators hold, UNDO's state).
+// - layout_sound_picker(): tabs, tiles, ◀ ▶ UNDO DONE, at any size.
+//
+// Message thread only.
+
+#include <pun/engine/set_state.hpp>
+#include <pun/ui/frame_layout.hpp>
+
+#include <array>
+#include <cstddef>
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+namespace pun::ui {
+
+enum class SoundFamily : std::uint8_t { pads, bells_keys, basses, leads, textures };
+inline constexpr std::size_t sound_family_count = 5;
+inline constexpr std::array<SoundFamily, sound_family_count> sound_families{
+    SoundFamily::pads, SoundFamily::bells_keys, SoundFamily::basses, SoundFamily::leads, SoundFamily::textures};
+// The tab's words: "PADS", "BELLS & KEYS", "BASSES", "LEADS", "TEXTURES".
+[[nodiscard]] std::string_view sound_family_name(SoundFamily family) noexcept;
+// The library's key: "pads", "bells_keys", "basses", "leads", "textures".
+[[nodiscard]] std::string_view sound_family_key(SoundFamily family) noexcept;
+[[nodiscard]] std::optional<SoundFamily> parse_sound_family(std::string_view key) noexcept;
+
+// A factory sound's name fits a track name uncut (ui::tracks::name_max is
+// 16; the row cuts past 13).
+inline constexpr std::size_t factory_name_max = 13;
+
+struct FactorySound {
+    std::string name; // "VOID BASS"
+    SoundFamily family = SoundFamily::pads;
+    engine::SetTrack track;             // tape off
+    engine::SetFxChain fx;              // the TRACK FX chain
+    engine::SetMidiFxChain midi_fx;     // GLIDE where the sound uses it, else empty
+    std::vector<engine::ModulatorSettings> modulators; // its own, in order (no empty ones)
+    // Their assignments: `modulator` an index into `modulators`; a per-track
+    // target on track 0 (the sound's track), a modulator target's slot an
+    // index into `modulators` too.
+    std::vector<engine::ModAssignment> assignments;
+
+    friend bool operator==(const FactorySound&, const FactorySound&) = default;
+};
+
+// A library entry as a factory sound: none for an unknown family or a
+// track 1 without a sound. `state` is clamped (the reader's).
+[[nodiscard]] std::optional<FactorySound> factory_sound_of(std::string name, std::string_view family,
+                                                          const engine::SetState& state);
+
+// A tile's second line: what the sound is made of, e.g. "SAW+SAW  LP  DIST  GLIDE",
+// "SINE  FM  TREM", "NOISE  BP  LFO".
+[[nodiscard]] std::string factory_sound_tags(const FactorySound& sound);
+
+// What a factory sound sets on a track, and what UNDO puts back.
+struct TrackSound {
+    engine::SetTrack track;
+    engine::SetChannel channel;       // only its fx and midi_fx are applied
+    engine::SetModulators modulators; // the whole bank
+
+    friend bool operator==(const TrackSound&, const TrackSound&) = default;
+};
+
+struct SoundPlan {
+    TrackSound sound;
+    std::vector<std::size_t> slots; // the bank slots the sound's modulators went into, in its order
+    std::size_t dropped = 0;        // modulators left out: no free slot (or no room for their assignments)
+};
+
+// The TrackSound `sound` makes of `base` (the track as it is, with the
+// picker's own modulators released, SoundPicker::release) on engine track
+// `track`: the instrument and both chains are the sound's; each of its
+// modulators goes into the next free slot of the bank (type none), its
+// assignments retargeted to `track` and the slot, appended to the table; a
+// modulator listening to notes listens to `track`. Without a free slot (or
+// room for its assignments) a modulator and its assignments are left out.
+[[nodiscard]] SoundPlan plan_factory_sound(const FactorySound& sound, std::size_t track, const TrackSound& base);
+
+// The message slot's line when modulators were left out:
+// "NO FREE MODULATOR: VELVET HAZE LOADED WITHOUT ITS LFO" (2+: "ITS 2 MODULATORS").
+[[nodiscard]] std::string modulators_dropped_text(const FactorySound& sound, std::size_t dropped);
+
+// ---------------------------------------------------------------------------
+// The picker
+
+class SoundPicker {
+public:
+    explicit SoundPicker(const std::vector<FactorySound>* library = nullptr) : library_(library) {}
+    void set_library(const std::vector<FactorySound>* library) noexcept;
+    [[nodiscard]] const std::vector<FactorySound>& library() const noexcept;
+
+    // Opens on `track`: `before` and `before_name` (the track's own name, ""
+    // for the default) are what UNDO puts back. The tab is the family of
+    // the factory sound named `current_name` (it is chosen), else the last
+    // tab shown (PADS at first).
+    void open(std::size_t track, TrackSound before, std::string before_name, std::string_view current_name = {});
+    // DONE, UNDO or another track: closed (what is loaded stays loaded).
+    void close() noexcept;
+    [[nodiscard]] bool is_open() const noexcept { return open_; }
+    [[nodiscard]] std::size_t track() const noexcept { return track_; }
+
+    [[nodiscard]] SoundFamily family() const noexcept { return family_; }
+    void show_family(SoundFamily family) noexcept { family_ = family; }
+    // The library indices of a family, in the library's order.
+    [[nodiscard]] std::vector<std::size_t> in_family(SoundFamily family) const;
+    [[nodiscard]] std::vector<std::size_t> shown() const { return in_family(family_); }
+
+    // The sound loaded last (none: nothing loaded since open, or the track's
+    // own sound is a factory one: then that one).
+    [[nodiscard]] std::optional<std::size_t> chosen() const noexcept { return chosen_; }
+    // A tile tapped: `index` (into the library) is chosen and its family
+    // shown. The sound to load (none for an index out of range).
+    std::optional<std::size_t> pick(std::size_t index);
+    // ◀ ▶ (-1 / +1): the previous / next sound of the shown family, round
+    // at the ends; with none of it chosen, the last / the first.
+    std::optional<std::size_t> step(int direction);
+    // A sound was loaded since open (UNDO has something to undo).
+    [[nodiscard]] bool loaded() const noexcept { return loaded_; }
+
+    [[nodiscard]] const TrackSound& before() const noexcept { return before_; }
+    [[nodiscard]] const std::string& before_name() const noexcept { return before_name_; }
+
+    // The bank slots the loaded sound's modulators hold (set after each load).
+    void set_slots(std::vector<std::size_t> slots) { slots_ = std::move(slots); }
+    [[nodiscard]] const std::vector<std::size_t>& slots() const noexcept { return slots_; }
+    // `bank` with those slots as they were before the picker opened (empty)
+    // and their assignments gone: the bank a next sound (or UNDO) starts from.
+    [[nodiscard]] engine::SetModulators release(engine::SetModulators bank) const;
+
+private:
+    const std::vector<FactorySound>* library_ = nullptr;
+    bool open_ = false;
+    std::size_t track_ = 0;
+    SoundFamily family_ = SoundFamily::pads;
+    std::optional<std::size_t> chosen_;
+    bool loaded_ = false;
+    TrackSound before_;
+    std::string before_name_;
+    std::vector<std::size_t> slots_;
+};
+
+// ---------------------------------------------------------------------------
+// Layout (in the panel's coordinates: it covers the SOUND block)
+
+namespace sound_picker {
+inline constexpr int pad = 8;
+inline constexpr int gap = 8;
+inline constexpr int header_h = 28;  // SOUNDS · the track · the sound loaded
+inline constexpr int tab_h = 52;     // the families
+inline constexpr int bar_h = 60;     // ◀ ▶ ... UNDO DONE
+inline constexpr int arrow_w = 96;
+inline constexpr int undo_w = 132;
+inline constexpr int done_w = 132;
+inline constexpr int tile_min_w = 168;
+inline constexpr int tile_min_h = 60;
+inline constexpr int tile_max_h = 140;
+inline constexpr int columns_max = 6;
+} // namespace sound_picker
+
+struct SoundPickerLayout {
+    Rect header;
+    std::array<Rect, sound_family_count> tabs{};
+    std::vector<Rect> tiles; // the shown family's, in order (one that doesn't fit: empty)
+    int columns = 1;
+    Rect prev;               // ◀
+    Rect next;               // ▶
+    Rect line;               // between ▶ and UNDO: what was loaded, a message
+    Rect undo;
+    Rect done;
+};
+
+[[nodiscard]] SoundPickerLayout layout_sound_picker(int width, int height, std::size_t tiles);
+
+} // namespace pun::ui

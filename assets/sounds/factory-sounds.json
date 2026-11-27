@@ -1,0 +1,466 @@
+{
+  "format": 1,
+  "app": "pun.ktu.red.3",
+  "library": "factory sounds (ADR 0208): our own, made in code; each sound is one track in the set's format",
+  "sounds": [
+    {
+      "name": "VELVET HAZE", "family": "pads",
+      "tracks": [{
+        "a": {"osc": {"wave": "saw", "oct": 0, "cents": -10}},
+        "b": {"osc": {"wave": "saw", "oct": 0, "cents": 10}},
+        "balance": 0.5, "b_offset_semitones": 0,
+        "amp": {"attack_seconds": 0.9, "decay_seconds": 1.0, "sustain_level": 0.9, "release_seconds": 1.8},
+        "filter": {"type": "low_pass", "cutoff_hz": 1100, "resonance": 0.05, "env_octaves": 0},
+        "filter_env": {"attack_seconds": 0.001, "decay_seconds": 0.5, "sustain_level": 0, "release_seconds": 0.3, "vel": 0},
+        "tape": {"on": false}
+      }],
+      "channels": [{"fx": {"slots": []}, "midi_fx": {"slots": []}}],
+      "modulators": {
+        "slots": [{"type": "lfo", "on": true, "shape": 0, "rate_mode": 1, "division": 5, "feel": 0, "free_hz": 0.13, "phase_deg": 0, "retrigger": 0, "note_track": 1}],
+        "assignments": [{"modulator": 1, "target": "sound/1/cutoff", "sel": false, "from": -0.07, "to": 0.07}]
+      }
+    },
+    {
+      "name": "GLASS CHOIR", "family": "pads",
+      "tracks": [{
+        "a": {"osc": {"wave": "sine", "oct": 0, "cents": 0}},
+        "b": {"osc": {"wave": "sine", "oct": 1, "cents": 4}},
+        "balance": 0.35, "b_offset_semitones": 0,
+        "amp": {"attack_seconds": 0.7, "decay_seconds": 1.0, "sustain_level": 0.9, "release_seconds": 2.0},
+        "filter": {"type": "off", "cutoff_hz": 20000, "resonance": 0, "env_octaves": 0},
+        "fm": {"ratio": 2, "fine_cents": 0, "amount": 1.2, "feedback": 0,
+               "envelope": {"attack_seconds": 1.2, "decay_seconds": 2.0, "sustain_level": 0.6, "release_seconds": 1.5}, "vel": 0},
+        "tape": {"on": false}
+      }],
+      "channels": [{"fx": {"slots": []}, "midi_fx": {"slots": []}}],
+      "modulators": {
+        "slots": [{"type": "lfo", "on": true, "shape": 1, "rate_mode": 1, "division": 5, "feel": 0, "free_hz": 0.2, "phase_deg": 0, "retrigger": 0, "note_track": 1}],
+        "assignments": [{"modulator": 1, "target": "sound/1/fm_amount", "sel": false, "from": 0, "to": 0.08}]
+      }
+    },
+    {
+      "name": "NIGHT BLOOM", "family": "pads",
+      "tracks": [{
+        "a": {"osc": {"wave": "square", "oct": 0, "cents": -6}},
+        "b": {"osc": {"wave": "saw", "oct": 1, "cents": 6}},
+        "balance": 0.4, "b_offset_semitones": 0,
+        "amp": {"attack_seconds": 1.0, "decay_seconds": 1.0, "sustain_level": 0.9, "release_seconds": 2.2},
+        "filter": {"type": "low_pass", "cutoff_hz": 700, "resonance": 0.15, "env_octaves": 2.5},
+        "filter_env": {"attack_seconds": 1.6, "decay_seconds": 2.5, "sustain_level": 0.3, "release_seconds": 2.0, "vel": 0},
+        "tape": {"on": false}
+      }],
+      "channels": [{"fx": {"slots": []}, "midi_fx": {"slots": []}}]
+    },
+    {
+      "name": "ASH CLOUD", "family": "pads",
+      "tracks": [{
+        "a": {"osc": {"wave": "triangle", "oct": 0, "cents": 0}},
+        "b": {"osc": {"wave": "noise", "oct": 0, "cents": 0}},
+        "balance": 0.18, "b_offset_semitones": 0,
+        "amp": {"attack_seconds": 1.2, "decay_seconds": 1.0, "sustain_level": 1.0, "release_seconds": 2.5},
+        "filter": {"type": "low_pass", "cutoff_hz": 2200, "resonance": 0.15, "env_octaves": 0},
+        "filter_env": {"attack_seconds": 0.001, "decay_seconds": 0.5, "sustain_level": 0, "release_seconds": 0.3, "vel": 0},
+        "tape": {"on": false}
+      }],
+      "channels": [{"fx": {"slots": []}, "midi_fx": {"slots": []}}],
+      "modulators": {
+        "slots": [{"type": "lfo", "on": true, "shape": 0, "rate_mode": 1, "division": 5, "feel": 0, "free_hz": 0.07, "phase_deg": 0, "retrigger": 0, "note_track": 1}],
+        "assignments": [{"modulator": 1, "target": "sound/1/cutoff", "sel": false, "from": -0.1, "to": 0.1}]
+      }
+    },
+    {
+      "name": "TIDE ENGINE", "family": "pads",
+      "tracks": [{
+        "a": {"osc": {"wave": "saw", "oct": 0, "cents": 0}},
+        "b": {"osc": {"wave": "sine", "oct": -1, "cents": 0}},
+        "balance": 0.3, "b_offset_semitones": 0,
+        "amp": {"attack_seconds": 0.6, "decay_seconds": 1.0, "sustain_level": 0.9, "release_seconds": 2.0},
+        "filter": {"type": "low_pass", "cutoff_hz": 1400, "resonance": 0.1, "env_octaves": 0},
+        "filter_env": {"attack_seconds": 0.001, "decay_seconds": 0.5, "sustain_level": 0, "release_seconds": 0.3, "vel": 0},
+        "fm": {"ratio": 0.5, "fine_cents": 0, "amount": 0.6, "feedback": 0,
+               "envelope": {"attack_seconds": 0.01, "decay_seconds": 1.0, "sustain_level": 1.0, "release_seconds": 2.0}, "vel": 0},
+        "tape": {"on": false}
+      }],
+      "channels": [{"fx": {"slots": []}, "midi_fx": {"slots": []}}],
+      "modulators": {
+        "slots": [{"type": "lfo", "on": true, "shape": 1, "rate_mode": 0, "division": 7, "feel": 0, "free_hz": 1, "phase_deg": 0, "retrigger": 0, "note_track": 1}],
+        "assignments": [{"modulator": 1, "target": "sound/1/fm_amount", "sel": false, "from": 0, "to": 0.1}]
+      }
+    },
+    {
+      "name": "SILVER DUST", "family": "pads",
+      "tracks": [{
+        "a": {"osc": {"wave": "square", "oct": 0, "cents": -6}},
+        "b": {"osc": {"wave": "square", "oct": 1, "cents": 6}},
+        "balance": 0.45, "b_offset_semitones": 0,
+        "amp": {"attack_seconds": 0.5, "decay_seconds": 1.0, "sustain_level": 0.85, "release_seconds": 1.6},
+        "filter": {"type": "low_pass", "cutoff_hz": 2400, "resonance": 0.12, "env_octaves": 0},
+        "filter_env": {"attack_seconds": 0.001, "decay_seconds": 0.5, "sustain_level": 0, "release_seconds": 0.3, "vel": 0},
+        "tape": {"on": false}
+      }],
+      "channels": [{"fx": {"slots": [{"type": "bitcrusher", "on": true, "mix": 0.35, "params": [10, 2, 0]}]}, "midi_fx": {"slots": []}}]
+    },
+    {
+      "name": "COLD NAVE", "family": "pads",
+      "tracks": [{
+        "a": {"osc": {"wave": "sine", "oct": 0, "cents": 0}},
+        "b": {"osc": {"wave": "saw", "oct": 1, "cents": 3}},
+        "balance": 0.25, "b_offset_semitones": 7,
+        "amp": {"attack_seconds": 1.0, "decay_seconds": 1.0, "sustain_level": 1.0, "release_seconds": 2.5},
+        "filter": {"type": "low_pass", "cutoff_hz": 1800, "resonance": 0.1, "env_octaves": 0},
+        "filter_env": {"attack_seconds": 0.001, "decay_seconds": 0.5, "sustain_level": 0, "release_seconds": 0.3, "vel": 0},
+        "fm": {"ratio": 1, "fine_cents": 0, "amount": 0.3, "feedback": 0,
+               "envelope": {"attack_seconds": 0.5, "decay_seconds": 1.0, "sustain_level": 1.0, "release_seconds": 2.0}, "vel": 0},
+        "tape": {"on": false}
+      }],
+      "channels": [{"fx": {"slots": []}, "midi_fx": {"slots": []}}]
+    },
+    {
+      "name": "ICE BELL", "family": "bells_keys",
+      "tracks": [{
+        "a": {"osc": {"wave": "sine", "oct": 0, "cents": 0}},
+        "amp": {"attack_seconds": 0.001, "decay_seconds": 2.6, "sustain_level": 0, "release_seconds": 1.2},
+        "filter": {"type": "off", "cutoff_hz": 20000, "resonance": 0, "env_octaves": 0},
+        "fm": {"ratio": 3.5, "fine_cents": 0, "amount": 3.2, "feedback": 0,
+               "envelope": {"attack_seconds": 0.001, "decay_seconds": 1.2, "sustain_level": 0, "release_seconds": 1.0}, "vel": 0.5},
+        "tape": {"on": false}
+      }],
+      "channels": [{"fx": {"slots": []}, "midi_fx": {"slots": []}}]
+    },
+    {
+      "name": "TIN CHAPEL", "family": "bells_keys",
+      "tracks": [{
+        "a": {"osc": {"wave": "sine", "oct": 0, "cents": 0}},
+        "amp": {"attack_seconds": 0.001, "decay_seconds": 3.5, "sustain_level": 0, "release_seconds": 2.0},
+        "filter": {"type": "off", "cutoff_hz": 20000, "resonance": 0, "env_octaves": 0},
+        "fm": {"ratio": 1.4, "fine_cents": 0, "amount": 4.0, "feedback": 0,
+               "envelope": {"attack_seconds": 0.001, "decay_seconds": 2.0, "sustain_level": 0.1, "release_seconds": 1.5}, "vel": 0.4},
+        "tape": {"on": false}
+      }],
+      "channels": [{"fx": {"slots": []}, "midi_fx": {"slots": []}}]
+    },
+    {
+      "name": "RUST PIANO", "family": "bells_keys",
+      "tracks": [{
+        "a": {"osc": {"wave": "sine", "oct": 0, "cents": 0}},
+        "b": {"osc": {"wave": "sine", "oct": 1, "cents": 2}},
+        "balance": 0.2, "b_offset_semitones": 0,
+        "amp": {"attack_seconds": 0.002, "decay_seconds": 2.2, "sustain_level": 0.25, "release_seconds": 0.35},
+        "filter": {"type": "off", "cutoff_hz": 20000, "resonance": 0, "env_octaves": 0},
+        "fm": {"ratio": 1, "fine_cents": 0, "amount": 1.8, "feedback": 0,
+               "envelope": {"attack_seconds": 0.001, "decay_seconds": 0.7, "sustain_level": 0.12, "release_seconds": 0.4}, "vel": 0.7},
+        "tape": {"on": false}
+      }],
+      "channels": [{"fx": {"slots": [{"type": "tremolo", "on": true, "mix": 1, "params": [1, 2, 0, 4.5, 0.18, 0, 90, 1]}]}, "midi_fx": {"slots": []}}]
+    },
+    {
+      "name": "TINE DREAM", "family": "bells_keys",
+      "tracks": [{
+        "a": {"osc": {"wave": "sine", "oct": 0, "cents": 0}},
+        "amp": {"attack_seconds": 0.001, "decay_seconds": 1.8, "sustain_level": 0.3, "release_seconds": 0.4},
+        "filter": {"type": "off", "cutoff_hz": 20000, "resonance": 0, "env_octaves": 0},
+        "fm": {"ratio": 14, "fine_cents": 0, "amount": 0.9, "feedback": 0,
+               "envelope": {"attack_seconds": 0.001, "decay_seconds": 0.09, "sustain_level": 0, "release_seconds": 0.1}, "vel": 0.6},
+        "tape": {"on": false}
+      }],
+      "channels": [{"fx": {"slots": []}, "midi_fx": {"slots": []}}]
+    },
+    {
+      "name": "MUSIC BOX 9", "family": "bells_keys",
+      "tracks": [{
+        "a": {"osc": {"wave": "triangle", "oct": 1, "cents": 0}},
+        "amp": {"attack_seconds": 0.001, "decay_seconds": 1.1, "sustain_level": 0, "release_seconds": 0.7},
+        "filter": {"type": "off", "cutoff_hz": 20000, "resonance": 0, "env_octaves": 0},
+        "fm": {"ratio": 5, "fine_cents": 0, "amount": 1.1, "feedback": 0,
+               "envelope": {"attack_seconds": 0.001, "decay_seconds": 0.25, "sustain_level": 0, "release_seconds": 0.2}, "vel": 0.3},
+        "tape": {"on": false}
+      }],
+      "channels": [{"fx": {"slots": []}, "midi_fx": {"slots": []}}]
+    },
+    {
+      "name": "GLOW MALLET", "family": "bells_keys",
+      "tracks": [{
+        "a": {"osc": {"wave": "sine", "oct": 0, "cents": 0}},
+        "amp": {"attack_seconds": 0.001, "decay_seconds": 1.0, "sustain_level": 0, "release_seconds": 0.4},
+        "filter": {"type": "off", "cutoff_hz": 20000, "resonance": 0, "env_octaves": 0},
+        "fm": {"ratio": 4, "fine_cents": 0, "amount": 1.8, "feedback": 0,
+               "envelope": {"attack_seconds": 0.001, "decay_seconds": 0.06, "sustain_level": 0, "release_seconds": 0.05}, "vel": 0.5},
+        "tape": {"on": false}
+      }],
+      "channels": [{"fx": {"slots": []}, "midi_fx": {"slots": []}}]
+    },
+    {
+      "name": "STEEL HYMN", "family": "bells_keys",
+      "tracks": [{
+        "a": {"osc": {"wave": "sine", "oct": 0, "cents": 0}},
+        "amp": {"attack_seconds": 0.001, "decay_seconds": 4.5, "sustain_level": 0, "release_seconds": 2.5},
+        "filter": {"type": "off", "cutoff_hz": 20000, "resonance": 0, "env_octaves": 0},
+        "fm": {"ratio": 2.75, "fine_cents": 0, "amount": 2.6, "feedback": 0.08,
+               "envelope": {"attack_seconds": 0.001, "decay_seconds": 3.0, "sustain_level": 0.05, "release_seconds": 2.0}, "vel": 0.4},
+        "tape": {"on": false}
+      }],
+      "channels": [{"fx": {"slots": []}, "midi_fx": {"slots": []}}]
+    },
+    {
+      "name": "VOID BASS", "family": "basses",
+      "tracks": [{
+        "a": {"osc": {"wave": "saw", "oct": -1, "cents": -9}},
+        "b": {"osc": {"wave": "saw", "oct": -1, "cents": 9}},
+        "balance": 0.5, "b_offset_semitones": 0,
+        "amp": {"attack_seconds": 0.002, "decay_seconds": 0.5, "sustain_level": 0.85, "release_seconds": 0.12},
+        "filter": {"type": "low_pass", "cutoff_hz": 260, "resonance": 0.4, "env_octaves": 3.2},
+        "filter_env": {"attack_seconds": 0.002, "decay_seconds": 0.35, "sustain_level": 0.15, "release_seconds": 0.2, "vel": 0.4},
+        "fm": {"ratio": 0.5, "fine_cents": 0, "amount": 0.6, "feedback": 0,
+               "envelope": {"attack_seconds": 0.001, "decay_seconds": 1.0, "sustain_level": 1.0, "release_seconds": 0.2}, "vel": 0},
+        "tape": {"on": false}
+      }],
+      "channels": [{"fx": {"slots": [{"type": "distortion", "on": true, "mix": 1, "params": [14, 0.35, 0, 1, -2]}]},
+                    "midi_fx": {"slots": [{"type": "glide", "on": true, "params": [60, 0, 0]}]}}]
+    },
+    {
+      "name": "CRYPT DRIVE", "family": "basses",
+      "tracks": [{
+        "a": {"osc": {"wave": "saw", "oct": -1, "cents": -5}},
+        "b": {"osc": {"wave": "square", "oct": -2, "cents": 5}},
+        "balance": 0.5, "b_offset_semitones": 0,
+        "amp": {"attack_seconds": 0.002, "decay_seconds": 0.6, "sustain_level": 0.8, "release_seconds": 0.1},
+        "filter": {"type": "low_pass", "cutoff_hz": 520, "resonance": 0.55, "env_octaves": 2.6},
+        "filter_env": {"attack_seconds": 0.002, "decay_seconds": 0.4, "sustain_level": 0.2, "release_seconds": 0.15, "vel": 0.3},
+        "tape": {"on": false}
+      }],
+      "channels": [{"fx": {"slots": [{"type": "distortion", "on": true, "mix": 0.85, "params": [10, 0.4, 1, 1, 0]}]},
+                    "midi_fx": {"slots": [{"type": "glide", "on": true, "params": [90, 0, 0]}]}}]
+    },
+    {
+      "name": "GRAVE PULSE", "family": "basses",
+      "tracks": [{
+        "a": {"osc": {"wave": "saw", "oct": -1, "cents": -7}},
+        "b": {"osc": {"wave": "saw", "oct": -1, "cents": 7}},
+        "balance": 0.5, "b_offset_semitones": 0,
+        "amp": {"attack_seconds": 0.001, "decay_seconds": 0.35, "sustain_level": 0.5, "release_seconds": 0.1},
+        "filter": {"type": "low_pass", "cutoff_hz": 170, "resonance": 0.3, "env_octaves": 3.2},
+        "filter_env": {"attack_seconds": 0.001, "decay_seconds": 0.22, "sustain_level": 0.1, "release_seconds": 0.1, "vel": 0.5},
+        "fm": {"ratio": 0.5, "fine_cents": 0, "amount": 0.6, "feedback": 0,
+               "envelope": {"attack_seconds": 0.001, "decay_seconds": 1.0, "sustain_level": 1.0, "release_seconds": 0.2}, "vel": 0},
+        "tape": {"on": false}
+      }],
+      "channels": [{"fx": {"slots": [{"type": "distortion", "on": true, "mix": 0.7, "params": [10, 0.2, 0, 1, 0]}]},
+                    "midi_fx": {"slots": [{"type": "glide", "on": true, "params": [40, 0, 0]}]}}]
+    },
+    {
+      "name": "BLACK SILK", "family": "basses",
+      "tracks": [{
+        "a": {"osc": {"wave": "saw", "oct": -1, "cents": -12}},
+        "b": {"osc": {"wave": "square", "oct": -2, "cents": 0}},
+        "balance": 0.4, "b_offset_semitones": 0,
+        "amp": {"attack_seconds": 0.004, "decay_seconds": 0.8, "sustain_level": 0.9, "release_seconds": 0.18},
+        "filter": {"type": "low_pass", "cutoff_hz": 260, "resonance": 0.3, "env_octaves": 2.0},
+        "filter_env": {"attack_seconds": 0.004, "decay_seconds": 0.8, "sustain_level": 0.4, "release_seconds": 0.2, "vel": 0.3},
+        "tape": {"on": false}
+      }],
+      "channels": [{"fx": {"slots": [{"type": "distortion", "on": true, "mix": 1, "params": [8, 0.3, 0, 1, 0]}]},
+                    "midi_fx": {"slots": [{"type": "glide", "on": true, "params": [120, 0, 0]}]}}]
+    },
+    {
+      "name": "IRON WIRE", "family": "basses",
+      "tracks": [{
+        "a": {"osc": {"wave": "sine", "oct": -1, "cents": 0}},
+        "amp": {"attack_seconds": 0.001, "decay_seconds": 0.6, "sustain_level": 0.8, "release_seconds": 0.1},
+        "filter": {"type": "low_pass", "cutoff_hz": 1600, "resonance": 0.2, "env_octaves": 0},
+        "filter_env": {"attack_seconds": 0.001, "decay_seconds": 0.5, "sustain_level": 0, "release_seconds": 0.3, "vel": 0},
+        "fm": {"ratio": 1, "fine_cents": 0, "amount": 3.5, "feedback": 0.3,
+               "envelope": {"attack_seconds": 0.001, "decay_seconds": 0.25, "sustain_level": 0.25, "release_seconds": 0.1}, "vel": 0.5},
+        "tape": {"on": false}
+      }],
+      "channels": [{"fx": {"slots": [{"type": "distortion", "on": true, "mix": 1, "params": [6, 0.6, 0, 1, 0]}]}, "midi_fx": {"slots": []}}]
+    },
+    {
+      "name": "CHROME FANG", "family": "basses",
+      "tracks": [{
+        "a": {"osc": {"wave": "square", "oct": -1, "cents": 0}},
+        "amp": {"attack_seconds": 0.001, "decay_seconds": 0.5, "sustain_level": 0.8, "release_seconds": 0.1},
+        "filter": {"type": "low_pass", "cutoff_hz": 900, "resonance": 0.5, "env_octaves": 2.0},
+        "filter_env": {"attack_seconds": 0.001, "decay_seconds": 0.25, "sustain_level": 0.2, "release_seconds": 0.1, "vel": 0.4},
+        "fm": {"ratio": 1.5, "fine_cents": 0, "amount": 1.6, "feedback": 0,
+               "envelope": {"attack_seconds": 0.001, "decay_seconds": 0.3, "sustain_level": 0.2, "release_seconds": 0.1}, "vel": 0.4},
+        "tape": {"on": false}
+      }],
+      "channels": [{"fx": {"slots": []}, "midi_fx": {"slots": [{"type": "glide", "on": true, "params": [50, 0, 0]}]}}]
+    },
+    {
+      "name": "DEEP CURRENT", "family": "basses",
+      "tracks": [{
+        "a": {"osc": {"wave": "sine", "oct": -2, "cents": 0}},
+        "b": {"osc": {"wave": "triangle", "oct": -1, "cents": 0}},
+        "balance": 0.22, "b_offset_semitones": 0,
+        "amp": {"attack_seconds": 0.004, "decay_seconds": 0.3, "sustain_level": 0.9, "release_seconds": 0.15},
+        "filter": {"type": "low_pass", "cutoff_hz": 500, "resonance": 0, "env_octaves": 0},
+        "filter_env": {"attack_seconds": 0.001, "decay_seconds": 0.5, "sustain_level": 0, "release_seconds": 0.3, "vel": 0},
+        "tape": {"on": false}
+      }],
+      "channels": [{"fx": {"slots": [{"type": "distortion", "on": true, "mix": 0.5, "params": [4, 0.4, 0, 1, 0]}]},
+                    "midi_fx": {"slots": [{"type": "glide", "on": true, "params": [70, 0, 0]}]}}]
+    },
+    {
+      "name": "NEON WAIL", "family": "leads",
+      "tracks": [{
+        "a": {"osc": {"wave": "saw", "oct": 0, "cents": 0}},
+        "b": {"osc": {"wave": "saw", "oct": 0, "cents": 7, "free": true}},
+        "balance": 0.5, "b_offset_semitones": 0,
+        "amp": {"attack_seconds": 0.005, "decay_seconds": 0.3, "sustain_level": 0.85, "release_seconds": 0.2},
+        "filter": {"type": "low_pass", "cutoff_hz": 1300, "resonance": 0.08, "env_octaves": 0.8},
+        "filter_env": {"attack_seconds": 0.005, "decay_seconds": 0.4, "sustain_level": 0.6, "release_seconds": 0.2, "vel": 0.3},
+        "tape": {"on": false}
+      }],
+      "channels": [{"fx": {"slots": []}, "midi_fx": {"slots": [{"type": "glide", "on": true, "params": [70, 0, 0]}]}}]
+    },
+    {
+      "name": "ACID SPINE", "family": "leads",
+      "tracks": [{
+        "a": {"osc": {"wave": "saw", "oct": 0, "cents": 0}},
+        "amp": {"attack_seconds": 0.001, "decay_seconds": 0.3, "sustain_level": 0.9, "release_seconds": 0.08},
+        "filter": {"type": "low_pass", "cutoff_hz": 650, "resonance": 0.62, "env_octaves": 3.2},
+        "filter_env": {"attack_seconds": 0.001, "decay_seconds": 0.2, "sustain_level": 0.1, "release_seconds": 0.1, "vel": 0.6},
+        "tape": {"on": false}
+      }],
+      "channels": [{"fx": {"slots": [{"type": "distortion", "on": true, "mix": 1, "params": [9, 0.6, 0, 1, -7]}]},
+                    "midi_fx": {"slots": [{"type": "glide", "on": true, "params": [50, 0, 0]}]}}]
+    },
+    {
+      "name": "GHOST WHISTLE", "family": "leads",
+      "tracks": [{
+        "a": {"osc": {"wave": "sine", "oct": 1, "cents": 0}},
+        "b": {"osc": {"wave": "sine", "oct": 2, "cents": 5}},
+        "balance": 0.2, "b_offset_semitones": 0,
+        "amp": {"attack_seconds": 0.025, "decay_seconds": 0.3, "sustain_level": 0.9, "release_seconds": 0.3},
+        "filter": {"type": "off", "cutoff_hz": 20000, "resonance": 0, "env_octaves": 0},
+        "fm": {"ratio": 2, "fine_cents": 0, "amount": 0.35, "feedback": 0,
+               "envelope": {"attack_seconds": 0.05, "decay_seconds": 1.0, "sustain_level": 1.0, "release_seconds": 0.3}, "vel": 0},
+        "tape": {"on": false}
+      }],
+      "channels": [{"fx": {"slots": []}, "midi_fx": {"slots": [{"type": "glide", "on": true, "params": [110, 0, 0]}]}}],
+      "modulators": {
+        "slots": [{"type": "lfo", "on": true, "shape": 0, "rate_mode": 1, "division": 5, "feel": 0, "free_hz": 5.2, "phase_deg": 0, "retrigger": 1, "note_track": 1}],
+        "assignments": [{"modulator": 1, "target": "sound/1/a_cents", "sel": false, "from": -0.03, "to": 0.03},
+                        {"modulator": 1, "target": "sound/1/b_cents", "sel": false, "from": -0.03, "to": 0.03}]
+      }
+    },
+    {
+      "name": "SOLDER LEAD", "family": "leads",
+      "tracks": [{
+        "a": {"osc": {"wave": "square", "oct": 0, "cents": 0}},
+        "b": {"osc": {"wave": "square", "oct": 1, "cents": 0}},
+        "balance": 0.35, "b_offset_semitones": 0,
+        "amp": {"attack_seconds": 0.002, "decay_seconds": 0.3, "sustain_level": 0.85, "release_seconds": 0.15},
+        "filter": {"type": "low_pass", "cutoff_hz": 3200, "resonance": 0.25, "env_octaves": 0},
+        "filter_env": {"attack_seconds": 0.001, "decay_seconds": 0.5, "sustain_level": 0, "release_seconds": 0.3, "vel": 0},
+        "tape": {"on": false}
+      }],
+      "channels": [{"fx": {"slots": [{"type": "bitcrusher", "on": true, "mix": 0.45, "params": [6, 3, 0]}]},
+                    "midi_fx": {"slots": [{"type": "glide", "on": true, "params": [40, 0, 0]}]}}]
+    },
+    {
+      "name": "HALO SYNC", "family": "leads",
+      "tracks": [{
+        "a": {"osc": {"wave": "saw", "oct": 0, "cents": 0}},
+        "amp": {"attack_seconds": 0.002, "decay_seconds": 0.3, "sustain_level": 0.85, "release_seconds": 0.2},
+        "filter": {"type": "low_pass", "cutoff_hz": 3800, "resonance": 0.2, "env_octaves": 0},
+        "filter_env": {"attack_seconds": 0.001, "decay_seconds": 0.5, "sustain_level": 0, "release_seconds": 0.3, "vel": 0},
+        "fm": {"ratio": 2, "fine_cents": 0, "amount": 1.5, "feedback": 0.4,
+               "envelope": {"attack_seconds": 0.001, "decay_seconds": 0.6, "sustain_level": 0.5, "release_seconds": 0.2}, "vel": 0.3},
+        "tape": {"on": false}
+      }],
+      "channels": [{"fx": {"slots": []}, "midi_fx": {"slots": [{"type": "glide", "on": true, "params": [60, 0, 0]}]}}]
+    },
+    {
+      "name": "RAZOR CHANT", "family": "leads",
+      "tracks": [{
+        "a": {"osc": {"wave": "saw", "oct": 0, "cents": 0}},
+        "b": {"osc": {"wave": "saw", "oct": -1, "cents": 4}},
+        "balance": 0.4, "b_offset_semitones": 0,
+        "amp": {"attack_seconds": 0.003, "decay_seconds": 0.3, "sustain_level": 0.85, "release_seconds": 0.18},
+        "filter": {"type": "low_pass", "cutoff_hz": 1900, "resonance": 0.4, "env_octaves": 1.5},
+        "filter_env": {"attack_seconds": 0.003, "decay_seconds": 0.5, "sustain_level": 0.5, "release_seconds": 0.2, "vel": 0.3},
+        "tape": {"on": false}
+      }],
+      "channels": [{"fx": {"slots": [{"type": "distortion", "on": true, "mix": 0.6, "params": [12, 0.55, 1, 1, 0]}]},
+                    "midi_fx": {"slots": [{"type": "glide", "on": true, "params": [80, 0, 0]}]}}]
+    },
+    {
+      "name": "STATIC RAIN", "family": "textures",
+      "tracks": [{
+        "a": {"osc": {"wave": "noise", "oct": 0, "cents": 0}},
+        "amp": {"attack_seconds": 0.3, "decay_seconds": 1.0, "sustain_level": 1.0, "release_seconds": 1.2},
+        "filter": {"type": "band_pass", "cutoff_hz": 4000, "resonance": 0, "env_octaves": 0},
+        "filter_env": {"attack_seconds": 0.001, "decay_seconds": 0.5, "sustain_level": 0, "release_seconds": 0.3, "vel": 0},
+        "tape": {"on": false}
+      }],
+      "channels": [{"fx": {"slots": []}, "midi_fx": {"slots": []}}],
+      "modulators": {
+        "slots": [{"type": "lfo", "on": true, "shape": 4, "rate_mode": 1, "division": 5, "feel": 0, "free_hz": 7, "phase_deg": 0, "retrigger": 0, "note_track": 1}],
+        "assignments": [{"modulator": 1, "target": "sound/1/cutoff", "sel": false, "from": -0.12, "to": 0.12}]
+      }
+    },
+    {
+      "name": "WIND TUNNEL", "family": "textures",
+      "tracks": [{
+        "a": {"osc": {"wave": "noise", "oct": 0, "cents": 0}},
+        "amp": {"attack_seconds": 1.2, "decay_seconds": 1.0, "sustain_level": 1.0, "release_seconds": 2.0},
+        "filter": {"type": "low_pass", "cutoff_hz": 1500, "resonance": 0.3, "env_octaves": 0},
+        "filter_env": {"attack_seconds": 0.001, "decay_seconds": 0.5, "sustain_level": 0, "release_seconds": 0.3, "vel": 0},
+        "tape": {"on": false}
+      }],
+      "channels": [{"fx": {"slots": []}, "midi_fx": {"slots": []}}],
+      "modulators": {
+        "slots": [{"type": "lfo", "on": true, "shape": 0, "rate_mode": 1, "division": 5, "feel": 0, "free_hz": 0.09, "phase_deg": 0, "retrigger": 0, "note_track": 1}],
+        "assignments": [{"modulator": 1, "target": "sound/1/cutoff", "sel": false, "from": -0.1, "to": 0.1}]
+      }
+    },
+    {
+      "name": "DRONE ORGAN", "family": "textures",
+      "tracks": [{
+        "a": {"osc": {"wave": "saw", "oct": -1, "cents": 0}},
+        "b": {"osc": {"wave": "square", "oct": 0, "cents": 3}},
+        "balance": 0.2, "b_offset_semitones": 0,
+        "amp": {"attack_seconds": 1.5, "decay_seconds": 1.0, "sustain_level": 1.0, "release_seconds": 3.0},
+        "filter": {"type": "low_pass", "cutoff_hz": 400, "resonance": 0.05, "env_octaves": 0},
+        "filter_env": {"attack_seconds": 0.001, "decay_seconds": 0.5, "sustain_level": 0, "release_seconds": 0.3, "vel": 0},
+        "fm": {"ratio": 0.5, "fine_cents": 0, "amount": 0.3, "feedback": 0,
+               "envelope": {"attack_seconds": 0.5, "decay_seconds": 1.0, "sustain_level": 1.0, "release_seconds": 3.0}, "vel": 0},
+        "tape": {"on": false}
+      }],
+      "channels": [{"fx": {"slots": []}, "midi_fx": {"slots": []}}],
+      "modulators": {
+        "slots": [{"type": "lfo", "on": true, "shape": 1, "rate_mode": 1, "division": 5, "feel": 0, "free_hz": 0.05, "phase_deg": 0, "retrigger": 0, "note_track": 1}],
+        "assignments": [{"modulator": 1, "target": "sound/1/fm_amount", "sel": false, "from": 0, "to": 0.1}]
+      }
+    },
+    {
+      "name": "BROKEN RADIO", "family": "textures",
+      "tracks": [{
+        "a": {"osc": {"wave": "square", "oct": 0, "cents": 0}},
+        "b": {"osc": {"wave": "noise", "oct": 0, "cents": 0}},
+        "balance": 0.25, "b_offset_semitones": 0,
+        "amp": {"attack_seconds": 0.02, "decay_seconds": 1.0, "sustain_level": 1.0, "release_seconds": 0.4},
+        "filter": {"type": "high_pass", "cutoff_hz": 700, "resonance": 0.2, "env_octaves": 0},
+        "filter_env": {"attack_seconds": 0.001, "decay_seconds": 0.5, "sustain_level": 0, "release_seconds": 0.3, "vel": 0},
+        "tape": {"on": false}
+      }],
+      "channels": [{"fx": {"slots": [{"type": "bitcrusher", "on": true, "mix": 0.7, "params": [6, 4, 0]},
+                                      {"type": "tremolo", "on": true, "mix": 1, "params": [0, 3, 0, 4, 0.3, 2, 0, 1]}]},
+                    "midi_fx": {"slots": []}}]
+    },
+    {
+      "name": "SONAR PING", "family": "textures",
+      "tracks": [{
+        "a": {"osc": {"wave": "sine", "oct": 1, "cents": 0}},
+        "amp": {"attack_seconds": 0.001, "decay_seconds": 2.5, "sustain_level": 0, "release_seconds": 2.0},
+        "filter": {"type": "off", "cutoff_hz": 20000, "resonance": 0, "env_octaves": 0},
+        "fm": {"ratio": 1.5, "fine_cents": 0, "amount": 0.8, "feedback": 0,
+               "envelope": {"attack_seconds": 0.001, "decay_seconds": 0.4, "sustain_level": 0, "release_seconds": 0.3}, "vel": 0},
+        "tape": {"on": false}
+      }],
+      "channels": [{"fx": {"slots": [{"type": "tremolo", "on": true, "mix": 1, "params": [1, 2, 0, 6, 0.3, 0, 0, 1]}]}, "midi_fx": {"slots": []}}]
+    }
+  ]
+}

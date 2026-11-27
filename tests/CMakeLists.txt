@@ -242,6 +242,8 @@ if(TARGET ui_model AND TARGET ui_controls)
         fast/desktop_window_ui_test.cpp
         fast/export_panel_test.cpp
         fast/export_panel_ui_test.cpp
+        fast/factory_sounds_test.cpp
+        fast/factory_sounds_render_test.cpp
         fast/fm_shape_test.cpp
         fast/fm_shape_ui_test.cpp
         fast/frame_layout_test.cpp
@@ -284,6 +286,7 @@ if(TARGET ui_model AND TARGET ui_controls)
         fast/song_chain_ui_test.cpp
         fast/sound_in_test.cpp
         fast/sound_in_ui_test.cpp
+        fast/sound_picker_ui_test.cpp
         fast/switcher_test.cpp
         fast/switcher_tiles_ui_test.cpp
         fast/tempo_from_loop_test.cpp

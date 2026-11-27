@@ -1854,6 +1854,50 @@ SetReadResult SetFile::from_json(std::string_view json)
     return r;
 }
 
+LibraryReadResult SetFile::library_from_json(std::string_view json)
+{
+    LibraryReadResult r;
+    try {
+        juce::var root;
+        const auto text = juce::String::fromUTF8(json.data(), static_cast<int>(json.size()));
+        if (juce::JSON::parse(text, root).failed() || !root.isObject() || !is_number(root["format"])) {
+            r.reason = set_reason::broken_json;
+            return r;
+        }
+        const double f = static_cast<double>(root["format"]);
+        if (f > static_cast<double>(engine::set_format)) {
+            r.reason = set_reason::newer_version;
+            return r;
+        }
+        if (!(f >= 1.0)) {
+            r.reason = set_reason::broken_json;
+            return r;
+        }
+        const auto* list = root["sounds"].getArray();
+        if (list == nullptr) {
+            r.reason = set_reason::broken_json;
+            return r;
+        }
+        for (const juce::var& v : *list) {
+            if (!v.isObject() || !v["name"].isString() || v["name"].toString().trim().isEmpty()) {
+                continue;
+            }
+            LibrarySound s;
+            s.name = v["name"].toString().toStdString();
+            s.family = v["family"].isString() ? v["family"].toString().toStdString() : std::string();
+            tracks_from_json(v["tracks"], s.state.tracks, nullptr);
+            channels_from_json(v["channels"], s.state.channels);
+            modulators_from_json(v["modulators"], s.state.modulators);
+            engine::clamp_set_state(s.state);
+            r.sounds.push_back(std::move(s));
+        }
+    } catch (...) {
+        r.sounds.clear();
+        r.reason = set_reason::broken_json;
+    }
+    return r;
+}
+
 SetWriteResult SetFile::write(const fs::path& path, const engine::SetState& state)
 {
     fs::path tmp = path;
