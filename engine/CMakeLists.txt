@@ -38,6 +38,7 @@ add_library(engine STATIC
     src/oscillator.cpp
     src/pitch_shifter.cpp
     src/pitch_cache.cpp
+    src/time_stretch.cpp
     src/sound_shape.cpp
     src/sound_shaper.cpp
     src/trim_snap.cpp

@@ -144,6 +144,7 @@ pun_add_test_suite(tests_fast fast
     fast/add_last_test.cpp
     fast/record_test.cpp
     fast/pitch_shift_test.cpp
+    fast/time_stretch_test.cpp
     fast/resampler_test.cpp
     fast/sampler_test.cpp
     fast/set_state_test.cpp
@@ -171,6 +172,7 @@ pun_add_test_suite(tests_slow slow
     slow/snapshot_exchange_stress_test.cpp
     slow/sound_shape_benchmark_test.cpp
     slow/spsc_queue_stress_test.cpp
+    slow/time_stretch_quality_test.cpp
     support/benchmark.cpp)
 
 # The render benchmark (issue #7) writes render_benchmark.csv and
