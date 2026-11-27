@@ -2413,6 +2413,21 @@ void Engine::note_on(std::uint32_t track, std::uint8_t note, float velocity, std
     }
 }
 
+void Engine::legato_on(std::uint32_t track, std::uint8_t from, std::uint8_t note, float velocity,
+                       std::uint32_t glide_frames, std::int64_t now) noexcept
+{
+    Instrument& in = *instruments_[track];
+    if (in.snapshot == nullptr) {
+        return;
+    }
+    const SamplerZone& zone = in.snapshot->zone;
+    if (!pool_.legato(track, zone, in.snapshot, from, note, glide_frames, now)) {
+        note_on(track, note, velocity, now); // nothing to glide from: a fresh note
+        return;
+    }
+    in.caches[0]->note_played(note); // the key slides live: its copy next, for a fresh note on it
+}
+
 void Engine::TrackNoteSink::midi_fx_out(const MidiNote& note, std::int64_t now) noexcept
 {
     engine->instrument_note(track, note, now);
@@ -2436,7 +2451,10 @@ void Engine::instrument_note(std::uint32_t track, const MidiNote& note, std::int
     if (mod_.hears_notes()) { // issue #109: the track's notes after its MIDI FX, at their frame
         mod_.note(ModNote{track, note.pitch, note.velocity, note.on}, block_frame(now));
     }
-    if (note.on) {
+    if (note.legato()) { // GLIDE (ADR 0205)
+        legato_on(track, static_cast<std::uint8_t>(note.glide_from & 127), note.pitch, note.velocity,
+                  note.glide_frames, now);
+    } else if (note.on) {
         note_on(track, note.pitch, note.velocity, now);
     } else {
         pool_.note_off(track, note.pitch, now);
@@ -2502,6 +2520,16 @@ void Engine::midi_fx_panic(std::int64_t now) noexcept
 {
     for (std::size_t t = 0; t < midi_fx_.size(); ++t) {
         midi_fx_[t]->panic(&midi_sinks_[t], now); // latches off (ADR 0094); step strips go dark
+    }
+}
+
+void Engine::midi_fx_release_holds(std::int64_t now) noexcept
+{
+    const MidiFxTime time = midi_fx_time(now);
+    for (std::size_t t = 0; t < midi_fx_.size(); ++t) {
+        if (midi_fx_[t]->running() > 0) {
+            midi_fx_[t]->release_holds(time, midi_sinks_[t]);
+        }
     }
 }
 
@@ -2613,6 +2641,7 @@ void Engine::apply(const Command& command, std::int64_t now) noexcept
         }
         if (changed && command.payload.transport.action == TransportAction::stop) {
             stop_chain(now); // STOP stops the SONG CHAIN (issue #145)
+            midi_fx_release_holds(now); // and lets go of GLIDE's HOLD (ADR 0205)
         }
         if (changed && !clock_->state().playing) {
             park_scene(now); // issue #59: the playing scene waits for the transport again
@@ -2921,6 +2950,7 @@ void Engine::resolve_scene_launch(std::int64_t now) noexcept
             for (std::size_t t = 0; t < players_.size(); ++t) {
                 launch(t, no_clip, q, false, now, true);
             }
+            midi_fx_release_holds(now); // STOP ALL lets go of GLIDE's HOLD here (ADR 0205)
             count_players();
             publish_scene_state();
             return;
@@ -3400,6 +3430,9 @@ std::uint32_t Engine::play_clips(std::uint32_t pos, std::uint32_t end) noexcept
             }
             scene_playing_ = fired;
             scene_run_ = SceneRun{0, !at_bar, source}; // issue #60: it counts from here
+            if (fired == no_scene) {
+                midi_fx_release_holds(now); // STOP ALL lands: GLIDE's HOLD lets go (ADR 0205)
+            }
             if (fired != no_scene) {
                 mod_.scene_launch(block_frame(now)); // issue #109: LFOs set to SCENE restart here
                 post_scene(fired, SceneLaunchKind::started, LaunchQuantize::project, now, source);

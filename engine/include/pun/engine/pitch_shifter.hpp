@@ -105,6 +105,19 @@ public:
     // frames of output (one array per channel).
     void process(const float* const* input, float* const* output, std::uint32_t frames) noexcept;
 
+    // GLIDE (ADR 0205). Audio thread: a new shift for the spectra computed
+    // from here on.
+    void set_shift(double semitones) noexcept;
+    // Frames of input start_aligned() takes: input_latency() plus the
+    // library's output latency.
+    [[nodiscard]] std::uint32_t aligned_frames() const noexcept { return input_latency_ + library_output_latency_; }
+    // Audio thread: clears the shifter, sets the shift and takes
+    // aligned_frames() of input with the output pre-rolled (as pre_roll
+    // does), so the next process() output is aligned with input[0]: a
+    // voice already sounding goes on through the shifter with no gap. The
+    // pre-roll's spectra are computed here.
+    void start_aligned(double semitones, const float* const* input) noexcept;
+
 private:
     struct Impl;
     std::unique_ptr<Impl> impl_;

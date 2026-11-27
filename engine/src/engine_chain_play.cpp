@@ -418,6 +418,7 @@ void Engine::chain_end(std::int64_t now) noexcept
         post_transport(now);
     }
     if (!clock_->state().playing) {
+        midi_fx_release_holds(now); // GLIDE's HOLD lets go (ADR 0205)
         park_scene(now);
         for (std::size_t t = 0; t < players_.size(); ++t) {
             park_player(t, players_[t], now);

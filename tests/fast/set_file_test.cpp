@@ -857,6 +857,27 @@ TEST_CASE("every mixer and FX field round-trips through a .punset file", "[sets]
     CHECK_FALSE(static_cast<bool>(json["channels"][1]["solo"]));
 }
 
+TEST_CASE("a GLIDE MIDI effect round-trips through set.json as type glide", "[sets][file][glide]")
+{
+    using pun::engine::GlideMidiEffect;
+    using pun::engine::MidiFxType;
+    SetState s = rich_mixer();
+    auto& slot = s.channels[2].midi_fx.slots[1];
+    slot.type = MidiFxType::glide;
+    slot.on = true;
+    slot.params = pun::engine::default_midi_fx_params(MidiFxType::glide).values;
+    slot.params[GlideMidiEffect::time] = 432.5f;
+    slot.params[GlideMidiEffect::sync] = 4.0f;
+    slot.params[GlideMidiEffect::hold] = 1.0f;
+    const std::string text = SetFile::to_json(s);
+    const juce::var json = juce::JSON::parse(juce::String(text));
+    CHECK(json["channels"][2]["midi_fx"]["slots"][1]["type"].toString() == "glide");
+    const auto read = SetFile::from_json(text);
+    REQUIRE(read.state.has_value());
+    CHECK(read.state->channels[2].midi_fx == s.channels[2].midi_fx);
+    CHECK(*read.state == s);
+}
+
 TEST_CASE("a set file without solo reads as no solo", "[sets][file]")
 {
     // Sets saved before issue #176 have no "solo" key: off.

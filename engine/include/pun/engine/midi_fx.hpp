@@ -68,15 +68,15 @@ inline constexpr std::int64_t midi_fx_never = std::numeric_limits<std::int64_t>:
 
 // The effect types. The arpeggiator, chorder and offset come with their own
 // issues; pass_through is the test effect.
-enum class MidiFxType : std::uint8_t { none, pass_through, arp, chord, offset };
+enum class MidiFxType : std::uint8_t { none, pass_through, arp, chord, offset, glide };
 
 [[nodiscard]] constexpr bool valid_midi_fx_type(MidiFxType t) noexcept
 {
     return t == MidiFxType::pass_through || t == MidiFxType::arp || t == MidiFxType::chord ||
-           t == MidiFxType::offset;
+           t == MidiFxType::offset || t == MidiFxType::glide;
 }
 
-// "ARP", "CHORD", "OFFSET", "TEST", or "" for none.
+// "ARP", "CHORD", "OFFSET", "GLIDE", "TEST", or "" for none.
 [[nodiscard]] const char* midi_fx_type_name(MidiFxType t) noexcept;
 
 // A step an effect played (issue #55: the arpeggiator's step strip), for
@@ -89,10 +89,21 @@ struct MidiFxStep {
     bool playing = false;
 };
 
+// The legato mark (ADR 0205): a note on from GLIDE with glide_from >= 0 is
+// played legato from the note `glide_from` (a note the chain sent and has
+// not ended yet): the instrument keeps that note's voice and slides its
+// pitch, from wherever it is now, to `pitch` over `glide_frames` frames
+// (0: at once). GLIDE sends the note off of `glide_from` right after.
+// OFFSET passes the mark on, transposed; the other effects make notes of
+// their own, without it.
 struct MidiNote {
     std::uint8_t pitch = 0;
     float velocity = 0.0f; // 0..1 (a note off's is 0)
     bool on = false;
+    std::int16_t glide_from = -1; // -1: no mark
+    std::uint32_t glide_frames = 0;
+
+    [[nodiscard]] bool legato() const noexcept { return on && glide_from >= 0; }
 };
 
 // A parameter set; what each value means belongs to the type.
@@ -207,6 +218,10 @@ public:
     // reset(). resume() on an effect that was not paused is reset().
     virtual void pause() noexcept { reset(); }
     virtual void resume() noexcept { reset(); }
+    // Transport STOP and STOP ALL (ADR 0205): a latch that holds notes no
+    // key holds any more lets them go (their note offs into `out`). By
+    // default nothing (the arp's LATCH plays on, ADR 0094).
+    virtual void release_hold(const MidiFxTime& /*time*/, MidiNoteOut& /*out*/) noexcept {}
     // Stepping now (the chain tells the UI when a reset stops it).
     [[nodiscard]] virtual bool stepping() const noexcept { return false; }
 };
@@ -485,6 +500,68 @@ private:
     std::array<std::uint8_t, 128> over_{};                    // ... and those beyond `depth` (dropped)
 };
 
+// GLIDE (issue #179, ADR 0205): the track monophonic, with last-note
+// priority, its notes slid from one to the next:
+//   time  0 .. 2000 ms (default 80): how long a slide takes, whatever the
+//         interval;
+//   sync  0 OFF (TIME in ms); 1..7: a 1/64, 1/32, 1/16, 1/8, 1/4, 1/2 note
+//         or 1 bar at the song tempo (a quarter note is a grid beat);
+//   hold  0 OFF; 1 ON: a latch.
+// A key down takes over: with a note sounding (held by a key, or by HOLD)
+// it goes out marked legato from that note (MidiNote::glide_from), followed
+// by the old note's note off; after silence it goes out plain. Releasing
+// the newest key returns, legato, to the newest key still held; releasing
+// the last one ends the note, unless HOLD keeps it sounding until the next
+// note (which glides from it), HOLD OFF, transport STOP, STOP ALL
+// (release_hold()) or PANIC. A key down on the pitch sounding keeps it.
+class GlideMidiEffect final : public MidiEffect {
+public:
+    enum Param : std::size_t { time = 0, sync = 1, hold = 2 };
+    static constexpr float max_time_ms = 2000.0f;
+    static constexpr float default_time_ms = 80.0f;
+    static constexpr int sync_count = 8; // OFF, 1/64 .. 1 bar
+
+    [[nodiscard]] static MidiFxParams defaults() noexcept;
+    // "OFF", "1/64", "1/32", "1/16", "1/8", "1/4", "1/2", "1 BAR".
+    [[nodiscard]] static const char* sync_name(int sync_index) noexcept;
+    // The slide's length in grid beats for sync 1..7 (`beats_per_bar` for 1
+    // bar); 0 for OFF.
+    [[nodiscard]] static double sync_beats(int sync_index, std::uint32_t beats_per_bar) noexcept;
+    // The slide's length in frames now.
+    [[nodiscard]] std::uint32_t glide_frames(const MidiFxTime& time) const noexcept;
+
+    GlideMidiEffect() noexcept { reset(); }
+    void reset() noexcept override;
+    void set_params(const MidiFxParams& params) noexcept override;
+    void note(const MidiNote& in, const MidiFxTime& time, MidiNoteOut& out) noexcept override;
+    void advance(const MidiFxTime& time, MidiNoteOut& out) noexcept override;
+    [[nodiscard]] std::int64_t next_due() const noexcept override { return release_due_ ? 0 : midi_fx_never; }
+    void release_hold(const MidiFxTime& time, MidiNoteOut& out) noexcept override;
+
+    // Tests and UI.
+    [[nodiscard]] int sounding() const noexcept { return sounding_; }
+    [[nodiscard]] bool latched() const noexcept { return sounding_ >= 0 && latched_; }
+    [[nodiscard]] std::size_t keys_held() const noexcept { return stack_count_; }
+
+private:
+    void sound(std::uint8_t pitch, float velocity, const MidiFxTime& time, MidiNoteOut& out) noexcept;
+    void end(MidiNoteOut& out) noexcept;
+    void remove_key(std::uint8_t pitch) noexcept;
+
+    float time_ms_ = default_time_ms;
+    int sync_ = 0;
+    bool hold_ = false;
+
+    // The keys down, oldest first (each once), and their note ons not yet off.
+    std::array<std::uint8_t, 128> stack_{};
+    std::size_t stack_count_ = 0;
+    std::array<std::uint8_t, 128> down_{};
+    std::array<float, 128> velocity_{};
+    int sounding_ = -1;    // the pitch out now (-1: none)
+    bool latched_ = false; // ... kept by HOLD, no key holding it
+    bool release_due_ = false; // HOLD went OFF with a note latched: it ends at the next advance()
+};
+
 // The test effect: each note out as it came in, transposed by `transpose`
 // semitones (rounded; a note pushed outside 0..127 is dropped), and `delay`
 // grid beats later (0: at once; else scheduled, `delay` x the beat's length
@@ -634,6 +711,9 @@ public:
     // (OFF, or paused under BYPASS: a latched arp) get panic() too. With a
     // sink, an effect that was stepping says it stopped (midi_fx_step).
     void panic(MidiNoteSink* sink = nullptr, std::int64_t now = 0) noexcept;
+    // Transport STOP and STOP ALL (ADR 0205): every running effect's
+    // release_hold(), its note offs through the rest of the chain.
+    void release_holds(const MidiFxTime& time, MidiNoteSink& sink) noexcept;
     // Modulation (issue #115, ADR 0143): `sums` (midi_fx_mod_size of them,
     // sums[slot * midi_fx_param_count + p], in 0..1) are added to each slot's
     // base parameters in its type's 0..1 (midi_fx_mod_spec), clamped and

@@ -1745,6 +1745,10 @@ private:
     void drain_commands() noexcept;
     void apply(const Command& command, std::int64_t now) noexcept;
     void note_on(std::uint32_t track, std::uint8_t note, float velocity, std::int64_t now) noexcept;
+    // GLIDE (ADR 0205): `note` legato from `from` (its voice kept, its pitch
+    // slid over `glide_frames`); a plain note_on when no voice can be taken.
+    void legato_on(std::uint32_t track, std::uint8_t from, std::uint8_t note, float velocity,
+                   std::uint32_t glide_frames, std::int64_t now) noexcept;
     const ProjectSnapshot* acquire_snapshot(Instrument& in) noexcept;
     const PitchSet* acquire_pitch_set(Instrument& in, std::size_t cache) noexcept;
     void retire_unused_snapshots(Instrument& in) noexcept;
@@ -2037,6 +2041,9 @@ private:
     // MIDI FX (issue #54): each track's chain drops its held notes and
     // pending events, and its effects their latch.
     void midi_fx_panic(std::int64_t now) noexcept;
+    // Transport STOP and STOP ALL (ADR 0205): each chain lets go of what a
+    // latch (GLIDE's HOLD) holds with no key down.
+    void midi_fx_release_holds(std::int64_t now) noexcept;
     void post_meters() noexcept;
     // Audio thread: listen buffers, track levels.
     void listen(const ListenSet* set, const float* const* inputs, std::uint32_t in_channels,

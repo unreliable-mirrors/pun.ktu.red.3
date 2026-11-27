@@ -100,7 +100,8 @@ void VoicePool::prepare(double sample_rate)
             ShifterState& s = shifter_states_[i];
             s.mono.configure(1, sample_rate, shifter_settings_);
             s.stereo.configure(2, sample_rate, shifter_settings_);
-            start_frames = std::max({start_frames, s.mono.start_frames(), s.stereo.start_frames()});
+            start_frames = std::max({start_frames, s.mono.start_frames(), s.stereo.start_frames(),
+                                     s.mono.aligned_frames(), s.stereo.aligned_frames()}); // GLIDE: to_live
         }
         for (std::vector<float>& f : feed_) {
             f.assign(start_frames, 0.0f);
@@ -145,6 +146,9 @@ void VoicePool::reset() noexcept
     active_ = 0;
     finished_count_ = 0;
     next_serial_ = 0;
+    live_pending_ = 0; // GLIDE
+    live_window_at_ = -1;
+    live_moves_left_ = 0;
     for (std::size_t z = 0; z < zone_count_; ++z) {
         reset_zone(zones_[z]);
     }
@@ -160,6 +164,11 @@ void VoicePool::free_slot(Voice& v) noexcept
     v.path = nullptr;
     v.fade_in_left = 0;
     v.source = KeySource::none;
+    v.glide_len = 0;
+    if (v.live_pending) { // GLIDE: it won't move now
+        v.live_pending = false;
+        --live_pending_;
+    }
     if (v.shifter != nullptr) {
         free_shifters_[free_count_++] = v.shifter;
         v.shifter = nullptr;
@@ -312,6 +321,7 @@ KeySource VoicePool::note_on(std::size_t zi, const SamplerZone& zone, bool may_p
                 free_slot(fading); // a fade slot that was cut gives back its shifter
                 fading = victim;   // takes the victim's shifter and its pending output with it
                 victim.shifter = nullptr;
+                fading.live_pending = false; // GLIDE: it fades out as it is (the victim's free_slot counts it)
                 fading.tape_fade = 0; // it fades out anyway
                 fading.path = nullptr;
                 fading.fresh = false; // it fades out as it is (issue #114)
@@ -660,6 +670,177 @@ void VoicePool::note_off(std::size_t zi, std::uint8_t note, std::int64_t now) no
             --active_;
         }
     }
+}
+
+bool VoicePool::legato(std::size_t zi, const SamplerZone& zone, const void* owner, std::uint8_t from,
+                       std::uint8_t note, std::uint32_t glide_frames, std::int64_t now) noexcept
+{
+    if (note > 127 || from > 127 || zi >= zone_count_) {
+        return false;
+    }
+    // The newest held voice of `from` in the zone.
+    std::size_t slot = voices_;
+    for (std::size_t i = 0; i < voices_; ++i) {
+        if (slot_idle(i)) {
+            continue;
+        }
+        for (const Voice* layers : {slots_array_.get(), b_array_.get()}) {
+            const Voice& v = layers[i];
+            if (v.note == from && v.zone == zi && v.envelope.held() &&
+                (slot == voices_ || v.serial > slots_array_[slot].serial)) {
+                slot = i;
+            }
+        }
+    }
+    if (slot == voices_) {
+        return false;
+    }
+    // Each sounding layer's pitch for `note` (B: + its offset, as note_on).
+    const Zone& zm = zones_[zi];
+    const int offset = zm.mod_b_offset ? zm.mod[zm.mod_count - 1].b_offset
+                                       : std::clamp(zone.b_offset_semitones, -SamplerZone::max_b_offset,
+                                                    SamplerZone::max_b_offset);
+    const SoundView views[2] = {view_of(zone, SoundSlot::a), view_of(zone, SoundSlot::b)};
+    Voice* layers[2] = {&slots_array_[slot], &b_array_[slot]};
+    int notes[2] = {static_cast<int>(note), static_cast<int>(note) + offset};
+    std::size_t shifters = 0;
+    for (std::size_t l = 0; l < 2; ++l) {
+        const Voice& v = *layers[l];
+        if (v.envelope.idle()) {
+            continue;
+        }
+        if (notes[l] < 0 || notes[l] > 127) {
+            return false; // B's pitch off the keyboard
+        }
+        const SoundView& s = views[l];
+        switch (v.source) {
+        case KeySource::osc:
+            break;
+        case KeySource::live:
+            if (v.shifter == nullptr || s.sample == nullptr || v.sample != s.sample) {
+                return false; // the sound changed since the note started
+            }
+            break;
+        case KeySource::root:
+        case KeySource::cached:
+            if (s.sample == nullptr || v.loop_sound != s.sample || v.fade_in_left > 0 ||
+                v.sample->frames() != s.sample->frames()) {
+                return false;
+            }
+            shifters += v.live_pending ? 0u : 1u; // a waiting one holds its shifter already
+            break;
+        default: // a stale copy: the sound it was made from is gone
+            return false;
+        }
+    }
+    if (shifters > free_count_) {
+        return false;
+    }
+    for (std::size_t l = 0; l < 2; ++l) {
+        Voice& v = *layers[l];
+        v.note = note; // the key now (note_off, FM)
+        if (v.envelope.idle()) {
+            continue;
+        }
+        const double target = static_cast<double>(notes[l]);
+        const double heard = glide_offset(v, v.frames_played); // a slide in progress: from where it is
+        v.path = nullptr; // RESUME: the key's path stops here
+        if (v.source == KeySource::osc) {
+            const double at = v.osc_note + heard;
+            v.osc_note = target;
+            v.shift = target - 60.0; // as pick() gives an oscillator
+            start_glide(v, at - target, glide_frames);
+            continue;
+        }
+        const SoundView& s = views[l];
+        const double shift = target - static_cast<double>(s.root_key) + s.fine_tune_cents / 100.0;
+        const double at = v.shift + heard;
+        const double fm_scale = sample_rate_ / (osc_frequency(target) * 2.0 * std::numbers::pi); // shifter output frames
+        v.shift = shift;
+        start_glide(v, at - shift, glide_frames);
+        if (v.source == KeySource::live) {
+            v.fm_scale = fm_scale;
+            continue;
+        }
+        // A root or cached voice: onto a live shifter, now, or (several
+        // moving at once) at the next window with room; meanwhile it plays
+        // on as it is.
+        if (!v.live_pending) {
+            v.shifter = free_shifters_[--free_count_];
+            v.live_pending = true;
+            ++live_pending_;
+        }
+        v.live_sample = s.sample;
+        v.live_owner = owner;
+        v.live_fm_scale = fm_scale;
+        (void)try_to_live(v, now);
+    }
+    return true;
+}
+
+bool VoicePool::try_to_live(Voice& v, std::int64_t now) noexcept
+{
+    const std::int64_t window = now >= 0 ? now / live_window : -1;
+    if (window != live_window_at_) {
+        live_window_at_ = window;
+        live_moves_left_ = live_moves;
+    }
+    if (live_moves_left_ == 0) {
+        return false;
+    }
+    --live_moves_left_;
+    v.live_pending = false;
+    --live_pending_;
+    to_live(v, v.live_sample, v.live_owner, v.shift + glide_offset(v, v.frames_played));
+    v.fm_scale = v.live_fm_scale;
+    return true;
+}
+
+void VoicePool::to_live(Voice& v, const Sample* sample, const void* owner, double semitones) noexcept
+{
+    // What the voice plays from its frame now on, through a shifter
+    // pre-rolled on it: the input fed from the position heard (the turn's
+    // crossfade, the loop's seam and wraps fed as the voice would have
+    // played them), heard from this frame on, so nothing jumps and the
+    // sound keeps its timing. A copy has the zone's sample's frames: the
+    // same position in the zone's sample.
+    v.sample = sample;
+    v.owner = owner;
+    v.source = KeySource::live;
+    ShifterState& state = *v.shifter; // taken by legato()
+    state.turn_head = 0;
+    state.turn_count = 0;
+    state.moves = 0;
+    const bool stereo = sample->channel_count() == 2;
+    PitchShifter& shifter = stereo ? state.stereo : state.mono;
+    const std::uint32_t n = shifter.aligned_frames(); // == shifter_lead_
+    const std::int64_t at = v.frames_played;
+    v.feed_position = v.position;
+    v.feed_rate = v.rate;
+    v.fade_in_left = 0;
+    // Fed now, heard from `at`: their wraps and turns are heard shifter_lead_ after `played`.
+    const std::int64_t played = at - static_cast<std::int64_t>(shifter_lead_);
+    switch (v.resampler) {
+    case ResamplerKind::linear:
+        if (stereo) {
+            feed_any<LinearResampler, true>(v, v.linear, n, played);
+        } else {
+            feed_any<LinearResampler, false>(v, v.linear, n, played);
+        }
+        break;
+    case ResamplerKind::sinc:
+        if (stereo) {
+            feed_any<SincResampler, true>(v, sinc_, n, played);
+        } else {
+            feed_any<SincResampler, false>(v, sinc_, n, played);
+        }
+        break;
+    }
+    const float* in[2] = {feed_[0].data(), feed_[1].data()};
+    shifter.start_aligned(semitones, in);
+    state.applied = semitones;
+    state.made = at;
+    state.first = at;
 }
 
 void VoicePool::release_all(std::int64_t now, std::uint32_t max_release_frames) noexcept
@@ -1091,6 +1272,9 @@ VoiceInfo VoicePool::layer_info(const Voice& v) const noexcept
     info.sound = v.layer == 0 ? SoundSlot::a : SoundSlot::b;
     info.mix = v.mix;
     info.zone = v.zone;
+    info.glide_semitones = glide_offset(v, v.frames_played); // ADR 0205
+    info.glide_left =
+        v.glide_len == 0 ? 0 : std::max<std::int64_t>(0, v.glide_at + static_cast<std::int64_t>(v.glide_len) - v.frames_played);
     return info;
 }
 
@@ -1140,8 +1324,11 @@ void VoicePool::fm_run(std::size_t s, const Zone& z, std::uint32_t frames) noexc
     // oscillator (read per render, as the oscillator's).
     const Voice& a = slots_array_[s];
     const double note = static_cast<double>(a.note) + (a.source == KeySource::osc ? z.osc_semitones[0] : 0.0);
-    const double step = std::min(z.fm_targets.ratio * osc_frequency(note) / sample_rate_, fm_max_step);
-    f.step = step;
+    double step = std::min(z.fm_targets.ratio * osc_frequency(note) / sample_rate_, fm_max_step);
+    // GLIDE (ADR 0205): the operator follows the note's slide frame by frame.
+    const Voice& g = !a.envelope.idle() ? a : b_array_[s];
+    const bool gliding = g.glide_len > 0 && g.frames_played < g.glide_at + static_cast<std::int64_t>(g.glide_len);
+    const double glide_scale = z.fm_targets.ratio / sample_rate_;
     const double amount = z.fm_targets.amount;
     const double feedback = z.fm_targets.feedback;
     const double c = fm_coeff_;
@@ -1152,7 +1339,7 @@ void VoicePool::fm_run(std::size_t s, const Zone& z, std::uint32_t frames) noexc
     double y3 = f.y3;
     double index = f.amount;
     double fb = f.feedback;
-    if (fb == 0.0 && feedback == 0.0 && index == amount) {
+    if (fb == 0.0 && feedback == 0.0 && index == amount && !gliding) {
         // No feedback, AMOUNT settled: the frames don't wait on each other.
         for (std::uint32_t i = 0; i < frames; ++i) {
             const double env = envelope.idle() ? 0.0 : static_cast<double>(envelope.next());
@@ -1179,6 +1366,11 @@ void VoicePool::fm_run(std::size_t s, const Zone& z, std::uint32_t frames) noexc
                 fb = feedback;
             }
         }
+        if (gliding) {
+            step = std::min(
+                glide_scale * osc_frequency(note + glide_offset(g, g.frames_played + static_cast<std::int64_t>(i))),
+                fm_max_step);
+        }
         const double env = envelope.idle() ? 0.0 : static_cast<double>(envelope.next());
         // FEEDBACK from the outputs two and three frames back (not one and
         // two): two chains that don't wait on each other, twice as fast.
@@ -1190,6 +1382,7 @@ void VoicePool::fm_run(std::size_t s, const Zone& z, std::uint32_t frames) noexc
         phase -= phase >= 1.0 ? 1.0 : 0.0;
         fm_buf_[i] = static_cast<float>(index * env * scale * y);
     }
+    f.step = step;
     f.phase = phase;
     f.y1 = y1;
     f.y2 = y2;
@@ -1608,7 +1801,9 @@ void VoicePool::start_shifter(Voice& v, double start, bool resumed) noexcept
     }
     const float* in[2] = {feed_[0].data(), feed_[1].data()};
     shifter.start(v.shift, in);
+    v.shifter->applied = v.shift;
     v.shifter->made = 0; // nothing made yet: output frame 0 is made when it is first heard
+    v.shifter->first = 0;
     // The shifted sound begins output_latency() frames after the note on and
     // lasts as long as the sample does: count the duration from there.
     const double latency = static_cast<double>(shifter.output_latency());
@@ -1639,6 +1834,12 @@ void VoicePool::make_shifted(Voice& v, R& resampler, double& position, double& r
     feed_any<R, Stereo>(v, resampler, shifter_chunk, at);
     position = v.position;
     rate = v.rate;
+    // GLIDE (ADR 0205): the chunk's shift along the slide, at its first frame.
+    const double shift = v.shift + glide_offset(v, at);
+    if (shift != state.applied) {
+        shifter.set_shift(shift);
+        state.applied = shift;
+    }
     const auto k = static_cast<std::uint32_t>(at) & ShifterState::ring_mask;
     const float* in[2] = {feed_[0].data(), feed_[1].data()};
     float* out[2] = {state.out[0] + k, state.out[1] + k};
@@ -1716,7 +1917,8 @@ std::uint32_t VoicePool::render_shifted(Voice& v, R& resampler, float* left, flo
             // As far as the ring reaches either side (the same both ways):
             // back to what it still holds (and frame 0), on to what is made.
             const std::int64_t back = played - std::max<std::int64_t>(
-                                                   state.made - (ShifterState::ring - ShifterState::mirror), 32);
+                                                   state.made - (ShifterState::ring - ShifterState::mirror),
+                                                   state.first + 32);
             const std::int64_t ahead = state.made - 34 - played;
             const double reach = static_cast<double>(std::min(back, ahead));
             const double off = static_cast<double>(fm[i]) * v.fm_scale;
@@ -1787,10 +1989,14 @@ std::uint32_t VoicePool::render_plain_voice(Voice& v, R& resampler, float* left,
     return still_sounding;
 }
 
-template <OscWave W, bool Fm>
+template <OscWave W, bool Fm, bool Glide>
 std::uint32_t VoicePool::render_osc_wave(Voice& v, float* left, float* right, std::uint32_t frames) noexcept
 {
-    const double step = v.osc_step;
+    [[maybe_unused]] double step = v.osc_step;
+    // GLIDE (ADR 0205): the pitch along the slide at every frame (exact,
+    // whatever the render's split), from the note and its zone's offset.
+    [[maybe_unused]] const double base = v.osc_note + zones_[v.zone].osc_semitones[v.layer];
+    [[maybe_unused]] const double inv_rate = 1.0 / sample_rate_;
     const float level = osc_gain(W) * v.velocity;
     const float* table = osc_blep_table();
     // FM (issue #170): the phase moves by the operator output's change since
@@ -1808,6 +2014,12 @@ std::uint32_t VoicePool::render_osc_wave(Voice& v, float* left, float* right, st
                 v.fm_last = last;
             }
             return i;
+        }
+        if constexpr (Glide) {
+            step = std::min(osc_frequency(base + glide_offset(v, v.frames_played + static_cast<std::int64_t>(i))) *
+                                inv_rate,
+                            osc_max_step);
+            v.osc_step = step;
         }
         float raw = 0.0f;
         if constexpr (Fm) {
@@ -1828,11 +2040,25 @@ std::uint32_t VoicePool::render_osc_wave(Voice& v, float* left, float* right, st
     return still_sounding;
 }
 
-template <OscWave W>
+template <OscWave W, bool Glide>
 std::uint32_t VoicePool::render_osc_any(Voice& v, float* left, float* right, std::uint32_t frames) noexcept
 {
-    return fm_mod_ != nullptr ? render_osc_wave<W, true>(v, left, right, frames)
-                              : render_osc_wave<W, false>(v, left, right, frames);
+    return fm_mod_ != nullptr ? render_osc_wave<W, true, Glide>(v, left, right, frames)
+                              : render_osc_wave<W, false, Glide>(v, left, right, frames);
+}
+
+template <bool Glide>
+std::uint32_t VoicePool::render_osc_waves(Voice& v, float* left, float* right, std::uint32_t frames) noexcept
+{
+    switch (v.wave) {
+    case OscWave::sine: return render_osc_any<OscWave::sine, Glide>(v, left, right, frames);
+    case OscWave::triangle: return render_osc_any<OscWave::triangle, Glide>(v, left, right, frames);
+    case OscWave::saw: return render_osc_any<OscWave::saw, Glide>(v, left, right, frames);
+    case OscWave::square: return render_osc_any<OscWave::square, Glide>(v, left, right, frames);
+    case OscWave::noise: return render_osc_wave<OscWave::noise, false, Glide>(v, left, right, frames); // FM: no effect
+    case OscWave::none: break;
+    }
+    return 0;
 }
 
 std::uint32_t VoicePool::render_osc(Voice& v, float* left, float* right, std::uint32_t frames) noexcept
@@ -1841,15 +2067,30 @@ std::uint32_t VoicePool::render_osc(Voice& v, float* left, float* right, std::ui
     // sub-block, issue #114), read once per render.
     const double step = osc_frequency(v.osc_note + zones_[v.zone].osc_semitones[v.layer]) / sample_rate_;
     v.osc_step = std::min(step, osc_max_step);
-    switch (v.wave) {
-    case OscWave::sine: return render_osc_any<OscWave::sine>(v, left, right, frames);
-    case OscWave::triangle: return render_osc_any<OscWave::triangle>(v, left, right, frames);
-    case OscWave::saw: return render_osc_any<OscWave::saw>(v, left, right, frames);
-    case OscWave::square: return render_osc_any<OscWave::square>(v, left, right, frames);
-    case OscWave::noise: return render_osc_wave<OscWave::noise, false>(v, left, right, frames); // FM: no effect
-    case OscWave::none: break;
+    if (v.glide_len == 0) {
+        return render_osc_waves<false>(v, left, right, frames);
     }
-    return 0;
+    // GLIDE (ADR 0205): frame by frame to the slide's end, then as before.
+    const std::int64_t left_frames = v.glide_at + static_cast<std::int64_t>(v.glide_len) - v.frames_played;
+    const auto n = static_cast<std::uint32_t>(std::clamp<std::int64_t>(left_frames, 0, frames));
+    std::uint32_t done = 0;
+    if (n > 0) {
+        const std::uint32_t e = render_osc_waves<true>(v, left, right, n);
+        if (e != still_sounding) {
+            return e;
+        }
+        done = n;
+    }
+    if (left_frames > static_cast<std::int64_t>(frames)) {
+        return still_sounding; // still sliding
+    }
+    v.glide_len = 0; // on its note now
+    v.osc_step = std::min(step, osc_max_step);
+    if (done == frames) {
+        return still_sounding;
+    }
+    const std::uint32_t e = render_osc_waves<false>(v, left + done, right + done, frames - done);
+    return e == still_sounding ? e : done + e;
 }
 
 std::uint32_t VoicePool::render_voice(Voice& v, float* left, float* right, std::uint32_t frames) noexcept
@@ -2114,6 +2355,33 @@ void VoicePool::render(float* left, float* right, std::uint32_t frames, std::int
 void VoicePool::render(float* const* lefts, float* const* rights, std::uint32_t frames, std::int64_t start) noexcept
 {
     finished_count_ = 0;
+    // GLIDE (ADR 0205): voices waiting to move onto a live shifter move at
+    // the window boundaries with room: render in pieces up to each while
+    // any wait (the same frames however the render is split).
+    std::uint32_t done = 0;
+    while (live_pending_ > 0 && done < frames) {
+        const std::int64_t at = start + done;
+        for (std::size_t s = 0; s < voices_ && live_pending_ > 0; ++s) {
+            for (Voice* layers : {slots_array_.get(), b_array_.get()}) {
+                if (layers[s].live_pending) {
+                    (void)try_to_live(layers[s], at);
+                }
+            }
+        }
+        const std::int64_t boundary = (at / live_window + 1) * live_window;
+        const auto n = live_pending_ > 0 ? static_cast<std::uint32_t>(std::min<std::int64_t>(frames - done, boundary - at))
+                                         : frames - done;
+        render_part(lefts, rights, done, n, at);
+        done += n;
+    }
+    if (done < frames) {
+        render_part(lefts, rights, done, frames - done, start + done);
+    }
+}
+
+void VoicePool::render_part(float* const* lefts, float* const* rights, std::uint32_t offset, std::uint32_t frames,
+                            std::int64_t start) noexcept
+{
     for (std::size_t s = 0; s < slots_; ++s) {
         Voice& a = slots_array_[s];
         Voice& b = b_array_[s];
@@ -2123,8 +2391,8 @@ void VoicePool::render(float* const* lefts, float* const* rights, std::uint32_t 
         // track's bus. The zone stays with the slot after its note ends, so
         // a ringing filter tail goes to the same bus.
         const std::size_t zi = a.zone;
-        float* left = lefts[zi];
-        float* right = rights[zi];
+        float* left = lefts[zi] + offset;
+        float* right = rights[zi] + offset;
         if (!a_on && !b_on) {
             if (frames > 0 && filters_[s].tail_left() > 0) {
                 zone_touched_[zi] = true;

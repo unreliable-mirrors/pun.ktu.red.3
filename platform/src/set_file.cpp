@@ -727,6 +727,7 @@ const char* midi_effect_key(engine::MidiFxType t)
     case T::arp: return "arp";
     case T::chord: return "chord";
     case T::offset: return "offset";
+    case T::glide: return "glide";
     case T::none: break;
     }
     return "none";
@@ -735,7 +736,7 @@ const char* midi_effect_key(engine::MidiFxType t)
 engine::MidiFxType midi_effect_of_key(const juce::String& key)
 {
     using T = engine::MidiFxType;
-    for (const T t : {T::pass_through, T::arp, T::chord, T::offset}) {
+    for (const T t : {T::pass_through, T::arp, T::chord, T::offset, T::glide}) {
         if (key == midi_effect_key(t)) {
             return t;
         }

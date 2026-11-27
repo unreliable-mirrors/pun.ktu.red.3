@@ -305,6 +305,10 @@ struct VoiceInfo {
     float fm_envelope_level = 0.0f;     // the slot's FM envelope now, 0-1, before VEL (ADR 0192)
     double fm_index = 0.0;              // the slot's FM index now: AMOUNT x its envelope x VEL scale
     std::uint8_t zone = 0;          // the zone (track) the note was started in (issue #29)
+    // GLIDE (ADR 0205): semitones from the note's pitch the layer is at now
+    // (0: on it), and frames of its slide left (0: none).
+    double glide_semitones = 0.0;
+    std::int64_t glide_left = 0;
 };
 
 class VoicePool {
@@ -381,6 +385,24 @@ public:
     // engine sample time `now` (the key's tape starts rewinding there).
     void note_off(std::uint8_t note, std::int64_t now) noexcept { note_off(0, note, now); }
     void note_off(std::size_t z, std::uint8_t note, std::int64_t now) noexcept;
+
+    // Audio thread (GLIDE, ADR 0205): `note` legato from `from` in zone `z`.
+    // The newest held voice of `from` becomes `note`'s (note_off(note) ends
+    // it), and every layer slides from the pitch it is at now to its pitch
+    // for `note` (B: + the offset) over `glide_frames` frames, linear in
+    // semitones (0: at once). The envelopes, the filter and FM envelopes,
+    // the velocity and the read position go on as they are. An oscillator
+    // slides exactly, frame by frame; a live voice through its shifter (a
+    // new shift each shifter_chunk); a root or cached voice moves onto a
+    // free live shifter, aligned with what it plays (no gap, the same
+    // timing: it ends where the sample does) and stays on it. False
+    // (nothing changed: play `note` fresh) when no held voice plays `from`,
+    // a layer can't slide (a stale copy, a sound changed since the note
+    // started, B's pitch off the keyboard) or too few live shifters are
+    // free. The key's RESUME path stops at the glide; the tape keeps the
+    // first key's.
+    bool legato(std::size_t z, const SamplerZone& zone, const void* owner, std::uint8_t from, std::uint8_t note,
+                std::uint32_t glide_frames, std::int64_t now) noexcept;
 
     // Audio thread (PANIC, issue #53): note_off for every held voice of
     // every zone, in one pass: each goes into its release; every key's tape
@@ -622,6 +644,8 @@ private:
         std::uint32_t turn_head = 0;
         std::uint32_t turn_count = 0;
         std::uint32_t moves = 0; // pending entries that move the position (not flips)
+        std::int64_t first = 0;  // the first output frame made for this voice (GLIDE: a voice moved onto it)
+        double applied = 0.0;    // the shift set on the shifter (GLIDE, ADR 0205)
     };
 
     // Tape mode RESUME (issue #26): a stretch of a key's path in one layer,
@@ -714,7 +738,55 @@ private:
         // last applied (an oscillator's phase offset, radians).
         double fm_scale = 0.0;
         float fm_last = 0.0f;
+        // GLIDE (ADR 0205): the layer's pitch is glide_from semitones off its
+        // note's at frames_played == glide_at, back to it linearly over
+        // glide_len frames (0: no slide).
+        double glide_from = 0.0;
+        std::int64_t glide_at = 0;
+        std::uint32_t glide_len = 0;
+        // A root or cached voice waiting to move onto its live shifter (taken
+        // already): what it will play there (GLIDE, see legato()).
+        bool live_pending = false;
+        const Sample* live_sample = nullptr;
+        const void* live_owner = nullptr;
+        double live_fm_scale = 0.0;
     };
+    // The layer's slide at its frames_played `played`, in semitones.
+    [[nodiscard]] static double glide_offset(const Voice& v, std::int64_t played) noexcept
+    {
+        if (v.glide_len == 0) {
+            return 0.0;
+        }
+        const double t = static_cast<double>(played - v.glide_at) / static_cast<double>(v.glide_len);
+        return t >= 1.0 ? 0.0 : v.glide_from * (1.0 - std::max(t, 0.0));
+    }
+    // Starts v's slide of `semitones` (from its note's pitch) at its frame now.
+    static void start_glide(Voice& v, double semitones, std::uint32_t frames) noexcept
+    {
+        const bool slides = frames > 0 && semitones != 0.0;
+        v.glide_from = slides ? semitones : 0.0;
+        v.glide_at = v.frames_played;
+        v.glide_len = slides ? frames : 0u;
+    }
+    // A root or cached voice onto the live shifter it holds, at the shift
+    // `semitones`, aligned with what it plays now (GLIDE).
+    void to_live(Voice& v, const Sample* sample, const void* owner, double semitones) noexcept;
+    // GLIDE: moves a pending voice onto its shifter at engine time `now` if
+    // the window's allowance has room; true if it moved.
+    bool try_to_live(Voice& v, std::int64_t now) noexcept;
+    // Every voice's render for `frames` frames from engine time `start`, into
+    // the buffers from `offset` on (render() in pieces while voices wait).
+    void render_part(float* const* lefts, float* const* rights, std::uint32_t offset, std::uint32_t frames,
+                     std::int64_t start) noexcept;
+    // A move onto a live shifter pre-rolls it (several spectra at once): at
+    // most live_moves of them per live_window frames of engine time, the
+    // others wait for the next window (counted from engine time 0, so it
+    // doesn't depend on how a render is split).
+    static constexpr std::uint32_t live_moves = 2;
+    static constexpr std::int64_t live_window = 128;
+    std::uint32_t live_pending_ = 0;
+    std::int64_t live_window_at_ = -1;
+    std::uint32_t live_moves_left_ = 0;
 
     // A key's tape (issue #23): `used` frames off the reel at engine time
     // `since`, running out while `down`, rewinding while up.
@@ -818,10 +890,13 @@ private:
     std::uint32_t render_voice(Voice& v, float* left, float* right, std::uint32_t frames) noexcept;
     // An oscillator layer (issue #168): the frame it ended at (its envelope), or still_sounding.
     std::uint32_t render_osc(Voice& v, float* left, float* right, std::uint32_t frames) noexcept;
-    template <OscWave W, bool Fm>
+    // `Glide` (ADR 0205): the pitch frame by frame, along the layer's slide.
+    template <OscWave W, bool Fm, bool Glide>
     std::uint32_t render_osc_wave(Voice& v, float* left, float* right, std::uint32_t frames) noexcept;
-    template <OscWave W>
+    template <OscWave W, bool Glide>
     std::uint32_t render_osc_any(Voice& v, float* left, float* right, std::uint32_t frames) noexcept;
+    template <bool Glide>
+    std::uint32_t render_osc_waves(Voice& v, float* left, float* right, std::uint32_t frames) noexcept;
     // One layer for a block, with its tape and a resumed start's fade-in:
     // the frame it ended at, or still_sounding.
     std::uint32_t render_layer(Voice& v, float* left, float* right, std::uint32_t frames, bool& tape_counted) noexcept;

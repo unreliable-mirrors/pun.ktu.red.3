@@ -55,6 +55,11 @@
 // FM rows (issue #170; "fm"): cache with FM on every voice (ADR 0192: RATIO
 // 2, AMOUNT 2, FEEDBACK 0.3, the default FM envelope): the operator per voice
 // and the moved reads. Gated.
+// GLIDE rows (issue #179, ADR 0205; "glide"): c+8 with the 8 live voices
+// GLIDE's: tracks 1-8 each hold one note on the root (plain), and every
+// 1/8 s all 8 play legato to another key at the same frame; the first moves
+// all 8 voices onto live shifters in one block (each pre-rolled), the rest
+// slide them (a new shift per chunk). Gated, as c+8.
 // Clips rows (issue #32; "clips"): the t16-c engine with every track looping a
 // 1-bar clip of 1/16 two-note chords of its two cached keys at 150 BPM, from
 // the transport's start on the run's first frame: at every 1/16 the 16
@@ -80,7 +85,7 @@
 // Quick mode (issue #67): the environment variable PUN_BENCH_ROWS, a comma
 // list of row families (Row::family(): root, cache, live, c+4 ... c+24,
 // ab-r, ab-c, flt-r, flt-c, t16-r, t16-c, t16-fx, mod16, t16-dist, t16-dist50,
-// t16-comp, t16-send, ret-delay, ret-reverb, master, osc, fm, blocks, rates, churn, clips, swaps; "smoke" for none), runs only those
+// t16-comp, t16-send, ret-delay, ret-reverb, master, osc, fm, glide, blocks, rates, churn, clips, swaps; "smoke" for none), runs only those
 // rows, every layout and resampler, plus a fixed smoke set (in_smoke_set),
 // with the same plan and gate. Unset: every row. An unknown name fails.
 //
@@ -215,6 +220,7 @@ struct Row {
     bool mod = false;         // issue #119: t16-fx with 16 LFOs x 16 targets over the 16 tracks ("mod16")
     bool osc = false;         // issue #168: every voice a SAW oscillator, no sample ("osc")
     bool fm = false;          // issue #170: cache with FM on every voice ("fm")
+    bool glide = false;       // issue #179: c+8 with the live voices GLIDE's, on tracks 1-8 ("glide")
     std::uint32_t block = 128;
     double rate = 48000.0;
 
@@ -227,6 +233,9 @@ struct Row {
     }
     [[nodiscard]] std::string keys_label() const
     {
+        if (glide) {
+            return "glide";
+        }
         if (fm) {
             return "fm";
         }
@@ -366,6 +375,23 @@ Script sustained_script(const Row& row)
         const auto track = row.tracks > 1 ? static_cast<std::uint8_t>(i % row.tracks) : pun::engine::to_selected_track;
         s.push_back({static_cast<std::int64_t>(i), Command::make_note_on(note, 0.5f, 0, track)});
     }
+    if (row.glide) {
+        // GLIDE rows (issue #179): track 1 + j holds the root, then every 1/8 s
+        // goes legato to another key (the old one let go a frame later: an
+        // older key, so nothing ends), for 6 s.
+        constexpr std::int64_t every = 6000;
+        const auto at = [&](std::int64_t k) { return static_cast<std::uint8_t>(k == 0 ? root_key : root_key + (k % 2 == 1 ? 7 : 3)); };
+        for (std::uint32_t j = 0; j < row.live; ++j) {
+            const auto track = static_cast<std::uint8_t>(1 + j);
+            s.push_back({static_cast<std::int64_t>(row.voices + j), Command::make_note_on(root_key, 0.5f, 0, track)});
+            for (std::int64_t k = 1; k * every < static_cast<std::int64_t>(6.0 * row.rate); ++k) {
+                s.push_back({k * every, Command::make_note_on(at(k), 0.5f, 0, track)});
+                s.push_back({k * every + 1, Command::make_note_off(at(k - 1), 0, track)});
+            }
+        }
+        std::stable_sort(s.begin(), s.end(), [](const auto& a, const auto& b) { return a.time < b.time; });
+        return s;
+    }
     for (std::uint32_t j = 0; j < row.live; ++j) {
         s.push_back({static_cast<std::int64_t>(row.voices + j),
                      Command::make_note_on(static_cast<std::uint8_t>(first_live + j), 0.5f)});
@@ -462,6 +488,8 @@ struct Engines {
     std::unique_ptr<Engine> tracks[2][2];
     // Oscillators (issue #168): one engine per layout, nothing to cache.
     std::unique_ptr<Engine> osc[2];
+    // GLIDE (issue #179): as `pool`, with GLIDE on tracks 1-8.
+    std::unique_ptr<Engine> glide[2];
     double fill_seconds[2] = {0.0, 0.0}; // of `cached`
 
     Engine& get(const Row& row, const Samples& samples)
@@ -517,7 +545,7 @@ struct Engines {
             }
             return *slot;
         }
-        auto& slot = row.keys == Keys::live ? live[s] : row.live > 0 ? pool[s] : cached[s];
+        auto& slot = row.glide ? glide[s] : row.keys == Keys::live ? live[s] : row.live > 0 ? pool[s] : cached[s];
         if (slot) {
             return *slot;
         }
@@ -570,6 +598,14 @@ Result run_row(const Row& row, const Plan& plan, const Samples& samples, Engine&
     engine.publish(0, snapshot_for(row, samples, flagged));
     for (std::uint32_t t = 1; t < row.tracks; ++t) {
         engine.publish(t, snapshot_for(row, samples, flagged)); // the same settings: each keeps its cache
+    }
+    // GLIDE rows (issue #179): tracks 1-8 the same sound, each through a GLIDE of 100 ms.
+    if (row.glide) {
+        for (std::uint32_t t = 1; t <= row.live; ++t) {
+            engine.publish(t, snapshot_for(row, samples, flagged));
+            REQUIRE(engine.set_track_midi_fx(t, 0, pun::engine::MidiFxType::glide));
+            REQUIRE(engine.set_track_midi_fx_param(t, 0, pun::engine::GlideMidiEffect::time, 100.0f));
+        }
     }
     const bool clips = row.kind == Kind::clips;
     const Script script = sustained ? sustained_script(row) : clips ? Script{} : churn_script(row.rate, frames, 7);
@@ -896,6 +932,11 @@ Result run_row(const Row& row, const Plan& plan, const Samples& samples, Engine&
         }
         REQUIRE(engine.modulation().assignment_count() == 0);
     }
+    if (row.glide) {
+        for (std::uint32_t t = 1; t <= row.live; ++t) {
+            (void)engine.remove_track_midi_fx(t, 0);
+        }
+    }
     if (row.fx) { // leave the engine as the other tracks rows expect it (settled at their next prepare)
         for (std::uint32_t t = 0; t < row.tracks; ++t) {
             for (std::size_t s = 0; s < pun::engine::fx_slot_count; ++s) {
@@ -1007,6 +1048,9 @@ std::vector<Row> benchmark_rows()
             for (const std::uint32_t live : {4u, 8u, 12u, 16u, 24u}) {
                 add(Kind::sustained, Keys::cached, 64, 128, 48000.0, live);
             }
+            // GLIDE (issue #179): c+8 with the 8 live voices sliding through GLIDE. Gated.
+            add(Kind::sustained, Keys::cached, 64, 128, 48000.0, VoicePool::default_live_shifters);
+            rows.back().glide = true;
             // Block sizes and sample rates at 64 cached voices.
             for (const std::uint32_t block : {64u, 256u, 512u}) {
                 add(Kind::sustained, Keys::cached, 64, block, 48000.0);

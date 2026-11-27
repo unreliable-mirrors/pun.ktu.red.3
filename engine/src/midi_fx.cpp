@@ -36,6 +36,8 @@ void PassThroughMidiEffect::note(const MidiNote& in, const MidiFxTime& time, Mid
         due += static_cast<std::int64_t>(std::llround(delay_beats_ * time.beat_frames));
     }
     MidiNote o = in;
+    o.glide_from = -1; // notes of its own (ADR 0205)
+    o.glide_frames = 0;
     if (in.on) {
         const int p = static_cast<int>(key) + transpose_;
         if (p < 0 || p > 127) {
@@ -803,9 +805,21 @@ void OffsetMidiEffect::note(const MidiNote& in, const MidiFxTime& /*time*/, Midi
         }
         const int p = static_cast<int>(key) + shift_;
         const bool in_range = p >= 0 && p <= 127;
+        // GLIDE's legato mark (ADR 0205), moved with the note: from the
+        // pitch the note it glides from went out at (none: not marked).
+        std::int16_t from = -1;
+        if (in.legato()) {
+            const std::size_t f = static_cast<std::size_t>(in.glide_from) & 127u;
+            from = held_[f] > 0 ? sent_[f][held_[f] - 1] : static_cast<std::int16_t>(-1);
+        }
         sent_[key][held_[key]++] = static_cast<std::int16_t>(in_range ? p : -1);
         if (in_range) {
-            out.push(MidiNote{static_cast<std::uint8_t>(p), in.velocity, true});
+            MidiNote o{static_cast<std::uint8_t>(p), in.velocity, true};
+            if (from >= 0) {
+                o.glide_from = from;
+                o.glide_frames = in.glide_frames;
+            }
+            out.push(o);
         }
         return;
     }
@@ -822,6 +836,147 @@ void OffsetMidiEffect::note(const MidiNote& in, const MidiFxTime& /*time*/, Midi
     }
 }
 
+// ---- GLIDE (issue #179, ADR 0205) ----
+
+MidiFxParams GlideMidiEffect::defaults() noexcept
+{
+    MidiFxParams p{};
+    p.values[time] = default_time_ms;
+    p.values[sync] = 0.0f;
+    p.values[hold] = 0.0f;
+    return p;
+}
+
+const char* GlideMidiEffect::sync_name(int sync_index) noexcept
+{
+    static constexpr const char* names[sync_count] = {"OFF", "1/64", "1/32", "1/16", "1/8", "1/4", "1/2", "1 BAR"};
+    return names[std::clamp(sync_index, 0, sync_count - 1)];
+}
+
+double GlideMidiEffect::sync_beats(int sync_index, std::uint32_t beats_per_bar) noexcept
+{
+    static constexpr double beats[sync_count - 1] = {1.0 / 16.0, 1.0 / 8.0, 1.0 / 4.0, 1.0 / 2.0, 1.0, 2.0};
+    const int s = std::clamp(sync_index, 0, sync_count - 1);
+    if (s == 0) {
+        return 0.0;
+    }
+    return s == sync_count - 1 ? static_cast<double>(std::max<std::uint32_t>(beats_per_bar, 1)) : beats[s - 1];
+}
+
+std::uint32_t GlideMidiEffect::glide_frames(const MidiFxTime& time) const noexcept
+{
+    const double frames = sync_ > 0 ? sync_beats(sync_, time.beats_per_bar) * time.beat_frames
+                                    : static_cast<double>(time_ms_) * time.sample_rate / 1000.0;
+    return static_cast<std::uint32_t>(std::clamp(std::llround(frames), 0LL, static_cast<long long>(UINT32_MAX)));
+}
+
+void GlideMidiEffect::reset() noexcept
+{
+    stack_count_ = 0;
+    down_.fill(0);
+    sounding_ = -1;
+    latched_ = false;
+    release_due_ = false;
+}
+
+void GlideMidiEffect::set_params(const MidiFxParams& params) noexcept
+{
+    time_ms_ = clamped(params, time, 0.0f, max_time_ms, default_time_ms);
+    sync_ = static_cast<int>(std::lround(clamped(params, sync, 0.0f, sync_count - 1.0f, 0.0f)));
+    hold_ = clamped(params, hold, 0.0f, 1.0f, 0.0f) >= 0.5f;
+    if (!hold_ && latched()) {
+        release_due_ = true; // HOLD OFF: the latched note ends at the next advance()
+    }
+}
+
+void GlideMidiEffect::remove_key(std::uint8_t pitch) noexcept
+{
+    std::size_t w = 0;
+    for (std::size_t i = 0; i < stack_count_; ++i) {
+        if (stack_[i] != pitch) {
+            stack_[w++] = stack_[i];
+        }
+    }
+    stack_count_ = w;
+}
+
+void GlideMidiEffect::sound(std::uint8_t pitch, float velocity, const MidiFxTime& time, MidiNoteOut& out) noexcept
+{
+    latched_ = false;
+    if (sounding_ == pitch) {
+        return; // already out: it keeps sounding
+    }
+    if (sounding_ >= 0) { // legato: from the note sounding, which ends right after
+        MidiNote n{pitch, velocity, true};
+        n.glide_from = static_cast<std::int16_t>(sounding_);
+        n.glide_frames = glide_frames(time);
+        out.push(n);
+        out.push(MidiNote{static_cast<std::uint8_t>(sounding_), 0.0f, false});
+    } else {
+        out.push(MidiNote{pitch, velocity, true});
+    }
+    sounding_ = pitch;
+}
+
+void GlideMidiEffect::end(MidiNoteOut& out) noexcept
+{
+    if (sounding_ >= 0) {
+        out.push(MidiNote{static_cast<std::uint8_t>(sounding_), 0.0f, false});
+    }
+    sounding_ = -1;
+    latched_ = false;
+}
+
+void GlideMidiEffect::note(const MidiNote& in, const MidiFxTime& time, MidiNoteOut& out) noexcept
+{
+    const std::uint8_t p = in.pitch & 127u;
+    if (in.on) {
+        if (down_[p] == 0) {
+            down_[p] = 1;
+        } else {
+            down_[p] = static_cast<std::uint8_t>(std::min(down_[p] + 1, 255));
+            remove_key(p); // again: the newest key now
+        }
+        stack_[stack_count_++] = p;
+        velocity_[p] = in.velocity;
+        sound(p, in.velocity, time, out);
+        return;
+    }
+    if (down_[p] == 0 || --down_[p] > 0) {
+        return; // not ours, or still held by another note on
+    }
+    remove_key(p);
+    if (sounding_ != p) {
+        return; // an older key: the newest one sounds on
+    }
+    if (stack_count_ > 0) { // back to the newest key still held, gliding
+        const std::uint8_t q = stack_[stack_count_ - 1];
+        sound(q, velocity_[q], time, out);
+    } else if (hold_) {
+        latched_ = true; // HOLD: it sounds on until the next note
+    } else {
+        end(out);
+    }
+}
+
+void GlideMidiEffect::advance(const MidiFxTime& /*time*/, MidiNoteOut& out) noexcept
+{
+    if (release_due_) {
+        release_due_ = false;
+        if (!hold_ && latched()) {
+            end(out);
+        }
+    }
+}
+
+void GlideMidiEffect::release_hold(const MidiFxTime& /*time*/, MidiNoteOut& out) noexcept
+{
+    release_due_ = false;
+    if (latched()) {
+        end(out);
+    }
+}
+
 const char* midi_fx_type_name(MidiFxType t) noexcept
 {
     switch (t) {
@@ -829,6 +984,7 @@ const char* midi_fx_type_name(MidiFxType t) noexcept
     case MidiFxType::arp: return "ARP";
     case MidiFxType::chord: return "CHORD";
     case MidiFxType::offset: return "OFFSET";
+    case MidiFxType::glide: return "GLIDE";
     case MidiFxType::none: break;
     }
     return "";
@@ -845,6 +1001,8 @@ std::unique_ptr<MidiEffect> make_midi_effect(MidiFxType type)
         return std::make_unique<ChorderMidiEffect>();
     case MidiFxType::offset:
         return std::make_unique<OffsetMidiEffect>();
+    case MidiFxType::glide:
+        return std::make_unique<GlideMidiEffect>();
     case MidiFxType::none:
         break;
     }
@@ -857,6 +1015,7 @@ MidiFxParams default_midi_fx_params(MidiFxType type) noexcept
     case MidiFxType::arp: return ArpMidiEffect::defaults();
     case MidiFxType::chord: return ChorderMidiEffect::defaults();
     case MidiFxType::offset: return OffsetMidiEffect::defaults();
+    case MidiFxType::glide: return GlideMidiEffect::defaults();
     case MidiFxType::pass_through:
     case MidiFxType::none: break;
     }
@@ -873,7 +1032,9 @@ const ModParamSpec* midi_fx_mod_spec(MidiFxType type, std::size_t index) noexcep
     static constexpr ModParamSpec swing{ArpMidiEffect::min_swing, ArpMidiEffect::max_swing, ModCurve::linear};
     static constexpr ModParamSpec strum{0.0f, ChorderMidiEffect::max_strum_ms, ModCurve::linear};
     static constexpr ModParamSpec tilt{-1.0f, 1.0f, ModCurve::linear};
+    static constexpr ModParamSpec glide_time{0.0f, GlideMidiEffect::max_time_ms, ModCurve::linear};
     switch (type) {
+    case MidiFxType::glide: return index == GlideMidiEffect::time ? &glide_time : nullptr; // ADR 0205
     case MidiFxType::arp:
         return index == ArpMidiEffect::gate ? &gate : index == ArpMidiEffect::swing ? &swing : nullptr;
     case MidiFxType::chord:
@@ -1299,6 +1460,15 @@ void MidiFxChain::advance(const MidiFxTime& time, MidiNoteSink& sink) noexcept
             e.advance(time, out_[i]);
             drain(i, time, sink);
         }
+    }
+}
+
+void MidiFxChain::release_holds(const MidiFxTime& time, MidiNoteSink& sink) noexcept
+{
+    for (std::size_t i = 0; i < count_; ++i) {
+        out_[i].clear();
+        run_[i]->effect->release_hold(time, out_[i]);
+        drain(i, time, sink);
     }
 }
 

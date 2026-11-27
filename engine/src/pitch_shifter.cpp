@@ -129,4 +129,16 @@ void PitchShifter::process(const float* const* input, float* const* output, std:
     impl_->stretch.process(input, static_cast<int>(frames), output, static_cast<int>(frames));
 }
 
+void PitchShifter::set_shift(double semitones) noexcept
+{
+    impl_->stretch.setTransposeFactor(static_cast<float>(std::exp2(semitones / 12.0)));
+}
+
+void PitchShifter::start_aligned(double semitones, const float* const* input) noexcept
+{
+    auto& s = impl_->stretch;
+    s.setTransposeFactor(static_cast<float>(std::exp2(semitones / 12.0)));
+    s.outputSeek(input, static_cast<int>(aligned_frames())); // resets first
+}
+
 } // namespace pun::engine
