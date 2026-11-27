@@ -238,6 +238,27 @@ TEST_CASE("slice to clip: in BARS, the slices where they are heard at the shape'
     CHECK(kc->notes == c->notes);
 }
 
+TEST_CASE("slice to clip: a warped sound's slices where the warp map puts them", "[ui][slices][clip]")
+{
+    // 7 s in 4 bars at 120 with KEEP PITCH; S + 2 s pinned to beat 6.
+    auto z = tone_zone();
+    z.shape.mode = pun::engine::TimeMode::bars;
+    z.shape.bars = 4.0;
+    z.shape.tempo_bpm = 120.0;
+    z.shape.keep_pitch = true;
+    const std::vector<pun::engine::WarpMarker> warp{{144000, 6.0}};
+    z.shape.warp.set_markers(warp);
+    REQUIRE(pun::ui::shape_sound(z, SoundSlot::a).readout.warped());
+    z = pun::ui::with_play(z, SoundSlot::a, PlayMode::slices);
+    z = pun::ui::with_markers(z, SoundSlot::a, std::vector<std::int64_t>{24000, 144000, 216000});
+    const auto c = pun::ui::slice_clip(z, SoundSlot::a, 120.0);
+    REQUIRE(c);
+    // S + 2 s on beat 6 (5760); S + 3 s a third of the way from there to E
+    // (beat 16): beat 9.33, 8960 ticks, on the 1/16 at 8880.
+    check_notes(*c, {0, 5760, 8880}, 16 * 960);
+    CHECK(c->bars == 4);
+}
+
 TEST_CASE("slice to clip: TRANSIENTS slices land on their hits' 1/16", "[ui][slices][clip]")
 {
     // Noise bursts on a quiet bed, at S + 0.5, 1.25, 2.0 and 2.625 s (1/16s

@@ -345,14 +345,19 @@ std::optional<engine::ClipContents> slice_clip(const engine::SamplerZone& zone, 
         !(song_tempo_bpm > 0.0) || !std::isfinite(song_tempo_bpm)) {
         return std::nullopt;
     }
-    // A source frame from S, heard: 1 / (rate x speed) s; at the song's
-    // tempo, tempo / 60 x 960 ticks a second.
-    const double ticks_per_frame =
-        song_tempo_bpm / 60.0 * static_cast<double>(engine::ticks_per_beat) / (s.rate * speed);
+    // A source frame heard: its place in the shaped sound (shaped_frame: x
+    // 1 / speed, or along the warp map, issue #190), a frame of it 1 / rate s;
+    // without a render, 1 / (rate x speed) s from S. At the song's tempo,
+    // tempo / 60 x 960 ticks a second.
+    const double ticks_per_frame = song_tempo_bpm / 60.0 * static_cast<double>(engine::ticks_per_beat) / s.rate;
+    const bool rendered = s.shapeable && s.readout.frames > 0;
     constexpr auto q = engine::ticks_per_step(engine::StepLength::sixteenth);
     constexpr double max_ticks = static_cast<double>(engine::ClipContents::max_bars * engine::ticks_per_bar);
     const auto at = [&](std::int64_t frame) -> engine::ClipTick {
-        const double t = static_cast<double>(std::clamp(frame, s.start, s.end) - s.start) * ticks_per_frame;
+        const auto f = static_cast<double>(std::clamp(frame, s.start, s.end));
+        const double heard = rendered ? engine::shaped_frame(s.readout, f) - engine::shaped_frame(s.readout, static_cast<double>(s.start))
+                                      : (f - static_cast<double>(s.start)) / speed;
+        const double t = heard * ticks_per_frame;
         const double steps = std::round(std::clamp(t, 0.0, max_ticks) / static_cast<double>(q));
         return static_cast<engine::ClipTick>(steps) * q;
     };

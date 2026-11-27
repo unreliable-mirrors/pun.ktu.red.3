@@ -170,8 +170,9 @@ private:
 // SLICE TO CLIP (issue #186, ADR 0209)
 
 // A clip replaying `slot`'s slices in their order and timing, at the song's
-// tempo: each slice's start where it is heard (its source frames from S at
-// the sound's speed, its time mode's: ShapeReadout::speed, 1 without a
+// tempo: each slice's start where it is heard (its place in the shaped
+// sound, engine::shaped_frame: its source frames from S at the sound's
+// speed, its time mode's, or along a warp map; from S at speed 1 without a
 // source; the root key, so no pitch), in ticks at `song_tempo_bpm`, rounded
 // to the nearest 1/16. Note i on key slice_base_key + i, velocity 100, to the
 // next later start (or the region's end, E, rounded the same way; a slice
