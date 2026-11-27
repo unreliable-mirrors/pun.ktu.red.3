@@ -82,6 +82,8 @@ constexpr std::array<std::string_view, 8> tremolo_names{"RATE MODE", "DIVISION",
 constexpr std::array<std::string_view, 5> distortion_names{"DRIVE", "TONE", "TYPE", "AUTO GAIN", "OUTPUT"};
 constexpr std::array<std::string_view, 3> bitcrusher_names{"BITS", "DOWNSMP", "DITHER"};
 constexpr std::array<std::string_view, 4> filter_names{"MODE", "CUTOFF", "RESO", "SLOPE"};
+constexpr std::array<std::string_view, 8> lofi_names{"AGE",  "WOW",     "FLUTTER",  "DRIVE",
+                                                     "HISS", "CRACKLE", "LOW-PASS", "HIGH-PASS"}; // issue #193
 // MIDI FX by type (midi_fx.hpp).
 constexpr std::array<std::string_view, 7> arp_names{"MODE", "DIVISION", "FEEL", "OCTAVES", "GATE", "SWING", "LATCH"};
 constexpr std::array<std::string_view, 8> chord_names{"SHAPE",      "INVERSION", "VOICING",  "STRUM",
@@ -109,6 +111,7 @@ std::string track_fx_param_name(engine::EffectType type, std::size_t param)
     case EffectType::distortion: n = pick(distortion_names, param); break;
     case EffectType::bitcrusher: n = pick(bitcrusher_names, param); break;
     case EffectType::filter: n = pick(filter_names, param); break;
+    case EffectType::lofi: n = pick(lofi_names, param); break;
     case EffectType::none: break;
     }
     return n.empty() ? param_number(param) : std::string(n);
@@ -160,7 +163,8 @@ std::string modulator_setting_name(ModType type, std::size_t setting)
 }
 
 // How a target's value reads.
-enum class Fmt : std::uint8_t { plain, db, hz, ms, seconds, pct, pan, oct, st, deg, ratio, bits, times, tilt, tone };
+// lofi_lp / lofi_hp: LO-FI's band knobs, 0..1 read in Hz ("OPEN" at 0; issue #193).
+enum class Fmt : std::uint8_t { plain, db, hz, ms, seconds, pct, pan, oct, st, deg, ratio, bits, times, tilt, tone, lofi_lp, lofi_hp };
 
 Fmt fmt_of(const ModAddress& a, std::uint8_t kind) noexcept
 {
@@ -203,6 +207,10 @@ Fmt fmt_of(const ModAddress& a, std::uint8_t kind) noexcept
         case EffectType::distortion: return a.param == engine::DistortionEffect::tone ? Fmt::tone : Fmt::db;
         case EffectType::bitcrusher: return a.param == engine::BitcrusherEffect::bits ? Fmt::bits : Fmt::times;
         case EffectType::filter: return a.param == engine::FilterEffect::cutoff ? Fmt::hz : Fmt::pct;
+        case EffectType::lofi:
+            return a.param == engine::LofiEffect::low_pass    ? Fmt::lofi_lp
+                   : a.param == engine::LofiEffect::high_pass ? Fmt::lofi_hp
+                                                              : Fmt::pct;
         default: return Fmt::plain;
         }
     }
@@ -263,6 +271,13 @@ Fmt fmt_of(const ModAddress& a, std::uint8_t kind) noexcept
     return Fmt::plain;
 }
 
+// A LO-FI band knob's corner in Hz (0225: LOW-PASS 20 kHz x 20^-v, HIGH-PASS 20 Hz x 50^v).
+float lofi_hz(Fmt f, float v) noexcept
+{
+    const float c = std::clamp(v, 0.0f, 1.0f);
+    return f == Fmt::lofi_lp ? engine::LofiEffect::low_pass_hz(c) : engine::LofiEffect::high_pass_hz(c);
+}
+
 std::string format(Fmt f, float v)
 {
     char b[32];
@@ -288,6 +303,8 @@ std::string format(Fmt f, float v)
         }
         break;
     case Fmt::tone: return format(Fmt::hz, 500.0f * std::pow(40.0f, std::clamp(v, 0.0f, 1.0f)));
+    case Fmt::lofi_lp:
+    case Fmt::lofi_hp: return v <= 0.0f ? std::string("OPEN") : format(Fmt::hz, lofi_hz(f, v));
     case Fmt::seconds: return format(Fmt::ms, v * 1000.0f);
     case Fmt::ms:
         if (v >= 1000.0f) {
@@ -458,7 +475,9 @@ std::string signed_delta(Fmt f, float d)
     switch (f) {
     case Fmt::db: std::snprintf(b, sizeof b, "%s%.1f DB", sign, static_cast<double>(m)); break;
     case Fmt::hz:
-    case Fmt::tone: return sign + format(Fmt::hz, m); // tone: worked out in Hz by the caller
+    case Fmt::tone:
+    case Fmt::lofi_lp:
+    case Fmt::lofi_hp: return sign + format(Fmt::hz, m); // worked out in Hz by the caller
     case Fmt::seconds: return sign + format(Fmt::ms, m * 1000.0f);
     case Fmt::ms: return sign + format(Fmt::ms, m);
     case Fmt::pct: std::snprintf(b, sizeof b, "%+d%%", static_cast<int>(std::lround(dd * 100.0))); break;
@@ -507,6 +526,13 @@ std::string mod_offset_unit_text(const ModAddress& address, std::uint8_t kind, s
     if (f == Fmt::tone) {
         v0 = 500.0f * std::pow(40.0f, std::clamp(v0, 0.0f, 1.0f));
         v1 = 500.0f * std::pow(40.0f, std::clamp(v1, 0.0f, 1.0f));
+    }
+    if (f == Fmt::lofi_lp || f == Fmt::lofi_hp) {
+        if (v1 <= 0.0f) {
+            return "OPEN"; // back to no filter: the value it reaches
+        }
+        v0 = lofi_hz(f, v0);
+        v1 = lofi_hz(f, v1);
     }
     return signed_delta(f, v1 - v0);
 }

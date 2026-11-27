@@ -11,6 +11,8 @@
 
 #include <pun/engine/engine.hpp>
 #include <pun/ui/frame_layout.hpp>
+#include <pun/ui/mapping_list.hpp>
+#include <pun/ui/mod_targets.hpp>
 #include <pun/ui/track_fx.hpp>
 #include <pun/ui/view_model.hpp>
 #include <pun/ui/view_state.hpp>
@@ -138,7 +140,10 @@ TEST_CASE("track fx: the tab fits 44 px targets at 1280, 1920 and 2560 and every
                 const auto specs = pun::ui::track_fx_controls(type);
                 REQUIRE(s.controls.size() == specs.size());
                 for (std::size_t k = 0; k < specs.size(); ++k) {
-                    const bool shown = h == BottomHeight::grown || (h == BottomHeight::normal && !specs[k].second);
+                    // LO-FI's last tiles move to 400 in a narrow slot (issue #193).
+                    const bool spills = type == EffectType::lofi && l.slots[1].w < 256 && k >= 6;
+                    const bool shown =
+                        h == BottomHeight::grown || (h == BottomHeight::normal && !specs[k].second && !spills);
                     CHECK(s.controls[k].empty() == !shown);
                     if (shown) {
                         CHECK(inside(s.controls[k], l.slots[1]));
@@ -171,7 +176,7 @@ TEST_CASE("track fx: the tab fits 44 px targets at 1280, 1920 and 2560 and every
     const auto n = pun::ui::layout_track_fx(1280 - 184, BottomHeight::normal);
     const auto s2 = pun::ui::layout_track_fx_slot(n.slots[0], EffectType::tremolo, BottomHeight::normal);
     CHECK(s2.controls[3].y > s2.controls[0].y);
-    // The add strip: a title, 4 types, CANCEL, 44 px at least.
+    // The add strip: a title, 5 types, CANCEL, 44 px at least.
     const auto add = pun::ui::layout_track_fx_add(Rect{60, 4, 1000, 72});
     for (const auto& r : add.types) {
         CHECK(r.w >= 44);
@@ -448,11 +453,164 @@ TEST_CASE("track fx: MIDI learn names follow the selected track or pin one", "[u
     CHECK_FALSE(pun::ui::is_track_fx_value_action("trackfx_mute"));
     CHECK_FALSE(pun::ui::is_track_fx_value_action("trackfx_comp_auto"));
     // Every demo state parses.
-    for (const auto* name : {"empty", "n4", "tremolo", "distortion", "bitcrusher", "filter", "comp", "sends", "mute", "cue",
-                             "clip", "bypass", "off", "edit", "add", "replace"}) {
+    for (const auto* name : {"empty", "n4", "tremolo", "distortion", "bitcrusher", "filter", "lofi", "comp", "sends", "mute",
+                             "cue", "clip", "bypass", "off", "edit", "add", "replace"}) {
         CHECK(pun::ui::parse_track_fx_demo(name).has_value());
     }
     CHECK_FALSE(pun::ui::parse_track_fx_demo("nope"));
+}
+
+TEST_CASE("track fx: LO-FI in the add strip, its tiles at 1280 and 1920, readouts, learn and mod target names",
+          "[ui][track_fx]")
+{
+    using L = pun::engine::LofiEffect;
+    // The add strip: LO-FI last of five.
+    CHECK(pun::ui::track_fx_addable.size() == 5);
+    CHECK(pun::ui::track_fx_addable.back() == EffectType::lofi);
+    CHECK(pun::ui::track_fx_name(EffectType::lofi) == "LO-FI");
+    const auto add = pun::ui::layout_track_fx_add(Rect{60, 4, 1000, 72});
+    REQUIRE(add.types.size() == 5);
+    CHECK(add.types[4].w >= 44);
+    CHECK(add.types[4].right() <= add.cancel.x);
+
+    // The tiles: AGE first and big, the parts, Mix.
+    const auto specs = pun::ui::track_fx_controls(EffectType::lofi);
+    REQUIRE(specs.size() == 9);
+    const char* keys[] = {"age", "wow", "flutter", "tapedrive", "hiss", "crackle", "lowpass", "highpass", "mix"};
+    for (std::size_t k = 0; k < 9; ++k) {
+        CHECK(specs[k].key == keys[k]);
+        CHECK(specs[k].kind == pun::ui::TfxCtlKind::tile);
+        CHECK_FALSE(specs[k].second);
+        CHECK(specs[k].big == (k == 0));
+    }
+    CHECK(pun::ui::track_fx_main_count(EffectType::lofi) == 9);
+
+    // 1920: 256 px slots, 5 columns; AGE two rows tall on the left, the
+    // other 8 in two rows beside it, at 220 and 400; nothing at 64.
+    for (const auto h : {BottomHeight::normal, BottomHeight::grown}) {
+        const auto l = pun::ui::layout_track_fx(1920 - 184, h);
+        REQUIRE(l.slots[0].w == 256);
+        const auto s = pun::ui::layout_track_fx_slot(l.slots[0], EffectType::lofi, h);
+        const auto& age = s.controls[0];
+        CHECK(age.x == l.slots[0].x);
+        CHECK(age.h == 2 * s.controls[1].h + 4);
+        CHECK(age.y == s.controls[1].y);
+        for (std::size_t k = 1; k < 9; ++k) {
+            INFO("control " << k);
+            REQUIRE_FALSE(s.controls[k].empty());
+            CHECK(s.controls[k].x > age.right());
+            CHECK(s.controls[k].w >= 44);
+            CHECK(s.controls[k].h >= 62);
+            CHECK(inside(s.controls[k], l.slots[0]));
+            CHECK((s.controls[k].y == age.y) == (k <= 4)); // WOW..HISS, then CRACKLE..Mix
+        }
+        CHECK(s.controls[8].bottom() == age.bottom());
+        CHECK(s.picture.empty() == (h != BottomHeight::grown));
+    }
+    // 1280: 141 px slots hold 3 x 2 tiles: AGE as the others; LOW-PASS,
+    // HIGH-PASS and Mix only at 400, in the second-level row.
+    {
+        const auto l = pun::ui::layout_track_fx(1280 - 184, BottomHeight::normal);
+        const auto s = pun::ui::layout_track_fx_slot(l.slots[0], EffectType::lofi, BottomHeight::normal);
+        CHECK(s.controls[0].h == s.controls[1].h);
+        for (std::size_t k = 0; k < 9; ++k) {
+            CHECK(s.controls[k].empty() == (k >= 6));
+        }
+        CHECK(s.controls[3].y > s.controls[0].y); // DRIVE starts the second row
+        const auto g = pun::ui::layout_track_fx(1280 - 184, BottomHeight::grown);
+        const auto s4 = pun::ui::layout_track_fx_slot(g.slots[0], EffectType::lofi, BottomHeight::grown);
+        for (std::size_t k = 6; k < 9; ++k) {
+            INFO("control " << k);
+            REQUIRE_FALSE(s4.controls[k].empty());
+            CHECK(s4.controls[k].w >= 44);
+            CHECK(s4.controls[k].y > s4.controls[5].bottom());
+            CHECK(inside(s4.controls[k], g.slots[0]));
+            CHECK(s4.picture.y > s4.controls[k].bottom());
+        }
+        CHECK(s4.controls[7].x > s4.controls[6].right());
+        CHECK(s4.controls[8].x > s4.controls[7].right());
+        CHECK(s4.picture.h >= 80);
+    }
+    for (const int w : {1280 - 184, 1920 - 184}) {
+        const auto f = pun::ui::layout_track_fx(w, BottomHeight::folded);
+        const auto s = pun::ui::layout_track_fx_slot(f.slots[0], EffectType::lofi, BottomHeight::folded);
+        for (const auto& r : s.controls) {
+            CHECK(r.empty());
+        }
+    }
+
+    // Readouts and writes: percentages of the 0..1; the band knobs in Hz.
+    auto lofi = slot(EffectType::lofi);
+    const auto age = ctl(EffectType::lofi, "age");
+    const auto lp = ctl(EffectType::lofi, "lowpass");
+    const auto hp = ctl(EffectType::lofi, "highpass");
+    CHECK(pun::ui::track_fx_ctl_value_spec(lofi, age).unit == "%");
+    CHECK(pun::ui::track_fx_ctl_value_spec(lofi, age).def == 0.0f);
+    CHECK(pun::ui::track_fx_set_value(lofi, age, 40.0f) == pun::ui::TfxWrites{{L::age, 0.4f}});
+    CHECK(pun::ui::track_fx_set_value(lofi, ctl(EffectType::lofi, "tapedrive"), 150.0f) ==
+          pun::ui::TfxWrites{{L::drive, 1.0f}}); // clamped
+    CHECK(pun::ui::track_fx_set_value(lofi, hp, 25.0f) == pun::ui::TfxWrites{{L::high_pass, 0.25f}});
+    CHECK(pun::ui::track_fx_set_value(lofi, ctl(EffectType::lofi, "mix"), 70.0f) ==
+          pun::ui::TfxWrites{{pun::ui::mix_index, 0.7f}});
+    lofi.params.values[L::crackle] = 0.35f;
+    CHECK(pun::ui::track_fx_ctl_state(lofi, ctl(EffectType::lofi, "crackle")).value == Approx(35.0f));
+    CHECK_FALSE(pun::ui::track_fx_value_text(lofi, age, 40.0f, 48000.0)); // format_value: "40%"
+    CHECK(pun::ui::format_value(pun::ui::track_fx_ctl_value_spec(lofi, age), 40.0f) == " 40%"); // as Depth
+    CHECK(pun::ui::track_fx_value_text(lofi, lp, 0.0f, 48000.0) == std::string("OPEN"));
+    CHECK(pun::ui::track_fx_value_text(lofi, lp, 50.0f, 48000.0) == std::string("4.5K")); // 20k / sqrt 20
+    CHECK(pun::ui::track_fx_value_text(lofi, lp, 100.0f, 48000.0) == std::string("1.0K"));
+    CHECK(pun::ui::track_fx_value_text(lofi, hp, 0.0f, 48000.0) == std::string("OPEN"));
+    CHECK(pun::ui::track_fx_value_text(lofi, hp, 50.0f, 48000.0) == std::string("141HZ")); // 20 x sqrt 50
+    CHECK(pun::ui::track_fx_value_text(lofi, hp, 100.0f, 48000.0) == std::string("1.0K"));
+    CHECK(pun::ui::lofi_band_text(true, 0.2f) == "11.0K");
+
+    // The head and the picture: the 2 ms latency is said.
+    lofi.params.values[L::age] = 0.4f;
+    CHECK(pun::ui::track_fx_summary(lofi, 48000.0) == "AGE 40% \xc2\xb7 2 MS LATE");
+    CHECK(pun::ui::track_fx_summary(lofi, 44100.0) == "AGE 40% \xc2\xb7 2 MS LATE");
+    lofi.on = false;
+    CHECK(pun::ui::track_fx_summary(lofi, 48000.0) == "OFF \xc2\xb7 AGE 40% \xc2\xb7 2 MS LATE");
+    CHECK(pun::ui::track_fx_slot_look(0, slot(EffectType::lofi), false, {}, 48000.0).name == "01 LO-FI");
+    auto p = pun::ui::track_fx_picture(slot(EffectType::lofi), 101);
+    CHECK(p.caption == "LO-FI \xc2\xb7 2 MS LATE");
+    for (const float y : p.a) {
+        CHECK(y == Approx(36.0f / 48.0f).margin(1e-4)); // the band open: flat
+    }
+    auto phone = slot(EffectType::lofi);
+    phone.params.values[L::low_pass] = 1.0f;  // 1 kHz
+    phone.params.values[L::high_pass] = 0.6f; // 208 Hz
+    p = pun::ui::track_fx_picture(phone, 1001);
+    CHECK(p.a.front() < 0.3f);
+    CHECK(p.a.back() < 0.3f);
+    CHECK(*std::max_element(p.a.begin(), p.a.end()) < 36.0f / 48.0f);
+
+    // MIDI learn: value actions with readable words.
+    for (const auto* key : keys) {
+        TrackFxAction a{TrackFxAction::Kind::fx_control};
+        a.slot = 1;
+        a.key = key;
+        const auto name = pun::ui::track_fx_action_name(a);
+        INFO(name);
+        CHECK(pun::ui::parse_track_fx_action(name) == a);
+        CHECK(pun::ui::is_track_fx_value_action(name));
+        CHECK(pun::ui::app_action_words(name).known);
+    }
+    CHECK(pun::ui::track_fx_action_name(TrackFxAction{TrackFxAction::Kind::fx_control, 0, "age"}) == "trackfx_fx1_age");
+    CHECK(pun::ui::app_action_words("trackfx_fx2_lowpass").text.find("LOW-PASS") != std::string::npos);
+    CHECK(pun::ui::app_action_words("trackfx_fx2_tapedrive").text.find("TAPE DRIVE") != std::string::npos);
+
+    // Mod targets: named by the type, read in units (the band knobs in Hz).
+    const auto kind = static_cast<std::uint8_t>(EffectType::lofi);
+    CHECK(pun::ui::mod_target_name(pun::engine::track_fx_address(0, 1, L::age), kind) == "T01 FX2 AGE");
+    CHECK(pun::ui::mod_target_name(pun::engine::track_fx_address(0, 1, L::drive), kind) == "T01 FX2 DRIVE");
+    CHECK(pun::ui::mod_target_name(pun::engine::track_fx_address(2, 3, L::high_pass), kind) == "T03 FX4 HIGH-PASS");
+    const auto lp_target = pun::engine::track_fx_address(0, 1, L::low_pass);
+    CHECK(pun::ui::mod_target_value_text(pun::engine::track_fx_address(0, 1, L::hiss), kind, 0.5f) == "50%");
+    CHECK(pun::ui::mod_target_value_text(lp_target, kind, 0.0f) == "OPEN");
+    CHECK(pun::ui::mod_target_value_text(lp_target, kind, 1.0f) == "1.00K HZ");
+    CHECK(pun::ui::mod_target_value_text(pun::engine::track_fx_address(0, 1, L::high_pass), kind, 1.0f) == "1.00K HZ");
+    CHECK(pun::ui::mod_offset_unit_text(lp_target, kind, 0.0f, 1.0f) == "-19.0K HZ"); // 20 kHz down to 1 kHz
+    CHECK(pun::ui::mod_offset_unit_text(lp_target, kind, 1.0f, -1.0f) == "OPEN");
 }
 
 TEST_CASE("track fx: edits through the view model reach the engine; slots stay where they are", "[ui][track_fx]")

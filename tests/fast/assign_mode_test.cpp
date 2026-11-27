@@ -211,6 +211,24 @@ TEST_CASE("assign mode: TRACK FX tiles map to the parameter they write; the chan
     CHECK_FALSE(r.target("trackfx_t05_fx1_depth")); // T05's slot 1 is empty
 }
 
+TEST_CASE("assign mode: LO-FI's eight tiles and Mix are targets", "[ui][assign]")
+{
+    Rig r;
+    REQUIRE(r.model->set_track_fx(0, 2, e::EffectType::lofi));
+    r.frame();
+    using L = e::LofiEffect;
+    CHECK(r.target("trackfx_fx3_age") == e::track_fx_address(0, 2, L::age));
+    CHECK(r.target("trackfx_fx3_wow") == e::track_fx_address(0, 2, L::wow));
+    CHECK(r.target("trackfx_fx3_flutter") == e::track_fx_address(0, 2, L::flutter));
+    CHECK(r.target("trackfx_fx3_tapedrive") == e::track_fx_address(0, 2, L::drive));
+    CHECK(r.target("trackfx_fx3_hiss") == e::track_fx_address(0, 2, L::hiss));
+    CHECK(r.target("trackfx_fx3_crackle") == e::track_fx_address(0, 2, L::crackle));
+    CHECK(r.target("trackfx_fx3_lowpass") == e::track_fx_address(0, 2, L::low_pass));
+    CHECK(r.target("trackfx_fx3_highpass") == e::track_fx_address(0, 2, L::high_pass));
+    CHECK(r.target("trackfx_fx3_mix") == e::track_fx_address(0, 2, e::track_fx_mix_param));
+    CHECK_FALSE(r.target("trackfx_fx3_drive")); // DISTORTION's
+}
+
 TEST_CASE("assign mode: MIDI FX knobs map to their parameter; choices and taps have none", "[ui][assign]")
 {
     Rig r;

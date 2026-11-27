@@ -5,6 +5,8 @@
 // REPLACE, the two-step delete; COMP ON and AUTO; MUTE, CUE, a send's PRE,
 // the CLIP tap; HEIGHT; at 64 a tap on an effect unfolds; MIDI learn picks
 // a part and a learned CC sets a knob; nothing takes the keyboard focus.
+// LO-FI (issue #193): picked from the add strip, AGE dragged up reaches
+// the engine.
 
 #include "TrackFx.h"
 
@@ -214,6 +216,81 @@ TEST_CASE("track fx ui: slots, the strips, the channel end and learn drive the e
     click(tab.part(TfxPart::Kind::slot, 0), {80, 22});
     CHECK(unfolds == 1);
     CHECK(tab.end_control(EndCtl::level)->isShowing()); // the horizontal Level
+
+    CHECK_FALSE(tab.hasKeyboardFocus(true));
+    window.removeFromDesktop();
+}
+
+TEST_CASE("track fx ui: LO-FI from the add strip, AGE turned up reaches the engine", "[ui][track_fx][desktop]")
+{
+    using L = pun::engine::LofiEffect;
+    juce::ScopedJuceInitialiser_GUI juce_init;
+    pun::engine::Engine engine;
+    engine.prepare(48000.0, 512);
+    pun::ui::ViewModel model(engine, [&](const pun::engine::Command& c) { return engine.push_command(c); });
+
+    // The 1280 bottom row at 220 (a 1920 window may not fit the screen).
+    juce::Component window;
+    TrackFxComponent tab(model);
+    window.setSize(1096, 220);
+    tab.setBounds(0, 0, 1096, 220);
+    window.addAndMakeVisible(tab);
+    pun::test::show_on_desktop(window);
+    auto* peer = window.getPeer();
+    REQUIRE(peer != nullptr);
+
+    double now = 0.0;
+    const auto frame = [&] {
+        now += 20.0;
+        tab.tick(model.update(now), now);
+    };
+    frame();
+    juce::int64 time = juce::Time::currentTimeMillis();
+    const auto mouse = [&](juce::Point<int> at, juce::ModifierKeys mods) {
+        time += 20;
+        pun::test::send_mouse(*peer, juce::MouseInputSource::InputSourceType::mouse, at.toFloat(), mods,
+                              juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation, time);
+    };
+    const auto tap = [&](juce::Component& c) {
+        REQUIRE(c.isShowing());
+        const auto p = window.getLocalPoint(&c, c.getLocalBounds().getCentre());
+        mouse(p, juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier));
+        mouse(p, juce::ModifierKeys());
+        frame();
+    };
+    const auto chain = [&] { return engine.track_fx(0); };
+
+    // + ADD on slot 1, LO-FI (the fifth type).
+    tap(tab.part(TfxPart::Kind::slot, 0));
+    REQUIRE(tab.tab_ui().mode() == Mode::add);
+    tap(tab.part(TfxPart::Kind::pick, 4));
+    REQUIRE(chain().slots[0].type == EffectType::lofi);
+    CHECK(chain().slots[0].params.values[L::age] == 0.0f);
+
+    // AGE first, the parts beside it (the band and Mix show at 400); dragged up.
+    auto* age = tab.slot_control(0, *pun::ui::track_fx_control_index(EffectType::lofi, "age"));
+    auto* wow = tab.slot_control(0, *pun::ui::track_fx_control_index(EffectType::lofi, "wow"));
+    REQUIRE(age != nullptr);
+    REQUIRE(age->isShowing());
+    CHECK(age->getX() < wow->getX());
+    for (const auto* key : {"flutter", "tapedrive", "hiss", "crackle"}) {
+        CHECK(tab.slot_control(0, *pun::ui::track_fx_control_index(EffectType::lofi, key))->isShowing());
+    }
+    CHECK_FALSE(tab.slot_control(0, *pun::ui::track_fx_control_index(EffectType::lofi, "lowpass"))->isShowing());
+    {
+        const auto from = window.getLocalPoint(age, age->getLocalBounds().getCentre());
+        mouse(from, juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier));
+        for (int k = 1; k <= 5; ++k) {
+            mouse(from - juce::Point<int>(0, 12 * k), juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier));
+            frame();
+        }
+        mouse(from - juce::Point<int>(0, 60), juce::ModifierKeys());
+        frame();
+    }
+    const float turned = chain().slots[0].params.values[L::age];
+    CHECK(turned > 0.2f);
+    CHECK(turned <= 1.0f);
+    CHECK(chain().slots[0].params.values[L::wow] == 0.0f); // only AGE moved
 
     CHECK_FALSE(tab.hasKeyboardFocus(true));
     window.removeFromDesktop();

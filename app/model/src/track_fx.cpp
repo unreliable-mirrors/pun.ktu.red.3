@@ -96,6 +96,40 @@ constexpr std::array<TfxCtlSpec, 5> filter_ctls{{
     {"mix", "Mix", K::tile, false},
     {"slope", "Slope", K::choice, true},
 }};
+// LO-FI (issue #193): AGE big and first; every part 0..100% of its 0..1.
+// Keys are unique across the types, so its DRIVE is "tapedrive".
+constexpr std::array<TfxCtlSpec, 9> lofi_ctls{{
+    {"age", "Age", K::tile, false, {}, true},
+    {"wow", "Wow", K::tile, false},
+    {"flutter", "Flutter", K::tile, false, "Flut"},
+    {"tapedrive", "Drive", K::tile, false},
+    {"hiss", "Hiss", K::tile, false},
+    {"crackle", "Crackle", K::tile, false, "Crack"},
+    {"lowpass", "Low-Pass", K::tile, false, "LP"},
+    {"highpass", "High-Pass", K::tile, false, "HP"},
+    {"mix", "Mix", K::tile, false},
+}};
+
+// In parameter order: LO-FI's control k (before Mix) is its parameter k.
+static_assert(engine::LofiEffect::age == 0 && engine::LofiEffect::drive == 3 && engine::LofiEffect::high_pass == 7);
+
+// A LO-FI tile's parameter (all but Mix), or none.
+std::optional<std::size_t> lofi_param(const FxSlotStatus& slot, std::size_t ctl) noexcept
+{
+    if (slot.type != EffectType::lofi || ctl >= lofi_ctls.size() || lofi_ctls[ctl].key == "mix") {
+        return std::nullopt;
+    }
+    return ctl;
+}
+
+// "44HZ", "640HZ", "4.2K", "20.0K": short enough for a 44 px tile (as hz_text).
+std::string lofi_hz_text(float hz)
+{
+    if (hz < 999.5f) {
+        return std::to_string(static_cast<int>(std::lround(hz))) + "HZ";
+    }
+    return fixed(hz / 1000.0f, 1) + "K";
+}
 
 std::string_view key_of(EffectType type, std::size_t ctl) noexcept
 {
@@ -194,6 +228,7 @@ std::string track_fx_name(EffectType type)
     case EffectType::distortion: return "DISTORTION";
     case EffectType::bitcrusher: return "BITCRUSHER";
     case EffectType::filter: return "FILTER";
+    case EffectType::lofi: return "LO-FI";
     case EffectType::pass_through: return "TEST";
     case EffectType::none: break;
     }
@@ -249,6 +284,7 @@ std::span<const TfxCtlSpec> track_fx_controls(EffectType type) noexcept
     case EffectType::distortion: return distortion_ctls;
     case EffectType::bitcrusher: return bitcrusher_ctls;
     case EffectType::filter: return filter_ctls;
+    case EffectType::lofi: return lofi_ctls;
     default: break;
     }
     return {};
@@ -330,6 +366,9 @@ int tremolo_rate_step(int division, int feel) noexcept
 ValueSpec track_fx_ctl_value_spec(const FxSlotStatus& slot, std::size_t ctl)
 {
     const auto key = key_of(slot.type, ctl);
+    if (lofi_param(slot, ctl)) {
+        return ValueSpec{0.0f, 100.0f, 0.0f, 0, Curve::linear, "%"}; // 0 neutral (0225)
+    }
     if (key == "rate") {
         if (tremolo_free(slot)) {
             return ValueSpec{TremoloEffect::min_hz, TremoloEffect::max_hz, 4.0f, 2, Curve::exponential, "HZ"};
@@ -376,6 +415,9 @@ ValueSpec track_fx_ctl_value_spec(const FxSlotStatus& slot, std::size_t ctl)
 std::optional<std::string> track_fx_value_text(const FxSlotStatus& slot, std::size_t ctl, float value, double sample_rate)
 {
     const auto key = key_of(slot.type, ctl);
+    if (key == "lowpass" || key == "highpass") {
+        return lofi_band_text(key == "lowpass", value / 100.0f);
+    }
     if (key == "rate" && !tremolo_free(slot)) {
         const auto rates = tremolo_sync_rates();
         const auto i = static_cast<std::size_t>(std::clamp(static_cast<int>(std::lround(value)), 0,
@@ -402,7 +444,9 @@ TfxCtlState track_fx_ctl_state(const FxSlotStatus& slot, std::size_t ctl)
 {
     TfxCtlState s;
     const auto key = key_of(slot.type, ctl);
-    if (key == "rate") {
+    if (const auto p = lofi_param(slot, ctl)) {
+        s.value = std::clamp(param(slot, *p), 0.0f, 1.0f) * 100.0f;
+    } else if (key == "rate") {
         s.value = tremolo_free(slot)
                       ? std::clamp(param(slot, TremoloEffect::free_hz), TremoloEffect::min_hz, TremoloEffect::max_hz)
                       : static_cast<float>(tremolo_rate_step(
@@ -484,6 +528,9 @@ TfxWrites track_fx_set_value(const FxSlotStatus& slot, std::size_t ctl, float va
     const auto key = key_of(slot.type, ctl);
     const auto spec = track_fx_ctl_value_spec(slot, ctl);
     const float v = std::clamp(value, spec.min, spec.max);
+    if (const auto p = lofi_param(slot, ctl)) {
+        return {{*p, v / 100.0f}};
+    }
     if (key == "rate") {
         if (tremolo_free(slot)) {
             return {{TremoloEffect::free_hz, v}};
@@ -550,10 +597,30 @@ std::string track_fx_summary(const FxSlotStatus& s, double sample_rate)
                (iparam(s, FilterEffect::slope, 0, 1) == 1 ? " 24" : "") + std::string(dot) +
                hz_text(param(s, FilterEffect::cutoff)) + std::string(dot) + "RESO " + fixed(param(s, FilterEffect::reso), 2);
         break;
+    case EffectType::lofi:
+        text = "AGE " + percent(std::clamp(param(s, engine::LofiEffect::age), 0.0f, 1.0f)) + std::string(dot) +
+               lofi_latency_text(sample_rate);
+        break;
     case EffectType::pass_through: text = "PASS THROUGH"; break;
     case EffectType::none: break;
     }
     return s.on ? text : "OFF" + std::string(dot) + text;
+}
+
+std::string lofi_band_text(bool low_pass, float value)
+{
+    const float v = std::clamp(value == value ? value : 0.0f, 0.0f, 1.0f);
+    if (v <= 0.0f) {
+        return "OPEN";
+    }
+    return lofi_hz_text(low_pass ? engine::LofiEffect::low_pass_hz(v) : engine::LofiEffect::high_pass_hz(v));
+}
+
+std::string lofi_latency_text(double sample_rate)
+{
+    const double rate = sample_rate > 0.0 ? sample_rate : 48000.0;
+    const double ms = 1000.0 * static_cast<double>(engine::LofiEffect::latency_frames(rate)) / rate;
+    return std::to_string(static_cast<int>(std::lround(ms))) + " MS LATE";
 }
 
 TrackFxSlotLook track_fx_slot_look(std::size_t slot, const FxSlotStatus& status, bool bypass,
@@ -657,6 +724,31 @@ FxPicture track_fx_picture(const FxSlotStatus& s, std::size_t points)
         }
         p.caption = std::string(mode_names[static_cast<std::size_t>(mode)]) + std::string(dot) + hz_text(fc) +
                     std::string(dot) + "DASHED 0 DB";
+        break;
+    }
+    case EffectType::lofi: {
+        // The band with AGE added: 12 dB Butterworth LP and HP, each faded in
+        // from the plain signal over its knob's first 5% (as the engine).
+        using L = engine::LofiEffect;
+        const float age = std::clamp(param(s, L::age), 0.0f, 1.0f);
+        const float lp = L::effective(L::low_pass, std::clamp(param(s, L::low_pass), 0.0f, 1.0f), age);
+        const float hp = L::effective(L::high_pass, std::clamp(param(s, L::high_pass), 0.0f, 1.0f), age);
+        const double lp_hz = L::low_pass_hz(lp);
+        const double hp_hz = L::high_pass_hz(hp);
+        const double lp_open = L::band_open(lp);
+        const double hp_open = L::band_open(hp);
+        for (std::size_t i = 0; i < points; ++i) {
+            const double f = 20.0 * std::pow(1000.0, x_at(i));
+            const std::complex<double> sl(0.0, f / lp_hz);
+            const std::complex<double> sh(0.0, f / hp_hz);
+            const auto low = 1.0 / (sl * sl + std::numbers::sqrt2 * sl + 1.0);
+            const auto high = sh * sh / (sh * sh + std::numbers::sqrt2 * sh + 1.0);
+            const auto h = (lp_open + (1.0 - lp_open) * low) * (hp_open + (1.0 - hp_open) * high);
+            const double db = std::clamp(20.0 * std::log10(std::max(std::abs(h), 1.0e-9)), -36.0, 12.0);
+            p.a[i] = static_cast<float>((db + 36.0) / 48.0);
+            p.b[i] = 36.0f / 48.0f;
+        }
+        p.caption = "LO-FI" + std::string(dot) + lofi_latency_text(48000.0);
         break;
     }
     default: p.a.clear(); p.b.clear(); break;
@@ -803,20 +895,40 @@ TrackFxSlotLayout layout_track_fx_slot(Rect slot, EffectType type, BottomHeight 
     if (folded || type == EffectType::none) {
         return l;
     }
-    // The controls: rows of tiles at least 44 px wide, as tall as fits (to 112).
+    // The controls: rows of tiles at least 44 px wide, as tall as fits (to
+    // 112), in as many rows as the area holds (2). Those that don't fit
+    // (LO-FI's last ones in a narrow slot, issue #193) join the second-level
+    // row at 400. A big tile (LO-FI's AGE) takes both rows of the first
+    // column when every tile still fits.
     const auto main = track_fx_main_count(type);
     const int area_y = slot.y + head_h + 4;
     const int area_h = 2 * (label_h + 44) + 4 + 36; // 164: the 220 px tab's
+    const int max_rows = (area_h + 4) / (label_h + tile_min + 4);
     const int n = static_cast<int>(main);
+    std::vector<std::size_t> spilled;
     if (n > 0) {
         const int cols = std::clamp((slot.w + 4) / 48, 1, n);
         const int g = cols > 1 ? std::min(slot_gap, (slot.w - cols * 44) / (cols - 1)) : 0;
         const int tw = std::min(tile_w_max, (slot.w - (cols - 1) * g) / cols); // no slabs: 3 controls stay tiles
-        const int rows = (n + cols - 1) / cols;
+        const bool has_big = std::any_of(specs.begin(), specs.end(), [](const TfxCtlSpec& s) { return s.big && !s.second; });
+        const bool big = has_big && max_rows >= 2 && cols >= 2 && n + 1 <= 2 * cols;
+        const int cells = big ? n + 1 : n;
+        const int rows = std::min(max_rows, (cells + cols - 1) / cols);
         const int row_h = std::max(label_h + tile_min, std::min(label_h + tile_max, (area_h - (rows - 1) * 4) / rows));
-        int k = 0;
+        int k = 0; // the next cell, row by row
         for (std::size_t i = 0; i < specs.size(); ++i) {
             if (specs[i].second) {
+                continue;
+            }
+            if (big && specs[i].big) {
+                l.controls[i] = Rect{slot.x, area_y, tw, 2 * row_h + 4};
+                continue;
+            }
+            if (big && k % cols == 0) {
+                ++k; // the big tile's column
+            }
+            if (k >= rows * cols) {
+                spilled.push_back(i);
                 continue;
             }
             const int r = k / cols;
@@ -826,14 +938,21 @@ TrackFxSlotLayout layout_track_fx_slot(Rect slot, EffectType type, BottomHeight 
         }
     }
     if (height == BottomHeight::grown) {
-        // The second-level settings and the live picture under them.
+        // What didn't fit, the second-level settings and the live picture under them.
         const int y2 = area_y + area_h + 4;
-        const int w2 = std::min(118, (slot.w - slot_gap) / 2);
-        int k = 0;
+        std::vector<std::size_t> row2 = spilled;
         for (std::size_t i = 0; i < specs.size(); ++i) {
             if (specs[i].second) {
-                l.controls[i] = Rect{slot.x + k * (w2 + slot_gap), y2, w2, label_h + 44};
-                ++k;
+                row2.push_back(i);
+            }
+        }
+        const int n2 = std::max(2, static_cast<int>(row2.size()));
+        const int g2 = std::clamp((slot.w - n2 * 44) / (n2 - 1), 0, slot_gap);
+        const int w2 = std::min(118, (slot.w - (n2 - 1) * g2) / n2);
+        for (std::size_t k = 0; k < row2.size(); ++k) {
+            const int x = slot.x + static_cast<int>(k) * (w2 + g2);
+            if (w2 >= 44 && x + w2 <= slot.right()) {
+                l.controls[row2[k]] = Rect{x, y2, w2, label_h + 44};
             }
         }
         const int py = y2 + label_h + 44 + 8;
@@ -1197,6 +1316,12 @@ std::optional<TrackFxDemo> parse_track_fx_demo(std::string_view name)
         d.fx = {{2, T::filter}};
         d.params = {{2, {FilterEffect::mode, 0.0f}}, {2, {FilterEffect::cutoff, 1800.0f}},
                     {2, {FilterEffect::reso, 0.6f}}, {2, {FilterEffect::slope, 1.0f}}};
+    } else if (name == "lofi") { // issue #193
+        using L = engine::LofiEffect;
+        d.fx = {{0, T::lofi}, {1, T::distortion}};
+        d.params = {{0, {L::age, 0.6f}}, {0, {L::wow, 0.3f}},       {0, {L::flutter, 0.2f}},
+                    {0, {L::drive, 0.4f}}, {0, {L::hiss, 0.25f}},   {0, {L::crackle, 0.35f}},
+                    {0, {L::low_pass, 0.45f}}, {0, {L::high_pass, 0.2f}}, {0, {mix_index, 0.9f}}};
     } else if (name == "comp") {
         d.fx = {{0, T::distortion}};
         d.comp = true;

@@ -10,7 +10,7 @@
 //   at 64 a tap unfolds the row to 220) and its controls inline (tile knobs
 //   and choice tiles; at 400 also the second-level settings and a live
 //   picture). An empty slot is + ADD: the add strip for that slot.
-// - The add strip (TREMOLO, DISTORTION, BITCRUSHER, FILTER, CANCEL) and the
+// - The add strip (TREMOLO, DISTORTION, BITCRUSHER, FILTER, LO-FI, CANCEL) and the
 //   edit strip (EditStrip, 0102: MOVE, DUPLICATE, REPLACE, the two-step
 //   delete, DONE).
 // - The channel end: COMP (ON, the knobs, AUTO, the grey GR bar; Knee and

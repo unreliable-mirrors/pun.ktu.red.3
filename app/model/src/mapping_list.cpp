@@ -123,8 +123,12 @@ constexpr Word parts[] = {
     {"reso", "RESONANCE"},
     {"sens", "SENSITIVITY"}, // issue #185: SLICES
     {"shot", "SHOT"},
+    {"tapedrive", "TAPE DRIVE"}, // issue #193: LO-FI
+    {"lowpass", "LOW-PASS"},
+    {"highpass", "HIGH-PASS"},
     // Plain words.
     {"slice", "SLICE"}, {"parts", "PARTS"}, {"grid", "GRID"}, {"choke", "CHOKE"}, {"info", "INFO"},
+    {"age", "AGE"}, {"wow", "WOW"}, {"flutter", "FLUTTER"}, {"hiss", "HISS"}, {"crackle", "CRACKLE"},
     {"balance", "BALANCE"}, {"capture", "CAPTURE"}, {"cents", "CENTS"}, {"crossfade", "CROSSFADE"},
     {"direction", "DIRECTION"}, {"dither", "DITHER"}, {"envelope", "ENVELOPE"}, {"feedback", "FEEDBACK"},
     {"filter", "FILTER"}, {"fine", "FINE"}, {"free", "FREE"}, {"into", "INTO"}, {"inversion", "INVERSION"},

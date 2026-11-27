@@ -48,11 +48,11 @@ namespace pun::ui {
 inline constexpr std::size_t track_fx_slots = engine::fx_slot_count; // 4 (0060)
 
 // The types + ADD offers, in order (the test effect is the utility window's).
-inline constexpr std::array<engine::EffectType, 4> track_fx_addable{
+inline constexpr std::array<engine::EffectType, 5> track_fx_addable{
     engine::EffectType::tremolo, engine::EffectType::distortion, engine::EffectType::bitcrusher,
-    engine::EffectType::filter};
+    engine::EffectType::filter, engine::EffectType::lofi}; // LO-FI: issue #193
 
-// "TREMOLO", "DISTORTION", "BITCRUSHER", "FILTER", "TEST"; "" for none.
+// "TREMOLO", "DISTORTION", "BITCRUSHER", "FILTER", "LO-FI", "TEST"; "" for none.
 [[nodiscard]] std::string track_fx_name(engine::EffectType type);
 // Filled slots (holes allowed: slots never move).
 [[nodiscard]] std::size_t track_fx_count(const engine::FxChainStatus& chain) noexcept;
@@ -86,6 +86,9 @@ struct TfxCtlSpec {
     TfxCtlKind kind = TfxCtlKind::tile;
     bool second = false;    // 400 only (0060: Rate Mode, On Scene Launch, Auto Gain, Dither, Slope)
     std::string_view compact; // the label under 100 px ("Mode" for Rate Mode); empty: the same
+    // The type's big tile (LO-FI's AGE, issue #193): two rows tall in the
+    // first column, where the slot has room for it and every other tile.
+    bool big = false;
 };
 [[nodiscard]] std::span<const TfxCtlSpec> track_fx_controls(engine::EffectType type) noexcept;
 [[nodiscard]] std::size_t track_fx_main_count(engine::EffectType type) noexcept; // those not second
@@ -123,7 +126,8 @@ using TfxWrites = std::vector<std::pair<std::size_t, float>>;
 [[nodiscard]] TfxWrites track_fx_set_value(const engine::FxSlotStatus& slot, std::size_t ctl, float value);
 
 // The head's key settings: "1/16 · SINE · 62%", "SOFT · +12 DB · 80%",
-// "08 BIT · 12.0K · 50%", "LP · 1000 HZ · RESO 0.20"; "OFF · ..." when off.
+// "08 BIT · 12.0K · 50%", "LP · 1000 HZ · RESO 0.20", "AGE 40% · 2 MS LATE";
+// "OFF · ..." when off.
 [[nodiscard]] std::string track_fx_summary(const engine::FxSlotStatus& slot, double sample_rate);
 
 // One slot as drawn (compared to repaint only on a change).
@@ -139,9 +143,16 @@ struct TrackFxSlotLook {
 [[nodiscard]] TrackFxSlotLook track_fx_slot_look(std::size_t slot, const engine::FxSlotStatus& status, bool bypass,
                                                  const std::array<float, 2>& peak, double sample_rate);
 
+// LO-FI (issue #193, ADR 0222 / 0225): a band knob's readout from its 0..1
+// value: "OPEN" at 0, else the corner, "640HZ" / "4.2K" (LOW-PASS 20 kHz
+// x 20^-v, HIGH-PASS 20 Hz x 50^v). The delay's latency, "2 MS LATE".
+[[nodiscard]] std::string lofi_band_text(bool low_pass, float value);
+[[nodiscard]] std::string lofi_latency_text(double sample_rate);
+
 // The live picture at 400 (0060): y values 0..1 (1 the top) at `points`
 // evenly spaced x positions. `a` solid, `b` dashed (TREMOLO: the right side;
-// DISTORTION: clean; BITCRUSHER: the input; FILTER: 0 dB).
+// DISTORTION: clean; BITCRUSHER: the input; FILTER: 0 dB; LO-FI: 0 dB under
+// its band, with AGE, captioned "LO-FI · 2 MS LATE").
 struct FxPicture {
     std::vector<float> a;
     std::vector<float> b;
@@ -198,7 +209,10 @@ inline constexpr int mix_cell_max = 96;
 inline constexpr int history_h = 96;   // 400: the last 8 bars
 } // namespace track_fx
 
-// One effect slot's parts for its type at a height (block coordinates).
+// One effect slot's parts for its type at a height (block coordinates). The
+// tiles fill 2 rows; those that don't fit (LO-FI in a 1280 slot: LOW-PASS,
+// HIGH-PASS, Mix) show at 400 in the second-level row. A big tile (LO-FI's
+// AGE) is two rows tall where everything still fits (256 px slots).
 struct TrackFxSlotLayout {
     Rect slot;
     Rect on;                    // the ON square (44 px)
@@ -327,8 +341,8 @@ struct TrackFxDemo {
     TrackFxUi::Mode mode = TrackFxUi::Mode::slots;
     std::size_t strip = 0;
 };
-// empty, n4, tremolo, distortion, bitcrusher, filter, comp, sends, mute, cue,
-// clip, bypass, off, edit, add, replace.
+// empty, n4, tremolo, distortion, bitcrusher, filter, lofi, comp, sends, mute,
+// cue, clip, bypass, off, edit, add, replace.
 [[nodiscard]] std::optional<TrackFxDemo> parse_track_fx_demo(std::string_view name);
 // The meters for the demo: slot peaks, the channel's, the last 8 bars, GR, CLIP.
 void demo_track_fx_state(ViewState& state, const TrackFxDemo& demo, std::size_t track, double now_ms);

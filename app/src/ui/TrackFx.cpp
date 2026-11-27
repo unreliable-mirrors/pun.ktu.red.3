@@ -350,14 +350,14 @@ TrackFxComponent::~TrackFxComponent() = default;
 
 TfxPart& TrackFxComponent::part(Kind kind, int index) noexcept
 {
-    const auto i = static_cast<std::size_t>(std::clamp(index, 0, 3));
+    const auto i = static_cast<std::size_t>(std::clamp(index, 0, static_cast<int>(ui::track_fx_slots) - 1));
     switch (kind) {
     case Kind::chain: return *chain_;
     case Kind::info: return *info_;
     case Kind::height: return *height_tile_;
     case Kind::slot: return *slots_[i];
     case Kind::picture: return *pictures_[i];
-    case Kind::pick: return *picks_[i];
+    case Kind::pick: return *picks_[static_cast<std::size_t>(std::clamp(index, 0, static_cast<int>(picks_.size()) - 1))];
     case Kind::cancel: return *cancel_;
     case Kind::add_title: return *add_title_;
     case Kind::comp_on: return *comp_on_;
