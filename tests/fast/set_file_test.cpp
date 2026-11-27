@@ -393,6 +393,11 @@ SetTrack rich_track(std::shared_ptr<const Sample> a, std::shared_ptr<const Sampl
     t.b.loop.end = 200;
     t.b.loop.crossfade_ms = 0.0;
     t.b.shape.seconds = 0.00002345; // kept though B isn't shaped
+    t.a.slices.play = pun::engine::PlayMode::slices; // issue #183
+    const std::int64_t markers[] = {123, 900, 2000, 4000};
+    t.a.slices.set_markers(markers);
+    t.a.slices.choke = true;
+    t.b.slices.one_shot = true;
     t.amp.attack_seconds = 0.0021;
     t.amp.decay_seconds = 1.0e-7;
     t.amp.sustain_level = 0.123456789f;
@@ -695,6 +700,144 @@ TEST_CASE("a set saved and opened renders as the original does", "[sets][file]")
     }
     CHECK(peak > 0.1f);
     CHECK(std::memcmp(a.data(), b.data(), a.size() * sizeof(float)) == 0);
+}
+
+TEST_CASE("a sound's slices round-trip through set.json; a set without them opens in KEYS", "[sets][file][slices]")
+{
+    // Issue #183 (ADR 0209): per sound, play, slices, one_shot and choke.
+    SetState s;
+    s.tracks.resize(2);
+    pun::engine::SoundSlices& a = s.tracks[1].a.slices;
+    a.play = pun::engine::PlayMode::slices;
+    const std::int64_t markers[] = {0, 4410, 9000000000LL, 9000000001LL};
+    a.set_markers(markers);
+    a.one_shot = true;
+    pun::engine::SoundSlices& b = s.tracks[1].b.slices;
+    b.choke = true; // KEYS, with CHOKE kept for when it slices
+    const std::int64_t b_markers[] = {7, 70};
+    b.set_markers(b_markers);
+    const std::string json = SetFile::to_json(s);
+    const auto back = SetFile::from_json(json);
+    REQUIRE(back.state.has_value());
+    REQUIRE(back.state->tracks.size() == 2);
+    CHECK(back.state->tracks[0].a.slices == pun::engine::SoundSlices{});
+    CHECK(back.state->tracks[1].a.slices == a);
+    CHECK(back.state->tracks[1].b.slices == b);
+    const juce::var root = juce::JSON::parse(juce::String::fromUTF8(json.c_str()));
+    CHECK(root["tracks"][1]["a"]["play"].toString() == "slices");
+    CHECK(root["tracks"][1]["b"]["play"].toString() == "keys");
+    CHECK(root["tracks"][1]["a"]["slices"].size() == 4);
+    CHECK(static_cast<juce::int64>(root["tracks"][1]["a"]["slices"][2]) == 9000000000LL);
+
+    // From before slicing: no fields, KEYS with no markers.
+    const auto old = SetFile::from_json(R"({ "format": 1, "tracks": [ { "a": { "shaped": false } } ] })");
+    REQUIRE(old.state.has_value());
+    CHECK(old.state->tracks[0].a.slices == pun::engine::SoundSlices{});
+    CHECK(old.state->tracks[0].b.slices == pun::engine::SoundSlices{});
+
+    // Broken or wild: an unknown mode is KEYS; markers sorted, repeats and
+    // non-numbers dropped, negatives at 0, at most 64.
+    std::string many = R"({ "format": 1, "tracks": [ { "a": { "play": "sideways", "slices": [ 500, 20, "x", 20, -9 ],
+        "one_shot": 1 }, "b": { "play": "slices", "slices": [)";
+    for (int i = 0; i < 80; ++i) {
+        many += (i > 0 ? "," : "") + std::to_string(1000 - i);
+    }
+    many += "] } } ] }";
+    const auto wild = SetFile::from_json(many);
+    REQUIRE(wild.state.has_value());
+    const auto& wa = wild.state->tracks[0].a.slices;
+    CHECK(wa.play == pun::engine::PlayMode::keys);
+    CHECK(std::vector<std::int64_t>(wa.markers().begin(), wa.markers().end()) == std::vector<std::int64_t>{0, 20, 500});
+    const auto& wb = wild.state->tracks[0].b.slices;
+    CHECK(wb.play == pun::engine::PlayMode::slices);
+    REQUIRE(wb.count == 64);
+    CHECK(wb.starts[0] == 937);
+    CHECK(wb.starts[63] == 1000);
+    // The engine keeps them as set (capture after restore).
+    pun::engine::Engine engine(manual_config());
+    engine.prepare(48000.0, 64);
+    REQUIRE(engine.restore_set(*back.state));
+    settle(engine);
+    const SetState captured = engine.capture_set();
+    REQUIRE(captured.tracks.size() >= 2);
+    CHECK(captured.tracks[1].a.slices == a);
+    CHECK(captured.tracks[1].b.slices == b);
+    const auto zone = engine.track_zone(1);
+    REQUIRE(zone.has_value());
+    CHECK(zone->slices == a);
+    CHECK(zone->b.slices == b);
+}
+
+TEST_CASE("a set from before slicing renders bit-identically to one saved in KEYS with markers", "[sets][file][slices]")
+{
+    // Issue #183: KEYS ignores the markers, ONE-SHOT and CHOKE; a set
+    // without them opens in KEYS and plays exactly as before.
+    using pun::engine::Command;
+    using pun::engine::Engine;
+    const auto source = stereo_sample(48000.0, 24000);
+    SetState plain;
+    plain.tracks.resize(1);
+    pun::engine::SetTrack& t = plain.tracks[0];
+    t.a.audio = source; // played as given, from its root
+    t.a.root_key = 60;
+    t.amp.release_seconds = 0.05;
+    t.direction = pun::engine::PlayDirection::reverse;
+    // The old set, as the file has it: no slicing fields at all.
+    const std::string json = SetFile::to_json(plain);
+    juce::var root = juce::JSON::parse(juce::String::fromUTF8(json.c_str()));
+    for (const char* who : {"a", "b"}) {
+        auto* o = root["tracks"][0][who].getDynamicObject();
+        REQUIRE(o != nullptr);
+        for (const char* field : {"play", "slices", "one_shot", "choke"}) {
+            o->removeProperty(field);
+        }
+    }
+    const auto old = SetFile::from_json(juce::JSON::toString(root).toStdString());
+    REQUIRE(old.state.has_value());
+    SetState marked = plain;
+    const std::int64_t markers[] = {1000, 5000, 9000};
+    marked.tracks[0].a.slices.set_markers(markers);
+    marked.tracks[0].a.slices.one_shot = true;
+    marked.tracks[0].a.slices.choke = true;
+    const auto with = SetFile::from_json(SetFile::to_json(marked));
+    REQUIRE(with.state.has_value());
+    CHECK(with.state->tracks[0].a.slices.count == 3);
+
+    const auto play = [](const SetState& set) {
+        Engine engine(manual_config());
+        engine.prepare(48000.0, 64);
+        REQUIRE(engine.restore_set(set));
+        settle(engine);
+        std::vector<float> out, l(64), r(64);
+        float* outputs[] = {l.data(), r.data()};
+        REQUIRE(engine.push_command(Command::make_note_on(60, 1.0f, 0, 0)));
+        REQUIRE(engine.push_command(Command::make_note_on(61, 1.0f, 30, 0)));
+        for (int i = 0; i < 300; ++i) {
+            if (i == 100) {
+                REQUIRE(engine.push_command(Command::make_note_off(60, 0, 0)));
+            }
+            engine.render(outputs, 2, 64);
+            out.insert(out.end(), l.begin(), l.end());
+            out.insert(out.end(), r.begin(), r.end());
+        }
+        return out;
+    };
+    // set.json names the audio; the zip holds it (from_json reads no zip).
+    SetState old_set = *old.state;
+    SetState with_set = *with.state;
+    old_set.tracks[0].a.audio = source;
+    with_set.tracks[0].a.audio = source;
+    const auto a = play(old_set);
+    const auto b = play(with_set);
+    const auto c = play(plain);
+    REQUIRE(a.size() == b.size());
+    float peak = 0.0f;
+    for (const float v : a) {
+        peak = std::max(peak, std::abs(v));
+    }
+    CHECK(peak > 0.1f);
+    CHECK(std::memcmp(a.data(), b.data(), a.size() * sizeof(float)) == 0);
+    CHECK(std::memcmp(a.data(), c.data(), a.size() * sizeof(float)) == 0);
 }
 
 TEST_CASE("every double in set.json reads back exactly", "[sets][file]")

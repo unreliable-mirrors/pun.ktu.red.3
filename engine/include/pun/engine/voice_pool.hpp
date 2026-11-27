@@ -187,6 +187,22 @@
 // its layers render exactly as without FM. A slot with FM renders in pieces
 // of fm_chunk frames (the operator's output for a piece first).
 //
+// Slices (issue #183, ADR 0209, SoundSlices in project_snapshot.hpp): a
+// sample sound in SLICES plays slice key - slice_base_key on its key (B too:
+// from the key, not key + offset), nothing on the others. A slice layer is a
+// root voice (KeySource::root: its sample at its own rate, the root key and
+// fine tune ignored; no pitch cache, no live shifter) whose read is held to
+// the slice's frames of the shaped sound, [from, to) (the markers mapped as
+// the loop's points are): forward from `from` to `to`, reverse from to - 1
+// back to `from`, with the ~1 ms fade of a sound's end at the slice's end.
+// The loop is off and the tape is ignored (no tape end, no RESUME path; a
+// key out of tape still plays its slice layers). A ONE-SHOT layer ignores its
+// key's note off (release_all still releases it). CHOKE: a note on that
+// starts a slice of the sound first fades every playing slice layer of that
+// sound in the zone over declick_frames() (the slot's other layer plays on).
+// A legato (GLIDE) in a zone with a sound in SLICES plays a fresh note. Per
+// frame, a slice layer costs what a root voice does.
+//
 // Voice stealing, when note_on finds no free voice:
 //   1. if any voice is released (in its release ramp), the quietest of them
 //      (envelope level x velocity; ties go to the oldest);
@@ -309,6 +325,12 @@ struct VoiceInfo {
     // (0: on it), and frames of its slide left (0: none).
     double glide_semitones = 0.0;
     std::int64_t glide_left = 0;
+    // Slices (issue #183): the layer plays a slice, frames [slice_from,
+    // slice_to) of its sample; ONE-SHOT.
+    bool slice = false;
+    bool one_shot = false;
+    double slice_from = 0.0;
+    double slice_to = 0.0;
 };
 
 class VoicePool {
@@ -750,6 +772,13 @@ private:
         const Sample* live_sample = nullptr;
         const void* live_owner = nullptr;
         double live_fm_scale = 0.0;
+        // Slices (issue #183): a slice layer reads (read_lo, read_end) only
+        // (a slice's first frame - 1 and its end); else (-1, its sample's
+        // frames), as every voice does.
+        bool slice = false;
+        bool one_shot = false;
+        double read_lo = -1.0;
+        double read_end = 0.0;
     };
     // The layer's slide at its frames_played `played`, in semitones.
     [[nodiscard]] static double glide_offset(const Voice& v, std::int64_t played) noexcept
@@ -1023,9 +1052,19 @@ private:
         std::uint8_t note = 0; // the note the layer plays
         OscWave wave = OscWave::none; // source osc (issue #168)
         bool free = false;            // FREE
+        // Slices (issue #183): a slice, frames [slice_from, slice_to) of the sample.
+        bool slice = false;
+        bool one_shot = false;
+        bool choke = false;
+        double slice_from = 0.0;
+        double slice_to = 0.0;
     };
     [[nodiscard]] Pick pick(const SoundView& sound, const void* owner, const PitchSet* pitches, std::uint8_t note,
                             bool may_play_uncached, std::size_t free_shifters) const noexcept;
+    // A sound in SLICES (issue #183): the slice on `key`, or none.
+    [[nodiscard]] static Pick pick_slice(const SoundView& sound, const void* owner, std::uint8_t key) noexcept;
+    // CHOKE (issue #183): fades every playing slice layer `layer` of zone z.
+    void choke(std::size_t z, std::uint8_t layer) noexcept;
     // Starts layer v of a note (its slot is taken).
     // RESUME (issue #26): `path` is the key's path to record into (nullptr:
     // none), `at` where it is at the note on (nullptr: the note's start),

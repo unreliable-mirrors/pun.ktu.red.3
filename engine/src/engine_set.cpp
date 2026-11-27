@@ -6,6 +6,7 @@
 #include <pun/engine/set_state.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -42,6 +43,23 @@ void clamp_sound(SetSound& s) noexcept
     }
     if (s.audio == nullptr) {
         s.shaped = false;
+    }
+    // Slicing (issue #183): a known PLAY mode; the markers sorted, without
+    // repeats or negatives (at most 64 fit).
+    SoundSlices& sl = s.slices;
+    if (sl.play != PlayMode::keys && sl.play != PlayMode::slices) {
+        sl.play = PlayMode::keys;
+    }
+    {
+        std::array<std::int64_t, SoundSlices::capacity> m{};
+        const std::span<const std::int64_t> given = sl.markers();
+        std::size_t n = 0;
+        for (const std::int64_t f : given) {
+            m[n++] = std::max<std::int64_t>(f, 0);
+        }
+        std::sort(m.begin(), m.begin() + static_cast<std::ptrdiff_t>(n));
+        const auto last = std::unique(m.begin(), m.begin() + static_cast<std::ptrdiff_t>(n));
+        sl.set_markers(std::span<const std::int64_t>(m.data(), static_cast<std::size_t>(last - m.begin())));
     }
     if (!s.shaped) {
         s.root_by_hand = false;
@@ -517,6 +535,8 @@ SamplerZone zone_of(const SetTrack& t)
     z.b.fine_tune_cents = t.b.fine_tune_cents;
     z.osc = t.a.osc; // issue #168
     z.b.osc = t.b.osc;
+    z.slices = t.a.slices; // issue #183
+    z.b.slices = t.b.slices;
     z.amp = t.amp;
     z.filter = t.filter;
     z.fm = t.fm; // issue #170
@@ -536,6 +556,8 @@ SetTrack set_track_of(const SamplerZone& z)
     set_sound_fields(t.b, z.b.sample, z.b.source, z.b.shape, z.b.loop, z.b.root_key, z.b.fine_tune_cents);
     t.a.osc = z.osc; // issue #168
     t.b.osc = z.b.osc;
+    t.a.slices = z.slices; // issue #183
+    t.b.slices = z.b.slices;
     t.amp = z.amp;
     t.filter = z.filter;
     t.fm = z.fm; // issue #170

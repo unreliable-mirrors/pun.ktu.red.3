@@ -118,6 +118,10 @@ struct SetSound {
     // oscillator, held instead of the audio (clamp_set_state empties the
     // sample fields).
     OscSettings osc;
+    // Slicing (issue #183, ADR 0209): the PLAY mode, the markers (source
+    // frames), ONE-SHOT and CHOKE. A set without them is KEYS. clamp_set_state
+    // sorts the markers, drops repeats and negatives, keeps the first 64.
+    SoundSlices slices;
 
     // The audio compares by content (same_audio), the rest by value.
     friend bool operator==(const SetSound& x, const SetSound& y) noexcept
@@ -125,7 +129,7 @@ struct SetSound {
         return same_audio(x.audio, y.audio) && x.shaped == y.shaped && x.shape == y.shape && x.loop == y.loop &&
                x.root_key == y.root_key && x.fine_tune_cents == y.fine_tune_cents &&
                x.root_by_hand == y.root_by_hand && x.hand_pitch == y.hand_pitch &&
-               x.hand_semitones == y.hand_semitones && x.osc == y.osc;
+               x.hand_semitones == y.hand_semitones && x.osc == y.osc && x.slices == y.slices;
     }
 };
 

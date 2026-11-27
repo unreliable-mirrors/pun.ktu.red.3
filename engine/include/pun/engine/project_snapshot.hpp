@@ -26,8 +26,12 @@
 #include <pun/engine/sound_shape.hpp>
 #include <pun/engine/voice_filter.hpp>
 
+#include <algorithm>
+#include <array>
+#include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <span>
 
 namespace pun::engine {
 
@@ -79,6 +83,56 @@ enum class SoundSlot : std::uint8_t {
     b = 1,
 };
 
+// Slicing (ADR 0209, issue #183): a sound's PLAY mode and its slices.
+//   - KEYS (the default): the sound plays chromatically across the keys.
+//   - SLICES: slice i plays on key slice_base_key + i (C3 = MIDI 60 and
+//     up); keys outside the slices play nothing. A slice plays at the
+//     sound's own pitch (the root path: no pitch cache, no live shifter),
+//     from its marker to the next one (the last one to E), with the zone's
+//     AMP / FILTER / FM envelopes per slice. Gated: the key's note off
+//     releases it; ONE-SHOT plays it to its end whatever the key does
+//     (PANIC still releases it). CHOKE: a new slice of the sound cuts the
+//     ones playing with the ~1 ms declick of a stolen voice. The direction
+//     applies within a slice (reverse: from its last frame back to its
+//     first; P-P plays forward); the loop is off; the tape is ignored (no
+//     tape limit, no RESUME path). An oscillator ignores SLICES.
+// The markers are slice start frames in source frames, like S and E (the
+// sample's frames for a sound without a source), sorted; the first is
+// normally S (slice_detect.hpp: detect_slices, tidy_slices). Markers
+// outside S..E are clamped to it; a slice of no frames plays nothing.
+enum class PlayMode : std::uint8_t {
+    keys,
+    slices,
+};
+
+inline constexpr std::uint8_t slice_base_key = 60; // C3: slice 1
+
+struct SoundSlices {
+    static constexpr std::size_t capacity = 64; // max_slices (slice_detect.hpp)
+
+    PlayMode play = PlayMode::keys;
+    std::array<std::int64_t, capacity> starts{}; // [0, count): the markers
+    std::uint32_t count = 0;
+    bool one_shot = false;
+    bool choke = false;
+
+    [[nodiscard]] std::span<const std::int64_t> markers() const noexcept { return {starts.data(), count}; }
+    // Sets the markers (the first `capacity` of them, as given).
+    void set_markers(std::span<const std::int64_t> markers) noexcept
+    {
+        count = static_cast<std::uint32_t>(std::min(markers.size(), capacity));
+        starts.fill(0);
+        std::copy_n(markers.begin(), count, starts.begin());
+    }
+    [[nodiscard]] bool slicing() const noexcept { return play == PlayMode::slices; }
+
+    friend bool operator==(const SoundSlices& x, const SoundSlices& y) noexcept
+    {
+        return x.play == y.play && x.one_shot == y.one_shot && x.choke == y.choke &&
+               std::ranges::equal(x.markers(), y.markers());
+    }
+};
+
 // The B sound of a zone (issue #17): everything that is per sound, as the
 // zone's own fields are for A. Shaped and analysed on its own (its S/E,
 // time, detected root, pitch cache) and looped with its own points, in its
@@ -92,6 +146,7 @@ struct SamplerSound {
     double fine_tune_cents = 0.0;
     ZoneLoop loop;
     OscSettings osc; // issue #168: on, B is an oscillator (sample and the rest ignored)
+    SoundSlices slices; // issue #183: B's PLAY mode and slices
 };
 
 // A read-only view of one of a zone's sounds, for the audio thread (no
@@ -104,6 +159,7 @@ struct SoundView {
     std::uint8_t root_key = 60;
     double fine_tune_cents = 0.0;
     OscSettings osc; // issue #168
+    const SoundSlices* slices = nullptr; // issue #183; nullptr: KEYS
 };
 
 // True if the sound plays: an oscillator, or a sample.
@@ -184,6 +240,12 @@ struct SamplerZone {
     // FM (issue #170, ADR 0192, fm.hpp): one operator per note, on A and B.
     // Read by the voices every block; AMOUNT 0 (the default) is off.
     FmSettings fm;
+    // Slicing (issue #183, ADR 0209, SoundSlices): sound A's PLAY mode and
+    // slices; B's is b.slices. Each sound uses its own: with A in SLICES and
+    // B in KEYS, a key plays A's slice and B's chromatic note, each where it
+    // has one. B's slices map from the key itself (B's offset is a pitch, and
+    // a slice has none).
+    SoundSlices slices;
 };
 
 // Why the zone's direction cannot be used as set (ADR 0025), or nullptr:
@@ -198,10 +260,10 @@ struct SamplerZone {
 {
     if (slot == SoundSlot::a) {
         return {zone.sample.get(), zone.source.get(), &zone.shape_readout, &zone.loop, zone.root_key,
-                zone.fine_tune_cents, zone.osc};
+                zone.fine_tune_cents, zone.osc, &zone.slices};
     }
     const SamplerSound& b = zone.b;
-    return {b.sample.get(), b.source.get(), &b.shape_readout, &b.loop, b.root_key, b.fine_tune_cents, b.osc};
+    return {b.sample.get(), b.source.get(), &b.shape_readout, &b.loop, b.root_key, b.fine_tune_cents, b.osc, &b.slices};
 }
 
 // True if the zone's sound in `slot` plays (an oscillator, or a sample).

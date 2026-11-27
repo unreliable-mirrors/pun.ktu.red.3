@@ -133,7 +133,10 @@
 //     "shape": { "start", "end", "mode": "speed" | "bars" | "seconds",
 //                "speed", "bars", "seconds", "tempo_bpm", "beats_per_bar" },
 //     "loop": { "on", "start", "end", "crossfade_ms" },
-//     "root": { "key", "fine_tune_cents", "by_hand", "hand_pitch", "hand_semitones" } }
+//     "root": { "key", "fine_tune_cents", "by_hand", "hand_pitch", "hand_semitones" },
+//     "play": "keys" | "slices", "slices": [ source frames ], "one_shot": false,
+//     "choke": false }
+//     (issue #183, ADR 0209; a set without them opens in KEYS)
 //   or, for an oscillator (ADR 0191), instead of all of that:
 //   <sound> = { "osc": { "wave": "sine" | "triangle" | "saw" | "square" | "noise",
 //     "oct": -3..3, "cents": -100..100, "free": false } }

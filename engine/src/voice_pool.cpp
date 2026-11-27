@@ -165,6 +165,8 @@ void VoicePool::free_slot(Voice& v) noexcept
     v.fade_in_left = 0;
     v.source = KeySource::none;
     v.glide_len = 0;
+    v.slice = false; // issue #183
+    v.one_shot = false;
     if (v.live_pending) { // GLIDE: it won't move now
         v.live_pending = false;
         --live_pending_;
@@ -191,6 +193,9 @@ VoicePool::Pick VoicePool::pick(const SoundView& sound, const void* owner, const
     if (sound.sample == nullptr) {
         return p;
     }
+    if (sound.slices != nullptr && sound.slices->slicing()) {
+        return pick_slice(sound, owner, note); // issue #183
+    }
     // Where the sound comes from (see the top of voice_pool.hpp), decided
     // before a voice is stolen for it.
     p.shift = static_cast<double>(note) - static_cast<double>(sound.root_key) + sound.fine_tune_cents / 100.0;
@@ -216,6 +221,66 @@ VoicePool::Pick VoicePool::pick(const SoundView& sound, const void* owner, const
     return p;
 }
 
+VoicePool::Pick VoicePool::pick_slice(const SoundView& sound, const void* owner, std::uint8_t key) noexcept
+{
+    Pick p;
+    p.note = sound.root_key; // the sound's own pitch (FM's period)
+    const SoundSlices& sl = *sound.slices;
+    if (key < slice_base_key || static_cast<std::uint32_t>(key - slice_base_key) >= sl.count) {
+        return p; // a key outside the slices: nothing
+    }
+    const std::size_t i = key - slice_base_key;
+    // Source frames -> frames of the playable sound, as resolve_loop maps
+    // the loop's points (loop.cpp), clamped to S..E, rounded to a frame.
+    const double frames = static_cast<double>(sound.sample->frames());
+    double offset = 0.0;
+    double scale = 1.0;
+    double lo = 0.0;
+    double hi = frames;
+    if (const ShapeReadout* r = sound.shape_readout;
+        sound.source != nullptr && r != nullptr && r->end > r->start && r->frames > 0) {
+        offset = static_cast<double>(r->start);
+        scale = static_cast<double>(r->frames) / static_cast<double>(r->end - r->start);
+        lo = static_cast<double>(r->start);
+        hi = static_cast<double>(r->end);
+    }
+    const auto map = [&](double source_frame) noexcept {
+        return std::clamp(std::round((std::clamp(source_frame, lo, hi) - offset) * scale), 0.0, frames);
+    };
+    const double from = map(static_cast<double>(sl.starts[i]));
+    const double to = i + 1 < sl.count ? map(static_cast<double>(sl.starts[i + 1])) : map(hi);
+    if (!(to > from)) {
+        return p; // a slice of no frames
+    }
+    p.source = KeySource::root;
+    p.sample = sound.sample;
+    p.owner = owner;
+    p.shift = 0.0;
+    p.slice = true;
+    p.one_shot = sl.one_shot;
+    p.choke = sl.choke;
+    p.slice_from = from;
+    p.slice_to = to;
+    return p;
+}
+
+void VoicePool::choke(std::size_t zi, std::uint8_t layer) noexcept
+{
+    Voice* layers = layer == 0 ? slots_array_.get() : b_array_.get();
+    for (std::size_t i = 0; i < voices_; ++i) {
+        Voice& v = layers[i];
+        if (v.slice && v.zone == zi && !v.envelope.idle()) {
+            v.envelope.fade(declick_frames_); // ends as a stolen voice does; the slot ends with its last layer
+            if (v.envelope.idle()) {
+                free_slot(v);
+                if (slot_idle(i)) {
+                    --active_;
+                }
+            }
+        }
+    }
+}
+
 KeySource VoicePool::note_on(std::size_t zi, const SamplerZone& zone, bool may_play_uncached, const void* owner,
                              const PitchSet* pitches, const PitchSet* pitches_b, std::uint8_t note, float velocity,
                              std::int64_t now) noexcept
@@ -230,7 +295,7 @@ KeySource VoicePool::note_on(std::size_t zi, const SamplerZone& zone, bool may_p
     }
     const SoundView sound_a = view_of(zone, SoundSlot::a);
     const SoundView sound_b = view_of(zone, SoundSlot::b);
-    const Pick a = pick(sound_a, owner, pitches, note, may_play_uncached, free_count_);
+    Pick a = pick(sound_a, owner, pitches, note, may_play_uncached, free_count_);
     // B at the key + its offset (ADR 0028), from its own root (ADR 0029).
     // A takes a live shifter first; B gets one if another is free.
     Pick b;
@@ -239,7 +304,9 @@ KeySource VoicePool::note_on(std::size_t zi, const SamplerZone& zone, bool may_p
     const int offset = zm.mod_b_offset ? zm.mod[zm.mod_count - 1].b_offset
                                        : std::clamp(zone.b_offset_semitones, -SamplerZone::max_b_offset,
                                                     SamplerZone::max_b_offset);
-    const int b_note = static_cast<int>(note) + offset;
+    // Issue #183: B in SLICES maps from the key itself.
+    const bool b_slices = !sound_b.osc.on() && sound_b.slices != nullptr && sound_b.slices->slicing();
+    const int b_note = b_slices ? static_cast<int>(note) : static_cast<int>(note) + offset;
     if (has_sound(sound_b) && b_note >= 0 && b_note <= 127) {
         b = pick(sound_b, owner, pitches_b, static_cast<std::uint8_t>(b_note), may_play_uncached,
                  free_count_ - (a.source == KeySource::live ? 1u : 0u));
@@ -249,6 +316,9 @@ KeySource VoicePool::note_on(std::size_t zi, const SamplerZone& zone, bool may_p
     if (!sounds(a.source) && !sounds(b.source)) {
         return a.source;
     }
+    // Slices ignore the tape (issue #183): only the other layers need it.
+    const bool a_keys = sounds(a.source) && !a.slice;
+    const bool b_keys = sounds(b.source) && !b.slice;
 
     // Tape length (issue #23): the key goes down with the tape it has left.
     std::int64_t tape = -1;
@@ -269,8 +339,17 @@ KeySource VoicePool::note_on(std::size_t zi, const SamplerZone& zone, bool may_p
         key.down = true;
         tape = static_cast<std::int64_t>(std::floor(z.tape_length - used));
         tape_time = used;
-        if (tape <= 0) {
-            return a.source; // no tape left: not sounded
+        if (tape <= 0 && (a_keys || b_keys)) {
+            if (!a.slice && !b.slice) {
+                return a.source; // no tape left: not sounded
+            }
+            // Issue #183: the slices play; the layers on the tape don't.
+            if (a_keys) {
+                a = Pick{};
+            }
+            if (b_keys) {
+                b = Pick{};
+            }
         }
     } else {
         z.tape_length = 0.0;
@@ -292,6 +371,14 @@ KeySource VoicePool::note_on(std::size_t zi, const SamplerZone& zone, bool may_p
                 path->count = 0;
             }
         }
+    }
+
+    // CHOKE (issue #183): a new slice of a sound cuts the ones playing.
+    if (a.slice && a.choke) {
+        choke(zi, 0);
+    }
+    if (b.slice && b.choke) {
+        choke(zi, 1);
     }
 
     // A free slot, one whose filter is not ringing out first (issue #24).
@@ -353,7 +440,7 @@ KeySource VoicePool::note_on(std::size_t zi, const SamplerZone& zone, bool may_p
     if (resume) {
         for (std::size_t l = 0; l < 2; ++l) {
             KeyPath& path = *key_path(zi, note, l);
-            if (z.loop_sounds[l] == nullptr) {
+            if (z.loop_sounds[l] == nullptr || (l == 0 ? a.slice : b.slice)) { // a slice has no path (issue #183)
                 path.count = 0;
                 continue;
             }
@@ -371,13 +458,13 @@ KeySource VoicePool::note_on(std::size_t zi, const SamplerZone& zone, bool may_p
         }
     }
     const std::uint64_t serial = next_serial_++;
-    if (sounds(a.source)) {
-        start_layer(slots_array_[slot], a, zone, zi, 0, note, velocity, now, tape, paths[0], resumed[0] ? &at[0] : nullptr,
-                    tape_time);
+    if (sounds(a.source)) { // a slice: no tape (issue #183)
+        start_layer(slots_array_[slot], a, zone, zi, 0, note, velocity, now, a.slice ? -1 : tape, paths[0],
+                    resumed[0] ? &at[0] : nullptr, tape_time);
     }
     if (sounds(b.source)) {
-        start_layer(b_array_[slot], b, zone, zi, 1, note, velocity, now, tape, paths[1], resumed[1] ? &at[1] : nullptr,
-                    tape_time);
+        start_layer(b_array_[slot], b, zone, zi, 1, note, velocity, now, b.slice ? -1 : tape, paths[1],
+                    resumed[1] ? &at[1] : nullptr, tape_time);
     }
     slots_array_[slot].serial = serial;
     b_array_[slot].serial = serial;
@@ -470,6 +557,18 @@ bool VoicePool::start_layer(Voice& v, const Pick& p, const SamplerZone& zone, st
     // older sound) keeps it, clamped to its length.
     v.loop_sound = p.source == KeySource::stale ? nullptr : z.loop_sounds[layer];
     v.loop = voice_loop;
+    // Slices (issue #183): the read held to the slice, no loop.
+    v.slice = p.slice;
+    v.one_shot = p.slice && p.one_shot;
+    v.read_lo = -1.0;
+    v.read_end = static_cast<double>(sample->frames());
+    if (p.slice) {
+        v.read_lo = p.slice_from - 1.0;
+        v.read_end = p.slice_to;
+        v.position = reverse ? p.slice_to - 1.0 : p.slice_from;
+        v.loop_sound = nullptr;
+        v.loop = LoopPoints{};
+    }
     v.velocity = std::min(velocity, 1.0f);
     v.note = key; // the key (note_off, tape); the layer plays p.note
     v.resampler = zone.resampler;
@@ -653,7 +752,7 @@ void VoicePool::note_off(std::size_t zi, std::uint8_t note, std::int64_t now) no
         bool released = false;
         for (Voice* layers : {slots_array_.get(), b_array_.get()}) {
             Voice& v = layers[i];
-            if (v.note == note && v.zone == zi && v.envelope.held()) {
+            if (v.note == note && v.zone == zi && v.envelope.held() && !v.one_shot) { // ONE-SHOT plays on (issue #183)
                 v.envelope.release();
                 released = true;
                 v.path = nullptr; // RESUME: the key rewinds; its path stops here
@@ -676,6 +775,10 @@ bool VoicePool::legato(std::size_t zi, const SamplerZone& zone, const void* owne
                        std::uint8_t note, std::uint32_t glide_frames, std::int64_t now) noexcept
 {
     if (note > 127 || from > 127 || zi >= zone_count_) {
+        return false;
+    }
+    // Issue #183: in SLICES each key is its own slice: a fresh note.
+    if ((!zone.osc.on() && zone.slices.slicing()) || (!zone.b.osc.on() && zone.b.slices.slicing())) {
         return false;
     }
     // The newest held voice of `from` in the zone.
@@ -1275,6 +1378,12 @@ VoiceInfo VoicePool::layer_info(const Voice& v) const noexcept
     info.glide_semitones = glide_offset(v, v.frames_played); // ADR 0205
     info.glide_left =
         v.glide_len == 0 ? 0 : std::max<std::int64_t>(0, v.glide_at + static_cast<std::int64_t>(v.glide_len) - v.frames_played);
+    if (v.slice && v.source != KeySource::osc) { // issue #183
+        info.slice = true;
+        info.one_shot = v.one_shot;
+        info.slice_from = v.read_lo + 1.0;
+        info.slice_to = v.read_end;
+    }
     return info;
 }
 
@@ -1401,6 +1510,12 @@ namespace {
     return position > -1.0 && position < end;
 }
 
+// Within (lo, end): a slice's read (issue #183); lo -1: the whole sound.
+[[nodiscard]] inline bool inside(double position, double lo, double end) noexcept
+{
+    return position > lo && position < end;
+}
+
 // The seam of a FWD / REV loop (issue #22): LoopSeam (loop.hpp), shared with
 // the audition voice (issue #105).
 using Seam = LoopSeam;
@@ -1457,7 +1572,9 @@ VoicePool::Rendered VoicePool::render_voice(Voice& v, R& resampler, float* left,
     // that moved points left behind, the same way. A moved loop is taken at
     // the first frame it may be (adopt_loop), rendering frame by frame while
     // it waits, so when it lands does not depend on how a render is split.
-    const double end = static_cast<double>(v.sample->frames());
+    // A slice (issue #183) reads (read_lo, read_end) only.
+    const double end = v.slice ? v.read_end : static_cast<double>(v.sample->frames());
+    const double lo = v.slice ? v.read_lo : -1.0;
     std::uint32_t done = 0;
     while (done < frames) {
         bool waiting = false;
@@ -1489,7 +1606,7 @@ VoicePool::Rendered VoicePool::render_voice(Voice& v, R& resampler, float* left,
         }
         done += r.frames;
         if (turning) {
-            if (v.turn_left == 0 && !inside(v.position, end)) {
+            if (v.turn_left == 0 && !inside(v.position, lo, end)) {
                 return {done, true}; // the new direction ran out during the crossfade
             }
         } else if (r.frames == 0) {
@@ -1508,8 +1625,10 @@ VoicePool::Rendered VoicePool::render_plain(Voice& v, R& resampler, float* left,
     const float* c1 = sample.channel(1);
     // Playable positions are (-1, frames): the last frame interpolates
     // towards the trailing guard zero (the first one, in reverse, towards
-    // the leading one).
-    const double end = static_cast<double>(sample.frames());
+    // the leading one). A slice (issue #183): (its first frame - 1, its end),
+    // reading the sound on either side of it as the resampler needs.
+    const double end = v.slice ? v.read_end : static_cast<double>(sample.frames());
+    const double lo = v.slice ? v.read_lo : -1.0;
     const double declick = static_cast<double>(declick_frames_);
     const double rate = v.rate;
     double position = v.position;
@@ -1554,7 +1673,7 @@ VoicePool::Rendered VoicePool::render_plain(Voice& v, R& resampler, float* left,
         // Short fade as the sample runs out, so a sample that does not end
         // at zero doesn't click. `remaining`: output frames left. A looped
         // read fades only when it heads out of the sound past the loop.
-        const double distance = rate >= 0.0 ? end - position : position + 1.0;
+        const double distance = rate >= 0.0 ? end - position : position - lo;
         const double remaining = distance * v.inv_abs_rate;
         float gain = env * v.velocity * next_mix(v);
         bool fade_end = true;
@@ -1570,7 +1689,7 @@ VoicePool::Rendered VoicePool::render_plain(Voice& v, R& resampler, float* left,
                 main_gain *= static_cast<float>(remaining * inv_declick_);
             }
             const double tp = v.turn_position;
-            const double turn_distance = v.turn_rate >= 0.0 ? end - tp : tp + 1.0;
+            const double turn_distance = v.turn_rate >= 0.0 ? end - tp : tp - lo;
             const double turn_remaining = turn_distance * v.inv_abs_rate;
             float old_gain = x;
             bool old_fade = true;
@@ -1580,8 +1699,8 @@ VoicePool::Rendered VoicePool::render_plain(Voice& v, R& resampler, float* left,
             if (old_fade && turn_remaining < declick) {
                 old_gain *= static_cast<float>(turn_remaining * inv_declick_);
             }
-            const bool main_in = inside(position, end);
-            const bool turn_in = inside(tp, end);
+            const bool main_in = inside(position, lo, end);
+            const bool turn_in = inside(tp, lo, end);
             float l = 0.0f;
             float r = 0.0f;
             if (main_in) {
@@ -1665,7 +1784,7 @@ VoicePool::Rendered VoicePool::render_plain(Voice& v, R& resampler, float* left,
                 }
                 position += rate;
             }
-            if (position >= end || position <= -1.0) {
+            if (position >= end || position <= lo) {
                 ended = true;
                 ++i;
                 break;

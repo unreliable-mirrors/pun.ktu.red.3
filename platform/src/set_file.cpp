@@ -374,6 +374,7 @@ constexpr std::array<const char*, 4> filter_types{"off", "low_pass", "high_pass"
 constexpr std::array<const char*, 2> resamplers{"linear", "sinc"};
 constexpr std::array<const char*, 3> directions{"forward", "reverse", "ping_pong"};
 constexpr std::array<const char*, 2> tape_modes{"restart", "resume"};
+constexpr std::array<const char*, 2> play_modes{"keys", "slices"}; // issue #183
 // Issue #168: "none" is never written (a sample sound has no "osc").
 constexpr std::array<const char*, engine::osc_wave_count> osc_waves{"none", "sine", "triangle", "saw", "square", "noise"};
 static_assert(static_cast<int>(engine::OscWave::noise) == 5);
@@ -424,6 +425,15 @@ juce::var sound_to_json(const engine::SetSound& s, const std::vector<NamedSample
     root->setProperty("hand_pitch", s.hand_pitch);
     root->setProperty("hand_semitones", s.hand_semitones);
     o->setProperty("root", juce::var(root));
+    // Slicing (issue #183, ADR 0209).
+    o->setProperty("play", enum_name(s.slices.play, play_modes));
+    juce::Array<juce::var> slices;
+    for (const std::int64_t f : s.slices.markers()) {
+        slices.add(static_cast<juce::int64>(f));
+    }
+    o->setProperty("slices", slices);
+    o->setProperty("one_shot", s.slices.one_shot);
+    o->setProperty("choke", s.slices.choke);
     return keep;
 }
 
@@ -463,6 +473,25 @@ void sound_from_json(const juce::var& o, engine::SetSound& s)
         s.hand_pitch = number_or(root, "hand_pitch", s.hand_pitch);
         s.hand_semitones = number_or(root, "hand_semitones", s.hand_semitones);
     }
+    // Slicing (issue #183): a set from before it has none of these: KEYS.
+    s.slices.play = enum_or(o, "play", play_modes, s.slices.play);
+    if (const auto* list = o["slices"].getArray()) {
+        std::vector<std::int64_t> markers;
+        for (const juce::var& f : *list) {
+            if (markers.size() == engine::SoundSlices::capacity) {
+                break;
+            }
+            if (f.isInt() || f.isInt64() || f.isDouble()) {
+                const double d = static_cast<double>(f);
+                if (std::isfinite(d)) {
+                    markers.push_back(static_cast<std::int64_t>(std::clamp(std::round(d), 0.0, 9.0e15)));
+                }
+            }
+        }
+        s.slices.set_markers(markers);
+    }
+    s.slices.one_shot = bool_or(o, "one_shot", s.slices.one_shot);
+    s.slices.choke = bool_or(o, "choke", s.slices.choke);
 }
 
 juce::var track_to_json(const engine::SetTrack& t, const std::vector<NamedSample>& names)

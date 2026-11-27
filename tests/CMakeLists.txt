@@ -151,6 +151,7 @@ pun_add_test_suite(tests_fast fast
     fast/set_clips_test.cpp
     fast/set_modulators_test.cpp
     fast/slice_detect_test.cpp
+    fast/slices_test.cpp
     fast/snapshot_exchange_test.cpp
     fast/sound_shape_test.cpp
     fast/spsc_queue_test.cpp
