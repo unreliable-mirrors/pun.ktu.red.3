@@ -49,11 +49,11 @@ std::optional<RecoveryInfo> RecoveryFiles::parse_info(const std::string& json)
 }
 
 SetWriteResult RecoveryFiles::write(const std::filesystem::path& folder, const engine::SetState& state,
-                                    RecoveryInfo info)
+                                    RecoveryInfo info, SetWriteCache* cache)
 {
     // The set first; the info only once the set is written, so an info
     // never describes a set file that failed.
-    SetWriteResult r = SetFile::write(set_file(folder), state);
+    SetWriteResult r = SetFile::write(set_file(folder), state, cache);
     if (!r.ok) {
         return r;
     }

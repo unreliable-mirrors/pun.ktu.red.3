@@ -1,0 +1,4 @@
+{ "format": 1, "app": "pun.ktu.red.3",
+  "samples": [ { "name": "0001.wav", "sample_rate": 48000, "channels": 1, "frames": 4800 } ],
+  "tracks": [ { "a": { "audio": "0001.wav", "shaped": true, "shape": { "start": 100, "end": 4700, "mode": "speed", "speed": 1.5, "bars": 1, "seconds": 1, "tempo_bpm": 120, "beats_per_bar": 4, "keep_pitch": false }, "root": { "key": 69 } },
+                "amp": { "attack_seconds": 0.001, "decay_seconds": 0, "sustain_level": 1, "release_seconds": 0.02 } } ] }

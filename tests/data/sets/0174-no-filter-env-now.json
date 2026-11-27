@@ -1,0 +1,6 @@
+{ "format": 1, "app": "pun.ktu.red.3",
+  "samples": [ { "name": "0001.wav", "sample_rate": 48000, "channels": 1, "frames": 4800 } ],
+  "tracks": [ { "a": { "audio": "0001.wav", "root": { "key": 69 }, "loop": { "on": true, "start": 0, "end": 4800, "crossfade_ms": 5 } },
+                "amp": { "attack_seconds": 0.004, "decay_seconds": 0.05, "sustain_level": 0.4, "release_seconds": 0.08 },
+                "filter": { "type": "low_pass", "cutoff_hz": 600, "resonance": 0.3, "env_octaves": 3 },
+                "filter_env": { "attack_seconds": 0.004, "decay_seconds": 0.05, "sustain_level": 0.4, "release_seconds": 0.08, "vel": 0 } } ] }

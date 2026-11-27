@@ -220,12 +220,17 @@ if(TARGET platform)
         fast/set_file_test.cpp
         fast/keymap_set_test.cpp
         fast/dspreset_import_test.cpp
+        fast/set_fuzz_test.cpp
+        fast/set_migration_test.cpp
+        fast/set_save_stream_test.cpp
         fast/set_io_test.cpp
         fast/export_resampler_test.cpp
         fast/export_writer_test.cpp
         support/pump_messages.cpp)
     target_link_libraries(tests_platform_fast PRIVATE platform engine_alloc_hook Catch2::Catch2WithMain)
     target_include_directories(tests_platform_fast PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
+    # Issue #200: the stored sets of each format change (tests/data/sets).
+    target_compile_definitions(tests_platform_fast PRIVATE PUN_TEST_DATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/data")
     pun_target_defaults(tests_platform_fast)
     pun_precompile_juce_tests(tests_platform_fast)
     pun_discover_tests(tests_platform_fast fast SPLIT_RT_GUARD)

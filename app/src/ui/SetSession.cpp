@@ -302,9 +302,10 @@ void SetSession::step_autosave(double now_ms)
     timer_.started(m, now_ms);
     // Captured here like a save (not a save: the clean mark stays).
     platform::RecoveryInfo info{path_, name(), 0};
-    autosave_ticket_ = io_->run([folder = recovery_.folder, state = capture(), info = std::move(info)] {
-        return platform::RecoveryFiles::write(folder, state, info);
-    });
+    autosave_ticket_ = io_->run(
+        [folder = recovery_.folder, state = capture(), info = std::move(info), cache = autosave_cache_] {
+            return platform::RecoveryFiles::write(folder, state, info, cache.get());
+        });
 }
 
 void SetSession::autosave_done(const platform::SetIo::Done& done)

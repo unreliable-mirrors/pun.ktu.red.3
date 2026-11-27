@@ -58,7 +58,10 @@ struct RecoveryFiles {
         return folder / "recovery.json";
     }
 
-    static SetWriteResult write(const std::filesystem::path& folder, const engine::SetState& state, RecoveryInfo info);
+    // With `cache` (autosave's, issue #200), samples unchanged since the last
+    // write are copied from the previous recovery file (SetFile::write).
+    static SetWriteResult write(const std::filesystem::path& folder, const engine::SetState& state, RecoveryInfo info,
+                                SetWriteCache* cache = nullptr);
     static SetWriteResult remove(const std::filesystem::path& folder);
     [[nodiscard]] static bool exists(const std::filesystem::path& folder);
     [[nodiscard]] static std::optional<RecoveryInfo> read_info(const std::filesystem::path& folder);

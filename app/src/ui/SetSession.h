@@ -276,6 +276,10 @@ private:
     std::optional<engine::SetState> recovered_; // read at start, kept for RECOVER
     std::uint64_t offer_ticket_ = 0;
     std::uint64_t autosave_ticket_ = 0;
+    // Issue #200: what the last autosave wrote, so the next one copies the
+    // samples that haven't changed. Used only on the set thread (each
+    // autosave job holds it).
+    std::shared_ptr<platform::SetWriteCache> autosave_cache_ = std::make_shared<platform::SetWriteCache>();
     bool recover_next_ = false; // the unsaved box asks before RECOVER
     juce::String offer_text_;
 };

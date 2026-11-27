@@ -148,10 +148,30 @@
 // Any thread but the audio thread (the saver thread, a loader thread).
 // Nothing throws out of these: failures come back with a short reason in
 // capitals, for the message slot (NOT SAVED: <reason>, CAN'T OPEN: <reason>).
+//
+// Sturdier save and load (issue #200, ADR 0223):
+// - A save streams: the zip is written as it goes (our own writer, not
+//   JUCE's builder, which held every entry in memory), each sample's WAV
+//   made in 64K-frame chunks straight into the file, its CRC and size
+//   patched into the entry's header after. A save holds one chunk of
+//   memory, not the set. A zip is limited to 4 GB (no ZIP64): a bigger set
+//   isn't saved (SET TOO BIG TO SAVE).
+// - With a SetWriteCache (autosave's), a sample still the same (the same
+//   engine::Sample, which never changes) is copied from the file the cache
+//   last wrote, as stored bytes with its known CRC: not made into a WAV
+//   again. The file must be the one written then (its size and time
+//   unchanged), and each entry's header is checked before it is copied;
+//   anything else writes the sample afresh.
+// - Opening decodes each WAV straight from the zip. A JSON nested deeper
+//   than 64 levels, a set.json over 256 MB, or a WAV header claiming more
+//   audio than its entry holds is refused with a reason, before anything
+//   that size is read or allocated.
 
 #include <pun/engine/set_state.hpp>
 
+#include <cstdint>
 #include <filesystem>
+#include <memory>
 #include <optional>
 #include <string>
 #include <string_view>
@@ -185,6 +205,8 @@ inline constexpr std::string_view cant_write = "CAN'T WRITE THE FILE";
 inline constexpr std::string_view cant_replace = "CAN'T REPLACE THE FILE";
 inline constexpr std::string_view missing_sample = "A SAMPLE IS MISSING";
 inline constexpr std::string_view bad_sample = "A SAMPLE IS DAMAGED";
+// Issue #200: over a zip's 4 GB (no ZIP64).
+inline constexpr std::string_view too_big = "SET TOO BIG TO SAVE";
 // A saved sound (issue #194): the file is gone; a zip without sound.json
 // (a set, say); a sound.json whose "kind" isn't "sound".
 inline constexpr std::string_view sound_not_found = "SOUND NOT FOUND";
@@ -217,6 +239,27 @@ struct LibraryReadResult {
     explicit operator bool() const noexcept { return reason.empty(); }
 };
 
+// What a write left in its file, for the next write to reuse (issue #200):
+// autosave keeps one, on the set thread. Each sample written, by a weak
+// pointer (a sample let go of is not kept alive), with where its stored
+// bytes are. Not shared between threads.
+struct SetWriteCache {
+    struct Entry {
+        std::weak_ptr<const engine::Sample> sample;
+        std::uint64_t header_offset = 0; // the entry's local header
+        std::uint64_t data_offset = 0;   // its stored bytes (the WAV)
+        std::uint64_t size = 0;
+        std::uint32_t crc = 0;
+    };
+    std::filesystem::path file; // the file written last; empty: nothing to reuse
+    std::uintmax_t file_size = 0;
+    std::filesystem::file_time_type file_time{};
+    std::vector<Entry> entries;
+    // The last write's samples: copied from the file, and made afresh.
+    std::size_t reused = 0;
+    std::size_t encoded = 0;
+};
+
 class SetFile {
 public:
     // A sound library's JSON text (above).
@@ -229,7 +272,11 @@ public:
     // Writes `state` to `<path>.tmp`, flushes it, then renames it over
     // `path` (made with its folder if missing). On failure `path` is left
     // as it was and the temporary file removed.
-    static SetWriteResult write(const std::filesystem::path& path, const engine::SetState& state);
+    // With `cache` (issue #200), samples unchanged since the cache's last
+    // write to this same path are copied from it, and the cache then
+    // describes this write (left as it was when the write fails).
+    static SetWriteResult write(const std::filesystem::path& path, const engine::SetState& state,
+                                SetWriteCache* cache = nullptr);
 
     // Reads and checks a set file. A newer format is refused.
     [[nodiscard]] static SetReadResult read(const std::filesystem::path& path);

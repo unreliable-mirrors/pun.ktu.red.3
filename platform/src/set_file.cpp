@@ -11,6 +11,7 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <map>
 #include <memory>
 #include <optional>
 #include <stdexcept>
@@ -166,50 +167,7 @@ juce::String name_of(const std::vector<NamedSample>& names, const std::shared_pt
     return {};
 }
 
-struct SampleEntry {
-    juce::String name;
-    juce::MemoryBlock data;
-};
-
 constexpr int wav_chunk_frames = 1 << 16;
-
-// The sample as a 32-bit float WAV (JUCE's writer), at its own rate and channels.
-juce::MemoryBlock wav_of(const engine::Sample& sample)
-{
-    juce::MemoryBlock block;
-    {
-        std::unique_ptr<juce::OutputStream> stream = std::make_unique<juce::MemoryOutputStream>(block, false);
-        juce::WavAudioFormat wav;
-        const auto options = juce::AudioFormatWriterOptions{}
-                                 .withSampleRate(sample.sample_rate())
-                                 .withNumChannels(static_cast<int>(sample.channel_count()))
-                                 .withBitsPerSample(32)
-                                 .withSampleFormat(juce::AudioFormatWriterOptions::SampleFormat::floatingPoint);
-        auto writer = wav.createWriterFor(stream, options);
-        if (writer == nullptr) {
-            throw std::runtime_error("no WAV writer");
-        }
-        for (std::int64_t at = 0; at < sample.frames(); at += wav_chunk_frames) {
-            const int n = static_cast<int>(std::min<std::int64_t>(wav_chunk_frames, sample.frames() - at));
-            const float* channels[3] = {sample.channel(0) + at, sample.channel(1) + at, nullptr};
-            if (!writer->writeFromFloatArrays(channels, static_cast<int>(sample.channel_count()), n)) {
-                throw std::runtime_error("WAV write failed");
-            }
-        }
-    } // the writer finishes the header and lets go of the stream
-    return block;
-}
-
-// Each sound's audio as a WAV, once per sample.
-std::vector<SampleEntry> collect_samples(const std::vector<NamedSample>& names)
-{
-    std::vector<SampleEntry> out;
-    out.reserve(names.size());
-    for (const auto& n : names) {
-        out.push_back({n.name, wav_of(*n.sample)});
-    }
-    return out;
-}
 
 juce::var samples_to_json(const std::vector<NamedSample>& names)
 {
@@ -240,19 +198,27 @@ struct SampleInfo {
     std::int64_t frames = -1;
 };
 
-SampleInfo sample_info(const juce::var& samples, const juce::String& name)
+// What set.json says of each sample, by name (the last entry of a name
+// wins). Made once: a giant "samples" list isn't walked once per sound
+// (issue #200).
+std::map<juce::String, SampleInfo> sample_infos(const juce::var& samples)
 {
-    SampleInfo info;
+    std::map<juce::String, SampleInfo> out;
     if (const auto* list = samples.getArray()) {
         for (const auto& s : *list) {
-            if (s.isObject() && s["name"].toString() == name) {
-                info.sample_rate = number_or(s, "sample_rate", 0.0);
-                info.channels = static_cast<std::int64_t>(number_or(s, "channels", 0.0));
-                info.frames = static_cast<std::int64_t>(number_or(s, "frames", -1.0));
+            if (!s.isObject() || !s["name"].isString()) {
+                continue;
             }
+            // Pulled into range first: a huge or negative number can't be
+            // cast as it is (issue #200, the fuzz test).
+            SampleInfo info;
+            info.sample_rate = number_or(s, "sample_rate", 0.0);
+            info.channels = static_cast<std::int64_t>(std::clamp(number_or(s, "channels", 0.0), -1.0, 1.0e6));
+            info.frames = static_cast<std::int64_t>(std::clamp(number_or(s, "frames", -1.0), -1.0, 9.0e15));
+            out[s["name"].toString()] = info;
         }
     }
-    return info;
+    return out;
 }
 
 // Decodes one sample from the zip; nullptr if it isn't there (`missing`) or
@@ -266,21 +232,24 @@ std::shared_ptr<const engine::Sample> decode_sample(juce::ZipFile& zip, const ju
         missing = true;
         return nullptr;
     }
-    std::unique_ptr<juce::InputStream> zipped(zip.createStreamForEntry(*entry));
-    if (zipped == nullptr) {
-        return nullptr;
-    }
-    juce::MemoryBlock bytes;
-    zipped->readIntoMemoryBlock(bytes);
+    // Issue #200: decoded straight from the zip (no copy of the WAV's bytes
+    // in memory first). The reader owns the stream (and deletes it if the
+    // WAV can't be opened).
     juce::WavAudioFormat wav;
-    std::unique_ptr<juce::AudioFormatReader> reader(
-        wav.createReaderFor(new juce::MemoryInputStream(bytes, false), true));
+    std::unique_ptr<juce::AudioFormatReader> reader(wav.createReaderFor(zip.createStreamForEntry(*entry), true));
     if (reader == nullptr) {
         return nullptr;
     }
     const auto channels = reader->numChannels;
     const auto frames = static_cast<std::int64_t>(reader->lengthInSamples);
-    if (channels < 1 || channels > engine::Sample::max_channels || frames < 1 || !(reader->sampleRate > 0.0)) {
+    if (channels < 1 || channels > engine::Sample::max_channels || frames < 1 || !(reader->sampleRate > 0.0) ||
+        reader->bitsPerSample < 8) {
+        return nullptr;
+    }
+    // A header claiming more audio than the entry holds (a damaged or
+    // hand-made file) is refused before anything that size is allocated.
+    const auto frame_bytes = static_cast<std::int64_t>(channels) * (reader->bitsPerSample / 8);
+    if (frames > static_cast<std::int64_t>(entry->uncompressedSize) / frame_bytes) {
         return nullptr;
     }
     if ((info.channels != 0 && info.channels != static_cast<std::int64_t>(channels)) ||
@@ -310,6 +279,7 @@ std::string read_samples(juce::ZipFile& zip, const juce::var& samples, const std
                          engine::SetState& state)
 {
     std::vector<NamedSample> decoded;
+    const auto infos = refs.empty() ? std::map<juce::String, SampleInfo>{} : sample_infos(samples);
     for (const auto& ref : refs) {
         std::shared_ptr<const engine::Sample> sample;
         for (const auto& d : decoded) {
@@ -319,7 +289,12 @@ std::string read_samples(juce::ZipFile& zip, const juce::var& samples, const std
         }
         if (sample == nullptr) {
             bool missing = false;
-            sample = decode_sample(zip, ref.name, sample_info(samples, ref.name), missing);
+            try {
+                const auto info = infos.find(ref.name);
+                sample = decode_sample(zip, ref.name, info == infos.end() ? SampleInfo{} : info->second, missing);
+            } catch (...) { // too big to hold (a damaged header), or the Sample refused it
+                sample = nullptr;
+            }
             if (sample == nullptr) {
                 return std::string(missing ? set_reason::missing_sample : set_reason::bad_sample);
             }
@@ -1956,6 +1931,48 @@ engine::SetState sound_part(const engine::SetState& sound)
     return one;
 }
 
+// Issue #200 (the fuzz test): JUCE's JSON reader goes one call deeper per
+// level of nesting, so a file nested a hundred thousand deep ran it out of
+// stack. Our files nest 7 deep; deeper than this is refused unread.
+constexpr int json_depth_max = 64;
+
+bool nested_too_deep(std::string_view json)
+{
+    int depth = 0;
+    bool in_string = false;
+    bool escaped = false;
+    for (const char c : json) {
+        if (in_string) {
+            if (escaped) {
+                escaped = false;
+            } else if (c == '\\') {
+                escaped = true;
+            } else if (c == '"') {
+                in_string = false;
+            }
+        } else if (c == '"') {
+            in_string = true;
+        } else if (c == '[' || c == '{') {
+            if (++depth > json_depth_max) {
+                return true;
+            }
+        } else if (c == ']' || c == '}') {
+            --depth;
+        }
+    }
+    return false;
+}
+
+// JSON text as JUCE's var; false when it isn't JSON (or nests too deep).
+bool parse_text(std::string_view json, juce::var& root)
+{
+    if (json.size() > static_cast<std::size_t>(std::numeric_limits<int>::max()) || nested_too_deep(json)) {
+        return false;
+    }
+    const auto text = juce::String::fromUTF8(json.data(), static_cast<int>(json.size()));
+    return juce::JSON::parse(text, root).wasOk();
+}
+
 // set.json's state, unclamped and without samples (`refs` gets the sounds'
 // sample names, `samples` the "samples" list). With `kind` (a saved sound's
 // "sound"), a file of another kind is refused.
@@ -1964,8 +1981,7 @@ SetReadResult parse_json(std::string_view json, std::vector<SampleRef>* refs, ju
 {
     try {
         juce::var root;
-        const auto text = juce::String::fromUTF8(json.data(), static_cast<int>(json.size()));
-        if (juce::JSON::parse(text, root).failed() || !root.isObject()) {
+        if (!parse_text(json, root) || !root.isObject()) {
             return failed_read(set_reason::broken_json);
         }
         const juce::var& format = root["format"];
@@ -2026,8 +2042,7 @@ LibraryReadResult SetFile::library_from_json(std::string_view json)
     LibraryReadResult r;
     try {
         juce::var root;
-        const auto text = juce::String::fromUTF8(json.data(), static_cast<int>(json.size()));
-        if (juce::JSON::parse(text, root).failed() || !root.isObject() || !is_number(root["format"])) {
+        if (!parse_text(json, root) || !root.isObject() || !is_number(root["format"])) {
             r.reason = set_reason::broken_json;
             return r;
         }
@@ -2067,11 +2082,366 @@ LibraryReadResult SetFile::library_from_json(std::string_view json)
 
 namespace {
 
+// ---- the zip, written as it goes (issue #200) --------------------------------------
+
+// CRC-32 (the zip's: reflected 0xEDB88320), eight bytes at a time.
+struct Crc32Tables {
+    std::array<std::array<std::uint32_t, 256>, 8> t{};
+    Crc32Tables()
+    {
+        for (std::uint32_t i = 0; i < 256; ++i) {
+            std::uint32_t c = i;
+            for (int k = 0; k < 8; ++k) {
+                c = (c & 1u) != 0 ? 0xEDB88320u ^ (c >> 1) : c >> 1;
+            }
+            t[0][i] = c;
+        }
+        for (std::size_t s = 1; s < 8; ++s) {
+            for (std::uint32_t i = 0; i < 256; ++i) {
+                t[s][i] = (t[s - 1][i] >> 8) ^ t[0][t[s - 1][i] & 0xFFu];
+            }
+        }
+    }
+};
+
+std::uint32_t crc32_update(std::uint32_t crc, const void* data, std::size_t size)
+{
+    static const Crc32Tables tables;
+    const auto& t = tables.t;
+    const auto* p = static_cast<const unsigned char*>(data);
+    crc = ~crc;
+    while (size >= 8) {
+        const std::uint32_t lo = (static_cast<std::uint32_t>(p[0]) | (static_cast<std::uint32_t>(p[1]) << 8) |
+                                  (static_cast<std::uint32_t>(p[2]) << 16) | (static_cast<std::uint32_t>(p[3]) << 24)) ^
+                                 crc;
+        crc = t[7][lo & 0xFFu] ^ t[6][(lo >> 8) & 0xFFu] ^ t[5][(lo >> 16) & 0xFFu] ^ t[4][lo >> 24] ^ t[3][p[4]] ^
+              t[2][p[5]] ^ t[1][p[6]] ^ t[0][p[7]];
+        p += 8;
+        size -= 8;
+    }
+    while (size-- > 0) {
+        crc = t[0][(crc ^ *p++) & 0xFFu] ^ (crc >> 8);
+    }
+    return ~crc;
+}
+
+constexpr std::uint64_t zip32_max = 0xFFFFFFFFull;
+constexpr std::uint16_t zip_stored = 0;
+constexpr std::uint16_t zip_deflated = 8;
+constexpr std::uint16_t zip_utf8_names = 1u << 11;
+constexpr int local_header_size = 30;
+constexpr int local_crc_at = 14; // the CRC, then the two sizes
+
+// A zip written front to back into `out`: each entry's local header, its
+// data, and at the end the central directory. A streamed entry's CRC and
+// sizes are patched into its header once its data is written (no data
+// descriptor; JUCE's reader goes by the central directory anyway).
+class ZipStreamWriter {
+public:
+    struct Written {
+        std::string name;
+        std::uint16_t method = zip_stored;
+        std::uint32_t crc = 0;
+        std::uint64_t compressed = 0;
+        std::uint64_t size = 0;
+        std::uint64_t header_offset = 0;
+        std::uint64_t data_offset = 0;
+    };
+
+    ZipStreamWriter(juce::FileOutputStream& out, juce::Time time) : out_(out)
+    {
+        dos_time_ = static_cast<std::uint16_t>((time.getSeconds() / 2) + (time.getMinutes() << 5) + (time.getHours() << 11));
+        dos_date_ = static_cast<std::uint16_t>(time.getDayOfMonth() + ((time.getMonth() + 1) << 5) +
+                                               (std::max(time.getYear() - 1980, 0) << 9));
+    }
+
+    bool too_big() const noexcept { return too_big_; }
+
+    // A whole entry from memory: `data` is what is stored (deflated already
+    // for zip_deflated), `size` and `crc` the uncompressed data's.
+    bool add(const std::string& name, std::uint16_t method, const void* data, std::size_t stored, std::uint64_t size,
+             std::uint32_t crc)
+    {
+        if (!begin(name, method)) {
+            return false;
+        }
+        if (stored > 0 && !raw(data, stored)) {
+            return false;
+        }
+        current_.crc = crc;
+        current_.compressed = stored;
+        current_.size = size;
+        return finish_entry();
+    }
+
+    // A stored entry written in pieces: begin_stored(), then write() (or
+    // copy(), with the CRC known) as often as needed, then end_stored().
+    bool begin_stored(const std::string& name)
+    {
+        crc_ = 0;
+        return begin(name, zip_stored);
+    }
+    bool write(const void* data, std::size_t n)
+    {
+        crc_ = crc32_update(crc_, data, n);
+        return raw(data, n);
+    }
+    bool copy(const void* data, std::size_t n) { return raw(data, n); }
+    bool end_stored(std::optional<std::uint32_t> known_crc = std::nullopt)
+    {
+        current_.crc = known_crc.value_or(crc_);
+        current_.compressed = position() - current_.data_offset;
+        current_.size = current_.compressed;
+        return finish_entry();
+    }
+    // Drops the entry begun last (a copy that failed half-way): the file is
+    // cut back to its header, to be written again.
+    bool abandon()
+    {
+        return out_.setPosition(static_cast<juce::int64>(current_.header_offset)) && out_.truncate().wasOk();
+    }
+
+    const Written& last() const noexcept { return entries_.back(); }
+    const Written& current() const noexcept { return current_; }
+
+    // The central directory and its end record.
+    bool finish()
+    {
+        const std::uint64_t start = position();
+        for (const auto& e : entries_) {
+            out_.writeInt(0x02014b50);
+            out_.writeShort(20); // made by: 2.0
+            write_common(e);
+            out_.writeShort(0); // comment length
+            out_.writeShort(0); // disk number
+            out_.writeShort(0); // internal attributes
+            out_.writeInt(0);   // external attributes
+            out_.writeInt(static_cast<int>(static_cast<std::uint32_t>(e.header_offset)));
+            out_.write(e.name.data(), e.name.size());
+        }
+        const std::uint64_t end = position();
+        if (end > zip32_max || entries_.size() > 0xFFFF) {
+            too_big_ = true;
+            return false;
+        }
+        out_.writeInt(0x06054b50);
+        out_.writeShort(0);
+        out_.writeShort(0);
+        out_.writeShort(static_cast<short>(entries_.size()));
+        out_.writeShort(static_cast<short>(entries_.size()));
+        out_.writeInt(static_cast<int>(static_cast<std::uint32_t>(end - start)));
+        out_.writeInt(static_cast<int>(static_cast<std::uint32_t>(start)));
+        out_.writeShort(0); // comment length
+        return out_.getStatus().wasOk();
+    }
+
+private:
+    std::uint64_t position() const { return static_cast<std::uint64_t>(out_.getPosition()); }
+
+    bool raw(const void* data, std::size_t n)
+    {
+        if (position() + n > zip32_max) {
+            too_big_ = true;
+            return false;
+        }
+        return out_.write(data, n);
+    }
+
+    void write_common(const Written& e)
+    {
+        out_.writeShort(e.method == zip_deflated ? 20 : 10); // version needed
+        out_.writeShort(static_cast<short>(zip_utf8_names));
+        out_.writeShort(static_cast<short>(e.method));
+        out_.writeShort(static_cast<short>(dos_time_));
+        out_.writeShort(static_cast<short>(dos_date_));
+        out_.writeInt(static_cast<int>(e.crc));
+        out_.writeInt(static_cast<int>(static_cast<std::uint32_t>(e.compressed)));
+        out_.writeInt(static_cast<int>(static_cast<std::uint32_t>(e.size)));
+        out_.writeShort(static_cast<short>(e.name.size()));
+        out_.writeShort(0); // extra field length
+    }
+
+    bool begin(const std::string& name, std::uint16_t method)
+    {
+        current_ = Written{};
+        current_.name = name;
+        current_.method = method;
+        current_.header_offset = position();
+        if (current_.header_offset > zip32_max) {
+            too_big_ = true;
+            return false;
+        }
+        out_.writeInt(0x04034b50);
+        write_common(current_); // CRC and sizes 0 for now
+        out_.write(name.data(), name.size());
+        current_.data_offset = position();
+        return out_.getStatus().wasOk();
+    }
+
+    bool finish_entry()
+    {
+        const std::uint64_t end = position();
+        if (end > zip32_max) {
+            too_big_ = true;
+            return false;
+        }
+        if (current_.compressed > 0 || current_.crc != 0) {
+            // Patched in: the CRC and both sizes.
+            if (!out_.setPosition(static_cast<juce::int64>(current_.header_offset + local_crc_at))) {
+                return false;
+            }
+            out_.writeInt(static_cast<int>(current_.crc));
+            out_.writeInt(static_cast<int>(static_cast<std::uint32_t>(current_.compressed)));
+            out_.writeInt(static_cast<int>(static_cast<std::uint32_t>(current_.size)));
+            if (!out_.setPosition(static_cast<juce::int64>(end))) {
+                return false;
+            }
+        }
+        entries_.push_back(current_);
+        return out_.getStatus().wasOk();
+    }
+
+    juce::FileOutputStream& out_;
+    std::vector<Written> entries_;
+    Written current_;
+    std::uint32_t crc_ = 0;
+    std::uint16_t dos_time_ = 0;
+    std::uint16_t dos_date_ = 0;
+    bool too_big_ = false;
+};
+
+void put_u32(char* p, std::uint32_t v)
+{
+    for (int i = 0; i < 4; ++i) {
+        p[i] = static_cast<char>((v >> (8 * i)) & 0xFFu);
+    }
+}
+
+void put_u16(char* p, std::uint16_t v)
+{
+    p[0] = static_cast<char>(v & 0xFFu);
+    p[1] = static_cast<char>(v >> 8);
+}
+
+std::uint32_t get_u32(const unsigned char* p)
+{
+    return static_cast<std::uint32_t>(p[0]) | (static_cast<std::uint32_t>(p[1]) << 8) |
+           (static_cast<std::uint32_t>(p[2]) << 16) | (static_cast<std::uint32_t>(p[3]) << 24);
+}
+
+// A sample as a 32-bit float WAV (format 3, IEEE float) at its own rate
+// and channels, written into the zip's open entry 64K frames at a time.
+// `buffer` is reused from sample to sample. The header is byte for byte
+// the one JUCE's writer made before (RIFF, WAVE, a 52-byte JUNK pad, a
+// 16-byte fmt with the rate cut to a whole number, data), so a set's
+// samples are written exactly as they were.
+bool write_wav(ZipStreamWriter& zip, const engine::Sample& sample, std::vector<float>& buffer)
+{
+    const std::uint32_t channels = sample.channel_count();
+    const auto frames = static_cast<std::uint64_t>(sample.frames());
+    const std::uint64_t data_bytes = frames * channels * sizeof(float);
+    if (data_bytes > zip32_max - 256) {
+        return false; // over RIFF's 4 GB as well as the zip's
+    }
+    const double rate = std::clamp(sample.sample_rate(), 1.0, 2.0e9);
+    const auto frame_bytes = static_cast<std::uint32_t>(channels * sizeof(float));
+    char header[104] = {};
+    std::memcpy(header, "RIFF", 4);
+    put_u32(header + 4, static_cast<std::uint32_t>(96 + data_bytes));
+    std::memcpy(header + 8, "WAVEJUNK", 8);
+    put_u32(header + 16, 52); // and 52 zeros
+    std::memcpy(header + 72, "fmt ", 4);
+    put_u32(header + 76, 16);
+    put_u16(header + 80, 3); // IEEE float
+    put_u16(header + 82, static_cast<std::uint16_t>(channels));
+    put_u32(header + 84, static_cast<std::uint32_t>(static_cast<int>(rate)));
+    put_u32(header + 88, static_cast<std::uint32_t>(static_cast<std::int64_t>(static_cast<double>(frame_bytes) * rate)));
+    put_u16(header + 92, static_cast<std::uint16_t>(frame_bytes));
+    put_u16(header + 94, 32);
+    std::memcpy(header + 96, "data", 4);
+    put_u32(header + 100, static_cast<std::uint32_t>(data_bytes));
+    if (!zip.write(header, sizeof(header))) {
+        return false;
+    }
+    buffer.resize(static_cast<std::size_t>(wav_chunk_frames) * channels);
+    const float* left = sample.channel(0);
+    const float* right = sample.channel(1);
+    for (std::uint64_t at = 0; at < frames; at += wav_chunk_frames) {
+        const auto n = static_cast<std::size_t>(std::min<std::uint64_t>(wav_chunk_frames, frames - at));
+        if (channels == 2) {
+            for (std::size_t i = 0; i < n; ++i) {
+                buffer[2 * i] = left[at + i];
+                buffer[2 * i + 1] = right[at + i];
+            }
+        } else {
+            std::memcpy(buffer.data(), left + at, n * sizeof(float));
+        }
+        if (!zip.write(buffer.data(), n * channels * sizeof(float))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// The previous file's entry for `sample`, if the cache has one.
+const SetWriteCache::Entry* cached_entry(const SetWriteCache& cache, const std::shared_ptr<const engine::Sample>& sample)
+{
+    for (const auto& e : cache.entries) {
+        if (!e.sample.expired() && e.sample.lock() == sample) {
+            return &e;
+        }
+    }
+    return nullptr;
+}
+
+// Copies a cached sample's stored bytes from the previous file into the
+// zip's open entry, after checking its local header there says what the
+// cache does. False if anything doesn't match or can't be read.
+bool copy_cached(juce::FileInputStream& from, const SetWriteCache::Entry& e, ZipStreamWriter& zip,
+                 std::vector<char>& buffer)
+{
+    unsigned char header[local_header_size];
+    if (!from.setPosition(static_cast<juce::int64>(e.header_offset)) ||
+        from.read(header, local_header_size) != local_header_size || get_u32(header) != 0x04034b50 ||
+        header[8] != 0 || header[9] != 0 || get_u32(header + local_crc_at) != e.crc ||
+        get_u32(header + local_crc_at + 4) != e.size || get_u32(header + local_crc_at + 8) != e.size) {
+        return false;
+    }
+    if (!from.setPosition(static_cast<juce::int64>(e.data_offset))) {
+        return false;
+    }
+    buffer.resize(1 << 20);
+    for (std::uint64_t left = e.size; left > 0;) {
+        const int n = static_cast<int>(std::min<std::uint64_t>(left, buffer.size()));
+        if (from.read(buffer.data(), n) != n || !zip.copy(buffer.data(), static_cast<std::size_t>(n))) {
+            return false;
+        }
+        left -= static_cast<std::uint64_t>(n);
+    }
+    return true;
+}
+
+// The cache describes `path` as it is now (the file it last wrote).
+bool cache_matches(const SetWriteCache& cache, const fs::path& path)
+{
+    std::error_code ec;
+    if (cache.file.empty() || cache.file != path || !fs::is_regular_file(path, ec)) {
+        return false;
+    }
+    const auto size = fs::file_size(path, ec);
+    if (ec || size != cache.file_size) {
+        return false;
+    }
+    const auto time = fs::last_write_time(path, ec);
+    return !ec && time == cache.file_time;
+}
+
 // A set's or a saved sound's zip: `entry` holding `json` (the text
 // `make_json` gives for the samples' names), then samples/ (issue #194: one
-// writer for both).
+// writer for both), each sample streamed in (issue #200).
 template <typename MakeJson>
-SetWriteResult write_zip(const fs::path& path, const engine::SetState& state, const char* entry, MakeJson make_json)
+SetWriteResult write_zip(const fs::path& path, const engine::SetState& state, const char* entry, MakeJson make_json,
+                         SetWriteCache* cache)
 {
     fs::path tmp = path;
     tmp += ".tmp";
@@ -2093,36 +2463,90 @@ SetWriteResult write_zip(const fs::path& path, const engine::SetState& state, co
 
         const auto names = name_samples(state);
         const std::string json = make_json(state, names);
-        const auto samples = collect_samples(names);
 
-        juce::ZipFile::Builder zip;
-        const auto now = juce::Time::getCurrentTime();
-        zip.addEntry(std::make_unique<juce::MemoryInputStream>(json.data(), json.size(), true), json_compression,
-                     entry, now);
-        // The samples folder, there even when empty.
-        zip.addEntry(std::make_unique<juce::MemoryInputStream>(nullptr, 0, false), 0, samples_folder, now);
-        for (const auto& s : samples) {
-            // Not copied: `samples` outlives the write.
-            zip.addEntry(std::make_unique<juce::MemoryInputStream>(s.data, false), 0, samples_folder + s.name, now);
+        // The JSON, deflated in memory (it is small).
+        juce::MemoryOutputStream deflated;
+        {
+            juce::GZIPCompressorOutputStream gz(deflated, json_compression,
+                                                juce::GZIPCompressorOutputStream::windowBitsRaw);
+            gz.write(json.data(), json.size());
+            gz.flush();
         }
 
+        // Only from the file the cache last wrote, as it was then.
+        std::unique_ptr<juce::FileInputStream> previous;
+        if (cache != nullptr && cache_matches(*cache, path)) {
+            previous = std::make_unique<juce::FileInputStream>(to_juce(path));
+            if (!previous->openedOk()) {
+                previous.reset();
+            }
+        }
+
+        std::vector<SetWriteCache::Entry> written;
+        std::size_t reused = 0;
+        bool too_big = false;
+        bool ok = false;
         {
             juce::FileOutputStream out(to_juce(tmp));
-            if (!out.openedOk() || !zip.writeToStream(out, nullptr)) {
-                drop_tmp();
-                return failed_write(set_reason::cant_write);
+            if (out.openedOk()) {
+                ZipStreamWriter zip(out, juce::Time::getCurrentTime());
+                ok = zip.add(entry, zip_deflated, deflated.getData(), deflated.getDataSize(), json.size(),
+                             crc32_update(0, json.data(), json.size())) &&
+                     zip.add(samples_folder, zip_stored, nullptr, 0, 0, 0); // the samples folder, there even when empty
+                std::vector<float> wav_buffer;
+                std::vector<char> copy_buffer;
+                for (std::size_t i = 0; ok && i < names.size(); ++i) {
+                    const auto& n = names[i];
+                    const std::string name = (samples_folder + n.name).toStdString();
+                    const SetWriteCache::Entry* from = previous ? cached_entry(*cache, n.sample) : nullptr;
+                    bool done = false;
+                    if (from != nullptr) {
+                        done = zip.begin_stored(name) && copy_cached(*previous, *from, zip, copy_buffer) &&
+                               zip.end_stored(from->crc);
+                        if (done) {
+                            ++reused;
+                        } else if (zip.too_big() || !zip.abandon()) {
+                            ok = false;
+                            break;
+                        }
+                    }
+                    if (!done) {
+                        done = zip.begin_stored(name) && write_wav(zip, *n.sample, wav_buffer) && zip.end_stored();
+                    }
+                    if (!done) {
+                        ok = false;
+                        break;
+                    }
+                    const auto& w = zip.last();
+                    written.push_back({n.sample, w.header_offset, w.data_offset, w.size, w.crc});
+                }
+                ok = ok && zip.finish();
+                too_big = zip.too_big();
+                out.flush();
+                ok = ok && out.getStatus().wasOk();
             }
-            out.flush();
-            if (out.getStatus().failed()) {
-                drop_tmp();
-                return failed_write(set_reason::cant_write);
-            }
+        } // closed before the rename: Windows can't replace an open file
+        previous.reset();
+        if (!ok) {
+            drop_tmp();
+            return failed_write(too_big ? set_reason::too_big : set_reason::cant_write);
         }
 
         fs::rename(tmp, path, ec);
         if (ec) {
             drop_tmp();
             return failed_write(set_reason::cant_replace);
+        }
+        if (cache != nullptr) {
+            cache->file = path;
+            cache->file_size = fs::file_size(path, ec);
+            cache->file_time = fs::last_write_time(path, ec);
+            if (ec) {
+                cache->file.clear(); // can't tell it again: nothing to reuse next time
+            }
+            cache->entries = std::move(written);
+            cache->reused = reused;
+            cache->encoded = names.size() - reused;
         }
         SetWriteResult r;
         r.ok = true;
@@ -2164,8 +2588,13 @@ SetReadResult read_zip(const fs::path& path, const char* entry_name, std::string
         if (stream == nullptr) {
             return failed_read(set_reason::broken_json);
         }
+        // Issue #200: read up to a limit, so a damaged (or hostile) entry
+        // can't inflate into gigabytes before the JSON is even looked at.
+        constexpr std::size_t json_bytes_max = std::size_t{256} << 20;
         juce::MemoryBlock bytes;
-        stream->readIntoMemoryBlock(bytes);
+        if (stream->readIntoMemoryBlock(bytes, static_cast<juce::ssize_t>(json_bytes_max + 1)) > json_bytes_max) {
+            return failed_read(set_reason::broken_json);
+        }
         std::vector<SampleRef> refs;
         juce::var samples;
         SetReadResult r = parse_json(std::string_view(static_cast<const char*>(bytes.getData()), bytes.getSize()),
@@ -2185,9 +2614,9 @@ SetReadResult read_zip(const fs::path& path, const char* entry_name, std::string
 
 } // namespace
 
-SetWriteResult SetFile::write(const fs::path& path, const engine::SetState& state)
+SetWriteResult SetFile::write(const fs::path& path, const engine::SetState& state, SetWriteCache* cache)
 {
-    return write_zip(path, state, set_json_name, json_text);
+    return write_zip(path, state, set_json_name, json_text, cache);
 }
 
 SetReadResult SetFile::read(const fs::path& path)
@@ -2203,7 +2632,7 @@ std::string SetFile::sound_to_json(const engine::SetState& sound)
 
 SetWriteResult SetFile::write_sound(const fs::path& path, const engine::SetState& sound)
 {
-    return write_zip(path, sound_part(sound), sound_json_name, sound_json_text);
+    return write_zip(path, sound_part(sound), sound_json_name, sound_json_text, nullptr);
 }
 
 SetReadResult SetFile::read_sound(const fs::path& path)

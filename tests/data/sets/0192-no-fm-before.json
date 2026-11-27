@@ -1,0 +1,4 @@
+{ "format": 1, "app": "pun.ktu.red.3",
+  "samples": [ { "name": "0001.wav", "sample_rate": 48000, "channels": 1, "frames": 4800 } ],
+  "tracks": [ { "a": { "osc": { "wave": "sine", "oct": 0, "cents": 0, "free": false } },
+                "amp": { "attack_seconds": 0.001, "decay_seconds": 0, "sustain_level": 1, "release_seconds": 0.02 } } ] }
