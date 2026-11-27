@@ -32,11 +32,16 @@ std::string lower_extension(const fs::path& path)
     return ext;
 }
 
-enum class Kind { wav, aiff, flac, none };
+enum class Kind { wav, aiff, flac, ogg, none };
 
-Kind kind_of(const fs::path& path)
+// Ogg Vorbis only for an import's samples (issue #198), not for a track's
+// OPEN FILE... or a drop.
+Kind kind_of(const fs::path& path, bool with_ogg = false)
 {
     const std::string ext = lower_extension(path);
+    if (with_ogg && (ext == ".ogg" || ext == ".oga")) {
+        return Kind::ogg;
+    }
     if (ext == ".wav" || ext == ".wave" || ext == ".bwf") {
         return Kind::wav;
     }
@@ -55,6 +60,7 @@ const char* kind_name(Kind k)
     case Kind::wav: return "WAV";
     case Kind::aiff: return "AIFF";
     case Kind::flac: return "FLAC";
+    case Kind::ogg: return "OGG";
     case Kind::none: break;
     }
     return "?";
@@ -66,6 +72,7 @@ std::unique_ptr<juce::AudioFormat> make_format(Kind k)
     case Kind::wav: return std::make_unique<juce::WavAudioFormat>();
     case Kind::aiff: return std::make_unique<juce::AiffAudioFormat>();
     case Kind::flac: return std::make_unique<juce::FlacAudioFormat>();
+    case Kind::ogg: return std::make_unique<juce::OggVorbisAudioFormat>();
     case Kind::none: break;
     }
     return nullptr;
@@ -135,7 +142,7 @@ Opened open_as(const juce::File& file, Kind k)
 }
 
 // The sound's start, shape and errors as a file; ok false with `error` set.
-LoadedSound decode(const fs::path& path)
+LoadedSound decode(const fs::path& path, bool with_ogg)
 {
     LoadedSound out;
     out.origin = SoundOrigin::file;
@@ -144,9 +151,9 @@ LoadedSound decode(const fs::path& path)
     out.name = path.filename().string();
     const std::string& name = out.name;
 
-    const Kind by_name = kind_of(path);
+    const Kind by_name = kind_of(path, with_ogg);
     if (by_name == Kind::none) {
-        out.error = "UNSUPPORTED FILE: " + name + " (WAV, AIFF OR FLAC ONLY)";
+        out.error = "UNSUPPORTED FILE: " + name + (with_ogg ? " (WAV, AIFF, FLAC OR OGG ONLY)" : " (WAV, AIFF OR FLAC ONLY)");
         return out;
     }
     std::error_code ec;
@@ -163,8 +170,8 @@ LoadedSound decode(const fs::path& path)
 
     // The extension's format first, then the others.
     Opened opened = open_as(file, by_name);
-    for (const Kind k : {Kind::wav, Kind::aiff, Kind::flac}) {
-        if (opened.reader == nullptr && k != by_name) {
+    for (const Kind k : {Kind::wav, Kind::aiff, Kind::flac, Kind::ogg}) {
+        if (opened.reader == nullptr && k != by_name && (k != Kind::ogg || with_ogg)) {
             opened = open_as(file, k);
         }
     }
@@ -196,7 +203,8 @@ LoadedSound decode(const fs::path& path)
         return out;
     }
     // A PCM header that promises more audio than the file holds.
-    if (opened.kind != Kind::flac) {
+    const bool compressed = opened.kind == Kind::flac || opened.kind == Kind::ogg;
+    if (!compressed) {
         const std::int64_t bytes = frames * static_cast<std::int64_t>(channels) * ((reader.bitsPerSample + 7) / 8);
         if (bytes > file_size) {
             out.error = "TRUNCATED FILE: " + name;
@@ -227,8 +235,11 @@ LoadedSound decode(const fs::path& path)
     // PCM readers read exactly the bytes a block needs: a short read is a cut.
     // libFLAC reads ahead (its last read is short in a whole file too), but
     // asks for the end of the file only when a frame needs more bytes.
-    const bool cut = opened.stream->empty_reads > 0 ||
-                     (opened.kind == Kind::flac ? opened.stream->asked_at_end > 0 : opened.stream->short_reads > 0);
+    // libvorbis reads ahead and to the end in whole files too: an Ogg is
+    // only refused when it can't be opened or read.
+    const bool cut = opened.kind != Kind::ogg &&
+                     (opened.stream->empty_reads > 0 ||
+                      (opened.kind == Kind::flac ? opened.stream->asked_at_end > 0 : opened.stream->short_reads > 0));
     if (cut) {
         out.error = "TRUNCATED FILE: " + name;
         return out;
@@ -301,12 +312,17 @@ void LoadedSound::apply_to(engine::SamplerZone& zone, engine::SoundSlot slot) co
 
 bool is_sound_file(const fs::path& path) { return kind_of(path) != Kind::none; }
 
-LoadedSound load_sound_file(const fs::path& path, double engine_rate, double tempo_bpm, std::uint32_t beats_per_bar)
+bool is_sample_file(const fs::path& path) { return kind_of(path, true) != Kind::none; }
+
+namespace {
+
+LoadedSound load(const fs::path& path, double engine_rate, double tempo_bpm, std::uint32_t beats_per_bar,
+                 bool with_ogg)
 {
     const auto start = std::chrono::steady_clock::now();
     LoadedSound out;
     try {
-        out = decode(path);
+        out = decode(path, with_ogg);
         if (out.ok) {
             out.sound = detail::convert_to_rate(out.original, engine_rate);
             out.resampled = out.sound != out.original;
@@ -343,6 +359,18 @@ LoadedSound load_sound_file(const fs::path& path, double engine_rate, double tem
     }
     out.milliseconds = ms_since(start);
     return out;
+}
+
+} // namespace
+
+LoadedSound load_sound_file(const fs::path& path, double engine_rate, double tempo_bpm, std::uint32_t beats_per_bar)
+{
+    return load(path, engine_rate, tempo_bpm, beats_per_bar, false);
+}
+
+LoadedSound load_sample_file(const fs::path& path, double engine_rate)
+{
+    return load(path, engine_rate, 120.0, 4, true);
 }
 
 LoadedSound reconvert_sound(const LoadedSound& loaded, const engine::SoundShape& shape, double engine_rate)

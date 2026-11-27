@@ -98,6 +98,13 @@ inline constexpr double max_file_minutes = 10.0;
 [[nodiscard]] LoadedSound load_sound_file(const std::filesystem::path& path, double engine_rate,
                                           double tempo_bpm = 120.0, std::uint32_t beats_per_bar = 4);
 
+// An imported instrument's sample (SFZ / Decent Sampler, issue #198, ADR
+// 0223): as load_sound_file, plus Ogg Vorbis (.ogg, .oga; format "OGG",
+// through JUCE's bundled libvorbis). An Ogg is refused only when it can't
+// be opened or read (its decoder reads ahead, so a cut isn't caught).
+[[nodiscard]] bool is_sample_file(const std::filesystem::path& path);
+[[nodiscard]] LoadedSound load_sample_file(const std::filesystem::path& path, double engine_rate);
+
 // The device rate changed: `loaded` converted again from its original to
 // engine_rate, with `shape` (the zone's current one) carried over, its trim
 // scaled to the new frame count. ok false (and an error) if `loaded` has no

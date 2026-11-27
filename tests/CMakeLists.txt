@@ -219,6 +219,7 @@ if(TARGET platform)
         fast/sound_file_test.cpp
         fast/set_file_test.cpp
         fast/keymap_set_test.cpp
+        fast/dspreset_import_test.cpp
         fast/set_io_test.cpp
         fast/export_resampler_test.cpp
         fast/export_writer_test.cpp

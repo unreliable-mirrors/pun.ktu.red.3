@@ -11,6 +11,7 @@ add_library(platform STATIC
     src/recent_sounds.cpp
     src/clip_library.cpp
     src/sound_file.cpp
+    src/dspreset_import.cpp
     src/test_tone.cpp
     src/input_manager.cpp
     src/midi_input_source.cpp
