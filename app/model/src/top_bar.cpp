@@ -290,6 +290,30 @@ std::optional<LearnSession::Learned> LearnSession::take(const engine::ControlEve
     return learned;
 }
 
+void LearnSession::flash(std::string_view app, double now_ms)
+{
+    if (!on_ || !target_.empty()) {
+        return;
+    }
+    flash_ = app;
+    flash_from_ms_ = now_ms;
+    lit_ = !flash_.empty();
+}
+
+void LearnSession::tick(double now_ms) noexcept
+{
+    if (flash_.empty()) {
+        return;
+    }
+    const double t = now_ms - flash_from_ms_;
+    if (t < 0.0 || t >= 2.0 * flash_on_ms * flash_count) {
+        flash_.clear();
+        lit_ = false;
+        return;
+    }
+    lit_ = static_cast<int>(t / flash_on_ms) % 2 == 0;
+}
+
 // ---------------------------------------------------------------------------
 // Layout
 

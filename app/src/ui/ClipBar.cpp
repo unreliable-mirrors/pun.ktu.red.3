@@ -600,7 +600,7 @@ void ClipBarComponent::tick(std::uint32_t dirty, double now_ms)
     const std::uint32_t mine = ui::dirty_clip_bar | ui::dirty_tracks | ui::dirty_transport | ui::dirty_selection;
     // MIDI learn on or off, or another part picked: the parts stop taking
     // the mouse and the tags show.
-    const auto learn_key = learning() ? juce::String("on|") + str(learn_->target()) : juce::String("off");
+    const auto learn_key = learning() ? juce::String("on|") + str(learn_->marked()) : juce::String("off");
     if (learn_key != learn_key_) {
         learn_key_ = learn_key;
         apply_learn_mode();
@@ -1341,7 +1341,7 @@ void ClipBarComponent::paintOverChildren(juce::Graphics& g)
         }
         if (const auto a = action_of(*p)) {
             const auto name = ui::clip_bar_action_name(*a);
-            learn_box(g, p->getBounds(), learn_tag(name), learn_->target() == name);
+            learn_box(g, p->getBounds(), learn_tag(name), learn_->marked() == name);
         }
     }
 }

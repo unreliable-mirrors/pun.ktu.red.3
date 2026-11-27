@@ -20,7 +20,8 @@
 //   (perform()).
 // - MIDI learn: each mappable part wears its tag (or a dashed + LEARN);
 //   a tap picks the part, and the message slot becomes the learn strip with
-//   FORGET and DONE.
+//   FORGET and DONE. With no part picked it shows notes (ADR 0206): what a
+//   moved control is mapped to, and the warning when a note is taken.
 // - Full-screen visuals: only the top-right strip (position, tempo, VIS,
 //   PANIC, and an alert when the CPU alarm, CLIP or an error is lit).
 //
@@ -86,6 +87,19 @@ public:
     std::function<void()> on_open_utility;
     std::function<void()> on_learn_changed;
     std::function<void(const std::string& app)> on_forget; // the learn strip's FORGET
+    std::function<void()> on_open_mappings;  // the set menu's MAPPINGS... (ADR 0206)
+    // ADR 0206: a line in the learn strip while no part is picked, for `ms`
+    // (WHAT'S MAPPED?: "C2 (CH1) → TRACK FX SLOT 1 ON" with FORGET; the
+    // warning "C2 WON'T PLAY NOTES ANY MORE" with UNDO), a button at its
+    // right (empty: none) that calls `on_button` and takes the line away.
+    // The next note replaces it; picking a part hides it.
+    void show_learn_note(const juce::String& heading, const juce::String& text, const juce::String& button,
+                         std::function<void()> on_button, double ms);
+    void clear_learn_note();
+    [[nodiscard]] bool learn_note_shown() const noexcept;
+    [[nodiscard]] juce::String learn_note() const;        // shown now (tests)
+    [[nodiscard]] juce::String learn_note_button() const;
+    [[nodiscard]] juce::Range<int> learn_note_button_range() const; // in the message tile
     std::function<void()> return_focus;      // after typing or a menu
     // SETS (issue #140): the set menu's NEW / OPEN... / SAVE / SAVE AS... and
     // Ctrl+N / O / S / Shift+S, and whether they are available now.
@@ -214,6 +228,12 @@ private:
     juce::String action_text_;              // issue #160: the message's button
     std::function<void()> action_fn_;
     std::uint32_t action_serial_ = 0;      // the message it belongs to
+    juce::String note_heading_;             // ADR 0206: the learn strip's note
+    juce::String note_text_;
+    juce::String note_button_;
+    std::function<void()> note_fn_;
+    double note_until_ms_ = 0.0;
+    std::uint32_t note_serial_ = 0;
     std::array<std::unique_ptr<BarTile>, ui::bar_part_count> tiles_;
     std::unique_ptr<KeyCapture> capture_;
     std::unique_ptr<juce::LookAndFeel_V4> menu_look_;

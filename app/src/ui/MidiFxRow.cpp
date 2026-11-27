@@ -537,7 +537,7 @@ juce::String MidiFxRowComponent::learn_key() const
     if (!learning()) {
         return "off";
     }
-    juce::String k = "on|" + str(learn_->target()) + "|" +
+    juce::String k = "on|" + str(learn_->marked()) + "|" +
                      juce::String::toHexString(reinterpret_cast<juce::pointer_sized_int>(mapping_));
     if (mapping_ != nullptr) {
         k << "|" << static_cast<int>(mapping_->bindings.size());
@@ -589,7 +589,7 @@ void MidiFxRowComponent::mouseDown(const juce::MouseEvent& e)
 
 void MidiFxRowComponent::paint_learn(juce::Graphics& g, juce::Rectangle<int> r, const std::string& action) const
 {
-    learn_box(g, r, learn_tag(action), learn_->target() == action);
+    learn_box(g, r, learn_tag(action), learn_->marked() == action);
 }
 
 // ---------------------------------------------------------------------------
@@ -1063,7 +1063,7 @@ void MidiFxDetailComponent::paintOverChildren(juce::Graphics& g)
         a.slot = slot_;
         a.key = std::string(specs[i].key);
         const auto name = ui::midi_fx_action_name(a);
-        learn_box(g, to_juce(layout_.controls[i]), owner_.learn_tag(name), owner_.learn()->target() == name);
+        learn_box(g, to_juce(layout_.controls[i]), owner_.learn_tag(name), owner_.learn()->marked() == name);
     }
 }
 

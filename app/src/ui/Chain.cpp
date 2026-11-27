@@ -597,7 +597,7 @@ juce::String ChainComponent::learn_key() const
     if (!learning()) {
         return "off";
     }
-    juce::String k = "on|" + str(learn_->target()) + "|" +
+    juce::String k = "on|" + str(learn_->marked()) + "|" +
                      juce::String::toHexString(reinterpret_cast<juce::pointer_sized_int>(mapping_));
     if (mapping_ != nullptr) {
         k << "|" << static_cast<int>(mapping_->bindings.size());
@@ -649,7 +649,7 @@ void ChainComponent::paintOverChildren(juce::Graphics& g)
             continue; // a part's repaint (the map's playhead) draws only its own
         }
         const auto name = ui::chain_action_name(h.action);
-        if (learn_->target() == name) {
+        if (learn_->marked() == name) {
             g.setColour(theme::lavender);
             g.drawRect(r, 3);
         }

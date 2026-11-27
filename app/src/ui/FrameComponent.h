@@ -19,6 +19,7 @@
 #include "AssignMode.h"
 #include "Chain.h"
 #include "ExportPanel.h"
+#include "MappingsPanel.h"
 #include "ClipBar.h"
 #include "FreeKnob.h"
 #include "MacroKnobs.h"
@@ -87,6 +88,7 @@ public:
         bool opengl = true;
         bool fullscreen = false; // full-screen visuals (VIS, F11)
         bool learn = false;      // start in MIDI learn (Ctrl+L)
+        bool mappings = false;   // debug: MAPPINGS... open once the inputs are attached (--mappings, issue #181)
         bool demo_tracks = false; // debug: 14 tracks in every state (--demo-tracks)
         bool demo_solo = false;   // debug: with demo_tracks, 01 and 04 soloed and SOLO MODE latched (--demo-solo, #177)
         // debug: the selected track as an empty track in a SOUND IN phase, and
@@ -256,6 +258,12 @@ private:
     ui::Situation situation_;
 
     void apply_learned(const std::string& control, const std::string& app);
+    // ADR 0206: in MIDI learn with no part picked, what a moved control or a
+    // pressed key is mapped to (the learn strip's line, the part's flash).
+    void what_is_mapped(const engine::ControlEvent& e);
+    void open_mappings();
+    std::string shown_control_; // WHAT'S MAPPED?'s control, while its line is fresh
+    double shown_until_ms_ = 0.0;
     // An app action from the mapping (a learned control), to its block.
     void perform_app_action(const engine::AppAction& a);
     // Issue #131: a value action's 0..1 now (none: not a value action, or
@@ -320,6 +328,7 @@ private:
     bool chain_shown_ = false;
     bool demo_chain_shown_ = false;
     ExportPanel export_panel_; // EXPORT, above the chain (issue #160)
+    MappingsPanel mappings_;   // MAPPINGS... (issue #181)
     bool export_open_ = false;
     bool demo_export_started_ = false;
     ui::ScenesUndoFocus undo_focus_; // Ctrl+Z in SCENES: the scenes or the chain (issue #147)

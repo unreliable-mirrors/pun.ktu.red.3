@@ -25,6 +25,7 @@
 //   --no-text-cache      draw every string directly, not from the text image cache (for comparison)
 //   --fullscreen-visuals start in full-screen visuals (the top bar's strip; F11 / Esc leave)
 //   --learn              start in MIDI learn (Ctrl+L)
+//   --mappings           debug: start with MAPPINGS... open (the set menu's panel, issue #181)
 //   --demo-tracks        debug: the TRACKS row with 14 tracks in every state it shows (not engine state)
 //   --demo-solo          debug: with --demo-tracks, tracks 01 and 04 soloed and SOLO MODE latched (issue #177)
 //   --tracks-scroll=<n>  1 s after start, scroll the TRACKS row to its n-th cell (0-based)
@@ -441,6 +442,7 @@ public:
         text_cache::set_enabled(!args.containsOption("--no-text-cache")); // issue #93
         frame_options.fullscreen = args.containsOption("--fullscreen-visuals");
         frame_options.learn = args.containsOption("--learn");
+        frame_options.mappings = args.containsOption("--mappings");
         frame_options.demo_tracks = args.containsOption("--demo-tracks");
         frame_options.demo_solo = args.containsOption("--demo-solo");
         demo_tracks_ = frame_options.demo_tracks;

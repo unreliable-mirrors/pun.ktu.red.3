@@ -5,6 +5,8 @@
 #include "Theme.h"
 #include "WindowPlacement.h"
 
+#include <pun/ui/mapping_list.hpp>
+
 #include <algorithm>
 #include <cmath>
 
@@ -336,10 +338,61 @@ void TopBarComponent::set_learn(bool on)
     } else {
         learn_.stop();
     }
+    clear_learn_note();
     if (on_learn_changed) {
         on_learn_changed();
     }
     apply_layout(); // the learn strip takes the message slot
+}
+
+void TopBarComponent::show_learn_note(const juce::String& heading, const juce::String& text, const juce::String& button,
+                                      std::function<void()> on_button, double ms)
+{
+    note_heading_ = heading.toUpperCase();
+    note_text_ = text.toUpperCase();
+    note_button_ = button.toUpperCase();
+    note_fn_ = std::move(on_button);
+    note_until_ms_ = now_ms_ + ms;
+    ++note_serial_;
+    refresh_looks(now_ms_);
+}
+
+void TopBarComponent::clear_learn_note()
+{
+    if (note_text_.isEmpty() && !note_fn_) {
+        return;
+    }
+    note_heading_.clear();
+    note_text_.clear();
+    note_button_.clear();
+    note_fn_ = nullptr;
+    note_until_ms_ = 0.0;
+    ++note_serial_;
+    refresh_looks(now_ms_);
+}
+
+bool TopBarComponent::learn_note_shown() const noexcept
+{
+    return learn_.on() && learn_.target().empty() && note_text_.isNotEmpty() && now_ms_ < note_until_ms_;
+}
+
+juce::String TopBarComponent::learn_note() const
+{
+    return learn_note_shown() ? note_text_ : juce::String();
+}
+
+juce::String TopBarComponent::learn_note_button() const
+{
+    return learn_note_shown() ? note_button_ : juce::String();
+}
+
+juce::Range<int> TopBarComponent::learn_note_button_range() const
+{
+    if (learn_note_button().isEmpty()) {
+        return {};
+    }
+    const int w = layout_[BarPart::message].w;
+    return {w - done_zone - forget_zone, w - done_zone};
 }
 
 void TopBarComponent::resized()
@@ -455,6 +508,7 @@ void TopBarComponent::tick(std::uint32_t, double now_ms)
     if (tr.playing && play_start_ms_ >= 0.0) {
         elapsed_ms_ = now_ms - play_start_ms_;
     }
+    learn_.tick(now_ms); // WHAT'S MAPPED?'s flash (ADR 0206)
     sync_layout(now_ms);
 }
 
@@ -474,7 +528,7 @@ juce::String TopBarComponent::learn_text(BarPart part) const
         return {};
     }
     juce::String t = "L";
-    if (learn_.target() == action) {
+    if (learn_.marked(action)) {
         t << "*";
     }
     if (mapping_ != nullptr) {
@@ -527,7 +581,8 @@ juce::String TopBarComponent::look_of(BarPart part, double now_ms) const
         break;
     case BarPart::click: k << b(s.click.on) << static_cast<int>(s.click.count_in_left); break;
     case BarPart::message:
-        k << static_cast<int>(message_.serial()) << b(learn_.on()) << str(learn_.target()) << b(offer_shown_)
+        k << static_cast<int>(message_.serial()) << b(learn_.on()) << str(learn_.target()) << "|"
+          << static_cast<int>(note_serial_) << b(learn_note_shown()) << b(offer_shown_)
           << b(offer_can_recover_) << offer_text_ << "|" << message_action();
         break;
     case BarPart::keys:
@@ -584,11 +639,16 @@ void TopBarComponent::part_pressed(BarPart part, float x)
         return;
     case BarPart::message:
         if (learn_.on()) {
+            const bool in_button = x >= static_cast<float>(tile_bounds.w - done_zone - forget_zone);
             if (x >= static_cast<float>(tile_bounds.w - done_zone)) {
                 set_learn(false); // DONE
-            } else if (x >= static_cast<float>(tile_bounds.w - done_zone - forget_zone) && !learn_.target().empty() &&
-                       on_forget) {
+            } else if (in_button && !learn_.target().empty() && on_forget) {
                 on_forget(learn_.target()); // FORGET
+            } else if (in_button && learn_note_shown() && note_button_.isNotEmpty() && note_fn_) {
+                // WHAT'S MAPPED?'s FORGET, the warning's UNDO (ADR 0206).
+                const auto fn = note_fn_; // it may show another note
+                clear_learn_note();
+                fn();
             }
         } else if (offer_shown_) {
             // The recovery offer (issue #142): DISCARD at the right, RECOVER
@@ -894,6 +954,7 @@ void TopBarComponent::show_set_menu()
     menu.addSeparator();
     menu.addItem(1, "SETTINGS: AUDIO, MIDI, CUE");
     menu.addItem(2, "MIDI LEARN   CTRL+L", true, learn_.on());
+    menu.addItem(4, "MAPPINGS...", static_cast<bool>(on_open_mappings)); // ADR 0206
     menu.addItem(3, "UTILITY WINDOW");
     menu.showMenuAsync(juce::PopupMenu::Options()
                            .withTargetComponent(&tile(BarPart::logo))
@@ -937,6 +998,9 @@ void TopBarComponent::show_set_menu()
                                safe->set_learn(!safe->learn_.on());
                            } else if (result == 3 && safe->on_open_utility) {
                                safe->on_open_utility();
+                           } else if (result == 4 && safe->on_open_mappings) {
+                               safe->on_open_mappings(); // the panel takes the keys
+                               return;
                            }
                            if (result != 1 && result != 3 && safe->return_focus) {
                                safe->return_focus();
@@ -1179,10 +1243,25 @@ void TopBarComponent::paint_message(juce::Graphics& g, juce::Rectangle<int> r) c
             theme::draw_frame(g, forget, theme::lavender);
             text(g, "FORGET", forget.reduced(4), theme::lavender, 14.0f, juce::Justification::centred);
         }
+        if (learn_note_shown()) {
+            // WHAT'S MAPPED? and the notes-taken warning (ADR 0206): the line
+            // and its FORGET / UNDO.
+            if (note_button_.isNotEmpty()) {
+                auto button = in.removeFromRight(forget_zone).reduced(2);
+                g.setColour(theme::lavender);
+                g.fillRect(button);
+                text(g, note_button_, button.reduced(4), theme::background, 14.0f, juce::Justification::centred);
+            }
+            auto body = in.reduced(8, 3);
+            text(g, note_heading_.isEmpty() ? juce::String("MIDI LEARN") : "MIDI LEARN  " + note_heading_,
+                 body.removeFromTop(13), theme::lavender, 10.0f);
+            text(g, note_text_, body, theme::lavender, 15.0f);
+            return;
+        }
         auto body = in.reduced(8, 3);
         text(g, "MIDI LEARN", body.removeFromTop(13), theme::lavender, 10.0f);
-        const juce::String line = target.empty() ? juce::String("TAP A PART")
-                                                 : str(target).toUpperCase().replace("_", " ") + ": MOVE A MIDI CONTROL";
+        const juce::String line = target.empty() ? juce::String("TAP A PART, OR MOVE A CONTROL: WHAT'S MAPPED?")
+                                                 : str(ui::app_action_words(target).text) + ": MOVE A MIDI CONTROL";
         text(g, line, body, theme::lavender, 15.0f);
         return;
     }
@@ -1400,7 +1479,7 @@ void TopBarComponent::paint_learn(juce::Graphics& g, juce::Rectangle<int> r, Bar
     if (!learn_.on() || action.empty()) {
         return;
     }
-    if (learn_.target() == action) {
+    if (learn_.marked(action)) {
         g.setColour(theme::lavender);
         g.drawRect(r, 3);
     }

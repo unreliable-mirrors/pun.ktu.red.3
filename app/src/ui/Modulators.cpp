@@ -1511,7 +1511,7 @@ juce::String ModulatorsComponent::learn_key() const
     if (!learning()) {
         return "off";
     }
-    juce::String k = "on|" + str(learn_->target()) + "|" +
+    juce::String k = "on|" + str(learn_->marked()) + "|" +
                      juce::String::toHexString(reinterpret_cast<juce::pointer_sized_int>(mapping_));
     if (mapping_ != nullptr) {
         k << "|" << static_cast<int>(mapping_->bindings.size());
@@ -1569,7 +1569,7 @@ void ModulatorsComponent::paintOverChildren(juce::Graphics& g)
     std::vector<LearnBox> boxes;
     boxes.reserve(hits_.size());
     for (const auto& h : hits_) {
-        boxes.push_back(learn_box_of(to_juce(h.rect), h.tag, learn_->target() == h.action));
+        boxes.push_back(learn_box_of(to_juce(h.rect), h.tag, learn_->marked() == h.action));
     }
     draw_learn_boxes(g, boxes);
 }

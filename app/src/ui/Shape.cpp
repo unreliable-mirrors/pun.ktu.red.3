@@ -384,7 +384,7 @@ void ShapeComponent::tick(std::uint32_t dirty, double now_ms)
         repaint(to_juce(layout_.readout));
     }
     // MIDI learn: the handles' tags.
-    juce::String learn = learning() ? juce::String(learn_->target()) + "|" + juce::String(mapping_ != nullptr ? static_cast<int>(mapping_->bindings.size()) : 0) : juce::String();
+    juce::String learn = learning() ? juce::String(learn_->marked()) + "|" + juce::String(mapping_ != nullptr ? static_cast<int>(mapping_->bindings.size()) : 0) : juce::String();
     if (learn != learn_key_) {
         learn_key_ = learn;
         repaint(strips_area());
@@ -1114,7 +1114,7 @@ void ShapeComponent::paint_learn_tag(juce::Graphics& g, juce::Rectangle<int> r, 
         }
     }
     g.setColour(theme::lavender);
-    if (learn_->target() == action) {
+    if (learn_->marked() == action) {
         g.drawRect(r, 3);
     }
     const juce::String label = tag.isNotEmpty() ? tag : juce::String("+");

@@ -446,7 +446,7 @@ void ExportPanel::refresh(bool force)
     k << "|" << str(path_utf8(hooks_.set_path ? hooks_.set_path() : std::filesystem::path{})) << "|"
       << str(path_utf8(folder_override_)) << "|" << str(path_utf8(base_folder_));
     if (learn) {
-        k << "|" << str(learn_->target()) << "|" << (mapping_ != nullptr ? static_cast<int>(mapping_->bindings.size()) : -1);
+        k << "|" << str(learn_->marked()) << "|" << (mapping_ != nullptr ? static_cast<int>(mapping_->bindings.size()) : -1);
     }
     if (run) {
         const auto p = job_->progress();
@@ -568,7 +568,7 @@ void ExportPanel::paintOverChildren(juce::Graphics& g)
     // RENDER, the panel's learn target: framed when picked, with its tag.
     const auto r = render_key_.getBounds();
     const auto name = ui::chain_action_name(ui::ChainAction::render);
-    if (learn_->target() == name) {
+    if (learn_->marked() == name) {
         g.setColour(theme::lavender);
         g.drawRect(r, 3);
     }

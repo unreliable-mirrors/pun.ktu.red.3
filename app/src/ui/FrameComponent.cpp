@@ -165,6 +165,7 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
     // The VIS strip over the bar and its GIF picker, on top (issue #89).
     addChildComponent(visuals_->strip());
     addChildComponent(visuals_->picker());
+    addChildComponent(mappings_); // MAPPINGS... (issue #181), over the blocks under the bar
     bottom_.set(options_.bottom);
     switcher_tiles_.setOpaque(true);
     // A click on a tile is an F key's press, the mouse-up its release (#154).
@@ -206,9 +207,16 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
     top_bar_.on_forget = [this](const std::string& app) {
         if (inputs_ != nullptr) {
             apply_mapping(ui::forget_binding(inputs_->mapper().mapping(), app),
-                          "FORGOT " + juce::String(app).toUpperCase().replace("_", " "));
+                          "FORGOT " + juce::String(juce::CharPointer_UTF8(ui::app_action_words(app).text.c_str())));
         }
     };
+    // MAPPINGS... (issue #181, ADR 0206): the set menu opens the panel over
+    // the frame under the bar; its changes are saved as a learn's.
+    top_bar_.on_open_mappings = [this] { open_mappings(); };
+    mappings_.on_change = [this](engine::Mapping mapping, const juce::String& done) {
+        apply_mapping(std::move(mapping), done);
+    };
+    mappings_.on_close = [this] { grabKeyboardFocus(); };
     top_bar_.set_view(options_.view);
     top_bar_.set_fullscreen(options_.fullscreen);
     if (options_.learn) {
@@ -847,6 +855,8 @@ void FrameComponent::apply_layout()
     chain_.set_height(layout_.bottom);
 
     place(top_bar_, layout_.top_bar);
+    // MAPPINGS... (issue #181): everything under the bar.
+    mappings_.setBounds(0, layout_.top_bar.bottom(), o.width, std::max(0, o.height - layout_.top_bar.bottom()));
     // The VISUALS (issue #89): the side columns, or the whole window in
     // full-screen; the VIS strip ends left of PANIC.
     {
@@ -859,6 +869,9 @@ void FrameComponent::apply_layout()
         }
         if (visuals_->picker_open()) {
             visuals_->picker().toFront(false);
+        }
+        if (mappings_.is_open()) {
+            mappings_.toFront(false);
         }
     }
     if (options_.fullscreen) {
@@ -1113,6 +1126,7 @@ void FrameComponent::tick()
         top_bar_.set_set_name(juce::String(sets_->name()), sets_->dirty());
     }
     top_bar_.tick(dirty, start);
+    mappings_.tick(start); // issue #181: the two-step arms, the lit row
     tracks_row_.tick(dirty, start);
     // SOUND IN acts on the selected track: its number, name and colour are the row's.
     {
@@ -1589,6 +1603,15 @@ void FrameComponent::attach_inputs(platform::InputManager& inputs, juce::File ma
             }
             suppress_control_.clear();
         }
+        // ADR 0206: MAPPINGS... lights the moved control's row; in MIDI learn
+        // with no part picked, WHAT'S MAPPED? (the event still plays).
+        if (mappings_.is_open() && ui::learnable_control(e)) {
+            mappings_.reveal(e.control.view());
+        }
+        if (top_bar_.learn().on() && top_bar_.learn().target().empty()) {
+            what_is_mapped(e);
+            return false;
+        }
         auto learned = top_bar_.learn().take(e);
         if (!learned) {
             return false;
@@ -1603,6 +1626,9 @@ void FrameComponent::attach_inputs(platform::InputManager& inputs, juce::File ma
         });
         return true;
     };
+    if (options_.mappings) {
+        open_mappings(); // debug: --mappings (issue #181)
+    }
 }
 
 std::optional<float> FrameComponent::knob_normal(const std::string& action)
@@ -1680,6 +1706,8 @@ void FrameComponent::detach_inputs()
     sound_in_.set_mapping(nullptr);
     recent_.set_mapping(nullptr);
     visuals_->set_mapping(nullptr);
+    mappings_.set_mapping(nullptr);
+    mappings_.close();
 }
 
 void FrameComponent::apply_learned(const std::string& control, const std::string& app)
@@ -1687,7 +1715,6 @@ void FrameComponent::apply_learned(const std::string& control, const std::string
     if (inputs_ == nullptr) {
         return;
     }
-    const auto tag = juce::String(ui::learn_tag_text(control));
     // A knob or a handle of SHAPE, or a MIDI FX knob, is a value action: a CC
     // sets it (issues #83, #84).
     const bool value = ui::is_shape_value_action(app) || ui::is_midi_fx_value_action(app) ||
@@ -1695,8 +1722,60 @@ void FrameComponent::apply_learned(const std::string& control, const std::string
                        ui::is_master_value_action(app) ||   // issue #87
                        ui::visuals::is_value_action(app) ||  // issue #89: intensity
                        ui::is_mod_value_action(app);         // issue #121: the modulator editor's knobs
-    apply_mapping(ui::learn_binding(inputs_->mapper().mapping(), control, app, value),
-                  tag + " > " + juce::String(app).toUpperCase().replace("_", " "));
+    // ADR 0206: the line in words; a MIDI note that played notes says so,
+    // with UNDO (the mapping as it was) for 5 s.
+    const auto utf8 = [](const std::string& s) { return juce::String(juce::CharPointer_UTF8(s.c_str())); };
+    const juce::String line = utf8(ui::control_words(control, true) + " " + std::string(ui::mapping_arrow) + " " +
+                                   ui::app_action_words(app).text);
+    auto before = inputs_->mapper().mapping();
+    const auto warning = ui::notes_taken_warning(before, control);
+    apply_mapping(ui::learn_binding(before, control, app, value), line);
+    if (warning) {
+        top_bar_.show_learn_note("LEARNED " + line, utf8(*warning), "UNDO",
+                                 [this, before = std::move(before), line] { apply_mapping(before, "UNDID " + line); },
+                                 5000.0);
+    } else {
+        top_bar_.show_learn_note({}, "LEARNED " + line, {}, nullptr, 3000.0);
+    }
+}
+
+void FrameComponent::what_is_mapped(const engine::ControlEvent& e)
+{
+    // A MIDI press or a moved axis (as learn takes), or a computer key's press.
+    const auto control = e.control.view();
+    const bool key = control.starts_with("key:") && e.type == engine::ControlEventType::press;
+    if (inputs_ == nullptr || (!key && !ui::learnable_control(e))) {
+        return;
+    }
+    if (control == shown_control_ && top_bar_.learn_note_shown() && now_ms() < shown_until_ms_) {
+        return; // a CC's sweep: the line is up already
+    }
+    const auto info = ui::find_control(inputs_->mapper().mapping(), control);
+    const auto utf8 = [](const std::string& s) { return juce::String(juce::CharPointer_UTF8(s.c_str())); };
+    std::function<void()> forget;
+    if (info.kind == ui::ControlInfo::Kind::learned) {
+        forget = [this, c = info.control, line = utf8(info.line)] {
+            if (inputs_ != nullptr) {
+                apply_mapping(ui::forget_control(inputs_->mapper().mapping(), c), "FORGOT " + line);
+                top_bar_.show_learn_note({}, "FORGOT " + line, {}, nullptr, 3000.0);
+            }
+        };
+    }
+    top_bar_.show_learn_note("WHAT'S MAPPED?", utf8(info.line), forget ? "FORGET" : "", std::move(forget), 4000.0);
+    shown_control_ = info.control;
+    shown_until_ms_ = now_ms() + 250.0;
+    if (!info.app.empty()) {
+        top_bar_.learn().flash(info.app, now_ms()); // the bound part's frame, if it is on screen
+    }
+}
+
+void FrameComponent::open_mappings()
+{
+    if (inputs_ == nullptr) {
+        post_message("NO INPUT MAPPING", ui::MessageKind::failure);
+        return;
+    }
+    mappings_.open(&inputs_->mapper().mapping());
 }
 
 void FrameComponent::apply_mapping(engine::Mapping mapping, const juce::String& done)
@@ -1718,6 +1797,7 @@ void FrameComponent::apply_mapping(engine::Mapping mapping, const juce::String& 
     sound_in_.set_mapping(&inputs_->mapper().mapping());
     recent_.set_mapping(&inputs_->mapper().mapping());
     visuals_->set_mapping(&inputs_->mapper().mapping());
+    mappings_.set_mapping(&inputs_->mapper().mapping()); // issue #181
     if (mapping_file_ == juce::File() || platform::save_mapping_file(inputs_->mapper().mapping(), mapping_file_)) {
         post_message(done + ", SAVED", ui::MessageKind::info);
     } else {

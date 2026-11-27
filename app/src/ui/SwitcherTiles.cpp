@@ -48,7 +48,7 @@ void SwitcherTiles::set(const Look& look)
     if (next.learn) {
         for (std::size_t i = 0; i < ui::tab_count; ++i) {
             const auto action = ui::tab_action_name(static_cast<ui::Tab>(i));
-            if (learn_->target() == action) {
+            if (learn_->marked() == action) {
                 next.learn_target = static_cast<int>(i);
             }
             if (mapping_ != nullptr) {

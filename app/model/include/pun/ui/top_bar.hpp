@@ -198,13 +198,26 @@ inline constexpr std::string_view panic = "panic";         // press: PANIC; held
 // part waiting for a MIDI control.
 class LearnSession {
 public:
-    void start() noexcept { on_ = true; target_.clear(); }
-    void stop() noexcept { on_ = false; target_.clear(); }
+    void start() noexcept { on_ = true; target_.clear(); flash_.clear(); lit_ = false; }
+    void stop() noexcept { on_ = false; target_.clear(); flash_.clear(); lit_ = false; }
     void toggle() noexcept { on_ ? stop() : start(); }
-    void select(std::string_view app) { target_ = app; }
+    void select(std::string_view app) { target_ = app; flash_.clear(); lit_ = false; }
 
     [[nodiscard]] bool on() const noexcept { return on_; }
     [[nodiscard]] const std::string& target() const noexcept { return target_; }
+
+    // WHAT'S MAPPED? (issue #181, ADR 0206): the part bound to the control
+    // just moved flashes its lavender frame: lit for flash_on_ms, dark for
+    // as long, flash_count times from `now_ms`. tick() follows the clock.
+    static constexpr double flash_on_ms = 200.0;
+    static constexpr int flash_count = 3;
+    void flash(std::string_view app, double now_ms);
+    void tick(double now_ms) noexcept;
+    [[nodiscard]] const std::string& flashing() const noexcept { return flash_; }
+    // The part drawn with the waiting frame: the picked part, else the
+    // flashing part while lit (empty: none). Look keys use it too.
+    [[nodiscard]] const std::string& marked() const noexcept { return !target_.empty() || !lit_ ? target_ : flash_; }
+    [[nodiscard]] bool marked(std::string_view app) const noexcept { return !app.empty() && marked() == app; }
     // A MIDI event while a part is selected: the binding to make, and the
     // part is done (the next tap picks another). Learn mode stays on.
     struct Learned {
@@ -216,6 +229,9 @@ public:
 private:
     bool on_ = false;
     std::string target_;
+    std::string flash_;
+    double flash_from_ms_ = 0.0;
+    bool lit_ = false;
 };
 
 // ---------------------------------------------------------------------------

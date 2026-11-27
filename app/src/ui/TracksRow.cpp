@@ -355,7 +355,7 @@ juce::String TracksRowComponent::look_of(const RowTile& tile) const
     juce::String k;
     k << b(learn) << b(mute_mode_.active()) << b(solo_mode_.active()) << "|";
     if (learn) {
-        k << str(learn_->target()) << "|";
+        k << str(learn_->marked()) << "|";
     }
     switch (tile.kind()) {
     case Kind::cell: {
@@ -1311,7 +1311,7 @@ void TracksRowComponent::paint_learn(juce::Graphics& g, juce::Rectangle<int> r, 
 {
     // MIDI learn (0052): a lavender tag per part; the part waiting for a
     // control gets a 3 px lavender frame.
-    if (learn_ != nullptr && learn_->target() == action) {
+    if (learn_ != nullptr && learn_->marked() == action) {
         g.setColour(theme::lavender);
         g.drawRect(r, 3);
     }

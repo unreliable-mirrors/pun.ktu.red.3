@@ -48,6 +48,8 @@ add_library(ui_controls STATIC
     src/ui/TopBar.h
     src/ui/MacroKnobs.cpp
     src/ui/MacroKnobs.h
+    src/ui/MappingsPanel.cpp
+    src/ui/MappingsPanel.h
     src/ui/MasterTab.cpp
     src/ui/MasterTab.h
     src/ui/Modulators.cpp

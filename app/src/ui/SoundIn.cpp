@@ -266,7 +266,7 @@ juce::String SoundInComponent::learn_tag(const std::string& action) const
 
 void SoundInComponent::paint_learn(juce::Graphics& g, juce::Rectangle<int> r, const std::string& action) const
 {
-    learn_box(g, r, learn_tag(action), learn_ != nullptr && learn_->target() == action);
+    learn_box(g, r, learn_tag(action), learn_ != nullptr && learn_->marked() == action);
 }
 
 std::string SoundInComponent::action_of(const OwnedTile& tile) const
@@ -343,7 +343,7 @@ juce::String SoundInComponent::look_of(const OwnedTile& tile) const
     juce::String k;
     k << b(learn) << "|";
     if (learn) {
-        k << str(learn_->target()) << "|" << learn_tag(action_of(tile)) << "|";
+        k << str(learn_->marked()) << "|" << learn_tag(action_of(tile)) << "|";
     }
     switch (tile.kind()) {
     case source:
@@ -918,7 +918,7 @@ void RecentSoundsComponent::refresh()
 {
     const bool learn = learning();
     juce::String base;
-    base << b(learn) << "|" << (learn ? str(learn_->target()) : juce::String()) << "|";
+    base << b(learn) << "|" << (learn ? str(learn_->marked()) : juce::String()) << "|";
     juce::String rk = base;
     rk << static_cast<juce::int64>(list_.serial()) << "|" << learn_tag("recent_load") << learn_tag("recent_open_file");
     rows_->set_look(rk);
@@ -1012,7 +1012,7 @@ void RecentSoundsComponent::paint_rows(juce::Graphics& g, juce::Rectangle<int> a
             text(g, "OPEN FILE...", in.removeFromLeft(180), theme::green, 17.0f);
             text(g, "WAV, AIFF OR FLAC; OR DROP A FILE ANYWHERE", in, theme::dim(theme::lavender), 12.0f);
             if (learning()) {
-                learn_box(g, r, learn_tag("recent_open_file"), learn_ != nullptr && learn_->target() == "recent_open_file");
+                learn_box(g, r, learn_tag("recent_open_file"), learn_ != nullptr && learn_->marked() == "recent_open_file");
             }
             continue;
         }
@@ -1033,7 +1033,7 @@ void RecentSoundsComponent::paint_rows(juce::Graphics& g, juce::Rectangle<int> a
     }
     if (learning() && list_.count() > 1) {
         const juce::Rectangle<int> first(0, 0, area.getWidth(), rh - 4);
-        learn_box(g, first, learn_tag("recent_load"), learn_ != nullptr && learn_->target() == "recent_load");
+        learn_box(g, first, learn_tag("recent_load"), learn_ != nullptr && learn_->marked() == "recent_load");
     }
 }
 
@@ -1056,7 +1056,7 @@ void RecentSoundsComponent::paint_arrow(juce::Graphics& g, juce::Rectangle<int> 
     g.fillPath(p);
     if (learning()) {
         const std::string action = is_up ? "recent_prev" : "recent_next";
-        learn_box(g, r, learn_tag(action), learn_ != nullptr && learn_->target() == action);
+        learn_box(g, r, learn_tag(action), learn_ != nullptr && learn_->marked() == action);
     }
 }
 

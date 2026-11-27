@@ -1282,7 +1282,7 @@ void VisualsController::update_strip(double)
     }
     look.learn = learn_ != nullptr && learn_->on();
     if (look.learn) {
-        look.learn_target = learn_->target();
+        look.learn_target = learn_->marked();
         if (mapping_ != nullptr) {
             for (std::size_t i = 0; i < vis::vis_part_count; ++i) {
                 if (const auto a = vis::part_action(static_cast<vis::VisPart>(i))) {

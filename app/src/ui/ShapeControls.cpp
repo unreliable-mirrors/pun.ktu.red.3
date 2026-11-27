@@ -626,7 +626,7 @@ juce::String ShapeControls::learn_key() const
     if (!learning()) {
         return "off";
     }
-    juce::String k = "on|" + str(learn_->target()) + "|" + juce::String::toHexString(reinterpret_cast<juce::pointer_sized_int>(mapping_));
+    juce::String k = "on|" + str(learn_->marked()) + "|" + juce::String::toHexString(reinterpret_cast<juce::pointer_sized_int>(mapping_));
     if (mapping_ != nullptr) {
         k << "|" << static_cast<int>(mapping_->bindings.size());
     }
@@ -779,15 +779,15 @@ void ShapeControls::paintOverChildren(juce::Graphics& g)
             continue;
         }
         const auto name = ui::shape_action_name(c);
-        learn_box(g, to_juce(layout_.rects[i]), learn_tag(name), learn_->target() == name);
+        learn_box(g, to_juce(layout_.rects[i]), learn_tag(name), learn_->marked() == name);
     }
     if (tempo_set_.isVisible()) {
         const std::string name(ui::shape_tempo_set_action);
-        learn_box(g, to_juce(tempo_layout_.set), learn_tag(name), learn_->target() == name);
+        learn_box(g, to_juce(tempo_layout_.set), learn_tag(name), learn_->marked() == name);
     }
     if (layout_.pages > 1) {
         learn_box(g, to_juce(layout_.page_button), learn_tag(std::string(ui::shape_page_action)),
-                  learn_->target() == ui::shape_page_action);
+                  learn_->marked() == ui::shape_page_action);
     }
 }
 

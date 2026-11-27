@@ -1401,7 +1401,7 @@ juce::String ScenesComponent::learn_key() const
     if (!learning()) {
         return "off";
     }
-    juce::String k = "on|" + str(learn_->target()) + "|" +
+    juce::String k = "on|" + str(learn_->marked()) + "|" +
                      juce::String::toHexString(reinterpret_cast<juce::pointer_sized_int>(mapping_));
     if (mapping_ != nullptr) {
         k << "|" << static_cast<int>(mapping_->bindings.size());
@@ -1455,7 +1455,7 @@ void ScenesComponent::paintOverChildren(juce::Graphics& g)
         return;
     }
     for (const auto& h : hits_) {
-        learn_box(g, to_juce(h.rect), learn_tag(h.action), learn_->target() == h.action);
+        learn_box(g, to_juce(h.rect), learn_tag(h.action), learn_->marked() == h.action);
     }
 }
 

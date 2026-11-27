@@ -14,6 +14,7 @@ add_library(ui_model STATIC
     src/free_knob.cpp
     src/gif_decoder.cpp
     src/macro_knobs.cpp
+    src/mapping_list.cpp
     src/master_tab.cpp
     src/midi_fx_row.cpp
     src/mod_brackets.cpp
