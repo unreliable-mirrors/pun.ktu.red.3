@@ -223,6 +223,7 @@ if(TARGET platform)
         fast/set_fuzz_test.cpp
         fast/set_migration_test.cpp
         fast/set_save_stream_test.cpp
+        fast/sfz_import_test.cpp
         fast/set_io_test.cpp
         fast/export_resampler_test.cpp
         fast/export_writer_test.cpp

@@ -21,7 +21,8 @@ add_library(platform STATIC
     src/set_io.cpp
     src/recovery_file.cpp
     src/export_resampler.cpp
-    src/export_writer.cpp)
+    src/export_writer.cpp
+    src/sfz_import.cpp)
 add_library(pun::platform ALIAS platform)
 
 target_include_directories(platform PUBLIC
