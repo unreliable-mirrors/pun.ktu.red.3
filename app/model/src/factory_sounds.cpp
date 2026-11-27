@@ -524,7 +524,9 @@ SoundPickerLayout picker_frame(int width, int height, int extra_row, int& y, int
     const int w = std::max(0, width - 2 * pad);
     y = pad;
     l.save = {pad + std::max(0, w - save_w), y, std::min(w, save_w), header_h};
-    l.header = {pad, y, std::max(0, l.save.x - gap - pad), header_h};
+    l.import_file = {std::max(pad, l.save.x - gap - import_w), y, std::min(import_w, std::max(0, l.save.x - gap - pad)),
+                     header_h};
+    l.header = {pad, y, std::max(0, l.import_file.x - gap - pad), header_h};
     y += header_h + 4;
     // The five families and MINE across.
     constexpr int tab_count = static_cast<int>(sound_family_count) + 1;
@@ -541,6 +543,8 @@ SoundPickerLayout picker_frame(int width, int height, int extra_row, int& y, int
     l.done = {pad + w - done_w, bar_y, done_w, bar_h};
     l.undo = {l.done.x - gap - undo_w, bar_y, undo_w, bar_h};
     l.line = {l.next.right() + gap, bar_y, std::max(0, l.undo.x - gap - l.next.right() - gap), bar_h};
+    const int body_y = l.mine.bottom() + gap;
+    l.body = {pad, body_y, w, std::max(0, bar_y - gap - body_y)};
     return l;
 }
 

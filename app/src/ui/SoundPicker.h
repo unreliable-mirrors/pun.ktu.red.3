@@ -30,6 +30,25 @@
 //   "SAVE SOUND IN SHAPE TO ADD YOURS".
 // - Learnable: MINE (sound_sounds_mine), ◀ ▶ as for the families.
 //
+// Issue #199 (ADR 0223): IMPORT... in the header (left of SAVE SOUND): the
+// system chooser (async, *.sfz;*.dspreset; a stand-in for tests,
+// choose_import), or a file dropped on a track (the frame opens the picker
+// on it and calls import_file).
+// - The file is parsed off the message thread (platform::import_sfz /
+//   import_dspreset at the engine's rate): IMPORTING... in the message slot
+//   and the line; another import waits for it (STILL IMPORTING).
+// - Over 1 GB of audio, a box over the tiles asks first (OK / CANCEL).
+// - Applied as the track's sound A KEYMAP (ui::plan_import: the zones, the
+//   file's AMP envelope if it has one; B, the chains, the bank stay), the
+//   track named after it; UNDO puts the track back as the picker opened,
+//   DONE keeps it. The message slot says IMPORTED <NAME> · N ZONES, or a red
+//   CAN'T IMPORT: <reason>.
+// - The report (skipped opcodes and headers, missing samples, dropped
+//   regions) in a box over the tiles, a page at a time (MORE), with OK;
+//   none when the report is empty.
+// - Closing the picker while it parses drops the import.
+// - Learnable: IMPORT... (sound_sounds_import).
+//
 // No part takes keyboard focus (except RENAME while typing): the instrument
 // keys keep playing while it is open. It acts on the press, as every control
 // of the instrument. The logic is pun/ui/factory_sounds.hpp's (SoundPicker,
@@ -38,6 +57,7 @@
 
 #include <pun/engine/input_mapping.hpp>
 #include <pun/ui/factory_sounds.hpp>
+#include <pun/ui/import_sound.hpp>
 #include <pun/ui/own_sounds.hpp>
 #include <pun/ui/top_bar.hpp>
 #include <pun/ui/tracks_row.hpp>
@@ -48,6 +68,7 @@
 #include <filesystem>
 #include <functional>
 #include <future>
+#include <memory>
 #include <optional>
 #include <string>
 #include <vector>
@@ -67,7 +88,15 @@ public:
     // SAVE SOUND in the header (issue #194): the frame asks for a name.
     std::function<void()> on_save_sound;
     // RENAME's typing ended (issue #195): the keys back to the instrument.
+    // Also after IMPORT...'s chooser (issue #199).
     std::function<void()> return_focus;
+    // Issue #199: the rate an import's samples are converted to (the
+    // engine's; unset: the files' own).
+    std::function<double()> engine_rate;
+    // Issue #199: IMPORT...'s chooser. Unset: the system's (async, filtered
+    // to *.sfz;*.dspreset). Called with what to do with the file chosen (an
+    // empty path: cancelled). Tests set a stand-in.
+    std::function<void(std::function<void(std::filesystem::path)>)> choose_import;
 
     void set_library(const std::vector<ui::FactorySound>* library);
     // Issue #195: the sounds folder MINE lists (SAVE SOUND's).
@@ -121,7 +150,21 @@ public:
     void press_delete();
     [[nodiscard]] bool delete_armed() const noexcept { return delete_armed_; }
 
-    enum class Button { prev, next, undo, done, save, more, page, rename, del };
+    // Issue #199: IMPORT... (the chooser), and an instrument file imported
+    // onto the open picker's track (false: not open, or another import still
+    // parsing or asking).
+    void press_import();
+    bool import_file(std::filesystem::path path);
+    [[nodiscard]] bool importing() const noexcept { return parse_.valid(); }
+    // Waits for the parse and takes it (tests; tick takes it when ready).
+    void finish_import();
+    [[nodiscard]] const ui::ImportFlow& import_flow() const noexcept { return import_; }
+    // The box: the question's OK (true) / CANCEL; the report's OK and MORE.
+    void answer_import(bool ok);
+    void dismiss_report();
+    void more_report();
+
+    enum class Button { prev, next, undo, done, save, more, page, rename, del, import_file, box_ok, box_cancel, box_more };
     [[nodiscard]] const ui::SoundPicker& picker() const noexcept { return picker_; }
     [[nodiscard]] juce::Rectangle<int> tab_bounds(ui::SoundFamily family) const;
     [[nodiscard]] juce::Rectangle<int> mine_bounds() const;
@@ -149,6 +192,16 @@ private:
     void set_line(const juce::String& text, bool warn);
     void relayout();
     void paint_mine(juce::Graphics& g);
+    // Issue #199: the import.
+    void take_import();
+    void apply_import();
+    void drop_import();
+    void relayout_box();
+    void paint_box(juce::Graphics& g);
+    [[nodiscard]] bool box_shown() const noexcept
+    {
+        return import_.stage() == ui::ImportFlow::Stage::asking || import_.stage() == ui::ImportFlow::Stage::report;
+    }
     [[nodiscard]] std::size_t per_page() const noexcept { return layout_.per_page; }
     [[nodiscard]] bool learning() const noexcept { return learn_ != nullptr && learn_->on(); }
     [[nodiscard]] juce::String learn_tag(const std::string& action) const;
@@ -174,6 +227,13 @@ private:
     bool delete_armed_ = false;
     double arm_until_ms_ = 0.0;
     double now_ms_ = 0.0;
+
+    // IMPORT... (issue #199).
+    ui::ImportFlow import_;
+    std::future<ui::ImportedSound> parse_;
+    std::vector<std::future<ui::ImportedSound>> dropped_; // parses of a closed picker, let run out
+    ui::ImportBoxLayout box_;
+    std::unique_ptr<juce::FileChooser> chooser_;
 };
 
 } // namespace pun::app

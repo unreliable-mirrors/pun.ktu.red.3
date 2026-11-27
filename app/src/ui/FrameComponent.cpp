@@ -1869,6 +1869,12 @@ void FrameComponent::attach_sounds(engine::Engine& engine, platform::TakeLibrary
     recent_sounds_ = recent;
     recent_revision_ = ~0ull;
     poll_recent();
+    // Issue #199: imports convert their samples to the engine's rate.
+    sound_picker_.engine_rate = [&engine] { return engine.sample_rate(); };
+    if (!options_.import_file.empty()) {
+        open_sounds(); // debug: --import=<file>
+        (void)sound_picker_.import_file(options_.import_file);
+    }
 }
 
 void FrameComponent::attach_clips(platform::ClipLibrary* library)
@@ -1998,6 +2004,7 @@ void FrameComponent::detach_sounds()
     chooser_.reset();
     loader_.detach();
     recent_sounds_ = nullptr;
+    sound_picker_.engine_rate = nullptr;
 }
 
 void FrameComponent::poll_recent()
@@ -2090,13 +2097,16 @@ void FrameComponent::sound_action(const ui::SoundAction& action, bool pressed)
     case K::sounds_prev:
     case K::sounds_next:
     case K::sounds_mine: // issue #195: the MINE tab
+    case K::sounds_import: // issue #199: IMPORT...
         if (!pressed) {
             break;
         }
         if (!sound_picker_.is_open()) {
             open_sounds();
         }
-        if (action.kind == K::sounds_mine) {
+        if (action.kind == K::sounds_import) {
+            sound_picker_.press_import();
+        } else if (action.kind == K::sounds_mine) {
             if (sound_picker_.is_open()) {
                 sound_picker_.show_mine();
             }
@@ -2218,6 +2228,22 @@ void FrameComponent::filesDropped(const juce::StringArray& files, int x, int y)
     // IN shows the load. One track, one sound: the first file.
     if (*target != model_.state().selected) {
         (void)model_.select_track(*target);
+    }
+    // Issue #199 (ADR 0223): an SFZ or Decent Sampler instrument imports
+    // onto the track as SOUNDS...' IMPORT... does (the picker opens on it, so
+    // UNDO and DONE are there).
+    const std::filesystem::path path(juce::File(files[0]).getFullPathName().toWideCharPointer());
+    if (ui::is_import_file(path)) {
+        if (sound_picker_.is_open() && sound_picker_.picker().track() != *target) {
+            sound_picker_.done();
+        }
+        if (!sound_picker_.is_open()) {
+            open_sounds();
+        }
+        if (!sound_picker_.import_file(path) && !sound_picker_.is_open()) {
+            post_message(juce::String(ui::cant_import_text("NO ROOM FOR SOUNDS... HERE")), ui::MessageKind::failure);
+        }
+        return;
     }
     load_file(juce::File(files[0]), *target);
 }

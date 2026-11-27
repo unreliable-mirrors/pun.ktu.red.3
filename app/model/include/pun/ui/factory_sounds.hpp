@@ -222,6 +222,7 @@ inline constexpr int gap = 8;
 // (save_w) at its right.
 inline constexpr int header_h = 44;
 inline constexpr int save_w = 168;
+inline constexpr int import_w = 140; // issue #199: IMPORT..., left of SAVE SOUND
 inline constexpr int tab_h = 44;     // the families (issue #195: 52 -> 44, room for MINE's row)
 inline constexpr int bar_h = 60;     // ◀ ▶ ... UNDO DONE
 inline constexpr int arrow_w = 96;
@@ -246,6 +247,8 @@ inline constexpr int manage_w = 120; // RENAME, DELETE
 struct SoundPickerLayout {
     Rect header;
     Rect save;               // SAVE SOUND (issue #194), at the header's right
+    Rect import_file;        // IMPORT... (issue #199), left of SAVE SOUND
+    Rect body;               // between the tabs and the bar (issue #199: the import's box covers it)
     std::array<Rect, sound_family_count> tabs{};
     Rect mine;               // MINE (issue #195), after the families
     std::vector<Rect> tiles; // the shown family's, in order (one that doesn't fit: empty)

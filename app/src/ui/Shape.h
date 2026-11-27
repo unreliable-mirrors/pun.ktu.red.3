@@ -160,6 +160,9 @@ private:
         ui::WaveView view; // what the image shows
         juce::Image image;
         engine::OscWave osc = engine::OscWave::none; // issue #169: the cycle drawn, for an oscillator
+        std::shared_ptr<const engine::Keymap> keymap; // issue #199: the key-span bar drawn, for a keymap
+        int first_key = 0;                            // its keys, across the wave
+        int last_key = 0;
     };
     std::array<Wave, 2> waves_{};
     double last_wave_ms_ = 0.0;

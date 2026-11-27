@@ -223,6 +223,9 @@ std::string root_text(const TrackView& t)
     if (t.has_sound && t.osc_wave != engine::OscWave::none) {
         return "OSC " + std::string(osc_wave_name(t.osc_wave)) + ": NO ROOT"; // issue #169
     }
+    if (t.has_sound && t.keymap) {
+        return "KEYMAP: A ROOT PER ZONE"; // issue #199
+    }
     if (t.root_origin == engine::RootOrigin::unknown) {
         return "ROOT UNKNOWN: C3 = ORIGINAL PITCH"; // ADR 0150
     }
@@ -628,6 +631,7 @@ std::string sound_action_name(const SoundAction& a)
     case SoundActionKind::sounds_prev: return "sound_sounds_prev";
     case SoundActionKind::sounds_next: return "sound_sounds_next";
     case SoundActionKind::sounds_mine: return "sound_sounds_mine"; // issue #195
+    case SoundActionKind::sounds_import: return "sound_sounds_import"; // issue #199
     }
     return {};
 }
@@ -644,7 +648,7 @@ std::optional<SoundAction> parse_sound_action(std::string_view name)
         {"sound_load", K::load},          {"recent_prev", K::recent_prev}, {"recent_next", K::recent_next},
         {"recent_load", K::recent_load},  {"recent_open_file", K::open_file}, {"sound_osc", K::osc},
         {"sound_sounds", K::sounds}, {"sound_sounds_prev", K::sounds_prev}, {"sound_sounds_next", K::sounds_next},
-        {"sound_sounds_mine", K::sounds_mine},
+        {"sound_sounds_mine", K::sounds_mine}, {"sound_sounds_import", K::sounds_import},
     };
     for (const auto& f : fixed_names) {
         if (name == f.name) {

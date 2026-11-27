@@ -616,6 +616,8 @@ private:
     std::array<std::uint64_t, max_tracks> osc_serial_{};
     std::array<engine::OscWave, max_tracks> osc_wave_{};
     std::array<bool, max_tracks> osc_polled_{};
+    // Issue #199: and whether A is a keymap (polled with it).
+    std::array<bool, max_tracks> keymap_{};
     // The selected track's MIDI FX chain (issue #84).
     std::uint32_t poll_midi_fx();
     void midi_fx_changed(std::size_t track);

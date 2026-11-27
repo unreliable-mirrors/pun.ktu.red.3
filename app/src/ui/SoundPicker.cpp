@@ -5,11 +5,15 @@
 #include "Theme.h"
 #include "WindowPlacement.h"
 
+#include <pun/platform/dspreset_import.hpp>
+#include <pun/platform/import_result.hpp>
+#include <pun/platform/sfz_import.hpp>
 #include <pun/ui/shape_controls.hpp>
 #include <pun/ui/sound_in.hpp>
 
 #include <algorithm>
 #include <chrono>
+#include <exception>
 
 namespace pun::app {
 
@@ -49,6 +53,30 @@ void arrow(juce::Graphics& g, juce::Rectangle<int> r, bool right, juce::Colour c
 std::string mine_action()
 {
     return ui::sound_action_name({ui::SoundActionKind::sounds_mine}); // issue #195
+}
+
+static_assert(ui::import_budget_bytes == platform::import_audio_budget_bytes, "the model's budget is the platform's");
+
+// Issue #199: an instrument file parsed (any thread): the platform's
+// ImportResult in the model's terms.
+ui::ImportedSound parse_instrument(const std::filesystem::path& path, double rate)
+{
+    ui::ImportedSound out;
+    try {
+        const auto r = ui::import_kind(path) == ui::ImportKind::dspreset ? platform::import_dspreset(path, rate)
+                                                                         : platform::import_sfz(path, rate);
+        out.ok = r.ok;
+        out.error = r.error;
+        out.name = r.name.empty() ? path.stem().string() : r.name;
+        out.zones = r.zones;
+        out.envelope = r.envelope;
+        out.report = r.report;
+        out.audio_bytes = r.audio_bytes;
+    } catch (const std::exception& e) {
+        out.ok = false;
+        out.error = e.what(); // the parsers never throw; out of memory might
+    }
+    return out;
 }
 
 } // namespace
@@ -95,6 +123,9 @@ std::string SoundPickerPanel::action_of(Button b)
     if (b == Button::save) {
         return ui::shape_action_name(ui::ShapeCtl::save_sound); // issue #194: SAVE SOUND is one action
     }
+    if (b == Button::import_file) {
+        return ui::sound_action_name({ui::SoundActionKind::sounds_import}); // issue #199
+    }
     using K = ui::SoundActionKind;
     return ui::sound_action_name({b == Button::prev ? K::sounds_prev : K::sounds_next});
 }
@@ -131,6 +162,7 @@ void SoundPickerPanel::done()
     }
     cancel_rename();
     disarm();
+    drop_import();
     picker_.close();
     setVisible(false);
     if (on_close) {
@@ -145,6 +177,7 @@ void SoundPickerPanel::undo()
     }
     cancel_rename();
     disarm();
+    drop_import();
     const std::size_t t = picker_.track();
     if (picker_.loaded()) {
         // Exactly as before the picker opened: the sound, both chains, the bank.
@@ -517,6 +550,247 @@ bool SoundPickerPanel::keyPressed(const juce::KeyPress& key)
 }
 
 // ---------------------------------------------------------------------------
+// IMPORT... (issue #199)
+
+void SoundPickerPanel::press_import()
+{
+    cancel_rename();
+    disarm();
+    if (!picker_.is_open()) {
+        return;
+    }
+    if (import_.busy()) {
+        set_line("STILL IMPORTING: WAIT FOR IT", true);
+        return;
+    }
+    const auto chosen = [safe = juce::Component::SafePointer<SoundPickerPanel>(this)](std::filesystem::path path) {
+        if (safe == nullptr) {
+            return;
+        }
+        if (!path.empty() && !safe->import_file(std::move(path)) && !safe->picker_.is_open()) {
+            if (safe->post_message) {
+                safe->post_message(str(ui::cant_import_text("SOUNDS... CLOSED")), ui::MessageKind::failure);
+            }
+        }
+        if (safe->return_focus) {
+            safe->return_focus(); // the instrument keys again
+        }
+    };
+    if (choose_import) {
+        choose_import(chosen);
+        return;
+    }
+    // Asynchronous: the message thread never waits on the dialog.
+    chooser_ = std::make_unique<juce::FileChooser>("Import an instrument (SFZ or Decent Sampler)",
+                                                   juce::File::getSpecialLocation(juce::File::userMusicDirectory),
+                                                   str(ui::import_file_patterns));
+    chooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                          [chosen](const juce::FileChooser& c) {
+                              const juce::File file = c.getResult();
+                              chosen(file == juce::File() ? std::filesystem::path()
+                                                          : std::filesystem::path(
+                                                                file.getFullPathName().toWideCharPointer()));
+                          });
+}
+
+bool SoundPickerPanel::import_file(std::filesystem::path path)
+{
+    if (!picker_.is_open()) {
+        return false;
+    }
+    cancel_rename();
+    disarm();
+    if (!import_.begin(path)) {
+        set_line("STILL IMPORTING: WAIT FOR IT", true);
+        return false;
+    }
+    const double rate = engine_rate ? engine_rate() : 0.0;
+    // Off the message thread: reading the file and decoding its samples.
+    parse_ = std::async(std::launch::async, [path, rate] { return parse_instrument(path, rate); });
+    const auto t = str(ui::importing_text(path));
+    set_line(t, false);
+    if (post_message) {
+        post_message(t, ui::MessageKind::info);
+    }
+    relayout_box();
+    repaint();
+    return true;
+}
+
+void SoundPickerPanel::finish_import()
+{
+    if (parse_.valid()) {
+        parse_.wait();
+        take_import();
+    }
+}
+
+void SoundPickerPanel::take_import()
+{
+    if (!parse_.valid()) {
+        return;
+    }
+    ui::ImportedSound sound = parse_.get();
+    if (import_.stage() != ui::ImportFlow::Stage::parsing) {
+        return; // dropped meanwhile
+    }
+    switch (import_.parsed(std::move(sound))) {
+    case ui::ImportFlow::Next::fail: {
+        const auto t = str(ui::cant_import_text(import_.reason()));
+        set_line(t, true);
+        if (post_message) {
+            post_message(t, ui::MessageKind::failure);
+        }
+        break;
+    }
+    case ui::ImportFlow::Next::ask:
+        set_line("OVER 1 GB OF AUDIO: OK IMPORTS IT, CANCEL DOESN'T", true);
+        if (post_message) {
+            post_message(str(ui::ask_title_text(import_.sound().name, import_.sound().audio_bytes)),
+                         ui::MessageKind::info);
+        }
+        break;
+    case ui::ImportFlow::Next::apply: apply_import(); break;
+    }
+    relayout_box();
+    repaint();
+}
+
+void SoundPickerPanel::apply_import()
+{
+    const std::size_t t = picker_.track();
+    const auto& sound = import_.sound();
+    // Sound A the keymap (the engine's restore runs Keymap::make), the
+    // envelope the file's; the rest of the track as it is.
+    (void)model_.apply_track_sound(t, ui::plan_import(model_.track_sound(t), sound));
+    const auto zone = model_.track_zone(t);
+    const engine::Keymap* km = zone ? engine::keymap_of(*zone, engine::SoundSlot::a) : nullptr;
+    if (km == nullptr) {
+        import_.cancel();
+        const auto text = str(ui::cant_import_text("NO PLAYABLE SAMPLES"));
+        set_line(text, true);
+        if (post_message) {
+            post_message(text, ui::MessageKind::failure);
+        }
+        return;
+    }
+    picker_.pick_saved(); // UNDO has something to undo; no factory sound chosen
+    loaded_own_.reset();
+    const std::string name = ui::import_track_name(sound.name);
+    loaded_name_ = name;
+    if (on_rename) {
+        on_rename(t, name);
+    }
+    import_.applied(km->size());
+    const auto text = str(ui::imported_text(name, km->size()));
+    set_line(text, false);
+    if (post_message) {
+        post_message(text, ui::MessageKind::info);
+    }
+    relayout();
+    relayout_box();
+    repaint();
+}
+
+void SoundPickerPanel::answer_import(bool ok)
+{
+    if (import_.stage() != ui::ImportFlow::Stage::asking) {
+        return;
+    }
+    if (import_.answer(ok)) {
+        apply_import();
+    } else {
+        const auto t = "NOT IMPORTED: " + str(ui::import_track_name(import_.sound().name));
+        set_line(t, false);
+        if (post_message) {
+            post_message(t, ui::MessageKind::info);
+        }
+    }
+    relayout_box();
+    repaint();
+}
+
+void SoundPickerPanel::dismiss_report()
+{
+    import_.dismiss();
+    repaint();
+}
+
+void SoundPickerPanel::more_report()
+{
+    import_.next_report_page(box_.per_page);
+    repaint();
+}
+
+void SoundPickerPanel::drop_import()
+{
+    // Closing: a parse running is let run out (its future kept, never
+    // waited on here); a question or a report goes.
+    if (parse_.valid()) {
+        dropped_.push_back(std::move(parse_));
+        if (post_message) {
+            post_message("IMPORT DROPPED: SOUNDS... CLOSED", ui::MessageKind::info);
+        }
+    }
+    import_.cancel();
+}
+
+void SoundPickerPanel::relayout_box()
+{
+    box_ = ui::layout_import_box(layout_.body, import_.stage() == ui::ImportFlow::Stage::asking,
+                                 import_.report().size());
+}
+
+void SoundPickerPanel::paint_box(juce::Graphics& g)
+{
+    if (!box_shown()) {
+        return;
+    }
+    const bool asking = import_.stage() == ui::ImportFlow::Stage::asking;
+    const auto box = to_juce(box_.box);
+    g.setColour(theme::background);
+    g.fillRect(box);
+    theme::draw_frame(g, box, asking ? theme::alarm : theme::lavender);
+    const auto& sound = import_.sound();
+    if (asking) {
+        text(g, str(ui::ask_title_text(sound.name, sound.audio_bytes)), to_juce(box_.title), theme::lavender, 22.0f);
+        if (!box_.lines.empty()) {
+            text(g, str(ui::ask_line_text), to_juce(box_.lines.front()), theme::green, 18.0f);
+        }
+    } else {
+        const auto& lines = import_.report();
+        const std::string title = ui::imported_text(sound.name, import_.zones()) + "  \xc2\xb7  " +
+                                  std::to_string(lines.size()) + (lines.size() == 1 ? " NOTE" : " NOTES");
+        text(g, str(title), to_juce(box_.title), theme::lavender, 22.0f);
+        const std::size_t first = import_.first_line(box_.per_page);
+        for (std::size_t i = 0; i < box_.lines.size() && first + i < lines.size(); ++i) {
+            text(g, str(lines[first + i]), to_juce(box_.lines[i]), theme::green, 15.0f);
+        }
+    }
+    const auto button = [&](juce::Rectangle<int> r, const juce::String& word, bool filled, juce::Colour c) {
+        if (r.isEmpty()) {
+            return;
+        }
+        g.setColour(c);
+        if (filled) {
+            g.fillRect(r);
+        } else {
+            g.drawRect(r, 2);
+        }
+        text(g, word, r, filled ? theme::background : c, 20.0f, juce::Justification::centred);
+    };
+    button(to_juce(box_.ok), asking ? "IMPORT" : "OK", true, theme::green);
+    if (asking) {
+        button(to_juce(box_.cancel), "CANCEL", false, theme::lavender);
+    } else if (!box_.more.empty()) {
+        button(to_juce(box_.more),
+               "MORE " + juce::String(static_cast<int>(import_.report_page() + 1)) + "/" +
+                   juce::String(static_cast<int>(import_.report_pages(box_.per_page))),
+               false, theme::green);
+    }
+}
+
+// ---------------------------------------------------------------------------
 
 void SoundPickerPanel::tick(double now_ms, bool sound_block_shown)
 {
@@ -528,6 +802,13 @@ void SoundPickerPanel::tick(double now_ms, bool sound_block_shown)
     if (listing_.valid() && listing_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
         take_listing(); // issue #195: MINE's tiles
     }
+    // Issue #199: the import's parse; a closed picker's let run out.
+    if (parse_.valid() && parse_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+        take_import();
+    }
+    std::erase_if(dropped_, [](std::future<ui::ImportedSound>& f) {
+        return !f.valid() || f.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
+    });
     if (delete_armed_ && now_ms >= arm_until_ms_) {
         disarm();
         set_line("NOT DELETED", false);
@@ -547,6 +828,7 @@ void SoundPickerPanel::relayout()
     } else {
         layout_ = ui::layout_sound_picker(getWidth(), getHeight(), picker_.shown().size());
     }
+    relayout_box(); // issue #199
 }
 
 juce::Rectangle<int> SoundPickerPanel::tab_bounds(ui::SoundFamily family) const
@@ -581,6 +863,10 @@ juce::Rectangle<int> SoundPickerPanel::button_bounds(Button b) const
     case Button::page: return to_juce(layout_.page);
     case Button::rename: return to_juce(layout_.rename);
     case Button::del: return to_juce(layout_.del);
+    case Button::import_file: return to_juce(layout_.import_file); // issue #199
+    case Button::box_ok: return box_shown() ? to_juce(box_.ok) : juce::Rectangle<int>();
+    case Button::box_cancel: return box_shown() ? to_juce(box_.cancel) : juce::Rectangle<int>();
+    case Button::box_more: return box_shown() ? to_juce(box_.more) : juce::Rectangle<int>();
     case Button::done: break;
     }
     return to_juce(layout_.done);
@@ -602,6 +888,44 @@ void SoundPickerPanel::mouseDown(const juce::MouseEvent& e)
             return;
         }
         cancel_rename();
+    }
+    // Issue #199: the import's box over the tiles takes the taps on it; UNDO
+    // and DONE still act (a question asked is cancelled, a report goes).
+    if (box_shown()) {
+        const bool asking = import_.stage() == ui::ImportFlow::Stage::asking;
+        if (button_bounds(Button::box_ok).contains(p)) {
+            if (asking) {
+                answer_import(true);
+            } else {
+                dismiss_report();
+            }
+            return;
+        }
+        if (asking && button_bounds(Button::box_cancel).contains(p)) {
+            answer_import(false);
+            return;
+        }
+        if (!asking && button_bounds(Button::box_more).contains(p)) {
+            more_report();
+            return;
+        }
+        if (!button_bounds(Button::undo).contains(p) && !button_bounds(Button::done).contains(p)) {
+            return;
+        }
+        if (asking) {
+            answer_import(false);
+        } else {
+            dismiss_report();
+        }
+    }
+    if (button_bounds(Button::import_file).contains(p)) {
+        if (learning()) {
+            learn_->select(action_of(Button::import_file)); // the next MIDI control binds
+            repaint();
+        } else {
+            press_import();
+        }
+        return;
     }
     if (mine_bounds().contains(p)) {
         if (learning()) {
@@ -716,9 +1040,28 @@ void SoundPickerPanel::paint(juce::Graphics& g)
                                   : !loaded_name_.empty()         ? str(loaded_name_)
                                   : mine                          ? juce::String("MINE")
                                                                   : juce::String("FACTORY");
-        text(g, name, h.removeFromLeft(std::min(h.getWidth(), 320)), theme::lavender, 18.0f);
-        text(g, "TAP: LOADS AT ONCE   UNDO: AS BEFORE   DONE: KEEP", h, theme::dim(theme::lavender), 12.0f,
-             juce::Justification::centredRight);
+        text(g, name, h.removeFromLeft(std::min(h.getWidth(), 300)), theme::lavender, 18.0f);
+        if (h.getWidth() >= 340) { // issue #199: IMPORT... took its room at 960
+            text(g, "TAP: LOADS AT ONCE   UNDO: AS BEFORE   DONE: KEEP", h, theme::dim(theme::lavender), 12.0f,
+                 juce::Justification::centredRight);
+        }
+    }
+    // IMPORT... (issue #199): an SFZ or Decent Sampler instrument; lit while
+    // it parses or asks.
+    {
+        const auto r = button_bounds(Button::import_file);
+        if (import_.busy()) {
+            g.setColour(theme::lavender);
+            g.fillRect(r);
+            text(g, "IMPORTING...", r, theme::background, 16.0f, juce::Justification::centred);
+        } else {
+            g.setColour(theme::lavender);
+            g.drawRect(r, 2);
+            text(g, "IMPORT...", r, theme::lavender, 18.0f, juce::Justification::centred);
+        }
+        if (learning()) {
+            learn_box(r, action_of(Button::import_file), 12);
+        }
     }
     // SAVE SOUND (issue #194): the track as a sound of your own.
     {
@@ -818,6 +1161,7 @@ void SoundPickerPanel::paint(juce::Graphics& g)
         g.fillRect(r);
         text(g, "DONE", r, theme::background, 20.0f, juce::Justification::centred);
     }
+    paint_box(g); // issue #199: the import's question or report, over the tiles
 }
 
 void SoundPickerPanel::paint_mine(juce::Graphics& g)

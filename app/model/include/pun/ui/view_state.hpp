@@ -92,6 +92,9 @@ struct TrackView {
     // model's publishes. An oscillator has no root: the TRACKS cell names
     // the wave.
     engine::OscWave osc_wave = engine::OscWave::none;
+    // Issue #199 (ADR 0223): sound A is a KEYMAP (polled and set as
+    // osc_wave): a root per zone, so the TRACKS cell says KEYMAP.
+    bool keymap = false;
     // Issue #80 (the TRACKS row): polled four times a second, and set at
     // once by the view model's own commands. MUTE (the channel's), the
     // source and its monitor switch.

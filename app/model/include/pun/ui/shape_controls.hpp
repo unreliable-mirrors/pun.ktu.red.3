@@ -260,6 +260,11 @@ struct ShapeSoundView {
     // WARP view is on (its strip shown, covering the rest of its row).
     bool warp = false;
     bool warp_edit = false;
+    // Issue #199 (ADR 0223, 0228): a KEYMAP (read-only until the keymap
+    // editor, #201): what a zone has of its own (TIME, ROOT, the loop, PLAY /
+    // SLICES, TEMPO, KEEP PITCH, WARP) is hidden; the envelopes, the filter,
+    // FM, the direction, A/B and the tape stay.
+    bool keymap = false;
     friend bool operator==(const ShapeSoundView&, const ShapeSoundView&) = default;
 };
 // The view of `zone` with the controls on `target` (B only when it has one).

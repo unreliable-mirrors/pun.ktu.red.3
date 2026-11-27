@@ -3,6 +3,8 @@
 #include "TextCache.h"
 #include "Theme.h"
 
+#include <pun/ui/import_sound.hpp>
+#include <pun/ui/note_name.hpp>
 #include <pun/ui/sound_in.hpp>
 
 #include <algorithm>
@@ -267,6 +269,69 @@ void ShapeComponent::update_waves()
             last_wave_ms_ = juce::Time::getMillisecondCounterHiRes() - t0;
             w = {};
             w.osc = s.osc.wave;
+            w.columns = columns;
+            w.image = image;
+            repaint(to_juce(layout_.strips[i].wave));
+            continue;
+        }
+        if (s.is_keymap()) {
+            // Issue #199 (ADR 0223): the key-span bar, drawn once into an
+            // image per keymap and size: the keys of the span's octaves along
+            // the bottom (C's marked), each zone's key range a bar above them,
+            // zones that overlap (velocity layers) in lanes.
+            if (w.keymap == s.keymap && w.columns == columns && w.image.isValid() && w.image.getHeight() == rows) {
+                continue;
+            }
+            const double t0 = juce::Time::getMillisecondCounterHiRes();
+            const auto bars = ui::keymap_bars(*s.keymap);
+            juce::Image image(juce::Image::ARGB, columns, rows, true, juce::SoftwareImageType());
+            {
+                juce::Graphics g(image);
+                const int keys = std::max(1, bars.last_key - bars.first_key + 1);
+                const float kw = static_cast<float>(columns) / static_cast<float>(keys);
+                const auto kx = [&](int key) { return static_cast<float>(key - bars.first_key) * kw; };
+                const float fh = static_cast<float>(rows);
+                const float kb = std::clamp(fh * 0.22f, 10.0f * scale, 28.0f * scale); // the keys
+                const float label_h = std::min(16.0f * scale, fh * 0.12f);
+                const float top = 4.0f * scale;
+                const float bottom = fh - kb - label_h - 3.0f * scale;
+                // The keys: black ones filled, a line between white ones, C's strong.
+                const float ky = fh - kb;
+                g.setColour(theme::green.withAlpha(0.10f));
+                g.fillRect(0.0f, ky, static_cast<float>(columns), kb);
+                for (int k = bars.first_key; k <= bars.last_key; ++k) {
+                    const int pc = k % 12;
+                    const bool black = pc == 1 || pc == 3 || pc == 6 || pc == 8 || pc == 10;
+                    if (black) {
+                        g.setColour(theme::green.withAlpha(0.32f));
+                        g.fillRect(kx(k), ky, kw, kb * 0.62f);
+                    }
+                    if (pc == 0) {
+                        g.setColour(theme::green.withAlpha(0.8f));
+                        g.fillRect(kx(k), ky - label_h, std::max(1.0f, scale), kb + label_h);
+                        g.setFont(theme::font(12.0f * scale));
+                        g.drawText(juce::String(ui::note_name(k)), juce::Rectangle<float>(kx(k) + 3.0f * scale, ky - label_h, 48.0f * scale, label_h),
+                                   juce::Justification::centredLeft, false);
+                    }
+                }
+                // The zones, a lane each where they overlap.
+                const int lanes = std::max(1, bars.lanes);
+                const float gap = std::max(1.0f, 2.0f * scale);
+                const float lane_h = std::max(2.0f, (bottom - top - static_cast<float>(lanes - 1) * gap) /
+                                                        static_cast<float>(lanes));
+                for (const auto& z : bars.zones) {
+                    const float x0 = kx(z.key_lo);
+                    const float x1 = kx(z.key_hi + 1);
+                    const float y = top + static_cast<float>(z.lane) * (lane_h + gap);
+                    g.setColour(theme::green.withAlpha(0.85f));
+                    g.fillRect(juce::Rectangle<float>(x0, y, std::max(1.0f, x1 - x0 - gap), lane_h));
+                }
+            }
+            last_wave_ms_ = juce::Time::getMillisecondCounterHiRes() - t0;
+            w = {};
+            w.keymap = s.keymap;
+            w.first_key = bars.first_key;
+            w.last_key = bars.last_key;
             w.columns = columns;
             w.image = image;
             repaint(to_juce(layout_.strips[i].wave));
@@ -1150,6 +1215,35 @@ void ShapeComponent::paint_strip(juce::Graphics& g, std::size_t i) const
         name << "OSC " << str(std::string(ui::osc_wave_name(s.osc.wave)))
              << (s.osc.wave == engine::OscWave::noise ? "  (NO CYCLE)" : "  ONE CYCLE");
         text(g, name, to_juce(strip.bottom_tabs).withTrimmedLeft(4).withWidth(320), theme::lavender, 14.0f);
+        return;
+    }
+    if (s.is_keymap()) {
+        // Issue #199 (ADR 0223): a keymap has no frames of its own: its key-
+        // span bar, the zones and span under it, the keys sounding lit; no S /
+        // E, loop, envelope or view (read-only until the keymap editor).
+        const auto& w = waves_[i];
+        if (w.image.isValid()) {
+            g.setOpacity(1.0f);
+            g.drawImage(w.image, wave.getX(), wave.getY(), wave.getWidth(), wave.getHeight(), 0, 0,
+                        w.image.getWidth(), w.image.getHeight());
+        }
+        const int keys = std::max(1, w.last_key - w.first_key + 1);
+        const float kw = static_cast<float>(wave.getWidth()) / static_cast<float>(keys);
+        g.setColour(theme::lavender);
+        for (const auto& h : heads_[i]) {
+            if (h.note < w.first_key || h.note > w.last_key) {
+                continue;
+            }
+            const float x = static_cast<float>(wave.getX()) + (static_cast<float>(h.note - w.first_key)) * kw;
+            g.fillRect(juce::Rectangle<float>(x, static_cast<float>(wave.getY()), std::max(2.0f, kw),
+                                              static_cast<float>(wave.getHeight())));
+        }
+        if (layout_.strip_count > 1) { // alone, the readout line says it
+            juce::String name = i == 0 ? "A  " : "B  ";
+            name << str(ui::keymap_text(*s.keymap));
+            text(g, name, to_juce(strip.bottom_tabs).withTrimmedLeft(4).withWidth(std::max(320, wave.getWidth() / 2)),
+                 theme::lavender, 14.0f);
+        }
         return;
     }
     const auto view = ui::view_of(s);

@@ -335,6 +335,8 @@ enum class SoundActionKind : std::uint8_t {
     sounds_next,
     // Issue #195 (ADR 0223): the picker's MINE tab (closed: opens it there).
     sounds_mine,
+    // Issue #199 (ADR 0223): the picker's IMPORT... (closed: opens it, then the chooser).
+    sounds_import,
 };
 
 struct SoundAction {
@@ -346,7 +348,7 @@ struct SoundAction {
 // "sound_rec", "sound_keep_1", "sound_keep_2", "sound_keep_4", "sound_source",
 // "sound_monitor", "sound_load", "recent_prev", "recent_next", "recent_load",
 // "recent_open_file", "sound_osc" (issue #169), "sound_sounds", "sound_sounds_prev",
-// "sound_sounds_next" (issue #182), "sound_sounds_mine" (issue #195). The STOP actions before issue #98 still parse:
+// "sound_sounds_next" (issue #182), "sound_sounds_mine" (issue #195), "sound_sounds_import" (issue #199). The STOP actions before issue #98 still parse:
 // "sound_stop" as KEEP 4 (STOP's default length), "sound_take_1/2/4" as
 // KEEP 1 / 2 / 4 (the length is the tile now); "sound_take_8" is gone.
 [[nodiscard]] std::string sound_action_name(const SoundAction& action);

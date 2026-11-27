@@ -14,6 +14,7 @@ add_library(ui_model STATIC
     src/frame_layout.cpp
     src/free_knob.cpp
     src/gif_decoder.cpp
+    src/import_sound.cpp
     src/macro_knobs.cpp
     src/mapping_list.cpp
     src/master_tab.cpp

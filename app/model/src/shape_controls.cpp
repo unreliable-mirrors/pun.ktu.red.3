@@ -2,6 +2,7 @@
 
 #include <pun/engine/loop.hpp>
 #include <pun/engine/sound_shape.hpp>
+#include <pun/ui/import_sound.hpp>
 #include <pun/ui/note_name.hpp>
 #include <pun/ui/slice_edit.hpp>
 #include <pun/ui/top_bar.hpp>
@@ -149,12 +150,12 @@ std::size_t slot_index(SoundSlot s) noexcept
 // A sound is there: a sample (or its source), or an oscillator (issue #169).
 bool has_b(const engine::SamplerZone& zone) noexcept
 {
-    return zone.b.sample != nullptr || zone.b.source != nullptr || zone.b.osc.on();
+    return zone.b.sample != nullptr || zone.b.source != nullptr || zone.b.osc.on() || zone.b.keymap != nullptr;
 }
 
 bool has_a(const engine::SamplerZone& zone) noexcept
 {
-    return zone.sample != nullptr || zone.source != nullptr || zone.osc.on();
+    return zone.sample != nullptr || zone.source != nullptr || zone.osc.on() || zone.keymap != nullptr;
 }
 
 const engine::OscSettings& osc_of(const engine::SamplerZone& zone, SoundSlot slot) noexcept
@@ -301,13 +302,60 @@ ShapeSoundView shape_sound_view(const engine::SamplerZone& zone, SoundSlot targe
     const bool osc = osc_of(zone, t).on();
     const auto& slices = t == SoundSlot::b ? zone.b.slices : zone.slices;
     const auto& shape = t == SoundSlot::b ? zone.b.shape : zone.shape;
-    const bool warp = sound_warpable(zone, t); // issue #191
-    return {osc, t, !osc && slices.slicing(), slice_mode, !osc && shape.mode == engine::TimeMode::bars, warp,
-            warp && warp_edit};
+    // Issue #199: a keymap (the oscillator wins over one) has no shape,
+    // slices or warp of its own.
+    const bool keymap = !osc && engine::keymap_of(zone, t) != nullptr;
+    const bool sample = !osc && !keymap;
+    const bool warp = sample && sound_warpable(zone, t); // issue #191
+    return {osc,  t,    sample && slices.slicing(), slice_mode, sample && shape.mode == engine::TimeMode::bars,
+            warp, warp && warp_edit, keymap};
 }
 
 bool shape_ctl_in_view(ShapeCtl ctl, EnvView env, ShapeSoundView sound) noexcept
 {
+    // Issue #199 (ADR 0223): a keymap's zones each have their own S / E,
+    // loop and root: TIME, ROOT, the loop, PLAY, TEMPO, KEEP PITCH and WARP
+    // are hidden (with SLICES' and the oscillator's), read-only until the
+    // keymap editor; the envelopes, filter, FM, direction and A/B stay.
+    if (sound.keymap) {
+        switch (ctl) {
+        case ShapeCtl::play:
+        case ShapeCtl::time_mode:
+        case ShapeCtl::time_value:
+        case ShapeCtl::time_readout:
+        case ShapeCtl::root_down:
+        case ShapeCtl::root_up:
+        case ShapeCtl::root_fine:
+        case ShapeCtl::set_root:
+        case ShapeCtl::loop_on:
+        case ShapeCtl::crossfade:
+        case ShapeCtl::tempo:
+        case ShapeCtl::keep_pitch:
+        case ShapeCtl::warp:
+        case ShapeCtl::warp_count:
+        case ShapeCtl::warp_sens:
+        case ShapeCtl::warp_auto:
+        case ShapeCtl::warp_clear:
+        case ShapeCtl::warp_undo:
+        case ShapeCtl::slice_to_clip:
+        case ShapeCtl::slice_undo:
+        case ShapeCtl::slice_mode:
+        case ShapeCtl::slice_sens:
+        case ShapeCtl::slice_parts:
+        case ShapeCtl::slice_grid:
+        case ShapeCtl::slice_run:
+        case ShapeCtl::slice_choke:
+        case ShapeCtl::slice_one_shot:
+        case ShapeCtl::osc_wave:
+        case ShapeCtl::a_oct:
+        case ShapeCtl::b_oct:
+        case ShapeCtl::osc_readout:
+        case ShapeCtl::a_cents:
+        case ShapeCtl::b_cents:
+        case ShapeCtl::osc_free: return false;
+        default: break;
+        }
+    }
     // Issue #185: SLICES' controls, and the sample's they take the places of.
     const bool slices = sound.slices && !sound.osc;
     switch (ctl) {
@@ -757,6 +805,9 @@ std::string shape_root_text(const engine::SamplerZone& zone, const ShapeKeys& ke
         std::snprintf(c, sizeof c, "%+03d", static_cast<int>(std::lround(s.osc.cents)));
         return out + "OSC " + std::string(osc_wave_name(s.osc.wave)) + "  OCT " + (s.osc.oct >= 0 ? "+" : "") +
                std::to_string(s.osc.oct) + "  " + c + " CT";
+    }
+    if (s.keymap != nullptr) {
+        return out + keymap_text(*s.keymap); // issue #199: a root per zone
     }
     if (s.sample == nullptr && s.source == nullptr) {
         return {};

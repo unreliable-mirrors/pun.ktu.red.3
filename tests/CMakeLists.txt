@@ -262,6 +262,8 @@ if(TARGET ui_model AND TARGET ui_controls)
         fast/free_knob_test.cpp
         fast/free_knob_ui_test.cpp
         fast/gif_decoder_test.cpp
+        fast/import_sound_test.cpp
+        fast/import_sound_ui_test.cpp
         fast/keep_pitch_shape_test.cpp
         fast/keep_pitch_shape_ui_test.cpp
         fast/macro_knobs_test.cpp

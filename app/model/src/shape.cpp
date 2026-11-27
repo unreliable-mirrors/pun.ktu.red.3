@@ -3,6 +3,7 @@
 #include <pun/engine/loop.hpp>
 #include <pun/engine/slice_detect.hpp>
 #include <pun/engine/sound_shape.hpp>
+#include <pun/ui/import_sound.hpp>
 #include <pun/ui/note_name.hpp>
 #include <pun/ui/shape_controls.hpp>
 
@@ -330,6 +331,12 @@ ShapeSound shape_sound(const engine::SamplerZone& zone, engine::SoundSlot slot)
         // Issue #169: an oscillator (its sample fields are ignored).
         out.present = true;
         out.osc = s.osc;
+        return out;
+    }
+    if (s.keymap != nullptr) {
+        // Issue #199: a keymap (its sample fields are ignored).
+        out.present = true;
+        out.keymap = s.keymap;
         return out;
     }
     out.wave = s.source != nullptr ? s.source : s.sample;
@@ -889,7 +896,7 @@ HandleHit hit_handle(const ShapeLayout& layout, const std::array<ShapeSound, 2>&
                      slot);
         }
     }
-    if (best.handle != Handle::none || !sounds[0].present || sounds[0].is_osc()) {
+    if (best.handle != Handle::none || !sounds[0].present || sounds[0].is_osc() || sounds[0].is_keymap()) {
         return best; // issue #169: an oscillator's display has no envelope handles
     }
     // The envelope, on A's wave.
@@ -1086,6 +1093,22 @@ std::string shape_readout(const engine::SamplerZone& zone, const std::array<Shap
         }
         return out;
     }
+    if (a.is_keymap()) {
+        // Issue #199 (ADR 0223): a keymap has no S, E or loop of its own
+        // (each zone has its own): its zones and key span, B's after it;
+        // the direction as for a sample (zones without a loop play forward).
+        std::string out = keymap_text(*a.keymap);
+        if (sounds[1].is_keymap()) {
+            out = "A " + out + "  \xc2\xb7  B " + keymap_text(*sounds[1].keymap);
+        }
+        out += "  READ-ONLY";
+        if (zone.direction == engine::PlayDirection::reverse) {
+            out += "  REV: EACH ZONE BACKWARDS";
+        } else if (zone.direction == engine::PlayDirection::ping_pong) {
+            out += "  P-P: LOOPED ZONES ALTERNATE";
+        }
+        return out;
+    }
     std::string out = "S " + secs(a, static_cast<double>(a.start)) + "  E " + secs(a, static_cast<double>(a.end));
     if (a.shapeable) {
         out += "  " + fixed(a.readout.bars, 2) + " BARS";
@@ -1203,6 +1226,13 @@ std::optional<ShapeDemo> parse_shape_demo_state(std::string_view name)
     if (name == "cutdrag") {
         d.cut = true;
         d.drag = Handle::decay;
+        return d;
+    }
+    // Issue #199: a 120-zone keymap.
+    if (name == "keymap") {
+        d.keymap = true;
+        d.filter = true;
+        d.playheads = true;
         return d;
     }
     // Issue #169: oscillators (A; A and B).
@@ -1398,6 +1428,39 @@ engine::SamplerZone demo_shape_zone(const ShapeDemo& demo, double rate)
             z = with_osc(z, engine::SoundSlot::b);
             z.b.osc.wave = engine::OscWave::square;
         }
+        z.loop.on = false;
+    }
+    if (demo.keymap) {
+        // Issue #199: 30 ranges of 3 keys from A-1 (21), 4 velocity layers:
+        // 120 zones, each a short tone of its own pitch.
+        std::vector<engine::KeymapZone> zones;
+        for (int range = 0; range < 30; ++range) {
+            const int lo = 21 + range * 3;
+            const double hz = 440.0 * std::pow(2.0, (lo + 1 - 69) / 12.0);
+            const auto tone = static_cast<std::int64_t>(std::llround(rate * 0.25));
+            std::vector<float> wave(static_cast<std::size_t>(tone));
+            for (std::int64_t f = 0; f < tone; ++f) {
+                const double t = static_cast<double>(f) / rate;
+                wave[static_cast<std::size_t>(f)] =
+                    static_cast<float>(0.4 * std::exp(-6.0 * t) * std::sin(2.0 * pi * hz * t));
+            }
+            const auto sample = engine::Sample::make_mono(rate, wave);
+            for (int v = 0; v < 4; ++v) {
+                engine::KeymapZone k;
+                k.sample = sample;
+                k.key_lo = static_cast<std::uint8_t>(lo);
+                k.key_hi = static_cast<std::uint8_t>(std::min(127, lo + 2));
+                k.root_key = static_cast<std::uint8_t>(lo + 1);
+                k.vel_lo = static_cast<std::uint8_t>(1 + v * 32);
+                k.vel_hi = static_cast<std::uint8_t>(std::min(127, 32 + v * 32));
+                k.gain_db = -6.0 + 2.0 * v;
+                zones.push_back(std::move(k));
+            }
+        }
+        engine::SamplerSound s;
+        s.keymap = engine::Keymap::make(std::move(zones));
+        engine::set_sound(z, engine::SoundSlot::a, s);
+        z.shape_readout = engine::ShapeReadout{};
         z.loop.on = false;
     }
     if (demo.slices) {

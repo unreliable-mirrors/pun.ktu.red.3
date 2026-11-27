@@ -279,6 +279,11 @@ struct ShapeSound {
     // display draws one cycle (osc_cycle).
     engine::OscSettings osc;
     [[nodiscard]] bool is_osc() const noexcept { return osc.on(); }
+    // Issue #199 (ADR 0223, 0228): a KEYMAP. Present, not shapeable, with no
+    // wave and no frames (as an oscillator): the display draws the zones'
+    // key ranges (keymap_bars), read-only until the keymap editor (#201).
+    std::shared_ptr<const engine::Keymap> keymap;
+    [[nodiscard]] bool is_keymap() const noexcept { return keymap != nullptr; }
     // Issue #185 (ADR 0209, 0214): a sample in SLICES and its markers
     // (source frames, the first S). The loop is off in SLICES: loop_on is
     // false then (its points stay in the zone).
@@ -508,6 +513,9 @@ struct ShapeDemo {
     // Issue #191 ("warp"): A in BARS with KEEP PITCH, 4 bars, 32 warp markers
     // on the 1/16 grid, the WARP view on (for timing the frame).
     bool warp = false;
+    // Issue #199 ("keymap"): A a 120-zone keymap (30 ranges of 3 keys from
+    // A-1, 4 velocity layers), the filter on, playheads (for timing the frame).
+    bool keymap = false;
 };
 // a, ab, loop, pingpong, reverse, playheads, drag; issue #83: tape (loop,
 // tape on with tape left, the filter on), struck (P-P without the loop);

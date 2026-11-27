@@ -434,6 +434,8 @@ CellLook cell_look(const TrackView& t, const CellContext& c)
     } else if (t.has_sound && t.osc_wave != engine::OscWave::none) {
         // Issue #169: an oscillator has no root; the cell names its wave.
         l.state = "IDLE " + std::string(osc_wave_name(t.osc_wave));
+    } else if (t.has_sound && t.keymap) {
+        l.state = "IDLE KEYMAP"; // issue #199: a root per zone
     } else if (t.has_sound) {
         // An unknown root: C3 plays the original pitch (ADR 0150).
         l.state = "IDLE " + note_name(t.root_origin == engine::RootOrigin::unknown ? 60 : t.root_note);

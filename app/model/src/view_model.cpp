@@ -117,14 +117,18 @@ std::uint32_t ViewModel::update(double now_ms)
             // Issue #169: an oscillator A plays with no sample; its wave from
             // the zone, copied only when the zone's serial moved.
             const auto osc = poll_osc_wave(t);
-            const bool has = engine_.playing_sound(t, engine::SoundSlot::a) != nullptr || osc != engine::OscWave::none;
+            const bool keymap = keymap_[t]; // issue #199: polled with the wave
+            const bool has =
+                engine_.playing_sound(t, engine::SoundSlot::a) != nullptr || osc != engine::OscWave::none || keymap;
             const bool mute = engine_.track_channel(t).mute;
             const bool solo = engine_.track_solo(t);
             const auto status = engine_.track_status(t);
             if (has != track.has_sound || mute != track.mute || solo != track.solo ||
-                !(status.source == track.source) || status.monitor != track.monitor || osc != track.osc_wave) {
+                !(status.source == track.source) || status.monitor != track.monitor || osc != track.osc_wave ||
+                keymap != track.keymap) {
                 track.has_sound = has;
                 track.osc_wave = osc;
+                track.keymap = keymap;
                 track.mute = mute;
                 track.solo = solo;
                 track.source = status.source;
@@ -258,6 +262,7 @@ void ViewModel::reset_track(std::size_t track)
     auto& view = state_.tracks[track];
     view.has_sound = false;
     view.osc_wave = engine::OscWave::none;
+    view.keymap = false;
     view.mute = false;
     view.solo = false;
     view.monitor = false;
@@ -449,10 +454,13 @@ bool ViewModel::publish_sound(std::size_t track, std::unique_ptr<const engine::P
         return false;
     }
     const auto osc = snapshot->zone.osc.wave; // issue #169
-    const bool sound = snapshot->zone.sample != nullptr || snapshot->zone.source != nullptr || snapshot->zone.osc.on();
+    const bool keymap = engine::keymap_of(snapshot->zone, engine::SoundSlot::a) != nullptr; // issue #199
+    const bool sound = snapshot->zone.sample != nullptr || snapshot->zone.source != nullptr ||
+                       snapshot->zone.osc.on() || keymap;
     engine_.publish(track, std::move(snapshot));
     state_.tracks[track].has_sound = sound;
     state_.tracks[track].osc_wave = osc;
+    state_.tracks[track].keymap = keymap;
     pending_dirty_ |= dirty_tracks;
     return true;
 }
@@ -466,6 +474,7 @@ engine::OscWave ViewModel::poll_osc_wave(std::size_t track)
     if (!osc_polled_[track] || serial != osc_serial_[track]) {
         const auto zone = engine_.track_zone(track);
         osc_wave_[track] = zone ? zone->osc.wave : engine::OscWave::none;
+        keymap_[track] = zone && engine::keymap_of(*zone, engine::SoundSlot::a) != nullptr; // issue #199
         osc_serial_[track] = serial;
         osc_polled_[track] = true;
     }
@@ -490,8 +499,10 @@ bool ViewModel::publish_zone(std::size_t track, const engine::SamplerZone& zone)
         pending_dirty_ |= dirty_shape;
         pending_dirty_ |= given_root();
     }
-    state_.tracks[track].has_sound = zone.sample != nullptr || zone.source != nullptr || zone.osc.on();
+    const bool keymap = engine::keymap_of(zone, engine::SoundSlot::a) != nullptr; // issue #199
+    state_.tracks[track].has_sound = zone.sample != nullptr || zone.source != nullptr || zone.osc.on() || keymap;
     state_.tracks[track].osc_wave = zone.osc.wave; // issue #169
+    state_.tracks[track].keymap = keymap;
     pending_dirty_ |= dirty_tracks;
     return true;
 }
@@ -529,8 +540,10 @@ bool ViewModel::apply_track_sound(std::size_t track, const TrackSound& sound)
     ok = engine_.restore_modulator_bank(sound.modulators) && ok;
     // Shown at once (the polls confirm it).
     const auto zone = engine_.track_zone(track).value_or(engine::SamplerZone{});
-    state_.tracks[track].has_sound = zone.sample != nullptr || zone.source != nullptr || zone.osc.on();
+    const bool keymap = engine::keymap_of(zone, engine::SoundSlot::a) != nullptr; // issue #199
+    state_.tracks[track].has_sound = zone.sample != nullptr || zone.source != nullptr || zone.osc.on() || keymap;
     state_.tracks[track].osc_wave = zone.osc.wave;
+    state_.tracks[track].keymap = keymap;
     if (track == shape_.track) {
         shape_.zone = zone;
         shape_.has_zone = true;

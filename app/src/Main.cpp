@@ -28,6 +28,7 @@
 //   --mappings           debug: start with MAPPINGS... open (the set menu's panel, issue #181)
 //   --sounds             debug: start with SOUNDS... open on the selected track (the factory sounds, issue #182)
 //   --sounds-mine        debug: start with SOUNDS... open on its MINE tab (your own sounds, issue #195)
+//   --import=<file>      debug: start with SOUNDS... open, importing that .sfz or .dspreset (issue #199)
 //   --save-sound         debug: start with SAVE SOUND's box open on the selected track (issue #194)
 //   --demo-tracks        debug: the TRACKS row with 14 tracks in every state it shows (not engine state)
 //   --demo-solo          debug: with --demo-tracks, tracks 01 and 04 soloed and SOLO MODE latched (issue #177)
@@ -43,7 +44,8 @@
 //                        the TEMPO strip open, issue #174; slices: A in SLICES,
 //                        EQUAL 32, two slices playing, issue #185; stretch: BARS
 //                        with KEEP PITCH, always STRETCHING, issue #189; warp: 32
-//                        warp markers, the WARP view on, issue #191; "-zoom", "-whole",
+//                        warp markers, the WARP view on, issue #191; keymap: a
+//                        120-zone keymap, issue #199; "-zoom", "-whole",
 //                        "-zooming" set the wave's view, then "-p<n>" shows the
 //                        controls' page n, e.g. ab-zoom-p2), playheads in the view state
 //   --demo-midi-fx=<s>   debug: a MIDI FX chain on the selected track (engine state) in a state of the row
@@ -453,6 +455,10 @@ public:
         frame_options.sounds = args.containsOption("--sounds");
         frame_options.sounds_mine = args.containsOption("--sounds-mine");
         frame_options.save_sound = args.containsOption("--save-sound");
+        if (args.containsOption("--import")) { // issue #199
+            frame_options.import_file =
+                std::filesystem::path(args.getValueForOption("--import").toWideCharPointer());
+        }
         frame_options.demo_tracks = args.containsOption("--demo-tracks");
         frame_options.demo_solo = args.containsOption("--demo-solo");
         demo_tracks_ = frame_options.demo_tracks;
