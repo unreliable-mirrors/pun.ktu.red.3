@@ -87,6 +87,22 @@
 // published from the control thread and the shaper's thread, one at a time
 // (a lock on the writer side; never the audio thread).
 //
+// KEEP PITCH (issue #188, ADR 0209): a BARS sound with SoundShape::keep_pitch
+// resolves to a stretched readout (ShapeReadout::stretch). Its SoundStretcher
+// renders the trim time-stretched to the bars' length (render_stretched_shape,
+// on the stretch workers), and until that lands the sound plays the
+// varispeed render of the same setting (tape-style, ShapeReadout::tape(),
+// from the shaper as above): ShapeStatus::stretching with its progress. The
+// stretched copy is then published like any render (key detection, the pitch
+// cache starts over for it: its keys are made from it). A newer setting
+// cancels the stretch in progress; the copy for an older setting is dropped.
+// Such a sound follows the song's tempo: a zone published with one takes the
+// tempo asked for (push_command's set_tempo), and follow_tempo() (the
+// housekeeping thread, restore_set) sets it on every such sound when the
+// tempo changes and re-renders it, tape-style at the new tempo first. The
+// stretched copy has exactly the varispeed render's frames, so loops and
+// trims map to it the same way. Old sets open with keep_pitch off.
+//
 // Key note (issue #12, ADR 0024 step 4): each new sound a zone with a source
 // plays (every render, and the source as is) is handed to the KeyAnalyzer,
 // which detects its pitch on its own thread, coalescing like the shaper.
@@ -338,6 +354,7 @@
 #include <pun/engine/record.hpp>
 #include <pun/engine/snapshot_exchange.hpp>
 #include <pun/engine/sound_shaper.hpp>
+#include <pun/engine/sound_stretcher.hpp>
 #include <pun/engine/take.hpp>
 #include <pun/engine/take_sink.hpp>
 #include <pun/engine/track.hpp>
@@ -442,6 +459,12 @@ struct EngineConfig {
     // analysers on `sound_workers` (with their settings' background on).
     std::size_t pitch_workers = 2;
     std::size_t sound_workers = 2;
+    // KEEP PITCH (issue #188): the stretched copies render on
+    // `stretch_workers` threads of their own (a stretch takes far longer
+    // than a varispeed render; the shapers' tape-style renders don't wait
+    // behind it), with the shaper's background setting and these settings.
+    std::size_t stretch_workers = 1;
+    StretchSettings stretch;
 
     // Tracks (issue #13): how many (made at construction), and how much of
     // a live source each one's rolling buffer holds (ADR 0021: 30 s).
@@ -723,6 +746,12 @@ public:
         ShapeReadout playing;         // the shape of the sound last published to the voices
         bool up_to_date = false;      // playing is what was requested
         SoundShaper::Stats renders;   // renders, coalesced requests, render times
+        // KEEP PITCH (issue #188): the request is stretched (requested.stretch)
+        // and its stretched copy doesn't play yet: the sound plays tape-style
+        // (STRETCHING), the copy `stretch_progress` (0 to 1) of the way.
+        bool stretching = false;
+        double stretch_progress = 0.0;
+        SoundStretcher::Stats stretches;
     };
     // Control thread. Of sound A, or B (issue #17), of the selected track or `track`.
     [[nodiscard]] ShapeStatus shape_status(SoundSlot sound = SoundSlot::a) const
@@ -752,9 +781,23 @@ public:
     bool render_shape_next();
     bool render_shape_next(SoundSlot sound);
     bool render_shape_next(std::size_t track, SoundSlot sound);
-    // Control thread: waits until no shape waits or renders (any track,
-    // either sound); true if idle.
+    // The same for KEEP PITCH's stretched copies (issue #188). The overloads
+    // without one render a waiting shape first, then a waiting stretch
+    // (render_shape_next() does both: an export's PREPARING waits for the
+    // stretched copies too).
+    bool render_stretch_next();
+    bool render_stretch_next(std::size_t track, SoundSlot sound);
+    // Control thread: waits until no shape or stretch waits or renders (any
+    // track, either sound); true if idle.
     bool wait_for_shape(std::chrono::milliseconds timeout);
+    // Control thread (and the housekeeping thread, every period): KEEP
+    // PITCH follows the song's tempo (issue #188). A tempo asked for since
+    // the last call (push_command, restore_set) sets every BARS sound with
+    // KEEP PITCH to it (SoundShape::tempo_bpm) and re-renders it: tape-style
+    // at the new tempo at once (a varispeed render), then its stretched
+    // copy. True if any sound changed. A sound published with KEEP PITCH
+    // takes the tempo at once (publish).
+    bool follow_tempo();
 
     // Key note (issue #12; see the top of this file).
     struct KeyStatus {
@@ -1696,6 +1739,11 @@ private:
         std::shared_ptr<const Sample> rendered_source;  // the last render: from this source,
         ShapeReadout rendered_shape;                    // with this shape,
         std::shared_ptr<const Sample> rendered;         // this sound
+        // KEEP PITCH (issue #188): the stretched copy of the request, once it
+        // landed; dropped when the request moves on (one per sound).
+        std::shared_ptr<const Sample> stretched_source;
+        ShapeReadout stretched_shape;
+        std::shared_ptr<const Sample> stretched;
         std::shared_ptr<const Sample> playing_source;   // what the voices were last given
         ShapeReadout playing_shape;
         std::shared_ptr<const Sample> playing;
@@ -1746,6 +1794,7 @@ private:
         std::unique_ptr<PitchCache> caches[2];
         std::unique_ptr<KeyAnalyzer> analyzers[2];
         std::unique_ptr<SoundShaper> shapers[2];
+        std::unique_ptr<SoundStretcher> stretchers[2]; // issue #188
     };
     [[nodiscard]] Instrument& instrument(std::size_t track) noexcept
     {
@@ -2097,6 +2146,11 @@ private:
     bool publish_current_locked(Instrument& in);
     void shape_rendered(Instrument& in, SoundSlot sound, const SoundShaper::Job& job,
                         std::shared_ptr<const Sample> rendered);
+    void stretch_rendered(Instrument& in, SoundSlot sound, const SoundStretcher::Job& job,
+                          std::shared_ptr<const Sample> rendered);
+    // KEEP PITCH (issue #188): a BARS sound with it takes the song's tempo
+    // (the tempo asked for); true if one changed.
+    bool follow_tempo_locked(SamplerZone& zone) const noexcept;
 
     // Key note; with shape_mutex_ held unless noted.
     struct Root {
@@ -2596,7 +2650,11 @@ private:
     // through the side queue.
     [[nodiscard]] SetModulators modulators_set() const;
     bool restore_modulators(const SetModulators& want);
-    double set_tempo_bpm_ = 120.0;
+    // The tempo asked for (control side; read by follow_tempo() on the
+    // housekeeping thread too). followed_tempo_bpm_: the one KEEP PITCH
+    // last followed (with shape_mutex_ held to change it).
+    std::atomic<double> set_tempo_bpm_{120.0};
+    std::atomic<double> followed_tempo_bpm_{120.0};
     std::atomic<std::uint64_t> set_revision_{0};
     std::atomic<double> grid_beat_position_{0.0};
     std::atomic<double> transport_beat_position_{0.0};
@@ -2621,6 +2679,7 @@ private:
     // on one pool, the shapers and analysers on another. Stopped first.
     std::unique_ptr<WorkerPool> pitch_workers_;
     std::unique_ptr<WorkerPool> sound_workers_;
+    std::unique_ptr<WorkerPool> stretch_workers_; // issue #188
     // Destroyed before the instruments: its last collect() sees them alive.
     std::unique_ptr<HousekeepingThread> housekeeping_;
 };

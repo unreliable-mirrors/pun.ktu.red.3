@@ -63,6 +63,20 @@ ShapeReadout read_shape(const Sample& source, const SoundShape& shape) noexcept
     r.bars = r.seconds / bar_seconds;
     r.semitones = 12.0 * std::log2(r.speed);
     r.as_is = r.start == 0 && r.end == frames && r.speed == 1.0;
+    if (shape.mode == TimeMode::bars && shape.keep_pitch && r.speed != 1.0) {
+        r.stretch = true; // issue #188: the pitch stays
+        r.semitones = 0.0;
+    }
+    return r;
+}
+
+ShapeReadout ShapeReadout::tape() const noexcept
+{
+    ShapeReadout r = *this;
+    if (r.stretch) {
+        r.stretch = false;
+        r.semitones = 12.0 * std::log2(r.speed);
+    }
     return r;
 }
 

@@ -16,6 +16,10 @@
 //     tempo at the moment it was set), so a later tempo change does not
 //     change the sound;
 //   - duration in seconds.
+// In bars mode KEEP PITCH (keep_pitch, issue #188) time-stretches instead
+// of varispeeding: the readout says `stretch`, and the Engine renders the
+// copy with the stretcher (sound_stretcher.hpp) and keeps the tempo at the
+// song's.
 // read_shape() resolves a setting against its source into what is rendered
 // and the readouts: speed, duration in seconds and bars, pitch change in
 // semitones.
@@ -54,9 +58,17 @@ struct SoundShape {
     double seconds = 1.0; // its duration in seconds
 
     // The song tempo when the setting was made: derives the speed in bars
-    // mode, and the bars readout in every mode.
+    // mode, and the bars readout in every mode. With KEEP PITCH in bars
+    // mode the Engine keeps it at the song's tempo (it follows the tempo).
     double tempo_bpm = 120.0;
     std::uint32_t beats_per_bar = 4;
+
+    // KEEP PITCH (issue #188, ADR 0209): in bars mode, the trim is
+    // time-stretched to the bars' length instead of varispeeded, so its
+    // pitch stays; tape-style (false) is varispeed as in the other modes.
+    // On for new sounds; a set without it opens with it off. Only bars mode
+    // reads it.
+    bool keep_pitch = true;
 
     friend bool operator==(const SoundShape&, const SoundShape&) = default;
 };
@@ -70,14 +82,23 @@ struct ShapeReadout {
     std::int64_t frames = 0; // of the rendered sound (resample()'s count)
     double seconds = 0.0;    // its duration: (end - start) / (rate x speed)
     double bars = 0.0;       // the same at the setting's tempo
-    double semitones = 0.0;  // the pitch change: 12 log2(speed)
+    double semitones = 0.0;  // the pitch change: 12 log2(speed); 0 when stretched
     bool as_is = true;       // the whole source at speed 1: played without a render
+    // KEEP PITCH (issue #188): bars mode with keep_pitch at a speed other
+    // than 1. The sound is the trim time-stretched to `frames` frames (the
+    // varispeed render's count, so frames map the same way), its pitch
+    // unchanged (semitones 0). `speed` still says how much faster it plays.
+    bool stretch = false;
 
-    // True if both describe the same rendered audio (trim and speed).
+    // True if both describe the same rendered audio (trim, speed, stretch).
     [[nodiscard]] bool same_render(const ShapeReadout& other) const noexcept
     {
-        return start == other.start && end == other.end && speed == other.speed;
+        return start == other.start && end == other.end && speed == other.speed && stretch == other.stretch;
     }
+
+    // The same setting played tape-style (varispeed): what a stretched
+    // sound plays until its stretched copy is ready. Itself if not stretched.
+    [[nodiscard]] ShapeReadout tape() const noexcept;
 };
 
 // Any thread. Resolves `shape` against `source`. A non-positive or
@@ -94,6 +115,8 @@ struct ShapeReadout {
 // Off the audio thread (allocates, computes). Renders source frames
 // [shape.start, shape.end) at shape.speed through resample() into a new
 // sample at the source's rate (zero outside the trim). shape.frames frames.
+// Always varispeed: a stretched shape's copy is render_stretched_shape()'s
+// (sound_stretcher.hpp).
 [[nodiscard]] std::shared_ptr<const Sample> render_shape(const Sample& source, const ShapeReadout& shape,
                                                          const SincTable& table);
 

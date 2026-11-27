@@ -52,6 +52,7 @@ SoundShape bars(double n, double tempo = 120.0)
     s.mode = TimeMode::bars;
     s.bars = n;
     s.tempo_bpm = tempo;
+    s.keep_pitch = false; // tape-style (issue #188: KEEP PITCH is stretch_render_test's)
     return s;
 }
 

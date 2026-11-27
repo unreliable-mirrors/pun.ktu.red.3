@@ -1198,6 +1198,9 @@ bool Engine::restore_set(const SetState& state)
     restore_master(s.master);
     // The modulators (issue #139) last, so their targets are in place.
     ok = restore_modulators(s.modulators) && ok;
+    // KEEP PITCH (issue #188): a sound the set left as it was follows the
+    // set's tempo too (a new one took it as it was published).
+    (void)follow_tempo();
     return ok;
 }
 

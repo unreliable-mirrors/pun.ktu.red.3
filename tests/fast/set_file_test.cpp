@@ -199,6 +199,35 @@ TEST_CASE("a set without an amp Release opens with the old 30 ms; a saved one is
     CHECK(back.state->tracks[0].amp.release_seconds == 0.2);
 }
 
+TEST_CASE("KEEP PITCH round-trips through set.json; a set without it opens tape-style", "[sets][file][stretch]")
+{
+    // Issue #188: on for new sounds; a set from before it plays as it did.
+    REQUIRE(pun::engine::SoundShape{}.keep_pitch);
+    const auto old = SetFile::from_json(R"({ "format": 1, "tracks": [
+        { "a": { "shaped": true, "shape": { "mode": "bars", "bars": 2 } } },
+        { "a": { "shaped": true } } ] })");
+    REQUIRE(old.state.has_value());
+    REQUIRE(old.state->tracks.size() == 2);
+    CHECK(old.state->tracks[0].a.shape.mode == pun::engine::TimeMode::bars);
+    CHECK_FALSE(old.state->tracks[0].a.shape.keep_pitch);
+    CHECK_FALSE(old.state->tracks[0].b.shape.keep_pitch);
+    CHECK_FALSE(old.state->tracks[1].a.shape.keep_pitch);
+    for (const bool keep : {true, false}) {
+        pun::engine::SetState s;
+        s.tracks.resize(1);
+        s.tracks[0].a.shape.mode = pun::engine::TimeMode::bars;
+        s.tracks[0].a.shape.keep_pitch = keep;
+        s.tracks[0].b.shape.keep_pitch = !keep;
+        const std::string json = SetFile::to_json(s);
+        CHECK(json.find("\"keep_pitch\"") != std::string::npos);
+        const auto back = SetFile::from_json(json);
+        REQUIRE(back.state.has_value());
+        REQUIRE(back.state->tracks.size() == 1);
+        CHECK(back.state->tracks[0].a.shape.keep_pitch == keep);
+        CHECK(back.state->tracks[0].b.shape.keep_pitch == !keep);
+    }
+}
+
 TEST_CASE("a track's FM round-trips through set.json; a set without it opens with AMOUNT 0", "[sets][file][fm]")
 {
     // Issue #170 (ADR 0192).
@@ -377,6 +406,7 @@ SetTrack rich_track(std::shared_ptr<const Sample> a, std::shared_ptr<const Sampl
     t.a.shape.seconds = 2.718281828459045;
     t.a.shape.tempo_bpm = 133.37;
     t.a.shape.beats_per_bar = 7;
+    t.a.shape.keep_pitch = false; // issue #188 (on by default)
     t.a.loop.on = true;
     t.a.loop.start = 1000;
     t.a.loop.end = 3000;

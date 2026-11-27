@@ -411,6 +411,7 @@ juce::var sound_to_json(const engine::SetSound& s, const std::vector<NamedSample
     shape->setProperty("seconds", s.shape.seconds);
     shape->setProperty("tempo_bpm", s.shape.tempo_bpm);
     shape->setProperty("beats_per_bar", static_cast<int>(s.shape.beats_per_bar));
+    shape->setProperty("keep_pitch", s.shape.keep_pitch); // issue #188
     o->setProperty("shape", juce::var(shape));
     auto* loop = object();
     loop->setProperty("on", s.loop.on);
@@ -439,6 +440,8 @@ juce::var sound_to_json(const engine::SetSound& s, const std::vector<NamedSample
 
 void sound_from_json(const juce::var& o, engine::SetSound& s)
 {
+    // Issue #188: a set from before KEEP PITCH plays tape-style, as it did.
+    s.shape.keep_pitch = false;
     if (!o.isObject()) {
         return;
     }
@@ -459,6 +462,7 @@ void sound_from_json(const juce::var& o, engine::SetSound& s)
         sh.seconds = number_or(shape, "seconds", sh.seconds);
         sh.tempo_bpm = number_or(shape, "tempo_bpm", sh.tempo_bpm);
         sh.beats_per_bar = count_or(shape, "beats_per_bar", sh.beats_per_bar);
+        sh.keep_pitch = bool_or(shape, "keep_pitch", false);
     }
     if (const juce::var& loop = o["loop"]; loop.isObject()) {
         s.loop.on = bool_or(loop, "on", s.loop.on);

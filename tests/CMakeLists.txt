@@ -145,6 +145,7 @@ pun_add_test_suite(tests_fast fast
     fast/record_test.cpp
     fast/pitch_shift_test.cpp
     fast/time_stretch_test.cpp
+    fast/stretch_render_test.cpp
     fast/resampler_test.cpp
     fast/sampler_test.cpp
     fast/set_state_test.cpp

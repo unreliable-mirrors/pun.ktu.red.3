@@ -41,6 +41,7 @@ add_library(engine STATIC
     src/time_stretch.cpp
     src/sound_shape.cpp
     src/sound_shaper.cpp
+    src/sound_stretcher.cpp
     src/trim_snap.cpp
     src/slice_detect.cpp
     src/loop.cpp

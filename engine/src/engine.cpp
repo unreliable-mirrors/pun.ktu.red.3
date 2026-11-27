@@ -108,6 +108,8 @@ Engine::Engine(const EngineConfig& config)
     // thread per sound per track.
     pitch_workers_ = std::make_unique<WorkerPool>(config.pitch_workers, config.pitch_cache.idle_poll);
     sound_workers_ = std::make_unique<WorkerPool>(config.sound_workers, std::chrono::milliseconds{50});
+    stretch_workers_ = std::make_unique<WorkerPool>(std::max<std::size_t>(1, config.stretch_workers),
+                                                    std::chrono::milliseconds{50});
     // One snapshot pinned per voice slot at most, per track, plus room for a
     // couple that wait on a full retire queue.
     const std::size_t held_capacity = pool_.voice_count() + pool_.fade_slot_count() + 2;
@@ -128,6 +130,11 @@ Engine::Engine(const EngineConfig& config)
                     shape_rendered(*p, sound, job, std::move(rendered));
                 },
                 config.sound_shaper, sound_workers_.get());
+            in->stretchers[index(sound)] = std::make_unique<SoundStretcher>(
+                [this, p, sound](const SoundStretcher::Job& job, std::shared_ptr<const Sample> rendered) {
+                    stretch_rendered(*p, sound, job, std::move(rendered));
+                },
+                config.sound_shaper, stretch_workers_.get(), config.stretch);
         }
         instruments_.push_back(std::move(in));
     }
@@ -149,6 +156,7 @@ Engine::Engine(const EngineConfig& config)
                 in->caches[1]->collect();
             }
             (void)apply_pending_root(); // a note taken by SET ROOT
+            (void)follow_tempo();       // KEEP PITCH follows a new tempo (issue #188)
             if (take_copier_background_) {
                 (void)copy_takes(); // marked takes whose range is written
             }
@@ -156,6 +164,7 @@ Engine::Engine(const EngineConfig& config)
         config.housekeeping_period);
     pitch_workers_->start();
     sound_workers_->start();
+    stretch_workers_->start();
 }
 
 Engine::~Engine()
@@ -165,10 +174,18 @@ Engine::~Engine()
         in->caches[0]->stop(); // a render in progress ends within a chunk
         in->caches[1]->stop();
     }
+    for (const auto& in : instruments_) {
+        in->stretchers[0]->cancel(); // a stretch in progress stops within a chunk
+        in->stretchers[1]->cancel();
+    }
     sound_workers_->stop(); // no more publishes from the shapers' and analysers' steps
+    stretch_workers_->stop();
     pitch_workers_->stop();
     for (const auto& in : instruments_) {
         for (auto& s : in->shapers) {
+            s.reset();
+        }
+        for (auto& s : in->stretchers) {
             s.reset();
         }
         for (auto& a : in->analyzers) {
@@ -897,6 +914,7 @@ void Engine::publish_zone_locked(Instrument& in, const SamplerZone& zone)
     const std::shared_ptr<const Sample> old_sources[2] = {in.given_set ? in.given.zone.source : nullptr,
                                                           in.given_set ? in.given.zone.b.source : nullptr};
     in.given.zone = zone;
+    (void)follow_tempo_locked(in.given.zone); // KEEP PITCH plays at the song's tempo (issue #188)
     // Issue #168: an oscillator sound has no sample, so nothing is shaped,
     // analysed or cached for it.
     if (zone.osc.on()) {
@@ -932,10 +950,14 @@ void Engine::update_sound_locked(Instrument& in, SoundSlot sound, const std::sha
     if (new_source && source != nullptr && source == reloaded_.source) {
         take_up_reloaded_locked(in, sound); // a take read back from disk (issue #25)
     }
+    SoundStretcher& stretcher = *in.stretchers[index(sound)];
     if (source == nullptr) {
         shaper.cancel();
+        stretcher.cancel();
         s.rendered_source = nullptr;
         s.rendered = nullptr;
+        s.stretched_source = nullptr;
+        s.stretched = nullptr;
         s.playing_source = nullptr;
         s.playing_shape = ShapeReadout{};
         s.playing = sound == SoundSlot::b ? in.given.zone.b.sample : in.given.zone.sample;
@@ -943,17 +965,37 @@ void Engine::update_sound_locked(Instrument& in, SoundSlot sound, const std::sha
     }
     const SoundShape& shape = sound == SoundSlot::b ? in.given.zone.b.shape : in.given.zone.shape;
     s.requested = read_shape(*source, shape);
+    // KEEP PITCH (issue #188): a stretched copy for the request, once it
+    // landed; any other one is dropped (a newer request cancels its render).
+    if (s.stretched != nullptr && (s.stretched_source != source || !s.stretched_shape.same_render(s.requested))) {
+        s.stretched_source = nullptr;
+        s.stretched = nullptr;
+    }
+    if (!s.requested.stretch) {
+        stretcher.cancel();
+    }
     if (s.requested.as_is) {
         shaper.cancel();
         set_playing_locked(in, sound, source, s.requested);
         return;
     }
-    if (s.rendered != nullptr && s.rendered_source == source && s.rendered_shape.same_render(s.requested)) {
+    if (s.requested.stretch) {
+        if (s.stretched != nullptr) {
+            shaper.cancel();
+            stretcher.cancel();
+            set_playing_locked(in, sound, s.stretched, s.stretched_shape);
+            return;
+        }
+        stretcher.request(SoundStretcher::Job{source, s.requested});
+    }
+    // Varispeed, or tape-style until the stretched copy is ready.
+    const ShapeReadout tape = s.requested.tape();
+    if (s.rendered != nullptr && s.rendered_source == source && s.rendered_shape.same_render(tape)) {
         shaper.cancel();
         set_playing_locked(in, sound, s.rendered, s.rendered_shape);
         return;
     }
-    shaper.request(SoundShaper::Job{source, s.requested});
+    shaper.request(SoundShaper::Job{source, tape});
     // The same source: what plays stays (with the snapshot's other changes,
     // now). A new source: published when its render lands (shape_rendered).
 }
@@ -1227,11 +1269,67 @@ void Engine::shape_rendered(Instrument& in, SoundSlot sound, const SoundShaper::
     s.rendered_source = job.source;
     s.rendered_shape = job.shape;
     s.rendered = std::move(rendered);
-    if (s.playing != nullptr && s.playing_source == job.source && s.playing_shape.same_render(s.requested)) {
-        return; // what plays already is what was asked for (e.g. back to an earlier setting)
+    if (s.playing != nullptr && s.playing_source == job.source &&
+        (s.playing_shape.same_render(s.requested) || s.playing_shape.same_render(s.requested.tape()))) {
+        // What plays already is what was asked for (e.g. back to an earlier
+        // setting), or its tape-style render while a stretch is on its way.
+        return;
     }
     set_playing_locked(in, sound, s.rendered, s.rendered_shape);
     (void)publish_current_locked(in);
+}
+
+void Engine::stretch_rendered(Instrument& in, SoundSlot sound, const SoundStretcher::Job& job,
+                              std::shared_ptr<const Sample> rendered)
+{
+    std::lock_guard lock(shape_mutex_);
+    SoundState& s = in.sounds[index(sound)];
+    if (closing_.load() || !keyed_locked(in, sound) || given_source(in, sound) != job.source ||
+        !job.shape.same_render(s.requested)) {
+        return; // another sound or setting now: dropped (freed here); a newer request follows
+    }
+    s.stretched_source = job.source;
+    s.stretched_shape = job.shape;
+    s.stretched = std::move(rendered);
+    set_playing_locked(in, sound, s.stretched, s.stretched_shape);
+    (void)publish_current_locked(in);
+}
+
+bool Engine::follow_tempo_locked(SamplerZone& zone) const noexcept
+{
+    const double bpm = set_tempo_bpm_.load(std::memory_order_relaxed);
+    bool changed = false;
+    for (SoundShape* shape : {&zone.shape, &zone.b.shape}) {
+        if (shape->mode == TimeMode::bars && shape->keep_pitch && shape->tempo_bpm != bpm) {
+            shape->tempo_bpm = bpm;
+            changed = true;
+        }
+    }
+    return changed;
+}
+
+bool Engine::follow_tempo()
+{
+    if (closing_.load() ||
+        set_tempo_bpm_.load(std::memory_order_relaxed) == followed_tempo_bpm_.load(std::memory_order_relaxed)) {
+        return false;
+    }
+    bool any = false;
+    std::lock_guard lock(shape_mutex_);
+    followed_tempo_bpm_.store(set_tempo_bpm_.load(std::memory_order_relaxed), std::memory_order_relaxed);
+    for (const auto& p : instruments_) {
+        Instrument& in = *p;
+        if (!in.given_set || !follow_tempo_locked(in.given.zone)) {
+            continue;
+        }
+        any = true;
+        in.given_serial.fetch_add(1, std::memory_order_release); // the UI copies the zone again
+        for (const SoundSlot sound : {SoundSlot::a, SoundSlot::b}) {
+            update_sound_locked(in, sound, given_source(in, sound));
+        }
+        (void)publish_current_locked(in);
+    }
+    return any;
 }
 
 Engine::ShapeStatus Engine::shape_status(std::size_t track, SoundSlot sound) const
@@ -1239,6 +1337,7 @@ Engine::ShapeStatus Engine::shape_status(std::size_t track, SoundSlot sound) con
     ShapeStatus s;
     const Instrument& in = instrument(track);
     s.renders = in.shapers[index(sound)]->stats();
+    s.stretches = in.stretchers[index(sound)]->stats();
     std::lock_guard lock(shape_mutex_);
     const SoundState& state = in.sounds[index(sound)];
     s.shaping = keyed_locked(in, sound);
@@ -1246,6 +1345,8 @@ Engine::ShapeStatus Engine::shape_status(std::size_t track, SoundSlot sound) con
     s.playing = state.playing_shape;
     s.up_to_date = s.shaping && state.playing != nullptr && state.playing_source == given_source(in, sound) &&
                    state.playing_shape.same_render(state.requested);
+    s.stretching = s.shaping && state.requested.stretch && !s.up_to_date;
+    s.stretch_progress = s.stretching ? s.stretches.progress : 0.0;
     return s;
 }
 
@@ -1283,7 +1384,22 @@ bool Engine::render_shape_next()
             return true;
         }
     }
+    return render_stretch_next();
+}
+
+bool Engine::render_stretch_next()
+{
+    for (const auto& in : instruments_) {
+        if (in->stretchers[0]->render_next() || in->stretchers[1]->render_next()) {
+            return true;
+        }
+    }
     return false;
+}
+
+bool Engine::render_stretch_next(std::size_t track, SoundSlot sound)
+{
+    return track < track_count_ && instrument(track).stretchers[index(sound)]->render_next();
 }
 
 bool Engine::render_shape_next(SoundSlot sound)
@@ -1306,6 +1422,12 @@ bool Engine::wait_for_shape(std::chrono::milliseconds timeout)
     const auto deadline = std::chrono::steady_clock::now() + timeout;
     for (const auto& in : instruments_) {
         for (const auto& s : in->shapers) {
+            const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
+            if (!s->wait_until_idle(std::max(left, std::chrono::milliseconds{0}))) {
+                return false;
+            }
+        }
+        for (const auto& s : in->stretchers) {
             const auto left = std::chrono::duration_cast<std::chrono::milliseconds>(deadline - std::chrono::steady_clock::now());
             if (!s->wait_until_idle(std::max(left, std::chrono::milliseconds{0}))) {
                 return false;

@@ -60,6 +60,10 @@
 // 1/8 s all 8 play legato to another key at the same frame; the first moves
 // all 8 voices onto live shifters in one block (each pre-rolled), the rest
 // slide them (a new shift per chunk). Gated, as c+8.
+// KEEP PITCH rows (issue #188, ADR 0209; "stretch"): cache on a BARS sound
+// with KEEP PITCH (the 6 s sample set to 4 bars at 120 BPM: 8 s, its pitch
+// kept), the stretched copy rendered first and cached like any sound, so
+// its voices play as cached ones. Gated.
 // Clips rows (issue #32; "clips"): the t16-c engine with every track looping a
 // 1-bar clip of 1/16 two-note chords of its two cached keys at 150 BPM, from
 // the transport's start on the run's first frame: at every 1/16 the 16
@@ -85,7 +89,7 @@
 // Quick mode (issue #67): the environment variable PUN_BENCH_ROWS, a comma
 // list of row families (Row::family(): root, cache, live, c+4 ... c+24,
 // ab-r, ab-c, flt-r, flt-c, t16-r, t16-c, t16-fx, mod16, t16-dist, t16-dist50,
-// t16-comp, t16-send, ret-delay, ret-reverb, master, osc, fm, glide, blocks, rates, churn, clips, swaps; "smoke" for none), runs only those
+// t16-comp, t16-send, ret-delay, ret-reverb, master, osc, fm, glide, stretch, blocks, rates, churn, clips, swaps; "smoke" for none), runs only those
 // rows, every layout and resampler, plus a fixed smoke set (in_smoke_set),
 // with the same plan and gate. Unset: every row. An unknown name fails.
 //
@@ -221,6 +225,7 @@ struct Row {
     bool osc = false;         // issue #168: every voice a SAW oscillator, no sample ("osc")
     bool fm = false;          // issue #170: cache with FM on every voice ("fm")
     bool glide = false;       // issue #179: c+8 with the live voices GLIDE's, on tracks 1-8 ("glide")
+    bool stretch = false;     // issue #188: cache on a BARS sound with KEEP PITCH, its stretched copy playing ("stretch")
     std::uint32_t block = 128;
     double rate = 48000.0;
 
@@ -233,6 +238,9 @@ struct Row {
     }
     [[nodiscard]] std::string keys_label() const
     {
+        if (stretch) {
+            return "stretch";
+        }
         if (glide) {
             return "glide";
         }
@@ -452,6 +460,12 @@ std::unique_ptr<ProjectSnapshot> snapshot_for(const Row& row, const Samples& sam
         s->zone.b_offset_semitones = row.keys == Keys::root ? 0 : ab_cached_offset;
         s->zone.balance = 0.5f;
     }
+    if (row.stretch) { // issue #188: 6 s set to 4 bars at 120 BPM (8 s), its pitch kept
+        s->zone.source = s->zone.sample;
+        s->zone.shape.mode = pun::engine::TimeMode::bars;
+        s->zone.shape.bars = 4.0;
+        s->zone.shape.keep_pitch = true;
+    }
     if (row.osc) { // issue #168: a SAW instead of the sample (ignored), no cache
         s->zone.osc.wave = pun::engine::OscWave::saw;
     }
@@ -490,11 +504,38 @@ struct Engines {
     std::unique_ptr<Engine> osc[2];
     // GLIDE (issue #179): as `pool`, with GLIDE on tracks 1-8.
     std::unique_ptr<Engine> glide[2];
+    // KEEP PITCH (issue #188): the stretched copy rendered first, then cached.
+    std::unique_ptr<Engine> stretch[2];
     double fill_seconds[2] = {0.0, 0.0}; // of `cached`
 
     Engine& get(const Row& row, const Samples& samples)
     {
         const int s = row.stereo ? 1 : 0;
+        if (row.stretch) {
+            auto& slot = stretch[s];
+            if (!slot) {
+                EngineConfig config = pun::test::manual_pitch_cache({}, 0);
+                config.command_capacity = 4096;
+                config.sound_shaper.background = false;
+                config.key_analyzer.background = false;
+                slot = std::make_unique<Engine>(config);
+                slot->prepare(48000.0, 128);
+                slot->publish(snapshot_for(row, samples, true));
+                while (slot->render_shape_next()) { // tape-style, then the stretched copy
+                }
+                const Engine::ShapeStatus status = slot->shape_status(0, pun::engine::SoundSlot::a);
+                REQUIRE(status.up_to_date);
+                REQUIRE(status.playing.stretch);
+                std::vector<std::uint8_t> keys;
+                for (int k = first_shifted; k <= churn_high; ++k) {
+                    if (k != root_key) {
+                        keys.push_back(static_cast<std::uint8_t>(k));
+                    }
+                }
+                pun::test::fill_pitch_cache(*slot, keys);
+            }
+            return *slot;
+        }
         if (row.osc) {
             auto& slot = osc[s];
             if (!slot) {
@@ -1041,6 +1082,10 @@ std::vector<Row> benchmark_rows()
             // FM (issue #170): cache with FM on every voice, every layout. Gated.
             add(Kind::sustained, Keys::cached, 64, 128, 48000.0);
             rows.back().fm = true;
+            // KEEP PITCH (issue #188): cache on a stretched sound (BARS, its
+            // stretched copy playing, cached like any sound). Gated.
+            add(Kind::sustained, Keys::cached, 64, 128, 48000.0);
+            rows.back().stretch = true;
             // MASTER (issue #51): cache with the master COMP and LIMIT ON, reducing. Gated.
             add(Kind::sustained, Keys::cached, 64, 128, 48000.0);
             rows.back().master = true;
@@ -1161,7 +1206,7 @@ Fit fit_curve(const std::vector<Result>& results, bool stereo, const char* resam
     double n = 0, sx = 0, sy = 0, sxx = 0, sxy = 0;
     for (const Result& r : results) {
         if (r.row.kind != Kind::sustained || r.row.stereo != stereo || r.row.block != 128 || r.row.rate != 48000.0 ||
-            r.row.keys != keys || r.row.live != 0 || r.row.ab || r.row.filter || r.row.tracks != 1 || r.row.fx || r.row.dist || r.row.comp || r.row.send || r.row.osc || r.row.fm || std::string(r.row.resampler.name) != resampler) {
+            r.row.keys != keys || r.row.live != 0 || r.row.ab || r.row.filter || r.row.tracks != 1 || r.row.fx || r.row.dist || r.row.comp || r.row.send || r.row.osc || r.row.fm || r.row.stretch || std::string(r.row.resampler.name) != resampler) {
             continue;
         }
         const double x = r.row.voices;
