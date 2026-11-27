@@ -28,6 +28,7 @@
 // Message thread only.
 
 #include <pun/engine/project_snapshot.hpp>
+#include <pun/engine/slice_detect.hpp>
 #include <pun/ui/controls.hpp>
 #include <pun/ui/frame_layout.hpp>
 #include <pun/ui/shape.hpp>
@@ -46,6 +47,9 @@ namespace pun::ui {
 
 enum class ShapeCtl : std::uint8_t {
     sound,        // choice A / B: the sound TIME, ROOT and the loop edit
+    // Issue #185 (ADR 0209): PLAY KEYS / SLICES, per sound (the one shown),
+    // after Sound; hidden for an oscillator.
+    play,
     time_mode,    // choice SPEED / BARS / S
     time_value,   // tile: the speed, the bars or the seconds
     time_readout, // display: speed, duration (S and BARS), pitch change
@@ -127,6 +131,20 @@ enum class ShapeCtl : std::uint8_t {
     tempo,
     // Issue #182 (ADR 0208): SOUNDS..., after OSC A: the factory sounds picker.
     sounds,
+    // Issue #185 (ADR 0209): SLICES' controls, only while the sound shown is
+    // in SLICES, in the places of what SLICES doesn't use (the root is
+    // ignored, the loop off): the TIME readouts' place holds the slice count
+    // and UNDO; ROOT's MODE, SENS / PARTS / GRID (by MODE) and SLICE; the
+    // loop's CHOKE and ONE-SHOT.
+    slice_info,     // display: "8 SLICES", "C3 - G3" (SLICING...)
+    slice_undo,     // tap UNDO: the markers before the last edit
+    slice_mode,     // choice TRANSIENTS / EQUAL / GRID (spans ROOT's - and +)
+    slice_sens,     // tile SENS 0-100% (TRANSIENTS)
+    slice_parts,    // choice 4 / 8 / 16 / 32 (EQUAL)
+    slice_grid,     // choice 1/4 / 1/8 / 1/16 (GRID)
+    slice_run,      // tap SLICE: detects and replaces the markers
+    slice_choke,    // on square: a new slice cuts the one playing
+    slice_one_shot, // on square: a slice plays to its end
     count
 };
 inline constexpr std::size_t shape_ctl_count = static_cast<std::size_t>(ShapeCtl::count);
@@ -184,6 +202,11 @@ struct ShapeCtlContext {
     std::array<bool, 3> keep_fits{true, true, true};
     // Issue #152: the envelope view the switch shows.
     EnvView env = EnvView::amp;
+    // Issue #185: SLICE's MODE, SENS, PARTS and GRID (the view's, not the
+    // set's); a detection running; an edit of the sound shown to undo.
+    engine::SliceSettings slice{};
+    bool slice_busy = false;
+    bool slice_undo = false;
 };
 
 // Issue #169: what the sound the controls edit is, for the layout: a
@@ -192,10 +215,16 @@ struct ShapeCtlContext {
 struct ShapeSoundView {
     bool osc = false;
     engine::SoundSlot target = engine::SoundSlot::a;
+    // Issue #185: a sample in SLICES (SLICES' controls in the places of the
+    // root's, the loop's and the readouts), and SLICE's MODE (SENS, PARTS or
+    // GRID in Fine's place).
+    bool slices = false;
+    engine::SliceMode slice_mode = engine::SliceMode::transients;
     friend bool operator==(const ShapeSoundView&, const ShapeSoundView&) = default;
 };
 // The view of `zone` with the controls on `target` (B only when it has one).
-[[nodiscard]] ShapeSoundView shape_sound_view(const engine::SamplerZone& zone, engine::SoundSlot target) noexcept;
+[[nodiscard]] ShapeSoundView shape_sound_view(const engine::SamplerZone& zone, engine::SoundSlot target,
+                                              engine::SliceMode slice_mode = engine::SliceMode::transients) noexcept;
 
 // Issue #152: whether a control belongs to the envelope view `env` (the
 // amp's A / D / S / R only in AMP; the filter's and VEL only in FILTER;

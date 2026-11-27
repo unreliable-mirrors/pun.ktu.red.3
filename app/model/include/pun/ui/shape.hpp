@@ -279,6 +279,11 @@ struct ShapeSound {
     // display draws one cycle (osc_cycle).
     engine::OscSettings osc;
     [[nodiscard]] bool is_osc() const noexcept { return osc.on(); }
+    // Issue #185 (ADR 0209, 0214): a sample in SLICES and its markers
+    // (source frames, the first S). The loop is off in SLICES: loop_on is
+    // false then (its points stay in the zone).
+    bool slicing = false;
+    std::vector<std::int64_t> markers;
     // A sample drawn from its frames (the wave, the tabs, the view).
     [[nodiscard]] bool has_wave() const noexcept { return present && wave != nullptr; }
 };
@@ -484,6 +489,9 @@ struct ShapeDemo {
     bool fm = false;
     // Issue #174 ("tempo"): the loop on, the TEMPO strip open.
     bool tempo = false;
+    // Issue #185 ("slices"): A in SLICES, EQUAL 32 (32 markers), two slices
+    // playing (D3 and A3).
+    bool slices = false;
 };
 // a, ab, loop, pingpong, reverse, playheads, drag; issue #83: tape (loop,
 // tape on with tape left, the filter on), struck (P-P without the loop);

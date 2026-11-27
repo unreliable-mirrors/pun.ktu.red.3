@@ -19,6 +19,7 @@
 
 #include <pun/engine/input_mapping.hpp>
 #include <pun/ui/shape_controls.hpp>
+#include <pun/ui/slice_edit.hpp>
 #include <pun/ui/top_bar.hpp>
 #include <pun/ui/view_model.hpp>
 
@@ -28,6 +29,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <span>
 #include <vector>
 
 namespace pun::app {
@@ -89,6 +91,22 @@ public:
     // Debug (--demo-shape=tempo): open the strip once the sound is there.
     void open_tempo_when_ready() noexcept { tempo_wanted_ = true; }
 
+    // Issue #185 (ADR 0209): SLICES. SLICE (a tap or a learned press) runs
+    // the detection with MODE and its setting on the detector's thread; the
+    // result replaces the markers of the sound shown (if it is still the
+    // same wave and S..E), with undo. UNDO puts back the markers before the
+    // sound's last edit (SLICE, a drag, an add, a delete).
+    void run_slice();
+    void undo_slices();
+    // An edit by hand (the wave's drags): the markers before it, for UNDO.
+    void push_slice_undo(std::size_t track, engine::SoundSlot slot, std::span<const std::int64_t> before);
+    [[nodiscard]] const engine::SliceSettings& slice_settings() const noexcept { return slice_settings_; }
+    void set_slice_settings(const engine::SliceSettings& settings);
+    [[nodiscard]] ui::SliceDetector& slice_detector() noexcept { return slice_detector_; }
+    [[nodiscard]] const ui::SliceHistory& slice_history() const noexcept { return slice_history_; }
+    // The last detection's time, ms (0 before one).
+    [[nodiscard]] double last_slice_ms() const noexcept { return last_slice_ms_; }
+
     void paint(juce::Graphics& g) override;
     void paintOverChildren(juce::Graphics& g) override;
     void resized() override;
@@ -144,6 +162,13 @@ private:
     TapButton tempo_set_{"SET"};
     TapButton tempo_cancel_{"CANCEL"};
     bool tempo_wanted_ = false;
+
+    // Issue #185: SLICES.
+    void poll_slice();
+    engine::SliceSettings slice_settings_{};
+    ui::SliceHistory slice_history_;
+    ui::SliceDetector slice_detector_;
+    double last_slice_ms_ = 0.0;
 };
 
 } // namespace pun::app

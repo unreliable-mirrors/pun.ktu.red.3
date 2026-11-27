@@ -30,6 +30,7 @@
 #include "ShapeControls.h"
 
 #include <pun/ui/shape.hpp>
+#include <pun/ui/slice_edit.hpp>
 #include <pun/ui/trim_audition.hpp>
 #include <pun/ui/view_model.hpp>
 
@@ -39,6 +40,7 @@
 #include <functional>
 #include <memory>
 #include <optional>
+#include <vector>
 
 namespace pun::app {
 
@@ -91,6 +93,8 @@ public:
     [[nodiscard]] const ui::ShapeLayout& shape_layout() const noexcept { return layout_; }
     [[nodiscard]] const std::array<ui::ShapeSound, 2>& sounds() const noexcept { return sounds_; }
     [[nodiscard]] ui::HandleHit dragging() const noexcept { return drag_; }
+    // Issue #185: a slice marker being dragged (its index at the grab).
+    [[nodiscard]] bool dragging_slice() const noexcept { return slice_drag_.has_value(); }
     // The SNAP box line while a marker is heard (issue #106), else empty.
     [[nodiscard]] const juce::String& hearing() const noexcept { return hearing_; }
     [[nodiscard]] const engine::SamplerZone& zone() const noexcept { return zone_; }
@@ -173,6 +177,26 @@ private:
 
     // Playheads of the selected track shown now, per strip.
     std::array<std::vector<ui::Playhead>, 2> heads_{};
+
+    // Issue #185 (ADR 0209): a slice marker dragged (moved, or off the wave
+    // to delete it), from the markers as they were when it was grabbed. A
+    // tab (S or E) dragged in SLICES keeps the markers as they were too, so
+    // they come back when S or E goes back.
+    struct SliceDrag {
+        engine::SoundSlot slot = engine::SoundSlot::a;
+        std::size_t index = 0;            // in `base`
+        std::vector<std::int64_t> base;   // the markers at the grab
+        double frame = 0.0;               // where it is now (source frames)
+        std::size_t at = 0;               // its index in the markers now (its key)
+        bool moved = false;               // past a tap
+        bool off = false;                 // off the wave: deleted on release
+    };
+    std::optional<SliceDrag> slice_drag_;
+    std::vector<std::int64_t> tab_slice_base_; // a tab's drag in SLICES: the markers at the grab
+    void slice_drag_at(double x, double y);
+    void end_slice_drag(bool cancel);
+    void paint_slices(juce::Graphics& g, std::size_t i) const;
+    [[nodiscard]] bool any_drag() const noexcept { return drag_.handle != ui::Handle::none || slice_drag_.has_value(); }
 
     // Dragging.
     ui::HandleHit drag_;

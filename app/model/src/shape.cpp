@@ -1,6 +1,7 @@
 #include <pun/ui/shape.hpp>
 
 #include <pun/engine/loop.hpp>
+#include <pun/engine/slice_detect.hpp>
 #include <pun/engine/sound_shape.hpp>
 #include <pun/ui/note_name.hpp>
 #include <pun/ui/shape_controls.hpp>
@@ -358,6 +359,13 @@ ShapeSound shape_sound(const engine::SamplerZone& zone, engine::SoundSlot slot)
     out.loop_start = std::clamp(s.loop.start, out.start, out.end);
     out.loop_end = std::clamp(le, out.loop_start, out.end);
     out.view = whole_view(out.frames);
+    // Issue #185: SLICES, the loop off there (0209).
+    out.slicing = s.slices.slicing();
+    if (out.slicing) {
+        out.loop_on = false;
+        const auto m = s.slices.markers();
+        out.markers.assign(m.begin(), m.end());
+    }
     return out;
 }
 
@@ -1220,6 +1228,12 @@ std::optional<ShapeDemo> parse_shape_demo_state(std::string_view name)
         d.playheads = true;
         return d;
     }
+    // Issue #185: A in SLICES with 32 markers, two slices playing.
+    if (name == "slices") {
+        d.slices = true;
+        d.playheads = true;
+        return d;
+    }
     return std::nullopt;
 }
 
@@ -1343,6 +1357,15 @@ engine::SamplerZone demo_shape_zone(const ShapeDemo& demo, double rate)
         }
         z.loop.on = false;
     }
+    if (demo.slices) {
+        // Issue #185: EQUAL 32 over S..E.
+        engine::SliceSettings settings;
+        settings.mode = engine::SliceMode::equal;
+        settings.equal_parts = 32;
+        const auto markers = engine::detect_slices(*z.source, z.shape.start, z.shape.end, settings);
+        z.slices.play = engine::PlayMode::slices;
+        z.slices.set_markers(markers);
+    }
     return z;
 }
 
@@ -1378,6 +1401,17 @@ void demo_shape_state(ViewState& state, const ShapeDemo& demo, const engine::Sam
             h.tape_left_ms = static_cast<std::uint16_t>(left * 1000.0);
         }
     };
+    if (a.slicing && a.markers.size() > 9) {
+        // Issue #185: slices 3 and 10 (D3, A3), each over its own frames.
+        for (const std::size_t k : {std::size_t{2}, std::size_t{9}}) {
+            const double from = static_cast<double>(a.markers[k] - a.start);
+            const double to = static_cast<double>((k + 1 < a.markers.size() ? a.markers[k + 1] : a.end) - a.start);
+            const double scale = shaped / static_cast<double>(std::max<std::int64_t>(1, a.end - a.start));
+            add((from + std::fmod(t, std::max(1.0, to - from))) * scale,
+                static_cast<std::uint8_t>(engine::slice_base_key + k), false, false);
+        }
+        return;
+    }
     // The loop in shaped frames (speed 1 here: shaped = source - S).
     const double ls = static_cast<double>(a.loop_start - a.start);
     const double le = static_cast<double>(a.loop_end - a.start);

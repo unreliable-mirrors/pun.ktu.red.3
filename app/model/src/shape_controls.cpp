@@ -3,6 +3,7 @@
 #include <pun/engine/loop.hpp>
 #include <pun/engine/sound_shape.hpp>
 #include <pun/ui/note_name.hpp>
+#include <pun/ui/slice_edit.hpp>
 #include <pun/ui/top_bar.hpp>
 
 #include <algorithm>
@@ -17,17 +18,23 @@ namespace {
 using engine::SoundSlot;
 
 constexpr std::array<ShapeCtlSpec, shape_ctl_count> specs{{
-    {ShapeCtl::sound, CtlKind::choice, CtlSection::time, 48, "Sound", "sound"},
-    {ShapeCtl::time_mode, CtlKind::choice, CtlSection::time, 72, "Time", "time_mode"},
-    {ShapeCtl::time_value, CtlKind::tile, CtlSection::time, 80, "Speed", "time"},
+    // Issue #185 (ADR 0209): PLAY (52 px) after Sound. Its 58 px (with the
+    // gap) come from Sound (48 -> 44), Time (72 -> 64), its value (80 -> 68),
+    // Fine (64 -> 58), SET ROOT (96 -> 80), Loop (48 -> 44) and X-Fade
+    // (72 -> 64), so 1280's first row stays 878 px of 878 and 1280 keeps two
+    // pages.
+    {ShapeCtl::sound, CtlKind::choice, CtlSection::time, 44, "Sound", "sound"},
+    {ShapeCtl::play, CtlKind::choice, CtlSection::time, 52, "Play", "play"},
+    {ShapeCtl::time_mode, CtlKind::choice, CtlSection::time, 64, "Time", "time_mode"},
+    {ShapeCtl::time_value, CtlKind::tile, CtlSection::time, 68, "Speed", "time"},
     {ShapeCtl::time_readout, CtlKind::display, CtlSection::time, 154, "", "time_readout"},
     {ShapeCtl::root_down, CtlKind::tap, CtlSection::root, 44, "Root", "root_down"},
     {ShapeCtl::root_up, CtlKind::tap, CtlSection::root, 44, "", "root_up"},
-    {ShapeCtl::root_fine, CtlKind::tile, CtlSection::root, 64, "Fine", "root_fine"},
-    {ShapeCtl::set_root, CtlKind::tap, CtlSection::root, 96, "", "set_root"},
+    {ShapeCtl::root_fine, CtlKind::tile, CtlSection::root, 58, "Fine", "root_fine"},
+    {ShapeCtl::set_root, CtlKind::tap, CtlSection::root, 80, "", "set_root"},
     {ShapeCtl::direction, CtlKind::choice, CtlSection::play, 72, "Direction", "direction"},
-    {ShapeCtl::loop_on, CtlKind::on, CtlSection::play, 48, "Loop", "loop"},
-    {ShapeCtl::crossfade, CtlKind::tile, CtlSection::play, 72, "X-Fade", "crossfade"},
+    {ShapeCtl::loop_on, CtlKind::on, CtlSection::play, 44, "Loop", "loop"},
+    {ShapeCtl::crossfade, CtlKind::tile, CtlSection::play, 64, "X-Fade", "crossfade"},
     {ShapeCtl::envelope, CtlKind::choice, CtlSection::env, 72, "Envelope", "envelope"},
     {ShapeCtl::attack, CtlKind::tile, CtlSection::env, 60, "Attack", "attack"},
     {ShapeCtl::decay, CtlKind::tile, CtlSection::env, 60, "Decay", "decay"},
@@ -68,13 +75,13 @@ constexpr std::array<ShapeCtlSpec, shape_ctl_count> specs{{
     {ShapeCtl::osc_into_b, CtlKind::tap, CtlSection::ab, 52, "", "osc_into_b"},
     // In the places of time_mode, time_value (x2), time_readout, root_fine
     // (x2) and loop_on (their widths).
-    {ShapeCtl::osc_wave, CtlKind::choice, CtlSection::time, 72, "Wave", "osc_wave"},
-    {ShapeCtl::a_oct, CtlKind::tile, CtlSection::time, 80, "Oct", "a_oct"},
-    {ShapeCtl::b_oct, CtlKind::tile, CtlSection::time, 80, "Oct", "b_oct"},
+    {ShapeCtl::osc_wave, CtlKind::choice, CtlSection::time, 64, "Wave", "osc_wave"},
+    {ShapeCtl::a_oct, CtlKind::tile, CtlSection::time, 68, "Oct", "a_oct"},
+    {ShapeCtl::b_oct, CtlKind::tile, CtlSection::time, 68, "Oct", "b_oct"},
     {ShapeCtl::osc_readout, CtlKind::display, CtlSection::time, 154, "", "osc_readout"},
-    {ShapeCtl::a_cents, CtlKind::tile, CtlSection::root, 64, "Cents", "a_cents"},
-    {ShapeCtl::b_cents, CtlKind::tile, CtlSection::root, 64, "Cents", "b_cents"},
-    {ShapeCtl::osc_free, CtlKind::on, CtlSection::play, 48, "Free", "osc_free"},
+    {ShapeCtl::a_cents, CtlKind::tile, CtlSection::root, 58, "Cents", "a_cents"},
+    {ShapeCtl::b_cents, CtlKind::tile, CtlSection::root, 58, "Cents", "b_cents"},
+    {ShapeCtl::osc_free, CtlKind::on, CtlSection::play, 44, "Free", "osc_free"},
     // Issue #171 (ADR 0192): the FM envelope in the amp's places (VEL in the
     // filter VEL's); the FM row, 298 px, beside A/B at 1280.
     {ShapeCtl::fm_attack, CtlKind::tile, CtlSection::env, 60, "Attack", "fm_attack"},
@@ -92,6 +99,20 @@ constexpr std::array<ShapeCtlSpec, shape_ctl_count> specs{{
     // (80 -> 58), the envelope's A, D and R (72 -> 60) and the envelope
     // choice (78 -> 72), so 1280's second row stays 878 px of 878.
     {ShapeCtl::sounds, CtlKind::tap, CtlSection::new_a, 58, "Factory", "sounds"},
+    // Issue #185 (ADR 0209): SLICES' controls in the places SLICES frees
+    // (their widths those places'): the readouts' (the count, 84, and UNDO,
+    // 64), ROOT's (MODE over - and +, SENS / PARTS / GRID in Fine's, SLICE
+    // in SET ROOT's) and the loop's (CHOKE in its square's, ONE-SHOT in
+    // X-Fade's).
+    {ShapeCtl::slice_info, CtlKind::display, CtlSection::time, 84, "Slices", "slice_info"},
+    {ShapeCtl::slice_undo, CtlKind::tap, CtlSection::time, 64, "", "slice_undo"},
+    {ShapeCtl::slice_mode, CtlKind::choice, CtlSection::root, 94, "Slice Mode", "slice_mode"},
+    {ShapeCtl::slice_sens, CtlKind::tile, CtlSection::root, 58, "Sens", "slice_sens"},
+    {ShapeCtl::slice_parts, CtlKind::choice, CtlSection::root, 58, "Parts", "slice_parts"},
+    {ShapeCtl::slice_grid, CtlKind::choice, CtlSection::root, 58, "Grid", "slice_grid"},
+    {ShapeCtl::slice_run, CtlKind::tap, CtlSection::root, 80, "", "slice"},
+    {ShapeCtl::slice_choke, CtlKind::on, CtlSection::play, 44, "Choke", "choke"},
+    {ShapeCtl::slice_one_shot, CtlKind::on, CtlSection::play, 64, "One-Shot", "one_shot"},
 }};
 
 constexpr std::size_t idx(ShapeCtl c) noexcept
@@ -230,18 +251,53 @@ std::optional<ShapeCtl> shape_ctl_place_of(ShapeCtl ctl) noexcept
     case ShapeCtl::b_cents: return ShapeCtl::root_fine;
     case ShapeCtl::osc_free: return ShapeCtl::loop_on;
     case ShapeCtl::fm_vel: return ShapeCtl::filter_vel; // issue #171
+    // Issue #185: SLICES' controls (the layout splits and joins the places
+    // of the readouts and of ROOT's - and +).
+    case ShapeCtl::slice_info:
+    case ShapeCtl::slice_undo: return ShapeCtl::time_readout;
+    case ShapeCtl::slice_mode: return ShapeCtl::root_down;
+    case ShapeCtl::slice_sens:
+    case ShapeCtl::slice_parts:
+    case ShapeCtl::slice_grid: return ShapeCtl::root_fine;
+    case ShapeCtl::slice_run: return ShapeCtl::set_root;
+    case ShapeCtl::slice_choke: return ShapeCtl::loop_on;
+    case ShapeCtl::slice_one_shot: return ShapeCtl::crossfade;
     default: return std::nullopt;
     }
 }
 
-ShapeSoundView shape_sound_view(const engine::SamplerZone& zone, SoundSlot target) noexcept
+ShapeSoundView shape_sound_view(const engine::SamplerZone& zone, SoundSlot target, engine::SliceMode slice_mode) noexcept
 {
     const SoundSlot t = target == SoundSlot::b && has_b(zone) ? SoundSlot::b : SoundSlot::a;
-    return {osc_of(zone, t).on(), t};
+    const bool osc = osc_of(zone, t).on();
+    const auto& slices = t == SoundSlot::b ? zone.b.slices : zone.slices;
+    return {osc, t, !osc && slices.slicing(), slice_mode};
 }
 
 bool shape_ctl_in_view(ShapeCtl ctl, EnvView env, ShapeSoundView sound) noexcept
 {
+    // Issue #185: SLICES' controls, and the sample's they take the places of.
+    const bool slices = sound.slices && !sound.osc;
+    switch (ctl) {
+    case ShapeCtl::play: return !sound.osc;
+    case ShapeCtl::time_readout:
+    case ShapeCtl::root_down:
+    case ShapeCtl::root_up:
+    case ShapeCtl::root_fine:
+    case ShapeCtl::set_root:
+    case ShapeCtl::loop_on:
+    case ShapeCtl::crossfade: return !sound.osc && !slices;
+    case ShapeCtl::slice_info:
+    case ShapeCtl::slice_undo:
+    case ShapeCtl::slice_mode:
+    case ShapeCtl::slice_run:
+    case ShapeCtl::slice_choke:
+    case ShapeCtl::slice_one_shot: return slices;
+    case ShapeCtl::slice_sens: return slices && sound.slice_mode == engine::SliceMode::transients;
+    case ShapeCtl::slice_parts: return slices && sound.slice_mode == engine::SliceMode::equal;
+    case ShapeCtl::slice_grid: return slices && sound.slice_mode == engine::SliceMode::grid;
+    default: break;
+    }
     switch (ctl) {
     case ShapeCtl::attack:
     case ShapeCtl::decay:
@@ -344,6 +400,23 @@ std::vector<std::string> shape_ctl_choices(ShapeCtl ctl)
     case ShapeCtl::tape_mode: return {"RESTART", "RESUME"};
     case ShapeCtl::filter_type: return {"OFF", "LP", "HP", "BP"};
     case ShapeCtl::envelope: return {"AMP", "FILTER", "FM"}; // issue #171: FM
+    // Issue #185 (ADR 0209, 0212).
+    case ShapeCtl::play: return {"KEYS", "SLICES"};
+    case ShapeCtl::slice_mode: return {"TRANSIENTS", "EQUAL", "GRID"};
+    case ShapeCtl::slice_parts: {
+        std::vector<std::string> out;
+        for (const auto n : slice_parts_choices) {
+            out.push_back(std::to_string(n));
+        }
+        return out;
+    }
+    case ShapeCtl::slice_grid: {
+        std::vector<std::string> out;
+        for (const auto g : slice_grid_choices) {
+            out.emplace_back(engine::slice_grid_name(g));
+        }
+        return out;
+    }
     case ShapeCtl::osc_wave: {
         std::vector<std::string> out;
         for (const auto w : osc_waves) {
@@ -403,6 +476,9 @@ ValueSpec shape_ctl_value_spec(ShapeCtl ctl, engine::TimeMode mode)
     case ShapeCtl::fm_amount:
         return {0.0f, static_cast<float>(FmSettings::max_amount), 0.0f, 1, Curve::linear, ""};
     case ShapeCtl::fm_feedback: return {0.0f, 100.0f, 0.0f, 0, Curve::linear, "%"};
+    // Issue #185: SENS 0-100% (50% the default, 0212).
+    case ShapeCtl::slice_sens:
+        return {0.0f, 100.0f, static_cast<float>(engine::default_slice_sensitivity * 100.0), 0, Curve::linear, "%"};
     // Issue #169: an oscillator's OCT and fine tune (ADR 0191).
     case ShapeCtl::a_oct:
     case ShapeCtl::b_oct:
@@ -590,7 +666,7 @@ std::optional<TempoFromLoop> tempo_from_loop(const engine::SamplerZone& zone, So
     t.seconds = *seconds;
     t.beats_per_bar = beats_per_bar == 0 ? 4u : beats_per_bar;
     t.count = guess_tempo_count(*seconds, t.beats_per_bar);
-    t.loop = engine::sound_of(zone, slot).loop.on;
+    t.loop = engine::sound_of(zone, slot).loop.on && !sound_slicing(zone, slot); // issue #185: off in SLICES
     return t;
 }
 
@@ -627,6 +703,12 @@ std::string shape_root_text(const engine::SamplerZone& zone, const ShapeKeys& ke
     }
     if (s.sample == nullptr && s.source == nullptr) {
         return {};
+    }
+    if (s.slices.slicing()) {
+        // Issue #185 (ADR 0209): slices play at the sound's own pitch, the
+        // root ignored: where they are.
+        const std::size_t n = s.slices.count;
+        return out + "SLICES  " + std::to_string(n) + (n == 1 ? " SLICE  " : " SLICES  ") + slice_range_text(n);
     }
     const auto& k = keys[slot_index(sound)];
     if (k.keyed && k.origin == engine::RootOrigin::unknown) {
@@ -868,6 +950,40 @@ ShapeCtlStates shape_ctl_states(const engine::SamplerZone& zone, const ShapeKeys
         set(ShapeCtl::direction).reason = "OSC";
         set(ShapeCtl::direction).struck.clear();
     }
+
+    // SLICES (issue #185, ADR 0209, 0212, 0214): PLAY, the count, UNDO, the
+    // detection's MODE and its setting, SLICE, CHOKE and ONE-SHOT.
+    {
+        const auto& sl = target == SoundSlot::b ? zone.b.slices : zone.slices;
+        const bool slicing = sl.slicing() && !snd.osc.on();
+        set(ShapeCtl::play).index = slicing ? 1 : 0;
+        if (!sound.has_wave()) {
+            set(ShapeCtl::play).reason = "NO SOUND";
+        }
+        // In SLICES P-P plays forward (no loop): not struck there.
+        if (slicing && zone.direction == engine::PlayDirection::ping_pong) {
+            set(ShapeCtl::direction).struck = "FWD IN SLICES";
+        }
+        const std::size_t n = slicing ? sl.count : 0;
+        set(ShapeCtl::slice_info).text = (n == 0 ? std::string("NO SLICES") : std::to_string(n) + (n == 1 ? " SLICE" : " SLICES")) +
+                                         "\n" + (context.slice_busy ? std::string("SLICING...") : slice_range_text(n));
+        set(ShapeCtl::slice_undo).text = "UNDO";
+        if (!context.slice_undo) {
+            set(ShapeCtl::slice_undo).reason = "NO EDIT";
+        }
+        const auto& ss = context.slice;
+        set(ShapeCtl::slice_mode).index = static_cast<int>(ss.mode);
+        set(ShapeCtl::slice_sens).value = static_cast<float>(std::clamp(ss.sensitivity, 0.0, 1.0) * 100.0);
+        set(ShapeCtl::slice_parts).index = slice_parts_index(ss.equal_parts);
+        set(ShapeCtl::slice_grid).index = slice_grid_index(ss.grid);
+        set(ShapeCtl::slice_run).text = context.slice_busy ? "SLICING" : "SLICE";
+        set(ShapeCtl::slice_run).active = context.slice_busy;
+        if (!sound.has_wave() || sound.end <= sound.start) {
+            set(ShapeCtl::slice_run).reason = "NO SOUND";
+        }
+        set(ShapeCtl::slice_choke).on = sl.choke;
+        set(ShapeCtl::slice_one_shot).on = sl.one_shot;
+    }
     return st;
 }
 
@@ -1036,6 +1152,10 @@ engine::SamplerZone set_shape_choice(const engine::SamplerZone& zone, ShapeCtl c
         }
         return z;
     }
+    // Issue #185: PLAY, the sound the controls edit (into SLICES with no
+    // markers: one slice, S..E). MODE, PARTS and GRID are the view's.
+    case ShapeCtl::play:
+        return with_play(zone, target_of(zone, context), index == 1 ? engine::PlayMode::slices : engine::PlayMode::keys);
     default: return z;
     }
 }
@@ -1067,6 +1187,17 @@ engine::SamplerZone set_shape_on(const engine::SamplerZone& zone, ShapeCtl ctl, 
         if (o.on()) {
             o.free = on;
         }
+        return z;
+    }
+    // Issue #185: CHOKE and ONE-SHOT of the sound the controls edit.
+    case ShapeCtl::slice_choke:
+    case ShapeCtl::slice_one_shot: {
+        const SoundSlot t = target_of(zone, context);
+        if (osc_of(z, t).on()) {
+            return z;
+        }
+        auto& sl = slices_of(z, t);
+        (ctl == ShapeCtl::slice_choke ? sl.choke : sl.one_shot) = on;
         return z;
     }
     default: return z;
@@ -1175,6 +1306,21 @@ ShapeControlsLayout layout_shape_controls(const Rect& area, int page, EnvView en
         if (const auto twin = shape_ctl_place_of(spec.id)) {
             l.rects[idx(spec.id)] = l.rects[idx(*twin)];
             l.shown[idx(spec.id)] = l.shown[idx(*twin)];
+        }
+    }
+    // Issue #185: MODE spans ROOT's - and +; the readouts' place is the
+    // count, then UNDO at its right.
+    {
+        const Rect down = l.rects[idx(ShapeCtl::root_down)];
+        const Rect up = l.rects[idx(ShapeCtl::root_up)];
+        if (!down.empty() && !up.empty()) {
+            l.rects[idx(ShapeCtl::slice_mode)] = {down.x, down.y, up.right() - down.x, down.h};
+        }
+        const Rect r = l.rects[idx(ShapeCtl::time_readout)];
+        if (!r.empty()) {
+            const int undo_w = shape_ctl_spec(ShapeCtl::slice_undo).width;
+            l.rects[idx(ShapeCtl::slice_info)] = {r.x, r.y, std::max(0, r.w - undo_w - item_gap), r.h};
+            l.rects[idx(ShapeCtl::slice_undo)] = {r.right() - undo_w, r.y, undo_w, r.h};
         }
     }
     for (const auto& spec : specs) {

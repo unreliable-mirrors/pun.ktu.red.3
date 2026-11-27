@@ -189,7 +189,7 @@ void ShapeControls::set_target(engine::SoundSlot target)
 
 void ShapeControls::sync_sound_view()
 {
-    const auto view = ui::shape_sound_view(zone_, target_);
+    const auto view = ui::shape_sound_view(zone_, target_, slice_settings_.mode);
     if (!(view == sound_view_)) {
         sound_view_ = view;
         resized(); // the oscillator's controls in the sample's places, or back
@@ -327,7 +327,83 @@ ui::ShapeCtlContext ShapeControls::context() const
     for (std::size_t i = 0; i < c.keep_fits.size(); ++i) {
         c.keep_fits[i] = s.take_length.fits[i];
     }
+    // Issue #185: SLICE's settings, a detection running, an edit to undo.
+    c.slice = slice_settings_;
+    c.slice_busy = slice_detector_.busy();
+    c.slice_undo = slice_history_.can_undo(track_, sound_view_.target);
     return c;
+}
+
+// ---------------------------------------------------------------------------
+// SLICES (issue #185, ADR 0209)
+
+void ShapeControls::set_slice_settings(const engine::SliceSettings& settings)
+{
+    slice_settings_ = settings;
+    slice_settings_.sensitivity = std::clamp(settings.sensitivity, 0.0, 1.0);
+    sync_sound_view(); // SENS, PARTS or GRID in Fine's place
+    states_ = ui::shape_ctl_states(zone_, model_.shape().keys, context());
+    apply(false);
+}
+
+void ShapeControls::run_slice()
+{
+    if (!has_zone_ || slice_detector_.busy() || track_ >= ui::max_tracks) {
+        return;
+    }
+    const auto t = sound_view_.target;
+    if (auto job = ui::slice_job_for(zone_, track_, t, slice_settings_, model_.state().transport.tempo_bpm)) {
+        (void)slice_detector_.start(std::move(*job));
+    }
+    states_ = ui::shape_ctl_states(zone_, model_.shape().keys, context());
+    apply(false);
+}
+
+void ShapeControls::poll_slice()
+{
+    auto result = slice_detector_.poll();
+    if (!result) {
+        return;
+    }
+    last_slice_ms_ = result->ms;
+    // The sound still the one sliced (the same track, wave and S..E): its
+    // markers replaced, the old ones kept for UNDO.
+    const auto slot = result->job.slot;
+    if (has_zone_ && result->job.track == track_ && ui::slice_result_fits(*result, zone_) &&
+        ui::sound_slicing(zone_, slot) && !result->markers.empty()) {
+        const auto before = ui::slices_of(zone_, slot).markers();
+        if (!std::ranges::equal(before, result->markers)) {
+            slice_history_.push(track_, slot, before);
+            edit(ui::with_markers(zone_, slot, result->markers));
+            return;
+        }
+    }
+    states_ = ui::shape_ctl_states(zone_, model_.shape().keys, context());
+    apply(false);
+}
+
+void ShapeControls::undo_slices()
+{
+    if (!has_zone_) {
+        return;
+    }
+    const auto t = sound_view_.target;
+    if (auto before = slice_history_.undo(track_, t)) {
+        // The markers only (PLAY, CHOKE and ONE-SHOT as they are), tidied
+        // to S..E as it is now.
+        const auto s = ui::shape_sound(zone_, t);
+        edit(ui::with_markers(zone_, t, ui::tidy_markers(s, std::move(*before))));
+        return;
+    }
+    states_ = ui::shape_ctl_states(zone_, model_.shape().keys, context());
+    apply(false);
+}
+
+void ShapeControls::push_slice_undo(std::size_t track, engine::SoundSlot slot, std::span<const std::int64_t> before)
+{
+    slice_history_.push(track, slot, before);
+    states_ = ui::shape_ctl_states(zone_, model_.shape().keys, context());
+    apply(false);
 }
 
 // ---------------------------------------------------------------------------
@@ -378,6 +454,11 @@ void ShapeControls::update(const engine::SamplerZone& zone, bool has_zone, std::
         learn_key_ = key;
         apply_learn_mode();
         repaint();
+    }
+    // Issue #185: a detection done replaces the markers (published by SHAPE
+    // at its next tick).
+    if (slice_detector_.busy()) {
+        poll_slice();
     }
 }
 
@@ -464,6 +545,13 @@ void ShapeControls::value_changed(ShapeCtl ctl, float value)
         pending_cents_ = static_cast<double>(value);
         return;
     }
+    if (ctl == ShapeCtl::slice_sens) {
+        // Issue #185: the view's, for the next SLICE.
+        auto s = slice_settings_;
+        s.sensitivity = static_cast<double>(value) / 100.0;
+        set_slice_settings(s);
+        return;
+    }
     edit(ui::set_shape_value(zone_, ctl, value, context()));
 }
 
@@ -480,8 +568,30 @@ void ShapeControls::choice_changed(ShapeCtl ctl, int index)
         set_env_view(static_cast<ui::EnvView>(std::clamp(index, 0, static_cast<int>(ui::env_view_count) - 1)));
         return;
     }
+    // Issue #185: MODE, PARTS and GRID are the view's (no zone edit).
+    if (ctl == ShapeCtl::slice_mode || ctl == ShapeCtl::slice_parts || ctl == ShapeCtl::slice_grid) {
+        auto s = slice_settings_;
+        if (ctl == ShapeCtl::slice_mode) {
+            s.mode = static_cast<engine::SliceMode>(std::clamp(index, 0, 2));
+        } else if (ctl == ShapeCtl::slice_parts) {
+            s.equal_parts = ui::slice_parts_choices[static_cast<std::size_t>(
+                std::clamp(index, 0, static_cast<int>(ui::slice_parts_choices.size()) - 1))];
+        } else {
+            s.grid = ui::slice_grid_choices[static_cast<std::size_t>(
+                std::clamp(index, 0, static_cast<int>(ui::slice_grid_choices.size()) - 1))];
+        }
+        set_slice_settings(s);
+        return;
+    }
     if (has_zone_) {
+        // PLAY into SLICES for the first time (no markers yet): the slices
+        // are detected at once with MODE as it is.
+        const bool first_slices = ctl == ShapeCtl::play && index == 1 &&
+                                  ui::slices_of(zone_, sound_view_.target).count == 0;
         edit(ui::set_shape_choice(zone_, ctl, index, context()));
+        if (first_slices && ui::sound_slicing(zone_, sound_view_.target)) {
+            run_slice();
+        }
     }
 }
 
@@ -538,6 +648,9 @@ void ShapeControls::tapped(ShapeCtl ctl)
             on_sounds();
         }
         return;
+    // Issue #185: SLICE and UNDO.
+    case ShapeCtl::slice_run: run_slice(); return;
+    case ShapeCtl::slice_undo: undo_slices(); return;
     // Issue #174: TEMPO opens the strip (open: closes it).
     case ShapeCtl::tempo:
         if (tempo_open()) {
@@ -721,6 +834,21 @@ void ShapeControls::paint(juce::Graphics& g)
             text_cache::draw(g, lines[k], r.withY(r.getY() + k * line_h).withHeight(line_h),
                              juce::Justification::centredLeft, true,
                              s.reason.empty() && k < 3 ? theme::lavender : theme::dim(theme::lavender));
+        }
+    }
+    // Issue #185: SLICES' count and keys in the readouts' place, under its
+    // label line ("Slices").
+    if (const auto i = idx(ShapeCtl::slice_info); layout_.shown[i] && !covered(i)) {
+        const auto r = to_juce(layout_.rects[i]);
+        g.setFont(theme::font(14.0f));
+        text_cache::draw(g, "Slices", r.withHeight(ui::shape_ctl::label_h), juce::Justification::centredLeft, true,
+                         theme::green);
+        const auto body = r.withTrimmedTop(ui::shape_ctl::label_h).reduced(2, 0);
+        const auto lines = juce::StringArray::fromLines(str(states_[i].text));
+        const int line_h = body.getHeight() / 2;
+        for (int k = 0; k < std::min(2, lines.size()); ++k) {
+            text_cache::draw_fitted(g, lines[k], body.withY(body.getY() + k * line_h).withHeight(line_h),
+                                    juce::Justification::centredLeft, 1, 0.7f, theme::lavender);
         }
     }
     // Tape left per sounding note (0025): a bar each.

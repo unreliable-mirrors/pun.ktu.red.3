@@ -295,10 +295,10 @@ void ShapeComponent::tick(std::uint32_t dirty, double now_ms)
     const auto& state = model_.state();
     // Another track selected, or SHAPE not on screen, mid-drag: the drag
     // ends where it is and its audition stops (issue #106).
-    if (drag_.handle != ui::Handle::none && !demo_drag_ && (shape.track != track_ || !isShowing())) {
+    if (any_drag() && !demo_drag_ && (shape.track != track_ || !isShowing())) {
         cancel_drag();
     }
-    const bool dragging = drag_.handle != ui::Handle::none && !demo_drag_;
+    const bool dragging = any_drag() && !demo_drag_;
     // The zone: from the engine unless a drag is moving it here.
     if (!dragging && (shape.serial != serial_ || shape.track != track_)) {
         serial_ = shape.serial;
@@ -383,7 +383,12 @@ void ShapeComponent::tick(std::uint32_t dirty, double now_ms)
         header_key_ = header;
         repaint(to_juce(layout_.header));
     }
-    const auto readout = str(ui::shape_readout(zone_, sounds_, drag_, snapping(), env()));
+    // Issue #185: a slice marker held reads its slice, key and place.
+    const auto readout =
+        slice_drag_ ? str(ui::slice_drag_text(sounds_[slice_drag_->slot == engine::SoundSlot::b ? 1 : 0], slice_drag_->at,
+                                              slice_drag_->frame, slice_drag_->off,
+                                              slice_drag_->slot == engine::SoundSlot::b))
+                    : str(ui::shape_readout(zone_, sounds_, drag_, snapping(), env()));
     if (readout != readout_key_) {
         readout_key_ = readout;
         repaint(to_juce(layout_.readout));
@@ -498,6 +503,27 @@ void ShapeComponent::pointer_down(const juce::MouseEvent& e)
         drag_ = {};
     }
     const auto hit = ui::hit_handle(layout_, sounds_, ui::shape_envelope(zone_, env()), e.x, e.y, bounds_rect());
+    if (hit.handle == ui::Handle::none && !learning()) {
+        // Issue #185: a slice marker (its key tab under the wave, or its line
+        // on the wave) of a sound in SLICES.
+        for (std::size_t i = 0; i < layout_.strip_count && i < sounds_.size(); ++i) {
+            const int k = ui::hit_slice_marker(layout_.strips[i], sounds_[i], e.x, e.y, bounds_rect());
+            if (k > 0) {
+                SliceDrag d;
+                d.slot = i == 1 ? engine::SoundSlot::b : engine::SoundSlot::a;
+                d.index = static_cast<std::size_t>(k);
+                d.at = d.index;
+                d.base = sounds_[i].markers;
+                d.frame = static_cast<double>(d.base[d.index]);
+                grab_dx_ = static_cast<double>(e.x) - ui::frame_x(layout_.strips[i].wave, views_[i], d.frame);
+                grab_dy_ = 0.0;
+                slice_drag_ = std::move(d);
+                model_.trim_audition().release();
+                repaint();
+                return;
+            }
+        }
+    }
     if (hit.handle == ui::Handle::none) {
         // The overview strip (issue #97): the view jumps to the press and
         // follows the drag. In MIDI learn: the overview picks the scroll, the
@@ -535,6 +561,11 @@ void ShapeComponent::pointer_down(const juce::MouseEvent& e)
     last_y_ = e.y;
     const auto i = hit.slot == engine::SoundSlot::b ? 1u : 0u;
     const auto& s = sounds_[i];
+    // Issue #185: S or E moved in SLICES re-tidies the markers from these.
+    tab_slice_base_.clear();
+    if (s.slicing && (hit.handle == ui::Handle::start || hit.handle == ui::Handle::end)) {
+        tab_slice_base_ = s.markers;
+    }
     // A wave marker held: its region loops (issue #106, ADR 0130, 0133),
     // pushed at the next tick; the envelope's handles do not audition.
     if (const auto region = ui::audition_region(s, hit.handle); region && track_ < ui::max_tracks) {
@@ -589,6 +620,11 @@ void ShapeComponent::drag_at(double x, double y, bool snap)
     const double frame = ui::x_frame(strip.wave, views_[i], x - grab_dx_);
     const double level = ui::y_level(layout_.strips[0].wave, y - grab_dy_);
     auto zone = ui::drag_handle(zone_, drag_.slot, drag_.handle, frame, level, drag_snap_, env());
+    if (!tab_slice_base_.empty() && (drag_.handle == ui::Handle::start || drag_.handle == ui::Handle::end)) {
+        // Issue #185: the markers tidied to the new S..E (the first the new S).
+        zone = ui::with_markers(zone, drag_.slot,
+                                ui::retidy_markers(ui::shape_sound(zone, drag_.slot), tab_slice_base_));
+    }
     set_zone(zone, has_zone_);
     pending_ = std::move(zone);
     // The audition's region follows (pushed once per frame, at the tick).
@@ -600,9 +636,58 @@ void ShapeComponent::drag_at(double x, double y, bool snap)
     repaint();
 }
 
+void ShapeComponent::slice_drag_at(double x, double y)
+{
+    if (!slice_drag_) {
+        return;
+    }
+    auto& d = *slice_drag_;
+    const auto si = d.slot == engine::SoundSlot::b ? 1u : 0u;
+    const auto i = view_strip(d.slot);
+    const auto& strip = layout_.strips[i];
+    const ui::ShapeSound s = sounds_[si];
+    d.moved = true;
+    d.frame = std::clamp(ui::x_frame(strip.wave, views_[i], x - grab_dx_), static_cast<double>(s.start + 1),
+                         static_cast<double>(std::max(s.start + 1, s.end - 1)));
+    d.off = ui::slice_dragged_off(strip, y);
+    // From the markers at the grab: one crossed mid-drag isn't lost.
+    const auto markers = d.off ? ui::without_marker(s, d.base, d.index) : ui::moved_marker(s, d.base, d.index, d.frame);
+    const auto at = static_cast<std::int64_t>(std::llround(d.frame));
+    const auto found = std::find(markers.begin(), markers.end(), at);
+    d.at = found != markers.end() ? static_cast<std::size_t>(found - markers.begin()) : d.index;
+    auto zone = ui::with_markers(zone_, d.slot, markers);
+    set_zone(zone, has_zone_);
+    pending_ = std::move(zone);
+    repaint();
+}
+
+void ShapeComponent::end_slice_drag(bool)
+{
+    if (!slice_drag_) {
+        return;
+    }
+    const SliceDrag d = std::move(*slice_drag_);
+    slice_drag_.reset();
+    if (pending_) {
+        (void)model_.publish_zone(track_, *pending_);
+        serial_ = model_.shape().serial;
+        pending_.reset();
+    }
+    // An edit: the markers before it, for UNDO.
+    const auto now = ui::slices_of(zone_, d.slot).markers();
+    if (track_ < ui::max_tracks && !std::ranges::equal(now, d.base)) {
+        controls_->push_slice_undo(track_, d.slot, d.base);
+    }
+    repaint();
+}
+
 void ShapeComponent::cancel_drag()
 {
     model_.trim_audition().release();
+    if (slice_drag_) {
+        end_slice_drag(true); // ends where it is
+        return;
+    }
     if (demo_drag_ || drag_.handle == ui::Handle::none) {
         return;
     }
@@ -633,6 +718,10 @@ void ShapeComponent::pointer_drag(const juce::MouseEvent& e)
                                     views_[i].span()));
         return;
     }
+    if (slice_drag_) {
+        slice_drag_at(e.x, e.y); // issue #185
+        return;
+    }
     drag_to(e);
 }
 
@@ -640,6 +729,14 @@ void ShapeComponent::pointer_up(const juce::MouseEvent& e, ui::PressGesture::Rel
 {
     if (overview_drag_ >= 0) {
         overview_drag_ = -1;
+        return;
+    }
+    if (slice_drag_) {
+        // Issue #185: a marker let go where it is (off the wave: deleted).
+        if (release != ui::PressGesture::Release::tap) {
+            slice_drag_at(e.x, e.y);
+        }
+        end_slice_drag(false);
         return;
     }
     if (drag_.handle == ui::Handle::none) {
@@ -757,6 +854,22 @@ void ShapeComponent::double_tap(const juce::MouseEvent& e)
         return;
     }
     const auto k = static_cast<std::size_t>(i);
+    if (sounds_[k].slicing) {
+        // Issue #185 (ADR 0209): in SLICES a double-tap on the wave adds a
+        // marker there (not on a marker; tidied, with undo).
+        if (ui::hit_slice_marker(layout_.strips[k], sounds_[k], e.x, e.y, bounds_rect()) >= 0 || slice_drag_) {
+            return;
+        }
+        const auto slot = k == 1 ? engine::SoundSlot::b : engine::SoundSlot::a;
+        const auto before = sounds_[k].markers;
+        const auto markers =
+            ui::with_marker(sounds_[k], before, ui::x_frame(layout_.strips[k].wave, views_[k], static_cast<double>(e.x)));
+        if (markers != before && track_ < ui::max_tracks) {
+            controls_->push_slice_undo(track_, slot, before);
+            edit_zone(ui::with_markers(zone_, slot, markers));
+        }
+        return;
+    }
     set_view(k, ui::toggle_fit(views_[k], sounds_[k]));
 }
 
@@ -902,6 +1015,7 @@ void ShapeComponent::paint_strip(juce::Graphics& g, std::size_t i) const
              << str(ui::time_text(static_cast<double>(s.end) / s.rate));
         text(g, name, to_juce(strip.bottom_tabs).withTrimmedLeft(4).withWidth(320), theme::lavender, 14.0f);
     }
+    paint_slices(g, i); // issue #185: the markers and their keys, the slices playing lit
     if (i == 0) {
         paint_envelope(g, strip);
     }
@@ -977,6 +1091,82 @@ void ShapeComponent::paint_strip(juce::Graphics& g, std::size_t i) const
     if (s.loop_on) {
         tab(ui::Handle::loop_start, static_cast<double>(s.loop_start), false, "L");
         tab(ui::Handle::loop_end, static_cast<double>(s.loop_end), false, "L");
+    }
+}
+
+void ShapeComponent::paint_slices(juce::Graphics& g, std::size_t i) const
+{
+    // Issue #185 (ADR 0209): a line per marker across the wave, its key (C3,
+    // C#3...) in a tab in the bottom tab row (two rows of half tabs when
+    // crowded); the slice a held key plays filled; the marker dragged filled,
+    // or, off the wave, dashed red ("DEL": let go and it is deleted).
+    const auto& s = sounds_[i];
+    if (!s.slicing || !s.has_wave() || s.markers.empty()) {
+        return;
+    }
+    const auto& strip = layout_.strips[i];
+    const auto view = ui::view_of(s);
+    const auto wave = to_juce(strip.wave);
+    const auto bounds = bounds_rect();
+    const auto slot = i == 1 ? engine::SoundSlot::b : engine::SoundSlot::a;
+    const auto xf = [&](double frame) {
+        return static_cast<float>(std::clamp(ui::frame_x(strip.wave, view, frame), wave.getX() - 64.0, wave.getRight() + 64.0));
+    };
+    const auto n = s.markers.size();
+    std::array<bool, engine::SoundSlices::capacity> lit{};
+    for (const auto& h : heads_[i]) {
+        if (const auto k = ui::playing_slice(h, n); k && *k < lit.size()) {
+            lit[*k] = true;
+        }
+    }
+    // The slices playing: their span over the wave, faint.
+    g.setColour(theme::lavender.withAlpha(0.18f));
+    for (std::size_t k = 0; k < n && k < lit.size(); ++k) {
+        if (!lit[k]) {
+            continue;
+        }
+        const auto span = ui::slice_span(s, k);
+        const float a = std::clamp(xf(static_cast<double>(span[0])), static_cast<float>(wave.getX()), static_cast<float>(wave.getRight()));
+        const float b = std::clamp(xf(static_cast<double>(span[1])), static_cast<float>(wave.getX()), static_cast<float>(wave.getRight()));
+        if (b > a) {
+            g.fillRect(juce::Rectangle<float>(a, static_cast<float>(wave.getY()), b - a, static_cast<float>(wave.getHeight())));
+        }
+    }
+    const bool held_here = slice_drag_ && slice_drag_->slot == slot;
+    const std::size_t held = held_here && !slice_drag_->off ? slice_drag_->at : n;
+    const int rows = ui::slice_tab_rows(strip, view, s.markers);
+    const float size = rows > 1 ? 12.0f : 13.0f;
+    for (std::size_t k = 0; k < n; ++k) {
+        const auto f = static_cast<double>(s.markers[k]);
+        if (!ui::in_view(view, f)) {
+            continue;
+        }
+        const float x = xf(f);
+        const bool on = k < lit.size() && lit[k];
+        if (k > 0) { // S has its own line
+            g.setColour(k == held ? theme::lavender : theme::lavender.withAlpha(0.6f));
+            g.fillRect(juce::Rectangle<float>(x - (k == held ? 1.0f : 0.5f), static_cast<float>(wave.getY()),
+                                              k == held ? 2.0f : 1.0f, static_cast<float>(wave.getHeight())));
+        }
+        const auto r = to_juce(ui::slice_tab_rect(strip, view, f, k, rows, bounds));
+        const bool solid = on || k == held;
+        g.setColour(solid ? theme::lavender : theme::background);
+        g.fillRect(r);
+        if (!solid) {
+            g.setColour(k == 0 ? theme::dim(theme::lavender) : theme::lavender);
+            g.drawRect(r, 1);
+        }
+        text(g, str(ui::slice_key_name(k)), r, solid ? theme::background : theme::lavender, size,
+             juce::Justification::centred);
+    }
+    // Dragged off the wave: where it was, dashed red.
+    if (held_here && slice_drag_->off) {
+        const float x = xf(slice_drag_->frame);
+        g.setColour(theme::alarm);
+        const auto r = to_juce(ui::slice_tab_rect(strip, view, slice_drag_->frame, slice_drag_->index, 1, bounds));
+        theme::dashed_frame(g, r.toFloat(), 4.0f, 3.0f);
+        g.fillRect(juce::Rectangle<float>(x - 0.5f, static_cast<float>(wave.getY()), 1.0f, static_cast<float>(wave.getHeight())));
+        text(g, "DEL", r, theme::alarm, 13.0f, juce::Justification::centred);
     }
 }
 
