@@ -175,12 +175,45 @@ void ShapeComponent::set_zone(const engine::SamplerZone& zone, bool has_zone)
             kept_views_[track_][i] = {s.wave, views_[i]};
         }
     }
+    // Issue #191: the WARP view on the sound the controls edit.
+    const auto wt = controls_->sound_view().target;
+    for (std::size_t i = 0; i < sounds_.size(); ++i) {
+        sounds_[i].warp_edit =
+            controls_->warp_edit() && sounds_[i].warpable && (i == 1) == (wt == engine::SoundSlot::b);
+    }
     const auto layout = ui::layout_shape(getWidth(), getHeight(), sounds_[1].present);
     if (!(layout == layout_)) {
         layout_ = layout;
         controls_->setBounds(to_juce(layout_.controls)); // B came or went
     }
     update_waves();
+}
+
+void ShapeComponent::sync_warp_view()
+{
+    const auto wt = controls_->sound_view().target;
+    bool changed = false;
+    for (std::size_t i = 0; i < sounds_.size(); ++i) {
+        const bool on =
+            controls_->warp_edit() && sounds_[i].warpable && (i == 1) == (wt == engine::SoundSlot::b);
+        if (sounds_[i].warp_edit != on) {
+            sounds_[i].warp_edit = on;
+            changed = true;
+        }
+    }
+    if (!changed) {
+        return;
+    }
+    if (warp_drag_ && !sounds_[warp_drag_->slot == engine::SoundSlot::b ? 1 : 0].warp_edit) {
+        end_warp_drag(); // the view closed mid-drag: it ends where it is
+    }
+    repaint(strips_area());
+}
+
+void ShapeComponent::flash_warp(engine::WarpRefusal why)
+{
+    warp_flash_ = str(ui::warp_refused_text(why));
+    warp_flash_until_ = std::max(0.0, last_tick_ms_) + ui::warp_refusal_ms;
 }
 
 void ShapeComponent::update_waves()
@@ -384,6 +417,12 @@ void ShapeComponent::tick(std::uint32_t dirty, double now_ms)
     // The controls under the wave (issue #83): the zone as shown here, the
     // tape left of the notes sounding.
     controls_->update(zone_, has_zone_, track_ < ui::max_tracks ? track_ : state.selected, heads_[0]);
+    // Issue #191: the WARP view (opened or closed by its tap, or by TIME or
+    // KEEP PITCH); SHIFT pressed or let go while a warp marker is held.
+    sync_warp_view();
+    if (warp_drag_ && warp_drag_->moved && juce::ModifierKeys::currentModifiers.isShiftDown() != warp_drag_->free) {
+        warp_drag_at(last_x_, last_y_, juce::ModifierKeys::currentModifiers.isShiftDown());
+    }
     // The header (the root of the sound the controls edit, the snap) and the
     // readout, on a change.
     const auto target = controls_->target();
@@ -398,11 +437,26 @@ void ShapeComponent::tick(std::uint32_t dirty, double now_ms)
         repaint(to_juce(layout_.header));
     }
     // Issue #185: a slice marker held reads its slice, key and place.
-    const auto readout =
-        slice_drag_ ? str(ui::slice_drag_text(sounds_[slice_drag_->slot == engine::SoundSlot::b ? 1 : 0], slice_drag_->at,
-                                              slice_drag_->frame, slice_drag_->off,
-                                              slice_drag_->slot == engine::SoundSlot::b))
-                    : str(ui::shape_readout(zone_, sounds_, drag_, snapping(), env()));
+    // Issue #191: a warp marker held reads its beat (or why it is refused);
+    // after a refused edit the reason, briefly; in the WARP view its count
+    // and that the loop and slices are locked.
+    const std::size_t warp_strip = sounds_[1].warp_edit ? 1 : 0;
+    juce::String readout;
+    if (warp_drag_) {
+        const bool is_b = warp_drag_->slot == engine::SoundSlot::b;
+        readout = str(ui::warp_drag_text(sounds_[is_b ? 1 : 0], warp_drag_->index, warp_drag_->beat,
+                                         warp_drag_->refused, warp_drag_->off, is_b));
+    } else if (slice_drag_) {
+        readout = str(ui::slice_drag_text(sounds_[slice_drag_->slot == engine::SoundSlot::b ? 1 : 0], slice_drag_->at,
+                                          slice_drag_->frame, slice_drag_->off,
+                                          slice_drag_->slot == engine::SoundSlot::b));
+    } else if (warp_flash_.isNotEmpty() && now_ms < warp_flash_until_) {
+        readout = warp_flash_;
+    } else if (sounds_[warp_strip].warp_edit && drag_.handle == ui::Handle::none) {
+        readout = str(ui::warp_idle_text(sounds_[warp_strip], warp_strip == 1));
+    } else {
+        readout = str(ui::shape_readout(zone_, sounds_, drag_, snapping(), env()));
+    }
     if (readout != readout_key_) {
         readout_key_ = readout;
         repaint(to_juce(layout_.readout));
@@ -518,6 +572,31 @@ void ShapeComponent::pointer_down(const juce::MouseEvent& e)
     }
     const auto hit = ui::hit_handle(layout_, sounds_, ui::shape_envelope(zone_, env()), e.x, e.y, bounds_rect());
     if (hit.handle == ui::Handle::none && !learning()) {
+        // Issue #191: a warp marker (its beat tab under the wave, or its line
+        // on the wave) of the sound in the WARP view.
+        for (std::size_t i = 0; i < layout_.strip_count && i < sounds_.size(); ++i) {
+            const int k = ui::hit_warp_marker(layout_.strips[i], sounds_[i], e.x, e.y, bounds_rect());
+            if (k >= 0) {
+                WarpDrag d;
+                d.slot = i == 1 ? engine::SoundSlot::b : engine::SoundSlot::a;
+                d.index = static_cast<std::size_t>(k);
+                d.base = sounds_[i].warp;
+                d.grab_frame = ui::x_frame(layout_.strips[i].wave, views_[i], static_cast<double>(e.x));
+                const auto source = static_cast<double>(d.base[d.index].source);
+                d.tab_frame = source;
+                d.beat = d.base[d.index].beat;
+                d.free = e.mods.isShiftDown();
+                grab_dx_ = static_cast<double>(e.x) - ui::frame_x(layout_.strips[i].wave, views_[i], source);
+                grab_dy_ = 0.0;
+                last_x_ = e.x;
+                last_y_ = e.y;
+                warp_drag_ = std::move(d);
+                warp_flash_until_ = -1.0;
+                model_.trim_audition().release();
+                repaint();
+                return;
+            }
+        }
         // Issue #185: a slice marker (its key tab under the wave, or its line
         // on the wave) of a sound in SLICES.
         for (std::size_t i = 0; i < layout_.strip_count && i < sounds_.size(); ++i) {
@@ -695,9 +774,72 @@ void ShapeComponent::end_slice_drag(bool)
     repaint();
 }
 
+void ShapeComponent::warp_drag_at(double x, double y, bool free)
+{
+    if (!warp_drag_) {
+        return;
+    }
+    auto& d = *warp_drag_;
+    const auto si = d.slot == engine::SoundSlot::b ? 1u : 0u;
+    const auto i = view_strip(d.slot);
+    const auto& strip = layout_.strips[i];
+    const ui::ShapeSound s = sounds_[si];
+    d.moved = true;
+    d.free = free;
+    last_x_ = x;
+    last_y_ = y;
+    const double frame = ui::x_frame(strip.wave, views_[i], x);
+    d.tab_frame = ui::x_frame(strip.wave, views_[i], x - grab_dx_);
+    d.off = ui::warp_dragged_off(strip, y);
+    // From the markers at the grab; a refused beat leaves them as they were.
+    ui::WarpList markers;
+    if (d.off) {
+        markers = ui::without_warp(d.base, d.index);
+        d.refused = engine::WarpRefusal::none;
+    } else {
+        d.beat = ui::warp_drag_beat(s, d.base, d.index, d.grab_frame, frame, free);
+        auto edit = ui::moved_warp(s, d.base, d.index, d.beat);
+        d.refused = edit.refused;
+        markers = std::move(edit.markers);
+    }
+    if (markers != s.warp) {
+        auto zone = ui::with_warp_markers(zone_, d.slot, markers);
+        set_zone(zone, has_zone_);
+        pending_ = std::move(zone);
+    }
+    repaint();
+}
+
+void ShapeComponent::end_warp_drag()
+{
+    if (!warp_drag_) {
+        return;
+    }
+    const WarpDrag d = std::move(*warp_drag_);
+    warp_drag_.reset();
+    if (pending_) {
+        (void)model_.publish_zone(track_, *pending_);
+        serial_ = model_.shape().serial;
+        pending_.reset();
+    }
+    // Let go on a refused beat: the marker stays as it was, the reason shows.
+    if (d.moved && !d.off && d.refused != engine::WarpRefusal::none) {
+        flash_warp(d.refused);
+    }
+    const auto now = ui::warp_of(zone_, d.slot);
+    if (track_ < ui::max_tracks && now != d.base) {
+        controls_->push_warp_undo(track_, d.slot, d.base);
+    }
+    repaint();
+}
+
 void ShapeComponent::cancel_drag()
 {
     model_.trim_audition().release();
+    if (warp_drag_) {
+        end_warp_drag(); // issue #191: ends where it is
+        return;
+    }
     if (slice_drag_) {
         end_slice_drag(true); // ends where it is
         return;
@@ -732,6 +874,10 @@ void ShapeComponent::pointer_drag(const juce::MouseEvent& e)
                                     views_[i].span()));
         return;
     }
+    if (warp_drag_) {
+        warp_drag_at(e.x, e.y, e.mods.isShiftDown()); // issue #191
+        return;
+    }
     if (slice_drag_) {
         slice_drag_at(e.x, e.y); // issue #185
         return;
@@ -743,6 +889,14 @@ void ShapeComponent::pointer_up(const juce::MouseEvent& e, ui::PressGesture::Rel
 {
     if (overview_drag_ >= 0) {
         overview_drag_ = -1;
+        return;
+    }
+    if (warp_drag_) {
+        // Issue #191: a warp marker let go where it is (off the wave: deleted).
+        if (release != ui::PressGesture::Release::tap) {
+            warp_drag_at(e.x, e.y, e.mods.isShiftDown());
+        }
+        end_warp_drag();
         return;
     }
     if (slice_drag_) {
@@ -868,6 +1022,26 @@ void ShapeComponent::double_tap(const juce::MouseEvent& e)
         return;
     }
     const auto k = static_cast<std::size_t>(i);
+    if (sounds_[k].warp_edit) {
+        // Issue #191 (ADR 0209): in the WARP view a double-tap on the wave
+        // adds a warp marker there (not on a marker), its beat the grid's
+        // there, snapped to 1/16 (SHIFT: free); refused, the reason shows.
+        if (ui::hit_warp_marker(layout_.strips[k], sounds_[k], e.x, e.y, bounds_rect()) >= 0 || warp_drag_) {
+            return;
+        }
+        const auto slot = k == 1 ? engine::SoundSlot::b : engine::SoundSlot::a;
+        const auto before = sounds_[k].warp;
+        const auto edit = ui::with_warp(sounds_[k], before,
+                                        ui::x_frame(layout_.strips[k].wave, views_[k], static_cast<double>(e.x)),
+                                        e.mods.isShiftDown());
+        if (!edit.ok()) {
+            flash_warp(edit.refused);
+        } else if (edit.markers != before && track_ < ui::max_tracks) {
+            controls_->push_warp_undo(track_, slot, before);
+            edit_zone(ui::with_warp_markers(zone_, slot, edit.markers));
+        }
+        return;
+    }
     if (sounds_[k].slicing) {
         // Issue #185 (ADR 0209): in SLICES a double-tap on the wave adds a
         // marker there (not on a marker; tidied, with undo).
@@ -1013,6 +1187,18 @@ void ShapeComponent::paint_strip(juce::Graphics& g, std::size_t i) const
             g.fillRect(juce::Rectangle<float>(xf(line.frame), y, 1.0f, h));
         }
     }
+    // Issue #191: in the WARP view the beat grid along the warp map (1/16s
+    // faint, beats stronger, bars strongest), bending through the markers.
+    if (s.warp_edit) {
+        const juce::Colour ink[3] = {theme::lavender.withAlpha(0.14f), theme::lavender.withAlpha(0.32f),
+                                     theme::lavender.withAlpha(0.6f)};
+        const auto y = static_cast<float>(wave.getY());
+        const auto h = static_cast<float>(wave.getHeight());
+        for (const auto& line : ui::warp_grid_lines(s, view, static_cast<double>(wave.getWidth()))) {
+            g.setColour(ink[static_cast<std::size_t>(line.level)]);
+            g.fillRect(juce::Rectangle<float>(xf(line.frame), y, 1.0f, h));
+        }
+    }
     // The loop: a solid bar under the wave.
     if (s.loop_on) {
         const float a = std::clamp(xf(static_cast<double>(s.loop_start)), static_cast<float>(wave.getX()), static_cast<float>(wave.getRight()));
@@ -1030,6 +1216,7 @@ void ShapeComponent::paint_strip(juce::Graphics& g, std::size_t i) const
         text(g, name, to_juce(strip.bottom_tabs).withTrimmedLeft(4).withWidth(320), theme::lavender, 14.0f);
     }
     paint_slices(g, i); // issue #185: the markers and their keys, the slices playing lit
+    paint_warp(g, i);   // issue #191: the warp markers and their beats, in the WARP view
     if (i == 0) {
         paint_envelope(g, strip);
     }
@@ -1102,7 +1289,7 @@ void ShapeComponent::paint_strip(juce::Graphics& g, std::size_t i) const
     };
     tab(ui::Handle::start, static_cast<double>(s.start), true, "S");
     tab(ui::Handle::end, static_cast<double>(s.end), true, "E");
-    if (s.loop_on) {
+    if (s.loop_on && !s.warp_edit) { // issue #191: locked in the WARP view (the bar stays)
         tab(ui::Handle::loop_start, static_cast<double>(s.loop_start), false, "L");
         tab(ui::Handle::loop_end, static_cast<double>(s.loop_end), false, "L");
     }
@@ -1127,6 +1314,18 @@ void ShapeComponent::paint_slices(juce::Graphics& g, std::size_t i) const
         return static_cast<float>(std::clamp(ui::frame_x(strip.wave, view, frame), wave.getX() - 64.0, wave.getRight() + 64.0));
     };
     const auto n = s.markers.size();
+    if (s.warp_edit) {
+        // Issue #191: locked in the WARP view: faint lines only, no key tabs.
+        g.setColour(theme::lavender.withAlpha(0.25f));
+        for (std::size_t k = 1; k < n; ++k) {
+            const auto f = static_cast<double>(s.markers[k]);
+            if (ui::in_view(view, f)) {
+                g.fillRect(juce::Rectangle<float>(xf(f) - 0.5f, static_cast<float>(wave.getY()), 1.0f,
+                                                  static_cast<float>(wave.getHeight())));
+            }
+        }
+        return;
+    }
     std::array<bool, engine::SoundSlices::capacity> lit{};
     for (const auto& h : heads_[i]) {
         if (const auto k = ui::playing_slice(h, n); k && *k < lit.size()) {
@@ -1181,6 +1380,77 @@ void ShapeComponent::paint_slices(juce::Graphics& g, std::size_t i) const
         theme::dashed_frame(g, r.toFloat(), 4.0f, 3.0f);
         g.fillRect(juce::Rectangle<float>(x - 0.5f, static_cast<float>(wave.getY()), 1.0f, static_cast<float>(wave.getHeight())));
         text(g, "DEL", r, theme::alarm, 13.0f, juce::Justification::centred);
+    }
+}
+
+void ShapeComponent::paint_warp(juce::Graphics& g, std::size_t i) const
+{
+    // Issue #191 (ADR 0209, 0218): in the WARP view a line per warp marker
+    // at its source frame across the wave and its beat ("2.3") in a tab in
+    // the bottom tab row (two rows of half tabs when crowded); a marker not
+    // in use (out of order, outside S..E ...) dim and dashed; the one held
+    // filled, its tab following the pointer: dashed red with its beat when
+    // refused, or "DEL" off the wave.
+    const auto& s = sounds_[i];
+    if (!s.warp_edit || !s.has_wave()) {
+        return;
+    }
+    const auto& strip = layout_.strips[i];
+    const auto view = ui::view_of(s);
+    const auto wave = to_juce(strip.wave);
+    const auto bounds = bounds_rect();
+    const auto slot = i == 1 ? engine::SoundSlot::b : engine::SoundSlot::a;
+    const auto xf = [&](double frame) {
+        return static_cast<float>(std::clamp(ui::frame_x(strip.wave, view, frame), wave.getX() - 64.0, wave.getRight() + 64.0));
+    };
+    const auto& m = s.warp;
+    const auto why = ui::warp_refusals(s, m);
+    const bool held_here = warp_drag_ && warp_drag_->slot == slot;
+    const std::size_t held = held_here && !warp_drag_->off ? warp_drag_->index : m.size();
+    const int rows = ui::warp_tab_rows(strip, view, m);
+    const float size = rows > 1 ? 12.0f : 13.0f;
+    for (std::size_t k = 0; k < m.size(); ++k) {
+        const auto f = static_cast<double>(m[k].source);
+        if (!ui::in_view(view, f)) {
+            continue;
+        }
+        const bool used = k < why.size() && why[k] == engine::WarpRefusal::none;
+        const float x = xf(f);
+        const auto line_ink = k == held ? theme::lavender : used ? theme::lavender.withAlpha(0.75f) : theme::dim(theme::lavender);
+        g.setColour(line_ink);
+        g.fillRect(juce::Rectangle<float>(x - (k == held ? 1.0f : 0.5f), static_cast<float>(wave.getY()),
+                                          k == held ? 2.0f : 1.0f, static_cast<float>(wave.getHeight())));
+        if (k == held) {
+            continue; // its tab follows the pointer (below)
+        }
+        const auto r = to_juce(ui::warp_tab_rect(strip, view, f, k, rows, bounds));
+        g.setColour(theme::background);
+        g.fillRect(r);
+        const auto ink = used ? theme::lavender : theme::dim(theme::lavender);
+        g.setColour(ink);
+        if (used) {
+            g.drawRect(r, 1);
+        } else {
+            theme::dashed_frame(g, r.toFloat(), 4.0f, 3.0f);
+        }
+        text(g, str(ui::warp_beat_text(m[k].beat, s.beats_per_bar)), r, ink, size, juce::Justification::centred);
+    }
+    if (held_here) {
+        const auto& d = *warp_drag_;
+        const auto r = to_juce(ui::warp_tab_rect(strip, view, d.tab_frame, 0, 1, bounds));
+        if (d.off || d.refused != engine::WarpRefusal::none) {
+            g.setColour(theme::background);
+            g.fillRect(r);
+            g.setColour(theme::alarm);
+            theme::dashed_frame(g, r.toFloat(), 4.0f, 3.0f);
+            text(g, d.off ? juce::String("DEL") : str(ui::warp_beat_text(d.beat, s.beats_per_bar)), r, theme::alarm,
+                 13.0f, juce::Justification::centred);
+        } else {
+            g.setColour(theme::lavender);
+            g.fillRect(r);
+            text(g, str(ui::warp_beat_text(d.beat, s.beats_per_bar)), r, theme::background, 13.0f,
+                 juce::Justification::centred);
+        }
     }
 }
 

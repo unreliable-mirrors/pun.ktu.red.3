@@ -366,6 +366,13 @@ ShapeSound shape_sound(const engine::SamplerZone& zone, engine::SoundSlot slot)
         const auto m = s.slices.markers();
         out.markers.assign(m.begin(), m.end());
     }
+    // Issue #191: warp.
+    out.shape = s.shape;
+    {
+        const auto w = s.shape.warp.markers();
+        out.warp.assign(w.begin(), w.end());
+    }
+    out.warpable = out.shapeable && s.shape.mode == engine::TimeMode::bars && s.shape.keep_pitch;
     return out;
 }
 
@@ -875,7 +882,7 @@ HandleHit hit_handle(const ShapeLayout& layout, const std::array<ShapeSound, 2>&
         const auto slot = i == 0 ? engine::SoundSlot::a : engine::SoundSlot::b;
         consider(tab_rect(strip, view_of(s), static_cast<double>(s.start), true, bounds), Handle::start, slot);
         consider(tab_rect(strip, view_of(s), static_cast<double>(s.end), true, bounds), Handle::end, slot);
-        if (s.loop_on) {
+        if (s.loop_on && !s.warp_edit) { // issue #191: the loop is locked in the WARP view
             consider(tab_rect(strip, view_of(s), static_cast<double>(s.loop_start), false, bounds), Handle::loop_start,
                      slot);
             consider(tab_rect(strip, view_of(s), static_cast<double>(s.loop_end), false, bounds), Handle::loop_end,
@@ -1240,6 +1247,12 @@ std::optional<ShapeDemo> parse_shape_demo_state(std::string_view name)
         d.playheads = true;
         return d;
     }
+    // Issue #191: 32 warp markers, the WARP view on.
+    if (name == "warp") {
+        d.warp = true;
+        d.playheads = true;
+        return d;
+    }
     return std::nullopt;
 }
 
@@ -1297,6 +1310,20 @@ engine::SamplerZone demo_shape_zone(const ShapeDemo& demo, double rate)
     if (demo.stretch) {
         z.shape.keep_pitch = true;
         z.shape.bars = 4.0; // 3.75 bars of sound: stretched x1.067
+    }
+    if (demo.warp) {
+        // Issue #191: 4 bars (16 beats), 32 markers spread over S..E, each on
+        // the 1/16 nearest its uniform place.
+        z.shape.keep_pitch = true;
+        z.shape.bars = 4.0;
+        std::vector<engine::WarpMarker> w;
+        const auto span = static_cast<double>(z.shape.end - z.shape.start);
+        for (int j = 1; j <= 32; ++j) {
+            const double u = static_cast<double>(j) / 33.0;
+            w.push_back({z.shape.start + static_cast<std::int64_t>(std::llround(u * span)),
+                         std::round(u * 16.0 * 4.0) / 4.0});
+        }
+        z.shape.warp.set_markers(w);
     }
     z.amp.attack_seconds = 0.08;
     z.amp.decay_seconds = 0.6;

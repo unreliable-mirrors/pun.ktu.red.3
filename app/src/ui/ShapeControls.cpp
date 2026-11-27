@@ -189,7 +189,10 @@ void ShapeControls::set_target(engine::SoundSlot target)
 
 void ShapeControls::sync_sound_view()
 {
-    const auto view = ui::shape_sound_view(zone_, target_, slice_settings_.mode);
+    const auto view = ui::shape_sound_view(zone_, target_, slice_settings_.mode, warp_edit_);
+    if (!view.warp) {
+        warp_edit_ = false; // issue #191: out of BARS with KEEP PITCH the WARP view closes
+    }
     if (!(view == sound_view_)) {
         sound_view_ = view;
         resized(); // the oscillator's controls in the sample's places, or back
@@ -338,7 +341,94 @@ ui::ShapeCtlContext ShapeControls::context() const
         c.stretching = st.stretching;
         c.stretch_progress = static_cast<double>(st.percent) / 100.0;
     }
+    // Issue #191: WARP.
+    c.warp_edit = sound_view_.warp_edit;
+    c.warp_busy = warp_detector_.busy();
+    c.warp_undo = warp_history_.can_undo(track_, sound_view_.target);
+    c.warp_sens = warp_sens_;
     return c;
+}
+
+// ---------------------------------------------------------------------------
+// WARP (issue #191, ADR 0209, 0218)
+
+void ShapeControls::set_warp_edit(bool on)
+{
+    warp_edit_ = on;
+    sync_sound_view(); // the strip opens or closes
+    states_ = ui::shape_ctl_states(zone_, model_.shape().keys, context());
+    apply(false);
+}
+
+void ShapeControls::run_auto_warp()
+{
+    if (!has_zone_ || warp_detector_.busy() || track_ >= ui::max_tracks) {
+        return;
+    }
+    if (auto job = ui::warp_job_for(zone_, track_, sound_view_.target, warp_sens_)) {
+        (void)warp_detector_.start(std::move(*job));
+    }
+    states_ = ui::shape_ctl_states(zone_, model_.shape().keys, context());
+    apply(false);
+}
+
+void ShapeControls::poll_warp()
+{
+    auto result = warp_detector_.poll();
+    if (!result) {
+        return;
+    }
+    last_warp_ms_ = result->ms;
+    // The sound still the one warped (the same track, source, S..E and
+    // bars): its markers replaced, the old ones kept for UNDO.
+    const auto slot = result->job.slot;
+    if (has_zone_ && result->job.track == track_ && ui::warp_result_fits(*result, zone_)) {
+        if (post_message) {
+            post_message(juce::String::fromUTF8(ui::auto_warp_text(result->result).c_str()), ui::MessageKind::info);
+        }
+        const auto before = ui::warp_of(zone_, slot);
+        if (before != result->result.markers) {
+            warp_history_.push(track_, slot, before);
+            edit(ui::with_warp_markers(zone_, slot, result->result.markers));
+            return;
+        }
+    }
+    states_ = ui::shape_ctl_states(zone_, model_.shape().keys, context());
+    apply(false);
+}
+
+void ShapeControls::clear_warp()
+{
+    const auto t = sound_view_.target;
+    if (!has_zone_ || track_ >= ui::max_tracks || !ui::sound_warpable(zone_, t)) {
+        return;
+    }
+    const auto before = ui::warp_of(zone_, t);
+    if (!before.empty()) {
+        warp_history_.push(track_, t, before);
+        edit(ui::with_warp_markers(zone_, t, {}));
+    }
+}
+
+void ShapeControls::undo_warp()
+{
+    if (!has_zone_) {
+        return;
+    }
+    const auto t = sound_view_.target;
+    if (auto before = warp_history_.undo(track_, t)) {
+        edit(ui::with_warp_markers(zone_, t, *before));
+        return;
+    }
+    states_ = ui::shape_ctl_states(zone_, model_.shape().keys, context());
+    apply(false);
+}
+
+void ShapeControls::push_warp_undo(std::size_t track, engine::SoundSlot slot, std::span<const engine::WarpMarker> before)
+{
+    warp_history_.push(track, slot, before);
+    states_ = ui::shape_ctl_states(zone_, model_.shape().keys, context());
+    apply(false);
 }
 
 // ---------------------------------------------------------------------------
@@ -492,6 +582,14 @@ void ShapeControls::update(const engine::SamplerZone& zone, bool has_zone, std::
     if (slice_detector_.busy()) {
         poll_slice();
     }
+    // Issue #191: AUTO WARP done replaces the markers; the demo's view.
+    if (warp_detector_.busy()) {
+        poll_warp();
+    }
+    if (warp_wanted_ && has_zone_ && sound_view_.warp) {
+        warp_wanted_ = false;
+        set_warp_edit(true);
+    }
 }
 
 void ShapeControls::apply(bool force)
@@ -582,6 +680,13 @@ void ShapeControls::value_changed(ShapeCtl ctl, float value)
         auto s = slice_settings_;
         s.sensitivity = static_cast<double>(value) / 100.0;
         set_slice_settings(s);
+        return;
+    }
+    if (ctl == ShapeCtl::warp_sens) {
+        // Issue #191: the view's, for the next AUTO WARP.
+        warp_sens_ = std::clamp(static_cast<double>(value) / 100.0, 0.0, 1.0);
+        states_ = ui::shape_ctl_states(zone_, model_.shape().keys, context());
+        apply(false);
         return;
     }
     edit(ui::set_shape_value(zone_, ctl, value, context()));
@@ -684,6 +789,11 @@ void ShapeControls::tapped(ShapeCtl ctl)
     case ShapeCtl::slice_run: run_slice(); return;
     case ShapeCtl::slice_undo: undo_slices(); return;
     case ShapeCtl::slice_to_clip: (void)slice_to_clip(); return; // issue #186
+    // Issue #191: WARP's view, AUTO WARP, CLEAR and UNDO.
+    case ShapeCtl::warp: set_warp_edit(!sound_view_.warp_edit); return;
+    case ShapeCtl::warp_auto: run_auto_warp(); return;
+    case ShapeCtl::warp_clear: clear_warp(); return;
+    case ShapeCtl::warp_undo: undo_warp(); return;
     // Issue #189: KEEP PITCH on and off (lit: on).
     case ShapeCtl::keep_pitch:
         if (has_zone_) {
@@ -875,6 +985,24 @@ void ShapeControls::paint(juce::Graphics& g)
             text_cache::draw(g, lines[k], r.withY(r.getY() + k * line_h).withHeight(line_h),
                              juce::Justification::centredLeft, true,
                              s.reason.empty() && k < 3 ? theme::lavender : theme::dim(theme::lavender));
+        }
+    }
+    // Issue #191: WARP's count, "Markers" over its two lines, framed in
+    // lavender like the tempo strip's text.
+    if (const auto i = idx(ShapeCtl::warp_count); layout_.shown[i] && !covered(i)) {
+        const auto r = to_juce(layout_.rects[i]);
+        g.setFont(theme::font(14.0f));
+        text_cache::draw(g, "Markers", r.withHeight(ui::shape_ctl::label_h), juce::Justification::centredLeft, true,
+                         theme::green);
+        const auto body = r.withTrimmedTop(ui::shape_ctl::label_h);
+        g.setColour(theme::lavender);
+        g.drawRect(body, 1);
+        const auto lines = juce::StringArray::fromLines(str(states_[i].text));
+        const auto inner = body.reduced(6, 2);
+        const int line_h = inner.getHeight() / 2;
+        for (int k = 0; k < std::min(2, lines.size()); ++k) {
+            text_cache::draw(g, lines[k], inner.withY(inner.getY() + k * line_h).withHeight(line_h),
+                             juce::Justification::centredLeft, true, k == 0 ? theme::lavender : theme::dim(theme::lavender));
         }
     }
     // Tape left per sounding note (0025): a bar each.

@@ -311,6 +311,8 @@ if(TARGET ui_model AND TARGET ui_controls)
         fast/view_model_test.cpp
         fast/visuals_test.cpp
         fast/visuals_ui_test.cpp
+        fast/warp_shape_test.cpp
+        fast/warp_shape_ui_test.cpp
         fast/window_placement_test.cpp
         fast/window_placement_ui_test.cpp
         support/desktop_lock.cpp

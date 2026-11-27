@@ -22,6 +22,7 @@
 #include <pun/ui/slice_edit.hpp>
 #include <pun/ui/top_bar.hpp>
 #include <pun/ui/view_model.hpp>
+#include <pun/ui/warp_edit.hpp>
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
@@ -114,6 +115,27 @@ public:
     // The last detection's time, ms (0 before one).
     [[nodiscard]] double last_slice_ms() const noexcept { return last_slice_ms_; }
 
+    // Issue #191 (ADR 0209, 0218): WARP's edit view, for the sound shown
+    // while it is a sample in BARS with KEEP PITCH (off by itself otherwise).
+    // On, SHAPE draws its warp markers and the beat grid and takes their
+    // drags; the strip has the count, SENS, AUTO WARP, CLEAR and UNDO.
+    [[nodiscard]] bool warp_edit() const noexcept { return sound_view_.warp_edit; }
+    void set_warp_edit(bool on);
+    // Debug (--demo-shape=warp): the view on once the sound is there.
+    void warp_edit_when_ready() noexcept { warp_wanted_ = true; }
+    // AUTO WARP (engine::auto_warp at SENS on the detector's thread; the
+    // result replaces the sound shown's markers if it is still the same
+    // source, S..E and bars, with undo, and posts "AUTO WARP: 15 MARKERS ...").
+    void run_auto_warp();
+    void clear_warp();
+    void undo_warp();
+    // An edit by hand (the wave's drags): the markers before it, for UNDO.
+    void push_warp_undo(std::size_t track, engine::SoundSlot slot, std::span<const engine::WarpMarker> before);
+    [[nodiscard]] ui::WarpDetector& warp_detector() noexcept { return warp_detector_; }
+    [[nodiscard]] const ui::WarpHistory& warp_history() const noexcept { return warp_history_; }
+    [[nodiscard]] double warp_sens() const noexcept { return warp_sens_; }
+    [[nodiscard]] double last_warp_ms() const noexcept { return last_warp_ms_; }
+
     void paint(juce::Graphics& g) override;
     void paintOverChildren(juce::Graphics& g) override;
     void resized() override;
@@ -176,6 +198,15 @@ private:
     ui::SliceHistory slice_history_;
     ui::SliceDetector slice_detector_;
     double last_slice_ms_ = 0.0;
+
+    // Issue #191: WARP.
+    void poll_warp();
+    bool warp_edit_ = false; // wanted; on only where warp applies (sound_view_.warp_edit)
+    bool warp_wanted_ = false;
+    double warp_sens_ = engine::default_slice_sensitivity;
+    ui::WarpHistory warp_history_;
+    ui::WarpDetector warp_detector_;
+    double last_warp_ms_ = 0.0;
 };
 
 } // namespace pun::app

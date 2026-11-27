@@ -40,7 +40,8 @@
 //                        envelope chosen, issue #171; tempo: the loop on and
 //                        the TEMPO strip open, issue #174; slices: A in SLICES,
 //                        EQUAL 32, two slices playing, issue #185; stretch: BARS
-//                        with KEEP PITCH, always STRETCHING, issue #189; "-zoom", "-whole",
+//                        with KEEP PITCH, always STRETCHING, issue #189; warp: 32
+//                        warp markers, the WARP view on, issue #191; "-zoom", "-whole",
 //                        "-zooming" set the wave's view, then "-p<n>" shows the
 //                        controls' page n, e.g. ab-zoom-p2), playheads in the view state
 //   --demo-midi-fx=<s>   debug: a MIDI FX chain on the selected track (engine state) in a state of the row

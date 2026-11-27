@@ -599,6 +599,9 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
         if (options_.demo_shape->tempo) {
             sound_in_.shape().controls().open_tempo_when_ready(); // "tempo" (issue #174)
         }
+        if (options_.demo_shape->warp) {
+            sound_in_.shape().controls().warp_edit_when_ready(); // "warp" (issue #191)
+        }
         sound_in_.shape().set_demo_view(*options_.demo_shape); // "-zoom", "-whole", "-zooming" (issue #97)
     }
     const bool demo_steps = options_.demo_midi_fx && options_.demo_midi_fx->steps;

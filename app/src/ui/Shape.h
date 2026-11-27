@@ -33,6 +33,7 @@
 #include <pun/ui/slice_edit.hpp>
 #include <pun/ui/trim_audition.hpp>
 #include <pun/ui/view_model.hpp>
+#include <pun/ui/warp_edit.hpp>
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
@@ -199,7 +200,40 @@ private:
     void slice_drag_at(double x, double y);
     void end_slice_drag(bool cancel);
     void paint_slices(juce::Graphics& g, std::size_t i) const;
-    [[nodiscard]] bool any_drag() const noexcept { return drag_.handle != ui::Handle::none || slice_drag_.has_value(); }
+
+    // Issue #191 (ADR 0209, 0218): WARP's view. A warp marker dragged (its
+    // beat moved, or off the wave to delete it), from the markers at the grab;
+    // the readout's line after a refused edit, until `warp_flash_until_`.
+    struct WarpDrag {
+        engine::SoundSlot slot = engine::SoundSlot::a;
+        std::size_t index = 0;   // in `base`
+        ui::WarpList base;       // the markers at the grab
+        double grab_frame = 0.0; // the pointer's source frame at the grab
+        double tab_frame = 0.0;  // where its tab is drawn now (follows the pointer)
+        double beat = 0.0;       // the beat it lands on now
+        engine::WarpRefusal refused = engine::WarpRefusal::none;
+        bool moved = false;
+        bool off = false;
+        bool free = false;       // SHIFT at the last move
+    };
+    std::optional<WarpDrag> warp_drag_;
+    juce::String warp_flash_;
+    double warp_flash_until_ = -1.0;
+    void warp_drag_at(double x, double y, bool free);
+    void end_warp_drag();
+    void sync_warp_view();
+    void flash_warp(engine::WarpRefusal why);
+    void paint_warp(juce::Graphics& g, std::size_t i) const;
+    [[nodiscard]] bool any_drag() const noexcept
+    {
+        return drag_.handle != ui::Handle::none || slice_drag_.has_value() || warp_drag_.has_value();
+    }
+
+public:
+    // Issue #191: a warp marker being dragged.
+    [[nodiscard]] bool dragging_warp() const noexcept { return warp_drag_.has_value(); }
+
+private:
 
     // Dragging.
     ui::HandleHit drag_;

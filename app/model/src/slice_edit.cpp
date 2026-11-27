@@ -161,7 +161,7 @@ Rect slice_tab_rect(const WaveStripLayout& strip, const WaveView& view, double f
 
 int hit_slice_marker(const WaveStripLayout& strip, const ShapeSound& sound, int x, int y, const Rect& bounds) noexcept
 {
-    if (!sound.slicing || !sound.has_wave() || sound.markers.size() < 2) {
+    if (!sound.slicing || sound.warp_edit || !sound.has_wave() || sound.markers.size() < 2) { // issue #191
         return -1;
     }
     const auto view = view_of(sound);

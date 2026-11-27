@@ -5,6 +5,7 @@
 #include <pun/ui/note_name.hpp>
 #include <pun/ui/slice_edit.hpp>
 #include <pun/ui/top_bar.hpp>
+#include <pun/ui/warp_edit.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -117,6 +118,15 @@ constexpr std::array<ShapeCtlSpec, shape_ctl_count> specs{{
     // Issue #189 (ADR 0209): KEEP PITCH in TEMPO's place (46 px), in BARS:
     // "Pitch" over "KEEP", so 1280 keeps its two pages.
     {ShapeCtl::keep_pitch, CtlKind::tap, CtlSection::tempo, 46, "Pitch", "keep_pitch"},
+    // Issue #191 (ADR 0209, 0218): WARP, 44 px, a section of its own before
+    // the tape (1280's third row: 878 px of 878); its strip's controls in
+    // WARP's place (the layout lays them out to its right).
+    {ShapeCtl::warp, CtlKind::tap, CtlSection::warp, 44, "Warp", "warp"},
+    {ShapeCtl::warp_count, CtlKind::display, CtlSection::warp, 150, "Markers", "warp_count"},
+    {ShapeCtl::warp_sens, CtlKind::tile, CtlSection::warp, 58, "Sens", "warp_sens"},
+    {ShapeCtl::warp_auto, CtlKind::tap, CtlSection::warp, 104, "", "auto_warp"},
+    {ShapeCtl::warp_clear, CtlKind::tap, CtlSection::warp, 64, "", "warp_clear"},
+    {ShapeCtl::warp_undo, CtlKind::tap, CtlSection::warp, 64, "", "warp_undo"},
 }};
 
 constexpr std::size_t idx(ShapeCtl c) noexcept
@@ -267,17 +277,26 @@ std::optional<ShapeCtl> shape_ctl_place_of(ShapeCtl ctl) noexcept
     case ShapeCtl::slice_choke: return ShapeCtl::loop_on;
     case ShapeCtl::slice_one_shot: return ShapeCtl::crossfade;
     case ShapeCtl::keep_pitch: return ShapeCtl::tempo; // issue #189
+    // Issue #191: the WARP strip's controls (laid out to WARP's right).
+    case ShapeCtl::warp_count:
+    case ShapeCtl::warp_sens:
+    case ShapeCtl::warp_auto:
+    case ShapeCtl::warp_clear:
+    case ShapeCtl::warp_undo: return ShapeCtl::warp;
     default: return std::nullopt;
     }
 }
 
-ShapeSoundView shape_sound_view(const engine::SamplerZone& zone, SoundSlot target, engine::SliceMode slice_mode) noexcept
+ShapeSoundView shape_sound_view(const engine::SamplerZone& zone, SoundSlot target, engine::SliceMode slice_mode,
+                                bool warp_edit) noexcept
 {
     const SoundSlot t = target == SoundSlot::b && has_b(zone) ? SoundSlot::b : SoundSlot::a;
     const bool osc = osc_of(zone, t).on();
     const auto& slices = t == SoundSlot::b ? zone.b.slices : zone.slices;
     const auto& shape = t == SoundSlot::b ? zone.b.shape : zone.shape;
-    return {osc, t, !osc && slices.slicing(), slice_mode, !osc && shape.mode == engine::TimeMode::bars};
+    const bool warp = sound_warpable(zone, t); // issue #191
+    return {osc, t, !osc && slices.slicing(), slice_mode, !osc && shape.mode == engine::TimeMode::bars, warp,
+            warp && warp_edit};
 }
 
 bool shape_ctl_in_view(ShapeCtl ctl, EnvView env, ShapeSoundView sound) noexcept
@@ -306,6 +325,14 @@ bool shape_ctl_in_view(ShapeCtl ctl, EnvView env, ShapeSoundView sound) noexcept
     // SLICES alike).
     case ShapeCtl::keep_pitch: return !sound.osc && sound.bars;
     case ShapeCtl::tempo: return !sound.osc && !sound.bars;
+    // Issue #191: WARP for a sample (unavailable outside BARS with KEEP
+    // PITCH); its strip while the view is on.
+    case ShapeCtl::warp: return !sound.osc;
+    case ShapeCtl::warp_count:
+    case ShapeCtl::warp_sens:
+    case ShapeCtl::warp_auto:
+    case ShapeCtl::warp_clear:
+    case ShapeCtl::warp_undo: return !sound.osc && sound.warp_edit;
     default: break;
     }
     switch (ctl) {
@@ -488,6 +515,7 @@ ValueSpec shape_ctl_value_spec(ShapeCtl ctl, engine::TimeMode mode)
     case ShapeCtl::fm_feedback: return {0.0f, 100.0f, 0.0f, 0, Curve::linear, "%"};
     // Issue #185: SENS 0-100% (50% the default, 0212).
     case ShapeCtl::slice_sens:
+    case ShapeCtl::warp_sens: // issue #191: AUTO WARP's, the same range
         return {0.0f, 100.0f, static_cast<float>(engine::default_slice_sensitivity * 100.0), 0, Curve::linear, "%"};
     // Issue #169: an oscillator's OCT and fine tune (ADR 0191).
     case ShapeCtl::a_oct:
@@ -1030,6 +1058,32 @@ ShapeCtlStates shape_ctl_states(const engine::SamplerZone& zone, const ShapeKeys
         set(ShapeCtl::slice_choke).on = sl.choke;
         set(ShapeCtl::slice_one_shot).on = sl.one_shot;
     }
+
+    // WARP (issue #191, ADR 0209, 0218): the view, lit while on; only in
+    // BARS with KEEP PITCH. Its strip: the count, SENS, AUTO WARP, CLEAR, UNDO.
+    {
+        const std::string why = has_a(zone) ? warp_unavailable(zone, target) : std::string("NO SOUND");
+        auto& w = set(ShapeCtl::warp);
+        w.text = "EDIT";
+        w.active = context.warp_edit && why.empty();
+        w.reason = why;
+        set(ShapeCtl::warp_count).text = warp_count_text(sound, context.warp_busy);
+        set(ShapeCtl::warp_sens).value = static_cast<float>(std::clamp(context.warp_sens, 0.0, 1.0) * 100.0);
+        set(ShapeCtl::warp_sens).reason = why;
+        auto& a = set(ShapeCtl::warp_auto);
+        a.text = context.warp_busy ? "WARPING" : "AUTO WARP";
+        a.active = context.warp_busy;
+        a.reason = why;
+        if (why.empty() && sound.end <= sound.start) {
+            a.reason = "NO SOUND";
+        }
+        set(ShapeCtl::warp_clear).text = "CLEAR";
+        set(ShapeCtl::warp_clear).reason = !why.empty() ? why : sound.warp.empty() ? "NO MARKERS" : "";
+        set(ShapeCtl::warp_undo).text = "UNDO";
+        if (!context.warp_undo) {
+            set(ShapeCtl::warp_undo).reason = "NO EDIT";
+        }
+    }
     return st;
 }
 
@@ -1380,6 +1434,42 @@ ShapeControlsLayout layout_shape_controls(const Rect& area, int page, EnvView en
             const int undo_w = shape_ctl_spec(ShapeCtl::slice_undo).width;
             l.rects[idx(ShapeCtl::slice_to_clip)] = {r.x, r.y, std::max(0, r.w - undo_w - item_gap), r.h};
             l.rects[idx(ShapeCtl::slice_undo)] = {r.right() - undo_w, r.y, undo_w, r.h};
+        }
+    }
+    // Issue #191: WARP's strip, to its right in its row (before the page
+    // button): the count, SENS, AUTO WARP, CLEAR, UNDO. While the view is on
+    // it covers the controls there (they are hidden).
+    {
+        constexpr std::array<ShapeCtl, 5> strip{ShapeCtl::warp_count, ShapeCtl::warp_sens, ShapeCtl::warp_auto,
+                                                ShapeCtl::warp_clear, ShapeCtl::warp_undo};
+        const Rect w = l.rects[idx(ShapeCtl::warp)];
+        const int right = l.pages > 1 ? area.right() - page_w - item_gap : area.right();
+        if (!w.empty() && l.shown[idx(ShapeCtl::warp)]) {
+            int x = w.right();
+            for (const auto c : strip) {
+                x += item_gap;
+                const int cw = std::max(0, std::min(shape_ctl_spec(c).width, right - x));
+                l.rects[idx(c)] = {x, w.y, cw, w.h};
+                x += cw;
+            }
+            if (sound.warp_edit && !sound.osc) {
+                const Rect cover{w.right(), w.y, std::max(0, right - w.right()), w.h};
+                for (const auto& spec : specs) {
+                    const auto i = idx(spec.id);
+                    const auto& r = l.rects[i];
+                    if (spec.id == ShapeCtl::warp || shape_ctl_place_of(spec.id) == ShapeCtl::warp || r.empty()) {
+                        continue;
+                    }
+                    if (r.x < cover.right() && cover.x < r.right() && r.y < cover.bottom() && cover.y < r.bottom()) {
+                        l.shown[i] = false;
+                    }
+                }
+            }
+        } else {
+            for (const auto c : strip) {
+                l.rects[idx(c)] = {};
+                l.shown[idx(c)] = false;
+            }
         }
     }
     for (const auto& spec : specs) {

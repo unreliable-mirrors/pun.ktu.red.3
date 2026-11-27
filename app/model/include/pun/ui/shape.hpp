@@ -284,6 +284,15 @@ struct ShapeSound {
     // false then (its points stay in the zone).
     bool slicing = false;
     std::vector<std::int64_t> markers;
+    // Issue #191 (ADR 0209, 0218): warp. The sound's shape (tidy_warp checks
+    // markers against it), its warp markers as kept (in use or not), whether
+    // warp applies (a sample in BARS with KEEP PITCH), and whether the WARP
+    // edit view is on for it (the app sets that): its loop's L tabs and its
+    // slice markers are then neither drawn as tabs nor grabbed.
+    engine::SoundShape shape;
+    std::vector<engine::WarpMarker> warp;
+    bool warpable = false;
+    bool warp_edit = false;
     // A sample drawn from its frames (the wave, the tabs, the view).
     [[nodiscard]] bool has_wave() const noexcept { return present && wave != nullptr; }
 };
@@ -496,6 +505,9 @@ struct ShapeDemo {
     // the app flips it between 4 and 3.5 bars every 300 ms, so its copy is
     // always rendering (STRETCHING..., for timing the frame).
     bool stretch = false;
+    // Issue #191 ("warp"): A in BARS with KEEP PITCH, 4 bars, 32 warp markers
+    // on the 1/16 grid, the WARP view on (for timing the frame).
+    bool warp = false;
 };
 // a, ab, loop, pingpong, reverse, playheads, drag; issue #83: tape (loop,
 // tape on with tape left, the filter on), struck (P-P without the loop);
@@ -503,7 +515,8 @@ struct ShapeDemo {
 // ADR 0134: cut (the envelope past E, CUT AT E), cutdrag (and D dragged);
 // issue #152: fenv (the FILTER envelope chosen, the amp's ghosted); issue
 // #171: fm (FM on, the FM envelope chosen); issue #189: stretch (BARS with
-// KEEP PITCH, always stretching). A suffix "-p<n>" shows the controls' page n (from 1): "ab-p3".
+// KEEP PITCH, always stretching); issue #191: warp (32 warp markers, the WARP
+// view on). A suffix "-p<n>" shows the controls' page n (from 1): "ab-p3".
 // Issue #97: a view suffix before it: "-zoom", "-whole", "-zooming" ("-fit" is
 // the default): "ab-zoom", "drag-zoom-p2".
 [[nodiscard]] std::optional<ShapeDemo> parse_shape_demo(std::string_view name);

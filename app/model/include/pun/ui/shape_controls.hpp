@@ -152,6 +152,17 @@ enum class ShapeCtl : std::uint8_t {
     // so a tempo from the sound gives back the one it was set at). A tap
     // ("Pitch" over "KEEP"), lit while on: off is tape-style.
     keep_pitch,
+    // Issue #191 (ADR 0209, 0218): WARP's edit view, for a sample in BARS with
+    // KEEP PITCH. WARP (44 px, "Warp" over "EDIT", lit while on) is a section of
+    // its own after the new A's, in the room left at the start of the tape's
+    // row (1280's third row was 816 px of 878). On, its strip covers the rest
+    // of that row: the markers' count, SENS, AUTO WARP, CLEAR and UNDO.
+    warp,
+    warp_count, // display: "12 MARKERS" over "2 UNUSED"
+    warp_sens,  // tile SENS 0-100% (AUTO WARP's; the view's)
+    warp_auto,  // tap AUTO WARP: detects and replaces the markers
+    warp_clear, // tap CLEAR: no markers
+    warp_undo,  // tap UNDO: the markers before the last edit
     count
 };
 inline constexpr std::size_t shape_ctl_count = static_cast<std::size_t>(ShapeCtl::count);
@@ -166,7 +177,9 @@ enum class CtlKind : std::uint8_t { choice, tile, slider, on, tap, display };
 // Issue #174 (ADR 0200, 0202): tempo, TEMPO alone (46 px), after the play
 // row: at 1920 it ends the first row (beside TIME, ROOT and the play row),
 // at 1280 it starts the second, under TIME (878 px of 878).
-enum class CtlSection : std::uint8_t { time, root, play, tempo, env, new_a, tape, filter, fm, ab, count };
+// Issue #191: warp, WARP alone (44 px), before the tape: at 1280 it starts
+// the third row (878 px of 878), at 1920 it follows the new A.
+enum class CtlSection : std::uint8_t { time, root, play, tempo, env, new_a, warp, tape, filter, fm, ab, count };
 
 struct ShapeCtlSpec {
     ShapeCtl id = ShapeCtl::sound;
@@ -219,6 +232,12 @@ struct ShapeCtlContext {
     // and how far the copy is, 0-1.
     bool stretching = false;
     double stretch_progress = 0.0;
+    // Issue #191: the WARP view on (for the sound shown), AUTO WARP running,
+    // an edit of the sound shown's markers to undo, AUTO WARP's SENS (0-1).
+    bool warp_edit = false;
+    bool warp_busy = false;
+    bool warp_undo = false;
+    double warp_sens = 0.5;
 };
 
 // Issue #169: what the sound the controls edit is, for the layout: a
@@ -234,11 +253,17 @@ struct ShapeSoundView {
     engine::SliceMode slice_mode = engine::SliceMode::transients;
     // Issue #189: a sample in BARS (KEEP PITCH in TEMPO's place).
     bool bars = false;
+    // Issue #191: warp applies (a sample in BARS with KEEP PITCH), and the
+    // WARP view is on (its strip shown, covering the rest of its row).
+    bool warp = false;
+    bool warp_edit = false;
     friend bool operator==(const ShapeSoundView&, const ShapeSoundView&) = default;
 };
 // The view of `zone` with the controls on `target` (B only when it has one).
+// Issue #191: `warp_edit`, the WARP view wanted (on only where warp applies).
 [[nodiscard]] ShapeSoundView shape_sound_view(const engine::SamplerZone& zone, engine::SoundSlot target,
-                                              engine::SliceMode slice_mode = engine::SliceMode::transients) noexcept;
+                                              engine::SliceMode slice_mode = engine::SliceMode::transients,
+                                              bool warp_edit = false) noexcept;
 
 // Issue #152: whether a control belongs to the envelope view `env` (the
 // amp's A / D / S / R only in AMP; the filter's and VEL only in FILTER;
