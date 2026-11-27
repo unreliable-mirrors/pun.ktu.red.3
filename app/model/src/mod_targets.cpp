@@ -87,6 +87,7 @@ constexpr std::array<std::string_view, 7> arp_names{"MODE", "DIVISION", "FEEL", 
 constexpr std::array<std::string_view, 8> chord_names{"SHAPE",      "INVERSION", "VOICING",  "STRUM",
                                                       "STRUM SYNC", "STRUM DIR", "VEL TILT", "CUSTOM"};
 constexpr std::array<std::string_view, 2> offset_names{"OFFSET", "MODE"};
+constexpr std::array<std::string_view, 3> glide_names{"TIME", "SYNC", "HOLD"};
 constexpr std::array<std::string_view, 2> mfx_pass_names{"TRANSPOSE", "DELAY"};
 // The returns and the master.
 constexpr std::array<std::string_view, engine::delay_param_count> delay_names{
@@ -121,6 +122,7 @@ std::string midi_fx_param_name(engine::MidiFxType type, std::size_t param)
     case MidiFxType::arp: n = pick(arp_names, param); break;
     case MidiFxType::chord: n = pick(chord_names, param); break;
     case MidiFxType::offset: n = pick(offset_names, param); break;
+    case MidiFxType::glide: n = pick(glide_names, param); break;
     case MidiFxType::pass_through: n = pick(mfx_pass_names, param); break;
     case MidiFxType::none: break;
     }
@@ -209,6 +211,7 @@ Fmt fmt_of(const ModAddress& a, std::uint8_t kind) noexcept
         switch (static_cast<MidiFxType>(kind)) {
         case MidiFxType::arp: return Fmt::pct; // gate, swing
         case MidiFxType::chord: return a.param == engine::ChorderMidiEffect::strum ? Fmt::ms : Fmt::tilt;
+        case MidiFxType::glide: return Fmt::ms; // TIME
         case MidiFxType::offset:
         case MidiFxType::pass_through: return Fmt::st;
         default: return Fmt::plain;

@@ -3,7 +3,9 @@
 // is dragged and Latch tapped; the ON square turns it off; CHAIN BYPASS; a
 // right-click opens the edit strip: DUPLICATE, MOVE, REPLACE with OFFSET,
 // the two-step delete (the chain stays packed); MIDI learn picks a part and a
-// learned CC sets a knob; nothing takes the keyboard focus.
+// learned CC sets a knob; nothing takes the keyboard focus. GLIDE (issue
+// #180): added from the add strip, its Time dragged, Hold tapped, learned
+// actions, and the hint with an ARP after it.
 
 #include "MidiFxRow.h"
 
@@ -16,6 +18,8 @@
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+
+#include <cmath>
 
 using Catch::Approx;
 using pun::app::FxPart;
@@ -191,6 +195,112 @@ TEST_CASE("midi fx row ui: add, edit, the detail and learn drive the engine thro
     CHECK(engine.track_midi_fx(1).slots[0].type == MidiFxType::none);
     learn.stop();
     frame();
+
+    CHECK_FALSE(row.hasKeyboardFocus(true));
+    CHECK_FALSE(row.detail().hasKeyboardFocus(true));
+    window.removeFromDesktop();
+}
+
+TEST_CASE("midi fx row ui: GLIDE added, its Time dragged and Hold turned on through a real window",
+          "[ui][midi_fx][glide][desktop]")
+{
+    using pun::engine::GlideMidiEffect;
+    juce::ScopedJuceInitialiser_GUI juce_init;
+    pun::engine::Engine engine;
+    engine.prepare(48000.0, 512);
+    pun::ui::ViewModel model(engine, [&](const pun::engine::Command& c) { return engine.push_command(c); });
+
+    juce::Component window;
+    MidiFxRowComponent row(model);
+    window.setSize(960, 72 + 160);
+    row.setBounds(0, 0, 960, 72);
+    row.detail().setBounds(0, 72, 960, 160);
+    window.addAndMakeVisible(row);
+    window.addAndMakeVisible(row.detail());
+    pun::test::show_on_desktop(window);
+    auto* peer = window.getPeer();
+    REQUIRE(peer != nullptr);
+
+    double now = 0.0;
+    const auto frame = [&] {
+        now += 20.0;
+        row.tick(model.update(now), now);
+    };
+    frame();
+    juce::int64 time = juce::Time::currentTimeMillis();
+    const auto mouse = [&](juce::Point<int> at, juce::ModifierKeys mods) {
+        time += 20;
+        pun::test::send_mouse(*peer, juce::MouseInputSource::InputSourceType::mouse, at.toFloat(), mods,
+                              juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation, time);
+    };
+    const auto tap = [&](juce::Component& c) {
+        REQUIRE(c.isShowing());
+        CHECK_FALSE(c.getWantsKeyboardFocus());
+        const auto p = window.getLocalPoint(&c, c.getLocalBounds().getCentre());
+        mouse(p, juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier));
+        mouse(p, juce::ModifierKeys());
+        frame();
+    };
+    const auto chain = [&] { return engine.track_midi_fx(0); };
+
+    // + ADD, GLIDE (the add strip's fourth): at the end, on and open, at its defaults.
+    tap(row.part(FxPart::Kind::add));
+    REQUIRE(row.row_ui().mode() == pun::ui::MidiFxRowUi::Mode::add);
+    tap(row.part(FxPart::Kind::pick, 3));
+    REQUIRE(chain().slots[0].type == MidiFxType::glide);
+    CHECK(chain().slots[0].on);
+    REQUIRE(row.detail_open());
+    REQUIRE(row.detail().type() == MidiFxType::glide);
+    CHECK(chain().slots[0].params.values[GlideMidiEffect::time] == 80.0f);
+    CHECK(row.tile_look(0).settings == "80 MS");
+
+    // Time dragged up: the engine's TIME grows (whole ms, within 0-2000).
+    auto* knob = row.detail().control(*pun::ui::midi_fx_control_index(MidiFxType::glide, "glide_time"));
+    REQUIRE(knob != nullptr);
+    {
+        const auto from = window.getLocalPoint(knob, knob->getLocalBounds().getCentre());
+        mouse(from, juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier));
+        for (int k = 1; k <= 5; ++k) {
+            mouse(from - juce::Point<int>(0, 10 * k), juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier));
+            frame();
+        }
+        mouse(from - juce::Point<int>(0, 50), juce::ModifierKeys());
+        frame();
+    }
+    const float ms = chain().slots[0].params.values[GlideMidiEffect::time];
+    CHECK(ms > 80.0f);
+    CHECK(ms <= 2000.0f);
+    CHECK(ms == std::round(ms));
+    // The knob is the free knob's target, and a value action.
+    auto* value_knob = dynamic_cast<pun::app::ValueControl*>(knob);
+    REQUIRE(value_knob != nullptr);
+    CHECK(value_knob->knob_action() == "midifx_fx1_glide_time");
+
+    // Hold tapped: ON in the engine, the HOLD tag on the tile.
+    tap(*row.detail().control(*pun::ui::midi_fx_control_index(MidiFxType::glide, "glide_hold")));
+    CHECK(chain().slots[0].params.values[GlideMidiEffect::hold] == 1.0f);
+    CHECK(row.tile_look(0).latch);
+    CHECK(row.tile_look(0).tag == "HOLD");
+
+    // A learned CC sets Time (a value action); a press steps Sync.
+    pun::engine::AppAction cc;
+    cc.name = "midifx_fx1_glide_time";
+    cc.continuous = true;
+    cc.value = 0.25f;
+    row.perform(*pun::ui::parse_midi_fx_action(cc.name), cc);
+    CHECK(chain().slots[0].params.values[GlideMidiEffect::time] == 500.0f);
+    pun::engine::AppAction press;
+    press.name = "midifx_fx1_glide_sync";
+    press.pressed = true;
+    row.perform(*pun::ui::parse_midi_fx_action(press.name), press);
+    CHECK(chain().slots[0].params.values[GlideMidiEffect::sync] == 1.0f);
+    CHECK(row.tile_look(0).settings == "1/64 \xc2\xb7 HOLD");
+
+    // An ARP after it: the hint on GLIDE's tile.
+    tap(row.part(FxPart::Kind::add));
+    tap(row.part(FxPart::Kind::pick, 0));
+    REQUIRE(chain().slots[1].type == MidiFxType::arp);
+    CHECK(row.tile_look(0).now == "ARP AFTER: NO GLIDE");
 
     CHECK_FALSE(row.hasKeyboardFocus(true));
     CHECK_FALSE(row.detail().hasKeyboardFocus(true));

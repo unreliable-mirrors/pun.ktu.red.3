@@ -214,8 +214,9 @@ void MidiFxRowComponent::after_change()
     const auto& steps = t < ui::max_tracks ? model_.state().tracks[t].fx_steps : no_steps;
     flow_ = ui::midi_fx_flow(chain(), steps, keys_);
     for (std::size_t i = 0; i < ui::midi_fx_slots; ++i) {
+        hints_[i] = i < n ? ui::midi_fx_glide_hint(chain(), i) : std::string{};
         looks_[i] = i < n ? ui::midi_fx_tile_look(chain().slots[i], steps[i], flow_.in[i], flow_.out[i],
-                                                  ui_.open() && *ui_.open() == i, chain().bypass)
+                                                  ui_.open() && *ui_.open() == i, chain().bypass, hints_[i])
                           : ui::MidiFxTileLook{};
     }
     const bool open = detail_open();
@@ -225,7 +226,8 @@ void MidiFxRowComponent::after_change()
     refresh();
     if (open) {
         const auto slot = *ui_.open();
-        detail_.update(slot, chain().slots[slot], steps[slot], flow_.in[slot], flow_.out[slot], colour_);
+        detail_.update(slot, chain().slots[slot], steps[slot], flow_.in[slot], flow_.out[slot], colour_,
+                       hints_[slot]);
     }
     if (open != laid_open_) {
         laid_open_ = open;
@@ -301,7 +303,8 @@ juce::String MidiFxRowComponent::look_of(const FxPart& part) const
     case FxPart::Kind::tile: {
         const auto& l = looks_[static_cast<std::size_t>(part.index())];
         k << str(l.name) << "|" << str(l.settings) << "|" << str(l.now) << "|" << (l.on ? 1 : 0) << (l.open ? 1 : 0)
-          << (l.bypassed ? 1 : 0) << (l.latch ? 1 : 0) << (l.armed ? 1 : 0) << "|" << l.steps << "|" << l.step;
+          << (l.bypassed ? 1 : 0) << (l.latch ? 1 : 0) << (l.armed ? 1 : 0) << "|" << l.steps << "|" << l.step << "|"
+          << str(l.tag);
         break;
     }
     case FxPart::Kind::pick:
@@ -704,12 +707,12 @@ void MidiFxRowComponent::paint_part(juce::Graphics& g, const FxPart& part) const
         auto body = r.withTrimmedLeft(on_w).reduced(4, 4);
         auto line1 = body.removeFromTop(20);
         if (l.latch) {
-            // The inverted LATCH tag.
+            // The inverted LATCH (ARP) / HOLD (GLIDE) tag.
             const auto tag = line1.removeFromRight(56).reduced(0, 2);
             g.setColour(text);
             g.fillRect(tag);
             g.setFont(theme::font(11.0f));
-            text_cache::draw(g, "LATCH", tag, juce::Justification::centred, false,
+            text_cache::draw(g, str(l.tag), tag, juce::Justification::centred, false,
                              l.open ? colour_ : theme::background);
             line1.removeFromRight(4);
         }
@@ -821,7 +824,7 @@ void MidiFxDetailComponent::rebuild()
 
 void MidiFxDetailComponent::update(std::size_t slot, const engine::MidiFxSlotStatus& status,
                                    const ui::MidiFxStepView& steps, const std::vector<std::uint8_t>& in,
-                                   const std::vector<std::uint8_t>& out, juce::Colour colour)
+                                   const std::vector<std::uint8_t>& out, juce::Colour colour, const std::string& hint)
 {
     const bool rebuilt = status.type != type_;
     const bool moved = slot != slot_;
@@ -830,6 +833,7 @@ void MidiFxDetailComponent::update(std::size_t slot, const engine::MidiFxSlotSta
     steps_ = steps;
     in_ = in;
     out_ = out;
+    hint_ = hint;
     if (rebuilt) {
         type_ = status.type;
         rebuild();
@@ -874,7 +878,7 @@ void MidiFxDetailComponent::update(std::size_t slot, const engine::MidiFxSlotSta
 juce::String MidiFxDetailComponent::strip_look() const
 {
     juce::String k;
-    for (const auto& line : ui::midi_fx_strip_lines(status_, steps_, in_, out_)) {
+    for (const auto& line : ui::midi_fx_strip_lines(status_, steps_, in_, out_, hint_)) {
         k << str(line) << "|";
     }
     if (type_ == MidiFxType::arp) {
@@ -907,6 +911,14 @@ void MidiFxDetailComponent::apply(bool force)
             auto* knob = static_cast<ValueControl*>(c);
             if (!knob->dragging()) {
                 knob->set_value(s.value);
+            }
+            if (s.text != shown_[i].text || force) {
+                // GLIDE's Time while synced reads the note value.
+                if (s.text.empty()) {
+                    knob->set_format({});
+                } else {
+                    knob->set_format([t = str(s.text)](float) { return t; });
+                }
             }
             break;
         }
@@ -998,7 +1010,7 @@ void MidiFxDetailComponent::paint(juce::Graphics& g)
     }
     // The strip.
     const auto strip = to_juce(layout_.strip);
-    const auto lines = ui::midi_fx_strip_lines(status_, steps_, in_, out_);
+    const auto lines = ui::midi_fx_strip_lines(status_, steps_, in_, out_, hint_);
     const bool armed = type_ == MidiFxType::chord && ui::midi_fx_ctl_state(type_, 1, status_.params).active;
     if (armed) {
         g.setColour(theme::dim(colour_));

@@ -13,7 +13,7 @@
 //   controls in a row (choice tiles, tile knobs, tap buttons), and under
 //   them the ARP's step strip, the CHORD's chord or the OFFSET's IN -> OUT.
 // - Chain editing: + ADD turns the row into an add strip (ARP, CHORD,
-//   OFFSET; the new effect goes at the end, on and open); a long press or a
+//   OFFSET, GLIDE; the new effect goes at the end, on and open); a long press or a
 //   right-click on a tile turns it into the edit strip (MOVE, DUPLICATE,
 //   REPLACE, the two-step delete, DONE). MidiFxRowUi is that state.
 // - What goes through: midi_fx_flow() passes the notes held now (the KEYS,
@@ -45,10 +45,10 @@ namespace pun::ui {
 inline constexpr std::size_t midi_fx_slots = engine::midi_fx_slot_count; // 4 (0059)
 
 // The types + ADD offers, in order (the test effect is the utility window's).
-inline constexpr std::array<engine::MidiFxType, 3> midi_fx_addable{engine::MidiFxType::arp, engine::MidiFxType::chord,
-                                                                   engine::MidiFxType::offset};
+inline constexpr std::array<engine::MidiFxType, 4> midi_fx_addable{engine::MidiFxType::arp, engine::MidiFxType::chord,
+                                                                   engine::MidiFxType::offset, engine::MidiFxType::glide};
 
-// "ARP", "CHORD", "OFFSET", "TEST"; "" for none.
+// "ARP", "CHORD", "OFFSET", "GLIDE", "TEST"; "" for none.
 [[nodiscard]] std::string midi_fx_name(engine::MidiFxType type);
 // The effects in the chain (packed: the slots before the first empty one).
 [[nodiscard]] std::size_t midi_fx_count(const engine::MidiFxChainStatus& chain) noexcept;
@@ -76,18 +76,25 @@ struct MidiFxFlow {
 // The row
 
 // The key settings line: "UP-DN · 1/16 · 2 OCT", "MAJ · INV 1 · OPEN",
-// "+7 ST" / "+1 OCT".
+// "+7 ST" / "+1 OCT", "80 MS" / "1/16 · HOLD".
 [[nodiscard]] std::string midi_fx_settings(engine::MidiFxType type, const engine::MidiFxParams& params);
+
+// GLIDE's hint (ADR 0205): an ARP or CHORD after the GLIDE in `slot` makes
+// notes of its own, which don't glide: "ARP AFTER: NO GLIDE" (the first one
+// that is on; "" for none, or when `slot` holds no GLIDE).
+[[nodiscard]] std::string midi_fx_glide_hint(const engine::MidiFxChainStatus& chain, std::size_t slot);
 
 // One effect tile as drawn (compared to repaint only on a change).
 struct MidiFxTileLook {
     std::string name;      // "ARP"
     std::string settings;  // the key settings
-    std::string now;       // what goes through now: "STEP 3/8 E4", "C3 > C3 E3 G3", "PLAY A CHORD"
+    std::string now;       // what goes through now: "STEP 3/8 E4", "C3 > C3 E3 G3", "PLAY A CHORD";
+                           // GLIDE's hint when it has one ("ARP AFTER: NO GLIDE")
     bool on = true;        // off: 40% with a hollow square
     bool open = false;     // its detail is open: the only filled tile
     bool bypassed = false; // the chain is BYPASSed: the wire runs across it
-    bool latch = false;    // ARP LATCH on: the inverted LATCH tag
+    bool latch = false;    // ARP LATCH or GLIDE HOLD on: the inverted tag...
+    std::string tag;       // ... "LATCH" / "HOLD"
     bool armed = false;    // CHORD waits for a played chord (the armed look)
     int steps = 0;         // ARP playing: step segments (at most 16 drawn)...
     int step = -1;         // ... and the one lit (-1: none)
@@ -95,7 +102,8 @@ struct MidiFxTileLook {
 };
 [[nodiscard]] MidiFxTileLook midi_fx_tile_look(const engine::MidiFxSlotStatus& slot, const MidiFxStepView& steps,
                                                const std::vector<std::uint8_t>& in,
-                                               const std::vector<std::uint8_t>& out, bool open, bool bypass);
+                                               const std::vector<std::uint8_t>& out, bool open, bool bypass,
+                                               std::string_view hint = {});
 
 namespace midi_fx_row {
 inline constexpr int pad = 4;        // above and below the tiles
@@ -118,7 +126,7 @@ struct MidiFxRowLayout {
 // The add strip (+ ADD, or REPLACE: the row's place) and the edit strip.
 struct MidiFxAddLayout {
     Rect title;                                       // "ADD" / "REPLACE 02 ARP WITH"
-    std::array<Rect, midi_fx_addable.size()> types{}; // ARP, CHORD, OFFSET
+    std::array<Rect, midi_fx_addable.size()> types{}; // ARP, CHORD, OFFSET, GLIDE
     Rect cancel;
 };
 [[nodiscard]] MidiFxAddLayout layout_midi_fx_add(int width) noexcept;
@@ -195,7 +203,7 @@ struct MidiFxCtlState {
     float value = 0.0f;  // tiles, in the ValueSpec's units
     bool active = false; // a latched LATCH, an armed CAPTURE: inverted
     bool dim = false;    // 40%: not in use (Strum in ms while synced)
-    std::string text;    // a tap button's word
+    std::string text;    // a tap button's word; a tile's readout when set (GLIDE's Time synced: "1/16")
     friend bool operator==(const MidiFxCtlState&, const MidiFxCtlState&) = default;
 };
 [[nodiscard]] MidiFxCtlState midi_fx_ctl_state(engine::MidiFxType type, std::size_t ctl,
@@ -240,11 +248,14 @@ struct StepSegment {
 [[nodiscard]] std::vector<StepSegment> step_segments(const MidiFxStepView& steps, std::size_t max = 16);
 
 // The detail's strip lines for the CHORD and the OFFSET (and the ARP's
-// line over its segments): e.g. "IN C3  >  OUT C3 E3 G3", "CHORD 0 4 7".
+// line over its segments): e.g. "IN C3  >  OUT C3 E3 G3", "CHORD 0 4 7";
+// GLIDE's: "MONO · SLIDE 80 MS", then its hint (midi_fx_glide_hint) in
+// place of IN -> OUT when it has one.
 [[nodiscard]] std::vector<std::string> midi_fx_strip_lines(const engine::MidiFxSlotStatus& slot,
                                                            const MidiFxStepView& steps,
                                                            const std::vector<std::uint8_t>& in,
-                                                           const std::vector<std::uint8_t>& out);
+                                                           const std::vector<std::uint8_t>& out,
+                                                           std::string_view hint = {});
 
 // ---------------------------------------------------------------------------
 // MIDI learn (0059: SEL FX 1-4 and their controls follow the selected track
@@ -262,7 +273,7 @@ struct MidiFxAction {
 // "midifx_fx2_gate"; pinned: "midifx_t03_fx2_latch" (engine track 3, 1-based).
 [[nodiscard]] std::string midi_fx_action_name(const MidiFxAction& action);
 [[nodiscard]] std::optional<MidiFxAction> parse_midi_fx_action(std::string_view name);
-// A knob (Gate, Swing, Strum, Vel Tilt, Offset): learned as a value action.
+// A knob (Gate, Swing, Strum, Vel Tilt, Offset, Time): learned as a value action.
 [[nodiscard]] bool is_midi_fx_value_action(std::string_view name);
 
 // ---------------------------------------------------------------------------
@@ -281,7 +292,8 @@ struct MidiFxDemo {
     bool steps = false;                             // slot 0's arp stepping (the view state)
     std::vector<std::uint8_t> keys;                 // the KEYS held
 };
-// empty, n1, n2, n3, n4, arp, chord, armed, offset, off, bypass, latch, edit, add, replace.
+// empty, n1, n2, n3, n4, arp, chord, armed, offset, off, bypass, latch, edit, add, replace,
+// glide (GLIDE, then an ARP: the hint).
 [[nodiscard]] std::optional<MidiFxDemo> parse_midi_fx_demo(std::string_view name);
 // The arp's steps for the demo (an UP-DN C3 E3 G3 2 OCT, 1/16 at 120 BPM).
 void demo_midi_fx_steps(ViewState& state, std::size_t track, double now_ms);

@@ -153,7 +153,7 @@ std::vector<std::string> every_app_action()
             a.track = 4;
             add(u::midi_fx_action_name(a));
         }
-        for (int t = 0; t <= static_cast<int>(e::MidiFxType::offset); ++t) {
+        for (int t = 0; t <= static_cast<int>(e::MidiFxType::glide); ++t) {
             for (const auto& spec : u::midi_fx_controls(static_cast<e::MidiFxType>(t))) {
                 u::MidiFxAction a;
                 a.kind = K::control;

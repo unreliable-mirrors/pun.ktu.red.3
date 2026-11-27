@@ -9,7 +9,9 @@
 
 #include <pun/engine/engine.hpp>
 #include <pun/ui/frame_layout.hpp>
+#include <pun/ui/mapping_list.hpp>
 #include <pun/ui/midi_fx_row.hpp>
+#include <pun/ui/mod_targets.hpp>
 #include <pun/ui/view_model.hpp>
 #include <pun/ui/view_state.hpp>
 
@@ -343,6 +345,127 @@ TEST_CASE("midi fx row: MIDI learn names follow the selected track or pin one", 
     for (const auto* press : {"midifx_fx1_latch", "midifx_fx1_on", "midifx_bypass", "midifx_fx1_capture"}) {
         CHECK_FALSE(pun::ui::is_midi_fx_value_action(press));
     }
+}
+
+TEST_CASE("midi fx row: GLIDE's add strip entry, tiles, readouts, hint and learn names", "[ui][midi_fx][glide]")
+{
+    using pun::engine::GlideMidiEffect;
+    constexpr auto G = MidiFxType::glide;
+    // The add strip offers it, after OFFSET.
+    CHECK(pun::ui::midi_fx_addable.back() == G);
+    CHECK(pun::ui::midi_fx_name(G) == "GLIDE");
+    const auto add = pun::ui::layout_midi_fx_add(960);
+    CHECK(add.types.back().right() <= add.cancel.x);
+
+    // The tiles: Time (a knob), Sync (8 values), Hold.
+    const auto controls = pun::ui::midi_fx_controls(G);
+    REQUIRE(controls.size() == 3);
+    CHECK(controls[0].label == "Time");
+    CHECK(controls[0].kind == pun::ui::FxCtlKind::tile);
+    CHECK(controls[1].kind == pun::ui::FxCtlKind::choice);
+    CHECK(controls[2].kind == pun::ui::FxCtlKind::choice);
+    const auto time = ctl(G, "glide_time");
+    const auto sync = ctl(G, "glide_sync");
+    const auto hold = ctl(G, "glide_hold");
+    const auto choices = pun::ui::midi_fx_ctl_choices(G, sync);
+    REQUIRE(choices.size() == 8);
+    CHECK(choices.front() == "OFF");
+    CHECK(choices[3] == "1/16");
+    CHECK(choices.back() == "1 BAR");
+    CHECK(pun::ui::midi_fx_ctl_choices(G, hold) == std::vector<std::string>{"OFF", "ON"});
+    const auto spec = pun::ui::midi_fx_ctl_value_spec(G, time);
+    CHECK(spec.min == 0.0f);
+    CHECK(spec.max == 2000.0f);
+    CHECK(spec.def == 80.0f);
+    CHECK(spec.curve == pun::ui::Curve::linear); // as its modulation range (ADR 0210)
+
+    // The readouts: ms, or the note value while synced.
+    auto p = pun::engine::default_midi_fx_params(G);
+    auto s = pun::ui::midi_fx_ctl_state(G, time, p);
+    CHECK(s.value == Approx(80.0f));
+    CHECK(s.text.empty()); // the knob's own "80 MS"
+    CHECK(pun::ui::midi_fx_settings(G, p) == "80 MS");
+    p.values[GlideMidiEffect::sync] = 3.0f;
+    CHECK(pun::ui::midi_fx_ctl_state(G, time, p).text == "1/16");
+    CHECK(pun::ui::midi_fx_ctl_state(G, sync, p).index == 3);
+    CHECK(pun::ui::midi_fx_settings(G, p) == "1/16");
+    p.values[GlideMidiEffect::hold] = 1.0f;
+    CHECK(pun::ui::midi_fx_ctl_state(G, hold, p).active);
+    CHECK(pun::ui::midi_fx_settings(G, p) == "1/16 \xc2\xb7 HOLD");
+
+    // The writes.
+    CHECK(pun::ui::midi_fx_set_value(G, time, 250.4f) == pun::ui::MidiFxWrites{{GlideMidiEffect::time, 250.0f}});
+    CHECK(pun::ui::midi_fx_set_value(G, time, 5000.0f) == pun::ui::MidiFxWrites{{GlideMidiEffect::time, 2000.0f}});
+    CHECK(pun::ui::midi_fx_set_choice(G, sync, 7) == pun::ui::MidiFxWrites{{GlideMidiEffect::sync, 7.0f}});
+    CHECK(pun::ui::midi_fx_set_choice(G, hold, 1) == pun::ui::MidiFxWrites{{GlideMidiEffect::hold, 1.0f}});
+
+    // The tile: the HOLD tag; mono, so one note comes out.
+    MidiFxChainStatus c;
+    c.slots[0] = slot(G);
+    c.slots[0].params = p;
+    std::array<pun::ui::MidiFxStepView, 4> steps{};
+    auto f = pun::ui::midi_fx_flow(c, steps, {60, 64});
+    CHECK(f.out[0] == std::vector<std::uint8_t>{64});
+    auto look = pun::ui::midi_fx_tile_look(c.slots[0], steps[0], f.in[0], f.out[0], false, false,
+                                           pun::ui::midi_fx_glide_hint(c, 0));
+    CHECK(look.name == "GLIDE");
+    CHECK(look.latch);
+    CHECK(look.tag == "HOLD");
+    CHECK(look.now == "C3 E3 > E3");
+
+    // The hint: an ARP or CHORD after it (on) makes notes that don't glide.
+    CHECK(pun::ui::midi_fx_glide_hint(c, 0).empty());
+    c.slots[1] = slot(MidiFxType::offset); // OFFSET passes the glide on
+    CHECK(pun::ui::midi_fx_glide_hint(c, 0).empty());
+    c.slots[2] = slot(MidiFxType::chord, false); // off: no matter
+    CHECK(pun::ui::midi_fx_glide_hint(c, 0).empty());
+    c.slots[2].on = true;
+    CHECK(pun::ui::midi_fx_glide_hint(c, 0) == "CHORD AFTER: NO GLIDE");
+    c.slots[3] = slot(MidiFxType::arp);
+    CHECK(pun::ui::midi_fx_glide_hint(c, 0) == "CHORD AFTER: NO GLIDE"); // the first one
+    CHECK(pun::ui::midi_fx_glide_hint(c, 3).empty());                      // not a GLIDE
+    c.slots[2].on = false;
+    CHECK(pun::ui::midi_fx_glide_hint(c, 0) == "ARP AFTER: NO GLIDE");
+    // Before GLIDE: no hint.
+    MidiFxChainStatus before;
+    before.slots[0] = slot(MidiFxType::arp);
+    before.slots[1] = slot(G);
+    CHECK(pun::ui::midi_fx_glide_hint(before, 1).empty());
+    // On the tile's now line and in the detail's strip, in place of IN -> OUT.
+    const auto hint = pun::ui::midi_fx_glide_hint(c, 0);
+    look = pun::ui::midi_fx_tile_look(c.slots[0], steps[0], {60}, {60}, false, false, hint);
+    CHECK(look.now == "ARP AFTER: NO GLIDE");
+    auto lines = pun::ui::midi_fx_strip_lines(c.slots[0], steps[0], {60}, {60}, hint);
+    REQUIRE(lines.size() == 2);
+    CHECK(lines[0] == "MONO \xc2\xb7 SLIDE 1/16 \xc2\xb7 HOLD: A RELEASED NOTE SOUNDS ON");
+    CHECK(lines[1].starts_with("ARP AFTER: NO GLIDE"));
+    lines = pun::ui::midi_fx_strip_lines(slot(G), steps[0], {60}, {60});
+    CHECK(lines[0] == "MONO \xc2\xb7 SLIDE 80 MS");
+    CHECK(lines[1] == "IN C3  >  OUT C3");
+    // Off or under BYPASS the tile says so, not the hint.
+    c.slots[0].on = false;
+    CHECK(pun::ui::midi_fx_tile_look(c.slots[0], steps[0], {}, {}, false, false, hint).now == "OFF");
+
+    // Learn: names, Time a value action, and the words.
+    MidiFxAction a;
+    a.kind = MidiFxAction::Kind::control;
+    a.slot = 0;
+    a.key = "glide_time";
+    CHECK(pun::ui::midi_fx_action_name(a) == "midifx_fx1_glide_time");
+    CHECK(pun::ui::parse_midi_fx_action("midifx_fx1_glide_time") == a);
+    CHECK(pun::ui::parse_midi_fx_action("midifx_t02_fx3_glide_hold")->key == "glide_hold");
+    CHECK(pun::ui::is_midi_fx_value_action("midifx_fx1_glide_time"));
+    CHECK_FALSE(pun::ui::is_midi_fx_value_action("midifx_fx1_glide_sync"));
+    CHECK_FALSE(pun::ui::is_midi_fx_value_action("midifx_fx1_glide_hold"));
+    const auto words = pun::ui::app_action_words("midifx_fx1_glide_time");
+    CHECK(words.known);
+    CHECK(words.text == "MIDI FX SLOT 1 GLIDE TIME");
+    CHECK(pun::ui::app_action_words("midifx_t02_fx3_glide_hold").known);
+    CHECK(pun::ui::app_action_words("midifx_fx2_glide_sync").known);
+    // As a modulation target: "T01 MFX2 TIME", in ms.
+    const auto address = pun::engine::midi_fx_address(0, 1, GlideMidiEffect::time);
+    CHECK(pun::ui::mod_target_name(address, static_cast<std::uint8_t>(G)) == "T01 MFX2 TIME");
+    CHECK(pun::ui::mod_target_value_text(address, static_cast<std::uint8_t>(G), 0.125f) == "250 MS");
 }
 
 TEST_CASE("midi fx row: the arp's step events fold into the step strip", "[ui][midi_fx]")

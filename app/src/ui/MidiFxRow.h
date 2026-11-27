@@ -8,7 +8,7 @@
 //   the chain), up to 4 effect tiles (a 44 px ON square; the body's tap
 //   opens or closes the detail, a long press or right-click opens the edit
 //   strip), and a dashed + ADD after the last one.
-// - The add strip (the row turns into it): ARP, CHORD, OFFSET, CANCEL; the
+// - The add strip (the row turns into it): ARP, CHORD, OFFSET, GLIDE, CANCEL; the
 //   new effect goes at the end, on and open. REPLACE uses it for a slot.
 // - The edit strip (EditStrip, 0102): MOVE left / right, DUPLICATE,
 //   REPLACE, the two-step delete, DONE.
@@ -66,9 +66,10 @@ public:
     ~MidiFxDetailComponent() override;
 
     // Once per frame while open: the slot, what it shows and what goes
-    // through it.
+    // through it; GLIDE's hint (ui::midi_fx_glide_hint).
     void update(std::size_t slot, const engine::MidiFxSlotStatus& status, const ui::MidiFxStepView& steps,
-                const std::vector<std::uint8_t>& in, const std::vector<std::uint8_t>& out, juce::Colour colour);
+                const std::vector<std::uint8_t>& in, const std::vector<std::uint8_t>& out, juce::Colour colour,
+                const std::string& hint = {});
     [[nodiscard]] Control* control(std::size_t index) const noexcept;
     [[nodiscard]] engine::MidiFxType type() const noexcept { return type_; }
     void learn_changed();
@@ -90,6 +91,7 @@ private:
     ui::MidiFxStepView steps_;
     std::vector<std::uint8_t> in_;
     std::vector<std::uint8_t> out_;
+    std::string hint_;
     juce::Colour colour_;
     ui::MidiFxDetailLayout layout_;
     std::vector<std::unique_ptr<Control>> controls_;
@@ -175,6 +177,7 @@ private:
     std::vector<std::uint8_t> keys_;
     ui::MidiFxFlow flow_;
     std::array<ui::MidiFxTileLook, ui::midi_fx_slots> looks_{};
+    std::array<std::string, ui::midi_fx_slots> hints_{}; // GLIDE's, per slot
 
     std::unique_ptr<FxPart> chain_;
     std::array<std::unique_ptr<FxPart>, ui::midi_fx_slots> tiles_;

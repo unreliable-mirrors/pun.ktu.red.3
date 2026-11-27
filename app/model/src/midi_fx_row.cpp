@@ -12,6 +12,7 @@ namespace {
 
 using engine::ArpMidiEffect;
 using engine::ChorderMidiEffect;
+using engine::GlideMidiEffect;
 using engine::MidiFxParams;
 using engine::MidiFxType;
 using engine::OffsetMidiEffect;
@@ -101,7 +102,35 @@ constexpr std::array<MidiFxCtlSpec, 5> offset_controls{{
 }};
 enum OffsetCtl : std::size_t { o_offset, o_units, o_down, o_up, o_zero };
 
-constexpr std::array<std::string_view, 5> value_keys{"gate", "swing", "strum", "tilt", "offset"};
+// GLIDE (ADR 0205): the keys say GLIDE, as CHORD has a Sync of its own.
+constexpr std::array<MidiFxCtlSpec, 3> glide_controls{{
+    {"glide_time", "Time", FxCtlKind::tile, 88},
+    {"glide_sync", "Sync", FxCtlKind::choice, 88},
+    {"glide_hold", "Hold", FxCtlKind::choice, 72},
+}};
+enum GlideCtl : std::size_t { g_time, g_sync, g_hold };
+
+constexpr std::array<std::string_view, 6> value_keys{"gate", "swing", "strum", "tilt", "offset", "glide_time"};
+
+int glide_sync(const MidiFxParams& p) noexcept
+{
+    return iparam(p, GlideMidiEffect::sync, 0, GlideMidiEffect::sync_count - 1);
+}
+
+bool glide_hold(const MidiFxParams& p) noexcept
+{
+    return p.values[GlideMidiEffect::hold] >= 0.5f;
+}
+
+// "80 MS", or the note value while synced.
+std::string glide_time_text(const MidiFxParams& p)
+{
+    const int sync = glide_sync(p);
+    if (sync > 0) {
+        return GlideMidiEffect::sync_name(sync);
+    }
+    return std::to_string(iparam(p, GlideMidiEffect::time, 0, static_cast<int>(GlideMidiEffect::max_time_ms))) + " MS";
+}
 
 ValueSpec spec(float min, float max, float def, const char* unit, bool centred = false)
 {
@@ -192,6 +221,13 @@ MidiFxFlow midi_fx_flow(const engine::MidiFxChainStatus& chain, const std::array
                 }
                 break;
             }
+            case MidiFxType::glide:
+                // Mono: one note sounds. Keys held when the chain changes
+                // come out in pitch order (ADR 0210), so the highest.
+                if (!cur.empty()) {
+                    out.push_back(cur.back());
+                }
+                break;
             case MidiFxType::none: break;
             }
         }
@@ -265,6 +301,13 @@ std::string midi_fx_settings(MidiFxType type, const MidiFxParams& p)
         }
         break;
     }
+    case MidiFxType::glide:
+        s = glide_time_text(p);
+        if (glide_hold(p)) {
+            s += dot;
+            s += "HOLD";
+        }
+        break;
     case MidiFxType::pass_through:
         s = signed_int(static_cast<int>(std::lround(p.values[engine::PassThroughMidiEffect::transpose]))) + " ST";
         break;
@@ -273,9 +316,23 @@ std::string midi_fx_settings(MidiFxType type, const MidiFxParams& p)
     return s;
 }
 
+std::string midi_fx_glide_hint(const engine::MidiFxChainStatus& chain, std::size_t slot)
+{
+    if (slot >= midi_fx_slots || chain.slots[slot].type != MidiFxType::glide) {
+        return {};
+    }
+    for (std::size_t i = slot + 1; i < midi_fx_slots; ++i) {
+        const auto& s = chain.slots[i];
+        if (s.on && (s.type == MidiFxType::arp || s.type == MidiFxType::chord)) {
+            return midi_fx_name(s.type) + " AFTER: NO GLIDE";
+        }
+    }
+    return {};
+}
+
 MidiFxTileLook midi_fx_tile_look(const engine::MidiFxSlotStatus& slot, const MidiFxStepView& steps,
                                  const std::vector<std::uint8_t>& in, const std::vector<std::uint8_t>& out, bool open,
-                                 bool bypass)
+                                 bool bypass, std::string_view hint)
 {
     MidiFxTileLook t;
     t.name = midi_fx_name(slot.type);
@@ -285,6 +342,11 @@ MidiFxTileLook midi_fx_tile_look(const engine::MidiFxSlotStatus& slot, const Mid
     t.bypassed = bypass;
     if (slot.type == MidiFxType::arp) {
         t.latch = slot.params.values[ArpMidiEffect::latch] >= 0.5f;
+        t.tag = "LATCH";
+    }
+    if (slot.type == MidiFxType::glide) {
+        t.latch = glide_hold(slot.params);
+        t.tag = "HOLD";
     }
     if (slot.type == MidiFxType::chord) {
         t.armed = capture_armed(slot.params);
@@ -317,6 +379,9 @@ MidiFxTileLook midi_fx_tile_look(const engine::MidiFxSlotStatus& slot, const Mid
     default:
         t.now = in.empty() ? "NO NOTES" : notes_text(in, 2) + " > " + notes_text(out, 3);
         break;
+    }
+    if (!hint.empty()) {
+        t.now = std::string(hint); // GLIDE's: more use than what goes through
     }
     return t;
 }
@@ -479,6 +544,7 @@ std::span<const MidiFxCtlSpec> midi_fx_controls(MidiFxType type) noexcept
     case MidiFxType::arp: return arp_controls;
     case MidiFxType::chord: return chord_controls;
     case MidiFxType::offset: return offset_controls;
+    case MidiFxType::glide: return glide_controls;
     default: return {};
     }
 }
@@ -543,6 +609,15 @@ std::vector<std::string> midi_fx_ctl_choices(MidiFxType type, std::size_t ctl)
             out = {"SEMITONES", "OCTAVES"};
         }
         break;
+    case MidiFxType::glide:
+        if (ctl == g_sync) {
+            for (int i = 0; i < GlideMidiEffect::sync_count; ++i) {
+                out.emplace_back(GlideMidiEffect::sync_name(i));
+            }
+        } else if (ctl == g_hold) {
+            out = {"OFF", "ON"};
+        }
+        break;
     default: break;
     }
     return out;
@@ -570,6 +645,12 @@ ValueSpec midi_fx_ctl_value_spec(MidiFxType type, std::size_t ctl)
     case MidiFxType::offset:
         if (ctl == o_offset) {
             return spec(-24.0f, 24.0f, 0.0f, "ST", true);
+        }
+        break;
+    case MidiFxType::glide:
+        if (ctl == g_time) {
+            // Linear, as its modulation range (ADR 0210).
+            return spec(0.0f, GlideMidiEffect::max_time_ms, GlideMidiEffect::default_time_ms, "MS");
         }
         break;
     default: break;
@@ -634,6 +715,22 @@ MidiFxCtlState midi_fx_ctl_state(MidiFxType type, std::size_t ctl, const MidiFxP
         }
         break;
     }
+    case MidiFxType::glide:
+        switch (ctl) {
+        case g_time:
+            s.value = p.values[GlideMidiEffect::time];
+            if (glide_sync(p) > 0) {
+                s.text = GlideMidiEffect::sync_name(glide_sync(p)); // the note value plays, not the ms
+            }
+            break;
+        case g_sync: s.index = glide_sync(p); break;
+        case g_hold:
+            s.index = glide_hold(p) ? 1 : 0;
+            s.active = s.index == 1;
+            break;
+        default: break;
+        }
+        break;
     default: break;
     }
     return s;
@@ -668,6 +765,14 @@ MidiFxWrites midi_fx_set_choice(MidiFxType type, std::size_t ctl, int index)
             return {{OffsetMidiEffect::mode, f}};
         }
         break;
+    case MidiFxType::glide:
+        if (ctl == g_sync) {
+            return {{GlideMidiEffect::sync, std::min(f, static_cast<float>(GlideMidiEffect::sync_count - 1))}};
+        }
+        if (ctl == g_hold) {
+            return {{GlideMidiEffect::hold, std::min(f, 1.0f)}};
+        }
+        break;
     default: break;
     }
     return {};
@@ -697,6 +802,11 @@ MidiFxWrites midi_fx_set_value(MidiFxType type, std::size_t ctl, float value)
     case MidiFxType::offset:
         if (ctl == o_offset) {
             return {{OffsetMidiEffect::offset, std::round(v)}};
+        }
+        break;
+    case MidiFxType::glide:
+        if (ctl == g_time) {
+            return {{GlideMidiEffect::time, std::round(v)}};
         }
         break;
     default: break;
@@ -778,7 +888,8 @@ std::vector<StepSegment> step_segments(const MidiFxStepView& steps, std::size_t 
 }
 
 std::vector<std::string> midi_fx_strip_lines(const engine::MidiFxSlotStatus& slot, const MidiFxStepView& steps,
-                                             const std::vector<std::uint8_t>& in, const std::vector<std::uint8_t>& out)
+                                             const std::vector<std::uint8_t>& in, const std::vector<std::uint8_t>& out,
+                                             std::string_view hint)
 {
     std::vector<std::string> lines;
     const std::string io = "IN " + notes_text(in, 6) + "  >  OUT " + notes_text(out, 8);
@@ -809,6 +920,11 @@ std::vector<std::string> midi_fx_strip_lines(const engine::MidiFxSlotStatus& slo
     case MidiFxType::offset:
         lines.push_back("SHIFT " + midi_fx_settings(slot.type, slot.params));
         lines.push_back(io);
+        break;
+    case MidiFxType::glide:
+        lines.push_back("MONO \xc2\xb7 SLIDE " + glide_time_text(slot.params) +
+                        (glide_hold(slot.params) ? " \xc2\xb7 HOLD: A RELEASED NOTE SOUNDS ON" : ""));
+        lines.push_back(hint.empty() ? io : std::string(hint) + ": PUT GLIDE LAST TO SLIDE THEM");
         break;
     default: lines.push_back(io); break;
     }
@@ -995,6 +1111,11 @@ std::optional<MidiFxDemo> parse_midi_fx_demo(std::string_view name)
         d.chain = three;
         d.mode = Mode::replace;
         d.strip = 1;
+    } else if (name == "glide") {
+        d.chain = {T::glide, T::arp};
+        d.params = {{0, {GlideMidiEffect::time, 250.0f}}, {0, {GlideMidiEffect::hold, 1.0f}}};
+        d.open = 0;
+        d.keys = {60, 64};
     } else {
         return std::nullopt;
     }

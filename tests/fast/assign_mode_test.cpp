@@ -217,17 +217,22 @@ TEST_CASE("assign mode: MIDI FX knobs map to their parameter; choices and taps h
     REQUIRE(r.model->add_midi_fx(0, e::MidiFxType::arp));
     REQUIRE(r.model->add_midi_fx(0, e::MidiFxType::chord));
     REQUIRE(r.model->add_midi_fx(0, e::MidiFxType::offset));
+    REQUIRE(r.model->add_midi_fx(0, e::MidiFxType::glide));
     r.frame();
+    CHECK(r.target("midifx_fx4_glide_time") == e::midi_fx_address(0, 3, e::GlideMidiEffect::time));
+    CHECK_FALSE(r.target("midifx_fx4_glide_sync")); // a choice
+    CHECK_FALSE(r.target("midifx_fx4_glide_hold")); // a switch
     CHECK(r.target("midifx_fx1_gate") == e::midi_fx_address(0, 0, e::ArpMidiEffect::gate));
     CHECK(r.target("midifx_fx1_swing") == e::midi_fx_address(0, 0, e::ArpMidiEffect::swing));
     CHECK(r.target("midifx_fx2_strum") == e::midi_fx_address(0, 1, e::ChorderMidiEffect::strum));
     CHECK(r.target("midifx_fx3_offset") == e::midi_fx_address(0, 2, e::OffsetMidiEffect::offset));
     CHECK_FALSE(r.target("midifx_fx1_mode"));  // a choice
     CHECK_FALSE(r.target("midifx_fx1_latch")); // a switch
-    CHECK_FALSE(r.target("midifx_fx4_gate"));  // an empty slot
+    CHECK_FALSE(r.target("midifx_fx4_gate"));  // not that slot's effect's
     CHECK_FALSE(r.target("midifx_bypass"));
     // Each mapped one is a target the engine takes.
-    for (const auto* a : {"midifx_fx1_gate", "midifx_fx1_swing", "midifx_fx2_strum", "midifx_fx3_offset"}) {
+    for (const auto* a :
+         {"midifx_fx1_gate", "midifx_fx1_swing", "midifx_fx2_strum", "midifx_fx3_offset", "midifx_fx4_glide_time"}) {
         INFO(a);
         CHECK(r.engine.mod_target_spec(*r.target(a)) != nullptr);
     }

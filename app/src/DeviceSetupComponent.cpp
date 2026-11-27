@@ -300,6 +300,7 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
                 menu.addItem(static_cast<int>(engine::MidiFxType::arp), "ARP");
                 menu.addItem(static_cast<int>(engine::MidiFxType::chord), "CHORD");
                 menu.addItem(static_cast<int>(engine::MidiFxType::offset), "OFFSET");
+                menu.addItem(static_cast<int>(engine::MidiFxType::glide), "GLIDE");
                 menu.addItem(static_cast<int>(engine::MidiFxType::pass_through), "TEST");
                 menu.showMenuAsync(juce::PopupMenu::Options().withTargetComponent(&midi_fx_slots_[s]),
                                    [this, track, s](int chosen) {
