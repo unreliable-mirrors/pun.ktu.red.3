@@ -136,7 +136,9 @@ enum class ShapeCtl : std::uint8_t {
     // ignored, the loop off): the TIME readouts' place holds the slice count
     // and UNDO; ROOT's MODE, SENS / PARTS / GRID (by MODE) and SLICE; the
     // loop's CHOKE and ONE-SHOT.
-    slice_info,     // display: "8 SLICES", "C3 - G3" (SLICING...)
+    // Issue #186: SLICE TO CLIP (its label line "Slices" over "TO CLIP") in
+    // the count's place, 0217's display: the header has the count and keys.
+    slice_to_clip,  // tap TO CLIP: a new clip replaying the slices
     slice_undo,     // tap UNDO: the markers before the last edit
     slice_mode,     // choice TRANSIENTS / EQUAL / GRID (spans ROOT's - and +)
     slice_sens,     // tile SENS 0-100% (TRANSIENTS)

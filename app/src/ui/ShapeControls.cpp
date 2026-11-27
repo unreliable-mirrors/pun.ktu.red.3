@@ -399,6 +399,31 @@ void ShapeControls::undo_slices()
     apply(false);
 }
 
+engine::ClipId ShapeControls::slice_to_clip()
+{
+    // The sound shown, of the selected track (the CLIP BAR's), at the song's
+    // tempo; not while SLICE runs.
+    if (!has_zone_ || slice_detector_.busy() || track_ != model_.state().selected) {
+        return engine::no_clip;
+    }
+    auto contents = ui::slice_clip(zone_, sound_view_.target, model_.state().transport.tempo_bpm);
+    if (!contents) {
+        return engine::no_clip;
+    }
+    const auto text = ui::slice_to_clip_text(*contents);
+    const engine::ClipId id = model_.add_clip_as_edit(std::move(*contents));
+    if (post_message) {
+        if (id != engine::no_clip) {
+            post_message(juce::String::fromUTF8(text.c_str()), ui::MessageKind::info);
+        } else {
+            post_message("SLICE TO CLIP: NO CLIP MADE", ui::MessageKind::failure);
+        }
+    }
+    states_ = ui::shape_ctl_states(zone_, model_.shape().keys, context());
+    apply(false);
+    return id;
+}
+
 void ShapeControls::push_slice_undo(std::size_t track, engine::SoundSlot slot, std::span<const std::int64_t> before)
 {
     slice_history_.push(track, slot, before);
@@ -651,6 +676,7 @@ void ShapeControls::tapped(ShapeCtl ctl)
     // Issue #185: SLICE and UNDO.
     case ShapeCtl::slice_run: run_slice(); return;
     case ShapeCtl::slice_undo: undo_slices(); return;
+    case ShapeCtl::slice_to_clip: (void)slice_to_clip(); return; // issue #186
     // Issue #174: TEMPO opens the strip (open: closes it).
     case ShapeCtl::tempo:
         if (tempo_open()) {
@@ -834,21 +860,6 @@ void ShapeControls::paint(juce::Graphics& g)
             text_cache::draw(g, lines[k], r.withY(r.getY() + k * line_h).withHeight(line_h),
                              juce::Justification::centredLeft, true,
                              s.reason.empty() && k < 3 ? theme::lavender : theme::dim(theme::lavender));
-        }
-    }
-    // Issue #185: SLICES' count and keys in the readouts' place, under its
-    // label line ("Slices").
-    if (const auto i = idx(ShapeCtl::slice_info); layout_.shown[i] && !covered(i)) {
-        const auto r = to_juce(layout_.rects[i]);
-        g.setFont(theme::font(14.0f));
-        text_cache::draw(g, "Slices", r.withHeight(ui::shape_ctl::label_h), juce::Justification::centredLeft, true,
-                         theme::green);
-        const auto body = r.withTrimmedTop(ui::shape_ctl::label_h).reduced(2, 0);
-        const auto lines = juce::StringArray::fromLines(str(states_[i].text));
-        const int line_h = body.getHeight() / 2;
-        for (int k = 0; k < std::min(2, lines.size()); ++k) {
-            text_cache::draw_fitted(g, lines[k], body.withY(body.getY() + k * line_h).withHeight(line_h),
-                                    juce::Justification::centredLeft, 1, 0.7f, theme::lavender);
         }
     }
     // Tape left per sounding note (0025): a bar each.

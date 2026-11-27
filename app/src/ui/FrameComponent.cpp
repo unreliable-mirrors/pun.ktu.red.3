@@ -253,6 +253,8 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
     // block; a loaded sound names the track.
     sound_in_.on_sounds = [this] { open_sounds(); };
     sound_in_.shape().on_sounds = [this] { open_sounds(); };
+    // Issue #186: SLICE TO CLIP's message.
+    sound_in_.shape().post_message = [this](const juce::String& text, ui::MessageKind kind) { post_message(text, kind); };
     sound_picker_.set_library(&factory_sounds());
     sound_picker_.set_learn(&top_bar_.learn());
     sound_picker_.post_message = [this](const juce::String& text, ui::MessageKind kind) { post_message(text, kind); };

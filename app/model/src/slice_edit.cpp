@@ -332,6 +332,66 @@ bool SliceDetector::wait(std::chrono::milliseconds timeout) const
 }
 
 // ---------------------------------------------------------------------------
+// SLICE TO CLIP
+
+std::optional<engine::ClipContents> slice_clip(const engine::SamplerZone& zone, SoundSlot slot, double song_tempo_bpm)
+{
+    if (!sound_slicing(zone, slot)) {
+        return std::nullopt;
+    }
+    const ShapeSound s = shape_sound(zone, slot);
+    const double speed = s.shapeable && s.readout.speed > 0.0 ? s.readout.speed : 1.0;
+    if (!s.has_wave() || s.end <= s.start || s.markers.empty() || !(s.rate > 0.0) || !std::isfinite(speed) ||
+        !(song_tempo_bpm > 0.0) || !std::isfinite(song_tempo_bpm)) {
+        return std::nullopt;
+    }
+    // A source frame from S, heard: 1 / (rate x speed) s; at the song's
+    // tempo, tempo / 60 x 960 ticks a second.
+    const double ticks_per_frame =
+        song_tempo_bpm / 60.0 * static_cast<double>(engine::ticks_per_beat) / (s.rate * speed);
+    constexpr auto q = engine::ticks_per_step(engine::StepLength::sixteenth);
+    constexpr double max_ticks = static_cast<double>(engine::ClipContents::max_bars * engine::ticks_per_bar);
+    const auto at = [&](std::int64_t frame) -> engine::ClipTick {
+        const double t = static_cast<double>(std::clamp(frame, s.start, s.end) - s.start) * ticks_per_frame;
+        const double steps = std::round(std::clamp(t, 0.0, max_ticks) / static_cast<double>(q));
+        return static_cast<engine::ClipTick>(steps) * q;
+    };
+    const engine::ClipTick end = std::max(at(s.end), q);
+    engine::ClipContents c;
+    c.step = engine::StepLength::sixteenth;
+    c.bars = std::clamp<std::uint32_t>((end + engine::ticks_per_bar - 1) / engine::ticks_per_bar, 1,
+                                       engine::ClipContents::max_bars);
+    const std::size_t n = std::min(s.markers.size(), std::size_t{128} - engine::slice_base_key);
+    std::vector<engine::ClipTick> starts(n);
+    for (std::size_t k = 0; k < n; ++k) {
+        starts[k] = at(s.markers[k]);
+    }
+    for (std::size_t k = 0; k < n; ++k) {
+        engine::ClipTick next = end;
+        for (std::size_t j = k + 1; j < n; ++j) {
+            if (starts[j] > starts[k]) {
+                next = std::min(next, starts[j]);
+            }
+        }
+        engine::ClipNote note;
+        note.pitch = static_cast<std::uint8_t>(engine::slice_base_key + k);
+        note.start = starts[k];
+        note.length = next > starts[k] ? next - starts[k] : q;
+        note.velocity = 100;
+        c.notes.push_back(note);
+    }
+    return engine::normalize(std::move(c));
+}
+
+std::string slice_to_clip_text(const engine::ClipContents& contents)
+{
+    const std::size_t n = contents.notes.size();
+    const std::uint32_t b = contents.bars;
+    return "SLICE TO CLIP: " + std::to_string(n) + (n == 1 ? " NOTE" : " NOTES") + " \xc2\xb7 " + std::to_string(b) +
+           (b == 1 ? " BAR" : " BARS");
+}
+
+// ---------------------------------------------------------------------------
 // UNDO
 
 void SliceHistory::push(std::size_t track, SoundSlot slot, std::span<const std::int64_t> before)

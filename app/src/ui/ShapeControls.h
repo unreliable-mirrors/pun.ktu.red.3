@@ -45,6 +45,8 @@ public:
     std::function<void(engine::SoundSlot into)> on_load_into;
     // SOUNDS... (issue #182): the frame opens the factory sounds picker.
     std::function<void()> on_sounds;
+    // Issue #186: a message for the top bar (SLICE TO CLIP's).
+    std::function<void(const juce::String& text, ui::MessageKind kind)> post_message;
 
     void set_learn(ui::LearnSession* learn) noexcept { learn_ = learn; }
     void set_mapping(const engine::Mapping* mapping);
@@ -98,6 +100,11 @@ public:
     // sound's last edit (SLICE, a drag, an add, a delete).
     void run_slice();
     void undo_slices();
+    // Issue #186 (ADR 0209): SLICE TO CLIP (a tap or a learned press): a new
+    // clip on the selected track replaying the sound shown's slices
+    // (ui::slice_clip), the CLIP BAR's clip, with the clip's undo, and the
+    // message "SLICE TO CLIP: 8 NOTES · 2 BARS". The clip's id, or no_clip.
+    engine::ClipId slice_to_clip();
     // An edit by hand (the wave's drags): the markers before it, for UNDO.
     void push_slice_undo(std::size_t track, engine::SoundSlot slot, std::span<const std::int64_t> before);
     [[nodiscard]] const engine::SliceSettings& slice_settings() const noexcept { return slice_settings_; }

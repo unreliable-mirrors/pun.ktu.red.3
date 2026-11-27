@@ -104,7 +104,8 @@ constexpr std::array<ShapeCtlSpec, shape_ctl_count> specs{{
     // 64), ROOT's (MODE over - and +, SENS / PARTS / GRID in Fine's, SLICE
     // in SET ROOT's) and the loop's (CHOKE in its square's, ONE-SHOT in
     // X-Fade's).
-    {ShapeCtl::slice_info, CtlKind::display, CtlSection::time, 84, "Slices", "slice_info"},
+    // Issue #186: SLICE TO CLIP in the count's place (84).
+    {ShapeCtl::slice_to_clip, CtlKind::tap, CtlSection::time, 84, "Slices", "slice_to_clip"},
     {ShapeCtl::slice_undo, CtlKind::tap, CtlSection::time, 64, "", "slice_undo"},
     {ShapeCtl::slice_mode, CtlKind::choice, CtlSection::root, 94, "Slice Mode", "slice_mode"},
     {ShapeCtl::slice_sens, CtlKind::tile, CtlSection::root, 58, "Sens", "slice_sens"},
@@ -253,7 +254,7 @@ std::optional<ShapeCtl> shape_ctl_place_of(ShapeCtl ctl) noexcept
     case ShapeCtl::fm_vel: return ShapeCtl::filter_vel; // issue #171
     // Issue #185: SLICES' controls (the layout splits and joins the places
     // of the readouts and of ROOT's - and +).
-    case ShapeCtl::slice_info:
+    case ShapeCtl::slice_to_clip:
     case ShapeCtl::slice_undo: return ShapeCtl::time_readout;
     case ShapeCtl::slice_mode: return ShapeCtl::root_down;
     case ShapeCtl::slice_sens:
@@ -287,7 +288,7 @@ bool shape_ctl_in_view(ShapeCtl ctl, EnvView env, ShapeSoundView sound) noexcept
     case ShapeCtl::set_root:
     case ShapeCtl::loop_on:
     case ShapeCtl::crossfade: return !sound.osc && !slices;
-    case ShapeCtl::slice_info:
+    case ShapeCtl::slice_to_clip:
     case ShapeCtl::slice_undo:
     case ShapeCtl::slice_mode:
     case ShapeCtl::slice_run:
@@ -965,8 +966,14 @@ ShapeCtlStates shape_ctl_states(const engine::SamplerZone& zone, const ShapeKeys
             set(ShapeCtl::direction).struck = "FWD IN SLICES";
         }
         const std::size_t n = slicing ? sl.count : 0;
-        set(ShapeCtl::slice_info).text = (n == 0 ? std::string("NO SLICES") : std::to_string(n) + (n == 1 ? " SLICE" : " SLICES")) +
-                                         "\n" + (context.slice_busy ? std::string("SLICING...") : slice_range_text(n));
+        // Issue #186: SLICE TO CLIP, once there are slices (not while SLICE
+        // runs: the markers are about to change).
+        set(ShapeCtl::slice_to_clip).text = "TO CLIP";
+        if (n == 0 || !sound.has_wave() || sound.end <= sound.start) {
+            set(ShapeCtl::slice_to_clip).reason = "NO SLICES";
+        } else if (context.slice_busy) {
+            set(ShapeCtl::slice_to_clip).reason = "SLICING";
+        }
         set(ShapeCtl::slice_undo).text = "UNDO";
         if (!context.slice_undo) {
             set(ShapeCtl::slice_undo).reason = "NO EDIT";
@@ -1319,7 +1326,7 @@ ShapeControlsLayout layout_shape_controls(const Rect& area, int page, EnvView en
         const Rect r = l.rects[idx(ShapeCtl::time_readout)];
         if (!r.empty()) {
             const int undo_w = shape_ctl_spec(ShapeCtl::slice_undo).width;
-            l.rects[idx(ShapeCtl::slice_info)] = {r.x, r.y, std::max(0, r.w - undo_w - item_gap), r.h};
+            l.rects[idx(ShapeCtl::slice_to_clip)] = {r.x, r.y, std::max(0, r.w - undo_w - item_gap), r.h};
             l.rects[idx(ShapeCtl::slice_undo)] = {r.right() - undo_w, r.y, undo_w, r.h};
         }
     }

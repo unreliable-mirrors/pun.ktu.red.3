@@ -61,7 +61,7 @@ const pun::ui::ShapeCtlState& at(const pun::ui::ShapeCtlStates& s, ShapeCtl c)
     return s[i(c)];
 }
 
-constexpr std::array slice_ctls{ShapeCtl::slice_info,  ShapeCtl::slice_undo, ShapeCtl::slice_mode,
+constexpr std::array slice_ctls{ShapeCtl::slice_to_clip,  ShapeCtl::slice_undo, ShapeCtl::slice_mode,
                                 ShapeCtl::slice_sens,  ShapeCtl::slice_parts, ShapeCtl::slice_grid,
                                 ShapeCtl::slice_run,   ShapeCtl::slice_choke, ShapeCtl::slice_one_shot};
 constexpr std::array freed{ShapeCtl::time_readout, ShapeCtl::root_down, ShapeCtl::root_up, ShapeCtl::root_fine,
@@ -144,7 +144,7 @@ TEST_CASE("slices shape: PLAY after Sound, SLICES' controls in the places of the
         CHECK(r(sl, ShapeCtl::slice_choke) == r(keys, ShapeCtl::loop_on));
         CHECK(r(sl, ShapeCtl::slice_one_shot) == r(keys, ShapeCtl::crossfade));
         const auto readout = r(keys, ShapeCtl::time_readout);
-        const auto info = r(sl, ShapeCtl::slice_info);
+        const auto info = r(sl, ShapeCtl::slice_to_clip);
         const auto undo = r(sl, ShapeCtl::slice_undo);
         CHECK(info.x == readout.x);
         CHECK(undo.right() == readout.right());
@@ -189,7 +189,7 @@ TEST_CASE("slices shape: PLAY, CHOKE and ONE-SHOT edit the sound shown; the loop
     {
         const auto s = pun::ui::shape_ctl_states(z, {}, c);
         CHECK(at(s, ShapeCtl::play).index == 0);
-        CHECK(at(s, ShapeCtl::slice_info).text == "NO SLICES\n");
+        CHECK(at(s, ShapeCtl::slice_to_clip).reason == "NO SLICES");
         CHECK(at(s, ShapeCtl::slice_undo).reason == "NO EDIT");
         CHECK(at(s, ShapeCtl::slice_run).text == "SLICE");
     }
@@ -202,7 +202,8 @@ TEST_CASE("slices shape: PLAY, CHOKE and ONE-SHOT edit the sound shown; the loop
     {
         const auto s = pun::ui::shape_ctl_states(sl, {}, c);
         CHECK(at(s, ShapeCtl::play).index == 1);
-        CHECK(at(s, ShapeCtl::slice_info).text == "1 SLICE\nC3");
+        CHECK(at(s, ShapeCtl::slice_to_clip).text == "TO CLIP");
+        CHECK(at(s, ShapeCtl::slice_to_clip).reason.empty());
     }
     // The loop is off in SLICES (its points stay); the root is ignored.
     const auto shown = pun::ui::shape_sound(sl, SoundSlot::a);
@@ -268,7 +269,7 @@ TEST_CASE("slices shape: PLAY, CHOKE and ONE-SHOT edit the sound shown; the loop
     CHECK(at(s, ShapeCtl::slice_grid).index == 1);
     CHECK(at(s, ShapeCtl::slice_run).text == "SLICING");
     CHECK(at(s, ShapeCtl::slice_run).active);
-    CHECK(at(s, ShapeCtl::slice_info).text == "1 SLICE\nSLICING...");
+    CHECK(at(s, ShapeCtl::slice_to_clip).reason == "SLICING");
     CHECK(at(s, ShapeCtl::slice_undo).reason.empty());
     CHECK(pun::ui::shape_ctl_value_spec(ShapeCtl::slice_sens).max == 100.0f);
     CHECK(pun::ui::shape_ctl_value_spec(ShapeCtl::slice_sens).def == 50.0f);
@@ -520,7 +521,7 @@ TEST_CASE("slices shape: learn names, words, presses and SENS's value action (a 
         {ShapeCtl::slice_sens, "shape_slice_sens"}, {ShapeCtl::slice_parts, "shape_slice_parts"},
         {ShapeCtl::slice_grid, "shape_slice_grid"}, {ShapeCtl::slice_run, "shape_slice"},
         {ShapeCtl::slice_undo, "shape_slice_undo"}, {ShapeCtl::slice_choke, "shape_choke"},
-        {ShapeCtl::slice_one_shot, "shape_one_shot"}};
+        {ShapeCtl::slice_one_shot, "shape_one_shot"}, {ShapeCtl::slice_to_clip, "shape_slice_to_clip"}};
     for (const auto& [c, n] : names) {
         INFO(n);
         CHECK(pun::ui::shape_action_name(c) == n);
@@ -534,7 +535,7 @@ TEST_CASE("slices shape: learn names, words, presses and SENS's value action (a 
     CHECK(pun::ui::app_action_words("shape_slice_sens").text == "SHAPE SLICE SENSITIVITY");
     CHECK(pun::ui::app_action_words("shape_one_shot").text == "SHAPE ONE SHOT");
     CHECK(pun::ui::app_action_words("shape_choke").text == "SHAPE CHOKE");
-    // The count is a display: not learnable.
+    // The count is gone (issue #186: TO CLIP in its place): no action.
     CHECK_FALSE(pun::ui::parse_shape_action("shape_slice_info"));
 
     // The demo: A in SLICES, EQUAL 32, two slices playing (D3, A3).

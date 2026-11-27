@@ -434,6 +434,11 @@ public:
     // refused).
     engine::ClipId new_clip();
     engine::ClipId add_clip(engine::ClipContents contents);
+    // Issue #186 (SLICE TO CLIP): `contents` as a new clip launched on the
+    // selected track, the CLIP BAR's clip, written as one edit of an empty
+    // clip of its bars, STEP and quantize (launched as NEW's), so the clip's
+    // history has it: UNDO takes the notes back out, REDO puts them back.
+    engine::ClipId add_clip_as_edit(engine::ClipContents contents);
     bool set_clip_linked(bool linked);
     // A clip launched on any track at its quantize (a second use: the
     // CLIP BAR's demo; scenes later).

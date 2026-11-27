@@ -86,6 +86,8 @@ public:
     std::function<void(engine::SoundSlot into)> on_load_into;
     // SOUNDS... (issue #182): the frame opens the factory sounds picker.
     std::function<void()> on_sounds;
+    // Issue #186: a message for the top bar (SLICE TO CLIP's).
+    std::function<void(const juce::String& text, ui::MessageKind kind)> post_message;
     [[nodiscard]] ShapeControls& controls() noexcept { return *controls_; }
     // An edited zone: shown at once, published at the next tick.
     void edit_zone(const engine::SamplerZone& zone);

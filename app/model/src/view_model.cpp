@@ -1661,6 +1661,26 @@ engine::ClipId ViewModel::add_clip(engine::ClipContents contents)
     return id;
 }
 
+engine::ClipId ViewModel::add_clip_as_edit(engine::ClipContents contents)
+{
+    engine::ClipContents empty;
+    empty.name = contents.name;
+    empty.bars = contents.bars;
+    empty.step = contents.step;
+    empty.quantize = contents.quantize;
+    const engine::ClipId id = add_clip(std::move(empty));
+    if (id == engine::no_clip) {
+        return id;
+    }
+    // The name the store gave it (CLIP_012), unless `contents` has one.
+    if (const auto made = engine_.clip_store().get(id); made && contents.name.empty()) {
+        contents.name = made->name();
+    }
+    // A new clip, used only here: edited in place (no copy).
+    after_clip_edit(engine_.edit_clip_contents(id, std::move(contents)));
+    return id;
+}
+
 bool ViewModel::launch_clip_on(std::size_t track, engine::ClipId clip)
 {
     if (track >= engine_.track_count() || !engine_.clip_store().get(clip)) {
