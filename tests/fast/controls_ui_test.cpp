@@ -2,7 +2,8 @@
 // differently, and no control ever takes keyboard focus, so the instrument
 // keys keep playing whatever the mouse (or a finger) touched. The focus
 // test clicks, drags and touches every control of the gallery through a
-// real window's peer, then presses a key through the same peer and checks
+// window's peer (a headless one, issue #173: the focus is JUCE's, and the OS
+// can't withhold it), then presses a key through the same peer and checks
 // the keyboard source played it. Links JUCE (ui_controls, platform).
 
 #include "ControlGallery.h"
@@ -10,6 +11,7 @@
 #include "Theme.h"
 
 #include "support/desktop_window.hpp"
+#include "support/headless_window.hpp"
 #include "support/pump_messages.hpp"
 #include "support/ui_clock.hpp"
 
@@ -192,14 +194,17 @@ TEST_CASE("controls: no primitive wants keyboard focus or grabs it on a click", 
 }
 
 TEST_CASE("controls: clicking, dragging or touching a control leaves keyboard focus alone; the keys keep playing",
-          "[ui][controls][focus][desktop]")
+          "[ui][controls][focus]")
 {
     juce::ScopedJuceInitialiser_GUI juce_init;
 
-    // The gallery in a real window, holding keyboard focus like the frame.
+    // The gallery in a window, holding keyboard focus like the frame.
+    pun::test::HeadlessWindow window;
     ControlGallery gallery;
-    pun::test::show_on_desktop(gallery);
-    auto* peer = gallery.getPeer();
+    window.setSize(gallery.getWidth(), gallery.getHeight());
+    window.addAndMakeVisible(gallery);
+    window.show();
+    auto* peer = window.getPeer();
     REQUIRE(peer != nullptr);
 
     // The window's keyboard source, as in the app.
@@ -216,25 +221,24 @@ TEST_CASE("controls: clicking, dragging or touching a control leaves keyboard fo
                              [&gallery, hooks] { return std::make_unique<ComputerKeyboardSource>(&gallery, hooks); });
     REQUIRE(manager.add_source("keyboard") != nullptr);
 
-    const bool os_focus = pun::test::take_keyboard_focus(gallery); // until it settles (issue #166)
+    // The headless peer is the focused window: no OS focus to wait for.
+    gallery.grabKeyboardFocus();
+    REQUIRE(gallery.hasKeyboardFocus(false));
     juce::Component* const before = juce::Component::getCurrentlyFocusedComponent();
-    if (!os_focus) {
-        WARN("the OS did not give the test window focus; checking that the focus owner does not change");
-    }
 
     juce::int64 time = juce::Time::currentTimeMillis();
     const auto gesture = [&](juce::Component& c, juce::MouseInputSource::InputSourceType type, juce::Point<float> move) {
-        const auto at = gallery.getLocalPoint(&c, c.getLocalBounds().getCentre()).toFloat();
+        const auto at = window.getLocalPoint(&c, c.getLocalBounds().getCentre()).toFloat();
         const auto pressed = juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier);
         time += 1000; // far apart: no double-clicks
-        pun::test::send_mouse(*peer, type, at, pressed, juce::MouseInputSource::defaultPressure,
-                              juce::MouseInputSource::defaultOrientation, time);
-        pun::test::send_mouse(*peer, type, at + move * 0.5f, pressed, juce::MouseInputSource::defaultPressure,
-                              juce::MouseInputSource::defaultOrientation, time + 10);
-        pun::test::send_mouse(*peer, type, at + move, pressed, juce::MouseInputSource::defaultPressure,
-                              juce::MouseInputSource::defaultOrientation, time + 20);
-        pun::test::send_mouse(*peer, type, at + move, juce::ModifierKeys(), juce::MouseInputSource::defaultPressure,
-                              juce::MouseInputSource::defaultOrientation, time + 30);
+        peer->handleMouseEvent(type, at, pressed, juce::MouseInputSource::defaultPressure,
+                               juce::MouseInputSource::defaultOrientation, time);
+        peer->handleMouseEvent(type, at + move * 0.5f, pressed, juce::MouseInputSource::defaultPressure,
+                               juce::MouseInputSource::defaultOrientation, time + 10);
+        peer->handleMouseEvent(type, at + move, pressed, juce::MouseInputSource::defaultPressure,
+                               juce::MouseInputSource::defaultOrientation, time + 20);
+        peer->handleMouseEvent(type, at + move, juce::ModifierKeys(), juce::MouseInputSource::defaultPressure,
+                               juce::MouseInputSource::defaultOrientation, time + 30);
     };
 
     // A drag on the first tile knob reaches it (the events are real).
@@ -272,7 +276,7 @@ TEST_CASE("controls: clicking, dragging or touching a control leaves keyboard fo
     CHECK(notes == std::vector<int>{60});
 
     // The test can see a theft: a stock JUCE button does take focus on a click.
-    if (os_focus) {
+    {
         juce::TextButton thief("THIEF");
         gallery.addAndMakeVisible(thief);
         thief.setBounds(0, 0, 60, 30);
@@ -282,7 +286,7 @@ TEST_CASE("controls: clicking, dragging or touching a control leaves keyboard fo
     }
 
     down.clear();
-    gallery.removeFromDesktop();
+    window.removeFromDesktop();
 }
 
 TEST_CASE("theme: the UI type is the bundled OCR A, loaded from the exe's data (issue #91)", "[ui][theme]")

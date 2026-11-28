@@ -50,16 +50,7 @@ void send_mouse(juce::ComponentPeer& peer, juce::MouseInputSource::InputSourceTy
 void send_wheel(juce::ComponentPeer& peer, juce::MouseInputSource::InputSourceType type, juce::Point<float> at,
                 juce::int64 time, const juce::MouseWheelDetails& wheel);
 
-// Gives `c` the keyboard focus for a test that types (issue #166). `c`
-// grabs it (JUCE's SetFocus activates the window when Windows lets this
-// process have the foreground, as for one started from the foreground
-// console), and messages are pumped so that a pending activation or loss is
-// handled, until the window has the OS focus and `c` JUCE's for 50 ms in a
-// row; again if another window takes it meanwhile, up to 3 s. True if it
-// has. A fixed 100 ms pump read the focus while Windows was still handing
-// it over under load, and nothing took it back after another window (a shell
-// flyout) had it. A test calls it right before each part that needs the OS
-// focus; nothing beyond what the test asks for is taken.
-bool take_keyboard_focus(juce::Component& c);
+// Issue #173: the focus tests run in a HeadlessWindow (headless_window.hpp),
+// whose peer is always the focused one; no test waits for the OS focus.
 
 } // namespace pun::test

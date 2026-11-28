@@ -339,6 +339,7 @@ if(TARGET ui_model AND TARGET ui_controls)
         fast/window_placement_ui_test.cpp
         support/desktop_lock.cpp
         support/desktop_window.cpp
+        support/headless_window.cpp
         support/pump_messages.cpp
         support/ui_clock.cpp)
     target_link_libraries(tests_app_fast PRIVATE ui_model ui_controls platform engine_alloc_hook Catch2::Catch2WithMain)
@@ -358,6 +359,8 @@ if(TARGET ui_model AND TARGET ui_controls)
     # They share a lock, so they run one at a time; the rest stays parallel.
     # Issue #156: across ctest runs (two worktrees at once) a named lock in
     # the test executable does the same (support/desktop_lock.cpp).
+    # Issue #173: the focus cases run in a headless window (JUCE's focus,
+    # no OS window), so they are not [desktop] and run in parallel.
     catch_discover_tests(tests_app_fast
         TEST_SPEC "[desktop]~[slow]"
         TEST_PREFIX "fast."

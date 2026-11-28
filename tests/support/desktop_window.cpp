@@ -16,7 +16,6 @@
 
 #include <chrono>
 #include <cstdio>
-#include <optional>
 #include <vector>
 
 #pragma comment(lib, "dwmapi.lib")
@@ -250,32 +249,6 @@ void send_wheel(juce::ComponentPeer& peer, juce::MouseInputSource::InputSourceTy
 {
     wait_until_ours(peer, at);
     peer.handleMouseWheel(type, at, time, wheel);
-}
-
-bool take_keyboard_focus(juce::Component& c)
-{
-    auto* peer = c.getPeer();
-    if (peer == nullptr) {
-        return false;
-    }
-    using clock = std::chrono::steady_clock;
-    std::optional<clock::time_point> since;
-    return pump_messages_until(
-        [&] {
-            if (!juce::ComponentPeer::isValidPeer(peer)) {
-                return false;
-            }
-            if (peer->isFocused() && c.hasKeyboardFocus(false)) {
-                if (!since) {
-                    since = clock::now();
-                }
-                return clock::now() - *since >= std::chrono::milliseconds(50);
-            }
-            since.reset();
-            c.grabKeyboardFocus();
-            return false;
-        },
-        std::chrono::seconds(3));
 }
 
 } // namespace pun::test

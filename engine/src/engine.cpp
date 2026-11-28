@@ -170,7 +170,13 @@ Engine::Engine(const EngineConfig& config)
 
 Engine::~Engine()
 {
-    closing_.store(true); // no more roots applied from the analysers or housekeeping
+    {
+        // Under the lock (issue #173): a housekeeping tick that passed its check
+        // of closing_ before this either finished, or sees it once it has the
+        // lock, before the shapers, stretchers and analysers below are reset.
+        std::lock_guard lock(shape_mutex_);
+        closing_.store(true); // no more roots applied from the analysers or housekeeping
+    }
     for (const auto& in : instruments_) {
         in->caches[0]->stop(); // a render in progress ends within a chunk
         in->caches[1]->stop();
@@ -1284,6 +1290,9 @@ bool Engine::apply_pending_root()
     }
     const SoundSlot sound = pending_root_sound_.load(std::memory_order_relaxed) == 1 ? SoundSlot::b : SoundSlot::a;
     std::lock_guard lock(shape_mutex_);
+    if (closing_.load()) {
+        return false; // the engine closed meanwhile (see ~Engine)
+    }
     Instrument& in = instrument(pending_root_track_.load(std::memory_order_relaxed));
     const Root root = root_locked(in, sound);
     return set_root_locked(in, sound, static_cast<double>(note) + root.cents / 100.0);
@@ -1347,6 +1356,9 @@ bool Engine::follow_tempo()
     }
     bool any = false;
     std::lock_guard lock(shape_mutex_);
+    if (closing_.load()) {
+        return false; // the engine closed meanwhile (see ~Engine)
+    }
     followed_tempo_bpm_.store(set_tempo_bpm_.load(std::memory_order_relaxed), std::memory_order_relaxed);
     for (const auto& p : instruments_) {
         Instrument& in = *p;

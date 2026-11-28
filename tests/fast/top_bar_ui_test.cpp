@@ -2,12 +2,12 @@
 // focus; PLAY, TAP and CLICK reach the engine on the press; a typed tempo
 // takes the keys only while typing and hands them back, so the instrument
 // keys play right after; SPACE plays and stops; MIDI learn picks a part on
-// a tap. Driven through a real window's peer, like the controls' test.
+// a tap. Driven through a window's peer, like the controls' test: a headless
+// one (issue #173), so the focus is JUCE's and the OS can't withhold it.
 
 #include "TopBar.h"
 
-#include "support/desktop_window.hpp"
-#include "support/pump_messages.hpp"
+#include "support/headless_window.hpp"
 
 #include <pun/engine/engine.hpp>
 #include <pun/engine/input_mapping.hpp>
@@ -58,7 +58,7 @@ int count(const std::vector<Command>& commands, CommandType type)
 } // namespace
 
 TEST_CASE("top bar: parts act on the press, never take focus; a typed tempo hands the keys back",
-          "[ui][topbar][focus][desktop]")
+          "[ui][topbar][focus]")
 {
     juce::ScopedJuceInitialiser_GUI juce_init;
     pun::engine::Engine engine;
@@ -71,11 +71,11 @@ TEST_CASE("top bar: parts act on the press, never take focus; a typed tempo hand
 
     // As in the app: the keyboard source listens on the window, the host
     // (the frame) inside it holds the focus and sees keys first.
-    juce::Component window;
+    pun::test::HeadlessWindow window;
     Host host(model);
     window.setSize(host.getWidth(), host.getHeight());
     window.addAndMakeVisible(host);
-    pun::test::show_on_desktop(window);
+    window.show();
     auto* peer = window.getPeer();
     REQUIRE(peer != nullptr);
 
@@ -92,17 +92,13 @@ TEST_CASE("top bar: parts act on the press, never take focus; a typed tempo hand
         "keyboard", [&window, hooks] { return std::make_unique<ComputerKeyboardSource>(&window, hooks); });
     REQUIRE(manager.add_source("keyboard") != nullptr);
 
-    // Issue #166: until the focus has settled, not a fixed 100 ms.
-    const bool os_focus = pun::test::take_keyboard_focus(host);
+    // The host holds the focus, as the frame does (the headless peer is the
+    // focused window, so JUCE gives it at once: no OS focus to wait for).
+    host.grabKeyboardFocus();
+    REQUIRE(host.hasKeyboardFocus(false));
     juce::Component* const before = juce::Component::getCurrentlyFocusedComponent();
-    if (!os_focus) {
-        WARN("the OS did not give the test window focus; the typing part is skipped");
-    }
-    // A key as the frame gets it. Without the OS focus the peer would hand
-    // it to the window, not the host (JUCE targets the focused component),
-    // so it goes to the host directly: what is tested is the bar's
-    // handling, not the OS focus (that is the typing part, which needs it).
-    const auto key = [&](const juce::KeyPress& k) { return os_focus ? peer->handleKeyPress(k) : host.keyPressed(k); };
+    // A key as the frame gets it: through the peer, to the focused component.
+    const auto key = [&](const juce::KeyPress& k) { return peer->handleKeyPress(k); };
 
     juce::int64 time = juce::Time::currentTimeMillis();
     const auto click = [&](BarPart part) {
@@ -110,13 +106,13 @@ TEST_CASE("top bar: parts act on the press, never take focus; a typed tempo hand
         REQUIRE(t.isShowing());
         const auto at = window.getLocalPoint(&t, t.getLocalBounds().getCentre()).toFloat();
         time += 1000;
-        pun::test::send_mouse(*peer, juce::MouseInputSource::InputSourceType::mouse, at,
-                              juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier),
-                              juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation,
-                              time);
-        pun::test::send_mouse(*peer, juce::MouseInputSource::InputSourceType::mouse, at, juce::ModifierKeys(),
-                              juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation,
-                              time + 30);
+        peer->handleMouseEvent(juce::MouseInputSource::InputSourceType::mouse, at,
+                               juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier),
+                               juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation,
+                               time);
+        peer->handleMouseEvent(juce::MouseInputSource::InputSourceType::mouse, at, juce::ModifierKeys(),
+                               juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation,
+                               time + 30);
     };
 
     // No part wants the keys.
@@ -141,13 +137,7 @@ TEST_CASE("top bar: parts act on the press, never take focus; a typed tempo hand
     CHECK(key(juce::KeyPress(juce::KeyPress::spaceKey)));
     CHECK(count(sent, CommandType::transport) == 3);
 
-    // The typing part needs the OS focus now: another window (a shell
-    // flyout, another process) may have taken it since (issue #166).
-    const bool typing_focus = os_focus && pun::test::take_keyboard_focus(host);
-    if (os_focus && !typing_focus) {
-        WARN("another window took the OS focus and kept it; the typing part is skipped");
-    }
-    if (typing_focus) {
+    {
         // A tap on the tempo types: the capture holds the keys meanwhile, so
         // the instrument keys don't play; Enter sets it and hands them back.
         click(BarPart::tempo);

@@ -3,12 +3,14 @@
 // track listening on IN 1-2; MUTE MODE taps mute; the edit strip sets the
 // engine's monitor, MUTE and source, moves and deletes; the row's keys; a
 // typed name takes the keys only while typing and hands them back; MIDI
-// learn picks a cell. Driven through a real window's peer, like the top
-// bar's test.
+// learn picks a cell. Driven through a window's peer, like the top bar's
+// test: a headless one (issue #173), so the focus is JUCE's and the OS can't
+// withhold it; the SOLO case uses a real one.
 
 #include "TracksRow.h"
 
 #include "support/desktop_window.hpp"
+#include "support/headless_window.hpp"
 #include "support/pump_messages.hpp"
 #include "support/ui_clock.hpp"
 
@@ -53,7 +55,7 @@ struct Host final : juce::Component {
 } // namespace
 
 TEST_CASE("tracks row: taps select the engine's track, + ADD, MUTE MODE, the edit strip, keys and learn; no focus",
-          "[ui][tracks][focus][desktop]")
+          "[ui][tracks][focus]")
 {
     juce::ScopedJuceInitialiser_GUI juce_init;
     pun::engine::Engine engine;
@@ -64,11 +66,11 @@ TEST_CASE("tracks row: taps select the engine's track, + ADD, MUTE MODE, the edi
         return engine.push_command(c);
     });
 
-    juce::Component window;
+    pun::test::HeadlessWindow window;
     Host host(model);
     window.setSize(host.getWidth(), host.getHeight());
     window.addAndMakeVisible(host);
-    pun::test::show_on_desktop(window);
+    window.show();
     auto* peer = window.getPeer();
     REQUIRE(peer != nullptr);
     auto& row = host.row;
@@ -94,23 +96,23 @@ TEST_CASE("tracks row: taps select the engine's track, + ADD, MUTE MODE, the edi
         "keyboard", [&window, hooks] { return std::make_unique<ComputerKeyboardSource>(&window, hooks); });
     REQUIRE(manager.add_source("keyboard") != nullptr);
 
-    const bool os_focus = pun::test::take_keyboard_focus(host); // until it settles (issue #166)
+    // The host holds the focus, as the frame does (the headless peer is the
+    // focused window: no OS focus to wait for, issue #173).
+    host.grabKeyboardFocus();
+    REQUIRE(host.hasKeyboardFocus(false));
     juce::Component* const before = juce::Component::getCurrentlyFocusedComponent();
-    if (!os_focus) {
-        WARN("the OS did not give the test window focus; the focus checks are skipped");
-    }
 
     juce::int64 time = juce::Time::currentTimeMillis();
     const auto press = [&](juce::Component& c, juce::Point<int> local, juce::ModifierKeys button) {
         REQUIRE(c.isShowing());
         const auto at = window.getLocalPoint(&c, local).toFloat();
         time += 1000;
-        pun::test::send_mouse(*peer, juce::MouseInputSource::InputSourceType::mouse, at, button,
-                              juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation,
-                              time);
-        pun::test::send_mouse(*peer, juce::MouseInputSource::InputSourceType::mouse, at, juce::ModifierKeys(),
-                              juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation,
-                              time + 30);
+        peer->handleMouseEvent(juce::MouseInputSource::InputSourceType::mouse, at, button,
+                               juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation,
+                               time);
+        peer->handleMouseEvent(juce::MouseInputSource::InputSourceType::mouse, at, juce::ModifierKeys(),
+                               juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation,
+                               time + 30);
         frame();
     };
     const auto click = [&](juce::Component& c) {
@@ -119,10 +121,9 @@ TEST_CASE("tracks row: taps select the engine's track, + ADD, MUTE MODE, the edi
     const auto right_click = [&](juce::Component& c) {
         press(c, c.getLocalBounds().getCentre(), juce::ModifierKeys(juce::ModifierKeys::rightButtonModifier));
     };
-    const auto focus_kept = [&] { return !os_focus || juce::Component::getCurrentlyFocusedComponent() == before; };
-    // A key as the frame gets it (without the OS focus the peer would give it
-    // to the window, not the host; see the top bar's test).
-    const auto key = [&](const juce::KeyPress& k) { return os_focus ? peer->handleKeyPress(k) : host.keyPressed(k); };
+    const auto focus_kept = [&] { return juce::Component::getCurrentlyFocusedComponent() == before; };
+    // A key as the frame gets it: through the peer, to the focused component.
+    const auto key = [&](const juce::KeyPress& k) { return peer->handleKeyPress(k); };
     const juce::ModifierKeys ctrl(juce::ModifierKeys::ctrlModifier);
 
     // No part of the row wants the keys.
@@ -210,7 +211,7 @@ TEST_CASE("tracks row: taps select the engine's track, + ADD, MUTE MODE, the edi
     CHECK(row.track_list().position_of(9) == 3u);
     CHECK(row.selected_position() == 3u);
 
-    if (os_focus) {
+    {
         // Ctrl+R types a name: the capture holds the keys meanwhile, so the
         // instrument keys don't play; Enter keeps it and hands them back.
         CHECK(peer->handleKeyPress(juce::KeyPress('R', ctrl, 0)));

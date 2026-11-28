@@ -3,12 +3,12 @@
 // track, a KEEP tile STOP with its length (issue #98); the source cycles and MST turns monitoring off; LOAD asks for RECENT SOUNDS; a
 // tap on a row loads it at once, OPEN FILE... opens the chooser; the arrows
 // scroll; MIDI learn picks a part; once the track has a sound the block
-// shows SHAPE. Driven through a real window's peer, like the row's test.
+// shows SHAPE. Driven through a window's peer, like the row's test: a headless
+// one (issue #173), so the focus is JUCE's and the OS can't withhold it.
 
 #include "SoundIn.h"
 
-#include "support/desktop_window.hpp"
-#include "support/pump_messages.hpp"
+#include "support/headless_window.hpp"
 
 #include <pun/engine/engine.hpp>
 #include <pun/ui/view_model.hpp>
@@ -49,7 +49,7 @@ struct Host final : juce::Component {
 } // namespace
 
 TEST_CASE("sound in: REC, KEEP, source, monitor, LOAD, RECENT SOUNDS taps and learn; no focus",
-          "[ui][sound-in][focus][desktop]")
+          "[ui][sound-in][focus]")
 {
     juce::ScopedJuceInitialiser_GUI juce_init;
     pun::engine::Engine engine;
@@ -61,11 +61,11 @@ TEST_CASE("sound in: REC, KEEP, source, monitor, LOAD, RECENT SOUNDS taps and le
     });
     REQUIRE(model.set_track_source(0, TrackSource::stereo(0)));
 
-    juce::Component window;
+    pun::test::HeadlessWindow window;
     Host host(model);
     window.setSize(host.getWidth(), host.getHeight());
     window.addAndMakeVisible(host);
-    pun::test::show_on_desktop(window);
+    window.show();
     auto* peer = window.getPeer();
     REQUIRE(peer != nullptr);
     auto& block = host.block;
@@ -84,24 +84,25 @@ TEST_CASE("sound in: REC, KEEP, source, monitor, LOAD, RECENT SOUNDS taps and le
     frame();
     REQUIRE(block.showing_sound_in());
 
-    const bool os_focus = pun::test::take_keyboard_focus(host); // until it settles (issue #166)
+    // The host holds the focus, as the frame does (the headless peer is the
+    // focused window: no OS focus to wait for, issue #173).
+    host.grabKeyboardFocus();
+    REQUIRE(host.hasKeyboardFocus(false));
     juce::Component* const before = juce::Component::getCurrentlyFocusedComponent();
-    if (!os_focus) {
-        WARN("the OS did not give the test window focus; the focus checks are skipped");
-    }
-    const auto focus_kept = [&] { return !os_focus || juce::Component::getCurrentlyFocusedComponent() == before; };
+    const auto focus_kept = [&] { return juce::Component::getCurrentlyFocusedComponent() == before; };
 
     juce::int64 time = juce::Time::currentTimeMillis();
     const auto press_at = [&](juce::Component& c, juce::Point<int> local) {
         REQUIRE(c.isShowing());
         const auto at = window.getLocalPoint(&c, local).toFloat();
         time += 1000;
-        pun::test::send_mouse(*peer, juce::MouseInputSource::InputSourceType::mouse, at,
-                              juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier),
-                              juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation, time);
-        pun::test::send_mouse(*peer, juce::MouseInputSource::InputSourceType::mouse, at, juce::ModifierKeys(),
-                              juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation,
-                              time + 30);
+        peer->handleMouseEvent(juce::MouseInputSource::InputSourceType::mouse, at,
+                               juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier),
+                               juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation,
+                               time);
+        peer->handleMouseEvent(juce::MouseInputSource::InputSourceType::mouse, at, juce::ModifierKeys(),
+                               juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation,
+                               time + 30);
         frame();
     };
     const auto click = [&](juce::Component& c) { press_at(c, c.getLocalBounds().getCentre()); };
