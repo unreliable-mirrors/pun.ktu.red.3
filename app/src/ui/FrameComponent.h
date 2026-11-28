@@ -19,6 +19,7 @@
 #include "AssignMode.h"
 #include "Chain.h"
 #include "ExportPanel.h"
+#include "FrameCapture.h"
 #include "MappingsPanel.h"
 #include "ClipBar.h"
 #include "FreeKnob.h"
@@ -250,6 +251,12 @@ public:
     // the layers and with every part painted directly (<name>-direct.png); empty on failure,
     // else what was written and how the two differ.
     juce::String save_gl_snapshot(const juce::File& file);
+    // --capture-frames (issue #205): spec.count frames of the visuals alone (the GL picture read
+    // back, without the components over it; needs OpenGL) into spec.folder. The
+    // UI clock steps 1 / spec.fps per frame (the visuals, the demo's music and every animation
+    // read it), so the frames follow the rate exactly however long each takes to write.
+    // done(summary or error, ok) once at the end; the clock is real again by then.
+    void capture_frames(CaptureSpec spec, std::function<void(const juce::String&, bool)> done);
 
     [[nodiscard]] const ui::FrameLayout& frame_layout() const noexcept { return layout_; }
 
@@ -432,6 +439,10 @@ private:
     std::atomic<int> gl_height_{0};
     bool gl_visuals_ = false; // the GL renderer draws the visuals (the areas are transparent)
     juce::File pending_gl_snapshot_;
+    // --capture-frames (issue #205): the capture and the UI clock's time while it runs.
+    std::unique_ptr<FrameCapture> capture_;
+    double capture_clock_ms_ = 0.0;
+    std::optional<juce::Image> capture_take();
 };
 
 } // namespace pun::app

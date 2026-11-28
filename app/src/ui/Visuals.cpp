@@ -332,6 +332,13 @@ void VisualsRenderer::set_scene(Scene scene)
 {
     const std::lock_guard lock(mutex_);
     scene_ = std::move(scene);
+    ++scene_serial_;
+}
+
+std::uint64_t VisualsRenderer::scene_serial()
+{
+    const std::lock_guard lock(mutex_);
+    return scene_serial_;
 }
 
 juce::String VisualsRenderer::info() const
@@ -443,8 +450,9 @@ void VisualsRenderer::upload_some()
     }
 }
 
-void VisualsRenderer::request_capture()
+void VisualsRenderer::request_capture(std::uint64_t min_serial)
 {
+    capture_min_serial_ = min_serial;
     capture_wanted_ = true;
 }
 
@@ -522,9 +530,11 @@ void VisualsRenderer::render(juce::OpenGLContext&, int frame_width, int frame_he
 {
     using namespace juce::gl;
     Scene scene;
+    std::uint64_t serial = 0;
     {
         const std::lock_guard lock(mutex_);
         scene = scene_;
+        serial = scene_serial_;
     }
     GLint vp[4] = {0, 0, 0, 0};
     glGetIntegerv(GL_VIEWPORT, vp);
@@ -632,7 +642,8 @@ void VisualsRenderer::render(juce::OpenGLContext&, int frame_width, int frame_he
         query_next_ = (query_next_ + 1) % queries_.size();
     }
 
-    if (capture_wanted_.exchange(false) && vp[2] > 0 && vp[3] > 0) {
+    // Issue #205: a capture waits for a render of the scene it asked for.
+    if (serial >= capture_min_serial_.load() && capture_wanted_.exchange(false) && vp[2] > 0 && vp[3] > 0) {
         std::vector<std::uint8_t> buf(static_cast<std::size_t>(vp[2]) * static_cast<std::size_t>(vp[3]) * 4);
         glPixelStorei(GL_PACK_ALIGNMENT, 1);
         glReadPixels(0, 0, vp[2], vp[3], GL_RGBA, GL_UNSIGNED_BYTE, buf.data());

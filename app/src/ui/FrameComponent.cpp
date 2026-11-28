@@ -929,6 +929,10 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
 
 FrameComponent::~FrameComponent()
 {
+    if (capture_ != nullptr) {
+        capture_.reset();
+        ui_clock::set({}); // the real clock again (issue #205)
+    }
     sets_.reset();
     stopTimer();
     vblank_.reset();
@@ -1736,6 +1740,61 @@ juce::String FrameComponent::save_gl_snapshot(const juce::File& file)
         s << ", by at most " << worst << " levels, within " << where.toString();
     }
     return s;
+}
+
+void FrameComponent::capture_frames(CaptureSpec spec, std::function<void(const juce::String&, bool)> done)
+{
+    if (capture_ != nullptr || !options_.opengl) {
+        if (done) {
+            done(capture_ != nullptr ? "capture: one is already running"
+                                     : "capture: needs OpenGL (the visuals' GL picture is read back), not --no-opengl",
+                 false);
+        }
+        return;
+    }
+    // Issue #205: from now on the UI clock is the capture's, from the real
+    // time now in steps of 1 / fps; the demo's start times (taken from the
+    // real clock) stay before it.
+    const double t0 = ui_clock::now_ms();
+    capture_clock_ms_ = t0;
+    ui_clock::set([this] { return capture_clock_ms_; });
+    FrameCapture::Hooks hooks;
+    hooks.show = [this](double ms) {
+        capture_clock_ms_ = ms;
+        tick(); // the model, the demo and the visuals' scene at this time
+        (void)visuals_->renderer().take_capture(); // none left from an earlier ask
+        visuals_->renderer().request_capture(visuals_->renderer().scene_serial());
+        gl_.triggerRepaint();
+    };
+    hooks.take = [this] { return capture_take(); };
+    capture_ = std::make_unique<FrameCapture>(
+        std::move(spec), t0, std::move(hooks),
+        [this, done = std::move(done)](const juce::String& text, bool ok) {
+            ui_clock::set({});
+            // Not destroyed in its own timer callback: after it returns.
+            juce::MessageManager::callAsync([safe = juce::Component::SafePointer<FrameComponent>(this)] {
+                if (safe != nullptr) {
+                    safe->capture_.reset();
+                }
+            });
+            if (done) {
+                done(text, ok);
+            }
+        });
+    capture_->start();
+}
+
+std::optional<juce::Image> FrameComponent::capture_take()
+{
+    auto image = visuals_->renderer().take_capture();
+    if (!image) {
+        return std::nullopt;
+    }
+    // The read-back is in physical pixels: the frame's size in logical ones.
+    if (image->getWidth() != getWidth() || image->getHeight() != getHeight()) {
+        return image->rescaled(getWidth(), getHeight(), juce::Graphics::highResamplingQuality);
+    }
+    return image;
 }
 
 void FrameComponent::update_blocks(std::uint32_t dirty, double now)

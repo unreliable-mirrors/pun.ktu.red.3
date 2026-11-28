@@ -86,6 +86,14 @@
 //                        into a PNG, read back (not the GL visuals under them), with the parts drawn from
 //                        their layers, and <file>-direct.png with every part painted directly; logs how
 //                        many pixels differ (issue #204)
+//   --capture-frames=<dir> --capture-count=<n> [--capture-fps=<f>]
+//                        1.5 s after start, write n frames of the visuals (the GL picture read back, as
+//                        --snapshot's <file>-gl.png: the visuals alone, no strip or words over them) to
+//                        <dir>/frame-00001.png ... at f frames per second (default 30), then quit (issue #205,
+//                        the website's video). The UI clock steps exactly 1/f per frame (the visuals, the
+//                        demo's music), so n frames are n/f s of animation however long each takes to write.
+//                        Removes the frame-*.png already in <dir>; a test run (no window state, no autosave).
+//                        E.g. --size=1920x1080 --fullscreen-visuals --demo-visuals=crt --driver=none
 //   --measure-frames=<s> 2 s after start, time the frame loop for s seconds repainting what
 //                        changed, then s seconds repainting everything; logged
 //   --measure-components[=<d>] with --measure-frames, also each component's paint time down to depth d
@@ -578,8 +586,17 @@ public:
             height = std::max(240, size[1].getIntValue());
             placement.exact = true;
         }
+        // --capture-frames (issue #205): its flags, checked now (an error is logged and nothing is captured).
+        const auto capture = parse_capture(args.getValueForOption("--capture-frames"),
+                                           args.getValueForOption("--capture-count"),
+                                           args.getValueForOption("--capture-fps"),
+                                           juce::File::getCurrentWorkingDirectory());
+        if (capture.error.isNotEmpty()) {
+            log(capture.error);
+        }
         placement.exact = placement.exact || args.getValueForOption("--snapshot").isNotEmpty()
-                          || args.getValueForOption("--measure-frames").getDoubleValue() > 0.0;
+                          || args.getValueForOption("--measure-frames").getDoubleValue() > 0.0
+                          || capture.spec.has_value();
         placement.fullscreen = args.containsOption("--fullscreen");
         // A test run (exact, --fullscreen) neither restores nor saves the window.
         window_state_file_ = settings_->file().getSiblingFile("window.xml");
@@ -701,7 +718,7 @@ public:
         // none: it neither offers a recovery file it didn't make, nor writes
         // or deletes one.
         SetSession::Recovery recovery;
-        const bool test_run = args.getValueForOption("--quit-after").getDoubleValue() > 0.0;
+        const bool test_run = args.getValueForOption("--quit-after").getDoubleValue() > 0.0 || capture.spec.has_value();
         if (!test_run) {
             recovery.folder = platform::RecoveryFiles::folder(
                 std::filesystem::path(settings_->file().getParentDirectory().getFullPathName().toWideCharPointer()));
@@ -769,6 +786,20 @@ public:
                     log(written.isNotEmpty() ? "GL snapshot written to " + written
                                              : "could not write the GL snapshot to " + file.getFullPathName());
                 }
+            });
+        }
+        if (capture.spec) { // issue #205: then quit
+            juce::Timer::callAfterDelay(1500, [this, spec = *capture.spec] {
+                if (main_window_ == nullptr) {
+                    return;
+                }
+                log("capturing " + juce::String(spec.count) + " frames at " + juce::String(spec.fps, 3) + " fps to "
+                    + spec.folder.getFullPathName());
+                main_window_->content().capture_frames(spec, [this](const juce::String& text, bool) {
+                    log(text);
+                    log_summary();
+                    quit(); // a test run: no unsaved box
+                });
             });
         }
         if (const auto scroll = args.getValueForOption("--tracks-scroll"); scroll.isNotEmpty()) {

@@ -258,6 +258,7 @@ if(TARGET ui_model AND TARGET ui_controls)
         fast/factory_sounds_render_test.cpp
         fast/fm_shape_test.cpp
         fast/fm_shape_ui_test.cpp
+        fast/frame_capture_test.cpp
         fast/frame_layout_test.cpp
         fast/free_knob_test.cpp
         fast/free_knob_ui_test.cpp

@@ -122,9 +122,14 @@ public:
     // The frames of the GIF drawn now (uploads done).
     [[nodiscard]] std::size_t uploaded_frames() const noexcept { return uploaded_.load(); }
     // A read-back of the next render (the visuals alone, before the
-    // components): --snapshot writes it next to the snapshot.
-    void request_capture();
+    // components): --snapshot writes it next to the snapshot. With
+    // min_serial, the next render of that scene or a later one
+    // (--capture-frames, issue #205: not one that started before the scene
+    // was set).
+    void request_capture(std::uint64_t min_serial = 0);
     [[nodiscard]] std::optional<juce::Image> take_capture();
+    // Counts the scenes set (issue #205).
+    [[nodiscard]] std::uint64_t scene_serial();
 
 private:
     void upload_some();
@@ -132,12 +137,14 @@ private:
 
     std::mutex mutex_;
     Scene scene_;
+    std::uint64_t scene_serial_ = 0; // under mutex_
     std::atomic<bool> ready_{false};
     std::atomic<bool> failed_{false};
     std::atomic<double> gpu_ms_{-1.0};
     std::atomic<std::uint64_t> gpu_samples_{0};
     std::atomic<std::size_t> uploaded_{0};
     std::atomic<bool> capture_wanted_{false};
+    std::atomic<std::uint64_t> capture_min_serial_{0};
     std::optional<juce::Image> capture_;
     juce::String info_;
 

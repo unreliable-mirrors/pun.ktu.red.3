@@ -51,6 +51,8 @@ add_library(ui_controls STATIC
     src/ui/ExportPanel.h
     src/ui/FactorySounds.cpp
     src/ui/FactorySounds.h
+    src/ui/FrameCapture.cpp
+    src/ui/FrameCapture.h
     src/ui/FreeKnob.cpp
     src/ui/FreeKnob.h
     src/ui/KeymapEditor.cpp
