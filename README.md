@@ -37,4 +37,4 @@ ASIO needs the Steinberg ASIO SDK, which is **not** in this repo (it is dual-lic
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md); contributions need the [CLA](CLA.md). Setting up CLA Assistant (the owner's step, once): sign in at <https://cla-assistant.io> with GitHub, install its GitHub app for this repo, and link the repo to `CLA.md` (as a gist with its text, which CLA Assistant needs); it then asks each first-time contributor to sign on their pull request. Fill in the governing law in `CLA.md` section 6.1 first.
+See [CONTRIBUTING.md](CONTRIBUTING.md); contributions need the [CLA](CLA.md). Setting up CLA Assistant (the owner's step, once): sign in at <https://cla-assistant.io> with GitHub, install its GitHub app for this repo, and link the repo to `CLA.md` (as a gist with its text, which CLA Assistant needs); it then asks each first-time contributor to sign on their pull request.

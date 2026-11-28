@@ -4,10 +4,6 @@
 Harmony Individual Contributor License Agreement (HA-CLA-I), version 1.0,
 with outbound option Five ("any licence"); see the note at the end.*
 
-> **Governing law:** section 6.1 still names `[JURISDICTION]`. It is a choice
-> for the owner, unreliable-mirrors, and must be filled in before the first
-> contributor signs.
-
 Thank you for your interest in contributing to pun.ktu.red/3, a project of
 unreliable-mirrors and its successors and assigns ("We" or "Us").
 
@@ -148,7 +144,7 @@ OR OTHERWISE) UPON WHICH THE CLAIM IS BASED.
 ## 6. Miscellaneous
 
 6.1 This Agreement will be governed by and construed in accordance with the
-laws of **[JURISDICTION: to be chosen by unreliable-mirrors]** excluding its
+laws of **Sweden** excluding its
 conflicts of law provisions. Under certain circumstances, the governing law in
 this section might be superseded by the United Nations Convention on Contracts
 for the International Sale of Goods ("UN Convention") and the parties intend
@@ -206,8 +202,8 @@ Agreement (HA-CLA-I), version 1.0, by Harmony Agreements
 Attribution 3.0 Unported License
 (<https://creativecommons.org/licenses/by/3.0/>). Changes from the template:
 the fields in brackets were filled in (project, recipient, submission and
-non-owner instructions), except the governing law; of the outbound options in
+non-owner instructions, and the governing law: Sweden); of the outbound options in
 section 2.3, only Option Five is kept; the optional list of additional
 licences for Media and the Entity-only "[or Your Affiliates]" wording are left
-out; notes on the governing law and on signing through CLA Assistant were
+out; a note on signing through CLA Assistant was
 added; and the text was formatted as Markdown. This adaptation is also licensed under CC BY 3.0.
