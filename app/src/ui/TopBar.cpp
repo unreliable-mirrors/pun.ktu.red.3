@@ -959,6 +959,7 @@ void TopBarComponent::show_set_menu()
     menu.addItem(2, "MIDI LEARN   CTRL+L", true, learn_.on());
     menu.addItem(4, "MAPPINGS...", static_cast<bool>(on_open_mappings)); // ADR 0206
     menu.addItem(3, "UTILITY WINDOW");
+    menu.addItem(5, "LICENCE...", static_cast<bool>(on_open_licence)); // issue #210: AGPLv3, notices
     menu.showMenuAsync(juce::PopupMenu::Options()
                            .withTargetComponent(&tile(BarPart::logo))
                            .withMinimumWidth(420)
@@ -1003,6 +1004,9 @@ void TopBarComponent::show_set_menu()
                                safe->on_open_utility();
                            } else if (result == 4 && safe->on_open_mappings) {
                                safe->on_open_mappings(); // the panel takes the keys
+                               return;
+                           } else if (result == 5 && safe->on_open_licence) {
+                               safe->on_open_licence(); // issue #210: the panel takes the keys
                                return;
                            }
                            if (result != 1 && result != 3 && safe->return_focus) {

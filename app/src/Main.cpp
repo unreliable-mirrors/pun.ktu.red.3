@@ -30,6 +30,7 @@
 //   --fullscreen-visuals start in full-screen visuals (the top bar's strip; F11 / Esc leave)
 //   --learn              start in MIDI learn (Ctrl+L)
 //   --mappings           debug: start with MAPPINGS... open (the set menu's panel, issue #181)
+//   --demo-licence       debug: start with LICENCE... open (the set menu's AGPLv3 notices, issue #210)
 //   --sounds             debug: start with SOUNDS... open on the selected track (the factory sounds, issue #182)
 //   --sounds-mine        debug: start with SOUNDS... open on its MINE tab (your own sounds, issue #195)
 //   --import=<file>      debug: start with SOUNDS... open, importing that .sfz or .dspreset (issue #199)
@@ -484,6 +485,7 @@ public:
             frame_options.measure_components_depth = depth.getIntValue();
         }
         frame_options.mappings = args.containsOption("--mappings");
+        frame_options.licence = args.containsOption("--demo-licence"); // issue #210
         frame_options.sounds = args.containsOption("--sounds");
         frame_options.sounds_mine = args.containsOption("--sounds-mine");
         frame_options.save_sound = args.containsOption("--save-sound");

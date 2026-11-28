@@ -31,6 +31,17 @@ juce_add_binary_data(ui_sounds
     HEADER_NAME PunSounds.h
     SOURCES "${PROJECT_SOURCE_DIR}/assets/sounds/factory-sounds.json")
 
+# ui_licence (issue #210, ADR 0241): the texts the LICENCE panel shows (the
+# AGPLv3's Appropriate Legal Notices), compiled into the exe so they show
+# offline: THIRD-PARTY-NOTICES, CONTENT-LICENSE and the AGPLv3 (LICENSE).
+juce_add_binary_data(ui_licence
+    NAMESPACE PunLicence
+    HEADER_NAME PunLicence.h
+    SOURCES
+        "${PROJECT_SOURCE_DIR}/THIRD-PARTY-NOTICES"
+        "${PROJECT_SOURCE_DIR}/CONTENT-LICENSE"
+        "${PROJECT_SOURCE_DIR}/LICENSE")
+
 # ui_controls (issue #77): the theme, the control primitives and their
 # gallery, as a library so tests_app_fast can click them in a real window.
 add_library(ui_controls STATIC
@@ -62,6 +73,8 @@ add_library(ui_controls STATIC
     src/ui/KeymapEditor.h
     src/ui/LayerCache.cpp
     src/ui/LayerCache.h
+    src/ui/LicencePanel.cpp
+    src/ui/LicencePanel.h
     src/ui/TopBar.cpp
     src/ui/TopBar.h
     src/ui/MacroKnobs.cpp
@@ -107,7 +120,7 @@ add_library(ui_controls STATIC
     src/ui/WindowPlacement.cpp
     src/ui/WindowPlacement.h)
 target_include_directories(ui_controls PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src/ui")
-target_link_libraries(ui_controls PUBLIC ui_model platform juce_modules PRIVATE ui_fonts ui_visuals ui_sounds)
+target_link_libraries(ui_controls PUBLIC ui_model platform juce_modules PRIVATE ui_fonts ui_visuals ui_sounds ui_licence)
 pun_target_defaults(ui_controls)
 pun_precompile_juce(ui_controls)
 

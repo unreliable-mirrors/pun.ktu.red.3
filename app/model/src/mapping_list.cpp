@@ -3,6 +3,7 @@
 
 #include <pun/ui/mapping_list.hpp>
 
+#include <pun/ui/licence_view.hpp>
 #include <pun/ui/note_name.hpp>
 #include <pun/ui/top_bar.hpp>
 
@@ -62,7 +63,7 @@ struct Word {
 };
 
 // Whole names that read better as a phrase (the bar's actions, 0070).
-constexpr std::array<Word, 10> whole_names{{
+constexpr std::array<Word, 11> whole_names{{
     {"play", "PLAY"},
     {"stop", "STOP"},
     {"play_stop", "PLAY / STOP"},
@@ -73,6 +74,7 @@ constexpr std::array<Word, 10> whole_names{{
     {"click", "CLICK"},
     {"vis", "VIS FULL SCREEN"},
     {"panic", "PANIC"},
+    {licence_action, "LICENCE"}, // issue #210: opens the LICENCE panel
 }};
 
 // The families: a name's first part(s) (longest first where they overlap).

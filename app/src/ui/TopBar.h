@@ -91,6 +91,7 @@ public:
     std::function<void()> on_learn_changed;
     std::function<void(const std::string& app)> on_forget; // the learn strip's FORGET
     std::function<void()> on_open_mappings;  // the set menu's MAPPINGS... (ADR 0206)
+    std::function<void()> on_open_licence;   // the set menu's LICENCE... (issue #210, ADR 0241)
     // ADR 0206: a line in the learn strip while no part is picked, for `ms`
     // (WHAT'S MAPPED?: "C2 (CH1) → TRACK FX SLOT 1 ON" with FORGET; the
     // warning "C2 WON'T PLAY NOTES ANY MORE" with UNDO), a button at its

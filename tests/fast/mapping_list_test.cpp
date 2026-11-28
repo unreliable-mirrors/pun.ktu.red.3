@@ -12,6 +12,7 @@
 #include <pun/engine/input_mapping.hpp>
 #include <pun/engine/midi_fx.hpp>
 #include <pun/ui/clip_bar.hpp>
+#include <pun/ui/licence_view.hpp>
 #include <pun/ui/mapping_list.hpp>
 #include <pun/ui/master_tab.hpp>
 #include <pun/ui/midi_fx_row.hpp>
@@ -46,7 +47,7 @@ std::vector<std::string> every_app_action()
     // The bar (0070).
     for (const auto n : {u::bar_action::play, u::bar_action::stop, u::bar_action::play_stop, u::bar_action::view,
                          u::bar_action::tempo_down, u::bar_action::tempo_up, u::bar_action::tap, u::bar_action::click,
-                         u::bar_action::vis, u::bar_action::panic}) {
+                         u::bar_action::vis, u::bar_action::panic, u::licence_action}) {
         add(std::string(n));
     }
     // F1-F4.

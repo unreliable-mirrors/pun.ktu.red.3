@@ -28,6 +28,7 @@
 #include "FreeKnob.h"
 #include "KeymapEditor.h"
 #include "LayerCache.h"
+#include "LicencePanel.h"
 #include "MacroKnobs.h"
 #include "MasterTab.h"
 #include "MidiFxRow.h"
@@ -101,6 +102,7 @@ public:
         bool measure_components = false;
         int measure_components_depth = 3; // --measure-components=<depth>: 0 the blocks only
         bool mappings = false;   // debug: MAPPINGS... open once the inputs are attached (--mappings, issue #181)
+        bool licence = false;    // debug: LICENCE... open from the start (--demo-licence, issue #210)
         bool sounds = false;     // debug: SOUNDS... open on the selected track (--sounds, issue #182)
         bool sounds_mine = false; // debug: ... on its MINE tab (--sounds-mine, issue #195)
         bool save_sound = false; // debug: SAVE SOUND's box open (--save-sound, issue #194)
@@ -308,6 +310,7 @@ private:
     // pressed key is mapped to (the learn strip's line, the part's flash).
     void what_is_mapped(const engine::ControlEvent& e);
     void open_mappings();
+    void open_licence(); // LICENCE... (issue #210)
     std::string shown_control_; // WHAT'S MAPPED?'s control, while its line is fresh
     double shown_until_ms_ = 0.0;
     // An app action from the mapping (a learned control), to its block.
@@ -379,6 +382,8 @@ private:
     bool demo_chain_shown_ = false;
     ExportPanel export_panel_; // EXPORT, above the chain (issue #160)
     MappingsPanel mappings_;   // MAPPINGS... (issue #181)
+    LicencePanel licence_;     // LICENCE... (issue #210, ADR 0241)
+    bool demo_licence_opened_ = false;
     bool export_open_ = false;
     bool demo_export_started_ = false;
     ui::ScenesUndoFocus undo_focus_; // Ctrl+Z in SCENES: the scenes or the chain (issue #147)

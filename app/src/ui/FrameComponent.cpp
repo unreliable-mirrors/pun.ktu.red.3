@@ -306,6 +306,7 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
     addChildComponent(save_sound_);   // SAVE SOUND (issue #194), over it
     addChildComponent(keymap_editor_); // the keymap editor (issue #201), over the SOUND block
     addChildComponent(mappings_); // MAPPINGS... (issue #181), over the blocks under the bar
+    addChildComponent(licence_);  // LICENCE... (issue #210), over the blocks under the bar
     bottom_.set(options_.bottom);
     switcher_tiles_.setOpaque(true);
     // A click on a tile is an F key's press, the mouse-up its release (#154).
@@ -357,6 +358,11 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
         apply_mapping(std::move(mapping), done);
     };
     mappings_.on_close = [this] { grabKeyboardFocus(); };
+    // LICENCE... (issue #210, ADR 0241): the AGPLv3's notices, from the set menu
+    // or the app action "licence"; over the frame under the bar, as MAPPINGS... is.
+    top_bar_.on_open_licence = [this] { open_licence(); };
+    licence_.on_close = [this] { grabKeyboardFocus(); };
+    licence_.set_version(JUCE_APPLICATION_VERSION_STRING);
     top_bar_.set_view(options_.view);
     top_bar_.set_fullscreen(options_.fullscreen);
     if (options_.learn) {
@@ -1041,6 +1047,7 @@ void FrameComponent::apply_layout()
     place(top_bar_, layout_.top_bar);
     // MAPPINGS... (issue #181): everything under the bar.
     mappings_.setBounds(0, layout_.top_bar.bottom(), o.width, std::max(0, o.height - layout_.top_bar.bottom()));
+    licence_.setBounds(mappings_.getBounds()); // LICENCE... (issue #210): the same
     // The VISUALS (issue #89): the side columns, or the whole window in
     // full-screen; the VIS strip ends left of PANIC.
     {
@@ -1056,6 +1063,9 @@ void FrameComponent::apply_layout()
         }
         if (mappings_.is_open()) {
             mappings_.toFront(false);
+        }
+        if (licence_.is_open()) {
+            licence_.toFront(false);
         }
     }
     if (options_.fullscreen) {
@@ -1350,6 +1360,10 @@ void FrameComponent::tick()
     }
     top_bar_.tick(dirty, start);
     mappings_.tick(start); // issue #181: the two-step arms, the lit row
+    if (options_.licence && !demo_licence_opened_ && isShowing()) {
+        demo_licence_opened_ = true;
+        open_licence(); // debug: --demo-licence (issue #210)
+    }
     sound_picker_.tick(start, !layout_.sound.empty() && !options_.fullscreen); // issue #182
     save_sound_.tick(!layout_.sound.empty() && !options_.fullscreen);           // issue #194
     tracks_row_.tick(dirty, start);
@@ -2098,6 +2112,12 @@ void FrameComponent::perform_app_action(const engine::AppAction& a)
             }
         } else if (const auto v = ui::visuals::parse_action(a.name)) {
             visuals_->perform(*v, a.pressed, a.value, now_ms()); // the VIS strip's parts (issue #89)
+        } else if (a.name == ui::licence_action) {
+            if (a.pressed && licence_.is_open()) {
+                licence_.close(); // LICENCE... (issue #210): the action opens and closes it
+            } else if (a.pressed) {
+                open_licence();
+            }
         } else {
             top_bar_.perform(a.name, a.pressed, now_ms());
         }
@@ -2197,6 +2217,13 @@ void FrameComponent::open_mappings()
         return;
     }
     mappings_.open(&inputs_->mapper().mapping());
+}
+
+void FrameComponent::open_licence()
+{
+    // LICENCE... (issue #210): over everything under the bar, MAPPINGS... too.
+    mappings_.close();
+    licence_.open();
 }
 
 void FrameComponent::apply_mapping(engine::Mapping mapping, const juce::String& done)

@@ -279,6 +279,8 @@ if(TARGET ui_model AND TARGET ui_controls)
         fast/keymap_edit_ui_test.cpp
         fast/layer_cache_test.cpp
         fast/layer_cache_ui_test.cpp
+        fast/licence_panel_ui_test.cpp
+        fast/licence_view_test.cpp
         fast/keep_pitch_shape_ui_test.cpp
         fast/macro_knobs_test.cpp
         fast/macro_knobs_ui_test.cpp
