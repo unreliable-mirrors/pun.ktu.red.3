@@ -3,6 +3,7 @@
 #include "TextCache.h"
 #include "Theme.h"
 
+#include <pun/engine/trim_snap.hpp>
 #include <pun/ui/note_name.hpp>
 
 #include <algorithm>
@@ -125,7 +126,9 @@ KeymapEditorComponent::KeymapEditorComponent(ui::ViewModel& model)
         case CtlKind::tile: {
             auto tile = std::make_unique<TileKnob>(str(spec.label), ui::keymap_value_spec(c), 0.0f);
             tile->on_change = [this, c](float v) { value_changed(c, v); };
-            tile->set_format([c](float v) { return str(ui::keymap_value_text(c, v)); });
+            tile->set_format([this, c](float v) {
+                return zone_only(c) ? str(ui::zone_only_text) : str(ui::keymap_value_text(c, v));
+            });
             tile->set_knob_action(ui::keymap_action_name(c)); // a free knob turns it (0151)
             control = std::move(tile);
             break;
@@ -171,6 +174,15 @@ KeymapEditorComponent::KeymapEditorComponent(ui::ViewModel& model)
         }
     };
     addChildComponent(*shared_);
+    // The drop's question (issue #202): REPLACE / ADD AS RR / CANCEL.
+    const std::array<const char*, 3> words{"REPLACE", "ADD AS RR", "CANCEL"};
+    for (std::size_t i = 0; i < drop_buttons_.size(); ++i) {
+        auto b = std::make_unique<TapButton>(words[i]);
+        b->set_colour(i == 2 ? theme::green : theme::lavender);
+        b->on_tap = [this, i] { answer_drop(static_cast<DropAnswer>(i)); };
+        addChildComponent(*b);
+        drop_buttons_[i] = std::move(b);
+    }
 }
 
 KeymapEditorComponent::~KeymapEditorComponent() = default;
@@ -226,6 +238,15 @@ bool KeymapEditorComponent::open(std::size_t track, engine::SoundSlot slot)
     notes_.clear();
     serial_ = shape.track == track ? shape.serial : ~0ull;
     keymap_ = nullptr;
+    // A new session: UNDO starts empty (load_zone), nothing armed.
+    pick_ = ui::KeymapPick::zone;
+    add_armed_ = false;
+    del_armed_ = false;
+    drag_.reset();
+    knob_.reset();
+    drop_.reset();
+    place_drop_buttons();
+    last_key_ = -1;
     load_zone(*zone);
     view_ = ui::initial_key_view(zones_, layout_.compact, selected_);
     setVisible(true);
@@ -257,6 +278,12 @@ void KeymapEditorComponent::close()
     notes_.clear();
     open_ = false;
     set_root_ = false;
+    drag_.reset();
+    knob_.reset();
+    drop_.reset();
+    place_drop_buttons();
+    add_armed_ = false;
+    del_armed_ = false;
     setVisible(false);
     if (on_open_changed) {
         on_open_changed(false);
@@ -276,6 +303,11 @@ void KeymapEditorComponent::load_zone(const engine::SamplerZone& zone)
     } else {
         zones_.assign(k->zones().begin(), k->zones().end());
     }
+    // Another keymap (opened, A / B, or changed elsewhere: an undo, a load):
+    // this session's steps don't apply to it.
+    undo_.clear();
+    knob_.reset();
+    drag_.reset();
     selected_ = zones_.empty() ? 0 : std::min(selected_, zones_.size() - 1);
     rebuild_map();
 }
@@ -283,7 +315,9 @@ void KeymapEditorComponent::load_zone(const engine::SamplerZone& zone)
 void KeymapEditorComponent::rebuild_map()
 {
     auto tiles = ui::map_tiles(zones_);
-    auto scale = ui::vel_scale(zones_, axis_);
+    // While an edge is dragged the axis stays as it was (BANDS would move
+    // under the pointer); it follows the zones once it lands.
+    auto scale = drag_ && drag_->edge ? scale_ : ui::vel_scale(zones_, axis_);
     if (tiles != tiles_ || scale.edges != scale_.edges || scale.axis != scale_.axis) {
         tiles_ = std::move(tiles);
         overlaps_ = ui::map_overlaps(tiles_);
@@ -304,6 +338,33 @@ void KeymapEditorComponent::rebuild_map()
 
 void KeymapEditorComponent::apply_zones(std::vector<engine::KeymapZone> zones)
 {
+    edit_zones(std::move(zones), 0);
+}
+
+void KeymapEditorComponent::edit_zones(std::vector<engine::KeymapZone> zones, std::uint64_t gesture,
+                                       std::optional<std::size_t> select_after)
+{
+    if (!open_ || zones.empty()) {
+        return;
+    }
+    if (zones == zones_) {
+        if (select_after) {
+            select(*select_after);
+        }
+        return; // nothing changed: no step
+    }
+    undo_.record(zones_, selected_, gesture);
+    if (gesture == 0) {
+        undo_.seal();
+    }
+    put_zones(std::move(zones));
+    if (select_after) {
+        select(*select_after);
+    }
+}
+
+void KeymapEditorComponent::put_zones(std::vector<engine::KeymapZone> zones)
+{
     if (!open_) {
         return;
     }
@@ -320,9 +381,131 @@ void KeymapEditorComponent::apply_zones(std::vector<engine::KeymapZone> zones)
     keymap_ = k;
     zones_.assign(k->zones().begin(), k->zones().end()); // as clamped
     selected_ = std::min(selected_, zones_.size() - 1);
+    if (sounding_.size() != zones_.size()) {
+        sounding_.assign(zones_.size(), false);
+    }
     rebuild_map();
     sync_controls(true);
     repaint(to_juce(layout_.wave).getUnion(to_juce(layout_.readout)).getUnion(to_juce(layout_.tabs)));
+    if (pick_ != ui::KeymapPick::zone) {
+        repaint(to_juce(layout_.map)); // the picked outlines
+    }
+}
+
+bool KeymapEditorComponent::take(const ui::KeymapEdit& edit)
+{
+    end_gesture();
+    if (!edit.ok) {
+        message(edit.message, ui::MessageKind::failure);
+        return false;
+    }
+    edit_zones(edit.zones, 0, edit.selected);
+    message(edit.message);
+    return true;
+}
+
+void KeymapEditorComponent::message(const std::string& text, ui::MessageKind kind)
+{
+    if (post_message && !text.empty()) {
+        post_message(str(text), kind);
+    }
+}
+
+std::vector<std::uint16_t> KeymapEditorComponent::picked() const
+{
+    return ui::picked_zones(zones_, tiles_, selected_, pick_);
+}
+
+bool KeymapEditorComponent::group_picked() const
+{
+    return pick_ != ui::KeymapPick::zone && picked().size() > 1;
+}
+
+bool KeymapEditorComponent::zone_only(KeymapCtl ctl) const
+{
+    return ui::keymap_zone_only(ctl) && group_picked();
+}
+
+void KeymapEditorComponent::refuse_zone_only(KeymapCtl ctl)
+{
+    if (now_ms_ - refused_ms_ > 1000.0) {
+        refused_ms_ = now_ms_;
+        message(std::string(ui::zone_only_text) + ": " + juce::String(str(ui::keymap_ctl_spec(ctl).label)).toUpperCase().toStdString() +
+                    " EDITS ONE ZONE \xc2\xb7 PICK ZONE",
+                ui::MessageKind::failure);
+    }
+    sync_controls(true);
+}
+
+void KeymapEditorComponent::end_gesture()
+{
+    knob_.reset();
+    undo_.seal();
+}
+
+std::uint64_t KeymapEditorComponent::knob_gesture(KeymapCtl ctl)
+{
+    const auto* v = dynamic_cast<const ValueControl*>(control(ctl));
+    const bool dragging = v != nullptr && v->dragging();
+    // The same knob: still dragged, or (MIDI) turned again within 600 ms.
+    if (knob_ && knob_->ctl == ctl && (knob_->dragged ? dragging : now_ms_ - knob_->last_ms < 600.0)) {
+        knob_->last_ms = now_ms_;
+        return knob_->gesture;
+    }
+    undo_.seal();
+    knob_ = Knob{ctl, next_gesture_++, zones_, now_ms_, dragging};
+    return knob_->gesture;
+}
+
+void KeymapEditorComponent::undo()
+{
+    end_gesture();
+    auto step = undo_.undo();
+    if (!step) {
+        message("NOTHING TO UNDO");
+        return;
+    }
+    const auto sel = step->selected;
+    put_zones(std::move(step->zones));
+    if (!zones_.empty()) {
+        select(std::min(sel, zones_.size() - 1));
+        repaint(to_juce(layout_.map));
+    }
+    message("UNDONE \xc2\xb7 " + std::to_string(undo_.size()) + " STEPS LEFT");
+}
+
+void KeymapEditorComponent::split(bool key)
+{
+    const auto p = picked();
+    take(key ? ui::split_keymap_key(zones_, tiles_, p, selected_, last_key_ >= 0 ? std::optional<int>(last_key_) : std::nullopt)
+             : ui::split_keymap_vel(zones_, tiles_, p, selected_, aud_vel_));
+}
+
+void KeymapEditorComponent::merge()
+{
+    take(ui::merge_keymap_next(zones_, tiles_, selected_));
+}
+
+void KeymapEditorComponent::delete_tapped()
+{
+    const auto p = picked();
+    if (!del_armed_) {
+        if (p.size() >= zones_.size()) {
+            message("CAN'T DELETE: A KEYMAP KEEPS ONE ZONE", ui::MessageKind::failure);
+            return;
+        }
+        del_armed_ = true;
+        del_until_ms_ = now_ms_ + 4000.0;
+        message(ui::delete_armed_text(p.size()));
+        return;
+    }
+    del_armed_ = false;
+    if (take(ui::delete_keymap_zones(zones_, p, selected_))) {
+        if (pick_ != ui::KeymapPick::zone) {
+            pick_ = ui::KeymapPick::zone; // the group is gone
+            repaint(to_juce(layout_.map));
+        }
+    }
 }
 
 void KeymapEditorComponent::publish_pending()
@@ -384,6 +567,16 @@ void KeymapEditorComponent::tick(std::uint32_t dirty, double now_ms)
         }
     }
     poll_load();
+    // A knob let go ends its UNDO step; an armed DELETE times out.
+    if (knob_ && knob_->dragged) {
+        const auto* v = dynamic_cast<const ValueControl*>(control(knob_->ctl));
+        if (v == nullptr || !v->dragging()) {
+            end_gesture();
+        }
+    }
+    if (del_armed_ && now_ms > del_until_ms_) {
+        del_armed_ = false;
+    }
 
     // Sounding zones (the playheads name their keymap zone) and keys.
     auto sounding = ui::sounding_zones(state.playheads, track_, slot_, zones_.size());
@@ -406,7 +599,7 @@ void KeymapEditorComponent::tick(std::uint32_t dirty, double now_ms)
     sounding_keys_ = ui::sounding_keys(state.playheads, track_);
     // FOLLOW PLAY: the played key's zone, the round-robin member that took it
     // once its voice shows.
-    if (follow_note_) {
+    if (follow_note_ && !drag_) {
         if (now_ms > follow_note_->until_ms) {
             follow_note_.reset();
         } else if (const auto z = ui::follow_zone(zones_, follow_note_->key, follow_note_->vel, sounding_)) {
@@ -515,11 +708,17 @@ void KeymapEditorComponent::select(std::size_t zone)
     const auto before = selected_tile();
     selected_ = zone;
     set_root_ = false;
+    del_armed_ = false;
+    knob_.reset();
+    undo_.seal();
     if (before) {
         repaint_tile(*before);
     }
     if (const auto now = selected_tile()) {
         repaint_tile(*now);
+    }
+    if (pick_ != ui::KeymapPick::zone) {
+        repaint(to_juce(layout_.map)); // another group outlined
     }
     keep_selected_in_view();
     sync_controls(true);
@@ -587,8 +786,10 @@ void KeymapEditorComponent::played(int key, int vel, double now_ms)
     if (zones_.empty()) {
         return;
     }
+    last_key_ = key;
     if (set_root_) {
         set_root_ = false;
+        end_gesture();
         apply_zones(ui::set_keymap_root(zones_, selected_, key));
         if (post_message) {
             post_message("ROOT SET: " + str(ui::note_name(key)), ui::MessageKind::info);
@@ -632,22 +833,22 @@ void KeymapEditorComponent::replace_sample()
     if (zones_.empty() || load_) {
         return;
     }
-    const auto start = [this](std::filesystem::path path) {
-        if (path.empty() || !open_) {
-            return;
-        }
-        const double rate = engine_rate ? engine_rate() : 48000.0;
-        load_ = Load{selected_, keymap_,
-                     std::async(std::launch::async, [path, rate] { return platform::load_sample_file(path, rate); })};
-        if (post_message) {
-            post_message("READING " + str(path.filename().string()).toUpperCase() + "...", ui::MessageKind::info);
+    const auto zone = selected_;
+    choose_file([this, zone](std::filesystem::path path) { start_load(LoadKind::replace, zone, 0, path); });
+}
+
+void KeymapEditorComponent::choose_file(std::function<void(std::filesystem::path)> chosen)
+{
+    auto start = [this, chosen = std::move(chosen)](std::filesystem::path path) {
+        if (!path.empty() && open_) {
+            chosen(std::move(path));
         }
     };
     if (choose_sample) {
         choose_sample(start);
         return;
     }
-    chooser_ = std::make_unique<juce::FileChooser>("REPLACE THE ZONE'S SAMPLE", juce::File(),
+    chooser_ = std::make_unique<juce::FileChooser>("A SAMPLE FOR THE ZONE", juce::File(),
                                                    "*.wav;*.wave;*.aif;*.aiff;*.aifc;*.flac;*.ogg;*.oga");
     chooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
                           [start](const juce::FileChooser& fc) {
@@ -658,27 +859,176 @@ void KeymapEditorComponent::replace_sample()
                           });
 }
 
+void KeymapEditorComponent::start_load(LoadKind kind, std::size_t zone, int key, const std::filesystem::path& path)
+{
+    if (path.empty() || !open_) {
+        return;
+    }
+    if (load_) {
+        message("STILL READING THE LAST FILE", ui::MessageKind::failure);
+        return;
+    }
+    const double rate = engine_rate ? engine_rate() : 48000.0;
+    load_ = Load{kind, zone, key, keymap_,
+                 std::async(std::launch::async, [path, rate] { return platform::load_sample_file(path, rate); })};
+    message("READING " + juce::String(str(path.filename().string())).toUpperCase().toStdString() + "...");
+}
+
 void KeymapEditorComponent::poll_load()
 {
     if (!load_ || load_->result.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
         return;
     }
     auto loaded = load_->result.get();
+    const auto kind = load_->kind;
     const auto zone = load_->zone;
+    const auto key = load_->key;
+    const auto* asked_on = load_->keymap;
     load_.reset();
+    const char* verb = kind == LoadKind::replace ? "CAN'T REPLACE: " : kind == LoadKind::add ? "CAN'T ADD: " : "CAN'T ADD AS RR: ";
     if (!loaded.ok || loaded.sound == nullptr) {
-        if (post_message) {
-            post_message("CAN'T REPLACE: " + str(loaded.error), ui::MessageKind::failure);
+        message(verb + loaded.error, ui::MessageKind::failure);
+        return;
+    }
+    if (!open_) {
+        return;
+    }
+    // A zone named by number: only on the keymap it was asked on.
+    if (kind != LoadKind::add && (asked_on != keymap_ || zone >= zones_.size())) {
+        message(std::string(verb) + "THE KEYMAP CHANGED MEANWHILE", ui::MessageKind::failure);
+        return;
+    }
+    const auto name = juce::String(str(loaded.name)).toUpperCase().toStdString();
+    switch (kind) {
+    case LoadKind::replace:
+        end_gesture();
+        edit_zones(ui::replace_keymap_sample(zones_, zone, loaded.sound), 0, zone);
+        message("REPLACED: " + name);
+        break;
+    case LoadKind::add: {
+        auto edit = ui::add_keymap_zone(zones_, key, loaded.sound);
+        if (edit.ok) {
+            edit.message = name + " \xc2\xb7 " + edit.message;
+        }
+        take(edit);
+        break;
+    }
+    case LoadKind::round_robin: {
+        auto edit = ui::add_round_robin(zones_, zone, loaded.sound);
+        if (edit.ok) {
+            edit.message = name + " \xc2\xb7 " + edit.message;
+        }
+        take(edit);
+        break;
+    }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Dropping a file
+
+bool KeymapEditorComponent::isInterestedInFileDrag(const juce::StringArray& files)
+{
+    return open_ && !files.isEmpty();
+}
+
+void KeymapEditorComponent::filesDropped(const juce::StringArray& files, int x, int y)
+{
+    if (!files.isEmpty()) {
+        drop_file(std::filesystem::path(juce::File(files[0]).getFullPathName().toWideCharPointer()), {x, y});
+    }
+}
+
+void KeymapEditorComponent::drop_file(const std::filesystem::path& path, juce::Point<int> at)
+{
+    if (!open_ || zones_.empty() || path.empty()) {
+        return;
+    }
+    drop_.reset();
+    add_armed_ = false;
+    if (to_juce(layout_.map).contains(at)) {
+        // Onto a zone: the question. Elsewhere: a new zone at that key.
+        if (const auto t = ui::hit_tile(layout_.map, view_, scale_, tiles_, at.x, at.y, selected_tile())) {
+            const auto zone = tiles_[*t].holds(selected_) ? selected_ : static_cast<std::size_t>(tiles_[*t].zones.front());
+            select(zone);
+            const auto& z = zones_[zone];
+            drop_ = Drop{zone, keymap_, path,
+                         juce::String(str(path.filename().string())).toUpperCase() + " ON " +
+                             str(ui::note_name(z.key_lo) + (z.key_hi != z.key_lo ? "-" + ui::note_name(z.key_hi) : "")) +
+                             " VEL " + str(ui::vel_band_text(ui::VelBand{z.vel_lo, z.vel_hi}))};
+            place_drop_buttons();
+            repaint();
+            return;
+        }
+        if (const auto key = ui::key_at(layout_.map, view_, at.x)) {
+            start_load(LoadKind::add, 0, *key, path);
         }
         return;
     }
-    if (!open_ || zone >= zones_.size()) {
+    if (to_juce(layout_.wave).getUnion(to_juce(layout_.tabs)).contains(at)) {
+        start_load(LoadKind::replace, selected_, 0, path);
         return;
     }
-    apply_zones(ui::replace_keymap_sample(zones_, zone, loaded.sound));
-    if (post_message) {
-        post_message("REPLACED: " + str(loaded.name).toUpperCase(), ui::MessageKind::info);
+    message("DROP ON THE MAP TO ADD A ZONE, ON A ZONE FOR ROUND ROBIN, ON THE WAVE TO REPLACE");
+}
+
+void KeymapEditorComponent::answer_drop(DropAnswer answer)
+{
+    if (!drop_) {
+        return;
     }
+    const auto d = *drop_;
+    drop_.reset();
+    place_drop_buttons();
+    repaint();
+    if (answer == DropAnswer::cancel) {
+        return;
+    }
+    if (d.keymap != keymap_ || d.zone >= zones_.size()) {
+        message("CAN'T: THE KEYMAP CHANGED MEANWHILE", ui::MessageKind::failure);
+        return;
+    }
+    start_load(answer == DropAnswer::replace ? LoadKind::replace : LoadKind::round_robin, d.zone, 0, d.path);
+}
+
+Control* KeymapEditorComponent::drop_button(DropAnswer answer) const noexcept
+{
+    return drop_buttons_[static_cast<std::size_t>(answer)].get();
+}
+
+void KeymapEditorComponent::place_drop_buttons()
+{
+    if (!drop_ || !open_) {
+        for (auto& b : drop_buttons_) {
+            b->setVisible(false);
+        }
+        drop_box_ = {};
+        return;
+    }
+    // A box over the map's middle: the file and zone, then the three answers.
+    const auto map = to_juce(layout_.map);
+    const int w = std::min(map.getWidth(), 460);
+    const int h = std::min(map.getHeight(), 96);
+    drop_box_ = juce::Rectangle<int>(w, h).withCentre(map.getCentre());
+    const int bw = (w - 16 - 2 * 8) / 3;
+    for (std::size_t i = 0; i < drop_buttons_.size(); ++i) {
+        auto& b = *drop_buttons_[i];
+        b.setBounds(drop_box_.getX() + 8 + static_cast<int>(i) * (bw + 8), drop_box_.getBottom() - 8 - 44, bw, 44);
+        b.setVisible(true);
+        b.toFront(false);
+    }
+}
+
+void KeymapEditorComponent::paint_drop(juce::Graphics& g) const
+{
+    if (!drop_ || drop_box_.isEmpty()) {
+        return;
+    }
+    g.setColour(theme::background);
+    g.fillRect(drop_box_);
+    g.setColour(theme::lavender);
+    g.drawRect(drop_box_, 2);
+    text(g, drop_->text, drop_box_.reduced(10, 0).withHeight(28).translated(0, 6), theme::lavender, 13.0f);
 }
 
 void KeymapEditorComponent::finish_load()
@@ -697,7 +1047,18 @@ void KeymapEditorComponent::value_changed(KeymapCtl ctl, float value)
     if (zones_.empty()) {
         return;
     }
-    apply_zones(ui::set_keymap_value(zones_, selected_, ctl, value));
+    if (zone_only(ctl)) {
+        refuse_zone_only(ctl);
+        return;
+    }
+    // One UNDO step a turn; a group edit from the zones as the turn began.
+    del_armed_ = false;
+    const auto gesture = knob_gesture(ctl);
+    if (ui::keymap_group_ctl(ctl) && group_picked()) {
+        edit_zones(ui::group_keymap_value(knob_->base, picked(), selected_, ctl, value), gesture);
+    } else {
+        edit_zones(ui::set_keymap_value(zones_, selected_, ctl, value), gesture);
+    }
 }
 
 void KeymapEditorComponent::on_changed(KeymapCtl ctl, bool on)
@@ -707,6 +1068,7 @@ void KeymapEditorComponent::on_changed(KeymapCtl ctl, bool on)
         follow_note_.reset();
         sync_controls(true);
     } else if (ctl == KeymapCtl::loop && !zones_.empty()) {
+        end_gesture();
         apply_zones(ui::set_keymap_loop(zones_, selected_, on));
     }
 }
@@ -715,6 +1077,24 @@ void KeymapEditorComponent::choice_changed(KeymapCtl ctl, int index)
 {
     if (ctl == KeymapCtl::vel_axis) {
         set_vel_axis(index == 1 ? ui::VelAxis::bands : ui::VelAxis::linear);
+    } else if (ctl == KeymapCtl::pick) {
+        pick_ = static_cast<ui::KeymapPick>(std::clamp(index, 0, 2));
+        del_armed_ = false;
+        end_gesture();
+        if (!zones_.empty()) {
+            const auto& z = zones_[selected_];
+            const auto n = picked().size();
+            if (pick_ == ui::KeymapPick::layer) {
+                message("PICK LAYER: GAIN, PAN, FINE AND X-FADE EDIT " + std::to_string(n) + " ZONES IN VEL " +
+                        ui::vel_band_text(ui::VelBand{z.vel_lo, z.vel_hi}));
+            } else if (pick_ == ui::KeymapPick::stack) {
+                message(n > 1 ? "PICK STACK: GAIN, PAN, FINE AND X-FADE EDIT THE " + std::to_string(n) +
+                                    " ZONES OF ITS ROUND ROBIN"
+                              : "PICK STACK: NOT IN A ROUND ROBIN \xc2\xb7 DROP A SAMPLE ON IT AND PICK ADD AS RR");
+            }
+        }
+        repaint(to_juce(layout_.map));
+        sync_controls(true);
     } else if (ctl == KeymapCtl::sound) {
         const auto slot = index == 1 ? engine::SoundSlot::b : engine::SoundSlot::a;
         if (slot != slot_ && ui::edited_keymap(zone_, slot) != nullptr) {
@@ -735,8 +1115,18 @@ void KeymapEditorComponent::choice_changed(KeymapCtl ctl, int index)
 
 void KeymapEditorComponent::tapped(KeymapCtl ctl)
 {
+    if (ctl != KeymapCtl::del) {
+        del_armed_ = false; // anything else keeps the zones
+    }
+    if (ctl != KeymapCtl::add && ctl != KeymapCtl::page) {
+        add_armed_ = false;
+    }
     switch (ctl) {
     case KeymapCtl::set_root:
+        if (zone_only(ctl)) {
+            refuse_zone_only(ctl);
+            return;
+        }
         set_root_ = !set_root_;
         if (set_root_ && post_message) {
             post_message("SET ROOT: THE NEXT KEY PLAYED BECOMES THE ROOT", ui::MessageKind::info);
@@ -761,6 +1151,17 @@ void KeymapEditorComponent::tapped(KeymapCtl ctl)
     case KeymapCtl::view_up: step_view(1); break;
     case KeymapCtl::done: close(); return;
     case KeymapCtl::page: set_page(page_ + 1); return;
+    case KeymapCtl::add:
+        add_armed_ = !add_armed_;
+        if (add_armed_) {
+            message("ADD ZONE: TAP A KEY ON THE MAP, THEN PICK ITS FILE \xc2\xb7 OR DROP A FILE ON THE MAP");
+        }
+        break;
+    case KeymapCtl::split_key: split(true); break;
+    case KeymapCtl::split_vel: split(false); break;
+    case KeymapCtl::merge: merge(); break;
+    case KeymapCtl::del: delete_tapped(); break;
+    case KeymapCtl::undo: undo(); break;
     default: break;
     }
     sync_controls(true);
@@ -783,15 +1184,32 @@ void KeymapEditorComponent::sync_controls(bool force)
         juce::String word;
         bool selected = false;
         bool dim = false;
+        const bool only = zone_only(c);
         if (kind == CtlKind::tile) {
             look << *ui::keymap_value(z, c);
             dim = c == KeymapCtl::xfade && !z.loop.on;
-            look << (dim ? "d" : "");
+            look << (dim ? "d" : "") << (only ? "z" : "");
         } else {
             switch (c) {
             case KeymapCtl::set_root:
-                word = set_root_ ? "PLAY A KEY" : "SET ROOT";
+                word = only ? str(ui::zone_only_text) : set_root_ ? "PLAY A KEY" : "SET ROOT";
                 selected = set_root_;
+                dim = only;
+                break;
+            case KeymapCtl::add:
+                word = add_armed_ ? "TAP THE MAP" : "ADD ZONE...";
+                selected = add_armed_;
+                break;
+            case KeymapCtl::split_key: word = "SPLIT KEY"; break;
+            case KeymapCtl::split_vel: word = "SPLIT VEL"; break;
+            case KeymapCtl::merge: word = "MERGE " + right_arrow; break;
+            case KeymapCtl::del:
+                word = del_armed_ ? "TAP AGAIN" : "DELETE";
+                selected = del_armed_;
+                break;
+            case KeymapCtl::undo:
+                word = "UNDO";
+                dim = undo_.empty();
                 break;
             case KeymapCtl::play_range: word = "PLAY RANGE"; break;
             case KeymapCtl::round_robin: word = str(ui::round_robin_text(tiles_, selected_)); break;
@@ -806,8 +1224,10 @@ void KeymapEditorComponent::sync_controls(bool force)
             case KeymapCtl::page: word = juce::String(page_ + 1) + "/" + juce::String(layout_.pages) + " " + right_arrow; break;
             default: break;
             }
-            look << word << (selected ? "s" : "");
-            if (c == KeymapCtl::loop) {
+            look << word << (selected ? "s" : "") << (dim ? "d" : "");
+            if (c == KeymapCtl::pick) {
+                look << static_cast<int>(pick_);
+            } else if (c == KeymapCtl::loop) {
                 look << (z.loop.on ? "on" : "off");
             } else if (c == KeymapCtl::follow) {
                 look << (follow_ ? "on" : "off");
@@ -825,19 +1245,24 @@ void KeymapEditorComponent::sync_controls(bool force)
         }
         looks_[i] = look;
         if (auto* v = dynamic_cast<ValueControl*>(control)) {
-            if (!v->dragging()) {
+            if (!v->dragging() || only) {
                 v->set_value(*ui::keymap_value(z, c));
             }
-            control->set_dim(dim);
+            control->set_dim(dim || only);
         } else if (auto* t = dynamic_cast<TapButton*>(control)) {
             t->set_text(word);
             t->set_selected(selected);
-            t->set_colour(c == KeymapCtl::sample && ui::zone_missing(z) ? theme::alarm : theme::green);
+            t->set_dim(dim);
+            t->set_colour(c == KeymapCtl::sample && ui::zone_missing(z) ? theme::alarm
+                          : c == KeymapCtl::del && del_armed_             ? theme::lavender
+                                                                           : theme::green);
         } else if (auto* o = dynamic_cast<OnSquare*>(control)) {
             o->set_on(c == KeymapCtl::loop ? z.loop.on : follow_);
         } else if (auto* ch = dynamic_cast<ChoiceTile*>(control)) {
             if (c == KeymapCtl::vel_axis) {
                 ch->set_index(axis_ == ui::VelAxis::bands ? 1 : 0);
+            } else if (c == KeymapCtl::pick) {
+                ch->set_index(static_cast<int>(pick_));
             } else {
                 ch->set_index(slot_ == engine::SoundSlot::b ? 1 : 0);
                 ch->set_dim(ui::edited_keymap(zone_, engine::SoundSlot::b) == nullptr);
@@ -889,6 +1314,8 @@ void KeymapEditorComponent::perform(const engine::AppAction& action)
     } else if (kind == CtlKind::choice) {
         if (c == KeymapCtl::vel_axis) {
             choice_changed(c, axis_ == ui::VelAxis::bands ? 0 : 1);
+        } else if (c == KeymapCtl::pick) {
+            choice_changed(c, (static_cast<int>(pick_) + 1) % 3);
         } else {
             choice_changed(c, slot_ == engine::SoundSlot::b ? 0 : 1);
         }
@@ -960,6 +1387,7 @@ void KeymapEditorComponent::apply_layout()
     }
     looks_ = {};
     apply_learn_mode();
+    place_drop_buttons();
     header_key_.clear();
     repaint();
 }
@@ -1021,11 +1449,45 @@ void KeymapEditorComponent::mouseDown(const juce::MouseEvent& e)
             return;
         }
     }
+    if (drop_) {
+        return; // the question is answered with its buttons
+    }
     if (to_juce(layout_.map).contains(p)) {
+        // ADD ZONE... armed: this key, then its file.
+        if (add_armed_) {
+            add_armed_ = false;
+            sync_controls(true);
+            if (const auto key = ui::key_at(layout_.map, view_, p.x)) {
+                const int k = *key;
+                message("ADD ZONE ON " + ui::note_name(k) + ": PICK ITS FILE");
+                choose_file([this, k](std::filesystem::path path) { start_load(LoadKind::add, 0, k, path); });
+            }
+            return;
+        }
+        // The selected tile's edges are dragged; a still press is a tap.
+        if (const auto sel = selected_tile()) {
+            const auto edge = ui::hit_edge(layout_.map, view_, scale_, tiles_[*sel], p.x, p.y);
+            if (edge != ui::ZoneEdge::none) {
+                end_gesture();
+                drag_ = Drag{true, edge, ui::ZoneMarker::none, tiles_[*sel].zones, zones_, p, false, -1, -1,
+                             next_gesture_++};
+                return;
+            }
+        }
         if (const auto t = ui::hit_tile(layout_.map, view_, scale_, tiles_, p.x, p.y, selected_tile())) {
             select(ui::tap_tile(tiles_[*t], selected_));
         }
         return;
+    }
+    // The wave's S / E / L tabs.
+    if (!zones_.empty() && !layout_.tabs.empty()) {
+        const auto marker = ui::hit_zone_tab(layout_.tabs, layout_.wave, ui::zone_wave(zones_[selected_]), p.x, p.y);
+        if (marker != ui::ZoneMarker::none) {
+            end_gesture();
+            drag_ = Drag{false, ui::ZoneEdge::none, marker, {static_cast<std::uint16_t>(selected_)}, zones_, p, false,
+                         -1, -1, next_gesture_++};
+            return;
+        }
     }
     if (to_juce(layout_.strip).contains(p)) {
         if (const auto key = ui::key_at(layout_.strip, view_, p.x)) {
@@ -1040,8 +1502,88 @@ void KeymapEditorComponent::mouseDown(const juce::MouseEvent& e)
     }
 }
 
-void KeymapEditorComponent::mouseUp(const juce::MouseEvent&)
+void KeymapEditorComponent::mouseDrag(const juce::MouseEvent& e)
 {
+    if (drag_) {
+        drag_to(e.getPosition(), e.mods.isShiftDown());
+    }
+}
+
+void KeymapEditorComponent::drag_to(juce::Point<int> p, bool shift)
+{
+    if (!drag_ || zones_.empty()) {
+        return;
+    }
+    if (!drag_->moved) {
+        if (p.getDistanceFrom(drag_->from) < 4) {
+            return; // still a tap
+        }
+        drag_->moved = true;
+        if (drag_->edge) {
+            repaint(to_juce(layout_.map)); // the map's image drawn once without the dragged tile
+        }
+    }
+    if (drag_->edge) {
+        const int v = ui::edge_value_at(layout_.map, view_, scale_, drag_->zone_edge, p.x, p.y);
+        if (v != drag_->value) {
+            drag_->value = v;
+            edit_zones(ui::drag_zone_edge(drag_->base, drag_->members, drag_->zone_edge, v), drag_->gesture);
+        }
+        return;
+    }
+    const auto& z = drag_->base[selected_];
+    const auto w = ui::zone_wave(z);
+    auto frame = ui::wave_frame_at(layout_.wave, w, p.x);
+    if (shift && z.sample != nullptr) {
+        frame = engine::nearest_zero_crossing(*z.sample, frame); // SHIFT: ZERO-X (as SHAPE, 0126)
+    }
+    if (frame != drag_->frame) {
+        drag_->frame = frame;
+        edit_zones(ui::drag_zone_marker(drag_->base, selected_, drag_->marker, frame), drag_->gesture);
+    }
+}
+
+void KeymapEditorComponent::end_drag()
+{
+    if (!drag_) {
+        return;
+    }
+    const auto d = std::move(*drag_);
+    drag_.reset();
+    undo_.seal();
+    if (!d.moved) {
+        return;
+    }
+    if (d.edge) {
+        rebuild_map(); // the axis follows the zones again; the image is drawn whole
+        repaint(to_juce(layout_.map).getUnion(to_juce(layout_.gutter)));
+        if (d.value >= 0) {
+            message(ui::edge_text(d.zone_edge, d.value));
+        }
+    } else if (!zones_.empty()) {
+        const auto w = ui::zone_wave(zones_[selected_]);
+        const auto frame = d.marker == ui::ZoneMarker::start        ? w.start
+                           : d.marker == ui::ZoneMarker::end        ? w.end
+                           : d.marker == ui::ZoneMarker::loop_start ? w.loop_start
+                                                                    : w.loop_end;
+        message(std::string(ui::zone_marker_name(d.marker)) + " " +
+                ui::time_text(static_cast<double>(frame) / std::max(1.0, w.rate)));
+    }
+}
+
+void KeymapEditorComponent::mouseUp(const juce::MouseEvent& e)
+{
+    if (drag_) {
+        const bool tap = !drag_->moved && drag_->edge;
+        end_drag();
+        if (tap) {
+            const auto p = e.getPosition();
+            if (const auto t = ui::hit_tile(layout_.map, view_, scale_, tiles_, p.x, p.y, selected_tile())) {
+                select(ui::tap_tile(tiles_[*t], selected_));
+            }
+        }
+        return;
+    }
     if (strip_key_ >= 0) {
         play_key(strip_key_, 0, false);
         strip_key_ = -1;
@@ -1062,8 +1604,12 @@ void KeymapEditorComponent::update_images()
     const ui::Rect map_area{layout_.gutter.x, layout_.map.y, layout_.map.right() - layout_.gutter.x, layout_.map.h};
     {
         const auto [c, r] = size(map_area);
-        if (map_image_.rev != tiles_rev_ || !(map_image_.view == view_) || map_image_.columns != c ||
-            map_image_.rows != r || !map_image_.image.isValid()) {
+        // An edge dragged: the image without the dragged tile, drawn once and
+        // kept while it moves (the tile is drawn over it, selected).
+        const bool for_drag = drag_ && drag_->edge && drag_->moved;
+        const bool stale = for_drag ? !map_image_.for_drag : map_image_.for_drag || map_image_.rev != tiles_rev_;
+        if (stale || !(map_image_.view == view_) || map_image_.columns != c || map_image_.rows != r ||
+            !map_image_.image.isValid()) {
             build_map_image(c, r, scale);
         }
     }
@@ -1086,6 +1632,18 @@ void KeymapEditorComponent::update_images()
 void KeymapEditorComponent::build_map_image(int columns, int rows, float scale)
 {
     ++map_draws_;
+    const bool for_drag = drag_ && drag_->edge && drag_->moved;
+    const auto dragged = [&](std::size_t t) {
+        if (!for_drag || t >= tiles_.size()) {
+            return false;
+        }
+        for (const auto z : tiles_[t].zones) {
+            if (std::find(drag_->members.begin(), drag_->members.end(), z) != drag_->members.end()) {
+                return true;
+            }
+        }
+        return false;
+    };
     const ui::Rect area{layout_.gutter.x, layout_.map.y, layout_.map.right() - layout_.gutter.x, layout_.map.h};
     juce::Image image(juce::Image::ARGB, columns, rows, true, juce::SoftwareImageType());
     {
@@ -1117,10 +1675,10 @@ void KeymapEditorComponent::build_map_image(int columns, int rows, float scale)
                 g.fillRect(ui::key_x(map, view_, k), map.y, 1, map.h);
             }
         }
-        // Every tile as it is unselected and silent.
+        // Every tile as it is unselected and silent (but the one dragged).
         for (std::size_t t = 0; t < tiles_.size(); ++t) {
             const auto r = ui::tile_rect(map, view_, scale_, tiles_[t]);
-            if (!r) {
+            if (!r || dragged(t)) {
                 continue;
             }
             const auto& tile = tiles_[t];
@@ -1154,14 +1712,17 @@ void KeymapEditorComponent::build_map_image(int columns, int rows, float scale)
                 g.fillRect(kx + (kw - m) * 0.5f, box.getBottom() - m - 2.0f, m, m);
             }
         }
-        // The overlaps, hatched.
+        // The overlaps, hatched (the dragged tile's are drawn over it).
         for (const auto& o : overlaps_) {
+            if (dragged(o.a) || dragged(o.b)) {
+                continue;
+            }
             if (const auto r = ui::range_rect(map, view_, scale_, o.key_lo, o.key_hi, o.vel_lo, o.vel_hi)) {
                 hatch(g, to_juce(*r).toFloat());
             }
         }
     }
-    map_image_ = {image, tiles_rev_, view_, axis_, columns, rows};
+    map_image_ = {image, tiles_rev_, view_, axis_, columns, rows, for_drag};
 }
 
 void KeymapEditorComponent::build_strip_image(int columns, int rows, float scale)
@@ -1333,6 +1894,37 @@ void KeymapEditorComponent::paint(juce::Graphics& g)
         text(g, "ALL " + juce::String(static_cast<int>(zones_.size())) + " ZONES", {r.x + 10, r.y + 32, r.w - 10, 14},
              theme::lavender, 11.0f);
     }
+    // The drop's question, over the map (its buttons are children).
+    if (drop_ && clip.intersects(drop_box_)) {
+        paint_drop(g);
+    }
+}
+
+void KeymapEditorComponent::demo_drag(double now_ms)
+{
+    if (!open_ || zones_.empty() || layout_.map.empty()) {
+        return;
+    }
+    if (!demo_drag_) {
+        // The selected zone's Key Hi edge, grabbed at its middle.
+        demo_drag_ = true;
+        const auto sel = selected_tile();
+        if (!sel) {
+            return;
+        }
+        const auto r = tile_bounds(*sel);
+        const juce::Point<int> at(r.getRight(), r.getCentreY());
+        drag_ = Drag{true, ui::ZoneEdge::key_hi, ui::ZoneMarker::none, tiles_[*sel].zones, zones_, at, false, -1, -1,
+                     next_gesture_++};
+    }
+    if (!drag_) {
+        return;
+    }
+    // Three keys out and back, a key every 100 ms or so.
+    const auto& b = drag_->base[drag_->members.front()];
+    const int key = std::clamp(b.key_hi + static_cast<int>(std::lround(3.0 * std::sin(now_ms / 300.0))) + 1, 1, 128);
+    const int x = ui::key_x(layout_.map, view_, std::min(key, view_.last() + 1));
+    drag_to({x, drag_->from.y + (drag_->moved ? 0 : 6)}, false);
 }
 
 void KeymapEditorComponent::paint_labels(juce::Graphics& g) const
@@ -1416,6 +2008,26 @@ void KeymapEditorComponent::paint_map_overlay(juce::Graphics& g) const
     g.reduceClipRegion(to_juce(layout_.map));
     const auto sel = selected_tile();
     std::vector<std::size_t> drawn;
+    // A picked group (LAYER, STACK): outlined (issue #202).
+    if (pick_ != ui::KeymapPick::zone) {
+        const auto p = picked();
+        for (std::size_t t = 0; t < tiles_.size(); ++t) {
+            if (sel && *sel == t) {
+                continue;
+            }
+            bool in = false;
+            for (const auto z : tiles_[t].zones) {
+                in = in || std::find(p.begin(), p.end(), z) != p.end();
+            }
+            if (const auto r = ui::tile_rect(layout_.map, view_, scale_, tiles_[t]); in && r) {
+                const auto box = to_juce(*r).toFloat().reduced(1.0f);
+                g.setColour(g22);
+                g.fillRect(box);
+                g.setColour(theme::green);
+                g.drawRect(box, 2.0f);
+            }
+        }
+    }
     for (std::size_t t = 0; t < tiles_.size(); ++t) {
         bool lit = false;
         for (const auto z : tiles_[t].zones) {
@@ -1545,24 +2157,25 @@ void KeymapEditorComponent::paint_wave(juce::Graphics& g) const
             text(g, "SOUNDING", tag, theme::background, 12.0f, juce::Justification::centred);
         }
     }
-    // The tabs: S and E filled, the loop's L hollow (shown; dragged in #202).
+    // The tabs: S and E filled, the loop's L hollow; dragged (issue #202),
+    // the one held lavender.
     const auto& t = layout_.tabs;
-    const auto tab = [&](double frame, const juce::String& word, bool filled) {
-        const float cx = fx(frame);
-        const int x = std::clamp(juce::roundToInt(cx) - 22, t.x, t.right() - 44);
-        const juce::Rectangle<int> b(x, t.y, 44, t.h);
-        g.setColour(filled ? theme::green : theme::background);
+    const auto held = drag_ && !drag_->edge ? drag_->marker : ui::ZoneMarker::none;
+    const auto tab = [&](double frame, const juce::String& word, bool filled, ui::ZoneMarker m) {
+        const auto b = to_juce(ui::zone_tab_rect(t, r, w.frames, frame));
+        const juce::Colour ink = m == held ? theme::lavender : theme::green;
+        g.setColour(filled || m == held ? ink : theme::background);
         g.fillRect(b);
-        g.setColour(theme::green);
+        g.setColour(ink);
         g.drawRect(b, 1);
-        text(g, word, b, filled ? theme::background : theme::green, 13.0f, juce::Justification::centred);
+        text(g, word, b, filled || m == held ? theme::background : ink, 13.0f, juce::Justification::centred);
     };
     if (!ui::zone_missing(z)) {
-        tab(static_cast<double>(w.start), "S", true);
-        tab(static_cast<double>(w.end), "E", true);
-        if (w.loop) {
-            tab(static_cast<double>(w.loop_start), "L", false);
-            tab(static_cast<double>(w.loop_end), "L", false);
+        tab(static_cast<double>(w.start), "S", true, ui::ZoneMarker::start);
+        tab(static_cast<double>(w.end), "E", true, ui::ZoneMarker::end);
+        if (w.loop) { // on top: a tie grabs the loop's
+            tab(static_cast<double>(w.loop_start), "L", false, ui::ZoneMarker::loop_start);
+            tab(static_cast<double>(w.loop_end), "L", false, ui::ZoneMarker::loop_end);
         }
     }
     const auto ro = ui::zone_readout(zones_, tiles_, overlaps_, selected_);

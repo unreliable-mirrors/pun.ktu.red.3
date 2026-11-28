@@ -109,6 +109,9 @@ public:
         // debug: the keymap editor open on the demo keymap, its zones sounding
         // (--demo-keymap, issue #201; implies --demo-shape=keymap)
         bool demo_keymap = false;
+        // --demo-keymap=drag (issue #202): and the selected zone's Key Hi
+        // edge dragged to and fro (frame timing while dragging)
+        bool demo_keymap_drag = false;
         // debug: a MIDI FX chain on the selected track, a detail or a strip
         // open (--demo-midi-fx=<state>, issue #84)
         std::optional<ui::MidiFxDemo> demo_midi_fx;

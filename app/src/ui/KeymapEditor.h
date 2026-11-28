@@ -31,10 +31,18 @@
 //   button the MORE; compact, the paged row's SHARED page.
 // - MIDI learn: every control is a "keymap_..." app action (perform()).
 //
-// Hooks for #202 (the editing actions): apply_zones() takes a new zone list
-// (one edit) and republishes it; on_zones_edited sees every applied list
-// (the undo's steps); hit_tile / range_rect in the model give the map's
-// geometry for dragging edges.
+// The editing actions (issue #202): the selected tile's edges drag on the
+// map (44 px grab areas, snapped to keys and velocity steps; the map's image
+// is drawn once without the dragged tile, which is drawn over it), the
+// wave's S / E / L tabs drag (SHIFT: the nearest zero crossing); PICK ZONE /
+// LAYER / STACK (group edits of Gain, Pan, Fine, X-Fade as offsets; the key
+// and velocity fields ZONE ONLY); ADD ZONE... (armed: a tap on the map, then
+// a file), a file dropped on the map (a new zone at that key, or onto a zone:
+// REPLACE / ADD AS RR / CANCEL), on the wave (REPLACE); SPLIT KEY / VEL,
+// MERGE ▶, a two-step DELETE, UNDO (64 steps a session, a drag one step).
+// Every edit goes through apply_zones() (republished through Keymap::make);
+// on_zones_edited sees every applied list. Files are read off the message
+// thread (load_sample_file).
 //
 // No keyboard focus (Control, 0102). The maths is in pun/ui/keymap_edit.hpp.
 
@@ -60,7 +68,7 @@
 
 namespace pun::app {
 
-class KeymapEditorComponent final : public juce::Component {
+class KeymapEditorComponent final : public juce::Component, public juce::FileDragAndDropTarget {
 public:
     explicit KeymapEditorComponent(ui::ViewModel& model);
     ~KeymapEditorComponent() override;
@@ -97,10 +105,31 @@ public:
     // Esc (and nothing else) closes it while open.
     bool key_pressed(const juce::KeyPress& key);
 
-    // Hook for #202: one edit, a new zone list for the keymap edited.
+    // One edit, a new zone list for the keymap edited (an UNDO step).
     void apply_zones(std::vector<engine::KeymapZone> zones);
-    // A replacing sample read (tests: waits for the read and applies it).
+    // A sample read (REPLACE..., ADD ZONE..., a drop; tests: waits for the
+    // read and applies it).
     void finish_load();
+    // A file dropped at (x, y) (as filesDropped): on the map a new zone at
+    // that key, or onto a zone the REPLACE / ADD AS RR question; on the wave
+    // REPLACE.
+    void drop_file(const std::filesystem::path& path, juce::Point<int> at);
+    // The drop's question (tests): open, and its answers.
+    [[nodiscard]] bool asking_drop() const noexcept { return drop_.has_value(); }
+    enum class DropAnswer : std::uint8_t { replace, round_robin, cancel };
+    void answer_drop(DropAnswer answer);
+    [[nodiscard]] Control* drop_button(DropAnswer answer) const noexcept;
+    [[nodiscard]] ui::KeymapPick pick() const noexcept { return pick_; }
+    [[nodiscard]] std::size_t undo_steps() const noexcept { return undo_.size(); }
+    [[nodiscard]] bool add_armed() const noexcept { return add_armed_; }
+    [[nodiscard]] bool delete_armed() const noexcept { return del_armed_; }
+    // --demo-keymap=drag: the selected zone's Key Hi edge dragged to and
+    // fro, through the drag's own path (frame timing).
+    void demo_drag(double now_ms);
+
+    // juce::FileDragAndDropTarget.
+    bool isInterestedInFileDrag(const juce::StringArray& files) override;
+    void filesDropped(const juce::StringArray& files, int x, int y) override;
 
     // State, for the frame and the tests.
     [[nodiscard]] std::size_t track() const noexcept { return track_; }
@@ -134,9 +163,33 @@ public:
     void paintOverChildren(juce::Graphics& g) override;
     void resized() override;
     void mouseDown(const juce::MouseEvent& e) override;
+    void mouseDrag(const juce::MouseEvent& e) override;
     void mouseUp(const juce::MouseEvent& e) override;
 
 private:
+    // Every edit: an UNDO step (edits of one gesture are one), then published.
+    void edit_zones(std::vector<engine::KeymapZone> zones, std::uint64_t gesture,
+                    std::optional<std::size_t> select_after = std::nullopt);
+    void put_zones(std::vector<engine::KeymapZone> zones); // publishes, no step
+    bool take(const ui::KeymapEdit& edit);                  // an action's result: applied, or its message
+    void message(const std::string& text, ui::MessageKind kind = ui::MessageKind::info);
+    [[nodiscard]] std::vector<std::uint16_t> picked() const;
+    [[nodiscard]] bool group_picked() const;                // more than one zone picked
+    [[nodiscard]] bool zone_only(ui::KeymapCtl ctl) const;  // refused now ("ZONE ONLY")
+    void refuse_zone_only(ui::KeymapCtl ctl);
+    void end_gesture();
+    std::uint64_t knob_gesture(ui::KeymapCtl ctl);
+    void undo();
+    void split(bool key);
+    void merge();
+    void delete_tapped();
+    void choose_file(std::function<void(std::filesystem::path)> chosen);
+    enum class LoadKind : std::uint8_t { replace, add, round_robin };
+    void start_load(LoadKind kind, std::size_t zone, int key, const std::filesystem::path& path);
+    void drag_to(juce::Point<int> p, bool shift);
+    void end_drag();
+    void place_drop_buttons();
+    void paint_drop(juce::Graphics& g) const;
     void load_zone(const engine::SamplerZone& zone);
     void rebuild_map();
     void publish_pending();
@@ -222,13 +275,57 @@ private:
     const engine::Mapping* mapping_ = nullptr;
     juce::String learn_key_;
 
-    // REPLACE...: the sample read off the message thread, for zone `index`.
+    // A sample read off the message thread: REPLACE (zone), ADD (key), ADD AS
+    // RR (zone), for the keymap it was asked on.
     struct Load {
+        LoadKind kind = LoadKind::replace;
         std::size_t zone = 0;
+        int key = 60;
         const engine::Keymap* keymap = nullptr;
         std::future<platform::LoadedSound> result;
     };
     std::optional<Load> load_;
+
+    // Issue #202: the editing state.
+    ui::KeymapPick pick_ = ui::KeymapPick::zone;
+    ui::KeymapUndo undo_;
+    std::uint64_t next_gesture_ = 1;
+    struct Knob {
+        ui::KeymapCtl ctl = ui::KeymapCtl::count;
+        std::uint64_t gesture = 0;
+        std::vector<engine::KeymapZone> base; // the zones as it began (group offsets)
+        double last_ms = 0.0;
+        bool dragged = false;
+    };
+    std::optional<Knob> knob_;     // a knob turned (by the mouse, or MIDI within 600 ms)
+    double refused_ms_ = -1e9;     // the last ZONE ONLY message
+    bool add_armed_ = false;
+    bool del_armed_ = false;
+    double del_until_ms_ = 0.0;
+    int last_key_ = -1;            // the key played last (SPLIT KEY)
+    struct Drag {
+        bool edge = true;          // an edge on the map, or a tab on the wave
+        ui::ZoneEdge zone_edge = ui::ZoneEdge::none;
+        ui::ZoneMarker marker = ui::ZoneMarker::none;
+        std::vector<std::uint16_t> members;
+        std::vector<engine::KeymapZone> base;
+        juce::Point<int> from;
+        bool moved = false;
+        int value = -1;
+        std::int64_t frame = -1;
+        std::uint64_t gesture = 0;
+    };
+    std::optional<Drag> drag_;
+    struct Drop {
+        std::size_t zone = 0;
+        const engine::Keymap* keymap = nullptr;
+        std::filesystem::path path;
+        juce::String text;
+    };
+    std::optional<Drop> drop_;
+    std::array<std::unique_ptr<TapButton>, 3> drop_buttons_{};
+    juce::Rectangle<int> drop_box_;
+    bool demo_drag_ = false;
     std::unique_ptr<juce::FileChooser> chooser_;
     std::array<juce::String, ui::keymap_ctl_count> looks_{}; // each control as last applied
 
@@ -240,6 +337,7 @@ private:
         ui::VelAxis axis = ui::VelAxis::linear;
         int columns = 0;
         int rows = 0;
+        bool for_drag = false; // drawn without the dragged tile (kept while it moves)
     };
     MapImage map_image_;
     MapImage strip_image_;

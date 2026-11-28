@@ -44,6 +44,13 @@ constexpr std::array<KeymapCtlSpec, keymap_ctl_count> specs{{
     {KeymapCtl::view_up, CtlKind::tap, "", "view_up"},
     {KeymapCtl::done, CtlKind::tap, "", "done"},
     {KeymapCtl::page, CtlKind::tap, "", "page"},
+    {KeymapCtl::pick, CtlKind::choice, "Pick", "pick"},
+    {KeymapCtl::add, CtlKind::tap, "Add", "add"},
+    {KeymapCtl::split_key, CtlKind::tap, "Split", "split_key"},
+    {KeymapCtl::split_vel, CtlKind::tap, "Split", "split_vel"},
+    {KeymapCtl::merge, CtlKind::tap, "Merge", "merge"},
+    {KeymapCtl::del, CtlKind::tap, "Delete", "delete"},
+    {KeymapCtl::undo, CtlKind::tap, "Undo", "undo"},
 }};
 
 std::size_t idx(KeymapCtl c) noexcept
@@ -91,6 +98,11 @@ std::vector<std::string> keymap_ctl_choices(KeymapCtl ctl, bool compact)
     switch (ctl) {
     case KeymapCtl::vel_axis: return {compact ? "LIN" : "LINEAR", "BANDS"};
     case KeymapCtl::sound: return {"A", "B"};
+    case KeymapCtl::pick:
+        if (compact) {
+            return {"ZONE", "LAYR", "STCK"};
+        }
+        return {"ZONE", "LAYER", "STACK"};
     default: return {};
     }
 }
@@ -100,7 +112,7 @@ std::vector<std::string> keymap_ctl_choices(KeymapCtl ctl, bool compact)
 
 std::string_view keymap_page_name(KeymapPage page) noexcept
 {
-    return page == KeymapPage::shared ? "SHARED" : "ZONE";
+    return page == KeymapPage::shared ? "SHARED" : page == KeymapPage::edit ? "EDIT" : "ZONE";
 }
 
 bool keymap_compact(int width) noexcept
@@ -171,7 +183,8 @@ KeymapEditLayout layout_keymap_edit(int w, int h, int page)
         int x = x0;
         for (const auto& [c, width] : std::initializer_list<std::pair<KeymapCtl, int>>{
                  {KeymapCtl::prev, 88}, {KeymapCtl::next, 88}, {KeymapCtl::follow, 104},
-                 {KeymapCtl::audition, 112}, {KeymapCtl::aud_vel, 96}}) {
+                 {KeymapCtl::audition, 112}, {KeymapCtl::aud_vel, 96}, {KeymapCtl::pick, 176},
+                 {KeymapCtl::undo, 80}}) {
             set(c, Rect{x, y, width, k::row_h});
             x += width + 8;
         }
@@ -198,6 +211,12 @@ KeymapEditLayout layout_keymap_edit(int w, int h, int page)
                                      KeymapCtl::vel_lo, KeymapCtl::vel_hi, KeymapCtl::gain, KeymapCtl::pan}) {
                     put(c, 1);
                 }
+            } else if (page_of == KeymapPage::edit) {
+                put(KeymapCtl::add, 2);
+                put(KeymapCtl::split_key, 1);
+                put(KeymapCtl::split_vel, 1);
+                put(KeymapCtl::merge, 1);
+                put(KeymapCtl::del, 2);
             } else {
                 for (const auto c : {KeymapCtl::set_root, KeymapCtl::play_range, KeymapCtl::round_robin,
                                      KeymapCtl::loop, KeymapCtl::xfade}) {
@@ -240,8 +259,19 @@ KeymapEditLayout layout_keymap_edit(int w, int h, int page)
     y += box_h + k::gap;
     int x = x0;
     for (const auto& [c, width] : std::initializer_list<std::pair<KeymapCtl, int>>{
-             {KeymapCtl::prev, 96}, {KeymapCtl::next, 96}, {KeymapCtl::follow, 120},
-             {KeymapCtl::audition, 116}, {KeymapCtl::aud_vel, 104}}) {
+             {KeymapCtl::prev, 88}, {KeymapCtl::next, 88}, {KeymapCtl::follow, 104},
+             {KeymapCtl::audition, 104}, {KeymapCtl::aud_vel, 96}}) {
+        set(c, Rect{x, y, width, k::row_h});
+        x += width + 8;
+    }
+    // Issue #202: the editing actions after a gap.
+    x += 8;
+    for (const auto& [c, width] : std::initializer_list<std::pair<KeymapCtl, int>>{
+             {KeymapCtl::pick, 192}, {KeymapCtl::add, 112}, {KeymapCtl::split_key, 100}, {KeymapCtl::split_vel, 100},
+             {KeymapCtl::merge, 92}, {KeymapCtl::del, 104}, {KeymapCtl::undo, 84}}) {
+        if (x + width > right) {
+            break; // never past the block (they all fit from 1400 px)
+        }
         set(c, Rect{x, y, width, k::row_h});
         x += width + 8;
     }
@@ -791,6 +821,649 @@ ZoneWave zone_wave(const KeymapZone& zone) noexcept
                                       static_cast<double>(w.loop_end - w.loop_start));
     }
     return w;
+}
+
+// ---------------------------------------------------------------------------
+// Editing
+
+namespace {
+
+bool holds_zone(std::span<const std::uint16_t> list, std::size_t z) noexcept
+{
+    return std::find(list.begin(), list.end(), static_cast<std::uint16_t>(z)) != list.end();
+}
+
+// `picked` and every member of their stacks, in zone order.
+std::vector<std::uint16_t> with_stacks(std::span<const MapTile> tiles, std::span<const std::uint16_t> picked)
+{
+    std::vector<std::uint16_t> out;
+    for (const auto& t : tiles) {
+        bool any = false;
+        for (const auto z : t.zones) {
+            any = any || holds_zone(picked, z);
+        }
+        if (any) {
+            out.insert(out.end(), t.zones.begin(), t.zones.end());
+        }
+    }
+    for (const auto z : picked) {
+        if (!holds_zone(out, z)) {
+            out.push_back(z); // not on a tile (tiles of other zones)
+        }
+    }
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
+KeymapEdit refused(std::span<const KeymapZone> zones, std::size_t selected, std::string message)
+{
+    KeymapEdit r;
+    r.zones = copy_of(zones);
+    r.selected = selected;
+    r.message = std::move(message);
+    return r;
+}
+
+KeymapZone fresh_zone(const KeymapZone& like, std::shared_ptr<const engine::Sample> sample)
+{
+    KeymapZone z = like;
+    z.sample = std::move(sample);
+    z.start = 0;
+    z.end = -1;
+    const double xfade = like.loop.crossfade_ms;
+    z.loop = engine::ZoneLoop{};
+    z.loop.crossfade_ms = xfade;
+    engine::clamp_keymap_zone(z);
+    return z;
+}
+
+std::string zones_word(std::size_t n)
+{
+    return std::to_string(n) + (n == 1 ? " ZONE" : " ZONES");
+}
+
+// Splits every zone of `targets` at `at` (key or velocity): lo..at-1 stays,
+// at..hi follows it as a new zone. The selected zone keeps its lower half.
+KeymapEdit split_at(std::span<const KeymapZone> zones, std::span<const std::uint16_t> targets, std::size_t selected,
+                    int at, bool key)
+{
+    const auto can = [&](const KeymapZone& z) {
+        return key ? (at > z.key_lo && at <= z.key_hi) : (at > z.vel_lo && at <= z.vel_hi);
+    };
+    std::size_t n = 0;
+    for (const auto t : targets) {
+        n += t < zones.size() && can(zones[t]) ? 1 : 0;
+    }
+    if (n == 0) {
+        return refused(zones, selected, key ? "CAN'T SPLIT: ONE KEY WIDE" : "CAN'T SPLIT: ONE VELOCITY WIDE");
+    }
+    if (zones.size() + n > engine::Keymap::max_zones) {
+        return refused(zones, selected, "CAN'T SPLIT: " + keymap_full_text());
+    }
+    KeymapEdit r;
+    r.ok = true;
+    r.zones.reserve(zones.size() + n);
+    for (std::size_t i = 0; i < zones.size(); ++i) {
+        if (i == selected) {
+            r.selected = r.zones.size();
+        }
+        if (!holds_zone(targets, i) || !can(zones[i])) {
+            r.zones.push_back(zones[i]);
+            continue;
+        }
+        KeymapZone lo = zones[i];
+        KeymapZone hi = zones[i];
+        if (key) {
+            lo.key_hi = static_cast<std::uint8_t>(at - 1);
+            hi.key_lo = static_cast<std::uint8_t>(at);
+        } else {
+            lo.vel_hi = static_cast<std::uint8_t>(at - 1);
+            hi.vel_lo = static_cast<std::uint8_t>(at);
+        }
+        r.zones.push_back(lo);
+        r.zones.push_back(hi);
+    }
+    r.message = "SPLIT " + zones_word(n) + (key ? " AT " + note_name(at) + " \xc2\xb7 BOTH KEEP THE SAMPLE AND ROOT"
+                                                : " AT VEL " + pad_number(at, 3) + " \xc2\xb7 BOTH KEEP THE SAMPLE");
+    return r;
+}
+
+} // namespace
+
+std::vector<std::uint16_t> picked_zones(std::span<const KeymapZone> zones, std::span<const MapTile> tiles,
+                                        std::size_t selected, KeymapPick pick)
+{
+    std::vector<std::uint16_t> out;
+    if (selected >= zones.size()) {
+        return out;
+    }
+    const auto& s = zones[selected];
+    switch (pick) {
+    case KeymapPick::layer:
+        for (std::size_t i = 0; i < zones.size(); ++i) {
+            if (zones[i].vel_lo == s.vel_lo && zones[i].vel_hi == s.vel_hi) {
+                out.push_back(static_cast<std::uint16_t>(i));
+            }
+        }
+        break;
+    case KeymapPick::stack:
+        if (const auto t = tile_of_zone(tiles, selected)) {
+            out = tiles[*t].zones;
+            std::sort(out.begin(), out.end());
+        }
+        break;
+    case KeymapPick::zone: break;
+    }
+    if (out.empty()) {
+        out.push_back(static_cast<std::uint16_t>(selected));
+    }
+    return out;
+}
+
+bool keymap_group_ctl(KeymapCtl ctl) noexcept
+{
+    return ctl == KeymapCtl::gain || ctl == KeymapCtl::pan || ctl == KeymapCtl::fine || ctl == KeymapCtl::xfade;
+}
+
+bool keymap_zone_only(KeymapCtl ctl) noexcept
+{
+    switch (ctl) {
+    case KeymapCtl::key_lo:
+    case KeymapCtl::key_hi:
+    case KeymapCtl::root:
+    case KeymapCtl::set_root:
+    case KeymapCtl::vel_lo:
+    case KeymapCtl::vel_hi: return true;
+    default: return false;
+    }
+}
+
+std::vector<KeymapZone> group_keymap_value(std::span<const KeymapZone> base, std::span<const std::uint16_t> picked,
+                                           std::size_t selected, KeymapCtl ctl, float value)
+{
+    auto out = set_keymap_value(base, selected, ctl, value);
+    if (!keymap_group_ctl(ctl) || selected >= base.size()) {
+        return out;
+    }
+    const double offset = static_cast<double>(*keymap_value(out[selected], ctl)) -
+                          static_cast<double>(*keymap_value(base[selected], ctl));
+    for (const auto p : picked) {
+        if (p == selected || p >= out.size()) {
+            continue;
+        }
+        auto& z = out[p];
+        const auto& b = base[p];
+        switch (ctl) {
+        case KeymapCtl::gain: z.gain_db = std::round((b.gain_db + offset) * 10.0) / 10.0; break;
+        case KeymapCtl::pan: z.pan = std::round((b.pan + offset) * 100.0) / 100.0; break;
+        case KeymapCtl::fine: z.fine_tune_cents = std::round(b.fine_tune_cents + offset); break;
+        case KeymapCtl::xfade:
+            z.loop.crossfade_ms = std::clamp(std::round(b.loop.crossfade_ms + offset), 0.0,
+                                             engine::ZoneLoop::max_crossfade_ms);
+            break;
+        default: break;
+        }
+        engine::clamp_keymap_zone(z); // gain, pan and fine to their ranges
+    }
+    return out;
+}
+
+std::string keymap_full_text()
+{
+    return "THE KEYMAP IS FULL: " + std::to_string(engine::Keymap::max_zones) + " ZONES";
+}
+
+ZoneEdge hit_edge(const Rect& map, const KeyView& view, const VelScale& scale, const MapTile& tile, int x,
+                  int y) noexcept
+{
+    const auto r = tile_rect(map, view, scale, tile);
+    if (!r) {
+        return ZoneEdge::none;
+    }
+    constexpr int half = edge_grab / 2;
+    ZoneEdge best = ZoneEdge::none;
+    int dist = half + 1;
+    const auto consider = [&](ZoneEdge e, int d, bool shown) {
+        if (shown && d < dist) {
+            dist = d;
+            best = e;
+        }
+    };
+    const bool in_y = y >= r->y && y < r->bottom();
+    const bool in_x = x >= r->x && x < r->right();
+    // An edge cut off by the view isn't there to grab.
+    consider(ZoneEdge::key_lo, std::abs(x - r->x), in_y && tile.key_lo >= view.first);
+    consider(ZoneEdge::key_hi, std::abs(x - r->right()), in_y && tile.key_hi <= view.last());
+    consider(ZoneEdge::vel_hi, std::abs(y - r->y), in_x);
+    consider(ZoneEdge::vel_lo, std::abs(y - r->bottom()), in_x);
+    return dist <= half ? best : ZoneEdge::none;
+}
+
+int vel_at(const Rect& map, const VelScale& scale, int y) noexcept
+{
+    int best = 0;
+    double dist = 1e9;
+    for (int v = 0; v <= 127; ++v) {
+        const double d = std::abs(vel_y(map, scale, v) - static_cast<double>(y));
+        if (d < dist) {
+            dist = d;
+            best = v;
+        }
+    }
+    return best;
+}
+
+int edge_value_at(const Rect& map, const KeyView& view, const VelScale& scale, ZoneEdge edge, int x, int y) noexcept
+{
+    switch (edge) {
+    case ZoneEdge::key_lo:
+    case ZoneEdge::key_hi: {
+        // The nearest key boundary: boundary b is key b's left edge.
+        const double f = map.w > 0 ? static_cast<double>(x - map.x) * view.count / map.w : 0.0;
+        const int b = std::clamp(view.first + static_cast<int>(std::lround(f)), 0, 128);
+        return edge == ZoneEdge::key_lo ? std::min(b, 127) : std::max(b - 1, 0);
+    }
+    case ZoneEdge::vel_lo:
+    case ZoneEdge::vel_hi: {
+        // The bands' edges within vel_snap_px, else the nearest velocity.
+        int v = vel_at(map, scale, y);
+        double dist = vel_snap_px + 0.5;
+        for (const int e : scale.edges) {
+            const double d = std::abs(vel_y(map, scale, e) - static_cast<double>(y));
+            if (d < dist) {
+                dist = d;
+                v = e;
+            }
+        }
+        // The top is v; the bottom's edge v is one under Vel Lo.
+        return edge == ZoneEdge::vel_hi ? std::clamp(v, 1, 127) : std::clamp(v + 1, 1, 127);
+    }
+    case ZoneEdge::none: break;
+    }
+    return 0;
+}
+
+std::vector<KeymapZone> drag_zone_edge(std::span<const KeymapZone> base, std::span<const std::uint16_t> members,
+                                       ZoneEdge edge, int value)
+{
+    auto out = copy_of(base);
+    for (const auto m : members) {
+        if (m >= out.size()) {
+            continue;
+        }
+        auto& z = out[m];
+        switch (edge) {
+        case ZoneEdge::key_lo: z.key_lo = static_cast<std::uint8_t>(std::clamp(value, 0, static_cast<int>(z.key_hi))); break;
+        case ZoneEdge::key_hi: z.key_hi = static_cast<std::uint8_t>(std::clamp(value, static_cast<int>(z.key_lo), 127)); break;
+        case ZoneEdge::vel_lo: z.vel_lo = static_cast<std::uint8_t>(std::clamp(value, 1, static_cast<int>(z.vel_hi))); break;
+        case ZoneEdge::vel_hi: z.vel_hi = static_cast<std::uint8_t>(std::clamp(value, static_cast<int>(z.vel_lo), 127)); break;
+        case ZoneEdge::none: break;
+        }
+    }
+    return out;
+}
+
+std::string edge_text(ZoneEdge edge, int value)
+{
+    switch (edge) {
+    case ZoneEdge::key_lo: return "KEY LO " + note_name(value);
+    case ZoneEdge::key_hi: return "KEY HI " + note_name(value);
+    case ZoneEdge::vel_lo: return "VEL LO " + pad_number(value, 3);
+    case ZoneEdge::vel_hi: return "VEL HI " + pad_number(value, 3);
+    case ZoneEdge::none: break;
+    }
+    return {};
+}
+
+Rect zone_tab_rect(const Rect& tabs, const Rect& wave, std::int64_t frames, double frame) noexcept
+{
+    const int cx = static_cast<int>(std::lround(frame_x(wave, std::max<std::int64_t>(1, frames), frame)));
+    const int x = std::clamp(cx - edge_grab / 2, tabs.x, std::max(tabs.x, tabs.right() - edge_grab));
+    return Rect{x, tabs.y, edge_grab, tabs.h};
+}
+
+ZoneMarker hit_zone_tab(const Rect& tabs, const Rect& wave, const ZoneWave& w, int x, int y) noexcept
+{
+    if (w.frames <= 0) {
+        return ZoneMarker::none;
+    }
+    // 44 px tall: the row and the wave's bottom 16 px.
+    const int top = tabs.bottom() - edge_grab;
+    if (y < top || y >= tabs.bottom()) {
+        return ZoneMarker::none;
+    }
+    ZoneMarker best = ZoneMarker::none;
+    int dist = edge_grab;
+    const auto consider = [&](ZoneMarker m, std::int64_t frame) {
+        const auto r = zone_tab_rect(tabs, wave, w.frames, static_cast<double>(frame));
+        if (x < r.x || x >= r.right()) {
+            return;
+        }
+        const int d = std::abs(x - (r.x + r.w / 2));
+        if (d < dist || (d == dist && (m == ZoneMarker::loop_start || m == ZoneMarker::loop_end))) {
+            dist = d;
+            best = m;
+        }
+    };
+    consider(ZoneMarker::start, w.start);
+    consider(ZoneMarker::end, w.end);
+    if (w.loop) {
+        consider(ZoneMarker::loop_start, w.loop_start);
+        consider(ZoneMarker::loop_end, w.loop_end);
+    }
+    return best;
+}
+
+std::int64_t wave_frame_at(const Rect& wave, const ZoneWave& w, int x) noexcept
+{
+    const double f = x_frame(wave, std::max<std::int64_t>(1, w.frames), static_cast<double>(x));
+    return std::clamp<std::int64_t>(static_cast<std::int64_t>(std::llround(f)), 0, w.frames);
+}
+
+std::vector<KeymapZone> drag_zone_marker(std::span<const KeymapZone> zones, std::size_t k, ZoneMarker marker,
+                                         std::int64_t frame)
+{
+    auto out = copy_of(zones);
+    if (k >= out.size() || zone_missing(out[k])) {
+        return out;
+    }
+    auto& z = out[k];
+    const auto w = zone_wave(z);
+    const std::int64_t frames = w.frames;
+    switch (marker) {
+    case ZoneMarker::start: {
+        // With the loop on, S stays a loop's length before its end.
+        const std::int64_t hi = w.loop ? w.loop_end - min_loop_frames : w.end - 1;
+        z.start = std::clamp<std::int64_t>(frame, 0, std::max<std::int64_t>(0, hi));
+        if (w.loop && z.loop.start < z.start) {
+            z.loop.start = z.start;
+        }
+        break;
+    }
+    case ZoneMarker::end: {
+        const std::int64_t lo = w.loop ? w.loop_start + min_loop_frames : w.start + 1;
+        const std::int64_t e = std::clamp<std::int64_t>(frame, std::min(lo, frames), frames);
+        z.end = e >= frames && z.start == 0 ? -1 : e;
+        if (w.loop && z.loop.end >= 0 && z.loop.end > e) {
+            z.loop.end = e;
+        }
+        break;
+    }
+    case ZoneMarker::loop_start:
+        if (w.loop) {
+            z.loop.start = std::clamp<std::int64_t>(frame, w.start, std::max(w.start, w.loop_end - min_loop_frames));
+        }
+        break;
+    case ZoneMarker::loop_end:
+        if (w.loop) {
+            const std::int64_t e = std::clamp<std::int64_t>(frame, std::min(w.loop_start + min_loop_frames, w.end), w.end);
+            z.loop.end = e;
+        }
+        break;
+    case ZoneMarker::none: break;
+    }
+    engine::clamp_keymap_zone(z);
+    return out;
+}
+
+std::string_view zone_marker_name(ZoneMarker marker) noexcept
+{
+    switch (marker) {
+    case ZoneMarker::start: return "START";
+    case ZoneMarker::end: return "END";
+    case ZoneMarker::loop_start: return "LOOP START";
+    case ZoneMarker::loop_end: return "LOOP END";
+    case ZoneMarker::none: break;
+    }
+    return {};
+}
+
+KeymapEdit add_keymap_zone(std::span<const KeymapZone> zones, int key, std::shared_ptr<const engine::Sample> sample)
+{
+    const std::size_t sel = zones.empty() ? 0 : zones.size() - 1;
+    if (sample == nullptr) {
+        return refused(zones, sel, "CAN'T ADD: NO SAMPLE");
+    }
+    if (zones.size() >= engine::Keymap::max_zones) {
+        return refused(zones, sel, "CAN'T ADD: " + keymap_full_text());
+    }
+    key = std::clamp(key, 0, 127);
+    KeymapZone z;
+    z.key_lo = z.key_hi = z.root_key = static_cast<std::uint8_t>(key);
+    z.vel_lo = 1;
+    z.vel_hi = 127;
+    z = fresh_zone(z, std::move(sample));
+    KeymapEdit r;
+    r.ok = true;
+    r.zones = copy_of(zones);
+    r.zones.push_back(z);
+    r.selected = r.zones.size() - 1;
+    std::size_t over = 0;
+    for (std::size_t i = 0; i + 1 < r.zones.size(); ++i) {
+        const auto& o = r.zones[i];
+        over += key >= o.key_lo && key <= o.key_hi ? 1 : 0;
+    }
+    r.message = "ADDED A ZONE ON " + note_name(key) + " \xc2\xb7 VEL 001-127 \xc2\xb7 ROOT " + note_name(key) +
+                (over > 0 ? " \xc2\xb7 OVERLAP HATCHED" : "");
+    return r;
+}
+
+KeymapEdit add_round_robin(std::span<const KeymapZone> zones, std::size_t k, std::shared_ptr<const engine::Sample> sample)
+{
+    if (k >= zones.size() || sample == nullptr) {
+        return refused(zones, std::min(k, zones.empty() ? 0 : zones.size() - 1), "CAN'T ADD AS RR: NO SAMPLE");
+    }
+    if (zones.size() >= engine::Keymap::max_zones) {
+        return refused(zones, k, "CAN'T ADD AS RR: " + keymap_full_text());
+    }
+    KeymapEdit r;
+    r.ok = true;
+    r.zones = copy_of(zones);
+    std::uint32_t group = zones[k].group;
+    if (group == 0) {
+        std::uint32_t top = 0;
+        for (const auto& z : zones) {
+            top = std::max(top, z.group);
+        }
+        group = std::min(top + 1, KeymapZone::max_group);
+        r.zones[k].group = group;
+    }
+    // After the stack's last member (the zones of the group with k's ranges).
+    std::size_t last = k;
+    for (std::size_t i = 0; i < zones.size(); ++i) {
+        if (zones[i].group == group && same_ranges(zones[i], zones[k])) {
+            last = std::max(last, i);
+        }
+    }
+    auto z = fresh_zone(zones[k], std::move(sample));
+    z.group = group;
+    r.zones.insert(r.zones.begin() + static_cast<std::ptrdiff_t>(last + 1), z);
+    r.selected = last + 1;
+    std::size_t members = 0;
+    for (const auto& q : r.zones) {
+        members += q.group == group && same_ranges(q, z) ? 1 : 0;
+    }
+    r.message = "ADDED AS ROUND ROBIN " + std::to_string(members) + " OF " + std::to_string(members) + " \xc2\xb7 " +
+                key_range_text(z.key_lo, z.key_hi) + " VEL " + vel_band_text(VelBand{z.vel_lo, z.vel_hi});
+    return r;
+}
+
+KeymapEdit split_keymap_key(std::span<const KeymapZone> zones, std::span<const MapTile> tiles,
+                            std::span<const std::uint16_t> picked, std::size_t selected, std::optional<int> key)
+{
+    if (selected >= zones.size()) {
+        return refused(zones, 0, "CAN'T SPLIT: NO ZONE");
+    }
+    const auto& s = zones[selected];
+    int at = (s.key_lo + s.key_hi + 1) / 2;
+    if (key && *key > s.key_lo && *key <= s.key_hi) {
+        at = *key;
+    }
+    return split_at(zones, with_stacks(tiles, picked), selected, at, true);
+}
+
+KeymapEdit split_keymap_vel(std::span<const KeymapZone> zones, std::span<const MapTile> tiles,
+                            std::span<const std::uint16_t> picked, std::size_t selected, std::optional<int> vel)
+{
+    if (selected >= zones.size()) {
+        return refused(zones, 0, "CAN'T SPLIT: NO ZONE");
+    }
+    const auto& s = zones[selected];
+    int at = (s.vel_lo + s.vel_hi + 1) / 2;
+    if (vel && *vel > s.vel_lo && *vel <= s.vel_hi) {
+        at = *vel;
+    }
+    return split_at(zones, with_stacks(tiles, picked), selected, at, false);
+}
+
+KeymapEdit merge_keymap_next(std::span<const KeymapZone> zones, std::span<const MapTile> tiles, std::size_t selected)
+{
+    if (selected >= zones.size()) {
+        return refused(zones, 0, "NOTHING TO MERGE");
+    }
+    const auto partner = [&](std::size_t m, bool keys, const std::vector<std::size_t>& taken) -> std::optional<std::size_t> {
+        const auto& a = zones[m];
+        const auto order = zone_order(zones);
+        for (const auto i : order) {
+            if (i == m || std::find(taken.begin(), taken.end(), i) != taken.end()) {
+                continue;
+            }
+            const auto& b = zones[i];
+            if (b.sample != a.sample || b.group != a.group) {
+                continue;
+            }
+            const bool adjacent = keys ? (b.vel_lo == a.vel_lo && b.vel_hi == a.vel_hi && b.key_lo == a.key_hi + 1)
+                                       : (b.key_lo == a.key_lo && b.key_hi == a.key_hi && b.vel_lo == a.vel_hi + 1);
+            if (adjacent) {
+                return i;
+            }
+        }
+        return std::nullopt;
+    };
+    bool keys = true;
+    if (!partner(selected, true, {})) {
+        keys = false;
+        if (!partner(selected, false, {})) {
+            return refused(zones, selected, "NOTHING TO MERGE: NO NEXT ZONE WITH THE SAME SAMPLE");
+        }
+    }
+    // The selected zone's stack merges member by member.
+    std::vector<std::uint16_t> members{static_cast<std::uint16_t>(selected)};
+    if (const auto t = tile_of_zone(tiles, selected)) {
+        members = tiles[*t].zones;
+    }
+    std::vector<std::size_t> drop;
+    std::vector<std::pair<std::size_t, std::size_t>> pairs;
+    for (const auto m : members) {
+        if (std::find(drop.begin(), drop.end(), m) != drop.end()) {
+            continue;
+        }
+        std::vector<std::size_t> taken = drop;
+        for (const auto q : members) {
+            taken.push_back(q);
+        }
+        if (const auto p = partner(m, keys, taken)) {
+            pairs.emplace_back(m, *p);
+            drop.push_back(*p);
+        }
+    }
+    auto merged = copy_of(zones);
+    for (const auto& [m, p] : pairs) {
+        if (keys) {
+            merged[m].key_hi = zones[p].key_hi;
+        } else {
+            merged[m].vel_hi = zones[p].vel_hi;
+        }
+    }
+    KeymapEdit r;
+    r.ok = true;
+    for (std::size_t i = 0; i < merged.size(); ++i) {
+        if (std::find(drop.begin(), drop.end(), i) != drop.end()) {
+            continue;
+        }
+        if (i == selected) {
+            r.selected = r.zones.size();
+        }
+        r.zones.push_back(merged[i]);
+    }
+    const auto& s = r.zones[r.selected];
+    r.message = "MERGED " + zones_word(pairs.size() * 2) + " \xc2\xb7 " + key_range_text(s.key_lo, s.key_hi) + " VEL " +
+                vel_band_text(VelBand{s.vel_lo, s.vel_hi}) + " \xc2\xb7 ROOT " + note_name(s.root_key);
+    return r;
+}
+
+KeymapEdit delete_keymap_zones(std::span<const KeymapZone> zones, std::span<const std::uint16_t> picked,
+                               std::size_t selected)
+{
+    std::size_t n = 0;
+    for (std::size_t i = 0; i < zones.size(); ++i) {
+        n += holds_zone(picked, i) ? 1 : 0;
+    }
+    if (n == 0) {
+        return refused(zones, selected, "NOTHING TO DELETE");
+    }
+    if (n >= zones.size()) {
+        return refused(zones, selected, "CAN'T DELETE: A KEYMAP KEEPS ONE ZONE");
+    }
+    // The next zone in the order that stays.
+    const auto order = zone_order(zones);
+    const auto at = std::find(order.begin(), order.end(), static_cast<std::uint16_t>(selected));
+    std::size_t next = 0;
+    const std::size_t from = at == order.end() ? 0 : static_cast<std::size_t>(at - order.begin());
+    for (std::size_t d = 1; d <= order.size(); ++d) {
+        const auto c = order[(from + d) % order.size()];
+        if (!holds_zone(picked, c)) {
+            next = c;
+            break;
+        }
+    }
+    KeymapEdit r;
+    r.ok = true;
+    for (std::size_t i = 0; i < zones.size(); ++i) {
+        if (holds_zone(picked, i)) {
+            continue;
+        }
+        if (i == next) {
+            r.selected = r.zones.size();
+        }
+        r.zones.push_back(zones[i]);
+    }
+    r.message = "DELETED " + zones_word(n) + " \xc2\xb7 UNDO BRINGS " + (n == 1 ? "IT" : "THEM") + " BACK";
+    return r;
+}
+
+std::string delete_armed_text(std::size_t count)
+{
+    return "DELETE " + zones_word(count) + "? TAP AGAIN";
+}
+
+void KeymapUndo::record(std::span<const KeymapZone> before, std::size_t selected, std::uint64_t gesture)
+{
+    if (gesture != 0 && gesture == last_gesture_ && !steps_.empty()) {
+        return; // the same drag or turn: one step
+    }
+    last_gesture_ = gesture;
+    if (steps_.size() >= max_steps) {
+        steps_.erase(steps_.begin());
+    }
+    steps_.push_back(Step{copy_of(before), selected});
+}
+
+std::optional<KeymapUndo::Step> KeymapUndo::undo()
+{
+    last_gesture_ = 0;
+    if (steps_.empty()) {
+        return std::nullopt;
+    }
+    auto s = std::move(steps_.back());
+    steps_.pop_back();
+    return s;
+}
+
+void KeymapUndo::clear() noexcept
+{
+    steps_.clear();
+    last_gesture_ = 0;
 }
 
 // ---------------------------------------------------------------------------

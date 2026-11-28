@@ -79,7 +79,7 @@ TEST_CASE("keymap edit: the layout at 1920 and at 1280", "[ui][keymap]")
     // 1280 x 800 with the bottom row folded: 960 x 528.
     const auto c0 = u::layout_keymap_edit(960, 528, 0);
     CHECK(c0.compact);
-    CHECK(c0.pages == 3);
+    CHECK(c0.pages == 4);
     CHECK_FALSE(c0.overview.empty());
     CHECK(c0.overview.bottom() < c0.map.y);
     CHECK(c0.map.h >= u::keymap_edit::min_map_h);
@@ -97,11 +97,26 @@ TEST_CASE("keymap edit: the layout at 1920 and at 1280", "[ui][keymap]")
     CHECK(c1.rect(KeymapCtl::key_lo).empty());
     CHECK_FALSE(c1.rect(KeymapCtl::sample).empty());
     CHECK_FALSE(c1.rect(KeymapCtl::set_root).empty());
-    const auto c2 = u::layout_keymap_edit(960, 528, 2);
+    // Issue #202: the EDIT page (ADD ZONE..., SPLIT, MERGE, DELETE); PICK and
+    // UNDO in the actions row on every page.
+    const auto ce = u::layout_keymap_edit(960, 528, 2);
+    for (const auto c : {KeymapCtl::add, KeymapCtl::split_key, KeymapCtl::split_vel, KeymapCtl::merge, KeymapCtl::del}) {
+        INFO(u::keymap_action_name(c));
+        CHECK_FALSE(ce.rect(c).empty());
+        CHECK(inside(ce.rect(c), 960, 528));
+        CHECK(c0.rect(c).empty());
+    }
+    for (const auto& l : {c0, c1, ce}) {
+        CHECK_FALSE(l.rect(KeymapCtl::pick).empty());
+        CHECK_FALSE(l.rect(KeymapCtl::undo).empty());
+        CHECK(inside(l.rect(KeymapCtl::undo), 960, 528));
+    }
+    CHECK(u::keymap_page_name(u::KeymapPage::edit) == "EDIT");
+    const auto c2 = u::layout_keymap_edit(960, 528, 3);
     CHECK_FALSE(c2.shared.empty());
     CHECK(inside(c2.shared, 960, 528));
     CHECK(c2.rect(KeymapCtl::gain).empty());
-    CHECK(u::layout_keymap_edit(960, 528, 7).page == 2); // clamped
+    CHECK(u::layout_keymap_edit(960, 528, 7).page == 3); // clamped
 
     // The frame: the bottom row folds to 64 on a short window while the
     // editor is open, at most 220 elsewhere; it comes back when it closes.

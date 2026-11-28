@@ -1305,6 +1305,9 @@ void FrameComponent::tick()
         }
         const bool was_open = keymap_editor_.is_open();
         keymap_editor_.tick(dirty, start);
+        if (options_.demo_keymap_drag) {
+            keymap_editor_.demo_drag(start); // issue #202
+        }
         // --demo-keymap: open once the demo keymap is on the track.
         if (options_.demo_keymap && !demo_keymap_opened_ && !was_open && model_.shape().has_zone &&
             ui::edited_keymap(model_.shape().zone, engine::SoundSlot::a) != nullptr) {

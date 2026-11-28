@@ -130,6 +130,7 @@ constexpr Word parts[] = {
     {"rr", "ROUND ROBIN"}, // issue #201: the keymap editor
     {"lo", "LO"}, {"hi", "HI"}, {"key", "KEY"}, {"axis", "AXIS"}, {"zone", "ZONE"}, {"audition", "AUDITION"},
     {"range", "RANGE"}, {"replace", "REPLACE"}, {"done", "DONE"}, {"view", "VIEW"},
+    {"pick", "PICK"}, {"split", "SPLIT"}, {"merge", "MERGE"}, {"delete", "DELETE"}, // issue #202
     // Plain words.
     {"slice", "SLICE"}, {"parts", "PARTS"}, {"grid", "GRID"}, {"choke", "CHOKE"}, {"info", "INFO"},
     {"age", "AGE"}, {"wow", "WOW"}, {"flutter", "FLUTTER"}, {"hiss", "HISS"}, {"crackle", "CRACKLE"},

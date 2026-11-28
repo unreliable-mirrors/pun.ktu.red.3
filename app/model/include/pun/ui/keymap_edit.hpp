@@ -22,9 +22,10 @@
 // - MIDI learn: every control is an app action ("keymap_gain"), with words
 //   in the mapping table; SHAPE's EDIT KEYMAP is "keymap_edit".
 //
-// The editing actions (drag edges, add, split, merge, delete, round-robin
-// drop, group edits, undo) are issue #202; they work on the same zone lists
-// (KeymapEdit's `zones`) and republish the same way.
+// - The editing actions (issue #202): dragging zone edges on the map and
+//   the wave's S / E / L tabs, PICK ZONE / LAYER / STACK and group edits,
+//   ADD ZONE..., the drop's REPLACE / ADD AS RR, SPLIT KEY / VEL, MERGE ▶,
+//   DELETE, UNDO; each a new zone list, republished the same way.
 //
 // Message thread only.
 
@@ -68,7 +69,7 @@ inline constexpr int view_step = 12;        // ◀ ▶: an octave
 inline constexpr int wave_w_wide = 830;     // the wave's column at 1920 (the fields beside it)
 inline constexpr int column_gap = 16;
 inline constexpr int field_columns = 5;     // the fields' grid at 1920
-inline constexpr int tabs_h = 28;           // S / E / L under the wave (shown, not dragged: #202)
+inline constexpr int tabs_h = 28;           // S / E / L under the wave (dragged: #202)
 inline constexpr int readout_h = 18;
 inline constexpr int compact_wave_h = 70;
 inline constexpr int wide_wave_h = 148;
@@ -108,6 +109,14 @@ enum class KeymapCtl : std::uint8_t {
     view_up,     // compact: tap ▶
     done,        // tap DONE: back to SHAPE (Esc too)
     page,        // compact: the paged row's page (ZONE 1/3 ...)
+    // The editing actions (issue #202).
+    pick,        // choice ZONE / LAYER / STACK: what Gain, Pan, Fine and X-Fade edit
+    add,         // tap ADD ZONE...: armed, a tap on the map makes a one-key zone there
+    split_key,   // tap SPLIT KEY: at the key played last (in the zone), else its middle
+    split_vel,   // tap SPLIT VEL: at AUD VEL (inside the zone's range), else its middle
+    merge,       // tap MERGE ▶: with the next zone of the same sample, ranges adjacent
+    del,         // tap DELETE: armed, a second tap deletes the picked zones
+    undo,        // tap UNDO: the last edit of this session (64 steps)
     count
 };
 inline constexpr std::size_t keymap_ctl_count = static_cast<std::size_t>(KeymapCtl::count);
@@ -125,10 +134,11 @@ struct KeymapCtlSpec {
 // ---------------------------------------------------------------------------
 // Layout
 
-// The paged row's pages (compact).
-enum class KeymapPage : std::uint8_t { zone, zone_more, shared, count };
+// The paged row's pages (compact). EDIT (issue #202): ADD ZONE..., SPLIT
+// KEY, SPLIT VEL, MERGE ▶, DELETE (PICK and UNDO are in the actions row).
+enum class KeymapPage : std::uint8_t { zone, zone_more, edit, shared, count };
 inline constexpr int keymap_page_count = static_cast<int>(KeymapPage::count);
-[[nodiscard]] std::string_view keymap_page_name(KeymapPage page) noexcept; // "ZONE", "ZONE", "SHARED"
+[[nodiscard]] std::string_view keymap_page_name(KeymapPage page) noexcept; // "ZONE", "ZONE", "EDIT", "SHARED"
 
 struct KeymapEditLayout {
     bool compact = false;
@@ -331,6 +341,142 @@ struct ZoneWave {
     double crossfade_frames = 0.0; // the X-Fade's frames before the loop's end
 };
 [[nodiscard]] ZoneWave zone_wave(const engine::KeymapZone& zone) noexcept;
+
+// ---------------------------------------------------------------------------
+// Editing (issue #202, ADR 0233)
+
+// PICK: what an edit of Gain, Pan, Fine or X-Fade reaches. ZONE: the
+// selected zone; LAYER: every zone with its velocity range; STACK: its
+// round-robin stack (its tile's members). Picked zones are outlined.
+enum class KeymapPick : std::uint8_t { zone, layer, stack };
+[[nodiscard]] std::vector<std::uint16_t> picked_zones(std::span<const engine::KeymapZone> zones,
+                                                      std::span<const MapTile> tiles, std::size_t selected,
+                                                      KeymapPick pick);
+// Gain, Pan, Fine, X-Fade: a group edit moves every picked zone by the same
+// offset from its own value.
+[[nodiscard]] bool keymap_group_ctl(KeymapCtl ctl) noexcept;
+// Key Lo / Hi, Root, SET ROOT, Vel Lo / Hi: with more than one zone picked
+// they read "ZONE ONLY" and an edit is refused.
+[[nodiscard]] bool keymap_zone_only(KeymapCtl ctl) noexcept;
+inline constexpr std::string_view zone_only_text = "ZONE ONLY";
+// The group edit: `base` (the zones as the gesture began) with the selected
+// zone's tile set to `value` (as set_keymap_value rounds it) and every other
+// picked zone moved by the same offset from its own value in `base`, each
+// clamped to the range. A control that isn't a group control: the selected
+// zone alone (set_keymap_value).
+[[nodiscard]] std::vector<engine::KeymapZone> group_keymap_value(std::span<const engine::KeymapZone> base,
+                                                                 std::span<const std::uint16_t> picked,
+                                                                 std::size_t selected, KeymapCtl ctl, float value);
+
+// The result of an editing action: the new zones and the zone selected after
+// it, or (ok false) the zones unchanged and why, both with the message line.
+struct KeymapEdit {
+    bool ok = false;
+    std::vector<engine::KeymapZone> zones;
+    std::size_t selected = 0;
+    std::string message;
+};
+// "THE KEYMAP IS FULL: 256 ZONES".
+[[nodiscard]] std::string keymap_full_text();
+
+// Dragging a zone's edges on the map. The selected tile's edges are grabbed
+// 44 px wide (22 px either side of the edge; on a narrow tile the nearest
+// edge); key edges snap to the key boundaries, velocity edges to the bands'
+// edges within 8 px, else to whole velocities. Overlaps are allowed.
+enum class ZoneEdge : std::uint8_t { none, key_lo, key_hi, vel_lo, vel_hi };
+inline constexpr int edge_grab = 44;
+inline constexpr int vel_snap_px = 8;
+[[nodiscard]] ZoneEdge hit_edge(const Rect& map, const KeyView& view, const VelScale& scale, const MapTile& tile, int x,
+                                int y) noexcept;
+// The velocity (0-127) whose top is nearest y on the map (vel_y's inverse).
+[[nodiscard]] int vel_at(const Rect& map, const VelScale& scale, int y) noexcept;
+// The edge's value with the pointer at (x, y): a key (Key Lo: the key right
+// of the nearest boundary; Key Hi: the key left of it) or a velocity (Vel Hi:
+// the top's; Vel Lo: one above the bottom's), snapped.
+[[nodiscard]] int edge_value_at(const Rect& map, const KeyView& view, const VelScale& scale, ZoneEdge edge, int x,
+                                int y) noexcept;
+// `base` with `members` (a tile's zones: a stack moves as one) given `edge`
+// at `value`, kept at or inside the other edge (lo <= hi).
+[[nodiscard]] std::vector<engine::KeymapZone> drag_zone_edge(std::span<const engine::KeymapZone> base,
+                                                             std::span<const std::uint16_t> members, ZoneEdge edge,
+                                                             int value);
+// "KEY HI D4", "VEL LO 033".
+[[nodiscard]] std::string edge_text(ZoneEdge edge, int value);
+
+// The wave's S / E / L tabs (dragged as in SHAPE): 44 px wide in the tabs
+// row, centred on their frame, kept inside it; grabbed 44 px tall (the row
+// and the wave's bottom 16 px). S stays before E; the loop inside S..E and
+// at least min_loop_frames long. On a tie the loop's tabs win (they sit on
+// S and E when the loop is first switched on).
+enum class ZoneMarker : std::uint8_t { none, start, end, loop_start, loop_end };
+inline constexpr std::int64_t min_loop_frames = 64;
+[[nodiscard]] Rect zone_tab_rect(const Rect& tabs, const Rect& wave, std::int64_t frames, double frame) noexcept;
+[[nodiscard]] ZoneMarker hit_zone_tab(const Rect& tabs, const Rect& wave, const ZoneWave& w, int x, int y) noexcept;
+// The frame under x on the wave (the whole sample across it).
+[[nodiscard]] std::int64_t wave_frame_at(const Rect& wave, const ZoneWave& w, int x) noexcept;
+[[nodiscard]] std::vector<engine::KeymapZone> drag_zone_marker(std::span<const engine::KeymapZone> zones,
+                                                               std::size_t k, ZoneMarker marker, std::int64_t frame);
+[[nodiscard]] std::string_view zone_marker_name(ZoneMarker marker) noexcept; // "START", "END", "LOOP START", "LOOP END"
+
+// ADD ZONE...: a one-key zone at `key` (its root there, velocity 1-127)
+// playing all of `sample`, appended and selected. Refused at 256 zones.
+[[nodiscard]] KeymapEdit add_keymap_zone(std::span<const engine::KeymapZone> zones, int key,
+                                         std::shared_ptr<const engine::Sample> sample);
+// A sample dropped onto zone k: REPLACE (replace_keymap_sample) or ADD AS
+// RR: a new zone with k's ranges, root, tune, gain and pan playing all of
+// `sample`, in k's round-robin group (a new group for k and it when k has
+// none), after the stack's last member; selected. Refused at 256 zones.
+[[nodiscard]] KeymapEdit add_round_robin(std::span<const engine::KeymapZone> zones, std::size_t k,
+                                         std::shared_ptr<const engine::Sample> sample);
+// SPLIT KEY: every picked zone (with its whole stack) that holds `key` above
+// its Key Lo becomes two zones, Key Lo..key - 1 and key..Key Hi, with the same
+// sample, root and the rest (the new one right after it). Without a key (or
+// one outside the selected zone, or at its Key Lo), the selected zone's
+// middle. Refused for a one-key zone, or past 256 zones.
+[[nodiscard]] KeymapEdit split_keymap_key(std::span<const engine::KeymapZone> zones, std::span<const MapTile> tiles,
+                                          std::span<const std::uint16_t> picked, std::size_t selected,
+                                          std::optional<int> key);
+// SPLIT VEL: the same across velocity: Vel Lo..vel - 1 and vel..Vel Hi; `vel`
+// (AUD VEL) when inside the selected zone's range above its Vel Lo, else its
+// middle.
+[[nodiscard]] KeymapEdit split_keymap_vel(std::span<const engine::KeymapZone> zones, std::span<const MapTile> tiles,
+                                          std::span<const std::uint16_t> picked, std::size_t selected,
+                                          std::optional<int> vel);
+// MERGE ▶: the selected zone (and each member of its stack) joins the next
+// zone with the same sample and group whose ranges are adjacent: the same
+// velocity range starting at Key Hi + 1 first, else the same keys starting
+// at Vel Hi + 1. The selected zone's settings stay; the other is removed.
+[[nodiscard]] KeymapEdit merge_keymap_next(std::span<const engine::KeymapZone> zones, std::span<const MapTile> tiles,
+                                           std::size_t selected);
+// DELETE (the second tap): the picked zones go; the next zone in PREV / NEXT's
+// order is selected. Refused when none would be left.
+[[nodiscard]] KeymapEdit delete_keymap_zones(std::span<const engine::KeymapZone> zones,
+                                             std::span<const std::uint16_t> picked, std::size_t selected);
+// "DELETE 3 ZONES? TAP AGAIN".
+[[nodiscard]] std::string delete_armed_text(std::size_t count);
+
+// UNDO: 64 steps per editor session, one per edit. Edits with the same
+// non-zero gesture as the step before are that step (a drag, a knob turned).
+class KeymapUndo {
+public:
+    static constexpr std::size_t max_steps = 64;
+    struct Step {
+        std::vector<engine::KeymapZone> zones; // as they were before the edit
+        std::size_t selected = 0;
+    };
+    // Before an edit: the zones as they are. Past 64 steps the oldest goes.
+    void record(std::span<const engine::KeymapZone> before, std::size_t selected, std::uint64_t gesture = 0);
+    // The next edit is a new step, whatever its gesture.
+    void seal() noexcept { last_gesture_ = 0; }
+    [[nodiscard]] std::optional<Step> undo();
+    [[nodiscard]] std::size_t size() const noexcept { return steps_.size(); }
+    [[nodiscard]] bool empty() const noexcept { return steps_.empty(); }
+    void clear() noexcept;
+
+private:
+    std::vector<Step> steps_;
+    std::uint64_t last_gesture_ = 0;
+};
 
 // ---------------------------------------------------------------------------
 // Text

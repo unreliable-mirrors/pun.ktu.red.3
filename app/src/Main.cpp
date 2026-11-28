@@ -38,7 +38,8 @@
 //                        nothing, lost, loading, analyzing, loaded, failed, drop, nosource) and
 //                        RECENT SOUNDS rows (not engine state)
 //   --demo-keymap        debug: the keymap editor open on --demo-shape=keymap's 120 zones, a chord of
-//                        zones sounding (issue #201)
+//                        zones sounding (issue #201); =drag: the selected zone's Key Hi edge dragged
+//                        to and fro (issue #202)
 //   --demo-shape=<s>     debug: a generated sound published to the selected track in a SHAPE state (a, ab,
 //                        loop, pingpong, reverse, playheads, drag, tape, struck, take, cut, cutdrag, fenv; osc,
 //                        oscab: oscillators, issue #169; fm: FM on, the FM
@@ -478,6 +479,7 @@ public:
         }
         if (args.containsOption("--demo-keymap")) { // issue #201: the keymap editor on the demo keymap
             frame_options.demo_keymap = true;
+            frame_options.demo_keymap_drag = args.getValueForOption("--demo-keymap") == "drag"; // issue #202
             frame_options.demo_shape = ui::parse_shape_demo("keymap");
         }
         if (args.containsOption("--demo-clip-bar")) { // issue #85
