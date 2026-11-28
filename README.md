@@ -38,3 +38,5 @@ ASIO needs the Steinberg ASIO SDK, which is **not** in this repo (it is dual-lic
 ## Contributing
 
 See [CONTRIBUTING.md](CONTRIBUTING.md); contributions need the [CLA](CLA.md). Setting up CLA Assistant (the owner's step, once): sign in at <https://cla-assistant.io> with GitHub, install its GitHub app for this repo, and link the repo to `CLA.md` (as a gist with its text, which CLA Assistant needs); it then asks each first-time contributor to sign on their pull request.
+
+Third-party notices (shipped with the app) are in [THIRD-PARTY-NOTICES](THIRD-PARTY-NOTICES), the terms of the bundled factory sounds and default visuals in [CONTENT-LICENSE](CONTENT-LICENSE) (not AGPLv3), and the rules for the name and logo in [TRADEMARKS.md](TRADEMARKS.md).

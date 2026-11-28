@@ -1,0 +1,75 @@
+pun.ktu.red/3 CONTENT LICENSE
+
+Copyright (C) 2026 unreliable-mirrors. All rights reserved, except as
+granted below.
+
+The code of pun.ktu.red/3 is free software under the AGPLv3 (see LICENSE).
+The content bundled with it is not. This file says what you may do with that
+content. It's written in plain English; it isn't legal advice.
+
+
+WHAT THIS COVERS
+
+These files in the source repository, and the copies of them compiled into
+the app:
+
+  assets/sounds/factory-sounds.json
+      The factory sounds: every sound in the app's factory sounds library
+      (VELVET HAZE, GLASS CHOIR, ... SONAR PING). They are synth settings
+      (oscillators, envelopes, filters, effects and modulation) stored as
+      data and played by the app's engine; there are no sample files. They
+      are covered as the presets and sounds delivered with the app, and so
+      is the audio the app makes from them.
+
+  assets/visuals/defaults/01.gif
+      The default visuals GIF 01.
+
+  assets/visuals/defaults/01-source.mp4
+      The video GIF 01 is made from (scripts/make-default-gifs.ps1).
+
+  assets/visuals/defaults/  (any further NN.gif and NN-source.* files)
+      Default visuals added later, under the same terms as GIF 01 unless
+      this file says otherwise.
+
+  Demo sets
+      There are no demo sets in the repository yet. Demo sets bundled with
+      the app later are covered too; this list will name their files.
+
+Everything else in the repository is code or documentation under LICENSE,
+except the third-party parts listed in THIRD-PARTY-NOTICES. The OCR A font
+(assets/fonts/) is not covered here; see THIRD-PARTY-NOTICES.
+
+
+WHAT YOU MAY DO
+
+  - Use the factory sounds in your music, royalty-free: in recordings,
+    releases, live shows, streams, videos, games and anything else you make
+    with pun.ktu.red/3, commercial or not. You don't owe anything and don't
+    need to credit us (it's welcome).
+
+  - Show the default visuals with the app, for example on a screen or
+    projector during your performance.
+
+  - Redistribute the files above, unchanged or changed, only as part of
+    pun.ktu.red/3: its releases, its source repository, and copies or builds
+    of them.
+
+
+WHAT YOU MAY NOT DO
+
+  - Sell or give away the factory sounds or default visuals on their own or
+    as a pack, library or collection, separately from pun.ktu.red/3.
+
+  - Use GIF 01 (assets/visuals/defaults/01.gif) or its source video outside
+    the app. It shows people, so it may be used only inside pun.ktu.red/3:
+    don't extract it, edit it into other works, or publish it on its own.
+
+
+PACKS SOLD LATER
+
+Sound and visuals packs released later carry their own terms, in the pack.
+
+
+NO WARRANTY
+
+The content is provided "as is", without warranty of any kind.
