@@ -1,5 +1,6 @@
 #include "Controls.h"
 
+#include "LayerCache.h"
 #include "TextCache.h"
 #include "UiClock.h"
 #include "Theme.h"
@@ -114,6 +115,7 @@ Control::Control() : timer_(std::make_unique<LongPressTimer>()), colour_(theme::
 {
     no_focus(*this);
     setOpaque(true);
+    layer_cache::attach(*this); // issue #204: drawn from its last paint while it stays the same
     timer_->callback = [this] {
         if (gesture_.update(now_ms())) {
             timer_->stopTimer();

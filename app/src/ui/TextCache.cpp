@@ -249,7 +249,13 @@ bool draw_cached(juce::Graphics& g, Key&& k, juce::Point<float> origin, float w,
     if (!image.isNull()) {
         const auto at = juce::Point<int>(ix, iy) + offset;
         if (image_scale == 1) {
-            g.drawImageAt(image, at.x, at.y);
+            // Issue #204: as a rectangle filled with the image, not drawImageAt:
+            // the OpenGL renderer then draws it as one quad in the clip's
+            // rectangles, where drawImageAt builds an edge table of the
+            // image's area and draws it row by row (a quad per row).
+            g.setFillType(juce::FillType(image, juce::AffineTransform::translation(static_cast<float>(at.x),
+                                                                                   static_cast<float>(at.y))));
+            g.fillRect(juce::Rectangle<int>(at.x, at.y, image.getWidth(), image.getHeight()));
         } else {
             g.drawImageTransformed(image, juce::AffineTransform::scale(1.0f / static_cast<float>(image_scale))
                                               .translated(static_cast<float>(at.x), static_cast<float>(at.y)));

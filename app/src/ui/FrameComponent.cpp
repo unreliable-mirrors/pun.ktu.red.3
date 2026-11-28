@@ -1,6 +1,7 @@
 #include "FrameComponent.h"
 
 #include "FactorySounds.h"
+#include "LayerCache.h"
 #include "TextCache.h"
 #include "UiClock.h"
 #include "Theme.h"
@@ -52,6 +53,134 @@ double real_ms()
 }
 
 } // namespace
+
+// ---------------------------------------------------------------------------
+
+// --measure-components (issue #204): a transparent, click-through component
+// over its parent, placed just above a component in the z-order (and one at
+// the bottom of each parent, for the parent's own paint). Its paint marks the
+// time, so the time since the previous mark is the paint of the component
+// under it. For a full repaint only (a partial one skips probes), and each
+// probe adds its own cost (about 0.01 ms): compare blocks with each other,
+// not with the paint time without probes.
+class FrameComponent::PaintProbe : public juce::Component {
+public:
+    explicit PaintProbe(FrameComponent& owner) : owner_(owner)
+    {
+        setInterceptsMouseClicks(false, false);
+        setWantsKeyboardFocus(false);
+    }
+    void paint(juce::Graphics&) override
+    {
+        // The bottom probe of a block marks the block's own paint; any other
+        // the component just under it now (overlays move to the front).
+        auto* parent = getParentComponent();
+        if (parent == nullptr) {
+            return;
+        }
+        const int i = parent->getIndexOfChildComponent(this);
+        if (i == 0 && parent != &owner_) {
+            owner_.probe_mark(parent);
+            return;
+        }
+        auto* below = i > 0 ? parent->getChildComponent(i - 1) : nullptr;
+        owner_.probe_mark(dynamic_cast<PaintProbe*>(below) != nullptr ? nullptr : below);
+    }
+
+private:
+    FrameComponent& owner_;
+};
+
+void FrameComponent::add_probes()
+{
+    probes_.clear();
+    probe_times_.clear();
+    probe_times_.push_back({this, "before the blocks (visuals, frame clear)"});
+    // Each component down to depth 3 gets a probe above it, and each with
+    // children a probe at its bottom (its own paint).
+    std::function<void(juce::Component&, const juce::String&, int)> add = [&](juce::Component& parent,
+                                                                             const juce::String& path, int depth) {
+        std::vector<juce::Component*> children;
+        for (auto* c : parent.getChildren()) {
+            if (dynamic_cast<PaintProbe*>(c) == nullptr) {
+                children.push_back(c);
+            }
+        }
+        if (children.empty()) {
+            return;
+        }
+        if (&parent != this) {
+            auto bottom = std::make_unique<PaintProbe>(*this);
+            parent.addAndMakeVisible(*bottom, 0);
+            bottom->setBounds(parent.getLocalBounds());
+            probes_.push_back(std::move(bottom));
+        }
+        for (auto* c : children) {
+            juce::String name = typeid(*c).name();
+            name = name.fromLastOccurrenceOf("::", false, false).fromLastOccurrenceOf(" ", false, false);
+            if (c->getName().isNotEmpty()) {
+                name << "'" << c->getName() << "'";
+            }
+            name = path.isEmpty() ? name : path + ">" + name;
+            probe_times_.push_back({c, name});
+            auto probe = std::make_unique<PaintProbe>(*this);
+            parent.addAndMakeVisible(*probe, parent.getIndexOfChildComponent(c) + 1);
+            probe->setBounds(parent.getLocalBounds());
+            probes_.push_back(std::move(probe));
+            if (depth < options_.measure_components_depth) {
+                add(*c, name, depth + 1);
+            }
+        }
+    };
+    add(*this, {}, 0);
+}
+
+void FrameComponent::probe_mark(juce::Component* block)
+{
+    const double now = real_ms();
+    for (auto& p : probe_times_) {
+        if (p.block == block) {
+            const double ms = now - probe_last_ms_;
+            p.total_ms += ms;
+            p.max_ms = std::max(p.max_ms, ms);
+            break;
+        }
+    }
+    probe_last_ms_ = now;
+}
+
+juce::String FrameComponent::probe_report()
+{
+    if (probe_times_.empty() || probe_paints_ == 0) {
+        return {};
+    }
+    auto sorted = probe_times_;
+    std::sort(sorted.begin(), sorted.end(), [](const auto& a, const auto& b) { return a.total_ms > b.total_ms; });
+    std::function<int(const juce::Component&)> count = [&](const juce::Component& c) {
+        int n = 0;
+        for (auto* k : c.getChildren()) {
+            if (k->isVisible() && !k->getBounds().isEmpty() && dynamic_cast<PaintProbe*>(k) == nullptr) {
+                n += 1 + count(*k);
+            }
+        }
+        return n;
+    };
+    juce::String s;
+    s << "  per block (" << count(*this) << " components shown, " << static_cast<int>(probes_.size())
+      << " probes; mean / max ms over " << static_cast<juce::int64>(probe_paints_) << " paints):";
+    for (const auto& p : sorted) {
+        const double mean = p.total_ms / static_cast<double>(probe_paints_);
+        if (mean >= 0.02 || p.max_ms >= 1.0) {
+            s << " " << p.name << " " << juce::String(mean, 3) << " / " << juce::String(p.max_ms, 2) << ";";
+        }
+    }
+    for (auto& p : probe_times_) {
+        p.total_ms = 0.0;
+        p.max_ms = 0.0;
+    }
+    probe_paints_ = 0;
+    return s;
+}
 
 // ---------------------------------------------------------------------------
 
@@ -152,6 +281,7 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
       bottom_content_("CONTEXT", theme::green)
 {
     setOpaque(true);
+    getProperties().set(layer_cache::root_property, true); // issue #204: the frame's own repaints draw the layers
     setWantsKeyboardFocus(true);
     // Full-screen visuals under the bar's strip (issue #89): added first.
     addChildComponent(visuals_->full());
@@ -324,7 +454,7 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
     };
     clip_bar_.on_recent_changed = [this] { apply_layout(); };
     chain_.on_height = clip_bar_.on_height; // the SONG CHAIN's HEIGHT (issue #146)
-    // Issue #147: + STEP, a long press (400) and ▶ CHAIN (64) set the height;
+    // Issue #147: + STEP, a long press (400) and â–¶ CHAIN (64) set the height;
     // + CHAIN on a scene shows the chain (CONTEXT) at 400 with the new step
     // selected. Undo in SCENES goes to the side touched last.
     chain_.on_set_height = [this](ui::BottomHeight h) {
@@ -531,7 +661,7 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
         switcher_.release(ui::Tab::modulators, now);
         modulators_.show_demo(d);
     }
-    // SCENES (issue #88): the ■ row and the grid under the TRACKS row, its
+    // SCENES (issue #88): the â–  row and the grid under the TRACKS row, its
     // columns the row's; MIDI learn is the bar's session.
     scenes_.set_learn(&top_bar_.learn());
     chain_.set_learn(&top_bar_.learn()); // the SONG CHAIN's actions (issue #149)
@@ -830,16 +960,19 @@ void FrameComponent::openGLContextClosing()
 void FrameComponent::renderOpenGL()
 {
     frames_.fetch_add(1, std::memory_order_relaxed);
+    layer_cache::begin_paint(); // issue #204: the layers made per paint
     paint_start_ms_ = real_ms(); // the components paint next, on this thread (paintOverChildren ends it)
     if (measuring_.load(std::memory_order_relaxed)) {
         const auto cached = text_cache::stats();
         paint_made0_ = cached.made;
+        paint_layers0_ = layer_cache::stats();
         paint_make_ms0_ = cached.make_ms;
         paint_cycles0_ = thread_cycles(GetCurrentThread());
     }
     // The visuals first (issue #89): the components are drawn over them, and
     // the areas they leave transparent show the GL picture.
     visuals_->renderer().render(gl_, gl_width_.load(), gl_height_.load());
+    paint_visuals_end_ms_ = real_ms(); // issue #204: the slowest paints say how long the visuals took
 }
 
 ui::Situation FrameComponent::situation() const
@@ -951,7 +1084,7 @@ void FrameComponent::apply_layout()
                 save_sound_.toFront(false);
             }
         }
-        // SCENES (issue #88): the ■ row and the grid as one block.
+        // SCENES (issue #88): the â–  row and the grid as one block.
         place(scenes_, layout_.stop_row.empty() ? ui::Rect{}
                                                 : ui::Rect{layout_.stop_row.x, layout_.stop_row.y, layout_.stop_row.w,
                                                            layout_.scene_grid.bottom() - layout_.stop_row.y});
@@ -988,9 +1121,11 @@ void FrameComponent::paint(juce::Graphics& g)
 {
     if (!options_.opengl) {
         paint_start_ms_ = real_ms(); // with OpenGL: renderOpenGL(), before the components paint
+        layer_cache::begin_paint();
         if (measuring_.load(std::memory_order_relaxed)) {
             const auto cached = text_cache::stats();
             paint_made0_ = cached.made;
+            paint_layers0_ = layer_cache::stats();
             paint_make_ms0_ = cached.make_ms;
             paint_cycles0_ = thread_cycles(GetCurrentThread());
         }
@@ -1004,11 +1139,21 @@ void FrameComponent::paint(juce::Graphics& g)
         g.excludeClipRegion(to_juce(layout_.left_visuals));
         g.excludeClipRegion(to_juce(layout_.right_visuals));
     }
+    if (!probes_.empty()) {
+        probe_last_ms_ = paint_start_ms_;
+        probe_mark(this);
+    }
     g.fillAll(theme::background); // under the blocks (the frame has no gutters, 0048 as amended)
 }
 
 void FrameComponent::paintOverChildren(juce::Graphics&)
 {
+    if (!probes_.empty()) {
+        // The top child when it has no probe above it (an overlay moved to the front).
+        auto* top = getNumChildComponents() > 0 ? getChildComponent(getNumChildComponents() - 1) : nullptr;
+        probe_mark(dynamic_cast<PaintProbe*>(top) != nullptr ? nullptr : top);
+        ++probe_paints_;
+    }
     const double ms = real_ms() - paint_start_ms_;
     paints_.fetch_add(1, std::memory_order_relaxed);
     paint_ms_total_.store(paint_ms_total_.load(std::memory_order_relaxed) + ms, std::memory_order_relaxed);
@@ -1018,7 +1163,10 @@ void FrameComponent::paintOverChildren(juce::Graphics&)
     if (measuring_.load(std::memory_order_relaxed)) { // issue #150: the slowest paints and their text-cache misses
         const auto cached = text_cache::stats();
         const SlowPaint p{ms, cached.made - paint_made0_, cached.make_ms - paint_make_ms0_,
-                          thread_cycles(GetCurrentThread()) - paint_cycles0_};
+                          thread_cycles(GetCurrentThread()) - paint_cycles0_,
+                          options_.opengl ? paint_visuals_end_ms_ - paint_start_ms_ : 0.0,
+                          layer_cache::stats().made - paint_layers0_.made, layer_cache::stats().drawn - paint_layers0_.drawn,
+                          layer_cache::stats().direct - paint_layers0_.direct};
         const std::lock_guard lock(slow_mutex_);
         auto least = std::min_element(slow_.begin(), slow_.end(), [](const auto& a, const auto& b) { return a.ms < b.ms; });
         if (p.ms > least->ms) {
@@ -1402,6 +1550,12 @@ void FrameComponent::tick()
              << static_cast<juce::int64>(cached.made) << " made (" << static_cast<juce::int64>(cached.warmed)
              << " warmed ahead), " << static_cast<juce::int64>(cached.drawn) << " drawn";
     }
+    if (layer_cache::enabled()) { // issue #204
+        const auto layers = layer_cache::stats();
+        line << "; layers " << static_cast<juce::int64>(layers.made) << " made in " << juce::String(layers.make_ms, 1)
+             << " ms, " << static_cast<juce::int64>(layers.drawn) << " drawn, " << static_cast<juce::int64>(layers.direct)
+             << " painted directly";
+    }
     if (m.report) {
         m.report(line);
         m.report("  " + visuals_->stats()); // issue #89
@@ -1413,11 +1567,16 @@ void FrameComponent::tick()
             for (const auto& p : sorted) {
                 slow << " " << juce::String(p.ms, 3) << " ms (CPU "
                      << juce::String(static_cast<double>(p.cycles) / cycles_per_ms, 3) << " ms, "
-                     << static_cast<juce::int64>(p.made) << " strings made in " << juce::String(p.make_ms, 3) << " ms)";
+                     << static_cast<juce::int64>(p.made) << " strings made in " << juce::String(p.make_ms, 3) << " ms, visuals "
+                     << juce::String(p.visuals_ms, 3) << " ms, layers " << static_cast<juce::int64>(p.layers_made) << " made "
+                     << static_cast<juce::int64>(p.layers_drawn) << " drawn " << static_cast<juce::int64>(p.layers_direct) << " direct)";
             }
             slow_ = {};
         }
         m.report(slow);
+        if (const auto blocks = probe_report(); blocks.isNotEmpty()) { // --measure-components (issue #204)
+            m.report(blocks);
+        }
     }
     if (m.phase == 0) {
         m.phase = 1;
@@ -1441,6 +1600,9 @@ void FrameComponent::tick()
 
 void FrameComponent::measure_frames(double seconds, std::function<void(const juce::String&)> report)
 {
+    if (options_.measure_components && probes_.empty()) {
+        add_probes(); // issue #204: now, when the blocks have their parts
+    }
     measure_ = std::make_unique<Measure>();
     auto& m = *measure_;
     m.seconds = seconds;
@@ -1493,6 +1655,87 @@ bool FrameComponent::save_snapshot(const juce::File& file)
         });
     }
     return ok;
+}
+
+juce::String FrameComponent::save_gl_snapshot(const juce::File& file)
+{
+    // Issue #204: the components through the OpenGL renderer (what the window
+    // shows, without the GL visuals under them), read back: once with the
+    // parts' layers made and drawn, once with every part painted directly
+    // (<name>-direct.png), and how much the two differ.
+    if (!options_.opengl || !gl_.isAttached()) {
+        return {};
+    }
+    juce::Image layered;
+    juce::Image direct;
+    layer_cache::Stats drawn;
+    gl_.executeOnGLThread(
+        [this, &layered, &direct, &drawn](juce::OpenGLContext&) {
+            const auto shot = [this] {
+                layer_cache::begin_paint();
+                const juce::Image image = createComponentSnapshot(getLocalBounds(), true, 1.0f, juce::OpenGLImageType());
+                juce::Image out(juce::Image::ARGB, image.getWidth(), image.getHeight(), true, juce::SoftwareImageType());
+                const juce::Image::BitmapData src(image, juce::Image::BitmapData::readOnly);
+                const juce::Image::BitmapData dst(out, juce::Image::BitmapData::writeOnly);
+                for (int y = 0; y < image.getHeight(); ++y) {
+                    for (int x = 0; x < image.getWidth(); ++x) {
+                        dst.setPixelColour(x, y, src.getPixelColour(x, y));
+                    }
+                }
+                return out;
+            };
+            // Paints enough for every settled part to make its layer.
+            for (int i = 0; i < 40; ++i) {
+                (void)shot();
+            }
+            const bool was_on = layer_cache::enabled();
+            layer_cache::set_enabled(false);
+            direct = shot();
+            layer_cache::set_enabled(was_on);
+            const auto before = layer_cache::stats();
+            layered = shot();
+            drawn = layer_cache::stats();
+            drawn.made -= before.made;
+            drawn.drawn -= before.drawn;
+            drawn.direct -= before.direct;
+        },
+        true);
+    if (layered.isNull() || direct.isNull()) {
+        return {};
+    }
+    int differ = 0;
+    int worst = 0;
+    juce::Rectangle<int> where;
+    for (int y = 0; y < layered.getHeight(); ++y) {
+        for (int x = 0; x < layered.getWidth(); ++x) {
+            const auto a = layered.getPixelAt(x, y);
+            const auto b = direct.getPixelAt(x, y);
+            if (a.getARGB() != b.getARGB()) {
+                ++differ;
+                worst = std::max({worst, std::abs(a.getRed() - b.getRed()), std::abs(a.getGreen() - b.getGreen()),
+                                  std::abs(a.getBlue() - b.getBlue()), std::abs(a.getAlpha() - b.getAlpha())});
+                where = where.isEmpty() ? juce::Rectangle<int>(x, y, 1, 1) : where.getUnion({x, y, 1, 1});
+            }
+        }
+    }
+    const auto write = [](const juce::Image& image, const juce::File& to) {
+        (void)to.getParentDirectory().createDirectory();
+        (void)to.deleteFile();
+        juce::FileOutputStream out(to);
+        juce::PNGImageFormat png;
+        return out.openedOk() && png.writeImageToStream(image, out);
+    };
+    if (!write(layered, file) || !write(direct, file.getSiblingFile(file.getFileNameWithoutExtension() + "-direct.png"))) {
+        return {};
+    }
+    juce::String s;
+    s << file.getFullPathName() << " (" << static_cast<juce::int64>(drawn.drawn) << " parts drawn from their layers, "
+      << static_cast<juce::int64>(drawn.direct) << " painted directly); against every part painted directly: " << differ
+      << " pixels differ";
+    if (differ > 0) {
+        s << ", by at most " << worst << " levels, within " << where.toString();
+    }
+    return s;
 }
 
 void FrameComponent::update_blocks(std::uint32_t dirty, double now)
@@ -2174,7 +2417,7 @@ void FrameComponent::sound_action(const ui::SoundAction& action, bool pressed)
     case K::recent_next:
     case K::recent_load:
     case K::open_file: recent_.perform(action, pressed); break;
-    case K::sounds: // issue #182: SOUNDS... and its ◀ ▶ (closed: they open it)
+    case K::sounds: // issue #182: SOUNDS... and its â—€ â–¶ (closed: they open it)
     case K::sounds_prev:
     case K::sounds_next:
     case K::sounds_mine: // issue #195: the MINE tab

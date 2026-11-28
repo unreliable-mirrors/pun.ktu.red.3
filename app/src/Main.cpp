@@ -23,6 +23,7 @@
 //   --no-visuals         the visuals off (the column fills the width)
 //   --no-opengl          draw with the software renderer (for comparison)
 //   --no-text-cache      draw every string directly, not from the text image cache (for comparison)
+//   --no-layer-cache     paint every part directly, not from its last paint (for comparison; issue #204)
 //   --fullscreen-visuals start in full-screen visuals (the top bar's strip; F11 / Esc leave)
 //   --learn              start in MIDI learn (Ctrl+L)
 //   --mappings           debug: start with MAPPINGS... open (the set menu's panel, issue #181)
@@ -81,8 +82,14 @@
 //                        toobig, off; issue #89); the choice is not saved
 //   --snapshot=<file>    1.5 s after start, render the frame into a PNG (the visuals through their CPU
 //                        path; with OpenGL also <file>-gl.png, the GL visuals read back)
+//   --snapshot-gl=<file> 1.5 s after start, render the frame's components through the OpenGL renderer
+//                        into a PNG, read back (not the GL visuals under them), with the parts drawn from
+//                        their layers, and <file>-direct.png with every part painted directly; logs how
+//                        many pixels differ (issue #204)
 //   --measure-frames=<s> 2 s after start, time the frame loop for s seconds repainting what
 //                        changed, then s seconds repainting everything; logged
+//   --measure-components[=<d>] with --measure-frames, also each component's paint time down to depth d
+//                        (default 3; 0: the blocks only; mean / max; issue #204)
 //   --settings=<file>    device settings file (default %APPDATA%/pun.ktu.red.3/audio-device.xml);
 //                        the log goes next to it (pun.ktu.red.3.log)
 //   --driver=<type>      offer only this driver type, e.g. "Windows Audio", and ignore saved settings
@@ -108,6 +115,7 @@
 #include "ui/CueOutputs.h"
 #include "ui/FrameComponent.h"
 #include "ui/SettingsWindow.h"
+#include "ui/LayerCache.h"
 #include "ui/TextCache.h"
 #include "ui/Theme.h"
 #include "ui/WindowPlacement.h"
@@ -452,8 +460,13 @@ public:
         frame_options.visuals = !args.containsOption("--no-visuals");
         frame_options.opengl = !args.containsOption("--no-opengl");
         text_cache::set_enabled(!args.containsOption("--no-text-cache")); // issue #93
+        layer_cache::set_enabled(!args.containsOption("--no-layer-cache")); // issue #204
         frame_options.fullscreen = args.containsOption("--fullscreen-visuals");
         frame_options.learn = args.containsOption("--learn");
+        frame_options.measure_components = args.containsOption("--measure-components");
+        if (const auto depth = args.getValueForOption("--measure-components"); depth.isNotEmpty()) {
+            frame_options.measure_components_depth = depth.getIntValue();
+        }
         frame_options.mappings = args.containsOption("--mappings");
         frame_options.sounds = args.containsOption("--sounds");
         frame_options.sounds_mine = args.containsOption("--sounds-mine");
@@ -745,6 +758,16 @@ public:
                     log((main_window_->content().save_snapshot(file) ? "snapshot written to "
                                                                      : "could not write the snapshot to ")
                         + file.getFullPathName());
+                }
+            });
+        }
+        if (const auto snapshot = args.getValueForOption("--snapshot-gl"); snapshot.isNotEmpty()) { // issue #204
+            const auto file = juce::File::getCurrentWorkingDirectory().getChildFile(snapshot);
+            juce::Timer::callAfterDelay(1500, [this, file] {
+                if (main_window_ != nullptr) {
+                    const auto written = main_window_->content().save_gl_snapshot(file);
+                    log(written.isNotEmpty() ? "GL snapshot written to " + written
+                                             : "could not write the GL snapshot to " + file.getFullPathName());
                 }
             });
         }

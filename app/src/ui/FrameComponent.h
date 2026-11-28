@@ -23,6 +23,7 @@
 #include "ClipBar.h"
 #include "FreeKnob.h"
 #include "KeymapEditor.h"
+#include "LayerCache.h"
 #include "MacroKnobs.h"
 #include "MasterTab.h"
 #include "MidiFxRow.h"
@@ -91,6 +92,10 @@ public:
         bool opengl = true;
         bool fullscreen = false; // full-screen visuals (VIS, F11)
         bool learn = false;      // start in MIDI learn (Ctrl+L)
+        // debug: with --measure-frames, each block's paint time logged
+        // (--measure-components, issue #204)
+        bool measure_components = false;
+        int measure_components_depth = 3; // --measure-components=<depth>: 0 the blocks only
         bool mappings = false;   // debug: MAPPINGS... open once the inputs are attached (--mappings, issue #181)
         bool sounds = false;     // debug: SOUNDS... open on the selected track (--sounds, issue #182)
         bool sounds_mine = false; // debug: ... on its MINE tab (--sounds-mine, issue #195)
@@ -241,6 +246,10 @@ public:
 
     // Renders the frame (software renderer) into a PNG.
     bool save_snapshot(const juce::File& file);
+    // --snapshot-gl (issue #204): the components drawn by the OpenGL renderer, read back, with
+    // the layers and with every part painted directly (<name>-direct.png); empty on failure,
+    // else what was written and how the two differ.
+    juce::String save_gl_snapshot(const juce::File& file);
 
     [[nodiscard]] const ui::FrameLayout& frame_layout() const noexcept { return layout_; }
 
@@ -381,6 +390,7 @@ private:
     std::atomic<double> paint_ms_total_{0.0};
     std::atomic<double> paint_ms_max_{0.0};
     double paint_start_ms_ = 0.0;
+    double paint_visuals_end_ms_ = 0.0;
     // The slowest paints of a measurement and the text-cache images each
     // made (issue #150). Written in paintOverChildren, read in the tick.
     struct SlowPaint {
@@ -388,6 +398,10 @@ private:
         std::uint64_t made = 0;
         double make_ms = 0.0;
         std::uint64_t cycles = 0; // the painting thread's CPU cycles (QueryThreadCycleTime)
+        double visuals_ms = 0.0;  // of which the GL visuals (issue #204)
+        std::uint64_t layers_made = 0; // layers (issue #204)
+        std::uint64_t layers_drawn = 0;
+        std::uint64_t layers_direct = 0;
     };
     std::atomic<bool> measuring_{false};
     std::mutex slow_mutex_;
@@ -395,7 +409,24 @@ private:
     std::uint64_t paint_made0_ = 0;
     double paint_make_ms0_ = 0.0;
     std::uint64_t paint_cycles0_ = 0;
+    layer_cache::Stats paint_layers0_;
     bool force_full_repaint_ = false;
+    // --measure-components (issue #204): a transparent probe above each
+    // block marks the time; a probe's share is the block under it.
+    class PaintProbe;
+    std::vector<std::unique_ptr<PaintProbe>> probes_;
+    struct ProbeTime {
+        juce::Component* block = nullptr; // the frame: before the blocks (the visuals, the frame clear)
+        juce::String name;
+        double total_ms = 0.0;
+        double max_ms = 0.0;
+    };
+    std::vector<ProbeTime> probe_times_;
+    double probe_last_ms_ = 0.0;
+    std::uint64_t probe_paints_ = 0;
+    void probe_mark(juce::Component* block);
+    void add_probes();
+    juce::String probe_report(); // and resets
     // The frame's size for the GL thread (the visuals' areas are in it).
     std::atomic<int> gl_width_{0};
     std::atomic<int> gl_height_{0};

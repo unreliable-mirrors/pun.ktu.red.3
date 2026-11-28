@@ -16,6 +16,7 @@ add_library(ui_model STATIC
     src/gif_decoder.cpp
     src/import_sound.cpp
     src/keymap_edit.cpp
+    src/layer_cache.cpp
     src/macro_knobs.cpp
     src/mapping_list.cpp
     src/master_tab.cpp
