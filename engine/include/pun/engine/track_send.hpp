@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 #pragma once
 
 // Sends A and B of a track (issue #48; ADR 0060, 0066): two fixed sends per

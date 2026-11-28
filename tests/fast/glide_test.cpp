@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // GLIDE (issue #179, ADR 0205): a MIDI effect that makes the track
 // monophonic with last-note priority and slides the pitch from note to note.
 // On the chain: legato versus detached, HOLD, the return to a key still

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // The SCENES grid (issue #88) through a real window's peer: ▶ launches a
 // scene, a tap on a cell launches it alone and on an empty cell does
 // nothing, ■ STOP and STOP ALL, PUT (the tile, then a tap puts the CLIP BAR's

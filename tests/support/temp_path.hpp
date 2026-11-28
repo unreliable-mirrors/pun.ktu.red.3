@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 #pragma once
 
 // A fresh path in the system temp folder for one test (issue #66). CTest

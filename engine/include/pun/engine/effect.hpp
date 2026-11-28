@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 #pragma once
 
 // Audio effects for the TRACK FX chain (issue #42, ADR 0060): the interface

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 unreliable-mirrors
+
 <#
 .SYNOPSIS
   Runs the release render benchmark: quick mode (some row families plus the

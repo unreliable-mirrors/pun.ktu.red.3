@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 #pragma once
 
 // SOUND IN's loads (issue #81; ADR 0040, 0041, 0045): a RECENT SOUNDS pick,

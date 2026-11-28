@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // Long, dense polyphonic playing on the sampler (issue #4): real-time
 // safety, sample lifetime under concurrent sample swaps and determinism. CPU
 // figures are in render_benchmark_test.cpp (issue #7).

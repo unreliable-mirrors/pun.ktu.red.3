@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 #pragma once
 
 // The TRACK FX tab (issue #86; ADR 0060, 0067): the bottom row's F2, the

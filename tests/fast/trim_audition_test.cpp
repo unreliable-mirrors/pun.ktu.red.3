@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // SHAPE's trim audition (issue #106, ADR 0130, 0133): the region a held
 // marker auditions (S / E: S..E raw; a loop marker: the loop with its
 // X-Fade; the envelope's handles none), one push a frame towards what is

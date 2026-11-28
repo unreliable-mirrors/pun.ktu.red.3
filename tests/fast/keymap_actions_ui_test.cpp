@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // The keymap editor's editing actions through a real window (issue #202,
 // ADR 0233): on the 120-zone demo keymap, a zone's Key Hi edge is dragged
 // two keys right (one UNDO step), SPLIT KEY cuts it in two, UNDO twice

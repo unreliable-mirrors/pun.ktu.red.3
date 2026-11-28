@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // The audition voice (issue #105, ADR 0130, 0133): a region of a track's
 // sound looped raw (its own frames, pitch and speed) on CUE when it is live,
 // else on MAIN at unity; S jumps, E moves the wrap; a loop's X-Fade seam as

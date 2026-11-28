@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // The exe's version resource (configured by app/CMakeLists.txt), included by
 // JUCE's generated resources file through JUCE_USER_DEFINED_RC_FILE. It gives
 // Windows the visible name pun.ktu.red/3 (ADR 0239) for the taskbar and Task

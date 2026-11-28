@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // The VISUALS' GIF decoder (issue #89, ADR 0076): frames composed with
 // transparency and the disposal methods, interlacing, monochrome (Rec. 601
 // luma), fitted to 512 x 512, sampled down to 256 frames, flashes found;

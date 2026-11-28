@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 #include "support/offline_render.hpp"
 #include "support/realtime_stress.hpp"
 #include "support/signal_analysis.hpp"

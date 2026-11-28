@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // Track compressor (issue #47, ADR 0067): a fixed stage at the end of every
 // track, after its TRACK FX chain and before Level / Pan / MUTE. ON (off by
 // default), Thresh, Ratio, Attack, Release, Makeup, AUTO makeup, Knee; a

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // The chorder (issue #56, ADR 0059 / 0097): a MIDI effect that plays a chord
 // on each key. Shape (MAJ, MIN, 7TH, SUS4, POWER, CUSTOM), a CUSTOM chord
 // taken by playing it, Inversion, Voicing, Strum (ms or synced), Vel Tilt;

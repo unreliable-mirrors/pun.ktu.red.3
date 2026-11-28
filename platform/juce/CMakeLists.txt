@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 unreliable-mirrors
+
 # juce_modules: the JUCE modules compiled once, as third-party code (no /W4).
 #
 # JUCE modules are CMake INTERFACE libraries whose .cpp files compile into

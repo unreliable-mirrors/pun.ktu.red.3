@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 #pragma once
 
 // A set's file (issue #135, ADR 0166, 0189): `<name>.punk3` (`.punset` before

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 unreliable-mirrors
+
 # platform: adapters implementing the engine's interfaces with JUCE
 # (audio device, MIDI, files, input sources; ADR 0001). Links engine + JUCE.
 

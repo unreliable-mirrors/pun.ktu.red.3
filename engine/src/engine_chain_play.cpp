@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // Playing the SONG CHAIN (issue #145, ADR 0170, 0171; engine.hpp). The
 // control side pushes ChainCommands; the audio thread plays the chain it
 // acquires each block (chain_now_) through the scene launch path

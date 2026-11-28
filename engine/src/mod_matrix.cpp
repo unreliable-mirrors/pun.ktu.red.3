@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // The modulation matrix (issue #108; see mod_matrix.hpp).
 
 #include <pun/engine/mod_matrix.hpp>

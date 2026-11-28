@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // Pitches (issue #9, ADR 0024, 0027): keys other than the root pitch-shift
 // the sound and keep its duration. A pitch cache renders a copy per key off
 // the audio thread; a cached key plays its copy through the plain voice

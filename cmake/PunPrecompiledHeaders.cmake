@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 unreliable-mirrors
+
 # Precompiled headers (issue #68, ADR 0085). One PCH per target, per layer,
 # so the PCH never widens what a target can see:
 #   pun_precompile_std(<target>)    standard library only (engine, offline_render)

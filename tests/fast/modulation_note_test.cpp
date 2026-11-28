@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // The NOTE modulator (issue #111, ADR 0064, 0139): the velocity, pitch (with
 // the track's pitch bend), note number or channel pressure of a track's
 // notes after its MIDI FX, mapped over a low-high window (0..127 units) to

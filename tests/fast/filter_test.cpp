@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // The basic per-voice filter (issue #24, ADR 0025; as built: ADR 0057).
 
 #include "support/offline_render.hpp"

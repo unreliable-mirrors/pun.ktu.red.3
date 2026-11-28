@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // The mapping layer (issue #6, ADR 0005, 0020): control ids, bindings as
 // data, the default mapping, held notes, octave shift and range, and the
 // mapper driving an engine offline. Engine only (no JUCE).

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // WARP's edit view through a real window (issue #191, ADR 0209, 0218): at
 // 1280 a loosely played loop in BARS with KEEP PITCH; WARP (the controls'
 // second page, at the start of the tape's row) opens the view and its strip

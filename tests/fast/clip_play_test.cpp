@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // A track plays a clip (issue #32, ADR 0062, 0063): looping, in phase with
 // the transport's bars; its notes go to the track's instrument at their
 // exact frames, at any block size and through tempo changes; every note on

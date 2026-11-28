@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // Issue #164: SHAPE's Release (the AMP view) through the app's path: the
 // zone edited as the tiles edit it (set_shape_value / _choice / _on), the
 // view model publishing it, a note played and released at the engine. The

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 #pragma once
 
 // The bottom row's switcher (ADR 0048; issue #76): CONTEXT, TRACK FX,

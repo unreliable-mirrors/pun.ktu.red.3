@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // The screen frame's layout maths (issues #76, #90; ADR 0048, 0076): widths and
 // heights at 1280, 1366, 1920, 2560, 3440 and 5120, with the visuals on and off, both
 // views and the three bottom-row heights; short windows (issue #95).

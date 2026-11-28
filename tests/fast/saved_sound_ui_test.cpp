@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // SAVE SOUND through a real window (issue #194, ADR 0223): SAVE SOUND in
 // SHAPE (after SOUNDS...) opens the box over the SOUND block; the name is
 // typed (it takes the keys), + NEW makes a category; SAVE writes

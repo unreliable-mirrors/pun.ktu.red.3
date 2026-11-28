@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // Window placement through JUCE (issue #99, ADR 0121): a real window with
 // the native title bar is fitted inside its monitor's work area
 // (Displays::userBounds) frame included, its state reads back as placed, and

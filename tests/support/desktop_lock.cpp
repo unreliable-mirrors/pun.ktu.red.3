@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // One [desktop] test case at a time on this desktop, across processes
 // (issue #156). CTest's RESOURCE_LOCK desktop_focus (issue #80) keeps one
 // ctest run's [desktop] cases apart, but two worktrees' runs at once still

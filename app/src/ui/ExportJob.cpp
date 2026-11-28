@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 #include "ExportJob.h"
 
 #include <juce_core/juce_core.h>

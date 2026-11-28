@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 #include <pun/engine/engine.hpp>
 #include <pun/engine/input_mapping.hpp> // issue #111: midi_pressure_parameter, midi_pitch_parameter
 

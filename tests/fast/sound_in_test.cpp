@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // SOUND IN (issue #81; ADR 0021, 0048): the empty track's phases (LISTENING,
 // ARMED, NOTHING TO KEEP, TAKE LOST, LOADING, ANALYZING..., LOADED, then
 // SHAPE), their text and checklist, the block's layout at 1280 and 1920,

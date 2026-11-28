@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // CUE on a second output device (issue #103, ADR 0128): the cue ring and
 // reader (fill, drop, underrun, rate conversion), and the device adapter
 // with fake devices: the picker's entries, the cue signal on the second

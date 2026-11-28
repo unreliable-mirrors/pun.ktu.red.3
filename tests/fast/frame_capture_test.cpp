@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // --capture-frames (issue #205, ADR 0237): the flags' parsing, the frames'
 // names and times, and a short capture of a few frames through the capture's
 // hooks (fake ones here; the app's step the UI clock and read back the GL

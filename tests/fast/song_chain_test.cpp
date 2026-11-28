@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // The SONG CHAIN strip's plain part (issue #146; ADR 0170, 0171): tile
 // widths and the bar cells, ◆, the map's proportions and playhead, the time
 // and NOW · NEXT texts, the line's layout at 64 / 220 / 400, scrolling to

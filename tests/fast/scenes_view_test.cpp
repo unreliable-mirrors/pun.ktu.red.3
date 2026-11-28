@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // The SCENES view's plain part (issue #88; ADR 0074, 0098-0100, 0107): the
 // layout under the TRACKS row at 1280 / 1920 / 2560 and every bottom height,
 // the texts and scene edits, every cell state and the launch column's looks,

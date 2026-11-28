@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // Autosave and recovery (issue #142, ADR 0166): the plain rules. The timer
 // (driven by the caller's clock): due 120 s after the dot appeared, never
 // while clean, waiting for a save or open, not again for a state the file

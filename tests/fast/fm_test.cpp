@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // FM on any sound (issue #170, ADR 0192): each zone's FM operator, a sine
 // per note at RATIO x the note's frequency, phase-modulates the sound by
 // AMOUNT x its envelope x VEL. On a SINE oscillator that is classic 2-op FM:

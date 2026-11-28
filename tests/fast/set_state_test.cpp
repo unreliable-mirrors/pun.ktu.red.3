@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // SETS (issues #135-#137, ADR 0166): the engine's SetState, capture and
 // restore (the tempo, each track's sounds, the mixer and FX), and the
 // change counter behind the unsaved dot.

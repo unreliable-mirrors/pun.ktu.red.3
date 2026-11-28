@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // TEMPO FROM LOOP in SHAPE (issue #174, ADR 0200, 0202), the plain part:
 // the counts (1 beat, 2 beats, 1..64 bars in the set's metre), the guess
 // nearest 120 BPM within 70-180 at several lengths and metres, half and

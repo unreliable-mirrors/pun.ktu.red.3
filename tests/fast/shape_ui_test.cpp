@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // SHAPE's waveform as a JUCE component (issue #82): it takes no keyboard
 // focus; the wave image comes from the peaks worker; outside S..E is drawn
 // at 40%; dragging the S tab moves the engine's S live, free (SHIFT: the

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // Amp ADSR per zone (issue #18, ADR 0025; as built: ADR 0055).
 //
 // A DC sample of 1 at the root key plays the envelope itself (velocity 1),

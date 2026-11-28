@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // SETS (issues #135-#139, ADR 0166): capture and restore a set's state, and
 // the change counter behind the unsaved dot. Control thread only; the audio
 // thread does no work for any of it.

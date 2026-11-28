@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // The STEP modulator (issue #113, ADR 0064, 0141): 4, 8 or 16 step values
 // played one after the other, each a 1/16, 1/8, 1/4, 1/2 or a bar of the
 // grid, with an optional linear fixed-time glide between them. The playing

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // Modulator settings as targets (issue #117, ADR 0064, 0135, 0145): another
 // modulator's continuous settings are targets (the modulator domain, by
 // modulator and setting index; the range and curve are the target type's).

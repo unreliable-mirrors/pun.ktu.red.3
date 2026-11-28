@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // The TOP BAR as JUCE components (issue #79): its parts never take keyboard
 // focus; PLAY, TAP and CLICK reach the engine on the press; a typed tempo
 // takes the keys only while typing and hands them back, so the instrument

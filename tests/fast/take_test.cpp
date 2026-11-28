@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // STOP keeps the take (issue #14, ADR 0021, 0009): offline, with a click
 // track and a frame ramp fed through render()'s inputs. Input channel 0 is
 // the click (1.0 on a bar line, 0.5 on another beat, 0 elsewhere); channel 1

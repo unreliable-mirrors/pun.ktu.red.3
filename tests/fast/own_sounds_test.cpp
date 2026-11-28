@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // Your own sounds in the SOUNDS... picker's MINE tab (issue #195, ADR 0223):
 // the folder's subfolders are the categories, the .punk3sound files in them
 // the sounds (listed by name; a file that isn't a zip is known broken at

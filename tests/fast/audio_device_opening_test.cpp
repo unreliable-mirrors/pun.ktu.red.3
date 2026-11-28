@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // Opening the audio device at startup (issue #8): the saved device first and
 // alone when it works, the fallback order, devices that failed not retried
 // in the session (by the adapter or by JUCE's fallback on device loss), and

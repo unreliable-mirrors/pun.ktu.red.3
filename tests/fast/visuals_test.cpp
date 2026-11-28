@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // The VISUALS block's logic (issue #89, ADR 0076): the tempo-synced frame
 // index, GIF SLOWED, the 1 px mask and the looks, the brightness ceilings,
 // NO STROBE, the GPU budget, the feed from the view state, the track words,

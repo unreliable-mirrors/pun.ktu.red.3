@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // The macro knobs K1-K8 (issue #128; ADR 0064, 0165). Without a window,
 // through the frame's routing of the mapper's app actions
 // (FrameComponent::attach_inputs: free_knob to the free knob, a macro knob to

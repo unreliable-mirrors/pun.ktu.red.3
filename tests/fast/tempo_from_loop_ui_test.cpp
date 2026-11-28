@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // TEMPO FROM LOOP through a real window (issue #174, ADR 0200, 0202): at
 // 1280, TEMPO (row 2, under TIME) opens the strip over its row with the
 // guess for the loop; x2 doubles it, SET sets the engine's tempo exactly and

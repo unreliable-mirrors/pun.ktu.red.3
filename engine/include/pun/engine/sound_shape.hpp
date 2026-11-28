@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 #pragma once
 
 // The shaped sound (ADR 0024 steps 2-3, 0025, 0026; issue #11): trim the

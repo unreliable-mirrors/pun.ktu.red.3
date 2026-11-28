@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // The keymap editor's model (issue #201, ADR 0233): the layout at 1920 and
 // 1280, the velocity axis (LINEAR and BANDS), the tiles (round-robin stacks,
 // hit-testing, the tap that cycles), the selection, the field edits writing

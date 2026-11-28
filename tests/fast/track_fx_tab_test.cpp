@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // The TRACK FX tab (issue #86), the plain part: the layout at 1280 / 1920 /
 // 2560 and 64 / 220 / 400 (44 px targets, 256 px slots at most, nothing
 // overlapping), each effect's controls (what they show, what they write),

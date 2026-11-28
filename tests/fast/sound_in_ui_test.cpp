@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // SOUND IN and RECENT SOUNDS as JUCE components (issue #81): no part takes
 // keyboard focus; REC sends the engine's take command for the selected
 // track, a KEEP tile STOP with its length (issue #98); the source cycles and MST turns monitoring off; LOAD asks for RECENT SOUNDS; a

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // DISTORTION (issue #44, ADR 0060): Drive, Tone, Type (SOFT / HARD / FOLD),
 // Mix, Output and Auto Gain (on by default), 4x oversampled.
 //

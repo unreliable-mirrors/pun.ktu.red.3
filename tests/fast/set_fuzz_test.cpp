@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // SETS (issue #200, ADR 0223): a fuzz test of set.json and the zip. From a
 // seeded generator, the stored full set (tests/data/sets/full.json) is
 // broken in every way a file can be: values swapped for the wrong type,

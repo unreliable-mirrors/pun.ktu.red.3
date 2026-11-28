@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // SLICE TO CLIP (issue #186, ADR 0209), the plain part: ui::slice_clip's
 // timing and keys for EQUAL, GRID and TRANSIENTS slices at SPEED 1 and in
 // BARS, the 1/16 quantization, the clip's length in whole bars, its STEP;

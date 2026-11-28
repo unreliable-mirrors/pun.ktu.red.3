@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 unreliable-mirrors
+
 # Rebuilds the default visuals GIFs (ADR 0076) from their sources in
 # assets/visuals/defaults/: NN-source.<ext> -> NN.gif.
 # Limits (ADR 0076): fitted to 512x512, at most 256 frames, looping.

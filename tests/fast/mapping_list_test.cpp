@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // MIDI learn: find, list and clear bindings (issue #181, ADR 0206). The
 // words for controls and actions (every app action the app knows has a
 // readable name), the MAPPINGS list (learned sorted MIDI then keys, the

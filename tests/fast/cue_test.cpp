@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // CUE output (issue #52, ADR 0053, 0066): a cued track goes to the CUE pair
 // instead of MAIN, its sends held; CUE MIX blends MAIN (after the limiter,
 // before the master fader) into the cue output, lined up by the limiter's

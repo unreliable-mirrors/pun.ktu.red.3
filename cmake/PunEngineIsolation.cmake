@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 unreliable-mirrors
+
 # Enforces ADR 0001/0002: the engine is plain C++20. It must not link or
 # include JUCE, nor anything from platform/ or app/.
 #

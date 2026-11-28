@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 #pragma once
 
 // SHAPE (issue #82, #83; ADR 0025, 0055): the SOUND block once the selected

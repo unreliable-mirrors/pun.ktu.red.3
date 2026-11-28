@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 #pragma once
 
 // SHAPE's controls (issue #83; ADR 0025, 0026, 0029, 0033, 0034, 0037, 0042,

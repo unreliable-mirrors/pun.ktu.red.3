@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // SHAPE's waveform zoom through a real window (issue #97): the view fits
 // S..E when the sound arrives, the wheel zooms about the pointer, Shift +
 // wheel scrolls, a double-click on the empty wave toggles the fit and the

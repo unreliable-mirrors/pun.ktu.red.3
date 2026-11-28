@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // + ADD LAST (issue #35, ADR 0056, 0068): the notes played over the last
 // clip length, aligned to the clip's bars (its own loop while it plays, the
 // grid's bars otherwise), quantized to its step length (nearest step, a half

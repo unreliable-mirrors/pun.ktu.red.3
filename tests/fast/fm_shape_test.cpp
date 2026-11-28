@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // FM in SHAPE (issue #171, ADR 0192, 0198), the plain part: the envelope
 // switch is AMP | FILTER | FM, FM's view shows the FM envelope's tiles and
 // VEL in the places of the others (the other two envelopes ghosted); the FM

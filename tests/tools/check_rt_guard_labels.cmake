@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 unreliable-mirrors
+
 # Checks that the [rt-guard] test cases carry both CTest labels, "fast" and
 # "rt-guard" (issue #65). Run by CTest as the test
 # "fast.rt-guard tests carry both labels":

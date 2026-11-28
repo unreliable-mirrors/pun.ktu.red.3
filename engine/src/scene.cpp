@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // Scenes: the model, the store and the history (issue #58).
 
 #include <pun/engine/scene.hpp>

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // Decent Sampler import (issue #198, ADR 0223): .dspreset XML into keymap
 // zones (platform/dspreset_import.hpp). The presets and their tiny samples
 // are written here, into temporary folders.

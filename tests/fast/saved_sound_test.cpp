@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // Your own sounds (issue #194, ADR 0223): the .punk3sound file. A zip with
 // sound.json (the set's per-track format, "kind": "sound") and samples/,
 // written atomically and read with reasons; the track's sound round-trips

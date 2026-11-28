@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // The MASTER tab (issue #87), the plain part: the layout at 1280 / 1920 /
 // 2560 and 64 / 220 / 400 (44 px targets, inside the block, nothing
 // overlapping; what each height shows), the knobs' ranges and readouts, the

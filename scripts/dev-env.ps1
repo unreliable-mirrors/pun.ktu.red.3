@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 unreliable-mirrors
+
 <#
 .SYNOPSIS
   Loads the MSVC x64 developer environment (cl, link, Windows SDK, CMake,

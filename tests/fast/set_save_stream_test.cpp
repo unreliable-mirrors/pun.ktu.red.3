@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // SETS (issue #200, ADR 0223): sturdier saves. A save streams each sample
 // into the zip as it goes, so a set with ~500 MB of audio is saved with
 // about one buffer's worth of memory, not the whole set's; autosave reuses

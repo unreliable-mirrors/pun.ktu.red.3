@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 unreliable-mirrors
+
 # AddressSanitizer for the debug-asan preset. Applied globally (our code and
 # third-party code alike) because MSVC refuses to link ASan and non-ASan
 # objects that share STL containers. JUCE is not built in that configuration

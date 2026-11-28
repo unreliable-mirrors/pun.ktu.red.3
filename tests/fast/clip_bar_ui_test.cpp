@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // The CLIP BAR (issue #85) through a real window's peer: a tap on a step
 // toggles it in the engine's clip, a sideways drag sets a note's length and
 // a vertical one its velocity (one undo step each), UNDO, the two-step CLEAR

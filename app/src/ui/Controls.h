@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 #pragma once
 
 // The control primitives (issue #77; ADR 0019, 0025, 0052, 0059, 0060,

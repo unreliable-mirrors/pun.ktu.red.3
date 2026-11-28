@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // SETS (issue #140, ADR 0166): the set file's thread, and the TRACKS row in
 // the set file. Writes and reads run on SetIo's own thread in the order
 // asked; take_done() hands them back; the destructor finishes what was

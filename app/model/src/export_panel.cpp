@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 #include <pun/ui/export_panel.hpp>
 
 #include <pun/ui/song_chain.hpp>

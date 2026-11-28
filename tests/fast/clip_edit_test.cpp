@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // Clip editing with undo / redo (issue #37, ADR 0056, 0072): the edit
 // gestures (toggle, length, velocity, accent, + ROW, clear row, ×2, SHIFT,
 // TRANS, CLEAR ALL) as pure functions and as Engine::edit_clip; undo / redo

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // The render overload with input buffers and the adapter-facing helpers
 // (issue #5): input levels reach the event queue, inputs are not monitored,
 // and the caller's CPU load goes out as an event.

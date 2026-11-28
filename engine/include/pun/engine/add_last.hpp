@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 #pragma once
 
 // + ADD LAST (issue #35, ADR 0056, 0068): keeps what was just played. The

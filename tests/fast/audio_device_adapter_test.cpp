@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // The audio device adapter against a fake driver (issue #5): driver
 // preference, engine prepare on start and on changes, the callback path
 // (outputs, inputs, CPU load), no added latency, device loss, stalls,

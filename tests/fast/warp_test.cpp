@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // WARP (issue #190, ADR 0209, 0213, 0216): warp markers pin frames of a
 // sound to beats of its BARS length; with KEEP PITCH the trim is stretched
 // piece by piece between them, so a loosely played take locks to the grid.

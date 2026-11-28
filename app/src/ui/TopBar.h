@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 #pragma once
 
 // The TOP BAR block (issue #79; ADR 0070, 0071, 0021, 0061, 0094, 0103):

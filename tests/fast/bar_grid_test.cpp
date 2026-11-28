@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // The bar grid while stopped (issue #19, ADR 0021): bars and beats at their
 // exact frame, playing or not, at any block size; a tempo change lands on the
 // next beat with no jump in the bar count.

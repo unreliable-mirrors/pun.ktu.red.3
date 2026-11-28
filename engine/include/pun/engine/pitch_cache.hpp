@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 #pragma once
 
 // The pitch cache (ADR 0027, issue #9): a pitch-shifted copy of the zone's

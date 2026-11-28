@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 #pragma once
 
 // The SOUND block's empty-track view, SOUND IN (issue #81; ADR 0021, 0048),

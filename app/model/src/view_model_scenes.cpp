@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // The view model's SCENES part (issue #88; ADR 0074, 0098-0100): the polled
 // scenes, track clips and the grid's clips, and the scene commands.
 

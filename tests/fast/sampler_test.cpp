@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // Voice pool and repitching sampler (issue #4, ADR 0006).
 
 #include "support/offline_render.hpp"

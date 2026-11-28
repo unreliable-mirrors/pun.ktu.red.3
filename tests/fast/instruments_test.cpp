@@ -1,4 +1,7 @@
-﻿// Each track has its own instrument (issue #29, ADR 0058): one zone per
+﻿// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
+// Each track has its own instrument (issue #29, ADR 0058): one zone per
 // track in one shared voice pool. Live input plays the selected track; a note
 // off goes to the track its note on went to; a take lands in its own track's
 // zone; only the selected track may play un-cached keys live; the shared

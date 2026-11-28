@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // PANIC (issue #53, ADR 0066, 0070): PANIC sends a note off to every voice
 // on every track (each goes into its release; the clips play on, their
 // sounding notes released); PANIC HOLD also silences the tracks for a

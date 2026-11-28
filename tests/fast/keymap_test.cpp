@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // KEYMAP sounds (issue #196, ADR 0223): a sound of up to 256 zones, each with
 // its sample, key and velocity ranges, root and fine tune, S / E and loop,
 // gain and pan, and a round-robin group. A note plays every zone holding it

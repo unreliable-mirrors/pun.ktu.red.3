@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // Compile-time guard for ADR 0001/0002: if any JUCE or platform/app header is
 // reachable from the engine's include paths, the engine stops compiling.
 // (The configure-time check in cmake/PunEngineIsolation.cmake covers link

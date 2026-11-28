@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // Start/stop takes (issue #98, ADR 0121): REC keeps exactly what was played
 // between two presses, at their frames; it stops by itself at the take limit
 // (30 s), keeping what it has; KEEP N BARS is STOP with its length given.

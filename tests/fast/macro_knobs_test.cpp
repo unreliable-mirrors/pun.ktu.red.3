@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // The macro knobs K1-K8 and the modulators' MIDI learn (issue #128; ADR 0064,
 // 0165): the default mapping's K bindings, a mapping saved before getting
 // them, the Nth MACRO in bank order, PICKUP and JUMP against an engine, and

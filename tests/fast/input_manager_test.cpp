@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // The input manager (issue #6, ADR 0005, 0020): the source registry, the
 // fake source end to end into an offline-rendered engine, hot-plug, the
 // device-thread hand-off, and the single-producer threading design under

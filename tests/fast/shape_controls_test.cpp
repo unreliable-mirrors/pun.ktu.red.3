@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // SHAPE's controls (issue #83), the plain part: the layout (44 px targets,
 // pages when the rows do not fit: 1280 with A/B), what each control shows
 // for a zone (the engine's test tone: no source, its root given), the edits

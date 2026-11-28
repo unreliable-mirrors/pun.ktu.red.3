@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 #pragma once
 
 // The EXPORT panel (issue #160; ADR 0182, 0074): the plain part, unit tested

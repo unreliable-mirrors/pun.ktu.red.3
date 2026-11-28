@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // Scenes: model and store (issue #58, ADR 0004, 0074). A scene is a row of
 // slots (one per track, a clip id or empty) with a name, a length (bars or
 // AUTO) and a launch quantize (ADR 0170: no THEN, GO TO or repeat). The store publishes them by

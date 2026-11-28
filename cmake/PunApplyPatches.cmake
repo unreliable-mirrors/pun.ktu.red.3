@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 unreliable-mirrors
+
 # Applies pinned patches to a fetched dependency (a FetchContent PATCH_COMMAND;
 # issue #9, ADR 0027). Script mode:
 #

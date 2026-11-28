@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // SETS in the app (issue #140, ADR 0166): SetSession with a real engine and
 // the set thread, without a window (the file chooser is stood in for).
 // SAVE on an untitled set asks for a place and adds .punk3; SAVING..., then

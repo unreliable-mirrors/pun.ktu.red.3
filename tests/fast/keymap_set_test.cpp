@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // KEYMAP sets (issue #196, ADR 0223): a keymap sound's zones in set.json
 // ("keymap": each zone with its sample's name, as the samples list dedupes),
 // round-tripping through a .punk3 file and the engine; a set without

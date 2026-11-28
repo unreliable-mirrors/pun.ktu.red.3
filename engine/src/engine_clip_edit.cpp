@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // Clip editing with undo / redo (issue #37, ADR 0056, 0072), and shared
 // clips: copy on edit, LINKED, the uses of a clip (issue #39). Control
 // thread only: the audio thread sees the results as new clip versions in

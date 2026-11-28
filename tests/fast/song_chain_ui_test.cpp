@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // The SONG CHAIN strip (issue #146) through a real window's peer: ▶ CHAIN
 // plays the chain, the playing tile's bar cells move with only that tile
 // repainted, a tap on a tile jumps to it on the next bar line (shown cued

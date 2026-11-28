@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // CLICK (issue #78; see engine.hpp): the Engine's metronome members.
 //
 // The sounds are built in prepare() (control thread). The audio thread

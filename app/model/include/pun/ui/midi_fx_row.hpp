@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 #pragma once
 
 // The MIDI FX row (issue #84; ADR 0059, 0095, 0096, 0097): the plain part,

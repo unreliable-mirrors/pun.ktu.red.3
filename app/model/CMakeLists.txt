@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 unreliable-mirrors
+
 # ui_model: the UI's plain, JUCE-free part (issue #76): the frame layout
 # maths, the bottom-row switcher, the view model over the engine and the
 # control primitives' logic (issue #77). Links

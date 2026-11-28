@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 unreliable-mirrors
+
 # tests: headless engine tests (ADR 0001). Link engine only, never JUCE
 # (except tests_platform_fast at the end, which tests platform/).
 #
@@ -139,6 +142,7 @@ pun_add_test_suite(tests_fast fast
     fast/engine_isolation_test.cpp
     fast/input_mapping_test.cpp
     fast/key_detect_test.cpp
+    fast/licence_headers_test.cpp
     fast/loop_test.cpp
     fast/offline_harness_test.cpp
     fast/played_notes_test.cpp
@@ -167,6 +171,9 @@ pun_add_test_suite(tests_fast fast
     fast/transport_test.cpp
     fast/trim_snap_test.cpp
     fast/version_test.cpp)
+
+# Issue #207: the licence header test scans the repo's own source folders.
+target_compile_definitions(tests_fast PRIVATE PUN_REPO_ROOT="${PROJECT_SOURCE_DIR}")
 
 pun_add_test_suite(tests_slow slow
     slow/engine_render_stress_test.cpp

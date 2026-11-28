@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 #pragma once
 
 // The SCENES view's grid (issue #88; ADR 0074, 0098-0100, 0107): the ■ STOP

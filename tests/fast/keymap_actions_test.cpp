@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // The keymap editor's editing actions (issue #202, ADR 0233): dragging zone
 // edges (snapping to keys and velocity steps) and the wave's tabs, PICK
 // LAYER / STACK with group edits as offsets and ZONE ONLY, ADD ZONE, the

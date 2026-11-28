@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // The LFO modulator (issue #109, ADR 0064, 0137): five shapes (SINE,
 // TRIANGLE, SAW, SQUARE, S&H), a rate synced to the bar grid (1/32 .. 8
 // bars, straight / triplet / dotted) or FREE in Hz, a phase offset, and

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // Quantized clip launch and stop (issue #33, ADR 0004, 0063, 0065): a launch
 // or a stop takes effect at the next bar line, the next beat or at once, on
 // the grid's beat frames at any block size; a launched clip replaces the one

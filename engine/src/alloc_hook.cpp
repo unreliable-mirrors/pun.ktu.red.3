@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // Debug-build allocation trap (ADR 0003, issue #2).
 //
 // Replaces every global operator new / operator delete overload so that a

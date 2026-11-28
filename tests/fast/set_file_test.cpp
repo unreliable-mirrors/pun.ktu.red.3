@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // SETS (issues #135-#139, ADR 0166): the .punset file. A zip with set.json
 // and samples/, written atomically; reading refuses what it can't open with
 // a reason, ignores unknown fields and clamps. Each track's sounds and their

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // Modulation: the sound targets (issue #114, ADR 0135, 0136, 0142). Each
 // track's filter (cutoff, reso, env), amp envelope (A, D, S, R), A/B
 // balance and B offset, moved per 32-frame sub-block by the track's

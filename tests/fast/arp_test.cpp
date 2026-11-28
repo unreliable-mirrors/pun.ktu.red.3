@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // The arpeggiator (issue #55, ADR 0059): a MIDI effect that plays the held
 // notes one at a time on the grid. Mode (UP, DOWN, UP-DN, RANDOM, AS
 // PLAYED), synced rate (1/4 to 1/32, straight / triplet / dotted), octaves,

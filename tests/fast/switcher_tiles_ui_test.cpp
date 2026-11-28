@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // The bottom row's switcher tiles (issue #154, ADR 0048) through a real
 // window's peer: a click latches a tab, a hold peeks and returns on release,
 // at 220 and folded at 64 (the tiles hit-tested at 400 and in SCENES too);

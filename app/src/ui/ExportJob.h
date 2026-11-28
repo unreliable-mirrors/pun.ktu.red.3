@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 #pragma once
 
 // EXPORT's worker (issue #160; ADR 0182, 0183, 0184, 0185): the offline

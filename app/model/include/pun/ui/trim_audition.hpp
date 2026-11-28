@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 #pragma once
 
 // SHAPE's trim audition (issue #106, ADR 0130, 0133): while a wave marker is

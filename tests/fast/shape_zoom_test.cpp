@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // SHAPE's waveform zoom (issue #97): the visible range's maths in ui_model,
 // without a window: zoom about a point, the clamps, the fit after a take,
 // the double-tap toggle, scrolling at the edge while a handle is dragged,

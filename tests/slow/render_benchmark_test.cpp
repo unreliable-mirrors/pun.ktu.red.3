@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // Render benchmark (issue #7, #9, ADR 0003, 0022): CPU per voice and
 // worst-case block time, offline, through the engine's real render path
 // (Engine::render with 2 inputs and 2 outputs, as the device adapter calls

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // CLICK / metronome (issue #78, ADR 0066, 0070): a click on every grid beat
 // while the transport plays, the accent on the bar line, sample-accurate;
 // on/off, level, the route (CUE by default, MAIN without a cue pair); the

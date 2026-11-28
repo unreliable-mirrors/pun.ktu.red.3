@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // Oscillator sounds through a real window (issue #169, ADR 0191): OSC in
 // SOUND IN makes the empty track's A a SINE at once and SHAPE opens; the
 // wave picker taps to SAW and OCT drags to +1, live in the engine; the

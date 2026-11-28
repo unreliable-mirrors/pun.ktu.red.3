@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // KEEP PITCH through a real window (issue #189, ADR 0209, 0216): at 1280 an
 // old set's BARS sound (KEEP PITCH off, tape-style) shows KEEP PITCH in
 // TEMPO's place, unlit; a tap turns it on in the engine's zone, the readouts

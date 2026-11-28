@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // The modulation matrix core (issue #108, ADR 0064, 0135, 0136): the
 // parameter registry (addresses, specs, 0..1 mapping), the bank (assign,
 // change, remove, clear, refused when full), MACRO, and the first targets:

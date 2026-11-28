@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 #pragma once
 
 // The zone's loop (issue #22, ADR 0010, 0025, 0046): on / off, a start and

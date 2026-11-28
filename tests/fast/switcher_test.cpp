@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // The bottom row's F1-F4 switcher (issue #76, ADR 0048): tap latches, hold
 // peeks, a situation change returns it to CONTEXT; CONTEXT's name follows
 // the situation.

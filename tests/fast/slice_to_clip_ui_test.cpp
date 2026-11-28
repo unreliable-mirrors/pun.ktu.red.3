@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // SLICE TO CLIP through a real window (issue #186, ADR 0209): at 1280 PLAY
 // taps on to SLICES, MODE to EQUAL, PARTS to 8, SLICE, then TO CLIP: the
 // CLIP BAR beside SHAPE shows the new clip's 8 notes, on C3 - G3, and the

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // ● REC into a clip (issue #36; see record.hpp and engine.hpp): the
 // Engine's REC members.
 //

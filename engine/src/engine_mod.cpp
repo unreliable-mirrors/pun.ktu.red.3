@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // MODULATION (issue #108, ADR 0064, 0135, 0136; see engine.hpp,
 // mod_params.hpp and mod_matrix.hpp): the Engine's side of the modulation
 // matrix.

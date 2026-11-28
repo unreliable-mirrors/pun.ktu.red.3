@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // The MIDI input source (issue #6, ADR 0005, 0020) with injected messages
 // and fake devices: note on/off, velocity-0 note on, CCs, pitch bend and
 // pressure as control events; hot-plug (new devices, unplug releases held

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // Sends A and B and the two return buses (issue #48, ADR 0060, 0066): per
 // track, two sends (A to the DELAY return, B to the REVERB return), each an
 // amount in dB (-inf to +6, smoothed) tapping POST (after Level, Pan and

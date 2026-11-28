@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 unreliable-mirrors
+
 # app: the Windows desktop application (ADR 0001). Links platform; engine and
 # JUCE come through it. For now (issue #5) a device setup and diagnostics
 # window; the product UI comes later. Issue #76: the screen frame (src/ui) over

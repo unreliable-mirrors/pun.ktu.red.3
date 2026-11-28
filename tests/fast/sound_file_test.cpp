@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // Loading sound files (issue #21, ADR 0025, 0031, 0040, 0041): WAV, AIFF and
 // FLAC through JUCE (platform/sound_file.hpp), converted to the engine's
 // rate, ZERO-X snap, analysed like a take; broken, truncated and

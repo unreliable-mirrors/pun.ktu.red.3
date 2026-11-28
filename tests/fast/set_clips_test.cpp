@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // SETS (issue #138, ADR 0166): the clips and scenes in a set. Capture and
 // restore under their own ids (the scenes' slots keep pointing where they
 // did), the clamp, a restored set playing as the original does,

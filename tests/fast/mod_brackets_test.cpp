@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // Modulation brackets on the target controls (issue #126, ADR 0064, 0147,
 // 0163): the plain part. The tags, the cap and the marks; a control's
 // brackets from a readout (its target only, bank order, inactive left out,

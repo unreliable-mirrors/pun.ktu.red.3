@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // Input mappings as JSON files (issue #6, ADR 0005, 0020): round-trips,
 // the default mapping, hand-written files, bad input. Platform test.
 

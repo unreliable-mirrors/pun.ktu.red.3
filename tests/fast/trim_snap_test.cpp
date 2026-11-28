@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // Trim snap (ADR 0025, issue #21): ZERO-X for loaded files, BAR for takes.
 
 #include <pun/engine/sample.hpp>

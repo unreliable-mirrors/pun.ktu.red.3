@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // The MODULATORS tab's editor (issues #121-#123), the plain part: each
 // type's controls (LFO, ENV, NOTE, RANDOM, STEP, MACRO) and STEP's tap grid,
 // their rows (ENV in 5 columns), their values and the settings they write,

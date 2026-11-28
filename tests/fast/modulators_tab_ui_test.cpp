@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // The MODULATORS tab (issue #120) through a real window's peer: an empty
 // slot's tap adds an LFO and selects it, a tile's ON square switches the
 // modulator off and on in the engine, its body selects, PAGE turns to

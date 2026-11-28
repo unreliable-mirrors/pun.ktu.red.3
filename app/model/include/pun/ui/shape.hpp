@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 #pragma once
 
 // SHAPE's waveform (issue #82; ADR 0025, 0033, 0042, 0046, 0049, 0055): the

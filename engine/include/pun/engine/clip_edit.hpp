@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 #pragma once
 
 // Clip editing (issue #37, ADR 0056, 0072): the CLIP BAR's edit gestures as

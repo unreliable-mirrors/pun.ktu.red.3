@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // Analysis time of key detection (issue #12): a 30 s stereo sound at
 // 48 kHz. Meaningful in release builds; recorded in ADR 0034.
 

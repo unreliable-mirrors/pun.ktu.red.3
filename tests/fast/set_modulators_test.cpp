@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // SETS (issue #139, ADR 0166): the modulators in a set: every setting and
 // assignment captured from the control thread's bank and restored through
 // the side queue, clamped, rendered alike, and edits bumping the set

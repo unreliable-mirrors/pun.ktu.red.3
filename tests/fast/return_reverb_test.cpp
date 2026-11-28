@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // Return B's REVERB (issue #50, ADR 0066, 0089): a 16-line FDN with Size,
 // Decay, Pre, Damp, Width, Freeze and Tail on Stop, always 100% wet. Most
 // tests run the ReturnReverb on its own, a block at a time; the last ones

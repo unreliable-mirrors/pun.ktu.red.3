@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // Parts drawn from their last paint (issue #204, layer_cache): without a
 // window, painted through the software renderer with software layers (the
 // app uses OpenGL ones; the logic is the same). A settled part is drawn from

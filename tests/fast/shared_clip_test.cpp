@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // Shared clips (issue #39, ADR 0056): a clip used on several tracks is
 // copied when one of them edits it (copy on edit, no prompt), the track
 // is repointed to the copy seamlessly while it plays, the other uses keep

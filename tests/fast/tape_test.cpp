@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // Tape length (issue #23, ADR 0006, 0010, 0047): each key has a strip of
 // tape. It runs in real time while the key is down and rewinds while it is
 // up; a note stops when its tape runs out, whatever it is doing, with the

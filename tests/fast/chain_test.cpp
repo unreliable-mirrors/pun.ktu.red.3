@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // The SONG CHAIN's model (issue #144, ADR 0170): the chain's steps (a scene,
 // a length or the scene's, a repeat) and LOOP; the store publishing
 // immutable versions; the edits with their own undo; a scene's delete taking

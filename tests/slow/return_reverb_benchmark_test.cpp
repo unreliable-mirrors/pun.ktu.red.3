@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // Return B's REVERB (issue #50): its CPU per block, and no denormal
 // slowdown in a dying tail. The reverb alone, 128-frame blocks at 48 kHz:
 // an impulse, then 30 s of a silent but used return (the sends on, their

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // IMPORT... through a real window (issue #199, ADR 0223): a small SFZ
 // written here (two samples, one missing, an opcode and a header that aren't
 // mapped) imported through the SOUNDS... picker's IMPORT... with a chooser

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // STOP keeps the take (issue #14; see take.hpp and engine.hpp): the Engine's
 // take members.
 //

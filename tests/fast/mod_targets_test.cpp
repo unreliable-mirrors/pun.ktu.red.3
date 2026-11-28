@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // The MODULATORS editor's target list (issue #124): names per domain, values
 // in units, depth <-> slider, rows from a bank (order, reasons, readouts),
 // the polarity / SEL / depth / remove writes, scrolling, the layout at 1280

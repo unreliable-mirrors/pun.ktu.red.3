@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 unreliable-mirrors
+
 # engine: the portable real-time core (ADR 0001, 0003).
 # Plain C++20 and the standard library only: no JUCE, no OS or device APIs,
 # nothing from platform/ or app/, no global state or singletons (ADR 0007).

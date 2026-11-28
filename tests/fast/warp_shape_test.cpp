@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // WARP's edit view in SHAPE (issue #191, ADR 0209, 0218), the plain part:
 // WARP shown for a sample and available only in BARS with KEEP PITCH, its
 // place at the start of 1280's third row and its strip; the beat tabs' texts;

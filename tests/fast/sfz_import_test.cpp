@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // SFZ import (issue #197, ADR 0223): .sfz text into keymap zones
 // (platform/sfz_import.hpp), samples decoded through JUCE (WAV, AIFF, FLAC,
 // Ogg Vorbis), one AMP envelope per sound, and a report of what couldn't be

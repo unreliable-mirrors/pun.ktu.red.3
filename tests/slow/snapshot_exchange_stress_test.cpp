@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // Long snapshot stress: a writer publishes hundreds of thousands of
 // snapshots while a reader (marked as the audio thread) acquires and checks
 // them and the housekeeping thread frees the replaced ones.

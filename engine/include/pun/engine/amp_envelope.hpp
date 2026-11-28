@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 #pragma once
 
 // Per-voice amplitude envelope (ADR 0006, 0025; issues #4, #18; as built:

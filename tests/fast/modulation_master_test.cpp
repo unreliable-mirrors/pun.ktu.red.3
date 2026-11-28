@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // Modulation: the track compressor, the returns and the master targets
 // (issue #116, ADR 0135, 0136, 0144). Every continuous parameter of the
 // track compressor (per track), the return DELAY and REVERB and both Return

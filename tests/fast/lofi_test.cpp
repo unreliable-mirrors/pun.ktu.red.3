@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // LO-FI (issue #192, ADR 0222): AGE, WOW, FLUTTER, DRIVE, HISS, CRACKLE,
 // LOW-PASS and HIGH-PASS, and the slot's Mix. Neutral at the defaults (the
 // delay's latency aside), the drifts' pitch within range, the drive

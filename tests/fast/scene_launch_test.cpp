@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // Scene launch (issue #59, ADR 0065, 0074, 0098): launching a scene sets
 // every track at one quantize point (the scene's own, else the project's): a
 // slot with a clip launches it, an empty slot stops its track. One pending

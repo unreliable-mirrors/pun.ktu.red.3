@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // SLICES (issue #183, ADR 0209): a sound's PLAY mode KEYS / SLICES. In
 // SLICES slice i plays on C3 + i at the sound's own pitch, exactly its frames
 // of the shaped sound (S-E mapped as the loop's points are), gated or

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // Windowed-sinc resampler (issue #10): alias and image rejection, passband
 // flatness, pitch, and the voice path under the audio-thread guard. The
 // linear resampler is measured alongside for comparison.

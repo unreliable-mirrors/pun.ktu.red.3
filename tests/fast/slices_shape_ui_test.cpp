@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // SLICES in SHAPE through a real window (issue #185, ADR 0209): at 1280 PLAY
 // taps on to SLICES (SLICES' controls in the places of the root's and the
 // loop's), MODE to EQUAL, PARTS to 8, SLICE detects off the message thread

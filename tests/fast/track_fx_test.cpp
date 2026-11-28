@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // TRACK FX (issue #42, ADR 0060): a chain of up to 4 effect slots per track
 // on the track's bus, before Level / Pan / MUTE. ON / OFF and Mix per slot,
 // a chain BYPASS that keeps the effects running, and add, remove, replace,

@@ -1,4 +1,7 @@
-﻿// Track channels (issue #41, ADR 0060, 0066): every track renders its voices
+﻿// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
+// Track channels (issue #41, ADR 0060, 0066): every track renders its voices
 // and its monitored input into its own stereo bus, which goes through Level,
 // Pan and MUTE (smoothed) into MAIN; per-track and MAIN meters go out as
 // events at a UI rate. At 0 dB, centred and not muted the mix is

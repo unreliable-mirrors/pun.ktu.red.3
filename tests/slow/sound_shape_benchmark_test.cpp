@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // Render time of a shaped sound (issue #11): a 30 s stereo sound at
 // 48 kHz, trimmed and varispeeded through resample() (ADR 0031). Meaningful
 // in release builds; recorded in ADR 0033.

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // The VISUALS (issue #89) through a real window's peer: the VIS strip's
 // parts change the settings (look, rate, intensity by segment, colour, CALM,
 // ON), the GIF tile opens the picker, a pick of an unmade slot does nothing,

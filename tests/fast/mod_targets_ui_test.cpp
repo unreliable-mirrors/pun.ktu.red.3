@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // The MODULATORS editor's target list (issue #124, ADR 0188): without a
 // window, its callbacks (the range, SEL, the two-step bin, scroll, page, the
 // free knob's touch of a handle), learn picks of FROM and TO and learned ends

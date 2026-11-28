@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // Oscillator sounds in SOUND and SHAPE (issue #169, ADR 0191, 0196), the
 // plain part: OSC makes a sound an oscillator (the rest of the zone kept),
 // a sample loaded or kept over it replaces it; SHAPE's wave picker, OCT,

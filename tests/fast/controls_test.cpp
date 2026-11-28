@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // The control primitives' logic (issue #77; ADR 0019, 0025, 0052, 0064):
 // fixed-decimal readouts, value curves, drag maths with Shift for fine,
 // tap / drag / long press, the two-step delete, the edit strip and the

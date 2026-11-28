@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // Autosave and recovery in the app (issue #142, ADR 0166): SetSession with a
 // real engine and the set thread, no window, the recovery folder in a temp
 // folder (never the real %APPDATA%). The clock is the test's: frames are

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // MIDI always listening (issue #34, ADR 0056): each track keeps the live
 // notes played on it (as played, before MIDI FX; not clip notes) at their
 // exact frames, with pitch, velocity and song position, in a preallocated

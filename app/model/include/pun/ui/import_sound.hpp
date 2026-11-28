@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 #pragma once
 
 // IMPORT... (issue #199, ADR 0223): an SFZ or Decent Sampler instrument as

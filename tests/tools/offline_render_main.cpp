@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // offline_render: renders the engine offline to a WAV file for inspection
 // (issue #3). No device, no JUCE: the same Engine::render the device uses.
 //

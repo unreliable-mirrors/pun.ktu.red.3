@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // The text image cache (issue #93): a string drawn from its cached image
 // looks as drawn directly (same glyphs, sub-pixel position and colour,
 // including a colour with alpha), a second draw reuses the image, and

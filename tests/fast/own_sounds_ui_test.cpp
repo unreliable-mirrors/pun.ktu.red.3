@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // The MINE tab through a real window (issue #195, ADR 0223): a temp sounds
 // folder (as --sounds-folder) with two categories; MINE lists them off the
 // message thread; ALL and a category; a tap loads one of yours (the track

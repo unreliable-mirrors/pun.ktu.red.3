@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // KEEP PITCH (issue #188, ADR 0209, 0213): BARS with KEEP PITCH plays the
 // trim time-stretched to the bars' length, rendered in the background. An
 // old set (KEEP PITCH off) renders bit for bit as before; the stretched copy

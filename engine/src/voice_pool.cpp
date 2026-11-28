@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 #include <pun/engine/voice_pool.hpp>
 
 #include <pun/engine/pitch_cache.hpp>

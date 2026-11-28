@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // KEEP and RECENT CLIPS (issue #38, ADR 0043, 0056, 0073): the clip library
 // (platform/clip_library.hpp). Temporary folders only, never the real app
 // data.

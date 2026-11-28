@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // Issue #172: a track deleted from the TRACKS row and the next + ADD taking
 // its engine track again give a clean track, as in a fresh set: zone
 // settings, channel, sends and taps, COMP, TRACK FX, MIDI FX, CUE, source

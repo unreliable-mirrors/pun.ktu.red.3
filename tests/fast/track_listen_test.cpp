@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // Track sources and the always-listening rolling buffer (issue #13, ADR
 // 0021): offline, with known signals fed through render()'s inputs. The
 // input ramps carry their own frame number (exact in a float up to 2^24),

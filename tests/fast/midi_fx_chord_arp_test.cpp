@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // CHORD then ARP (issue #153): with the chorder in a slot before the
 // arpeggiator, one key in gives the arp the chord's notes, and it steps
 // through every one of them, in its order and at its rate. For each chord

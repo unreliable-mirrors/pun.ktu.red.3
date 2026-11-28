@@ -1,4 +1,7 @@
-﻿// MASTER chain (issue #51, ADR 0066): MAIN through a fixed COMP â–¸ LIMIT,
+﻿// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
+// MASTER chain (issue #51, ADR 0066): MAIN through a fixed COMP â–¸ LIMIT,
 // then the master fader (cut only), then the CLIP latch; master meter
 // events (MAIN after the fader, both gain reductions, CLIP).
 //

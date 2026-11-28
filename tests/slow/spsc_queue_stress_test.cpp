@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // Long SPSC stress: millions of commands between a producer and a consumer
 // thread (marked as the audio thread), checked for loss, duplication and
 // reordering. Prints throughput when run directly.

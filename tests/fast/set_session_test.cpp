@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // SETS in the app (issue #140, ADR 0166): the plain logic. The name under
 // the logo and the .punk3 extension (and the older .punset, ADR 0189); the
 // set menu's entries and their enabled state; the shortcuts; the unsaved dot (a mark of the engine's

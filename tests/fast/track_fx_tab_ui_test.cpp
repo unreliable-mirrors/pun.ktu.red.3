@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // The TRACK FX tab (issue #86) through a real window's peer: + ADD on an
 // empty slot and the add strip put a DISTORTION into that slot; its Drive is
 // dragged and Type tapped; the ON square turns it off; CHAIN BYPASS; a

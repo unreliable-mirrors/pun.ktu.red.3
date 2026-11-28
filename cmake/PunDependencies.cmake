@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 unreliable-mirrors
+
 # Third-party dependencies, fetched at configure time and pinned by tag + hash.
 #
 # Release tarballs (not git clones): one ~23 MB download for JUCE instead of a

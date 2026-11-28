@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // The RANDOM modulator (issue #112, ADR 0064, 0140): a new value at each
 // note-on on a track (after its MIDI FX) or at each 1/16, 1/8, 1/4, 1/2 or bar
 // of the grid, seeded, with a linear fixed-time glide. The k-th value is

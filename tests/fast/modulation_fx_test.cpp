@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // Modulation: the TRACK FX and MIDI FX targets (issue #115, ADR 0135, 0136,
 // 0143). Each slot's parameters by index, and a TRACK FX slot's Mix; what
 // an index means is the type's in the slot. TRACK FX run sub-block by

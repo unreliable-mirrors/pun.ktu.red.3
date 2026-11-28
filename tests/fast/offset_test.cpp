@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // The semitone offset (issue #57, ADR 0059): every note moved by -24..24
 // semitones, or by whole octaves; notes pushed off the keyboard dropped with
 // their note offs; a note off goes to the pitch its note on played, so a

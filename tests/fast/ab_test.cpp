@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // A/B dual sample (issue #17, ADR 0006, 0025, 0028, 0029): every key plays
 // sound A at the key and sound B at the key + B's offset, each from its own
 // root, cache and shape, mixed by the A/B balance. Offline renders, no device.

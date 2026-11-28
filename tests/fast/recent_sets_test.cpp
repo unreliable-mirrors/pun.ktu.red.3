@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // OPEN RECENT (issue #141, ADR 0166): the list's plain logic. Push puts a
 // set on top, moves one already there (paths compared normalised, ignoring
 // case), and keeps at most 8; the submenu's labels (the folder when names

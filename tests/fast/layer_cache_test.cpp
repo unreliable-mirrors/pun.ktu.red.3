@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // When a part is drawn from its layer (issue #204): ui::LayerPolicy and
 // ui::LayerBudget. A part that changed in the last 250 ms paints directly;
 // a settled part draws its picture when it is up to date, and makes it again

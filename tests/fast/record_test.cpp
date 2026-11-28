@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // ● REC into a clip (issue #36, ADR 0056, 0069): REC arms and starts on the
 // grid's next bar line (rec_armed countdown, rec_started); played notes go
 // into the clip as it loops (ODUB adds, REPL clears the steps the playhead

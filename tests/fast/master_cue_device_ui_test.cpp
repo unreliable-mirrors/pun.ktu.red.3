@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // CUE on a second output device through the real MASTER (issue #104, ADR
 // 0128): a 2-output main device and fake "Headphones" beside it (fake
 // drivers only; no real DirectSound). The picker lists the device after

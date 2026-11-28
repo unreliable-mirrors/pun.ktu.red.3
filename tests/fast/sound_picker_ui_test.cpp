@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // SOUNDS... through a real window (issue #182, ADR 0208): SOUNDS... in SOUND
 // IN opens the picker over the block; BASSES, a tap on its first sound loads
 // it at once (the sound, DISTORTION, GLIDE, the track's name); ▶ loads the

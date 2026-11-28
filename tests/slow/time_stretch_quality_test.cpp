@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // The time-stretcher's quality sweep (issue #187, ADR 0209): every method
 // on tones, chords, a bass, a drum loop (dry and over a pad) and a stereo
 // mix, at ratios 0.25x to 4x, with the measurements printed as a table.

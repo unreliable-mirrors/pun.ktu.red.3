@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // EXPORT (issue #159, ADR 0182): the export's sample-rate conversion.
 // Lengths, streaming in any block sizes, a sine's level and frequency kept
 // in the passband, nothing above the output's Nyquist folding back, and the

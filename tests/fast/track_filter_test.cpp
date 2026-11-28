@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // FILTER (issue #46, ADR 0060): the track filter effect. Mode LP / HP / BP /
 // NOTCH, Cutoff, Reso, Slope 12 or 24 dB, and the chain's Mix.
 //

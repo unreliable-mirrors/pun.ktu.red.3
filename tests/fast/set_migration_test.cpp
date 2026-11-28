@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // SETS (issue #200, ADR 0223): format migrations, tested against stored
 // sets. For each change to set.json so far, tests/data/sets holds a small
 // set as a set from before it was written ("<adr>-...-before.json") and the

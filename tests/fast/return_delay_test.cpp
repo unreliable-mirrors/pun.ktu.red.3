@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // Return A's DELAY (issue #49, ADR 0066, 0089): synced (1/8D) or FREE
 // time, Fdbk, HP / LP on the repeats, Mix, PING / ST, Tail on Stop, and a
 // tape glide on time changes. Most tests run the ReturnDelay on its own, a

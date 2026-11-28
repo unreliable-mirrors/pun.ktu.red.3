@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // The TRACKS row as JUCE components (issue #80): no part takes keyboard
 // focus; a tap selects the engine's track; + ADD enables the next engine
 // track listening on IN 1-2; MUTE MODE taps mute; the edit strip sets the

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // Non-destructive trim and varispeed time (issue #11, ADR 0024-0026).
 
 #include "support/offline_render.hpp"

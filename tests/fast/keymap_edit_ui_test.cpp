@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // The keymap editor through a real window (issue #201, ADR 0233): SHAPE's
 // EDIT KEYMAP on a 120-zone keymap opens the editor, a tap selects a zone,
 // a drag on Gain changes only that zone in the engine's keymap (republished

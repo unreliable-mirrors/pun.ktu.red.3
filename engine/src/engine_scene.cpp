@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // Scenes (issue #58, ADR 0074): create, edit, duplicate, delete, reorder,
 // undo; scene slots as uses of clips (ADR 0075). Control thread only: the
 // audio thread sees scenes as the SceneSet it acquires each block.

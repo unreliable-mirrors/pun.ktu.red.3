@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // Assign mode's overlay (issue #125, ADR 0064, 0162). Without a window: ASN
 // on a MODULATORS tile latches it through the tab's callback; the overlay
 // outlines TRACK FX's knobs and the editor's knobs of other modulators (not

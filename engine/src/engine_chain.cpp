@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // The SONG CHAIN (issue #144, ADR 0170): the chain's edits and undo, and the
 // chain in a set. Control thread only: the audio thread sees the chain as
 // the Chain version it acquires (#145).

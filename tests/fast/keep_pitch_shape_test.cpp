@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // KEEP PITCH and STRETCHING in SHAPE (issue #189, ADR 0209, 0216), the plain
 // part: KEEP PITCH shown in TEMPO's place in BARS only (KEYS and SLICES),
 // hidden in SPEED and S and for an oscillator; the toggle writes the zone of

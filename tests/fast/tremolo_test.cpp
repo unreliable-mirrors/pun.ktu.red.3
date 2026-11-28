@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // TREMOLO (issue #43, ADR 0060): the level follows the shape at a rate
 // synced to the bar grid (1/2 to 1/32, straight, triplet or dotted) or FREE
 // (0.10 to 20.00 Hz), with Depth, Shape, Stereo phase and Mix, and restarts

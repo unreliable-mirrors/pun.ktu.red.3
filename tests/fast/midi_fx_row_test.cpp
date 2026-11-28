@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // The MIDI FX row (issue #84), the plain part: the row's and the detail's
 // layout (44 px targets at 1280 and 1920), the tiles' lines and states, what
 // goes through the chain (IN -> OUT), each effect's controls (what they show,

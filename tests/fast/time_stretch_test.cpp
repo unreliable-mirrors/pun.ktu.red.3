@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // Time-stretch (issue #187, ADR 0209): our own offline stretcher. A source
 // and a time map give a stretched copy of exactly the map's length, with
 // the pitch kept, drum hits sharp and the stereo image unchanged; it can be

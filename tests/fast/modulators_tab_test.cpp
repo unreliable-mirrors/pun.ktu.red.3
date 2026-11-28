@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // The MODULATORS tab (issue #120), the plain part: the layout at 1280 / 1920
 // / 2560 and 64 / 220 / 400 (8 tiles of 128 x 99 paged at 220, 16 at 400, 16
 // mini tiles at 64; 44 px zones, inside the block, nothing overlapping), the

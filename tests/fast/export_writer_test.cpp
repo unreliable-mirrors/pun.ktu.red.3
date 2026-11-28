@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // EXPORT (issue #159, ADR 0182, 0008): the export's file writer. Each
 // format writes and reads back; the rate conversion; dither at 16-bit only;
 // normalize over the whole export with the stems at the same gain; one

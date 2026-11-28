@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // The EXPORT panel (issue #160) through a real window's peer: EXPORT on the
 // chain's line opens it, the choices are tapped and written to the settings
 // file, FROM SEL / STEP are greyed without a selection, CHANGE picks the

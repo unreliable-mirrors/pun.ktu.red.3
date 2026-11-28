@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // Key detection on the shaped sound, the root by hand and SET ROOT
 // (issue #12, ADR 0006, 0024 step 4, 0021, 0025).
 

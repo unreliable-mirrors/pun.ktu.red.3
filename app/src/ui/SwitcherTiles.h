@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 #pragma once
 
 // The F1-F4 switcher's tiles (ADR 0048): the shown tab filled, a peek dashed.

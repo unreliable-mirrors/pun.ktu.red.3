@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // The [desktop] tests' window helper (issue #155): a test window opened over
 // another window still gets its mouse events, and one under another
 // always-on-top window moves to a free place on the work area. The covering

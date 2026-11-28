@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 #pragma once
 
 // The CLIP BAR block (issue #85; ADR 0056, 0062-0075): the bottom row's

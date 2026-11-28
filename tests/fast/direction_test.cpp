@@ -1,4 +1,7 @@
-﻿// Playback direction (issue #16, ADR 0010, 0042): FWD / REV per zone. A
+﻿// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
+// Playback direction (issue #16, ADR 0010, 0042): FWD / REV per zone. A
 // reversed note starts at the sound's last frame and reads towards the
 // first, for root, cached and live keys (cached copies are read backwards:
 // no second cache). Changing the direction while notes sound turns them

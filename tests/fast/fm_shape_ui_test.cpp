@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // FM in SHAPE through a real window (issue #171, ADR 0192): at 1280 the
 // envelope switch taps on to FM (its tiles in the amp's places, dim while
 // AMOUNT is 0), the page button shows the FM row, AMOUNT drags up from OFF

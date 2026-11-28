@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // The ENV modulator (issue #110, ADR 0064, 0138): ADSR or AD on the amp
 // envelope's curves (linear attack, AmpEnvelope::curve decay and release),
 // triggered by a track's notes after its MIDI FX (retrigger from the level

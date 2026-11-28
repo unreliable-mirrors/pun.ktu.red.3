@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 #pragma once
 
 // The SONG CHAIN strip (issue #146; ADR 0074, 0170, 0171): the plain part,

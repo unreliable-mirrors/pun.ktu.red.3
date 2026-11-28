@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // A playing scene's bars (issue #60, ADR 0170): scenes have no follow
 // action (THEN, GO TO and repeat went with ADR 0170), so a scene launched by
 // hand plays until something else is launched, its clips looping. It counts

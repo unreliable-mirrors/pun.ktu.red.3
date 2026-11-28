@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 #pragma once
 
 // WARP's edit view in SHAPE (issue #191; ADR 0209, 0218): the plain part,

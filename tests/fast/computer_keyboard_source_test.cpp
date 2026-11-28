@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // The computer keyboard source (issue #6, ADR 0005, 0019, 0020) with
 // synthetic key events: layout, repeat filtering, octave keys, the text
 // field rule, focus loss and missed key-ups, and the event -> command

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // Assign mode (issue #125, ADR 0064, 0162): a control's value action to its
 // modulation target for every block (SHAPE, TRACK FX, MIDI FX, MASTER, the
 // modulators' settings), the exclusions, and the mode's state machine

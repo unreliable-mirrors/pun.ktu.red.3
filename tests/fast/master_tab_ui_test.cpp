@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // The MASTER tab (issue #87) through a real window's peer: the heads' ON
 // squares, a knob dragged, SYNC / FREE tapped, COMP ON and AUTO, the Return
 // fader, CLIP tapped clear; the CUE output picker (a pair picked through the

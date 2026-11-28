@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 #pragma once
 
 // The MODULATORS tab (issue #120; ADR 0064, 0157): the bottom row's F3, in

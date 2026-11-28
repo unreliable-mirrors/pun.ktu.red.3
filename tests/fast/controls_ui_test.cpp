@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // The control primitives as JUCE components (issue #77): every state draws
 // differently, and no control ever takes keyboard focus, so the instrument
 // keys keep playing whatever the mouse (or a finger) touched. The focus

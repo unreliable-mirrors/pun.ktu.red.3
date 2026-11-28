@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // The SONG CHAIN: the model, the store and the history (issue #144, ADR 0170).
 
 #include <pun/engine/chain.hpp>

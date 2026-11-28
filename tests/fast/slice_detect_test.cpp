@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // Slice detection (ADR 0209, issue #184): TRANSIENTS on synthetic drum
 // loops, plucks, noise and a pad; EQUAL and GRID exactness; the cap, the
 // dedupe and determinism.

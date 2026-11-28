@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // AUDITION (issue #105, ADR 0130, 0133; see engine.hpp and audition.hpp):
 // the Engine's audition voice.
 //

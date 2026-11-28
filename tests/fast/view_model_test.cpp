@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // The view model (issue #76): engine events folded into plain state, meters
 // falling, the CPU window, and the engine drained by update() with each
 // event passed on to the event tap.

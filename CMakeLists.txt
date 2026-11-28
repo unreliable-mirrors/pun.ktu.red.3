@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 unreliable-mirrors
+
 cmake_minimum_required(VERSION 3.25...4.2)
 
 project(pun_ktu_red_3

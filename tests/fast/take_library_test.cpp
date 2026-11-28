@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // Kept takes written to disk (issue #15, ADR 0021, 0039): the take library
 // (platform/take_library.hpp) as the engine's take sink, in a temporary
 // folder (never the real app data).

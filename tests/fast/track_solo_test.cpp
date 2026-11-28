@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // SOLO (issue #176, ADR 0203): while any track is soloed, every track not
 // soloed is silent on MAIN and its sends are cut, with MUTE's fade; solos
 // add up; a muted track stays silent soloed or not; the returns play on; a

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // The TRACKS row's logic (issue #80; ADR 0052, 0074, 0021): the track list
 // (+ ADD, delete, move, names, colours), the cell layout across widths,
 // scrolling by whole cells and the pinned tab, the position bar, what each

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // The TOP BAR's logic (issue #79; ADR 0070, 0071, 0061, 0020): tempo nudge,
 // typing and TAP; the CPU levels; the KEYS readout; the message slot; MIDI
 // learn on the bar; the layout at 1280 / 1366 / 1920 / 2560 / 3440 / 5120 and in

@@ -1,3 +1,6 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 unreliable-mirrors
+
 # Compiler settings for our own targets (engine, platform, app, tests).
 # Third-party code (JUCE, Catch2) does not get these.
 

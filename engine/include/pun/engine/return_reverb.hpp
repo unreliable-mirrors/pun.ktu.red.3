@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 #pragma once
 
 // The REVERB on return B (issue #50, ADR 0066, 0089): Size, Decay, Pre

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // MIDI FX (issue #54, ADR 0059): a chain of up to 4 MIDI effects per track
 // between its notes (live and clip) and its instrument. ON / OFF per slot,
 // BYPASS, reorder, duplicates; sample accurate and grid synced; the

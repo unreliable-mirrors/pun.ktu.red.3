@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // MAPPINGS... and WHAT'S MAPPED? (issue #181, ADR 0206) through a real
 // window's peer: the panel opens on the mapping (as the set menu's entry
 // does) with the learned rows sorted and the defaults greyed apart; a tap on

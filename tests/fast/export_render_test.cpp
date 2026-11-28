@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // EXPORT (issue #157, ADR 0008, 0182): an offline render of a set in an
 // engine of its own. The ranges land on bar lines, the tail rules, the
 // same set renders bit for bit the same (RANDOM modulators, an arpeggio's

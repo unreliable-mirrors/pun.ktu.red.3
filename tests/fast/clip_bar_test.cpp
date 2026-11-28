@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // The CLIP BAR (issue #85, ADR 0056): its layout at 64 / 220 / 400 at the
 // 1280 and 1920 widths (16 cells of at least 44 px, 3 / 5 / 6 rows), its
 // rows (USED with heard pitches and + ROW, SCALE, KEYS), the cells (start,

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // A free knob turns the control touched last (issue #131, ADR 0151), through
 // a real window's peer at the 220 px bottom row: a click on TRACK FX's Drive
 // tile makes it the target; unlearned CCs then move it relatively (the first

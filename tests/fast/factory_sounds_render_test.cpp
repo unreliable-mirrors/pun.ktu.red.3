@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // The factory sounds by rendering (issue #182, ADR 0208): nobody listens to
 // them while they are made, so each is checked offline. Every sound plays a
 // C3 (note 60, 0021) at full velocity for a while and is released (the

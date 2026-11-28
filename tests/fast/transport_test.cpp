@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // Transport PLAY / STOP on the bar grid (issue #30, ADR 0061): PLAY starts on
 // the grid's next bar line, frame-exact at any block size; STOP stops at
 // once; the song position is the grid's, counted from the bar line PLAY

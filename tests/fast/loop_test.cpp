@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // The loop (issue #22, ADR 0010, 0025, 0046): on / off per zone, with its
 // start and end in source frames inside S..E and an X-Fade; FWD and REV
 // loops wrap with a seam crossfade, P-P turns at the loop's points with

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // SHAPE's waveform (issue #82; ADR 0025, 0055): the min / max pyramid and
 // its column peaks against the samples, the peaks worker, the layout at
 // 1280 and 1920 (A, A/B), a sound as the waveform shows it (S, E, loop,

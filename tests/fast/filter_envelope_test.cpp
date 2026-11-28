@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // The filter envelope (issue #151, ADR 0174): each zone's filter has an ADSR
 // of its own and a VEL amount. It runs per note, from the note on, and
 // releases at the note off; the note still ends with its amp envelope. Env

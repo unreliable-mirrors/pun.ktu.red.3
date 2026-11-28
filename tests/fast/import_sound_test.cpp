@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // IMPORT... (issue #199, ADR 0223), the plain part: the chooser's filter and
 // the drop's test, the flow (parse, the 1 GB question, apply, the report a
 // page at a time), the box's layout, plan_import applied through the view

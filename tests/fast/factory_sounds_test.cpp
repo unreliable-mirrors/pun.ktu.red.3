@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // Factory sounds (issue #182, ADR 0208): the built-in library loads through
 // the set file's track readers and every sound comes through the clamp as
 // it is written; what a sound sets on a track (the instrument, both chains,

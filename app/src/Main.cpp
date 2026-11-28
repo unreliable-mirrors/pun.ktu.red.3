@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // pun.ktu.red/3 desktop app: the engine, the audio device adapter, the input
 // sources (computer keyboard, MIDI) and the screen frame (issue #76, ADR
 // 0048): a GPU-drawn main window whose blocks the phase 5 issues fill in,

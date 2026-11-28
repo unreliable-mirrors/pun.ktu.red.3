@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // BITCRUSHER (issue #45, ADR 0060): Bits (1 to 16), Downsample (sample and
 // hold, no anti-alias), Dither, and the slot's Mix. The quantization steps
 // and the hold rate are exact; 16 bits with no downsampling is (near)

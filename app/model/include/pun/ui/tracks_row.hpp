@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 #pragma once
 
 // The TRACKS row's logic (issue #80; ADR 0052, 0074, 0021): plain code

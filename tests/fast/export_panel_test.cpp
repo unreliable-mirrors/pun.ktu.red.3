@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // The EXPORT panel (issue #160; ADR 0182): what it offers (the empty chain,
 // no selection), the length and size texts, the settings file, the progress
 // text; the export job end to end (a small set into a temp folder: the mix

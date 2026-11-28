@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // The MODULATORS tab's editor (issues #121-#123) through a real window's
 // peer, at 1280 x 220: an LFO's Shape tapped and its Rate dragged change the
 // engine; the RANDOM type square sets that type's defaults; its Seed dragged;

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 #pragma once
 
 // KEEP and RECENT CLIPS (issue #38, ADR 0073) in the utility window. Not the

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // SEL (issue #118, ADR 0064, 0135, 0146): a SEL target follows the selected
 // track, by slot, in the per-track domains (sound, MIDI FX, TRACK FX,
 // channel, track compressor); the global domains ignore it. A note-driven

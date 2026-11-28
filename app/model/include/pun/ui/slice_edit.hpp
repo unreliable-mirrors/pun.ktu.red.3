@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 #pragma once
 
 // SLICES in SHAPE (issue #185; ADR 0209, 0212, 0214): the plain part, unit

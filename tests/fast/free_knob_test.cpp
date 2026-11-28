@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // A free knob turns the control touched last (issue #131, ADR 0151): the
 // target, relative motion per knob, clamping, values that read back late or
 // rounded, a cleared target, the KNOB tag; a wave handle's 0-1.

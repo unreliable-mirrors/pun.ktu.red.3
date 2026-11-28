@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 #pragma once
 
 // The MASTER tab (issue #87; ADR 0066, 0089-0094, 0103): the plain part,

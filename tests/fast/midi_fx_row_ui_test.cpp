@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // The MIDI FX row (issue #84) through a real window's peer: + ADD and the
 // add strip put an ARP on the engine's track, on and open; the detail's Gate
 // is dragged and Latch tapped; the ON square turns it off; CHAIN BYPASS; a

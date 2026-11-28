@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // Modulation: the readouts (issue #119, ADR 0135, 0147). The audio thread
 // publishes, at the end of a block, every modulator's output and per
 // assignment its target's base, its swing range and the target's effective

@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // Modulation readouts (issue #119, ADR 0147; see mod_readout.hpp).
 
 #include <pun/engine/mod_readout.hpp>

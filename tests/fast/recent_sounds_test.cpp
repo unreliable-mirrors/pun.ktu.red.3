@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // RECENT SOUNDS (issue #20, ADR 0021, 0039, 0040): the index over the take
 // library (platform/recent_sounds.hpp), and loading an entry back as the
 // zone's source. Temporary folders only, never the real app data.

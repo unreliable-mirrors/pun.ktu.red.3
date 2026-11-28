@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 #pragma once
 
 // MIDI FX (issue #54, ADR 0059): a chain of up to 4 MIDI effects per track,

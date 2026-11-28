@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // Tape mode RESUME (issue #26, ADR 0050, 0051): each key keeps its own read
 // position. Holding the key moves it, releasing rewinds it at the rewind
 // speed by retracing the path the voice took (loop wraps, P-P turns), and

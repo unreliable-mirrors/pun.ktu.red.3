@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 // Where a window opens (issue #99, ADR 0121): fitted inside its monitor's
 // work area with its title bar, centred, on the first run and whenever a
 // saved size no longer fits; a saved window off every monitor comes back

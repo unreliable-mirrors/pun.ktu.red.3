@@ -1,3 +1,6 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
 #pragma once
 
 // Decent Sampler import (issue #198, ADR 0223 "Import"; as built: ADR 0229
