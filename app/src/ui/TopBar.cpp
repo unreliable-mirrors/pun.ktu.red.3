@@ -1084,30 +1084,43 @@ void TopBarComponent::paint_logo(juce::Graphics& g, juce::Rectangle<int> r) cons
 {
     theme::draw_frame(g, r, theme::dim(theme::green)); // framed: it opens the set menu
     auto in = r.reduced(6, 3);
+    // The visible name is pun.ktu.red/3 (ADR 0239): "/3" in green after TU.RED, as on the website.
     if (layout_.width_class == BarWidth::compact) {
-        // Stacked (0070 at 1280).
-        g.setFont(theme::logo_font(16.0f));
+        // Stacked (0070 at 1280); both lines one size, as big as "TU.RED/3" fits.
+        float size = 16.0f;
+        const float second = text_cache::width(theme::logo_font(size), "TU.RED/3");
+        if (second > static_cast<float>(in.getWidth())) {
+            size *= static_cast<float>(in.getWidth()) / second;
+        }
+        const auto font = theme::logo_font(size);
+        g.setFont(font);
         g.setColour(theme::magenta);
         text_cache::draw(g, "PUN.K", in.removeFromTop(19), juce::Justification::centredLeft, false, theme::magenta);
+        const int tu = juce::roundToInt(text_cache::width(font, "TU.RED"));
         g.setColour(theme::lavender);
         text_cache::draw(g, "TU.RED", in, juce::Justification::centredLeft, false, theme::lavender);
+        g.setColour(theme::green);
+        text_cache::draw(g, "/3", in.withTrimmedLeft(tu), juce::Justification::centredLeft, false, theme::green);
         return;
     }
     auto top = in.removeFromTop(24);
     // As big as fits (the fallback sans-serif is wider than Watch MN).
     float size = layout_.width_class == BarWidth::medium ? 17.0f : 20.0f;
-    const float whole = text_cache::width(theme::logo_font(size), "PUN.KTU.RED");
+    const float whole = text_cache::width(theme::logo_font(size), "PUN.KTU.RED/3");
     if (whole > static_cast<float>(top.getWidth())) {
         size *= 0.92f * static_cast<float>(top.getWidth()) / whole;
     }
     const auto font = theme::logo_font(size);
     g.setFont(font);
     const int w = juce::roundToInt(text_cache::width(font, "PUN.K"));
+    const int tu = juce::roundToInt(text_cache::width(font, "TU.RED"));
     const int baseline = top.getY() + juce::roundToInt(static_cast<float>(top.getHeight()) * 0.5f + font.getAscent() * 0.4f);
     g.setColour(theme::magenta);
     text_cache::draw_line(g, "PUN.K", font, juce::Point<int>(top.getX(), baseline).toFloat(), theme::magenta); // never truncated
     g.setColour(theme::lavender);
     text_cache::draw_line(g, "TU.RED", font, juce::Point<int>(top.getX() + w, baseline).toFloat(), theme::lavender);
+    g.setColour(theme::green);
+    text_cache::draw_line(g, "/3", font, juce::Point<int>(top.getX() + w + tu, baseline).toFloat(), theme::green);
     // The set's name (issue #140), with a dot while unsaved.
     auto name = in;
     text(g, set_name_, name.removeFromLeft(name.getWidth() - 12), theme::dim(theme::lavender), 11.0f);

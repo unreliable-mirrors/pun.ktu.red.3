@@ -131,6 +131,13 @@ target_compile_definitions(app PRIVATE
     JUCE_APPLICATION_NAME_STRING="$<TARGET_PROPERTY:app,JUCE_PRODUCT_NAME>"
     JUCE_APPLICATION_VERSION_STRING="$<TARGET_PROPERTY:app,JUCE_VERSION>")
 
+# The visible name is pun.ktu.red/3 (ADR 0239). PRODUCT_NAME above stays
+# pun.ktu.red.3: it names the exe, and getApplicationName() names the log and
+# settings files. Our own version resource replaces JUCE's, so Windows shows
+# pun.ktu.red/3 (FileDescription, ProductName) in the taskbar and Task Manager.
+configure_file(src/version.rc.in "${CMAKE_CURRENT_BINARY_DIR}/version.rc" @ONLY)
+target_compile_definitions(app PRIVATE JUCE_USER_DEFINED_RC_FILE="${CMAKE_CURRENT_BINARY_DIR}/version.rc")
+
 # engine_alloc_hook: in debug builds, allocations on the audio thread (the
 # device callback, marked by the engine's guard) are trapped (ADR 0003).
 target_link_libraries(app PRIVATE

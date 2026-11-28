@@ -1,4 +1,4 @@
-// pun.ktu.red.3 desktop app: the engine, the audio device adapter, the input
+// pun.ktu.red/3 desktop app: the engine, the audio device adapter, the input
 // sources (computer keyboard, MIDI) and the screen frame (issue #76, ADR
 // 0048): a GPU-drawn main window whose blocks the phase 5 issues fill in,
 // over a view model that is the engine event queue's single consumer. The
@@ -354,6 +354,11 @@ private:
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(GalleryWindow)
 };
 
+// The name the user sees (ADR 0239): the window titles and the log's first
+// line. getApplicationName() stays pun.ktu.red.3 (PRODUCT_NAME): it names the
+// exe and the log file, as the folders and file formats keep that name.
+const juce::String visible_name{"pun.ktu.red/3"};
+
 class Application final : public juce::JUCEApplication {
 public:
     const juce::String getApplicationName() override { return JUCE_APPLICATION_NAME_STRING; }
@@ -372,7 +377,7 @@ public:
         (void)settings_->file().getParentDirectory().createDirectory();
         logger_ = std::make_unique<juce::FileLogger>(
             settings_->file().getSiblingFile(getApplicationName() + ".log"),
-            getApplicationName() + " " + getApplicationVersion() + " (" + platform::describe() + ")", 256 * 1024);
+            visible_name + " " + getApplicationVersion() + " (" + platform::describe() + ")", 256 * 1024);
         juce::Logger::setCurrentLogger(logger_.get());
         log("initialise at " + since_start());
 
@@ -605,7 +610,7 @@ public:
             placement.saved = window_placement::load_state(window_state_file_);
         }
         main_window_ =
-            std::make_unique<FrameWindow>(getApplicationName(), *view_model_, frame_options, width, height, placement);
+            std::make_unique<FrameWindow>(visible_name, *view_model_, frame_options, width, height, placement);
         main_window_->on_state_changed = [this] { save_window_state(); };
         auto& frame = main_window_->content();
         log_window_placement(placement);
@@ -656,7 +661,7 @@ public:
         // The utility window (--utility): the old device setup and engine test
         // window, fed with the events the view model drains.
         if (args.containsOption("--utility")) {
-            utility_window_ = std::make_unique<UtilityWindow>(getApplicationName(), *engine_, *adapter_, *inputs_,
+            utility_window_ = std::make_unique<UtilityWindow>(visible_name, *engine_, *adapter_, *inputs_,
                                                               library_.get(), recent_.get(), clips_.get(), true,
                                                               main_window_.get());
             install_utility_tap();
@@ -666,7 +671,7 @@ public:
         // The control gallery (--gallery, issue #77).
         const juce::String gallery_snapshot = args.getValueForOption("--gallery-snapshot");
         if (args.containsOption("--gallery") || gallery_snapshot.isNotEmpty()) {
-            gallery_window_ = std::make_unique<GalleryWindow>(getApplicationName(), main_window_.get(),
+            gallery_window_ = std::make_unique<GalleryWindow>(visible_name, main_window_.get(),
                                                               gallery_snapshot.isNotEmpty());
             log("control gallery shown: " + juce::String(gallery_window_->content().control_count()) + " controls");
         }
@@ -935,7 +940,7 @@ private:
     void open_utility()
     {
         if (utility_window_ == nullptr) {
-            utility_window_ = std::make_unique<UtilityWindow>(getApplicationName(), *engine_, *adapter_, *inputs_,
+            utility_window_ = std::make_unique<UtilityWindow>(visible_name, *engine_, *adapter_, *inputs_,
                                                               library_.get(), recent_.get(), clips_.get(), false,
                                                               main_window_.get());
             install_utility_tap();
@@ -950,7 +955,7 @@ private:
     void open_settings()
     {
         if (settings_window_ == nullptr) {
-            settings_window_ = std::make_unique<SettingsWindow>(getApplicationName(), *adapter_, main_window_.get());
+            settings_window_ = std::make_unique<SettingsWindow>(visible_name, *adapter_, main_window_.get());
             settings_window_->on_close = [this] {
                 if (main_window_ != nullptr) {
                     main_window_->toFront(true);
