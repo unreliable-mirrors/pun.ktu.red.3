@@ -2489,9 +2489,11 @@ void Engine::post_voice_positions() noexcept
             }
             // Tape left (issue #23), in milliseconds of real time.
             std::uint16_t tape = VoicePositionEvent::no_tape;
-            if (v.tape_left >= 0) {
+            if (v.keymap_zone >= 0) {
+                tape = VoicePositionEvent::keymap_tape_of(v.keymap_zone); // issue #201: no tape on a keymap
+            } else if (v.tape_left >= 0) {
                 const double ms = std::round(static_cast<double>(v.tape_left) * 1000.0 / sample_rate_);
-                tape = static_cast<std::uint16_t>(std::min(ms, static_cast<double>(VoicePositionEvent::no_tape - 1)));
+                tape = static_cast<std::uint16_t>(std::min(ms, static_cast<double>(VoicePositionEvent::keymap_tape - 1)));
             }
             // The slot, its track (issue #29) and the layer.
             const std::uint16_t voice = VoicePositionEvent::make_voice(s, v.zone, layer == SoundSlot::b);

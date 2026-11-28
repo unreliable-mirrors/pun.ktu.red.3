@@ -183,6 +183,10 @@ public:
     };
     [[nodiscard]] const ShapeZone& shape() const noexcept { return shape_; }
     bool publish_zone(std::size_t track, const engine::SamplerZone& zone);
+    // Issue #201 (ADR 0233): the keymap editor's key strip, AUDITION and PLAY
+    // RANGE play a note on a track (a note on / off through the sink, as a
+    // played key). False for a track out of range or a full queue.
+    bool play_note(std::size_t track, std::uint8_t note, float velocity, bool on);
     // Issue #169 (ADR 0191): OSC. The track's sound in `slot` becomes an
     // oscillator at once (SINE, OCT 0, 0 cents, phase 0; ui::with_osc), the
     // rest of its zone kept; published as publish_zone. False for a track

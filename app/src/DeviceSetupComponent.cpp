@@ -1814,7 +1814,7 @@ void DeviceSetupComponent::handle_event(const engine::Event& e)
             tape_round_count_ = 0;
         }
         if (p.count > 0 && !p.is_b() && p.track() == instrument_ && // the selected track's notes (issue #29)
-            p.tape_left_ms != engine::VoicePositionEvent::no_tape &&
+            p.tape_left_ms != engine::VoicePositionEvent::no_tape && p.keymap_zone() < 0 &&
             tape_round_count_ < tape_round_.size()) {
             tape_round_[tape_round_count_++] = TapeLeft{p.note, p.tape_left_ms};
         }

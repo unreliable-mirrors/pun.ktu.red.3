@@ -201,6 +201,19 @@ struct VoicePositionEvent {
     {
         return static_cast<std::uint16_t>((slot & slot_mask) | ((track & track_mask) << track_shift) | (b ? b_voice : 0u));
     }
+    // Keymaps (issue #201, ADR 0233): a keymap layer plays without the tape
+    // (0228), so its tape_left_ms names the keymap zone it plays instead:
+    // keymap_tape + the zone (0-255). Tape times stay under keymap_tape.
+    static constexpr std::uint16_t keymap_tape = 0xFE00;
+    [[nodiscard]] static constexpr std::uint16_t keymap_tape_of(int zone) noexcept
+    {
+        return static_cast<std::uint16_t>(keymap_tape + (zone & 0xFF));
+    }
+    // The keymap zone (-1: none, the field is the tape left or no_tape).
+    [[nodiscard]] constexpr int keymap_zone() const noexcept
+    {
+        return tape_left_ms >= keymap_tape && tape_left_ms != no_tape ? tape_left_ms - keymap_tape : -1;
+    }
     [[nodiscard]] constexpr bool is_b() const noexcept { return (voice & b_voice) != 0; }
     [[nodiscard]] constexpr std::uint16_t slot() const noexcept { return static_cast<std::uint16_t>(voice & slot_mask); }
     [[nodiscard]] constexpr std::uint8_t track() const noexcept

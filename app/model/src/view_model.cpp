@@ -507,6 +507,17 @@ bool ViewModel::publish_zone(std::size_t track, const engine::SamplerZone& zone)
     return true;
 }
 
+bool ViewModel::play_note(std::size_t track, std::uint8_t note, float velocity, bool on)
+{
+    if (track >= max_tracks || track >= engine_.track_count() || !send_) {
+        return false;
+    }
+    const auto t = static_cast<std::uint8_t>(track);
+    const auto n = static_cast<std::uint8_t>(note & 127);
+    return send_(on ? engine::Command::make_note_on(n, std::clamp(velocity, 0.0f, 1.0f), 0, t)
+                    : engine::Command::make_note_off(n, 0, t));
+}
+
 bool ViewModel::make_osc(std::size_t track, engine::SoundSlot slot)
 {
     if (track >= max_tracks || track >= engine_.track_count()) {

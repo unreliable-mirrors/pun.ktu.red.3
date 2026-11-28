@@ -22,6 +22,7 @@
 #include "MappingsPanel.h"
 #include "ClipBar.h"
 #include "FreeKnob.h"
+#include "KeymapEditor.h"
 #include "MacroKnobs.h"
 #include "MasterTab.h"
 #include "MidiFxRow.h"
@@ -105,6 +106,9 @@ public:
         // debug: a generated sound on the selected track in a SHAPE state
         // (--demo-shape=<state>)
         std::optional<ui::ShapeDemo> demo_shape;
+        // debug: the keymap editor open on the demo keymap, its zones sounding
+        // (--demo-keymap, issue #201; implies --demo-shape=keymap)
+        bool demo_keymap = false;
         // debug: a MIDI FX chain on the selected track, a detail or a strip
         // open (--demo-midi-fx=<state>, issue #84)
         std::optional<ui::MidiFxDemo> demo_midi_fx;
@@ -196,6 +200,10 @@ public:
     // SAVE SOUND (issue #194): the box on the selected track (open: SAVE).
     [[nodiscard]] SaveSoundPanel& save_sound() noexcept { return save_sound_; }
     void open_save_sound();
+    // The keymap editor (issue #201): over the SOUND block, opened by SHAPE's
+    // EDIT KEYMAP (or its learned control) on the selected track.
+    [[nodiscard]] KeymapEditorComponent& keymap_editor() noexcept { return keymap_editor_; }
+    void open_keymap_editor(engine::SoundSlot slot = engine::SoundSlot::a);
     // Where SAVE SOUND writes (--sounds-folder; default Documents\pun.ktu.red.3\sounds).
     void set_sounds_folder(std::filesystem::path folder);
     [[nodiscard]] RecentSoundsComponent& recent_sounds() noexcept { return recent_; }
@@ -339,6 +347,8 @@ private:
     SoundLoader loader_; // after sound_in_, whose SoundIn it reports to
     SoundPickerPanel sound_picker_; // SOUNDS... (issue #182)
     SaveSoundPanel save_sound_;     // SAVE SOUND (issue #194)
+    KeymapEditorComponent keymap_editor_; // the keymap editor (issue #201)
+    bool demo_keymap_opened_ = false;
     ScenesComponent scenes_; // the ■ row and the scene grid (issue #88)
     ui::ScenesDemoSetup demo_scenes_setup_;
     bool demo_scenes_shown_ = false;

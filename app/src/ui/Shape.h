@@ -89,6 +89,10 @@ public:
     std::function<void()> on_sounds;
     // SAVE SOUND (issue #194): the frame asks for the name and category.
     std::function<void()> on_save_sound;
+    // Issue #201 (ADR 0233): EDIT KEYMAP (a keymap sound): the frame opens
+    // the keymap editor on that sound.
+    std::function<void(engine::SoundSlot slot)> on_edit_keymap;
+    [[nodiscard]] TapButton& edit_keymap_button() noexcept { return edit_keymap_; }
     // Issue #186: a message for the top bar (SLICE TO CLIP's).
     std::function<void(const juce::String& text, ui::MessageKind kind)> post_message;
     [[nodiscard]] ShapeControls& controls() noexcept { return *controls_; }
@@ -108,6 +112,7 @@ public:
     [[nodiscard]] bool wave_ready(std::size_t strip) const noexcept;
 
     void paint(juce::Graphics& g) override;
+    void paintOverChildren(juce::Graphics& g) override; // EDIT KEYMAP's learn tag
     void resized() override;
     void visibilityChanged() override;
 
@@ -127,6 +132,8 @@ private:
     void paint_overview(juce::Graphics& g, std::size_t i) const;
 
     void set_zone(const engine::SamplerZone& zone, bool has_zone);
+    void place_edit_keymap();
+    TapButton edit_keymap_{"EDIT KEYMAP"};
     void update_waves();
     void paint_header(juce::Graphics& g) const;
     void paint_strip(juce::Graphics& g, std::size_t i) const;

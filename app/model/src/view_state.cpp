@@ -216,7 +216,9 @@ std::uint32_t fold_event(ViewState& state, const engine::Event& e) noexcept
             Playhead& h = p.next[p.next_count++];
             h.position = v.position;
             h.slot = v.slot();
-            h.tape_left_ms = v.tape_left_ms;
+            // Issue #201: a keymap layer's tape field names its zone.
+            h.keymap_zone = static_cast<std::int16_t>(v.keymap_zone());
+            h.tape_left_ms = h.keymap_zone >= 0 ? engine::VoicePositionEvent::no_tape : v.tape_left_ms;
             h.track = v.track();
             h.note = v.note;
             h.b = v.is_b();

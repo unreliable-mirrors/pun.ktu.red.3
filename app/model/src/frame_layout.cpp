@@ -27,7 +27,7 @@ FrameLayout layout_frame(const FrameOptions& options) noexcept
     Rect rest{0, 0, width, height};
     f.top_bar = take_top(rest, frame::top_bar_height);
     const int wanted = std::min(static_cast<int>(options.bottom),
-                                static_cast<int>(bottom_limit(height, options.view, options.midi_fx_detail)));
+                                static_cast<int>(bottom_limit(height, options.view, options.midi_fx_detail, options.keymap_editor)));
     const int bottom = std::min(wanted, rest.h);
     f.bottom = static_cast<BottomHeight>(wanted);
     f.bottom_row = Rect{0, rest.bottom() - bottom, width, bottom};
@@ -50,7 +50,7 @@ FrameLayout layout_frame(const FrameOptions& options) noexcept
     f.tracks_row = take_top(column, frame::tracks_row_height);
     if (options.view == View::instrument) {
         f.midi_fx_row = take_top(column, frame::midi_fx_row_height);
-        if (options.midi_fx_detail) {
+        if (options.midi_fx_detail && !options.keymap_editor) {
             f.midi_fx_detail = take_top(column, frame::midi_fx_detail_height);
         }
         f.sound = column;

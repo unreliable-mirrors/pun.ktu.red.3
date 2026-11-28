@@ -53,6 +53,8 @@ add_library(ui_controls STATIC
     src/ui/FactorySounds.h
     src/ui/FreeKnob.cpp
     src/ui/FreeKnob.h
+    src/ui/KeymapEditor.cpp
+    src/ui/KeymapEditor.h
     src/ui/TopBar.cpp
     src/ui/TopBar.h
     src/ui/MacroKnobs.cpp

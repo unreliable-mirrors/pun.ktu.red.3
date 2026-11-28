@@ -4,6 +4,7 @@
 #include "Theme.h"
 
 #include <pun/ui/import_sound.hpp>
+#include <pun/ui/keymap_edit.hpp>
 #include <pun/ui/note_name.hpp>
 #include <pun/ui/sound_in.hpp>
 
@@ -100,9 +101,40 @@ ShapeComponent::ShapeComponent(ui::ViewModel& model)
         repaint(strips_area());
     };
     addAndMakeVisible(*controls_);
+    // Issue #201 (ADR 0233): EDIT KEYMAP, for a keymap sound, over the wave
+    // strip's tab row (a keymap has no S / E tabs).
+    edit_keymap_.set_colour(theme::green);
+    edit_keymap_.on_tap = [this] {
+        if (on_edit_keymap) {
+            on_edit_keymap(sounds_[0].is_keymap() || !sounds_[1].is_keymap() ? engine::SoundSlot::a
+                                                                              : engine::SoundSlot::b);
+        }
+    };
+    addChildComponent(edit_keymap_);
 }
 
 ShapeComponent::~ShapeComponent() = default;
+
+void ShapeComponent::paintOverChildren(juce::Graphics& g)
+{
+    if (learning() && edit_keymap_.isVisible()) {
+        paint_learn_tag(g, edit_keymap_.getBounds(), std::string(ui::keymap_edit_action));
+    }
+}
+
+void ShapeComponent::place_edit_keymap()
+{
+    const bool keymap = sounds_[0].is_keymap() || sounds_[1].is_keymap();
+    const auto& tabs = layout_.strips[0].top_tabs;
+    if (!keymap || tabs.empty()) {
+        edit_keymap_.setVisible(false);
+        return;
+    }
+    const int w = 160;
+    edit_keymap_.setBounds(tabs.right() - w, tabs.y, w, std::min(tabs.h, 44));
+    edit_keymap_.setInterceptsMouseClicks(!learning(), !learning());
+    edit_keymap_.setVisible(true);
+}
 
 void ShapeComponent::set_track_label(const juce::String& number, const juce::String& name, juce::Colour colour)
 {
@@ -151,6 +183,7 @@ void ShapeComponent::resized()
 {
     layout_ = ui::layout_shape(getWidth(), getHeight(), sounds_[1].present);
     controls_->setBounds(to_juce(layout_.controls));
+    place_edit_keymap();
     update_waves();
     repaint();
 }
@@ -193,6 +226,7 @@ void ShapeComponent::set_zone(const engine::SamplerZone& zone, bool has_zone)
         layout_ = layout;
         controls_->setBounds(to_juce(layout_.controls)); // B came or went
     }
+    place_edit_keymap();
     update_waves();
 }
 
@@ -535,6 +569,7 @@ void ShapeComponent::tick(std::uint32_t dirty, double now_ms)
     juce::String learn = learning() ? juce::String(learn_->marked()) + "|" + juce::String(mapping_ != nullptr ? static_cast<int>(mapping_->bindings.size()) : 0) : juce::String();
     if (learn != learn_key_) {
         learn_key_ = learn;
+        place_edit_keymap(); // while learning, a tap on EDIT KEYMAP picks it
         repaint(strips_area());
     }
 }
@@ -693,6 +728,11 @@ void ShapeComponent::pointer_down(const juce::MouseEvent& e)
         // empty wave the zoom.
         const int o = ui::hit_overview(layout_, e.x, e.y);
         if (learning()) {
+            if (edit_keymap_.isVisible() && edit_keymap_.getBounds().contains(e.getPosition())) {
+                learn_->select(std::string(ui::keymap_edit_action)); // issue #201
+                learn_key_ = "?";
+                return;
+            }
             if (o >= 0 || ui::hit_wave(layout_, e.x, e.y) >= 0) {
                 learn_->select(std::string(o >= 0 ? ui::shape_scroll_action : ui::shape_zoom_action));
                 learn_key_ = "?";

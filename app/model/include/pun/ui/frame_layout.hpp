@@ -65,8 +65,15 @@ inline constexpr int short_window_height = 900;
 // while a MIDI FX detail is open (the detail borrows the room; the chosen
 // height comes back when it closes). SCENES and windows of 900 px or more:
 // 400. REC grows the row only where it is not short (rec_grows).
-[[nodiscard]] constexpr BottomHeight bottom_limit(int height, View view, bool midi_fx_detail) noexcept
+// Issue #201 (ADR 0233): while the keymap editor is open (INSTRUMENT) the
+// row folds to 64 on a short window and shows at most 220 elsewhere; the
+// chosen height comes back when it closes.
+[[nodiscard]] constexpr BottomHeight bottom_limit(int height, View view, bool midi_fx_detail,
+                                                  bool keymap_editor = false) noexcept
 {
+    if (keymap_editor && view == View::instrument) {
+        return short_window(height) ? BottomHeight::folded : BottomHeight::normal;
+    }
     if (!short_window(height) || view != View::instrument) {
         return BottomHeight::grown;
     }
@@ -88,6 +95,9 @@ struct FrameOptions {
     View view = View::instrument;
     BottomHeight bottom = BottomHeight::normal;
     bool midi_fx_detail = false; // a MIDI effect's detail is open (issue #84)
+    // Issue #201: the keymap editor is open over SOUND (the row folds, the
+    // MIDI FX detail's room goes to the editor).
+    bool keymap_editor = false;
 };
 
 struct FrameLayout {

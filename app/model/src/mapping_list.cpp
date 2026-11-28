@@ -73,7 +73,7 @@ constexpr std::array<Word, 10> whole_names{{
 }};
 
 // The families: a name's first part(s) (longest first where they overlap).
-constexpr std::array<Word, 14> families{{
+constexpr std::array<Word, 15> families{{
     {"trackfx_", "TRACK FX"},
     {"track_", "TRACK"},
     {"midifx_", "MIDI FX"},
@@ -81,6 +81,7 @@ constexpr std::array<Word, 14> families{{
     {"mod_macro_k", "MACRO KNOB K"},
     {"mod_", "MOD"},
     {"shape_", "SHAPE"},
+    {"keymap_", "KEYMAP"}, // issue #201
     {"scene_", "SCENE"},
     {"chain_", "SONG CHAIN"},
     {"sound_", "SOUND IN"},
@@ -126,6 +127,9 @@ constexpr Word parts[] = {
     {"tapedrive", "TAPE DRIVE"}, // issue #193: LO-FI
     {"lowpass", "LOW-PASS"},
     {"highpass", "HIGH-PASS"},
+    {"rr", "ROUND ROBIN"}, // issue #201: the keymap editor
+    {"lo", "LO"}, {"hi", "HI"}, {"key", "KEY"}, {"axis", "AXIS"}, {"zone", "ZONE"}, {"audition", "AUDITION"},
+    {"range", "RANGE"}, {"replace", "REPLACE"}, {"done", "DONE"}, {"view", "VIEW"},
     // Plain words.
     {"slice", "SLICE"}, {"parts", "PARTS"}, {"grid", "GRID"}, {"choke", "CHOKE"}, {"info", "INFO"},
     {"age", "AGE"}, {"wow", "WOW"}, {"flutter", "FLUTTER"}, {"hiss", "HISS"}, {"crackle", "CRACKLE"},

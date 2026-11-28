@@ -145,6 +145,7 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
       loader_(model, sound_in_.sound_in()),
       sound_picker_(model),
       save_sound_(model),
+      keymap_editor_(model),
       scenes_(model),
       chain_(model),
       export_panel_(model),
@@ -170,6 +171,7 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
     addChildComponent(visuals_->picker());
     addChildComponent(sound_picker_); // SOUNDS... (issue #182), over the SOUND block
     addChildComponent(save_sound_);   // SAVE SOUND (issue #194), over it
+    addChildComponent(keymap_editor_); // the keymap editor (issue #201), over the SOUND block
     addChildComponent(mappings_); // MAPPINGS... (issue #181), over the blocks under the bar
     bottom_.set(options_.bottom);
     switcher_tiles_.setOpaque(true);
@@ -264,6 +266,15 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
     // SAVE SOUND (issue #194, ADR 0223): in SHAPE and the picker's header; the
     // box over the SOUND block asks for the name and the category.
     sound_in_.shape().on_save_sound = [this] { open_save_sound(); };
+    // The keymap editor (issue #201, ADR 0233): EDIT KEYMAP in SHAPE opens it
+    // over the SOUND block; open, the bottom row folds on a short window.
+    sound_in_.shape().on_edit_keymap = [this](engine::SoundSlot slot) { open_keymap_editor(slot); };
+    keymap_editor_.set_learn(&top_bar_.learn());
+    keymap_editor_.on_open_changed = [this](bool) {
+        apply_layout();
+        grabKeyboardFocus(); // Esc comes here
+    };
+    keymap_editor_.post_message = [this](const juce::String& text, ui::MessageKind kind) { post_message(text, kind); };
     sound_picker_.on_save_sound = [this] { open_save_sound(); };
     save_sound_.set_folder(default_sounds_folder());
     sound_picker_.set_folder(default_sounds_folder()); // issue #195: the MINE tab
@@ -619,7 +630,7 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
     if (options_.demo_tracks || options_.demo_sound_in || options_.demo_shape || demo_steps || options_.demo_clip_bar ||
         options_.demo_track_fx || options_.demo_master || options_.demo_scenes || options_.demo_visuals) {
         model_.set_state_overlay([tracks = options_.demo_tracks, solo = options_.demo_solo, sound = options_.demo_sound_in,
-                                  shape = options_.demo_shape, demo_zone, demo_steps, clip_demo = options_.demo_clip_bar,
+                                  shape = options_.demo_shape, keymap_demo = options_.demo_keymap, demo_zone, demo_steps, clip_demo = options_.demo_clip_bar,
                                   demo_clip, demo_contents, fx_demo = options_.demo_track_fx,
                                   master_demo = options_.demo_master, scenes_demo = options_.demo_scenes,
                                   visuals_demo = options_.demo_visuals, visuals_t0 = now_ms(),
@@ -657,7 +668,11 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
                 ui::demo_sound_in_state(state, *sound, now);
             }
             if (shape) {
-                ui::demo_shape_state(state, *shape, *demo_zone, state.selected, now);
+                if (keymap_demo) {
+                    ui::demo_keymap_state(state, *demo_zone, state.selected, now); // issue #201
+                } else {
+                    ui::demo_shape_state(state, *shape, *demo_zone, state.selected, now);
+                }
             }
         });
         if (options_.demo_tracks) {
@@ -870,9 +885,11 @@ void FrameComponent::apply_layout()
     o.visuals = options_.visuals && visuals_->on();
     o.view = options_.view;
     o.midi_fx_detail = midi_fx_row_.detail_open();
+    o.keymap_editor = keymap_editor_.is_open() && options_.view == ui::View::instrument; // issue #201
     // The room (issue #95): on a short window INSTRUMENT shows at most 220,
-    // 64 with a MIDI FX detail open, and REC does not grow the row.
-    bottom_.set_room(ui::bottom_limit(o.height, o.view, o.midi_fx_detail), ui::rec_grows(o.height));
+    // 64 with a MIDI FX detail open, and REC does not grow the row; with the
+    // keymap editor open 64 there, 220 elsewhere (issue #201).
+    bottom_.set_room(ui::bottom_limit(o.height, o.view, o.midi_fx_detail, o.keymap_editor), ui::rec_grows(o.height));
     o.bottom = bottom_.shown(); // the HEIGHT tile's, or 400 while REC (issue #85)
     layout_ = ui::layout_frame(o);
     clip_bar_.set_height(layout_.bottom);
@@ -921,6 +938,18 @@ void FrameComponent::apply_layout()
         save_sound_.setBounds(to_juce(layout_.sound));
         if (save_sound_.is_open()) {
             save_sound_.toFront(false);
+        }
+        // The keymap editor (issue #201): the SOUND block, under the pickers.
+        keymap_editor_.setBounds(to_juce(layout_.sound));
+        keymap_editor_.setVisible(keymap_editor_.is_open() && !layout_.sound.empty());
+        if (keymap_editor_.is_open()) {
+            keymap_editor_.toFront(false);
+            if (sound_picker_.is_open()) {
+                sound_picker_.toFront(false);
+            }
+            if (save_sound_.is_open()) {
+                save_sound_.toFront(false);
+            }
         }
         // SCENES (issue #88): the ■ row and the grid as one block.
         place(scenes_, layout_.stop_row.empty() ? ui::Rect{}
@@ -1038,6 +1067,10 @@ bool FrameComponent::keyPressed(const juce::KeyPress& key)
         return true;
     }
     if (key.getKeyCode() == juce::KeyPress::escapeKey && !learn_esc && visuals_->escape()) {
+        return true;
+    }
+    // The keymap editor (issue #201): Esc goes back to SHAPE.
+    if (!learn_esc && keymap_editor_.isVisible() && keymap_editor_.key_pressed(key)) {
         return true;
     }
     // SCENES (issue #88): Shift+1-8, P, Ctrl+. / I / D / R / Z / Y, PageUp /
@@ -1261,6 +1294,24 @@ void FrameComponent::tick()
         }
     }
     sound_in_.tick(dirty, start);
+    // The keymap editor (issue #201): the played keys, then its frame.
+    {
+        if (inputs_ != nullptr && keymap_editor_.is_open()) {
+            keymap_editor_.set_keys(ui::keys_view(inputs_->mapper()));
+        }
+        const auto sel = model_.state().selected;
+        if (const auto pos = tracks_row_.track_list().position_of(sel)) {
+            keymap_editor_.set_track_label(juce::String(tracks_row_.track_list().name(*pos)));
+        }
+        const bool was_open = keymap_editor_.is_open();
+        keymap_editor_.tick(dirty, start);
+        // --demo-keymap: open once the demo keymap is on the track.
+        if (options_.demo_keymap && !demo_keymap_opened_ && !was_open && model_.shape().has_zone &&
+            ui::edited_keymap(model_.shape().zone, engine::SoundSlot::a) != nullptr) {
+            demo_keymap_opened_ = true;
+            open_keymap_editor(engine::SoundSlot::a);
+        }
+    }
     poll_recent();
     recent_.tick(start, juce::Time::currentTimeMillis());
     // VISUALS (issue #89): the lanes are the TRACKS row's tracks, in its order.
@@ -1616,6 +1667,7 @@ void FrameComponent::attach_inputs(platform::InputManager& inputs, juce::File ma
     clip_bar_.set_mapping(&inputs.mapper().mapping());
     sound_in_.set_mapping(&inputs.mapper().mapping());
     sound_picker_.set_mapping(&inputs.mapper().mapping());
+    keymap_editor_.set_mapping(&inputs.mapper().mapping());
     recent_.set_mapping(&inputs.mapper().mapping());
     visuals_->set_mapping(&inputs.mapper().mapping());
     // Learned MIDI controls drive the bar and the TRACKS row (0070, 0052:
@@ -1696,6 +1748,9 @@ std::optional<float> FrameComponent::knob_normal(const std::string& action)
     if (ui::parse_shape_action(action)) {
         return sound_in_.shape().knob_normal(action);
     }
+    if (ui::is_keymap_value_action(action)) {
+        return keymap_editor_.knob_normal(action); // issue #201
+    }
     return std::nullopt;
 }
 
@@ -1724,6 +1779,15 @@ void FrameComponent::perform_app_action(const engine::AppAction& a)
             midi_fx_row_.perform(*fx, a); // the MIDI FX row, following the selected track (issue #84)
         } else if (ui::parse_shape_action(a.name)) {
             sound_in_.shape().perform(a); // SHAPE's controls and handles (issue #83)
+        } else if (const auto k = ui::parse_keymap_action(a.name)) {
+            // The keymap editor (issue #201): EDIT KEYMAP opens it, the rest act in it.
+            if (!k->ctl) {
+                if (a.pressed) {
+                    open_keymap_editor(engine::SoundSlot::a);
+                }
+            } else {
+                keymap_editor_.perform(a);
+            }
         } else if (const auto v = ui::visuals::parse_action(a.name)) {
             visuals_->perform(*v, a.pressed, a.value, now_ms()); // the VIS strip's parts (issue #89)
         } else {
@@ -1752,6 +1816,7 @@ void FrameComponent::detach_inputs()
     clip_bar_.set_mapping(nullptr);
     sound_in_.set_mapping(nullptr);
     sound_picker_.set_mapping(nullptr);
+    keymap_editor_.set_mapping(nullptr);
     recent_.set_mapping(nullptr);
     visuals_->set_mapping(nullptr);
     mappings_.set_mapping(nullptr);
@@ -1844,6 +1909,7 @@ void FrameComponent::apply_mapping(engine::Mapping mapping, const juce::String& 
     clip_bar_.set_mapping(&inputs_->mapper().mapping());
     sound_in_.set_mapping(&inputs_->mapper().mapping());
     sound_picker_.set_mapping(&inputs_->mapper().mapping());
+    keymap_editor_.set_mapping(&inputs_->mapper().mapping());
     recent_.set_mapping(&inputs_->mapper().mapping());
     visuals_->set_mapping(&inputs_->mapper().mapping());
     mappings_.set_mapping(&inputs_->mapper().mapping()); // issue #181
@@ -1871,6 +1937,7 @@ void FrameComponent::attach_sounds(engine::Engine& engine, platform::TakeLibrary
     poll_recent();
     // Issue #199: imports convert their samples to the engine's rate.
     sound_picker_.engine_rate = [&engine] { return engine.sample_rate(); };
+    keymap_editor_.engine_rate = [&engine] { return engine.sample_rate(); };
     if (!options_.import_file.empty()) {
         open_sounds(); // debug: --import=<file>
         (void)sound_picker_.import_file(options_.import_file);
@@ -2005,6 +2072,7 @@ void FrameComponent::detach_sounds()
     loader_.detach();
     recent_sounds_ = nullptr;
     sound_picker_.engine_rate = nullptr;
+    keymap_editor_.engine_rate = nullptr;
 }
 
 void FrameComponent::poll_recent()
@@ -2048,6 +2116,16 @@ void FrameComponent::latch_context()
     switcher_.press(ui::Tab::context, now);
     switcher_.release(ui::Tab::context, now);
     update_blocks(~0u, now);
+}
+
+void FrameComponent::open_keymap_editor(engine::SoundSlot slot)
+{
+    if (options_.view != ui::View::instrument) {
+        return;
+    }
+    if (!keymap_editor_.open(model_.state().selected, slot)) {
+        post_message("NO KEYMAP ON THIS TRACK", ui::MessageKind::info);
+    }
 }
 
 void FrameComponent::open_sounds()

@@ -263,6 +263,9 @@ struct Playhead {
     std::uint8_t note = 0;
     bool b = false;                   // sound B's layer
     bool reverse = false;             // heading towards the sound's start
+    // Issue #201 (ADR 0233): the zone of its sound's keymap the layer plays
+    // (-1: not a keymap); its tape_left_ms is then no_tape.
+    std::int16_t keymap_zone = -1;
     friend bool operator==(const Playhead&, const Playhead&) = default;
 };
 
