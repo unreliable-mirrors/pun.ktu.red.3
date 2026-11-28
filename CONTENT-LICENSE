@@ -48,11 +48,16 @@ WHAT YOU MAY DO
     need to credit us (it's welcome).
 
   - Show the default visuals with the app, for example on a screen or
-    projector during your performance.
+    projector during your performance, and publish recordings or streams of
+    that performance with the visuals on screen.
+
+  - Share sets (.punk3) and your own sounds (.punk3sound) that contain or are
+    built from factory sounds.
 
   - Redistribute the files above, unchanged or changed, only as part of
-    pun.ktu.red/3: its releases, its source repository, and copies or builds
-    of them.
+    pun.ktu.red/3 itself: its official releases, its source repository, and
+    unmodified copies or builds of them. Your own modified builds are fine
+    for your own use.
 
 
 WHAT YOU MAY NOT DO
@@ -60,9 +65,14 @@ WHAT YOU MAY NOT DO
   - Sell or give away the factory sounds or default visuals on their own or
     as a pack, library or collection, separately from pun.ktu.red/3.
 
+  - Ship them in a fork. A renamed or modified version of the app that is
+    distributed to others (see TRADEMARKS.md) must bring its own sounds and
+    visuals; it may not include the files above.
+
   - Use GIF 01 (assets/visuals/defaults/01.gif) or its source video outside
     the app. It shows people, so it may be used only inside pun.ktu.red/3:
     don't extract it, edit it into other works, or publish it on its own.
+    Recordings of a performance where it shows on screen are fine (above).
 
 
 PACKS SOLD LATER
