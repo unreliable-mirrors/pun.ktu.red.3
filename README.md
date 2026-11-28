@@ -34,3 +34,7 @@ ASIO needs the Steinberg ASIO SDK, which is **not** in this repo (it is dual-lic
 1. Download the SDK from Steinberg: <https://www.steinberg.net/asiosdk> (a direct zip download, e.g. `ASIO-SDK_2.3.4_2025-10-15.zip`; developer page: <https://www.steinberg.net/developers/>).
 2. Unzip it so that `external/ASIOSDK/common/iasiodrv.h` exists in the repo root (`external/` is gitignored), or anywhere else and pass `-DPUN_ASIO_SDK_DIR=<folder containing common/>`.
 3. Re-run `cmake --preset debug` (and `release`): the configure prints `ASIO: enabled`. `-DPUN_ENABLE_ASIO=OFF` turns it off again.
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md); contributions need the [CLA](CLA.md). Setting up CLA Assistant (the owner's step, once): sign in at <https://cla-assistant.io> with GitHub, install its GitHub app for this repo, and link the repo to `CLA.md` (as a gist with its text, which CLA Assistant needs); it then asks each first-time contributor to sign on their pull request. Fill in the governing law in `CLA.md` section 6.1 first.
