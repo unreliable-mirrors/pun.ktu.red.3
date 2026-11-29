@@ -100,7 +100,7 @@ inline constexpr std::uint8_t sound_slot_b = 1;
 enum class ChannelParam : std::uint8_t { level, pan, send_a, send_b };
 inline constexpr std::size_t channel_param_count = 4;
 
-// TRACK FX and MIDI FX (issue #115, ADR 0143): per track, by slot (4 each,
+// TRACK FX and MIDI FX (issue #115, ADR 0143): per track, by slot (8 and 4,
 // as fx_chain.hpp / midi_fx.hpp), by the slot's parameter index. What an
 // index means, and whether it is modulatable, is the type's in the slot
 // (effect_mod_spec in effect.hpp, midi_fx_mod_spec in midi_fx.hpp): the
@@ -108,7 +108,7 @@ inline constexpr std::size_t channel_param_count = 4;
 // of that index if it is continuous; otherwise it is ignored. TRACK FX: the
 // effect's 8 parameters (0..7) and the slot's Mix (8). MIDI FX: the 9
 // parameters (0..8).
-inline constexpr std::size_t track_fx_mod_slots = 4;
+inline constexpr std::size_t track_fx_mod_slots = 8; // ADR 0245 (issue #216): 8 TRACK FX slots
 inline constexpr std::size_t track_fx_mod_params = 9;
 inline constexpr std::uint8_t track_fx_mix_param = 8;
 inline constexpr std::size_t midi_fx_mod_slots = 4;
@@ -320,7 +320,7 @@ public:
         return offset_[static_cast<std::size_t>(ModDomain::sound)] +
                (track * 2 + sound_param_slot(param)) * sound_param_count + static_cast<std::size_t>(param);
     }
-    // TRACK FX / MIDI FX directly (track < track_count, slot < 4, param < 9).
+    // TRACK FX / MIDI FX directly (track < track_count, slot < 8 / 4, param < 9).
     [[nodiscard]] std::size_t track_fx(std::size_t track, std::size_t slot, std::size_t param) const noexcept
     {
         return offset_[static_cast<std::size_t>(ModDomain::track_fx)] +

@@ -210,6 +210,10 @@ const char* keys_name(Keys k)
 // that a machine stall hits the same window in all 9 runs essentially never.
 constexpr std::size_t gate_window_blocks = 8;
 
+// The TRACK FX rows (t16-fx, mod16) fill 4 slots per track, as they did
+// before the chain had 8 (issue #216: the rows stay as they were).
+constexpr std::size_t bench_fx_slots = 4;
+
 // The most live voices a "c+N" row plays next to 64 cached ones.
 constexpr std::uint32_t max_live_pool = 24;
 
@@ -731,7 +735,7 @@ Result run_row(const Row& row, const Plan& plan, const Samples& samples, Engine&
     // settled, at the warm-up run's first block); emptied after the row.
     if (row.fx) {
         for (std::uint32_t t = 0; t < row.tracks; ++t) {
-            for (std::size_t s = 0; s < pun::engine::fx_slot_count; ++s) {
+            for (std::size_t s = 0; s < bench_fx_slots; ++s) {
                 REQUIRE(engine.set_track_fx(t, s, pun::engine::EffectType::pass_through));
             }
         }
@@ -1055,7 +1059,7 @@ Result run_row(const Row& row, const Plan& plan, const Samples& samples, Engine&
     }
     if (row.fx) { // leave the engine as the other tracks rows expect it (settled at their next prepare)
         for (std::uint32_t t = 0; t < row.tracks; ++t) {
-            for (std::size_t s = 0; s < pun::engine::fx_slot_count; ++s) {
+            for (std::size_t s = 0; s < bench_fx_slots; ++s) {
                 (void)engine.remove_track_fx(t, s);
             }
         }

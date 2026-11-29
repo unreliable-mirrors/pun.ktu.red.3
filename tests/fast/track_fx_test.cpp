@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 unreliable-mirrors
 
-// TRACK FX (issue #42, ADR 0060): a chain of up to 4 effect slots per track
+// TRACK FX (issue #42, ADR 0060, 0245): a chain of up to 8 effect slots per track
 // on the track's bus, before Level / Pan / MUTE. ON / OFF and Mix per slot,
 // a chain BYPASS that keeps the effects running, and add, remove, replace,
 // duplicate and move while playing, click-free. Tested with the
@@ -148,7 +148,7 @@ TEST_CASE("track fx: slots fill, empty, duplicate and move on the control side",
     Engine engine(manual_config());
     engine.prepare(rate, block);
     CHECK_FALSE(engine.set_track_fx(16, 0, test_fx));
-    CHECK_FALSE(engine.set_track_fx(0, 4, test_fx));
+    CHECK_FALSE(engine.set_track_fx(0, pun::engine::fx_slot_count, test_fx)); // 8 slots (ADR 0245)
     CHECK_FALSE(engine.set_track_fx(0, 0, static_cast<EffectType>(99)));
     CHECK_FALSE(engine.remove_track_fx(0, 0)); // empty
     CHECK_FALSE(engine.set_track_fx_on(0, 0, false));
@@ -184,22 +184,32 @@ TEST_CASE("track fx: slots fill, empty, duplicate and move on the control side",
         CHECK_FALSE(copy->on.load());
         CHECK(copy->mix.load() == 0.25f);
         CHECK(copy->params[PassThroughEffect::gain].load() == 0.5f);
-        REQUIRE(engine.duplicate_track_fx(0, 0)); // [a, a'', a', b]
+        REQUIRE(engine.duplicate_track_fx(0, 0)); // [a, a'', a', b, _, _, _, _]
         CHECK(chain.unit(2) == copy);
         CHECK(chain.unit(3) == b);
+        for (std::size_t n = 4; n < pun::engine::fx_slot_count; ++n) { // up to slot 8 (ADR 0245)
+            REQUIRE(engine.duplicate_track_fx(0, 0));
+            CHECK(chain.unit(n) == b);
+        }
         CHECK_FALSE(engine.duplicate_track_fx(0, 0)); // full
-        CHECK_FALSE(engine.duplicate_track_fx(0, 3)); // nothing after it
+        CHECK_FALSE(engine.duplicate_track_fx(0, 7)); // nothing after it
     }
     SECTION("move swaps with the neighbour, empty or not")
     {
         CHECK_FALSE(engine.move_track_fx(0, 0, -1));
         CHECK_FALSE(engine.move_track_fx(0, 0, 2));
         CHECK_FALSE(engine.move_track_fx(0, 1, 1)); // empty
-        REQUIRE(engine.move_track_fx(0, 2, 1));     // [a, _, _, b]
+        REQUIRE(engine.move_track_fx(0, 2, 1));     // [a, _, _, b, ...]
         CHECK(chain.unit(3) == b);
         CHECK(chain.unit(2) == nullptr);
-        CHECK_FALSE(engine.move_track_fx(0, 3, 1));
-        REQUIRE(engine.move_track_fx(0, 0, 1)); // [_, a, _, b]
+        for (std::size_t n = 3; n + 1 < pun::engine::fx_slot_count; ++n) { // on through slots 5-8 (ADR 0245)
+            REQUIRE(engine.move_track_fx(0, n, 1));
+            CHECK(chain.unit(n + 1) == b);
+        }
+        CHECK_FALSE(engine.move_track_fx(0, 7, 1)); // the last slot
+        REQUIRE(engine.move_track_fx(0, 7, -1));
+        CHECK(chain.unit(6) == b);
+        REQUIRE(engine.move_track_fx(0, 0, 1)); // [_, a, _, _, _, _, b, _]
         CHECK(chain.unit(1) == a);
     }
     SECTION("replace and remove")
@@ -597,9 +607,66 @@ TEST_CASE("track fx: a slot falling silent, OFF, emptied or BYPASSed posts one 0
     }
 }
 
-TEST_CASE("track fx: 16 tracks x 4 effects changing while playing don't allocate or lock on the audio thread",
+TEST_CASE("track fx: slots 5-8 run, meter and fade like the first four", "[fx][engine][meters]")
+{
+    // ADR 0245 (issue #216): 0.5 -> slot 5 (gain 2) 1.0 -> slot 8 (gain
+    // 0.25, Mix 0.5) 0.625; slots 1-4 and 6-7 empty.
+    auto engine = dc_engine(0.5f);
+    REQUIRE(engine->set_track_fx(0, 4, test_fx));
+    REQUIRE(engine->set_track_fx_param(0, 4, PassThroughEffect::gain, 2.0f));
+    REQUIRE(engine->set_track_fx(0, 7, test_fx));
+    REQUIRE(engine->set_track_fx_param(0, 7, PassThroughEffect::gain, 0.25f));
+    REQUIRE(engine->set_track_fx_mix(0, 7, 0.5f));
+    std::vector<MeterEvent> out;
+    const auto s4 = slot_meters(*engine, 60, 0, 4, &out);
+    REQUIRE_FALSE(s4.empty());
+    CHECK(s4.back().left == 1.0f);
+    CHECK(out.back().left == 0.625f); // the channel: after the whole chain
+    const auto s7 = slot_meters(*engine, 30, 0, 7);
+    REQUIRE_FALSE(s7.empty());
+    CHECK(s7.back().right == 0.625f);
+    CHECK(slot_meters(*engine, 30, 0, 5).empty()); // empty slots post nothing
+    CHECK(slot_meters(*engine, 30, 0, 0).empty());
+
+    const auto s = engine->track_fx(0);
+    CHECK(s.slots[4].type == test_fx);
+    CHECK(s.slots[7].mix == 0.5f);
+    CHECK(s.slots[7].params.values[PassThroughEffect::gain] == 0.25f);
+
+    SECTION("removing slot 8 fades it out, click-free")
+    {
+        REQUIRE(engine->remove_track_fx(0, 7));
+        const Stereo o = render(*engine, 20);
+        check_smooth(o.left, 0.5f / static_cast<float>(fade) * 1.01f);
+        CHECK(o.left.back() == 1.0f);
+        CHECK(engine->track_fx(0).slots[7].type == EffectType::none);
+    }
+    SECTION("moving slot 5 past slot 8's effect crossfades the orders")
+    {
+        REQUIRE(engine->move_track_fx(0, 4, 1));
+        REQUIRE(engine->move_track_fx(0, 5, 1));
+        REQUIRE(engine->move_track_fx(0, 6, 1)); // [_, _, _, _, _, _, b, a]: b first now
+        const Stereo o = render(*engine, 20);
+        // 0.5 -> b (0.25, Mix 0.5) 0.3125 -> a (2) 0.625: the same, in the new order.
+        CHECK(o.left.back() == 0.625f);
+        CHECK(engine->track_fx(0).slots[6].mix == 0.5f);
+        CHECK(engine->track_fx(0).slots[7].params.values[PassThroughEffect::gain] == 2.0f);
+    }
+    SECTION("duplicating slot 5 fills slot 6")
+    {
+        REQUIRE(engine->duplicate_track_fx(0, 4));
+        const Stereo o = render(*engine, 20);
+        // 0.5 -> 1.0 -> 2.0 -> 1.25
+        CHECK(o.left.back() == 1.25f);
+        CHECK(engine->track_fx(0).slots[5].params.values[PassThroughEffect::gain] == 2.0f);
+    }
+}
+
+TEST_CASE("track fx: 16 tracks x 8 effects changing while playing don't allocate or lock on the audio thread",
           "[fx][engine][realtime][rt-guard]")
 {
+    // All 8 slots of every track full (ADR 0245, issue #216).
+    constexpr std::size_t n_slots = pun::engine::fx_slot_count;
     if constexpr (pun::engine::audio_thread_guard_enabled) {
         pun::test::ViolationLog log;
         EngineConfig config = manual_config();
@@ -610,17 +677,21 @@ TEST_CASE("track fx: 16 tracks x 4 effects changing while playing don't allocate
         for (std::size_t t = 0; t < engine.track_count(); ++t) {
             engine.publish(t, dc_instrument(0.01f * static_cast<float>(t + 1)));
             REQUIRE(engine.push_command(Command::make_note_on(60, 1.0f, 0, static_cast<std::uint8_t>(t))));
-            for (std::size_t s = 0; s < 4; ++s) {
+            for (std::size_t s = 0; s < n_slots; ++s) {
                 REQUIRE(engine.set_track_fx(t, s, test_fx));
             }
         }
         Stereo out;
+        render(engine, out, 3);
+        for (std::size_t t = 0; t < engine.track_count(); ++t) {
+            REQUIRE(engine.track_fx_chain(t)->run_count() == n_slots); // all 8 running
+        }
         for (int round = 0; round < 60; ++round) {
             for (std::size_t t = 0; t < engine.track_count(); ++t) {
                 const auto k = static_cast<std::size_t>(round * 5 + static_cast<int>(t) * 3);
-                const std::size_t slot = k % 4;
+                const std::size_t slot = k % n_slots;
                 switch (k % 7) {
-                case 0: (void)engine.move_track_fx(t, slot, slot == 3 ? -1 : 1); break;
+                case 0: (void)engine.move_track_fx(t, slot, slot == n_slots - 1 ? -1 : 1); break;
                 case 1: (void)engine.remove_track_fx(t, slot); break;
                 case 2: (void)engine.set_track_fx(t, slot, test_fx); break;
                 case 3: (void)engine.duplicate_track_fx(t, slot); break;
@@ -628,7 +699,7 @@ TEST_CASE("track fx: 16 tracks x 4 effects changing while playing don't allocate
                 case 5: (void)engine.set_track_fx_mix(t, slot, static_cast<float>(k % 10) / 9.0f); break;
                 default: (void)engine.set_track_fx_bypass(t, (round & 2) != 0); break;
                 }
-                (void)engine.set_track_fx_param(t, (slot + 1) % 4, PassThroughEffect::gain,
+                (void)engine.set_track_fx_param(t, (slot + 1) % n_slots, PassThroughEffect::gain,
                                                 0.5f + static_cast<float>(k % 3) * 0.25f);
             }
             render(engine, out, 3);

@@ -48,7 +48,11 @@
 
 namespace pun::ui {
 
-inline constexpr std::size_t track_fx_slots = engine::fx_slot_count; // 4 (0060)
+// The slots the tab shows: 4 (0060), until the 8-slot tab (issue #219, ADR
+// 0248). The engine has engine::fx_slot_count (8, ADR 0245); learn actions
+// reach every one of them (trackfx_fx1 .. trackfx_fx8).
+inline constexpr std::size_t track_fx_slots = 4;
+static_assert(track_fx_slots <= engine::fx_slot_count);
 
 // The types + ADD offers, in order (the test effect is the utility window's).
 inline constexpr std::array<engine::EffectType, 6> track_fx_addable{

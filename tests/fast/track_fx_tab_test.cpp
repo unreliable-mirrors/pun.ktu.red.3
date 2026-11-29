@@ -447,7 +447,18 @@ TEST_CASE("track fx: MIDI learn names follow the selected track or pin one", "[u
     CHECK(round({K::solo}) == "trackfx_solo"); // issue #177
     CHECK(round({K::cue}) == "trackfx_cue");
     CHECK(round({K::clip}) == "trackfx_clip");
-    CHECK_FALSE(pun::ui::parse_track_fx_action("trackfx_fx5_on"));
+    // Learn by slot reaches every engine slot (ADR 0245), shown or not.
+    TrackFxAction eighth{K::fx_on};
+    eighth.slot = 7;
+    CHECK(round(eighth) == "trackfx_fx8_on");
+    TrackFxAction fifth{K::fx_control};
+    fifth.slot = 4;
+    fifth.key = "cutoff";
+    fifth.track = 0;
+    CHECK(round(fifth) == "trackfx_t01_fx5_cutoff");
+    CHECK(pun::ui::is_track_fx_value_action("trackfx_fx5_cutoff"));
+    CHECK_FALSE(pun::ui::parse_track_fx_action("trackfx_fx9_on"));
+    CHECK_FALSE(pun::ui::parse_track_fx_action("trackfx_fx0_on"));
     CHECK_FALSE(pun::ui::parse_track_fx_action("trackfx_fx1_nope"));
     CHECK_FALSE(pun::ui::parse_track_fx_action("trackfx_t17_mute"));
     CHECK_FALSE(pun::ui::parse_track_fx_action("midifx_bypass"));
@@ -842,7 +853,10 @@ TEST_CASE("track fx: edits through the view model reach the engine; slots stay w
     CHECK(model.track_fx().chain.slots[0].type == EffectType::none);
     CHECK(model.set_track_fx(0, 0, EffectType::tremolo));
     CHECK_FALSE(model.set_track_fx(0, 0, EffectType::none));
-    CHECK_FALSE(model.set_track_fx(0, 4, EffectType::tremolo));
+    CHECK_FALSE(model.set_track_fx(0, 8, EffectType::tremolo)); // the engine's 8 slots (ADR 0245)
+    CHECK(model.set_track_fx(0, 7, EffectType::tremolo));       // slot 8: there, though the tab shows 4 (#219)
+    CHECK(engine.track_fx(0).slots[7].type == EffectType::tremolo);
+    CHECK(model.remove_track_fx(0, 7));
     // ON, Mix, a parameter, BYPASS.
     CHECK(model.set_track_fx_on(0, 2, false));
     CHECK_FALSE(engine.track_fx(0).slots[2].on);

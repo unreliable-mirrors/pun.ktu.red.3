@@ -26,6 +26,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <string>
@@ -958,13 +959,16 @@ SetState rich_mixer()
     c.comp.on = true;
     c.comp.auto_makeup = true;
     c.comp.params = {-33.3f, 7.0f, 0.7f, 1234.5f, 3.5f, 11.0f};
+    // All 8 slots (ADR 0245).
     const EffectType types[] = {EffectType::tremolo, EffectType::distortion, EffectType::bitcrusher,
-                                EffectType::filter};
+                                EffectType::filter,  EffectType::lofi,       EffectType::autopan,
+                                EffectType::filter,  EffectType::tremolo};
+    static_assert(std::size(types) == pun::engine::fx_slot_count);
     for (std::size_t i = 0; i < pun::engine::fx_slot_count; ++i) {
         auto& slot = c.fx.slots[i];
         slot.type = types[i];
         slot.on = i % 2 == 0;
-        slot.mix = 0.1f + 0.2f * static_cast<float>(i);
+        slot.mix = 0.1f + 0.1f * static_cast<float>(i);
         for (std::size_t k = 0; k < pun::engine::effect_param_count; ++k) {
             slot.params[k] = 0.3f * static_cast<float>(k + 1) + static_cast<float>(i) / 7.0f;
         }
@@ -1043,6 +1047,11 @@ TEST_CASE("every mixer and FX field round-trips through a .punset file", "[sets]
     CHECK(fx[1]["type"].toString() == "distortion");
     CHECK(fx[2]["type"].toString() == "bitcrusher");
     CHECK(fx[3]["type"].toString() == "filter");
+    CHECK(fx.size() == 8); // ADR 0245: 8 slots written
+    CHECK(fx[4]["type"].toString() == "lofi");
+    CHECK(fx[7]["type"].toString() == "tremolo");
+    CHECK(json["channels"][1]["fx"]["slots"].size() == 8);
+    CHECK(json["channels"][1]["fx"]["slots"][7].isVoid());
     CHECK(fx[0]["params"].size() == 8);
     CHECK(json["channels"][1]["fx"]["slots"][3]["type"].toString() == "test");
     CHECK(json["channels"][1]["fx"]["slots"][0].isVoid());
@@ -1128,6 +1137,55 @@ TEST_CASE("an AUTOPAN effect round-trips through set.json as type autopan", "[se
     REQUIRE(read.state.has_value());
     CHECK(read.state->channels[2].fx == s.channels[2].fx);
     CHECK(*read.state == s);
+}
+
+TEST_CASE("a set written with 4 TRACK FX slots opens with slots 5-8 empty; one saved now has 8",
+          "[sets][file][fx]")
+{
+    // ADR 0245 (issue #216): sets from before 8 slots have 4 per chain.
+    SetState s = rich_mixer();
+    const juce::var json = juce::JSON::parse(juce::String(SetFile::to_json(s)));
+    for (int i = 0; i < json["channels"].size(); ++i) {
+        juce::Array<juce::var>* slots = json["channels"][i]["fx"]["slots"].getArray();
+        REQUIRE(slots != nullptr);
+        REQUIRE(slots->size() == 8);
+        slots->resize(4);
+    }
+    const auto read = SetFile::from_json(juce::JSON::toString(json).toStdString());
+    REQUIRE(read.state.has_value());
+    for (std::size_t c = 0; c < s.channels.size(); ++c) {
+        CAPTURE(c);
+        const auto& fx = read.state->channels[c].fx;
+        for (std::size_t i = 0; i < 4; ++i) {
+            CHECK(fx.slots[i] == s.channels[c].fx.slots[i]);
+        }
+        for (std::size_t i = 4; i < pun::engine::fx_slot_count; ++i) {
+            CHECK(fx.slots[i] == pun::engine::SetFxSlot{});
+        }
+        CHECK(fx.bypass == s.channels[c].fx.bypass);
+    }
+
+    // Into an engine: the first four slots as saved, 5-8 empty.
+    pun::engine::Engine engine(manual_config());
+    engine.prepare(48000.0, 256);
+    REQUIRE(engine.set_track_fx(0, 6, EffectType::distortion)); // left over from before: emptied
+    REQUIRE(engine.restore_set(*read.state));
+    const auto chain = engine.track_fx(0);
+    CHECK(chain.slots[0].type == EffectType::tremolo);
+    CHECK(chain.slots[3].type == EffectType::filter);
+    for (std::size_t i = 4; i < pun::engine::fx_slot_count; ++i) {
+        CHECK(chain.slots[i].type == EffectType::none);
+    }
+    CHECK(engine.track_fx(1).slots[3].type == EffectType::pass_through);
+
+    // Saved again: 8 slots, 5-8 null.
+    const juce::var again = juce::JSON::parse(juce::String(SetFile::to_json(engine.capture_set())));
+    const juce::var& slots = again["channels"][0]["fx"]["slots"];
+    REQUIRE(slots.size() == 8);
+    CHECK(slots[3]["type"].toString() == "filter");
+    for (int i = 4; i < 8; ++i) {
+        CHECK(slots[i].isVoid());
+    }
 }
 
 TEST_CASE("a set file without solo reads as no solo", "[sets][file]")
@@ -1528,7 +1586,7 @@ TEST_CASE("reading modulators drops a target name that doesn't resolve and keeps
             { "modulator": 1, "target": "channel/0/level" },
             { "modulator": 1, "target": "channel/2" },
             { "modulator": 1, "target": "nowhere/1/level" },
-            { "modulator": 1, "target": "track_fx/1/5/p1" },
+            { "modulator": 1, "target": "track_fx/1/9/p1" },
             { "modulator": 1, "target": "track_fx/1/1/p9" },
             { "modulator": 1, "target": "returns/a/time_mode" },
             { "modulator": 1, "target": "returns/c/level_db" },
@@ -1564,6 +1622,28 @@ TEST_CASE("reading modulators drops a target name that doesn't resolve and keeps
     CHECK(m.assignments[2].target == pun::engine::modulator_setting_address(0, 0));
     CHECK(m.assignments[2].to == 1.0f);
     CHECK(m.assignments[3].target == pun::engine::master_address(pun::engine::master_level_slot, 0));
+}
+
+TEST_CASE("modulation targets on TRACK FX slots 5-8 round-trip by name", "[sets][file][fx]")
+{
+    // ADR 0245 (issue #216): "track_fx/<track>/<slot>/..." with slots 1-8.
+    using pun::engine::track_fx_address;
+    SetState s;
+    s.modulators.slots[0] = pun::engine::default_modulator_settings(pun::engine::ModType::lfo);
+    for (std::size_t slot = 4; slot < pun::engine::fx_slot_count; ++slot) {
+        pun::engine::ModAssignment a;
+        a.modulator = 0;
+        a.target = track_fx_address(slot - 3, slot, slot == 7 ? pun::engine::track_fx_mix_param : slot - 4);
+        a.to = 0.125f * static_cast<float>(slot);
+        s.modulators.assignments.push_back(a);
+    }
+    const std::string text = SetFile::to_json(s);
+    const juce::var json = juce::JSON::parse(juce::String(text));
+    CHECK(json["modulators"]["assignments"][0]["target"].toString() == "track_fx/2/5/p1");
+    CHECK(json["modulators"]["assignments"][3]["target"].toString() == "track_fx/5/8/mix");
+    const auto r = SetFile::from_json(text);
+    REQUIRE(r.state.has_value());
+    CHECK(r.state->modulators.assignments == s.modulators.assignments);
 }
 
 namespace {

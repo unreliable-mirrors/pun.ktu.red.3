@@ -187,23 +187,29 @@ TEST_CASE("modulation fx: the registry addresses TRACK FX and MIDI FX by slot an
 {
     const ModParamIndex index(16);
     std::vector<bool> seen(index.size(), false);
+    STATIC_REQUIRE(pun::engine::track_fx_mod_slots == 8); // ADR 0245: TRACK FX slots 0-7
+    STATIC_REQUIRE(pun::engine::midi_fx_mod_slots == 4);
     for (std::size_t t = 0; t < 16; ++t) {
-        for (std::size_t s = 0; s < 4; ++s) {
+        for (std::size_t s = 0; s < 8; ++s) {
             for (std::size_t p = 0; p < 9; ++p) {
                 const std::size_t i = index.index(track_fx_address(t, s, p));
-                const std::size_t j = index.index(midi_fx_address(t, s, p));
                 REQUIRE(i < index.size());
-                REQUIRE(j < index.size());
                 CHECK(i == index.track_fx(t, s, p));
-                CHECK(j == index.midi_fx(t, s, p));
                 CHECK_FALSE(seen[i]);
-                CHECK_FALSE(seen[j]);
                 seen[i] = true;
-                seen[j] = true;
+                if (s < 4) {
+                    const std::size_t j = index.index(midi_fx_address(t, s, p));
+                    REQUIRE(j < index.size());
+                    CHECK(j == index.midi_fx(t, s, p));
+                    CHECK_FALSE(seen[j]);
+                    seen[j] = true;
+                }
             }
         }
     }
-    CHECK_FALSE(index.valid(track_fx_address(0, 4, 0)));
+    CHECK(index.valid(track_fx_address(0, 4, 0)));
+    CHECK(index.valid(track_fx_address(15, 7, 8)));
+    CHECK_FALSE(index.valid(track_fx_address(0, 8, 0)));
     CHECK_FALSE(index.valid(track_fx_address(0, 0, 9)));
     CHECK_FALSE(index.valid(midi_fx_address(0, 4, 0)));
     CHECK_FALSE(index.valid(midi_fx_address(0, 0, 9)));
@@ -240,7 +246,49 @@ TEST_CASE("modulation fx: the registry addresses TRACK FX and MIDI FX by slot an
     Engine engine(manual_config());
     CHECK(engine.assign_modulation(assign(0, track_fx_address(0, 3, 2), 0.5f)) == ModResult::ok);
     CHECK(engine.assign_modulation(assign(0, midi_fx_address(15, 3, 8), 0.5f)) == ModResult::ok);
-    CHECK(engine.assign_modulation(assign(0, track_fx_address(0, 4, 0), 0.5f)) == ModResult::invalid);
+    CHECK(engine.assign_modulation(assign(0, track_fx_address(0, 7, 2), 0.5f)) == ModResult::ok); // slot 8
+    CHECK(engine.assign_modulation(assign(0, track_fx_address(0, 8, 0), 0.5f)) == ModResult::invalid);
+    CHECK(engine.assign_modulation(assign(0, midi_fx_address(0, 4, 0), 0.5f)) == ModResult::invalid);
+}
+
+TEST_CASE("modulation fx: slots 5-8 are modulated by slot as the first four", "[modulation][fx][engine]")
+{
+    // ADR 0245 (issue #216): slot 8's offset and slot 5's Mix, with slots
+    // 1-4 empty and 6-7 holding effects of their own.
+    const auto& spec = *effect_mod_spec(EffectType::pass_through, offset);
+    const float depth = 0.15f;
+    const float value = moved(spec, 0.0f, depth);
+    const auto chains = [](float slot8_offset, float slot5_mix) {
+        return [=](Engine& e) {
+            REQUIRE(e.set_track_fx(0, 4, EffectType::pass_through));
+            REQUIRE(e.set_track_fx_param(0, 4, gain, 0.0f));
+            REQUIRE(e.set_track_fx_mix(0, 4, slot5_mix));
+            REQUIRE(e.set_track_fx(0, 5, EffectType::pass_through));
+            REQUIRE(e.set_track_fx_param(0, 5, gain, 0.5f));
+            REQUIRE(e.set_track_fx(0, 7, EffectType::pass_through));
+            REQUIRE(e.set_track_fx_param(0, 7, offset, slot8_offset));
+        };
+    };
+    for (const BlockSizes& blocks : {BlockSizes::fixed(128), BlockSizes::random(1, 512, 7)}) {
+        Run reference;
+        reference.blocks = blocks;
+        reference.setup = chains(value, 0.75f);
+        Run modulated;
+        modulated.blocks = blocks;
+        modulated.setup = chains(0.0f, 0.5f);
+        modulated.macro = true;
+        modulated.assignments = {assign(0, track_fx_address(0, 7, offset), depth),
+                                 assign(0, track_fx_address(0, 4, track_fx_mix_param), 0.25f)};
+        const AudioBuffer a = play(reference);
+        const AudioBuffer b = play(modulated);
+        // The Mix moves through its fade from 0.5 at the start (as the Mix knob
+        // would from its old value); after it, the same.
+        CHECK(max_diff(a, b, 2048) == 0.0f);
+        Run plain;
+        plain.blocks = blocks;
+        plain.setup = chains(0.0f, 0.5f);
+        CHECK(max_diff(play(plain), b, 2048) > 0.2f);
+    }
 }
 
 TEST_CASE("modulation fx: a macro moves a TRACK FX parameter as the parameter set to its value, by slot",
@@ -556,24 +604,30 @@ TEST_CASE("modulation fx: TRACK FX and MIDI FX modulation neither allocate nor l
         REQUIRE(engine.set_track_fx(0, 1, EffectType::tremolo));
         REQUIRE(engine.set_track_fx(0, 2, EffectType::distortion));
         REQUIRE(engine.set_track_fx(0, 3, EffectType::bitcrusher));
+        // Slots 5-8 too (ADR 0245): all 8 full and modulated.
+        REQUIRE(engine.set_track_fx(0, 4, EffectType::lofi));
+        REQUIRE(engine.set_track_fx(0, 5, EffectType::autopan));
+        REQUIRE(engine.set_track_fx(0, 6, EffectType::filter));
+        REQUIRE(engine.set_track_fx(0, 7, EffectType::tremolo));
         REQUIRE(engine.set_track_midi_fx(0, 0, MidiFxType::chord));
         REQUIRE(engine.set_track_midi_fx(0, 1, MidiFxType::arp));
         REQUIRE(engine.set_track_midi_fx(0, 2, MidiFxType::offset));
         ModulatorSettings lfo = pun::engine::default_modulator_settings(ModType::lfo);
         REQUIRE(engine.set_modulator(1, lfo) == ModResult::ok);
-        for (int round = 0; round < 36; ++round) {
-            const auto s = static_cast<std::size_t>(round % 4);
+        for (int round = 0; round < 48; ++round) {
+            const auto fs = static_cast<std::size_t>((round * 3) % 8); // TRACK FX slot 0-7
+            const auto s = static_cast<std::size_t>(round % 4);        // MIDI FX slot 0-3
             const auto p = static_cast<std::size_t>(round % 9);
             const auto m = static_cast<std::uint8_t>(round % 2);
             switch (round % 4) {
             case 0: REQUIRE(engine.set_modulator(0, macro(0.1f * static_cast<float>(round % 10))) == ModResult::ok); break;
             case 1:
-                REQUIRE(engine.assign_modulation(assign(m, track_fx_address(0, s, p), 0.4f)) == ModResult::ok);
+                REQUIRE(engine.assign_modulation(assign(m, track_fx_address(0, fs, p), 0.4f)) == ModResult::ok);
                 REQUIRE(engine.assign_modulation(assign(m, midi_fx_address(0, s, p), -0.4f)) == ModResult::ok);
                 break;
-            case 2: (void)engine.remove_modulation(m, track_fx_address(0, s, p), false); break;
+            case 2: (void)engine.remove_modulation(m, track_fx_address(0, fs, p), false); break;
             default:
-                REQUIRE(engine.assign_modulation(assign(1, track_fx_address(0, s, track_fx_mix_param), -0.3f)) ==
+                REQUIRE(engine.assign_modulation(assign(1, track_fx_address(0, fs, track_fx_mix_param), -0.3f)) ==
                         ModResult::ok);
                 break;
             }

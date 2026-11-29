@@ -905,7 +905,7 @@ public:
     // Any thread. Defaults for a track out of range.
     [[nodiscard]] TrackChannelStatus track_channel(std::size_t track) const noexcept;
 
-    // TRACK FX (issue #42, ADR 0060; fx_chain.hpp): up to 4 effect slots per
+    // TRACK FX (issue #42, ADR 0060, 0245; fx_chain.hpp): up to 8 effect slots per
     // track, on the track's bus before Level / Pan / MUTE. Any thread but
     // the audio thread; changes apply click-free from the next block (fades
     // and crossfades of EngineConfig::fx_fade_ms). False for a track or

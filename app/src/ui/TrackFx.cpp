@@ -1054,7 +1054,7 @@ void TrackFxComponent::perform(const ui::TrackFxAction& action, const engine::Ap
         return;
     }
     const bool press = app.pressed && !app.continuous;
-    const bool filled = action.slot < ui::track_fx_slots && v.chain.slots[action.slot].type != EffectType::none;
+    const bool filled = action.slot < engine::fx_slot_count && v.chain.slots[action.slot].type != EffectType::none;
     switch (action.kind) {
     case K::bypass:
         if (press) {
@@ -1151,7 +1151,7 @@ std::optional<float> TrackFxComponent::knob_normal(const ui::TrackFxAction& acti
     if (action.kind == K::end_knob && action.knob != EndCtl::count) {
         return ui::to_normal(ui::end_ctl_value_spec(action.knob), end_value(v, action.knob));
     }
-    if (action.kind != K::fx_control || action.slot >= ui::track_fx_slots) {
+    if (action.kind != K::fx_control || action.slot >= engine::fx_slot_count) {
         return std::nullopt;
     }
     const auto& s = v.chain.slots[action.slot];

@@ -1397,7 +1397,7 @@ std::optional<TrackFxAction> parse_track_fx_action(std::string_view name)
         return std::nullopt;
     }
     const auto slot = number(name.substr(2, 1));
-    if (!slot || *slot < 1 || *slot > track_fx_slots) {
+    if (!slot || *slot < 1 || *slot > engine::fx_slot_count) { // every engine slot (ADR 0245), shown or not
         return std::nullopt;
     }
     a.slot = *slot - 1;

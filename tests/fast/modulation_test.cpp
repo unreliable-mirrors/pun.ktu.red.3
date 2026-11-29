@@ -199,9 +199,10 @@ TEST_CASE("modulation: the registry maps units to 0..1 and back, by curve", "[mo
     CHECK_FALSE(index.valid(ModAddress{ModDomain::master, 0, 1, 2})); // LIMIT lookahead: the latency (#116)
     // The channel, the sound (#114), MIDI FX and TRACK FX (#115), the track
     // compressor, the returns and the master (#116: 16 x 6, 2 x 11, 3 x 6),
-    // the modulators' settings (#117: 16 x 20).
+    // the modulators' settings (#117: 16 x 20). TRACK FX by 8 slots (ADR
+    // 0245), MIDI FX by 4.
     CHECK(index.size() ==
-          64 + 16 * 2 * pun::engine::sound_param_count + 2 * 16 * 4 * 9 + 16 * 6 + 2 * 11 + 3 * 6 + 16 * 20);
+          64 + 16 * 2 * pun::engine::sound_param_count + 16 * 4 * 9 + 16 * 8 * 9 + 16 * 6 + 2 * 11 + 3 * 6 + 16 * 20);
     std::vector<bool> seen(index.size(), false);
     for (std::size_t t = 0; t < 16; ++t) {
         for (std::size_t p = 0; p < pun::engine::channel_param_count; ++p) {

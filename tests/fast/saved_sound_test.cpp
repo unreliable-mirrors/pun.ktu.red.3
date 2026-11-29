@@ -9,6 +9,7 @@
 // file system; the read path loads one through the factory sounds' apply
 // (free slots, the channel untouched) and UNDO puts the track back exactly.
 
+#include "FactorySounds.h"
 #include "SaveSound.h"
 #include "SoundPicker.h"
 
@@ -263,6 +264,76 @@ TEST_CASE("saved sounds: a .punk3sound round-trips the sound, its chains and mod
     REQUIRE(SetFile::write(t.dir / "a set.punk3", s).ok);
     CHECK(SetFile::read_sound(t.dir / "a set.punk3").reason == reason::no_sound_json);
     CHECK(SetFile::read(path).reason == reason::no_set_json);
+}
+
+TEST_CASE("saved sounds: a sound's 8 TRACK FX slots round-trip; one saved with 4 loads with slots 5-8 empty",
+          "[ui][sounds][saved][fx]")
+{
+    // ADR 0245 (issue #216). An oscillator sound: no samples to carry.
+    TempDir t;
+    u::TrackSound now;
+    now.track.a.osc.wave = e::OscWave::saw;
+    now.channel.fx.slots[1].type = e::EffectType::distortion;
+    now.channel.fx.slots[1].params = e::default_effect_params(e::EffectType::distortion).values;
+    now.channel.fx.slots[1].mix = 0.6f;
+    now.channel.fx.slots[3].type = e::EffectType::tremolo;
+    now.channel.fx.slots[3].params = e::default_effect_params(e::EffectType::tremolo).values;
+    now.channel.fx.slots[7].type = e::EffectType::lofi; // slot 8
+    now.channel.fx.slots[7].params = e::default_effect_params(e::EffectType::lofi).values;
+    now.channel.fx.slots[7].on = false;
+    const e::SetState s = u::sound_to_save(now, 0);
+    REQUIRE(s.channels.size() == 1);
+    REQUIRE(s.channels[0].fx.slots[7].type == e::EffectType::lofi);
+
+    const fs::path path = t.dir / "EIGHT.punk3sound";
+    REQUIRE(SetFile::write_sound(path, s).ok);
+    const auto r = SetFile::read_sound(path);
+    REQUIRE(r.state.has_value());
+    CHECK(r.state->channels[0].fx == s.channels[0].fx);
+
+    // The same sound as written before 8 slots: 4 per chain.
+    const juce::var root = juce::JSON::parse(juce::String(SetFile::sound_to_json(s)));
+    juce::Array<juce::var>* slots = root["channels"][0]["fx"]["slots"].getArray();
+    REQUIRE(slots != nullptr);
+    REQUIRE(slots->size() == 8);
+    slots->resize(4);
+    const std::string old_json = juce::JSON::toString(root).toStdString();
+    const fs::path old_path = t.dir / "FOUR.punk3sound";
+    {
+        juce::ZipFile::Builder zip;
+        zip.addEntry(std::make_unique<juce::MemoryInputStream>(old_json.data(), old_json.size(), true), 0,
+                     "sound.json", juce::Time::getCurrentTime());
+        juce::FileOutputStream out(to_juce(old_path));
+        REQUIRE(out.openedOk());
+        REQUIRE(zip.writeToStream(out, nullptr));
+    }
+    const auto old = pun::app::read_saved_sound(old_path);
+    REQUIRE(old);
+    for (std::size_t i = 0; i < 4; ++i) {
+        CHECK(old.sound->fx.slots[i] == s.channels[0].fx.slots[i]);
+    }
+    for (std::size_t i = 4; i < e::fx_slot_count; ++i) {
+        CHECK(old.sound->fx.slots[i] == e::SetFxSlot{});
+    }
+    // Planned onto a track whose chain had something in slot 8: the
+    // sound's chain replaces it, 5-8 empty.
+    u::TrackSound base;
+    base.channel.fx.slots[7].type = e::EffectType::filter;
+    const auto plan = u::plan_factory_sound(*old.sound, 0, base);
+    CHECK(plan.sound.channel.fx.slots[7] == e::SetFxSlot{});
+    CHECK(plan.sound.channel.fx.slots[1].type == e::EffectType::distortion);
+
+    // A factory library sound with a 4-slot chain: the same.
+    std::string reason;
+    const auto lib = pun::app::read_factory_sounds(
+        R"({"format": 1, "sounds": [{"name": "F", "family": "pads", "tracks": [{"a": {"osc": {"wave": "saw"}}}],
+             "channels": [{"fx": {"slots": [null, {"type": "distortion"}, null, null]}}]}]})",
+        &reason);
+    REQUIRE(lib.size() == 1);
+    CHECK(lib[0].fx.slots[1].type == e::EffectType::distortion);
+    for (std::size_t i = 4; i < e::fx_slot_count; ++i) {
+        CHECK(lib[0].fx.slots[i].type == e::EffectType::none);
+    }
 }
 
 TEST_CASE("saved sounds: a file that can't be read says why", "[ui][sounds][saved]")

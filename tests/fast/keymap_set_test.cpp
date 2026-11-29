@@ -143,10 +143,20 @@ TEST_CASE("keymap set: a set without keymaps writes set.json and its samples exa
     const fs::path path = t.dir / "old.punk3";
     REQUIRE(SetFile::write(path, s).ok);
     // Taken on origin/main before keymaps (09729eb), with this test's set.
-    CHECK(json.size() == 9084);
-    CHECK(fnv(json) == 0xf5f680e564a5f857ull);
+    // Since 8 TRACK FX slots (ADR 0245, issue #216) the empty chain is
+    // written with 8 nulls, not 4: with those 4 taken out, the same bytes.
+    std::string four_slots = json;
+    const std::string eight_nulls = "[null, null, null, null, null, null, null, null]";
+    const auto at = four_slots.find(eight_nulls);
+    REQUIRE(at != std::string::npos);
+    four_slots.replace(at, eight_nulls.size(), "[null, null, null, null]");
+    CHECK(four_slots.find(eight_nulls) == std::string::npos); // one chain only
+    CHECK(four_slots.size() == 9084);
+    CHECK(fnv(four_slots) == 0xf5f680e564a5f857ull);
+    CHECK(json.size() == 9108);
+    CHECK(fnv(json) == 0xf1a378c630e9222full);
     const std::vector<std::pair<std::string, std::uint64_t>> reference = {
-        {"set.json", 0xf5f680e564a5f857ull},
+        {"set.json", 0xf1a378c630e9222full},
         {"samples/", 0x14650fb0739d0383ull},
         {"samples/0001.wav", 0x07162aa942ef8c6full},
         {"samples/0002.wav", 0x8c4e6a50c50e6b05ull},

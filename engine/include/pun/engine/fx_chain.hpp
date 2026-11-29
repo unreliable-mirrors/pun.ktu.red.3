@@ -3,7 +3,7 @@
 
 #pragma once
 
-// The TRACK FX chain of one track (issue #42, ADR 0060, 0077): up to 4
+// The TRACK FX chain of one track (issue #42, ADR 0060, 0077): up to 8
 // effect slots, processed in place on the track's bus after the voices and
 // the monitored input and before Level / Pan / MUTE (track_channel.hpp).
 // The track compressor (ADR 0067, issue #47; track_compressor.hpp) follows
@@ -88,7 +88,9 @@
 
 namespace pun::engine {
 
-inline constexpr std::size_t fx_slot_count = 4;
+// 8 slots (ADR 0245, issue #216; 4 before). An empty slot costs nothing on
+// the audio thread: the chain runs only the units it holds.
+inline constexpr std::size_t fx_slot_count = 8;
 // Modulation sums per call of FxChain::process (issue #115).
 inline constexpr std::size_t fx_mod_size = fx_slot_count * track_fx_mod_params;
 static_assert(fx_slot_count == track_fx_mod_slots && effect_param_count + 1 == track_fx_mod_params &&
