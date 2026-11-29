@@ -10,8 +10,7 @@
 // The UI type is OCR A from the Tsukurimashou project, bundled in the exe
 // (issue #91, amending 0019; notice in assets/fonts/OCRA-NOTICE.txt); if it
 // cannot be loaded, OCR A Extended, else the system monospace. The logo is
-// Watch MN by name (not bundled), else the system sans-serif. Resolved once,
-// on first use.
+// set in the same type (ADR 0242). Resolved once, on first use.
 
 #include <juce_graphics/juce_graphics.h>
 
@@ -47,16 +46,14 @@ inline const std::array<juce::Colour, 8> track_colours{
 inline constexpr float border = 1.0f;
 
 // The type family in use (the bundled OCR A, OCR A Extended or the system
-// monospace)
-// and the logo's (Watch MN or the system sans-serif).
+// monospace), the logo's too.
 [[nodiscard]] const juce::String& type_family();
-[[nodiscard]] const juce::String& logo_family();
 
 // The family font() falls back to for characters OCR A lacks (issue #150).
 [[nodiscard]] const std::vector<juce::String>& fallback_type_families();
 
 [[nodiscard]] juce::Font font(float height);
-[[nodiscard]] juce::Font logo_font(float height);
+[[nodiscard]] juce::Font logo_font(float height); // font(height): the logo in OCR A (ADR 0242)
 
 // A 1 px square frame inside `bounds`.
 void draw_frame(juce::Graphics& g, juce::Rectangle<int> bounds, juce::Colour colour);

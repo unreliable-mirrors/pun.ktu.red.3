@@ -80,12 +80,6 @@ const juce::String& type_family()
     return family;
 }
 
-const juce::String& logo_family()
-{
-    static const juce::String family = first_installed({"Watch MN"}, juce::Font::getDefaultSansSerifFontName());
-    return family;
-}
-
 juce::Font font(float height)
 {
     if (const auto& typeface = bundled_type(); typeface != nullptr) {
@@ -94,10 +88,8 @@ juce::Font font(float height)
     return juce::Font(juce::FontOptions(type_family(), height, juce::Font::plain));
 }
 
-juce::Font logo_font(float height)
-{
-    return juce::Font(juce::FontOptions(logo_family(), height, juce::Font::plain));
-}
+// The logo is set in the UI's own OCR A (ADR 0242).
+juce::Font logo_font(float height) { return font(height); }
 
 void draw_frame(juce::Graphics& g, juce::Rectangle<int> bounds, juce::Colour colour)
 {

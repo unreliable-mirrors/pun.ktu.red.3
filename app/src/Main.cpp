@@ -660,8 +660,7 @@ public:
             save_settings();
         };
         log("window shown at " + since_start() + " (" + juce::String(frame.getWidth()) + "x"
-            + juce::String(frame.getHeight()) + ", type " + theme::type_family() + ", logo " + theme::logo_family()
-            + ")");
+            + juce::String(frame.getHeight()) + ", type " + theme::type_family() + ")");
 
         // The utility window (--utility): the old device setup and engine test
         // window, fed with the events the view model drains.

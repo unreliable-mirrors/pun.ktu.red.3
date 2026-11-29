@@ -1111,7 +1111,7 @@ void TopBarComponent::paint_logo(juce::Graphics& g, juce::Rectangle<int> r) cons
         return;
     }
     auto top = in.removeFromTop(24);
-    // As big as fits (the fallback sans-serif is wider than Watch MN).
+    // As big as fits (OCR A is monospaced and wide, ADR 0242).
     float size = layout_.width_class == BarWidth::medium ? 17.0f : 20.0f;
     const float whole = text_cache::width(theme::logo_font(size), "PUN.KTU.RED/3");
     if (whole > static_cast<float>(top.getWidth())) {
