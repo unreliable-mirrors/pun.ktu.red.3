@@ -43,6 +43,8 @@
 // depth 1 on every track: 16 of them, the image rotating every frame. Gated.
 // DELAY rows (issue #217; "t16-delay"): t16-c with a DELAY (TRACK FX, its
 // defaults: 1/8D, Fdbk 0.35, HP 80 Hz, LP 8 kHz, Mix 30%) on every track. Gated.
+// EQ rows (issue #227; "t16-eq"): t16-c with an EQ on every track, every band
+// active (the low cut, both shelves and the bell: five filter stages). Gated.
 // Track compressor rows (issue #47; "t16-comp"): t16-c with every track's
 // compressor ON, threshold -40 dB, ratio 4, knee 6 dB, attack 1 ms (always
 // reducing: the gain computer, the smoother and a gain per frame on all 16
@@ -100,7 +102,7 @@
 //
 // Quick mode (issue #67): the environment variable PUN_BENCH_ROWS, a comma
 // list of row families (Row::family(): root, cache, live, c+4 ... c+24,
-// ab-r, ab-c, flt-r, flt-c, t16-r, t16-c, t16-fx, mod16, t16-dist, t16-dist50, t16-lofi, t16-pan, t16-delay,
+// ab-r, ab-c, flt-r, flt-c, t16-r, t16-c, t16-fx, mod16, t16-dist, t16-dist50, t16-lofi, t16-pan, t16-delay, t16-eq,
 // t16-comp, t16-send, ret-delay, ret-reverb, master, osc, fm, glide, stretch, keymap, blocks, rates, churn, clips, swaps; "smoke" for none), runs only those
 // rows, every layout and resampler, plus a fixed smoke set (in_smoke_set),
 // with the same plan and gate. Unset: every row. An unknown name fails.
@@ -235,6 +237,7 @@ struct Row {
     bool lofi = false;        // issue #192: a LO-FI (AGE 0.8) in the first slot of every track ("t16-lofi")
     bool pan = false;         // issue #214: an AUTOPAN (1/16, RANDOM) in the first slot of every track ("t16-pan")
     bool fx_delay = false;    // issue #217: a DELAY (TRACK FX, defaults) in the first slot of every track ("t16-delay")
+    bool eq = false;          // issue #227: an EQ (every band active) in the first slot of every track ("t16-eq")
     bool comp = false;        // issue #47: every track's compressor ON, always reducing
     bool send = false;        // issue #48: both sends of every track on (A POST, B PRE)
     bool delay = false;       // issue #49: ... and return A's DELAY ON (else OFF)
@@ -296,6 +299,9 @@ struct Row {
         }
         if (fx_delay) {
             return "t" + std::to_string(tracks) + "-delay";
+        }
+        if (eq) {
+            return "t" + std::to_string(tracks) + "-eq";
         }
         if (comp) {
             return "t" + std::to_string(tracks) + "-comp";
@@ -840,6 +846,23 @@ Result run_row(const Row& row, const Plan& plan, const Samples& samples, Engine&
             REQUIRE(engine.set_track_fx(t, 0, pun::engine::EffectType::delay));
         }
     }
+    // EQ rows (issue #227): one EQ per track with every band active (the low
+    // cut at 80 Hz, the low shelf +4 dB at 120 Hz, the bell -6 dB at 900 Hz
+    // Q 1.5, the high shelf +3 dB at 9 kHz): five filter stages per track.
+    if (row.eq) {
+        using pun::engine::EqEffect;
+        for (std::uint32_t t = 0; t < row.tracks; ++t) {
+            REQUIRE(engine.set_track_fx(t, 0, pun::engine::EffectType::eq));
+            REQUIRE(engine.set_track_fx_param(t, 0, EqEffect::low_cut, 80.0f));
+            REQUIRE(engine.set_track_fx_param(t, 0, EqEffect::low_gain, 4.0f));
+            REQUIRE(engine.set_track_fx_param(t, 0, EqEffect::low_freq, 120.0f));
+            REQUIRE(engine.set_track_fx_param(t, 0, EqEffect::mid_gain, -6.0f));
+            REQUIRE(engine.set_track_fx_param(t, 0, EqEffect::mid_freq, 900.0f));
+            REQUIRE(engine.set_track_fx_param(t, 0, EqEffect::mid_q, 1.5f));
+            REQUIRE(engine.set_track_fx_param(t, 0, EqEffect::high_gain, 3.0f));
+            REQUIRE(engine.set_track_fx_param(t, 0, EqEffect::high_freq, 9000.0f));
+        }
+    }
     // Track compressor rows (issue #47): ON on every track (settled from the
     // warm-up run's prepare), reducing all the time.
     // MASTER rows (issue #51): the master COMP ON and always reducing
@@ -1037,7 +1060,7 @@ Result run_row(const Row& row, const Plan& plan, const Samples& samples, Engine&
         }
     }
     r.publishes_per_run = static_cast<double>(publishes) / plan.runs;
-    if (row.dist || row.lofi || row.pan || row.fx_delay) {
+    if (row.dist || row.lofi || row.pan || row.fx_delay || row.eq) {
         for (std::uint32_t t = 0; t < row.tracks; ++t) {
             (void)engine.remove_track_fx(t, 0);
         }
@@ -1161,6 +1184,10 @@ std::vector<Row> benchmark_rows()
             add(Kind::sustained, Keys::cached, 64, 128, 48000.0);
             rows.back().tracks = 16;
             rows.back().fx_delay = true;
+            // EQ (issue #227): t16-c with an EQ, every band active, on every track. Gated.
+            add(Kind::sustained, Keys::cached, 64, 128, 48000.0);
+            rows.back().tracks = 16;
+            rows.back().eq = true;
             // Track compressor (issue #47): t16-c with every compressor ON. Gated.
             add(Kind::sustained, Keys::cached, 64, 128, 48000.0);
             rows.back().tracks = 16;
@@ -1313,7 +1340,7 @@ Fit fit_curve(const std::vector<Result>& results, bool stereo, const char* resam
     double n = 0, sx = 0, sy = 0, sxx = 0, sxy = 0;
     for (const Result& r : results) {
         if (r.row.kind != Kind::sustained || r.row.stereo != stereo || r.row.block != 128 || r.row.rate != 48000.0 ||
-            r.row.keys != keys || r.row.live != 0 || r.row.ab || r.row.filter || r.row.tracks != 1 || r.row.fx || r.row.dist || r.row.lofi || r.row.pan || r.row.fx_delay || r.row.comp || r.row.send || r.row.osc || r.row.fm || r.row.stretch || r.row.keymap || std::string(r.row.resampler.name) != resampler) {
+            r.row.keys != keys || r.row.live != 0 || r.row.ab || r.row.filter || r.row.tracks != 1 || r.row.fx || r.row.dist || r.row.lofi || r.row.pan || r.row.fx_delay || r.row.eq || r.row.comp || r.row.send || r.row.osc || r.row.fm || r.row.stretch || r.row.keymap || std::string(r.row.resampler.name) != resampler) {
             continue;
         }
         const double x = r.row.voices;
@@ -1470,6 +1497,8 @@ TEST_CASE("render benchmark: CPU per voice and worst-case block time", "[benchma
                 "rotating every frame) (issue #214)\n");
     std::printf("keys:     t16-delay = t16-c with a DELAY (TRACK FX at its defaults: 1/8D, Fdbk 0.35, HP 80 Hz, "
                 "LP 8 kHz, Mix 30%%) on every track (issue #217)\n");
+    std::printf("keys:     t16-eq = t16-c with an EQ on every track, every band active (low cut 80 Hz, low shelf "
+                "+4 dB, bell -6 dB Q 1.5, high shelf +3 dB) (issue #227)\n");
     std::printf("keys:     t16-comp = t16-c with every track's compressor ON (threshold -40 dB, ratio 4, knee 6 dB, "
                 "attack 1 ms: always reducing) (issue #47)\n");
     std::printf("keys:     t16-send = t16-c with both sends of every track on: A POST and B PRE at -10 dB, both "

@@ -107,7 +107,7 @@
 //     "midi_fx": { "bypass", "slots": [ <midi fx slot> | null, ... ] } }
 //   <comp> = { "on", "auto_makeup", "threshold_db", "ratio", "attack_ms",
 //              "release_ms", "makeup_db", "knee_db" }
-//   <fx slot> = { "type": "tremolo" | "distortion" | "bitcrusher" | "filter" | "lofi" | "autopan" | "delay" | "test",
+//   <fx slot> = { "type": "tremolo" | "distortion" | "bitcrusher" | "filter" | "lofi" | "autopan" | "delay" | "eq" | "test",
 //                 "on", "mix", "params": [ 8 numbers, by the type's index ] }
 //   <midi fx slot> = { "type": "arp" | "chord" | "offset" | "test",
 //                      "on", "params": [ 9 numbers, by the type's index ] }

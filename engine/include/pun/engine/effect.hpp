@@ -47,6 +47,7 @@ enum class EffectType : std::uint8_t {
     lofi = 6,          // issue #192 (LofiEffect below)
     autopan = 7,       // issue #214 (AutopanEffect below)
     delay = 8,         // issue #217 (DelayEffect, delay_effect.hpp)
+    eq = 10,           // issue #227 (EqEffect below)
 };
 
 // The bar grid's time over one block (issue #43, ADR 0061: the grid is the
@@ -931,6 +932,156 @@ private:
     float random_from_ = 0.0f;
     float random_to_ = 0.0f;
     bool random_valid_ = false;
+};
+
+// EQ (issue #227, ADR 0250): a channel-strip EQ, in the order low cut, low
+// shelf, mid bell, high shelf.
+// Parameters (EffectParams indices; the slot's Mix is the chain's, default 1):
+//   0 low_cut    Hz, 20 (OFF, default) .. 1000, log: a 24 dB / octave
+//                Butterworth high-pass (-3 dB at the frequency)
+//   1 low_gain   dB, -18..+18 (default 0): the low shelf
+//   2 low_freq   Hz, 30..500, log (default 100): the shelf's midpoint
+//   3 mid_gain   dB, -18..+18 (default 0): the bell
+//   4 mid_freq   Hz, 100..10000, log (default 1000): the bell's centre
+//   5 mid_q      0.3..10, log (default 0.7)
+//   6 high_gain  dB, -18..+18 (default 0): the high shelf
+//   7 high_freq  Hz, 1000..18000, log (default 8000): the shelf's midpoint
+// Out-of-range values are clamped; NaN keeps the default. Frequencies above
+// 0.49 x the sample rate are held there.
+//
+// Topology: 2-pole TPT state-variable filters (Simper / Zavalishin, as
+// FILTER's: stable while the coefficients move every frame), each
+// out = m0 in + m1 band + m2 low, with g = tan(pi f / rate), k = 1 / Q and
+// A = 10^(gain / 40) (the RBJ cookbook's curves, exactly):
+//   low cut:    two stages, k 2 cos(pi/8) and 2 cos(3 pi/8) (a 4-pole
+//               Butterworth), each the high-pass (1, -k, -1), crossfaded
+//               in from the input by a weight w: (1, -w k, -w);
+//   low shelf:  g / sqrt(A), k sqrt2, (1, k (A - 1), A^2 - 1);
+//   bell:       g, k 1 / (Q A), (1, k (A^2 - 1), 0);
+//   high shelf: g sqrt(A), k sqrt2, (A^2, k (1 - A) A, 1 - A^2).
+// response_db() is the same filters' magnitude, evaluated exactly (the TPT
+// filter is the bilinear transform of the analog one, prewarped at g).
+//
+// No zipper: the settings (frequencies in octaves, gains in dB, ln Q, the
+// low cut's on / off as w 0..1) glide through two one-poles of 5 ms in
+// series (10 ms in all), stepped once per chunk of 16 frames; g, k and the
+// m's move linearly frame by frame in between, so they never step. Chunks
+// run on across blocks; settled, a chunk costs no coefficient maths.
+//
+// Neutral: a band whose gain is 0 dB (and has glided there), and the low
+// cut at OFF (its w glided to 0), is not run and its state is cleared; a band
+// coming back starts from silence at 0 dB (the identity), so it fades in with
+// its gain. At the defaults process() leaves the buffer alone (bit-exact).
+// No latency. The tail is the filters' own ring: the slowest running stage's
+// decay to -120 dB (0 with nothing running).
+//
+// The dry path: none. A Mix below 1 blends the plain input (the curve is
+// then the blend, response_db's `mix`); near the low cut's frequency, where
+// its phase is turned furthest, a partial Mix dips.
+class EqEffect final : public Effect {
+public:
+    static constexpr std::size_t low_cut = 0;
+    static constexpr std::size_t low_gain = 1;
+    static constexpr std::size_t low_freq = 2;
+    static constexpr std::size_t mid_gain = 3;
+    static constexpr std::size_t mid_freq = 4;
+    static constexpr std::size_t mid_q = 5;
+    static constexpr std::size_t high_gain = 6;
+    static constexpr std::size_t high_freq = 7;
+
+    static constexpr float cut_off_hz = 20.0f; // the low cut's bottom: OFF
+    static constexpr float max_cut_hz = 1000.0f;
+    static constexpr float max_gain_db = 18.0f;
+    static constexpr float min_low_hz = 30.0f;
+    static constexpr float max_low_hz = 500.0f;
+    static constexpr float default_low_hz = 100.0f;
+    static constexpr float min_mid_hz = 100.0f;
+    static constexpr float max_mid_hz = 10000.0f;
+    static constexpr float default_mid_hz = 1000.0f;
+    static constexpr float min_q = 0.3f;
+    static constexpr float max_q = 10.0f;
+    static constexpr float default_q = 0.7f;
+    static constexpr float min_high_hz = 1000.0f;
+    static constexpr float max_high_hz = 18000.0f;
+    static constexpr float default_high_hz = 8000.0f;
+    static constexpr std::uint32_t chunk = 16;
+    static constexpr double glide_seconds = 0.01;
+
+    // The bands, for band_running(): the low cut, the shelves, the bell.
+    enum Band : int { cut_band = 0, low_band = 1, mid_band = 2, high_band = 3 };
+    static constexpr int band_count = 4;
+
+    // Whether a low_cut value is ON (above the OFF at 20 Hz).
+    [[nodiscard]] static bool cut_on(float value) noexcept { return value > cut_off_hz; }
+    // The response (magnitude in dB) of `params`, settled, at `hz` at
+    // `sample_rate`, with the slot's `mix` (0 dry .. 1 wet) blending the input
+    // back as the chain does. Any thread: the app's curve (ADR 0250).
+    [[nodiscard]] static double response_db(const EffectParams& params, double hz, double sample_rate,
+                                            float mix = 1.0f) noexcept;
+
+    EqEffect() noexcept;
+
+    void prepare(double sample_rate, std::uint32_t max_block) override;
+    void reset() noexcept override;
+    void set_params(const EffectParams& params) noexcept override;
+    void process(float* left, float* right, std::uint32_t frames) noexcept override;
+    [[nodiscard]] std::uint32_t tail_frames() const noexcept override { return state_.tail_frames; }
+    void copy_state_from(const Effect& other) noexcept override;
+
+    // Tests: whether `band` ran on the last chunk; whether nothing runs and
+    // nothing glides (process() returns at once).
+    [[nodiscard]] bool band_running(int band) const noexcept;
+    [[nodiscard]] bool idle() const noexcept;
+
+private:
+    // The settings, as they glide: 0 low cut (log2 Hz), 1 its w (0 OFF, 1
+    // ON), 2 low gain (dB), 3 low freq (log2 Hz), 4 mid gain, 5 mid freq,
+    // 6 mid Q (ln), 7 high gain, 8 high freq.
+    static constexpr int n_settings = 9;
+    using Settings = std::array<double, n_settings>;
+    // One stage's coefficients: g, k and out = m0 in + m1 band + m2 low.
+    struct Coefs {
+        double g = 0.0;
+        double k = 1.0;
+        double m0 = 1.0;
+        double m1 = 0.0;
+        double m2 = 0.0;
+    };
+    // The stages, in order: the low cut's two, the low shelf, the bell, the
+    // high shelf.
+    static constexpr int stage_count = 5;
+    struct Stage {
+        double ic[2][2]{}; // [channel][ic1, ic2]
+        Coefs now{};       // at the next frame (moving) or for the chunk (not)
+        Coefs step{};      // per frame, over this chunk
+        Coefs end{};       // at this chunk's end
+        double c1 = 1.0;   // 1 / (1 + g (g + k)), g c1, g^2 c1 (not moving)
+        double c2 = 0.0;
+        double c3 = 0.0;
+        bool active = false; // runs this chunk
+        bool moving = false; // its coefficients move over this chunk
+    };
+    struct State {
+        std::array<Stage, stage_count> stages{};
+        Settings glide1{};      // the glide's first one-pole
+        Settings glide{};       // the settings, glided per chunk (the second)
+        std::uint32_t left = 0; // frames left in this chunk
+        std::uint32_t tail_frames = 0;
+        bool primed = false; // false after reset: the glide jumps to the targets
+        bool idle = false;   // nothing ran this chunk and the glide had settled
+    };
+
+    double rate_ = 48000.0;
+    double glide_a_ = 0.0; // each one-pole's coefficient per chunk
+    Settings target_{};
+
+    State state_;
+
+    [[nodiscard]] static Settings settings_of(const EffectParams& params) noexcept;
+    [[nodiscard]] static bool stage_on(int stage, const Settings& s) noexcept;
+    [[nodiscard]] static Coefs stage_coefs(int stage, const Settings& s, double rate) noexcept;
+    void begin_chunk() noexcept;
+    static void run_stage(Stage& st, float* left, float* right, std::uint32_t frames) noexcept;
 };
 
 } // namespace pun::engine

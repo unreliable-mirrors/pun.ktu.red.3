@@ -1218,6 +1218,32 @@ TEST_CASE("a DELAY effect round-trips through set.json as type delay", "[sets][f
     CHECK(bare.state->channels[3].fx.slots[6].mix == 0.3f);
 }
 
+TEST_CASE("an EQ effect round-trips through set.json as type eq", "[sets][file][eq]")
+{
+    using pun::engine::EqEffect;
+    SetState s = rich_mixer();
+    auto& slot = s.channels[1].fx.slots[6]; // issue #227, in one of the slots 5-8
+    slot.type = EffectType::eq;
+    slot.on = true;
+    slot.mix = 0.8f;
+    slot.params = pun::engine::default_effect_params(EffectType::eq).values;
+    slot.params[EqEffect::low_cut] = 85.5f;
+    slot.params[EqEffect::low_gain] = -4.25f;
+    slot.params[EqEffect::low_freq] = 220.0f;
+    slot.params[EqEffect::mid_gain] = 7.5f;
+    slot.params[EqEffect::mid_freq] = 2500.0f;
+    slot.params[EqEffect::mid_q] = 3.5f;
+    slot.params[EqEffect::high_gain] = -12.0f;
+    slot.params[EqEffect::high_freq] = 12000.0f;
+    const std::string text = SetFile::to_json(s);
+    const juce::var json = juce::JSON::parse(juce::String(text));
+    CHECK(json["channels"][1]["fx"]["slots"][6]["type"].toString() == "eq");
+    const auto read = SetFile::from_json(text);
+    REQUIRE(read.state.has_value());
+    CHECK(read.state->channels[1].fx == s.channels[1].fx);
+    CHECK(*read.state == s);
+}
+
 TEST_CASE("a set file without solo reads as no solo", "[sets][file]")
 {
     // Sets saved before issue #176 have no "solo" key: off.

@@ -14,7 +14,7 @@ bool valid_effect_type(EffectType type) noexcept
 {
     return type == EffectType::pass_through || type == EffectType::tremolo || type == EffectType::distortion
            || type == EffectType::bitcrusher || type == EffectType::filter || type == EffectType::lofi
-           || type == EffectType::autopan || type == EffectType::delay;
+           || type == EffectType::autopan || type == EffectType::delay || type == EffectType::eq;
 }
 
 const char* effect_type_name(EffectType type) noexcept
@@ -29,6 +29,7 @@ const char* effect_type_name(EffectType type) noexcept
     case EffectType::lofi: return "LO-FI";
     case EffectType::autopan: return "AUTOPAN";
     case EffectType::delay: return "DELAY";
+    case EffectType::eq: return "EQ";
     }
     return "?";
 }
@@ -80,6 +81,15 @@ EffectParams default_effect_params(EffectType type) noexcept
         p.values[DelayEffect::lp_hz] = DelayEffect::default_lp_hz;
         p.values[DelayEffect::ping_pong] = 0.0f;
         p.values[DelayEffect::tail_on_stop] = 1.0f;
+    } else if (type == EffectType::eq) { // issue #227: every band at 0 dB, the low cut OFF (neutral)
+        p.values[EqEffect::low_cut] = EqEffect::cut_off_hz;
+        p.values[EqEffect::low_gain] = 0.0f;
+        p.values[EqEffect::low_freq] = EqEffect::default_low_hz;
+        p.values[EqEffect::mid_gain] = 0.0f;
+        p.values[EqEffect::mid_freq] = EqEffect::default_mid_hz;
+        p.values[EqEffect::mid_q] = EqEffect::default_q;
+        p.values[EqEffect::high_gain] = 0.0f;
+        p.values[EqEffect::high_freq] = EqEffect::default_high_hz;
     }
     // LO-FI (issue #192): every parameter 0 (neutral, the band open).
     return p;
@@ -115,6 +125,12 @@ const ModParamSpec* effect_mod_spec(EffectType type, std::size_t index) noexcept
     static constexpr ModParamSpec delay_ms{DelayEffect::min_ms, DelayEffect::max_ms, ModCurve::log};
     static constexpr ModParamSpec delay_feedback{0.0f, DelayEffect::max_feedback, ModCurve::linear};
     static constexpr ModParamSpec delay_filter{DelayEffect::min_hz, DelayEffect::max_hz, ModCurve::log};
+    static constexpr ModParamSpec eq_cut{EqEffect::cut_off_hz, EqEffect::max_cut_hz, ModCurve::log};
+    static constexpr ModParamSpec eq_gain{-EqEffect::max_gain_db, EqEffect::max_gain_db, ModCurve::linear};
+    static constexpr ModParamSpec eq_low_hz{EqEffect::min_low_hz, EqEffect::max_low_hz, ModCurve::log};
+    static constexpr ModParamSpec eq_mid_hz{EqEffect::min_mid_hz, EqEffect::max_mid_hz, ModCurve::log};
+    static constexpr ModParamSpec eq_q{EqEffect::min_q, EqEffect::max_q, ModCurve::log};
+    static constexpr ModParamSpec eq_high_hz{EqEffect::min_high_hz, EqEffect::max_high_hz, ModCurve::log};
     switch (type) {
     case EffectType::pass_through: // the test effect (no tile): gain and offset
         return index == PassThroughEffect::gain     ? &pass_gain
@@ -149,6 +165,18 @@ const ModParamSpec* effect_mod_spec(EffectType type, std::size_t index) noexcept
                : index == DelayEffect::hp_hz    ? &delay_filter
                : index == DelayEffect::lp_hz    ? &delay_filter
                                                 : nullptr;
+    case EffectType::eq: // issue #227: all 8 are continuous (frequencies and Q log)
+        switch (index) {
+        case EqEffect::low_cut: return &eq_cut;
+        case EqEffect::low_gain:
+        case EqEffect::mid_gain:
+        case EqEffect::high_gain: return &eq_gain;
+        case EqEffect::low_freq: return &eq_low_hz;
+        case EqEffect::mid_freq: return &eq_mid_hz;
+        case EqEffect::mid_q: return &eq_q;
+        case EqEffect::high_freq: return &eq_high_hz;
+        default: return nullptr;
+        }
     default: return nullptr;
     }
 }
@@ -164,6 +192,7 @@ std::unique_ptr<Effect> make_effect(EffectType type)
     case EffectType::lofi: return std::make_unique<LofiEffect>();
     case EffectType::autopan: return std::make_unique<AutopanEffect>();
     case EffectType::delay: return std::make_unique<DelayEffect>();
+    case EffectType::eq: return std::make_unique<EqEffect>();
     case EffectType::none: break;
     }
     return nullptr;

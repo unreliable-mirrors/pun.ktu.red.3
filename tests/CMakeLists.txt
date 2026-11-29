@@ -118,6 +118,7 @@ pun_add_test_suite(tests_fast fast
     fast/lofi_test.cpp
     fast/autopan_test.cpp
     fast/delay_effect_test.cpp
+    fast/eq_test.cpp
     fast/track_filter_test.cpp
     fast/track_compressor_test.cpp
     fast/master_chain_test.cpp
