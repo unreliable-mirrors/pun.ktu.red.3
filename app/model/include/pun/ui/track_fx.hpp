@@ -55,11 +55,12 @@ inline constexpr std::size_t track_fx_slots = 4;
 static_assert(track_fx_slots <= engine::fx_slot_count);
 
 // The types + ADD offers, in order (the test effect is the utility window's).
-inline constexpr std::array<engine::EffectType, 6> track_fx_addable{
+inline constexpr std::array<engine::EffectType, 8> track_fx_addable{
     engine::EffectType::tremolo, engine::EffectType::distortion, engine::EffectType::bitcrusher,
-    engine::EffectType::filter,  engine::EffectType::lofi,       engine::EffectType::autopan}; // LO-FI: #193; AUTOPAN: #215
+    engine::EffectType::filter,  engine::EffectType::lofi,       engine::EffectType::autopan,
+    engine::EffectType::delay,   engine::EffectType::reverb}; // LO-FI: #193; AUTOPAN: #215; DELAY, REVERB: #220
 
-// "TREMOLO", "DISTORTION", "BITCRUSHER", "FILTER", "LO-FI", "AUTOPAN", "TEST"; "" for none.
+// "TREMOLO", "DISTORTION", "BITCRUSHER", "FILTER", "LO-FI", "AUTOPAN", "DELAY", "REVERB", "TEST"; "" for none.
 [[nodiscard]] std::string track_fx_name(engine::EffectType type);
 // Filled slots (holes allowed: slots never move).
 [[nodiscard]] std::size_t track_fx_count(const engine::FxChainStatus& chain) noexcept;
@@ -93,11 +94,19 @@ struct TfxCtlSpec {
     TfxCtlKind kind = TfxCtlKind::tile;
     bool second = false;    // 400 only (0060: Rate Mode, On Scene Launch, Auto Gain, Dither, Slope)
     std::string_view compact; // the label under 100 px ("Mode" for Rate Mode); empty: the same
+                              // (DELAY / REVERB, issue #220: where the label doesn't fit, "Frz")
     // The type's big tile (LO-FI's AGE, issue #193): two rows tall in the
     // first column, where the slot has room for it and every other tile.
     bool big = false;
+    // A choice filled (lit) at its second value (issue #220: REVERB's FROZEN,
+    // Tail on Stop ON).
+    bool lit = false;
 };
 [[nodiscard]] std::span<const TfxCtlSpec> track_fx_controls(engine::EffectType type) noexcept;
+// The columns a type's tiles keep at every width (issue #220, ADR 0248:
+// DELAY's and REVERB's one 3 x 2), the tiles as wide as the slot allows;
+// 0: as many as fit, at most tile_w_max wide.
+[[nodiscard]] int track_fx_grid_columns(engine::EffectType type) noexcept;
 [[nodiscard]] std::size_t track_fx_main_count(engine::EffectType type) noexcept; // those not second
 [[nodiscard]] std::optional<std::size_t> track_fx_control_index(engine::EffectType type, std::string_view key) noexcept;
 [[nodiscard]] std::vector<std::string> track_fx_ctl_choices(engine::EffectType type, std::size_t ctl);
@@ -120,6 +129,10 @@ struct SyncRate {
 // ("4 BARS D", "4 BARS", "2 BARS D", "4 BARS T", ... "1/32T").
 [[nodiscard]] std::span<const SyncRate> autopan_sync_rates() noexcept;
 [[nodiscard]] int autopan_rate_step(int division, int feel) noexcept;
+// DELAY's (issue #220): TREMOLO's 15, its `rate` parameter (division x 3 +
+// feel, DelayEffect) as a step of tremolo_sync_rates() and back.
+[[nodiscard]] int delay_rate_step(int rate_index) noexcept;
+[[nodiscard]] int delay_rate_index(int step) noexcept;
 
 struct TfxCtlState {
     int index = 0;       // choices
@@ -137,8 +150,9 @@ using TfxWrites = std::vector<std::pair<std::size_t, float>>;
 [[nodiscard]] TfxWrites track_fx_set_value(const engine::FxSlotStatus& slot, std::size_t ctl, float value);
 
 // The head's key settings: "1/16 · SINE · 62%", "SOFT · +12 DB · 80%",
-// "08 BIT · 12.0K · 50%", "LP · 1000 HZ · RESO 0.20", "AGE 40% · 2 MS LATE";
-// "OFF · ..." when off.
+// "08 BIT · 12.0K · 50%", "LP · 1000 HZ · RESO 0.20", "AGE 40% · 2 MS LATE",
+// "1/8D · FB 35% · ST" / "375 MS · FB 35% · PING", "2.0 S · PRE 10 MS" /
+// "FROZEN · 2.0 S · PRE 10 MS"; "OFF · ..." when off.
 [[nodiscard]] std::string track_fx_summary(const engine::FxSlotStatus& slot, double sample_rate);
 
 // One slot as drawn (compared to repaint only on a change).
@@ -167,14 +181,28 @@ struct TrackFxSlotLook {
 // has no curves: a left-right line (`pan_line`), its swing either side of
 // the centre (`reach`, DEPTH 0..1) and a dot drawn live at autopan_position(),
 // captioned "PAN · L50 TO R50".
+// DELAY (issue #220) has its taps: each repeat's level (0..1, the first 1,
+// then Feedback per repeat) as a bar at even steps; with PING the even
+// repeats (the right side) dashed. Captioned "TAPS 375 MS APART · FB 35%"
+// (the synced time at `tempo_bpm`). REVERB its decay as explicit points
+// (x, y 0..1; the y axis 0 to -60 dB, guides at -20 and -40): flat until
+// Pre, up to 0 dB, down to -60 dB over Decay (solid); the top end's fall,
+// Decay x (1 - 0.95 Damp), dashed; frozen a flat hold near 0 dB.
 struct FxPicture {
     std::vector<float> a;
     std::vector<float> b;
     std::string caption;
     bool pan_line = false;
     float reach = 0.0f;
+    std::vector<float> taps;  // DELAY
+    bool taps_ping = false;   // the even taps dashed
+    std::vector<std::array<float, 2>> solid;  // REVERB: (x, y) polylines
+    std::vector<std::array<float, 2>> dashed;
+    std::vector<float> guides; // dim horizontal lines at these y
 };
-[[nodiscard]] FxPicture track_fx_picture(const engine::FxSlotStatus& slot, std::size_t points);
+[[nodiscard]] FxPicture track_fx_picture(const engine::FxSlotStatus& slot, std::size_t points, double tempo_bpm = 120.0);
+// DELAY's repeat time in ms (synced at `tempo_bpm`, or FREE), 1..2000.
+[[nodiscard]] double delay_time_ms(const engine::FxSlotStatus& slot, double tempo_bpm) noexcept;
 
 // AUTOPAN's position (issue #215), -1 (left) .. +1 (right), worked out as the
 // engine's AutopanEffect does from the slot's settings (as TREMOLO's picture
@@ -372,8 +400,9 @@ struct TrackFxDemo {
     TrackFxUi::Mode mode = TrackFxUi::Mode::slots;
     std::size_t strip = 0;
 };
-// empty, n4, tremolo, distortion, bitcrusher, filter, lofi, autopan, comp,
-// sends, mute, cue, clip, bypass, off, edit, add, replace.
+// empty, n4, tremolo, distortion, bitcrusher, filter, lofi, autopan,
+// delayreverb (issue #220), comp, sends, mute, cue, clip, bypass, off, edit,
+// add, replace.
 [[nodiscard]] std::optional<TrackFxDemo> parse_track_fx_demo(std::string_view name);
 // The meters for the demo: slot peaks, the channel's, the last 8 bars, GR, CLIP.
 void demo_track_fx_state(ViewState& state, const TrackFxDemo& demo, std::size_t track, double now_ms);

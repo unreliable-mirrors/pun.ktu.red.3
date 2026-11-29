@@ -62,7 +62,7 @@
 //                        playing, armed, rec, linked, copy, recent, undo, heard; issue #85; quarter,
 //                        half, bar: steps at 1/4, 1/2, 1 BAR, issue #132)
 //   --demo-track-fx=<s>  debug: effects and channel settings on the selected track (engine state), TRACK FX
-//                        (F2) latched, meters in the view state (empty, n4, tremolo, distortion, bitcrusher, lofi, autopan,
+//                        (F2) latched, meters in the view state (empty, n4, tremolo, distortion, bitcrusher, lofi, autopan, delayreverb,
 //                        filter, comp, sends, mute, cue, clip, bypass, off, edit, add, replace; issue #86)
 //   --demo-master=<s>    debug: MASTER (F4) latched in a state (default, reducing, clip, returns, cue, nocue,
 //                        click, off, pick; issue #87; device, lost, pickdevice: CUE on a second device,

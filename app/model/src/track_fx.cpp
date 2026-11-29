@@ -3,6 +3,8 @@
 
 #include <pun/ui/track_fx.hpp>
 
+#include <pun/engine/delay_effect.hpp>
+
 #include <algorithm>
 #include <charconv>
 #include <cmath>
@@ -18,7 +20,9 @@ namespace {
 using engine::AutopanEffect;
 using engine::BitcrusherEffect;
 using engine::CompParam;
+using engine::DelayEffect;
 using engine::DistortionEffect;
+using engine::ReverbEffect;
 using engine::EffectType;
 using engine::FilterEffect;
 using engine::FxSlotStatus;
@@ -113,6 +117,115 @@ constexpr std::array<TfxCtlSpec, 9> lofi_ctls{{
     {"highpass", "High-Pass", K::tile, false, "HP"},
     {"mix", "Mix", K::tile, false},
 }};
+// DELAY (issue #220, ADR 0248 / 0252): one 3 x 2 at every width, RATE FDBK
+// PING / HP LP MIX; Rate Mode and Tail on Stop at 400. Rate is the stepped
+// list of the 15 synced rates (TREMOLO's, slowest first), or ms in FREE.
+// "rate", "ratemode" and "mix" are TREMOLO's keys (learn is by slot);
+// "tail" is REVERB's too.
+constexpr std::array<TfxCtlSpec, 8> delay_ctls{{
+    {"rate", "Rate", K::tile, false},
+    {"feedback", "Fdbk", K::tile, false},
+    {"ping", "Ping", K::choice, false},
+    {"hp", "HP", K::tile, false},
+    {"lp", "LP", K::tile, false},
+    {"mix", "Mix", K::tile, false},
+    {"ratemode", "Rate Mode", K::choice, true, "Mode"},
+    {"tail", "Tail on Stop", K::choice, true, "Tail", false, true},
+}};
+// REVERB (issue #220, ADR 0248 / 0253): SIZE DECAY FREEZE / PRE DAMP MIX;
+// Width and Tail on Stop at 400. FREEZE is first-level (played live), lit
+// while frozen.
+constexpr std::array<TfxCtlSpec, 8> reverb_ctls{{
+    {"size", "Size", K::tile, false},
+    {"decay", "Decay", K::tile, false},
+    {"freeze", "Freeze", K::choice, false, "Frz", false, true},
+    {"pre", "Pre", K::tile, false},
+    {"damp", "Damp", K::tile, false},
+    {"mix", "Mix", K::tile, false},
+    {"width", "Width", K::tile, true},
+    {"tail", "Tail on Stop", K::choice, true, "Tail", false, true},
+}};
+
+bool is_delay(const FxSlotStatus& s) noexcept
+{
+    return s.type == EffectType::delay;
+}
+
+bool is_reverb(const FxSlotStatus& s) noexcept
+{
+    return s.type == EffectType::reverb;
+}
+
+bool delay_free(const FxSlotStatus& s) noexcept
+{
+    return param(s, DelayEffect::time_mode) >= 0.5f;
+}
+
+// A parameter, or its default where the status holds none (NaN).
+float param_or(const FxSlotStatus& s, std::size_t i, float def) noexcept
+{
+    const float v = s.params.values[i];
+    return v == v ? v : def;
+}
+
+float delay_feedback(const FxSlotStatus& s) noexcept
+{
+    return std::clamp(param_or(s, DelayEffect::feedback, DelayEffect::default_feedback), 0.0f, DelayEffect::max_feedback);
+}
+
+float delay_hz(const FxSlotStatus& s, std::size_t i) noexcept
+{
+    return std::clamp(param_or(s, i, i == DelayEffect::hp_hz ? DelayEffect::default_hp_hz : DelayEffect::default_lp_hz),
+                      DelayEffect::min_hz, DelayEffect::max_hz);
+}
+
+float delay_free_ms(const FxSlotStatus& s) noexcept
+{
+    return std::clamp(param_or(s, DelayEffect::free_ms, DelayEffect::default_ms), DelayEffect::min_ms, DelayEffect::max_ms);
+}
+
+int delay_rate_of(const FxSlotStatus& s) noexcept
+{
+    return std::clamp(static_cast<int>(std::lround(param_or(s, DelayEffect::rate, DelayEffect::default_rate))), 0,
+                      DelayEffect::rate_count - 1);
+}
+
+// HP at its bottom and LP at its top are OFF (ADR 0252: 20 Hz / 20 kHz).
+bool delay_filter_off(bool hp, float hz) noexcept
+{
+    return hp ? hz <= DelayEffect::min_hz * 1.001f : hz >= DelayEffect::max_hz * 0.999f;
+}
+
+// REVERB's settings, clamped as ReturnReverb's setter does (0091).
+constexpr float reverb_min_decay = 0.2f;
+constexpr float reverb_max_decay = 20.0f;
+constexpr float reverb_max_pre = 200.0f;
+
+float reverb_unit(const FxSlotStatus& s, std::size_t i, float def) noexcept
+{
+    return std::clamp(param_or(s, i, def), 0.0f, 1.0f);
+}
+
+float reverb_decay(const FxSlotStatus& s) noexcept
+{
+    return std::clamp(param_or(s, ReverbEffect::decay, 2.0f), reverb_min_decay, reverb_max_decay);
+}
+
+float reverb_pre(const FxSlotStatus& s) noexcept
+{
+    return std::clamp(param_or(s, ReverbEffect::pre_delay, 10.0f), 0.0f, reverb_max_pre);
+}
+
+bool switch_on(const FxSlotStatus& s, std::size_t i, bool def) noexcept
+{
+    return param_or(s, i, def ? 1.0f : 0.0f) >= 0.5f;
+}
+
+// "2.0" under 10 s, "12" from 10 (the tile adds "S", the head " S").
+std::string decay_text(float seconds)
+{
+    return seconds < 9.95f ? fixed(seconds, 1) : std::to_string(static_cast<int>(std::lround(seconds)));
+}
 
 // AUTOPAN (issue #215, ADR 0244): TREMOLO's tiles (tremolo_ctls) over the
 // same parameter indices: Rate (stepped over its 24 synced rates, or FREE
@@ -317,6 +430,8 @@ std::string track_fx_name(EffectType type)
     case EffectType::filter: return "FILTER";
     case EffectType::lofi: return "LO-FI";
     case EffectType::autopan: return "AUTOPAN";
+    case EffectType::delay: return "DELAY";   // issue #220
+    case EffectType::reverb: return "REVERB"; // issue #220
     case EffectType::pass_through: return "TEST";
     case EffectType::none: break;
     }
@@ -374,9 +489,16 @@ std::span<const TfxCtlSpec> track_fx_controls(EffectType type) noexcept
     case EffectType::filter: return filter_ctls;
     case EffectType::lofi: return lofi_ctls;
     case EffectType::autopan: return tremolo_ctls; // issue #215: the same tiles
+    case EffectType::delay: return delay_ctls;     // issue #220
+    case EffectType::reverb: return reverb_ctls;
     default: break;
     }
     return {};
+}
+
+int track_fx_grid_columns(EffectType type) noexcept
+{
+    return type == EffectType::delay || type == EffectType::reverb ? 3 : 0;
 }
 
 std::size_t track_fx_main_count(EffectType type) noexcept
@@ -421,6 +543,12 @@ std::vector<std::string> track_fx_ctl_choices(EffectType type, std::size_t ctl)
         add(mode_names);
     } else if (key == "slope") {
         out = {"12 DB", "24 DB"};
+    } else if (key == "ping") { // issue #220
+        out = {"ST", "PING"};
+    } else if (key == "tail") {
+        out = {"OFF", "ON"};
+    } else if (key == "freeze") {
+        out = {"FREEZE", "FROZEN"};
     }
     return out;
 }
@@ -445,9 +573,69 @@ int autopan_rate_step(int division, int feel) noexcept
     return step_in(autopan_sync_rates(), division, feel);
 }
 
+int delay_rate_step(int rate_index) noexcept
+{
+    const int r = std::clamp(rate_index, 0, DelayEffect::rate_count - 1);
+    return tremolo_rate_step(r / TremoloEffect::feel_count, r % TremoloEffect::feel_count);
+}
+
+int delay_rate_index(int step) noexcept
+{
+    const auto rates = tremolo_sync_rates();
+    const auto& r = rates[static_cast<std::size_t>(std::clamp(step, 0, static_cast<int>(rates.size()) - 1))];
+    return r.division * TremoloEffect::feel_count + r.feel;
+}
+
+namespace {
+
+// DELAY's and REVERB's tiles (issue #220), before the keys the other types share.
+std::optional<ValueSpec> delay_reverb_spec(const FxSlotStatus& slot, std::string_view key)
+{
+    if (is_delay(slot)) {
+        if (key == "rate") {
+            if (delay_free(slot)) {
+                return ValueSpec{DelayEffect::min_ms, DelayEffect::max_ms, DelayEffect::default_ms, 0, Curve::exponential, "MS"};
+            }
+            return ValueSpec{0.0f, static_cast<float>(DelayEffect::rate_count - 1),
+                             static_cast<float>(delay_rate_step(DelayEffect::default_rate)), 0, Curve::linear, ""};
+        }
+        if (key == "feedback") {
+            return ValueSpec{0.0f, DelayEffect::max_feedback * 100.0f, DelayEffect::default_feedback * 100.0f, 0,
+                             Curve::linear, "%"};
+        }
+        if (key == "hp" || key == "lp") {
+            return ValueSpec{DelayEffect::min_hz, DelayEffect::max_hz,
+                             key == "hp" ? DelayEffect::default_hp_hz : DelayEffect::default_lp_hz, 0, Curve::exponential, "HZ"};
+        }
+    }
+    if (is_reverb(slot)) {
+        if (key == "size") {
+            return ValueSpec{0.0f, 100.0f, 50.0f, 0, Curve::linear, "%"};
+        }
+        if (key == "decay") {
+            return ValueSpec{reverb_min_decay, reverb_max_decay, 2.0f, 1, Curve::exponential, "S"};
+        }
+        if (key == "pre") {
+            return ValueSpec{0.0f, reverb_max_pre, 10.0f, 0, Curve::linear, "MS"};
+        }
+        if (key == "damp") {
+            return ValueSpec{0.0f, 100.0f, 40.0f, 0, Curve::linear, "%"};
+        }
+        if (key == "width") {
+            return ValueSpec{0.0f, 100.0f, 100.0f, 0, Curve::linear, "%"};
+        }
+    }
+    return std::nullopt;
+}
+
+} // namespace
+
 ValueSpec track_fx_ctl_value_spec(const FxSlotStatus& slot, std::size_t ctl)
 {
     const auto key = key_of(slot.type, ctl);
+    if (const auto s = delay_reverb_spec(slot, key)) {
+        return *s;
+    }
     if (lofi_param(slot, ctl)) {
         return ValueSpec{0.0f, 100.0f, 0.0f, 0, Curve::linear, "%"}; // 0 neutral (0225)
     }
@@ -470,7 +658,8 @@ ValueSpec track_fx_ctl_value_spec(const FxSlotStatus& slot, std::size_t ctl)
                          0.0f, 0, Curve::linear, " DEG"};
     }
     if (key == "mix") {
-        return ValueSpec{0.0f, 100.0f, 100.0f, 0, Curve::linear, "%"};
+        // A new slot's Mix (DELAY 30%, REVERB 25%, the others 100%: ADR 0252).
+        return ValueSpec{0.0f, 100.0f, engine::default_effect_mix(slot.type) * 100.0f, 0, Curve::linear, "%"};
     }
     if (key == "drive") {
         return ValueSpec{0.0f, DistortionEffect::max_drive_db, 12.0f, 1, Curve::linear, ""};
@@ -502,6 +691,29 @@ ValueSpec track_fx_ctl_value_spec(const FxSlotStatus& slot, std::size_t ctl)
 std::optional<std::string> track_fx_value_text(const FxSlotStatus& slot, std::size_t ctl, float value, double sample_rate)
 {
     const auto key = key_of(slot.type, ctl);
+    if (is_delay(slot)) { // issue #220: "1/8D" or "375MS"; HP / LP in Hz, OFF at their ends
+        if (key == "rate") {
+            if (delay_free(slot)) {
+                return std::to_string(static_cast<int>(std::lround(std::clamp(value, DelayEffect::min_ms, DelayEffect::max_ms)))) +
+                       "MS";
+            }
+            return std::string(DelayEffect::rate_name(delay_rate_index(static_cast<int>(std::lround(value)))));
+        }
+        if (key == "hp" || key == "lp") {
+            const float hz = std::clamp(value, DelayEffect::min_hz, DelayEffect::max_hz);
+            return delay_filter_off(key == "hp", hz) ? std::string("OFF") : lofi_hz_text(hz);
+        }
+        return std::nullopt;
+    }
+    if (is_reverb(slot)) { // issue #220: "2.0S", "10MS"
+        if (key == "decay") {
+            return decay_text(std::clamp(value, reverb_min_decay, reverb_max_decay)) + "S";
+        }
+        if (key == "pre") {
+            return std::to_string(static_cast<int>(std::lround(std::clamp(value, 0.0f, reverb_max_pre)))) + "MS";
+        }
+        return std::nullopt;
+    }
     if (key == "lowpass" || key == "highpass") {
         return lofi_band_text(key == "lowpass", value / 100.0f);
     }
@@ -538,6 +750,46 @@ TfxCtlState track_fx_ctl_state(const FxSlotStatus& slot, std::size_t ctl)
 {
     TfxCtlState s;
     const auto key = key_of(slot.type, ctl);
+    if (key == "mix") {
+        s.value = slot.mix * 100.0f;
+        return s;
+    }
+    if (is_delay(slot)) { // issue #220
+        if (key == "rate") {
+            s.value = delay_free(slot) ? delay_free_ms(slot) : static_cast<float>(delay_rate_step(delay_rate_of(slot)));
+        } else if (key == "feedback") {
+            s.value = delay_feedback(slot) * 100.0f;
+        } else if (key == "hp") {
+            s.value = delay_hz(slot, DelayEffect::hp_hz);
+        } else if (key == "lp") {
+            s.value = delay_hz(slot, DelayEffect::lp_hz);
+        } else if (key == "ping") {
+            s.index = switch_on(slot, DelayEffect::ping_pong, false) ? 1 : 0;
+        } else if (key == "ratemode") {
+            s.index = delay_free(slot) ? 1 : 0;
+        } else if (key == "tail") {
+            s.index = switch_on(slot, DelayEffect::tail_on_stop, true) ? 1 : 0;
+        }
+        return s;
+    }
+    if (is_reverb(slot)) {
+        if (key == "size") {
+            s.value = reverb_unit(slot, ReverbEffect::size, 0.5f) * 100.0f;
+        } else if (key == "decay") {
+            s.value = reverb_decay(slot);
+        } else if (key == "pre") {
+            s.value = reverb_pre(slot);
+        } else if (key == "damp") {
+            s.value = reverb_unit(slot, ReverbEffect::damp, 0.4f) * 100.0f;
+        } else if (key == "width") {
+            s.value = reverb_unit(slot, ReverbEffect::width, 1.0f) * 100.0f;
+        } else if (key == "freeze") {
+            s.index = switch_on(slot, ReverbEffect::freeze, false) ? 1 : 0;
+        } else if (key == "tail") {
+            s.index = switch_on(slot, ReverbEffect::tail_on_stop, true) ? 1 : 0;
+        }
+        return s;
+    }
     if (const auto p = lofi_param(slot, ctl)) {
         s.value = std::clamp(param(slot, *p), 0.0f, 1.0f) * 100.0f;
     } else if (key == "rate") {
@@ -588,6 +840,29 @@ TfxWrites track_fx_set_choice(const FxSlotStatus& slot, std::size_t ctl, int ind
 {
     const auto key = key_of(slot.type, ctl);
     const float v = static_cast<float>(index);
+    if (is_delay(slot)) { // issue #220
+        const float on = index == 1 ? 1.0f : 0.0f;
+        if (key == "ping") {
+            return {{DelayEffect::ping_pong, on}};
+        }
+        if (key == "ratemode") {
+            return {{DelayEffect::time_mode, on}};
+        }
+        if (key == "tail") {
+            return {{DelayEffect::tail_on_stop, on}};
+        }
+        return {};
+    }
+    if (is_reverb(slot)) {
+        const float on = index == 1 ? 1.0f : 0.0f;
+        if (key == "freeze") {
+            return {{ReverbEffect::freeze, on}};
+        }
+        if (key == "tail") {
+            return {{ReverbEffect::tail_on_stop, on}};
+        }
+        return {};
+    }
     if (key == "shape") {
         return {{TremoloEffect::shape, v}};
     }
@@ -620,6 +895,45 @@ TfxWrites track_fx_set_value(const FxSlotStatus& slot, std::size_t ctl, float va
     const auto key = key_of(slot.type, ctl);
     const auto spec = track_fx_ctl_value_spec(slot, ctl);
     const float v = std::clamp(value, spec.min, spec.max);
+    if (key == "mix") {
+        return {{mix_index, v / 100.0f}};
+    }
+    if (is_delay(slot)) { // issue #220
+        if (key == "rate") {
+            if (delay_free(slot)) {
+                return {{DelayEffect::free_ms, v}};
+            }
+            return {{DelayEffect::rate, static_cast<float>(delay_rate_index(static_cast<int>(std::lround(v))))}};
+        }
+        if (key == "feedback") {
+            return {{DelayEffect::feedback, v / 100.0f}};
+        }
+        if (key == "hp") {
+            return {{DelayEffect::hp_hz, v}};
+        }
+        if (key == "lp") {
+            return {{DelayEffect::lp_hz, v}};
+        }
+        return {};
+    }
+    if (is_reverb(slot)) {
+        if (key == "size") {
+            return {{ReverbEffect::size, v / 100.0f}};
+        }
+        if (key == "decay") {
+            return {{ReverbEffect::decay, v}};
+        }
+        if (key == "pre") {
+            return {{ReverbEffect::pre_delay, v}};
+        }
+        if (key == "damp") {
+            return {{ReverbEffect::damp, v / 100.0f}};
+        }
+        if (key == "width") {
+            return {{ReverbEffect::width, v / 100.0f}};
+        }
+        return {};
+    }
     if (const auto p = lofi_param(slot, ctl)) {
         return {{*p, v / 100.0f}};
     }
@@ -698,6 +1012,17 @@ std::string track_fx_summary(const FxSlotStatus& s, double sample_rate)
         text = "AGE " + percent(std::clamp(param(s, engine::LofiEffect::age), 0.0f, 1.0f)) + std::string(dot) +
                lofi_latency_text(sample_rate);
         break;
+    case EffectType::delay: // issue #220: "1/8D · FB 35% · ST", "375 MS · FB 35% · PING"
+        text = (delay_free(s) ? std::to_string(static_cast<int>(std::lround(delay_free_ms(s)))) + " MS"
+                              : std::string(DelayEffect::rate_name(delay_rate_of(s)))) +
+               std::string(dot) + "FB " + percent(delay_feedback(s)) + std::string(dot) +
+               (switch_on(s, DelayEffect::ping_pong, false) ? "PING" : "ST");
+        break;
+    case EffectType::reverb: // issue #220: "2.0 S · PRE 10 MS", "FROZEN · ..."
+        text = (switch_on(s, ReverbEffect::freeze, false) ? "FROZEN" + std::string(dot) : std::string()) +
+               decay_text(reverb_decay(s)) + " S" + std::string(dot) + "PRE " +
+               std::to_string(static_cast<int>(std::lround(reverb_pre(s)))) + " MS";
+        break;
     case EffectType::pass_through: text = "PASS THROUGH"; break;
     case EffectType::none: break;
     }
@@ -739,7 +1064,21 @@ TrackFxSlotLook track_fx_slot_look(std::size_t slot, const FxSlotStatus& status,
 // ---------------------------------------------------------------------------
 // Pictures
 
-FxPicture track_fx_picture(const FxSlotStatus& s, std::size_t points)
+double delay_time_ms(const FxSlotStatus& s, double tempo_bpm) noexcept
+{
+    if (!is_delay(s)) {
+        return 0.0;
+    }
+    engine::EffectParams p = engine::default_effect_params(EffectType::delay);
+    for (std::size_t i = 0; i < p.values.size(); ++i) {
+        if (s.params.values[i] == s.params.values[i]) {
+            p.values[i] = s.params.values[i];
+        }
+    }
+    return DelayEffect::time_ms(p, tempo_bpm);
+}
+
+FxPicture track_fx_picture(const FxSlotStatus& s, std::size_t points, double tempo_bpm)
 {
     FxPicture p;
     points = std::max<std::size_t>(points, 2);
@@ -857,6 +1196,48 @@ FxPicture track_fx_picture(const FxSlotStatus& s, std::size_t points)
         const int pct = static_cast<int>(std::lround(p.reach * 100.0f));
         p.caption = "PAN" + std::string(dot) +
                     (pct == 0 ? std::string("C") : "L" + std::to_string(pct) + " TO R" + std::to_string(pct));
+        break;
+    }
+    case EffectType::delay: {
+        // Issue #220: 8 repeats, the first at 1, each next Feedback times the
+        // last (the repeats' own level; the slot's Mix scales them all).
+        p.a.clear();
+        p.b.clear();
+        const float fb = delay_feedback(s);
+        constexpr std::size_t taps = 8;
+        p.taps.resize(taps);
+        float level = 1.0f;
+        for (std::size_t i = 0; i < taps; ++i) {
+            p.taps[i] = level;
+            level *= fb;
+        }
+        p.taps_ping = switch_on(s, DelayEffect::ping_pong, false);
+        const int ms = static_cast<int>(std::lround(delay_time_ms(s, tempo_bpm)));
+        p.caption = "TAPS " + std::to_string(ms) + " MS APART" + std::string(dot) + "FB " + percent(fb) +
+                    (p.taps_ping ? std::string(dot) + "R DASHED" : std::string());
+        break;
+    }
+    case EffectType::reverb: {
+        // Issue #220: the level in dB (0 at the top, -60 at the bottom) over
+        // the time: silent until Pre, then -60 dB over Decay; the top end
+        // falls over Decay x (1 - 0.95 Damp) (0091: RT60 at Nyquist).
+        p.a.clear();
+        p.b.clear();
+        const double pre = static_cast<double>(reverb_pre(s)) / 1000.0;
+        const double decay = static_cast<double>(reverb_decay(s));
+        const double damp = static_cast<double>(reverb_unit(s, ReverbEffect::damp, 0.4f));
+        const double span = std::max(pre + decay * 1.2, 0.4);
+        const auto x = [&](double t) { return static_cast<float>(std::clamp(t / span, 0.0, 1.0)); };
+        const auto y = [](double db) { return static_cast<float>(std::clamp(1.0 + db / 60.0, 0.0, 1.0)); };
+        p.guides = {y(-20.0), y(-40.0)};
+        if (switch_on(s, ReverbEffect::freeze, false)) {
+            p.solid = {{0.0f, 0.0f}, {x(pre), 0.0f}, {x(pre), y(-4.0)}, {1.0f, y(-4.0)}};
+            p.caption = "FROZEN" + std::string(dot) + "THE TAIL HOLDS";
+        } else {
+            p.solid = {{0.0f, 0.0f}, {x(pre), 0.0f}, {x(pre), 1.0f}, {x(pre + decay), 0.0f}, {1.0f, 0.0f}};
+            p.dashed = {{x(pre), 1.0f}, {x(pre + decay * (1.0 - 0.95 * damp)), 0.0f}};
+            p.caption = "-60 DB IN " + decay_text(static_cast<float>(decay)) + " S" + std::string(dot) + "TOP END DASHED";
+        }
         break;
     }
     default: p.a.clear(); p.b.clear(); break;
@@ -1049,9 +1430,13 @@ TrackFxSlotLayout layout_track_fx_slot(Rect slot, EffectType type, BottomHeight 
     const int n = static_cast<int>(main);
     std::vector<std::size_t> spilled;
     if (n > 0) {
-        const int cols = std::clamp((slot.w + 4) / 48, 1, n);
+        // DELAY and REVERB (issue #220, ADR 0248): one 3 x 2 at every width,
+        // the tiles across the slot.
+        const int grid = track_fx_grid_columns(type);
+        const int cols = std::clamp(grid > 0 ? std::min(grid, (slot.w + 4) / 48) : (slot.w + 4) / 48, 1, n);
         const int g = cols > 1 ? std::min(slot_gap, (slot.w - cols * 44) / (cols - 1)) : 0;
-        const int tw = std::min(tile_w_max, (slot.w - (cols - 1) * g) / cols); // no slabs: 3 controls stay tiles
+        const int fill = (slot.w - (cols - 1) * g) / cols;
+        const int tw = grid > 0 ? std::min(118, fill) : std::min(tile_w_max, fill); // no slabs: 3 controls stay tiles
         const bool has_big = std::any_of(specs.begin(), specs.end(), [](const TfxCtlSpec& s) { return s.big && !s.second; });
         const bool big = has_big && max_rows >= 2 && cols >= 2 && n + 1 <= 2 * cols;
         const int cells = big ? n + 1 : n;
@@ -1471,6 +1856,18 @@ std::optional<TrackFxDemo> parse_track_fx_demo(std::string_view name)
                     {0, {A::phase, 90.0f}},   {1, {A::rate_mode, 1.0f}},  {1, {A::free_hz, 0.35f}},
                     {1, {A::depth, 1.0f}},    {1, {A::shape, 5.0f}},      {1, {A::phase, 180.0f}},
                     {1, {mix_index, 0.85f}}};
+    } else if (name == "delayreverb") {
+        // Issue #220: DELAY synced with PING; DELAY FREE with HP, LP, Tail on
+        // Stop off; REVERB; REVERB frozen.
+        using D = DelayEffect;
+        using R = ReverbEffect;
+        d.fx = {{0, T::delay}, {1, T::delay}, {2, T::reverb}, {3, T::reverb}};
+        d.params = {{0, {D::rate, 8.0f}},         {0, {D::feedback, 0.42f}},  {0, {D::ping_pong, 1.0f}},
+                    {1, {D::time_mode, 1.0f}},    {1, {D::free_ms, 480.0f}},  {1, {D::feedback, 0.55f}},
+                    {1, {D::hp_hz, 240.0f}},      {1, {D::lp_hz, 5200.0f}},   {1, {D::tail_on_stop, 0.0f}},
+                    {1, {mix_index, 0.4f}},       {2, {R::size, 0.62f}},      {2, {R::decay, 3.2f}},
+                    {2, {R::pre_delay, 24.0f}},   {3, {R::size, 0.8f}},       {3, {R::decay, 8.0f}},
+                    {3, {R::damp, 0.6f}},         {3, {R::freeze, 1.0f}},     {3, {mix_index, 0.45f}}};
     } else if (name == "comp") {
         d.fx = {{0, T::distortion}};
         d.comp = true;

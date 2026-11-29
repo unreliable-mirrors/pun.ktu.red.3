@@ -10,12 +10,15 @@
 // a part and a learned CC sets a knob; nothing takes the keyboard focus.
 // LO-FI (issue #193): picked from the add strip, AGE dragged up reaches
 // the engine. AUTOPAN (issue #215): picked, Shape cycled, the live dot at 400.
+// DELAY and REVERB (issue #220): picked, their 3 x 2 tiles, PING, Tail on
+// Stop, Rate Mode, FREEZE tapped and pressed by a learned control.
 
 #include "TrackFx.h"
 
 #include "support/desktop_window.hpp"
 #include "support/pump_messages.hpp"
 
+#include <pun/engine/delay_effect.hpp>
 #include <pun/engine/engine.hpp>
 #include <pun/ui/top_bar.hpp>
 #include <pun/ui/view_model.hpp>
@@ -387,6 +390,114 @@ TEST_CASE("track fx ui: AUTOPAN from the add strip, Shape cycles to RANDOM; at 4
     }
     CHECK(tab.pan_position(1) != p0);
     CHECK(std::abs(tab.pan_position(1)) <= 0.8f + 1e-6f);
+
+    CHECK_FALSE(tab.hasKeyboardFocus(true));
+    window.removeFromDesktop();
+}
+
+TEST_CASE("track fx ui: DELAY and REVERB from the add strip, their 3 x 2 tiles, PING, FREEZE and a learned press; "
+          "the pictures at 400",
+          "[ui][track_fx][desktop]")
+{
+    using D = pun::engine::DelayEffect;
+    using R = pun::engine::ReverbEffect;
+    juce::ScopedJuceInitialiser_GUI juce_init;
+    pun::engine::Engine engine;
+    engine.prepare(48000.0, 512);
+    pun::ui::ViewModel model(engine, [&](const pun::engine::Command& c) { return engine.push_command(c); });
+
+    // The 1280 bottom row at 400.
+    juce::Component window;
+    TrackFxComponent tab(model);
+    window.setSize(1096, 400);
+    tab.setBounds(0, 0, 1096, 400);
+    tab.set_height(pun::ui::BottomHeight::grown);
+    window.addAndMakeVisible(tab);
+    pun::test::show_on_desktop(window);
+    auto* peer = window.getPeer();
+    REQUIRE(peer != nullptr);
+
+    double now = 0.0;
+    const auto frame = [&] {
+        now += 20.0;
+        tab.tick(model.update(now), now);
+    };
+    frame();
+    juce::int64 time = juce::Time::currentTimeMillis();
+    const auto mouse = [&](juce::Point<int> at, juce::ModifierKeys mods) {
+        time += 20;
+        pun::test::send_mouse(*peer, juce::MouseInputSource::InputSourceType::mouse, at.toFloat(), mods,
+                              juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation, time);
+    };
+    const auto tap = [&](juce::Component& c) {
+        REQUIRE(c.isShowing());
+        const auto p = window.getLocalPoint(&c, c.getLocalBounds().getCentre());
+        mouse(p, juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier));
+        mouse(p, juce::ModifierKeys());
+        frame();
+    };
+    const auto chain = [&] { return engine.track_fx(0); };
+    const auto control = [&](std::size_t slot, EffectType type, const char* key) -> pun::app::Control& {
+        auto* c = tab.slot_control(slot, *pun::ui::track_fx_control_index(type, key));
+        REQUIRE(c != nullptr);
+        return *c;
+    };
+
+    // + ADD on slot 1, DELAY (the seventh type): Mix 30% from the engine.
+    tap(tab.part(TfxPart::Kind::slot, 0));
+    REQUIRE(tab.tab_ui().mode() == Mode::add);
+    tap(tab.part(TfxPart::Kind::pick, 6));
+    REQUIRE(chain().slots[0].type == EffectType::delay);
+    CHECK(chain().slots[0].mix == Approx(0.3f));
+    // RATE FDBK PING over HP LP MIX, 44 px at least; Rate Mode and Tail on Stop under them.
+    {
+        const char* top[] = {"rate", "feedback", "ping"};
+        const char* bottom[] = {"hp", "lp", "mix"};
+        for (int k = 0; k < 3; ++k) {
+            auto& a = control(0, EffectType::delay, top[k]);
+            auto& b = control(0, EffectType::delay, bottom[k]);
+            CHECK(a.isShowing());
+            CHECK(b.isShowing());
+            CHECK(a.getWidth() >= 44);
+            CHECK(a.getHeight() >= 44);
+            CHECK(b.getY() > a.getY());
+            CHECK(b.getX() == a.getX());
+        }
+        CHECK(control(0, EffectType::delay, "ratemode").isShowing());
+        CHECK(control(0, EffectType::delay, "tail").getY() > control(0, EffectType::delay, "mix").getY());
+    }
+    tap(control(0, EffectType::delay, "ping"));
+    CHECK(chain().slots[0].params.values[D::ping_pong] == 1.0f);
+    tap(control(0, EffectType::delay, "tail"));
+    CHECK(chain().slots[0].params.values[D::tail_on_stop] == 0.0f);
+    tap(control(0, EffectType::delay, "ratemode"));
+    CHECK(chain().slots[0].params.values[D::time_mode] == 1.0f); // FREE: Rate in ms
+    CHECK(tab.part(TfxPart::Kind::picture, 0).isShowing());
+
+    // + ADD on slot 2, REVERB: Mix 25%; FREEZE tapped, then a learned press thaws it.
+    tap(tab.part(TfxPart::Kind::slot, 1));
+    tap(tab.part(TfxPart::Kind::pick, 7));
+    REQUIRE(chain().slots[1].type == EffectType::reverb);
+    CHECK(chain().slots[1].mix == Approx(0.25f));
+    for (const auto* key : {"size", "decay", "freeze", "pre", "damp", "mix", "width", "tail"}) {
+        INFO(key);
+        CHECK(control(1, EffectType::reverb, key).isShowing());
+    }
+    tap(control(1, EffectType::reverb, "freeze"));
+    CHECK(chain().slots[1].params.values[R::freeze] == 1.0f);
+    pun::engine::AppAction press;
+    press.name = "trackfx_fx2_freeze";
+    press.pressed = true;
+    tab.perform(*pun::ui::parse_track_fx_action(press.name), press);
+    CHECK(chain().slots[1].params.values[R::freeze] == 0.0f);
+    // A learned knob on Decay: its full turn is 20 s.
+    pun::engine::AppAction cc;
+    cc.name = "trackfx_fx2_decay";
+    cc.continuous = true;
+    cc.value = 1.0f;
+    tab.perform(*pun::ui::parse_track_fx_action(cc.name), cc);
+    CHECK(chain().slots[1].params.values[R::decay] == Approx(20.0f));
+    CHECK(tab.part(TfxPart::Kind::picture, 1).isShowing());
 
     CHECK_FALSE(tab.hasKeyboardFocus(true));
     window.removeFromDesktop();

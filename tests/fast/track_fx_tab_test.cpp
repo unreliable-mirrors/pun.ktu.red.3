@@ -12,8 +12,10 @@
 // duplicate / remove, COMP, Level, Pan, MUTE, CUE, the sends and their taps
 // through the view model, and a change made elsewhere seen by the poll.
 // AUTOPAN (issue #215): its tiles, the picture and the live position
-// against the engine's effect.
+// against the engine's effect. DELAY and REVERB (issue #220): their 3 x 2
+// tiles, readouts, heads, pictures, learn names and mod target units.
 
+#include <pun/engine/delay_effect.hpp>
 #include <pun/engine/engine.hpp>
 #include <pun/engine/fx_chain.hpp>
 #include <pun/ui/frame_layout.hpp>
@@ -482,12 +484,12 @@ TEST_CASE("track fx: LO-FI in the add strip, its tiles at 1280 and 1920, readout
           "[ui][track_fx]")
 {
     using L = pun::engine::LofiEffect;
-    // The add strip: LO-FI fifth (AUTOPAN after it, issue #215).
-    CHECK(pun::ui::track_fx_addable.size() == 6);
+    // The add strip: LO-FI fifth (AUTOPAN after it, issue #215; DELAY, REVERB: #220).
+    CHECK(pun::ui::track_fx_addable.size() == 8);
     CHECK(pun::ui::track_fx_addable[4] == EffectType::lofi);
     CHECK(pun::ui::track_fx_name(EffectType::lofi) == "LO-FI");
     const auto add = pun::ui::layout_track_fx_add(Rect{60, 4, 1000, 72});
-    REQUIRE(add.types.size() == 6);
+    REQUIRE(add.types.size() == 8);
     CHECK(add.types[4].w >= 44);
     CHECK(add.types[4].right() <= add.cancel.x);
 
@@ -636,8 +638,8 @@ TEST_CASE("track fx: AUTOPAN in the add strip, TREMOLO's tiles over its rates, s
           "[ui][track_fx]")
 {
     using A = pun::engine::AutopanEffect;
-    // The add strip: AUTOPAN last of six, 44 px at least before CANCEL.
-    CHECK(pun::ui::track_fx_addable.back() == EffectType::autopan);
+    // The add strip: AUTOPAN sixth (DELAY and REVERB after it, issue #220), 44 px at least before CANCEL.
+    CHECK(pun::ui::track_fx_addable[5] == EffectType::autopan);
     CHECK(pun::ui::track_fx_name(EffectType::autopan) == "AUTOPAN");
     for (const int w : {1096 - 60, 1736 - 60}) {
         const auto add = pun::ui::layout_track_fx_add(Rect{60, 4, w, 72});
@@ -830,6 +832,264 @@ TEST_CASE("track fx: AUTOPAN in the add strip, TREMOLO's tiles over its rates, s
     const auto demo = pun::ui::parse_track_fx_demo("autopan");
     REQUIRE(demo);
     CHECK(demo->fx.size() == 3);
+}
+
+TEST_CASE("track fx: DELAY and REVERB in the add strip, one 3 x 2 at every width, readouts, the heads, the "
+          "pictures, learn and mod target units",
+          "[ui][track_fx]")
+{
+    using D = pun::engine::DelayEffect;
+    using R = pun::engine::ReverbEffect;
+    namespace u = pun::ui;
+    // The add strip: DELAY and REVERB after AUTOPAN, 44 px at least before CANCEL.
+    CHECK(u::track_fx_addable[6] == EffectType::delay);
+    CHECK(u::track_fx_addable[7] == EffectType::reverb);
+    CHECK(u::track_fx_name(EffectType::delay) == "DELAY");
+    CHECK(u::track_fx_name(EffectType::reverb) == "REVERB");
+    for (const int w : {1096 - 60, 1736 - 60}) {
+        const auto add = u::layout_track_fx_add(Rect{60, 4, w, 72});
+        CHECK(add.types[7].w >= 44);
+        CHECK(add.types[7].right() <= add.cancel.x);
+    }
+
+    // The tiles: 6 first-level in 3 x 2 at 1280 and 1920 (ADR 0248), the
+    // two second-level ones at 400, the picture under them.
+    for (const auto type : {EffectType::delay, EffectType::reverb}) {
+        const auto specs = u::track_fx_controls(type);
+        REQUIRE(specs.size() == 8);
+        CHECK(u::track_fx_main_count(type) == 6);
+        CHECK(u::track_fx_grid_columns(type) == 3);
+        for (const int w : {1280 - 184, 1920 - 184}) {
+            for (const auto h : {BottomHeight::normal, BottomHeight::grown}) {
+                INFO("type " << static_cast<int>(type) << ", width " << w << ", height " << static_cast<int>(h));
+                const auto l = u::layout_track_fx(w, h);
+                const auto s = u::layout_track_fx_slot(l.slots[2], type, h);
+                for (std::size_t k = 0; k < 6; ++k) {
+                    REQUIRE_FALSE(s.controls[k].empty());
+                    CHECK(s.controls[k].w >= 44);
+                    CHECK(s.controls[k].h >= 62);
+                    CHECK(s.controls[k].y == s.controls[k % 3].y + (k >= 3 ? s.controls[3].y - s.controls[0].y : 0));
+                    CHECK(s.controls[k].x == s.controls[k % 3].x);
+                    CHECK(inside(s.controls[k], l.slots[2]));
+                }
+                CHECK(s.controls[3].y > s.controls[0].y);
+                CHECK(s.controls[1].x > s.controls[0].x);
+                CHECK(s.controls[2].right() <= l.slots[2].right());
+                // The three tiles span the slot (to 118 px each), not 64 px.
+                CHECK(s.controls[2].right() >= l.slots[2].right() - 6);
+                CHECK(s.controls[6].empty() == (h != BottomHeight::grown));
+                CHECK(s.controls[7].empty() == (h != BottomHeight::grown));
+                if (h == BottomHeight::grown) {
+                    CHECK(s.controls[6].y > s.controls[3].y);
+                    CHECK(s.picture.h >= 80);
+                    CHECK(s.picture.y > s.controls[6].y);
+                }
+            }
+        }
+    }
+
+    // DELAY's Rate: the 15 synced rates as one stepped list, slowest first;
+    // the parameter is division x 3 + feel (1/8D, 8, by default).
+    auto dl = slot(EffectType::delay);
+    dl.mix = pun::engine::default_effect_mix(EffectType::delay);
+    const auto rate = ctl(EffectType::delay, "rate");
+    auto spec = u::track_fx_ctl_value_spec(dl, rate);
+    CHECK(spec.min == 0.0f);
+    CHECK(spec.max == 14.0f);
+    CHECK(spec.def == static_cast<float>(u::delay_rate_step(D::default_rate)));
+    CHECK(u::track_fx_ctl_state(dl, rate).value == static_cast<float>(u::delay_rate_step(D::default_rate)));
+    for (int r = 0; r < D::rate_count; ++r) {
+        CHECK(u::delay_rate_index(u::delay_rate_step(r)) == r);
+    }
+    for (int k = 1; k < D::rate_count; ++k) {
+        CHECK(D::rate_beats(u::delay_rate_index(k - 1)) > D::rate_beats(u::delay_rate_index(k)));
+    }
+    CHECK(u::track_fx_value_text(dl, rate, static_cast<float>(u::delay_rate_step(8)), 48000.0) == std::string("1/8D"));
+    CHECK(u::track_fx_value_text(dl, rate, 0.0f, 48000.0) == std::string("1/2D"));
+    CHECK(u::track_fx_value_text(dl, rate, 14.0f, 48000.0) == std::string("1/32T"));
+    CHECK(u::track_fx_set_value(dl, rate, static_cast<float>(u::delay_rate_step(9))) == u::TfxWrites{{D::rate, 9.0f}}); // 1/16
+    // FREE: the same tile in ms, 1..2000.
+    const auto mode = ctl(EffectType::delay, "ratemode");
+    CHECK(u::track_fx_ctl_choices(EffectType::delay, mode) == std::vector<std::string>{"SYNC", "FREE"});
+    CHECK(u::track_fx_set_choice(dl, mode, 1) == u::TfxWrites{{D::time_mode, 1.0f}});
+    auto fr = dl;
+    fr.params.values[D::time_mode] = 1.0f;
+    spec = u::track_fx_ctl_value_spec(fr, rate);
+    CHECK(spec.unit == "MS");
+    CHECK(spec.min == 1.0f);
+    CHECK(spec.max == 2000.0f);
+    CHECK(u::track_fx_ctl_state(fr, rate).value == Approx(375.0f));
+    CHECK(u::track_fx_value_text(fr, rate, 480.0f, 48000.0) == std::string("480MS"));
+    CHECK(u::track_fx_set_value(fr, rate, 5000.0f) == u::TfxWrites{{D::free_ms, 2000.0f}}); // clamped
+    // Fdbk 0..95%, PING / ST, HP and LP in Hz with OFF at their ends, Mix, Tail on Stop.
+    const auto fdbk = ctl(EffectType::delay, "feedback");
+    CHECK(u::track_fx_ctl_value_spec(dl, fdbk).max == Approx(95.0f));
+    CHECK(u::track_fx_ctl_state(dl, fdbk).value == Approx(35.0f));
+    CHECK(u::track_fx_set_value(dl, fdbk, 60.0f) == u::TfxWrites{{D::feedback, 0.6f}});
+    const auto ping = ctl(EffectType::delay, "ping");
+    CHECK(u::track_fx_controls(EffectType::delay)[ping].kind == u::TfxCtlKind::choice);
+    CHECK(u::track_fx_ctl_choices(EffectType::delay, ping) == std::vector<std::string>{"ST", "PING"});
+    CHECK(u::track_fx_set_choice(dl, ping, 1) == u::TfxWrites{{D::ping_pong, 1.0f}});
+    const auto hp = ctl(EffectType::delay, "hp");
+    const auto lp = ctl(EffectType::delay, "lp");
+    CHECK(u::track_fx_ctl_state(dl, hp).value == Approx(80.0f));
+    CHECK(u::track_fx_ctl_state(dl, lp).value == Approx(8000.0f));
+    CHECK(u::track_fx_value_text(dl, hp, 80.0f, 48000.0) == std::string("80HZ"));
+    CHECK(u::track_fx_value_text(dl, hp, 20.0f, 48000.0) == std::string("OFF"));
+    CHECK(u::track_fx_value_text(dl, lp, 8000.0f, 48000.0) == std::string("8.0K"));
+    CHECK(u::track_fx_value_text(dl, lp, 20000.0f, 48000.0) == std::string("OFF"));
+    CHECK(u::track_fx_value_text(dl, hp, 20000.0f, 48000.0) == std::string("20.0K")); // HP's top is not OFF
+    CHECK(u::track_fx_set_value(dl, lp, 3000.0f) == u::TfxWrites{{D::lp_hz, 3000.0f}});
+    const auto dmix = ctl(EffectType::delay, "mix");
+    CHECK(u::track_fx_ctl_value_spec(dl, dmix).def == Approx(30.0f));
+    CHECK(u::track_fx_ctl_state(dl, dmix).value == Approx(30.0f));
+    const auto tail = ctl(EffectType::delay, "tail");
+    CHECK(u::track_fx_controls(EffectType::delay)[tail].lit);
+    CHECK(u::track_fx_ctl_state(dl, tail).index == 1); // ON by default
+    CHECK(u::track_fx_set_choice(dl, tail, 0) == u::TfxWrites{{D::tail_on_stop, 0.0f}});
+
+    // DELAY's head.
+    CHECK(u::track_fx_summary(dl, 48000.0) == "1/8D \xc2\xb7 FB 35% \xc2\xb7 ST");
+    auto fp = fr;
+    fp.params.values[D::free_ms] = 480.0f;
+    fp.params.values[D::ping_pong] = 1.0f;
+    CHECK(u::track_fx_summary(fp, 48000.0) == "480 MS \xc2\xb7 FB 35% \xc2\xb7 PING");
+    CHECK(u::track_fx_summary(slot(EffectType::delay, false), 48000.0) == "OFF \xc2\xb7 1/8D \xc2\xb7 FB 35% \xc2\xb7 ST");
+    CHECK(u::track_fx_slot_look(2, dl, false, {}, 48000.0).name == "03 DELAY");
+
+    // DELAY's picture: 8 taps, each Feedback times the last; PING's even ones dashed.
+    CHECK(u::delay_time_ms(dl, 120.0) == Approx(375.0)); // 1/8D at 120 BPM
+    CHECK(u::delay_time_ms(dl, 100.0) == Approx(450.0));
+    CHECK(u::delay_time_ms(fp, 100.0) == Approx(480.0)); // FREE ignores the tempo
+    auto p = u::track_fx_picture(dl, 120, 120.0);
+    REQUIRE(p.taps.size() == 8);
+    CHECK(p.taps[0] == 1.0f);
+    for (std::size_t i = 1; i < p.taps.size(); ++i) {
+        CHECK(p.taps[i] == Approx(p.taps[i - 1] * 0.35f));
+    }
+    CHECK_FALSE(p.taps_ping);
+    CHECK(p.a.empty());
+    CHECK(p.caption == "TAPS 375 MS APART \xc2\xb7 FB 35%");
+    p = u::track_fx_picture(fp, 120, 120.0);
+    CHECK(p.taps_ping);
+    CHECK(p.caption == "TAPS 480 MS APART \xc2\xb7 FB 35% \xc2\xb7 R DASHED");
+    auto still = dl;
+    still.params.values[D::feedback] = 0.0f;
+    p = u::track_fx_picture(still, 120, 120.0);
+    CHECK(p.taps[0] == 1.0f);
+    CHECK(p.taps[1] == 0.0f);
+
+    // REVERB: Size, Decay (0.2..20 s), FREEZE (a lit choice) / Pre (ms), Damp, Mix; Width, Tail on Stop.
+    auto rv = slot(EffectType::reverb);
+    rv.mix = pun::engine::default_effect_mix(EffectType::reverb);
+    const auto size = ctl(EffectType::reverb, "size");
+    const auto decay = ctl(EffectType::reverb, "decay");
+    const auto freeze = ctl(EffectType::reverb, "freeze");
+    const auto pre = ctl(EffectType::reverb, "pre");
+    const auto damp = ctl(EffectType::reverb, "damp");
+    const auto width = ctl(EffectType::reverb, "width");
+    CHECK(freeze == 2);
+    CHECK_FALSE(u::track_fx_controls(EffectType::reverb)[freeze].second); // first-level: played live
+    CHECK(u::track_fx_controls(EffectType::reverb)[freeze].lit);
+    CHECK(u::track_fx_controls(EffectType::reverb)[width].second);
+    CHECK(u::track_fx_ctl_state(rv, size).value == Approx(50.0f));
+    CHECK(u::track_fx_ctl_state(rv, decay).value == Approx(2.0f));
+    CHECK(u::track_fx_ctl_state(rv, pre).value == Approx(10.0f));
+    CHECK(u::track_fx_ctl_state(rv, damp).value == Approx(40.0f));
+    CHECK(u::track_fx_ctl_state(rv, width).value == Approx(100.0f));
+    CHECK(u::track_fx_ctl_state(rv, ctl(EffectType::reverb, "mix")).value == Approx(25.0f));
+    CHECK(u::track_fx_ctl_state(rv, freeze).index == 0);
+    CHECK(u::track_fx_ctl_state(rv, ctl(EffectType::reverb, "tail")).index == 1);
+    spec = u::track_fx_ctl_value_spec(rv, decay);
+    CHECK(spec.min == Approx(0.2f));
+    CHECK(spec.max == Approx(20.0f));
+    CHECK(spec.curve == u::Curve::exponential);
+    CHECK(u::track_fx_value_text(rv, decay, 2.0f, 48000.0) == std::string("2.0S"));
+    CHECK(u::track_fx_value_text(rv, decay, 12.4f, 48000.0) == std::string("12S"));
+    CHECK(u::track_fx_value_text(rv, pre, 24.0f, 48000.0) == std::string("24MS"));
+    CHECK(u::track_fx_ctl_choices(EffectType::reverb, freeze) == std::vector<std::string>{"FREEZE", "FROZEN"});
+    CHECK(u::track_fx_set_choice(rv, freeze, 1) == u::TfxWrites{{R::freeze, 1.0f}});
+    CHECK(u::track_fx_set_value(rv, size, 62.0f) == u::TfxWrites{{R::size, 0.62f}});
+    CHECK(u::track_fx_set_value(rv, decay, 30.0f) == u::TfxWrites{{R::decay, 20.0f}}); // clamped
+    CHECK(u::track_fx_set_value(rv, pre, 24.0f) == u::TfxWrites{{R::pre_delay, 24.0f}});
+    CHECK(u::track_fx_set_value(rv, damp, 60.0f) == u::TfxWrites{{R::damp, 0.6f}});
+    CHECK(u::track_fx_set_value(rv, width, 50.0f) == u::TfxWrites{{R::width, 0.5f}});
+    CHECK(u::track_fx_set_choice(rv, ctl(EffectType::reverb, "tail"), 0) == u::TfxWrites{{R::tail_on_stop, 0.0f}});
+
+    // REVERB's head.
+    CHECK(u::track_fx_summary(rv, 48000.0) == "2.0 S \xc2\xb7 PRE 10 MS");
+    auto frozen = rv;
+    frozen.params.values[R::freeze] = 1.0f;
+    frozen.params.values[R::decay] = 12.0f;
+    CHECK(u::track_fx_summary(frozen, 48000.0) == "FROZEN \xc2\xb7 12 S \xc2\xb7 PRE 10 MS");
+
+    // REVERB's picture: flat to Pre, 0 dB, -60 dB over Decay; the top end
+    // dashed over Decay x (1 - 0.95 Damp); frozen a flat hold.
+    p = u::track_fx_picture(rv, 120);
+    REQUIRE(p.solid.size() == 5);
+    const double span = 0.01 + 2.0 * 1.2;
+    CHECK(p.solid[1][0] == Approx(0.01 / span));
+    CHECK(p.solid[2][1] == 1.0f);
+    CHECK(p.solid[3][0] == Approx(2.01 / span));
+    CHECK(p.solid[3][1] == 0.0f);
+    REQUIRE(p.dashed.size() == 2);
+    CHECK(p.dashed[1][0] == Approx((0.01 + 2.0 * (1.0 - 0.95 * 0.4)) / span));
+    CHECK(p.dashed[1][0] < p.solid[3][0]);
+    REQUIRE(p.guides.size() == 2);
+    CHECK(p.guides[0] == Approx(2.0f / 3.0f));
+    CHECK(p.caption == "-60 DB IN 2.0 S \xc2\xb7 TOP END DASHED");
+    p = u::track_fx_picture(frozen, 120);
+    CHECK(p.dashed.empty());
+    REQUIRE_FALSE(p.solid.empty());
+    CHECK(p.solid.back()[0] == 1.0f);
+    CHECK(p.solid.back()[1] == p.solid[2][1]); // flat to the end
+    CHECK(p.caption == "FROZEN \xc2\xb7 THE TAIL HOLDS");
+
+    // MIDI learn by slot: the knobs value actions, PING, FREEZE and the
+    // switches presses; "tail" is either type's.
+    for (const auto* key : {"rate", "feedback", "hp", "lp", "mix", "size", "decay", "pre", "damp", "width"}) {
+        TrackFxAction a{TrackFxAction::Kind::fx_control};
+        a.slot = 5;
+        a.key = key;
+        const auto name = u::track_fx_action_name(a);
+        INFO(name);
+        CHECK(u::parse_track_fx_action(name) == a);
+        CHECK(u::is_track_fx_value_action(name));
+        CHECK(u::app_action_words(name).known);
+    }
+    for (const auto* name : {"trackfx_fx6_ping", "trackfx_fx6_freeze", "trackfx_fx6_tail", "trackfx_fx6_ratemode"}) {
+        INFO(name);
+        CHECK(u::parse_track_fx_action(name));
+        CHECK_FALSE(u::is_track_fx_value_action(name));
+    }
+
+    // Mod targets in their units.
+    const auto dk = static_cast<std::uint8_t>(EffectType::delay);
+    const auto rk = static_cast<std::uint8_t>(EffectType::reverb);
+    using pun::engine::track_fx_address;
+    CHECK(u::mod_target_name(track_fx_address(0, 1, D::free_ms), dk) == "T01 FX2 RATE");
+    CHECK(u::mod_target_name(track_fx_address(0, 1, D::feedback), dk) == "T01 FX2 FDBK");
+    CHECK(u::mod_target_name(track_fx_address(0, 1, D::hp_hz), dk) == "T01 FX2 HP");
+    CHECK(u::mod_target_name(track_fx_address(0, 1, D::lp_hz), dk) == "T01 FX2 LP");
+    CHECK(u::mod_target_value_text(track_fx_address(0, 1, D::free_ms), dk, 1.0f) == "2.00 S");
+    CHECK(u::mod_target_value_text(track_fx_address(0, 1, D::free_ms), dk, 0.0f) == "1.0 MS");
+    CHECK(u::mod_target_value_text(track_fx_address(0, 1, D::feedback), dk, 1.0f) == "95%");
+    CHECK(u::mod_target_value_text(track_fx_address(0, 1, D::hp_hz), dk, 0.0f) == "OFF");
+    CHECK(u::mod_target_value_text(track_fx_address(0, 1, D::lp_hz), dk, 1.0f) == "OFF");
+    CHECK(u::mod_target_value_text(track_fx_address(0, 1, D::lp_hz), dk, 0.5f) == "632 HZ");
+    CHECK(u::mod_target_name(track_fx_address(2, 3, R::size), rk) == "T03 FX4 SIZE");
+    CHECK(u::mod_target_name(track_fx_address(2, 3, R::decay), rk) == "T03 FX4 DECAY");
+    CHECK(u::mod_target_name(track_fx_address(2, 3, R::pre_delay), rk) == "T03 FX4 PRE");
+    CHECK(u::mod_target_name(track_fx_address(2, 3, R::damp), rk) == "T03 FX4 DAMP");
+    CHECK(u::mod_target_name(track_fx_address(2, 3, R::width), rk) == "T03 FX4 WIDTH");
+    CHECK(u::mod_target_value_text(track_fx_address(2, 3, R::decay), rk, 1.0f) == "20.00 S");
+    CHECK(u::mod_target_value_text(track_fx_address(2, 3, R::pre_delay), rk, 0.5f) == "100 MS");
+    CHECK(u::mod_target_value_text(track_fx_address(2, 3, R::size), rk, 0.5f) == "50%");
+
+    // The demo: two DELAYs and two REVERBs, one frozen.
+    const auto demo = u::parse_track_fx_demo("delayreverb");
+    REQUIRE(demo);
+    CHECK(demo->fx.size() == 4);
 }
 
 TEST_CASE("track fx: edits through the view model reach the engine; slots stay where they are", "[ui][track_fx]")

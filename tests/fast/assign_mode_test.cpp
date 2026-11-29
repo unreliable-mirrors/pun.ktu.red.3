@@ -7,6 +7,7 @@
 // (latch, tap, drag the range's span, pickup, remove at 0, end, a full bank,
 // SEL) against an engine; the range's scale by shape (ADR 0188).
 
+#include <pun/engine/delay_effect.hpp>
 #include <pun/engine/effect.hpp>
 #include <pun/engine/engine.hpp>
 #include <pun/engine/master_limiter.hpp>
@@ -246,6 +247,36 @@ TEST_CASE("assign mode: AUTOPAN's Depth, Phase, Mix and FREE Rate are targets; t
     REQUIRE(r.model->set_track_fx_param(0, 1, A::rate_mode, 1.0f));
     r.frame();
     CHECK(r.target("trackfx_fx2_rate") == e::track_fx_address(0, 1, A::free_hz));
+}
+
+TEST_CASE("assign mode: DELAY's FREE time, Fdbk, HP, LP and REVERB's Size, Decay, Pre, Damp, Width are targets; "
+          "the switches are not",
+          "[ui][assign]")
+{
+    Rig r;
+    REQUIRE(r.model->set_track_fx(0, 0, e::EffectType::delay));
+    REQUIRE(r.model->set_track_fx(0, 2, e::EffectType::reverb));
+    r.frame();
+    using D = e::DelayEffect;
+    using R = e::ReverbEffect;
+    CHECK_FALSE(r.target("trackfx_fx1_rate")); // synced: a stepped choice
+    CHECK(r.target("trackfx_fx1_feedback") == e::track_fx_address(0, 0, D::feedback));
+    CHECK(r.target("trackfx_fx1_hp") == e::track_fx_address(0, 0, D::hp_hz));
+    CHECK(r.target("trackfx_fx1_lp") == e::track_fx_address(0, 0, D::lp_hz));
+    CHECK(r.target("trackfx_fx1_mix") == e::track_fx_address(0, 0, e::track_fx_mix_param));
+    CHECK_FALSE(r.target("trackfx_fx1_ping"));
+    CHECK_FALSE(r.target("trackfx_fx1_tail"));
+    REQUIRE(r.model->set_track_fx_param(0, 0, D::time_mode, 1.0f));
+    r.frame();
+    CHECK(r.target("trackfx_fx1_rate") == e::track_fx_address(0, 0, D::free_ms));
+    CHECK(r.target("trackfx_fx3_size") == e::track_fx_address(0, 2, R::size));
+    CHECK(r.target("trackfx_fx3_decay") == e::track_fx_address(0, 2, R::decay));
+    CHECK(r.target("trackfx_fx3_pre") == e::track_fx_address(0, 2, R::pre_delay));
+    CHECK(r.target("trackfx_fx3_damp") == e::track_fx_address(0, 2, R::damp));
+    CHECK(r.target("trackfx_fx3_width") == e::track_fx_address(0, 2, R::width));
+    CHECK_FALSE(r.target("trackfx_fx3_freeze"));
+    CHECK_FALSE(r.target("trackfx_fx3_tail"));
+    CHECK_FALSE(r.target("trackfx_fx3_feedback")); // DELAY's, not REVERB's
 }
 
 TEST_CASE("assign mode: MIDI FX knobs map to their parameter; choices and taps have none", "[ui][assign]")

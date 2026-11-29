@@ -3,6 +3,7 @@
 
 #include <pun/ui/mod_targets.hpp>
 
+#include <pun/engine/delay_effect.hpp>
 #include <pun/engine/effect.hpp>
 #include <pun/engine/master_limiter.hpp>
 #include <pun/engine/midi_fx.hpp>
@@ -87,6 +88,10 @@ constexpr std::array<std::string_view, 3> bitcrusher_names{"BITS", "DOWNSMP", "D
 constexpr std::array<std::string_view, 4> filter_names{"MODE", "CUTOFF", "RESO", "SLOPE"};
 constexpr std::array<std::string_view, 8> lofi_names{"AGE",  "WOW",     "FLUTTER",  "DRIVE",
                                                      "HISS", "CRACKLE", "LOW-PASS", "HIGH-PASS"}; // issue #193
+// DELAY in a slot (issue #220, DelayEffect's indices): FREE's time is the Rate tile's.
+constexpr std::array<std::string_view, 8> slot_delay_names{"RATE MODE", "RATE", "RATE", "FDBK",
+                                                           "HP",        "LP",   "PING", "TAIL"};
+// REVERB in a slot: ReverbEffect's indices are the return's (reverb_names below).
 // MIDI FX by type (midi_fx.hpp).
 constexpr std::array<std::string_view, 7> arp_names{"MODE", "DIVISION", "FEEL", "OCTAVES", "GATE", "SWING", "LATCH"};
 constexpr std::array<std::string_view, 8> chord_names{"SHAPE",      "INVERSION", "VOICING",  "STRUM",
@@ -116,6 +121,8 @@ std::string track_fx_param_name(engine::EffectType type, std::size_t param)
     case EffectType::bitcrusher: n = pick(bitcrusher_names, param); break;
     case EffectType::filter: n = pick(filter_names, param); break;
     case EffectType::lofi: n = pick(lofi_names, param); break;
+    case EffectType::delay: n = pick(slot_delay_names, param); break; // issue #220
+    case EffectType::reverb: n = pick(reverb_names, param); break;
     case EffectType::none: break;
     }
     return n.empty() ? param_number(param) : std::string(n);
@@ -168,7 +175,10 @@ std::string modulator_setting_name(ModType type, std::size_t setting)
 
 // How a target's value reads.
 // lofi_lp / lofi_hp: LO-FI's band knobs, 0..1 read in Hz ("OPEN" at 0; issue #193).
-enum class Fmt : std::uint8_t { plain, db, hz, ms, seconds, pct, pan, oct, st, deg, ratio, bits, times, tilt, tone, lofi_lp, lofi_hp };
+// delay_hp / delay_lp: a slot DELAY's HP and LP in Hz, "OFF" at 20 Hz / 20 kHz (issue #220).
+enum class Fmt : std::uint8_t {
+    plain, db, hz, ms, seconds, pct, pan, oct, st, deg, ratio, bits, times, tilt, tone, lofi_lp, lofi_hp, delay_hp, delay_lp
+};
 
 Fmt fmt_of(const ModAddress& a, std::uint8_t kind) noexcept
 {
@@ -219,6 +229,15 @@ Fmt fmt_of(const ModAddress& a, std::uint8_t kind) noexcept
             return a.param == engine::LofiEffect::low_pass    ? Fmt::lofi_lp
                    : a.param == engine::LofiEffect::high_pass ? Fmt::lofi_hp
                                                               : Fmt::pct;
+        case EffectType::delay: // issue #220: FREE ms, Fdbk %, HP and LP in Hz
+            return a.param == engine::DelayEffect::free_ms ? Fmt::ms
+                   : a.param == engine::DelayEffect::hp_hz ? Fmt::delay_hp
+                   : a.param == engine::DelayEffect::lp_hz ? Fmt::delay_lp
+                                                           : Fmt::pct;
+        case EffectType::reverb: // issue #220: Decay in seconds, Pre in ms, Size, Damp, Width %
+            return a.param == engine::ReverbEffect::decay       ? Fmt::seconds
+                   : a.param == engine::ReverbEffect::pre_delay ? Fmt::ms
+                                                                : Fmt::pct;
         default: return Fmt::plain;
         }
     }
@@ -313,6 +332,8 @@ std::string format(Fmt f, float v)
     case Fmt::tone: return format(Fmt::hz, 500.0f * std::pow(40.0f, std::clamp(v, 0.0f, 1.0f)));
     case Fmt::lofi_lp:
     case Fmt::lofi_hp: return v <= 0.0f ? std::string("OPEN") : format(Fmt::hz, lofi_hz(f, v));
+    case Fmt::delay_hp: return v <= engine::DelayEffect::min_hz * 1.001f ? std::string("OFF") : format(Fmt::hz, v);
+    case Fmt::delay_lp: return v >= engine::DelayEffect::max_hz * 0.999f ? std::string("OFF") : format(Fmt::hz, v);
     case Fmt::seconds: return format(Fmt::ms, v * 1000.0f);
     case Fmt::ms:
         if (v >= 1000.0f) {

@@ -165,6 +165,61 @@ void draw_picture(juce::Graphics& g, const ui::FxPicture& pic, juce::Rectangle<i
         return; // the dot is drawn live over it (paint_picture_live)
     }
     const auto box = r.reduced(3).toFloat();
+    // REVERB (issue #220): dim guides, then explicit polylines.
+    g.setColour(theme::dim(c));
+    for (const float y : pic.guides) {
+        g.fillRect(juce::Rectangle<float>(box.getX(), box.getBottom() - box.getHeight() * y, box.getWidth(), 1.0f));
+    }
+    const auto polyline = [&](const std::vector<std::array<float, 2>>& pts) {
+        juce::Path p;
+        for (std::size_t i = 0; i < pts.size(); ++i) {
+            const float x = box.getX() + box.getWidth() * pts[i][0];
+            const float y = box.getBottom() - box.getHeight() * pts[i][1];
+            if (i == 0) {
+                p.startNewSubPath(x, y);
+            } else {
+                p.lineTo(x, y);
+            }
+        }
+        return p;
+    };
+    if (!pic.dashed.empty()) {
+        juce::Path dashed;
+        const float dashes[] = {4.0f, 3.0f};
+        juce::PathStrokeType(1.5f).createDashedStroke(dashed, polyline(pic.dashed), dashes, 2);
+        g.setColour(c);
+        g.fillPath(dashed);
+    }
+    if (!pic.solid.empty()) {
+        g.setColour(c);
+        g.strokePath(polyline(pic.solid), juce::PathStrokeType(2.0f));
+    }
+    // DELAY (issue #220): the taps as bars at even steps after the input's
+    // edge (the left axis), PING's right side as dashed outlines.
+    if (!pic.taps.empty()) {
+        const auto area = box.reduced(4.0f, 2.0f).toNearestInt();
+        g.setColour(theme::dim(c));
+        g.fillRect(area.getX(), area.getY(), 1, area.getHeight());
+        g.fillRect(area.getX(), area.getBottom() - 1, area.getWidth(), 1);
+        const int n = static_cast<int>(pic.taps.size());
+        const int bar = std::clamp(area.getWidth() / (2 * n + 2), 4, 12);
+        const float step = static_cast<float>(area.getWidth() - bar - 2) / static_cast<float>(n);
+        for (int i = 0; i < n; ++i) {
+            const int h = juce::roundToInt(std::clamp(pic.taps[static_cast<std::size_t>(i)], 0.0f, 1.0f) *
+                                           static_cast<float>(area.getHeight() - 1));
+            if (h <= 0) {
+                continue;
+            }
+            const juce::Rectangle<int> b(area.getX() + juce::roundToInt(step * static_cast<float>(i + 1)) - bar / 2 + 1,
+                                         area.getBottom() - 1 - h, bar, h);
+            g.setColour(c);
+            if (pic.taps_ping && i % 2 == 1) {
+                dashed_rect(g, b, 3, 2); // the second, fourth, ... repeat: the right side
+            } else {
+                g.fillRect(b);
+            }
+        }
+    }
     if (!pic.b.empty()) {
         juce::Path dashed;
         const float dashes[] = {4.0f, 3.0f};
@@ -699,7 +754,14 @@ void TrackFxComponent::apply_layout()
         const auto specs = ui::track_fx_controls(type);
         for (std::size_t k = 0; k < sc.controls.size() && k < specs.size(); ++k) {
             place(*sc.controls[k], sc.layout.controls[k], slots && !folded);
-            const bool compact = !specs[k].compact.empty() && sc.layout.controls[k].w < 100;
+            // DELAY's and REVERB's tiles (issue #220) go compact only where the
+            // label doesn't fit ("Freeze" in a 44 px tile, not in an 81 px one).
+            const int lw = sc.layout.controls[k].w;
+            const bool compact =
+                !specs[k].compact.empty() &&
+                (ui::track_fx_grid_columns(type) > 0
+                     ? text_cache::width(theme::font(14.0f), str(specs[k].label)) > static_cast<float>(lw - 2)
+                     : lw < 100);
             sc.controls[k]->set_label(str(compact ? specs[k].compact : specs[k].label));
         }
         place(*pictures_[i], sc.layout.picture, slots && grown && filled);
@@ -778,6 +840,9 @@ juce::String TrackFxComponent::look_of(const TfxPart& part) const
         k << static_cast<int>(s.type) << (s.on ? 1 : 0) << (v.chain.bypass ? 1 : 0) << "|" << s.mix;
         for (const float p : s.params.values) {
             k << "," << p;
+        }
+        if (s.type == EffectType::delay) {
+            k << "|" << model_.state().transport.tempo_bpm; // issue #220: the caption's synced ms
         }
         break;
     }
@@ -875,6 +940,9 @@ void TrackFxComponent::refresh(bool force)
             }
             if (specs[k].kind == TfxCtlKind::choice) {
                 static_cast<ChoiceTile*>(c)->set_index(s.index);
+                if (specs[k].lit) {
+                    static_cast<ChoiceTile*>(c)->set_active(s.index == 1); // issue #220: FROZEN, Tail on Stop ON
+                }
             } else {
                 auto* knob = static_cast<ValueControl*>(c);
                 const auto spec = ui::track_fx_ctl_value_spec(st, k);
@@ -1398,7 +1466,7 @@ void TrackFxComponent::paint_part(juce::Graphics& g, const TfxPart& part) const
     case Kind::picture: {
         const auto& s = v.chain.slots[static_cast<std::size_t>(part.index())];
         const auto ink = s.on && !v.chain.bypass ? colour_ : theme::dim(colour_);
-        draw_picture(g, ui::track_fx_picture(s, 120), r, ink);
+        draw_picture(g, ui::track_fx_picture(s, 120, model_.state().transport.tempo_bpm), r, ink);
         break;
     }
     case Kind::add_title: {
