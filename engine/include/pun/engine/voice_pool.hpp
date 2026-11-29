@@ -444,7 +444,9 @@ public:
     // slides exactly, frame by frame; a live voice through its shifter (a
     // new shift each shifter_chunk); a root or cached voice moves onto a
     // free live shifter, aligned with what it plays (no gap, the same
-    // timing: it ends where the sample does) and stays on it. False
+    // timing: it ends where the sample does; what it played crossfades into
+    // the shifter over the shifter's first spectra, ADR 0243) and stays on
+    // it. False
     // (nothing changed: play `note` fresh) when no held voice plays `from`,
     // a layer can't slide (a stale copy, a sound changed since the note
     // started, B's pitch off the keyboard) or too few live shifters are
@@ -843,10 +845,11 @@ private:
     // the buffers from `offset` on (render() in pieces while voices wait).
     void render_part(float* const* lefts, float* const* rights, std::uint32_t offset, std::uint32_t frames,
                      std::int64_t start) noexcept;
-    // A move onto a live shifter pre-rolls it (several spectra at once): at
-    // most live_moves of them per live_window frames of engine time, the
-    // others wait for the next window (counted from engine time 0, so it
-    // doesn't depend on how a render is split).
+    // Moves onto a live shifter: at most live_moves of them per live_window
+    // frames of engine time, the others wait for the next window (counted
+    // from engine time 0, so it doesn't depend on how a render is split).
+    // A move computes no spectra (issue #213), but feeds and reads a few
+    // thousand frames.
     static constexpr std::uint32_t live_moves = 2;
     static constexpr std::int64_t live_window = 128;
     std::uint32_t live_pending_ = 0;
@@ -1230,6 +1233,7 @@ private:
     double shifter_rate_ = 0.0; // the rate the shifters are configured for (0: not yet)
     std::uint32_t shifter_latency_ = 0;
     std::vector<float> feed_[2]; // shifter input scratch, shared by every voice
+    std::vector<float> dry_[2];  // GLIDE (to_live): what a moving voice plays on as it is, a shifter block of it
     std::size_t finished_count_ = 0;
 
     double sample_rate_ = 48000.0;

@@ -137,11 +137,12 @@ void PitchShifter::set_shift(double semitones) noexcept
     impl_->stretch.setTransposeFactor(static_cast<float>(std::exp2(semitones / 12.0)));
 }
 
-void PitchShifter::start_aligned(double semitones, const float* const* input) noexcept
+void PitchShifter::start_aligned(double semitones, const float* const* input, const float* const* dry) noexcept
 {
     auto& s = impl_->stretch;
     s.setTransposeFactor(static_cast<float>(std::exp2(semitones / 12.0)));
-    s.outputSeek(input, static_cast<int>(aligned_frames())); // resets first
+    // As outputSeek() would, with `dry` in place of its pre-roll (patch 0004): resets first.
+    s.dryOutputSeek(input, static_cast<int>(aligned_frames()), dry);
 }
 
 } // namespace pun::engine

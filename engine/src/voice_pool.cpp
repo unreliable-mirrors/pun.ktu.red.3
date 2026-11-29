@@ -122,6 +122,9 @@ void VoicePool::prepare(double sample_rate)
         for (std::vector<float>& f : feed_) {
             f.assign(start_frames, 0.0f);
         }
+        for (std::vector<float>& f : dry_) { // GLIDE: to_live
+            f.assign(std::max(shifter_states_[0].mono.block_frames(), shifter_states_[0].stereo.block_frames()), 0.0f);
+        }
         shifter_latency_ = shifter_states_[0].mono.output_latency();
         shifter_lead_ = shifter_states_[0].mono.start_frames() + shifter_latency_;
         shifter_rate_ = sample_rate;
@@ -1108,19 +1111,20 @@ bool VoicePool::try_to_live(Voice& v, std::int64_t now) noexcept
 
 void VoicePool::to_live(Voice& v, const Sample* sample, const void* owner, double semitones) noexcept
 {
-    // What the voice plays from its frame now on, through a shifter
-    // pre-rolled on it: the input fed from the position heard (the turn's
-    // crossfade, the loop's seam and wraps fed as the voice would have
-    // played them), heard from this frame on, so nothing jumps and the
-    // sound keeps its timing. A copy has the zone's sample's frames: the
-    // same position in the zone's sample.
-    v.sample = sample;
-    v.owner = owner;
+    // What the voice plays from its frame now on, through a shifter aligned
+    // with it: the input fed from the position heard (the turn's crossfade,
+    // the loop's seam and wraps fed as the voice would have played them),
+    // heard from this frame on, so nothing jumps and the sound keeps its
+    // timing. A copy has the zone's sample's frames: the same position in
+    // the zone's sample.
+    //
+    // Issue #213 (ADR 0243): the shifter's output starts as what the voice
+    // would play on as it is (the dry read, as the feed reads, from the
+    // sound it plays now) and crossfades into the shifted input over its
+    // next spectra, in place of a pre-roll (several spectra in this block).
+    const Sample* const heard = v.sample;
     v.source = KeySource::live;
     ShifterState& state = *v.shifter; // taken by legato()
-    state.turn_head = 0;
-    state.turn_count = 0;
-    state.moves = 0;
     const bool stereo = sample->channel_count() == 2;
     PitchShifter& shifter = stereo ? state.stereo : state.mono;
     const std::uint32_t n = shifter.aligned_frames(); // == shifter_lead_
@@ -1130,24 +1134,44 @@ void VoicePool::to_live(Voice& v, const Sample* sample, const void* owner, doubl
     v.fade_in_left = 0;
     // Fed now, heard from `at`: their wraps and turns are heard shifter_lead_ after `played`.
     const std::int64_t played = at - static_cast<std::int64_t>(shifter_lead_);
-    switch (v.resampler) {
-    case ResamplerKind::linear:
-        if (stereo) {
-            feed_any<LinearResampler, true>(v, v.linear, n, played);
-        } else {
-            feed_any<LinearResampler, false>(v, v.linear, n, played);
+    const auto feed_now = [&](std::uint32_t frames) {
+        state.turn_head = 0;
+        state.turn_count = 0;
+        state.moves = 0;
+        switch (v.resampler) {
+        case ResamplerKind::linear:
+            if (stereo) {
+                feed_any<LinearResampler, true>(v, v.linear, frames, played);
+            } else {
+                feed_any<LinearResampler, false>(v, v.linear, frames, played);
+            }
+            break;
+        case ResamplerKind::sinc:
+            if (stereo) {
+                feed_any<SincResampler, true>(v, sinc_, frames, played);
+            } else {
+                feed_any<SincResampler, false>(v, sinc_, frames, played);
+            }
+            break;
         }
-        break;
-    case ResamplerKind::sinc:
-        if (stereo) {
-            feed_any<SincResampler, true>(v, sinc_, n, played);
-        } else {
-            feed_any<SincResampler, false>(v, sinc_, n, played);
+    };
+    const std::uint32_t dry_frames = shifter.block_frames();
+    const float* dry[2] = {feed_[0].data(), feed_[1].data()}; // a root voice: what it plays on is the input
+    if (heard != sample) { // a copy: the copy's frames, as it would play them (the voice as it was again after)
+        const Voice before = v;
+        feed_now(dry_frames);
+        v = before;
+        for (std::uint32_t c = 0; c < (stereo ? 2u : 1u); ++c) {
+            std::copy_n(feed_[c].data(), dry_frames, dry_[c].data());
         }
-        break;
+        dry[0] = dry_[0].data();
+        dry[1] = dry_[1].data();
     }
+    v.sample = sample;
+    v.owner = owner;
+    feed_now(n);
     const float* in[2] = {feed_[0].data(), feed_[1].data()};
-    shifter.start_aligned(semitones, in);
+    shifter.start_aligned(semitones, in, dry);
     state.applied = semitones;
     state.made = at;
     state.first = at;

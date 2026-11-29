@@ -1,0 +1,29 @@
+Signalsmith Stretch 1.4.0 (a670068): dryOutputSeek(), outputSeek() at a 1:1 rate without
+its pre-roll's spectra: the output is pre-filled with the sound heard so far, which the new
+blocks crossfade from. Ours (pun.ktu.red.3 issue #213: GLIDE moving a sounding voice onto a
+live shifter in one block), not from upstream.
+Applied by cmake/PunApplyPatches.cmake (issue #9, ADR 0027).
+
+--- a/signalsmith-stretch.h
++++ b/signalsmith-stretch.h
+@@ -206,6 +206,20 @@
+ 		return inputLatency() + playbackRate*outputLatency();
+ 	}
+ 
++	// Like `.outputSeek()` at a 1:1 rate (`inputLength` = `.outputSeekLength(1)`), without its pre-roll's spectra:
++	// the output is pre-filled with `dry`, `.blockSamples()` frames per channel of what was heard until now going
++	// on from here, as the blocks before this point would have made it. The next samples returned from `.process()`
++	// are aligned to the beginning of the input, as after `.outputSeek()`, and crossfade from `dry` into the
++	// processed input as the new blocks come in. No spectra are computed here.
++	template<class Inputs, class Dry>
++	void dryOutputSeek(Inputs &&inputs, int inputLength, Dry &&dry) {
++		reset();
++		seek(inputs, inputLength, 1);
++		for (int c = 0; c < channels; ++c) {
++			stft.addOutput(c, stft.blockSamples(), &dry[c][0]);
++		}
++	}
++
+ 	template<class Inputs, class Outputs>
+ 	void process(Inputs &&inputs, int inputSamples, Outputs &&outputs, int outputSamples) {
+ #ifdef SIGNALSMITH_STRETCH_PROFILE_PROCESS_START

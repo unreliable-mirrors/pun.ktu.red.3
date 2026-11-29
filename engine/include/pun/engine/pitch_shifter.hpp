@@ -115,11 +115,14 @@ public:
     // library's output latency.
     [[nodiscard]] std::uint32_t aligned_frames() const noexcept { return input_latency_ + library_output_latency_; }
     // Audio thread: clears the shifter, sets the shift and takes
-    // aligned_frames() of input with the output pre-rolled (as pre_roll
-    // does), so the next process() output is aligned with input[0]: a
-    // voice already sounding goes on through the shifter with no gap. The
-    // pre-roll's spectra are computed here.
-    void start_aligned(double semitones, const float* const* input) noexcept;
+    // aligned_frames() of input, so the next process() output is aligned
+    // with input[0]: a voice already sounding goes on through the shifter
+    // with no gap. `dry` (block_frames() frames per channel) is what the
+    // voice plays from here on as it is: the output starts as `dry` and
+    // crossfades into the shifted input over the next spectra (about
+    // block_frames(); issue #213). No spectra are computed here: no more
+    // work than start().
+    void start_aligned(double semitones, const float* const* input, const float* const* dry) noexcept;
 
 private:
     struct Impl;

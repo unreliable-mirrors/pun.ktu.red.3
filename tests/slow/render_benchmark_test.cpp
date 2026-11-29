@@ -63,7 +63,7 @@
 // GLIDE rows (issue #179, ADR 0205; "glide"): c+8 with the 8 live voices
 // GLIDE's: tracks 1-8 each hold one note on the root (plain), and every
 // 1/8 s all 8 play legato to another key at the same frame; the first moves
-// all 8 voices onto live shifters in one block (each pre-rolled), the rest
+// all 8 voices onto live shifters (two per 128 frames), the rest
 // slide them (a new shift per chunk). Gated, as c+8.
 // KEEP PITCH rows (issue #188, ADR 0209; "stretch"): cache on a BARS sound
 // with KEEP PITCH (the 6 s sample set to 4 bars at 120 BPM: 8 s, its pitch

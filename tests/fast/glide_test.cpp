@@ -9,7 +9,7 @@
 // (linear in semitones over TIME, the same at every block size), a slide
 // retargeted mid-way, the FM operator following. Through the engine: a
 // sample slides through a live shifter with its timing kept (it ends where
-// it would have), STOP, STOP ALL and PANIC release HOLD, overlapping clip
+// it would have) and moves onto it with no click or dip (issue #213), STOP, STOP ALL and PANIC release HOLD, overlapping clip
 // notes glide, renders repeat, and it all runs under the audio-thread guard.
 
 #include "support/realtime_stress.hpp"
@@ -28,6 +28,7 @@
 #include <array>
 #include <cmath>
 #include <cstdint>
+#include <numbers>
 #include <string>
 #include <vector>
 
@@ -602,6 +603,68 @@ TEST_CASE("glide: a sample slides through a live shifter, keeps its timing and s
     CHECK(semitones_of(frequency(glided, 12000, 8000)) == Approx(76.0).margin(0.05));
     // Determinism: the same at another block size.
     CHECK(play(true, 500) == glided);
+}
+
+TEST_CASE("glide: a root or cached voice moves onto the shifter with no click and its level kept",
+          "[midi-fx][glide][engine]")
+{
+    // Issue #213 (ADR 0243): what the voice played crossfades into the
+    // shifter (no pre-roll), so the move neither clicks nor dips. A sound of
+    // four partials (their phases matter), from its root and from a cached key.
+    std::vector<float> wave(96000);
+    for (std::size_t i = 0; i < wave.size(); ++i) {
+        const double t = 2.0 * std::numbers::pi * static_cast<double>(i) / rate;
+        wave[i] = static_cast<float>(0.4 * std::sin(220.0 * t) + 0.3 * std::sin(440.0 * t + 1.0) +
+                                     0.2 * std::sin(661.0 * t + 2.0) + 0.1 * std::sin(1320.0 * t));
+    }
+    const auto sample = Sample::make_mono(rate, wave);
+    for (const std::uint8_t from : {std::uint8_t{69}, std::uint8_t{72}}) {
+        for (const float time : {0.0f, 50.0f, 2000.0f}) {
+            INFO("from " << int(from) << ", TIME " << time);
+            Engine engine(manual_config());
+            engine.set_master_limit_on(false);
+            engine.prepare(rate, 512);
+            engine.publish(0, pun::test::sampler_snapshot(sample, 69, pun::test::instant_envelope()));
+            REQUIRE(engine.set_track_midi_fx(0, 0, MidiFxType::glide));
+            REQUIRE(engine.set_track_midi_fx_param(0, 0, G::time, time));
+            (void)render(engine, 1024);
+            if (from != 69) {
+                (void)pun::test::fill_pitch_cache(engine, {from});
+                (void)render(engine, 256);
+            }
+            REQUIRE(engine.push_command(Command::make_note_on(from, 1.0f, 0, 0)));
+            std::vector<float> out = render(engine, 4096);
+            CHECK(first_voice(engine.voices()).source == (from == 69 ? KeySource::root : KeySource::cached));
+            const std::size_t move = out.size();
+            REQUIRE(engine.push_command(Command::make_note_on(static_cast<std::uint8_t>(from + 3), 1.0f, 0, 0)));
+            const std::vector<float> more = render(engine, 8192);
+            out.insert(out.end(), more.begin(), more.end());
+            CHECK(first_voice(engine.voices()).source == KeySource::live);
+            // No click: no step between frames over the move larger than the sound's own.
+            const auto max_step = [&](std::size_t from_frame, std::size_t n) {
+                float m = 0.0f;
+                for (std::size_t i = from_frame; i < from_frame + n; ++i) {
+                    m = std::max(m, std::fabs(out[i] - out[i - 1]));
+                }
+                return m;
+            };
+            CHECK(max_step(move, 2048) < 2.0f * max_step(move - 2048, 2048));
+            // The level holds (four periods of the lowest partial at a time).
+            const auto rms = [&](std::size_t from_frame, std::size_t n) {
+                double s = 0.0;
+                for (std::size_t i = from_frame; i < from_frame + n; ++i) {
+                    s += static_cast<double>(out[i]) * out[i];
+                }
+                return std::sqrt(s / static_cast<double>(n));
+            };
+            const double steady = rms(move - 2048, 2048);
+            for (std::size_t at = move; at < move + 4000; at += 64) {
+                INFO("at " << at - move);
+                CHECK(rms(at, 873) > 0.8 * steady);
+                CHECK(rms(at, 873) < 1.2 * steady);
+            }
+        }
+    }
 }
 
 TEST_CASE("glide: samples moving onto live shifters at once move two per 128 frames, at any block size",
