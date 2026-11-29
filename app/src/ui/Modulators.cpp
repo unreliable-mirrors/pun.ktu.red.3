@@ -906,8 +906,7 @@ void ModulatorsComponent::show_targets()
         }
         switch (r.stripe) {
         case ui::ModStripe::track: s.stripe = track_colour ? track_colour(r.track) : theme::track_colour(r.track); break;
-        case ui::ModStripe::master:
-        case ui::ModStripe::returns: s.stripe = theme::master; break;
+        case ui::ModStripe::master: s.stripe = theme::master; break;
         case ui::ModStripe::modulator: s.stripe = theme::lavender; break;
         }
         s.sel = ui::mod_target_sel_shown(height_, r);

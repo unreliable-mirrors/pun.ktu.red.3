@@ -1,11 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 unreliable-mirrors
 
-// Modulation: the track compressor, the returns and the master targets
-// (issue #116, ADR 0135, 0136, 0144). Every continuous parameter of the
-// track compressor (per track), the return DELAY and REVERB and both Return
-// levels, the master COMP and LIMIT (Ceiling, Release) and the master
-// Level. Each processor runs once per 32-frame sub-block with the sums while
+// Modulation: the track compressor and the master targets (issue #116, ADR
+// 0135, 0136, 0144; the returns' went with the returns, issue #221). Every
+// continuous parameter of the track compressor (per track), the master COMP
+// and LIMIT (Ceiling, Release) and the master Level. Each processor runs once per 32-frame sub-block with the sums while
 // they move, through its own smoothing.
 //
 // The renders are offline, a MACRO as the source: a constant macro must
@@ -21,8 +20,6 @@
 #include <pun/engine/master_limiter.hpp>
 #include <pun/engine/mod_matrix.hpp>
 #include <pun/engine/mod_params.hpp>
-#include <pun/engine/return_delay.hpp>
-#include <pun/engine/return_reverb.hpp>
 #include <pun/engine/track_compressor.hpp>
 
 #include <catch2/catch_approx.hpp>
@@ -41,9 +38,6 @@ using pun::engine::Command;
 using pun::engine::comp_mod_spec;
 using pun::engine::comp_param_info;
 using pun::engine::CompParam;
-using pun::engine::delay_mod_spec;
-using pun::engine::delay_param_info;
-using pun::engine::DelayParam;
 using pun::engine::Engine;
 using pun::engine::EngineConfig;
 using pun::engine::Event;
@@ -68,12 +62,6 @@ using pun::engine::ModPolarity;
 using pun::engine::ModResult;
 using pun::engine::ModType;
 using pun::engine::ModulatorSettings;
-using pun::engine::return_address;
-using pun::engine::return_level_param;
-using pun::engine::return_level_spec;
-using pun::engine::reverb_mod_spec;
-using pun::engine::reverb_param_info;
-using pun::engine::ReverbParam;
 using pun::engine::track_comp_address;
 using pun::test::AudioBuffer;
 using pun::test::BlockSizes;
@@ -128,14 +116,6 @@ pun::engine::AmpEnvelopeSettings short_envelope()
 }
 
 std::size_t idx(CompParam p)
-{
-    return static_cast<std::size_t>(p);
-}
-std::size_t idx(DelayParam p)
-{
-    return static_cast<std::size_t>(p);
-}
-std::size_t idx(ReverbParam p)
 {
     return static_cast<std::size_t>(p);
 }
@@ -239,12 +219,6 @@ float peak_of(const AudioBuffer& b, std::size_t from, std::size_t to)
     return p;
 }
 
-// Track 0 into return `ret` (0 dB, POST), the dry track still on MAIN.
-void send_to(Engine& e, std::size_t ret)
-{
-    REQUIRE(e.set_track_send(0, ret, 0.0f));
-}
-
 // At 32-frame blocks a sub-block is a block: the modulated and the set
 // renders run the processors in the same calls, exactly alike. At larger
 // blocks the modulated one runs them per sub-block, the set one once per
@@ -296,7 +270,7 @@ Pair as_set(Run run, ModAddress target, float depth, const std::function<void(En
 
 } // namespace
 
-TEST_CASE("modulation master: the registry addresses the track compressor, the returns and the master",
+TEST_CASE("modulation master: the registry addresses the track compressor and the master",
           "[modulation][master]")
 {
     const ModParamIndex index(16);
@@ -309,26 +283,6 @@ TEST_CASE("modulation master: the registry addresses the track compressor, the r
     CHECK_FALSE(index.valid(track_comp_address(16, 0)));
     CHECK_FALSE(index.valid(track_comp_address(0, 6)));
     CHECK_FALSE(index.valid(ModAddress{ModDomain::track_comp, 0, 1, 0}));
-    // The returns: DELAY's FREE time, Fdbk, HP, LP and Mix; REVERB's Size,
-    // Decay, Pre, Damp and Width; both Levels. Not the choices and switches.
-    const std::size_t delay_targets[] = {idx(DelayParam::free_ms), idx(DelayParam::feedback), idx(DelayParam::hp_hz),
-                                         idx(DelayParam::lp_hz), idx(DelayParam::mix), return_level_param};
-    const std::size_t reverb_targets[] = {idx(ReverbParam::size),  idx(ReverbParam::decay), idx(ReverbParam::pre_delay),
-                                          idx(ReverbParam::damp),  idx(ReverbParam::width), return_level_param};
-    for (std::size_t p = 0; p <= return_level_param; ++p) {
-        const bool d = std::find(std::begin(delay_targets), std::end(delay_targets), p) != std::end(delay_targets);
-        const bool r = std::find(std::begin(reverb_targets), std::end(reverb_targets), p) != std::end(reverb_targets);
-        CHECK(index.valid(return_address(0, p)) == d);
-        CHECK(index.valid(return_address(1, p)) == r);
-        if (d) {
-            CHECK(index.index(return_address(0, p)) == index.returns(0, p));
-        }
-        if (r) {
-            CHECK(index.index(return_address(1, p)) == index.returns(1, p));
-        }
-    }
-    CHECK_FALSE(index.valid(return_address(2, 0)));
-    CHECK_FALSE(index.valid(ModAddress{ModDomain::returns, 1, 0, 3})); // global: track 0 only
     // The master: COMP's six, LIMIT's Ceiling and Release (not Lookahead),
     // the Level.
     for (std::size_t p = 0; p < 6; ++p) {
@@ -354,12 +308,6 @@ TEST_CASE("modulation master: the registry addresses the track compressor, the r
             mark(track_comp_address(t, p));
         }
     }
-    for (const std::size_t p : delay_targets) {
-        mark(return_address(0, p));
-    }
-    for (const std::size_t p : reverb_targets) {
-        mark(return_address(1, p));
-    }
     for (std::size_t p = 0; p < 6; ++p) {
         mark(master_address(master_comp_slot, p));
     }
@@ -379,29 +327,11 @@ TEST_CASE("modulation master: the registry addresses the track compressor, the r
     CHECK(comp_mod_spec(idx(CompParam::attack))->curve == ModCurve::log);
     CHECK(comp_mod_spec(idx(CompParam::release))->curve == ModCurve::log);
     CHECK(comp_mod_spec(idx(CompParam::threshold))->curve == ModCurve::linear);
-    for (const std::size_t p : delay_targets) {
-        if (p != return_level_param) {
-            CHECK(delay_mod_spec(p)->min == delay_param_info(static_cast<DelayParam>(p)).min);
-            CHECK(delay_mod_spec(p)->max == delay_param_info(static_cast<DelayParam>(p)).max);
-        }
-    }
-    for (const std::size_t p : reverb_targets) {
-        if (p != return_level_param) {
-            CHECK(reverb_mod_spec(p)->min == reverb_param_info(static_cast<ReverbParam>(p)).min);
-            CHECK(reverb_mod_spec(p)->max == reverb_param_info(static_cast<ReverbParam>(p)).max);
-        }
-    }
-    CHECK(delay_mod_spec(idx(DelayParam::division)) == nullptr);
-    CHECK(reverb_mod_spec(idx(ReverbParam::freeze)) == nullptr);
-    CHECK(delay_mod_spec(idx(DelayParam::free_ms))->curve == ModCurve::log);
-    CHECK(reverb_mod_spec(idx(ReverbParam::decay))->curve == ModCurve::log);
     for (std::size_t p = 0; p < 2; ++p) {
         CHECK(limit_mod_spec(p)->min == limit_param_info(static_cast<LimitParam>(p)).min);
         CHECK(limit_mod_spec(p)->max == limit_param_info(static_cast<LimitParam>(p)).max);
     }
     CHECK(limit_mod_spec(idx(LimitParam::lookahead)) == nullptr);
-    CHECK(return_level_spec.min == -60.0f);
-    CHECK(return_level_spec.max == 6.0f);
     CHECK(master_level_spec.max == 0.0f);
     CHECK(mod_from_unit(master_level_spec, 0.0f) == -std::numeric_limits<float>::infinity());
 }
@@ -476,98 +406,15 @@ TEST_CASE("modulation master: a macro moves the master Level through the fader, 
     CHECK(rms_of(p.modulated, 4800, 9600) == Approx(rms_of(p.base, 4800, 9600) * std::pow(10.0f, -1.5f)).epsilon(1e-3));
 }
 
-TEST_CASE("modulation master: a macro moves a Return level, as set and heard", "[modulation][master][engine]")
-{
-    // Return A with its DELAY off passes the send as it is; the dry track
-    // muted would cut the send, so the dry is at -inf and the send PRE.
-    Run run;
-    run.setup = [](Engine& e) {
-        e.set_return_delay_on(false);
-        send_to(e, 0);
-        REQUIRE(e.set_track_send_tap(0, 0, pun::engine::SendTap::pre));
-        REQUIRE(e.set_track_level(0, -std::numeric_limits<float>::infinity()));
-    };
-    const float level = moved(return_level_spec, 0.0f, -0.3f);
-    const Pair p = as_set(run, return_address(0, return_level_param), -0.3f,
-                          [level](Engine& e) { REQUIRE(e.set_return_level(0, level)); });
-    REQUIRE(rms_of(p.base, 4800, 9600) > 0.01f);
-    CHECK(rms_of(p.modulated, 4800, 9600) ==
-          Approx(rms_of(p.base, 4800, 9600) * std::pow(10.0f, level / 20.0f)).epsilon(1e-3));
-}
-
-TEST_CASE("modulation master: a macro moves the DELAY's feedback and FREE time, as set and heard",
-          "[modulation][master][engine]")
-{
-    Run run;
-    run.frames = 48000;
-    run.note_off = 2400; // 50 ms
-    run.setup = [](Engine& e) {
-        send_to(e, 0);
-        REQUIRE(e.set_return_delay_param(DelayParam::time_mode, 1.0f)); // FREE
-        REQUIRE(e.set_return_delay_param(DelayParam::free_ms, 100.0f));
-    };
-    // Feedback 0.35 up to about 0.83: the repeats ring much longer.
-    const float fdbk = moved(*delay_mod_spec(idx(DelayParam::feedback)), 0.35f, 0.5f);
-    const Pair f = as_set(run, return_address(0, idx(DelayParam::feedback)), 0.5f,
-                          [fdbk](Engine& e) { REQUIRE(e.set_return_delay_param(DelayParam::feedback, fdbk)); });
-    CHECK(rms_of(f.modulated, 24000, 48000) > 10.0f * rms_of(f.base, 24000, 48000));
-    // FREE time 100 ms up to about 457 ms: the first repeat comes later.
-    const float ms = moved(*delay_mod_spec(idx(DelayParam::free_ms)), 100.0f, 0.2f);
-    CHECK(ms == Approx(457.0f).epsilon(0.01));
-    const Pair t = as_set(run, return_address(0, idx(DelayParam::free_ms)), 0.2f,
-                          [ms](Engine& e) { REQUIRE(e.set_return_delay_param(DelayParam::free_ms, ms)); });
-    CHECK(rms_of(t.base, 4800, 7200) > 0.01f);
-    CHECK(rms_of(t.modulated, 4800, 7200) < 0.01f * rms_of(t.base, 4800, 7200));
-    CHECK(rms_of(t.modulated, 21936, 24336) > 0.01f);
-    // HP, LP and Mix, as set.
-    const DelayParam others[] = {DelayParam::hp_hz, DelayParam::lp_hz, DelayParam::mix};
-    for (const DelayParam d : others) {
-        const float v = moved(*delay_mod_spec(idx(d)), delay_param_info(d).def, -0.2f);
-        (void)as_set(run, return_address(0, idx(d)), -0.2f,
-                     [d, v](Engine& e) { REQUIRE(e.set_return_delay_param(d, v)); });
-    }
-}
-
-TEST_CASE("modulation master: a macro moves the REVERB's decay and size, as set and heard",
-          "[modulation][master][engine]")
-{
-    Run run;
-    run.frames = 48000;
-    // The note starts after a silent block: the REVERB, idle, takes the
-    // modulated Size at once (no glide from the base), as the set one does.
-    run.note_at = 1024;
-    run.note_off = 3424;
-    run.setup = [](Engine& e) { send_to(e, 1); };
-    // Decay 2 s down to about 0.32 s: the tail is gone half a second on.
-    const float decay = moved(*reverb_mod_spec(idx(ReverbParam::decay)), 2.0f, -0.4f);
-    CHECK(decay == Approx(0.317f).epsilon(0.01));
-    const Pair d = as_set(run, return_address(1, idx(ReverbParam::decay)), -0.4f,
-                          [decay](Engine& e) { REQUIRE(e.set_return_reverb_param(ReverbParam::decay, decay)); });
-    CHECK(rms_of(d.modulated, 24000, 48000) < 0.01f * rms_of(d.base, 24000, 48000));
-    // Size, Pre, Damp and Width, as set.
-    const ReverbParam others[] = {ReverbParam::size, ReverbParam::pre_delay, ReverbParam::damp, ReverbParam::width};
-    for (const ReverbParam r : others) {
-        const float v = moved(*reverb_mod_spec(idx(r)), reverb_param_info(r).def, -0.3f);
-        (void)as_set(run, return_address(1, idx(r)), -0.3f,
-                     [r, v](Engine& e) { REQUIRE(e.set_return_reverb_param(r, v)); });
-    }
-}
-
 namespace {
 
-// Every target of the three domains (track 0's compressor).
+// Every target of the two domains (track 0's compressor).
 std::vector<ModAddress> every_target()
 {
     std::vector<ModAddress> out;
     for (std::size_t p = 0; p < 6; ++p) {
         out.push_back(track_comp_address(0, p));
         out.push_back(master_address(master_comp_slot, p));
-    }
-    for (const std::size_t p : {3u, 4u, 5u, 6u, 7u, 10u}) {
-        out.push_back(return_address(0, p));
-    }
-    for (const std::size_t p : {0u, 1u, 2u, 3u, 4u, 10u}) {
-        out.push_back(return_address(1, p));
     }
     out.push_back(master_address(master_limit_slot, 0));
     out.push_back(master_address(master_limit_slot, 1));
@@ -579,8 +426,9 @@ void everything_on(Engine& e)
 {
     REQUIRE(e.set_track_comp_on(0, true));
     e.set_master_comp_on(true);
-    send_to(e, 0);
-    send_to(e, 1);
+    // A DELAY and a REVERB in the chain (the sends until issue #221): tails under the targets.
+    REQUIRE(e.set_track_fx(0, 0, pun::engine::EffectType::delay));
+    REQUIRE(e.set_track_fx(0, 1, pun::engine::EffectType::reverb));
     REQUIRE(e.set_master_level_db(-3.0f));
 }
 

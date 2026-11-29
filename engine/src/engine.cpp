@@ -92,7 +92,6 @@ Engine::Engine(const EngineConfig& config)
     }
     comps_ = std::make_unique<TrackCompressor[]>(track_count_); // issue #47
     mod_.init(track_count_); // issue #108
-    sends_ = std::make_unique<TrackSends[]>(track_count_);      // issue #48
     cue_on_ = std::make_unique<std::atomic<bool>[]>(track_count_); // issue #52
     cue_routes_ = std::make_unique<CueRoute[]>(track_count_);
     for (std::size_t t = 0; t < track_count_; ++t) {
@@ -222,18 +221,7 @@ void Engine::prepare(double sample_rate, std::uint32_t max_block_size)
     for (std::size_t t = 0; t < track_count_; ++t) {
         channels_[t].set_solo_cut(any_solo && !channels_[t].soloed()); // issue #176: every track starts on MAIN
         channels_[t].prepare(ramp);
-        sends_[t].prepare(ramp); // issue #48
     }
-    // Return buses (issue #48): one stereo block per return, silent.
-    return_buses_.assign(return_count * 2 * static_cast<std::size_t>(max_block_size), 0.0f);
-    for (std::size_t r = 0; r < return_count; ++r) {
-        return_left_[r] = return_buses_.data() + (r * 2) * max_block_size;
-        return_right_[r] = return_buses_.data() + (r * 2 + 1) * max_block_size;
-        return_used_[r] = 0;
-        returns_[r].prepare(ramp);
-    }
-    return_delay_.prepare(sample_rate); // issue #49: its buffer, once
-    return_reverb_.prepare(sample_rate); // issue #50: its lines, once
     // TRACK FX (issue #42): every effect prepared for the rate; the chains
     // start the next block settled.
     fx_scratch_.prepare(max_block_size);
@@ -692,84 +680,6 @@ TrackCompressorStatus Engine::track_comp(std::size_t track) const noexcept
     return track < track_count_ ? comps_[track].status() : TrackCompressor{}.status();
 }
 
-bool Engine::set_track_send(std::size_t track, std::size_t send, float db) noexcept
-{
-    if (track >= track_count_) {
-        return false;
-    }
-    const auto before = sends_set(track);
-    if (!sends_[track].set_amount_db(send, db)) {
-        return false;
-    }
-    note_set_change(before, sends_set(track));
-    return true;
-}
-
-bool Engine::set_track_send_tap(std::size_t track, std::size_t send, SendTap tap) noexcept
-{
-    if (track >= track_count_) {
-        return false;
-    }
-    const auto before = sends_set(track);
-    if (!sends_[track].set_tap(send, tap)) {
-        return false;
-    }
-    note_set_change(before, sends_set(track));
-    return true;
-}
-
-TrackSendsStatus Engine::track_sends(std::size_t track) const noexcept
-{
-    return track < track_count_ ? sends_[track].status() : TrackSends{}.status();
-}
-
-bool Engine::set_return_level(std::size_t ret, float db) noexcept
-{
-    if (ret >= return_count) {
-        return false;
-    }
-    const float before = returns_[ret].level_db();
-    if (!returns_[ret].set_level_db(db)) {
-        return false;
-    }
-    note_set_change(before, returns_[ret].level_db());
-    return true;
-}
-
-void Engine::set_return_delay_on(bool on) noexcept
-{
-    const SetReturns before = returns_set();
-    return_delay_.set_on(on);
-    note_set_change(before, returns_set());
-}
-
-bool Engine::set_return_delay_param(DelayParam p, float value) noexcept
-{
-    const SetReturns before = returns_set();
-    if (!return_delay_.set_param(p, value)) {
-        return false;
-    }
-    note_set_change(before, returns_set());
-    return true;
-}
-
-void Engine::set_return_reverb_on(bool on) noexcept
-{
-    const SetReturns before = returns_set();
-    return_reverb_.set_on(on);
-    note_set_change(before, returns_set());
-}
-
-bool Engine::set_return_reverb_param(ReverbParam p, float value) noexcept
-{
-    const SetReturns before = returns_set();
-    if (!return_reverb_.set_param(p, value)) {
-        return false;
-    }
-    note_set_change(before, returns_set());
-    return true;
-}
-
 void Engine::set_master_comp_on(bool on) noexcept
 {
     const SetMaster before = master_set();
@@ -816,11 +726,6 @@ bool Engine::set_master_limit_param(LimitParam p, float value) noexcept
     }
     note_set_change(before, master_set());
     return true;
-}
-
-float Engine::return_level(std::size_t ret) const noexcept
-{
-    return ret < return_count ? returns_[ret].level_db() : 0.0f;
 }
 
 bool Engine::set_master_level_db(float db) noexcept
@@ -1673,8 +1578,7 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
     cue_now_ = cue_first != cue_output_none && cue_first >= 2 && cue_first + 1 < channels &&
                outputs[cue_first] != nullptr && outputs[cue_first + 1] != nullptr;
     // Turning live (device start or restart, a pair chosen): a cued track
-    // starts on CUE at once, its sends held at once (issue #73), so MAIN
-    // never carries it. Switching CUE while live crossfades.
+    // starts on CUE at once (issue #73), so MAIN never carries it. Switching CUE while live crossfades.
     cue_rose_ = cue_now_ && !cue_before;
     if (cue_rose_) { // nothing old in the delay
         std::fill(cue_line_.begin(), cue_line_.end(), 0.0f);
@@ -1811,15 +1715,14 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
         bus_used_[t] = pool_.touched(t) ? 1 : 0;
     }
     monitor(listen_set, inputs, in_channels, out_offset, frames);
-    // PANIC HOLD (issue #53): a HOLD in this block starts the fade here,
-    // with the returns' (a HOLD during a fade fades out again from where
-    // it is).
+    // PANIC HOLD (issue #53): a HOLD in this block starts the fade here (a
+    // HOLD during a fade fades out again from where it is). The TRACK FX
+    // tails (DELAY, REVERB) are on the buses, so they fade with them and
+    // are reset under the silence (hush_step).
     if (hold_asked_) {
         hold_asked_ = false;
         hush_ = Hush::out;
         hush_gain_.start(0.0f, hush_frames_);
-        return_delay_.clear();
-        return_reverb_.clear();
         panic_holding_.store(true, std::memory_order_relaxed);
     }
     // TRACK FX (issue #42): each bus through its chain, in place, before
@@ -1839,18 +1742,18 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
         if (alive) {
             bus_used_[t] = 1;
         }
-        // The track compressor (issue #47), after the chain, in place; the
-        // PRE sends tap the bus after it (mix_tracks). OFF: not run (bit-exact).
+        // The track compressor (issue #47), after the chain, in place.
+        // OFF: not run (bit-exact).
         // Issue #116: modulated, sub-block by sub-block.
         if (!comp_modulated(comps_[t], mod_.index().track_comp(t, 0), bus(t, 0), bus(t, 1), frames,
                             bus_used_[t] != 0)) {
             comps_[t].process(bus(t, 0), bus(t, 1), frames, bus_used_[t] != 0);
         }
     }
-    if (hush_ != Hush::none) { // PANIC HOLD (issue #53): before the sends, MAIN and CUE
+    if (hush_ != Hush::none) { // PANIC HOLD (issue #53): before MAIN and CUE
         hush_buses(frames);
     }
-    mix_tracks(left, right, gain, frames, fx_time, clock_->state().playing);
+    mix_tracks(left, right, gain, frames);
     master(left, right, frames); // issue #51
     mod_end_block(frames); // issue #108
     if (hush_ != Hush::none) {
@@ -1938,56 +1841,30 @@ void Engine::monitor(const ListenSet* set, const float* const* inputs, std::uint
     }
 }
 
-unsigned Engine::mix_track(std::size_t t, float* left, float* right, std::uint32_t offset, std::uint32_t n,
-                           std::uint32_t frames) noexcept
+void Engine::mix_track(std::size_t t, float* left, float* right, std::uint32_t offset, std::uint32_t n,
+                       std::uint32_t frames) noexcept
 {
     TrackChannel& c = channels_[t];
-    TrackSends& s = sends_[t];
     CueRoute& route = cue_routes_[t];
-    unsigned returns_written = 0;
     if (bus_used_[t] == 0) {
         c.skip(n);
-        s.skip(n);
         route.skip(n);
-        return 0;
-    }
-    float* ret_l[return_count];
-    float* ret_r[return_count];
-    for (std::size_t r = 0; r < return_count; ++r) {
-        ret_l[r] = return_left_[r] + offset;
-        ret_r[r] = return_right_[r] + offset;
+        return;
     }
     float* bl = bus(t, 0) + offset;
     float* br = bus(t, 1) + offset;
     left += offset;
     right += offset;
-    if (s.active(SendTap::pre)) {
-        returns_written |= s.process(SendTap::pre, bl, br, ret_l, ret_r, n);
-    } else {
-        s.skip(SendTap::pre, n);
-    }
     if (!route.on_main()) {
-        // On CUE or moving: the channel in place, POST taps it, then
-        // it splits between MAIN and the CUE bus.
+        // On CUE or moving: the channel in place, then it splits between
+        // MAIN and the CUE bus.
         c.apply(bl, br, n);
-        if (s.active(SendTap::post)) {
-            returns_written |= s.process(SendTap::post, bl, br, ret_l, ret_r, n);
-        } else {
-            s.skip(SendTap::post, n);
-        }
         if (!cue_used_) { // the whole block's CUE bus, silent before this
             std::fill_n(cue_left_.data(), frames, 0.0f);
             std::fill_n(cue_right_.data(), frames, 0.0f);
             cue_used_ = true;
         }
         route.split(bl, br, left, right, cue_left_.data() + offset, cue_right_.data() + offset, n);
-    } else if (s.active(SendTap::post) && !c.silent()) {
-        c.apply(bl, br, n);
-        for (std::uint32_t i = 0; i < n; ++i) {
-            left[i] += bl[i];
-            right[i] += br[i];
-        }
-        returns_written |= s.process(SendTap::post, bl, br, ret_l, ret_r, n);
     } else if (stem_tap_.fn != nullptr) {
         // EXPORT stems (issue #158): in place, so the bus holds what MAIN
         // gets (the same samples mix_into adds).
@@ -1996,115 +1873,40 @@ unsigned Engine::mix_track(std::size_t t, float* left, float* right, std::uint32
             left[i] += bl[i];
             right[i] += br[i];
         }
-        s.skip(SendTap::post, n);
     } else {
         c.mix_into(bl, br, left, right, n);
-        s.skip(SendTap::post, n);
-    }
-    return returns_written;
-}
-
-void Engine::return_apply(std::size_t r, float* left, float* right, std::uint32_t offset, std::uint32_t n) noexcept
-{
-    // EXPORT stems (issue #158): the Return level in place on the return's
-    // bus (what it adds to MAIN), then into MAIN.
-    float* rl = return_left_[r] + offset;
-    float* rr = return_right_[r] + offset;
-    returns_[r].apply(rl, rr, n);
-    left += offset;
-    right += offset;
-    for (std::uint32_t i = 0; i < n; ++i) {
-        left[i] += rl[i];
-        right[i] += rr[i];
     }
 }
 
-void Engine::mix_tracks(float* left, float* right, float gain, std::uint32_t frames, const EffectTime& time,
-                        bool playing) noexcept
+void Engine::mix_tracks(float* left, float* right, float gain, std::uint32_t frames) noexcept
 {
     // Every channel, in track order: a used bus goes through Level / Pan /
     // MUTE into MAIN; a silent one only moves its ramp on. With every
     // channel at 0 dB, centred and not muted, MAIN is the buses' sum.
-    // Sends (issue #48): PRE taps the bus as it comes from the compressor;
-    // with a POST send active the channel's gain is applied to the bus in
-    // place (the same samples mix_into adds), the bus is added to MAIN and
-    // POST taps it. A send at -inf (or cut, settled) is not run.
-    // MODULATION (issue #108): a track whose Level, Pan or a send is
-    // modulated goes sub-block by sub-block (mix_track_modulated); the
-    // others, and every track without modulation, as one stretch. The
-    // returns' DELAY / REVERB and Levels likewise (issue #116).
-    unsigned returns_written = 0;
+    // MODULATION (issue #108): a track whose Level or Pan is modulated goes
+    // sub-block by sub-block (mix_track_modulated); the others, and every
+    // track without modulation, as one stretch.
     const bool modulated = mod_.any_target();
     const bool any_solo = solo_count_.load(std::memory_order_relaxed) != 0;
     for (std::size_t t = 0; t < track_count_; ++t) {
         // CUE (issue #52): a cued track goes to CUE while the pair is live
-        // (else it stays on MAIN), its sends held.
+        // (else it stays on MAIN).
         const bool to_cue = cue_now_ && cue_on_[t].load(std::memory_order_relaxed);
         TrackChannel& c = channels_[t];
         // SOLO (issue #176, ADR 0203): while any track is soloed, the others
-        // fade out like MUTE (their sends cut too); a cued track is left to
-        // CUE as it is.
+        // fade out like MUTE; a cued track is left to CUE as it is.
         c.set_solo_cut(any_solo && !to_cue && !c.soloed());
-        if (modulated && mix_track_modulated(t, left, right, frames, to_cue, returns_written)) {
+        if (modulated && mix_track_modulated(t, left, right, frames, to_cue)) {
             continue;
         }
         c.begin_block();
         cue_routes_[t].begin_block(to_cue, cue_rose_);
-        // MUTE cuts both sends: POST with the channel's fade, PRE here.
-        sends_[t].begin_block(c.cut(), to_cue, cue_rose_ && to_cue);
-        returns_written |= mix_track(t, left, right, 0, frames, frames);
+        mix_track(t, left, right, 0, frames, frames);
     }
-    const bool stems = stem_tap_.fn != nullptr;
-    if (stems) { // EXPORT stems (issue #158): each bus holds its track's share of MAIN
+    if (stem_tap_.fn != nullptr) { // EXPORT stems (issue #158): each bus holds its track's share of MAIN
         for (std::size_t t = 0; t < track_count_; ++t) {
             const bool used = bus_used_[t] != 0;
             stem_tap_.fn(stem_tap_.context, t, used ? bus(t, 0) : nullptr, used ? bus(t, 1) : nullptr, frames, gain);
-        }
-    }
-
-    // The returns (issue #48), after the tracks, before the master gain:
-    // return A through its DELAY in place (issue #49; it may sound on an
-    // empty return: its tail), return B through its REVERB (issue #50,
-    // likewise), then x Return level into MAIN; a used return is cleared for the
-    // next block.
-    for (std::size_t r = 0; r < return_count; ++r) {
-        if ((returns_written >> r) & 1u) {
-            return_used_[r] = 1;
-        }
-        // Issue #116: the DELAY / REVERB and the Return level, modulated,
-        // sub-block by sub-block.
-        bool fx_used = false;
-        if (modulated && return_fx_modulated(r, frames, return_used_[r] != 0, time, playing, fx_used)) {
-            if (fx_used) {
-                return_used_[r] = 1;
-            }
-        } else if (r == 0 && return_delay_.process(return_left_[r], return_right_[r], frames, return_used_[r] != 0,
-                                                   time, playing)) {
-            return_used_[r] = 1;
-        } else if (r == 1 &&
-                   return_reverb_.process(return_left_[r], return_right_[r], frames, return_used_[r] != 0, playing)) {
-            return_used_[r] = 1;
-        }
-        const bool used = return_used_[r] != 0;
-        if (!(modulated && return_level_modulated(r, left, right, frames, used))) {
-            TrackChannel& rc = returns_[r];
-            rc.begin_block();
-            if (used && stems) {
-                return_apply(r, left, right, 0, frames);
-            } else if (used) {
-                rc.mix_into(return_left_[r], return_right_[r], left, right, frames);
-            } else {
-                rc.skip(frames);
-            }
-        }
-        if (stems) {
-            stem_tap_.fn(stem_tap_.context, track_count_ + r, used ? return_left_[r] : nullptr,
-                         used ? return_right_[r] : nullptr, frames, gain);
-        }
-        if (used) {
-            std::fill_n(return_left_[r], frames, 0.0f);
-            std::fill_n(return_right_[r], frames, 0.0f);
-            return_used_[r] = 0;
         }
     }
 
@@ -2361,8 +2163,8 @@ void Engine::hush_step(std::uint32_t frames) noexcept
         }
         break;
     case Hush::silent:
-        // A whole block of silent tracks; the returns have faded out with
-        // them and forgotten their tails. Everything downstream is quiet:
+        // A whole block of silent tracks (their DELAYs and REVERBs on the
+        // buses faded with them). Everything downstream is quiet:
         // cut the voices and reset every state at once, then fade back in.
         pool_.cut_all();
         for (std::size_t t = 0; t < track_count_; ++t) {
@@ -2410,9 +2212,6 @@ void Engine::post_meters() noexcept
             post(Event::make_meter(static_cast<std::uint32_t>(t), gr_max, gr_now, at, MeterEvent::compressor_gr));
         }
         post_one(static_cast<std::uint32_t>(t), channels_[t].meter);
-    }
-    for (std::size_t r = 0; r < return_count; ++r) { // issue #48: after its Return level
-        post_one(MeterEvent::return_channel(r), returns_[r].meter);
     }
     // MASTER (issue #51): the compressor's and the limiter's gain reduction
     // (dB), CLIP if it latched in this window, then MAIN after the fader.

@@ -810,19 +810,11 @@ void param_list_from_json(const juce::var& v, std::array<float, N>& params)
     }
 }
 
-// By CompParam, DelayParam, ReverbParam, LimitParam.
+// By CompParam, LimitParam.
 constexpr std::array<const char*, engine::comp_param_count> comp_keys{"threshold_db", "ratio",   "attack_ms",
                                                                       "release_ms",   "makeup_db", "knee_db"};
-constexpr std::array<const char*, engine::delay_param_count> delay_keys{
-    "time_mode", "division", "feel", "free_ms", "feedback", "hp_hz", "lp_hz", "mix", "ping_pong", "tail_on_stop"};
-constexpr std::array<const char*, engine::reverb_param_count> reverb_keys{
-    "size", "decay_seconds", "pre_delay_ms", "damp", "width", "freeze", "tail_on_stop"};
 constexpr std::array<const char*, engine::limit_param_count> limit_keys{"ceiling_db", "release_ms", "lookahead_ms"};
-static_assert(static_cast<int>(engine::CompParam::knee) == 5 && static_cast<int>(engine::DelayParam::tail_on_stop) == 9 &&
-              static_cast<int>(engine::ReverbParam::tail_on_stop) == 6 &&
-              static_cast<int>(engine::LimitParam::lookahead) == 2);
-constexpr std::array<const char*, 2> send_taps{"post", "pre"};
-static_assert(static_cast<int>(engine::SendTap::post) == 0 && static_cast<int>(engine::SendTap::pre) == 1);
+static_assert(static_cast<int>(engine::CompParam::knee) == 5 && static_cast<int>(engine::LimitParam::lookahead) == 2);
 
 // Effect types by a name of their own, never their enum's value, so the
 // enums may be reordered. A name this build doesn't know reads as none.
@@ -1008,21 +1000,16 @@ juce::var channel_to_json(const engine::SetChannel& c)
     o->setProperty("pan", static_cast<double>(c.pan));
     o->setProperty("mute", c.mute);
     o->setProperty("solo", c.solo); // issue #176
-    juce::Array<juce::var> sends;
-    for (const auto& s : c.sends) {
-        auto* send = object();
-        send->setProperty("amount_db", db_to_json(s.amount_db));
-        send->setProperty("tap", enum_name(s.tap, send_taps));
-        sends.add(juce::var(send));
-    }
-    o->setProperty("sends", sends);
+    // No "sends" since ADR 0245 (issue #221).
     o->setProperty("comp", comp_to_json(c.comp));
     o->setProperty("fx", fx_to_json(c.fx));
     o->setProperty("midi_fx", midi_fx_to_json(c.midi_fx));
     return keep;
 }
 
-void channel_from_json(const juce::var& o, engine::SetChannel& c)
+// `legacy`: the channel's sends, from a set before ADR 0245 (issue #221;
+// moved into slots by #222). `present` is set when it had "sends".
+void channel_from_json(const juce::var& o, engine::SetChannel& c, std::array<LegacySend, 2>& legacy, bool& present)
 {
     if (!o.isObject()) {
         return;
@@ -1032,11 +1019,12 @@ void channel_from_json(const juce::var& o, engine::SetChannel& c)
     c.mute = bool_or(o, "mute", c.mute);
     c.solo = bool_or(o, "solo", c.solo); // issue #176: absent (an older set) is off
     if (const auto* sends = o["sends"].getArray()) {
-        for (std::size_t i = 0; i < engine::send_count && i < static_cast<std::size_t>(sends->size()); ++i) {
+        present = true;
+        for (std::size_t i = 0; i < legacy.size() && i < static_cast<std::size_t>(sends->size()); ++i) {
             const juce::var& s = (*sends)[static_cast<int>(i)];
             if (s.isObject()) {
-                c.sends[i].amount_db = db_or(s, "amount_db", c.sends[i].amount_db);
-                c.sends[i].tap = enum_or(s, "tap", send_taps, c.sends[i].tap);
+                legacy[i].amount_db = db_or(s, "amount_db", legacy[i].amount_db);
+                legacy[i].pre = s["tap"].isString() && s["tap"].toString() == "pre";
             }
         }
     }
@@ -1054,7 +1042,7 @@ juce::var channels_to_json(const std::vector<engine::SetChannel>& channels)
     return list;
 }
 
-void channels_from_json(const juce::var& v, std::vector<engine::SetChannel>& channels)
+void channels_from_json(const juce::var& v, std::vector<engine::SetChannel>& channels, LegacySendsAndReturns& legacy)
 {
     const auto* list = v.getArray();
     if (list == nullptr) {
@@ -1062,38 +1050,22 @@ void channels_from_json(const juce::var& v, std::vector<engine::SetChannel>& cha
     }
     const auto n = std::min<std::size_t>(static_cast<std::size_t>(list->size()), engine::set_tracks_max);
     channels.assign(n, engine::SetChannel{});
+    legacy.sends.assign(n, {});
     for (std::size_t i = 0; i < n; ++i) {
-        channel_from_json((*list)[static_cast<int>(i)], channels[i]);
+        channel_from_json((*list)[static_cast<int>(i)], channels[i], legacy.sends[i], legacy.present);
     }
 }
 
-juce::var returns_to_json(const engine::SetReturns& r)
-{
-    auto* o = object();
-    const juce::var keep(o);
-    juce::Array<juce::var> levels;
-    for (const float db : r.level_db) {
-        levels.add(db_to_json(db));
-    }
-    o->setProperty("level_db", levels);
-    auto* delay = object();
-    delay->setProperty("on", r.delay_on);
-    params_to_json(*delay, r.delay, delay_keys);
-    o->setProperty("delay", juce::var(delay));
-    auto* reverb = object();
-    reverb->setProperty("on", r.reverb_on);
-    params_to_json(*reverb, r.reverb, reverb_keys);
-    o->setProperty("reverb", juce::var(reverb));
-    return keep;
-}
-
-void returns_from_json(const juce::var& o, engine::SetReturns& r)
+// A set before ADR 0245: its "returns" (issue #221; #222 moves them into slots).
+void returns_from_json(const juce::var& o, LegacySendsAndReturns& legacy)
 {
     if (!o.isObject()) {
         return;
     }
+    legacy.present = true;
+    LegacyReturns& r = legacy.returns;
     if (const auto* levels = o["level_db"].getArray()) {
-        for (std::size_t i = 0; i < engine::return_count && i < static_cast<std::size_t>(levels->size()); ++i) {
+        for (std::size_t i = 0; i < r.level_db.size() && i < static_cast<std::size_t>(levels->size()); ++i) {
             const juce::var& v = (*levels)[static_cast<int>(i)];
             if (v.isString() && v.toString() == "-inf") {
                 r.level_db[i] = -std::numeric_limits<float>::infinity();
@@ -1104,11 +1076,11 @@ void returns_from_json(const juce::var& o, engine::SetReturns& r)
     }
     if (const juce::var& delay = o["delay"]; delay.isObject()) {
         r.delay_on = bool_or(delay, "on", r.delay_on);
-        params_from_json(delay, r.delay, delay_keys);
+        params_from_json(delay, r.delay, LegacyReturns::delay_keys);
     }
     if (const juce::var& reverb = o["reverb"]; reverb.isObject()) {
         r.reverb_on = bool_or(reverb, "on", r.reverb_on);
-        params_from_json(reverb, r.reverb, reverb_keys);
+        params_from_json(reverb, r.reverb, LegacyReturns::reverb_keys);
     }
 }
 
@@ -1493,7 +1465,8 @@ void modulator_from_json(const juce::var& v, engine::ModulatorSettings& s)
 //   sound/<track>/<SoundParam>             channel/<track>/<ChannelParam>
 //   track_fx/<track>/<slot>/p<n> | mix     midi_fx/<track>/<slot>/p<n>
 //   track_comp/<track>/<comp key>
-//   returns/a/<delay key> | level_db       returns/b/<reverb key> | level_db
+//   (before ADR 0245 also channel/<track>/send_a | send_b and returns/...:
+//   dropped on read, issue #221)
 //   master/comp/<comp key>   master/limit/<limit key>   master/level_db
 //   modulator/<m>/p<n>
 // Tracks, slots, modulators and p<n> count from 1. TRACK FX, MIDI FX and a
@@ -1507,11 +1480,11 @@ constexpr std::array<const char*, engine::sound_param_count> sound_param_keys{
     // FM (issue #170, ADR 0192)
     "fm_ratio",       "fm_fine",      "fm_amount",      "fm_feedback",    "fm_attack",
     "fm_decay",       "fm_sustain",   "fm_release",     "fm_vel"};
-constexpr std::array<const char*, engine::channel_param_count> channel_param_keys{"level", "pan", "send_a", "send_b"};
+constexpr std::array<const char*, engine::channel_param_count> channel_param_keys{"level", "pan"};
 constexpr std::array<const char*, engine::mod_domain_count> mod_domain_names{
-    "sound", "midi_fx", "track_fx", "channel", "track_comp", "returns", "master", "modulator"};
-static_assert(static_cast<int>(engine::SoundParam::fm_vel) == 26 &&static_cast<int>(engine::ChannelParam::send_b) == 3 &&
-              static_cast<int>(engine::ModDomain::modulator) == 7);
+    "sound", "midi_fx", "track_fx", "channel", "track_comp", "master", "modulator"};
+static_assert(static_cast<int>(engine::SoundParam::fm_vel) == 26 && static_cast<int>(engine::ChannelParam::pan) == 1 &&
+              static_cast<int>(engine::ModDomain::modulator) == 6);
 
 template <std::size_t N>
 std::string key_of(const std::array<const char*, N>& keys, std::size_t i)
@@ -1532,13 +1505,6 @@ std::string target_name(const engine::ModAddress& a)
                (a.param == engine::track_fx_mix_param ? std::string("mix") : "p" + n(a.param));
     case D::midi_fx: return domain + "/" + n(a.track) + "/" + n(a.slot) + "/p" + n(a.param);
     case D::track_comp: return domain + "/" + n(a.track) + "/" + key_of(comp_keys, a.param);
-    case D::returns: {
-        const std::string ret = domain + (a.slot == 0 ? "/a/" : "/b/");
-        if (a.param == engine::return_level_param) {
-            return ret + "level_db";
-        }
-        return ret + (a.slot == 0 ? key_of(delay_keys, a.param) : key_of(reverb_keys, a.param));
-    }
     case D::master:
         if (a.slot == engine::master_level_slot) {
             return domain + "/level_db";
@@ -1624,15 +1590,6 @@ std::optional<engine::ModAddress> target_of_name(const juce::String& name)
                                         : p_index(parts[3], fx ? engine::track_fx_mix_param : engine::midi_fx_mod_params);
         break;
     }
-    case D::returns:
-        if (size != 3 || (parts[1] != "a" && parts[1] != "b")) {
-            return std::nullopt;
-        }
-        slot = parts[1] == "a" ? 0 : 1;
-        param = parts[2] == "level_db" ? std::optional<std::size_t>(engine::return_level_param)
-                : *slot == 0           ? key_index(parts[2], delay_keys)
-                                       : key_index(parts[2], reverb_keys);
-        break;
     case D::master:
         if (size == 2 && parts[1] == "level_db") {
             slot = engine::master_level_slot;
@@ -1891,7 +1848,6 @@ std::string json_text(const engine::SetState& state, const std::vector<NamedSamp
     root->setProperty("samples", samples_to_json(names));
     root->setProperty("tracks", tracks_to_json(state.tracks, names));
     root->setProperty("channels", channels_to_json(state.channels));
-    root->setProperty("returns", returns_to_json(state.returns));
     root->setProperty("master", master_to_json(state.master));
     root->setProperty("clips", list_to_json(state.clips, clip_to_json));
     root->setProperty("scenes", list_to_json(state.scenes, scene_to_json));
@@ -2013,8 +1969,9 @@ SetReadResult parse_json(std::string_view json, std::vector<SampleRef>* refs, ju
         engine::SetState state;
         transport_from_json(section(root, "transport"), state.transport);
         tracks_from_json(root["tracks"], state.tracks, refs);
-        channels_from_json(root["channels"], state.channels);
-        returns_from_json(section(root, "returns"), state.returns);
+        LegacySendsAndReturns legacy; // issue #221: an old set's sends and returns, for #222
+        channels_from_json(root["channels"], state.channels, legacy);
+        returns_from_json(root["returns"], legacy);
         master_from_json(section(root, "master"), state.master);
         list_from_json(root["clips"], state.clips, engine::set_clips_max * 2, clip_from_json);
         list_from_json(root["scenes"], state.scenes, engine::set_scenes_max * 2, scene_from_json);
@@ -2026,6 +1983,7 @@ SetReadResult parse_json(std::string_view json, std::vector<SampleRef>* refs, ju
         }
         SetReadResult r;
         r.state = std::move(state);
+        r.legacy = std::move(legacy);
         return r;
     } catch (...) {
         return failed_read(set_reason::broken_json);
@@ -2076,7 +2034,8 @@ LibraryReadResult SetFile::library_from_json(std::string_view json)
             s.name = v["name"].toString().toStdString();
             s.family = v["family"].isString() ? v["family"].toString().toStdString() : std::string();
             tracks_from_json(v["tracks"], s.state.tracks, nullptr);
-            channels_from_json(v["channels"], s.state.channels);
+            LegacySendsAndReturns ignored; // a library sound has no sends (ADR 0245)
+            channels_from_json(v["channels"], s.state.channels, ignored);
             modulators_from_json(v["modulators"], s.state.modulators);
             engine::clamp_set_state(s.state);
             r.sounds.push_back(std::move(s));

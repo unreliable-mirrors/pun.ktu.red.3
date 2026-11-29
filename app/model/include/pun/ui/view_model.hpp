@@ -124,7 +124,7 @@ public:
     // cleared (Engine::clear_track_sound; the master and other tracks stay),
     // so + ADD taking the engine track again gets an empty track. Issue
     // #172: everything else goes back to a fresh set's too
-    // (Engine::reset_track: zone settings, channel, sends and taps, COMP,
+    // (Engine::reset_track: zone settings, channel, COMP,
     // TRACK FX, MIDI FX, CUE, take length, its scene slots, the
     // modulation assigned to it; modulators listening to it go to SEL).
     // Shown in state() at once. False for a track out of range.
@@ -198,7 +198,7 @@ public:
     // Issue #182 (ADR 0208): what a factory sound sets on a track, as the
     // engine has it (Engine::capture_track, capture_channel,
     // capture_modulators), and setting it (restore_track, the channel's
-    // TRACK FX and MIDI FX only: its level, pan, sends, MUTE and SOLO stay as
+    // TRACK FX and MIDI FX only: its level, pan, MUTE and SOLO stay as
     // they are now, and restore_modulator_bank). Shown in state() at once.
     // False for a track out of range or a full queue.
     [[nodiscard]] TrackSound track_sound(std::size_t track) const;
@@ -256,7 +256,7 @@ public:
     // channel as the engine has it, polled every update() (the FX chain's
     // status under its own short lock, never the audio thread's; the rest
     // atomics); dirty_track_fx when any of it changes. Edits go to the
-    // engine's TRACK FX, compressor, channel, send and CUE calls on this
+    // engine's TRACK FX, compressor, channel and CUE calls on this
     // thread, and show in track_fx() at once. Slots never move (0060): an
     // effect goes into the slot asked for. False when the engine refused (a
     // track or slot out of range, an empty slot, NaN).
@@ -265,13 +265,10 @@ public:
         engine::FxChainStatus chain;
         engine::TrackCompressorStatus comp;
         engine::Engine::TrackChannelStatus channel;
-        engine::TrackSendsStatus sends;
         bool cue = false;
         bool cue_live = false;        // the cue pair is live (else a cued track stays on MAIN, 0093)
         bool solo = false;            // issue #177: the track's SOLO
         bool any_solo = false;        // some track is soloed (this one silent unless soloed or muted)
-        engine::ReturnDelayStatus delay; // where the sends go (400)
-        engine::ReturnReverbStatus reverb;
         double sample_rate = 48000.0;
     };
     [[nodiscard]] const TrackFxView& track_fx() const noexcept { return track_fx_; }
@@ -294,22 +291,16 @@ public:
     bool set_track_level(std::size_t track, float db);
     bool set_track_pan(std::size_t track, float pan);
     bool set_track_cue(std::size_t track, bool on);
-    bool set_track_send(std::size_t track, std::size_t send, float db);
-    bool set_track_send_tap(std::size_t track, std::size_t send, engine::SendTap tap);
     // The CLIP block (0060): lit until tapped.
     void clear_track_clip(std::size_t track);
 
-    // Issue #87 (the MASTER tab, ADR 0066): the returns (DELAY, REVERB, their
-    // Return levels), the master COMP ▸ LIMIT, the master fader, CUE (the
-    // pair live, CUE MIX, CUE level, the tracks on cue) and which tracks feed
-    // each return, polled every update() (atomics; dirty_master_tab when any
-    // of it changes). Edits go to the engine's calls on this thread and show
+    // Issue #87 (the MASTER tab, ADR 0066, 0248): the master COMP ▸ LIMIT,
+    // the master fader, CUE (the pair live, CUE MIX, CUE level, the tracks on
+    // cue; no returns since ADR 0245), polled every update() (atomics;
+    // dirty_master_tab when any of it changes). Edits go to the engine's calls on this thread and show
     // in master_tab() at once. False when the engine refused (NaN, out of
     // range).
     struct MasterTabView {
-        engine::ReturnDelayStatus delay;
-        engine::ReturnReverbStatus reverb;
-        std::array<float, 2> return_db{};   // Return A, B: -inf..+6 dB
         engine::TrackCompressorStatus comp; // the master COMP
         engine::MasterLimiterStatus limit;
         float level_db = 0.0f;              // the master fader: -inf..0 dB
@@ -317,19 +308,11 @@ public:
         float cue_mix = 0.3f;               // MAIN's share of the cue output
         float cue_level_db = 0.0f;
         std::array<bool, max_tracks> cue{}; // the tracks on cue
-        // Bit t: track t sends into return A / B (an amount above -inf, not
-        // muted, not held by CUE).
-        std::array<std::uint32_t, 2> feeds{};
         std::size_t track_count = 0;
         double sample_rate = 48000.0;
         bool panic_holding = false;         // PANIC HOLD's fade runs
     };
     [[nodiscard]] const MasterTabView& master_tab() const noexcept { return master_tab_; }
-    bool set_return_delay_on(bool on);
-    bool set_return_delay_param(engine::DelayParam param, float value);
-    bool set_return_reverb_on(bool on);
-    bool set_return_reverb_param(engine::ReverbParam param, float value);
-    bool set_return_level(std::size_t ret, float db);
     bool set_master_comp_on(bool on);
     bool set_master_comp_auto(bool on);
     bool set_master_comp_param(engine::CompParam param, float value);

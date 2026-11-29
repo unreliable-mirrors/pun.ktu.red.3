@@ -1085,10 +1085,10 @@ private:
     static void run_stage(Stage& st, float* left, float* right, std::uint32_t frames) noexcept;
 };
 
-class ReturnReverb;
+class ReverbNetwork;
 
 // REVERB (issue #218, ADR 0245): the return reverb's sound (ADR 0091,
-// return_reverb.hpp: a 16-line feedback delay network) in a slot.
+// reverb_network.hpp: a 16-line feedback delay network) in a slot.
 // Parameters (EffectParams indices, the same as ReverbParam's; the slot's
 // Mix is the dry / wet, 25% when added: default_effect_mix):
 //   0 size          0..1 (default 0.5): line lengths 0.2x .. 1x of 40 .. 100 ms
@@ -1141,10 +1141,10 @@ public:
     void copy_state_from(const Effect& other) noexcept override;
 
     // Tests: the network (its lines, idle, buffers).
-    [[nodiscard]] const ReturnReverb& network() const noexcept { return *reverb_; }
+    [[nodiscard]] const ReverbNetwork& network() const noexcept { return *reverb_; }
 
 private:
-    std::unique_ptr<ReturnReverb> reverb_;
+    std::unique_ptr<ReverbNetwork> reverb_;
     bool playing_ = false; // the transport at the last set_time
 };
 

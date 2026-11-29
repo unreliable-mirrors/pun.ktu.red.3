@@ -2,12 +2,12 @@
 // Copyright (C) 2026 unreliable-mirrors
 
 // SOLO (issue #176, ADR 0203): while any track is soloed, every track not
-// soloed is silent on MAIN and its sends are cut, with MUTE's fade; solos
-// add up; a muted track stays silent soloed or not; the returns play on; a
-// cued track goes to CUE whatever solo says. Saved in the set (a change
+// soloed is silent on MAIN, its DELAY and REVERB with it (no sends since ADR
+// 0245), with MUTE's fade; solos add up; a muted track stays silent soloed
+// or not; a cued track goes to CUE whatever solo says. Saved in the set (a change
 // bumps the revision); a reset track loses its solo.
 //
-// Three DC tracks (exact levels, LIMIT off, the returns pass-through):
+// Three DC tracks (exact levels, LIMIT off):
 // track 0 at 0.5, track 1 at 0.25, track 2 at 0.125.
 
 #include "support/realtime_stress.hpp"
@@ -16,7 +16,6 @@
 #include <pun/engine/engine.hpp>
 #include <pun/engine/set_state.hpp>
 #include <pun/engine/track_channel.hpp>
-#include <pun/engine/track_send.hpp>
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -32,7 +31,6 @@ using pun::engine::Command;
 using pun::engine::Engine;
 using pun::engine::EngineConfig;
 using pun::engine::Event;
-using pun::engine::SendTap;
 using pun::engine::SetState;
 
 namespace {
@@ -41,8 +39,6 @@ constexpr double rate = 48000.0;
 constexpr std::uint32_t block = 128;
 constexpr std::uint32_t ramp = 960; // 20 ms at 48 kHz (EngineConfig::channel_smoothing_ms)
 constexpr std::size_t settle = ramp / block + 2;
-constexpr std::size_t send_a = 0;
-constexpr std::size_t send_b = 1;
 constexpr float values[] = {0.5f, 0.25f, 0.125f};
 
 struct Out {
@@ -86,8 +82,6 @@ template <typename Setup>
 std::unique_ptr<Engine> three_tracks(Setup setup)
 {
     auto engine = std::make_unique<Engine>(manual_config());
-    engine->set_return_delay_on(false);
-    engine->set_return_reverb_on(false);
     engine->set_master_limit_on(false); // exact levels (issue #51)
     setup(*engine);
     engine->prepare(rate, block);
@@ -184,45 +178,35 @@ TEST_CASE("solo: MUTE wins over SOLO", "[solo][engine]")
     CHECK(out.ch[0].back() == 0.625f); // track 1 still muted
 }
 
-TEST_CASE("solo: a silenced track's sends are cut, the returns are heard", "[solo][engine][sends]")
+TEST_CASE("solo: a silenced track's DELAY and REVERB go silent with it; the soloed track keeps its tail",
+          "[solo][engine]")
 {
+    // Issue #221 (ADR 0245): the echo is in the track's chain, before its
+    // channel, so SOLO's cut takes the wet with the dry (no sends to cut).
     const auto engine = three_tracks([](Engine& e) {
-        REQUIRE(e.set_track_send(0, send_a, 0.0f)); // POST into return A
-        REQUIRE(e.set_track_send(1, send_a, 0.0f));
-        REQUIRE(e.set_track_send_tap(1, send_a, SendTap::pre)); // PRE into return A
-        REQUIRE(e.set_track_send(2, send_b, 0.0f));             // POST into return B
+        REQUIRE(e.set_track_fx(0, 0, pun::engine::EffectType::delay));
+        REQUIRE(e.set_track_fx(1, 0, pun::engine::EffectType::delay));
+        REQUIRE(e.set_track_fx(1, 1, pun::engine::EffectType::reverb));
     });
-    Out out = settled(*engine);
-    CHECK(out.ch[0].back() == Catch::Approx(2.0f * 0.875f));
+    REQUIRE(engine->set_track_solo(2, true));
+    Out out;
+    render(*engine, out, 375); // 1 s
+    CHECK(out.ch[0].back() == 0.125f); // track 2 alone: tracks 0 and 1 and their effects silent
+    CHECK(out.ch[1].back() == 0.125f);
 
-    REQUIRE(engine->set_track_solo(0, true));
-    out = {};
-    render(*engine, out, 10);
-    CHECK(max_step(out.ch[0]) <= 1.75f / static_cast<float>(ramp) * 1.01f); // faded, the sends too
-    CHECK(out.ch[0].back() == 1.0f); // track 0 and its send through return A
-    CHECK(engine->track_send(1)->gain(send_a, SendTap::pre) == 0.0f); // PRE: cut at the send
-    CHECK(engine->track_send(0)->gain(send_a, SendTap::post) == 1.0f);
-
-    SECTION("the soloed track keeps its echo")
+    SECTION("the soloed track's echo rings on after its note")
     {
-        engine->set_return_delay_on(true);
-        out = {};
-        render(*engine, out, 375); // 1 s: the DELAY's repeats come in
-        CHECK(*std::max_element(out.ch[0].begin(), out.ch[0].end()) > 0.5f + 0.01f);
-    }
-    SECTION("another track soloed: its send heard through its return")
-    {
-        REQUIRE(engine->set_track_solo(0, false));
-        REQUIRE(engine->set_track_solo(2, true));
-        out = settled(*engine);
-        CHECK(out.ch[0].back() == 0.25f); // track 2 and its send through return B
-    }
-    SECTION("the last solo off brings the sends back")
-    {
-        REQUIRE(engine->set_track_solo(0, false));
-        out = settled(*engine);
-        CHECK(out.ch[0].back() == Catch::Approx(2.0f * 0.875f));
-        CHECK(engine->track_send(1)->gain(send_a, SendTap::pre) == 1.0f);
+        REQUIRE(engine->set_track_solo(2, false));
+        REQUIRE(engine->set_track_solo(0, true));
+        render(*engine, out, 375);
+        REQUIRE(engine->push_command(Command::make_note_off(60, 0, 0)));
+        Out tail;
+        render(*engine, tail, 300); // 0.8 s: the 1/8D (375 ms) repeats come in
+        float late = 0.0f;
+        for (std::size_t i = 19200; i < tail.ch[0].size(); ++i) {
+            late = std::max(late, std::fabs(tail.ch[0][i]));
+        }
+        CHECK(late > 0.001f);
     }
 }
 
@@ -350,7 +334,9 @@ TEST_CASE("solo: 16 tracks with moving solos don't allocate or lock on the audio
             engine.publish(t, pun::test::sampler_snapshot(pun::test::dc_sample(0.01f * static_cast<float>(t + 1), 96000),
                                                           60, pun::test::instant_envelope()));
             REQUIRE(engine.push_command(Command::make_note_on(60, 1.0f, 0, static_cast<std::uint8_t>(t))));
-            REQUIRE(engine.set_track_send(t, t % 2, -6.0f));
+            if (t % 2 == 0) { // a DELAY on half the tracks (a send until issue #221)
+                REQUIRE(engine.set_track_fx(t, 0, pun::engine::EffectType::delay));
+            }
         }
         engine.set_cue_output(2);
         Out out;

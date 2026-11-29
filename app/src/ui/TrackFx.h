@@ -27,8 +27,9 @@
 //   one, or (editing) a tap on another head swaps the two.
 // - The channel end: COMP (ON, the knobs, AUTO, the grey GR bar; Knee and
 //   the transfer curve at 400), Level and the stereo meter, the bar's peak
-//   and the CLIP latch (a tap clears it), the last 8 bars (400), Pan, MUTE,
-//   CUE, sends A / B with POST / PRE, where the sends go (400).
+//   and the CLIP latch (a tap clears it), the last 8 bars (400), a
+//   full-width Pan with MUTE, SOLO and CUE stacked under it (ADR 0248; the
+//   sends went, issue #221), F4 MASTER (400).
 // - MIDI learn: every part is an app action that follows the selected track
 //   (ui::TrackFxAction); while learning, a tap picks a part and the tags
 //   show; knobs are value actions.
@@ -61,7 +62,7 @@ public:
         chain, info, height, slot, pick, cancel, add_title, comp_on, comp_head, comp_gr, meter, clip, history, mute,
         page, peek, peek_title, strip_head, strip_text, // issue #219 (ADR 0248)
         solo,
-        cue, sends, master, picture, comp_curve,
+        cue, master, picture, comp_curve,
     };
     TfxPart(TrackFxComponent& owner, Kind kind, int index = 0);
 
@@ -90,7 +91,7 @@ public:
     // the frame owns the bottom row's height.
     std::function<void()> on_height;
     std::function<void()> on_unfold;
-    // F4 MASTER (400: where the sends go).
+    // F4 MASTER (400).
     std::function<void()> on_open_master;
 
     void set_learn(ui::LearnSession* learn) noexcept { learn_ = learn; }
@@ -116,7 +117,6 @@ public:
     [[nodiscard]] Control* slot_control(std::size_t slot, std::size_t ctl) const noexcept;
     [[nodiscard]] Control* end_control(ui::EndCtl ctl) const noexcept;
     [[nodiscard]] ChoiceTile& comp_auto() noexcept { return *comp_auto_; }
-    [[nodiscard]] ChoiceTile& send_tap(std::size_t send) noexcept { return *send_tap_[send]; }
     // Debug (--demo-track-fx): a strip open.
     void show_demo(const ui::TrackFxDemo& demo);
 
@@ -209,15 +209,13 @@ private:
     std::array<double, ui::track_fx_slots> flash_until_{};
     juce::String note_;
     // The channel end.
-    std::unique_ptr<TfxPart> comp_on_, comp_head_, comp_gr_, comp_curve_, meter_, clip_, history_, mute_, solo_, cue_, sends_,
+    std::unique_ptr<TfxPart> comp_on_, comp_head_, comp_gr_, comp_curve_, meter_, clip_, history_, mute_, solo_, cue_,
         master_;
     std::array<std::unique_ptr<ValueControl>, ui::end_ctl_count> end_;
     std::unique_ptr<SliderKnob> level_folded_; // horizontal at 64
     std::unique_ptr<ChoiceTile> comp_auto_;
-    std::array<std::unique_ptr<ChoiceTile>, 2> send_tap_;
     std::array<float, ui::end_ctl_count> end_shown_{};
     int auto_shown_ = -1;
-    std::array<int, 2> tap_shown_{-1, -1};
 
     // AUTOPAN's live dots (issue #215): the position, FREE's own clock, where drawn.
     std::array<float, ui::track_fx_slots> pan_pos_{};

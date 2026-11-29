@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 unreliable-mirrors
 
-// Return B's REVERB (issue #50, ADR 0066, 0089): a 16-line FDN with Size,
-// Decay, Pre, Damp, Width, Freeze and Tail on Stop, always 100% wet. Most
-// tests run the ReturnReverb on its own, a block at a time; the last ones
-// run it in the engine on return B.
+// The REVERB's network (issue #50, ADR 0066, 0089; return B's until issue
+// #221 removed the returns, now the REVERB TRACK FX's, reverb_effect_test):
+// a 16-line FDN with Size, Decay, Pre, Damp, Width, Freeze and Tail on Stop,
+// always 100% wet, run on its own, a block at a time.
 
 #include "support/realtime_stress.hpp"
 #include "support/test_samples.hpp"
 
 #include <pun/engine/engine.hpp>
-#include <pun/engine/return_reverb.hpp>
+#include <pun/engine/reverb_network.hpp>
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -29,9 +29,8 @@ using pun::engine::Engine;
 using pun::engine::EngineConfig;
 using pun::engine::Event;
 using pun::engine::ProjectSnapshot;
-using pun::engine::ReturnReverb;
+using pun::engine::ReverbNetwork;
 using pun::engine::ReverbParam;
-using pun::engine::SendTap;
 using pun::engine::TransportAction;
 
 namespace {
@@ -63,10 +62,10 @@ Stereo noise(std::size_t frames, float amplitude, unsigned seed = 1)
 }
 
 // Processes `s` in place, block by block. `has_input`: forced on (a return
-// whose sends are on but silent) or from the block's content; `playing_at`
+// whose input is on but silent) or from the block's content; `playing_at`
 // gives the transport per block; `each` runs before every block (frame).
 template <typename Playing, typename Each>
-void run(ReturnReverb& r, Stereo& s, bool force_input, Playing playing_at, Each each)
+void run(ReverbNetwork& r, Stereo& s, bool force_input, Playing playing_at, Each each)
 {
     for (std::size_t at = 0; at < s.left.size(); at += block) {
         each(at);
@@ -79,7 +78,7 @@ void run(ReturnReverb& r, Stereo& s, bool force_input, Playing playing_at, Each 
     }
 }
 
-void run(ReturnReverb& r, Stereo& s, bool force_input = false)
+void run(ReverbNetwork& r, Stereo& s, bool force_input = false)
 {
     run(r, s, force_input, [](std::size_t) { return false; }, [](std::size_t) {});
 }
@@ -141,7 +140,7 @@ double rt60(const Stereo& ir)
 
 Stereo impulse_response(float decay, float damp, double seconds, float size = 0.5f)
 {
-    ReturnReverb r;
+    ReverbNetwork r;
     REQUIRE(r.set_param(ReverbParam::decay, decay));
     REQUIRE(r.set_param(ReverbParam::damp, damp));
     REQUIRE(r.set_param(ReverbParam::size, size));
@@ -158,7 +157,7 @@ Stereo impulse_response(float decay, float damp, double seconds, float size = 0.
 
 TEST_CASE("reverb: parameters, defaults, line lengths and the buffers", "[reverb]")
 {
-    ReturnReverb r;
+    ReverbNetwork r;
     r.prepare(rate);
     const auto s = r.status();
     CHECK(s.on);
@@ -192,15 +191,15 @@ TEST_CASE("reverb: parameters, defaults, line lengths and the buffers", "[reverb
         return n > 1;
     };
     for (const double sr : {44100.0, 48000.0, 96000.0, 192000.0}) {
-        std::array<std::uint32_t, ReturnReverb::line_count> small{};
-        std::array<std::uint32_t, ReturnReverb::line_count> large{};
-        ReturnReverb::line_lengths(0.0, sr, small);
-        ReturnReverb::line_lengths(1.0, sr, large);
-        for (std::size_t i = 0; i < ReturnReverb::line_count; ++i) {
+        std::array<std::uint32_t, ReverbNetwork::line_count> small{};
+        std::array<std::uint32_t, ReverbNetwork::line_count> large{};
+        ReverbNetwork::line_lengths(0.0, sr, small);
+        ReverbNetwork::line_lengths(1.0, sr, large);
+        for (std::size_t i = 0; i < ReverbNetwork::line_count; ++i) {
             CHECK(prime(small[i]));
             CHECK(prime(large[i]));
             CHECK(large[i] > 4 * small[i]);
-            CHECK(large[i] < ReturnReverb::line_frames);
+            CHECK(large[i] < ReverbNetwork::line_frames);
             if (i > 0) {
                 CHECK(small[i] > small[i - 1]);
                 CHECK(large[i] > large[i - 1]);
@@ -211,9 +210,9 @@ TEST_CASE("reverb: parameters, defaults, line lengths and the buffers", "[reverb
         CHECK(small[0] == Catch::Approx(0.008 * sr).margin(0.0005 * sr));
     }
     // Prepared at the default Size: the lines are at their lengths.
-    std::array<std::uint32_t, ReturnReverb::line_count> mid{};
-    ReturnReverb::line_lengths(0.5, rate, mid);
-    for (std::size_t i = 0; i < ReturnReverb::line_count; ++i) {
+    std::array<std::uint32_t, ReverbNetwork::line_count> mid{};
+    ReverbNetwork::line_lengths(0.5, rate, mid);
+    for (std::size_t i = 0; i < ReverbNetwork::line_count; ++i) {
         CHECK(r.line_length(i) == static_cast<double>(mid[i]));
     }
 }
@@ -251,7 +250,7 @@ TEST_CASE("reverb: RT60 follows Decay (measured)", "[reverb]")
 TEST_CASE("reverb: Pre delays the first reflection exactly", "[reverb]")
 {
     for (const float pre : {0.0f, 10.0f, 100.0f, 200.0f}) {
-        ReturnReverb r;
+        ReverbNetwork r;
         REQUIRE(r.set_param(ReverbParam::pre_delay, pre));
         r.prepare(rate);
         Stereo s = silence(48000);
@@ -278,7 +277,7 @@ TEST_CASE("reverb: Width 0 is mono; 1 is a decorrelated stereo", "[reverb]")
         return lr / std::sqrt(ll * rr);
     };
     for (const float width : {0.0f, 1.0f}) {
-        ReturnReverb r;
+        ReverbNetwork r;
         REQUIRE(r.set_param(ReverbParam::width, width));
         r.prepare(rate);
         Stereo s = noise(96000, 0.5f);
@@ -295,7 +294,7 @@ TEST_CASE("reverb: Width 0 is mono; 1 is a decorrelated stereo", "[reverb]")
     }
     SECTION("moving Width doesn't step")
     {
-        ReturnReverb r;
+        ReverbNetwork r;
         r.prepare(rate);
         Stereo s = noise(96000, 0.5f);
         run(r, s, false, [](std::size_t) { return false; },
@@ -306,7 +305,7 @@ TEST_CASE("reverb: Width 0 is mono; 1 is a decorrelated stereo", "[reverb]")
 
 TEST_CASE("reverb: Freeze holds the tail without growing and mutes the input", "[reverb]")
 {
-    ReturnReverb r;
+    ReverbNetwork r;
     REQUIRE(r.set_param(ReverbParam::decay, 1.0f));
     r.prepare(rate);
     const std::size_t seconds = 31;
@@ -332,7 +331,7 @@ TEST_CASE("reverb: Freeze holds the tail without growing and mutes the input", "
 
     SECTION("a silent input into a frozen tail keeps it; unfrozen, it decays")
     {
-        ReturnReverb q;
+        ReverbNetwork q;
         REQUIRE(q.set_param(ReverbParam::decay, 1.0f));
         q.prepare(rate);
         Stereo x = noise(48000 * 6, 0.5f, 3);
@@ -351,7 +350,7 @@ TEST_CASE("reverb: Freeze holds the tail without growing and mutes the input", "
 
 TEST_CASE("reverb: a dying tail reaches exact silence, never denormals", "[reverb]")
 {
-    ReturnReverb r;
+    ReverbNetwork r;
     REQUIRE(r.set_param(ReverbParam::decay, 0.5f));
     r.prepare(rate);
     // An impulse, then 30 s of a silent but used return (has_input: it keeps running).
@@ -378,15 +377,15 @@ TEST_CASE("reverb: a dying tail reaches exact silence, never denormals", "[rever
 
 TEST_CASE("reverb: Size changes glide the lines, click-free, and land exactly", "[reverb]")
 {
-    ReturnReverb r;
+    ReverbNetwork r;
     r.prepare(rate);
     Stereo s(silence(48000 * 4));
     for (std::size_t i = 0; i < s.left.size(); ++i) { // a steady 300 Hz tone into the reverb
         s.left[i] = 0.3f * static_cast<float>(std::sin(2.0 * pi * 300.0 * static_cast<double>(i) / rate));
         s.right[i] = s.left[i];
     }
-    std::array<std::uint32_t, ReturnReverb::line_count> big{};
-    ReturnReverb::line_lengths(1.0, rate, big);
+    std::array<std::uint32_t, ReverbNetwork::line_count> big{};
+    ReverbNetwork::line_lengths(1.0, rate, big);
     run(r, s, false, [](std::size_t) { return false; }, [&r](std::size_t at) {
         (void)r.set_param(ReverbParam::size, at < 48000 ? 0.5f : (at < 96000 ? 1.0f : 0.0f));
     });
@@ -417,7 +416,7 @@ TEST_CASE("reverb: Size changes glide the lines, click-free, and land exactly", 
     INFO("high-pass / peak: steady " << steady << ", while Size moves " << moving);
     CHECK(steady < 1e-3);
     CHECK(moving < 0.02);
-    for (std::size_t i = 0; i < ReturnReverb::line_count; ++i) {
+    for (std::size_t i = 0; i < ReverbNetwork::line_count; ++i) {
         CHECK(r.line_length(i) == r.line_target(i)); // Size 0 reached within 2 s
         CHECK(r.line_length(i) == std::floor(r.line_length(i)));
     }
@@ -427,7 +426,7 @@ TEST_CASE("reverb: Size changes glide the lines, click-free, and land exactly", 
 TEST_CASE("reverb: Tail on Stop", "[reverb]")
 {
     const auto stop_run = [](bool tail) {
-        ReturnReverb r;
+        ReverbNetwork r;
         REQUIRE(r.set_param(ReverbParam::tail_on_stop, tail ? 1.0f : 0.0f));
         REQUIRE(r.set_param(ReverbParam::decay, 4.0f));
         r.prepare(rate);
@@ -460,7 +459,7 @@ TEST_CASE("reverb: ON / OFF and going idle", "[reverb]")
 {
     SECTION("OFF is bit-exact pass-through")
     {
-        ReturnReverb r;
+        ReverbNetwork r;
         r.set_on(false);
         r.prepare(rate);
         const Stereo in = noise(20000, 0.7f);
@@ -472,7 +471,7 @@ TEST_CASE("reverb: ON / OFF and going idle", "[reverb]")
     }
     SECTION("ON is 100% wet: nothing of the input before the first reflection")
     {
-        ReturnReverb r;
+        ReverbNetwork r;
         r.prepare(rate);
         Stereo s = noise(2000, 0.7f);
         run(r, s);
@@ -483,7 +482,7 @@ TEST_CASE("reverb: ON / OFF and going idle", "[reverb]")
     }
     SECTION("turning it off and on crossfades")
     {
-        ReturnReverb r;
+        ReverbNetwork r;
         r.prepare(rate);
         Stereo s = noise(48000 * 2, 0.2f);
         run(r, s, false, [](std::size_t) { return false; },
@@ -492,7 +491,7 @@ TEST_CASE("reverb: ON / OFF and going idle", "[reverb]")
     }
     SECTION("with no input, it stops running once the tail is gone")
     {
-        ReturnReverb r;
+        ReverbNetwork r;
         REQUIRE(r.set_param(ReverbParam::decay, 1.0f));
         r.prepare(rate);
         std::vector<float> l(block, 0.0f);
@@ -518,7 +517,7 @@ TEST_CASE("reverb: ON / OFF and going idle", "[reverb]")
     }
     SECTION("frozen, it never goes idle")
     {
-        ReturnReverb r;
+        ReverbNetwork r;
         r.prepare(rate);
         Stereo s = noise(4800, 0.5f);
         run(r, s);
@@ -534,105 +533,3 @@ TEST_CASE("reverb: ON / OFF and going idle", "[reverb]")
     }
 }
 
-namespace {
-
-EngineConfig manual_config()
-{
-    EngineConfig config = pun::test::manual_pitch_cache({}, 12);
-    config.sound_shaper.background = false;
-    config.key_analyzer.background = false;
-    config.take_copier_background = false;
-    return config;
-}
-
-std::unique_ptr<ProjectSnapshot> dc_instrument(float value)
-{
-    return pun::test::sampler_snapshot(pun::test::dc_sample(value, 96000 * 4), 60, pun::test::instant_envelope(),
-                                       0.0, 1.0f);
-}
-
-// MAIN's left side for `frames`, from a DC track at 0.5 sent PRE at 0 dB
-// into return B, its own Level at -inf (MAIN is return B alone).
-std::vector<float> return_b(bool reverb_on, std::size_t frames)
-{
-    auto engine = std::make_unique<Engine>(manual_config());
-    engine->set_return_reverb_on(reverb_on);
-    REQUIRE(engine->set_track_level(0, -std::numeric_limits<float>::infinity()));
-    REQUIRE(engine->set_track_send(0, 1, 0.0f));
-    REQUIRE(engine->set_track_send_tap(0, 1, SendTap::pre));
-    engine->prepare(rate, block);
-    engine->publish(0, dc_instrument(0.5f));
-    REQUIRE(engine->push_command(Command::make_note_on(60, 1.0f)));
-    std::vector<float> l(frames);
-    std::vector<float> r(frames);
-    for (std::size_t at = 0; at < frames; at += block) {
-        float* out[] = {l.data() + at, r.data() + at};
-        engine->render(nullptr, 0, out, 2, block);
-        Event e{};
-        while (engine->pop_event(e)) {
-        }
-    }
-    return l;
-}
-
-} // namespace
-
-TEST_CASE("reverb: on return B in the engine", "[reverb][engine]")
-{
-    const std::size_t frames = 128 * 100;
-    const std::vector<float> dry = return_b(false, frames);
-    const std::vector<float> wet = return_b(true, frames);
-    const std::size_t start = onset(dry);
-    REQUIRE(start < 1000);
-    Engine engine(manual_config());
-    engine.prepare(rate, block);
-    CHECK(onset(wet) == start + 480 + static_cast<std::size_t>(engine.return_reverb().line_length(0)));
-    CHECK(engine.return_reverb_status().on);
-    CHECK(engine.set_return_reverb_param(ReverbParam::decay, 5.0f));
-    CHECK(engine.return_reverb_status().params[static_cast<std::size_t>(ReverbParam::decay)] == 5.0f);
-}
-
-TEST_CASE("reverb: moving every parameter and the transport doesn't allocate or lock on the audio thread",
-          "[reverb][engine][realtime][rt-guard]")
-{
-    if constexpr (pun::engine::audio_thread_guard_enabled) {
-        pun::test::ViolationLog log;
-        EngineConfig config = manual_config();
-        config.violation_handler = &pun::test::ViolationLog::record;
-        config.violation_context = &log;
-        Engine engine(config);
-        engine.prepare(rate, block);
-        engine.publish(0, dc_instrument(0.3f));
-        REQUIRE(engine.push_command(Command::make_note_on(60, 1.0f)));
-        REQUIRE(engine.set_track_send(0, 1, 0.0f));
-        std::vector<float> l(block);
-        std::vector<float> r(block);
-        for (int b = 0; b < 3000; ++b) {
-            const int k = b * 7;
-            if (b % 50 == 0) {
-                REQUIRE(engine.set_return_reverb_param(ReverbParam::size, static_cast<float>(k % 11) / 10.0f));
-                REQUIRE(engine.set_return_reverb_param(ReverbParam::decay, 0.2f + static_cast<float>(k % 200) / 10.0f));
-                REQUIRE(engine.set_return_reverb_param(ReverbParam::pre_delay, static_cast<float>(k % 201)));
-                REQUIRE(engine.set_return_reverb_param(ReverbParam::damp, static_cast<float>(k % 11) / 10.0f));
-                REQUIRE(engine.set_return_reverb_param(ReverbParam::width, static_cast<float>(k % 5) / 4.0f));
-                REQUIRE(engine.set_return_reverb_param(ReverbParam::freeze, static_cast<float>((k / 3) % 2)));
-                REQUIRE(engine.set_return_reverb_param(ReverbParam::tail_on_stop, static_cast<float>((k / 2) % 2)));
-                engine.set_return_reverb_on(b % 700 < 650);
-                REQUIRE(engine.push_command(
-                    Command::make_transport((b / 50) % 3 == 0 ? TransportAction::stop : TransportAction::start)));
-            }
-            float* out[] = {l.data(), r.data()};
-            engine.render(nullptr, 0, out, 2, block);
-            for (const float v : l) {
-                REQUIRE(std::isfinite(v));
-            }
-            Event e{};
-            while (engine.pop_event(e)) {
-            }
-        }
-        CHECK(log.total() == 0);
-        CHECK(engine.dropped_events() == 0);
-    } else {
-        SUCCEED("guard compiled out in release builds");
-    }
-}

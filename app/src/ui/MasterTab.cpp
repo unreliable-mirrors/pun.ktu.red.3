@@ -171,7 +171,7 @@ float max_peak(const std::array<float, 2>& p) noexcept
 
 bool is_picture(Kind k) noexcept
 {
-    return k == Kind::delay_picture || k == Kind::reverb_picture || k == Kind::comp_curve;
+    return k == Kind::comp_curve;
 }
 
 // Parts that never take the mouse (the parts and controls under them do).
@@ -181,11 +181,7 @@ bool is_passive(Kind k) noexcept
     case Kind::comp_gr:
     case Kind::limit_gr:
     case Kind::latency:
-    case Kind::delay_picture:
-    case Kind::reverb_picture:
     case Kind::comp_curve:
-    case Kind::delay_feeds:
-    case Kind::reverb_feeds:
     case Kind::comp_history:
     case Kind::limit_history:
     case Kind::history:
@@ -268,7 +264,7 @@ MasterTabComponent::MasterTabComponent(ui::ViewModel& model) : model_(model)
         const auto ctl = static_cast<MasterCtl>(c);
         const auto spec = ui::master_ctl_spec(ctl, view());
         std::unique_ptr<ValueControl> k;
-        if (ctl == MasterCtl::return_a || ctl == MasterCtl::return_b || ctl == MasterCtl::level) {
+        if (ctl == MasterCtl::level) {
             auto s = std::make_unique<SliderKnob>(str(ui::master_ctl_label(ctl)), spec, spec.def,
                                                   SliderKnob::Orientation::vertical);
             s->set_notch(ui::to_normal(spec, 0.0f)); // 0 dB (the master fader's top)
@@ -307,6 +303,21 @@ MasterTabComponent::MasterTabComponent(ui::ViewModel& model) : model_(model)
         a.ctl = MasterCtl::level;
         level_folded_->set_knob_action(ui::master_action_name(a)); // issue #131
         addChildComponent(*level_folded_);
+    }
+    {
+        // Issue #221 (ADR 0248): CUE MIX at 64, as the level.
+        const auto spec = ui::master_ctl_spec(MasterCtl::cue_mix, view());
+        cue_mix_folded_ = std::make_unique<SliderKnob>("Cue Mix", spec, spec.def, SliderKnob::Orientation::horizontal);
+        cue_mix_folded_->set_colour(theme::master);
+        cue_mix_folded_->set_format([this](float v) { return str(*ui::master_ctl_text(MasterCtl::cue_mix, view(), v)); });
+        cue_mix_folded_->on_change = [this](float v) {
+            (void)ui::set_master_ctl(model_, MasterCtl::cue_mix, v);
+            after_change();
+        };
+        ui::MasterAction a{ui::MasterAction::Kind::ctl};
+        a.ctl = MasterCtl::cue_mix;
+        cue_mix_folded_->set_knob_action(ui::master_action_name(a));
+        addChildComponent(*cue_mix_folded_);
     }
     for (std::size_t s = 0; s < ui::master_switch_count; ++s) {
         const auto sw = static_cast<MasterSwitch>(s);
@@ -348,8 +359,13 @@ MasterPart& MasterTabComponent::part(Kind kind, int index) noexcept
 
 ValueControl& MasterTabComponent::knob(MasterCtl ctl) noexcept
 {
-    if (ctl == MasterCtl::level && height_ == ui::BottomHeight::folded) {
-        return *level_folded_;
+    if (height_ == ui::BottomHeight::folded) {
+        if (ctl == MasterCtl::level) {
+            return *level_folded_;
+        }
+        if (ctl == MasterCtl::cue_mix) {
+            return *cue_mix_folded_;
+        }
     }
     return *knobs_[static_cast<std::size_t>(ctl)];
 }
@@ -471,18 +487,12 @@ void MasterTabComponent::apply_layout()
     const bool controls = ui_.mode() == Mode::controls;
     const auto& L = layout_;
     const auto put = [&](Kind k, const ui::Rect& r, bool visible) { place(part(k), r, controls && visible); };
-    put(Kind::delay_head, L.delay_head, true);
-    put(Kind::reverb_head, L.reverb_head, true);
     put(Kind::comp_head, L.comp_head, true);
     put(Kind::limit_head, L.limit_head, true);
     put(Kind::comp_gr, L.comp_gr, true);
     put(Kind::limit_gr, L.limit_gr, true);
     put(Kind::latency, L.limit_latency, true);
-    put(Kind::delay_picture, L.delay_picture, true);
-    put(Kind::reverb_picture, L.reverb_picture, true);
     put(Kind::comp_curve, L.comp_curve, true);
-    put(Kind::delay_feeds, L.delay_feeds, true);
-    put(Kind::reverb_feeds, L.reverb_feeds, true);
     put(Kind::comp_history, L.comp_history, true);
     put(Kind::limit_history, L.limit_history, true);
     put(Kind::history, L.history, true);
@@ -491,6 +501,7 @@ void MasterTabComponent::apply_layout()
     put(Kind::main_out, L.main_out, true);
     put(Kind::cue_out, L.cue_out, true);
     put(Kind::cue_list, L.cue_list, true);
+    put(Kind::cue_clear, L.cue_clear, true);
     put(Kind::click_title, L.click_title, true);
     put(Kind::panic, L.panic, true);
     place(part(Kind::height), L.height_tile, true); // HEIGHT stays with the picker open
@@ -501,6 +512,7 @@ void MasterTabComponent::apply_layout()
         k.set_label(str(ui::master_ctl_label(ctl, L.ctl[c].w < 80)));
     }
     place(*level_folded_, L.ctl[static_cast<std::size_t>(MasterCtl::level)], controls && folded);
+    place(*cue_mix_folded_, L.ctl[static_cast<std::size_t>(MasterCtl::cue_mix)], controls && folded);
     for (std::size_t s = 0; s < ui::master_switch_count; ++s) {
         if (choices_[s]) {
             place(*choices_[s], L.sw[s], controls && !folded);
@@ -543,8 +555,6 @@ juce::String MasterTabComponent::look_of(const MasterPart& part) const
         return juce::String(sm.lit) + (sm.over ? "!" : "");
     };
     switch (part.kind()) {
-    case Kind::delay_head: k << str(ui::delay_summary(v)) << (v.delay.on ? 1 : 0) << seg(m.return_peak[0]); break;
-    case Kind::reverb_head: k << str(ui::reverb_summary(v)) << (v.reverb.on ? 1 : 0) << seg(m.return_peak[1]); break;
     case Kind::comp_head:
         k << str(ui::comp_summary(v.comp)) << (v.comp.on ? 1 : 0) << juce::roundToInt(m.comp_gr_db * 10.0f);
         break;
@@ -554,27 +564,12 @@ juce::String MasterTabComponent::look_of(const MasterPart& part) const
     case Kind::comp_gr: k << (v.comp.on ? ui::gr_lit(m.comp_gr_db) : 0); break;
     case Kind::limit_gr: k << (v.limit.on ? ui::gr_lit(m.limit_gr_db) : 0); break;
     case Kind::latency: k << str(ui::limit_latency_text(v)) << (v.limit.on ? 1 : 0); break;
-    case Kind::delay_picture: {
-        k << (v.delay.on ? 1 : 0) << v.delay.time_ms;
-        for (const float p : v.delay.params) {
-            k << "," << p;
-        }
-        break;
-    }
-    case Kind::reverb_picture:
-        k << (v.reverb.on ? 1 : 0);
-        for (const float p : v.reverb.params) {
-            k << "," << p;
-        }
-        break;
     case Kind::comp_curve:
         k << (v.comp.on ? 1 : 0) << v.comp.makeup_applied_db;
         for (const float p : v.comp.params) {
             k << "," << p;
         }
         break;
-    case Kind::delay_feeds: k << static_cast<juce::int64>(v.feeds[0]) << (v.delay.on ? 1 : 0); break;
-    case Kind::reverb_feeds: k << static_cast<juce::int64>(v.feeds[1]) << (v.reverb.on ? 1 : 0); break;
     case Kind::comp_history:
     case Kind::limit_history: {
         const auto& bars = part.kind() == Kind::comp_history ? m.comp_gr_bars : m.limit_gr_bars;
@@ -612,6 +607,9 @@ juce::String MasterTabComponent::look_of(const MasterPart& part) const
         k << "|" << cue.lit << (cue.over ? "!" : "");
         break;
     }
+    case Kind::cue_clear:
+        k << str(ui::cue_unavailable_reason(s.outputs)) << (ui::cued_tracks(v).empty() ? 0 : 1);
+        break;
     case Kind::click_title:
         k << (s.click.on ? 1 : 0) << (s.click.route_main ? 1 : 0) << (s.click.on_cue ? 1 : 0)
           << static_cast<int>(s.click.count_in_bars) << "|" << static_cast<int>(s.click.count_in_left);
@@ -650,11 +648,7 @@ void MasterTabComponent::refresh(bool force)
         const auto ctl = static_cast<MasterCtl>(c);
         auto& k = *knobs_[c];
         bool dim = false;
-        if (c <= static_cast<std::size_t>(MasterCtl::delay_mix)) {
-            dim = !v.delay.on;
-        } else if (ctl >= MasterCtl::reverb_size && ctl <= MasterCtl::reverb_width) {
-            dim = !v.reverb.on;
-        } else if (ctl >= MasterCtl::comp_thresh && ctl <= MasterCtl::comp_knee) {
+        if (ctl >= MasterCtl::comp_thresh && ctl <= MasterCtl::comp_knee) {
             dim = !v.comp.on || (ctl == MasterCtl::comp_makeup && v.comp.auto_makeup);
         } else if (ctl >= MasterCtl::limit_ceiling && ctl <= MasterCtl::limit_lookahead) {
             dim = !v.limit.on;
@@ -665,7 +659,7 @@ void MasterTabComponent::refresh(bool force)
         k.set_dim(dim);
         const auto spec = ui::master_ctl_spec(ctl, v);
         if (spec.min != k.spec().min || spec.max != k.spec().max || spec.unit != k.spec().unit) {
-            k.set_spec(spec); // the delay's Time: synced steps or FREE ms
+            k.set_spec(spec);
             knob_shown_[c] = -1.0e9f;
         }
         const float value = ui::master_ctl_value(ctl, v, s.click);
@@ -678,6 +672,11 @@ void MasterTabComponent::refresh(bool force)
     if (!level_folded_->dragging()) {
         level_folded_->set_value(ui::master_ctl_value(MasterCtl::level, v, s.click));
     }
+    cue_mix_folded_->set_dim(!v.cue_live);
+    cue_mix_folded_->set_unavailable(reason);
+    if (!cue_mix_folded_->dragging()) {
+        cue_mix_folded_->set_value(ui::master_ctl_value(MasterCtl::cue_mix, v, s.click));
+    }
     for (std::size_t i = 0; i < ui::master_switch_count; ++i) {
         auto* tile = choices_[i].get();
         if (tile == nullptr) {
@@ -686,11 +685,6 @@ void MasterTabComponent::refresh(bool force)
         const auto sw = static_cast<MasterSwitch>(i);
         bool dim = false;
         switch (sw) {
-        case MasterSwitch::delay_sync:
-        case MasterSwitch::delay_ping:
-        case MasterSwitch::delay_tail: dim = !v.delay.on; break;
-        case MasterSwitch::reverb_freeze:
-        case MasterSwitch::reverb_tail: dim = !v.reverb.on; break;
         case MasterSwitch::comp_auto: dim = !v.comp.on; break;
         case MasterSwitch::limit_tp: dim = !v.limit.on; break;
         default: break;
@@ -750,15 +744,14 @@ void MasterTabComponent::part_released(const MasterPart& part, ui::PressGesture:
         }
     };
     switch (part.kind()) {
-    case Kind::delay_head: head(MasterSwitch::delay_on); break;
-    case Kind::reverb_head: head(MasterSwitch::reverb_on); break;
     case Kind::comp_head: head(MasterSwitch::comp_on); break;
     case Kind::limit_head: head(MasterSwitch::limit_on); break;
     case Kind::meter:
     case Kind::clip: model_.clear_master_clip(); break;
     case Kind::main_out: ui_.open_main(); break;
     case Kind::cue_out: ui_.open_cue(s.outputs); break;
-    case Kind::cue_list: model_.cue_all_to_main(); break;
+    case Kind::cue_list:
+    case Kind::cue_clear: model_.cue_all_to_main(); break;
     case Kind::height:
         if (on_height) {
             on_height();
@@ -847,8 +840,6 @@ void MasterTabComponent::build_hits()
         a.sw = sw;
         return ui::master_action_name(a);
     };
-    add(on_square(layout_.delay_head), sw_name(MasterSwitch::delay_on));
-    add(on_square(layout_.reverb_head), sw_name(MasterSwitch::reverb_on));
     add(on_square(layout_.comp_head), sw_name(MasterSwitch::comp_on));
     add(on_square(layout_.limit_head), sw_name(MasterSwitch::limit_on));
     for (std::size_t c = 0; c < ui::master_ctl_count; ++c) {
@@ -862,7 +853,8 @@ void MasterTabComponent::build_hits()
         }
     }
     add(height_ == ui::BottomHeight::folded ? layout_.meter : layout_.clip, ui::master_action_name({K::clip}));
-    add(layout_.cue_list, ui::master_action_name({K::cue_clear}));
+    add(height_ == ui::BottomHeight::folded ? layout_.cue_list : layout_.cue_clear,
+        ui::master_action_name({K::cue_clear}));
     add(layout_.panic, std::string(ui::bar_action::panic));
 }
 
@@ -923,6 +915,12 @@ void MasterTabComponent::mouseDown(const juce::MouseEvent& e)
 void MasterTabComponent::paint(juce::Graphics& g)
 {
     g.fillAll(theme::background);
+    // COMP into LIMIT: the signal's way (ADR 0248).
+    if (!layout_.arrow.empty() && ui_.mode() == Mode::controls) {
+        g.setFont(theme::font(18.0f));
+        text_cache::draw(g, juce::String(juce::CharPointer_UTF8("\xe2\x96\xb8")), to_juce(layout_.arrow),
+                         juce::Justification::centred, false, theme::master);
+    }
 }
 
 void MasterTabComponent::paintOverChildren(juce::Graphics& g)
@@ -971,8 +969,6 @@ void MasterTabComponent::paint_part(juce::Graphics& g, const MasterPart& part) c
     };
 
     switch (part.kind()) {
-    case Kind::delay_head: head("A DELAY", str(ui::delay_summary(v)), v.delay.on, &m.return_peak[0], nullptr); break;
-    case Kind::reverb_head: head("B REVERB", str(ui::reverb_summary(v)), v.reverb.on, &m.return_peak[1], nullptr); break;
     case Kind::comp_head: head("COMP", str(ui::comp_summary(v.comp)), v.comp.on, nullptr, &m.comp_gr_db); break;
     case Kind::limit_head: head("LIMIT", str(ui::limit_summary(v)), v.limit.on, nullptr, &m.limit_gr_db); break;
     case Kind::comp_gr: gr_bar(g, r, m.comp_gr_db, v.comp.on); break;
@@ -987,20 +983,7 @@ void MasterTabComponent::paint_part(juce::Graphics& g, const MasterPart& part) c
                                 0.6f, ink);
         break;
     }
-    case Kind::delay_picture: draw_picture(g, ui::delay_taps_picture(v, 160), r, v.delay.on ? grey : dimg); break;
-    case Kind::reverb_picture: draw_picture(g, ui::reverb_decay_picture(v, 120), r, v.reverb.on ? grey : dimg); break;
     case Kind::comp_curve: draw_picture(g, ui::comp_picture(v.comp, 96), r, v.comp.on ? grey : dimg); break;
-    case Kind::delay_feeds:
-    case Kind::reverb_feeds: {
-        const std::size_t ret = part.kind() == Kind::delay_feeds ? 0 : 1;
-        std::vector<std::string> labels;
-        for (const auto t : ui::return_feeds(v, ret)) {
-            labels.push_back(label_of(t).toStdString());
-        }
-        g.setFont(theme::font(11.0f));
-        text_cache::draw_fitted(g, str(ui::feeds_text(labels, 6)), r, juce::Justification::centredLeft, 1, 0.6f, grey);
-        break;
-    }
     case Kind::comp_history:
     case Kind::limit_history:
     case Kind::history: {
@@ -1136,7 +1119,8 @@ void MasterTabComponent::paint_part(juce::Graphics& g, const MasterPart& part) c
         g.setFont(theme::font(10.0f));
         text_cache::draw_fitted(g, reason.isNotEmpty() ? "ON CUE" + dot_j() + reason
                                                        : (cued.empty() ? juce::String("ON CUE")
-                                                                       : "ON CUE" + dot_j() + "TAP: ALL TO MAIN"),
+                                                                       : "ON CUE" + dot_j() + juce::String(static_cast<int>(cued.size())) +
+                                                                             (cued.size() == 1 ? " TRACK" : " TRACKS")),
                                 a.removeFromTop(13), juce::Justification::centredLeft, 1, 0.6f, dimg);
         if (cued.empty()) {
             g.setFont(theme::font(13.0f));
@@ -1166,6 +1150,15 @@ void MasterTabComponent::paint_part(juce::Graphics& g, const MasterPart& part) c
                 g.fillRect(mb.withTrimmedTop(juce::roundToInt((1.0f - fill) * static_cast<float>(mb.getHeight()))));
             }
         }
+        break;
+    }
+    case Kind::cue_clear: {
+        const bool off = !ui::cue_unavailable_reason(s.outputs).empty() || ui::cued_tracks(v).empty();
+        const auto ink = off ? dimg : grey;
+        g.setColour(ink);
+        g.drawRect(r, 1);
+        g.setFont(theme::font(14.0f));
+        text_cache::draw_fitted(g, "ALL TO MAIN", r.reduced(4, 0), juce::Justification::centred, 1, 0.6f, ink);
         break;
     }
     case Kind::click_title: {
@@ -1206,8 +1199,8 @@ void MasterTabComponent::paint_part(juce::Graphics& g, const MasterPart& part) c
                                 juce::Justification::centred, 1, 0.6f, ink);
         if (!folded) {
             g.setFont(theme::font(10.0f));
-            text_cache::draw_fitted(g, hold ? "TAILS CLEARED" : "HOLD 1 S: CLEAR TAILS", a, juce::Justification::centred, 1,
-                                    0.6f, ink);
+            text_cache::draw_fitted(g, hold ? "TAILS CLEARED" : "HOLD 1 S: CLEARS EVERY DELAY AND REVERB TAIL", a,
+                                    juce::Justification::centred, 3, 0.6f, ink);
         }
         break;
     }

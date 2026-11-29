@@ -151,7 +151,7 @@ TEST_CASE("saved sounds: SAVE SOUND keeps only the modulators acting on the trac
     bank.slots[0] = lfo(1.0f);  // M1: track 1's cutoff only
     bank.slots[2] = lfo(2.0f);  // M3: track 3's cutoff, track 1's level, the master, M5's rate
     bank.slots[4] = lfo(3.0f);  // M5: track 3's level
-    bank.slots[6] = lfo(4.0f);  // M7: only SEL on track 3, and the returns
+    bank.slots[6] = lfo(4.0f);  // M7: only SEL on track 3, and the master COMP
     bank.slots[9] = e::default_modulator_settings(e::ModType::env); // M10: TRACK FX on track 3
     bank.slots[9].values[static_cast<std::size_t>(e::EnvSetting::note_track)] = 7.0f;
     bank.assignments = {
@@ -162,7 +162,7 @@ TEST_CASE("saved sounds: SAVE SOUND keeps only the modulators acting on the trac
         assign(2, e::modulator_setting_address(4, static_cast<std::size_t>(e::LfoSetting::free_hz)), 0.3f),
         assign(4, e::channel_address(track, e::ChannelParam::level), -0.2f),
         assign(6, e::channel_address(track, e::ChannelParam::pan), 0.4f, true), // SEL: not the track's
-        assign(6, e::return_address(0, e::return_level_param), 0.2f),
+        assign(6, e::master_address(e::master_comp_slot, static_cast<std::size_t>(e::CompParam::ratio)), 0.2f),
         assign(9, e::track_fx_address(track, 1, 0), 0.6f),
         assign(2, e::modulator_setting_address(0, static_cast<std::size_t>(e::LfoSetting::free_hz)), 0.2f), // M1: not kept
     };

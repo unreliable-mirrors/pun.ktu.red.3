@@ -538,14 +538,7 @@ TEST_CASE("tracks row: the view model polls every track's SOLO and sets it at on
     REQUIRE_FALSE(engine.any_track_solo());
     REQUIRE_FALSE(model.state().any_solo());
 
-    // A silenced track's sends are cut in MASTER's feeds, as MUTE's.
-    REQUIRE(model.set_track_send(1, 0, -6.0f));
-    (void)model.update(320.0);
-    REQUIRE((model.master_tab().feeds[0] & (1u << 1)) != 0);
     REQUIRE(model.set_track_solo(3, true));
-    REQUIRE((model.master_tab().feeds[0] & (1u << 1)) == 0);
-    REQUIRE(model.set_track_solo(1, true));
-    REQUIRE((model.master_tab().feeds[0] & (1u << 1)) != 0);
 
     // A deleted track's solo goes with it.
     REQUIRE(model.delete_track(3));

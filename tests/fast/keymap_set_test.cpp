@@ -19,6 +19,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -132,6 +133,47 @@ std::vector<std::pair<std::string, std::uint64_t>> entry_hashes(const fs::path& 
     return out;
 }
 
+// Issue #221 (ADR 0245): set.json lost its sends and returns. What the
+// writer before it put there for a default channel and the default returns,
+// in its own format (write_json, number_text), put back so the bytes can be
+// compared with the reference taken before keymaps.
+std::string number_text(double d)
+{
+    char buffer[64];
+    const auto r = std::to_chars(buffer, buffer + sizeof(buffer), d);
+    return std::string(buffer, r.ptr);
+}
+
+std::string with_sends_and_returns(std::string json)
+{
+    const std::string send = "        {\n          \"amount_db\": \"-inf\",\n          \"tap\": \"post\"\n        }";
+    const std::string sends = "\n      \"sends\": [\n" + send + ",\n" + send + "\n      ],";
+    const std::string solo = "\n      \"solo\": false,";
+    const auto s = json.find(solo);
+    REQUIRE(s != std::string::npos);
+    json.insert(s + solo.size(), sends);
+    const auto f = [](float v) { return number_text(static_cast<double>(v)); };
+    std::string returns = "\n  \"returns\": {\n    \"level_db\": [0, 0],\n    \"delay\": {\n      \"on\": true";
+    const char* delay_keys[] = {"time_mode", "division", "feel", "free_ms", "feedback",
+                                "hp_hz",     "lp_hz",    "mix",  "ping_pong", "tail_on_stop"};
+    const float delay[] = {0.0f, 2.0f, 2.0f, 375.0f, 0.35f, 80.0f, 8000.0f, 1.0f, 0.0f, 1.0f};
+    for (std::size_t i = 0; i < 10; ++i) {
+        returns += ",\n      \"" + std::string(delay_keys[i]) + "\": " + f(delay[i]);
+    }
+    returns += "\n    },\n    \"reverb\": {\n      \"on\": true";
+    const char* reverb_keys[] = {"size", "decay_seconds", "pre_delay_ms", "damp", "width", "freeze", "tail_on_stop"};
+    const float reverb[] = {0.5f, 2.0f, 10.0f, 0.4f, 1.0f, 0.0f, 1.0f};
+    for (std::size_t i = 0; i < 7; ++i) {
+        returns += ",\n      \"" + std::string(reverb_keys[i]) + "\": " + f(reverb[i]);
+    }
+    returns += "\n    }\n  },";
+    const std::string master = "\n  \"master\": ";
+    const auto m = json.find(master);
+    REQUIRE(m != std::string::npos);
+    json.insert(m, returns);
+    return json;
+}
+
 } // namespace
 
 TEST_CASE("keymap set: a set without keymaps writes set.json and its samples exactly as before keymaps",
@@ -144,8 +186,9 @@ TEST_CASE("keymap set: a set without keymaps writes set.json and its samples exa
     REQUIRE(SetFile::write(path, s).ok);
     // Taken on origin/main before keymaps (09729eb), with this test's set.
     // Since 8 TRACK FX slots (ADR 0245, issue #216) the empty chain is
-    // written with 8 nulls, not 4: with those 4 taken out, the same bytes.
-    std::string four_slots = json;
+    // written with 8 nulls, not 4: with those 4 taken out, and the sends and
+    // returns put back (issue #221), the same bytes.
+    std::string four_slots = with_sends_and_returns(json);
     const std::string eight_nulls = "[null, null, null, null, null, null, null, null]";
     const auto at = four_slots.find(eight_nulls);
     REQUIRE(at != std::string::npos);
@@ -153,10 +196,12 @@ TEST_CASE("keymap set: a set without keymaps writes set.json and its samples exa
     CHECK(four_slots.find(eight_nulls) == std::string::npos); // one chain only
     CHECK(four_slots.size() == 9084);
     CHECK(fnv(four_slots) == 0xf5f680e564a5f857ull);
-    CHECK(json.size() == 9108);
-    CHECK(fnv(json) == 0xf1a378c630e9222full);
+    CHECK(json.find("\"sends\"") == std::string::npos);
+    CHECK(json.find("\"returns\"") == std::string::npos);
+    CHECK(json.size() == 8419);
+    CHECK(fnv(json) == 0xca2be6544be649c9ull);
     const std::vector<std::pair<std::string, std::uint64_t>> reference = {
-        {"set.json", 0xf1a378c630e9222full},
+        {"set.json", 0xca2be6544be649c9ull},
         {"samples/", 0x14650fb0739d0383ull},
         {"samples/0001.wav", 0x07162aa942ef8c6full},
         {"samples/0002.wav", 0x8c4e6a50c50e6b05ull},

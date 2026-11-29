@@ -153,7 +153,6 @@ struct MasterView {
     bool clip = false;                // CLIP latch (0066): lit until tapped
     float comp_gr_db = 0.0f;
     float limit_gr_db = 0.0f;
-    std::array<std::array<float, 2>, 2> return_peak{}; // returns A and B
     std::array<float, 2> cue_peak{};
     // Issue #87 (MASTER at 400, 0066): the last 8 grid bars of MAIN's peak and
     // of both gain reductions (index 7 is the bar running now, `history_bar`).
@@ -357,8 +356,8 @@ enum Dirty : std::uint32_t {
     dirty_shape = 1u << 9,     // the selected track's zone (issue #82; ViewModel::shape())
     dirty_midi_fx = 1u << 10,  // a MIDI FX chain or an arp's step (issue #84; ViewModel::midi_fx())
     dirty_clip_bar = 1u << 11, // the CLIP BAR: its clip, usage, history, REC, heard notes, sounding pitches (issue #85)
-    dirty_track_fx = 1u << 12, // the selected track's FX chain, COMP, channel, sends, CUE (issue #86; ViewModel::track_fx())
-    dirty_master_tab = 1u << 13, // the returns, the master chain, CUE and the outputs (issue #87; ViewModel::master_tab())
+    dirty_track_fx = 1u << 12, // the selected track's FX chain, COMP, channel, CUE (issue #86; ViewModel::track_fx())
+    dirty_master_tab = 1u << 13, // the master chain, CUE and the outputs (issue #87; ViewModel::master_tab())
     dirty_modulators = 1u << 14, // the modulator bank: types, settings, ON, target counts (issue #120; ViewModel::modulators())
     dirty_chain = 1u << 15,      // the SONG CHAIN: its steps, LOOP, or a chain_position event (issue #146; ViewModel::chain())
 };

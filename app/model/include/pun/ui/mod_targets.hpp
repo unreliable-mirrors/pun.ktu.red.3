@@ -9,7 +9,7 @@
 // 1280 x 220 behind the TARGETS toggle, ModEditorLayout::targets_swap).
 //
 // - One row per assignment of the modulator, in bank order: a stripe in the
-//   target's colour (its track's; the master and the returns grey, a
+//   target's colour (its track's; the master grey, a
 //   modulator's settings lavender), a short name ("T02 CUTOFF", "T05 FX2
 //   DRIVE", "MASTER LEVEL", "M03 RATE"), its range in the target's units
 //   ("-200 HZ .. +1.20K HZ", ADR 0188), a lavender range slider with two
@@ -52,11 +52,10 @@ namespace pun::ui {
 // TRACK FX, a MidiFxType for MIDI FX, the target modulator's ModType; 0
 // elsewhere; Engine::mod_target_kind):
 //   sound      "T02 CUTOFF", "T02 RESO", "T02 F ENV", "T02 ATTACK", "T02 A/B BAL", "T02 B OFFSET"
-//   channel    "T01 LEVEL", "T01 PAN", "T01 SEND A"
+//   channel    "T01 LEVEL", "T01 PAN"
 //   TRACK FX   "T05 FX2 DRIVE", "T05 FX2 MIX"; an empty slot "T05 FX2 P1"
 //   MIDI FX    "T03 MFX1 GATE"; an empty slot "T03 MFX1 P5"
 //   track comp "T04 COMP THRESH"
-//   returns    "DELAY FDBK", "REVERB SIZE", "RET A LEVEL", "RET B LEVEL"
 //   master     "MST COMP RATIO", "LIMIT CEILING", "MASTER LEVEL"
 //   modulator  "M03 RATE", "M11 VALUE", "M09 STEP 3"; an empty slot "M05 S1"
 // SEL (follow_selected, per-track domains): "SEL CUTOFF" for "T02 CUTOFF".
@@ -99,7 +98,7 @@ namespace pun::ui {
 // ---------------------------------------------------------------------------
 // Rows
 
-enum class ModStripe : std::uint8_t { track, master, returns, modulator };
+enum class ModStripe : std::uint8_t { track, master, modulator }; // the returns went (issue #221)
 
 struct ModTargetRow {
     engine::ModAssignment assignment{}; // as in the bank

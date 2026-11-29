@@ -33,7 +33,7 @@
 //
 // Files: the mix is `<set> <yyyy-mm-dd hhmm>.<ext>` in `folder` (made if
 // missing); the stems go in a folder of the same name: `01 <track>.<ext>`
-// (the track's number), `RETURN A`, `RETURN B`, `MASTER`. Names are
+// (the track's number) and `MASTER` (no returns since ADR 0245). Names are
 // sanitised for Windows. If the mix's file or the stems folder exists,
 // ` 2`, ` 3`... is added to both. Everything is written to `<file>.tmp` and
 // renamed when all of it is complete; an existing file is never replaced.
@@ -70,7 +70,7 @@ struct ExportFormat {
 
 // One stem file.
 struct ExportStem {
-    enum class Kind : std::uint8_t { track, return_a, return_b, master };
+    enum class Kind : std::uint8_t { track, master }; // the returns went (ADR 0245)
     Kind kind = Kind::track;
     int track = 0;    // tracks: the track's number, from 1
     std::string name; // tracks: the track's name (UTF-8)
@@ -151,7 +151,7 @@ inline constexpr std::uint64_t wav_header_bytes = 104;
 [[nodiscard]] std::string sanitize_file_name(std::string_view name, std::size_t max_bytes = 64);
 // `<set> <yyyy-mm-dd hhmm>`, the set's name sanitised (UNTITLED if empty).
 [[nodiscard]] std::string export_base_name(std::string_view set_name, const ExportStamp& stamp);
-// A stem's file name without the extension: `01 KICK`, `RETURN A`, ...
+// A stem's file name without the extension: `01 KICK`, `MASTER`.
 [[nodiscard]] std::string export_stem_name(const ExportStem& stem);
 
 // The default folder (ADR 0182): `exports` beside the set's file, or

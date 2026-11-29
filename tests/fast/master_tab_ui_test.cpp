@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 unreliable-mirrors
 
-// The MASTER tab (issue #87) through a real window's peer: the heads' ON
-// squares, a knob dragged, SYNC / FREE tapped, COMP ON and AUTO, the Return
-// fader, CLIP tapped clear; the CUE output picker (a pair picked through the
-// app's callback), NEEDS 4 OUTS on a 2-output device, the cue list's ALL TO
-// MAIN; PANIC; HEIGHT and at 400 True Peak and the click's count-in; at 64 a
-// tap on a head unfolds; MIDI learn picks a part and a learned CC sets a
+// The MASTER tab (issue #87; relaid by issue #221, ADR 0248) through a real
+// window's peer: the heads' ON squares, a knob dragged, COMP ON and AUTO,
+// the master fader, CLIP tapped clear; the CUE output picker (a pair picked
+// through the app's callback), NEEDS 4 OUTS on a 2-output device, the cue
+// list and ALL TO MAIN; PANIC; HEIGHT and at 400 True Peak and the click
+// under the cue list (1280); at 64 a tap on a head unfolds, CUE MIX
+// horizontal; MIDI learn picks a part and a learned CC sets a
 // knob; nothing takes the keyboard focus.
 
 #include "MasterTab.h"
@@ -24,7 +25,6 @@
 using Catch::Approx;
 using pun::app::MasterPart;
 using pun::app::MasterTabComponent;
-using pun::engine::DelayParam;
 using pun::ui::MasterCtl;
 using pun::ui::MasterSwitch;
 using Mode = pun::ui::MasterUi::Mode;
@@ -96,27 +96,17 @@ TEST_CASE("master ui: heads, knobs, the picker, CUE, PANIC and learn drive the e
     };
 
     // The heads' ON squares (their left 44 px).
-    click(tab.part(MasterPart::Kind::delay_head), {22, 22});
-    CHECK_FALSE(engine.return_delay_status().on);
-    click(tab.part(MasterPart::Kind::delay_head), {22, 22});
-    CHECK(engine.return_delay_status().on);
-    click(tab.part(MasterPart::Kind::reverb_head), {22, 22});
-    CHECK_FALSE(engine.return_reverb_status().on);
     click(tab.part(MasterPart::Kind::comp_head), {22, 22});
     CHECK(engine.master_comp().on);
     click(tab.part(MasterPart::Kind::limit_head), {22, 22});
     CHECK_FALSE(engine.master_limit().on);
     click(tab.part(MasterPart::Kind::limit_head), {22, 22});
 
-    // Fdbk dragged up; SYNC -> FREE; AUTO; the Return fader dragged down.
-    drag_up(tab.knob(MasterCtl::delay_fdbk), 50);
-    CHECK(engine.return_delay_status().params[static_cast<std::size_t>(DelayParam::feedback)] > 0.4f);
-    tap(*tab.choice(MasterSwitch::delay_sync));
-    CHECK(engine.return_delay_status().params[static_cast<std::size_t>(DelayParam::time_mode)] == 1.0f);
+    // Thresh dragged up; AUTO.
+    drag_up(tab.knob(MasterCtl::comp_thresh), 50);
+    CHECK(engine.master_comp().params[static_cast<std::size_t>(pun::engine::CompParam::threshold)] > -18.0f);
     tap(*tab.choice(MasterSwitch::comp_auto));
     CHECK(engine.master_comp().auto_makeup);
-    drag_up(tab.knob(MasterCtl::return_a), -40);
-    CHECK(engine.return_level(0) < -3.0f);
     // The master fader only cuts.
     drag_up(tab.knob(MasterCtl::level), 200);
     CHECK(engine.master_level_db() == Approx(0.0f));
@@ -142,7 +132,7 @@ TEST_CASE("master ui: heads, knobs, the picker, CUE, PANIC and learn drive the e
     CHECK_FALSE(tab.knob(MasterCtl::cue_mix).unavailable());
     tap(tab.part(MasterPart::Kind::cue_out));
     REQUIRE(tab.tab_ui().mode() == Mode::pick_cue);
-    CHECK_FALSE(tab.part(MasterPart::Kind::delay_head).isVisible());
+    CHECK_FALSE(tab.part(MasterPart::Kind::comp_head).isVisible());
     tap(tab.part(MasterPart::Kind::pick, 2));
     CHECK(picked == 2);
     CHECK(model.state().outputs.cue_pair == 2);
@@ -152,15 +142,20 @@ TEST_CASE("master ui: heads, knobs, the picker, CUE, PANIC and learn drive the e
     CHECK(tab.tab_ui().mode() == Mode::pick_main);
     tap(tab.part(MasterPart::Kind::pick_cancel));
     CHECK(tab.tab_ui().mode() == Mode::controls);
-    // CUE MIX dragged; the cue list's tap sends every cued track back to MAIN.
+    // CUE MIX dragged; ALL TO MAIN (and a tap on the cue list) sends every
+    // cued track back to MAIN.
     drag_up(tab.knob(MasterCtl::cue_mix), 40);
     CHECK(engine.cue_mix() > 0.35f);
     (void)model.set_track_cue(0, true);
     (void)model.set_track_cue(2, true);
     frame();
-    tap(tab.part(MasterPart::Kind::cue_list));
+    tap(tab.part(MasterPart::Kind::cue_clear));
     CHECK_FALSE(engine.track_cue(0));
     CHECK_FALSE(engine.track_cue(2));
+    (void)model.set_track_cue(1, true);
+    frame();
+    tap(tab.part(MasterPart::Kind::cue_list));
+    CHECK_FALSE(engine.track_cue(1));
 
     // PANIC: a press sends it at once; held 1 s, PANIC HOLD.
     const int before = commands;
@@ -178,25 +173,26 @@ TEST_CASE("master ui: heads, knobs, the picker, CUE, PANIC and learn drive the e
         frame();
     }
 
-    // HEIGHT; at 400 True Peak and the count-in.
+    // HEIGHT; at 400 True Peak and the click (a row under the cue list at 1280).
     tap(tab.part(MasterPart::Kind::height));
     CHECK(heights == 1);
-    tab.setBounds(0, -120, 1096, 400);
+    tab.setBounds(0, -170, 1096, 400);
     tab.set_height(pun::ui::BottomHeight::grown);
     frame();
     tap(*tab.choice(MasterSwitch::limit_tp));
     CHECK_FALSE(engine.master_limit().true_peak);
     tap(*tab.choice(MasterSwitch::count_in));
     CHECK(engine.count_in_bars() == 1);
-    tap(*tab.choice(MasterSwitch::reverb_freeze));
-    CHECK(engine.return_reverb_status().params[static_cast<std::size_t>(pun::engine::ReverbParam::freeze)] == 1.0f);
+    tap(*tab.choice(MasterSwitch::click_on));
+    CHECK(engine.click_on());
+    CHECK(tab.choice(MasterSwitch::click_on)->getY() > tab.part(MasterPart::Kind::cue_clear).getBottom());
 
     tab.setBounds(0, 0, 1096, 220);
     tab.set_height(pun::ui::BottomHeight::normal);
     frame();
 
     // MIDI learn: a tap picks a part (and changes nothing); a learned CC sets
-    // Fdbk, a press COMP ON.
+    // Thresh, a press COMP ON.
     pun::ui::LearnSession learn;
     tab.set_learn(&learn);
     learn.start();
@@ -205,16 +201,18 @@ TEST_CASE("master ui: heads, knobs, the picker, CUE, PANIC and learn drive the e
     click(tab.part(MasterPart::Kind::comp_head), {22, 22});
     CHECK(learn.target() == "master_comp_on");
     CHECK(engine.master_comp().on == comp_on);
-    tap(tab.knob(MasterCtl::delay_mix));
-    CHECK(learn.target() == "master_delay_mix");
+    tap(tab.knob(MasterCtl::comp_ratio));
+    CHECK(learn.target() == "master_comp_ratio");
+    tap(tab.part(MasterPart::Kind::cue_clear));
+    CHECK(learn.target() == "master_cue_clear");
     tap(tab.part(MasterPart::Kind::panic));
     CHECK(learn.target() == "panic");
     pun::engine::AppAction cc;
-    cc.name = "master_delay_fdbk";
+    cc.name = "master_comp_thresh";
     cc.continuous = true;
     cc.value = 0.0f;
     tab.perform(*pun::ui::parse_master_action(cc.name), cc);
-    CHECK(engine.return_delay_status().params[static_cast<std::size_t>(DelayParam::feedback)] == 0.0f);
+    CHECK(engine.master_comp().params[static_cast<std::size_t>(pun::engine::CompParam::threshold)] == -60.0f);
     pun::engine::AppAction press;
     press.name = "master_comp_on";
     press.pressed = true;
@@ -223,14 +221,16 @@ TEST_CASE("master ui: heads, knobs, the picker, CUE, PANIC and learn drive the e
     learn.stop();
     frame();
 
-    // Folded: a tap on a head's name unfolds; the level is horizontal.
+    // Folded: a tap on a head's name unfolds; the level and CUE MIX are horizontal.
     tab.setBounds(0, 0, 1096, 64);
     tab.set_height(pun::ui::BottomHeight::folded);
     frame();
-    click(tab.part(MasterPart::Kind::reverb_head), {100, 22});
+    click(tab.part(MasterPart::Kind::limit_head), {100, 22});
     CHECK(unfolds == 1);
     CHECK(tab.knob(MasterCtl::level).isShowing());
     CHECK(tab.knob(MasterCtl::level).getWidth() > tab.knob(MasterCtl::level).getHeight());
+    CHECK(tab.knob(MasterCtl::cue_mix).isShowing());
+    CHECK(tab.knob(MasterCtl::cue_mix).getWidth() > tab.knob(MasterCtl::cue_mix).getHeight());
 
     CHECK_FALSE(tab.hasKeyboardFocus(true));
     window.removeFromDesktop();

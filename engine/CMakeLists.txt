@@ -24,9 +24,7 @@ add_library(engine STATIC
     src/midi_fx.cpp
     src/track_compressor.cpp
     src/master_limiter.cpp
-    src/track_send.cpp
-    src/return_delay.cpp
-    src/return_reverb.cpp
+    src/reverb_network.cpp
     src/played_notes.cpp
     src/add_last.cpp
     src/engine_record.cpp

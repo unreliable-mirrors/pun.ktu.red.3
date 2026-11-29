@@ -24,7 +24,8 @@ std::string upper(std::string s)
 } // namespace
 
 // The render's blocks into the writer: output 0 the mix, then each track,
-// return A, return B and MASTER (the writer's stems, listed in begin()).
+// then MASTER (the writer's stems, listed in begin(); no returns since
+// ADR 0245)
 class ExportJob::Sink final : public engine::ExportSink {
 public:
     Sink(ExportJob& job, platform::ExportSettings settings, std::vector<ui::ExportTrackName> names)
@@ -37,20 +38,13 @@ public:
         settings_.source_rate = s.sample_rate;
         settings_.stems.clear();
         tracks_ = s.tracks;
-        returns_ = s.returns;
-        if (tracks_ > 0 || returns_ > 0) {
+        if (tracks_ > 0) {
             for (std::size_t t = 0; t < tracks_; ++t) {
                 platform::ExportStem stem;
                 stem.kind = platform::ExportStem::Kind::track;
                 stem.track = t < names_.size() ? names_[t].number : static_cast<int>(t + 1);
                 stem.name = t < names_.size() ? names_[t].name : "TRACK " + std::to_string(t + 1);
                 settings_.stems.push_back(std::move(stem));
-            }
-            if (returns_ > 0) {
-                settings_.stems.push_back({platform::ExportStem::Kind::return_a, 0, {}});
-            }
-            if (returns_ > 1) {
-                settings_.stems.push_back({platform::ExportStem::Kind::return_b, 0, {}});
             }
             settings_.stems.push_back({platform::ExportStem::Kind::master, 0, {}});
         }
@@ -91,11 +85,6 @@ public:
                 return false;
             }
         }
-        for (std::size_t r = 0; r < returns_ && r < 2; ++r) {
-            if (!put(out++, r < b.returns.size() ? b.returns[r] : engine::ExportStereo{})) {
-                return false;
-            }
-        }
         return put(out, b.master); // MASTER
     }
 
@@ -113,7 +102,6 @@ private:
     std::vector<ui::ExportTrackName> names_;
     std::unique_ptr<platform::ExportWriter> writer_;
     std::size_t tracks_ = 0;
-    std::size_t returns_ = 0;
     std::string reason_;
     std::vector<float> zeros_;
 };

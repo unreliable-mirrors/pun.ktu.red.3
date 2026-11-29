@@ -315,7 +315,7 @@ engine::SetState sound_to_save(const TrackSound& now, std::size_t track)
                    own[a.target.slot] >= 0) {
             a.target.slot = static_cast<std::uint8_t>(own[a.target.slot]);
         } else {
-            continue; // another track's, the selected track's, the returns' or the master's
+            continue; // another track's, the selected track's or the master's
         }
         a.modulator = static_cast<std::uint8_t>(own[a.modulator]);
         out.modulators.assignments.push_back(a);

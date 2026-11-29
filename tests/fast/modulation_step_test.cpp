@@ -463,7 +463,7 @@ TEST_CASE("step: running, tapped and retriggered does not allocate or lock",
             REQUIRE(engine.set_modulator(m, s) == ModResult::ok);
             ModAssignment a;
             a.modulator = m;
-            a.target = channel_address(0, static_cast<ChannelParam>(m % 4));
+            a.target = channel_address(0, static_cast<ChannelParam>(m % pun::engine::channel_param_count));
             a.from = 0.0f;
             a.to = 0.3f;
             REQUIRE(engine.assign_modulation(a) == ModResult::ok);

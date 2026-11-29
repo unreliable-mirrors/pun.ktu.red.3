@@ -72,9 +72,6 @@ struct EngineReadout {
     // Per track compressor (issue #47): the gain reduction (dB) of the last
     // meter window, from its GR events.
     std::array<float, max_tracks> comp_gr{};
-    // Return buses A and B (issue #48), from meter events: decaying output
-    // peak after the Return level (L, R).
-    std::array<std::array<float, 2>, 2> return_peak{};
     // MASTER (issue #51): the master compressor's and the limiter's gain
     // reduction (dB) of the last meter window.
     float master_comp_gr = 0.0f;
@@ -349,33 +346,6 @@ private:
     juce::Label comp_gr_;
     void update_comp_controls();
     void update_comp_gr_text();
-    // SENDS (issue #48, ADR 0060, 0066): the selected track's send A (DELAY)
-    // and B (REVERB) amounts with PRE (off: POST), the two Return levels
-    // (-60 on a slider is -inf), and the returns' output peaks.
-    juce::Label send_label_;
-    juce::Slider send_amount_[2];
-    juce::ToggleButton send_pre_[2];
-    juce::Slider return_level_[2];
-    juce::Label return_readout_;
-    void update_send_controls();
-    void update_return_text();
-    // DELAY (issue #49, ADR 0066): return A's delay: ON, FREE (off: synced),
-    // the synced division, the FREE time, Fdbk, HP, LP, Mix, PING (off: ST)
-    // and Tail on Stop.
-    juce::ToggleButton delay_on_{"DELAY"};
-    juce::ToggleButton delay_free_{"FREE"};
-    juce::ComboBox delay_division_;
-    juce::Slider delay_params_[5]; // free_ms, feedback, hp_hz, lp_hz, mix
-    juce::ToggleButton delay_ping_{"PING"};
-    juce::ToggleButton delay_tail_{"TAIL"};
-    void update_delay_controls();
-    // REVERB (issue #50, ADR 0066): return B's reverb: ON, Size, Decay, Pre,
-    // Damp, Width, FREEZE and Tail on Stop.
-    juce::ToggleButton reverb_on_{"REVERB"};
-    juce::Slider reverb_params_[5]; // size, decay, pre_delay, damp, width
-    juce::ToggleButton reverb_freeze_{"FREEZE"};
-    juce::ToggleButton reverb_tail_{"TAIL"};
-    void update_reverb_controls();
     // MASTER (issue #51, ADR 0066): the master COMP (ON, AUTO, its six
     // parameters, GR) on one row; LIMIT (ON, Ceiling, Release, Lookahead,
     // TP), the master fader (cut only; -60 on the slider is -inf), the

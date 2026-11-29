@@ -13,6 +13,7 @@
 
 #include <pun/engine/amp_envelope.hpp>
 #include <pun/engine/clip.hpp>
+#include <pun/engine/delay_effect.hpp>
 #include <pun/engine/engine.hpp>
 #include <pun/engine/input_mapping.hpp>
 
@@ -33,7 +34,7 @@ using pun::engine::Command;
 using pun::engine::CommandType;
 using pun::engine::CompParam;
 using pun::engine::ControlEvent;
-using pun::engine::DelayParam;
+using pun::engine::DelayEffect;
 using pun::engine::EffectType;
 using pun::engine::Engine;
 using pun::engine::EngineConfig;
@@ -46,8 +47,6 @@ namespace {
 
 constexpr double rate = 48000.0;
 constexpr std::uint32_t block = 128;
-constexpr std::size_t send_a = 0;
-constexpr std::size_t send_b = 1;
 
 EngineConfig manual_config()
 {
@@ -120,7 +119,10 @@ TEST_CASE("panic: every voice on every track goes into its release; tails and th
 {
     Engine engine(manual_config());
     engine.set_master_limit_on(false); // exact levels
-    REQUIRE(engine.set_track_send(0, send_a, 0.0f)); // a DELAY tail that PANIC leaves alone
+    // A DELAY in the track's chain (a send into return A until issue #221):
+    // a tail that PANIC leaves alone.
+    REQUIRE(engine.set_track_fx(0, 0, EffectType::delay));
+    REQUIRE(engine.set_track_fx_param(0, 0, DelayEffect::feedback, 0.6f));
     engine.prepare(rate, block);
     for (std::uint8_t t = 0; t < 4; ++t) {
         engine.publish(t, pun::test::sampler_snapshot(pun::test::dc_sample(0.1f, 480000), 60, release_envelope(0.05)));
@@ -152,8 +154,6 @@ TEST_CASE("panic: every voice on every track goes into its release; tails and th
 TEST_CASE("panic: a playing clip plays on; only its sounding note is released", "[panic][engine][clip-play]")
 {
     Engine engine(manual_config());
-    engine.set_return_delay_on(false);
-    engine.set_return_reverb_on(false);
     engine.set_master_limit_on(false);
     engine.prepare(rate, block);
     engine.publish(0, pun::test::sampler_snapshot(pun::test::dc_sample(0.25f, 480000), 60,
@@ -185,13 +185,15 @@ TEST_CASE("panic hold: tails, voices, FX state and gain reductions are cleared, 
           "[panic][engine]")
 {
     Engine engine(manual_config());
-    // A long release (still sounding at the HOLD), both sends, a DELAY with
-    // a lot of feedback, a filter in the chain, the compressor reducing,
-    // LIMIT on (its default).
-    REQUIRE(engine.set_track_send(0, send_a, 0.0f));
-    REQUIRE(engine.set_track_send(0, send_b, 0.0f));
-    REQUIRE(engine.set_return_delay_param(DelayParam::feedback, 0.8f));
+    // A long release (still sounding at the HOLD), a filter, a DELAY with a
+    // lot of feedback and a REVERB in the chain (issue #221: they were the
+    // returns), the compressor reducing, LIMIT on (its default).
     REQUIRE(engine.set_track_fx(0, 0, EffectType::filter));
+    REQUIRE(engine.set_track_fx(0, 1, EffectType::delay));
+    REQUIRE(engine.set_track_fx_param(0, 1, DelayEffect::feedback, 0.8f));
+    REQUIRE(engine.set_track_fx_mix(0, 1, 0.5f));
+    REQUIRE(engine.set_track_fx(0, 2, EffectType::reverb));
+    REQUIRE(engine.set_track_fx_mix(0, 2, 0.5f));
     REQUIRE(engine.set_track_comp_on(0, true));
     REQUIRE(engine.set_track_comp_param(0, CompParam::threshold, -30.0f));
     engine.prepare(rate, block);
@@ -205,7 +207,7 @@ TEST_CASE("panic hold: tails, voices, FX state and gain reductions are cleared, 
     render(engine, out, blocks_for(0.2)); // releasing, with the tails ringing
     const std::size_t at = out.size();
     const float step_before = max_step(out, at - 9600, at);
-    REQUIRE(peak(out, at - 1000, at) > 0.05f);
+    REQUIRE(peak(out, at - 1000, at) > 0.02f);
     REQUIRE(engine.voices().active_voices() == 1);
     REQUIRE(engine.track_compressor(0)->gain_reduction_db() > 1.0f);
 
@@ -213,8 +215,8 @@ TEST_CASE("panic hold: tails, voices, FX state and gain reductions are cleared, 
     render(engine, out, 1);
     CHECK(engine.panic_holding());
     render(engine, out, blocks_for(0.6));
-    // Out over 10 ms, then nothing: the voice cut, the returns forgotten,
-    // nothing ringing in the filter or the limiter.
+    // Out over 10 ms, then nothing: the voice cut, every DELAY and REVERB
+    // tail forgotten, nothing ringing in the filter or the limiter.
     const std::size_t quiet = at + 1500;
     CHECK(max_step(out, at, quiet) <= step_before * 1.2f);
     CHECK(peak(out, quiet, out.size()) == 0.0f);
@@ -229,16 +231,14 @@ TEST_CASE("panic hold: tails, voices, FX state and gain reductions are cleared, 
         REQUIRE(engine.push_command(Command::make_note_on(60, 1.0f, 0, 0)));
         const std::size_t again = out.size();
         render(engine, out, blocks_for(0.5));
-        CHECK(peak(out, again, out.size()) > 0.1f);
+        CHECK(peak(out, again, out.size()) > 0.03f); // as before the HOLD (no returns adding to it since issue #221)
     }
 }
 
 TEST_CASE("panic hold: the track buses fade over 10 ms and come back for new notes", "[panic][engine]")
 {
-    // A DC track, no returns, no limiter: MAIN is the hush's gain x 0.5.
+    // A DC track, no limiter: MAIN is the hush's gain x 0.5.
     Engine engine(manual_config());
-    engine.set_return_delay_on(false);
-    engine.set_return_reverb_on(false);
     engine.set_master_limit_on(false);
     engine.prepare(rate, block);
     engine.publish(0, pun::test::sampler_snapshot(pun::test::dc_sample(0.5f, 480000), 60, release_envelope(1.0)));
@@ -312,9 +312,12 @@ TEST_CASE("panic: PANIC and HOLD over busy tracks don't allocate or lock on the 
             engine.publish(t, pun::test::sampler_snapshot(pun::test::sine_sample(200.0 + 50.0 * static_cast<double>(t),
                                                                                  rate, 2.0, 0.05),
                                                           60, release_envelope(0.3)));
-            REQUIRE(engine.set_track_send(t, send_a, -6.0f));
-            REQUIRE(engine.set_track_send(t, send_b, -6.0f));
             REQUIRE(engine.set_track_fx(t, 0, t % 2 == 0 ? EffectType::filter : EffectType::tremolo));
+            // A DELAY and a REVERB on half the tracks (the sends until issue #221).
+            if (t % 2 == 0) {
+                REQUIRE(engine.set_track_fx(t, 1, EffectType::delay));
+                REQUIRE(engine.set_track_fx(t, 2, EffectType::reverb));
+            }
             REQUIRE(engine.set_track_comp_on(t, t % 3 == 0));
         }
         REQUIRE(engine.push_command(Command::make_transport(TransportAction::start)));
@@ -343,8 +346,6 @@ TEST_CASE("panic: a long release is capped at 50 ms, held or already releasing, 
           "[panic][engine]")
 {
     Engine engine(manual_config());
-    engine.set_return_delay_on(false);
-    engine.set_return_reverb_on(false);
     engine.set_master_limit_on(false);
     engine.prepare(rate, block);
     // Track 0 held, track 1 already in its 30 s release at the PANIC.
@@ -395,8 +396,6 @@ TEST_CASE("panic: a release shorter than 50 ms runs as a note off would", "[pani
     std::vector<float> outs[2];
     for (int k = 0; k < 2; ++k) {
         Engine engine(manual_config());
-        engine.set_return_delay_on(false);
-        engine.set_return_reverb_on(false);
         engine.set_master_limit_on(false);
         engine.prepare(rate, block);
         engine.publish(0, pun::test::sampler_snapshot(pun::test::dc_sample(0.4f, 480000), 60, release_envelope(0.01)));
@@ -418,8 +417,6 @@ TEST_CASE("panic: a release shorter than 50 ms runs as a note off would", "[pani
 TEST_CASE("panic: a clip's next note sounds with its own long release", "[panic][engine][clip-play]")
 {
     Engine engine(manual_config());
-    engine.set_return_delay_on(false);
-    engine.set_return_reverb_on(false);
     engine.set_master_limit_on(false);
     engine.prepare(rate, block);
     engine.publish(0, pun::test::sampler_snapshot(pun::test::dc_sample(0.25f, 144000), 60, release_envelope(1.0)));

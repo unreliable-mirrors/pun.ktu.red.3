@@ -2,7 +2,7 @@
 // Copyright (C) 2026 unreliable-mirrors
 
 // DELAY as a TRACK FX (issue #217, ADR 0245). The DSP is the return delay's
-// (return_delay.cpp, ADR 0090), in a slot: the ON / OFF and Mix ramps are
+// (ReturnDelay, ADR 0090; removed by #221), in a slot: the ON / OFF and Mix ramps are
 // the chain's, the transport comes with the grid's time (EffectTime), and
 // the lines are sized for the rate in use.
 

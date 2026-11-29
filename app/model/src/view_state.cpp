@@ -64,10 +64,6 @@ std::uint32_t fold_meter(ViewState& state, const engine::MeterEvent& m) noexcept
         }
         return dirty_meters;
     }
-    if (m.is_return()) {
-        hold_peak(master.return_peak[m.return_index()], m.left, m.right);
-        return dirty_meters;
-    }
     if (m.is_cue()) {
         hold_peak(master.cue_peak, m.left, m.right);
         return dirty_meters;
@@ -462,8 +458,6 @@ std::uint32_t decay_meters(ViewState& state, double seconds) noexcept
         }
     }
     fall(state.master.peak);
-    fall(state.master.return_peak[0]);
-    fall(state.master.return_peak[1]);
     fall(state.master.cue_peak);
     return showing ? dirty_meters : dirty_none;
 }

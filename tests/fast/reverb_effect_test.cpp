@@ -13,7 +13,7 @@
 #include <pun/engine/effect.hpp>
 #include <pun/engine/engine.hpp>
 #include <pun/engine/fx_chain.hpp>
-#include <pun/engine/return_reverb.hpp>
+#include <pun/engine/reverb_network.hpp>
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -39,7 +39,7 @@ using pun::engine::EngineConfig;
 using pun::engine::Event;
 using pun::engine::FxChain;
 using pun::engine::FxScratch;
-using pun::engine::ReturnReverb;
+using pun::engine::ReverbNetwork;
 using pun::engine::ReverbParam;
 using pun::engine::TransportAction;
 using R = pun::engine::ReverbEffect;
@@ -304,7 +304,7 @@ TEST_CASE("reverb fx: lines for the rate in use, made off the audio thread; an e
     R bare;
     CHECK(bare.network().buffer_bytes() == 0);
     const auto bytes = [](std::size_t line, std::size_t pre) {
-        return (16 * (line + ReturnReverb::line_pad) + 2 * pre) * sizeof(float);
+        return (16 * (line + ReverbNetwork::line_pad) + 2 * pre) * sizeof(float);
     };
     // A power of two above 100 ms per line and above 200 ms of pre-delay.
     CHECK(reverb(params({}), 44100.0)->network().buffer_bytes() == bytes(8192, 16384));
@@ -312,7 +312,7 @@ TEST_CASE("reverb fx: lines for the rate in use, made off the audio thread; an e
     CHECK(reverb(params({}), 96000.0)->network().buffer_bytes() == bytes(16384, 32768));
     CHECK(reverb(params({}), 192000.0)->network().buffer_bytes() == bytes(32768, 65536));
     // The return keeps its 192 kHz buffers.
-    ReturnReverb ret;
+    ReverbNetwork ret;
     ret.prepare(rate);
     CHECK(ret.buffer_bytes() == bytes(32768, 65536));
 
@@ -321,9 +321,9 @@ TEST_CASE("reverb fx: lines for the rate in use, made off the audio thread; an e
         auto e = reverb(params({{R::size, 1.0f}}), sr);
         Stereo quiet = silence(block);
         run(*e, quiet); // takes its settings
-        std::array<std::uint32_t, ReturnReverb::line_count> n{};
-        ReturnReverb::line_lengths(1.0, sr, n);
-        for (std::size_t i = 0; i < ReturnReverb::line_count; ++i) {
+        std::array<std::uint32_t, ReverbNetwork::line_count> n{};
+        ReverbNetwork::line_lengths(1.0, sr, n);
+        for (std::size_t i = 0; i < ReverbNetwork::line_count; ++i) {
             CHECK(e->network().line_target(i) == static_cast<double>(n[i]));
         }
     }
@@ -352,7 +352,7 @@ TEST_CASE("reverb fx: the return's sound; RT60 follows Decay (measured)", "[fx][
         ir.right[0] = 1.0f;
         run(*e, ir);
         // The return, sized for 192 kHz: the same network, the same samples.
-        ReturnReverb ret;
+        ReverbNetwork ret;
         REQUIRE(ret.set_param(ReverbParam::decay, decay));
         REQUIRE(ret.set_param(ReverbParam::damp, 0.0f));
         REQUIRE(ret.set_param(ReverbParam::pre_delay, 0.0f));

@@ -65,7 +65,7 @@ void drain(Engine& engine) noexcept
 }
 
 // Stems (issue #158): the engine's StemTap copies each source's block into
-// its line (tracks, then the returns; left and right planar, `capacity`
+// its line (by track; left and right planar, `capacity`
 // frames each). The master comes out of the limiter `latency` frames late,
 // so the line holds the stems that long: after a block it holds `latency`
 // frames more than it hands out, and the first `given` frames line up with
@@ -315,7 +315,7 @@ ExportResult ExportRender::run(ExportSink& sink)
         StemLine line;
         std::vector<ExportStereo> stems;
         if (settings_.stems) {
-            line.sources = track_stems + return_count;
+            line.sources = track_stems;
             line.capacity = static_cast<std::uint32_t>(latency) + block;
             line.data.assign(line.sources * 2 * static_cast<std::size_t>(line.capacity), 0.0f);
             line.peaks.assign(line.sources, 0.0f);
@@ -325,14 +325,12 @@ ExportResult ExportRender::run(ExportSink& sink)
             engine->set_stem_tap({&StemLine::tap, &line});
         }
         const std::span<const ExportStereo> track_views(stems.data(), track_stems);
-        const std::span<const ExportStereo> return_views(stems.data() + track_stems, stems.size() - track_stems);
 
         ExportStart start;
         start.sample_rate = rate;
         start.music_frames = music;
         start.estimated_frames = total;
         start.tracks = track_views.size();
-        start.returns = return_views.size();
         if (!sink.begin(start)) {
             return finish(failed("the sink refused the export"));
         }
@@ -409,7 +407,6 @@ ExportResult ExportRender::run(ExportSink& sink)
             b.frames = give;
             b.master = {left.data(), right.data()};
             b.tracks = track_views;
-            b.returns = return_views;
             if (!sink.write(b)) {
                 return finish(failed("the sink refused a block", out, std::min(out, music)));
             }
@@ -435,8 +432,7 @@ ExportResult ExportRender::run(ExportSink& sink)
         r.frames = out;
         r.music_frames = std::min(out, music);
         if (settings_.stems) {
-            r.track_peaks.assign(line.peaks.begin(), line.peaks.begin() + static_cast<std::ptrdiff_t>(track_stems));
-            r.return_peaks.assign(line.peaks.begin() + static_cast<std::ptrdiff_t>(track_stems), line.peaks.end());
+            r.track_peaks = line.peaks;
         }
         return finish(std::move(r));
     } catch (const std::exception& e) {

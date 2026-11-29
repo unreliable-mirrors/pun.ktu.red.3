@@ -145,11 +145,8 @@
 // feed back), every bus goes through its TRACK FX chain (in place;
 // fx_chain.hpp), its compressor (in place, when on; track_compressor.hpp)
 // and its channel (Level, Pan, MUTE;
-// track_channel.hpp) into MAIN in track order, its sends A and B (PRE or
-// POST; track_send.hpp) into the two return buses, return A through its
-// DELAY (return_delay.hpp), return B through its REVERB (return_reverb.hpp),
-// each return (x its
-// Return level) into MAIN after the tracks, the master gain is applied,
+// track_channel.hpp) into MAIN in track order (no sends or returns since
+// ADR 0245: DELAY and REVERB are TRACK FX), the master gain is applied,
 // MAIN goes through the master COMP ▸ LIMIT (track_compressor.hpp,
 // master_limiter.hpp; the limiter delays it by output_latency()) and the
 // master fader, CLIP is checked, and MAIN is the master (meter events at
@@ -364,15 +361,12 @@
 #include <pun/engine/track_channel.hpp>
 #include <pun/engine/fx_chain.hpp>
 #include <pun/engine/midi_fx.hpp>
-#include <pun/engine/return_delay.hpp>
-#include <pun/engine/return_reverb.hpp>
 #include <pun/engine/chain.hpp>
 #include <pun/engine/scene_history.hpp>
 #include <pun/engine/scene_store.hpp>
 #include <pun/engine/set_state.hpp>
 #include <pun/engine/track_compressor.hpp>
 #include <pun/engine/master_limiter.hpp>
-#include <pun/engine/track_send.hpp>
 #include <pun/engine/voice_pool.hpp>
 #include <pun/engine/worker_pool.hpp>
 
@@ -520,12 +514,10 @@ struct EngineConfig {
 // EXPORT stems (issue #158, ADR 0182): a tap on the mix, for an offline
 // export (ExportRender) only. Called from inside render(), on its thread and
 // under the audio-thread rules (no allocation, locks, I/O or waiting), once
-// per block for each track (source 0 .. track_count() - 1) and then each
-// return (source track_count() + r), with that source's share of MAIN for
-// the block:
-//   a track: its bus after TRACK FX, compressor, Level / Pan / MUTE (the
-//            samples it adds to MAIN; its sends still feed the returns);
-//   a return: its bus after its DELAY / REVERB and Return level.
+// per block for each track (source 0 .. track_count() - 1), with that
+// track's share of MAIN for the block: its bus after TRACK FX (its DELAYs
+// and REVERBs included, ADR 0245), compressor, Level / Pan / MUTE (the
+// samples it adds to MAIN).
 // nullptr (both sides): the source added nothing this block (silence).
 // The pointers are the mixer's own buses, valid during the call only.
 // MAIN's input to the master (COMP, LIMIT, fader) is the sources' sum times
@@ -679,10 +671,10 @@ public:
     //     sounding notes get their note offs (the clips play on, their
     //     next notes sound).
     //   PANIC HOLD (`hold`): PANIC, and the track buses (after the FX chain
-    //     and the compressor, so the sends, MAIN and CUE) fade to silence
-    //     over panic_fade_ms while the DELAY and REVERB fade out their
-    //     tails; silent, the voices are cut, the tails forgotten, every FX
-    //     chain's effects reset, every track compressor's and the master
+    //     and the compressor, so MAIN and CUE) fade to silence over
+    //     panic_fade_ms; silent, the voices are cut, every FX chain's
+    //     effects reset (every DELAY's and REVERB's tail forgotten, ADR
+    //     0245), every track compressor's and the master
     //     COMP's reduction reset and the LIMIT reset (its own 5 ms fade);
     //     then the tracks fade back in over panic_fade_ms.
     // The 1 s hold that makes a tap a HOLD belongs to the input layer.
@@ -737,7 +729,7 @@ public:
     // pass is pressed once: armed disarms, recording stops at the bar line);
     // its sound goes (clear_track_sound) and its zone takes the defaults
     // (SetTrack{}, a root by hand too); its channel goes back to SetChannel{}
-    // (Level, Pan, MUTE, sends and taps, compressor, TRACK FX, MIDI FX);
+    // (Level, Pan, MUTE, compressor, TRACK FX, MIDI FX);
     // CUE off, no source, monitor off, the take length back to
     // default_take_bars; its slot in every scene is emptied (no scene undo
     // step: the delete is not undone either); the assignments that target
@@ -890,8 +882,8 @@ public:
     bool set_track_pan(std::size_t track, float pan) noexcept;
     bool set_track_mute(std::size_t track, bool on) noexcept;
     // SOLO (issue #176, ADR 0203). Any thread. While any track is soloed,
-    // every track not soloed is silent on MAIN, its sends cut (MUTE's fade);
-    // a muted track stays silent soloed or not; the returns play on; a cued
+    // every track not soloed is silent on MAIN (MUTE's fade);
+    // a muted track stays silent soloed or not; a cued
     // track goes to CUE as it would. A change bumps the set revision. False
     // for a track out of range; track_solo() is false for one.
     bool set_track_solo(std::size_t track, bool on) noexcept;
@@ -967,50 +959,8 @@ public:
     {
         return track < track_count_ ? &comps_[track] : nullptr;
     }
-    // Sends A and B (issue #48, ADR 0060, 0066; track_send.hpp): per track,
-    // send A (to return A, DELAY) and B (to return B, REVERB), an amount in
-    // dB (-inf, the default, to +6; clamped) tapping POST (after Level, Pan
-    // and MUTE; the default) or PRE (after the compressor, before Level and
-    // Pan). MUTE cuts both, PRE included. Any thread; the audio thread picks
-    // a change up at its next block and ramps over
-    // EngineConfig::channel_smoothing_ms. False for a track or send out of
-    // range, or NaN.
-    bool set_track_send(std::size_t track, std::size_t send, float db) noexcept;
-    bool set_track_send_tap(std::size_t track, std::size_t send, SendTap tap) noexcept;
-    // Any thread. Defaults for a track out of range.
-    [[nodiscard]] TrackSendsStatus track_sends(std::size_t track) const noexcept;
-    // The track's sends (tests: their gains; nullptr out of range).
-    [[nodiscard]] const TrackSends* track_send(std::size_t track) const noexcept
-    {
-        return track < track_count_ ? &sends_[track] : nullptr;
-    }
-    // The two return buses (issue #48, ADR 0066): each sums its sends and
-    // goes into MAIN after the tracks and before the master gain, x its
-    // Return level in dB (-inf to +6, clamped; 0 dB by default; ramped like
-    // a track's Level). Return A runs its DELAY in place first (issue #49);
-    // return B its REVERB (issue #50). Any thread. False for
-    // a return out of range or NaN.
-    bool set_return_level(std::size_t ret, float db) noexcept;
-    // Any thread. 0 dB for a return out of range.
-    [[nodiscard]] float return_level(std::size_t ret) const noexcept;
-    // Return A's DELAY (issue #49, ADR 0066; return_delay.hpp): ON by
-    // default; its parameters by DelayParam (clamped; NaN refused). Any
-    // thread.
-    void set_return_delay_on(bool on) noexcept;
-    bool set_return_delay_param(DelayParam p, float value) noexcept;
-    [[nodiscard]] ReturnDelayStatus return_delay_status() const noexcept { return return_delay_.status(tempo_bpm()); }
-    // The DELAY itself (tests: its time, whether it runs).
-    [[nodiscard]] const ReturnDelay& return_delay() const noexcept { return return_delay_; }
-    // Return B's REVERB (issue #50, ADR 0066; return_reverb.hpp): ON by
-    // default, always 100% wet; its parameters by ReverbParam (clamped; NaN
-    // refused). Any thread.
-    void set_return_reverb_on(bool on) noexcept;
-    bool set_return_reverb_param(ReverbParam p, float value) noexcept;
-    [[nodiscard]] ReturnReverbStatus return_reverb_status() const noexcept { return return_reverb_.status(); }
-    // The REVERB itself (tests: its line lengths, whether it runs).
-    [[nodiscard]] const ReturnReverb& return_reverb() const noexcept { return return_reverb_; }
 
-    // MASTER (issue #51, ADR 0066): MAIN (tracks + returns, x the master
+    // MASTER (issue #51, ADR 0066): MAIN (the tracks, x the master
     // gain) goes through a fixed COMP ▸ LIMIT, then the master fader, then
     // out. Any thread; the audio thread picks a change up at its next block.
     // The master compressor is a TrackCompressor (track_compressor.hpp;
@@ -1055,8 +1005,8 @@ public:
     //   so a 2-output device or an offline export never has cue).
     // - A cued track's channel output (after Level, Pan, MUTE) goes to the
     //   CUE bus instead of MAIN, crossfaded over the channel's smoothing
-    //   time; its sends (PRE and POST) are held (ramped to 0) while it is
-    //   there. Several tracks may be on cue.
+    //   time (its TRACK FX, DELAY and REVERB included, go with it). Several
+    //   tracks may be on cue.
     // - The CUE output: the cued tracks' sum, delayed by output_latency()
     //   so it lines up with MAIN, blended with MAIN after the limiter and
     //   before the master fader: out = cue_level x ((1 - mix) x CUE + mix x
@@ -1181,7 +1131,7 @@ public:
     //   range of 0 / 0 removes it (ok whether it was there or not).
     // - remove_modulation: removes that one.
     // - clear_modulator: no type, default settings, none of its assignments.
-    // Targets so far: the channel (channel_address: level, pan, sends A / B).
+    // Targets: mod_params.hpp (the channel: level, pan; ...).
     [[nodiscard]] ModResult set_modulator(std::size_t modulator, const ModulatorSettings& settings) noexcept;
     [[nodiscard]] ModResult set_modulator_setting(std::size_t modulator, std::size_t setting, float value) noexcept;
     [[nodiscard]] ModResult assign_modulation(const ModAssignment& assignment) noexcept;
@@ -2101,8 +2051,7 @@ private:
                  std::uint32_t in_offset, std::uint32_t frames) noexcept;
     // Audio thread: every used bus through its channel into MAIN (left /
     // right, zeroed by the caller), the master gain (issue #41).
-    void mix_tracks(float* left, float* right, float gain, std::uint32_t frames, const EffectTime& time,
-                    bool playing) noexcept;
+    void mix_tracks(float* left, float* right, float gain, std::uint32_t frames) noexcept;
     // Audio thread: MAIN through COMP ▸ LIMIT ▸ fader, CLIP, the meters (issue #51).
     void master(float* left, float* right, std::uint32_t frames) noexcept;
     // Audio thread (issue #52): the CUE output into cue_left_ / cue_right_
@@ -2374,21 +2323,6 @@ private:
     std::vector<std::unique_ptr<FxChain>> fx_;
     // Track compressors (issue #47): one per track, made at construction.
     std::unique_ptr<TrackCompressor[]> comps_;
-    // Sends and returns (issue #48): two sends per track, made at
-    // construction; the two return buses (planar: return r's left at 2r,
-    // right at 2r + 1, max_block_size frames each) sized in prepare(); a
-    // TrackChannel per return for its Return level (pan and mute unused)
-    // and its meter.
-    std::unique_ptr<TrackSends[]> sends_;
-    std::array<TrackChannel, return_count> returns_;
-    std::vector<float> return_buses_;
-    std::array<float*, return_count> return_left_{};  // audio thread: into return_buses_
-    std::array<float*, return_count> return_right_{};
-    std::array<std::uint8_t, return_count> return_used_{}; // audio thread: the return holds this block's sound
-    // Return A's DELAY (issue #49): in place on return A's bus.
-    ReturnDelay return_delay_;
-    // Return B's REVERB (issue #50): in place on return B's bus.
-    ReturnReverb return_reverb_;
     FxScratch fx_scratch_;
     double fx_fade_ms_ = 20.0;
     double meter_hz_ = 30.0;
@@ -2574,7 +2508,7 @@ private:
     void midi_fx_mod_begin_block() noexcept;
     std::vector<std::int32_t> midi_mod_sub_; // per track: the sub-block its chain has, this block (-1: none)
     bool midi_mod_any_ = false;              // a chain is modulated
-    // The track compressor, the returns and the master (issue #116, ADR 0144;
+    // The track compressor and the master (issue #116, ADR 0144;
     // engine_mod.cpp). Each runs its processor once per 32-frame sub-block
     // with that sub-block's sums when one of its sums moves in this block
     // (false: not modulated, or every sum 0: the caller runs the block as
@@ -2583,24 +2517,15 @@ private:
     // master's, index.master(master_comp_slot, 0)).
     bool comp_modulated(TrackCompressor& comp, std::size_t first, float* left, float* right, std::uint32_t frames,
                         bool has_input) noexcept;
-    // Return r's DELAY (r 0) or REVERB (r 1), in place on its bus; `used`
-    // as their process() (or-ed over the sub-blocks).
-    bool return_fx_modulated(std::size_t r, std::uint32_t frames, bool has_input, const EffectTime& time,
-                             bool playing, bool& used) noexcept;
-    // Return r's Level: its bus into MAIN (used) or skipped.
-    bool return_level_modulated(std::size_t r, float* left, float* right, std::uint32_t frames, bool used) noexcept;
     bool limiter_modulated(float* left, float* right, std::uint32_t frames) noexcept;
     bool master_fader_modulated(float* left, float* right, std::uint32_t frames) noexcept;
-    // Audio thread, in mix_tracks: track t's channel and sends under
-    // modulation, sub-block by sub-block (false: not modulated, the block
-    // goes as one).
-    bool mix_track_modulated(std::size_t t, float* left, float* right, std::uint32_t frames, bool to_cue,
-                             unsigned& returns_written) noexcept;
-    // One stretch [offset, offset + n) of track t's channel, sends and CUE
-    // route (their begin_block done); returns the returns written.
-    unsigned mix_track(std::size_t t, float* left, float* right, std::uint32_t offset, std::uint32_t n,
-                       std::uint32_t frames) noexcept;
-    void return_apply(std::size_t r, float* left, float* right, std::uint32_t offset, std::uint32_t n) noexcept;
+    // Audio thread, in mix_tracks: track t's channel under modulation,
+    // sub-block by sub-block (false: not modulated, the block goes as one).
+    bool mix_track_modulated(std::size_t t, float* left, float* right, std::uint32_t frames, bool to_cue) noexcept;
+    // One stretch [offset, offset + n) of track t's channel and CUE route
+    // (their begin_block done).
+    void mix_track(std::size_t t, float* left, float* right, std::uint32_t offset, std::uint32_t n,
+                   std::uint32_t frames) noexcept;
     [[nodiscard]] float* bus(std::size_t track, std::size_t side) noexcept
     {
         return buses_.data() + (track * 2 + side) * max_block_size_;
@@ -2631,11 +2556,9 @@ private:
         }
     }
     [[nodiscard]] static SetCompressor comp_set(const TrackCompressor& comp) noexcept;
-    [[nodiscard]] std::array<SetSend, send_count> sends_set(std::size_t track) const noexcept;
     [[nodiscard]] SetFxChain fx_set(std::size_t track) const;
     [[nodiscard]] SetMidiFxChain midi_fx_set(std::size_t track) const;
     [[nodiscard]] SetChannel channel_set(std::size_t track) const;
-    [[nodiscard]] SetReturns returns_set() const noexcept;
     [[nodiscard]] SetMaster master_set() const noexcept;
     // A change to a track's chain (false: refused), bumping on a difference.
     template <typename Change>
@@ -2643,7 +2566,6 @@ private:
     template <typename Change>
     bool change_track_midi_fx(std::size_t track, Change&& change);
     void restore_channel(std::size_t track, const SetChannel& want);
-    void restore_returns(const SetReturns& want);
     void restore_master(const SetMaster& want);
     // Clips and scenes (issue #138).
     void capture_clips_and_scenes(SetState& state) const;

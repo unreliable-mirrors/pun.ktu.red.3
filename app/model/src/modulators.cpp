@@ -7,7 +7,6 @@
 #include <pun/engine/effect.hpp>
 #include <pun/engine/master_limiter.hpp>
 #include <pun/engine/midi_fx.hpp>
-#include <pun/engine/return_delay.hpp>
 #include <pun/engine/track_compressor.hpp>
 #include <pun/ui/note_name.hpp>
 
@@ -1540,7 +1539,7 @@ std::optional<ModulatorsDemo> parse_modulators_demo(std::string_view name)
             for (std::size_t k = 0; k < n; ++k) {
                 engine::ModAssignment a;
                 a.modulator = static_cast<std::uint8_t>(m);
-                a.target = engine::channel_address(k, static_cast<ChannelParam>((m + k) % 4));
+                a.target = engine::channel_address(k, static_cast<ChannelParam>((m + k) % engine::channel_param_count));
                 set_mod_range(a, engine::default_mod_range(d.bank[m].type));
                 d.assignments.push_back(a);
             }
@@ -1570,11 +1569,12 @@ std::optional<ModulatorsDemo> parse_modulators_demo(std::string_view name)
         add(engine::modulator_setting_address(10, static_cast<std::size_t>(engine::MacroSetting::value)), 0.0f, false,
             engine::ModRange{0.0f, 0.50f});
         add(engine::track_comp_address(3, static_cast<std::size_t>(engine::CompParam::threshold)), -0.20f, true);
-        add(engine::return_address(0, static_cast<std::size_t>(engine::DelayParam::feedback)), 0.35f);
+        // Issue #221: the returns went; the master COMP's Ratio in their place.
+        add(engine::master_address(engine::master_comp_slot, static_cast<std::size_t>(engine::CompParam::ratio)), 0.35f);
         add(engine::midi_fx_address(2, 0, engine::ArpMidiEffect::gate), 0.60f);
         add(engine::track_fx_address(6, 2, engine::DistortionEffect::drive), 0.25f); // T07 FX3: an empty slot
         add(engine::track_fx_address(4, 1, engine::DistortionEffect::type), 0.15f);  // a choice: ignored
-        add(engine::return_address(1, engine::return_level_param), -0.45f);
+        add(engine::master_address(engine::master_comp_slot, static_cast<std::size_t>(engine::CompParam::makeup)), -0.45f);
         add(engine::master_address(engine::master_limit_slot, static_cast<std::size_t>(engine::LimitParam::ceiling)),
             0.10f);
     }
@@ -1596,7 +1596,7 @@ std::optional<ModulatorsDemo> parse_modulators_demo(std::string_view name)
         if (name == "brackets") {
             // TRACK FX (with --demo-track-fx=n4): two on Drive, MAX on the
             // filter's Cutoff, an off ENV dashed on Depth, four on FX3's Mix
-            // (three drawn, "M1+3"), MIN on Level, Pan and Send A.
+            // (three drawn, "M1+3"), MIN on Level, Pan and COMP's Thresh.
             d.assign_tab = Tab::track_fx;
             add(0, track_fx_address(0, 1, engine::DistortionEffect::drive), 0.30f);
             add(6, track_fx_address(0, 1, engine::DistortionEffect::drive), 0.15f);
@@ -1608,7 +1608,7 @@ std::optional<ModulatorsDemo> parse_modulators_demo(std::string_view name)
             add(4, channel_address(0, ChannelParam::level), -1.0f);
             add(11, channel_address(0, ChannelParam::level), 0.20f); // M12: off
             add(1, channel_address(0, ChannelParam::pan), 0.40f);
-            add(5, channel_address(0, ChannelParam::send_a), 0.50f);
+            add(5, engine::track_comp_address(0, static_cast<std::size_t>(engine::CompParam::threshold)), 0.50f);
         } else if (name == "brackets-shape") {
             // SHAPE (with --demo-shape): T01's filter and envelope.
             d.selected = 2;
@@ -1620,12 +1620,15 @@ std::optional<ModulatorsDemo> parse_modulators_demo(std::string_view name)
             add(1, engine::sound_address(0, SoundParam::cutoff), 0.15f);
             add(10, engine::sound_address(0, SoundParam::sustain), -0.50f);
         } else if (name == "brackets-master") {
-            // MASTER: DELAY, REVERB, the returns, LIMIT, the master Level.
+            // MASTER: COMP, LIMIT, the master Level (the returns went, issue #221).
             d.assign_tab = Tab::master;
-            add(0, engine::return_address(0, static_cast<std::size_t>(engine::DelayParam::feedback)), 0.35f);
-            add(2, engine::return_address(1, static_cast<std::size_t>(engine::ReverbParam::size)), 0.80f);
-            add(6, engine::return_address(1, static_cast<std::size_t>(engine::ReverbParam::decay)), 0.25f);
-            add(3, engine::return_address(0, engine::return_level_param), 0.30f); // off
+            const auto comp = [](engine::CompParam p) {
+                return engine::master_address(engine::master_comp_slot, static_cast<std::size_t>(p));
+            };
+            add(0, comp(engine::CompParam::threshold), 0.35f);
+            add(2, comp(engine::CompParam::ratio), 0.80f);
+            add(6, comp(engine::CompParam::release), 0.25f);
+            add(3, comp(engine::CompParam::attack), 0.30f); // off
             add(1, engine::master_address(engine::master_level_slot, 0), -0.30f);
             add(10, engine::master_address(engine::master_limit_slot,
                                            static_cast<std::size_t>(engine::LimitParam::ceiling)),
@@ -1650,8 +1653,8 @@ std::optional<ModulatorsDemo> parse_modulators_demo(std::string_view name)
                 track_fx_address(0, 3, mix),
                 channel_address(0, ChannelParam::level),
                 channel_address(0, ChannelParam::pan),
-                channel_address(0, ChannelParam::send_a),
-                channel_address(0, ChannelParam::send_b),
+                engine::track_comp_address(0, static_cast<std::size_t>(engine::CompParam::threshold)),
+                engine::track_comp_address(0, static_cast<std::size_t>(engine::CompParam::ratio)),
             };
             for (std::size_t m = 0; m < engine::modulator_count; ++m) {
                 for (std::size_t k = 0; k < 4; ++k) {
@@ -1688,7 +1691,8 @@ std::optional<ModulatorsDemo> parse_modulators_demo(std::string_view name)
         } else if (name == "assign-master") {
             d.assign = 0;
             d.assign_tab = Tab::master;
-            add(0, engine::return_address(0, static_cast<std::size_t>(engine::DelayParam::feedback)), 0.35f);
+            add(0, engine::master_address(engine::master_comp_slot, static_cast<std::size_t>(engine::CompParam::threshold)),
+                0.35f);
         } else {
             return std::nullopt;
         }

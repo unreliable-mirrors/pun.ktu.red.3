@@ -8,8 +8,8 @@
 // choices, the pictures at 400, MIDI learn's names, MASTER's last 8 bars
 // folded into the view state, the demo states; and end to end with an
 // engine: every knob and switch through the view model to the engine's
-// returns, master chain, fader, CUE and click calls, the tracks feeding each
-// return, the cue list and ALL TO MAIN, the outputs reported, and a change
+// master chain, fader, CUE and click calls (no returns since ADR 0245,
+// issue #221; the layout is ADR 0248's), the cue list and ALL TO MAIN, the outputs reported, and a change
 // made elsewhere seen by the poll.
 
 #include <pun/engine/engine.hpp>
@@ -26,11 +26,9 @@
 
 using Catch::Approx;
 using pun::engine::CompParam;
-using pun::engine::DelayParam;
 using pun::engine::Event;
 using pun::engine::LimitParam;
 using pun::engine::MeterEvent;
-using pun::engine::ReverbParam;
 using pun::ui::BottomHeight;
 using pun::ui::MasterAction;
 using pun::ui::MasterCtl;
@@ -83,25 +81,27 @@ struct Fixture {
 TEST_CASE("master: the tab fits 44 px targets at 1280, 1920 and 2560 and every height", "[ui][master]")
 {
     using pun::ui::MasterLayout;
+    using pun::ui::MasterSection;
     for (const int frame_w : {1280, 1920, 2560}) {
         const int w = frame_w - pun::ui::frame::switcher_width; // the bottom row's content
+        const bool wide = w >= pun::ui::master::wide_min;       // 1920 and 2560
         for (const auto h : {BottomHeight::folded, BottomHeight::normal, BottomHeight::grown}) {
             INFO("width " << w << ", height " << static_cast<int>(h));
             const auto l = pun::ui::layout_master(w, h);
             const Rect block{0, 0, w, static_cast<int>(h)};
             const bool folded = h == BottomHeight::folded;
             const bool grown = h == BottomHeight::grown;
+            const auto section = [&](MasterSection s) { return l.section[static_cast<std::size_t>(s)]; };
             // Pressable parts: 44 px or more, inside the block.
-            std::vector<Rect> press{l.delay_head, l.reverb_head, l.comp_head, l.limit_head, l.cue_list, l.panic,
-                                    l.height_tile};
+            std::vector<Rect> press{l.comp_head, l.limit_head, l.cue_list, l.panic, l.height_tile};
             if (folded) {
                 press.push_back(l.meter); // also the CLIP tap
             } else {
                 CHECK(inside(l.meter, block)); // a meter; CLIP is its own tile
-
                 press.push_back(l.clip);
                 press.push_back(l.main_out);
                 press.push_back(l.cue_out);
+                press.push_back(l.cue_clear);
             }
             for (const auto& r : l.ctl) {
                 if (!r.empty()) {
@@ -118,14 +118,14 @@ TEST_CASE("master: the tab fits 44 px targets at 1280, 1920 and 2560 and every h
                 CHECK(r.w >= 44);
                 CHECK(r.h >= 44);
             }
-            // Nothing overlaps (the folded meter is also the CLIP tap).
+            // Nothing overlaps (the folded meter is also the CLIP tap); VIEW's
+            // place (issue #226) is kept clear too.
             std::vector<Rect> all = press;
             if (!folded) {
                 all.push_back(l.meter);
             }
-            for (const auto& r : {l.comp_gr, l.limit_gr, l.limit_latency, l.delay_picture, l.reverb_picture, l.comp_curve,
-                                  l.delay_feeds, l.reverb_feeds, l.comp_history, l.limit_history, l.history,
-                                  l.click_title}) {
+            for (const auto& r : {l.comp_gr, l.limit_gr, l.limit_latency, l.comp_curve, l.comp_history, l.limit_history,
+                                  l.history, l.click_title, l.arrow, l.view}) {
                 if (!r.empty()) {
                     CHECK(inside(r, block));
                     all.push_back(r);
@@ -140,56 +140,95 @@ TEST_CASE("master: the tab fits 44 px targets at 1280, 1920 and 2560 and every h
                     CHECK_FALSE(overlaps(all[a], all[b]));
                 }
             }
-            // The sections in 0066's order, left to right.
-            for (std::size_t s = 1; s < pun::ui::master_section_count; ++s) {
-                CHECK(l.section[s].x >= l.section[s - 1].right());
+            // Signal order (ADR 0248): COMP > LIMIT > the master fader > the
+            // outputs > CUE, left to right; then PANIC and HEIGHT.
+            for (const auto s : {MasterSection::limit, MasterSection::out}) {
+                CHECK(section(s).x >= section(static_cast<MasterSection>(static_cast<int>(s) - 1)).right());
             }
-            // What each height shows (0066).
+            CHECK(section(MasterSection::out).x < section(MasterSection::cue).x);
+            CHECK(l.panic.x >= section(MasterSection::cue).right());
+            CHECK(l.height_tile.x >= l.panic.right());
+            CHECK(l.height_tile.right() <= w);
+            // No DELAY or REVERB, no Return faders: the ON squares are COMP's and LIMIT's.
+            CHECK(pun::ui::master_ctl_count == 13);
+            CHECK(pun::ui::master_switch_count == 7);
             if (folded) {
+                // The COMP and LIMIT heads, MAIN's meter, the master level, CUE
+                // MIX, who is on cue, PANIC.
                 CHECK(ctl(l, MasterCtl::level).w >= 100); // a horizontal master level
-                CHECK(ctl(l, MasterCtl::delay_time).empty());
-                CHECK(ctl(l, MasterCtl::comp_thresh).empty());
-                CHECK(l.comp_gr.empty()); // the GR as text in the heads
-                CHECK(l.main_out.empty());
-                CHECK(l.delay_head.w <= pun::ui::master::folded_head_max);
-            } else {
+                CHECK(ctl(l, MasterCtl::cue_mix).w >= 100); // and CUE MIX
                 for (std::size_t c = 0; c < pun::ui::master_ctl_count; ++c) {
                     const auto mc = static_cast<MasterCtl>(c);
-                    const bool second = mc == MasterCtl::comp_knee || mc == MasterCtl::limit_lookahead ||
-                                        mc == MasterCtl::click_level;
-                    CHECK(l.ctl[c].empty() == (second && !grown));
-                    if (!l.ctl[c].empty()) {
-                        CHECK(l.ctl[c].h >= 62); // the label and a 44 px tile
-                    }
+                    CHECK(l.ctl[c].empty() == (mc != MasterCtl::level && mc != MasterCtl::cue_mix));
                 }
-                for (const auto s : {MasterSwitch::delay_sync, MasterSwitch::delay_ping, MasterSwitch::comp_auto}) {
-                    CHECK_FALSE(sw(l, s).empty());
-                }
-                for (const auto s : {MasterSwitch::delay_tail, MasterSwitch::reverb_freeze, MasterSwitch::reverb_tail,
-                                     MasterSwitch::limit_tp, MasterSwitch::click_on, MasterSwitch::click_route,
-                                     MasterSwitch::count_in}) {
-                    CHECK(sw(l, s).empty() == !grown);
-                }
-                for (const auto s : {MasterSwitch::delay_on, MasterSwitch::reverb_on, MasterSwitch::comp_on,
-                                     MasterSwitch::limit_on}) {
-                    CHECK(sw(l, s).empty()); // the ON squares are the heads'
-                }
-                // The Return faders and the master fader: vertical, both rows tall.
-                CHECK(ctl(l, MasterCtl::return_a).h > 120);
-                CHECK(ctl(l, MasterCtl::return_b).h > 120);
-                CHECK(ctl(l, MasterCtl::level).h > 100);
-                CHECK_FALSE(l.limit_latency.empty());
-                for (const auto& r : {l.delay_picture, l.reverb_picture, l.comp_curve, l.delay_feeds, l.reverb_feeds,
-                                      l.comp_history, l.limit_history, l.history, l.click_title}) {
-                    CHECK(r.empty() == !grown);
-                }
-                // Tiles at most 64 px wide; the cue section takes the rest.
-                CHECK(ctl(l, MasterCtl::delay_fdbk).w <= pun::ui::master::tile_w_max);
-                CHECK(l.section[static_cast<std::size_t>(pun::ui::MasterSection::cue)].right() <= w);
-                if (frame_w == 1920) {
-                    CHECK(ctl(l, MasterCtl::delay_fdbk).w == 64);
+                CHECK(l.comp_gr.empty()); // the GR as text in the heads
+                CHECK(l.main_out.empty());
+                CHECK(l.cue_clear.empty());
+                CHECK(l.view.empty());
+                CHECK(l.comp_head.w == (wide ? 256 : 180));
+                CHECK(l.limit_head.x > l.comp_head.right());
+                CHECK(l.meter.x > l.limit_head.right());
+                CHECK(ctl(l, MasterCtl::cue_mix).x > ctl(l, MasterCtl::level).right());
+                CHECK(l.cue_list.x > ctl(l, MasterCtl::cue_mix).right());
+                CHECK(l.panic.x > l.cue_list.right());
+                continue;
+            }
+            for (std::size_t c = 0; c < pun::ui::master_ctl_count; ++c) {
+                const auto mc = static_cast<MasterCtl>(c);
+                const bool second = mc == MasterCtl::comp_knee || mc == MasterCtl::limit_lookahead;
+                const bool click = mc == MasterCtl::click_level;
+                CHECK(l.ctl[c].empty() == ((second && !grown) || (click && !wide && !grown)));
+                if (!l.ctl[c].empty()) {
+                    CHECK(l.ctl[c].h >= 62); // the label and a 44 px tile
                 }
             }
+            CHECK_FALSE(sw(l, MasterSwitch::comp_auto).empty());
+            CHECK(sw(l, MasterSwitch::limit_tp).empty() == !grown);
+            // The click: a column at 220 and 400 at 1920; at 1280 a row under
+            // the cue list at 400 only (ADR 0248).
+            for (const auto s : {MasterSwitch::click_on, MasterSwitch::click_route, MasterSwitch::count_in}) {
+                CHECK(sw(l, s).empty() == (!wide && !grown));
+            }
+            if (wide) {
+                CHECK(sw(l, MasterSwitch::click_on).x > l.cue_list.right());
+                CHECK(sw(l, MasterSwitch::click_on).right() < l.panic.x);
+                CHECK_FALSE(l.click_title.empty());
+            } else if (grown) {
+                CHECK(sw(l, MasterSwitch::click_on).y > l.cue_clear.bottom());
+                CHECK(sw(l, MasterSwitch::click_on).x == l.cue_list.x);
+                CHECK(sw(l, MasterSwitch::count_in).right() <= l.cue_list.right());
+            }
+            for (const auto s : {MasterSwitch::comp_on, MasterSwitch::limit_on}) {
+                CHECK(sw(l, s).empty()); // the ON squares are the heads'
+            }
+            // The master fader: vertical, both rows tall; MAIN's meter beside it.
+            CHECK(ctl(l, MasterCtl::level).h > 100);
+            CHECK(l.meter.x >= ctl(l, MasterCtl::level).right());
+            CHECK_FALSE(l.limit_latency.empty());
+            // COMP's arrow into LIMIT; MAIN over CUE; ALL TO MAIN under the cue list.
+            CHECK(l.arrow.x >= section(MasterSection::comp).right());
+            CHECK(l.arrow.right() <= section(MasterSection::limit).x);
+            CHECK(l.main_out.x == l.cue_out.x);
+            CHECK(l.cue_out.y > l.main_out.bottom());
+            CHECK(l.cue_clear.y > l.cue_list.bottom());
+            CHECK(l.cue_clear.x == l.cue_list.x);
+            // A full-height PANIC, VIEW's 44 px place above HEIGHT.
+            CHECK(l.panic.h == static_cast<int>(h) - 2 * pun::ui::master::pad);
+            CHECK(l.view.h == 44);
+            CHECK(l.view.x == l.height_tile.x);
+            CHECK(l.view.bottom() < l.height_tile.y);
+            for (const auto& r : {l.comp_curve, l.comp_history, l.limit_history, l.history}) {
+                CHECK(r.empty() == !grown);
+            }
+            // The sizes of the mockup (ADR 0248): COMP 226 px at 1920 (its knobs
+            // 68), 166 at 1280 (48).
+            CHECK(section(MasterSection::comp).w == (wide ? 226 : 166));
+            CHECK(ctl(l, MasterCtl::comp_thresh).w == (wide ? 68 : 48));
+            CHECK(section(MasterSection::limit).w == (wide ? 156 : 116));
+            CHECK(section(MasterSection::out).w == (wide ? 128 : 96));
+            CHECK(l.main_out.w == (wide ? 170 : 120));
+            CHECK(l.panic.w == (wide ? 150 : 100));
+            CHECK(l.cue_list.w >= pun::ui::master::cue_list_min);
         }
     }
 }
@@ -202,58 +241,6 @@ TEST_CASE("master: knobs show and write their ranges; switches cycle", "[ui][mas
         return t ? *t : pun::ui::format_value(pun::ui::master_ctl_spec(c, f.v()), v);
     };
     const pun::ui::ClickView& click = f.model.state().click;
-
-    // The delay's Time: synced (1/8D by default), a step over 15 rates; FREE: ms.
-    auto spec = pun::ui::master_ctl_spec(MasterCtl::delay_time, f.v());
-    CHECK(spec.max == 14.0f);
-    const float step = pun::ui::master_ctl_value(MasterCtl::delay_time, f.v(), click);
-    CHECK(text(MasterCtl::delay_time, step) == "1/8D");
-    CHECK(pun::ui::set_master_ctl(f.model, MasterCtl::delay_time, step + 1.0f));
-    CHECK(f.engine.return_delay_status().params[static_cast<std::size_t>(DelayParam::division)] == 1.0f); // 1/4T
-    CHECK(f.engine.return_delay_status().params[static_cast<std::size_t>(DelayParam::feel)] == 1.0f);
-    CHECK(pun::ui::set_master_switch(f.model, MasterSwitch::delay_sync, 1)); // FREE
-    spec = pun::ui::master_ctl_spec(MasterCtl::delay_time, f.v());
-    CHECK(spec.unit == "MS");
-    CHECK(pun::ui::set_master_ctl(f.model, MasterCtl::delay_time, 250.0f));
-    CHECK(f.engine.return_delay_status().params[static_cast<std::size_t>(DelayParam::free_ms)] == 250.0f);
-    CHECK(text(MasterCtl::delay_time, 250.0f) == "250MS");
-    CHECK(text(MasterCtl::delay_time, 1200.0f) == "1.20S");
-    // HP and LP read OFF at their ends (0090).
-    CHECK(text(MasterCtl::delay_hp, 20.0f) == "OFF");
-    CHECK(text(MasterCtl::delay_hp, 80.0f) == "80HZ");
-    CHECK(text(MasterCtl::delay_lp, 20000.0f) == "OFF");
-    CHECK(text(MasterCtl::delay_lp, 8000.0f) == "8.00K");
-    CHECK(pun::ui::set_master_ctl(f.model, MasterCtl::delay_fdbk, 60.0f));
-    CHECK(f.engine.return_delay_status().params[static_cast<std::size_t>(DelayParam::feedback)] == Approx(0.6f));
-    CHECK(pun::ui::set_master_ctl(f.model, MasterCtl::delay_mix, 50.0f));
-    CHECK(f.engine.return_delay_status().params[static_cast<std::size_t>(DelayParam::mix)] == Approx(0.5f));
-    CHECK(pun::ui::set_master_ctl(f.model, MasterCtl::delay_hp, 200.0f));
-    CHECK(pun::ui::set_master_ctl(f.model, MasterCtl::delay_lp, 5000.0f));
-    CHECK(f.engine.return_delay_status().params[static_cast<std::size_t>(DelayParam::hp_hz)] == Approx(200.0f));
-    CHECK(f.engine.return_delay_status().params[static_cast<std::size_t>(DelayParam::lp_hz)] == Approx(5000.0f));
-
-    // The Return faders: -60 is -inf, 0 dB notch, +6 at the top.
-    CHECK(text(MasterCtl::return_a, -60.0f) == "-INF");
-    CHECK(text(MasterCtl::return_a, 0.0f) == "+0.0");
-    CHECK(pun::ui::set_master_ctl(f.model, MasterCtl::return_a, -60.0f));
-    CHECK(std::isinf(f.engine.return_level(0)));
-    CHECK(pun::ui::set_master_ctl(f.model, MasterCtl::return_b, 3.0f));
-    CHECK(f.engine.return_level(1) == Approx(3.0f));
-    CHECK(pun::ui::master_ctl_value(MasterCtl::return_a, f.v(), click) == -60.0f);
-
-    // The REVERB.
-    CHECK(pun::ui::set_master_ctl(f.model, MasterCtl::reverb_size, 80.0f));
-    CHECK(pun::ui::set_master_ctl(f.model, MasterCtl::reverb_decay, 4.5f));
-    CHECK(pun::ui::set_master_ctl(f.model, MasterCtl::reverb_pre, 40.0f));
-    CHECK(pun::ui::set_master_ctl(f.model, MasterCtl::reverb_damp, 10.0f));
-    CHECK(pun::ui::set_master_ctl(f.model, MasterCtl::reverb_width, 0.0f));
-    const auto rv = f.engine.return_reverb_status().params;
-    CHECK(rv[static_cast<std::size_t>(ReverbParam::size)] == Approx(0.8f));
-    CHECK(rv[static_cast<std::size_t>(ReverbParam::decay)] == Approx(4.5f));
-    CHECK(rv[static_cast<std::size_t>(ReverbParam::pre_delay)] == Approx(40.0f));
-    CHECK(rv[static_cast<std::size_t>(ReverbParam::damp)] == Approx(0.1f));
-    CHECK(rv[static_cast<std::size_t>(ReverbParam::width)] == 0.0f);
-    CHECK(text(MasterCtl::reverb_decay, 4.5f) == "4.50S");
 
     // The master COMP and LIMIT.
     CHECK(pun::ui::set_master_ctl(f.model, MasterCtl::comp_thresh, -30.0f));
@@ -287,11 +274,9 @@ TEST_CASE("master: knobs show and write their ranges; switches cycle", "[ui][mas
     CHECK(pun::ui::set_master_ctl(f.model, MasterCtl::click_level, -60.0f));
     CHECK(std::isinf(f.engine.click_level_db()));
 
-    // Switches: OFF / ON, ST / PING, SYNC / FREE, the click's route and count-in.
+    // Switches: OFF / ON, the click's route and count-in.
     (void)f.update();
-    for (const auto s : {MasterSwitch::delay_on, MasterSwitch::reverb_on, MasterSwitch::limit_on}) {
-        CHECK(pun::ui::master_switch_index(s, f.v(), click) == 1); // ON by default (0090, 0091, 0092)
-    }
+    CHECK(pun::ui::master_switch_index(MasterSwitch::limit_on, f.v(), click) == 1); // ON by default (0092)
     CHECK(pun::ui::master_switch_index(MasterSwitch::comp_on, f.v(), click) == 0);
     for (std::size_t i = 0; i < pun::ui::master_switch_count; ++i) {
         const auto s = static_cast<MasterSwitch>(i);
@@ -301,11 +286,10 @@ TEST_CASE("master: knobs show and write their ranges; switches cycle", "[ui][mas
         const auto n = static_cast<int>(pun::ui::master_switch_choices(s).size());
         CHECK(pun::ui::master_switch_index(s, f.v(), f.model.state().click) == (before + 1) % n);
     }
-    CHECK_FALSE(f.engine.return_delay_status().on);
     CHECK(f.engine.master_comp().on);
     CHECK(f.engine.master_comp().auto_makeup);
     CHECK_FALSE(f.engine.master_limit().true_peak);
-    CHECK(f.engine.return_reverb_status().params[static_cast<std::size_t>(ReverbParam::freeze)] == 1.0f);
+    CHECK_FALSE(f.engine.master_limit().on);
     CHECK(f.engine.click_on());
     CHECK(f.engine.click_route() == pun::engine::Engine::ClickRoute::main);
     CHECK(f.engine.count_in_bars() == 1);
@@ -313,17 +297,11 @@ TEST_CASE("master: knobs show and write their ranges; switches cycle", "[ui][mas
     CHECK(f.engine.count_in_bars() == 2);
 }
 
-TEST_CASE("master: heads, GR, the cue list, feeds and the output picker", "[ui][master]")
+TEST_CASE("master: heads, GR, the cue list and the output picker", "[ui][master]")
 {
     Fixture f;
-    CHECK(pun::ui::delay_summary(f.v()) == "1/8D \xc2\xb7 FB 35% \xc2\xb7 ST");
-    CHECK(pun::ui::reverb_summary(f.v()) == "2.0 S \xc2\xb7 PRE 10 MS");
     CHECK(pun::ui::limit_summary(f.v()) == "-0.3 DBFS \xc2\xb7 TP");
     CHECK(pun::ui::limit_latency_text(f.v()) == "LAT 64 FR \xc2\xb7 1.33 MS"); // 0092's default
-    (void)f.model.set_return_delay_on(false);
-    CHECK(pun::ui::delay_summary(f.v()).starts_with("OFF"));
-    (void)f.model.set_return_reverb_param(ReverbParam::freeze, 1.0f);
-    CHECK(pun::ui::reverb_summary(f.v()).starts_with("FROZEN"));
     (void)f.model.set_master_limit_on(false);
     CHECK(pun::ui::limit_latency_text(f.v()) == "NO LATENCY");
 
@@ -346,19 +324,6 @@ TEST_CASE("master: heads, GR, the cue list, feeds and the output picker", "[ui][
     CHECK_FALSE(f.engine.track_cue(1));
     CHECK_FALSE(f.engine.track_cue(3));
     CHECK(pun::ui::cued_tracks(f.v()).empty());
-
-    // Which tracks feed each return: an amount above -inf, not muted.
-    CHECK(pun::ui::return_feeds(f.v(), 0).empty());
-    (void)f.model.set_track_send(0, 0, -10.0f);
-    (void)f.model.set_track_send(2, 0, -6.0f);
-    (void)f.model.set_track_send(2, 1, 0.0f);
-    CHECK(pun::ui::return_feeds(f.v(), 0) == std::vector<std::size_t>{0, 2});
-    CHECK(pun::ui::return_feeds(f.v(), 1) == std::vector<std::size_t>{2});
-    (void)f.model.set_track_mute(2, true); // MUTE cuts both sends (0060)
-    CHECK(pun::ui::return_feeds(f.v(), 0) == std::vector<std::size_t>{0});
-    CHECK(pun::ui::return_feeds(f.v(), 1).empty());
-    CHECK(pun::ui::feeds_text({}, 6) == "NO SENDS");
-    CHECK(pun::ui::feeds_text({"T01", "T02", "T03"}, 2) == "FROM T01 T02 +1");
 
     // Outputs: no device, a 2-output device (NEEDS 4 OUTS), 8 outputs.
     const OutputsView none{};
@@ -512,50 +477,6 @@ TEST_CASE("master: CUE on a second device: the picker's devices, the texts, a lo
     CHECK(watch.update(failed).empty());
 }
 
-TEST_CASE("master: the delay's taps and the reverb's decay at 400", "[ui][master]")
-{
-    Fixture f;
-    (void)f.model.set_return_delay_param(DelayParam::feedback, 0.5f);
-    auto taps = pun::ui::delay_taps_picture(f.v(), 170);
-    CHECK(taps.b.empty()); // ST: one line
-    std::vector<float> peaks;
-    for (const float y : taps.a) {
-        if (y > 0.0f) {
-            peaks.push_back(y);
-        }
-    }
-    REQUIRE(peaks.size() == 8);
-    for (std::size_t i = 0; i < peaks.size(); ++i) {
-        CHECK(peaks[i] == Approx(std::pow(0.5f, static_cast<float>(i)))); // Fdbk per repeat
-    }
-    CHECK(taps.caption.starts_with("TAPS"));
-    (void)f.model.set_return_delay_param(DelayParam::ping_pong, 1.0f);
-    taps = pun::ui::delay_taps_picture(f.v(), 170);
-    REQUIRE_FALSE(taps.b.empty());
-    int left = 0;
-    int right = 0;
-    for (std::size_t i = 0; i < taps.a.size(); ++i) {
-        left += taps.a[i] > 0.0f ? 1 : 0;
-        right += taps.b[i] > 0.0f ? 1 : 0;
-    }
-    CHECK(left == 4); // PING alternates
-    CHECK(right == 4);
-
-    // The decay: from the pre-delay, falling to the bottom (-60 dB) at Decay;
-    // the top end faster with Damp; flat while frozen.
-    auto decay = pun::ui::reverb_decay_picture(f.v(), 101);
-    CHECK(decay.a.front() == 0.0f); // nothing during Pre
-    CHECK(*std::max_element(decay.a.begin(), decay.a.end()) == Approx(1.0f).margin(0.02));
-    CHECK(decay.a.back() == 0.0f);
-    for (std::size_t i = 0; i < decay.a.size(); ++i) {
-        CHECK(decay.b[i] <= decay.a[i] + 1e-6f);
-    }
-    (void)f.model.set_return_reverb_param(ReverbParam::freeze, 1.0f);
-    decay = pun::ui::reverb_decay_picture(f.v(), 101);
-    CHECK(decay.a.back() == 1.0f);
-    CHECK(decay.caption.starts_with("FROZEN"));
-}
-
 TEST_CASE("master: MIDI learn names, value actions and the demo states", "[ui][master]")
 {
     for (std::size_t c = 0; c < pun::ui::master_ctl_count; ++c) {
@@ -576,12 +497,17 @@ TEST_CASE("master: MIDI learn names, value actions and the demo states", "[ui][m
     CHECK(pun::ui::master_action_name({MasterAction::Kind::clip}) == "master_clip");
     CHECK(pun::ui::master_action_name({MasterAction::Kind::cue_clear}) == "master_cue_clear");
     CHECK(pun::ui::parse_master_action("master_level")->ctl == MasterCtl::level);
-    CHECK(pun::ui::parse_master_action("master_return_a")->ctl == MasterCtl::return_a);
+    CHECK(pun::ui::parse_master_action("master_cue_mix")->ctl == MasterCtl::cue_mix);
+    // The returns' went with them (issue #221): an old binding names nothing.
+    for (const auto* old : {"master_return_a", "master_return_b", "master_delay_time", "master_delay_on",
+                            "master_reverb_size", "master_reverb_freeze"}) {
+        CHECK_FALSE(pun::ui::parse_master_action(old));
+    }
     CHECK(pun::ui::parse_master_action("master_limit_tp")->sw == MasterSwitch::limit_tp);
     CHECK_FALSE(pun::ui::parse_master_action("master_nothing"));
     CHECK_FALSE(pun::ui::parse_master_action("trackfx_level"));
 
-    for (const auto* name : {"default", "reducing", "clip", "returns", "cue", "nocue", "click", "off", "pick", "device",
+    for (const auto* name : {"default", "reducing", "clip", "cue", "nocue", "click", "off", "pick", "device",
                              "lost", "pickdevice"}) {
         INFO(name);
         const auto d = pun::ui::parse_master_demo(name);
@@ -598,6 +524,7 @@ TEST_CASE("master: MIDI learn names, value actions and the demo states", "[ui][m
         CHECK(pun::ui::cue_output_text(s.outputs) == "HEADPHONES (REALTEK) 1/2");
     }
     CHECK_FALSE(pun::ui::parse_master_demo("nothing"));
+    CHECK_FALSE(pun::ui::parse_master_demo("returns")); // gone with them
     const auto clip = *pun::ui::parse_master_demo("clip");
     pun::ui::ViewState s;
     pun::ui::demo_master_state(s, clip, 0.0);
@@ -633,16 +560,15 @@ TEST_CASE("master: MAIN's peak and both GRs keep the last 8 bars in the view sta
 TEST_CASE("master: the view model polls changes made elsewhere and shows its own at once", "[ui][master]")
 {
     Fixture f;
-    CHECK(f.v().delay.on);
     CHECK(f.v().limit.on);
     CHECK(f.v().cue_mix == Approx(0.3f));
     CHECK(f.v().track_count == f.engine.track_count());
     // Elsewhere (the utility window, a mapping): seen by the next update.
     f.engine.set_master_comp_on(true);
-    (void)f.engine.set_return_level(1, -3.0f);
+    (void)f.engine.set_cue_mix(0.6f);
     CHECK((f.update() & pun::ui::dirty_master_tab) != 0);
     CHECK(f.v().comp.on);
-    CHECK(f.v().return_db[1] == Approx(-3.0f));
+    CHECK(f.v().cue_mix == Approx(0.6f));
     CHECK((f.update() & pun::ui::dirty_master_tab) == 0); // nothing new
     // Its own: at once, and dirty at the next update.
     CHECK(f.model.set_master_level(-12.0f));

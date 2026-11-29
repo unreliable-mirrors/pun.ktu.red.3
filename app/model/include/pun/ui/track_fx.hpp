@@ -18,12 +18,12 @@
 //   move: an empty slot is + ADD (the add strip for that slot).
 // - The channel end: COMP (ON, Thresh, Ratio, Makeup, Attack, Release, AUTO,
 //   the grey GR bar), the output (Level, the stereo meter, the bar's peak and
-//   the CLIP latch), Pan, MUTE, SOLO, CUE, and sends A / B with POST / PRE.
+//   the CLIP latch), and a full-width Pan with MUTE, SOLO and CUE stacked
+//   under it (no sends since ADR 0245, 0248).
 // - Heights: 64 folded (ON squares, names, meters, COMP ON and GR, a
-//   horizontal Level, MUTE, SOLO, CUE, the send amounts as text), 220 (every
-//   control), 400 (+ a live picture per effect, the second-level settings,
-//   COMP's Knee and transfer curve, the peak of the last 8 bars, where each
-//   send goes).
+//   horizontal Level, MUTE, SOLO, CUE), 220 (every control), 400 (+ a live
+//   picture per effect, the second-level settings, COMP's Knee and transfer
+//   curve, the peak of the last 8 bars, F4 MASTER).
 // - MIDI learn: app actions that follow the selected track ("trackfx_fx2_drive",
 //   "trackfx_level"), or pinned to an engine track ("trackfx_t03_fx1_on");
 //   knobs are value actions.
@@ -33,7 +33,6 @@
 #include <pun/engine/effect.hpp>
 #include <pun/engine/fx_chain.hpp>
 #include <pun/engine/track_compressor.hpp>
-#include <pun/engine/track_send.hpp>
 #include <pun/ui/controls.hpp>
 #include <pun/ui/frame_layout.hpp>
 #include <pun/ui/view_state.hpp>
@@ -270,24 +269,22 @@ struct FxPicture {
 
 enum class EndCtl : std::uint8_t {
     comp_thresh, comp_ratio, comp_makeup, comp_attack, comp_release, comp_knee, // tile knobs (CompParam)
-    level, pan, send_a, send_b,                                                    // knobs
+    level, pan,                                                                     // knobs (the sends went, issue #221)
     count
 };
 inline constexpr std::size_t end_ctl_count = static_cast<std::size_t>(EndCtl::count);
 [[nodiscard]] ValueSpec end_ctl_value_spec(EndCtl ctl);
-// Compact: for a 44 px tile ("Thr", "Atk", "A Dly").
+// Compact: for a 44 px tile ("Thr", "Atk").
 [[nodiscard]] std::string_view end_ctl_label(EndCtl ctl, bool compact = false);
 // The readout where format_value would not say it: -INF, L40 / C / R40.
 [[nodiscard]] std::optional<std::string> end_ctl_value_text(EndCtl ctl, float value);
-// A send amount or Level in dB from its knob (the bottom, -60, is -inf), and back.
+// A Level in dB from its knob (the bottom, -60, is -inf), and back.
 [[nodiscard]] float knob_db(float value) noexcept;
 [[nodiscard]] float db_knob(float db) noexcept;
 // The compressor parameter of a COMP knob.
 [[nodiscard]] engine::CompParam comp_param_of(EndCtl ctl) noexcept;
 // "4.0:1 · -18.0 DB", "OFF · ..."; "AUTO +10.5" style makeup is the knob's.
 [[nodiscard]] std::string comp_summary(const engine::TrackCompressorStatus& comp);
-// The send line at 64 and the destinations at 400.
-[[nodiscard]] std::string send_amount_text(float db);
 
 // ---------------------------------------------------------------------------
 // Layout
@@ -307,9 +304,12 @@ inline constexpr int comp_knob_max = 60;
 inline constexpr int comp_w = 3 * 44 + 2 * 4 + 4 + 10; // 3 knobs a row and the GR bar
 inline constexpr int out_w = 76;
 inline constexpr int out_min = 64;    // Level and a narrower meter, beside the peek (issue #219)
-inline constexpr int mix_min = 4 * 44 + 3 * 4;
-inline constexpr int mix_narrow = 2 * 44 + 4; // Pan, MUTE, SOLO, CUE over the sends (1280, issue #219)
-inline constexpr int mix_cell_max = 96;
+// The mix column (ADR 0248, issue #221): a full-width Pan, MUTE, SOLO and
+// CUE stacked under it, 92 px at 1280 and 126 at 1920.
+inline constexpr int mix_min = 92;
+inline constexpr int mix_max = 126;
+inline constexpr int mix_button_h = 48;
+inline constexpr int mix_gap = 6;
 inline constexpr int history_h = 96;   // 400: the last 8 bars
 // The peek (ADR 0248): the hidden page's 4 heads in the room the end leaves;
 // 180 px at 1920, 100 at 1280.
@@ -359,7 +359,6 @@ struct TrackFxLayout {
     Rect peek;
     Rect peek_title;
     std::array<Rect, track_fx_slots> peek_heads{};
-    bool narrow_mix = false; // the sends' taps only at 400 (see layout_track_fx)
     // The channel end.
     Rect end;
     Rect comp_on;
@@ -371,21 +370,18 @@ struct TrackFxLayout {
     Rect meter;       // the stereo meter (at 64: also the CLIP tap)
     Rect clip;        // CLIP / the bar's peak (tap clears)
     Rect history;     // 400: the last 8 bars
-    Rect mute;
-    Rect solo;        // issue #177 (ADR 0203): beside MUTE
+    Rect mute;        // under Pan (64: in the row)
+    Rect solo;        // issue #177 (ADR 0203): under MUTE
     Rect cue;
-    std::array<Rect, 2> send_tap{}; // POST / PRE
-    Rect sends_text;  // 64: the amounts; 400: where they go
     Rect master;      // 400: F4 MASTER
 };
 // The tab in a `width` x `height` block (64, 220 or 400; block coordinates),
 // showing `page` (0 or 1) at 220 / 400.
 //
-// Until the sends go (issue #221, ADR 0248), the peek takes its room from
-// the channel end: COMP's knobs stay 44 px and the output narrows to 68 px
-// (1920); where even that leaves under 100 px (1280), the mix column is two
-// cells wide (`narrow_mix`): Pan, MUTE, SOLO, CUE down the first, the sends
-// down the second, their POST / PRE taps at 400 only (220 says them as text).
+// Issue #221 (ADR 0248, 0256): the channel end at its narrowest (COMP's
+// knobs 44 px, the output 64, the mix column 92) leaves the peek 100 px at
+// 1280; where there is more, the output widens to 76, COMP's knobs to 60 and
+// the mix column to 126 before the peek grows past 100 (186 at 1920).
 [[nodiscard]] TrackFxLayout layout_track_fx(int width, BottomHeight height, std::size_t page = 0);
 
 // The add strip (+ ADD, or REPLACE) in the slots' place.
@@ -476,7 +472,7 @@ inline constexpr std::size_t track_fx_edit_count = static_cast<std::size_t>(Trac
 
 struct TrackFxAction {
     enum class Kind : std::uint8_t {
-        bypass, fx_on, fx_control, comp_on, comp_auto, end_knob, mute, cue, clip, send_tap,
+        bypass, fx_on, fx_control, comp_on, comp_auto, end_knob, mute, cue, clip,
         solo, // issue #177
         page, // issue #219 (ADR 0248): PAGE, a press flips
     };
@@ -484,18 +480,17 @@ struct TrackFxAction {
     std::size_t slot = 0;             // fx_on, fx_control
     std::string key;                  // fx_control: track_fx_controls()' key
     EndCtl knob = EndCtl::level;      // end_knob
-    std::size_t send = 0;             // send_tap
     std::optional<std::size_t> track; // pinned to this engine track; none: the selected one
     friend bool operator==(const TrackFxAction&, const TrackFxAction&) = default;
 };
 // "trackfx_bypass", "trackfx_fx2_on", "trackfx_fx2_drive", "trackfx_comp_on",
 // "trackfx_comp_auto", "trackfx_comp_thresh", "trackfx_level", "trackfx_pan",
-// "trackfx_send_a", "trackfx_send_a_pre", "trackfx_mute", "trackfx_solo",
+// "trackfx_mute", "trackfx_solo",
 // "trackfx_cue", "trackfx_clip", "trackfx_page"; pinned: "trackfx_t03_fx1_on"
 // (engine track 3, 1-based). PAGE is the tab's, never pinned.
 [[nodiscard]] std::string track_fx_action_name(const TrackFxAction& action);
 [[nodiscard]] std::optional<TrackFxAction> parse_track_fx_action(std::string_view name);
-// A knob (an effect's tile, COMP's, Level, Pan, the sends): a value action.
+// A knob (an effect's tile, COMP's, Level, Pan): a value action.
 [[nodiscard]] bool is_track_fx_value_action(std::string_view name);
 // A learned control's new value on a slot of the hidden page, which its
 // peek head shows for a moment instead of turning the page (ADR 0248):
@@ -518,8 +513,6 @@ struct TrackFxDemo {
     std::optional<float> pan;
     bool mute = false;
     bool cue = false;
-    std::array<std::optional<float>, 2> sends{};
-    std::array<bool, 2> pre{};
     bool clip = false;           // the view state's CLIP latch
     bool meters = true;          // peaks in the view state
     TrackFxUi::Mode mode = TrackFxUi::Mode::slots;
@@ -527,7 +520,7 @@ struct TrackFxDemo {
     std::size_t page = 0; // issue #219: the page shown
 };
 // empty, n4, tremolo, distortion, bitcrusher, filter, lofi, autopan,
-// delayreverb (issue #220), eq (issue #228), comp, sends, mute, cue, clip,
+// delayreverb (issue #220), eq (issue #228), comp, mix, mute, cue, clip,
 // bypass, off, edit, add, replace; issue #219: n6 (6 of 8 slots: FILTER,
 // DISTORTION, TREMOLO, LO-FI, AUTOPAN, a BITCRUSHER turned off; 7 and 8
 // empty), n6p2 (on page 5-8), n6add (+ ADD on slot 8), n6edit (the edit

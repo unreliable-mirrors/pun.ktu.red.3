@@ -198,7 +198,7 @@ bool delay_filter_off(bool hp, float hz) noexcept
     return hp ? hz <= DelayEffect::min_hz * 1.001f : hz >= DelayEffect::max_hz * 0.999f;
 }
 
-// REVERB's settings, clamped as ReturnReverb's setter does (0091).
+// REVERB's settings, clamped as ReverbNetwork's setter does (0091).
 constexpr float reverb_min_decay = 0.2f;
 constexpr float reverb_max_decay = 20.0f;
 constexpr float reverb_max_pre = 200.0f;
@@ -483,8 +483,6 @@ const char* comp_key(EndCtl c) noexcept
     case EndCtl::comp_knee: return "comp_knee";
     case EndCtl::level: return "level";
     case EndCtl::pan: return "pan";
-    case EndCtl::send_a: return "send_a";
-    case EndCtl::send_b: return "send_b";
     case EndCtl::count: break;
     }
     return "";
@@ -1504,9 +1502,7 @@ ValueSpec end_ctl_value_spec(EndCtl ctl)
     case EndCtl::comp_attack: return ValueSpec{0.1f, 100.0f, 10.0f, 1, Curve::exponential, "MS"};
     case EndCtl::comp_release: return ValueSpec{5.0f, 2000.0f, 100.0f, 0, Curve::exponential, "MS"};
     case EndCtl::comp_knee: return ValueSpec{0.0f, 24.0f, 6.0f, 1, Curve::linear, ""};
-    case EndCtl::level:
-    case EndCtl::send_a:
-    case EndCtl::send_b: return ValueSpec{-60.0f, 6.0f, ctl == EndCtl::level ? 0.0f : -60.0f, 1, Curve::linear, ""};
+    case EndCtl::level: return ValueSpec{-60.0f, 6.0f, 0.0f, 1, Curve::linear, ""};
     case EndCtl::pan: return ValueSpec{-100.0f, 100.0f, 0.0f, 0, Curve::linear, "", true};
     case EndCtl::count: break;
     }
@@ -1521,8 +1517,6 @@ std::string_view end_ctl_label(EndCtl ctl, bool compact)
         case EndCtl::comp_makeup: return "Make";
         case EndCtl::comp_attack: return "Atk";
         case EndCtl::comp_release: return "Rel";
-        case EndCtl::send_a: return "A Dly";
-        case EndCtl::send_b: return "B Rev";
         default: break;
         }
     }
@@ -1535,8 +1529,6 @@ std::string_view end_ctl_label(EndCtl ctl, bool compact)
     case EndCtl::comp_knee: return "Knee";
     case EndCtl::level: return "Level";
     case EndCtl::pan: return "Pan";
-    case EndCtl::send_a: return "A Delay";
-    case EndCtl::send_b: return "B Reverb";
     case EndCtl::count: break;
     }
     return "";
@@ -1555,9 +1547,7 @@ float db_knob(float db) noexcept
 std::optional<std::string> end_ctl_value_text(EndCtl ctl, float value)
 {
     switch (ctl) {
-    case EndCtl::level:
-    case EndCtl::send_a:
-    case EndCtl::send_b: return value <= -60.0f ? std::string("-INF") : signed_fixed(value, 1);
+    case EndCtl::level: return value <= -60.0f ? std::string("-INF") : signed_fixed(value, 1);
     case EndCtl::pan: {
         const int p = static_cast<int>(std::lround(value));
         return p == 0 ? std::string("C") : (p < 0 ? "L" : "R") + std::to_string(std::abs(p));
@@ -1588,11 +1578,6 @@ std::string comp_summary(const engine::TrackCompressorStatus& comp)
     const auto text = fixed(comp.params[static_cast<std::size_t>(CompParam::ratio)], 1) + ":1" + std::string(dot) +
                       fixed(comp.params[static_cast<std::size_t>(CompParam::threshold)], 1) + " DB";
     return comp.on ? text : "OFF" + std::string(dot) + text;
-}
-
-std::string send_amount_text(float db)
-{
-    return db <= -60.0f || !(db == db) ? "-INF" : signed_fixed(db, 1);
 }
 
 // ---------------------------------------------------------------------------
@@ -1759,18 +1744,28 @@ TrackFxLayout layout_track_fx(int width, BottomHeight height, std::size_t page)
     // 4 full slots (0115's fluid ones), the peek, the channel end. The slots
     // are sized first against the narrowest end and peek.
     const int left = l.chain.right() + gap;
-    const int end_narrow = comp_w + gap + out_min + gap + mix_narrow;
-    const int end_wide = comp_w + gap + out_min + 4 + gap + mix_min;
-    const int space = right - left - end_narrow - gap - peek_min - gap;
+    const int end_min = comp_w + gap + out_min + gap + mix_min;
+    const int space = right - left - end_min - gap - peek_min - gap;
     const int sw = std::min(slot_max, std::max(44, (space - 3 * slot_gap) / 4));
     const int slots_w = 4 * sw + 3 * slot_gap;
     const int room = right - left - slots_w - gap; // the peek, a gap, the end
-    // Until the sends go (issue #221), the peek takes the end's spare room:
-    // the four-cell mix column where 100 px are left beside it (1920), else
-    // the two-cell one (1280).
-    l.narrow_mix = room - gap - end_wide < peek_min;
-    const int peek_w = std::clamp(room - gap - (l.narrow_mix ? end_narrow : end_wide), 44, peek_max);
-    const int end_room = room - gap - peek_w;
+
+    // The channel end at its narrowest, then (issue #221, ADR 0248, 0256)
+    // what is left over the peek's 100 px widens it: the output to 76 px,
+    // COMP's knobs to 60 (their labels whole), the mix column to 126; the
+    // peek takes the rest (about 180 px at 1920), up to a slot's width, and
+    // the mix column anything past that.
+    int extra = std::max(0, room - gap - end_min - peek_min);
+    const auto take_extra = [&](int want) {
+        const int got = std::clamp(want, 0, extra);
+        extra -= got;
+        return got;
+    };
+    const int out = out_min + take_extra(out_w - out_min);
+    const int ck = 44 + take_extra(3 * (comp_knob_max - 44)) / 3;
+    int mix_w = mix_min + take_extra(mix_max - mix_min);
+    const int peek_w = std::min(peek_max, peek_min + extra);
+    mix_w += std::max(0, room - gap - peek_w - (3 * ck + 2 * 4 + 4 + 10) - gap - out - gap - mix_w);
 
     const int sx = l.page == 0 ? left : left + peek_w + gap;
     const int px = l.page == 0 ? left + slots_w + gap : left;
@@ -1788,22 +1783,7 @@ TrackFxLayout layout_track_fx(int width, BottomHeight height, std::size_t page)
         l.peek_heads[hidden * track_fx_page_slots + k] = Rect{px, hy + static_cast<int>(k) * (hh + head_gap), peek_w, hh};
     }
 
-    // The channel end, right-aligned. Four-cell mix: the output widens to 76
-    // px first, then COMP's knobs (to 60 px: their labels whole), then the
-    // mix column's cells (to 96 px).
-    int out = out_min;
-    int ck = 44;
-    int mix_w = mix_narrow;
-    if (l.narrow_mix) {
-        out = std::clamp(end_room - comp_w - 2 * gap - mix_narrow, out_min, out_w);
-    } else {
-        int extra = std::max(0, end_room - (comp_w + gap + out_min + gap + mix_min));
-        out = std::min(out_w, out_min + extra);
-        extra -= out - out_min;
-        ck = std::min(comp_knob_max, 44 + extra / 3 / 3);
-        const int cw = 3 * ck + 2 * 4 + 4 + 10;
-        mix_w = std::clamp(end_room - cw - out - 2 * gap, mix_min, 4 * mix_cell_max + 3 * 4);
-    }
+    // The channel end, right-aligned.
     const int cw = 3 * ck + 2 * 4 + 4 + 10;
     const int end_w = cw + gap + out + gap + mix_w;
     l.end = Rect{right - end_w, y0, end_w, ih};
@@ -1841,48 +1821,16 @@ TrackFxLayout layout_track_fx(int width, BottomHeight height, std::size_t page)
     at(EndCtl::level) = Rect{x1, y0, 44, out_bottom - y0};
     l.meter = Rect{x1 + 48, y0 + label_h, out - 48, out_bottom - y0 - label_h};
 
-    // Pan, MUTE, SOLO (issue #177), CUE; the sends and their taps.
+    // The mix column (ADR 0248): a full-width Pan, MUTE, SOLO (issue #177)
+    // and CUE stacked under it (126 x 48 at 1920, 92 x 48 at 1280); at 400
+    // F4 MASTER at its foot.
     const int x2 = x1 + out + gap;
-    if (l.narrow_mix) {
-        // Two cells: Pan, MUTE, SOLO, CUE down the first; the sends down the
-        // second, their taps under them at 400 (at 220 the sends' line says them).
-        constexpr int c = 44;
-        const int xb = x2 + c + 4;
-        at(EndCtl::pan) = Rect{x2, y0, c, kh};
-        l.mute = Rect{x2, y0 + kh + 4, c, 44};
-        l.solo = Rect{x2, l.mute.bottom() + 4, c, 44};
-        l.cue = Rect{x2, l.solo.bottom() + 4, c, 44};
-        at(EndCtl::send_a) = Rect{xb, y0, c, kh};
-        if (grown) {
-            l.send_tap[0] = Rect{xb, y0 + kh + 4, c, kh};
-            at(EndCtl::send_b) = Rect{xb, l.send_tap[0].bottom() + 4, c, kh};
-            l.send_tap[1] = Rect{xb, at(EndCtl::send_b).bottom() + 4, c, kh};
-            l.master = Rect{x2, y0 + ih - 44, mix_w, 44};
-            const int s2 = std::max(l.cue.bottom(), l.send_tap[1].bottom()) + 4;
-            l.sends_text = Rect{x2, s2, mix_w, std::max(0, l.master.y - 4 - s2)};
-        } else {
-            at(EndCtl::send_b) = Rect{xb, y0 + kh + 4, c, kh};
-            const int s2 = at(EndCtl::send_b).bottom() + 4;
-            l.sends_text = Rect{xb, s2, c, std::max(0, y0 + ih - s2)};
-        }
-        return l;
-    }
-    const int c = (mix_w - 12) / 4;
-    at(EndCtl::pan) = Rect{x2, y0, c, kh};
-    l.mute = Rect{x2 + (c + 4), y0 + label_h, c, 44};
-    l.solo = Rect{x2 + 2 * (c + 4), y0 + label_h, c, 44};
-    l.cue = Rect{x2 + 3 * (c + 4), y0 + label_h, c, 44};
-    const int s1 = y0 + kh + 4;
-    at(EndCtl::send_a) = Rect{x2, s1, c, kh};
-    l.send_tap[0] = Rect{x2 + (c + 4), s1, c, kh};
-    at(EndCtl::send_b) = Rect{x2 + 2 * (c + 4), s1, c, kh};
-    l.send_tap[1] = Rect{x2 + 3 * (c + 4), s1, c, kh};
-    const int s2 = s1 + kh + 4;
+    at(EndCtl::pan) = Rect{x2, y0, mix_w, 44};
+    l.mute = Rect{x2, at(EndCtl::pan).bottom() + mix_gap, mix_w, mix_button_h};
+    l.solo = Rect{x2, l.mute.bottom() + mix_gap, mix_w, mix_button_h};
+    l.cue = Rect{x2, l.solo.bottom() + mix_gap, mix_w, mix_button_h};
     if (grown) {
-        l.master = Rect{x2, y0 + ih - 44, std::min(mix_w, 2 * c + 4), 44};
-        l.sends_text = Rect{x2, s2, mix_w, std::max(0, l.master.y - 4 - s2)};
-    } else {
-        l.sends_text = Rect{x2, s2, mix_w, std::max(0, y0 + ih - s2)};
+        l.master = Rect{x2, y0 + ih - 44, mix_w, 44};
     }
     return l;
 }
@@ -2177,7 +2125,6 @@ std::string track_fx_action_name(const TrackFxAction& a)
     case Kd::solo: return s + "solo";
     case Kd::cue: return s + "cue";
     case Kd::clip: return s + "clip";
-    case Kd::send_tap: return s + (a.send == 0 ? "send_a_pre" : "send_b_pre");
     case Kd::page: return std::string(prefix) + "page"; // issue #219: the tab's, never pinned
     }
     return s;
@@ -2227,10 +2174,6 @@ std::optional<TrackFxAction> parse_track_fx_action(std::string_view name)
     }
     if (name == "clip") {
         return simple(Kd::clip);
-    }
-    if (name == "send_a_pre" || name == "send_b_pre") {
-        a.send = name == "send_a_pre" ? 0 : 1;
-        return simple(Kd::send_tap);
     }
     for (std::size_t c = 0; c < end_ctl_count; ++c) {
         if (name == comp_key(static_cast<EndCtl>(c))) {
@@ -2359,21 +2302,17 @@ std::optional<TrackFxDemo> parse_track_fx_demo(std::string_view name)
         d.fx = {{0, T::distortion}};
         d.comp = true;
         d.comp_gr_db = 7.5f;
-    } else if (name == "sends") {
+    } else if (name == "mix") { // issue #221: was "sends"; Pan and Level off their defaults
         d.fx = four;
         d.params = four_params;
-        d.sends = {-10.0f, -4.5f};
-        d.pre = {false, true};
         d.pan = -0.4f;
         d.level_db = -3.0f;
     } else if (name == "mute") {
         d.fx = four;
         d.mute = true;
-        d.sends = {-10.0f, -20.0f};
     } else if (name == "cue") {
         d.fx = four;
         d.cue = true;
-        d.sends = {-10.0f, -20.0f};
     } else if (name == "clip") {
         d.fx = four;
         d.params = four_params;

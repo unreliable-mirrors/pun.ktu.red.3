@@ -8,6 +8,7 @@
 #include "support/realtime_stress.hpp"
 #include "support/test_samples.hpp"
 
+#include <pun/engine/delay_effect.hpp>
 #include <pun/engine/engine.hpp>
 #include <pun/engine/set_state.hpp>
 
@@ -498,12 +499,9 @@ TEST_CASE("edits to a track's sounds bump the set revision; derived changes don'
 namespace {
 
 using pun::engine::CompParam;
-using pun::engine::DelayParam;
 using pun::engine::EffectType;
 using pun::engine::LimitParam;
 using pun::engine::MidiFxType;
-using pun::engine::ReverbParam;
-using pun::engine::SendTap;
 using pun::engine::SetChannel;
 
 constexpr float minus_inf = -std::numeric_limits<float>::infinity();
@@ -524,11 +522,6 @@ SetState edit_mixer(Engine& e)
     c.level_db = -3.5f;
     c.pan = -0.25f;
     c.mute = true;
-    REQUIRE(e.set_track_send(0, 0, -6.0f));
-    REQUIRE(e.set_track_send_tap(0, 0, SendTap::pre));
-    REQUIRE(e.set_track_send(0, 1, -12.25f));
-    c.sends[0] = {-6.0f, SendTap::pre};
-    c.sends[1] = {-12.25f, SendTap::post};
     REQUIRE(e.set_track_comp_on(0, true));
     REQUIRE(e.set_track_comp_auto_makeup(0, true));
     const float comp[] = {-24.0f, 6.0f, 3.0f, 250.0f, 2.0f, 4.0f};
@@ -566,32 +559,20 @@ SetState edit_mixer(Engine& e)
     c.midi_fx.slots[1].params[pun::engine::ArpMidiEffect::octaves] = 3.0f;
     c.midi_fx.bypass = true;
 
-    // Track 3: its fader all the way down, a send up.
+    // Track 3: its fader all the way down, a DELAY and a REVERB in slots 7
+    // and 8 (where a send and a return were, until issue #221).
     REQUIRE(e.set_track_level(2, minus_inf));
-    REQUIRE(e.set_track_send(2, 0, 3.0f));
+    REQUIRE(e.set_track_fx(2, 6, EffectType::delay));
+    REQUIRE(e.set_track_fx_param(2, 6, pun::engine::DelayEffect::feedback, 0.5f));
+    REQUIRE(e.set_track_fx(2, 7, EffectType::reverb));
+    REQUIRE(e.set_track_fx_param(2, 7, pun::engine::ReverbEffect::freeze, 1.0f));
     s.channels[2].level_db = minus_inf;
-    s.channels[2].sends[0].amount_db = 3.0f;
-
-    // The returns.
-    REQUIRE(e.set_return_level(0, -2.0f));
-    REQUIRE(e.set_return_level(1, minus_inf));
-    s.returns.level_db = {-2.0f, minus_inf};
-    e.set_return_delay_on(false);
-    REQUIRE(e.set_return_delay_param(DelayParam::time_mode, 1.0f));
-    REQUIRE(e.set_return_delay_param(DelayParam::free_ms, 500.0f));
-    REQUIRE(e.set_return_delay_param(DelayParam::feedback, 0.5f));
-    REQUIRE(e.set_return_delay_param(DelayParam::ping_pong, 1.0f));
-    s.returns.delay_on = false;
-    s.returns.delay[static_cast<std::size_t>(DelayParam::time_mode)] = 1.0f;
-    s.returns.delay[static_cast<std::size_t>(DelayParam::free_ms)] = 500.0f;
-    s.returns.delay[static_cast<std::size_t>(DelayParam::feedback)] = 0.5f;
-    s.returns.delay[static_cast<std::size_t>(DelayParam::ping_pong)] = 1.0f;
-    e.set_return_reverb_on(false);
-    REQUIRE(e.set_return_reverb_param(ReverbParam::size, 0.7f));
-    REQUIRE(e.set_return_reverb_param(ReverbParam::freeze, 1.0f));
-    s.returns.reverb_on = false;
-    s.returns.reverb[static_cast<std::size_t>(ReverbParam::size)] = 0.7f;
-    s.returns.reverb[static_cast<std::size_t>(ReverbParam::freeze)] = 1.0f;
+    s.channels[2].fx.slots[6] = {EffectType::delay, true, pun::engine::default_effect_mix(EffectType::delay),
+                                 pun::engine::default_effect_params(EffectType::delay).values};
+    s.channels[2].fx.slots[6].params[pun::engine::DelayEffect::feedback] = 0.5f;
+    s.channels[2].fx.slots[7] = {EffectType::reverb, true, pun::engine::default_effect_mix(EffectType::reverb),
+                                 pun::engine::default_effect_params(EffectType::reverb).values};
+    s.channels[2].fx.slots[7].params[pun::engine::ReverbEffect::freeze] = 1.0f;
 
     // The master.
     e.set_master_comp_on(true);
@@ -628,7 +609,6 @@ TEST_CASE("a set holds every mixer and FX setting, and restores them", "[sets]")
     CHECK(s.channels[0].midi_fx == expected.channels[0].midi_fx);
     CHECK(s.channels[0] == expected.channels[0]);
     CHECK(s.channels[2] == expected.channels[2]);
-    CHECK(s.returns == expected.returns);
     CHECK(s.master == expected.master);
     CHECK(s == expected);
 
@@ -641,7 +621,7 @@ TEST_CASE("a set holds every mixer and FX setting, and restores them", "[sets]")
     CHECK(restored.track_fx(0).slots[0].type == EffectType::tremolo);
     CHECK(restored.track_fx(0).slots[1].type == EffectType::none);
     CHECK(restored.track_midi_fx(0).slots[1].type == MidiFxType::arp);
-    CHECK_FALSE(restored.return_delay_status().on);
+    CHECK(restored.track_fx(2).slots[6].type == EffectType::delay);
     CHECK_FALSE(restored.master_limit().on);
     REQUIRE(restored.restore_set(SetState{}));
     CHECK(restored.capture_set() == SetState{});
@@ -664,9 +644,6 @@ TEST_CASE("restoring a set clamps its mixer and FX values", "[sets]")
     SetChannel& c = s.channels[0];
     c.level_db = 20.0f;
     c.pan = nan;
-    c.sends[0].amount_db = nan;
-    c.sends[1].amount_db = 30.0f;
-    c.sends[1].tap = static_cast<SendTap>(7);
     c.comp.params[static_cast<std::size_t>(CompParam::threshold)] = -100.0f;
     c.comp.params[static_cast<std::size_t>(CompParam::ratio)] = nan;
     c.fx.slots[0] = {static_cast<EffectType>(99), true, 0.5f, {}}; // a type this build doesn't know
@@ -675,11 +652,6 @@ TEST_CASE("restoring a set clamps its mixer and FX values", "[sets]")
     c.fx.slots[2].on = false; // an empty slot holds the defaults
     c.midi_fx.slots[3] = {static_cast<MidiFxType>(42), false, {}};
     s.channels[1].pan = -3.0f;
-    s.returns.level_db[0] = 9.0f;
-    s.returns.delay[static_cast<std::size_t>(DelayParam::division)] = 2.6f;
-    s.returns.delay[static_cast<std::size_t>(DelayParam::feedback)] = 2.0f;
-    s.returns.reverb[static_cast<std::size_t>(ReverbParam::freeze)] = 0.7f;
-    s.returns.reverb[static_cast<std::size_t>(ReverbParam::decay)] = nan;
     s.master.level_db = 3.0f;
     s.master.limit[static_cast<std::size_t>(LimitParam::ceiling)] = 5.0f;
 
@@ -690,9 +662,6 @@ TEST_CASE("restoring a set clamps its mixer and FX values", "[sets]")
 
     CHECK(c.level_db == pun::engine::track_level_max_db);
     CHECK(c.pan == 0.0f);
-    CHECK(c.sends[0].amount_db == minus_inf);
-    CHECK(c.sends[1].amount_db == pun::engine::send_max_db);
-    CHECK(c.sends[1].tap == SendTap::post);
     CHECK(c.comp.params[static_cast<std::size_t>(CompParam::threshold)] == -60.0f);
     CHECK(c.comp.params[static_cast<std::size_t>(CompParam::ratio)] == 4.0f);
     CHECK(c.fx.slots[0] == pun::engine::SetFxSlot{});
@@ -702,11 +671,6 @@ TEST_CASE("restoring a set clamps its mixer and FX values", "[sets]")
     CHECK(c.fx.slots[2] == pun::engine::SetFxSlot{});
     CHECK(c.midi_fx.slots[3] == pun::engine::SetMidiFxSlot{});
     CHECK(s.channels[1].pan == -1.0f);
-    CHECK(s.returns.level_db[0] == pun::engine::track_level_max_db);
-    CHECK(s.returns.delay[static_cast<std::size_t>(DelayParam::division)] == 3.0f);
-    CHECK(s.returns.delay[static_cast<std::size_t>(DelayParam::feedback)] == pun::engine::ReturnDelay::max_feedback);
-    CHECK(s.returns.reverb[static_cast<std::size_t>(ReverbParam::freeze)] == 1.0f);
-    CHECK(s.returns.reverb[static_cast<std::size_t>(ReverbParam::decay)] == 2.0f);
     CHECK(s.master.level_db == 0.0f);
     CHECK(s.master.limit[static_cast<std::size_t>(LimitParam::ceiling)] == 0.0f);
 
@@ -731,14 +695,11 @@ TEST_CASE("a restored set's mixer and FX render as the original's do", "[sets]")
     original.prepare(48000.0, 64);
     publish_zone(original, 0, zone);
     publish_zone(original, 2, zone);
-    // Track 1: Level, Pan, both sends (B PRE), the compressor, two effects
-    // and a chord; track 3: a filter and an offset; the returns and master
-    // all in play.
+    // Track 1: Level, Pan, the compressor, two effects and a chord; track 3:
+    // a filter, a DELAY and a REVERB (the sends and returns until issue
+    // #221) and an offset; the master all in play.
     REQUIRE(original.set_track_level(0, -3.0f));
     REQUIRE(original.set_track_pan(0, 0.4f));
-    REQUIRE(original.set_track_send(0, 0, -6.0f));
-    REQUIRE(original.set_track_send(0, 1, -10.0f));
-    REQUIRE(original.set_track_send_tap(0, 1, SendTap::pre));
     REQUIRE(original.set_track_comp_on(0, true));
     REQUIRE(original.set_track_comp_param(0, CompParam::threshold, -30.0f));
     REQUIRE(original.set_track_fx(0, 0, EffectType::distortion));
@@ -750,10 +711,10 @@ TEST_CASE("a restored set's mixer and FX render as the original's do", "[sets]")
     REQUIRE(original.set_track_fx(2, 3, EffectType::filter));
     REQUIRE(original.set_track_midi_fx(2, 0, MidiFxType::offset));
     REQUIRE(original.set_track_midi_fx_param(2, 0, pun::engine::OffsetMidiEffect::offset, -5.0f));
-    REQUIRE(original.set_track_send(2, 1, 0.0f));
-    REQUIRE(original.set_return_level(0, -1.5f));
-    REQUIRE(original.set_return_delay_param(DelayParam::feedback, 0.6f));
-    REQUIRE(original.set_return_reverb_param(ReverbParam::decay, 4.0f));
+    REQUIRE(original.set_track_fx(2, 4, EffectType::delay));
+    REQUIRE(original.set_track_fx_param(2, 4, pun::engine::DelayEffect::feedback, 0.6f));
+    REQUIRE(original.set_track_fx(2, 5, EffectType::reverb));
+    REQUIRE(original.set_track_fx_param(2, 5, pun::engine::ReverbEffect::decay, 4.0f));
     original.set_master_comp_on(true);
     REQUIRE(original.set_master_comp_param(CompParam::threshold, -20.0f));
     REQUIRE(original.set_master_limit_param(LimitParam::lookahead, 2.0f));
@@ -820,15 +781,6 @@ TEST_CASE("edits to the mixer and FX bump the set revision; the same value again
     CHECK_FALSE(engine.set_track_solo(99, true));
     CHECK_FALSE(bumped());
 
-    REQUIRE(engine.set_track_send(1, 1, -3.0f));
-    CHECK(bumped());
-    REQUIRE(engine.set_track_send(1, 1, -3.0f));
-    CHECK_FALSE(bumped());
-    REQUIRE(engine.set_track_send_tap(1, 1, SendTap::pre));
-    CHECK(bumped());
-    REQUIRE(engine.set_track_send_tap(1, 1, SendTap::pre));
-    CHECK_FALSE(bumped());
-
     REQUIRE(engine.set_track_comp_on(1, true));
     CHECK(bumped());
     REQUIRE(engine.set_track_comp_on(1, true));
@@ -879,25 +831,6 @@ TEST_CASE("edits to the mixer and FX bump the set revision; the same value again
     CHECK(bumped());
     REQUIRE(engine.remove_track_midi_fx(1, 1));
     CHECK(bumped());
-
-    REQUIRE(engine.set_return_level(1, -4.0f));
-    CHECK(bumped());
-    REQUIRE(engine.set_return_level(1, -4.0f));
-    CHECK_FALSE(bumped());
-    engine.set_return_delay_on(false);
-    CHECK(bumped());
-    engine.set_return_delay_on(false);
-    CHECK_FALSE(bumped());
-    REQUIRE(engine.set_return_delay_param(DelayParam::division, 1.0f));
-    CHECK(bumped());
-    REQUIRE(engine.set_return_delay_param(DelayParam::division, 1.2f)); // rounds to 1
-    CHECK_FALSE(bumped());
-    engine.set_return_reverb_on(false);
-    CHECK(bumped());
-    REQUIRE(engine.set_return_reverb_param(ReverbParam::width, 0.5f));
-    CHECK(bumped());
-    CHECK_FALSE(engine.set_return_reverb_param(ReverbParam::width, nan));
-    CHECK_FALSE(bumped());
 
     engine.set_master_comp_on(true);
     CHECK(bumped());

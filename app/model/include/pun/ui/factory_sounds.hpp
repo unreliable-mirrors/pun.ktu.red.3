@@ -19,7 +19,7 @@
 // - plan_factory_sound(): the TrackSound a sound makes of a track: the whole
 //   instrument (tape off), both chains, its modulators in free slots of the
 //   bank (none free: it loads without them and says so); the channel's
-//   level, pan, sends, MUTE, SOLO and the clips are not part of it.
+//   level, pan, MUTE, SOLO and the clips are not part of it.
 // - SoundPicker: the picker's state (family tabs, the chosen sound, ◀ ▶
 //   through a family, the slots its sound's modulators hold, UNDO's state).
 // - layout_sound_picker(): tabs, tiles, ◀ ▶ UNDO DONE, at any size.
@@ -123,7 +123,7 @@ struct SoundPlan {
 // `track` (or on another of those modulators). As a library sound: track 1
 // is the sound's, the modulators its own (M1 first, in the bank's order), a
 // note-driven one listening to track 1. An assignment that follows the
-// selected track, or acts on the returns or the master, is not the track's.
+// selected track, or acts on the master, is not the track's.
 [[nodiscard]] engine::SetState sound_to_save(const TrackSound& now, std::size_t track);
 
 // A saved sound's state (platform::SetFile::read_sound) as a sound to load:

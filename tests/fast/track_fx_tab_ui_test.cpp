@@ -5,7 +5,7 @@
 // empty slot and the add strip put a DISTORTION into that slot; its Drive is
 // dragged and Type tapped; the ON square turns it off; CHAIN BYPASS; a
 // right-click opens the edit strip: MOVE into the empty slot, DUPLICATE,
-// REPLACE, the two-step delete; COMP ON and AUTO; MUTE, CUE, a send's PRE,
+// REPLACE, the two-step delete; COMP ON and AUTO; MUTE, SOLO and CUE under Pan,
 // the CLIP tap; HEIGHT; at 64 a tap on an effect unfolds; MIDI learn picks
 // a part and a learned CC sets a knob; nothing takes the keyboard focus.
 // LO-FI (issue #193): picked from the add strip, AGE dragged up reaches
@@ -158,7 +158,7 @@ TEST_CASE("track fx ui: slots, the strips, the channel end and learn drive the e
     CHECK(chain().slots[0].type == EffectType::filter); // nothing moved
     CHECK(tab.tab_ui().mode() == Mode::slots);
 
-    // The channel end: COMP ON, AUTO, MUTE, CUE, send A's PRE, a Pan drag.
+    // The channel end: COMP ON, AUTO, MUTE, SOLO, CUE stacked under a full-width Pan (ADR 0248), a Pan drag.
     tap(tab.part(TfxPart::Kind::comp_on));
     CHECK(engine.track_comp(0).on);
     tap(tab.comp_auto());
@@ -169,18 +169,20 @@ TEST_CASE("track fx ui: slots, the strips, the channel end and learn drive the e
     CHECK_FALSE(engine.track_channel(0).mute);
     tap(tab.part(TfxPart::Kind::cue));
     CHECK(engine.track_cue(0));
-    // Beside the peek at 1280 the sends' taps show at 400 (issue #219, until #221).
-    CHECK_FALSE(tab.send_tap(0).isVisible());
-    window.setSize(1096, 400);
-    tab.setBounds(0, 0, 1096, 400);
-    tab.set_height(pun::ui::BottomHeight::grown);
-    frame();
-    tap(tab.send_tap(0));
-    CHECK(engine.track_sends(0).tap[0] == pun::engine::SendTap::pre);
-    tab.set_height(pun::ui::BottomHeight::normal);
-    tab.setBounds(0, 0, 1096, 220);
-    window.setSize(1096, 220);
-    frame();
+    tap(tab.part(TfxPart::Kind::solo));
+    CHECK(engine.track_solo(0));
+    tap(tab.part(TfxPart::Kind::solo));
+    CHECK_FALSE(engine.track_solo(0));
+    {
+        // Stacked: MUTE, SOLO, CUE as wide as Pan, under it (issue #221).
+        const auto pan = tab.end_control(EndCtl::pan)->getBounds();
+        const auto mute = tab.part(TfxPart::Kind::mute).getBounds();
+        const auto cue = tab.part(TfxPart::Kind::cue).getBounds();
+        CHECK(mute.getX() == pan.getX());
+        CHECK(mute.getWidth() == pan.getWidth());
+        CHECK(mute.getY() > pan.getBottom());
+        CHECK(cue.getY() > tab.part(TfxPart::Kind::solo).getBounds().getBottom());
+    }
     {
         auto* pan = tab.end_control(EndCtl::pan);
         REQUIRE(pan != nullptr);

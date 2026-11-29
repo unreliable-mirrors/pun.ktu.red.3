@@ -5,8 +5,8 @@
 
 // The track compressor (issue #47, ADR 0067): a fixed stage at the end of
 // every track's channel, after the TRACK FX chain (fx_chain.hpp) and before
-// Level / Pan / MUTE (track_channel.hpp). The PRE sends tap the bus after
-// it (ADR 0060, 0067). Not an FX slot: one instance per track, made with
+// Level / Pan / MUTE (track_channel.hpp). (The PRE sends tapped the bus
+// after it until ADR 0245.) Not an FX slot: one instance per track, made with
 // the engine, so turning it on allocates nothing.
 //
 // Off by default. While OFF (and faded out) it is not run at all: the bus

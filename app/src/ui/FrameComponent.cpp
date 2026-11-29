@@ -562,12 +562,6 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
         }
         (void)model_.set_track_mute(sel, d.mute);
         (void)model_.set_track_cue(sel, d.cue);
-        for (std::size_t s = 0; s < 2; ++s) {
-            if (d.sends[s]) {
-                (void)model_.set_track_send(sel, s, *d.sends[s]);
-            }
-            (void)model_.set_track_send_tap(sel, s, d.pre[s] ? engine::SendTap::pre : engine::SendTap::post);
-        }
         (void)model_.update(now_ms());
         const double now = now_ms();
         switcher_.press(ui::Tab::track_fx, now); // F2 latched
@@ -599,21 +593,8 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
         if (d.limit_off) {
             (void)model_.set_master_limit_on(false);
         }
-        if (d.returns_off) {
-            (void)model_.set_return_delay_on(false);
-            (void)model_.set_return_reverb_on(false);
-        }
-        if (d.freeze) {
-            (void)model_.set_return_reverb_param(engine::ReverbParam::freeze, 1.0f);
-        }
         if (d.level_db) {
             (void)model_.set_master_level(*d.level_db);
-        }
-        if (d.sends) {
-            for (std::size_t t = 0; t < 3; ++t) {
-                (void)model_.set_track_send(t, 0, -10.0f - 2.0f * static_cast<float>(t));
-                (void)model_.set_track_send(t, 1, t == 1 ? -std::numeric_limits<float>::infinity() : -8.0f);
-            }
         }
         for (const auto t : d.cued) {
             (void)model_.set_track_cue(t, true);

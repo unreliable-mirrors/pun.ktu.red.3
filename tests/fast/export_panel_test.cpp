@@ -402,7 +402,7 @@ TEST_CASE("export job: a small set end to end, the stems without the silent trac
         CHECK(ui::export_percent(job.progress()) == 100);
     }
 
-    // Stems: KICK and SINE, the returns and MASTER; the 14 silent tracks left out.
+    // Stems: KICK and SINE and MASTER (no returns since issue #221); the 14 silent tracks left out.
     {
         const auto folder = root / "stems" / "exports";
         app::ExportJob job(spec_for(set, folder, true));
@@ -411,10 +411,10 @@ TEST_CASE("export job: a small set end to end, the stems without the silent trac
         const auto& o = job.outcome();
         REQUIRE(o.status == app::ExportOutcome::Status::done);
         CHECK(o.silent == 14);
-        CHECK(o.files.size() == 6); // the mix, 2 tracks, 2 returns, MASTER
+        CHECK(o.files.size() == 4); // the mix, 2 tracks, MASTER
         CHECK(names_in(folder) == std::vector<std::string>{"TEST SET 2026-11-26 1430", "TEST SET 2026-11-26 1430.wav"});
         CHECK(names_in(o.stems_folder) ==
-              std::vector<std::string>{"01 KICK.wav", "02 SINE.wav", "MASTER.wav", "RETURN A.wav", "RETURN B.wav"});
+              std::vector<std::string>{"01 KICK.wav", "02 SINE.wav", "MASTER.wav"});
         for (const auto& f : o.files) {
             CHECK(std::filesystem::exists(f));
         }

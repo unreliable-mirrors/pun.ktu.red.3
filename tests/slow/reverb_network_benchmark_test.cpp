@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 unreliable-mirrors
 
-// Return B's REVERB (issue #50): its CPU per block, and no denormal
-// slowdown in a dying tail. The reverb alone, 128-frame blocks at 48 kHz:
-// an impulse, then 30 s of a silent but used return (the sends on, their
-// tracks silent: has_input stays true, so it keeps running and never goes
-// idle) with Decay 0.5 s. The tail falls 120 dB a second, through the
+// The REVERB's network (issue #50; return B's until issue #221, now the
+// REVERB TRACK FX's): its CPU per block, and no denormal slowdown in a
+// dying tail. The network alone, 128-frame blocks at 48 kHz: an impulse,
+// then 30 s of a silent but used input (has_input stays true, so it keeps
+// running and never goes idle) with Decay 0.5 s. The tail falls 120 dB a second, through the
 // float range where denormals would start (about 6 s) long before the
 // end. Gated in release builds only; recorded in the as-built ADR.
 //
@@ -23,7 +23,7 @@
 
 #include "support/benchmark.hpp"
 
-#include <pun/engine/return_reverb.hpp>
+#include <pun/engine/reverb_network.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -33,7 +33,7 @@
 #include <random>
 #include <vector>
 
-using pun::engine::ReturnReverb;
+using pun::engine::ReverbNetwork;
 using pun::engine::ReverbParam;
 
 namespace {
@@ -69,10 +69,10 @@ TailRun run_tail(std::mt19937& gen)
 {
     std::uniform_real_distribution<float> dist(-0.3f, 0.3f);
     std::vector<float> tl(block), tr(block), al(block), ar(block);
-    ReturnReverb tail;
+    ReverbNetwork tail;
     REQUIRE(tail.set_param(ReverbParam::decay, 0.5f));
     tail.prepare(rate);
-    ReturnReverb active;
+    ReverbNetwork active;
     active.prepare(rate);
 
     TailRun out;
@@ -146,7 +146,7 @@ TEST_CASE("reverb: CPU per block, and a silent tail decaying for 30 s doesn't sl
     // Damp 0.4). The median block over 5 x 2 s.
     std::vector<double> noise;
     {
-        ReturnReverb rev;
+        ReverbNetwork rev;
         rev.prepare(rate);
         std::uniform_real_distribution<float> dist(-0.3f, 0.3f);
         for (int b = 0; b < blocks_per_second * 10; ++b) {
@@ -164,7 +164,7 @@ TEST_CASE("reverb: CPU per block, and a silent tail decaying for 30 s doesn't sl
     // A size sweep (every line gliding, the loop gains ramping) as the worst case.
     std::vector<double> glide;
     {
-        ReturnReverb rev;
+        ReverbNetwork rev;
         rev.prepare(rate);
         for (int b = 0; b < blocks_per_second * 4; ++b) {
             (void)rev.set_param(ReverbParam::size, (b / 200) % 2 == 0 ? 1.0f : 0.0f);

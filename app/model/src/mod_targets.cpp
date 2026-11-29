@@ -7,8 +7,7 @@
 #include <pun/engine/effect.hpp>
 #include <pun/engine/master_limiter.hpp>
 #include <pun/engine/midi_fx.hpp>
-#include <pun/engine/return_delay.hpp>
-#include <pun/engine/return_reverb.hpp>
+#include <pun/engine/reverb_network.hpp>
 #include <pun/engine/track_compressor.hpp>
 
 #include <algorithm>
@@ -76,7 +75,7 @@ constexpr std::array<std::string_view, engine::sound_param_count> sound_names{
     "A OCT", "A CENTS", "B OCT", "B CENTS",
     // FM (ADR 0192; SHAPE's shape_fm_ratio... tiles, issue #171)
     "FM RATIO", "FM FINE", "FM AMOUNT", "FM FDBK", "FM ATTACK", "FM DECAY", "FM SUSTAIN", "FM RELEASE", "FM VEL"};
-constexpr std::array<std::string_view, engine::channel_param_count> channel_names{"LEVEL", "PAN", "SEND A", "SEND B"};
+constexpr std::array<std::string_view, engine::channel_param_count> channel_names{"LEVEL", "PAN"};
 constexpr std::array<std::string_view, engine::comp_param_count> comp_names{"THRESH", "RATIO",  "ATTACK",
                                                                             "RELEASE", "MAKEUP", "KNEE"};
 // TRACK FX by type, by parameter index (effect.hpp).
@@ -101,9 +100,7 @@ constexpr std::array<std::string_view, 8> chord_names{"SHAPE",      "INVERSION",
 constexpr std::array<std::string_view, 2> offset_names{"OFFSET", "MODE"};
 constexpr std::array<std::string_view, 3> glide_names{"TIME", "SYNC", "HOLD"};
 constexpr std::array<std::string_view, 2> mfx_pass_names{"TRANSPOSE", "DELAY"};
-// The returns and the master.
-constexpr std::array<std::string_view, engine::delay_param_count> delay_names{
-    "TIME MODE", "DIVISION", "FEEL", "TIME", "FDBK", "HP", "LP", "MIX", "PING", "TAIL"};
+// REVERB in a slot (ReverbEffect: ReverbParam's indices) and the master.
 constexpr std::array<std::string_view, engine::reverb_param_count> reverb_names{"SIZE",  "DECAY",  "PRE", "DAMP",
                                                                                 "WIDTH", "FREEZE", "TAIL"};
 constexpr std::array<std::string_view, 3> limit_names{"CEILING", "RELEASE", "LOOKAHEAD"};
@@ -282,23 +279,6 @@ Fmt fmt_of(const ModAddress& a, std::uint8_t kind) noexcept
         case engine::CompParam::release: return Fmt::ms;
         default: return Fmt::db;
         }
-    case ModDomain::returns:
-        if (a.param == engine::return_level_param) {
-            return Fmt::db;
-        }
-        if (a.slot == 0) {
-            switch (static_cast<engine::DelayParam>(a.param)) {
-            case engine::DelayParam::free_ms: return Fmt::ms;
-            case engine::DelayParam::hp_hz:
-            case engine::DelayParam::lp_hz: return Fmt::hz;
-            default: return Fmt::pct;
-            }
-        }
-        switch (static_cast<engine::ReverbParam>(a.param)) {
-        case engine::ReverbParam::decay: return Fmt::seconds;
-        case engine::ReverbParam::pre_delay: return Fmt::ms;
-        default: return Fmt::pct;
-        }
     case ModDomain::modulator: {
         const auto type = static_cast<ModType>(kind);
         if (type == ModType::lfo) {
@@ -439,13 +419,6 @@ std::string mod_target_name(const ModAddress& a, std::uint8_t kind, bool follow_
     case ModDomain::track_comp: {
         const auto n = pick(comp_names, a.param);
         return track_prefix(a, sel) + " COMP " + (n.empty() ? param_number(a.param) : std::string(n));
-    }
-    case ModDomain::returns: {
-        if (a.param == engine::return_level_param) {
-            return a.slot == 0 ? "RET A LEVEL" : "RET B LEVEL";
-        }
-        const auto n = a.slot == 0 ? pick(delay_names, a.param) : pick(reverb_names, a.param);
-        return std::string(a.slot == 0 ? "DELAY " : "REVERB ") + (n.empty() ? param_number(a.param) : std::string(n));
     }
     case ModDomain::master: {
         if (a.slot == engine::master_level_slot) {
@@ -609,7 +582,6 @@ ModTargetRow mod_target_row(const engine::ModAssignment& a, const engine::ModAss
     r.name = mod_target_name(a.target, r.kind, a.follow_selected);
     const ModAddress resolved = readout != nullptr ? readout->resolved : resolved_of(a, context);
     switch (a.target.domain) {
-    case ModDomain::returns: r.stripe = ModStripe::returns; break;
     case ModDomain::master: r.stripe = ModStripe::master; break;
     case ModDomain::modulator: r.stripe = ModStripe::modulator; break;
     default: r.stripe = ModStripe::track; break;

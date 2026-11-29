@@ -9,7 +9,7 @@
 // learn's names and value actions, the meters, CLIP and the last 8 bars
 // folded into the view state; and end to end with an engine: effects into
 // fixed slots (holes stay), ON / Mix / parameters / BYPASS / move /
-// duplicate / remove, COMP, Level, Pan, MUTE, CUE, the sends and their taps
+// duplicate / remove, COMP, Level, Pan, MUTE, CUE (the sends went, issue #221)
 // through the view model, and a change made elsewhere seen by the poll.
 // AUTOPAN (issue #215): its tiles, the picture and the live position
 // against the engine's effect. DELAY and REVERB (issue #220): their 3 x 2
@@ -44,7 +44,6 @@ using pun::engine::Event;
 using pun::engine::FilterEffect;
 using pun::engine::FxSlotStatus;
 using pun::engine::MeterEvent;
-using pun::engine::SendTap;
 using pun::engine::TremoloEffect;
 using pun::ui::BottomHeight;
 using pun::ui::EndCtl;
@@ -129,21 +128,28 @@ TEST_CASE("track fx: the tab fits 44 px targets at 1280, 1920 and 2560 and every
             if (h == BottomHeight::folded) {
                 CHECK(l.ctl[static_cast<std::size_t>(EndCtl::level)].w >= 100); // a horizontal Level
                 CHECK(l.ctl[static_cast<std::size_t>(EndCtl::comp_thresh)].empty());
-                CHECK(l.send_tap[0].empty());
-                CHECK(l.sends_text.empty()); // the amounts went (ADR 0248)
                 CHECK(l.peek.empty());
                 CHECK(l.page_tile.empty());
             } else {
                 parts.push_back(l.comp_auto);
-                // Beside the peek at 1280 the taps show at 400 only (until #221).
-                CHECK(l.send_tap[0].empty() == (l.narrow_mix && h == BottomHeight::normal));
-                if (!l.send_tap[0].empty()) {
-                    parts.push_back(l.send_tap[0]);
-                    parts.push_back(l.send_tap[1]);
+                // The mix column (ADR 0248): a full-width Pan, MUTE, SOLO and CUE
+                // stacked under it, 48 px tall.
+                const Rect& pan = l.ctl[static_cast<std::size_t>(EndCtl::pan)];
+                CHECK(pan.h == 44);
+                for (const Rect* r : {&l.mute, &l.solo, &l.cue}) {
+                    CHECK(r->x == pan.x);
+                    CHECK(r->w == pan.w);
+                    CHECK(r->h == 48);
+                }
+                CHECK(l.mute.y > pan.bottom());
+                CHECK(l.solo.y > l.mute.bottom());
+                CHECK(l.cue.y > l.solo.bottom());
+                if (!l.master.empty()) {
+                    CHECK(l.master.y > l.cue.bottom());
                 }
                 parts.push_back(l.clip);
                 for (const auto c : {EndCtl::comp_thresh, EndCtl::comp_ratio, EndCtl::comp_makeup, EndCtl::comp_attack,
-                                     EndCtl::comp_release, EndCtl::level, EndCtl::pan, EndCtl::send_a, EndCtl::send_b}) {
+                                     EndCtl::comp_release, EndCtl::level}) {
                     CHECK(l.ctl[static_cast<std::size_t>(c)].w >= 44);
                     CHECK(l.ctl[static_cast<std::size_t>(c)].h >= 62);
                 }
@@ -296,7 +302,8 @@ TEST_CASE("track fx: each effect's controls show and write its parameters", "[ui
     CHECK(std::isinf(pun::ui::knob_db(-60.0f)));
     CHECK(pun::ui::knob_db(-12.0f) == -12.0f);
     CHECK(pun::ui::db_knob(-std::numeric_limits<float>::infinity()) == -60.0f);
-    CHECK(pun::ui::end_ctl_value_text(EndCtl::send_a, -60.0f) == std::string("-INF"));
+    CHECK(pun::ui::end_ctl_value_text(EndCtl::level, -60.0f) == std::string("-INF"));
+    CHECK(pun::ui::end_ctl_count == 8); // COMP's six, Level, Pan: the sends went (issue #221)
     CHECK(pun::ui::end_ctl_value_text(EndCtl::level, 3.0f) == std::string("+3.0"));
     CHECK(pun::ui::end_ctl_value_text(EndCtl::pan, -40.0f) == std::string("L40"));
     CHECK(pun::ui::end_ctl_value_text(EndCtl::pan, 0.0f) == std::string("C"));
@@ -499,17 +506,25 @@ TEST_CASE("track fx: 8 slots as two pages and the peek, the folded row, the stri
             }
         }
     }
-    // ADR 0248's sizes: the peek 180 px at 1920 and 100 at 1280 (narrow heads,
-    // the whole head ON; wide from 110 px: the ON square and the name).
+    // ADR 0248's sizes: the peek about 180 px at 1920 and 100 at 1280 (narrow
+    // heads, the whole head ON; wide from 110 px: the ON square and the
+    // name). Issue #221: with the sends gone, the channel end takes back
+    // 0256's narrowing: COMP's knobs 60 px at 1920 (44 at 1280), the output
+    // 76 (64), the mix column 126 (92).
     const auto big = pun::ui::layout_track_fx(1920 - 184, BottomHeight::normal);
-    CHECK(big.peek.w == 180);
-    CHECK_FALSE(big.narrow_mix);
+    CHECK(big.peek.w >= 180);
+    CHECK(big.peek.w <= 190);
+    CHECK(big.ctl[static_cast<std::size_t>(EndCtl::comp_thresh)].w == 60);
+    CHECK(big.clip.w == 76);
+    CHECK(big.mute.w == 126);
     CHECK(big.slots[0].w == 256);
     CHECK(pun::ui::track_fx_head_wide(big.peek_heads[4]));
     CHECK(pun::ui::track_fx_head_on(big.peek_heads[4]).w == 44);
     const auto small = pun::ui::layout_track_fx(1280 - 184, BottomHeight::normal);
     CHECK(small.peek.w == 100);
-    CHECK(small.narrow_mix);
+    CHECK(small.ctl[static_cast<std::size_t>(EndCtl::comp_thresh)].w == 44);
+    CHECK(small.clip.w == 64);
+    CHECK(small.mute.w == 92);
     CHECK(small.slots[0].w == 141);
     CHECK_FALSE(pun::ui::track_fx_head_wide(small.peek_heads[4]));
     CHECK(pun::ui::track_fx_head_on(small.peek_heads[4]) == small.peek_heads[4]);
@@ -639,13 +654,14 @@ TEST_CASE("track fx: MIDI learn names follow the selected track or pin one", "[u
     TrackFxAction knob{K::end_knob};
     knob.knob = EndCtl::comp_thresh;
     CHECK(round(knob) == "trackfx_comp_thresh");
-    knob.knob = EndCtl::send_b;
-    CHECK(round(knob) == "trackfx_send_b");
+    knob.knob = EndCtl::pan;
+    CHECK(round(knob) == "trackfx_pan");
     knob.knob = EndCtl::level;
     CHECK(round(knob) == "trackfx_level");
-    TrackFxAction tap{K::send_tap};
-    tap.send = 1;
-    CHECK(round(tap) == "trackfx_send_b_pre");
+    // The sends' went (issue #221): an old binding names nothing.
+    for (const auto* old : {"trackfx_send_a", "trackfx_send_b", "trackfx_send_a_pre", "trackfx_t02_send_b_pre"}) {
+        CHECK_FALSE(pun::ui::parse_track_fx_action(old));
+    }
     CHECK(round({K::mute}) == "trackfx_mute");
     CHECK(round({K::solo}) == "trackfx_solo"); // issue #177
     CHECK(round({K::cue}) == "trackfx_cue");
@@ -673,12 +689,13 @@ TEST_CASE("track fx: MIDI learn names follow the selected track or pin one", "[u
     CHECK(pun::ui::is_track_fx_value_action("trackfx_fx1_cutoff"));
     CHECK(pun::ui::is_track_fx_value_action("trackfx_fx3_mix"));
     CHECK(pun::ui::is_track_fx_value_action("trackfx_level"));
-    CHECK(pun::ui::is_track_fx_value_action("trackfx_t02_send_a"));
+    CHECK(pun::ui::is_track_fx_value_action("trackfx_t02_pan"));
+    CHECK_FALSE(pun::ui::is_track_fx_value_action("trackfx_t02_send_a"));
     CHECK_FALSE(pun::ui::is_track_fx_value_action("trackfx_fx1_shape"));
     CHECK_FALSE(pun::ui::is_track_fx_value_action("trackfx_mute"));
     CHECK_FALSE(pun::ui::is_track_fx_value_action("trackfx_comp_auto"));
     // Every demo state parses.
-    for (const auto* name : {"empty", "n4", "tremolo", "distortion", "bitcrusher", "filter", "lofi", "autopan", "comp", "sends", "mute",
+    for (const auto* name : {"empty", "n4", "tremolo", "distortion", "bitcrusher", "filter", "lofi", "autopan", "comp", "mix", "mute",
                              "cue", "clip", "bypass", "off", "edit", "add", "replace", "n6", "n6p2", "n6add", "n6edit",
                              "eq"}) {
         CHECK(pun::ui::parse_track_fx_demo(name).has_value());
@@ -1565,7 +1582,7 @@ TEST_CASE("track fx: edits through the view model reach the engine; slots stay w
     CHECK(model.remove_track_fx(0, 0));
     CHECK(model.set_track_fx(0, 0, EffectType::tremolo));
 
-    // COMP, the channel, the sends, CUE.
+    // COMP, the channel, CUE.
     CHECK(model.set_track_comp_on(0, true));
     CHECK(model.set_track_comp_auto(0, true));
     CHECK(model.set_track_comp_param(0, CompParam::threshold, -30.0f));
@@ -1579,12 +1596,6 @@ TEST_CASE("track fx: edits through the view model reach the engine; slots stay w
     CHECK(engine.track_channel(0).level_db == -6.0f);
     CHECK(engine.track_channel(0).pan == -0.5f);
     CHECK(model.track_fx().channel.mute);
-    CHECK(model.set_track_send(0, 0, -10.0f));
-    CHECK(model.set_track_send(0, 1, -std::numeric_limits<float>::infinity()));
-    CHECK(model.set_track_send_tap(0, 1, SendTap::pre));
-    CHECK(engine.track_sends(0).amount_db[0] == -10.0f);
-    CHECK(engine.track_sends(0).tap[1] == SendTap::pre);
-    CHECK(model.track_fx().sends.tap[1] == SendTap::pre);
     CHECK(model.set_track_cue(0, true));
     CHECK(engine.track_cue(0));
     CHECK(model.track_fx().cue);
@@ -1603,9 +1614,9 @@ TEST_CASE("track fx: edits through the view model reach the engine; slots stay w
 
     // A change made elsewhere (the utility window) shows at the next update.
     frame();
-    REQUIRE(engine.set_track_send(0, 0, -3.0f));
+    REQUIRE(engine.set_track_pan(0, 0.75f));
     CHECK((frame() & pun::ui::dirty_track_fx) != 0);
-    CHECK(model.track_fx().sends.amount_db[0] == -3.0f);
+    CHECK(model.track_fx().channel.pan == 0.75f);
     CHECK((frame() & pun::ui::dirty_track_fx) == 0);
 
     // CLIP: lit until tapped.

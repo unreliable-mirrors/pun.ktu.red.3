@@ -322,8 +322,6 @@ std::string export_base_name(std::string_view set_name, const ExportStamp& stamp
 std::string export_stem_name(const ExportStem& stem)
 {
     switch (stem.kind) {
-    case ExportStem::Kind::return_a: return "RETURN A";
-    case ExportStem::Kind::return_b: return "RETURN B";
     case ExportStem::Kind::master: return "MASTER";
     case ExportStem::Kind::track: break;
     }

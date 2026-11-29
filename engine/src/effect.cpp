@@ -4,7 +4,7 @@
 #include <pun/engine/effect.hpp>
 
 #include <pun/engine/delay_effect.hpp> // issue #217
-#include <pun/engine/return_reverb.hpp> // the REVERB's parameters (issue #218)
+#include <pun/engine/reverb_network.hpp> // the REVERB's parameters (issue #218)
 
 #include <algorithm>
 #include <cmath>
@@ -139,6 +139,9 @@ const ModParamSpec* effect_mod_spec(EffectType type, std::size_t index) noexcept
     static constexpr ModParamSpec eq_mid_hz{EqEffect::min_mid_hz, EqEffect::max_mid_hz, ModCurve::log};
     static constexpr ModParamSpec eq_q{EqEffect::min_q, EqEffect::max_q, ModCurve::log};
     static constexpr ModParamSpec eq_high_hz{EqEffect::min_high_hz, EqEffect::max_high_hz, ModCurve::log};
+    // The REVERB (issue #218; the return's specs until #221): Decay 0.2..20 s (log), Pre 0..200 ms.
+    static constexpr ModParamSpec reverb_decay{0.2f, 20.0f, ModCurve::log};
+    static constexpr ModParamSpec reverb_pre{0.0f, 200.0f, ModCurve::linear};
     switch (type) {
     case EffectType::pass_through: // the test effect (no tile): gain and offset
         return index == PassThroughEffect::gain     ? &pass_gain
@@ -167,7 +170,7 @@ const ModParamSpec* effect_mod_spec(EffectType type, std::size_t index) noexcept
                : index == AutopanEffect::depth ? &unit
                : index == AutopanEffect::phase ? &autopan_phase
                                                : nullptr;
-    case EffectType::delay: // issue #217: the return delay's (ADR 0144); Rate, the switches: choices
+    case EffectType::delay: // issue #217: the return delay's were (ADR 0144); Rate, the switches: choices
         return index == DelayEffect::free_ms    ? &delay_ms
                : index == DelayEffect::feedback ? &delay_feedback
                : index == DelayEffect::hp_hz    ? &delay_filter
@@ -185,8 +188,15 @@ const ModParamSpec* effect_mod_spec(EffectType type, std::size_t index) noexcept
         case EqEffect::high_freq: return &eq_high_hz;
         default: return nullptr;
         }
-    case EffectType::reverb: // issue #218: as the return's (Size, Decay log, Pre, Damp, Width; not the switches)
-        return index < ReverbEffect::param_count ? reverb_mod_spec(index) : nullptr;
+    case EffectType::reverb: // issue #218: Size, Decay (log), Pre, Damp, Width; not the switches
+        switch (static_cast<ReverbParam>(index)) {
+        case ReverbParam::size:
+        case ReverbParam::damp:
+        case ReverbParam::width: return &unit;
+        case ReverbParam::decay: return &reverb_decay;
+        case ReverbParam::pre_delay: return &reverb_pre;
+        default: return nullptr; // Freeze, Tail on Stop
+        }
     default: return nullptr;
     }
 }

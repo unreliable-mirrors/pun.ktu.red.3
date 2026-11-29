@@ -464,8 +464,6 @@ TEST_CASE("scene: publishing scenes while clips play doesn't change a sample or 
         config.violation_handler = &ViolationLog::record;
         config.violation_context = &log;
         Engine engine(config);
-        engine.set_return_delay_on(false);
-        engine.set_return_reverb_on(false);
         engine.prepare(rate, block);
         engine.publish(0, pun::test::sampler_snapshot(pun::test::sine_sample(220.0, rate, 2.0, 0.25), 60,
                                                       pun::test::instant_envelope()));

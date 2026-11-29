@@ -302,8 +302,6 @@ float end_value(const ui::ViewModel::TrackFxView& v, EndCtl ctl)
     case EndCtl::comp_knee: return p(engine::CompParam::knee);
     case EndCtl::level: return ui::db_knob(v.channel.level_db);
     case EndCtl::pan: return v.channel.pan * 100.0f;
-    case EndCtl::send_a: return ui::db_knob(v.sends.amount_db[0]);
-    case EndCtl::send_b: return ui::db_knob(v.sends.amount_db[1]);
     case EndCtl::count: break;
     }
     return 0.0f;
@@ -407,9 +405,8 @@ TrackFxComponent::TrackFxComponent(ui::ViewModel& model) : model_(model), colour
     mute_ = make(Kind::mute);
     solo_ = make(Kind::solo);
     cue_ = make(Kind::cue);
-    sends_ = make(Kind::sends);
     master_ = make(Kind::master);
-    for (auto* p : {info_.get(), comp_head_.get(), comp_gr_.get(), comp_curve_.get(), history_.get(), sends_.get()}) {
+    for (auto* p : {info_.get(), comp_head_.get(), comp_gr_.get(), comp_curve_.get(), history_.get()}) {
         p->setInterceptsMouseClicks(false, false);
     }
 
@@ -456,14 +453,6 @@ TrackFxComponent::TrackFxComponent(ui::ViewModel& model) : model_(model), colour
         after_change();
     };
     addChildComponent(*comp_auto_);
-    for (std::size_t s = 0; s < 2; ++s) {
-        send_tap_[s] = std::make_unique<ChoiceTile>(s == 0 ? "Tap A" : "Tap B", juce::StringArray{"POST", "PRE"});
-        send_tap_[s]->on_change = [this, s](int index) {
-            (void)model_.set_track_send_tap(track(), s, index == 1 ? engine::SendTap::pre : engine::SendTap::post);
-            after_change();
-        };
-        addChildComponent(*send_tap_[s]);
-    }
 
     juce::StringArray actions;
     for (const auto* n : edit_names) {
@@ -513,7 +502,6 @@ TfxPart& TrackFxComponent::part(Kind kind, int index) noexcept
     case Kind::mute: return *mute_;
     case Kind::solo: return *solo_;
     case Kind::cue: return *cue_;
-    case Kind::sends: return *sends_;
     case Kind::master: break;
     }
     return *master_;
@@ -561,8 +549,8 @@ void TrackFxComponent::set_colour(juce::Colour colour)
     for (auto& k : end_) {
         k->set_colour(colour);
     }
-    for (Control* c : std::initializer_list<Control*>{level_folded_.get(), comp_auto_.get(), send_tap_[0].get(),
-                                                       send_tap_[1].get(), &strip_.done_button(), &strip_.delete_button()}) {
+    for (Control* c : std::initializer_list<Control*>{level_folded_.get(), comp_auto_.get(), &strip_.done_button(),
+                                                       &strip_.delete_button()}) {
         c->set_colour(colour);
     }
     laid_key_.clear(); // the strip takes the colour again
@@ -886,18 +874,14 @@ void TrackFxComponent::apply_layout()
     place(*mute_, layout_.mute, slots);
     place(*solo_, layout_.solo, slots);
     place(*cue_, layout_.cue, slots);
-    place(*sends_, layout_.sends_text, slots);
     place(*master_, layout_.master, slots && grown);
     for (std::size_t c = 0; c < ui::end_ctl_count; ++c) {
         place(*end_[c], layout_.ctl[c], slots && !folded);
-        // Whole labels from 56 px; "Thr", "Atk", "A Dly" on a 44 px tile.
+        // Whole labels from 56 px; "Thr", "Atk" on a 44 px tile.
         end_[c]->set_label(str(ui::end_ctl_label(static_cast<EndCtl>(c), layout_.ctl[c].w < 56)));
     }
     place(*level_folded_, layout_.ctl[static_cast<std::size_t>(EndCtl::level)], slots && folded);
     place(*comp_auto_, layout_.comp_auto, slots && !folded);
-    for (std::size_t s = 0; s < 2; ++s) {
-        place(*send_tap_[s], layout_.send_tap[s], slots && !folded);
-    }
     build_hits();
     repaint();
 }
@@ -982,14 +966,6 @@ juce::String TrackFxComponent::look_of(const TfxPart& part) const
     case Kind::cue:
         k << (v.cue ? 1 : 0) << (v.cue_live ? 1 : 0) << (model_.state().outputs.known() && !model_.state().outputs.cue_available() ? 1 : 0);
         break;
-    case Kind::sends:
-        k << (v.cue ? 1 : 0) << (v.channel.mute ? 1 : 0) << (solo_silenced(v) ? 1 : 0) << static_cast<int>(height_) << "|"
-          << str(ui::send_amount_text(v.sends.amount_db[0])) << str(ui::send_amount_text(v.sends.amount_db[1]))
-          << (v.sends.tap[0] == engine::SendTap::pre ? "P" : "") << (v.sends.tap[1] == engine::SendTap::pre ? "P" : "");
-        if (height_ == ui::BottomHeight::grown) {
-            k << (v.delay.on ? 1 : 0) << v.delay.time_ms << (v.reverb.on ? 1 : 0) << v.reverb.params[1] << str(std::string(v.delay.division_name));
-        }
-        break;
     case Kind::master: break;
     }
     return k;
@@ -1005,7 +981,7 @@ void TrackFxComponent::refresh(bool force)
     }
     for (auto* p : {chain_.get(), info_.get(), height_tile_.get(), add_title_.get(), comp_on_.get(), comp_head_.get(),
                     comp_gr_.get(), comp_curve_.get(), meter_.get(), clip_.get(), history_.get(), mute_.get(), solo_.get(), cue_.get(),
-                    sends_.get(), master_.get(), cancel_.get(), page_tile_.get(), peek_title_.get(), strip_text_[0].get(),
+                    master_.get(), cancel_.get(), page_tile_.get(), peek_title_.get(), strip_text_[0].get(),
                     strip_text_[1].get()}) {
         if (p->isVisible()) {
             p->set_look(look_of(*p));
@@ -1087,24 +1063,12 @@ void TrackFxComponent::refresh(bool force)
         level_folded_->set_value(level);
     }
     set_knob(EndCtl::pan, end_value(v, EndCtl::pan), v.channel.mute);
-    const bool held = v.cue || v.channel.mute;
-    set_knob(EndCtl::send_a, end_value(v, EndCtl::send_a), held);
-    set_knob(EndCtl::send_b, end_value(v, EndCtl::send_b), held);
     comp_auto_->set_dim(comp_dim);
     const int auto_index = v.comp.auto_makeup ? 1 : 0;
     if (force || auto_index != auto_shown_) {
         comp_auto_->set_index(auto_index);
         comp_auto_->set_active(v.comp.auto_makeup);
         auto_shown_ = auto_index;
-    }
-    for (std::size_t s = 0; s < 2; ++s) {
-        send_tap_[s]->set_dim(held);
-        const int tap = v.sends.tap[s] == engine::SendTap::pre ? 1 : 0;
-        if (force || tap != tap_shown_[s]) {
-            send_tap_[s]->set_index(tap);
-            send_tap_[s]->set_active(tap == 1);
-            tap_shown_[s] = tap;
-        }
     }
 }
 
@@ -1127,8 +1091,6 @@ void TrackFxComponent::set_end_value(std::size_t t, EndCtl ctl, float value)
     switch (ctl) {
     case EndCtl::level: (void)model_.set_track_level(t, ui::knob_db(value)); break;
     case EndCtl::pan: (void)model_.set_track_pan(t, value / 100.0f); break;
-    case EndCtl::send_a: (void)model_.set_track_send(t, 0, ui::knob_db(value)); break;
-    case EndCtl::send_b: (void)model_.set_track_send(t, 1, ui::knob_db(value)); break;
     case EndCtl::count: break;
     default: (void)model_.set_track_comp_param(t, ui::comp_param_of(ctl), value); break;
     }
@@ -1380,13 +1342,6 @@ void TrackFxComponent::perform(const ui::TrackFxAction& action, const engine::Ap
             model_.clear_track_clip(t);
         }
         break;
-    case K::send_tap:
-        if (press && action.send < 2) {
-            (void)model_.set_track_send_tap(t, action.send,
-                                            v.sends.tap[action.send] == engine::SendTap::pre ? engine::SendTap::post
-                                                                                             : engine::SendTap::pre);
-        }
-        break;
     }
     if (isVisible()) {
         after_change();
@@ -1477,11 +1432,6 @@ void TrackFxComponent::build_hits()
     add(layout_.solo, {K::solo});
     add(layout_.cue, {K::cue});
     add(layout_.clip, {K::clip});
-    for (std::size_t s = 0; s < 2; ++s) {
-        ui::TrackFxAction a{K::send_tap};
-        a.send = s;
-        add(layout_.send_tap[s], a);
-    }
 }
 
 juce::String TrackFxComponent::learn_tag(const std::string& action) const
@@ -1514,7 +1464,7 @@ void TrackFxComponent::apply_learn_mode()
         c->setInterceptsMouseClicks(!learn, !learn);
     }
     // These never take the mouse (the parts under them do).
-    for (auto* p : {info_.get(), comp_head_.get(), comp_gr_.get(), comp_curve_.get(), history_.get(), sends_.get()}) {
+    for (auto* p : {info_.get(), comp_head_.get(), comp_gr_.get(), comp_curve_.get(), history_.get()}) {
         p->setInterceptsMouseClicks(false, false);
     }
     for (auto& p : pictures_) {
@@ -1890,59 +1840,6 @@ void TrackFxComponent::paint_part(juce::Graphics& g, const TfxPart& part) const
         } else {
             g.setFont(theme::font(13.0f));
             text_cache::draw(g, "CUE", a, juce::Justification::centred, false, ink);
-        }
-        break;
-    }
-    case Kind::sends: {
-        auto a = r.reduced(2, 2);
-        const auto grey = theme::master;
-        const juce::String a_text = "A " + str(ui::send_amount_text(v.sends.amount_db[0])) +
-                                    (v.sends.tap[0] == engine::SendTap::pre ? " PRE" : "");
-        const juce::String b_text = "B " + str(ui::send_amount_text(v.sends.amount_db[1])) +
-                                    (v.sends.tap[1] == engine::SendTap::pre ? " PRE" : "");
-        if (folded) {
-            g.setFont(theme::font(11.0f));
-            text_cache::draw(g, a_text, a.removeFromTop(a.getHeight() / 2), juce::Justification::centredLeft, false, grey);
-            text_cache::draw(g, b_text, a, juce::Justification::centredLeft, false, grey);
-            break;
-        }
-        g.setFont(theme::font(11.0f));
-        if (layout_.narrow_mix && height_ != ui::BottomHeight::grown) {
-            // Issue #219: beside the peek at 1280 the taps show at 400 only;
-            // here their state as text, under the sends.
-            const auto ink = v.cue || v.channel.mute || solo_silenced(v) ? theme::dim(colour_) : colour_;
-            for (std::size_t s = 0; s < 2; ++s) {
-                text_cache::draw_fitted(g, juce::String(s == 0 ? "A " : "B ") +
-                                               (v.sends.tap[s] == engine::SendTap::pre ? "PRE" : "POST"),
-                                        a.removeFromTop(16), juce::Justification::centredLeft, 1, 0.6f, ink);
-            }
-            if (v.cue || v.channel.mute || solo_silenced(v)) {
-                text_cache::draw_fitted(g, v.cue ? "HELD" : "CUT", a.removeFromTop(16), juce::Justification::centredLeft, 1,
-                                        0.6f, colour_);
-            }
-            break;
-        }
-        if (v.cue || v.channel.mute || solo_silenced(v)) {
-            text_cache::draw_fitted(g,
-                                    v.cue ? "SENDS HELD ON CUE"
-                                          : (v.channel.mute ? "MUTE CUTS BOTH SENDS" : "OTHER SOLO CUTS BOTH SENDS"),
-                                    a.removeFromTop(16), juce::Justification::centredLeft, 1, 0.6f, colour_);
-        }
-        if (height_ == ui::BottomHeight::grown) {
-            a.removeFromTop(4);
-            g.setFont(theme::font(10.0f));
-            text_cache::draw(g, "SENDS > MASTER", a.removeFromTop(14), juce::Justification::centredLeft, false, colour_);
-            const juce::String delay = "A > DELAY " +
-                                       (v.delay.params[0] < 0.5f ? juce::String(v.delay.division_name)
-                                                                 : juce::String(juce::roundToInt(v.delay.time_ms)) + " MS") +
-                                       dot_j() + "FB " + juce::String(juce::roundToInt(v.delay.params[4] * 100.0f)) + "%" +
-                                       (v.delay.on ? juce::String() : dot_j() + "OFF");
-            const juce::String reverb = "B > REVERB " + juce::String(v.reverb.params[1], 1) + " S" +
-                                        (v.reverb.on ? juce::String() : dot_j() + "OFF");
-            g.setFont(theme::font(11.0f));
-            text_cache::draw_fitted(g, delay, a.removeFromTop(16), juce::Justification::centredLeft, 1, 0.6f, grey);
-            text_cache::draw_fitted(g, reverb, a.removeFromTop(16),
-                                    juce::Justification::centredLeft, 1, 0.6f, grey);
         }
         break;
     }

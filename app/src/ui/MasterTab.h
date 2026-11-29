@@ -3,25 +3,24 @@
 
 #pragma once
 
-// The MASTER tab (issue #87; ADR 0066, 0089-0094, 0103): the bottom row's F4,
-// in master grey.
+// The MASTER tab (issue #87; ADR 0066, 0089-0094, 0103, 0248): the bottom
+// row's F4, in master grey, left to right in signal order (no returns since
+// ADR 0245, issue #221).
 //
-// - A DELAY and B REVERB: a head each (the ON square; name, settings, the
-//   return's 8-segment meter), their controls inline and the Return fader
-//   (0 dB notch); at 400 Tail on Stop / Freeze, the delay's taps, the
-//   reverb's decay curve and which tracks feed each return.
 // - COMP and LIMIT: heads with their GR, the knobs, AUTO, the grey
 //   12-segment GR bars growing down (never red), LIMIT's latency; at 400
 //   Knee, Lookahead, True Peak, the COMP curve and 8 bars of GR.
 // - The master fader (cut only, -inf..0 dB) with MAIN's meter, the bar's peak
 //   and CLIP (red until tapped); the last 8 bars at 400.
-// - Outputs: MAIN and CUE (a tap opens the output picker across the tab),
+// - Outputs: MAIN over CUE (a tap opens the output picker across the tab),
 //   CUE MIX, the CUE level, the tracks on cue in their colours with a meter
-//   each (a tap sends them back to MAIN); dotted with NEEDS 4 OUTS on a
-//   2-output device. PANIC (press: PANIC; held 1 s: PANIC HOLD). The click
-//   (on, level, route, count-in) at 400. HEIGHT.
-// - 64: the heads (ON, name, meter or GR), the master meter (CLIP), a
-//   horizontal master level, who is on CUE, PANIC, HEIGHT.
+//   each and ALL TO MAIN (a tap on either sends them back to MAIN); dotted
+//   with NEEDS 4 OUTS on a 2-output device. The click (on, level, route,
+//   count-in): a column at 1920, a row under the cue list at 1280 (400
+//   only). A full-height PANIC (press: PANIC; held 1 s: PANIC HOLD, which
+//   clears every DELAY and REVERB tail). VIEW's place, HEIGHT.
+// - 64: the COMP and LIMIT heads (ON, name, GR), the master meter (CLIP), a
+//   horizontal master level and CUE MIX, who is on CUE, PANIC, HEIGHT.
 // - MIDI learn: every part is an app action (ui::MasterAction; PANIC is the
 //   top bar's "panic"); knobs are value actions.
 // No part takes keyboard focus (Control, 0102). The logic is in
@@ -50,9 +49,8 @@ class MasterTabComponent;
 class MasterPart final : public Control {
 public:
     enum class Kind {
-        delay_head, reverb_head, comp_head, limit_head, comp_gr, limit_gr, latency, delay_picture, reverb_picture,
-        comp_curve, delay_feeds, reverb_feeds, comp_history, limit_history, history, meter, clip, main_out, cue_out,
-        cue_list, click_title, panic, height, pick_title, pick, pick_cancel,
+        comp_head, limit_head, comp_gr, limit_gr, latency, comp_curve, comp_history, limit_history, history, meter,
+        clip, main_out, cue_out, cue_list, cue_clear, click_title, panic, height, pick_title, pick, pick_cancel,
     };
     MasterPart(MasterTabComponent& owner, Kind kind, int index = 0);
 
@@ -103,7 +101,7 @@ public:
     [[nodiscard]] const ui::MasterUi& tab_ui() const noexcept { return ui_; }
     [[nodiscard]] const ui::MasterLayout& tab_layout() const noexcept { return layout_; }
     [[nodiscard]] MasterPart& part(MasterPart::Kind kind, int index = 0) noexcept;
-    [[nodiscard]] ValueControl& knob(ui::MasterCtl ctl) noexcept; // the folded level at 64
+    [[nodiscard]] ValueControl& knob(ui::MasterCtl ctl) noexcept; // the folded level and CUE MIX at 64
     [[nodiscard]] ChoiceTile* choice(ui::MasterSwitch sw) noexcept;  // nullptr for the ON squares
     // Debug (--demo-master): the picker open.
     void show_demo(const ui::MasterDemo& demo);
@@ -151,11 +149,13 @@ private:
     double panic_down_ms_ = -1.0;
     bool panic_held_fired_ = false;
 
-    std::array<std::unique_ptr<MasterPart>, 24> fixed_parts_; // by Kind, delay_head .. pick_title
+    std::array<std::unique_ptr<MasterPart>, static_cast<std::size_t>(MasterPart::Kind::pick_title) + 1>
+        fixed_parts_; // by Kind, comp_head .. pick_title
     std::vector<std::unique_ptr<MasterPart>> picks_;           // the picker's choices
     std::unique_ptr<MasterPart> pick_cancel_;
     std::array<std::unique_ptr<ValueControl>, ui::master_ctl_count> knobs_;
     std::unique_ptr<SliderKnob> level_folded_;
+    std::unique_ptr<SliderKnob> cue_mix_folded_; // issue #221 (ADR 0248): CUE MIX at 64
     std::array<std::unique_ptr<ChoiceTile>, ui::master_switch_count> choices_;
     std::array<float, ui::master_ctl_count> knob_shown_{};
     std::array<int, ui::master_switch_count> choice_shown_{};

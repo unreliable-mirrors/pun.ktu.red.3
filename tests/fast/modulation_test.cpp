@@ -4,12 +4,12 @@
 // The modulation matrix core (issue #108, ADR 0064, 0135, 0136): the
 // parameter registry (addresses, specs, 0..1 mapping), the bank (assign,
 // change, remove, clear, refused when full), MACRO, and the first targets:
-// a track's Level, Pan and sends, summed per 32-frame sub-block as
+// a track's Level and Pan (the sends went, issue #221), summed per 32-frame sub-block as
 // clamp(base + sum of FROM + v x (TO - FROM), 0, 1) and smoothed by the
 // channel (ADR 0188).
 //
-// The renders are offline: a DC sound on track 0 (0.5 on both sides), the
-// returns as pass-through, no limiter, so MAIN reads the channel's gains.
+// The renders are offline: a DC sound on track 0 (0.5 on both sides), no
+// limiter, so MAIN reads the channel's gains.
 
 #include "support/realtime_stress.hpp"
 #include "support/test_samples.hpp"
@@ -57,7 +57,6 @@ using pun::engine::ModType;
 using pun::engine::ModulatorSettings;
 using pun::engine::pan_gains;
 using pun::engine::ProjectSnapshot;
-using pun::engine::SendTap;
 
 namespace {
 
@@ -117,8 +116,6 @@ template <typename Setup>
 std::unique_ptr<Engine> dc_engine(Setup setup)
 {
     auto engine = std::make_unique<Engine>(manual_config());
-    engine->set_return_delay_on(false);
-    engine->set_return_reverb_on(false);
     engine->set_master_limit_on(false);
     setup(*engine);
     engine->prepare(rate, 512);
@@ -189,20 +186,20 @@ TEST_CASE("modulation: the registry maps units to 0..1 and back, by curve", "[mo
     // not modulatable.
     const ModParamIndex index(16);
     CHECK(index.valid(channel_address(0, ChannelParam::level)));
-    CHECK(index.valid(channel_address(15, ChannelParam::send_b)));
+    CHECK(index.valid(channel_address(15, ChannelParam::pan)));
     CHECK_FALSE(index.valid(channel_address(16, ChannelParam::level)));
-    CHECK_FALSE(index.valid(ModAddress{ModDomain::channel, 0, 0, 4}));
+    CHECK_FALSE(index.valid(ModAddress{ModDomain::channel, 0, 0, 2})); // the sends went (issue #221)
     CHECK_FALSE(index.valid(ModAddress{ModDomain::channel, 0, 1, 0}));
     CHECK(index.valid(ModAddress{ModDomain::modulator, 0, 15, 19}));      // #117: every setting of every modulator
     CHECK_FALSE(index.valid(ModAddress{ModDomain::modulator, 0, 16, 0})); // no M17
     CHECK_FALSE(index.valid(ModAddress{ModDomain::modulator, 0, 0, 20}));
     CHECK_FALSE(index.valid(ModAddress{ModDomain::master, 0, 1, 2})); // LIMIT lookahead: the latency (#116)
     // The channel, the sound (#114), MIDI FX and TRACK FX (#115), the track
-    // compressor, the returns and the master (#116: 16 x 6, 2 x 11, 3 x 6),
+    // compressor and the master (#116: 16 x 6, 3 x 6; the returns went, #221),
     // the modulators' settings (#117: 16 x 20). TRACK FX by 8 slots (ADR
     // 0245), MIDI FX by 4.
     CHECK(index.size() ==
-          64 + 16 * 2 * pun::engine::sound_param_count + 16 * 4 * 9 + 16 * 8 * 9 + 16 * 6 + 2 * 11 + 3 * 6 + 16 * 20);
+          32 + 16 * 2 * pun::engine::sound_param_count + 16 * 4 * 9 + 16 * 8 * 9 + 16 * 6 + 3 * 6 + 16 * 20);
     std::vector<bool> seen(index.size(), false);
     for (std::size_t t = 0; t < 16; ++t) {
         for (std::size_t p = 0; p < pun::engine::channel_param_count; ++p) {
@@ -258,9 +255,10 @@ TEST_CASE("modulation: the bank assigns, changes, removes and clears; refused wh
     clear.modulator = 2;
     CHECK(bank.apply(clear, index) == ModResult::ok);
     CHECK(bank.assignment_count() == 0);
-    for (std::uint8_t m = 0; m < 4; ++m) {
+    // 8 modulators x 16 tracks x Level and Pan: the 256 (the sends went, issue #221).
+    for (std::uint8_t m = 0; m < 8; ++m) {
         for (std::size_t t = 0; t < 16; ++t) {
-            for (std::size_t p = 0; p < 4; ++p) {
+            for (std::size_t p = 0; p < pun::engine::channel_param_count; ++p) {
                 ModRequest a;
                 a.op = ModOp::assign;
                 a.modulator = m;
@@ -272,8 +270,8 @@ TEST_CASE("modulation: the bank assigns, changes, removes and clears; refused wh
     CHECK(bank.assignment_count() == pun::engine::mod_assignment_capacity);
     ModRequest more;
     more.op = ModOp::assign;
-    more.modulator = 4;
-    more.assignment = assign(4, ChannelParam::pan, 0.1f);
+    more.modulator = 8;
+    more.assignment = assign(8, ChannelParam::pan, 0.1f);
     CHECK(bank.apply(more, index) == ModResult::full);
     ModRequest change;
     change.op = ModOp::assign;
@@ -283,7 +281,7 @@ TEST_CASE("modulation: the bank assigns, changes, removes and clears; refused wh
     CHECK(bank.assignments()[bank.find(1, channel_address(7, ChannelParam::pan), false)].to == 0.9f);
     clear.modulator = 3;
     CHECK(bank.apply(clear, index) == ModResult::ok);
-    CHECK(bank.assignment_count() == 192);
+    CHECK(bank.assignment_count() == 224);
     CHECK(bank.targets_of(3) == 0);
     CHECK(bank.apply(more, index) == ModResult::ok);
 }
@@ -292,9 +290,10 @@ TEST_CASE("modulation: the engine refuses a full matrix at the call, with nothin
 {
     Engine engine(manual_config());
     engine.prepare(rate, block);
-    for (std::uint8_t m = 0; m < 4; ++m) {
+    // 8 modulators x 16 tracks x Level and Pan: the 256 (the sends went, issue #221).
+    for (std::uint8_t m = 0; m < 8; ++m) {
         for (std::size_t t = 0; t < 16; ++t) {
-            for (std::size_t p = 0; p < 4; ++p) {
+            for (std::size_t p = 0; p < pun::engine::channel_param_count; ++p) {
                 REQUIRE(engine.assign_modulation(assign(m, static_cast<ChannelParam>(p), 0.1f, ModPolarity::uni, t)) ==
                         ModResult::ok);
             }
@@ -302,17 +301,17 @@ TEST_CASE("modulation: the engine refuses a full matrix at the call, with nothin
             render(engine, out, 1); // keep the queue moving
         }
     }
-    CHECK(engine.assign_modulation(assign(5, ChannelParam::level, 0.1f)) == ModResult::full);
+    CHECK(engine.assign_modulation(assign(9, ChannelParam::level, 0.1f)) == ModResult::full);
     CHECK(engine.modulation().assignment_count() == 256);
     CHECK(engine.assign_modulation(assign(0, ChannelParam::level, 0.3f)) == ModResult::ok); // a change
     CHECK(engine.remove_modulation(0, channel_address(0, ChannelParam::level)) == ModResult::ok);
     CHECK(engine.remove_modulation(0, channel_address(0, ChannelParam::level)) == ModResult::not_found);
-    CHECK(engine.assign_modulation(assign(5, ChannelParam::level, 0.1f)) == ModResult::ok);
+    CHECK(engine.assign_modulation(assign(9, ChannelParam::level, 0.1f)) == ModResult::ok);
     CHECK(engine.set_modulator(16, macro(0.5f)) == ModResult::invalid);
     CHECK(engine.set_modulator_setting(0, 0, std::numeric_limits<float>::quiet_NaN()) == ModResult::invalid);
 }
 
-TEST_CASE("modulation: a macro moves Level, Pan and a send", "[modulation][engine]")
+TEST_CASE("modulation: a macro moves Level and Pan", "[modulation][engine]")
 {
     SECTION("Level: +0.5 of 0..1 from 0 dB clamps at +6 dB")
     {
@@ -344,21 +343,6 @@ TEST_CASE("modulation: a macro moves Level, Pan and a send", "[modulation][engin
         f = settled(*e);
         CHECK(f.left == 0.5f);
         CHECK(f.right == 0.5f);
-    }
-    SECTION("Send A: from off (PRE, the track's Level at -inf: MAIN is the return)")
-    {
-        auto e = dc_engine([](Engine& x) {
-            REQUIRE(x.set_track_level(0, -inf));
-            REQUIRE(x.set_track_send_tap(0, 0, SendTap::pre));
-        });
-        CHECK(settled(*e).left == 0.0f);
-        REQUIRE(e->set_modulator(3, macro(1.0f)) == ModResult::ok);
-        REQUIRE(e->assign_modulation(assign(3, ChannelParam::send_a, 60.0f / 66.0f)) == ModResult::ok);
-        const Frame f = settled(*e);
-        CHECK(f.left == Approx(0.5f).epsilon(1e-4)); // about 0 dB
-        CHECK(f.right == Approx(0.5f).epsilon(1e-4));
-        // Send B is not modulated: still off (a pass-through return would add it).
-        CHECK(e->track_sends(0).amount_db[1] == -inf);
     }
     SECTION("only the assigned track moves")
     {
@@ -564,19 +548,16 @@ TEST_CASE("modulation: a macro glides over its smoothing; the channel smooths ea
 TEST_CASE("modulation: rendering is identical without assignments, or with ones that add nothing",
           "[modulation][engine]")
 {
-    // The same mix: Level, Pan, a POST send and a PRE send, and a Level move
-    // half way (its ramp runs across the sub-blocks).
+    // The same mix: Level and Pan, and a Level move half way (its ramp runs
+    // across the sub-blocks).
     const auto setup = [](Engine& x) {
         REQUIRE(x.set_track_level(0, -7.0f));
         REQUIRE(x.set_track_pan(0, 0.3f));
-        REQUIRE(x.set_track_send(0, 0, -3.0f));
-        REQUIRE(x.set_track_send(0, 1, -9.0f));
-        REQUIRE(x.set_track_send_tap(0, 1, SendTap::pre));
     };
     const auto run = [](Engine& x, Stereo& out) {
         render(x, out, 10, 500);
         REQUIRE(x.set_track_level(0, -1.0f));
-        REQUIRE(x.set_track_send(0, 0, -20.0f));
+        REQUIRE(x.set_track_pan(0, -0.2f));
         render(x, out, 10, 333);
     };
     auto plain = dc_engine(setup);
@@ -588,8 +569,7 @@ TEST_CASE("modulation: rendering is identical without assignments, or with ones 
     REQUIRE(zero->set_modulator(2, macro(1.0f)) == ModResult::ok);
     REQUIRE(zero->assign_modulation(assign(0, ChannelParam::level, 0.8f)) == ModResult::ok);
     REQUIRE(zero->assign_modulation(assign(1, ChannelParam::pan, 0.8f, ModPolarity::bi)) == ModResult::ok);
-    REQUIRE(zero->assign_modulation(assign(2, ChannelParam::send_a, 0.0f)) == ModResult::ok);
-    REQUIRE(zero->assign_modulation(assign(0, ChannelParam::send_b, -0.3f)) == ModResult::ok);
+    REQUIRE(zero->assign_modulation(assign(2, ChannelParam::pan, 0.0f)) == ModResult::ok);
     Stereo a;
     Stereo b;
     Stereo c;
@@ -636,8 +616,9 @@ TEST_CASE("modulation: changing the bank while rendering does not allocate or lo
             switch (round % 6) {
             case 0: REQUIRE(engine.set_modulator(m, macro(0.1f * static_cast<float>(round % 10), 5.0f)) == ModResult::ok); break;
             case 1:
-                REQUIRE(engine.assign_modulation(assign(m, static_cast<ChannelParam>(round % 4), 0.3f,
-                                                        round % 2 == 0 ? ModPolarity::bi : ModPolarity::uni,
+                REQUIRE(engine.assign_modulation(assign(m,
+                                                        static_cast<ChannelParam>(round % pun::engine::channel_param_count),
+                                                        0.3f, round % 2 == 0 ? ModPolarity::bi : ModPolarity::uni,
                                                         static_cast<std::size_t>(round % 3))) == ModResult::ok);
                 break;
             case 2: REQUIRE(engine.set_modulator_setting(m, 0, 0.9f) == ModResult::ok); break;
@@ -686,7 +667,7 @@ TEST_CASE("modulation: FROM / TO ranges (lopsided, inverted, 0 / 0) while render
             const auto m = static_cast<std::uint8_t>(round % 2);
             ModAssignment a;
             a.modulator = m;
-            a.target = channel_address(0, static_cast<ChannelParam>(round % 4));
+            a.target = channel_address(0, static_cast<ChannelParam>(round % pun::engine::channel_param_count));
             switch (round % 4) {
             case 0: a.from = -0.1f; a.to = 0.4f; break; // lopsided
             case 1: a.from = 0.5f; a.to = -0.3f; break; // inverted

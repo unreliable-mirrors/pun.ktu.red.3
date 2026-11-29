@@ -19,11 +19,8 @@
 //                    "channels": 2, "frames": 96000 }, ... ],
 //     "tracks": [ <track>, ... ],       track 1 first
 //     "channels": [ <channel>, ... ],   track 1's first (issue #137)
-//     "returns": { "level_db": [ <db>, <db> ],               A, B
-//       "delay": { "on", "time_mode", "division", "feel", "free_ms", "feedback",
-//                  "hp_hz", "lp_hz", "mix", "ping_pong", "tail_on_stop" },
-//       "reverb": { "on", "size", "decay_seconds", "pre_delay_ms", "damp",
-//                   "width", "freeze", "tail_on_stop" } },
+//     (sets before ADR 0245 also have "returns": read into
+//      SetReadResult::legacy, never written; see LegacySendsAndReturns)
 //     "master": { "comp": <comp>,
 //       "limit": { "on", "true_peak", "ceiling_db", "release_ms", "lookahead_ms" },
 //       "level_db": <db> },
@@ -67,11 +64,12 @@
 //       | a_oct | a_cents | b_oct | b_cents (ADR 0191: the oscillators)
 //       | fm_ratio | fm_fine | fm_amount | fm_feedback | fm_attack | fm_decay
 //       | fm_sustain | fm_release | fm_vel (ADR 0192: FM)
-//     "channel/<track>/level" | pan | send_a | send_b
+//     "channel/<track>/level" | pan
 //     "track_fx/<track>/<slot>/p<n>" (n 1..8) | "track_fx/<track>/<slot>/mix"
 //     "midi_fx/<track>/<slot>/p<n>" (n 1..9)
 //     "track_comp/<track>/<comp key>"
-//     "returns/a/<delay key>" | "returns/b/<reverb key>" | "returns/a|b/level_db"
+//     (before ADR 0245 also "channel/<track>/send_a" | send_b and "returns/...":
+//      dropped on read, as any target that names no parameter)
 //     "master/comp/<comp key>" | "master/limit/<limit key>" | "master/level_db"
 //     "modulator/<m>/p<n>" (n 1..20)
 //   Tracks, slots and modulators count from 1. TRACK FX, MIDI FX and a
@@ -101,7 +99,8 @@
 // and
 //   <db> = a number, or "-inf" (all the way down)
 //   <channel> = { "level_db": <db>, "pan", "mute",
-//     "sends": [ { "amount_db": <db>, "tap": "post" | "pre" }, ... ],   A, B
+//     (before ADR 0245 also "sends": [ { "amount_db": <db>, "tap": "post" | "pre" },
+//      ... ], A, B: read into SetReadResult::legacy, never written)
 //     "comp": <comp>,
 //     "fx": { "bypass", "slots": [ <fx slot> | null, ... ] },          slot 1 first
 //     "midi_fx": { "bypass", "slots": [ <midi fx slot> | null, ... ] } }
@@ -172,8 +171,10 @@
 
 #include <pun/engine/set_state.hpp>
 
+#include <array>
 #include <cstdint>
 #include <filesystem>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -189,9 +190,55 @@ struct SetWriteResult {
     explicit operator bool() const noexcept { return ok; }
 };
 
+// The sends and returns of a set written before ADR 0245 (3.0.1), which the
+// engine no longer has (issue #221). The reader keeps what the file held,
+// as written (not clamped; a missing key keeps the 3.0.1 default), for
+// issue #222 to move into TRACK FX slots on load (ADR 0245: a send above
+// -inf becomes a DELAY (A) or a REVERB (B) with the return's settings, Mix
+// k / (1 + k), k = gain x return level x wet). Nothing writes them.
+struct LegacySend {
+    float amount_db = -std::numeric_limits<float>::infinity(); // -inf: off
+    bool pre = false;                                           // "tap": "pre"
+};
+struct LegacyReturns {
+    std::array<float, 2> level_db{0.0f, 0.0f}; // A, B
+    bool delay_on = true;
+    // "time_mode", "division", "feel", "free_ms", "feedback", "hp_hz",
+    // "lp_hz", "mix", "ping_pong", "tail_on_stop" (the old DelayParam):
+    // synced 1/8 dotted, 375 ms, 0.35, 80 Hz, 8 kHz, wet only, ST, tail on.
+    static constexpr std::array<const char*, 10> delay_keys{"time_mode", "division", "feel",  "free_ms",   "feedback",
+                                                            "hp_hz",     "lp_hz",    "mix",   "ping_pong", "tail_on_stop"};
+    std::array<float, 10> delay{0.0f, 2.0f, 2.0f, 375.0f, 0.35f, 80.0f, 8000.0f, 1.0f, 0.0f, 1.0f};
+    bool reverb_on = true;
+    // "size", "decay_seconds", "pre_delay_ms", "damp", "width", "freeze",
+    // "tail_on_stop" (ReverbParam's order and units, the REVERB's).
+    static constexpr std::array<const char*, 7> reverb_keys{"size",  "decay_seconds", "pre_delay_ms", "damp",
+                                                            "width", "freeze",        "tail_on_stop"};
+    std::array<float, 7> reverb{0.5f, 2.0f, 10.0f, 0.4f, 1.0f, 0.0f, 1.0f};
+};
+struct LegacySendsAndReturns {
+    std::vector<std::array<LegacySend, 2>> sends; // by channel, as "channels" (track 1 first); A, B
+    LegacyReturns returns;
+    bool present = false; // the file had "sends" or "returns"
+    // A send above -inf on some track.
+    [[nodiscard]] bool any_send() const noexcept
+    {
+        for (const auto& track : sends) {
+            for (const LegacySend& s : track) {
+                if (s.amount_db > -std::numeric_limits<float>::infinity()) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+};
+
 struct SetReadResult {
     std::optional<engine::SetState> state; // set when the file was read
     std::string reason;                    // empty when read
+    // Issue #221: an old set's sends and returns, unused until #222.
+    LegacySendsAndReturns legacy;
 
     explicit operator bool() const noexcept { return state.has_value(); }
 };

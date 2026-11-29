@@ -194,8 +194,6 @@ template <typename Setup>
 std::unique_ptr<Engine> dc_engine(Setup setup)
 {
     auto engine = std::make_unique<Engine>(manual_config());
-    engine->set_return_delay_on(false);
-    engine->set_return_reverb_on(false);
     engine->set_master_limit_on(false);
     setup(*engine);
     engine->prepare(rate, 512);

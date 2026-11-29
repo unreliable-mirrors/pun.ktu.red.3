@@ -63,8 +63,8 @@
 //                        half, bar: steps at 1/4, 1/2, 1 BAR, issue #132)
 //   --demo-track-fx=<s>  debug: effects and channel settings on the selected track (engine state), TRACK FX
 //                        (F2) latched, meters in the view state (empty, n4, tremolo, distortion, bitcrusher, lofi, autopan, delayreverb, eq,
-//                        filter, comp, sends, mute, cue, clip, bypass, off, edit, add, replace; issue #86)
-//   --demo-master=<s>    debug: MASTER (F4) latched in a state (default, reducing, clip, returns, cue, nocue,
+//                        filter, comp, mix, mute, cue, clip, bypass, off, edit, add, replace; issue #86)
+//   --demo-master=<s>    debug: MASTER (F4) latched in a state (default, reducing, clip, cue, nocue,
 //                        click, off, pick; issue #87; device, lost, pickdevice: CUE on a second device,
 //                        issue #104): engine settings, meters and GR in the view state
 //   --demo-modulators=<s> debug: a modulator bank in the engine, MODULATORS (F3) latched, the outputs drawn

@@ -50,15 +50,13 @@
 //   TRACK FX   trackfx_[tNN_]fxS_<key>  the one parameter the tile writes now
 //                                   (track_fx_set_value), if the effect's spec
 //                                   says it's continuous; Mix is param 8
-//              trackfx_[tNN_]comp_* the track compressor; level, pan, send_a,
-//                                   send_b the channel
+//              trackfx_[tNN_]comp_* the track compressor; level, pan the
+//                                   channel (no sends since ADR 0245)
 //   MIDI FX    midifx_[tNN_]fxS_<key>   the one parameter the tile writes
 //                                   (midi_fx_set_value), if continuous
-//   MASTER     master_<ctl>         DELAY / REVERB parameters, the Return
-//                                   faders, the master COMP and LIMIT
-//                                   (Ceiling, Release), the master Level;
-//                                   DELAY Time only in FREE. Not Lookahead,
-//                                   the CUE or the click
+//   MASTER     master_<ctl>         the master COMP and LIMIT (Ceiling,
+//                                   Release), the master Level. Not
+//                                   Lookahead, the CUE or the click
 //   MODULATORS mod_mNN_<ctl>, mod_mNN_step_vKK  the setting the knob writes
 //                                   now (mod_ctl_setting), if the target
 //                                   modulator's type says it's continuous

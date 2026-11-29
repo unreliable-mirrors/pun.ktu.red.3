@@ -12,8 +12,7 @@
 #include <pun/engine/engine.hpp>
 #include <pun/engine/master_limiter.hpp>
 #include <pun/engine/midi_fx.hpp>
-#include <pun/engine/return_delay.hpp>
-#include <pun/engine/return_reverb.hpp>
+#include <pun/engine/reverb_network.hpp>
 #include <pun/engine/track_compressor.hpp>
 #include <pun/ui/assign_mode.hpp>
 #include <pun/ui/master_tab.hpp>
@@ -202,13 +201,11 @@ TEST_CASE("assign mode: TRACK FX tiles map to the parameter they write; the chan
     CHECK(r.target(tfx_end(E::comp_knee)) == e::track_comp_address(0, idx(e::CompParam::knee)));
     CHECK(r.target(tfx_end(E::level)) == e::channel_address(0, e::ChannelParam::level));
     CHECK(r.target(tfx_end(E::pan)) == e::channel_address(0, e::ChannelParam::pan));
-    CHECK(r.target(tfx_end(E::send_a)) == e::channel_address(0, e::ChannelParam::send_a));
-    CHECK(r.target(tfx_end(E::send_b)) == e::channel_address(0, e::ChannelParam::send_b));
     CHECK_FALSE(r.target("trackfx_mute"));
     CHECK_FALSE(r.target("trackfx_comp_on"));
-    CHECK_FALSE(r.target("trackfx_send_a_pre"));
+    CHECK_FALSE(r.target("trackfx_send_a")); // the sends went (issue #221)
     // Pinned to a track: that one, not the selected.
-    CHECK(r.target(tfx_end(E::send_b, 2)) == e::channel_address(2, e::ChannelParam::send_b));
+    CHECK(r.target(tfx_end(E::pan, 2)) == e::channel_address(2, e::ChannelParam::pan));
     REQUIRE(r.model->set_track_fx(4, 1, e::EffectType::distortion));
     r.frame();
     CHECK(r.target("trackfx_t05_fx2_drive") == e::track_fx_address(4, 1, e::DistortionEffect::drive));
@@ -324,25 +321,11 @@ TEST_CASE("assign mode: MIDI FX knobs map to their parameter; choices and taps h
     }
 }
 
-TEST_CASE("assign mode: MASTER knobs map to the returns, the master COMP, LIMIT and Level", "[ui][assign]")
+TEST_CASE("assign mode: MASTER knobs map to the master COMP, LIMIT and Level", "[ui][assign]")
 {
     Rig r;
     using M = u::MasterCtl;
-    CHECK_FALSE(r.target(master(M::delay_time))); // SYNC: choices
-    REQUIRE(r.model->set_return_delay_param(e::DelayParam::time_mode, 1.0f));
-    r.frame();
-    CHECK(r.target(master(M::delay_time)) == e::return_address(0, idx(e::DelayParam::free_ms)));
-    CHECK(r.target(master(M::delay_fdbk)) == e::return_address(0, idx(e::DelayParam::feedback)));
-    CHECK(r.target(master(M::delay_hp)) == e::return_address(0, idx(e::DelayParam::hp_hz)));
-    CHECK(r.target(master(M::delay_lp)) == e::return_address(0, idx(e::DelayParam::lp_hz)));
-    CHECK(r.target(master(M::delay_mix)) == e::return_address(0, idx(e::DelayParam::mix)));
-    CHECK(r.target(master(M::return_a)) == e::return_address(0, e::return_level_param));
-    CHECK(r.target(master(M::reverb_size)) == e::return_address(1, idx(e::ReverbParam::size)));
-    CHECK(r.target(master(M::reverb_decay)) == e::return_address(1, idx(e::ReverbParam::decay)));
-    CHECK(r.target(master(M::reverb_pre)) == e::return_address(1, idx(e::ReverbParam::pre_delay)));
-    CHECK(r.target(master(M::reverb_damp)) == e::return_address(1, idx(e::ReverbParam::damp)));
-    CHECK(r.target(master(M::reverb_width)) == e::return_address(1, idx(e::ReverbParam::width)));
-    CHECK(r.target(master(M::return_b)) == e::return_address(1, e::return_level_param));
+    CHECK(r.target(master(M::comp_thresh)) == e::master_address(e::master_comp_slot, idx(e::CompParam::threshold)));
     CHECK(r.target(master(M::comp_ratio)) == e::master_address(e::master_comp_slot, idx(e::CompParam::ratio)));
     CHECK(r.target(master(M::comp_makeup)) == e::master_address(e::master_comp_slot, idx(e::CompParam::makeup)));
     CHECK(r.target(master(M::limit_ceiling)) == e::master_address(e::master_limit_slot, idx(e::LimitParam::ceiling)));
@@ -351,7 +334,8 @@ TEST_CASE("assign mode: MASTER knobs map to the returns, the master COMP, LIMIT 
     for (const auto c : {M::limit_lookahead, M::cue_mix, M::cue_level, M::click_level}) {
         CHECK_FALSE(r.target(master(c)));
     }
-    CHECK_FALSE(r.target("master_delay_on"));
+    CHECK_FALSE(r.target("master_delay_fdbk")); // the returns went (issue #221)
+    CHECK_FALSE(r.target("master_return_a"));
     // Each mapped one is a target the engine takes.
     for (std::size_t c = 0; c < u::master_ctl_count; ++c) {
         if (const auto t = r.target(master(static_cast<M>(c)))) {

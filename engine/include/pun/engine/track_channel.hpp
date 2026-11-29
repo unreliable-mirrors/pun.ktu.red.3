@@ -15,19 +15,13 @@
 //                            │   (issue #42; fx_chain.hpp)
 //                            │   the track compressor, in place, when ON
 //                            │   (issue #47; track_compressor.hpp)
-//                            ├─> the PRE sends A / B tap the bus here
-//                            │   (issue #48; track_send.hpp)
 //                            ▼
 //                     Level × Pan × MUTE × SOLO cut (smoothed per frame)
-//                            ├─> the POST sends A / B tap it here (issue
-//                            │   #48)
 //                            ├─> CUE (issue #52; CueRoute below): a
 //                            │   cued track goes to the CUE bus instead
-//                            │   of MAIN (crossfaded), its sends held
+//                            │   of MAIN (crossfaded)
 //                            ▼
 //                     MAIN += bus t, in track order
-//                            │   + return A and B, each × its Return
-//                            │     level (issue #48; track_send.hpp)
 //                            ▼
 //                     master gain ──> out
 //
@@ -80,6 +74,22 @@ struct PeakMeter {
     void reset() noexcept { *this = {}; }
 };
 
+// One linear gain ramp: lands exactly on its target after `frames` frames
+// (PANIC HOLD's fade; the sends' until ADR 0245). Audio thread.
+struct GainRamp {
+    float gain = 0.0f;
+    float target = 0.0f;
+    float step = 0.0f;
+    std::uint32_t left = 0; // frames still to ramp
+
+    // Ramp from where the gain is now to `to` over `frames` (>= 1) frames.
+    void start(float to, std::uint32_t frames) noexcept;
+    void jump(float to) noexcept { gain = target = to, step = 0.0f, left = 0; }
+    // Something to do: ramping, or settled at a gain other than 0.
+    [[nodiscard]] bool active() const noexcept { return left > 0 || gain != 0.0f; }
+    void skip(std::uint32_t frames) noexcept;
+};
+
 class TrackChannel {
 public:
     // Any thread. Level in dB (-inf allowed; clamped to +6), pan in [-1, 1]
@@ -96,7 +106,7 @@ public:
     [[nodiscard]] bool soloed() const noexcept { return solo_.load(std::memory_order_relaxed); }
     // Audio thread, before begin_block() / prepare(): silenced by another
     // track's solo (some track soloed, not this one, and it is not cued).
-    // It fades like MUTE, and like MUTE it cuts the sends (cut()).
+    // It fades like MUTE (cut()).
     void set_solo_cut(bool on) noexcept { solo_cut_ = on; }
     // The bases in 0..1 (mod_params.hpp: channel_level_spec, channel_pan_spec),
     // stored by the setters (issue #108): what modulation adds to.
@@ -123,20 +133,20 @@ public:
                   std::uint32_t frames) noexcept;
     // Audio thread: bus × gain in place, for `frames` frames (the ramp moves
     // on), metering the result: the same samples mix_into() would add, for
-    // when the POST sends tap them too (issue #48). The caller adds the bus
-    // into MAIN.
+    // the EXPORT stems to tap (issue #158). The caller adds the bus into
+    // MAIN.
     void apply(float* bus_left, float* bus_right, std::uint32_t frames) noexcept;
     // Audio thread: `frames` frames of silence on the bus (the ramp moves on).
     void skip(std::uint32_t frames) noexcept;
     // Audio thread: MUTE (or the solo cut) as picked up by the last
-    // begin_block() (it cuts the sends too, issue #48, #176).
+    // begin_block() (issue #176).
     [[nodiscard]] bool cut() const noexcept { return seen_mute_ || seen_solo_cut_; }
 
     // Audio thread: the per-side gain now (after the last mix_into / skip).
     [[nodiscard]] PanGains gains() const noexcept { return {gain_[0], gain_[1]}; }
     [[nodiscard]] bool ramping() const noexcept { return ramp_left_ > 0; }
     // Audio thread: settled at a gain of 0 on both sides (muted, or -inf):
-    // the channel adds nothing, so a POST send has nothing to tap.
+    // the channel adds nothing.
     [[nodiscard]] bool silent() const noexcept { return ramp_left_ == 0 && gain_[0] == 0.0f && gain_[1] == 0.0f; }
 
     PeakMeter meter; // audio thread: the channel's output (post-fader)

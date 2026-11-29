@@ -3,13 +3,12 @@
 
 #pragma once
 
-// The REVERB on return B (issue #50, ADR 0066, 0089): Size, Decay, Pre
-// (pre-delay), Damp and Width, always 100% wet (a send effect), Freeze and
-// Tail on Stop. Not an FX slot: one instance, made with the engine, running
-// in place on return B's bus before its Return level (like the DELAY on
-// return A, return_delay.hpp). Its buffers are allocated in prepare(), sized
-// for the largest Size and the longest Pre at 192 kHz, so nothing it does
-// allocates.
+// The REVERB's network (issue #50, ADR 0066, 0089; return B's REVERB until
+// ADR 0245 removed the returns, so ReturnReverb until issue #221): Size,
+// Decay, Pre (pre-delay), Damp and Width, always 100% wet (the REVERB TRACK
+// FX, ReverbEffect, does the dry / wet), Freeze and Tail on Stop. Its
+// buffers are allocated in prepare(), sized for the largest Size and the
+// longest Pre at the rate it is given, so nothing it does allocates.
 //
 // Algorithm: a 16-line feedback delay network (Jot). Per frame:
 //   p      = pre-delay(in)                      stereo, 0 .. 200 ms
@@ -55,9 +54,9 @@
 // read silence), and fades back in, so what is played after the stop
 // reverberates as usual.
 //
-// ON / OFF (on by default): crossfades the output between the return's
-// input and the reverb over 20 ms; off and faded, it is not run (the return
-// passes bit for bit).
+// ON / OFF (on by default): crossfades the output between its input and
+// the reverb over 20 ms; off and faded, it is not run (the input passes bit
+// for bit).
 //
 // Denormals: every write into the lines and the pre-delay and every filter
 // state below 1e-20 is flushed to 0, so a dying tail reaches exact silence
@@ -65,11 +64,10 @@
 //
 // Idle: with no input, once the output and the writes have stayed below
 // -120 dBFS for longer than the longest line plus Pre, it stops running
-// (silence in, silence out) and forgets the network; the engine stops
-// mixing the return. Input wakes it. A frozen tail never goes idle.
+// (silence in, silence out) and forgets the network. Input wakes it. A frozen tail never goes idle.
 //
 // The REVERB TRACK FX (issue #218, ADR 0245; ReverbEffect in effect.hpp)
-// runs the same network in a slot: prepared with its buffers sized for the
+// runs it in a slot: prepared with its buffers sized for the
 // rate in use (prepare's `size_rate`), stopped by stop() rather than by
 // `playing`, reset() at once by PANIC HOLD, and copied for a move
 // (copy_state_from).
@@ -106,12 +104,12 @@ struct ReverbParamInfo {
 // Range, default and name of each parameter, by ReverbParam.
 [[nodiscard]] const ReverbParamInfo& reverb_param_info(ReverbParam p) noexcept;
 
-struct ReturnReverbStatus {
+struct ReverbNetworkStatus {
     bool on = true;
     std::array<float, reverb_param_count> params{}; // by ReverbParam
 };
 
-class ReturnReverb {
+class ReverbNetwork {
 public:
     static constexpr std::size_t line_count = 16;
     static constexpr double max_rate = 192000.0;
@@ -139,7 +137,7 @@ public:
     static constexpr float silence = 1e-6f;            // -120 dBFS
     static constexpr std::uint32_t chunk = 32;
 
-    ReturnReverb() noexcept; // the defaults, ON
+    ReverbNetwork() noexcept; // the defaults, ON
 
     // Any thread.
     void set_on(bool on) noexcept { on_.store(on, std::memory_order_relaxed); }
@@ -150,22 +148,17 @@ public:
     {
         return params_[static_cast<std::size_t>(p)].load(std::memory_order_relaxed);
     }
-    [[nodiscard]] ReturnReverbStatus status() const noexcept;
+    [[nodiscard]] ReverbNetworkStatus status() const noexcept;
 
     // Control thread, never while process() runs (Engine::prepare): the
-    // buffers (sized for `size_rate` or `sample_rate`, the higher; the
-    // return: once, for 192 kHz), the rate; starts silent and idle.
+    // buffers (sized for `size_rate` or `sample_rate`, the higher), the
+    // rate; starts silent and idle.
     void prepare(double sample_rate, double size_rate = max_rate);
 
-    // Audio thread: one block of the return bus, in place. `has_input`: the
-    // bus has sound (else it holds silence). `playing`: the transport (Tail
-    // on Stop acts on its fall). True if the bus may hold sound afterwards
-    // (the engine mixes it). `mod` (issue #116, ADR 0144): null, or this
-    // call's modulation sums by ReverbParam (0..1 space, reverb_mod_spec; 0
-    // for the switches), picked up as the effective values through the same
-    // glides; once per 32-frame sub-block while they move.
-    bool process(float* left, float* right, std::uint32_t frames, bool has_input, bool playing,
-                 const float* mod = nullptr) noexcept;
+    // Audio thread: one block, in place. `has_input`: the block has sound
+    // (else it holds silence). `playing`: the transport (Tail on Stop acts
+    // on its fall). True if the block may hold sound afterwards.
+    bool process(float* left, float* right, std::uint32_t frames, bool has_input, bool playing) noexcept;
 
     // Audio thread (PANIC HOLD, issue #53): from the next process(), the
     // output fades out over 10 ms with the loop cut (as Tail on Stop off),
@@ -183,7 +176,7 @@ public:
     // its settings, glides and loop, and the part of its lines and pre-delay
     // a read can still reach (reads never move back in time, so nothing
     // older is needed). Bounded: at most the longest line plus Pre per line.
-    void copy_state_from(const ReturnReverb& other) noexcept;
+    void copy_state_from(const ReverbNetwork& other) noexcept;
     // No input and nothing held: process() leaves the buffer alone.
     [[nodiscard]] bool idle() const noexcept { return idle_; }
 
@@ -201,7 +194,7 @@ public:
     static void line_lengths(double size, double sample_rate, std::array<std::uint32_t, line_count>& out) noexcept;
 
 private:
-    void pick_up(const float* mod = nullptr) noexcept;
+    void pick_up() noexcept;
     // The loop gains for the lines' lengths now: at once, or ramped
     // linearly over the coming `ramp` frames (0: at once).
     void update_gains(std::uint32_t ramp) noexcept;

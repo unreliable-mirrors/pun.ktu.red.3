@@ -90,8 +90,8 @@ void add_effects(Engine& engine)
 {
     REQUIRE(engine.set_track_fx(0, 1, EffectType::tremolo));
     REQUIRE(engine.set_track_midi_fx(2, 0, MidiFxType::offset));
-    REQUIRE(engine.set_track_send(0, 0, -6.0f));
-    REQUIRE(engine.set_track_send(3, 1, -12.0f));
+    REQUIRE(engine.set_track_fx(0, 2, EffectType::delay)); // the sends until issue #221
+    REQUIRE(engine.set_track_fx(3, 0, EffectType::reverb));
 }
 
 // Transport running, notes on tracks 1 and 3: 4 s of stereo output.
@@ -241,7 +241,7 @@ TEST_CASE("restoring a set clamps its modulators", "[sets][modulation]")
         no_range,                                                             //
         nan_from,                                                             // NaN FROM
         a(1, channel_address(0, static_cast<ChannelParam>(9)), 0.5f),         // not a parameter
-        a(1, pun::engine::return_address(0, 0), 0.5f),                        // DELAY time mode: a choice
+        a(1, pun::engine::master_address(pun::engine::master_limit_slot, 2), 0.5f), // Lookahead: not a target
         a(1, pun::engine::modulator_setting_address(1, 0), 0.5f),             // its own setting
         a(2, pun::engine::modulator_setting_address(1, 0), nan),              // NaN TO
         a(2, pun::engine::modulator_setting_address(1, 0), -2.0f),            // TO -1
@@ -251,7 +251,7 @@ TEST_CASE("restoring a set clamps its modulators", "[sets][modulation]")
     sel.follow_selected = true; // another SEL flag: another assignment
     list.push_back(sel);
     for (std::size_t i = 0; i < 300; ++i) { // past 256: the rest dropped
-        const auto param = i < 240 ? ChannelParam::pan : ChannelParam::send_a;
+        const auto param = i < 240 ? ChannelParam::pan : ChannelParam::level;
         list.push_back(a(i % 16, channel_address(1 + (i / 16) % 15, param), 0.1f));
     }
 

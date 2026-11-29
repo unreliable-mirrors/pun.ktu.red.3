@@ -383,7 +383,7 @@ TEST_CASE("export in one pass writes the same bytes as in two", "[export]")
             TempDir tmp;
             auto s = settings_in(tmp.dir, format);
             s.two_pass = two;
-            s.stems = {{ExportStem::Kind::return_a, 0, ""}};
+            s.stems = {{ExportStem::Kind::track, 1, "KICK"}};
             ExportWriter w(s);
             REQUIRE(w.begin());
             write_all(w, l, r);
@@ -406,15 +406,12 @@ TEST_CASE("export names the files and the stems", "[export]")
     CHECK(export_stem_name({ExportStem::Kind::track, 1, "KICK"}) == "01 KICK");
     CHECK(export_stem_name({ExportStem::Kind::track, 12, "BASS?"}) == "12 BASS_");
     CHECK(export_stem_name({ExportStem::Kind::track, 3, "  "}) == "03");
-    CHECK(export_stem_name({ExportStem::Kind::return_a, 0, ""}) == "RETURN A");
-    CHECK(export_stem_name({ExportStem::Kind::return_b, 0, ""}) == "RETURN B");
     CHECK(export_stem_name({ExportStem::Kind::master, 0, ""}) == "MASTER");
 
     TempDir tmp;
     auto s = settings_in(tmp.dir, {ExportType::wav, ExportDepth::int24, 0.0});
     s.stems = {{ExportStem::Kind::track, 1, "KICK"},   {ExportStem::Kind::track, 2, "SNARE"},
-               {ExportStem::Kind::return_a, 0, ""},    {ExportStem::Kind::return_b, 0, ""},
-               {ExportStem::Kind::master, 0, ""}};
+               {ExportStem::Kind::master, 0, ""}}; // no RETURN A / B since issue #221
     ExportWriter w(s);
     REQUIRE(w.begin());
     const auto l = sine(100.0, 48000, 2000, 0.1);
@@ -424,8 +421,7 @@ TEST_CASE("export names the files and the stems", "[export]")
     const fs::path folder = tmp.dir / "MY SET 2026-11-26 0905";
     CHECK(res.stems_folder == folder);
     CHECK(res.files == std::vector<fs::path>{tmp.dir / "MY SET 2026-11-26 0905.wav", folder / "01 KICK.wav",
-                                             folder / "02 SNARE.wav", folder / "RETURN A.wav",
-                                             folder / "RETURN B.wav", folder / "MASTER.wav"});
+                                             folder / "02 SNARE.wav", folder / "MASTER.wav"});
     for (const auto& f : res.files) {
         CHECK(fs::is_regular_file(f));
     }
@@ -669,7 +665,7 @@ TEST_CASE("export estimates the files' size", "[export]")
             TempDir tmp;
             const ExportFormat format{ExportType::wav, depth, rate};
             auto s = settings_in(tmp.dir, format);
-            s.stems = {{ExportStem::Kind::return_a, 0, ""}, {ExportStem::Kind::master, 0, ""}};
+            s.stems = {{ExportStem::Kind::track, 1, "KICK"}, {ExportStem::Kind::master, 0, ""}};
             ExportWriter w(s);
             REQUIRE(w.begin());
             const auto l = sine(100.0, 48000, 48000, 0.1); // one second

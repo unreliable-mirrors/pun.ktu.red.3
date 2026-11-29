@@ -16,12 +16,12 @@
 // - linear: value = min + u (max - min);
 // - log:    value = min (max / min)^u (min > 0: frequencies, times);
 // - db:     linear in dB from min to max, and u = 0 is -inf (min is the
-//           knob's bottom, heard as off: Level and the sends, -60..+6).
+//           knob's bottom, heard as off: Level, -60..+6).
 //
 // Domains (ADR 0135). The channel (#108), the sound (#114, ADR 0142), TRACK
-// FX and MIDI FX (#115, ADR 0143), the track compressor, the returns and the
-// master (#116, ADR 0144) and the modulators' own settings (#117, ADR 0145)
-// are built. A domain whose layout has 0 parameters is not modulatable.
+// FX and MIDI FX (#115, ADR 0143), the track compressor and the master
+// (#116, ADR 0144; the returns' targets went with the returns, ADR 0245)
+// and the modulators' own settings (#117, ADR 0145) are built. A domain whose layout has 0 parameters is not modulatable.
 // Discrete choices, switches and buttons are never modulatable (ADR 0064).
 //
 // ModParamIndex gives every address of an engine (its track count) a dense
@@ -37,13 +37,12 @@ enum class ModDomain : std::uint8_t {
     sound,      // A / B by slot (#114)
     midi_fx,    // by slot (#115)
     track_fx,   // by slot, with its Mix (#115)
-    channel,    // level, pan, sends (#108)
+    channel,    // level, pan (#108)
     track_comp, // the track compressor (#116)
-    returns,    // the returns' DELAY (slot 0) and REVERB (slot 1) (#116)
     master,     // COMP, LIMIT, level (#116)
     modulator,  // the modulators' own settings, by modulator (#117)
 };
-inline constexpr std::size_t mod_domain_count = 8;
+inline constexpr std::size_t mod_domain_count = 7;
 
 enum class ModCurve : std::uint8_t { linear, log, db };
 
@@ -97,8 +96,8 @@ inline constexpr std::uint8_t sound_slot_b = 1;
 }
 
 // The channel domain: per track, slot 0.
-enum class ChannelParam : std::uint8_t { level, pan, send_a, send_b };
-inline constexpr std::size_t channel_param_count = 4;
+enum class ChannelParam : std::uint8_t { level, pan }; // the sends went (ADR 0245)
+inline constexpr std::size_t channel_param_count = 2;
 
 // TRACK FX and MIDI FX (issue #115, ADR 0143): per track, by slot (8 and 4,
 // as fx_chain.hpp / midi_fx.hpp), by the slot's parameter index. What an
@@ -118,16 +117,6 @@ inline constexpr std::size_t midi_fx_mod_params = 9;
 // CompParam (track_compressor.hpp: threshold, ratio, attack, release,
 // makeup, knee); all six are continuous. ON and AUTO are switches.
 inline constexpr std::size_t comp_mod_params = 6;
-
-// The returns (issue #116): global; slot 0 is return A (its DELAY), slot 1
-// return B (its REVERB). The parameter is the processor's own index
-// (DelayParam / ReverbParam), and return_level_param is the return's Level.
-// Continuous: DELAY free_ms, feedback, hp_hz, lp_hz, mix; REVERB size,
-// decay, pre_delay, damp, width; both Levels. The rest (time mode,
-// division, feel, PING, Freeze, Tail on Stop) are choices and switches.
-inline constexpr std::size_t return_mod_slots = 2;
-inline constexpr std::size_t return_mod_params = 11;
-inline constexpr std::uint8_t return_level_param = 10;
 
 // The master (issue #116): global; slot 0 is the master COMP (by CompParam),
 // slot 1 the LIMIT (by LimitParam: ceiling and release; lookahead is not a
@@ -152,7 +141,7 @@ inline constexpr std::size_t modulator_mod_params = 20; // mod_setting_count
 struct ModAddress {
     ModDomain domain = ModDomain::channel;
     std::uint8_t track = 0; // per-track domains; 0 otherwise
-    std::uint8_t slot = 0;  // sound A / B, an FX slot, a return, a modulator; 0 where there is one
+    std::uint8_t slot = 0;  // sound A / B, an FX slot, a master stage, a modulator; 0 where there is one
     std::uint8_t param = 0; // the domain's parameter (ChannelParam, ...)
 
     friend constexpr bool operator==(const ModAddress&, const ModAddress&) = default;
@@ -189,13 +178,6 @@ struct ModAddress {
     return {ModDomain::track_comp, static_cast<std::uint8_t>(track), 0, static_cast<std::uint8_t>(param)};
 }
 
-// A return's processor parameter (DelayParam for return 0, ReverbParam for
-// return 1), or its Level (return_level_param).
-[[nodiscard]] constexpr ModAddress return_address(std::size_t ret, std::size_t param) noexcept
-{
-    return {ModDomain::returns, 0, static_cast<std::uint8_t>(ret), static_cast<std::uint8_t>(param)};
-}
-
 // A master parameter: the COMP (CompParam), the LIMIT (LimitParam), or the
 // Level (master_level_slot, param 0).
 [[nodiscard]] constexpr ModAddress master_address(std::size_t slot, std::size_t param) noexcept
@@ -220,18 +202,9 @@ struct ModParamSpec {
 // (log), Attack 0.1..100 ms (log), Release 5..2000 ms (log), Makeup
 // 0..24 dB, Knee 0..24 dB. By CompParam's index; nullptr past it.
 [[nodiscard]] const ModParamSpec* comp_mod_spec(std::size_t param) noexcept;
-// The DELAY (by DelayParam) and the REVERB (by ReverbParam), as the MASTER
-// tab's tiles (master_tab.cpp): DELAY FREE time 1..2000 ms (log), Fdbk
-// 0..0.95, HP / LP 20..20000 Hz (log), Mix 0..1; REVERB Size 0..1, Decay
-// 0.2..20 s (log), Pre 0..200 ms, Damp 0..1, Width 0..1. nullptr for a
-// choice or a switch.
-[[nodiscard]] const ModParamSpec* delay_mod_spec(std::size_t param) noexcept;
-[[nodiscard]] const ModParamSpec* reverb_mod_spec(std::size_t param) noexcept;
 // The LIMIT (by LimitParam): Ceiling -12..0 dB, Release 1..1000 ms (log);
 // nullptr for Lookahead.
 [[nodiscard]] const ModParamSpec* limit_mod_spec(std::size_t param) noexcept;
-// A return's Level: the Return fader, -60 (-inf)..+6 dB, as a track's.
-inline constexpr ModParamSpec return_level_spec{-60.0f, 6.0f, ModCurve::db};
 // The master Level: the master fader, -60 (-inf)..0 dB (cut only).
 inline constexpr ModParamSpec master_level_spec{-60.0f, 0.0f, ModCurve::db};
 
@@ -250,7 +223,6 @@ inline constexpr ModParamSpec modulator_setting_slot_spec{0.0f, 1.0f, ModCurve::
 // the bottom, -60, is -inf).
 inline constexpr ModParamSpec channel_level_spec{-60.0f, 6.0f, ModCurve::db};
 inline constexpr ModParamSpec channel_pan_spec{-1.0f, 1.0f, ModCurve::linear};
-inline constexpr ModParamSpec send_amount_spec{-60.0f, 6.0f, ModCurve::db};
 
 // The sound's specs (issue #114): the SHAPE controls' ranges (ADR 0112). The
 // filter envelope's A / D / S / R take the amp envelope's (ADR 0174).
@@ -331,14 +303,10 @@ public:
         return offset_[static_cast<std::size_t>(ModDomain::midi_fx)] +
                (track * midi_fx_mod_slots + slot) * midi_fx_mod_params + param;
     }
-    // The track compressor, the returns and the master directly (issue #116).
+    // The track compressor and the master directly (issue #116).
     [[nodiscard]] std::size_t track_comp(std::size_t track, std::size_t param) const noexcept
     {
         return offset_[static_cast<std::size_t>(ModDomain::track_comp)] + track * comp_mod_params + param;
-    }
-    [[nodiscard]] std::size_t returns(std::size_t ret, std::size_t param) const noexcept
-    {
-        return offset_[static_cast<std::size_t>(ModDomain::returns)] + ret * return_mod_params + param;
     }
     [[nodiscard]] std::size_t master(std::size_t slot, std::size_t param) const noexcept
     {

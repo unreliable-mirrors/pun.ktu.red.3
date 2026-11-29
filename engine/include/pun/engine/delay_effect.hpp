@@ -4,7 +4,7 @@
 #pragma once
 
 // DELAY as a TRACK FX (issue #217, ADR 0245): the return delay's sound
-// (ADR 0090, return_delay.hpp) in a slot. The same DSP: a stereo delay with
+// (ADR 0090; ReturnDelay, removed by #221) in a slot. The same DSP: a stereo delay with
 // feedback, HP and LP on the repeats and PING / ST; the slot's Mix is its
 // dry / wet (a new DELAY's Mix is 30%: default_effect_mix).
 //

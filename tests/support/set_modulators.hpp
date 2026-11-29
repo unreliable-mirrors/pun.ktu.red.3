@@ -109,17 +109,18 @@ namespace pun::test {
         a(0, channel_address(0, ChannelParam::level), 0.2f, bi),
         a(7, channel_address(0, ChannelParam::pan), -0.5f, bi),
         a(0, channel_address(5, ChannelParam::level), 0.3f, uni, true), // SEL
-        a(6, channel_address(3, ChannelParam::send_b), 0.7f, uni),
+        a(6, track_comp_address(3, static_cast<std::size_t>(CompParam::ratio)), 0.7f, uni), // a send B until #221
         a(1, sound_address(0, SoundParam::cutoff), -0.6f, uni),
         a(1, sound_address(2, SoundParam::b_offset), 0.1f, uni),
         a(2, track_fx_address(0, 1, 2), 0.3f, uni),
         a(7, track_fx_address(0, 1, track_fx_mix_param), 0.4f, bi),
         a(3, midi_fx_address(2, 0, 4), 0.25f, bi),
         a(3, track_comp_address(1, static_cast<std::size_t>(CompParam::threshold)), -0.3f, bi),
-        a(4, return_address(0, static_cast<std::size_t>(DelayParam::feedback)), 0.5f, uni),
-        a(4, return_address(1, static_cast<std::size_t>(ReverbParam::size)), 0.15f, bi),
-        a(4, return_address(0, return_level_param), -0.2f, uni),
-        a(5, return_address(1, return_level_param), 0.2f, uni),
+        // The returns until issue #221: the master COMP in their place.
+        a(4, master_address(master_comp_slot, static_cast<std::size_t>(CompParam::threshold)), 0.5f, uni),
+        a(4, master_address(master_comp_slot, static_cast<std::size_t>(CompParam::ratio)), 0.15f, bi),
+        a(4, master_address(master_comp_slot, static_cast<std::size_t>(CompParam::attack)), -0.2f, uni),
+        a(5, master_address(master_comp_slot, static_cast<std::size_t>(CompParam::release)), 0.2f, uni),
         a(5, master_address(master_comp_slot, static_cast<std::size_t>(CompParam::knee)), 0.4f, uni),
         a(5, master_address(master_limit_slot, static_cast<std::size_t>(LimitParam::ceiling)), -0.1f, uni),
         a(7, master_address(master_level_slot, 0), -0.05f, bi),

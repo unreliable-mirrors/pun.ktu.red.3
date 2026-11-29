@@ -14,9 +14,9 @@
 //
 // Targets hook in by their dense index (ModParamIndex): a processor asks
 // mod_.offsets(index) for this block's per-sub-block sums (nullptr: not
-// modulated) and adds them to its base in 0..1. The channel (Level, Pan,
-// sends A / B) does it here, in mix_track_modulated; the track compressor,
-// the returns and the master (issue #116, ADR 0144) in run_per_sub_block
+// modulated) and adds them to its base in 0..1. The channel (Level, Pan)
+// does it here, in mix_track_modulated; the track compressor and the
+// master (issue #116, ADR 0144) in run_per_sub_block
 // below. No allocation, locks, I/O or waiting on the audio thread (ADR
 // 0003).
 
@@ -44,12 +44,6 @@ namespace {
 
 // Issue #116: the registry's indices are the processors' own.
 static_assert(comp_mod_params == comp_param_count);
-static_assert(static_cast<std::size_t>(DelayParam::free_ms) == 3 && static_cast<std::size_t>(DelayParam::feedback) == 4 &&
-              static_cast<std::size_t>(DelayParam::hp_hz) == 5 && static_cast<std::size_t>(DelayParam::lp_hz) == 6 &&
-              static_cast<std::size_t>(DelayParam::mix) == 7 && delay_param_count <= return_level_param);
-static_assert(static_cast<std::size_t>(ReverbParam::size) == 0 && static_cast<std::size_t>(ReverbParam::decay) == 1 &&
-              static_cast<std::size_t>(ReverbParam::pre_delay) == 2 && static_cast<std::size_t>(ReverbParam::damp) == 3 &&
-              static_cast<std::size_t>(ReverbParam::width) == 4 && reverb_param_count <= return_level_param);
 static_assert(static_cast<std::size_t>(LimitParam::ceiling) == 0 && static_cast<std::size_t>(LimitParam::release) == 1 &&
               limit_param_count <= master_mod_params);
 
@@ -110,41 +104,6 @@ bool Engine::comp_modulated(TrackCompressor& comp, std::size_t first, float* lef
         });
 }
 
-bool Engine::return_fx_modulated(std::size_t r, std::uint32_t frames, bool has_input, const EffectTime& time,
-                                 bool playing, bool& used) noexcept
-{
-    used = false;
-    float* left = return_left_[r];
-    float* right = return_right_[r];
-    return run_per_sub_block<return_level_param>(
-        mod_, mod_.index().returns(r, 0), frames, [&](std::uint32_t offset, std::uint32_t n, const float* sums) noexcept {
-            if (r == 0) {
-                const EffectTime piece{time.beat_position + time.beats_per_frame * offset, time.beats_per_frame};
-                used = return_delay_.process(left + offset, right + offset, n, has_input, piece, playing, sums) || used;
-            } else {
-                used = return_reverb_.process(left + offset, right + offset, n, has_input, playing, sums) || used;
-            }
-        });
-}
-
-bool Engine::return_level_modulated(std::size_t r, float* left, float* right, std::uint32_t frames, bool used) noexcept
-{
-    TrackChannel& rc = returns_[r];
-    const float level_db = rc.level_db();
-    const float pan = rc.pan();
-    return run_per_sub_block<1>(mod_, mod_.index().returns(r, return_level_param), frames,
-                                [&](std::uint32_t offset, std::uint32_t n, const float* sums) noexcept {
-                                    rc.begin_block(mod_effective(return_level_spec, level_db, sums[0]), pan);
-                                    if (used && stem_tap_.fn != nullptr) { // EXPORT stems (issue #158)
-                                        return_apply(r, left, right, offset, n);
-                                    } else if (used) {
-                                        rc.mix_into(return_left_[r] + offset, return_right_[r] + offset, left + offset,
-                                                    right + offset, n);
-                                    } else {
-                                        rc.skip(n);
-                                    }
-                                });
-}
 
 bool Engine::limiter_modulated(float* left, float* right, std::uint32_t frames) noexcept
 {
@@ -325,8 +284,6 @@ bool Engine::mod_base(const ModAddress& a, float& unit, std::uint8_t& kind) cons
         switch (static_cast<ChannelParam>(a.param)) {
         case ChannelParam::level: unit = channels_[t].level_unit(); return true;
         case ChannelParam::pan: unit = channels_[t].pan_unit(); return true;
-        case ChannelParam::send_a: unit = sends_[t].amount_unit(0); return true;
-        case ChannelParam::send_b: unit = sends_[t].amount_unit(1); return true;
         }
         return false;
     case ModDomain::sound: {
@@ -404,25 +361,6 @@ bool Engine::mod_base(const ModAddress& a, float& unit, std::uint8_t& kind) cons
         spec = comp_mod_spec(a.param);
         if (spec != nullptr) {
             value = comps_[t].param(static_cast<CompParam>(a.param));
-        }
-        break;
-    case ModDomain::returns:
-        if (a.slot >= return_count) {
-            return false;
-        }
-        if (a.param == return_level_param) {
-            spec = &return_level_spec;
-            value = returns_[a.slot].level_db();
-        } else if (a.slot == 0) {
-            spec = delay_mod_spec(a.param);
-            if (spec != nullptr) {
-                value = return_delay_.param(static_cast<DelayParam>(a.param));
-            }
-        } else {
-            spec = reverb_mod_spec(a.param);
-            if (spec != nullptr) {
-                value = return_reverb_.param(static_cast<ReverbParam>(a.param));
-            }
         }
         break;
     case ModDomain::master:
@@ -839,29 +777,19 @@ void Engine::midi_fx_mod_update() noexcept
     midi_mod_any_ = any;
 }
 
-bool Engine::mix_track_modulated(std::size_t t, float* left, float* right, std::uint32_t frames, bool to_cue,
-                                 unsigned& returns_written) noexcept
+bool Engine::mix_track_modulated(std::size_t t, float* left, float* right, std::uint32_t frames, bool to_cue) noexcept
 {
     const ModParamIndex& index = mod_.index();
     const float* level = mod_.offsets(index.channel(t, ChannelParam::level));
     const float* pan = mod_.offsets(index.channel(t, ChannelParam::pan));
-    const float* send[send_count] = {mod_.offsets(index.channel(t, ChannelParam::send_a)),
-                                     mod_.offsets(index.channel(t, ChannelParam::send_b))};
-    if (level == nullptr && pan == nullptr && send[0] == nullptr && send[1] == nullptr) {
+    if (level == nullptr && pan == nullptr) {
         return false;
     }
     TrackChannel& c = channels_[t];
-    TrackSends& s = sends_[t];
     const float level_db = c.level_db();
     const float level_unit = c.level_unit();
     const float pan_base = c.pan();
     const float pan_unit = c.pan_unit();
-    float send_db[send_count];
-    float send_unit[send_count];
-    for (std::size_t i = 0; i < send_count; ++i) {
-        send_db[i] = s.amount_db(i);
-        send_unit[i] = s.amount_unit(i);
-    }
     cue_routes_[t].begin_block(to_cue, cue_rose_);
     const std::uint32_t subs = mod_.sub_blocks();
     for (std::uint32_t k = 0; k < subs; ++k) {
@@ -869,12 +797,7 @@ bool Engine::mix_track_modulated(std::size_t t, float* left, float* right, std::
         const std::uint32_t n = std::min(mod_sub_block, frames - offset);
         c.begin_block(effective(level, k, level_unit, level_db, channel_level_spec),
                       effective(pan, k, pan_unit, pan_base, channel_pan_spec));
-        float amounts[send_count];
-        for (std::size_t i = 0; i < send_count; ++i) {
-            amounts[i] = effective(send[i], k, send_unit[i], send_db[i], send_amount_spec);
-        }
-        s.begin_block(c.cut(), to_cue, k == 0 && cue_rose_ && to_cue, amounts);
-        returns_written |= mix_track(t, left, right, offset, n, frames);
+        mix_track(t, left, right, offset, n, frames);
     }
     return true;
 }

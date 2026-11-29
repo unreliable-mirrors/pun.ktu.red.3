@@ -11,6 +11,7 @@
 #include "support/temp_path.hpp"
 #include "support/test_samples.hpp"
 
+#include <pun/engine/delay_effect.hpp>
 #include <pun/engine/engine.hpp>
 #include <pun/engine/set_state.hpp>
 #include <pun/platform/set_file.hpp>
@@ -22,6 +23,7 @@
 #include <catch2/matchers/catch_matchers_floating_point.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
 #include <filesystem>
@@ -716,18 +718,18 @@ TEST_CASE("a set saved and opened renders as the original does", "[sets][file]")
     settle(original);
     REQUIRE(original.set_root(1, 62, 0.0, SoundSlot::a));
     settle(original);
-    // The mixer and FX (issue #137): a channel, an effect, a MIDI effect,
-    // both sends into the returns, the master.
+    // The mixer and FX (issue #137): a channel, an effect, a MIDI effect, a
+    // DELAY and a REVERB (the sends and returns until issue #221), the master.
     REQUIRE(original.set_track_level(1, -2.5f));
     REQUIRE(original.set_track_pan(1, -0.3f));
     REQUIRE(original.set_track_fx(1, 0, pun::engine::EffectType::bitcrusher));
     REQUIRE(original.set_track_fx_mix(1, 0, 0.4f));
     REQUIRE(original.set_track_midi_fx(1, 0, pun::engine::MidiFxType::chord));
     REQUIRE(original.set_track_comp_on(1, true));
-    REQUIRE(original.set_track_send(1, 0, -4.0f));
-    REQUIRE(original.set_track_send(1, 1, -8.0f));
-    REQUIRE(original.set_return_delay_param(pun::engine::DelayParam::feedback, 0.7f));
-    REQUIRE(original.set_return_reverb_param(pun::engine::ReverbParam::size, 0.9f));
+    REQUIRE(original.set_track_fx(1, 4, pun::engine::EffectType::delay));
+    REQUIRE(original.set_track_fx_param(1, 4, pun::engine::DelayEffect::feedback, 0.7f));
+    REQUIRE(original.set_track_fx(1, 5, pun::engine::EffectType::reverb));
+    REQUIRE(original.set_track_fx_param(1, 5, pun::engine::ReverbEffect::size, 0.9f));
     original.set_master_comp_on(true);
     REQUIRE(original.set_master_level_db(-0.5f));
 
@@ -954,8 +956,6 @@ SetState rich_mixer()
     c.pan = 0.1f;
     c.mute = true;
     c.solo = true; // issue #176
-    c.sends[0] = {-6.5f, pun::engine::SendTap::pre};
-    c.sends[1] = {2.0f, pun::engine::SendTap::post};
     c.comp.on = true;
     c.comp.auto_makeup = true;
     c.comp.params = {-33.3f, 7.0f, 0.7f, 1234.5f, 3.5f, 11.0f};
@@ -990,14 +990,8 @@ SetState rich_mixer()
     s.channels[1].fx.slots[3] = {EffectType::pass_through, true, 1.0f,
                                  pun::engine::default_effect_params(EffectType::pass_through).values};
     s.channels[2].level_db = minus_inf;
-    s.channels[2].sends[1].amount_db = -0.125f;
     s.channels[3].midi_fx.slots[0] = {MidiFxType::pass_through, true, {}};
 
-    s.returns.level_db = {minus_inf, -7.75f};
-    s.returns.delay_on = false;
-    s.returns.delay = {1.0f, 4.0f, 1.0f, 1999.5f, 0.9f, 120.0f, 6000.0f, 0.33f, 1.0f, 0.0f};
-    s.returns.reverb_on = false;
-    s.returns.reverb = {0.123f, 17.5f, 199.0f, 0.95f, 0.05f, 1.0f, 0.0f};
     s.master.comp.on = true;
     s.master.comp.params = {-1.0f, 20.0f, 100.0f, 5.0f, 24.0f, 0.0f};
     s.master.limit_on = false;
@@ -1029,13 +1023,12 @@ TEST_CASE("every mixer and FX field round-trips through a .punset file", "[sets]
     REQUIRE(r.channels.size() == 4);
     for (std::size_t i = 0; i < 4; ++i) {
         CHECK(r.channels[i].level_db == s.channels[i].level_db);
-        CHECK(r.channels[i].sends == s.channels[i].sends);
         CHECK(r.channels[i].comp == s.channels[i].comp);
         CHECK(r.channels[i].fx == s.channels[i].fx);
         CHECK(r.channels[i].midi_fx == s.channels[i].midi_fx);
         CHECK(r.channels[i] == s.channels[i]);
     }
-    CHECK(r.returns == s.returns);
+    CHECK_FALSE(read.legacy.present); // issue #221: nothing of sends or returns written
     CHECK(r.master == s.master);
     CHECK(r == s);
 
@@ -1061,9 +1054,11 @@ TEST_CASE("every mixer and FX field round-trips through a .punset file", "[sets]
     CHECK(midi[2].isVoid());
     CHECK(midi[3]["type"].toString() == "offset");
     CHECK(json["channels"][2]["level_db"].toString() == "-inf");
-    CHECK(json["channels"][0]["sends"][0]["tap"].toString() == "pre");
-    CHECK(json["returns"]["level_db"][0].toString() == "-inf");
-    CHECK(static_cast<double>(json["returns"]["delay"]["free_ms"]) == 1999.5);
+    // Issue #221 (ADR 0245): no sends and no returns in the file.
+    for (std::size_t i = 0; i < 4; ++i) {
+        CHECK_FALSE(json["channels"][static_cast<int>(i)].hasProperty("sends"));
+    }
+    CHECK_FALSE(json.hasProperty("returns"));
     CHECK(static_cast<double>(json["master"]["limit"]["lookahead_ms"]) == 4.75);
     CHECK(static_cast<double>(json["channels"][0]["comp"]["threshold_db"]) == static_cast<double>(-33.3f));
     CHECK(json["master"]["level_db"].toString() == "-inf");
@@ -1313,7 +1308,8 @@ TEST_CASE("an effect of a type set.json doesn't know is skipped, the rest of the
     CHECK(c.midi_fx.slots[3] == s.channels[0].midi_fx.slots[3]);
 
     // Missing fields keep their defaults: a slot's parameters its type's,
-    // a level 0 dB, a send off; out of range is clamped.
+    // a level 0 dB; out of range is clamped. An old set's sends and returns
+    // (issue #221) are kept aside in `legacy`, as written.
     const auto bare = SetFile::from_json(R"({ "format": 1,
         "channels": [ { "pan": 9, "sends": [ { "tap": "sideways" }, { "amount_db": "-inf" } ],
                         "fx": { "slots": [ null, { "type": "tremolo", "params": [ 1, "x" ] } ] } } ],
@@ -1323,8 +1319,6 @@ TEST_CASE("an effect of a type set.json doesn't know is skipped, the rest of the
     const SetChannel& b = bare.state->channels[0];
     CHECK(b.level_db == 0.0f);
     CHECK(b.pan == 1.0f);
-    CHECK(b.sends[0] == pun::engine::SetSend{});
-    CHECK(b.sends[1].amount_db == minus_inf);
     CHECK(b.fx.slots[0] == pun::engine::SetFxSlot{});
     auto tremolo = pun::engine::default_effect_params(EffectType::tremolo).values;
     tremolo[0] = 1.0f;
@@ -1332,11 +1326,93 @@ TEST_CASE("an effect of a type set.json doesn't know is skipped, the rest of the
     CHECK(b.fx.slots[1].on);
     CHECK(b.fx.slots[1].mix == 1.0f);
     CHECK(b.fx.slots[1].params == tremolo);
-    CHECK(bare.state->returns.level_db[0] == 0.0f);
-    CHECK(bare.state->returns.delay[static_cast<std::size_t>(pun::engine::DelayParam::feedback)] ==
-          pun::engine::ReturnDelay::max_feedback);
+    CHECK(bare.legacy.present);
+    REQUIRE(bare.legacy.sends.size() == 1);
+    CHECK(bare.legacy.sends[0][0].amount_db == minus_inf); // missing: off
+    CHECK_FALSE(bare.legacy.sends[0][0].pre);              // "sideways": POST
+    CHECK(bare.legacy.sends[0][1].amount_db == minus_inf);
+    CHECK(bare.legacy.returns.level_db[0] == 0.0f);        // "loud": the default
+    CHECK(bare.legacy.returns.delay[4] == 3.0f);           // "feedback" as written (#222 clamps)
     CHECK(bare.state->master.level_db == 0.0f);
     CHECK(bare.state->master.limit_true_peak);
+}
+
+// Issue #221 (ADR 0245): a 3.0.1 set, with sends into the returns and the
+// returns' settings, as that version wrote it.
+constexpr const char* sends_301_json = R"({ "format": 1, "app": "pun.ktu.red.3",
+    "channels": [
+      { "level_db": -3.0, "pan": 0.25, "mute": false,
+        "sends": [ { "amount_db": -6.0, "tap": "pre" }, { "amount_db": -12.5, "tap": "post" } ],
+        "comp": { "on": false },
+        "fx": { "bypass": false, "slots": [ { "type": "filter", "on": true, "mix": 1.0, "params": [ 0, 1200 ] },
+                                            null, null, null ] } },
+      { "level_db": 0.0, "sends": [ { "amount_db": "-inf", "tap": "post" }, { "amount_db": 0.0, "tap": "post" } ] } ],
+    "returns": { "level_db": [ -2.0, "-inf" ],
+      "delay": { "on": false, "time_mode": 1, "division": 3, "feel": 0, "free_ms": 500, "feedback": 0.6,
+                 "hp_hz": 120, "lp_hz": 6000, "mix": 0.8, "ping_pong": 1, "tail_on_stop": 0 },
+      "reverb": { "on": true, "size": 0.7, "decay_seconds": 4.5, "pre_delay_ms": 25, "damp": 0.3,
+                  "width": 0.9, "freeze": 0, "tail_on_stop": 1 } },
+    "modulators": { "assignments": [
+      { "modulator": 1, "target": "channel/1/send_a", "from": 0, "to": 0.5 },
+      { "modulator": 1, "target": "returns/b/size", "from": 0, "to": 0.3 },
+      { "modulator": 1, "target": "channel/1/pan", "from": 0, "to": 0.4 } ] } })";
+
+TEST_CASE("an old set with sends and returns opens; they are kept aside for issue 222, the rest as saved",
+          "[sets][file]")
+{
+    const auto r = SetFile::from_json(sends_301_json);
+    REQUIRE(r.state.has_value());
+    REQUIRE(r.reason.empty());
+    // The rest of the set as it was.
+    REQUIRE(r.state->channels.size() == 2);
+    CHECK(r.state->channels[0].level_db == -3.0f);
+    CHECK(r.state->channels[0].pan == 0.25f);
+    CHECK(r.state->channels[0].fx.slots[0].type == EffectType::filter);
+    CHECK(r.state->channels[1].empty());
+    // The sends' and returns' modulation is dropped (ADR 0245), the rest kept.
+    REQUIRE(r.state->modulators.assignments.size() == 1);
+    CHECK(r.state->modulators.assignments[0].target == pun::engine::channel_address(0, pun::engine::ChannelParam::pan));
+    // The sends and returns, as written, for #222 to move into slots.
+    const pun::platform::LegacySendsAndReturns& l = r.legacy;
+    CHECK(l.present);
+    CHECK(l.any_send());
+    REQUIRE(l.sends.size() == 2);
+    CHECK(l.sends[0][0].amount_db == -6.0f);
+    CHECK(l.sends[0][0].pre);
+    CHECK(l.sends[0][1].amount_db == -12.5f);
+    CHECK_FALSE(l.sends[0][1].pre);
+    CHECK(l.sends[1][0].amount_db == minus_inf);
+    CHECK(l.sends[1][1].amount_db == 0.0f);
+    CHECK(l.returns.level_db[0] == -2.0f);
+    CHECK(l.returns.level_db[1] == minus_inf);
+    CHECK_FALSE(l.returns.delay_on);
+    CHECK(l.returns.delay == std::array<float, 10>{1.0f, 3.0f, 0.0f, 500.0f, 0.6f, 120.0f, 6000.0f, 0.8f, 1.0f, 0.0f});
+    CHECK(l.returns.reverb_on);
+    CHECK(l.returns.reverb == std::array<float, 7>{0.7f, 4.5f, 25.0f, 0.3f, 0.9f, 0.0f, 1.0f});
+
+    // Written again: no sends, no returns; read back, nothing legacy.
+    const std::string again = SetFile::to_json(*r.state);
+    const juce::var json = juce::JSON::parse(juce::String(again));
+    CHECK_FALSE(json.hasProperty("returns"));
+    CHECK_FALSE(json["channels"][0].hasProperty("sends"));
+    const auto back = SetFile::from_json(again);
+    REQUIRE(back.state.has_value());
+    CHECK(*back.state == *r.state);
+    CHECK_FALSE(back.legacy.present);
+    CHECK_FALSE(back.legacy.any_send());
+
+    // A set without sends (written since) has nothing legacy; one with only
+    // sends at -inf has them, none above -inf.
+    const auto quiet = SetFile::from_json(R"({ "format": 1, "channels": [ { "sends": [ { "amount_db": "-inf" } ] } ] })");
+    REQUIRE(quiet.state.has_value());
+    CHECK(quiet.legacy.present);
+    CHECK_FALSE(quiet.legacy.any_send());
+
+    // And opened into an engine, it plays (the sends ignored until #222).
+    pun::engine::Engine engine;
+    engine.prepare(48000.0, 256);
+    REQUIRE(engine.restore_set(*r.state));
+    CHECK(engine.track_fx(0).slots[0].type == EffectType::filter);
 }
 
 // ---- clips and scenes (issue #138) --------------------------------------------
@@ -1611,10 +1687,10 @@ TEST_CASE("every modulator setting and assignment round-trips through a .punset 
         targets.push_back(a["target"].toString().toStdString());
     }
     CHECK(targets == std::vector<std::string>{
-                         "channel/1/level", "channel/1/pan", "channel/6/level", "channel/4/send_b", "sound/1/cutoff",
+                         "channel/1/level", "channel/1/pan", "channel/6/level", "track_comp/4/ratio", "sound/1/cutoff",
                          "sound/3/b_offset", "track_fx/1/2/p3", "track_fx/1/2/mix", "midi_fx/3/1/p5",
-                         "track_comp/2/threshold_db", "returns/a/feedback", "returns/b/size", "returns/a/level_db",
-                         "returns/b/level_db", "master/comp/knee_db", "master/limit/ceiling_db", "master/level_db",
+                         "track_comp/2/threshold_db", "master/comp/threshold_db", "master/comp/ratio",
+                         "master/comp/attack_ms", "master/comp/release_ms", "master/comp/knee_db", "master/limit/ceiling_db", "master/level_db",
                          "modulator/1/p6", "sound/1/resonance"});
     const juce::var& first = mods["assignments"][0];
     CHECK(static_cast<int>(first["modulator"]) == 1);
@@ -1678,6 +1754,8 @@ TEST_CASE("reading modulators drops a target name that doesn't resolve and keeps
             { "modulator": 1, "target": "track_fx/1/1/p9" },
             { "modulator": 1, "target": "returns/a/time_mode" },
             { "modulator": 1, "target": "returns/c/level_db" },
+            { "modulator": 1, "target": "returns/b/level_db" },
+            { "modulator": 1, "target": "channel/2/send_a" },
             { "modulator": 1, "target": "master/limit/lookahead_ms" },
             { "modulator": 1, "target": "modulator/17/p1" },
             { "modulator": 1, "target": "modulator/2/p21" },
@@ -1743,17 +1821,17 @@ constexpr const char* depth_polarity_json = R"({ "format": 1,
       { "modulator": 1, "target": "channel/1/level", "depth": 0.2, "polarity": "bi" },
       { "modulator": 8, "target": "channel/1/pan", "depth": -0.5, "polarity": "bi" },
       { "modulator": 1, "target": "channel/6/level", "sel": true, "depth": 0.3, "polarity": "uni" },
-      { "modulator": 7, "target": "channel/4/send_b", "depth": 0.7, "polarity": "uni" },
+      { "modulator": 7, "target": "track_comp/4/ratio", "depth": 0.7, "polarity": "uni" },
       { "modulator": 2, "target": "sound/1/cutoff", "depth": -0.6, "polarity": "uni" },
       { "modulator": 2, "target": "sound/3/b_offset", "depth": 0.1, "polarity": "uni" },
       { "modulator": 3, "target": "track_fx/1/2/p3", "depth": 0.3, "polarity": "uni" },
       { "modulator": 8, "target": "track_fx/1/2/mix", "depth": 0.4, "polarity": "bi" },
       { "modulator": 4, "target": "midi_fx/3/1/p5", "depth": 0.25, "polarity": "bi" },
       { "modulator": 4, "target": "track_comp/2/threshold_db", "depth": -0.3, "polarity": "bi" },
-      { "modulator": 5, "target": "returns/a/feedback", "depth": 0.5, "polarity": "uni" },
-      { "modulator": 5, "target": "returns/b/size", "depth": 0.15, "polarity": "bi" },
-      { "modulator": 5, "target": "returns/a/level_db", "depth": -0.2, "polarity": "uni" },
-      { "modulator": 6, "target": "returns/b/level_db", "depth": 0.2, "polarity": "uni" },
+      { "modulator": 5, "target": "master/comp/threshold_db", "depth": 0.5, "polarity": "uni" },
+      { "modulator": 5, "target": "master/comp/ratio", "depth": 0.15, "polarity": "bi" },
+      { "modulator": 5, "target": "master/comp/attack_ms", "depth": -0.2, "polarity": "uni" },
+      { "modulator": 6, "target": "master/comp/release_ms", "depth": 0.2, "polarity": "uni" },
       { "modulator": 6, "target": "master/comp/knee_db", "depth": 0.4, "polarity": "uni" },
       { "modulator": 6, "target": "master/limit/ceiling_db", "depth": -0.1, "polarity": "uni" },
       { "modulator": 8, "target": "master/level_db", "depth": -0.05, "polarity": "bi" },
@@ -1837,8 +1915,15 @@ TEST_CASE("FROM / TO round-trip through set.json: lopsided, inverted, a TO below
         x.to = to;
         return x;
     };
+    const auto comp = [](std::size_t p, float from, float to) {
+        pun::engine::ModAssignment x;
+        x.target = pun::engine::track_comp_address(0, p);
+        x.from = from;
+        x.to = to;
+        return x;
+    };
     s.modulators.assignments = {a(ChannelParam::level, -0.1f, 0.3f), a(ChannelParam::pan, 0.7f, -0.2f),
-                                a(ChannelParam::send_a, 0.0f, -0.6f), a(ChannelParam::send_b, 0.0f, 0.0f)};
+                                comp(0, 0.0f, -0.6f), comp(1, 0.0f, 0.0f)};
     const auto read = SetFile::from_json(SetFile::to_json(s));
     REQUIRE(read.state.has_value());
     const auto& list = read.state->modulators.assignments;

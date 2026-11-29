@@ -220,8 +220,6 @@ template <typename Setup>
 std::unique_ptr<Engine> dc_engine(float value, Setup setup)
 {
     auto engine = std::make_unique<Engine>(manual_config());
-    engine->set_return_delay_on(false);
-    engine->set_return_reverb_on(false);
     setup(*engine);
     engine->prepare(rate, block);
     engine->publish(0, pun::test::sampler_snapshot(pun::test::dc_sample(value, 480000), 60,

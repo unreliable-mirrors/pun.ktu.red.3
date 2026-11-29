@@ -2,7 +2,8 @@
 // Copyright (C) 2026 unreliable-mirrors
 
 // CUE output (issue #52, ADR 0053, 0066): a cued track goes to the CUE pair
-// instead of MAIN, its sends held; CUE MIX blends MAIN (after the limiter,
+// instead of MAIN (its TRACK FX, DELAY and REVERB included: no sends since
+// ADR 0245); CUE MIX blends MAIN (after the limiter,
 // before the master fader) into the cue output, lined up by the limiter's
 // latency; the CUE level; a render without room for the pair (2 outputs)
 // has no cue and changes nothing.
@@ -14,7 +15,6 @@
 
 #include <pun/engine/engine.hpp>
 #include <pun/engine/track_channel.hpp>
-#include <pun/engine/track_send.hpp>
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -33,7 +33,6 @@ using pun::engine::Event;
 using pun::engine::EventType;
 using pun::engine::level_gain;
 using pun::engine::MeterEvent;
-using pun::engine::SendTap;
 
 namespace {
 
@@ -42,7 +41,6 @@ constexpr std::uint32_t block = 128;
 constexpr std::uint32_t ramp = 960; // 20 ms at 48 kHz (EngineConfig::channel_smoothing_ms)
 constexpr std::size_t settle = ramp / block + 2;
 constexpr float inf = std::numeric_limits<float>::infinity();
-constexpr std::size_t send_a = 0;
 
 struct Out {
     std::vector<float> ch[4];
@@ -90,16 +88,13 @@ Out settled(Engine& engine, std::uint32_t channels = 4)
     return out;
 }
 
-// Track 0: DC 0.5 on MAIN; track 1: DC 0.25 with send A POST at 0 dB. The
-// returns pass through, LIMIT off (exact levels). `setup` before prepare().
+// Track 0: DC 0.5 on MAIN; track 1: DC 0.25. LIMIT off (exact levels).
+// `setup` before prepare().
 template <typename Setup>
 std::unique_ptr<Engine> two_tracks(Setup setup)
 {
     auto engine = std::make_unique<Engine>(manual_config());
-    engine->set_return_delay_on(false);
-    engine->set_return_reverb_on(false);
     engine->set_master_limit_on(false); // exact levels (issue #51)
-    REQUIRE(engine->set_track_send(1, send_a, 0.0f));
     setup(*engine);
     engine->prepare(rate, block);
     engine->publish(0, instrument(pun::test::dc_sample(0.5f, 96000)));
@@ -147,7 +142,7 @@ TEST_CASE("cue: defaults, ranges and refusals", "[cue]")
     CHECK_FALSE(engine.set_cue_level_db(std::nanf("")));
 }
 
-TEST_CASE("cue: with 4 outputs a cued track is only on the cue pair and its sends are silent", "[cue][engine]")
+TEST_CASE("cue: with 4 outputs a cued track is only on the cue pair", "[cue][engine]")
 {
     const auto engine = two_tracks([](Engine& e) {
         e.set_cue_output(2);
@@ -156,11 +151,10 @@ TEST_CASE("cue: with 4 outputs a cued track is only on the cue pair and its send
     });
     const Out out = settled(*engine);
     CHECK(engine->cue_live());
-    CHECK(out.ch[0].back() == 0.5f); // track 0 alone: no track 1, no send from it
+    CHECK(out.ch[0].back() == 0.5f); // track 0 alone: no track 1
     CHECK(out.ch[1].back() == 0.5f);
     CHECK(out.ch[2].back() == 0.25f); // track 1 alone
     CHECK(out.ch[3].back() == 0.25f);
-    CHECK(engine->track_send(1)->gain(send_a, SendTap::post) == 0.0f); // held
 
     SECTION("several tracks on cue at once")
     {
@@ -171,14 +165,34 @@ TEST_CASE("cue: with 4 outputs a cued track is only on the cue pair and its send
         CHECK(both.ch[3].back() == 0.75f);
     }
 
-    SECTION("back to MAIN: the send returns")
+    SECTION("back to MAIN")
     {
         REQUIRE(engine->set_track_cue(1, false));
         const Out back = settled(*engine);
-        CHECK(back.ch[0].back() == 1.0f); // 0.5 + 0.25 + its send 0.25
+        CHECK(back.ch[0].back() == 0.75f); // 0.5 + 0.25
         CHECK(back.ch[2].back() == 0.0f);
-        CHECK(engine->track_send(1)->gain(send_a, SendTap::post) == 1.0f);
     }
+}
+
+TEST_CASE("cue: a cued track's DELAY and REVERB go to CUE with it, none of them on MAIN", "[cue][engine]")
+{
+    // Issue #221 (ADR 0245): no sends; the effects are in the track's chain,
+    // before its channel, so CUE takes the dry and the wet alike.
+    const auto engine = two_tracks([](Engine& e) {
+        e.set_cue_output(2);
+        REQUIRE(e.set_cue_mix(0.0f));
+        REQUIRE(e.set_track_cue(1, true));
+        REQUIRE(e.set_track_fx(1, 0, pun::engine::EffectType::delay));
+        REQUIRE(e.set_track_fx(1, 1, pun::engine::EffectType::reverb));
+    });
+    Out out;
+    render(*engine, out, 4 * settle);
+    CHECK(out.ch[0] == std::vector<float>(out.ch[0].size(), 0.5f)); // track 0 alone, from the first frame
+    float cue = 0.0f;
+    for (const float v : out.ch[2]) {
+        cue = std::max(cue, std::fabs(v));
+    }
+    CHECK(cue > 0.01f); // the cued track through its DELAY and REVERB
 }
 
 TEST_CASE("cue: CUE MIX blends MAIN into the cue output; CUE level scales it", "[cue][engine]")
@@ -220,7 +234,6 @@ TEST_CASE("cue: a mix move and a track moving to cue are smoothed", "[cue][engin
     const auto engine = two_tracks([](Engine& e) {
         e.set_cue_output(2);
         REQUIRE(e.set_cue_mix(0.0f));
-        REQUIRE(e.set_track_send(1, send_a, -inf)); // no send: MAIN + CUE stays 0.75
     });
     Out out = settled(*engine);
     CHECK(out.ch[0].back() == 0.75f);
@@ -247,7 +260,7 @@ TEST_CASE("cue: a mix move and a track moving to cue are smoothed", "[cue][engin
 
 TEST_CASE("cue: as the pair turns live a cued track starts on CUE at once, never on MAIN", "[cue][engine]")
 {
-    // Both tracks cued (send A on track 1): MAIN must stay 0 on every frame
+    // Both tracks cued: MAIN must stay 0 on every frame
     // of every block the pair is live, from the first one (issue #73).
     const auto engine = two_tracks([](Engine& e) {
         e.set_cue_output(2);
@@ -265,13 +278,12 @@ TEST_CASE("cue: as the pair turns live a cued track starts on CUE at once, never
     render(*engine, first, settle);
     CHECK(silent_main(first)); // device start
     CHECK(first.ch[2].back() == 0.75f);
-    CHECK(engine->track_send(1)->gain(send_a, SendTap::post) == 0.0f);
 
     SECTION("a device restart (prepare again) with the cued tracks sounding")
     {
         Out before;
         render(*engine, before, settle, 2); // the pair gone for a while: on MAIN
-        CHECK(before.ch[0].back() == 1.0f);
+        CHECK(before.ch[0].back() == 0.75f);
         engine->prepare(rate, block); // stops the voices: play them again
         REQUIRE(engine->push_command(Command::make_note_on(60, 1.0f, 0, 0)));
         REQUIRE(engine->push_command(Command::make_note_on(60, 1.0f, 0, 1)));
@@ -285,13 +297,12 @@ TEST_CASE("cue: as the pair turns live a cued track starts on CUE at once, never
     {
         Out before;
         render(*engine, before, settle, 2);
-        CHECK(before.ch[0].back() == 1.0f); // on MAIN with the send
+        CHECK(before.ch[0].back() == 0.75f); // on MAIN
         Out after;
         render(*engine, after, settle);
         CHECK(silent_main(after));
         CHECK(after.ch[2].back() == 0.75f);
-        CHECK(engine->track_send(1)->gain(send_a, SendTap::post) == 0.0f);
-    }
+        }
 
     SECTION("switching CUE off and on while live still crossfades")
     {
@@ -322,9 +333,9 @@ TEST_CASE("cue: without room for the pair (2 outputs) cue is unavailable and cha
     render(*plain, a, settle + 4, 2);
     render(*cued, b, settle + 4, 2);
     CHECK_FALSE(cued->cue_live());
-    CHECK(a.ch[0] == b.ch[0]); // bit-identical: the cued tracks stay on MAIN, sends on
+    CHECK(a.ch[0] == b.ch[0]); // bit-identical: the cued tracks stay on MAIN
     CHECK(a.ch[1] == b.ch[1]);
-    CHECK(b.ch[0].back() == 1.0f);
+    CHECK(b.ch[0].back() == 0.75f);
 
     SECTION("no pair set, or a pair that overlaps MAIN: channels 2 / 3 are silent")
     {
@@ -332,7 +343,7 @@ TEST_CASE("cue: without room for the pair (2 outputs) cue is unavailable and cha
         cued->set_cue_output(Engine::cue_output_none);
         render(*cued, c, settle + 4, 4);
         CHECK_FALSE(cued->cue_live());
-        CHECK(c.ch[0] == std::vector<float>(c.ch[0].size(), 1.0f));
+        CHECK(c.ch[0] == std::vector<float>(c.ch[0].size(), 0.75f));
         CHECK(*std::max_element(c.ch[2].begin(), c.ch[2].end()) == 0.0f);
         cued->set_cue_output(1);
         Out d;
@@ -349,8 +360,6 @@ TEST_CASE("cue: the cued tracks are delayed by MAIN's limiter latency, so CUE MI
     // with the mix at 0.5 the cue output is 0.5 x MAIN + 0.5 x the cued
     // copy, which equals MAIN exactly when the two line up.
     Engine engine(manual_config());
-    engine.set_return_delay_on(false);
-    engine.set_return_reverb_on(false);
     engine.set_cue_output(2);
     REQUIRE(engine.set_cue_mix(0.5f));
     REQUIRE(engine.set_track_cue(1, true));
@@ -423,7 +432,9 @@ TEST_CASE("cue: tracks moving on and off cue don't allocate or lock on the audio
         for (std::size_t t = 0; t < engine.track_count(); ++t) {
             engine.publish(t, instrument(pun::test::dc_sample(0.01f * static_cast<float>(t + 1), 96000)));
             REQUIRE(engine.push_command(Command::make_note_on(60, 1.0f, 0, static_cast<std::uint8_t>(t))));
-            REQUIRE(engine.set_track_send(t, send_a, -12.0f));
+            if (t % 2 == 0) { // a DELAY that goes to CUE with its track (a send until issue #221)
+                REQUIRE(engine.set_track_fx(t, 0, pun::engine::EffectType::delay));
+            }
         }
         Out out;
         std::vector<Event> events;

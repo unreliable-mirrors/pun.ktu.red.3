@@ -404,23 +404,11 @@ struct RecEvent {
 // reduction at its end. Posted only while the compressor reduces (more
 // than comp_gr_meter_floor_db), plus one 0 / 0 when it stops reducing or
 // is turned off.
-//
-// Return buses (issue #48, ADR 0066): `channel` is return_channel(r)
-// (0xFFFFFFFE for return A, 0xFFFFFFFD for return B; is_return(),
-// return_index()), `slot` channel_output: the peak per side of what the
-// return adds to MAIN (after its Return level), posted like a track
-// channel's.
 struct MeterEvent {
     static constexpr std::uint32_t main_channel = 0xFFFFFFFFu;
-    static constexpr std::uint32_t return_a_channel = 0xFFFFFFFEu;
-    static constexpr std::uint32_t return_b_channel = 0xFFFFFFFDu;
     // Issue #52: the CUE output (after CUE MIX and the CUE level), posted
     // like MAIN's channel_output while the cue pair is live.
     static constexpr std::uint32_t cue_channel = 0xFFFFFFFCu;
-    [[nodiscard]] static constexpr std::uint32_t return_channel(std::size_t r) noexcept
-    {
-        return return_a_channel - static_cast<std::uint32_t>(r);
-    }
     static constexpr std::uint8_t channel_output = 0xFFu;
     static constexpr std::uint8_t compressor_gr = 0xFEu; // on a track, or main_channel (the master COMP)
     // Issue #51, on main_channel only: the limiter's gain reduction (dB,
@@ -435,12 +423,6 @@ struct MeterEvent {
 
     [[nodiscard]] constexpr bool is_main() const noexcept { return channel == main_channel; }
     [[nodiscard]] constexpr bool is_cue() const noexcept { return channel == cue_channel; }
-    [[nodiscard]] constexpr bool is_return() const noexcept
-    {
-        return channel == return_a_channel || channel == return_b_channel;
-    }
-    // The return (0 = A, 1 = B) of a return's meter.
-    [[nodiscard]] constexpr std::size_t return_index() const noexcept { return return_a_channel - channel; }
     [[nodiscard]] constexpr bool is_fx_slot() const noexcept { return slot < clip; }
     [[nodiscard]] constexpr bool is_compressor_gr() const noexcept { return slot == compressor_gr; }
     [[nodiscard]] constexpr bool is_limiter_gr() const noexcept { return slot == limiter_gr; }

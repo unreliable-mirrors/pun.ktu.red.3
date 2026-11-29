@@ -3,7 +3,7 @@
 
 // Issue #172: a track deleted from the TRACKS row and the next + ADD taking
 // its engine track again give a clean track, as in a fresh set: zone
-// settings, channel, sends and taps, COMP, TRACK FX, MIDI FX, CUE, source
+// settings, channel, COMP, TRACK FX, MIDI FX, CUE, source
 // and monitor, take length, its scene slots, the modulation assigned to it
 // (and modulators listening to it go to SEL), name and colour. Through the
 // app's view model, as the row does it; and through a saved set.
@@ -78,12 +78,11 @@ ClipId fill_track(Engine& engine, ViewModel& model, std::size_t t)
     REQUIRE(model.set_track_level(t, -6.0f));
     REQUIRE(model.set_track_pan(t, 0.5f));
     REQUIRE(model.set_track_mute(t, true));
-    REQUIRE(model.set_track_send(t, 0, -3.0f));
-    REQUIRE(model.set_track_send_tap(t, 1, pun::engine::SendTap::pre));
     REQUIRE(model.set_track_comp_on(t, true));
     REQUIRE(model.set_track_comp_param(t, pun::engine::CompParam::threshold, -20.0f));
     REQUIRE(model.set_track_fx(t, 0, pun::engine::EffectType::distortion));
     REQUIRE(model.set_track_fx(t, 2, pun::engine::EffectType::tremolo));
+    REQUIRE(model.set_track_fx(t, 7, pun::engine::EffectType::reverb)); // (sends until issue #221)
     REQUIRE(model.set_track_fx_bypass(t, true));
     REQUIRE(model.add_midi_fx(t, pun::engine::MidiFxType::arp));
     REQUIRE(model.set_track_cue(t, true));
@@ -95,7 +94,7 @@ ClipId fill_track(Engine& engine, ViewModel& model, std::size_t t)
     REQUIRE(model.launch_clip_on(t, clip));
 
     // Modulation: M1 an LFO restarting on the track's notes, assigned to its
-    // Level, to its cutoff with SEL, to track 1's Pan and to return A; M2 a
+    // Level, to its cutoff with SEL, to track 1's Pan and to the master COMP; M2 a
     // NOTE listening to track 1.
     auto lfo = pun::engine::default_modulator_settings(ModType::lfo);
     lfo.values[setting(LfoSetting::note_track)] = static_cast<float>(t);
@@ -106,7 +105,7 @@ ClipId fill_track(Engine& engine, ViewModel& model, std::size_t t)
     REQUIRE(model.assign_modulation({0, pun::engine::channel_address(t, ChannelParam::level), 0.0f, 0.5f, false}));
     REQUIRE(model.assign_modulation({0, pun::engine::sound_address(t, SoundParam::cutoff), 0.0f, 0.5f, true}));
     REQUIRE(model.assign_modulation({0, pun::engine::channel_address(0, ChannelParam::pan), 0.0f, 0.5f, false}));
-    REQUIRE(model.assign_modulation({1, pun::engine::return_address(0, pun::engine::return_level_param),0.0f, 0.5f, false}));
+    REQUIRE(model.assign_modulation({1, pun::engine::master_address(pun::engine::master_comp_slot, 0), 0.0f, 0.5f, false}));
     REQUIRE(model.assign_modulation({1, pun::engine::track_comp_address(t, 0), 0.0f, 0.5f, false}));
     return clip;
 }
@@ -199,18 +198,17 @@ TEST_CASE("tracks row: delete then + ADD gives a clean track, everything else st
           static_cast<float>(pun::engine::mod_note_track_selected));
     CHECK(bank.modulator(1).values[setting(NoteSetting::note_track)] == 0.0f);
     const auto now = engine.capture_set();
-    CHECK(now.modulators.assignments.size() == 3); // track 1's Pan, return A, the SEL cutoff
+    CHECK(now.modulators.assignments.size() == 3); // track 1's Pan, the master COMP, the SEL cutoff
     for (const ModAssignment& a : now.modulators.assignments) {
         CHECK((a.follow_selected || a.target.track != t ||
                !pun::engine::mod_domain_layout(a.target.domain).per_track));
     }
 
     // Everything else as it was: track 1, the scene's other slot, the clip,
-    // the returns and the master.
+    // and the master.
     CHECK(now.scenes.size() == 1);
     CHECK(now.scenes[0].contents.slots[0] == clip);
     CHECK(now.clips == before.clips);
-    CHECK(now.returns == before.returns);
     CHECK(now.master == before.master);
     CHECK(now.channels.empty()); // track 1 was never changed: no channel kept
 }

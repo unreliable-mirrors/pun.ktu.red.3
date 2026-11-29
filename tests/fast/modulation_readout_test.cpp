@@ -35,7 +35,6 @@ using pun::engine::channel_address;
 using pun::engine::ChannelParam;
 using pun::engine::Command;
 using pun::engine::CompParam;
-using pun::engine::DelayParam;
 using pun::engine::DistortionEffect;
 using pun::engine::EffectType;
 using pun::engine::Engine;
@@ -62,9 +61,6 @@ using pun::engine::ModType;
 using pun::engine::ModulatorSettings;
 using pun::engine::modulator_setting_address;
 using pun::engine::PassThroughEffect;
-using pun::engine::return_address;
-using pun::engine::return_level_param;
-using pun::engine::ReverbParam;
 using pun::engine::sound_address;
 using pun::engine::SoundParam;
 using pun::engine::track_comp_address;
@@ -185,7 +181,6 @@ TEST_CASE("modulation readout: a 0..1 value in its units for every domain, with 
     CHECK(std::isinf(mod_display_value(channel_address(0, ChannelParam::level), 0, 0.0f)));
     CHECK(mod_display_value(channel_address(0, ChannelParam::level), 0, 60.0f / 66.0f) == Approx(0.0f).margin(1e-4));
     CHECK(mod_display_value(channel_address(0, ChannelParam::pan), 0, 0.5f) == Approx(0.0f).margin(1e-6));
-    CHECK(mod_display_value(channel_address(0, ChannelParam::send_b), 0, 1.0f) == 6.0f);
     CHECK(mod_display_value(sound_address(0, SoundParam::cutoff), 0, 0.5f) ==
           Approx(std::sqrt(20.0 * 20000.0)).epsilon(1e-5));
     CHECK(mod_display_value(sound_address(0, SoundParam::attack), 0, 1.0f) == Approx(30.0f));
@@ -194,14 +189,11 @@ TEST_CASE("modulation readout: a 0..1 value in its units for every domain, with 
           Approx(std::sqrt(20.0)).epsilon(1e-5));
     CHECK(mod_display_value(track_comp_address(0, static_cast<std::size_t>(CompParam::threshold)), 0, 0.5f) ==
           Approx(-30.0f));
-    CHECK(mod_display_value(return_address(0, static_cast<std::size_t>(DelayParam::free_ms)), 0, 1.0f) ==
-          Approx(2000.0f));
-    CHECK(std::isnan(mod_display_value(return_address(0, static_cast<std::size_t>(DelayParam::division)), 0, 0.5f)));
-    CHECK(mod_display_value(return_address(1, static_cast<std::size_t>(ReverbParam::size)), 0, 0.25f) ==
-          Approx(0.25f));
-    CHECK(mod_display_value(return_address(1, static_cast<std::size_t>(ReverbParam::decay)), 0, 1.0f) ==
-          Approx(20.0f));
-    CHECK(mod_display_value(return_address(1, return_level_param), 0, 1.0f) == 6.0f);
+    // Issue #221: the returns' targets went; a slot REVERB's (ReverbParam's indices).
+    const auto reverb = static_cast<std::uint8_t>(EffectType::reverb);
+    CHECK(mod_display_value(track_fx_address(0, 4, pun::engine::ReverbEffect::size), reverb, 0.25f) == Approx(0.25f));
+    CHECK(mod_display_value(track_fx_address(0, 4, pun::engine::ReverbEffect::decay), reverb, 1.0f) == Approx(20.0f));
+    CHECK(std::isnan(mod_display_value(track_fx_address(0, 4, pun::engine::ReverbEffect::freeze), reverb, 0.5f)));
     CHECK(mod_display_value(master_address(pun::engine::master_limit_slot, static_cast<std::size_t>(LimitParam::ceiling)),
                             0, 0.0f) == -12.0f);
     CHECK(std::isnan(mod_display_value(
@@ -247,7 +239,7 @@ TEST_CASE("modulation readout: a 0..1 value in its units for every domain, with 
     CHECK(engine.mod_display_value(modulator_setting_address(3, static_cast<std::size_t>(LfoSetting::free_hz)), 1.0f) ==
           Approx(40.0f));
     CHECK(std::isnan(engine.mod_display_value(modulator_setting_address(4, 0), 1.0f))); // M5 has no type
-    CHECK(engine.mod_display_value(channel_address(5, ChannelParam::send_a), 1.0f) == 6.0f);
+    CHECK(engine.mod_display_value(channel_address(5, ChannelParam::level), 1.0f) == 6.0f);
     CHECK(std::isnan(engine.mod_display_value(channel_address(engine.track_count(), ChannelParam::level), 1.0f)));
 }
 
@@ -540,7 +532,7 @@ TEST_CASE("modulation readout: snapshots stay consistent while the engine render
     for (std::uint8_t m = 0; m < 8; ++m) {
         REQUIRE(engine.set_modulator(m, lfo(0.7f + static_cast<float>(m), 45.0f * m)) == ModResult::ok);
         for (std::size_t t = 0; t < 8; ++t) {
-            const auto param = static_cast<ChannelParam>((m + t) % 4);
+            const auto param = static_cast<ChannelParam>((m + t) % pun::engine::channel_param_count);
             REQUIRE(engine.assign_modulation(assign(m, channel_address(t, param), 0.15f + 0.05f * m,
                                                     m % 2 == 0 ? ModPolarity::bi : ModPolarity::uni)) ==
                     ModResult::ok);
@@ -607,9 +599,9 @@ TEST_CASE("modulation readout: publishing allocates nothing and takes no lock on
             track_fx_address(0, 2, 0),
             midi_fx_address(0, 0, pun::engine::ArpMidiEffect::gate),
             track_comp_address(1, static_cast<std::size_t>(CompParam::ratio)),
-            return_address(0, static_cast<std::size_t>(DelayParam::feedback)),
-            return_address(1, static_cast<std::size_t>(ReverbParam::size)),
-            return_address(1, return_level_param),
+            master_address(pun::engine::master_comp_slot, static_cast<std::size_t>(CompParam::threshold)),
+            master_address(pun::engine::master_comp_slot, static_cast<std::size_t>(CompParam::ratio)),
+            master_address(pun::engine::master_comp_slot, static_cast<std::size_t>(CompParam::makeup)),
             master_address(pun::engine::master_limit_slot, static_cast<std::size_t>(LimitParam::ceiling)),
             master_address(pun::engine::master_level_slot, 0),
             modulator_setting_address(1, static_cast<std::size_t>(MacroSetting::value)),

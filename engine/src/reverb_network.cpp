@@ -1,9 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 unreliable-mirrors
 
-#include <pun/engine/return_reverb.hpp>
+#include <pun/engine/reverb_network.hpp>
 
-#include <pun/engine/mod_params.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -15,14 +14,14 @@ namespace {
 constexpr std::array<ReverbParamInfo, reverb_param_count> infos{{
     {0.0f, 1.0f, 0.5f, "Size", ""},
     {0.2f, 20.0f, 2.0f, "Decay", "s"},
-    {0.0f, static_cast<float>(ReturnReverb::max_pre_ms), 10.0f, "Pre", "ms"},
+    {0.0f, static_cast<float>(ReverbNetwork::max_pre_ms), 10.0f, "Pre", "ms"},
     {0.0f, 1.0f, 0.4f, "Damp", ""},
     {0.0f, 1.0f, 1.0f, "Width", ""},
     {0.0f, 1.0f, 0.0f, "Freeze", ""},
     {0.0f, 1.0f, 1.0f, "Tail on Stop", ""},
 }};
 
-constexpr std::size_t lines = ReturnReverb::line_count;
+constexpr std::size_t lines = ReverbNetwork::line_count;
 constexpr float flush = 1e-20f;
 constexpr double buffer_margin = 64.0; // frames above the longest line / Pre (reads at +2, primes above)
 
@@ -127,13 +126,13 @@ float flushed(float x) noexcept
 bool glide(double& x, double target, double a, double max_speed) noexcept
 {
     const double diff = target - x;
-    if (std::abs(diff) <= ReturnReverb::min_glide_speed) {
+    if (std::abs(diff) <= ReverbNetwork::min_glide_speed) {
         x = target;
         return false;
     }
     double step = std::clamp(diff * a, -max_speed, max_speed);
-    if (std::abs(step) < ReturnReverb::min_glide_speed) {
-        step = diff < 0.0 ? -ReturnReverb::min_glide_speed : ReturnReverb::min_glide_speed;
+    if (std::abs(step) < ReverbNetwork::min_glide_speed) {
+        step = diff < 0.0 ? -ReverbNetwork::min_glide_speed : ReverbNetwork::min_glide_speed;
     }
     x += step;
     return true;
@@ -146,14 +145,14 @@ const ReverbParamInfo& reverb_param_info(ReverbParam p) noexcept
     return infos[std::min(index(p), reverb_param_count - 1)];
 }
 
-ReturnReverb::ReturnReverb() noexcept
+ReverbNetwork::ReverbNetwork() noexcept
 {
     for (std::size_t i = 0; i < reverb_param_count; ++i) {
         params_[i].store(infos[i].def, std::memory_order_relaxed);
     }
 }
 
-bool ReturnReverb::set_param(ReverbParam p, float value) noexcept
+bool ReverbNetwork::set_param(ReverbParam p, float value) noexcept
 {
     if (index(p) >= reverb_param_count || !(value == value)) {
         return false;
@@ -167,9 +166,9 @@ bool ReturnReverb::set_param(ReverbParam p, float value) noexcept
     return true;
 }
 
-ReturnReverbStatus ReturnReverb::status() const noexcept
+ReverbNetworkStatus ReverbNetwork::status() const noexcept
 {
-    ReturnReverbStatus s;
+    ReverbNetworkStatus s;
     s.on = on();
     for (std::size_t i = 0; i < reverb_param_count; ++i) {
         s.params[i] = params_[i].load(std::memory_order_relaxed);
@@ -177,7 +176,7 @@ ReturnReverbStatus ReturnReverb::status() const noexcept
     return s;
 }
 
-void ReturnReverb::line_lengths(double size, double sample_rate, std::array<std::uint32_t, line_count>& out) noexcept
+void ReverbNetwork::line_lengths(double size, double sample_rate, std::array<std::uint32_t, line_count>& out) noexcept
 {
     const double rate = sample_rate > 0.0 ? sample_rate : 48000.0;
     const double scale = std::pow(min_scale, 1.0 - std::clamp(size, 0.0, 1.0));
@@ -195,7 +194,7 @@ void ReturnReverb::line_lengths(double size, double sample_rate, std::array<std:
     }
 }
 
-void ReturnReverb::prepare(double sample_rate, double size_rate)
+void ReverbNetwork::prepare(double sample_rate, double size_rate)
 {
     rate_ = sample_rate > 0.0 ? sample_rate : 48000.0;
     // Issue #218: the buffers for the rate asked (192 kHz: 2^15 and 2^16).
@@ -224,7 +223,7 @@ void ReturnReverb::prepare(double sample_rate, double size_rate)
     update_gains(0);
 }
 
-void ReturnReverb::forget() noexcept
+void ReverbNetwork::forget() noexcept
 {
     valid_from_ = head_;
     lp_.fill(0.0f);
@@ -234,14 +233,9 @@ void ReturnReverb::forget() noexcept
     primed_ = false;
 }
 
-void ReturnReverb::pick_up(const float* mod) noexcept
+void ReverbNetwork::pick_up() noexcept
 {
-    // Issue #116: the effective values under modulation (the base where a sum is 0).
-    const auto get = [this, mod](ReverbParam p) {
-        const float v = params_[index(p)].load(std::memory_order_relaxed);
-        const ModParamSpec* spec = mod != nullptr ? reverb_mod_spec(index(p)) : nullptr;
-        return spec != nullptr ? mod_effective(*spec, v, mod[index(p)]) : v;
-    };
+    const auto get = [this](ReverbParam p) { return params_[index(p)].load(std::memory_order_relaxed); };
     const float size = get(ReverbParam::size);
     if (size != last_size_) {
         std::array<std::uint32_t, line_count> n{};
@@ -278,7 +272,7 @@ void ReturnReverb::pick_up(const float* mod) noexcept
     }
 }
 
-void ReturnReverb::update_gains(std::uint32_t ramp) noexcept
+void ReverbNetwork::update_gains(std::uint32_t ramp) noexcept
 {
     gains_stale_ = false;
     if (gains_frozen_) {
@@ -310,17 +304,16 @@ void ReturnReverb::update_gains(std::uint32_t ramp) noexcept
     gains_ramping_ = true;
 }
 
-bool ReturnReverb::process(float* left, float* right, std::uint32_t frames, bool has_input, bool playing,
-                           const float* mod) noexcept
+bool ReverbNetwork::process(float* left, float* right, std::uint32_t frames, bool has_input, bool playing) noexcept
 {
     const bool stopped_now = (was_playing_ && !playing) || stop_asked_;
     was_playing_ = playing;
     stop_asked_ = false;
     wet_.go(on() ? 1.0f : 0.0f, ramp_frames_);
-    pick_up(mod);
+    pick_up();
 
     if (wet_.settled() && wet_.value == 0.0f) {
-        // OFF: not run; the return passes as it is. Back on, it starts clean.
+        // OFF: not run; the input passes as it is. Back on, it starts clean.
         running_ = false;
         clear_ = false; // OFF: forgotten anyway
         if (!idle_) {
@@ -551,7 +544,7 @@ bool ReturnReverb::process(float* left, float* right, std::uint32_t frames, bool
     return true;
 }
 
-void ReturnReverb::reset() noexcept
+void ReverbNetwork::reset() noexcept
 {
     forget();
     idle_ = true;
@@ -560,7 +553,7 @@ void ReturnReverb::reset() noexcept
     stop_asked_ = false;
 }
 
-void ReturnReverb::copy_state_from(const ReturnReverb& other) noexcept
+void ReverbNetwork::copy_state_from(const ReverbNetwork& other) noexcept
 {
     for (std::size_t i = 0; i < reverb_param_count; ++i) {
         params_[i].store(other.params_[i].load(std::memory_order_relaxed), std::memory_order_relaxed);

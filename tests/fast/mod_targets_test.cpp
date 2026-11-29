@@ -6,12 +6,12 @@
 // the polarity / SEL / depth / remove writes, scrolling, the layout at 1280
 // and 1920 for 220 and 400, the two-step bin and MIDI learn names.
 
+#include <pun/engine/delay_effect.hpp>
 #include <pun/engine/effect.hpp>
 #include <pun/engine/engine.hpp>
 #include <pun/engine/master_limiter.hpp>
 #include <pun/engine/midi_fx.hpp>
-#include <pun/engine/return_delay.hpp>
-#include <pun/engine/return_reverb.hpp>
+#include <pun/engine/reverb_network.hpp>
 #include <pun/engine/track_compressor.hpp>
 #include <pun/ui/mod_targets.hpp>
 #include <pun/ui/modulators.hpp>
@@ -82,7 +82,7 @@ TEST_CASE("mod targets: short names per domain, from the registry and the slot's
     CHECK(mod_target_name(e::sound_address(1, e::SoundParam::cutoff), 0) == "T02 CUTOFF");
     CHECK(mod_target_name(e::sound_address(1, e::SoundParam::b_offset), 0) == "T02 B OFFSET");
     CHECK(mod_target_name(e::channel_address(0, e::ChannelParam::level), 0) == "T01 LEVEL");
-    CHECK(mod_target_name(e::channel_address(15, e::ChannelParam::send_b), 0) == "T16 SEND B");
+    CHECK(mod_target_name(e::channel_address(15, e::ChannelParam::pan), 0) == "T16 PAN");
     // TRACK FX: the type in the slot names the index; the Mix always; an
     // empty slot by number.
     CHECK(mod_target_name(e::track_fx_address(4, 1, e::DistortionEffect::drive), k(e::EffectType::distortion)) ==
@@ -101,10 +101,9 @@ TEST_CASE("mod targets: short names per domain, from the registry and the slot's
     CHECK(mod_target_name(e::track_comp_address(3, static_cast<std::size_t>(e::CompParam::threshold)), 0) ==
           "T04 COMP THRESH");
     // The global domains.
-    CHECK(mod_target_name(e::return_address(0, static_cast<std::size_t>(e::DelayParam::feedback)), 0) == "DELAY FDBK");
-    CHECK(mod_target_name(e::return_address(1, static_cast<std::size_t>(e::ReverbParam::size)), 0) == "REVERB SIZE");
-    CHECK(mod_target_name(e::return_address(0, e::return_level_param), 0) == "RET A LEVEL");
-    CHECK(mod_target_name(e::return_address(1, e::return_level_param), 0) == "RET B LEVEL");
+    // (The returns went, issue #221.) A slot REVERB by ReverbParam's names.
+    CHECK(mod_target_name(e::track_fx_address(1, 5, e::ReverbEffect::size), k(e::EffectType::reverb)) ==
+          "T02 FX6 SIZE");
     CHECK(mod_target_name(e::master_address(e::master_level_slot, 0), 0) == "MASTER LEVEL");
     CHECK(mod_target_name(e::master_address(e::master_comp_slot, static_cast<std::size_t>(e::CompParam::ratio)), 0) ==
           "MST COMP RATIO");
@@ -128,7 +127,7 @@ TEST_CASE("mod targets: short names per domain, from the registry and the slot's
     CHECK(mod_target_name(e::track_comp_address(3, 0), 0, true) == "SEL COMP THRESH");
     CHECK(mod_target_name(e::master_address(e::master_level_slot, 0), 0, true) == "MASTER LEVEL");
     CHECK(pun::ui::mod_target_per_track(e::midi_fx_address(0, 0, 0)));
-    CHECK_FALSE(pun::ui::mod_target_per_track(e::return_address(0, 0)));
+    CHECK_FALSE(pun::ui::mod_target_per_track(e::master_address(e::master_comp_slot, 0)));
     CHECK_FALSE(pun::ui::mod_target_per_track(setting(0, e::MacroSetting::value)));
 }
 
@@ -152,7 +151,7 @@ TEST_CASE("mod targets: a value in the target's units; none for a choice", "[ui]
           "1.0:1");
     CHECK(mod_target_value_text(e::track_fx_address(0, 0, e::track_fx_mix_param), k(e::EffectType::distortion), 0.5f) ==
           "50%");
-    CHECK(mod_target_value_text(e::return_address(0, static_cast<std::size_t>(e::DelayParam::free_ms)), 0, 1.0f) ==
+    CHECK(mod_target_value_text(e::track_fx_address(0, 1, e::DelayEffect::free_ms), k(e::EffectType::delay), 1.0f) ==
           "2.00 S");
     CHECK(mod_target_value_text(e::modulator_setting_address(1, static_cast<std::size_t>(e::LfoSetting::phase_deg)),
                                 k(ModType::lfo), 0.5f) == "180 DEG");
@@ -289,8 +288,8 @@ TEST_CASE("mod targets: a row's reasons, stripe and value from its readout", "[u
     a.target = e::master_address(e::master_level_slot, 0);
     CHECK(mod_target_row(a, nullptr, 0, c).stripe == ModStripe::master);
     CHECK_FALSE(mod_target_row(a, nullptr, 0, c).per_track);
-    a.target = e::return_address(1, e::return_level_param);
-    CHECK(mod_target_row(a, nullptr, 0, c).stripe == ModStripe::returns);
+    a.target = e::master_address(e::master_comp_slot, 0);
+    CHECK(mod_target_row(a, nullptr, 0, c).stripe == ModStripe::master);
 }
 
 TEST_CASE("mod targets: rows from the bank in bank order; depth, polarity, SEL and remove write the engine",
@@ -314,10 +313,10 @@ TEST_CASE("mod targets: rows from the bank in bank order; depth, polarity, SEL a
     for (const auto& r : rows) {
         names.push_back(r.name);
     }
-    const std::vector<std::string> expected{"T01 LEVEL",     "T02 PAN",       "T03 SEND A",  "T02 CUTOFF",
+    const std::vector<std::string> expected{"T01 LEVEL",     "T02 PAN",       "T03 LEVEL",   "T02 CUTOFF",
                                             "T05 FX2 DRIVE", "MASTER LEVEL",  "M11 VALUE",   "SEL COMP THRESH",
-                                            "DELAY FDBK",    "T03 MFX1 GATE", "T07 FX3 P1",  "T05 FX2 TYPE",
-                                            "RET B LEVEL",   "LIMIT CEILING"};
+                                            "MST COMP RATIO", "T03 MFX1 GATE", "T07 FX3 P1",  "T05 FX2 TYPE",
+                                            "MST COMP MAKEUP", "LIMIT CEILING"};
     CHECK(names == expected);
     CHECK(rows[10].reason == "EMPTY SLOT");
     CHECK(rows[11].reason == "CHOICE");

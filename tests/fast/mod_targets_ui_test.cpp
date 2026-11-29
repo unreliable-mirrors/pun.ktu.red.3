@@ -164,7 +164,7 @@ TEST_CASE("mod targets ui: the list's callbacks, scroll, learn and the free knob
     frame();
     CHECK(engine.modulation().assignment_count() == count - 1);
     CHECK(model.modulators().targets[0] == 13);
-    CHECK(list.shown(1).row.name == "T03 SEND A");
+    CHECK(list.shown(1).row.name == "T03 LEVEL");
 
     // Scroll and page: 13 rows, 7 shown.
     list.on_scroll(20);
@@ -307,7 +307,7 @@ TEST_CASE("mod targets ui: at 1280 x 220 the toggle, a handle and the middle dra
         return pun::ui::mod_range_of(pun::ui::mod_assignments_of(model.modulators(), 0).at(i));
     };
 
-    // M1 (3 targets: T01 LEVEL, T02 PAN, T03 SEND A at an LFO's -25..+25%):
+    // M1 (3 targets: T01 LEVEL, T02 PAN, T03 LEVEL at an LFO's -25..+25%):
     // the list is behind the TARGETS toggle, the number.
     REQUIRE(tab.tab_ui().selected() == 0);
     auto& list = tab.target_list();
@@ -380,7 +380,7 @@ TEST_CASE("mod targets ui: at 1280 x 220 the toggle, a handle and the middle dra
     CHECK(engine.modulation().assignment_count() == before - 1);
     CHECK(model.modulators().targets[0] == 2);
     REQUIRE(list.shown_rows() == 2);
-    CHECK(list.shown(1).row.name == "T03 SEND A");
+    CHECK(list.shown(1).row.name == "T03 LEVEL");
 
     // The toggle again: the controls back.
     click(name, name.getLocalBounds().getCentre());

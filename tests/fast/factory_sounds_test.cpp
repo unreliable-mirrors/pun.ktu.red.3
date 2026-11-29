@@ -376,7 +376,7 @@ TEST_CASE("factory sounds: apply and UNDO through the view model restore the tra
     REQUIRE(model.set_modulator(0, macro()));
     e::ModAssignment mine;
     mine.modulator = 0;
-    mine.target = e::channel_address(t, e::ChannelParam::send_a);
+    mine.target = e::channel_address(t, e::ChannelParam::pan);
     REQUIRE(model.assign_modulation(mine));
     (void)model.update(16.0);
     const auto before = model.track_sound(t);

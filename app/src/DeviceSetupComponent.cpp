@@ -699,148 +699,6 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
             addAndMakeVisible(*c);
         }
     }
-    // SENDS (issue #48): the selected track's sends A and B, PRE / POST, and
-    // the two Return levels. -60 dB on a slider is -inf (a send's default).
-    {
-        const auto selected = [this] { return static_cast<std::size_t>(track_.getSelectedId() - 1); };
-        const auto db_slider = [](juce::Slider& s, const juce::String& name, double def) {
-            s.setSliderStyle(juce::Slider::LinearHorizontal);
-            s.setTextBoxStyle(juce::Slider::TextBoxRight, false, 64, 22);
-            s.setRange(-60.0, 6.0, 0.1);
-            s.setDoubleClickReturnValue(true, 0.0);
-            s.textFromValueFunction = [](double v) {
-                return v <= -60.0 ? juce::String("-inf dB") : juce::String(v, 1) + " dB";
-            };
-            s.valueFromTextFunction = [](const juce::String& text) {
-                return text.trim().startsWithIgnoreCase("-inf") ? -60.0 : text.getDoubleValue();
-            };
-            s.setTooltip(name);
-            s.setValue(def, juce::dontSendNotification);
-        };
-        const auto to_db = [](double v) {
-            return v <= -60.0 ? -std::numeric_limits<float>::infinity() : static_cast<float>(v);
-        };
-        send_label_.setText("SENDS", juce::dontSendNotification);
-        send_label_.setFont(mono);
-        addAndMakeVisible(send_label_);
-        static const char* const send_names[2] = {"A DELAY", "B REVERB"};
-        for (std::size_t i = 0; i < 2; ++i) {
-            db_slider(send_amount_[i], juce::String("Send ") + send_names[i], -60.0);
-            send_amount_[i].onValueChange = [this, selected, to_db, i] {
-                (void)engine_.set_track_send(selected(), i, to_db(send_amount_[i].getValue()));
-            };
-            send_pre_[i].setButtonText(i == 0 ? "A PRE" : "B PRE");
-            send_pre_[i].setTooltip("PRE: after the compressor, before Level and Pan; off: POST");
-            send_pre_[i].onClick = [this, selected, i] {
-                (void)engine_.set_track_send_tap(selected(), i,
-                                                 send_pre_[i].getToggleState() ? engine::SendTap::pre
-                                                                               : engine::SendTap::post);
-            };
-            db_slider(return_level_[i], juce::String("Return ") + send_names[i], 0.0);
-            return_level_[i].onValueChange = [this, to_db, i] {
-                (void)engine_.set_return_level(i, to_db(return_level_[i].getValue()));
-            };
-            for (auto* c : std::initializer_list<juce::Component*>{&send_amount_[i], &send_pre_[i], &return_level_[i]}) {
-                addAndMakeVisible(*c);
-            }
-        }
-        return_readout_.setFont(mono);
-        addAndMakeVisible(return_readout_);
-    }
-    // DELAY (issue #49): return A's delay (engine-wide, not per track).
-    {
-        const auto set = [this](engine::DelayParam p, float v) { (void)engine_.set_return_delay_param(p, v); };
-        delay_on_.onClick = [this] { engine_.set_return_delay_on(delay_on_.getToggleState()); };
-        delay_free_.setTooltip("FREE: the time in ms; off: synced to the tempo");
-        delay_free_.onClick = [this, set] {
-            set(engine::DelayParam::time_mode, delay_free_.getToggleState() ? 1.0f : 0.0f);
-            update_delay_controls();
-        };
-        for (int d = 0; d < engine::TremoloEffect::division_count; ++d) {
-            for (int f = 0; f < engine::TremoloEffect::feel_count; ++f) {
-                delay_division_.addItem(engine::TremoloEffect::division_name(d, f), 1 + d * 3 + f);
-            }
-        }
-        delay_division_.setTooltip("Synced time");
-        delay_division_.onChange = [this, set] {
-            const int id = delay_division_.getSelectedId() - 1;
-            if (id >= 0) {
-                set(engine::DelayParam::division, static_cast<float>(id / 3));
-                set(engine::DelayParam::feel, static_cast<float>(id % 3));
-            }
-        };
-        static constexpr engine::DelayParam knobs[5] = {engine::DelayParam::free_ms, engine::DelayParam::feedback,
-                                                       engine::DelayParam::hp_hz, engine::DelayParam::lp_hz,
-                                                       engine::DelayParam::mix};
-        for (std::size_t i = 0; i < 5; ++i) {
-            const auto p = knobs[i];
-            const auto& info = engine::delay_param_info(p);
-            auto& s = delay_params_[i];
-            s.setSliderStyle(juce::Slider::LinearHorizontal);
-            s.setTextBoxStyle(juce::Slider::TextBoxRight, false, 64, 22);
-            const bool hz = p == engine::DelayParam::hp_hz || p == engine::DelayParam::lp_hz;
-            s.setRange(info.min, info.max, hz || p == engine::DelayParam::free_ms ? 1.0 : 0.01);
-            if (hz) {
-                s.setSkewFactorFromMidPoint(p == engine::DelayParam::hp_hz ? 300.0 : 2000.0);
-            } else if (p == engine::DelayParam::free_ms) {
-                s.setSkewFactorFromMidPoint(300.0);
-            }
-            s.setTextValueSuffix(juce::String(" ") + info.unit);
-            s.setTooltip(juce::String("Delay ") + info.name);
-            s.setValue(info.def, juce::dontSendNotification);
-            s.setDoubleClickReturnValue(true, info.def);
-            s.onValueChange = [set, p, &s] { set(p, static_cast<float>(s.getValue())); };
-            addAndMakeVisible(s);
-        }
-        delay_ping_.setTooltip("PING: ping-pong; off: ST (stereo)");
-        delay_ping_.onClick = [this, set] { set(engine::DelayParam::ping_pong, delay_ping_.getToggleState() ? 1.0f : 0.0f); };
-        delay_tail_.setTooltip("Tail on Stop: the repeats ring on when the transport stops");
-        delay_tail_.onClick = [this, set] {
-            set(engine::DelayParam::tail_on_stop, delay_tail_.getToggleState() ? 1.0f : 0.0f);
-        };
-        for (auto* c : std::initializer_list<juce::Component*>{&delay_on_, &delay_free_, &delay_division_, &delay_ping_,
-                                                              &delay_tail_}) {
-            addAndMakeVisible(*c);
-        }
-        update_delay_controls();
-    }
-    // REVERB (issue #50): return B's reverb (engine-wide, not per track).
-    {
-        const auto set = [this](engine::ReverbParam p, float v) { (void)engine_.set_return_reverb_param(p, v); };
-        reverb_on_.onClick = [this] { engine_.set_return_reverb_on(reverb_on_.getToggleState()); };
-        static constexpr engine::ReverbParam knobs[5] = {engine::ReverbParam::size, engine::ReverbParam::decay,
-                                                        engine::ReverbParam::pre_delay, engine::ReverbParam::damp,
-                                                        engine::ReverbParam::width};
-        for (std::size_t i = 0; i < 5; ++i) {
-            const auto p = knobs[i];
-            const auto& info = engine::reverb_param_info(p);
-            auto& s = reverb_params_[i];
-            s.setSliderStyle(juce::Slider::LinearHorizontal);
-            s.setTextBoxStyle(juce::Slider::TextBoxRight, false, 64, 22);
-            s.setRange(info.min, info.max, p == engine::ReverbParam::pre_delay ? 1.0 : 0.01);
-            if (p == engine::ReverbParam::decay) {
-                s.setSkewFactorFromMidPoint(2.0);
-            }
-            s.setTextValueSuffix(juce::String(" ") + info.unit);
-            s.setTooltip(juce::String("Reverb ") + info.name);
-            s.setValue(info.def, juce::dontSendNotification);
-            s.setDoubleClickReturnValue(true, info.def);
-            s.onValueChange = [set, p, &s] { set(p, static_cast<float>(s.getValue())); };
-            addAndMakeVisible(s);
-        }
-        reverb_freeze_.setTooltip("FREEZE: the tail holds, the input is muted");
-        reverb_freeze_.onClick = [this, set] {
-            set(engine::ReverbParam::freeze, reverb_freeze_.getToggleState() ? 1.0f : 0.0f);
-        };
-        reverb_tail_.setTooltip("Tail on Stop: the tail rings on when the transport stops");
-        reverb_tail_.onClick = [this, set] {
-            set(engine::ReverbParam::tail_on_stop, reverb_tail_.getToggleState() ? 1.0f : 0.0f);
-        };
-        for (auto* c : std::initializer_list<juce::Component*>{&reverb_on_, &reverb_freeze_, &reverb_tail_}) {
-            addAndMakeVisible(*c);
-        }
-        update_reverb_controls();
-    }
     // MASTER (issue #51): COMP ▸ LIMIT on MAIN, the master fader, CLIP.
     {
         mcomp_on_.setTooltip("Master compressor (before the limiter)");
@@ -966,7 +824,7 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
         };
         cue_readout_.setFont(mono);
         cue_readout_.setColour(juce::Label::textColourId, juce::Colours::lightgrey);
-        cue_.setTooltip("The selected track to CUE instead of MAIN (its sends held)");
+        cue_.setTooltip("The selected track to CUE instead of MAIN");
         cue_.onClick = [this] {
             (void)engine_.set_track_cue(static_cast<std::size_t>(track_.getSelectedId() - 1), cue_.getToggleState());
         };
@@ -1475,39 +1333,6 @@ void DeviceSetupComponent::resized()
         comp_gr_.setBounds(row.removeFromLeft(110));
     }
     {
-        auto row = area.removeFromBottom(26); // the selected track's sends, the Return levels (issue #48)
-        send_label_.setBounds(row.removeFromLeft(56));
-        for (std::size_t i = 0; i < 2; ++i) {
-            send_amount_[i].setBounds(row.removeFromLeft(190).reduced(2, 0));
-            send_pre_[i].setBounds(row.removeFromLeft(76).reduced(2, 0));
-        }
-        for (auto& r : return_level_) {
-            r.setBounds(row.removeFromLeft(180).reduced(2, 0));
-        }
-        return_readout_.setBounds(row.reduced(4, 0));
-    }
-    {
-        auto row = area.removeFromBottom(26); // return A's delay (issue #49)
-        delay_on_.setBounds(row.removeFromLeft(72).reduced(2, 0));
-        delay_free_.setBounds(row.removeFromLeft(62).reduced(2, 0));
-        delay_division_.setBounds(row.removeFromLeft(80).reduced(2, 0));
-        static constexpr int widths[5] = {160, 130, 150, 150, 120};
-        for (std::size_t i = 0; i < 5; ++i) {
-            delay_params_[i].setBounds(row.removeFromLeft(widths[i]).reduced(2, 0));
-        }
-        delay_ping_.setBounds(row.removeFromLeft(64).reduced(2, 0));
-        delay_tail_.setBounds(row.removeFromLeft(64).reduced(2, 0));
-    }
-    {
-        auto row = area.removeFromBottom(26); // return B's reverb (issue #50)
-        reverb_on_.setBounds(row.removeFromLeft(88).reduced(2, 0));
-        for (auto& s : reverb_params_) {
-            s.setBounds(row.removeFromLeft(150).reduced(2, 0));
-        }
-        reverb_freeze_.setBounds(row.removeFromLeft(84).reduced(2, 0));
-        reverb_tail_.setBounds(row.removeFromLeft(64).reduced(2, 0));
-    }
-    {
         auto row = area.removeFromBottom(26); // the master compressor (issue #51)
         mcomp_on_.setBounds(row.removeFromLeft(88).reduced(2, 0));
         mcomp_auto_.setBounds(row.removeFromLeft(62).reduced(2, 0));
@@ -1705,10 +1530,6 @@ void DeviceSetupComponent::handle_event(const engine::Event& e)
                 peak[0] = std::max(peak[0], m.left);
                 peak[1] = std::max(peak[1], m.right);
             }
-        } else if (m.is_return()) { // issue #48: after the Return level
-            auto& peak = readout_.return_peak[m.return_index()];
-            peak[0] = std::max(peak[0], m.left);
-            peak[1] = std::max(peak[1], m.right);
         } else if (m.is_cue()) { // issue #52: the CUE output
             readout_.cue_peak[0] = std::max(readout_.cue_peak[0], m.left);
             readout_.cue_peak[1] = std::max(readout_.cue_peak[1], m.right);
@@ -1864,7 +1685,6 @@ void DeviceSetupComponent::timerCallback()
     update_channel_text();
     update_fx_meter_text();
     update_comp_gr_text();
-    update_return_text();
     update_master_text();
     update_rec_text();
     step_grid_.show(shown_clip(), instrument_); // edits come from the selected track (issue #39)
@@ -1892,10 +1712,6 @@ void DeviceSetupComponent::timerCallback()
     readout_.main_peak[1] *= 0.85f;
     readout_.cue_peak[0] *= 0.85f;
     readout_.cue_peak[1] *= 0.85f;
-    for (auto& peak : readout_.return_peak) {
-        peak[0] *= 0.85f;
-        peak[1] *= 0.85f;
-    }
     if (active_input_names(adapter_.manager()) != source_inputs_) {
         update_track_controls(); // the device's inputs changed: rebuild the source list
     }
@@ -2222,71 +2038,6 @@ void DeviceSetupComponent::update_fx_controls()
     update_bitcrusher_controls();
     update_filter_controls();
     update_comp_controls();
-    update_send_controls();
-}
-
-// SENDS (issue #48): the selected track's amounts and taps; the Return
-// levels are the engine's, shown as they are.
-void DeviceSetupComponent::update_send_controls()
-{
-    const auto s = engine_.track_sends(static_cast<std::size_t>(track_.getSelectedId() - 1));
-    const auto shown = [](float db) { return std::isfinite(db) ? static_cast<double>(db) : -60.0; };
-    for (std::size_t i = 0; i < 2; ++i) {
-        send_amount_[i].setValue(shown(s.amount_db[i]), juce::dontSendNotification);
-        send_pre_[i].setToggleState(s.tap[i] == engine::SendTap::pre, juce::dontSendNotification);
-        return_level_[i].setValue(shown(engine_.return_level(i)), juce::dontSendNotification);
-    }
-}
-
-// DELAY (issue #49): the engine's settings; FREE shows the Time slider,
-// synced the division.
-void DeviceSetupComponent::update_delay_controls()
-{
-    const auto d = engine_.return_delay_status();
-    const auto at = [&d](engine::DelayParam p) { return d.params[static_cast<std::size_t>(p)]; };
-    const bool free = at(engine::DelayParam::time_mode) >= 0.5f;
-    delay_on_.setToggleState(d.on, juce::dontSendNotification);
-    delay_free_.setToggleState(free, juce::dontSendNotification);
-    delay_division_.setSelectedId(1 + static_cast<int>(at(engine::DelayParam::division)) * 3 +
-                                      static_cast<int>(at(engine::DelayParam::feel)),
-                                  juce::dontSendNotification);
-    delay_division_.setEnabled(!free);
-    static constexpr engine::DelayParam knobs[5] = {engine::DelayParam::free_ms, engine::DelayParam::feedback,
-                                                   engine::DelayParam::hp_hz, engine::DelayParam::lp_hz,
-                                                   engine::DelayParam::mix};
-    for (std::size_t i = 0; i < 5; ++i) {
-        delay_params_[i].setValue(at(knobs[i]), juce::dontSendNotification);
-    }
-    delay_params_[0].setEnabled(free);
-    delay_ping_.setToggleState(at(engine::DelayParam::ping_pong) >= 0.5f, juce::dontSendNotification);
-    delay_tail_.setToggleState(at(engine::DelayParam::tail_on_stop) >= 0.5f, juce::dontSendNotification);
-}
-
-// REVERB (issue #50): the engine's settings.
-void DeviceSetupComponent::update_reverb_controls()
-{
-    const auto r = engine_.return_reverb_status();
-    const auto at = [&r](engine::ReverbParam p) { return r.params[static_cast<std::size_t>(p)]; };
-    reverb_on_.setToggleState(r.on, juce::dontSendNotification);
-    static constexpr engine::ReverbParam knobs[5] = {engine::ReverbParam::size, engine::ReverbParam::decay,
-                                                    engine::ReverbParam::pre_delay, engine::ReverbParam::damp,
-                                                    engine::ReverbParam::width};
-    for (std::size_t i = 0; i < 5; ++i) {
-        reverb_params_[i].setValue(at(knobs[i]), juce::dontSendNotification);
-    }
-    reverb_freeze_.setToggleState(at(engine::ReverbParam::freeze) >= 0.5f, juce::dontSendNotification);
-    reverb_tail_.setToggleState(at(engine::ReverbParam::tail_on_stop) >= 0.5f, juce::dontSendNotification);
-}
-
-// The returns' output peaks in dB (the louder side), after their levels.
-void DeviceSetupComponent::update_return_text()
-{
-    const auto db = [](const std::array<float, 2>& p) {
-        const float v = std::max(p[0], p[1]);
-        return v > 0.0f ? juce::String(20.0f * std::log10(v), 1) : juce::String("-inf");
-    };
-    return_readout_.setText("RET A " + db(readout_.return_peak[0]) + "  B " + db(readout_.return_peak[1]) + " dB",
-                            juce::dontSendNotification);
 }
 
 // COMP (issue #47): the selected track's settings; while AUTO is on the

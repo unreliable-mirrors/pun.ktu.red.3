@@ -158,15 +158,6 @@ void clamp_params(std::array<float, N>& params, Info info, bool (*is_switch)(P) 
     }
 }
 
-// The DELAY's and REVERB's switches (rounded by their setters).
-bool delay_switch(DelayParam p) noexcept
-{
-    return p == DelayParam::time_mode || p == DelayParam::division || p == DelayParam::feel ||
-           p == DelayParam::ping_pong || p == DelayParam::tail_on_stop;
-}
-
-bool reverb_switch(ReverbParam p) noexcept { return p == ReverbParam::freeze || p == ReverbParam::tail_on_stop; }
-
 void clamp_comp(SetCompressor& c) noexcept { clamp_params<CompParam>(c.params, comp_param_info); }
 
 void clamp_fx_slot(SetFxSlot& s) noexcept
@@ -383,16 +374,6 @@ std::array<float, comp_param_count> default_comp_params() noexcept
     return defaults_of<CompParam, comp_param_count>(comp_param_info);
 }
 
-std::array<float, delay_param_count> default_delay_params() noexcept
-{
-    return defaults_of<DelayParam, delay_param_count>(delay_param_info);
-}
-
-std::array<float, reverb_param_count> default_reverb_params() noexcept
-{
-    return defaults_of<ReverbParam, reverb_param_count>(reverb_param_info);
-}
-
 std::array<float, limit_param_count> default_limit_params() noexcept
 {
     return defaults_of<LimitParam, limit_param_count>(limit_param_info);
@@ -402,12 +383,6 @@ void clamp_set_channel(SetChannel& c) noexcept
 {
     c.level_db = clamp_db(c.level_db, track_level_max_db, 0.0f);
     c.pan = finite_clamp(c.pan, -1.0f, 1.0f, 0.0f);
-    for (SetSend& s : c.sends) {
-        s.amount_db = clamp_db(s.amount_db, send_max_db, -std::numeric_limits<float>::infinity());
-        if (s.tap != SendTap::post && s.tap != SendTap::pre) {
-            s.tap = SendTap::post;
-        }
-    }
     clamp_comp(c.comp);
     for (SetFxSlot& s : c.fx.slots) {
         clamp_fx_slot(s);
@@ -510,12 +485,6 @@ void clamp_set_state(SetState& state)
     for (SetChannel& channel : state.channels) {
         clamp_set_channel(channel);
     }
-    SetReturns& r = state.returns;
-    for (float& db : r.level_db) {
-        db = clamp_db(db, track_level_max_db, 0.0f);
-    }
-    clamp_params<DelayParam>(r.delay, delay_param_info, delay_switch);
-    clamp_params<ReverbParam>(r.reverb, reverb_param_info, reverb_switch);
     SetMaster& m = state.master;
     clamp_comp(m.comp);
     clamp_params<LimitParam>(m.limit, limit_param_info);
@@ -685,17 +654,6 @@ SetCompressor Engine::comp_set(const TrackCompressor& comp) noexcept
     return c;
 }
 
-std::array<SetSend, send_count> Engine::sends_set(std::size_t track) const noexcept
-{
-    std::array<SetSend, send_count> out{};
-    if (track < track_count_) {
-        for (std::size_t s = 0; s < send_count; ++s) {
-            out[s].amount_db = sends_[track].amount_db(s);
-            out[s].tap = sends_[track].tap(s);
-        }
-    }
-    return out;
-}
 
 SetFxChain Engine::fx_set(std::size_t track) const
 {
@@ -742,28 +700,10 @@ SetChannel Engine::channel_set(std::size_t track) const
     c.pan = ch.pan();
     c.mute = ch.muted();
     c.solo = ch.soloed();
-    c.sends = sends_set(track);
     c.comp = comp_set(comps_[track]);
     c.fx = fx_set(track);
     c.midi_fx = midi_fx_set(track);
     return c;
-}
-
-SetReturns Engine::returns_set() const noexcept
-{
-    SetReturns r;
-    for (std::size_t i = 0; i < return_count; ++i) {
-        r.level_db[i] = returns_[i].level_db();
-    }
-    r.delay_on = return_delay_.on();
-    for (std::size_t i = 0; i < delay_param_count; ++i) {
-        r.delay[i] = return_delay_.param(static_cast<DelayParam>(i));
-    }
-    r.reverb_on = return_reverb_.on();
-    for (std::size_t i = 0; i < reverb_param_count; ++i) {
-        r.reverb[i] = return_reverb_.param(static_cast<ReverbParam>(i));
-    }
-    return r;
 }
 
 SetMaster Engine::master_set() const noexcept
@@ -798,14 +738,6 @@ void Engine::restore_channel(std::size_t t, const SetChannel& want)
     }
     if (have.solo != want.solo) {
         set_track_solo(t, want.solo);
-    }
-    for (std::size_t s = 0; s < send_count; ++s) {
-        if (have.sends[s].amount_db != want.sends[s].amount_db) {
-            set_track_send(t, s, want.sends[s].amount_db);
-        }
-        if (have.sends[s].tap != want.sends[s].tap) {
-            set_track_send_tap(t, s, want.sends[s].tap);
-        }
     }
     if (have.comp.on != want.comp.on) {
         set_track_comp_on(t, want.comp.on);
@@ -871,31 +803,6 @@ void Engine::restore_channel(std::size_t t, const SetChannel& want)
     }
 }
 
-void Engine::restore_returns(const SetReturns& want)
-{
-    const SetReturns have = returns_set();
-    for (std::size_t r = 0; r < return_count; ++r) {
-        if (have.level_db[r] != want.level_db[r]) {
-            set_return_level(r, want.level_db[r]);
-        }
-    }
-    if (have.delay_on != want.delay_on) {
-        set_return_delay_on(want.delay_on);
-    }
-    for (std::size_t i = 0; i < delay_param_count; ++i) {
-        if (have.delay[i] != want.delay[i]) {
-            set_return_delay_param(static_cast<DelayParam>(i), want.delay[i]);
-        }
-    }
-    if (have.reverb_on != want.reverb_on) {
-        set_return_reverb_on(want.reverb_on);
-    }
-    for (std::size_t i = 0; i < reverb_param_count; ++i) {
-        if (have.reverb[i] != want.reverb[i]) {
-            set_return_reverb_param(static_cast<ReverbParam>(i), want.reverb[i]);
-        }
-    }
-}
 
 void Engine::restore_master(const SetMaster& want)
 {
@@ -1145,7 +1052,6 @@ SetState Engine::capture_set() const
     while (!state.channels.empty() && state.channels.back().empty()) {
         state.channels.pop_back();
     }
-    state.returns = returns_set();
     state.master = master_set();
     capture_clips_and_scenes(state);
     capture_chain(state);
@@ -1235,7 +1141,6 @@ bool Engine::restore_set(const SetState& state)
     for (std::size_t i = 0; i < track_count_; ++i) {
         restore_channel(i, i < s.channels.size() ? s.channels[i] : default_channel);
     }
-    restore_returns(s.returns);
     restore_master(s.master);
     // The modulators (issue #139) last, so their targets are in place.
     ok = restore_modulators(s.modulators) && ok;

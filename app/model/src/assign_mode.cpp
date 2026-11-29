@@ -21,10 +21,8 @@ namespace pun::ui {
 namespace {
 
 using engine::CompParam;
-using engine::DelayParam;
 using engine::LimitParam;
 using engine::ModAddress;
-using engine::ReverbParam;
 using engine::SoundParam;
 
 std::optional<SoundParam> sound_param_of(ShapeCtl ctl) noexcept
@@ -65,28 +63,9 @@ std::optional<SoundParam> sound_param_of(ShapeCtl ctl) noexcept
     return std::nullopt;
 }
 
-std::optional<ModAddress> master_target(const ViewModel& model, MasterCtl ctl)
+std::optional<ModAddress> master_target(MasterCtl ctl)
 {
-    const auto ret = [](std::size_t r, auto p) {
-        return engine::return_address(r, static_cast<std::size_t>(p));
-    };
     switch (ctl) {
-    case MasterCtl::delay_time:
-        if (model.master_tab().delay.params[static_cast<std::size_t>(DelayParam::time_mode)] < 0.5f) {
-            return std::nullopt; // SYNC: a division and a feel (choices)
-        }
-        return ret(0, DelayParam::free_ms);
-    case MasterCtl::delay_fdbk: return ret(0, DelayParam::feedback);
-    case MasterCtl::delay_hp: return ret(0, DelayParam::hp_hz);
-    case MasterCtl::delay_lp: return ret(0, DelayParam::lp_hz);
-    case MasterCtl::delay_mix: return ret(0, DelayParam::mix);
-    case MasterCtl::return_a: return engine::return_address(0, engine::return_level_param);
-    case MasterCtl::reverb_size: return ret(1, ReverbParam::size);
-    case MasterCtl::reverb_decay: return ret(1, ReverbParam::decay);
-    case MasterCtl::reverb_pre: return ret(1, ReverbParam::pre_delay);
-    case MasterCtl::reverb_damp: return ret(1, ReverbParam::damp);
-    case MasterCtl::reverb_width: return ret(1, ReverbParam::width);
-    case MasterCtl::return_b: return engine::return_address(1, engine::return_level_param);
     case MasterCtl::comp_thresh: return engine::master_address(engine::master_comp_slot, static_cast<std::size_t>(CompParam::threshold));
     case MasterCtl::comp_ratio: return engine::master_address(engine::master_comp_slot, static_cast<std::size_t>(CompParam::ratio));
     case MasterCtl::comp_makeup: return engine::master_address(engine::master_comp_slot, static_cast<std::size_t>(CompParam::makeup));
@@ -117,8 +96,6 @@ std::optional<ModAddress> track_fx_target(const ViewModel& model, const TrackFxA
         switch (a.knob) {
         case EndCtl::level: return engine::channel_address(track, engine::ChannelParam::level);
         case EndCtl::pan: return engine::channel_address(track, engine::ChannelParam::pan);
-        case EndCtl::send_a: return engine::channel_address(track, engine::ChannelParam::send_a);
-        case EndCtl::send_b: return engine::channel_address(track, engine::ChannelParam::send_b);
         case EndCtl::count: return std::nullopt;
         default: return engine::track_comp_address(track, static_cast<std::size_t>(comp_param_of(a.knob)));
         }
@@ -216,7 +193,7 @@ std::optional<ModAddress> mod_target_of(const ViewModel& model, std::string_view
         }
     } else if (action.starts_with("master_")) {
         if (const auto a = parse_master_action(action); a && a->kind == MasterAction::Kind::ctl) {
-            target = master_target(model, a->ctl);
+            target = master_target(a->ctl);
         }
     } else if (action.starts_with("mod_")) {
         if (const auto a = parse_mod_action(action)) {

@@ -195,13 +195,11 @@ void render(Engine& engine, Stereo& out, std::size_t blocks, std::uint32_t frame
     }
 }
 
-// Track 0 plays DC 0.5, track 1 DC 0.25 (both at 0 dB, centred), the returns
-// pass through and the limiter is off: MAIN = 0.5 x gain 0 + 0.25 x gain 1.
+// Track 0 plays DC 0.5, track 1 DC 0.25 (both at 0 dB, centred) and the
+// limiter is off: MAIN = 0.5 x gain 0 + 0.25 x gain 1.
 std::unique_ptr<Engine> two_tracks()
 {
     auto engine = std::make_unique<Engine>(manual_config());
-    engine->set_return_delay_on(false);
-    engine->set_return_reverb_on(false);
     engine->set_master_limit_on(false);
     engine->prepare(rate, 512);
     engine->publish(0, dc_instrument(0.5f));
@@ -240,7 +238,7 @@ TEST_CASE("sel: a SEL target follows the selection by slot in the per-track doma
     REQUIRE(bank.apply(assign(0, track_fx_address(0, 1, 2), 0.125f, true), index) == ModResult::ok);
     REQUIRE(bank.apply(assign(0, midi_fx_address(0, 1, 0), 0.0625f, true), index) == ModResult::ok);
     REQUIRE(bank.apply(assign(0, track_comp_address(0, 0), 0.375f, true), index) == ModResult::ok);
-    REQUIRE(bank.apply(assign(0, return_address(0, return_level_param), 0.3f, true), index) == ModResult::ok);
+    REQUIRE(bank.apply(assign(0, master_address(2, 0), 0.3f, true), index) == ModResult::ok); // the master Level (a return's until #221)
     REQUIRE(bank.apply(assign(0, master_address(0, 0), 0.2f, true), index) == ModResult::ok);
     REQUIRE(bank.apply(assign(0, modulator_setting_address(1, 0), 0.1f, true), index) == ModResult::ok);
     // A pinned one beside it stays on its track.
@@ -282,7 +280,7 @@ TEST_CASE("sel: a SEL target follows the selection by slot in the per-track doma
             }
         }
         // Global: as assigned, whatever is selected.
-        const float* ret = matrix.offsets(ix.returns(0, return_level_param));
+        const float* ret = matrix.offsets(ix.master(2, 0));
         const float* master = matrix.offsets(ix.master(0, 0));
         const float* setting = matrix.offsets(ix.modulator(1, 0));
         REQUIRE(ret != nullptr);
@@ -291,7 +289,7 @@ TEST_CASE("sel: a SEL target follows the selection by slot in the per-track doma
         CHECK(ret[0] == 0.3f);
         CHECK(master[0] == 0.2f);
         CHECK(setting[0] == 0.1f);
-        CHECK(matrix.offsets(ix.returns(1, return_level_param)) == nullptr);
+        CHECK(matrix.offsets(ix.master(1, 0)) == nullptr);
         matrix.end_block();
     }
 }

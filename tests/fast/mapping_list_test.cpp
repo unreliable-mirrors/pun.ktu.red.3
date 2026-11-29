@@ -74,9 +74,7 @@ std::vector<std::string> every_app_action()
             a.kind = static_cast<K>(k);
             a.slot = 1;
             a.key = "mix";
-            a.send = 1;
             add(u::track_fx_action_name(a));
-            a.send = 0;
             a.track = 2;
             add(u::track_fx_action_name(a));
         }

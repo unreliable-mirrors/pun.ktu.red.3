@@ -12,9 +12,8 @@
 // One section per domain, in the struct and in set.json alike:
 //   transport   the tempo and metre (issue #135)
 //   tracks      each track's sounds A and B and its zone settings (issue #136)
-//   channels    each track's Level, Pan, MUTE, sends, compressor, TRACK FX
+//   channels    each track's Level, Pan, MUTE, compressor, TRACK FX
 //               and MIDI FX (issue #137)
-//   returns     returns A and B: their levels, the DELAY and the REVERB
 //   master      the master COMP, LIMIT and fader
 //   clips       every clip in the clip store, by id: its notes, length,
 //               STEP view, launch quantize, rows and LINKED (issue #138)
@@ -43,13 +42,10 @@
 #include <pun/engine/mod_matrix.hpp>
 #include <pun/engine/project_snapshot.hpp>
 #include <pun/engine/resampler.hpp>
-#include <pun/engine/return_delay.hpp>
-#include <pun/engine/return_reverb.hpp>
 #include <pun/engine/sample.hpp>
 #include <pun/engine/scene.hpp>
 #include <pun/engine/sound_shape.hpp>
 #include <pun/engine/track_compressor.hpp>
-#include <pun/engine/track_send.hpp>
 #include <pun/engine/voice_filter.hpp>
 #include <pun/engine/fm.hpp>
 
@@ -185,13 +181,11 @@ struct SetTrack {
 //
 // What the player set, through the Engine's setters: the base values (what
 // modulation adds to, issue #139, is not here), never a meter, a readout or
-// a ramp's position. dB levels may be -inf (a fader or send all the way
+// a ramp's position. dB levels may be -inf (a fader all the way
 // down).
 
 // The parameters' defaults, by their enums (the info tables').
 [[nodiscard]] std::array<float, comp_param_count> default_comp_params() noexcept;
-[[nodiscard]] std::array<float, delay_param_count> default_delay_params() noexcept;
-[[nodiscard]] std::array<float, reverb_param_count> default_reverb_params() noexcept;
 [[nodiscard]] std::array<float, limit_param_count> default_limit_params() noexcept;
 
 // A track compressor, or the master's (TrackCompressor).
@@ -201,14 +195,6 @@ struct SetCompressor {
     std::array<float, comp_param_count> params = default_comp_params(); // by CompParam
 
     bool operator==(const SetCompressor&) const = default;
-};
-
-// A send (TrackSends): A to return A, B to return B.
-struct SetSend {
-    float amount_db = -std::numeric_limits<float>::infinity();
-    SendTap tap = SendTap::post;
-
-    bool operator==(const SetSend&) const = default;
 };
 
 // A TRACK FX slot (FxChain). An empty slot (type none) holds the defaults.
@@ -244,31 +230,19 @@ struct SetMidiFxChain {
     bool operator==(const SetMidiFxChain&) const = default;
 };
 
-// A track's channel strip: Level, Pan, MUTE, SOLO (issue #176), the sends,
+// A track's channel strip: Level, Pan, MUTE, SOLO (issue #176),
 // the compressor, TRACK FX and MIDI FX.
 struct SetChannel {
     float level_db = 0.0f; // -inf to +6
     float pan = 0.0f;      // -1 to +1
     bool mute = false;
     bool solo = false;
-    std::array<SetSend, send_count> sends{};
     SetCompressor comp;
     SetFxChain fx;
     SetMidiFxChain midi_fx;
 
     bool operator==(const SetChannel&) const = default;
     [[nodiscard]] bool empty() const noexcept { return *this == SetChannel{}; }
-};
-
-// The returns: A (its DELAY) and B (its REVERB).
-struct SetReturns {
-    std::array<float, return_count> level_db{}; // -inf to +6
-    bool delay_on = true;
-    std::array<float, delay_param_count> delay = default_delay_params(); // by DelayParam
-    bool reverb_on = true;
-    std::array<float, reverb_param_count> reverb = default_reverb_params(); // by ReverbParam
-
-    bool operator==(const SetReturns&) const = default;
 };
 
 // MASTER: COMP, LIMIT and the fader.
@@ -390,7 +364,6 @@ struct SetState {
     // Track 1's channel first (issue #137). As tracks: one past the end is
     // a default channel, and capture_set leaves trailing ones out.
     std::vector<SetChannel> channels;
-    SetReturns returns;
     SetMaster master;
     // Every clip, by id ascending (issue #138).
     std::vector<SetClip> clips;
@@ -407,7 +380,7 @@ struct SetState {
     friend bool operator==(const SetState& x, const SetState& y) noexcept
     {
         return x.transport == y.transport && same_list(x.tracks, y.tracks) && same_list(x.channels, y.channels) &&
-               x.returns == y.returns && x.master == y.master && x.clips == y.clips && x.scenes == y.scenes &&
+               x.master == y.master && x.clips == y.clips && x.scenes == y.scenes &&
                x.chain == y.chain && x.modulators == y.modulators && x.row == y.row;
     }
 

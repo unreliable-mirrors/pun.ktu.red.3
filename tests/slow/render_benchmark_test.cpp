@@ -31,7 +31,7 @@
 // every track (64 effects; the chain's own cost). Gated.
 // Modulation rows (issue #119, ADR 0135; "mod16"): t16-fx with 16 LFOs, each on
 // 16 targets over the 16 tracks (cutoff, Level, a TRACK FX parameter; one
-// REVERB Size). Gated; its mean is reported against t16-fx's (same layout
+// the master Level). Gated; its mean is reported against t16-fx's (same layout
 // and resampler) when both ran (ADR 0135's 5% target, ADR 0147).
 // DISTORTION rows (issue #44; "t16-dist"): t16-c with one distortion
 // (default settings) on every track: 16 distortions. Gated.
@@ -51,15 +51,11 @@
 // compressor ON, threshold -40 dB, ratio 4, knee 6 dB, attack 1 ms (always
 // reducing: the gain computer, the smoother and a gain per frame on all 16
 // buses). Gated.
-// Send rows (issue #48; "t16-send"): t16-c with both sends of every track on
-// (A POST at -10 dB, B PRE at -10 dB): 32 sends into the two return buses,
-// every POST track's channel applied in place, and both returns into MAIN,
-// return A's DELAY and return B's REVERB OFF (pass-through). Gated.
-// Return delay rows (issue #49; "ret-delay"): t16-send with return A's
-// DELAY ON at its defaults (1/8D, Fdbk 0.35, HP 80 Hz, LP 8 kHz, ST). Gated.
-// Return reverb rows (issue #50; "ret-reverb"): t16-send with return B's
-// REVERB ON at its defaults (Size 0.5, Decay 2 s, Pre 10 ms, Damp 0.4,
-// Width 1). Gated.
+// 8-slot rows (issue #221, ADR 0245; "t16-x8"): t16-c with all 8 TRACK FX
+// slots of every track full, 2 DELAYs, 2 REVERBs, a FILTER, a DISTORTION,
+// an AUTOPAN and an EQ (every band active): 128 effects, the worst case.
+// Gated. (The sends and returns went with issue #221, and their rows,
+// "t16-send", "ret-delay" and "ret-reverb", with them.)
 // MASTER rows (issue #51; "master"): cache (64 cached voices) with the master
 // COMP ON and reducing (AUTO makeup) driving the LIMIT (True Peak, 1 ms)
 // into constant reduction. Every other row runs with both OFF. Gated.
@@ -105,7 +101,7 @@
 // Quick mode (issue #67): the environment variable PUN_BENCH_ROWS, a comma
 // list of row families (Row::family(): root, cache, live, c+4 ... c+24,
 // ab-r, ab-c, flt-r, flt-c, t16-r, t16-c, t16-fx, mod16, t16-dist, t16-dist50, t16-lofi, t16-pan, t16-delay, t16-reverb, t16-eq,
-// t16-comp, t16-send, ret-delay, ret-reverb, master, osc, fm, glide, stretch, keymap, blocks, rates, churn, clips, swaps; "smoke" for none), runs only those
+// t16-comp, t16-x8, master, osc, fm, glide, stretch, keymap, blocks, rates, churn, clips, swaps; "smoke" for none), runs only those
 // rows, every layout and resampler, plus a fixed smoke set (in_smoke_set),
 // with the same plan and gate. Unset: every row. An unknown name fails.
 //
@@ -121,6 +117,7 @@
 
 #include <pun/engine/command.hpp>
 #include <pun/engine/control_event.hpp>
+#include <pun/engine/delay_effect.hpp>
 #include <pun/engine/engine.hpp>
 #include <pun/engine/event.hpp>
 #include <pun/engine/input_mapping.hpp>
@@ -140,6 +137,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <random>
@@ -242,9 +240,7 @@ struct Row {
     bool eq = false;          // issue #227: an EQ (every band active) in the first slot of every track ("t16-eq")
     bool rvb = false;         // issue #218: a REVERB (defaults) in the first slot of every track ("t16-reverb")
     bool comp = false;        // issue #47: every track's compressor ON, always reducing
-    bool send = false;        // issue #48: both sends of every track on (A POST, B PRE)
-    bool delay = false;       // issue #49: ... and return A's DELAY ON (else OFF)
-    bool reverb = false;      // issue #50: ... and return B's REVERB ON (else OFF)
+    bool x8 = false;          // issue #221: all 8 slots of every track full: 2 DELAY, 2 REVERB and 4 others ("t16-x8")
     bool master = false;      // issue #51: the master COMP (reducing, AUTO makeup) driving the LIMIT (TP); else both OFF
     bool mod = false;         // issue #119: t16-fx with 16 LFOs x 16 targets over the 16 tracks ("mod16")
     bool osc = false;         // issue #168: every voice a SAW oscillator, no sample ("osc")
@@ -291,6 +287,9 @@ struct Row {
         if (kind == Kind::clips) {
             return "clips";
         }
+        if (x8) {
+            return "t" + std::to_string(tracks) + "-x8";
+        }
         if (dist) {
             return "t" + std::to_string(tracks) + (dist_mix < 1.0f ? "-dist50" : "-dist");
         }
@@ -311,15 +310,6 @@ struct Row {
         }
         if (comp) {
             return "t" + std::to_string(tracks) + "-comp";
-        }
-        if (send) {
-            if (delay) {
-                return "ret-delay";
-            }
-            if (reverb) {
-                return "ret-reverb";
-            }
-            return "t" + std::to_string(tracks) + "-send";
         }
         if (mod) {
             return "mod16";
@@ -763,9 +753,9 @@ Result run_row(const Row& row, const Plan& plan, const Samples& samples, Engine&
     // BI targets, one on every track: by (m + t) % 3 the sound's cutoff, the
     // channel Level, or a TRACK FX parameter (a pass-through's Gain for even
     // m, its slot's Mix for odd m, in slot (m + t) % 4). M16's target on
-    // track 16 is return B's REVERB Size instead (ADR 0144: its line lengths
-    // are worked out again at each moved sub-block). 256 assignments, the
-    // matrix's capacity, on 3-6 targets per track and the REVERB. Every
+    // track 16 is the master Level instead (a global target; return B's
+    // REVERB Size until issue #221). 256 assignments, the matrix's capacity,
+    // on 3-6 targets per track and the master. Every
     // modulated track's chain runs once per 32-frame sub-block. Cleared after
     // the row.
     if (row.mod) {
@@ -809,7 +799,7 @@ Result run_row(const Row& row, const Plan& plan, const Samples& samples, Engine&
                     break;
                 }
                 if (m == modulator_count - 1 && t == row.tracks - 1) {
-                    a.target = return_address(1, static_cast<std::size_t>(ReverbParam::size));
+                    a.target = master_address(master_level_slot, 0);
                     a.from = -0.2f; // BI (ADR 0188)
                     a.to = 0.2f;
                 }
@@ -903,16 +893,38 @@ Result run_row(const Row& row, const Plan& plan, const Samples& samples, Engine&
         }
     }
 
-    // Send rows (issue #48): both sends of every track on (settled from the
-    // warm-up run's prepare), A POST and B PRE, into returns at 0 dB.
-    if (row.send) {
+    // 8-slot rows (issue #221, ADR 0245): every slot of every track full,
+    // FILTER (LP 2 kHz), DISTORTION, DELAY (1/8D), REVERB, AUTOPAN (1/16,
+    // RANDOM), EQ (every band active), DELAY (FREE 250 ms, Fdbk 0.5), REVERB
+    // (Size 0.8, Decay 4 s): 2 DELAYs and 2 REVERBs per track, 128 effects.
+    // Emptied after the row.
+    if (row.x8) {
+        using pun::engine::AutopanEffect;
+        using pun::engine::DelayEffect;
+        using pun::engine::EffectType;
+        using pun::engine::EqEffect;
+        using pun::engine::ReverbEffect;
+        static constexpr EffectType chain[] = {EffectType::filter, EffectType::distortion, EffectType::delay,
+                                               EffectType::reverb, EffectType::autopan,   EffectType::eq,
+                                               EffectType::delay,  EffectType::reverb};
+        static_assert(std::size(chain) == pun::engine::fx_slot_count);
         for (std::uint32_t t = 0; t < row.tracks; ++t) {
-            REQUIRE(engine.set_track_send(t, 0, -10.0f));
-            REQUIRE(engine.set_track_send(t, 1, -10.0f));
-            REQUIRE(engine.set_track_send_tap(t, 1, pun::engine::SendTap::pre));
+            for (std::size_t s = 0; s < pun::engine::fx_slot_count; ++s) {
+                REQUIRE(engine.set_track_fx(t, s, chain[s]));
+            }
+            REQUIRE(engine.set_track_fx_param(t, 0, pun::engine::FilterEffect::cutoff, 2000.0f));
+            REQUIRE(engine.set_track_fx_param(t, 4, AutopanEffect::division, 6.0f));
+            REQUIRE(engine.set_track_fx_param(t, 4, AutopanEffect::shape, static_cast<float>(AutopanEffect::random)));
+            REQUIRE(engine.set_track_fx_param(t, 5, EqEffect::low_cut, 80.0f));
+            REQUIRE(engine.set_track_fx_param(t, 5, EqEffect::low_gain, 4.0f));
+            REQUIRE(engine.set_track_fx_param(t, 5, EqEffect::mid_gain, -6.0f));
+            REQUIRE(engine.set_track_fx_param(t, 5, EqEffect::high_gain, 3.0f));
+            REQUIRE(engine.set_track_fx_param(t, 6, DelayEffect::time_mode, 1.0f)); // FREE
+            REQUIRE(engine.set_track_fx_param(t, 6, DelayEffect::free_ms, 250.0f));
+            REQUIRE(engine.set_track_fx_param(t, 6, DelayEffect::feedback, 0.5f));
+            REQUIRE(engine.set_track_fx_param(t, 7, ReverbEffect::size, 0.8f));
+            REQUIRE(engine.set_track_fx_param(t, 7, ReverbEffect::decay, 4.0f));
         }
-        engine.set_return_delay_on(row.delay); // ret-delay: ON at its defaults; t16-send: OFF
-        engine.set_return_reverb_on(row.reverb); // ret-reverb: ON at its defaults; t16-send: OFF
     }
 
     // The device adapter's default layout: 2 inputs (quiet noise), 2 outputs.
@@ -1078,14 +1090,12 @@ Result run_row(const Row& row, const Plan& plan, const Samples& samples, Engine&
             (void)engine.remove_track_fx(t, 0);
         }
     }
-    if (row.send) { // off again (at rest from the next row's prepare)
+    if (row.x8) { // empty again (at rest from the next row's prepare)
         for (std::uint32_t t = 0; t < row.tracks; ++t) {
-            (void)engine.set_track_send(t, 0, -std::numeric_limits<float>::infinity());
-            (void)engine.set_track_send(t, 1, -std::numeric_limits<float>::infinity());
-            (void)engine.set_track_send_tap(t, 1, pun::engine::SendTap::post);
+            for (std::size_t s = 0; s < pun::engine::fx_slot_count; ++s) {
+                (void)engine.remove_track_fx(t, s);
+            }
         }
-        engine.set_return_delay_on(true); // the defaults again
-        engine.set_return_reverb_on(true);
     }
     if (row.comp) { // OFF again (at rest from the next row's prepare)
         for (std::uint32_t t = 0; t < row.tracks; ++t) {
@@ -1209,20 +1219,10 @@ std::vector<Row> benchmark_rows()
             add(Kind::sustained, Keys::cached, 64, 128, 48000.0);
             rows.back().tracks = 16;
             rows.back().comp = true;
-            // Sends (issue #48): t16-c with both sends of every track on. Gated.
+            // 8 full slots (issue #221): t16-c with 2 DELAYs, 2 REVERBs and 4 others on every track. Gated.
             add(Kind::sustained, Keys::cached, 64, 128, 48000.0);
             rows.back().tracks = 16;
-            rows.back().send = true;
-            // Return delay (issue #49): t16-send with return A's DELAY ON. Gated.
-            add(Kind::sustained, Keys::cached, 64, 128, 48000.0);
-            rows.back().tracks = 16;
-            rows.back().send = true;
-            rows.back().delay = true;
-            // Return reverb (issue #50): t16-send with return B's REVERB ON. Gated.
-            add(Kind::sustained, Keys::cached, 64, 128, 48000.0);
-            rows.back().tracks = 16;
-            rows.back().send = true;
-            rows.back().reverb = true;
+            rows.back().x8 = true;
             // Oscillators (issue #168): 64 SAW voices, every layout (the sample is
             // ignored). Gated.
             add(Kind::sustained, Keys::cached, 64, 128, 48000.0);
@@ -1357,7 +1357,7 @@ Fit fit_curve(const std::vector<Result>& results, bool stereo, const char* resam
     double n = 0, sx = 0, sy = 0, sxx = 0, sxy = 0;
     for (const Result& r : results) {
         if (r.row.kind != Kind::sustained || r.row.stereo != stereo || r.row.block != 128 || r.row.rate != 48000.0 ||
-            r.row.keys != keys || r.row.live != 0 || r.row.ab || r.row.filter || r.row.tracks != 1 || r.row.fx || r.row.dist || r.row.lofi || r.row.pan || r.row.fx_delay || r.row.rvb || r.row.eq || r.row.comp || r.row.send || r.row.osc || r.row.fm || r.row.stretch || r.row.keymap || std::string(r.row.resampler.name) != resampler) {
+            r.row.keys != keys || r.row.live != 0 || r.row.ab || r.row.filter || r.row.tracks != 1 || r.row.fx || r.row.dist || r.row.lofi || r.row.pan || r.row.fx_delay || r.row.rvb || r.row.eq || r.row.comp || r.row.x8 || r.row.osc || r.row.fm || r.row.stretch || r.row.keymap || std::string(r.row.resampler.name) != resampler) {
             continue;
         }
         const double x = r.row.voices;
@@ -1504,7 +1504,7 @@ TEST_CASE("render benchmark: CPU per voice and worst-case block time", "[benchma
                 "envelope (issue #170)\n");
     std::printf("keys:     t16-fx = t16-c with 4 pass-through effects on every track's TRACK FX chain (issue #42)\n");
     std::printf("keys:     mod16 = t16-fx with 16 FREE LFOs, each on 16 BI targets, one per track (cutoff, Level, a "
-                "pass-through's Gain or Mix; M16 on track 16: the REVERB Size): 256 assignments (issue #119); gated, "
+                "pass-through's Gain or Mix; M16 on track 16: the master Level): 256 assignments (issue #119); gated, "
                 "its mean reported against t16-fx's (ADR 0147)\n");
     std::printf("keys:     t16-dist = t16-c with a DISTORTION (default settings: SOFT, Drive 12 dB, 4x) on every "
                 "track (issue #44); t16-dist50 = the same at Mix 0.5, with the phase-matched dry (issue #63)\n");
@@ -1520,12 +1520,8 @@ TEST_CASE("render benchmark: CPU per voice and worst-case block time", "[benchma
                 "Size 0.5, Decay 2 s, Pre 10 ms, Mix 25%%) (issue #218)\n");
     std::printf("keys:     t16-comp = t16-c with every track's compressor ON (threshold -40 dB, ratio 4, knee 6 dB, "
                 "attack 1 ms: always reducing) (issue #47)\n");
-    std::printf("keys:     t16-send = t16-c with both sends of every track on: A POST and B PRE at -10 dB, both "
-                "returns at 0 dB, return A's DELAY and return B's REVERB OFF (issue #48)\n");
-    std::printf("keys:     ret-delay = t16-send with return A's DELAY ON at its defaults (1/8D, Fdbk 0.35, HP 80 Hz, "
-                "LP 8 kHz, ST) (issue #49)\n");
-    std::printf("keys:     ret-reverb = t16-send with return B's REVERB ON at its defaults (16-line FDN, Size 0.5, "
-                "Decay 2 s, Pre 10 ms, Damp 0.4, Width 1) (issue #50)\n");
+    std::printf("keys:     t16-x8 = t16-c with all 8 TRACK FX slots of every track full: FILTER, DISTORTION, DELAY, "
+                "REVERB, AUTOPAN, EQ, DELAY (FREE 250 ms), REVERB (Size 0.8, Decay 4 s): 128 effects (issue #221)\n");
     std::printf("keys:     master = cache with the master COMP ON (threshold -40 dB, ratio 4, knee 6 dB, attack 1 ms, "
                 "AUTO makeup +30 dB) driving the LIMIT (ceiling -0.3 dBFS, True Peak, lookahead 1 ms) into constant "
                 "reduction; every other row runs with both OFF (issue #51)\n");
@@ -1669,8 +1665,8 @@ TEST_CASE("render benchmark: CPU per voice and worst-case block time", "[benchma
                          r.row.gated() ? 1 : 0, r.worst_block, build.c_str(), machine.c_str(),
                          keys_name(r.row.keys), r.row.live, r.best_run_max_us, r.pct(r.best_run_max_us),
                          r.best_run_block, gate_window_blocks, r.row.ab ? 1 : 0, r.row.filter ? 1 : 0, r.row.tracks, r.row.fx ? 1 : 0,
-                         r.row.dist ? 1 : 0, static_cast<double>(r.row.dist_mix), r.row.comp ? 1 : 0, r.row.send ? 1 : 0,
-                         r.row.delay ? 1 : 0, r.row.reverb ? 1 : 0, r.row.master ? 1 : 0, r.row.mod ? 1 : 0);
+                         r.row.dist ? 1 : 0, static_cast<double>(r.row.dist_mix), r.row.comp ? 1 : 0, 0,
+                         0, 0, r.row.master ? 1 : 0, r.row.mod ? 1 : 0); // send, delay, reverb: 0 since issue #221 (the columns stay)
         }
         std::fclose(csv);
     }

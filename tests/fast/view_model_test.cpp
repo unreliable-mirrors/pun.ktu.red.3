@@ -61,7 +61,7 @@ TEST_CASE("view state: meters hold the largest peak and fall at 24 dB a second")
     REQUIRE(decay_meters(s, 0.016) == pun::ui::dirty_none);
 }
 
-TEST_CASE("view state: MAIN, its CLIP latch, GR, returns and an FX slot meter")
+TEST_CASE("view state: MAIN, its CLIP latch, GR and an FX slot meter")
 {
     ViewState s;
     (void)fold_event(s, Event::make_meter(MeterEvent::main_channel, 0.8f, 0.9f));
@@ -72,8 +72,6 @@ TEST_CASE("view state: MAIN, its CLIP latch, GR, returns and an FX slot meter")
     (void)fold_event(s, Event::make_meter(MeterEvent::main_channel, 3.0f, 2.0f, 0, MeterEvent::limiter_gr));
     REQUIRE(s.master.limit_gr_db == 3.0f);
     REQUIRE(s.master.peak[0] == 1.2f); // GR is not a peak
-    (void)fold_event(s, Event::make_meter(MeterEvent::return_b_channel, 0.1f, 0.2f));
-    REQUIRE(s.master.return_peak[1][1] == 0.2f);
     REQUIRE(fold_event(s, Event::make_meter(1, 0.7f, 0.7f, 0, 2)) == pun::ui::dirty_meters); // FX slot 2 (issue #86)
     REQUIRE(s.tracks[1].fx_peak[2][0] == 0.7f);
     REQUIRE(s.tracks[1].out_peak[0] == 0.0f);

@@ -237,6 +237,22 @@ TEST_CASE("a stored set without warp markers opens with none (ADR 0218)", "[sets
 TEST_CASE("the stored full set opens with every section", "[sets][file][migration]")
 {
     const SetState s = open_stored("full");
+    {
+        // Issue #221: its sends and returns (3.0.1's) are kept aside for #222.
+        TempDir t;
+        const fs::path path = t.dir / "full.punk3";
+        pun::test::pack_set(path, pun::test::stored_set_json("full"));
+        const auto r = SetFile::read(path);
+        REQUIRE(r.state.has_value());
+        CHECK(r.legacy.present);
+        CHECK(r.legacy.any_send());
+        REQUIRE(r.legacy.sends.size() == 2);
+        CHECK(r.legacy.sends[0][0].amount_db == -6.0f);
+        CHECK(r.legacy.sends[0][1].pre);
+        CHECK(r.legacy.returns.level_db[0] == -3.0f);
+        CHECK(r.legacy.returns.delay[3] == 250.0f); // free_ms
+        CHECK_FALSE(r.legacy.returns.reverb_on);
+    }
     REQUIRE(s.tracks.size() == 3);
     CHECK(s.tracks[2].a.keymap.size() == 2); // issue #196
     CHECK(s.tracks[0].a.audio != nullptr);
@@ -252,7 +268,7 @@ TEST_CASE("the stored full set opens with every section", "[sets][file][migratio
     CHECK(s.scenes.size() == 2);
     CHECK(s.chain.steps.size() == 2);
     CHECK(s.chain.loop);
-    CHECK(s.modulators.assignments.size() == 5);
+    CHECK(s.modulators.assignments.size() == 4); // its "returns/a/feedback" dropped (issue #221)
     CHECK(s.row.present);
     CHECK(s.row.tracks.size() == 2);
     // Saved and opened again, it is the same set.

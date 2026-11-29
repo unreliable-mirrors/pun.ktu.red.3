@@ -11,6 +11,31 @@
 
 namespace pun::engine {
 
+void GainRamp::start(float to, std::uint32_t frames) noexcept
+{
+    if (to == target) {
+        return; // already going there (or there)
+    }
+    target = to;
+    frames = std::max<std::uint32_t>(frames, 1);
+    step = (target - gain) / static_cast<float>(frames);
+    left = frames;
+}
+
+void GainRamp::skip(std::uint32_t frames) noexcept
+{
+    if (left == 0) {
+        return;
+    }
+    if (frames >= left) {
+        left = 0;
+        gain = target;
+        return;
+    }
+    left -= frames;
+    gain = target - step * static_cast<float>(left);
+}
+
 PanGains pan_gains(float pan) noexcept
 {
     if (!(pan == pan)) { // NaN: centre

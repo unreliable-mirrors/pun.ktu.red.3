@@ -123,7 +123,6 @@ pun_add_test_suite(tests_fast fast
     fast/track_filter_test.cpp
     fast/track_compressor_test.cpp
     fast/master_chain_test.cpp
-    fast/track_sends_test.cpp
     fast/cue_test.cpp
     fast/click_test.cpp
     fast/audition_test.cpp
@@ -140,8 +139,8 @@ pun_add_test_suite(tests_fast fast
     fast/modulation_sel_test.cpp
     fast/modulation_readout_test.cpp
     fast/panic_test.cpp
-    fast/return_delay_test.cpp
-    fast/return_reverb_test.cpp
+    fast/reverb_network_test.cpp
+    fast/sends_removed_test.cpp
     fast/engine_input_test.cpp
     fast/engine_isolation_test.cpp
     fast/input_mapping_test.cpp
@@ -183,7 +182,7 @@ pun_add_test_suite(tests_slow slow
     slow/engine_render_stress_test.cpp
     slow/key_detect_benchmark_test.cpp
     slow/render_benchmark_test.cpp
-    slow/return_reverb_benchmark_test.cpp
+    slow/reverb_network_benchmark_test.cpp
     slow/sampler_stress_test.cpp
     slow/snapshot_exchange_stress_test.cpp
     slow/sound_shape_benchmark_test.cpp

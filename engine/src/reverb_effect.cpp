@@ -2,18 +2,18 @@
 // Copyright (C) 2026 unreliable-mirrors
 
 // REVERB as a TRACK FX (issue #218, ADR 0245): the return reverb's network
-// (return_reverb.hpp) in a slot. See effect.hpp.
+// (reverb_network.hpp) in a slot. See effect.hpp.
 
 #include <pun/engine/effect.hpp>
 
-#include <pun/engine/return_reverb.hpp>
+#include <pun/engine/reverb_network.hpp>
 
 #include <algorithm>
 #include <cmath>
 
 namespace pun::engine {
 
-ReverbEffect::ReverbEffect() : reverb_(std::make_unique<ReturnReverb>())
+ReverbEffect::ReverbEffect() : reverb_(std::make_unique<ReverbNetwork>())
 {
     reverb_->set_on(true); // always 100% wet: the chain's Mix and ON do the rest
 }
@@ -58,7 +58,7 @@ void ReverbEffect::process(float* left, float* right, std::uint32_t frames) noex
         peak = std::max({peak, std::abs(left[i]), std::abs(right[i])});
     }
     // `playing` false: the stop comes through stop() (set_time).
-    (void)reverb_->process(left, right, frames, peak >= ReturnReverb::silence, false);
+    (void)reverb_->process(left, right, frames, peak >= ReverbNetwork::silence, false);
 }
 
 std::uint32_t ReverbEffect::tail_frames() const noexcept

@@ -150,8 +150,8 @@ std::uint32_t ViewModel::update(double now_ms)
     dirty |= poll_stretch();
     // Issue #84: its MIDI FX chain (the chain's short lock).
     dirty |= poll_midi_fx();
-    // Issue #86: its TRACK FX chain (the chain's short lock), COMP, channel,
-    // sends and CUE (atomics).
+    // Issue #86: its TRACK FX chain (the chain's short lock), COMP, channel
+    // and CUE (atomics).
     dirty |= poll_track_fx();
     // Issue #87: the MASTER tab's settings (atomics).
     dirty |= poll_master_tab();
@@ -196,8 +196,7 @@ bool ViewModel::set_track_solo(std::size_t track, bool on)
     }
     state_.tracks[track].solo = on;
     pending_dirty_ |= dirty_tracks;
-    // The TRACK FX tab's SOLO, and every track's sends in MASTER (a solo
-    // silences the others).
+    // The TRACK FX tab's SOLO, and MASTER's (a solo silences the others).
     if (state_.selected < max_tracks) {
         pending_dirty_ |= poll_track_fx();
     }
@@ -906,9 +905,7 @@ bool same_track_fx(const ViewModel::TrackFxView& a, const ViewModel::TrackFxView
            a.comp.auto_makeup == b.comp.auto_makeup && a.comp.params == b.comp.params &&
            a.comp.makeup_applied_db == b.comp.makeup_applied_db && a.channel.level_db == b.channel.level_db &&
            a.channel.pan == b.channel.pan && a.channel.mute == b.channel.mute &&
-           a.sends.amount_db == b.sends.amount_db && a.sends.tap == b.sends.tap && a.cue == b.cue &&
-           a.cue_live == b.cue_live && a.solo == b.solo && a.any_solo == b.any_solo && a.delay.on == b.delay.on && a.delay.params == b.delay.params &&
-           a.delay.time_ms == b.delay.time_ms && a.reverb.on == b.reverb.on && a.reverb.params == b.reverb.params &&
+           a.cue == b.cue && a.cue_live == b.cue_live && a.solo == b.solo && a.any_solo == b.any_solo &&
            a.sample_rate == b.sample_rate;
 }
 
@@ -924,13 +921,10 @@ ViewModel::TrackFxView ViewModel::track_fx_of(std::size_t track) const
     v.chain = engine_.track_fx(track);
     v.comp = engine_.track_comp(track);
     v.channel = engine_.track_channel(track);
-    v.sends = engine_.track_sends(track);
     v.cue = engine_.track_cue(track);
     v.cue_live = engine_.cue_live();
     v.solo = engine_.track_solo(track);
     v.any_solo = engine_.any_track_solo();
-    v.delay = engine_.return_delay_status();
-    v.reverb = engine_.return_reverb_status();
     v.sample_rate = engine_.sample_rate() > 0.0 ? engine_.sample_rate() : 48000.0;
     return v;
 }
@@ -955,7 +949,7 @@ void ViewModel::track_fx_changed(std::size_t track)
     if (track == state_.selected) {
         pending_dirty_ |= poll_track_fx();
     }
-    pending_dirty_ |= poll_master_tab(); // CUE, the sends and MUTE show in MASTER (issue #87)
+    pending_dirty_ |= poll_master_tab(); // CUE shows in MASTER (issue #87)
 }
 
 bool ViewModel::set_track_fx(std::size_t track, std::size_t slot, engine::EffectType type)
@@ -1084,24 +1078,6 @@ bool ViewModel::set_track_cue(std::size_t track, bool on)
     return true;
 }
 
-bool ViewModel::set_track_send(std::size_t track, std::size_t send, float db)
-{
-    if (track >= max_tracks || !engine_.set_track_send(track, send, db)) {
-        return false;
-    }
-    track_fx_changed(track);
-    return true;
-}
-
-bool ViewModel::set_track_send_tap(std::size_t track, std::size_t send, engine::SendTap tap)
-{
-    if (track >= max_tracks || !engine_.set_track_send_tap(track, send, tap)) {
-        return false;
-    }
-    track_fx_changed(track);
-    return true;
-}
-
 void ViewModel::clear_track_clip(std::size_t track)
 {
     if (track < max_tracks && state_.tracks[track].clip_latched) {
@@ -1117,13 +1093,11 @@ namespace {
 
 bool same_master_tab(const ViewModel::MasterTabView& a, const ViewModel::MasterTabView& b) noexcept
 {
-    return a.delay.on == b.delay.on && a.delay.params == b.delay.params && a.delay.time_ms == b.delay.time_ms &&
-           a.reverb.on == b.reverb.on && a.reverb.params == b.reverb.params && a.return_db == b.return_db &&
-           a.comp.on == b.comp.on && a.comp.auto_makeup == b.comp.auto_makeup && a.comp.params == b.comp.params &&
+    return a.comp.on == b.comp.on && a.comp.auto_makeup == b.comp.auto_makeup && a.comp.params == b.comp.params &&
            a.comp.makeup_applied_db == b.comp.makeup_applied_db && a.limit.on == b.limit.on &&
            a.limit.true_peak == b.limit.true_peak && a.limit.params == b.limit.params &&
            a.limit.latency_frames == b.limit.latency_frames && a.level_db == b.level_db && a.cue_live == b.cue_live &&
-           a.cue_mix == b.cue_mix && a.cue_level_db == b.cue_level_db && a.cue == b.cue && a.feeds == b.feeds &&
+           a.cue_mix == b.cue_mix && a.cue_level_db == b.cue_level_db && a.cue == b.cue &&
            a.track_count == b.track_count && a.sample_rate == b.sample_rate && a.panic_holding == b.panic_holding;
 }
 
@@ -1132,11 +1106,6 @@ bool same_master_tab(const ViewModel::MasterTabView& a, const ViewModel::MasterT
 std::uint32_t ViewModel::poll_master_tab()
 {
     MasterTabView v;
-    v.delay = engine_.return_delay_status();
-    v.reverb = engine_.return_reverb_status();
-    for (std::size_t r = 0; r < 2; ++r) {
-        v.return_db[r] = engine_.return_level(r);
-    }
     v.comp = engine_.master_comp();
     v.limit = engine_.master_limit();
     v.level_db = engine_.master_level_db();
@@ -1144,18 +1113,8 @@ std::uint32_t ViewModel::poll_master_tab()
     v.cue_mix = engine_.cue_mix();
     v.cue_level_db = engine_.cue_level_db();
     v.track_count = std::min(engine_.track_count(), max_tracks);
-    const bool any_solo = engine_.any_track_solo();
     for (std::size_t t = 0; t < v.track_count; ++t) {
         v.cue[t] = engine_.track_cue(t);
-        const auto sends = engine_.track_sends(t);
-        // A track silenced by another's solo has its sends cut too (issue #177).
-        const bool cut = engine_.track_channel(t).mute || (v.cue[t] && v.cue_live) ||
-                         (any_solo && !engine_.track_solo(t));
-        for (std::size_t s = 0; s < 2; ++s) {
-            if (!cut && sends.amount_db[s] > -std::numeric_limits<float>::infinity()) {
-                v.feeds[s] |= 1u << t;
-            }
-        }
     }
     v.sample_rate = engine_.sample_rate() > 0.0 ? engine_.sample_rate() : 48000.0;
     v.panic_holding = engine_.panic_holding();
@@ -1337,41 +1296,6 @@ bool ViewModel::clear_modulator(std::size_t modulator)
     }
     pending_dirty_ |= poll_bank();
     return true;
-}
-
-bool ViewModel::set_return_delay_on(bool on)
-{
-    engine_.set_return_delay_on(on);
-    master_changed();
-    return true;
-}
-
-bool ViewModel::set_return_delay_param(engine::DelayParam param, float value)
-{
-    const bool ok = engine_.set_return_delay_param(param, value);
-    master_changed();
-    return ok;
-}
-
-bool ViewModel::set_return_reverb_on(bool on)
-{
-    engine_.set_return_reverb_on(on);
-    master_changed();
-    return true;
-}
-
-bool ViewModel::set_return_reverb_param(engine::ReverbParam param, float value)
-{
-    const bool ok = engine_.set_return_reverb_param(param, value);
-    master_changed();
-    return ok;
-}
-
-bool ViewModel::set_return_level(std::size_t ret, float db)
-{
-    const bool ok = engine_.set_return_level(ret, db);
-    master_changed();
-    return ok;
 }
 
 bool ViewModel::set_master_comp_on(bool on)
