@@ -236,6 +236,10 @@ public:
 
     void set_text(const juce::String& text);
     [[nodiscard]] const juce::String& text() const noexcept { return text_; }
+    // A small line under the text (issue #219: what an edit action does,
+    // "SWAP WITH 3"); empty: none.
+    void set_detail(const juce::String& detail);
+    [[nodiscard]] const juce::String& detail() const noexcept { return detail_; }
     void set_selected(bool selected);
     void set_dashed(bool dashed); // + ADD
     void paint(juce::Graphics& g) override;
@@ -246,6 +250,7 @@ private:
     void pointer_down(const juce::MouseEvent& e) override;
     void pointer_up(const juce::MouseEvent& e, ui::PressGesture::Release release) override;
     juce::String text_;
+    juce::String detail_;
     bool selected_ = false;
     bool dashed_ = false;
     bool down_ = false;

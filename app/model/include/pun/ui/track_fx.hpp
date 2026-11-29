@@ -9,11 +9,13 @@
 // (F2), in the selected track's colour.
 //
 // - CHAIN ON / BYPASS and the HEIGHT tile in a column on the left.
-// - 4 fixed effect slots (at most 256 px; fluid below that), each with its
-//   type's controls inline (no detail strip): a head (the ON square; the
-//   name, key settings and an 8-segment output meter; a long press or a
-//   right-click opens the edit strip), then the controls in rows of tiles.
-//   Slots never move: an empty slot is + ADD (the add strip for that slot).
+// - 8 fixed effect slots (issue #219, ADR 0248), two pages of 4 full slots
+//   (at most 256 px; fluid below that) with PAGE in the CHAIN column and the
+//   hidden page's heads in the peek beside them. A full slot has its type's
+//   controls inline (no detail strip): a head (the ON square; the name, key
+//   settings and an 8-segment output meter; a long press or a right-click
+//   opens the edit strip), then the controls in rows of tiles. Slots never
+//   move: an empty slot is + ADD (the add strip for that slot).
 // - The channel end: COMP (ON, Thresh, Ratio, Makeup, Attack, Release, AUTO,
 //   the grey GR bar), the output (Level, the stereo meter, the bar's peak and
 //   the CLIP latch), Pan, MUTE, SOLO, CUE, and sends A / B with POST / PRE.
@@ -48,11 +50,22 @@
 
 namespace pun::ui {
 
-// The slots the tab shows: 4 (0060), until the 8-slot tab (issue #219, ADR
-// 0248). The engine has engine::fx_slot_count (8, ADR 0245); learn actions
-// reach every one of them (trackfx_fx1 .. trackfx_fx8).
-inline constexpr std::size_t track_fx_slots = 4;
-static_assert(track_fx_slots <= engine::fx_slot_count);
+// The slots the tab shows: all 8 of the engine's (ADR 0245; the 8-slot tab,
+// issue #219, ADR 0248). At 220 and 400 they are two pages of 4 full slots
+// (PAGE flips 1-4 / 5-8) with the other page's heads in the peek beside
+// them; folded, all 8 heads in one row. Learn actions reach every slot
+// (trackfx_fx1 .. trackfx_fx8), whatever the page.
+inline constexpr std::size_t track_fx_slots = 8;
+inline constexpr std::size_t track_fx_page_slots = 4;
+inline constexpr std::size_t track_fx_pages = track_fx_slots / track_fx_page_slots;
+static_assert(track_fx_slots == engine::fx_slot_count);
+// The page a slot is on: 0 (1-4) or 1 (5-8).
+[[nodiscard]] constexpr std::size_t track_fx_page_of(std::size_t slot) noexcept
+{
+    return slot / track_fx_page_slots;
+}
+// "1-4", "5-8".
+[[nodiscard]] std::string track_fx_page_name(std::size_t page);
 
 // The types + ADD offers, in order (the test effect is the utility window's).
 inline constexpr std::array<engine::EffectType, 8> track_fx_addable{
@@ -62,6 +75,9 @@ inline constexpr std::array<engine::EffectType, 8> track_fx_addable{
 
 // "TREMOLO", "DISTORTION", "BITCRUSHER", "FILTER", "LO-FI", "AUTOPAN", "DELAY", "REVERB", "TEST"; "" for none.
 [[nodiscard]] std::string track_fx_name(engine::EffectType type);
+// The three letters of a narrow head (under 110 px; ADR 0248): "TRM", "DST",
+// "CRS", "FLT", "LOF", "PAN", "DLY", "RVB", "EQ"; "" for none.
+[[nodiscard]] std::string track_fx_code(engine::EffectType type);
 // Filled slots (holes allowed: slots never move).
 [[nodiscard]] std::size_t track_fx_count(const engine::FxChainStatus& chain) noexcept;
 
@@ -263,10 +279,27 @@ inline constexpr int tile_w_max = 64;   // a slot's tiles never wider
 inline constexpr int comp_knob_max = 60;
 inline constexpr int comp_w = 3 * 44 + 2 * 4 + 4 + 10; // 3 knobs a row and the GR bar
 inline constexpr int out_w = 76;
+inline constexpr int out_min = 64;    // Level and a narrower meter, beside the peek (issue #219)
 inline constexpr int mix_min = 4 * 44 + 3 * 4;
+inline constexpr int mix_narrow = 2 * 44 + 4; // Pan, MUTE, SOLO, CUE over the sends (1280, issue #219)
 inline constexpr int mix_cell_max = 96;
 inline constexpr int history_h = 96;   // 400: the last 8 bars
+// The peek (ADR 0248): the hidden page's 4 heads in the room the end leaves;
+// 180 px at 1920, 100 at 1280.
+inline constexpr int peek_min = 100;
+inline constexpr int peek_max = slot_max;
+inline constexpr int peek_title_h = 16;
+inline constexpr int head_gap = 4;     // between heads (peek, folded row, strips)
+inline constexpr int head_wide_min = 110; // narrower: the whole head is its ON toggle
+inline constexpr int strip_bar_h = 72;  // the add / edit strip's buttons (56 folded)
+inline constexpr int strip_head_h = 52; // the 8 heads under them
 } // namespace track_fx
+
+// A slot's head outside its full slot (the peek, the folded row, the
+// strips): from 110 px the ON square is its left 44 px and the rest is the
+// name; narrower, the whole head is the ON toggle (ADR 0248).
+[[nodiscard]] bool track_fx_head_wide(const Rect& head) noexcept;
+[[nodiscard]] Rect track_fx_head_on(const Rect& head) noexcept;
 
 // One effect slot's parts for its type at a height (block coordinates). The
 // tiles fill 2 rows; those that don't fit (LO-FI in a 1280 slot: LOW-PASS,
@@ -283,11 +316,23 @@ struct TrackFxSlotLayout {
 
 struct TrackFxLayout {
     BottomHeight height = BottomHeight::normal;
+    std::size_t page = 0; // 220 / 400: the page of full slots (0: 1-4, 1: 5-8)
     Rect chain;
-    Rect info;     // under CHAIN: the track and the count
+    Rect info;     // under CHAIN (400): the track and the count
+    Rect view;     // CHAIN column: kept for VIEW (SLOTS / SPECTRUM, ADR 0255; issue #225), not drawn yet
+    Rect page_tile; // CHAIN column: PAGE 1-4 / 5-8 (trackfx_page)
     Rect height_tile;
-    Rect slots_area; // where the add and edit strips go
+    Rect slots_area; // the 4 full slots (folded: the 8 heads)
+    // By slot: the full slot on the page shown (folded: every head); empty
+    // for the hidden page's.
     std::array<Rect, track_fx_slots> slots{};
+    // The peek (220 / 400): its column, the title that turns the page, and
+    // the hidden page's heads by slot (empty for the page shown). Right of the
+    // slots on page 1-4, left of them on 5-8 (the chain reads left to right).
+    Rect peek;
+    Rect peek_title;
+    std::array<Rect, track_fx_slots> peek_heads{};
+    bool narrow_mix = false; // the sends' taps only at 400 (see layout_track_fx)
     // The channel end.
     Rect end;
     Rect comp_on;
@@ -306,8 +351,15 @@ struct TrackFxLayout {
     Rect sends_text;  // 64: the amounts; 400: where they go
     Rect master;      // 400: F4 MASTER
 };
-// The tab in a `width` x `height` block (64, 220 or 400; block coordinates).
-[[nodiscard]] TrackFxLayout layout_track_fx(int width, BottomHeight height);
+// The tab in a `width` x `height` block (64, 220 or 400; block coordinates),
+// showing `page` (0 or 1) at 220 / 400.
+//
+// Until the sends go (issue #221, ADR 0248), the peek takes its room from
+// the channel end: COMP's knobs stay 44 px and the output narrows to 68 px
+// (1920); where even that leaves under 100 px (1280), the mix column is two
+// cells wide (`narrow_mix`): Pan, MUTE, SOLO, CUE down the first, the sends
+// down the second, their POST / PRE taps at 400 only (220 says them as text).
+[[nodiscard]] TrackFxLayout layout_track_fx(int width, BottomHeight height, std::size_t page = 0);
 
 // The add strip (+ ADD, or REPLACE) in the slots' place.
 struct TrackFxAddLayout {
@@ -316,6 +368,18 @@ struct TrackFxAddLayout {
     Rect cancel;
 };
 [[nodiscard]] TrackFxAddLayout layout_track_fx_add(Rect area);
+
+// The add and edit strips (ADR 0248): across the slots, the peek and the
+// channel end, their buttons on top, a hint line, all 8 heads under them
+// (a tap on one: + ADD there, or swap with it), and a line for what the
+// last edit did. Folded: the buttons only (56 px).
+struct TrackFxStripLayout {
+    Rect bar;
+    Rect hint;
+    std::array<Rect, track_fx_slots> heads{};
+    Rect note;
+};
+[[nodiscard]] TrackFxStripLayout layout_track_fx_strip(const TrackFxLayout& tab);
 
 // ---------------------------------------------------------------------------
 // The tab's modes
@@ -326,31 +390,59 @@ public:
 
     [[nodiscard]] Mode mode() const noexcept { return mode_; }
     [[nodiscard]] std::size_t strip_slot() const noexcept { return strip_; }
+    // The page of full slots at 220 / 400 (ADR 0248): 0 (1-4) or 1 (5-8).
+    [[nodiscard]] std::size_t page() const noexcept { return page_; }
 
-    void tap_add(std::size_t slot) noexcept;   // an empty slot's + ADD
+    void tap_add(std::size_t slot) noexcept;   // an empty slot's + ADD (or an empty head under the add strip)
     void long_press(std::size_t slot) noexcept; // a filled slot: its edit strip
     void replace() noexcept;                    // REPLACE in the edit strip
     void back() noexcept;                       // CANCEL / DONE
-    // After the engine took the change:
-    void added() noexcept { mode_ = Mode::slots; }
-    void replaced() noexcept { mode_ = Mode::slots; }
+    // After the engine took the change (the page follows the slot):
+    void added() noexcept { close_on(strip_); }
+    void replaced() noexcept { close_on(strip_); }
     void removed() noexcept { mode_ = Mode::slots; }
     void moved(int direction) noexcept;         // the strip follows the effect
+    void swapped(std::size_t with) noexcept;    // the edit strip's tap on another head
+    // PAGE (and a peek name, the peek's title): flips; show() turns to a slot's page.
+    void flip_page() noexcept { page_ = 1 - page_; }
+    void show(std::size_t slot) noexcept;
     // Every frame: a strip on a slot that is not what it needs closes.
     void validate(const engine::FxChainStatus& chain) noexcept;
 
 private:
+    void close_on(std::size_t slot) noexcept;
+
     Mode mode_ = Mode::slots;
     std::size_t strip_ = 0;
+    std::size_t page_ = 0;
 };
 
 // The edit strip's actions: MOVE left / right (a swap with the neighbour,
-// empty or not; not at the ends), DUPLICATE (into the next empty slot to
-// the right: not without one), REPLACE.
+// empty or not, across the pages; not at the ends), DUPLICATE (the copy
+// lands in the next slot, what was there moving one right into the first
+// empty one: not without one after it), REPLACE.
 enum class TrackFxEdit : std::uint8_t { move_left, move_right, duplicate, replace, count };
 inline constexpr std::size_t track_fx_edit_count = static_cast<std::size_t>(TrackFxEdit::count);
 [[nodiscard]] std::array<std::string, track_fx_edit_count> track_fx_edit_available(const engine::FxChainStatus& chain,
                                                                                     std::size_t slot);
+// What each action does, under its name (ADR 0248: DUPLICATE says where the
+// copy lands): "SWAP WITH 3", "TO 5 · PAGE 5-8", "TO SLOT 3", "TO 3 · 3-4
+// MOVE ▶" (what moves one right to make room), "PICK A TYPE"; unavailable:
+// the reason.
+[[nodiscard]] std::array<std::string, track_fx_edit_count> track_fx_edit_details(const engine::FxChainStatus& chain,
+                                                                                  std::size_t slot);
+// The strips' hint line and the edit strip's note after an edit:
+// "OR TAP ANOTHER EMPTY SLOT BELOW · 3 OF 8 FREE", "OR TAP A SLOT BELOW:
+// FILTER MOVES THERE (SWAP)"; "FILTER MOVED TO SLOT 5, DISTORTION TO SLOT
+// 4", "FILTER DUPLICATED TO SLOT 3".
+[[nodiscard]] std::string track_fx_strip_hint(TrackFxUi::Mode mode, const engine::FxChainStatus& chain, std::size_t slot);
+[[nodiscard]] std::string track_fx_swap_note(const engine::FxChainStatus& after, std::size_t from, std::size_t to);
+[[nodiscard]] std::string track_fx_duplicate_note(const engine::FxChainStatus& after, std::size_t from);
+// The moves of neighbours (slot, direction) that swap slots a and b, for
+// the engine's MOVE (which moves only a filled slot): none when a == b or
+// both are empty.
+[[nodiscard]] std::vector<std::pair<std::size_t, int>> track_fx_swap_moves(const engine::FxChainStatus& chain,
+                                                                           std::size_t a, std::size_t b);
 
 // ---------------------------------------------------------------------------
 // MIDI learn (0060: AFX 1-4 by slot, following the selected track; pinned)
@@ -359,6 +451,7 @@ struct TrackFxAction {
     enum class Kind : std::uint8_t {
         bypass, fx_on, fx_control, comp_on, comp_auto, end_knob, mute, cue, clip, send_tap,
         solo, // issue #177
+        page, // issue #219 (ADR 0248): PAGE, a press flips
     };
     Kind kind = Kind::bypass;
     std::size_t slot = 0;             // fx_on, fx_control
@@ -371,11 +464,16 @@ struct TrackFxAction {
 // "trackfx_bypass", "trackfx_fx2_on", "trackfx_fx2_drive", "trackfx_comp_on",
 // "trackfx_comp_auto", "trackfx_comp_thresh", "trackfx_level", "trackfx_pan",
 // "trackfx_send_a", "trackfx_send_a_pre", "trackfx_mute", "trackfx_solo",
-// "trackfx_cue", "trackfx_clip"; pinned: "trackfx_t03_fx1_on" (engine track 3, 1-based).
+// "trackfx_cue", "trackfx_clip", "trackfx_page"; pinned: "trackfx_t03_fx1_on"
+// (engine track 3, 1-based). PAGE is the tab's, never pinned.
 [[nodiscard]] std::string track_fx_action_name(const TrackFxAction& action);
 [[nodiscard]] std::optional<TrackFxAction> parse_track_fx_action(std::string_view name);
 // A knob (an effect's tile, COMP's, Level, Pan, the sends): a value action.
 [[nodiscard]] bool is_track_fx_value_action(std::string_view name);
+// A learned control's new value on a slot of the hidden page, which its
+// peek head shows for a moment instead of turning the page (ADR 0248):
+// "DRIVE +18.0 DB", "SHAPE TRI".
+[[nodiscard]] std::string track_fx_flash_text(const engine::FxSlotStatus& slot, std::size_t ctl, double sample_rate);
 
 // ---------------------------------------------------------------------------
 // Debug (--demo-track-fx=<state>): effects and channel settings on the
@@ -399,10 +497,13 @@ struct TrackFxDemo {
     bool meters = true;          // peaks in the view state
     TrackFxUi::Mode mode = TrackFxUi::Mode::slots;
     std::size_t strip = 0;
+    std::size_t page = 0; // issue #219: the page shown
 };
 // empty, n4, tremolo, distortion, bitcrusher, filter, lofi, autopan,
 // delayreverb (issue #220), comp, sends, mute, cue, clip, bypass, off, edit,
-// add, replace.
+// add, replace; issue #219: n6 (6 of 8 slots: FILTER, DISTORTION, TREMOLO,
+// LO-FI, AUTOPAN, a BITCRUSHER turned off; 7 and 8 empty), n6p2 (on page
+// 5-8), n6add (+ ADD on slot 8), n6edit (the edit strip on slot 4).
 [[nodiscard]] std::optional<TrackFxDemo> parse_track_fx_demo(std::string_view name);
 // The meters for the demo: slot peaks, the channel's, the last 8 bars, GR, CLIP.
 void demo_track_fx_state(ViewState& state, const TrackFxDemo& demo, std::size_t track, double now_ms);

@@ -735,6 +735,14 @@ void TapButton::set_text(const juce::String& text)
     }
 }
 
+void TapButton::set_detail(const juce::String& detail)
+{
+    if (detail != detail_) {
+        detail_ = detail;
+        repaint();
+    }
+}
+
 void TapButton::set_selected(bool selected)
 {
     if (selected != selected_) {
@@ -784,9 +792,17 @@ void TapButton::paint(juce::Graphics& g)
         }
         g.setColour(c);
     }
+    const auto ink = (selected_ || down_) && !unavailable() ? theme::background : c;
+    if (detail_.isNotEmpty() && r.getHeight() >= 44) {
+        auto a = r.reduced(4, 2).withSizeKeepingCentre(r.getWidth() - 8, 34);
+        g.setFont(theme::font(15.0f));
+        text_cache::draw_fitted(g, text_, a.removeFromTop(19), juce::Justification::centred, 1, 0.7f, ink);
+        g.setFont(theme::font(10.0f));
+        text_cache::draw_fitted(g, detail_, a, juce::Justification::centred, 1, 0.6f, ink);
+        return;
+    }
     g.setFont(theme::font(15.0f));
-    text_cache::draw_fitted(g, text_, r.reduced(6, 2), juce::Justification::centred, 1, 0.7f,
-                            (selected_ || down_) && !unavailable() ? theme::background : c);
+    text_cache::draw_fitted(g, text_, r.reduced(6, 2), juce::Justification::centred, 1, 0.7f, ink);
 }
 
 // ---------------------------------------------------------------------------
@@ -983,7 +999,9 @@ void EditStrip::resized()
     done_.setBounds(r.removeFromRight(88));
     r.removeFromRight(8);
     for (auto& a : actions_) {
-        a->setBounds(r.removeFromLeft(std::max(ui::min_target_px, 10 * a->text().length() + 20)));
+        // Issue #219: as wide as its detail line too (10 pt, ~6 px a character).
+        const int w = std::max({ui::min_target_px, 10 * a->text().length() + 20, 6 * a->detail().length() + 12});
+        a->setBounds(r.removeFromLeft(w));
         r.removeFromLeft(6);
     }
     delete_.setBounds(r.removeFromLeft(2 * ui::min_target_px));

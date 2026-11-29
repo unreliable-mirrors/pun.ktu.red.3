@@ -123,7 +123,7 @@ struct TrackView {
     // out_peak); CLIP latched when the channel's output went over 0 dBFS,
     // until tapped (0060); the channel's peak of each of the last 8 grid bars
     // (bar_peaks[7] is the bar running now, `peak_bar`).
-    std::array<std::array<float, 2>, 4> fx_peak{};
+    std::array<std::array<float, 2>, 8> fx_peak{}; // every engine slot (issue #219, ADR 0251)
     bool clip_latched = false;
     std::array<float, 8> bar_peaks{};
     std::uint32_t peak_bar = 0;

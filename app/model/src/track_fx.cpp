@@ -6,6 +6,7 @@
 #include <pun/engine/delay_effect.hpp>
 
 #include <algorithm>
+#include <cctype>
 #include <charconv>
 #include <cmath>
 #include <complex>
@@ -436,6 +437,29 @@ std::string track_fx_name(EffectType type)
     case EffectType::none: break;
     }
     return {};
+}
+
+std::string track_fx_code(EffectType type)
+{
+    switch (type) {
+    case EffectType::tremolo: return "TRM";
+    case EffectType::distortion: return "DST";
+    case EffectType::bitcrusher: return "CRS";
+    case EffectType::filter: return "FLT";
+    case EffectType::lofi: return "LOF";
+    case EffectType::autopan: return "PAN";
+    case EffectType::delay: return "DLY";
+    case EffectType::reverb: return "RVB";
+    case EffectType::eq: return "EQ";
+    case EffectType::pass_through: return "TST";
+    case EffectType::none: break;
+    }
+    return {};
+}
+
+std::string track_fx_page_name(std::size_t page)
+{
+    return page == 0 ? "1-4" : "5-8";
 }
 
 std::size_t track_fx_count(const engine::FxChainStatus& chain) noexcept
@@ -1488,11 +1512,22 @@ TrackFxSlotLayout layout_track_fx_slot(Rect slot, EffectType type, BottomHeight 
     return l;
 }
 
-TrackFxLayout layout_track_fx(int width, BottomHeight height)
+bool track_fx_head_wide(const Rect& head) noexcept
+{
+    return head.w >= track_fx::head_wide_min;
+}
+
+Rect track_fx_head_on(const Rect& head) noexcept
+{
+    return track_fx_head_wide(head) ? Rect{head.x, head.y, std::min(44, head.w), head.h} : head;
+}
+
+TrackFxLayout layout_track_fx(int width, BottomHeight height, std::size_t page)
 {
     using namespace track_fx;
     TrackFxLayout l;
     l.height = height;
+    l.page = std::min<std::size_t>(page, track_fx_pages - 1);
     const int W = std::max(width, 0);
     const int H = static_cast<int>(height);
     const bool folded = height == BottomHeight::folded;
@@ -1506,10 +1541,10 @@ TrackFxLayout layout_track_fx(int width, BottomHeight height)
         l.height_tile = Rect{W - pad - 44, ry, 44, 44};
         right = l.height_tile.x - gap;
         // The channel end, one row: meter (CLIP), COMP ON, GR, Level, MUTE,
-        // SOLO, CUE, sends. With SOLO (issue #177) Level is 104 and the
-        // three squares 44, so the slots keep 120 px at 1280.
+        // SOLO, CUE. The sends' amounts went (issue #219, ADR 0248): the 8
+        // heads keep 70 px at 1280.
         constexpr int g = 6;
-        const int end_w = 44 + g + 44 + g + 10 + g + 104 + g + 44 + g + 44 + g + 44 + g + 80;
+        const int end_w = 44 + g + 44 + g + 10 + g + 104 + g + 44 + g + 44 + g + 44;
         l.end = Rect{right - end_w, ry, end_w, 44};
         int x = l.end.x;
         const auto take = [&](int w) {
@@ -1525,37 +1560,82 @@ TrackFxLayout layout_track_fx(int width, BottomHeight height)
         l.mute = take(44);
         l.solo = take(44); // issue #177
         l.cue = take(44);
-        l.sends_text = take(80);
+        // All 8 heads in one row, no paging (ADR 0248).
         const int left = l.chain.right() + gap;
         const int space = l.end.x - gap - left;
-        const int sw = std::min(slot_max, std::max(44, (space - 3 * slot_gap) / 4));
-        l.slots_area = Rect{left, ry, 4 * sw + 3 * slot_gap, 44};
+        constexpr int n = static_cast<int>(track_fx_slots);
+        const int hw = std::min(slot_max, std::max(44, (space - (n - 1) * head_gap) / n));
+        l.slots_area = Rect{left, ry, n * hw + (n - 1) * head_gap, 44};
         for (std::size_t i = 0; i < track_fx_slots; ++i) {
-            l.slots[i] = Rect{left + static_cast<int>(i) * (sw + slot_gap), ry, sw, 44};
+            l.slots[i] = Rect{left + static_cast<int>(i) * (hw + head_gap), ry, hw, 44};
         }
         return l;
     }
 
-    l.chain = Rect{pad, y0, chain_w, 88};
-    l.height_tile = Rect{pad, H - pad - 44, chain_w, 44};
-    l.info = Rect{pad, l.chain.bottom() + 4, chain_w, std::max(0, l.height_tile.y - 4 - (l.chain.bottom() + 4))};
-    const int left = l.chain.right() + gap;
-    const int end_min = comp_w + gap + out_w + gap + mix_min;
-    const int space = right - left - end_min - gap;
-    const int sw = std::min(slot_max, std::max(44, (space - 3 * slot_gap) / 4));
-    l.slots_area = Rect{left, y0, 4 * sw + 3 * slot_gap, ih};
-    for (std::size_t i = 0; i < track_fx_slots; ++i) {
-        l.slots[i] = Rect{left + static_cast<int>(i) * (sw + slot_gap), y0, sw, ih};
+    // The CHAIN column (ADR 0255): CHAIN, VIEW, PAGE and HEIGHT, 44 px each at
+    // 220; at 400 CHAIN 64, the track and the count under it, VIEW and PAGE
+    // 56. VIEW's place is kept (issue #225 builds it), so PAGE stays put.
+    const int bh = grown ? 56 : 44;
+    l.chain = Rect{pad, y0, chain_w, grown ? 64 : 44};
+    int cy = l.chain.bottom() + gap;
+    if (grown) {
+        l.info = Rect{pad, cy, chain_w, 60};
+        cy = l.info.bottom() + gap;
     }
-    // The channel end, right-aligned; the mix column takes what is left (to
-    // 96 px cells), the rest stays between it and the slots.
-    const int room = right - (l.slots_area.right() + gap);
-    // COMP's knobs widen first (to 60 px: their labels whole), then the mix column.
-    const int extra = std::max(0, room - end_min);
-    const int ck = std::min(comp_knob_max, 44 + extra / 3 / 3);
+    l.view = Rect{pad, cy, chain_w, bh};
+    l.page_tile = Rect{pad, l.view.bottom() + gap, chain_w, bh};
+    l.height_tile = Rect{pad, H - pad - 44, chain_w, 44};
+
+    // 4 full slots (0115's fluid ones), the peek, the channel end. The slots
+    // are sized first against the narrowest end and peek.
+    const int left = l.chain.right() + gap;
+    const int end_narrow = comp_w + gap + out_min + gap + mix_narrow;
+    const int end_wide = comp_w + gap + out_min + 4 + gap + mix_min;
+    const int space = right - left - end_narrow - gap - peek_min - gap;
+    const int sw = std::min(slot_max, std::max(44, (space - 3 * slot_gap) / 4));
+    const int slots_w = 4 * sw + 3 * slot_gap;
+    const int room = right - left - slots_w - gap; // the peek, a gap, the end
+    // Until the sends go (issue #221), the peek takes the end's spare room:
+    // the four-cell mix column where 100 px are left beside it (1920), else
+    // the two-cell one (1280).
+    l.narrow_mix = room - gap - end_wide < peek_min;
+    const int peek_w = std::clamp(room - gap - (l.narrow_mix ? end_narrow : end_wide), 44, peek_max);
+    const int end_room = room - gap - peek_w;
+
+    const int sx = l.page == 0 ? left : left + peek_w + gap;
+    const int px = l.page == 0 ? left + slots_w + gap : left;
+    l.slots_area = Rect{sx, y0, slots_w, ih};
+    for (std::size_t k = 0; k < track_fx_page_slots; ++k) {
+        l.slots[l.page * track_fx_page_slots + k] = Rect{sx + static_cast<int>(k) * (sw + slot_gap), y0, sw, ih};
+    }
+    // The peek: the title (a tap turns the page), the hidden page's 4 heads.
+    l.peek = Rect{px, y0, peek_w, ih};
+    l.peek_title = Rect{px, y0, peek_w, peek_title_h};
+    const int hy = y0 + peek_title_h + 4;
+    const int hh = std::max(44, (y0 + ih - hy - 3 * head_gap) / 4);
+    const std::size_t hidden = 1 - l.page;
+    for (std::size_t k = 0; k < track_fx_page_slots; ++k) {
+        l.peek_heads[hidden * track_fx_page_slots + k] = Rect{px, hy + static_cast<int>(k) * (hh + head_gap), peek_w, hh};
+    }
+
+    // The channel end, right-aligned. Four-cell mix: the output widens to 76
+    // px first, then COMP's knobs (to 60 px: their labels whole), then the
+    // mix column's cells (to 96 px).
+    int out = out_min;
+    int ck = 44;
+    int mix_w = mix_narrow;
+    if (l.narrow_mix) {
+        out = std::clamp(end_room - comp_w - 2 * gap - mix_narrow, out_min, out_w);
+    } else {
+        int extra = std::max(0, end_room - (comp_w + gap + out_min + gap + mix_min));
+        out = std::min(out_w, out_min + extra);
+        extra -= out - out_min;
+        ck = std::min(comp_knob_max, 44 + extra / 3 / 3);
+        const int cw = 3 * ck + 2 * 4 + 4 + 10;
+        mix_w = std::clamp(end_room - cw - out - 2 * gap, mix_min, 4 * mix_cell_max + 3 * 4);
+    }
     const int cw = 3 * ck + 2 * 4 + 4 + 10;
-    const int mix_w = std::clamp(room - cw - out_w - 2 * gap, mix_min, 4 * mix_cell_max + 3 * 4);
-    const int end_w = cw + gap + out_w + gap + mix_w;
+    const int end_w = cw + gap + out + gap + mix_w;
     l.end = Rect{right - end_w, y0, end_w, ih};
 
     // COMP.
@@ -1582,17 +1662,41 @@ TrackFxLayout layout_track_fx(int width, BottomHeight height)
 
     // The output: Level and the meter, the history (400), CLIP / peak.
     const int x1 = x0 + cw + gap;
-    l.clip = Rect{x1, y0 + ih - 44, out_w, 44};
+    l.clip = Rect{x1, y0 + ih - 44, out, 44};
     int out_bottom = l.clip.y - 4;
     if (grown) {
-        l.history = Rect{x1, out_bottom - history_h, out_w, history_h};
+        l.history = Rect{x1, out_bottom - history_h, out, history_h};
         out_bottom = l.history.y - 4;
     }
     at(EndCtl::level) = Rect{x1, y0, 44, out_bottom - y0};
-    l.meter = Rect{x1 + 48, y0 + label_h, out_w - 48, out_bottom - y0 - label_h};
+    l.meter = Rect{x1 + 48, y0 + label_h, out - 48, out_bottom - y0 - label_h};
 
     // Pan, MUTE, SOLO (issue #177), CUE; the sends and their taps.
-    const int x2 = x1 + out_w + gap;
+    const int x2 = x1 + out + gap;
+    if (l.narrow_mix) {
+        // Two cells: Pan, MUTE, SOLO, CUE down the first; the sends down the
+        // second, their taps under them at 400 (at 220 the sends' line says them).
+        constexpr int c = 44;
+        const int xb = x2 + c + 4;
+        at(EndCtl::pan) = Rect{x2, y0, c, kh};
+        l.mute = Rect{x2, y0 + kh + 4, c, 44};
+        l.solo = Rect{x2, l.mute.bottom() + 4, c, 44};
+        l.cue = Rect{x2, l.solo.bottom() + 4, c, 44};
+        at(EndCtl::send_a) = Rect{xb, y0, c, kh};
+        if (grown) {
+            l.send_tap[0] = Rect{xb, y0 + kh + 4, c, kh};
+            at(EndCtl::send_b) = Rect{xb, l.send_tap[0].bottom() + 4, c, kh};
+            l.send_tap[1] = Rect{xb, at(EndCtl::send_b).bottom() + 4, c, kh};
+            l.master = Rect{x2, y0 + ih - 44, mix_w, 44};
+            const int s2 = std::max(l.cue.bottom(), l.send_tap[1].bottom()) + 4;
+            l.sends_text = Rect{x2, s2, mix_w, std::max(0, l.master.y - 4 - s2)};
+        } else {
+            at(EndCtl::send_b) = Rect{xb, y0 + kh + 4, c, kh};
+            const int s2 = at(EndCtl::send_b).bottom() + 4;
+            l.sends_text = Rect{xb, s2, c, std::max(0, y0 + ih - s2)};
+        }
+        return l;
+    }
     const int c = (mix_w - 12) / 4;
     at(EndCtl::pan) = Rect{x2, y0, c, kh};
     l.mute = Rect{x2 + (c + 4), y0 + label_h, c, 44};
@@ -1611,6 +1715,29 @@ TrackFxLayout layout_track_fx(int width, BottomHeight height)
         l.sends_text = Rect{x2, s2, mix_w, std::max(0, y0 + ih - s2)};
     }
     return l;
+}
+
+TrackFxStripLayout layout_track_fx_strip(const TrackFxLayout& tab)
+{
+    using namespace track_fx;
+    TrackFxStripLayout s;
+    const int x = tab.chain.right() + gap;
+    const int w = std::max(0, tab.end.right() - x);
+    if (tab.height == BottomHeight::folded) {
+        s.bar = Rect{x, 4, w, 56}; // 56 of the row's 64 px: its buttons stay 44 px or more
+        return s;
+    }
+    const int y0 = tab.chain.y;
+    s.bar = Rect{x, y0, w, strip_bar_h};
+    s.hint = Rect{x, s.bar.bottom() + 6, w, 14};
+    const int hy = s.hint.bottom() + 6;
+    constexpr int n = static_cast<int>(track_fx_slots);
+    const int hw = std::max(44, (w - (n - 1) * head_gap) / n);
+    for (std::size_t i = 0; i < track_fx_slots; ++i) {
+        s.heads[i] = Rect{x + static_cast<int>(i) * (hw + head_gap), hy, hw, strip_head_h};
+    }
+    s.note = Rect{x, hy + strip_head_h + 6, w, 14};
+    return s;
 }
 
 TrackFxAddLayout layout_track_fx_add(Rect area)
@@ -1667,7 +1794,29 @@ void TrackFxUi::moved(int direction) noexcept
     const auto to = static_cast<std::ptrdiff_t>(strip_) + direction;
     if (to >= 0 && to < static_cast<std::ptrdiff_t>(track_fx_slots)) {
         strip_ = static_cast<std::size_t>(to);
+        show(strip_); // after DONE the effect is on the page shown
     }
+}
+
+void TrackFxUi::swapped(std::size_t with) noexcept
+{
+    if (with < track_fx_slots) {
+        strip_ = with;
+        show(with);
+    }
+}
+
+void TrackFxUi::show(std::size_t slot) noexcept
+{
+    if (slot < track_fx_slots) {
+        page_ = track_fx_page_of(slot);
+    }
+}
+
+void TrackFxUi::close_on(std::size_t slot) noexcept
+{
+    mode_ = Mode::slots;
+    show(slot);
 }
 
 void TrackFxUi::validate(const engine::FxChainStatus& chain) noexcept
@@ -1700,6 +1849,142 @@ std::array<std::string, track_fx_edit_count> track_fx_edit_available(const engin
     return r;
 }
 
+namespace {
+
+std::string slot_number(std::size_t slot)
+{
+    return std::to_string(slot + 1);
+}
+
+bool filled(const engine::FxChainStatus& chain, std::size_t slot) noexcept
+{
+    return slot < track_fx_slots && chain.slots[slot].type != EffectType::none;
+}
+
+} // namespace
+
+std::array<std::string, track_fx_edit_count> track_fx_edit_details(const engine::FxChainStatus& chain, std::size_t slot)
+{
+    auto r = track_fx_edit_available(chain, slot);
+    const auto move_text = [&](std::size_t to) {
+        if (track_fx_page_of(to) != track_fx_page_of(slot)) {
+            return "TO " + slot_number(to) + std::string(dot) + "PAGE " + track_fx_page_name(track_fx_page_of(to));
+        }
+        return "SWAP WITH " + slot_number(to);
+    };
+    auto& left = r[static_cast<std::size_t>(TrackFxEdit::move_left)];
+    if (left.empty()) {
+        left = move_text(slot - 1);
+    }
+    auto& right = r[static_cast<std::size_t>(TrackFxEdit::move_right)];
+    if (right.empty()) {
+        right = move_text(slot + 1);
+    }
+    auto& dup = r[static_cast<std::size_t>(TrackFxEdit::duplicate)];
+    if (dup.empty()) {
+        // The engine puts the copy in the next slot; what was there moves one
+        // right, up to the first empty slot (FxChain::duplicate).
+        const std::size_t to = slot + 1;
+        if (!filled(chain, to)) {
+            dup = track_fx_page_of(to) != track_fx_page_of(slot)
+                      ? "TO " + slot_number(to) + std::string(dot) + "PAGE " + track_fx_page_name(track_fx_page_of(to))
+                      : "TO SLOT " + slot_number(to);
+        } else {
+            std::size_t last = to;
+            while (filled(chain, last + 1)) {
+                ++last;
+            }
+            dup = "TO " + slot_number(to) + std::string(dot) + slot_number(to) +
+                  (last > to ? "-" + slot_number(last) + " MOVE \xe2\x96\xb6" : " MOVES \xe2\x96\xb6");
+        }
+    }
+    auto& rep = r[static_cast<std::size_t>(TrackFxEdit::replace)];
+    if (rep.empty()) {
+        rep = "PICK A TYPE";
+    }
+    return r;
+}
+
+std::string track_fx_strip_hint(TrackFxUi::Mode mode, const engine::FxChainStatus& chain, std::size_t slot)
+{
+    using Mode = TrackFxUi::Mode;
+    switch (mode) {
+    case Mode::add: {
+        const auto free = track_fx_slots - track_fx_count(chain);
+        return "OR TAP ANOTHER EMPTY SLOT BELOW" + std::string(dot) + std::to_string(free) + " OF " +
+               std::to_string(track_fx_slots) + " FREE";
+    }
+    case Mode::replace: return "THE NEW EFFECT TAKES SLOT " + slot_number(slot);
+    case Mode::edit:
+        if (filled(chain, slot)) {
+            return "OR TAP A SLOT BELOW: " + track_fx_name(chain.slots[slot].type) + " MOVES THERE (SWAP)";
+        }
+        return {};
+    case Mode::slots: break;
+    }
+    return {};
+}
+
+std::string track_fx_swap_note(const engine::FxChainStatus& after, std::size_t from, std::size_t to)
+{
+    if (!filled(after, to) || from >= track_fx_slots) {
+        return {};
+    }
+    std::string s = track_fx_name(after.slots[to].type) + " MOVED TO SLOT " + slot_number(to);
+    if (filled(after, from)) {
+        s += ", " + track_fx_name(after.slots[from].type) + " TO SLOT " + slot_number(from);
+    }
+    return s;
+}
+
+std::string track_fx_duplicate_note(const engine::FxChainStatus& after, std::size_t from)
+{
+    const std::size_t to = from + 1;
+    if (!filled(after, to)) {
+        return {};
+    }
+    std::string s = track_fx_name(after.slots[to].type) + " DUPLICATED TO SLOT " + slot_number(to);
+    if (track_fx_page_of(to) != track_fx_page_of(from)) {
+        s += " (PAGE " + track_fx_page_name(track_fx_page_of(to)) + ")";
+    }
+    return s;
+}
+
+std::vector<std::pair<std::size_t, int>> track_fx_swap_moves(const engine::FxChainStatus& chain, std::size_t a, std::size_t b)
+{
+    std::vector<std::pair<std::size_t, int>> moves;
+    if (a == b || a >= track_fx_slots || b >= track_fx_slots) {
+        return moves;
+    }
+    std::array<bool, track_fx_slots> f{};
+    for (std::size_t i = 0; i < track_fx_slots; ++i) {
+        f[i] = filled(chain, i);
+    }
+    if (!f[a] && !f[b]) {
+        return moves;
+    }
+    // Neighbours swapped: lo bubbles up to hi, then what was at hi back down
+    // to lo; the slots between end where they were. MOVE moves only a filled
+    // slot, so each swap moves whichever side is filled (none: nothing to do).
+    const auto swap_next = [&](std::size_t k) {
+        if (f[k]) {
+            moves.emplace_back(k, +1);
+        } else if (f[k + 1]) {
+            moves.emplace_back(k + 1, -1);
+        }
+        std::swap(f[k], f[k + 1]);
+    };
+    const auto lo = std::min(a, b);
+    const auto hi = std::max(a, b);
+    for (std::size_t k = lo; k < hi; ++k) {
+        swap_next(k);
+    }
+    for (std::size_t k = hi - 1; k > lo; --k) {
+        swap_next(k - 1);
+    }
+    return moves;
+}
+
 // ---------------------------------------------------------------------------
 // MIDI learn
 
@@ -1723,6 +2008,7 @@ std::string track_fx_action_name(const TrackFxAction& a)
     case Kd::cue: return s + "cue";
     case Kd::clip: return s + "clip";
     case Kd::send_tap: return s + (a.send == 0 ? "send_a_pre" : "send_b_pre");
+    case Kd::page: return std::string(prefix) + "page"; // issue #219: the tab's, never pinned
     }
     return s;
 }
@@ -1735,6 +2021,10 @@ std::optional<TrackFxAction> parse_track_fx_action(std::string_view name)
     }
     name.remove_prefix(prefix.size());
     TrackFxAction a;
+    if (name == "page") { // issue #219 (ADR 0248)
+        a.kind = Kd::page;
+        return a;
+    }
     if (name.size() > 4 && name[0] == 't' && name[3] == '_') {
         const auto t = number(name.substr(1, 2));
         if (!t || *t < 1 || *t > max_tracks) {
@@ -1803,6 +2093,25 @@ bool is_track_fx_value_action(std::string_view name)
     const auto a = parse_track_fx_action(name);
     return a && ((a->kind == TrackFxAction::Kind::fx_control && is_tile_key(a->key)) ||
                  a->kind == TrackFxAction::Kind::end_knob);
+}
+
+std::string track_fx_flash_text(const FxSlotStatus& slot, std::size_t ctl, double sample_rate)
+{
+    const auto specs = track_fx_controls(slot.type);
+    if (ctl >= specs.size()) {
+        return {};
+    }
+    std::string label(specs[ctl].label);
+    std::transform(label.begin(), label.end(), label.begin(),
+                   [](char c) { return static_cast<char>(std::toupper(static_cast<unsigned char>(c))); });
+    const auto st = track_fx_ctl_state(slot, ctl);
+    if (specs[ctl].kind == TfxCtlKind::choice) {
+        const auto choices = track_fx_ctl_choices(slot.type, ctl);
+        const auto i = static_cast<std::size_t>(std::max(0, st.index));
+        return i < choices.size() ? label + " " + choices[i] : label;
+    }
+    const auto text = track_fx_value_text(slot, ctl, st.value, sample_rate);
+    return label + " " + (text ? *text : format_value(track_fx_ctl_value_spec(slot, ctl), st.value));
 }
 
 // ---------------------------------------------------------------------------
@@ -1912,6 +2221,27 @@ std::optional<TrackFxDemo> parse_track_fx_demo(std::string_view name)
         d.fx = {{0, T::tremolo}, {1, T::distortion}};
         d.mode = Mode::replace;
         d.strip = 1;
+    } else if (name == "n6" || name == "n6p2" || name == "n6add" || name == "n6edit") {
+        // Issue #219: 6 of 8 slots, a BITCRUSHER off on page 5-8, 7 and 8 empty.
+        using A = AutopanEffect;
+        using L = engine::LofiEffect;
+        d.fx = {{0, T::filter}, {1, T::distortion}, {2, T::tremolo}, {3, T::lofi}, {4, T::autopan}, {5, T::bitcrusher}};
+        d.off = {5};
+        d.params = {{0, {FilterEffect::cutoff, 2400.0f}}, {0, {FilterEffect::reso, 0.35f}},
+                    {1, {DistortionEffect::drive, 18.0f}}, {1, {mix_index, 0.6f}},
+                    {2, {TremoloEffect::division, 3.0f}}, {2, {TremoloEffect::depth, 0.62f}},
+                    {3, {L::age, 0.4f}},           {3, {L::wow, 0.3f}},
+                    {4, {A::depth, 0.8f}},         {4, {A::phase, 90.0f}},
+                    {5, {BitcrusherEffect::bits, 8.0f}}, {5, {BitcrusherEffect::downsample, 4.0f}}};
+        if (name == "n6p2") {
+            d.page = 1;
+        } else if (name == "n6add") {
+            d.mode = Mode::add;
+            d.strip = 7;
+        } else if (name == "n6edit") {
+            d.mode = Mode::edit;
+            d.strip = 3;
+        }
     } else {
         return std::nullopt;
     }

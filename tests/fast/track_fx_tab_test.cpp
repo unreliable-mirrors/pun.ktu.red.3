@@ -97,13 +97,21 @@ TEST_CASE("track fx: the tab fits 44 px targets at 1280, 1920 and 2560 and every
                 CHECK(r.w >= 44);
                 CHECK(r.h >= 44);
             }
-            // 4 slots, at most 256 px, side by side before the channel end.
-            for (std::size_t i = 0; i < 4; ++i) {
-                CHECK(l.slots[i].w >= 120);
+            // Folded: all 8 heads in a row (issue #219); else page 1-4's 4
+            // slots, at most 256 px, side by side before the channel end.
+            const std::size_t on_row = h == BottomHeight::folded ? 8 : 4;
+            for (std::size_t i = 0; i < 8; ++i) {
+                INFO("slot " << i);
+                CHECK(l.slots[i].empty() == (i >= on_row));
+                if (i >= on_row) {
+                    continue;
+                }
+                CHECK(l.slots[i].w >= (h == BottomHeight::folded ? 68 : 120));
                 CHECK(l.slots[i].w <= 256);
                 CHECK(inside(l.slots[i], block));
                 CHECK_FALSE(overlaps(l.slots[i], l.end));
                 CHECK_FALSE(overlaps(l.slots[i], l.chain));
+                CHECK_FALSE(overlaps(l.slots[i], l.peek));
                 if (i > 0) {
                     CHECK(l.slots[i].x > l.slots[i - 1].right());
                 }
@@ -120,11 +128,17 @@ TEST_CASE("track fx: the tab fits 44 px targets at 1280, 1920 and 2560 and every
                 CHECK(l.ctl[static_cast<std::size_t>(EndCtl::level)].w >= 100); // a horizontal Level
                 CHECK(l.ctl[static_cast<std::size_t>(EndCtl::comp_thresh)].empty());
                 CHECK(l.send_tap[0].empty());
-                CHECK_FALSE(l.sends_text.empty()); // the amounts as text
+                CHECK(l.sends_text.empty()); // the amounts went (ADR 0248)
+                CHECK(l.peek.empty());
+                CHECK(l.page_tile.empty());
             } else {
                 parts.push_back(l.comp_auto);
-                parts.push_back(l.send_tap[0]);
-                parts.push_back(l.send_tap[1]);
+                // Beside the peek at 1280 the taps show at 400 only (until #221).
+                CHECK(l.send_tap[0].empty() == (l.narrow_mix && h == BottomHeight::normal));
+                if (!l.send_tap[0].empty()) {
+                    parts.push_back(l.send_tap[0]);
+                    parts.push_back(l.send_tap[1]);
+                }
                 parts.push_back(l.clip);
                 for (const auto c : {EndCtl::comp_thresh, EndCtl::comp_ratio, EndCtl::comp_makeup, EndCtl::comp_attack,
                                      EndCtl::comp_release, EndCtl::level, EndCtl::pan, EndCtl::send_a, EndCtl::send_b}) {
@@ -408,9 +422,194 @@ TEST_CASE("track fx: the add and edit strips, and what the edit strip can do", "
     CHECK(at(a, E::duplicate).empty()); // slot 3 is free
     chain.slots[3] = slot(EffectType::bitcrusher);
     a = pun::ui::track_fx_edit_available(chain, 3);
-    CHECK_FALSE(at(a, E::move_right).empty());
+    CHECK(at(a, E::move_right).empty()); // across to page 5-8 (issue #219)
+    CHECK(at(a, E::duplicate).empty());
+    chain.slots[7] = slot(EffectType::filter);
+    a = pun::ui::track_fx_edit_available(chain, 7);
+    CHECK_FALSE(at(a, E::move_right).empty()); // the last of 8
     CHECK_FALSE(at(a, E::duplicate).empty());
     CHECK(at(a, E::replace).empty());
+}
+
+TEST_CASE("track fx: 8 slots as two pages and the peek, the folded row, the strips' heads", "[ui][track_fx]")
+{
+    using pun::ui::track_fx_page_of;
+    CHECK(pun::ui::track_fx_slots == 8);
+    CHECK(track_fx_page_of(3) == 0);
+    CHECK(track_fx_page_of(4) == 1);
+    CHECK(pun::ui::track_fx_page_name(1) == "5-8");
+    CHECK(pun::ui::track_fx_code(EffectType::autopan) == "PAN");
+    CHECK(pun::ui::track_fx_code(EffectType::delay) == "DLY");
+    CHECK(pun::ui::track_fx_code(EffectType::reverb) == "RVB");
+    for (const int frame_w : {1280, 1920, 2560}) {
+        const int w = frame_w - pun::ui::frame::switcher_width;
+        for (const auto h : {BottomHeight::normal, BottomHeight::grown}) {
+            for (std::size_t page = 0; page < 2; ++page) {
+                INFO("width " << w << ", height " << static_cast<int>(h) << ", page " << page);
+                const auto l = pun::ui::layout_track_fx(w, h, page);
+                const Rect block{0, 0, w, static_cast<int>(h)};
+                CHECK(l.page == page);
+                // The page's 4 full slots; the other 4 heads in the peek.
+                for (std::size_t i = 0; i < 8; ++i) {
+                    const bool on_page = track_fx_page_of(i) == page;
+                    CHECK(l.slots[i].empty() == !on_page);
+                    CHECK(l.peek_heads[i].empty() == on_page);
+                    if (!on_page) {
+                        CHECK(inside(l.peek_heads[i], l.peek));
+                        CHECK(l.peek_heads[i].h >= 44);
+                        CHECK(l.peek_heads[i].y >= l.peek_title.bottom());
+                    }
+                }
+                // The slots never move within their page.
+                const auto first = pun::ui::layout_track_fx(w, h, 0);
+                CHECK(l.slots[page * 4].w == first.slots[0].w);
+                // The peek follows the page: right of the slots on 1-4, left on 5-8.
+                CHECK(inside(l.peek, block));
+                CHECK_FALSE(overlaps(l.peek, l.slots_area));
+                CHECK_FALSE(overlaps(l.peek, l.end));
+                CHECK((page == 0) == (l.peek.x > l.slots_area.right()));
+                CHECK(l.peek.x > l.chain.right());
+                // CHAIN, VIEW (kept for #225), PAGE, HEIGHT: 44 px, apart.
+                for (const auto& r : {l.chain, l.view, l.page_tile, l.height_tile}) {
+                    CHECK(r.w >= 44);
+                    CHECK(r.h >= 44);
+                    CHECK(inside(r, block));
+                }
+                CHECK(l.view.y >= l.chain.bottom());
+                CHECK(l.page_tile.y >= l.view.bottom());
+                CHECK(l.height_tile.y >= l.page_tile.bottom());
+                CHECK(l.info.empty() == (h != BottomHeight::grown)); // "6/8 FX" at 400 only (ADR 0255)
+                // The strips: across the slots, the peek and the end, 8 heads under the buttons.
+                const auto s = pun::ui::layout_track_fx_strip(l);
+                CHECK(s.bar.h == 72);
+                CHECK(s.bar.right() == l.end.right());
+                for (std::size_t i = 0; i < 8; ++i) {
+                    CHECK(inside(s.heads[i], block));
+                    CHECK(s.heads[i].w >= 110); // the ON square and the name
+                    CHECK(s.heads[i].h >= 44);
+                    CHECK(s.heads[i].y >= s.hint.bottom());
+                    if (i > 0) {
+                        CHECK(s.heads[i].x > s.heads[i - 1].right());
+                    }
+                }
+                CHECK(s.note.y >= s.heads[0].bottom());
+                CHECK(s.note.bottom() <= static_cast<int>(h));
+            }
+        }
+    }
+    // ADR 0248's sizes: the peek 180 px at 1920 and 100 at 1280 (narrow heads,
+    // the whole head ON; wide from 110 px: the ON square and the name).
+    const auto big = pun::ui::layout_track_fx(1920 - 184, BottomHeight::normal);
+    CHECK(big.peek.w == 180);
+    CHECK_FALSE(big.narrow_mix);
+    CHECK(big.slots[0].w == 256);
+    CHECK(pun::ui::track_fx_head_wide(big.peek_heads[4]));
+    CHECK(pun::ui::track_fx_head_on(big.peek_heads[4]).w == 44);
+    const auto small = pun::ui::layout_track_fx(1280 - 184, BottomHeight::normal);
+    CHECK(small.peek.w == 100);
+    CHECK(small.narrow_mix);
+    CHECK(small.slots[0].w == 141);
+    CHECK_FALSE(pun::ui::track_fx_head_wide(small.peek_heads[4]));
+    CHECK(pun::ui::track_fx_head_on(small.peek_heads[4]) == small.peek_heads[4]);
+    // Folded: 8 heads, 70 px at 1280 (the whole head ON), wide at 1920.
+    const auto f = pun::ui::layout_track_fx(1280 - 184, BottomHeight::folded);
+    CHECK(f.slots[7].w == 70);
+    CHECK_FALSE(pun::ui::track_fx_head_wide(f.slots[0]));
+    CHECK(pun::ui::track_fx_head_wide(pun::ui::layout_track_fx(1920 - 184, BottomHeight::folded).slots[0]));
+    // The strips' heads: 124 px at 1280, 204 at 1920.
+    CHECK(pun::ui::layout_track_fx_strip(small).heads[0].w == 124);
+    CHECK(pun::ui::layout_track_fx_strip(big).heads[0].w == 204);
+    CHECK(pun::ui::layout_track_fx_strip(f).heads[0].empty()); // folded: the buttons only
+
+    // The tab's page: PAGE flips; an add, a move or a swap turns to the effect's page.
+    TrackFxUi ui;
+    CHECK(ui.page() == 0);
+    ui.flip_page();
+    CHECK(ui.page() == 1);
+    ui.show(2);
+    CHECK(ui.page() == 0);
+    ui.tap_add(6);
+    CHECK(ui.page() == 0); // the strip covers the slots
+    ui.added();
+    CHECK(ui.page() == 1);
+    CHECK(ui.mode() == TrackFxUi::Mode::slots);
+    ui.long_press(4);
+    ui.moved(-1);
+    CHECK(ui.strip_slot() == 3);
+    CHECK(ui.page() == 0);
+    ui.swapped(7);
+    CHECK(ui.strip_slot() == 7);
+    CHECK(ui.page() == 1);
+    ui.back();
+    CHECK(ui.page() == 1); // DONE leaves the page
+}
+
+TEST_CASE("track fx: the edit strip says where things go; a tap on a head swaps two slots", "[ui][track_fx]")
+{
+    using E = pun::ui::TrackFxEdit;
+    const auto at = [](const auto& a, E e) { return a[static_cast<std::size_t>(e)]; };
+    pun::engine::FxChainStatus chain;
+    chain.slots[0] = slot(EffectType::filter);
+    chain.slots[1] = slot(EffectType::distortion);
+    chain.slots[2] = slot(EffectType::tremolo);
+    chain.slots[3] = slot(EffectType::lofi);
+    chain.slots[5] = slot(EffectType::bitcrusher);
+    auto d = pun::ui::track_fx_edit_details(chain, 3);
+    CHECK(at(d, E::move_left) == "SWAP WITH 3");
+    CHECK(at(d, E::move_right) == "TO 5 \xc2\xb7 PAGE 5-8");
+    CHECK(at(d, E::duplicate) == "TO 5 \xc2\xb7 PAGE 5-8");
+    CHECK(at(d, E::replace) == "PICK A TYPE");
+    d = pun::ui::track_fx_edit_details(chain, 0);
+    CHECK(at(d, E::move_left) == "AT THE START");
+    CHECK(at(d, E::duplicate) == "TO 2 \xc2\xb7 2-4 MOVE \xe2\x96\xb6"); // DISTORTION, TREMOLO, LO-FI move into 5
+    d = pun::ui::track_fx_edit_details(chain, 4);
+    CHECK(at(d, E::move_left) == "TO 4 \xc2\xb7 PAGE 1-4");
+    CHECK(at(d, E::duplicate) == "TO 6 \xc2\xb7 6 MOVES \xe2\x96\xb6");
+    d = pun::ui::track_fx_edit_details(chain, 5);
+    CHECK(at(d, E::duplicate) == "TO SLOT 7");
+
+    CHECK(pun::ui::track_fx_strip_hint(TrackFxUi::Mode::add, chain, 7) ==
+          "OR TAP ANOTHER EMPTY SLOT BELOW \xc2\xb7 3 OF 8 FREE");
+    CHECK(pun::ui::track_fx_strip_hint(TrackFxUi::Mode::edit, chain, 1) == "OR TAP A SLOT BELOW: DISTORTION MOVES THERE (SWAP)");
+    CHECK(pun::ui::track_fx_strip_hint(TrackFxUi::Mode::slots, chain, 1).empty());
+
+    // A swap as the engine's neighbour moves (each moves a filled slot): run
+    // on a copy and the two traded places, everything between stayed.
+    const auto run = [](pun::engine::FxChainStatus c, std::size_t a, std::size_t b) {
+        for (const auto& [s, dir] : pun::ui::track_fx_swap_moves(c, a, b)) {
+            const auto to = static_cast<std::size_t>(static_cast<int>(s) + dir);
+            REQUIRE(c.slots[s].type != EffectType::none); // MOVE refuses an empty slot
+            REQUIRE(to < 8);
+            std::swap(c.slots[s], c.slots[to]);
+        }
+        return c;
+    };
+    for (std::size_t a = 0; a < 8; ++a) {
+        for (std::size_t b = 0; b < 8; ++b) {
+            INFO(a << " <-> " << b);
+            const auto c = run(chain, a, b);
+            for (std::size_t i = 0; i < 8; ++i) {
+                const std::size_t from = i == a ? b : (i == b ? a : i);
+                CHECK(c.slots[i].type == chain.slots[from].type);
+            }
+        }
+    }
+    CHECK(pun::ui::track_fx_swap_moves(chain, 6, 7).empty()); // both empty
+    CHECK(pun::ui::track_fx_swap_moves(chain, 2, 2).empty());
+    const auto swapped = run(chain, 1, 5);
+    CHECK(pun::ui::track_fx_swap_note(swapped, 1, 5) == "DISTORTION MOVED TO SLOT 6, BITCRUSHER TO SLOT 2");
+    const auto into_hole = run(chain, 1, 6);
+    CHECK(pun::ui::track_fx_swap_note(into_hole, 1, 6) == "DISTORTION MOVED TO SLOT 7");
+    auto dup = chain;
+    dup.slots[4] = dup.slots[3];
+    CHECK(pun::ui::track_fx_duplicate_note(dup, 3) == "LO-FI DUPLICATED TO SLOT 5 (PAGE 5-8)");
+
+    // A learned control's value on its peek head.
+    auto dist = slot(EffectType::distortion);
+    dist.params.values[DistortionEffect::drive] = 18.0f;
+    CHECK(pun::ui::track_fx_flash_text(dist, ctl(EffectType::distortion, "drive"), 48000.0).starts_with("DRIVE "));
+    dist.params.values[DistortionEffect::type] = 1.0f;
+    CHECK(pun::ui::track_fx_flash_text(dist, ctl(EffectType::distortion, "type"), 48000.0) == "TYPE HARD");
 }
 
 TEST_CASE("track fx: MIDI learn names follow the selected track or pin one", "[ui][track_fx]")
@@ -449,6 +648,10 @@ TEST_CASE("track fx: MIDI learn names follow the selected track or pin one", "[u
     CHECK(round({K::solo}) == "trackfx_solo"); // issue #177
     CHECK(round({K::cue}) == "trackfx_cue");
     CHECK(round({K::clip}) == "trackfx_clip");
+    CHECK(round({K::page}) == "trackfx_page"); // issue #219: the tab's, a press
+    CHECK_FALSE(pun::ui::is_track_fx_value_action("trackfx_page"));
+    CHECK(pun::ui::app_action_words("trackfx_page").known);
+    CHECK(pun::ui::app_action_words("trackfx_page").text == "TRACK FX PAGE");
     // Learn by slot reaches every engine slot (ADR 0245), shown or not.
     TrackFxAction eighth{K::fx_on};
     eighth.slot = 7;
@@ -474,9 +677,13 @@ TEST_CASE("track fx: MIDI learn names follow the selected track or pin one", "[u
     CHECK_FALSE(pun::ui::is_track_fx_value_action("trackfx_comp_auto"));
     // Every demo state parses.
     for (const auto* name : {"empty", "n4", "tremolo", "distortion", "bitcrusher", "filter", "lofi", "autopan", "comp", "sends", "mute",
-                             "cue", "clip", "bypass", "off", "edit", "add", "replace"}) {
+                             "cue", "clip", "bypass", "off", "edit", "add", "replace", "n6", "n6p2", "n6add", "n6edit"}) {
         CHECK(pun::ui::parse_track_fx_demo(name).has_value());
     }
+    const auto n6 = pun::ui::parse_track_fx_demo("n6");
+    CHECK(n6->fx.size() == 6); // 6 of 8 (issue #219)
+    CHECK(pun::ui::parse_track_fx_demo("n6p2")->page == 1);
+    CHECK(pun::ui::parse_track_fx_demo("n6add")->strip == 7);
     CHECK_FALSE(pun::ui::parse_track_fx_demo("nope"));
 }
 
@@ -1138,6 +1345,21 @@ TEST_CASE("track fx: edits through the view model reach the engine; slots stay w
     CHECK(model.remove_track_fx(0, 1));
     CHECK(engine.track_fx(0).slots[1].type == EffectType::none);
     CHECK(engine.track_fx(0).slots[3].type == EffectType::filter); // nothing moved
+    // Issue #219: a swap across the pages as the engine's neighbour moves
+    // (TREMOLO in 1, FILTER in 4, a LO-FI into 7): 1 and 7 trade places.
+    CHECK(model.set_track_fx(0, 6, EffectType::lofi));
+    for (const auto& [s, dir] : pun::ui::track_fx_swap_moves(model.track_fx().chain, 0, 6)) {
+        CHECK(model.move_track_fx(0, s, dir));
+    }
+    c = engine.track_fx(0);
+    CHECK(c.slots[0].type == EffectType::lofi);
+    CHECK(c.slots[6].type == EffectType::tremolo);
+    CHECK(c.slots[3].type == EffectType::filter);
+    CHECK(c.slots[1].type == EffectType::none);
+    CHECK(model.track_fx().chain.slots[6].type == EffectType::tremolo);
+    CHECK(model.remove_track_fx(0, 6));
+    CHECK(model.remove_track_fx(0, 0));
+    CHECK(model.set_track_fx(0, 0, EffectType::tremolo));
 
     // COMP, the channel, the sends, CUE.
     CHECK(model.set_track_comp_on(0, true));

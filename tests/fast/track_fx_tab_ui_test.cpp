@@ -12,14 +12,16 @@
 // the engine. AUTOPAN (issue #215): picked, Shape cycled, the live dot at 400.
 // DELAY and REVERB (issue #220): picked, their 3 x 2 tiles, PING, Tail on
 // Stop, Rate Mode, FREEZE tapped and pressed by a learned control.
+// 8 slots (issue #219): PAGE and the peek, the strips' heads, a swap, learn
+// on the hidden page, the folded row.
 
 #include "TrackFx.h"
 
 #include "support/desktop_window.hpp"
 #include "support/pump_messages.hpp"
 
-#include <pun/engine/delay_effect.hpp>
 #include <pun/engine/engine.hpp>
+#include <pun/engine/delay_effect.hpp>
 #include <pun/ui/top_bar.hpp>
 #include <pun/ui/view_model.hpp>
 
@@ -165,8 +167,18 @@ TEST_CASE("track fx ui: slots, the strips, the channel end and learn drive the e
     CHECK_FALSE(engine.track_channel(0).mute);
     tap(tab.part(TfxPart::Kind::cue));
     CHECK(engine.track_cue(0));
+    // Beside the peek at 1280 the sends' taps show at 400 (issue #219, until #221).
+    CHECK_FALSE(tab.send_tap(0).isVisible());
+    window.setSize(1096, 400);
+    tab.setBounds(0, 0, 1096, 400);
+    tab.set_height(pun::ui::BottomHeight::grown);
+    frame();
     tap(tab.send_tap(0));
     CHECK(engine.track_sends(0).tap[0] == pun::engine::SendTap::pre);
+    tab.set_height(pun::ui::BottomHeight::normal);
+    tab.setBounds(0, 0, 1096, 220);
+    window.setSize(1096, 220);
+    frame();
     {
         auto* pan = tab.end_control(EndCtl::pan);
         REQUIRE(pan != nullptr);
@@ -218,11 +230,17 @@ TEST_CASE("track fx ui: slots, the strips, the channel end and learn drive the e
     learn.stop();
     frame();
 
-    // Folded: a tap on an effect's name unfolds.
+    // Folded at 1280: 8 heads of 70 px, the whole head its ON toggle (ADR
+    // 0248: unfold with HEIGHT); an empty head is + ADD.
     tab.set_height(pun::ui::BottomHeight::folded);
     frame();
-    click(tab.part(TfxPart::Kind::slot, 0), {80, 22});
-    CHECK(unfolds == 1);
+    REQUIRE(tab.part(TfxPart::Kind::slot, 7).isShowing());
+    CHECK(tab.part(TfxPart::Kind::slot, 0).getWidth() == 70);
+    click(tab.part(TfxPart::Kind::slot, 0), {60, 22});
+    CHECK_FALSE(chain().slots[0].on);
+    CHECK(unfolds == 0);
+    click(tab.part(TfxPart::Kind::slot, 0), {60, 22});
+    CHECK(chain().slots[0].on);
     CHECK(tab.end_control(EndCtl::level)->isShowing()); // the horizontal Level
 
     CHECK_FALSE(tab.hasKeyboardFocus(true));
@@ -390,6 +408,181 @@ TEST_CASE("track fx ui: AUTOPAN from the add strip, Shape cycles to RANDOM; at 4
     }
     CHECK(tab.pan_position(1) != p0);
     CHECK(std::abs(tab.pan_position(1)) <= 0.8f + 1e-6f);
+
+    CHECK_FALSE(tab.hasKeyboardFocus(true));
+    window.removeFromDesktop();
+}
+
+TEST_CASE("track fx ui: 8 slots, PAGE and the peek, the strips' heads, learn on the hidden page", "[ui][track_fx][desktop]")
+{
+    juce::ScopedJuceInitialiser_GUI juce_init;
+    pun::engine::Engine engine;
+    engine.prepare(48000.0, 512);
+    pun::ui::ViewModel model(engine, [&](const pun::engine::Command& c) { return engine.push_command(c); });
+    // 6 of 8 slots (as --demo-track-fx=n6).
+    const EffectType types[] = {EffectType::filter, EffectType::distortion, EffectType::tremolo,
+                                EffectType::lofi,   EffectType::autopan,    EffectType::bitcrusher};
+    for (std::size_t i = 0; i < 6; ++i) {
+        REQUIRE(model.set_track_fx(0, i, types[i]));
+    }
+
+    // The 1280 bottom row at 220.
+    juce::Component window;
+    TrackFxComponent tab(model);
+    window.setSize(1096, 220);
+    tab.setBounds(0, 0, 1096, 220);
+    window.addAndMakeVisible(tab);
+    pun::test::show_on_desktop(window);
+    auto* peer = window.getPeer();
+    REQUIRE(peer != nullptr);
+
+    double now = 0.0;
+    const auto frame = [&] {
+        now += 20.0;
+        tab.tick(model.update(now), now);
+    };
+    frame();
+    juce::int64 time = juce::Time::currentTimeMillis();
+    const auto mouse = [&](juce::Point<int> at, juce::ModifierKeys mods) {
+        time += 20;
+        pun::test::send_mouse(*peer, juce::MouseInputSource::InputSourceType::mouse, at.toFloat(), mods,
+                              juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation, time);
+    };
+    const auto click = [&](juce::Component& c, juce::Point<int> at) {
+        REQUIRE(c.isShowing());
+        const auto p = window.getLocalPoint(&c, at);
+        mouse(p, juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier));
+        mouse(p, juce::ModifierKeys());
+        frame();
+    };
+    const auto tap = [&](juce::Component& c) { click(c, c.getLocalBounds().getCentre()); };
+    const auto right_click = [&](juce::Component& c) {
+        const auto p = window.getLocalPoint(&c, c.getLocalBounds().getCentre());
+        mouse(p, juce::ModifierKeys(juce::ModifierKeys::rightButtonModifier | juce::ModifierKeys::popupMenuClickModifier));
+        mouse(p, juce::ModifierKeys());
+        frame();
+    };
+    const auto chain = [&] { return engine.track_fx(0); };
+    const auto page = [&] { return tab.tab_ui().page(); };
+    using K = TfxPart::Kind;
+
+    // Page 1-4: its slots full, 5-8 in the peek on the right (100 px: the whole head ON).
+    CHECK(page() == 0);
+    CHECK(tab.part(K::slot, 0).isShowing());
+    CHECK_FALSE(tab.part(K::slot, 4).isVisible());
+    CHECK_FALSE(tab.slot_control(4, *pun::ui::track_fx_control_index(EffectType::autopan, "depth"))->isVisible());
+    REQUIRE(tab.part(K::peek, 4).isShowing());
+    CHECK_FALSE(tab.part(K::peek, 0).isVisible());
+    CHECK(tab.part(K::peek, 4).getWidth() == 100);
+    CHECK(tab.part(K::peek, 4).getX() > tab.part(K::slot, 3).getRight());
+    CHECK(tab.part(K::page).getHeight() >= 44);
+    // ON works in the peek without turning the page.
+    tap(tab.part(K::peek, 4));
+    CHECK_FALSE(chain().slots[4].on);
+    CHECK(page() == 0);
+    tap(tab.part(K::peek, 4));
+    CHECK(chain().slots[4].on);
+    // The peek's title turns the page; the peek moves left of the slots.
+    tap(tab.part(K::peek_title));
+    CHECK(page() == 1);
+    REQUIRE(tab.part(K::slot, 4).isShowing());
+    CHECK(tab.slot_control(4, *pun::ui::track_fx_control_index(EffectType::autopan, "depth"))->isShowing());
+    REQUIRE(tab.part(K::peek, 0).isShowing());
+    CHECK(tab.part(K::peek, 0).getRight() < tab.part(K::slot, 4).getX());
+    // PAGE flips back.
+    tap(tab.part(K::page));
+    CHECK(page() == 0);
+
+    // A learned control moving slot 5 (hidden) doesn't turn the page: its
+    // peek head shows the value for a moment.
+    pun::engine::AppAction cc;
+    cc.name = "trackfx_fx5_depth";
+    cc.continuous = true;
+    cc.value = 0.5f;
+    tab.perform(*pun::ui::parse_track_fx_action(cc.name), cc);
+    CHECK(chain().slots[4].params.values[pun::engine::AutopanEffect::depth] == Approx(0.5f));
+    CHECK(page() == 0);
+    CHECK(tab.flash(4).startsWith("DEPTH"));
+    CHECK(tab.flash(0).isEmpty());
+    for (int k = 0; k < 80; ++k) {
+        frame(); // 1.6 s
+    }
+    CHECK(tab.flash(4).isEmpty());
+    // On the page shown there is nothing to flash.
+    cc.name = "trackfx_fx1_cutoff";
+    tab.perform(*pun::ui::parse_track_fx_action(cc.name), cc);
+    CHECK(tab.flash(0).isEmpty());
+
+    // MIDI learn: PAGE and a peek head's ON are parts to pick; a learned PAGE flips.
+    pun::ui::LearnSession learn;
+    tab.set_learn(&learn);
+    learn.start();
+    frame();
+    tap(tab.part(K::page));
+    CHECK(learn.target() == "trackfx_page");
+    CHECK(page() == 0);
+    tap(tab.part(K::peek, 5));
+    CHECK(learn.target() == "trackfx_fx6_on");
+    CHECK(chain().slots[5].on);
+    learn.stop();
+    frame();
+    pun::engine::AppAction press;
+    press.name = "trackfx_page";
+    press.pressed = true;
+    tab.perform(*pun::ui::parse_track_fx_action(press.name), press);
+    frame();
+    CHECK(page() == 1);
+
+    // The edit strip on slot 5: the 8 heads under it; a tap on slot 2's swaps
+    // the two in one step, across the pages; the strip follows to slot 2.
+    right_click(tab.part(K::slot, 4));
+    REQUIRE(tab.tab_ui().mode() == Mode::edit);
+    CHECK(tab.tab_ui().strip_slot() == 4);
+    for (std::size_t i = 0; i < 8; ++i) {
+        CHECK(tab.part(K::strip_head, static_cast<int>(i)).isShowing());
+        CHECK(tab.part(K::strip_head, static_cast<int>(i)).getWidth() == 124);
+    }
+    CHECK(tab.edit_strip().action(0)->detail() == juce::String(juce::CharPointer_UTF8("TO 4 \xc2\xb7 PAGE 1-4")));
+    click(tab.part(K::strip_head, 1), {80, 26});
+    CHECK(chain().slots[1].type == EffectType::autopan);
+    CHECK(chain().slots[4].type == EffectType::distortion);
+    CHECK(chain().slots[0].type == EffectType::filter); // the others stay
+    CHECK(chain().slots[2].type == EffectType::tremolo);
+    CHECK(tab.tab_ui().strip_slot() == 1);
+    CHECK(tab.strip_note() == "AUTOPAN MOVED TO SLOT 2, DISTORTION TO SLOT 5");
+    CHECK(tab.edit_strip().action(1)->detail() == "SWAP WITH 3");
+    // The ON square of a head under the strip still toggles.
+    click(tab.part(K::strip_head, 5), {22, 26});
+    CHECK_FALSE(chain().slots[5].on);
+    CHECK(chain().slots[5].type == EffectType::bitcrusher); // not swapped
+    tap(tab.edit_strip().done_button());
+    CHECK(tab.tab_ui().mode() == Mode::slots);
+    CHECK(page() == 0); // the effect's page
+    CHECK(tab.strip_note().isEmpty());
+
+    // + ADD on slot 7, then slot 8's empty head under the strip instead: TREMOLO there.
+    tap(tab.part(K::peek_title));
+    REQUIRE(page() == 1);
+    tap(tab.part(K::slot, 6));
+    REQUIRE(tab.tab_ui().mode() == Mode::add);
+    CHECK(tab.tab_ui().strip_slot() == 6);
+    tap(tab.part(K::strip_head, 0)); // filled: nothing
+    CHECK(tab.tab_ui().strip_slot() == 6);
+    tap(tab.part(K::strip_head, 7));
+    CHECK(tab.tab_ui().strip_slot() == 7);
+    tap(tab.part(K::pick, 0));
+    CHECK(chain().slots[7].type == EffectType::tremolo);
+    CHECK(chain().slots[6].type == EffectType::none);
+    CHECK(page() == 1);
+
+    // Folded: all 8 heads, no PAGE and no peek.
+    tab.set_height(pun::ui::BottomHeight::folded);
+    frame();
+    for (std::size_t i = 0; i < 8; ++i) {
+        CHECK(tab.part(K::slot, static_cast<int>(i)).isShowing());
+    }
+    CHECK_FALSE(tab.part(K::peek, 0).isVisible());
+    CHECK_FALSE(tab.part(K::page).isVisible());
 
     CHECK_FALSE(tab.hasKeyboardFocus(true));
     window.removeFromDesktop();

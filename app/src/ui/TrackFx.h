@@ -8,15 +8,22 @@
 //
 // - CHAIN ON / BYPASS (a tap toggles; BYPASS dims the slots and runs a wire
 //   across them) and the HEIGHT tile (64 -> 220 -> 400).
-// - 4 fixed slots: a filled one is its head (the ON square; name, settings,
-//   the 8-segment meter; a long press or right-click opens the edit strip;
-//   at 64 a tap unfolds the row to 220) and its controls inline (tile knobs
-//   and choice tiles; at 400 also the second-level settings and a live
-//   picture). An empty slot is + ADD: the add strip for that slot.
+// - 8 fixed slots (issue #219, ADR 0248), two pages of 4 at 220 / 400: a
+//   filled one is its head (the ON square; name, settings, the 8-segment
+//   meter; a long press or right-click opens the edit strip) and its
+//   controls inline (tile knobs and choice tiles; at 400 also the
+//   second-level settings and a live picture). An empty slot is + ADD: the
+//   add strip for that slot. PAGE (in the CHAIN column) flips 1-4 / 5-8;
+//   the peek shows the other page's heads (ON works there, a tap on a name
+//   or the title turns the page; a learned control moving one of them shows
+//   its value there for a moment). Folded: the 8 heads in one row (from 110
+//   px the ON square and a name that unfolds onto that slot's page; narrower
+//   the whole head is the ON toggle).
 // - The add strip (TREMOLO, DISTORTION, BITCRUSHER, FILTER, LO-FI, AUTOPAN, DELAY, REVERB,
 //   CANCEL; DELAY's taps and REVERB's decay are their 400 pictures, issue #220) and the
 //   edit strip (EditStrip, 0102: MOVE, DUPLICATE, REPLACE, the two-step
-//   delete, DONE).
+//   delete, DONE), each with all 8 heads under it: + ADD into any empty
+//   one, or (editing) a tap on another head swaps the two.
 // - The channel end: COMP (ON, the knobs, AUTO, the grey GR bar; Knee and
 //   the transfer curve at 400), Level and the stereo meter, the bar's peak
 //   and the CLIP latch (a tap clears it), the last 8 bars (400), Pan, MUTE,
@@ -51,6 +58,7 @@ class TfxPart final : public Control {
 public:
     enum class Kind {
         chain, info, height, slot, pick, cancel, add_title, comp_on, comp_head, comp_gr, meter, clip, history, mute,
+        page, peek, peek_title, strip_head, strip_text, // issue #219 (ADR 0248)
         solo,
         cue, sends, master, picture, comp_curve,
     };
@@ -123,6 +131,11 @@ public:
     void paint_picture_live(juce::Graphics& g, const TfxPart& part) const;
     // Issue #215 (tests): AUTOPAN's position in a slot as last drawn, -1..1.
     [[nodiscard]] float pan_position(std::size_t slot) const noexcept { return slot < pan_pos_.size() ? pan_pos_[slot] : 0.0f; }
+    // Issue #219 (tests): what a peek head shows for a moment after a learned
+    // control moved its slot (empty: nothing); the last edit's note.
+    [[nodiscard]] juce::String flash(std::size_t slot) const { return slot < flash_.size() ? flash_[slot] : juce::String(); }
+    [[nodiscard]] const juce::String& strip_note() const noexcept { return note_; }
+    [[nodiscard]] const ui::TrackFxStripLayout& strip_layout() const noexcept { return strip_layout_; }
     void part_released(const TfxPart& part, ui::PressGesture::Release release, juce::Point<int> at);
     void part_long_pressed(const TfxPart& part);
     [[nodiscard]] bool learning() const noexcept { return learn_ != nullptr && learn_->on(); }
@@ -154,6 +167,11 @@ private:
     void apply_learn_mode();
     void build_hits();
     void update_pan_dots(double now_ms);
+    // A head outside its full slot (the peek, the folded row, the strips).
+    void paint_head(juce::Graphics& g, juce::Rectangle<int> r, std::size_t slot, bool selected,
+                    const juce::String& flash) const;
+    void toggle_on(std::size_t slot);
+    void swap_with(std::size_t slot);
 
     ui::ViewModel& model_;
     ui::TrackFxUi ui_;
@@ -176,6 +194,15 @@ private:
     std::array<std::unique_ptr<TfxPart>, ui::track_fx_addable.size()> picks_;
     std::unique_ptr<TfxPart> cancel_;
     EditStrip strip_;
+    // Issue #219: PAGE, the peek, the strips' heads and lines.
+    std::unique_ptr<TfxPart> page_tile_, peek_title_;
+    std::array<std::unique_ptr<TfxPart>, ui::track_fx_slots> peeks_;
+    std::array<std::unique_ptr<TfxPart>, ui::track_fx_slots> strip_heads_;
+    std::array<std::unique_ptr<TfxPart>, 2> strip_text_; // the hint, the note
+    ui::TrackFxStripLayout strip_layout_;
+    std::array<juce::String, ui::track_fx_slots> flash_;
+    std::array<double, ui::track_fx_slots> flash_until_{};
+    juce::String note_;
     // The channel end.
     std::unique_ptr<TfxPart> comp_on_, comp_head_, comp_gr_, comp_curve_, meter_, clip_, history_, mute_, solo_, cue_, sends_,
         master_;
