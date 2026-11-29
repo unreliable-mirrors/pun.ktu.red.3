@@ -51,11 +51,11 @@ namespace pun::ui {
 inline constexpr std::size_t track_fx_slots = engine::fx_slot_count; // 4 (0060)
 
 // The types + ADD offers, in order (the test effect is the utility window's).
-inline constexpr std::array<engine::EffectType, 5> track_fx_addable{
+inline constexpr std::array<engine::EffectType, 6> track_fx_addable{
     engine::EffectType::tremolo, engine::EffectType::distortion, engine::EffectType::bitcrusher,
-    engine::EffectType::filter, engine::EffectType::lofi}; // LO-FI: issue #193
+    engine::EffectType::filter,  engine::EffectType::lofi,       engine::EffectType::autopan}; // LO-FI: #193; AUTOPAN: #215
 
-// "TREMOLO", "DISTORTION", "BITCRUSHER", "FILTER", "LO-FI", "TEST"; "" for none.
+// "TREMOLO", "DISTORTION", "BITCRUSHER", "FILTER", "LO-FI", "AUTOPAN", "TEST"; "" for none.
 [[nodiscard]] std::string track_fx_name(engine::EffectType type);
 // Filled slots (holes allowed: slots never move).
 [[nodiscard]] std::size_t track_fx_count(const engine::FxChainStatus& chain) noexcept;
@@ -112,6 +112,10 @@ struct SyncRate {
 };
 [[nodiscard]] std::span<const SyncRate> tremolo_sync_rates() noexcept;
 [[nodiscard]] int tremolo_rate_step(int division, int feel) noexcept;
+// AUTOPAN's (issue #215, ADR 0244): the 24 of 4 BARS .. 1/32 the same way
+// ("4 BARS D", "4 BARS", "2 BARS D", "4 BARS T", ... "1/32T").
+[[nodiscard]] std::span<const SyncRate> autopan_sync_rates() noexcept;
+[[nodiscard]] int autopan_rate_step(int division, int feel) noexcept;
 
 struct TfxCtlState {
     int index = 0;       // choices
@@ -155,13 +159,33 @@ struct TrackFxSlotLook {
 // The live picture at 400 (0060): y values 0..1 (1 the top) at `points`
 // evenly spaced x positions. `a` solid, `b` dashed (TREMOLO: the right side;
 // DISTORTION: clean; BITCRUSHER: the input; FILTER: 0 dB; LO-FI: 0 dB under
-// its band, with AGE, captioned "LO-FI · 2 MS LATE").
+// its band, with AGE, captioned "LO-FI · 2 MS LATE"). AUTOPAN (issue #215)
+// has no curves: a left-right line (`pan_line`), its swing either side of
+// the centre (`reach`, DEPTH 0..1) and a dot drawn live at autopan_position(),
+// captioned "PAN · L50 TO R50".
 struct FxPicture {
     std::vector<float> a;
     std::vector<float> b;
     std::string caption;
+    bool pan_line = false;
+    float reach = 0.0f;
 };
 [[nodiscard]] FxPicture track_fx_picture(const engine::FxSlotStatus& slot, std::size_t points);
+
+// AUTOPAN's position (issue #215), -1 (left) .. +1 (right), worked out as the
+// engine's AutopanEffect does from the slot's settings (as TREMOLO's picture
+// reads its gain, without the 2 ms slew): synced from the grid's beat, the
+// cycle anchored at beat 0 (locked to the bar; a scene launch's restart
+// re-anchors the engine's cycle there, which the picture doesn't follow);
+// FREE at `free_cycles`, the cycles the picture's own clock has run; RANDOM
+// from `seed` (track_fx_seed). 0 for another type.
+[[nodiscard]] float autopan_position(const engine::FxSlotStatus& slot, double grid_beat, double free_cycles,
+                                     std::uint64_t seed) noexcept;
+// The seed the engine gives the effect in a track's slot (FxChain, issue
+// #192: the chain seeded by its track, splitmix64 of that and the slot).
+[[nodiscard]] std::uint64_t track_fx_seed(std::size_t track, std::size_t slot) noexcept;
+// The FREE Hz AUTOPAN runs at (0 when synced or another type).
+[[nodiscard]] double autopan_free_hz(const engine::FxSlotStatus& slot) noexcept;
 // COMP's transfer curve: output level against input over -60..0 dBFS, both
 // as 0..1 (with the makeup); `b` the 1:1 line.
 [[nodiscard]] FxPicture comp_picture(const engine::TrackCompressorStatus& comp, std::size_t points);
@@ -344,8 +368,8 @@ struct TrackFxDemo {
     TrackFxUi::Mode mode = TrackFxUi::Mode::slots;
     std::size_t strip = 0;
 };
-// empty, n4, tremolo, distortion, bitcrusher, filter, lofi, comp, sends, mute,
-// cue, clip, bypass, off, edit, add, replace.
+// empty, n4, tremolo, distortion, bitcrusher, filter, lofi, autopan, comp,
+// sends, mute, cue, clip, bypass, off, edit, add, replace.
 [[nodiscard]] std::optional<TrackFxDemo> parse_track_fx_demo(std::string_view name);
 // The meters for the demo: slot peaks, the channel's, the last 8 bars, GR, CLIP.
 void demo_track_fx_state(ViewState& state, const TrackFxDemo& demo, std::size_t track, double now_ms);

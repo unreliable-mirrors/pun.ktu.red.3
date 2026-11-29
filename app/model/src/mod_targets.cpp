@@ -110,7 +110,8 @@ std::string track_fx_param_name(engine::EffectType type, std::size_t param)
     std::string_view n;
     switch (type) {
     case EffectType::pass_through: n = pick(pass_names, param); break;
-    case EffectType::tremolo: n = pick(tremolo_names, param); break;
+    case EffectType::tremolo:
+    case EffectType::autopan: n = pick(tremolo_names, param); break; // issue #215: the same parameters
     case EffectType::distortion: n = pick(distortion_names, param); break;
     case EffectType::bitcrusher: n = pick(bitcrusher_names, param); break;
     case EffectType::filter: n = pick(filter_names, param); break;
@@ -207,6 +208,10 @@ Fmt fmt_of(const ModAddress& a, std::uint8_t kind) noexcept
             return a.param == engine::TremoloEffect::free_hz        ? Fmt::hz
                    : a.param == engine::TremoloEffect::stereo_phase ? Fmt::deg
                                                                     : Fmt::pct;
+        case EffectType::autopan: // issue #215: FREE Hz, DEPTH %, PHASE in degrees
+            return a.param == engine::AutopanEffect::free_hz ? Fmt::hz
+                   : a.param == engine::AutopanEffect::phase ? Fmt::deg
+                                                             : Fmt::pct;
         case EffectType::distortion: return a.param == engine::DistortionEffect::tone ? Fmt::tone : Fmt::db;
         case EffectType::bitcrusher: return a.param == engine::BitcrusherEffect::bits ? Fmt::bits : Fmt::times;
         case EffectType::filter: return a.param == engine::FilterEffect::cutoff ? Fmt::hz : Fmt::pct;

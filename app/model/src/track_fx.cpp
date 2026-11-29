@@ -15,6 +15,7 @@ namespace pun::ui {
 
 namespace {
 
+using engine::AutopanEffect;
 using engine::BitcrusherEffect;
 using engine::CompParam;
 using engine::DistortionEffect;
@@ -113,6 +114,19 @@ constexpr std::array<TfxCtlSpec, 9> lofi_ctls{{
     {"mix", "Mix", K::tile, false},
 }};
 
+// AUTOPAN (issue #215, ADR 0244): TREMOLO's tiles (tremolo_ctls) over the
+// same parameter indices: Rate (stepped over its 24 synced rates, or FREE
+// Hz), Depth, Shape (with RANDOM), Phase (0..360 degrees), Mix; Rate Mode
+// and On Scene Launch at 400. The keys are TREMOLO's, so a control learned
+// on a slot's Rate turns whichever of the two is in it.
+static_assert(AutopanEffect::rate_mode == TremoloEffect::rate_mode && AutopanEffect::division == TremoloEffect::division &&
+              AutopanEffect::feel == TremoloEffect::feel && AutopanEffect::free_hz == TremoloEffect::free_hz &&
+              AutopanEffect::depth == TremoloEffect::depth && AutopanEffect::shape == TremoloEffect::shape &&
+              AutopanEffect::phase == TremoloEffect::stereo_phase &&
+              AutopanEffect::on_scene_launch == TremoloEffect::on_scene_launch);
+constexpr std::array<std::string_view, 6> pan_shape_names{"SINE", "TRI", "SQUARE", "SAW UP", "SAW DN", "RANDOM"};
+static_assert(AutopanEffect::shape_count == static_cast<int>(pan_shape_names.size()));
+
 // In parameter order: LO-FI's control k (before Mix) is its parameter k.
 static_assert(engine::LofiEffect::age == 0 && engine::LofiEffect::drive == 3 && engine::LofiEffect::high_pass == 7);
 
@@ -174,19 +188,89 @@ std::optional<std::size_t> number(std::string_view s) noexcept
     return v;
 }
 
+// TREMOLO's and AUTOPAN's Rate Mode (the same index).
 bool tremolo_free(const FxSlotStatus& s) noexcept
 {
     return param(s, TremoloEffect::rate_mode) >= 0.5f;
 }
 
+// TREMOLO's or AUTOPAN's rate settings (issue #215: the same tiles, their own ranges).
+bool is_autopan(const FxSlotStatus& s) noexcept
+{
+    return s.type == EffectType::autopan;
+}
+
+float rate_min_hz(const FxSlotStatus& s) noexcept
+{
+    return is_autopan(s) ? AutopanEffect::min_hz : TremoloEffect::min_hz;
+}
+
+float rate_max_hz(const FxSlotStatus& s) noexcept
+{
+    return is_autopan(s) ? AutopanEffect::max_hz : TremoloEffect::max_hz;
+}
+
+int division_count_of(const FxSlotStatus& s) noexcept
+{
+    return is_autopan(s) ? AutopanEffect::division_count : TremoloEffect::division_count;
+}
+
+std::span<const SyncRate> sync_rates_of(const FxSlotStatus& s) noexcept
+{
+    return is_autopan(s) ? autopan_sync_rates() : tremolo_sync_rates();
+}
+
+const char* division_name_of(const FxSlotStatus& s, int division, int feel) noexcept
+{
+    return is_autopan(s) ? AutopanEffect::division_name(division, feel) : TremoloEffect::division_name(division, feel);
+}
+
+int division_of(const FxSlotStatus& s) noexcept
+{
+    return iparam(s, TremoloEffect::division, 0, division_count_of(s) - 1);
+}
+
+int feel_of(const FxSlotStatus& s) noexcept
+{
+    return iparam(s, TremoloEffect::feel, 0, TremoloEffect::feel_count - 1);
+}
+
 std::string tremolo_rate_text(const FxSlotStatus& s)
 {
     if (tremolo_free(s)) {
-        return fixed(std::clamp(param(s, TremoloEffect::free_hz), TremoloEffect::min_hz, TremoloEffect::max_hz), 2) +
-               " HZ";
+        return fixed(std::clamp(param(s, TremoloEffect::free_hz), rate_min_hz(s), rate_max_hz(s)), 2) + " HZ";
     }
-    return TremoloEffect::division_name(iparam(s, TremoloEffect::division, 0, TremoloEffect::division_count - 1),
-                                        iparam(s, TremoloEffect::feel, 0, TremoloEffect::feel_count - 1));
+    return division_name_of(s, division_of(s), feel_of(s));
+}
+
+// The 15 (TREMOLO) or 24 (AUTOPAN) divisions and feels, slowest first.
+template <class Fx>
+std::span<const SyncRate> sorted_rates() noexcept
+{
+    static const auto rates = [] {
+        std::array<SyncRate, Fx::division_count * Fx::feel_count> r{};
+        std::size_t n = 0;
+        for (int d = 0; d < Fx::division_count; ++d) {
+            for (int f = 0; f < Fx::feel_count; ++f) {
+                r[n++] = SyncRate{d, f};
+            }
+        }
+        std::stable_sort(r.begin(), r.end(), [](const SyncRate& a, const SyncRate& b) {
+            return Fx::cycle_beats(a.division, a.feel) > Fx::cycle_beats(b.division, b.feel);
+        });
+        return r;
+    }();
+    return rates;
+}
+
+int step_in(std::span<const SyncRate> rates, int division, int feel) noexcept
+{
+    for (std::size_t i = 0; i < rates.size(); ++i) {
+        if (rates[i].division == division && rates[i].feel == feel) {
+            return static_cast<int>(i);
+        }
+    }
+    return 0;
 }
 
 float tone_to_hz(float tone) noexcept
@@ -232,6 +316,7 @@ std::string track_fx_name(EffectType type)
     case EffectType::bitcrusher: return "BITCRUSHER";
     case EffectType::filter: return "FILTER";
     case EffectType::lofi: return "LO-FI";
+    case EffectType::autopan: return "AUTOPAN";
     case EffectType::pass_through: return "TEST";
     case EffectType::none: break;
     }
@@ -288,6 +373,7 @@ std::span<const TfxCtlSpec> track_fx_controls(EffectType type) noexcept
     case EffectType::bitcrusher: return bitcrusher_ctls;
     case EffectType::filter: return filter_ctls;
     case EffectType::lofi: return lofi_ctls;
+    case EffectType::autopan: return tremolo_ctls; // issue #215: the same tiles
     default: break;
     }
     return {};
@@ -319,7 +405,9 @@ std::vector<std::string> track_fx_ctl_choices(EffectType type, std::size_t ctl)
             out.emplace_back(n);
         }
     };
-    if (key == "shape") {
+    if (key == "shape" && type == EffectType::autopan) {
+        add(pan_shape_names); // issue #215: TREMOLO's five and RANDOM
+    } else if (key == "shape") {
         add(shape_names);
     } else if (key == "ratemode") {
         out = {"SYNC", "FREE"};
@@ -339,31 +427,22 @@ std::vector<std::string> track_fx_ctl_choices(EffectType type, std::size_t ctl)
 
 std::span<const SyncRate> tremolo_sync_rates() noexcept
 {
-    static const auto rates = [] {
-        std::array<SyncRate, TremoloEffect::division_count * TremoloEffect::feel_count> r{};
-        std::size_t n = 0;
-        for (int d = 0; d < TremoloEffect::division_count; ++d) {
-            for (int f = 0; f < TremoloEffect::feel_count; ++f) {
-                r[n++] = SyncRate{d, f};
-            }
-        }
-        std::stable_sort(r.begin(), r.end(), [](const SyncRate& a, const SyncRate& b) {
-            return TremoloEffect::cycle_beats(a.division, a.feel) > TremoloEffect::cycle_beats(b.division, b.feel);
-        });
-        return r;
-    }();
-    return rates;
+    return sorted_rates<TremoloEffect>();
 }
 
 int tremolo_rate_step(int division, int feel) noexcept
 {
-    const auto rates = tremolo_sync_rates();
-    for (std::size_t i = 0; i < rates.size(); ++i) {
-        if (rates[i].division == division && rates[i].feel == feel) {
-            return static_cast<int>(i);
-        }
-    }
-    return 0;
+    return step_in(tremolo_sync_rates(), division, feel);
+}
+
+std::span<const SyncRate> autopan_sync_rates() noexcept
+{
+    return sorted_rates<AutopanEffect>();
+}
+
+int autopan_rate_step(int division, int feel) noexcept
+{
+    return step_in(autopan_sync_rates(), division, feel);
 }
 
 ValueSpec track_fx_ctl_value_spec(const FxSlotStatus& slot, std::size_t ctl)
@@ -373,17 +452,22 @@ ValueSpec track_fx_ctl_value_spec(const FxSlotStatus& slot, std::size_t ctl)
         return ValueSpec{0.0f, 100.0f, 0.0f, 0, Curve::linear, "%"}; // 0 neutral (0225)
     }
     if (key == "rate") {
+        const bool pan = is_autopan(slot);
         if (tremolo_free(slot)) {
-            return ValueSpec{TremoloEffect::min_hz, TremoloEffect::max_hz, 4.0f, 2, Curve::exponential, "HZ"};
+            return ValueSpec{rate_min_hz(slot), rate_max_hz(slot), pan ? AutopanEffect::default_hz : 4.0f, 2,
+                             Curve::exponential, "HZ"};
         }
-        const auto last = static_cast<float>(tremolo_sync_rates().size() - 1);
-        return ValueSpec{0.0f, last, static_cast<float>(tremolo_rate_step(2, 0)), 0, Curve::linear, ""};
+        const auto last = static_cast<float>(sync_rates_of(slot).size() - 1);
+        const int def = pan ? autopan_rate_step(AutopanEffect::default_division, 0) : tremolo_rate_step(2, 0);
+        return ValueSpec{0.0f, last, static_cast<float>(def), 0, Curve::linear, ""};
     }
     if (key == "depth") {
         return ValueSpec{0.0f, 100.0f, 50.0f, 0, Curve::linear, "%"};
     }
     if (key == "phase") {
-        return ValueSpec{0.0f, TremoloEffect::max_stereo_degrees, 0.0f, 0, Curve::linear, " DEG"};
+        // TREMOLO: the right side's lead (0..180); AUTOPAN: the cycle's offset (0..360).
+        return ValueSpec{0.0f, is_autopan(slot) ? AutopanEffect::max_phase_degrees : TremoloEffect::max_stereo_degrees,
+                         0.0f, 0, Curve::linear, " DEG"};
     }
     if (key == "mix") {
         return ValueSpec{0.0f, 100.0f, 100.0f, 0, Curve::linear, "%"};
@@ -422,10 +506,17 @@ std::optional<std::string> track_fx_value_text(const FxSlotStatus& slot, std::si
         return lofi_band_text(key == "lowpass", value / 100.0f);
     }
     if (key == "rate" && !tremolo_free(slot)) {
-        const auto rates = tremolo_sync_rates();
+        const auto rates = sync_rates_of(slot);
         const auto i = static_cast<std::size_t>(std::clamp(static_cast<int>(std::lround(value)), 0,
                                                            static_cast<int>(rates.size()) - 1));
-        return TremoloEffect::division_name(rates[i].division, rates[i].feel);
+        if (is_autopan(slot) && rates[i].feel != 0 && rates[i].division < 3) {
+            // A 46 px tile holds 6 characters: "2 BARS D" reads "2BAR D" (issue #215).
+            return std::to_string(4 >> rates[i].division) + "BAR " + (rates[i].feel == 1 ? "T" : "D");
+        }
+        return division_name_of(slot, rates[i].division, rates[i].feel);
+    }
+    if (key == "phase" && value >= 99.5f) {
+        return std::to_string(static_cast<int>(std::lround(value))) + "DEG"; // "180DEG": 6 characters fit a tile
     }
     if (key == "rate") {
         return fixed(value, 2) + "HZ";
@@ -450,15 +541,13 @@ TfxCtlState track_fx_ctl_state(const FxSlotStatus& slot, std::size_t ctl)
     if (const auto p = lofi_param(slot, ctl)) {
         s.value = std::clamp(param(slot, *p), 0.0f, 1.0f) * 100.0f;
     } else if (key == "rate") {
-        s.value = tremolo_free(slot)
-                      ? std::clamp(param(slot, TremoloEffect::free_hz), TremoloEffect::min_hz, TremoloEffect::max_hz)
-                      : static_cast<float>(tremolo_rate_step(
-                            iparam(slot, TremoloEffect::division, 0, TremoloEffect::division_count - 1),
-                            iparam(slot, TremoloEffect::feel, 0, TremoloEffect::feel_count - 1)));
+        s.value = tremolo_free(slot) ? std::clamp(param(slot, TremoloEffect::free_hz), rate_min_hz(slot), rate_max_hz(slot))
+                                     : static_cast<float>(step_in(sync_rates_of(slot), division_of(slot), feel_of(slot)));
     } else if (key == "depth") {
         s.value = param(slot, TremoloEffect::depth) * 100.0f;
     } else if (key == "shape") {
-        s.index = iparam(slot, TremoloEffect::shape, 0, TremoloEffect::shape_count - 1);
+        s.index = iparam(slot, TremoloEffect::shape, 0,
+                         (is_autopan(slot) ? AutopanEffect::shape_count : TremoloEffect::shape_count) - 1);
     } else if (key == "phase") {
         s.value = param(slot, TremoloEffect::stereo_phase);
     } else if (key == "mix") {
@@ -538,7 +627,7 @@ TfxWrites track_fx_set_value(const FxSlotStatus& slot, std::size_t ctl, float va
         if (tremolo_free(slot)) {
             return {{TremoloEffect::free_hz, v}};
         }
-        const auto rates = tremolo_sync_rates();
+        const auto rates = sync_rates_of(slot);
         const auto& r = rates[static_cast<std::size_t>(std::lround(v))];
         return {{TremoloEffect::division, static_cast<float>(r.division)}, {TremoloEffect::feel, static_cast<float>(r.feel)}};
     }
@@ -583,6 +672,11 @@ std::string track_fx_summary(const FxSlotStatus& s, double sample_rate)
         text = tremolo_rate_text(s) + std::string(dot) +
                std::string(shape_names[static_cast<std::size_t>(iparam(s, TremoloEffect::shape, 0, 4))]) +
                std::string(dot) + percent(param(s, TremoloEffect::depth));
+        break;
+    case EffectType::autopan: // issue #215: "1/2 · SINE · 50%"
+        text = tremolo_rate_text(s) + std::string(dot) +
+               std::string(pan_shape_names[static_cast<std::size_t>(iparam(s, AutopanEffect::shape, 0, AutopanEffect::shape_count - 1))]) +
+               std::string(dot) + percent(std::clamp(param(s, AutopanEffect::depth), 0.0f, 1.0f));
         break;
     case EffectType::distortion:
         text = std::string(type_names[static_cast<std::size_t>(iparam(s, DistortionEffect::type, 0, 2))]) +
@@ -754,9 +848,54 @@ FxPicture track_fx_picture(const FxSlotStatus& s, std::size_t points)
         p.caption = "LO-FI" + std::string(dot) + lofi_latency_text(48000.0);
         break;
     }
+    case EffectType::autopan: {
+        // Issue #215: the left-right line and how far it swings; the dot is live.
+        p.a.clear();
+        p.b.clear();
+        p.pan_line = true;
+        p.reach = std::clamp(param(s, AutopanEffect::depth), 0.0f, 1.0f);
+        const int pct = static_cast<int>(std::lround(p.reach * 100.0f));
+        p.caption = "PAN" + std::string(dot) +
+                    (pct == 0 ? std::string("C") : "L" + std::to_string(pct) + " TO R" + std::to_string(pct));
+        break;
+    }
     default: p.a.clear(); p.b.clear(); break;
     }
     return p;
+}
+
+float autopan_position(const FxSlotStatus& s, double grid_beat, double free_cycles, std::uint64_t seed) noexcept
+{
+    if (s.type != EffectType::autopan) {
+        return 0.0f;
+    }
+    const float depth = std::clamp(param(s, AutopanEffect::depth), 0.0f, 1.0f);
+    const double phase = static_cast<double>(std::clamp(param(s, AutopanEffect::phase), 0.0f, AutopanEffect::max_phase_degrees)) / 360.0;
+    // As AutopanEffect::process: the cycle's position (unwrapped, RANDOM counts the cycles).
+    const double at = tremolo_free(s) ? free_cycles + phase
+                                      : grid_beat / AutopanEffect::cycle_beats(division_of(s), feel_of(s)) + phase;
+    const int shape = iparam(s, AutopanEffect::shape, 0, AutopanEffect::shape_count - 1);
+    const float v = shape == AutopanEffect::random ? AutopanEffect::random_position(seed, at)
+                                                   : AutopanEffect::shape_value(shape, at);
+    return std::clamp(depth * v, -1.0f, 1.0f);
+}
+
+std::uint64_t track_fx_seed(std::size_t track, std::size_t slot) noexcept
+{
+    // FxChain::make_unit_locked (issue #192), the chain seeded by its track (Engine).
+    std::uint64_t z = static_cast<std::uint64_t>(track) * 0x9E3779B97F4A7C15ull + static_cast<std::uint64_t>(slot) + 1u;
+    z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9ull;
+    z = (z ^ (z >> 27)) * 0x94D049BB133111EBull;
+    z ^= z >> 31;
+    return z;
+}
+
+double autopan_free_hz(const FxSlotStatus& s) noexcept
+{
+    if (s.type != EffectType::autopan || !tremolo_free(s)) {
+        return 0.0;
+    }
+    return static_cast<double>(std::clamp(param(s, AutopanEffect::free_hz), AutopanEffect::min_hz, AutopanEffect::max_hz));
 }
 
 FxPicture comp_picture(const engine::TrackCompressorStatus& comp, std::size_t points)
@@ -1325,6 +1464,13 @@ std::optional<TrackFxDemo> parse_track_fx_demo(std::string_view name)
         d.params = {{0, {L::age, 0.6f}}, {0, {L::wow, 0.3f}},       {0, {L::flutter, 0.2f}},
                     {0, {L::drive, 0.4f}}, {0, {L::hiss, 0.25f}},   {0, {L::crackle, 0.35f}},
                     {0, {L::low_pass, 0.45f}}, {0, {L::high_pass, 0.2f}}, {0, {mix_index, 0.9f}}};
+    } else if (name == "autopan") { // issue #215: synced (2 BARS D, the longest name), FREE RANDOM, a TREMOLO
+        using A = AutopanEffect;
+        d.fx = {{0, T::autopan}, {1, T::autopan}, {2, T::tremolo}};
+        d.params = {{0, {A::division, 1.0f}}, {0, {A::feel, 2.0f}},       {0, {A::depth, 0.8f}},
+                    {0, {A::phase, 90.0f}},   {1, {A::rate_mode, 1.0f}},  {1, {A::free_hz, 0.35f}},
+                    {1, {A::depth, 1.0f}},    {1, {A::shape, 5.0f}},      {1, {A::phase, 180.0f}},
+                    {1, {mix_index, 0.85f}}};
     } else if (name == "comp") {
         d.fx = {{0, T::distortion}};
         d.comp = true;

@@ -11,8 +11,11 @@
 // fixed slots (holes stay), ON / Mix / parameters / BYPASS / move /
 // duplicate / remove, COMP, Level, Pan, MUTE, CUE, the sends and their taps
 // through the view model, and a change made elsewhere seen by the poll.
+// AUTOPAN (issue #215): its tiles, the picture and the live position
+// against the engine's effect.
 
 #include <pun/engine/engine.hpp>
+#include <pun/engine/fx_chain.hpp>
 #include <pun/ui/frame_layout.hpp>
 #include <pun/ui/mapping_list.hpp>
 #include <pun/ui/mod_targets.hpp>
@@ -26,6 +29,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <vector>
 
 using Catch::Approx;
 using pun::engine::BitcrusherEffect;
@@ -456,7 +460,7 @@ TEST_CASE("track fx: MIDI learn names follow the selected track or pin one", "[u
     CHECK_FALSE(pun::ui::is_track_fx_value_action("trackfx_mute"));
     CHECK_FALSE(pun::ui::is_track_fx_value_action("trackfx_comp_auto"));
     // Every demo state parses.
-    for (const auto* name : {"empty", "n4", "tremolo", "distortion", "bitcrusher", "filter", "lofi", "comp", "sends", "mute",
+    for (const auto* name : {"empty", "n4", "tremolo", "distortion", "bitcrusher", "filter", "lofi", "autopan", "comp", "sends", "mute",
                              "cue", "clip", "bypass", "off", "edit", "add", "replace"}) {
         CHECK(pun::ui::parse_track_fx_demo(name).has_value());
     }
@@ -467,12 +471,12 @@ TEST_CASE("track fx: LO-FI in the add strip, its tiles at 1280 and 1920, readout
           "[ui][track_fx]")
 {
     using L = pun::engine::LofiEffect;
-    // The add strip: LO-FI last of five.
-    CHECK(pun::ui::track_fx_addable.size() == 5);
-    CHECK(pun::ui::track_fx_addable.back() == EffectType::lofi);
+    // The add strip: LO-FI fifth (AUTOPAN after it, issue #215).
+    CHECK(pun::ui::track_fx_addable.size() == 6);
+    CHECK(pun::ui::track_fx_addable[4] == EffectType::lofi);
     CHECK(pun::ui::track_fx_name(EffectType::lofi) == "LO-FI");
     const auto add = pun::ui::layout_track_fx_add(Rect{60, 4, 1000, 72});
-    REQUIRE(add.types.size() == 5);
+    REQUIRE(add.types.size() == 6);
     CHECK(add.types[4].w >= 44);
     CHECK(add.types[4].right() <= add.cancel.x);
 
@@ -614,6 +618,207 @@ TEST_CASE("track fx: LO-FI in the add strip, its tiles at 1280 and 1920, readout
     CHECK(pun::ui::mod_target_value_text(pun::engine::track_fx_address(0, 1, L::high_pass), kind, 1.0f) == "1.00K HZ");
     CHECK(pun::ui::mod_offset_unit_text(lp_target, kind, 0.0f, 1.0f) == "-19.0K HZ"); // 20 kHz down to 1 kHz
     CHECK(pun::ui::mod_offset_unit_text(lp_target, kind, 1.0f, -1.0f) == "OPEN");
+}
+
+TEST_CASE("track fx: AUTOPAN in the add strip, TREMOLO's tiles over its rates, shapes and phase; the picture, the "
+          "live position as the engine's, learn and mod target units",
+          "[ui][track_fx]")
+{
+    using A = pun::engine::AutopanEffect;
+    // The add strip: AUTOPAN last of six, 44 px at least before CANCEL.
+    CHECK(pun::ui::track_fx_addable.back() == EffectType::autopan);
+    CHECK(pun::ui::track_fx_name(EffectType::autopan) == "AUTOPAN");
+    for (const int w : {1096 - 60, 1736 - 60}) {
+        const auto add = pun::ui::layout_track_fx_add(Rect{60, 4, w, 72});
+        CHECK(add.types[5].w >= 44);
+        CHECK(add.types[5].right() <= add.cancel.x);
+    }
+
+    // The tiles: TREMOLO's keys and kinds (learned by slot, either type).
+    const auto specs = pun::ui::track_fx_controls(EffectType::autopan);
+    const auto trem_specs = pun::ui::track_fx_controls(EffectType::tremolo);
+    REQUIRE(specs.size() == 7);
+    for (std::size_t k = 0; k < specs.size(); ++k) {
+        CHECK(specs[k].key == trem_specs[k].key);
+        CHECK(specs[k].kind == trem_specs[k].kind);
+        CHECK(specs[k].second == trem_specs[k].second);
+    }
+    CHECK(pun::ui::track_fx_main_count(EffectType::autopan) == 5);
+    // 1280: 3 x 2 tiles of 44 px; 1920: one row; the picture at 400.
+    for (const int w : {1280 - 184, 1920 - 184}) {
+        const auto l = pun::ui::layout_track_fx(w, BottomHeight::grown);
+        const auto s = pun::ui::layout_track_fx_slot(l.slots[0], EffectType::autopan, BottomHeight::grown);
+        for (std::size_t k = 0; k < specs.size(); ++k) {
+            REQUIRE_FALSE(s.controls[k].empty());
+            CHECK(s.controls[k].w >= 44);
+            CHECK(inside(s.controls[k], l.slots[0]));
+        }
+        CHECK(s.picture.h >= 80);
+        CHECK(s.picture.w >= 120);
+    }
+
+    // Rate: one stepped tile over the 24 synced rates, slowest first.
+    const auto rates = pun::ui::autopan_sync_rates();
+    REQUIRE(rates.size() == 24);
+    for (std::size_t i = 1; i < rates.size(); ++i) {
+        CHECK(A::cycle_beats(rates[i - 1].division, rates[i - 1].feel) >= A::cycle_beats(rates[i].division, rates[i].feel));
+    }
+    auto pan = slot(EffectType::autopan);
+    const auto rate = ctl(EffectType::autopan, "rate");
+    auto spec = pun::ui::track_fx_ctl_value_spec(pan, rate);
+    CHECK(spec.min == 0.0f);
+    CHECK(spec.max == 23.0f);
+    CHECK(spec.def == static_cast<float>(pun::ui::autopan_rate_step(3, 0))); // 1/2
+    CHECK(pun::ui::track_fx_ctl_state(pan, rate).value == static_cast<float>(pun::ui::autopan_rate_step(3, 0)));
+    // The tile says 6 characters at most: the bars with a feel are "4BAR D" (the head says "4 BARS D").
+    CHECK(pun::ui::track_fx_value_text(pan, rate, 0.0f, 48000.0) == std::string("4BAR D"));
+    CHECK(pun::ui::track_fx_value_text(pan, rate, 1.0f, 48000.0) == std::string("4 BARS"));
+    CHECK(pun::ui::track_fx_value_text(pan, rate, 23.0f, 48000.0) == std::string("1/32T"));
+    const int bar_t = pun::ui::autopan_rate_step(2, 1); // 1 BAR T
+    auto w = pun::ui::track_fx_set_value(pan, rate, static_cast<float>(bar_t));
+    CHECK(w == pun::ui::TfxWrites{{A::division, 2.0f}, {A::feel, 1.0f}});
+    CHECK(pun::ui::track_fx_value_text(pan, rate, static_cast<float>(bar_t), 48000.0) == std::string("1BAR T"));
+    CHECK(pun::ui::track_fx_value_text(pan, rate, static_cast<float>(pun::ui::autopan_rate_step(1, 0)), 48000.0) ==
+          std::string("2 BARS"));
+    CHECK(pun::ui::track_fx_value_text(pan, ctl(EffectType::autopan, "phase"), 270.0f, 48000.0) == std::string("270DEG"));
+    CHECK_FALSE(pun::ui::track_fx_value_text(pan, ctl(EffectType::autopan, "phase"), 90.0f, 48000.0)); // " 90 DEG"
+    // FREE: the same tile in Hz, 0.05..20.
+    const auto mode = ctl(EffectType::autopan, "ratemode");
+    CHECK(pun::ui::track_fx_set_choice(pan, mode, 1) == pun::ui::TfxWrites{{A::rate_mode, 1.0f}});
+    pan.params.values[A::rate_mode] = 1.0f;
+    spec = pun::ui::track_fx_ctl_value_spec(pan, rate);
+    CHECK(spec.unit == "HZ");
+    CHECK(spec.min == A::min_hz);
+    CHECK(spec.max == A::max_hz);
+    CHECK(spec.def == A::default_hz);
+    CHECK(pun::ui::track_fx_ctl_state(pan, rate).value == Approx(0.5f));
+    CHECK(pun::ui::track_fx_set_value(pan, rate, 0.01f) == pun::ui::TfxWrites{{A::free_hz, 0.05f}}); // clamped
+    CHECK(pun::ui::autopan_free_hz(pan) == Approx(0.5));
+    // Depth, Shape (with RANDOM), Phase over 0..360, Mix, On Scene Launch.
+    pan = slot(EffectType::autopan);
+    CHECK(pun::ui::track_fx_set_value(pan, ctl(EffectType::autopan, "depth"), 80.0f) ==
+          pun::ui::TfxWrites{{A::depth, 0.8f}});
+    const auto shape = ctl(EffectType::autopan, "shape");
+    const auto shapes = pun::ui::track_fx_ctl_choices(EffectType::autopan, shape);
+    REQUIRE(shapes.size() == 6);
+    CHECK(shapes.back() == "RANDOM");
+    CHECK(pun::ui::track_fx_ctl_choices(EffectType::tremolo, shape).size() == 5);
+    CHECK(pun::ui::track_fx_set_choice(pan, shape, 5) == pun::ui::TfxWrites{{A::shape, 5.0f}});
+    pan.params.values[A::shape] = 5.0f;
+    CHECK(pun::ui::track_fx_ctl_state(pan, shape).index == 5);
+    const auto phase = ctl(EffectType::autopan, "phase");
+    CHECK(pun::ui::track_fx_ctl_value_spec(pan, phase).max == 360.0f);
+    CHECK(pun::ui::track_fx_ctl_value_spec(slot(EffectType::tremolo), phase).max == 180.0f);
+    CHECK(pun::ui::track_fx_set_value(pan, phase, 270.0f) == pun::ui::TfxWrites{{A::phase, 270.0f}});
+    CHECK(pun::ui::track_fx_set_value(pan, ctl(EffectType::autopan, "mix"), 60.0f) ==
+          pun::ui::TfxWrites{{pun::ui::mix_index, 0.6f}});
+    const auto launch = ctl(EffectType::autopan, "launch");
+    CHECK(pun::ui::track_fx_ctl_state(pan, launch).index == 0); // RESTART by default
+    CHECK(pun::ui::track_fx_set_choice(pan, launch, 1) == pun::ui::TfxWrites{{A::on_scene_launch, 0.0f}});
+
+    // The head.
+    CHECK(pun::ui::track_fx_summary(slot(EffectType::autopan), 48000.0) == "1/2 \xc2\xb7 SINE \xc2\xb7 50%");
+    CHECK(pun::ui::track_fx_summary(pan, 48000.0) == "1/2 \xc2\xb7 RANDOM \xc2\xb7 50%");
+    CHECK(pun::ui::track_fx_summary(slot(EffectType::autopan, false), 48000.0) ==
+          "OFF \xc2\xb7 1/2 \xc2\xb7 SINE \xc2\xb7 50%");
+    CHECK(pun::ui::track_fx_slot_look(1, slot(EffectType::autopan), false, {}, 48000.0).name == "02 AUTOPAN");
+
+    // The picture: a left-right line and its swing, no curves.
+    auto p = pun::ui::track_fx_picture(slot(EffectType::autopan), 120);
+    CHECK(p.pan_line);
+    CHECK(p.a.empty());
+    CHECK(p.b.empty());
+    CHECK(p.reach == Approx(0.5f));
+    CHECK(p.caption == "PAN \xc2\xb7 L50 TO R50");
+    auto still = slot(EffectType::autopan);
+    still.params.values[A::depth] = 0.0f;
+    CHECK(pun::ui::track_fx_picture(still, 120).caption == "PAN \xc2\xb7 C");
+    CHECK_FALSE(pun::ui::track_fx_picture(slot(EffectType::tremolo), 120).pan_line);
+
+    // The position: SINE at 1/2 (2 beats), DEPTH 50%: centre, then right.
+    const auto sine = slot(EffectType::autopan);
+    CHECK(pun::ui::autopan_position(sine, 0.0, 0.0, 0) == Approx(0.0f).margin(1e-6));
+    CHECK(pun::ui::autopan_position(sine, 0.5, 0.0, 0) == Approx(0.5f));
+    CHECK(pun::ui::autopan_position(sine, 1.5, 0.0, 0) == Approx(-0.5f));
+    CHECK(pun::ui::autopan_position(sine, 64.5, 0.0, 0) == Approx(0.5f)); // locked to the bar
+    auto shifted = sine;
+    shifted.params.values[A::phase] = 90.0f;
+    CHECK(pun::ui::autopan_position(shifted, 0.0, 0.0, 0) == Approx(0.5f));
+    auto square = sine;
+    square.params.values[A::shape] = static_cast<float>(A::square);
+    square.params.values[A::depth] = 1.0f;
+    CHECK(pun::ui::autopan_position(square, 0.2, 0.0, 0) == Approx(1.0f));
+    CHECK(pun::ui::autopan_position(square, 1.2, 0.0, 0) == Approx(-1.0f));
+    auto freerun = sine;
+    freerun.params.values[A::rate_mode] = 1.0f;
+    CHECK(pun::ui::autopan_position(freerun, 123.0, 0.25, 0) == Approx(0.5f)); // FREE: its own cycles, not the grid
+    CHECK(pun::ui::autopan_position(slot(EffectType::tremolo), 0.5, 0.0, 0) == 0.0f);
+
+    // As the engine's effect works it out: synced and RANDOM, the seed of
+    // track 3, slot 2 (SINE's slope and RANDOM's glide stay under the slew).
+    CHECK(pun::ui::track_fx_seed(3, 2) != pun::ui::track_fx_seed(3, 1));
+    CHECK(pun::ui::track_fx_seed(3, 2) != pun::ui::track_fx_seed(2, 2));
+    {
+        pun::engine::FxChain chain(16, 3);
+        chain.prepare(48000.0, 128, 960);
+        REQUIRE(chain.set(2, EffectType::autopan));
+        CHECK(static_cast<A&>(*chain.unit(2)->instance[0]).seed_value() == pun::ui::track_fx_seed(3, 2));
+    }
+    for (const int shape_index : {static_cast<int>(A::sine), static_cast<int>(A::random)}) {
+        auto s = slot(EffectType::autopan);
+        s.params.values[A::division] = 3.0f; // 1/2
+        s.params.values[A::depth] = 1.0f;
+        s.params.values[A::shape] = static_cast<float>(shape_index);
+        s.params.values[A::phase] = 45.0f;
+        A fx;
+        fx.prepare(48000.0, 128);
+        fx.seed(pun::ui::track_fx_seed(3, 2));
+        fx.set_params(s.params);
+        std::vector<float> l(128, 0.5f);
+        std::vector<float> r(128, 0.5f);
+        const double bpf = 2.0 / 48000.0; // 120 BPM
+        double beat = 0.0;
+        for (int b = 0; b < 2000; ++b) {
+            fx.set_time({beat, bpf});
+            fx.process(l.data(), r.data(), 128);
+            const double last = beat + bpf * 127.0;
+            if (b % 100 == 99) {
+                INFO("shape " << shape_index << " block " << b);
+                CHECK(pun::ui::autopan_position(s, last, 0.0, pun::ui::track_fx_seed(3, 2)) ==
+                      Approx(fx.position()).margin(1e-4));
+            }
+            beat += bpf * 128.0;
+        }
+    }
+
+    // MIDI learn: TREMOLO's names, the knobs value actions.
+    for (const auto* key : {"rate", "depth", "phase", "mix"}) {
+        TrackFxAction a{TrackFxAction::Kind::fx_control};
+        a.slot = 2;
+        a.key = key;
+        const auto name = pun::ui::track_fx_action_name(a);
+        CHECK(pun::ui::parse_track_fx_action(name) == a);
+        CHECK(pun::ui::is_track_fx_value_action(name));
+        CHECK(pun::ui::app_action_words(name).known);
+    }
+    CHECK_FALSE(pun::ui::is_track_fx_value_action("trackfx_fx3_shape"));
+
+    // Mod targets: named as TREMOLO's, in Hz, % and degrees.
+    const auto kind = static_cast<std::uint8_t>(EffectType::autopan);
+    CHECK(pun::ui::mod_target_name(pun::engine::track_fx_address(0, 1, A::free_hz), kind) == "T01 FX2 RATE");
+    CHECK(pun::ui::mod_target_name(pun::engine::track_fx_address(0, 1, A::depth), kind) == "T01 FX2 DEPTH");
+    CHECK(pun::ui::mod_target_name(pun::engine::track_fx_address(2, 3, A::phase), kind) == "T03 FX4 PHASE");
+    // Values as the 0..1 of the range: 0.05..20 Hz (log), 0..360 degrees.
+    CHECK(pun::ui::mod_target_value_text(pun::engine::track_fx_address(0, 1, A::free_hz), kind, 0.5f) == "1.00 HZ");
+    CHECK(pun::ui::mod_target_value_text(pun::engine::track_fx_address(0, 1, A::depth), kind, 0.8f) == "80%");
+    CHECK(pun::ui::mod_target_value_text(pun::engine::track_fx_address(0, 1, A::phase), kind, 0.75f) == "270 DEG");
+    CHECK(pun::ui::mod_target_value_text(pun::engine::track_fx_address(0, 1, pun::engine::track_fx_mix_param), kind,
+                                         0.6f) == "60%");
+
+    // The demo.
+    const auto demo = pun::ui::parse_track_fx_demo("autopan");
+    REQUIRE(demo);
+    CHECK(demo->fx.size() == 3);
 }
 
 TEST_CASE("track fx: edits through the view model reach the engine; slots stay where they are", "[ui][track_fx]")

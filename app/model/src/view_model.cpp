@@ -935,6 +935,11 @@ ViewModel::TrackFxView ViewModel::track_fx_of(std::size_t track) const
     return v;
 }
 
+double ViewModel::grid_beat_position() const noexcept
+{
+    return engine_.grid_beat_position();
+}
+
 std::uint32_t ViewModel::poll_track_fx()
 {
     auto v = track_fx_of(state_.selected);

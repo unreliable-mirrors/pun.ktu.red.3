@@ -232,6 +232,22 @@ TEST_CASE("assign mode: LO-FI's eight tiles and Mix are targets", "[ui][assign]"
     CHECK_FALSE(r.target("trackfx_fx3_drive")); // DISTORTION's
 }
 
+TEST_CASE("assign mode: AUTOPAN's Depth, Phase, Mix and FREE Rate are targets; the synced Rate is not", "[ui][assign]")
+{
+    Rig r;
+    REQUIRE(r.model->set_track_fx(0, 1, e::EffectType::autopan));
+    r.frame();
+    using A = e::AutopanEffect;
+    CHECK(r.target("trackfx_fx2_depth") == e::track_fx_address(0, 1, A::depth));
+    CHECK(r.target("trackfx_fx2_phase") == e::track_fx_address(0, 1, A::phase));
+    CHECK(r.target("trackfx_fx2_mix") == e::track_fx_address(0, 1, e::track_fx_mix_param));
+    CHECK_FALSE(r.target("trackfx_fx2_rate")); // synced: division and feel, two choices
+    CHECK_FALSE(r.target("trackfx_fx2_shape"));
+    REQUIRE(r.model->set_track_fx_param(0, 1, A::rate_mode, 1.0f));
+    r.frame();
+    CHECK(r.target("trackfx_fx2_rate") == e::track_fx_address(0, 1, A::free_hz));
+}
+
 TEST_CASE("assign mode: MIDI FX knobs map to their parameter; choices and taps have none", "[ui][assign]")
 {
     Rig r;

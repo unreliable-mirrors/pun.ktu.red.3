@@ -86,7 +86,7 @@ std::vector<std::string> every_app_action()
             a.knob = static_cast<u::EndCtl>(c);
             add(u::track_fx_action_name(a));
         }
-        for (int t = 0; t <= static_cast<int>(e::EffectType::lofi); ++t) { // LO-FI: issue #193
+        for (int t = 0; t <= static_cast<int>(e::EffectType::autopan); ++t) { // LO-FI: #193; AUTOPAN: #215
             for (const auto& spec : u::track_fx_controls(static_cast<e::EffectType>(t))) {
                 u::TrackFxAction a;
                 a.kind = K::fx_control;

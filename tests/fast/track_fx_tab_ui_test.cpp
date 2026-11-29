@@ -9,7 +9,7 @@
 // the CLIP tap; HEIGHT; at 64 a tap on an effect unfolds; MIDI learn picks
 // a part and a learned CC sets a knob; nothing takes the keyboard focus.
 // LO-FI (issue #193): picked from the add strip, AGE dragged up reaches
-// the engine.
+// the engine. AUTOPAN (issue #215): picked, Shape cycled, the live dot at 400.
 
 #include "TrackFx.h"
 
@@ -22,6 +22,8 @@
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
+
+#include <cmath>
 
 using Catch::Approx;
 using pun::app::TfxPart;
@@ -294,6 +296,97 @@ TEST_CASE("track fx ui: LO-FI from the add strip, AGE turned up reaches the engi
     CHECK(turned > 0.2f);
     CHECK(turned <= 1.0f);
     CHECK(chain().slots[0].params.values[L::wow] == 0.0f); // only AGE moved
+
+    CHECK_FALSE(tab.hasKeyboardFocus(true));
+    window.removeFromDesktop();
+}
+
+TEST_CASE("track fx ui: AUTOPAN from the add strip, Shape cycles to RANDOM; at 400 the dot follows its settings",
+          "[ui][track_fx][desktop]")
+{
+    using A = pun::engine::AutopanEffect;
+    juce::ScopedJuceInitialiser_GUI juce_init;
+    pun::engine::Engine engine;
+    engine.prepare(48000.0, 512);
+    pun::ui::ViewModel model(engine, [&](const pun::engine::Command& c) { return engine.push_command(c); });
+
+    // The 1280 bottom row at 400 (no audio device: the grid stays at beat 0).
+    juce::Component window;
+    TrackFxComponent tab(model);
+    window.setSize(1096, 400);
+    tab.setBounds(0, 0, 1096, 400);
+    tab.set_height(pun::ui::BottomHeight::grown);
+    window.addAndMakeVisible(tab);
+    pun::test::show_on_desktop(window);
+    auto* peer = window.getPeer();
+    REQUIRE(peer != nullptr);
+
+    double now = 0.0;
+    const auto frame = [&] {
+        now += 20.0;
+        tab.tick(model.update(now), now);
+    };
+    frame();
+    juce::int64 time = juce::Time::currentTimeMillis();
+    const auto mouse = [&](juce::Point<int> at, juce::ModifierKeys mods) {
+        time += 20;
+        pun::test::send_mouse(*peer, juce::MouseInputSource::InputSourceType::mouse, at.toFloat(), mods,
+                              juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation, time);
+    };
+    const auto tap = [&](juce::Component& c) {
+        REQUIRE(c.isShowing());
+        const auto p = window.getLocalPoint(&c, c.getLocalBounds().getCentre());
+        mouse(p, juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier));
+        mouse(p, juce::ModifierKeys());
+        frame();
+    };
+    const auto chain = [&] { return engine.track_fx(0); };
+
+    // + ADD on slot 2, AUTOPAN (the sixth type).
+    tap(tab.part(TfxPart::Kind::slot, 1));
+    REQUIRE(tab.tab_ui().mode() == Mode::add);
+    tap(tab.part(TfxPart::Kind::pick, 5));
+    REQUIRE(chain().slots[1].type == EffectType::autopan);
+
+    // TREMOLO's tiles, every one shown at 400; Shape tapped five times: RANDOM.
+    for (const auto* key : {"rate", "depth", "shape", "phase", "mix", "ratemode", "launch"}) {
+        INFO(key);
+        auto* c = tab.slot_control(1, *pun::ui::track_fx_control_index(EffectType::autopan, key));
+        REQUIRE(c != nullptr);
+        CHECK(c->isShowing());
+        CHECK(c->getWidth() >= 44);
+    }
+    auto* shape = tab.slot_control(1, *pun::ui::track_fx_control_index(EffectType::autopan, "shape"));
+    for (int k = 0; k < 5; ++k) {
+        tap(*shape);
+    }
+    CHECK(chain().slots[1].params.values[A::shape] == 5.0f);
+    tap(*shape);
+    CHECK(chain().slots[1].params.values[A::shape] == 0.0f); // round to SINE
+
+    // The picture; the dot at the grid's beat 0: SINE at PHASE 90 is right.
+    CHECK(tab.part(TfxPart::Kind::picture, 1).isShowing());
+    CHECK(tab.pan_position(1) == Catch::Approx(0.0f).margin(1e-6)); // SINE at 0: the centre
+    REQUIRE(model.set_track_fx_param(0, 1, A::phase, 90.0f));
+    REQUIRE(model.set_track_fx_param(0, 1, A::depth, 0.8f));
+    frame();
+    CHECK(tab.pan_position(1) == Catch::Approx(0.8f));
+    // Off: the sound isn't moved, the dot rests in the centre.
+    REQUIRE(model.set_track_fx_on(0, 1, false));
+    frame();
+    CHECK(tab.pan_position(1) == 0.0f);
+    REQUIRE(model.set_track_fx_on(0, 1, true));
+    // FREE at 1 Hz runs on the picture's own clock: a quarter cycle in 250 ms.
+    REQUIRE(model.set_track_fx_param(0, 1, A::rate_mode, 1.0f));
+    REQUIRE(model.set_track_fx_param(0, 1, A::free_hz, 1.0f));
+    REQUIRE(model.set_track_fx_param(0, 1, A::phase, 0.0f));
+    frame();
+    const float p0 = tab.pan_position(1);
+    for (int k = 0; k < 12; ++k) {
+        frame();
+    }
+    CHECK(tab.pan_position(1) != p0);
+    CHECK(std::abs(tab.pan_position(1)) <= 0.8f + 1e-6f);
 
     CHECK_FALSE(tab.hasKeyboardFocus(true));
     window.removeFromDesktop();

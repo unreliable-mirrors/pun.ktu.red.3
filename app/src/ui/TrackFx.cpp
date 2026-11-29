@@ -109,13 +109,61 @@ juce::Path curve_path(const std::vector<float>& ys, juce::Rectangle<float> r)
     return p;
 }
 
+// AUTOPAN's picture (issue #215): the line's ends and height in a picture
+// part's bounds (under the caption, inside the frame, room for L and R).
+struct PanLine {
+    float x0 = 0.0f;
+    float x1 = 0.0f;
+    float cy = 0.0f;
+    [[nodiscard]] float at(float pos) const noexcept { return 0.5f * (x0 + x1) + 0.5f * (x1 - x0) * pos; }
+};
+constexpr float pan_dot = 18.0f; // the dot's diameter
+
+PanLine pan_line(juce::Rectangle<int> r)
+{
+    r.removeFromTop(16); // the caption
+    const auto box = r.reduced(3).toFloat();
+    return {box.getX() + 22.0f, box.getRight() - 22.0f, box.getCentreY()};
+}
+
+juce::Rectangle<int> pan_dot_bounds(juce::Rectangle<int> r, float pos)
+{
+    const auto l = pan_line(r);
+    const float x = l.at(std::clamp(pos, -1.0f, 1.0f));
+    return juce::Rectangle<float>(x - pan_dot / 2.0f, l.cy - pan_dot / 2.0f, pan_dot, pan_dot).getSmallestIntegerContainer().expanded(2);
+}
+
+// The line, its centre and ends, L and R, and DEPTH's swing as a dim bar.
+void draw_pan_line(juce::Graphics& g, juce::Rectangle<int> r, float reach, juce::Colour c)
+{
+    const auto l = pan_line(r);
+    auto box = r.withTrimmedTop(16).reduced(3);
+    g.setFont(theme::font(14.0f));
+    text_cache::draw(g, "L", box.removeFromLeft(16), juce::Justification::centred, false, c);
+    text_cache::draw(g, "R", box.removeFromRight(16), juce::Justification::centred, false, c);
+    const float half = 0.5f * (l.x1 - l.x0);
+    const float cx = 0.5f * (l.x0 + l.x1);
+    g.setColour(theme::dim(c));
+    g.fillRect(juce::Rectangle<float>(cx - half * reach, l.cy - 5.0f, 2.0f * half * reach, 10.0f));
+    g.setColour(c);
+    g.fillRect(juce::Rectangle<float>(l.x0, l.cy - 1.0f, l.x1 - l.x0, 2.0f));
+    g.fillRect(juce::Rectangle<float>(cx - 1.0f, l.cy - 9.0f, 2.0f, 18.0f));
+    g.fillRect(juce::Rectangle<float>(l.x0 - 1.0f, l.cy - 6.0f, 2.0f, 12.0f));
+    g.fillRect(juce::Rectangle<float>(l.x1 - 1.0f, l.cy - 6.0f, 2.0f, 12.0f));
+}
+
 void draw_picture(juce::Graphics& g, const ui::FxPicture& pic, juce::Rectangle<int> r, juce::Colour c)
 {
+    const auto whole = r;
     g.setFont(theme::font(11.0f));
     text_cache::draw(g, str(pic.caption), r.removeFromTop(14), juce::Justification::centredLeft, true, c);
     r.removeFromTop(2);
     g.setColour(theme::dim(c));
     g.drawRect(r, 1);
+    if (pic.pan_line) {
+        draw_pan_line(g, whole, pic.reach, c);
+        return; // the dot is drawn live over it (paint_picture_live)
+    }
     const auto box = r.reduced(3).toFloat();
     if (!pic.b.empty()) {
         juce::Path dashed;
@@ -221,6 +269,9 @@ void TfxPart::paint(juce::Graphics& g)
         image_look_ = look_;
     }
     g.drawImage(image_, getLocalBounds().toFloat());
+    if (kind_ == Kind::picture) {
+        owner_.paint_picture_live(g, *this); // AUTOPAN's dot (issue #215)
+    }
 }
 
 void TfxPart::set_look(const juce::String& look)
@@ -474,11 +525,61 @@ void TrackFxComponent::visibilityChanged()
 // ---------------------------------------------------------------------------
 // Per frame
 
-void TrackFxComponent::tick(std::uint32_t, double)
+void TrackFxComponent::tick(std::uint32_t, double now_ms)
 {
     if (isVisible()) {
         after_change();
     }
+    update_pan_dots(now_ms);
+}
+
+void TrackFxComponent::update_pan_dots(double now_ms)
+{
+    // AUTOPAN (issue #215): where each slot's sound is now, from its settings
+    // and the grid's beat (FREE: this clock's cycles); only the dot's old and
+    // new squares repaint, the line stays the cached image.
+    const double dt = last_tick_ms_ >= 0.0 ? std::clamp((now_ms - last_tick_ms_) / 1000.0, 0.0, 0.25) : 0.0;
+    last_tick_ms_ = now_ms;
+    const auto& v = view();
+    const double beat = model_.grid_beat_position();
+    for (std::size_t i = 0; i < ui::track_fx_slots; ++i) {
+        const auto& s = v.chain.slots[i];
+        if (s.type != EffectType::autopan) {
+            free_cycles_[i] = 0.0;
+            pan_pos_[i] = 0.0f;
+            continue;
+        }
+        free_cycles_[i] += ui::autopan_free_hz(s) * dt;
+        // Off or bypassed it doesn't move the sound: the dot rests in the centre.
+        const bool live = s.on && !v.chain.bypass;
+        pan_pos_[i] = live ? ui::autopan_position(s, beat, free_cycles_[i], ui::track_fx_seed(v.track, i)) : 0.0f;
+        auto& p = *pictures_[i];
+        if (!p.isShowing()) {
+            dot_drawn_[i] = {};
+            continue;
+        }
+        const auto r = pan_dot_bounds(p.getLocalBounds(), pan_pos_[i]);
+        if (r != dot_drawn_[i]) {
+            p.repaint(dot_drawn_[i].isEmpty() ? r : dot_drawn_[i].getUnion(r));
+            dot_drawn_[i] = r;
+        }
+    }
+}
+
+void TrackFxComponent::paint_picture_live(juce::Graphics& g, const TfxPart& part) const
+{
+    const auto i = static_cast<std::size_t>(part.index());
+    const auto& v = view();
+    if (i >= ui::track_fx_slots || v.chain.slots[i].type != EffectType::autopan) {
+        return;
+    }
+    const auto& s = v.chain.slots[i];
+    const auto ink = s.on && !v.chain.bypass ? colour_ : theme::dim(colour_);
+    const auto dot = pan_dot_bounds(part.getLocalBounds(), pan_pos_[i]).toFloat().reduced(2.0f);
+    g.setColour(theme::background);
+    g.fillEllipse(dot.expanded(2.0f)); // a ring of background: the dot stands off the line
+    g.setColour(ink);
+    g.fillEllipse(dot);
 }
 
 void TrackFxComponent::after_change()

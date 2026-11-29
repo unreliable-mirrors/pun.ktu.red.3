@@ -13,7 +13,7 @@
 //   at 64 a tap unfolds the row to 220) and its controls inline (tile knobs
 //   and choice tiles; at 400 also the second-level settings and a live
 //   picture). An empty slot is + ADD: the add strip for that slot.
-// - The add strip (TREMOLO, DISTORTION, BITCRUSHER, FILTER, LO-FI, CANCEL) and the
+// - The add strip (TREMOLO, DISTORTION, BITCRUSHER, FILTER, LO-FI, AUTOPAN, CANCEL) and the
 //   edit strip (EditStrip, 0102: MOVE, DUPLICATE, REPLACE, the two-step
 //   delete, DONE).
 // - The channel end: COMP (ON, the knobs, AUTO, the grey GR bar; Knee and
@@ -118,6 +118,10 @@ public:
 
     // TfxPart's callbacks.
     void paint_part(juce::Graphics& g, const TfxPart& part) const;
+    // Over a picture's cached image: AUTOPAN's dot where the sound is now (issue #215).
+    void paint_picture_live(juce::Graphics& g, const TfxPart& part) const;
+    // Issue #215 (tests): AUTOPAN's position in a slot as last drawn, -1..1.
+    [[nodiscard]] float pan_position(std::size_t slot) const noexcept { return slot < pan_pos_.size() ? pan_pos_[slot] : 0.0f; }
     void part_released(const TfxPart& part, ui::PressGesture::Release release, juce::Point<int> at);
     void part_long_pressed(const TfxPart& part);
     [[nodiscard]] bool learning() const noexcept { return learn_ != nullptr && learn_->on(); }
@@ -148,6 +152,7 @@ private:
     [[nodiscard]] juce::String learn_tag(const std::string& action) const;
     void apply_learn_mode();
     void build_hits();
+    void update_pan_dots(double now_ms);
 
     ui::ViewModel& model_;
     ui::TrackFxUi ui_;
@@ -180,6 +185,12 @@ private:
     std::array<float, ui::end_ctl_count> end_shown_{};
     int auto_shown_ = -1;
     std::array<int, 2> tap_shown_{-1, -1};
+
+    // AUTOPAN's live dots (issue #215): the position, FREE's own clock, where drawn.
+    std::array<float, ui::track_fx_slots> pan_pos_{};
+    std::array<double, ui::track_fx_slots> free_cycles_{};
+    std::array<juce::Rectangle<int>, ui::track_fx_slots> dot_drawn_{};
+    double last_tick_ms_ = -1.0;
 
     std::vector<Hit> hits_;
     juce::String laid_key_;

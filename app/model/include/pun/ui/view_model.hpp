@@ -275,6 +275,9 @@ public:
         double sample_rate = 48000.0;
     };
     [[nodiscard]] const TrackFxView& track_fx() const noexcept { return track_fx_; }
+    // Issue #215: the grid's beat now (an atomic the audio thread writes each
+    // block), for AUTOPAN's live dot; it runs while stopped too.
+    [[nodiscard]] double grid_beat_position() const noexcept;
     // Any track's (a mapping pinned to a track).
     [[nodiscard]] TrackFxView track_fx_of(std::size_t track) const;
     bool set_track_fx(std::size_t track, std::size_t slot, engine::EffectType type); // add or replace
