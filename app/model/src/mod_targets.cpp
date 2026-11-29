@@ -92,6 +92,8 @@ constexpr std::array<std::string_view, 8> lofi_names{"AGE",  "WOW",     "FLUTTER
 constexpr std::array<std::string_view, 8> slot_delay_names{"RATE MODE", "RATE", "RATE", "FDBK",
                                                            "HP",        "LP",   "PING", "TAIL"};
 // REVERB in a slot: ReverbEffect's indices are the return's (reverb_names below).
+constexpr std::array<std::string_view, 8> eq_names{"LOW CUT",  "LOW GAIN", "LOW FREQ",  "MID GAIN",
+                                                   "MID FREQ", "MID Q",    "HIGH GAIN", "HIGH FREQ"}; // issue #228
 // MIDI FX by type (midi_fx.hpp).
 constexpr std::array<std::string_view, 7> arp_names{"MODE", "DIVISION", "FEEL", "OCTAVES", "GATE", "SWING", "LATCH"};
 constexpr std::array<std::string_view, 8> chord_names{"SHAPE",      "INVERSION", "VOICING",  "STRUM",
@@ -123,6 +125,7 @@ std::string track_fx_param_name(engine::EffectType type, std::size_t param)
     case EffectType::lofi: n = pick(lofi_names, param); break;
     case EffectType::delay: n = pick(slot_delay_names, param); break; // issue #220
     case EffectType::reverb: n = pick(reverb_names, param); break;
+    case EffectType::eq: n = pick(eq_names, param); break; // issue #228
     case EffectType::none: break;
     }
     return n.empty() ? param_number(param) : std::string(n);
@@ -176,8 +179,10 @@ std::string modulator_setting_name(ModType type, std::size_t setting)
 // How a target's value reads.
 // lofi_lp / lofi_hp: LO-FI's band knobs, 0..1 read in Hz ("OPEN" at 0; issue #193).
 // delay_hp / delay_lp: a slot DELAY's HP and LP in Hz, "OFF" at 20 Hz / 20 kHz (issue #220).
+// eq_cut: EQ's low cut in Hz, "OFF" at its bottom; q: "Q 0.70" (issue #228).
 enum class Fmt : std::uint8_t {
-    plain, db, hz, ms, seconds, pct, pan, oct, st, deg, ratio, bits, times, tilt, tone, lofi_lp, lofi_hp, delay_hp, delay_lp
+    plain, db, hz, ms, seconds, pct, pan, oct, st, deg, ratio, bits, times, tilt, tone, lofi_lp, lofi_hp, delay_hp, delay_lp,
+    eq_cut, q
 };
 
 Fmt fmt_of(const ModAddress& a, std::uint8_t kind) noexcept
@@ -238,6 +243,17 @@ Fmt fmt_of(const ModAddress& a, std::uint8_t kind) noexcept
             return a.param == engine::ReverbEffect::decay       ? Fmt::seconds
                    : a.param == engine::ReverbEffect::pre_delay ? Fmt::ms
                                                                 : Fmt::pct;
+        case EffectType::eq: { // issue #228: Hz, dB and Q, the low cut OFF at its bottom
+            using E = engine::EqEffect;
+            switch (a.param) {
+            case E::low_cut: return Fmt::eq_cut;
+            case E::low_gain:
+            case E::mid_gain:
+            case E::high_gain: return Fmt::db;
+            case E::mid_q: return Fmt::q;
+            default: return Fmt::hz;
+            }
+        }
         default: return Fmt::plain;
         }
     }
@@ -334,6 +350,8 @@ std::string format(Fmt f, float v)
     case Fmt::lofi_hp: return v <= 0.0f ? std::string("OPEN") : format(Fmt::hz, lofi_hz(f, v));
     case Fmt::delay_hp: return v <= engine::DelayEffect::min_hz * 1.001f ? std::string("OFF") : format(Fmt::hz, v);
     case Fmt::delay_lp: return v >= engine::DelayEffect::max_hz * 0.999f ? std::string("OFF") : format(Fmt::hz, v);
+    case Fmt::eq_cut: return engine::EqEffect::cut_on(v) ? format(Fmt::hz, v) : std::string("OFF");
+    case Fmt::q: std::snprintf(b, sizeof b, "Q %.2f", d); break;
     case Fmt::seconds: return format(Fmt::ms, v * 1000.0f);
     case Fmt::ms:
         if (v >= 1000.0f) {
@@ -506,7 +524,8 @@ std::string signed_delta(Fmt f, float d)
     case Fmt::hz:
     case Fmt::tone:
     case Fmt::lofi_lp:
-    case Fmt::lofi_hp: return sign + format(Fmt::hz, m); // worked out in Hz by the caller
+    case Fmt::lofi_hp:
+    case Fmt::eq_cut: return sign + format(Fmt::hz, m); // worked out in Hz by the caller
     case Fmt::seconds: return sign + format(Fmt::ms, m * 1000.0f);
     case Fmt::ms: return sign + format(Fmt::ms, m);
     case Fmt::pct: std::snprintf(b, sizeof b, "%+d%%", static_cast<int>(std::lround(dd * 100.0))); break;
@@ -523,6 +542,7 @@ std::string signed_delta(Fmt f, float d)
     case Fmt::times: std::snprintf(b, sizeof b, "%+.1fX", dd); break;
     case Fmt::tilt: std::snprintf(b, sizeof b, "%+.2f", dd); break;
     case Fmt::plain: std::snprintf(b, sizeof b, m >= 10.0f ? "%+.0f" : "%+.2f", dd); break;
+    case Fmt::q: std::snprintf(b, sizeof b, "%+.2f Q", dd); break;
     }
     return b;
 }
@@ -562,6 +582,9 @@ std::string mod_offset_unit_text(const ModAddress& address, std::uint8_t kind, s
         }
         v0 = lofi_hz(f, v0);
         v1 = lofi_hz(f, v1);
+    }
+    if (f == Fmt::eq_cut && !engine::EqEffect::cut_on(v1)) {
+        return "OFF"; // the low cut back at its bottom: the value it reaches (issue #228)
     }
     return signed_delta(f, v1 - v0);
 }

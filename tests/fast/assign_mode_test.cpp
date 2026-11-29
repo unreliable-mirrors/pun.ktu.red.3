@@ -279,6 +279,24 @@ TEST_CASE("assign mode: DELAY's FREE time, Fdbk, HP, LP and REVERB's Size, Decay
     CHECK_FALSE(r.target("trackfx_fx3_feedback")); // DELAY's, not REVERB's
 }
 
+TEST_CASE("assign mode: EQ's eight tiles and Mix are targets", "[ui][assign]")
+{
+    Rig r;
+    REQUIRE(r.model->set_track_fx(0, 3, e::EffectType::eq));
+    r.frame();
+    using Q = e::EqEffect;
+    CHECK(r.target("trackfx_fx4_lowcut") == e::track_fx_address(0, 3, Q::low_cut));
+    CHECK(r.target("trackfx_fx4_lowgain") == e::track_fx_address(0, 3, Q::low_gain));
+    CHECK(r.target("trackfx_fx4_lowfreq") == e::track_fx_address(0, 3, Q::low_freq));
+    CHECK(r.target("trackfx_fx4_midgain") == e::track_fx_address(0, 3, Q::mid_gain));
+    CHECK(r.target("trackfx_fx4_midfreq") == e::track_fx_address(0, 3, Q::mid_freq));
+    CHECK(r.target("trackfx_fx4_midq") == e::track_fx_address(0, 3, Q::mid_q));
+    CHECK(r.target("trackfx_fx4_highgain") == e::track_fx_address(0, 3, Q::high_gain));
+    CHECK(r.target("trackfx_fx4_highfreq") == e::track_fx_address(0, 3, Q::high_freq));
+    CHECK(r.target("trackfx_fx4_mix") == e::track_fx_address(0, 3, e::track_fx_mix_param));
+    CHECK_FALSE(r.target("trackfx_fx4_lowpass")); // LO-FI's
+}
+
 TEST_CASE("assign mode: MIDI FX knobs map to their parameter; choices and taps have none", "[ui][assign]")
 {
     Rig r;

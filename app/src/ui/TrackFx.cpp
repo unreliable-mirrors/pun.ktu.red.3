@@ -220,6 +220,14 @@ void draw_picture(juce::Graphics& g, const ui::FxPicture& pic, juce::Rectangle<i
             }
         }
     }
+    if (pic.log_axis) {
+        // EQ (issue #228): the log axis's 100 Hz / 1 kHz / 10 kHz lines. The
+        // track's POST spectrum goes here, faint behind the curve (#225).
+        g.setColour(theme::dim(c).withMultipliedAlpha(0.6f));
+        for (const float x : pic.grid_x) {
+            g.fillRect(juce::Rectangle<float>(box.getX() + box.getWidth() * x, box.getY(), 1.0f, box.getHeight()));
+        }
+    }
     if (!pic.b.empty()) {
         juce::Path dashed;
         const float dashes[] = {4.0f, 3.0f};
@@ -230,6 +238,16 @@ void draw_picture(juce::Graphics& g, const ui::FxPicture& pic, juce::Rectangle<i
     if (!pic.a.empty()) {
         g.setColour(c);
         g.strokePath(curve_path(pic.a, box), juce::PathStrokeType(2.0f));
+    }
+    // EQ's bands (issue #228): a dot on the curve at each, ringed in the background.
+    constexpr float dot_d = 9.0f;
+    for (const auto& d : pic.dots) {
+        const juce::Point<float> at(box.getX() + box.getWidth() * d[0], box.getBottom() - box.getHeight() * d[1]);
+        const auto e = juce::Rectangle<float>(dot_d, dot_d).withCentre(at);
+        g.setColour(theme::background);
+        g.fillEllipse(e.expanded(2.0f));
+        g.setColour(c);
+        g.fillEllipse(e);
     }
 }
 
@@ -659,6 +677,36 @@ void TrackFxComponent::paint_picture_live(juce::Graphics& g, const TfxPart& part
     g.fillEllipse(dot);
 }
 
+engine::FxSlotStatus TrackFxComponent::picture_slot(std::size_t slot) const
+{
+    auto s = view().chain.slots[slot % ui::track_fx_slots];
+    const auto& sc = slot_controls_[slot % ui::track_fx_slots];
+    if (s.type != EffectType::eq || sc.type != s.type) {
+        return s;
+    }
+    // EQ (issue #228): the curve follows modulation, each tile's value after
+    // it as its brackets show it (the bracket driver, ~30 Hz).
+    const auto specs = ui::track_fx_controls(s.type);
+    for (std::size_t k = 0; k < sc.controls.size() && k < specs.size(); ++k) {
+        if (specs[k].kind != TfxCtlKind::tile) {
+            continue;
+        }
+        const auto* knob = static_cast<const ValueControl*>(sc.controls[k].get());
+        const auto& mod = knob->mod_brackets();
+        if (!mod.value) {
+            continue;
+        }
+        for (const auto& [p, value] : ui::track_fx_set_value(s, k, ui::from_normal(knob->spec(), *mod.value))) {
+            if (p == ui::mix_index) {
+                s.mix = value;
+            } else if (p < s.params.values.size()) {
+                s.params.values[p] = value;
+            }
+        }
+    }
+    return s;
+}
+
 void TrackFxComponent::after_change()
 {
     const auto& v = view();
@@ -726,10 +774,10 @@ void TrackFxComponent::rebuild_slot(std::size_t slot)
                 write(track(), slot, ui::track_fx_set_value(view().chain.slots[slot], i, value));
                 after_change();
             };
-            knob->set_format([this, slot, i](float value) {
+            knob->set_format([this, slot, i, k = knob.get()](float value) {
                 const auto& st = view().chain.slots[slot];
                 if (const auto t = ui::track_fx_value_text(st, i, value, view().sample_rate)) {
-                    return str(*t);
+                    return str(ui::fit_tile_text(*t, k->getWidth())); // EQ's "+4.5 DB" reads "+4.5" at 44 px
                 }
                 return str(ui::format_value(ui::track_fx_ctl_value_spec(st, i), value));
             });
@@ -887,8 +935,8 @@ juce::String TrackFxComponent::look_of(const TfxPart& part) const
           << static_cast<int>(ui::track_fx_count(v.chain)) << "|" << note_;
         break;
     case Kind::picture: {
-        const auto& s = v.chain.slots[static_cast<std::size_t>(part.index())];
-        k << static_cast<int>(s.type) << (s.on ? 1 : 0) << (v.chain.bypass ? 1 : 0) << "|" << s.mix;
+        const auto s = picture_slot(static_cast<std::size_t>(part.index()));
+        k << static_cast<int>(s.type) << (s.on ? 1 : 0) << (v.chain.bypass ? 1 : 0) << "|" << s.mix << "|" << v.sample_rate;
         for (const float p : s.params.values) {
             k << "," << p;
         }
@@ -1636,9 +1684,12 @@ void TrackFxComponent::paint_part(juce::Graphics& g, const TfxPart& part) const
         break;
     }
     case Kind::picture: {
-        const auto& s = v.chain.slots[static_cast<std::size_t>(part.index())];
+        const auto s = picture_slot(static_cast<std::size_t>(part.index()));
         const auto ink = s.on && !v.chain.bypass ? colour_ : theme::dim(colour_);
-        draw_picture(g, ui::track_fx_picture(s, 120, model_.state().transport.tempo_bpm), r, ink);
+        // EQ's curve (issue #228) more finely: drawn once per look, as every picture.
+        draw_picture(g, ui::track_fx_picture(s, s.type == EffectType::eq ? 192 : 120, model_.state().transport.tempo_bpm,
+                                             v.sample_rate),
+                     r, ink);
         break;
     }
     case Kind::add_title: {

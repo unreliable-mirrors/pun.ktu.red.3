@@ -19,8 +19,9 @@
 //   its value there for a moment). Folded: the 8 heads in one row (from 110
 //   px the ON square and a name that unfolds onto that slot's page; narrower
 //   the whole head is the ON toggle).
-// - The add strip (TREMOLO, DISTORTION, BITCRUSHER, FILTER, LO-FI, AUTOPAN, DELAY, REVERB,
-//   CANCEL; DELAY's taps and REVERB's decay are their 400 pictures, issue #220) and the
+// - The add strip (TREMOLO, DISTORTION, BITCRUSHER, FILTER, LO-FI, AUTOPAN, DELAY, REVERB, EQ,
+//   CANCEL; DELAY's taps and REVERB's decay are their 400 pictures, issue #220; EQ's
+//   response curve, issue #228) and the
 //   edit strip (EditStrip, 0102: MOVE, DUPLICATE, REPLACE, the two-step
 //   delete, DONE), each with all 8 heads under it: + ADD into any empty
 //   one, or (editing) a tap on another head swaps the two.
@@ -136,6 +137,10 @@ public:
     [[nodiscard]] juce::String flash(std::size_t slot) const { return slot < flash_.size() ? flash_[slot] : juce::String(); }
     [[nodiscard]] const juce::String& strip_note() const noexcept { return note_; }
     [[nodiscard]] const ui::TrackFxStripLayout& strip_layout() const noexcept { return strip_layout_; }
+    // A slot as its 400 picture draws it: EQ's with the tiles' values after
+    // modulation (their brackets' value, issue #228); the settings for the
+    // others. Tests read it too.
+    [[nodiscard]] engine::FxSlotStatus picture_slot(std::size_t slot) const;
     void part_released(const TfxPart& part, ui::PressGesture::Release release, juce::Point<int> at);
     void part_long_pressed(const TfxPart& part);
     [[nodiscard]] bool learning() const noexcept { return learn_ != nullptr && learn_->on(); }

@@ -24,6 +24,7 @@ using engine::CompParam;
 using engine::DelayEffect;
 using engine::DistortionEffect;
 using engine::ReverbEffect;
+using engine::EqEffect;
 using engine::EffectType;
 using engine::FilterEffect;
 using engine::FxSlotStatus;
@@ -241,6 +242,75 @@ static_assert(AutopanEffect::rate_mode == TremoloEffect::rate_mode && AutopanEff
 constexpr std::array<std::string_view, 6> pan_shape_names{"SINE", "TRI", "SQUARE", "SAW UP", "SAW DN", "RANDOM"};
 static_assert(AutopanEffect::shape_count == static_cast<int>(pan_shape_names.size()));
 
+// EQ (issue #228, ADR 0255): by band, the gains over their frequencies (3 x
+// 2, track_fx_grid_columns); Low Cut, Mid Q and Mix at 400. Keys are unique
+// across the types (LO-FI has lowpass / highpass).
+constexpr std::array<TfxCtlSpec, 9> eq_ctls{{
+    {"lowgain", "Low", K::tile, false},
+    {"midgain", "Mid", K::tile, false},
+    {"highgain", "High", K::tile, false},
+    {"lowfreq", "Low F", K::tile, false, "Lo F"},
+    {"midfreq", "Mid F", K::tile, false},
+    {"highfreq", "High F", K::tile, false, "Hi F"},
+    {"lowcut", "Low Cut", K::tile, true, "Cut"},
+    {"midq", "Mid Q", K::tile, true},
+    {"mix", "Mix", K::tile, true},
+}};
+constexpr std::array<std::pair<std::string_view, std::size_t>, 8> eq_keys{{
+    {"lowcut", EqEffect::low_cut},
+    {"lowgain", EqEffect::low_gain},
+    {"lowfreq", EqEffect::low_freq},
+    {"midgain", EqEffect::mid_gain},
+    {"midfreq", EqEffect::mid_freq},
+    {"midq", EqEffect::mid_q},
+    {"highgain", EqEffect::high_gain},
+    {"highfreq", EqEffect::high_freq},
+}};
+// The low cut's knob below this is OFF (its bottom, 20 Hz): the first 1.2%
+// of its travel, so OFF is easy to reach by hand.
+constexpr float eq_cut_snap_hz = 21.0f;
+
+// An EQ tile's parameter (all but Mix), or none.
+std::optional<std::size_t> eq_param(const FxSlotStatus& slot, std::size_t ctl) noexcept
+{
+    if (slot.type != EffectType::eq || ctl >= eq_ctls.size()) {
+        return std::nullopt;
+    }
+    for (const auto& [key, p] : eq_keys) {
+        if (key == eq_ctls[ctl].key) {
+            return p;
+        }
+    }
+    return std::nullopt;
+}
+
+bool eq_gain_param(std::size_t p) noexcept
+{
+    return p == EqEffect::low_gain || p == EqEffect::mid_gain || p == EqEffect::high_gain;
+}
+
+ValueSpec eq_spec(std::size_t p)
+{
+    using E = EqEffect;
+    switch (p) {
+    case E::low_cut: return ValueSpec{E::cut_off_hz, E::max_cut_hz, E::cut_off_hz, 0, Curve::exponential, "HZ"};
+    case E::low_freq: return ValueSpec{E::min_low_hz, E::max_low_hz, E::default_low_hz, 0, Curve::exponential, "HZ"};
+    case E::mid_freq: return ValueSpec{E::min_mid_hz, E::max_mid_hz, E::default_mid_hz, 0, Curve::exponential, "HZ"};
+    case E::mid_q: return ValueSpec{E::min_q, E::max_q, E::default_q, 2, Curve::exponential, ""};
+    case E::high_freq: return ValueSpec{E::min_high_hz, E::max_high_hz, E::default_high_hz, 0, Curve::exponential, "HZ"};
+    default: break;
+    }
+    // The gains: bipolar, filled up or down from the 0 dB line; a double tap is 0 dB.
+    return ValueSpec{-E::max_gain_db, E::max_gain_db, 0.0f, 1, Curve::linear, " DB", true};
+}
+
+// The head's gain: "L-3", "M+4", "H0".
+std::string eq_head_gain(char band, float db)
+{
+    const int d = static_cast<int>(std::lround(std::clamp(db, -EqEffect::max_gain_db, EqEffect::max_gain_db)));
+    return std::string(1, band) + (d > 0 ? "+" : "") + std::to_string(d);
+}
+
 // In parameter order: LO-FI's control k (before Mix) is its parameter k.
 static_assert(engine::LofiEffect::age == 0 && engine::LofiEffect::drive == 3 && engine::LofiEffect::high_pass == 7);
 
@@ -433,6 +503,7 @@ std::string track_fx_name(EffectType type)
     case EffectType::autopan: return "AUTOPAN";
     case EffectType::delay: return "DELAY";   // issue #220
     case EffectType::reverb: return "REVERB"; // issue #220
+    case EffectType::eq: return "EQ"; // issue #228
     case EffectType::pass_through: return "TEST";
     case EffectType::none: break;
     }
@@ -515,6 +586,7 @@ std::span<const TfxCtlSpec> track_fx_controls(EffectType type) noexcept
     case EffectType::autopan: return tremolo_ctls; // issue #215: the same tiles
     case EffectType::delay: return delay_ctls;     // issue #220
     case EffectType::reverb: return reverb_ctls;
+    case EffectType::eq: return eq_ctls;           // issue #228
     default: break;
     }
     return {};
@@ -522,7 +594,8 @@ std::span<const TfxCtlSpec> track_fx_controls(EffectType type) noexcept
 
 int track_fx_grid_columns(EffectType type) noexcept
 {
-    return type == EffectType::delay || type == EffectType::reverb ? 3 : 0;
+    // EQ (issue #228, ADR 0255): LOW, MID, HIGH over their frequencies.
+    return type == EffectType::delay || type == EffectType::reverb || type == EffectType::eq ? 3 : 0;
 }
 
 std::size_t track_fx_main_count(EffectType type) noexcept
@@ -663,6 +736,9 @@ ValueSpec track_fx_ctl_value_spec(const FxSlotStatus& slot, std::size_t ctl)
     if (lofi_param(slot, ctl)) {
         return ValueSpec{0.0f, 100.0f, 0.0f, 0, Curve::linear, "%"}; // 0 neutral (0225)
     }
+    if (const auto p = eq_param(slot, ctl)) {
+        return eq_spec(*p); // issue #228: in their units, Hz, dB, Q
+    }
     if (key == "rate") {
         const bool pan = is_autopan(slot);
         if (tremolo_free(slot)) {
@@ -741,6 +817,15 @@ std::optional<std::string> track_fx_value_text(const FxSlotStatus& slot, std::si
     if (key == "lowpass" || key == "highpass") {
         return lofi_band_text(key == "lowpass", value / 100.0f);
     }
+    if (const auto p = eq_param(slot, ctl)) { // issue #228
+        if (*p == EqEffect::low_cut) {
+            return eq_cut_text(value);
+        }
+        if (*p == EqEffect::mid_q) {
+            return eq_q_text(value);
+        }
+        return eq_gain_param(*p) ? eq_gain_text(value) : eq_hz_text(value);
+    }
     if (key == "rate" && !tremolo_free(slot)) {
         const auto rates = sync_rates_of(slot);
         const auto i = static_cast<std::size_t>(std::clamp(static_cast<int>(std::lround(value)), 0,
@@ -768,6 +853,15 @@ std::optional<std::string> track_fx_value_text(const FxSlotStatus& slot, std::si
         return (b < 10 ? "0" : "") + std::to_string(b) + " BIT";
     }
     return std::nullopt;
+}
+
+std::string fit_tile_text(std::string text, int tile_w)
+{
+    constexpr std::string_view db = " DB";
+    if (tile_w < 56 && text.size() > db.size() && std::string_view(text).ends_with(db)) {
+        text.resize(text.size() - db.size());
+    }
+    return text;
 }
 
 TfxCtlState track_fx_ctl_state(const FxSlotStatus& slot, std::size_t ctl)
@@ -812,6 +906,11 @@ TfxCtlState track_fx_ctl_state(const FxSlotStatus& slot, std::size_t ctl)
         } else if (key == "tail") {
             s.index = switch_on(slot, ReverbEffect::tail_on_stop, true) ? 1 : 0;
         }
+        return s;
+    }
+    if (const auto p = eq_param(slot, ctl)) { // issue #228: in their units
+        const auto spec = eq_spec(*p);
+        s.value = std::clamp(param(slot, *p), spec.min, spec.max);
         return s;
     }
     if (const auto p = lofi_param(slot, ctl)) {
@@ -961,6 +1060,9 @@ TfxWrites track_fx_set_value(const FxSlotStatus& slot, std::size_t ctl, float va
     if (const auto p = lofi_param(slot, ctl)) {
         return {{*p, v / 100.0f}};
     }
+    if (const auto p = eq_param(slot, ctl)) { // issue #228: in their units; the low cut's bottom is OFF
+        return {{*p, *p == EqEffect::low_cut && v < eq_cut_snap_hz ? EqEffect::cut_off_hz : v}};
+    }
     if (key == "rate") {
         if (tremolo_free(slot)) {
             return {{TremoloEffect::free_hz, v}};
@@ -1047,10 +1149,43 @@ std::string track_fx_summary(const FxSlotStatus& s, double sample_rate)
                decay_text(reverb_decay(s)) + " S" + std::string(dot) + "PRE " +
                std::to_string(static_cast<int>(std::lround(reverb_pre(s)))) + " MS";
         break;
+    case EffectType::eq: { // issue #228: "CUT 95HZ · L-3 M+4 H+3", the cut only when on
+        const float cut = param(s, EqEffect::low_cut);
+        text = (cut >= eq_cut_snap_hz ? "CUT " + eq_hz_text(cut) + std::string(dot) : std::string()) +
+               eq_head_gain('L', param(s, EqEffect::low_gain)) + " " + eq_head_gain('M', param(s, EqEffect::mid_gain)) +
+               " " + eq_head_gain('H', param(s, EqEffect::high_gain));
+        break;
+    }
     case EffectType::pass_through: text = "PASS THROUGH"; break;
     case EffectType::none: break;
+    default: break;
     }
     return s.on ? text : "OFF" + std::string(dot) + text;
+}
+
+std::string eq_gain_text(float db)
+{
+    const float v = std::clamp(db == db ? db : 0.0f, -EqEffect::max_gain_db, EqEffect::max_gain_db);
+    if (std::abs(v) < 0.05f) {
+        return "0 DB";
+    }
+    return signed_fixed(v, 1) + " DB";
+}
+
+std::string eq_hz_text(float hz)
+{
+    return lofi_hz_text(std::max(hz == hz ? hz : 0.0f, 0.0f)); // "95HZ", "1.2K", "12.0K"
+}
+
+std::string eq_q_text(float q)
+{
+    const float v = std::clamp(q == q ? q : EqEffect::default_q, EqEffect::min_q, EqEffect::max_q);
+    return "Q " + fixed(v, v >= 9.95f ? 0 : 1); // "Q 0.7", "Q 10"
+}
+
+std::string eq_cut_text(float hz)
+{
+    return !(hz >= eq_cut_snap_hz) ? std::string("OFF") : eq_hz_text(hz);
 }
 
 std::string lofi_band_text(bool low_pass, float value)
@@ -1102,7 +1237,18 @@ double delay_time_ms(const FxSlotStatus& s, double tempo_bpm) noexcept
     return DelayEffect::time_ms(p, tempo_bpm);
 }
 
-FxPicture track_fx_picture(const FxSlotStatus& s, std::size_t points, double tempo_bpm)
+float log_axis_x(double hz) noexcept
+{
+    const double f = std::clamp(hz == hz ? hz : 20.0, 20.0, 20000.0);
+    return static_cast<float>(std::log10(f / 20.0) / 3.0);
+}
+
+double log_axis_hz(float x) noexcept
+{
+    return 20.0 * std::pow(1000.0, static_cast<double>(std::clamp(x == x ? x : 0.0f, 0.0f, 1.0f)));
+}
+
+FxPicture track_fx_picture(const FxSlotStatus& s, std::size_t points, double tempo_bpm, double sample_rate)
 {
     FxPicture p;
     points = std::max<std::size_t>(points, 2);
@@ -1262,6 +1408,30 @@ FxPicture track_fx_picture(const FxSlotStatus& s, std::size_t points, double tem
             p.dashed = {{x(pre), 1.0f}, {x(pre + decay * (1.0 - 0.95 * damp)), 0.0f}};
             p.caption = "-60 DB IN " + decay_text(static_cast<float>(decay)) + " S" + std::string(dot) + "TOP END DASHED";
         }
+        break;
+    }
+    case EffectType::eq: {
+        // Issue #228 (ADR 0255): the settled response at +-18 dB on the log
+        // axis, 0 dB dashed through the middle, a dot at each band.
+        const double rate = sample_rate > 0.0 ? sample_rate : 48000.0;
+        const float mix = std::clamp(s.mix, 0.0f, 1.0f);
+        const auto y_of = [](double db) {
+            return static_cast<float>(std::clamp(0.5 + db / (2.0 * EqEffect::max_gain_db), 0.0, 1.0));
+        };
+        const auto db_at = [&](double hz) { return EqEffect::response_db(s.params, hz, rate, mix); };
+        for (std::size_t i = 0; i < points; ++i) {
+            p.a[i] = y_of(db_at(log_axis_hz(static_cast<float>(x_at(i)))));
+            p.b[i] = 0.5f;
+        }
+        p.log_axis = true;
+        p.grid_x = {log_axis_x(100.0), log_axis_x(1000.0), log_axis_x(10000.0)};
+        for (const auto [f, lo, hi] : {std::array<float, 3>{param(s, EqEffect::low_freq), EqEffect::min_low_hz, EqEffect::max_low_hz},
+                                       std::array<float, 3>{param(s, EqEffect::mid_freq), EqEffect::min_mid_hz, EqEffect::max_mid_hz},
+                                       std::array<float, 3>{param(s, EqEffect::high_freq), EqEffect::min_high_hz, EqEffect::max_high_hz}}) {
+            const double hz = std::clamp(static_cast<double>(f), static_cast<double>(lo), static_cast<double>(hi));
+            p.dots.push_back({log_axis_x(hz), y_of(db_at(hz))});
+        }
+        p.caption = "RESPONSE ±" "18 DB";
         break;
     }
     default: p.a.clear(); p.b.clear(); break;
@@ -2177,6 +2347,14 @@ std::optional<TrackFxDemo> parse_track_fx_demo(std::string_view name)
                     {1, {mix_index, 0.4f}},       {2, {R::size, 0.62f}},      {2, {R::decay, 3.2f}},
                     {2, {R::pre_delay, 24.0f}},   {3, {R::size, 0.8f}},       {3, {R::decay, 8.0f}},
                     {3, {R::damp, 0.6f}},         {3, {R::freeze, 1.0f}},     {3, {mix_index, 0.45f}}};
+    } else if (name == "eq") { // issue #228: ADR 0255's head line, a narrow cut at Mix 70%, a TREMOLO
+        using E = EqEffect;
+        d.fx = {{0, T::eq}, {1, T::eq}, {2, T::tremolo}};
+        d.params = {{0, {E::low_cut, 95.0f}},    {0, {E::low_gain, -3.0f}},   {0, {E::low_freq, 120.0f}},
+                    {0, {E::mid_gain, 4.0f}},    {0, {E::mid_freq, 1200.0f}}, {0, {E::mid_q, 1.4f}},
+                    {0, {E::high_gain, 3.0f}},   {0, {E::high_freq, 9000.0f}}, {1, {E::low_gain, 6.0f}},
+                    {1, {E::low_freq, 60.0f}},   {1, {E::mid_gain, -12.0f}},  {1, {E::mid_freq, 3200.0f}},
+                    {1, {E::mid_q, 6.0f}},       {1, {E::high_gain, -4.5f}},  {1, {mix_index, 0.7f}}};
     } else if (name == "comp") {
         d.fx = {{0, T::distortion}};
         d.comp = true;

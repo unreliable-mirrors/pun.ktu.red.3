@@ -68,12 +68,13 @@ static_assert(track_fx_slots == engine::fx_slot_count);
 [[nodiscard]] std::string track_fx_page_name(std::size_t page);
 
 // The types + ADD offers, in order (the test effect is the utility window's).
-inline constexpr std::array<engine::EffectType, 8> track_fx_addable{
+inline constexpr std::array<engine::EffectType, 9> track_fx_addable{
     engine::EffectType::tremolo, engine::EffectType::distortion, engine::EffectType::bitcrusher,
     engine::EffectType::filter,  engine::EffectType::lofi,       engine::EffectType::autopan,
-    engine::EffectType::delay,   engine::EffectType::reverb}; // LO-FI: #193; AUTOPAN: #215; DELAY, REVERB: #220
+    engine::EffectType::delay,   engine::EffectType::reverb,     engine::EffectType::eq};
+// LO-FI: #193; AUTOPAN: #215; DELAY, REVERB: #220; EQ: #228
 
-// "TREMOLO", "DISTORTION", "BITCRUSHER", "FILTER", "LO-FI", "AUTOPAN", "DELAY", "REVERB", "TEST"; "" for none.
+// "TREMOLO", "DISTORTION", "BITCRUSHER", "FILTER", "LO-FI", "AUTOPAN", "DELAY", "REVERB", "EQ", "TEST"; "" for none.
 [[nodiscard]] std::string track_fx_name(engine::EffectType type);
 // The three letters of a narrow head (under 110 px; ADR 0248): "TRM", "DST",
 // "CRS", "FLT", "LOF", "PAN", "DLY", "RVB", "EQ"; "" for none.
@@ -120,8 +121,8 @@ struct TfxCtlSpec {
 };
 [[nodiscard]] std::span<const TfxCtlSpec> track_fx_controls(engine::EffectType type) noexcept;
 // The columns a type's tiles keep at every width (issue #220, ADR 0248:
-// DELAY's and REVERB's one 3 x 2), the tiles as wide as the slot allows;
-// 0: as many as fit, at most tile_w_max wide.
+// DELAY's and REVERB's one 3 x 2; EQ's by band, issue #228), the tiles as wide
+// as the slot allows; 0: as many as fit, at most tile_w_max wide.
 [[nodiscard]] int track_fx_grid_columns(engine::EffectType type) noexcept;
 [[nodiscard]] std::size_t track_fx_main_count(engine::EffectType type) noexcept; // those not second
 [[nodiscard]] std::optional<std::size_t> track_fx_control_index(engine::EffectType type, std::string_view key) noexcept;
@@ -132,6 +133,9 @@ struct TfxCtlSpec {
 // BITCRUSHER's rate at the engine's sample rate); nullopt: format_value.
 [[nodiscard]] std::optional<std::string> track_fx_value_text(const engine::FxSlotStatus& slot, std::size_t ctl,
                                                              float value, double sample_rate);
+// A tile's readout fitted to its width: under 56 px a trailing " DB" goes,
+// so "+4.5 DB" reads "+4.5" in a 44 px tile (EQ's gains, issue #228).
+[[nodiscard]] std::string fit_tile_text(std::string text, int tile_w);
 
 // TREMOLO's synced rates, slowest first: the 15 divisions and feels by
 // length ("1/2D", "1/2", "1/4D", "1/2T", ...).
@@ -190,6 +194,14 @@ struct TrackFxSlotLook {
 [[nodiscard]] std::string lofi_band_text(bool low_pass, float value);
 [[nodiscard]] std::string lofi_latency_text(double sample_rate);
 
+// EQ (issue #228, ADR 0250 / 0255): a gain "+4.5 DB", "-18.0 DB", "0 DB"; a
+// frequency "95HZ", "1.2K", "12.0K"; Q "Q 0.7"; the low cut "OFF" at its
+// bottom (20 Hz), else its frequency.
+[[nodiscard]] std::string eq_gain_text(float db);
+[[nodiscard]] std::string eq_hz_text(float hz);
+[[nodiscard]] std::string eq_q_text(float q);
+[[nodiscard]] std::string eq_cut_text(float hz);
+
 // The live picture at 400 (0060): y values 0..1 (1 the top) at `points`
 // evenly spaced x positions. `a` solid, `b` dashed (TREMOLO: the right side;
 // DISTORTION: clean; BITCRUSHER: the input; FILTER: 0 dB; LO-FI: 0 dB under
@@ -204,6 +216,10 @@ struct TrackFxSlotLook {
 // (x, y 0..1; the y axis 0 to -60 dB, guides at -20 and -40): flat until
 // Pre, up to 0 dB, down to -60 dB over Decay (solid); the top end's fall,
 // Decay x (1 - 0.95 Damp), dashed; frozen a flat hold near 0 dB.
+// EQ (issue #228, ADR 0255): `a` its response
+// (EqEffect::response_db at `sample_rate`, with the slot's Mix) at +-18 dB,
+// 0.5 the 0 dB line (`b`), clamped at the edges; a dot on the curve at each
+// band's frequency (LOW, MID, HIGH); captioned "RESPONSE +-18 DB".
 struct FxPicture {
     std::vector<float> a;
     std::vector<float> b;
@@ -215,10 +231,21 @@ struct FxPicture {
     std::vector<std::array<float, 2>> solid;  // REVERB: (x, y) polylines
     std::vector<std::array<float, 2>> dashed;
     std::vector<float> guides; // dim horizontal lines at these y
+    // EQ: x is the log axis, 20 x 1000^x Hz (0..1), as the spectrum's
+    // (0249). The hook for #225: the track's POST spectrum is drawn faintly
+    // behind the curve on a picture with log_axis (not yet).
+    bool log_axis = false;
+    std::vector<float> grid_x;                // log_axis: 100 Hz, 1 kHz, 10 kHz (0..1)
+    std::vector<std::array<float, 2>> dots;   // (x, y) 0..1
 };
-[[nodiscard]] FxPicture track_fx_picture(const engine::FxSlotStatus& slot, std::size_t points, double tempo_bpm = 120.0);
+// `sample_rate`: the engine's, for EQ's curve (issue #228).
+[[nodiscard]] FxPicture track_fx_picture(const engine::FxSlotStatus& slot, std::size_t points, double tempo_bpm = 120.0,
+                                         double sample_rate = 48000.0);
 // DELAY's repeat time in ms (synced at `tempo_bpm`, or FREE), 1..2000.
 [[nodiscard]] double delay_time_ms(const engine::FxSlotStatus& slot, double tempo_bpm) noexcept;
+// The log axis's x (0..1) of a frequency, 20 Hz .. 20 kHz, clamped; and back.
+[[nodiscard]] float log_axis_x(double hz) noexcept;
+[[nodiscard]] double log_axis_hz(float x) noexcept;
 
 // AUTOPAN's position (issue #215), -1 (left) .. +1 (right), worked out as the
 // engine's AutopanEffect does from the slot's settings (as TREMOLO's picture
@@ -500,10 +527,11 @@ struct TrackFxDemo {
     std::size_t page = 0; // issue #219: the page shown
 };
 // empty, n4, tremolo, distortion, bitcrusher, filter, lofi, autopan,
-// delayreverb (issue #220), comp, sends, mute, cue, clip, bypass, off, edit,
-// add, replace; issue #219: n6 (6 of 8 slots: FILTER, DISTORTION, TREMOLO,
-// LO-FI, AUTOPAN, a BITCRUSHER turned off; 7 and 8 empty), n6p2 (on page
-// 5-8), n6add (+ ADD on slot 8), n6edit (the edit strip on slot 4).
+// delayreverb (issue #220), eq (issue #228), comp, sends, mute, cue, clip,
+// bypass, off, edit, add, replace; issue #219: n6 (6 of 8 slots: FILTER,
+// DISTORTION, TREMOLO, LO-FI, AUTOPAN, a BITCRUSHER turned off; 7 and 8
+// empty), n6p2 (on page 5-8), n6add (+ ADD on slot 8), n6edit (the edit
+// strip on slot 4).
 [[nodiscard]] std::optional<TrackFxDemo> parse_track_fx_demo(std::string_view name);
 // The meters for the demo: slot peaks, the channel's, the last 8 bars, GR, CLIP.
 void demo_track_fx_state(ViewState& state, const TrackFxDemo& demo, std::size_t track, double now_ms);

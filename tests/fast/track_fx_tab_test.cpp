@@ -14,6 +14,8 @@
 // AUTOPAN (issue #215): its tiles, the picture and the live position
 // against the engine's effect. DELAY and REVERB (issue #220): their 3 x 2
 // tiles, readouts, heads, pictures, learn names and mod target units.
+// EQ (issue #228): its tiles by band, readouts, the head, the response
+// picture against EqEffect::response_db, learn, units.
 
 #include <pun/engine/delay_effect.hpp>
 #include <pun/engine/engine.hpp>
@@ -677,7 +679,8 @@ TEST_CASE("track fx: MIDI learn names follow the selected track or pin one", "[u
     CHECK_FALSE(pun::ui::is_track_fx_value_action("trackfx_comp_auto"));
     // Every demo state parses.
     for (const auto* name : {"empty", "n4", "tremolo", "distortion", "bitcrusher", "filter", "lofi", "autopan", "comp", "sends", "mute",
-                             "cue", "clip", "bypass", "off", "edit", "add", "replace", "n6", "n6p2", "n6add", "n6edit"}) {
+                             "cue", "clip", "bypass", "off", "edit", "add", "replace", "n6", "n6p2", "n6add", "n6edit",
+                             "eq"}) {
         CHECK(pun::ui::parse_track_fx_demo(name).has_value());
     }
     const auto n6 = pun::ui::parse_track_fx_demo("n6");
@@ -691,12 +694,12 @@ TEST_CASE("track fx: LO-FI in the add strip, its tiles at 1280 and 1920, readout
           "[ui][track_fx]")
 {
     using L = pun::engine::LofiEffect;
-    // The add strip: LO-FI fifth (AUTOPAN after it, issue #215; DELAY, REVERB: #220).
-    CHECK(pun::ui::track_fx_addable.size() == 8);
+    // The add strip: LO-FI fifth (AUTOPAN after it, issue #215; DELAY, REVERB: #220; EQ: #228).
+    CHECK(pun::ui::track_fx_addable.size() == 9);
     CHECK(pun::ui::track_fx_addable[4] == EffectType::lofi);
     CHECK(pun::ui::track_fx_name(EffectType::lofi) == "LO-FI");
     const auto add = pun::ui::layout_track_fx_add(Rect{60, 4, 1000, 72});
-    REQUIRE(add.types.size() == 8);
+    REQUIRE(add.types.size() == 9);
     CHECK(add.types[4].w >= 44);
     CHECK(add.types[4].right() <= add.cancel.x);
 
@@ -845,7 +848,7 @@ TEST_CASE("track fx: AUTOPAN in the add strip, TREMOLO's tiles over its rates, s
           "[ui][track_fx]")
 {
     using A = pun::engine::AutopanEffect;
-    // The add strip: AUTOPAN sixth (DELAY and REVERB after it, issue #220), 44 px at least before CANCEL.
+    // The add strip: AUTOPAN sixth (DELAY, REVERB and EQ after it), 44 px at least before CANCEL.
     CHECK(pun::ui::track_fx_addable[5] == EffectType::autopan);
     CHECK(pun::ui::track_fx_name(EffectType::autopan) == "AUTOPAN");
     for (const int w : {1096 - 60, 1736 - 60}) {
@@ -1297,6 +1300,207 @@ TEST_CASE("track fx: DELAY and REVERB in the add strip, one 3 x 2 at every width
     const auto demo = u::parse_track_fx_demo("delayreverb");
     REQUIRE(demo);
     CHECK(demo->fx.size() == 4);
+}
+
+TEST_CASE("track fx: EQ in the add strip, its gains over their frequencies at 1280 and 1920, readouts, the head, "
+          "the response picture, learn and mod target units",
+          "[ui][track_fx]")
+{
+    using Q = pun::engine::EqEffect;
+    // The add strip: EQ after DELAY and REVERB, 44 px at least before CANCEL.
+    CHECK(pun::ui::track_fx_addable[8] == EffectType::eq);
+    CHECK(pun::ui::track_fx_name(EffectType::eq) == "EQ");
+    for (const int w : {1096 - 60, 1736 - 60}) {
+        const auto add = pun::ui::layout_track_fx_add(Rect{60, 4, w, 72});
+        CHECK(add.types[8].w >= 44);
+        CHECK(add.types[8].right() <= add.cancel.x);
+    }
+
+    // The tiles (ADR 0255): the gains, their frequencies; Low Cut, Mid Q and Mix at 400.
+    const auto specs = pun::ui::track_fx_controls(EffectType::eq);
+    REQUIRE(specs.size() == 9);
+    const char* keys[] = {"lowgain", "midgain", "highgain", "lowfreq", "midfreq", "highfreq", "lowcut", "midq", "mix"};
+    for (std::size_t k = 0; k < 9; ++k) {
+        CHECK(specs[k].key == keys[k]);
+        CHECK(specs[k].kind == pun::ui::TfxCtlKind::tile);
+        CHECK(specs[k].second == (k >= 6));
+        CHECK_FALSE(specs[k].big);
+    }
+    CHECK(pun::ui::track_fx_main_count(EffectType::eq) == 6);
+    CHECK(pun::ui::track_fx_grid_columns(EffectType::eq) == 3);
+    CHECK(pun::ui::track_fx_grid_columns(EffectType::lofi) == 0);
+
+    // 3 x 2 by band in 256 and 141 px slots: each frequency under its gain.
+    for (const int width : {1280 - 184, 1920 - 184}) {
+        for (const auto h : {BottomHeight::normal, BottomHeight::grown}) {
+            INFO(width << " " << static_cast<int>(h));
+            const auto l = pun::ui::layout_track_fx(width, h);
+            const auto s = pun::ui::layout_track_fx_slot(l.slots[0], EffectType::eq, h);
+            for (std::size_t k = 0; k < 6; ++k) {
+                REQUIRE_FALSE(s.controls[k].empty());
+                CHECK(s.controls[k].w >= 44);
+                CHECK(s.controls[k].h >= 62);
+                CHECK(inside(s.controls[k], l.slots[0]));
+            }
+            for (std::size_t band = 0; band < 3; ++band) {
+                CHECK(s.controls[band].y == s.controls[0].y);
+                CHECK(s.controls[band + 3].x == s.controls[band].x);
+                CHECK(s.controls[band + 3].y > s.controls[band].bottom());
+            }
+            CHECK(s.controls[1].x > s.controls[0].right());
+            CHECK(s.controls[2].x > s.controls[1].right());
+            for (std::size_t k = 6; k < 9; ++k) {
+                CHECK(s.controls[k].empty() == (h != BottomHeight::grown));
+                if (h == BottomHeight::grown) {
+                    CHECK(s.controls[k].w >= 44);
+                    CHECK(s.controls[k].y > s.controls[5].bottom());
+                    CHECK(inside(s.controls[k], l.slots[0]));
+                    CHECK(s.picture.y > s.controls[k].bottom());
+                }
+            }
+            CHECK(s.picture.empty() == (h != BottomHeight::grown));
+            if (h == BottomHeight::grown) {
+                CHECK(s.picture.h >= 80);
+            }
+        }
+        const auto f = pun::ui::layout_track_fx(width, BottomHeight::folded);
+        for (const auto& r : pun::ui::layout_track_fx_slot(f.slots[0], EffectType::eq, BottomHeight::folded).controls) {
+            CHECK(r.empty());
+        }
+    }
+
+    // Specs, readouts and writes: in their units; the gains bipolar from 0 dB.
+    auto eq = slot(EffectType::eq);
+    const auto low = ctl(EffectType::eq, "lowgain");
+    const auto cut = ctl(EffectType::eq, "lowcut");
+    const auto mf = ctl(EffectType::eq, "midfreq");
+    const auto q = ctl(EffectType::eq, "midq");
+    const auto gain_spec = pun::ui::track_fx_ctl_value_spec(eq, low);
+    CHECK(pun::ui::is_bipolar(gain_spec));
+    CHECK(gain_spec.min == -18.0f);
+    CHECK(gain_spec.max == 18.0f);
+    CHECK(gain_spec.def == 0.0f); // a double tap resets to 0 dB
+    CHECK(pun::ui::fill_origin(gain_spec) == Approx(0.5f));
+    CHECK(pun::ui::track_fx_ctl_value_spec(eq, cut).min == Q::cut_off_hz);
+    CHECK(pun::ui::track_fx_ctl_value_spec(eq, cut).max == Q::max_cut_hz);
+    CHECK(pun::ui::track_fx_ctl_value_spec(eq, mf).def == Q::default_mid_hz);
+    CHECK(pun::ui::track_fx_ctl_value_spec(eq, q).min == Q::min_q);
+    CHECK(pun::ui::track_fx_ctl_value_spec(eq, ctl(EffectType::eq, "highfreq")).max == Q::max_high_hz);
+    CHECK(pun::ui::track_fx_value_text(eq, low, 4.5f, 48000.0) == std::string("+4.5 DB"));
+    CHECK(pun::ui::track_fx_value_text(eq, low, 0.0f, 48000.0) == std::string("0 DB"));
+    CHECK(pun::ui::track_fx_value_text(eq, low, -18.0f, 48000.0) == std::string("-18.0 DB"));
+    CHECK(pun::ui::fit_tile_text("+4.5 DB", 44) == "+4.5"); // a 141 px slot's tile
+    CHECK(pun::ui::fit_tile_text("+4.5 DB", 64) == "+4.5 DB");
+    CHECK(pun::ui::fit_tile_text("95HZ", 44) == "95HZ");
+    CHECK(pun::ui::track_fx_value_text(eq, cut, 20.0f, 48000.0) == std::string("OFF"));
+    CHECK(pun::ui::track_fx_value_text(eq, cut, 95.0f, 48000.0) == std::string("95HZ"));
+    CHECK(pun::ui::track_fx_value_text(eq, mf, 1200.0f, 48000.0) == std::string("1.2K"));
+    CHECK(pun::ui::track_fx_value_text(eq, mf, 12000.0f, 48000.0) == std::string("12.0K"));
+    CHECK(pun::ui::track_fx_value_text(eq, q, 0.7f, 48000.0) == std::string("Q 0.7"));
+    CHECK(pun::ui::track_fx_value_text(eq, q, 10.0f, 48000.0) == std::string("Q 10"));
+    CHECK(pun::ui::track_fx_set_value(eq, low, 4.5f) == pun::ui::TfxWrites{{Q::low_gain, 4.5f}});
+    CHECK(pun::ui::track_fx_set_value(eq, ctl(EffectType::eq, "highgain"), 30.0f) ==
+          pun::ui::TfxWrites{{Q::high_gain, 18.0f}}); // clamped
+    CHECK(pun::ui::track_fx_set_value(eq, cut, 95.0f) == pun::ui::TfxWrites{{Q::low_cut, 95.0f}});
+    CHECK(pun::ui::track_fx_set_value(eq, cut, 20.6f) == pun::ui::TfxWrites{{Q::low_cut, Q::cut_off_hz}}); // OFF
+    CHECK(pun::ui::track_fx_set_value(eq, q, 1.4f) == pun::ui::TfxWrites{{Q::mid_q, 1.4f}});
+    CHECK(pun::ui::track_fx_set_value(eq, ctl(EffectType::eq, "mix"), 70.0f) ==
+          pun::ui::TfxWrites{{pun::ui::mix_index, 0.7f}});
+    eq.params.values[Q::mid_freq] = 3200.0f;
+    CHECK(pun::ui::track_fx_ctl_state(eq, mf).value == 3200.0f);
+    CHECK(pun::ui::track_fx_ctl_state(eq, cut).value == Q::cut_off_hz);
+
+    // The head: "CUT 95HZ · L-3 M+4 H+3"; no CUT while it is OFF.
+    CHECK(pun::ui::track_fx_summary(slot(EffectType::eq), 48000.0) == "L0 M0 H0");
+    eq.params.values[Q::low_cut] = 95.0f;
+    eq.params.values[Q::low_gain] = -3.0f;
+    eq.params.values[Q::mid_gain] = 4.0f;
+    eq.params.values[Q::high_gain] = 3.0f;
+    CHECK(pun::ui::track_fx_summary(eq, 48000.0) == "CUT 95HZ \xc2\xb7 L-3 M+4 H+3");
+    eq.on = false;
+    CHECK(pun::ui::track_fx_summary(eq, 48000.0) == "OFF \xc2\xb7 CUT 95HZ \xc2\xb7 L-3 M+4 H+3");
+    CHECK(pun::ui::track_fx_slot_look(2, slot(EffectType::eq), false, {}, 48000.0).name == "03 EQ");
+
+    // The log axis, 20 Hz .. 20 kHz.
+    CHECK(pun::ui::log_axis_x(20.0) == 0.0f);
+    CHECK(pun::ui::log_axis_x(20000.0) == Approx(1.0f));
+    CHECK(pun::ui::log_axis_x(5.0) == 0.0f);
+    CHECK(pun::ui::log_axis_x(std::sqrt(20.0 * 20000.0)) == Approx(0.5f));
+    CHECK(pun::ui::log_axis_hz(1.0f / 3.0f) == Approx(200.0));
+
+    // The picture: flat at 0 dB when neutral; else the engine's response at
+    // +-18 dB, a dot at each band on the curve, the low cut to the floor.
+    auto p = pun::ui::track_fx_picture(slot(EffectType::eq), 192, 120.0, 48000.0);
+    CHECK(p.log_axis);
+    CHECK(p.caption == "RESPONSE \xc2\xb1" "18 DB");
+    REQUIRE(p.a.size() == 192);
+    for (const float y : p.a) {
+        CHECK(y == Approx(0.5f).margin(1e-6));
+    }
+    CHECK(p.b.front() == 0.5f);
+    REQUIRE(p.grid_x.size() == 3);
+    CHECK(p.grid_x[1] == Approx(pun::ui::log_axis_x(1000.0)));
+    REQUIRE(p.dots.size() == 3);
+    CHECK(p.dots[0][0] == Approx(pun::ui::log_axis_x(Q::default_low_hz)));
+    CHECK(p.dots[1][0] == Approx(pun::ui::log_axis_x(Q::default_mid_hz)));
+    CHECK(p.dots[2][0] == Approx(pun::ui::log_axis_x(Q::default_high_hz)));
+    eq.on = true;
+    for (const double rate : {44100.0, 48000.0, 96000.0}) {
+        p = pun::ui::track_fx_picture(eq, 101, 120.0, rate);
+        for (std::size_t i = 0; i < p.a.size(); ++i) {
+            const double hz = pun::ui::log_axis_hz(static_cast<float>(i) / 100.0f);
+            const double db = std::clamp(Q::response_db(eq.params, hz, rate, 1.0f), -18.0, 18.0);
+            CHECK(p.a[i] == Approx(0.5 + db / 36.0).margin(1e-5));
+        }
+    }
+    CHECK(p.a.front() == 0.0f); // 20 Hz under a 95 Hz cut: off the floor
+    // The mid dot sits on the curve at the bell's frequency.
+    CHECK(p.dots[1][1] == Approx(0.5 + Q::response_db(eq.params, 3200.0, 96000.0, 1.0f) / 36.0).margin(1e-5));
+    CHECK(p.dots[1][1] > 0.5f);
+    // A partial Mix: the blend, as the chain plays it.
+    eq.mix = 0.5f;
+    p = pun::ui::track_fx_picture(eq, 101, 120.0, 48000.0);
+    CHECK(p.a[50] ==
+          Approx(0.5 + Q::response_db(eq.params, pun::ui::log_axis_hz(0.5f), 48000.0, 0.5f) / 36.0).margin(1e-5));
+
+    // MIDI learn: value actions with readable words.
+    for (const auto* key : keys) {
+        TrackFxAction a{TrackFxAction::Kind::fx_control};
+        a.slot = 4;
+        a.key = key;
+        const auto name = pun::ui::track_fx_action_name(a);
+        INFO(name);
+        CHECK(pun::ui::parse_track_fx_action(name) == a);
+        CHECK(pun::ui::is_track_fx_value_action(name));
+        CHECK(pun::ui::app_action_words(name).known);
+    }
+    CHECK(pun::ui::track_fx_action_name(TrackFxAction{TrackFxAction::Kind::fx_control, 1, "midq"}) == "trackfx_fx2_midq");
+    CHECK(pun::ui::app_action_words("trackfx_fx2_midq").text.find("MID Q") != std::string::npos);
+    CHECK(pun::ui::app_action_words("trackfx_fx2_lowcut").text.find("LOW CUT") != std::string::npos);
+    CHECK(pun::ui::app_action_words("trackfx_fx2_highfreq").text.find("HIGH FREQ") != std::string::npos);
+
+    // Mod targets: named by the type, read in Hz, dB and Q; the cut OFF at its bottom.
+    const auto kind = static_cast<std::uint8_t>(EffectType::eq);
+    const auto at = [](std::size_t param) { return pun::engine::track_fx_address(0, 1, param); };
+    CHECK(pun::ui::mod_target_name(at(Q::low_cut), kind) == "T01 FX2 LOW CUT");
+    CHECK(pun::ui::mod_target_name(at(Q::mid_q), kind) == "T01 FX2 MID Q");
+    CHECK(pun::ui::mod_target_name(pun::engine::track_fx_address(2, 7, Q::high_freq), kind) == "T03 FX8 HIGH FREQ");
+    CHECK(pun::ui::mod_target_value_text(at(Q::low_cut), kind, 0.0f) == "OFF");
+    CHECK(pun::ui::mod_target_value_text(at(Q::low_cut), kind, 1.0f) == "1.00K HZ");
+    CHECK(pun::ui::mod_target_value_text(at(Q::mid_gain), kind, 1.0f) == "+18.0 DB");
+    CHECK(pun::ui::mod_target_value_text(at(Q::low_gain), kind, 0.0f) == "-18.0 DB");
+    CHECK(pun::ui::mod_target_value_text(at(Q::mid_freq), kind, 1.0f) == "10.0K HZ");
+    CHECK(pun::ui::mod_target_value_text(at(Q::low_freq), kind, 0.0f) == "30.0 HZ");
+    CHECK(pun::ui::mod_target_value_text(at(Q::mid_q), kind, 0.0f) == "Q 0.30");
+    CHECK(pun::ui::mod_target_value_text(at(Q::mid_q), kind, 1.0f) == "Q 10.00");
+    CHECK(pun::ui::mod_offset_unit_text(at(Q::mid_gain), kind, 0.5f, 0.25f) == "+9.0 DB");
+    CHECK(pun::ui::mod_offset_unit_text(at(Q::low_cut), kind, 0.5f, -1.0f) == "OFF");
+    CHECK(pun::ui::mod_offset_unit_text(at(Q::mid_q), kind, 0.0f, 1.0f) == "+9.70 Q");
+
+    // The demo: the head line of ADR 0255 on slot 1.
+    const auto demo = pun::ui::parse_track_fx_demo("eq");
+    REQUIRE(demo);
+    CHECK(demo->fx.size() == 3);
 }
 
 TEST_CASE("track fx: edits through the view model reach the engine; slots stay where they are", "[ui][track_fx]")

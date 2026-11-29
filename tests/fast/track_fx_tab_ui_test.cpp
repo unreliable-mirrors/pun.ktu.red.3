@@ -14,6 +14,8 @@
 // Stop, Rate Mode, FREEZE tapped and pressed by a learned control.
 // 8 slots (issue #219): PAGE and the peek, the strips' heads, a swap, learn
 // on the hidden page, the folded row.
+// EQ (issue #228): picked, a gain dragged both ways and double-tapped to 0 dB,
+// the picture following a tile's modulated value.
 
 #include "TrackFx.h"
 
@@ -691,6 +693,123 @@ TEST_CASE("track fx ui: DELAY and REVERB from the add strip, their 3 x 2 tiles, 
     tab.perform(*pun::ui::parse_track_fx_action(cc.name), cc);
     CHECK(chain().slots[1].params.values[R::decay] == Approx(20.0f));
     CHECK(tab.part(TfxPart::Kind::picture, 1).isShowing());
+
+    CHECK_FALSE(tab.hasKeyboardFocus(true));
+    window.removeFromDesktop();
+}
+
+TEST_CASE("track fx ui: EQ from the add strip, a gain dragged up and down from 0 dB and double-tapped back; at 400 "
+          "the curve follows modulation",
+          "[ui][track_fx][desktop]")
+{
+    using Q = pun::engine::EqEffect;
+    juce::ScopedJuceInitialiser_GUI juce_init;
+    pun::engine::Engine engine;
+    engine.prepare(48000.0, 512);
+    pun::ui::ViewModel model(engine, [&](const pun::engine::Command& c) { return engine.push_command(c); });
+
+    // The 1280 bottom row at 400: 141 px slots.
+    juce::Component window;
+    TrackFxComponent tab(model);
+    window.setSize(1096, 400);
+    tab.setBounds(0, 0, 1096, 400);
+    tab.set_height(pun::ui::BottomHeight::grown);
+    window.addAndMakeVisible(tab);
+    pun::test::show_on_desktop(window);
+    auto* peer = window.getPeer();
+    REQUIRE(peer != nullptr);
+
+    double now = 0.0;
+    const auto frame = [&] {
+        now += 20.0;
+        tab.tick(model.update(now), now);
+    };
+    frame();
+    juce::int64 time = juce::Time::currentTimeMillis();
+    const auto mouse = [&](juce::Point<int> at, juce::ModifierKeys mods) {
+        time += 20;
+        pun::test::send_mouse(*peer, juce::MouseInputSource::InputSourceType::mouse, at.toFloat(), mods,
+                              juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation, time);
+    };
+    const auto down = juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier);
+    const auto tap = [&](juce::Component& c) {
+        REQUIRE(c.isShowing());
+        const auto p = window.getLocalPoint(&c, c.getLocalBounds().getCentre());
+        mouse(p, down);
+        mouse(p, juce::ModifierKeys());
+        frame();
+    };
+    const auto chain = [&] { return engine.track_fx(0); };
+    const auto control = [&](const char* key) {
+        auto* c = tab.slot_control(2, *pun::ui::track_fx_control_index(EffectType::eq, key));
+        REQUIRE(c != nullptr);
+        return c;
+    };
+
+    // + ADD on slot 3, EQ (the ninth type).
+    tap(tab.part(TfxPart::Kind::slot, 2));
+    REQUIRE(tab.tab_ui().mode() == Mode::add);
+    tap(tab.part(TfxPart::Kind::pick, 8));
+    REQUIRE(chain().slots[2].type == EffectType::eq);
+
+    // By band: each frequency under its gain; Low Cut, Mid Q and Mix at 400.
+    for (const auto* key : {"lowgain", "midgain", "highgain", "lowfreq", "midfreq", "highfreq", "lowcut", "midq", "mix"}) {
+        INFO(key);
+        CHECK(control(key)->isShowing());
+        CHECK(control(key)->getWidth() >= 44);
+        CHECK(control(key)->getHeight() >= 44);
+    }
+    CHECK(control("midfreq")->getX() == control("midgain")->getX());
+    CHECK(control("midfreq")->getY() > control("midgain")->getBottom());
+    CHECK(control("highgain")->getX() > control("midgain")->getRight());
+
+    // Mid dragged up, then down past 0 dB; a double tap puts it back at 0 dB.
+    auto* mid = control("midgain");
+    const auto drag = [&](int dy) {
+        const auto from = window.getLocalPoint(mid, mid->getLocalBounds().getCentre());
+        mouse(from, down);
+        for (int k = 1; k <= 5; ++k) {
+            mouse(from + juce::Point<int>(0, dy * k / 5), down);
+            frame();
+        }
+        mouse(from + juce::Point<int>(0, dy), juce::ModifierKeys());
+        frame();
+    };
+    drag(-60);
+    const float up = chain().slots[2].params.values[Q::mid_gain];
+    CHECK(up > 2.0f);
+    CHECK(up <= 18.0f);
+    drag(150);
+    CHECK(chain().slots[2].params.values[Q::mid_gain] < 0.0f);
+    {
+        const auto at = window.getLocalPoint(mid, mid->getLocalBounds().getCentre());
+        for (int k = 0; k < 2; ++k) {
+            mouse(at, down);
+            mouse(at, juce::ModifierKeys());
+        }
+        frame();
+    }
+    CHECK(chain().slots[2].params.values[Q::mid_gain] == 0.0f);
+    CHECK(chain().slots[2].params.values[Q::low_gain] == 0.0f); // only Mid moved
+
+    // The picture draws the settings; under modulation, the tiles' values after it.
+    REQUIRE(model.set_track_fx_param(0, 2, Q::mid_gain, 6.0f));
+    frame();
+    CHECK(tab.part(TfxPart::Kind::picture, 2).isShowing());
+    CHECK(tab.picture_slot(2).params.values[Q::mid_gain] == 6.0f);
+    CHECK(tab.picture_slot(2).params.values[Q::mid_freq] == Q::default_mid_hz);
+    auto* mf = static_cast<pun::app::ValueControl*>(control("midfreq"));
+    pun::ui::ModBracket b;
+    b.span = pun::ui::mod_span(mf->normal(), 0.5f, pun::ui::Polarity::unipolar);
+    b.tag = "M1";
+    mf->set_modulation({b}, 1.0f); // as the bracket driver would: the top
+    frame();
+    CHECK(tab.picture_slot(2).params.values[Q::mid_freq] == Approx(Q::max_mid_hz).epsilon(1e-3));
+    CHECK(tab.picture_slot(2).params.values[Q::mid_gain] == 6.0f);
+    CHECK(chain().slots[2].params.values[Q::mid_freq] == Q::default_mid_hz); // the setting stays
+    mf->set_modulation({}, std::nullopt);
+    frame();
+    CHECK(tab.picture_slot(2).params.values[Q::mid_freq] == Q::default_mid_hz);
 
     CHECK_FALSE(tab.hasKeyboardFocus(true));
     window.removeFromDesktop();
