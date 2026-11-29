@@ -11,7 +11,8 @@ namespace pun::engine {
 bool valid_effect_type(EffectType type) noexcept
 {
     return type == EffectType::pass_through || type == EffectType::tremolo || type == EffectType::distortion
-           || type == EffectType::bitcrusher || type == EffectType::filter || type == EffectType::lofi;
+           || type == EffectType::bitcrusher || type == EffectType::filter || type == EffectType::lofi
+           || type == EffectType::autopan;
 }
 
 const char* effect_type_name(EffectType type) noexcept
@@ -24,6 +25,7 @@ const char* effect_type_name(EffectType type) noexcept
     case EffectType::bitcrusher: return "BITCRUSHER";
     case EffectType::filter: return "FILTER";
     case EffectType::lofi: return "LO-FI";
+    case EffectType::autopan: return "AUTOPAN";
     }
     return "?";
 }
@@ -57,6 +59,15 @@ EffectParams default_effect_params(EffectType type) noexcept
         p.values[FilterEffect::cutoff] = FilterEffect::default_cutoff_hz;
         p.values[FilterEffect::reso] = 0.0f;
         p.values[FilterEffect::slope] = static_cast<float>(FilterEffect::db12);
+    } else if (type == EffectType::autopan) { // issue #214
+        p.values[AutopanEffect::rate_mode] = 0.0f;
+        p.values[AutopanEffect::division] = static_cast<float>(AutopanEffect::default_division); // 1/2
+        p.values[AutopanEffect::feel] = 0.0f;
+        p.values[AutopanEffect::free_hz] = AutopanEffect::default_hz;
+        p.values[AutopanEffect::depth] = 0.5f;
+        p.values[AutopanEffect::shape] = static_cast<float>(AutopanEffect::sine);
+        p.values[AutopanEffect::phase] = 0.0f;
+        p.values[AutopanEffect::on_scene_launch] = 1.0f;
     }
     // LO-FI (issue #192): every parameter 0 (neutral, the band open).
     return p;
@@ -79,6 +90,8 @@ const ModParamSpec* effect_mod_spec(EffectType type, std::size_t index) noexcept
     static constexpr ModParamSpec downsample{BitcrusherEffect::min_downsample, BitcrusherEffect::max_downsample,
                                              ModCurve::log};
     static constexpr ModParamSpec cutoff{FilterEffect::min_cutoff_hz, FilterEffect::max_cutoff_hz, ModCurve::log};
+    static constexpr ModParamSpec autopan_hz{AutopanEffect::min_hz, AutopanEffect::max_hz, ModCurve::log};
+    static constexpr ModParamSpec autopan_phase{0.0f, AutopanEffect::max_phase_degrees, ModCurve::linear};
     switch (type) {
     case EffectType::pass_through: // the test effect (no tile): gain and offset
         return index == PassThroughEffect::gain     ? &pass_gain
@@ -102,6 +115,11 @@ const ModParamSpec* effect_mod_spec(EffectType type, std::size_t index) noexcept
         return index == FilterEffect::cutoff ? &cutoff : index == FilterEffect::reso ? &unit : nullptr;
     case EffectType::lofi: // all 8 are 0..1 (the band knobs' Hz are log inside: LofiEffect)
         return index < effect_param_count ? &unit : nullptr;
+    case EffectType::autopan: // issue #214: the continuous ones (the synced Rate is a choice)
+        return index == AutopanEffect::free_hz ? &autopan_hz
+               : index == AutopanEffect::depth ? &unit
+               : index == AutopanEffect::phase ? &autopan_phase
+                                               : nullptr;
     default: return nullptr;
     }
 }
@@ -115,6 +133,7 @@ std::unique_ptr<Effect> make_effect(EffectType type)
     case EffectType::bitcrusher: return std::make_unique<BitcrusherEffect>();
     case EffectType::filter: return std::make_unique<FilterEffect>();
     case EffectType::lofi: return std::make_unique<LofiEffect>();
+    case EffectType::autopan: return std::make_unique<AutopanEffect>();
     case EffectType::none: break;
     }
     return nullptr;

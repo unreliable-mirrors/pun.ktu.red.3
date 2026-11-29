@@ -45,6 +45,7 @@ enum class EffectType : std::uint8_t {
     bitcrusher = 4,    // issue #45 (BitcrusherEffect below)
     filter = 5,        // issue #46 (FilterEffect below)
     lofi = 6,          // issue #192 (LofiEffect below)
+    autopan = 7,       // issue #214 (AutopanEffect below)
 };
 
 // The bar grid's time over one block (issue #43, ADR 0061: the grid is the
@@ -800,6 +801,129 @@ private:
     [[nodiscard]] float uniform(int stream) noexcept; // 0..1
     template <bool Dry>
     void run(float* left, float* right, float* dry_left, float* dry_right, std::uint32_t frames) noexcept;
+};
+
+// AUTOPAN (issue #214, ADR 0244): the sound moves from side to side with an
+// LFO, its stereo image rotated.
+// Parameters (EffectParams indices; the slot's Mix is the chain's):
+//   0 rate_mode        0 synced (default), 1 FREE
+//   1 division         0..7: 4 BARS, 2 BARS, 1 BAR, 1/2 (default), 1/4, 1/8,
+//                      1/16, 1/32 (a grid beat is a quarter note, a bar 4 beats)
+//   2 feel             0 straight (default), 1 triplet (x 2/3), 2 dotted (x 3/2)
+//   3 free_hz          FREE rate, 0.05..20.00 Hz (default 0.5; log)
+//   4 depth            0..1 (default 0.5): 1 swings hard left to hard right;
+//                      0 is bit-exact pass-through
+//   5 shape            0 SINE (default), 1 TRIANGLE, 2 SQUARE, 3 SAW UP,
+//                      4 SAW DOWN, 5 RANDOM
+//   6 phase            0..360 degrees added to the cycle's position (default 0)
+//   7 on_scene_launch  1 restart() restarts the cycle (default), 0 ignores it
+// Out-of-range values are clamped (indices rounded); NaN keeps the default.
+//
+// Time as TREMOLO's (ADR 0079): synced, the cycle position is (grid beat -
+// anchor) / cycle beats, locked to the bar also while stopped; the anchor
+// is the grid's origin until restart() moves it to the block it is called
+// in (reset() puts it back). FREE runs on its own; restart() sets it to 0.
+//
+// The position p = depth * shape(cycle position + phase), -1 (left) .. +1
+// (right). At position 0 SINE and TRIANGLE are at the centre heading right,
+// SQUARE is right, SAW UP left and SAW DOWN right. RANDOM: cycle n glides
+// from target(n - 1) to target(n) along a raised cosine over the whole
+// cycle, the targets uniform in -1..1 from a hash of the seed (seed(): the
+// chain's, from the track and the slot) and n, counted from the anchor (FREE:
+// from its start), so a restart or reset() starts the sequence again and
+// renders repeat exactly. p moves at most a full swing (-1 to +1) per 2 ms
+// (a slew limit): SQUARE, the SAWs, RANDOM's start, rate changes and
+// restarts don't click. Depth ramps linearly over each block.
+//
+// Rotating the image (pan_matrix()): the image's half-width is w = 1 - |p|;
+// the left input sits at p - w and the right at p + w, each with the
+// equal-power law, summed. With q = |p| that is: the near side's input stays
+// where it is, the far side's input moves by q, cos(q pi/2) of it staying
+// and sin(q pi/2) going to the near side. A gain 1 / sqrt(1 + sin(q pi/2))
+// on both outputs keeps a mono source's power exactly (+3 dB of coherent sum
+// at |p| = 1 taken back); an uncorrelated wide source is 3 dB down at the
+// extremes, as it narrows to one side. No latency, no tail.
+class AutopanEffect final : public Effect {
+public:
+    static constexpr std::size_t rate_mode = 0;
+    static constexpr std::size_t division = 1;
+    static constexpr std::size_t feel = 2;
+    static constexpr std::size_t free_hz = 3;
+    static constexpr std::size_t depth = 4;
+    static constexpr std::size_t shape = 5;
+    static constexpr std::size_t phase = 6;
+    static constexpr std::size_t on_scene_launch = 7;
+
+    static constexpr int division_count = 8;
+    static constexpr int default_division = 3; // 1/2
+    static constexpr int feel_count = 3;
+    enum Shape : int { sine = 0, triangle = 1, square = 2, saw_up = 3, saw_down = 4, random = 5 };
+    static constexpr int shape_count = 6;
+    static constexpr float min_hz = 0.05f;
+    static constexpr float max_hz = 20.0f;
+    static constexpr float default_hz = 0.5f;
+    static constexpr float max_phase_degrees = 360.0f;
+    static constexpr double edge_seconds = 0.002; // the slew limit: a full swing (2) per 2 ms
+
+    // One cycle, in grid beats (quarter notes), of a division and feel.
+    [[nodiscard]] static double cycle_beats(int division_index, int feel_index) noexcept;
+    // A division and feel as text ("4 BARS", "1 BAR T", "1/8D").
+    [[nodiscard]] static const char* division_name(int division_index, int feel_index) noexcept;
+    // A periodic shape's value at cycle position `at` (wrapped), -1..1
+    // (unsoftened); RANDOM is random_position().
+    [[nodiscard]] static float shape_value(int shape_index, double at) noexcept;
+    // RANDOM's target for cycle `n` under `seed`: uniform in -1..1.
+    [[nodiscard]] static float random_target(std::uint64_t seed, std::int64_t n) noexcept;
+    // RANDOM at cycle position `at` (unwrapped: its floor is the cycle).
+    [[nodiscard]] static float random_position(std::uint64_t seed, double at) noexcept;
+    // The gains of position `p` (-1..1): out_left = m[0] * left + m[1] * right,
+    // out_right = m[2] * left + m[3] * right. p = 0 is {1, 0, 0, 1} exactly.
+    [[nodiscard]] static std::array<float, 4> pan_matrix(float p) noexcept;
+
+    void prepare(double sample_rate, std::uint32_t max_block) override;
+    void reset() noexcept override;
+    void set_params(const EffectParams& params) noexcept override;
+    void set_time(const EffectTime& time) noexcept override { time_ = time; }
+    void restart() noexcept override;
+    void seed(std::uint64_t value) noexcept override { seed_ = value; }
+    void process(float* left, float* right, std::uint32_t frames) noexcept override;
+    [[nodiscard]] std::uint32_t tail_frames() const noexcept override { return 0; }
+    void copy_state_from(const Effect& other) noexcept override;
+
+    // Tests: where the cycle is anchored (synced), the FREE cycle position
+    // (unwrapped: cycles since its start), the position after the last
+    // frame, the seed.
+    [[nodiscard]] double anchor_beat() const noexcept { return anchor_beat_; }
+    [[nodiscard]] double free_position() const noexcept { return free_pos_; }
+    [[nodiscard]] float position() const noexcept { return pos_; }
+    [[nodiscard]] std::uint64_t seed_value() const noexcept { return seed_; }
+
+private:
+    double rate_ = 48000.0;
+    float max_step_ = 2.0f / 96.0f; // the slew limit per frame
+
+    // Parameters (set_params).
+    bool free_ = false;
+    double cycle_beats_ = 2.0;
+    double hz_ = 0.5;
+    float depth_target_ = 0.5f;
+    int shape_ = sine;
+    double phase_ = 0.0; // in cycles, 0..1
+    bool retrigger_ = true;
+    EffectTime time_{};
+    std::uint64_t seed_ = 0x5EEDu;
+
+    // State.
+    float depth_ = 0.0f;       // where the depth ramp is
+    double anchor_beat_ = 0.0; // synced: the grid beat of cycle position 0
+    double free_pos_ = 0.0;    // FREE: the cycle position at the next frame (unwrapped)
+    float pos_ = 0.0f;         // the slewed position
+    bool primed_ = false;      // pos_ follows the shape (false after reset: jump to it)
+    // RANDOM: the cycle whose glide is cached, and its ends.
+    std::int64_t random_cycle_ = 0;
+    float random_from_ = 0.0f;
+    float random_to_ = 0.0f;
+    bool random_valid_ = false;
 };
 
 } // namespace pun::engine

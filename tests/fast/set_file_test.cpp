@@ -1106,6 +1106,30 @@ TEST_CASE("a LO-FI effect round-trips through set.json as type lofi", "[sets][fi
     CHECK(*read.state == s);
 }
 
+TEST_CASE("an AUTOPAN effect round-trips through set.json as type autopan", "[sets][file][autopan]")
+{
+    using pun::engine::AutopanEffect;
+    SetState s = rich_mixer();
+    auto& slot = s.channels[2].fx.slots[1]; // issue #214
+    slot.type = EffectType::autopan;
+    slot.on = true;
+    slot.mix = 0.75f;
+    slot.params = pun::engine::default_effect_params(EffectType::autopan).values;
+    slot.params[AutopanEffect::division] = 0.0f; // 4 BARS
+    slot.params[AutopanEffect::feel] = 2.0f;
+    slot.params[AutopanEffect::depth] = 0.875f;
+    slot.params[AutopanEffect::shape] = static_cast<float>(AutopanEffect::random);
+    slot.params[AutopanEffect::phase] = 180.0f;
+    slot.params[AutopanEffect::on_scene_launch] = 0.0f;
+    const std::string text = SetFile::to_json(s);
+    const juce::var json = juce::JSON::parse(juce::String(text));
+    CHECK(json["channels"][2]["fx"]["slots"][1]["type"].toString() == "autopan");
+    const auto read = SetFile::from_json(text);
+    REQUIRE(read.state.has_value());
+    CHECK(read.state->channels[2].fx == s.channels[2].fx);
+    CHECK(*read.state == s);
+}
+
 TEST_CASE("a set file without solo reads as no solo", "[sets][file]")
 {
     // Sets saved before issue #176 have no "solo" key: off.
