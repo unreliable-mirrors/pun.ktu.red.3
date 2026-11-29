@@ -46,6 +46,7 @@ enum class EffectType : std::uint8_t {
     filter = 5,        // issue #46 (FilterEffect below)
     lofi = 6,          // issue #192 (LofiEffect below)
     autopan = 7,       // issue #214 (AutopanEffect below)
+    delay = 8,         // issue #217 (DelayEffect, delay_effect.hpp)
 };
 
 // The bar grid's time over one block (issue #43, ADR 0061: the grid is the
@@ -54,12 +55,18 @@ enum class EffectType : std::uint8_t {
 struct EffectTime {
     double beat_position = 0.0;   // grid beat at the block's first frame
     double beats_per_frame = 0.0; // grid beats per frame over the block
+    // Issue #217: the transport plays over the block (DELAY's Tail on Stop
+    // acts on its fall). Effects that don't care ignore it.
+    bool playing = false;
 };
 
 [[nodiscard]] bool valid_effect_type(EffectType type) noexcept;
 [[nodiscard]] const char* effect_type_name(EffectType type) noexcept;
 // A new effect's parameters.
 [[nodiscard]] EffectParams default_effect_params(EffectType type) noexcept;
+// A new effect's slot Mix (issue #217, ADR 0245): 1 (wet), except for the
+// types whose Mix is a dry / wet balance (DELAY 0.3).
+[[nodiscard]] float default_effect_mix(EffectType type) noexcept;
 // Modulation (issue #115, ADR 0143): the range and curve of parameter
 // `index` of `type`, matching its TRACK FX tile's 0..1, or nullptr when it
 // is not modulatable (a choice, a switch, unused). Mix is fx_mix_spec.

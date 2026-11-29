@@ -837,6 +837,7 @@ const char* effect_key(engine::EffectType t)
     case T::filter: return "filter";
     case T::lofi: return "lofi"; // issue #192
     case T::autopan: return "autopan"; // issue #214
+    case T::delay: return "delay"; // issue #217
     case T::none: break;
     }
     return "none";
@@ -845,7 +846,7 @@ const char* effect_key(engine::EffectType t)
 engine::EffectType effect_of_key(const juce::String& key)
 {
     using T = engine::EffectType;
-    for (const T t : {T::pass_through, T::tremolo, T::distortion, T::bitcrusher, T::filter, T::lofi, T::autopan}) {
+    for (const T t : {T::pass_through, T::tremolo, T::distortion, T::bitcrusher, T::filter, T::lofi, T::autopan, T::delay}) {
         if (key == effect_key(t)) {
             return t;
         }
@@ -942,7 +943,7 @@ void fx_from_json(const juce::var& o, engine::SetFxChain& c)
                 const engine::EffectParams d = engine::default_effect_params(s.type);
                 s.params = d.values;
                 s.on = bool_or(v, "on", s.on);
-                s.mix = float_or(v, "mix", s.mix);
+                s.mix = float_or(v, "mix", engine::default_effect_mix(s.type)); // issue #217
                 param_list_from_json(v["params"], s.params);
             }
         }

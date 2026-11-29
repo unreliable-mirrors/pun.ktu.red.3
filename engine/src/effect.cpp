@@ -3,6 +3,8 @@
 
 #include <pun/engine/effect.hpp>
 
+#include <pun/engine/delay_effect.hpp> // issue #217
+
 #include <algorithm>
 #include <cmath>
 
@@ -12,7 +14,7 @@ bool valid_effect_type(EffectType type) noexcept
 {
     return type == EffectType::pass_through || type == EffectType::tremolo || type == EffectType::distortion
            || type == EffectType::bitcrusher || type == EffectType::filter || type == EffectType::lofi
-           || type == EffectType::autopan;
+           || type == EffectType::autopan || type == EffectType::delay;
 }
 
 const char* effect_type_name(EffectType type) noexcept
@@ -26,6 +28,7 @@ const char* effect_type_name(EffectType type) noexcept
     case EffectType::filter: return "FILTER";
     case EffectType::lofi: return "LO-FI";
     case EffectType::autopan: return "AUTOPAN";
+    case EffectType::delay: return "DELAY";
     }
     return "?";
 }
@@ -68,9 +71,26 @@ EffectParams default_effect_params(EffectType type) noexcept
         p.values[AutopanEffect::shape] = static_cast<float>(AutopanEffect::sine);
         p.values[AutopanEffect::phase] = 0.0f;
         p.values[AutopanEffect::on_scene_launch] = 1.0f;
+    } else if (type == EffectType::delay) { // issue #217: the return delay's defaults (ADR 0090)
+        p.values[DelayEffect::time_mode] = 0.0f;
+        p.values[DelayEffect::rate] = static_cast<float>(DelayEffect::default_rate); // 1/8D
+        p.values[DelayEffect::free_ms] = DelayEffect::default_ms;
+        p.values[DelayEffect::feedback] = DelayEffect::default_feedback;
+        p.values[DelayEffect::hp_hz] = DelayEffect::default_hp_hz;
+        p.values[DelayEffect::lp_hz] = DelayEffect::default_lp_hz;
+        p.values[DelayEffect::ping_pong] = 0.0f;
+        p.values[DelayEffect::tail_on_stop] = 1.0f;
     }
     // LO-FI (issue #192): every parameter 0 (neutral, the band open).
     return p;
+}
+
+float default_effect_mix(EffectType type) noexcept
+{
+    switch (type) {
+    case EffectType::delay: return DelayEffect::default_mix; // issue #217: dry / wet, 30%
+    default: return 1.0f;
+    }
 }
 
 const ModParamSpec* effect_mod_spec(EffectType type, std::size_t index) noexcept
@@ -92,6 +112,9 @@ const ModParamSpec* effect_mod_spec(EffectType type, std::size_t index) noexcept
     static constexpr ModParamSpec cutoff{FilterEffect::min_cutoff_hz, FilterEffect::max_cutoff_hz, ModCurve::log};
     static constexpr ModParamSpec autopan_hz{AutopanEffect::min_hz, AutopanEffect::max_hz, ModCurve::log};
     static constexpr ModParamSpec autopan_phase{0.0f, AutopanEffect::max_phase_degrees, ModCurve::linear};
+    static constexpr ModParamSpec delay_ms{DelayEffect::min_ms, DelayEffect::max_ms, ModCurve::log};
+    static constexpr ModParamSpec delay_feedback{0.0f, DelayEffect::max_feedback, ModCurve::linear};
+    static constexpr ModParamSpec delay_filter{DelayEffect::min_hz, DelayEffect::max_hz, ModCurve::log};
     switch (type) {
     case EffectType::pass_through: // the test effect (no tile): gain and offset
         return index == PassThroughEffect::gain     ? &pass_gain
@@ -120,6 +143,12 @@ const ModParamSpec* effect_mod_spec(EffectType type, std::size_t index) noexcept
                : index == AutopanEffect::depth ? &unit
                : index == AutopanEffect::phase ? &autopan_phase
                                                : nullptr;
+    case EffectType::delay: // issue #217: the return delay's (ADR 0144); Rate, the switches: choices
+        return index == DelayEffect::free_ms    ? &delay_ms
+               : index == DelayEffect::feedback ? &delay_feedback
+               : index == DelayEffect::hp_hz    ? &delay_filter
+               : index == DelayEffect::lp_hz    ? &delay_filter
+                                                : nullptr;
     default: return nullptr;
     }
 }
@@ -134,6 +163,7 @@ std::unique_ptr<Effect> make_effect(EffectType type)
     case EffectType::filter: return std::make_unique<FilterEffect>();
     case EffectType::lofi: return std::make_unique<LofiEffect>();
     case EffectType::autopan: return std::make_unique<AutopanEffect>();
+    case EffectType::delay: return std::make_unique<DelayEffect>();
     case EffectType::none: break;
     }
     return nullptr;

@@ -1188,6 +1188,36 @@ TEST_CASE("a set written with 4 TRACK FX slots opens with slots 5-8 empty; one s
     }
 }
 
+TEST_CASE("a DELAY effect round-trips through set.json as type delay", "[sets][file][delay-fx]")
+{
+    SetState s = rich_mixer();
+    auto& slot = s.channels[3].fx.slots[6]; // issue #217
+    slot.type = EffectType::delay;
+    slot.on = true;
+    slot.mix = 0.3f;
+    slot.params = pun::engine::default_effect_params(EffectType::delay).values;
+    slot.params[1] = 13.0f;   // rate 1/32T
+    slot.params[2] = 1234.5f; // FREE ms
+    slot.params[3] = 0.9f;    // Fdbk
+    slot.params[6] = 1.0f;    // PING
+    slot.params[7] = 0.0f;    // Tail on Stop off
+    const std::string text = SetFile::to_json(s);
+    const juce::var json = juce::JSON::parse(juce::String(text));
+    CHECK(json["channels"][3]["fx"]["slots"][6]["type"].toString() == "delay");
+    const auto read = SetFile::from_json(text);
+    REQUIRE(read.state.has_value());
+    CHECK(read.state->channels[3].fx == s.channels[3].fx);
+    CHECK(*read.state == s);
+
+    // A DELAY slot written without a Mix reads at the type's 30%.
+    juce::var edited = juce::JSON::parse(juce::String(text));
+    REQUIRE(edited["channels"][3]["fx"]["slots"][6].getDynamicObject() != nullptr);
+    edited["channels"][3]["fx"]["slots"][6].getDynamicObject()->removeProperty("mix");
+    const auto bare = SetFile::from_json(juce::JSON::toString(edited).toStdString());
+    REQUIRE(bare.state.has_value());
+    CHECK(bare.state->channels[3].fx.slots[6].mix == 0.3f);
+}
+
 TEST_CASE("a set file without solo reads as no solo", "[sets][file]")
 {
     // Sets saved before issue #176 have no "solo" key: off.

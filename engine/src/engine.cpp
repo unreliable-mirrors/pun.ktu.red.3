@@ -1826,8 +1826,10 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
     // its channel. An empty chain leaves the bus alone; a chain with a tail
     // may sound on a silent bus.
     // Synced effects follow the grid over the block (issue #43).
+    // Issue #217: with the transport (DELAY's Tail on Stop).
     const EffectTime fx_time{block_beat,
-                             frames > 0 ? (clock_->grid().beat_position - block_beat) / frames : 0.0};
+                             frames > 0 ? (clock_->grid().beat_position - block_beat) / frames : 0.0,
+                             clock_->state().playing};
     for (std::size_t t = 0; t < track_count_; ++t) {
         // Issue #115: a track whose TRACK FX are modulated runs them sub-block by sub-block.
         bool alive = false;
