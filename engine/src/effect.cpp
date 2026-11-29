@@ -4,6 +4,7 @@
 #include <pun/engine/effect.hpp>
 
 #include <pun/engine/delay_effect.hpp> // issue #217
+#include <pun/engine/return_reverb.hpp> // the REVERB's parameters (issue #218)
 
 #include <algorithm>
 #include <cmath>
@@ -14,7 +15,8 @@ bool valid_effect_type(EffectType type) noexcept
 {
     return type == EffectType::pass_through || type == EffectType::tremolo || type == EffectType::distortion
            || type == EffectType::bitcrusher || type == EffectType::filter || type == EffectType::lofi
-           || type == EffectType::autopan || type == EffectType::delay || type == EffectType::eq;
+           || type == EffectType::autopan || type == EffectType::delay || type == EffectType::reverb
+           || type == EffectType::eq;
 }
 
 const char* effect_type_name(EffectType type) noexcept
@@ -30,6 +32,7 @@ const char* effect_type_name(EffectType type) noexcept
     case EffectType::autopan: return "AUTOPAN";
     case EffectType::delay: return "DELAY";
     case EffectType::eq: return "EQ";
+    case EffectType::reverb: return "REVERB";
     }
     return "?";
 }
@@ -90,6 +93,10 @@ EffectParams default_effect_params(EffectType type) noexcept
         p.values[EqEffect::mid_q] = EqEffect::default_q;
         p.values[EqEffect::high_gain] = 0.0f;
         p.values[EqEffect::high_freq] = EqEffect::default_high_hz;
+    } else if (type == EffectType::reverb) { // issue #218: the return reverb's defaults (ADR 0091)
+        for (std::size_t i = 0; i < ReverbEffect::param_count; ++i) {
+            p.values[i] = reverb_param_info(static_cast<ReverbParam>(i)).def;
+        }
     }
     // LO-FI (issue #192): every parameter 0 (neutral, the band open).
     return p;
@@ -98,7 +105,8 @@ EffectParams default_effect_params(EffectType type) noexcept
 float default_effect_mix(EffectType type) noexcept
 {
     switch (type) {
-    case EffectType::delay: return DelayEffect::default_mix; // issue #217: dry / wet, 30%
+    case EffectType::delay: return DelayEffect::default_mix;   // issue #217: dry / wet, 30%
+    case EffectType::reverb: return ReverbEffect::default_mix; // issue #218: dry / wet, 25%
     default: return 1.0f;
     }
 }
@@ -177,6 +185,8 @@ const ModParamSpec* effect_mod_spec(EffectType type, std::size_t index) noexcept
         case EqEffect::high_freq: return &eq_high_hz;
         default: return nullptr;
         }
+    case EffectType::reverb: // issue #218: as the return's (Size, Decay log, Pre, Damp, Width; not the switches)
+        return index < ReverbEffect::param_count ? reverb_mod_spec(index) : nullptr;
     default: return nullptr;
     }
 }
@@ -193,6 +203,7 @@ std::unique_ptr<Effect> make_effect(EffectType type)
     case EffectType::autopan: return std::make_unique<AutopanEffect>();
     case EffectType::delay: return std::make_unique<DelayEffect>();
     case EffectType::eq: return std::make_unique<EqEffect>();
+    case EffectType::reverb: return std::make_unique<ReverbEffect>();
     case EffectType::none: break;
     }
     return nullptr;

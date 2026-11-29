@@ -127,7 +127,7 @@ FxUnit::FxUnit(EffectType t) : type(t)
     instance[0] = make_effect(t);
     instance[1] = make_effect(t);
     matched_dry = instance[0] != nullptr && instance[0]->has_dry_path();
-    mix.store(default_effect_mix(t), std::memory_order_relaxed); // issue #217: DELAY 30%
+    mix.store(default_effect_mix(t), std::memory_order_relaxed); // issue #217: DELAY 30%; #218: REVERB 25%
     const EffectParams p = default_effect_params(t);
     for (std::size_t i = 0; i < effect_param_count; ++i) {
         params[i].store(p.values[i], std::memory_order_relaxed);

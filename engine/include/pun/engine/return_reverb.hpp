@@ -67,6 +67,12 @@
 // -120 dBFS for longer than the longest line plus Pre, it stops running
 // (silence in, silence out) and forgets the network; the engine stops
 // mixing the return. Input wakes it. A frozen tail never goes idle.
+//
+// The REVERB TRACK FX (issue #218, ADR 0245; ReverbEffect in effect.hpp)
+// runs the same network in a slot: prepared with its buffers sized for the
+// rate in use (prepare's `size_rate`), stopped by stop() rather than by
+// `playing`, reset() at once by PANIC HOLD, and copied for a move
+// (copy_state_from).
 
 #include <pun/engine/fx_chain.hpp> // FxRamp
 
@@ -113,10 +119,14 @@ public:
     static constexpr double max_line_ms = 100.0; // Size 1, the longest line
     static constexpr double min_scale = 0.2;     // Size 0
     static constexpr double max_pre_ms = 200.0;
+    // The buffers at 192 kHz, the most (prepare sizes them for its
+    // `size_rate`: a power of two above the longest line / Pre plus a margin).
     static constexpr std::uint32_t line_frames = 1u << 15;   // > 100 ms at 192 kHz (19200), per line
-    // Line i starts at i x line_stride: one cache line (16 floats) more than
-    // line_frames, so the 16 writes of a frame don't all fall in one cache set.
-    static constexpr std::uint32_t line_stride = line_frames + 16;
+    // Line i starts at i x the stride: one cache line (16 floats) more than
+    // the line's frames, so the 16 writes of a frame don't all fall in one
+    // cache set.
+    static constexpr std::uint32_t line_pad = 16;
+    static constexpr std::uint32_t line_stride = line_frames + line_pad;
     static constexpr std::uint32_t pre_frames = 1u << 16;    // > 200 ms at 192 kHz (38400), per side
     static constexpr double size_glide_seconds = 0.1;  // the line heads' one-pole
     static constexpr double max_size_speed = 0.25;     // frames of length change per frame
@@ -143,8 +153,9 @@ public:
     [[nodiscard]] ReturnReverbStatus status() const noexcept;
 
     // Control thread, never while process() runs (Engine::prepare): the
-    // buffers (once, for the highest rate), the rate; starts silent and idle.
-    void prepare(double sample_rate);
+    // buffers (sized for `size_rate` or `sample_rate`, the higher; the
+    // return: once, for 192 kHz), the rate; starts silent and idle.
+    void prepare(double sample_rate, double size_rate = max_rate);
 
     // Audio thread: one block of the return bus, in place. `has_input`: the
     // bus has sound (else it holds silence). `playing`: the transport (Tail
@@ -161,6 +172,20 @@ public:
     // then everything it held, up to the end of the fade, is forgotten
     // (O(1)) and it fades back in. Nothing to do while OFF or idle.
     void clear() noexcept { clear_ = true; }
+
+    // Audio thread (the TRACK FX, issue #218). stop(): the transport stopped;
+    // at the next process() Tail on Stop acts as on a fall of `playing`
+    // (nothing to do while idle). reset(): forgets everything at once (O(1))
+    // and goes idle (PANIC HOLD resets a chain's effects under its fade).
+    void stop() noexcept { stop_asked_ = true; }
+    void reset() noexcept;
+    // Takes the state of `other`, prepared the same way (a move's crossfade):
+    // its settings, glides and loop, and the part of its lines and pre-delay
+    // a read can still reach (reads never move back in time, so nothing
+    // older is needed). Bounded: at most the longest line plus Pre per line.
+    void copy_state_from(const ReturnReverb& other) noexcept;
+    // No input and nothing held: process() leaves the buffer alone.
+    [[nodiscard]] bool idle() const noexcept { return idle_; }
 
     // Audio thread (and tests).
     [[nodiscard]] bool running() const noexcept { return running_; }
@@ -186,8 +211,11 @@ private:
     std::array<std::atomic<float>, reverb_param_count> params_{};
 
     // Audio thread.
-    std::vector<float> lines_;      // [line_count][line_stride]
-    std::vector<float> pre_buffer_; // [left pre_frames][right pre_frames]
+    std::vector<float> lines_;      // [line_count][line_stride_]
+    std::vector<float> pre_buffer_; // [left pre_frames_][right pre_frames_]
+    std::uint32_t line_frames_ = line_frames; // per line, a power of two (prepare)
+    std::uint32_t line_stride_ = line_stride;
+    std::uint32_t pre_frames_ = pre_frames;   // per side, a power of two
     double rate_ = 48000.0;
     std::uint32_t ramp_frames_ = 960;
     std::uint32_t fade_frames_ = 480;
@@ -219,6 +247,7 @@ private:
     bool was_playing_ = false;
     bool stopping_ = false;
     bool clear_ = false;          // clear() asked
+    bool stop_asked_ = false;     // stop() asked
     bool clearing_ = false;       // ... fading out: forget up to the fade's end
     std::int64_t stop_from_ = 0;
     std::uint64_t quiet_frames_ = 0;

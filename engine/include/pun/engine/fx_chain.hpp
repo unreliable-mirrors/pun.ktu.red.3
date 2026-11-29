@@ -132,7 +132,7 @@ struct FxUnit {
 
     // Any thread.
     std::atomic<bool> on{true};
-    std::atomic<float> mix{1.0f}; // 0 (dry) .. 1 (wet); a new unit's is default_effect_mix (issue #217)
+    std::atomic<float> mix{1.0f}; // 0 (dry) .. 1 (wet); a new unit's is default_effect_mix (issues #217, #218)
     std::array<std::atomic<float>, effect_param_count> params{};
 
     // Audio thread.

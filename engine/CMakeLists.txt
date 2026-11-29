@@ -19,6 +19,7 @@ add_library(engine STATIC
     src/autopan_effect.cpp
     src/delay_effect.cpp
     src/eq_effect.cpp
+    src/reverb_effect.cpp
     src/fx_chain.cpp
     src/midi_fx.cpp
     src/track_compressor.cpp

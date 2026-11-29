@@ -1139,6 +1139,38 @@ TEST_CASE("an AUTOPAN effect round-trips through set.json as type autopan", "[se
     CHECK(*read.state == s);
 }
 
+TEST_CASE("a REVERB effect round-trips through set.json as type reverb", "[sets][file][reverb]")
+{
+    using pun::engine::ReverbEffect;
+    SetState s = rich_mixer();
+    auto& slot = s.channels[1].fx.slots[6]; // issue #218
+    slot.type = EffectType::reverb;
+    slot.on = true;
+    slot.mix = 0.375f;
+    slot.params = pun::engine::default_effect_params(EffectType::reverb).values;
+    slot.params[ReverbEffect::size] = 0.875f;
+    slot.params[ReverbEffect::decay] = 7.5f;
+    slot.params[ReverbEffect::pre_delay] = 42.0f;
+    slot.params[ReverbEffect::damp] = 0.125f;
+    slot.params[ReverbEffect::width] = 0.5f;
+    slot.params[ReverbEffect::freeze] = 1.0f;
+    slot.params[ReverbEffect::tail_on_stop] = 0.0f;
+    const std::string text = SetFile::to_json(s);
+    juce::var json = juce::JSON::parse(juce::String(text));
+    CHECK(json["channels"][1]["fx"]["slots"][6]["type"].toString() == "reverb");
+    const auto read = SetFile::from_json(text);
+    REQUIRE(read.state.has_value());
+    CHECK(read.state->channels[1].fx == s.channels[1].fx);
+    CHECK(*read.state == s);
+
+    // A slot without a Mix takes the type's default: 25% for a REVERB.
+    REQUIRE(json["channels"][1]["fx"]["slots"][6].getDynamicObject() != nullptr);
+    json["channels"][1]["fx"]["slots"][6].getDynamicObject()->removeProperty("mix");
+    const auto no_mix = SetFile::from_json(juce::JSON::toString(json).toStdString());
+    REQUIRE(no_mix.state.has_value());
+    CHECK(no_mix.state->channels[1].fx.slots[6].mix == ReverbEffect::default_mix);
+}
+
 TEST_CASE("a set written with 4 TRACK FX slots opens with slots 5-8 empty; one saved now has 8",
           "[sets][file][fx]")
 {

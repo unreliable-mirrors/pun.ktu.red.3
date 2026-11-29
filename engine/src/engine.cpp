@@ -1826,7 +1826,7 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
     // its channel. An empty chain leaves the bus alone; a chain with a tail
     // may sound on a silent bus.
     // Synced effects follow the grid over the block (issue #43).
-    // Issue #217: with the transport (DELAY's Tail on Stop).
+    // Issue #217: with the transport (DELAY's and REVERB's Tail on Stop, #218).
     const EffectTime fx_time{block_beat,
                              frames > 0 ? (clock_->grid().beat_position - block_beat) / frames : 0.0,
                              clock_->state().playing};

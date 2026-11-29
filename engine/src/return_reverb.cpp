@@ -23,9 +23,30 @@ constexpr std::array<ReverbParamInfo, reverb_param_count> infos{{
 }};
 
 constexpr std::size_t lines = ReturnReverb::line_count;
-constexpr std::uint32_t line_mask = ReturnReverb::line_frames - 1;
-constexpr std::uint32_t pre_mask = ReturnReverb::pre_frames - 1;
 constexpr float flush = 1e-20f;
+constexpr double buffer_margin = 64.0; // frames above the longest line / Pre (reads at +2, primes above)
+
+// The smallest power of two holding `frames` frames.
+std::uint32_t ring_size(double frames) noexcept
+{
+    std::uint32_t n = 1;
+    while (static_cast<double>(n) < frames) {
+        n <<= 1;
+    }
+    return n;
+}
+
+// Copies frames [from, to) of a ring of mask + 1 frames (absolute frame
+// numbers, masked), from `src` to `dst`.
+void copy_ring(float* dst, const float* src, std::uint64_t mask, std::int64_t from, std::int64_t to) noexcept
+{
+    while (from < to) {
+        const std::uint64_t at = static_cast<std::uint64_t>(from) & mask;
+        const std::int64_t n = std::min<std::int64_t>(to - from, static_cast<std::int64_t>(mask + 1 - at));
+        std::copy_n(src + at, n, dst + at);
+        from += n;
+    }
+}
 constexpr float side_gain = 0.35355339059327373f; // 1 / sqrt(8): 8 lines per side, in and out
 constexpr float matrix_gain = 0.25f;              // 1 / sqrt(16), exact
 // Fixed sign patterns: the input into each line, each line into the output.
@@ -174,15 +195,20 @@ void ReturnReverb::line_lengths(double size, double sample_rate, std::array<std:
     }
 }
 
-void ReturnReverb::prepare(double sample_rate)
+void ReturnReverb::prepare(double sample_rate, double size_rate)
 {
-    if (lines_.size() != line_count * static_cast<std::size_t>(line_stride)) {
-        lines_.assign(line_count * static_cast<std::size_t>(line_stride), 0.0f);
-    }
-    if (pre_buffer_.size() != 2 * static_cast<std::size_t>(pre_frames)) {
-        pre_buffer_.assign(2 * static_cast<std::size_t>(pre_frames), 0.0f);
-    }
     rate_ = sample_rate > 0.0 ? sample_rate : 48000.0;
+    // Issue #218: the buffers for the rate asked (192 kHz: 2^15 and 2^16).
+    const double sized = std::clamp(std::max(size_rate, rate_), 1000.0, max_rate);
+    line_frames_ = std::min(ring_size(max_line_ms * 0.001 * sized + buffer_margin), line_frames);
+    line_stride_ = line_frames_ + line_pad;
+    pre_frames_ = std::min(ring_size(max_pre_ms * 0.001 * sized + buffer_margin), pre_frames);
+    if (lines_.size() != line_count * static_cast<std::size_t>(line_stride_)) {
+        lines_.assign(line_count * static_cast<std::size_t>(line_stride_), 0.0f);
+    }
+    if (pre_buffer_.size() != 2 * static_cast<std::size_t>(pre_frames_)) {
+        pre_buffer_.assign(2 * static_cast<std::size_t>(pre_frames_), 0.0f);
+    }
     ramp_frames_ = std::max<std::uint32_t>(static_cast<std::uint32_t>(std::lround(ramp_seconds * rate_)), 1);
     fade_frames_ = std::max<std::uint32_t>(static_cast<std::uint32_t>(std::lround(stop_fade_seconds * rate_)), 1);
     size_a_ = 1.0 - std::exp(-1.0 / (size_glide_seconds * rate_));
@@ -221,12 +247,12 @@ void ReturnReverb::pick_up(const float* mod) noexcept
         std::array<std::uint32_t, line_count> n{};
         line_lengths(size, rate_, n);
         for (std::size_t i = 0; i < line_count; ++i) {
-            target_[i] = static_cast<double>(n[i]);
+            target_[i] = static_cast<double>(std::min(n[i], line_frames_ - 8));
         }
         last_size_ = size;
     }
     pre_target_ = std::min(std::round(static_cast<double>(get(ReverbParam::pre_delay)) * 0.001 * rate_),
-                           static_cast<double>(pre_frames - 8));
+                           static_cast<double>(pre_frames_ - 8));
     const float width = get(ReverbParam::width);
     const bool frozen = get(ReverbParam::freeze) >= 0.5f;
     const float input = frozen ? 0.0f : 1.0f;
@@ -287,8 +313,9 @@ void ReturnReverb::update_gains(std::uint32_t ramp) noexcept
 bool ReturnReverb::process(float* left, float* right, std::uint32_t frames, bool has_input, bool playing,
                            const float* mod) noexcept
 {
-    const bool stopped_now = was_playing_ && !playing;
+    const bool stopped_now = (was_playing_ && !playing) || stop_asked_;
     was_playing_ = playing;
+    stop_asked_ = false;
     wet_.go(on() ? 1.0f : 0.0f, ramp_frames_);
     pick_up(mod);
 
@@ -345,16 +372,19 @@ bool ReturnReverb::process(float* left, float* right, std::uint32_t frames, bool
         update_gains(frames); // from where the heads are at the block's start, ramped over it
     }
 
+    const std::uint64_t lmask = line_frames_ - 1;
+    const std::uint64_t pmask = pre_frames_ - 1;
+    const std::size_t stride = line_stride_;
     float* const pre_l = pre_buffer_.data();
-    float* const pre_r = pre_buffer_.data() + pre_frames;
+    float* const pre_r = pre_buffer_.data() + pre_frames_;
     float* const buf = lines_.data();
     // The pre-delay reads nothing from before the stop while fading (Tail on Stop off).
     const std::int64_t pre_floor = stopping_ ? std::max(valid_from_, stop_from_) : valid_from_;
     const auto pre_tap = [&](const float* b, std::int64_t at) {
-        return at >= pre_floor ? b[static_cast<std::uint64_t>(at) & pre_mask] : 0.0f;
+        return at >= pre_floor ? b[static_cast<std::uint64_t>(at) & pmask] : 0.0f;
     };
     const auto line_tap = [&](std::size_t i, std::int64_t at) {
-        return at >= valid_from_ ? buf[i * line_stride + (static_cast<std::uint64_t>(at) & line_mask)] : 0.0f;
+        return at >= valid_from_ ? buf[i * stride + (static_cast<std::uint64_t>(at) & lmask)] : 0.0f;
     };
 
     // Settled: the lengths in whole frames, and the furthest read back.
@@ -378,7 +408,7 @@ bool ReturnReverb::process(float* left, float* right, std::uint32_t frames, bool
         const float in_l = left[k];
         const float in_r = right[k];
         const float ig = input_.at(k);
-        const std::size_t pslot = static_cast<std::uint64_t>(head_) & pre_mask;
+        const std::size_t pslot = static_cast<std::uint64_t>(head_) & pmask;
         pre_l[pslot] = flushed(ig * in_l);
         pre_r[pslot] = flushed(ig * in_r);
         if (pre_ != pre_target_) {
@@ -403,7 +433,7 @@ bool ReturnReverb::process(float* left, float* right, std::uint32_t frames, bool
         if (!gliding) {
             if (head_ - reach >= valid_from_) { // every read is in the valid part: no checks
                 for (std::size_t i = 0; i < line_count; ++i) {
-                    o[i] = buf[i * line_stride + (static_cast<std::uint64_t>(head_ - whole[i]) & line_mask)];
+                    o[i] = buf[i * stride + (static_cast<std::uint64_t>(head_ - whole[i]) & lmask)];
                 }
             } else {
                 for (std::size_t i = 0; i < line_count; ++i) {
@@ -460,11 +490,11 @@ bool ReturnReverb::process(float* left, float* right, std::uint32_t frames, bool
         }
         const float s_l = side_gain * p_l;
         const float s_r = side_gain * p_r;
-        const std::size_t slot = static_cast<std::uint64_t>(head_) & line_mask;
+        const std::size_t slot = static_cast<std::uint64_t>(head_) & lmask;
         float m = std::max(std::abs(r_l), std::abs(r_r));
         for (std::size_t i = 0; i < line_count; ++i) {
             const float w = flushed(matrix_gain * z[i] + in_sign[i] * ((i & 1u) != 0 ? s_r : s_l));
-            buf[i * line_stride + slot] = w;
+            buf[i * stride + slot] = w;
             m = std::max(m, std::abs(w));
         }
         ++head_;
@@ -519,6 +549,91 @@ bool ReturnReverb::process(float* left, float* right, std::uint32_t frames, bool
         }
     }
     return true;
+}
+
+void ReturnReverb::reset() noexcept
+{
+    forget();
+    idle_ = true;
+    clear_ = false;
+    clearing_ = false;
+    stop_asked_ = false;
+}
+
+void ReturnReverb::copy_state_from(const ReturnReverb& other) noexcept
+{
+    for (std::size_t i = 0; i < reverb_param_count; ++i) {
+        params_[i].store(other.params_[i].load(std::memory_order_relaxed), std::memory_order_relaxed);
+    }
+    on_.store(other.on(), std::memory_order_relaxed);
+    if (lines_.size() != other.lines_.size() || pre_buffer_.size() != other.pre_buffer_.size() ||
+        line_frames_ != other.line_frames_ || pre_frames_ != other.pre_frames_) {
+        reset(); // not prepared the same way: start from silence
+        return;
+    }
+    rate_ = other.rate_;
+    ramp_frames_ = other.ramp_frames_;
+    fade_frames_ = other.fade_frames_;
+    size_a_ = other.size_a_;
+    pre_a_ = other.pre_a_;
+    head_ = other.head_;
+    length_ = other.length_;
+    target_ = other.target_;
+    pre_ = other.pre_;
+    pre_target_ = other.pre_target_;
+    last_size_ = other.last_size_;
+    gain_ = other.gain_;
+    pole_ = other.pole_;
+    lp_ = other.lp_;
+    gain_step_ = other.gain_step_;
+    pole_step_ = other.pole_step_;
+    gain_end_ = other.gain_end_;
+    pole_end_ = other.pole_end_;
+    gains_ramping_ = other.gains_ramping_;
+    gains_decay_ = other.gains_decay_;
+    gains_damp_ = other.gains_damp_;
+    gains_frozen_ = other.gains_frozen_;
+    gains_stale_ = other.gains_stale_;
+    primed_ = other.primed_;
+    running_ = other.running_;
+    idle_ = other.idle_;
+    was_playing_ = other.was_playing_;
+    stopping_ = other.stopping_;
+    clear_ = other.clear_;
+    clearing_ = other.clearing_;
+    stop_asked_ = other.stop_asked_;
+    stop_from_ = other.stop_from_;
+    quiet_frames_ = other.quiet_frames_;
+    wet_ = other.wet_;
+    width_ = other.width_;
+    input_ = other.input_;
+    kill_ = other.kill_;
+    if (idle_) {
+        valid_from_ = head_; // nothing held
+        return;
+    }
+    // What a read can still reach: a head reads at most its length (or the
+    // target it glides to) plus one frame back; reads only move forward in
+    // time (the heads run at 0.75x or faster), so nothing older is needed.
+    double longest = 0.0;
+    for (std::size_t i = 0; i < line_count; ++i) {
+        longest = std::max({longest, length_[i], target_[i]});
+    }
+    const std::int64_t line_from =
+        std::max(other.valid_from_, head_ - std::min<std::int64_t>(static_cast<std::int64_t>(longest) + 2, line_frames_));
+    const std::int64_t pre_from = std::max(
+        other.valid_from_, head_ - std::min<std::int64_t>(static_cast<std::int64_t>(std::max(pre_, pre_target_)) + 2,
+                                                          pre_frames_));
+    // Before the older of the two copied parts reads are silence; in between
+    // (one buffer's part longer than the other's) they can't happen, as above.
+    valid_from_ = std::min(line_from, pre_from);
+    const std::uint64_t lmask = line_frames_ - 1;
+    const std::uint64_t pmask = pre_frames_ - 1;
+    for (std::size_t i = 0; i < line_count; ++i) {
+        copy_ring(lines_.data() + i * line_stride_, other.lines_.data() + i * line_stride_, lmask, line_from, head_);
+    }
+    copy_ring(pre_buffer_.data(), other.pre_buffer_.data(), pmask, pre_from, head_);
+    copy_ring(pre_buffer_.data() + pre_frames_, other.pre_buffer_.data() + pre_frames_, pmask, pre_from, head_);
 }
 
 } // namespace pun::engine

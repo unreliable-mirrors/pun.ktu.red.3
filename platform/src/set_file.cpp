@@ -839,6 +839,7 @@ const char* effect_key(engine::EffectType t)
     case T::autopan: return "autopan"; // issue #214
     case T::delay: return "delay"; // issue #217
     case T::eq: return "eq"; // issue #227
+    case T::reverb: return "reverb";   // issue #218
     case T::none: break;
     }
     return "none";
@@ -847,7 +848,8 @@ const char* effect_key(engine::EffectType t)
 engine::EffectType effect_of_key(const juce::String& key)
 {
     using T = engine::EffectType;
-    for (const T t : {T::pass_through, T::tremolo, T::distortion, T::bitcrusher, T::filter, T::lofi, T::autopan, T::delay, T::eq}) {
+    for (const T t : {T::pass_through, T::tremolo, T::distortion, T::bitcrusher, T::filter, T::lofi, T::autopan,
+                      T::delay, T::reverb, T::eq}) {
         if (key == effect_key(t)) {
             return t;
         }

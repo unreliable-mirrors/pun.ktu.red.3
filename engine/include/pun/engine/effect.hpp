@@ -47,6 +47,7 @@ enum class EffectType : std::uint8_t {
     lofi = 6,          // issue #192 (LofiEffect below)
     autopan = 7,       // issue #214 (AutopanEffect below)
     delay = 8,         // issue #217 (DelayEffect, delay_effect.hpp)
+    reverb = 9,        // issue #218 (ReverbEffect below)
     eq = 10,           // issue #227 (EqEffect below)
 };
 
@@ -56,8 +57,8 @@ enum class EffectType : std::uint8_t {
 struct EffectTime {
     double beat_position = 0.0;   // grid beat at the block's first frame
     double beats_per_frame = 0.0; // grid beats per frame over the block
-    // Issue #217: the transport plays over the block (DELAY's Tail on Stop
-    // acts on its fall). Effects that don't care ignore it.
+    // Issue #217: the transport plays over the block (DELAY's and REVERB's,
+    // #218, Tail on Stop acts on its fall). Effects that don't care ignore it.
     bool playing = false;
 };
 
@@ -66,7 +67,7 @@ struct EffectTime {
 // A new effect's parameters.
 [[nodiscard]] EffectParams default_effect_params(EffectType type) noexcept;
 // A new effect's slot Mix (issue #217, ADR 0245): 1 (wet), except for the
-// types whose Mix is a dry / wet balance (DELAY 0.3).
+// types whose Mix is a dry / wet balance (DELAY 0.3, REVERB 0.25: #218).
 [[nodiscard]] float default_effect_mix(EffectType type) noexcept;
 // Modulation (issue #115, ADR 0143): the range and curve of parameter
 // `index` of `type`, matching its TRACK FX tile's 0..1, or nullptr when it
@@ -1082,6 +1083,69 @@ private:
     [[nodiscard]] static Coefs stage_coefs(int stage, const Settings& s, double rate) noexcept;
     void begin_chunk() noexcept;
     static void run_stage(Stage& st, float* left, float* right, std::uint32_t frames) noexcept;
+};
+
+class ReturnReverb;
+
+// REVERB (issue #218, ADR 0245): the return reverb's sound (ADR 0091,
+// return_reverb.hpp: a 16-line feedback delay network) in a slot.
+// Parameters (EffectParams indices, the same as ReverbParam's; the slot's
+// Mix is the dry / wet, 25% when added: default_effect_mix):
+//   0 size          0..1 (default 0.5): line lengths 0.2x .. 1x of 40 .. 100 ms
+//   1 decay         RT60, 0.2..20 s (default 2)
+//   2 pre_delay     0..200 ms (default 10)
+//   3 damp          0..1 (default 0.4): RT60 at Nyquist = Decay x (1 - 0.95 Damp)
+//   4 width         0..1 (default 1): 0 mono
+//   5 freeze        0 off (default), 1 on: the tail holds, the input is muted
+//   6 tail_on_stop  1 on (default), 0 off: the tail is cleared when the
+//                   transport stops (over 10 ms)
+//   7               unused
+// Out-of-range values are clamped (switches rounded); NaN keeps the value.
+//
+// The network is the return's, its output 100% wet; the chain's Mix blends
+// it with the dry. Its lines and pre-delay are allocated in prepare() (the
+// control thread, when the effect is made), for the rate in use: a power of
+// two above 100 ms per line and 200 ms of pre-delay per side (at 48 kHz
+// 16 x 8208 + 2 x 16384 floats, 656 KB; an empty slot holds none). No
+// latency, no dry path (the dry is the plain input).
+//
+// The tail: while the network holds sound tail_frames() is endless_tail (the
+// chain runs it on a silent bus); once it has gone idle (input, writes and
+// output under -120 dBFS for longer than the longest line plus Pre) it is 0,
+// so the chain may rest. Frozen, it never goes idle. Tail on Stop off: a
+// fall of EffectTime::playing (set_time) clears it, as the return's. PANIC
+// HOLD resets the chain's effects: reset() forgets the tail at once (O(1)).
+class ReverbEffect final : public Effect {
+public:
+    static constexpr std::size_t size = 0;
+    static constexpr std::size_t decay = 1;
+    static constexpr std::size_t pre_delay = 2;
+    static constexpr std::size_t damp = 3;
+    static constexpr std::size_t width = 4;
+    static constexpr std::size_t freeze = 5;
+    static constexpr std::size_t tail_on_stop = 6;
+    static constexpr std::size_t param_count = 7;
+    static constexpr float default_mix = 0.25f;
+
+    ReverbEffect(); // off the audio thread (the network, without buffers)
+    ~ReverbEffect() override;
+    ReverbEffect(const ReverbEffect&) = delete;
+    ReverbEffect& operator=(const ReverbEffect&) = delete;
+
+    void prepare(double sample_rate, std::uint32_t max_block) override;
+    void reset() noexcept override;
+    void set_params(const EffectParams& params) noexcept override;
+    void set_time(const EffectTime& time) noexcept override;
+    void process(float* left, float* right, std::uint32_t frames) noexcept override;
+    [[nodiscard]] std::uint32_t tail_frames() const noexcept override;
+    void copy_state_from(const Effect& other) noexcept override;
+
+    // Tests: the network (its lines, idle, buffers).
+    [[nodiscard]] const ReturnReverb& network() const noexcept { return *reverb_; }
+
+private:
+    std::unique_ptr<ReturnReverb> reverb_;
+    bool playing_ = false; // the transport at the last set_time
 };
 
 } // namespace pun::engine

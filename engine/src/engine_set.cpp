@@ -175,7 +175,7 @@ void clamp_fx_slot(SetFxSlot& s) noexcept
         s = SetFxSlot{}; // empty, or a type this build doesn't know
         return;
     }
-    s.mix = finite_clamp(s.mix, 0.0f, 1.0f, 1.0f);
+    s.mix = finite_clamp(s.mix, 0.0f, 1.0f, default_effect_mix(s.type));
     const EffectParams d = default_effect_params(s.type);
     for (std::size_t i = 0; i < effect_param_count; ++i) {
         if (!std::isfinite(s.params[i])) {
