@@ -15,6 +15,7 @@ add_library(ui_model STATIC
     src/export_panel.cpp
     src/factory_sounds.cpp
     src/frame_layout.cpp
+    src/fx_clipboard.cpp
     src/free_knob.cpp
     src/gif_decoder.cpp
     src/import_sound.cpp

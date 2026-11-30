@@ -1254,6 +1254,16 @@ bool FrameComponent::keyPressed(const juce::KeyPress& key)
     if (key.getKeyCode() == juce::KeyPress::escapeKey && !learn_esc && track_fx_.isShowing() && track_fx_.escape()) {
         return true;
     }
+    // TRACK FX (issue #231, ADR 0268): Ctrl+C / Ctrl+V copy and paste the
+    // picked slot, while one is picked.
+    if ((mods.isCtrlDown() || mods.isCommandDown()) && !mods.isShiftDown() && !mods.isAltDown() &&
+        track_fx_.isShowing()) {
+        const int code = key.getKeyCode();
+        if ((code == 'C' || code == 'c' || code == 'V' || code == 'v') &&
+            track_fx_.key_copy_paste(code == 'V' || code == 'v')) {
+            return true;
+        }
+    }
     // The keymap editor (issue #201): Esc goes back to SHAPE.
     if (!learn_esc && keymap_editor_.isVisible() && keymap_editor_.key_pressed(key)) {
         return true;

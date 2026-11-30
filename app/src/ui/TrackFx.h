@@ -54,6 +54,14 @@
 //   too), trackfx_move_undo. Learning, a tap on a name picks it as well
 //   (picking is silent), so its arrows and UNDO MOVE can be learned; the
 //   pick and UNDO wait while learning.
+// - COPY / PASTE (issue #231; ADR 0268, 0270, 0271): COPY and PASTE DELAY in
+//   the edit strip, PASTE DELAY first in + ADD's strip, COPY and PASTE over
+//   the picked slot's dimmed tiles, Ctrl+C / Ctrl+V while a slot is picked,
+//   learned trackfx_copy / trackfx_paste (the picked slot, else the last
+//   touched). The clipboard is the tab's (one effect with the assignments
+//   pinned to its slot, kept until quit); the logic is pun/ui/fx_clipboard.hpp.
+//   A paste's note and UNDO use the moves' box (the button reads UNDO; the
+//   learned trackfx_move_undo takes back either).
 // No part takes keyboard focus (Control, 0102). The logic is in
 // pun/ui/track_fx.hpp, unit tested.
 
@@ -61,6 +69,7 @@
 #include "SpectrumView.h"
 
 #include <pun/engine/input_mapping.hpp>
+#include <pun/ui/fx_clipboard.hpp>
 #include <pun/ui/top_bar.hpp>
 #include <pun/ui/track_fx.hpp>
 #include <pun/ui/view_model.hpp>
@@ -88,7 +97,8 @@ public:
         solo,
         cue, master, picture, comp_curve,
         view, spec_head, spec_taps, // issue #225 (ADR 0255): VIEW, the heads above the spectrum, PRE / POST
-        move_note, move_undo,       // issue #230 (ADR 0266): the note after a move and UNDO MOVE
+        move_note, move_undo,       // issue #230 (ADR 0266): the note after a move and UNDO (a paste's too, #231)
+        paste_add, pick_copy, pick_paste, // issue #231 (ADR 0268): + ADD's PASTE, the picked slot's COPY / PASTE
     };
     TfxPart(TrackFxComponent& owner, Kind kind, int index = 0);
 
@@ -153,6 +163,14 @@ public:
     // none shown), for tests.
     [[nodiscard]] juce::Rectangle<int> pick_frame() const noexcept { return pick_drawn_; }
     [[nodiscard]] juce::Rectangle<int> move_flash_frame() const noexcept { return flash_drawn_; }
+    // Issue #231 (ADR 0268, 0270): Ctrl+C / Ctrl+V while a slot is picked
+    // (true: it acted); the app's clipboard of one effect, kept until quit
+    // (across tracks and sets); the last paste, which UNDO takes back.
+    bool key_copy_paste(bool paste);
+    [[nodiscard]] const std::optional<ui::TrackFxClip>& clipboard() const noexcept { return clipboard_; }
+    [[nodiscard]] const std::optional<ui::TrackFxPaste>& last_paste() const noexcept { return last_paste_; }
+    // The note box's text as shown (empty: none), for tests.
+    [[nodiscard]] juce::String toast() const { return move_note_->isVisible() ? toast_text() : juce::String(); }
 
     void paint(juce::Graphics& g) override;
     void paintOverChildren(juce::Graphics& g) override;
@@ -235,6 +253,19 @@ private:
     void place_toast();
     void update_frames();
     [[nodiscard]] bool folded() const noexcept { return height_ == ui::BottomHeight::folded; }
+    // Issue #231: COPY a slot (`strip`: from its edit strip, whose note line
+    // says so; else the note box); PASTE the clipboard into a slot; UNDO (a
+    // paste's, else a run of moves'); the slot hardware's COPY / PASTE act
+    // on (picked, else last touched); the clipboard's type.
+    bool copy_fx(std::size_t slot, bool strip);
+    bool paste_fx(std::size_t slot);
+    bool undo();
+    bool undo_paste();
+    [[nodiscard]] bool undo_available() const;
+    [[nodiscard]] engine::EffectType clip_type() const noexcept
+    {
+        return clipboard_ ? clipboard_->settings.type : engine::EffectType::none;
+    }
     // Issue #225: want the points shown, let go of the rest (and all of them
     // when hidden or gone); the spectrum's analyzers and caption.
     void update_spectrum();
@@ -306,6 +337,13 @@ private:
     bool demo_hold_ = false;
     std::optional<std::pair<std::size_t, int>> demo_pick_; // the slot, its moves right
     std::optional<std::size_t> demo_flash_;
+
+    // Issue #231: + ADD's PASTE, the picked slot's COPY and PASTE, the
+    // clipboard, the last paste (for UNDO), the demo's paste on the first tick.
+    std::unique_ptr<TfxPart> paste_add_, pick_copy_, pick_paste_;
+    std::optional<ui::TrackFxClip> clipboard_;
+    std::optional<ui::TrackFxPaste> last_paste_;
+    std::optional<std::size_t> demo_paste_;
 
     std::vector<Hit> hits_;
     juce::String laid_key_;

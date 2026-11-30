@@ -6,6 +6,8 @@
 #include "TextCache.h"
 #include "Theme.h"
 
+#include <pun/engine/delay_effect.hpp>
+
 #include <algorithm>
 #include <cmath>
 
@@ -328,9 +330,6 @@ juce::String dot_j()
     return juce::String(juce::CharPointer_UTF8(" · "));
 }
 
-constexpr std::array<const char*, ui::track_fx_edit_count> edit_names{"\xe2\x97\x80 MOVE", "MOVE \xe2\x96\xb6",
-                                                                       "DUPLICATE", "REPLACE"};
-
 // A channel end knob's value (its ValueSpec's units) in a track's view.
 float end_value(const ui::ViewModel::TrackFxView& v, EndCtl ctl)
 {
@@ -472,6 +471,10 @@ TrackFxComponent::TrackFxComponent(ui::ViewModel& model) : model_(model), colour
     move_note_ = make(Kind::move_note);
     move_note_->setInterceptsMouseClicks(false, false);
     move_undo_ = make(Kind::move_undo);
+    // Issue #231: + ADD's PASTE, the picked slot's COPY and PASTE.
+    paste_add_ = make(Kind::paste_add);
+    pick_copy_ = make(Kind::pick_copy);
+    pick_paste_ = make(Kind::pick_paste);
 
     // The channel end's knobs.
     for (std::size_t c = 0; c < ui::end_ctl_count; ++c) {
@@ -518,8 +521,8 @@ TrackFxComponent::TrackFxComponent(ui::ViewModel& model) : model_(model), colour
     addChildComponent(*comp_auto_);
 
     juce::StringArray actions;
-    for (const auto* n : edit_names) {
-        actions.add(juce::String(juce::CharPointer_UTF8(n)));
+    for (std::size_t a = 0; a < ui::track_fx_edit_count; ++a) {
+        actions.add(str(ui::track_fx_edit_name(static_cast<ui::TrackFxEdit>(a)))); // COPY, PASTE: issue #231
     }
     strip_.set_actions(actions);
     strip_.on_action = [this](int a) { edit_action(a); };
@@ -573,6 +576,9 @@ TfxPart& TrackFxComponent::part(Kind kind, int index) noexcept
     case Kind::spec_taps: return *spec_taps_;
     case Kind::move_note: return *move_note_;
     case Kind::move_undo: return *move_undo_;
+    case Kind::paste_add: return *paste_add_;
+    case Kind::pick_copy: return *pick_copy_;
+    case Kind::pick_paste: return *pick_paste_;
     case Kind::master: break;
     }
     return *master_;
@@ -654,6 +660,16 @@ void TrackFxComponent::set_track_label(const juce::String& label)
 void TrackFxComponent::show_demo(const ui::TrackFxDemo& demo)
 {
     ui_.show(demo.page * ui::track_fx_page_slots); // issue #219
+    if (demo.clipboard) {
+        // Issue #231: a DELAY at FB 50%, Mix 40% on the clipboard.
+        auto s = ui::track_fx_defaults(*demo.clipboard);
+        if (s.type == EffectType::delay) {
+            s.params.values[engine::DelayEffect::feedback] = 0.5f;
+            s.mix = 0.4f;
+        }
+        clipboard_ = ui::TrackFxClip{s, {}};
+        demo_paste_ = demo.paste_at;
+    }
     if (demo.mode == Mode::add) {
         ui_.tap_add(demo.strip);
     } else if (demo.mode == Mode::edit || demo.mode == Mode::replace) {
@@ -703,6 +719,13 @@ void TrackFxComponent::tick(std::uint32_t dirty, double now_ms)
         for (int k = 0; k < moves; ++k) {
             (void)move_fx(+1);
         }
+        demo_flash_ = ui_.move_flash();
+    }
+    if (demo_paste_) { // issue #231: pasted on the first tick; the note, UNDO and the flash held
+        const auto slot = *demo_paste_;
+        demo_paste_.reset();
+        demo_hold_ = true;
+        (void)paste_fx(slot);
         demo_flash_ = ui_.move_flash();
     }
     (void)ui_.expire(now_ms, learning() || demo_hold_);
@@ -943,7 +966,7 @@ void TrackFxComponent::after_change()
     key << getWidth() << "x" << static_cast<int>(height_) << "|" << static_cast<int>(ui_.mode()) << "|"
         << static_cast<int>(ui_.strip_slot()) << "|" << static_cast<int>(colour_.getARGB()) << "|p"
         << static_cast<int>(ui_.page()) << "|v" << static_cast<int>(ui_.view()) << "|k"
-        << (ui_.picked() ? static_cast<int>(*ui_.picked()) : -1);
+        << (ui_.picked() ? static_cast<int>(*ui_.picked()) : -1) << "|c" << static_cast<int>(clip_type());
     if (ui_.view() != last_view_) {
         last_view_ = ui_.view();
         spectrum_->set_readout(std::nullopt); // issue #225: the readout goes when the view changes
@@ -1090,12 +1113,24 @@ void TrackFxComponent::apply_layout()
         place(*strip_heads_[i], strip_layout_.heads[i], !slots && !folded);
     }
     place(*peek_title_, layout_.peek_title, slot_view && !folded);
+    // Issue #231 (ADR 0271): COPY and PASTE over the picked slot's dimmed tiles.
+    {
+        const auto pk = shown_pick();
+        const auto pb = pk ? ui::layout_track_fx_pick_buttons(layout_.slots[*pk]) : ui::TrackFxPickButtons{};
+        place(*pick_copy_, pb.copy, pk.has_value());
+        place(*pick_paste_, pb.paste, pk.has_value());
+        pick_copy_->toFront(false);
+        pick_paste_->toFront(false);
+    }
 
     // The add and edit strips: across the slots, the peek and the channel end,
     // the 8 heads under them (folded: 56 of the row's 64 px, no heads).
     const auto& bar = strip_layout_.bar;
-    add_layout_ = ui::layout_track_fx_add(bar);
+    // Issue #231: + ADD (not REPLACE) shows PASTE first while the clipboard holds an effect.
+    const bool paste = mode == Mode::add && clipboard_.has_value();
+    add_layout_ = ui::layout_track_fx_add(bar, paste);
     place(*add_title_, add_layout_.title, add);
+    place(*paste_add_, add_layout_.paste, paste);
     for (std::size_t k = 0; k < picks_.size(); ++k) {
         place(*picks_[k], add_layout_.types[k], add);
     }
@@ -1105,10 +1140,11 @@ void TrackFxComponent::apply_layout()
     if (edit) {
         const auto slot = ui_.strip_slot();
         strip_.set_target(slot_label(slot, v.chain.slots[slot].type), colour_);
-        const auto available = ui::track_fx_edit_available(v.chain, slot);
-        const auto details = ui::track_fx_edit_details(v.chain, slot);
+        const auto available = ui::track_fx_edit_available(v.chain, slot, clip_type());
+        const auto details = ui::track_fx_edit_details(v.chain, slot, clip_type());
         for (std::size_t a = 0; a < ui::track_fx_edit_count; ++a) {
             if (auto* b = strip_.action(static_cast<int>(a))) {
+                b->set_text(str(ui::track_fx_edit_name(static_cast<ui::TrackFxEdit>(a), clip_type()))); // PASTE DELAY
                 b->set_unavailable(str(available[a]));
                 b->set_detail(str(details[a])); // issue #219: where it goes
             }
@@ -1194,7 +1230,10 @@ juce::String TrackFxComponent::look_of(const TfxPart& part) const
         break;
     }
     case Kind::move_note: k << toast_text(); break; // issue #230
-    case Kind::move_undo: k << (ui_.undo_move(v.chain, t, now_ms_) ? "on" : "off"); break;
+    case Kind::move_undo: k << (undo_available() ? "on" : "off"); break;
+    case Kind::paste_add: // issue #231
+    case Kind::pick_copy:
+    case Kind::pick_paste: k << static_cast<int>(clip_type()); break;
     case Kind::pick:
     case Kind::cancel: break;
     case Kind::add_title: k << static_cast<int>(ui_.mode()) << static_cast<int>(ui_.strip_slot())
@@ -1271,6 +1310,11 @@ void TrackFxComponent::refresh(bool force)
         }
     }
     for (auto& p : picks_) {
+        if (p->isVisible()) {
+            p->set_look(look_of(*p));
+        }
+    }
+    for (auto* p : {paste_add_.get(), pick_copy_.get(), pick_paste_.get()}) { // issue #231
         if (p->isVisible()) {
             p->set_look(look_of(*p));
         }
@@ -1421,7 +1465,18 @@ void TrackFxComponent::part_released(const TfxPart& part, ui::PressGesture::Rele
         }
         break;
     }
-    case Kind::move_undo: (void)undo_move(); break; // issue #230
+    case Kind::move_undo: (void)undo(); break; // issue #230; a paste's too (#231)
+    case Kind::paste_add: (void)paste_fx(ui_.strip_slot()); break; // issue #231: + ADD's PASTE
+    case Kind::pick_copy:
+        if (const auto p = shown_pick()) {
+            (void)copy_fx(*p, false);
+        }
+        break;
+    case Kind::pick_paste:
+        if (const auto p = shown_pick()) {
+            (void)paste_fx(*p);
+        }
+        break;
     case Kind::page:
     case Kind::peek_title: // issue #219: PAGE, and the peek's title, flip
         ui_.flip_page();
@@ -1550,6 +1605,8 @@ void TrackFxComponent::edit_action(int action)
         }
         break;
     case ui::TrackFxEdit::replace: ui_.replace(); break;
+    case ui::TrackFxEdit::copy: (void)copy_fx(slot, true); break; // issue #231: the strip stays, its note says so
+    case ui::TrackFxEdit::paste: (void)paste_fx(slot); break;     // the strip closes, the note box says what went
     case ui::TrackFxEdit::count: break;
     }
     laid_key_.clear(); // the strip's name and its unavailable actions again
@@ -1598,7 +1655,17 @@ void TrackFxComponent::perform(const ui::TrackFxAction& action, const engine::Ap
         break;
     case K::move_undo:
         if (press) {
-            (void)undo_move();
+            (void)undo(); // a paste's too (issue #231)
+        }
+        break;
+    case K::copy: // issue #231 (ADR 0268): the picked slot, else the last touched
+    case K::paste:
+        if (press && ui_.move_slot()) {
+            if (action.kind == K::copy) {
+                (void)copy_fx(*ui_.move_slot(), false);
+            } else if (ui_.mode() == Mode::slots) {
+                (void)paste_fx(*ui_.move_slot());
+            }
         }
         break;
     case K::fx_control: {
@@ -1810,6 +1877,14 @@ void TrackFxComponent::build_hits()
         const auto b = move_undo_->getBounds();
         hits_.insert(hits_.begin(), Hit{ui::Rect{b.getX(), b.getY(), b.getWidth(), b.getHeight()},
                                         ui::track_fx_action_name({K::move_undo})});
+    }
+    // Issue #231: the picked slot's COPY and PASTE (over its tiles: first too).
+    for (auto* p : {pick_paste_.get(), pick_copy_.get()}) {
+        if (p->isVisible()) {
+            const auto b = p->getBounds();
+            hits_.insert(hits_.begin(), Hit{ui::Rect{b.getX(), b.getY(), b.getWidth(), b.getHeight()},
+                                            ui::track_fx_action_name({p == pick_copy_.get() ? K::copy : K::paste})});
+        }
     }
 }
 
@@ -2091,7 +2166,8 @@ void TrackFxComponent::paint_part(juce::Graphics& g, const TfxPart& part) const
     case Kind::move_undo: {
         // UNDO MOVE: offered, filled lavender; learning without a move to take
         // back, outlined (a learn target).
-        const bool on = ui_.undo_move(v.chain, t, now_ms_).has_value();
+        // Issue #231: it takes back a paste too, so it reads UNDO.
+        const bool on = undo_available();
         if (on) {
             g.setColour(theme::lavender);
             g.fillRect(r);
@@ -2099,9 +2175,40 @@ void TrackFxComponent::paint_part(juce::Graphics& g, const TfxPart& part) const
             g.setColour(theme::lavender);
             theme::dashed_frame(g, r.toFloat().reduced(0.5f), 2.0f, 2.0f);
         }
-        g.setFont(theme::font(toast_font));
-        text_cache::draw(g, "UNDO MOVE", r, juce::Justification::centred, false,
-                         on ? theme::background : theme::lavender);
+        g.setFont(theme::font(15.0f));
+        text_cache::draw(g, "UNDO", r, juce::Justification::centred, false, on ? theme::background : theme::lavender);
+        break;
+    }
+    case Kind::paste_add: {
+        // Issue #231: + ADD's PASTE DELAY, first; a 2 px frame sets it apart
+        // from the types.
+        g.setColour(colour_);
+        g.drawRect(r, 2);
+        auto a = r.reduced(6, 8);
+        g.setFont(theme::font(12.0f));
+        text_cache::draw(g, "PASTE", a.removeFromTop(16), juce::Justification::centred, false, colour_);
+        g.setFont(theme::font(16.0f));
+        text_cache::draw_fitted(g, str(ui::track_fx_name(clip_type())), a, juce::Justification::centred, 1, 0.6f,
+                                colour_);
+        break;
+    }
+    case Kind::pick_copy:
+    case Kind::pick_paste: {
+        // Issue #231: over the picked slot's dimmed tiles, lavender as the
+        // pick; PASTE with nothing copied dotted at half strength.
+        g.fillAll(theme::background);
+        const bool can = part.kind() == Kind::pick_copy || clipboard_.has_value();
+        const auto ink = can ? theme::lavender : theme::lavender.withMultipliedAlpha(0.5f);
+        g.setColour(ink);
+        if (can) {
+            g.drawRect(r, 1);
+        } else {
+            theme::dashed_frame(g, r.toFloat().reduced(0.5f), 2.0f, 2.0f);
+        }
+        g.setFont(theme::font(15.0f));
+        const auto text = part.kind() == Kind::pick_copy ? juce::String("COPY")
+                                                         : str(ui::fx_paste_label(ui::track_fx_name(clip_type())));
+        text_cache::draw_fitted(g, text, r.reduced(6, 0), juce::Justification::centred, 1, 0.6f, ink);
         break;
     }
     case Kind::picture: {
@@ -2437,7 +2544,14 @@ bool TrackFxComponent::toast_shown() const
 
 bool TrackFxComponent::undo_shown() const
 {
-    return toast_shown() && (learning() || ui_.undo_move(view().chain, track(), now_ms_).has_value());
+    return toast_shown() && (learning() || undo_available());
+}
+
+bool TrackFxComponent::undo_available() const
+{
+    const auto& v = view();
+    const auto t = track();
+    return ui_.undo_paste(v.chain, t, now_ms_).has_value() || ui_.undo_move(v.chain, t, now_ms_).has_value();
 }
 
 juce::String TrackFxComponent::toast_text() const
@@ -2445,7 +2559,7 @@ juce::String TrackFxComponent::toast_text() const
     if (!ui_.move_note().empty()) {
         return str(ui_.move_note());
     }
-    return juce::String(juce::CharPointer_UTF8("\xe2\x97\x80 \xe2\x96\xb6 MOVE IT \xc2\xb7 UNDO MOVE TAKES IT BACK"));
+    return juce::String(juce::CharPointer_UTF8("\xe2\x97\x80 \xe2\x96\xb6 MOVE IT \xc2\xb7 UNDO TAKES IT BACK"));
 }
 
 void TrackFxComponent::place_toast()
@@ -2576,6 +2690,95 @@ bool TrackFxComponent::undo_move()
     if (isVisible()) {
         after_change();
     }
+    return true;
+}
+
+// ---------------------------------------------------------------------------
+// COPY / PASTE (issue #231; ADR 0268, 0270, 0271)
+
+bool TrackFxComponent::copy_fx(std::size_t slot, bool strip)
+{
+    auto clip = ui::fx_copy<ui::TrackFxClipOps>(model_, track(), slot);
+    if (!clip) {
+        return false;
+    }
+    const auto note = ui::fx_copied_note(ui::track_fx_name(clip->settings.type));
+    clipboard_ = std::move(clip);
+    ui_.touched(slot);
+    if (strip) {
+        note_ = str(note); // the edit strip's note line; the strip stays
+    } else {
+        ui_.copied(note, now_ms_);
+    }
+    laid_key_.clear(); // PASTE's name, + ADD's PASTE
+    if (isVisible()) {
+        after_change();
+    }
+    return true;
+}
+
+bool TrackFxComponent::paste_fx(std::size_t slot)
+{
+    if (!clipboard_ || slot >= ui::track_fx_slots) {
+        return false;
+    }
+    const auto t = track();
+    auto p = ui::fx_paste<ui::TrackFxClipOps>(model_, t, slot, *clipboard_);
+    if (!p) {
+        return false;
+    }
+    const auto replaced = p->replaced ? ui::track_fx_name(p->replaced->settings.type) : std::string();
+    auto note = ui::fx_pasted_note(ui::track_fx_name(p->pasted.type), replaced, slot, p->not_made_full,
+                                   p->not_made_refused);
+    // From a strip: it closes on the slot (its page), as after + ADD or REPLACE.
+    if (ui_.mode() == Mode::add) {
+        ui_.added();
+    } else if (ui_.mode() != Mode::slots) {
+        ui_.replaced();
+    }
+    ui_.pasted(slot, p->pasted.type, t, std::move(note), now_ms_);
+    last_paste_ = std::move(p);
+    laid_key_.clear();
+    if (isVisible()) {
+        after_change();
+    }
+    return true;
+}
+
+bool TrackFxComponent::undo_paste()
+{
+    const auto t = track();
+    if (!last_paste_ || last_paste_->track != t || !ui_.undo_paste(view().chain, t, now_ms_)) {
+        return false;
+    }
+    const auto u = ui::fx_undo_paste<ui::TrackFxClipOps>(model_, *last_paste_);
+    if (!u) {
+        return false;
+    }
+    last_paste_.reset();
+    const auto restored = u->restored ? ui::track_fx_name(u->restored->type) : std::string();
+    ui_.unpasted(u->slot, ui::fx_unpasted_note(restored, u->slot, u->not_made), now_ms_);
+    laid_key_.clear();
+    if (isVisible()) {
+        after_change();
+    }
+    return true;
+}
+
+bool TrackFxComponent::undo()
+{
+    return undo_paste() || undo_move();
+}
+
+bool TrackFxComponent::key_copy_paste(bool paste)
+{
+    // Ctrl+C / Ctrl+V while a slot is picked (ADR 0268); otherwise the key
+    // is not the tab's.
+    const auto p = shown_pick();
+    if (!p) {
+        return false;
+    }
+    (void)(paste ? paste_fx(*p) : copy_fx(*p, false));
     return true;
 }
 

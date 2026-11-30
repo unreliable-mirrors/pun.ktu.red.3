@@ -384,13 +384,17 @@ struct TrackFxLayout {
 // the mix column to 126 before the peek grows past 100 (186 at 1920).
 [[nodiscard]] TrackFxLayout layout_track_fx(int width, BottomHeight height, std::size_t page = 0);
 
-// The add strip (+ ADD, or REPLACE) in the slots' place.
+// The add strip (+ ADD, or REPLACE) in the slots' place. Issue #231 (ADR
+// 0268): with `paste` (+ ADD while the clipboard holds an effect), PASTE
+// DELAY first after the title, one and a half types wide, the types after
+// it.
 struct TrackFxAddLayout {
     Rect title;
+    Rect paste; // empty without `paste`
     std::array<Rect, track_fx_addable.size()> types{};
     Rect cancel;
 };
-[[nodiscard]] TrackFxAddLayout layout_track_fx_add(Rect area);
+[[nodiscard]] TrackFxAddLayout layout_track_fx_add(Rect area, bool paste = false);
 
 // The add and edit strips (ADR 0248): across the slots, the peek and the
 // channel end, their buttons on top, a hint line, all 8 heads under them
@@ -512,10 +516,36 @@ public:
     [[nodiscard]] std::optional<std::size_t> move_flash() const noexcept { return flash_; }
     void flash(std::size_t slot, double now_ms) noexcept;
     [[nodiscard]] const std::string& move_note() const noexcept { return note_; }
-    [[nodiscard]] bool undo_offered() const noexcept { return undo_.has_value(); }
+    // UNDO is offered: a run of moves, or a paste (issue #231).
+    [[nodiscard]] bool undo_offered() const noexcept { return undo_.has_value() || paste_.has_value(); }
     bool expire(double now_ms, bool hold) noexcept;
     // Another track shown: no pick, nothing touched, no note or UNDO.
     void forget_moves() noexcept;
+
+    // COPY / PASTE (issue #231; ADR 0268, 0270, 0271). They act on the
+    // picked slot, else the last touched (move_slot()), from hardware; on
+    // screen on the slot whose strip or picked head was used. The note box
+    // and UNDO are the moves' (one-step: a paste ends a move's UNDO and a
+    // move a paste's).
+    // - copied(): the note ("DELAY COPIED") for copy_note_ms; an offered
+    //   UNDO ends (the box says one thing).
+    // - pasted(): `slot` of `track` now holds `type`: it flashes, it is the
+    //   last touched, the note ("DELAY PASTED OVER REVERB") and UNDO for
+    //   move_undo_ms.
+    // - undo_paste(): while offered for `track` and the pasted effect is
+    //   still in its slot (validate() ends it otherwise).
+    // - unpasted(): after the app took it back: flash, the note
+    //   ("UNDONE · REVERB BACK IN SLOT 3") for undone_note_ms; UNDO is gone.
+    void copied(std::string note, double now_ms);
+    void pasted(std::size_t slot, engine::EffectType type, std::size_t track, std::string note, double now_ms);
+    struct UndoPaste {
+        std::size_t track = 0;
+        std::size_t slot = 0;
+        engine::EffectType type = engine::EffectType::none;
+    };
+    [[nodiscard]] std::optional<UndoPaste> undo_paste(const engine::FxChainStatus& chain, std::size_t track,
+                                                      double now_ms) const noexcept;
+    void unpasted(std::size_t slot, std::string note, double now_ms);
 
 private:
     void close_on(std::size_t slot) noexcept;
@@ -541,6 +571,7 @@ private:
     std::string note_;
     double note_until_ = 0.0;
     std::optional<UndoRun> undo_;
+    std::optional<UndoPaste> paste_; // issue #231
 };
 
 namespace track_fx {
@@ -550,6 +581,7 @@ inline constexpr double pick_timeout_ms = 5000.0;
 inline constexpr double move_flash_ms = 1200.0;
 inline constexpr double move_undo_ms = 5000.0;
 inline constexpr double undone_note_ms = 2500.0;
+inline constexpr double copy_note_ms = 2500.0; // issue #231: "DELAY COPIED"
 inline constexpr int arrow_w = 44;
 inline constexpr int pick_name_wide = 200; // narrower: the type's code alone between the arrows ("◂ DLY ▸")
 } // namespace track_fx
@@ -562,6 +594,15 @@ struct TrackFxPickHead {
     Rect right;
 };
 [[nodiscard]] TrackFxPickHead layout_track_fx_pick_head(const Rect& head) noexcept;
+// Issue #231 (ADR 0271): COPY and PASTE on the picked slot, over its dimmed
+// tiles under the head: two buttons 44 px tall, as wide as the slot less
+// 4 px a side, 6 px apart, COPY first (side by side from 200 px wide: COPY
+// a third, PASTE the rest). Empty for a slot with no room under its head.
+struct TrackFxPickButtons {
+    Rect copy;
+    Rect paste;
+};
+[[nodiscard]] TrackFxPickButtons layout_track_fx_pick_buttons(const Rect& slot) noexcept;
 // Whether ◂ / ▸ of a picked slot can move it (dotted at the ends: no wrap).
 [[nodiscard]] constexpr bool track_fx_can_move(std::size_t slot, int direction) noexcept
 {
@@ -592,17 +633,25 @@ struct TrackFxSpectrumWants {
 // The edit strip's actions: MOVE left / right (a swap with the neighbour,
 // empty or not, across the pages; not at the ends), DUPLICATE (the copy
 // lands in the next slot, what was there moving one right into the first
-// empty one: not without one after it), REPLACE.
-enum class TrackFxEdit : std::uint8_t { move_left, move_right, duplicate, replace, count };
+// empty one: not without one after it), REPLACE; issue #231 (ADR 0268):
+// COPY (to the app's clipboard) and PASTE (the clipboard's effect replaces
+// this one: not with nothing copied). `clip`: the clipboard's type (none:
+// nothing copied).
+enum class TrackFxEdit : std::uint8_t { move_left, move_right, duplicate, replace, copy, paste, count };
 inline constexpr std::size_t track_fx_edit_count = static_cast<std::size_t>(TrackFxEdit::count);
-[[nodiscard]] std::array<std::string, track_fx_edit_count> track_fx_edit_available(const engine::FxChainStatus& chain,
-                                                                                    std::size_t slot);
+[[nodiscard]] std::array<std::string, track_fx_edit_count>
+track_fx_edit_available(const engine::FxChainStatus& chain, std::size_t slot,
+                        engine::EffectType clip = engine::EffectType::none);
 // What each action does, under its name (ADR 0248: DUPLICATE says where the
 // copy lands): "SWAP WITH 3", "TO 5 · PAGE 5-8", "TO SLOT 3", "TO 3 · 3-4
-// MOVE ▶" (what moves one right to make room), "PICK A TYPE"; unavailable:
-// the reason.
-[[nodiscard]] std::array<std::string, track_fx_edit_count> track_fx_edit_details(const engine::FxChainStatus& chain,
-                                                                                  std::size_t slot);
+// MOVE ▶" (what moves one right to make room), "PICK A TYPE", "TO THE
+// CLIPBOARD", "OVER REVERB"; unavailable: the reason.
+[[nodiscard]] std::array<std::string, track_fx_edit_count>
+track_fx_edit_details(const engine::FxChainStatus& chain, std::size_t slot,
+                      engine::EffectType clip = engine::EffectType::none);
+// An edit action's name: "◀ MOVE", "MOVE ▶", "DUPLICATE", "REPLACE",
+// "COPY", "PASTE DELAY" ("PASTE" with nothing copied).
+[[nodiscard]] std::string track_fx_edit_name(TrackFxEdit edit, engine::EffectType clip = engine::EffectType::none);
 // The strips' hint line and the edit strip's note after an edit:
 // "OR TAP ANOTHER EMPTY SLOT BELOW · 3 OF 8 FREE", "OR TAP A SLOT BELOW:
 // FILTER MOVES THERE (SWAP)"; "FILTER MOVED TO SLOT 5, DISTORTION TO SLOT
@@ -629,6 +678,10 @@ struct TrackFxAction {
         // moves the picked slot (else the last touched) one left / right;
         // UNDO MOVE. The tab's, never pinned.
         fx_pick, move_left, move_right, move_undo,
+        // Issue #231 (ADR 0268): COPY / PASTE the picked slot, else the last
+        // touched. The tab's, never pinned. move_undo takes back a paste too
+        // (its learn name kept; the button reads UNDO).
+        copy, paste,
     };
     Kind kind = Kind::bypass;
     std::size_t slot = 0;             // fx_on, fx_control
@@ -642,9 +695,10 @@ struct TrackFxAction {
 // "trackfx_mute", "trackfx_solo",
 // "trackfx_cue", "trackfx_clip", "trackfx_page", "trackfx_view",
 // "trackfx_spectrum_pre", "trackfx_fx3_pick", "trackfx_move_left",
-// "trackfx_move_right", "trackfx_move_undo"; pinned: "trackfx_t03_fx1_on"
-// (engine track 3, 1-based). PAGE, VIEW, PRE / POST, the picks, the moves and
-// UNDO are the tab's, never pinned.
+// "trackfx_move_right", "trackfx_move_undo", "trackfx_copy",
+// "trackfx_paste"; pinned: "trackfx_t03_fx1_on" (engine track 3, 1-based).
+// PAGE, VIEW, PRE / POST, the picks, the moves, UNDO, COPY and PASTE are the
+// tab's, never pinned.
 [[nodiscard]] std::string track_fx_action_name(const TrackFxAction& action);
 [[nodiscard]] std::optional<TrackFxAction> parse_track_fx_action(std::string_view name);
 // A knob (an effect's tile, COMP's, Level, Pan): a value action.
@@ -685,7 +739,14 @@ struct TrackFxDemo {
     // flash, the note and UNDO MOVE); the demo's pick, flash and note stay.
     std::optional<std::size_t> pick;
     int pick_moves = 0;
+    // Issue #231: a DELAY (FB 50%, Mix 40%) on the clipboard, and pasted
+    // into this slot on the first tick (the flash, the note and UNDO held).
+    std::optional<engine::EffectType> clipboard;
+    std::optional<std::size_t> paste_at;
 };
+// Issue #231: the settings a new effect of `type` starts with (its
+// defaults: ON, Mix, parameters), as the engine makes it.
+[[nodiscard]] engine::FxSlotStatus track_fx_defaults(engine::EffectType type);
 // empty, n4, tremolo, distortion, bitcrusher, filter, lofi, autopan,
 // delayreverb (issue #220), eq (issue #228), comp, mix, mute, cue, clip,
 // bypass, off, edit, add, replace; issue #219: n6 (6 of 8 slots: FILTER,
@@ -695,7 +756,11 @@ struct TrackFxDemo {
 // 1.2 kHz, the demo's mix), specpre (the same on PRE); eq has the demo's
 // mix too (its picture's faint spectrum at 400); issue #230: pick (n6 with
 // slot 3 picked), pickmove (n6, slot 4 picked and moved to 5: page 5-8, the
-// flash, the note and UNDO MOVE).
+// flash, the note and UNDO MOVE); issue #231: pasteadd (n6 with + ADD on
+// slot 7 and a DELAY on the clipboard: PASTE DELAY first), pasteedit (n6edit
+// with the DELAY: COPY, PASTE DELAY), pickpaste (pick with the DELAY: COPY
+// and PASTE DELAY on the picked slot), pasted (n6, the DELAY pasted over
+// slot 3's TREMOLO: the note and UNDO).
 [[nodiscard]] std::optional<TrackFxDemo> parse_track_fx_demo(std::string_view name);
 // The meters for the demo: slot peaks, the channel's, the last 8 bars, GR, CLIP.
 void demo_track_fx_state(ViewState& state, const TrackFxDemo& demo, std::size_t track, double now_ms);

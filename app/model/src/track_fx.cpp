@@ -1882,7 +1882,7 @@ TrackFxSpectrumLayout layout_track_fx_spectrum(const TrackFxLayout& tab)
     return s;
 }
 
-TrackFxAddLayout layout_track_fx_add(Rect area)
+TrackFxAddLayout layout_track_fx_add(Rect area, bool paste)
 {
     TrackFxAddLayout l;
     const int h = std::min(area.h, 88);
@@ -1890,10 +1890,16 @@ TrackFxAddLayout layout_track_fx_add(Rect area)
     const int cancel_w = std::min(96, area.w / 6);
     l.title = Rect{area.x, area.y, title_w, h};
     l.cancel = Rect{area.right() - cancel_w, area.y, cancel_w, h};
-    const int x = l.title.right() + track_fx::slot_gap;
+    int x = l.title.right() + track_fx::slot_gap;
     const int span = l.cancel.x - track_fx::slot_gap - x;
     const int n = static_cast<int>(track_fx_addable.size());
-    const int w = (span - (n - 1) * track_fx::slot_gap) / n;
+    // Issue #231: PASTE first, one and a half types wide (2 halves of n + 1.5).
+    const int w = paste ? (2 * (span - n * track_fx::slot_gap)) / (2 * n + 3)
+                        : (span - (n - 1) * track_fx::slot_gap) / n;
+    if (paste) {
+        l.paste = Rect{x, area.y, w + w / 2, h};
+        x = l.paste.right() + track_fx::slot_gap;
+    }
     for (int i = 0; i < n; ++i) {
         l.types[static_cast<std::size_t>(i)] = Rect{x + i * (w + track_fx::slot_gap), area.y, w, h};
     }
@@ -2010,6 +2016,9 @@ void TrackFxUi::validate(const engine::FxChainStatus& chain) noexcept
     if (undo_ && (undo_->at >= track_fx_slots || chain.slots[undo_->at].type != undo_->type)) {
         undo_.reset(); // the chain changed under it: nothing to take back
     }
+    if (paste_ && (paste_->slot >= track_fx_slots || chain.slots[paste_->slot].type != paste_->type)) {
+        paste_.reset(); // issue #231: the pasted effect went
+    }
     if (mode_ == Mode::slots || strip_ >= track_fx_slots) {
         return;
     }
@@ -2079,6 +2088,7 @@ void TrackFxUi::moved_fx(std::size_t from, int direction, const engine::FxChainS
     flash(to, now_ms);
     note_ = track_fx_move_note(after, from, to, page_ != page_before && !folded);
     note_until_ = now_ms + track_fx::move_undo_ms;
+    paste_.reset(); // issue #231: one step, the last action's
     // One run: the same effect of the same track, moved again while UNDO is offered.
     if (undo_ && undo_->track == track && undo_->at == from) {
         undo_->at = to;
@@ -2141,6 +2151,7 @@ bool TrackFxUi::expire(double now_ms, bool hold) noexcept
     if (!note_.empty() && now_ms >= note_until_) {
         note_.clear();
         undo_.reset();
+        paste_.reset();
         changed = true;
     }
     return changed;
@@ -2153,6 +2164,80 @@ void TrackFxUi::forget_moves() noexcept
     flash_.reset();
     note_.clear();
     undo_.reset();
+    paste_.reset();
+}
+
+// ---------------------------------------------------------------------------
+// COPY / PASTE (issue #231; ADR 0268, 0270)
+
+void TrackFxUi::copied(std::string note, double now_ms)
+{
+    note_ = std::move(note);
+    note_until_ = now_ms + track_fx::copy_note_ms;
+    undo_.reset(); // the box says one thing
+    paste_.reset();
+}
+
+void TrackFxUi::pasted(std::size_t slot, engine::EffectType type, std::size_t track, std::string note, double now_ms)
+{
+    if (slot >= track_fx_slots) {
+        return;
+    }
+    touched_ = slot;
+    if (picked_) {
+        pick_until_ = now_ms + track_fx::pick_timeout_ms;
+    }
+    flash(slot, now_ms);
+    note_ = std::move(note);
+    note_until_ = now_ms + track_fx::move_undo_ms;
+    undo_.reset(); // one step: a move's UNDO goes
+    paste_ = UndoPaste{track, slot, type};
+}
+
+std::optional<TrackFxUi::UndoPaste> TrackFxUi::undo_paste(const engine::FxChainStatus& chain, std::size_t track,
+                                                          double now_ms) const noexcept
+{
+    if (!paste_ || paste_->track != track || now_ms >= note_until_ || paste_->slot >= track_fx_slots ||
+        chain.slots[paste_->slot].type != paste_->type) {
+        return std::nullopt;
+    }
+    return paste_;
+}
+
+void TrackFxUi::unpasted(std::size_t slot, std::string note, double now_ms)
+{
+    if (slot < track_fx_slots) {
+        touched_ = slot;
+        flash(slot, now_ms);
+    }
+    note_ = std::move(note);
+    note_until_ = now_ms + track_fx::undone_note_ms;
+    paste_.reset();
+    undo_.reset();
+}
+
+TrackFxPickButtons layout_track_fx_pick_buttons(const Rect& slot) noexcept
+{
+    TrackFxPickButtons b;
+    constexpr int h = 44;
+    constexpr int gap = 6;
+    const int x = slot.x + 4;
+    const int w = slot.w - 8;
+    const int y = slot.y + track_fx::head_h + gap;
+    const bool side = slot.w >= track_fx::pick_name_wide;
+    const int need = side ? h : 2 * h + gap;
+    if (w < track_fx::tile_min || y + need > slot.bottom()) {
+        return b;
+    }
+    if (side) {
+        const int cw = (w - gap) / 3;
+        b.copy = Rect{x, y, cw, h};
+        b.paste = Rect{x + cw + gap, y, w - cw - gap, h};
+    } else {
+        b.copy = Rect{x, y, w, h};
+        b.paste = Rect{x, y + h + gap, w, h};
+    }
+    return b;
 }
 
 TrackFxPickHead layout_track_fx_pick_head(const Rect& head) noexcept
@@ -2194,9 +2279,13 @@ std::string track_fx_undo_note(const engine::FxChainStatus& after, std::size_t t
     return s;
 }
 
-std::array<std::string, track_fx_edit_count> track_fx_edit_available(const engine::FxChainStatus& chain, std::size_t slot)
+std::array<std::string, track_fx_edit_count> track_fx_edit_available(const engine::FxChainStatus& chain, std::size_t slot,
+                                                                     EffectType clip)
 {
     std::array<std::string, track_fx_edit_count> r{};
+    if (clip == EffectType::none) {
+        r[static_cast<std::size_t>(TrackFxEdit::paste)] = "NOTHING COPIED"; // issue #231
+    }
     if (slot == 0) {
         r[static_cast<std::size_t>(TrackFxEdit::move_left)] = "AT THE START";
     }
@@ -2227,9 +2316,17 @@ bool filled(const engine::FxChainStatus& chain, std::size_t slot) noexcept
 
 } // namespace
 
-std::array<std::string, track_fx_edit_count> track_fx_edit_details(const engine::FxChainStatus& chain, std::size_t slot)
+std::array<std::string, track_fx_edit_count> track_fx_edit_details(const engine::FxChainStatus& chain, std::size_t slot,
+                                                                   EffectType clip)
 {
-    auto r = track_fx_edit_available(chain, slot);
+    auto r = track_fx_edit_available(chain, slot, clip);
+    // Issue #231: COPY to the clipboard; PASTE over what is here.
+    if (auto& copy = r[static_cast<std::size_t>(TrackFxEdit::copy)]; copy.empty()) {
+        copy = "TO THE CLIPBOARD";
+    }
+    if (auto& paste = r[static_cast<std::size_t>(TrackFxEdit::paste)]; paste.empty()) {
+        paste = filled(chain, slot) ? "OVER " + track_fx_name(chain.slots[slot].type) : "INTO SLOT " + slot_number(slot);
+    }
     const auto move_text = [&](std::size_t to) {
         if (track_fx_page_of(to) != track_fx_page_of(slot)) {
             return "TO " + slot_number(to) + std::string(dot) + "PAGE " + track_fx_page_name(track_fx_page_of(to));
@@ -2267,6 +2364,20 @@ std::array<std::string, track_fx_edit_count> track_fx_edit_details(const engine:
         rep = "PICK A TYPE";
     }
     return r;
+}
+
+std::string track_fx_edit_name(TrackFxEdit edit, EffectType clip)
+{
+    switch (edit) {
+    case TrackFxEdit::move_left: return "\xe2\x97\x80 MOVE";
+    case TrackFxEdit::move_right: return "MOVE \xe2\x96\xb6";
+    case TrackFxEdit::duplicate: return "DUPLICATE";
+    case TrackFxEdit::replace: return "REPLACE";
+    case TrackFxEdit::copy: return "COPY"; // issue #231
+    case TrackFxEdit::paste: return clip == EffectType::none ? std::string("PASTE") : "PASTE " + track_fx_name(clip);
+    case TrackFxEdit::count: break;
+    }
+    return {};
 }
 
 std::string track_fx_strip_hint(TrackFxUi::Mode mode, const engine::FxChainStatus& chain, std::size_t slot)
@@ -2379,6 +2490,8 @@ std::string track_fx_action_name(const TrackFxAction& a)
     case Kd::move_left: return std::string(prefix) + "move_left";
     case Kd::move_right: return std::string(prefix) + "move_right";
     case Kd::move_undo: return std::string(prefix) + "move_undo";
+    case Kd::copy: return std::string(prefix) + "copy"; // issue #231: the tab's too
+    case Kd::paste: return std::string(prefix) + "paste";
     }
     return s;
 }
@@ -2406,6 +2519,10 @@ std::optional<TrackFxAction> parse_track_fx_action(std::string_view name)
     // Issue #230 (ADR 0266): the moves and UNDO MOVE.
     if (name == "move_left" || name == "move_right" || name == "move_undo") {
         a.kind = name == "move_left" ? Kd::move_left : name == "move_right" ? Kd::move_right : Kd::move_undo;
+        return a;
+    }
+    if (name == "copy" || name == "paste") { // issue #231 (ADR 0268)
+        a.kind = name == "copy" ? Kd::copy : Kd::paste;
         return a;
     }
     if (name.size() > 4 && name[0] == 't' && name[3] == '_') {
@@ -2611,7 +2728,8 @@ std::optional<TrackFxDemo> parse_track_fx_demo(std::string_view name)
         d.mode = Mode::replace;
         d.strip = 1;
     } else if (name == "n6" || name == "n6p2" || name == "n6add" || name == "n6edit" || name == "spec" || name == "pick" ||
-               name == "pickmove" || name == "specpre") {
+               name == "pickmove" || name == "specpre" || name == "pasteadd" || name == "pasteedit" ||
+               name == "pickpaste" || name == "pasted") {
         // Issue #219: 6 of 8 slots, a BITCRUSHER off on page 5-8, 7 and 8 empty.
         using A = AutopanEffect;
         using L = engine::LofiEffect;
@@ -2642,10 +2760,36 @@ std::optional<TrackFxDemo> parse_track_fx_demo(std::string_view name)
             d.pick = 3;
             d.pick_moves = 1;
         }
+        // Issue #231: a DELAY on the clipboard; + ADD on 7, the edit strip on
+        // 4, slot 3 picked, or pasted over slot 3's TREMOLO.
+        if (name == "pasteadd" || name == "pasteedit" || name == "pickpaste" || name == "pasted") {
+            d.clipboard = T::delay;
+        }
+        if (name == "pasteadd") {
+            d.mode = Mode::add;
+            d.strip = 6;
+        } else if (name == "pasteedit") {
+            d.mode = Mode::edit;
+            d.strip = 3;
+        } else if (name == "pickpaste") {
+            d.pick = 2;
+        } else if (name == "pasted") {
+            d.paste_at = 2;
+        }
     } else {
         return std::nullopt;
     }
     return d;
+}
+
+engine::FxSlotStatus track_fx_defaults(EffectType type)
+{
+    // Issue #231: a chain of its own makes the effect as the engine would.
+    engine::FxChain chain;
+    if (type == EffectType::none || !chain.set(0, type)) {
+        return {};
+    }
+    return chain.status().slots[0];
 }
 
 void demo_track_fx_state(ViewState& state, const TrackFxDemo& demo, std::size_t track, double now_ms)
