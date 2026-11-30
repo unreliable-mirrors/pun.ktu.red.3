@@ -124,6 +124,38 @@ struct PitchCacheSettings {
 
 static_assert(std::atomic<std::uint64_t>::is_always_lock_free, "note_played() runs on the audio thread");
 
+// The keymap copies' budget (issue #196, ADR 0228; issue #251, ADR 0294):
+// one total shared by every cache of an engine. A keymap sound reserves the
+// bytes of each copy as its key joins its plan (played or requested), and
+// gives them back when its plan goes. Any thread; lock-free (the audio
+// thread never uses it).
+class KeymapBudget {
+public:
+    explicit KeymapBudget(std::size_t total_bytes) noexcept : total_(total_bytes) {}
+    KeymapBudget(const KeymapBudget&) = delete;
+    KeymapBudget& operator=(const KeymapBudget&) = delete;
+
+    [[nodiscard]] std::size_t total() const noexcept { return total_; }
+    // What the plans hold now.
+    [[nodiscard]] std::size_t used() const noexcept { return used_.load(std::memory_order_relaxed); }
+    // Takes `bytes` if they fit what is left; false (nothing taken) if not.
+    bool reserve(std::size_t bytes) noexcept
+    {
+        std::size_t u = used_.load(std::memory_order_relaxed);
+        do {
+            if (bytes > total_ - u) {
+                return false;
+            }
+        } while (!used_.compare_exchange_weak(u, u + bytes, std::memory_order_relaxed));
+        return true;
+    }
+    void release(std::size_t bytes) noexcept { used_.fetch_sub(bytes, std::memory_order_relaxed); }
+
+private:
+    const std::size_t total_;
+    std::atomic<std::size_t> used_{0};
+};
+
 class PitchCache {
 public:
     struct Stats {
@@ -156,27 +188,39 @@ public:
 
     // Control thread (issue #196): the sound is the keymap `km` (nullptr:
     // none, as set_sound(nullptr)). Each zone gets its own set (PitchSet::
-    // zones) and only the keys its key range covers are rendered (not the
-    // root without a fine tune), in this order: keys being played
-    // (note_played: every zone covering the note, nearest its root first),
-    // requested keys (every zone covering each), then every covered key,
-    // nearest its zone's root first (then by zone, then key; no
-    // range_semitones limit). `budget_bytes` caps the copies: the covered
-    // keys are taken in that order while their copies (each the size of its
-    // zone's playable sample) fit; the rest, furthest from their roots, are
-    // never cached (they play live, or not at all where the track may not).
-    // A new keymap keeps the copies of zones that play the same sample, S /
-    // E, root and fine tune as one of the old keymap's. Returns the bytes
-    // the plan takes (every allowed copy). The same keymap and budget again
-    // does nothing.
+    // zones) and only keys its key range covers are rendered (not the root
+    // without a fine tune; no range_semitones limit).
+    //
+    // The plan (issue #251, ADR 0294): only keys that have been played
+    // (note_played) or requested (request_keys), never every covered key
+    // ahead of time. A key joins the plan when it is first played or
+    // requested, for every zone covering it (any velocity); the keys that
+    // join together are taken nearest their zone's root first (then by zone,
+    // then key) while their copies (each the size of its zone's playable
+    // sample) fit `budget`, and stop at the first that doesn't: the rest are
+    // not cached (they play live, or not at all where the track may not;
+    // another play tries again). Rendered in this order: keys being played
+    // (nearest their root first), requested keys, then the rest of the plan
+    // in the order it was taken. The keys played or requested are kept
+    // across keymaps (an edit re-plans them), and keys requested before the
+    // sound became a keymap count too; a new single sound (set_sound)
+    // forgets them. A new keymap keeps the copies of zones that
+    // play the same sample, S / E, root and fine tune as one of the old
+    // keymap's. Returns the bytes the plan takes now. The same keymap and
+    // budget again does nothing.
+    std::size_t set_keymap(std::shared_ptr<const Keymap> km, std::shared_ptr<KeymapBudget> budget);
+    // The same with a budget of its own of `budget_bytes`.
     std::size_t set_keymap(std::shared_ptr<const Keymap> km, std::size_t budget_bytes);
+    // Control thread, diagnostics: the bytes the keymap plan takes.
+    [[nodiscard]] std::size_t keymap_planned_bytes() const;
     // Control thread, diagnostics: whether zone k's key is in the plan, and
     // its current copy.
     [[nodiscard]] bool keymap_planned(std::size_t zone, std::uint8_t note) const;
     [[nodiscard]] std::shared_ptr<const Sample> zone_copy(std::size_t zone, std::uint8_t note) const;
 
     // Control thread. Keys to render after the keys being played, in this
-    // order (replaces the previous request).
+    // order (replaces the previous request). A keymap's keys join its plan
+    // (set_keymap) and stay in it.
     void request_keys(std::span<const std::uint8_t> notes);
 
     // Not the audio thread; only when not background. Renders the next key
@@ -238,6 +282,7 @@ private:
     [[nodiscard]] bool needs(int note) const noexcept;
     [[nodiscard]] bool zone_needs(std::size_t zone, int note) const noexcept;
     [[nodiscard]] bool next_keymap_job(Job& job);
+    void plan_keymap_locked(const std::array<bool, 128>& notes);
     void leave_keymap_locked();
     [[nodiscard]] bool next_job(Job& job);
     [[nodiscard]] bool has_stale_locked() const noexcept;
@@ -259,11 +304,14 @@ private:
     std::vector<std::uint8_t> order_;        // rendered for the current generation
     bool rendering_ = false;
     Stats stats_;
-    // Keymap mode (issue #196): the keymap, its zones, its budget, and every
-    // planned (zone, key) in step 3's order.
+    // Keymap mode (issue #196): the keymap, its zones, its budget (and the
+    // bytes the plan holds of it), the keys played or requested (issue
+    // #251), and every planned (zone, key) in the order taken.
     std::shared_ptr<const Keymap> keymap_;
-    std::size_t keymap_budget_ = 0;
+    std::shared_ptr<KeymapBudget> keymap_budget_;
+    bool keymap_own_budget_ = false; // set_keymap(km, bytes)
     std::size_t keymap_bytes_ = 0;
+    std::array<bool, 128> keymap_wanted_{};
     std::vector<ZoneWork> zone_work_;
     std::vector<std::pair<std::uint16_t, std::uint8_t>> keymap_order_;
 

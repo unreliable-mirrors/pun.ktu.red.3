@@ -449,10 +449,10 @@ struct EngineConfig {
     // quality.
     PitchCacheSettings pitch_cache;
     // Keymaps (issue #196, ADR 0223): the most audio every keymap sound's
-    // cached copies take together, in bytes (1 GB). Each keymap sound is
-    // given what the others' plans leave when it is published
-    // (PitchCache::set_keymap); past it, keys furthest from their zones'
-    // roots are not cached.
+    // cached copies take together, in bytes (1 GB). Each keymap sound plans
+    // copies of its played and requested keys only (issue #251, ADR 0294)
+    // within what the others' plans leave (PitchCache::set_keymap); past
+    // it, keys are not cached.
     std::size_t keymap_cache_bytes = std::size_t{1} << 30;
     // The shaped-sound renderer (issue #11): background thread or manual.
     SoundShaperSettings sound_shaper;
@@ -1713,6 +1713,9 @@ public:
     {
         return *instrument(track).caches[index(sound)];
     }
+    // The keymap copies' budget every keymap sound plans within
+    // (EngineConfig::keymap_cache_bytes; its used(): every plan's bytes).
+    [[nodiscard]] const KeymapBudget& keymap_budget() const noexcept { return *keymap_budget_; }
 
     // Control thread. False when there is no event. Audio-thread events
     // first, then key events (their own queue: not posted by the audio thread).
@@ -1830,7 +1833,6 @@ private:
         std::array<SoundState, 2> sounds;         // A, B
         // A's and B's (issue #17).
         std::unique_ptr<PitchCache> caches[2];
-        std::size_t keymap_planned[2] = {0, 0}; // issue #196: each keymap sound's planned copies, bytes
         std::unique_ptr<KeyAnalyzer> analyzers[2];
         std::unique_ptr<SoundShaper> shapers[2];
         std::unique_ptr<SoundStretcher> stretchers[2]; // issue #188
@@ -2722,7 +2724,9 @@ private:
     // Background threads shared by every track (issue #29): the pitch caches
     // on one pool, the shapers and analysers on another. Stopped first.
     std::unique_ptr<WorkerPool> pitch_workers_;
-    std::size_t keymap_cache_bytes_ = 0; // issue #196: EngineConfig::keymap_cache_bytes
+    // Issue #196, #251: EngineConfig::keymap_cache_bytes, shared by every
+    // cache (they hold it, so it outlives them).
+    std::shared_ptr<KeymapBudget> keymap_budget_;
     std::unique_ptr<WorkerPool> sound_workers_;
     std::unique_ptr<WorkerPool> stretch_workers_; // issue #188
     // Destroyed before the instruments: its last collect() sees them alive.

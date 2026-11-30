@@ -1505,6 +1505,13 @@ struct Renderer {
             throw BuildError("the engine refused the sound");
         }
         run(block * 4, nullptr, nullptr);
+        // Every key (a keymap caches only played and requested keys, ADR
+        // 0294): the checks play copies, and every copy must fit the budget.
+        std::vector<std::uint8_t> every_key(128);
+        for (std::size_t k = 0; k < every_key.size(); ++k) {
+            every_key[k] = static_cast<std::uint8_t>(k);
+        }
+        engine->request_pitch_keys(0, every_key);
         (void)engine->pitch_cache(0, e::SoundSlot::a).render_all();
     }
 

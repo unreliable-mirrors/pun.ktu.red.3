@@ -608,6 +608,12 @@ struct Engines {
                 slot = std::make_unique<Engine>(config);
                 slot->prepare(48000.0, 128);
                 slot->publish(snapshot_for(row, samples, true));
+                // The keys it plays (a keymap caches played and requested keys only, ADR 0294).
+                std::vector<std::uint8_t> keys;
+                for (int k = first_shifted; k < first_shifted + 32; ++k) {
+                    keys.push_back(static_cast<std::uint8_t>(k));
+                }
+                slot->request_pitch_keys(0, keys);
                 (void)slot->pitch_cache(0, pun::engine::SoundSlot::a).render_all();
             }
             return *slot;

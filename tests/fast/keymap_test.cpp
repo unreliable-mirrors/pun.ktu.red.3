@@ -13,6 +13,8 @@
 #include "support/signal_analysis.hpp"
 #include "support/test_samples.hpp"
 
+#include <pun/engine/clip.hpp>
+#include <pun/engine/clip_store.hpp>
 #include <pun/engine/engine.hpp>
 #include <pun/engine/keymap.hpp>
 #include <pun/engine/pitch_cache.hpp>
@@ -301,11 +303,15 @@ TEST_CASE("keymap: through the pitch cache each zone plays its keys in tune from
     s->zone = z;
     engine.publish(0, std::move(s));
     PitchCache& cache = engine.pitch_cache(0, SoundSlot::a);
+    CHECK_FALSE(cache.keymap_planned(0, 60)); // nothing played or requested yet (ADR 0294)
+    CHECK(cache.render_all() == 0);
+    engine.request_pitch_keys(std::vector<std::uint8_t>{57, 60, 64, 69, 81});
     CHECK(cache.keymap_planned(0, 60));
     CHECK_FALSE(cache.keymap_planned(0, 64)); // zone 0 doesn't cover it
     CHECK(cache.keymap_planned(1, 69));
     CHECK_FALSE(cache.keymap_planned(1, 57)); // nor zone 1 its own root
-    CHECK(cache.render_all() == 6 + 21); // every covered key (neither root is in its zone's range)
+    CHECK_FALSE(cache.keymap_planned(1, 70)); // covered, but neither played nor requested
+    CHECK(cache.render_all() == 4); // 60 in zone 0; 64, 69 and 81 in zone 1
     const auto play = [&](std::uint8_t note) {
         REQUIRE(engine.push_command(Command::make_note_on(note, 1.0f)));
         (void)run_engine(engine, 1);
@@ -465,7 +471,13 @@ TEST_CASE("keymap: past the cache budget the keys furthest from their roots are 
     PitchCacheSettings settings;
     settings.background = false;
     PitchCache cache(settings);
-    CHECK(cache.set_keymap(km, 5 * copy + copy / 2) == 5 * copy);
+    CHECK(cache.set_keymap(km, 5 * copy + copy / 2) == 0); // nothing played or requested yet (ADR 0294)
+    std::vector<std::uint8_t> every_key;
+    for (int k = 60; k <= 72; ++k) {
+        every_key.push_back(static_cast<std::uint8_t>(k));
+    }
+    cache.request_keys(every_key);
+    CHECK(cache.keymap_planned_bytes() == 5 * copy);
     // Nearest the roots first, then by zone, then key.
     for (const auto& [zone, key] : std::vector<std::pair<int, int>>{{0, 65}, {0, 67}, {1, 65}, {1, 67}, {0, 64}}) {
         CHECK(cache.keymap_planned(static_cast<std::size_t>(zone), static_cast<std::uint8_t>(key)));
@@ -478,12 +490,12 @@ TEST_CASE("keymap: past the cache budget the keys furthest from their roots are 
     CHECK(cache.stats().cached_bytes == 5 * copy);
     CHECK(cache.zone_copy(1, 67) != nullptr);
     CHECK(cache.zone_copy(1, 64) == nullptr);
-    // A played key outside the plan is not rendered.
+    // A played key past the budget is not rendered.
     cache.note_played(72);
     CHECK(cache.render_all() == 0);
     // A new keymap with the same zones keeps their copies.
     const auto again = Keymap::make({zone_of_sample(s, 60, 72, 66), zone_of_sample(s, 60, 72, 66)});
-    (void)cache.set_keymap(again, 5 * copy);
+    CHECK(cache.set_keymap(again, 5 * copy) == 5 * copy);
     CHECK(cache.render_all() == 0);
     CHECK(cache.zone_copy(0, 64) != nullptr);
 
@@ -497,7 +509,9 @@ TEST_CASE("keymap: past the cache budget the keys furthest from their roots are 
         auto snap = std::make_unique<ProjectSnapshot>();
         snap->zone.keymap = km;
         engine.publish(t, std::move(snap));
+        engine.request_pitch_keys(t, every_key);
     }
+    CHECK(engine.keymap_budget().used() == 5 * copy);
     CHECK(engine.pitch_cache(0, SoundSlot::a).render_all() == 5);
     CHECK(engine.pitch_cache(1, SoundSlot::a).render_all() == 0); // nothing left for track 2
     REQUIRE(engine.push_command(Command::make_note_on(65, 1.0f, 0, 0)));
@@ -577,6 +591,7 @@ TEST_CASE("keymap: renders repeat bit for bit, whatever the block size", "[keyma
         s->zone.filter.cutoff_hz = 3000.0;
         s->zone.amp.release_seconds = 0.03;
         engine.publish(0, std::move(s));
+        engine.request_pitch_keys(std::vector<std::uint8_t>{60, 61, 66, 67}); // the keys it plays (ADR 0294)
         (void)engine.pitch_cache(0, SoundSlot::a).render_all();
         REQUIRE(engine.push_command(Command::make_note_on(60, 0.5f, 3)));
         REQUIRE(engine.push_command(Command::make_note_on(61, 0.95f, 70)));
@@ -663,6 +678,11 @@ TEST_CASE("keymap: playing keymaps, round robin, live keys and PANIC don't alloc
             }
             engine.publish(t, std::move(s));
             if (t == 0) { // one track cached (a debug render is slow); the others play live or not at all
+                std::vector<std::uint8_t> keys; // the keys it plays (ADR 0294)
+                for (int k = 34; k < 64; ++k) {
+                    keys.push_back(static_cast<std::uint8_t>(k));
+                }
+                engine.request_pitch_keys(t, keys);
                 (void)engine.pitch_cache(t, SoundSlot::a).render_all();
             }
         }
@@ -695,4 +715,192 @@ TEST_CASE("keymap: playing keymaps, round robin, live keys and PANIC don't alloc
     } else {
         SUCCEED("guard compiled out in release builds");
     }
+}
+
+namespace {
+
+// A keymap over all 128 keys, as a pack instrument's (ADR 0292): 4 ranges
+// of 32 keys rooted at 16, 48, 80 and 112, in 2 velocity layers (1-63,
+// 64-127); every zone plays `s`.
+std::shared_ptr<const Keymap> full_keyboard(const std::shared_ptr<const Sample>& s)
+{
+    std::vector<KeymapZone> zones;
+    for (int layer = 0; layer < 2; ++layer) {
+        for (int r = 0; r < 4; ++r) {
+            zones.push_back(zone_of_sample(s, 32 * r, 32 * r + 31, 32 * r + 16, layer == 0 ? 1 : 64,
+                                           layer == 0 ? 63 : 127));
+        }
+    }
+    return Keymap::make(std::move(zones));
+}
+
+void publish_keymap(Engine& engine, std::size_t track, const std::shared_ptr<const Keymap>& km)
+{
+    auto snap = std::make_unique<ProjectSnapshot>();
+    snap->zone.keymap = km;
+    snap->zone.amp = pun::test::instant_envelope();
+    snap->zone.resampler = ResamplerKind::linear;
+    engine.publish(track, std::move(snap));
+}
+
+// The sources of the engine's sounding A layers.
+std::multiset<KeySource> sounding(const Engine& engine)
+{
+    std::multiset<KeySource> out;
+    for (std::size_t i = 0; i < engine.voices().voice_count(); ++i) {
+        const VoiceInfo v = engine.voices().info(i, SoundSlot::a);
+        if (v.stage != AmpEnvelope::Stage::idle) {
+            out.insert(v.source);
+        }
+    }
+    return out;
+}
+
+} // namespace
+
+TEST_CASE("keymap: a 128-key keymap caches only the keys played and requested, not every key it covers",
+          "[keymap][cache][engine]")
+{
+    // Issue #251, ADR 0294.
+    const auto s = pun::test::sine_sample(440.0, rate, 0.1); // 4800 frames, mono
+    const std::size_t copy = 4800 * sizeof(float);
+    const auto km = full_keyboard(s);
+    REQUIRE(km != nullptr);
+    std::size_t every_key = 0; // the copies caching every covered key takes (before ADR 0294)
+    for (const KeymapZone& z : km->zones()) {
+        every_key += static_cast<std::size_t>(z.key_hi - z.key_lo); // every key but the root
+    }
+    REQUIRE(every_key == 248);
+
+    Engine engine(manual_config());
+    engine.prepare(rate, 128);
+    publish_keymap(engine, 0, km);
+    PitchCache& cache = engine.pitch_cache(0, SoundSlot::a);
+    CHECK(cache.pending_keys() == 0);
+    CHECK(cache.render_all() == 0); // nothing played or requested yet
+    CHECK(engine.keymap_budget().used() == 0);
+
+    // A clip's notes (requested), and two keys played on the selected
+    // track: live, as uncached keys.
+    engine.request_pitch_keys(std::vector<std::uint8_t>{60, 64, 67});
+    CHECK(engine.keymap_budget().used() == 6 * copy); // each key in both layers
+    REQUIRE(engine.push_command(Command::make_note_on(40, 0.3f)));
+    REQUIRE(engine.push_command(Command::make_note_on(90, 0.9f)));
+    (void)run_engine(engine, 1);
+    CHECK(sounding(engine) == std::multiset<KeySource>{KeySource::live, KeySource::live});
+    REQUIRE(engine.push_command(Command::make_note_off(40)));
+    REQUIRE(engine.push_command(Command::make_note_off(90)));
+    (void)run_engine(engine, 4);
+
+    // Played keys first (nearest their roots), then the requested ones; each
+    // in every zone covering it, whatever velocity played it.
+    CHECK(cache.render_all() == 10);
+    CHECK(cache.render_order() == std::vector<std::uint8_t>{40, 40, 90, 90, 60, 60, 64, 64, 67, 67});
+    const PitchCache::Stats stats = cache.stats();
+    CHECK(stats.cached_keys == 10);
+    CHECK(stats.cached_bytes == 10 * copy);
+    CHECK(cache.keymap_planned_bytes() == 10 * copy);
+    CHECK(engine.keymap_budget().used() == 10 * copy);
+    const std::set<int> wanted = {40, 60, 64, 67, 90};
+    std::size_t copies = 0;
+    for (std::size_t k = 0; k < km->size(); ++k) {
+        for (int key = 0; key < 128; ++key) {
+            const bool has = cache.zone_copy(k, static_cast<std::uint8_t>(key)) != nullptr;
+            copies += has ? 1 : 0;
+            if (has) {
+                CHECK(wanted.count(key) == 1);
+            }
+        }
+    }
+    CHECK(copies == 10);
+    WARN("128-key keymap, 8 zones of a " << copy << "-byte sample: every covered key " << every_key << " copies, "
+                                         << static_cast<double>(every_key * copy) / 1e6 << " MB; 2 keys played and 3 "
+                                         << "requested: " << stats.cached_keys << " copies, "
+                                         << static_cast<double>(stats.cached_bytes) / 1e6 << " MB");
+
+    // A new keymap of the same zones (an edit) keeps the copies and the keys.
+    publish_keymap(engine, 0, full_keyboard(s));
+    CHECK(cache.render_all() == 0);
+    CHECK(cache.stats().cached_keys == 10);
+    CHECK(engine.keymap_budget().used() == 10 * copy);
+    // Leaving keymaps gives the budget back.
+    engine.publish(0, std::make_unique<ProjectSnapshot>());
+    CHECK(engine.keymap_budget().used() == 0);
+}
+
+TEST_CASE("keymap: a key's first press plays as an uncached key, its second press a copy", "[keymap][cache][engine]")
+{
+    // Issue #251, ADR 0294: on the selected track the first press plays
+    // live, on another it isn't sounded; then the key's copies are rendered
+    // (every zone on it, any velocity), and the next press plays one.
+    const auto km = full_keyboard(pun::test::sine_sample(440.0, rate, 0.1));
+    Engine engine(manual_config());
+    engine.prepare(rate, 128);
+    publish_keymap(engine, 0, km);
+    publish_keymap(engine, 1, km);
+
+    REQUIRE(engine.push_command(Command::make_note_on(40, 0.3f, 0, 0)));
+    REQUIRE(engine.push_command(Command::make_note_on(70, 0.3f, 0, 1)));
+    (void)run_engine(engine, 1);
+    CHECK(sounding(engine) == std::multiset<KeySource>{KeySource::live});
+    CHECK(engine.keys_not_cached() == 1);
+    REQUIRE(engine.push_command(Command::make_note_off(40, 0, 0)));
+    REQUIRE(engine.push_command(Command::make_note_off(70, 0, 1)));
+    (void)run_engine(engine, 4);
+    CHECK(sounding(engine).empty());
+
+    CHECK(engine.pitch_cache(0, SoundSlot::a).render_all() == 2);
+    CHECK(engine.pitch_cache(1, SoundSlot::a).render_all() == 2);
+    (void)run_engine(engine, 1); // the copies are picked up
+
+    // The other velocity layer: its copy was rendered with the first.
+    REQUIRE(engine.push_command(Command::make_note_on(40, 0.9f, 0, 0)));
+    REQUIRE(engine.push_command(Command::make_note_on(70, 0.9f, 0, 1)));
+    (void)run_engine(engine, 1);
+    CHECK(sounding(engine) == std::multiset<KeySource>{KeySource::cached, KeySource::cached});
+    CHECK(engine.keys_not_cached() == 1);
+    // Nothing more to render: a cached key isn't played "uncached".
+    CHECK(engine.pitch_cache(0, SoundSlot::a).render_all() == 0);
+    CHECK(engine.pitch_cache(1, SoundSlot::a).render_all() == 0);
+}
+
+TEST_CASE("keymap: a clip's notes are requested for a keymap sound, which plays them cached from the first",
+          "[keymap][cache][engine][clips]")
+{
+    // Issue #251, ADR 0294: a track other than the selected one plays no
+    // uncached key, so its clip's notes get copies when the clip plays.
+    const auto km = full_keyboard(pun::test::sine_sample(440.0, rate, 0.1, 0.5));
+    Engine engine(manual_config());
+    engine.prepare(rate, 128);
+    publish_keymap(engine, 1, km);
+    ClipContents c;
+    c.bars = 1;
+    c.notes = {ClipNote{50, 0, 240, 100, false}, ClipNote{70, 960, 240, 100, false},
+               ClipNote{95, 1920, 240, 100, false}};
+    const ClipId id = engine.clip_store().create(normalize(std::move(c)));
+    REQUIRE(engine.push_command(Command::make_transport(TransportAction::start)));
+    REQUIRE(engine.play_clip(1, id));
+
+    PitchCache& cache = engine.pitch_cache(1, SoundSlot::a);
+    CHECK(cache.render_all() == 6); // 3 notes, each in both layers
+    for (const int key : {50, 70, 95}) {
+        for (std::size_t k = 0; k < km->size(); ++k) {
+            const KeymapZone& z = km->zones()[k];
+            const bool covers = key >= z.key_lo && key <= z.key_hi;
+            CHECK((cache.zone_copy(k, static_cast<std::uint8_t>(key)) != nullptr) == covers);
+        }
+    }
+    CHECK(cache.stats().cached_keys == 6);
+
+    const auto out = run_engine(engine, static_cast<int>(2.5 * rate / 128)); // the bar, at 120 BPM or faster
+    CHECK(pun::test::peak(out) > 0.1);
+    CHECK(engine.keys_not_cached() == 0);
+
+    // Keys requested before the track's sound is a keymap count too (a
+    // chain requests each scene's clips in turn, each replacing the last).
+    engine.request_pitch_keys(2, std::vector<std::uint8_t>{50});
+    engine.request_pitch_keys(2, std::vector<std::uint8_t>{70});
+    publish_keymap(engine, 2, km);
+    CHECK(engine.pitch_cache(2, SoundSlot::a).render_all() == 4);
+    CHECK(engine.pitch_cache(2, SoundSlot::a).render_order() == std::vector<std::uint8_t>{70, 70, 50, 50});
 }

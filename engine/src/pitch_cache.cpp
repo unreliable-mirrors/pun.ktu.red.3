@@ -47,6 +47,9 @@ PitchCache::~PitchCache()
         thread_.request_stop(); // wakes the wait in run() through its stop_callback
         thread_.join();
     }
+    if (keymap_budget_ != nullptr) {
+        keymap_budget_->release(keymap_bytes_); // a shared budget outlives this cache
+    }
 }
 
 void PitchCache::set_sound(std::shared_ptr<const Sample> sample, std::uint8_t root_key, double fine_tune_cents)
@@ -72,39 +75,101 @@ void PitchCache::set_sound(std::shared_ptr<const Sample> sample, std::uint8_t ro
 
 void PitchCache::leave_keymap_locked()
 {
+    if (keymap_budget_ != nullptr) {
+        keymap_budget_->release(keymap_bytes_);
+    }
     keymap_ = nullptr;
-    keymap_budget_ = 0;
+    keymap_budget_ = nullptr;
+    keymap_own_budget_ = false;
     keymap_bytes_ = 0;
+    keymap_wanted_ = {};
     zone_work_.clear();
     keymap_order_.clear();
     current_.keymap = nullptr;
     current_.zones.clear();
 }
 
+void PitchCache::plan_keymap_locked(const std::array<bool, 128>& notes)
+{
+    // Every zone covering each note, but a root without fine tune and what
+    // is planned already; nearest its zone's root first while the copies
+    // fit the budget (issue #251: only played and requested keys).
+    struct Candidate {
+        int distance;
+        std::uint16_t zone;
+        std::uint8_t key;
+    };
+    std::vector<Candidate> candidates;
+    for (int n = 0; n < 128; ++n) {
+        if (!notes[static_cast<std::size_t>(n)]) {
+            continue;
+        }
+        for (const std::uint16_t k : keymap_->on_key(static_cast<std::uint8_t>(n))) {
+            const ZoneWork& w = zone_work_[k];
+            if (w.planned[static_cast<std::size_t>(n)] || (n == w.set.root_key && w.set.fine_tune_cents == 0.0)) {
+                continue; // planned, or the root plays the sound as is
+            }
+            candidates.push_back({std::abs(n - static_cast<int>(w.set.root_key)), k, static_cast<std::uint8_t>(n)});
+        }
+    }
+    std::sort(candidates.begin(), candidates.end(), [](const Candidate& x, const Candidate& y) {
+        return x.distance != y.distance ? x.distance < y.distance : x.zone != y.zone ? x.zone < y.zone : x.key < y.key;
+    });
+    for (const Candidate& c : candidates) {
+        const std::size_t bytes = bytes_of(*keymap_->playable(c.zone));
+        if (!keymap_budget_->reserve(bytes)) {
+            break; // the rest are further from their roots: not cached
+        }
+        keymap_bytes_ += bytes;
+        zone_work_[c.zone].planned[c.key] = true;
+        keymap_order_.emplace_back(c.zone, c.key);
+    }
+}
+
 std::size_t PitchCache::set_keymap(std::shared_ptr<const Keymap> km, std::size_t budget_bytes)
+{
+    {
+        std::lock_guard lock(mutex_);
+        if (km != nullptr && keymap_ == km && keymap_own_budget_ && keymap_budget_->total() == budget_bytes) {
+            return keymap_bytes_;
+        }
+    }
+    const std::size_t bytes = set_keymap(std::move(km), std::make_shared<KeymapBudget>(budget_bytes));
+    std::lock_guard lock(mutex_);
+    keymap_own_budget_ = keymap_ != nullptr;
+    return bytes;
+}
+
+std::size_t PitchCache::keymap_planned_bytes() const
+{
+    std::lock_guard lock(mutex_);
+    return keymap_bytes_;
+}
+
+std::size_t PitchCache::set_keymap(std::shared_ptr<const Keymap> km, std::shared_ptr<KeymapBudget> budget)
 {
     if (km == nullptr) {
         set_sound(nullptr, 60, 0.0);
         return 0;
     }
+    if (budget == nullptr) {
+        budget = std::make_shared<KeymapBudget>(0);
+    }
     std::size_t planned_bytes = 0;
     {
         std::lock_guard lock(mutex_);
-        if (keymap_ == km && keymap_budget_ == budget_bytes) {
+        if (keymap_ == km && keymap_budget_ == budget) {
             return keymap_bytes_;
         }
+        if (keymap_budget_ != nullptr) {
+            keymap_budget_->release(keymap_bytes_); // the new plan takes its own
+        }
+        keymap_bytes_ = 0;
+        keymap_own_budget_ = false;
         std::vector<ZoneWork> old = std::move(zone_work_);
         zone_work_.clear();
         keymap_order_.clear();
         const std::uint64_t generation = next_generation_++;
-        // The plan: every covered key but a root without fine tune, nearest
-        // its zone's root first, while the copies fit the budget.
-        struct Candidate {
-            int distance;
-            std::uint16_t zone;
-            std::uint8_t key;
-        };
-        std::vector<Candidate> candidates;
         const std::span<const KeymapZone> zones = km->zones();
         zone_work_.resize(zones.size());
         for (std::size_t k = 0; k < zones.size(); ++k) {
@@ -117,26 +182,15 @@ std::size_t PitchCache::set_keymap(std::shared_ptr<const Keymap> km, std::size_t
             w.original = z.sample;
             w.start = z.start;
             w.end = z.end;
-            for (int key = z.key_lo; key <= z.key_hi; ++key) {
-                if (key == z.root_key && z.fine_tune_cents == 0.0) {
-                    continue; // the root plays the sound as is
-                }
-                candidates.push_back({std::abs(key - static_cast<int>(z.root_key)), static_cast<std::uint16_t>(k),
-                                      static_cast<std::uint8_t>(key)});
-            }
         }
-        std::sort(candidates.begin(), candidates.end(), [](const Candidate& x, const Candidate& y) {
-            return x.distance != y.distance ? x.distance < y.distance : x.zone != y.zone ? x.zone < y.zone : x.key < y.key;
-        });
-        for (const Candidate& c : candidates) {
-            const std::size_t bytes = bytes_of(*km->playable(c.zone));
-            if (planned_bytes + bytes > budget_bytes) {
-                break; // the rest are further from their roots: not cached
-            }
-            planned_bytes += bytes;
-            zone_work_[c.zone].planned[c.key] = true;
-            keymap_order_.emplace_back(c.zone, c.key);
+        keymap_ = km;
+        keymap_budget_ = std::move(budget);
+        // The plan (issue #251): the keys played or requested so far.
+        for (const std::uint8_t n : requested_) {
+            keymap_wanted_[n & 127] = true;
         }
+        plan_keymap_locked(keymap_wanted_);
+        planned_bytes = keymap_bytes_;
         // Copies of zones that play the same as an old one carry over.
         for (ZoneWork& w : zone_work_) {
             for (const ZoneWork& o : old) {
@@ -152,9 +206,6 @@ std::size_t PitchCache::set_keymap(std::shared_ptr<const Keymap> km, std::size_t
                 }
             }
         }
-        keymap_ = km;
-        keymap_budget_ = budget_bytes;
-        keymap_bytes_ = planned_bytes;
         current_ = PitchSet{};
         current_.generation = generation;
         current_.keymap = km;
@@ -205,6 +256,18 @@ bool PitchCache::next_keymap_job(Job& job)
 {
     int zone = -1;
     int chosen = -1;
+    // Keys being played join the plan (issue #251); one that didn't fit the
+    // budget before tries again.
+    bool any_played = false;
+    for (int n = 0; n < 128; ++n) {
+        if (played_pending_[static_cast<std::size_t>(n)]) {
+            keymap_wanted_[static_cast<std::size_t>(n)] = true;
+            any_played = true;
+        }
+    }
+    if (any_played) {
+        plan_keymap_locked(played_pending_);
+    }
     // 1. Keys being played: every zone covering one, nearest its root first.
     int best = 1 << 30;
     for (int n = 0; n < 128; ++n) {
@@ -272,6 +335,17 @@ void PitchCache::request_keys(std::span<const std::uint8_t> notes)
     {
         std::lock_guard lock(mutex_);
         requested_.assign(notes.begin(), notes.end());
+        // Issue #251: they join a keymap's plan, and are kept for a keymap
+        // still to come (a request replaces the last; a chain requests each
+        // scene's clips in turn).
+        std::array<bool, 128> asked{};
+        for (const std::uint8_t n : requested_) {
+            asked[n & 127] = true;
+            keymap_wanted_[n & 127] = true;
+        }
+        if (keymap_ != nullptr) {
+            plan_keymap_locked(asked);
+        }
         wake_ = true;
     }
     notify();
