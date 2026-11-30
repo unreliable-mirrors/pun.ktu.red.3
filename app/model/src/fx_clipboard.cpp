@@ -3,6 +3,7 @@
 
 #include <pun/ui/fx_clipboard.hpp>
 
+#include <pun/ui/midi_fx_row.hpp>
 #include <pun/ui/track_fx.hpp>
 
 namespace pun::ui {
@@ -138,6 +139,61 @@ bool TrackFxClipOps::clear(ViewModel& model, std::size_t track, std::size_t slot
 std::string TrackFxClipOps::name(const Settings& s)
 {
     return track_fx_name(s.type);
+}
+
+// ---------------------------------------------------------------------------
+// MIDI FX (issue #234)
+
+engine::MidiFxSlotStatus MidiFxClipOps::read(const ViewModel& model, std::size_t track, std::size_t slot)
+{
+    if (track >= max_tracks || slot >= slots) {
+        return {};
+    }
+    return model.track_midi_fx(track).slots[slot];
+}
+
+bool MidiFxClipOps::write(ViewModel& model, std::size_t track, std::size_t slot, const Settings& s)
+{
+    if (empty(s) || track >= max_tracks || slot >= slots) {
+        return false;
+    }
+    const auto chain = model.track_midi_fx(track);
+    if (empty(chain.slots[slot])) {
+        // Packed (ADR 0113): an empty slot fills only as the next one.
+        if (midi_fx_count(chain) != slot) {
+            return false;
+        }
+        const auto at = model.add_midi_fx(track, s.type);
+        if (!at) {
+            return false;
+        }
+        if (*at != slot) { // the chain had holes after it: not where asked
+            (void)model.remove_midi_fx(track, *at);
+            return false;
+        }
+    } else if (!model.replace_midi_fx(track, slot, s.type)) {
+        return false;
+    }
+    const auto fresh = read(model, track, slot); // the new effect's defaults
+    if (fresh.on != s.on) {
+        (void)model.set_midi_fx_on(track, slot, s.on);
+    }
+    for (std::size_t i = 0; i < engine::midi_fx_param_count; ++i) {
+        if (fresh.params.values[i] != s.params.values[i]) {
+            (void)model.set_midi_fx_param(track, slot, i, s.params.values[i]);
+        }
+    }
+    return true;
+}
+
+bool MidiFxClipOps::clear(ViewModel& model, std::size_t track, std::size_t slot)
+{
+    return model.remove_midi_fx(track, slot);
+}
+
+std::string MidiFxClipOps::name(const Settings& s)
+{
+    return midi_fx_name(s.type);
 }
 
 } // namespace pun::ui

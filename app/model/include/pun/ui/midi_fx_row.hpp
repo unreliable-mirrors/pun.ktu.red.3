@@ -19,6 +19,11 @@
 //   OFFSET, GLIDE; the new effect goes at the end, on and open); a long press or a
 //   right-click on a tile turns it into the edit strip (MOVE, DUPLICATE,
 //   REPLACE, the two-step delete, DONE). MidiFxRowUi is that state.
+// - COPY / PASTE (issue #234; ADR 0270, 0273): COPY and PASTE ARP in the
+//   edit strip, PASTE ARP first in + ADD's strip, learned midifx_copy /
+//   midifx_paste (the last-touched slot); a note box with UNDO over the row
+//   (midifx_undo). The logic over the engine is pun/ui/fx_clipboard.hpp's
+//   (MidiFxClipOps); the clipboard is the row component's.
 // - What goes through: midi_fx_flow() passes the notes held now (the KEYS,
 //   before MIDI FX) through the chain as the engine would, for the IN -> OUT
 //   lines; the ARP's output is its step playing (the step events).
@@ -126,13 +131,43 @@ struct MidiFxRowLayout {
 // The row in a `width` x 72 block (block coordinates) with `count` effects.
 [[nodiscard]] MidiFxRowLayout layout_midi_fx_row(int width, std::size_t count) noexcept;
 
+// Issue #234 (ADR 0270, 0273): the note box after a COPY, a PASTE or its
+// UNDO, as TRACK FX's in its 64 px row (ADR 0267): 44 px tall in the row's
+// middle, beside the anchor's tile (the slot the note is about; the + ADD
+// place for an empty slot) on the side with more room, never over that tile
+// or CHAIN: the note as wide as its text (`text_w`, squeezed to fit, gone
+// under 80 px), UNDO (96 px) after it when `undo`. It lies over the other
+// tiles for its few seconds. No anchor (learning: UNDO alone as a learn
+// target): at the row's right end, in the 96 px column + ADD's place keeps
+// free of tiles.
+namespace midi_fx_row {
+inline constexpr int note_h = 44;
+inline constexpr int undo_w = 96;
+inline constexpr int note_min_w = 80;
+inline constexpr float note_font = 13.0f;
+inline constexpr double copy_note_ms = 2500.0; // "ARP COPIED"
+inline constexpr double undo_ms = 5000.0;      // a paste's note and UNDO
+inline constexpr double undone_note_ms = 2500.0;
+inline constexpr double flash_ms = 1200.0;     // the pasted tile's frame
+} // namespace midi_fx_row
+struct MidiFxNoteLayout {
+    Rect note; // empty: no room for the text (UNDO alone)
+    Rect undo; // empty without `undo`
+};
+[[nodiscard]] MidiFxNoteLayout layout_midi_fx_note(const MidiFxRowLayout& row, int width,
+                                                   std::optional<std::size_t> anchor, int text_w, bool undo) noexcept;
+
 // The add strip (+ ADD, or REPLACE: the row's place) and the edit strip.
+// Issue #234: with `paste` (+ ADD while the MIDI FX clipboard holds an
+// effect), PASTE ARP first after the title, one and a half types wide; the
+// types narrow from 120 px when the row is too narrow for all of it.
 struct MidiFxAddLayout {
     Rect title;                                       // "ADD" / "REPLACE 02 ARP WITH"
+    Rect paste;                                       // empty without `paste`
     std::array<Rect, midi_fx_addable.size()> types{}; // ARP, CHORD, OFFSET, GLIDE
     Rect cancel;
 };
-[[nodiscard]] MidiFxAddLayout layout_midi_fx_add(int width) noexcept;
+[[nodiscard]] MidiFxAddLayout layout_midi_fx_add(int width, bool paste = false) noexcept;
 
 // The row's modes and which detail is open (one at a time, 0059).
 class MidiFxRowUi {
@@ -166,21 +201,80 @@ public:
     // (another track selected, the chain changed elsewhere).
     void validate(std::size_t count) noexcept;
 
+    // COPY / PASTE (issue #234; ADR 0270, 0273). Hardware's COPY and PASTE
+    // act on the last-touched slot: a tile's body, ON square or edit strip,
+    // its detail, an effect added or pasted; + ADD touches the empty slot
+    // at the chain's end (a PASTE there fills it). The note box and a
+    // paste's UNDO are one step: another chain edit (add, replace, delete,
+    // move, duplicate) ends them.
+    // - copied(): the note ("ARP COPIED") for copy_note_ms; an offered UNDO
+    //   ends (the box says one thing).
+    // - pasted(): `slot` of `track` now holds `type`: the row back, the slot
+    //   flashes and is the last touched, the note ("ARP PASTED OVER CHORD")
+    //   and UNDO for undo_ms.
+    // - undo_paste(): while offered for `track` and the pasted effect is
+    //   still in its slot (validate_paste() ends it otherwise).
+    // - unpasted(): after the app took it back: the flash, the note
+    //   ("UNDONE · CHORD BACK IN SLOT 2") for undone_note_ms; UNDO is gone.
+    [[nodiscard]] std::optional<std::size_t> last_touched() const noexcept { return touched_; }
+    void touched(std::size_t slot) noexcept;
+    [[nodiscard]] const std::string& note() const noexcept { return note_; }
+    // The slot the note is about (the box's anchor).
+    [[nodiscard]] std::optional<std::size_t> note_slot() const noexcept { return note_slot_; }
+    [[nodiscard]] std::optional<std::size_t> flash() const noexcept { return flash_; }
+    [[nodiscard]] bool undo_offered() const noexcept { return paste_.has_value(); }
+    void copied(std::size_t slot, std::string note, double now_ms);
+    void pasted(std::size_t slot, engine::MidiFxType type, std::size_t track, std::string note, double now_ms);
+    struct UndoPaste {
+        std::size_t track = 0;
+        std::size_t slot = 0;
+        engine::MidiFxType type = engine::MidiFxType::none;
+    };
+    [[nodiscard]] std::optional<UndoPaste> undo_paste(const engine::MidiFxChainStatus& chain, std::size_t track,
+                                                      double now_ms) const noexcept;
+    void unpasted(std::size_t slot, std::string note, double now_ms);
+    // Every frame: UNDO ends when the pasted effect left its slot.
+    void validate_paste(const engine::MidiFxChainStatus& chain) noexcept;
+    // The flash, the note and UNDO end on time (`hold`, learning: the note
+    // and UNDO wait). True when something ended.
+    bool expire(double now_ms, bool hold) noexcept;
+    // Another track shown: nothing touched, no note, flash or UNDO.
+    void forget() noexcept;
+
 private:
+    void end_note() noexcept;
+
     Mode mode_ = Mode::row;
     std::optional<std::size_t> open_;
     std::size_t strip_ = 0;
+    // Issue #234.
+    std::optional<std::size_t> touched_;
+    std::string note_;
+    std::optional<std::size_t> note_slot_;
+    double note_until_ = 0.0;
+    std::optional<std::size_t> flash_;
+    double flash_until_ = 0.0;
+    std::optional<UndoPaste> paste_;
 };
 
 // The edit strip's actions, in order, and which are possible now: MOVE
 // left / right (not at the ends), DUPLICATE (not with the chain full),
-// REPLACE.
-enum class MidiFxEdit : std::uint8_t { move_left, move_right, duplicate, replace, count };
+// REPLACE; issue #234 (ADR 0270): COPY (to the MIDI FX clipboard) and PASTE
+// (the clipboard's effect replaces this one: not with nothing copied).
+// `clip`: the clipboard's type (none: nothing copied).
+enum class MidiFxEdit : std::uint8_t { move_left, move_right, duplicate, replace, copy, paste, count };
 inline constexpr std::size_t midi_fx_edit_count = static_cast<std::size_t>(MidiFxEdit::count);
 struct MidiFxEditAvailable {
     std::array<std::string, midi_fx_edit_count> reason{}; // empty: available
 };
-[[nodiscard]] MidiFxEditAvailable midi_fx_edit_available(std::size_t slot, std::size_t count);
+[[nodiscard]] MidiFxEditAvailable midi_fx_edit_available(std::size_t slot, std::size_t count,
+                                                         engine::MidiFxType clip = engine::MidiFxType::none);
+// An edit action's name: "◀ MOVE", "MOVE ▶", "DUPLICATE", "REPLACE", "COPY",
+// "PASTE ARP" ("PASTE" with nothing copied).
+[[nodiscard]] std::string midi_fx_edit_name(MidiFxEdit edit, engine::MidiFxType clip = engine::MidiFxType::none);
+// Issue #234: the settings a new effect of `type` starts with (ON, its
+// parameters), as the engine makes it.
+[[nodiscard]] engine::MidiFxSlotStatus midi_fx_defaults(engine::MidiFxType type);
 
 // ---------------------------------------------------------------------------
 // The detail's controls
@@ -265,7 +359,9 @@ struct StepSegment {
 // by slot; a mapping can be pinned to one track)
 
 struct MidiFxAction {
-    enum class Kind : std::uint8_t { bypass, add, on, open, control };
+    // Issue #234 (ADR 0270): copy, paste (the last-touched slot) and undo
+    // (a paste's); the selected track's, never pinned.
+    enum class Kind : std::uint8_t { bypass, add, on, open, control, copy, paste, undo };
     Kind kind = Kind::bypass;
     std::size_t slot = 0;              // on, open, control
     std::string key;                   // control: midi_fx_controls()' key
@@ -273,7 +369,8 @@ struct MidiFxAction {
     friend bool operator==(const MidiFxAction&, const MidiFxAction&) = default;
 };
 // "midifx_bypass", "midifx_add", "midifx_fx2_on", "midifx_fx2_open",
-// "midifx_fx2_gate"; pinned: "midifx_t03_fx2_latch" (engine track 3, 1-based).
+// "midifx_fx2_gate"; pinned: "midifx_t03_fx2_latch" (engine track 3, 1-based);
+// "midifx_copy", "midifx_paste", "midifx_undo" (never pinned).
 [[nodiscard]] std::string midi_fx_action_name(const MidiFxAction& action);
 [[nodiscard]] std::optional<MidiFxAction> parse_midi_fx_action(std::string_view name);
 // A knob (Gate, Swing, Strum, Vel Tilt, Offset, Time): learned as a value action.
@@ -294,9 +391,17 @@ struct MidiFxDemo {
     std::size_t strip = 0;
     bool steps = false;                             // slot 0's arp stepping (the view state)
     std::vector<std::uint8_t> keys;                 // the KEYS held
+    // Issue #234: an ARP (UP-DN, 2 OCT, Gate 75%) on the MIDI FX clipboard,
+    // and pasted into this slot on the first tick (the flash, the note and
+    // UNDO held).
+    std::optional<engine::MidiFxType> clipboard;
+    std::optional<std::size_t> paste_at;
 };
 // empty, n1, n2, n3, n4, arp, chord, armed, offset, off, bypass, latch, edit, add, replace,
-// glide (GLIDE, then an ARP: the hint).
+// glide (GLIDE, then an ARP: the hint); issue #234: pasteadd (n2 with + ADD
+// and an ARP on the clipboard: PASTE ARP first), pasteedit (edit with it:
+// COPY, PASTE ARP), pasted (n3, the ARP pasted over slot 2's CHORD: the note
+// beside it and UNDO), pasted4 (n4, pasted over slot 4: the note before it).
 [[nodiscard]] std::optional<MidiFxDemo> parse_midi_fx_demo(std::string_view name);
 // The arp's steps for the demo (an UP-DN C3 E3 G3 2 OCT, 1/16 at 120 BPM).
 void demo_midi_fx_steps(ViewState& state, std::size_t track, double now_ms);

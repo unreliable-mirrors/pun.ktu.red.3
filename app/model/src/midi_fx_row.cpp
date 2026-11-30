@@ -411,7 +411,52 @@ MidiFxRowLayout layout_midi_fx_row(int width, std::size_t count) noexcept
     return l;
 }
 
-MidiFxAddLayout layout_midi_fx_add(int width) noexcept
+MidiFxNoteLayout layout_midi_fx_note(const MidiFxRowLayout& row, int width, std::optional<std::size_t> anchor,
+                                     int text_w, bool undo) noexcept
+{
+    using namespace midi_fx_row;
+    MidiFxNoteLayout l;
+    const int lo = row.chain.right() + 8;
+    const int right_max = width - 4;
+    const int y = (frame::midi_fx_row_height - note_h) / 2;
+    Rect at;
+    if (anchor && *anchor < midi_fx_slots) {
+        at = !row.tiles[*anchor].empty() ? row.tiles[*anchor] : row.add;
+    }
+    int left = right_max; // no anchor: at the right end
+    int room = right_max - lo;
+    if (!at.empty()) {
+        // Beside the tile, on the side with more room, never over it.
+        const int after = right_max - (at.right() + 4);
+        const int before = at.x - 4 - lo;
+        room = std::max(after, before);
+        left = after >= before ? at.right() + 4 : -1;
+    }
+    const int undo_room = undo ? undo_w + 4 : 0;
+    int note_w = std::max(0, std::min(text_w, room - undo_room));
+    if (note_w < note_min_w) {
+        note_w = 0;
+    }
+    const int w = note_w + (undo ? (note_w > 0 ? 4 : 0) + undo_w : 0);
+    if (w == 0) {
+        return l;
+    }
+    if (left < 0) {
+        left = at.x - 4 - w; // before the tile
+    } else if (at.empty()) {
+        left = right_max - w;
+    }
+    left = std::clamp(left, lo, std::max(lo, right_max - w));
+    if (note_w > 0) {
+        l.note = Rect{left, y, note_w, note_h};
+    }
+    if (undo) {
+        l.undo = Rect{left + w - undo_w, y, undo_w, note_h};
+    }
+    return l;
+}
+
+MidiFxAddLayout layout_midi_fx_add(int width, bool paste) noexcept
 {
     using namespace midi_fx_row;
     MidiFxAddLayout l;
@@ -419,9 +464,19 @@ MidiFxAddLayout layout_midi_fx_add(int width) noexcept
     const int h = frame::midi_fx_row_height - 2 * pad;
     l.title = Rect{0, y, 220, h};
     int x = 220 + gap;
+    int w = 120;
+    if (paste) {
+        // Issue #234: PASTE first, one and a half types wide; the types
+        // narrow so that CANCEL still fits (109 px at 960).
+        const int n = static_cast<int>(l.types.size());
+        const int span = width - x - chain_w - (n + 1) * gap;
+        w = std::clamp((2 * span) / (2 * n + 3), min_target_px, 120);
+        l.paste = Rect{x, y, w + w / 2, h};
+        x = l.paste.right() + gap;
+    }
     for (auto& r : l.types) {
-        r = Rect{x, y, 120, h};
-        x += 120 + gap;
+        r = Rect{x, y, w, h};
+        x += w + gap;
     }
     l.cancel = Rect{std::max(x, width - chain_w), y, chain_w, h};
     return l;
@@ -434,11 +489,13 @@ void MidiFxRowUi::tap_add(std::size_t count) noexcept
 {
     if (count < midi_fx_slots) {
         mode_ = Mode::add;
+        touched_ = count; // issue #234: the empty slot at the end (a PASTE there fills it)
     }
 }
 
 void MidiFxRowUi::tap_body(std::size_t slot) noexcept
 {
+    touched_ = slot;
     if (open_ && *open_ == slot) {
         open_.reset();
     } else {
@@ -450,6 +507,7 @@ void MidiFxRowUi::long_press(std::size_t slot) noexcept
 {
     mode_ = Mode::edit;
     strip_ = slot;
+    touched_ = slot;
 }
 
 void MidiFxRowUi::replace() noexcept
@@ -468,12 +526,16 @@ void MidiFxRowUi::added(std::size_t slot) noexcept
 {
     mode_ = Mode::row;
     open_ = slot;
+    touched_ = slot;
+    end_note(); // issue #234: one step
 }
 
 void MidiFxRowUi::replaced(std::size_t slot) noexcept
 {
     mode_ = Mode::row;
     open_ = slot;
+    touched_ = slot;
+    end_note();
 }
 
 void MidiFxRowUi::removed(std::size_t slot) noexcept
@@ -486,6 +548,14 @@ void MidiFxRowUi::removed(std::size_t slot) noexcept
             --*open_;
         }
     }
+    if (touched_) {
+        if (*touched_ == slot) {
+            touched_.reset();
+        } else if (*touched_ > slot) {
+            --*touched_;
+        }
+    }
+    end_note();
 }
 
 void MidiFxRowUi::moved(std::size_t slot, int direction) noexcept
@@ -501,6 +571,14 @@ void MidiFxRowUi::moved(std::size_t slot, int direction) noexcept
             open_ = slot;
         }
     }
+    if (touched_) {
+        if (*touched_ == slot) {
+            touched_ = to;
+        } else if (*touched_ == to) {
+            touched_ = slot;
+        }
+    }
+    end_note();
 }
 
 void MidiFxRowUi::duplicated(std::size_t slot) noexcept
@@ -508,6 +586,10 @@ void MidiFxRowUi::duplicated(std::size_t slot) noexcept
     if (open_ && *open_ > slot) {
         ++*open_;
     }
+    if (touched_ && *touched_ > slot) {
+        ++*touched_;
+    }
+    end_note();
 }
 
 void MidiFxRowUi::validate(std::size_t count) noexcept
@@ -521,9 +603,110 @@ void MidiFxRowUi::validate(std::size_t count) noexcept
     if (mode_ == Mode::add && count >= midi_fx_slots) {
         mode_ = Mode::row;
     }
+    // Issue #234: an effect, or the empty slot right after the last one.
+    if (touched_ && (*touched_ > count || *touched_ >= midi_fx_slots)) {
+        touched_.reset();
+    }
 }
 
-MidiFxEditAvailable midi_fx_edit_available(std::size_t slot, std::size_t count)
+// ---------------------------------------------------------------------------
+// COPY / PASTE (issue #234; ADR 0270, 0273)
+
+void MidiFxRowUi::touched(std::size_t slot) noexcept
+{
+    if (slot < midi_fx_slots) {
+        touched_ = slot;
+    }
+}
+
+void MidiFxRowUi::end_note() noexcept
+{
+    note_.clear();
+    note_slot_.reset();
+    paste_.reset();
+}
+
+void MidiFxRowUi::copied(std::size_t slot, std::string note, double now_ms)
+{
+    touched(slot);
+    note_ = std::move(note);
+    note_slot_ = slot;
+    note_until_ = now_ms + midi_fx_row::copy_note_ms;
+    paste_.reset(); // the box says one thing
+}
+
+void MidiFxRowUi::pasted(std::size_t slot, engine::MidiFxType type, std::size_t track, std::string note,
+                         double now_ms)
+{
+    if (slot >= midi_fx_slots) {
+        return;
+    }
+    mode_ = Mode::row;
+    touched_ = slot;
+    flash_ = slot;
+    flash_until_ = now_ms + midi_fx_row::flash_ms;
+    note_ = std::move(note);
+    note_slot_ = slot;
+    note_until_ = now_ms + midi_fx_row::undo_ms;
+    paste_ = UndoPaste{track, slot, type};
+}
+
+std::optional<MidiFxRowUi::UndoPaste> MidiFxRowUi::undo_paste(const engine::MidiFxChainStatus& chain,
+                                                              std::size_t track, double now_ms) const noexcept
+{
+    if (!paste_ || paste_->track != track || now_ms >= note_until_ || paste_->slot >= midi_fx_slots ||
+        chain.slots[paste_->slot].type != paste_->type) {
+        return std::nullopt;
+    }
+    return paste_;
+}
+
+void MidiFxRowUi::unpasted(std::size_t slot, std::string note, double now_ms)
+{
+    if (slot < midi_fx_slots) {
+        touched_ = slot;
+        flash_ = slot;
+        flash_until_ = now_ms + midi_fx_row::flash_ms;
+    }
+    note_ = std::move(note);
+    note_slot_ = slot;
+    note_until_ = now_ms + midi_fx_row::undone_note_ms;
+    paste_.reset();
+}
+
+void MidiFxRowUi::validate_paste(const engine::MidiFxChainStatus& chain) noexcept
+{
+    if (paste_ && (paste_->slot >= midi_fx_slots || chain.slots[paste_->slot].type != paste_->type)) {
+        paste_.reset(); // the pasted effect went: nothing to take back
+    }
+}
+
+bool MidiFxRowUi::expire(double now_ms, bool hold) noexcept
+{
+    bool changed = false;
+    if (hold && !note_.empty()) {
+        // Learning: the note and UNDO wait (their time starts again after).
+        note_until_ = std::max(note_until_, now_ms + midi_fx_row::undo_ms);
+    }
+    if (flash_ && now_ms >= flash_until_) {
+        flash_.reset();
+        changed = true;
+    }
+    if (!note_.empty() && now_ms >= note_until_) {
+        end_note();
+        changed = true;
+    }
+    return changed;
+}
+
+void MidiFxRowUi::forget() noexcept
+{
+    touched_.reset();
+    flash_.reset();
+    end_note();
+}
+
+MidiFxEditAvailable midi_fx_edit_available(std::size_t slot, std::size_t count, MidiFxType clip)
 {
     MidiFxEditAvailable a;
     if (slot == 0) {
@@ -535,7 +718,36 @@ MidiFxEditAvailable midi_fx_edit_available(std::size_t slot, std::size_t count)
     if (count >= midi_fx_slots) {
         a.reason[static_cast<std::size_t>(MidiFxEdit::duplicate)] = "4 OF 4";
     }
+    if (clip == MidiFxType::none) {
+        a.reason[static_cast<std::size_t>(MidiFxEdit::paste)] = "NOTHING COPIED"; // issue #234
+    }
     return a;
+}
+
+std::string midi_fx_edit_name(MidiFxEdit edit, MidiFxType clip)
+{
+    switch (edit) {
+    case MidiFxEdit::move_left: return "\xe2\x97\x80 MOVE";
+    case MidiFxEdit::move_right: return "MOVE \xe2\x96\xb6";
+    case MidiFxEdit::duplicate: return "DUPLICATE";
+    case MidiFxEdit::replace: return "REPLACE";
+    case MidiFxEdit::copy: return "COPY"; // issue #234
+    case MidiFxEdit::paste: return clip == MidiFxType::none ? std::string("PASTE") : "PASTE " + midi_fx_name(clip);
+    case MidiFxEdit::count: break;
+    }
+    return {};
+}
+
+engine::MidiFxSlotStatus midi_fx_defaults(MidiFxType type)
+{
+    // Issue #234: a chain of its own makes the effect as the engine would.
+    engine::MidiFxChain chain;
+    if (!engine::valid_midi_fx_type(type) || !chain.set(0, type)) {
+        return {};
+    }
+    auto s = chain.status().slots[0];
+    (void)chain.collect();
+    return s;
 }
 
 // ---------------------------------------------------------------------------
@@ -969,6 +1181,12 @@ std::optional<std::size_t> number(std::string_view s) noexcept
 std::string midi_fx_action_name(const MidiFxAction& a)
 {
     std::string s(prefix);
+    switch (a.kind) { // issue #234: the selected track's, never pinned
+    case MidiFxAction::Kind::copy: return s + "copy";
+    case MidiFxAction::Kind::paste: return s + "paste";
+    case MidiFxAction::Kind::undo: return s + "undo";
+    default: break;
+    }
     if (a.track) {
         const auto t = *a.track + 1;
         s += "t" + std::string(t < 10 ? "0" : "") + std::to_string(t) + "_";
@@ -993,6 +1211,12 @@ std::optional<MidiFxAction> parse_midi_fx_action(std::string_view name)
     }
     name.remove_prefix(prefix.size());
     MidiFxAction a;
+    if (name == "copy" || name == "paste" || name == "undo") { // issue #234 (ADR 0270): never pinned
+        a.kind = name == "copy"    ? MidiFxAction::Kind::copy
+                 : name == "paste" ? MidiFxAction::Kind::paste
+                                   : MidiFxAction::Kind::undo;
+        return a;
+    }
     if (name.size() > 4 && name[0] == 't' && name[3] == '_') {
         const auto t = number(name.substr(1, 2));
         if (!t || *t < 1 || *t > max_tracks) {
@@ -1119,6 +1343,27 @@ std::optional<MidiFxDemo> parse_midi_fx_demo(std::string_view name)
         d.params = {{0, {GlideMidiEffect::time, 250.0f}}, {0, {GlideMidiEffect::hold, 1.0f}}};
         d.open = 0;
         d.keys = {60, 64};
+    } else if (name == "pasteadd") { // issue #234: an ARP on the clipboard
+        d.chain = {T::arp, T::chord};
+        d.mode = Mode::add;
+        d.clipboard = T::arp;
+    } else if (name == "pasteedit") {
+        d.chain = three;
+        d.mode = Mode::edit;
+        d.strip = 1;
+        d.clipboard = T::arp;
+    } else if (name == "pasted") {
+        d.chain = three;
+        d.keys = {60, 64, 67};
+        d.steps = true; // the ARP in slot 1 stepping: something repaints every step
+        d.clipboard = T::arp;
+        d.paste_at = 1;
+    } else if (name == "pasted4") {
+        d.chain = {T::arp, T::chord, T::offset, T::chord};
+        d.keys = {60, 64, 67};
+        d.steps = true; // the ARP in slot 1 stepping: something repaints every step
+        d.clipboard = T::arp;
+        d.paste_at = 3;
     } else {
         return std::nullopt;
     }

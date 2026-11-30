@@ -4,8 +4,8 @@
 #pragma once
 
 // COPY / PASTE one effect (issue #231; ADR 0268, 0270, 0271), the plain part,
-// for any kind of effect slot: TRACK FX here, MIDI FX later (#234) with its
-// own Ops and its own clipboard.
+// for any kind of effect slot: TRACK FX (TrackFxClipOps) and MIDI FX
+// (MidiFxClipOps, issue #234, ADR 0273), each with its own clipboard.
 //
 // - COPY takes a slot's settings (type, parameters, ON, Mix where the kind
 //   has one) and every modulation assignment pinned to the slot (target
@@ -33,6 +33,7 @@
 // Message thread only.
 
 #include <pun/engine/fx_chain.hpp>
+#include <pun/engine/midi_fx.hpp>
 #include <pun/engine/mod_matrix.hpp>
 #include <pun/engine/mod_params.hpp>
 #include <pun/ui/view_model.hpp>
@@ -228,5 +229,28 @@ struct TrackFxClipOps {
 };
 using TrackFxClip = FxClip<engine::FxSlotStatus>;
 using TrackFxPaste = FxPaste<engine::FxSlotStatus>;
+
+// ---------------------------------------------------------------------------
+// MIDI FX (issue #234; ADR 0270, 0273)
+
+struct MidiFxClipOps {
+    using Settings = engine::MidiFxSlotStatus;
+    static constexpr engine::ModDomain domain = engine::ModDomain::midi_fx;
+    static constexpr std::size_t slots = engine::midi_fx_slot_count;
+    [[nodiscard]] static Settings read(const ViewModel& model, std::size_t track, std::size_t slot);
+    [[nodiscard]] static bool empty(const Settings& s) noexcept { return s.type == engine::MidiFxType::none; }
+    [[nodiscard]] static bool same_effect(const Settings& a, const Settings& b) noexcept { return a.type == b.type; }
+    // A new effect of the type (the view model's replace over an effect;
+    // into an empty slot only as the chain's next one, since the row keeps
+    // the chain packed: its add), then ON and the parameters that differ from
+    // its defaults. The engine ends what the replaced effect sent and feeds
+    // the held notes through the new chain (0095).
+    static bool write(ViewModel& model, std::size_t track, std::size_t slot, const Settings& s);
+    // Removes it (the view model packs the chain).
+    static bool clear(ViewModel& model, std::size_t track, std::size_t slot);
+    [[nodiscard]] static std::string name(const Settings& s);
+};
+using MidiFxClip = FxClip<engine::MidiFxSlotStatus>;
+using MidiFxPaste = FxPaste<engine::MidiFxSlotStatus>;
 
 } // namespace pun::ui

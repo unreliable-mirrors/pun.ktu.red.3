@@ -20,12 +20,21 @@
 // - MIDI learn: every part is an app action that follows the selected track
 //   (ui::MidiFxAction); while learning, a tap picks a part and the tags show;
 //   knobs are value actions.
+// - COPY / PASTE (issue #234; ADR 0270, 0273): COPY and PASTE ARP in the
+//   edit strip, PASTE ARP first in + ADD's strip, learned midifx_copy /
+//   midifx_paste (the last-touched slot). The clipboard is the row's (one
+//   MIDI effect with the assignments pinned to its slot, kept until quit,
+//   apart from TRACK FX's); the logic is pun/ui/fx_clipboard.hpp. A note
+//   box over the row says what went, with UNDO for a paste (midifx_undo).
+//   Learning, UNDO shows at the row's end and the edit strip's COPY / PASTE
+//   are targets (a right-click on a tile opens the strip).
 // No part takes keyboard focus (Control, 0102). The logic is in
 // pun/ui/midi_fx_row.hpp, unit tested.
 
 #include "Controls.h"
 
 #include <pun/engine/input_mapping.hpp>
+#include <pun/ui/fx_clipboard.hpp>
 #include <pun/ui/midi_fx_row.hpp>
 #include <pun/ui/top_bar.hpp>
 #include <pun/ui/view_model.hpp>
@@ -45,7 +54,9 @@ class MidiFxRowComponent;
 // One part of the row, painted by the row.
 class FxPart final : public Control {
 public:
-    enum class Kind { chain, tile, add, pick, cancel }; // a tile: its ON square (left 44 px) and its body
+    // A tile: its ON square (left 44 px) and its body. Issue #234: + ADD's
+    // PASTE, the note box and its UNDO.
+    enum class Kind { chain, tile, add, pick, cancel, paste, note, undo };
     FxPart(MidiFxRowComponent& owner, Kind kind, int index = 0);
 
     void paint(juce::Graphics& g) override;
@@ -137,6 +148,12 @@ public:
     [[nodiscard]] const ui::MidiFxTileLook& tile_look(std::size_t slot) const noexcept { return looks_[slot]; }
     // Debug (--demo-midi-fx): a strip or a detail open.
     void show_demo(const ui::MidiFxDemo& demo);
+    // Issue #234 (ADR 0270): the MIDI FX clipboard of one effect, kept until
+    // quit (across tracks and sets); the last paste, which UNDO takes back;
+    // the note box's text as shown (empty: none), for tests.
+    [[nodiscard]] const std::optional<ui::MidiFxClip>& clipboard() const noexcept { return clipboard_; }
+    [[nodiscard]] const std::optional<ui::MidiFxPaste>& last_paste() const noexcept { return last_paste_; }
+    [[nodiscard]] juce::String note_text() const;
 
     void paint(juce::Graphics& g) override;
     void paintOverChildren(juce::Graphics& g) override;
@@ -169,6 +186,19 @@ private:
     [[nodiscard]] juce::String learn_key() const;
     void apply_learn_mode();
     void paint_learn(juce::Graphics& g, juce::Rectangle<int> r, const std::string& action) const;
+    // Issue #234: COPY a slot; PASTE the clipboard into a slot (replacing its
+    // effect, or filling the empty slot at the chain's end); UNDO a paste;
+    // the note box and UNDO placed; the clipboard's type.
+    bool copy_fx(std::size_t slot);
+    bool paste_fx(std::size_t slot);
+    bool undo_paste();
+    [[nodiscard]] bool undo_available() const;
+    [[nodiscard]] bool box_shown() const;
+    void place_note();
+    [[nodiscard]] engine::MidiFxType clip_type() const noexcept
+    {
+        return clipboard_ ? clipboard_->settings.type : engine::MidiFxType::none;
+    }
 
     ui::ViewModel& model_;
     ui::MidiFxRowUi ui_;
@@ -189,6 +219,18 @@ private:
     std::unique_ptr<FxPart> cancel_;
     EditStrip strip_;
     MidiFxDetailComponent detail_;
+
+    // Issue #234: + ADD's PASTE, the note box and UNDO; the clipboard, the
+    // last paste; the track shown (another forgets the touched slot and the
+    // note); the clock; the demo's paste on the first tick.
+    std::unique_ptr<FxPart> paste_add_, note_, undo_;
+    std::optional<ui::MidiFxClip> clipboard_;
+    std::optional<ui::MidiFxPaste> last_paste_;
+    std::size_t shown_track_ = ~std::size_t{0};
+    double now_ms_ = 0.0;
+    std::optional<std::size_t> demo_paste_;
+    bool demo_hold_ = false;
+    engine::MidiFxType laid_clip_ = engine::MidiFxType::none;
 
     std::size_t laid_count_ = ~std::size_t{0};
     ui::MidiFxRowUi::Mode laid_mode_ = ui::MidiFxRowUi::Mode::row;
