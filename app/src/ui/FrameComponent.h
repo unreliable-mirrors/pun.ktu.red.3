@@ -322,6 +322,12 @@ private:
     // Issue #131: a value action's 0..1 now (none: not a value action, or
     // its control is gone), for the free knob.
     [[nodiscard]] std::optional<float> knob_normal(const std::string& action);
+    // Issue #239 (ADR 0279): a choice's or a switch's option now (none: not
+    // one, or gone) and setting it, for the panel knobs. A block whose panels
+    // list choices (#241 SHAPE, #242 MASTER and the modulator editor) adds
+    // its actions to both.
+    [[nodiscard]] std::optional<int> choice_index(const std::string& action);
+    void set_choice(const std::string& action, int option);
     std::unique_ptr<FreeKnobController> free_knob_;
     // Issue #236 (ADR 0275): panel knobs. The knobs' order (the CCs each
     // MIDI input has sent, saved in the mapping); the input and channel of

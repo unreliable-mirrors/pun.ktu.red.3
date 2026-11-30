@@ -384,9 +384,10 @@ struct TrackFxLayout {
 // the mix column to 126 before the peek grows past 100 (186 at 1920).
 [[nodiscard]] TrackFxLayout layout_track_fx(int width, BottomHeight height, std::size_t page = 0);
 // Issue #236 (ADR 0275): slot `slot`'s controls on panel knobs, as indices
-// into track_fx_controls(): its tiles (choices left out) in reading order,
-// the first-level rows, then at 400 the second-level row, as the tab lays
-// the slot out at `width` and `height` on its page (folded: as at 220).
+// into track_fx_controls(): its tiles and (issue #239, ADR 0279) its choices
+// in reading order, the first-level rows, then at 400 the second-level row,
+// as the tab lays the slot out at `width` and `height` on its page (folded:
+// as at 220). The slot's panel puts its ON before them.
 [[nodiscard]] std::vector<std::size_t> track_fx_knob_controls(int width, BottomHeight height, std::size_t slot,
                                                               engine::EffectType type);
 

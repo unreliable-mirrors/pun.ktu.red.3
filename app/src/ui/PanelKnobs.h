@@ -18,7 +18,8 @@
 // - Turns: turn() takes a free knob message (the mapper's free_knob, or a
 //   macro knob with no MACRO) and how far it moved (the free knob keeps the
 //   knobs' positions). With a panel focused and the message's knob k <= N,
-//   control k moves, relatively, through `read` and `perform`; it returns
+//   control k moves, relatively, through `read` and `perform` (a choice or a
+//   switch steps, issue #239: `read_choice` and `set_choice`); it returns
 //   true (taken). Else false: the free knob turns its target.
 // - tick() (once per frame): the focus follows the panels (cleared when its
 //   panel goes); the K tags (top right of each control on a knob) placed:
@@ -70,6 +71,11 @@ public:
     std::function<std::optional<float>(const std::string& action)> read;
     // Sets a value action (continuous, its 0..1 in `value`).
     std::function<void(const engine::AppAction& action)> perform;
+    // Issue #239 (ADR 0279): a choice's or a switch's option now (0-based; a
+    // switch: 0 OFF, 1 ON); none: it is gone.
+    std::function<std::optional<int>(const std::string& action)> read_choice;
+    // Sets a choice or a switch to option `option`.
+    std::function<void(const std::string& action, int option)> set_choice;
     // True while taps and turns are ignored and nothing shows (MIDI learn).
     std::function<bool()> paused;
     // A free knob message's knob number (ADR 0275); none: not a knob.

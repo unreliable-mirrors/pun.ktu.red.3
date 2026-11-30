@@ -145,11 +145,19 @@ public:
     void perform(const ui::TrackFxAction& action, const engine::AppAction& app);
     // Issue #131: a knob's value as 0..1 now, for the free knob (none: no such knob).
     [[nodiscard]] std::optional<float> knob_normal(const ui::TrackFxAction& action) const;
+    // Issue #239 (ADR 0279): a slot's ON (0 OFF, 1 ON) or an effect's choice
+    // (its option), for the panel knobs; none: not a choice or a switch, or
+    // the slot is empty.
+    [[nodiscard]] std::optional<int> choice_index(const ui::TrackFxAction& action) const;
+    // Sets it to option `option` (as a tap on that option would).
+    void set_choice(const ui::TrackFxAction& action, int option);
     // Issue #236 (ADR 0275): the filled slots as panels for the knobs
-    // ("trackfx_fx1" .. "trackfx_fx8", following the selected track; their
-    // tiles in reading order, track_fx_knob_controls). Tab coordinates; an
-    // area (the slot and the 2 px round it) and the tiles' rects only while
-    // the full slot shows in SLOTS.
+    // ("trackfx_fx1" .. "trackfx_fx8", following the selected track): the
+    // slot's ON (a switch), then its tiles and choices in reading order
+    // (track_fx_knob_controls; issue #239). Tab coordinates; an area (the
+    // slot and the 2 px round it) and the controls' rects only while the full
+    // slot shows in SLOTS (the ON's not while the slot is picked: its arrows
+    // are there).
     [[nodiscard]] std::vector<ui::KnobPanel> knob_panels() const;
 
     [[nodiscard]] const ui::TrackFxUi& tab_ui() const noexcept { return ui_; }
@@ -359,6 +367,7 @@ private:
         ui::BottomHeight height = ui::BottomHeight::normal;
         engine::EffectType type = engine::EffectType::none;
         std::vector<std::size_t> ctls;
+        std::vector<ui::KnobControlKind> kinds; // by ctls (issue #239)
     };
     mutable std::array<KnobCtls, ui::track_fx_slots> knob_ctls_{};
 

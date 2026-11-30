@@ -864,6 +864,9 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
     panel_knobs_ = std::make_unique<PanelKnobController>(*this);
     panel_knobs_->read = [this](const std::string& action) { return knob_normal(action); };
     panel_knobs_->perform = [this](const engine::AppAction& a) { perform_app_action(a); };
+    // Issue #239 (ADR 0279): choices and switches step.
+    panel_knobs_->read_choice = [this](const std::string& action) { return choice_index(action); };
+    panel_knobs_->set_choice = [this](const std::string& action, int option) { set_choice(action, option); };
     panel_knobs_->paused = [this] { return top_bar_.learn().on(); };
     panel_knobs_->clock = [this] { return now_ms(); };
     panel_knobs_->knob_number = [this](const engine::AppAction& knob) { return knob_number(knob); };
@@ -2210,6 +2213,26 @@ std::optional<float> FrameComponent::knob_normal(const std::string& action)
         return keymap_editor_.knob_normal(action); // issue #201
     }
     return std::nullopt;
+}
+
+std::optional<int> FrameComponent::choice_index(const std::string& action)
+{
+    if (const auto tfx = ui::parse_track_fx_action(action)) {
+        return track_fx_.choice_index(*tfx);
+    }
+    if (const auto fx = ui::parse_midi_fx_action(action)) {
+        return midi_fx_row_.choice_index(*fx);
+    }
+    return std::nullopt;
+}
+
+void FrameComponent::set_choice(const std::string& action, int option)
+{
+    if (const auto tfx = ui::parse_track_fx_action(action)) {
+        track_fx_.set_choice(*tfx, option);
+    } else if (const auto fx = ui::parse_midi_fx_action(action)) {
+        midi_fx_row_.set_choice(*fx, option);
+    }
 }
 
 void FrameComponent::perform_app_action(const engine::AppAction& a)

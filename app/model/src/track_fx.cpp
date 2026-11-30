@@ -1678,8 +1678,8 @@ std::vector<std::size_t> track_fx_knob_controls(int width, BottomHeight height, 
     const auto l = layout_track_fx_slot(tab.slots[slot], type, h);
     const auto specs = track_fx_controls(type);
     for (std::size_t i = 0; i < specs.size() && i < l.controls.size(); ++i) {
-        if (specs[i].kind == TfxCtlKind::tile && !l.controls[i].empty()) {
-            out.push_back(i);
+        if (!l.controls[i].empty()) {
+            out.push_back(i); // tiles and choices (issue #239, ADR 0279)
         }
     }
     // Reading order: top row left to right, then the next (a big tile, two

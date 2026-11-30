@@ -1785,6 +1785,78 @@ std::optional<float> TrackFxComponent::knob_normal(const ui::TrackFxAction& acti
     return ui::to_normal(ui::track_fx_ctl_value_spec(s, *ctl), ui::track_fx_ctl_state(s, *ctl).value);
 }
 
+std::optional<int> TrackFxComponent::choice_index(const ui::TrackFxAction& action) const
+{
+    using K = ui::TrackFxAction::Kind;
+    if ((action.kind != K::fx_on && action.kind != K::fx_control) || action.slot >= engine::fx_slot_count) {
+        return std::nullopt;
+    }
+    const auto selected = track();
+    const auto t = action.track.value_or(selected);
+    std::optional<ui::ViewModel::TrackFxView> pinned;
+    if (t != selected) {
+        pinned = model_.track_fx_of(t);
+    }
+    const auto& v = pinned ? *pinned : view();
+    if (v.track >= ui::max_tracks) {
+        return std::nullopt;
+    }
+    const auto& s = v.chain.slots[action.slot];
+    if (s.type == EffectType::none) {
+        return std::nullopt; // removed
+    }
+    if (action.kind == K::fx_on) {
+        return s.on ? 1 : 0;
+    }
+    const auto ctl = ui::track_fx_control_index(s.type, action.key);
+    if (!ctl || ui::track_fx_controls(s.type)[*ctl].kind != TfxCtlKind::choice) {
+        return std::nullopt;
+    }
+    return ui::track_fx_ctl_state(s, *ctl).index;
+}
+
+void TrackFxComponent::set_choice(const ui::TrackFxAction& action, int option)
+{
+    using K = ui::TrackFxAction::Kind;
+    const auto selected = track();
+    const auto t = action.track.value_or(selected);
+    const auto v = t == selected ? view() : model_.track_fx_of(t);
+    if (v.track >= ui::max_tracks || action.slot >= engine::fx_slot_count ||
+        v.chain.slots[action.slot].type == EffectType::none) {
+        return;
+    }
+    const auto& s = v.chain.slots[action.slot];
+    if (action.kind == K::fx_on) {
+        if (t == selected) {
+            ui_.touched(action.slot); // issue #230, as a tap on it
+        }
+        if (s.on != (option != 0)) {
+            (void)model_.set_track_fx_on(t, action.slot, option != 0);
+        }
+    } else if (action.kind == K::fx_control) {
+        const auto ctl = ui::track_fx_control_index(s.type, action.key);
+        if (!ctl || ui::track_fx_controls(s.type)[*ctl].kind != TfxCtlKind::choice) {
+            return;
+        }
+        const int n = static_cast<int>(ui::track_fx_ctl_choices(s.type, *ctl).size());
+        if (n <= 0) {
+            return;
+        }
+        write(t, action.slot, ui::track_fx_set_choice(s, *ctl, std::clamp(option, 0, n - 1)));
+        // On the hidden page the page stays; the peek head shows the new value
+        // for a moment (issue #219, as perform()).
+        if (t == selected && ui::track_fx_page_of(action.slot) != ui_.page()) {
+            flash_[action.slot] = str(ui::track_fx_flash_text(view().chain.slots[action.slot], *ctl, view().sample_rate));
+            flash_until_[action.slot] = std::max(0.0, last_tick_ms_) + 1500.0;
+        }
+    } else {
+        return;
+    }
+    if (isVisible()) {
+        after_change();
+    }
+}
+
 std::vector<ui::KnobPanel> TrackFxComponent::knob_panels() const
 {
     // Issue #236 (ADR 0275): one panel per filled slot of the selected track.
@@ -1801,25 +1873,38 @@ std::vector<ui::KnobPanel> TrackFxComponent::knob_panels() const
             continue;
         }
         auto& cache = knob_ctls_[i];
+        const auto specs = ui::track_fx_controls(type);
         if (cache.width != getWidth() || cache.height != height || cache.type != type) {
-            cache = {getWidth(), height, type, ui::track_fx_knob_controls(getWidth(), height, i, type)};
+            cache = {getWidth(), height, type, ui::track_fx_knob_controls(getWidth(), height, i, type), {}};
+            for (const auto c : cache.ctls) {
+                cache.kinds.push_back(specs[c].kind == TfxCtlKind::choice
+                                          ? ui::choice_kind(ui::track_fx_ctl_choices(type, c))
+                                          : ui::KnobControlKind{});
+            }
         }
         ui::KnobPanel p;
         p.id = "trackfx_fx" + std::to_string(i + 1);
         p.follows_track = true;
-        const auto specs = ui::track_fx_controls(type);
-        p.controls.reserve(cache.ctls.size());
-        for (const auto c : cache.ctls) {
+        p.controls.reserve(cache.ctls.size() + 1);
+        p.kinds.reserve(cache.ctls.size() + 1);
+        // Issue #239 (ADR 0279): the slot's ON first (the head's top left),
+        // then the tiles and the choices in reading order.
+        ui::TrackFxAction on{ui::TrackFxAction::Kind::fx_on};
+        on.slot = i;
+        p.add(ui::track_fx_action_name(on), ui::KnobControlKind::toggle());
+        for (std::size_t k = 0; k < cache.ctls.size(); ++k) {
             ui::TrackFxAction a{ui::TrackFxAction::Kind::fx_control};
             a.slot = i;
-            a.key = std::string(specs[c].key);
-            p.controls.push_back(ui::track_fx_action_name(a));
+            a.key = std::string(specs[cache.ctls[k]].key);
+            p.add(ui::track_fx_action_name(a), cache.kinds[k]);
         }
         const auto& r = layout_.slots[i];
         if (slot_view && !r.empty()) {
             p.areas.push_back(ui::Rect{r.x - 2, r.y - 2, r.w + 4, r.h + 4}); // in the gap round the slot
             const auto& sc = slot_controls_[i];
-            p.control_rects.reserve(cache.ctls.size());
+            p.control_rects.reserve(cache.ctls.size() + 1);
+            // The ON square; not while picked (its arrows are there, issue #230).
+            p.control_rects.push_back(shown_pick() == i ? ui::Rect{} : sc.layout.on);
             for (const auto c : cache.ctls) {
                 const auto* ctl = c < sc.controls.size() && sc.type == type ? sc.controls[c].get() : nullptr;
                 const auto b = ctl != nullptr && ctl->isVisible() ? ctl->getBounds() : juce::Rectangle<int>();

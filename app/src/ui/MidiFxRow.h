@@ -89,8 +89,11 @@ public:
     [[nodiscard]] engine::MidiFxType type() const noexcept { return type_; }
     void learn_changed();
     // Issue #236 (ADR 0275): the open slot's panel (the row lists it too):
-    // the whole detail is its area, its tile knobs' rects. Detail coordinates.
+    // the whole detail is its area, its controls' rects (the ON: the head's
+    // ON / OFF line, issue #239). Detail coordinates.
     [[nodiscard]] std::vector<ui::KnobPanel> knob_panels() const;
+    // The head's ON / OFF line.
+    [[nodiscard]] juce::Rectangle<int> on_line() const;
 
     void paint(juce::Graphics& g) override;
     void paintOverChildren(juce::Graphics& g) override;
@@ -140,14 +143,23 @@ public:
     void perform(const ui::MidiFxAction& action, const engine::AppAction& app);
     // Issue #131: a knob's value as 0..1 now, for the free knob (none: no such knob).
     [[nodiscard]] std::optional<float> knob_normal(const ui::MidiFxAction& action) const;
+    // Issue #239 (ADR 0279): a slot's ON (0 OFF, 1 ON) or an effect's choice
+    // (its option), for the panel knobs; none: not a choice or a switch, or
+    // the slot is empty.
+    [[nodiscard]] std::optional<int> choice_index(const ui::MidiFxAction& action) const;
+    // Sets it to option `option` (as a tap on that option would).
+    void set_choice(const ui::MidiFxAction& action, int option);
     // Issue #236 (ADR 0275): the effects as panels for the knobs
-    // ("midifx_fx1" .. "midifx_fx4", following the selected track; their tile
-    // knobs, midi_fx_knob_controls). Row coordinates: a slot's tile and the
-    // 2 px round it are its area while the row shows (the open detail lists
-    // itself as well).
+    // ("midifx_fx1" .. "midifx_fx4", following the selected track): the
+    // slot's ON (a switch), then its tile knobs and choices in the order
+    // shown (midi_fx_knob_controls; issue #239). Row coordinates: a slot's
+    // tile and the 2 px round it are its area, its ON square the ON's rect,
+    // while the row shows (the open detail lists itself as well).
     [[nodiscard]] std::vector<ui::KnobPanel> knob_panels() const;
-    // "midifx_fx2" and its knob controls' value actions.
+    // "midifx_fx2": its ON, then its knob controls (kinds included).
     [[nodiscard]] static ui::KnobPanel knob_panel(std::size_t slot, engine::MidiFxType type);
+    // The row shows slot `slot`'s tile (no strip in its place).
+    [[nodiscard]] bool shows_tile(std::size_t slot) const;
 
     [[nodiscard]] bool detail_open() const noexcept { return ui_.open().has_value(); }
     // Closes the open detail (the frame lays out again on the next tick).

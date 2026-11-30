@@ -620,18 +620,97 @@ std::optional<float> MidiFxRowComponent::knob_normal(const ui::MidiFxAction& act
     return ui::to_normal(ui::midi_fx_ctl_value_spec(s.type, *ctl), ui::midi_fx_ctl_state(s.type, *ctl, s.params).value);
 }
 
+std::optional<int> MidiFxRowComponent::choice_index(const ui::MidiFxAction& action) const
+{
+    using K = ui::MidiFxAction::Kind;
+    if ((action.kind != K::on && action.kind != K::control) || action.slot >= ui::midi_fx_slots) {
+        return std::nullopt;
+    }
+    const auto selected = track();
+    const auto t = action.track.value_or(selected);
+    std::optional<engine::MidiFxChainStatus> pinned;
+    if (t != selected) {
+        pinned = model_.track_midi_fx(t);
+    }
+    const auto& s = (pinned ? *pinned : chain()).slots[action.slot];
+    if (s.type == MidiFxType::none) {
+        return std::nullopt;
+    }
+    if (action.kind == K::on) {
+        return s.on ? 1 : 0;
+    }
+    const auto ctl = ui::midi_fx_control_index(s.type, action.key);
+    if (!ctl || ui::midi_fx_controls(s.type)[*ctl].kind != FxCtlKind::choice) {
+        return std::nullopt;
+    }
+    return ui::midi_fx_ctl_state(s.type, *ctl, s.params).index;
+}
+
+void MidiFxRowComponent::set_choice(const ui::MidiFxAction& action, int option)
+{
+    using K = ui::MidiFxAction::Kind;
+    const auto selected = track();
+    const auto t = action.track.value_or(selected);
+    const auto c = t == selected ? chain() : model_.track_midi_fx(t);
+    if (action.slot >= ui::midi_fx_slots || c.slots[action.slot].type == MidiFxType::none) {
+        return;
+    }
+    const auto& s = c.slots[action.slot];
+    if (action.kind == K::on) {
+        if (s.on != (option != 0)) {
+            (void)model_.set_midi_fx_on(t, action.slot, option != 0);
+        }
+    } else if (action.kind == K::control) {
+        const auto ctl = ui::midi_fx_control_index(s.type, action.key);
+        if (!ctl || ui::midi_fx_controls(s.type)[*ctl].kind != FxCtlKind::choice) {
+            return;
+        }
+        const int n = static_cast<int>(ui::midi_fx_ctl_choices(s.type, *ctl).size());
+        if (n <= 0) {
+            return;
+        }
+        write(t, action.slot, ui::midi_fx_set_choice(s.type, *ctl, std::clamp(option, 0, n - 1)));
+    } else {
+        return;
+    }
+    if (t == selected) {
+        ui_.touched(action.slot); // issue #234: a slot's control touches it
+    }
+    after_change();
+}
+
 ui::KnobPanel MidiFxRowComponent::knob_panel(std::size_t slot, MidiFxType type)
 {
+    // The kinds by type, worked out once (message thread only).
+    static std::vector<std::pair<MidiFxType, std::vector<ui::KnobControlKind>>> kinds_by_type;
+    auto it = std::find_if(kinds_by_type.begin(), kinds_by_type.end(), [&](const auto& k) { return k.first == type; });
+    if (it == kinds_by_type.end()) {
+        std::vector<ui::KnobControlKind> kinds;
+        for (const auto c : ui::midi_fx_knob_controls(type)) {
+            kinds.push_back(ui::midi_fx_controls(type)[c].kind == FxCtlKind::choice
+                                ? ui::choice_kind(ui::midi_fx_ctl_choices(type, c))
+                                : ui::KnobControlKind{});
+        }
+        kinds_by_type.emplace_back(type, std::move(kinds));
+        it = kinds_by_type.end() - 1;
+    }
     ui::KnobPanel p;
     p.id = "midifx_fx" + std::to_string(slot + 1);
     p.follows_track = true;
+    // Issue #239 (ADR 0279): the slot's ON first, then the tile knobs and the
+    // choices in the order shown.
+    ui::MidiFxAction on;
+    on.kind = ui::MidiFxAction::Kind::on;
+    on.slot = slot;
+    p.add(ui::midi_fx_action_name(on), ui::KnobControlKind::toggle());
     const auto specs = ui::midi_fx_controls(type);
-    for (const auto c : ui::midi_fx_knob_controls(type)) {
+    const auto ctls = ui::midi_fx_knob_controls(type);
+    for (std::size_t k = 0; k < ctls.size(); ++k) {
         ui::MidiFxAction a;
         a.kind = ui::MidiFxAction::Kind::control;
         a.slot = slot;
-        a.key = std::string(specs[c].key);
-        p.controls.push_back(ui::midi_fx_action_name(a));
+        a.key = std::string(specs[ctls[k]].key);
+        p.add(ui::midi_fx_action_name(a), k < it->second.size() ? it->second[k] : ui::KnobControlKind{});
     }
     return p;
 }
@@ -644,20 +723,25 @@ std::vector<ui::KnobPanel> MidiFxRowComponent::knob_panels() const
         return out;
     }
     const auto n = count();
-    const bool row = ui_.mode() == Mode::row;
     for (std::size_t i = 0; i < n && i < ui::midi_fx_slots; ++i) {
         const auto type = chain().slots[i].type;
         if (type == MidiFxType::none) {
             continue;
         }
         auto p = knob_panel(i, type);
-        if (row && tiles_[i]->isVisible()) {
+        if (shows_tile(i)) {
             const auto& t = layout_.tiles[i];
             p.areas.push_back(ui::Rect{t.x - 2, t.y - 2, t.w + 4, t.h + 4}); // the gap round it too
+            p.control_rects.push_back(layout_.on[i]); // issue #239: the ON square's tag (the detail's for the rest)
         }
         out.push_back(std::move(p));
     }
     return out;
+}
+
+bool MidiFxRowComponent::shows_tile(std::size_t slot) const
+{
+    return ui_.mode() == Mode::row && slot < tiles_.size() && tiles_[slot] != nullptr && tiles_[slot]->isVisible();
 }
 
 // ---------------------------------------------------------------------------
@@ -1140,6 +1224,12 @@ void MidiFxDetailComponent::rebuild()
     resized();
 }
 
+juce::Rectangle<int> MidiFxDetailComponent::on_line() const
+{
+    // Under "FX 2" (16), the name (28) and the settings (34): paint()'s head.
+    return to_juce(layout_.head).withTrimmedTop(16 + 28 + 34).withHeight(16);
+}
+
 std::vector<ui::KnobPanel> MidiFxDetailComponent::knob_panels() const
 {
     // Issue #236: the open slot (its row tile is listed by the row).
@@ -1149,6 +1239,15 @@ std::vector<ui::KnobPanel> MidiFxDetailComponent::knob_panels() const
     }
     auto p = MidiFxRowComponent::knob_panel(slot_, type_);
     p.areas.push_back(ui::Rect{0, 0, getWidth(), getHeight()});
+    // The ON: the row's ON square wears its tag while the row shows the
+    // slot's tile; else the head's ON / OFF line (at its right end, clear of
+    // the word).
+    if (owner_.shows_tile(slot_) && owner_.isShowing()) {
+        p.control_rects.emplace_back();
+    } else {
+        const auto on = on_line();
+        p.control_rects.push_back(ui::Rect{on.getX(), on.getY(), on.getWidth(), on.getHeight()});
+    }
     for (const auto c : ui::midi_fx_knob_controls(type_)) {
         const auto* ctl = c < controls_.size() ? controls_[c].get() : nullptr;
         const auto b = ctl != nullptr && ctl->isVisible() ? ctl->getBounds() : juce::Rectangle<int>();
@@ -1327,7 +1426,7 @@ void MidiFxDetailComponent::paint(juce::Graphics& g)
         g.setFont(theme::font(12.0f));
         text_cache::draw_fitted(g, str(ui::midi_fx_settings(type_, status_.params)), r.removeFromTop(34),
                                 juce::Justification::topLeft, 2, 0.7f, ink);
-        text_cache::draw(g, status_.on ? "ON" : "OFF", r.removeFromTop(16), juce::Justification::topLeft, false, ink);
+        text_cache::draw(g, status_.on ? "ON" : "OFF", on_line(), juce::Justification::topLeft, false, ink);
     }
     // The taps' label lines (the knobs and choices draw their own); a label
     // spans the taps after it that have none (Nudge: -1 +1 0).

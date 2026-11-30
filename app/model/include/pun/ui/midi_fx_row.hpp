@@ -334,8 +334,9 @@ struct MidiFxDetailLayout {
 // is (never under 44 px).
 [[nodiscard]] MidiFxDetailLayout layout_midi_fx_detail(int width, engine::MidiFxType type);
 // Issue #236 (ADR 0275): a slot's controls on panel knobs, as indices into
-// midi_fx_controls(): its tile knobs in the order shown (choices and taps
-// left out).
+// midi_fx_controls(): its tile knobs and (issue #239, ADR 0279) its choices
+// in the order shown (the taps left out: CAPTURE, the nudges). The slot's
+// panel puts its ON before them.
 [[nodiscard]] std::vector<std::size_t> midi_fx_knob_controls(engine::MidiFxType type);
 
 // The ARP's step strip: one segment per step of the pattern (a window of at

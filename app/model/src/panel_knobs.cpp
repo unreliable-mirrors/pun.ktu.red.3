@@ -17,6 +17,23 @@ bool contains(const Rect& r, int x, int y) noexcept
 }
 } // namespace
 
+KnobControlKind choice_kind(const std::vector<std::string>& options)
+{
+    if (options.size() == 2 && options[0] == "OFF" && options[1] == "ON") {
+        return KnobControlKind::toggle();
+    }
+    return KnobControlKind::choice(static_cast<int>(options.size()));
+}
+
+void KnobPanel::add(std::string action, KnobControlKind kind)
+{
+    if (kinds.size() < controls.size()) {
+        kinds.resize(controls.size()); // the ones before: continuous
+    }
+    controls.push_back(std::move(action));
+    kinds.push_back(kind);
+}
+
 const KnobPanel* panel_by_id(const std::vector<KnobPanel>& panels, std::string_view id) noexcept
 {
     if (id.empty()) {
@@ -54,6 +71,7 @@ std::vector<KnobPanel> merge_panels(std::vector<KnobPanel> panels)
         }
         if (it->controls.empty()) {
             it->controls = std::move(p.controls);
+            it->kinds = std::move(p.kinds);
         }
         it->follows_track = it->follows_track || p.follows_track;
         it->areas.insert(it->areas.end(), p.areas.begin(), p.areas.end());
@@ -203,9 +221,19 @@ const KnobPanel* PanelFocus::follow(const std::vector<KnobPanel>& panels)
         clear(); // its panel went
         return nullptr;
     }
-    if (p->controls != controls_) {
-        controls_ = p->controls; // another list (another type): the moves start afresh
-        forget();
+    const auto old_kind = [&](std::size_t i) { return i < kinds_.size() ? kinds_[i] : KnobControlKind{}; };
+    if (p->controls != controls_ || p->kinds != kinds_) {
+        // Another list (another type, a choice that changes the panel's own
+        // controls): a control that keeps its place keeps its moves; the
+        // rest start afresh.
+        for (std::size_t i = 0; i < moves_.size(); ++i) {
+            if (i >= p->controls.size() || i >= controls_.size() || p->controls[i] != controls_[i] ||
+                p->kind_of(i) != old_kind(i)) {
+                moves_[i] = {};
+            }
+        }
+        controls_ = p->controls;
+        kinds_ = p->kinds;
     }
     return p;
 }
@@ -233,6 +261,49 @@ void PanelFocus::wrote(std::size_t control, float set, float read_back, double n
         moves_[control] = {true, set, read_back};
     }
     used_ms_ = now_ms;
+}
+
+std::optional<int> PanelFocus::stepped(std::size_t control, int now, int options, float delta) noexcept
+{
+    if (options <= 0) {
+        return std::nullopt;
+    }
+    const int last = options - 1;
+    now = std::clamp(now, 0, last);
+    Move spare{};
+    Move& m = control < moves_.size() ? moves_[control] : spare;
+    int from = now;
+    if (m.option >= 0 && m.option <= last && (now == m.option || now == m.option_read)) {
+        from = m.option; // the option set is the truer one (a lagging status)
+    } else {
+        m.carry = 0; // changed elsewhere (or not turned yet): from here
+        m.option_read = now;
+    }
+    // The free knob's delta is (new - old) / 127: whole CC units.
+    int units = m.carry + static_cast<int>(std::lround(delta * 127.0f));
+    const int steps = units / choice_step_units; // toward zero, either way
+    units -= steps * choice_step_units;
+    const int to = std::clamp(from + steps, 0, last);
+    // At an end the turn past it isn't kept: turning back steps at once.
+    if ((to == last && units > 0) || (to == 0 && units < 0) || to != from + steps) {
+        units = 0;
+    }
+    m.carry = units;
+    if (to == from) {
+        m.option = from;
+        return std::nullopt;
+    }
+    m.option = to;
+    m.option_read = to; // until chose() says what it reads back
+    return to;
+}
+
+void PanelFocus::chose(std::size_t control, int set, int read_back) noexcept
+{
+    if (control < moves_.size()) {
+        moves_[control].option = set;
+        moves_[control].option_read = read_back;
+    }
 }
 
 // ---------------------------------------------------------------------------

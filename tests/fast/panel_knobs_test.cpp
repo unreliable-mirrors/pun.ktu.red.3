@@ -6,7 +6,9 @@
 // learned (a macro knob with no MACRO doesn't), the routing's precedence
 // (learned > panel > free, knobs past N free), the focus (follow, cleared
 // when its panel goes, a new list of controls), relative motion, the K tags,
-// and the TRACK FX and MIDI FX slots' controls in reading order.
+// and the TRACK FX and MIDI FX slots' controls in reading order. Issue #239
+// (ADR 0279): the controls' kinds, a choice's step (8 CC units), its carry,
+// its ends, a switch, the list recomputed by a choice.
 
 #include <pun/ui/midi_fx_row.hpp>
 #include <pun/ui/panel_knobs.hpp>
@@ -231,14 +233,17 @@ TEST_CASE("panel knobs: a TRACK FX slot's tiles in reading order, the 400 row's 
 {
     using T = e::EffectType;
     using H = u::BottomHeight;
-    // Choices left out (DISTORTION's Type, REVERB's Freeze).
+    // Choices in their place too (issue #239: DISTORTION's Type, REVERB's Freeze).
     CHECK(keys(T::distortion, u::track_fx_knob_controls(1920, H::normal, 1, T::distortion)) ==
-          std::vector<std::string>{"drive", "tone", "mix", "out"});
+          std::vector<std::string>{"drive", "tone", "type", "mix", "out"});
     CHECK(keys(T::reverb, u::track_fx_knob_controls(1920, H::normal, 0, T::reverb)) ==
-          std::vector<std::string>{"size", "decay", "pre", "damp", "mix"});
-    // At 400 the second-level row follows (REVERB's Width; EQ's Low Cut, Mid Q, Mix).
+          std::vector<std::string>{"size", "decay", "freeze", "pre", "damp", "mix"});
+    // At 400 the second-level row follows (REVERB's Width and Tail on Stop;
+    // EQ's Low Cut, Mid Q, Mix).
     CHECK(keys(T::reverb, u::track_fx_knob_controls(1920, H::grown, 0, T::reverb)) ==
-          std::vector<std::string>{"size", "decay", "pre", "damp", "mix", "width"});
+          std::vector<std::string>{"size", "decay", "freeze", "pre", "damp", "mix", "width", "tail"});
+    CHECK(keys(T::tremolo, u::track_fx_knob_controls(1920, H::grown, 0, T::tremolo)) ==
+          std::vector<std::string>{"rate", "depth", "shape", "phase", "mix", "ratemode", "launch"});
     const auto eq = keys(T::eq, u::track_fx_knob_controls(1920, H::grown, 5, T::eq));
     REQUIRE(eq.size() == 9);
     CHECK(eq[6] == "lowcut");
@@ -257,12 +262,183 @@ TEST_CASE("panel knobs: a TRACK FX slot's tiles in reading order, the 400 row's 
     CHECK(std::equal(lofi220.begin(), lofi220.end(), lofi400.begin()));
     CHECK(u::track_fx_knob_controls(1920, H::normal, 0, T::none).empty());
 
-    // MIDI FX: the tile knobs in the order shown (ARP's Gate and Swing).
-    const auto arp = u::midi_fx_knob_controls(e::MidiFxType::arp);
-    REQUIRE_FALSE(arp.empty());
-    for (const auto c : arp) {
-        CHECK(u::midi_fx_controls(e::MidiFxType::arp)[c].kind == u::FxCtlKind::tile);
-    }
-    CHECK(u::midi_fx_controls(e::MidiFxType::arp)[arp[0]].key == "gate");
+    // MIDI FX: the tile knobs and the choices in the order shown (issue #239:
+    // ARP's Mode, Rate, Feel, Octaves, Gate, Swing, Latch); not the taps.
+    const auto midi_keys = [](e::MidiFxType type) {
+        std::vector<std::string> out;
+        for (const auto c : u::midi_fx_knob_controls(type)) {
+            out.emplace_back(u::midi_fx_controls(type)[c].key);
+        }
+        return out;
+    };
+    CHECK(midi_keys(e::MidiFxType::arp) ==
+          std::vector<std::string>{"mode", "rate", "feel", "octaves", "gate", "swing", "latch"});
+    CHECK(midi_keys(e::MidiFxType::chord) ==
+          std::vector<std::string>{"shape", "inversion", "voicing", "strum", "sync", "direction", "tilt"}); // no CAPTURE
+    CHECK(midi_keys(e::MidiFxType::offset) == std::vector<std::string>{"offset", "units"});            // no nudges
     CHECK(u::midi_fx_knob_controls(e::MidiFxType::none).empty());
+}
+
+// ---------------------------------------------------------------------------
+// Issue #239 (ADR 0279): choices and switches
+
+namespace {
+// `units` CC units of turn as the free knob hands it over.
+float turn(int units)
+{
+    return static_cast<float>(units) / 127.0f;
+}
+} // namespace
+
+TEST_CASE("panel knobs: a control's kind; a switch is OFF then ON; add() keeps the kinds in step", "[ui][panel_knobs]")
+{
+    CHECK(u::choice_kind({"OFF", "ON"}) == u::KnobControlKind::toggle());
+    CHECK(u::KnobControlKind::toggle().options == 2);
+    CHECK(u::choice_kind({"UP", "DOWN"}) == u::KnobControlKind::choice(2));
+    CHECK(u::choice_kind({"LP", "HP", "BP", "NOTCH"}) == u::KnobControlKind::choice(4));
+    CHECK_FALSE(u::KnobControlKind{}.stepped());
+    CHECK(u::KnobControlKind::choice(3).stepped());
+    CHECK(u::KnobControlKind::toggle().stepped());
+
+    // Controls pushed without a kind stay continuous; add() fills the kinds in.
+    auto p = panel("trackfx_fx1", {"trackfx_fx1_drive"});
+    p.add("trackfx_fx1_type", u::KnobControlKind::choice(3));
+    p.add("trackfx_fx1_mix");
+    REQUIRE(p.controls.size() == 3);
+    CHECK(p.kind_of(0) == u::KnobControlKind{});
+    CHECK(p.kind_of(1) == u::KnobControlKind::choice(3));
+    CHECK(p.kind_of(2) == u::KnobControlKind{});
+    CHECK(p.kind_of(9) == u::KnobControlKind{});
+    // Merged by id, the kinds go with the controls.
+    const auto merged = u::merge_panels({panel("trackfx_fx1", {}), p});
+    REQUIRE(merged.size() == 1);
+    CHECK(merged[0].kind_of(1) == u::KnobControlKind::choice(3));
+    // A choice is routed like any control: by its place.
+    CHECK(u::route_knob(false, 2, &p) == u::RoutedKnob{KnobRoute::panel, 1});
+}
+
+TEST_CASE("panel knobs: a choice steps one option per 8 CC units; the turn left over carries", "[ui][panel_knobs]")
+{
+    PanelFocus focus;
+    std::vector<KnobPanel> panels{panel("midifx_fx1", {})};
+    panels[0].add("midifx_fx1_mode", u::KnobControlKind::choice(6));
+    focus.focus("midifx_fx1", 0.0);
+    REQUIRE(focus.follow(panels) != nullptr);
+    REQUIRE(u::choice_step_units == 8);
+
+    // 7 units: not a step yet; the 8th is.
+    CHECK_FALSE(focus.stepped(0, 2, 6, turn(7)));
+    CHECK(focus.stepped(0, 2, 6, turn(1)) == 3);
+    // 8 at once: one step; 20 at once: two, and 4 carried.
+    CHECK(focus.stepped(0, 3, 6, turn(8)) == 4);
+    CHECK(focus.stepped(0, 4, 6, turn(-20)) == 2);
+    CHECK_FALSE(focus.stepped(0, 2, 6, turn(-3))); // 4 + 3 = 7: not yet
+    CHECK(focus.stepped(0, 2, 6, turn(-1)) == 1);  // the 8th
+    // Left is the option before, right the next; a turn back eats the carry first.
+    CHECK_FALSE(focus.stepped(0, 1, 6, turn(5)));
+    CHECK_FALSE(focus.stepped(0, 1, 6, turn(-5))); // back to 0 carried
+    CHECK_FALSE(focus.stepped(0, 1, 6, turn(7)));
+    CHECK(focus.stepped(0, 1, 6, turn(1)) == 2);
+    // Changed elsewhere (a tap): the carry starts afresh from there.
+    CHECK_FALSE(focus.stepped(0, 2, 6, turn(6)));
+    CHECK_FALSE(focus.stepped(0, 4, 6, turn(2))); // reads 4, not the 2 it left: 2 units, not 8
+    CHECK(focus.stepped(0, 4, 6, turn(6)) == 5);
+    // A status that lags (two messages before the next frame): set to 4, it
+    // still reads 5; the next step goes on from 4, not from 5.
+    CHECK(focus.stepped(0, 5, 6, turn(-8)) == 4);
+    focus.chose(0, 4, 5);
+    CHECK(focus.stepped(0, 5, 6, turn(-8)) == 3);
+}
+
+TEST_CASE("panel knobs: a choice stops at its first and last option, no wrap", "[ui][panel_knobs]")
+{
+    PanelFocus focus;
+    std::vector<KnobPanel> panels{panel("trackfx_fx1", {})};
+    panels[0].add("trackfx_fx1_mode", u::KnobControlKind::choice(4));
+    focus.focus("trackfx_fx1", 0.0);
+    REQUIRE(focus.follow(panels) != nullptr);
+
+    // A big turn right lands on the last option, not past it.
+    CHECK(focus.stepped(0, 1, 4, turn(100)) == 3);
+    // Further right: nothing (no wrap to the first), and the turn isn't kept...
+    CHECK_FALSE(focus.stepped(0, 3, 4, turn(30)));
+    CHECK_FALSE(focus.stepped(0, 3, 4, turn(7)));
+    // ...so 8 units back step at once.
+    CHECK(focus.stepped(0, 3, 4, turn(-8)) == 2);
+    // The same at the first option.
+    CHECK(focus.stepped(0, 2, 4, turn(-127)) == 0);
+    CHECK_FALSE(focus.stepped(0, 0, 4, turn(-40)));
+    CHECK(focus.stepped(0, 0, 4, turn(8)) == 1);
+    // A choice of one option never moves.
+    CHECK_FALSE(focus.stepped(0, 0, 1, turn(64)));
+    CHECK_FALSE(focus.stepped(0, 0, 0, turn(64)));
+}
+
+TEST_CASE("panel knobs: a switch turns on 8 units right, off 8 units left", "[ui][panel_knobs]")
+{
+    PanelFocus focus;
+    std::vector<KnobPanel> panels{panel("trackfx_fx2", {})};
+    panels[0].add("trackfx_fx2_on", u::KnobControlKind::toggle());
+    focus.focus("trackfx_fx2", 0.0);
+    REQUIRE(focus.follow(panels) != nullptr);
+    const int n = u::KnobControlKind::toggle().options;
+
+    CHECK_FALSE(focus.stepped(0, 0, n, turn(5)));
+    CHECK(focus.stepped(0, 0, n, turn(3)) == 1); // ON
+    CHECK_FALSE(focus.stepped(0, 1, n, turn(50))); // stays ON
+    CHECK(focus.stepped(0, 1, n, turn(-8)) == 0);  // OFF
+    CHECK_FALSE(focus.stepped(0, 0, n, turn(-8)));  // stays OFF
+}
+
+TEST_CASE("panel knobs: a choice that changes the panel's controls: the list recomputed, kept places keep their moves",
+          "[ui][panel_knobs]")
+{
+    // A modulator-like panel: Type (a choice) first; its controls follow
+    // the type (LFO: Rate, Depth; STEP: Steps, Rate, Depth).
+    const auto lfo = [] {
+        KnobPanel p = panel("mod_m01", {});
+        p.add("mod_m01_type", u::KnobControlKind::choice(4));
+        p.add("mod_m01_rate");
+        p.add("mod_m01_depth");
+        return p;
+    };
+    const auto step = [] {
+        KnobPanel p = panel("mod_m01", {});
+        p.add("mod_m01_type", u::KnobControlKind::choice(4));
+        p.add("mod_m01_steps", u::KnobControlKind::choice(16));
+        p.add("mod_m01_rate");
+        p.add("mod_m01_depth");
+        return p;
+    };
+    PanelFocus focus;
+    std::vector<KnobPanel> panels{lfo()};
+    focus.focus("mod_m01", 0.0);
+    REQUIRE(focus.follow(panels) != nullptr);
+
+    // Rate set to 0.6 (reads back 0.59); Type turned 12 units: one step, 4 carried.
+    focus.wrote(1, 0.6f, 0.59f, 10.0);
+    CHECK(focus.stepped(0, 0, 4, turn(12)) == 1);
+
+    // The type changed the panel's controls: the new list is used at once.
+    panels = {step()};
+    const auto* p = focus.follow(panels);
+    REQUIRE(p != nullptr);
+    REQUIRE(p->controls.size() == 4);
+    CHECK(p->controls[1] == "mod_m01_steps");
+    CHECK(p->kind_of(1) == u::KnobControlKind::choice(16));
+    CHECK(u::route_knob(false, 4, p) == u::RoutedKnob{KnobRoute::panel, 3}); // knob 4: Depth now
+    // Type kept its knob (K1) and its carry: 4 more units make the next step.
+    CHECK(focus.stepped(0, 1, 4, turn(4)) == 2);
+    // Knob 2 is Steps now: the Rate's move memory isn't carried over to it.
+    CHECK(focus.moved(1, 0.59f, 0.1f) == Approx(0.69f));
+    // Steps is a choice: it steps from where it reads.
+    CHECK(focus.stepped(1, 7, 16, turn(8)) == 8);
+
+    // Back to LFO: Type keeps its place and its memory; Rate is new at K2.
+    CHECK_FALSE(focus.stepped(0, 2, 4, turn(-3)));
+    panels = {lfo()};
+    p = focus.follow(panels);
+    REQUIRE(p != nullptr);
+    CHECK(p->controls.size() == 3);
+    CHECK(focus.stepped(0, 2, 4, turn(-5)) == 1); // -3 carried + -5
 }

@@ -9,6 +9,9 @@
 // selected track and is cleared when the slot is empty there or its effect
 // goes; MIDI learn pauses it; at 400 the second-level tile comes last. A
 // MIDI FX slot: its row tile focuses it, the detail's Gate and Swing turn.
+// Issue #239 (ADR 0279): the slot's ON and the choices join, in reading
+// order (DISTORTION's Type, REVERB's FREEZE; ARP's Mode, Latch), and step one
+// option per 8 CC units, stopping at the ends.
 
 #include "FreeKnob.h"
 #include "MidiFxRow.h"
@@ -111,6 +114,15 @@ TEST_CASE("panel knobs ui: a tapped TRACK FX slot's tiles on knobs 1..N; past N 
     free.paused = [&] { return learn.on(); };
     panels.read = read;
     panels.perform = perform;
+    panels.read_choice = [&](const std::string& action) -> std::optional<int> {
+        const auto a = pun::ui::parse_track_fx_action(action);
+        return a ? tab.choice_index(*a) : std::nullopt;
+    };
+    panels.set_choice = [&](const std::string& action, int option) {
+        if (const auto a = pun::ui::parse_track_fx_action(action)) {
+            tab.set_choice(*a, option);
+        }
+    };
     panels.paused = [&] { return learn.on(); };
     panels.clock = [&] { return now; };
     panels.add_source(tab, [&] { return tab.knob_panels(); });
@@ -161,17 +173,18 @@ TEST_CASE("panel knobs ui: a tapped TRACK FX slot's tiles on knobs 1..N; past N 
     const auto out_spec = pun::ui::track_fx_ctl_value_spec(chain().slots[1], ctl("out"));
     const auto value = [&](std::size_t index, std::size_t t = 0) { return chain(t).slots[1].params.values[index]; };
 
-    // The knobs: CC 20-25 turned once each (their first messages only set where they are).
-    for (int k = 20; k <= 25; ++k) {
+    // The knobs: CC 20-28 turned once each (their first messages only set where they are).
+    for (int k = 20; k <= 28; ++k) {
         cc(k, 64);
     }
-    CHECK(knobs.order.count("TEST", {}) == 6);
+    CHECK(knobs.order.count("TEST", {}) == 9);
     const float drive0 = value(DistortionEffect::drive);
     CHECK_FALSE(panels.focus_model().has_focus()); // nothing tapped: nothing moved
     CHECK(value(DistortionEffect::drive) == Approx(drive0));
 
     // A tap on DISTORTION's Type (a choice: not the free knob's target)
-    // focuses slot 2: its area round the slot, K1-K4 on Drive, Tone, Mix, Out.
+    // focuses slot 2: its area round the slot; issue #239: K1 on the slot's
+    // ON, K2-K6 on Drive, Tone, Type, Mix, Out (reading order).
     tap(*tab.slot_control(1, ctl("type")));
     CHECK(panels.focus_model().id() == "trackfx_fx2");
     CHECK_FALSE(free.model().has_target());
@@ -180,41 +193,98 @@ TEST_CASE("panel knobs ui: a tapped TRACK FX slot's tiles on knobs 1..N; past N 
     CHECK(panels.focus_area() == slot.expanded(2));
     {
         const auto tags = panels.shown_tags();
-        REQUIRE(tags.size() == 4);
+        REQUIRE(tags.size() == 6);
         CHECK(tags[0]->text() == "K1");
-        CHECK(tags[3]->text() == "K4");
+        CHECK(tags[5]->text() == "K6");
+        // K1 at the ON square's top right.
+        const auto& on = tab.tab_layout().slots[1];
+        CHECK(tags[0]->getX() == on.x + 44 - pun::ui::knob_tag_w(1));
+        CHECK(tags[0]->getY() == on.y);
         auto* drive = tab.slot_control(1, ctl("drive"));
         const auto tile = window.getLocalArea(drive, drive->getLocalBounds());
-        CHECK(tags[0]->getRight() == tile.getRight());
-        CHECK(tags[0]->getY() == tile.getY());
-        CHECK(tags[0]->getHeight() == pun::ui::knob_tag_h); // the label row: clear of the value under it
-        CHECK(panels.tag_of("trackfx_fx2_drive") == 1);
-        CHECK(panels.tag_of("trackfx_fx2_out") == 4);
+        CHECK(tags[1]->text() == "K2");
+        CHECK(tags[1]->getRight() == tile.getRight());
+        CHECK(tags[1]->getY() == tile.getY());
+        CHECK(tags[1]->getHeight() == pun::ui::knob_tag_h); // the label row: clear of the value under it
+        // The choice's tag in its label row too, over none of its lit option's text.
+        auto* type = tab.slot_control(1, ctl("type"));
+        const auto type_tile = window.getLocalArea(type, type->getLocalBounds());
+        CHECK(tags[3]->getRight() == type_tile.getRight());
+        CHECK(tags[3]->getBottom() <= type_tile.getY() + 18);
+        CHECK(panels.tag_of("trackfx_fx2_on") == 1);
+        CHECK(panels.tag_of("trackfx_fx2_drive") == 2);
+        CHECK(panels.tag_of("trackfx_fx2_type") == 4);
+        CHECK(panels.tag_of("trackfx_fx2_out") == 6);
     }
 
-    // Knob 1 (CC 20) turns Drive, knob 2 Tone, knob 4 Out: relatively.
-    cc(20, 74);
-    cc(20, 84); // two messages before the next frame: +20
+    // Knob 2 (CC 21) turns Drive, knob 3 Tone, knob 6 Out: relatively.
+    cc(21, 74);
+    cc(21, 84); // two messages before the next frame: +20
     frame();
     const float drive_step = (drive_spec.max - drive_spec.min) / 127.0f;
     CHECK(value(DistortionEffect::drive) == Approx(drive0 + 20.0f * drive_step).margin(0.05));
     const float tone0 = value(DistortionEffect::tone);
-    cc(21, 54);
+    cc(22, 54);
     frame();
     CHECK(value(DistortionEffect::tone) < tone0); // turned down
     const float out0 = value(DistortionEffect::output);
-    cc(23, 74);
+    cc(25, 74);
     frame();
     CHECK(value(DistortionEffect::output) ==
           Approx(out0 + 10.0f * (out_spec.max - out_spec.min) / 127.0f).margin(0.02 * (out_spec.max - out_spec.min)));
     const float mix0 = chain().slots[1].mix;
-    cc(22, 54);
+    cc(24, 54);
     frame();
     CHECK(chain().slots[1].mix < mix0); // from 100%, turned down
 
-    // Knob 5 (past its 4 tiles) is free: no target, nothing moves.
+    // Issue #239 (ADR 0279): knob 4 steps Type (SOFT, HARD, FOLD), one option
+    // per 8 CC units, the rest carried; it stops at FOLD (no wrap).
+    const auto type_index = [&] { return pun::ui::track_fx_ctl_state(chain().slots[1], ctl("type")).index; };
+    tab.set_choice(*pun::ui::parse_track_fx_action("trackfx_fx2_type"), 0); // SOFT, as a tap would
+    frame();
+    REQUIRE(type_index() == 0);
+    cc(23, 69); // 5 units
+    frame();
+    CHECK(type_index() == 0);
+    cc(23, 72); // 3 more: 8
+    frame();
+    CHECK(type_index() == 1);
+    cc(23, 76);
+    cc(23, 82); // 10 before the next frame: one step, 2 carried
+    frame();
+    CHECK(type_index() == 2);
+    cc(23, 127); // past the last: stays
+    frame();
+    CHECK(type_index() == 2);
+    cc(23, 119); // 8 back: at once (the turn past FOLD wasn't kept)
+    frame();
+    CHECK(type_index() == 1);
+    cc(23, 111);
+    frame();
+    CHECK(type_index() == 0);
+    cc(23, 119);
+    cc(23, 127); // two steps before the next frame: the second from the first's option
+    frame();
+    CHECK(type_index() == 2);
+    CHECK(panels.tag_of("trackfx_fx2_type") == 4); // the list is the same: same knob
+    // Knob 1 is the slot's ON: 8 units left turns it off, right on again.
+    REQUIRE(chain().slots[1].on);
+    cc(20, 60);
+    frame();
+    CHECK(chain().slots[1].on); // 4 units: not yet
+    cc(20, 56);
+    frame();
+    CHECK_FALSE(chain().slots[1].on);
+    cc(20, 40); // further left: stays OFF
+    frame();
+    CHECK_FALSE(chain().slots[1].on);
+    cc(20, 48);
+    frame();
+    CHECK(chain().slots[1].on);
+
+    // Knob 7 (past its 6 controls) is free: no target, nothing moves.
     const float drive1 = value(DistortionEffect::drive);
-    cc(24, 90);
+    cc(26, 90);
     frame();
     CHECK(value(DistortionEffect::drive) == Approx(drive1));
 
@@ -226,20 +296,20 @@ TEST_CASE("panel knobs ui: a tapped TRACK FX slot's tiles on knobs 1..N; past N 
     CHECK(value(DistortionEffect::drive) == Approx(drive1));
 
     // A tap on Tone: still slot 2's knobs; Tone the free knob's target, so
-    // knob 5 now turns Tone too; its KNOB tag sits left of its K2 tag.
+    // knob 7 now turns Tone too; its KNOB tag sits left of its K3 tag.
     tap(*tab.slot_control(1, ctl("tone")));
     CHECK(free.model().target() == "trackfx_fx2_tone");
     const float tone1 = value(DistortionEffect::tone);
-    cc(24, 100);
+    cc(26, 100);
     frame();
     CHECK(value(DistortionEffect::tone) > tone1);
     REQUIRE(free.tag().isVisible());
     {
         auto* tone = tab.slot_control(1, ctl("tone"));
         const auto tile = window.getLocalArea(tone, tone->getLocalBounds());
-        CHECK(free.tag().getRight() == tile.getRight() - pun::ui::knob_tag_w(2) - 2);
+        CHECK(free.tag().getRight() == tile.getRight() - pun::ui::knob_tag_w(3) - 2);
     }
-    cc(20, 94); // knob 1 is still Drive
+    cc(21, 94); // knob 2 is still Drive
     frame();
     CHECK(value(DistortionEffect::drive) > drive1);
 
@@ -255,7 +325,7 @@ TEST_CASE("panel knobs ui: a tapped TRACK FX slot's tiles on knobs 1..N; past N 
     tap(tab.part(TfxPart::Kind::slot, 0));
     CHECK(panels.focus_model().id() == "trackfx_fx1");
     tap(tab.part(TfxPart::Kind::slot, 0));
-    CHECK(panels.shown_tags().size() == 3); // BITCRUSHER: Bits, Rate, Mix
+    CHECK(panels.shown_tags().size() == 4); // BITCRUSHER: ON, Bits, Rate, Mix
     tap(*tab.slot_control(1, ctl("type")));
     CHECK(panels.focus_model().id() == "trackfx_fx2");
 
@@ -263,7 +333,7 @@ TEST_CASE("panel knobs ui: a tapped TRACK FX slot's tiles on knobs 1..N; past N 
     learn.start();
     frame();
     const float drive2 = value(DistortionEffect::drive);
-    cc(20, 40);
+    cc(21, 40);
     frame();
     CHECK(value(DistortionEffect::drive) == Approx(drive2));
     CHECK(panels.shown_tags().empty());
@@ -279,7 +349,7 @@ TEST_CASE("panel knobs ui: a tapped TRACK FX slot's tiles on knobs 1..N; past N 
     CHECK(panels.focus_model().id() == "trackfx_fx2");
     const float t2_drive0 = value(DistortionEffect::drive, 1);
     const float t1_drive = value(DistortionEffect::drive, 0);
-    cc(20, 60);
+    cc(21, 60);
     frame();
     CHECK(value(DistortionEffect::drive, 1) > t2_drive0);
     CHECK(value(DistortionEffect::drive, 0) == Approx(t1_drive));
@@ -302,7 +372,8 @@ TEST_CASE("panel knobs ui: a tapped TRACK FX slot's tiles on knobs 1..N; past N 
     frame();
     CHECK_FALSE(panels.focus_model().has_focus());
 
-    // At 400, a REVERB slot: its tiles, then the second-level Width last (knob 6).
+    // At 400, a REVERB slot: ON, its tiles and FREEZE, then the second-level
+    // Width (knob 8) and Tail on Stop (knob 9).
     REQUIRE(model.set_track_fx(0, 2, EffectType::reverb));
     tab.set_height(pun::ui::BottomHeight::grown);
     tab.setBounds(0, 0, 1096, 400);
@@ -315,13 +386,29 @@ TEST_CASE("panel knobs ui: a tapped TRACK FX slot's tiles on knobs 1..N; past N 
     const auto all = panels.panels();
     const auto* panel = pun::ui::panel_by_id(all, "trackfx_fx3");
     REQUIRE(panel != nullptr);
-    REQUIRE(panel->controls.size() == 6);
-    CHECK(panel->controls[5] == "trackfx_fx3_width");
-    CHECK(panels.shown_tags().size() == 6);
+    REQUIRE(panel->controls.size() == 9);
+    CHECK(panel->controls[0] == "trackfx_fx3_on");
+    CHECK(panel->kind_of(0) == pun::ui::KnobControlKind::toggle());
+    CHECK(panel->controls[3] == "trackfx_fx3_freeze");
+    CHECK(panel->kind_of(3) == pun::ui::KnobControlKind::choice(2));
+    CHECK(panel->controls[7] == "trackfx_fx3_width");
+    CHECK(panel->kind_of(7) == pun::ui::KnobControlKind{});
+    CHECK(panel->controls[8] == "trackfx_fx3_tail");
+    CHECK(panels.shown_tags().size() == 9);
     const float width0 = chain().slots[2].params.values[ReverbEffect::width];
-    cc(25, 40);
+    cc(27, 40);
     frame();
     CHECK(chain().slots[2].params.values[ReverbEffect::width] < width0);
+    // FREEZE (knob 4) freezes 8 units right.
+    const auto frozen = [&] {
+        return pun::ui::track_fx_ctl_state(chain().slots[2], *pun::ui::track_fx_control_index(EffectType::reverb, "freeze"))
+                   .index == 1;
+    };
+    REQUIRE_FALSE(frozen());
+    cc(23, 119); // knob 4 was at 127: 8 left (stays OFF), then 8 right
+    cc(23, 127);
+    frame();
+    CHECK(frozen());
 
     window.removeFromDesktop();
 }
@@ -357,6 +444,15 @@ TEST_CASE("panel knobs ui: a MIDI FX slot's row tile focuses it; its Gate and Sw
     free.perform = perform;
     panels.read = read;
     panels.perform = perform;
+    panels.read_choice = [&](const std::string& action) -> std::optional<int> {
+        const auto a = pun::ui::parse_midi_fx_action(action);
+        return a ? row.choice_index(*a) : std::nullopt;
+    };
+    panels.set_choice = [&](const std::string& action, int option) {
+        if (const auto a = pun::ui::parse_midi_fx_action(action)) {
+            row.set_choice(*a, option);
+        }
+    };
     panels.clock = [&] { return now; };
     panels.add_source(row, [&] { return row.knob_panels(); });
     panels.add_source(row.detail(), [&] { return row.detail().knob_panels(); });
@@ -389,16 +485,18 @@ TEST_CASE("panel knobs ui: a MIDI FX slot's row tile focuses it; its Gate and Sw
     const auto cc = [&](int number, int value) { knobs.cc(number, value, now, perform); };
     const auto chain = [&] { return engine.track_midi_fx(0); };
 
-    // Two ARPs; the knobs CC 30 and 31.
+    // Two ARPs; the knobs CC 30-37.
     REQUIRE(model.add_midi_fx(0, MidiFxType::arp).has_value());
     REQUIRE(model.add_midi_fx(0, MidiFxType::arp).has_value());
     frame();
     frame();
-    cc(30, 64);
-    cc(31, 64);
+    for (int k = 30; k <= 37; ++k) {
+        cc(k, 64);
+    }
 
     // A tap on the second's tile body: it opens and is focused; its areas round
-    // the tile and the detail; K1, K2 on Gate and Swing.
+    // the tile and the detail. Issue #239: K1 on the tile's ON square, K2-K8 on
+    // Mode, Rate, Feel, Octaves, Gate, Swing, Latch (the order shown).
     {
         const auto& body = row.row_layout().body[1];
         tap_at({body.x + body.w / 2, body.y + body.h / 2});
@@ -406,26 +504,58 @@ TEST_CASE("panel knobs ui: a MIDI FX slot's row tile focuses it; its Gate and Sw
     frame();
     REQUIRE(row.detail_open());
     CHECK(panels.focus_model().id() == "midifx_fx2");
-    const auto gate_i = *pun::ui::midi_fx_control_index(MidiFxType::arp, "gate");
+    const auto ctl = [](std::string_view key) { return *pun::ui::midi_fx_control_index(MidiFxType::arp, key); };
     {
         const auto tags = panels.shown_tags();
-        REQUIRE(tags.size() == 2);
-        auto* gate = row.detail().control(gate_i);
-        const auto tile = window.getLocalArea(gate, gate->getLocalBounds());
+        REQUIRE(tags.size() == 8);
         CHECK(tags[0]->text() == "K1");
-        CHECK(tags[0]->getRight() == tile.getRight());
+        const auto& on = row.row_layout().on[1];
+        CHECK(tags[0]->getRight() == on.right());
+        CHECK(tags[0]->getY() == on.y);
+        auto* gate = row.detail().control(ctl("gate"));
+        const auto tile = window.getLocalArea(gate, gate->getLocalBounds());
+        CHECK(tags[5]->text() == "K6");
+        CHECK(tags[5]->getRight() == tile.getRight());
+        auto* mode = row.detail().control(ctl("mode"));
+        const auto mode_tile = window.getLocalArea(mode, mode->getLocalBounds());
+        CHECK(tags[1]->getRight() == mode_tile.getRight());
+        CHECK(tags[1]->getBottom() <= mode_tile.getY() + pun::ui::midi_fx_detail::label_h); // the label row
+        CHECK(panels.tag_of("midifx_fx2_latch") == 8);
         const auto area = panels.focus_area();
         CHECK(area.contains(window.getLocalArea(&row.detail(), row.detail().getLocalBounds())));
     }
     const float gate0 = chain().slots[1].params.values[ArpMidiEffect::gate];
     const float swing0 = chain().slots[1].params.values[ArpMidiEffect::swing];
     const float first_gate = chain().slots[0].params.values[ArpMidiEffect::gate];
-    cc(30, 44);
-    cc(31, 84);
+    cc(35, 44);
+    cc(36, 84);
     frame();
     CHECK(chain().slots[1].params.values[ArpMidiEffect::gate] < gate0);
     CHECK(chain().slots[1].params.values[ArpMidiEffect::swing] > swing0);
     CHECK(chain().slots[0].params.values[ArpMidiEffect::gate] == Approx(first_gate)); // the other slot untouched
+
+    // Issue #239: knob 2 steps Mode, 8 CC units an option; knob 8 is Latch
+    // (a switch), knob 1 the slot's ON.
+    const auto option = [&](std::size_t slot, std::string_view key) {
+        return pun::ui::midi_fx_ctl_state(MidiFxType::arp, ctl(key), chain().slots[slot].params).index;
+    };
+    const int mode0 = option(1, "mode");
+    cc(31, 70);
+    frame();
+    CHECK(option(1, "mode") == mode0); // 6 units: not yet
+    cc(31, 80);
+    frame();
+    CHECK(option(1, "mode") == mode0 + 2); // 16: two options
+    CHECK(option(0, "mode") == mode0);     // the other slot untouched
+    REQUIRE(option(1, "latch") == 0);
+    cc(37, 72);
+    frame();
+    CHECK(option(1, "latch") == 1);
+    REQUIRE(chain().slots[1].on);
+    cc(30, 56);
+    frame();
+    CHECK_FALSE(chain().slots[1].on);
+    CHECK(chain().slots[0].on);
 
     // The first ARP's tile: the focus moves there (its detail opens).
     {
@@ -434,7 +564,7 @@ TEST_CASE("panel knobs ui: a MIDI FX slot's row tile focuses it; its Gate and Sw
     }
     frame();
     CHECK(panels.focus_model().id() == "midifx_fx1");
-    cc(30, 60);
+    cc(35, 60);
     frame();
     CHECK(chain().slots[0].params.values[ArpMidiEffect::gate] > first_gate);
 

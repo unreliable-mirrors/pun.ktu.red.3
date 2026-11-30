@@ -118,7 +118,7 @@ void PanelKnobController::mouseDown(const juce::MouseEvent& e)
 
 bool PanelKnobController::turn(const engine::AppAction& knob, float delta, double now_ms)
 {
-    if (is_paused() || !knob_number || !read || !perform) {
+    if (is_paused() || !knob_number) {
         return false;
     }
     const auto all = panels();
@@ -131,7 +131,24 @@ bool PanelKnobController::turn(const engine::AppAction& knob, float delta, doubl
         return false; // a knob past N: free
     }
     const std::string target = p->controls[routed.control];
+    const auto kind = p->kind_of(routed.control);
     focus_.used(now_ms);
+    if (kind.stepped()) {
+        // Issue #239 (ADR 0279): a choice or a switch steps, one option per
+        // 8 CC units, the rest carried; stops at the ends.
+        const auto now = read_choice ? read_choice(target) : std::nullopt;
+        if (!now || !set_choice) {
+            return true; // not there now: nothing moves
+        }
+        if (const auto to = focus_.stepped(routed.control, *now, kind.options, delta)) {
+            set_choice(target, *to);
+            focus_.chose(routed.control, *to, read_choice(target).value_or(*to));
+        }
+        return true;
+    }
+    if (!read || !perform) {
+        return false;
+    }
     if (intercept && intercept(knob, target, delta)) {
         return true;
     }

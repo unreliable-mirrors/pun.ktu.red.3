@@ -1081,8 +1081,8 @@ std::vector<std::size_t> midi_fx_knob_controls(MidiFxType type)
     std::vector<std::size_t> out;
     const auto specs = midi_fx_controls(type);
     for (std::size_t i = 0; i < specs.size(); ++i) {
-        if (specs[i].kind == FxCtlKind::tile) {
-            out.push_back(i);
+        if (specs[i].kind != FxCtlKind::tap) {
+            out.push_back(i); // tiles and choices (issue #239, ADR 0279); not CAPTURE, the nudges
         }
     }
     return out;
