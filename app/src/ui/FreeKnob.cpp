@@ -6,6 +6,10 @@
 #include "TextCache.h"
 #include "Theme.h"
 
+#include <pun/ui/panel_knobs.hpp>
+
+#include <algorithm>
+
 namespace pun::app {
 
 FreeKnobTag::FreeKnobTag()
@@ -168,8 +172,18 @@ void FreeKnobController::place_tag(double now_ms)
         return;
     }
     const int inset = tag_inset ? tag_inset(target) : 0; // issue #236: left of a K tag
-    const juce::Rectangle<int> tag(r->getRight() - inset - FreeKnobTag::width, r->getY(), FreeKnobTag::width,
-                                   FreeKnobTag::height);
+    juce::Rectangle<int> tag(r->getRight() - inset - FreeKnobTag::width, r->getY(), FreeKnobTag::width,
+                             FreeKnobTag::height);
+    if (control_ != nullptr) {
+        // Issue #243: a value drawn in the label row (a horizontal slider's)
+        // stays clear: the tag just left of it.
+        if (const auto v = control_->label_row_value(); !v.isEmpty()) {
+            const auto value = root_.getLocalArea(control_.getComponent(), v);
+            if (tag.intersects(value)) {
+                tag.setX(std::max(r->getX(), value.getX() - ui::knob_tag_value_gap - FreeKnobTag::width));
+            }
+        }
+    }
     if (tag_.getBounds() != tag) {
         tag_.setBounds(tag);
     }

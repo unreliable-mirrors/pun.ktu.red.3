@@ -226,6 +226,26 @@ TEST_CASE("panel knobs: panels by point and id, merged by id; the K tags", "[ui]
     CHECK(tag.w == u::knob_tag_w(1));
     CHECK(u::knob_tag_w(10) > u::knob_tag_w(9));
     CHECK(u::knob_tag_rect(u::Rect{}, 1).empty());
+
+    // Issue #243: a value in the label row (a horizontal slider's "8.0S" at
+    // its right): the tag just left of it, never on it.
+    const u::Rect slider{100, 40, 200, 44};
+    const u::Rect value{256, 40, 44, 18};
+    CHECK(u::intersects(u::knob_tag_rect(slider, 2), value));
+    const auto beside = u::knob_tag_rect(slider, 2, value);
+    CHECK_FALSE(u::intersects(beside, value));
+    CHECK(beside.right() == value.x - u::knob_tag_value_gap);
+    CHECK(beside.y == slider.y);
+    CHECK(beside.w == u::knob_tag_w(2));
+    CHECK(beside.h == u::knob_tag_h);
+    CHECK(u::knob_tag_rect(slider, 12, value).right() == value.x - u::knob_tag_value_gap);
+    // A value elsewhere (under the label row), or none: the top right.
+    CHECK(u::knob_tag_rect(slider, 2, u::Rect{256, 62, 44, 18}) == u::knob_tag_rect(slider, 2));
+    CHECK(u::knob_tag_rect(slider, 2, u::Rect{}) == u::knob_tag_rect(slider, 2));
+    // No room left of the value: no tag.
+    CHECK(u::knob_tag_rect(u::Rect{100, 40, 30, 44}, 2, u::Rect{110, 40, 20, 18}).empty());
+    CHECK_FALSE(u::intersects(u::Rect{0, 0, 10, 10}, u::Rect{10, 0, 10, 10}));
+    CHECK(u::intersects(u::Rect{0, 0, 10, 10}, u::Rect{9, 9, 10, 10}));
 }
 
 TEST_CASE("panel knobs: a TRACK FX slot's tiles in reading order, the 400 row's after; a MIDI FX slot's",

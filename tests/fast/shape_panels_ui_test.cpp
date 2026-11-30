@@ -25,6 +25,7 @@
 #include <pun/engine/engine.hpp>
 #include <pun/engine/input_mapping.hpp>
 #include <pun/engine/keymap.hpp>
+#include <pun/ui/free_knob.hpp>
 #include <pun/ui/panel_knobs.hpp>
 #include <pun/ui/shape_controls.hpp>
 #include <pun/ui/view_model.hpp>
@@ -136,6 +137,7 @@ TEST_CASE("shape panels ui: a tapped SHAPE group's controls on knobs 1..N; FM, t
     const auto perform = [&](const pun::engine::AppAction& a) { shape.perform(a); };
     free.read = read;
     free.perform = perform;
+    free.tag_inset = [&](const std::string& action) { return panels.tag_inset(action); };
     panels.read = read;
     panels.perform = perform;
     // Issue #241 (ADR 0279): SHAPE's choices and switches step.
@@ -330,6 +332,31 @@ TEST_CASE("shape panels ui: a tapped SHAPE group's controls on knobs 1..N; FM, t
     CHECK(panels.tag_of("shape_tape_mode") == 4);
     tag_in_label_row(1, ShapeCtl::tape_on);
     tag_in_label_row(4, ShapeCtl::tape_mode);
+    // Issue #243: Length draws its value ("8.0S") at its label row's right;
+    // K2 sits just left of it, in the label row, never on it.
+    const auto value_clear = [&](int k, ShapeCtl c) {
+        auto* slider = dynamic_cast<pun::app::ValueControl*>(&control(c));
+        REQUIRE(slider != nullptr);
+        const auto value = window.getLocalArea(slider, slider->label_row_value());
+        REQUIRE_FALSE(value.isEmpty());
+        const auto b = bounds(c);
+        for (const auto* t : panels.shown_tags()) {
+            if (t->text() == juce::String("K") + juce::String(k)) {
+                const auto tag = window.getLocalArea(t->getParentComponent(), t->getBounds());
+                CHECK_FALSE(tag.intersects(value));
+                CHECK(tag.getRight() == value.getX() - pun::ui::knob_tag_value_gap);
+                CHECK(tag.getX() >= b.getX());
+                CHECK(tag.getY() == b.getY());
+                CHECK(tag.getBottom() <= b.getY() + pun::ui::shape_ctl::label_h);
+                // The free knob's KNOB tag, on the same control, sits left of it.
+                CHECK(panels.tag_inset(slider->knob_action()) == b.getRight() - tag.getX() + 2);
+                return;
+            }
+        }
+        FAIL("no tag K" << k);
+    };
+    CHECK(panels.tag_of("shape_tape_length") == 2);
+    value_clear(2, ShapeCtl::tape_length);
     REQUIRE_FALSE(zone().tape.on);
     turn(1, 8);
     CHECK(zone().tape.on);
@@ -339,6 +366,35 @@ TEST_CASE("shape panels ui: a tapped SHAPE group's controls on knobs 1..N; FM, t
     CHECK(zone().tape.on); // not a whole step yet
     turn(1, -1);
     CHECK_FALSE(zone().tape.on);
+    // The free knob on Length too (a tap on it, then knob 6, past the four):
+    // its KNOB tag left of K2, clear of the value; with the K tags gone (a
+    // free turn doesn't show them), still clear of the value.
+    {
+        tap(ShapeCtl::tape_length);
+        REQUIRE(panels.focus_model().id() == "shape_tape");
+        auto& length = dynamic_cast<pun::app::ValueControl&>(control(ShapeCtl::tape_length));
+        const auto in_window = [&](const juce::Component& c) {
+            return window.getLocalArea(c.getParentComponent(), c.getBounds());
+        };
+        turn(6, -10);
+        REQUIRE(free.tag().isVisible());
+        REQUIRE(panels.tag_of("shape_tape_length") == 2);
+        const auto value = window.getLocalArea(&length, length.label_row_value());
+        CHECK_FALSE(in_window(free.tag()).intersects(value));
+        for (const auto* t : panels.shown_tags()) {
+            CHECK_FALSE(in_window(free.tag()).intersects(in_window(*t)));
+        }
+        now += pun::ui::free_knob_tag_ms;
+        frame();
+        CHECK(panels.shown_tags().empty());
+        turn(6, -10);
+        REQUIRE(free.tag().isVisible());
+        CHECK(panels.shown_tags().empty());
+        const auto value_now = window.getLocalArea(&length, length.label_row_value());
+        CHECK_FALSE(in_window(free.tag()).intersects(value_now));
+        CHECK(in_window(free.tag()).getRight() == value_now.getX() - pun::ui::knob_tag_value_gap);
+        CHECK(in_window(free.tag()).getY() == bounds(ShapeCtl::tape_length).getY());
+    }
 
     // The gap between TIME and ROOT is the pitch group's: Sound, Play, Time,
     // Speed, Fine.

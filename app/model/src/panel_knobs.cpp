@@ -328,4 +328,25 @@ Rect knob_tag_rect(const Rect& control, int knob) noexcept
     return {control.right() - w, control.y, w, std::min(knob_tag_h, control.h)};
 }
 
+bool intersects(const Rect& a, const Rect& b) noexcept
+{
+    return !a.empty() && !b.empty() && a.x < b.right() && b.x < a.right() && a.y < b.bottom() && b.y < a.bottom();
+}
+
+Rect knob_tag_rect(const Rect& control, int knob, const Rect& value) noexcept
+{
+    auto tag = knob_tag_rect(control, knob);
+    if (!intersects(tag, value)) {
+        return tag;
+    }
+    // Left of the value; no room left of it in the control: no tag (as a
+    // control too small for one).
+    const int right = value.x - knob_tag_value_gap;
+    if (right - tag.w < control.x) {
+        return {};
+    }
+    tag.x = right - tag.w;
+    return tag;
+}
+
 } // namespace pun::ui

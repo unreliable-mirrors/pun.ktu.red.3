@@ -218,5 +218,12 @@ inline constexpr int knob_tag_h = 14;
 // knob sits left of it, knob_tag_w(k) + 2 px in).
 [[nodiscard]] int knob_tag_w(int knob) noexcept;
 [[nodiscard]] Rect knob_tag_rect(const Rect& control, int knob) noexcept;
+// Issue #243: a control that draws its value in its label row (a horizontal
+// slider: "Length ... 8.0S"), `value` that text's rect (empty: none). Where
+// the top right would cover it, the tag sits just left of it instead (2 px
+// gap, over the label's end if the label reaches that far), never on it.
+inline constexpr int knob_tag_value_gap = 2;
+[[nodiscard]] Rect knob_tag_rect(const Rect& control, int knob, const Rect& value) noexcept;
+[[nodiscard]] bool intersects(const Rect& a, const Rect& b) noexcept;
 
 } // namespace pun::ui

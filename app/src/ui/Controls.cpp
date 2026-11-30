@@ -522,6 +522,17 @@ float SliderKnob::drag_position(const juce::MouseEvent& e) const
     return orientation_ == Orientation::horizontal ? e.position.x : -e.position.y;
 }
 
+juce::Rectangle<int> SliderKnob::label_row_value() const
+{
+    if (orientation_ != Orientation::horizontal) {
+        return {}; // the value at the bottom
+    }
+    // The top line's right: as wide as the text needs, at most half.
+    const auto top = getLocalBounds().removeFromTop(label_height);
+    const int value_w = std::min(top.getWidth() / 2, 9 * static_cast<int>(value_text().length()) + 8);
+    return top.withTrimmedLeft(top.getWidth() - value_w);
+}
+
 void SliderKnob::paint(juce::Graphics& g)
 {
     g.fillAll(theme::background);
@@ -536,8 +547,8 @@ void SliderKnob::paint(juce::Graphics& g)
     if (orientation_ == Orientation::horizontal) {
         // Label left and value right on the top line; the bar under them.
         auto top = area.removeFromTop(label_height);
-        const int value_w = std::min(top.getWidth() / 2, 9 * static_cast<int>(value_text().length()) + 8);
-        auto value_box = top.removeFromRight(value_w);
+        const auto value_box = label_row_value();
+        top.setRight(value_box.getX());
         learn_right = value_box.getX() - 4;
         text_cache::draw(g, label(), top, juce::Justification::centredLeft, true, c);
         if (dragged) {

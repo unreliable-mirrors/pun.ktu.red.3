@@ -3,6 +3,7 @@
 
 #include "PanelKnobs.h"
 
+#include "Controls.h"
 #include "TextCache.h"
 #include "Theme.h"
 
@@ -19,7 +20,34 @@ ui::Rect from_juce(const juce::Rectangle<int>& r)
 {
     return {r.getX(), r.getY(), r.getWidth(), r.getHeight()};
 }
+
+// Issue #243: the shown value controls under `c` that draw their value in
+// their label row (a horizontal slider), by knob action, in `root`'s
+// coordinates.
+void collect_label_row_values(const juce::Component& root, const juce::Component& c,
+                              std::vector<std::pair<std::string, ui::Rect>>& out)
+{
+    for (const auto* child : c.getChildren()) {
+        if (!child->isVisible()) {
+            continue;
+        }
+        if (const auto* v = dynamic_cast<const ValueControl*>(child); v != nullptr && !v->knob_action().empty()) {
+            if (const auto r = v->label_row_value(); !r.isEmpty()) {
+                out.emplace_back(v->knob_action(), from_juce(root.getLocalArea(v, r)));
+            }
+            continue;
+        }
+        collect_label_row_values(root, *child, out);
+    }
+}
 } // namespace
+
+std::vector<std::pair<std::string, ui::Rect>> PanelKnobController::label_row_values(const juce::Component& block) const
+{
+    std::vector<std::pair<std::string, ui::Rect>> out;
+    collect_label_row_values(root_, block, out);
+    return out;
+}
 
 KnobTag::KnobTag()
 {
@@ -209,7 +237,7 @@ void PanelKnobController::place(double now_ms)
         juce::String text; // tags
     };
     std::vector<Want> tags;
-    std::vector<std::pair<std::string, int>> tagged;
+    std::vector<Tagged> tagged;
     if (!is_paused() && focus_.has_focus()) {
         // Each block's panels once; the focus follows them (cleared when its
         // panel went).
@@ -233,15 +261,27 @@ void PanelKnobController::place(double now_ms)
                 continue;
             }
             juce::Component* top = top_of(sources_[si].block);
+            const auto values = label_row_values(*sources_[si].block);
             for (std::size_t i = 0; i < p->control_rects.size() && i < n_tagged; ++i) {
                 const int k = static_cast<int>(i) + 1;
-                const auto r = ui::knob_tag_rect(p->control_rects[i], k);
+                const std::string* action = i < focused->controls.size() ? &focused->controls[i] : nullptr;
+                ui::Rect value;
+                if (action != nullptr) {
+                    for (const auto& [a, v] : values) {
+                        if (a == *action) {
+                            value = v;
+                            break;
+                        }
+                    }
+                }
+                const auto& control = p->control_rects[i];
+                const auto r = ui::knob_tag_rect(control, k, value);
                 if (r.empty()) {
                     continue;
                 }
                 tags.push_back({to_juce(r), top, juce::String(ui::knob_tag_text(k))});
-                if (i < focused->controls.size()) {
-                    tagged.emplace_back(focused->controls[i], k);
+                if (action != nullptr) {
+                    tagged.push_back({*action, k, control.right() - r.x});
                 }
             }
         }
@@ -287,9 +327,9 @@ void PanelKnobController::place(double now_ms)
 
 int PanelKnobController::tag_of(const std::string& action) const
 {
-    for (const auto& [a, k] : tagged_) {
-        if (a == action) {
-            return k;
+    for (const auto& t : tagged_) {
+        if (t.action == action) {
+            return t.knob;
         }
     }
     return 0;
@@ -297,8 +337,12 @@ int PanelKnobController::tag_of(const std::string& action) const
 
 int PanelKnobController::tag_inset(const std::string& action) const
 {
-    const int k = tag_of(action);
-    return k > 0 ? ui::knob_tag_w(k) + 2 : 0;
+    for (const auto& t : tagged_) {
+        if (t.action == action) {
+            return t.inset + 2;
+        }
+    }
+    return 0;
 }
 
 std::vector<const KnobTag*> PanelKnobController::shown_tags() const

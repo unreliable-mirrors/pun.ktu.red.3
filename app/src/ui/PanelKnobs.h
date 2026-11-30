@@ -22,7 +22,8 @@
 //   switch steps, issue #239: `read_choice` and `set_choice`); it returns
 //   true (taken). Else false: the free knob turns its target.
 // - tick() (once per frame): the focus follows the panels (cleared when its
-//   panel goes); the K tags (top right of each control on a knob) placed:
+//   panel goes); the K tags (top right of each control on a knob; issue
+//   #243: left of a value drawn in the label row, never on it) placed:
 //   the only sign of the focus (ADR 0279: no frame). They are small opaque
 //   children of the root, stacked just above the block they belong to (so a
 //   panel or strip over that block covers them), and take no clicks.
@@ -120,6 +121,9 @@ private:
     [[nodiscard]] bool is_paused() const { return paused && paused(); }
     [[nodiscard]] std::vector<ui::KnobPanel> panels_of(const Source& s) const;
     [[nodiscard]] juce::Component* top_of(juce::Component* c) const;
+    // Issue #243: the values `block`'s controls draw in their label rows, by
+    // action, in the root's coordinates (asked only while tags show).
+    [[nodiscard]] std::vector<std::pair<std::string, ui::Rect>> label_row_values(const juce::Component& block) const;
     void place(double now_ms);
     void restack(juce::Component& c, juce::Component* top);
 
@@ -128,7 +132,12 @@ private:
     ui::PanelFocus focus_;
     bool hold_tags_ = false;
     std::vector<std::unique_ptr<KnobTag>> tags_;
-    std::vector<std::pair<std::string, int>> tagged_; // action, knob
+    struct Tagged {
+        std::string action;
+        int knob = 0;
+        int inset = 0; // the tag's left edge, in from the control's right edge
+    };
+    std::vector<Tagged> tagged_;
     std::vector<std::pair<juce::Rectangle<int>, int>> placed_; // the tags placed (their knob)
 };
 

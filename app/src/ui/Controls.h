@@ -132,6 +132,12 @@ public:
     void set_knob_action(std::string action) { knob_action_ = std::move(action); }
     [[nodiscard]] const std::string& knob_action() const noexcept { return knob_action_; }
 
+    // Issue #243: where the value's text is drawn when it is in the label row
+    // (a horizontal slider: label left, value right), in local coordinates;
+    // empty: under the label row (a tile, a vertical slider). The panel
+    // knobs' K tags keep off it.
+    [[nodiscard]] virtual juce::Rectangle<int> label_row_value() const { return {}; }
+
     std::function<void(float value)> on_change;
 
 protected:
@@ -181,6 +187,7 @@ public:
 
     void set_notch(std::optional<float> normal); // e.g. 0 dB on a return fader
     void paint(juce::Graphics& g) override;
+    [[nodiscard]] juce::Rectangle<int> label_row_value() const override;
 
 private:
     [[nodiscard]] float drag_position(const juce::MouseEvent& e) const override;
