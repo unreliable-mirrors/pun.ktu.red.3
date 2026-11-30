@@ -1,0 +1,31 @@
+{
+  "name": "GRAND PIANO",
+  "file": "grand-piano.punk3sound",
+  "group": "piano",
+  "credit": "VCSL, Grand Piano (Steinway B), sustain pedal up, close mics; every whole tone, 3 velocity layers. Versilian Studios, CC0-1.0.",
+  "samples": [
+    {"folder": "VCSL/Chordophones/Zithers/Grand Piano, Steinway B/NoSus",
+     "pattern": "JHPiano_NoSus_Close_{note}_vl{layer}_rr1.wav"}
+  ],
+  "layers": [
+    {"name": "2", "vels": [1, 55], "gain_db": -4},
+    {"name": "3", "vels": [56, 100], "gain_db": -2},
+    {"name": "4", "vels": [101, 127], "gain_db": 0}
+  ],
+  "keys": [21, 108],
+  "spacing": 2,
+  "mono": true,
+  "pan": [-0.25, 0.25],
+  "sustain": false,
+  "tune_limit_cents": 30,
+  "trim": {"head_db": -40, "pre_ms": 2, "tail_db": -60, "fade_ms": 30,
+           "max_seconds": [[21, 7.5], [48, 5.5], [72, 3.2], [96, 1.8], [108, 1.4]]},
+  "level": {"peak_db": -1.5, "target_lufs": -18, "even_keys_db": 9},
+  "check": {"hold_seconds": 1.5, "max_spread_db": 6, "max_cents": 50},
+  "track": {
+    "amp": {"attack_seconds": 0.0, "decay_seconds": 1.0, "sustain_level": 1.0, "release_seconds": 0.35},
+    "filter": {"type": "off", "cutoff_hz": 20000, "resonance": 0, "env_octaves": 0},
+    "tape": {"on": false}
+  },
+  "channel": {"fx": {"slots": []}, "midi_fx": {"slots": []}}
+}

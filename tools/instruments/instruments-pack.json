@@ -1,0 +1,27 @@
+{
+  "about": "The INSTRUMENTS pack (ADR 0285, 0289): built by scripts/make-instruments-pack.ps1 from the CC0 sources, one recipe per instrument. Add a recipe to the list to add an instrument; bump the version for a new release.",
+  "name": "INSTRUMENTS",
+  "version": "1.0.0",
+  "credits": "Recordings by Versilian Studios LLC and Ivy Audio (VSCO 2 Community Edition and the Versilian Community Sample Library, CC0-1.0).",
+  "budget_mb": 150,
+  "instrument_budget_mb": 96,
+  "readme": [
+    "pun.ktu.red.3 INSTRUMENTS pack",
+    "",
+    "Install it in pun.ktu.red.3: drop this file on the app, or click INSTALL PACK... in SOUNDS.",
+    "Its instruments are in SOUNDS, on the INSTRUMENTS tab.",
+    "",
+    "The recordings are from Versilian Studios LLC (versilstudios.com):",
+    "- VSCO 2 Community Edition (github.com/sgossner/VSCO-2-CE),",
+    "- the Versilian Community Sample Library, VCSL (github.com/sgossner/VCSL),",
+    "recorded by Sam Gossner, Simon Dalzell (Ivy Audio) and others, and released under",
+    "Creative Commons Zero (CC0-1.0, public domain). Thank you.",
+    "For this pack they were trimmed, looped, levelled and encoded (Ogg Vorbis), and each",
+    "instrument was set up as a pun.ktu.red.3 sound."
+  ],
+  "recipes": [
+    "recipes/grand-piano.json",
+    "recipes/upright.json",
+    "recipes/pipe-organ.json"
+  ]
+}

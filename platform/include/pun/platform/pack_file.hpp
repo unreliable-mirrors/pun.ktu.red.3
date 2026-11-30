@@ -113,6 +113,13 @@ struct PackSoundRead {
     explicit operator bool() const noexcept { return state.has_value(); }
 };
 
+// A text file in the pack beside pack.json and the sounds (issue #247: the
+// README), by its entry name.
+struct PackTextEntry {
+    std::string name; // "README.txt"
+    std::string text;
+};
+
 // done of total sounds checked; called after each.
 using PackProgress = std::function<void(std::size_t done, std::size_t total)>;
 
@@ -142,8 +149,11 @@ public:
     // SetFile::write. Reasons: CAN'T MAKE THE FOLDER, CAN'T WRITE THE FILE
     // (also for a source that can't be read, or sources not matching the
     // sounds one to one).
+    // Issue #247: `extras` are text entries beside them (the pack's
+    // README.txt), deflated; the reader leaves them alone.
     static SetWriteResult write(const std::filesystem::path& path, const PackInfo& info,
-                                const std::vector<std::filesystem::path>& sources);
+                                const std::vector<std::filesystem::path>& sources,
+                                const std::vector<PackTextEntry>& extras = {});
 
     // pack.json's text, and a pack from it (tests).
     [[nodiscard]] static std::string to_json(const PackInfo& info);

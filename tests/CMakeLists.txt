@@ -105,6 +105,7 @@ pun_add_test_suite(tests_fast fast
     fast/oscillator_test.cpp
     fast/fm_test.cpp
     fast/instruments_test.cpp
+    fast/instrument_dsp_test.cpp
     fast/track_channels_test.cpp
     fast/track_solo_test.cpp
     fast/track_fx_test.cpp
@@ -176,6 +177,9 @@ pun_add_test_suite(tests_fast fast
     fast/transport_test.cpp
     fast/trim_snap_test.cpp
     fast/version_test.cpp)
+
+# Issue #247: the instruments pack builder's sample processing (tools/, no JUCE).
+target_link_libraries(tests_fast PRIVATE instrument_dsp)
 
 # Issue #207: the licence header test scans the repo's own source folders.
 target_compile_definitions(tests_fast PRIVATE PUN_REPO_ROOT="${PROJECT_SOURCE_DIR}")

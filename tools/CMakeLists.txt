@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 unreliable-mirrors
+
+# tools: build-time tools that aren't part of the app.
+#
+# The instruments pack builder (issue #247, ADR 0285, 0289):
+#   instrument_dsp        trimming, loop finding, levels and the render
+#                         checks' measures; plain C++ (no JUCE, no engine),
+#                         so tests_fast checks it on synthetic audio
+#   make_instruments_pack the builder (JUCE for WAV read and Ogg write, the
+#                         platform's sound and pack files, the engine for
+#                         the checks by rendering); run it through
+#                         scripts/make-instruments-pack.ps1
+
+add_library(instrument_dsp STATIC
+    instruments/instrument_dsp.cpp)
+target_include_directories(instrument_dsp PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/instruments")
+pun_target_defaults(instrument_dsp)
+pun_precompile_std(instrument_dsp)
+
+if(TARGET platform)
+    add_executable(make_instruments_pack
+        instruments/make_instruments_pack.cpp)
+    target_link_libraries(make_instruments_pack PRIVATE instrument_dsp platform)
+    pun_target_defaults(make_instruments_pack)
+    pun_precompile_juce(make_instruments_pack)
+endif()

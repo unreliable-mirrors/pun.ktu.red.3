@@ -331,6 +331,37 @@ TEST_CASE("packs: a pack lists its sounds with their groups, and reads one on de
     }
 }
 
+TEST_CASE("packs: text entries (the README) are written beside the sounds, and the reader leaves them alone",
+          "[platform][pack]")
+{
+    // Issue #247: the pack builder adds a README.txt crediting the sources.
+    TempDir t;
+    const fs::path sound = t / "piano.punk3sound";
+    write_ogg_sound(sound, keymap_sound());
+    PackInfo info;
+    info.name = "INSTRUMENTS";
+    info.version = "1.0.0";
+    info.sounds.push_back({"GRAND PIANO", "piano", "grand-piano.punk3sound"});
+    const std::string readme = "pun.ktu.red.3 INSTRUMENTS pack\r\nRecordings: Versilian Studios (CC0-1.0)\r\n";
+    const fs::path pack = t / "pun-instruments-1.0.0.punk3pack";
+    REQUIRE(PackFile::write(pack, info, {sound}, {{"README.txt", readme}}));
+    {
+        juce::ZipFile zip(to_juce(pack));
+        CHECK(entry_text(zip, "README.txt") == readme);
+        CHECK(zip.getEntry("grand-piano.punk3sound") != nullptr);
+    }
+    const auto r = PackFile::check(pack);
+    INFO(r.reason << " " << r.detail);
+    REQUIRE(r);
+    CHECK(*r.pack == info);
+
+    // An entry can't take pack.json's name, or none.
+    const fs::path bad = t / "bad.punk3pack";
+    CHECK_FALSE(PackFile::write(bad, info, {sound}, {{"pack.json", "{}"}}));
+    CHECK_FALSE(PackFile::write(bad, info, {sound}, {{"", "x"}}));
+    CHECK_FALSE(fs::exists(bad));
+}
+
 TEST_CASE("packs: a pack installs into the packs folder, checked, and is listed", "[platform][pack]")
 {
     TempDir t;

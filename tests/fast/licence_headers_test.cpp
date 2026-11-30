@@ -5,7 +5,7 @@
 // with the SPDX line, so a new file can't be committed without it. Scans the
 // repo's own folders on disk (PUN_REPO_ROOT, the project's source dir).
 //
-// Ours: engine/, platform/, app/, tests/, scripts/, cmake/ and the root
+// Ours: engine/, platform/, app/, tests/, tools/, scripts/, cmake/ and the root
 // CMakeLists.txt; C++ sources and headers, CMake files, PowerShell scripts
 // and .in templates. Not ours: cmake/patches/ (upstream's), build output and
 // fetched or local third-party code (build/, _deps/, external/), hidden
@@ -62,7 +62,7 @@ std::vector<fs::path> source_files(const fs::path& root)
     std::vector<fs::path> files;
     if (fs::is_regular_file(root / "CMakeLists.txt"))
         files.push_back(root / "CMakeLists.txt");
-    for (const char* top : {"engine", "platform", "app", "tests", "scripts", "cmake"}) {
+    for (const char* top : {"engine", "platform", "app", "tests", "tools", "scripts", "cmake"}) {
         const fs::path folder = root / top;
         if (!fs::is_directory(folder))
             continue;

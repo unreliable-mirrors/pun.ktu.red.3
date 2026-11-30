@@ -43,6 +43,9 @@ if(PUN_BUILD_APP)
     add_subdirectory(app)
 endif()
 
+# Build-time tools (issue #247: the instruments pack builder).
+add_subdirectory(tools)
+
 if(PUN_BUILD_TESTS)
     enable_testing()
     add_subdirectory(tests)

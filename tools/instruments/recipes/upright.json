@@ -1,0 +1,31 @@
+{
+  "name": "UPRIGHT",
+  "file": "upright.punk3sound",
+  "group": "piano",
+  "credit": "VSCO 2 CE, Upright Piano (Ivy Audio, Simon Dalzell); every major third, 2 velocity layers. Versilian Studios, CC0-1.0.",
+  "samples": [
+    {"folder": "VSCO-2-CE/Keys/Upright Piano",
+     "pattern": "Player_dyn{layer}_rr1_{num}.wav",
+     "numbers": {"first": 21, "step": 2, "map": {"44": 108}}}
+  ],
+  "layers": [
+    {"name": "2", "vels": [1, 80], "gain_db": 4},
+    {"name": "3", "vels": [81, 127], "gain_db": 0}
+  ],
+  "keys": [21, 108],
+  "spacing": 2,
+  "mono": true,
+  "pan": [-0.2, 0.2],
+  "sustain": false,
+  "tune_limit_cents": 30,
+  "trim": {"head_db": -40, "pre_ms": 2, "tail_db": -60, "fade_ms": 30,
+           "max_seconds": [[21, 13], [60, 9], [84, 5], [108, 2.5]]},
+  "level": {"peak_db": -1.5, "target_lufs": -18, "even_keys_db": 16},
+  "check": {"hold_seconds": 1.5, "max_spread_db": 6, "max_cents": 50},
+  "track": {
+    "amp": {"attack_seconds": 0.0, "decay_seconds": 1.0, "sustain_level": 1.0, "release_seconds": 0.3},
+    "filter": {"type": "off", "cutoff_hz": 20000, "resonance": 0, "env_octaves": 0},
+    "tape": {"on": false}
+  },
+  "channel": {"fx": {"slots": []}, "midi_fx": {"slots": []}}
+}

@@ -1,0 +1,1588 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
+// The instruments pack builder (issue #247, ADR 0285, 0289): reads the pack's
+// description (instruments-pack.json) and one recipe per instrument, picks
+// each instrument's samples from the CC0 sources, trims them (or finds a
+// loop for a sustained sound), sets the levels, encodes Ogg Vorbis, writes
+// each `.punk3sound` and the `.punk3pack`, and checks every instrument by
+// rendering it through the engine. Nobody listens while building: the
+// numbers are the report (stdout, and build-report.txt in the output
+// folder).
+//
+//   make_instruments_pack --pack <instruments-pack.json> --sources <folder>
+//                         --out <folder> [--only <file stem>,...] [--demo]
+//
+// The sources are read only. Exit code 0 when everything was built and
+// every check passed; 1 when a check failed (the files are still written,
+// for a look); 2 when something couldn't be built.
+//
+// A recipe (tools/instruments/recipes/*.json):
+//   { "name": "GRAND PIANO", "file": "grand-piano.punk3sound", "group": "piano",
+//     "credit": "...",                    a line of the pack's README
+//     "samples": [ { "folder": "VCSL/...", relative to --sources
+//                    "pattern": "Name_{note}_vl{layer}_rr1.wav",
+//                    "layer": "loud",      a fixed layer (no {layer} in the pattern);
+//                                          "*": every layer plays these (one sample, shared)
+//                    "transpose": 0,       semitones added to the file's note
+//                    "numbers": { "first": 21, "step": 2, "map": { "44": 108 } } } ],
+//                    {note}: a note name (C4 = 60); {num}: a number, mapped by
+//                    "numbers" (map first, else first + num x step); {layer}:
+//                    the layer's name; {any}: anything. A key and layer found
+//                    in two sets: the first set's.
+//     "layers": [ { "name": "2", "vels": [1, 50], "gain_db": -6 }, ... ]  soft to
+//       loud; gain_db on top of the source's own level (the layers keep their
+//       relation otherwise)
+//     "keys": [21, 108], the keymap's range; "spacing": 2, the fewest
+//     semitones between roots (picked from the lowest); "pan": [-0.2, 0.2],
+//     the zones' pan from the lowest key to the highest (a mono piano's spread);
+//     "mono": false, the samples summed to mono, the channels lined up within
+//     "mono_align_ms": 3 first (0: a plain sum);
+//     "sustain": false, true: a loop per sample (else played out, trimmed);
+//     "tune": false, true: each zone's fine tune cancels its sample's measured
+//     pitch; "tune_limit_cents": 30, only what is past 30 cents cancelled (a
+//     piano's stretched tuning kept);
+//     "trim": { "head_db": -40, "pre_ms": 3, "tail_db": -60, "fade_ms": 30,
+//               "max_seconds": [[21, 12], [108, 3]] }  (by key, interpolated)
+//     "loop": { "min_seconds": 1, "max_seconds": 3, "crossfade_ms": 150,
+//               "end_seconds": 4 }   the loop ends by then
+//     "level": { "peak_db": -1.5, "target_lufs": -16, "even_keys_db": 0 }:
+//       one gain for the instrument, its loudest layer's median at the target
+//       unless its loudest peak would pass peak_db; each sample moved by up to
+//       even_keys_db toward its layer's median (levels in LUFS: BS.1770
+//       momentary loudness, the loudest 400 ms);
+//     "check": { "hold_seconds": 1.5, "max_spread_db": 6, "max_click_db": 12,
+//                "max_ripple_db": 3, "max_cents": 50 }: what fails a check,
+//       each key of each layer rendered dry at 48 kHz at the top of the
+//       layer's velocities (a looped one held over several passes of its seam);
+//     "track": <track>, "channel": <channel>, "modulators": {...}
+//       the sound's settings in the set's format (set_file.hpp), as a
+//       factory sound's: the AMP envelope, filter, TRACK FX; "a" is the
+//       keymap the builder makes. }
+
+#include "instrument_dsp.hpp"
+
+#include <pun/engine/command.hpp>
+#include <pun/engine/engine.hpp>
+#include <pun/engine/event.hpp>
+#include <pun/engine/keymap.hpp>
+#include <pun/engine/pitch_cache.hpp>
+#include <pun/engine/sample.hpp>
+#include <pun/engine/set_state.hpp>
+#include <pun/platform/pack_file.hpp>
+#include <pun/platform/set_file.hpp>
+
+#include <juce_audio_formats/juce_audio_formats.h>
+#include <juce_core/juce_core.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdarg>
+#include <cstdint>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <map>
+#include <memory>
+#include <optional>
+#include <regex>
+#include <set>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace fs = std::filesystem;
+namespace e = pun::engine;
+namespace p = pun::platform;
+namespace in = pun::instruments;
+
+namespace {
+
+// ---- the report ---------------------------------------------------------------
+
+std::string report_text;
+int failures = 0;
+int debug_key = -1; // --debug-key: that key's held level, printed
+
+void say(const char* format, ...)
+{
+    char buffer[4096];
+    va_list args;
+    va_start(args, format);
+    std::vsnprintf(buffer, sizeof buffer, format, args);
+    va_end(args);
+    std::fputs(buffer, stdout);
+    std::fflush(stdout);
+    report_text += buffer;
+}
+
+// A line in build-report.txt only (the per-sample and per-note tables).
+void detail(const char* format, ...)
+{
+    char buffer[4096];
+    va_list args;
+    va_start(args, format);
+    std::vsnprintf(buffer, sizeof buffer, format, args);
+    va_end(args);
+    report_text += buffer;
+}
+
+void fail(const char* format, ...)
+{
+    char buffer[4096];
+    va_list args;
+    va_start(args, format);
+    std::vsnprintf(buffer, sizeof buffer, format, args);
+    va_end(args);
+    say("  FAIL: %s\n", buffer);
+    ++failures;
+}
+
+struct BuildError : std::runtime_error {
+    using std::runtime_error::runtime_error;
+};
+
+juce::File to_juce(const fs::path& path) { return juce::File(juce::String(path.wstring().c_str())); }
+
+// ---- JSON helpers ---------------------------------------------------------------
+
+double num(const juce::var& o, const char* key, double fallback)
+{
+    const juce::var& v = o[key];
+    return v.isDouble() || v.isInt() || v.isInt64() ? static_cast<double>(v) : fallback;
+}
+
+bool flag(const juce::var& o, const char* key, bool fallback)
+{
+    const juce::var& v = o[key];
+    return v.isBool() ? static_cast<bool>(v) : fallback;
+}
+
+std::string text(const juce::var& o, const char* key, const std::string& fallback = {})
+{
+    const juce::var& v = o[key];
+    return v.isString() ? v.toString().toStdString() : fallback;
+}
+
+std::pair<int, int> range(const juce::var& o, const char* key, std::pair<int, int> fallback)
+{
+    const juce::var& v = o[key];
+    if (v.isArray() && v.size() == 2) {
+        return {static_cast<int>(v[0]), static_cast<int>(v[1])};
+    }
+    return fallback;
+}
+
+juce::var read_json(const fs::path& path)
+{
+    const juce::File file = to_juce(path);
+    if (!file.existsAsFile()) {
+        throw BuildError("not found: " + path.string());
+    }
+    juce::var v;
+    const auto result = juce::JSON::parse(file.loadFileAsString(), v);
+    if (result.failed() || !v.isObject()) {
+        throw BuildError("not JSON: " + path.string() + " (" + result.getErrorMessage().toStdString() + ")");
+    }
+    return v;
+}
+
+// ---- recipes ---------------------------------------------------------------------
+
+struct SampleSet {
+    std::string folder;
+    std::string pattern;
+    std::string layer; // fixed layer, or empty: {layer} in the pattern
+    int transpose = 0;
+    int num_first = 0;
+    int num_step = 1;
+    std::map<int, int> num_map;
+};
+
+struct Layer {
+    std::string name;
+    int vel_lo = 1;
+    int vel_hi = 127;
+    double gain_db = 0.0;
+};
+
+struct Recipe {
+    fs::path path;
+    std::string name;
+    std::string file;
+    std::string group;
+    std::string credit;
+    std::vector<SampleSet> sets;
+    std::vector<Layer> layers;
+    int key_lo = 21;
+    int key_hi = 108;
+    int spacing = 1;
+    bool mono = false;
+    double mono_align_ms = 3.0; // a mono sum lines the channels up within this (0: a plain sum)
+    bool sustain = false;
+    in::TrimSettings trim;
+    std::vector<std::pair<double, double>> max_seconds; // by key
+    double loop_min_s = 1.0;
+    double loop_max_s = 3.0;
+    double loop_crossfade_ms = 150.0;
+    double loop_end_s = 4.0;
+    double peak_db = -1.5;
+    double target_lufs = -16.0;
+    double even_keys_db = 0.0;
+    double pan_lo = 0.0; // the zones' pan, from the lowest key to the highest
+    double pan_hi = 0.0;
+    double hold_s = 1.5;
+    double max_spread_db = 6.0;
+    double max_click_db = 12.0;
+    double max_cents = 50.0;
+    double max_ripple_db = 3.0; // a held note's level ripple over its source's own
+    bool tune = false;          // each zone's fine tune from its sample's measured pitch
+    double tune_limit_cents = 0.0; // > 0: only what is past this corrected (a piano's stretch kept)
+
+    // The fine tune that corrects a measured pitch (cents above the root).
+    [[nodiscard]] double correction(double measured) const noexcept
+    {
+        if (tune) {
+            return measured;
+        }
+        if (tune_limit_cents > 0.0 && std::abs(measured) > tune_limit_cents) {
+            return measured > 0.0 ? measured - tune_limit_cents : measured + tune_limit_cents;
+        }
+        return 0.0;
+    }
+    juce::var track;
+    juce::var channel;
+    juce::var modulators;
+
+    [[nodiscard]] std::string stem() const { return fs::path(file).stem().string(); }
+
+    [[nodiscard]] double max_seconds_at(int key) const
+    {
+        if (max_seconds.empty()) {
+            return 0.0;
+        }
+        if (key <= max_seconds.front().first) {
+            return max_seconds.front().second;
+        }
+        for (std::size_t i = 1; i < max_seconds.size(); ++i) {
+            const auto [k0, s0] = max_seconds[i - 1];
+            const auto [k1, s1] = max_seconds[i];
+            if (key <= k1) {
+                return s0 + (s1 - s0) * (key - k0) / std::max(1.0, k1 - k0);
+            }
+        }
+        return max_seconds.back().second;
+    }
+};
+
+Recipe read_recipe(const fs::path& path)
+{
+    const juce::var j = read_json(path);
+    Recipe r;
+    r.path = path;
+    r.name = text(j, "name");
+    r.file = text(j, "file");
+    r.group = text(j, "group");
+    r.credit = text(j, "credit");
+    if (r.name.empty() || r.file.empty() || r.group.empty()) {
+        throw BuildError(path.string() + ": name, file and group are needed");
+    }
+    if (const juce::var& sets = j["samples"]; sets.isArray()) {
+        for (const auto& s : *sets.getArray()) {
+            SampleSet set;
+            set.folder = text(s, "folder");
+            set.pattern = text(s, "pattern");
+            set.layer = text(s, "layer");
+            set.transpose = static_cast<int>(num(s, "transpose", 0.0));
+            if (const juce::var& n = s["numbers"]; n.isObject()) {
+                set.num_first = static_cast<int>(num(n, "first", 0.0));
+                set.num_step = static_cast<int>(num(n, "step", 1.0));
+                if (const juce::var& m = n["map"]; m.isObject()) {
+                    for (const auto& prop : m.getDynamicObject()->getProperties()) {
+                        set.num_map[prop.name.toString().getIntValue()] = static_cast<int>(prop.value);
+                    }
+                }
+            }
+            if (set.folder.empty() || set.pattern.empty()) {
+                throw BuildError(path.string() + ": a sample set needs a folder and a pattern");
+            }
+            r.sets.push_back(std::move(set));
+        }
+    }
+    if (const juce::var& layers = j["layers"]; layers.isArray()) {
+        for (const auto& l : *layers.getArray()) {
+            Layer layer;
+            layer.name = text(l, "name");
+            const auto [lo, hi] = range(l, "vels", {1, 127});
+            layer.vel_lo = lo;
+            layer.vel_hi = hi;
+            layer.gain_db = num(l, "gain_db", 0.0);
+            r.layers.push_back(std::move(layer));
+        }
+    }
+    if (r.sets.empty() || r.layers.empty()) {
+        throw BuildError(path.string() + ": no samples or no layers");
+    }
+    const auto [klo, khi] = range(j, "keys", {21, 108});
+    r.key_lo = klo;
+    r.key_hi = khi;
+    r.spacing = std::max(1, static_cast<int>(num(j, "spacing", 1.0)));
+    r.mono = flag(j, "mono", false);
+    r.mono_align_ms = num(j, "mono_align_ms", r.mono_align_ms);
+    if (const juce::var& pan = j["pan"]; pan.isArray() && pan.size() == 2) {
+        r.pan_lo = static_cast<double>(pan[0]);
+        r.pan_hi = static_cast<double>(pan[1]);
+    }
+    r.sustain = flag(j, "sustain", false);
+    r.tune = flag(j, "tune", false);
+    r.tune_limit_cents = num(j, "tune_limit_cents", 0.0);
+    if (const juce::var& t = j["trim"]; t.isObject()) {
+        r.trim.head_db = num(t, "head_db", r.trim.head_db);
+        r.trim.pre_ms = num(t, "pre_ms", r.trim.pre_ms);
+        r.trim.tail_db = num(t, "tail_db", r.trim.tail_db);
+        r.trim.fade_ms = num(t, "fade_ms", r.trim.fade_ms);
+        if (const juce::var& m = t["max_seconds"]; m.isArray()) {
+            for (const auto& point : *m.getArray()) {
+                r.max_seconds.emplace_back(static_cast<double>(point[0]), static_cast<double>(point[1]));
+            }
+        }
+    }
+    if (const juce::var& l = j["loop"]; l.isObject()) {
+        r.loop_min_s = num(l, "min_seconds", r.loop_min_s);
+        r.loop_max_s = num(l, "max_seconds", r.loop_max_s);
+        r.loop_crossfade_ms = num(l, "crossfade_ms", r.loop_crossfade_ms);
+        r.loop_end_s = num(l, "end_seconds", r.loop_end_s);
+    }
+    if (const juce::var& l = j["level"]; l.isObject()) {
+        r.peak_db = num(l, "peak_db", r.peak_db);
+        r.target_lufs = num(l, "target_lufs", r.target_lufs);
+        r.even_keys_db = num(l, "even_keys_db", r.even_keys_db);
+    }
+    if (const juce::var& c = j["check"]; c.isObject()) {
+        r.hold_s = num(c, "hold_seconds", r.hold_s);
+        r.max_spread_db = num(c, "max_spread_db", r.max_spread_db);
+        r.max_click_db = num(c, "max_click_db", r.max_click_db);
+        r.max_ripple_db = num(c, "max_ripple_db", r.max_ripple_db);
+        r.max_cents = num(c, "max_cents", r.max_cents);
+    }
+    r.track = j["track"];
+    r.channel = j["channel"];
+    r.modulators = j["modulators"];
+    return r;
+}
+
+// ---- picking the samples ------------------------------------------------------------
+
+struct Found {
+    fs::path file;
+};
+
+// The pattern as a regex: {note}, {num}, {layer}, {any}; the rest literal.
+struct Matcher {
+    std::regex regex;
+    std::vector<std::string> roles;
+};
+
+Matcher matcher_of(const std::string& pattern)
+{
+    Matcher m;
+    std::string rx;
+    for (std::size_t i = 0; i < pattern.size(); ++i) {
+        if (pattern[i] == '{') {
+            const auto close = pattern.find('}', i);
+            if (close == std::string::npos) {
+                throw BuildError("pattern: an unclosed { in " + pattern);
+            }
+            const std::string role = pattern.substr(i + 1, close - i - 1);
+            if (role == "note") {
+                rx += "([A-Ga-g][#b]?-?[0-9]+)";
+            } else if (role == "num") {
+                rx += "([0-9]+)";
+            } else if (role == "layer" || role == "any") {
+                rx += "(.+?)";
+            } else {
+                throw BuildError("pattern: unknown {" + role + "} in " + pattern);
+            }
+            m.roles.push_back(role);
+            i = close;
+            continue;
+        }
+        if (std::string("\\^$.|?*+()[]{}").find(pattern[i]) != std::string::npos) {
+            rx += '\\';
+        }
+        rx += pattern[i];
+    }
+    m.regex = std::regex(rx, std::regex::icase);
+    return m;
+}
+
+// (key, layer index) -> file, from every set (the first set wins).
+std::map<std::pair<int, std::size_t>, Found> gather(const Recipe& r, const fs::path& sources)
+{
+    std::map<std::pair<int, std::size_t>, Found> out;
+    for (const auto& set : r.sets) {
+        const fs::path folder = sources / fs::path(set.folder);
+        if (!fs::is_directory(folder)) {
+            throw BuildError(r.name + ": no folder " + folder.string());
+        }
+        const Matcher m = matcher_of(set.pattern);
+        std::size_t matched = 0;
+        std::vector<fs::path> files;
+        for (const auto& entry : fs::directory_iterator(folder)) {
+            if (entry.is_regular_file()) {
+                files.push_back(entry.path());
+            }
+        }
+        std::sort(files.begin(), files.end());
+        for (const auto& file : files) {
+            const std::string name = file.filename().string();
+            std::smatch sm;
+            if (!std::regex_match(name, sm, m.regex)) {
+                continue;
+            }
+            int key = -1;
+            std::string layer_name = set.layer;
+            for (std::size_t g = 0; g < m.roles.size(); ++g) {
+                const std::string value = sm[g + 1].str();
+                if (m.roles[g] == "note") {
+                    key = in::note_from_name(value);
+                } else if (m.roles[g] == "num") {
+                    const int n = std::stoi(value);
+                    const auto it = set.num_map.find(n);
+                    key = it != set.num_map.end() ? it->second : set.num_first + n * set.num_step;
+                } else if (m.roles[g] == "layer") {
+                    layer_name = value;
+                }
+            }
+            if (key < 0) {
+                continue;
+            }
+            key += set.transpose;
+            if (key < 0 || key > 127) {
+                continue;
+            }
+            if (layer_name == "*") { // every layer plays it
+                for (std::size_t l = 0; l < r.layers.size(); ++l) {
+                    out.try_emplace({key, l}, Found{file});
+                }
+                ++matched;
+                continue;
+            }
+            const auto layer = std::find_if(r.layers.begin(), r.layers.end(),
+                                            [&](const Layer& l) { return l.name == layer_name; });
+            if (layer == r.layers.end()) {
+                continue;
+            }
+            ++matched;
+            out.try_emplace({key, static_cast<std::size_t>(layer - r.layers.begin())}, Found{file});
+        }
+        if (matched == 0) {
+            throw BuildError(r.name + ": nothing in " + folder.string() + " matches " + set.pattern);
+        }
+    }
+    return out;
+}
+
+// ---- audio files ---------------------------------------------------------------------
+
+in::Audio read_wav(const fs::path& path)
+{
+    juce::AudioFormatManager formats;
+    formats.registerBasicFormats();
+    std::unique_ptr<juce::AudioFormatReader> reader(formats.createReaderFor(to_juce(path)));
+    if (reader == nullptr || reader->lengthInSamples <= 0 || reader->numChannels < 1) {
+        throw BuildError("can't read " + path.string());
+    }
+    const int channels = static_cast<int>(std::min(2u, reader->numChannels));
+    const auto frames = static_cast<int>(reader->lengthInSamples);
+    juce::AudioBuffer<float> buffer(static_cast<int>(reader->numChannels), frames);
+    if (!reader->read(&buffer, 0, frames, 0, true, true)) {
+        throw BuildError("can't decode " + path.string());
+    }
+    in::Audio a;
+    a.rate = reader->sampleRate;
+    for (int c = 0; c < channels; ++c) {
+        a.channels.emplace_back(buffer.getReadPointer(c), buffer.getReadPointer(c) + frames);
+    }
+    return a;
+}
+
+juce::MemoryBlock encode_ogg(const in::Audio& a, int quality)
+{
+    juce::MemoryBlock block;
+    juce::AudioBuffer<float> buffer(static_cast<int>(a.channel_count()), static_cast<int>(a.frames()));
+    for (std::size_t c = 0; c < a.channel_count(); ++c) {
+        buffer.copyFrom(static_cast<int>(c), 0, a.channels[c].data(), static_cast<int>(a.frames()));
+    }
+    {
+        std::unique_ptr<juce::OutputStream> stream = std::make_unique<juce::MemoryOutputStream>(block, false);
+        const auto options = juce::AudioFormatWriterOptions{}
+                                 .withSampleRate(a.rate)
+                                 .withNumChannels(static_cast<int>(a.channel_count()))
+                                 .withBitsPerSample(32)
+                                 .withQualityOptionIndex(quality);
+        juce::OggVorbisAudioFormat ogg;
+        auto writer = ogg.createWriterFor(stream, options);
+        if (writer == nullptr || !writer->writeFromAudioSampleBuffer(buffer, 0, buffer.getNumSamples())) {
+            throw BuildError("Ogg Vorbis encoding failed");
+        }
+    }
+    return block;
+}
+
+in::Audio decode_ogg(const juce::MemoryBlock& block)
+{
+    juce::OggVorbisAudioFormat ogg;
+    std::unique_ptr<juce::AudioFormatReader> reader(
+        ogg.createReaderFor(new juce::MemoryInputStream(block, false), true));
+    if (reader == nullptr || reader->lengthInSamples <= 0) {
+        throw BuildError("Ogg Vorbis decoding failed");
+    }
+    const auto frames = static_cast<int>(reader->lengthInSamples);
+    juce::AudioBuffer<float> buffer(static_cast<int>(reader->numChannels), frames);
+    if (!reader->read(&buffer, 0, frames, 0, true, true)) {
+        throw BuildError("Ogg Vorbis decoding failed");
+    }
+    in::Audio a;
+    a.rate = reader->sampleRate;
+    for (int c = 0; c < buffer.getNumChannels(); ++c) {
+        a.channels.emplace_back(buffer.getReadPointer(c), buffer.getReadPointer(c) + frames);
+    }
+    return a;
+}
+
+std::shared_ptr<const e::Sample> to_sample(const in::Audio& a)
+{
+    if (a.channel_count() == 1) {
+        return e::Sample::make_mono(a.rate, a.channels[0]);
+    }
+    return e::Sample::make_stereo(a.rate, a.channels[0], a.channels[1]);
+}
+
+void write_wav(const fs::path& path, const std::vector<float>& left, const std::vector<float>& right, double rate)
+{
+    juce::AudioBuffer<float> buffer(2, static_cast<int>(left.size()));
+    buffer.copyFrom(0, 0, left.data(), static_cast<int>(left.size()));
+    buffer.copyFrom(1, 0, right.data(), static_cast<int>(right.size()));
+    to_juce(path).deleteFile();
+    std::unique_ptr<juce::OutputStream> stream = std::make_unique<juce::FileOutputStream>(to_juce(path));
+    const auto options =
+        juce::AudioFormatWriterOptions{}.withSampleRate(rate).withNumChannels(2).withBitsPerSample(24);
+    juce::WavAudioFormat wav;
+    auto writer = wav.createWriterFor(stream, options);
+    if (writer != nullptr) {
+        (void)writer->writeFromAudioSampleBuffer(buffer, 0, buffer.getNumSamples());
+    }
+}
+
+// ---- building one instrument ---------------------------------------------------------
+
+struct Zone {
+    int root = 60;
+    std::size_t layer = 0;
+    int key_lo = 0;
+    int key_hi = 127;
+    fs::path source;
+    in::Audio audio; // processed, then let go once encoded
+    in::LoopFound loop;
+    double lufs = 0.0;       // the processed sample's loudest momentary loudness (as played on two channels)
+    double peak_db = 0.0;
+    double side_db = 0.0;    // the source's side against mid
+    in::MonoAlignment mono;  // how a mono recipe lined its channels up
+    double source_click_db = 0.0; // a sustained source's own click score over its steady part
+    double source_ripple_db = 0.0; // and its own level ripple there
+    double cents = 0.0;      // the fine tune's correction (the recipe's tune of the measured pitch)
+    std::optional<double> measured_cents; // the sample's pitch against its root
+    double seconds = 0.0;
+    double gain_db = 0.0;    // baked into the audio: the instrument's, the layer's and the key's
+    double layer_db = 0.0;   // the layer's (the recipe's)
+    double zone_db = 0.0;    // the zone's gain: 0, or a shared sample's difference
+    double pan = 0.0;        // the zone's (the recipe's pan by key)
+    std::optional<std::size_t> shared; // the zone whose sample (the same file) this one plays
+    bool tail_cut = false;
+    bool capped = false;
+    juce::MemoryBlock ogg;
+    std::shared_ptr<const e::Sample> sample; // decoded from the Ogg
+};
+
+struct Built {
+    fs::path sound_file;
+    std::uint64_t decoded_bytes = 0;
+    std::uint64_t ogg_bytes = 0;
+    std::uint64_t file_bytes = 0;
+    e::SetState state; // as read back from the .punk3sound
+    std::vector<Zone> zones;
+};
+
+std::vector<int> pick_roots(const Recipe& r, const std::map<std::pair<int, std::size_t>, Found>& found)
+{
+    std::set<int> complete;
+    std::set<int> keys;
+    for (const auto& [key, f] : found) {
+        keys.insert(key.first);
+    }
+    for (int key : keys) {
+        bool all = true;
+        for (std::size_t l = 0; l < r.layers.size(); ++l) {
+            all = all && found.count({key, l}) != 0;
+        }
+        if (all && key >= r.key_lo - r.spacing && key <= r.key_hi + r.spacing) {
+            complete.insert(key);
+        }
+    }
+    std::vector<int> roots;
+    for (int key : complete) {
+        if (roots.empty() || key - roots.back() >= r.spacing) {
+            roots.push_back(key);
+        }
+    }
+    return roots;
+}
+
+e::SetState sound_state(const Recipe& r)
+{
+    // The recipe's settings as a factory sound (set_file.hpp's library).
+    auto sound = std::make_unique<juce::DynamicObject>();
+    sound->setProperty("name", juce::String(r.name));
+    sound->setProperty("family", "instruments");
+    juce::Array<juce::var> tracks;
+    tracks.add(r.track.isObject() ? r.track : juce::var(new juce::DynamicObject()));
+    sound->setProperty("tracks", tracks);
+    juce::Array<juce::var> channels;
+    channels.add(r.channel.isObject() ? r.channel : juce::var(new juce::DynamicObject()));
+    sound->setProperty("channels", channels);
+    if (r.modulators.isObject()) {
+        sound->setProperty("modulators", r.modulators);
+    }
+    auto lib = std::make_unique<juce::DynamicObject>();
+    lib->setProperty("format", 1);
+    juce::Array<juce::var> sounds;
+    sounds.add(juce::var(sound.release()));
+    lib->setProperty("sounds", sounds);
+    const auto json = juce::JSON::toString(juce::var(lib.release())).toStdString();
+    auto read = p::SetFile::library_from_json(json);
+    if (!read || read.sounds.empty()) {
+        throw BuildError(r.name + ": the recipe's track / channel don't read (" + read.reason + ")");
+    }
+    e::SetState state = read.sounds.front().state;
+    if (state.tracks.empty()) {
+        state.tracks.emplace_back();
+    }
+    if (state.channels.empty()) {
+        state.channels.emplace_back();
+    }
+    state.tracks.resize(1);
+    state.channels.resize(1);
+    return state;
+}
+
+// Writes `state` (its keymap's samples `zones[k].ogg`) as a .punk3sound whose
+// samples are Ogg Vorbis: sound.json as the saved sound's, the names .ogg.
+void write_sound(const fs::path& path, const e::SetState& state, const std::vector<Zone>& zones)
+{
+    std::string json = p::SetFile::sound_to_json(state);
+    juce::var root;
+    if (juce::JSON::parse(juce::String(json), root).failed()) {
+        throw BuildError("sound.json doesn't parse");
+    }
+    const juce::var& keymap = root["tracks"][0]["a"]["keymap"];
+    if (!keymap.isArray() || static_cast<std::size_t>(keymap.size()) != zones.size()) {
+        throw BuildError("sound.json's keymap isn't the zones");
+    }
+    juce::ZipFile::Builder zip;
+    std::set<std::string> written;
+    for (std::size_t k = 0; k < zones.size(); ++k) {
+        const std::string wav = keymap[static_cast<int>(k)]["audio"].toString().toStdString();
+        if (wav.size() < 5 || wav.substr(wav.size() - 4) != ".wav") {
+            throw BuildError("sound.json names a sample " + wav);
+        }
+        const std::string ogg = wav.substr(0, wav.size() - 4) + ".ogg";
+        if (!written.insert(ogg).second) {
+            continue; // one sample once
+        }
+        zip.addEntry(std::make_unique<juce::MemoryInputStream>(zones[k].ogg, false), 0,
+                     juce::String("samples/") + juce::String(ogg), juce::Time::getCurrentTime());
+    }
+    // Every name: "0001.wav" -> "0001.ogg" (the samples list and the zones).
+    for (std::size_t at = json.find(".wav\""); at != std::string::npos; at = json.find(".wav\"", at)) {
+        json.replace(at, 5, ".ogg\"");
+    }
+    zip.addEntry(std::make_unique<juce::MemoryInputStream>(json.data(), json.size(), true), 6, "sound.json",
+                 juce::Time::getCurrentTime());
+    to_juce(path).deleteFile();
+    juce::FileOutputStream out(to_juce(path));
+    if (!out.openedOk() || !zip.writeToStream(out, nullptr)) {
+        throw BuildError("can't write " + path.string());
+    }
+}
+
+Built build(const Recipe& r, const fs::path& sources, const fs::path& out_dir, std::uint64_t budget_bytes)
+{
+    const auto started = std::chrono::steady_clock::now();
+    say("\n== %s (%s) ==\n", r.name.c_str(), r.file.c_str());
+    const auto found = gather(r, sources);
+    const std::vector<int> roots = pick_roots(r, found);
+    if (roots.empty()) {
+        throw BuildError(r.name + ": no key has every layer");
+    }
+    Built b;
+    // The zones: each root's keys, from halfway to its neighbours (the odd key
+    // goes to the lower root, played up).
+    std::vector<std::pair<int, int>> spans(roots.size());
+    for (std::size_t i = 0; i < roots.size(); ++i) {
+        spans[i].first = i == 0 ? std::min(r.key_lo, roots[i]) : spans[i - 1].second + 1;
+        spans[i].second = i + 1 == roots.size() ? std::max(r.key_hi, roots[i]) : roots[i] + (roots[i + 1] - roots[i]) / 2;
+    }
+    {
+        std::string list;
+        for (int root : roots) {
+            list += " " + std::to_string(root);
+        }
+        say("  roots (%zu):%s\n", roots.size(), list.c_str());
+        say("  keys %d-%d, %zu layers, %s, %s\n", spans.front().first, spans.back().second, r.layers.size(),
+            r.mono ? "mono" : "stereo", r.sustain ? "looped" : "played out");
+    }
+    // Each sample processed (a file in several layers once: they share it).
+    std::map<fs::path, std::size_t> processed;
+    for (std::size_t i = 0; i < roots.size(); ++i) {
+        for (std::size_t l = 0; l < r.layers.size(); ++l) {
+            Zone z;
+            z.root = roots[i];
+            z.layer = l;
+            z.key_lo = spans[i].first;
+            z.key_hi = spans[i].second;
+            z.source = found.at({roots[i], l}).file;
+            z.layer_db = r.layers[l].gain_db;
+            if (r.pan_lo != 0.0 || r.pan_hi != 0.0) {
+                const double t = static_cast<double>(z.root - r.key_lo) / std::max(1, r.key_hi - r.key_lo);
+                z.pan = std::clamp(r.pan_lo + (r.pan_hi - r.pan_lo) * t, -1.0, 1.0);
+            }
+            if (const auto seen = processed.find(z.source); seen != processed.end()) {
+                const Zone& first = b.zones[seen->second];
+                z.shared = seen->second;
+                z.loop = first.loop;
+                z.lufs = first.lufs - first.layer_db + z.layer_db;
+                z.peak_db = first.peak_db - first.layer_db + z.layer_db;
+                z.side_db = first.side_db;
+                z.mono = first.mono;
+                z.source_click_db = first.source_click_db;
+                z.source_ripple_db = first.source_ripple_db;
+                z.cents = first.cents;
+                z.measured_cents = first.measured_cents;
+                z.seconds = first.seconds;
+                b.zones.push_back(std::move(z));
+                continue;
+            }
+            processed[z.source] = b.zones.size();
+            in::Audio a = read_wav(z.source);
+            z.side_db = in::side_to_mid_db(a);
+            if (r.mono) {
+                in::MonoAlignment m;
+                a = r.mono_align_ms > 0.0 ? in::to_mono_aligned(a, r.mono_align_ms, &m) : in::to_mono(a);
+                z.mono = m;
+            }
+            if (r.sustain) {
+                in::TrimSettings head = r.trim;
+                head.tail_db = -300.0;
+                head.max_seconds = 0.0;
+                const in::TrimResult t = in::find_trim(a, head);
+                a = in::cut(a, t.start, a.frames());
+                if (t.start > 0) {
+                    in::fade_in(a, static_cast<std::int64_t>(a.rate * 0.001));
+                }
+                const in::Region steady = in::steady_region(a, 3.0);
+                in::LoopSearch search;
+                search.region = steady;
+                search.min_length = static_cast<std::int64_t>(r.loop_min_s * a.rate);
+                search.max_length = static_cast<std::int64_t>(r.loop_max_s * a.rate);
+                search.crossfade = static_cast<std::int64_t>(r.loop_crossfade_ms * 0.001 * a.rate);
+                search.latest_end = static_cast<std::int64_t>(r.loop_end_s * a.rate);
+                // The sample's pitch (measured: its own tuning), for the loop's
+                // period counts at the zone's other keys, and its fine tune.
+                const in::Audio mono = in::to_mono(a);
+                double cents = 0.0;
+                {
+                    const auto from = static_cast<std::size_t>(steady.start);
+                    const auto n = std::min<std::size_t>(static_cast<std::size_t>(steady.length()),
+                                                         static_cast<std::size_t>(a.rate));
+                    if (const auto c = in::pitch_cents_near(std::span<const float>(mono.channels[0].data() + from, n), a.rate,
+                                                            in::note_hz(z.root))) {
+                        cents = *c;
+                    }
+                }
+                z.measured_cents = cents;
+                z.cents = r.correction(cents);
+                search.period = a.rate / (in::note_hz(z.root) * std::exp2(cents / 1200.0));
+                for (int key = z.key_lo; key <= z.key_hi; ++key) {
+                    if (key != z.root) {
+                        search.ratios.push_back(std::exp2((key - z.root) / 12.0));
+                    }
+                }
+                z.loop = in::find_loop(a, search);
+                if (!z.loop.ok) {
+                    throw BuildError(r.name + ": no loop in " + z.source.filename().string() + " (steady " +
+                                     std::to_string(steady.start / a.rate) + "-" + std::to_string(steady.end / a.rate) +
+                                     " s)");
+                }
+                z.source_click_db = in::click_score_db(mono.channels[0], a.rate, steady.start, steady.end);
+                z.source_ripple_db = in::ripple_db(mono.channels[0], a.rate, steady.start, steady.end);
+                a = in::cut(a, 0, z.loop.end);
+            } else {
+                in::TrimSettings t = r.trim;
+                t.max_seconds = r.max_seconds_at(z.root);
+                in::TrimResult result;
+                a = in::trim(a, t, &result);
+                z.tail_cut = result.tail_cut;
+                // The pitch, measured past the strike (100-500 ms).
+                const in::Audio mono = in::to_mono(a);
+                const auto from = std::min<std::size_t>(mono.channels[0].size(), static_cast<std::size_t>(0.1 * a.rate));
+                const auto n = std::min<std::size_t>(mono.channels[0].size() - from, static_cast<std::size_t>(0.4 * a.rate));
+                if (const auto m = in::pitch_cents_near(std::span<const float>(mono.channels[0].data() + from, n), a.rate,
+                                                        in::note_hz(z.root))) {
+                    z.measured_cents = *m;
+                    z.cents = r.correction(*m);
+                }
+                z.capped = result.capped;
+            }
+            // As played: the zone's gain (the layer's) on top, a mono sample on
+            // both channels.
+            z.lufs = in::loudest_momentary_lufs(a) + (a.channel_count() == 1 ? 10.0 * std::log10(2.0) : 0.0) +
+                     z.layer_db;
+            z.peak_db = in::db_of_gain(in::peak(a)) + z.layer_db;
+            z.seconds = static_cast<double>(a.frames()) / a.rate;
+            z.audio = std::move(a);
+            b.zones.push_back(std::move(z));
+        }
+    }
+    // Levels: one gain for the whole instrument, so the layers keep their
+    // relation (the recipe's layer gains on top); with even_keys_db, each
+    // sample by up to that much toward its layer's median level, so the keys
+    // match and each layer's median stays where it was.
+    std::vector<double> even(b.zones.size(), 0.0);
+    if (r.even_keys_db > 0.0) {
+        double most = 0.0;
+        for (std::size_t l = 0; l < r.layers.size(); ++l) {
+            std::vector<double> levels;
+            for (const auto& z : b.zones) {
+                if (z.layer == l) {
+                    levels.push_back(z.lufs);
+                }
+            }
+            std::sort(levels.begin(), levels.end());
+            const double median = levels[levels.size() / 2];
+            for (std::size_t k = 0; k < b.zones.size(); ++k) {
+                if (b.zones[k].layer == l) {
+                    even[k] = std::clamp(median - b.zones[k].lufs, -r.even_keys_db, r.even_keys_db);
+                    most = std::max(most, std::abs(even[k]));
+                }
+            }
+        }
+        say("  keys evened toward each layer's median: at most %.1f dB\n", most);
+    }
+    const std::size_t top = r.layers.size() - 1;
+    double peak_max = -300.0;
+    std::vector<double> top_levels;
+    for (std::size_t k = 0; k < b.zones.size(); ++k) {
+        peak_max = std::max(peak_max, b.zones[k].peak_db + even[k]);
+        if (b.zones[k].layer == top) {
+            top_levels.push_back(b.zones[k].lufs + even[k]);
+        }
+    }
+    std::sort(top_levels.begin(), top_levels.end());
+    const double top_median = top_levels[top_levels.size() / 2];
+    const double by_level = r.target_lufs - top_median;
+    const double by_peak = r.peak_db - peak_max;
+    const double instrument_db = std::min(by_level, by_peak);
+    say("  instrument gain %+.1f dB (%s: the loudest layer's median %.1f LUFS -> %.1f, the peak %.1f dBFS -> %.1f)\n",
+        instrument_db, by_level <= by_peak ? "by level" : "held by the peak", top_median, top_median + instrument_db,
+        peak_max, peak_max + instrument_db);
+    // Each sample's whole gain (the instrument's, its layer's, its key's) baked
+    // into its audio, so it is stored at the level it plays at (never over the
+    // peak); a zone sharing another's sample gets the difference as its gain.
+    // Ogg encoded, decoded back: the decoded audio is the zone's.
+    for (std::size_t k = 0; k < b.zones.size(); ++k) {
+        Zone& z = b.zones[k];
+        z.gain_db = instrument_db + even[k] + z.layer_db;
+        z.lufs += instrument_db + even[k];
+        z.peak_db += instrument_db + even[k];
+        if (z.shared) {
+            const Zone& first = b.zones[*z.shared];
+            z.sample = first.sample;
+            z.zone_db = z.gain_db - first.gain_db;
+            continue;
+        }
+        in::apply_gain(z.audio, in::gain_of_db(z.gain_db));
+        z.ogg = encode_ogg(z.audio, 6);
+        const in::Audio decoded = decode_ogg(z.ogg);
+        if (decoded.frames() != z.audio.frames() || decoded.channel_count() != z.audio.channel_count()) {
+            throw BuildError(r.name + ": " + z.source.filename().string() + " decodes to " +
+                             std::to_string(decoded.frames()) + " frames, not " + std::to_string(z.audio.frames()));
+        }
+        z.sample = to_sample(decoded);
+        b.ogg_bytes += z.ogg.getSize();
+        b.decoded_bytes += decoded.float_bytes();
+        z.audio = {}; // let go
+    }
+    // The sound: the recipe's settings, A the keymap.
+    e::SetState state = sound_state(r);
+    std::vector<e::KeymapZone> keymap;
+    for (const auto& z : b.zones) {
+        e::KeymapZone k;
+        k.sample = z.sample;
+        k.key_lo = static_cast<std::uint8_t>(z.key_lo);
+        k.key_hi = static_cast<std::uint8_t>(z.key_hi);
+        k.vel_lo = static_cast<std::uint8_t>(r.layers[z.layer].vel_lo);
+        k.vel_hi = static_cast<std::uint8_t>(r.layers[z.layer].vel_hi);
+        k.root_key = static_cast<std::uint8_t>(z.root);
+        k.fine_tune_cents = -z.cents; // + raises the pitch
+        k.gain_db = z.zone_db;
+        k.pan = z.pan;
+        if (r.sustain) {
+            k.loop.on = true;
+            k.loop.start = z.loop.start;
+            k.loop.end = z.loop.end;
+            k.loop.crossfade_ms = r.loop_crossfade_ms;
+        }
+        keymap.push_back(std::move(k));
+    }
+    if (keymap.size() > e::Keymap::max_zones) {
+        throw BuildError(r.name + ": " + std::to_string(keymap.size()) + " zones, more than a keymap holds");
+    }
+    state.tracks[0].a = e::SetSound{};
+    state.tracks[0].a.keymap = std::move(keymap);
+    b.sound_file = out_dir / "sounds" / r.file;
+    fs::create_directories(b.sound_file.parent_path());
+    write_sound(b.sound_file, state, b.zones);
+    b.file_bytes = fs::file_size(b.sound_file);
+    // Read back as the app reads it.
+    auto read = p::SetFile::read_sound(b.sound_file);
+    if (!read) {
+        throw BuildError(r.name + ": the written sound doesn't read back: " + read.reason);
+    }
+    b.state = *read.state;
+    if (b.state.tracks.empty() || b.state.tracks[0].a.keymap.size() != b.zones.size()) {
+        throw BuildError(r.name + ": the sound read back hasn't every zone");
+    }
+    // The report: sizes and the samples.
+    detail("  samples (root, layer, file, seconds, baked gain, zone gain, LUFS as played at vel 127, peak, side; loop: start, length, seam correlation, level difference):\n");
+    for (const auto& z : b.zones) {
+        detail("    %3d %-6s %-40s %5.2f s %+6.1f dB %+5.1f dB %6.1f LUFS %6.1f dBFS side %6.1f mono lag %+3lld corr %.2f (plain %.2f)", z.root,
+               r.layers[z.layer].name.c_str(), z.source.filename().string().c_str(), z.seconds, z.gain_db, z.zone_db, z.lufs,
+               z.peak_db, z.side_db, static_cast<long long>(z.mono.lag), z.mono.correlation, z.mono.plain_correlation);
+        if (r.sustain) {
+            const double sr = z.sample->sample_rate();
+            detail("  loop %.3f +%.3f s corr %.4f level %+.2f dB phase %.3f", static_cast<double>(z.loop.start) / sr,
+                   static_cast<double>(z.loop.end - z.loop.start) / sr, z.loop.correlation, z.loop.level_diff_db,
+                   z.loop.phase_error);
+        }
+        detail("%s\n", z.shared ? " (shared)" : "");
+    }
+    double seconds = 0.0;
+    double longest = 0.0;
+    std::vector<double> sides;
+    std::size_t tails = 0;
+    std::size_t capped = 0;
+    for (const auto& z : b.zones) {
+        seconds += z.shared ? 0.0 : z.seconds;
+        longest = std::max(longest, z.seconds);
+        sides.push_back(z.side_db);
+        tails += z.tail_cut ? 1 : 0;
+        capped += z.capped ? 1 : 0;
+    }
+    std::sort(sides.begin(), sides.end());
+    say("  %zu zones, %.0f s of audio (longest %.1f s); the sources' stereo side against their mid "
+        "%+.1f dB (median; %+.1f at the widest)\n",
+        b.zones.size(), seconds, longest, sides[sides.size() / 2], sides.back());
+    if (r.mono) {
+        std::vector<double> plain;
+        std::vector<double> aligned;
+        double lag_ms = 0.0;
+        for (const auto& z : b.zones) {
+            plain.push_back(z.mono.plain_correlation);
+            aligned.push_back(z.mono.correlation);
+            lag_ms = std::max(lag_ms, std::abs(static_cast<double>(z.mono.lag)) * 1000.0 / z.sample->sample_rate());
+        }
+        std::sort(plain.begin(), plain.end());
+        std::sort(aligned.begin(), aligned.end());
+        say("  to mono, the channels lined up (at most %.2f ms apart): L/R correlation %.2f median, %.2f worst (a plain "
+            "sum's: %.2f, %.2f)\n",
+            lag_ms, aligned[aligned.size() / 2], aligned.front(), plain[plain.size() / 2], plain.front());
+    }
+    if (!r.sustain) {
+        say("  tails cut at %.0f dB: %zu, capped by max_seconds (faded): %zu\n", r.trim.tail_db, tails, capped);
+    }
+    say("  sizes: decoded %.1f MB, Ogg %.1f MB, %s %.1f MB\n", static_cast<double>(b.decoded_bytes) / 1e6,
+        static_cast<double>(b.ogg_bytes) / 1e6, r.file.c_str(), static_cast<double>(b.file_bytes) / 1e6);
+    if (b.decoded_bytes > budget_bytes) {
+        fail("%s: %.1f MB decoded, over the %.0f MB budget", r.name.c_str(), static_cast<double>(b.decoded_bytes) / 1e6,
+             static_cast<double>(budget_bytes) / 1e6);
+    }
+    {
+        double lo_c = 0.0;
+        double hi_c = 0.0;
+        double most = 0.0;
+        std::size_t measured = 0;
+        std::size_t corrected = 0;
+        for (const auto& z : b.zones) {
+            if (z.measured_cents) {
+                lo_c = std::min(lo_c, *z.measured_cents);
+                hi_c = std::max(hi_c, *z.measured_cents);
+                ++measured;
+            }
+            most = std::max(most, std::abs(z.cents));
+            corrected += z.cents != 0.0 ? 1 : 0;
+        }
+        say("  the samples' pitch: %+.0f..%+.0f cents (%zu of %zu measured); fine tune %s: %zu zones, at most %.0f cents\n",
+            lo_c, hi_c, measured, b.zones.size(),
+            r.tune ? "to the pitch" : r.tune_limit_cents > 0.0 ? ("past +-" + std::to_string(static_cast<int>(r.tune_limit_cents)) + " cents").c_str() : "none",
+            corrected, most);
+    }
+    if (r.sustain) {
+        std::vector<double> corr;
+        double level_worst = 0.0;
+        double source_click = 0.0;
+        double length_min = 1e9;
+        double length_max = 0.0;
+        for (const auto& z : b.zones) {
+            corr.push_back(z.loop.correlation);
+            level_worst = std::max(level_worst, std::abs(z.loop.level_diff_db));
+            source_click = std::max(source_click, z.source_click_db);
+            const double len = static_cast<double>(z.loop.end - z.loop.start) / z.sample->sample_rate();
+            length_min = std::min(length_min, len);
+            length_max = std::max(length_max, len);
+        }
+        std::sort(corr.begin(), corr.end());
+        say("  loops: %.2f-%.2f s long, X-Fade %.0f ms; seam correlation worst %.4f, median %.4f; seam level "
+            "difference at most %.2f dB; the sources' own click score at most %.1f dB\n",
+            length_min, length_max, r.loop_crossfade_ms, corr.front(), corr[corr.size() / 2], level_worst,
+            source_click);
+    }
+    say("  built in %.1f s\n",
+        std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count());
+    return b;
+}
+
+// ---- the checks by rendering -----------------------------------------------------------
+
+struct Renderer {
+    std::unique_ptr<e::Engine> engine;
+    double rate = 44100.0;
+    static constexpr std::uint32_t block = 512;
+    std::vector<float> l = std::vector<float>(block);
+    std::vector<float> r = std::vector<float>(block);
+
+    Renderer(const e::SetState& sound, double sample_rate, bool fx)
+    {
+        rate = sample_rate;
+        e::EngineConfig config;
+        config.pitch_cache.background = false;
+        config.sound_shaper.background = false;
+        config.key_analyzer.background = false;
+        config.take_copier_background = false;
+        engine = std::make_unique<e::Engine>(config);
+        engine->set_master_limit_on(false); // a clip must show
+        engine->prepare(rate, block);
+        e::SetChannel channel = sound.channels.empty() ? e::SetChannel{} : sound.channels[0];
+        channel.fx.bypass = !fx;
+        if (!engine->restore_track(0, sound.tracks[0]) || !engine->restore_track_channel(0, channel) ||
+            !engine->restore_modulator_bank(sound.modulators)) {
+            throw BuildError("the engine refused the sound");
+        }
+        run(block * 4, nullptr, nullptr);
+        (void)engine->pitch_cache(0, e::SoundSlot::a).render_all();
+    }
+
+    void run(std::int64_t frames, std::vector<float>* left, std::vector<float>* right)
+    {
+        float* outputs[] = {l.data(), r.data()};
+        for (std::int64_t done = 0; done < frames; done += block) {
+            engine->render(outputs, 2, block);
+            if (left != nullptr) {
+                left->insert(left->end(), l.begin(), l.end());
+                right->insert(right->end(), r.begin(), r.end());
+            }
+            e::Event ev{};
+            while (engine->pop_event(ev)) {
+            }
+        }
+    }
+
+    // A note held `hold` seconds, then `tail` seconds after its note off.
+    void note(int key, int velocity, double hold, double tail, std::vector<float>& left, std::vector<float>& right)
+    {
+        left.clear();
+        right.clear();
+        if (!engine->push_command(e::Command::make_note_on(static_cast<std::uint8_t>(key),
+                                                           static_cast<float>(velocity) / 127.0f, 0, 0))) {
+            throw BuildError("command queue full");
+        }
+        run(static_cast<std::int64_t>(hold * rate), &left, &right);
+        if (!engine->push_command(e::Command::make_note_off(static_cast<std::uint8_t>(key), 0, 0))) {
+            throw BuildError("command queue full");
+        }
+        run(static_cast<std::int64_t>(tail * rate), &left, &right);
+    }
+};
+
+in::Audio stereo(const std::vector<float>& left, const std::vector<float>& right, double rate)
+{
+    in::Audio a;
+    a.rate = rate;
+    a.channels = {left, right};
+    return a;
+}
+
+void check(const Recipe& r, const Built& b, const fs::path& out_dir, bool demo)
+{
+    const auto started = std::chrono::steady_clock::now();
+    const auto& zones = b.state.tracks[0].a.keymap;
+    // The engine at 48 kHz, the usual device rate: the samples (44.1 kHz)
+    // play at their own rate through it, as in the app.
+    const double rate = 48000.0;
+    const double sr = zones.front().sample->sample_rate();
+    Renderer dry(b.state, rate, false);
+    const double release = std::max(0.05, static_cast<double>(b.state.tracks[0].amp.release_seconds));
+    const double tail = release + 0.25;
+    const int lo = std::min_element(zones.begin(), zones.end(), [](const auto& x, const auto& y) {
+                       return x.key_lo < y.key_lo;
+                   })->key_lo;
+    const int hi = std::max_element(zones.begin(), zones.end(), [](const auto& x, const auto& y) {
+                       return x.key_hi < y.key_hi;
+                   })->key_hi;
+    struct Row {
+        double lufs = -300.0;
+        double peak_db = -300.0;
+        std::optional<double> cents;
+        double click_db = 0.0;
+        double ripple_db = 0.0;
+        double source_ripple_db = 0.0; // the zone's source's own, over its steady part
+    };
+    std::vector<std::vector<Row>> rows(r.layers.size(), std::vector<Row>(static_cast<std::size_t>(hi - lo + 1)));
+    std::vector<float> left;
+    std::vector<float> right;
+    std::size_t silent = 0;
+    for (std::size_t l = 0; l < r.layers.size(); ++l) {
+        const int vel = r.layers[l].vel_hi;
+        for (int key = lo; key <= hi; ++key) {
+            // The zone that plays it, for a looped sound's hold.
+            double hold = r.hold_s;
+            double loop_from = 0.0;
+            double source_ripple = 0.0;
+            for (std::size_t k = 0; k < zones.size(); ++k) {
+                const auto& z = zones[k];
+                if (key >= z.key_lo && key <= z.key_hi && vel >= z.vel_lo && vel <= z.vel_hi && z.loop.on) {
+                    const double ratio = std::exp2((key - z.root_key) / 12.0);
+                    const double loop_len = static_cast<double>(z.loop.end - z.loop.start) / sr;
+                    hold = std::max(hold, (static_cast<double>(z.loop.end) / sr + 2.2 * loop_len) / ratio + 0.3);
+                    // From the steady part (the X-Fade before the loop's start lies in it).
+                    loop_from = (static_cast<double>(z.loop.start) / sr - z.loop.crossfade_ms * 0.001) / ratio;
+                    source_ripple = b.zones[k].source_ripple_db;
+                }
+            }
+            dry.note(key, vel, hold, tail, left, right);
+            Row& row = rows[l][static_cast<std::size_t>(key - lo)];
+            const in::Audio a = stereo(left, right, rate);
+            row.lufs = in::loudest_momentary_lufs(a);
+            row.peak_db = in::db_of_gain(in::peak(a));
+            std::vector<float> mono(left.size());
+            for (std::size_t i = 0; i < left.size(); ++i) {
+                mono[i] = 0.5f * (left[i] + right[i]);
+            }
+            const auto at = static_cast<std::size_t>(0.12 * rate);
+            const auto n = std::min<std::size_t>(mono.size() - at, static_cast<std::size_t>(0.35 * rate));
+            row.cents = in::pitch_cents_near(std::span<const float>(mono.data() + at, n), rate, in::note_hz(key));
+            if (r.sustain) {
+                const auto from = static_cast<std::int64_t>(std::max(0.4, loop_from) * rate);
+                const auto to = static_cast<std::int64_t>((hold - 0.05) * rate);
+                row.click_db = in::click_score_db(mono, rate, from, to);
+                row.ripple_db = in::ripple_db(mono, rate, from, to);
+                row.source_ripple_db = source_ripple;
+                if (debug_key == key) {
+                    std::printf("key %d layer %s: from %.2f s to %.2f s, 50 ms RMS (dB):", key, r.layers[l].name.c_str(),
+                                static_cast<double>(from) / rate, static_cast<double>(to) / rate);
+                    const auto w = static_cast<std::int64_t>(0.05 * rate);
+                    for (std::int64_t t0 = from; t0 + w <= to; t0 += w) {
+                        double s = 0.0;
+                        for (std::int64_t i = t0; i < t0 + w; ++i) {
+                            s += static_cast<double>(mono[static_cast<std::size_t>(i)]) * mono[static_cast<std::size_t>(i)];
+                        }
+                        std::printf(" %.1f", 10.0 * std::log10(s / static_cast<double>(w) + 1e-30));
+                    }
+                    std::printf("\n");
+                }
+            }
+            detail("    key %3d layer %-6s vel %3d: %6.1f LUFS peak %6.1f dBFS pitch %s click %5.1f dB ripple %5.1f dB (source %4.1f)\n", key,
+                   r.layers[l].name.c_str(), vel, row.lufs, row.peak_db,
+                   row.cents ? (std::to_string(static_cast<int>(std::lround(*row.cents))) + " c").c_str() : "-",
+                   row.click_db, row.ripple_db, row.source_ripple_db);
+            if (row.lufs < -50.0) {
+                ++silent;
+            }
+        }
+    }
+    // Every key sounds, in tune, unclipped.
+    say("  render (dry, 48 kHz, keys %d-%d, each layer at the top of its velocities): ", lo, hi);
+    double peak_worst = -300.0;
+    double cents_worst = 0.0;
+    int cents_key = -1;
+    std::size_t no_pitch = 0;
+    for (std::size_t l = 0; l < r.layers.size(); ++l) {
+        for (int key = lo; key <= hi; ++key) {
+            const Row& row = rows[l][static_cast<std::size_t>(key - lo)];
+            peak_worst = std::max(peak_worst, row.peak_db);
+            if (row.cents) {
+                if (std::abs(*row.cents) > std::abs(cents_worst)) {
+                    cents_worst = *row.cents;
+                    cents_key = key;
+                }
+            } else {
+                ++no_pitch;
+            }
+        }
+    }
+    say("%zu notes, %zu silent; peak at most %.1f dBFS; pitch at most %+.0f cents off (key %d), %zu without a "
+        "clear pitch\n",
+        r.layers.size() * static_cast<std::size_t>(hi - lo + 1), silent, peak_worst, cents_worst, cents_key, no_pitch);
+    if (silent > 0) {
+        fail("%s: %zu notes silent", r.name.c_str(), silent);
+    }
+    if (peak_worst >= 0.0) {
+        fail("%s: a note clips (%.2f dBFS)", r.name.c_str(), peak_worst);
+    }
+    if (std::abs(cents_worst) > r.max_cents) {
+        fail("%s: key %d is %+.0f cents off", r.name.c_str(), cents_key, cents_worst);
+    }
+    if (no_pitch * 10 > r.layers.size() * static_cast<std::size_t>(hi - lo + 1)) {
+        fail("%s: %zu notes without a clear pitch", r.name.c_str(), no_pitch);
+    }
+    // Levels across keys and layers.
+    std::vector<double> medians;
+    for (std::size_t l = 0; l < r.layers.size(); ++l) {
+        std::vector<double> levels;
+        double adjacent = 0.0;
+        for (int key = lo; key <= hi; ++key) {
+            levels.push_back(rows[l][static_cast<std::size_t>(key - lo)].lufs);
+            if (key > lo) {
+                adjacent = std::max(adjacent, std::abs(levels.back() - levels[levels.size() - 2]));
+            }
+        }
+        std::vector<double> sorted = levels;
+        std::sort(sorted.begin(), sorted.end());
+        const double median = sorted[sorted.size() / 2];
+        medians.push_back(median);
+        int worst_key = lo;
+        double worst = 0.0;
+        for (int key = lo; key <= hi; ++key) {
+            const double d = levels[static_cast<std::size_t>(key - lo)] - median;
+            if (std::abs(d) > std::abs(worst)) {
+                worst = d;
+                worst_key = key;
+            }
+        }
+        say("  layer %s (vel %d-%d) at vel %d: median %.1f LUFS, %.1f..%.1f across keys (worst key %d %+.1f dB), "
+            "neighbours at most %.1f dB apart\n",
+            r.layers[l].name.c_str(), r.layers[l].vel_lo, r.layers[l].vel_hi, r.layers[l].vel_hi, median, sorted.front(),
+            sorted.back(), worst_key, worst, adjacent);
+        if (std::abs(worst) > r.max_spread_db) {
+            fail("%s: layer %s's key %d is %+.1f dB from the layer's median", r.name.c_str(), r.layers[l].name.c_str(),
+                 worst_key, worst);
+        }
+    }
+    for (std::size_t l = 1; l < r.layers.size(); ++l) {
+        // The step at the layer boundary: the upper layer at its lowest velocity
+        // (the engine's gain is linear in velocity) against the lower at its top.
+        std::vector<double> steps;
+        for (int key = lo; key <= hi; ++key) {
+            const double upper = rows[l][static_cast<std::size_t>(key - lo)].lufs +
+                                 20.0 * std::log10(static_cast<double>(r.layers[l].vel_lo) / r.layers[l].vel_hi);
+            steps.push_back(upper - rows[l - 1][static_cast<std::size_t>(key - lo)].lufs);
+        }
+        std::sort(steps.begin(), steps.end());
+        say("  layers %s -> %s at vel %d/%d: a step of %+.1f dB (median; %+.1f..%+.1f across keys)\n",
+            r.layers[l - 1].name.c_str(), r.layers[l].name.c_str(), r.layers[l - 1].vel_hi, r.layers[l].vel_lo,
+            steps[steps.size() / 2], steps.front(), steps.back());
+        if (medians[l] <= medians[l - 1]) {
+            fail("%s: layer %s isn't louder than %s", r.name.c_str(), r.layers[l].name.c_str(),
+                 r.layers[l - 1].name.c_str());
+        }
+    }
+    if (r.sustain) {
+        double click = 0.0;
+        double ripple = 0.0;
+        int click_key = lo;
+        int ripple_key = lo;
+        std::vector<double> clicks;
+        for (std::size_t l = 0; l < r.layers.size(); ++l) {
+            for (int key = lo; key <= hi; ++key) {
+                const Row& row = rows[l][static_cast<std::size_t>(key - lo)];
+                clicks.push_back(row.click_db);
+                if (row.click_db > click) {
+                    click = row.click_db;
+                    click_key = key;
+                }
+                if (row.ripple_db - row.source_ripple_db > ripple) {
+                    ripple = row.ripple_db - row.source_ripple_db;
+                    ripple_key = key;
+                }
+            }
+        }
+        std::sort(clicks.begin(), clicks.end());
+        say("  loops held (several passes over each seam): click score median %.1f dB, worst %.1f dB (key %d); "
+            "level ripple (50 ms) at most %+.1f dB over its source's own (key %d)\n",
+            clicks[clicks.size() / 2], click, click_key, ripple, ripple_key);
+        if (ripple > r.max_ripple_db) {
+            fail("%s: key %d's held note ripples %.1f dB more than its source", r.name.c_str(), ripple_key, ripple);
+        }
+        if (click > r.max_click_db) {
+            fail("%s: key %d's held note has a click score of %.1f dB", r.name.c_str(), click_key, click);
+        }
+    }
+    if (dry.engine->keys_not_cached() != 0) {
+        say("  note: %llu notes played uncached\n", static_cast<unsigned long long>(dry.engine->keys_not_cached()));
+    }
+    // With the sound's TRACK FX: a single note and a full chord at full velocity.
+    Renderer wet(b.state, rate, true);
+    const int mid = std::clamp(60, lo, hi);
+    wet.note(mid, 127, std::max(1.5, r.hold_s), tail + 1.5, left, right);
+    const double wet_lufs = in::loudest_momentary_lufs(stereo(left, right, rate));
+    const double wet_peak = in::db_of_gain(in::peak(stereo(left, right, rate)));
+    for (int k : {mid - 12, mid - 5, mid, mid + 4, mid + 7, mid + 12}) {
+        if (k >= lo && k <= hi) {
+            (void)wet.engine->push_command(e::Command::make_note_on(static_cast<std::uint8_t>(k), 1.0f, 0, 0));
+        }
+    }
+    std::vector<float> cl;
+    std::vector<float> cr;
+    wet.run(static_cast<std::int64_t>(2.0 * rate), &cl, &cr);
+    for (int k : {mid - 12, mid - 5, mid, mid + 4, mid + 7, mid + 12}) {
+        if (k >= lo && k <= hi) {
+            (void)wet.engine->push_command(e::Command::make_note_off(static_cast<std::uint8_t>(k), 0, 0));
+        }
+    }
+    wet.run(static_cast<std::int64_t>((tail + 1.5) * rate), &cl, &cr);
+    const double chord_lufs = in::loudest_momentary_lufs(stereo(cl, cr, rate));
+    const double chord_peak = in::db_of_gain(in::peak(stereo(cl, cr, rate)));
+    say("  with its TRACK FX: key %d at vel 127 %.1f LUFS, peak %.1f dBFS; a 6-note chord at vel 127 %.1f LUFS, "
+        "peak %.1f dBFS (the master LIMIT off)\n",
+        mid, wet_lufs, wet_peak, chord_lufs, chord_peak);
+    if (wet_peak >= 0.0) {
+        fail("%s: a single note with its TRACK FX clips (%.2f dBFS)", r.name.c_str(), wet_peak);
+    }
+    if (demo) {
+        // A scale up two octaves and the chord, to listen to.
+        std::vector<float> dl;
+        std::vector<float> dr;
+        Renderer d(b.state, rate, true);
+        for (int k = std::max(lo, 48); k <= std::min(hi, 72); ++k) {
+            static constexpr int major[12] = {1, 0, 1, 0, 1, 1, 0, 1, 0, 1, 0, 1};
+            if (major[k % 12] == 0) {
+                continue;
+            }
+            (void)d.engine->push_command(e::Command::make_note_on(static_cast<std::uint8_t>(k), 100.0f / 127.0f, 0, 0));
+            d.run(static_cast<std::int64_t>(0.35 * rate), &dl, &dr);
+            (void)d.engine->push_command(e::Command::make_note_off(static_cast<std::uint8_t>(k), 0, 0));
+        }
+        d.run(static_cast<std::int64_t>(1.0 * rate), &dl, &dr);
+        dl.insert(dl.end(), cl.begin(), cl.end());
+        dr.insert(dr.end(), cr.begin(), cr.end());
+        fs::create_directories(out_dir / "demo");
+        write_wav(out_dir / "demo" / (r.stem() + ".wav"), dl, dr, rate);
+    }
+    say("  checked in %.1f s\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count());
+}
+
+// ---- the pack ------------------------------------------------------------------------------
+
+struct Options {
+    fs::path pack;
+    fs::path sources;
+    fs::path out;
+    std::vector<std::string> only;
+    bool demo = false;
+};
+
+std::vector<std::string> split(const std::string& s, char by)
+{
+    std::vector<std::string> out;
+    std::stringstream ss(s);
+    std::string part;
+    while (std::getline(ss, part, by)) {
+        if (!part.empty()) {
+            out.push_back(part);
+        }
+    }
+    return out;
+}
+
+int run(const Options& o)
+{
+    const juce::var pack = read_json(o.pack);
+    p::PackInfo info;
+    info.name = text(pack, "name", "INSTRUMENTS");
+    info.version = text(pack, "version");
+    info.credits = text(pack, "credits");
+    if (!p::PackFile::valid_version(info.version)) {
+        throw BuildError("instruments-pack.json: no valid version");
+    }
+    const double pack_budget = num(pack, "budget_mb", 150.0) * 1e6;
+    const auto instrument_budget = static_cast<std::uint64_t>(num(pack, "instrument_budget_mb", 96.0) * 1e6);
+    std::vector<Recipe> recipes;
+    if (const juce::var& list = pack["recipes"]; list.isArray()) {
+        for (const auto& item : *list.getArray()) {
+            recipes.push_back(read_recipe(o.pack.parent_path() / fs::path(item.toString().toStdString())));
+        }
+    }
+    if (recipes.empty()) {
+        throw BuildError("instruments-pack.json lists no recipes");
+    }
+    say("instruments pack %s %s: %zu recipes; sources %s; out %s\n", info.name.c_str(), info.version.c_str(),
+        recipes.size(), o.sources.string().c_str(), o.out.string().c_str());
+    fs::create_directories(o.out);
+    std::vector<fs::path> sources;
+    std::uint64_t decoded_total = 0;
+    for (const auto& r : recipes) {
+        if (!o.only.empty() && std::find(o.only.begin(), o.only.end(), r.stem()) == o.only.end()) {
+            continue;
+        }
+        Built b = build(r, o.sources, o.out, instrument_budget);
+        check(r, b, o.out, o.demo);
+        info.sounds.push_back({r.name, r.group, r.file});
+        sources.push_back(b.sound_file);
+        decoded_total += b.decoded_bytes;
+    }
+    // The README: the pack, the credits, each instrument's source.
+    std::string readme;
+    if (const juce::var& lines = pack["readme"]; lines.isArray()) {
+        for (const auto& line : *lines.getArray()) {
+            readme += line.toString().toStdString() + "\r\n";
+        }
+    }
+    readme += "\r\nInstruments:\r\n";
+    for (std::size_t i = 0; i < info.sounds.size(); ++i) {
+        const auto& r = *std::find_if(recipes.begin(), recipes.end(),
+                                      [&](const Recipe& x) { return x.file == info.sounds[i].file; });
+        readme += "- " + r.name + " (" + r.group + "): " + r.credit + "\r\n";
+    }
+    std::string file_name = "pun-instruments-" + info.version + std::string(p::PackFile::extension);
+    const fs::path pack_path = o.out / file_name;
+    if (!o.only.empty()) {
+        say("\n(--only: the pack is written with these sounds alone)\n");
+    }
+    const auto written = p::PackFile::write(pack_path, info, sources, {{"README.txt", readme}});
+    if (!written) {
+        throw BuildError("the pack wasn't written: " + written.reason);
+    }
+    const auto checked = p::PackFile::check(pack_path);
+    const auto pack_bytes = fs::file_size(pack_path);
+    say("\n== the pack ==\n  %s\n  %zu sounds, %.1f MB to download, %.1f MB decoded in all; checked: %s\n",
+        pack_path.string().c_str(), info.sounds.size(), static_cast<double>(pack_bytes) / 1e6,
+        static_cast<double>(decoded_total) / 1e6, checked ? "every sound reads" : (checked.reason + " " + checked.detail).c_str());
+    if (!checked) {
+        fail("the pack doesn't check: %s %s", checked.reason.c_str(), checked.detail.c_str());
+    }
+    if (static_cast<double>(pack_bytes) > pack_budget) {
+        fail("the pack is %.1f MB, over the %.0f MB budget", static_cast<double>(pack_bytes) / 1e6, pack_budget / 1e6);
+    }
+    say("\n%s\n", failures == 0 ? "ALL CHECKS PASSED" : (std::to_string(failures) + " CHECK(S) FAILED").c_str());
+    std::ofstream(o.out / "build-report.txt", std::ios::binary) << report_text;
+    return failures == 0 ? 0 : 1;
+}
+
+} // namespace
+
+// --probe <wav> <note>: which octave of the note the file sounds (the
+// highest octave whose period correlates; for a recipe's "transpose").
+int probe(const fs::path& file, int note)
+{
+    in::Audio a = in::to_mono(read_wav(file));
+    const in::Region steady = in::steady_region(a, 3.0);
+    const auto from = static_cast<std::size_t>(steady.length() > 0 ? steady.start : a.frames() / 4);
+    const auto n = std::min<std::size_t>(a.channels[0].size() - from, static_cast<std::size_t>(0.5 * a.rate));
+    const std::span<const float> x(a.channels[0].data() + from, n);
+    // The energy at each octave of the note (the best within +-40 cents,
+    // Hann-windowed DFT): below the fundamental there is none.
+    std::printf("%s (note %d), dB at octaves:", file.filename().string().c_str(), note);
+    std::vector<double> levels;
+    for (int octave = -2; octave <= 2; ++octave) {
+        double best = 0.0;
+        for (int cents = -40; cents <= 40; cents += 5) {
+            const double hz = in::note_hz(note + 12 * octave) * std::exp2(cents / 1200.0);
+            double re = 0.0;
+            double im = 0.0;
+            for (std::size_t i = 0; i < n; ++i) {
+                const double w = 0.5 - 0.5 * std::cos(2.0 * 3.141592653589793 * static_cast<double>(i) / static_cast<double>(n));
+                const double ph = 2.0 * 3.141592653589793 * hz * static_cast<double>(i) / a.rate;
+                re += w * x[i] * std::cos(ph);
+                im += w * x[i] * std::sin(ph);
+            }
+            best = std::max(best, std::sqrt(re * re + im * im));
+        }
+        levels.push_back(best);
+    }
+    const double top = *std::max_element(levels.begin(), levels.end());
+    for (std::size_t i = 0; i < levels.size(); ++i) {
+        std::printf("  %+d: %.0f", static_cast<int>(i) - 2, in::db_of_gain(levels[i] / top));
+    }
+    std::printf("\n");
+    return 0;
+}
+
+int main(int argc, char** argv)
+{
+    if (argc == 4 && std::string(argv[1]) == "--probe") {
+        try {
+            return probe(fs::path(argv[2]), std::stoi(argv[3]));
+        } catch (const std::exception& ex) {
+            std::fprintf(stderr, "%s\n", ex.what());
+            return 2;
+        }
+    }
+    Options o;
+    for (int i = 1; i < argc; ++i) {
+        const std::string arg = argv[i];
+        const auto value = [&]() -> std::string {
+            if (i + 1 >= argc) {
+                throw BuildError(arg + " needs a value");
+            }
+            return argv[++i];
+        };
+        try {
+            if (arg == "--pack") {
+                o.pack = fs::path(value());
+            } else if (arg == "--sources") {
+                o.sources = fs::path(value());
+            } else if (arg == "--out") {
+                o.out = fs::path(value());
+            } else if (arg == "--only") {
+                o.only = split(value(), ',');
+            } else if (arg == "--debug-key") {
+                debug_key = std::stoi(value());
+            } else if (arg == "--demo") {
+                o.demo = true;
+            } else {
+                std::fprintf(stderr, "unknown argument %s\n", arg.c_str());
+                return 2;
+            }
+        } catch (const std::exception& ex) {
+            std::fprintf(stderr, "%s\n", ex.what());
+            return 2;
+        }
+    }
+    if (o.pack.empty() || o.sources.empty() || o.out.empty()) {
+        std::fprintf(stderr, "usage: make_instruments_pack --pack <instruments-pack.json> --sources <folder> --out "
+                             "<folder> [--only <stem>,...] [--demo]\n");
+        return 2;
+    }
+    try {
+        return run(o);
+    } catch (const std::exception& ex) {
+        say("\nBUILD FAILED: %s\n", ex.what());
+        std::error_code ec;
+        fs::create_directories(o.out, ec);
+        std::ofstream(o.out / "build-report.txt", std::ios::binary) << report_text;
+        return 2;
+    }
+}

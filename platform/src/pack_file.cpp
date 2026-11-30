@@ -429,7 +429,8 @@ PackReadResult PackFile::check(const fs::path& path, const PackProgress& progres
 
 // ---- writing ---------------------------------------------------------------------
 
-SetWriteResult PackFile::write(const fs::path& path, const PackInfo& info, const std::vector<fs::path>& sources)
+SetWriteResult PackFile::write(const fs::path& path, const PackInfo& info, const std::vector<fs::path>& sources,
+                               const std::vector<PackTextEntry>& extras)
 {
     SetWriteResult r;
     try {
@@ -455,6 +456,14 @@ SetWriteResult PackFile::write(const fs::path& path, const PackInfo& info, const
                 return r;
             }
             zip.addFile(to_juce(sources[i]), 0, str(info.sounds[i].file)); // stored
+        }
+        for (const auto& extra : extras) {
+            if (extra.name.empty() || extra.name == pack_json_name) {
+                r.reason = std::string(pack_reason::cant_write);
+                return r;
+            }
+            zip.addEntry(std::make_unique<juce::MemoryInputStream>(extra.text.data(), extra.text.size(), true),
+                         json_compression, str(extra.name), juce::Time::getCurrentTime());
         }
         fs::path tmp = path;
         tmp += ".tmp";
