@@ -232,6 +232,7 @@ if(TARGET platform)
         fast/dspreset_import_test.cpp
         fast/set_fuzz_test.cpp
         fast/set_migration_test.cpp
+        fast/legacy_sends_test.cpp
         fast/set_save_stream_test.cpp
         fast/sfz_import_test.cpp
         fast/set_io_test.cpp

@@ -211,6 +211,7 @@ private:
         double since_ms = -1.0;
         int idle_ticks = 0;
         bool recovered = false; // RECOVER: the recovery file's set
+        std::string note;       // issue #222: what moving a 3.0.1 set's sends did ("": nothing)
     };
     struct Writing {
         std::uint64_t ticket = 0;
@@ -277,6 +278,7 @@ private:
     ui::AutosaveTimer timer_;
     std::optional<platform::RecoveryInfo> recovery_info_; // the offered file's recovery.json
     std::optional<engine::SetState> recovered_; // read at start, kept for RECOVER
+    std::string recovered_note_;                // its note (issue #222), shown once it opens
     std::uint64_t offer_ticket_ = 0;
     std::uint64_t autosave_ticket_ = 0;
     // Issue #200: what the last autosave wrote, so the next one copies the

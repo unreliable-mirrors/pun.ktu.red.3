@@ -4,6 +4,10 @@
 #include <pun/platform/set_file.hpp>
 
 #include <pun/engine/chain.hpp>
+#include <pun/engine/delay_effect.hpp>
+#include <pun/engine/effect.hpp>
+#include <pun/engine/reverb_network.hpp>
+#include <pun/engine/track_channel.hpp>
 
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_core/juce_core.h>
@@ -1990,7 +1994,137 @@ SetReadResult parse_json(std::string_view json, std::vector<SampleRef>* refs, ju
     }
 }
 
+// ---- 3.0.1 sends into slots (issue #222, ADR 0245) ---------------------------
+
+// `v` within [lo, hi]; not a number: `def`.
+float legacy_clamp(float v, float lo, float hi, float def) noexcept
+{
+    return std::isnan(v) ? def : std::clamp(v, lo, hi);
+}
+
+// A choice: rounded within [0, hi].
+int legacy_choice(float v, int hi, int def) noexcept
+{
+    return std::isnan(v) ? def : static_cast<int>(std::lround(std::clamp(v, 0.0f, static_cast<float>(hi))));
+}
+
+// The return DELAY's settings (the old DelayParam's order: time_mode,
+// division, feel, free_ms, feedback, hp_hz, lp_hz, mix, ping_pong,
+// tail_on_stop) as a DELAY slot's parameters.
+engine::SetFxSlot legacy_delay_slot(const LegacyReturns& r, float mix)
+{
+    using D = engine::DelayEffect;
+    const auto& d = r.delay;
+    engine::SetFxSlot s;
+    s.type = engine::EffectType::delay;
+    s.mix = mix;
+    s.params = engine::default_effect_params(s.type).values;
+    s.params[D::time_mode] = static_cast<float>(legacy_choice(d[0], 1, 0));
+    const int division = legacy_choice(d[1], 4, 2); // 1/2 .. 1/32
+    const int feel = legacy_choice(d[2], 2, 2);     // straight, T, D
+    s.params[D::rate] = static_cast<float>(division * 3 + feel);
+    s.params[D::free_ms] = legacy_clamp(d[3], D::min_ms, D::max_ms, D::default_ms);
+    s.params[D::feedback] = legacy_clamp(d[4], 0.0f, D::max_feedback, D::default_feedback);
+    s.params[D::hp_hz] = legacy_clamp(d[5], D::min_hz, D::max_hz, D::default_hp_hz);
+    s.params[D::lp_hz] = legacy_clamp(d[6], D::min_hz, D::max_hz, D::default_lp_hz);
+    s.params[D::ping_pong] = static_cast<float>(legacy_choice(d[8], 1, 0));
+    s.params[D::tail_on_stop] = static_cast<float>(legacy_choice(d[9], 1, 1));
+    return s;
+}
+
+// The return REVERB's settings (ReverbParam's order) as a REVERB slot's.
+engine::SetFxSlot legacy_reverb_slot(const LegacyReturns& r, float mix)
+{
+    engine::SetFxSlot s;
+    s.type = engine::EffectType::reverb;
+    s.mix = mix;
+    s.params = engine::default_effect_params(s.type).values;
+    for (std::size_t i = 0; i < engine::reverb_param_count; ++i) {
+        const auto p = static_cast<engine::ReverbParam>(i);
+        const engine::ReverbParamInfo& info = engine::reverb_param_info(p);
+        const float v = legacy_clamp(r.reverb[i], info.min, info.max, info.def);
+        const bool choice = p == engine::ReverbParam::freeze || p == engine::ReverbParam::tail_on_stop;
+        s.params[i] = choice ? std::round(v) : v;
+    }
+    return s;
+}
+
 } // namespace
+
+LegacyMigration move_legacy_sends(engine::SetState& state, const LegacySendsAndReturns& legacy)
+{
+    LegacyMigration m;
+    if (!legacy.any_send()) {
+        return m;
+    }
+    const LegacyReturns& r = legacy.returns;
+    // Each return's wet: the DELAY's own Mix; the REVERB was 100% wet.
+    const std::array<double, 2> wet{legacy_clamp(r.delay[7], 0.0f, 1.0f, 1.0f), 1.0};
+    const std::array<bool, 2> on{r.delay_on, r.reverb_on};
+    const std::size_t n = std::min(legacy.sends.size(), state.channels.size());
+    for (std::size_t t = 0; t < n; ++t) {
+        auto& slots = state.channels[t].fx.slots;
+        // The first empty slot after the channel's last effect.
+        std::size_t next = 0;
+        for (std::size_t i = 0; i < slots.size(); ++i) {
+            if (slots[i].type != engine::EffectType::none) {
+                next = i + 1;
+            }
+        }
+        bool moved = false;
+        for (std::size_t i = 0; i < 2; ++i) {
+            const LegacySend& send = legacy.sends[t][i];
+            if (!(send.amount_db > -std::numeric_limits<float>::infinity())) {
+                continue; // off (or not a number)
+            }
+            if (!on[i]) {
+                ++m.off_return; // the return passed it dry: a copy of the track, no effect
+                continue;
+            }
+            // level_gain: the old sends' and Return levels' own scale (-inf..+6 dB).
+            const double k = static_cast<double>(engine::level_gain(send.amount_db)) *
+                             static_cast<double>(engine::level_gain(r.level_db[i])) * wet[i];
+            if (!(k > 0.0)) {
+                ++m.silent;
+                continue;
+            }
+            if (next >= slots.size()) {
+                ++m.no_room;
+                continue;
+            }
+            const auto mix = static_cast<float>(k / (1.0 + k));
+            slots[next++] = i == 0 ? legacy_delay_slot(r, mix) : legacy_reverb_slot(r, mix);
+            ++m.moved;
+            moved = true;
+        }
+        if (moved) {
+            ++m.tracks;
+        }
+    }
+    return m;
+}
+
+std::string legacy_sends_note(const LegacyMigration& m)
+{
+    std::string text;
+    const auto part = [&text](std::size_t count, const char* one, const char* many) {
+        if (count == 0) {
+            return;
+        }
+        if (!text.empty()) {
+            text += " \xc2\xb7 "; // " · "
+        }
+        text += std::to_string(count);
+        text += count == 1 ? one : many;
+    };
+    if (m.tracks > 0) {
+        text = "SENDS MOVED INTO SLOTS ON " + std::to_string(m.tracks) + (m.tracks == 1 ? " TRACK" : " TRACKS");
+    }
+    part(m.off_return, " SEND INTO AN OFF RETURN DROPPED", " SENDS INTO AN OFF RETURN DROPPED");
+    part(m.silent, " SEND INTO A SILENT RETURN DROPPED", " SENDS INTO A SILENT RETURN DROPPED");
+    part(m.no_room, " SEND WITHOUT A FREE SLOT DROPPED", " SENDS WITHOUT A FREE SLOT DROPPED");
+    return text;
+}
 
 std::string SetFile::to_json(const engine::SetState& state) { return json_text(state, name_samples(state)); }
 
@@ -1998,6 +2132,7 @@ SetReadResult SetFile::from_json(std::string_view json)
 {
     SetReadResult r = parse_json(json, nullptr, nullptr);
     if (r.state) {
+        r.migrated = move_legacy_sends(*r.state, r.legacy); // issue #222
         engine::clamp_set_state(*r.state);
     }
     return r;
@@ -2569,6 +2704,7 @@ SetReadResult read_zip(const fs::path& path, const char* entry_name, std::string
         if (!r.state) {
             return r;
         }
+        r.migrated = move_legacy_sends(*r.state, r.legacy); // issue #222: 3.0.1's sends into slots
         if (auto reason = read_samples(zip, samples, refs, *r.state); !reason.empty()) {
             return failed_read(reason);
         }

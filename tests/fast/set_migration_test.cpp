@@ -13,6 +13,7 @@
 #include "support/temp_path.hpp"
 #include "support/test_samples.hpp"
 
+#include <pun/engine/delay_effect.hpp>
 #include <pun/engine/engine.hpp>
 #include <pun/engine/set_state.hpp>
 #include <pun/platform/recovery_file.hpp>
@@ -234,6 +235,17 @@ TEST_CASE("a stored set without warp markers opens with none (ADR 0218)", "[sets
     CHECK(s.tracks[0].a.shape.warp.count == 0);
 }
 
+TEST_CASE("a stored 3.0.1 set with sends opens with DELAYs and REVERBs in slots (ADR 0245)", "[sets][file][migration]")
+{
+    // Issue #222; the slots' settings and Mix in legacy_sends_test.cpp.
+    const SetState s = check_migrates("0245-sends");
+    REQUIRE(s.channels.size() == 4);
+    CHECK(s.channels[0].fx.slots[0].type == pun::engine::EffectType::delay);
+    CHECK(s.channels[0].fx.slots[1].type == pun::engine::EffectType::reverb);
+    CHECK(s.channels[1].fx.slots[3].type == pun::engine::EffectType::delay);
+    CHECK(s.channels[2].fx.slots[4].type == pun::engine::EffectType::reverb);
+}
+
 TEST_CASE("the stored full set opens with every section", "[sets][file][migration]")
 {
     const SetState s = open_stored("full");
@@ -263,6 +275,11 @@ TEST_CASE("the stored full set opens with every section", "[sets][file][migratio
     REQUIRE(s.channels.size() == 2);
     CHECK(s.channels[0].fx.slots[0].type == pun::engine::EffectType::bitcrusher);
     CHECK(s.channels[0].fx.slots[2].type == pun::engine::EffectType::lofi);
+    // Issue #222: its send A (-6 dB into return A at -3 dB, the DELAY ON and
+    // wet only) moved into the slot after the LO-FI; B was at -inf.
+    CHECK(s.channels[0].fx.slots[3].type == pun::engine::EffectType::delay);
+    CHECK(s.channels[0].fx.slots[3].params[pun::engine::DelayEffect::rate] == 9.0f); // 1/16 straight
+    CHECK(s.channels[0].fx.slots[4] == pun::engine::SetFxSlot{});
     CHECK(s.channels[0].midi_fx.slots[0].type == pun::engine::MidiFxType::chord);
     CHECK(s.clips.size() == 2);
     CHECK(s.scenes.size() == 2);

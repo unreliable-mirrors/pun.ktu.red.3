@@ -20,7 +20,8 @@
 //     "tracks": [ <track>, ... ],       track 1 first
 //     "channels": [ <channel>, ... ],   track 1's first (issue #137)
 //     (sets before ADR 0245 also have "returns": read into
-//      SetReadResult::legacy, never written; see LegacySendsAndReturns)
+//      SetReadResult::legacy, never written; their sends move into TRACK FX
+//      slots on read: move_legacy_sends, issue #222)
 //     "master": { "comp": <comp>,
 //       "limit": { "on", "true_peak", "ceiling_db", "release_ms", "lookahead_ms" },
 //       "level_db": <db> },
@@ -100,7 +101,8 @@
 //   <db> = a number, or "-inf" (all the way down)
 //   <channel> = { "level_db": <db>, "pan", "mute",
 //     (before ADR 0245 also "sends": [ { "amount_db": <db>, "tap": "post" | "pre" },
-//      ... ], A, B: read into SetReadResult::legacy, never written)
+//      ... ], A, B: read into SetReadResult::legacy and moved into slots,
+//      never written)
 //     "comp": <comp>,
 //     "fx": { "bypass", "slots": [ <fx slot> | null, ... ] },          slot 1 first
 //     "midi_fx": { "bypass", "slots": [ <midi fx slot> | null, ... ] } }
@@ -193,9 +195,8 @@ struct SetWriteResult {
 // The sends and returns of a set written before ADR 0245 (3.0.1), which the
 // engine no longer has (issue #221). The reader keeps what the file held,
 // as written (not clamped; a missing key keeps the 3.0.1 default), for
-// issue #222 to move into TRACK FX slots on load (ADR 0245: a send above
-// -inf becomes a DELAY (A) or a REVERB (B) with the return's settings, Mix
-// k / (1 + k), k = gain x return level x wet). Nothing writes them.
+// issue #222 to move into TRACK FX slots on load (move_legacy_sends, below).
+// Nothing writes them.
 struct LegacySend {
     float amount_db = -std::numeric_limits<float>::infinity(); // -inf: off
     bool pre = false;                                           // "tap": "pre"
@@ -234,11 +235,45 @@ struct LegacySendsAndReturns {
     }
 };
 
+// What moving an old set's sends into slots did (issue #222, ADR 0245):
+// the tracks that got a DELAY or REVERB, and the sends above -inf dropped,
+// by why.
+struct LegacyMigration {
+    std::size_t tracks = 0;     // tracks with a send moved into a slot
+    std::size_t moved = 0;      // sends moved (DELAY or REVERB slots made)
+    std::size_t off_return = 0; // into a return whose effect was OFF (only a dry copy)
+    std::size_t silent = 0;     // into a return at -inf, or a DELAY at Mix 0: nothing heard
+    std::size_t no_room = 0;    // no empty slot after the track's last effect
+    [[nodiscard]] std::size_t dropped() const noexcept { return off_return + silent + no_room; }
+    [[nodiscard]] bool any() const noexcept { return moved > 0 || dropped() > 0; }
+};
+
+// Moves `legacy`'s sends into `state`'s TRACK FX (issue #222, ADR 0245), the
+// reader's step after the JSON (before clamp_set_state). Per channel, a send
+// above -inf becomes a DELAY (A) or a REVERB (B) with the return's settings,
+// in the first empty slots after the channel's last effect, A before B:
+//   DELAY: time_mode, rate = division x 3 + feel, free_ms, feedback, HP, LP,
+//          PING, tail_on_stop;  REVERB: size, decay, pre, damp, width,
+//          freeze, tail_on_stop (each clamped to the effect's range);
+//   Mix = k / (1 + k), k = the send's gain x the Return level's x the
+//         return's wet (the return DELAY's own Mix; the REVERB was all wet);
+//   PRE moves as POST; ON, the chain's bypass as it was.
+// Dropped (and counted): a send into a return whose effect was OFF, one
+// whose k is 0, and one with no empty slot left.
+LegacyMigration move_legacy_sends(engine::SetState& state, const LegacySendsAndReturns& legacy);
+
+// The note on load (issue #222), "" when nothing moved or was dropped:
+//   "SENDS MOVED INTO SLOTS ON 5 TRACKS · 2 SENDS INTO AN OFF RETURN DROPPED"
+// (each part only when it counts; " · " between).
+[[nodiscard]] std::string legacy_sends_note(const LegacyMigration& m);
+
 struct SetReadResult {
     std::optional<engine::SetState> state; // set when the file was read
     std::string reason;                    // empty when read
-    // Issue #221: an old set's sends and returns, unused until #222.
+    // Issue #221: an old set's sends and returns, as written.
     LegacySendsAndReturns legacy;
+    // Issue #222: what moving them into slots did (already done in `state`).
+    LegacyMigration migrated;
 
     explicit operator bool() const noexcept { return state.has_value(); }
 };

@@ -29,6 +29,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -505,4 +506,58 @@ TEST_CASE("set session: OPEN RECENT lists the sets opened and saved, kept in the
         SetSession again(r.engine, r.model, other, std::move(hooks), r.temp.dir / "sets", recent_file);
         CHECK(again.recent().empty());
     }
+}
+
+namespace {
+
+// Issue #222: a 3.0.1 set (no samples) with sends, packed as its zip. Return
+// A's DELAY OFF: T1's and T2's sends A are dropped; T1's and T3's sends B
+// move into a REVERB each.
+void pack_301_set(const fs::path& path)
+{
+    const std::string json = R"({ "format": 1, "app": "pun.ktu.red.3", "transport": { "tempo_bpm": 111 },
+        "channels": [ { "sends": [ { "amount_db": -6 }, { "amount_db": -10, "tap": "pre" } ] },
+                      { "sends": [ { "amount_db": 0 } ] },
+                      { "sends": [ { "amount_db": "-inf" }, { "amount_db": -3 } ] } ],
+        "returns": { "level_db": [ 0, -2 ], "delay": { "on": false }, "reverb": { "on": true, "size": 0.8 } } })";
+    juce::ZipFile::Builder zip;
+    zip.addEntry(std::make_unique<juce::MemoryInputStream>(json.data(), json.size(), true), 6, "set.json",
+                 juce::Time::getCurrentTime());
+    juce::FileOutputStream out(to_juce(path));
+    REQUIRE(out.openedOk());
+    REQUIRE(zip.writeToStream(out, nullptr));
+}
+
+} // namespace
+
+TEST_CASE("set session: a 3.0.1 set's sends move into slots, and the message says so", "[ui][sets]")
+{
+    Rig r;
+    auto& s = *r.session;
+    const fs::path old = r.temp.dir / "Old Sends.punk3";
+    pack_301_set(old);
+    s.open_path(old);
+    REQUIRE(r.settle());
+    CHECK(r.last() ==
+          "OPENED OLD SENDS \xc2\xb7 SENDS MOVED INTO SLOTS ON 2 TRACKS \xc2\xb7 2 SENDS INTO AN OFF RETURN DROPPED");
+    CHECK(r.messages.back().second == u::MessageKind::info);
+    CHECK(r.tempo() == 111.0);
+    CHECK(r.engine.track_fx(0).slots[0].type == e::EffectType::reverb);
+    CHECK(r.engine.track_fx(0).slots[1].type == e::EffectType::none);
+    CHECK(r.engine.track_fx(1).slots[0].type == e::EffectType::none);
+    CHECK(r.engine.track_fx(2).slots[0].type == e::EffectType::reverb);
+    CHECK_FALSE(s.dirty());
+
+    // Saved, it is in the new format: opened again, nothing moves, no note.
+    s.command(u::SetCommand::save);
+    REQUIRE(r.settle());
+    CHECK(r.last() == "SAVED OLD SENDS");
+    s.command(u::SetCommand::new_set);
+    REQUIRE(r.settle());
+    s.open_path(old);
+    REQUIRE(r.settle());
+    CHECK(r.last() == "OPENED OLD SENDS");
+    CHECK(r.engine.track_fx(0).slots[0].type == e::EffectType::reverb);
+    CHECK(r.engine.track_fx(2).slots[0].type == e::EffectType::reverb);
+    CHECK(r.engine.track_fx(0).slots[1].type == e::EffectType::none);
 }

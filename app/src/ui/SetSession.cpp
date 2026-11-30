@@ -205,6 +205,7 @@ void SetSession::offer_read(platform::SetIo::Done done)
     rules_.read(ok);
     if (ok) {
         recovered_ = std::move(*done.read.state);
+        recovered_note_ = platform::legacy_sends_note(done.read.migrated); // issue #222
         std::string name = "UNTITLED";
         std::int64_t written = 0;
         if (recovery_info_) {
@@ -244,6 +245,8 @@ void SetSession::start_recover()
     recovered_.reset();
     std::filesystem::path own = recovery_info_ ? recovery_info_->set_path : std::filesystem::path();
     start_replace(std::move(state), std::move(own)); // its own path, never the recovery file's
+    open_.note = std::move(recovered_note_);
+    recovered_note_.clear();
     open_.recovered = true;
 }
 
@@ -665,6 +668,7 @@ void SetSession::open_read(platform::SetIo::Done done)
         return;
     }
     start_replace(std::move(*done.read.state), std::move(done.path));
+    open_.note = platform::legacy_sends_note(done.read.migrated); // issue #222
 }
 
 void SetSession::start_replace(engine::SetState state, std::filesystem::path path)
@@ -722,6 +726,8 @@ void SetSession::replace()
     ++generation_;
     dirty_.mark_clean(mark()); // after the restore: its own changes are the opened set
     const bool recovered = open_.recovered;
+    // Issue #222: a 3.0.1 set's sends moved into slots, said after the name.
+    const juce::String note = open_.note.empty() ? juce::String() : str(" \xc2\xb7 " + open_.note);
     open_ = Open{};
     if (recovered) {
         // Recovered (#142): unsaved, whatever the mark; the recovery file
@@ -739,11 +745,11 @@ void SetSession::replace()
     if (!ok) {
         message("SET PARTLY OPENED: THE ENGINE WAS BUSY", ui::MessageKind::failure);
     } else if (recovered) {
-        message("RECOVERED " + str(name()));
+        message("RECOVERED " + str(name()) + note);
     } else if (path_.empty()) {
         message("NEW SET");
     } else {
-        message("OPENED " + str(name()));
+        message("OPENED " + str(name()) + note);
     }
     if (!path_.empty()) {
         remember(path_); // OPEN RECENT (#141)

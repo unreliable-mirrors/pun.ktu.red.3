@@ -38,6 +38,7 @@
 #include <chrono>
 #include <filesystem>
 #include <fstream>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -580,4 +581,35 @@ TEST_CASE("recovery: the offer in the top bar's message slot", "[ui][sets][recov
     juce::Image img(juce::Image::RGB, 1280, 48, true);
     juce::Graphics g(img);
     bar.paintEntireComponent(g, false);
+}
+
+TEST_CASE("recovery: a 3.0.1 recovery file's sends move into slots, and RECOVERED says so", "[ui][sets][recovery]")
+{
+    // Issue #222: left by 3.0.1, with a send into each return (both ON).
+    Rig r;
+    r.session.reset();
+    const std::string json = R"({ "format": 1, "app": "pun.ktu.red.3", "transport": { "tempo_bpm": 133 },
+        "channels": [ { "sends": [ { "amount_db": -6 }, { "amount_db": -10, "tap": "pre" } ] } ] })";
+    {
+        juce::ZipFile::Builder zip;
+        zip.addEntry(std::make_unique<juce::MemoryInputStream>(json.data(), json.size(), true), 6, "set.json",
+                     juce::Time::getCurrentTime());
+        fs::create_directories(r.recovery);
+        juce::FileOutputStream out(juce::File(juce::String(p::RecoveryFiles::set_file(r.recovery).wstring().c_str())));
+        REQUIRE(out.openedOk());
+        REQUIRE(zip.writeToStream(out, nullptr));
+    }
+    const p::RecoveryInfo info{r.temp.dir / "Old Gig.punk3", "OLD GIG", 1764150000000};
+    std::ofstream(p::RecoveryFiles::info_file(r.recovery), std::ios::binary) << p::RecoveryFiles::info_json(info);
+    r.start();
+    auto& s = *r.session;
+    REQUIRE(r.frames_until([&] { return s.offering(); }));
+    CHECK(s.offer_can_recover());
+    s.recover();
+    REQUIRE(r.settle());
+    CHECK(r.last() == "RECOVERED OLD GIG \xc2\xb7 SENDS MOVED INTO SLOTS ON 1 TRACK");
+    CHECK(r.tempo() == 133.0);
+    CHECK(r.engine.track_fx(0).slots[0].type == e::EffectType::delay);
+    CHECK(r.engine.track_fx(0).slots[1].type == e::EffectType::reverb);
+    CHECK(s.dirty()); // a recovered set is unsaved, as always
 }
