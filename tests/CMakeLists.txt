@@ -161,6 +161,7 @@ pun_add_test_suite(tests_fast fast
     fast/set_state_test.cpp
     fast/set_clips_test.cpp
     fast/set_modulators_test.cpp
+    fast/duplicate_track_test.cpp
     fast/slice_detect_test.cpp
     fast/slices_test.cpp
     fast/keymap_test.cpp

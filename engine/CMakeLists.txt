@@ -69,6 +69,7 @@ add_library(engine STATIC
     src/engine_chain.cpp
     src/engine_chain_play.cpp
     src/engine_set.cpp
+    src/engine_duplicate.cpp
     src/export_render.cpp
     src/worker_pool.cpp)
 add_library(pun::engine ALIAS engine)

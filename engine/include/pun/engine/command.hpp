@@ -38,6 +38,7 @@ enum class CommandType : std::uint8_t {
     modulation,   // a change to the modulation bank (issue #108; Engine::set_modulator, assign_modulation, ...)
     chain,        // the SONG CHAIN: play from a step, jump, next / previous, RESUME (issue #145)
     analysis_tap, // a spectrum analysis tap starts or stops (issue #223; Engine::add_analysis_tap, drop_analysis_tap)
+    join_track,   // DUPLICATE: a track's copy joins what the original plays, in sync (issue #232; Engine::duplicate_track)
 };
 
 enum class TransportAction : std::uint8_t {
@@ -213,6 +214,27 @@ struct AnalysisTapCommand {
     bool on;
 };
 
+// DUPLICATE (issue #232, ADR 0268; Engine::duplicate_track): track `dst`,
+// the copy of track `src`, joins what src plays. Sent twice, always due at
+// once (offset 0), so both apply on the same frame:
+//   - `pending` false: dst's channel, if MUTED, settles at once (no fade
+//     out of the gain it had); then, if src plays `from` (not no_clip),
+//     dst plays `to` from where src is: the same origin and position, so
+//     its next note on is src's (no sounding notes are copied).
+//   - `pending` true: if src has a launch of `from` waiting (no_clip: a
+//     stop), dst waits with a launch of `to` the same way (its quantize,
+//     its scene); if that launch has landed meanwhile (src plays `from`),
+//     dst joins it as above.
+// Ids above 2^24 - 1 can't be sent (Engine::duplicate_track leaves the copy
+// stopped then).
+struct JoinTrackCommand {
+    std::uint32_t from : 24;   // ClipId: src's
+    std::uint32_t src : 5;     // < 32 tracks (VoicePositionEvent::track_mask)
+    std::uint32_t pending : 1;
+    std::uint32_t to : 24;     // ClipId: dst's copy of `from`
+    std::uint32_t dst : 5;
+};
+
 struct Command {
     CommandType type;
     // Sample-accurate timing (ADR 0003, 0016): delay in samples from the start
@@ -241,6 +263,7 @@ struct Command {
         ModulationCommand modulation;
         ChainCommand chain;
         AnalysisTapCommand analysis_tap;
+        JoinTrackCommand join_track;
     } payload;
 
     [[nodiscard]] static constexpr Command make_note_on(std::uint8_t note, float velocity,
@@ -390,6 +413,15 @@ struct Command {
     {
         Command c{CommandType::analysis_tap, 0, {}};
         c.payload.analysis_tap = AnalysisTapCommand{id, slot, point, track, on};
+        return c;
+    }
+    // Sent by Engine::duplicate_track (issue #232).
+    [[nodiscard]] static constexpr Command make_join_track(std::uint8_t src, std::uint8_t dst, std::uint32_t from,
+                                                           std::uint32_t to, bool pending) noexcept
+    {
+        Command c{CommandType::join_track, 0, {}};
+        c.payload.join_track = JoinTrackCommand{from & 0xFFFFFFu, src & 0x1Fu, pending ? 1u : 0u, to & 0xFFFFFFu,
+                                                dst & 0x1Fu};
         return c;
     }
     // Sent by the Engine's modulation calls, with their request (issue #108).

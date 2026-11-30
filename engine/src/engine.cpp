@@ -2713,6 +2713,9 @@ void Engine::apply(const Command& command, std::int64_t now) noexcept
     case CommandType::analysis_tap:
         analysis_tap_command(command.payload.analysis_tap); // issue #223
         break;
+    case CommandType::join_track:
+        join_track_command(command.payload.join_track, now); // issue #232
+        break;
     }
 }
 

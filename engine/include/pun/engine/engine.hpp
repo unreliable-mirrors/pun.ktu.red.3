@@ -741,6 +741,50 @@ public:
     // of range, or if a command could not be sent (the rest is done).
     bool reset_track(std::size_t track);
 
+    // DUPLICATE (issue #232, ADR 0268). Control thread: `dst` becomes a
+    // copy of `src`. The app picks dst (the lowest engine track not on the
+    // TRACKS row: ui::TrackList::add; with all 16 on, TrackList::full()
+    // refuses before this); the engine can't tell a free track from an
+    // empty one in use, so it takes dst as given:
+    //   - dst is reset first (reset_track: nothing of what it held stays);
+    //   - the sound (capture_track / restore_track: sample or oscillator,
+    //     keymap, envelopes, filter, FM, tape; through the publish path, so
+    //     shaping, key detection and pitch caches run for dst on their
+    //     threads; loaded and recorded audio is shared, never copied);
+    //   - the channel (capture_channel: Level, Pan, COMP, TRACK FX and MIDI
+    //     FX with every slot's settings, GLIDE among them), MUTED, not
+    //     SOLO; CUE stays off; the input source, monitor and take length;
+    //   - every clip of src's (the clip in its slot of every scene, and the
+    //     clip it plays or waits to launch): one new clip per distinct clip
+    //     (ClipStore::duplicate: CLIP_012B, version 1, never LINKED, no undo
+    //     history), put in dst's slot of each scene where src's slot held
+    //     the original (a new scene version, no scene undo step). Two of
+    //     src's slots sharing a clip share its copy, as in src;
+    //   - if src plays a clip (or waits to launch one), dst plays (waits
+    //     for) its copy in sync: the same origin and position, from src's
+    //     next note on (join_track; see command.hpp), muted until unmuted;
+    //   - each modulation assignment that targets src (a per-track domain,
+    //     not SEL) gets a copy targeting dst, while the 256 last (the rest:
+    //     mod_dropped, as they were, targeting src). Modulators aren't
+    //     duplicated; one listening to src's notes still listens to src.
+    // Not copied: SOLO, CUE, REC arming; the app's MIDI learn bindings.
+    // Refused (nothing changed): src or dst out of range, src == dst, or a
+    // REC pass armed or recording on dst (it isn't free). A command that
+    // didn't get through (a full queue) leaves the copy partial: error
+    // queue_full. Allocates; the audio thread only takes up the setters,
+    // publishes and the two join_track commands.
+    enum class DuplicateError : std::uint8_t { none, out_of_range, same_track, dst_recording, queue_full };
+    struct DuplicateTrackResult {
+        bool ok = false; // the copy was made, every command sent
+        DuplicateError error = DuplicateError::none;
+        std::size_t clips_copied = 0; // new clips
+        std::size_t scene_slots = 0;  // scene slots of dst's that got one
+        ClipId playing = no_clip;     // the copy dst joins (src's clip playing, else waiting; no_clip: none)
+        std::size_t mod_copied = 0;   // assignments copied to dst
+        std::vector<ModAssignment> mod_dropped; // src's assignments with no room left for their copy
+    };
+    DuplicateTrackResult duplicate_track(std::size_t src, std::size_t dst);
+
     // Shaping (issue #11). What was asked for and what plays.
     struct ShapeStatus {
         bool shaping = false;         // the last published zone has a source
@@ -1905,6 +1949,10 @@ private:
     void post_scene_position(const Scene& scene, std::uint32_t bars, std::int64_t now) noexcept;
     // Playing the SONG CHAIN (issue #145; engine_chain_play.cpp). Audio thread.
     void chain_command(const ChainCommand& c, std::int64_t now) noexcept;
+    // DUPLICATE (issue #232; engine_duplicate.cpp). Audio thread: the copy
+    // joins what the original plays (command.hpp: JoinTrackCommand).
+    void join_track_command(const JoinTrackCommand& c, std::int64_t now) noexcept;
+    void join_playing(std::size_t src, std::size_t dst, ClipId to, std::int64_t now) noexcept;
     // Launches step `index` of this block's chain (quantize bar or immediate).
     void chain_launch(std::size_t index, LaunchQuantize quantize, std::int64_t now) noexcept;
     // A launch on the next bar line (immediate while the transport stops).
