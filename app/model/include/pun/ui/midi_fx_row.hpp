@@ -333,6 +333,10 @@ struct MidiFxDetailLayout {
 // coordinates). Controls narrower than their width only when the block
 // is (never under 44 px).
 [[nodiscard]] MidiFxDetailLayout layout_midi_fx_detail(int width, engine::MidiFxType type);
+// Issue #236 (ADR 0275): a slot's controls on panel knobs, as indices into
+// midi_fx_controls(): its tile knobs in the order shown (choices and taps
+// left out).
+[[nodiscard]] std::vector<std::size_t> midi_fx_knob_controls(engine::MidiFxType type);
 
 // The ARP's step strip: one segment per step of the pattern (a window of at
 // most `max` around the step playing), with the pitch seen there.

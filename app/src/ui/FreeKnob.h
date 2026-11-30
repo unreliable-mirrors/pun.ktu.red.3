@@ -19,6 +19,9 @@
 //   while it is dragged.
 // - While `paused` (MIDI learn), touches and turns do nothing (a turn still
 //   sets where its knob is).
+// - Issue #236 (ADR 0275): a turn goes to `panel_turn` first; a focused
+//   panel takes its knobs 1..N (PanelKnobController), the rest stay free.
+//   The KNOB tag moves left of a K tag on the same knob (`tag_inset`).
 //
 // Message thread only.
 
@@ -63,6 +66,12 @@ public:
     // Issue #127: sees a turn (its move `delta` on the target) before it
     // moves the target; true: taken (assign mode's hold assigned it).
     std::function<bool(const engine::AppAction& knob, const std::string& target, float delta)> intercept;
+    // Issue #236 (ADR 0275): sees a turn (its move `delta`) first; true: a
+    // focused panel took it (the knob is one of the panel's 1..N).
+    std::function<bool(const engine::AppAction& knob, float delta, double now_ms)> panel_turn;
+    // Issue #236: how far left of the knob's right edge the KNOB tag goes (a
+    // K tag sits in that corner).
+    std::function<int(const std::string& action)> tag_inset;
 
     void touch(const std::string& action);
     // The mapper's free_knob action (engine::free_knob_action).

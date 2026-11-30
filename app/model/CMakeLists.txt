@@ -28,6 +28,7 @@ add_library(ui_model STATIC
     src/midi_fx_row.cpp
     src/mod_brackets.cpp
     src/mod_targets.cpp
+    src/panel_knobs.cpp
     src/modulators.cpp
     src/note_name.cpp
     src/own_sounds.cpp

@@ -1076,6 +1076,18 @@ MidiFxDetailLayout layout_midi_fx_detail(int width, MidiFxType type)
     return l;
 }
 
+std::vector<std::size_t> midi_fx_knob_controls(MidiFxType type)
+{
+    std::vector<std::size_t> out;
+    const auto specs = midi_fx_controls(type);
+    for (std::size_t i = 0; i < specs.size(); ++i) {
+        if (specs[i].kind == FxCtlKind::tile) {
+            out.push_back(i);
+        }
+    }
+    return out;
+}
+
 std::vector<StepSegment> step_segments(const MidiFxStepView& steps, std::size_t max)
 {
     std::vector<StepSegment> out;

@@ -859,6 +859,25 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
         }
         return std::nullopt;
     };
+    // Panel knobs (issue #236, ADR 0275): a tapped panel's controls on knobs
+    // 1..N; the free knob for the rest.
+    panel_knobs_ = std::make_unique<PanelKnobController>(*this);
+    panel_knobs_->read = [this](const std::string& action) { return knob_normal(action); };
+    panel_knobs_->perform = [this](const engine::AppAction& a) { perform_app_action(a); };
+    panel_knobs_->paused = [this] { return top_bar_.learn().on(); };
+    panel_knobs_->clock = [this] { return now_ms(); };
+    panel_knobs_->knob_number = [this](const engine::AppAction& knob) { return knob_number(knob); };
+    panel_knobs_->knob_count = [this] { return knob_count(); };
+    panel_knobs_->add_source(track_fx_, [this] { return track_fx_.knob_panels(); });
+    panel_knobs_->add_source(midi_fx_row_, [this] { return midi_fx_row_.knob_panels(); });
+    panel_knobs_->add_source(midi_fx_row_.detail(), [this] { return midi_fx_row_.detail().knob_panels(); });
+    free_knob_->panel_turn = [this](const engine::AppAction& knob, float delta, double now) {
+        return panel_knobs_->turn(knob, delta, now);
+    };
+    free_knob_->tag_inset = [this](const std::string& action) { return panel_knobs_->tag_inset(action); };
+    if (options_.demo_panel_knobs) {
+        panel_knobs_->hold_tags(true);
+    }
     sound_in_.shape().on_knob_touch = [this](const std::string& action) { free_knob_->touch(action); };
     modulators_.on_knob_touch = [this](const std::string& action) { free_knob_->touch(action); }; // a STEP's step (issue #123)
 
@@ -875,6 +894,9 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
     modulators_.on_asn_pad = [this](std::size_t m, bool pressed) { assign_->pad(m, pressed, now_ms()); };
     free_knob_->intercept = [this](const engine::AppAction& knob, const std::string& target, float delta) {
         return assign_->free_turn(knob, target, delta);
+    };
+    panel_knobs_->intercept = [this](const engine::AppAction& knob, const std::string& target, float delta) {
+        return assign_->free_turn(knob, target, delta); // issue #236: a panel knob assigns its control
     };
     // Issue #128: the macro knobs K1-K8, PICKUP / JUMP from the mapping; the
     // PICKUP marker on the tiles; MACRO's Knob choice writes the mapping.
@@ -1549,6 +1571,13 @@ void FrameComponent::tick()
     }
     free_knob_->tick(start); // issue #131: a gone target cleared, the KNOB tag
     update_blocks(dirty, start);
+    // Issue #236: the focus follows the panels (cleared when its panel went),
+    // the frame and the K tags; the knobs' order into the mapping.
+    if (options_.demo_panel_knobs && !panel_knobs_->focus_model().has_focus()) {
+        panel_knobs_->focus(*options_.demo_panel_knobs, start);
+    }
+    panel_knobs_->tick(start);
+    save_knob_order();
     // Issue #126: the brackets on the targets on screen (~30 Hz; at once when
     // the bank changed).
     brackets_->tick(start, (dirty & ui::dirty_modulators) != 0);
@@ -2007,6 +2036,7 @@ void FrameComponent::attach_inputs(platform::InputManager& inputs, juce::File ma
             post_message("MAPPING: TARGET DEPTHS ARE NOW TO", ui::MessageKind::info);
         }
     }
+    knob_order_.load(inputs.mapper().mapping().knob_ccs); // issue #236: the knobs heard before
     top_bar_.set_mapping(&inputs.mapper().mapping());
     switcher_tiles_.set_mapping(&inputs.mapper().mapping());
     tracks_row_.set_mapping(&inputs.mapper().mapping());
@@ -2040,6 +2070,16 @@ void FrameComponent::attach_inputs(platform::InputManager& inputs, juce::File ma
     };
     // MIDI learn: with a part picked, the next MIDI control is bound to it.
     inputs.intercept = [this](const engine::ControlEvent& e) {
+        // Issue #236 (ADR 0275): every CC an input sends counts in its knobs'
+        // order (learned or not); the message's input and channel for the
+        // knob number of the free knob message it may become.
+        if (e.type == engine::ControlEventType::axis) {
+            if (const auto cc = engine::midi_cc_of(e.control.view())) {
+                knob_input_ = input_name(e);
+                knob_channel_ = cc->channel;
+                (void)knob_order_.hear(knob_input_, cc->cc);
+            }
+        }
         if (!suppress_control_.empty()) {
             if (now_ms() < suppress_until_ms_ && e.control.view() == suppress_control_) {
                 return true; // the rest of the learned gesture (a CC sweep, the release)
@@ -2080,6 +2120,67 @@ void FrameComponent::attach_inputs(platform::InputManager& inputs, juce::File ma
     }
     if (options_.save_sound) {
         open_save_sound(); // debug: --save-sound (issue #194)
+    }
+}
+
+std::string FrameComponent::input_name(const engine::ControlEvent& e)
+{
+    // Issue #236: the MIDI input's name (the knobs' order is by input).
+    const std::pair<std::uint32_t, std::uint32_t> key{e.source, e.device};
+    for (const auto& [k, name] : input_names_) {
+        if (k == key) {
+            return name;
+        }
+    }
+    std::string name;
+    if (inputs_ != nullptr) {
+        const auto source = inputs_->source_name(e.source);
+        for (const auto& d : inputs_->devices()) {
+            if (d.source == source && d.device == e.device) {
+                name = d.name.toStdString();
+                break;
+            }
+        }
+        if (name.empty()) {
+            name = source.isNotEmpty() ? source.toStdString() : std::string("MIDI");
+        } else {
+            input_names_.emplace_back(key, name); // a device known by name: kept
+        }
+    }
+    return name;
+}
+
+bool FrameComponent::knob_learned(int channel, int cc) const
+{
+    return inputs_ != nullptr && ui::knob_learned(inputs_->mapper(), model_.modulators().settings, channel, cc);
+}
+
+std::optional<int> FrameComponent::knob_number(const engine::AppAction& knob) const
+{
+    // The message being handled came from knob_input_ (the intercept saw it first).
+    return knob_order_.knob(knob_input_, knob.cc, [&](int cc) { return knob_learned(knob.channel, cc); });
+}
+
+int FrameComponent::knob_count() const
+{
+    // The input that sent the last CC; before any, the first one remembered.
+    const std::string* input = &knob_input_;
+    if (input->empty() && !knob_order_.inputs().empty()) {
+        input = &knob_order_.inputs().front().input;
+    }
+    return knob_order_.count(*input, [&](int cc) { return knob_learned(knob_channel_, cc); });
+}
+
+void FrameComponent::save_knob_order()
+{
+    if (inputs_ == nullptr || inputs_->mapper().mapping().knob_ccs == knob_order_.inputs()) {
+        return;
+    }
+    auto mapping = inputs_->mapper().mapping();
+    mapping.knob_ccs = knob_order_.inputs();
+    inputs_->set_mapping(std::move(mapping)); // the mapper ignores it; blocks keep their pointer
+    if (mapping_file_ != juce::File()) {
+        (void)platform::save_mapping_file(inputs_->mapper().mapping(), mapping_file_);
     }
 }
 

@@ -155,3 +155,31 @@ TEST_CASE("the MACROs' JUMP setting (issue #128) round-trips; the K1-K8 bindings
     CHECK(bad.mapping->macro_jump == (1u << 2));
     CHECK(bad.problems.size() == 3);
 }
+
+TEST_CASE("the CCs each MIDI input has sent (issue #236) round-trip; a file without them loads", "[input][mapping][file]")
+{
+    Mapping m = pun::engine::default_mapping();
+    CHECK_FALSE(mapping_to_json(m).contains("knob_ccs")); // none: not written
+    m.knob_ccs = {{"MPK mini 3", {70, 71, 72, 73}}, {"Launch Control XL", {13, 29}}};
+    const auto text = mapping_to_json(m);
+    CHECK(text.contains("\"knob_ccs\""));
+    const auto back = mapping_from_json(text);
+    CHECK(back.problems.isEmpty());
+    REQUIRE(back.mapping.has_value());
+    CHECK(*back.mapping == m);
+
+    // An older file has none: it loads with an empty list.
+    const auto old = mapping_from_json(R"({ "bindings": [ { "control": "midi:*:note:*", "action": "note" } ] })");
+    REQUIRE(old.mapping.has_value());
+    CHECK(old.problems.isEmpty());
+    CHECK(old.mapping->knob_ccs.empty());
+
+    // Out-of-range numbers are reported and skipped; the rest sorted, once each.
+    const auto bad = mapping_from_json(
+        R"({ "bindings": [], "knob_ccs": [ { "input": "X", "ccs": [74, 20, 200, "a", 20] }, 5 ] })");
+    REQUIRE(bad.mapping.has_value());
+    REQUIRE(bad.mapping->knob_ccs.size() == 1);
+    CHECK(bad.mapping->knob_ccs[0].input == "X");
+    CHECK(bad.mapping->knob_ccs[0].ccs == std::vector<int>{20, 74});
+    CHECK(bad.problems.size() == 3);
+}

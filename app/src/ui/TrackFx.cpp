@@ -1785,6 +1785,52 @@ std::optional<float> TrackFxComponent::knob_normal(const ui::TrackFxAction& acti
     return ui::to_normal(ui::track_fx_ctl_value_spec(s, *ctl), ui::track_fx_ctl_state(s, *ctl).value);
 }
 
+std::vector<ui::KnobPanel> TrackFxComponent::knob_panels() const
+{
+    // Issue #236 (ADR 0275): one panel per filled slot of the selected track.
+    std::vector<ui::KnobPanel> out;
+    const auto& v = view();
+    if (v.track >= ui::max_tracks) {
+        return out;
+    }
+    const bool slot_view = ui_.mode() == Mode::slots && !folded() && !spectrum_shown();
+    const auto height = folded() ? ui::BottomHeight::normal : height_;
+    for (std::size_t i = 0; i < ui::track_fx_slots; ++i) {
+        const auto type = v.chain.slots[i].type;
+        if (type == EffectType::none) {
+            continue;
+        }
+        auto& cache = knob_ctls_[i];
+        if (cache.width != getWidth() || cache.height != height || cache.type != type) {
+            cache = {getWidth(), height, type, ui::track_fx_knob_controls(getWidth(), height, i, type)};
+        }
+        ui::KnobPanel p;
+        p.id = "trackfx_fx" + std::to_string(i + 1);
+        p.follows_track = true;
+        const auto specs = ui::track_fx_controls(type);
+        p.controls.reserve(cache.ctls.size());
+        for (const auto c : cache.ctls) {
+            ui::TrackFxAction a{ui::TrackFxAction::Kind::fx_control};
+            a.slot = i;
+            a.key = std::string(specs[c].key);
+            p.controls.push_back(ui::track_fx_action_name(a));
+        }
+        const auto& r = layout_.slots[i];
+        if (slot_view && !r.empty()) {
+            p.areas.push_back(ui::Rect{r.x - 2, r.y - 2, r.w + 4, r.h + 4}); // in the gap round the slot
+            const auto& sc = slot_controls_[i];
+            p.control_rects.reserve(cache.ctls.size());
+            for (const auto c : cache.ctls) {
+                const auto* ctl = c < sc.controls.size() && sc.type == type ? sc.controls[c].get() : nullptr;
+                const auto b = ctl != nullptr && ctl->isVisible() ? ctl->getBounds() : juce::Rectangle<int>();
+                p.control_rects.push_back(ui::Rect{b.getX(), b.getY(), b.getWidth(), b.getHeight()});
+            }
+        }
+        out.push_back(std::move(p));
+    }
+    return out;
+}
+
 // ---------------------------------------------------------------------------
 // MIDI learn
 

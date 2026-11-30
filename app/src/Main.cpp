@@ -67,6 +67,8 @@
 //                        filter, comp, mix, mute, cue, clip, bypass, off, edit, add, replace; issue #86;
 //                        n6, n6p2, n6add, n6edit, issue #219; spec, specpre: VIEW = SPECTRUM with the
 //                        readout at 1.2 kHz and --demo-spectrum's mix, issue #225)
+//   --demo-panel-knobs=<id> debug: that panel focused for the knobs, its K tags held ("trackfx_fx2",
+//                        "midifx_fx1"; issue #236), once it exists
 //   --demo-spectrum      debug: the spectrum's taps read a made-up mix (a kick, a bass, a pad, hats,
 //                        a snare) instead of the engine's: no device or sound needed (issue #225)
 //   --demo-master=<s>    debug: MASTER (F4) latched in a state (default, reducing, clip, cue, nocue,
@@ -535,6 +537,9 @@ public:
             if (!frame_options.demo_track_fx) {
                 log("--demo-track-fx: unknown state \"" + args.getValueForOption("--demo-track-fx") + "\"");
             }
+        }
+        if (args.containsOption("--demo-panel-knobs")) { // issue #236
+            frame_options.demo_panel_knobs = args.getValueForOption("--demo-panel-knobs").toStdString();
         }
         if (args.containsOption("--demo-master")) { // issue #87
             frame_options.demo_master = ui::parse_master_demo(args.getValueForOption("--demo-master").toStdString());

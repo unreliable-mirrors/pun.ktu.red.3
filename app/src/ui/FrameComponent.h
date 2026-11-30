@@ -26,6 +26,7 @@
 #include "MappingsPanel.h"
 #include "ClipBar.h"
 #include "FreeKnob.h"
+#include "PanelKnobs.h"
 #include "KeymapEditor.h"
 #include "LayerCache.h"
 #include "LicencePanel.h"
@@ -132,6 +133,9 @@ public:
         // debug: effects and channel settings on the selected track, TRACK FX
         // latched (--demo-track-fx=<state>, issue #86)
         std::optional<ui::TrackFxDemo> demo_track_fx;
+        // debug: this panel focused ("trackfx_fx2", "midifx_fx1"), its K
+        // tags held (--demo-panel-knobs=<id>, issue #236)
+        std::optional<std::string> demo_panel_knobs;
         // debug: MASTER (F4) latched in a state: engine settings, meters and GR
         // in the view state, the cue pair (--demo-master=<state>, issue #87)
         std::optional<ui::MasterDemo> demo_master;
@@ -319,6 +323,24 @@ private:
     // its control is gone), for the free knob.
     [[nodiscard]] std::optional<float> knob_normal(const std::string& action);
     std::unique_ptr<FreeKnobController> free_knob_;
+    // Issue #236 (ADR 0275): panel knobs. The knobs' order (the CCs each
+    // MIDI input has sent, saved in the mapping); the input and channel of
+    // the last CC (the message being handled); input names by (source,
+    // device).
+    std::unique_ptr<PanelKnobController> panel_knobs_;
+    ui::KnobOrder knob_order_;
+    std::string knob_input_;
+    int knob_channel_ = 1;
+    std::vector<std::pair<std::pair<std::uint32_t, std::uint32_t>, std::string>> input_names_;
+    [[nodiscard]] std::string input_name(const engine::ControlEvent& e);
+    [[nodiscard]] bool knob_learned(int channel, int cc) const;
+    [[nodiscard]] std::optional<int> knob_number(const engine::AppAction& knob) const;
+    [[nodiscard]] int knob_count() const;
+    void save_knob_order(); // into the mapping (and its file) when it changed
+public:
+    [[nodiscard]] PanelKnobController& panel_knobs() noexcept { return *panel_knobs_; }
+    [[nodiscard]] const ui::KnobOrder& knob_order() const noexcept { return knob_order_; }
+private:
     std::unique_ptr<AssignOverlay> assign_; // issue #125: assign mode
     std::unique_ptr<MacroKnobController> macro_knobs_; // issue #128: K1-K8
     std::unique_ptr<ModBracketsDriver> brackets_; // issue #126: brackets on the targets

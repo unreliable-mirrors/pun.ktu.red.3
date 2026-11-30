@@ -70,6 +70,7 @@
 
 #include <pun/engine/input_mapping.hpp>
 #include <pun/ui/fx_clipboard.hpp>
+#include <pun/ui/panel_knobs.hpp>
 #include <pun/ui/top_bar.hpp>
 #include <pun/ui/track_fx.hpp>
 #include <pun/ui/view_model.hpp>
@@ -144,6 +145,12 @@ public:
     void perform(const ui::TrackFxAction& action, const engine::AppAction& app);
     // Issue #131: a knob's value as 0..1 now, for the free knob (none: no such knob).
     [[nodiscard]] std::optional<float> knob_normal(const ui::TrackFxAction& action) const;
+    // Issue #236 (ADR 0275): the filled slots as panels for the knobs
+    // ("trackfx_fx1" .. "trackfx_fx8", following the selected track; their
+    // tiles in reading order, track_fx_knob_controls). Tab coordinates; an
+    // area (the slot and the 2 px round it) and the tiles' rects only while
+    // the full slot shows in SLOTS.
+    [[nodiscard]] std::vector<ui::KnobPanel> knob_panels() const;
 
     [[nodiscard]] const ui::TrackFxUi& tab_ui() const noexcept { return ui_; }
     [[nodiscard]] const ui::TrackFxLayout& tab_layout() const noexcept { return layout_; }
@@ -344,6 +351,16 @@ private:
     std::optional<ui::TrackFxClip> clipboard_;
     std::optional<ui::TrackFxPaste> last_paste_;
     std::optional<std::size_t> demo_paste_;
+
+    // Issue #236: each slot's knob controls, for the width, height and type
+    // they were worked out for.
+    struct KnobCtls {
+        int width = -1;
+        ui::BottomHeight height = ui::BottomHeight::normal;
+        engine::EffectType type = engine::EffectType::none;
+        std::vector<std::size_t> ctls;
+    };
+    mutable std::array<KnobCtls, ui::track_fx_slots> knob_ctls_{};
 
     std::vector<Hit> hits_;
     juce::String laid_key_;

@@ -620,6 +620,46 @@ std::optional<float> MidiFxRowComponent::knob_normal(const ui::MidiFxAction& act
     return ui::to_normal(ui::midi_fx_ctl_value_spec(s.type, *ctl), ui::midi_fx_ctl_state(s.type, *ctl, s.params).value);
 }
 
+ui::KnobPanel MidiFxRowComponent::knob_panel(std::size_t slot, MidiFxType type)
+{
+    ui::KnobPanel p;
+    p.id = "midifx_fx" + std::to_string(slot + 1);
+    p.follows_track = true;
+    const auto specs = ui::midi_fx_controls(type);
+    for (const auto c : ui::midi_fx_knob_controls(type)) {
+        ui::MidiFxAction a;
+        a.kind = ui::MidiFxAction::Kind::control;
+        a.slot = slot;
+        a.key = std::string(specs[c].key);
+        p.controls.push_back(ui::midi_fx_action_name(a));
+    }
+    return p;
+}
+
+std::vector<ui::KnobPanel> MidiFxRowComponent::knob_panels() const
+{
+    // Issue #236 (ADR 0275): one panel per effect of the selected track.
+    std::vector<ui::KnobPanel> out;
+    if (model_.midi_fx().track >= ui::max_tracks) {
+        return out;
+    }
+    const auto n = count();
+    const bool row = ui_.mode() == Mode::row;
+    for (std::size_t i = 0; i < n && i < ui::midi_fx_slots; ++i) {
+        const auto type = chain().slots[i].type;
+        if (type == MidiFxType::none) {
+            continue;
+        }
+        auto p = knob_panel(i, type);
+        if (row && tiles_[i]->isVisible()) {
+            const auto& t = layout_.tiles[i];
+            p.areas.push_back(ui::Rect{t.x - 2, t.y - 2, t.w + 4, t.h + 4}); // the frame in the gap round it
+        }
+        out.push_back(std::move(p));
+    }
+    return out;
+}
+
 // ---------------------------------------------------------------------------
 // MIDI learn
 
@@ -1098,6 +1138,23 @@ void MidiFxDetailComponent::rebuild()
     shown_.resize(controls_.size());
     learn_changed();
     resized();
+}
+
+std::vector<ui::KnobPanel> MidiFxDetailComponent::knob_panels() const
+{
+    // Issue #236: the open slot (its row tile is listed by the row).
+    const auto open = owner_.row_ui().open();
+    if (!open || *open != slot_ || type_ == MidiFxType::none || !isVisible() || getHeight() <= 0) {
+        return {};
+    }
+    auto p = MidiFxRowComponent::knob_panel(slot_, type_);
+    p.areas.push_back(ui::Rect{0, 0, getWidth(), getHeight()});
+    for (const auto c : ui::midi_fx_knob_controls(type_)) {
+        const auto* ctl = c < controls_.size() ? controls_[c].get() : nullptr;
+        const auto b = ctl != nullptr && ctl->isVisible() ? ctl->getBounds() : juce::Rectangle<int>();
+        p.control_rects.push_back(ui::Rect{b.getX(), b.getY(), b.getWidth(), b.getHeight()});
+    }
+    return {std::move(p)};
 }
 
 void MidiFxDetailComponent::update(std::size_t slot, const engine::MidiFxSlotStatus& status,

@@ -1667,6 +1667,31 @@ TrackFxSlotLayout layout_track_fx_slot(Rect slot, EffectType type, BottomHeight 
     return l;
 }
 
+std::vector<std::size_t> track_fx_knob_controls(int width, BottomHeight height, std::size_t slot, EffectType type)
+{
+    std::vector<std::size_t> out;
+    if (slot >= track_fx_slots || type == EffectType::none) {
+        return out;
+    }
+    const auto h = height == BottomHeight::folded ? BottomHeight::normal : height;
+    const auto tab = layout_track_fx(width, h, slot / 4);
+    const auto l = layout_track_fx_slot(tab.slots[slot], type, h);
+    const auto specs = track_fx_controls(type);
+    for (std::size_t i = 0; i < specs.size() && i < l.controls.size(); ++i) {
+        if (specs[i].kind == TfxCtlKind::tile && !l.controls[i].empty()) {
+            out.push_back(i);
+        }
+    }
+    // Reading order: top row left to right, then the next (a big tile, two
+    // rows tall in the first column, first).
+    std::stable_sort(out.begin(), out.end(), [&](std::size_t a, std::size_t b) {
+        const auto& ra = l.controls[a];
+        const auto& rb = l.controls[b];
+        return ra.y != rb.y ? ra.y < rb.y : ra.x < rb.x;
+    });
+    return out;
+}
+
 bool track_fx_head_wide(const Rect& head) noexcept
 {
     return head.w >= track_fx::head_wide_min;

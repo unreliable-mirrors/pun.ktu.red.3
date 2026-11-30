@@ -75,6 +75,8 @@ add_library(ui_controls STATIC
     src/ui/LayerCache.h
     src/ui/LicencePanel.cpp
     src/ui/LicencePanel.h
+    src/ui/PanelKnobs.cpp
+    src/ui/PanelKnobs.h
     src/ui/TopBar.cpp
     src/ui/TopBar.h
     src/ui/MacroKnobs.cpp

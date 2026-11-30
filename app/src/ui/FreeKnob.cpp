@@ -65,7 +65,13 @@ void FreeKnobController::mouseDown(const juce::MouseEvent& e)
 void FreeKnobController::turn(const engine::AppAction& knob, double now_ms)
 {
     const auto delta = model_.turn(knob.channel, knob.cc, ui::FreeKnob::cc_value(knob.value));
-    if (!delta || !model_.has_target() || (paused && paused()) || !read || !perform) {
+    if (!delta || (paused && paused())) {
+        return;
+    }
+    if (panel_turn && panel_turn(knob, *delta, now_ms)) {
+        return; // issue #236: a focused panel's knob
+    }
+    if (!model_.has_target() || !read || !perform) {
         return;
     }
     const std::string target = model_.target();
@@ -161,7 +167,8 @@ void FreeKnobController::place_tag(double now_ms)
         hide();
         return;
     }
-    const juce::Rectangle<int> tag(r->getRight() - FreeKnobTag::width, r->getY(), FreeKnobTag::width,
+    const int inset = tag_inset ? tag_inset(target) : 0; // issue #236: left of a K tag
+    const juce::Rectangle<int> tag(r->getRight() - inset - FreeKnobTag::width, r->getY(), FreeKnobTag::width,
                                    FreeKnobTag::height);
     if (tag_.getBounds() != tag) {
         tag_.setBounds(tag);

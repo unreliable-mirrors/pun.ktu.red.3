@@ -21,6 +21,8 @@
 //       { "control": "midi:*:cc:*", "action": "parameter", "parameter": 4096, "add_control_number": true }
 //     ]
 //     "macro_jump": [3, 7]   (issue #128: optional; the MACROs M3, M7 JUMP)
+//     "knob_ccs": [ { "input": "MPK mini 3", "ccs": [70, 71, 72] } ]
+//                            (issue #236: optional; the CCs each MIDI input has sent)
 //   }
 //
 // "note" without "note" takes the note from the control id; without

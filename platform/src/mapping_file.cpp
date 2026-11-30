@@ -3,6 +3,7 @@
 
 #include <pun/platform/mapping_file.hpp>
 
+#include <algorithm>
 #include <cmath>
 
 namespace pun::platform {
@@ -169,6 +170,20 @@ juce::String mapping_to_json(const engine::Mapping& mapping)
         }
         root->setProperty("macro_jump", jump);
     }
+    if (!mapping.knob_ccs.empty()) { // issue #236: the CCs each MIDI input has sent
+        juce::Array<juce::var> inputs;
+        for (const auto& k : mapping.knob_ccs) {
+            auto* input = new juce::DynamicObject();
+            input->setProperty("input", juce::String(juce::CharPointer_UTF8(k.input.c_str())));
+            juce::Array<juce::var> ccs;
+            for (const int cc : k.ccs) {
+                ccs.add(cc);
+            }
+            input->setProperty("ccs", ccs);
+            inputs.add(juce::var(input));
+        }
+        root->setProperty("knob_ccs", inputs);
+    }
     return juce::JSON::toString(juce::var(root));
 }
 
@@ -222,6 +237,29 @@ MappingLoadResult mapping_from_json(const juce::String& json)
                 }
             }
             result.problems.add("macro_jump: " + n.toString() + " is not a modulator 1-16");
+        }
+    }
+    if (const juce::var knobs = root.getProperty("knob_ccs", juce::var()); knobs.isArray()) { // issue #236
+        for (const juce::var& v : *knobs.getArray()) {
+            const juce::var ccs = v.getProperty("ccs", juce::var());
+            const juce::String input = v.getProperty("input", juce::var()).toString();
+            if (!v.isObject() || !ccs.isArray()) {
+                result.problems.add("knob_ccs: an entry without \"input\" and \"ccs\" skipped");
+                continue;
+            }
+            engine::Mapping::InputKnobs k;
+            k.input = input.toStdString();
+            for (const juce::var& n : *ccs.getArray()) {
+                const int cc = static_cast<int>(n);
+                if ((n.isInt() || n.isInt64() || n.isDouble()) && cc >= 0 && cc <= 127) {
+                    k.ccs.push_back(cc);
+                } else {
+                    result.problems.add("knob_ccs: " + n.toString() + " is not a CC 0-127");
+                }
+            }
+            std::sort(k.ccs.begin(), k.ccs.end());
+            k.ccs.erase(std::unique(k.ccs.begin(), k.ccs.end()), k.ccs.end());
+            m.knob_ccs.push_back(std::move(k));
         }
     }
     int index = 0;

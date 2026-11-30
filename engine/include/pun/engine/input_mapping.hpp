@@ -116,6 +116,15 @@ struct Mapping {
     // mapping, which the mapper ignores: the MACROs Mn that JUMP to a
     // hardware knob (bit n - 1); the others PICKUP.
     std::uint16_t macro_jump = 0;
+    // Issue #236 (ADR 0275): app-side too, ignored by the mapper: the CCs
+    // each MIDI input has sent (its knobs, whose order is by CC number), by
+    // the input's name. `ccs` ascending, no repeats.
+    struct InputKnobs {
+        std::string input;
+        std::vector<int> ccs;
+        friend bool operator==(const InputKnobs&, const InputKnobs&) = default;
+    };
+    std::vector<InputKnobs> knob_ccs;
 
     friend bool operator==(const Mapping&, const Mapping&) = default;
 };

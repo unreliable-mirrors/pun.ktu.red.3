@@ -36,6 +36,7 @@
 #include <pun/engine/input_mapping.hpp>
 #include <pun/ui/fx_clipboard.hpp>
 #include <pun/ui/midi_fx_row.hpp>
+#include <pun/ui/panel_knobs.hpp>
 #include <pun/ui/top_bar.hpp>
 #include <pun/ui/view_model.hpp>
 
@@ -87,6 +88,9 @@ public:
     [[nodiscard]] Control* control(std::size_t index) const noexcept;
     [[nodiscard]] engine::MidiFxType type() const noexcept { return type_; }
     void learn_changed();
+    // Issue #236 (ADR 0275): the open slot's panel (the row lists it too):
+    // the whole detail is its area, its tile knobs' rects. Detail coordinates.
+    [[nodiscard]] std::vector<ui::KnobPanel> knob_panels() const;
 
     void paint(juce::Graphics& g) override;
     void paintOverChildren(juce::Graphics& g) override;
@@ -136,6 +140,14 @@ public:
     void perform(const ui::MidiFxAction& action, const engine::AppAction& app);
     // Issue #131: a knob's value as 0..1 now, for the free knob (none: no such knob).
     [[nodiscard]] std::optional<float> knob_normal(const ui::MidiFxAction& action) const;
+    // Issue #236 (ADR 0275): the effects as panels for the knobs
+    // ("midifx_fx1" .. "midifx_fx4", following the selected track; their tile
+    // knobs, midi_fx_knob_controls). Row coordinates: a slot's tile and the
+    // 2 px round it are its area while the row shows (the open detail lists
+    // itself as well).
+    [[nodiscard]] std::vector<ui::KnobPanel> knob_panels() const;
+    // "midifx_fx2" and its knob controls' value actions.
+    [[nodiscard]] static ui::KnobPanel knob_panel(std::size_t slot, engine::MidiFxType type);
 
     [[nodiscard]] bool detail_open() const noexcept { return ui_.open().has_value(); }
     // Closes the open detail (the frame lays out again on the next tick).

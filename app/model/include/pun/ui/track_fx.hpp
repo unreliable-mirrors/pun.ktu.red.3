@@ -383,6 +383,12 @@ struct TrackFxLayout {
 // 1280; where there is more, the output widens to 76, COMP's knobs to 60 and
 // the mix column to 126 before the peek grows past 100 (186 at 1920).
 [[nodiscard]] TrackFxLayout layout_track_fx(int width, BottomHeight height, std::size_t page = 0);
+// Issue #236 (ADR 0275): slot `slot`'s controls on panel knobs, as indices
+// into track_fx_controls(): its tiles (choices left out) in reading order,
+// the first-level rows, then at 400 the second-level row, as the tab lays
+// the slot out at `width` and `height` on its page (folded: as at 220).
+[[nodiscard]] std::vector<std::size_t> track_fx_knob_controls(int width, BottomHeight height, std::size_t slot,
+                                                              engine::EffectType type);
 
 // The add strip (+ ADD, or REPLACE) in the slots' place. Issue #231 (ADR
 // 0268): with `paste` (+ ADD while the clipboard holds an effect), PASTE
