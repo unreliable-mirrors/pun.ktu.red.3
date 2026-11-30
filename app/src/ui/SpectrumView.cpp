@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 namespace pun::app {
 
@@ -18,17 +19,138 @@ juce::String str(const std::string& s)
     return juce::String(juce::CharPointer_UTF8(s.data()), s.size());
 }
 
-void fill_each(juce::Graphics& g, const juce::RectangleList<int>& list)
+const juce::String& dot()
 {
-    for (const auto& r : list) {
-        g.fillRect(r);
-    }
+    static const juce::String d(juce::CharPointer_UTF8(" \xc2\xb7 "));
+    return d;
 }
 
 constexpr float grid_faint = 0.12f;
 constexpr float grid_strong = 0.3f;
+constexpr std::size_t first_parts = 3; // the first curve's readout: "1.2K HZ · ", "-18 DB", " · D5 +37 CT"
+
+// The levels as y in `box`, one per pixel column of it (its centre on the
+// axis): `box` in the coordinates drawn in (physical pixels for the image).
+void column_ys(const ui::SpectrumAnalyzer& a, juce::Rectangle<float> box, bool peak, std::vector<float>& ys)
+{
+    const int n = std::max(0, juce::roundToInt(box.getWidth()));
+    ys.resize(static_cast<std::size_t>(n));
+    for (int c = 0; c < n; ++c) {
+        const double x = (static_cast<double>(c) + 0.5) / static_cast<double>(n);
+        const float db = std::clamp(peak ? a.peak_at(x) : a.level_at(x), ui::spectrum_floor_db, ui::spectrum_top_db);
+        const float t = (ui::spectrum_top_db - db) / (ui::spectrum_top_db - ui::spectrum_floor_db);
+        ys[static_cast<std::size_t>(c)] = box.getY() + box.getHeight() * t;
+    }
+}
+
+// The image's pixels inside the plot, written directly.
+class Pixels {
+public:
+    Pixels(juce::Image& image, juce::Rectangle<float> box)
+        : data_(image, juce::Image::BitmapData::readWrite),
+          x0_(std::max(0, juce::roundToInt(box.getX()))),
+          y0_(std::max(0, juce::roundToInt(box.getY()))),
+          x1_(std::min(image.getWidth(), juce::roundToInt(box.getRight()))),
+          y1_(std::min(image.getHeight(), juce::roundToInt(box.getBottom())))
+    {
+    }
+
+    // `colour` (with its alpha) blended under each column's level ys[c],
+    // row by row (the memory's order); the pixel the level falls in covered
+    // in part.
+    void fill_under(const std::vector<float>& ys, juce::PixelARGB colour) noexcept
+    {
+        const int n = std::min(static_cast<int>(ys.size()), x1_ - x0_);
+        tops_.resize(static_cast<std::size_t>(std::max(0, n)));
+        for (int c = 0; c < n; ++c) {
+            tops_[static_cast<std::size_t>(c)] = static_cast<int>(std::floor(ys[static_cast<std::size_t>(c)]));
+        }
+        for (int r = y0_; r < y1_; ++r) {
+            auto* p = at(x0_, r);
+            for (int c = 0; c < n; ++c, ++p) {
+                const int top = tops_[static_cast<std::size_t>(c)];
+                if (r > top) {
+                    p->blend(colour);
+                } else if (r == top) {
+                    const float cover = static_cast<float>(top + 1) - ys[static_cast<std::size_t>(c)];
+                    p->blend(colour, alpha(cover));
+                }
+            }
+        }
+    }
+    // Column c, rows top .. bottom (fractional ends covered in part).
+    void span(int c, float top, float bottom, juce::PixelARGB colour) noexcept
+    {
+        const int x = x0_ + c;
+        if (x < x0_ || x >= x1_) {
+            return;
+        }
+        top = std::max(top, static_cast<float>(y0_));
+        bottom = std::min(bottom, static_cast<float>(y1_));
+        for (int r = static_cast<int>(std::floor(top)); static_cast<float>(r) < bottom; ++r) {
+            const float cover = std::min(bottom, static_cast<float>(r + 1)) - std::max(top, static_cast<float>(r));
+            if (cover > 0.0f && r >= y0_ && r < y1_) {
+                at(x, r)->blend(colour, alpha(cover));
+            }
+        }
+    }
+
+private:
+    static juce::uint32 alpha(float cover) noexcept
+    {
+        return static_cast<juce::uint32>(juce::roundToInt(std::clamp(cover, 0.0f, 1.0f) * 255.0f));
+    }
+    juce::PixelARGB* at(int x, int y) noexcept { return reinterpret_cast<juce::PixelARGB*>(data_.getPixelPointer(x, y)); }
+
+    juce::Image::BitmapData data_;
+    int x0_, y0_, x1_, y1_;
+    std::vector<int> tops_;
+};
+
+// A line along the columns' levels: each column spans from the last
+// column's y to its own, `thick` more, so steep slopes stay joined; `dash`
+// > 0 leaves columns out (`dash` on, `gap` off); columns at the floor are
+// left out.
+void line_columns(Pixels& px, const std::vector<float>& ys, juce::Rectangle<float> box, float thick, int dash, int gap,
+                  juce::Colour colour)
+{
+    const auto argb = colour.getPixelARGB();
+    const float floor_y = box.getBottom() - 0.5f;
+    for (std::size_t c = 0; c < ys.size(); ++c) {
+        if (dash > 0 && static_cast<int>(c) % (dash + gap) >= dash) {
+            continue;
+        }
+        const float a = ys[c > 0 ? c - 1 : 0];
+        const float y = ys[c];
+        if (a >= floor_y && y >= floor_y) {
+            continue;
+        }
+        px.span(static_cast<int>(c), std::min(a, y) - 0.5f * thick, std::max(a, y) + 0.5f * thick, argb);
+    }
+}
 
 } // namespace
+
+void draw_spectrum_fill(juce::Graphics& g, const ui::SpectrumAnalyzer& analyzer, juce::Rectangle<float> box, juce::Colour fill)
+{
+    if (box.getWidth() < 1.0f || box.getHeight() <= 0.0f) {
+        return;
+    }
+    std::vector<float> ys;
+    column_ys(analyzer, box, false, ys);
+    juce::Path p;
+    p.preallocateSpace(3 * static_cast<int>(ys.size()) + 16);
+    p.startNewSubPath(box.getX(), box.getBottom());
+    p.lineTo(box.getX(), ys.front());
+    for (std::size_t c = 0; c < ys.size(); ++c) {
+        p.lineTo(box.getX() + static_cast<float>(c) + 0.5f, ys[c]);
+    }
+    p.lineTo(box.getRight(), ys.back());
+    p.lineTo(box.getRight(), box.getBottom());
+    p.closeSubPath();
+    g.setColour(fill);
+    g.fillPath(p);
+}
 
 SpectrumView::SpectrumView() : caption_colour_(theme::master), frame_colour_(theme::master)
 {
@@ -36,6 +158,12 @@ SpectrumView::SpectrumView() : caption_colour_(theme::master), frame_colour_(the
     setWantsKeyboardFocus(false);
     setMouseClickGrabsKeyboardFocus(false);
     setMouseCursor(juce::MouseCursor::CrosshairCursor);
+}
+
+void SpectrumView::stale()
+{
+    stale_ = true;
+    repaint();
 }
 
 void SpectrumView::set_curves(std::vector<Curve> curves)
@@ -48,7 +176,7 @@ void SpectrumView::set_curves(std::vector<Curve> curves)
         return;
     }
     curves_ = std::move(curves);
-    repaint();
+    stale();
 }
 
 void SpectrumView::set_caption(const juce::String& caption, juce::Colour colour)
@@ -56,7 +184,7 @@ void SpectrumView::set_caption(const juce::String& caption, juce::Colour colour)
     if (caption != caption_ || colour != caption_colour_) {
         caption_ = caption;
         caption_colour_ = colour;
-        repaint();
+        stale();
     }
 }
 
@@ -65,7 +193,15 @@ void SpectrumView::set_frame_colour(juce::Colour colour)
     if (colour != frame_colour_) {
         frame_colour_ = colour;
         grid_ = {};
-        repaint();
+        stale();
+    }
+}
+
+void SpectrumView::set_right_margin(int px)
+{
+    if (px != right_margin_) {
+        right_margin_ = px;
+        stale();
     }
 }
 
@@ -76,8 +212,19 @@ void SpectrumView::set_readout(std::optional<double> x)
     }
     if (x != readout_) {
         readout_ = x;
-        repaint();
+        stale();
     }
+}
+
+void SpectrumView::changed()
+{
+    stale_ = true;
+    if (isShowing()) {
+        // At the scale the last paint asked for (the first: the display's).
+        render(image_.isNull() ? static_cast<float>(juce::Component::getApproximateScaleFactorForComponent(this))
+                               : image_scale_);
+    }
+    repaint();
 }
 
 juce::Rectangle<float> SpectrumView::plot() const
@@ -102,6 +249,7 @@ float SpectrumView::y_of(float db) const
 void SpectrumView::resized()
 {
     grid_ = {};
+    stale_ = true;
 }
 
 void SpectrumView::touch(juce::Point<float> at)
@@ -125,38 +273,6 @@ void SpectrumView::mouseDown(const juce::MouseEvent& e)
 void SpectrumView::mouseDrag(const juce::MouseEvent& e)
 {
     touch(e.position);
-}
-
-juce::RectangleList<int> SpectrumView::columns(const ui::SpectrumAnalyzer& a, Columns kind, int thickness) const
-{
-    // Whole pixels: whole-pixel rectangles go to the GPU as they are (no
-    // edge table, no antialiasing).
-    const auto p = plot().toNearestInt();
-    juce::RectangleList<int> out;
-    const int n = std::max(1, p.getWidth());
-    out.ensureStorageAllocated(n);
-    const bool peaks = kind == Columns::peak;
-    int last = 0;
-    for (int i = 0; i < n; ++i) {
-        const double x01 = (static_cast<double>(i) + 0.5) / static_cast<double>(n);
-        const int y = juce::roundToInt(y_of(peaks ? a.peak_at(x01) : a.level_at(x01)));
-        const int x = p.getX() + i;
-        if (kind == Columns::fill) {
-            if (y < p.getBottom()) {
-                out.addWithoutMerging({x, y, 1, p.getBottom() - y});
-            }
-            continue;
-        }
-        const int prev = i == 0 ? y : last;
-        last = y;
-        if (kind == Columns::dashed && i % 9 >= 5) {
-            continue; // 5 px on, 4 off
-        }
-        const int top = std::min(prev, y) - thickness / 2;
-        const int bottom = std::max(prev, y) + (thickness + 1) / 2;
-        out.addWithoutMerging({x, top, 1, std::max(1, bottom - top)});
-    }
-    return out;
 }
 
 void SpectrumView::paint_grid(juce::Graphics& g) const
@@ -225,13 +341,16 @@ std::vector<SpectrumView::Part> SpectrumView::readout_parts() const
         return parts;
     }
     const double x = *readout_;
-    parts.push_back({str(ui::spectrum_readout(*curves_.front().analyzer, x).text), theme::lavender});
+    // The first curve's in three parts, so the frequency and the note stay
+    // cached text while the level moves.
+    const auto r = ui::spectrum_readout(*curves_.front().analyzer, x);
+    parts.push_back({str(ui::spectrum_hz_text(r.hz)) + dot(), theme::lavender});
+    parts.push_back({str(ui::spectrum_db_text(r.db)), theme::lavender});
+    parts.push_back({dot() + str(ui::spectrum_note_text(r.note, r.cents)), theme::lavender});
     for (std::size_t i = 1; i < curves_.size(); ++i) {
         const auto& c = curves_[i];
         if (c.analyzer != nullptr && c.label.isNotEmpty()) {
-            parts.push_back({juce::String(juce::CharPointer_UTF8(" \xc2\xb7 ")) + c.label + " " +
-                                 str(ui::spectrum_db_text(c.analyzer->level_at(x))),
-                             c.colour});
+            parts.push_back({dot() + c.label + " " + str(ui::spectrum_db_text(c.analyzer->level_at(x))), c.colour});
         }
     }
     return parts;
@@ -248,54 +367,85 @@ juce::String SpectrumView::readout_text() const
 
 void SpectrumView::paint(juce::Graphics& g)
 {
-    // The frame, grid and labels: an image per size and display scale.
+    // The plot as one image, made again only when it changed (changed() from
+    // the owner's tick; a size, scale or setting here).
     const float scale = g.getInternalContext().getPhysicalPixelScaleFactor();
     const int iw = juce::roundToInt(static_cast<float>(getWidth()) * scale);
     const int ih = juce::roundToInt(static_cast<float>(getHeight()) * scale);
     if (iw <= 0 || ih <= 0) {
         return;
     }
+    if (stale_ || image_.isNull() || image_scale_ != scale || image_.getWidth() != iw || image_.getHeight() != ih) {
+        render(scale);
+    }
+    g.setOpacity(1.0f);
+    g.drawImage(image_, getLocalBounds().toFloat());
+}
+
+void SpectrumView::render(float scale)
+{
+    const int iw = juce::roundToInt(static_cast<float>(getWidth()) * scale);
+    const int ih = juce::roundToInt(static_cast<float>(getHeight()) * scale);
+    if (iw <= 0 || ih <= 0) {
+        return;
+    }
+    const auto transform = juce::AffineTransform::scale(scale);
+    // The frame, grid and labels: an image per size and display scale.
     if (grid_.isNull() || grid_scale_ != scale || grid_.getWidth() != iw || grid_.getHeight() != ih) {
         grid_ = juce::Image(juce::Image::ARGB, iw, ih, true, juce::SoftwareImageType());
         juce::Graphics ig(grid_);
-        ig.addTransform(juce::AffineTransform::scale(scale));
+        ig.addTransform(transform);
         paint_grid(ig);
         grid_scale_ = scale;
     }
-    g.drawImage(grid_, getLocalBounds().toFloat());
-
+    if (image_.isNull() || image_.getWidth() != iw || image_.getHeight() != ih) {
+        image_ = juce::Image(juce::Image::ARGB, iw, ih, false, juce::SoftwareImageType());
+    }
+    image_scale_ = scale;
+    stale_ = false;
     {
-        // Each curve as one rectangle per pixel column (the fill from the
-        // curve down, the line spanning this column's and the last one's
-        // level): a list of rectangles is far cheaper to draw than a stroked
-        // path (paths cost about 1.2 ms a paint with MAIN and 4 overlays at
-        // 1920; issue #226).
-        juce::Graphics::ScopedSaveState clip(g);
-        g.reduceClipRegion(plot().toNearestInt());
+        juce::Graphics g(image_);
+        g.drawImageAt(grid_, 0, 0); // the grid as it is (opaque): a copy
+    }
+
+    // The curves into the pixels: each filled one's area and line in order,
+    // the peak lines over all of them.
+    const auto pbox = plot() * scale;
+    {
+        Pixels px(image_, pbox);
+        const int dash = std::max(1, juce::roundToInt(5.0f * scale));
+        const int gap = std::max(1, juce::roundToInt(4.0f * scale));
         for (const auto& c : curves_) {
             if (c.analyzer == nullptr) {
                 continue;
             }
+            column_ys(*c.analyzer, pbox, false, ys_);
             if (c.filled) {
-                g.setColour(c.colour.withAlpha(0.3f));
-                fill_each(g, columns(*c.analyzer, Columns::fill, 0));
+                px.fill_under(ys_, c.colour.withMultipliedAlpha(0.3f).getPixelARGB());
             }
-            g.setColour(c.colour);
-            fill_each(g, columns(*c.analyzer, c.dashed ? Columns::dashed : Columns::line, 2));
+            line_columns(px, ys_, pbox, (c.filled ? 1.5f : 2.0f) * scale, c.dashed ? dash : 0, gap, c.colour);
         }
         for (const auto& c : curves_) {
             if (c.analyzer != nullptr && c.peak) {
-                g.setColour(theme::lavender.withAlpha(0.75f));
-                fill_each(g, columns(*c.analyzer, Columns::peak, 1));
+                column_ys(*c.analyzer, pbox, true, ys_);
+                line_columns(px, ys_, pbox, 1.0f * scale, 0, 0, theme::lavender.withAlpha(0.75f));
             }
         }
     }
 
+    juce::Graphics g(image_);
+    g.addTransform(transform);
+    paint_labels(g);
+}
+
+void SpectrumView::paint_labels(juce::Graphics& g) const
+{
     // The caption, top left.
-    g.setFont(theme::font(10.0f));
+    const auto font = theme::font(10.0f);
+    g.setFont(font);
     float caption_right = 6.0f;
     if (caption_.isNotEmpty()) {
-        const float w = text_cache::width(theme::font(10.0f), caption_) + 6.0f;
+        const float w = text_cache::width(font, caption_) + 6.0f;
         const juce::Rectangle<float> box(6.0f, 6.0f, w, 14.0f);
         g.setColour(theme::background);
         g.fillRect(box);
@@ -319,38 +469,37 @@ void SpectrumView::paint(juce::Graphics& g)
     }
     // One line beside the caption when it fits; else two lines under it (the
     // first curve's, then the overlays': a narrow plot with 4 of them).
-    const auto font = theme::font(10.0f);
     const auto width_of = [&](std::size_t from, std::size_t to) {
         float w = 0.0f;
-        for (std::size_t i = from; i < to; ++i) {
-            w += text_cache::width(font, parts[i].text);
+        for (std::size_t i = from; i < to && i < parts.size(); ++i) {
+            w += std::ceil(text_cache::width(font, parts[i].text));
         }
         return w;
     };
+    const float right = p.getRight() - 6.0f - static_cast<float>(right_margin_);
     const float one = width_of(0, parts.size()) + 12.0f;
-    const bool two = one > p.getRight() - 6.0f - (caption_right + 8.0f) && parts.size() > 1;
-    const float w = two ? std::max(width_of(0, 1), width_of(1, parts.size())) + 12.0f : one;
+    const bool two = one > right - (caption_right + 8.0f) && parts.size() > first_parts;
+    const float w = two ? std::max(width_of(0, first_parts), width_of(first_parts, parts.size())) + 12.0f : one;
     const float lo = two ? p.getX() + 5.0f : caption_right + 8.0f;
-    const float hi = p.getRight() - 6.0f - w;
-    const float bx = hi < lo ? lo : std::clamp(cx - w / 2.0f, lo, hi);
+    const float hi = right - w;
+    const float bx = std::round(hi < lo ? lo : std::clamp(cx - w / 2.0f, lo, hi));
     const juce::Rectangle<float> box(bx, two ? 24.0f : 6.0f, w, two ? 32.0f : 18.0f);
     g.setColour(theme::background);
     g.fillRect(box);
     g.setColour(theme::lavender);
     g.drawRect(box, 1.0f);
-    g.setFont(font);
     float x = box.getX() + 6.0f;
     float y = box.getY() + 2.0f;
     for (std::size_t i = 0; i < parts.size(); ++i) {
         auto text = parts[i].text;
-        if (two && i == 1) {
+        if (two && i == first_parts) {
             x = box.getX() + 6.0f; // the overlays on their own line
             y += 14.0f;
             text = text.fromFirstOccurrenceOf(juce::String(juce::CharPointer_UTF8("\xc2\xb7 ")), false, false);
         }
-        const float pw = text_cache::width(font, text);
-        text_cache::draw(g, text, juce::Rectangle<float>(x, y, pw + 1.0f, 14.0f), juce::Justification::centredLeft,
-                         false, parts[i].colour);
+        const float pw = std::ceil(text_cache::width(font, text));
+        text_cache::draw(g, text, juce::Rectangle<float>(x, y, pw + 1.0f, 14.0f), juce::Justification::centredLeft, false,
+                         parts[i].colour);
         x += pw;
     }
 }

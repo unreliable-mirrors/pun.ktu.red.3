@@ -1858,6 +1858,30 @@ TrackFxStripLayout layout_track_fx_strip(const TrackFxLayout& tab)
     return s;
 }
 
+TrackFxSpectrumLayout layout_track_fx_spectrum(const TrackFxLayout& tab)
+{
+    using namespace track_fx;
+    TrackFxSpectrumLayout s;
+    if (tab.height == BottomHeight::folded) {
+        return s;
+    }
+    // The slots' and the peek's room, whichever side the peek is on.
+    const int x = std::min(tab.slots_area.x, tab.peek.x);
+    const int right = std::max(tab.slots_area.right(), tab.peek.right());
+    s.area = Rect{x, tab.slots_area.y, right - x, tab.slots_area.h};
+    const int hh = tab.height == BottomHeight::grown ? spec_head_h_grown : spec_head_h;
+    constexpr int n = static_cast<int>(track_fx_slots);
+    const int hw = std::max(44, (s.area.w - (n - 1) * head_gap) / n);
+    for (std::size_t i = 0; i < track_fx_slots; ++i) {
+        s.heads[i] = Rect{x + static_cast<int>(i) * (hw + head_gap), s.area.y, hw, hh};
+    }
+    const int py = s.area.y + hh + spec_gap;
+    s.plot = Rect{x, py, s.area.w, std::max(0, s.area.bottom() - py)};
+    s.post = Rect{s.plot.right() - 4 - spec_tap_w, py + 4, spec_tap_w, 44};
+    s.pre = Rect{s.post.x - 4 - spec_tap_w, py + 4, spec_tap_w, 44};
+    return s;
+}
+
 TrackFxAddLayout layout_track_fx_add(Rect area)
 {
     TrackFxAddLayout l;
@@ -1928,7 +1952,45 @@ void TrackFxUi::show(std::size_t slot) noexcept
 {
     if (slot < track_fx_slots) {
         page_ = track_fx_page_of(slot);
+        view_ = View::slots; // issue #225
     }
+}
+
+void TrackFxUi::toggle_view() noexcept
+{
+    set_view(view_ == View::slots ? View::spectrum : View::slots);
+}
+
+void TrackFxUi::set_view(View view) noexcept
+{
+    view_ = view;
+    mode_ = Mode::slots; // the strips close (ADR 0255's mockup)
+}
+
+TrackFxSpectrumWants track_fx_spectrum_wants(bool shown, BottomHeight height, const TrackFxUi& ui,
+                                             bool eq_picture_shown) noexcept
+{
+    TrackFxSpectrumWants w;
+    if (!shown || height == BottomHeight::folded) {
+        return w;
+    }
+    const bool grown = height == BottomHeight::grown;
+    if (ui.view() == TrackFxUi::View::spectrum && ui.mode() == TrackFxUi::Mode::slots) {
+        w.post = !ui.pre() || grown;
+        w.pre = ui.pre() || grown;
+    } else if (ui.view() == TrackFxUi::View::slots && grown && eq_picture_shown) {
+        w.post = true;
+    }
+    return w;
+}
+
+std::string track_fx_spectrum_label(const std::string& track, bool pre, bool dashed_other)
+{
+    std::string s = track + (pre ? " PRE (BEFORE FX)" : " POST (INTO MAIN)");
+    if (dashed_other) {
+        s += pre ? " \xc2\xb7 POST DASHED" : " \xc2\xb7 PRE DASHED";
+    }
+    return s;
 }
 
 void TrackFxUi::close_on(std::size_t slot) noexcept
@@ -2126,6 +2188,8 @@ std::string track_fx_action_name(const TrackFxAction& a)
     case Kd::cue: return s + "cue";
     case Kd::clip: return s + "clip";
     case Kd::page: return std::string(prefix) + "page"; // issue #219: the tab's, never pinned
+    case Kd::view: return std::string(prefix) + "view"; // issue #225: the tab's too
+    case Kd::spectrum_pre: return std::string(prefix) + "spectrum_pre";
     }
     return s;
 }
@@ -2140,6 +2204,14 @@ std::optional<TrackFxAction> parse_track_fx_action(std::string_view name)
     TrackFxAction a;
     if (name == "page") { // issue #219 (ADR 0248)
         a.kind = Kd::page;
+        return a;
+    }
+    if (name == "view") { // issue #225 (ADR 0255)
+        a.kind = Kd::view;
+        return a;
+    }
+    if (name == "spectrum_pre") {
+        a.kind = Kd::spectrum_pre;
         return a;
     }
     if (name.size() > 4 && name[0] == 't' && name[3] == '_') {
@@ -2298,6 +2370,7 @@ std::optional<TrackFxDemo> parse_track_fx_demo(std::string_view name)
                     {0, {E::high_gain, 3.0f}},   {0, {E::high_freq, 9000.0f}}, {1, {E::low_gain, 6.0f}},
                     {1, {E::low_freq, 60.0f}},   {1, {E::mid_gain, -12.0f}},  {1, {E::mid_freq, 3200.0f}},
                     {1, {E::mid_q, 6.0f}},       {1, {E::high_gain, -4.5f}},  {1, {mix_index, 0.7f}}};
+        d.demo_audio = true; // issue #225: the track's POST faint behind the curve at 400
     } else if (name == "comp") {
         d.fx = {{0, T::distortion}};
         d.comp = true;
@@ -2338,7 +2411,8 @@ std::optional<TrackFxDemo> parse_track_fx_demo(std::string_view name)
         d.fx = {{0, T::tremolo}, {1, T::distortion}};
         d.mode = Mode::replace;
         d.strip = 1;
-    } else if (name == "n6" || name == "n6p2" || name == "n6add" || name == "n6edit") {
+    } else if (name == "n6" || name == "n6p2" || name == "n6add" || name == "n6edit" || name == "spec" ||
+               name == "specpre") {
         // Issue #219: 6 of 8 slots, a BITCRUSHER off on page 5-8, 7 and 8 empty.
         using A = AutopanEffect;
         using L = engine::LofiEffect;
@@ -2358,6 +2432,11 @@ std::optional<TrackFxDemo> parse_track_fx_demo(std::string_view name)
         } else if (name == "n6edit") {
             d.mode = Mode::edit;
             d.strip = 3;
+        } else if (name == "spec" || name == "specpre") { // issue #225
+            d.spectrum = true;
+            d.pre = name == "specpre";
+            d.readout_hz = 1200.0;
+            d.demo_audio = true;
         }
     } else {
         return std::nullopt;

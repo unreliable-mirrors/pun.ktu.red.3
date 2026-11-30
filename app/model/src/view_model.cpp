@@ -17,8 +17,19 @@ constexpr double sound_poll_ms = 250.0;  // the selected track's sound, between 
 } // namespace
 
 ViewModel::ViewModel(engine::Engine& engine, CommandSink send)
-    : engine_(engine), send_(std::move(send)), spectrum_source_(engine), spectrum_(spectrum_source_)
+    : engine_(engine), send_(std::move(send)), spectrum_source_(engine), spectrum_switch_(spectrum_source_),
+      spectrum_(spectrum_switch_)
 {
+}
+
+void ViewModel::use_demo_spectrum()
+{
+    if (spectrum_demo_ != nullptr) {
+        return;
+    }
+    spectrum_.clear(); // the engine's taps go through the engine
+    spectrum_demo_ = std::make_unique<DemoAnalysisTaps>();
+    spectrum_switch_.use(spectrum_demo_.get());
 }
 
 std::uint32_t ViewModel::update(double now_ms)

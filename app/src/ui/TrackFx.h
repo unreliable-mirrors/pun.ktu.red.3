@@ -30,6 +30,14 @@
 //   and the CLIP latch (a tap clears it), the last 8 bars (400), a
 //   full-width Pan with MUTE, SOLO and CUE stacked under it (ADR 0248; the
 //   sends went, issue #221), F4 MASTER (400).
+// - VIEW (issue #225, ADR 0255; CHAIN column, 220 / 400): SLOTS or SPECTRUM.
+//   In SPECTRUM the selected track's spectrum (SpectrumView) takes the place
+//   of the slots and the peek, all 8 heads in a row above it (their ON works;
+//   a tap on a name goes back to SLOTS on its page), PRE / POST at its top
+//   right (POST filled by default; at 400 the other tap dashed behind). The
+//   readout under a finger or the mouse stays until touched again or the
+//   view changes. The taps are wanted only while shown (and the track's POST
+//   while an EQ picture shows at 400: drawn faintly behind its curve).
 // - MIDI learn: every part is an app action that follows the selected track
 //   (ui::TrackFxAction); while learning, a tap picks a part and the tags
 //   show; knobs are value actions.
@@ -37,6 +45,7 @@
 // pun/ui/track_fx.hpp, unit tested.
 
 #include "Controls.h"
+#include "SpectrumView.h"
 
 #include <pun/engine/input_mapping.hpp>
 #include <pun/ui/top_bar.hpp>
@@ -63,6 +72,7 @@ public:
         page, peek, peek_title, strip_head, strip_text, // issue #219 (ADR 0248)
         solo,
         cue, master, picture, comp_curve,
+        view, spec_head, spec_taps, // issue #225 (ADR 0255): VIEW, the heads above the spectrum, PRE / POST
     };
     TfxPart(TrackFxComponent& owner, Kind kind, int index = 0);
 
@@ -145,6 +155,15 @@ public:
     void part_long_pressed(const TfxPart& part);
     [[nodiscard]] bool learning() const noexcept { return learn_ != nullptr && learn_->on(); }
 
+    // Issue #225: the spectrum, its layout, the taps the tab holds (and for
+    // which track); EQ's picture with the track's POST under its curve.
+    [[nodiscard]] SpectrumView& spectrum_view() noexcept { return *spectrum_; }
+    [[nodiscard]] const ui::TrackFxSpectrumLayout& spectrum_layout() const noexcept { return spec_layout_; }
+    [[nodiscard]] ui::TrackFxSpectrumWants spectrum_held() const noexcept { return held_; }
+    [[nodiscard]] std::size_t spectrum_track() const noexcept { return held_track_; }
+    [[nodiscard]] bool picture_under(const TfxPart& part) const noexcept; // drawn on a transparent image
+    void paint_picture_under(juce::Graphics& g, const TfxPart& part) const;
+
 private:
     struct SlotControls {
         engine::EffectType type = engine::EffectType::none;
@@ -177,6 +196,12 @@ private:
                     const juce::String& flash) const;
     void toggle_on(std::size_t slot);
     void swap_with(std::size_t slot);
+    // Issue #225: want the points shown, let go of the rest (and all of them
+    // when hidden or gone); the spectrum's analyzers and caption.
+    void update_spectrum();
+    void release_spectrum();
+    [[nodiscard]] bool spectrum_shown() const noexcept;
+    [[nodiscard]] bool eq_picture_shown() const noexcept;
 
     ui::ViewModel& model_;
     ui::TrackFxUi ui_;
@@ -222,6 +247,15 @@ private:
     std::array<double, ui::track_fx_slots> free_cycles_{};
     std::array<juce::Rectangle<int>, ui::track_fx_slots> dot_drawn_{};
     double last_tick_ms_ = -1.0;
+
+    // Issue #225: VIEW, the spectrum, its heads and PRE / POST.
+    std::unique_ptr<TfxPart> view_tile_, spec_taps_;
+    std::array<std::unique_ptr<TfxPart>, ui::track_fx_slots> spec_heads_;
+    std::unique_ptr<SpectrumView> spectrum_;
+    ui::TrackFxSpectrumLayout spec_layout_;
+    ui::TrackFxSpectrumWants held_;
+    std::size_t held_track_ = 0;
+    ui::TrackFxUi::View last_view_ = ui::TrackFxUi::View::slots;
 
     std::vector<Hit> hits_;
     juce::String laid_key_;

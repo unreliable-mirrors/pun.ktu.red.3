@@ -63,7 +63,11 @@
 //                        half, bar: steps at 1/4, 1/2, 1 BAR, issue #132)
 //   --demo-track-fx=<s>  debug: effects and channel settings on the selected track (engine state), TRACK FX
 //                        (F2) latched, meters in the view state (empty, n4, tremolo, distortion, bitcrusher, lofi, autopan, delayreverb, eq,
-//                        filter, comp, mix, mute, cue, clip, bypass, off, edit, add, replace; issue #86)
+//                        filter, comp, mix, mute, cue, clip, bypass, off, edit, add, replace; issue #86;
+//                        n6, n6p2, n6add, n6edit, issue #219; spec, specpre: VIEW = SPECTRUM with the
+//                        readout at 1.2 kHz and --demo-spectrum's mix, issue #225)
+//   --demo-spectrum      debug: the spectrum's taps read a made-up mix (a kick, a bass, a pad, hats,
+//                        a snare) instead of the engine's: no device or sound needed (issue #225)
 //   --demo-master=<s>    debug: MASTER (F4) latched in a state (default, reducing, clip, cue, nocue,
 //                        click, off, pick; issue #87; device, lost, pickdevice: CUE on a second device,
 //                        issue #104; spectrum: VIEW: SPECTRUM with tracks 1-4 holding oscillator notes,
@@ -472,6 +476,9 @@ public:
         // this thread, like the input manager.
         view_model_ = std::make_unique<ui::ViewModel>(
             *engine_, [engine = engine_.get()](const engine::Command& c) { return engine->push_command(c); });
+        if (args.containsOption("--demo-spectrum")) {
+            view_model_->use_demo_spectrum(); // issue #225: the spectrum's taps read a made-up mix
+        }
 
         // The screen frame (issue #76).
         FrameComponent::Options frame_options;

@@ -535,6 +535,9 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
     if (options_.demo_track_fx) {
         const auto& d = *options_.demo_track_fx;
         const auto sel = model_.state().selected;
+        if (d.demo_audio) {
+            model_.use_demo_spectrum(); // issue #225: a made-up mix in the spectrum's taps
+        }
         for (const auto& [slot, type] : d.fx) {
             (void)model_.set_track_fx(sel, slot, type);
         }

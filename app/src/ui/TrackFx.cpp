@@ -339,6 +339,13 @@ void TfxPart::paint(juce::Graphics& g)
         owner_.paint_part(ig, *this);
         image_look_ = look_;
     }
+    if (kind_ == Kind::picture && owner_.picture_under(*this)) {
+        // EQ (issue #225): the track's POST spectrum, live, under the curve's
+        // image (drawn on a transparent image for this).
+        g.fillAll(theme::background);
+        owner_.paint_picture_under(g, *this);
+        g.setOpacity(1.0f); // drawImage takes the current colour's alpha
+    }
     g.drawImage(image_, getLocalBounds().toFloat());
     if (kind_ == Kind::picture) {
         owner_.paint_picture_live(g, *this); // AUTOPAN's dot (issue #215)
@@ -409,6 +416,15 @@ TrackFxComponent::TrackFxComponent(ui::ViewModel& model) : model_(model), colour
     for (auto* p : {info_.get(), comp_head_.get(), comp_gr_.get(), comp_curve_.get(), history_.get()}) {
         p->setInterceptsMouseClicks(false, false);
     }
+    // Issue #225: VIEW, the spectrum with its heads and PRE / POST over it.
+    view_tile_ = make(Kind::view);
+    spectrum_ = std::make_unique<SpectrumView>();
+    spectrum_->set_frame_colour(colour_);
+    addChildComponent(*spectrum_);
+    for (std::size_t i = 0; i < ui::track_fx_slots; ++i) {
+        spec_heads_[i] = make(Kind::spec_head, static_cast<int>(i));
+    }
+    spec_taps_ = make(Kind::spec_taps);
 
     // The channel end's knobs.
     for (std::size_t c = 0; c < ui::end_ctl_count; ++c) {
@@ -473,7 +489,10 @@ TrackFxComponent::TrackFxComponent(ui::ViewModel& model) : model_(model), colour
     addChildComponent(strip_);
 }
 
-TrackFxComponent::~TrackFxComponent() = default;
+TrackFxComponent::~TrackFxComponent()
+{
+    release_spectrum(); // the view model outlives the frame
+}
 
 TfxPart& TrackFxComponent::part(Kind kind, int index) noexcept
 {
@@ -502,6 +521,9 @@ TfxPart& TrackFxComponent::part(Kind kind, int index) noexcept
     case Kind::mute: return *mute_;
     case Kind::solo: return *solo_;
     case Kind::cue: return *cue_;
+    case Kind::view: return *view_tile_;
+    case Kind::spec_head: return *spec_heads_[i];
+    case Kind::spec_taps: return *spec_taps_;
     case Kind::master: break;
     }
     return *master_;
@@ -553,6 +575,7 @@ void TrackFxComponent::set_colour(juce::Colour colour)
                                                        &strip_.delete_button()}) {
         c->set_colour(colour);
     }
+    spectrum_->set_frame_colour(colour); // issue #225
     laid_key_.clear(); // the strip takes the colour again
     repaint();
     if (isVisible()) {
@@ -590,7 +613,14 @@ void TrackFxComponent::show_demo(const ui::TrackFxDemo& demo)
             ui_.replace();
         }
     }
+    if (demo.spectrum) { // issue #225
+        ui_.set_view(ui::TrackFxUi::View::spectrum);
+        ui_.set_pre(demo.pre);
+    }
     after_change();
+    if (demo.readout_hz) {
+        spectrum_->set_readout(ui::spectrum_x(*demo.readout_hz));
+    }
 }
 
 void TrackFxComponent::visibilityChanged()
@@ -598,12 +628,13 @@ void TrackFxComponent::visibilityChanged()
     if (isVisible()) {
         after_change();
     }
+    update_spectrum(); // hidden: the taps go
 }
 
 // ---------------------------------------------------------------------------
 // Per frame
 
-void TrackFxComponent::tick(std::uint32_t, double now_ms)
+void TrackFxComponent::tick(std::uint32_t dirty, double now_ms)
 {
     for (std::size_t i = 0; i < flash_.size(); ++i) {
         if (flash_[i].isNotEmpty() && now_ms >= flash_until_[i]) {
@@ -614,6 +645,130 @@ void TrackFxComponent::tick(std::uint32_t, double now_ms)
         after_change();
     }
     update_pan_dots(now_ms);
+    update_spectrum();
+    if ((dirty & ui::dirty_spectrum) != 0) {
+        // Issue #225: the curves moved (about 30 times a second).
+        if (spectrum_->isShowing()) {
+            spectrum_->changed(); // its image made again here, not in the paint
+        }
+        for (std::size_t i = 0; i < ui::track_fx_slots; ++i) {
+            if (pictures_[i]->isShowing() && picture_under(*pictures_[i])) {
+                pictures_[i]->repaint();
+            }
+        }
+    }
+}
+
+bool TrackFxComponent::spectrum_shown() const noexcept
+{
+    return height_ != ui::BottomHeight::folded && ui_.view() == ui::TrackFxUi::View::spectrum &&
+           ui_.mode() == Mode::slots;
+}
+
+bool TrackFxComponent::eq_picture_shown() const noexcept
+{
+    const auto& v = view();
+    for (std::size_t i = 0; i < ui::track_fx_slots; ++i) {
+        if (pictures_[i]->isVisible() && v.chain.slots[i].type == EffectType::eq) {
+            return true;
+        }
+    }
+    return false;
+}
+
+void TrackFxComponent::update_spectrum()
+{
+    // Issue #225 (ADR 0255, 0262): want the shown track's PRE / POST only
+    // while they show; a new track is unwant + want.
+    const auto want = ui::track_fx_spectrum_wants(isShowing(), height_, ui_, eq_picture_shown());
+    const auto t = track();
+    if (want != held_ || t != held_track_) {
+        auto& taps = model_.spectrum();
+        const bool moved = t != held_track_;
+        if (held_.post && (!want.post || moved)) {
+            taps.unwant(engine::AnalysisPoint::track_post, held_track_);
+            held_.post = false;
+        }
+        if (held_.pre && (!want.pre || moved)) {
+            taps.unwant(engine::AnalysisPoint::track_pre, held_track_);
+            held_.pre = false;
+        }
+        held_track_ = t;
+        if (want.post && !held_.post) {
+            held_.post = taps.want(engine::AnalysisPoint::track_post, t); // false: 8 taps in use, again next frame
+        }
+        if (want.pre && !held_.pre) {
+            held_.pre = taps.want(engine::AnalysisPoint::track_pre, t);
+        }
+    }
+    // The spectrum's curves: the tap chosen filled, at 400 the other dashed.
+    const auto& taps = model_.spectrum();
+    const bool pre = ui_.pre();
+    const bool grown = height_ == ui::BottomHeight::grown;
+    const auto* filled = taps.find(pre ? engine::AnalysisPoint::track_pre : engine::AnalysisPoint::track_post, held_track_);
+    const auto* dashed = grown ? taps.find(pre ? engine::AnalysisPoint::track_post : engine::AnalysisPoint::track_pre,
+                                           held_track_)
+                               : nullptr;
+    if (!spectrum_shown()) {
+        filled = nullptr;
+        dashed = nullptr;
+    }
+    // The filled one first: it is the readout's (the dashed one drawn over
+    // its fill, under nothing else).
+    std::vector<SpectrumView::Curve> curves;
+    if (filled != nullptr) {
+        SpectrumView::Curve f;
+        f.analyzer = filled;
+        f.colour = colour_;
+        f.filled = true;
+        f.peak = true;
+        curves.push_back(f);
+        if (dashed != nullptr) {
+            SpectrumView::Curve d;
+            d.analyzer = dashed;
+            d.colour = colour_.withAlpha(0.8f);
+            d.dashed = true;
+            curves.push_back(d);
+        }
+    }
+    spectrum_->set_curves(std::move(curves));
+    spectrum_->set_caption(str(ui::track_fx_spectrum_label(track_label_.toStdString(), pre, grown)), colour_);
+}
+
+void TrackFxComponent::release_spectrum()
+{
+    auto& taps = model_.spectrum();
+    if (held_.post) {
+        taps.unwant(engine::AnalysisPoint::track_post, held_track_);
+    }
+    if (held_.pre) {
+        taps.unwant(engine::AnalysisPoint::track_pre, held_track_);
+    }
+    held_ = {};
+    if (spectrum_ != nullptr) {
+        spectrum_->set_curves({});
+    }
+}
+
+bool TrackFxComponent::picture_under(const TfxPart& part) const noexcept
+{
+    const auto i = static_cast<std::size_t>(part.index());
+    return part.kind() == Kind::picture && i < ui::track_fx_slots && view().chain.slots[i].type == EffectType::eq;
+}
+
+void TrackFxComponent::paint_picture_under(juce::Graphics& g, const TfxPart& part) const
+{
+    // Issue #225 (ADR 0250, 0255): the track's POST faintly behind EQ's
+    // curve, in the box draw_picture draws the curve in.
+    const auto* a = model_.spectrum().find(engine::AnalysisPoint::track_post, held_track_);
+    if (a == nullptr || !held_.post) {
+        return;
+    }
+    auto r = part.getLocalBounds();
+    r.removeFromTop(16);
+    const auto s = view().chain.slots[static_cast<std::size_t>(part.index()) % ui::track_fx_slots];
+    const auto ink = s.on && !view().chain.bypass ? colour_ : theme::dim(colour_);
+    draw_spectrum_fill(g, *a, r.reduced(3).toFloat(), ink.withMultipliedAlpha(0.2f));
 }
 
 void TrackFxComponent::update_pan_dots(double now_ms)
@@ -705,7 +860,11 @@ void TrackFxComponent::after_change()
     juce::String key;
     key << getWidth() << "x" << static_cast<int>(height_) << "|" << static_cast<int>(ui_.mode()) << "|"
         << static_cast<int>(ui_.strip_slot()) << "|" << static_cast<int>(colour_.getARGB()) << "|p"
-        << static_cast<int>(ui_.page());
+        << static_cast<int>(ui_.page()) << "|v" << static_cast<int>(ui_.view());
+    if (ui_.view() != last_view_) {
+        last_view_ = ui_.view();
+        spectrum_->set_readout(std::nullopt); // issue #225: the readout goes when the view changes
+    }
     for (const auto& s : v.chain.slots) {
         key << "|" << static_cast<int>(s.type);
     }
@@ -796,11 +955,23 @@ void TrackFxComponent::apply_layout()
     const bool slots = mode == Mode::slots;
     const bool add = mode == Mode::add || mode == Mode::replace;
     const bool edit = mode == Mode::edit;
+    // Issue #225: SPECTRUM in the slots' and the peek's place; the end stays.
+    const bool spec = slots && !folded && ui_.view() == ui::TrackFxUi::View::spectrum;
+    const bool slot_view = slots && !spec;
+    spec_layout_ = ui::layout_track_fx_spectrum(layout_);
 
     place(*chain_, layout_.chain, true);
     place(*info_, layout_.info, !folded);
     place(*height_tile_, layout_.height_tile, true);
     place(*page_tile_, layout_.page_tile, !folded); // issue #219
+    place(*view_tile_, layout_.view, !folded);     // issue #225
+    place(*spectrum_, spec_layout_.plot, spec);
+    place(*spec_taps_, spec_layout_.taps(), spec);
+    spec_taps_->toFront(false);
+    spectrum_->set_right_margin(spec_layout_.plot.right() - spec_layout_.pre.x + 4);
+    for (std::size_t i = 0; i < ui::track_fx_slots; ++i) {
+        place(*spec_heads_[i], spec_layout_.heads[i], spec);
+    }
 
     for (std::size_t i = 0; i < ui::track_fx_slots; ++i) {
         const auto type = v.chain.slots[i].type;
@@ -816,10 +987,10 @@ void TrackFxComponent::apply_layout()
         if (filled) {
             head.h = sc.layout.on.h;
         }
-        place(*slots_[i], head, slots && shown);
+        place(*slots_[i], head, slot_view && shown);
         const auto specs = ui::track_fx_controls(type);
         for (std::size_t k = 0; k < sc.controls.size() && k < specs.size(); ++k) {
-            place(*sc.controls[k], sc.layout.controls[k], slots && !folded && shown);
+            place(*sc.controls[k], sc.layout.controls[k], slot_view && !folded && shown);
             // DELAY's and REVERB's tiles (issue #220) go compact only where the
             // label doesn't fit ("Freeze" in a 44 px tile, not in an 81 px one).
             const int lw = sc.layout.controls[k].w;
@@ -830,12 +1001,12 @@ void TrackFxComponent::apply_layout()
                      : lw < 100);
             sc.controls[k]->set_label(str(compact ? specs[k].compact : specs[k].label));
         }
-        place(*pictures_[i], sc.layout.picture, slots && grown && filled && shown);
+        place(*pictures_[i], sc.layout.picture, slot_view && grown && filled && shown);
         // The peek: the hidden page's heads (issue #219).
-        place(*peeks_[i], layout_.peek_heads[i], slots && !folded);
+        place(*peeks_[i], layout_.peek_heads[i], slot_view && !folded);
         place(*strip_heads_[i], strip_layout_.heads[i], !slots && !folded);
     }
-    place(*peek_title_, layout_.peek_title, slots && !folded);
+    place(*peek_title_, layout_.peek_title, slot_view && !folded);
 
     // The add and edit strips: across the slots, the peek and the channel end,
     // the 8 heads under them (folded: 56 of the row's 64 px, no heads).
@@ -897,8 +1068,11 @@ juce::String TrackFxComponent::look_of(const TfxPart& part) const
     case Kind::chain: k << (v.chain.bypass ? "bypass" : "on") << static_cast<int>(ui::track_fx_count(v.chain)); break;
     case Kind::info: k << track_label_ << static_cast<int>(ui::track_fx_count(v.chain)); break;
     case Kind::height: k << static_cast<int>(height_); break;
+    case Kind::view: k << static_cast<int>(ui_.view()) << static_cast<int>(height_); break; // issue #225
+    case Kind::spec_taps: k << (ui_.pre() ? "pre" : "post"); break;
     case Kind::slot:
     case Kind::peek:
+    case Kind::spec_head:
     case Kind::strip_head: {
         const auto i = static_cast<std::size_t>(part.index());
         const auto& l = looks_[i];
@@ -926,6 +1100,9 @@ juce::String TrackFxComponent::look_of(const TfxPart& part) const
         }
         if (s.type == EffectType::delay) {
             k << "|" << model_.state().transport.tempo_bpm; // issue #220: the caption's synced ms
+        }
+        if (s.type == EffectType::eq) {
+            k << "|" << track_label_; // issue #225: "T03 SPECTRUM" in the caption
         }
         break;
     }
@@ -982,7 +1159,7 @@ void TrackFxComponent::refresh(bool force)
     for (auto* p : {chain_.get(), info_.get(), height_tile_.get(), add_title_.get(), comp_on_.get(), comp_head_.get(),
                     comp_gr_.get(), comp_curve_.get(), meter_.get(), clip_.get(), history_.get(), mute_.get(), solo_.get(), cue_.get(),
                     master_.get(), cancel_.get(), page_tile_.get(), peek_title_.get(), strip_text_[0].get(),
-                    strip_text_[1].get()}) {
+                    strip_text_[1].get(), view_tile_.get(), spec_taps_.get()}) {
         if (p->isVisible()) {
             p->set_look(look_of(*p));
         }
@@ -990,6 +1167,9 @@ void TrackFxComponent::refresh(bool force)
     for (std::size_t i = 0; i < ui::track_fx_slots; ++i) {
         if (slots_[i]->isVisible()) {
             slots_[i]->set_look(look_of(*slots_[i]));
+        }
+        if (spec_heads_[i]->isVisible()) {
+            spec_heads_[i]->set_look(look_of(*spec_heads_[i])); // issue #225
         }
         if (peeks_[i]->isVisible()) {
             peeks_[i]->set_look(look_of(*peeks_[i]));
@@ -1135,6 +1315,21 @@ void TrackFxComponent::part_released(const TfxPart& part, ui::PressGesture::Rele
     case Kind::peek_title: // issue #219: PAGE, and the peek's title, flip
         ui_.flip_page();
         break;
+    case Kind::view: ui_.toggle_view(); break; // issue #225: SLOTS / SPECTRUM
+    case Kind::spec_taps: ui_.set_pre(at.x < part.getWidth() / 2); break;
+    case Kind::spec_head: {
+        // Above the spectrum: ON works (from 110 px the left 44 px, narrower
+        // the whole head); a tap on a name, or an empty head, goes back to
+        // SLOTS on that slot's page.
+        const auto slot = static_cast<std::size_t>(part.index());
+        const bool filled = v.chain.slots[slot].type != EffectType::none;
+        if (filled && (at.x < 44 || !ui::track_fx_head_wide(spec_layout_.heads[slot]))) {
+            toggle_on(slot);
+        } else {
+            ui_.show(slot);
+        }
+        break;
+    }
     case Kind::peek: {
         // The hidden page's head: ON works here; a tap on its name (or an
         // empty head) turns the page. Under 110 px the whole head is ON.
@@ -1307,6 +1502,16 @@ void TrackFxComponent::perform(const ui::TrackFxAction& action, const engine::Ap
             ui_.flip_page();
         }
         break;
+    case K::view: // issue #225
+        if (press) {
+            ui_.toggle_view();
+        }
+        break;
+    case K::spectrum_pre:
+        if (press) {
+            ui_.set_pre(!ui_.pre());
+        }
+        break;
     case K::comp_on:
         if (press) {
             (void)model_.set_track_comp_on(t, !v.comp.on);
@@ -1396,10 +1601,22 @@ void TrackFxComponent::build_hits()
     };
     add(layout_.chain, {K::bypass});
     add(layout_.page_tile, {K::page}); // issue #219
+    add(layout_.view, {K::view});      // issue #225
     const bool folded = height_ == ui::BottomHeight::folded;
+    const bool spec = spectrum_shown();
+    if (spec) {
+        add(spec_layout_.taps(), {K::spectrum_pre});
+    }
     for (std::size_t i = 0; i < ui::track_fx_slots; ++i) {
         const auto& s = v.chain.slots[i];
         if (s.type == EffectType::none) {
+            continue;
+        }
+        if (spec) {
+            // Above the spectrum: the heads' ON (issue #225).
+            ui::TrackFxAction on{K::fx_on};
+            on.slot = i;
+            add(ui::track_fx_head_on(spec_layout_.heads[i]), on);
             continue;
         }
         const auto& sl = slot_controls_[i].layout;
@@ -1520,7 +1737,9 @@ void TrackFxComponent::paintOverChildren(juce::Graphics& g)
 
 void TrackFxComponent::paint_part(juce::Graphics& g, const TfxPart& part) const
 {
-    g.fillAll(theme::background);
+    if (!picture_under(part)) {
+        g.fillAll(theme::background); // (EQ's picture: a transparent image over its spectrum, issue #225)
+    }
     const auto r = part.getLocalBounds();
     const auto& v = view();
     const auto t = track();
@@ -1594,6 +1813,44 @@ void TrackFxComponent::paint_part(juce::Graphics& g, const TfxPart& part) const
         paint_head(g, r, i, i == ui_.strip_slot(), {});
         break;
     }
+    case Kind::spec_head: paint_head(g, r, static_cast<std::size_t>(part.index()), false, {}); break; // issue #225
+    case Kind::view: {
+        // Issue #225 (ADR 0255): VIEW, lit while SPECTRUM.
+        const bool spec = ui_.view() == ui::TrackFxUi::View::spectrum;
+        const auto ink = spec ? theme::background : colour_;
+        if (spec) {
+            g.setColour(colour_);
+            g.fillRect(r);
+        } else {
+            theme::draw_frame(g, r, colour_);
+        }
+        auto a = r.reduced(2, 3);
+        const bool tall = a.getHeight() >= 46;
+        g.setFont(theme::font(10.0f));
+        text_cache::draw(g, "VIEW", a.removeFromTop(tall ? 16 : 13), juce::Justification::centred, false, ink);
+        g.setFont(theme::font(tall ? 12.0f : 11.0f));
+        text_cache::draw_fitted(g, spec ? "SPECTRUM" : "SLOTS", a.withTrimmedBottom(tall ? 6 : 2), juce::Justification::centred,
+                                1, 0.6f, ink);
+        break;
+    }
+    case Kind::spec_taps: {
+        // PRE / POST (issue #225): the tap drawn filled is lit.
+        const int half = (r.getWidth() - 4) / 2;
+        const std::array<juce::Rectangle<int>, 2> boxes{r.withWidth(half), r.withTrimmedLeft(r.getWidth() - half)};
+        for (std::size_t k = 0; k < 2; ++k) {
+            const bool lit = (k == 0) == ui_.pre();
+            if (lit) {
+                g.setColour(colour_);
+                g.fillRect(boxes[k]);
+            } else {
+                theme::draw_frame(g, boxes[k], colour_);
+            }
+            g.setFont(theme::font(13.0f));
+            text_cache::draw(g, k == 0 ? "PRE" : "POST", boxes[k], juce::Justification::centred, false,
+                             lit ? theme::background : colour_);
+        }
+        break;
+    }
     case Kind::strip_text: {
         g.setFont(theme::font(11.0f));
         if (part.index() == 0) {
@@ -1637,9 +1894,12 @@ void TrackFxComponent::paint_part(juce::Graphics& g, const TfxPart& part) const
         const auto s = picture_slot(static_cast<std::size_t>(part.index()));
         const auto ink = s.on && !v.chain.bypass ? colour_ : theme::dim(colour_);
         // EQ's curve (issue #228) more finely: drawn once per look, as every picture.
-        draw_picture(g, ui::track_fx_picture(s, s.type == EffectType::eq ? 192 : 120, model_.state().transport.tempo_bpm,
-                                             v.sample_rate),
-                     r, ink);
+        auto pic = ui::track_fx_picture(s, s.type == EffectType::eq ? 192 : 120, model_.state().transport.tempo_bpm,
+                                        v.sample_rate);
+        if (s.type == EffectType::eq) {
+            pic.caption += " \xc2\xb7 " + track_label_.toStdString() + " SPECTRUM"; // issue #225: faint behind the curve
+        }
+        draw_picture(g, pic, r, ink);
         break;
     }
     case Kind::add_title: {

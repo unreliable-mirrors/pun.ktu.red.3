@@ -346,7 +346,7 @@ struct TrackFxLayout {
     std::size_t page = 0; // 220 / 400: the page of full slots (0: 1-4, 1: 5-8)
     Rect chain;
     Rect info;     // under CHAIN (400): the track and the count
-    Rect view;     // CHAIN column: kept for VIEW (SLOTS / SPECTRUM, ADR 0255; issue #225), not drawn yet
+    Rect view;     // CHAIN column: VIEW, SLOTS / SPECTRUM (ADR 0255, issue #225; trackfx_view); none at 64
     Rect page_tile; // CHAIN column: PAGE 1-4 / 5-8 (trackfx_page)
     Rect height_tile;
     Rect slots_area; // the 4 full slots (folded: the 8 heads)
@@ -404,6 +404,27 @@ struct TrackFxStripLayout {
 };
 [[nodiscard]] TrackFxStripLayout layout_track_fx_strip(const TrackFxLayout& tab);
 
+// VIEW = SPECTRUM (issue #225, ADR 0255): the spectrum in the place of the
+// slots and the peek (about 1236 px at 1920, 690 at 1280), all 8 heads in a
+// row above it (44 px tall at 220, 52 at 400; 82 px wide at 1280, so there
+// the whole head is its ON toggle), PRE / POST at the plot's top right (two
+// 56 x 44 buttons). The channel end stays. Empty at 64.
+struct TrackFxSpectrumLayout {
+    Rect area;
+    std::array<Rect, track_fx_slots> heads{};
+    Rect plot;
+    Rect pre;
+    Rect post;
+    [[nodiscard]] Rect taps() const noexcept { return {pre.x, pre.y, post.right() - pre.x, pre.h}; }
+};
+namespace track_fx {
+inline constexpr int spec_head_h = 44;      // 52 at 400
+inline constexpr int spec_head_h_grown = 52;
+inline constexpr int spec_gap = 6;          // heads to plot
+inline constexpr int spec_tap_w = 56;       // PRE, POST
+} // namespace track_fx
+[[nodiscard]] TrackFxSpectrumLayout layout_track_fx_spectrum(const TrackFxLayout& tab);
+
 // ---------------------------------------------------------------------------
 // The tab's modes
 
@@ -427,10 +448,27 @@ public:
     void moved(int direction) noexcept;         // the strip follows the effect
     void swapped(std::size_t with) noexcept;    // the edit strip's tap on another head
     // PAGE (and a peek name, the peek's title): flips; show() turns to a slot's page.
-    void flip_page() noexcept { page_ = 1 - page_; }
+    // Both show the SLOTS (issue #225: a tap on a name above the spectrum
+    // goes back to SLOTS on that slot's page).
+    void flip_page() noexcept
+    {
+        page_ = 1 - page_;
+        view_ = View::slots;
+    }
     void show(std::size_t slot) noexcept;
     // Every frame: a strip on a slot that is not what it needs closes.
     void validate(const engine::FxChainStatus& chain) noexcept;
+
+    // VIEW (issue #225, ADR 0255): SLOTS or SPECTRUM, the same at 220 and
+    // 400 (at 64 the folded heads, whatever it is). Flipping closes a strip.
+    // PRE / POST: the tap the spectrum draws filled (POST by default; at 400
+    // the other one dashed behind it). One for the tab, not saved.
+    enum class View : std::uint8_t { slots, spectrum };
+    [[nodiscard]] View view() const noexcept { return view_; }
+    void toggle_view() noexcept;
+    void set_view(View view) noexcept;
+    [[nodiscard]] bool pre() const noexcept { return pre_; }
+    void set_pre(bool pre) noexcept { pre_ = pre; }
 
 private:
     void close_on(std::size_t slot) noexcept;
@@ -438,7 +476,24 @@ private:
     Mode mode_ = Mode::slots;
     std::size_t strip_ = 0;
     std::size_t page_ = 0;
+    View view_ = View::slots;
+    bool pre_ = false;
 };
+
+// The points the tab's spectrum wants (issue #225): POST and PRE of the
+// shown track. TRACK FX shown at 220 / 400 in SPECTRUM: the tap drawn filled,
+// and at 400 the other one too (dashed). In SLOTS at 400, POST while an EQ
+// picture shows (its faint spectrum, ADR 0255).
+struct TrackFxSpectrumWants {
+    bool post = false;
+    bool pre = false;
+    friend bool operator==(const TrackFxSpectrumWants&, const TrackFxSpectrumWants&) = default;
+};
+[[nodiscard]] TrackFxSpectrumWants track_fx_spectrum_wants(bool shown, BottomHeight height, const TrackFxUi& ui,
+                                                           bool eq_picture_shown) noexcept;
+// The spectrum's label: "T03 POST (INTO MAIN)", "T03 PRE (BEFORE FX)"; at 400
+// "· PRE DASHED" / "· POST DASHED" after it.
+[[nodiscard]] std::string track_fx_spectrum_label(const std::string& track, bool pre, bool dashed_other);
 
 // The edit strip's actions: MOVE left / right (a swap with the neighbour,
 // empty or not, across the pages; not at the ends), DUPLICATE (the copy
@@ -475,6 +530,7 @@ struct TrackFxAction {
         bypass, fx_on, fx_control, comp_on, comp_auto, end_knob, mute, cue, clip,
         solo, // issue #177
         page, // issue #219 (ADR 0248): PAGE, a press flips
+        view, spectrum_pre, // issue #225 (ADR 0255): VIEW and PRE / POST, a press flips; the tab's
     };
     Kind kind = Kind::bypass;
     std::size_t slot = 0;             // fx_on, fx_control
@@ -486,8 +542,9 @@ struct TrackFxAction {
 // "trackfx_bypass", "trackfx_fx2_on", "trackfx_fx2_drive", "trackfx_comp_on",
 // "trackfx_comp_auto", "trackfx_comp_thresh", "trackfx_level", "trackfx_pan",
 // "trackfx_mute", "trackfx_solo",
-// "trackfx_cue", "trackfx_clip", "trackfx_page"; pinned: "trackfx_t03_fx1_on"
-// (engine track 3, 1-based). PAGE is the tab's, never pinned.
+// "trackfx_cue", "trackfx_clip", "trackfx_page", "trackfx_view",
+// "trackfx_spectrum_pre"; pinned: "trackfx_t03_fx1_on" (engine track 3,
+// 1-based). PAGE, VIEW and PRE / POST are the tab's, never pinned.
 [[nodiscard]] std::string track_fx_action_name(const TrackFxAction& action);
 [[nodiscard]] std::optional<TrackFxAction> parse_track_fx_action(std::string_view name);
 // A knob (an effect's tile, COMP's, Level, Pan): a value action.
@@ -518,13 +575,21 @@ struct TrackFxDemo {
     TrackFxUi::Mode mode = TrackFxUi::Mode::slots;
     std::size_t strip = 0;
     std::size_t page = 0; // issue #219: the page shown
+    // Issue #225: VIEW = SPECTRUM, PRE drawn filled, the readout left at
+    // this frequency, and the made-up mix in the taps (--demo-spectrum).
+    bool spectrum = false;
+    bool pre = false;
+    std::optional<double> readout_hz;
+    bool demo_audio = false;
 };
 // empty, n4, tremolo, distortion, bitcrusher, filter, lofi, autopan,
 // delayreverb (issue #220), eq (issue #228), comp, mix, mute, cue, clip,
 // bypass, off, edit, add, replace; issue #219: n6 (6 of 8 slots: FILTER,
 // DISTORTION, TREMOLO, LO-FI, AUTOPAN, a BITCRUSHER turned off; 7 and 8
 // empty), n6p2 (on page 5-8), n6add (+ ADD on slot 8), n6edit (the edit
-// strip on slot 4).
+// strip on slot 4); issue #225: spec (n6 in SPECTRUM, the readout at
+// 1.2 kHz, the demo's mix), specpre (the same on PRE); eq has the demo's
+// mix too (its picture's faint spectrum at 400).
 [[nodiscard]] std::optional<TrackFxDemo> parse_track_fx_demo(std::string_view name);
 // The meters for the demo: slot peaks, the channel's, the last 8 bars, GR, CLIP.
 void demo_track_fx_state(ViewState& state, const TrackFxDemo& demo, std::size_t track, double now_ms);

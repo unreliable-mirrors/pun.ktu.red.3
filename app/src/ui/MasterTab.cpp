@@ -487,7 +487,7 @@ void MasterTabComponent::tick(std::uint32_t dirty, double now_ms)
     if (isVisible()) {
         after_change();
         if ((dirty & ui::dirty_spectrum) != 0 && spectrum_->isVisible()) {
-            spectrum_->repaint(); // a curve or a peak line moved
+            spectrum_->changed(); // a curve or a peak line moved: its image made again here, not in the paint (#225)
         }
     }
 }

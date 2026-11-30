@@ -26,6 +26,7 @@
 #include <pun/engine/take.hpp>
 #include <pun/engine/track.hpp>
 #include <pun/ui/factory_sounds.hpp>
+#include <pun/ui/spectrum_demo.hpp>
 #include <pun/ui/spectrum_taps.hpp>
 #include <pun/ui/trim_audition.hpp>
 #include <pun/ui/view_state.hpp>
@@ -599,6 +600,11 @@ public:
     // times a second (dirty_spectrum when a curve moved).
     [[nodiscard]] SpectrumTaps& spectrum() noexcept { return spectrum_; }
     [[nodiscard]] const SpectrumTaps& spectrum() const noexcept { return spectrum_; }
+    // Debug (--demo-spectrum, issue #225): the taps read a made-up mix
+    // (DemoAnalysisTaps, spectrum_demo.hpp) instead of the engine's. Call it
+    // before any view wants a point (it lets go of every want).
+    void use_demo_spectrum();
+    [[nodiscard]] bool demo_spectrum() const noexcept { return spectrum_switch_.switched(); }
 
 private:
     // Issue #172: Engine::reset_track, shown in state() at once.
@@ -682,6 +688,10 @@ private:
     bool have_xruns_ = false;
     int last_xruns_ = 0;
     EngineAnalysisTaps spectrum_source_; // issue #224
+    // Issue #225: the taps read through the switch: the engine's, or (debug)
+    // the demo's. Both outlive spectrum_ (it drops its taps through them).
+    std::unique_ptr<AnalysisTapSource> spectrum_demo_;
+    AnalysisTapSwitch spectrum_switch_;
     SpectrumTaps spectrum_;
 };
 
