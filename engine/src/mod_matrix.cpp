@@ -17,14 +17,19 @@ namespace {
 
 [[nodiscard]] bool valid_type(ModType type) noexcept
 {
-    return static_cast<std::uint8_t>(type) <= static_cast<std::uint8_t>(ModType::macro);
+    return static_cast<std::uint8_t>(type) <= static_cast<std::uint8_t>(ModType::scene);
 }
 
 // The types that run so far (the others put out 0 until their issue).
 [[nodiscard]] bool runs(ModType type) noexcept
 {
     return type == ModType::macro || type == ModType::lfo || type == ModType::env || type == ModType::note ||
-           type == ModType::random || type == ModType::step;
+           type == ModType::random || type == ModType::step || type == ModType::scene;
+}
+
+[[nodiscard]] constexpr std::size_t at(SceneModSetting s) noexcept
+{
+    return static_cast<std::size_t>(s);
 }
 
 [[nodiscard]] constexpr std::size_t at(LfoSetting s) noexcept
@@ -264,7 +269,25 @@ bool clamp_modulator_setting(ModType type, std::size_t setting, float& value) no
         default: value = std::clamp(value, 0.0f, 1.0f); break; // the step values
         }
     }
+    if (type == ModType::scene) {
+        switch (setting) {
+        case at(SceneModSetting::default_value): value = std::clamp(value, 0.0f, 1.0f); break;
+        case at(SceneModSetting::smooth_ms): value = std::clamp(value, 0.0f, scene_smooth_max_ms); break;
+        default: break;
+        }
+    }
     return true;
+}
+
+const ModSceneValue* ModSceneTable::find(std::size_t m, std::uint32_t scene) const noexcept
+{
+    if (m >= modulator_count) {
+        return nullptr;
+    }
+    const std::vector<ModSceneValue>& list = values[m];
+    const auto it = std::lower_bound(list.begin(), list.end(), scene,
+                                     [](const ModSceneValue& v, std::uint32_t id) { return v.scene < id; });
+    return it != list.end() && it->scene == scene ? &*it : nullptr;
 }
 
 namespace {
@@ -277,8 +300,9 @@ constexpr ModParamSpec lfo_hz_spec{lfo_min_hz, lfo_max_hz, ModCurve::log};
 constexpr ModParamSpec lfo_phase_spec{0.0f, 360.0f, ModCurve::linear};
 constexpr ModParamSpec env_time_spec{1.0f, env_max_ms, ModCurve::log};
 constexpr ModParamSpec note_window_spec{0.0f, note_window_max, ModCurve::linear};
-constexpr ModParamSpec glide_spec{1.0f, 5000.0f, ModCurve::log}; // NOTE, RANDOM, STEP (all 5000 ms)
-static_assert(note_glide_max_ms == 5000.0f && random_smoothing_max_ms == 5000.0f && step_glide_max_ms == 5000.0f);
+constexpr ModParamSpec glide_spec{1.0f, 5000.0f, ModCurve::log}; // NOTE, RANDOM, STEP, SCENE (all 5000 ms)
+static_assert(note_glide_max_ms == 5000.0f && random_smoothing_max_ms == 5000.0f && step_glide_max_ms == 5000.0f &&
+              scene_smooth_max_ms == 5000.0f);
 
 } // namespace
 
@@ -324,6 +348,12 @@ const ModParamSpec* modulator_setting_mod_spec(ModType type, std::size_t setting
             return &setting_unit_spec;
         }
         return nullptr; // count, length, retrigger
+    case ModType::scene: // issue #258 (ADR 0303): both settings
+        switch (setting) {
+        case at(SceneModSetting::default_value): return &setting_unit_spec;
+        case at(SceneModSetting::smooth_ms): return &glide_spec;
+        default: return nullptr;
+        }
     case ModType::none: return nullptr;
     }
     return nullptr;
@@ -501,6 +531,7 @@ void ModMatrix::prepare(double sample_rate, std::uint32_t max_block_size, const 
     std::fill(bend_.begin(), bend_.end(), 0.0f);
     frames_ = 0;
     evaluated_ = 0;
+    scene_ = 0; // SCENE (issue #258): no current scene at the start
     for (std::size_t m = 0; m < modulator_count; ++m) {
         settle(m);
     }
@@ -550,6 +581,11 @@ void ModMatrix::settle(std::size_t m) noexcept
         // at the grid's origin until a scene launch (SCENE).
         st.stp_retrigger = static_cast<StepRetrigger>(index_of(values(m)[at(StepSetting::retrigger)]));
         st.stp_jump = true;
+    }
+    if (s.type == ModType::scene) {
+        // The current scene's value (or DEFAULT) at once, without a glide.
+        st.note_from = st.note_to = scene_target(m);
+        st.out = static_cast<float>(std::clamp(st.note_to, 0.0, 1.0));
     }
     refresh();
 }
@@ -654,6 +690,9 @@ void ModMatrix::configure(std::size_t m) noexcept
         st.stp_retrigger = retrigger;
         st.stp_dirty = true;
         return;
+    }
+    if (s.type == ModType::scene) {
+        return; // a new DEFAULT is glided to from the next sub-block (run); SMOOTH latches at a change
     }
     if (s.type == ModType::macro) {
         const float target = values(m)[static_cast<std::size_t>(MacroSetting::value)];
@@ -1107,9 +1146,58 @@ void ModMatrix::scene_launch(std::uint32_t frame) noexcept
     }
 }
 
+double ModMatrix::scene_target(std::size_t m) const noexcept
+{
+    if (scene_ != 0 && scene_table_ != nullptr) {
+        if (const ModSceneValue* v = scene_table_->find(m, scene_); v != nullptr) {
+            return static_cast<double>(v->value);
+        }
+    }
+    return static_cast<double>(values(m)[at(SceneModSetting::default_value)]);
+}
+
+void ModMatrix::scene_glide(std::size_t m, double after, double target) noexcept
+{
+    State& st = state_[m];
+    st.note_from = note_level(m, st.note_t - after); // from where it is at the change
+    st.note_to = target;
+    st.note_glide = ms_to_frames(values(m)[at(SceneModSetting::smooth_ms)], sample_rate_);
+    st.note_t = after;
+}
+
+void ModMatrix::scene_change(std::uint32_t scene, std::uint32_t frame) noexcept
+{
+    if (scene == scene_) {
+        return;
+    }
+    scene_ = scene;
+    if (!running_) {
+        return;
+    }
+    for (std::size_t m = 0; m < modulator_count; ++m) {
+        if (state_[m].type != ModType::scene) {
+            continue;
+        }
+        const double target = scene_target(m);
+        if (target != state_[m].note_to) {
+            scene_glide(m, after_frame(frame), target); // SMOOTH 0: lands on the change's frame
+        }
+    }
+}
+
 void ModMatrix::run(std::size_t m, std::uint32_t start, std::uint32_t frames) noexcept
 {
     State& st = state_[m];
+    if (st.type == ModType::scene) {
+        // A table or DEFAULT edit (or a sum on DEFAULT, ADR 0145) glides from
+        // this sub-block; a scene change already set its glide (scene_change).
+        if (const double target = scene_target(m); target != st.note_to) {
+            scene_glide(m, 0.0, target);
+        }
+        st.out = static_cast<float>(std::clamp(note_level(m, st.note_t), 0.0, 1.0));
+        st.note_t += static_cast<double>(frames);
+        return;
+    }
     if (st.type == ModType::env) {
         if (st.env_trigger == EnvTrigger::grid) {
             env_grid(m, start);

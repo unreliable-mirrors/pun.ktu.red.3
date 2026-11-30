@@ -284,7 +284,7 @@ void clamp_chain(SetState& state)
 
 bool valid_mod_type(ModType type) noexcept
 {
-    return static_cast<std::uint8_t>(type) <= static_cast<std::uint8_t>(ModType::macro);
+    return static_cast<std::uint8_t>(type) <= static_cast<std::uint8_t>(ModType::scene);
 }
 
 void clamp_set_modulator(ModulatorSettings& s) noexcept
@@ -322,6 +322,7 @@ std::size_t set_modulator_setting_count(ModType type) noexcept
     case ModType::note: return 6;
     case ModType::random: return 5;
     case ModType::step: return mod_setting_count; // 4 + 16 step values
+    case ModType::scene: return 2;                // DEFAULT, SMOOTH (issue #258)
     case ModType::none: break;
     }
     return 0;
@@ -332,12 +333,33 @@ static_assert(static_cast<std::size_t>(MacroSetting::smoothing_ms) == 1 &&
               static_cast<std::size_t>(EnvSetting::note_track) == 8 &&
               static_cast<std::size_t>(NoteSetting::note_track) == 5 &&
               static_cast<std::size_t>(RandomSetting::note_track) == 4 &&
-              step_value_setting(step_max_count - 1) == mod_setting_count - 1);
+              step_value_setting(step_max_count - 1) == mod_setting_count - 1 &&
+              static_cast<std::size_t>(SceneModSetting::smooth_ms) == 1);
 
 void clamp_set_modulators(SetModulators& mods) noexcept
 {
     for (ModulatorSettings& s : mods.slots) {
         clamp_set_modulator(s);
+    }
+    // SCENE's per-scene values (issue #258): by scene id, the first of each kept.
+    for (std::size_t m = 0; m < modulator_count; ++m) {
+        std::vector<ModSceneValue>& values = mods.scene_values[m];
+        if (mods.slots[m].type != ModType::scene) {
+            values.clear();
+            continue;
+        }
+        std::erase_if(values, [](const ModSceneValue& v) { return !valid_id(v.scene) || std::isnan(v.value); });
+        std::stable_sort(values.begin(), values.end(),
+                         [](const ModSceneValue& a, const ModSceneValue& b) { return a.scene < b.scene; });
+        values.erase(std::unique(values.begin(), values.end(),
+                                 [](const ModSceneValue& a, const ModSceneValue& b) { return a.scene == b.scene; }),
+                     values.end());
+        if (values.size() > set_scenes_max) {
+            values.resize(set_scenes_max); // shrinking: no allocation
+        }
+        for (ModSceneValue& v : values) {
+            v.value = std::clamp(v.value, 0.0f, 1.0f);
+        }
     }
     std::vector<ModAssignment>& list = mods.assignments;
     std::size_t kept = 0;
@@ -495,6 +517,16 @@ void clamp_set_state(SetState& state)
     clamp_clips_and_scenes(state);
     clamp_chain(state);
     clamp_set_modulators(state.modulators);
+    {
+        // SCENE's values for scenes the set holds only (issue #258).
+        std::set<SceneId> scenes;
+        for (const SetScene& s : state.scenes) {
+            scenes.insert(s.id);
+        }
+        for (std::vector<ModSceneValue>& values : state.modulators.scene_values) {
+            std::erase_if(values, [&scenes](const ModSceneValue& v) { return scenes.count(v.scene) == 0; });
+        }
+    }
 
     // The TRACKS row (issue #140).
     std::vector<SetRowTrack>& row = state.row.tracks;
@@ -914,6 +946,9 @@ SetModulators Engine::modulators_set() const
         for (std::size_t i = used; i < mod_setting_count; ++i) {
             s.slots[m].values[i] = 0.0f; // unused: as a set holds them
         }
+        if (s.slots[m].type == ModType::scene) {
+            s.scene_values[m] = mod_scene_values_[m]; // issue #258
+        }
     }
     const std::span<const ModAssignment> list = mod_bank_.assignments();
     s.assignments.assign(list.begin(), list.end());
@@ -947,6 +982,27 @@ bool Engine::restore_modulators(const SetModulators& want)
     }
     for (std::size_t i = same; i < want.assignments.size(); ++i) {
         ok = assign_modulation(want.assignments[i]) != ModResult::queue_full && ok;
+    }
+    // SCENE's per-scene values (issue #258): the set's, for the scenes the
+    // engine has, published once.
+    bool changed = false;
+    for (std::size_t m = 0; m < modulator_count; ++m) {
+        std::vector<ModSceneValue> values;
+        if (mod_bank_.modulator(m).type == ModType::scene) {
+            for (const ModSceneValue& v : want.scene_values[m]) {
+                if (scene_store_.get(v.scene) != nullptr) {
+                    values.push_back(v);
+                }
+            }
+        }
+        if (values != mod_scene_values_[m]) {
+            mod_scene_values_[m] = std::move(values);
+            changed = true;
+        }
+    }
+    if (changed) {
+        publish_mod_scene_values();
+        bump_set_revision();
     }
     return ok;
 }

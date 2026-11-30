@@ -2084,3 +2084,60 @@ TEST_CASE("reading the chain skips what is broken and keeps the rest", "[sets][f
     REQUIRE(old.state.has_value());
     CHECK(old.state->chain == pun::engine::SetChain{});
 }
+
+TEST_CASE("a SCENE modulator and its per-scene values round-trip through set.json; a set without them has none",
+          "[sets][file][modulation][scene]")
+{
+    // Issue #258 (ADR 0303): "type": "scene" with "default", "smooth_ms" and
+    // "scene_values" (the set scenes only, by id).
+    using namespace pun::engine;
+    SetState s;
+    s.scenes.push_back({3, SceneContents{}});
+    s.scenes.push_back({7, SceneContents{}});
+    s.scenes.push_back({12, SceneContents{}});
+    ModulatorSettings scene = default_modulator_settings(ModType::scene);
+    scene.values[static_cast<std::size_t>(SceneModSetting::default_value)] = 0.25f;
+    scene.values[static_cast<std::size_t>(SceneModSetting::smooth_ms)] = 120.0f;
+    s.modulators.slots[4] = scene;
+    s.modulators.scene_values[4] = {{3, 0.75f}, {12, 0.0f}};
+    s.modulators.slots[9] = default_modulator_settings(ModType::scene); // every scene unset
+    clamp_set_state(s);
+    REQUIRE(s.modulators.scene_values[4].size() == 2);
+
+    const std::string text = SetFile::to_json(s);
+    const juce::var json = juce::JSON::parse(juce::String(text));
+    const juce::var& slot = json["modulators"]["slots"][4];
+    CHECK(slot["type"].toString() == "scene");
+    CHECK(static_cast<double>(slot["default"]) == 0.25);
+    CHECK(static_cast<double>(slot["smooth_ms"]) == 120.0);
+    REQUIRE(slot["scene_values"].isArray());
+    CHECK(slot["scene_values"].size() == 2);
+    CHECK(static_cast<int>(slot["scene_values"][0]["scene"]) == 3);
+    CHECK(static_cast<double>(slot["scene_values"][0]["value"]) == 0.75);
+    CHECK(json["modulators"]["slots"][9]["scene_values"].size() == 0);
+    CHECK_FALSE(json["modulators"]["slots"][0].hasProperty("scene_values")); // empty slot: null
+
+    const auto read = SetFile::from_json(text);
+    REQUIRE(read.state.has_value());
+    SetState back = *read.state;
+    clamp_set_state(back);
+    CHECK(back.modulators == s.modulators);
+    CHECK(back == s);
+
+    // Without "scene_values": every scene unset. Wild entries are dropped or
+    // clamped; a scene the set doesn't hold is dropped; a type other than
+    // SCENE holds none.
+    const auto old = SetFile::from_json(R"({ "format": 1, "scenes": [ { "id": 3 }, { "id": 7 } ],
+        "modulators": { "slots": [ { "type": "scene", "default": 0.5 },
+            { "type": "scene", "scene_values": [ { "scene": 7, "value": 2.5 }, { "scene": 3, "value": 0.25 },
+                { "scene": 7, "value": 0.1 }, { "scene": 99, "value": 0.5 }, { "scene": 0, "value": 0.5 },
+                { "value": 0.5 }, { "scene": 3 }, "x" ] },
+            { "type": "lfo", "scene_values": [ { "scene": 3, "value": 0.5 } ] } ] } })");
+    REQUIRE(old.state.has_value());
+    SetState o = *old.state;
+    clamp_set_state(o);
+    CHECK(o.modulators.slots[0].type == ModType::scene);
+    CHECK(o.modulators.scene_values[0].empty());
+    CHECK(o.modulators.scene_values[1] == std::vector<ModSceneValue>{{3, 0.25f}, {7, 1.0f}});
+    CHECK(o.modulators.scene_values[2].empty());
+}

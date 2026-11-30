@@ -156,7 +156,11 @@ ModResult Engine::set_modulator(std::size_t modulator, const ModulatorSettings& 
     r.op = ModOp::set_modulator;
     r.modulator = static_cast<std::uint8_t>(modulator);
     r.settings = settings;
-    return push_mod(r);
+    const ModResult result = push_mod(r);
+    if (result == ModResult::ok && settings.type != ModType::scene) {
+        (void)clear_mod_scene_values(modulator); // issue #258: its per-scene values go with the type
+    }
+    return result;
 }
 
 ModResult Engine::set_modulator_setting(std::size_t modulator, std::size_t setting, float value) noexcept
@@ -206,7 +210,11 @@ ModResult Engine::clear_modulator(std::size_t modulator) noexcept
     ModRequest r;
     r.op = ModOp::clear;
     r.modulator = static_cast<std::uint8_t>(modulator);
-    return push_mod(r);
+    const ModResult result = push_mod(r);
+    if (result == ModResult::ok) {
+        (void)clear_mod_scene_values(modulator); // issue #258
+    }
+    return result;
 }
 
 void Engine::prepare_modulation(double sample_rate, std::uint32_t max_block_size)
@@ -222,6 +230,8 @@ void Engine::prepare_modulation(double sample_rate, std::uint32_t max_block_size
     for (ModTargetBase& b : mod_target_base_) {
         b.known = false;
     }
+    mod_scene_ = no_scene; // issue #258: no current scene at the start (the matrix's too)
+    mod_scene_now_.store(no_scene, std::memory_order_relaxed);
     mod_.prepare(sample_rate, max_block_size, mod_bank_);
     // Issue #114: every track's sub-block frames, up front (the pool's zones
     // were reset by its prepare()).
@@ -265,6 +275,103 @@ void Engine::mod_end_block(std::uint32_t frames) noexcept
         mod_outputs_[m].store(mod_.output(m), std::memory_order_relaxed);
         mod_steps_[m].store(mod_.step_index(m), std::memory_order_relaxed);
     }
+    mod_scene_now_.store(mod_scene_, std::memory_order_relaxed);
+}
+
+// ---- SCENE modulators (issue #258, ADR 0303) ------------------------------------
+
+void Engine::publish_mod_scene_values()
+{
+    auto table = std::make_unique<ModSceneTable>();
+    table->values = mod_scene_values_;
+    mod_scene_exchange_.publish(std::move(table));
+}
+
+bool Engine::clear_mod_scene_values(std::size_t m) noexcept
+{
+    if (m >= modulator_count || mod_scene_values_[m].empty()) {
+        return false;
+    }
+    mod_scene_values_[m].clear();
+    try {
+        publish_mod_scene_values();
+    } catch (...) {
+        // Out of memory: the audio thread keeps the values it has until the next publish.
+    }
+    bump_set_revision();
+    return true;
+}
+
+ModResult Engine::set_modulator_scene_value(std::size_t modulator, SceneId scene, float value)
+{
+    if (modulator >= modulator_count || mod_bank_.modulator(modulator).type != ModType::scene || value != value ||
+        scene == no_scene || scene_store_.get(scene) == nullptr) {
+        return ModResult::invalid;
+    }
+    value = std::clamp(value, 0.0f, 1.0f);
+    std::vector<ModSceneValue>& list = mod_scene_values_[modulator];
+    const auto it = std::lower_bound(list.begin(), list.end(), scene,
+                                     [](const ModSceneValue& v, SceneId id) { return v.scene < id; });
+    if (it != list.end() && it->scene == scene) {
+        if (it->value == value) {
+            return ModResult::ok; // the same value again: nothing to publish
+        }
+        it->value = value;
+    } else {
+        list.insert(it, ModSceneValue{scene, value});
+    }
+    publish_mod_scene_values();
+    bump_set_revision();
+    return ModResult::ok;
+}
+
+ModResult Engine::unset_modulator_scene_value(std::size_t modulator, SceneId scene)
+{
+    if (modulator >= modulator_count || mod_bank_.modulator(modulator).type != ModType::scene ||
+        scene == no_scene || scene_store_.get(scene) == nullptr) {
+        return ModResult::invalid;
+    }
+    std::vector<ModSceneValue>& list = mod_scene_values_[modulator];
+    const auto it = std::lower_bound(list.begin(), list.end(), scene,
+                                     [](const ModSceneValue& v, SceneId id) { return v.scene < id; });
+    if (it == list.end() || it->scene != scene) {
+        return ModResult::not_found;
+    }
+    list.erase(it);
+    publish_mod_scene_values();
+    bump_set_revision();
+    return ModResult::ok;
+}
+
+std::optional<float> Engine::modulator_scene_value(std::size_t modulator, SceneId scene) const
+{
+    if (modulator >= modulator_count) {
+        return std::nullopt;
+    }
+    const std::vector<ModSceneValue>& list = mod_scene_values_[modulator];
+    const auto it = std::lower_bound(list.begin(), list.end(), scene,
+                                     [](const ModSceneValue& v, SceneId id) { return v.scene < id; });
+    if (it == list.end() || it->scene != scene) {
+        return std::nullopt;
+    }
+    return it->value;
+}
+
+std::span<const ModSceneValue> Engine::modulator_scene_values(std::size_t modulator) const noexcept
+{
+    if (modulator >= modulator_count) {
+        return {};
+    }
+    return mod_scene_values_[modulator];
+}
+
+void Engine::set_mod_scene(SceneId scene, std::int64_t now) noexcept
+{
+    if (scene == mod_scene_) {
+        return;
+    }
+    mod_scene_ = scene;
+    mod_.scene_change(scene, block_frame(now));
 }
 
 bool Engine::mod_base(const ModAddress& a, float& unit, std::uint8_t& kind) const noexcept
@@ -405,6 +512,7 @@ void Engine::mod_publish_readout(std::uint32_t frames) noexcept
     r.block_frames = frames;
     const std::size_t selected = mod_.selected();
     r.selected = static_cast<std::uint32_t>(selected);
+    r.scene = mod_.scene();
     const ModBank& bank = mod_.bank();
     for (std::size_t m = 0; m < modulator_count; ++m) {
         ModulatorReadout& o = r.modulators[m];

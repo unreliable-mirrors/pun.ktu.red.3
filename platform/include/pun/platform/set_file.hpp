@@ -41,7 +41,7 @@
 //       the tracks drawn over MAIN's spectrum on MASTER, engine tracks from
 //       1, in the order put on (at most 4); written only when there are any
 // with
-//   <modulator> = { "type": "lfo" | "env" | "note" | "random" | "step" | "macro",
+//   <modulator> = { "type": "lfo" | "env" | "note" | "random" | "step" | "macro" | "scene",
 //     "on": true, then the type's settings by name (MacroSetting, LfoSetting, ...):
 //       macro:  "value", "smoothing_ms"
 //       lfo:    "shape", "rate_mode", "division", "feel", "free_hz", "phase_deg",
@@ -50,7 +50,9 @@
 //               "grid_division", "velocity", "note_track"
 //       note:   "source", "low", "high", "glide_ms", "release", "note_track"
 //       random: "trigger", "division", "seed", "smoothing_ms", "note_track"
-//       step:   "count", "length", "glide_ms", "retrigger", "steps": [ 16 numbers ] }
+//       step:   "count", "length", "glide_ms", "retrigger", "steps": [ 16 numbers ]
+//       scene:  "default", "smooth_ms", "scene_values": [ { "scene": <id>, "value": 0..1 }, ... ] }
+//               (issue #258, ADR 0303: the set scenes only, by id; absent: all unset)
 //     A choice is its whole number as the engine holds it (mod_matrix.hpp);
 //     "note_track" is a track's number from 1, or "sel" (the selected
 //     track). A MACRO's "value" is the macro's value; its knob's PICKUP /

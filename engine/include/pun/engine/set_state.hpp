@@ -319,8 +319,8 @@ struct SetChain {
 // macro knob's PICKUP / JUMP belongs to the mapping file, not the set.
 
 // How many of the 20 settings a type uses (MACRO 2, LFO 8, ENV 9, NOTE 6,
-// RANDOM 5, STEP 4 + the 16 step values, none 0). A set holds the others
-// at 0, their default.
+// RANDOM 5, STEP 4 + the 16 step values, SCENE 2, none 0). A set holds the
+// others at 0, their default.
 [[nodiscard]] std::size_t set_modulator_setting_count(ModType type) noexcept;
 
 struct SetModulators {
@@ -328,6 +328,10 @@ struct SetModulators {
     // In the table's order (the order they are summed in), at most
     // mod_assignment_capacity.
     std::vector<ModAssignment> assignments;
+    // A SCENE modulator's per-scene values (issue #258, ADR 0303), the set
+    // ones only, by scene id; empty for the other types. A set without them
+    // has every scene unset.
+    std::array<std::vector<ModSceneValue>, modulator_count> scene_values{};
 
     bool operator==(const SetModulators&) const = default;
 };
@@ -440,7 +444,11 @@ private:
 // range is 0 / 0 once clamped (ADR 0188), it targets its own modulator's
 // settings, or an earlier one has the same modulator, target and SEL flag;
 // past 256 the rest are dropped. FROM and TO are clamped to -1..1, and a
-// global target's track is 0.
+// global target's track is 0. A SCENE modulator's scene values (issue
+// #258): one without an id or NaN is dropped, a value is clamped to 0..1,
+// the first of a scene is kept, they are sorted by id and kept to
+// set_scenes_max; the other types hold none. clamp_set_state also drops
+// those naming a scene the set doesn't hold.
 // The row (issue #140): an entry past set_tracks_max or repeating an
 // earlier track is dropped, and a name is cut to set_row_name_max bytes (at
 // a UTF-8 character's start).

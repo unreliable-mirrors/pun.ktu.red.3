@@ -74,7 +74,23 @@ SceneId Engine::create_scene(SceneContents contents, std::size_t at)
 
 SceneId Engine::duplicate_scene(SceneId scene)
 {
-    return scene_store_.duplicate(scene);
+    const SceneId copy = scene_store_.duplicate(scene);
+    // SCENE modulators (issue #258, ADR 0303): the copy takes the original's values.
+    bool any = false;
+    for (std::size_t m = 0; copy != no_scene && m < modulator_count; ++m) {
+        if (const std::optional<float> v = modulator_scene_value(m, scene)) {
+            std::vector<ModSceneValue>& list = mod_scene_values_[m];
+            const auto it = std::lower_bound(list.begin(), list.end(), copy,
+                                             [](const ModSceneValue& x, SceneId id) { return x.scene < id; });
+            list.insert(it, ModSceneValue{copy, *v});
+            any = true;
+        }
+    }
+    if (any) {
+        publish_mod_scene_values();
+        bump_set_revision();
+    }
+    return copy;
 }
 
 bool Engine::delete_scene(SceneId scene)
@@ -101,6 +117,18 @@ bool Engine::delete_scene(SceneId scene)
     if (!d.chain_steps.empty()) {
         std::erase_if(chain.steps, [scene](const ChainStep& s) { return s.scene == scene; });
         (void)chain_store_.set(std::move(chain));
+    }
+    // Its SCENE modulator values go too (issue #258, ADR 0303), kept for undo.
+    for (std::size_t m = 0; m < modulator_count; ++m) {
+        std::vector<ModSceneValue>& list = mod_scene_values_[m];
+        const auto it = std::find_if(list.begin(), list.end(), [scene](const ModSceneValue& v) { return v.scene == scene; });
+        if (it != list.end()) {
+            d.mod_values.emplace_back(static_cast<std::uint8_t>(m), it->value);
+            list.erase(it);
+        }
+    }
+    if (!d.mod_values.empty()) {
+        publish_mod_scene_values();
     }
     deleted_scenes_.push_back(std::move(d));
     if (deleted_scenes_.size() > deleted_scenes_depth) {
@@ -140,6 +168,10 @@ SceneId Engine::undo_delete_scene()
             chain.steps.insert(chain.steps.begin() + static_cast<std::ptrdiff_t>(at), step);
         }
         (void)chain_store_.set(std::move(chain));
+    }
+    // Its SCENE modulator values (issue #258), where the modulator is SCENE still.
+    for (const auto& [m, value] : d.mod_values) {
+        (void)set_modulator_scene_value(m, id, value);
     }
     return id;
 }

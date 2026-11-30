@@ -1406,8 +1406,9 @@ void list_from_json(const juce::var& v, std::vector<T>& items, std::size_t max, 
 // ---- the modulators (issue #139) ------------------------------------------------
 
 // Types by a name of their own; an empty slot is null.
-constexpr std::array<const char*, 7> mod_type_names{"none", "lfo", "env", "note", "random", "step", "macro"};
-static_assert(static_cast<int>(engine::ModType::macro) == 6);
+constexpr std::array<const char*, 8> mod_type_names{"none", "lfo",  "env",  "note",
+                                                    "random", "step", "macro", "scene"};
+static_assert(static_cast<int>(engine::ModType::macro) == 6 && static_cast<int>(engine::ModType::scene) == 7);
 
 // Each type's settings by name, indexed by its setting enum (MacroSetting,
 // LfoSetting, ...). STEP's 16 values are "steps", a list.
@@ -1419,6 +1420,8 @@ constexpr std::array<const char*, 9> env_keys{"mode",    "attack_ms",     "decay
 constexpr std::array<const char*, 6> note_keys{"source", "low", "high", "glide_ms", "release", "note_track"};
 constexpr std::array<const char*, 5> random_keys{"trigger", "division", "seed", "smoothing_ms", "note_track"};
 constexpr std::array<const char*, 4> step_keys{"count", "length", "glide_ms", "retrigger"};
+constexpr std::array<const char*, 2> scene_keys{"default", "smooth_ms"}; // issue #258
+static_assert(static_cast<int>(engine::SceneModSetting::smooth_ms) == 1);
 static_assert(static_cast<int>(engine::LfoSetting::note_track) == 7 && static_cast<int>(engine::EnvSetting::note_track) == 8 &&
               static_cast<int>(engine::NoteSetting::note_track) == 5 &&
               static_cast<int>(engine::RandomSetting::note_track) == 4 &&
@@ -1437,6 +1440,7 @@ std::vector<const char*> mod_setting_keys(engine::ModType type)
     case T::note: return of(note_keys);
     case T::random: return of(random_keys);
     case T::step: return of(step_keys);
+    case T::scene: return of(scene_keys);
     case T::none: break;
     }
     return {};
@@ -1723,8 +1727,22 @@ juce::var modulators_to_json(const engine::SetModulators& m)
     auto* o = object();
     const juce::var keep(o);
     juce::Array<juce::var> slots;
-    for (const auto& s : m.slots) {
-        slots.add(modulator_to_json(s));
+    for (std::size_t i = 0; i < engine::modulator_count; ++i) {
+        const engine::ModulatorSettings& s = m.slots[i];
+        juce::var slot = modulator_to_json(s);
+        if (s.type == engine::ModType::scene) {
+            // Issue #258 (ADR 0303): the set scenes' values, by scene id.
+            juce::Array<juce::var> values;
+            for (const engine::ModSceneValue& v : m.scene_values[i]) {
+                auto* e = object();
+                const juce::var keep_value(e);
+                e->setProperty("scene", static_cast<juce::int64>(v.scene));
+                e->setProperty("value", static_cast<double>(v.value));
+                values.add(keep_value);
+            }
+            slot.getDynamicObject()->setProperty("scene_values", values);
+        }
+        slots.add(slot);
     }
     o->setProperty("slots", slots);
     juce::Array<juce::var> list;
@@ -1742,7 +1760,22 @@ void modulators_from_json(const juce::var& o, engine::SetModulators& m)
     }
     if (const auto* slots = o["slots"].getArray()) {
         for (std::size_t i = 0; i < engine::modulator_count && i < static_cast<std::size_t>(slots->size()); ++i) {
-            modulator_from_json((*slots)[static_cast<int>(i)], m.slots[i]);
+            const juce::var& slot = (*slots)[static_cast<int>(i)];
+            modulator_from_json(slot, m.slots[i]);
+            const auto* values = m.slots[i].type == engine::ModType::scene ? slot["scene_values"].getArray() : nullptr;
+            if (values == nullptr) {
+                continue; // absent: every scene unset
+            }
+            // Issue #258 (ADR 0303); one without a scene id is dropped by the clamp.
+            const auto n = std::min<std::size_t>(static_cast<std::size_t>(values->size()), engine::set_scenes_max * 2);
+            for (std::size_t j = 0; j < n; ++j) {
+                const juce::var& v = (*values)[static_cast<int>(j)];
+                if (!v.isObject()) {
+                    continue;
+                }
+                m.scene_values[i].push_back(
+                    {id_or_zero(v, "scene"), float_or(v, "value", std::numeric_limits<float>::quiet_NaN())});
+            }
         }
     }
     if (const auto* list = o["assignments"].getArray()) {

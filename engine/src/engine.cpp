@@ -147,6 +147,7 @@ Engine::Engine(const EngineConfig& config)
             clip_store_.collect();      // replaced ClipSets, and clip versions no one holds (issue #32)
             scene_store_.collect();     // replaced SceneSets, and scene versions no one holds (issue #58)
             chain_store_.collect();     // replaced Chain versions (issue #144)
+            (void)mod_scene_exchange_.collect(); // replaced SCENE modulator tables (issue #258)
             for (const auto& fx : fx_) {
                 (void)fx->collect();    // replaced FX chains, and effects no one holds (issue #42)
             }
@@ -1604,6 +1605,7 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
     // selected track; evaluated as the frames are reached (mod_.advance).
     block_selected_ = selected_track_.load(std::memory_order_relaxed);
     mod_.begin_block(frames, block_selected_);
+    mod_.set_scene_table(mod_scene_exchange_.acquire()); // issue #258: SCENE's per-scene values for this block
     sound_mod_begin_block(); // issue #114
     midi_fx_mod_begin_block(); // issue #115
 
@@ -2950,6 +2952,7 @@ void Engine::resolve_scene_launch(std::int64_t now) noexcept
                 launch(t, no_clip, q, false, now, true);
             }
             midi_fx_release_holds(now); // STOP ALL lets go of GLIDE's HOLD here (ADR 0205)
+            set_mod_scene(no_scene, now); // and SCENE modulators to DEFAULT (issue #258)
             count_players();
             publish_scene_state();
             return;
@@ -2968,6 +2971,7 @@ void Engine::resolve_scene_launch(std::int64_t now) noexcept
 
 void Engine::park_scene(std::int64_t now) noexcept
 {
+    set_mod_scene(no_scene, now); // issue #258: the transport stopped, SCENE modulators to DEFAULT
     if (scene_playing_ == no_scene) {
         return;
     }
@@ -3396,6 +3400,7 @@ std::uint32_t Engine::play_clips(std::uint32_t pos, std::uint32_t end) noexcept
     std::int64_t next_event = std::numeric_limits<std::int64_t>::max();
     bool waiting = false; // a launch waits for a later beat
     bool changed = false;
+    bool clip_stopped = false; // a track's clip stopped here, with none after it (issue #258)
 
     const auto scene_due = [&] {
         const LaunchQuantize q = scene_pending_.quantize;
@@ -3432,6 +3437,7 @@ std::uint32_t Engine::play_clips(std::uint32_t pos, std::uint32_t end) noexcept
             if (fired == no_scene) {
                 midi_fx_release_holds(now); // STOP ALL lands: GLIDE's HOLD lets go (ADR 0205)
             }
+            set_mod_scene(fired, now); // issue #258: SCENE modulators follow it (STOP ALL: none)
             if (fired != no_scene) {
                 mod_.scene_launch(block_frame(now)); // issue #109: LFOs set to SCENE restart here
                 post_scene(fired, SceneLaunchKind::started, LaunchQuantize::project, now, source);
@@ -3468,6 +3474,7 @@ std::uint32_t Engine::play_clips(std::uint32_t pos, std::uint32_t end) noexcept
                     stop_player(t, p, was, now);
                     post_launch(t, was, ClipLaunchKind::stopped, LaunchQuantize::project, now);
                 }
+                clip_stopped = clip_stopped || (p.clip != no_clip && p.pending_clip == no_clip);
                 p.clip = p.pending_clip;
                 p.started = false;
                 p.scene = from_scene ? fired : p.pending_cell; // a cell launch: its scene (issue #75)
@@ -3590,6 +3597,18 @@ std::uint32_t Engine::play_clips(std::uint32_t pos, std::uint32_t end) noexcept
 
     if (changed) {
         count_players();
+    }
+    // Issue #258 (ADR 0303): once every clip has stopped (single clips
+    // stopped one by one), SCENE modulators have no current scene. Not on a
+    // scene launch's own frame: the launch sets it (an empty scene too).
+    if (clip_stopped && !scene_fires && mod_scene_ != no_scene) {
+        bool playing = false;
+        for (const ClipPlayer& p : players_) {
+            playing = playing || p.clip != no_clip;
+        }
+        if (!playing) {
+            set_mod_scene(no_scene, now);
+        }
     }
     if (next_event == std::numeric_limits<std::int64_t>::max() && !waiting) {
         return end;

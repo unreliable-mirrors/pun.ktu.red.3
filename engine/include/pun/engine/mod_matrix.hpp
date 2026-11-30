@@ -26,7 +26,8 @@
 //
 // The types (ADR 0064): LFO, ENV, NOTE, RANDOM, STEP and MACRO. MACRO (#108)
 // LFO (#109, ADR 0137), ENV (#110, ADR 0138), NOTE (#111, ADR 0139),
-// RANDOM (#112, ADR 0140) and STEP (#113, ADR 0141) run. A type's settings are its slots in
+// RANDOM (#112, ADR 0140) and STEP (#113, ADR 0141) run; SCENE (#258, ADR
+// 0303) is the seventh, one value per scene. A type's settings are its slots in
 // ModulatorSettings::values, named by its own enum (MacroSetting, ...).
 //
 // Modulator settings as targets (issue #117, ADR 0145): another modulator's
@@ -73,7 +74,7 @@ inline constexpr std::size_t mod_setting_count = 20;
 // heard from the block's start.
 inline constexpr std::uint32_t mod_note_track_selected = 255;
 
-enum class ModType : std::uint8_t { none, lfo, env, note, random, step, macro };
+enum class ModType : std::uint8_t { none, lfo, env, note, random, step, macro, scene };
 
 // An assignment's range (issue #162, ADR 0188): FROM and TO, offsets of
 // -1..+1 of the target's control range from its value. The assignment adds
@@ -96,7 +97,7 @@ enum class ModPolarity : std::uint8_t { bi, uni };
 }
 
 // The range a tap assigns (ADR 0188): LFO, RANDOM and STEP -25%..+25%; ENV,
-// NOTE and MACRO 0..+25%.
+// NOTE, MACRO and SCENE 0..+25%.
 [[nodiscard]] constexpr ModRange default_mod_range(ModType type) noexcept
 {
     return type == ModType::lfo || type == ModType::random || type == ModType::step ? ModRange{-0.25f, 0.25f}
@@ -277,6 +278,43 @@ inline constexpr float step_glide_max_ms = 5000.0f;
 [[nodiscard]] double step_length_beats(std::size_t length, std::uint32_t beats_per_bar) noexcept;
 static_assert(step_value_setting(step_max_count - 1) < mod_setting_count);
 
+// SCENE's settings (issue #258, ADR 0303).
+// - default_value: 0..1, the output with no current scene, or when the
+//   current scene has no value of its own (unset).
+// - smooth_ms: 0..5000 ms, a linear glide to each new value that takes this
+//   long whatever the distance (0 jumps on the launch's frame), latched at
+//   the change.
+// Both are continuous, so both are targets (ADR 0145).
+// Each scene's own value (0..1, or unset) lives in a table per modulator,
+// keyed by scene id (ModSceneTable): scenes have no limit, the settings
+// have 20 slots. The current scene is the last launched one, from the
+// frame its launch takes effect on (a SCENE button, learn, the song chain);
+// single clips launched or stopped don't change it; there is none at the
+// start, after STOP ALL, after the transport stops, and once every clip
+// has stopped (ModMatrix::scene_change). The output is the current scene's
+// value, else DEFAULT; on a change it glides there over SMOOTH, and a
+// table or DEFAULT edit is heard from the next sub-block the same way.
+enum class SceneModSetting : std::uint8_t { default_value, smooth_ms };
+inline constexpr float scene_smooth_max_ms = 5000.0f;
+
+// One scene's value in a SCENE modulator's table.
+struct ModSceneValue {
+    std::uint32_t scene = 0; // a SceneId (scene.hpp; 0 is no scene)
+    float value = 0.0f;      // 0..1
+
+    friend bool operator==(const ModSceneValue&, const ModSceneValue&) = default;
+};
+
+// Every SCENE modulator's per-scene values (the set ones only), each list by
+// scene id ascending. Immutable once published to the audio thread (the
+// Engine's SnapshotExchange): the audio thread only looks values up.
+struct ModSceneTable {
+    std::array<std::vector<ModSceneValue>, modulator_count> values{};
+
+    // The value of `scene` in modulator `m`'s list, or nullptr when unset.
+    [[nodiscard]] const ModSceneValue* find(std::size_t m, std::uint32_t scene) const noexcept;
+};
+
 // A note of a track after its MIDI FX (issue #109; ENV, NOTE and RANDOM
 // hear the same feed, #110-#112).
 struct ModNote {
@@ -415,6 +453,16 @@ public:
     void note(const ModNote& note, std::uint32_t frame) noexcept;
     // A scene launch (a scene started) at frame `frame` of this block.
     void scene_launch(std::uint32_t frame) noexcept;
+    // SCENE (issue #258, ADR 0303): the current scene (a SceneId; 0: none)
+    // from frame `frame` of this block. SCENE modulators glide to its value
+    // (or DEFAULT) over SMOOTH from that frame: heard from the first
+    // sub-block that starts at or after it. The same scene again changes
+    // nothing. prepare() starts with none.
+    void scene_change(std::uint32_t scene, std::uint32_t frame) noexcept;
+    [[nodiscard]] std::uint32_t scene() const noexcept { return scene_; }
+    // The per-scene values for this block (the Engine acquires them at the
+    // block's start); nullptr: every scene unset. Read only while rendering.
+    void set_scene_table(const ModSceneTable* table) noexcept { scene_table_ = table; }
     // A track's channel pressure (0..1) / pitch bend (-1..1) at frame
     // `frame` of this block (issue #111: live input's, to the selected
     // track). Kept per track; NOTE modulators on AFTERTOUCH / PITCH follow.
@@ -585,6 +633,11 @@ private:
     void step_glide(std::size_t m, double after, double target) noexcept;
     void step_grid(std::size_t m, std::uint32_t start) noexcept;
     [[nodiscard]] double step_value(std::size_t m, std::int64_t period) const noexcept;
+    // SCENE: the value it heads for now (the current scene's, else DEFAULT),
+    // and a glide there from `after` frames before the next sub-block's
+    // first frame (glides on the NOTE fields).
+    [[nodiscard]] double scene_target(std::size_t m) const noexcept;
+    void scene_glide(std::size_t m, double after, double target) noexcept;
     [[nodiscard]] double after_frame(std::uint32_t frame) const noexcept;
     [[nodiscard]] double beat_at(std::uint32_t frame) const noexcept;
     void resolve() noexcept;                  // assignments -> target slots for this block
@@ -627,6 +680,9 @@ private:
     bool dirty_ = true;           // the assignments changed: resolve again
     bool running_ = false;        // a modulator has a type: something to evaluate
     bool hears_notes_ = false;
+    // SCENE (issue #258): the current scene (0: none) and this block's table.
+    std::uint32_t scene_ = 0;
+    const ModSceneTable* scene_table_ = nullptr;
 
     // The grid as set_time() gave it: the beat at time_frame_, linear up to
     // the next boundary (time_to_next_ frames on, beat time_next_beat_),

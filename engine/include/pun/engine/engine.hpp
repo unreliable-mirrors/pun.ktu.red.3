@@ -1207,6 +1207,32 @@ public:
     // prepare() publishes). The reference stays valid and unchanged until
     // the next call; serial says whether it is new. Never waits.
     [[nodiscard]] const ModReadout& mod_readout() noexcept { return mod_readout_.read(); }
+    // SCENE modulators (issue #258, ADR 0303; mod_matrix.hpp): one value
+    // (0..1) per scene, or unset (the modulator's DEFAULT). Control thread:
+    // the table changes here at once and is published to the audio thread
+    // as an immutable snapshot (heard from its next block).
+    // - set_modulator_scene_value: `scene`'s value in a SCENE modulator,
+    //   clamped to 0..1. invalid: a modulator out of range or not of type
+    //   SCENE, a scene the engine doesn't have, NaN.
+    // - unset_modulator_scene_value: back to DEFAULT. not_found: it was
+    //   unset; invalid as above.
+    // - modulator_scene_value: the value, or nullopt when unset (or not a
+    //   SCENE modulator).
+    // - modulator_scene_values: the set values of a modulator, by scene id.
+    // The table follows the scenes: a deleted scene's values go (and come
+    // back with undo_delete_scene), a duplicated scene's copy takes the
+    // original's, a moved or edited scene keeps them. A modulator cleared,
+    // or set to another type, loses its values. The set holds them
+    // (SetModulators::scene_values).
+    [[nodiscard]] ModResult set_modulator_scene_value(std::size_t modulator, SceneId scene, float value);
+    [[nodiscard]] ModResult unset_modulator_scene_value(std::size_t modulator, SceneId scene);
+    [[nodiscard]] std::optional<float> modulator_scene_value(std::size_t modulator, SceneId scene) const;
+    [[nodiscard]] std::span<const ModSceneValue> modulator_scene_values(std::size_t modulator) const noexcept;
+    // Any thread, as of the last block: the current scene as SCENE
+    // modulators follow it (the last launched scene from its launch frame;
+    // no_scene: none, the modulators send DEFAULT). ModReadout::scene has it
+    // too, with the outputs it goes with.
+    [[nodiscard]] SceneId modulator_scene() const noexcept { return mod_scene_now_.load(std::memory_order_relaxed); }
     // Control thread: the type in the slot of `address` (an EffectType for
     // TRACK FX, a MidiFxType for MIDI FX, the target modulator's ModType for
     // modulator settings, 0 elsewhere), its spec in units (mod_target_spec)
@@ -2322,6 +2348,8 @@ private:
         SceneHistory::Steps steps;
         // Its chain steps (issue #144), with their places, first first.
         std::vector<std::pair<std::size_t, ChainStep>> chain_steps;
+        // Its SCENE modulators' values (issue #258): modulator, value.
+        std::vector<std::pair<std::uint8_t, float>> mod_values;
     };
     std::vector<DeletedScene> deleted_scenes_; // control thread, the newest last
     const SceneSet* scenes_now_ = nullptr;     // this block's (audio thread)
@@ -2566,6 +2594,21 @@ private:
     ModMatrix mod_;
     std::array<std::atomic<float>, modulator_count> mod_outputs_{};
     std::array<std::atomic<int>, modulator_count> mod_steps_{};
+    // SCENE (issue #258, ADR 0303; engine_mod.cpp): the per-scene values
+    // (control thread, each list by scene id), published whole to the audio
+    // thread on each change; the current scene (audio thread) and its copy
+    // for other threads.
+    std::array<std::vector<ModSceneValue>, modulator_count> mod_scene_values_{};
+    SnapshotExchange<ModSceneTable> mod_scene_exchange_;
+    SceneId mod_scene_ = no_scene;
+    std::atomic<SceneId> mod_scene_now_{no_scene};
+    void publish_mod_scene_values();
+    // Drops modulator m's values (published, the set's revision bumped);
+    // false: it had none.
+    bool clear_mod_scene_values(std::size_t m) noexcept;
+    // Audio thread: the current scene from `now` (scene launches, STOP ALL,
+    // the transport stopping, every clip stopped).
+    void set_mod_scene(SceneId scene, std::int64_t now) noexcept;
     [[nodiscard]] ModResult push_mod(const ModRequest& request) noexcept;
     void prepare_modulation(double sample_rate, std::uint32_t max_block_size);
     void mod_command(std::uint32_t serial) noexcept;

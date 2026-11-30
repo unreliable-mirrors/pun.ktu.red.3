@@ -86,6 +86,7 @@ struct ModReadout {
     std::int64_t sample_time = 0;      // the engine's sample time at the end of the block it was taken in
     std::uint32_t block_frames = 0;    // that block's frames
     std::uint32_t selected = 0;        // the selected track in that block (SEL)
+    std::uint32_t scene = 0;           // SCENE modulators' current scene at its end (a SceneId; 0: none; issue #258)
     std::array<ModulatorReadout, modulator_count> modulators{};
     std::uint32_t count = 0;           // assignments
     std::array<ModAssignmentReadout, mod_assignment_capacity> assignments{};
