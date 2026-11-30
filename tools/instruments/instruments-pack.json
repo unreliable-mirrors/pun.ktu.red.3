@@ -1,7 +1,7 @@
 {
-  "about": "The INSTRUMENTS pack (ADR 0285, 0289): built by scripts/make-instruments-pack.ps1 from the CC0 sources, one recipe per instrument. Add a recipe to the list to add an instrument; bump the version for a new release.",
+  "about": "The INSTRUMENTS pack (ADR 0285, 0289, 0292):built by scripts/make-instruments-pack.ps1 from the CC0 sources, one recipe per instrument. Add a recipe to the list to add an instrument; bump the version for a new release.",
   "name": "INSTRUMENTS",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "credits": "Recordings by Versilian Studios LLC and Ivy Audio (VSCO 2 Community Edition and the Versilian Community Sample Library, CC0-1.0).",
   "budget_mb": 150,
   "instrument_budget_mb": 96,

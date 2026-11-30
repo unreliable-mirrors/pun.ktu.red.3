@@ -51,7 +51,13 @@
 //     "layers": [ { "name": "2", "vels": [1, 50], "gain_db": -6 }, ... ]  soft to
 //       loud; gain_db on top of the source's own level (the layers keep their
 //       relation otherwise)
-//     "keys": [21, 108], the keymap's range; "spacing": 2, the fewest
+//     "keys": [21, 108], the recorded range (the zones' keys, checked as
+//     before); "full_keyboard": true, the lowest zone stretched down to key 0
+//     and the highest up to 127, re-pitched from their roots, in every layer
+//     (ADR 0292, 0293; default: on for a pitched recipe whose roots spread,
+//     off for a kit or a map of zone_keys); an octave band of stretched keys
+//     whose copies would peak past peak_db becomes a zone of its own, its
+//     gain trimmed; "spacing": 2, the fewest
 //     semitones between roots (picked from the lowest); "pan": [-0.2, 0.2],
 //     the zones' pan from the lowest key to the highest (a mono piano's spread);
 //     "mono": false, the samples summed to mono, the channels lined up within
@@ -89,10 +95,18 @@
 //       by up to even_keys_db toward its layer's median (levels in LUFS:
 //       BS.1770 momentary loudness, the loudest 400 ms); then the sets' gains;
 //     "check": { "hold_seconds": 1.5, "max_spread_db": 6, "max_click_db": 12,
-//                "max_ripple_db": 3, "max_cents": 50, "max_no_pitch": 0.1 }:
+//                "max_ripple_db": 3, "max_cents": 50, "max_no_pitch": 0.1,
+//                "max_click_far_db": 6, "max_ripple_far_db": 9 }:
 //       what fails a check, each mapped key of each layer rendered dry at
 //       48 kHz at the top of the layer's velocities (a looped one held over
-//       several passes of its seam);
+//       several passes of its seam). The stretched keys (full_keyboard, past
+//       the recorded range) must sound and not clip, and their loops are
+//       checked; more than an octave from the zone's root, the _far limits
+//       apply to a held note's click score and ripple over the key's own
+//       first pass (the loop's content once, before any seam: a copy shifted
+//       that far has ticks and level swings of its own). Their pitch and
+//       level are reported, not failed (far keys sound slowed and dull, or
+//       thin);
 //     "track": <track>, "channel": <channel>, "modulators": {...}
 //       the sound's settings in the set's format (set_file.hpp), as a
 //       factory sound's: the AMP envelope, filter, TRACK FX; "a" is the
@@ -105,6 +119,7 @@
 #include <pun/engine/event.hpp>
 #include <pun/engine/keymap.hpp>
 #include <pun/engine/pitch_cache.hpp>
+#include <pun/engine/pitch_shifter.hpp>
 #include <pun/engine/sample.hpp>
 #include <pun/engine/set_state.hpp>
 #include <pun/platform/pack_file.hpp>
@@ -143,6 +158,7 @@ namespace {
 
 std::string report_text;
 int failures = 0;
+std::size_t cache_bytes_total = 0; // every instrument's pitch cache, in all
 int debug_key = -1; // --debug-key: that key's held level, printed
 
 void say(const char* format, ...)
@@ -306,7 +322,12 @@ struct Recipe {
     double max_click_db = 12.0;
     double max_cents = 50.0;
     double max_ripple_db = 3.0; // a held note's level ripple over its source's own
-    bool tune = false;          // each zone's fine tune from its sample's measured pitch
+    // More than an octave from the zone's root (ADR 0292, 0293): a held note's
+    // click score and ripple over its own first pass's.
+    double max_click_far_db = 6.0;
+    double max_ripple_far_db = 9.0;
+    bool full_keyboard = false; // the edge zones stretched to keys 0 and 127 (ADR 0292)
+    bool tune = false;         // each zone's fine tune from its sample's measured pitch
     double tune_limit_cents = 0.0; // > 0: only what is past this corrected (a piano's stretch kept)
     bool pitched = true;        // false: no pitch measured, tuned or checked (a drum kit)
     bool pitch_by_partial = false; // the pitch by the spectrum's partial near the note (struck bars, drums, bells), not autocorrelation
@@ -461,6 +482,7 @@ Recipe read_recipe(const fs::path& path)
     r.pitch_octave = static_cast<int>(num(j, "pitch_octave", 0.0));
     r.fill_layers = flag(j, "fill_layers", false);
     r.spread = flag(j, "spread", true);
+    r.full_keyboard = flag(j, "full_keyboard", r.pitched && r.spread);
     if (const juce::var& d = j["demo"]; d.isObject()) {
         DemoBeat beat;
         beat.bpm = num(d, "bpm", beat.bpm);
@@ -505,6 +527,8 @@ Recipe read_recipe(const fs::path& path)
         r.max_ripple_db = num(c, "max_ripple_db", r.max_ripple_db);
         r.max_cents = num(c, "max_cents", r.max_cents);
         r.max_no_pitch = num(c, "max_no_pitch", r.max_no_pitch);
+        r.max_click_far_db = num(c, "max_click_far_db", r.max_click_far_db);
+        r.max_ripple_far_db = num(c, "max_ripple_far_db", r.max_ripple_far_db);
     }
     r.track = j["track"];
     r.channel = j["channel"];
@@ -806,6 +830,7 @@ struct Zone {
     double zone_db = 0.0;    // the zone's gain: 0, or a shared sample's difference
     double pan = 0.0;        // the zone's (the recipe's pan by key)
     std::optional<std::size_t> shared; // the zone whose sample (the same file) this one plays
+    std::optional<double> band_trim_db; // a band of an edge zone's stretched keys, trimmed by this (ADR 0293)
     bool tail_cut = false;
     bool capped = false;
     juce::MemoryBlock ogg;
@@ -819,7 +844,18 @@ struct Built {
     std::uint64_t file_bytes = 0;
     e::SetState state; // as read back from the .punk3sound
     std::vector<Zone> zones;
+    int recorded_lo = 0;   // the keys the zones cover without full_keyboard: checked
+    int recorded_hi = 127; // as before; the keys past them are stretched (ADR 0292)
 };
+
+// How far full_keyboard stretches the edge zones (ADR 0292, 0293): every MIDI
+// key. The engine caps no shift: a keymap zone takes keys 0-127 (keymap.cpp),
+// a voice plays a cached copy at its sample's own rate whatever the shift and
+// a live shifter at any transpose factor (voice_pool.cpp, pitch_shifter.cpp),
+// and the pitch cache renders every covered key of a keymap (no
+// range_semitones limit), within the keymap budget alone (checked below).
+constexpr int stretch_lo = 0;
+constexpr int stretch_hi = 127;
 
 std::vector<int> pick_roots(const Recipe& r, const std::map<std::pair<int, std::size_t>, Found>& found)
 {
@@ -940,6 +976,15 @@ Built build(const Recipe& r, const fs::path& sources, const fs::path& out_dir, s
         spans[i].first = i == 0 ? std::min(r.key_lo, roots[i]) : spans[i - 1].second + 1;
         spans[i].second = i + 1 == roots.size() ? std::max(r.key_hi, roots[i]) : roots[i] + (roots[i + 1] - roots[i]) / 2;
     }
+    // The recorded spans (a loop is fitted to these keys, ADR 0289); with
+    // full_keyboard the edge zones then stretch to keys 0 and 127 (ADR 0292).
+    const std::vector<std::pair<int, int>> recorded = spans;
+    b.recorded_lo = spans.front().first;
+    b.recorded_hi = spans.back().second;
+    if (r.full_keyboard) {
+        spans.front().first = std::min(spans.front().first, stretch_lo);
+        spans.back().second = std::max(spans.back().second, stretch_hi);
+    }
     {
         std::string list;
         for (int root : roots) {
@@ -948,6 +993,13 @@ Built build(const Recipe& r, const fs::path& sources, const fs::path& out_dir, s
         say("  roots (%zu):%s\n", roots.size(), list.c_str());
         say("  keys %d-%d, %zu layers, %s, %s\n", spans.front().first, spans.back().second, r.layers.size(),
             r.mono ? "mono" : "stereo", r.sustain ? "looped" : "played out");
+        if (r.full_keyboard) {
+            say("  full keyboard: recorded keys %d-%d; the lowest zone (root %d) stretched down %d keys, the highest "
+                "(root %d) up %d (at most %d semitones below a root, %d above)\n",
+                b.recorded_lo, b.recorded_hi, roots.front(), b.recorded_lo - spans.front().first, roots.back(),
+                spans.back().second - b.recorded_hi, roots.front() - spans.front().first,
+                spans.back().second - roots.back());
+        }
     }
     // Each sample processed (a file in several layers once: they share it).
     std::map<fs::path, std::size_t> processed;
@@ -968,6 +1020,10 @@ Built build(const Recipe& r, const fs::path& sources, const fs::path& out_dir, s
                 z.key_lo = spans[i].first;
                 z.key_hi = spans[i].second;
             }
+            // The keys a loop is fitted to: the zone's recorded keys (a
+            // stretched edge zone's far keys would only blur the fit).
+            const int fit_lo = set.zone_lo < 0 && r.spread ? recorded[i].first : z.key_lo;
+            const int fit_hi = set.zone_lo < 0 && r.spread ? recorded[i].second : z.key_hi;
             z.source = f.file;
             z.layer_db = r.layers[l].gain_db;
             z.set_db = set.gain_db;
@@ -1036,7 +1092,7 @@ Built build(const Recipe& r, const fs::path& sources, const fs::path& out_dir, s
                 z.measured_cents = cents;
                 z.cents = r.correction(cents);
                 search.period = a.rate / (in::note_hz(z.root) * std::exp2(cents / 1200.0));
-                for (int key = z.key_lo; key <= z.key_hi; ++key) {
+                for (int key = fit_lo; key <= fit_hi; ++key) {
                     if (key != z.root) {
                         search.ratios.push_back(std::exp2((key - z.root) / 12.0));
                     }
@@ -1174,6 +1230,94 @@ Built build(const Recipe& r, const fs::path& sources, const fs::path& out_dir, s
         b.decoded_bytes += decoded.float_bytes();
         z.audio = {}; // let go
     }
+    // The stretched keys (full_keyboard, ADR 0292, 0293): a copy shifted far
+    // peaks higher than its sample (a timpani 5 octaves up: +8 dBFS). Each
+    // stretched key's copy is rendered as the pitch cache renders it (the
+    // same shifter, settings and seed) and its peak measured; the stretched
+    // keys go in bands of an octave outward from the recorded range, and a
+    // band whose loudest copy would pass the recipe's peak_db becomes a zone
+    // of its own (the same sample, root and loop) with its gain trimmed by
+    // the difference. The bands that need no trim stay in the edge zone.
+    if (r.full_keyboard) {
+        const auto measured_at = std::chrono::steady_clock::now();
+        std::vector<Zone> bands;
+        std::size_t copies = 0;
+        double loudest = -300.0;
+        double most_trim = 0.0;
+        for (std::size_t k = 0; k < b.zones.size(); ++k) {
+            Zone& z = b.zones[k];
+            for (const bool below : {true, false}) {
+                const int from = below ? z.key_lo : std::max(z.key_lo, b.recorded_hi + 1);
+                const int to = below ? std::min(z.key_hi, b.recorded_lo - 1) : z.key_hi;
+                if (from > to) {
+                    continue;
+                }
+                // Each band's trim, from the recorded range outward.
+                const int count = (to - from) / 12 + 1;
+                std::vector<double> trims(static_cast<std::size_t>(count), 0.0);
+                for (int key = from; key <= to; ++key) {
+                    const int band = below ? (b.recorded_lo - 1 - key) / 12 : (key - b.recorded_hi - 1) / 12;
+                    const auto copy = e::render_pitch_shifted(
+                        *z.sample, static_cast<double>(key - z.root) - z.cents / 100.0, e::PitchCacheSettings{}.render);
+                    float peak = 0.0f;
+                    for (std::uint32_t c = 0; c < copy->channel_count(); ++c) {
+                        const float* x = copy->channel(c);
+                        for (std::int64_t i = 0; i < copy->frames(); ++i) {
+                            peak = std::max(peak, std::abs(x[i]));
+                        }
+                    }
+                    const double peak_db = in::db_of_gain(peak) + z.zone_db;
+                    loudest = std::max(loudest, peak_db);
+                    ++copies;
+                    trims[static_cast<std::size_t>(band)] =
+                        std::min(trims[static_cast<std::size_t>(band)], std::floor((r.peak_db - peak_db) * 10.0) / 10.0);
+                }
+                // The edge zone keeps its untrimmed bands next to the
+                // recorded range; from the first trimmed band outward, each
+                // band (or a run of bands with the same trim) is a zone.
+                int keep = 0;
+                while (keep < count && trims[static_cast<std::size_t>(keep)] == 0.0) {
+                    ++keep;
+                }
+                for (int band = keep; band < count;) {
+                    int last = band;
+                    while (last + 1 < count && trims[static_cast<std::size_t>(last + 1)] == trims[static_cast<std::size_t>(band)]) {
+                        ++last;
+                    }
+                    Zone extra = z;
+                    extra.audio = {};
+                    extra.ogg = {};
+                    extra.shared = z.shared ? *z.shared : k;
+                    extra.band_trim_db = trims[static_cast<std::size_t>(band)];
+                    extra.zone_db = z.zone_db + trims[static_cast<std::size_t>(band)];
+                    if (below) {
+                        extra.key_hi = b.recorded_lo - 1 - 12 * band;
+                        extra.key_lo = std::max(from, b.recorded_lo - 12 * (last + 1));
+                    } else {
+                        extra.key_lo = b.recorded_hi + 1 + 12 * band;
+                        extra.key_hi = std::min(to, b.recorded_hi + 12 * (last + 1));
+                    }
+                    most_trim = std::min(most_trim, trims[static_cast<std::size_t>(band)]);
+                    bands.push_back(std::move(extra));
+                    band = last + 1;
+                }
+                if (keep < count) {
+                    if (below) {
+                        z.key_lo = b.recorded_lo - 12 * keep;
+                    } else {
+                        z.key_hi = b.recorded_hi + 12 * keep;
+                    }
+                }
+            }
+        }
+        for (Zone& extra : bands) {
+            b.zones.push_back(std::move(extra));
+        }
+        say("  stretched keys: %zu copies measured, the loudest %.1f dBFS; %zu bands trimmed (at most %.1f dB) to "
+            "keep them under %.1f dBFS (%.1f s)\n",
+            copies, loudest, bands.size(), most_trim, r.peak_db,
+            std::chrono::duration<double>(std::chrono::steady_clock::now() - measured_at).count());
+    }
     // The sound: the recipe's settings, A the keymap.
     e::SetState state = sound_state(r);
     std::vector<e::KeymapZone> keymap;
@@ -1227,14 +1371,23 @@ Built build(const Recipe& r, const fs::path& sources, const fs::path& out_dir, s
                    static_cast<double>(z.loop.start) / sr, static_cast<double>(z.loop.end - z.loop.start) / sr,
                    z.loop.correlation, z.loop.level_diff_db, z.loop.phase_error, z.late ? " (late)" : "");
         }
-        detail("%s\n", z.shared ? " (shared)" : "");
+        if (z.band_trim_db) {
+            detail(" (keys %d-%d, stretched, trimmed %.1f dB)\n", z.key_lo, z.key_hi, *z.band_trim_db);
+        } else {
+            detail("%s\n", z.shared ? " (shared)" : "");
+        }
     }
     double seconds = 0.0;
     double longest = 0.0;
     std::vector<double> sides;
     std::size_t tails = 0;
     std::size_t capped = 0;
+    std::size_t bands = 0;
     for (const auto& z : b.zones) {
+        if (z.band_trim_db) {
+            ++bands; // its edge zone's sample, counted there
+            continue;
+        }
         seconds += z.shared ? 0.0 : z.seconds;
         longest = std::max(longest, z.seconds);
         sides.push_back(z.side_db);
@@ -1242,9 +1395,9 @@ Built build(const Recipe& r, const fs::path& sources, const fs::path& out_dir, s
         capped += z.capped ? 1 : 0;
     }
     std::sort(sides.begin(), sides.end());
-    say("  %zu zones, %.0f s of audio (longest %.1f s); the sources' stereo side against their mid "
+    say("  %zu zones (%zu of them trimmed bands of stretched keys), %.0f s of audio (longest %.1f s); the sources' stereo side against their mid "
         "%+.1f dB (median; %+.1f at the widest)\n",
-        b.zones.size(), seconds, longest, sides[sides.size() / 2], sides.back());
+        b.zones.size(), bands, seconds, longest, sides[sides.size() / 2], sides.back());
     if (r.mono) {
         std::vector<double> plain;
         std::vector<double> aligned;
@@ -1276,6 +1429,9 @@ Built build(const Recipe& r, const fs::path& sources, const fs::path& out_dir, s
         std::size_t measured = 0;
         std::size_t corrected = 0;
         for (const auto& z : b.zones) {
+            if (z.band_trim_db) {
+                continue;
+            }
             if (z.measured_cents) {
                 lo_c = std::min(lo_c, *z.measured_cents);
                 hi_c = std::max(hi_c, *z.measured_cents);
@@ -1285,7 +1441,7 @@ Built build(const Recipe& r, const fs::path& sources, const fs::path& out_dir, s
             corrected += z.cents != 0.0 ? 1 : 0;
         }
         say("  the samples' pitch: %+.0f..%+.0f cents (%zu of %zu measured); fine tune %s: %zu zones, at most %.0f cents\n",
-            lo_c, hi_c, measured, b.zones.size(),
+            lo_c, hi_c, measured, b.zones.size() - bands,
             r.tune ? "to the pitch" : r.tune_limit_cents > 0.0 ? ("past +-" + std::to_string(static_cast<int>(r.tune_limit_cents)) + " cents").c_str() : "none",
             corrected, most);
     }
@@ -1348,6 +1504,19 @@ struct Renderer {
         }
         run(block * 4, nullptr, nullptr);
         (void)engine->pitch_cache(0, e::SoundSlot::a).render_all();
+    }
+
+    // The sound's TRACK FX on or bypassed, then a second of silence: one
+    // engine (and one render of the pitch cache) for the dry checks, the wet
+    // ones and the demo.
+    void set_fx(const e::SetState& sound, bool fx)
+    {
+        e::SetChannel channel = sound.channels.empty() ? e::SetChannel{} : sound.channels[0];
+        channel.fx.bypass = !fx;
+        if (!engine->restore_track_channel(0, channel)) {
+            throw BuildError("the engine refused the sound's channel");
+        }
+        run(static_cast<std::int64_t>(rate), nullptr, nullptr);
     }
 
     void run(std::int64_t frames, std::vector<float>* left, std::vector<float>* right)
@@ -1414,14 +1583,24 @@ void check(const Recipe& r, const Built& b, const fs::path& out_dir, bool demo)
     const int hi = std::max_element(zones.begin(), zones.end(), [](const auto& x, const auto& y) {
                        return x.key_hi < y.key_hi;
                    })->key_hi;
+    // The recorded keys are checked as in ADR 0289; the stretched ones
+    // (full_keyboard, ADR 0292) must sound, not clip and loop cleanly.
+    const int rec_lo = r.full_keyboard ? b.recorded_lo : lo;
+    const int rec_hi = r.full_keyboard ? b.recorded_hi : hi;
+    const auto recorded = [&](int key) { return key >= rec_lo && key <= rec_hi; };
     struct Row {
         bool mapped = false; // a zone plays it (a kit's gaps don't)
+        int shift = 0;       // semitones from the zone's root (the zone that plays it)
         double lufs = -300.0;
         double peak_db = -300.0;
         std::optional<double> cents;
         double click_db = 0.0;
         double ripple_db = 0.0;
         double source_ripple_db = 0.0; // the zone's source's own, over its steady part
+        // A looped note's own first pass (from the loop's start to its first
+        // X-Fade): what the key's copy scores without a seam (ADR 0293).
+        double own_click_db = 0.0;
+        double own_ripple_db = 0.0;
     };
     std::vector<std::vector<Row>> rows(r.layers.size(), std::vector<Row>(static_cast<std::size_t>(hi - lo + 1)));
     std::vector<float> left;
@@ -1432,6 +1611,9 @@ void check(const Recipe& r, const Built& b, const fs::path& out_dir, bool demo)
         });
     };
     std::size_t silent = 0;
+    std::size_t quiet = 0;      // stretched keys under -50 LUFS that do play (peak over -60 dBFS)
+    int quiet_top_key = -1;
+    double quiet_peak_db = 0.0; // their lowest peak
     std::size_t notes = 0;
     for (std::size_t l = 0; l < r.layers.size(); ++l) {
         const int vel = r.layers[l].vel_hi;
@@ -1441,23 +1623,30 @@ void check(const Recipe& r, const Built& b, const fs::path& out_dir, bool demo)
             }
             ++notes;
             rows[l][static_cast<std::size_t>(key - lo)].mapped = true;
-            // The zone that plays it, for a looped sound's hold.
+            // The zone that plays it, for a looped sound's hold. Every key
+            // plays a copy of the sample's own length and timing (the pitch
+            // cache keeps the duration), so the loop lies at the same seconds
+            // at every key.
             double hold = r.hold_s;
             double loop_from = 0.0;
+            double first_seam = 0.0; // the first X-Fade's start
             double source_ripple = 0.0;
+            Row& row = rows[l][static_cast<std::size_t>(key - lo)];
             for (std::size_t k = 0; k < zones.size(); ++k) {
                 const auto& z = zones[k];
-                if (key >= z.key_lo && key <= z.key_hi && vel >= z.vel_lo && vel <= z.vel_hi && z.loop.on) {
-                    const double ratio = std::exp2((key - z.root_key) / 12.0);
-                    const double loop_len = static_cast<double>(z.loop.end - z.loop.start) / sr;
-                    hold = std::max(hold, (static_cast<double>(z.loop.end) / sr + 2.2 * loop_len) / ratio + 0.3);
-                    // From the steady part (the X-Fade before the loop's start lies in it).
-                    loop_from = (static_cast<double>(z.loop.start) / sr - z.loop.crossfade_ms * 0.001) / ratio;
-                    source_ripple = b.zones[k].source_ripple_db;
+                if (key >= z.key_lo && key <= z.key_hi && vel >= z.vel_lo && vel <= z.vel_hi) {
+                    row.shift = key - static_cast<int>(z.root_key);
+                    if (z.loop.on) {
+                        const double loop_len = static_cast<double>(z.loop.end - z.loop.start) / sr;
+                        hold = std::max(hold, static_cast<double>(z.loop.end) / sr + 2.2 * loop_len + 0.3);
+                        // From the steady part (the X-Fade before the loop's start lies in it).
+                        loop_from = static_cast<double>(z.loop.start) / sr - z.loop.crossfade_ms * 0.001;
+                        first_seam = static_cast<double>(z.loop.end) / sr - z.loop.crossfade_ms * 0.001;
+                        source_ripple = b.zones[k].source_ripple_db;
+                    }
                 }
             }
             dry.note(key, vel, hold, tail, left, right);
-            Row& row = rows[l][static_cast<std::size_t>(key - lo)];
             const in::Audio a = stereo(left, right, rate);
             row.lufs = in::loudest_momentary_lufs(a);
             row.peak_db = in::db_of_gain(in::peak(a));
@@ -1476,6 +1665,9 @@ void check(const Recipe& r, const Built& b, const fs::path& out_dir, bool demo)
                 row.click_db = in::click_score_db(mono, rate, from, to);
                 row.ripple_db = in::ripple_db(mono, rate, from, to);
                 row.source_ripple_db = source_ripple;
+                const auto seam = std::min(to, static_cast<std::int64_t>(first_seam * rate));
+                row.own_click_db = in::click_score_db(mono, rate, from, seam);
+                row.own_ripple_db = in::ripple_db(mono, rate, from, seam);
                 if (debug_key == key) {
                     std::printf("key %d layer %s: from %.2f s to %.2f s, 50 ms RMS (dB):", key, r.layers[l].name.c_str(),
                                 static_cast<double>(from) / rate, static_cast<double>(to) / rate);
@@ -1488,14 +1680,52 @@ void check(const Recipe& r, const Built& b, const fs::path& out_dir, bool demo)
                         std::printf(" %.1f", 10.0 * std::log10(s / static_cast<double>(w) + 1e-30));
                     }
                     std::printf("\n");
+                    // The loudest 2 ms second-difference windows (where a click is).
+                    const auto cw = static_cast<std::int64_t>(0.002 * rate);
+                    std::vector<std::pair<double, double>> wins;
+                    for (std::int64_t t0 = std::max<std::int64_t>(from, 2); t0 + cw <= to; t0 += cw) {
+                        double s = 0.0;
+                        for (std::int64_t i = t0; i < t0 + cw; ++i) {
+                            const double d2 = static_cast<double>(mono[static_cast<std::size_t>(i)]) -
+                                              2.0 * mono[static_cast<std::size_t>(i - 1)] + mono[static_cast<std::size_t>(i - 2)];
+                            s += d2 * d2;
+                        }
+                        wins.emplace_back(s, static_cast<double>(t0) / rate);
+                    }
+                    std::sort(wins.rbegin(), wins.rend());
+                    std::printf("  loudest click windows (s, dB over the median):");
+                    const double med = wins[wins.size() / 2].first;
+                    for (std::size_t i = 0; i < std::min<std::size_t>(12, wins.size()); ++i) {
+                        std::printf(" %.3f (%.1f)", wins[i].second, 10.0 * std::log10(wins[i].first / med));
+                    }
+                    std::printf("\n");
                 }
             }
-            detail("    key %3d layer %-6s vel %3d: %6.1f LUFS peak %6.1f dBFS pitch %s click %5.1f dB ripple %5.1f dB (source %4.1f)\n", key,
+            char stretched_note[96] = "";
+            if (!recorded(key)) {
+                std::snprintf(stretched_note, sizeof stretched_note, " stretched %+d st", row.shift);
+                if (r.sustain) {
+                    std::snprintf(stretched_note, sizeof stretched_note,
+                                  " stretched %+d st (first pass: click %.1f dB ripple %.1f dB)", row.shift,
+                                  row.own_click_db, row.own_ripple_db);
+                }
+            }
+            detail("    key %3d layer %-6s vel %3d: %6.1f LUFS peak %6.1f dBFS pitch %s click %5.1f dB ripple %5.1f dB (source %4.1f)%s\n", key,
                    r.layers[l].name.c_str(), vel, row.lufs, row.peak_db,
                    row.cents ? (std::to_string(static_cast<int>(std::lround(*row.cents))) + " c").c_str() : "-",
-                   row.click_db, row.ripple_db, row.source_ripple_db);
+                   row.click_db, row.ripple_db, row.source_ripple_db, stretched_note);
+            // Silent: under -50 LUFS. A stretched key far down can sit there
+            // with its partials under 30 Hz, where the loudness weighting
+            // counts almost nothing: it is counted as quiet if its peak shows
+            // it plays (over -60 dBFS), silent only if it doesn't.
             if (row.lufs < -50.0) {
-                ++silent;
+                if (recorded(key) || row.peak_db < -60.0) {
+                    ++silent;
+                } else {
+                    ++quiet;
+                    quiet_top_key = std::max(quiet_top_key, key);
+                    quiet_peak_db = std::min(quiet_peak_db, row.peak_db);
+                }
             }
         }
     }
@@ -1505,6 +1735,16 @@ void check(const Recipe& r, const Built& b, const fs::path& out_dir, bool demo)
     double cents_worst = 0.0;
     int cents_key = -1;
     std::size_t no_pitch = 0;
+    std::size_t recorded_notes = 0;
+    // The stretched keys: reported (their pitch and level aren't failed).
+    std::size_t stretched_notes = 0;
+    std::size_t stretched_no_pitch = 0;
+    double stretched_cents = 0.0;
+    int stretched_cents_key = -1;
+    double stretched_peak = -300.0;
+    int stretched_peak_key = -1;
+    double quietest = 300.0;
+    int quietest_key = -1;
     for (std::size_t l = 0; l < r.layers.size(); ++l) {
         for (int key = lo; key <= hi; ++key) {
             const Row& row = rows[l][static_cast<std::size_t>(key - lo)];
@@ -1512,6 +1752,29 @@ void check(const Recipe& r, const Built& b, const fs::path& out_dir, bool demo)
                 continue;
             }
             peak_worst = std::max(peak_worst, row.peak_db);
+            if (row.lufs < quietest) {
+                quietest = row.lufs;
+                quietest_key = key;
+            }
+            if (!recorded(key)) {
+                ++stretched_notes;
+                if (row.peak_db > stretched_peak) {
+                    stretched_peak = row.peak_db;
+                    stretched_peak_key = key;
+                }
+                if (!r.pitched) {
+                    // a drum
+                } else if (row.cents) {
+                    if (std::abs(*row.cents) > std::abs(stretched_cents)) {
+                        stretched_cents = *row.cents;
+                        stretched_cents_key = key;
+                    }
+                } else {
+                    ++stretched_no_pitch;
+                }
+                continue;
+            }
+            ++recorded_notes;
             if (!r.pitched) {
                 // a drum
             } else if (row.cents) {
@@ -1525,11 +1788,23 @@ void check(const Recipe& r, const Built& b, const fs::path& out_dir, bool demo)
         }
     }
     if (r.pitched) {
-        say("%zu notes, %zu silent; peak at most %.1f dBFS; pitch at most %+.0f cents off (key %d), %zu without a "
-            "clear pitch\n",
-            notes, silent, peak_worst, cents_worst, cents_key, no_pitch);
+        say("%zu notes, %zu silent (the quietest %.1f LUFS, key %d); peak at most %.1f dBFS; pitch at most %+.0f "
+            "cents off (key %d), %zu without a clear pitch%s\n",
+            notes, silent, quietest, quietest_key, peak_worst, cents_worst, cents_key, no_pitch,
+            stretched_notes > 0 ? " (the recorded keys)" : "");
     } else {
         say("%zu notes (the keys mapped), %zu silent; peak at most %.1f dBFS; unpitched\n", notes, silent, peak_worst);
+    }
+    if (stretched_notes > 0) {
+        say("  stretched keys (%d-%d and %d-%d): %zu notes, peak at most %.1f dBFS (key %d); pitch at most %+.0f "
+            "cents off (key %d), %zu without a clear pitch (reported, not failed)\n",
+            lo, rec_lo - 1, rec_hi + 1, hi, stretched_notes, stretched_peak, stretched_peak_key,
+            stretched_cents, stretched_cents_key, stretched_no_pitch);
+        if (quiet > 0) {
+            say("  stretched keys under -50 LUFS that play (peak over -60 dBFS: their partials too low for the "
+                "loudness weighting): %zu notes, up to key %d (%.1f Hz), peaks %.1f dBFS and up\n",
+                quiet, quiet_top_key, in::note_hz(quiet_top_key + 12 * r.pitch_octave), quiet_peak_db);
+        }
     }
     if (silent > 0) {
         fail("%s: %zu notes silent", r.name.c_str(), silent);
@@ -1540,17 +1815,30 @@ void check(const Recipe& r, const Built& b, const fs::path& out_dir, bool demo)
     if (std::abs(cents_worst) > r.max_cents) {
         fail("%s: key %d is %+.0f cents off", r.name.c_str(), cents_key, cents_worst);
     }
-    if (static_cast<double>(no_pitch) > r.max_no_pitch * static_cast<double>(notes)) {
+    if (static_cast<double>(no_pitch) > r.max_no_pitch * static_cast<double>(recorded_notes)) {
         fail("%s: %zu notes without a clear pitch", r.name.c_str(), no_pitch);
     }
-    // Levels across keys and layers.
+    // Levels across keys and layers (the recorded keys; the stretched ones'
+    // range reported).
     std::vector<double> medians;
     for (std::size_t l = 0; l < r.layers.size(); ++l) {
         std::vector<double> levels;
         std::vector<int> level_keys;
         double adjacent = 0.0;
+        double low_lo = 300.0;  // the stretched keys below, above: their levels' range
+        double low_hi = -300.0;
+        double high_lo = 300.0;
+        double high_hi = -300.0;
         for (int key = lo; key <= hi; ++key) {
             if (!rows[l][static_cast<std::size_t>(key - lo)].mapped) {
+                continue;
+            }
+            if (!recorded(key)) {
+                const double v = rows[l][static_cast<std::size_t>(key - lo)].lufs;
+                double& least = key < rec_lo ? low_lo : high_lo;
+                double& most = key < rec_lo ? low_hi : high_hi;
+                least = std::min(least, v);
+                most = std::max(most, v);
                 continue;
             }
             levels.push_back(rows[l][static_cast<std::size_t>(key - lo)].lufs);
@@ -1579,6 +1867,11 @@ void check(const Recipe& r, const Built& b, const fs::path& out_dir, bool demo)
             "neighbours at most %.1f dB apart\n",
             r.layers[l].name.c_str(), r.layers[l].vel_lo, r.layers[l].vel_hi, r.layers[l].vel_hi, median, sorted.front(),
             sorted.back(), worst_key, worst, adjacent);
+        if (low_hi > -300.0 || high_hi > -300.0) {
+            say("    stretched keys: %.1f..%.1f LUFS below the recorded range, %.1f..%.1f above (reported)\n",
+                low_hi > -300.0 ? low_lo : 0.0, low_hi > -300.0 ? low_hi : 0.0, high_hi > -300.0 ? high_lo : 0.0,
+                high_hi > -300.0 ? high_hi : 0.0);
+        }
         if (std::abs(worst) > r.max_spread_db) {
             fail("%s: layer %s's key %d is %+.1f dB from the layer's median", r.name.c_str(), r.layers[l].name.c_str(),
                  worst_key, worst);
@@ -1589,7 +1882,8 @@ void check(const Recipe& r, const Built& b, const fs::path& out_dir, bool demo)
         // (the engine's gain is linear in velocity) against the lower at its top.
         std::vector<double> steps;
         for (int key = lo; key <= hi; ++key) {
-            if (!rows[l][static_cast<std::size_t>(key - lo)].mapped || !rows[l - 1][static_cast<std::size_t>(key - lo)].mapped) {
+            if (!recorded(key) || !rows[l][static_cast<std::size_t>(key - lo)].mapped ||
+                !rows[l - 1][static_cast<std::size_t>(key - lo)].mapped) {
                 continue;
             }
             const double upper = rows[l][static_cast<std::size_t>(key - lo)].lufs +
@@ -1609,47 +1903,113 @@ void check(const Recipe& r, const Built& b, const fs::path& out_dir, bool demo)
         }
     }
     if (r.sustain) {
-        double click = 0.0;
-        double ripple = 0.0;
-        int click_key = lo;
-        int ripple_key = lo;
-        std::vector<double> clicks;
+        // Three groups of keys: the recorded ones, the stretched ones within
+        // an octave of their zone's root (the same limits), and those further
+        // (ADR 0292, 0293). Far from its root a copy has a texture of its own
+        // (down 4 octaves: a fundamental under 10 Hz, the shifter's frames
+        // heard as ticks, 50 ms levels following the waveform): its click
+        // score and ripple are counted over its own first pass (the loop's
+        // whole content once, before any seam), and the held note's excess
+        // over that is what a seam adds.
+        struct Loops {
+            const char* name;
+            bool against_own;
+            double max_click;
+            double max_ripple;
+            double click = 0.0;   // the worst: click score (or its excess over the first pass)
+            double ripple = 0.0;  // ripple over the source's own (or over the first pass)
+            int click_key = -1;
+            int ripple_key = -1;
+            double click_abs = 0.0; // the worst held click score, as measured
+            double ripple_abs = 0.0;
+            std::vector<double> clicks;
+        };
+        Loops groups[3] = {{"recorded keys", false, r.max_click_db, r.max_ripple_db},
+                           {"stretched keys within an octave of the root", false, r.max_click_db, r.max_ripple_db},
+                           {"stretched keys past an octave, against each key's own first pass", true,
+                            r.max_click_far_db, r.max_ripple_far_db}};
         for (std::size_t l = 0; l < r.layers.size(); ++l) {
             for (int key = lo; key <= hi; ++key) {
                 const Row& row = rows[l][static_cast<std::size_t>(key - lo)];
                 if (!row.mapped) {
                     continue;
                 }
-                clicks.push_back(row.click_db);
-                if (row.click_db > click) {
-                    click = row.click_db;
-                    click_key = key;
+                Loops& g = groups[recorded(key) ? 0 : std::abs(row.shift) <= 12 ? 1 : 2];
+                const double click = g.against_own ? row.click_db - row.own_click_db : row.click_db;
+                const double ripple = row.ripple_db - (g.against_own ? row.own_ripple_db : row.source_ripple_db);
+                g.clicks.push_back(click);
+                g.click_abs = std::max(g.click_abs, row.click_db);
+                g.ripple_abs = std::max(g.ripple_abs, row.ripple_db);
+                if (g.click_key < 0 || click > g.click) {
+                    g.click = click;
+                    g.click_key = key;
                 }
-                if (row.ripple_db - row.source_ripple_db > ripple) {
-                    ripple = row.ripple_db - row.source_ripple_db;
-                    ripple_key = key;
+                if (g.ripple_key < 0 || ripple > g.ripple) {
+                    g.ripple = ripple;
+                    g.ripple_key = key;
                 }
             }
         }
-        std::sort(clicks.begin(), clicks.end());
-        say("  loops held (several passes over each seam): click score median %.1f dB, worst %.1f dB (key %d); "
-            "level ripple (50 ms) at most %+.1f dB over its source's own (key %d)\n",
-            clicks[clicks.size() / 2], click, click_key, ripple, ripple_key);
-        if (ripple > r.max_ripple_db) {
-            fail("%s: key %d's held note ripples %.1f dB more than its source", r.name.c_str(), ripple_key, ripple);
-        }
-        if (click > r.max_click_db) {
-            fail("%s: key %d's held note has a click score of %.1f dB", r.name.c_str(), click_key, click);
+        for (Loops& g : groups) {
+            if (g.clicks.empty()) {
+                continue;
+            }
+            std::sort(g.clicks.begin(), g.clicks.end());
+            say("  loops held (several passes over each seam), %s (%zu notes; limits %.0f / %.0f dB): click score%s "
+                "median %+.1f dB, worst %+.1f dB (key %d); level ripple (50 ms) at most %+.1f dB over %s (key %d)",
+                g.name, g.clicks.size(), g.max_click, g.max_ripple, g.against_own ? " over the first pass's" : "",
+                g.clicks[g.clicks.size() / 2], g.click, g.click_key, g.ripple,
+                g.against_own ? "the first pass's" : "its source's own", g.ripple_key);
+            if (g.against_own) {
+                say("; as measured: click score at most %.1f dB, ripple at most %.1f dB", g.click_abs, g.ripple_abs);
+            }
+            say("\n");
+            if (g.ripple > g.max_ripple) {
+                fail("%s: key %d's held note ripples %.1f dB more than %s", r.name.c_str(), g.ripple_key, g.ripple,
+                     g.against_own ? "its first pass" : "its source");
+            }
+            if (g.click > g.max_click) {
+                fail("%s: key %d's held note has a click score of %.1f dB%s", r.name.c_str(), g.click_key, g.click,
+                     g.against_own ? " over its first pass's" : "");
+            }
         }
     }
     if (dry.engine->keys_not_cached() != 0) {
         say("  note: %llu notes played uncached\n", static_cast<unsigned long long>(dry.engine->keys_not_cached()));
     }
+    // The pitch cache: every covered key's copy (each the size of its zone's
+    // sample) inside the engine's keymap budget (ADR 0228), so every key plays
+    // a copy (none live, none silent) when this sound is the only keymap.
+    {
+        std::size_t planned = 0;
+        std::size_t copies = 0;
+        for (const auto& z : zones) {
+            const std::size_t bytes =
+                static_cast<std::size_t>(z.sample->frames()) * z.sample->channel_count() * sizeof(float);
+            for (int key = z.key_lo; key <= z.key_hi; ++key) {
+                if (key != z.root_key || z.fine_tune_cents != 0.0) {
+                    planned += bytes;
+                    ++copies;
+                }
+            }
+        }
+        const e::PitchCache::Stats stats = dry.engine->pitch_cache(0, e::SoundSlot::a).stats();
+        const std::size_t budget = e::EngineConfig{}.keymap_cache_bytes;
+        say("  pitch cache: %zu copies, %.1f MB (%zu cached, %.1f MB), of the keymap budget's %.0f MB (%.0f %%)\n",
+            copies, static_cast<double>(planned) / 1e6, stats.cached_keys, static_cast<double>(stats.cached_bytes) / 1e6,
+            static_cast<double>(budget) / 1e6, 100.0 * static_cast<double>(planned) / static_cast<double>(budget));
+        cache_bytes_total += planned;
+        if (planned > budget || stats.cached_keys < copies) {
+            fail("%s: the pitch cache's copies (%.1f MB) don't fit the keymap budget (%.0f MB)", r.name.c_str(),
+                 static_cast<double>(planned) / 1e6, static_cast<double>(budget) / 1e6);
+        }
+    }
     // With the sound's TRACK FX: a single note and a full chord at full velocity.
-    Renderer wet(b.state, rate, true);
-    std::vector<int> keys; // the keys mapped at full velocity
+    Renderer& wet = dry;
+    wet.set_fx(b.state, true);
+    std::vector<int> keys; // the recorded keys mapped at full velocity
     for (int key = lo; key <= hi; ++key) {
-        if (mapped(key, 127)) {
+        if (recorded(key) && mapped(key, 127)) {
             keys.push_back(key);
         }
     }
@@ -1694,10 +2054,13 @@ void check(const Recipe& r, const Built& b, const fs::path& out_dir, bool demo)
         fail("%s: a single note with its TRACK FX clips (%.2f dBFS)", r.name.c_str(), wet_peak);
     }
     if (demo) {
-        // A scale up two octaves (or the recipe's beat) and the chord, to listen to.
+        // A scale up two octaves (or the recipe's beat), a note at each end
+        // of the keyboard (full_keyboard: the stretched keys), and the chord,
+        // to listen to. The same engine, after its tails have died away.
         std::vector<float> dl;
         std::vector<float> dr;
-        Renderer d(b.state, rate, true);
+        Renderer& d = dry;
+        d.run(static_cast<std::int64_t>(3.0 * rate), nullptr, nullptr);
         if (r.demo_beat) {
             const DemoBeat& beat = *r.demo_beat;
             const auto step = static_cast<std::int64_t>(60.0 / beat.bpm / beat.steps_per_beat * rate);
@@ -1730,8 +2093,8 @@ void check(const Recipe& r, const Built& b, const fs::path& out_dir, bool demo)
             say("  demo beat: %zu steps x %d at %.0f BPM, %.1f LUFS, peak %.1f dBFS\n", steps, beat.repeat, beat.bpm,
                 in::loudest_momentary_lufs(stereo(dl, dr, rate)), in::db_of_gain(peak_beat));
         } else {
-            const int first = std::clamp(48, lo, std::max(lo, hi - 24));
-            for (int k = first; k <= std::min(hi, first + 24); ++k) {
+            const int first = std::clamp(48, rec_lo, std::max(rec_lo, rec_hi - 24));
+            for (int k = first; k <= std::min(rec_hi, first + 24); ++k) {
                 static constexpr int major[12] = {1, 0, 1, 0, 1, 1, 0, 1, 0, 1, 0, 1};
                 if (major[k % 12] == 0 || !mapped(k, 100)) {
                     continue;
@@ -1741,6 +2104,17 @@ void check(const Recipe& r, const Built& b, const fs::path& out_dir, bool demo)
                 (void)d.engine->push_command(e::Command::make_note_off(static_cast<std::uint8_t>(k), 0, 0));
             }
             d.run(static_cast<std::int64_t>(1.0 * rate), &dl, &dr);
+            if (lo < rec_lo || hi > rec_hi) {
+                // The extremes: the lowest and the highest key, held 1.5 s each.
+                for (int k : {lo, hi}) {
+                    (void)d.engine->push_command(e::Command::make_note_on(static_cast<std::uint8_t>(k), 100.0f / 127.0f, 0, 0));
+                    d.run(static_cast<std::int64_t>(1.5 * rate), &dl, &dr);
+                    (void)d.engine->push_command(e::Command::make_note_off(static_cast<std::uint8_t>(k), 0, 0));
+                    d.run(static_cast<std::int64_t>((release + 0.5) * rate), &dl, &dr);
+                }
+                say("  demo: a scale from key %d, then keys %d and %d (the keyboard's ends), then the chord\n", first, lo,
+                    hi);
+            }
         }
         dl.insert(dl.end(), cl.begin(), cl.end());
         dr.insert(dr.end(), cr.begin(), cr.end());
@@ -1843,6 +2217,9 @@ int run(const Options& o)
     say("\n== the pack ==\n  %s\n  %zu sounds, %.1f MB to download, %.1f MB decoded in all; checked: %s\n",
         pack_path.string().c_str(), info.sounds.size(), static_cast<double>(pack_bytes) / 1e6,
         static_cast<double>(decoded_total) / 1e6, checked ? "every sound reads" : (checked.reason + " " + checked.detail).c_str());
+    say("  the pitch caches of every instrument together: %.1f MB (the engine's keymap budget %.0f MB, shared by "
+        "every keymap sound in a set: past it the keys furthest from their roots play live or not at all)\n",
+        static_cast<double>(cache_bytes_total) / 1e6, static_cast<double>(e::EngineConfig{}.keymap_cache_bytes) / 1e6);
     if (!checked) {
         fail("the pack doesn't check: %s %s", checked.reason.c_str(), checked.detail.c_str());
     }
