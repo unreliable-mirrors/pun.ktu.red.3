@@ -231,6 +231,7 @@ if(TARGET platform)
         fast/sound_file_test.cpp
         fast/set_file_test.cpp
         fast/keymap_set_test.cpp
+        fast/pack_file_test.cpp
         fast/dspreset_import_test.cpp
         fast/set_fuzz_test.cpp
         fast/set_migration_test.cpp

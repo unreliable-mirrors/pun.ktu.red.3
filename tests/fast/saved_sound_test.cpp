@@ -387,6 +387,34 @@ TEST_CASE("saved sounds: a file that can't be read says why", "[ui][sounds][save
     CHECK_FALSE(fs::exists(t.dir / "taken.punk3sound.tmp"));
 }
 
+TEST_CASE("saved sounds: a pack's sound reads as a sound to load, with the pack's name for it",
+          "[ui][sounds][saved][pack]")
+{
+    // Issue #244: the read #245's INSTRUMENTS tab loads from.
+    TempDir t;
+    const fs::path sound = t.dir / "source.punk3sound";
+    REQUIRE(SetFile::write_sound(sound, u::sound_to_save(rich_sound(), 0)));
+    pun::platform::PackInfo info;
+    info.name = "INSTRUMENTS";
+    info.version = "1";
+    info.sounds = {{"GRAND PIANO", "piano", "grand-piano.punk3sound"}};
+    const fs::path pack = t.dir / "i.punk3pack";
+    REQUIRE(pun::platform::PackFile::write(pack, info, {sound}));
+
+    const auto r = pun::app::read_pack_sound(pack, info.sounds[0]);
+    INFO(r.reason);
+    REQUIRE(r);
+    const auto saved = pun::app::read_saved_sound(sound);
+    REQUIRE(saved);
+    CHECK(r.sound->name == "GRAND PIANO");
+    same_audio(*r.sound->track.a.audio, *saved.sound->track.a.audio);
+    CHECK(r.sound->track.amp.release_seconds == saved.sound->track.amp.release_seconds);
+    CHECK(r.sound->fx == saved.sound->fx);
+
+    pun::platform::PackSound gone{"GONE", "piano", "gone.punk3sound"};
+    CHECK(pun::app::read_pack_sound(pack, gone).reason == pun::platform::pack_reason::missing_sound);
+}
+
 TEST_CASE("saved sounds: names and categories are sanitised for the file system", "[ui][sounds][saved]")
 {
     CHECK(u::sanitize_sound_name("Deep Bass 2") == "DEEP BASS 2");

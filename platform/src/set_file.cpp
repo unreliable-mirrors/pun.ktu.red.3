@@ -3,6 +3,10 @@
 
 #include <pun/platform/set_file.hpp>
 
+#include "sound_zip.hpp"
+
+#include <pun/platform/sound_file.hpp>
+
 #include <pun/engine/chain.hpp>
 #include <pun/engine/delay_effect.hpp>
 #include <pun/engine/effect.hpp>
@@ -241,9 +245,17 @@ std::shared_ptr<const engine::Sample> decode_sample(juce::ZipFile& zip, const ju
     }
     // Issue #200: decoded straight from the zip (no copy of the WAV's bytes
     // in memory first). The reader owns the stream (and deletes it if the
-    // WAV can't be opened).
-    juce::WavAudioFormat wav;
-    std::unique_ptr<juce::AudioFormatReader> reader(wav.createReaderFor(zip.createStreamForEntry(*entry), true));
+    // file can't be opened).
+    // Issue #244 (ADR 0285): a sample named .ogg is Ogg Vorbis (an
+    // instruments pack's), decoded here; any other name is a WAV.
+    const bool ogg = name.endsWithIgnoreCase(".ogg");
+    std::unique_ptr<juce::AudioFormat> format;
+    if (ogg) {
+        format = std::make_unique<juce::OggVorbisAudioFormat>();
+    } else {
+        format = std::make_unique<juce::WavAudioFormat>();
+    }
+    std::unique_ptr<juce::AudioFormatReader> reader(format->createReaderFor(zip.createStreamForEntry(*entry), true));
     if (reader == nullptr) {
         return nullptr;
     }
@@ -253,11 +265,20 @@ std::shared_ptr<const engine::Sample> decode_sample(juce::ZipFile& zip, const ju
         reader->bitsPerSample < 8) {
         return nullptr;
     }
-    // A header claiming more audio than the entry holds (a damaged or
-    // hand-made file) is refused before anything that size is allocated.
-    const auto frame_bytes = static_cast<std::int64_t>(channels) * (reader->bitsPerSample / 8);
-    if (frames > static_cast<std::int64_t>(entry->uncompressedSize) / frame_bytes) {
-        return nullptr;
+    if (ogg) {
+        // Compressed: no size to check its length against. At most an
+        // import's longest (sound_file.hpp), so a damaged length can't ask
+        // for gigabytes.
+        if (static_cast<double>(frames) / reader->sampleRate > max_file_minutes * 60.0) {
+            return nullptr;
+        }
+    } else {
+        // A header claiming more audio than the entry holds (a damaged or
+        // hand-made file) is refused before anything that size is allocated.
+        const auto frame_bytes = static_cast<std::int64_t>(channels) * (reader->bitsPerSample / 8);
+        if (frames > static_cast<std::int64_t>(entry->uncompressedSize) / frame_bytes) {
+            return nullptr;
+        }
     }
     if ((info.channels != 0 && info.channels != static_cast<std::int64_t>(channels)) ||
         (info.frames >= 0 && info.frames != frames)) {
@@ -272,6 +293,15 @@ std::shared_ptr<const engine::Sample> decode_sample(juce::ZipFile& zip, const ju
         float* dest[2] = {data[0].data() + at, channels == 2 ? data[1].data() + at : nullptr};
         if (!reader->read(dest, static_cast<int>(channels), at, n)) {
             return nullptr;
+        }
+    }
+    if (ogg) {
+        for (unsigned c = 0; c < channels; ++c) {
+            for (float& v : data[c]) {
+                if (!std::isfinite(v)) {
+                    v = 0.0f; // never into the voices
+                }
+            }
         }
     }
     // The rate set.json gives, exactly (a WAV holds a whole number).
@@ -2701,26 +2731,13 @@ SetWriteResult write_zip(const fs::path& path, const engine::SetState& state, co
     }
 }
 
-// A set's or a saved sound's zip read: `entry`'s JSON (missing: `no_entry`;
-// with `kind`, one of another kind is refused), then its samples, clamped.
-SetReadResult read_zip(const fs::path& path, const char* entry_name, std::string_view not_found,
-                       std::string_view no_entry, std::string_view kind)
+// A set's or a saved sound's zip read, once open: `entry`'s JSON (missing:
+// `no_entry`; with `kind`, one of another kind is refused), then its
+// samples, clamped.
+SetReadResult read_zip_entries(juce::ZipFile& zip, const char* entry_name, std::string_view no_entry,
+                               std::string_view kind)
 {
     try {
-        std::error_code ec;
-        if (!fs::is_regular_file(path, ec)) {
-            return failed_read(not_found);
-        }
-        const juce::File file = to_juce(path);
-        {
-            // A zip starts "PK" (a local entry, or the end record of an empty one).
-            juce::FileInputStream in(file);
-            char magic[2] = {};
-            if (!in.openedOk() || in.read(magic, 2) != 2 || magic[0] != 'P' || magic[1] != 'K') {
-                return failed_read(set_reason::not_a_zip);
-            }
-        }
-        juce::ZipFile zip(file);
         if (zip.getNumEntries() == 0) {
             return failed_read(set_reason::not_a_zip);
         }
@@ -2757,7 +2774,78 @@ SetReadResult read_zip(const fs::path& path, const char* entry_name, std::string
     }
 }
 
+// A zip starts "PK" (a local entry, or the end record of an empty one).
+bool starts_as_zip(juce::InputStream& in)
+{
+    char magic[2] = {};
+    return in.read(magic, 2) == 2 && magic[0] == 'P' && magic[1] == 'K';
+}
+
+// The same from a file (missing: `not_found`).
+SetReadResult read_zip(const fs::path& path, const char* entry_name, std::string_view not_found,
+                       std::string_view no_entry, std::string_view kind)
+{
+    try {
+        std::error_code ec;
+        if (!fs::is_regular_file(path, ec)) {
+            return failed_read(not_found);
+        }
+        const juce::File file = to_juce(path);
+        {
+            juce::FileInputStream in(file);
+            if (!in.openedOk() || !starts_as_zip(in)) {
+                return failed_read(set_reason::not_a_zip);
+            }
+        }
+        juce::ZipFile zip(file);
+        return read_zip_entries(zip, entry_name, no_entry, kind);
+    } catch (...) {
+        return failed_read(set_reason::not_a_zip);
+    }
+}
+
+// A saved sound is one track's: a second track or channel (written by hand)
+// is not part of it.
+void keep_one_track(SetReadResult& r)
+{
+    if (r.state) {
+        r.state->tracks.resize(std::min<std::size_t>(r.state->tracks.size(), 1));
+        r.state->channels.resize(std::min<std::size_t>(r.state->channels.size(), 1));
+    }
+}
+
 } // namespace
+
+namespace detail {
+
+SetReadResult read_sound_from(std::unique_ptr<juce::InputStream> stream)
+{
+    try {
+        if (stream == nullptr || !starts_as_zip(*stream) || !stream->setPosition(0)) {
+            return failed_read(set_reason::not_a_zip);
+        }
+        SetReadResult r;
+        {
+            juce::ZipFile zip(std::move(stream));
+            r = read_zip_entries(zip, sound_json_name, set_reason::no_sound_json, "sound");
+        }
+        keep_one_track(r);
+        return r;
+    } catch (...) {
+        return failed_read(set_reason::not_a_zip);
+    }
+}
+
+bool parse_json_text(std::string_view json, juce::var& root)
+{
+    try {
+        return parse_text(json, root);
+    } catch (...) {
+        return false;
+    }
+}
+
+} // namespace detail
 
 SetWriteResult SetFile::write(const fs::path& path, const engine::SetState& state, SetWriteCache* cache)
 {
@@ -2784,11 +2872,7 @@ SetReadResult SetFile::read_sound(const fs::path& path)
 {
     SetReadResult r =
         read_zip(path, sound_json_name, set_reason::sound_not_found, set_reason::no_sound_json, "sound");
-    if (r.state) {
-        // One track's: a second track or channel (written by hand) is not part of it.
-        r.state->tracks.resize(std::min<std::size_t>(r.state->tracks.size(), 1));
-        r.state->channels.resize(std::min<std::size_t>(r.state->channels.size(), 1));
-    }
+    keep_one_track(r);
     return r;
 }
 

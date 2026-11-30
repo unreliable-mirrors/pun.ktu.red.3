@@ -169,7 +169,7 @@
 //   again. The file must be the one written then (its size and time
 //   unchanged), and each entry's header is checked before it is copied;
 //   anything else writes the sample afresh.
-// - Opening decodes each WAV straight from the zip. A JSON nested deeper
+// - Opening decodes each WAV (or Ogg, issue #244) straight from the zip. A JSON nested deeper
 //   than 64 levels, a set.json over 256 MB, or a WAV header claiming more
 //   audio than its entry holds is refused with a reason, before anything
 //   that size is read or allocated.
@@ -383,6 +383,10 @@ public:
     //                 "modulators": { "slots": [ <modulator>, ... ],
     //                                 "assignments": [ <assignment>, ... ] } }
     //   samples/    the sound's audio, as a set's (A and B; one sample once)
+    // Issue #244 (ADR 0285): a sample named `.ogg` (an instruments pack's)
+    // is Ogg Vorbis, decoded on read (at most max_file_minutes long; a set's
+    // reader takes it too). Writing is always WAV: a sound read from Ogg and
+    // saved again is WAV.
     // The state is one track's, as a library sound's (track 1 the sound's
     // track; the modulator slots its own, M1 first): what
     // ui::sound_to_save makes of a track. Written with only those sections;

@@ -59,6 +59,21 @@ SavedSoundRead read_saved_sound(const fs::path& path)
     return r;
 }
 
+SavedSoundRead read_pack_sound(const fs::path& pack, const platform::PackSound& sound)
+{
+    SavedSoundRead r;
+    auto read = platform::PackFile::read_sound(pack, sound);
+    if (!read.state) {
+        r.reason = read.reason;
+        return r;
+    }
+    r.sound = ui::saved_sound_of(read.name, *read.state);
+    if (!r.sound) {
+        r.reason = std::string(empty_sound_reason);
+    }
+    return r;
+}
+
 platform::SetWriteResult write_saved_sound(const ui::ViewModel& model, std::size_t track, const fs::path& path)
 {
     return platform::SetFile::write_sound(path, ui::sound_to_save(model.track_sound(track), track));

@@ -27,6 +27,7 @@
 
 #include "SetSession.h"
 
+#include <pun/platform/pack_file.hpp>
 #include <pun/platform/set_file.hpp>
 #include <pun/ui/factory_sounds.hpp>
 #include <pun/ui/top_bar.hpp>
@@ -53,6 +54,11 @@ struct SavedSoundRead {
 };
 inline constexpr std::string_view empty_sound_reason = "EMPTY SOUND";
 [[nodiscard]] SavedSoundRead read_saved_sound(const std::filesystem::path& path);
+
+// Issue #244 (ADR 0285): a sound of an installed instruments pack
+// (platform::installed_packs, PackInfo::sounds), decoded now, as a sound to
+// load as read_saved_sound's: its name the pack's for it.
+[[nodiscard]] SavedSoundRead read_pack_sound(const std::filesystem::path& pack, const platform::PackSound& sound);
 
 // Writes engine track `track` as it is now (ui::sound_to_save) to `path`.
 platform::SetWriteResult write_saved_sound(const ui::ViewModel& model, std::size_t track,
