@@ -111,8 +111,10 @@
 //     "midi_fx": { "bypass", "slots": [ <midi fx slot> | null, ... ] } }
 //   <comp> = { "on", "auto_makeup", "threshold_db", "ratio", "attack_ms",
 //              "release_ms", "makeup_db", "knee_db" }
-//   <fx slot> = { "type": "tremolo" | "distortion" | "bitcrusher" | "filter" | "lofi" | "autopan" | "delay" | "eq" | "test",
-//                 "on", "mix", "params": [ 8 numbers, by the type's index ] }
+//   <fx slot> = { "type": "tremolo" | "distortion" | "bitcrusher" | "filter" | "lofi" | "autopan" | "delay" | "eq" | "reverb" | "comp" | "test",
+//                 "on", "mix", "params": [ 8 numbers, by the type's index ],
+//                 "key": "SELF" | 1..16 (comp only, issue #255: its KEY, as params[6]
+//                 holds it, 0 SELF or the track number; read, it wins over params[6]) }
 //   <midi fx slot> = { "type": "arp" | "chord" | "offset" | "test",
 //                      "on", "params": [ 9 numbers, by the type's index ] }
 // An effect type is written by its name, never its enum's value. A slot of

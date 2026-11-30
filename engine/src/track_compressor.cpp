@@ -188,8 +188,32 @@ void TrackCompressor::pick_up() noexcept
     makeup_.go(makeup_target(), ramp_frames_);
 }
 
-void TrackCompressor::process(float* left, float* right, std::uint32_t frames, bool has_input,
-                              const float* mod) noexcept
+void TrackCompressor::copy_state_from(const TrackCompressor& other) noexcept
+{
+    on_.store(other.on(), std::memory_order_relaxed);
+    auto_.store(other.auto_makeup(), std::memory_order_relaxed);
+    for (std::size_t i = 0; i < comp_param_count; ++i) {
+        params_[i].store(other.params_[i].load(std::memory_order_relaxed), std::memory_order_relaxed);
+    }
+    rate_ = other.rate_;
+    ramp_frames_ = other.ramp_frames_;
+    running_ = other.running_;
+    seen_auto_ = other.seen_auto_;
+    seen_ = other.seen_;
+    threshold_ = other.threshold_;
+    slope_ = other.slope_;
+    knee_ = other.knee_;
+    makeup_ = other.makeup_;
+    wet_ = other.wet_;
+    attack_coef_ = other.attack_coef_;
+    release_coef_ = other.release_coef_;
+    gr_ = other.gr_;
+    gr_max_ = other.gr_max_;
+    posted_gr_ = other.posted_gr_;
+}
+
+void TrackCompressor::process(float* left, float* right, std::uint32_t frames, bool has_input, const float* mod,
+                              const float* key_left, const float* key_right) noexcept
 {
     mod_ = mod;
     pick_up();
@@ -197,6 +221,9 @@ void TrackCompressor::process(float* left, float* right, std::uint32_t frames, b
     if (!running_ || frames == 0) {
         return;
     }
+    // The detector's input: the key, or the bus itself.
+    const float* const kl = key_left != nullptr ? key_left : left;
+    const float* const kr = key_right != nullptr ? key_right : right;
 
     if (has_input) {
         const bool ramping = !threshold_.settled() || !slope_.settled() || !knee_.settled() || !makeup_.settled();
@@ -221,8 +248,8 @@ void TrackCompressor::process(float* left, float* right, std::uint32_t frames, b
                 w = knee_.at(i);
                 m = makeup_.at(i);
             }
-            const float al = std::fabs(left[i]);
-            const float ar = std::fabs(right[i]);
+            const float al = std::fabs(kl[i]);
+            const float ar = std::fabs(kr[i]);
             const float x = al > ar ? al : ar;
             const double target = x > floor ? static_cast<double>(curve(db_per_log2 * std::log2(x), t, s, w)) : 0.0;
             gr = target + (target > gr ? att : rel) * (gr - target);

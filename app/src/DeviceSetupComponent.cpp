@@ -1524,6 +1524,8 @@ void DeviceSetupComponent::handle_event(const engine::Event& e)
             if (m.channel < EngineReadout::max_tracks) {
                 readout_.comp_gr[m.channel] = m.left;
             }
+        } else if (m.is_fx_gr()) {
+            // Issue #255: a COMP slot's gain reduction (not shown here).
         } else if (m.is_fx_slot()) { // issue #62: an FX slot's output
             if (m.channel < EngineReadout::max_tracks && m.slot < 4) {
                 auto& peak = readout_.fx_peak[m.channel][m.slot];

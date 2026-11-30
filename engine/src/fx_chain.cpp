@@ -360,6 +360,7 @@ void FxChain::prepare(double sample_rate, std::uint32_t max_block, std::uint32_t
     quiet_ = asleep;
     settle_next_ = true;
     slot_posted_sound_ = {};
+    slot_posted_gr_ = {};
 }
 
 // ---- audio thread ----
@@ -606,6 +607,32 @@ std::size_t FxChain::take_meters(std::array<FxSlotMeter, fx_slot_count>& out) no
             out[n++] = FxSlotMeter{static_cast<std::uint8_t>(s), l, r};
         }
         slot_posted_sound_[s] = sound;
+    }
+    return n;
+}
+
+std::size_t FxChain::take_gr_meters(std::array<FxSlotMeter, fx_slot_count>& out) noexcept
+{
+    const FxChainSnapshot* now = exchange_.current();
+    std::size_t n = 0;
+    for (std::size_t s = 0; s < fx_slot_count; ++s) {
+        FxUnit* u = now != nullptr ? now->slots[s].get() : nullptr;
+        float max_db = 0.0f;
+        float now_db = 0.0f;
+        if (u != nullptr) {
+            // The instance the slot is heard from (during a move, the new
+            // order's); an OFF slot once faded out reads nothing.
+            Effect& e = *u->instance[crossfading_ && u->spare_in_new ? 1 - u->live : u->live];
+            if (!e.take_gr_meter(max_db, now_db) || !u->running) {
+                max_db = 0.0f;
+                now_db = 0.0f;
+            }
+        }
+        const bool reduced = max_db > 0.0f;
+        if (reduced || slot_posted_gr_[s]) {
+            out[n++] = FxSlotMeter{static_cast<std::uint8_t>(s), max_db, now_db};
+        }
+        slot_posted_gr_[s] = reduced;
     }
     return n;
 }

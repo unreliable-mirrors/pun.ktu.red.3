@@ -130,8 +130,15 @@ public:
     // are picked up as their effective values, through the same smoothing
     // (Thresh, Ratio, Knee and Makeup ramp, Attack and Release at once).
     // The engine calls it once per 32-frame sub-block while they move.
-    void process(float* left, float* right, std::uint32_t frames, bool has_input,
-                 const float* mod = nullptr) noexcept;
+    // `key_left` / `key_right` (issue #255, the COMP slot effect's KEY):
+    // null, or the detector's input instead of the bus, `frames` long; the
+    // gain is applied to the bus either way.
+    void process(float* left, float* right, std::uint32_t frames, bool has_input, const float* mod = nullptr,
+                 const float* key_left = nullptr, const float* key_right = nullptr) noexcept;
+
+    // Audio thread (issue #255: a COMP slot's move crossfade): takes
+    // `other`'s settings and state (prepared the same way).
+    void copy_state_from(const TrackCompressor& other) noexcept;
 
     // Audio thread (and tests): processed this block (ON, or fading out).
     [[nodiscard]] bool running() const noexcept { return running_; }

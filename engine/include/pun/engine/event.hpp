@@ -404,6 +404,12 @@ struct RecEvent {
 // reduction at its end. Posted only while the compressor reduces (more
 // than comp_gr_meter_floor_db), plus one 0 / 0 when it stops reducing or
 // is turned off.
+//
+// A COMP slot's gain reduction (issue #255, ADR 0300): `slot` is
+// fx_gr_base + the FX slot (fx_gr(), is_fx_gr(), fx_gr_slot()), the values
+// dB of reduction as compressor_gr's (`left` the window's largest, `right`
+// the reduction at its end), posted while it reduces plus one 0 / 0 when it
+// stops, is turned OFF or leaves the slot.
 struct MeterEvent {
     static constexpr std::uint32_t main_channel = 0xFFFFFFFFu;
     // Issue #52: the CUE output (after CUE MIX and the CUE level), posted
@@ -416,6 +422,13 @@ struct MeterEvent {
     // the window's peaks after the fader, linear; > 1 on a side that clipped).
     static constexpr std::uint8_t limiter_gr = 0xFDu;
     static constexpr std::uint8_t clip = 0xFCu;
+    // Issue #255: a COMP slot's gain reduction, fx_gr_base + the slot (8 slots: 0xF0..0xF7).
+    static constexpr std::uint8_t fx_gr_base = 0xF0u;
+    static constexpr std::uint8_t fx_gr_slots = 8;
+    [[nodiscard]] static constexpr std::uint8_t fx_gr(std::size_t fx_slot) noexcept
+    {
+        return static_cast<std::uint8_t>(fx_gr_base + fx_slot);
+    }
     std::uint32_t channel; // the track, or main_channel
     float left;
     float right;
@@ -423,7 +436,12 @@ struct MeterEvent {
 
     [[nodiscard]] constexpr bool is_main() const noexcept { return channel == main_channel; }
     [[nodiscard]] constexpr bool is_cue() const noexcept { return channel == cue_channel; }
-    [[nodiscard]] constexpr bool is_fx_slot() const noexcept { return slot < clip; }
+    [[nodiscard]] constexpr bool is_fx_slot() const noexcept { return slot < fx_gr_base; }
+    [[nodiscard]] constexpr bool is_fx_gr() const noexcept
+    {
+        return slot >= fx_gr_base && slot < fx_gr_base + fx_gr_slots;
+    }
+    [[nodiscard]] constexpr std::size_t fx_gr_slot() const noexcept { return static_cast<std::size_t>(slot - fx_gr_base); }
     [[nodiscard]] constexpr bool is_compressor_gr() const noexcept { return slot == compressor_gr; }
     [[nodiscard]] constexpr bool is_limiter_gr() const noexcept { return slot == limiter_gr; }
     [[nodiscard]] constexpr bool is_clip() const noexcept { return slot == clip; }

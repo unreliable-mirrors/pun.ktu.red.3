@@ -11,6 +11,7 @@
 #include "support/temp_path.hpp"
 #include "support/test_samples.hpp"
 
+#include <pun/engine/comp_effect.hpp>
 #include <pun/engine/delay_effect.hpp>
 #include <pun/engine/engine.hpp>
 #include <pun/engine/set_state.hpp>
@@ -1269,6 +1270,55 @@ TEST_CASE("an EQ effect round-trips through set.json as type eq", "[sets][file][
     REQUIRE(read.state.has_value());
     CHECK(read.state->channels[1].fx == s.channels[1].fx);
     CHECK(*read.state == s);
+}
+
+TEST_CASE("a COMP effect round-trips through set.json as type comp, its KEY as SELF or a track number", "[sets][file][comp]")
+{
+    using pun::engine::CompEffect;
+    SetState s = rich_mixer();
+    auto& slot = s.channels[2].fx.slots[3]; // issue #255
+    slot.type = EffectType::comp;
+    slot.on = true;
+    slot.mix = 0.6f; // parallel
+    slot.params = pun::engine::default_effect_params(EffectType::comp).values;
+    slot.params[CompEffect::thresh] = -31.5f;
+    slot.params[CompEffect::ratio] = 7.25f;
+    slot.params[CompEffect::attack] = 3.5f;
+    slot.params[CompEffect::release] = 450.0f;
+    slot.params[CompEffect::makeup] = 4.75f;
+    slot.params[CompEffect::knee] = 9.0f;
+    slot.params[CompEffect::key_hpf] = 140.0f;
+    auto& keyed = s.channels[3].fx.slots[0]; // a second COMP, keyed from T3 (stored; #256 makes it act)
+    keyed.type = EffectType::comp;
+    keyed.params = pun::engine::default_effect_params(EffectType::comp).values;
+    keyed.params[CompEffect::key] = 3.0f;
+    const std::string text = SetFile::to_json(s);
+    const juce::var json = juce::JSON::parse(juce::String(text));
+    const juce::var a = json["channels"][2]["fx"]["slots"][3];
+    CHECK(a["type"].toString() == "comp");
+    CHECK(a["key"].toString() == "SELF");
+    CHECK(static_cast<double>(a["mix"]) == 0.6f);
+    const juce::var b = json["channels"][3]["fx"]["slots"][0];
+    CHECK(static_cast<int>(b["key"]) == 3);
+    CHECK(static_cast<double>(b["params"][static_cast<int>(CompEffect::key)]) == 3.0);
+    const auto read = SetFile::from_json(text);
+    REQUIRE(read.state.has_value());
+    CHECK(read.state->channels[2].fx == s.channels[2].fx);
+    CHECK(read.state->channels[3].fx == s.channels[3].fx);
+    CHECK(*read.state == s);
+
+    // "key" wins over params[6]; a key out of range leaves params[6] as it is.
+    juce::var edited = juce::JSON::parse(juce::String(text));
+    edited["channels"][3]["fx"]["slots"][0].getDynamicObject()->setProperty("key", 12);
+    edited["channels"][2]["fx"]["slots"][3].getDynamicObject()->setProperty("key", 99);
+    const auto read2 = SetFile::from_json(juce::JSON::toString(edited).toStdString());
+    REQUIRE(read2.state.has_value());
+    CHECK(read2.state->channels[3].fx.slots[0].params[CompEffect::key] == 12.0f);
+    CHECK(read2.state->channels[2].fx.slots[3].params[CompEffect::key] == 0.0f);
+    edited["channels"][3]["fx"]["slots"][0].getDynamicObject()->setProperty("key", "self");
+    const auto read3 = SetFile::from_json(juce::JSON::toString(edited).toStdString());
+    REQUIRE(read3.state.has_value());
+    CHECK(read3.state->channels[3].fx.slots[0].params[CompEffect::key] == 0.0f);
 }
 
 TEST_CASE("a set file without solo reads as no solo", "[sets][file]")

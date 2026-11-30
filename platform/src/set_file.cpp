@@ -8,6 +8,7 @@
 #include <pun/platform/sound_file.hpp>
 
 #include <pun/engine/chain.hpp>
+#include <pun/engine/comp_effect.hpp>
 #include <pun/engine/delay_effect.hpp>
 #include <pun/engine/effect.hpp>
 #include <pun/engine/reverb_network.hpp>
@@ -866,6 +867,7 @@ const char* effect_key(engine::EffectType t)
     case T::delay: return "delay"; // issue #217
     case T::eq: return "eq"; // issue #227
     case T::reverb: return "reverb";   // issue #218
+    case T::comp: return "comp"; // issue #255
     case T::none: break;
     }
     return "none";
@@ -875,7 +877,7 @@ engine::EffectType effect_of_key(const juce::String& key)
 {
     using T = engine::EffectType;
     for (const T t : {T::pass_through, T::tremolo, T::distortion, T::bitcrusher, T::filter, T::lofi, T::autopan,
-                      T::delay, T::reverb, T::eq}) {
+                      T::delay, T::reverb, T::eq, T::comp}) {
         if (key == effect_key(t)) {
             return t;
         }
@@ -946,6 +948,12 @@ juce::var fx_to_json(const engine::SetFxChain& c)
         slot->setProperty("on", s.on);
         slot->setProperty("mix", static_cast<double>(s.mix));
         slot->setProperty("params", param_list_to_json(s.params));
+        if (s.type == engine::EffectType::comp) { // issue #255: the KEY, readable: "SELF" or the track number
+            engine::EffectParams p;
+            p.values = s.params;
+            const int key = engine::CompEffect::key_track(p);
+            slot->setProperty("key", key == engine::CompEffect::key_self ? juce::var("SELF") : juce::var(key));
+        }
         slots.add(juce::var(slot));
     }
     o->setProperty("slots", slots);
@@ -974,6 +982,19 @@ void fx_from_json(const juce::var& o, engine::SetFxChain& c)
                 s.on = bool_or(v, "on", s.on);
                 s.mix = float_or(v, "mix", engine::default_effect_mix(s.type)); // issue #217
                 param_list_from_json(v["params"], s.params);
+                if (s.type == engine::EffectType::comp && v.hasProperty("key")) { // issue #255: it wins over params[6]
+                    const juce::var& key = v["key"];
+                    if (key.isString()) {
+                        if (key.toString().equalsIgnoreCase("SELF")) {
+                            s.params[engine::CompEffect::key] = static_cast<float>(engine::CompEffect::key_self);
+                        }
+                    } else if (key.isInt() || key.isInt64() || key.isDouble()) {
+                        const double n = static_cast<double>(key);
+                        if (n >= 0.0 && n <= engine::CompEffect::max_key_track) {
+                            s.params[engine::CompEffect::key] = static_cast<float>(std::lround(n));
+                        }
+                    }
+                }
             }
         }
         c.slots[i] = s;

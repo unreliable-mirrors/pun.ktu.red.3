@@ -3,6 +3,7 @@
 
 #include <pun/engine/effect.hpp>
 
+#include <pun/engine/comp_effect.hpp> // issue #255
 #include <pun/engine/delay_effect.hpp> // issue #217
 #include <pun/engine/reverb_network.hpp> // the REVERB's parameters (issue #218)
 
@@ -16,7 +17,7 @@ bool valid_effect_type(EffectType type) noexcept
     return type == EffectType::pass_through || type == EffectType::tremolo || type == EffectType::distortion
            || type == EffectType::bitcrusher || type == EffectType::filter || type == EffectType::lofi
            || type == EffectType::autopan || type == EffectType::delay || type == EffectType::reverb
-           || type == EffectType::eq;
+           || type == EffectType::eq || type == EffectType::comp;
 }
 
 const char* effect_type_name(EffectType type) noexcept
@@ -33,6 +34,7 @@ const char* effect_type_name(EffectType type) noexcept
     case EffectType::delay: return "DELAY";
     case EffectType::eq: return "EQ";
     case EffectType::reverb: return "REVERB";
+    case EffectType::comp: return "COMP";
     }
     return "?";
 }
@@ -97,6 +99,13 @@ EffectParams default_effect_params(EffectType type) noexcept
         for (std::size_t i = 0; i < ReverbEffect::param_count; ++i) {
             p.values[i] = reverb_param_info(static_cast<ReverbParam>(i)).def;
         }
+    } else if (type == EffectType::comp) { // issue #255: the channel COMP's, Release 120 ms, KEY SELF, KEY HPF OFF
+        for (std::size_t i = 0; i < comp_param_count; ++i) {
+            p.values[i] = comp_param_info(static_cast<CompParam>(i)).def;
+        }
+        p.values[CompEffect::release] = CompEffect::default_release_ms;
+        p.values[CompEffect::key] = static_cast<float>(CompEffect::key_self);
+        p.values[CompEffect::key_hpf] = CompEffect::hpf_off_hz;
     }
     // LO-FI (issue #192): every parameter 0 (neutral, the band open).
     return p;
@@ -142,6 +151,7 @@ const ModParamSpec* effect_mod_spec(EffectType type, std::size_t index) noexcept
     // The REVERB (issue #218; the return's specs until #221): Decay 0.2..20 s (log), Pre 0..200 ms.
     static constexpr ModParamSpec reverb_decay{0.2f, 20.0f, ModCurve::log};
     static constexpr ModParamSpec reverb_pre{0.0f, 200.0f, ModCurve::linear};
+    static constexpr ModParamSpec comp_hpf{CompEffect::hpf_off_hz, CompEffect::max_hpf_hz, ModCurve::log};
     switch (type) {
     case EffectType::pass_through: // the test effect (no tile): gain and offset
         return index == PassThroughEffect::gain     ? &pass_gain
@@ -197,6 +207,10 @@ const ModParamSpec* effect_mod_spec(EffectType type, std::size_t index) noexcept
         case ReverbParam::pre_delay: return &reverb_pre;
         default: return nullptr; // Freeze, Tail on Stop
         }
+    case EffectType::comp: // issue #255: 0..5 as the channel COMP's (CompParam), KEY HPF log; KEY is a choice
+        return index < comp_param_count       ? comp_mod_spec(index)
+               : index == CompEffect::key_hpf ? &comp_hpf
+                                              : nullptr;
     default: return nullptr;
     }
 }
@@ -214,6 +228,7 @@ std::unique_ptr<Effect> make_effect(EffectType type)
     case EffectType::delay: return std::make_unique<DelayEffect>();
     case EffectType::eq: return std::make_unique<EqEffect>();
     case EffectType::reverb: return std::make_unique<ReverbEffect>();
+    case EffectType::comp: return std::make_unique<CompEffect>();
     case EffectType::none: break;
     }
     return nullptr;

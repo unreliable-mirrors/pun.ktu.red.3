@@ -49,6 +49,7 @@ enum class EffectType : std::uint8_t {
     delay = 8,         // issue #217 (DelayEffect, delay_effect.hpp)
     reverb = 9,        // issue #218 (ReverbEffect below)
     eq = 10,           // issue #227 (EqEffect below)
+    comp = 11,         // issue #255 (CompEffect, comp_effect.hpp)
 };
 
 // The bar grid's time over one block (issue #43, ADR 0061: the grid is the
@@ -129,6 +130,17 @@ public:
     // prepared the same way (a move crossfade starts the second instance
     // from where the first one is).
     virtual void copy_state_from(const Effect& other) noexcept = 0;
+    // A side-chain key (issue #255, ADR 0300). Audio thread, before a
+    // process() call: the key signal for that call only, `frames` long as
+    // process()'s, or nullptr for the effect's own input (SELF, the default
+    // each call). The buffers stay the caller's and must stay valid through
+    // that call. Effects without a key ignore it.
+    virtual void set_key(const float* /*left*/, const float* /*right*/) noexcept {}
+    // A gain-reduction meter (issue #255: COMP). Audio thread, at the end of
+    // a meter window: the window's largest reduction and the reduction now,
+    // in dB (>= 0; 0 below comp_gr_meter_floor_db), and the next window
+    // starts. False for effects that have none.
+    virtual bool take_gr_meter(float& /*max_db*/, float& /*now_db*/) noexcept { return false; }
 };
 
 // Off the audio thread: a new, unprepared effect of `type` (nullptr for

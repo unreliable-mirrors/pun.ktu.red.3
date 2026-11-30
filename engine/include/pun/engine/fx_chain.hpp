@@ -254,6 +254,14 @@ public:
     // posted and has none now (fallen silent, emptied, OFF, BYPASSed).
     // Starts the next window. Returns how many it wrote.
     std::size_t take_meters(std::array<FxSlotMeter, fx_slot_count>& out) noexcept;
+    // Audio thread, at the end of a meter window (issue #255, ADR 0300): the
+    // gain reduction of the slots whose effect has a GR meter (COMP,
+    // Effect::take_gr_meter): per slot of the current structure that reduced
+    // in the window, `left` its largest reduction and `right` the reduction
+    // now (dB); plus one 0 / 0 for a slot that reduced in the last window
+    // posted and doesn't now (stopped reducing, OFF and faded out, emptied,
+    // replaced). Starts the next window. Returns how many it wrote.
+    std::size_t take_gr_meters(std::array<FxSlotMeter, fx_slot_count>& out) noexcept;
 
     // Audio thread (issue #119, the readouts): the type in `slot` of the
     // current structure and the base of its parameter `param` (0..7, or
@@ -306,6 +314,7 @@ private:
     bool settle_next_ = false;               // after prepare()
     std::uint32_t restarts_seen_ = 0;        // restart_requests_ handled
     std::array<bool, fx_slot_count> slot_posted_sound_{}; // the slot's last meter window had sound (issue #62)
+    std::array<bool, fx_slot_count> slot_posted_gr_{};    // ... its last GR window reduced (issue #255)
 };
 
 } // namespace pun::engine
