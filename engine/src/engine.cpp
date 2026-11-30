@@ -310,6 +310,8 @@ void Engine::prepare(double sample_rate, std::uint32_t max_block_size)
     for (std::size_t i = schedule_count_; i-- > 0;) {
         if (schedule_[i].command.type == CommandType::repoint_clip) {
             repoint_command(schedule_[i].command.payload.repoint_clip);
+        } else if (schedule_[i].command.type == CommandType::analysis_tap) {
+            analysis_tap_command(schedule_[i].command.payload.analysis_tap); // issue #223: likewise
         }
     }
     for (std::size_t t = 0; t < players_.size(); ++t) {
@@ -347,6 +349,13 @@ void Engine::prepare(double sample_rate, std::uint32_t max_block_size)
     sample_time_ = 0;
     sample_rate_ = sample_rate;
     max_block_size_ = max_block_size;
+    // SPECTRUM (issue #223): every live tap goes on at this rate (its count
+    // running on; the frames from before not read again).
+    for (const LiveAnalysisTap& tap : analysis_live_) {
+        if (tap.ring != nullptr) {
+            tap.ring->restart(sample_rate);
+        }
+    }
     prepare_click(sample_rate); // issue #78: its sounds and block; no count-in
     prepare_audition(sample_rate); // issue #105: its block; no audition
     prepare_modulation(sample_rate, max_block_size); // issue #108: the bank as the control thread has it
@@ -1730,6 +1739,10 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
     // may sound on a silent bus.
     // Synced effects follow the grid over the block (issue #43).
     // Issue #217: with the transport (DELAY's and REVERB's Tail on Stop, #218).
+    // SPECTRUM (issue #223): PRE taps read the buses before their chains.
+    if (analysis_pre_ > 0) {
+        write_analysis_taps(AnalysisPoint::track_pre, nullptr, nullptr, frames);
+    }
     const EffectTime fx_time{block_beat,
                              frames > 0 ? (clock_->grid().beat_position - block_beat) / frames : 0.0,
                              clock_->state().playing};
@@ -1865,9 +1878,9 @@ void Engine::mix_track(std::size_t t, float* left, float* right, std::uint32_t o
             cue_used_ = true;
         }
         route.split(bl, br, left, right, cue_left_.data() + offset, cue_right_.data() + offset, n);
-    } else if (stem_tap_.fn != nullptr) {
-        // EXPORT stems (issue #158): in place, so the bus holds what MAIN
-        // gets (the same samples mix_into adds).
+    } else if (bus_in_place_) {
+        // EXPORT stems (issue #158), POST taps (issue #223): in place, so the
+        // bus holds what MAIN gets (the same samples mix_into adds).
         c.apply(bl, br, n);
         for (std::uint32_t i = 0; i < n; ++i) {
             left[i] += bl[i];
@@ -1888,6 +1901,7 @@ void Engine::mix_tracks(float* left, float* right, float gain, std::uint32_t fra
     // track without modulation, as one stretch.
     const bool modulated = mod_.any_target();
     const bool any_solo = solo_count_.load(std::memory_order_relaxed) != 0;
+    bus_in_place_ = stem_tap_.fn != nullptr || analysis_post_ > 0;
     for (std::size_t t = 0; t < track_count_; ++t) {
         // CUE (issue #52): a cued track goes to CUE while the pair is live
         // (else it stays on MAIN).
@@ -1908,6 +1922,9 @@ void Engine::mix_tracks(float* left, float* right, float gain, std::uint32_t fra
             const bool used = bus_used_[t] != 0;
             stem_tap_.fn(stem_tap_.context, t, used ? bus(t, 0) : nullptr, used ? bus(t, 1) : nullptr, frames, gain);
         }
+    }
+    if (analysis_post_ > 0) { // issue #223: each bus holds its channel's output (on MAIN, or to CUE)
+        write_analysis_taps(AnalysisPoint::track_post, nullptr, nullptr, frames);
     }
 
     if (gain != 1.0f) {
@@ -1951,6 +1968,10 @@ void Engine::master(float* left, float* right, std::uint32_t frames) noexcept
     // master fader.
     if (cue_now_) {
         cue(left, right, frames);
+    }
+    // SPECTRUM (issue #223): MAIN taps, after the limiter, before the fader.
+    if (analysis_main_ > 0) {
+        write_analysis_taps(AnalysisPoint::main, left, right, frames);
     }
     // The master fader (cut only), metering MAIN after it.
     // The meter holds this block's peaks alone while the fader runs, then
@@ -2688,6 +2709,9 @@ void Engine::apply(const Command& command, std::int64_t now) noexcept
         break;
     case CommandType::modulation:
         mod_command(command.payload.modulation.serial); // issue #108
+        break;
+    case CommandType::analysis_tap:
+        analysis_tap_command(command.payload.analysis_tap); // issue #223
         break;
     }
 }

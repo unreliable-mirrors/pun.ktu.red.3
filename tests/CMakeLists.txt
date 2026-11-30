@@ -141,6 +141,7 @@ pun_add_test_suite(tests_fast fast
     fast/panic_test.cpp
     fast/reverb_network_test.cpp
     fast/sends_removed_test.cpp
+    fast/analysis_tap_test.cpp
     fast/engine_input_test.cpp
     fast/engine_isolation_test.cpp
     fast/input_mapping_test.cpp

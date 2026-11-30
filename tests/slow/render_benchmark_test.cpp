@@ -76,6 +76,11 @@
 // KEYMAP rows (issue #196, ADR 0223; "keymap"): cache with the sound a keymap of 3
 // velocity layers x 8 key ranges (24 zones over keys 28-59), each voice's velocity picking a
 // layer, every zone's keys cached first: 64 cached voices across the zones. Gated.
+// SPECTRUM rows (issue #223, ADR 0249; "spectrum"): cache with 8 analysis
+// taps on, MAIN and the POST of tracks 1-7 (the voices on track 1, the
+// other six read as silence), each read every 12 blocks (about 30 Hz)
+// outside the timed render. Gated; its mean reported against cache's
+// (0249's target: within 2%).
 // Clips rows (issue #32; "clips"): the t16-c engine with every track looping a
 // 1-bar clip of 1/16 two-note chords of its two cached keys at 150 BPM, from
 // the transport's start on the run's first frame: at every 1/16 the 16
@@ -101,7 +106,7 @@
 // Quick mode (issue #67): the environment variable PUN_BENCH_ROWS, a comma
 // list of row families (Row::family(): root, cache, live, c+4 ... c+24,
 // ab-r, ab-c, flt-r, flt-c, t16-r, t16-c, t16-fx, mod16, t16-dist, t16-dist50, t16-lofi, t16-pan, t16-delay, t16-reverb, t16-eq,
-// t16-comp, t16-x8, master, osc, fm, glide, stretch, keymap, blocks, rates, churn, clips, swaps; "smoke" for none), runs only those
+// t16-comp, t16-x8, master, osc, fm, glide, stretch, keymap, spectrum, blocks, rates, churn, clips, swaps; "smoke" for none), runs only those
 // rows, every layout and resampler, plus a fixed smoke set (in_smoke_set),
 // with the same plan and gate. Unset: every row. An unknown name fails.
 //
@@ -248,6 +253,7 @@ struct Row {
     bool glide = false;       // issue #179: c+8 with the live voices GLIDE's, on tracks 1-8 ("glide")
     bool stretch = false;     // issue #188: cache on a BARS sound with KEEP PITCH, its stretched copy playing ("stretch")
     bool keymap = false;      // issue #196: 64 voices over the zones of a 3-layer keymap, cached ("keymap")
+    bool spectrum = false;    // issue #223: cache with 8 analysis taps, MAIN + 7 tracks' POST ("spectrum")
     std::uint32_t block = 128;
     double rate = 48000.0;
 
@@ -262,6 +268,9 @@ struct Row {
     {
         if (keymap) {
             return "keymap";
+        }
+        if (spectrum) {
+            return "spectrum";
         }
         if (stretch) {
             return "stretch";
@@ -927,6 +936,21 @@ Result run_row(const Row& row, const Plan& plan, const Samples& samples, Engine&
         }
     }
 
+    // SPECTRUM rows (issue #223): MAIN and tracks 1-7's POST, taken at the
+    // warm-up run's first block; read every 12 blocks (untimed) as the UI
+    // would at about 30 Hz; dropped after the row.
+    std::vector<pun::engine::AnalysisTapId> taps;
+    std::vector<float> tap_read(4096 + 2048);
+    if (row.spectrum) {
+        taps.push_back(engine.add_analysis_tap(pun::engine::AnalysisPoint::main));
+        for (std::size_t t = 0; t < 7; ++t) {
+            taps.push_back(engine.add_analysis_tap(pun::engine::AnalysisPoint::track_post, t));
+        }
+        for (const pun::engine::AnalysisTapId id : taps) {
+            REQUIRE(id.valid());
+        }
+    }
+
     // The device adapter's default layout: 2 inputs (quiet noise), 2 outputs.
     std::vector<float> in_l(row.block), in_r(row.block), out_l(row.block), out_r(row.block);
     {
@@ -1003,6 +1027,11 @@ Result run_row(const Row& row, const Plan& plan, const Samples& samples, Engine&
             const std::int64_t t1 = pun::test::bench_ticks();
             while (engine.pop_event(e)) {
                 clip_notes += measured && e.type == pun::engine::EventType::clip_note ? 1u : 0u;
+            }
+            if (!taps.empty() && b % 12 == 11) {
+                for (const pun::engine::AnalysisTapId id : taps) {
+                    (void)engine.read_analysis_tap(id, tap_read);
+                }
             }
             if (!measured) {
                 continue;
@@ -1096,6 +1125,9 @@ Result run_row(const Row& row, const Plan& plan, const Samples& samples, Engine&
                 (void)engine.remove_track_fx(t, s);
             }
         }
+    }
+    for (const pun::engine::AnalysisTapId id : taps) { // gone from the next row's first block
+        REQUIRE(engine.drop_analysis_tap(id));
     }
     if (row.comp) { // OFF again (at rest from the next row's prepare)
         for (std::uint32_t t = 0; t < row.tracks; ++t) {
@@ -1237,6 +1269,9 @@ std::vector<Row> benchmark_rows()
             // KEYMAP (issue #196): 64 cached voices over the zones of a 3-layer keymap. Gated.
             add(Kind::sustained, Keys::cached, 64, 128, 48000.0);
             rows.back().keymap = true;
+            // SPECTRUM (issue #223): cache with 8 analysis taps on. Gated.
+            add(Kind::sustained, Keys::cached, 64, 128, 48000.0);
+            rows.back().spectrum = true;
             // MASTER (issue #51): cache with the master COMP and LIMIT ON, reducing. Gated.
             add(Kind::sustained, Keys::cached, 64, 128, 48000.0);
             rows.back().master = true;
@@ -1357,7 +1392,7 @@ Fit fit_curve(const std::vector<Result>& results, bool stereo, const char* resam
     double n = 0, sx = 0, sy = 0, sxx = 0, sxy = 0;
     for (const Result& r : results) {
         if (r.row.kind != Kind::sustained || r.row.stereo != stereo || r.row.block != 128 || r.row.rate != 48000.0 ||
-            r.row.keys != keys || r.row.live != 0 || r.row.ab || r.row.filter || r.row.tracks != 1 || r.row.fx || r.row.dist || r.row.lofi || r.row.pan || r.row.fx_delay || r.row.rvb || r.row.eq || r.row.comp || r.row.x8 || r.row.osc || r.row.fm || r.row.stretch || r.row.keymap || std::string(r.row.resampler.name) != resampler) {
+            r.row.keys != keys || r.row.live != 0 || r.row.ab || r.row.filter || r.row.tracks != 1 || r.row.fx || r.row.dist || r.row.lofi || r.row.pan || r.row.fx_delay || r.row.rvb || r.row.eq || r.row.comp || r.row.x8 || r.row.osc || r.row.fm || r.row.stretch || r.row.keymap || r.row.spectrum || std::string(r.row.resampler.name) != resampler) {
             continue;
         }
         const double x = r.row.voices;
@@ -1525,6 +1560,8 @@ TEST_CASE("render benchmark: CPU per voice and worst-case block time", "[benchma
     std::printf("keys:     master = cache with the master COMP ON (threshold -40 dB, ratio 4, knee 6 dB, attack 1 ms, "
                 "AUTO makeup +30 dB) driving the LIMIT (ceiling -0.3 dBFS, True Peak, lookahead 1 ms) into constant "
                 "reduction; every other row runs with both OFF (issue #51)\n");
+    std::printf("keys:     spectrum = cache with 8 analysis taps on: MAIN and tracks 1-7's POST, each read every 12 "
+                "blocks outside the timed render (issue #223); gated, its mean reported against cache's (ADR 0249)\n");
     std::printf("keys:     clips = 16 tracks each looping a 1-bar clip of 1/16 two-note chords (cached keys) at "
                 "%.0f BPM: 32 offs + 32 ons at every 1/16 (issue #32)\n",
                 clips_bpm);
@@ -1637,6 +1674,28 @@ TEST_CASE("render benchmark: CPU per voice and worst-case block time", "[benchma
         std::printf("  %-6s %-6s mod16 mean %.1f us, t16-fx %.1f us: %+.1f%% (%+.1f us = %+.2f%% of the block): %s\n",
                     r.row.stereo ? "stereo" : "mono", r.row.resampler.name, r.mean_us, base->mean_us, over,
                     r.mean_us - base->mean_us, r.pct(r.mean_us - base->mean_us), over < 5.0 ? "within" : "over");
+    }
+    // Issue #223 (ADR 0249): the 8 analysis taps' mean against cache's (same
+    // layout and resampler), when both ran. Target: within 2%; reported.
+    std::printf("\nspectrum (ADR 0249 target: spectrum mean within 2%% of cache's, same layout and resampler; "
+                "reported):\n");
+    for (const Result& r : results) {
+        if (!r.row.spectrum || !r.row.gate_setting()) {
+            continue;
+        }
+        const auto base = std::find_if(results.begin(), results.end(), [&](const Result& b) {
+            return b.row.family() == "cache" && b.row.voices == r.row.voices && b.row.stereo == r.row.stereo &&
+                   b.row.resampler.kind == r.row.resampler.kind && b.row.gate_setting();
+        });
+        if (base == results.end()) {
+            std::printf("  %-6s %-6s spectrum mean %.1f us: no cache row ran\n", r.row.stereo ? "stereo" : "mono",
+                        r.row.resampler.name, r.mean_us);
+            continue;
+        }
+        const double over = 100.0 * (r.mean_us / base->mean_us - 1.0);
+        std::printf("  %-6s %-6s spectrum mean %.1f us, cache %.1f us: %+.1f%% (%+.1f us = %+.2f%% of the block): %s\n",
+                    r.row.stereo ? "stereo" : "mono", r.row.resampler.name, r.mean_us, base->mean_us, over,
+                    r.mean_us - base->mean_us, r.pct(r.mean_us - base->mean_us), over <= 2.0 ? "within" : "over");
     }
     std::printf("  %s%s\n", pun::test::is_release_build() ? (gate_ok ? "PASS" : "FAIL")
                                                          : (gate_ok ? "pass (debug: not gated)"

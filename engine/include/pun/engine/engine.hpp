@@ -335,6 +335,7 @@
 // BYPASSed chain sends every note straight on, as with no chain.
 
 #include <pun/engine/add_last.hpp>
+#include <pun/engine/analysis_tap.hpp>
 #include <pun/engine/audio_thread_guard.hpp>
 #include <pun/engine/audition.hpp>
 #include <pun/engine/clip_edit.hpp>
@@ -1179,6 +1180,40 @@ public:
     // thread, not while rendering. With a tap every channel and return is
     // applied in place on its bus (the same samples it adds to MAIN).
     void set_stem_tap(StemTap tap) noexcept { stem_tap_ = tap; }
+
+    // SPECTRUM analysis taps (issue #223, ADR 0249, 0261; analysis_tap.hpp):
+    // a point of the mix copied as mono (L + R) / 2 into a ring the UI reads.
+    // Control thread, all three (the reader is the thread that adds).
+    //   add_analysis_tap: a new tap at `point` (`track` for track_pre /
+    //     track_post; ignored for main). Allocates its ring the first time
+    //     its slot is used (kept for the engine's life, reused by later taps)
+    //     and sends the command that starts it: it reads frames from the
+    //     block the audio thread takes it in. None ({}) when 8 taps are
+    //     active, the track is out of range or the command queue is full.
+    //     Two taps on one point are two taps (each its own ring).
+    //   drop_analysis_tap: stops it (the command; its id reads nothing at
+    //     once). False for an id that is not active, or a full queue.
+    //   read_analysis_tap: the latest min(out.size(), analysis_ring_frames)
+    //     frames into the front of `out` (AnalysisRead: how many, the tap's
+    //     running frame count, the rate). Never waits.
+    // A tap names a track by index; the engine's tracks are fixed
+    // (track_count()), so a set loaded, a track cleared or its sound
+    // replaced leave the tap on that track, reading what it now plays. The
+    // app moves a tap by dropping it and adding another. prepare() restarts
+    // every tap (same id, its count running on, only frames at the new rate
+    // read). With no tap active the audio thread does nothing for them.
+    [[nodiscard]] AnalysisTapId add_analysis_tap(AnalysisPoint point, std::size_t track = 0);
+    bool drop_analysis_tap(AnalysisTapId id) noexcept;
+    [[nodiscard]] AnalysisRead read_analysis_tap(AnalysisTapId id, std::span<float> out) const noexcept;
+    // Control thread: taps added and not dropped.
+    [[nodiscard]] std::size_t analysis_taps_active() const noexcept;
+    // Tests: frames the audio thread has written into the taps' rings, all
+    // taps together (0 while no tap ever ran: no work).
+    [[nodiscard]] std::uint64_t analysis_frames_written() const noexcept
+    {
+        return analysis_frames_written_.load(std::memory_order_relaxed);
+    }
+
     // The click's samples at full level (accent: the bar line's), built in
     // prepare() for its rate; empty before. Control thread, not while
     // rendering (tests compare against them).
@@ -2052,6 +2087,11 @@ private:
     // Audio thread: every used bus through its channel into MAIN (left /
     // right, zeroed by the caller), the master gain (issue #41).
     void mix_tracks(float* left, float* right, float gain, std::uint32_t frames) noexcept;
+    // Audio thread (issue #223): an analysis tap command; every live tap at
+    // `point` written from the track buses (PRE, POST) or MAIN.
+    void analysis_tap_command(const AnalysisTapCommand& c) noexcept;
+    void write_analysis_taps(AnalysisPoint point, const float* main_left, const float* main_right,
+                             std::uint32_t frames) noexcept;
     // Audio thread: MAIN through COMP ▸ LIMIT ▸ fader, CLIP, the meters (issue #51).
     void master(float* left, float* right, std::uint32_t frames) noexcept;
     // Audio thread (issue #52): the CUE output into cue_left_ / cue_right_
@@ -2370,6 +2410,30 @@ private:
     std::atomic<std::uint32_t> count_in_left_{0};
     std::atomic<bool> export_{false};
     StemTap stem_tap_{}; // EXPORT stems (issue #158); set before rendering
+    // SPECTRUM taps (issue #223). Control side: each slot's tap (id 0: free)
+    // and its ring (allocated at the slot's first tap, then kept; the audio
+    // side holds a plain pointer to it).
+    struct AnalysisSlot {
+        std::uint32_t id = 0;
+        AnalysisPoint point = AnalysisPoint::main;
+        std::uint8_t track = 0;
+    };
+    std::array<AnalysisSlot, analysis_tap_capacity> analysis_slots_{};
+    std::array<std::unique_ptr<AnalysisRing>, analysis_tap_capacity> analysis_rings_{};
+    std::uint32_t analysis_next_id_ = 1;
+    // Audio side: the live taps (ring nullptr: none) and how many per point.
+    struct LiveAnalysisTap {
+        AnalysisRing* ring = nullptr;
+        AnalysisPoint point = AnalysisPoint::main;
+        std::uint8_t track = 0;
+        std::uint32_t id = 0;
+    };
+    std::array<LiveAnalysisTap, analysis_tap_capacity> analysis_live_{};
+    std::uint32_t analysis_pre_ = 0;
+    std::uint32_t analysis_post_ = 0;
+    std::uint32_t analysis_main_ = 0;
+    bool bus_in_place_ = false; // this block: each channel applied in place on its bus (stems, POST taps)
+    std::atomic<std::uint64_t> analysis_frames_written_{0};
     // The sounds, built in prepare().
     std::vector<float> click_beat_;
     std::vector<float> click_accent_;

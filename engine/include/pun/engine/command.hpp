@@ -37,6 +37,7 @@ enum class CommandType : std::uint8_t {
     audition,     // the audition voice's start / move / stop (issue #105; Engine::start_audition)
     modulation,   // a change to the modulation bank (issue #108; Engine::set_modulator, assign_modulation, ...)
     chain,        // the SONG CHAIN: play from a step, jump, next / previous, RESUME (issue #145)
+    analysis_tap, // a spectrum analysis tap starts or stops (issue #223; Engine::add_analysis_tap, drop_analysis_tap)
 };
 
 enum class TransportAction : std::uint8_t {
@@ -199,6 +200,19 @@ struct ChainCommand {
     std::uint16_t step;
 };
 
+// A spectrum analysis tap (issue #223, ADR 0249; analysis_tap.hpp), sent by
+// Engine::add_analysis_tap / drop_analysis_tap, always due at once. `on`:
+// tap `id` starts in `slot` at `point` (`track` for a track's PRE or POST),
+// its ring already allocated; off: the slot's tap `id` stops (another id
+// there is left alone).
+struct AnalysisTapCommand {
+    std::uint32_t id;
+    std::uint8_t slot;
+    std::uint8_t point; // AnalysisPoint
+    std::uint8_t track;
+    bool on;
+};
+
 struct Command {
     CommandType type;
     // Sample-accurate timing (ADR 0003, 0016): delay in samples from the start
@@ -226,6 +240,7 @@ struct Command {
         AuditionCommand audition;
         ModulationCommand modulation;
         ChainCommand chain;
+        AnalysisTapCommand analysis_tap;
     } payload;
 
     [[nodiscard]] static constexpr Command make_note_on(std::uint8_t note, float velocity,
@@ -367,6 +382,14 @@ struct Command {
     {
         Command c{CommandType::chain, sample_offset, {}};
         c.payload.chain = ChainCommand{action, step};
+        return c;
+    }
+    // Sent by Engine::add_analysis_tap / drop_analysis_tap (issue #223).
+    [[nodiscard]] static constexpr Command make_analysis_tap(std::uint32_t id, std::uint8_t slot, std::uint8_t point,
+                                                             std::uint8_t track, bool on) noexcept
+    {
+        Command c{CommandType::analysis_tap, 0, {}};
+        c.payload.analysis_tap = AnalysisTapCommand{id, slot, point, track, on};
         return c;
     }
     // Sent by the Engine's modulation calls, with their request (issue #108).
