@@ -215,11 +215,21 @@ public:
     // when the action isn't a step on the grid shown.
     [[nodiscard]] std::optional<juce::Rectangle<int>> knob_rect(const std::string& action) const;
     // Issue #238 (ADR 0275): the editor as a panel for the knobs: the open
-    // modulator's ("mod_m03"; ui::mod_knob_controls), none for an empty slot.
-    // Tab coordinates: the editor and the 2 px round it is its area while it
-    // shows; its tile knobs' rects, STEP's steps' columns from the grid's
-    // label line (the tags sit there, never over a bar).
+    // modulator's ("mod_m03"; ui::mod_knob_panel: with its type and choices,
+    // issue #242), none for an empty slot. Tab coordinates: the editor and
+    // the 2 px round it is its area while it shows; its tiles' rects (a
+    // choice tile's tag in its label row), the type squares' row (the tag on
+    // the last square's top right corner, clear of its text), STEP's steps'
+    // columns from the grid's label line (the tags sit there, never over a
+    // bar).
     [[nodiscard]] std::vector<ui::KnobPanel> knob_panels() const;
+    // Issue #242 (ADR 0279): the open modulator's type (by
+    // ui::mod_editor_types), a choice's option or MACRO's Knob (0 PICKUP, 1
+    // JUMP), for the panel knobs; none: not one, or not of its type.
+    [[nodiscard]] std::optional<int> choice_index(const ui::ModAction& action) const;
+    // Sets it to option `option`, as a tap on it would (a type: that type's
+    // defaults, as its square).
+    void set_choice(const ui::ModAction& action, int option);
     // Assign mode (issue #125): a tap on a tile's ASN (or a learned ASN
     // press) after it selected the modulator.
     std::function<void(std::size_t modulator)> on_asn;

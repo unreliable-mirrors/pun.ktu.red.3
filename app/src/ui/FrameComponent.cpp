@@ -2226,6 +2226,12 @@ std::optional<int> FrameComponent::choice_index(const std::string& action)
     if (ui::parse_shape_action(action)) {
         return sound_in_.shape().choice_index(action); // issue #241: SHAPE's
     }
+    if (const auto mt = ui::parse_master_action(action)) {
+        return master_tab_.choice_index(*mt); // issue #242
+    }
+    if (const auto mod = ui::parse_mod_action(action)) {
+        return modulators_.choice_index(*mod); // issue #242: the editor's
+    }
     return std::nullopt;
 }
 
@@ -2237,6 +2243,10 @@ void FrameComponent::set_choice(const std::string& action, int option)
         midi_fx_row_.set_choice(*fx, option);
     } else if (ui::parse_shape_action(action)) {
         sound_in_.shape().set_choice(action, option); // issue #241: SHAPE's
+    } else if (const auto mt = ui::parse_master_action(action)) {
+        master_tab_.set_choice(*mt, option); // issue #242
+    } else if (const auto mod = ui::parse_mod_action(action)) {
+        modulators_.set_choice(*mod, option); // issue #242
     }
 }
 

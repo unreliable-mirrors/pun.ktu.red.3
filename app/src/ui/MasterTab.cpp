@@ -994,6 +994,29 @@ std::optional<float> MasterTabComponent::knob_normal(const ui::MasterAction& act
     return ui::to_normal(ui::master_ctl_spec(action.ctl, v), ui::master_ctl_value(action.ctl, v, model_.state().click));
 }
 
+std::optional<int> MasterTabComponent::choice_index(const ui::MasterAction& action) const
+{
+    if (action.kind != ui::MasterAction::Kind::sw || action.sw == MasterSwitch::count) {
+        return std::nullopt;
+    }
+    return ui::master_switch_index(action.sw, view(), model_.state().click);
+}
+
+void MasterTabComponent::set_choice(const ui::MasterAction& action, int option)
+{
+    if (action.kind != ui::MasterAction::Kind::sw || action.sw == MasterSwitch::count) {
+        return;
+    }
+    const int n = static_cast<int>(ui::master_switch_choices(action.sw).size());
+    const int to = std::clamp(option, 0, n - 1);
+    if (to != ui::master_switch_index(action.sw, view(), model_.state().click)) {
+        (void)ui::set_master_switch(model_, action.sw, to);
+    }
+    if (isVisible()) {
+        after_change();
+    }
+}
+
 std::vector<ui::KnobPanel> MasterTabComponent::knob_panels() const
 {
     return ui::master_knob_panels(getWidth(), height_, spectrum_view_, ui_.mode() == Mode::controls);

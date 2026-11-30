@@ -369,15 +369,19 @@ struct MasterDemo {
     bool spectrum = false;
 };
 // ---------------------------------------------------------------------------
-// Panel knobs (issue #238, ADR 0275, 0276)
+// Panel knobs (issue #238, ADR 0275, 0276; issue #242, ADR 0279)
 
-// MASTER's panels for the knobs, none following the track:
-// - "master_comp": Thresh, Ratio, Makeup, Attack, Release (+ Knee at 400);
-// - "master_limit": Ceiling, Release (+ Lookahead at 400);
-// - "master_out": the master fader, CUE MIX, the CUE level.
-// Each in reading order (top row first, left to right) as the tab lays it out
-// at `height` (64 counts as 220). The click's level is the click's, not on
-// the knobs. `controls_shown` (the controls, not the output picker): the
+// MASTER's panels for the knobs, none following the track (issue #242, ADR
+// 0279: the switches with the knobs; switches are "master_comp_on" ..):
+// - "master_comp": ON, Thresh, Ratio, Makeup, Attack, Release, AUTO (+ Knee
+//   at 400);
+// - "master_limit": ON, Ceiling, Release (+ Lookahead and TP at 400);
+// - "master_out": the master fader, CUE MIX, the CUE level (no choices).
+// Each in reading order (top row first, left to right; the head's ON square
+// first) as the tab lays it out at `height` (64 counts as 220). The click's
+// level and switches are the click's, not on the knobs; nor are the output
+// pickers, ALL TO MAIN, CLIP, VIEW or PANIC. The ON squares' rects are their
+// heads' left 44 px (also at 64, where the heads show them). `controls_shown` (the controls, not the output picker): the
 // areas (block coordinates; 2 px out in the gap round each section: COMP,
 // LIMIT, the fader's section and CUE MIX with the CUE level; at 64 the two
 // heads, the meter with the level, CUE MIX) and each control's rect where it

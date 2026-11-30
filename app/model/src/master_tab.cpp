@@ -596,7 +596,9 @@ MasterLayout layout_master(int width, BottomHeight height)
 
 std::vector<KnobPanel> master_knob_panels(int width, BottomHeight height, bool spectrum, bool controls_shown)
 {
-    // Issue #238 (ADR 0275): COMP, LIMIT, and the fader with the cue's two.
+    // Issue #238 (ADR 0275): COMP, LIMIT, and the fader with the cue's two;
+    // issue #242 (ADR 0279): with their switches (the heads' ON squares,
+    // AUTO, TP).
     const bool folded = height == BottomHeight::folded;
     const auto order = layout_master(width, folded ? BottomHeight::normal : height);
     const auto shown = folded ? layout_master(width, height) : order;
@@ -610,21 +612,45 @@ std::vector<KnobPanel> master_knob_panels(int width, BottomHeight height, bool s
     const auto at = [](const MasterLayout& l, MasterCtl c) { return l.ctl[static_cast<std::size_t>(c)]; };
     const auto section = [&](MasterSection s) { return shown.section[static_cast<std::size_t>(s)]; };
 
+    // A knob or a switch.
+    struct Item {
+        bool is_sw = false;
+        MasterCtl ctl = MasterCtl::count;
+        MasterSwitch sw = MasterSwitch::count;
+    };
+    const auto knob = [](MasterCtl c) { return Item{false, c, MasterSwitch::count}; };
+    const auto swi = [](MasterSwitch s) { return Item{true, MasterCtl::count, s}; };
+    // Where an item is in a layout: an ON square is its head's left 44 px.
+    const auto rect = [](const MasterLayout& l, const Item& it) {
+        if (!it.is_sw) {
+            return l.ctl[static_cast<std::size_t>(it.ctl)];
+        }
+        if (it.sw == MasterSwitch::comp_on || it.sw == MasterSwitch::limit_on) {
+            const auto& head = it.sw == MasterSwitch::comp_on ? l.comp_head : l.limit_head;
+            return head.empty() ? Rect{} : Rect{head.x, head.y, std::min(44, head.w), head.h};
+        }
+        return l.sw[static_cast<std::size_t>(it.sw)];
+    };
+    const auto hidden = [&](const Item& it) { return spec && (it.is_sw ? in_cue_block(it.sw) : in_cue_block(it.ctl)); };
+
     struct Group {
         std::string_view id;
-        std::vector<MasterCtl> ctls;
+        std::vector<Item> items;
         std::vector<Rect> areas;
     };
     std::vector<Group> groups;
     groups.push_back({"master_comp",
-                      {MasterCtl::comp_thresh, MasterCtl::comp_ratio, MasterCtl::comp_makeup, MasterCtl::comp_attack,
-                       MasterCtl::comp_release, MasterCtl::comp_knee},
+                      {swi(MasterSwitch::comp_on), knob(MasterCtl::comp_thresh), knob(MasterCtl::comp_ratio),
+                       knob(MasterCtl::comp_makeup), knob(MasterCtl::comp_attack), knob(MasterCtl::comp_release),
+                       swi(MasterSwitch::comp_auto), knob(MasterCtl::comp_knee)},
                       {grow(folded ? shown.comp_head : section(MasterSection::comp))}});
     groups.push_back({"master_limit",
-                      {MasterCtl::limit_ceiling, MasterCtl::limit_release, MasterCtl::limit_lookahead},
+                      {swi(MasterSwitch::limit_on), knob(MasterCtl::limit_ceiling), knob(MasterCtl::limit_release),
+                       knob(MasterCtl::limit_lookahead), swi(MasterSwitch::limit_tp)},
                       {grow(folded ? shown.limit_head : section(MasterSection::limit))}});
     {
-        Group out{"master_out", {MasterCtl::level, MasterCtl::cue_mix, MasterCtl::cue_level}, {}};
+        // No choices or switches of its own (the click's are the click's).
+        Group out{"master_out", {knob(MasterCtl::level), knob(MasterCtl::cue_mix), knob(MasterCtl::cue_level)}, {}};
         out.areas.push_back(grow(section(MasterSection::out)));
         if (folded) {
             out.areas.push_back(grow(at(shown, MasterCtl::cue_mix)));
@@ -638,19 +664,24 @@ std::vector<KnobPanel> master_knob_panels(int width, BottomHeight height, bool s
     panels.reserve(groups.size());
     for (auto& g : groups) {
         // Reading order where the tab lays them out (a control not laid out
-        // at this height, Knee at 220, isn't one).
-        std::erase_if(g.ctls, [&](MasterCtl c) { return at(order, c).empty(); });
-        std::stable_sort(g.ctls.begin(), g.ctls.end(), [&](MasterCtl a, MasterCtl b) {
-            const auto ra = at(order, a);
-            const auto rb = at(order, b);
+        // at this height, Knee and TP at 220, isn't one).
+        std::erase_if(g.items, [&](const Item& it) { return rect(order, it).empty(); });
+        std::stable_sort(g.items.begin(), g.items.end(), [&](const Item& a, const Item& b) {
+            const auto ra = rect(order, a);
+            const auto rb = rect(order, b);
             return ra.y != rb.y ? ra.y < rb.y : ra.x < rb.x;
         });
         KnobPanel p;
         p.id = std::string(g.id);
-        for (const auto c : g.ctls) {
-            MasterAction a{MasterAction::Kind::ctl};
-            a.ctl = c;
-            p.controls.push_back(master_action_name(a));
+        for (const auto& it : g.items) {
+            MasterAction a{it.is_sw ? MasterAction::Kind::sw : MasterAction::Kind::ctl};
+            if (it.is_sw) {
+                a.sw = it.sw;
+                p.add(master_action_name(a), choice_kind(master_switch_choices(it.sw)));
+            } else {
+                a.ctl = it.ctl;
+                p.add(master_action_name(a));
+            }
         }
         if (controls_shown) {
             for (const auto& r : g.areas) {
@@ -658,8 +689,8 @@ std::vector<KnobPanel> master_knob_panels(int width, BottomHeight height, bool s
                     p.areas.push_back(r);
                 }
             }
-            for (const auto c : g.ctls) {
-                p.control_rects.push_back(spec && in_cue_block(c) ? Rect{} : at(shown, c));
+            for (const auto& it : g.items) {
+                p.control_rects.push_back(hidden(it) ? Rect{} : rect(shown, it));
             }
         }
         panels.push_back(std::move(p));

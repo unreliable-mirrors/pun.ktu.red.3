@@ -35,6 +35,7 @@
 #include <pun/engine/mod_matrix.hpp>
 #include <pun/ui/controls.hpp>
 #include <pun/ui/frame_layout.hpp>
+#include <pun/ui/panel_knobs.hpp>
 #include <pun/ui/switcher.hpp>
 #include <pun/ui/view_model.hpp>
 
@@ -445,7 +446,10 @@ struct ModAction {
     // targets: the TARGETS toggle (1280 x 220).
     // pickup (issue #128): MACRO's Knob choice, PICKUP / JUMP (an app-side
     // setting, Mapping::macro_jump; macro_knobs.hpp).
-    enum class Kind : std::uint8_t { on, select, asn, page, ctl, step, target, targets, pickup };
+    // type (issue #242, ADR 0279): the editor's type squares as one choice
+    // (by mod_editor_types), for the panel knobs; a learned press does
+    // nothing.
+    enum class Kind : std::uint8_t { on, select, asn, page, ctl, step, target, targets, pickup, type };
     Kind kind = Kind::select;
     std::size_t modulator = 0; // 0..15 (not for page, target, targets)
     ModCtl ctl = ModCtl::count; // ctl only
@@ -464,7 +468,7 @@ struct ModAction {
 // free-knob targets; issue #124, ADR 0188; the old "mod_sel_target_01_depth"
 // parses as _to), and "mod_targets" (a press: the TARGETS toggle). Issue
 // #128: MACRO's Knob choice "mod_m03_macro_pickup" (a press toggles PICKUP /
-// JUMP).
+// JUMP). Issue #242: the type squares "mod_m03_type" (panel knobs only).
 [[nodiscard]] std::string mod_action_name(const ModAction& action);
 [[nodiscard]] std::optional<ModAction> parse_mod_action(std::string_view name);
 // A mapping saved before ADR 0188 binds "mod_sel_target_NN_depth": renamed
@@ -490,14 +494,20 @@ bool perform_mod_value(ViewModel& model, const ModAction& action, float normal);
 
 // "mod_m03".
 [[nodiscard]] std::string mod_panel_id(std::size_t modulator);
-// Its continuous settings' value actions in reading order: the type's knobs
-// in the top row, left to right, then STEP's steps (its grid starts in the
-// top row, right of the choices; the steps up to its count), then the knobs
-// in the row below. LFO: Rate, Phase, Track; ENV: Track (top row), Attack,
-// Decay, Sustain, Release, Velocity; NOTE: Low, High, Glide, Track; RANDOM:
-// Division, Seed, Smooth, Track; MACRO: Value, Smooth; STEP: the steps, then
-// Glide. Empty for an empty slot (no panel).
-[[nodiscard]] std::vector<std::string> mod_knob_controls(std::size_t modulator, const engine::ModulatorSettings& s);
+// Its controls in reading order, each with its kind (issue #242, ADR 0279:
+// the choices join the knobs): the type squares in the header (a choice of
+// the 6 types, "mod_m03_type"), then the top row left to right (choices and
+// knobs), then STEP's steps (its grid starts in the top row, right of the
+// choices; the steps up to its count), then the row below. LFO: Type, Shape,
+// Rate Mode, Feel, Retrig, Rate, Phase, Track; ENV: Type, Mode, Trigger,
+// Every, Track, Attack, Decay, Sustain, Release, Velocity; NOTE: Type,
+// Source, Release, Low, High, Glide, Track; RANDOM: Type, Trigger, Division,
+// Seed, Smooth, Track; MACRO: Type, Knob (PICKUP / JUMP, issue #128), Value,
+// Smooth; STEP: Type, Count, Length, the steps, Glide, Retrig. CLEAR, the
+// TARGETS toggle and the target list stay off. Its id is mod_panel_id; no
+// areas or rects (the component adds them). No controls for an empty slot
+// (no panel).
+[[nodiscard]] KnobPanel mod_knob_panel(std::size_t modulator, const engine::ModulatorSettings& s);
 
 // ---------------------------------------------------------------------------
 // Debug (--demo-modulators=<state>): a bank in the engine, outputs drawn

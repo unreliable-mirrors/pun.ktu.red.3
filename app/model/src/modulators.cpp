@@ -1232,6 +1232,9 @@ std::string mod_action_name(const ModAction& a)
     if (a.kind == ModAction::Kind::pickup) {
         return std::string(prefix) + b + "macro_pickup"; // issue #128
     }
+    if (a.kind == ModAction::Kind::type) {
+        return std::string(prefix) + b + "type"; // issue #242
+    }
     if (a.kind == ModAction::Kind::step) {
         char v[16];
         std::snprintf(v, sizeof v, "step_v%02u", static_cast<unsigned>(a.step + 1));
@@ -1293,6 +1296,8 @@ std::optional<ModAction> parse_mod_action(std::string_view name)
         a.kind = ModAction::Kind::asn;
     } else if (kind == "macro_pickup") {
         a.kind = ModAction::Kind::pickup; // issue #128
+    } else if (kind == "type") {
+        a.kind = ModAction::Kind::type; // issue #242
     } else if (kind.size() == 8 && kind.starts_with("step_v") && kind[6] >= '0' && kind[6] <= '9' && kind[7] >= '0' &&
                kind[7] <= '9') {
         const int v = (kind[6] - '0') * 10 + (kind[7] - '0'); // step_v01 .. step_v16
@@ -1344,29 +1349,36 @@ std::string mod_panel_id(std::size_t modulator)
     return b;
 }
 
-std::vector<std::string> mod_knob_controls(std::size_t modulator, const engine::ModulatorSettings& s)
+KnobPanel mod_knob_panel(std::size_t modulator, const engine::ModulatorSettings& s)
 {
-    // Issue #238 (ADR 0275): reading order, knobs only (choices are presses).
-    std::vector<std::string> out;
+    // Issue #238 (ADR 0275): reading order; issue #242 (ADR 0279): the
+    // choices with the knobs, the type squares first (the header).
+    KnobPanel p;
+    p.id = mod_panel_id(modulator);
     if (modulator >= engine::modulator_count || s.type == ModType::none) {
-        return out;
+        return p;
     }
-    const auto knobs = [&](std::span<const ModCtl> row) {
-        for (const auto c : row) {
-            if (!mod_ctl_is_choice(c)) {
-                out.push_back(mod_action_name({ModAction::Kind::ctl, modulator, c}));
-            }
+    p.add(mod_action_name({ModAction::Kind::type, modulator}),
+          KnobControlKind::choice(static_cast<int>(mod_editor_types.size())));
+    const auto row = [&](std::span<const ModCtl> ctls) {
+        for (const auto c : ctls) {
+            p.add(mod_action_name({ModAction::Kind::ctl, modulator, c}),
+                  mod_ctl_is_choice(c) ? KnobControlKind::choice(static_cast<int>(mod_ctl_choices(c).size()))
+                                       : KnobControlKind{});
         }
     };
     const auto rows = mod_type_rows(s.type);
-    knobs(rows.top);
+    row(rows.top);
+    if (s.type == ModType::macro) {
+        p.add(mod_action_name({ModAction::Kind::pickup, modulator}), KnobControlKind::choice(2)); // its empty top row
+    }
     if (s.type == ModType::step) {
         for (std::size_t i = 0; i < step_count_of(s); ++i) {
-            out.push_back(mod_action_name({ModAction::Kind::step, modulator, ModCtl::count, i}));
+            p.add(mod_action_name({ModAction::Kind::step, modulator, ModCtl::count, i}));
         }
     }
-    knobs(rows.bottom);
-    return out;
+    row(rows.bottom);
+    return p;
 }
 
 bool perform_mod_action(ViewModel& model, ModulatorsUi& ui, const ModAction& action)
@@ -1388,6 +1400,7 @@ bool perform_mod_action(ViewModel& model, ModulatorsUi& ui, const ModAction& act
     case ModAction::Kind::targets: ui.toggle_targets(); return false;
     case ModAction::Kind::target: return false; // a value action (perform_mod_target_value)
     case ModAction::Kind::pickup: return false; // the app's (the mapping), ModulatorsComponent::perform
+    case ModAction::Kind::type: return false;   // the panel knobs' only (issue #242)
     }
     return false;
 }

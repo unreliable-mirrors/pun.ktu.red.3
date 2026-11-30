@@ -6,10 +6,13 @@
 // unlearned CCs then turn their controls by knob number; knobs past N stay
 // free; VIEW: SPECTRUM keeps CUE MIX on its knob without a tag; the output
 // picker hides the panel's areas and keeps the focus. No frame (ADR 0279).
+// Issue #242 (ADR 0279): COMP's ON (K1) and AUTO, LIMIT's ON turned by
+// their knobs, 8 CC units a step, the turn carried.
 // The modulator editor: a tap on it focuses the open modulator (an LFO:
-// Rate, Phase, Track); a type square turns it into an ENV (the list
-// recomputes, the focus stays); another modulator opened, or the modulator
-// cleared, clears the focus.
+// Type, Shape, Rate Mode, Feel, Retrig, Rate, Phase, Track); Shape stepped
+// by K2; the type turned by K1 into an ENV (the list recomputes, the focus
+// stays); a type square back to LFO; another modulator opened, or the
+// modulator cleared, clears the focus.
 
 #include "FreeKnob.h"
 #include "MasterTab.h"
@@ -41,6 +44,7 @@ using pun::engine::EnvSetting;
 using pun::engine::LfoSetting;
 using pun::engine::ModType;
 using pun::ui::MasterCtl;
+using pun::ui::MasterSwitch;
 using pun::ui::ModCtl;
 
 namespace {
@@ -116,6 +120,16 @@ TEST_CASE("panel knobs ui: MASTER's COMP, LIMIT and the fader group on knobs 1..
     free.perform = perform;
     panels.read = read;
     panels.perform = perform;
+    // Issue #242: the switches, as the frame's choice_index / set_choice.
+    panels.read_choice = [&](const std::string& action) -> std::optional<int> {
+        const auto a = pun::ui::parse_master_action(action);
+        return a ? tab.choice_index(*a) : std::nullopt;
+    };
+    panels.set_choice = [&](const std::string& action, int option) {
+        if (const auto a = pun::ui::parse_master_action(action)) {
+            tab.set_choice(*a, option);
+        }
+    };
     panels.clock = [&] { return now; };
     panels.add_source(tab, [&] { return tab.knob_panels(); });
     Knobs knobs{pun::engine::InputMapper(pun::engine::default_mapping()), {}, {}, free};
@@ -154,59 +168,109 @@ TEST_CASE("panel knobs ui: MASTER's COMP, LIMIT and the fader group on knobs 1..
         a.ctl = c;
         return *tab.knob_normal(a);
     };
+    const auto sw_index = [&](MasterSwitch s) {
+        pun::ui::MasterAction a{pun::ui::MasterAction::Kind::sw};
+        a.sw = s;
+        return *tab.choice_index(a);
+    };
     const auto& L = tab.tab_layout();
     const auto section = [&](pun::ui::MasterSection s) { return to_juce(L.section[static_cast<std::size_t>(s)]); };
 
-    // The knobs: CC 20-25 turned once each (their first messages only set where they are).
-    for (int k = 20; k <= 25; ++k) {
+    // The knobs: CC 20-27 turned once each (their first messages only set where they are).
+    for (int k = 20; k <= 27; ++k) {
         cc(k, 64);
     }
+    REQUIRE(model.set_master_comp_on(false));
+    REQUIRE(model.set_master_limit_on(true));
+    frame();
+    REQUIRE(sw_index(MasterSwitch::comp_on) == 0);
     // A tap on COMP's head (right of its ON square: nothing else happens):
-    // COMP focused, its area round its section, K1-K5 on its knobs.
+    // COMP focused, its area round its section, K1-K7 on its ON, its knobs
+    // and AUTO (issue #242).
     auto& comp_head = tab.part(MasterPart::Kind::comp_head);
     click(comp_head, {comp_head.getWidth() - 20, comp_head.getHeight() / 2});
     CHECK(panels.focus_model().id() == "master_comp");
     CHECK(panels.focus_area() == section(pun::ui::MasterSection::comp).expanded(2));
     {
         const auto tags = panels.shown_tags();
-        REQUIRE(tags.size() == 5);
+        REQUIRE(tags.size() == 7);
+        // K1 on the ON square's top right corner (the head's left 44 px).
+        const auto head = window.getLocalArea(&comp_head, comp_head.getLocalBounds());
+        CHECK(tags[0]->text() == "K1");
+        CHECK(tags[0]->getRight() == head.getX() + 44);
+        CHECK(tags[0]->getY() == head.getY());
         auto& thresh = tab.knob(MasterCtl::comp_thresh);
         const auto tile = window.getLocalArea(&thresh, thresh.getLocalBounds());
-        CHECK(tags[0]->text() == "K1");
-        CHECK(tags[0]->getRight() == tile.getRight());
-        CHECK(tags[0]->getY() == tile.getY());
-        CHECK(panels.tag_of("master_comp_attack") == 4);
+        CHECK(tags[1]->text() == "K2");
+        CHECK(tags[1]->getRight() == tile.getRight());
+        CHECK(tags[1]->getY() == tile.getY());
+        CHECK(panels.tag_of("master_comp_attack") == 5);
+        // AUTO's tag in its label row, above the lit option.
+        auto* autom = tab.choice(MasterSwitch::comp_auto);
+        REQUIRE(autom != nullptr);
+        const auto at = window.getLocalArea(autom, autom->getLocalBounds());
+        CHECK(panels.tag_of("master_comp_auto") == 7);
+        CHECK(tags[6]->getRight() == at.getRight());
+        CHECK(tags[6]->getBottom() <= at.getY() + 18);
     }
     const float thresh0 = value(MasterCtl::comp_thresh);
     const float ratio0 = value(MasterCtl::comp_ratio);
     const float attack0 = value(MasterCtl::comp_attack);
-    cc(20, 84);
     cc(21, 84);
-    cc(23, 44);
+    cc(22, 84);
+    cc(24, 44);
     frame();
     CHECK(value(MasterCtl::comp_thresh) == Approx(thresh0 + 20.0f / 127.0f).margin(0.02));
     CHECK(value(MasterCtl::comp_ratio) > ratio0);
     CHECK(value(MasterCtl::comp_attack) < attack0);
-    // Knob 6 (past COMP's five) is free: no target, nothing moves.
+    // Issue #242: K1 turns COMP ON: 8 units right turn it on; 4 back keep
+    // it on (carried), 4 more turn it off.
+    cc(20, 72);
+    frame();
+    CHECK(sw_index(MasterSwitch::comp_on) == 1);
+    cc(20, 68);
+    frame();
+    CHECK(sw_index(MasterSwitch::comp_on) == 1);
+    cc(20, 64);
+    frame();
+    CHECK(sw_index(MasterSwitch::comp_on) == 0);
+    // AUTO on K7.
+    const int auto0 = sw_index(MasterSwitch::comp_auto);
+    cc(26, auto0 == 0 ? 72 : 56);
+    frame();
+    CHECK(sw_index(MasterSwitch::comp_auto) == 1 - auto0);
+    // Knob 8 (past COMP's seven) is free: no target, nothing moves.
     const float makeup0 = value(MasterCtl::comp_makeup);
     const float release0 = value(MasterCtl::comp_release);
-    cc(25, 100);
+    cc(27, 100);
     frame();
     CHECK(value(MasterCtl::comp_makeup) == Approx(makeup0));
     CHECK(value(MasterCtl::comp_release) == Approx(release0));
+    CHECK(sw_index(MasterSwitch::comp_auto) == 1 - auto0);
 
-    // LIMIT's head: Ceiling and Release on K1, K2.
+    // LIMIT's head: ON, Ceiling and Release on K1-K3.
     auto& limit_head = tab.part(MasterPart::Kind::limit_head);
     click(limit_head, {limit_head.getWidth() - 20, limit_head.getHeight() / 2});
     CHECK(panels.focus_model().id() == "master_limit");
-    CHECK(panels.shown_tags().size() == 2);
+    CHECK(panels.shown_tags().size() == 3);
     CHECK(panels.focus_area() == section(pun::ui::MasterSection::limit).expanded(2));
     const float lrel0 = value(MasterCtl::limit_release);
     const float thresh1 = value(MasterCtl::comp_thresh);
-    cc(21, 50);
+    cc(22, 50);
     frame();
     CHECK(value(MasterCtl::limit_release) < lrel0);
     CHECK(value(MasterCtl::comp_thresh) == Approx(thresh1)); // COMP no longer
+    // LIMIT's ON off by K1 (8 left), and no further at the end.
+    cc(20, 56);
+    frame();
+    CHECK(sw_index(MasterSwitch::limit_on) == 0);
+    CHECK(sw_index(MasterSwitch::comp_on) == 0);
+    cc(20, 40);
+    frame();
+    CHECK(sw_index(MasterSwitch::limit_on) == 0);
+    cc(20, 48); // back 8: on at once (the turn past the end dropped)
+    frame();
+    CHECK(sw_index(MasterSwitch::limit_on) == 1);
 
     // The meter (beside the fader): the fader group. The master fader, CUE
     // MIX and the CUE level on K1-K3; its areas round the fader's section and
@@ -295,6 +359,16 @@ TEST_CASE("panel knobs ui: the modulator editor's LFO, then ENV, on knobs 1..N; 
     free.perform = perform;
     panels.read = read;
     panels.perform = perform;
+    // Issue #242: the editor's type and choices, as the frame's.
+    panels.read_choice = [&](const std::string& action) -> std::optional<int> {
+        const auto a = pun::ui::parse_mod_action(action);
+        return a ? tab.choice_index(*a) : std::nullopt;
+    };
+    panels.set_choice = [&](const std::string& action, int option) {
+        if (const auto a = pun::ui::parse_mod_action(action)) {
+            tab.set_choice(*a, option);
+        }
+    };
     panels.clock = [&] { return now; };
     panels.add_source(tab, [&] { return tab.knob_panels(); });
     Knobs knobs{pun::engine::InputMapper(pun::engine::default_mapping()), {}, {}, free};
@@ -331,37 +405,63 @@ TEST_CASE("panel knobs ui: the modulator editor's LFO, then ENV, on knobs 1..N; 
         return engine.modulation().modulator(m).values[static_cast<std::size_t>(e)];
     };
 
-    for (int k = 20; k <= 25; ++k) {
+    for (int k = 20; k <= 27; ++k) {
         cc(k, 64);
     }
     // M1 (an LFO) is open: a tap on its scope focuses it; its area round the
-    // editor; K1-K3 on Rate, Phase, Track.
+    // editor; K1-K8 on Type, Shape, Rate Mode, Feel, Retrig, Rate, Phase,
+    // Track (issue #242).
     REQUIRE(tab.tab_ui().selected() == 0);
     REQUIRE(model.modulators().settings[0].type == ModType::lfo);
+    REQUIRE(pun::ui::set_mod_choice(model, 0, ModCtl::lfo_shape, 0)); // SINE
+    frame();
     tap(tab.part(ModPart::Kind::scope));
     CHECK(panels.focus_model().id() == "mod_m01");
     CHECK(panels.focus_area() == to_juce(tab.tab_layout().editor).expanded(2));
     {
         const auto tags = panels.shown_tags();
-        REQUIRE(tags.size() == 3);
+        REQUIRE(tags.size() == 8);
+        // The type's tag on the last square's top right corner.
+        auto& last = tab.type_button(5);
+        const auto sq = window.getLocalArea(&last, last.getLocalBounds());
+        CHECK(tags[0]->text() == "K1");
+        CHECK(tags[0]->getRight() == sq.getRight());
+        CHECK(tags[0]->getY() == sq.getY());
+        // Shape's in its label row, above the lit option.
+        auto* shape = tab.choice(ModCtl::lfo_shape);
+        REQUIRE(shape != nullptr);
+        const auto st = window.getLocalArea(shape, shape->getLocalBounds());
+        CHECK(tags[1]->getRight() == st.getRight());
+        CHECK(tags[1]->getY() == st.getY());
+        CHECK(tags[1]->getBottom() <= st.getY() + 18);
         auto* rate = tab.knob(ModCtl::lfo_rate);
         const auto tile = window.getLocalArea(rate, rate->getLocalBounds());
-        CHECK(tags[0]->getRight() == tile.getRight());
-        CHECK(tags[0]->getY() == tile.getY());
-        CHECK(panels.tag_of("mod_m01_lfo_phase") == 2);
-        CHECK(panels.tag_of("mod_m01_lfo_track") == 3);
+        CHECK(tags[5]->getRight() == tile.getRight());
+        CHECK(tags[5]->getY() == tile.getY());
+        CHECK(panels.tag_of("mod_m01_lfo_rate_mode") == 3);
+        CHECK(panels.tag_of("mod_m01_lfo_phase") == 7);
+        CHECK(panels.tag_of("mod_m01_lfo_track") == 8);
     }
     const float division0 = setting(0, LfoSetting::division);
     const float phase0 = setting(0, LfoSetting::phase_deg);
-    cc(20, 100);
-    cc(21, 90);
+    cc(25, 100);
+    cc(26, 90);
     frame();
     CHECK(setting(0, LfoSetting::division) > division0);
     CHECK(setting(0, LfoSetting::phase_deg) > phase0);
+    // Shape on K2: 16 units right, two options on (SAW); 8 back, TRI.
+    cc(21, 80);
+    frame();
+    CHECK(setting(0, LfoSetting::shape) == 2.0f);
+    CHECK(tab.choice(ModCtl::lfo_shape)->index() == 2);
+    cc(21, 72);
+    frame();
+    CHECK(setting(0, LfoSetting::shape) == 1.0f);
 
-    // The ENV type square: the same modulator, the list recomputed: Track,
-    // Attack, Decay, Sustain, Release, Velocity on K1-K6.
-    tap(tab.type_button(1));
+    // The type on K1, 8 units right: an ENV, the same modulator, the list
+    // recomputed: Type, Mode, Trigger, Every, Track, Attack, Decay, Sustain
+    // on K1-K8 (Release and Velocity past them).
+    cc(20, 72);
     frame();
     REQUIRE(model.modulators().settings[0].type == ModType::env);
     CHECK(panels.focus_model().id() == "mod_m01");
@@ -369,18 +469,36 @@ TEST_CASE("panel knobs ui: the modulator editor's LFO, then ENV, on knobs 1..N; 
         const auto all = panels.panels();
         const auto* p = pun::ui::panel_by_id(all, "mod_m01");
         REQUIRE(p != nullptr);
-        REQUIRE(p->controls.size() == 6);
-        CHECK(p->controls[1] == "mod_m01_env_attack");
-        CHECK(panels.shown_tags().size() == 6);
-        CHECK(panels.tag_of("mod_m01_env_release") == 5);
+        REQUIRE(p->controls.size() == 10);
+        CHECK(p->controls[0] == "mod_m01_type");
+        CHECK(p->controls[5] == "mod_m01_env_attack");
+        CHECK(panels.shown_tags().size() == 8);
+        CHECK(panels.tag_of("mod_m01_env_trigger") == 3);
+        CHECK(panels.tag_of("mod_m01_env_release") == 0);
     }
     const float attack0 = setting(0, EnvSetting::attack_ms);
     const float decay0 = setting(0, EnvSetting::decay_ms);
-    cc(21, 120);
-    cc(22, 20);
+    cc(25, 120);
+    cc(26, 20);
     frame();
     CHECK(setting(0, EnvSetting::attack_ms) > attack0);
     CHECK(setting(0, EnvSetting::decay_ms) < decay0);
+    // ENV's Trigger on K3 (NOTE, GRID): GRID, then no further at the end.
+    const float trigger0 = setting(0, EnvSetting::trigger);
+    cc(22, 72);
+    frame();
+    CHECK(setting(0, EnvSetting::trigger) == 1.0f);
+    cc(22, 100);
+    frame();
+    CHECK(setting(0, EnvSetting::trigger) == 1.0f);
+    CHECK(trigger0 == 0.0f);
+
+    // The LFO type square: the list back to LFO's, the focus kept.
+    tap(tab.type_button(0));
+    frame();
+    REQUIRE(model.modulators().settings[0].type == ModType::lfo);
+    CHECK(panels.focus_model().id() == "mod_m01");
+    CHECK(panels.tag_of("mod_m01_lfo_rate") == 6);
 
     // Another modulator opened (its tile): the editor is its now, M1's panel
     // is gone, the focus with it.

@@ -1456,31 +1456,52 @@ std::optional<juce::Rectangle<int>> ModulatorsComponent::knob_rect(const std::st
 
 std::vector<ui::KnobPanel> ModulatorsComponent::knob_panels() const
 {
-    // Issue #238 (ADR 0275): the open modulator's continuous settings.
+    // Issue #238 (ADR 0275): the open modulator's settings; issue #242 (ADR
+    // 0279): its type and its choices with them.
     const auto m = ui_.selected();
-    ui::KnobPanel p;
-    p.controls = ui::mod_knob_controls(m, selected_settings());
+    auto p = ui::mod_knob_panel(m, selected_settings());
     if (p.controls.empty()) {
         return {};
     }
-    p.id = ui::mod_panel_id(m);
     if (editor_shown() && editor_.isVisible()) {
         const auto& e = layout_.editor;
         p.areas.push_back(ui::Rect{e.x - 2, e.y - 2, e.w + 4, e.h + 4}); // in the gap and the pad round it
         const auto eo = editor_.getPosition();
         const auto go = grid_->getPosition() + eo;
         const auto& g = grid_->grid();
+        const auto shown = [&](const juce::Component* c) {
+            if (c == nullptr || !c->isVisible()) {
+                return ui::Rect{};
+            }
+            const auto b = c->getBounds() + eo;
+            return ui::Rect{b.getX(), b.getY(), b.getWidth(), b.getHeight()};
+        };
         p.control_rects.reserve(p.controls.size());
         for (const auto& name : p.controls) {
             ui::Rect r;
             if (const auto a = ui::parse_mod_action(name)) {
-                if (a->kind == ui::ModAction::Kind::ctl && a->ctl < ui::ModCtl::count) {
-                    const auto* k = knobs_[static_cast<std::size_t>(a->ctl)].get();
-                    if (k != nullptr && k->isVisible()) {
-                        const auto b = k->getBounds() + eo;
-                        r = {b.getX(), b.getY(), b.getWidth(), b.getHeight()};
+                using K = ui::ModAction::Kind;
+                if (a->kind == K::ctl && a->ctl < ui::ModCtl::count) {
+                    const auto c = static_cast<std::size_t>(a->ctl);
+                    // A tile knob, or a choice tile (its tag in the label row).
+                    r = shown(knobs_[c] != nullptr ? static_cast<const juce::Component*>(knobs_[c].get())
+                                                   : choices_[c].get());
+                } else if (a->kind == K::pickup) {
+                    r = shown(knob_mode_.get()); // issue #128: MACRO's Knob
+                } else if (a->kind == K::type) {
+                    // The squares' row: the tag on the last square's top
+                    // right corner, above its centred name.
+                    juce::Rectangle<int> row;
+                    for (const auto& t : types_) {
+                        if (t->isVisible()) {
+                            row = row.isEmpty() ? t->getBounds() : row.getUnion(t->getBounds());
+                        }
                     }
-                } else if (a->kind == ui::ModAction::Kind::step && grid_->isVisible() && a->step < g.count) {
+                    if (!row.isEmpty()) {
+                        row += eo;
+                        r = {row.getX(), row.getY(), row.getWidth(), row.getHeight()};
+                    }
+                } else if (a->kind == K::step && grid_->isVisible() && a->step < g.count) {
                     const auto& s = g.step[a->step]; // from the label line down: the tag sits in it
                     r = {s.x + go.x, g.label.y + go.y, s.w, s.bottom() - g.label.y};
                 }
@@ -1489,6 +1510,69 @@ std::vector<ui::KnobPanel> ModulatorsComponent::knob_panels() const
         }
     }
     return {std::move(p)};
+}
+
+std::optional<int> ModulatorsComponent::choice_index(const ui::ModAction& action) const
+{
+    using K = ui::ModAction::Kind;
+    if (action.modulator >= engine::modulator_count) {
+        return std::nullopt;
+    }
+    const auto& s = view().settings[action.modulator];
+    switch (action.kind) {
+    case K::type:
+        for (std::size_t i = 0; i < ui::mod_editor_types.size(); ++i) {
+            if (ui::mod_editor_types[i] == s.type) {
+                return static_cast<int>(i);
+            }
+        }
+        return std::nullopt; // empty
+    case K::ctl:
+        if (action.ctl >= ui::ModCtl::count || !ui::mod_ctl_is_choice(action.ctl) ||
+            ui::mod_ctl_type(action.ctl) != s.type) {
+            return std::nullopt;
+        }
+        return ui::mod_ctl_index(action.ctl, s);
+    case K::pickup:
+        if (s.type != ModType::macro) {
+            return std::nullopt;
+        }
+        return jumps(action.modulator) ? 1 : 0;
+    default: return std::nullopt;
+    }
+}
+
+void ModulatorsComponent::set_choice(const ui::ModAction& action, int option)
+{
+    using K = ui::ModAction::Kind;
+    if (action.modulator >= engine::modulator_count || !choice_index(action)) {
+        return; // not one, or not of its type now
+    }
+    switch (action.kind) {
+    case K::type: {
+        const auto n = static_cast<int>(ui::mod_editor_types.size());
+        (void)ui::set_mod_type(model_, action.modulator,
+                               ui::mod_editor_types[static_cast<std::size_t>(std::clamp(option, 0, n - 1))]);
+        break;
+    }
+    case K::ctl: {
+        const auto n = static_cast<int>(ui::mod_ctl_choices(action.ctl).size());
+        (void)ui::set_mod_choice(model_, action.modulator, action.ctl, std::clamp(option, 0, n - 1));
+        break;
+    }
+    case K::pickup:
+        if (on_macro_jump && (option != 0) != jumps(action.modulator)) {
+            on_macro_jump(action.modulator, option != 0); // the frame writes the mapping
+        }
+        if (action.modulator == ui_.selected()) {
+            refresh_knob_mode();
+        }
+        break;
+    default: return;
+    }
+    if (isVisible()) {
+        after_change();
+    }
 }
 
 // ---------------------------------------------------------------------------
