@@ -1,0 +1,38 @@
+{
+  "name": "FM KEYS",
+  "file": "fm-keys.punk3sound",
+  "group": "keys",
+  "credit": "A 3-operator FM electric piano (a tine on top), rendered at two velocities, resampled to 26 kHz at 12 bits, a little tape. Synthesized, CC0-1.0.",
+  "samples": [
+    {"synth": "fm", "layer": "each", "fm": {
+      "seconds": 3.0, "hold_seconds": 2.6,
+      "operators": [
+        {"ratio": 1, "level": 1.0, "velocity": 0.6,
+         "env": {"attack_ms": 1, "decay_ms": 1400, "sustain": 0, "release_ms": 150}},
+        {"ratio": 1, "level": 1.3, "velocity": 0.8, "key_scale": 0.3, "to": 0,
+         "env": {"attack_ms": 1, "decay_ms": 500, "sustain": 0.15, "release_ms": 150}},
+        {"ratio": 14, "level": 0.5, "velocity": 1.0, "key_scale": 0.5, "to": 0,
+         "env": {"attack_ms": 0.5, "decay_ms": 40, "sustain": 0, "release_ms": 40}}
+      ]}}
+  ],
+  "layers": [
+    {"name": "soft", "vels": [1, 80], "gain_db": -4},
+    {"name": "hard", "vels": [81, 127], "gain_db": 0}
+  ],
+  "keys": [48, 72],
+  "spacing": 4,
+  "full_keyboard": false,
+  "sustain": false,
+  "lofi": {"rate_hz": 26000, "bits": 12, "drive_db": 4, "wow_cents": 8, "wow_hz": 0.6, "flutter_cents": 3,
+           "lowpass_hz": 9000, "noise_db": -66, "seed": 254},
+  "trim": {"head_db": -40, "pre_ms": 2, "tail_db": -60, "fade_ms": 30, "max_seconds": [[48, 3.0], [72, 2.5]]},
+  "level": {"peak_db": -1.5, "target_lufs": -18},
+  "check": {"hold_seconds": 1.5, "max_spread_db": 6, "max_cents": 50},
+  "track": {
+    "amp": {"attack_seconds": 0.0, "decay_seconds": 1.0, "sustain_level": 1.0, "release_seconds": 0.3},
+    "filter": {"type": "off", "cutoff_hz": 20000, "resonance": 0, "env_octaves": 0},
+    "tape": {"on": false}
+  },
+  "channel": {"fx": {"slots": [{"type": "lofi", "on": true, "mix": 1, "params": [0.25, 0, 0, 0, 0, 0, 0, 0]}]},
+              "midi_fx": {"slots": []}}
+}

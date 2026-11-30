@@ -13,12 +13,32 @@
 //
 //   make_instruments_pack --pack <instruments-pack.json> --sources <folder>
 //                         --out <folder> [--only <file stem>,...] [--demo]
+//   make_instruments_pack --recipes <folder> --out <folder> ...
+//                         the pack's definition is <folder>/pack.json (any
+//                         folder, in the repo or not: issue #254, ADR 0297)
 //   make_instruments_pack --info <wav>...   each file's length, level, decay
 //                         and strongest partials (for writing a recipe)
 //
 // The sources are read only. Exit code 0 when everything was built and
 // every check passed; 1 when a check failed (the files are still written,
 // for a look); 2 when something couldn't be built.
+//
+// The pack's definition (instruments-pack.json, or a folder's pack.json):
+//   { "name": "BASIC INSTRUMENTS", "version": "1.0.0", "credits": "...",
+//     "readme": [ lines ], "budget_mb": 150, "instrument_budget_mb": 96,
+//     "recipes": [ "recipes/grand-piano.json", ... ] (relative to the
+//                definition), or "recipes/": every .json in that folder, by name;
+//     and since issue #254 (all optional):
+//     "licence": [ lines ] or "LICENCE.txt" (a file beside the definition):
+//                the pack's LICENCE.txt;
+//     "sources": "recordings", the sources' folder (relative to the
+//                definition) when --sources isn't given; a pack of
+//                synthesized sounds alone needs none;
+//     "sounds_heading": "Sounds:", the README's list of sounds (default
+//                "Instruments:");
+//     "family": "instruments", each sound's family (a recipe's own "family" wins) }
+//   The file is pun-<name: lower case, spaces as hyphens>-<version>.punk3pack.
+//   The builder never sets "licensed_to" (ADR 0297: the stamping service does).
 //
 // A recipe (tools/instruments/recipes/*.json):
 //   { "name": "GRAND PIANO", "file": "grand-piano.punk3sound", "group": "piano",
@@ -49,7 +69,45 @@
 //                      "hold_ms", "decay_ms", "click", "click_ms", "drive",
 //                      "seconds" }  synthesized instead of a file (ours;
 //                      instrument_dsp.hpp's KickSettings), with a key and a layer
-//     "layers": [ { "name": "2", "vels": [1, 50], "gain_db": -6 }, ... ]  soft to
+//                    Since issue #254 (ADR 0297), the synthesized voices of
+//                    instrument_dsp.hpp, rendered at 44.1 kHz and keymapped
+//                    like recordings ("layer": a layer's name, "*" one
+//                    rendering for every layer, or "each": rendered per layer
+//                    at the top of its velocities):
+//                    "synth": "fm", "fm": { "seconds", "hold_seconds",
+//                      "velocity", "operators": [ { "ratio", "fixed_hz",
+//                      "detune_cents", "level", "velocity", "key_scale",
+//                      "feedback", "to" (-1: heard), "env": { "attack_ms",
+//                      "decay_ms", "sustain", "release_ms" } }, ... 2-4 ] }
+//                    "synth": "pluck", "pluck": { "position", "damping",
+//                      "decay_seconds", "brightness", "body", "body_hz",
+//                      "muted", "mute_seconds", "seconds", "velocity", "seed" }
+//                      fm and pluck are pitched: without a "key", rendered at
+//                      each root the recipe's keys and spacing pick (within
+//                      the set's "keys"); with one, at its root
+//                    "synth": "drum", "drum": { "kind": "kick" | "snare" |
+//                      "hat" | "tom" | "rim" | "clap" | "shaker", "tune",
+//                      "decay", "tone", "color", "click", "drive", "seconds",
+//                      "velocity", "variation", "seed" }, with a key
+//                    "synth": "bed", "bed": { "kind": "crackle" | "hiss" |
+//                      "rain" | "static", "seconds" (the loop), "blend_seconds"
+//                      (1: how much of its end is blended into its start),
+//                      "density", "color", "width", "seed" }, with a key: in a
+//                      "sustain" recipe it loops as made (seamless, no loop
+//                      search), its X-Fade the recipe's loop crossfade_ms
+//                    "round_robins": 3, the set gives 3 variations of each
+//                      sample in a keymap round-robin group (ADR 0228; one
+//                      group per key and layer): a synthesized one by its
+//                      seed, a file by the lo-fi chain's seed (so it needs one)
+//                    "lofi": { ... } the set's own lo-fi chain (else the recipe's)
+//     "lofi": { "rate_hz", "filter_hz", "filter_order", "hold", "bits",
+//       "drive_db", "wow_cents", "wow_hz", "flutter_cents", "flutter_hz",
+//       "lowpass_hz", "noise_db", "noise_color", "seed" }  the lo-fi chain
+//       (instrument_dsp.hpp's LofiChain), on every sample after it is read or
+//       rendered, before trimming and looping; seeded per sample (its seed
+//       mixed with the sample's name), so every build is the same
+//     "family": "instruments", the sound's family (else the pack's)
+//     "layers":[ { "name": "2", "vels": [1, 50], "gain_db": -6 }, ... ]  soft to
 //       loud; gain_db on top of the source's own level (the layers keep their
 //       relation otherwise)
 //     "keys": [21, 108], the recorded range (the zones' keys, checked as
@@ -265,10 +323,18 @@ struct SampleSet {
     int shift = 0;                // with "key": the zone plays the sample this many semitones up
     double gain_db = 0.0;         // on top of the layer's
     std::optional<double> pan;    // the zones' pan (else the recipe's by key)
-    std::string synth;            // "kick": synthesized (ours), no folder or pattern
+    std::string synth;            // "kick", "fm", "pluck", "drum", "bed": synthesized (ours), no folder or pattern
     in::KickSettings kick;
+    in::FmSettings fm;
+    in::PluckSettings pluck;
+    in::DrumSettings drum;
+    in::BedSettings bed;
+    double bed_blend_s = 1.0;     // a bed's end blended into its start (make_loopable)
+    int round_robins = 1;         // variations of each sample, in a round-robin group
+    std::optional<in::LofiChain> lofi; // the set's own chain (else the recipe's)
 
     [[nodiscard]] bool fixed() const noexcept { return key >= 0; }
+    [[nodiscard]] bool pitched_synth() const noexcept { return synth == "fm" || synth == "pluck"; }
 };
 
 // A demo beat (-Demo) instead of the scale and chord: lanes of steps, each
@@ -299,6 +365,8 @@ struct Recipe {
     std::string file;
     std::string group;
     std::string credit;
+    std::string family;          // empty: the pack's
+    std::optional<in::LofiChain> lofi; // every sample's lo-fi chain (a set's own wins)
     std::vector<SampleSet> sets;
     std::vector<Layer> layers;
     int key_lo = 21;
@@ -376,6 +444,133 @@ struct Recipe {
     }
 };
 
+// ---- the synthesized voices' and the lo-fi chain's settings (issue #254) ----------
+
+std::uint64_t seed_of(const juce::var& o, std::uint64_t fallback)
+{
+    return static_cast<std::uint64_t>(std::max(0.0, num(o, "seed", static_cast<double>(fallback))));
+}
+
+in::Envelope read_envelope(const juce::var& o, in::Envelope e)
+{
+    if (o.isObject()) {
+        e.attack_ms = num(o, "attack_ms", e.attack_ms);
+        e.decay_ms = num(o, "decay_ms", e.decay_ms);
+        e.sustain = num(o, "sustain", e.sustain);
+        e.release_ms = num(o, "release_ms", e.release_ms);
+    }
+    return e;
+}
+
+in::FmSettings read_fm(const juce::var& o, const std::string& where)
+{
+    in::FmSettings s;
+    s.seconds = num(o, "seconds", s.seconds);
+    s.hold_seconds = num(o, "hold_seconds", s.hold_seconds);
+    s.velocity = num(o, "velocity", s.velocity);
+    if (const juce::var& ops = o["operators"]; ops.isArray()) {
+        for (const auto& op : *ops.getArray()) {
+            in::FmOperator f;
+            f.ratio = num(op, "ratio", f.ratio);
+            f.fixed_hz = num(op, "fixed_hz", f.fixed_hz);
+            f.detune_cents = num(op, "detune_cents", f.detune_cents);
+            f.level = num(op, "level", f.level);
+            f.velocity = num(op, "velocity", f.velocity);
+            f.key_scale = num(op, "key_scale", f.key_scale);
+            f.feedback = num(op, "feedback", f.feedback);
+            f.to = static_cast<int>(num(op, "to", -1.0));
+            f.env = read_envelope(op["env"], f.env);
+            s.operators.push_back(f);
+        }
+    }
+    if (s.operators.size() < 2 || s.operators.size() > 4) {
+        throw BuildError(where + ": an FM voice has 2 to 4 operators");
+    }
+    for (std::size_t i = 0; i < s.operators.size(); ++i) {
+        if (s.operators[i].to < -1 || s.operators[i].to >= static_cast<int>(i)) {
+            throw BuildError(where + ": an FM operator modulates only a lower-numbered one (\"to\")");
+        }
+    }
+    return s;
+}
+
+in::PluckSettings read_pluck(const juce::var& o)
+{
+    in::PluckSettings s;
+    s.position = num(o, "position", s.position);
+    s.damping = num(o, "damping", s.damping);
+    s.decay_seconds = num(o, "decay_seconds", s.decay_seconds);
+    s.brightness = num(o, "brightness", s.brightness);
+    s.body = num(o, "body", s.body);
+    s.body_hz = num(o, "body_hz", s.body_hz);
+    s.muted = flag(o, "muted", s.muted);
+    s.mute_seconds = num(o, "mute_seconds", s.mute_seconds);
+    s.seconds = num(o, "seconds", s.seconds);
+    s.velocity = num(o, "velocity", s.velocity);
+    s.seed = seed_of(o, s.seed);
+    return s;
+}
+
+in::DrumSettings read_drum(const juce::var& o, const std::string& where)
+{
+    in::DrumSettings s;
+    const auto kind = in::drum_kind_of(text(o, "kind"));
+    if (!kind) {
+        throw BuildError(where + ": a drum's kind is kick, snare, hat, tom, rim, clap or shaker");
+    }
+    s.kind = *kind;
+    s.tune = num(o, "tune", s.tune);
+    s.decay = num(o, "decay", s.decay);
+    s.tone = num(o, "tone", s.tone);
+    s.color = num(o, "color", s.color);
+    s.click = num(o, "click", s.click);
+    s.drive = num(o, "drive", s.drive);
+    s.seconds = num(o, "seconds", s.seconds);
+    s.velocity = num(o, "velocity", s.velocity);
+    s.variation = num(o, "variation", s.variation);
+    s.seed = seed_of(o, s.seed);
+    return s;
+}
+
+in::BedSettings read_bed(const juce::var& o, const std::string& where)
+{
+    in::BedSettings s;
+    const auto kind = in::bed_kind_of(text(o, "kind"));
+    if (!kind) {
+        throw BuildError(where + ": a bed's kind is crackle, hiss, rain or static");
+    }
+    s.kind = *kind;
+    s.seconds = num(o, "seconds", s.seconds);
+    s.density = num(o, "density", s.density);
+    s.color = num(o, "color", s.color);
+    s.width = num(o, "width", s.width);
+    s.seed = seed_of(o, s.seed);
+    return s;
+}
+
+std::optional<in::LofiChain> read_lofi(const juce::var& o)
+{
+    if (!o.isObject()) {
+        return std::nullopt;
+    }
+    in::LofiChain c;
+    c.rate_hz = num(o, "rate_hz", c.rate_hz);
+    c.filter_hz = num(o, "filter_hz", c.filter_hz);
+    c.filter_order = static_cast<int>(num(o, "filter_order", c.filter_order));
+    c.hold = flag(o, "hold", c.hold);
+    c.bits = static_cast<int>(num(o, "bits", c.bits));
+    c.drive_db = num(o, "drive_db", c.drive_db);
+    c.wow_cents = num(o, "wow_cents", c.wow_cents);
+    c.wow_hz = num(o, "wow_hz", c.wow_hz);
+    c.flutter_cents = num(o, "flutter_cents", c.flutter_cents);
+    c.flutter_hz = num(o, "flutter_hz", c.flutter_hz);
+    c.lowpass_hz = num(o, "lowpass_hz", c.lowpass_hz);
+    c.noise_db = num(o, "noise_db", c.noise_db);
+    c.noise_color = num(o, "noise_color", c.noise_color);
+    c.seed = seed_of(o, c.seed);
+    return c;
+}
+
 Recipe read_recipe(const fs::path& path)
 {
     const juce::var j = read_json(path);
@@ -385,6 +580,8 @@ Recipe read_recipe(const fs::path& path)
     r.file = text(j, "file");
     r.group = text(j, "group");
     r.credit = text(j, "credit");
+    r.family = text(j, "family");
+    r.lofi = read_lofi(j["lofi"]);
     if (r.name.empty() || r.file.empty() || r.group.empty()) {
         throw BuildError(path.string() + ": name, file and group are needed");
     }
@@ -427,11 +624,32 @@ Recipe read_recipe(const fs::path& path)
                 set.pan = std::clamp(static_cast<double>(s["pan"]), -1.0, 1.0);
             }
             set.synth = text(s, "synth");
+            set.lofi = read_lofi(s["lofi"]);
+            set.round_robins = static_cast<int>(num(s, "round_robins", 1.0));
+            if (set.round_robins < 1 || set.round_robins > 16) {
+                throw BuildError(path.string() + ": a set's round_robins is 1 to 16");
+            }
             if (!set.synth.empty()) {
-                if (set.synth != "kick" || !set.fixed() || set.layer.empty()) {
-                    throw BuildError(path.string() + ": a synthesized set is a \"kick\" with a key and a layer");
+                static constexpr const char* synths[] = {"kick", "fm", "pluck", "drum", "bed"};
+                if (std::find(std::begin(synths), std::end(synths), set.synth) == std::end(synths) ||
+                    set.layer.empty() || (!set.fixed() && !set.pitched_synth())) {
+                    throw BuildError(path.string() + ": a synthesized set is a kick, fm, pluck, drum or bed, with a "
+                                     "layer, and a key unless it is pitched (fm, pluck)");
                 }
-                if (const juce::var& k = s["kick"]; k.isObject()) {
+                if (set.synth == "fm") {
+                    set.fm = read_fm(s["fm"], path.string());
+                } else if (set.synth == "pluck") {
+                    set.pluck = read_pluck(s["pluck"]);
+                } else if (set.synth == "drum") {
+                    set.drum = read_drum(s["drum"], path.string());
+                } else if (set.synth == "bed") {
+                    set.bed = read_bed(s["bed"], path.string());
+                    set.bed_blend_s = num(s["bed"], "blend_seconds", set.bed_blend_s);
+                    if (set.bed_blend_s < 0.0 || set.bed_blend_s > set.bed.seconds) {
+                        throw BuildError(path.string() + ": a bed's blend_seconds is 0 to its seconds");
+                    }
+                }
+                if (const juce::var& k = s["kick"]; set.synth == "kick" && k.isObject()) {
                     in::KickSettings& ks = set.kick;
                     ks.start_hz = num(k, "start_hz", ks.start_hz);
                     ks.end_hz = num(k, "end_hz", ks.end_hz);
@@ -442,9 +660,14 @@ Recipe read_recipe(const fs::path& path)
                     ks.click_ms = num(k, "click_ms", ks.click_ms);
                     ks.drive = num(k, "drive", ks.drive);
                     ks.seconds = num(k, "seconds", ks.seconds);
+                    ks.seed = static_cast<std::uint32_t>(seed_of(k, ks.seed));
                 }
             } else if (set.folder.empty() || set.pattern.empty()) {
                 throw BuildError(path.string() + ": a sample set needs a folder and a pattern");
+            } else if (set.layer == "each") {
+                throw BuildError(path.string() + ": \"layer\": \"each\" is for a synthesized set");
+            } else if (set.round_robins > 1 && !(set.lofi ? *set.lofi : r.lofi.value_or(in::LofiChain{})).active()) {
+                throw BuildError(path.string() + ": a file's round robins vary by the lo-fi chain's seed: it needs one");
             }
             if (set.fixed() && (set.key > 127 || set.key - set.shift < 0 || set.key - set.shift > 127)) {
                 throw BuildError(path.string() + ": a set's key, keys or shift is out of range");
@@ -551,6 +774,7 @@ std::optional<double> measure_cents(const Recipe& r, std::span<const float> x, d
 struct Found {
     fs::path file;       // a synthesized set's: a name for it
     std::size_t set = 0; // the recipe's sample set
+    double velocity = -1.0; // a synthesized set's "each" layer: rendered at this (0..1); < 0: its own
 };
 
 // The pattern as a regex: {note}, {num}, {layer}, {any}; the rest literal.
@@ -606,17 +830,42 @@ std::map<std::pair<int, std::size_t>, Found> gather(const Recipe& r, const fs::p
     for (std::size_t si = 0; si < r.sets.size(); ++si) {
         const SampleSet& set = r.sets[si];
         if (!set.synth.empty()) {
-            const Found f{fs::path(set.synth + "#" + std::to_string(si) + " (synthesized)"), si};
-            if (set.layer == "*") {
-                for (std::size_t l = 0; l < r.layers.size(); ++l) {
-                    out.try_emplace({set.key, l}, f);
-                }
-            } else if (const auto l = layer_index(set.layer)) {
-                out.try_emplace({set.key, *l}, f);
+            // A fixed key, or (a pitched voice) every key of the recipe's
+            // within the set's keys: rendered only at the roots picked.
+            std::vector<int> keys;
+            if (set.fixed()) {
+                keys.push_back(set.key);
             } else {
-                throw BuildError(r.name + ": a synthesized set's layer " + set.layer + " isn't a layer");
+                for (int key = std::max({0, set.key_lo, r.key_lo}); key <= std::min({127, set.key_hi, r.key_hi}); ++key) {
+                    keys.push_back(key);
+                }
+            }
+            for (const int key : keys) {
+                const std::string name =
+                    set.synth + "#" + std::to_string(si) + (set.fixed() ? "" : " key " + std::to_string(key));
+                if (set.layer == "each") {
+                    for (std::size_t l = 0; l < r.layers.size(); ++l) {
+                        out.try_emplace({key, l}, Found{fs::path(name + " layer " + r.layers[l].name + " (synthesized)"),
+                                                        si, r.layers[l].vel_hi / 127.0});
+                    }
+                    continue;
+                }
+                const Found f{fs::path(name + " (synthesized)"), si};
+                if (set.layer == "*") {
+                    for (std::size_t l = 0; l < r.layers.size(); ++l) {
+                        out.try_emplace({key, l}, f);
+                    }
+                } else if (const auto l = layer_index(set.layer)) {
+                    out.try_emplace({key, *l}, f);
+                } else {
+                    throw BuildError(r.name + ": a synthesized set's layer " + set.layer + " isn't a layer");
+                }
             }
             continue;
+        }
+        if (sources.empty()) {
+            throw BuildError(r.name + ": a sample set reads files from the sources: give --sources (or the pack's "
+                             "\"sources\")");
         }
         const fs::path folder = sources / fs::path(set.folder);
         if (!fs::is_directory(folder)) {
@@ -810,9 +1059,12 @@ struct Zone {
     int root = 60;
     std::size_t layer = 0;
     std::size_t set = 0;     // the recipe's sample set
+    std::size_t slot = 0;    // its root's index (the roots picked)
+    int variant = 0;         // its round robin (0: the first, or the only one)
+    std::uint32_t group = 0; // its round-robin group (0: none)
     int key_lo = 0;
     int key_hi = 127;
-    fs::path source;
+    fs::path source;         // a round robin's: the file's (or synthesized sound's) name and " rr<n>"
     in::Audio audio; // processed, then let go once encoded
     in::LoopFound loop;
     double lufs = 0.0;       // the processed sample's loudest momentary loudness (as played on two channels)
@@ -889,7 +1141,7 @@ e::SetState sound_state(const Recipe& r)
     // The recipe's settings as a factory sound (set_file.hpp's library).
     auto sound = std::make_unique<juce::DynamicObject>();
     sound->setProperty("name", juce::String(r.name));
-    sound->setProperty("family", "instruments");
+    sound->setProperty("family", juce::String(r.family.empty() ? "instruments" : r.family));
     juce::Array<juce::var> tracks;
     tracks.add(r.track.isObject() ? r.track : juce::var(new juce::DynamicObject()));
     sound->setProperty("tracks", tracks);
@@ -961,6 +1213,86 @@ void write_sound(const fs::path& path, const e::SetState& state, const std::vect
     }
 }
 
+// A 64-bit FNV-1a of a name: a sample's lo-fi seed, the same on every build.
+std::uint64_t name_hash(const std::string& s) noexcept
+{
+    std::uint64_t h = 0xcbf29ce484222325ull;
+    for (const char c : s) {
+        h = (h ^ static_cast<unsigned char>(c)) * 0x100000001b3ull;
+    }
+    return h;
+}
+
+// A zone's audio before trimming (issue #254, ADR 0297): read, or
+// synthesized at 44.1 kHz (at the zone's root, the layer's velocity for an
+// "each" set, a round robin's own seed), then the lo-fi chain (seeded by the
+// sample's name). A bed comes back made loopable, with its loop.
+struct SourceAudio {
+    in::Audio audio;
+    std::optional<in::Region> loop;
+};
+
+SourceAudio source_audio(const Recipe& r, const SampleSet& set, const Found& f, const Zone& z)
+{
+    constexpr double synth_rate = 44100.0;
+    const auto v = static_cast<std::uint64_t>(z.variant);
+    const auto vary = [&](std::uint64_t seed) { return v == 0 ? seed : in::mix_seed(seed, v); };
+    std::optional<in::LofiChain> lofi = set.lofi ? set.lofi : r.lofi;
+    if (lofi) {
+        lofi->seed = in::mix_seed(lofi->seed, name_hash(z.source.string()));
+    }
+    SourceAudio out;
+    if (set.synth == "bed") {
+        in::BedSettings b = set.bed;
+        b.seed = vary(b.seed);
+        const auto length = static_cast<std::int64_t>(std::llround(b.seconds * synth_rate));
+        const auto blend = static_cast<std::int64_t>(std::llround(set.bed_blend_s * synth_rate));
+        const auto pre = std::min(length, static_cast<std::int64_t>(std::ceil(r.loop_crossfade_ms * 0.001 * synth_rate)) + 1);
+        b.seconds = static_cast<double>(length + blend) / synth_rate;
+        in::Audio raw = in::synth_bed(b, synth_rate);
+        if (lofi && lofi->active()) {
+            in::apply_lofi(raw, *lofi);
+        }
+        in::LoopedAudio looped = in::make_loopable(raw, length, blend, pre);
+        out.audio = std::move(looped.audio);
+        out.loop = in::Region{looped.loop_start, looped.loop_end};
+        return out;
+    }
+    if (set.synth.empty()) {
+        out.audio = read_wav(f.file);
+    } else if (set.synth == "kick") {
+        in::KickSettings k = set.kick;
+        if (v != 0) {
+            k.seed = static_cast<std::uint32_t>(in::mix_seed(k.seed, v));
+        }
+        out.audio = in::synth_kick(k, synth_rate);
+    } else if (set.synth == "fm") {
+        in::FmSettings s = set.fm;
+        if (f.velocity >= 0.0) {
+            s.velocity = f.velocity;
+        }
+        out.audio = in::synth_fm(s, in::note_hz(z.root), synth_rate);
+    } else if (set.synth == "pluck") {
+        in::PluckSettings s = set.pluck;
+        if (f.velocity >= 0.0) {
+            s.velocity = f.velocity;
+        }
+        s.seed = in::mix_seed(s.seed, static_cast<std::uint64_t>(z.root) * 64 + v);
+        out.audio = in::synth_pluck(s, in::note_hz(z.root), synth_rate);
+    } else if (set.synth == "drum") {
+        in::DrumSettings s = set.drum;
+        if (f.velocity >= 0.0) {
+            s.velocity = f.velocity;
+        }
+        s.seed = vary(s.seed);
+        out.audio = in::synth_drum(s, synth_rate);
+    }
+    if (lofi && lofi->active()) {
+        in::apply_lofi(out.audio, *lofi);
+    }
+    return out;
+}
+
 Built build(const Recipe& r, const fs::path& sources, const fs::path& out_dir, std::uint64_t budget_bytes)
 {
     const auto started = std::chrono::steady_clock::now();
@@ -1004,145 +1336,165 @@ Built build(const Recipe& r, const fs::path& sources, const fs::path& out_dir, s
         }
     }
     // Each sample processed (a file in several layers once: they share it).
+    // A set's round robins (issue #254): its variations of each sample, the
+    // zones of one key and layer in a round-robin group of their own.
     std::map<fs::path, std::size_t> processed;
+    std::uint32_t next_group = 1;
     for (std::size_t i = 0; i < roots.size(); ++i) {
         for (std::size_t l = 0; l < r.layers.size(); ++l) {
-            Zone z;
             const Found& f = found.at({roots[i], l});
             const SampleSet& set = r.sets[f.set];
-            z.set = f.set;
-            z.root = set.fixed() ? roots[i] - set.shift : roots[i];
-            z.layer = l;
-            if (set.zone_lo >= 0) {
-                z.key_lo = set.zone_lo;
-                z.key_hi = set.zone_hi;
-            } else if (!r.spread) {
-                z.key_lo = z.key_hi = roots[i];
-            } else {
-                z.key_lo = spans[i].first;
-                z.key_hi = spans[i].second;
-            }
-            // The keys a loop is fitted to: the zone's recorded keys (a
-            // stretched edge zone's far keys would only blur the fit).
-            const int fit_lo = set.zone_lo < 0 && r.spread ? recorded[i].first : z.key_lo;
-            const int fit_hi = set.zone_lo < 0 && r.spread ? recorded[i].second : z.key_hi;
-            z.source = f.file;
-            z.layer_db = r.layers[l].gain_db;
-            z.set_db = set.gain_db;
-            if (set.pan) {
-                z.pan = *set.pan;
-            } else if (r.pan_lo != 0.0 || r.pan_hi != 0.0) {
-                const double t = static_cast<double>(z.root - r.key_lo) / std::max(1, r.key_hi - r.key_lo);
-                z.pan = std::clamp(r.pan_lo + (r.pan_hi - r.pan_lo) * t, -1.0, 1.0);
-            }
-            if (const auto seen = processed.find(z.source); seen != processed.end()) {
-                const Zone& first = b.zones[seen->second];
-                z.shared = seen->second;
-                z.loop = first.loop;
-                z.lufs = first.lufs - first.layer_db + z.layer_db;
-                z.peak_db = first.peak_db - first.layer_db + z.layer_db;
-                z.side_db = first.side_db;
-                z.mono = first.mono;
-                z.source_click_db = first.source_click_db;
-                z.source_ripple_db = first.source_ripple_db;
-                z.steady = first.steady;
-                z.late = first.late;
-                z.cents = first.cents;
-                z.measured_cents = first.measured_cents;
-                z.seconds = first.seconds;
-                b.zones.push_back(std::move(z));
-                continue;
-            }
-            processed[z.source] = b.zones.size();
-            in::Audio a = set.synth.empty() ? read_wav(z.source) : in::synth_kick(set.kick, 44100.0);
-            z.side_db = in::side_to_mid_db(a);
-            if (r.mono) {
-                in::MonoAlignment m;
-                a = r.mono_align_ms > 0.0 ? in::to_mono_aligned(a, r.mono_align_ms, &m) : in::to_mono(a);
-                z.mono = m;
-            }
-            if (r.sustain) {
-                in::TrimSettings head = r.trim;
-                head.tail_db = -300.0;
-                head.max_seconds = 0.0;
-                const in::TrimResult t = in::find_trim(a, head);
-                a = in::cut(a, t.start, a.frames());
-                if (t.start > 0) {
-                    in::fade_in(a, static_cast<std::int64_t>(a.rate * 0.001));
+            const std::uint32_t group = set.round_robins > 1 ? next_group++ : 0;
+            for (int variant = 0; variant < set.round_robins; ++variant) {
+                Zone z;
+                z.slot = i;
+                z.variant = variant;
+                z.group = group;
+                z.set = f.set;
+                z.root = set.fixed() ? roots[i] - set.shift : roots[i];
+                z.layer = l;
+                if (set.zone_lo >= 0) {
+                    z.key_lo = set.zone_lo;
+                    z.key_hi = set.zone_hi;
+                } else if (!r.spread) {
+                    z.key_lo = z.key_hi = roots[i];
+                } else {
+                    z.key_lo = spans[i].first;
+                    z.key_hi = spans[i].second;
                 }
-                const in::Region steady = in::steady_region(a, r.steady_db);
-                z.steady = steady;
-                in::LoopSearch search;
-                search.region = steady;
-                search.min_length = static_cast<std::int64_t>(r.loop_min_s * a.rate);
-                search.max_length = static_cast<std::int64_t>(r.loop_max_s * a.rate);
-                search.crossfade = static_cast<std::int64_t>(r.loop_crossfade_ms * 0.001 * a.rate);
-                search.latest_end = static_cast<std::int64_t>(r.loop_end_s * a.rate);
-                // The sample's pitch (measured: its own tuning), for the loop's
-                // period counts at the zone's other keys, and its fine tune.
-                const in::Audio mono = in::to_mono(a);
-                double cents = 0.0;
-                {
-                    const auto from = static_cast<std::size_t>(steady.start);
-                    const auto n = std::min<std::size_t>(static_cast<std::size_t>(steady.length()),
-                                                         static_cast<std::size_t>(a.rate));
-                    if (const auto c = in::pitch_cents_near(std::span<const float>(mono.channels[0].data() + from, n), a.rate,
-                                                            in::note_hz(z.root))) {
-                        cents = *c;
+                // The keys a loop is fitted to: the zone's recorded keys (a
+                // stretched edge zone's far keys would only blur the fit).
+                const int fit_lo = set.zone_lo < 0 && r.spread ? recorded[i].first : z.key_lo;
+                const int fit_hi = set.zone_lo < 0 && r.spread ? recorded[i].second : z.key_hi;
+                z.source = set.round_robins > 1 ? fs::path(f.file.string() + " rr" + std::to_string(variant + 1)) : f.file;
+                z.layer_db = r.layers[l].gain_db;
+                z.set_db = set.gain_db;
+                if (set.pan) {
+                    z.pan = *set.pan;
+                } else if (r.pan_lo != 0.0 || r.pan_hi != 0.0) {
+                    const double t = static_cast<double>(z.root - r.key_lo) / std::max(1, r.key_hi - r.key_lo);
+                    z.pan = std::clamp(r.pan_lo + (r.pan_hi - r.pan_lo) * t, -1.0, 1.0);
+                }
+                if (const auto seen = processed.find(z.source); seen != processed.end()) {
+                    const Zone& first = b.zones[seen->second];
+                    z.shared = seen->second;
+                    z.loop = first.loop;
+                    z.lufs = first.lufs - first.layer_db + z.layer_db;
+                    z.peak_db = first.peak_db - first.layer_db + z.layer_db;
+                    z.side_db = first.side_db;
+                    z.mono = first.mono;
+                    z.source_click_db = first.source_click_db;
+                    z.source_ripple_db = first.source_ripple_db;
+                    z.steady = first.steady;
+                    z.late = first.late;
+                    z.cents = first.cents;
+                    z.measured_cents = first.measured_cents;
+                    z.seconds = first.seconds;
+                    b.zones.push_back(std::move(z));
+                    continue;
+                }
+                processed[z.source] = b.zones.size();
+                SourceAudio src = source_audio(r, set, f, z);
+                in::Audio a = std::move(src.audio);
+                z.side_db = in::side_to_mid_db(a);
+                if (r.mono) {
+                    in::MonoAlignment m;
+                    a = r.mono_align_ms > 0.0 ? in::to_mono_aligned(a, r.mono_align_ms, &m) : in::to_mono(a);
+                    z.mono = m;
+                }
+                if (r.sustain && src.loop) {
+                    // A bed, looped as made: seamless, no search (issue #254).
+                    const in::Audio mono = in::to_mono(a);
+                    z.steady = *src.loop;
+                    z.loop.ok = true;
+                    z.loop.start = src.loop->start;
+                    z.loop.end = src.loop->end;
+                    z.loop.correlation = 1.0;
+                    z.source_click_db = in::click_score_db(mono.channels[0], a.rate, src.loop->start, src.loop->end);
+                    z.source_ripple_db = in::ripple_db(mono.channels[0], a.rate, src.loop->start, src.loop->end);
+                } else if (r.sustain) {
+                    in::TrimSettings head = r.trim;
+                    head.tail_db = -300.0;
+                    head.max_seconds = 0.0;
+                    const in::TrimResult t = in::find_trim(a, head);
+                    a = in::cut(a, t.start, a.frames());
+                    if (t.start > 0) {
+                        in::fade_in(a, static_cast<std::int64_t>(a.rate * 0.001));
                     }
-                }
-                z.measured_cents = cents;
-                z.cents = r.correction(cents);
-                search.period = a.rate / (in::note_hz(z.root) * std::exp2(cents / 1200.0));
-                for (int key = fit_lo; key <= fit_hi; ++key) {
-                    if (key != z.root) {
-                        search.ratios.push_back(std::exp2((key - z.root) / 12.0));
+                    const in::Region steady = in::steady_region(a, r.steady_db);
+                    z.steady = steady;
+                    in::LoopSearch search;
+                    search.region = steady;
+                    search.min_length = static_cast<std::int64_t>(r.loop_min_s * a.rate);
+                    search.max_length = static_cast<std::int64_t>(r.loop_max_s * a.rate);
+                    search.crossfade = static_cast<std::int64_t>(r.loop_crossfade_ms * 0.001 * a.rate);
+                    search.latest_end = static_cast<std::int64_t>(r.loop_end_s * a.rate);
+                    // The sample's pitch (measured: its own tuning), for the loop's
+                    // period counts at the zone's other keys, and its fine tune.
+                    const in::Audio mono = in::to_mono(a);
+                    double cents = 0.0;
+                    {
+                        const auto from = static_cast<std::size_t>(steady.start);
+                        const auto n = std::min<std::size_t>(static_cast<std::size_t>(steady.length()),
+                                                             static_cast<std::size_t>(a.rate));
+                        if (const auto c = in::pitch_cents_near(std::span<const float>(mono.channels[0].data() + from, n), a.rate,
+                                                                in::note_hz(z.root))) {
+                            cents = *c;
+                        }
                     }
-                }
-                z.loop = in::find_loop(a, search);
-                if (!z.loop.ok) {
-                    // No loop ends by end_seconds (the steady part starts late:
-                    // a slow swell): the loop ends as early as one of the longest
-                    // length fits after the steady part's start.
-                    search.latest_end = steady.start + std::max<std::int64_t>(64, search.crossfade) + search.max_length;
+                    z.measured_cents = cents;
+                    z.cents = r.correction(cents);
+                    search.period = a.rate / (in::note_hz(z.root) * std::exp2(cents / 1200.0));
+                    for (int key = fit_lo; key <= fit_hi; ++key) {
+                        if (key != z.root) {
+                            search.ratios.push_back(std::exp2((key - z.root) / 12.0));
+                        }
+                    }
                     z.loop = in::find_loop(a, search);
-                    z.late = true;
+                    if (!z.loop.ok) {
+                        // No loop ends by end_seconds (the steady part starts late:
+                        // a slow swell): the loop ends as early as one of the longest
+                        // length fits after the steady part's start.
+                        search.latest_end = steady.start + std::max<std::int64_t>(64, search.crossfade) + search.max_length;
+                        z.loop = in::find_loop(a, search);
+                        z.late = true;
+                    }
+                    if (!z.loop.ok) {
+                        throw BuildError(r.name + ": no loop in " + z.source.filename().string() + " (steady " +
+                                         std::to_string(steady.start / a.rate) + "-" + std::to_string(steady.end / a.rate) +
+                                         " s)");
+                    }
+                    z.source_click_db = in::click_score_db(mono.channels[0], a.rate, steady.start, steady.end);
+                    z.source_ripple_db = in::ripple_db(mono.channels[0], a.rate, steady.start, steady.end);
+                    a = in::cut(a, 0, z.loop.end);
+                } else {
+                    in::TrimSettings t = r.trim;
+                    t.max_seconds = r.max_seconds_at(z.root);
+                    in::TrimResult result;
+                    a = in::trim(a, t, &result);
+                    z.tail_cut = result.tail_cut;
+                    // The pitch, measured past the strike (100-500 ms).
+                    const in::Audio mono = in::to_mono(a);
+                    const auto from = std::min<std::size_t>(mono.channels[0].size(), static_cast<std::size_t>(0.1 * a.rate));
+                    const auto n = std::min<std::size_t>(mono.channels[0].size() - from, static_cast<std::size_t>(0.4 * a.rate));
+                    if (!r.pitched) {
+                        // a drum: no pitch to measure
+                    } else if (const auto m = measure_cents(r, std::span<const float>(mono.channels[0].data() + from, n),
+                                                            a.rate, z.root)) {
+                        z.measured_cents = *m;
+                        z.cents = r.correction(*m);
+                    }
+                    z.capped = result.capped;
                 }
-                if (!z.loop.ok) {
-                    throw BuildError(r.name + ": no loop in " + z.source.filename().string() + " (steady " +
-                                     std::to_string(steady.start / a.rate) + "-" + std::to_string(steady.end / a.rate) +
-                                     " s)");
-                }
-                z.source_click_db = in::click_score_db(mono.channels[0], a.rate, steady.start, steady.end);
-                z.source_ripple_db = in::ripple_db(mono.channels[0], a.rate, steady.start, steady.end);
-                a = in::cut(a, 0, z.loop.end);
-            } else {
-                in::TrimSettings t = r.trim;
-                t.max_seconds = r.max_seconds_at(z.root);
-                in::TrimResult result;
-                a = in::trim(a, t, &result);
-                z.tail_cut = result.tail_cut;
-                // The pitch, measured past the strike (100-500 ms).
-                const in::Audio mono = in::to_mono(a);
-                const auto from = std::min<std::size_t>(mono.channels[0].size(), static_cast<std::size_t>(0.1 * a.rate));
-                const auto n = std::min<std::size_t>(mono.channels[0].size() - from, static_cast<std::size_t>(0.4 * a.rate));
-                if (!r.pitched) {
-                    // a drum: no pitch to measure
-                } else if (const auto m = measure_cents(r, std::span<const float>(mono.channels[0].data() + from, n),
-                                                        a.rate, z.root)) {
-                    z.measured_cents = *m;
-                    z.cents = r.correction(*m);
-                }
-                z.capped = result.capped;
+                // As played: the zone's gain (the layer's) on top, a mono sample on
+                // both channels.
+                z.lufs = in::loudest_momentary_lufs(a) + (a.channel_count() == 1 ? 10.0 * std::log10(2.0) : 0.0) +
+                         z.layer_db;
+                z.peak_db = in::db_of_gain(in::peak(a)) + z.layer_db;
+                z.seconds = static_cast<double>(a.frames()) / a.rate;
+                z.audio = std::move(a);
+                b.zones.push_back(std::move(z));
             }
-            // As played: the zone's gain (the layer's) on top, a mono sample on
-            // both channels.
-            z.lufs = in::loudest_momentary_lufs(a) + (a.channel_count() == 1 ? 10.0 * std::log10(2.0) : 0.0) +
-                     z.layer_db;
-            z.peak_db = in::db_of_gain(in::peak(a)) + z.layer_db;
-            z.seconds = static_cast<double>(a.frames()) / a.rate;
-            z.audio = std::move(a);
-            b.zones.push_back(std::move(z));
         }
     }
     // Levels: one gain for the whole instrument, so the layers keep their
@@ -1155,10 +1507,24 @@ Built build(const Recipe& r, const fs::path& sources, const fs::path& out_dir, s
     // balance between its pieces).
     const std::size_t top = r.layers.size() - 1;
     std::vector<double> even(b.zones.size(), 0.0);
+    // The same root's loudest layer (the same round robin, else its first).
+    const auto loudest_layer = [&](std::size_t k) -> const Zone& {
+        const Zone& z = b.zones[k];
+        const Zone* first = nullptr;
+        for (const Zone& o : b.zones) {
+            if (o.slot == z.slot && o.layer == top) {
+                if (o.variant == z.variant) {
+                    return o;
+                }
+                first = first != nullptr ? first : &o;
+            }
+        }
+        return first != nullptr ? *first : z;
+    };
     if (r.even_layers) {
         double most = 0.0;
         for (std::size_t k = 0; k < b.zones.size(); ++k) {
-            const Zone& loud = b.zones[k - b.zones[k].layer + top]; // the same root's loudest layer
+            const Zone& loud = loudest_layer(k);
             even[k] = (loud.lufs - loud.layer_db) - (b.zones[k].lufs - b.zones[k].layer_db);
             most = std::max(most, std::abs(even[k]));
         }
@@ -1185,6 +1551,24 @@ Built build(const Recipe& r, const fs::path& sources, const fs::path& out_dir, s
             }
         }
         say("  keys evened toward each layer's median: at most %.1f dB\n", most);
+    }
+    // A round-robin group moves as one (issue #254): its variations keep
+    // their levels against each other, the group moved by its mean.
+    {
+        std::map<std::uint32_t, std::pair<double, int>> moves;
+        for (std::size_t k = 0; k < b.zones.size(); ++k) {
+            if (b.zones[k].group != 0) {
+                auto& [sum, count] = moves[b.zones[k].group];
+                sum += even[k];
+                ++count;
+            }
+        }
+        for (std::size_t k = 0; k < b.zones.size(); ++k) {
+            if (b.zones[k].group != 0) {
+                const auto& [sum, count] = moves[b.zones[k].group];
+                even[k] = sum / count;
+            }
+        }
     }
     for (std::size_t k = 0; k < b.zones.size(); ++k) {
         even[k] += b.zones[k].set_db;
@@ -1231,6 +1615,32 @@ Built build(const Recipe& r, const fs::path& sources, const fs::path& out_dir, s
         b.ogg_bytes += z.ogg.getSize();
         b.decoded_bytes += decoded.float_bytes();
         z.audio = {}; // let go
+    }
+    // Round robins (issue #254): how far apart each group's variations are.
+    {
+        std::map<std::uint32_t, std::pair<double, double>> levels; // group -> its quietest, loudest LUFS
+        std::map<std::uint32_t, int> sizes;
+        for (const Zone& z : b.zones) {
+            if (z.group == 0) {
+                continue;
+            }
+            const auto it = levels.try_emplace(z.group, z.lufs, z.lufs).first;
+            it->second.first = std::min(it->second.first, z.lufs);
+            it->second.second = std::max(it->second.second, z.lufs);
+            ++sizes[z.group];
+        }
+        if (!levels.empty()) {
+            double widest = 0.0;
+            int fewest = 1000;
+            int most = 0;
+            for (const auto& [g, lv] : levels) {
+                widest = std::max(widest, lv.second - lv.first);
+                fewest = std::min(fewest, sizes[g]);
+                most = std::max(most, sizes[g]);
+            }
+            say("  round robins: %zu groups of %d-%d variations; a group's levels at most %.1f dB apart\n",
+                levels.size(), fewest, most, widest);
+        }
     }
     // The stretched keys (full_keyboard, ADR 0292, 0293): a copy shifted far
     // peaks higher than its sample (a timpani 5 octaves up: +8 dBFS). Each
@@ -1334,6 +1744,7 @@ Built build(const Recipe& r, const fs::path& sources, const fs::path& out_dir, s
         k.fine_tune_cents = -z.cents; // + raises the pitch
         k.gain_db = z.zone_db;
         k.pan = z.pan;
+        k.group = z.group;
         if (r.sustain) {
             k.loop.on = true;
             k.loop.start = z.loop.start;
@@ -2166,26 +2577,55 @@ std::vector<std::string> split(const std::string& s, char by)
 int run(const Options& o)
 {
     const juce::var pack = read_json(o.pack);
+    const fs::path home = o.pack.parent_path(); // the definition's folder
+    const std::string definition = o.pack.filename().string();
     p::PackInfo info;
     info.name = text(pack, "name", "BASIC INSTRUMENTS");
     info.version = text(pack, "version");
     info.credits = text(pack, "credits");
     if (!p::PackFile::valid_version(info.version)) {
-        throw BuildError("instruments-pack.json: no valid version");
+        throw BuildError(definition + ": no valid version");
     }
     const double pack_budget = num(pack, "budget_mb", 150.0) * 1e6;
     const auto instrument_budget = static_cast<std::uint64_t>(num(pack, "instrument_budget_mb", 96.0) * 1e6);
+    const std::string family = text(pack, "family", "instruments");
     std::vector<Recipe> recipes;
     if (const juce::var& list = pack["recipes"]; list.isArray()) {
         for (const auto& item : *list.getArray()) {
-            recipes.push_back(read_recipe(o.pack.parent_path() / fs::path(item.toString().toStdString())));
+            recipes.push_back(read_recipe(home / fs::path(item.toString().toStdString())));
+        }
+    } else if (list.isString()) {
+        // A folder: every recipe in it, by name.
+        const fs::path folder = home / fs::path(list.toString().toStdString());
+        if (!fs::is_directory(folder)) {
+            throw BuildError(definition + ": no recipe folder " + folder.string());
+        }
+        std::vector<fs::path> files;
+        for (const auto& entry : fs::directory_iterator(folder)) {
+            if (entry.is_regular_file() && entry.path().extension() == ".json") {
+                files.push_back(entry.path());
+            }
+        }
+        std::sort(files.begin(), files.end());
+        for (const auto& file : files) {
+            recipes.push_back(read_recipe(file));
         }
     }
     if (recipes.empty()) {
-        throw BuildError("instruments-pack.json lists no recipes");
+        throw BuildError(definition + " lists no recipes");
+    }
+    for (Recipe& r : recipes) {
+        if (r.family.empty()) {
+            r.family = family;
+        }
+    }
+    // The sources: --sources, else the definition's "sources" (beside it), else none.
+    fs::path source_dir = o.sources;
+    if (source_dir.empty() && pack["sources"].isString()) {
+        source_dir = home / fs::path(pack["sources"].toString().toStdString());
     }
     say("instruments pack %s %s: %zu recipes; sources %s; out %s\n", info.name.c_str(), info.version.c_str(),
-        recipes.size(), o.sources.string().c_str(), o.out.string().c_str());
+        recipes.size(), source_dir.empty() ? "(none)" : source_dir.string().c_str(), o.out.string().c_str());
     fs::create_directories(o.out);
     std::vector<fs::path> sources;
     std::uint64_t decoded_total = 0;
@@ -2193,7 +2633,7 @@ int run(const Options& o)
         if (!o.only.empty() && std::find(o.only.begin(), o.only.end(), r.stem()) == o.only.end()) {
             continue;
         }
-        Built b = build(r, o.sources, o.out, instrument_budget);
+        Built b = build(r, source_dir, o.out, instrument_budget);
         check(r, b, o.out, o.demo);
         info.sounds.push_back({r.name, r.group, r.file});
         sources.push_back(b.sound_file);
@@ -2206,7 +2646,7 @@ int run(const Options& o)
             readme += line.toString().toStdString() + "\r\n";
         }
     }
-    readme += "\r\nInstruments:\r\n";
+    readme += "\r\n" + text(pack, "sounds_heading", "Instruments:") + "\r\n";
     for (std::size_t i = 0; i < info.sounds.size(); ++i) {
         const auto& r = *std::find_if(recipes.begin(), recipes.end(),
                                       [&](const Recipe& x) { return x.file == info.sounds[i].file; });
@@ -2223,7 +2663,22 @@ int run(const Options& o)
     if (!o.only.empty()) {
         say("\n(--only: the pack is written with these sounds alone)\n");
     }
-    const auto written = p::PackFile::write(pack_path, info, sources, {{"README.txt", readme}});
+    // The licence (issue #254): the definition's lines, or a file beside it.
+    std::vector<p::PackTextEntry> texts{{"README.txt", readme}};
+    if (const juce::var& licence = pack["licence"]; licence.isArray()) {
+        std::string lines;
+        for (const auto& line : *licence.getArray()) {
+            lines += line.toString().toStdString() + "\r\n";
+        }
+        texts.push_back({"LICENCE.txt", lines});
+    } else if (licence.isString()) {
+        const juce::File file = to_juce(home / fs::path(licence.toString().toStdString()));
+        if (!file.existsAsFile()) {
+            throw BuildError(definition + ": no licence file " + file.getFullPathName().toStdString());
+        }
+        texts.push_back({"LICENCE.txt", file.loadFileAsString().toStdString()});
+    }
+    const auto written = p::PackFile::write(pack_path, info, sources, texts);
     if (!written) {
         throw BuildError("the pack wasn't written: " + written.reason);
     }
@@ -2357,6 +2812,8 @@ int main(int argc, char** argv)
         try {
             if (arg == "--pack") {
                 o.pack = fs::path(value());
+            } else if (arg == "--recipes") {
+                o.pack = fs::path(value()) / "pack.json";
             } else if (arg == "--sources") {
                 o.sources = fs::path(value());
             } else if (arg == "--out") {
@@ -2376,9 +2833,9 @@ int main(int argc, char** argv)
             return 2;
         }
     }
-    if (o.pack.empty() || o.sources.empty() || o.out.empty()) {
-        std::fprintf(stderr, "usage: make_instruments_pack --pack <instruments-pack.json> --sources <folder> --out "
-                             "<folder> [--only <stem>,...] [--demo]\n");
+    if (o.pack.empty() || o.out.empty()) {
+        std::fprintf(stderr, "usage: make_instruments_pack (--pack <instruments-pack.json> | --recipes <folder with "
+                             "pack.json>) [--sources <folder>] --out <folder> [--only <stem>,...] [--demo]\n");
         return 2;
     }
     try {

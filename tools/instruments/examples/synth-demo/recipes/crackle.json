@@ -1,0 +1,27 @@
+{
+  "name": "VINYL CRACKLE",
+  "file": "vinyl-crackle.punk3sound",
+  "group": "textures",
+  "credit": "A vinyl crackle bed, 6 seconds, looped as made (seamless), with a little hiss. Synthesized, CC0-1.0.",
+  "samples": [
+    {"synth": "bed", "key": 60, "layer": "1",
+     "bed": {"kind": "crackle", "seconds": 6, "blend_seconds": 1, "density": 1.2, "color": 0.45, "seed": 60}}
+  ],
+  "layers": [
+    {"name": "1", "vels": [1, 127], "gain_db": 0}
+  ],
+  "spread": false,
+  "pitched": false,
+  "keys": [60, 60],
+  "sustain": true,
+  "loop": {"crossfade_ms": 50},
+  "lofi": {"lowpass_hz": 11000, "noise_db": -48, "noise_color": 0.3, "seed": 5},
+  "level": {"peak_db": -3, "target_lufs": -24},
+  "check": {"hold_seconds": 2, "max_click_db": 24, "max_ripple_db": 6},
+  "track": {
+    "amp": {"attack_seconds": 0.3, "decay_seconds": 1.0, "sustain_level": 1.0, "release_seconds": 1.0},
+    "filter": {"type": "off", "cutoff_hz": 20000, "resonance": 0, "env_octaves": 0},
+    "tape": {"on": false}
+  },
+  "channel": {"fx": {"slots": []}, "midi_fx": {"slots": []}}
+}

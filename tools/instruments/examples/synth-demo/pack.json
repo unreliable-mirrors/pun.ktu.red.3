@@ -1,0 +1,21 @@
+{
+  "about": "A tiny example pack (issue #254, ADR 0297): every sound synthesized by the builder (FM, the plucked string, the drum voices, a noise bed), each through the lo-fi chain, a kit with round robins. A pack's definition and recipes can live in any folder: scripts/make-instruments-pack.ps1 -Recipes tools/instruments/examples/synth-demo builds this one (no sources needed); the fast tests build it too. The recipe format is described at the top of make_instruments_pack.cpp.",
+  "name": "SYNTH DEMO",
+  "version": "0.1.0",
+  "credits": "Synthesized by the pun.ktu.red.3 pack builder (CC0-1.0).",
+  "budget_mb": 20,
+  "instrument_budget_mb": 16,
+  "sounds_heading": "Sounds:",
+  "readme": [
+    "pun.ktu.red.3 SYNTH DEMO pack",
+    "",
+    "An example of the pack builder: every sound in it is synthesized and worn by its",
+    "lo-fi chain. Install it in pun.ktu.red.3: drop this file on the app, or click",
+    "INSTALL PACK... in SOUNDS."
+  ],
+  "licence": [
+    "SYNTH DEMO is released under Creative Commons Zero (CC0-1.0, public domain):",
+    "the samples, the keymaps and the sound settings. Use it for anything."
+  ],
+  "recipes": "recipes/"
+}

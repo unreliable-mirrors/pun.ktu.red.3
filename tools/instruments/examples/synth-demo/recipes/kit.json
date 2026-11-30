@@ -1,0 +1,37 @@
+{
+  "name": "DEMO KIT",
+  "file": "demo-kit.punk3sound",
+  "group": "drums",
+  "credit": "A 3-piece kit (kick, snare, hat), each with 3 round robins, through an old sampler at 22 kHz with a gentle filter and 12 bits. Synthesized, CC0-1.0.",
+  "samples": [
+    {"synth": "drum", "key": 36, "layer": "1", "round_robins": 3,
+     "drum": {"kind": "kick", "decay": 1.2, "click": 0.5, "drive": 1.5, "variation": 0.4, "seed": 36}},
+    {"synth": "drum", "key": 38, "layer": "1", "round_robins": 3, "gain_db": -2,
+     "drum": {"kind": "snare", "tone": 0.45, "color": 0.55, "variation": 0.5, "seed": 38}},
+    {"synth": "drum", "key": 42, "layer": "1", "round_robins": 3, "gain_db": -6, "pan": -0.2,
+     "drum": {"kind": "hat", "variation": 0.5, "seed": 42}}
+  ],
+  "layers": [
+    {"name": "1", "vels": [1, 127], "gain_db": 0}
+  ],
+  "spread": false,
+  "pitched": false,
+  "keys": [36, 42],
+  "sustain": false,
+  "lofi": {"rate_hz": 22050, "filter_order": 2, "bits": 12, "drive_db": 3, "noise_db": -72, "seed": 3},
+  "trim": {"head_db": -40, "pre_ms": 2, "tail_db": -60, "fade_ms": 30, "max_seconds": [[36, 1.5], [42, 1.5]]},
+  "level": {"peak_db": -3, "target_lufs": -15, "even_keys_db": 30},
+  "check": {"hold_seconds": 1.0, "max_spread_db": 12},
+  "demo": {"bpm": 92, "steps_per_beat": 4, "repeat": 2, "lanes": [
+    {"key": 36, "vel": 112, "hits": "x.....x...x....."},
+    {"key": 38, "vel": 105, "hits": "....x.......x..."},
+    {"key": 42, "vel": 90, "hits": "x.x.x.x.x.x.x.xo"}
+  ]},
+  "track": {
+    "amp": {"attack_seconds": 0.0, "decay_seconds": 1.0, "sustain_level": 1.0, "release_seconds": 1.5},
+    "filter": {"type": "off", "cutoff_hz": 20000, "resonance": 0, "env_octaves": 0},
+    "tape": {"on": false}
+  },
+  "channel": {"fx": {"slots": [{"type": "lofi", "on": true, "mix": 1, "params": [0.2, 0, 0, 0, 0, 0, 0, 0]}]},
+              "midi_fx": {"slots": []}}
+}

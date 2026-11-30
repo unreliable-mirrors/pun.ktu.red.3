@@ -1,0 +1,33 @@
+{
+  "name": "PLUCK",
+  "file": "pluck.punk3sound",
+  "group": "bass_guitar",
+  "credit": "A plucked string (Karplus-Strong family): muted at soft velocities, open at hard ones, a small body, 12 bits. Synthesized, CC0-1.0.",
+  "samples": [
+    {"synth": "pluck", "layer": "muted", "pluck": {
+      "position": 0.18, "damping": 0.45, "decay_seconds": 2.5, "brightness": 0.65, "body": 0.3, "body_hz": 110,
+      "muted": true, "mute_seconds": 0.3, "seconds": 1.0, "velocity": 0.9, "seed": 7}},
+    {"synth": "pluck", "layer": "open", "pluck": {
+      "position": 0.18, "damping": 0.45, "decay_seconds": 2.5, "brightness": 0.65, "body": 0.3, "body_hz": 110,
+      "seconds": 3.0, "velocity": 1.0, "seed": 7}}
+  ],
+  "layers": [
+    {"name": "muted", "vels": [1, 60], "gain_db": 0},
+    {"name": "open", "vels": [61, 127], "gain_db": 0}
+  ],
+  "keys": [40, 64],
+  "spacing": 6,
+  "full_keyboard": false,
+  "sustain": false,
+  "lofi": {"bits": 12, "drive_db": 3, "lowpass_hz": 7000, "noise_db": -72, "seed": 11},
+  "trim": {"head_db": -40, "pre_ms": 2, "tail_db": -60, "fade_ms": 30, "max_seconds": [[40, 3.0], [64, 2.5]]},
+  "level": {"peak_db": -1.5, "target_lufs": -18},
+  "check": {"hold_seconds": 1.0, "max_spread_db": 6, "max_cents": 50},
+  "track": {
+    "amp": {"attack_seconds": 0.0, "decay_seconds": 1.0, "sustain_level": 1.0, "release_seconds": 0.2},
+    "filter": {"type": "off", "cutoff_hz": 20000, "resonance": 0, "env_octaves": 0},
+    "tape": {"on": false}
+  },
+  "channel": {"fx": {"slots": [{"type": "lofi", "on": true, "mix": 1, "params": [0.2, 0, 0, 0, 0, 0, 0, 0]}]},
+              "midi_fx": {"slots": []}}
+}

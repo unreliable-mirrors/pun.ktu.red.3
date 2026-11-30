@@ -784,7 +784,7 @@ Audio synth_kick(const KickSettings& s, double rate)
     a.channels.assign(1, std::vector<float>(idx(n)));
     auto& y = a.channels[0];
     double phase = 0.0;
-    std::uint32_t seed = 0x2545f491u; // fixed: the same kick every build
+    std::uint32_t seed = s.seed; // fixed by default: the same kick every build
     double hp_x = 0.0;
     double hp_y = 0.0;
     const double hp = std::exp(-2.0 * std::numbers::pi * 1500.0 / rate); // the click's high-pass

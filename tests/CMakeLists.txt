@@ -106,6 +106,7 @@ pun_add_test_suite(tests_fast fast
     fast/fm_test.cpp
     fast/instruments_test.cpp
     fast/instrument_dsp_test.cpp
+    fast/instrument_synth_test.cpp
     fast/track_channels_test.cpp
     fast/track_solo_test.cpp
     fast/track_fx_test.cpp
@@ -214,6 +215,18 @@ add_test(NAME "fast.offline render tool writes a WAV file"
     COMMAND offline_render --seconds 1 --random-blocks
             --out "${CMAKE_CURRENT_BINARY_DIR}/offline_render_smoke.wav")
 set_tests_properties("fast.offline render tool writes a WAV file" PROPERTIES LABELS fast)
+
+# Issue #254: the pack builder builds its example pack, every sound
+# synthesized (tools/instruments/examples/synth-demo: FM, a plucked string, a
+# kit with round robins, a noise bed, each through the lo-fi chain), from its
+# folder, and checks each sound by rendering it: exit 0 when all pass.
+if(TARGET make_instruments_pack)
+    add_test(NAME "fast.pack builder builds the synth demo pack from its folder"
+        COMMAND make_instruments_pack
+                --recipes "${PROJECT_SOURCE_DIR}/tools/instruments/examples/synth-demo"
+                --out "${CMAKE_CURRENT_BINARY_DIR}/synth_demo_pack")
+    set_tests_properties("fast.pack builder builds the synth demo pack from its folder" PROPERTIES LABELS fast)
+endif()
 
 # Platform tests (issues #5, #6): the audio device adapter against a fake JUCE
 # driver, and the input sources, manager and mapping files. These link

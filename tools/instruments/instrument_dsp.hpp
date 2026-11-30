@@ -21,6 +21,9 @@
 // - Checks on a render: a click score (the second difference's energy in
 //   short windows, the worst over the median), a level ripple, and a fine
 //   pitch near an expected frequency.
+// - Synthesis voices and the lo-fi chain (issue #254, ADR 0297;
+//   instrument_synth.cpp): FM, a plucked string, drum voices, noise beds
+//   (made loopable), and an old sampler / tape chain, all seeded.
 
 #include <cstddef>
 #include <cstdint>
@@ -227,8 +230,198 @@ struct KickSettings {
     double click_ms = 3.0;
     double drive = 1.6;
     double seconds = 1.0;
+    std::uint32_t seed = 0x2545f491u; // the click's noise (issue #254: a round robin's own)
 };
 [[nodiscard]] Audio synth_kick(const KickSettings& s, double rate);
+
+// ---- synthesis voices (issue #254, ADR 0297) ------------------------------
+//
+// Rendered offline into samples, then keymapped like recordings. All of
+// them deterministic: the same settings and seed give the same samples on
+// every build (our own random numbers, not the standard library's
+// distributions).
+
+// A seeded random source (splitmix64 into xorshift64*).
+class Rng {
+public:
+    explicit Rng(std::uint64_t seed) noexcept;
+    [[nodiscard]] double uniform() noexcept; // [0, 1)
+    [[nodiscard]] double bipolar() noexcept; // [-1, 1)
+    [[nodiscard]] double normal() noexcept;  // mean 0, deviation 1 (Box-Muller)
+
+private:
+    std::uint64_t state_;
+};
+
+// A seed mixed with a value (a key, a layer, a round robin's index): another
+// seed, as deterministic.
+[[nodiscard]] std::uint64_t mix_seed(std::uint64_t seed, std::uint64_t value) noexcept;
+
+// An envelope over a note of `seconds`, ended at `off` seconds: a linear
+// attack, then an exponential fall (time constant decay_ms, to 1/e of the
+// way) toward the sustain level, then from wherever it is at `off` an
+// exponential release (time constant release_ms).
+struct Envelope {
+    double attack_ms = 2.0;
+    double decay_ms = 400.0;
+    double sustain = 0.0;     // 0..1
+    double release_ms = 150.0;
+
+    [[nodiscard]] double at(double t, double off) const noexcept;
+};
+
+// FM: 2-4 sine operators. An operator either is heard (a carrier, `to` -1)
+// or modulates the phase of a lower-numbered operator (`to`), its level then
+// its modulation index (radians). Each has its envelope; velocity scales an
+// operator's level by `velocity` of the way (0: not at all, 1: level x
+// velocity: a modulator brighter, a carrier louder, the harder the note);
+// key_scale lowers a level the higher the note (x (hz / 261.63)^-key_scale);
+// feedback feeds an operator's output back into its own phase. The heard
+// sum is divided by the carriers' levels at full velocity, so a note peaks
+// near 1 at most. Mono. Throws std::invalid_argument for fewer than 2 or more
+// than 4 operators, or a `to` that isn't a lower operator.
+struct FmOperator {
+    double ratio = 1.0;        // of the note's frequency
+    double fixed_hz = 0.0;     // > 0: this frequency whatever the note
+    double detune_cents = 0.0;
+    double level = 1.0;
+    double velocity = 0.0;     // 0..1
+    double key_scale = 0.0;
+    double feedback = 0.0;     // 0..1
+    int to = -1;               // the operator it modulates; -1: a carrier
+    Envelope env;
+};
+struct FmSettings {
+    std::vector<FmOperator> operators;
+    double seconds = 2.0;      // rendered
+    double hold_seconds = 1.5; // the note's end: the envelopes release
+    double velocity = 1.0;     // 0..1 (the builder sets it per layer)
+};
+[[nodiscard]] Audio synth_fm(const FmSettings& s, double hz, double rate);
+
+// A plucked string (Karplus-Strong family): a burst of seeded noise, low-
+// passed by brightness (more with a softer note) and combed at the pluck
+// position, circulates in a delay line tuned to the note (a first-order
+// all-pass for the fraction of a sample) through a loss filter (damping:
+// the highs die faster than the fundamental) at a gain that brings the
+// fundamental down 60 dB in decay_seconds; then a body (resonances at
+// body_hz, 2.3 and 4.1 times it) mixed in by `body`. Muted: a palm mute,
+// decay_seconds at most mute_seconds, damped and duller. The peak is 0.9 x
+// velocity. Mono.
+struct PluckSettings {
+    double position = 0.2;      // 0.02..0.5 of the string from its end
+    double damping = 0.4;       // 0..1
+    double decay_seconds = 3.0; // the fundamental to -60 dB
+    double brightness = 0.7;    // 0..1
+    double body = 0.25;         // 0..1
+    double body_hz = 120.0;
+    bool muted = false;
+    double mute_seconds = 0.3;
+    double seconds = 3.0;
+    double velocity = 1.0;      // 0..1
+    std::uint64_t seed = 1;
+};
+[[nodiscard]] Audio synth_pluck(const PluckSettings& s, double hz, double rate);
+
+// Drum voices: noise, tones and envelopes per kind. tune (semitones) moves
+// the kind's pitches, decay scales its decays, tone sets the tonal part
+// against the noise (a snare's drum against its wires, a hat's metal against
+// its hiss, a tom's skin against its attack), color the noise's brightness,
+// click the attack; drive a tanh (1: clean). velocity (0..1) brightens the
+// noise and the click. `variation` (0..1) is how far the seed moves each hit
+// (pitch +-3 %, decays +-15 %, tone and color +-0.1, level down to -1.5 dB
+// at 1): round robins are the same settings with other seeds. The peak is 1
+// less the variation's level. Mono. An open hat is a hat with a long decay
+// (x 6 or more).
+enum class DrumKind { kick, snare, hat, tom, rim, clap, shaker };
+[[nodiscard]] std::optional<DrumKind> drum_kind_of(std::string_view name) noexcept;
+struct DrumSettings {
+    DrumKind kind = DrumKind::snare;
+    double tune = 0.0;
+    double decay = 1.0;
+    double tone = 0.5;
+    double color = 0.5;
+    double click = 0.5;
+    double drive = 1.0;
+    double seconds = 0.0;   // 0: the kind's own length
+    double velocity = 1.0;
+    double variation = 0.0;
+    std::uint64_t seed = 1;
+};
+[[nodiscard]] Audio synth_drum(const DrumSettings& s, double rate);
+
+// Noise beds, long and stereo (width 0: both channels the same, 1:
+// independent): vinyl crackle (ticks and pops on a quiet surface), tape
+// hiss, rain (a wash and drops) and radio static (band-limited noise in
+// bursts, a faint whistle). density scales the events (ticks, drops,
+// bursts), color the brightness. `seconds` long, the peak at 0.9; made
+// loopable by make_loopable.
+enum class BedKind { crackle, hiss, rain, radio_static };
+[[nodiscard]] std::optional<BedKind> bed_kind_of(std::string_view name) noexcept; // "static" for radio_static
+struct BedSettings {
+    BedKind kind = BedKind::hiss;
+    double seconds = 8.0;
+    double density = 1.0;
+    double color = 0.5;
+    double width = 1.0;
+    std::uint64_t seed = 1;
+};
+[[nodiscard]] Audio synth_bed(const BedSettings& s, double rate);
+
+// A sound made into a seamless loop of `length` frames: its frames past
+// `length` (at least `blend` of them) are blended into its first `blend`
+// (equal power, for noise), so the cycle wraps without a seam; then the
+// cycle's last `pre` frames go before it, so the engine's X-Fade (which
+// crossfades [end - X, end) into [start - X, start), X <= pre) blends two
+// identical stretches. The loop is [pre, pre + length).
+struct LoopedAudio {
+    Audio audio;
+    std::int64_t loop_start = 0;
+    std::int64_t loop_end = 0;
+};
+[[nodiscard]] LoopedAudio make_loopable(const Audio& a, std::int64_t length, std::int64_t blend, std::int64_t pre);
+
+// ---- the lo-fi chain (issue #254, ADR 0297) -------------------------------
+//
+// Per sound, after rendering or reading, in this order:
+// - resampled down to rate_hz through an old sampler's filter (a
+//   Butterworth of filter_order at filter_hz: a gentle one lets some
+//   aliasing through), quantized to `bits`, and back up (band-limited, or
+//   `hold`: each sample held, its images left), through the same filter;
+// - `bits` alone when not resampled;
+// - tape saturation (drive dB into a slightly asymmetric tanh, its DC taken
+//   out, the peak no higher than the input's);
+// - wow and flutter (the same on every channel: one tape), in cents, the
+//   flutter with a little random drift;
+// - a low-pass (2nd order, Q 0.707);
+// - added noise, RMS at noise_db dBFS, from white (noise_color 0) to pink
+//   (1), each channel its own.
+// Seeded: the same seed gives the same result. A part at its default is off.
+struct LofiChain {
+    double rate_hz = 0.0;     // > 0: resampled
+    double filter_hz = 0.0;   // 0: 0.45 x rate_hz
+    int filter_order = 4;     // 2, 4, 6 or 8
+    bool hold = false;
+    int bits = 0;             // 1..24; 0: off
+    double drive_db = 0.0;
+    double wow_cents = 0.0;
+    double wow_hz = 0.7;
+    double flutter_cents = 0.0;
+    double flutter_hz = 9.0;
+    double lowpass_hz = 0.0;  // 0: off
+    double noise_db = -300.0; // <= -200: none
+    double noise_color = 0.5;
+    std::uint64_t seed = 1;
+
+    [[nodiscard]] bool active() const noexcept;
+};
+void apply_lofi(Audio& a, const LofiChain& c);
+
+// Resampling for the chain (and its tests): `x` at from_rate to to_rate,
+// band-limited to cutoff_hz (a Blackman-windowed sinc; 0: 0.48 of the lower
+// rate). The length scales with the rates.
+[[nodiscard]] std::vector<float> resample(const std::vector<float>& x, double from_rate, double to_rate,
+                                          double cutoff_hz = 0.0);
 
 // MIDI note -> Hz (A4 = 69 = 440 Hz).
 [[nodiscard]] double note_hz(double note) noexcept;

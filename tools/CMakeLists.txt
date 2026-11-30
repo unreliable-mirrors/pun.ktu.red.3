@@ -6,14 +6,18 @@
 # The instruments pack builder (issue #247, ADR 0285, 0289):
 #   instrument_dsp        trimming, loop finding, levels and the render
 #                         checks' measures; plain C++ (no JUCE, no engine),
-#                         so tests_fast checks it on synthetic audio
+#                         so tests_fast checks it on synthetic audio;
+#                         and (issue #254, ADR 0297) the synthesis voices
+#                         (FM, the plucked string, drums, noise beds) and
+#                         the lo-fi chain, instrument_synth.cpp
 #   make_instruments_pack the builder (JUCE for WAV read and Ogg write, the
 #                         platform's sound and pack files, the engine for
 #                         the checks by rendering); run it through
 #                         scripts/make-instruments-pack.ps1
 
 add_library(instrument_dsp STATIC
-    instruments/instrument_dsp.cpp)
+    instruments/instrument_dsp.cpp
+    instruments/instrument_synth.cpp)
 target_include_directories(instrument_dsp PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/instruments")
 pun_target_defaults(instrument_dsp)
 pun_precompile_std(instrument_dsp)
