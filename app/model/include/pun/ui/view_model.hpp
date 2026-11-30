@@ -26,6 +26,7 @@
 #include <pun/engine/take.hpp>
 #include <pun/engine/track.hpp>
 #include <pun/ui/factory_sounds.hpp>
+#include <pun/ui/spectrum_taps.hpp>
 #include <pun/ui/trim_audition.hpp>
 #include <pun/ui/view_state.hpp>
 
@@ -592,6 +593,13 @@ public:
     // Frame statistics: events drained by the last update().
     [[nodiscard]] std::size_t last_drained() const noexcept { return last_drained_; }
 
+    // Issue #224 (ADR 0249, 0262): the SPECTRUM's taps over the engine. A
+    // view wants a point while it shows it (spectrum().want / unwant) and
+    // draws spectrum().find(point, track); update() polls them about 30
+    // times a second (dirty_spectrum when a curve moved).
+    [[nodiscard]] SpectrumTaps& spectrum() noexcept { return spectrum_; }
+    [[nodiscard]] const SpectrumTaps& spectrum() const noexcept { return spectrum_; }
+
 private:
     // Issue #172: Engine::reset_track, shown in state() at once.
     void reset_track(std::size_t track);
@@ -673,6 +681,8 @@ private:
     std::uint64_t callback_seconds_ = 0; // full seconds that had callbacks
     bool have_xruns_ = false;
     int last_xruns_ = 0;
+    EngineAnalysisTaps spectrum_source_; // issue #224
+    SpectrumTaps spectrum_;
 };
 
 } // namespace pun::ui

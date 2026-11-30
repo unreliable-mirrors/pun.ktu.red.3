@@ -332,6 +332,7 @@ if(TARGET ui_model AND TARGET ui_controls)
         fast/sound_in_test.cpp
         fast/sound_in_ui_test.cpp
         fast/sound_picker_ui_test.cpp
+        fast/spectrum_test.cpp
         fast/switcher_test.cpp
         fast/switcher_tiles_ui_test.cpp
         fast/tempo_from_loop_test.cpp

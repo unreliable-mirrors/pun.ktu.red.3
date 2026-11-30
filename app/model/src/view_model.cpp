@@ -16,7 +16,10 @@ constexpr double cpu_window_ms = 1000.0; // 0070: the worst of the last second
 constexpr double sound_poll_ms = 250.0;  // the selected track's sound, between take events
 } // namespace
 
-ViewModel::ViewModel(engine::Engine& engine, CommandSink send) : engine_(engine), send_(std::move(send)) {}
+ViewModel::ViewModel(engine::Engine& engine, CommandSink send)
+    : engine_(engine), send_(std::move(send)), spectrum_source_(engine), spectrum_(spectrum_source_)
+{
+}
 
 std::uint32_t ViewModel::update(double now_ms)
 {
@@ -70,6 +73,10 @@ std::uint32_t ViewModel::update(double now_ms)
         if (level != cpu.monitor.level() || count != cpu.monitor.alarm_dropouts()) {
             dirty |= dirty_cpu;
         }
+    }
+    // Issue #224: the SPECTRUM's taps, about 30 times a second.
+    if (spectrum_.poll(now_ms)) {
+        dirty |= dirty_spectrum;
     }
     dirty |= pending_dirty_;
     pending_dirty_ = dirty_none;

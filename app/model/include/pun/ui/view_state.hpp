@@ -360,6 +360,7 @@ enum Dirty : std::uint32_t {
     dirty_master_tab = 1u << 13, // the master chain, CUE and the outputs (issue #87; ViewModel::master_tab())
     dirty_modulators = 1u << 14, // the modulator bank: types, settings, ON, target counts (issue #120; ViewModel::modulators())
     dirty_chain = 1u << 15,      // the SONG CHAIN: its steps, LOOP, or a chain_position event (issue #146; ViewModel::chain())
+    dirty_spectrum = 1u << 16,   // a SPECTRUM tap's curve or peak line moved (issue #224; ViewModel::spectrum())
 };
 
 // Folds one engine event into the state. Meter peaks take the larger of
