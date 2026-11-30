@@ -10,6 +10,9 @@
 // Esc cancels, DON'T SAVE goes on, Enter saves and goes on, a failed save
 // stops; the box eats every key. An older .punset set (ADR 0189) opens, by
 // OPEN... and OPEN RECENT; SAVE keeps its name, SAVE AS... offers .punk3.
+// The stage box's keys (issue #235, ADR 0274): Left / Right / Tab move the
+// highlight with wrap-around, Enter presses it, Esc cancels, the ENTER hint
+// moves along, OS repeat moves once.
 
 #include "SetSession.h"
 #include "TopBar.h"
@@ -434,6 +437,189 @@ TEST_CASE("set session: the unsaved box asks before NEW, OPEN and quitting", "[u
     CHECK(pun::platform::SetFile::read(r.temp.dir / "keep.punk3").state->transport.tempo_bpm == 170.0);
     CHECK(s.name() == "UNTITLED");
     CHECK(r.tempo() == e::SetTransport{}.tempo_bpm);
+}
+
+namespace {
+
+// A key pressed on the box, then let go (the box ignores OS repeat until a
+// key change says the key is up; synthetic keys are never down).
+bool tap_key(pun::app::StagePrompt& p, int code, juce::ModifierKeys mods = {})
+{
+    const bool eaten = p.keyPressed(juce::KeyPress(code, mods, 0));
+    (void)p.keyStateChanged(false);
+    return eaten;
+}
+
+} // namespace
+
+TEST_CASE("set session: the quit box's keys: Left / Right / Tab move the highlight, Enter presses it",
+          "[ui][sets][prompt]")
+{
+    using K = juce::KeyPress;
+    Rig r;
+    auto& s = *r.session;
+    auto& p = s.prompt();
+    int quits = 0;
+    const auto quit = [&quits] { ++quits; };
+    REQUIRE(r.model.set_tempo(150.0));
+
+    // The highlight starts on SAVE, the Enter button; ENTER under it, ESC
+    // under CANCEL.
+    s.request_quit(quit);
+    REQUIRE(p.asking());
+    CHECK(p.highlighted() == 0);
+    CHECK(p.key_hint(0) == "ENTER");
+    CHECK(p.key_hint(1) == "");
+    CHECK(p.key_hint(2) == "ESC");
+
+    // Right moves it; the ENTER hint goes along.
+    CHECK(tap_key(p, K::rightKey));
+    CHECK(p.highlighted() == 1);
+    CHECK(p.key_hint(0) == "");
+    CHECK(p.key_hint(1) == "ENTER");
+    CHECK(p.key_hint(2) == "ESC");
+    // OS key repeat (no key change in between) moves it once per press.
+    CHECK(p.keyPressed(K(K::rightKey)));
+    CHECK(p.keyPressed(K(K::rightKey)));
+    CHECK(p.highlighted() == 2);
+    CHECK(p.key_hint(2) == "ENTER / ESC");
+    (void)p.keyStateChanged(false);
+    // Wrapping at both ends.
+    CHECK(tap_key(p, K::rightKey));
+    CHECK(p.highlighted() == 0);
+    CHECK(tap_key(p, K::leftKey));
+    CHECK(p.highlighted() == 2);
+    CHECK(tap_key(p, K::leftKey));
+    CHECK(p.highlighted() == 1);
+    // Tab / Shift+Tab as Right / Left.
+    CHECK(tap_key(p, K::tabKey));
+    CHECK(p.highlighted() == 2);
+    CHECK(tap_key(p, K::tabKey));
+    CHECK(p.highlighted() == 0);
+    CHECK(tap_key(p, K::tabKey, juce::ModifierKeys::shiftModifier));
+    CHECK(p.highlighted() == 2);
+    CHECK(tap_key(p, K::tabKey, juce::ModifierKeys::shiftModifier));
+    CHECK(p.highlighted() == 1);
+    // Other keys are eaten and move nothing.
+    CHECK(tap_key(p, 'a'));
+    CHECK(tap_key(p, K::upKey));
+    CHECK(p.highlighted() == 1);
+    CHECK(p.asking());
+
+    // Esc is CANCEL wherever the highlight is.
+    CHECK(tap_key(p, K::escapeKey));
+    CHECK_FALSE(p.asking());
+    CHECK(quits == 0);
+    CHECK_FALSE(s.flow().busy());
+
+    // Enter on CANCEL cancels; asked again, the highlight is back on SAVE.
+    s.request_quit(quit);
+    REQUIRE(p.asking());
+    CHECK(p.highlighted() == 0);
+    CHECK(tap_key(p, K::leftKey));
+    CHECK(tap_key(p, K::returnKey));
+    CHECK_FALSE(p.asking());
+    CHECK(quits == 0);
+    CHECK(r.choosers == 0);
+    CHECK_FALSE(s.flow().busy());
+
+    // Enter on SAVE (untitled): SAVE AS... first; cancelled there, the quit stops.
+    s.request_quit(quit);
+    REQUIRE(p.asking());
+    r.next_choice.clear();
+    CHECK(tap_key(p, K::returnKey));
+    CHECK(r.choosers == 1);
+    CHECK(r.last_chooser_saves);
+    CHECK(quits == 0);
+    CHECK_FALSE(s.flow().busy());
+
+    // Enter on DON'T SAVE: quits.
+    s.request_quit(quit);
+    REQUIRE(p.asking());
+    CHECK(tap_key(p, K::rightKey));
+    CHECK(p.key_hint(1) == "ENTER");
+    CHECK(tap_key(p, K::returnKey));
+    CHECK_FALSE(p.asking());
+    CHECK(quits == 1);
+    CHECK(r.choosers == 1);
+
+    // A tap still presses what it taps, wherever the highlight is.
+    s.request_quit(quit);
+    REQUIRE(p.asking());
+    CHECK(tap_key(p, K::rightKey));
+    p.press(2);
+    CHECK_FALSE(p.asking());
+    CHECK(quits == 1);
+}
+
+TEST_CASE("stage box: any box's keys: the highlight from the default button, wrap, Enter, Esc", "[ui][prompt]")
+{
+    using K = juce::KeyPress;
+    using pun::app::StagePrompt;
+    juce::ScopedJuceInitialiser_GUI juce_init;
+    juce::Component host;
+    host.setBounds(0, 0, 1280, 720);
+    StagePrompt p;
+    host.addChildComponent(p);
+    std::vector<int> chosen;
+    const auto ask = [&](std::vector<StagePrompt::Button> buttons, int enter, int escape) {
+        p.ask("OVERWRITE GLASSPAD?", "PADS ALREADY HOLDS GLASSPAD", std::move(buttons), enter, escape,
+              [&chosen](int i) { chosen.push_back(i); });
+    };
+
+    // Two buttons: OVERWRITE (Enter), CANCEL (Esc).
+    ask({{"OVERWRITE"}, {"CANCEL"}}, 0, 1);
+    REQUIRE(p.asking());
+    CHECK(p.highlighted() == 0);
+    CHECK(p.key_hint(0) == "ENTER");
+    CHECK(p.key_hint(1) == "ESC");
+    CHECK(p.key_hint(2) == "");
+    CHECK(tap_key(p, K::rightKey));
+    CHECK(p.highlighted() == 1);
+    CHECK(p.key_hint(0) == "");
+    CHECK(p.key_hint(1) == "ENTER / ESC");
+    CHECK(tap_key(p, K::rightKey)); // wraps
+    CHECK(p.highlighted() == 0);
+    CHECK(tap_key(p, K::leftKey)); // wraps
+    CHECK(p.highlighted() == 1);
+    CHECK(p.keyPressed(K(K::returnKey))); // not let go: see below
+    CHECK(chosen == std::vector<int>{1});
+    CHECK_FALSE(p.asking());
+
+    // Asked again (the Enter let go meanwhile): back on the default button,
+    // and the first Enter counts.
+    ask({{"OVERWRITE"}, {"CANCEL"}}, 0, 1);
+    CHECK(p.highlighted() == 0);
+    CHECK(tap_key(p, K::tabKey));
+    CHECK(tap_key(p, K::tabKey, juce::ModifierKeys::shiftModifier));
+    CHECK(tap_key(p, K::returnKey));
+    CHECK(chosen == std::vector<int>{1, 0});
+
+    // Esc presses the cancel button, not the highlighted one.
+    ask({{"OVERWRITE"}, {"CANCEL"}}, 0, 1);
+    CHECK(tap_key(p, K::escapeKey));
+    CHECK(chosen == std::vector<int>{1, 0, 1});
+
+    // The default button need not be the first; one button never moves.
+    ask({{"A"}, {"B"}, {"C"}}, 2, 0);
+    CHECK(p.highlighted() == 2);
+    CHECK(p.key_hint(0) == "ESC");
+    CHECK(p.key_hint(2) == "ENTER");
+    CHECK(tap_key(p, K::rightKey));
+    CHECK(p.highlighted() == 0);
+    CHECK(p.key_hint(0) == "ENTER / ESC");
+    p.dismiss();
+    ask({{"OK"}}, 0, 0);
+    CHECK(tap_key(p, K::rightKey));
+    CHECK(tap_key(p, K::leftKey));
+    CHECK(p.highlighted() == 0);
+    CHECK(p.key_hint(0) == "ENTER / ESC");
+    CHECK(tap_key(p, K::returnKey));
+    CHECK(chosen == std::vector<int>{1, 0, 1, 0});
+
+    // Keys while hidden do nothing.
+    CHECK(tap_key(p, K::returnKey));
+    CHECK(chosen == std::vector<int>{1, 0, 1, 0});
 }
 
 TEST_CASE("set session: the top bar's keys and the name under the logo", "[ui][sets]")

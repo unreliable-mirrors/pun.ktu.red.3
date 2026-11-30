@@ -62,18 +62,24 @@
 namespace pun::app {
 
 // A stage-styled box over the whole frame: a title, a line and up to three
-// big buttons. Enter is the default button, Esc the cancel button. It takes
-// the keys while shown (nothing plays) and a press outside the box does
-// nothing. Never an OS dialog.
+// big buttons. It takes the keys while shown (nothing plays) and a press
+// outside the box does nothing. Never an OS dialog.
+//
+// Keys (issue #235, ADR 0274): one button is highlighted (filled), starting
+// on the default button. Left / Right move the highlight, wrapping at the
+// ends; Tab / Shift+Tab the same. Enter presses the highlighted button, Esc
+// the cancel button. The ENTER hint sits under the highlighted button, ESC
+// under the cancel button. OS key repeat is ignored: one move per press. A
+// tap presses the button it lands on.
 class StagePrompt final : public juce::Component {
 public:
     struct Button {
         juce::String text;
-        juce::String key; // the key shown under it ("ENTER", "ESC")
     };
     StagePrompt();
 
     // Shows it over its parent with the buttons; `chosen` gets the index.
+    // `enter_index`: the default button, highlighted first.
     void ask(const juce::String& title, const juce::String& detail, std::vector<Button> buttons, int enter_index,
              int escape_index, std::function<void(int)> chosen);
     void dismiss();
@@ -84,10 +90,15 @@ public:
     [[nodiscard]] const juce::String& detail() const noexcept { return detail_; }
     // A button pressed (a tap on it; tests).
     void press(int index) { pick(index); }
+    // The highlighted button: what Enter presses.
+    [[nodiscard]] int highlighted() const noexcept { return highlight_; }
+    // The key hint under a button: "ENTER", "ESC", "ENTER / ESC" or empty.
+    [[nodiscard]] juce::String key_hint(int index) const;
 
     void paint(juce::Graphics& g) override;
     void mouseDown(const juce::MouseEvent& e) override;
     bool keyPressed(const juce::KeyPress& key) override;
+    bool keyStateChanged(bool is_key_down) override;
 
     static constexpr int box_w = 760;
     static constexpr int box_h = 248;
@@ -96,11 +107,14 @@ public:
 
 private:
     void pick(int index);
+    void move_highlight(int step);
 
     juce::String title_;
     juce::String detail_;
     std::vector<Button> buttons_;
     int enter_ = 0;
+    int highlight_ = 0;
+    std::vector<int> held_keys_; // keys down (OS repeat is ignored)
     int escape_ = 0;
     std::function<void(int)> chosen_;
 };

@@ -44,6 +44,10 @@ void StagePrompt::ask(const juce::String& title, const juce::String& detail, std
     buttons_ = std::move(buttons);
     enter_ = enter_index;
     escape_ = escape_index;
+    highlight_ = enter_index;
+    // A key still held from before (the Enter that pressed an earlier box)
+    // stays a repeat; one let go while the box was hidden is forgotten.
+    std::erase_if(held_keys_, [](int code) { return !juce::KeyPress::isKeyCurrentlyDown(code); });
     chosen_ = std::move(chosen);
     if (auto* parent = getParentComponent()) {
         setBounds(parent->getLocalBounds());
@@ -100,27 +104,50 @@ void StagePrompt::paint(juce::Graphics& g)
     g.drawFittedText(detail_, in.removeFromTop(28), juce::Justification::centredLeft, 1, 0.8f);
     for (int i = 0; i < static_cast<int>(buttons_.size()); ++i) {
         const auto r = button_bounds(i);
-        const bool main = i == enter_;
-        if (main) {
-            g.setColour(theme::green);
+        // The highlighted button is filled and ringed; the others outlined.
+        const bool lit = i == highlight_;
+        g.setColour(theme::green);
+        if (lit) {
             g.fillRect(r);
+            g.drawRect(r.expanded(6), 3);
         } else {
-            g.setColour(theme::green);
             g.drawRect(r, 2);
         }
-        const auto ink = main ? theme::background : theme::green;
+        const auto ink = lit ? theme::background : theme::green;
         auto t = r.reduced(8, 8);
         const auto& b = buttons_[static_cast<std::size_t>(i)];
+        const auto hint = key_hint(i);
         g.setColour(ink);
         g.setFont(theme::font(24.0f));
-        g.drawFittedText(b.text, b.key.isEmpty() ? t : t.removeFromTop(t.getHeight() - 20),
+        g.drawFittedText(b.text, hint.isEmpty() ? t : t.removeFromTop(t.getHeight() - 20),
                          juce::Justification::centred, 1, 0.7f);
-        if (b.key.isNotEmpty()) {
+        if (hint.isNotEmpty()) {
             g.setFont(theme::font(14.0f));
-            g.setColour(main ? ink : theme::dim(theme::green));
-            g.drawText(b.key, t, juce::Justification::centred, false);
+            g.setColour(lit ? ink : theme::dim(theme::green));
+            g.drawText(hint, t, juce::Justification::centred, false);
         }
     }
+}
+
+juce::String StagePrompt::key_hint(int index) const
+{
+    if (index < 0 || index >= static_cast<int>(buttons_.size())) {
+        return {};
+    }
+    if (index == highlight_) {
+        return index == escape_ ? "ENTER / ESC" : "ENTER";
+    }
+    return index == escape_ ? "ESC" : "";
+}
+
+void StagePrompt::move_highlight(int step)
+{
+    const int n = static_cast<int>(buttons_.size());
+    if (n == 0) {
+        return;
+    }
+    highlight_ = ((highlight_ + step) % n + n) % n;
+    repaint();
 }
 
 void StagePrompt::mouseDown(const juce::MouseEvent& e)
@@ -136,12 +163,32 @@ void StagePrompt::mouseDown(const juce::MouseEvent& e)
 
 bool StagePrompt::keyPressed(const juce::KeyPress& key)
 {
-    if (key.getKeyCode() == juce::KeyPress::returnKey) {
-        pick(enter_);
-    } else if (key.getKeyCode() == juce::KeyPress::escapeKey) {
-        pick(escape_);
+    const int code = key.getKeyCode();
+    const bool known = code == juce::KeyPress::returnKey || code == juce::KeyPress::escapeKey ||
+                       code == juce::KeyPress::leftKey || code == juce::KeyPress::rightKey ||
+                       code == juce::KeyPress::tabKey;
+    if (!known || std::find(held_keys_.begin(), held_keys_.end(), code) != held_keys_.end()) {
+        return true; // every other key and OS repeat are eaten: nothing plays under the box
     }
-    return true; // every other key is eaten: nothing plays under the box
+    held_keys_.push_back(code);
+    if (code == juce::KeyPress::returnKey) {
+        pick(highlight_);
+    } else if (code == juce::KeyPress::escapeKey) {
+        pick(escape_);
+    } else if (code == juce::KeyPress::leftKey) {
+        move_highlight(-1);
+    } else if (code == juce::KeyPress::rightKey) {
+        move_highlight(1);
+    } else {
+        move_highlight(key.getModifiers().isShiftDown() ? -1 : 1); // Tab, Shift+Tab
+    }
+    return true;
+}
+
+bool StagePrompt::keyStateChanged(bool)
+{
+    std::erase_if(held_keys_, [](int code) { return !juce::KeyPress::isKeyCurrentlyDown(code); });
+    return false; // the frame forgets its own keys let go as well
 }
 
 void StagePrompt::pick(int index)
@@ -531,7 +578,7 @@ void SetSession::handle(const ui::UnsavedFlow::Result& r)
 void SetSession::ask()
 {
     prompt_->ask(str(ui::unsaved_title(name())), str(ui::unsaved_detail(flow_.action())),
-                 {{"SAVE", "ENTER"}, {"DON'T SAVE", ""}, {"CANCEL", "ESC"}}, 0, 2, [this](int i) {
+                 {{"SAVE"}, {"DON'T SAVE"}, {"CANCEL"}}, 0, 2, [this](int i) {
                      if (i == 1) {
                          recovery_event(ui::RecoveryEvent::dont_save);
                      }

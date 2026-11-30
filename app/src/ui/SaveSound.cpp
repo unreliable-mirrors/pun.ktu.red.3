@@ -214,7 +214,7 @@ void SaveSoundPanel::save()
     if (fs::exists(path, ec)) {
         const juce::String cat = str(category_name());
         prompt_.ask("OVERWRITE " + str(name) + "?", cat + " ALREADY HOLDS " + str(name) + ": SAVING REPLACES IT",
-                    {{"OVERWRITE", "ENTER"}, {"CANCEL", "ESC"}}, 0, 1, [this, path, name](int chosen) {
+                    {{"OVERWRITE"}, {"CANCEL"}}, 0, 1, [this, path, name](int chosen) {
                         if (chosen == 0) {
                             write(path, name);
                         } else {

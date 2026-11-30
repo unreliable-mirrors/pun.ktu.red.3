@@ -120,7 +120,8 @@
 //   --quit-after=<s>     quit after s seconds, logging a summary (unsaved changes or not)
 //   --sets-folder=<dir>  where OPEN... and SAVE AS... start (default Documents/pun.ktu.red.3/sets)
 //   --sounds-folder=<dir> where SAVE SOUND writes and MINE lists (default Documents/pun.ktu.red.3/sounds; #194, #195)
-//   --demo-unsaved       debug: a change, then NEW: the unsaved box shows
+//   --demo-unsaved[=new|quit][:<n>]  debug: a change, then NEW (or quitting): the unsaved box
+//                        shows, its highlight moved n buttons to the right (issue #235)
 //   --autosave-seconds=<s>  autosave every s seconds while unsaved (default 120; issue #142). Autosave
 //                        and recovery (<settings folder>/recovery) are off with --quit-after
 //   --demo-change        debug: a change (tempo 128) after 0.8 s, no box: the dot shows (autosave)
@@ -762,10 +763,24 @@ public:
             });
         }
         if (args.containsOption("--demo-unsaved")) { // debug: the unsaved box over the frame
-            juce::Timer::callAfterDelay(800, [this] {
+            // --demo-unsaved[=new|quit][:<n>] (issue #235): the box NEW asks
+            // (default) or quitting asks, the highlight moved n to the right.
+            const auto demo = args.getValueForOption("--demo-unsaved");
+            const bool on_quit = demo.upToFirstOccurrenceOf(":", false, false) == "quit";
+            const int right = std::max(0, demo.fromFirstOccurrenceOf(":", false, false).getIntValue());
+            juce::Timer::callAfterDelay(800, [this, on_quit, right] {
                 if (main_window_ != nullptr && main_window_->content().sets() != nullptr) {
                     (void)view_model_->set_tempo(128.0);
-                    main_window_->content().sets()->command(ui::SetCommand::new_set);
+                    auto* sets = main_window_->content().sets();
+                    if (on_quit) {
+                        systemRequestedQuit();
+                    } else {
+                        sets->command(ui::SetCommand::new_set);
+                    }
+                    for (int i = 0; i < right && sets->prompt().asking(); ++i) {
+                        (void)sets->prompt().keyPressed(juce::KeyPress(juce::KeyPress::rightKey));
+                        (void)sets->prompt().keyStateChanged(false); // let go
+                    }
                 }
             });
         }
