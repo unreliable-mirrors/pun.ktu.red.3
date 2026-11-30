@@ -8,6 +8,7 @@
 //   pack.json         { "format": 1, "app": "pun.ktu.red.3",
 //                       "name": "INSTRUMENTS", "version": "1.0.0",
 //                       "credits": "..." (optional),
+//                       "licensed_to": "..." (optional, issue #253),
 //                       "sounds": [ { "name": "GRAND PIANO" (optional),
 //                                     "file": "grand-piano.punk3sound",
 //                                     "group": "piano" }, ... ] }
@@ -25,6 +26,10 @@
 // - A sound's "name" is what the track takes; without one, its file's name
 //   without the extension, in upper case.
 // - At least one sound, at most pack_sounds_max.
+// - "licensed_to" (issue #253, ADR 0297): the buyer's name a paid pack is
+//   stamped with; the app shows LICENSED TO <name>. Any text: control
+//   characters as spaces, trimmed, at most pack_licensed_to_max characters.
+//   Nothing checks it.
 //
 // A pack is checked before it is installed: every sound reads (each
 // decoded, one at a time, and let go). The installed copy lives in the
@@ -74,6 +79,8 @@ inline constexpr std::string_view cant_write = set_reason::cant_write;
 // pack.json's format this build reads and writes.
 inline constexpr int pack_format = 1;
 inline constexpr std::size_t pack_sounds_max = 1024;
+// Issue #253: licensed_to's length, in characters (code points).
+inline constexpr std::size_t pack_licensed_to_max = 64;
 // The groups the app shows (ADR 0285), in its order.
 inline constexpr std::array<std::string_view, 5> pack_groups{"piano", "organs", "strings", "choir", "percussion"};
 
@@ -90,6 +97,7 @@ struct PackInfo {
     std::string name;    // "INSTRUMENTS"
     std::string version; // "1.0.0"
     std::string credits; // empty: none
+    std::string licensed_to; // issue #253: the buyer's name (empty: not stamped)
     std::vector<PackSound> sounds;
 
     friend bool operator==(const PackInfo&, const PackInfo&) = default;
@@ -158,6 +166,10 @@ public:
     // pack.json's text, and a pack from it (tests).
     [[nodiscard]] static std::string to_json(const PackInfo& info);
     [[nodiscard]] static PackReadResult from_json(std::string_view json);
+
+    // Issue #253: licensed_to as kept: control characters as spaces, trimmed,
+    // cut to pack_licensed_to_max characters (never inside one), trimmed again.
+    [[nodiscard]] static std::string clean_licensed_to(std::string_view text);
 
     // A version as written in pack.json: whole numbers with dots.
     [[nodiscard]] static bool valid_version(std::string_view version) noexcept;

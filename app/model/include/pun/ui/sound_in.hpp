@@ -344,11 +344,15 @@ enum class SoundActionKind : std::uint8_t {
     // PACK... (closed: opens it there, then the chooser).
     sounds_instruments,
     sounds_install_pack,
+    // Issue #253 (ADR 0297): a pack's own tab (closed: opens the picker
+    // there), the pack by its key (ui::pack_tab_key: "lo-fi").
+    sounds_pack,
 };
 
 struct SoundAction {
     SoundActionKind kind = SoundActionKind::rec;
     int n = 0; // bars, for keep
+    std::string pack; // the pack's key, for sounds_pack
     friend bool operator==(const SoundAction&, const SoundAction&) = default;
 };
 
@@ -356,7 +360,8 @@ struct SoundAction {
 // "sound_monitor", "sound_load", "recent_prev", "recent_next", "recent_load",
 // "recent_open_file", "sound_osc" (issue #169), "sound_sounds", "sound_sounds_prev",
 // "sound_sounds_next" (issue #182), "sound_sounds_mine" (issue #195), "sound_sounds_import" (issue #199),
-// "sound_sounds_instruments", "sound_sounds_install_pack" (issue #245). The STOP actions before issue #98 still parse:
+// "sound_sounds_instruments", "sound_sounds_install_pack" (issue #245),
+// "sound_sounds_pack_<key>" (issue #253: "sound_sounds_pack_lo-fi"; no key: none). The STOP actions before issue #98 still parse:
 // "sound_stop" as KEEP 4 (STOP's default length), "sound_take_1/2/4" as
 // KEEP 1 / 2 / 4 (the length is the tile now); "sound_take_8" is gone.
 [[nodiscard]] std::string sound_action_name(const SoundAction& action);

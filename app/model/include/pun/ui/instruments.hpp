@@ -22,6 +22,7 @@
 
 #include <pun/ui/factory_sounds.hpp>
 
+#include <array>
 #include <cstddef>
 #include <filesystem>
 #include <optional>
@@ -38,6 +39,9 @@ struct PackSoundEntry {
     std::string pack;    // "INSTRUMENTS 1.0": the tile's second line
     std::size_t pack_index = 0;  // which installed pack
     std::size_t sound_index = 0; // which of its sounds
+    // Issue #253: its pack has a tab of its own (pack_has_own_tab): not in
+    // INSTRUMENTS' rows.
+    bool own_tab = false;
 
     friend bool operator==(const PackSoundEntry&, const PackSoundEntry&) = default;
 };
@@ -59,12 +63,46 @@ struct InstrumentRow {
     friend bool operator==(const InstrumentRow&, const InstrumentRow&) = default;
 };
 
-// "piano" -> "PIANO" ... ; another group in upper case; "" -> "MORE".
+// "piano" -> "PIANO" ... ; issue #253: "bass_guitar" -> "BASS & GUITAR";
+// another group in upper case, "_" as a space; "" -> "MORE".
 [[nodiscard]] std::string instrument_group_title(std::string_view group);
 
-// The tab's rows (only those with something in them).
+// The tab's rows (only those with something in them). Pack sounds whose
+// pack has a tab of its own (own_tab) are left out.
 [[nodiscard]] std::vector<InstrumentRow> instrument_rows(const std::vector<FactorySound>& library,
                                                          const std::vector<PackSoundEntry>& pack);
+
+// ---------------------------------------------------------------------------
+// A tab per pack (issue #253, ADR 0297): every installed pack but BASIC
+// INSTRUMENTS gets a SOUNDS tab of its own, named after it, after
+// INSTRUMENTS (before MINE), in the packs' order (by name). BASIC
+// INSTRUMENTS stays in INSTRUMENTS; so does a pack named INSTRUMENTS (its
+// name before ADR 0294: a tab of that name would sit beside INSTRUMENTS).
+
+inline constexpr std::string_view basic_pack_name = "BASIC INSTRUMENTS";
+// The groups a pack's tab knows (the LO-FI pack's, ADR 0297), in its order:
+// KEYS, DRUMS, BASS & GUITAR, TEXTURES. Another group gets a row of its own
+// after them, in the order met.
+inline constexpr std::array<std::string_view, 4> pack_tab_groups{"keys", "drums", "bass_guitar", "textures"};
+// The pack named `name` (case and outer spaces ignored) has a tab of its own.
+[[nodiscard]] bool pack_has_own_tab(std::string_view name);
+// The tab's word: the pack's name in upper case.
+[[nodiscard]] std::string pack_tab_name(std::string_view name);
+// The pack's key in its tab's MIDI learn action (sound_sounds_pack_<key>):
+// its name in lower case, characters other than a-z, 0-9, '.' and '-' as
+// '-' ("LO-FI" -> "lo-fi", "MY PACK" -> "my-pack").
+[[nodiscard]] std::string pack_tab_key(std::string_view name);
+// The rows of pack `pack_index`'s tab: its sounds (indices into `sounds`)
+// by group, pack_tab_groups first, then the others in the order met; empty
+// rows left out.
+[[nodiscard]] std::vector<InstrumentRow> pack_tab_rows(const std::vector<PackSoundEntry>& sounds,
+                                                       std::size_t pack_index);
+// The buyer's name a pack is stamped with (licensed_to), as the app shows
+// it: "LICENSED TO Ana Pérez" (the name as written); "" for none.
+[[nodiscard]] std::string licensed_to_text(std::string_view licensed_to);
+// The pack's tab's header line: "LO-FI 1.0 · 24 SOUNDS" (its licence
+// line is licensed_to_text, beside it).
+[[nodiscard]] std::string pack_tab_title_text(std::string_view name, std::string_view version, std::size_t sounds);
 // Every item, row after row: the order ◀ ▶ step in (and the tiles').
 [[nodiscard]] std::vector<InstrumentItem> instrument_order(const std::vector<InstrumentRow>& rows);
 // How many items each row holds (layout_instruments' rows).
@@ -93,8 +131,10 @@ inline constexpr std::string_view pack_file_patterns = "*.punk3pack";
 [[nodiscard]] std::string pack_version_text(std::string_view version);
 // "INSTRUMENTS 1.0" (the tile's second line, the notes).
 [[nodiscard]] std::string pack_title_text(std::string_view name, std::string_view version);
-// "INSTRUMENTS 1.0 INSTALLED · 18 SOUNDS" (1 SOUND).
-[[nodiscard]] std::string pack_installed_text(std::string_view name, std::string_view version, std::size_t sounds);
+// "INSTRUMENTS 1.0 INSTALLED · 18 SOUNDS" (1 SOUND); issue #253: a stamped
+// pack's ends " · LICENSED TO <name>".
+[[nodiscard]] std::string pack_installed_text(std::string_view name, std::string_view version, std::size_t sounds,
+                                              std::string_view licensed_to = {});
 // "INSTALLING PUN-BASIC-INSTRUMENTS-1.0.0.PUNK3PACK..." (before the check counts),
 // then "INSTALLING PACK: CHECKED 5/18 SOUNDS".
 [[nodiscard]] std::string pack_installing_text(const std::filesystem::path& path);

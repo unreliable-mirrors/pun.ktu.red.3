@@ -318,6 +318,8 @@ if(TARGET ui_model AND TARGET ui_controls)
         fast/osc_sound_ui_test.cpp
         fast/own_sounds_test.cpp
         fast/own_sounds_ui_test.cpp
+        fast/pack_tabs_test.cpp
+        fast/pack_tabs_ui_test.cpp
         fast/panel_knobs_master_mod_test.cpp
         fast/panel_knobs_master_mod_ui_test.cpp
         fast/panel_knobs_test.cpp

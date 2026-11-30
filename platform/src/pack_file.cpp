@@ -257,6 +257,9 @@ std::string PackFile::to_json(const PackInfo& info)
     if (!info.credits.empty()) {
         root->setProperty("credits", str(info.credits));
     }
+    if (const auto licensed_to = clean_licensed_to(info.licensed_to); !licensed_to.empty()) {
+        root->setProperty("licensed_to", str(licensed_to)); // issue #253
+    }
     juce::Array<juce::var> sounds;
     for (const PackSound& s : info.sounds) {
         auto* o = new juce::DynamicObject();
@@ -270,6 +273,22 @@ std::string PackFile::to_json(const PackInfo& info)
     }
     root->setProperty("sounds", sounds);
     return juce::JSON::toString(keep, false).toStdString() + "\n";
+}
+
+std::string PackFile::clean_licensed_to(std::string_view text)
+{
+    juce::String s = str(text);
+    juce::String out;
+    out.preallocateBytes(s.getNumBytesAsUTF8());
+    for (auto p = s.getCharPointer(); !p.isEmpty(); ++p) {
+        const juce::juce_wchar c = *p;
+        out += (c < 0x20 || c == 0x7f) ? juce::juce_wchar(' ') : c; // a line break is a space
+    }
+    out = out.trim();
+    if (out.length() > static_cast<int>(pack_licensed_to_max)) {
+        out = out.substring(0, static_cast<int>(pack_licensed_to_max)).trimEnd(); // whole characters
+    }
+    return out.toStdString();
 }
 
 PackReadResult PackFile::from_json(std::string_view json)
@@ -303,6 +322,11 @@ PackReadResult PackFile::from_json(std::string_view json)
         info.version = *version;
         if (root["credits"].isString()) {
             info.credits = root["credits"].toString().toStdString();
+        }
+        // Issue #253: the buyer's name, as written (no check of any kind);
+        // anything but text is no name.
+        if (root["licensed_to"].isString()) {
+            info.licensed_to = clean_licensed_to(root["licensed_to"].toString().toStdString());
         }
         const auto* list = root["sounds"].getArray();
         if (list == nullptr || list->isEmpty()) {

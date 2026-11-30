@@ -339,6 +339,15 @@ ActionWords app_action_words(std::string_view app)
         }
     }
     ActionWords out;
+    // Issue #253: a pack's tab, by its key ("sound_sounds_pack_lo-fi" ->
+    // "SOUND IN SOUNDS PACK LO-FI").
+    if (constexpr std::string_view pack_prefix = "sound_sounds_pack_"; app.starts_with(pack_prefix)) {
+        const auto key = app.substr(pack_prefix.size());
+        out.text = "SOUND IN SOUNDS PACK";
+        append(out.text, upper(key));
+        out.known = !key.empty() && key.find('_') == std::string_view::npos;
+        return out;
+    }
     std::string_view rest = app;
     bool family = false;
     for (const auto& f : families) {

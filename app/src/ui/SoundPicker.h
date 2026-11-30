@@ -74,6 +74,15 @@
 // - Learnable: INSTRUMENTS (sound_sounds_instruments), INSTALL PACK...
 //   (sound_sounds_install_pack).
 //
+// Issue #253 (ADR 0297): every installed pack but BASIC INSTRUMENTS has a
+// tab of its own after INSTRUMENTS, named after it, its rows by its groups
+// (KEYS, DRUMS, BASS & GUITAR, TEXTURES, then others), under a header line
+// (the pack, its version and count; a stamped pack's LICENSED TO <name> at
+// its right). Loading, ◀ ▶, PAGE, UNDO and DONE as on INSTRUMENTS. The tab
+// row shares its width evenly while each tab is at least tab_min_w wide;
+// past that, the pack tabs that fit and MORE (the next ones). Learnable:
+// sound_sounds_pack_<key>.
+//
 // No part takes keyboard focus (except RENAME while typing): the instrument
 // keys keep playing while it is open. It acts on the press, as every control
 // of the instrument. The logic is pun/ui/factory_sounds.hpp's (SoundPicker,
@@ -101,6 +110,7 @@
 #include <memory>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 
 namespace pun::app {
@@ -205,8 +215,36 @@ public:
     void show_instruments() { show_family(ui::SoundFamily::instruments); }
     [[nodiscard]] bool instruments_shown() const noexcept
     {
-        return !picker_.mine() && picker_.family() == ui::SoundFamily::instruments;
+        return !picker_.mine() && picker_.pack().empty() && picker_.family() == ui::SoundFamily::instruments;
     }
+    // Issue #253: the packs' own tabs, in the row's order (each an index
+    // into packs()); one shown (by its place among them, or the pack's key:
+    // false when no such pack is installed; closed or not yet listed, it is
+    // shown when the listing comes); MORE.
+    [[nodiscard]] const std::vector<std::size_t>& pack_tabs() const noexcept { return pack_tabs_; }
+    void show_pack_tab(std::size_t tab);
+    bool show_pack_key(std::string_view key);
+    void more_pack_tabs();
+    [[nodiscard]] bool pack_tab_shown() const noexcept { return !picker_.mine() && !picker_.pack().empty(); }
+    // The pack whose tab is shown (an index into packs()).
+    [[nodiscard]] std::optional<std::size_t> shown_pack() const;
+    [[nodiscard]] juce::Rectangle<int> pack_tab_bounds(std::size_t tab) const;
+    // The rows and the order of the tab shown in rows: INSTRUMENTS', or the
+    // pack tab's.
+    [[nodiscard]] const std::vector<ui::InstrumentRow>& tab_rows() const noexcept
+    {
+        return pack_tab_shown() ? pack_rows_ : rows_;
+    }
+    [[nodiscard]] const std::vector<ui::InstrumentItem>& tab_order() const noexcept
+    {
+        return pack_tab_shown() ? pack_order_ : order_;
+    }
+    // The pack tab's header line: its text and the licence line (empty: not stamped).
+    [[nodiscard]] juce::String tab_line_text() const;
+    [[nodiscard]] juce::String tab_licence_text() const;
+    // Where the licence shows in the picker's header when the tab has no
+    // room for its header line (empty: in the line, or not stamped).
+    [[nodiscard]] juce::Rectangle<int> header_licence_bounds() const;
     [[nodiscard]] const std::vector<platform::InstalledPack>& packs() const noexcept { return packs_; }
     [[nodiscard]] const std::vector<ui::PackSoundEntry>& pack_sounds() const noexcept { return pack_sounds_; }
     [[nodiscard]] const std::vector<ui::InstrumentRow>& instrument_rows() const noexcept { return rows_; }
@@ -229,7 +267,7 @@ public:
     void finish_install(); // waits for the install and takes it (tests)
 
     enum class Button { prev, next, undo, done, save, more, page, rename, del, import_file, box_ok, box_cancel, box_more,
-                        install_pack, pack_tile };
+                        install_pack, pack_tile, more_packs, tab_line };
     [[nodiscard]] const ui::SoundPicker& picker() const noexcept { return picker_; }
     [[nodiscard]] juce::Rectangle<int> tab_bounds(ui::SoundFamily family) const;
     [[nodiscard]] juce::Rectangle<int> mine_bounds() const;
@@ -274,6 +312,11 @@ private:
     void take_install();
     void follow_instrument();
     void paint_instruments(juce::Graphics& g);
+    // Issue #253.
+    [[nodiscard]] bool rows_tab_shown() const noexcept { return instruments_shown() || pack_tab_shown(); }
+    [[nodiscard]] ui::PickerTabs picker_tabs() const noexcept { return {pack_tabs_.size(), first_pack_tab_}; }
+    void rebuild_pack_tab();
+    void follow_pack_tab();
     [[nodiscard]] bool box_shown() const noexcept
     {
         return import_.stage() == ui::ImportFlow::Stage::asking || import_.stage() == ui::ImportFlow::Stage::report;
@@ -336,6 +379,13 @@ private:
     std::shared_ptr<InstallProgress> progress_;
     std::size_t progress_shown_ = 0; // the checked count said last
     std::unique_ptr<juce::FileChooser> pack_chooser_;
+
+    // A tab per pack (issue #253).
+    std::vector<std::size_t> pack_tabs_;          // the packs with a tab of their own (indices into packs_)
+    std::vector<ui::InstrumentRow> pack_rows_;    // the shown pack tab's
+    std::vector<ui::InstrumentItem> pack_order_;
+    std::size_t first_pack_tab_ = 0;              // the row's first pack tab when they don't all fit
+    std::string want_pack_;                       // a pack tab asked for (its key) before the listing came
 };
 
 } // namespace pun::app

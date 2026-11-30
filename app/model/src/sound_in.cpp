@@ -637,6 +637,7 @@ std::string sound_action_name(const SoundAction& a)
     case SoundActionKind::sounds_import: return "sound_sounds_import"; // issue #199
     case SoundActionKind::sounds_instruments: return "sound_sounds_instruments"; // issue #245
     case SoundActionKind::sounds_install_pack: return "sound_sounds_install_pack";
+    case SoundActionKind::sounds_pack: return "sound_sounds_pack_" + a.pack; // issue #253
     }
     return {};
 }
@@ -660,6 +661,13 @@ std::optional<SoundAction> parse_sound_action(std::string_view name)
         if (name == f.name) {
             return SoundAction{f.kind, 0};
         }
+    }
+    // Issue #253: a pack's tab, by its key.
+    if (constexpr std::string_view pack_prefix = "sound_sounds_pack_"; name.starts_with(pack_prefix)) {
+        if (name.size() == pack_prefix.size()) {
+            return std::nullopt;
+        }
+        return SoundAction{K::sounds_pack, 0, std::string(name.substr(pack_prefix.size()))};
     }
     if (name == "sound_stop") {
         return SoundAction{K::keep, 4}; // before issue #98: STOP kept 4 bars by default

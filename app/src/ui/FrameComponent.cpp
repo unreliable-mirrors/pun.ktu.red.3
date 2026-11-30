@@ -2697,13 +2697,18 @@ void FrameComponent::sound_action(const ui::SoundAction& action, bool pressed)
     case K::sounds_import: // issue #199: IMPORT...
     case K::sounds_instruments: // issue #245: the INSTRUMENTS tab
     case K::sounds_install_pack: // issue #245: INSTALL PACK...
+    case K::sounds_pack: // issue #253: a pack's own tab
         if (!pressed) {
             break;
         }
         if (!sound_picker_.is_open()) {
             open_sounds();
         }
-        if (action.kind == K::sounds_import) {
+        if (action.kind == K::sounds_pack) {
+            if (sound_picker_.is_open()) {
+                (void)sound_picker_.show_pack_key(action.pack); // not listed yet: shown when it is
+            }
+        } else if (action.kind == K::sounds_import) {
             sound_picker_.press_import();
         } else if (action.kind == K::sounds_mine) {
             if (sound_picker_.is_open()) {

@@ -643,3 +643,68 @@ TEST_CASE("packs: versions compare part by part; the installed file's name", "[p
     CHECK(pun::platform::default_packs_folder().filename() == "packs");
     CHECK(pun::platform::default_packs_folder().parent_path().filename() == "pun.ktu.red.3");
 }
+
+TEST_CASE("packs: licensed_to, the buyer's name, is read trimmed and capped, and written back", "[platform][pack]")
+{
+    // Issue #253 (ADR 0297): optional; no check of any kind.
+    const auto json = [](const std::string& licensed_to) {
+        return R"({ "format": 1, "name": "LO-FI", "version": "1.0.0", )" + licensed_to +
+               R"( "sounds": [ { "file": "felt-piano.punk3sound", "group": "keys" } ] })";
+    };
+    {
+        const auto r = PackFile::from_json(json(""));
+        REQUIRE(r);
+        CHECK(r.pack->licensed_to.empty());
+        // An unstamped pack writes no licensed_to.
+        CHECK(PackFile::to_json(*r.pack).find("licensed_to") == std::string::npos);
+    }
+    {
+        const auto r = PackFile::from_json(json(R"("licensed_to": "  Ana Pérez \n",)"));
+        REQUIRE(r);
+        CHECK(r.pack->licensed_to == "Ana P\xc3\xa9rez");
+        // Written back, and read again the same.
+        const auto again = PackFile::from_json(PackFile::to_json(*r.pack));
+        REQUIRE(again);
+        CHECK(again.pack->licensed_to == "Ana P\xc3\xa9rez");
+        CHECK(*again.pack == *r.pack);
+    }
+    // Not text: no name (the pack still reads).
+    {
+        const auto r = PackFile::from_json(json(R"("licensed_to": 42,)"));
+        REQUIRE(r);
+        CHECK(r.pack->licensed_to.empty());
+    }
+    // Control characters as spaces; at most 64 characters, never cut inside one.
+    CHECK(PackFile::clean_licensed_to("Ana\tP\xc3\xa9rez\r\nStudio") == "Ana P\xc3\xa9rez  Studio");
+    CHECK(PackFile::clean_licensed_to("   ").empty());
+    std::string long_name;
+    for (int i = 0; i < 70; ++i) {
+        long_name += "\xc3\xa9"; // é: 2 bytes each
+    }
+    const auto capped = PackFile::clean_licensed_to(long_name);
+    CHECK(capped.size() == 128);
+    CHECK(juce::String::fromUTF8(capped.data(), static_cast<int>(capped.size())).length() == 64);
+    CHECK(PackFile::clean_licensed_to(std::string(63, 'a') + " b") == std::string(63, 'a')); // trimmed after the cut
+    CHECK(pun::platform::pack_licensed_to_max == 64);
+
+    // A stamped pack on disk: written, read, installed and listed with the name.
+    TempDir t;
+    auto made = make_pack(t.dir, "lofi.punk3pack", "LO-FI", "1.0.0");
+    made.info.licensed_to = "Ana P\xc3\xa9rez";
+    std::vector<fs::path> sources;
+    for (const auto& s : made.info.sounds) {
+        const fs::path source = t.dir / ("stamped-" + s.file);
+        write_ogg_sound(source, keymap_sound());
+        sources.push_back(source);
+    }
+    REQUIRE(PackFile::write(made.path, made.info, sources));
+    const auto r = PackFile::read(made.path);
+    REQUIRE(r);
+    CHECK(r.pack->licensed_to == "Ana P\xc3\xa9rez");
+    const auto installed = pun::platform::install_pack(made.path, t.dir / "packs");
+    REQUIRE(installed);
+    CHECK(installed.installed->info.licensed_to == "Ana P\xc3\xa9rez");
+    const auto listed = pun::platform::installed_packs(t.dir / "packs");
+    REQUIRE(listed.size() == 1);
+    CHECK(listed[0].info.licensed_to == "Ana P\xc3\xa9rez");
+}

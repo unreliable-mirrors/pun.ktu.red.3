@@ -181,11 +181,26 @@ public:
     {
         family_ = family;
         mine_ = false;
+        pack_.clear();
     }
     // Issue #195: the MINE tab (your own sounds, OwnSounds) is shown instead
     // of a family; it stays the last tab shown for the next open.
     [[nodiscard]] bool mine() const noexcept { return mine_; }
-    void show_mine() noexcept { mine_ = true; }
+    void show_mine() noexcept
+    {
+        mine_ = true;
+        pack_.clear();
+    }
+    // Issue #253 (ADR 0297): a pack's own tab (by the pack's name) is shown
+    // instead of a family ("": none); it stays the last tab shown for the
+    // next open, as MINE. The family stays INSTRUMENTS under it.
+    [[nodiscard]] const std::string& pack() const noexcept { return pack_; }
+    void show_pack(std::string name)
+    {
+        family_ = SoundFamily::instruments;
+        mine_ = false;
+        pack_ = std::move(name);
+    }
     // The library indices of a family, in the library's order.
     [[nodiscard]] std::vector<std::size_t> in_family(SoundFamily family) const;
     [[nodiscard]] std::vector<std::size_t> shown() const { return in_family(family_); }
@@ -221,6 +236,7 @@ private:
     std::size_t track_ = 0;
     SoundFamily family_ = SoundFamily::pads;
     bool mine_ = false;
+    std::string pack_; // issue #253: the pack tab shown ("": none)
     std::optional<std::size_t> chosen_;
     bool loaded_ = false;
     TrackSound before_;
@@ -269,7 +285,23 @@ inline constexpr int row_min_h = 44;
 inline constexpr int row_max_h = 120;
 inline constexpr int row_tile_min_w = 120;
 inline constexpr int row_tile_max_w = 280;
+// Issue #253 (ADR 0297): a tab per pack between INSTRUMENTS and MINE. Every
+// tab shares the row evenly while each is at least tab_min_w wide; past
+// that, the pack tabs that fit at tab_min_w are shown (at least one) with
+// MORE (more_packs_w) after them, which shows the next ones. A pack's tab
+// has a header line (its name and version, LICENSED TO <name>) above its
+// rows.
+inline constexpr int tab_min_w = 96;
+inline constexpr int more_packs_w = 96;
+inline constexpr int tab_line_h = 28;
 } // namespace sound_picker
+
+// Issue #253: the pack tabs on the tab row: how many, and the first one
+// shown when they don't all fit (MORE steps it on).
+struct PickerTabs {
+    std::size_t packs = 0;
+    std::size_t first_pack = 0;
+};
 
 struct SoundPickerLayout {
     Rect header;
@@ -301,21 +333,43 @@ struct SoundPickerLayout {
     std::vector<std::size_t> item_page; // the page each item is on
     Rect pack_tile;                     // the wide tile without a pack (empty: a pack, or off the page)
     std::size_t pack_tile_page = 0;
+    // Issue #253: each pack's tab (one not on the row: empty), MORE (empty:
+    // they all fit), how many pack tabs the row shows at once, and on a
+    // pack's tab (layout_pack_tab) its header line.
+    std::vector<Rect> pack_tabs;
+    Rect more_packs;
+    std::size_t packs_shown = 0;
+    Rect tab_line;
 };
 
-[[nodiscard]] SoundPickerLayout layout_sound_picker(int width, int height, std::size_t tiles);
+// Issue #253: the first pack tab of the row's window that holds pack
+// `pack` when `shown` fit at once (windows of `shown` from the first).
+[[nodiscard]] std::size_t pack_tabs_first(std::size_t pack, std::size_t shown) noexcept;
+// MORE: the next window's first (round to the first after the last).
+[[nodiscard]] std::size_t pack_tabs_more(std::size_t first, std::size_t shown, std::size_t packs) noexcept;
+
+[[nodiscard]] SoundPickerLayout layout_sound_picker(int width, int height, std::size_t tiles,
+                                                    PickerTabs tabs = {});
 
 // The MINE tab (issue #195): `sounds` in the shown category, page `page`
 // of them (its tiles only: at most per_page), `categories` of yours with
 // the row starting at `first_category` (MORE steps it on). The category row
 // is left out (empty rects) when the block is too low for it.
 [[nodiscard]] SoundPickerLayout layout_mine(int width, int height, std::size_t sounds, std::size_t page,
-                                            std::size_t categories, std::size_t first_category);
+                                            std::size_t categories, std::size_t first_category,
+                                            PickerTabs tabs = {});
 
 // The INSTRUMENTS tab (issue #245, ADR 0288): `rows` the items of each row
 // (instrument_row_sizes), `pack_tile` the wide tile after them (no pack
 // installed), page `page` of the lines.
 [[nodiscard]] SoundPickerLayout layout_instruments(int width, int height, const std::vector<std::size_t>& rows,
-                                                   bool pack_tile, std::size_t page);
+                                                   bool pack_tile, std::size_t page, PickerTabs tabs = {});
+
+// A pack's tab (issue #253): as INSTRUMENTS' rows (no wide tile), under
+// its header line (tab_line, tab_line_h high), where the line costs the
+// rows no line on a page (else tab_line is empty: the panel shows a stamped
+// pack's LICENSED TO <name> in the picker's header instead).
+[[nodiscard]] SoundPickerLayout layout_pack_tab(int width, int height, const std::vector<std::size_t>& rows,
+                                                std::size_t page, PickerTabs tabs = {});
 
 } // namespace pun::ui

@@ -37,7 +37,15 @@ std::string u8text(const std::filesystem::path& p)
 
 std::string instrument_group_title(std::string_view group)
 {
-    return group.empty() ? std::string("MORE") : upper(group);
+    if (group.empty()) {
+        return "MORE";
+    }
+    if (lower(group) == "bass_guitar") {
+        return "BASS & GUITAR"; // issue #253: the LO-FI pack's
+    }
+    std::string out = upper(group);
+    std::replace(out.begin(), out.end(), '_', ' ');
+    return out;
 }
 
 std::vector<InstrumentRow> instrument_rows(const std::vector<FactorySound>& library,
@@ -52,7 +60,9 @@ std::vector<InstrumentRow> instrument_rows(const std::vector<FactorySound>& libr
         }
     };
     for (const auto& s : pack) {
-        meet(lower(s.group));
+        if (!s.own_tab) {
+            meet(lower(s.group));
+        }
     }
     for (const auto& s : library) {
         if (s.family == SoundFamily::instruments) {
@@ -65,7 +75,7 @@ std::vector<InstrumentRow> instrument_rows(const std::vector<FactorySound>& libr
         row.group = g;
         row.title = instrument_group_title(g);
         for (std::size_t i = 0; i < pack.size(); ++i) {
-            if (lower(pack[i].group) == g) {
+            if (!pack[i].own_tab && lower(pack[i].group) == g) {
                 row.items.push_back({true, i});
             }
         }
@@ -80,6 +90,73 @@ std::vector<InstrumentRow> instrument_rows(const std::vector<FactorySound>& libr
     }
     return rows;
 }
+
+// ---------------------------------------------------------------------------
+// A tab per pack (issue #253)
+
+bool pack_has_own_tab(std::string_view name)
+{
+    const auto first = name.find_first_not_of(" \t");
+    const auto last = name.find_last_not_of(" \t");
+    const std::string n = first == std::string_view::npos ? std::string() : upper(name.substr(first, last - first + 1));
+    return !n.empty() && n != basic_pack_name && n != "INSTRUMENTS";
+}
+
+std::string pack_tab_name(std::string_view name)
+{
+    return upper(name);
+}
+
+std::string pack_tab_key(std::string_view name)
+{
+    std::string out = lower(name);
+    for (char& c : out) {
+        const bool keep = (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '.' || c == '-';
+        if (!keep) {
+            c = '-';
+        }
+    }
+    return out;
+}
+
+std::vector<InstrumentRow> pack_tab_rows(const std::vector<PackSoundEntry>& sounds, std::size_t pack_index)
+{
+    std::vector<std::string> groups(pack_tab_groups.begin(), pack_tab_groups.end());
+    for (const auto& s : sounds) {
+        const auto g = lower(s.group);
+        if (s.pack_index == pack_index && std::find(groups.begin(), groups.end(), g) == groups.end()) {
+            groups.push_back(g);
+        }
+    }
+    std::vector<InstrumentRow> rows;
+    for (const auto& g : groups) {
+        InstrumentRow row;
+        row.group = g;
+        row.title = instrument_group_title(g);
+        for (std::size_t i = 0; i < sounds.size(); ++i) {
+            if (sounds[i].pack_index == pack_index && lower(sounds[i].group) == g) {
+                row.items.push_back({true, i});
+            }
+        }
+        if (!row.items.empty()) {
+            rows.push_back(std::move(row));
+        }
+    }
+    return rows;
+}
+
+std::string licensed_to_text(std::string_view licensed_to)
+{
+    return licensed_to.empty() ? std::string() : "LICENSED TO " + std::string(licensed_to);
+}
+
+std::string pack_tab_title_text(std::string_view name, std::string_view version, std::size_t sounds)
+{
+    return pack_title_text(name, version) + std::string(dot) + std::to_string(sounds) +
+           (sounds == 1 ? " SOUND" : " SOUNDS");
+}
+
+// ---------------------------------------------------------------------------
 
 std::vector<InstrumentItem> instrument_order(const std::vector<InstrumentRow>& rows)
 {
@@ -148,10 +225,15 @@ std::string pack_title_text(std::string_view name, std::string_view version)
     return v.empty() ? upper(name) : upper(name) + " " + v;
 }
 
-std::string pack_installed_text(std::string_view name, std::string_view version, std::size_t sounds)
+std::string pack_installed_text(std::string_view name, std::string_view version, std::size_t sounds,
+                                std::string_view licensed_to)
 {
-    return pack_title_text(name, version) + " INSTALLED" + std::string(dot) + std::to_string(sounds) +
-           (sounds == 1 ? " SOUND" : " SOUNDS");
+    std::string out = pack_title_text(name, version) + " INSTALLED" + std::string(dot) + std::to_string(sounds) +
+                      (sounds == 1 ? " SOUND" : " SOUNDS");
+    if (!licensed_to.empty()) {
+        out += std::string(dot) + licensed_to_text(licensed_to); // issue #253
+    }
+    return out;
 }
 
 std::string pack_installing_text(const std::filesystem::path& path)
