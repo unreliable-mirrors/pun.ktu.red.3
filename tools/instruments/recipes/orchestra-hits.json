@@ -1,0 +1,58 @@
+{
+  "name": "ORCHESTRA HITS",
+  "file": "orchestra-hits.punk3sound",
+  "group": "percussion",
+  "credit": "VCSL's concert bass drum, suspended cymbal (mallets, then sticks) and clash cymbals (let ring, then choked), each across 7 keys, velocity layers where recorded. Versilian Studios, CC0-1.0.",
+  "samples": [
+    {"folder": "VCSL/Membranophones/Struck Membranophones/Bass Drum 1",
+     "pattern": "BDrumNew_hit_v{layer}_rr1_Sum.wav", "key": 36, "zone_keys": [33, 39],
+     "layer_map": {"2": "1", "3": "2", "5": "3", "7": "4"}, "gain_db": 0},
+    {"folder": "VCSL/Idiophones/Struck Idiophones/Suspended Cymbal 1",
+     "pattern": "susCymb1_hit_{layer}1.wav", "key": 43, "zone_keys": [40, 46],
+     "layer_map": {"pp": "1", "mp": "2", "f": "3", "fff": "4"}, "gain_db": 0},
+    {"folder": "VCSL/Idiophones/Struck Idiophones/Suspended Cymbal 1",
+     "pattern": "susCymb1_hit_stick_{layer}1.wav", "key": 50, "zone_keys": [47, 53],
+     "layer_map": {"pp": "1", "mp": "2", "f": "3"}, "gain_db": -1},
+    {"folder": "VCSL/Idiophones/Struck Idiophones/Clash Cymbals 1",
+     "pattern": "cymbal_crash1_{layer}.wav", "key": 57, "zone_keys": [54, 60],
+     "layer_map": {"pp1": "1", "mp1": "2", "mf1": "3", "ff3": "4"}, "gain_db": 0},
+    {"folder": "VCSL/Idiophones/Struck Idiophones/Clash Cymbals 1",
+     "pattern": "cymbal_crash1_short1.wav", "key": 64, "zone_keys": [61, 67], "layer": "*", "gain_db": 0}
+  ],
+  "layers": [
+    {"name": "1", "vels": [1, 45], "gain_db": -12},
+    {"name": "2", "vels": [46, 85], "gain_db": -6},
+    {"name": "3", "vels": [86, 112], "gain_db": -2},
+    {"name": "4", "vels": [113, 127], "gain_db": 0}
+  ],
+  "fill_layers": true,
+  "pitched": false,
+  "keys": [33, 67],
+  "mono": false,
+  "sustain": false,
+  "trim": {"head_db": -40, "pre_ms": 2, "tail_db": -60, "fade_ms": 30, "max_seconds": [[33, 4.5], [40, 7], [67, 7]]},
+  "level": {"peak_db": -3, "target_lufs": -15, "even_keys_db": 30, "even_layers": true},
+  "check": {"hold_seconds": 1.5, "max_spread_db": 6},
+  "track": {
+    "amp": {"attack_seconds": 0.0, "decay_seconds": 1.0, "sustain_level": 1.0, "release_seconds": 8.0},
+    "filter": {"type": "off", "cutoff_hz": 20000, "resonance": 0, "env_octaves": 0},
+    "tape": {"on": false}
+  },
+  "channel": {
+    "fx": {"slots": [
+      {"type": "reverb", "on": true, "mix": 0.18, "params": [0.75, 2.8, 15, 0.45, 1, 0, 1, 0]}
+    ]},
+    "midi_fx": {"slots": []}
+  },
+  "demo": {
+    "bpm": 90, "steps_per_beat": 2, "repeat": 1,
+    "lanes": [
+      {"key": 36, "vel": 110, "hits": "x...x...........X..............."},
+      {"key": 33, "vel": 120, "hits": "..............................x."},
+      {"key": 43, "vel": 110, "hits": "........x......................."},
+      {"key": 50, "vel": 115, "hits": "............x..................."},
+      {"key": 57, "vel": 120, "hits": "................X..............."},
+      {"key": 64, "vel": 120, "hits": "........................x...x..."}
+    ]
+  }
+}

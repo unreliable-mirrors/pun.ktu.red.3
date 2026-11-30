@@ -105,6 +105,45 @@ std::vector<double> short_term_db(const Audio& a, std::int64_t window, std::int6
     return out;
 }
 
+// The magnitude spectrum of x, Hann-windowed, zero-padded to 4x the next
+// power of two; a peak's frequency refined by a parabola on the logs.
+struct Spectrum {
+    std::vector<double> mag; // bins 0 .. n/2 - 1
+    double bin_hz = 1.0;
+
+    [[nodiscard]] double peak_hz(std::size_t bin) const noexcept
+    {
+        const double y0 = std::log(mag[bin - 1] + 1e-30);
+        const double y1 = std::log(mag[bin] + 1e-30);
+        const double y2 = std::log(mag[bin + 1] + 1e-30);
+        const double denom = y0 - 2.0 * y1 + y2;
+        const double shift = denom < 0.0 ? std::clamp(0.5 * (y0 - y2) / denom, -0.5, 0.5) : 0.0;
+        return (static_cast<double>(bin) + shift) * bin_hz;
+    }
+};
+
+Spectrum spectrum_of(std::span<const float> x, double rate)
+{
+    Spectrum s;
+    if (x.size() < 16) {
+        return s;
+    }
+    const std::size_t n = next_pow2(x.size()) * 4;
+    std::vector<std::complex<double>> buf(n);
+    for (std::size_t i = 0; i < x.size(); ++i) {
+        const double w =
+            0.5 - 0.5 * std::cos(2.0 * std::numbers::pi * static_cast<double>(i) / static_cast<double>(x.size() - 1));
+        buf[i] = w * x[i];
+    }
+    fft(buf, false);
+    s.mag.resize(n / 2);
+    for (std::size_t i = 0; i < n / 2; ++i) {
+        s.mag[i] = std::abs(buf[i]);
+    }
+    s.bin_hz = rate / static_cast<double>(n);
+    return s;
+}
+
 double median_of(std::vector<double> v)
 {
     if (v.empty()) {
@@ -656,6 +695,123 @@ std::optional<double> pitch_cents_near(std::span<const float> x, double rate, do
     const double lag = static_cast<double>(lo + static_cast<std::int64_t>(at)) + shift;
     const double hz = rate * k / lag;
     return 1200.0 * std::log2(hz / expected_hz);
+}
+
+std::vector<Partial> strongest_partials(std::span<const float> x, double rate, std::size_t count, double lo_hz,
+                                        double hi_hz)
+{
+    std::vector<Partial> out;
+    const Spectrum s = spectrum_of(x, rate);
+    if (s.mag.size() < 4 || count == 0) {
+        return out;
+    }
+    const std::vector<double>& mag = s.mag;
+    const double bin_hz = s.bin_hz;
+    const auto lo = std::max<std::size_t>(1, static_cast<std::size_t>(lo_hz / bin_hz));
+    const auto hi = std::min<std::size_t>(mag.size() - 2, static_cast<std::size_t>(hi_hz / bin_hz));
+    struct Peak {
+        std::size_t bin;
+        double mag;
+    };
+    std::vector<Peak> peaks;
+    for (std::size_t i = std::max<std::size_t>(lo, 1); i <= hi; ++i) {
+        if (mag[i] > mag[i - 1] && mag[i] >= mag[i + 1] && mag[i] > 0.0) {
+            peaks.push_back({i, mag[i]});
+        }
+    }
+    if (peaks.empty()) {
+        return out;
+    }
+    std::sort(peaks.begin(), peaks.end(), [](const Peak& a, const Peak& b) { return a.mag > b.mag; });
+    const double top = peaks.front().mag;
+    // A peak within a few bins of a louder one is its window's side lobe.
+    const std::size_t near = 8;
+    std::vector<std::size_t> taken;
+    for (const Peak& p : peaks) {
+        if (out.size() >= count) {
+            break;
+        }
+        bool close = false;
+        for (std::size_t t : taken) {
+            close = close || (p.bin > t ? p.bin - t : t - p.bin) < near;
+        }
+        if (close) {
+            continue;
+        }
+        taken.push_back(p.bin);
+        out.push_back({s.peak_hz(p.bin), db_of_gain(p.mag / top)});
+    }
+    return out;
+}
+
+std::optional<double> partial_cents_near(std::span<const float> x, double rate, double expected_hz, double search_cents,
+                                         double floor_db)
+{
+    if (!(expected_hz > 0.0)) {
+        return std::nullopt;
+    }
+    const Spectrum s = spectrum_of(x, rate);
+    if (s.mag.size() < 4) {
+        return std::nullopt;
+    }
+    const double ratio = std::exp2(search_cents / 1200.0);
+    const auto bin = [&](double hz) {
+        return std::clamp<std::size_t>(static_cast<std::size_t>(hz / s.bin_hz), 1, s.mag.size() - 2);
+    };
+    std::size_t at = 0;
+    double near = 0.0;
+    for (std::size_t i = bin(expected_hz / ratio); i <= bin(expected_hz * ratio); ++i) {
+        if (s.mag[i] > s.mag[i - 1] && s.mag[i] >= s.mag[i + 1] && s.mag[i] > near) {
+            near = s.mag[i];
+            at = i;
+        }
+    }
+    double loudest = 0.0;
+    for (std::size_t i = bin(30.0); i <= bin(8000.0); ++i) {
+        loudest = std::max(loudest, s.mag[i]);
+    }
+    if (at == 0 || db_of_gain(near / loudest) < floor_db) {
+        return std::nullopt;
+    }
+    return 1200.0 * std::log2(s.peak_hz(at) / expected_hz);
+}
+
+Audio synth_kick(const KickSettings& s, double rate)
+{
+    const auto n = std::max<std::int64_t>(1, static_cast<std::int64_t>(s.seconds * rate));
+    Audio a;
+    a.rate = rate;
+    a.channels.assign(1, std::vector<float>(idx(n)));
+    auto& y = a.channels[0];
+    double phase = 0.0;
+    std::uint32_t seed = 0x2545f491u; // fixed: the same kick every build
+    double hp_x = 0.0;
+    double hp_y = 0.0;
+    const double hp = std::exp(-2.0 * std::numbers::pi * 1500.0 / rate); // the click's high-pass
+    const double drive = std::max(1.0, s.drive);
+    const double norm = drive > 1.0 ? std::tanh(drive) : 1.0;
+    for (std::int64_t i = 0; i < n; ++i) {
+        const double t = static_cast<double>(i) / rate;
+        const double hz = s.end_hz + (s.start_hz - s.end_hz) * std::exp(-t * 1000.0 / std::max(0.1, s.sweep_ms));
+        phase += 2.0 * std::numbers::pi * hz / rate;
+        const double attack = std::min(1.0, t * 1000.0 / 0.5); // 0.5 ms
+        const double after = std::max(0.0, t * 1000.0 - s.hold_ms);
+        const double level = attack * std::exp(-after / std::max(1.0, s.decay_ms));
+        const double body = std::sin(phase) * level;
+        seed = seed * 1664525u + 1013904223u;
+        const double noise = static_cast<double>(seed >> 8) / 8388608.0 - 1.0;
+        hp_y = hp * (hp_y + noise - hp_x); // one-pole high-pass
+        hp_x = noise;
+        const double click = s.click * hp_y * std::exp(-t * 1000.0 / std::max(0.1, s.click_ms));
+        const double v = body + click;
+        y[idx(i)] = static_cast<float>(drive > 1.0 ? std::tanh(drive * v) / norm : v);
+    }
+    fade_out(a, std::min<std::int64_t>(frames_of_ms(20.0, rate), n / 2));
+    const float top = peak(a);
+    if (top > 0.0f) {
+        apply_gain(a, 1.0 / top);
+    }
+    return a;
 }
 
 double note_hz(double note) noexcept { return 440.0 * std::exp2((note - 69.0) / 12.0); }

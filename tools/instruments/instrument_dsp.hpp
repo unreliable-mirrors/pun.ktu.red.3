@@ -188,6 +188,48 @@ struct LoopFound {
 [[nodiscard]] std::optional<double> pitch_cents_near(std::span<const float> x, double rate, double expected_hz,
                                                      double search_cents = 80.0);
 
+// The strongest spectral peaks of `x` between lo_hz and hi_hz (a Hann
+// window, the FFT zero-padded 4 times; a peak's frequency refined by a
+// parabola on the log magnitudes): at most `count`, the loudest first, each
+// in Hz and dB against the loudest. For finding an unnamed sample's pitch
+// (a timpani's) and for the builder's --info. Empty for silence.
+struct Partial {
+    double hz = 0.0;
+    double db = 0.0;
+};
+[[nodiscard]] std::vector<Partial> strongest_partials(std::span<const float> x, double rate, std::size_t count,
+                                                      double lo_hz = 30.0, double hi_hz = 8000.0);
+
+// The pitch by the spectrum, for a struck sound whose overtones aren't
+// harmonic (a timpani, a glockenspiel, a bell: autocorrelation locks onto a
+// mix of them): the loudest partial within +-search_cents of expected_hz, in
+// cents from it. None when that partial is more than floor_db under the
+// loudest partial of the whole spectrum (30 Hz - 8 kHz), or there is none.
+[[nodiscard]] std::optional<double> partial_cents_near(std::span<const float> x, double rate, double expected_hz,
+                                                       double search_cents = 80.0, double floor_db = -30.0);
+
+// ---- synthesis -----------------------------------------------------------
+
+// A kit kick drum, synthesized (issue #249: the sources' bass drums are
+// concert drums): a sine whose pitch falls from start_hz toward end_hz
+// (time constant sweep_ms), its level decaying (time constant decay_ms,
+// after hold_ms), an attack click (a noise burst, high-passed, decaying in
+// click_ms, at `click` against the body), through a tanh drive (1: clean),
+// `seconds` long with a 20 ms fade-out, the peak at 1. Mono, deterministic
+// (a fixed noise seed).
+struct KickSettings {
+    double start_hz = 180.0;
+    double end_hz = 48.0;
+    double sweep_ms = 35.0;
+    double hold_ms = 20.0;
+    double decay_ms = 110.0;
+    double click = 0.25;
+    double click_ms = 3.0;
+    double drive = 1.6;
+    double seconds = 1.0;
+};
+[[nodiscard]] Audio synth_kick(const KickSettings& s, double rate);
+
 // MIDI note -> Hz (A4 = 69 = 440 Hz).
 [[nodiscard]] double note_hz(double note) noexcept;
 

@@ -1,0 +1,37 @@
+{
+  "name": "VIBRAPHONE",
+  "file": "vibraphone.punk3sound",
+  "group": "percussion",
+  "credit": "VCSL, Vibraphone (motor off), F3-E6: soft mallets for the soft layers, hard mallets for the loudest. Versilian Studios, CC0-1.0.",
+  "samples": [
+    {"folder": "VCSL/Idiophones/Struck Idiophones/Vibraphone/Soft Mallets",
+     "pattern": "Vibes_soft_{note}_v{layer}_rr{any}_Main.wav", "layer_map": {"1": "soft", "2": "medium"}, "transpose": 12},
+    {"folder": "VCSL/Idiophones/Struck Idiophones/Vibraphone/Hard Mallets",
+     "pattern": "Vibes_hard_{note}_v3_rr1_Main.wav", "layer": "hard", "transpose": 12}
+  ],
+  "layers": [
+    {"name": "soft", "vels": [1, 60], "gain_db": -12},
+    {"name": "medium", "vels": [61, 104], "gain_db": -5},
+    {"name": "hard", "vels": [105, 127], "gain_db": 0}
+  ],
+  "keys": [53, 89],
+  "mono": false,
+  "sustain": false,
+  "tune": true,
+  "pitch_by": "partial",
+  "trim": {"head_db": -40, "pre_ms": 2, "tail_db": -60, "fade_ms": 30,
+           "max_seconds": [[53, 6], [89, 4]]},
+  "level": {"peak_db": -1.5, "target_lufs": -18, "even_keys_db": 9, "even_layers": true},
+  "check": {"hold_seconds": 1.5, "max_spread_db": 6, "max_cents": 30},
+  "track": {
+    "amp": {"attack_seconds": 0.0, "decay_seconds": 1.0, "sustain_level": 1.0, "release_seconds": 0.8},
+    "filter": {"type": "off", "cutoff_hz": 20000, "resonance": 0, "env_octaves": 0},
+    "tape": {"on": false}
+  },
+  "channel": {
+    "fx": {"slots": [
+      {"type": "reverb", "on": true, "mix": 0.15, "params": [0.6, 2.0, 12, 0.5, 1, 0, 1, 0]}
+    ]},
+    "midi_fx": {"slots": []}
+  }
+}

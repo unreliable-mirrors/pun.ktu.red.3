@@ -1,0 +1,30 @@
+{
+  "name": "MARIMBA",
+  "file": "marimba.punk3sound",
+  "group": "percussion",
+  "credit": "VSCO 2 CE, Marimba (Outrigger mallets, loud), F2-C7, every fourth and fifth. Versilian Studios, CC0-1.0.",
+  "samples": [
+    {"folder": "VSCO-2-CE/Percussion/Marimba", "pattern": "Marimba_hit_Outrigger_{note}_loud_01.wav", "layer": "1", "transpose": 12}
+  ],
+  "layers": [{"name": "1", "vels": [1, 127], "gain_db": 0}],
+  "keys": [36, 96],
+  "mono": false,
+  "sustain": false,
+  "tune": true,
+  "pitch_by": "partial",
+  "trim": {"head_db": -40, "pre_ms": 2, "tail_db": -60, "fade_ms": 30,
+           "max_seconds": [[36, 4.5], [60, 3.0], [96, 1.5]]},
+  "level": {"peak_db": -1.5, "target_lufs": -18, "even_keys_db": 9},
+  "check": {"hold_seconds": 1.5, "max_spread_db": 6, "max_cents": 30},
+  "track": {
+    "amp": {"attack_seconds": 0.0, "decay_seconds": 1.0, "sustain_level": 1.0, "release_seconds": 1.5},
+    "filter": {"type": "off", "cutoff_hz": 20000, "resonance": 0, "env_octaves": 0},
+    "tape": {"on": false}
+  },
+  "channel": {
+    "fx": {"slots": [
+      {"type": "reverb", "on": true, "mix": 0.12, "params": [0.5, 1.6, 10, 0.5, 1, 0, 1, 0]}
+    ]},
+    "midi_fx": {"slots": []}
+  }
+}

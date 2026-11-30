@@ -1,0 +1,102 @@
+{
+  "name": "DRUM KIT",
+  "file": "drum-kit.punk3sound",
+  "group": "percussion",
+  "credit": "A GM-style kit: VCSL's hi-hat, modern snare, legacy toms (two tenor drums, tuned to six), suspended and clash cymbals, claps, tambourine and shaker, velocity layers where recorded; the kicks synthesized (ours: VCSL's bass drums are concert drums). Versilian Studios, CC0-1.0.",
+  "samples": [
+    {"synth": "kick", "key": 36, "layer": "1", "gain_db": 2,
+     "kick": {"start_hz": 140, "end_hz": 50, "sweep_ms": 34, "hold_ms": 25, "decay_ms": 110, "click": 0.12, "drive": 1.3, "seconds": 1.0}},
+    {"synth": "kick", "key": 36, "layer": "2", "gain_db": 2,
+     "kick": {"start_hz": 160, "end_hz": 50, "sweep_ms": 32, "hold_ms": 25, "decay_ms": 110, "click": 0.2, "drive": 1.6, "seconds": 1.0}},
+    {"synth": "kick", "key": 36, "layer": "3", "gain_db": 2,
+     "kick": {"start_hz": 180, "end_hz": 50, "sweep_ms": 30, "hold_ms": 25, "decay_ms": 110, "click": 0.3, "drive": 1.9, "seconds": 1.0}},
+    {"synth": "kick", "key": 36, "layer": "4", "gain_db": 2,
+     "kick": {"start_hz": 200, "end_hz": 50, "sweep_ms": 28, "hold_ms": 25, "decay_ms": 110, "click": 0.45, "drive": 2.2, "seconds": 1.0}},
+    {"synth": "kick", "key": 35, "layer": "*", "gain_db": 1,
+     "kick": {"start_hz": 110, "end_hz": 42, "sweep_ms": 50, "hold_ms": 40, "decay_ms": 220, "click": 0.12, "drive": 1.3, "seconds": 1.8}},
+
+    {"folder": "VCSL/Membranophones/Struck Membranophones/Snare Drum, Modern 1",
+     "pattern": "Snare2_stick_v1_rr1_Mid.wav", "key": 37, "layer": "*", "gain_db": -4},
+    {"folder": "VCSL/Membranophones/Struck Membranophones/Snare Drum, Modern 1",
+     "pattern": "Snare2_HitSN_v{layer}_rr1_Mid.wav", "key": 38, "layer_map": {"5": "1", "6": "2", "7": "3", "9": "4"}, "gain_db": 1},
+    {"folder": "VCSL/Idiophones/Struck Idiophones/Claps",
+     "pattern": "Clap_rr1.wav", "key": 39, "layer": "*", "gain_db": -3},
+    {"folder": "VCSL/Membranophones/Struck Membranophones/Snare Drum, Modern 1",
+     "pattern": "Snare2_HitNS_v{layer}_rr1_Mid.wav", "key": 40, "layer_map": {"2": "1", "4": "2", "5": "3", "6": "4"}, "gain_db": 0},
+
+    {"folder": "VCSL/Membranophones/Struck Membranophones/Legacy Toms/tenor_lower",
+     "pattern": "tenor_{layer}_rr1.wav", "key": 41, "shift": -5, "layer_map": {"mp": "1", "mf": "2", "f": "3", "fff": "4"}, "pan": 0.35},
+    {"folder": "VCSL/Membranophones/Struck Membranophones/Legacy Toms/tenor_lower",
+     "pattern": "tenor_{layer}_rr1.wav", "key": 43, "shift": -3, "layer_map": {"mp": "1", "mf": "2", "f": "3", "fff": "4"}, "pan": 0.25},
+    {"folder": "VCSL/Membranophones/Struck Membranophones/Legacy Toms/tenor_lower",
+     "pattern": "tenor_{layer}_rr1.wav", "key": 45, "shift": 0, "layer_map": {"mp": "1", "mf": "2", "f": "3", "fff": "4"}, "pan": 0.1},
+    {"folder": "VCSL/Membranophones/Struck Membranophones/Legacy Toms/tenor_higher",
+     "pattern": "tenorH_{layer}_rr1.wav", "key": 47, "shift": -2, "layer_map": {"mp": "1", "mf": "2", "f": "3", "fff": "4"}, "pan": -0.1},
+    {"folder": "VCSL/Membranophones/Struck Membranophones/Legacy Toms/tenor_higher",
+     "pattern": "tenorH_{layer}_rr1.wav", "key": 48, "shift": 0, "layer_map": {"mp": "1", "mf": "2", "f": "3", "fff": "4"}, "pan": -0.25},
+    {"folder": "VCSL/Membranophones/Struck Membranophones/Legacy Toms/tenor_higher",
+     "pattern": "tenorH_{layer}_rr1.wav", "key": 50, "shift": 2, "layer_map": {"mp": "1", "mf": "2", "f": "3", "fff": "4"}, "pan": -0.35},
+
+    {"folder": "VCSL/Idiophones/Struck Idiophones/Hi-Hat Cymbal",
+     "pattern": "HiHat_HitC_v{layer}_rr1_Mid.wav", "key": 42, "gain_db": -5, "pan": -0.3},
+    {"folder": "VCSL/Idiophones/Struck Idiophones/Hi-Hat Cymbal",
+     "pattern": "HiHat_Close_rr1_Mid.wav", "key": 44, "layer": "*", "gain_db": -7, "pan": -0.3},
+    {"folder": "VCSL/Idiophones/Struck Idiophones/Hi-Hat Cymbal",
+     "pattern": "HiHat_HitO_rr1_Mid.wav", "key": 46, "layer": "*", "gain_db": -5, "pan": -0.3},
+
+    {"folder": "VCSL/Idiophones/Struck Idiophones/Suspended Cymbal 1",
+     "pattern": "susCymb1_hit_stick_{layer}1.wav", "key": 49, "layer_map": {"pp": "1", "mp": "2", "f": "3"}, "gain_db": -1, "pan": -0.4},
+    {"folder": "VCSL/Idiophones/Struck Idiophones/Suspended Cymbal 1",
+     "pattern": "susCymb1_hit_{layer}1.wav", "key": 51, "layer_map": {"pp": "1", "mp": "2", "f": "3", "fff": "4"}, "gain_db": -5, "pan": 0.4},
+    {"folder": "VCSL/Idiophones/Struck Idiophones/Suspended Cymbal 1",
+     "pattern": "susCymb1_hit_bell_{layer}1.wav", "key": 53, "layer_map": {"pp": "1", "mf": "2", "fff": "4"}, "gain_db": -6, "pan": 0.4},
+    {"folder": "VCSL/Idiophones/Struck Idiophones/Tambourine 1",
+     "pattern": "Tamb1_Hit_v{layer}_rr1_Mid.wav", "key": 54, "layer_map": {"1": "2", "2": "4"}, "gain_db": -6, "pan": 0.25},
+    {"folder": "VCSL/Idiophones/Struck Idiophones/Clash Cymbals 1",
+     "pattern": "cymbal_crash1_{layer}.wav", "key": 57, "layer_map": {"pp1": "1", "mp1": "2", "mf1": "3", "ff3": "4"}, "gain_db": -2, "pan": 0.2},
+    {"folder": "VCSL/Idiophones/Struck Idiophones/Shaker, Small",
+     "pattern": "Mid_ShakerHighFaster_Up_rr1.wav", "key": 70, "layer": "*", "gain_db": -8, "pan": -0.2},
+    {"folder": "VCSL/Idiophones/Struck Idiophones/Shaker, Small",
+     "pattern": "Mid_ShakerDouble_Down_rr1.wav", "key": 82, "layer": "*", "gain_db": -8, "pan": -0.2}
+  ],
+  "layers": [
+    {"name": "1", "vels": [1, 45], "gain_db": -10},
+    {"name": "2", "vels": [46, 85], "gain_db": -5},
+    {"name": "3", "vels": [86, 112], "gain_db": -2},
+    {"name": "4", "vels": [113, 127], "gain_db": 0}
+  ],
+  "fill_layers": true,
+  "spread": false,
+  "pitched": false,
+  "keys": [35, 82],
+  "mono": false,
+  "sustain": false,
+  "trim": {"head_db": -40, "pre_ms": 2, "tail_db": -60, "fade_ms": 30, "max_seconds": [[35, 8], [82, 8]]},
+  "level": {"peak_db": -3, "target_lufs": -15, "even_keys_db": 30, "even_layers": true},
+  "check": {"hold_seconds": 1.5, "max_spread_db": 12},
+  "track": {
+    "amp": {"attack_seconds": 0.0, "decay_seconds": 1.0, "sustain_level": 1.0, "release_seconds": 8.0},
+    "filter": {"type": "off", "cutoff_hz": 20000, "resonance": 0, "env_octaves": 0},
+    "tape": {"on": false}
+  },
+  "channel": {
+    "fx": {"slots": [
+      {"type": "reverb", "on": true, "mix": 0.08, "params": [0.35, 0.8, 5, 0.5, 1, 0, 1, 0]}
+    ]},
+    "midi_fx": {"slots": []}
+  },
+  "demo": {
+    "bpm": 100, "steps_per_beat": 4, "repeat": 2,
+    "lanes": [
+      {"key": 49, "vel": 110, "hits": "X..............................."},
+      {"key": 36, "vel": 115, "hits": "x.....x...x.....x.....x........."},
+      {"key": 38, "vel": 110, "hits": "....x.......x.......x..........."},
+      {"key": 42, "vel": 100, "hits": "xoxoxoxoxoxoxo.oxoxoxoxo........"},
+      {"key": 46, "vel": 90,  "hits": "..............x................."},
+      {"key": 50, "vel": 105, "hits": "........................xx......"},
+      {"key": 48, "vel": 105, "hits": "..........................xx...."},
+      {"key": 45, "vel": 110, "hits": "............................xx.."},
+      {"key": 41, "vel": 115, "hits": "..............................xx"}
+    ]
+  }
+}

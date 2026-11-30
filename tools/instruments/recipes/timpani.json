@@ -1,0 +1,39 @@
+{
+  "name": "TIMPANI",
+  "file": "timpani.punk3sound",
+  "group": "percussion",
+  "credit": "VSCO 2 CE, Timpani: 5 drums, each at its measured pitch (F2-G3), 3 velocity layers. Versilian Studios, CC0-1.0.",
+  "samples": [
+    {"folder": "VSCO-2-CE/Percussion/Timpani", "pattern": "Timpani1_Hit_v{layer}_rr1_Sum.wav", "key": 41},
+    {"folder": "VSCO-2-CE/Percussion/Timpani", "pattern": "Timpani2_Hit_v{layer}_rr1_Sum.wav", "key": 47},
+    {"folder": "VSCO-2-CE/Percussion/Timpani", "pattern": "Timpani3_Hit_v{layer}_rr1_Sum.wav", "key": 49},
+    {"folder": "VSCO-2-CE/Percussion/Timpani", "pattern": "Timpani4_Hit_v{layer}_rr1_Sum.wav", "key": 52},
+    {"folder": "VSCO-2-CE/Percussion/Timpani", "pattern": "Timpani5_Hit_v{layer}_rr1_Sum.wav", "key": 55}
+  ],
+  "layers": [
+    {"name": "1", "vels": [1, 60], "gain_db": -12},
+    {"name": "3", "vels": [61, 104], "gain_db": -5},
+    {"name": "4", "vels": [105, 127], "gain_db": 0}
+  ],
+  "fill_layers": true,
+  "tune": true,
+  "pitch_by": "partial",
+  "keys": [38, 60],
+  "mono": false,
+  "sustain": false,
+  "trim": {"head_db": -40, "pre_ms": 3, "tail_db": -60, "fade_ms": 30,
+           "max_seconds": [[38, 6], [60, 4]]},
+  "level": {"peak_db": -3, "target_lufs": -16, "even_keys_db": 12, "even_layers": true},
+  "check": {"hold_seconds": 1.5, "max_spread_db": 6, "max_cents": 50},
+  "track": {
+    "amp": {"attack_seconds": 0.0, "decay_seconds": 1.0, "sustain_level": 1.0, "release_seconds": 3.0},
+    "filter": {"type": "off", "cutoff_hz": 20000, "resonance": 0, "env_octaves": 0},
+    "tape": {"on": false}
+  },
+  "channel": {
+    "fx": {"slots": [
+      {"type": "reverb", "on": true, "mix": 0.15, "params": [0.75, 2.8, 15, 0.45, 1, 0, 1, 0]}
+    ]},
+    "midi_fx": {"slots": []}
+  }
+}

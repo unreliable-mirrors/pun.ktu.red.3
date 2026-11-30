@@ -5,7 +5,8 @@
 // on synthetic audio: no CC0 sources needed. Note names, the trim (onset,
 // the -60 dB tail, the longest length with its fade), the steady region and
 // the loop finder (a seam that matches, judged by the click score of the
-// engine's crossfade), the loudness measure and the fine pitch.
+// engine's crossfade), the loudness measure and the fine pitch; for issue
+// #249, the pitch of a struck sound by its partial and the synthesized kick.
 
 #include "instrument_dsp.hpp"
 
@@ -16,6 +17,8 @@
 #include <cstdint>
 #include <numbers>
 #include <random>
+#include <span>
+#include <utility>
 #include <vector>
 
 namespace in = pun::instruments;
@@ -281,4 +284,89 @@ TEST_CASE("instrument dsp: the fine pitch near an expected note", "[instruments]
     // Silence has none.
     const std::vector<float> silence(20000, 0.0f);
     CHECK_FALSE(in::pitch_cents_near(silence, rate, 440.0).has_value());
+}
+
+TEST_CASE("instrument dsp: the pitch of a struck sound by its partial, where autocorrelation can't tell", "[instruments][tools]")
+{
+    // A timpani-like strike: the principal tone at hz, its overtones at
+    // 1.5, 1.98 and 2.44 x (not harmonic), each decaying.
+    const auto strike = [](double hz) {
+        in::Audio a;
+        a.rate = rate;
+        const auto n = static_cast<std::size_t>(frames(0.4));
+        a.channels.assign(1, std::vector<float>(n, 0.0f));
+        for (std::size_t i = 0; i < n; ++i) {
+            const double t = static_cast<double>(i) / rate;
+            double v = 0.0;
+            for (const auto [ratio, level] :
+                 {std::pair{1.0, 0.5}, std::pair{1.5, 0.45}, std::pair{1.98, 0.3}, std::pair{2.44, 0.25}}) {
+                v += level * std::exp(-t * 3.0) * std::sin(2.0 * std::numbers::pi * hz * ratio * t);
+            }
+            a.channels[0][i] = static_cast<float>(v * 0.5);
+        }
+        return a;
+    };
+    for (const double note : {41.0, 47.0, 55.0}) {
+        for (const double cents : {-46.0, 0.0, 25.0}) {
+            const in::Audio a = strike(in::note_hz(note) * std::exp2(cents / 1200.0));
+            const auto got = in::partial_cents_near(a.channels[0], rate, in::note_hz(note));
+            INFO("note " << note << " at " << cents << " cents");
+            REQUIRE(got.has_value());
+            CHECK(*got == Approx(cents).margin(1.0));
+        }
+    }
+    // The strongest partials, loudest first, with their levels.
+    const in::Audio a = strike(100.0);
+    const auto partials = in::strongest_partials(a.channels[0], rate, 4);
+    REQUIRE(partials.size() == 4);
+    CHECK(partials[0].hz == Approx(100.0).margin(0.5));
+    CHECK(partials[0].db == 0.0);
+    CHECK(partials[1].hz == Approx(150.0).margin(0.5));
+    CHECK(partials[1].db == Approx(20.0 * std::log10(0.45 / 0.5)).margin(0.5));
+    // Nothing near a note that isn't there (only partials 30 dB down: none at all).
+    CHECK_FALSE(in::partial_cents_near(a.channels[0], rate, in::note_hz(80.0)).has_value());
+    const std::vector<float> silence(20000, 0.0f);
+    CHECK_FALSE(in::partial_cents_near(silence, rate, 440.0).has_value());
+}
+
+TEST_CASE("instrument dsp: a synthesized kick falls in pitch and dies away, the same every time", "[instruments][tools]")
+{
+    in::KickSettings s;
+    s.start_hz = 180.0;
+    s.end_hz = 50.0;
+    s.sweep_ms = 30.0;
+    s.decay_ms = 100.0;
+    s.seconds = 1.0;
+    const in::Audio a = in::synth_kick(s, rate);
+    REQUIRE(a.channel_count() == 1);
+    CHECK(a.frames() == frames(1.0));
+    CHECK(in::peak(a) == Approx(1.0f));
+    CHECK(a.channels[0] == in::synth_kick(s, rate).channels[0]); // deterministic
+    // Its pitch: near start_hz at first, end_hz once the sweep is over.
+    const auto at = [&](double from, double seconds) {
+        return std::span<const float>(a.channels[0].data() + frames(from), static_cast<std::size_t>(frames(seconds)));
+    };
+    const auto early = in::strongest_partials(at(0.0, 0.02), rate, 1, 30.0, 400.0);
+    const auto late = in::strongest_partials(at(0.2, 0.2), rate, 1, 30.0, 400.0);
+    REQUIRE((!early.empty() && !late.empty()));
+    CHECK(early.front().hz > 100.0);
+    CHECK(late.front().hz == Approx(50.0).margin(3.0));
+    // It dies away: under -60 dB well before its end (the trim's tail).
+    in::TrimSettings t;
+    const in::TrimResult r = in::find_trim(a, t);
+    CHECK(r.tail_cut);
+    CHECK(static_cast<double>(r.end) / rate < 0.9);
+    // The click: more of it, more high end in the first milliseconds.
+    in::KickSettings clicky = s;
+    clicky.click = 0.8;
+    const in::Audio b = in::synth_kick(clicky, rate);
+    const auto highs = [](const in::Audio& x) {
+        double e = 0.0;
+        for (std::size_t i = 1; i < static_cast<std::size_t>(frames(0.005)); ++i) {
+            const double d = x.channels[0][i] - x.channels[0][i - 1];
+            e += d * d;
+        }
+        return e;
+    };
+    CHECK(highs(b) > 2.0 * highs(a));
 }

@@ -12,6 +12,8 @@
 //
 //   make_instruments_pack --pack <instruments-pack.json> --sources <folder>
 //                         --out <folder> [--only <file stem>,...] [--demo]
+//   make_instruments_pack --info <wav>...   each file's length, level, decay
+//                         and strongest partials (for writing a recipe)
 //
 // The sources are read only. Exit code 0 when everything was built and
 // every check passed; 1 when a check failed (the files are still written,
@@ -32,6 +34,20 @@
 //                    "numbers" (map first, else first + num x step); {layer}:
 //                    the layer's name; {any}: anything. A key and layer found
 //                    in two sets: the first set's.
+//                    "layer_map": { "v5": "1", ... }  {layer}'s text -> a layer
+//                                          (a text not in it: the file is skipped)
+//                    "key": 38,            a fixed key (no {note} / {num}): one
+//                                          piece of a drum kit, one drum
+//                    "zone_keys": [33, 39], with "key": the zone's keys (else as
+//                                          "spread" says)
+//                    "shift": -2,          with "key": the zone plays the sample
+//                                          this many semitones up (a tom tuned)
+//                    "gain_db": 0,         after the evening (a kit's balance)
+//                    "pan": -0.3,          the zones' pan (else the recipe's)
+//                    "synth": "kick", "kick": { "start_hz", "end_hz", "sweep_ms",
+//                      "hold_ms", "decay_ms", "click", "click_ms", "drive",
+//                      "seconds" }  synthesized instead of a file (ours;
+//                      instrument_dsp.hpp's KickSettings), with a key and a layer
 //     "layers": [ { "name": "2", "vels": [1, 50], "gain_db": -6 }, ... ]  soft to
 //       loud; gain_db on top of the source's own level (the layers keep their
 //       relation otherwise)
@@ -44,6 +60,19 @@
 //     "tune": false, true: each zone's fine tune cancels its sample's measured
 //     pitch; "tune_limit_cents": 30, only what is past 30 cents cancelled (a
 //     piano's stretched tuning kept);
+//     "pitch_by": "partial", a played-out sample's pitch (measured and
+//     checked) is its spectrum's partial near the key, not autocorrelation
+//     (struck bars, drums, bells: overtones that aren't harmonic);
+//     "pitch_octave": 1, that partial so many octaves above the key (a bell);
+//     "pitched": true, false: no pitch measured, tuned or checked (a kit);
+//     "fill_layers": false, true: a key without some layer plays its nearest
+//     layer's sample (the louder on a tie), shared, at that layer's gain;
+//     "spread": true, false: each key plays its own sample alone (a kit's
+//     pieces), unless its set gives "zone_keys";
+//     "demo": { "bpm": 100, "steps_per_beat": 4, "repeat": 2, "lanes": [ {
+//       "key": 36, "vel": 110, "hits": "x...x..." } ] }  --demo plays this beat
+//       ("x" the lane's velocity, "X" 127, "o" half, else a rest) instead of
+//       the scale;
 //     "trim": { "head_db": -40, "pre_ms": 3, "tail_db": -60, "fade_ms": 30,
 //               "max_seconds": [[21, 12], [108, 3]] }  (by key, interpolated)
 //     "loop": { "min_seconds": 1, "max_seconds": 3, "crossfade_ms": 150,
@@ -51,15 +80,19 @@
 //                                    part starts later: as early as a loop fits)
 //               "steady_db": 3 }     the steady part (where the loop lies): 50 ms
 //                                    levels within this of the loud part's median
-//     "level": { "peak_db": -1.5, "target_lufs": -16, "even_keys_db": 0 }:
+//     "level": { "peak_db": -1.5, "target_lufs": -16, "even_keys_db": 0,
+//                "even_layers": false }:
 //       one gain for the instrument, its loudest layer's median at the target
-//       unless its loudest peak would pass peak_db; each sample moved by up to
-//       even_keys_db toward its layer's median (levels in LUFS: BS.1770
-//       momentary loudness, the loudest 400 ms);
+//       unless its loudest peak would pass peak_db; with even_layers, each
+//       key's softer samples first brought to its loudest layer's level (the
+//       layer gains alone then set the layers' relation); each sample moved
+//       by up to even_keys_db toward its layer's median (levels in LUFS:
+//       BS.1770 momentary loudness, the loudest 400 ms); then the sets' gains;
 //     "check": { "hold_seconds": 1.5, "max_spread_db": 6, "max_click_db": 12,
-//                "max_ripple_db": 3, "max_cents": 50 }: what fails a check,
-//       each key of each layer rendered dry at 48 kHz at the top of the
-//       layer's velocities (a looped one held over several passes of its seam);
+//                "max_ripple_db": 3, "max_cents": 50, "max_no_pitch": 0.1 }:
+//       what fails a check, each mapped key of each layer rendered dry at
+//       48 kHz at the top of the layer's velocities (a looped one held over
+//       several passes of its seam);
 //     "track": <track>, "channel": <channel>, "modulators": {...}
 //       the sound's settings in the set's format (set_file.hpp), as a
 //       factory sound's: the AMP envelope, filter, TRACK FX; "a" is the
@@ -201,12 +234,38 @@ struct SampleSet {
     std::string folder;
     std::string pattern;
     std::string layer; // fixed layer, or empty: {layer} in the pattern
+    std::map<std::string, std::string> layer_map; // {layer}'s text -> a layer's name (empty: the name itself)
     int transpose = 0;
     int key_lo = 0;   // the roots this set gives (after the transpose): a split
     int key_hi = 127; // across the keys from several sources
     int num_first = 0;
     int num_step = 1;
     std::map<int, int> num_map;
+    int key = -1;                 // a fixed key (no {note} / {num} in the pattern)
+    int zone_lo = -1;             // with "key": the zone's keys (default the key alone)
+    int zone_hi = -1;
+    int shift = 0;                // with "key": the zone plays the sample this many semitones up
+    double gain_db = 0.0;         // on top of the layer's
+    std::optional<double> pan;    // the zones' pan (else the recipe's by key)
+    std::string synth;            // "kick": synthesized (ours), no folder or pattern
+    in::KickSettings kick;
+
+    [[nodiscard]] bool fixed() const noexcept { return key >= 0; }
+};
+
+// A demo beat (-Demo) instead of the scale and chord: lanes of steps, each
+// a key at a velocity; "x" a hit at the lane's velocity, "X" at 127, "o"
+// at half, anything else a rest.
+struct DemoLane {
+    int key = 36;
+    int vel = 100;
+    std::string hits;
+};
+struct DemoBeat {
+    double bpm = 100.0;
+    int steps_per_beat = 4;
+    int repeat = 2;
+    std::vector<DemoLane> lanes;
 };
 
 struct Layer {
@@ -249,6 +308,14 @@ struct Recipe {
     double max_ripple_db = 3.0; // a held note's level ripple over its source's own
     bool tune = false;          // each zone's fine tune from its sample's measured pitch
     double tune_limit_cents = 0.0; // > 0: only what is past this corrected (a piano's stretch kept)
+    bool pitched = true;        // false: no pitch measured, tuned or checked (a drum kit)
+    bool pitch_by_partial = false; // the pitch by the spectrum's partial near the note (struck bars, drums, bells), not autocorrelation
+    int pitch_octave = 0;       // that partial is this many octaves above the key (a bell's)
+    double max_no_pitch = 0.1;  // the share of notes without a clear pitch that fails the check
+    bool fill_layers = false;   // a key without a layer plays its nearest layer's sample
+    bool spread = true;         // false: a root plays its own key alone (a drum kit), unless its set gives "zone_keys"
+    bool even_layers = false;   // each key's layers set to its loudest one's level (the layer gains then)
+    std::optional<DemoBeat> demo_beat;
 
     // The fine tune that corrects a measured pitch (cents above the root).
     [[nodiscard]] double correction(double measured) const noexcept
@@ -317,8 +384,47 @@ Recipe read_recipe(const fs::path& path)
                     }
                 }
             }
-            if (set.folder.empty() || set.pattern.empty()) {
+            if (const juce::var& m = s["layer_map"]; m.isObject()) {
+                for (const auto& prop : m.getDynamicObject()->getProperties()) {
+                    set.layer_map[prop.name.toString().toStdString()] = prop.value.toString().toStdString();
+                }
+            }
+            set.key = static_cast<int>(num(s, "key", -1.0));
+            if (s["zone_keys"].isArray()) {
+                const auto [zlo, zhi] = range(s, "zone_keys", {-1, -1});
+                set.zone_lo = std::min(zlo, zhi);
+                set.zone_hi = std::max(zlo, zhi);
+                if (set.zone_lo < 0 || set.zone_hi > 127 || !set.fixed()) {
+                    throw BuildError(path.string() + ": a set's zone_keys need its key, within 0-127");
+                }
+            }
+            set.shift = static_cast<int>(num(s, "shift", 0.0));
+            set.gain_db = num(s, "gain_db", 0.0);
+            if (s["pan"].isDouble() || s["pan"].isInt()) {
+                set.pan = std::clamp(static_cast<double>(s["pan"]), -1.0, 1.0);
+            }
+            set.synth = text(s, "synth");
+            if (!set.synth.empty()) {
+                if (set.synth != "kick" || !set.fixed() || set.layer.empty()) {
+                    throw BuildError(path.string() + ": a synthesized set is a \"kick\" with a key and a layer");
+                }
+                if (const juce::var& k = s["kick"]; k.isObject()) {
+                    in::KickSettings& ks = set.kick;
+                    ks.start_hz = num(k, "start_hz", ks.start_hz);
+                    ks.end_hz = num(k, "end_hz", ks.end_hz);
+                    ks.sweep_ms = num(k, "sweep_ms", ks.sweep_ms);
+                    ks.hold_ms = num(k, "hold_ms", ks.hold_ms);
+                    ks.decay_ms = num(k, "decay_ms", ks.decay_ms);
+                    ks.click = num(k, "click", ks.click);
+                    ks.click_ms = num(k, "click_ms", ks.click_ms);
+                    ks.drive = num(k, "drive", ks.drive);
+                    ks.seconds = num(k, "seconds", ks.seconds);
+                }
+            } else if (set.folder.empty() || set.pattern.empty()) {
                 throw BuildError(path.string() + ": a sample set needs a folder and a pattern");
+            }
+            if (set.fixed() && (set.key > 127 || set.key - set.shift < 0 || set.key - set.shift > 127)) {
+                throw BuildError(path.string() + ": a set's key, keys or shift is out of range");
             }
             r.sets.push_back(std::move(set));
         }
@@ -350,6 +456,24 @@ Recipe read_recipe(const fs::path& path)
     r.sustain = flag(j, "sustain", false);
     r.tune = flag(j, "tune", false);
     r.tune_limit_cents = num(j, "tune_limit_cents", 0.0);
+    r.pitched = flag(j, "pitched", true);
+    r.pitch_by_partial = text(j, "pitch_by") == "partial";
+    r.pitch_octave = static_cast<int>(num(j, "pitch_octave", 0.0));
+    r.fill_layers = flag(j, "fill_layers", false);
+    r.spread = flag(j, "spread", true);
+    if (const juce::var& d = j["demo"]; d.isObject()) {
+        DemoBeat beat;
+        beat.bpm = num(d, "bpm", beat.bpm);
+        beat.steps_per_beat = std::max(1, static_cast<int>(num(d, "steps_per_beat", beat.steps_per_beat)));
+        beat.repeat = std::max(1, static_cast<int>(num(d, "repeat", beat.repeat)));
+        if (const juce::var& lanes = d["lanes"]; lanes.isArray()) {
+            for (const auto& l : *lanes.getArray()) {
+                beat.lanes.push_back({static_cast<int>(num(l, "key", 36.0)), static_cast<int>(num(l, "vel", 100.0)),
+                                      text(l, "hits")});
+            }
+        }
+        r.demo_beat = std::move(beat);
+    }
     if (const juce::var& t = j["trim"]; t.isObject()) {
         r.trim.head_db = num(t, "head_db", r.trim.head_db);
         r.trim.pre_ms = num(t, "pre_ms", r.trim.pre_ms);
@@ -372,6 +496,7 @@ Recipe read_recipe(const fs::path& path)
         r.peak_db = num(l, "peak_db", r.peak_db);
         r.target_lufs = num(l, "target_lufs", r.target_lufs);
         r.even_keys_db = num(l, "even_keys_db", r.even_keys_db);
+        r.even_layers = flag(l, "even_layers", r.even_layers);
     }
     if (const juce::var& c = j["check"]; c.isObject()) {
         r.hold_s = num(c, "hold_seconds", r.hold_s);
@@ -379,6 +504,7 @@ Recipe read_recipe(const fs::path& path)
         r.max_click_db = num(c, "max_click_db", r.max_click_db);
         r.max_ripple_db = num(c, "max_ripple_db", r.max_ripple_db);
         r.max_cents = num(c, "max_cents", r.max_cents);
+        r.max_no_pitch = num(c, "max_no_pitch", r.max_no_pitch);
     }
     r.track = j["track"];
     r.channel = j["channel"];
@@ -386,10 +512,19 @@ Recipe read_recipe(const fs::path& path)
     return r;
 }
 
+// A played-out sample's pitch against `key` (cents): autocorrelation, or the
+// partial near the key (pitch_by "partial", pitch_octave above it).
+std::optional<double> measure_cents(const Recipe& r, std::span<const float> x, double rate, int key)
+{
+    const double hz = in::note_hz(key + 12 * r.pitch_octave);
+    return r.pitch_by_partial ? in::partial_cents_near(x, rate, hz) : in::pitch_cents_near(x, rate, hz);
+}
+
 // ---- picking the samples ------------------------------------------------------------
 
 struct Found {
-    fs::path file;
+    fs::path file;       // a synthesized set's: a name for it
+    std::size_t set = 0; // the recipe's sample set
 };
 
 // The pattern as a regex: {note}, {num}, {layer}, {any}; the rest literal.
@@ -435,7 +570,28 @@ Matcher matcher_of(const std::string& pattern)
 std::map<std::pair<int, std::size_t>, Found> gather(const Recipe& r, const fs::path& sources)
 {
     std::map<std::pair<int, std::size_t>, Found> out;
-    for (const auto& set : r.sets) {
+    const auto layer_index = [&](const std::string& name) -> std::optional<std::size_t> {
+        const auto layer = std::find_if(r.layers.begin(), r.layers.end(), [&](const Layer& l) { return l.name == name; });
+        if (layer == r.layers.end()) {
+            return std::nullopt;
+        }
+        return static_cast<std::size_t>(layer - r.layers.begin());
+    };
+    for (std::size_t si = 0; si < r.sets.size(); ++si) {
+        const SampleSet& set = r.sets[si];
+        if (!set.synth.empty()) {
+            const Found f{fs::path(set.synth + "#" + std::to_string(si) + " (synthesized)"), si};
+            if (set.layer == "*") {
+                for (std::size_t l = 0; l < r.layers.size(); ++l) {
+                    out.try_emplace({set.key, l}, f);
+                }
+            } else if (const auto l = layer_index(set.layer)) {
+                out.try_emplace({set.key, *l}, f);
+            } else {
+                throw BuildError(r.name + ": a synthesized set's layer " + set.layer + " isn't a layer");
+            }
+            continue;
+        }
         const fs::path folder = sources / fs::path(set.folder);
         if (!fs::is_directory(folder)) {
             throw BuildError(r.name + ": no folder " + folder.string());
@@ -455,8 +611,9 @@ std::map<std::pair<int, std::size_t>, Found> gather(const Recipe& r, const fs::p
             if (!std::regex_match(name, sm, m.regex)) {
                 continue;
             }
-            int key = -1;
+            int key = set.key;
             std::string layer_name = set.layer;
+            bool unmapped = false; // {layer}'s text isn't in the set's layer_map
             for (std::size_t g = 0; g < m.roles.size(); ++g) {
                 const std::string value = sm[g + 1].str();
                 if (m.roles[g] == "note") {
@@ -467,32 +624,63 @@ std::map<std::pair<int, std::size_t>, Found> gather(const Recipe& r, const fs::p
                     key = it != set.num_map.end() ? it->second : set.num_first + n * set.num_step;
                 } else if (m.roles[g] == "layer") {
                     layer_name = value;
+                    if (!set.layer_map.empty()) {
+                        const auto it = set.layer_map.find(value);
+                        unmapped = it == set.layer_map.end();
+                        layer_name = unmapped ? std::string() : it->second;
+                    }
                 }
             }
-            if (key < 0) {
+            if (key < 0 || unmapped) {
                 continue;
             }
-            key += set.transpose;
+            if (!set.fixed()) {
+                key += set.transpose;
+            }
             if (key < 0 || key > 127 || key < set.key_lo || key > set.key_hi) {
                 continue;
             }
             if (layer_name == "*") { // every layer plays it
                 for (std::size_t l = 0; l < r.layers.size(); ++l) {
-                    out.try_emplace({key, l}, Found{file});
+                    out.try_emplace({key, l}, Found{file, si});
                 }
                 ++matched;
                 continue;
             }
-            const auto layer = std::find_if(r.layers.begin(), r.layers.end(),
-                                            [&](const Layer& l) { return l.name == layer_name; });
-            if (layer == r.layers.end()) {
+            const auto layer = layer_index(layer_name);
+            if (!layer) {
                 continue;
             }
             ++matched;
-            out.try_emplace({key, static_cast<std::size_t>(layer - r.layers.begin())}, Found{file});
+            out.try_emplace({key, *layer}, Found{file, si});
         }
         if (matched == 0) {
             throw BuildError(r.name + ": nothing in " + folder.string() + " matches " + set.pattern);
+        }
+    }
+    if (r.fill_layers) {
+        // A key without some layer plays its nearest layer's sample (the
+        // louder one on a tie): shared, at that layer's gain.
+        std::set<int> keys;
+        for (const auto& [kl, f] : out) {
+            keys.insert(kl.first);
+        }
+        for (int key : keys) {
+            for (std::size_t l = 0; l < r.layers.size(); ++l) {
+                if (out.count({key, l}) != 0) {
+                    continue;
+                }
+                for (std::size_t d = 1; d < r.layers.size(); ++d) {
+                    if (l + d < r.layers.size() && out.count({key, l + d}) != 0) {
+                        out.emplace(std::pair{key, l}, out.at({key, l + d}));
+                        break;
+                    }
+                    if (d <= l && out.count({key, l - d}) != 0) {
+                        out.emplace(std::pair{key, l}, out.at({key, l - d}));
+                        break;
+                    }
+                }
+            }
         }
     }
     return out;
@@ -595,6 +783,7 @@ void write_wav(const fs::path& path, const std::vector<float>& left, const std::
 struct Zone {
     int root = 60;
     std::size_t layer = 0;
+    std::size_t set = 0;     // the recipe's sample set
     int key_lo = 0;
     int key_hi = 127;
     fs::path source;
@@ -613,6 +802,7 @@ struct Zone {
     double seconds = 0.0;
     double gain_db = 0.0;    // baked into the audio: the instrument's, the layer's and the key's
     double layer_db = 0.0;   // the layer's (the recipe's)
+    double set_db = 0.0;     // the sample set's (after the evening)
     double zone_db = 0.0;    // the zone's gain: 0, or a shared sample's difference
     double pan = 0.0;        // the zone's (the recipe's pan by key)
     std::optional<std::size_t> shared; // the zone whose sample (the same file) this one plays
@@ -764,13 +954,26 @@ Built build(const Recipe& r, const fs::path& sources, const fs::path& out_dir, s
     for (std::size_t i = 0; i < roots.size(); ++i) {
         for (std::size_t l = 0; l < r.layers.size(); ++l) {
             Zone z;
-            z.root = roots[i];
+            const Found& f = found.at({roots[i], l});
+            const SampleSet& set = r.sets[f.set];
+            z.set = f.set;
+            z.root = set.fixed() ? roots[i] - set.shift : roots[i];
             z.layer = l;
-            z.key_lo = spans[i].first;
-            z.key_hi = spans[i].second;
-            z.source = found.at({roots[i], l}).file;
+            if (set.zone_lo >= 0) {
+                z.key_lo = set.zone_lo;
+                z.key_hi = set.zone_hi;
+            } else if (!r.spread) {
+                z.key_lo = z.key_hi = roots[i];
+            } else {
+                z.key_lo = spans[i].first;
+                z.key_hi = spans[i].second;
+            }
+            z.source = f.file;
             z.layer_db = r.layers[l].gain_db;
-            if (r.pan_lo != 0.0 || r.pan_hi != 0.0) {
+            z.set_db = set.gain_db;
+            if (set.pan) {
+                z.pan = *set.pan;
+            } else if (r.pan_lo != 0.0 || r.pan_hi != 0.0) {
                 const double t = static_cast<double>(z.root - r.key_lo) / std::max(1, r.key_hi - r.key_lo);
                 z.pan = std::clamp(r.pan_lo + (r.pan_hi - r.pan_lo) * t, -1.0, 1.0);
             }
@@ -793,7 +996,7 @@ Built build(const Recipe& r, const fs::path& sources, const fs::path& out_dir, s
                 continue;
             }
             processed[z.source] = b.zones.size();
-            in::Audio a = read_wav(z.source);
+            in::Audio a = set.synth.empty() ? read_wav(z.source) : in::synth_kick(set.kick, 44100.0);
             z.side_db = in::side_to_mid_db(a);
             if (r.mono) {
                 in::MonoAlignment m;
@@ -865,8 +1068,10 @@ Built build(const Recipe& r, const fs::path& sources, const fs::path& out_dir, s
                 const in::Audio mono = in::to_mono(a);
                 const auto from = std::min<std::size_t>(mono.channels[0].size(), static_cast<std::size_t>(0.1 * a.rate));
                 const auto n = std::min<std::size_t>(mono.channels[0].size() - from, static_cast<std::size_t>(0.4 * a.rate));
-                if (const auto m = in::pitch_cents_near(std::span<const float>(mono.channels[0].data() + from, n), a.rate,
-                                                        in::note_hz(z.root))) {
+                if (!r.pitched) {
+                    // a drum: no pitch to measure
+                } else if (const auto m = measure_cents(r, std::span<const float>(mono.channels[0].data() + from, n),
+                                                        a.rate, z.root)) {
                     z.measured_cents = *m;
                     z.cents = r.correction(*m);
                 }
@@ -883,31 +1088,49 @@ Built build(const Recipe& r, const fs::path& sources, const fs::path& out_dir, s
         }
     }
     // Levels: one gain for the whole instrument, so the layers keep their
-    // relation (the recipe's layer gains on top); with even_keys_db, each
-    // sample by up to that much toward its layer's median level, so the keys
-    // match and each layer's median stays where it was.
+    // relation (the recipe's layer gains on top); with even_layers, each
+    // key's softer layers first set to its loudest layer's level, so the
+    // layer gains alone set their relation (a drum's recorded layers can span
+    // 30 dB); with even_keys_db, each sample by up to that much toward its
+    // layer's median level, so the keys match and each layer's median stays
+    // where it was. A set's gain_db comes after the evening (a drum kit's
+    // balance between its pieces).
+    const std::size_t top = r.layers.size() - 1;
     std::vector<double> even(b.zones.size(), 0.0);
+    if (r.even_layers) {
+        double most = 0.0;
+        for (std::size_t k = 0; k < b.zones.size(); ++k) {
+            const Zone& loud = b.zones[k - b.zones[k].layer + top]; // the same root's loudest layer
+            even[k] = (loud.lufs - loud.layer_db) - (b.zones[k].lufs - b.zones[k].layer_db);
+            most = std::max(most, std::abs(even[k]));
+        }
+        say("  layers evened to each key's loudest: at most %.1f dB\n", most);
+    }
     if (r.even_keys_db > 0.0) {
         double most = 0.0;
         for (std::size_t l = 0; l < r.layers.size(); ++l) {
             std::vector<double> levels;
-            for (const auto& z : b.zones) {
-                if (z.layer == l) {
-                    levels.push_back(z.lufs);
+            for (std::size_t k = 0; k < b.zones.size(); ++k) {
+                if (b.zones[k].layer == l) {
+                    levels.push_back(b.zones[k].lufs + even[k]);
                 }
             }
             std::sort(levels.begin(), levels.end());
             const double median = levels[levels.size() / 2];
             for (std::size_t k = 0; k < b.zones.size(); ++k) {
                 if (b.zones[k].layer == l) {
-                    even[k] = std::clamp(median - b.zones[k].lufs, -r.even_keys_db, r.even_keys_db);
-                    most = std::max(most, std::abs(even[k]));
+                    const double move =
+                        std::clamp(median - (b.zones[k].lufs + even[k]), -r.even_keys_db, r.even_keys_db);
+                    even[k] += move;
+                    most = std::max(most, std::abs(move));
                 }
             }
         }
         say("  keys evened toward each layer's median: at most %.1f dB\n", most);
     }
-    const std::size_t top = r.layers.size() - 1;
+    for (std::size_t k = 0; k < b.zones.size(); ++k) {
+        even[k] += b.zones[k].set_db;
+    }
     double peak_max = -300.0;
     std::vector<double> top_levels;
     for (std::size_t k = 0; k < b.zones.size(); ++k) {
@@ -1176,7 +1399,14 @@ void check(const Recipe& r, const Built& b, const fs::path& out_dir, bool demo)
     const double rate = 48000.0;
     const double sr = zones.front().sample->sample_rate();
     Renderer dry(b.state, rate, false);
-    const double release = std::max(0.05, static_cast<double>(b.state.tracks[0].amp.release_seconds));
+    // After the note off: the release, or the longest sample when that ends
+    // first (a drum's long release lets it ring out).
+    double longest = 0.0;
+    for (const auto& z : zones) {
+        longest = std::max(longest, static_cast<double>(z.sample->frames()) / z.sample->sample_rate());
+    }
+    const double release =
+        std::clamp(static_cast<double>(b.state.tracks[0].amp.release_seconds), 0.05, std::max(0.05, longest));
     const double tail = release + 0.25;
     const int lo = std::min_element(zones.begin(), zones.end(), [](const auto& x, const auto& y) {
                        return x.key_lo < y.key_lo;
@@ -1185,6 +1415,7 @@ void check(const Recipe& r, const Built& b, const fs::path& out_dir, bool demo)
                        return x.key_hi < y.key_hi;
                    })->key_hi;
     struct Row {
+        bool mapped = false; // a zone plays it (a kit's gaps don't)
         double lufs = -300.0;
         double peak_db = -300.0;
         std::optional<double> cents;
@@ -1195,10 +1426,21 @@ void check(const Recipe& r, const Built& b, const fs::path& out_dir, bool demo)
     std::vector<std::vector<Row>> rows(r.layers.size(), std::vector<Row>(static_cast<std::size_t>(hi - lo + 1)));
     std::vector<float> left;
     std::vector<float> right;
+    const auto mapped = [&](int key, int vel) {
+        return std::any_of(zones.begin(), zones.end(), [&](const auto& z) {
+            return key >= z.key_lo && key <= z.key_hi && vel >= z.vel_lo && vel <= z.vel_hi;
+        });
+    };
     std::size_t silent = 0;
+    std::size_t notes = 0;
     for (std::size_t l = 0; l < r.layers.size(); ++l) {
         const int vel = r.layers[l].vel_hi;
         for (int key = lo; key <= hi; ++key) {
+            if (!mapped(key, vel)) {
+                continue;
+            }
+            ++notes;
+            rows[l][static_cast<std::size_t>(key - lo)].mapped = true;
             // The zone that plays it, for a looped sound's hold.
             double hold = r.hold_s;
             double loop_from = 0.0;
@@ -1223,9 +1465,11 @@ void check(const Recipe& r, const Built& b, const fs::path& out_dir, bool demo)
             for (std::size_t i = 0; i < left.size(); ++i) {
                 mono[i] = 0.5f * (left[i] + right[i]);
             }
-            const auto at = static_cast<std::size_t>(0.12 * rate);
-            const auto n = std::min<std::size_t>(mono.size() - at, static_cast<std::size_t>(0.35 * rate));
-            row.cents = in::pitch_cents_near(std::span<const float>(mono.data() + at, n), rate, in::note_hz(key));
+            if (r.pitched) {
+                const auto at = static_cast<std::size_t>(0.12 * rate);
+                const auto n = std::min<std::size_t>(mono.size() - at, static_cast<std::size_t>(0.35 * rate));
+                row.cents = measure_cents(r, std::span<const float>(mono.data() + at, n), rate, key);
+            }
             if (r.sustain) {
                 const auto from = static_cast<std::int64_t>(std::max(0.4, loop_from) * rate);
                 const auto to = static_cast<std::int64_t>((hold - 0.05) * rate);
@@ -1264,8 +1508,13 @@ void check(const Recipe& r, const Built& b, const fs::path& out_dir, bool demo)
     for (std::size_t l = 0; l < r.layers.size(); ++l) {
         for (int key = lo; key <= hi; ++key) {
             const Row& row = rows[l][static_cast<std::size_t>(key - lo)];
+            if (!row.mapped) {
+                continue;
+            }
             peak_worst = std::max(peak_worst, row.peak_db);
-            if (row.cents) {
+            if (!r.pitched) {
+                // a drum
+            } else if (row.cents) {
                 if (std::abs(*row.cents) > std::abs(cents_worst)) {
                     cents_worst = *row.cents;
                     cents_key = key;
@@ -1275,9 +1524,13 @@ void check(const Recipe& r, const Built& b, const fs::path& out_dir, bool demo)
             }
         }
     }
-    say("%zu notes, %zu silent; peak at most %.1f dBFS; pitch at most %+.0f cents off (key %d), %zu without a "
-        "clear pitch\n",
-        r.layers.size() * static_cast<std::size_t>(hi - lo + 1), silent, peak_worst, cents_worst, cents_key, no_pitch);
+    if (r.pitched) {
+        say("%zu notes, %zu silent; peak at most %.1f dBFS; pitch at most %+.0f cents off (key %d), %zu without a "
+            "clear pitch\n",
+            notes, silent, peak_worst, cents_worst, cents_key, no_pitch);
+    } else {
+        say("%zu notes (the keys mapped), %zu silent; peak at most %.1f dBFS; unpitched\n", notes, silent, peak_worst);
+    }
     if (silent > 0) {
         fail("%s: %zu notes silent", r.name.c_str(), silent);
     }
@@ -1287,19 +1540,27 @@ void check(const Recipe& r, const Built& b, const fs::path& out_dir, bool demo)
     if (std::abs(cents_worst) > r.max_cents) {
         fail("%s: key %d is %+.0f cents off", r.name.c_str(), cents_key, cents_worst);
     }
-    if (no_pitch * 10 > r.layers.size() * static_cast<std::size_t>(hi - lo + 1)) {
+    if (static_cast<double>(no_pitch) > r.max_no_pitch * static_cast<double>(notes)) {
         fail("%s: %zu notes without a clear pitch", r.name.c_str(), no_pitch);
     }
     // Levels across keys and layers.
     std::vector<double> medians;
     for (std::size_t l = 0; l < r.layers.size(); ++l) {
         std::vector<double> levels;
+        std::vector<int> level_keys;
         double adjacent = 0.0;
         for (int key = lo; key <= hi; ++key) {
+            if (!rows[l][static_cast<std::size_t>(key - lo)].mapped) {
+                continue;
+            }
             levels.push_back(rows[l][static_cast<std::size_t>(key - lo)].lufs);
-            if (key > lo) {
+            level_keys.push_back(key);
+            if (levels.size() > 1) {
                 adjacent = std::max(adjacent, std::abs(levels.back() - levels[levels.size() - 2]));
             }
+        }
+        if (levels.empty()) {
+            throw BuildError(r.name + ": layer " + r.layers[l].name + " plays no key");
         }
         std::vector<double> sorted = levels;
         std::sort(sorted.begin(), sorted.end());
@@ -1307,11 +1568,11 @@ void check(const Recipe& r, const Built& b, const fs::path& out_dir, bool demo)
         medians.push_back(median);
         int worst_key = lo;
         double worst = 0.0;
-        for (int key = lo; key <= hi; ++key) {
-            const double d = levels[static_cast<std::size_t>(key - lo)] - median;
+        for (std::size_t i = 0; i < levels.size(); ++i) {
+            const double d = levels[i] - median;
             if (std::abs(d) > std::abs(worst)) {
                 worst = d;
-                worst_key = key;
+                worst_key = level_keys[i];
             }
         }
         say("  layer %s (vel %d-%d) at vel %d: median %.1f LUFS, %.1f..%.1f across keys (worst key %d %+.1f dB), "
@@ -1328,11 +1589,17 @@ void check(const Recipe& r, const Built& b, const fs::path& out_dir, bool demo)
         // (the engine's gain is linear in velocity) against the lower at its top.
         std::vector<double> steps;
         for (int key = lo; key <= hi; ++key) {
+            if (!rows[l][static_cast<std::size_t>(key - lo)].mapped || !rows[l - 1][static_cast<std::size_t>(key - lo)].mapped) {
+                continue;
+            }
             const double upper = rows[l][static_cast<std::size_t>(key - lo)].lufs +
                                  20.0 * std::log10(static_cast<double>(r.layers[l].vel_lo) / r.layers[l].vel_hi);
             steps.push_back(upper - rows[l - 1][static_cast<std::size_t>(key - lo)].lufs);
         }
         std::sort(steps.begin(), steps.end());
+        if (steps.empty()) {
+            steps.push_back(0.0);
+        }
         say("  layers %s -> %s at vel %d/%d: a step of %+.1f dB (median; %+.1f..%+.1f across keys)\n",
             r.layers[l - 1].name.c_str(), r.layers[l].name.c_str(), r.layers[l - 1].vel_hi, r.layers[l].vel_lo,
             steps[steps.size() / 2], steps.front(), steps.back());
@@ -1350,6 +1617,9 @@ void check(const Recipe& r, const Built& b, const fs::path& out_dir, bool demo)
         for (std::size_t l = 0; l < r.layers.size(); ++l) {
             for (int key = lo; key <= hi; ++key) {
                 const Row& row = rows[l][static_cast<std::size_t>(key - lo)];
+                if (!row.mapped) {
+                    continue;
+                }
                 clicks.push_back(row.click_db);
                 if (row.click_db > click) {
                     click = row.click_db;
@@ -1377,51 +1647,112 @@ void check(const Recipe& r, const Built& b, const fs::path& out_dir, bool demo)
     }
     // With the sound's TRACK FX: a single note and a full chord at full velocity.
     Renderer wet(b.state, rate, true);
-    const int mid = std::clamp(60, lo, hi);
+    std::vector<int> keys; // the keys mapped at full velocity
+    for (int key = lo; key <= hi; ++key) {
+        if (mapped(key, 127)) {
+            keys.push_back(key);
+        }
+    }
+    if (keys.empty()) {
+        throw BuildError(r.name + ": no key plays at velocity 127");
+    }
+    const int mid = *std::min_element(keys.begin(), keys.end(),
+                                      [](int x, int y) { return std::abs(x - 60) < std::abs(y - 60); });
     wet.note(mid, 127, std::max(1.5, r.hold_s), tail + 1.5, left, right);
     const double wet_lufs = in::loudest_momentary_lufs(stereo(left, right, rate));
     const double wet_peak = in::db_of_gain(in::peak(stereo(left, right, rate)));
-    for (int k : {mid - 12, mid - 5, mid, mid + 4, mid + 7, mid + 12}) {
-        if (k >= lo && k <= hi) {
-            (void)wet.engine->push_command(e::Command::make_note_on(static_cast<std::uint8_t>(k), 1.0f, 0, 0));
+    // A 6-note chord: a major chord over two octaves; a drum kit's 6 keys
+    // spread over its mapped keys.
+    std::vector<int> chord;
+    if (r.pitched) {
+        for (int k : {mid - 12, mid - 5, mid, mid + 4, mid + 7, mid + 12}) {
+            if (std::find(keys.begin(), keys.end(), k) != keys.end()) {
+                chord.push_back(k);
+            }
         }
+    } else {
+        for (std::size_t i = 0; i < std::min<std::size_t>(6, keys.size()); ++i) {
+            chord.push_back(keys[i * (keys.size() - 1) / std::max<std::size_t>(1, std::min<std::size_t>(6, keys.size()) - 1)]);
+        }
+    }
+    for (int k : chord) {
+        (void)wet.engine->push_command(e::Command::make_note_on(static_cast<std::uint8_t>(k), 1.0f, 0, 0));
     }
     std::vector<float> cl;
     std::vector<float> cr;
     wet.run(static_cast<std::int64_t>(2.0 * rate), &cl, &cr);
-    for (int k : {mid - 12, mid - 5, mid, mid + 4, mid + 7, mid + 12}) {
-        if (k >= lo && k <= hi) {
-            (void)wet.engine->push_command(e::Command::make_note_off(static_cast<std::uint8_t>(k), 0, 0));
-        }
+    for (int k : chord) {
+        (void)wet.engine->push_command(e::Command::make_note_off(static_cast<std::uint8_t>(k), 0, 0));
     }
     wet.run(static_cast<std::int64_t>((tail + 1.5) * rate), &cl, &cr);
     const double chord_lufs = in::loudest_momentary_lufs(stereo(cl, cr, rate));
     const double chord_peak = in::db_of_gain(in::peak(stereo(cl, cr, rate)));
-    say("  with its TRACK FX: key %d at vel 127 %.1f LUFS, peak %.1f dBFS; a 6-note chord at vel 127 %.1f LUFS, "
+    say("  with its TRACK FX: key %d at vel 127 %.1f LUFS, peak %.1f dBFS; a %zu-note chord at vel 127 %.1f LUFS, "
         "peak %.1f dBFS (the master LIMIT off)\n",
-        mid, wet_lufs, wet_peak, chord_lufs, chord_peak);
+        mid, wet_lufs, wet_peak, chord.size(), chord_lufs, chord_peak);
     if (wet_peak >= 0.0) {
         fail("%s: a single note with its TRACK FX clips (%.2f dBFS)", r.name.c_str(), wet_peak);
     }
     if (demo) {
-        // A scale up two octaves and the chord, to listen to.
+        // A scale up two octaves (or the recipe's beat) and the chord, to listen to.
         std::vector<float> dl;
         std::vector<float> dr;
         Renderer d(b.state, rate, true);
-        for (int k = std::max(lo, 48); k <= std::min(hi, 72); ++k) {
-            static constexpr int major[12] = {1, 0, 1, 0, 1, 1, 0, 1, 0, 1, 0, 1};
-            if (major[k % 12] == 0) {
-                continue;
+        if (r.demo_beat) {
+            const DemoBeat& beat = *r.demo_beat;
+            const auto step = static_cast<std::int64_t>(60.0 / beat.bpm / beat.steps_per_beat * rate);
+            std::size_t steps = 0;
+            for (const auto& lane : beat.lanes) {
+                steps = std::max(steps, lane.hits.size());
             }
-            (void)d.engine->push_command(e::Command::make_note_on(static_cast<std::uint8_t>(k), 100.0f / 127.0f, 0, 0));
-            d.run(static_cast<std::int64_t>(0.35 * rate), &dl, &dr);
-            (void)d.engine->push_command(e::Command::make_note_off(static_cast<std::uint8_t>(k), 0, 0));
+            double peak_beat = 0.0;
+            for (int rep = 0; rep < beat.repeat; ++rep) {
+                for (std::size_t s = 0; s < steps; ++s) {
+                    for (const auto& lane : beat.lanes) {
+                        const char c = s < lane.hits.size() ? lane.hits[s] : '.';
+                        const int vel = c == 'X' ? 127 : c == 'x' ? lane.vel : c == 'o' ? std::max(1, lane.vel / 2) : 0;
+                        if (vel > 0) {
+                            (void)d.engine->push_command(e::Command::make_note_off(static_cast<std::uint8_t>(lane.key), 0, 0));
+                            (void)d.engine->push_command(e::Command::make_note_on(static_cast<std::uint8_t>(lane.key),
+                                                                                  static_cast<float>(vel) / 127.0f, 0, 0));
+                        }
+                    }
+                    d.run(step, &dl, &dr);
+                }
+            }
+            for (const auto& lane : beat.lanes) {
+                (void)d.engine->push_command(e::Command::make_note_off(static_cast<std::uint8_t>(lane.key), 0, 0));
+            }
+            d.run(static_cast<std::int64_t>(1.5 * rate), &dl, &dr);
+            for (std::size_t i = 0; i < dl.size(); ++i) {
+                peak_beat = std::max(peak_beat, static_cast<double>(std::max(std::abs(dl[i]), std::abs(dr[i]))));
+            }
+            say("  demo beat: %zu steps x %d at %.0f BPM, %.1f LUFS, peak %.1f dBFS\n", steps, beat.repeat, beat.bpm,
+                in::loudest_momentary_lufs(stereo(dl, dr, rate)), in::db_of_gain(peak_beat));
+        } else {
+            const int first = std::clamp(48, lo, std::max(lo, hi - 24));
+            for (int k = first; k <= std::min(hi, first + 24); ++k) {
+                static constexpr int major[12] = {1, 0, 1, 0, 1, 1, 0, 1, 0, 1, 0, 1};
+                if (major[k % 12] == 0 || !mapped(k, 100)) {
+                    continue;
+                }
+                (void)d.engine->push_command(e::Command::make_note_on(static_cast<std::uint8_t>(k), 100.0f / 127.0f, 0, 0));
+                d.run(static_cast<std::int64_t>(0.35 * rate), &dl, &dr);
+                (void)d.engine->push_command(e::Command::make_note_off(static_cast<std::uint8_t>(k), 0, 0));
+            }
+            d.run(static_cast<std::int64_t>(1.0 * rate), &dl, &dr);
         }
-        d.run(static_cast<std::int64_t>(1.0 * rate), &dl, &dr);
         dl.insert(dl.end(), cl.begin(), cl.end());
         dr.insert(dr.end(), cr.begin(), cr.end());
+        // The master LIMIT is off here: a demo that would clip (a full
+        // chord, a kit's hits together) is turned down to -1 dBFS instead.
+        in::Audio demo_audio = stereo(dl, dr, rate);
+        if (const double over = in::db_of_gain(in::peak(demo_audio)) + 1.0; over > 0.0) {
+            in::apply_gain(demo_audio, in::gain_of_db(-over));
+            say("  demo turned down %.1f dB (its peak over -1 dBFS)\n", over);
+        }
         fs::create_directories(out_dir / "demo");
-        write_wav(out_dir / "demo" / (r.stem() + ".wav"), dl, dr, rate);
+        write_wav(out_dir / "demo" / (r.stem() + ".wav"), demo_audio.channels[0], demo_audio.channels[1], rate);
     }
     say("  checked in %.1f s\n", std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count());
 }
@@ -1562,8 +1893,58 @@ int probe(const fs::path& file, int note)
     return 0;
 }
 
+// --info <wav>...: each file's length, level, decay and strongest partials
+// (with the nearest note), for writing a recipe (an unnamed sample's pitch,
+// a kick's decay).
+int info(int count, char** files)
+{
+    static constexpr const char* names[12] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
+    for (int f = 0; f < count; ++f) {
+        const fs::path file(files[f]);
+        const in::Audio a = read_wav(file);
+        const in::Audio m = in::to_mono(a);
+        in::TrimSettings t;
+        t.tail_db = -20.0;
+        const in::TrimResult t20 = in::find_trim(a, t);
+        t.tail_db = -40.0;
+        const in::TrimResult t40 = in::find_trim(a, t);
+        t.tail_db = -60.0;
+        const in::TrimResult t60 = in::find_trim(a, t);
+        const double sr = a.rate;
+        std::printf("%s: %zu ch %.0f Hz %.2f s, peak %.1f dBFS, %.1f LUFS, side %.1f dB; from the onset (%.3f s) "
+                    "-20 dB at %.2f s, -40 at %.2f, -60 at %.2f\n",
+                    file.filename().string().c_str(), a.channel_count(), sr, static_cast<double>(a.frames()) / sr,
+                    in::db_of_gain(in::peak(a)), in::loudest_momentary_lufs(a), in::side_to_mid_db(a),
+                    static_cast<double>(t60.start) / sr, static_cast<double>(t20.end - t20.start) / sr,
+                    static_cast<double>(t40.end - t40.start) / sr, static_cast<double>(t60.end - t60.start) / sr);
+        for (const auto [from_s, len_s] : {std::pair{0.03, 0.5}, std::pair{0.3, 1.0}}) {
+            const auto from = std::min<std::size_t>(m.channels[0].size(),
+                                                    static_cast<std::size_t>(t60.start + from_s * sr));
+            const auto n = std::min<std::size_t>(m.channels[0].size() - from, static_cast<std::size_t>(len_s * sr));
+            const auto partials = in::strongest_partials(std::span<const float>(m.channels[0].data() + from, n), sr, 8);
+            std::printf("  partials %.2f-%.2f s:", from_s, from_s + len_s);
+            for (const auto& p : partials) {
+                const double note = 69.0 + 12.0 * std::log2(p.hz / 440.0);
+                const int k = static_cast<int>(std::lround(note));
+                std::printf(" %.1f Hz (%s%d %+.0f c, %.0f dB)", p.hz, names[((k % 12) + 12) % 12], k / 12 - 1,
+                            (note - k) * 100.0, p.db);
+            }
+            std::printf("\n");
+        }
+    }
+    return 0;
+}
+
 int main(int argc, char** argv)
 {
+    if (argc >= 3 && std::string(argv[1]) == "--info") {
+        try {
+            return info(argc - 2, argv + 2);
+        } catch (const std::exception& ex) {
+            std::fprintf(stderr, "%s\n", ex.what());
+            return 2;
+        }
+    }
     if (argc == 4 && std::string(argv[1]) == "--probe") {
         try {
             return probe(fs::path(argv[2]), std::stoi(argv[3]));

@@ -1,0 +1,36 @@
+{
+  "name": "TUBULAR BELLS",
+  "file": "tubular-bells.punk3sound",
+  "group": "percussion",
+  "credit": "VCSL, Tubular Bells 1 (chimes), C4-E5, every whole tone, 2 velocity layers. Versilian Studios, CC0-1.0.",
+  "samples": [
+    {"folder": "VCSL/Idiophones/Struck Idiophones/Tubular Bells 1",
+     "pattern": "chimes_{note}_{layer}_rr{any}.wav",
+     "layer_map": {"pp": "soft", "p": "soft", "f": "loud", "ff": "loud", "fff": "loud"}, "transpose": 12}
+  ],
+  "layers": [
+    {"name": "soft", "vels": [1, 80], "gain_db": -8},
+    {"name": "loud", "vels": [81, 127], "gain_db": 0}
+  ],
+  "keys": [57, 79],
+  "mono": false,
+  "sustain": false,
+  "tune": true,
+  "pitch_by": "partial",
+  "pitch_octave": 1,
+  "trim": {"head_db": -40, "pre_ms": 2, "tail_db": -60, "fade_ms": 30,
+           "max_seconds": [[57, 8], [79, 6]]},
+  "level": {"peak_db": -1.5, "target_lufs": -18, "even_keys_db": 9, "even_layers": true},
+  "check": {"hold_seconds": 1.5, "max_spread_db": 6, "max_cents": 50},
+  "track": {
+    "amp": {"attack_seconds": 0.0, "decay_seconds": 1.0, "sustain_level": 1.0, "release_seconds": 3.0},
+    "filter": {"type": "off", "cutoff_hz": 20000, "resonance": 0, "env_octaves": 0},
+    "tape": {"on": false}
+  },
+  "channel": {
+    "fx": {"slots": [
+      {"type": "reverb", "on": true, "mix": 0.18, "params": [0.75, 2.8, 15, 0.45, 1, 0, 1, 0]}
+    ]},
+    "midi_fx": {"slots": []}
+  }
+}

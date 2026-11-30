@@ -25,6 +25,14 @@
     "recipes/pipe-organ.json",
     "recipes/strings.json",
     "recipes/violins.json",
-    "recipes/cellos.json"
+    "recipes/cellos.json",
+    "recipes/drum-kit.json",
+    "recipes/timpani.json",
+    "recipes/glockenspiel.json",
+    "recipes/xylophone.json",
+    "recipes/marimba.json",
+    "recipes/vibraphone.json",
+    "recipes/tubular-bells.json",
+    "recipes/orchestra-hits.json"
   ]
 }
