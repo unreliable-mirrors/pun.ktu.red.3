@@ -7,8 +7,9 @@
 // SOUND block (opaque) while open, so the TRACKS row, the MIDI FX row (GLIDE
 // shows there) and the bottom row stay in view.
 //
-// - The five families as tabs, the shown family's sounds as big tiles (the
-//   name, and what it is made of): a tap loads the sound at once, so you
+// - The six families as tabs (issue #246: INSTRUMENTS the sixth), the shown
+//   family's sounds as big tiles (the name, and what it is made of): a tap
+//   loads the sound at once, so you
 //   hear it as you browse; the loaded one is lit.
 // - ◀ ▶ step through the family (round at the ends), learnable
 //   (sound_sounds_prev / sound_sounds_next; closed, they open the picker).

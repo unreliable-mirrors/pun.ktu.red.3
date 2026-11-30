@@ -12,7 +12,7 @@
 // - FactorySound: one sound as the library holds it (the set's per-track
 //   format: the instrument, the TRACK FX and MIDI FX chains, the sound's own
 //   modulators and their assignments, track 1 being the sound's track), in
-//   one of five families.
+//   one of six families (issue #246: INSTRUMENTS, its sounds in groups).
 // - TrackSound: what a factory sound sets on a track (the instrument, the
 //   channel's TRACK FX and MIDI FX, the modulator bank), taken before the
 //   picker opens so UNDO can put it back.
@@ -40,15 +40,23 @@
 
 namespace pun::ui {
 
-enum class SoundFamily : std::uint8_t { pads, bells_keys, basses, leads, textures };
-inline constexpr std::size_t sound_family_count = 5;
+// Issue #246 (ADR 0285): INSTRUMENTS, the built-in organs and choir (until
+// #245's INSTRUMENTS tab, a tab like the others).
+enum class SoundFamily : std::uint8_t { pads, bells_keys, basses, leads, textures, instruments };
+inline constexpr std::size_t sound_family_count = 6;
 inline constexpr std::array<SoundFamily, sound_family_count> sound_families{
-    SoundFamily::pads, SoundFamily::bells_keys, SoundFamily::basses, SoundFamily::leads, SoundFamily::textures};
-// The tab's words: "PADS", "BELLS & KEYS", "BASSES", "LEADS", "TEXTURES".
+    SoundFamily::pads,  SoundFamily::bells_keys, SoundFamily::basses,
+    SoundFamily::leads, SoundFamily::textures,   SoundFamily::instruments};
+// The tab's words: "PADS", "BELLS & KEYS", "BASSES", "LEADS", "TEXTURES", "INSTRUMENTS".
 [[nodiscard]] std::string_view sound_family_name(SoundFamily family) noexcept;
-// The library's key: "pads", "bells_keys", "basses", "leads", "textures".
+// The library's key: "pads", "bells_keys", "basses", "leads", "textures", "instruments".
 [[nodiscard]] std::string_view sound_family_key(SoundFamily family) noexcept;
 [[nodiscard]] std::optional<SoundFamily> parse_sound_family(std::string_view key) noexcept;
+
+// The INSTRUMENTS tab's rows (ADR 0285), in their order, as a sound's
+// `group` names them: PIANO, ORGANS, STRINGS, CHOIR, PERCUSSION.
+inline constexpr std::array<std::string_view, 5> instrument_groups{"piano", "organs", "strings", "choir",
+                                                                   "percussion"};
 
 // A factory sound's name fits a track name uncut (ui::tracks::name_max is
 // 16; the row cuts past 13).
@@ -57,6 +65,9 @@ inline constexpr std::size_t factory_name_max = 13;
 struct FactorySound {
     std::string name; // "VOID BASS"
     SoundFamily family = SoundFamily::pads;
+    // Issue #246: the library's "group" as written ("organs", "choir": an
+    // INSTRUMENTS row, instrument_groups); "" without one (the other families).
+    std::string group;
     engine::SetTrack track;             // tape off
     engine::SetFxChain fx;              // the TRACK FX chain
     engine::SetMidiFxChain midi_fx;     // GLIDE where the sound uses it, else empty
@@ -74,9 +85,10 @@ struct FactorySound {
 };
 
 // A library entry as a factory sound: none for an unknown family or a
-// track 1 without a sound. `state` is clamped (the reader's).
+// track 1 without a sound. `state` is clamped (the reader's); `group` is
+// kept as written.
 [[nodiscard]] std::optional<FactorySound> factory_sound_of(std::string name, std::string_view family,
-                                                          const engine::SetState& state);
+                                                          const engine::SetState& state, std::string group = {});
 
 // A tile's second line: what the sound is made of, e.g. "SAW+SAW  LP  DIST  GLIDE",
 // "SINE  FM  TREM", "NOISE  BP  LFO".

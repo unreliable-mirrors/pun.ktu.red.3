@@ -28,7 +28,7 @@ std::vector<ui::FactorySound> read_factory_sounds(std::string_view json, std::st
     }
     std::string skipped;
     for (const auto& s : read.sounds) {
-        if (auto f = ui::factory_sound_of(s.name, s.family, s.state)) {
+        if (auto f = ui::factory_sound_of(s.name, s.family, s.state, s.group)) {
             out.push_back(std::move(*f));
         } else {
             skipped += (skipped.empty() ? "SKIPPED: " : ", ") + s.name;

@@ -306,7 +306,7 @@ inline constexpr std::string_view not_a_sound = "NOT A SOUND";
 // presets later): a JSON file of named sounds, each in the set's format for
 // one track:
 //   { "format": 1, "sounds": [
-//     { "name": "VOID BASS", "family": "basses",
+//     { "name": "VOID BASS", "family": "basses",  (and an optional "group")
 //       "tracks": [ <track> ], "channels": [ <channel> ],
 //       "modulators": { "slots": [ <modulator>, ... ],
 //                       "assignments": [ <assignment>, ... ] } }, ... ] }
@@ -317,6 +317,7 @@ inline constexpr std::string_view not_a_sound = "NOT A SOUND";
 struct LibrarySound {
     std::string name;
     std::string family;   // as written: the app knows the families
+    std::string group;    // as written, "" without one (issue #246, ADR 0285: an INSTRUMENTS row)
     engine::SetState state; // tracks[0], channels[0], modulators
 };
 

@@ -2240,6 +2240,7 @@ LibraryReadResult SetFile::library_from_json(std::string_view json)
             LibrarySound s;
             s.name = v["name"].toString().toStdString();
             s.family = v["family"].isString() ? v["family"].toString().toStdString() : std::string();
+            s.group = v["group"].isString() ? v["group"].toString().toStdString() : std::string();
             tracks_from_json(v["tracks"], s.state.tracks, nullptr);
             LegacySendsAndReturns ignored; // a library sound has no sends (ADR 0245)
             channels_from_json(v["channels"], s.state.channels, ignored);

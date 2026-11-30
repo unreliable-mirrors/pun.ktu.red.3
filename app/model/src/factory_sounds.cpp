@@ -11,10 +11,10 @@ namespace pun::ui {
 
 namespace {
 
-constexpr std::array<std::string_view, sound_family_count> family_names{"PADS", "BELLS & KEYS", "BASSES", "LEADS",
-                                                                         "TEXTURES"};
-constexpr std::array<std::string_view, sound_family_count> family_keys{"pads", "bells_keys", "basses", "leads",
-                                                                        "textures"};
+constexpr std::array<std::string_view, sound_family_count> family_names{"PADS",  "BELLS & KEYS", "BASSES",
+                                                                         "LEADS", "TEXTURES",     "INSTRUMENTS"};
+constexpr std::array<std::string_view, sound_family_count> family_keys{"pads",  "bells_keys", "basses",
+                                                                        "leads", "textures",   "instruments"};
 
 std::size_t family_index(SoundFamily f) noexcept
 {
@@ -122,7 +122,8 @@ std::optional<SoundFamily> parse_sound_family(std::string_view key) noexcept
     return std::nullopt;
 }
 
-std::optional<FactorySound> factory_sound_of(std::string name, std::string_view family, const engine::SetState& state)
+std::optional<FactorySound> factory_sound_of(std::string name, std::string_view family, const engine::SetState& state,
+                                             std::string group)
 {
     const auto f = parse_sound_family(family);
     if (!f) {
@@ -131,6 +132,7 @@ std::optional<FactorySound> factory_sound_of(std::string name, std::string_view 
     auto s = saved_sound_of(std::move(name), state);
     if (s) {
         s->family = *f;
+        s->group = std::move(group);
         s->own = false;
         s->track.tape.on = false; // ADR 0208: tape off
     }
@@ -204,13 +206,23 @@ std::string factory_sound_tags(const FactorySound& sound)
     if (t.fm.on()) {
         add("FM");
     }
+    std::vector<std::string_view> fx_words; // each once (issue #246: the choir's four EQs are one "EQ")
     for (const auto& slot : sound.fx.slots) {
         using E = engine::EffectType;
-        add(slot.type == E::distortion   ? "DIST"
-            : slot.type == E::bitcrusher ? "CRUSH"
-            : slot.type == E::tremolo    ? "TREM"
-            : slot.type == E::filter     ? "FILTER"
-                                         : "");
+        const std::string_view w = slot.type == E::distortion   ? "DIST"
+                                   : slot.type == E::bitcrusher ? "CRUSH"
+                                   : slot.type == E::tremolo    ? "TREM"
+                                   : slot.type == E::filter     ? "FILTER"
+                                   : slot.type == E::lofi       ? "LO-FI"
+                                   : slot.type == E::autopan    ? "PAN"
+                                   : slot.type == E::delay      ? "DELAY"
+                                   : slot.type == E::reverb     ? "REVERB"
+                                   : slot.type == E::eq         ? "EQ"
+                                                                : "";
+        if (!w.empty() && std::find(fx_words.begin(), fx_words.end(), w) == fx_words.end()) {
+            fx_words.push_back(w);
+            add(w);
+        }
     }
     for (const auto& slot : sound.midi_fx.slots) {
         if (slot.type == engine::MidiFxType::glide) {
@@ -518,7 +530,7 @@ engine::SetModulators SoundPicker::release(engine::SetModulators bank) const
 
 namespace {
 
-// The header, the tabs (the five families and MINE) and the bar; `y` comes
+// The header, the tabs (the six families and MINE) and the bar; `y` comes
 // back as the top of what is under the tabs, `bar_y` as the bar's top.
 SoundPickerLayout picker_frame(int width, int height, int extra_row, int& y, int& bar_y)
 {
@@ -531,7 +543,7 @@ SoundPickerLayout picker_frame(int width, int height, int extra_row, int& y, int
                      header_h};
     l.header = {pad, y, std::max(0, l.import_file.x - gap - pad), header_h};
     y += header_h + 4;
-    // The five families and MINE across.
+    // The six families and MINE across.
     constexpr int tab_count = static_cast<int>(sound_family_count) + 1;
     const int tab_w = std::max(0, (w - (tab_count - 1) * gap) / tab_count);
     for (std::size_t i = 0; i < sound_family_count; ++i) {

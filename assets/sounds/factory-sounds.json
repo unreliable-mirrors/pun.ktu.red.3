@@ -461,6 +461,87 @@
         "tape": {"on": false}
       }],
       "channels": [{"fx": {"slots": [{"type": "tremolo", "on": true, "mix": 1, "params": [1, 2, 0, 6, 0.3, 0, 0, 1]}]}, "midi_fx": {"slots": []}}]
+    },
+    {
+      "name": "DRAWBAR ORGAN", "family": "instruments", "group": "organs",
+      "tracks": [{
+        "a": {"osc": {"wave": "sine", "oct": 0, "cents": 0}},
+        "b": {"osc": {"wave": "sine", "oct": 1, "cents": 0}},
+        "balance": 0.4, "b_offset_semitones": 0,
+        "amp": {"attack_seconds": 0.003, "decay_seconds": 0.1, "sustain_level": 1.0, "release_seconds": 0.06},
+        "filter": {"type": "off", "cutoff_hz": 20000, "resonance": 0, "env_octaves": 0},
+        "fm": {"ratio": 3, "fine_cents": 0, "amount": 0.45, "feedback": 0,
+               "envelope": {"attack_seconds": 0.001, "decay_seconds": 0.25, "sustain_level": 0.6, "release_seconds": 0.06}, "vel": 0},
+        "tape": {"on": false}
+      }],
+      "channels": [{"fx": {"slots": [{"type": "tremolo", "on": true, "mix": 1, "params": [1, 2, 0, 6.4, 0.18, 0, 90, 0]},
+                                      {"type": "autopan", "on": true, "mix": 1, "params": [1, 3, 0, 6.4, 0.3, 0, 90, 0]}]},
+                    "midi_fx": {"slots": []}}]
+    },
+    {
+      "name": "COMBO ORGAN", "family": "instruments", "group": "organs",
+      "tracks": [{
+        "a": {"osc": {"wave": "square", "oct": 0, "cents": 0}},
+        "b": {"osc": {"wave": "saw", "oct": 1, "cents": 3}},
+        "balance": 0.35, "b_offset_semitones": 0,
+        "amp": {"attack_seconds": 0.002, "decay_seconds": 0.1, "sustain_level": 1.0, "release_seconds": 0.05},
+        "filter": {"type": "low_pass", "cutoff_hz": 3200, "resonance": 0.1, "env_octaves": 0},
+        "filter_env": {"attack_seconds": 0.001, "decay_seconds": 0.5, "sustain_level": 0, "release_seconds": 0.3, "vel": 0},
+        "tape": {"on": false}
+      }],
+      "channels": [{"fx": {"slots": [{"type": "autopan", "on": true, "mix": 1, "params": [1, 3, 0, 0.8, 0.2, 0, 0, 0]}]},
+                    "midi_fx": {"slots": []}}],
+      "modulators": {
+        "slots": [{"type": "lfo", "on": true, "shape": 0, "rate_mode": 1, "division": 5, "feel": 0, "free_hz": 6.2, "phase_deg": 0, "retrigger": 0, "note_track": 1}],
+        "assignments": [{"modulator": 1, "target": "sound/1/a_cents", "sel": false, "from": -0.02, "to": 0.02},
+                        {"modulator": 1, "target": "sound/1/b_cents", "sel": false, "from": -0.02, "to": 0.02}]
+      }
+    },
+    {
+      "name": "CHOIR AAH", "family": "instruments", "group": "choir",
+      "tracks": [{
+        "a": {"osc": {"wave": "saw", "oct": 0, "cents": -9, "free": true}},
+        "b": {"osc": {"wave": "saw", "oct": 0, "cents": 9, "free": true}},
+        "balance": 0.5, "b_offset_semitones": 0,
+        "amp": {"attack_seconds": 0.45, "decay_seconds": 1.0, "sustain_level": 1.0, "release_seconds": 0.9},
+        "filter": {"type": "low_pass", "cutoff_hz": 3400, "resonance": 0, "env_octaves": 0},
+        "filter_env": {"attack_seconds": 0.001, "decay_seconds": 0.5, "sustain_level": 0, "release_seconds": 0.3, "vel": 0},
+        "tape": {"on": false}
+      }],
+      "channels": [{"fx": {"slots": [{"type": "eq", "on": true, "mix": 1, "params": [120, -10, 400, 7, 700, 3, 0, 8000]},
+                                      {"type": "eq", "on": true, "mix": 1, "params": [20, 0, 100, 7, 1200, 3.5, -10, 1700]},
+                                      {"type": "eq", "on": true, "mix": 1, "params": [20, 0, 100, 9, 2600, 3, -8, 4000]},
+                                      {"type": "eq", "on": true, "mix": 1, "params": [20, 0, 100, -9, 950, 3, 0, 8000]},
+                                      {"type": "reverb", "on": true, "mix": 0.22, "params": [0.65, 2.8, 20, 0.5, 1, 0, 1, 0]}]},
+                    "midi_fx": {"slots": []}}],
+      "modulators": {
+        "slots": [{"type": "lfo", "on": true, "shape": 0, "rate_mode": 1, "division": 5, "feel": 0, "free_hz": 4.8, "phase_deg": 0, "retrigger": 0, "note_track": 1}],
+        "assignments": [{"modulator": 1, "target": "sound/1/a_cents", "sel": false, "from": -0.02, "to": 0.02},
+                        {"modulator": 1, "target": "sound/1/b_cents", "sel": false, "from": -0.02, "to": 0.02}]
+      }
+    },
+    {
+      "name": "CHOIR OOH", "family": "instruments", "group": "choir",
+      "tracks": [{
+        "a": {"osc": {"wave": "saw", "oct": 0, "cents": -9, "free": true}},
+        "b": {"osc": {"wave": "saw", "oct": 0, "cents": 9, "free": true}},
+        "balance": 0.5, "b_offset_semitones": 0,
+        "amp": {"attack_seconds": 0.5, "decay_seconds": 1.0, "sustain_level": 1.0, "release_seconds": 1.0},
+        "filter": {"type": "low_pass", "cutoff_hz": 2400, "resonance": 0, "env_octaves": 0},
+        "filter_env": {"attack_seconds": 0.001, "decay_seconds": 0.5, "sustain_level": 0, "release_seconds": 0.3, "vel": 0},
+        "tape": {"on": false}
+      }],
+      "channels": [{"fx": {"slots": [{"type": "eq", "on": true, "mix": 1, "params": [170, 0, 100, 8, 300, 2.5, -10, 1000]},
+                                      {"type": "eq", "on": true, "mix": 1, "params": [20, 0, 100, 5, 800, 4, 0, 8000]},
+                                      {"type": "eq", "on": true, "mix": 1, "params": [20, 0, 100, 9, 2300, 5, -8, 3000]},
+                                      {"type": "eq", "on": true, "mix": 1, "params": [20, -5, 500, -8, 520, 2.5, -5, 1000]},
+                                      {"type": "reverb", "on": true, "mix": 0.22, "params": [0.65, 2.8, 20, 0.5, 1, 0, 1, 0]}]},
+                    "midi_fx": {"slots": []}}],
+      "modulators": {
+        "slots": [{"type": "lfo", "on": true, "shape": 0, "rate_mode": 1, "division": 5, "feel": 0, "free_hz": 4.8, "phase_deg": 0, "retrigger": 0, "note_track": 1}],
+        "assignments": [{"modulator": 1, "target": "sound/1/a_cents", "sel": false, "from": -0.02, "to": 0.02},
+                        {"modulator": 1, "target": "sound/1/b_cents", "sel": false, "from": -0.02, "to": 0.02}]
+      }
     }
   ]
 }

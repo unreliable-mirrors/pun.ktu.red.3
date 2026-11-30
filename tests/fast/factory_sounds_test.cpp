@@ -62,15 +62,15 @@ const u::FactorySound& with_lfo()
 
 } // namespace
 
-TEST_CASE("factory sounds: the built-in library loads, 32 sounds in five families, original short names",
+TEST_CASE("factory sounds: the built-in library loads, 36 sounds in six families, original short names",
           "[ui][sounds]")
 {
     std::string reason;
     const auto read = pun::app::read_factory_sounds(pun::app::factory_sounds_json(), &reason);
     CHECK(reason.empty()); // nothing skipped
     REQUIRE(read == lib());
-    CHECK(lib().size() >= 30);
-    CHECK(lib().size() <= 34);
+    CHECK(lib().size() >= 34);
+    CHECK(lib().size() <= 38);
     std::set<std::string> names;
     for (const auto& s : lib()) {
         INFO(s.name);
@@ -88,9 +88,58 @@ TEST_CASE("factory sounds: the built-in library loads, 32 sounds in five familie
     for (const auto f : u::sound_families) {
         INFO(u::sound_family_name(f));
         const auto n = std::count_if(lib().begin(), lib().end(), [f](const auto& s) { return s.family == f; });
-        CHECK(n >= 5);
+        CHECK(n >= (f == u::SoundFamily::instruments ? 4 : 5));
         CHECK(n <= 8);
     }
+    // Issue #246: the INSTRUMENTS built in, each in its row (group); the
+    // other families have none.
+    for (const auto& s : lib()) {
+        INFO(s.name);
+        if (s.family == u::SoundFamily::instruments) {
+            CHECK(std::find(u::instrument_groups.begin(), u::instrument_groups.end(), s.group) !=
+                  u::instrument_groups.end());
+        } else {
+            CHECK(s.group.empty());
+        }
+    }
+    CHECK(named("DRAWBAR ORGAN").group == "organs");
+    CHECK(named("COMBO ORGAN").group == "organs");
+    CHECK(named("CHOIR AAH").group == "choir");
+    CHECK(named("CHOIR OOH").group == "choir");
+    for (const auto* name : {"DRAWBAR ORGAN", "COMBO ORGAN"}) {
+        // Instant, full sustain, the rotary's TREMOLO or AUTOPAN.
+        const auto& s = named(name);
+        INFO(name);
+        CHECK(s.family == u::SoundFamily::instruments);
+        CHECK(s.track.amp.attack_seconds <= 0.005);
+        CHECK(s.track.amp.sustain_level == 1.0f);
+        CHECK((has_fx(s, e::EffectType::tremolo) || has_fx(s, e::EffectType::autopan)));
+    }
+    CHECK(named("DRAWBAR ORGAN").track.a.osc.wave == e::OscWave::sine);
+    CHECK(named("DRAWBAR ORGAN").track.fm.on());
+    for (const auto* name : {"CHOIR AAH", "CHOIR OOH"}) {
+        // A detuned SAW pair, slow in, EQ formants, a REVERB, an LFO on pitch.
+        const auto& s = named(name);
+        INFO(name);
+        CHECK(s.family == u::SoundFamily::instruments);
+        CHECK(s.track.a.osc.wave == e::OscWave::saw);
+        CHECK(s.track.b.osc.wave == e::OscWave::saw);
+        CHECK(s.track.a.osc.cents != s.track.b.osc.cents);
+        CHECK(s.track.amp.attack_seconds >= 0.3);
+        // Three bells at the formants, a fourth cutting the dip between F1 and F2.
+        CHECK(std::count_if(s.fx.slots.begin(), s.fx.slots.end(),
+                            [](const auto& x) { return x.type == e::EffectType::eq; }) == 4);
+        CHECK(has_fx(s, e::EffectType::reverb));
+        REQUIRE(s.modulators.size() == 1);
+        CHECK(s.modulators[0].type == e::ModType::lfo);
+        CHECK(std::all_of(s.assignments.begin(), s.assignments.end(), [](const e::ModAssignment& a) {
+            return a.target.domain == e::ModDomain::sound &&
+                   (a.target.param == static_cast<std::uint8_t>(e::SoundParam::a_cents) ||
+                    a.target.param == static_cast<std::uint8_t>(e::SoundParam::b_cents));
+        }));
+    }
+    CHECK(u::factory_sound_tags(named("CHOIR AAH")) == "SAW+SAW  LP  EQ  REVERB  LFO");
+    CHECK(u::factory_sound_tags(named("DRAWBAR ORGAN")) == "SINE+SINE  FM  TREM  PAN");
     // The leads are mono with GLIDE; at least three dark, thick, driven
     // basses (detuned SAWs or SAW + a sub SQUARE an octave down, a resonant
     // LP with its envelope, DISTORTION, GLIDE) and two FM basses.
@@ -163,6 +212,27 @@ TEST_CASE("factory sounds: every sound comes through the clamp as written, and t
     REQUIRE(some.size() == 1);
     CHECK(some[0].name == "B");
     CHECK(reason == "SKIPPED: A, C");
+    // Issue #246: a sound's "group" is read as written; a file without any
+    // (as before) loads as it did, every group "".
+    const auto grouped = pun::app::read_factory_sounds(
+        R"({"format": 1, "sounds": [{"name": "O", "family": "instruments", "group": "organs", "tracks": [{"a": {"osc": {"wave": "sine"}}}]},
+                                     {"name": "P", "family": "pads", "group": 7, "tracks": [{"a": {"osc": {"wave": "saw"}}}]},
+                                     {"name": "Q", "family": "instruments", "tracks": [{"a": {"osc": {"wave": "saw"}}}]}]})",
+        &reason);
+    CHECK(reason.empty());
+    REQUIRE(grouped.size() == 3);
+    CHECK(grouped[0].family == u::SoundFamily::instruments);
+    CHECK(grouped[0].group == "organs");
+    CHECK(grouped[1].group.empty()); // not a string: none
+    CHECK(grouped[2].group.empty());
+    const auto plain = pun::app::read_factory_sounds(
+        R"({"format": 1, "sounds": [{"name": "B", "family": "pads", "tracks": [{"a": {"osc": {"wave": "saw"}}}]}]})", &reason);
+    CHECK(reason.empty());
+    REQUIRE(plain.size() == 1);
+    CHECK(plain[0].family == u::SoundFamily::pads);
+    CHECK(plain[0].group.empty());
+    CHECK(u::parse_sound_family("instruments") == u::SoundFamily::instruments);
+    CHECK(u::sound_family_name(u::SoundFamily::instruments) == "INSTRUMENTS");
 }
 
 TEST_CASE("factory sounds: a sound sets the instrument and both chains, keeps the channel, modulators in free slots",

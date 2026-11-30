@@ -14,7 +14,10 @@
 //   speak at once;
 // - the spectra: the basses' energy mostly below 200 Hz, the bells' partials
 //   off the harmonic series (FM), the leads' slide (GLIDE: one voice, the
-//   new note after the slide).
+//   new note after the slide);
+// - issue #246, INSTRUMENTS: the organs speak at once, hold and stop with
+//   the key; the choir swells in, holds and rings on, and peaks at its
+//   vowel's formants (the levels within 6 dB per row, 8 across the family).
 // The levels are printed (INFO, and on stdout with -s). With
 // PUN_SOUNDS_WAV_DIR set, each render is written there as a WAV to listen
 // to; with PUN_FACTORY_SOUNDS_FILE set, that library file is rendered
@@ -27,18 +30,21 @@
 #include "support/signal_analysis.hpp"
 #include "support/wav_file.hpp"
 
+#include <pun/engine/effect.hpp>
 #include <pun/engine/engine.hpp>
 #include <pun/ui/factory_sounds.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <complex>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <memory>
 #include <numbers>
 #include <sstream>
@@ -286,6 +292,7 @@ Timing timing_of(u::SoundFamily f)
     case u::SoundFamily::pads: return {3.0, 2.5};
     case u::SoundFamily::textures: return {3.0, 2.5};
     case u::SoundFamily::bells_keys: return {2.0, 2.0};
+    case u::SoundFamily::instruments: return {2.5, 2.0};
     case u::SoundFamily::basses:
     case u::SoundFamily::leads: break;
     }
@@ -294,6 +301,7 @@ Timing timing_of(u::SoundFamily f)
 
 struct Measured {
     std::string name;
+    std::string group;
     double level = 0.0;
 };
 
@@ -351,19 +359,31 @@ std::vector<Measured> check_family(u::SoundFamily family)
                 CHECK(db(ring) > -30.0); // a held texture rings on (a ping dies away)
             }
             break;
+        case u::SoundFamily::instruments:
+            CHECK(db(end) > -3.0); // organs and choir hold at full sustain
+            if (s.group == "organs") {
+                CHECK(db(attack) > -6.0); // speaks at once
+                CHECK(db(ring) < -30.0);  // and stops with the key
+            } else if (s.group == "choir") {
+                CHECK(db(attack) < -10.0); // swells in
+                CHECK(db(ring) > -20.0);   // the release and the REVERB ring on
+            } else {
+                FAIL("an INSTRUMENTS sound without a known group: " << s.group);
+            }
+            break;
         }
-        out.push_back({s.name, level});
+        out.push_back({s.name, s.group, level});
     }
     return out;
 }
 
-void check_consistent(const std::vector<Measured>& levels)
+void check_consistent(const std::vector<Measured>& levels, std::size_t at_least = 5, double span_db = 6.0)
 {
-    REQUIRE(levels.size() >= 5);
+    REQUIRE(levels.size() >= at_least);
     const auto [lo, hi] = std::minmax_element(levels.begin(), levels.end(),
                                               [](const Measured& a, const Measured& b) { return a.level < b.level; });
     INFO("quietest " << lo->name << " " << lo->level << " dBFS, loudest " << hi->name << " " << hi->level << " dBFS");
-    CHECK(hi->level - lo->level <= 6.0);
+    CHECK(hi->level - lo->level <= span_db);
 }
 
 } // namespace
@@ -402,6 +422,151 @@ TEST_CASE("factory sounds render: LEADS at a sane level, speaking at once", "[ui
 TEST_CASE("factory sounds render: TEXTURES at a sane level", "[ui][sounds][render]")
 {
     check_consistent(check_family(u::SoundFamily::textures));
+}
+
+TEST_CASE("factory sounds render: INSTRUMENTS at a sane level, organs at once, the choir swelling in",
+          "[ui][sounds][render]")
+{
+    // Within each row (group) 6 dB as in the other families; across the
+    // family 8 dB: the choir's formant peaks give it a crest factor of about
+    // 14 dB (peaks from the saw edges ringing the EQ bells), so its RMS sits
+    // lower than the organs' for the same peak (ADR 0287).
+    const auto levels = check_family(u::SoundFamily::instruments);
+    check_consistent(levels, 4, 8.0);
+    for (const auto* group : {"organs", "choir"}) {
+        std::vector<Measured> in;
+        std::copy_if(levels.begin(), levels.end(), std::back_inserter(in),
+                     [group](const Measured& m) { return m.group == group; });
+        INFO(group);
+        check_consistent(in, 2);
+    }
+}
+
+TEST_CASE("factory sounds render: CHOIR AAH and CHOIR OOH peak at their vowel's formants", "[ui][sounds][render]")
+{
+    // The vowels' formants (ADR 0285): /a/ about 700, 1200 and 2600 Hz, /u/
+    // about 300, 800 and 2300 Hz. Two measures:
+    // - the EQs' curve (their summed EqEffect::response_db, on a 1/96 octave
+    //   grid): each formant a peak of it within 10 % of its frequency;
+    // - the render: a held C2 (note 48: harmonics 131 Hz apart, so the
+    //   envelope is fine enough), after the swell, four windows' spectra
+    //   summed. Each harmonic's level is the power within 0.3 f0 of it (the
+    //   detuned pair, the vibrato and the REVERB spread it), with the SAW's
+    //   own 1/k slope taken back: what the EQs, the filter and the room made
+    //   of the source. Each formant is a peak of that envelope at the
+    //   harmonic nearest it within 15 %, standing at least 4 dB above the
+    //   envelope's lowest point between it and the next formant.
+    // The peaks and the envelope are printed.
+    struct Vowel {
+        const char* name;
+        std::array<double, 3> formants;
+    };
+    for (const Vowel v : {Vowel{"CHOIR AAH", {700.0, 1200.0, 2600.0}}, Vowel{"CHOIR OOH", {300.0, 800.0, 2300.0}}}) {
+        const auto it = std::find_if(library().begin(), library().end(), [&](const auto& s) { return s.name == v.name; });
+        REQUIRE(it != library().end());
+        const auto& s = *it;
+        INFO(v.name);
+        CHECK(s.family == u::SoundFamily::instruments);
+        CHECK(s.group == "choir");
+
+        // The EQs' curve.
+        const auto curve = [&s](double hz) {
+            double r = 0.0;
+            for (const auto& slot : s.fx.slots) {
+                if (slot.type == e::EffectType::eq) {
+                    e::EffectParams ep;
+                    ep.values = slot.params;
+                    r += e::EqEffect::response_db(ep, hz, rate, slot.mix);
+                }
+            }
+            return r;
+        };
+        std::vector<double> grid_hz;
+        for (double hz = 100.0; hz < 5000.0; hz *= std::exp2(1.0 / 96.0)) {
+            grid_hz.push_back(hz);
+        }
+        std::vector<double> grid_db(grid_hz.size());
+        std::transform(grid_hz.begin(), grid_hz.end(), grid_db.begin(), curve);
+        for (std::size_t f = 0; f < v.formants.size(); ++f) {
+            const double want = v.formants[f];
+            std::size_t peak = 0;
+            for (std::size_t i = 0; i < grid_hz.size(); ++i) {
+                if (std::abs(grid_hz[i] - want) <= 0.15 * want && (peak == 0 || grid_db[i] > grid_db[peak])) {
+                    peak = i;
+                }
+            }
+            REQUIRE(peak > 0);
+            REQUIRE(peak + 1 < grid_hz.size());
+            const double next_hz = f + 1 < v.formants.size() ? v.formants[f + 1] : 5000.0;
+            double dip = grid_db[peak];
+            for (std::size_t i = peak; i < grid_hz.size() && grid_hz[i] < next_hz; ++i) {
+                dip = std::min(dip, grid_db[i]);
+            }
+            std::printf("%-10s F%zu %4.0f Hz: the EQs' curve peaks at %4.0f Hz, %+5.1f dB, %4.1f dB over the dip above\n",
+                        v.name, f + 1, want, grid_hz[peak], grid_db[peak], grid_db[peak] - dip);
+            INFO("F" << f + 1 << " " << want << " Hz: the curve's peak at " << grid_hz[peak] << " Hz");
+            CHECK(grid_db[peak] > grid_db[peak - 1]); // a peak, not the window's edge
+            CHECK(grid_db[peak] > grid_db[peak + 1]);
+            CHECK(std::abs(grid_hz[peak] - want) <= 0.10 * want);
+            CHECK(grid_db[peak] - dip >= 4.0);
+        }
+
+        // The render.
+        const auto b = render(s, {{48, onset, onset + 3.0}}, onset + 3.0);
+        write_wav(s, b, "-c2");
+        std::vector<double> p(fft_n / 2, 0.0);
+        for (const double from : {1.2, 1.55, 1.9, 2.25}) {
+            const auto w = spectrum(mono(b, from, fft_n));
+            for (std::size_t i = 0; i < p.size(); ++i) {
+                p[i] += w[i];
+            }
+        }
+        const double f0 = fundamental(s, 48);
+        const double bin_hz = rate / static_cast<double>(fft_n);
+        std::vector<double> env{0.0}; // [k]: harmonic k's level, dB, the 1/k slope taken back
+        for (int k = 1; k * f0 < 4500.0; ++k) {
+            const auto lo = static_cast<std::size_t>((k - 0.3) * f0 / bin_hz);
+            const auto hi = static_cast<std::size_t>((k + 0.3) * f0 / bin_hz);
+            double sum = 0.0;
+            for (std::size_t i = lo; i <= hi && i < p.size(); ++i) {
+                sum += p[i];
+            }
+            env.push_back(db(sum) + 20.0 * std::log10(static_cast<double>(k)));
+        }
+        const double top = *std::max_element(env.begin() + 1, env.end());
+        std::string line;
+        for (std::size_t k = 1; k < env.size(); ++k) {
+            char buf[32];
+            std::snprintf(buf, sizeof buf, " %.0f:%.1f", static_cast<double>(k) * f0, env[k] - top);
+            line += buf;
+        }
+        std::printf("%-10s envelope at C2 (Hz:dB)%s\n", v.name, line.c_str());
+        INFO("envelope (Hz:dB)" << line);
+        for (std::size_t f = 0; f < v.formants.size(); ++f) {
+            const double want = v.formants[f];
+            // The highest harmonic within 15 % of the formant.
+            std::size_t peak = 0;
+            for (std::size_t k = 1; k < env.size(); ++k) {
+                if (std::abs(static_cast<double>(k) * f0 - want) <= 0.15 * want && (peak == 0 || env[k] > env[peak])) {
+                    peak = k;
+                }
+            }
+            REQUIRE(peak > 0);
+            const bool local =
+                (peak == 1 || env[peak] >= env[peak - 1]) && (peak + 1 >= env.size() || env[peak] >= env[peak + 1]);
+            // The lowest point between it and the next formant (the last: up to the envelope's top).
+            const double next_hz = f + 1 < v.formants.size() ? v.formants[f + 1] : 4500.0;
+            double dip = env[peak];
+            for (std::size_t k = peak + 1; k < env.size() && static_cast<double>(k) * f0 < next_hz; ++k) {
+                dip = std::min(dip, env[k]);
+            }
+            std::printf("%-10s F%zu %4.0f Hz: the render peaks at %4.0f Hz, %5.1f dB, %4.1f dB over the dip above\n",
+                        v.name, f + 1, want, static_cast<double>(peak) * f0, env[peak] - top, env[peak] - dip);
+            INFO("F" << f + 1 << " " << want << " Hz: the render's peak at " << static_cast<double>(peak) * f0 << " Hz");
+            CHECK(local);
+            CHECK(env[peak] - dip >= 4.0);
+        }
+    }
 }
 
 TEST_CASE("factory sounds render: a legato phrase on the basses and leads glides, one voice, no clipping",
