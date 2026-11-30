@@ -1,0 +1,48 @@
+{
+  "name": "STRINGS",
+  "file": "strings.punk3sound",
+  "group": "strings",
+  "credit": "VSCO 2 CE (Versilian Studios), split across the keys: the Solo Contrabass sustained without vibrato (E1-B1), the Cello Section (C2-F#3), the Viola Section (G3-E4) and the Violin Section (F4 up), sustained with vibrato; 2 velocity layers, looped. Versilian Studios, CC0-1.0.",
+  "samples": [
+    {"folder": "VSCO-2-CE/Strings/Solo Contrabass/SusNV",
+     "pattern": "BKCtbss_SusNV_{note}_v1_rr1.wav", "layer": "soft", "transpose": 12, "keys": [28, 35]},
+    {"folder": "VSCO-2-CE/Strings/Solo Contrabass/SusNV",
+     "pattern": "BKCtbss_SusNV_{note}_v3_rr1.wav", "layer": "loud", "transpose": 12, "keys": [28, 35]},
+    {"folder": "VSCO-2-CE/Strings/Cello Section/susvib",
+     "pattern": "susvib_{note}_v1_1.wav", "layer": "soft", "transpose": 12, "keys": [36, 54]},
+    {"folder": "VSCO-2-CE/Strings/Cello Section/susvib",
+     "pattern": "susvib_{note}_v3_1.wav", "layer": "loud", "transpose": 12, "keys": [36, 54]},
+    {"folder": "VSCO-2-CE/Strings/Viola Section/susvib",
+     "pattern": "ViolaEns_susvib_{note}_v1_1.wav", "layer": "soft", "transpose": 12, "keys": [55, 64]},
+    {"folder": "VSCO-2-CE/Strings/Viola Section/susvib",
+     "pattern": "ViolaEns_susvib_{note}_v2_1.wav", "layer": "loud", "transpose": 12, "keys": [55, 64]},
+    {"folder": "VSCO-2-CE/Strings/Violin Section/susVib",
+     "pattern": "VlnEns_susVib_{note}_v1.wav", "layer": "soft", "transpose": 12, "keys": [65, 127]},
+    {"folder": "VSCO-2-CE/Strings/Violin Section/susVib",
+     "pattern": "VlnEns_susVib_{note}_v2.wav", "layer": "loud", "transpose": 12, "keys": [65, 127]}
+  ],
+  "layers": [
+    {"name": "soft", "vels": [1, 80], "gain_db": 6},
+    {"name": "loud", "vels": [81, 127], "gain_db": 0}
+  ],
+  "keys": [28, 96],
+  "spacing": 2,
+  "mono": false,
+  "sustain": true,
+  "tune": true,
+  "trim": {"head_db": -40, "pre_ms": 3},
+  "loop": {"min_seconds": 1.5, "max_seconds": 3.5, "crossfade_ms": 200, "end_seconds": 5.0},
+  "level": {"peak_db": -1.5, "target_lufs": -18, "even_keys_db": 16},
+  "check": {"max_spread_db": 6, "max_click_db": 12, "max_cents": 30},
+  "track": {
+    "amp": {"attack_seconds": 0.08, "decay_seconds": 1.0, "sustain_level": 1.0, "release_seconds": 0.45},
+    "filter": {"type": "off", "cutoff_hz": 20000, "resonance": 0, "env_octaves": 0},
+    "tape": {"on": false}
+  },
+  "channel": {
+    "fx": {"slots": [
+      {"type": "reverb", "on": true, "mix": 0.3, "params": [0.8, 2.6, 20, 0.5, 1, 0, 1, 0]}
+    ]},
+    "midi_fx": {"slots": []}
+  }
+}

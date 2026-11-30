@@ -25,7 +25,9 @@
 //                    "layer": "loud",      a fixed layer (no {layer} in the pattern);
 //                                          "*": every layer plays these (one sample, shared)
 //                    "transpose": 0,       semitones added to the file's note
-//                    "numbers": { "first": 21, "step": 2, "map": { "44": 108 } } } ],
+//                    "numbers": { "first": 21, "step": 2, "map": { "44": 108 } },
+//                    "keys": [55, 127] } ],  only the roots in this range (after the
+//                                          transpose): several sources split across the keys
 //                    {note}: a note name (C4 = 60); {num}: a number, mapped by
 //                    "numbers" (map first, else first + num x step); {layer}:
 //                    the layer's name; {any}: anything. A key and layer found
@@ -45,7 +47,10 @@
 //     "trim": { "head_db": -40, "pre_ms": 3, "tail_db": -60, "fade_ms": 30,
 //               "max_seconds": [[21, 12], [108, 3]] }  (by key, interpolated)
 //     "loop": { "min_seconds": 1, "max_seconds": 3, "crossfade_ms": 150,
-//               "end_seconds": 4 }   the loop ends by then
+//               "end_seconds": 4,    the loop ends by then (a sample whose steady
+//                                    part starts later: as early as a loop fits)
+//               "steady_db": 3 }     the steady part (where the loop lies): 50 ms
+//                                    levels within this of the loud part's median
 //     "level": { "peak_db": -1.5, "target_lufs": -16, "even_keys_db": 0 }:
 //       one gain for the instrument, its loudest layer's median at the target
 //       unless its loudest peak would pass peak_db; each sample moved by up to
@@ -197,6 +202,8 @@ struct SampleSet {
     std::string pattern;
     std::string layer; // fixed layer, or empty: {layer} in the pattern
     int transpose = 0;
+    int key_lo = 0;   // the roots this set gives (after the transpose): a split
+    int key_hi = 127; // across the keys from several sources
     int num_first = 0;
     int num_step = 1;
     std::map<int, int> num_map;
@@ -229,6 +236,7 @@ struct Recipe {
     double loop_max_s = 3.0;
     double loop_crossfade_ms = 150.0;
     double loop_end_s = 4.0;
+    double steady_db = 3.0; // the steady part: 50 ms levels within this of the loud part's median
     double peak_db = -1.5;
     double target_lufs = -16.0;
     double even_keys_db = 0.0;
@@ -297,6 +305,9 @@ Recipe read_recipe(const fs::path& path)
             set.pattern = text(s, "pattern");
             set.layer = text(s, "layer");
             set.transpose = static_cast<int>(num(s, "transpose", 0.0));
+            const auto [klo, khi] = range(s, "keys", {0, 127});
+            set.key_lo = klo;
+            set.key_hi = khi;
             if (const juce::var& n = s["numbers"]; n.isObject()) {
                 set.num_first = static_cast<int>(num(n, "first", 0.0));
                 set.num_step = static_cast<int>(num(n, "step", 1.0));
@@ -355,6 +366,7 @@ Recipe read_recipe(const fs::path& path)
         r.loop_max_s = num(l, "max_seconds", r.loop_max_s);
         r.loop_crossfade_ms = num(l, "crossfade_ms", r.loop_crossfade_ms);
         r.loop_end_s = num(l, "end_seconds", r.loop_end_s);
+        r.steady_db = num(l, "steady_db", r.steady_db);
     }
     if (const juce::var& l = j["level"]; l.isObject()) {
         r.peak_db = num(l, "peak_db", r.peak_db);
@@ -461,7 +473,7 @@ std::map<std::pair<int, std::size_t>, Found> gather(const Recipe& r, const fs::p
                 continue;
             }
             key += set.transpose;
-            if (key < 0 || key > 127) {
+            if (key < 0 || key > 127 || key < set.key_lo || key > set.key_hi) {
                 continue;
             }
             if (layer_name == "*") { // every layer plays it
@@ -594,6 +606,8 @@ struct Zone {
     in::MonoAlignment mono;  // how a mono recipe lined its channels up
     double source_click_db = 0.0; // a sustained source's own click score over its steady part
     double source_ripple_db = 0.0; // and its own level ripple there
+    in::Region steady;       // a sustained sample's steady part (frames, after the head trim)
+    bool late = false;       // its loop ends past end_seconds (the steady part starts late)
     double cents = 0.0;      // the fine tune's correction (the recipe's tune of the measured pitch)
     std::optional<double> measured_cents; // the sample's pitch against its root
     double seconds = 0.0;
@@ -770,6 +784,8 @@ Built build(const Recipe& r, const fs::path& sources, const fs::path& out_dir, s
                 z.mono = first.mono;
                 z.source_click_db = first.source_click_db;
                 z.source_ripple_db = first.source_ripple_db;
+                z.steady = first.steady;
+                z.late = first.late;
                 z.cents = first.cents;
                 z.measured_cents = first.measured_cents;
                 z.seconds = first.seconds;
@@ -793,7 +809,8 @@ Built build(const Recipe& r, const fs::path& sources, const fs::path& out_dir, s
                 if (t.start > 0) {
                     in::fade_in(a, static_cast<std::int64_t>(a.rate * 0.001));
                 }
-                const in::Region steady = in::steady_region(a, 3.0);
+                const in::Region steady = in::steady_region(a, r.steady_db);
+                z.steady = steady;
                 in::LoopSearch search;
                 search.region = steady;
                 search.min_length = static_cast<std::int64_t>(r.loop_min_s * a.rate);
@@ -822,6 +839,14 @@ Built build(const Recipe& r, const fs::path& sources, const fs::path& out_dir, s
                     }
                 }
                 z.loop = in::find_loop(a, search);
+                if (!z.loop.ok) {
+                    // No loop ends by end_seconds (the steady part starts late:
+                    // a slow swell): the loop ends as early as one of the longest
+                    // length fits after the steady part's start.
+                    search.latest_end = steady.start + std::max<std::int64_t>(64, search.crossfade) + search.max_length;
+                    z.loop = in::find_loop(a, search);
+                    z.late = true;
+                }
                 if (!z.loop.ok) {
                     throw BuildError(r.name + ": no loop in " + z.source.filename().string() + " (steady " +
                                      std::to_string(steady.start / a.rate) + "-" + std::to_string(steady.end / a.rate) +
@@ -974,9 +999,10 @@ Built build(const Recipe& r, const fs::path& sources, const fs::path& out_dir, s
                z.peak_db, z.side_db, static_cast<long long>(z.mono.lag), z.mono.correlation, z.mono.plain_correlation);
         if (r.sustain) {
             const double sr = z.sample->sample_rate();
-            detail("  loop %.3f +%.3f s corr %.4f level %+.2f dB phase %.3f", static_cast<double>(z.loop.start) / sr,
-                   static_cast<double>(z.loop.end - z.loop.start) / sr, z.loop.correlation, z.loop.level_diff_db,
-                   z.loop.phase_error);
+            detail("  steady %.2f-%.2f s loop %.3f +%.3f s corr %.4f level %+.2f dB phase %.3f%s",
+                   static_cast<double>(z.steady.start) / sr, static_cast<double>(z.steady.end) / sr,
+                   static_cast<double>(z.loop.start) / sr, static_cast<double>(z.loop.end - z.loop.start) / sr,
+                   z.loop.correlation, z.loop.level_diff_db, z.loop.phase_error, z.late ? " (late)" : "");
         }
         detail("%s\n", z.shared ? " (shared)" : "");
     }
@@ -1046,7 +1072,11 @@ Built build(const Recipe& r, const fs::path& sources, const fs::path& out_dir, s
         double source_click = 0.0;
         double length_min = 1e9;
         double length_max = 0.0;
+        double steady_latest = 0.0;
+        std::size_t late = 0;
         for (const auto& z : b.zones) {
+            steady_latest = std::max(steady_latest, static_cast<double>(z.steady.start) / z.sample->sample_rate());
+            late += !z.shared && z.late ? 1 : 0;
             corr.push_back(z.loop.correlation);
             level_worst = std::max(level_worst, std::abs(z.loop.level_diff_db));
             source_click = std::max(source_click, z.source_click_db);
@@ -1059,6 +1089,8 @@ Built build(const Recipe& r, const fs::path& sources, const fs::path& out_dir, s
             "difference at most %.2f dB; the sources' own click score at most %.1f dB\n",
             length_min, length_max, r.loop_crossfade_ms, corr.front(), corr[corr.size() / 2], level_worst,
             source_click);
+        say("  steady parts start by %.2f s; loops ending past %.1f s (a late steady part): %zu\n", steady_latest,
+            r.loop_end_s, late);
     }
     say("  built in %.1f s\n",
         std::chrono::duration<double>(std::chrono::steady_clock::now() - started).count());

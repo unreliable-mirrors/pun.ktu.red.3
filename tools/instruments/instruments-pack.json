@@ -22,6 +22,9 @@
   "recipes": [
     "recipes/grand-piano.json",
     "recipes/upright.json",
-    "recipes/pipe-organ.json"
+    "recipes/pipe-organ.json",
+    "recipes/strings.json",
+    "recipes/violins.json",
+    "recipes/cellos.json"
   ]
 }
