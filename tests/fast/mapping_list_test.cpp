@@ -59,7 +59,7 @@ std::vector<std::string> every_app_action()
         add(u::row_action_name({static_cast<u::RowActionKind>(k), 3}));
     }
     // SOUND IN and RECENT SOUNDS.
-    for (int k = 0; k <= static_cast<int>(u::SoundActionKind::sounds_import); ++k) {
+    for (int k = 0; k <= static_cast<int>(u::SoundActionKind::sounds_install_pack); ++k) {
         add(u::sound_action_name({static_cast<u::SoundActionKind>(k), 2}));
     }
     // The CLIP BAR.

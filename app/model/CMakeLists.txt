@@ -19,6 +19,7 @@ add_library(ui_model STATIC
     src/free_knob.cpp
     src/gif_decoder.cpp
     src/import_sound.cpp
+    src/instruments.cpp
     src/keymap_edit.cpp
     src/layer_cache.cpp
     src/licence_view.cpp

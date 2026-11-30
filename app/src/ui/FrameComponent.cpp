@@ -417,6 +417,7 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
     sound_picker_.on_save_sound = [this] { open_save_sound(); };
     save_sound_.set_folder(default_sounds_folder());
     sound_picker_.set_folder(default_sounds_folder()); // issue #195: the MINE tab
+    sound_picker_.set_packs_folder(platform::default_packs_folder()); // issue #245: the INSTRUMENTS tab
     sound_picker_.return_focus = [this] { grabKeyboardFocus(); }; // RENAME typed
     save_sound_.post_message = [this](const juce::String& text, ui::MessageKind kind) { post_message(text, kind); };
     save_sound_.return_focus = [this] { grabKeyboardFocus(); };
@@ -2119,10 +2120,13 @@ void FrameComponent::attach_inputs(platform::InputManager& inputs, juce::File ma
     if (options_.mappings) {
         open_mappings(); // debug: --mappings (issue #181)
     }
-    if (options_.sounds || options_.sounds_mine) {
+    if (options_.sounds || options_.sounds_mine || options_.sounds_instruments) {
         open_sounds(); // debug: --sounds (issue #182)
         if (options_.sounds_mine) {
             sound_picker_.show_mine(); // debug: --sounds-mine (issue #195)
+        } else if (options_.sounds_instruments) {
+            sound_picker_.show_instruments(); // debug: --sounds-instruments (issue #245)
+            sound_picker_.finish_pack_listing(); // the first frame shows the packs
         }
     }
     if (options_.save_sound) {
@@ -2673,6 +2677,11 @@ void FrameComponent::set_sounds_folder(std::filesystem::path folder)
     save_sound_.set_folder(std::move(folder));
 }
 
+void FrameComponent::set_packs_folder(std::filesystem::path folder)
+{
+    sound_picker_.set_packs_folder(std::move(folder)); // issue #245
+}
+
 void FrameComponent::sound_action(const ui::SoundAction& action, bool pressed)
 {
     using K = ui::SoundActionKind;
@@ -2686,6 +2695,8 @@ void FrameComponent::sound_action(const ui::SoundAction& action, bool pressed)
     case K::sounds_next:
     case K::sounds_mine: // issue #195: the MINE tab
     case K::sounds_import: // issue #199: IMPORT...
+    case K::sounds_instruments: // issue #245: the INSTRUMENTS tab
+    case K::sounds_install_pack: // issue #245: INSTALL PACK...
         if (!pressed) {
             break;
         }
@@ -2697,6 +2708,13 @@ void FrameComponent::sound_action(const ui::SoundAction& action, bool pressed)
         } else if (action.kind == K::sounds_mine) {
             if (sound_picker_.is_open()) {
                 sound_picker_.show_mine();
+            }
+        } else if (action.kind == K::sounds_instruments || action.kind == K::sounds_install_pack) {
+            if (sound_picker_.is_open()) {
+                sound_picker_.show_instruments();
+            }
+            if (action.kind == K::sounds_install_pack) {
+                sound_picker_.press_install(); // the install needs no open picker
             }
         } else if (action.kind != K::sounds) {
             sound_picker_.step(action.kind == K::sounds_next ? 1 : -1);
@@ -2785,14 +2803,16 @@ bool FrameComponent::isInterestedInFileDrag(const juce::StringArray& files)
     return recent_sounds_ != nullptr && !files.isEmpty();
 }
 
-void FrameComponent::fileDragEnter(const juce::StringArray&, int x, int y)
+void FrameComponent::fileDragEnter(const juce::StringArray& files, int x, int y)
 {
-    show_drop(drop_target(x, y));
+    // Issue #245: a pack goes to no track.
+    const bool pack = !files.isEmpty() && ui::is_pack_file(std::filesystem::path(files[0].toWideCharPointer()));
+    show_drop(pack ? std::nullopt : drop_target(x, y));
 }
 
-void FrameComponent::fileDragMove(const juce::StringArray&, int x, int y)
+void FrameComponent::fileDragMove(const juce::StringArray& files, int x, int y)
 {
-    show_drop(drop_target(x, y));
+    fileDragEnter(files, x, y);
 }
 
 void FrameComponent::fileDragExit(const juce::StringArray&)
@@ -2808,6 +2828,16 @@ void FrameComponent::filesDropped(const juce::StringArray& files, int x, int y)
     if (!files.isEmpty() && juce::File(files[0]).hasFileExtension("gif")) {
         visuals_->load_file(juce::File(files[0]));
         return;
+    }
+    // Issue #245 (ADR 0285): an instruments pack installs, wherever it lands
+    // (off the message thread; the message slot says how it goes). SOUNDS...
+    // open shows INSTRUMENTS.
+    if (!files.isEmpty()) {
+        const std::filesystem::path first(juce::File(files[0]).getFullPathName().toWideCharPointer());
+        if (ui::is_pack_file(first)) {
+            (void)sound_picker_.install_pack(first);
+            return;
+        }
     }
     if (files.isEmpty() || !target) {
         return;

@@ -58,6 +58,27 @@ std::string mine_action()
     return ui::sound_action_name({ui::SoundActionKind::sounds_mine}); // issue #195
 }
 
+std::string instruments_action()
+{
+    return ui::sound_action_name({ui::SoundActionKind::sounds_instruments}); // issue #245
+}
+
+// The largest size from `big` down to `small` at which `s` fits `width`.
+float fit_size(const juce::String& s, int width, float big, float small)
+{
+    for (float size = big; size > small; size -= 1.0f) {
+        if (text_cache::width(theme::font(size), s) <= static_cast<float>(width)) {
+            return size;
+        }
+    }
+    return small;
+}
+
+std::filesystem::path to_path(const juce::File& f)
+{
+    return f == juce::File() ? std::filesystem::path() : std::filesystem::path(f.getFullPathName().toWideCharPointer());
+}
+
 static_assert(ui::import_budget_bytes == platform::import_audio_budget_bytes, "the model's budget is the platform's");
 
 // Issue #199: an instrument file parsed (any thread): the platform's
@@ -94,7 +115,7 @@ SoundPickerPanel::SoundPickerPanel(ui::ViewModel& model) : model_(model)
 void SoundPickerPanel::set_library(const std::vector<ui::FactorySound>* library)
 {
     picker_.set_library(library);
-    relayout();
+    rebuild_instruments(); // issue #245: the built-in ones in their rows
 }
 
 void SoundPickerPanel::set_folder(std::filesystem::path folder)
@@ -129,6 +150,9 @@ std::string SoundPickerPanel::action_of(Button b)
     if (b == Button::import_file) {
         return ui::sound_action_name({ui::SoundActionKind::sounds_import}); // issue #199
     }
+    if (b == Button::install_pack || b == Button::pack_tile) {
+        return ui::sound_action_name({ui::SoundActionKind::sounds_install_pack}); // issue #245
+    }
     using K = ui::SoundActionKind;
     return ui::sound_action_name({b == Button::prev ? K::sounds_prev : K::sounds_next});
 }
@@ -152,6 +176,21 @@ void SoundPickerPanel::open(std::size_t track, std::string own_name, const std::
     if (picker_.mine()) {
         refresh(); // the last tab shown was MINE: listed again
     }
+    // Issue #245: the packs listed again (one copied in by hand shows); the
+    // track named after a pack sound lights it on INSTRUMENTS.
+    drop_pack_load();
+    chosen_pack_.reset();
+    list_packs();
+    if (!picker_.chosen() && !shown_name.empty()) {
+        for (std::size_t i = 0; i < pack_sounds_.size(); ++i) {
+            if (pack_sounds_[i].name == shown_name) {
+                chosen_pack_ = i;
+                picker_.show_family(ui::SoundFamily::instruments);
+                break;
+            }
+        }
+    }
+    follow_instrument();
     relayout();
     setVisible(true);
     toFront(false);
@@ -166,6 +205,7 @@ void SoundPickerPanel::done()
     cancel_rename();
     disarm();
     drop_import();
+    drop_pack_load(); // issue #245: a pack sound still reading doesn't load
     picker_.close();
     setVisible(false);
     if (on_close) {
@@ -181,6 +221,7 @@ void SoundPickerPanel::undo()
     cancel_rename();
     disarm();
     drop_import();
+    drop_pack_load(); // issue #245
     const std::size_t t = picker_.track();
     if (picker_.loaded()) {
         // Exactly as before the picker opened: the sound, both chains, the bank.
@@ -203,6 +244,8 @@ void SoundPickerPanel::load(std::size_t index)
         return;
     }
     loaded_own_.reset();
+    chosen_pack_.reset(); // issue #245
+    drop_pack_load();
     apply(lib[index]);
 }
 
@@ -268,6 +311,13 @@ void SoundPickerPanel::step(int direction)
         repaint();
         return;
     }
+    if (instruments_shown()) {
+        // Issue #245: through the tab in row order, the packs' sounds too.
+        if (const auto item = ui::step_instrument(order_, instrument_current(), direction)) {
+            pick_item(*item);
+        }
+        return;
+    }
     if (const auto i = picker_.step(direction)) {
         load(*i);
     }
@@ -275,6 +325,10 @@ void SoundPickerPanel::step(int direction)
 
 void SoundPickerPanel::pick_shown(std::size_t place)
 {
+    if (instruments_shown()) {
+        pick_instrument(place); // issue #245
+        return;
+    }
     const auto list = picker_.shown();
     if (place < list.size()) {
         if (const auto i = picker_.pick(list[place])) {
@@ -289,6 +343,7 @@ void SoundPickerPanel::show_family(ui::SoundFamily family)
     disarm();
     if (family != picker_.family() || picker_.mine()) {
         picker_.show_family(family);
+        follow_instrument(); // issue #245: the page with the one loaded
         relayout();
         repaint();
     }
@@ -412,6 +467,8 @@ void SoundPickerPanel::load_own(std::size_t index)
         return;
     }
     picker_.pick_saved();
+    chosen_pack_.reset(); // issue #245
+    drop_pack_load();
     apply(*read.sound);
     loaded_own_ = sound.path;
 }
@@ -679,6 +736,8 @@ void SoundPickerPanel::apply_import()
     }
     picker_.pick_saved(); // UNDO has something to undo; no factory sound chosen
     loaded_own_.reset();
+    chosen_pack_.reset(); // issue #245
+    drop_pack_load();
     const std::string name = ui::import_track_name(sound.name);
     loaded_name_ = name;
     if (on_rename) {
@@ -794,6 +853,420 @@ void SoundPickerPanel::paint_box(juce::Graphics& g)
 }
 
 // ---------------------------------------------------------------------------
+// INSTRUMENTS (issue #245)
+
+void SoundPickerPanel::set_packs_folder(std::filesystem::path folder)
+{
+    packs_folder_ = std::move(folder);
+    if (pack_listing_.valid()) {
+        (void)pack_listing_.get(); // the old folder's: dropped (pack.json only, quick)
+    }
+    // Listed when the picker opens (or an install ends).
+    packs_listed_ = false;
+    take_pack_listing({});
+    packs_listed_ = false;
+    if (picker_.is_open()) {
+        list_packs();
+    }
+}
+
+void SoundPickerPanel::list_packs()
+{
+    // One listing at a time; an install lists the folder itself when done.
+    if (packs_folder_.empty() || pack_listing_.valid() || install_.valid()) {
+        return;
+    }
+    // pack.json of each, off the message thread.
+    pack_listing_ = std::async(std::launch::async, [folder = packs_folder_] {
+        try {
+            return platform::installed_packs(folder);
+        } catch (const std::exception&) {
+            return std::vector<platform::InstalledPack>{}; // out of memory
+        }
+    });
+}
+
+void SoundPickerPanel::finish_pack_listing()
+{
+    if (pack_listing_.valid()) {
+        take_pack_listing(pack_listing_.get());
+    }
+}
+
+void SoundPickerPanel::take_pack_listing(std::vector<platform::InstalledPack> packs)
+{
+    // The pack sound loaded (or loading) is found again by its pack and name.
+    using Key = std::pair<std::string, std::string>;
+    const auto key_of = [this](std::optional<std::size_t> i) -> std::optional<Key> {
+        if (!i || *i >= pack_sounds_.size() || pack_sounds_[*i].pack_index >= packs_.size()) {
+            return std::nullopt;
+        }
+        return Key{packs_[pack_sounds_[*i].pack_index].info.name, pack_sounds_[*i].name};
+    };
+    const auto chosen = key_of(chosen_pack_);
+    const auto pending = key_of(pending_pack_);
+    packs_ = std::move(packs);
+    packs_listed_ = true;
+    pack_sounds_.clear();
+    for (std::size_t p = 0; p < packs_.size(); ++p) {
+        const auto& info = packs_[p].info;
+        const auto title = ui::pack_title_text(info.name, info.version);
+        for (std::size_t s = 0; s < info.sounds.size(); ++s) {
+            pack_sounds_.push_back({info.sounds[s].name, info.sounds[s].group, title, p, s});
+        }
+    }
+    const auto find = [this](const std::optional<Key>& k) -> std::optional<std::size_t> {
+        if (k) {
+            for (std::size_t i = 0; i < pack_sounds_.size(); ++i) {
+                if (packs_[pack_sounds_[i].pack_index].info.name == k->first && pack_sounds_[i].name == k->second) {
+                    return i;
+                }
+            }
+        }
+        return std::nullopt;
+    };
+    chosen_pack_ = find(chosen);
+    pending_pack_ = find(pending);
+    rebuild_instruments();
+}
+
+void SoundPickerPanel::rebuild_instruments()
+{
+    rows_ = ui::instrument_rows(picker_.library(), pack_sounds_);
+    order_ = ui::instrument_order(rows_);
+    follow_instrument();
+    relayout();
+    repaint();
+}
+
+std::optional<ui::InstrumentItem> SoundPickerPanel::instrument_current() const
+{
+    if (pending_pack_) {
+        return ui::InstrumentItem{true, *pending_pack_};
+    }
+    if (chosen_pack_) {
+        return ui::InstrumentItem{true, *chosen_pack_};
+    }
+    const auto& lib = picker_.library();
+    if (const auto c = picker_.chosen(); c && *c < lib.size() && lib[*c].family == ui::SoundFamily::instruments) {
+        return ui::InstrumentItem{false, *c};
+    }
+    return std::nullopt;
+}
+
+void SoundPickerPanel::follow_instrument()
+{
+    if (!instruments_shown()) {
+        return;
+    }
+    relayout();
+    if (const auto c = instrument_current()) {
+        if (const auto p = ui::instrument_place(order_, *c); p && *p < layout_.item_page.size()) {
+            instruments_page_ = layout_.item_page[*p];
+            relayout();
+        }
+    }
+}
+
+void SoundPickerPanel::pick_instrument(std::size_t place)
+{
+    cancel_rename();
+    disarm();
+    if (place < order_.size()) {
+        pick_item(order_[place]);
+    }
+}
+
+void SoundPickerPanel::pick_item(ui::InstrumentItem item)
+{
+    if (!picker_.is_open()) {
+        return;
+    }
+    if (item.pack) {
+        load_pack_sound(item.index);
+    } else if (const auto i = picker_.pick(item.index)) {
+        load(*i);
+    }
+    follow_instrument();
+    relayout();
+    repaint();
+}
+
+void SoundPickerPanel::load_pack_sound(std::size_t entry)
+{
+    if (entry >= pack_sounds_.size()) {
+        return;
+    }
+    const auto& e = pack_sounds_[entry];
+    if (e.pack_index >= packs_.size() || e.sound_index >= packs_[e.pack_index].info.sounds.size()) {
+        return;
+    }
+    drop_pack_load(); // the newest tap wins
+    const auto path = packs_[e.pack_index].path;
+    const auto sound = packs_[e.pack_index].info.sounds[e.sound_index];
+    pending_pack_ = entry;
+    // Decoding a sampled instrument takes a while: off the message thread.
+    pack_load_ = std::async(std::launch::async, [path, sound] {
+        try {
+            return read_pack_sound(path, sound);
+        } catch (const std::exception&) {
+            SavedSoundRead r;
+            r.reason = "OUT OF MEMORY";
+            return r;
+        }
+    });
+    set_line("LOADING " + str(e.name) + "...", false);
+}
+
+void SoundPickerPanel::finish_pack_load()
+{
+    if (pack_load_.valid()) {
+        pack_load_.wait();
+        take_pack_load();
+    }
+}
+
+void SoundPickerPanel::take_pack_load()
+{
+    if (!pack_load_.valid()) {
+        return;
+    }
+    SavedSoundRead read = pack_load_.get();
+    const auto entry = pending_pack_;
+    pending_pack_.reset();
+    if (!picker_.is_open()) {
+        return;
+    }
+    if (!read) {
+        const juce::String name =
+            entry && *entry < pack_sounds_.size() ? str(pack_sounds_[*entry].name) : juce::String("THE SOUND");
+        const juce::String t = name + " CAN'T LOAD: " + str(read.reason);
+        set_line(t, true);
+        if (post_message) {
+            post_message(t, ui::MessageKind::failure);
+        }
+        relayout();
+        repaint();
+        return;
+    }
+    // As a sound of your own (ADR 0224): UNDO and DONE, the track's name.
+    picker_.pick_saved();
+    loaded_own_.reset();
+    apply(*read.sound);
+    chosen_pack_ = entry;
+    follow_instrument();
+    relayout();
+    repaint();
+}
+
+void SoundPickerPanel::drop_pack_load()
+{
+    if (pack_load_.valid()) {
+        dropped_loads_.push_back(std::move(pack_load_)); // let run out, never waited on here
+    }
+    pending_pack_.reset();
+}
+
+void SoundPickerPanel::press_install()
+{
+    cancel_rename();
+    disarm();
+    if (installing()) {
+        set_line("STILL INSTALLING: WAIT FOR IT", true);
+        if (post_message) {
+            post_message("STILL INSTALLING: WAIT FOR IT", ui::MessageKind::failure);
+        }
+        return;
+    }
+    const auto chosen = [safe = juce::Component::SafePointer<SoundPickerPanel>(this)](std::filesystem::path path) {
+        if (safe == nullptr) {
+            return;
+        }
+        if (!path.empty()) {
+            (void)safe->install_pack(std::move(path));
+        }
+        if (safe->return_focus) {
+            safe->return_focus(); // the instrument keys again
+        }
+    };
+    if (choose_pack) {
+        choose_pack(chosen);
+        return;
+    }
+    // Asynchronous: the message thread never waits on the dialog. The pack
+    // is a download: the chooser starts in Downloads.
+    auto start = juce::File::getSpecialLocation(juce::File::userHomeDirectory).getChildFile("Downloads");
+    if (!start.isDirectory()) {
+        start = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory);
+    }
+    pack_chooser_ = std::make_unique<juce::FileChooser>("Install an instruments pack", start, str(ui::pack_file_patterns));
+    pack_chooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
+                               [chosen](const juce::FileChooser& c) { chosen(to_path(c.getResult())); });
+}
+
+bool SoundPickerPanel::install_pack(std::filesystem::path path)
+{
+    const auto refuse = [this](const juce::String& t) {
+        set_line(t, true);
+        if (post_message) {
+            post_message(t, ui::MessageKind::failure);
+        }
+        return false;
+    };
+    if (installing()) {
+        return refuse("STILL INSTALLING: WAIT FOR IT");
+    }
+    if (packs_folder_.empty()) {
+        return refuse(str(ui::pack_not_installed_text("NO PACKS FOLDER", {})));
+    }
+    if (picker_.is_open()) {
+        cancel_rename();
+        disarm();
+        show_instruments(); // where it will show
+    }
+    if (pack_listing_.valid()) {
+        (void)pack_listing_.get(); // the install lists the folder again when done
+    }
+    progress_ = std::make_shared<InstallProgress>();
+    progress_shown_ = 0;
+    // Checking decodes every sound: off the message thread, the progress
+    // through the atomics (tick says it).
+    install_ = std::async(std::launch::async, [path, folder = packs_folder_, progress = progress_] {
+        InstallOutcome o;
+        try {
+            o.result = platform::install_pack(path, folder, [&progress](std::size_t done, std::size_t total) {
+                progress->total = total;
+                progress->done = done;
+            });
+            o.packs = platform::installed_packs(folder);
+        } catch (const std::exception&) {
+            o.result = platform::PackInstallResult{};
+            o.result.reason = "OUT OF MEMORY";
+        }
+        return o;
+    });
+    const auto t = str(ui::pack_installing_text(path));
+    set_line(t, false);
+    if (post_message) {
+        post_message(t, ui::MessageKind::info);
+    }
+    repaint();
+    return true;
+}
+
+void SoundPickerPanel::finish_install()
+{
+    if (install_.valid()) {
+        install_.wait();
+        take_install();
+    }
+}
+
+void SoundPickerPanel::take_install()
+{
+    if (!install_.valid()) {
+        return;
+    }
+    InstallOutcome o = install_.get();
+    progress_.reset();
+    take_pack_listing(std::move(o.packs));
+    juce::String t;
+    const bool ok = o.result.ok && o.result.installed.has_value();
+    if (ok) {
+        const auto& info = o.result.installed->info;
+        t = str(ui::pack_installed_text(info.name, info.version, info.sounds.size()));
+    } else {
+        t = str(ui::pack_not_installed_text(o.result.reason, o.result.detail));
+    }
+    set_line(t, !ok);
+    if (post_message) {
+        post_message(t, ok ? ui::MessageKind::info : ui::MessageKind::failure);
+    }
+    repaint();
+}
+
+void SoundPickerPanel::paint_instruments(juce::Graphics& g)
+{
+    const auto& lib = picker_.library();
+    const auto current = instrument_current();
+
+    // The rows' titles: a bar and the group's name.
+    for (std::size_t r = 0; r < rows_.size() && r < layout_.row_titles.size(); ++r) {
+        const auto rr = to_juce(layout_.row_titles[r]);
+        if (rr.isEmpty()) {
+            continue;
+        }
+        g.setColour(theme::dim(theme::green));
+        g.fillRect(rr.withWidth(4));
+        const juce::String title = str(rows_[r].title);
+        text(g, title, rr.withTrimmedLeft(14), theme::green, fit_size(title, rr.getWidth() - 14, 19.0f, 12.0f));
+    }
+
+    // The tiles: name, then what it is (a built-in's makings, a pack's name).
+    for (std::size_t i = 0; i < order_.size() && i < layout_.tiles.size(); ++i) {
+        const auto r = tile_bounds(i);
+        if (r.isEmpty()) {
+            continue;
+        }
+        const auto item = order_[i];
+        const bool loading = item.pack && pending_pack_ == item.index;
+        const bool lit = current == item && !loading;
+        juce::String name;
+        juce::String second;
+        if (item.pack && item.index < pack_sounds_.size()) {
+            name = str(pack_sounds_[item.index].name);
+            second = loading ? juce::String("LOADING...") : str(pack_sounds_[item.index].pack);
+        } else if (!item.pack && item.index < lib.size()) {
+            name = str(lib[item.index].name);
+            second = str(ui::factory_sound_tags(lib[item.index]));
+        }
+        if (lit) {
+            g.setColour(theme::green);
+            g.fillRect(r);
+        } else {
+            g.setColour(loading ? theme::lavender : theme::green);
+            g.drawRect(r, loading ? 3 : 1);
+        }
+        const juce::Colour ink = lit ? theme::background : loading ? theme::lavender : theme::green;
+        auto in = r.reduced(10, 6);
+        const float big = fit_size(name, in.getWidth(), r.getHeight() >= 96 ? 24.0f : 19.0f, 13.0f);
+        if (r.getHeight() >= 56) {
+            text(g, name, in.removeFromTop(in.getHeight() * 3 / 5), ink, big, juce::Justification::bottomLeft);
+            text(g, second, in, lit ? theme::background : theme::dim(ink), 12.0f, juce::Justification::topLeft);
+        } else {
+            text(g, name, in, ink, big);
+        }
+    }
+
+    // Without a pack: where to get it (a tap installs one).
+    if (const auto r = to_juce(layout_.pack_tile); !r.isEmpty()) {
+        const bool busy = installing();
+        g.setColour(theme::lavender);
+        if (busy) {
+            g.fillRect(r);
+        } else {
+            g.drawRect(r, 2);
+        }
+        const juce::String t = busy ? line_ : str(ui::pack_tile_text);
+        text(g, t, r.reduced(16, 4), busy ? theme::background : theme::lavender,
+             fit_size(t, r.getWidth() - 32, r.getHeight() >= 60 ? 22.0f : 18.0f, 12.0f), juce::Justification::centred);
+    }
+    if (order_.empty() && layout_.pack_tile.empty() && layout_.hint.h >= 20) {
+        text(g, packs_listed_ ? juce::String("NO INSTRUMENTS") : juce::String("LISTING THE PACKS..."),
+             to_juce(layout_.hint).reduced(12, 0), theme::dim(theme::green), 18.0f, juce::Justification::centred);
+    }
+
+    // PAGE, when the rows take more than one.
+    if (const auto r = button_bounds(Button::page); !r.isEmpty()) {
+        g.setColour(theme::green);
+        g.drawRect(r, 2);
+        text(g, "PAGE " + juce::String(static_cast<int>(std::min(instruments_page_, layout_.pages - 1) + 1)) + "/" +
+                    juce::String(static_cast<int>(layout_.pages)),
+             r, theme::green, 15.0f, juce::Justification::centred);
+    }
+}
+
+// ---------------------------------------------------------------------------
 
 void SoundPickerPanel::tick(double now_ms, bool sound_block_shown)
 {
@@ -812,6 +1285,31 @@ void SoundPickerPanel::tick(double now_ms, bool sound_block_shown)
     std::erase_if(dropped_, [](std::future<ui::ImportedSound>& f) {
         return !f.valid() || f.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
     });
+    // Issue #245: the packs' listing, a pack sound read, the install.
+    const auto ready = [](const auto& f) {
+        return f.valid() && f.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
+    };
+    if (ready(pack_listing_)) {
+        take_pack_listing(pack_listing_.get());
+    }
+    if (ready(pack_load_)) {
+        take_pack_load();
+    }
+    std::erase_if(dropped_loads_, [&ready](std::future<SavedSoundRead>& f) { return !f.valid() || ready(f); });
+    if (ready(install_)) {
+        take_install();
+    } else if (install_.valid() && progress_ != nullptr) {
+        const std::size_t done = progress_->done.load();
+        const std::size_t total = progress_->total.load();
+        if (total > 0 && done != progress_shown_) {
+            progress_shown_ = done;
+            const auto t = str(ui::pack_checking_text(done, total));
+            set_line(t, false);
+            if (post_message) {
+                post_message(t, ui::MessageKind::info);
+            }
+        }
+    }
     if (delete_armed_ && now_ms >= arm_until_ms_) {
         disarm();
         set_line("NOT DELETED", false);
@@ -828,6 +1326,11 @@ void SoundPickerPanel::relayout()
     if (picker_.mine()) {
         layout_ = ui::layout_mine(getWidth(), getHeight(), own_.shown().size(), own_.page(),
                                   own_.listing().categories.size(), first_category_);
+    } else if (instruments_shown()) {
+        // Issue #245: rows by group; the wide tile once the folder is known to hold no pack.
+        layout_ = ui::layout_instruments(getWidth(), getHeight(), ui::instrument_row_sizes(rows_),
+                                         packs_listed_ && packs_.empty(), instruments_page_);
+        instruments_page_ = std::min(instruments_page_, layout_.pages - 1);
     } else {
         layout_ = ui::layout_sound_picker(getWidth(), getHeight(), picker_.shown().size());
     }
@@ -867,6 +1370,8 @@ juce::Rectangle<int> SoundPickerPanel::button_bounds(Button b) const
     case Button::rename: return to_juce(layout_.rename);
     case Button::del: return to_juce(layout_.del);
     case Button::import_file: return to_juce(layout_.import_file); // issue #199
+    case Button::install_pack: return to_juce(layout_.install_pack); // issue #245
+    case Button::pack_tile: return to_juce(layout_.pack_tile);
     case Button::box_ok: return box_shown() ? to_juce(box_.ok) : juce::Rectangle<int>();
     case Button::box_cancel: return box_shown() ? to_juce(box_.cancel) : juce::Rectangle<int>();
     case Button::box_more: return box_shown() ? to_juce(box_.more) : juce::Rectangle<int>();
@@ -928,6 +1433,21 @@ void SoundPickerPanel::mouseDown(const juce::MouseEvent& e)
         } else {
             press_import();
         }
+        return;
+    }
+    // Issue #245: INSTALL PACK..., and the INSTRUMENTS tab learnable as MINE.
+    if (button_bounds(Button::install_pack).contains(p)) {
+        if (learning()) {
+            learn_->select(action_of(Button::install_pack)); // the next MIDI control binds
+            repaint();
+        } else {
+            press_install();
+        }
+        return;
+    }
+    if (learning() && tab_bounds(ui::SoundFamily::instruments).contains(p)) {
+        learn_->select(instruments_action());
+        repaint();
         return;
     }
     if (mine_bounds().contains(p)) {
@@ -1001,6 +1521,31 @@ void SoundPickerPanel::mouseDown(const juce::MouseEvent& e)
         }
         return;
     }
+    if (instruments_shown()) {
+        // Issue #245: PAGE, the wide tile (INSTALL PACK...), the rows' tiles.
+        if (button_bounds(Button::page).contains(p)) {
+            instruments_page_ = (instruments_page_ + 1) % std::max<std::size_t>(1, layout_.pages);
+            relayout();
+            repaint();
+            return;
+        }
+        if (button_bounds(Button::pack_tile).contains(p)) {
+            if (learning()) {
+                learn_->select(action_of(Button::pack_tile));
+                repaint();
+            } else {
+                press_install();
+            }
+            return;
+        }
+        for (std::size_t i = 0; i < layout_.tiles.size(); ++i) {
+            if (tile_bounds(i).contains(p)) {
+                pick_instrument(i);
+                return;
+            }
+        }
+        return;
+    }
     for (std::size_t i = 0; i < layout_.tiles.size(); ++i) {
         if (tile_bounds(i).contains(p)) {
             pick_shown(i);
@@ -1066,6 +1611,26 @@ void SoundPickerPanel::paint(juce::Graphics& g)
             learn_box(r, action_of(Button::import_file), 12);
         }
     }
+    // INSTALL PACK... (issue #245): an instruments pack; lit while it installs.
+    if (const auto r = button_bounds(Button::install_pack); !r.isEmpty()) {
+        g.setColour(theme::lavender);
+        if (installing()) {
+            g.fillRect(r);
+            const juce::String t =
+                progress_ != nullptr && progress_->total.load() > 0
+                    ? "INSTALLING " + juce::String(static_cast<int>(progress_->done.load())) + "/" +
+                          juce::String(static_cast<int>(progress_->total.load()))
+                    : juce::String("INSTALLING...");
+            text(g, t, r, theme::background, fit_size(t, r.getWidth() - 8, 16.0f, 11.0f), juce::Justification::centred);
+        } else {
+            g.drawRect(r, 2);
+            text(g, "INSTALL PACK...", r, theme::lavender, fit_size("INSTALL PACK...", r.getWidth() - 8, 18.0f, 11.0f),
+                 juce::Justification::centred);
+        }
+        if (learning()) {
+            learn_box(r, action_of(Button::install_pack), 12);
+        }
+    }
     // SAVE SOUND (issue #194): the track as a sound of your own.
     {
         const auto r = button_bounds(Button::save);
@@ -1081,7 +1646,8 @@ void SoundPickerPanel::paint(juce::Graphics& g)
     for (const auto f : ui::sound_families) {
         const auto r = tab_bounds(f);
         const bool shown = !mine && f == picker_.family();
-        const bool has_chosen = chosen && *chosen < lib.size() && lib[*chosen].family == f;
+        const bool has_chosen = (chosen && *chosen < lib.size() && lib[*chosen].family == f) ||
+                                (f == ui::SoundFamily::instruments && chosen_pack_.has_value()); // issue #245
         if (shown) {
             g.setColour(theme::green);
             g.fillRect(r);
@@ -1091,6 +1657,9 @@ void SoundPickerPanel::paint(juce::Graphics& g)
         }
         text(g, str(ui::sound_family_name(f)), r.reduced(8, 0), shown ? theme::background : theme::green, 17.0f,
              juce::Justification::centred);
+        if (f == ui::SoundFamily::instruments && learning()) {
+            learn_box(r, instruments_action(), 12); // issue #245
+        }
     }
     {
         const auto r = mine_bounds();
@@ -1110,6 +1679,8 @@ void SoundPickerPanel::paint(juce::Graphics& g)
 
     if (mine) {
         paint_mine(g);
+    } else if (instruments_shown()) {
+        paint_instruments(g); // issue #245
     } else {
         // The tiles.
         const auto list = picker_.shown();

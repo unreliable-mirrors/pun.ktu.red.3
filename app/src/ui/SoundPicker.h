@@ -53,15 +53,40 @@
 // - Closing the picker while it parses drops the import.
 // - Learnable: IMPORT... (sound_sounds_import).
 //
+// Issue #245 (ADR 0285, 0288): the INSTRUMENTS tab (the sixth family's) in
+// rows PIANO, ORGANS, STRINGS, CHOIR, PERCUSSION (pun/ui/instruments.hpp):
+// the installed packs' sounds (platform::installed_packs, listed off the
+// message thread each time the picker opens, and after an install),
+// then the built-in ones. Without a pack, a wide tile says where to get it
+// (a tap opens INSTALL PACK...).
+// - A pack sound is decoded off the message thread (read_pack_sound): its
+//   tile lights at once, LOADING... in the line, and it loads when read (the
+//   newest tap wins; closing the picker drops it). Then as a sound of your
+//   own: UNDO and DONE, the track takes its name.
+// - ◀ ▶ step through the tab in row order; PAGE (in the bar) when the rows
+//   don't fit, following ◀ ▶.
+// - INSTALL PACK... in the header: the system chooser (async, *.punk3pack; a
+//   stand-in for tests, choose_pack), or a pack dropped on the app (the
+//   frame calls install_pack). platform::install_pack runs off the message
+//   thread, open or closed: its progress and its note ("INSTRUMENTS 1.0
+//   INSTALLED · 18 SOUNDS", or PACK NOT INSTALLED: <reason>) in the message
+//   slot and the line; the tab lists the packs again.
+// - Learnable: INSTRUMENTS (sound_sounds_instruments), INSTALL PACK...
+//   (sound_sounds_install_pack).
+//
 // No part takes keyboard focus (except RENAME while typing): the instrument
 // keys keep playing while it is open. It acts on the press, as every control
 // of the instrument. The logic is pun/ui/factory_sounds.hpp's (SoundPicker,
 // plan_factory_sound, layout_sound_picker, layout_mine) and
 // pun/ui/own_sounds.hpp's (OwnSounds), unit tested.
 
+#include "SaveSound.h"
+
 #include <pun/engine/input_mapping.hpp>
+#include <pun/platform/pack_file.hpp>
 #include <pun/ui/factory_sounds.hpp>
 #include <pun/ui/import_sound.hpp>
+#include <pun/ui/instruments.hpp>
 #include <pun/ui/own_sounds.hpp>
 #include <pun/ui/top_bar.hpp>
 #include <pun/ui/tracks_row.hpp>
@@ -69,6 +94,7 @@
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
+#include <atomic>
 #include <filesystem>
 #include <functional>
 #include <future>
@@ -101,8 +127,15 @@ public:
     // to *.sfz;*.dspreset). Called with what to do with the file chosen (an
     // empty path: cancelled). Tests set a stand-in.
     std::function<void(std::function<void(std::filesystem::path)>)> choose_import;
+    // Issue #245: INSTALL PACK...'s chooser, as choose_import (*.punk3pack).
+    std::function<void(std::function<void(std::filesystem::path)>)> choose_pack;
 
     void set_library(const std::vector<ui::FactorySound>* library);
+    // Issue #245: the packs folder (platform::default_packs_folder in the
+    // app): listed off the message thread each time the picker opens (and
+    // now, if open); packs install into it.
+    void set_packs_folder(std::filesystem::path folder);
+    [[nodiscard]] const std::filesystem::path& packs_folder() const noexcept { return packs_folder_; }
     // Issue #195: the sounds folder MINE lists (SAVE SOUND's).
     void set_folder(std::filesystem::path folder);
     [[nodiscard]] const std::filesystem::path& folder() const noexcept { return folder_; }
@@ -168,7 +201,35 @@ public:
     void dismiss_report();
     void more_report();
 
-    enum class Button { prev, next, undo, done, save, more, page, rename, del, import_file, box_ok, box_cancel, box_more };
+    // Issue #245: the INSTRUMENTS tab.
+    void show_instruments() { show_family(ui::SoundFamily::instruments); }
+    [[nodiscard]] bool instruments_shown() const noexcept
+    {
+        return !picker_.mine() && picker_.family() == ui::SoundFamily::instruments;
+    }
+    [[nodiscard]] const std::vector<platform::InstalledPack>& packs() const noexcept { return packs_; }
+    [[nodiscard]] const std::vector<ui::PackSoundEntry>& pack_sounds() const noexcept { return pack_sounds_; }
+    [[nodiscard]] const std::vector<ui::InstrumentRow>& instrument_rows() const noexcept { return rows_; }
+    [[nodiscard]] const std::vector<ui::InstrumentItem>& instrument_order() const noexcept { return order_; }
+    // The item lit: the pack sound loading, else the one loaded from the tab.
+    [[nodiscard]] std::optional<ui::InstrumentItem> instrument_current() const;
+    // A tile of the tab (its place in the order): loaded (a pack's: read
+    // off the message thread first).
+    void pick_instrument(std::size_t place);
+    [[nodiscard]] bool listing_packs() const noexcept { return pack_listing_.valid(); }
+    void finish_pack_listing(); // waits for the listing and takes it (tests)
+    [[nodiscard]] bool loading_pack_sound() const noexcept { return pack_load_.valid(); }
+    void finish_pack_load(); // waits for the pack sound and loads it (tests)
+    [[nodiscard]] std::size_t instruments_page() const noexcept { return instruments_page_; }
+    // INSTALL PACK... (the chooser), and a pack installed (false: another
+    // install still running). Neither needs the picker open.
+    void press_install();
+    bool install_pack(std::filesystem::path path);
+    [[nodiscard]] bool installing() const noexcept { return install_.valid(); }
+    void finish_install(); // waits for the install and takes it (tests)
+
+    enum class Button { prev, next, undo, done, save, more, page, rename, del, import_file, box_ok, box_cancel, box_more,
+                        install_pack, pack_tile };
     [[nodiscard]] const ui::SoundPicker& picker() const noexcept { return picker_; }
     [[nodiscard]] juce::Rectangle<int> tab_bounds(ui::SoundFamily family) const;
     [[nodiscard]] juce::Rectangle<int> mine_bounds() const;
@@ -202,6 +263,17 @@ private:
     void drop_import();
     void relayout_box();
     void paint_box(juce::Graphics& g);
+    // Issue #245: the INSTRUMENTS tab.
+    void rebuild_instruments();
+    void take_pack_listing(std::vector<platform::InstalledPack> packs);
+    void list_packs();
+    void pick_item(ui::InstrumentItem item);
+    void load_pack_sound(std::size_t entry);
+    void take_pack_load();
+    void drop_pack_load();
+    void take_install();
+    void follow_instrument();
+    void paint_instruments(juce::Graphics& g);
     [[nodiscard]] bool box_shown() const noexcept
     {
         return import_.stage() == ui::ImportFlow::Stage::asking || import_.stage() == ui::ImportFlow::Stage::report;
@@ -238,6 +310,32 @@ private:
     std::vector<std::future<ui::ImportedSound>> dropped_; // parses of a closed picker, let run out
     ui::ImportBoxLayout box_;
     std::unique_ptr<juce::FileChooser> chooser_;
+
+    // INSTRUMENTS (issue #245).
+    struct InstallProgress {
+        std::atomic<std::size_t> done{0};
+        std::atomic<std::size_t> total{0};
+    };
+    struct InstallOutcome {
+        platform::PackInstallResult result;
+        std::vector<platform::InstalledPack> packs; // the folder listed again
+    };
+    std::filesystem::path packs_folder_;
+    std::vector<platform::InstalledPack> packs_;
+    std::vector<ui::PackSoundEntry> pack_sounds_;
+    std::vector<ui::InstrumentRow> rows_;
+    std::vector<ui::InstrumentItem> order_;
+    std::future<std::vector<platform::InstalledPack>> pack_listing_;
+    bool packs_listed_ = false; // the folder listed once (until then no wide tile)
+    std::optional<std::size_t> chosen_pack_;  // the pack sound loaded last (an index into pack_sounds_)
+    std::optional<std::size_t> pending_pack_; // the one being read
+    std::future<SavedSoundRead> pack_load_;
+    std::vector<std::future<SavedSoundRead>> dropped_loads_; // reads overtaken or of a closed picker, let run out
+    std::size_t instruments_page_ = 0;
+    std::future<InstallOutcome> install_;
+    std::shared_ptr<InstallProgress> progress_;
+    std::size_t progress_shown_ = 0; // the checked count said last
+    std::unique_ptr<juce::FileChooser> pack_chooser_;
 };
 
 } // namespace pun::app

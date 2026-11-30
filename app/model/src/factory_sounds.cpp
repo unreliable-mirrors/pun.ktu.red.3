@@ -145,7 +145,9 @@ std::optional<FactorySound> saved_sound_of(std::string name, const engine::SetSt
         return std::nullopt;
     }
     const engine::SetTrack& t = state.tracks[0];
-    if (!t.a.osc.on() && t.a.audio == nullptr && !t.b.osc.on() && t.b.audio == nullptr) {
+    // Issue #245: a keymap (an instruments pack's, an import saved) is a sound too.
+    const auto sounds = [](const engine::SetSound& s) { return s.osc.on() || s.audio != nullptr || !s.keymap.empty(); };
+    if (!sounds(t.a) && !sounds(t.b)) {
         return std::nullopt; // no sound
     }
     FactorySound s;
@@ -541,7 +543,10 @@ SoundPickerLayout picker_frame(int width, int height, int extra_row, int& y, int
     l.save = {pad + std::max(0, w - save_w), y, std::min(w, save_w), header_h};
     l.import_file = {std::max(pad, l.save.x - gap - import_w), y, std::min(import_w, std::max(0, l.save.x - gap - pad)),
                      header_h};
-    l.header = {pad, y, std::max(0, l.import_file.x - gap - pad), header_h};
+    // Issue #245: INSTALL PACK... left of IMPORT...
+    l.install_pack = {std::max(pad, l.import_file.x - gap - install_w), y,
+                      std::min(install_w, std::max(0, l.import_file.x - gap - pad)), header_h};
+    l.header = {pad, y, std::max(0, l.install_pack.x - gap - pad), header_h};
     y += header_h + 4;
     // The six families and MINE across.
     constexpr int tab_count = static_cast<int>(sound_family_count) + 1;
@@ -671,6 +676,101 @@ SoundPickerLayout layout_mine(int width, int height, std::size_t sounds, std::si
         for (int i = 0; i < static_cast<int>(on_page); ++i) {
             l.tiles.push_back({pad + (i % cols) * (tile_w + gap), y + (i / cols) * (tile_h + gap), tile_w, tile_h});
         }
+    }
+    return l;
+}
+
+SoundPickerLayout layout_instruments(int width, int height, const std::vector<std::size_t>& rows, bool pack_tile,
+                                     std::size_t page)
+{
+    using namespace sound_picker;
+    int y = 0;
+    int bar_y = 0;
+    SoundPickerLayout l = picker_frame(width, height, 0, y, bar_y);
+    const int w = std::max(0, width - 2 * pad);
+    const int title_w = std::min(row_title_w, w / 4);
+    const int room = std::max(0, w - title_w - gap);
+    const auto per_line_max = static_cast<std::size_t>(std::max(1, (room + gap) / (row_tile_min_w + gap)));
+
+    // The lines: each row over as few as hold it (its items spread evenly:
+    // 8 over 2 lines is 4 + 4), then the wide tile.
+    struct Line {
+        std::size_t row = 0;
+        bool pack_tile = false;
+        std::size_t first = 0; // the line's first item (in the tab's order)
+        std::size_t count = 0;
+    };
+    std::vector<Line> lines;
+    std::size_t items = 0;
+    for (std::size_t r = 0; r < rows.size(); ++r) {
+        const std::size_t n = rows[r];
+        if (n == 0) {
+            continue;
+        }
+        const std::size_t k = (n + per_line_max - 1) / per_line_max;
+        for (std::size_t j = 0; j < k; ++j) {
+            const std::size_t count = n / k + (j < n % k ? 1 : 0);
+            lines.push_back({r, false, items, count});
+            items += count;
+        }
+    }
+    if (pack_tile) {
+        lines.push_back({0, true, items, 0});
+    }
+
+    // As many lines a page as fit at the smallest height; all of them when
+    // they fit.
+    const int grid_h = std::max(0, bar_y - gap - y);
+    const auto line_count = static_cast<int>(lines.size());
+    int per_page = std::max(1, line_count);
+    if (line_count > 0 && (grid_h - (line_count - 1) * gap) / line_count < row_min_h) {
+        per_page = std::max(1, (grid_h + gap) / (row_min_h + gap));
+    }
+    l.per_page = static_cast<std::size_t>(per_page);
+    l.pages = line_count == 0 ? 1 : static_cast<std::size_t>((line_count + per_page - 1) / per_page);
+    page = std::min(page, l.pages - 1);
+    const int line_h = std::clamp((grid_h - (per_page - 1) * gap) / per_page, row_min_h, row_max_h);
+    l.hint = {pad, y, w, grid_h};
+    l.tiles.assign(items, Rect{});
+    l.item_page.assign(items, 0);
+    l.row_titles.assign(rows.size(), Rect{});
+
+    for (std::size_t li = 0; li < lines.size(); ++li) {
+        const Line& line = lines[li];
+        const std::size_t on = li / static_cast<std::size_t>(per_page);
+        for (std::size_t k = 0; k < line.count; ++k) {
+            l.item_page[line.first + k] = on;
+        }
+        if (line.pack_tile) {
+            l.pack_tile_page = on;
+        }
+        if (on != page) {
+            continue;
+        }
+        const int ly = y + static_cast<int>(li - page * static_cast<std::size_t>(per_page)) * (line_h + gap);
+        if (ly + line_h > bar_y - gap + 1) {
+            continue; // no room (a block lower than one line)
+        }
+        if (line.pack_tile) {
+            l.pack_tile = {pad, ly, w, line_h};
+            continue;
+        }
+        if (l.row_titles[line.row].empty()) {
+            l.row_titles[line.row] = {pad, ly, title_w, line_h};
+        }
+        const auto c = static_cast<int>(line.count);
+        const int tile_w = std::min(row_tile_max_w, std::max(0, (room - (c - 1) * gap) / std::max(1, c)));
+        for (int k = 0; k < c; ++k) {
+            l.tiles[line.first + static_cast<std::size_t>(k)] = {pad + title_w + gap + k * (tile_w + gap), ly, tile_w,
+                                                                 line_h};
+        }
+    }
+    l.columns = static_cast<int>(per_line_max);
+
+    // PAGE in the bar, left of UNDO, when the lines take more than one.
+    if (l.pages > 1) {
+        l.page = {std::max(l.line.x, l.undo.x - gap - page_w), bar_y, std::min(page_w, l.line.w), bar_h};
+        l.line.w = std::max(0, l.page.x - gap - l.line.x);
     }
     return l;
 }

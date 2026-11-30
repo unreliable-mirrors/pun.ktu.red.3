@@ -106,6 +106,7 @@ public:
         bool licence = false;    // debug: LICENCE... open from the start (--demo-licence, issue #210)
         bool sounds = false;     // debug: SOUNDS... open on the selected track (--sounds, issue #182)
         bool sounds_mine = false; // debug: ... on its MINE tab (--sounds-mine, issue #195)
+        bool sounds_instruments = false; // debug: ... on its INSTRUMENTS tab (--sounds-instruments, issue #245)
         bool save_sound = false; // debug: SAVE SOUND's box open (--save-sound, issue #194)
         // debug: SOUNDS... open on the selected track, importing this .sfz or
         // .dspreset (--import=<file>, issue #199)
@@ -224,6 +225,9 @@ public:
     void open_keymap_editor(engine::SoundSlot slot = engine::SoundSlot::a);
     // Where SAVE SOUND writes (--sounds-folder; default Documents\pun.ktu.red.3\sounds).
     void set_sounds_folder(std::filesystem::path folder);
+    // Where packs install and INSTRUMENTS lists them (--packs-folder; default
+    // Documents\pun.ktu.red.3\packs; issue #245).
+    void set_packs_folder(std::filesystem::path folder);
     [[nodiscard]] RecentSoundsComponent& recent_sounds() noexcept { return recent_; }
     // Loads into an engine track (a drop, a pick, OPEN FILE...).
     // `keep_zone`: into A over the track's sound (LOAD INTO A, issue #102).
@@ -277,7 +281,8 @@ public:
 
     // juce::FileDragAndDropTarget (issue #81): a file over a TRACKS cell loads
     // into that track, anywhere else into the selected one; the target
-    // inverts while the file is over it (DROP TO LOAD).
+    // inverts while the file is over it (DROP TO LOAD). Issue #245: a
+    // .punk3pack anywhere installs (no track targeted).
     bool isInterestedInFileDrag(const juce::StringArray& files) override;
     void fileDragEnter(const juce::StringArray& files, int x, int y) override;
     void fileDragMove(const juce::StringArray& files, int x, int y) override;

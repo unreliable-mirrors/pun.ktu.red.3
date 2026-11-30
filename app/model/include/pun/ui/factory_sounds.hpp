@@ -40,8 +40,9 @@
 
 namespace pun::ui {
 
-// Issue #246 (ADR 0285): INSTRUMENTS, the built-in organs and choir (until
-// #245's INSTRUMENTS tab, a tab like the others).
+// Issue #246 (ADR 0285): INSTRUMENTS, the built-in organs and choir; issue
+// #245 (ADR 0288): its tab shows them in rows with the packs' sounds
+// (pun/ui/instruments.hpp).
 enum class SoundFamily : std::uint8_t { pads, bells_keys, basses, leads, textures, instruments };
 inline constexpr std::size_t sound_family_count = 6;
 inline constexpr std::array<SoundFamily, sound_family_count> sound_families{
@@ -257,13 +258,25 @@ inline constexpr int category_max_w = 200;
 inline constexpr int more_w = 96;
 inline constexpr int page_w = 104;
 inline constexpr int manage_w = 120; // RENAME, DELETE
+// Issue #245 (ADR 0288): INSTALL PACK... in the header, left of IMPORT...;
+// the INSTRUMENTS tab's rows: a title at the left, the row's tiles after it
+// on lines as tall as the room lets them (min..max). A row whose tiles don't
+// fit at row_tile_min_w goes on over more lines; lines that don't fit at
+// row_min_h go on a next page (PAGE in the bar, left of UNDO).
+inline constexpr int install_w = 172;
+inline constexpr int row_title_w = 140;
+inline constexpr int row_min_h = 44;
+inline constexpr int row_max_h = 120;
+inline constexpr int row_tile_min_w = 120;
+inline constexpr int row_tile_max_w = 280;
 } // namespace sound_picker
 
 struct SoundPickerLayout {
     Rect header;
     Rect save;               // SAVE SOUND (issue #194), at the header's right
     Rect import_file;        // IMPORT... (issue #199), left of SAVE SOUND
-    Rect body;               // between the tabs and the bar (issue #199: the import's box covers it)
+    Rect install_pack;       // INSTALL PACK... (issue #245), left of IMPORT...
+    Rect body;              // between the tabs and the bar (issue #199: the import's box covers it)
     std::array<Rect, sound_family_count> tabs{};
     Rect mine;               // MINE (issue #195), after the families
     std::vector<Rect> tiles; // the shown family's, in order (one that doesn't fit: empty)
@@ -280,8 +293,14 @@ struct SoundPickerLayout {
     Rect rename;
     Rect del;
     Rect hint;                    // the grid's room (the empty folder's hint)
-    std::size_t per_page = 0;     // tiles on a full page
+    std::size_t per_page = 0;     // tiles on a full page (INSTRUMENTS: lines)
     std::size_t pages = 1;
+    // INSTRUMENTS only (layout_instruments; `tiles` every item's in the
+    // tab's order, empty off the page, `page` PAGE in the bar).
+    std::vector<Rect> row_titles;       // each row's title, on its first line on the page (empty: off it)
+    std::vector<std::size_t> item_page; // the page each item is on
+    Rect pack_tile;                     // the wide tile without a pack (empty: a pack, or off the page)
+    std::size_t pack_tile_page = 0;
 };
 
 [[nodiscard]] SoundPickerLayout layout_sound_picker(int width, int height, std::size_t tiles);
@@ -292,5 +311,11 @@ struct SoundPickerLayout {
 // is left out (empty rects) when the block is too low for it.
 [[nodiscard]] SoundPickerLayout layout_mine(int width, int height, std::size_t sounds, std::size_t page,
                                             std::size_t categories, std::size_t first_category);
+
+// The INSTRUMENTS tab (issue #245, ADR 0288): `rows` the items of each row
+// (instrument_row_sizes), `pack_tile` the wide tile after them (no pack
+// installed), page `page` of the lines.
+[[nodiscard]] SoundPickerLayout layout_instruments(int width, int height, const std::vector<std::size_t>& rows,
+                                                   bool pack_tile, std::size_t page);
 
 } // namespace pun::ui
