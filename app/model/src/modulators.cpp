@@ -1337,6 +1337,38 @@ bool is_mod_value_action(std::string_view name)
                  a->kind == ModAction::Kind::target);
 }
 
+std::string mod_panel_id(std::size_t modulator)
+{
+    char b[16];
+    std::snprintf(b, sizeof b, "mod_m%02u", static_cast<unsigned>(modulator + 1));
+    return b;
+}
+
+std::vector<std::string> mod_knob_controls(std::size_t modulator, const engine::ModulatorSettings& s)
+{
+    // Issue #238 (ADR 0275): reading order, knobs only (choices are presses).
+    std::vector<std::string> out;
+    if (modulator >= engine::modulator_count || s.type == ModType::none) {
+        return out;
+    }
+    const auto knobs = [&](std::span<const ModCtl> row) {
+        for (const auto c : row) {
+            if (!mod_ctl_is_choice(c)) {
+                out.push_back(mod_action_name({ModAction::Kind::ctl, modulator, c}));
+            }
+        }
+    };
+    const auto rows = mod_type_rows(s.type);
+    knobs(rows.top);
+    if (s.type == ModType::step) {
+        for (std::size_t i = 0; i < step_count_of(s); ++i) {
+            out.push_back(mod_action_name({ModAction::Kind::step, modulator, ModCtl::count, i}));
+        }
+    }
+    knobs(rows.bottom);
+    return out;
+}
+
 bool perform_mod_action(ViewModel& model, ModulatorsUi& ui, const ModAction& action)
 {
     switch (action.kind) {

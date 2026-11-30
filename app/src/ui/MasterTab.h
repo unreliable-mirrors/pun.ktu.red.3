@@ -115,6 +115,10 @@ public:
     void perform(const ui::MasterAction& action, const engine::AppAction& app);
     // Issue #131: a knob's value as 0..1 now, for the free knob (none: no such knob).
     [[nodiscard]] std::optional<float> knob_normal(const ui::MasterAction& action) const;
+    // Issue #238 (ADR 0275): COMP, LIMIT and the fader with CUE MIX and the
+    // CUE level as panels for the knobs (ui::master_knob_panels; tab
+    // coordinates; no areas while the output picker is open).
+    [[nodiscard]] std::vector<ui::KnobPanel> knob_panels() const;
 
     [[nodiscard]] const ui::MasterUi& tab_ui() const noexcept { return ui_; }
     [[nodiscard]] const ui::MasterLayout& tab_layout() const noexcept { return layout_; }

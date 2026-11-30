@@ -1454,6 +1454,43 @@ std::optional<juce::Rectangle<int>> ModulatorsComponent::knob_rect(const std::st
     return getLocalArea(grid_.get(), juce::Rectangle<int>(r.x, r.y, r.w, r.h));
 }
 
+std::vector<ui::KnobPanel> ModulatorsComponent::knob_panels() const
+{
+    // Issue #238 (ADR 0275): the open modulator's continuous settings.
+    const auto m = ui_.selected();
+    ui::KnobPanel p;
+    p.controls = ui::mod_knob_controls(m, selected_settings());
+    if (p.controls.empty()) {
+        return {};
+    }
+    p.id = ui::mod_panel_id(m);
+    if (editor_shown() && editor_.isVisible()) {
+        const auto& e = layout_.editor;
+        p.areas.push_back(ui::Rect{e.x - 2, e.y - 2, e.w + 4, e.h + 4}); // in the gap and the pad round it
+        const auto eo = editor_.getPosition();
+        const auto go = grid_->getPosition() + eo;
+        const auto& g = grid_->grid();
+        p.control_rects.reserve(p.controls.size());
+        for (const auto& name : p.controls) {
+            ui::Rect r;
+            if (const auto a = ui::parse_mod_action(name)) {
+                if (a->kind == ui::ModAction::Kind::ctl && a->ctl < ui::ModCtl::count) {
+                    const auto* k = knobs_[static_cast<std::size_t>(a->ctl)].get();
+                    if (k != nullptr && k->isVisible()) {
+                        const auto b = k->getBounds() + eo;
+                        r = {b.getX(), b.getY(), b.getWidth(), b.getHeight()};
+                    }
+                } else if (a->kind == ui::ModAction::Kind::step && grid_->isVisible() && a->step < g.count) {
+                    const auto& s = g.step[a->step]; // from the label line down: the tag sits in it
+                    r = {s.x + go.x, g.label.y + go.y, s.w, s.bottom() - g.label.y};
+                }
+            }
+            p.control_rects.push_back(r);
+        }
+    }
+    return {std::move(p)};
+}
+
 // ---------------------------------------------------------------------------
 // Assign mode (issue #125)
 

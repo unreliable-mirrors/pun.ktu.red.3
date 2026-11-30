@@ -994,6 +994,11 @@ std::optional<float> MasterTabComponent::knob_normal(const ui::MasterAction& act
     return ui::to_normal(ui::master_ctl_spec(action.ctl, v), ui::master_ctl_value(action.ctl, v, model_.state().click));
 }
 
+std::vector<ui::KnobPanel> MasterTabComponent::knob_panels() const
+{
+    return ui::master_knob_panels(getWidth(), height_, spectrum_view_, ui_.mode() == Mode::controls);
+}
+
 // ---------------------------------------------------------------------------
 // MIDI learn
 

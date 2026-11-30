@@ -37,6 +37,7 @@
 #include <pun/engine/input_mapping.hpp>
 #include <pun/ui/mod_targets.hpp>
 #include <pun/ui/modulators.hpp>
+#include <pun/ui/panel_knobs.hpp>
 #include <pun/ui/top_bar.hpp>
 #include <pun/ui/view_model.hpp>
 
@@ -213,6 +214,12 @@ public:
     // A shown step's column for the free knob's tag (tab coordinates); none
     // when the action isn't a step on the grid shown.
     [[nodiscard]] std::optional<juce::Rectangle<int>> knob_rect(const std::string& action) const;
+    // Issue #238 (ADR 0275): the editor as a panel for the knobs: the open
+    // modulator's ("mod_m03"; ui::mod_knob_controls), none for an empty slot.
+    // Tab coordinates: the editor and the 2 px round it is its area while it
+    // shows; its tile knobs' rects, STEP's steps' columns from the grid's
+    // label line (the tags sit there, never over a bar).
+    [[nodiscard]] std::vector<ui::KnobPanel> knob_panels() const;
     // Assign mode (issue #125): a tap on a tile's ASN (or a learned ASN
     // press) after it selected the modulator.
     std::function<void(std::size_t modulator)> on_asn;

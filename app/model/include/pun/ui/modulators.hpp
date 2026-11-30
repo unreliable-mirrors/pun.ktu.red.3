@@ -485,6 +485,21 @@ bool perform_mod_value(ViewModel& model, const ModAction& action, float normal);
 [[nodiscard]] std::optional<float> mod_knob_normal(const ViewModel& model, const ModAction& action);
 
 // ---------------------------------------------------------------------------
+// Panel knobs (issue #238, ADR 0275, 0276): the editor is one panel, the
+// open (selected) modulator's.
+
+// "mod_m03".
+[[nodiscard]] std::string mod_panel_id(std::size_t modulator);
+// Its continuous settings' value actions in reading order: the type's knobs
+// in the top row, left to right, then STEP's steps (its grid starts in the
+// top row, right of the choices; the steps up to its count), then the knobs
+// in the row below. LFO: Rate, Phase, Track; ENV: Track (top row), Attack,
+// Decay, Sustain, Release, Velocity; NOTE: Low, High, Glide, Track; RANDOM:
+// Division, Seed, Smooth, Track; MACRO: Value, Smooth; STEP: the steps, then
+// Glide. Empty for an empty slot (no panel).
+[[nodiscard]] std::vector<std::string> mod_knob_controls(std::size_t modulator, const engine::ModulatorSettings& s);
+
+// ---------------------------------------------------------------------------
 // Debug (--demo-modulators=<state>): a bank in the engine, outputs drawn
 // from the settings (no audio device needed), MODULATORS latched.
 

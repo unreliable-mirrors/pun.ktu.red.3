@@ -31,6 +31,7 @@
 #include <pun/engine/set_state.hpp>
 #include <pun/ui/controls.hpp>
 #include <pun/ui/frame_layout.hpp>
+#include <pun/ui/panel_knobs.hpp>
 #include <pun/ui/spectrum_taps.hpp>
 #include <pun/ui/track_fx.hpp>
 #include <pun/ui/view_model.hpp>
@@ -367,6 +368,24 @@ struct MasterDemo {
     // the readout at 1.2 kHz.
     bool spectrum = false;
 };
+// ---------------------------------------------------------------------------
+// Panel knobs (issue #238, ADR 0275, 0276)
+
+// MASTER's panels for the knobs, none following the track:
+// - "master_comp": Thresh, Ratio, Makeup, Attack, Release (+ Knee at 400);
+// - "master_limit": Ceiling, Release (+ Lookahead at 400);
+// - "master_out": the master fader, CUE MIX, the CUE level.
+// Each in reading order (top row first, left to right) as the tab lays it out
+// at `height` (64 counts as 220). The click's level is the click's, not on
+// the knobs. `controls_shown` (the controls, not the output picker): the
+// areas (block coordinates; 2 px out in the gap round each section: COMP,
+// LIMIT, the fader's section and CUE MIX with the CUE level; at 64 the two
+// heads, the meter with the level, CUE MIX) and each control's rect where it
+// shows (VIEW: SPECTRUM hides CUE MIX and the CUE level: no rect, still on
+// the knobs).
+[[nodiscard]] std::vector<KnobPanel> master_knob_panels(int width, BottomHeight height, bool spectrum,
+                                                        bool controls_shown);
+
 // default, reducing, clip, cue, nocue, click, off, pick; issue #104:
 // device (CUE on a second device), lost (that device unplugged),
 // pickdevice (the picker with pairs and devices); issue #226: spectrum.
