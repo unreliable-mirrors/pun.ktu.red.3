@@ -17,6 +17,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <array>
 #include <cmath>
 #include <vector>
 
@@ -559,9 +560,10 @@ TEST_CASE("tracks row: every row action has a name MIDI learn binds, and back", 
     }
     for (const auto k : {RowActionKind::prev, RowActionKind::next, RowActionKind::scroll_left,
                          RowActionKind::scroll_right, RowActionKind::add, RowActionKind::mute_mode, RowActionKind::solo_mode,
-                         RowActionKind::mute_selected, RowActionKind::edit}) {
+                         RowActionKind::mute_selected, RowActionKind::edit, RowActionKind::duplicate}) {
         all.push_back({k, 0});
     }
+    REQUIRE(pun::ui::row_action_name({RowActionKind::duplicate, 0}) == "track_duplicate"); // issue #233
     for (const auto& a : all) {
         const auto name = pun::ui::row_action_name(a);
         CAPTURE(name);
@@ -611,8 +613,8 @@ TEST_CASE("tracks row: the edit strip fits the row at 1280 and shows the swatche
         REQUIRE(l.del.w == 2 * pun::ui::min_target_px);
         REQUIRE(l.done.h == tracks::cell_h);
         REQUIRE(l.label_y >= 0);
-        const std::vector<pun::ui::Rect> parts{l.done, l.name, l.colour, l.source, l.monitor,
-                                               l.mute, l.solo, l.move_left, l.move_right, l.del};
+        const std::vector<pun::ui::Rect> parts{l.done, l.name, l.colour,     l.source,     l.monitor, l.mute,
+                                               l.solo, l.move_left, l.move_right, l.dup, l.del}; // dup: issue #233
         for (std::size_t i = 0; i < parts.size(); ++i) {
             REQUIRE(parts[i].h >= pun::ui::min_target_px);
             REQUIRE(parts[i].w >= pun::ui::min_target_px);
@@ -731,4 +733,124 @@ TEST_CASE("tracks row: delete clears the engine track's sound, so + ADD taking i
     CHECK(engine.playing_sound(0, pun::engine::SoundSlot::a) == sound0);
     CHECK(engine.master_gain() == 0.5f);
     CHECK_FALSE(model.delete_track(16));
+}
+
+TEST_CASE("tracks row: DUPLICATE's place, colour and name for the copy", "[ui][tracks][duplicate]")
+{
+    // Issue #233 (ADR 0268, 0269): the lowest free engine track, right after
+    // the original, the first unused colour, "BASS 2".
+    TrackList list(16, 4); // engine tracks 0-3 at positions 0-3
+    REQUIRE(list.remove(1)); // engine track 1 is free again
+    REQUIRE(list.free_track() == 1u);
+    list.rename(2, "BASS");
+    REQUIRE(list.name(1) == "BASS");
+    list.set_colour(0, 1); // engine track 1's own colour is in use: the copy gets 0
+    const auto colour_free = [&] {
+        std::array<bool, tracks::colours> used{};
+        for (std::size_t p = 0; p < list.count(); ++p) {
+            used[list.colour_at(p)] = true;
+        }
+        for (std::size_t c = 0; c < used.size(); ++c) {
+            if (!used[c]) {
+                return static_cast<std::uint8_t>(c);
+            }
+        }
+        return std::uint8_t{0};
+    }();
+
+    CHECK(pun::ui::duplicate_name(list, 1) == "BASS 2");
+    const auto serial = list.serial();
+    const auto pos = list.insert_after(1, 1);
+    REQUIRE(pos == 2u); // right after BASS
+    CHECK(list.engine_track(2) == 1);
+    CHECK(list.engine_track(3) == 3); // the rest moved one right
+    CHECK(list.count() == 4);
+    CHECK(colour_free == 0);
+    CHECK(list.colour(1) == colour_free);
+    CHECK(list.serial() != serial);
+    CHECK_FALSE(list.insert_after(0, 1)); // on the row already
+    CHECK_FALSE(list.insert_after(0, 16)); // out of range
+    list.rename(1, pun::ui::duplicate_name(list, 1));
+    CHECK(list.name(2) == "BASS 2");
+
+    // " 3" while " 2" is taken; a copy of the copy too.
+    CHECK(pun::ui::duplicate_name(list, 1) == "BASS 3");
+    CHECK(pun::ui::duplicate_name(list, 2) == "BASS 2 2");
+    // A default name copies as it reads.
+    CHECK(pun::ui::duplicate_name(list, 0) == "TRACK 01 2");
+
+    // Within the 16 characters: the base is cut (and its trailing spaces).
+    list.rename(0, "AMEN_BREAK_170BP");
+    REQUIRE(list.name(0).size() == tracks::name_max);
+    CHECK(pun::ui::duplicate_name(list, 0) == "AMEN_BREAK_170 2");
+    list.rename(0, "ABCDEFGHIJKLM  X");
+    CHECK(pun::ui::duplicate_name(list, 0) == "ABCDEFGHIJKLM 2"); // "ABCDEFGHIJKLM " cut, its space dropped
+    {
+        // " 2" to " 9" taken: " 10" needs one more character of the base.
+        TrackList big(16, 9);
+        big.rename(0, "ABCDEFGHIJKLMNOP");
+        for (std::size_t n = 2; n <= 9; ++n) {
+            big.rename(n - 1, "ABCDEFGHIJKLMN " + std::to_string(n));
+        }
+        CHECK(pun::ui::duplicate_name(big, 0) == "ABCDEFGHIJKLM 10");
+    }
+
+    // Full: no free track.
+    TrackList full(16, 16);
+    CHECK(full.full());
+    CHECK_FALSE(full.free_track());
+    CHECK(pun::ui::tracks_in_use_note(full) == "16 TRACKS IN USE");
+}
+
+TEST_CASE("tracks row: DUPLICATE's notes", "[ui][tracks][duplicate]")
+{
+    using E = pun::engine::Engine::DuplicateError;
+    CHECK(pun::ui::duplicate_note("BASS", 0) == "BASS DUPLICATED \xc2\xb7 MUTED");
+    CHECK(pun::ui::duplicate_note("BASS", 1) == "BASS DUPLICATED \xc2\xb7 MUTED \xc2\xb7 1 MODULATION NOT COPIED");
+    CHECK(pun::ui::duplicate_note("BASS", 3) == "BASS DUPLICATED \xc2\xb7 MUTED \xc2\xb7 3 MODULATIONS NOT COPIED");
+    CHECK(pun::ui::duplicate_refusal(E::dst_recording) == "CAN'T DUPLICATE WHILE RECORDING");
+    CHECK(pun::ui::duplicate_refusal(E::queue_full) == "DUPLICATE INCOMPLETE: ENGINE BUSY");
+    CHECK(pun::ui::duplicate_refusal(E::out_of_range) == "CAN'T DUPLICATE: NO SUCH TRACK");
+    CHECK(pun::ui::duplicate_refusal(E::same_track) == "CAN'T DUPLICATE A TRACK ONTO ITSELF");
+    CHECK(pun::ui::duplicate_refusal(E::none).empty());
+}
+
+TEST_CASE("tracks row: the view model's DUPLICATE shows the copy muted at once; refusals change nothing",
+          "[ui][tracks][duplicate]")
+{
+    pun::engine::Engine engine;
+    engine.prepare(48000.0, 512);
+    pun::ui::ViewModel model(engine, [&](const pun::engine::Command& c) { return engine.push_command(c); });
+    engine.publish(0, pun::test::sampler_snapshot(pun::test::dc_sample(0.25f, 4800), 60, {}, 0.0, 0.5f));
+    REQUIRE(model.set_track_source(0, TrackSource::stereo(2)));
+    REQUIRE(model.set_track_monitor(0, true));
+    REQUIRE(model.set_track_solo(0, true));
+    (void)model.update(0.0);
+    REQUIRE(model.state().tracks[0].has_sound);
+    REQUIRE_FALSE(model.state().tracks[1].has_sound);
+
+    const auto r = model.duplicate_track(0, 1);
+    REQUIRE(r.ok);
+    CHECK(r.mod_dropped.empty());
+    // At once, before a poll.
+    const auto& copy = model.state().tracks[1];
+    CHECK(copy.has_sound);
+    CHECK(copy.mute);
+    CHECK_FALSE(copy.solo);
+    CHECK(copy.source == TrackSource::stereo(2));
+    CHECK(copy.monitor);
+    CHECK(model.state().selected == 0); // the row selects the copy, not the view model
+    // And the polls agree.
+    (void)model.update(300.0);
+    CHECK(model.state().tracks[1].has_sound);
+    CHECK(model.state().tracks[1].mute);
+    CHECK_FALSE(model.state().tracks[1].solo);
+    CHECK(engine.track_channel(1).mute);
+    CHECK(model.state().tracks[0].solo); // the original as it was
+    CHECK_FALSE(model.state().tracks[0].mute);
+
+    // Refused: nothing changed.
+    CHECK(model.duplicate_track(0, 0).error == pun::engine::Engine::DuplicateError::same_track);
+    CHECK(model.duplicate_track(0, 16).error == pun::engine::Engine::DuplicateError::out_of_range);
+    CHECK_FALSE(model.state().tracks[2].mute);
 }

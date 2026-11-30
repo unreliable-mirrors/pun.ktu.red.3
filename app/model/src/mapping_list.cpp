@@ -139,6 +139,7 @@ constexpr Word parts[] = {
     {"range", "RANGE"}, {"replace", "REPLACE"}, {"done", "DONE"}, {"view", "VIEW"},
     {"pick", "PICK"}, {"split", "SPLIT"}, {"merge", "MERGE"}, {"delete", "DELETE"}, // issue #202
     {"move", "MOVE"}, // issue #230: TRACK FX MOVE LEFT / RIGHT / UNDO
+    {"duplicate", "DUPLICATE"}, // issue #233: TRACK DUPLICATE
     // Plain words.
     {"slice", "SLICE"}, {"parts", "PARTS"}, {"grid", "GRID"}, {"choke", "CHOKE"}, {"info", "INFO"},
     {"age", "AGE"}, {"wow", "WOW"}, {"flutter", "FLUTTER"}, {"hiss", "HISS"}, {"crackle", "CRACKLE"},

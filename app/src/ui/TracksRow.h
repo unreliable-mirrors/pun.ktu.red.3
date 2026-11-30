@@ -25,12 +25,18 @@
 //   (cell and meter, never red).
 // - The edit strip (the row turns into it): DONE, Name (typed: a capture
 //   takes the keys only while typing), Colour, Source, Monitor, Mute, Solo,
-//   Move ◀ ▶, the two-step delete.
+//   Move ◀ ▶, DUPLICATE, the two-step delete.
+// - DUPLICATE (issue #233, ADR 0268): the strip's button, Ctrl+D or the
+//   learned track_duplicate copies the selected track into the lowest free
+//   engine track, right after it on the row, named "BASS 2", in the first
+//   unused colour, MUTED and selected (the strip, if open, follows it).
+//   Deleting the copy is its undo.
 // - Keys (from the frame): 1-8 the cells on screen, [ ] previous / next,
-//   Shift+[ ] scroll 8, Ctrl+T add, Ctrl+R rename, Ctrl+M mute, Ctrl+← →
-//   move, Ctrl+Del delete (then Enter / Esc), ` MUTE MODE, Esc closes.
+//   Shift+[ ] scroll 8, Ctrl+T add, Ctrl+D duplicate, Ctrl+R rename, Ctrl+M
+//   mute, Ctrl+← → move, Ctrl+Del delete (then Enter / Esc), ` MUTE MODE,
+//   Esc closes.
 // - MIDI learn: every part is an app action (ui::RowAction); while learning,
-//   a cell wears its tag and a tap picks it.
+//   a cell wears its tag and a tap picks it (the strip's DUPLICATE too).
 //
 // No part takes keyboard focus (Control, 0102). The logic is in
 // pun/ui/tracks_row.hpp, unit tested.
@@ -59,6 +65,7 @@ public:
     enum class Kind {
         cell, add, mute_mode, solo_mode, pin, bar,
         done, name, colour, swatch, source, monitor, mute, solo, move_left, move_right,
+        duplicate, // issue #233
     };
     RowTile(TracksRowComponent& owner, Kind kind, int index = 0);
 
@@ -158,6 +165,7 @@ private:
     void toggle_mute(std::size_t position);
     void toggle_solo(std::size_t position);
     void add_track();
+    void duplicate_track(); // issue #233: the selected track (the strip's, if open)
     void open_strip(std::size_t position);
     void close_strip();
     void delete_strip_track();
@@ -195,7 +203,7 @@ private:
     std::unique_ptr<RowTile> solo_tile_;
     std::unique_ptr<RowTile> pin_;
     std::unique_ptr<RowTile> bar_;
-    std::vector<std::unique_ptr<RowTile>> strip_parts_; // done, name, colour, 8 swatches, source, monitor, mute, solo, move ◀ ▶
+    std::vector<std::unique_ptr<RowTile>> strip_parts_; // done, name, colour, 8 swatches, source, monitor, mute, solo, move ◀ ▶, duplicate
     DeleteButton delete_;
     std::unique_ptr<KeyCapture> capture_;
 

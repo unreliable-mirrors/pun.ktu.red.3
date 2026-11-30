@@ -55,7 +55,7 @@ std::vector<std::string> every_app_action()
         add(std::string(u::tab_action_name(static_cast<u::Tab>(i))));
     }
     // The TRACKS row.
-    for (int k = 0; k <= static_cast<int>(u::RowActionKind::edit); ++k) {
+    for (int k = 0; k <= static_cast<int>(u::RowActionKind::duplicate); ++k) {
         add(u::row_action_name({static_cast<u::RowActionKind>(k), 3}));
     }
     // SOUND IN and RECENT SOUNDS.

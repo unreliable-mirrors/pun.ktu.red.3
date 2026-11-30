@@ -199,7 +199,8 @@ TracksRowComponent::TracksRowComponent(ui::ViewModel& model)
     for (int i = 0; i < static_cast<int>(ui::tracks::colours); ++i) {
         strip_parts_.push_back(std::make_unique<RowTile>(*this, Kind::swatch, i));
     }
-    for (const Kind k : {Kind::source, Kind::monitor, Kind::mute, Kind::solo, Kind::move_left, Kind::move_right}) {
+    for (const Kind k : {Kind::source, Kind::monitor, Kind::mute, Kind::solo, Kind::move_left, Kind::move_right,
+                         Kind::duplicate}) {
         strip_parts_.push_back(std::make_unique<RowTile>(*this, k));
     }
     for (auto& p : strip_parts_) {
@@ -339,6 +340,7 @@ void TracksRowComponent::apply_layout()
         case Kind::solo: r = l.solo; break;
         case Kind::move_left: r = l.move_left; break;
         case Kind::move_right: r = l.move_right; break;
+        case Kind::duplicate: r = l.dup; break;
         default: break;
         }
         place(*p, r, shown);
@@ -404,6 +406,9 @@ juce::String TracksRowComponent::look_of(const RowTile& tile) const
             k << static_cast<int>(*pos) << "|" << static_cast<juce::int64>(tracks_.serial()) << "|"
               << str(tracks_.name(*pos)) << "|" << str(ui::source_text(t.source)) << b(t.monitor) << b(t.mute)
               << b(t.solo) << b(typing_.active()) << str(typing_.text()) << "|" << static_cast<int>(tracks_.count());
+        }
+        if (tile.kind() == Kind::duplicate && learn) {
+            k << learn_tag(ui::row_action_name({ui::RowActionKind::duplicate, 0}));
         }
         break;
     }
@@ -598,6 +603,52 @@ void TracksRowComponent::add_track()
     apply_layout();
 }
 
+void TracksRowComponent::duplicate_track()
+{
+    // The selected track (the strip's while it is open: it follows the
+    // selection). The copy takes the lowest free engine track (ADR 0269:
+    // the row decides what is free), goes right after the original, named
+    // "BASS 2", in the first unused colour, and is selected (ADR 0268).
+    const auto src_pos = strip_position() ? strip_position() : selected_position();
+    if (!src_pos) {
+        return;
+    }
+    const auto dst = tracks_.free_track();
+    if (!dst) {
+        message(str(ui::tracks_in_use_note(tracks_)), ui::MessageKind::failure);
+        return;
+    }
+    if (typing_.active()) {
+        end_typing(true);
+    }
+    delete_.reset();
+    const auto src = tracks_.engine_track(*src_pos);
+    const std::string original = tracks_.name(*src_pos);
+    const std::string name = ui::duplicate_name(tracks_, *src_pos);
+    const auto result = model_.duplicate_track(src, *dst);
+    if (!result.ok && result.error != engine::Engine::DuplicateError::queue_full) {
+        message(str(ui::duplicate_refusal(result.error)), ui::MessageKind::failure); // nothing changed
+        return;
+    }
+    const auto pos = tracks_.insert_after(*src_pos, *dst);
+    if (!pos) {
+        return; // not reached: dst was free
+    }
+    tracks_.rename(*dst, name);
+    if (strip_open()) {
+        strip_.open(static_cast<int>(*dst)); // the strip follows onto the copy (its delete is the undo)
+    }
+    select_position(*pos);
+    apply_layout();
+    if (result.ok) {
+        message(str(ui::duplicate_note(original, result.mod_dropped.size())));
+    } else {
+        // queue_full: a command didn't get through; the copy may be partial
+        // (it stays on the row: deleting it is the undo).
+        message(str(ui::duplicate_refusal(result.error)), ui::MessageKind::failure);
+    }
+}
+
 void TracksRowComponent::open_strip(std::size_t position)
 {
     if (position >= tracks_.count()) {
@@ -715,6 +766,7 @@ void TracksRowComponent::perform(const ui::RowAction& action, bool pressed)
             open_strip(*sel);
         }
         break;
+    case K::duplicate: duplicate_track(); break;
     }
 }
 
@@ -786,6 +838,14 @@ void TracksRowComponent::tile_pressed(const RowTile& tile, juce::Point<float> at
     // The edit strip.
     const auto pos = strip_position();
     if (!pos) {
+        return;
+    }
+    if (tile.kind() == Kind::duplicate) {
+        if (learning()) {
+            learn_select(ui::row_action_name({ui::RowActionKind::duplicate, 0}));
+        } else {
+            duplicate_track();
+        }
         return;
     }
     const auto e = tracks_.engine_track(*pos);
@@ -931,6 +991,9 @@ bool TracksRowComponent::key_pressed(const juce::KeyPress& key)
         }
         if (code == 'T' || code == 't') {
             return act({K::add, 0});
+        }
+        if (code == 'D' || code == 'd') {
+            return act({K::duplicate, 0}); // issue #233 (SCENES takes it first while its scene strip is open)
         }
         if (code == 'M' || code == 'm') {
             return act({K::mute_selected, 0});
@@ -1116,6 +1179,7 @@ void TracksRowComponent::paint(juce::Graphics& g)
     label(l.mute, "MUTE");
     label(l.solo, "SOLO");
     label(l.move_left, "MOVE");
+    label(l.dup, "DUPLICATE");
     label(l.del, "DELETE");
 }
 
@@ -1527,6 +1591,25 @@ void TracksRowComponent::paint_strip_part(juce::Graphics& g, juce::Rectangle<int
             theme::draw_frame(g, r, c);
         }
         triangle(g, r.withSizeKeepingCentre(12, 16).toFloat(), right, true, ink);
+        return;
+    }
+    case Kind::duplicate: {
+        // DUPLICATE (issue #233): dimmed and dotted while all 16 are on the
+        // row, still tappable (it says "16 TRACKS IN USE").
+        const bool full = tracks_.full();
+        const juce::Colour ink = full ? theme::dim(c) : c;
+        if (full) {
+            g.setColour(ink);
+            pattern_rect(g, r.toFloat().reduced(0.5f), 1.5f, 2.5f, 1.0f);
+        } else {
+            theme::draw_frame(g, r, c);
+        }
+        auto in = r.reduced(4, 3);
+        text(g, "DUP", in.removeFromTop(22), ink, 16.0f, juce::Justification::centred);
+        text(g, full ? juce::String(static_cast<int>(tracks_.capacity())) + " IN USE" : juce::String("CTRL+D"), in, full ? ink : theme::lavender, 10.0f, juce::Justification::centred);
+        if (learning()) {
+            paint_learn(g, r, ui::row_action_name({ui::RowActionKind::duplicate, 0}));
+        }
         return;
     }
     default: return;

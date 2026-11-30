@@ -274,6 +274,37 @@ bool ViewModel::new_track(std::size_t track)
     return true;
 }
 
+engine::Engine::DuplicateTrackResult ViewModel::duplicate_track(std::size_t src, std::size_t dst)
+{
+    engine::Engine::DuplicateTrackResult result;
+    if (src >= max_tracks || dst >= max_tracks) {
+        result.error = engine::Engine::DuplicateError::out_of_range;
+        return result;
+    }
+    result = engine_.duplicate_track(src, dst);
+    if (!result.ok && result.error != engine::Engine::DuplicateError::queue_full) {
+        return result; // refused: nothing changed
+    }
+    // Shown at once (the polls confirm it): the copy has src's sound, source
+    // and monitor, MUTED, not SOLO.
+    const TrackView& from = state_.tracks[src];
+    auto& view = state_.tracks[dst];
+    view.has_sound = from.has_sound;
+    view.osc_wave = from.osc_wave;
+    view.keymap = from.keymap;
+    view.source = engine_.track_status(dst).source;
+    view.monitor = engine_.track_status(dst).monitor;
+    view.mute = true;
+    view.solo = false;
+    view.clip_latched = false;
+    osc_polled_[dst] = false; // its zone is new: the wave and keymap polled again
+    sound_poll_ms_ = -1.0;    // and its sound with the next update
+    pending_dirty_ |= dirty_tracks | dirty_meters | dirty_scenes | dirty_modulators;
+    track_fx_changed(dst);
+    midi_fx_changed(dst);
+    return result;
+}
+
 void ViewModel::reset_track(std::size_t track)
 {
     (void)stop_track_clip(track); // through the sink, as the row's other commands

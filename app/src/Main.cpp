@@ -38,6 +38,7 @@
 //   --demo-tracks        debug: the TRACKS row with 14 tracks in every state it shows (not engine state)
 //   --demo-solo          debug: with --demo-tracks, tracks 01 and 04 soloed and SOLO MODE latched (issue #177)
 //   --tracks-scroll=<n>  1 s after start, scroll the TRACKS row to its n-th cell (0-based)
+//   --tracks-duplicate   1 s after start, DUPLICATE the selected track (issue #233)
 //   --tracks-edit        1 s after start, open the TRACKS row's edit strip on the selected track
 //   --demo-sound-in=<p>  debug: the selected track as an empty track in a SOUND IN phase (listening, armed,
 //                        nothing, lost, loading, analyzing, loaded, failed, drop, nosource) and
@@ -827,6 +828,13 @@ public:
             juce::Timer::callAfterDelay(1000, [this, cells = scroll.getIntValue()] {
                 if (main_window_ != nullptr) {
                     main_window_->content().tracks_row().scroll_to(static_cast<std::size_t>(std::max(0, cells)));
+                }
+            });
+        }
+        if (args.containsOption("--tracks-duplicate")) {
+            juce::Timer::callAfterDelay(1000, [this] {
+                if (main_window_ != nullptr) {
+                    main_window_->content().tracks_row().perform({ui::RowActionKind::duplicate, 0}, true);
                 }
             });
         }

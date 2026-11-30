@@ -15,6 +15,7 @@
 #include "support/desktop_window.hpp"
 #include "support/headless_window.hpp"
 #include "support/pump_messages.hpp"
+#include "support/test_samples.hpp"
 #include "support/ui_clock.hpp"
 
 #include <pun/engine/engine.hpp>
@@ -416,6 +417,197 @@ TEST_CASE("tracks row: SOLO MODE latched by its tile, taps solo two tracks, the 
     learn.stop();
     row.perform({pun::ui::RowActionKind::solo_mode, 0}, true);
     CHECK_FALSE(row.solo_mode().active());
+
+    window.removeFromDesktop();
+}
+
+TEST_CASE("tracks row: DUPLICATE from the strip, Ctrl+D and a learned control; name, colour, place, selection, notes",
+          "[ui][tracks][duplicate]")
+{
+    // Issue #233 (ADR 0268, 0269). A headless window, as the first case.
+    juce::ScopedJuceInitialiser_GUI juce_init;
+    pun::engine::Engine engine;
+    engine.prepare(48000.0, 512);
+    pun::ui::ViewModel model(engine, [&](const Command& c) { return engine.push_command(c); });
+    engine.publish(0, pun::test::sampler_snapshot(pun::test::dc_sample(0.25f, 4800), 60, {}, 0.0, 0.5f));
+
+    pun::test::HeadlessWindow window;
+    Host host(model);
+    window.setSize(host.getWidth(), host.getHeight());
+    window.addAndMakeVisible(host);
+    window.show();
+    auto* peer = window.getPeer();
+    REQUIRE(peer != nullptr);
+    auto& row = host.row;
+    struct Note {
+        std::string text;
+        pun::ui::MessageKind kind;
+    };
+    std::vector<Note> notes;
+    row.post_message = [&](const juce::String& text, pun::ui::MessageKind kind) {
+        notes.push_back({text.toStdString(), kind});
+    };
+
+    double now = 0.0;
+    std::vector<float> l(512), r(512);
+    float* out[] = {l.data(), r.data()};
+    const auto frame = [&] {
+        now += 20.0;
+        engine.render(out, 2, 512); // the commands are taken up
+        pun::engine::Event e;
+        while (engine.pop_event(e)) {
+        }
+        (void)model.update(now);
+        row.tick(0, now);
+    };
+    frame();
+    host.grabKeyboardFocus();
+    juce::Component* const before = juce::Component::getCurrentlyFocusedComponent();
+
+    juce::int64 time = juce::Time::currentTimeMillis();
+    const auto press = [&](juce::Component& c, juce::Point<int> local, juce::ModifierKeys button) {
+        REQUIRE(c.isShowing());
+        const auto at = window.getLocalPoint(&c, local).toFloat();
+        time += 1000;
+        peer->handleMouseEvent(juce::MouseInputSource::InputSourceType::mouse, at, button,
+                               juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation,
+                               time);
+        peer->handleMouseEvent(juce::MouseInputSource::InputSourceType::mouse, at, juce::ModifierKeys(),
+                               juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation,
+                               time + 30);
+        frame();
+    };
+    const auto left = juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier);
+    const auto click = [&](juce::Component& c) { press(c, c.getLocalBounds().getCentre(), left); };
+    const auto right_click = [&](juce::Component& c) {
+        press(c, c.getLocalBounds().getCentre(), juce::ModifierKeys(juce::ModifierKeys::rightButtonModifier));
+    };
+    const juce::ModifierKeys ctrl(juce::ModifierKeys::ctrlModifier);
+    const auto ctrl_d = [&] {
+        const bool used = peer->handleKeyPress(juce::KeyPress('D', ctrl, 0));
+        row.key_state_changed(); // released (OS repeat is ignored while held)
+        frame();
+        return used;
+    };
+    const auto& list = row.track_list();
+
+    row.rename_track(0, "BASS");
+    REQUIRE(list.count() == 1);
+    REQUIRE(list.colour(0) == 0);
+
+    // Ctrl+D: engine track 1, right after BASS, "BASS 2", the first unused
+    // colour, selected, MUTED; the note.
+    CHECK(ctrl_d());
+    REQUIRE(list.count() == 2);
+    CHECK(list.engine_track(1) == 1);
+    CHECK(list.name(1) == "BASS 2");
+    CHECK(list.colour(1) == 1);
+    CHECK(engine.selected_track() == 1);
+    CHECK(row.selected_position() == 1u);
+    CHECK(engine.track_channel(1).mute);
+    CHECK_FALSE(engine.track_channel(0).mute);
+    CHECK(model.state().tracks[1].has_sound);
+    CHECK(engine.playing_sound(1, pun::engine::SoundSlot::a) == engine.playing_sound(0, pun::engine::SoundSlot::a));
+    REQUIRE_FALSE(notes.empty());
+    CHECK(notes.back().text == "BASS DUPLICATED \xc2\xb7 MUTED");
+    CHECK(notes.back().kind == pun::ui::MessageKind::info);
+    CHECK(juce::Component::getCurrentlyFocusedComponent() == before);
+
+    // + ADD a track at the end (engine track 2), then BASS again: the lowest
+    // free engine track (3) goes right after BASS, as "BASS 3".
+    click(row.part(Kind::add));
+    REQUIRE(list.engine_track(2) == 2);
+    click(row.cell(0));
+    REQUIRE(engine.selected_track() == 0);
+    CHECK(ctrl_d());
+    REQUIRE(list.count() == 4);
+    CHECK(list.engine_track(0) == 0);
+    CHECK(list.engine_track(1) == 3);
+    CHECK(list.engine_track(2) == 1);
+    CHECK(list.engine_track(3) == 2);
+    CHECK(list.name(1) == "BASS 3");
+    CHECK(list.colour(3) == 3); // after 0, 1 and 2 (+ ADD's)
+    CHECK(engine.selected_track() == 3);
+
+    // The strip's DUPLICATE: shown between MOVE and the delete; the copy of
+    // the strip's track; the strip follows onto the copy.
+    right_click(row.cell(2)); // BASS 2
+    REQUIRE(row.strip_open());
+    auto& dup = row.part(Kind::duplicate);
+    REQUIRE(dup.isShowing());
+    CHECK_FALSE(dup.getWantsKeyboardFocus());
+    CHECK(dup.getX() > row.part(Kind::move_right).getRight());
+    CHECK(dup.getRight() < row.delete_button().getX());
+    click(dup);
+    REQUIRE(list.count() == 5);
+    CHECK(list.engine_track(3) == 4);
+    CHECK(list.name(3) == "BASS 2 2");
+    CHECK(engine.selected_track() == 4);
+    CHECK(row.strip_open());
+    CHECK(row.selected_position() == 3u);
+    CHECK(engine.track_channel(4).mute);
+
+    // UNDO is the delete: the strip's two-step delete takes the copy off.
+    auto& del = row.delete_button();
+    press(del, {10, del.getHeight() / 2}, left);
+    press(del, {del.getWidth() - 10, del.getHeight() / 2}, left);
+    CHECK_FALSE(row.strip_open());
+    CHECK(list.count() == 4);
+    CHECK_FALSE(list.position_of(4));
+    CHECK(engine.track_status(4).source == TrackSource::none());
+
+    // A learned control acts on the selected track.
+    click(row.cell(3)); // engine track 2 (+ ADD's, "TRACK 04")
+    REQUIRE(engine.selected_track() == 2);
+    row.perform({pun::ui::RowActionKind::duplicate, 0}, true);
+    frame();
+    REQUIRE(list.count() == 5);
+    CHECK(list.engine_track(4) == 4);
+    CHECK(list.name(4) == "TRACK 04 2");
+    CHECK(engine.selected_track() == 4);
+    CHECK(notes.back().text == "TRACK 04 DUPLICATED \xc2\xb7 MUTED");
+
+    // MIDI learn: a tap on the strip's DUPLICATE picks track_duplicate.
+    right_click(row.cell(0));
+    REQUIRE(row.strip_open());
+    pun::ui::LearnSession learn;
+    row.set_learn(&learn);
+    learn.start();
+    click(row.part(Kind::duplicate));
+    CHECK(learn.target() == "track_duplicate");
+    CHECK(list.count() == 5);
+    learn.stop();
+    row.set_learn(nullptr);
+    click(row.part(Kind::done));
+
+    // Refused while the free track records: nothing changes.
+    const auto next_free = *list.free_track();
+    REQUIRE(engine.press_rec(next_free));
+    frame();
+    REQUIRE(engine.rec_status(next_free).phase != pun::engine::RecPhase::idle);
+    CHECK(ctrl_d());
+    CHECK(list.count() == 5);
+    CHECK(notes.back().text == "CAN'T DUPLICATE WHILE RECORDING");
+    CHECK(notes.back().kind == pun::ui::MessageKind::failure);
+
+    // All 16 in use: refused with its note; the strip's DUPLICATE dims.
+    while (!list.full()) {
+        row.perform({pun::ui::RowActionKind::add, 0}, true);
+        frame();
+    }
+    const auto selected = engine.selected_track();
+    CHECK(ctrl_d());
+    CHECK(list.count() == 16);
+    CHECK(notes.back().text == "16 TRACKS IN USE");
+    CHECK(notes.back().kind == pun::ui::MessageKind::failure);
+    CHECK(engine.selected_track() == selected);
+    row.perform({pun::ui::RowActionKind::edit, 0}, true);
+    frame();
+    REQUIRE(row.strip_open());
+    click(row.part(Kind::duplicate)); // still tappable: it says why
+    CHECK(list.count() == 16);
+    CHECK(notes.back().text == "16 TRACKS IN USE");
+    CHECK(juce::Component::getCurrentlyFocusedComponent() == before);
 
     window.removeFromDesktop();
 }

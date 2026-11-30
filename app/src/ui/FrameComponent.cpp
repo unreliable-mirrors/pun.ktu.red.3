@@ -1238,7 +1238,7 @@ bool FrameComponent::keyPressed(const juce::KeyPress& key)
         assign_->end();
         return true;
     }
-    // The TRACKS row's keys (1-8, [ ], Ctrl+T / R / M / arrows / Del, `, and
+    // The TRACKS row's keys (1-8, [ ], Ctrl+T / D / R / M / arrows / Del, `, and
     // Esc / Enter while its edit strip is open); Esc leaves MIDI learn first.
     const bool learn_esc = key.getKeyCode() == juce::KeyPress::escapeKey && top_bar_.learn().on();
     // VISUALS (issue #89): Shift+F11 opens or closes the VIS strip; Esc closes

@@ -136,6 +136,13 @@ public:
     // listening on IN 1-2, monitor off, not muted. False for a track out of
     // range.
     bool new_track(std::size_t track);
+    // DUPLICATE (issue #233, ADR 0268, 0269): `dst` becomes a copy of `src`
+    // (Engine::duplicate_track: MUTED, not SOLO, its clips independent
+    // copies, playing in sync if src plays). The copy's sound, source,
+    // monitor and MUTE show in state() at once (the polls confirm them); the
+    // selection stays (the TRACKS row selects the copy). The engine's result
+    // as it is: refused, nothing changed (queue_full: a partial copy).
+    engine::Engine::DuplicateTrackResult duplicate_track(std::size_t src, std::size_t dst);
     // The device's active input channels (-1: no device), polled by the app.
     void report_input_channels(int channels);
     // Issue #81 (SOUND IN), by engine track. STOP: a stop_take command

@@ -88,6 +88,28 @@ std::optional<std::size_t> TrackList::enable(std::size_t engine_track)
     return order_.size() - 1;
 }
 
+std::optional<std::size_t> TrackList::free_track() const noexcept
+{
+    for (std::size_t t = 0; t < capacity_; ++t) {
+        if (!position_of(t)) {
+            return t;
+        }
+    }
+    return std::nullopt;
+}
+
+std::optional<std::size_t> TrackList::insert_after(std::size_t position, std::size_t engine_track)
+{
+    if (engine_track >= capacity_ || position_of(engine_track)) {
+        return std::nullopt;
+    }
+    const std::size_t at = std::min(position + 1, order_.size());
+    colours_[engine_track] = free_colour();
+    order_.insert(order_.begin() + static_cast<std::ptrdiff_t>(at), engine_track);
+    ++serial_;
+    return at;
+}
+
 bool TrackList::remove(std::size_t position)
 {
     if (position >= order_.size()) {
@@ -171,6 +193,63 @@ std::string cut_name(const std::string& name, std::size_t max)
         return name;
     }
     return name.substr(0, max - 3) + "...";
+}
+
+// ---------------------------------------------------------------------------
+// DUPLICATE (issue #233)
+
+std::string duplicate_name(const TrackList& list, std::size_t position)
+{
+    const std::string original = list.name(position);
+    const auto taken = [&](const std::string& name) {
+        for (std::size_t p = 0; p < list.count(); ++p) {
+            if (list.name(p) == name) {
+                return true;
+            }
+        }
+        return false;
+    };
+    // At most 16 tracks: " 2" .. " 17" always finds one free.
+    for (std::size_t n = 2;; ++n) {
+        const std::string suffix = " " + std::to_string(n);
+        std::string base = original.substr(0, tracks::name_max - std::min(tracks::name_max, suffix.size()));
+        while (!base.empty() && base.back() == ' ') {
+            base.pop_back();
+        }
+        std::string name = base + suffix;
+        if (!taken(name) || n > max_tracks + 1) {
+            return name;
+        }
+    }
+}
+
+std::string duplicate_note(const std::string& name, std::size_t mod_dropped)
+{
+    constexpr std::string_view dot = " \xc2\xb7 "; // " · "
+    std::string s = name + " DUPLICATED" + std::string(dot) + "MUTED";
+    if (mod_dropped > 0) {
+        s += std::string(dot) + std::to_string(mod_dropped) + (mod_dropped == 1 ? " MODULATION" : " MODULATIONS") +
+             " NOT COPIED";
+    }
+    return s;
+}
+
+std::string tracks_in_use_note(const TrackList& list)
+{
+    return std::to_string(list.capacity()) + " TRACKS IN USE";
+}
+
+std::string duplicate_refusal(engine::Engine::DuplicateError error)
+{
+    using E = engine::Engine::DuplicateError;
+    switch (error) {
+    case E::none: return {};
+    case E::out_of_range: return "CAN'T DUPLICATE: NO SUCH TRACK";
+    case E::same_track: return "CAN'T DUPLICATE A TRACK ONTO ITSELF";
+    case E::dst_recording: return "CAN'T DUPLICATE WHILE RECORDING";
+    case E::queue_full: return "DUPLICATE INCOMPLETE: ENGINE BUSY";
+    }
+    return {};
 }
 
 // ---------------------------------------------------------------------------
@@ -567,6 +646,7 @@ std::string row_action_name(const RowAction& a)
     case RowActionKind::mute_mode: return "track_mute_mode";
     case RowActionKind::mute_selected: return "track_mute_selected";
     case RowActionKind::edit: return "track_edit";
+    case RowActionKind::duplicate: return "track_duplicate";
     }
     return {};
 }
@@ -582,7 +662,7 @@ std::optional<RowAction> parse_row_action(std::string_view name)
         std::string_view name;
         RowActionKind kind;
     };
-    static constexpr std::array<Plain, 9> plain{{{"prev", RowActionKind::prev},
+    static constexpr std::array<Plain, 10> plain{{{"prev", RowActionKind::prev},
                                                  {"next", RowActionKind::next},
                                                  {"scroll_left", RowActionKind::scroll_left},
                                                  {"scroll_right", RowActionKind::scroll_right},
@@ -590,7 +670,8 @@ std::optional<RowAction> parse_row_action(std::string_view name)
                                                  {"mute_mode", RowActionKind::mute_mode},
                                                  {"solo_mode", RowActionKind::solo_mode},
                                                  {"mute_selected", RowActionKind::mute_selected},
-                                                 {"edit", RowActionKind::edit}}};
+                                                 {"edit", RowActionKind::edit},
+                                                 {"duplicate", RowActionKind::duplicate}}};
     for (const auto& p : plain) {
         if (name == p.name) {
             return RowAction{p.kind, 0};
@@ -693,7 +774,8 @@ EditStripLayout layout_edit_strip(int width, int height) noexcept
     constexpr int swatch_w = 44;
     constexpr int swatch_gap = 2;
     constexpr int swatches_w = static_cast<int>(tracks::colours) * swatch_w + (static_cast<int>(tracks::colours) - 1) * swatch_gap;
-    constexpr int rest = 112 + g + 64 + g + 56 + g + 56 + g + 48 + 4 + 48 + g + 2 * 44;
+    constexpr int dup_w = 72; // DUPLICATE (issue #233)
+    constexpr int rest = 112 + g + 64 + g + 56 + g + 56 + g + 48 + 4 + 48 + g + dup_w + g + 2 * 44;
     const int full = 72 + g + name_wide + g + swatches_w + g + rest;
     l.swatches = width >= full;
 
@@ -719,6 +801,7 @@ EditStripLayout layout_edit_strip(int width, int height) noexcept
     l.move_left = {x, top, 48, h};
     l.move_right = {x + 52, top, 48, h};
     x += 100 + g;
+    take(l.dup, dup_w);
     l.del = {x, top, 2 * 44, h};
     return l;
 }

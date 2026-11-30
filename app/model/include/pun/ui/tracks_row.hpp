@@ -27,6 +27,7 @@
 //
 // Message thread only.
 
+#include <pun/engine/engine.hpp> // Engine::DuplicateError (issue #233)
 #include <pun/engine/track.hpp>
 #include <pun/ui/frame_layout.hpp>
 #include <pun/ui/view_state.hpp>
@@ -81,6 +82,13 @@ public:
     std::optional<std::size_t> add();
     // Puts a given engine track at the end (a track selected from elsewhere).
     std::optional<std::size_t> enable(std::size_t engine_track);
+    // DUPLICATE (issue #233, ADR 0268): the lowest engine track not on the
+    // row (the one add() would take), or nothing when all are on.
+    [[nodiscard]] std::optional<std::size_t> free_track() const noexcept;
+    // Puts `engine_track` (not on the row yet) right after `position`, in the
+    // first palette colour no track on the row uses (as add()). Its
+    // position, or nothing (on the row already, out of range).
+    std::optional<std::size_t> insert_after(std::size_t position, std::size_t engine_track);
     // Takes the track at `position` off the row (its name goes too).
     bool remove(std::size_t position);
     // MOVE ◀ ▶: swaps with the neighbour (-1 / +1). The new position, or
@@ -126,6 +134,19 @@ private:
 [[nodiscard]] std::string track_number(std::size_t position);
 // Cut to `max` characters with "..." when longer (0052: names cut at 13).
 [[nodiscard]] std::string cut_name(const std::string& name, std::size_t max = 13);
+
+// DUPLICATE (issue #233, ADR 0268, 0269).
+// - The copy's name: the name of the track at `position` plus " 2" (" 3",
+//   ... while a track on the row has that name), the base cut (and its
+//   trailing spaces dropped) so the whole fits in 16 characters.
+// - The notes: "BASS DUPLICATED · MUTED", plus " · 2 MODULATIONS NOT
+//   COPIED" when assignments found no room; "16 TRACKS IN USE" with every
+//   engine track on the row; the engine's refusals ("CAN'T DUPLICATE WHILE
+//   RECORDING"; queue_full: the copy may be partial).
+[[nodiscard]] std::string duplicate_name(const TrackList& list, std::size_t position);
+[[nodiscard]] std::string duplicate_note(const std::string& name, std::size_t mod_dropped);
+[[nodiscard]] std::string tracks_in_use_note(const TrackList& list);
+[[nodiscard]] std::string duplicate_refusal(engine::Engine::DuplicateError error);
 
 // ---------------------------------------------------------------------------
 // Layout (in the row's own coordinates; the row is the column's width x 88)
@@ -308,6 +329,7 @@ enum class RowActionKind : std::uint8_t {
     mute_mode,    // MUTE MODE (a learned control latches it)
     mute_selected,// Ctrl+M
     edit,         // the selected track's edit strip
+    duplicate,    // DUPLICATE the selected track, Ctrl+D (issue #233)
 };
 
 struct RowAction {
@@ -319,7 +341,7 @@ struct RowAction {
 // "track_select_3", "track_mute_12", "track_solo_12", "track_slot_1",
 // "track_prev", "track_next", "track_scroll_left", "track_scroll_right",
 // "track_add", "track_mute_mode", "track_solo_mode", "track_mute_selected",
-// "track_edit".
+// "track_edit", "track_duplicate".
 [[nodiscard]] std::string row_action_name(const RowAction& action);
 [[nodiscard]] std::optional<RowAction> parse_row_action(std::string_view name);
 
@@ -347,8 +369,8 @@ private:
 // ---------------------------------------------------------------------------
 // The edit strip (0052): the row turns into the track's controls, in the
 // row's own height: DONE, Name, Colour (8 swatches where they fit, else
-// one tile that cycles), Source, Monitor, Mute, Solo, Move ◀ ▶, two-step
-// delete.
+// one tile that cycles), Source, Monitor, Mute, Solo, Move ◀ ▶, DUPLICATE
+// (issue #233), two-step delete.
 
 struct EditStripLayout {
     Rect done;
@@ -362,7 +384,8 @@ struct EditStripLayout {
     Rect solo;                       // issue #177
     Rect move_left;
     Rect move_right;
-    Rect del;                        // two 44 px cells (bin; then cross and check)
+    Rect dup;                        // DUPLICATE (issue #233)
+    Rect del;                      // two 44 px cells (bin; then cross and check)
     int label_y = 0;                 // the labels' line, above the controls
 };
 
