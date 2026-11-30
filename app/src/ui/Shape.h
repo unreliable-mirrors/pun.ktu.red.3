@@ -86,6 +86,12 @@ public:
     std::function<void(const std::string& action)> on_knob_touch;
     [[nodiscard]] std::optional<float> knob_normal(std::string_view action) const;
     [[nodiscard]] std::optional<juce::Rectangle<int>> knob_rect(std::string_view action) const;
+    // Issue #237 (ADR 0275): SHAPE's panels for the knobs, in this
+    // component's coordinates: the controls' groups (ShapeControls), and
+    // each shapeable wave ("shape_wave_a" / "_b": S, E, the loop's L while
+    // on; its strip the area, its tabs the K tags' places). None without a
+    // zone.
+    [[nodiscard]] std::vector<ui::KnobPanel> knob_panels() const;
     // LOAD INTO A / B: the frame shows RECENT SOUNDS for that sound.
     std::function<void(engine::SoundSlot into)> on_load_into;
     // SOUNDS... (issue #182): the frame opens the factory sounds picker.

@@ -68,7 +68,8 @@
 //                        n6, n6p2, n6add, n6edit, issue #219; spec, specpre: VIEW = SPECTRUM with the
 //                        readout at 1.2 kHz and --demo-spectrum's mix, issue #225)
 //   --demo-panel-knobs=<id> debug: that panel focused for the knobs, its K tags held ("trackfx_fx2",
-//                        "midifx_fx1"; issue #236), once it exists
+//                        "midifx_fx1"; issue #236; "shape_env", "shape_fm", "shape_wave_a"... issue
+//                        #237), once it exists
 //   --demo-spectrum      debug: the spectrum's taps read a made-up mix (a kick, a bass, a pad, hats,
 //                        a snare) instead of the engine's: no device or sound needed (issue #225)
 //   --demo-master=<s>    debug: MASTER (F4) latched in a state (default, reducing, clip, cue, nocue,

@@ -885,6 +885,29 @@ std::optional<float> ShapeControls::knob_normal(ShapeCtl c) const
     return static_cast<const ValueControl*>(control)->normal();
 }
 
+std::vector<ui::KnobPanel> ShapeControls::knob_panels() const
+{
+    if (!has_zone_) {
+        return {};
+    }
+    std::array<bool, ui::shape_ctl_count> visible{};
+    for (std::size_t i = 0; i < visible.size(); ++i) {
+        visible[i] = layout_.shown[i] && !covered(i);
+    }
+    // Asked several times a frame while a panel is focused: worked out again
+    // only when the layout, the view or what is covered changed.
+    auto& c = knob_panels_cache_;
+    if (!c.valid || c.visible != visible || c.rects != layout_.rects || c.env != env_view_ || c.sound != sound_view_) {
+        c.valid = true;
+        c.visible = visible;
+        c.rects = layout_.rects;
+        c.env = env_view_;
+        c.sound = sound_view_;
+        c.panels = ui::shape_knob_panels(layout_, visible, env_view_, sound_view_);
+    }
+    return c.panels;
+}
+
 // ---------------------------------------------------------------------------
 // MIDI learn
 

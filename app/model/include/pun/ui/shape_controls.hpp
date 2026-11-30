@@ -27,6 +27,8 @@
 //   not fit (1280 with A/B: one row).
 // - MIDI learn: every control is an app action ("shape_cutoff"); knobs and
 //   the wave's handles are value actions (a CC sets them, every move).
+// - Panel knobs (issue #237, ADR 0275, 0277): the groups (PITCH, LOOP, ENV,
+//   WARP, TAPE, FILTER, FM, A/B) and the waves as panels for the knobs.
 //
 // Message thread only.
 
@@ -34,6 +36,7 @@
 #include <pun/engine/slice_detect.hpp>
 #include <pun/ui/controls.hpp>
 #include <pun/ui/frame_layout.hpp>
+#include <pun/ui/panel_knobs.hpp>
 #include <pun/ui/shape.hpp>
 #include <pun/ui/view_model.hpp>
 #include <pun/ui/view_state.hpp>
@@ -478,6 +481,43 @@ struct TempoStripLayout {
 [[nodiscard]] TempoStripLayout layout_tempo_strip(const ShapeControlsLayout& layout, const Rect& area);
 // True for a control the open strip covers (its rect overlaps the strip).
 [[nodiscard]] bool tempo_strip_covers(const TempoStripLayout& strip, const Rect& r) noexcept;
+
+// ---------------------------------------------------------------------------
+// Panel knobs (issue #237, ADR 0275, 0276): SHAPE's groups
+
+// A group: the sections SHAPE shows as one cluster. PITCH is TIME and ROOT
+// (Speed / Bars / Seconds and Fine; an oscillator's Oct and Cents; SLICES'
+// Sens in Fine's place), LOOP the play row (X-Fade), ENV the envelope the
+// switch shows (A, D, S, R; FILTER and FM add VEL), WARP its strip's Sens,
+// TAPE (Length, Rewind), FILTER (Cutoff, Reso, Env), FM (Ratio, Fine,
+// Amount, Feedback), A/B (Balance, B Offset). TEMPO and the new A have no
+// continuous controls (no group).
+enum class ShapeGroup : std::uint8_t { pitch, loop, env, warp, tape, filter, fm, ab, count };
+inline constexpr std::size_t shape_group_count = static_cast<std::size_t>(ShapeGroup::count);
+[[nodiscard]] std::optional<ShapeGroup> shape_section_group(CtlSection section) noexcept;
+// The panel's id: "shape_pitch", "shape_loop", "shape_env", "shape_warp",
+// "shape_tape", "shape_filter", "shape_fm", "shape_ab".
+[[nodiscard]] std::string_view shape_group_id(ShapeGroup group) noexcept;
+// The group's continuous controls (tiles and sliders) in the view `env` /
+// `sound`, in reading order (their sections' order, left to right); the
+// same on every page.
+[[nodiscard]] std::vector<ShapeCtl> shape_group_controls(ShapeGroup group, EnvView env, ShapeSoundView sound);
+// SHAPE's groups as panels (following the selected track), each group with
+// continuous controls in the view: its controls' value actions; while
+// shown, an area per row the group has controls on (`visible`: on this
+// page, not covered by the tempo or WARP strip): the union of those
+// controls' rects (labels and gaps included, choices and taps too), 3 px
+// out in the gaps; each control's rect (its K tag in the label row; empty
+// while it isn't visible). In `layout`'s coordinates.
+[[nodiscard]] std::vector<KnobPanel> shape_knob_panels(const ShapeControlsLayout& layout,
+                                                       const std::array<bool, shape_ctl_count>& visible, EnvView env,
+                                                       ShapeSoundView sound);
+inline constexpr int shape_panel_pad = 3;
+// A wave as a panel ("shape_wave_a", "shape_wave_b"): its handles' value
+// actions, S and E, then the loop's L (start, end) while the loop is on;
+// none for a sound that isn't shapeable (an oscillator, a keymap, no source).
+[[nodiscard]] std::string shape_wave_panel_id(engine::SoundSlot slot);
+[[nodiscard]] std::vector<std::string> shape_wave_knob_controls(const ShapeSound& sound, engine::SoundSlot slot);
 
 // ---------------------------------------------------------------------------
 // MIDI learn (0104, 0107: app actions in the mapping; issue #83 adds value

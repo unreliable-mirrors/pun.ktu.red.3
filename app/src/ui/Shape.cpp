@@ -669,6 +669,64 @@ std::optional<juce::Rectangle<int>> ShapeComponent::knob_rect(std::string_view a
     return r.isEmpty() ? std::nullopt : std::optional<juce::Rectangle<int>>(r);
 }
 
+std::vector<ui::KnobPanel> ShapeComponent::knob_panels() const
+{
+    // Issue #237: the controls' groups, moved into this component.
+    if (!has_zone_) {
+        return {};
+    }
+    auto panels = controls_->knob_panels();
+    const int dx = controls_->getX();
+    const int dy = controls_->getY();
+    const auto move = [&](ui::Rect& r) {
+        if (!r.empty()) {
+            r.x += dx;
+            r.y += dy;
+        }
+    };
+    for (auto& p : panels) {
+        for (auto& a : p.areas) {
+            move(a);
+        }
+        for (auto& r : p.control_rects) {
+            move(r);
+        }
+    }
+    // Each wave: its handles.
+    for (const auto slot : {engine::SoundSlot::a, engine::SoundSlot::b}) {
+        const auto i = slot == engine::SoundSlot::b ? 1u : 0u;
+        ui::KnobPanel p;
+        p.controls = ui::shape_wave_knob_controls(sounds_[i], slot);
+        if (p.controls.empty()) {
+            continue;
+        }
+        p.id = ui::shape_wave_panel_id(slot);
+        p.follows_track = true;
+        if (i < layout_.strip_count) {
+            const auto& s = layout_.strips[i];
+            ui::Rect u = s.top_tabs;
+            for (const auto& r : {s.overview, s.wave, s.bottom_tabs}) {
+                if (r.empty()) {
+                    continue;
+                }
+                const int x = std::min(u.x, r.x);
+                const int y = std::min(u.y, r.y);
+                const int right = std::max(u.right(), r.right());
+                const int bottom = std::max(u.bottom(), r.bottom());
+                u = {x, y, right - x, bottom - y};
+            }
+            p.areas.push_back(u);
+            for (const auto& action : p.controls) {
+                const auto r = knob_rect(action);
+                p.control_rects.push_back(r ? ui::Rect{r->getX(), r->getY(), r->getWidth(), r->getHeight()}
+                                            : ui::Rect{});
+            }
+        }
+        panels.push_back(std::move(p));
+    }
+    return panels;
+}
+
 // ---------------------------------------------------------------------------
 // Dragging
 

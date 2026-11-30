@@ -133,8 +133,8 @@ public:
         // debug: effects and channel settings on the selected track, TRACK FX
         // latched (--demo-track-fx=<state>, issue #86)
         std::optional<ui::TrackFxDemo> demo_track_fx;
-        // debug: this panel focused ("trackfx_fx2", "midifx_fx1"), its K
-        // tags held (--demo-panel-knobs=<id>, issue #236)
+        // debug: this panel focused ("trackfx_fx2", "midifx_fx1", "shape_fm"), its K
+        // tags held (--demo-panel-knobs=<id>, issue #236, #237)
         std::optional<std::string> demo_panel_knobs;
         // debug: MASTER (F4) latched in a state: engine settings, meters and GR
         // in the view state, the cue pair (--demo-master=<state>, issue #87)

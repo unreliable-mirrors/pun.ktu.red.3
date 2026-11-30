@@ -873,6 +873,8 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
     panel_knobs_->add_source(midi_fx_row_.detail(), [this] { return midi_fx_row_.detail().knob_panels(); });
     panel_knobs_->add_source(master_tab_, [this] { return master_tab_.knob_panels(); });  // issue #238
     panel_knobs_->add_source(modulators_, [this] { return modulators_.knob_panels(); });  // issue #238: the editor
+    // Issue #237: SHAPE's groups and waves.
+    panel_knobs_->add_source(sound_in_.shape(), [this] { return sound_in_.shape().knob_panels(); });
     free_knob_->panel_turn = [this](const engine::AppAction& knob, float delta, double now) {
         return panel_knobs_->turn(knob, delta, now);
     };

@@ -65,6 +65,10 @@ public:
     // Issue #131: a tile's or slider's value as 0..1, for the free knob;
     // none for other controls or an unavailable one.
     [[nodiscard]] std::optional<float> knob_normal(ui::ShapeCtl ctl) const;
+    // Issue #237 (ADR 0275): SHAPE's groups as panels for the knobs
+    // (ui::shape_knob_panels), in this component's coordinates; none
+    // without a zone.
+    [[nodiscard]] std::vector<ui::KnobPanel> knob_panels() const;
 
     [[nodiscard]] engine::SoundSlot target() const noexcept { return target_; }
     void set_target(engine::SoundSlot target);
@@ -183,6 +187,16 @@ private:
     std::vector<ui::TapeLeft> tape_left_;
     std::optional<double> pending_cents_; // Fine, to the engine once per frame
     juce::String learn_key_;
+    // Issue #237: the panels for the inputs they were worked out for.
+    struct KnobPanelsCache {
+        bool valid = false;
+        std::array<bool, ui::shape_ctl_count> visible{};
+        std::array<ui::Rect, ui::shape_ctl_count> rects{};
+        ui::EnvView env = ui::EnvView::amp;
+        ui::ShapeSoundView sound;
+        std::vector<ui::KnobPanel> panels;
+    };
+    mutable KnobPanelsCache knob_panels_cache_;
 
     // Issue #174: the tempo strip (open while set), its layout and buttons.
     [[nodiscard]] std::optional<ui::TempoFromLoop> tempo_guess() const;

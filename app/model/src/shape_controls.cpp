@@ -1585,6 +1585,140 @@ bool tempo_strip_covers(const TempoStripLayout& strip, const Rect& r) noexcept
 }
 
 // ---------------------------------------------------------------------------
+// Panel knobs (issue #237)
+
+std::optional<ShapeGroup> shape_section_group(CtlSection section) noexcept
+{
+    switch (section) {
+    case CtlSection::time:
+    case CtlSection::root: return ShapeGroup::pitch;
+    case CtlSection::play: return ShapeGroup::loop;
+    case CtlSection::env: return ShapeGroup::env;
+    case CtlSection::warp: return ShapeGroup::warp;
+    case CtlSection::tape: return ShapeGroup::tape;
+    case CtlSection::filter: return ShapeGroup::filter;
+    case CtlSection::fm: return ShapeGroup::fm;
+    case CtlSection::ab: return ShapeGroup::ab;
+    case CtlSection::tempo:
+    case CtlSection::new_a:
+    case CtlSection::count: break;
+    }
+    return std::nullopt;
+}
+
+std::string_view shape_group_id(ShapeGroup group) noexcept
+{
+    switch (group) {
+    case ShapeGroup::pitch: return "shape_pitch";
+    case ShapeGroup::loop: return "shape_loop";
+    case ShapeGroup::env: return "shape_env";
+    case ShapeGroup::warp: return "shape_warp";
+    case ShapeGroup::tape: return "shape_tape";
+    case ShapeGroup::filter: return "shape_filter";
+    case ShapeGroup::fm: return "shape_fm";
+    case ShapeGroup::ab: return "shape_ab";
+    case ShapeGroup::count: break;
+    }
+    return {};
+}
+
+std::vector<ShapeCtl> shape_group_controls(ShapeGroup group, EnvView env, ShapeSoundView sound)
+{
+    // The specs are in section order and, within a section, left to right
+    // (a filter, FM or oscillator tile in its twin's place: only one of
+    // them is in a view), so their order is the reading order.
+    std::vector<ShapeCtl> out;
+    for (const auto section : {CtlSection::time, CtlSection::root, CtlSection::play, CtlSection::tempo,
+                               CtlSection::env, CtlSection::new_a, CtlSection::warp, CtlSection::tape,
+                               CtlSection::filter, CtlSection::fm, CtlSection::ab}) {
+        if (shape_section_group(section) != group) {
+            continue;
+        }
+        for (const auto& s : specs) {
+            if (s.section == section && (s.kind == CtlKind::tile || s.kind == CtlKind::slider) &&
+                shape_ctl_in_view(s.id, env, sound)) {
+                out.push_back(s.id);
+            }
+        }
+    }
+    return out;
+}
+
+std::vector<KnobPanel> shape_knob_panels(const ShapeControlsLayout& layout, const std::array<bool, shape_ctl_count>& visible,
+                                         EnvView env, ShapeSoundView sound)
+{
+    std::vector<KnobPanel> out;
+    for (std::size_t g = 0; g < shape_group_count; ++g) {
+        const auto group = static_cast<ShapeGroup>(g);
+        const auto ctls = shape_group_controls(group, env, sound);
+        if (ctls.empty()) {
+            continue; // nothing for the knobs: not a panel
+        }
+        KnobPanel p;
+        p.id = std::string(shape_group_id(group));
+        p.follows_track = true;
+        p.controls.reserve(ctls.size());
+        p.control_rects.reserve(ctls.size());
+        bool any = false;
+        for (const auto c : ctls) {
+            p.controls.push_back(shape_action_name(c));
+            const bool shown = visible[idx(c)];
+            p.control_rects.push_back(shown ? layout.rects[idx(c)] : Rect{});
+            any = any || shown;
+        }
+        // The areas: per row, every visible control of the group's sections
+        // (its choices, squares and taps too: a tap there focuses it).
+        for (const auto& s : specs) {
+            const auto i = idx(s.id);
+            const Rect& r = layout.rects[i];
+            if (shape_section_group(s.section) != group || !visible[i] || r.empty()) {
+                continue;
+            }
+            any = true;
+            auto it = std::find_if(p.areas.begin(), p.areas.end(), [&](const Rect& a) {
+                return a.y + shape_panel_pad == r.y; // the same row
+            });
+            if (it == p.areas.end()) {
+                p.areas.push_back({r.x - shape_panel_pad, r.y - shape_panel_pad, r.w + 2 * shape_panel_pad,
+                                   r.h + 2 * shape_panel_pad});
+                continue;
+            }
+            const int x = std::min(it->x, r.x - shape_panel_pad);
+            const int right = std::max(it->right(), r.right() + shape_panel_pad);
+            const int bottom = std::max(it->bottom(), r.bottom() + shape_panel_pad);
+            *it = {x, it->y, right - x, bottom - it->y};
+        }
+        if (!any) {
+            p.areas.clear();
+            p.control_rects.clear();
+        }
+        std::sort(p.areas.begin(), p.areas.end(), [](const Rect& a, const Rect& b) { return a.y < b.y; });
+        out.push_back(std::move(p));
+    }
+    return out;
+}
+
+std::string shape_wave_panel_id(SoundSlot slot)
+{
+    return slot == SoundSlot::b ? "shape_wave_b" : "shape_wave_a";
+}
+
+std::vector<std::string> shape_wave_knob_controls(const ShapeSound& sound, SoundSlot slot)
+{
+    std::vector<std::string> out;
+    if (!sound.present || !sound.shapeable || sound.is_osc() || sound.is_keymap() || sound.frames <= 0) {
+        return out;
+    }
+    out.push_back(shape_handle_action_name(Handle::start, slot));
+    out.push_back(shape_handle_action_name(Handle::end, slot));
+    if (sound.loop_on) {
+        out.push_back(shape_handle_action_name(Handle::loop_start, slot));
+        out.push_back(shape_handle_action_name(Handle::loop_end, slot));
+    }
+    return out;
+}
+
+// ---------------------------------------------------------------------------
 // MIDI learn
 
 std::string shape_action_name(ShapeCtl ctl)
