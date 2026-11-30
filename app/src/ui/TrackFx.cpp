@@ -275,6 +275,49 @@ void vertical_meter(juce::Graphics& g, juce::Rectangle<int> r, float peak, juce:
     }
 }
 
+// A slot's 8-segment output meter, the 8th red above 0 dB.
+void segment_meter(juce::Graphics& g, juce::Rectangle<int> bar, const ui::SegmentMeter& m, juce::Colour lit_ink,
+                   juce::Colour unlit)
+{
+    const int w = std::max(2, (bar.getWidth() - 7 * 2) / 8);
+    for (int k = 0; k < 8; ++k) {
+        const juce::Rectangle<int> seg(bar.getX() + k * (w + 2), bar.getY(), w, bar.getHeight());
+        const bool lit = k < 7 ? k < m.lit : m.over;
+        if (lit) {
+            g.setColour(k == 7 ? theme::alarm : lit_ink);
+            g.fillRect(seg);
+        } else {
+            g.setColour(k == 7 ? theme::dim(theme::alarm).withMultipliedAlpha(0.6f) : unlit);
+            g.drawRect(seg, 1);
+        }
+    }
+}
+
+// Issue #230 (ADR 0266): a picked head's arrow, lavender; dotted (and at
+// half strength) where it can't move, at the chain's ends.
+void move_arrow(juce::Graphics& g, juce::Rectangle<int> box, bool left, bool can)
+{
+    const auto ink = can ? theme::lavender : theme::lavender.withMultipliedAlpha(0.5f);
+    g.setColour(ink);
+    if (can) {
+        g.drawRect(box, 1);
+    } else {
+        theme::dashed_frame(g, box.toFloat().reduced(0.5f), 2.0f, 2.0f);
+    }
+    const auto c = box.getCentre().toFloat();
+    juce::Path p;
+    if (left) {
+        p.addTriangle(c.x - 6.0f, c.y, c.x + 6.0f, c.y - 8.0f, c.x + 6.0f, c.y + 8.0f);
+    } else {
+        p.addTriangle(c.x + 6.0f, c.y, c.x - 6.0f, c.y - 8.0f, c.x - 6.0f, c.y + 8.0f);
+    }
+    g.fillPath(p);
+}
+
+constexpr int toast_h = 44;      // the note and UNDO MOVE (issue #230)
+constexpr int toast_undo_w = 112;
+constexpr float toast_font = 13.0f;
+
 juce::String slot_label(std::size_t slot, EffectType type)
 {
     return juce::String(static_cast<int>(slot) + 1).paddedLeft('0', 2) + " " + str(ui::track_fx_name(type));
@@ -425,6 +468,10 @@ TrackFxComponent::TrackFxComponent(ui::ViewModel& model) : model_(model), colour
         spec_heads_[i] = make(Kind::spec_head, static_cast<int>(i));
     }
     spec_taps_ = make(Kind::spec_taps);
+    // Issue #230: the note after a move (taps go through it) and UNDO MOVE.
+    move_note_ = make(Kind::move_note);
+    move_note_->setInterceptsMouseClicks(false, false);
+    move_undo_ = make(Kind::move_undo);
 
     // The channel end's knobs.
     for (std::size_t c = 0; c < ui::end_ctl_count; ++c) {
@@ -524,6 +571,8 @@ TfxPart& TrackFxComponent::part(Kind kind, int index) noexcept
     case Kind::view: return *view_tile_;
     case Kind::spec_head: return *spec_heads_[i];
     case Kind::spec_taps: return *spec_taps_;
+    case Kind::move_note: return *move_note_;
+    case Kind::move_undo: return *move_undo_;
     case Kind::master: break;
     }
     return *master_;
@@ -621,6 +670,9 @@ void TrackFxComponent::show_demo(const ui::TrackFxDemo& demo)
     if (demo.readout_hz) {
         spectrum_->set_readout(ui::spectrum_x(*demo.readout_hz));
     }
+    if (demo.pick) { // issue #230: picked (and moved) on the first tick, at the height set; held
+        demo_pick_ = std::pair<std::size_t, int>{*demo.pick, demo.pick_moves};
+    }
 }
 
 void TrackFxComponent::visibilityChanged()
@@ -636,6 +688,27 @@ void TrackFxComponent::visibilityChanged()
 
 void TrackFxComponent::tick(std::uint32_t dirty, double now_ms)
 {
+    now_ms_ = now_ms;
+    // Issue #230: the pick's 5 s, the flash's 1.2 s, the note's and UNDO's
+    // 5 s (learning, the pick and UNDO wait; the demo's stay, its flash too).
+    if (demo_pick_) {
+        const auto [slot, moves] = *demo_pick_;
+        demo_pick_.reset();
+        demo_hold_ = true;
+        if (folded()) {
+            ui_.touched(slot);
+        } else {
+            (void)ui_.pick(slot, view().chain, now_ms_);
+        }
+        for (int k = 0; k < moves; ++k) {
+            (void)move_fx(+1);
+        }
+        demo_flash_ = ui_.move_flash();
+    }
+    (void)ui_.expire(now_ms, learning() || demo_hold_);
+    if (demo_flash_) {
+        ui_.flash(*demo_flash_, now_ms);
+    }
     for (std::size_t i = 0; i < flash_.size(); ++i) {
         if (flash_[i].isNotEmpty() && now_ms >= flash_until_[i]) {
             flash_[i].clear(); // the peek head's own line again (issue #219)
@@ -853,6 +926,15 @@ engine::FxSlotStatus TrackFxComponent::picture_slot(std::size_t slot) const
 void TrackFxComponent::after_change()
 {
     const auto& v = view();
+    // Issue #230: another track: the pick, the last touched, the note and
+    // UNDO are the other track's; folded, nothing is picked.
+    if (track() != moves_track_) {
+        moves_track_ = track();
+        ui_.forget_moves();
+    }
+    if (folded()) {
+        ui_.end_pick();
+    }
     ui_.validate(v.chain);
     if (ui_.mode() == Mode::slots) {
         note_.clear(); // the strip's note lasts while it is open
@@ -860,7 +942,8 @@ void TrackFxComponent::after_change()
     juce::String key;
     key << getWidth() << "x" << static_cast<int>(height_) << "|" << static_cast<int>(ui_.mode()) << "|"
         << static_cast<int>(ui_.strip_slot()) << "|" << static_cast<int>(colour_.getARGB()) << "|p"
-        << static_cast<int>(ui_.page()) << "|v" << static_cast<int>(ui_.view());
+        << static_cast<int>(ui_.page()) << "|v" << static_cast<int>(ui_.view()) << "|k"
+        << (ui_.picked() ? static_cast<int>(*ui_.picked()) : -1);
     if (ui_.view() != last_view_) {
         last_view_ = ui_.view();
         spectrum_->set_readout(std::nullopt); // issue #225: the readout goes when the view changes
@@ -1054,6 +1137,7 @@ void TrackFxComponent::apply_layout()
     place(*level_folded_, layout_.ctl[static_cast<std::size_t>(EndCtl::level)], slots && folded);
     place(*comp_auto_, layout_.comp_auto, slots && !folded);
     build_hits();
+    apply_learn_mode(); // issue #230: the picked slot's tiles take no touches (and back)
     repaint();
 }
 
@@ -1081,6 +1165,8 @@ juce::String TrackFxComponent::look_of(const TfxPart& part) const
           << static_cast<int>(ui::track_fx_count(v.chain)) << static_cast<int>(height_);
         if (part.kind() == Kind::peek) {
             k << "|" << flash_[i];
+        } else if (part.kind() == Kind::slot) {
+            k << (shown_pick() == i ? "|picked" : ""); // issue #230: ◂ name ▸
         } else if (part.kind() == Kind::strip_head) {
             k << "|" << static_cast<int>(ui_.mode()) << (ui_.strip_slot() == i ? "sel" : "");
         }
@@ -1094,7 +1180,8 @@ juce::String TrackFxComponent::look_of(const TfxPart& part) const
         break;
     case Kind::picture: {
         const auto s = picture_slot(static_cast<std::size_t>(part.index()));
-        k << static_cast<int>(s.type) << (s.on ? 1 : 0) << (v.chain.bypass ? 1 : 0) << "|" << s.mix << "|" << v.sample_rate;
+        k << static_cast<int>(s.type) << (s.on ? 1 : 0) << (v.chain.bypass ? 1 : 0)
+          << (shown_pick() == static_cast<std::size_t>(part.index()) ? "p" : "") << "|" << s.mix << "|" << v.sample_rate;
         for (const float p : s.params.values) {
             k << "," << p;
         }
@@ -1106,6 +1193,8 @@ juce::String TrackFxComponent::look_of(const TfxPart& part) const
         }
         break;
     }
+    case Kind::move_note: k << toast_text(); break; // issue #230
+    case Kind::move_undo: k << (ui_.undo_move(v.chain, t, now_ms_) ? "on" : "off"); break;
     case Kind::pick:
     case Kind::cancel: break;
     case Kind::add_title: k << static_cast<int>(ui_.mode()) << static_cast<int>(ui_.strip_slot())
@@ -1187,12 +1276,17 @@ void TrackFxComponent::refresh(bool force)
         }
     }
 
+    // Issue #230: the note and UNDO MOVE, the pick's and the flash's frames.
+    place_toast();
+    update_frames();
+
     // The slots' controls.
+    const auto picked = shown_pick();
     for (std::size_t i = 0; i < ui::track_fx_slots; ++i) {
         auto& sc = slot_controls_[i];
         const auto& st = v.chain.slots[i];
         const auto specs = ui::track_fx_controls(sc.type);
-        const bool dim = !st.on || v.chain.bypass;
+        const bool dim = !st.on || v.chain.bypass || picked == i; // picked: dim while it moves (issue #230)
         for (std::size_t k = 0; k < sc.controls.size() && k < specs.size(); ++k) {
             auto* c = sc.controls[k].get();
             c->set_dim(dim);
@@ -1257,6 +1351,9 @@ void TrackFxComponent::refresh(bool force)
 
 void TrackFxComponent::write(std::size_t t, std::size_t slot, const ui::TfxWrites& writes)
 {
+    if (t == track()) {
+        ui_.touched(slot); // issue #230: the slot a learned move moves
+    }
     for (const auto& [index, value] : writes) {
         if (index == ui::mix_index) {
             (void)model_.set_track_fx_mix(t, slot, value);
@@ -1298,7 +1395,18 @@ void TrackFxComponent::part_released(const TfxPart& part, ui::PressGesture::Rele
         const bool folded = height_ == ui::BottomHeight::folded;
         // Folded and under 110 px the whole head is the ON toggle (ADR 0248).
         const bool on_area = at.x < 44 || (folded && !ui::track_fx_head_wide(layout_.slots[slot]));
-        if (v.chain.slots[slot].type == EffectType::none) {
+        if (shown_pick() == slot) {
+            // Issue #230 (ADR 0266): ◂ and ▸ move it (dotted at the ends: nothing);
+            // a tap on its name again ends the pick.
+            const auto ph = ui::layout_track_fx_pick_head({0, 0, part.getWidth(), part.getHeight()});
+            if (to_juce(ph.left).contains(at)) {
+                (void)move_fx(-1);
+            } else if (to_juce(ph.right).contains(at)) {
+                (void)move_fx(+1);
+            } else {
+                ui_.end_pick();
+            }
+        } else if (v.chain.slots[slot].type == EffectType::none) {
             ui_.tap_add(slot);
         } else if (on_area) {
             toggle_on(slot); // the ON square
@@ -1308,9 +1416,12 @@ void TrackFxComponent::part_released(const TfxPart& part, ui::PressGesture::Rele
             if (on_unfold) {
                 on_unfold();
             }
+        } else if (!assigning_) {
+            (void)ui_.pick(slot, v.chain, now_ms_); // issue #230: a tap on the name picks it
         }
         break;
     }
+    case Kind::move_undo: (void)undo_move(); break; // issue #230
     case Kind::page:
     case Kind::peek_title: // issue #219: PAGE, and the peek's title, flip
         ui_.flip_page();
@@ -1394,6 +1505,7 @@ void TrackFxComponent::toggle_on(std::size_t slot)
 {
     const auto& v = view();
     if (slot < ui::track_fx_slots && v.chain.slots[slot].type != EffectType::none) {
+        ui_.touched(slot); // issue #230
         (void)model_.set_track_fx_on(track(), slot, !v.chain.slots[slot].on);
     }
 }
@@ -1448,6 +1560,10 @@ void TrackFxComponent::perform(const ui::TrackFxAction& action, const engine::Ap
 {
     using K = ui::TrackFxAction::Kind;
     const auto selected = track();
+    if (selected != moves_track_) {
+        moves_track_ = selected; // issue #230: shown or not, the moves follow the selected track
+        ui_.forget_moves();
+    }
     const auto t = action.track.value_or(selected);
     const auto v = t == selected ? view() : model_.track_fx_of(t);
     if (v.track >= ui::max_tracks) {
@@ -1463,7 +1579,26 @@ void TrackFxComponent::perform(const ui::TrackFxAction& action, const engine::Ap
         break;
     case K::fx_on:
         if (press && filled) {
+            if (t == selected) {
+                ui_.touched(action.slot); // issue #230
+            }
             (void)model_.set_track_fx_on(t, action.slot, !v.chain.slots[action.slot].on);
+        }
+        break;
+    case K::fx_pick: // issue #230 (ADR 0266): the tab's
+        if (press && filled) {
+            learned_pick(action.slot);
+        }
+        break;
+    case K::move_left:
+    case K::move_right:
+        if (press) {
+            (void)move_fx(action.kind == K::move_left ? -1 : +1);
+        }
+        break;
+    case K::move_undo:
+        if (press) {
+            (void)undo_move();
         }
         break;
     case K::fx_control: {
@@ -1627,7 +1762,26 @@ void TrackFxComponent::build_hits()
         if (layout_.slots[i].empty()) {
             continue;
         }
-        add(folded ? ui::track_fx_head_on(layout_.slots[i]) : sl.on, on);
+        const bool picked = shown_pick() == i;
+        if (!folded) {
+            // Issue #230: the name picks (learning, it picks too); the picked
+            // slot's arrows move, in its ON square's place.
+            ui::TrackFxAction pick{K::fx_pick};
+            pick.slot = i;
+            const ui::Rect head{sl.slot.x, sl.slot.y, sl.slot.w, sl.on.h};
+            const auto ph = ui::layout_track_fx_pick_head(head);
+            if (picked) {
+                add(ph.left, {K::move_left});
+                add(ph.right, {K::move_right});
+            }
+            const auto& name = picked ? ph.name : sl.head;
+            if (!name.empty()) {
+                hits_.push_back({name, ui::track_fx_action_name(pick), static_cast<int>(i)});
+            }
+        }
+        if (!picked) {
+            add(folded ? ui::track_fx_head_on(layout_.slots[i]) : sl.on, on);
+        }
         const auto specs = ui::track_fx_controls(s.type);
         if (!folded) {
             for (std::size_t k = 0; k < specs.size() && k < sl.controls.size(); ++k) {
@@ -1649,6 +1803,14 @@ void TrackFxComponent::build_hits()
     add(layout_.solo, {K::solo});
     add(layout_.cue, {K::cue});
     add(layout_.clip, {K::clip});
+    // Issue #230: UNDO MOVE, while it shows.
+    place_toast();
+    if (move_undo_->isVisible()) {
+        // First: it lies over the tiles under it.
+        const auto b = move_undo_->getBounds();
+        hits_.insert(hits_.begin(), Hit{ui::Rect{b.getX(), b.getY(), b.getWidth(), b.getHeight()},
+                                        ui::track_fx_action_name({K::move_undo})});
+    }
 }
 
 juce::String TrackFxComponent::learn_tag(const std::string& action) const
@@ -1690,6 +1852,13 @@ void TrackFxComponent::apply_learn_mode()
     for (auto& p : strip_text_) {
         p->setInterceptsMouseClicks(false, false);
     }
+    move_note_->setInterceptsMouseClicks(false, false); // issue #230
+    // Issue #230: the picked slot's tiles take no touches.
+    if (const auto p = shown_pick()) {
+        for (auto& c : slot_controls_[*p].controls) {
+            c->setInterceptsMouseClicks(false, false);
+        }
+    }
 }
 
 void TrackFxComponent::mouseDown(const juce::MouseEvent& e)
@@ -1702,6 +1871,12 @@ void TrackFxComponent::mouseDown(const juce::MouseEvent& e)
         if (to_juce(h.rect).contains(p)) {
             learn_->select(h.action);
             learn_key_.clear(); // the target frame moves
+            if (h.pick >= 0 && !assigning_) {
+                // Issue #230: a name picks (or ends the pick) while learning too,
+                // so the arrows and UNDO MOVE show as targets; picking is silent.
+                (void)ui_.pick(static_cast<std::size_t>(h.pick), view().chain, now_ms_);
+                after_change();
+            }
             return;
         }
     }
@@ -1726,6 +1901,16 @@ void TrackFxComponent::paintOverChildren(juce::Graphics& g)
         const int r = std::max(a.right(), layout_.peek.right());
         g.setColour(colour_);
         g.fillRect(juce::Rectangle<int>(layout_.chain.right(), y - 2, r - layout_.chain.right(), 4));
+    }
+    // Issue #230 (ADR 0266): the picked slot framed (2 px), the moved one's
+    // flash (3 px), both lavender.
+    if (!pick_drawn_.isEmpty()) {
+        g.setColour(theme::lavender);
+        g.drawRect(pick_drawn_, 2);
+    }
+    if (!flash_drawn_.isEmpty()) {
+        g.setColour(theme::lavender);
+        g.drawRect(flash_drawn_, 3);
     }
     if (!learning()) {
         return;
@@ -1887,12 +2072,42 @@ void TrackFxComponent::paint_part(juce::Graphics& g, const TfxPart& part) const
                                     a.reduced(4, 0), juce::Justification::centred, 1, 0.6f, colour_);
             break;
         }
+        if (shown_pick() == i) {
+            paint_pick_head(g, r, i); // issue #230: ◂ name ▸
+            break;
+        }
         paint_head(g, r, i, false, {});
+        break;
+    }
+    case Kind::move_note: {
+        // Issue #230: what moved, lavender in a lavender frame.
+        g.setColour(theme::lavender);
+        g.drawRect(r, 1);
+        g.setFont(theme::font(toast_font));
+        text_cache::draw_fitted(g, toast_text(), r.reduced(10, 0), juce::Justification::centredLeft, 1, 0.6f,
+                                theme::lavender);
+        break;
+    }
+    case Kind::move_undo: {
+        // UNDO MOVE: offered, filled lavender; learning without a move to take
+        // back, outlined (a learn target).
+        const bool on = ui_.undo_move(v.chain, t, now_ms_).has_value();
+        if (on) {
+            g.setColour(theme::lavender);
+            g.fillRect(r);
+        } else {
+            g.setColour(theme::lavender);
+            theme::dashed_frame(g, r.toFloat().reduced(0.5f), 2.0f, 2.0f);
+        }
+        g.setFont(theme::font(toast_font));
+        text_cache::draw(g, "UNDO MOVE", r, juce::Justification::centred, false,
+                         on ? theme::background : theme::lavender);
         break;
     }
     case Kind::picture: {
         const auto s = picture_slot(static_cast<std::size_t>(part.index()));
-        const auto ink = s.on && !v.chain.bypass ? colour_ : theme::dim(colour_);
+        const bool picked = shown_pick() == static_cast<std::size_t>(part.index()); // issue #230: dims while picked
+        const auto ink = s.on && !v.chain.bypass && !picked ? colour_ : theme::dim(colour_);
         // EQ's curve (issue #228) more finely: drawn once per look, as every picture.
         auto pic = ui::track_fx_picture(s, s.type == EffectType::eq ? 192 : 120, model_.state().transport.tempo_bpm,
                                         v.sample_rate);
@@ -2118,20 +2333,8 @@ void TrackFxComponent::paint_head(juce::Graphics& g, juce::Rectangle<int> r, std
 {
     const auto& l = looks_[slot];
     const juce::String number(static_cast<int>(slot) + 1);
-    // The 8-segment output meter, the 8th red above 0 dB.
     const auto meter = [&](juce::Rectangle<int> bar, juce::Colour lit_ink, juce::Colour unlit) {
-        const int w = std::max(2, (bar.getWidth() - 7 * 2) / 8);
-        for (int k = 0; k < 8; ++k) {
-            const juce::Rectangle<int> seg(bar.getX() + k * (w + 2), bar.getY(), w, bar.getHeight());
-            const bool lit = k < 7 ? k < l.meter.lit : l.meter.over;
-            if (lit) {
-                g.setColour(k == 7 ? theme::alarm : lit_ink);
-                g.fillRect(seg);
-            } else {
-                g.setColour(k == 7 ? theme::dim(theme::alarm).withMultipliedAlpha(0.6f) : unlit);
-                g.drawRect(seg, 1);
-            }
-        }
+        segment_meter(g, bar, l.meter, lit_ink, unlit);
     };
     if (l.empty) {
         // + ADD (in a strip: here instead; in the peek: turn the page to it).
@@ -2187,6 +2390,237 @@ void TrackFxComponent::paint_head(juce::Graphics& g, juce::Rectangle<int> r, std
         g.setColour(theme::lavender);
         g.drawRect(r, 3);
     }
+}
+
+void TrackFxComponent::paint_pick_head(juce::Graphics& g, juce::Rectangle<int> r, std::size_t slot) const
+{
+    // Issue #230 (ADR 0266): ◂ name ▸; from 200 px the name, the settings and
+    // the meter between the arrows, narrower the type's code alone.
+    const auto& l = looks_[slot];
+    const auto ph = ui::layout_track_fx_pick_head({r.getX(), r.getY(), r.getWidth(), r.getHeight()});
+    move_arrow(g, to_juce(ph.left), true, ui::track_fx_can_move(slot, -1));
+    move_arrow(g, to_juce(ph.right), false, ui::track_fx_can_move(slot, +1));
+    const bool live = l.on && !l.bypassed;
+    const auto ink = live ? colour_ : theme::dim(colour_);
+    auto body = to_juce(ph.name);
+    if (r.getWidth() >= ui::track_fx::pick_name_wide) {
+        body = body.reduced(0, 1);
+        g.setFont(theme::font(15.0f));
+        text_cache::draw_fitted(g, str(l.name), body.removeFromTop(17), juce::Justification::centredLeft, 1, 0.6f, ink);
+        g.setFont(theme::font(11.0f));
+        text_cache::draw_fitted(g, juce::String(juce::CharPointer_UTF8(l.summary.c_str())), body.removeFromTop(14),
+                                juce::Justification::centredLeft, 1, 0.6f, ink);
+        segment_meter(g, body.removeFromBottom(7), l.meter, ink, theme::dim(colour_).withMultipliedAlpha(0.6f));
+    } else {
+        g.setFont(theme::font(18.0f));
+        text_cache::draw_fitted(g, str(ui::track_fx_code(view().chain.slots[slot].type)), body,
+                                juce::Justification::centred, 1, 0.6f, ink);
+    }
+}
+
+std::optional<std::size_t> TrackFxComponent::shown_pick() const noexcept
+{
+    const auto p = ui_.picked();
+    if (!p || folded() || ui_.mode() != Mode::slots || ui_.view() != ui::TrackFxUi::View::slots ||
+        layout_.slots[*p].empty()) {
+        return std::nullopt;
+    }
+    return p;
+}
+
+bool TrackFxComponent::toast_shown() const
+{
+    // The note for 5 s after a move; learning with a slot picked, UNDO MOVE
+    // shows as a learn target even without one.
+    return ui_.mode() == Mode::slots && (!ui_.move_note().empty() || (learning() && shown_pick()));
+}
+
+bool TrackFxComponent::undo_shown() const
+{
+    return toast_shown() && (learning() || ui_.undo_move(view().chain, track(), now_ms_).has_value());
+}
+
+juce::String TrackFxComponent::toast_text() const
+{
+    if (!ui_.move_note().empty()) {
+        return str(ui_.move_note());
+    }
+    return juce::String(juce::CharPointer_UTF8("\xe2\x97\x80 \xe2\x96\xb6 MOVE IT \xc2\xb7 UNDO MOVE TAKES IT BACK"));
+}
+
+void TrackFxComponent::place_toast()
+{
+    // Issue #230: at the bottom of the effect's slot (picked, its tiles are
+    // dimmed and take no touches anyway), shifted left to stay clear of the
+    // channel end; in SPECTRUM under its head; at 64 in the row's middle,
+    // beside its head (after it, or before it where there is no room). The
+    // note as wide as its text, UNDO MOVE after it.
+    const bool shown = toast_shown();
+    const bool undo = undo_shown();
+    if (!shown) {
+        move_note_->setVisible(false);
+        move_undo_->setVisible(false);
+        return;
+    }
+    const int lo = layout_.chain.right() + 8;
+    const int right_max = (layout_.end.empty() ? getWidth() : layout_.end.x) - 8;
+    const int undo_w = undo ? toast_undo_w + 4 : 0;
+    const int text_w = juce::roundToInt(text_cache::width(theme::font(toast_font), toast_text())) + 20;
+    // The effect's slot: the one moved (flashing), else the picked one.
+    const auto at = ui_.move_flash() ? ui_.move_flash() : ui_.picked() ? ui_.picked() : ui_.last_touched();
+    ui::Rect anchor{lo, 0, 0, 0};
+    if (at && *at < ui::track_fx_slots) {
+        anchor = spectrum_shown()                 ? spec_layout_.heads[*at]
+                 : !layout_.slots[*at].empty()    ? layout_.slots[*at]
+                 : !layout_.peek_heads[*at].empty() ? layout_.peek_heads[*at]
+                                                    : anchor;
+    }
+    int room = right_max - lo;
+    int left = anchor.x + 4;
+    if (folded()) {
+        // Beside the head, on the side with more room, never over it; the
+        // note squeezed (or gone, UNDO MOVE alone) to fit.
+        const int after = right_max - (anchor.right() + 4);
+        const int before = anchor.x - 4 - lo;
+        room = std::max(after, before);
+        left = after >= before ? anchor.right() + 4 : -1;
+    }
+    int note_w = std::max(0, std::min(text_w, room - undo_w));
+    if (folded() && note_w < 80) {
+        note_w = 0;
+    }
+    const int w = note_w + undo_w;
+    if (left < 0) {
+        left = anchor.x - 4 - w; // before the head
+    }
+    left = std::clamp(left, lo, std::max(lo, right_max - w));
+    const int y = folded() ? (getHeight() - toast_h) / 2 : getHeight() - 10 - toast_h;
+    move_note_->setBounds(left, y, note_w, toast_h);
+    move_note_->setVisible(note_w > 0);
+    move_undo_->setBounds(left + note_w + 4, y, toast_undo_w, toast_h);
+    move_undo_->setVisible(undo);
+    move_note_->toFront(false);
+    move_undo_->toFront(false);
+    move_note_->set_look(look_of(*move_note_));
+    move_undo_->set_look(look_of(*move_undo_));
+}
+
+void TrackFxComponent::update_frames()
+{
+    // Issue #230: the picked slot's 2 px frame and the moved slot's 3 px
+    // flash, round whatever shows that slot (the full slot, a peek head, a
+    // head above the spectrum, a folded head); drawn over the children.
+    // A full slot's frames lie in the gap round it (3 px), clear of its
+    // tiles; a head's inside it.
+    juce::Rectangle<int> pick;
+    if (const auto p = shown_pick()) {
+        pick = to_juce(layout_.slots[*p]).expanded(3);
+    }
+    juce::Rectangle<int> flash;
+    if (const auto f = ui_.move_flash(); f && ui_.mode() == Mode::slots) {
+        if (spectrum_shown()) {
+            flash = to_juce(spec_layout_.heads[*f]);
+        } else if (!layout_.slots[*f].empty()) {
+            flash = folded() ? slots_[*f]->getBounds() : to_juce(layout_.slots[*f]).expanded(3); // folded: the head
+        } else {
+            flash = to_juce(layout_.peek_heads[*f]);
+        }
+    }
+    if (pick != pick_drawn_) {
+        repaint(pick_drawn_.getUnion(pick));
+        pick_drawn_ = pick;
+    }
+    if (flash != flash_drawn_) {
+        repaint(flash_drawn_.getUnion(flash));
+        flash_drawn_ = flash;
+    }
+}
+
+bool TrackFxComponent::move_fx(int direction)
+{
+    // Issue #230 (ADR 0266): the picked slot, else the last touched, one step
+    // with the engine's neighbour MOVE (a strip open: not here).
+    const auto slot = ui_.move_slot();
+    const auto& v = view();
+    if (ui_.mode() != Mode::slots || !slot || *slot >= ui::track_fx_slots ||
+        v.chain.slots[*slot].type == EffectType::none || !ui::track_fx_can_move(*slot, direction)) {
+        return false;
+    }
+    const auto t = track();
+    if (!model_.move_track_fx(t, *slot, direction)) {
+        return false;
+    }
+    ui_.moved_fx(*slot, direction, view().chain, t, now_ms_, folded());
+    laid_key_.clear();
+    if (isVisible()) {
+        after_change();
+    }
+    return true;
+}
+
+bool TrackFxComponent::undo_move()
+{
+    const auto t = track();
+    const auto u = ui_.undo_move(view().chain, t, now_ms_);
+    if (!u) {
+        return false;
+    }
+    // Back the way it came: the effect's neighbour moves, reversed.
+    const int direction = u->to < u->at ? -1 : +1;
+    std::size_t at = u->at;
+    while (at != u->to && model_.move_track_fx(t, at, direction)) {
+        at = static_cast<std::size_t>(static_cast<int>(at) + direction);
+    }
+    ui_.undone({u->at, at}, view().chain, now_ms_, folded());
+    laid_key_.clear();
+    if (isVisible()) {
+        after_change();
+    }
+    return true;
+}
+
+void TrackFxComponent::learned_pick(std::size_t slot)
+{
+    // A learned trackfx_fxN_pick: at 64 no pick shows; the slot becomes the
+    // one a learned move moves, and its head flashes. In SPECTRUM back to
+    // SLOTS on its page, as a tap on its name there.
+    const auto& v = view();
+    if (assigning_ || slot >= ui::track_fx_slots || v.chain.slots[slot].type == EffectType::none ||
+        ui_.mode() != Mode::slots) {
+        return;
+    }
+    if (folded()) {
+        ui_.touched(slot);
+        ui_.flash(slot, now_ms_);
+        return;
+    }
+    if (ui_.view() == ui::TrackFxUi::View::spectrum) {
+        ui_.show(slot);
+    }
+    (void)ui_.pick(slot, v.chain, now_ms_);
+}
+
+bool TrackFxComponent::escape()
+{
+    if (!ui_.picked()) {
+        return false;
+    }
+    ui_.end_pick();
+    if (isVisible()) {
+        after_change();
+    }
+    return true;
+}
+
+void TrackFxComponent::set_assigning(bool on)
+{
+    if (on && ui_.picked()) {
+        ui_.end_pick(); // no pick while assigning
+        if (isVisible()) {
+            after_change();
+        }
+    }
+    assigning_ = on;
 }
 
 } // namespace pun::app

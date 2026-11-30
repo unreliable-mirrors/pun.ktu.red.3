@@ -69,7 +69,7 @@ std::vector<std::string> every_app_action()
     // TRACK FX: every kind, every effect's controls, pinned too.
     {
         using K = u::TrackFxAction::Kind;
-        for (int k = 0; k <= static_cast<int>(K::spectrum_pre); ++k) { // PAGE, VIEW and PRE / POST too (#219, #225)
+        for (int k = 0; k <= static_cast<int>(K::move_undo); ++k) { // PAGE, VIEW, PRE / POST (#219, #225), the picks and moves (#230)
             u::TrackFxAction a;
             a.kind = static_cast<K>(k);
             a.slot = 1;

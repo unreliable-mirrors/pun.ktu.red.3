@@ -1250,6 +1250,10 @@ bool FrameComponent::keyPressed(const juce::KeyPress& key)
     if (key.getKeyCode() == juce::KeyPress::escapeKey && !learn_esc && visuals_->escape()) {
         return true;
     }
+    // TRACK FX (issue #230): Esc ends a pick.
+    if (key.getKeyCode() == juce::KeyPress::escapeKey && !learn_esc && track_fx_.isShowing() && track_fx_.escape()) {
+        return true;
+    }
     // The keymap editor (issue #201): Esc goes back to SHAPE.
     if (!learn_esc && keymap_editor_.isVisible() && keymap_editor_.key_pressed(key)) {
         return true;
@@ -1440,6 +1444,7 @@ void FrameComponent::tick()
             track_fx_.set_colour(theme::track_colour(list.colour_at(*pos)));
         }
         track_fx_.set_track_label(track_label(sel));
+        track_fx_.set_assigning(assign_->active()); // issue #230: no pick while assigning
         track_fx_.tick(dirty, start);
         master_tab_.tick(dirty, start); // MASTER (issue #87)
         modulators_.tick(dirty, start); // MODULATORS (issue #120)

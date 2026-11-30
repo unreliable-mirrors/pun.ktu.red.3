@@ -470,15 +470,109 @@ public:
     [[nodiscard]] bool pre() const noexcept { return pre_; }
     void set_pre(bool pre) noexcept { pre_ = pre; }
 
+    // PICK + ARROWS (issue #230, ADR 0266). Times are the app's clock (ms).
+    // - A tap on a full slot's name picks it (a filled slot, in SLOTS, no
+    //   strip open); a tap on the picked one's name ends the pick. One pick
+    //   at a time. pick() says whether the slot is picked now.
+    // - The pick ends after pick_timeout_ms without a pick or a move, on
+    //   end_pick() (Esc, assign mode, folding, another track), and in
+    //   validate() when it can't stay: a strip opens, VIEW = SPECTRUM, the
+    //   page turns away from it, the slot empties.
+    // - A move moves the picked slot, else the last slot touched (a control,
+    //   ON, a pick; learned controls too): move_slot().
+    // - moved_fx(): after the engine moved `from` one step (`direction`):
+    //   the pick and the last touched follow the effect; crossing 4 | 5 in
+    //   SLOTS the page follows; the moved slot flashes (move_flash_ms); the
+    //   note says what moved ("REVERB TO SLOT 5 · AUTOPAN TO 4 · PAGE
+    //   5-8"; no page at 64) and UNDO MOVE is offered for move_undo_ms.
+    //   Moves of the same effect of the same track while UNDO is offered are
+    //   one run: UNDO takes the effect back to where the run began.
+    // - expire(): the timers run out (`hold`: learning, the pick and UNDO
+    //   wait). True when something shown changed.
+    [[nodiscard]] std::optional<std::size_t> picked() const noexcept { return picked_; }
+    bool pick(std::size_t slot, const engine::FxChainStatus& chain, double now_ms) noexcept;
+    void end_pick() noexcept { picked_.reset(); }
+    void touched(std::size_t slot) noexcept;
+    [[nodiscard]] std::optional<std::size_t> last_touched() const noexcept { return touched_; }
+    [[nodiscard]] std::optional<std::size_t> move_slot() const noexcept { return picked_ ? picked_ : touched_; }
+    void moved_fx(std::size_t from, int direction, const engine::FxChainStatus& after, std::size_t track, double now_ms,
+                  bool folded);
+    // UNDO MOVE: the effect's slot now and the slot it goes back to, while
+    // offered for `track` and the effect is still where the run left it.
+    struct UndoMove {
+        std::size_t at = 0;
+        std::size_t to = 0;
+    };
+    [[nodiscard]] std::optional<UndoMove> undo_move(const engine::FxChainStatus& chain, std::size_t track,
+                                                    double now_ms) const noexcept;
+    // After the engine took the effect back: flash, the pick follows, the
+    // page too, the note ("UNDONE · REVERB BACK TO SLOT 4"); UNDO is gone.
+    void undone(const UndoMove& undo, const engine::FxChainStatus& after, double now_ms, bool folded);
+    // The moved slot's flash (lavender frame) and the note under UNDO MOVE.
+    [[nodiscard]] std::optional<std::size_t> move_flash() const noexcept { return flash_; }
+    void flash(std::size_t slot, double now_ms) noexcept;
+    [[nodiscard]] const std::string& move_note() const noexcept { return note_; }
+    [[nodiscard]] bool undo_offered() const noexcept { return undo_.has_value(); }
+    bool expire(double now_ms, bool hold) noexcept;
+    // Another track shown: no pick, nothing touched, no note or UNDO.
+    void forget_moves() noexcept;
+
 private:
     void close_on(std::size_t slot) noexcept;
+    void follow_page(std::size_t from, std::size_t to) noexcept;
 
     Mode mode_ = Mode::slots;
     std::size_t strip_ = 0;
     std::size_t page_ = 0;
     View view_ = View::slots;
     bool pre_ = false;
+    // Issue #230.
+    struct UndoRun {
+        std::size_t track = 0;
+        std::size_t from = 0; // where the run began
+        std::size_t at = 0;   // where the effect is now
+        engine::EffectType type = engine::EffectType::none;
+    };
+    std::optional<std::size_t> picked_;
+    double pick_until_ = 0.0;
+    std::optional<std::size_t> touched_;
+    std::optional<std::size_t> flash_;
+    double flash_until_ = 0.0;
+    std::string note_;
+    double note_until_ = 0.0;
+    std::optional<UndoRun> undo_;
 };
+
+namespace track_fx {
+// Issue #230 (ADR 0266): the pick's timeout, the moved slot's flash, how long
+// the note and UNDO MOVE show; the picked head's arrows (44 px each).
+inline constexpr double pick_timeout_ms = 5000.0;
+inline constexpr double move_flash_ms = 1200.0;
+inline constexpr double move_undo_ms = 5000.0;
+inline constexpr double undone_note_ms = 2500.0;
+inline constexpr int arrow_w = 44;
+inline constexpr int pick_name_wide = 200; // narrower: the type's code alone between the arrows ("◂ DLY ▸")
+} // namespace track_fx
+
+// The picked head's parts (issue #230): ◂ its left 44 px, ▸ its right 44 px,
+// the name between them (4 px apart under 200 px, 6 from 200).
+struct TrackFxPickHead {
+    Rect left;
+    Rect name;
+    Rect right;
+};
+[[nodiscard]] TrackFxPickHead layout_track_fx_pick_head(const Rect& head) noexcept;
+// Whether ◂ / ▸ of a picked slot can move it (dotted at the ends: no wrap).
+[[nodiscard]] constexpr bool track_fx_can_move(std::size_t slot, int direction) noexcept
+{
+    return direction < 0 ? slot > 0 : slot + 1 < track_fx_slots;
+}
+// The note after a move of `from` to `to` ("REVERB TO SLOT 5 · AUTOPAN TO 4
+// · PAGE 5-8"; into a hole "REVERB TO SLOT 5"), and after UNDO ("UNDONE ·
+// REVERB BACK TO SLOT 4"); `page`: the page turned to follow.
+[[nodiscard]] std::string track_fx_move_note(const engine::FxChainStatus& after, std::size_t from, std::size_t to,
+                                             bool page);
+[[nodiscard]] std::string track_fx_undo_note(const engine::FxChainStatus& after, std::size_t to, bool page);
 
 // The points the tab's spectrum wants (issue #225): POST and PRE of the
 // shown track. TRACK FX shown at 220 / 400 in SPECTRUM: the tap drawn filled,
@@ -531,6 +625,10 @@ struct TrackFxAction {
         solo, // issue #177
         page, // issue #219 (ADR 0248): PAGE, a press flips
         view, spectrum_pre, // issue #225 (ADR 0255): VIEW and PRE / POST, a press flips; the tab's
+        // Issue #230 (ADR 0266): a press picks slot N (or ends its pick);
+        // moves the picked slot (else the last touched) one left / right;
+        // UNDO MOVE. The tab's, never pinned.
+        fx_pick, move_left, move_right, move_undo,
     };
     Kind kind = Kind::bypass;
     std::size_t slot = 0;             // fx_on, fx_control
@@ -543,8 +641,10 @@ struct TrackFxAction {
 // "trackfx_comp_auto", "trackfx_comp_thresh", "trackfx_level", "trackfx_pan",
 // "trackfx_mute", "trackfx_solo",
 // "trackfx_cue", "trackfx_clip", "trackfx_page", "trackfx_view",
-// "trackfx_spectrum_pre"; pinned: "trackfx_t03_fx1_on" (engine track 3,
-// 1-based). PAGE, VIEW and PRE / POST are the tab's, never pinned.
+// "trackfx_spectrum_pre", "trackfx_fx3_pick", "trackfx_move_left",
+// "trackfx_move_right", "trackfx_move_undo"; pinned: "trackfx_t03_fx1_on"
+// (engine track 3, 1-based). PAGE, VIEW, PRE / POST, the picks, the moves and
+// UNDO are the tab's, never pinned.
 [[nodiscard]] std::string track_fx_action_name(const TrackFxAction& action);
 [[nodiscard]] std::optional<TrackFxAction> parse_track_fx_action(std::string_view name);
 // A knob (an effect's tile, COMP's, Level, Pan): a value action.
@@ -581,6 +681,10 @@ struct TrackFxDemo {
     bool pre = false;
     std::optional<double> readout_hz;
     bool demo_audio = false;
+    // Issue #230: this slot picked, then moved this many slots right (the
+    // flash, the note and UNDO MOVE); the demo's pick, flash and note stay.
+    std::optional<std::size_t> pick;
+    int pick_moves = 0;
 };
 // empty, n4, tremolo, distortion, bitcrusher, filter, lofi, autopan,
 // delayreverb (issue #220), eq (issue #228), comp, mix, mute, cue, clip,
@@ -589,7 +693,9 @@ struct TrackFxDemo {
 // empty), n6p2 (on page 5-8), n6add (+ ADD on slot 8), n6edit (the edit
 // strip on slot 4); issue #225: spec (n6 in SPECTRUM, the readout at
 // 1.2 kHz, the demo's mix), specpre (the same on PRE); eq has the demo's
-// mix too (its picture's faint spectrum at 400).
+// mix too (its picture's faint spectrum at 400); issue #230: pick (n6 with
+// slot 3 picked), pickmove (n6, slot 4 picked and moved to 5: page 5-8, the
+// flash, the note and UNDO MOVE).
 [[nodiscard]] std::optional<TrackFxDemo> parse_track_fx_demo(std::string_view name);
 // The meters for the demo: slot peaks, the channel's, the last 8 bars, GR, CLIP.
 void demo_track_fx_state(ViewState& state, const TrackFxDemo& demo, std::size_t track, double now_ms);

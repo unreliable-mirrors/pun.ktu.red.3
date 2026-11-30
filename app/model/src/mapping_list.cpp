@@ -138,6 +138,7 @@ constexpr Word parts[] = {
     {"lo", "LO"}, {"hi", "HI"}, {"key", "KEY"}, {"axis", "AXIS"}, {"zone", "ZONE"}, {"audition", "AUDITION"},
     {"range", "RANGE"}, {"replace", "REPLACE"}, {"done", "DONE"}, {"view", "VIEW"},
     {"pick", "PICK"}, {"split", "SPLIT"}, {"merge", "MERGE"}, {"delete", "DELETE"}, // issue #202
+    {"move", "MOVE"}, // issue #230: TRACK FX MOVE LEFT / RIGHT / UNDO
     // Plain words.
     {"slice", "SLICE"}, {"parts", "PARTS"}, {"grid", "GRID"}, {"choke", "CHOKE"}, {"info", "INFO"},
     {"age", "AGE"}, {"wow", "WOW"}, {"flutter", "FLUTTER"}, {"hiss", "HISS"}, {"crackle", "CRACKLE"},

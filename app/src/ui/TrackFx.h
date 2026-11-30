@@ -41,6 +41,19 @@
 // - MIDI learn: every part is an app action that follows the selected track
 //   (ui::TrackFxAction); while learning, a tap picks a part and the tags
 //   show; knobs are value actions.
+// - PICK + ARROWS (issue #230, ADR 0266): at 220 / 400 in SLOTS a tap on a
+//   full slot's name picks it: lavender ◂ ▸ in its head (the ON square goes;
+//   at 1280 "◂ DLY ▸"), a lavender frame round it, its tiles and picture
+//   dim and take no touches. Each arrow moves it one slot (the engine's
+//   neighbour MOVE), the pick follows, the page follows across 4 | 5; the
+//   moved slot flashes (a 3 px lavender frame, 1.2 s) and a note with UNDO
+//   MOVE shows at the slots' bottom left for 5 s. The pick ends on a tap on
+//   the name, Esc, 5 s without a move, a strip, VIEW, PAGE, folding, assign
+//   mode or another track. Learned: trackfx_fxN_pick, trackfx_move_left /
+//   _right (the picked slot, else the last touched; at 64 and in SPECTRUM
+//   too), trackfx_move_undo. Learning, a tap on a name picks it as well
+//   (picking is silent), so its arrows and UNDO MOVE can be learned; the
+//   pick and UNDO wait while learning.
 // No part takes keyboard focus (Control, 0102). The logic is in
 // pun/ui/track_fx.hpp, unit tested.
 
@@ -57,7 +70,9 @@
 #include <array>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace pun::app {
@@ -73,6 +88,7 @@ public:
         solo,
         cue, master, picture, comp_curve,
         view, spec_head, spec_taps, // issue #225 (ADR 0255): VIEW, the heads above the spectrum, PRE / POST
+        move_note, move_undo,       // issue #230 (ADR 0266): the note after a move and UNDO MOVE
     };
     TfxPart(TrackFxComponent& owner, Kind kind, int index = 0);
 
@@ -129,6 +145,14 @@ public:
     [[nodiscard]] ChoiceTile& comp_auto() noexcept { return *comp_auto_; }
     // Debug (--demo-track-fx): a strip open.
     void show_demo(const ui::TrackFxDemo& demo);
+    // Issue #230: Esc ends a pick (true: it did); assign mode on ends it and
+    // takes no picks.
+    bool escape();
+    void set_assigning(bool on);
+    // The bounds the pick's and the flash's frames are drawn round (empty:
+    // none shown), for tests.
+    [[nodiscard]] juce::Rectangle<int> pick_frame() const noexcept { return pick_drawn_; }
+    [[nodiscard]] juce::Rectangle<int> move_flash_frame() const noexcept { return flash_drawn_; }
 
     void paint(juce::Graphics& g) override;
     void paintOverChildren(juce::Graphics& g) override;
@@ -174,6 +198,7 @@ private:
     struct Hit {
         ui::Rect rect;
         std::string action;
+        int pick = -1; // issue #230: a slot's name, learning, picks it too
     };
 
     [[nodiscard]] std::size_t track() const noexcept;
@@ -196,6 +221,20 @@ private:
                     const juce::String& flash) const;
     void toggle_on(std::size_t slot);
     void swap_with(std::size_t slot);
+    // Issue #230: the slot whose arrows show (picked, at 220 / 400 in SLOTS);
+    // a move of the picked (else last touched) slot; UNDO MOVE; a learned
+    // pick; the picked head; the note and UNDO MOVE placed; the frames.
+    [[nodiscard]] std::optional<std::size_t> shown_pick() const noexcept;
+    bool move_fx(int direction);
+    bool undo_move();
+    void learned_pick(std::size_t slot);
+    void paint_pick_head(juce::Graphics& g, juce::Rectangle<int> r, std::size_t slot) const;
+    [[nodiscard]] bool toast_shown() const;
+    [[nodiscard]] bool undo_shown() const;
+    [[nodiscard]] juce::String toast_text() const;
+    void place_toast();
+    void update_frames();
+    [[nodiscard]] bool folded() const noexcept { return height_ == ui::BottomHeight::folded; }
     // Issue #225: want the points shown, let go of the rest (and all of them
     // when hidden or gone); the spectrum's analyzers and caption.
     void update_spectrum();
@@ -256,6 +295,17 @@ private:
     ui::TrackFxSpectrumWants held_;
     std::size_t held_track_ = 0;
     ui::TrackFxUi::View last_view_ = ui::TrackFxUi::View::slots;
+
+    // Issue #230: the note and UNDO MOVE, the frames as drawn, the clock,
+    // the track the moves are about, assign mode, the demo's held pick.
+    std::unique_ptr<TfxPart> move_note_, move_undo_;
+    juce::Rectangle<int> pick_drawn_, flash_drawn_;
+    double now_ms_ = 0.0;
+    std::size_t moves_track_ = ui::max_tracks;
+    bool assigning_ = false;
+    bool demo_hold_ = false;
+    std::optional<std::pair<std::size_t, int>> demo_pick_; // the slot, its moves right
+    std::optional<std::size_t> demo_flash_;
 
     std::vector<Hit> hits_;
     juce::String laid_key_;

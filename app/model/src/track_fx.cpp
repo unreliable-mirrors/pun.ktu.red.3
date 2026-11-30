@@ -2001,6 +2001,15 @@ void TrackFxUi::close_on(std::size_t slot) noexcept
 
 void TrackFxUi::validate(const engine::FxChainStatus& chain) noexcept
 {
+    // Issue #230: the pick stays only on a filled slot of the page shown, in
+    // SLOTS with no strip open.
+    if (picked_ && (mode_ != Mode::slots || view_ != View::slots || *picked_ >= track_fx_slots ||
+                    chain.slots[*picked_].type == EffectType::none || track_fx_page_of(*picked_) != page_)) {
+        picked_.reset();
+    }
+    if (undo_ && (undo_->at >= track_fx_slots || chain.slots[undo_->at].type != undo_->type)) {
+        undo_.reset(); // the chain changed under it: nothing to take back
+    }
     if (mode_ == Mode::slots || strip_ >= track_fx_slots) {
         return;
     }
@@ -2008,6 +2017,181 @@ void TrackFxUi::validate(const engine::FxChainStatus& chain) noexcept
     if ((mode_ == Mode::add && filled) || (mode_ != Mode::add && !filled)) {
         mode_ = Mode::slots;
     }
+}
+
+// ---------------------------------------------------------------------------
+// PICK + ARROWS (issue #230, ADR 0266)
+
+bool TrackFxUi::pick(std::size_t slot, const engine::FxChainStatus& chain, double now_ms) noexcept
+{
+    if (slot >= track_fx_slots || mode_ != Mode::slots || view_ != View::slots ||
+        chain.slots[slot].type == EffectType::none) {
+        return false;
+    }
+    touched_ = slot;
+    if (picked_ == slot) {
+        picked_.reset(); // a tap on the picked one's name ends it
+        return false;
+    }
+    picked_ = slot;
+    page_ = track_fx_page_of(slot);
+    pick_until_ = now_ms + track_fx::pick_timeout_ms;
+    return true;
+}
+
+void TrackFxUi::touched(std::size_t slot) noexcept
+{
+    if (slot < track_fx_slots) {
+        touched_ = slot;
+    }
+}
+
+void TrackFxUi::follow_page(std::size_t from, std::size_t to) noexcept
+{
+    if (view_ == View::slots && track_fx_page_of(from) != track_fx_page_of(to)) {
+        page_ = track_fx_page_of(to);
+    }
+}
+
+void TrackFxUi::flash(std::size_t slot, double now_ms) noexcept
+{
+    if (slot < track_fx_slots) {
+        flash_ = slot;
+        flash_until_ = now_ms + track_fx::move_flash_ms;
+    }
+}
+
+void TrackFxUi::moved_fx(std::size_t from, int direction, const engine::FxChainStatus& after, std::size_t track,
+                         double now_ms, bool folded)
+{
+    const auto to_i = static_cast<std::ptrdiff_t>(from) + direction;
+    if (from >= track_fx_slots || to_i < 0 || to_i >= static_cast<std::ptrdiff_t>(track_fx_slots)) {
+        return;
+    }
+    const auto to = static_cast<std::size_t>(to_i);
+    if (picked_ == from) {
+        picked_ = to;
+        pick_until_ = now_ms + track_fx::pick_timeout_ms;
+    }
+    touched_ = to;
+    const auto page_before = page_;
+    follow_page(from, to);
+    flash(to, now_ms);
+    note_ = track_fx_move_note(after, from, to, page_ != page_before && !folded);
+    note_until_ = now_ms + track_fx::move_undo_ms;
+    // One run: the same effect of the same track, moved again while UNDO is offered.
+    if (undo_ && undo_->track == track && undo_->at == from) {
+        undo_->at = to;
+    } else {
+        undo_ = UndoRun{track, from, to, after.slots[to].type};
+    }
+    if (undo_->at == undo_->from) {
+        undo_.reset(); // back where it began: nothing to undo
+    }
+}
+
+std::optional<TrackFxUi::UndoMove> TrackFxUi::undo_move(const engine::FxChainStatus& chain, std::size_t track,
+                                                        double now_ms) const noexcept
+{
+    if (!undo_ || undo_->track != track || now_ms >= note_until_ || undo_->at >= track_fx_slots ||
+        chain.slots[undo_->at].type != undo_->type || undo_->at == undo_->from) {
+        return std::nullopt;
+    }
+    return UndoMove{undo_->at, undo_->from};
+}
+
+void TrackFxUi::undone(const UndoMove& undo, const engine::FxChainStatus& after, double now_ms, bool folded)
+{
+    if (undo.at >= track_fx_slots || undo.to >= track_fx_slots) {
+        return;
+    }
+    if (picked_ == undo.at) {
+        picked_ = undo.to;
+        pick_until_ = now_ms + track_fx::pick_timeout_ms;
+    }
+    touched_ = undo.to;
+    const auto page_before = page_;
+    follow_page(undo.at, undo.to);
+    flash(undo.to, now_ms);
+    note_ = track_fx_undo_note(after, undo.to, page_ != page_before && !folded);
+    note_until_ = now_ms + track_fx::undone_note_ms;
+    undo_.reset();
+}
+
+bool TrackFxUi::expire(double now_ms, bool hold) noexcept
+{
+    bool changed = false;
+    if (hold) {
+        // Learning: the pick and UNDO wait (their time starts again after).
+        if (picked_) {
+            pick_until_ = std::max(pick_until_, now_ms + track_fx::pick_timeout_ms);
+        }
+        if (!note_.empty()) {
+            note_until_ = std::max(note_until_, now_ms + track_fx::move_undo_ms);
+        }
+    }
+    if (picked_ && now_ms >= pick_until_) {
+        picked_.reset();
+        changed = true;
+    }
+    if (flash_ && now_ms >= flash_until_) {
+        flash_.reset();
+        changed = true;
+    }
+    if (!note_.empty() && now_ms >= note_until_) {
+        note_.clear();
+        undo_.reset();
+        changed = true;
+    }
+    return changed;
+}
+
+void TrackFxUi::forget_moves() noexcept
+{
+    picked_.reset();
+    touched_.reset();
+    flash_.reset();
+    note_.clear();
+    undo_.reset();
+}
+
+TrackFxPickHead layout_track_fx_pick_head(const Rect& head) noexcept
+{
+    const int a = std::min(track_fx::arrow_w, head.w / 3);
+    const int gap = head.w >= track_fx::pick_name_wide ? 6 : 4;
+    TrackFxPickHead p;
+    p.left = Rect{head.x, head.y, a, head.h};
+    p.right = Rect{head.right() - a, head.y, a, head.h};
+    p.name = Rect{head.x + a + gap, head.y, std::max(0, head.w - 2 * (a + gap)), head.h};
+    return p;
+}
+
+std::string track_fx_move_note(const engine::FxChainStatus& after, std::size_t from, std::size_t to, bool page)
+{
+    if (from >= track_fx_slots || to >= track_fx_slots || after.slots[to].type == EffectType::none) {
+        return {};
+    }
+    std::string s = track_fx_name(after.slots[to].type) + " TO SLOT " + std::to_string(to + 1);
+    if (after.slots[from].type != EffectType::none) {
+        s += std::string(dot) + track_fx_name(after.slots[from].type) + " TO " + std::to_string(from + 1);
+    }
+    if (page) {
+        s += std::string(dot) + "PAGE " + track_fx_page_name(track_fx_page_of(to));
+    }
+    return s;
+}
+
+std::string track_fx_undo_note(const engine::FxChainStatus& after, std::size_t to, bool page)
+{
+    if (to >= track_fx_slots || after.slots[to].type == EffectType::none) {
+        return {};
+    }
+    std::string s = "UNDONE" + std::string(dot) + track_fx_name(after.slots[to].type) + " BACK TO SLOT " +
+                    std::to_string(to + 1);
+    if (page) {
+        s += std::string(dot) + "PAGE " + track_fx_page_name(track_fx_page_of(to));
+    }
+    return s;
 }
 
 std::array<std::string, track_fx_edit_count> track_fx_edit_available(const engine::FxChainStatus& chain, std::size_t slot)
@@ -2190,6 +2374,11 @@ std::string track_fx_action_name(const TrackFxAction& a)
     case Kd::page: return std::string(prefix) + "page"; // issue #219: the tab's, never pinned
     case Kd::view: return std::string(prefix) + "view"; // issue #225: the tab's too
     case Kd::spectrum_pre: return std::string(prefix) + "spectrum_pre";
+    // Issue #230: the tab's too.
+    case Kd::fx_pick: return std::string(prefix) + "fx" + std::to_string(a.slot + 1) + "_pick";
+    case Kd::move_left: return std::string(prefix) + "move_left";
+    case Kd::move_right: return std::string(prefix) + "move_right";
+    case Kd::move_undo: return std::string(prefix) + "move_undo";
     }
     return s;
 }
@@ -2212,6 +2401,11 @@ std::optional<TrackFxAction> parse_track_fx_action(std::string_view name)
     }
     if (name == "spectrum_pre") {
         a.kind = Kd::spectrum_pre;
+        return a;
+    }
+    // Issue #230 (ADR 0266): the moves and UNDO MOVE.
+    if (name == "move_left" || name == "move_right" || name == "move_undo") {
+        a.kind = name == "move_left" ? Kd::move_left : name == "move_right" ? Kd::move_right : Kd::move_undo;
         return a;
     }
     if (name.size() > 4 && name[0] == 't' && name[3] == '_') {
@@ -2264,6 +2458,11 @@ std::optional<TrackFxAction> parse_track_fx_action(std::string_view name)
     const auto rest = name.substr(4);
     if (rest == "on") {
         a.kind = Kd::fx_on;
+    } else if (rest == "pick") {
+        if (a.track) {
+            return std::nullopt; // issue #230: the tab's, never pinned
+        }
+        a.kind = Kd::fx_pick;
     } else if (known_key(rest)) {
         a.kind = Kd::fx_control;
         a.key = std::string(rest);
@@ -2411,8 +2610,8 @@ std::optional<TrackFxDemo> parse_track_fx_demo(std::string_view name)
         d.fx = {{0, T::tremolo}, {1, T::distortion}};
         d.mode = Mode::replace;
         d.strip = 1;
-    } else if (name == "n6" || name == "n6p2" || name == "n6add" || name == "n6edit" || name == "spec" ||
-               name == "specpre") {
+    } else if (name == "n6" || name == "n6p2" || name == "n6add" || name == "n6edit" || name == "spec" || name == "pick" ||
+               name == "pickmove" || name == "specpre") {
         // Issue #219: 6 of 8 slots, a BITCRUSHER off on page 5-8, 7 and 8 empty.
         using A = AutopanEffect;
         using L = engine::LofiEffect;
@@ -2437,6 +2636,11 @@ std::optional<TrackFxDemo> parse_track_fx_demo(std::string_view name)
             d.pre = name == "specpre";
             d.readout_hz = 1200.0;
             d.demo_audio = true;
+        } else if (name == "pick") { // issue #230: TREMOLO in slot 3 picked
+            d.pick = 2;
+        } else if (name == "pickmove") { // LO-FI picked in slot 4, moved to 5 (AUTOPAN to 4, page 5-8)
+            d.pick = 3;
+            d.pick_moves = 1;
         }
     } else {
         return std::nullopt;
