@@ -17,7 +17,7 @@
 //   controls' value actions in reading order (choices, switches and buttons
 //   left out), whether it follows the selected track (its id is the same on
 //   every track), and where it is on screen: its areas (a tap or drag in one
-//   focuses it; the lavender frame goes round each) and each control's
+//   focuses it) and each control's
 //   rect (its K tag). A panel that isn't shown keeps its controls and has
 //   no areas: the knobs still drive it.
 // - Routing a CC (route_knob): a learned binding does its own job; else,
@@ -62,7 +62,7 @@ struct KnobPanel {
     std::string id;
     std::vector<std::string> controls; // value actions, reading order
     bool follows_track = false;
-    std::vector<Rect> areas;           // where a tap focuses it, framed; none: not shown
+    std::vector<Rect> areas;           // where a tap focuses it; none: not shown
     std::vector<Rect> control_rects;   // by control (may be shorter); empty: not shown
     friend bool operator==(const KnobPanel&, const KnobPanel&) = default;
 };

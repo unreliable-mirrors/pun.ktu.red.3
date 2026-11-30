@@ -5,7 +5,7 @@
 // a TRACK FX slot (a choice in it) focuses it; unlearned CCs then turn its
 // tiles by knob number (the lowest CC knob 1), relatively; knobs past its
 // tiles stay free (the control touched last); a learned CC keeps its job;
-// the lavender frame and the K tags (a few seconds); the focus follows the
+// the K tags (a few seconds; no frame, ADR 0279); the focus follows the
 // selected track and is cleared when the slot is empty there or its effect
 // goes; MIDI learn pauses it; at 400 the second-level tile comes last. A
 // MIDI FX slot: its row tile focuses it, the detail's Gate and Swing turn.
@@ -171,13 +171,13 @@ TEST_CASE("panel knobs ui: a tapped TRACK FX slot's tiles on knobs 1..N; past N 
     CHECK(value(DistortionEffect::drive) == Approx(drive0));
 
     // A tap on DISTORTION's Type (a choice: not the free knob's target)
-    // focuses slot 2: the frame round it, K1-K4 on Drive, Tone, Mix, Out.
+    // focuses slot 2: its area round the slot, K1-K4 on Drive, Tone, Mix, Out.
     tap(*tab.slot_control(1, ctl("type")));
     CHECK(panels.focus_model().id() == "trackfx_fx2");
     CHECK_FALSE(free.model().has_target());
     const auto slot = juce::Rectangle<int>(tab.tab_layout().slots[1].x, tab.tab_layout().slots[1].y,
                                            tab.tab_layout().slots[1].w, tab.tab_layout().slots[1].h);
-    CHECK(panels.frame_bounds() == slot.expanded(2));
+    CHECK(panels.focus_area() == slot.expanded(2));
     {
         const auto tags = panels.shown_tags();
         REQUIRE(tags.size() == 4);
@@ -243,12 +243,12 @@ TEST_CASE("panel knobs ui: a tapped TRACK FX slot's tiles on knobs 1..N; past N 
     frame();
     CHECK(value(DistortionEffect::drive) > drive1);
 
-    // The tags go after a few seconds; the frame stays.
+    // The tags go after a few seconds; the focus stays.
     for (int k = 0; k < 170; ++k) {
         frame();
     }
     CHECK(panels.shown_tags().empty());
-    CHECK(panels.frame_bounds() == slot.expanded(2));
+    CHECK(panels.focus_model().id() == "trackfx_fx2");
 
     // A tap on the other slot's head moves the focus (and picks it, issue
     // #230; a second tap ends the pick).
@@ -259,14 +259,13 @@ TEST_CASE("panel knobs ui: a tapped TRACK FX slot's tiles on knobs 1..N; past N 
     tap(*tab.slot_control(1, ctl("type")));
     CHECK(panels.focus_model().id() == "trackfx_fx2");
 
-    // MIDI learn pauses it: no turns, no taps, no frame or tags.
+    // MIDI learn pauses it: no turns, no taps, no tags.
     learn.start();
     frame();
     const float drive2 = value(DistortionEffect::drive);
     cc(20, 40);
     frame();
     CHECK(value(DistortionEffect::drive) == Approx(drive2));
-    CHECK(panels.frame_bounds().isEmpty());
     CHECK(panels.shown_tags().empty());
     learn.stop();
     frame();
@@ -290,7 +289,7 @@ TEST_CASE("panel knobs ui: a tapped TRACK FX slot's tiles on knobs 1..N; past N 
     frame();
     frame();
     CHECK_FALSE(panels.focus_model().has_focus());
-    CHECK(panels.frame_bounds().isEmpty());
+    CHECK(panels.focus_area().isEmpty());
 
     // Back on track 1, focused again; the effect removed clears it.
     REQUIRE(model.select_track(0));
@@ -398,7 +397,7 @@ TEST_CASE("panel knobs ui: a MIDI FX slot's row tile focuses it; its Gate and Sw
     cc(30, 64);
     cc(31, 64);
 
-    // A tap on the second's tile body: it opens and is focused; the frame round
+    // A tap on the second's tile body: it opens and is focused; its areas round
     // the tile and the detail; K1, K2 on Gate and Swing.
     {
         const auto& body = row.row_layout().body[1];
@@ -415,8 +414,8 @@ TEST_CASE("panel knobs ui: a MIDI FX slot's row tile focuses it; its Gate and Sw
         const auto tile = window.getLocalArea(gate, gate->getLocalBounds());
         CHECK(tags[0]->text() == "K1");
         CHECK(tags[0]->getRight() == tile.getRight());
-        const auto frame_box = panels.frame_bounds();
-        CHECK(frame_box.contains(window.getLocalArea(&row.detail(), row.detail().getLocalBounds())));
+        const auto area = panels.focus_area();
+        CHECK(area.contains(window.getLocalArea(&row.detail(), row.detail().getLocalBounds())));
     }
     const float gate0 = chain().slots[1].params.values[ArpMidiEffect::gate];
     const float swing0 = chain().slots[1].params.values[ArpMidiEffect::swing];

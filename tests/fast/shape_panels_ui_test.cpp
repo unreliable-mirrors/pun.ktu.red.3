@@ -192,12 +192,12 @@ TEST_CASE("shape panels ui: a tapped SHAPE group's controls on knobs 1..N; FM, t
     CHECK(zone().amp.attack_seconds == Approx(0.05));
     CHECK_FALSE(panels.focus_model().has_focus());
 
-    // A tap on Decay focuses the envelope: the frame round Envelope .. Release
+    // A tap on Decay focuses the envelope: its area round Envelope .. Release
     // (the VEL place too), K1-K4 on Attack, Decay, Sustain, Release.
     tap(ShapeCtl::decay);
     REQUIRE(panels.focus_model().id() == "shape_env");
     {
-        const auto box = panels.frame_bounds();
+        const auto box = panels.focus_area();
         CHECK(box.contains(bounds(ShapeCtl::envelope)));
         CHECK(box.contains(bounds(ShapeCtl::release)));
         CHECK_FALSE(box.contains(bounds(ShapeCtl::rec_into_a)));
@@ -334,7 +334,7 @@ TEST_CASE("shape panels ui: a tapped SHAPE group's controls on knobs 1..N; FM, t
     frame();
     frame();
     CHECK_FALSE(panels.focus_model().has_focus());
-    CHECK(panels.frame_bounds().isEmpty());
+    CHECK(panels.focus_area().isEmpty());
     // Its envelope, filter and FM are groups.
     tap(ShapeCtl::cutoff);
     REQUIRE(panels.focus_model().id() == "shape_filter");

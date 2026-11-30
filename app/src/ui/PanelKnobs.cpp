@@ -43,18 +43,6 @@ void KnobTag::paint(juce::Graphics& g)
     text_cache::draw(g, text_, getLocalBounds(), juce::Justification::centred, false, theme::background);
 }
 
-PanelFrameEdge::PanelFrameEdge()
-{
-    setInterceptsMouseClicks(false, false);
-    setWantsKeyboardFocus(false);
-    setOpaque(true);
-}
-
-void PanelFrameEdge::paint(juce::Graphics& g)
-{
-    g.fillAll(theme::lavender);
-}
-
 PanelKnobController::PanelKnobController(juce::Component& root) : root_(root)
 {
     root_.addMouseListener(this, true);
@@ -65,9 +53,6 @@ PanelKnobController::~PanelKnobController()
     root_.removeMouseListener(this);
     for (auto& t : tags_) {
         root_.removeChildComponent(t.get());
-    }
-    for (auto& e : edges_) {
-        root_.removeChildComponent(e.get());
     }
 }
 
@@ -182,7 +167,7 @@ juce::Component* PanelKnobController::top_of(juce::Component* c) const
 void PanelKnobController::restack(juce::Component& c, juce::Component* top)
 {
     // Just above the block it belongs to: whatever is stacked over that block
-    // (a panel, a strip, an overlay) stays over the frame and the tags too.
+    // (a panel, a strip, an overlay) stays over the tags too.
     if (top == nullptr) {
         c.toFront(false);
         return;
@@ -206,7 +191,6 @@ void PanelKnobController::place(double now_ms)
         juce::Component* top = nullptr;
         juce::String text; // tags
     };
-    std::vector<Want> edges;
     std::vector<Want> tags;
     std::vector<std::pair<std::string, int>> tagged;
     if (!is_paused() && focus_.has_focus()) {
@@ -226,22 +210,12 @@ void PanelKnobController::place(double now_ms)
         if (const int known = knob_count ? knob_count() : 0; known > 0) {
             n_tagged = std::min(n_tagged, static_cast<std::size_t>(known));
         }
-        for (std::size_t si = 0; focused != nullptr && si < sources_.size(); ++si) {
+        for (std::size_t si = 0; show_tags && si < sources_.size(); ++si) {
             const auto* p = ui::panel_by_id(by_source[si], focused->id);
             if (p == nullptr) {
                 continue;
             }
             juce::Component* top = top_of(sources_[si].block);
-            for (const auto& a : p->areas) {
-                const auto r = to_juce(a);
-                edges.push_back({r.withHeight(1), top, {}});
-                edges.push_back({r.withTop(r.getBottom() - 1), top, {}});
-                edges.push_back({r.withWidth(1), top, {}});
-                edges.push_back({r.withLeft(r.getRight() - 1), top, {}});
-            }
-            if (!show_tags) {
-                continue;
-            }
             for (std::size_t i = 0; i < p->control_rects.size() && i < n_tagged; ++i) {
                 const int k = static_cast<int>(i) + 1;
                 const auto r = ui::knob_tag_rect(p->control_rects[i], k);
@@ -258,10 +232,7 @@ void PanelKnobController::place(double now_ms)
     tagged_ = std::move(tagged);
 
     std::vector<std::pair<juce::Rectangle<int>, int>> placed;
-    placed.reserve(edges.size() + tags.size());
-    for (const auto& e : edges) {
-        placed.emplace_back(e.r, 0);
-    }
+    placed.reserve(tags.size());
     for (const auto& t : tags) {
         placed.emplace_back(t.r, t.text.getTrailingIntValue());
     }
@@ -291,7 +262,6 @@ void PanelKnobController::place(double now_ms)
             }
         }
     };
-    apply(edges_, edges, [] { return std::make_unique<PanelFrameEdge>(); });
     apply(tags_, tags, [] { return std::make_unique<KnobTag>(); });
     for (std::size_t i = 0; i < tags.size() && i < tags_.size(); ++i) {
         tags_[i]->set_text(tags[i].text);
@@ -325,12 +295,16 @@ std::vector<const KnobTag*> PanelKnobController::shown_tags() const
     return out;
 }
 
-juce::Rectangle<int> PanelKnobController::frame_bounds() const
+juce::Rectangle<int> PanelKnobController::focus_area() const
 {
     juce::Rectangle<int> u;
-    for (const auto& e : edges_) {
-        if (e->isVisible()) {
-            u = u.isEmpty() ? e->getBounds() : u.getUnion(e->getBounds());
+    if (!focus_.has_focus()) {
+        return u;
+    }
+    const auto all = panels();
+    if (const auto* p = ui::panel_by_id(all, focus_.id()); p != nullptr) {
+        for (const auto& a : p->areas) {
+            u = u.isEmpty() ? to_juce(a) : u.getUnion(to_juce(a));
         }
     }
     return u;

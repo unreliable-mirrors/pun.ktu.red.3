@@ -653,7 +653,7 @@ std::vector<ui::KnobPanel> MidiFxRowComponent::knob_panels() const
         auto p = knob_panel(i, type);
         if (row && tiles_[i]->isVisible()) {
             const auto& t = layout_.tiles[i];
-            p.areas.push_back(ui::Rect{t.x - 2, t.y - 2, t.w + 4, t.h + 4}); // the frame in the gap round it
+            p.areas.push_back(ui::Rect{t.x - 2, t.y - 2, t.w + 4, t.h + 4}); // the gap round it too
         }
         out.push_back(std::move(p));
     }

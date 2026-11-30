@@ -5,10 +5,11 @@
 // COMP head, LIMIT head and the meter focus COMP, LIMIT and the fader group;
 // unlearned CCs then turn their controls by knob number; knobs past N stay
 // free; VIEW: SPECTRUM keeps CUE MIX on its knob without a tag; the output
-// picker hides the frame and keeps the focus. The modulator editor: a tap
-// on it focuses the open modulator (an LFO: Rate, Phase, Track); a type
-// square turns it into an ENV (the list recomputes, the focus stays);
-// another modulator opened, or the modulator cleared, clears the focus.
+// picker hides the panel's areas and keeps the focus. No frame (ADR 0279).
+// The modulator editor: a tap on it focuses the open modulator (an LFO:
+// Rate, Phase, Track); a type square turns it into an ENV (the list
+// recomputes, the focus stays); another modulator opened, or the modulator
+// cleared, clears the focus.
 
 #include "FreeKnob.h"
 #include "MasterTab.h"
@@ -161,11 +162,11 @@ TEST_CASE("panel knobs ui: MASTER's COMP, LIMIT and the fader group on knobs 1..
         cc(k, 64);
     }
     // A tap on COMP's head (right of its ON square: nothing else happens):
-    // COMP focused, the frame round its section, K1-K5 on its knobs.
+    // COMP focused, its area round its section, K1-K5 on its knobs.
     auto& comp_head = tab.part(MasterPart::Kind::comp_head);
     click(comp_head, {comp_head.getWidth() - 20, comp_head.getHeight() / 2});
     CHECK(panels.focus_model().id() == "master_comp");
-    CHECK(panels.frame_bounds() == section(pun::ui::MasterSection::comp).expanded(2));
+    CHECK(panels.focus_area() == section(pun::ui::MasterSection::comp).expanded(2));
     {
         const auto tags = panels.shown_tags();
         REQUIRE(tags.size() == 5);
@@ -199,7 +200,7 @@ TEST_CASE("panel knobs ui: MASTER's COMP, LIMIT and the fader group on knobs 1..
     click(limit_head, {limit_head.getWidth() - 20, limit_head.getHeight() / 2});
     CHECK(panels.focus_model().id() == "master_limit");
     CHECK(panels.shown_tags().size() == 2);
-    CHECK(panels.frame_bounds() == section(pun::ui::MasterSection::limit).expanded(2));
+    CHECK(panels.focus_area() == section(pun::ui::MasterSection::limit).expanded(2));
     const float lrel0 = value(MasterCtl::limit_release);
     const float thresh1 = value(MasterCtl::comp_thresh);
     cc(21, 50);
@@ -208,7 +209,7 @@ TEST_CASE("panel knobs ui: MASTER's COMP, LIMIT and the fader group on knobs 1..
     CHECK(value(MasterCtl::comp_thresh) == Approx(thresh1)); // COMP no longer
 
     // The meter (beside the fader): the fader group. The master fader, CUE
-    // MIX and the CUE level on K1-K3; the frame round the fader's section and
+    // MIX and the CUE level on K1-K3; its areas round the fader's section and
     // round CUE MIX with the CUE level.
     click(tab.part(MasterPart::Kind::meter), tab.part(MasterPart::Kind::meter).getLocalBounds().getCentre());
     CHECK(panels.focus_model().id() == "master_out");
@@ -216,7 +217,7 @@ TEST_CASE("panel knobs ui: MASTER's COMP, LIMIT and the fader group on knobs 1..
     {
         const auto mix = to_juce(L.ctl[static_cast<std::size_t>(MasterCtl::cue_mix)]);
         const auto lvl = to_juce(L.ctl[static_cast<std::size_t>(MasterCtl::cue_level)]);
-        CHECK(panels.frame_bounds() == section(pun::ui::MasterSection::out).expanded(2).getUnion(mix.getUnion(lvl).expanded(2)));
+        CHECK(panels.focus_area() == section(pun::ui::MasterSection::out).expanded(2).getUnion(mix.getUnion(lvl).expanded(2)));
         CHECK(panels.tag_of("master_level") == 1);
         CHECK(panels.tag_of("master_cue_level") == 3);
     }
@@ -232,13 +233,13 @@ TEST_CASE("panel knobs ui: MASTER's COMP, LIMIT and the fader group on knobs 1..
     CHECK(value(MasterCtl::cue_level) < cue0);
 
     // VIEW: SPECTRUM hides the cue block: the focus and CUE MIX's knob stay,
-    // its tag and frame don't.
+    // its tag and area don't.
     tab.set_spectrum_view(true);
     frame();
     click(tab.part(MasterPart::Kind::meter), tab.part(MasterPart::Kind::meter).getLocalBounds().getCentre());
     CHECK(panels.focus_model().id() == "master_out");
     CHECK(panels.shown_tags().size() == 1);
-    CHECK(panels.frame_bounds() == section(pun::ui::MasterSection::out).expanded(2));
+    CHECK(panels.focus_area() == section(pun::ui::MasterSection::out).expanded(2));
     const float mix1 = value(MasterCtl::cue_mix);
     cc(21, 40);
     frame();
@@ -246,11 +247,11 @@ TEST_CASE("panel knobs ui: MASTER's COMP, LIMIT and the fader group on knobs 1..
     tab.set_spectrum_view(false);
     frame();
 
-    // The output picker over the tab: no frame, the focus and knobs kept.
+    // The output picker over the tab: no areas, the focus and knobs kept.
     click(tab.part(MasterPart::Kind::main_out), tab.part(MasterPart::Kind::main_out).getLocalBounds().getCentre());
     REQUIRE(tab.tab_ui().mode() != pun::ui::MasterUi::Mode::controls);
     CHECK(panels.focus_model().id() == "master_out");
-    CHECK(panels.frame_bounds().isEmpty());
+    CHECK(panels.focus_area().isEmpty());
     const float level1 = value(MasterCtl::level);
     cc(20, 10);
     frame();
@@ -333,13 +334,13 @@ TEST_CASE("panel knobs ui: the modulator editor's LFO, then ENV, on knobs 1..N; 
     for (int k = 20; k <= 25; ++k) {
         cc(k, 64);
     }
-    // M1 (an LFO) is open: a tap on its scope focuses it; the frame round the
+    // M1 (an LFO) is open: a tap on its scope focuses it; its area round the
     // editor; K1-K3 on Rate, Phase, Track.
     REQUIRE(tab.tab_ui().selected() == 0);
     REQUIRE(model.modulators().settings[0].type == ModType::lfo);
     tap(tab.part(ModPart::Kind::scope));
     CHECK(panels.focus_model().id() == "mod_m01");
-    CHECK(panels.frame_bounds() == to_juce(tab.tab_layout().editor).expanded(2));
+    CHECK(panels.focus_area() == to_juce(tab.tab_layout().editor).expanded(2));
     {
         const auto tags = panels.shown_tags();
         REQUIRE(tags.size() == 3);
@@ -389,7 +390,7 @@ TEST_CASE("panel knobs ui: the modulator editor's LFO, then ENV, on knobs 1..N; 
     tap(tab.tile(1));
     REQUIRE(tab.tab_ui().selected() == 1);
     CHECK_FALSE(panels.focus_model().has_focus());
-    CHECK(panels.frame_bounds().isEmpty());
+    CHECK(panels.focus_area().isEmpty());
 
     // Focused on M2, then cleared: the focus goes.
     tap(tab.part(ModPart::Kind::scope));

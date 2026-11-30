@@ -21,11 +21,11 @@
 //   control k moves, relatively, through `read` and `perform`; it returns
 //   true (taken). Else false: the free knob turns its target.
 // - tick() (once per frame): the focus follows the panels (cleared when its
-//   panel goes); the lavender frame (1 px, round each area) and the K tags
-//   (top right of each control on a knob) placed. They are small opaque
+//   panel goes); the K tags (top right of each control on a knob) placed:
+//   the only sign of the focus (ADR 0279: no frame). They are small opaque
 //   children of the root, stacked just above the block they belong to (so a
 //   panel or strip over that block covers them), and take no clicks.
-// - While `paused` (MIDI learn): no focus changes, no turns, no frame or tags.
+// - While `paused` (MIDI learn): no focus changes, no turns, no tags.
 //
 // Message thread only.
 
@@ -52,13 +52,6 @@ public:
 
 private:
     juce::String text_;
-};
-
-// One edge of the frame (1 px, lavender).
-class PanelFrameEdge final : public juce::Component {
-public:
-    PanelFrameEdge();
-    void paint(juce::Graphics& g) override;
 };
 
 class PanelKnobController final : private juce::MouseListener {
@@ -106,9 +99,10 @@ public:
     // KNOB tag moves left of the control's right edge for it.
     [[nodiscard]] int tag_of(const std::string& action) const;
     [[nodiscard]] int tag_inset(const std::string& action) const;
-    // For tests: the tags and edges shown.
+    // For tests: the tags shown, and the union of the focused panel's areas
+    // now (where a tap focuses it; empty: no focus, or not showing).
     [[nodiscard]] std::vector<const KnobTag*> shown_tags() const;
-    [[nodiscard]] juce::Rectangle<int> frame_bounds() const; // the union of the edges shown
+    [[nodiscard]] juce::Rectangle<int> focus_area() const;
 
 private:
     struct Source {
@@ -128,9 +122,8 @@ private:
     ui::PanelFocus focus_;
     bool hold_tags_ = false;
     std::vector<std::unique_ptr<KnobTag>> tags_;
-    std::vector<std::unique_ptr<PanelFrameEdge>> edges_;
     std::vector<std::pair<std::string, int>> tagged_; // action, knob
-    std::vector<std::pair<juce::Rectangle<int>, int>> placed_; // the edges (0) and tags (their knob) placed
+    std::vector<std::pair<juce::Rectangle<int>, int>> placed_; // the tags placed (their knob)
 };
 
 } // namespace pun::app
