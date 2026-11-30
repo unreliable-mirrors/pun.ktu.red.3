@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 unreliable-mirrors
 
-// The instruments pack builder (issue #247, ADR 0285, 0289): reads the pack's
+// The instruments pack builder (issue #247, ADR 0285, 0289; the BASIC
+// INSTRUMENTS pack, CC0-1.0, ADR 0294): reads the pack's
 // description (instruments-pack.json) and one recipe per instrument, picks
 // each instrument's samples from the CC0 sources, trims them (or finds a
 // loop for a sustained sound), sets the levels, encodes Ogg Vorbis, writes
@@ -129,6 +130,7 @@
 #include <juce_core/juce_core.h>
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdarg>
@@ -2158,7 +2160,7 @@ int run(const Options& o)
 {
     const juce::var pack = read_json(o.pack);
     p::PackInfo info;
-    info.name = text(pack, "name", "INSTRUMENTS");
+    info.name = text(pack, "name", "BASIC INSTRUMENTS");
     info.version = text(pack, "version");
     info.credits = text(pack, "credits");
     if (!p::PackFile::valid_version(info.version)) {
@@ -2203,7 +2205,13 @@ int run(const Options& o)
                                       [&](const Recipe& x) { return x.file == info.sounds[i].file; });
         readme += "- " + r.name + " (" + r.group + "): " + r.credit + "\r\n";
     }
-    std::string file_name = "pun-instruments-" + info.version + std::string(p::PackFile::extension);
+    // ADR 0294: pun-<name>-<version>.punk3pack, the name in lower case with
+    // hyphens for spaces ("BASIC INSTRUMENTS" -> pun-basic-instruments-1.0.0).
+    std::string stem;
+    for (const char c : info.name) {
+        stem += c == ' ' ? '-' : static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    }
+    std::string file_name = "pun-" + stem + "-" + info.version + std::string(p::PackFile::extension);
     const fs::path pack_path = o.out / file_name;
     if (!o.only.empty()) {
         say("\n(--only: the pack is written with these sounds alone)\n");

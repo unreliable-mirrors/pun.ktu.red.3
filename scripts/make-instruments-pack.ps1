@@ -1,11 +1,11 @@
 # SPDX-License-Identifier: AGPL-3.0-only
 # Copyright (C) 2026 unreliable-mirrors
 
-# Builds the INSTRUMENTS pack (issue #247, ADR 0285, 0289): the
-# make_instruments_pack tool (release preset) reads
+# Builds the BASIC INSTRUMENTS pack (issue #247, ADR 0285, 0289, 0294; CC0-1.0):
+# the make_instruments_pack tool (release preset) reads
 # tools/instruments/instruments-pack.json and its recipes, picks and processes
 # the samples from the CC0 sources (read only, never committed), writes each
-# instrument's .punk3sound and pun-instruments-<version>.punk3pack, and checks
+# instrument's .punk3sound and pun-basic-instruments-<version>.punk3pack, and checks
 # every instrument by rendering it. The report is printed and written to
 # build-report.txt in the output folder.
 #

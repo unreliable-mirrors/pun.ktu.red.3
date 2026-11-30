@@ -131,8 +131,9 @@ TEST_CASE("instruments tab: arrows step through the tab in row order, round at t
 
 TEST_CASE("instruments tab: the pack's texts", "[ui][instruments]")
 {
-    CHECK(u::pack_tile_text == "INSTRUMENTS PACK: FREE AT pun.ktu.red/3 \xc2\xb7 DROP IT HERE");
-    CHECK(u::is_pack_file("C:/Downloads/pun-instruments-1.0.0.punk3pack"));
+    // ADR 0294: the pack is BASIC INSTRUMENTS.
+    CHECK(u::pack_tile_text == "BASIC INSTRUMENTS PACK: FREE AT pun.ktu.red/3 \xc2\xb7 DROP IT HERE");
+    CHECK(u::is_pack_file("C:/Downloads/pun-basic-instruments-1.0.0.punk3pack"));
     CHECK(u::is_pack_file("x.PUNK3PACK"));
     CHECK_FALSE(u::is_pack_file("x.punk3sound"));
     CHECK_FALSE(u::is_pack_file("punk3pack"));
@@ -142,10 +143,13 @@ TEST_CASE("instruments tab: the pack's texts", "[ui][instruments]")
     CHECK(u::pack_version_text("2") == "2");
     CHECK(u::pack_version_text("1.0") == "1.0");
     CHECK(u::pack_title_text("Instruments", "1.0.0") == "INSTRUMENTS 1.0");
+    CHECK(u::pack_title_text("Basic Instruments", "1.0.0") == "BASIC INSTRUMENTS 1.0");
     CHECK(u::pack_installed_text("INSTRUMENTS", "1.0.0", 18) == "INSTRUMENTS 1.0 INSTALLED \xc2\xb7 18 SOUNDS");
+    CHECK(u::pack_installed_text("BASIC INSTRUMENTS", "1.0.0", 14) ==
+          "BASIC INSTRUMENTS 1.0 INSTALLED \xc2\xb7 14 SOUNDS");
     CHECK(u::pack_installed_text("INSTRUMENTS", "1", 1) == "INSTRUMENTS 1 INSTALLED \xc2\xb7 1 SOUND");
-    CHECK(u::pack_installing_text("C:/d/pun-instruments-1.0.0.punk3pack") ==
-          "INSTALLING PUN-INSTRUMENTS-1.0.0.PUNK3PACK...");
+    CHECK(u::pack_installing_text("C:/d/pun-basic-instruments-1.0.0.punk3pack") ==
+          "INSTALLING PUN-BASIC-INSTRUMENTS-1.0.0.PUNK3PACK...");
     CHECK(u::pack_checking_text(5, 18) == "INSTALLING PACK: CHECKED 5/18 SOUNDS");
     CHECK(u::pack_not_installed_text("A SOUND IS DAMAGED", "GRAND PIANO: A SAMPLE IS DAMAGED") ==
           "PACK NOT INSTALLED: A SOUND IS DAMAGED \xc2\xb7 GRAND PIANO: A SAMPLE IS DAMAGED");

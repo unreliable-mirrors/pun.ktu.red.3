@@ -81,8 +81,9 @@ struct InstrumentRow {
 // ---------------------------------------------------------------------------
 // The pack's texts
 
-// The wide tile without a pack (ADR 0285).
-inline constexpr std::string_view pack_tile_text = "INSTRUMENTS PACK: FREE AT pun.ktu.red/3 \xc2\xb7 DROP IT HERE";
+// The wide tile without a pack (ADR 0285; the pack's name, ADR 0294).
+inline constexpr std::string_view pack_tile_text =
+    "BASIC INSTRUMENTS PACK: FREE AT pun.ktu.red/3 \xc2\xb7 DROP IT HERE";
 // The chooser's filter.
 inline constexpr std::string_view pack_file_patterns = "*.punk3pack";
 // A file ending .punk3pack (any case).
@@ -94,7 +95,7 @@ inline constexpr std::string_view pack_file_patterns = "*.punk3pack";
 [[nodiscard]] std::string pack_title_text(std::string_view name, std::string_view version);
 // "INSTRUMENTS 1.0 INSTALLED · 18 SOUNDS" (1 SOUND).
 [[nodiscard]] std::string pack_installed_text(std::string_view name, std::string_view version, std::size_t sounds);
-// "INSTALLING PUN-INSTRUMENTS-1.0.0.PUNK3PACK..." (before the check counts),
+// "INSTALLING PUN-BASIC-INSTRUMENTS-1.0.0.PUNK3PACK..." (before the check counts),
 // then "INSTALLING PACK: CHECKED 5/18 SOUNDS".
 [[nodiscard]] std::string pack_installing_text(const std::filesystem::path& path);
 [[nodiscard]] std::string pack_checking_text(std::size_t done, std::size_t total);
