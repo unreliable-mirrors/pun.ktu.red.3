@@ -639,6 +639,23 @@ std::optional<float> ShapeComponent::knob_normal(std::string_view action) const
     return std::nullopt; // the zoom and the scroll: not touched
 }
 
+std::optional<int> ShapeComponent::choice_index(std::string_view action) const
+{
+    const auto a = ui::parse_shape_action(action);
+    if (!a || !a->ctl || !has_zone_) {
+        return std::nullopt;
+    }
+    return controls_->choice_index(*a->ctl);
+}
+
+void ShapeComponent::set_choice(std::string_view action, int option)
+{
+    const auto a = ui::parse_shape_action(action);
+    if (a && a->ctl && has_zone_) {
+        controls_->set_choice(*a->ctl, option);
+    }
+}
+
 std::optional<juce::Rectangle<int>> ShapeComponent::knob_rect(std::string_view action) const
 {
     const auto a = ui::parse_shape_action(action);

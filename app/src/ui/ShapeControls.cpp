@@ -885,6 +885,31 @@ std::optional<float> ShapeControls::knob_normal(ShapeCtl c) const
     return static_cast<const ValueControl*>(control)->normal();
 }
 
+std::optional<int> ShapeControls::choice_index(ShapeCtl c) const
+{
+    const auto kind = ui::shape_ctl_spec(c).kind;
+    const auto* control = controls_[idx(c)].get();
+    if ((kind != CtlKind::choice && kind != CtlKind::on) || control == nullptr || control->unavailable() ||
+        !has_zone_ || !ui::shape_ctl_in_view(c, env_view_, sound_view_)) {
+        return std::nullopt;
+    }
+    const auto& s = states_[idx(c)];
+    return kind == CtlKind::on ? (s.on ? 1 : 0) : s.index;
+}
+
+void ShapeControls::set_choice(ShapeCtl c, int option)
+{
+    if (!choice_index(c)) {
+        return;
+    }
+    if (ui::shape_ctl_spec(c).kind == CtlKind::on) {
+        on_changed(c, option != 0);
+        return;
+    }
+    const int n = static_cast<int>(ui::shape_ctl_choices(c).size());
+    choice_changed(c, std::clamp(option, 0, std::max(0, n - 1)));
+}
+
 std::vector<ui::KnobPanel> ShapeControls::knob_panels() const
 {
     if (!has_zone_) {

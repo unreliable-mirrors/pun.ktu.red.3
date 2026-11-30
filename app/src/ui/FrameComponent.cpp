@@ -2223,6 +2223,9 @@ std::optional<int> FrameComponent::choice_index(const std::string& action)
     if (const auto fx = ui::parse_midi_fx_action(action)) {
         return midi_fx_row_.choice_index(*fx);
     }
+    if (ui::parse_shape_action(action)) {
+        return sound_in_.shape().choice_index(action); // issue #241: SHAPE's
+    }
     return std::nullopt;
 }
 
@@ -2232,6 +2235,8 @@ void FrameComponent::set_choice(const std::string& action, int option)
         track_fx_.set_choice(*tfx, option);
     } else if (const auto fx = ui::parse_midi_fx_action(action)) {
         midi_fx_row_.set_choice(*fx, option);
+    } else if (ui::parse_shape_action(action)) {
+        sound_in_.shape().set_choice(action, option); // issue #241: SHAPE's
     }
 }
 

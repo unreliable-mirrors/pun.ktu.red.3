@@ -86,6 +86,11 @@ public:
     std::function<void(const std::string& action)> on_knob_touch;
     [[nodiscard]] std::optional<float> knob_normal(std::string_view action) const;
     [[nodiscard]] std::optional<juce::Rectangle<int>> knob_rect(std::string_view action) const;
+    // Issue #241 (ADR 0279): a choice's or an ON square's option now (none:
+    // not one, or gone) and setting it, for the panel knobs
+    // (ShapeControls::choice_index / set_choice).
+    [[nodiscard]] std::optional<int> choice_index(std::string_view action) const;
+    void set_choice(std::string_view action, int option);
     // Issue #237 (ADR 0275): SHAPE's panels for the knobs, in this
     // component's coordinates: the controls' groups (ShapeControls), and
     // each shapeable wave ("shape_wave_a" / "_b": S, E, the loop's L while

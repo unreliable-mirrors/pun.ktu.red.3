@@ -65,6 +65,13 @@ public:
     // Issue #131: a tile's or slider's value as 0..1, for the free knob;
     // none for other controls or an unavailable one.
     [[nodiscard]] std::optional<float> knob_normal(ui::ShapeCtl ctl) const;
+    // Issue #241 (ADR 0279): a choice's option lit now (0-based) or an ON
+    // square's (0 OFF, 1 ON), for the panel knobs; none for other controls,
+    // out of the view or unavailable (dotted: NO B, OSC). set_choice() sets
+    // one as a tap on that option would (the envelope switch, Sound A / B and
+    // SLICES' MODE change the view; PLAY into SLICES detects at once).
+    [[nodiscard]] std::optional<int> choice_index(ui::ShapeCtl ctl) const;
+    void set_choice(ui::ShapeCtl ctl, int option);
     // Issue #237 (ADR 0275): SHAPE's groups as panels for the knobs
     // (ui::shape_knob_panels), in this component's coordinates; none
     // without a zone.

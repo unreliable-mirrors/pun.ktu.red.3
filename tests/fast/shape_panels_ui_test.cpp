@@ -3,13 +3,17 @@
 
 // SHAPE's groups as panels (issue #237, ADR 0275) through a real window's
 // peer: a tap on a group (a tile, its choice, the gap between its sections)
-// focuses it; unlearned CCs then turn its continuous controls by knob number
-// (the envelope's A, D, S, R; FM's Ratio, Fine, Amount, Feedback; the
-// filter's), relatively; the envelope switch changes the envelope's knobs
-// (FM: VEL fifth); a tap on the wave puts its S and E on the knobs; the
-// focus follows the selected track, its controls following the sound's kind
-// (an oscillator's pitch is Oct and Cents), and is cleared where the group
-// isn't (a keymap has no pitch).
+// focuses it; unlearned CCs then turn its controls by knob number (the
+// envelope's A, D, S, R; FM's Ratio, Fine, Amount, Feedback; the filter's),
+// relatively; a tap on the wave puts its S and E on the knobs; the focus
+// follows the selected track, its controls following the sound's kind (an
+// oscillator's pitch is Sound, Wave, Oct and Cents; a keymap's Sound alone),
+// and is cleared on a track with no sound.
+// Issue #241 (ADR 0279): the groups' choices and switches join, stepping one
+// option per 8 CC units: the envelope switch on K1 turned AMP to FM (the
+// list recomputed, VEL sixth, the switch keeping K1), stopping at AMP; the
+// filter type; the tape's ON and Mode; Time; an oscillator's Wave; a dotted
+// Sound (no B) doesn't move. Their K tags sit in the label rows.
 
 #include "FreeKnob.h"
 #include "PanelKnobs.h"
@@ -134,6 +138,9 @@ TEST_CASE("shape panels ui: a tapped SHAPE group's controls on knobs 1..N; FM, t
     free.perform = perform;
     panels.read = read;
     panels.perform = perform;
+    // Issue #241 (ADR 0279): SHAPE's choices and switches step.
+    panels.read_choice = [&](const std::string& action) { return shape.choice_index(action); };
+    panels.set_choice = [&](const std::string& action, int option) { shape.set_choice(action, option); };
     panels.clock = [&] { return now; };
     panels.add_source(shape, [&] { return shape.knob_panels(); });
     Knobs knobs{pun::engine::InputMapper(pun::engine::default_mapping()), {}, {}, free};
@@ -183,6 +190,31 @@ TEST_CASE("shape panels ui: a tapped SHAPE group's controls on knobs 1..N; FM, t
     };
     const auto cc = [&](int number, int value) { knobs.cc(number, value, now, perform); };
     const auto zone = [&](std::size_t t = 0) { return engine.track_zone(t).value(); };
+    // Knob k (1-6) is CC 19 + k; where each is, so a turn is by CC units.
+    std::array<int, 6> at{64, 64, 64, 64, 64, 64};
+    const auto turn = [&](int k, int units) {
+        auto& p = at[static_cast<std::size_t>(k - 1)];
+        p += units;
+        REQUIRE(p >= 0);
+        REQUIRE(p <= 127);
+        cc(19 + k, p);
+        frame();
+        frame();
+    };
+    // A tag in its control's label row (clear of a choice's lit option, an
+    // ON square, a value).
+    const auto tag_in_label_row = [&](int k, ShapeCtl c) {
+        const auto b = bounds(c);
+        for (const auto* t : panels.shown_tags()) {
+            if (t->text() == juce::String("K") + juce::String(k)) {
+                CHECK(t->getRight() == b.getRight());
+                CHECK(t->getY() == b.getY());
+                CHECK(t->getBottom() <= b.getY() + pun::ui::shape_ctl::label_h);
+                return;
+            }
+        }
+        FAIL("no tag K" << k);
+    };
 
     // The knobs: CC 20-25 turned once each (their first messages only set where they are).
     for (int k = 20; k <= 25; ++k) {
@@ -193,7 +225,8 @@ TEST_CASE("shape panels ui: a tapped SHAPE group's controls on knobs 1..N; FM, t
     CHECK_FALSE(panels.focus_model().has_focus());
 
     // A tap on Decay focuses the envelope: its area round Envelope .. Release
-    // (the VEL place too), K1-K4 on Attack, Decay, Sustain, Release.
+    // (the VEL place too). Issue #241: the switch AMP / FILTER / FM is K1,
+    // then Attack, Decay, Sustain, Release on K2-K5.
     tap(ShapeCtl::decay);
     REQUIRE(panels.focus_model().id() == "shape_env");
     {
@@ -202,48 +235,61 @@ TEST_CASE("shape panels ui: a tapped SHAPE group's controls on knobs 1..N; FM, t
         CHECK(box.contains(bounds(ShapeCtl::release)));
         CHECK_FALSE(box.contains(bounds(ShapeCtl::rec_into_a)));
         const auto tags = panels.shown_tags();
-        REQUIRE(tags.size() == 4);
+        REQUIRE(tags.size() == 5);
         CHECK(tags[0]->text() == "K1");
-        CHECK(tags[3]->text() == "K4");
-        const auto attack = bounds(ShapeCtl::attack);
-        CHECK(tags[0]->getRight() == attack.getRight());
-        CHECK(tags[0]->getY() == attack.getY()); // the label row
-        CHECK(panels.tag_of("shape_attack") == 1);
-        CHECK(panels.tag_of("shape_release") == 4);
+        CHECK(tags[4]->text() == "K5");
+        CHECK(panels.tag_of("shape_envelope") == 1);
+        CHECK(panels.tag_of("shape_attack") == 2);
+        CHECK(panels.tag_of("shape_release") == 5);
+        tag_in_label_row(1, ShapeCtl::envelope);
+        tag_in_label_row(2, ShapeCtl::attack);
     }
-    // Knob 1 turns Attack up, knob 3 Sustain down, knob 4 Release up.
-    cc(20, 84);
-    cc(22, 44);
-    cc(23, 84);
-    frame();
-    frame();
+    // Knob 2 turns Attack up, knob 4 Sustain down, knob 5 Release up.
+    turn(2, 20);
+    turn(4, -20);
+    turn(5, 20);
     CHECK(zone().amp.attack_seconds > 0.05);
     CHECK(zone().amp.sustain_level < 0.6f);
     CHECK(zone().amp.release_seconds > 0.4);
-    CHECK(zone().amp.decay_seconds == Approx(0.5)); // knob 2 not turned
-    // Knob 6 (past the four) stays free: the free knob's.
+    CHECK(zone().amp.decay_seconds == Approx(0.5)); // knob 3 not turned
+    // Knob 6 (past the five) stays free: the free knob's.
     const auto amp = zone().amp;
-    cc(25, 100);
-    frame();
-    frame();
+    turn(6, 36);
     CHECK(zone().amp.attack_seconds == Approx(amp.attack_seconds));
+    CHECK(controls.env_view() == EnvView::amp);
 
-    // The switch to FM (a tap on it keeps the focus): the FM envelope's A, D,
-    // S, R, then VEL fifth.
-    tap(ShapeCtl::envelope);
-    tap(ShapeCtl::envelope);
+    // Issue #241: knob 1 turns the switch, one option per 8 CC units: 16
+    // units right, AMP to FM. The list is the FM envelope's now (VEL sixth);
+    // the switch keeps K1 and the focus.
+    turn(1, 16);
     REQUIRE(controls.env_view() == EnvView::fm);
     CHECK(panels.focus_model().id() == "shape_env");
-    CHECK(panels.shown_tags().size() == 5);
-    CHECK(panels.tag_of("shape_fm_vel") == 5);
+    CHECK(panels.shown_tags().size() == 6);
+    CHECK(panels.tag_of("shape_envelope") == 1);
+    CHECK(panels.tag_of("shape_fm_attack") == 2);
+    CHECK(panels.tag_of("shape_fm_vel") == 6);
+    tag_in_label_row(1, ShapeCtl::envelope);
     const auto fm_env = zone().fm.envelope;
-    cc(20, 100);
-    cc(24, 100);
-    frame();
-    frame();
+    turn(2, 16);
+    turn(6, 20);
     CHECK(zone().fm.envelope.attack_seconds > fm_env.attack_seconds);
     CHECK(zone().fm.env_velocity > 0.0f);
     CHECK(zone().amp.attack_seconds == Approx(amp.attack_seconds)); // the amp's untouched
+    // 8 left: FILTER (its VEL sixth). 30 more left: AMP, stopped there (no
+    // wrap), the turn past the end dropped: 8 right is FILTER again at once.
+    turn(1, -8);
+    CHECK(controls.env_view() == EnvView::filter);
+    CHECK(panels.tag_of("shape_filter_vel") == 6);
+    turn(1, -30);
+    CHECK(controls.env_view() == EnvView::amp);
+    CHECK(panels.shown_tags().size() == 5);
+    turn(1, 8);
+    CHECK(controls.env_view() == EnvView::filter);
+    // Half a step waits; the rest of it steps.
+    turn(1, 4);
+    CHECK(controls.env_view() == EnvView::filter);
+    turn(1, 4);
+    CHECK(controls.env_view() == EnvView::fm);
 
     // The FM row: a tap on Feedback; Ratio, Fine, Amount, Feedback on 1-4.
     tap(ShapeCtl::fm_feedback);
@@ -251,29 +297,51 @@ TEST_CASE("shape panels ui: a tapped SHAPE group's controls on knobs 1..N; FM, t
     CHECK(panels.shown_tags().size() == 4);
     CHECK(panels.tag_of("shape_fm_ratio") == 1);
     CHECK(panels.tag_of("shape_fm_feedback") == 4);
-    cc(20, 120);
-    cc(21, 80);
-    cc(22, 110);
-    cc(23, 90);
-    frame();
-    frame();
+    turn(1, 40);
+    turn(2, 16);
+    turn(3, 30);
+    turn(4, 26);
     CHECK(zone().fm.ratio > 1.0);
     CHECK(std::fmod(zone().fm.ratio, 0.5) == Approx(0.0)); // on its steps
     CHECK(zone().fm.fine_cents > 0.0);
     CHECK(zone().fm.amount > 0.0);
     CHECK(zone().fm.feedback > 0.0);
 
-    // The filter: its type choice focuses it; Cutoff, Reso, Env.
-    tap(ShapeCtl::filter_type);
+    // The filter: its type K1 (OFF / LP / HP / BP), Cutoff, Reso, Env.
+    tap(ShapeCtl::cutoff);
     REQUIRE(panels.focus_model().id() == "shape_filter");
+    CHECK(panels.tag_of("shape_filter") == 1);
+    CHECK(panels.tag_of("shape_cutoff") == 2);
+    tag_in_label_row(1, ShapeCtl::filter_type);
+    REQUIRE(zone().filter.type == pun::engine::FilterType::off);
+    turn(1, 8);
+    CHECK(zone().filter.type == pun::engine::FilterType::low_pass);
+    CHECK(controls.states()[static_cast<std::size_t>(ShapeCtl::filter_type)].index == 1);
     const auto filter = zone().filter;
-    cc(21, 120);
-    frame();
-    frame();
+    turn(3, 10);
     CHECK(zone().filter.resonance > filter.resonance);
     CHECK(zone().filter.cutoff_hz == Approx(filter.cutoff_hz));
 
-    // The gap between TIME and ROOT is the pitch group's.
+    // The tape: its ON a switch (K1), Length, Rewind, Mode (RESTART / RESUME).
+    tap(ShapeCtl::tape_rewind);
+    REQUIRE(panels.focus_model().id() == "shape_tape");
+    CHECK(panels.shown_tags().size() == 4);
+    CHECK(panels.tag_of("shape_tape") == 1);
+    CHECK(panels.tag_of("shape_tape_mode") == 4);
+    tag_in_label_row(1, ShapeCtl::tape_on);
+    tag_in_label_row(4, ShapeCtl::tape_mode);
+    REQUIRE_FALSE(zone().tape.on);
+    turn(1, 8);
+    CHECK(zone().tape.on);
+    turn(4, 8);
+    CHECK(zone().tape.mode == pun::engine::TapeMode::resume);
+    turn(1, -7);
+    CHECK(zone().tape.on); // not a whole step yet
+    turn(1, -1);
+    CHECK_FALSE(zone().tape.on);
+
+    // The gap between TIME and ROOT is the pitch group's: Sound, Play, Time,
+    // Speed, Fine.
     {
         const auto readout = bounds(ShapeCtl::time_readout);
         const auto down = bounds(ShapeCtl::root_down);
@@ -281,8 +349,19 @@ TEST_CASE("shape panels ui: a tapped SHAPE group's controls on knobs 1..N; FM, t
         tap_at({(readout.getRight() + down.getX()) / 2, down.getCentreY()});
     }
     REQUIRE(panels.focus_model().id() == "shape_pitch");
-    CHECK(panels.tag_of("shape_time") == 1);
-    CHECK(panels.tag_of("shape_root_fine") == 2);
+    CHECK(panels.tag_of("shape_sound") == 1);
+    CHECK(panels.tag_of("shape_play") == 2);
+    CHECK(panels.tag_of("shape_time_mode") == 3);
+    CHECK(panels.tag_of("shape_time") == 4);
+    CHECK(panels.tag_of("shape_root_fine") == 5);
+    // No B: Sound is dotted, its knob does nothing.
+    turn(1, 8);
+    CHECK(controls.target() == SoundSlot::a);
+    // Time: SPEED to BARS and back.
+    turn(3, 8);
+    CHECK(zone().shape.mode == pun::engine::TimeMode::bars);
+    turn(3, -8);
+    CHECK(zone().shape.mode == pun::engine::TimeMode::speed);
 
     // The wave: S and E on knobs 1 and 2 (no loop).
     {
@@ -295,9 +374,7 @@ TEST_CASE("shape panels ui: a tapped SHAPE group's controls on knobs 1..N; FM, t
     CHECK(panels.tag_of("shape_a_end") == 2);
     const auto end0 = shape.knob_normal("shape_a_end");
     REQUIRE(end0);
-    cc(21, 60); // knob 2: E moves in
-    frame();
-    frame();
+    turn(2, -30); // knob 2: E moves in
     REQUIRE(shape.knob_normal("shape_a_end"));
     CHECK(*shape.knob_normal("shape_a_end") < *end0 - 0.2f);
 
@@ -309,39 +386,49 @@ TEST_CASE("shape panels ui: a tapped SHAPE group's controls on knobs 1..N; FM, t
     frame();
     frame();
     CHECK(panels.focus_model().id() == "shape_fm");
-    cc(22, 127);
-    frame();
-    frame();
+    turn(3, 10);
     CHECK(zone(1).fm.amount > 0.0);
     CHECK(zone(0).fm.amount == Approx(t1_amount));
 
-    // Its pitch group: Oct and Cents (no wave panel: one cycle drawn).
+    // Its pitch group: Sound, Wave, Oct and Cents (no wave panel: one cycle
+    // drawn); its loop group the direction (dotted) and FREE.
     tap(ShapeCtl::a_oct);
     REQUIRE(panels.focus_model().id() == "shape_pitch");
-    CHECK(panels.tag_of("shape_a_oct") == 1);
-    CHECK(panels.tag_of("shape_a_cents") == 2);
-    cc(21, 100);
-    frame();
-    frame();
+    CHECK(panels.tag_of("shape_sound") == 1);
+    CHECK(panels.tag_of("shape_osc_wave") == 2);
+    CHECK(panels.tag_of("shape_a_oct") == 3);
+    CHECK(panels.tag_of("shape_a_cents") == 4);
+    turn(4, 20);
     CHECK(zone(1).osc.cents > 0.0);
+    const auto wave = zone(1).osc.wave;
+    turn(2, 8);
+    CHECK(zone(1).osc.wave != wave);
+    CHECK(pun::ui::osc_wave_index(zone(1).osc.wave) == pun::ui::osc_wave_index(wave) + 1);
     {
         const auto all = panels.panels();
         CHECK(pun::ui::panel_by_id(all, "shape_wave_a") == nullptr);
+        const auto* loop = pun::ui::panel_by_id(all, "shape_loop");
+        REQUIRE(loop != nullptr);
+        CHECK(loop->controls == std::vector<std::string>{"shape_direction", "shape_osc_free"});
     }
 
-    // Track 3 (a keymap): no pitch group, so the focus is cleared.
+    // Track 3 (a keymap): its pitch group is Sound alone (TIME and ROOT
+    // hidden), so the focus stays on it.
     REQUIRE(model.select_track(2));
     frame();
     frame();
-    CHECK_FALSE(panels.focus_model().has_focus());
-    CHECK(panels.focus_area().isEmpty());
+    REQUIRE(panels.focus_model().id() == "shape_pitch");
+    {
+        const auto all = panels.panels();
+        const auto* pitch = pun::ui::panel_by_id(all, "shape_pitch");
+        REQUIRE(pitch != nullptr);
+        CHECK(pitch->controls == std::vector<std::string>{"shape_sound"});
+    }
     // Its envelope, filter and FM are groups.
     tap(ShapeCtl::cutoff);
     REQUIRE(panels.focus_model().id() == "shape_filter");
     const auto km_filter = zone(2).filter;
-    cc(21, 127);
-    frame();
-    frame();
+    turn(3, 7);
     CHECK(zone(2).filter.resonance > km_filter.resonance);
 
     // MIDI learn's pause is the controller's (panel_knobs_ui_test); a track

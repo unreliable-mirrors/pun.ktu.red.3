@@ -1622,11 +1622,27 @@ std::string_view shape_group_id(ShapeGroup group) noexcept
     return {};
 }
 
+std::optional<KnobControlKind> shape_knob_kind(ShapeCtl ctl)
+{
+    switch (shape_ctl_spec(ctl).kind) {
+    case CtlKind::tile:
+    case CtlKind::slider: return KnobControlKind{};
+    case CtlKind::choice: return choice_kind(shape_ctl_choices(ctl)); // issue #241
+    case CtlKind::on: return KnobControlKind::toggle();
+    case CtlKind::tap:
+    case CtlKind::display: break; // buttons (KEEP PITCH, WARP's view too) and readouts
+    }
+    return std::nullopt;
+}
+
 std::vector<ShapeCtl> shape_group_controls(ShapeGroup group, EnvView env, ShapeSoundView sound)
 {
-    // The specs are in section order and, within a section, left to right
-    // (a filter, FM or oscillator tile in its twin's place: only one of
-    // them is in a view), so their order is the reading order.
+    // Issue #241 (ADR 0279): the continuous controls, the choices and the ON
+    // squares, in reading order: the sections' order, then each control's
+    // place left to right (a twin, such as a filter or FM tile, an
+    // oscillator's or SLICES' control, at the place it takes; the specs are
+    // in place order within a section, and only one twin of a place is in a
+    // view).
     std::vector<ShapeCtl> out;
     for (const auto section : {CtlSection::time, CtlSection::root, CtlSection::play, CtlSection::tempo,
                                CtlSection::env, CtlSection::new_a, CtlSection::warp, CtlSection::tape,
@@ -1634,12 +1650,15 @@ std::vector<ShapeCtl> shape_group_controls(ShapeGroup group, EnvView env, ShapeS
         if (shape_section_group(section) != group) {
             continue;
         }
+        const auto first = out.size();
         for (const auto& s : specs) {
-            if (s.section == section && (s.kind == CtlKind::tile || s.kind == CtlKind::slider) &&
-                shape_ctl_in_view(s.id, env, sound)) {
+            if (s.section == section && shape_knob_kind(s.id) && shape_ctl_in_view(s.id, env, sound)) {
                 out.push_back(s.id);
             }
         }
+        const auto place = [](ShapeCtl c) { return idx(shape_ctl_place_of(c).value_or(c)); };
+        std::stable_sort(out.begin() + static_cast<std::ptrdiff_t>(first), out.end(),
+                         [&](ShapeCtl a, ShapeCtl b) { return place(a) < place(b); });
     }
     return out;
 }
@@ -1658,10 +1677,11 @@ std::vector<KnobPanel> shape_knob_panels(const ShapeControlsLayout& layout, cons
         p.id = std::string(shape_group_id(group));
         p.follows_track = true;
         p.controls.reserve(ctls.size());
+        p.kinds.reserve(ctls.size());
         p.control_rects.reserve(ctls.size());
         bool any = false;
         for (const auto c : ctls) {
-            p.controls.push_back(shape_action_name(c));
+            p.add(shape_action_name(c), shape_knob_kind(c).value_or(KnobControlKind{}));
             const bool shown = visible[idx(c)];
             p.control_rects.push_back(shown ? layout.rects[idx(c)] : Rect{});
             any = any || shown;
