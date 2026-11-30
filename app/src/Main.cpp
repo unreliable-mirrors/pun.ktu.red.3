@@ -66,7 +66,8 @@
 //                        filter, comp, mix, mute, cue, clip, bypass, off, edit, add, replace; issue #86)
 //   --demo-master=<s>    debug: MASTER (F4) latched in a state (default, reducing, clip, cue, nocue,
 //                        click, off, pick; issue #87; device, lost, pickdevice: CUE on a second device,
-//                        issue #104): engine settings, meters and GR in the view state
+//                        issue #104; spectrum: VIEW: SPECTRUM with tracks 1-4 holding oscillator notes,
+//                        the master fader down, issue #226): engine settings, meters and GR in the view state
 //   --demo-modulators=<s> debug: a modulator bank in the engine, MODULATORS (F3) latched, the outputs drawn
 //                        from the settings (bank, empty, page2, full, off; issue #120; the editor on a
 //                        selected type: lfo, random, macro, env, note, step; issues #121-#123; the target
@@ -86,6 +87,7 @@
 //                        toobig, off; issue #89); the choice is not saved
 //   --snapshot=<file>    1.5 s after start, render the frame into a PNG (the visuals through their CPU
 //                        path; with OpenGL also <file>-gl.png, the GL visuals read back)
+//   --snapshot-delay=<ms> with --snapshot: that long after start instead (at least 1.5 s; issue #226)
 //   --snapshot-gl=<file> 1.5 s after start, render the frame's components through the OpenGL renderer
 //                        into a PNG, read back (not the GL visuals under them), with the parts drawn from
 //                        their layers, and <file>-direct.png with every part painted directly; logs how
@@ -779,7 +781,10 @@ public:
 
         if (const auto snapshot = args.getValueForOption("--snapshot"); snapshot.isNotEmpty()) {
             const auto file = juce::File::getCurrentWorkingDirectory().getChildFile(snapshot);
-            juce::Timer::callAfterDelay(1500, [this, file] {
+            // --snapshot-delay=<ms> (issue #226): later than the default 1.5 s,
+            // e.g. once a device has opened and sound is flowing.
+            const int delay = std::max(1500, args.getValueForOption("--snapshot-delay").getIntValue());
+            juce::Timer::callAfterDelay(delay, [this, file] {
                 if (main_window_ != nullptr) {
                     log((main_window_->content().save_snapshot(file) ? "snapshot written to "
                                                                      : "could not write the snapshot to ")

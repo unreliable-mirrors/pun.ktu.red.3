@@ -41,6 +41,7 @@
 
 #include <pun/platform/recovery_file.hpp>
 #include <pun/platform/set_io.hpp>
+#include <pun/ui/master_tab.hpp>
 #include <pun/ui/recent_sets.hpp>
 #include <pun/ui/recovery.hpp>
 #include <pun/ui/set_session.hpp>
@@ -112,6 +113,9 @@ public:
         // A new set is in (opened, or NEW): its row. The frame resets what
         // pointed into the old set (open strips and editors, selection).
         std::function<void(ui::TrackList)> opened;
+        // Issue #226: MASTER's spectrum overlay, saved with the set (its
+        // serial is part of the dot); an opened set's replaces it.
+        std::function<ui::SpectrumOverlay&()> spectrum_overlay;
         std::function<void(const juce::String& text, ui::MessageKind kind)> post_message;
         std::function<void()> return_focus; // after the box or a chooser
         // Tests: instead of the system file chooser. `save`: SAVE AS...;

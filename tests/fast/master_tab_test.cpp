@@ -10,7 +10,10 @@
 // engine: every knob and switch through the view model to the engine's
 // master chain, fader, CUE and click calls (no returns since ADR 0245,
 // issue #221; the layout is ADR 0248's), the cue list and ALL TO MAIN, the outputs reported, and a change
-// made elsewhere seen by the poll.
+// made elsewhere seen by the poll. Issue #226 (ADR 0255): VIEW: SPECTRUM in
+// the cue block's place (44 px chips, nothing else moving, none at 64), the
+// overlay (4 tracks, a 5th refused), the taps wanted only while it shows,
+// the learn names.
 
 #include <pun/engine/engine.hpp>
 #include <pun/ui/frame_layout.hpp>
@@ -23,6 +26,7 @@
 
 #include <cmath>
 #include <limits>
+#include <vector>
 
 using Catch::Approx;
 using pun::engine::CompParam;
@@ -587,4 +591,215 @@ TEST_CASE("master: the view model polls changes made elsewhere and shows its own
     // The master CLIP latch clears through the view model.
     f.model.clear_master_clip();
     CHECK_FALSE(f.engine.master_clip());
+}
+
+// ---------------------------------------------------------------------------
+// Issue #226 (ADR 0255): VIEW: SPECTRUM
+
+TEST_CASE("master: VIEW's spectrum takes the cue block's place; chips of 44 px; nothing else moves",
+          "[ui][master][spectrum]")
+{
+    for (const int frame_w : {1280, 1920, 2560}) {
+        const int w = frame_w - pun::ui::frame::switcher_width;
+        const bool wide = w >= pun::ui::master::wide_min;
+        for (const auto h : {BottomHeight::folded, BottomHeight::normal, BottomHeight::grown}) {
+            INFO("width " << w << ", height " << static_cast<int>(h));
+            const auto l = pun::ui::layout_master(w, h);
+            const Rect block{0, 0, w, static_cast<int>(h)};
+            if (h == BottomHeight::folded) {
+                // No spectrum and no VIEW at 64.
+                CHECK(l.spectrum.empty());
+                CHECK(l.spec_plot.empty());
+                CHECK(l.view.empty());
+                continue;
+            }
+            // From the outputs to PANIC: COMP, LIMIT and the fader stay left of it.
+            const auto out = l.section[static_cast<std::size_t>(pun::ui::MasterSection::out)];
+            CHECK(l.spectrum.x > out.right());
+            CHECK(l.spectrum.x == l.main_out.x);
+            CHECK(l.spectrum.right() < l.panic.x);
+            CHECK(inside(l.spectrum, block));
+            // The mockup's widths: about 932 px at 1920, 474 at 1280.
+            if (frame_w == 1920) {
+                CHECK(l.spectrum.w > 900);
+                CHECK(l.spectrum.w < 980);
+            } else if (frame_w == 1280) {
+                CHECK(l.spectrum.w > 450);
+                CHECK(l.spectrum.w < 520);
+            }
+            // 8 chips and CLEAR, 44 px or more, in one row over the plot; the
+            // MAIN legend at 1920 (at 1280 the chips need its room).
+            std::vector<Rect> parts{l.spec_clear, l.spec_plot};
+            for (const auto& c : l.spec_chips) {
+                parts.push_back(c);
+                CHECK(c.w >= 44);
+                CHECK(c.h == 44);
+                CHECK(c.y == l.spectrum.y);
+            }
+            CHECK(l.spec_clear.w >= 44);
+            CHECK(l.spec_main.empty() == !wide);
+            if (!l.spec_main.empty()) {
+                parts.push_back(l.spec_main);
+                CHECK(l.spec_main.right() < l.spec_chips[0].x);
+            }
+            CHECK(l.spec_chips.back().right() < l.spec_clear.x);
+            CHECK(l.spec_plot.y >= l.spec_clear.bottom());
+            CHECK(l.spec_plot.w == l.spectrum.w);
+            CHECK(l.spec_plot.h >= (h == BottomHeight::grown ? 300 : 150));
+            for (const auto& r : parts) {
+                CHECK(inside(r, l.spectrum));
+            }
+            for (std::size_t a = 0; a < parts.size(); ++a) {
+                for (std::size_t b = a + 1; b < parts.size(); ++b) {
+                    CHECK_FALSE(overlaps(parts[a], parts[b]));
+                }
+                // COMP, LIMIT, the fader, PANIC, VIEW and HEIGHT never move under it.
+                for (const auto& fixed : {l.comp_head, l.limit_head, ctl(l, MasterCtl::level), l.meter, l.clip, l.panic,
+                                          l.view, l.height_tile}) {
+                    CHECK_FALSE(overlaps(parts[a], fixed));
+                }
+            }
+            // What it hides: the cue block's controls.
+            for (std::size_t c = 0; c < pun::ui::master_ctl_count; ++c) {
+                if (!l.ctl[c].empty()) {
+                    CHECK(pun::ui::in_cue_block(static_cast<MasterCtl>(c)) == overlaps(l.ctl[c], l.spectrum));
+                }
+            }
+            for (std::size_t s = 0; s < pun::ui::master_switch_count; ++s) {
+                if (!l.sw[s].empty()) {
+                    CHECK(pun::ui::in_cue_block(static_cast<MasterSwitch>(s)) == overlaps(l.sw[s], l.spectrum));
+                }
+            }
+            CHECK(l.view.w >= 44);
+            CHECK(l.view.h >= 44);
+        }
+    }
+}
+
+TEST_CASE("master: the spectrum overlay holds up to 4 tracks in order; a 5th is refused", "[ui][master][spectrum]")
+{
+    using pun::ui::SpectrumOverlay;
+    using Toggle = SpectrumOverlay::Toggle;
+    SpectrumOverlay o;
+    CHECK(o.empty());
+    const auto s0 = o.serial();
+    CHECK(o.toggle(3) == Toggle::added);
+    CHECK(o.serial() != s0);
+    CHECK(o.toggle(1) == Toggle::added);
+    CHECK(o.toggle(7) == Toggle::added);
+    CHECK(o.toggle(0) == Toggle::added);
+    CHECK(o.full());
+    const auto s4 = o.serial();
+    CHECK(o.toggle(5) == Toggle::full); // refused: nothing changes
+    CHECK(o.serial() == s4);
+    CHECK(o.tracks() == std::vector<std::size_t>{3, 1, 7, 0});
+    CHECK(o.toggle(1) == Toggle::removed);
+    CHECK(o.tracks() == std::vector<std::size_t>{3, 7, 0});
+    CHECK(o.toggle(5) == Toggle::added);
+    CHECK(o.contains(5));
+    CHECK_FALSE(o.contains(1));
+    CHECK(o.to_set().overlay == std::vector<std::uint32_t>{3, 7, 0, 5});
+    CHECK(o.toggle(1) == Toggle::full);
+    // Taken off the TRACKS row: out of the overlay.
+    CHECK(o.retain([](std::size_t t) { return t != 7; }));
+    CHECK(o.tracks() == std::vector<std::size_t>{3, 0, 5});
+    CHECK(o.toggle(pun::ui::max_tracks) == Toggle::full); // no such track
+    const auto s = o.serial();
+    CHECK_FALSE(o.retain([](std::size_t) { return true; }));
+    CHECK(o.serial() == s);
+    CHECK(o.clear());
+    CHECK(o.empty());
+    CHECK_FALSE(o.clear());
+    // A set's: repeats, tracks past the engine's and past 4 dropped.
+    o.set({2, 2, 99, 4, 6, 8, 10});
+    CHECK(o.tracks() == std::vector<std::size_t>{2, 4, 6, 8});
+
+    // The texts.
+    CHECK(pun::ui::spectrum_chip_text(1, "BASS_LOOP", true) == "02 BASS_LOOP");
+    CHECK(pun::ui::spectrum_chip_text(1, "BASS_LOOP", false) == "02");
+    CHECK(pun::ui::spectrum_caption(0) == "MAIN \xc2\xb7 AFTER LIMIT");
+    CHECK(pun::ui::spectrum_caption(2) == "MAIN \xc2\xb7 AFTER LIMIT \xc2\xb7 2 OF 4");
+    CHECK(pun::ui::overlay_readout_text("T02", -24.2f) == "T02 -24 DB");
+}
+
+TEST_CASE("master: the spectrum wants MAIN and the overlay's POST taps only while it shows", "[ui][master][spectrum]")
+{
+    using pun::engine::AnalysisPoint;
+    Fixture f;
+    auto& taps = f.model.spectrum();
+    pun::ui::SpectrumOverlay o;
+    pun::ui::MasterSpectrumWants w;
+    w.sync(taps, false, o);
+    CHECK(taps.points_wanted() == 0);
+    // Shown: MAIN.
+    w.sync(taps, true, o);
+    CHECK(taps.wants(AnalysisPoint::main) == 1);
+    CHECK(taps.points_wanted() == 1);
+    CHECK(taps.find(AnalysisPoint::main) != nullptr);
+    // 4 tracks on: their POSTs; MAIN stays (one want).
+    for (const std::size_t t : {std::size_t{0}, std::size_t{2}, std::size_t{5}, std::size_t{9}}) {
+        (void)o.toggle(t);
+    }
+    w.sync(taps, true, o);
+    CHECK(taps.points_wanted() == 5); // MAIN + 4 overlays (of the engine's 8 taps)
+    CHECK(taps.wants(AnalysisPoint::main) == 1);
+    for (const std::size_t t : {std::size_t{0}, std::size_t{2}, std::size_t{5}, std::size_t{9}}) {
+        CHECK(taps.wants(AnalysisPoint::track_post, t) == 1);
+    }
+    const auto* main = taps.find(AnalysisPoint::main);
+    // One off, another on: only the difference changes.
+    (void)o.toggle(2);
+    (void)o.toggle(11);
+    w.sync(taps, true, o);
+    CHECK(taps.wants(AnalysisPoint::track_post, 2) == 0);
+    CHECK(taps.wants(AnalysisPoint::track_post, 11) == 1);
+    CHECK(taps.find(AnalysisPoint::main) == main);
+    CHECK(w.posts() == std::vector<std::size_t>{0, 5, 9, 11});
+    // A view sharing a point keeps it when MASTER lets go (counted wants).
+    REQUIRE(taps.want(AnalysisPoint::track_post, 5));
+    // Hidden (another tab, VIEW: CUE, 64): every want of MASTER's goes.
+    w.sync(taps, false, o);
+    CHECK(taps.wants(AnalysisPoint::main) == 0);
+    CHECK(taps.points_wanted() == 1);
+    CHECK(taps.wants(AnalysisPoint::track_post, 5) == 1);
+    taps.unwant(AnalysisPoint::track_post, 5);
+    CHECK(taps.points_wanted() == 0);
+    CHECK(taps.taps_held() == 0);
+    // Back on screen: the engine's taps again.
+    w.sync(taps, true, o);
+    f.update();
+    CHECK(taps.taps_held() == 5);
+    CHECK(w.main());
+}
+
+TEST_CASE("master: VIEW, the spectrum's chips and CLEAR are learnable", "[ui][master][spectrum]")
+{
+    using K = MasterAction::Kind;
+    CHECK(pun::ui::master_action_name({K::view}) == "master_view");
+    CHECK(pun::ui::master_action_name({K::spectrum_clear}) == "master_spectrum_clear");
+    for (int n = 1; n <= static_cast<int>(pun::ui::max_tracks); ++n) {
+        MasterAction a{K::spectrum_track};
+        a.track = n;
+        const auto name = pun::ui::master_action_name(a);
+        CHECK(name.starts_with("master_spectrum_t"));
+        CHECK(pun::ui::parse_master_action(name) == a);
+        CHECK_FALSE(pun::ui::is_master_value_action(name));
+    }
+    MasterAction t2{K::spectrum_track};
+    t2.track = 2;
+    CHECK(pun::ui::master_action_name(t2) == "master_spectrum_t02");
+    CHECK(pun::ui::parse_master_action("master_view")->kind == K::view);
+    CHECK(pun::ui::parse_master_action("master_spectrum_clear")->kind == K::spectrum_clear);
+    for (const auto* bad : {"master_spectrum_t00", "master_spectrum_t17", "master_spectrum_t2", "master_spectrum_t002",
+                            "master_spectrum_tx1", "master_spectrum_"}) {
+        INFO(bad);
+        CHECK_FALSE(pun::ui::parse_master_action(bad));
+    }
+    // The demo: real sound, the fader down, the meters the engine's.
+    const auto d = pun::ui::parse_master_demo("spectrum");
+    REQUIRE(d.has_value());
+    CHECK(d->spectrum);
+    CHECK_FALSE(d->meters);
+    REQUIRE(d->level_db.has_value());
+    CHECK(std::isinf(*d->level_db));
 }

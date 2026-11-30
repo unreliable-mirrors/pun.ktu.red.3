@@ -515,6 +515,20 @@ void clamp_set_state(SetState& state)
             entry.name.resize(cut);
         }
     }
+
+    // MASTER's spectrum overlay (issue #226).
+    std::vector<std::uint32_t>& overlay = state.spectrum.overlay;
+    std::vector<bool> on(set_tracks_max, false);
+    std::erase_if(overlay, [&on](std::uint32_t t) {
+        if (t >= set_tracks_max || on[t]) {
+            return true;
+        }
+        on[t] = true;
+        return false;
+    });
+    if (overlay.size() > set_spectrum_overlay_max) {
+        overlay.resize(set_spectrum_overlay_max);
+    }
 }
 
 SamplerZone zone_of(const SetTrack& t)

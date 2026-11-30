@@ -356,6 +356,20 @@ struct SetRow {
     bool operator==(const SetRow&) const = default;
 };
 
+// ---- MASTER's spectrum overlay (issue #226, ADR 0249, 0255) ------------------
+//
+// The tracks drawn over MAIN's spectrum on MASTER, in the order they were
+// put on: engine tracks (0-based; from 1 in set.json), at most 4. The app
+// holds it (ui::SpectrumOverlay), as the row: capture_set leaves it empty,
+// restore_set ignores it. A set without it has none.
+inline constexpr std::size_t set_spectrum_overlay_max = 4;
+
+struct SetSpectrum {
+    std::vector<std::uint32_t> overlay;
+
+    bool operator==(const SetSpectrum&) const = default;
+};
+
 struct SetState {
     SetTransport transport;
     // Track 1 first. A track past the end is an empty track (SetTrack{}):
@@ -375,13 +389,15 @@ struct SetState {
     SetModulators modulators;
     // The TRACKS row (issue #140): the app's.
     SetRow row;
+    // MASTER's spectrum overlay (issue #226): the app's.
+    SetSpectrum spectrum;
 
     // Missing tracks and channels compare as default ones.
     friend bool operator==(const SetState& x, const SetState& y) noexcept
     {
         return x.transport == y.transport && same_list(x.tracks, y.tracks) && same_list(x.channels, y.channels) &&
                x.master == y.master && x.clips == y.clips && x.scenes == y.scenes &&
-               x.chain == y.chain && x.modulators == y.modulators && x.row == y.row;
+               x.chain == y.chain && x.modulators == y.modulators && x.row == y.row && x.spectrum == y.spectrum;
     }
 
 private:
@@ -427,7 +443,10 @@ private:
 // global target's track is 0.
 // The row (issue #140): an entry past set_tracks_max or repeating an
 // earlier track is dropped, and a name is cut to set_row_name_max bytes (at
-// a UTF-8 character's start). (Allocates: not noexcept.)
+// a UTF-8 character's start).
+// The spectrum overlay (issue #226): a track past set_tracks_max or
+// repeating an earlier one is dropped; past 4 the rest are dropped.
+// (Allocates: not noexcept.)
 void clamp_set_state(SetState& state);
 void clamp_set_track(SetTrack& track) noexcept;
 void clamp_set_channel(SetChannel& channel) noexcept;

@@ -405,12 +405,16 @@ engine::SetState SetSession::capture() const
     if (hooks_.row) {
         s.row = ui::row_of(hooks_.row());
     }
+    if (hooks_.spectrum_overlay) {
+        s.spectrum = hooks_.spectrum_overlay().to_set(); // issue #226
+    }
     return s;
 }
 
 ui::SetMark SetSession::mark() const
 {
-    return {engine_.set_revision(), hooks_.row ? hooks_.row().serial() : 0u};
+    return {engine_.set_revision(), hooks_.row ? hooks_.row().serial() : 0u,
+            hooks_.spectrum_overlay ? hooks_.spectrum_overlay().serial() : 0u};
 }
 
 ui::SetMenuState SetSession::menu_state() const noexcept
@@ -719,8 +723,17 @@ void SetSession::replace()
     const engine::SetState& state = *open_.state;
     const bool ok = engine_.restore_set(state);
     model_.set_opened();
-    if (hooks_.opened) {
-        hooks_.opened(ui::row_list(state, std::min(engine_.track_count(), ui::max_tracks)));
+    {
+        auto row = ui::row_list(state, std::min(engine_.track_count(), ui::max_tracks));
+        if (hooks_.spectrum_overlay) {
+            // Issue #226: the set's overlay, of the tracks on its row.
+            auto& overlay = hooks_.spectrum_overlay();
+            overlay.set(state.spectrum.overlay);
+            (void)overlay.retain([&row](std::size_t t) { return row.position_of(t).has_value(); });
+        }
+        if (hooks_.opened) {
+            hooks_.opened(std::move(row));
+        }
     }
     path_ = open_.path;
     ++generation_;

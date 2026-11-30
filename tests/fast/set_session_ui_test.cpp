@@ -59,6 +59,7 @@ struct Rig {
     u::ViewModel model{engine, [this](const e::Command& c) { return engine.push_command(c); }};
     juce::Component host;
     u::TrackList row{u::max_tracks, 1};
+    u::SpectrumOverlay overlay; // issue #226: MASTER's
     std::vector<std::pair<std::string, u::MessageKind>> messages;
     int opened = 0;
     // The chooser stand-in: what the next chooser returns (empty: cancelled).
@@ -79,6 +80,7 @@ struct Rig {
             row.replace(std::move(r));
             ++opened;
         };
+        hooks.spectrum_overlay = [this]() -> u::SpectrumOverlay& { return overlay; };
         hooks.post_message = [this](const juce::String& t, u::MessageKind k) {
             messages.emplace_back(t.toStdString(), k);
         };
@@ -252,6 +254,51 @@ TEST_CASE("set session: OPEN replaces the set; a bad file changes nothing; NEW",
     s.prompt().press(1);
     REQUIRE(r.settle());
     CHECK(r.last() == "CAN'T OPEN: SET NOT FOUND");
+}
+
+TEST_CASE("set session: MASTER's spectrum overlay is saved with the set, marks it unsaved, opens back", "[ui][sets][spectrum]")
+{
+    // Issue #226 (ADR 0249): the tracks over MAIN's spectrum.
+    Rig r;
+    auto& s = *r.session;
+    (void)r.row.add();
+    (void)r.row.add();
+    (void)r.row.add(); // tracks 1-4 on the row
+    r.next_choice = r.temp.dir / "spec.punk3";
+    s.command(u::SetCommand::save_as);
+    REQUIRE(r.settle());
+    REQUIRE_FALSE(s.dirty());
+    // A track put on the overlay: the dot.
+    CHECK(r.overlay.toggle(3) == u::SpectrumOverlay::Toggle::added);
+    CHECK(s.dirty());
+    CHECK(r.overlay.toggle(1) == u::SpectrumOverlay::Toggle::added);
+    s.command(u::SetCommand::save);
+    REQUIRE(r.settle());
+    CHECK_FALSE(s.dirty());
+    const auto file = pun::platform::SetFile::read(r.temp.dir / "spec.punk3");
+    REQUIRE(file.state.has_value());
+    CHECK(file.state->spectrum.overlay == std::vector<std::uint32_t>{3, 1});
+
+    // NEW: none; OPEN: the set's, in its order, clean.
+    s.command(u::SetCommand::new_set);
+    REQUIRE(r.settle());
+    CHECK(r.overlay.empty());
+    CHECK_FALSE(s.dirty());
+    s.open_path(r.temp.dir / "spec.punk3");
+    REQUIRE(r.settle());
+    CHECK(r.overlay.tracks() == std::vector<std::size_t>{3, 1});
+    CHECK_FALSE(s.dirty());
+
+    // A set whose overlay names a track off its row opens without it.
+    e::SetState odd = r.engine.capture_set();
+    odd.row.present = true;
+    odd.row.tracks = {{0, "", 0}, {2, "", 1}};
+    odd.spectrum.overlay = {2, 5};
+    REQUIRE(pun::platform::SetFile::write(r.temp.dir / "odd.punk3", odd).ok);
+    s.open_path(r.temp.dir / "odd.punk3");
+    REQUIRE(r.settle());
+    CHECK(r.overlay.tracks() == std::vector<std::size_t>{2});
+    CHECK_FALSE(s.dirty());
 }
 
 TEST_CASE("set session: an older .punset set opens; SAVE keeps its name, SAVE AS offers .punk3", "[ui][sets]")

@@ -107,6 +107,8 @@ add_library(ui_controls STATIC
     src/ui/SoundLoader.h
     src/ui/SoundPicker.cpp
     src/ui/SoundPicker.h
+    src/ui/SpectrumView.cpp
+    src/ui/SpectrumView.h
     src/ui/SwitcherTiles.cpp
     src/ui/SwitcherTiles.h
     src/ui/Shape.cpp

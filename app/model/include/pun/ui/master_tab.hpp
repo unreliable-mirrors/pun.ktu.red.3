@@ -12,7 +12,11 @@
 //   LIMIT ▸ the master fader with MAIN's meter and CLIP ▸ the MAIN and CUE
 //   outputs, then CUE MIX and the CUE level, the cued tracks with ALL TO
 //   MAIN, the click (at 220 at 1920; at 1280 at 400, under the cue list), a
-//   full-height PANIC, VIEW's place (issue #226) and HEIGHT.
+//   full-height PANIC, VIEW (issue #226: CUE / SPECTRUM) and HEIGHT.
+// - VIEW: SPECTRUM (issue #226, ADR 0255): the cue block (the outputs to
+//   the click) gives its place to MAIN's spectrum with up to 4 tracks over
+//   it (chips from the TRACKS row, CLEAR); COMP, LIMIT, the fader, PANIC
+//   and HEIGHT stay. None at 64.
 // - Each section: a head (the ON square; the name, its key settings and a
 //   meter or GR readout), then its controls inline in rows of tiles.
 // - Heights: 64 folded (the COMP and LIMIT heads with their GR, MAIN's
@@ -24,8 +28,10 @@
 //
 // Message thread only.
 
+#include <pun/engine/set_state.hpp>
 #include <pun/ui/controls.hpp>
 #include <pun/ui/frame_layout.hpp>
+#include <pun/ui/spectrum_taps.hpp>
 #include <pun/ui/track_fx.hpp>
 #include <pun/ui/view_model.hpp>
 #include <pun/ui/view_state.hpp>
@@ -167,6 +173,14 @@ inline constexpr int arrow_w = 16;  // the arrow from COMP into LIMIT
 inline constexpr int click_w = 140; // 1920: the click column
 inline constexpr int side_w = 56;   // VIEW's place and HEIGHT
 inline constexpr int cue_list_min = 120;
+// Issue #226: the spectrum's chips row (ADR 0255; the mockup's sizes).
+inline constexpr int spec_chip_h = 44;
+inline constexpr int spec_chip_gap = 4;
+inline constexpr int spec_row_gap = 6;   // between the chips and the plot
+inline constexpr int spec_main_w = 70;   // the MAIN legend (1920)
+inline constexpr int spec_clear_wide = 80;
+inline constexpr int spec_clear_narrow = 60;
+inline constexpr std::size_t spec_chips = 8;
 } // namespace master
 
 // out: the master fader, meter and CLIP; cue: CUE MIX to ALL TO MAIN.
@@ -193,9 +207,21 @@ struct MasterLayout {
     Rect cue_clear;  // 220 / 400: ALL TO MAIN, under the cue list
     Rect click_title;// 1920: CLICK and its count-in, under the click tiles
     Rect panic;
-    Rect view;       // 220 / 400: kept for VIEW (CUE / SPECTRUM, ADR 0255; issue #226), not drawn yet
+    Rect view;       // 220 / 400: VIEW (CUE / SPECTRUM, ADR 0255; issue #226)
     Rect height_tile;
+    // Issue #226 (ADR 0255): VIEW: SPECTRUM puts these in the cue block's
+    // place (the outputs to the click, `spectrum`): a row of 44 px chips
+    // over the plot. 220 / 400 only.
+    Rect spectrum;
+    Rect spec_main;  // the MAIN legend left of the chips (empty where the chips need its room)
+    std::array<Rect, master::spec_chips> spec_chips{}; // a track each (the TRACKS row's, from its scroll)
+    Rect spec_clear; // CLEAR
+    Rect spec_plot;  // the spectrum itself
 };
+// Issue #226: the knobs and tiles of the cue block, which VIEW: SPECTRUM
+// hides with it (CUE MIX, the CUE level, the click's four).
+[[nodiscard]] bool in_cue_block(MasterCtl ctl) noexcept;
+[[nodiscard]] bool in_cue_block(MasterSwitch sw) noexcept;
 // The tab in a `width` x `height` block (64, 220 or 400; block coordinates).
 [[nodiscard]] MasterLayout layout_master(int width, BottomHeight height);
 
@@ -225,17 +251,88 @@ private:
 };
 
 // ---------------------------------------------------------------------------
+// The spectrum (issue #226, ADR 0249, 0255, 0262): VIEW swaps the cue block
+// for MAIN's spectrum (MAIN after the limiter, filled grey, its peak line),
+// with up to 4 tracks over it as lines in their colours (their POST taps).
+
+inline constexpr std::size_t master_overlay_max = engine::set_spectrum_overlay_max; // 4
+
+// The tracks on the spectrum (engine tracks), in the order put on; saved
+// with the set (engine::SetSpectrum).
+class SpectrumOverlay {
+public:
+    // A 5th track is refused (the chips of the tracks off it dim): the
+    // player takes one off first, so a line never vanishes unasked.
+    enum class Toggle : std::uint8_t { added, removed, full };
+    Toggle toggle(std::size_t track);
+    bool clear(); // true when there was something to clear
+    [[nodiscard]] bool contains(std::size_t track) const noexcept;
+    [[nodiscard]] bool full() const noexcept { return tracks_.size() >= master_overlay_max; }
+    [[nodiscard]] bool empty() const noexcept { return tracks_.empty(); }
+    [[nodiscard]] const std::vector<std::size_t>& tracks() const noexcept { return tracks_; }
+    // The tracks for which `keep` is false go (taken off the TRACKS row).
+    template <typename Keep>
+    bool retain(Keep keep)
+    {
+        const auto n = std::erase_if(tracks_, [&keep](std::size_t t) { return !keep(t); });
+        if (n > 0) {
+            ++serial_;
+        }
+        return n > 0;
+    }
+    // A set's overlay (clamped: past max_tracks, repeats and past 4 dropped),
+    // and the overlay as a set holds it.
+    void set(const std::vector<std::uint32_t>& tracks);
+    [[nodiscard]] engine::SetSpectrum to_set() const;
+    // Moves on at every change (the set's unsaved dot).
+    [[nodiscard]] std::uint32_t serial() const noexcept { return serial_; }
+
+private:
+    std::vector<std::size_t> tracks_;
+    std::uint32_t serial_ = 0;
+};
+
+// What MASTER wants of the view model's taps (ViewModel::spectrum()): MAIN
+// and each overlaid track's POST while the spectrum is on screen, nothing
+// otherwise. Each sync changes only the difference (a track put on adds its
+// tap, one taken off drops its own; MAIN stays).
+class MasterSpectrumWants {
+public:
+    void sync(SpectrumTaps& taps, bool shown, const SpectrumOverlay& overlay);
+    [[nodiscard]] bool main() const noexcept { return main_; }
+    [[nodiscard]] const std::vector<std::size_t>& posts() const noexcept { return posts_; }
+
+private:
+    bool main_ = false;
+    std::vector<std::size_t> posts_; // tracks whose POST is wanted
+};
+
+// A chip: "02 BASS_LOOP" with names (1920), "02" without (1280).
+[[nodiscard]] std::string spectrum_chip_text(std::size_t position, const std::string& name, bool names);
+// The plot's caption: "MAIN · AFTER LIMIT", "MAIN · AFTER LIMIT · 2 OF 4".
+[[nodiscard]] std::string spectrum_caption(std::size_t overlays);
+// An overlay's part of the readout: "T02 -24 DB".
+[[nodiscard]] std::string overlay_readout_text(const std::string& label, float db);
+// The note for a 5th track (the message slot).
+inline constexpr std::string_view overlay_full_note = "SPECTRUM: 4 TRACKS ON. TAKE ONE OFF FIRST";
+
+// ---------------------------------------------------------------------------
 // MIDI learn
 
 struct MasterAction {
-    enum class Kind : std::uint8_t { ctl, sw, clip, cue_clear };
+    // Issue #226: view (VIEW: CUE / SPECTRUM), spectrum_track (a track on or
+    // off the spectrum, `track` its position on the TRACKS row from 1, as
+    // the row's labels), spectrum_clear (CLEAR).
+    enum class Kind : std::uint8_t { ctl, sw, clip, cue_clear, view, spectrum_track, spectrum_clear };
     Kind kind = Kind::ctl;
     MasterCtl ctl = MasterCtl::level;
     MasterSwitch sw = MasterSwitch::comp_on;
+    int track = 0;
     friend bool operator==(const MasterAction&, const MasterAction&) = default;
 };
 // "master_comp_thresh", "master_limit_ceiling", "master_level", "master_limit_tp",
-// "master_clip", "master_cue_clear", ...
+// "master_clip", "master_cue_clear", "master_view", "master_spectrum_t02"
+// (t01..t16), "master_spectrum_clear", ...
 [[nodiscard]] std::string master_action_name(const MasterAction& action);
 [[nodiscard]] std::optional<MasterAction> parse_master_action(std::string_view name);
 // A knob: a value action (a CC sets it on every move).
@@ -264,10 +361,15 @@ struct MasterDemo {
     std::vector<std::size_t> cued;
     bool click = false;         // CLICK on, count-in 1, counting
     MasterUi::Mode mode = MasterUi::Mode::controls;
+    // Issue #226: VIEW: SPECTRUM with real sound: tracks 1-4 oscillators
+    // holding a note each (the master fader all the way down, so the
+    // speakers stay quiet; MAIN's tap is before it), all 4 on the overlay,
+    // the readout at 1.2 kHz.
+    bool spectrum = false;
 };
 // default, reducing, clip, cue, nocue, click, off, pick; issue #104:
 // device (CUE on a second device), lost (that device unplugged),
-// pickdevice (the picker with pairs and devices).
+// pickdevice (the picker with pairs and devices); issue #226: spectrum.
 [[nodiscard]] std::optional<MasterDemo> parse_master_demo(std::string_view name);
 // The outputs the demo reports.
 [[nodiscard]] OutputsView demo_outputs(const MasterDemo& demo);

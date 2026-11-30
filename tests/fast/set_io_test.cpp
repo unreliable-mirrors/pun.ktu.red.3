@@ -154,6 +154,40 @@ TEST_CASE("reading the TRACKS row skips broken entries and clamps the rest", "[s
     CHECK_FALSE(odd.state->row.present);
 }
 
+TEST_CASE("MASTER's spectrum overlay round-trips through a set file; an old set has none", "[sets][file][spectrum]")
+{
+    // Issue #226: the tracks over MAIN's spectrum, in the order put on.
+    TempDir t;
+    const fs::path path = t.dir / "overlay.punk3";
+    SetState s;
+    s.spectrum.overlay = {5, 1, 12};
+    REQUIRE(SetFile::write(path, s).ok);
+    const auto r = SetFile::read(path);
+    REQUIRE(r.state.has_value());
+    CHECK(r.state->spectrum.overlay == std::vector<std::uint32_t>{5, 1, 12});
+    CHECK(*r.state == s);
+    // Written as track numbers from 1.
+    const auto json = SetFile::to_json(s);
+    CHECK(json.find("\"spectrum\"") != std::string::npos);
+    CHECK(json.find("6, 2, 13") != std::string::npos);
+
+    // None: not written, none read (a set before issue #226 opens with none).
+    const auto bare = SetFile::to_json(SetState{});
+    CHECK(bare.find("\"spectrum\"") == std::string::npos);
+    const auto old = SetFile::from_json(R"({ "format": 1, "row": { "tracks": [ { "track": 1 } ] } })");
+    REQUIRE(old.state.has_value());
+    CHECK(old.state->spectrum.overlay.empty());
+
+    // Broken entries skipped, repeats dropped, at most 4 kept.
+    const auto odd = SetFile::from_json(
+        R"({ "format": 1, "spectrum": { "overlay": [ 2, "x", 0, 300, 2, 3, 4, 5, 6 ] } })");
+    REQUIRE(odd.state.has_value());
+    CHECK(odd.state->spectrum.overlay == std::vector<std::uint32_t>{1, 2, 3, 4});
+    const auto not_list = SetFile::from_json(R"({ "format": 1, "spectrum": { "overlay": 3 } })");
+    REQUIRE(not_list.state.has_value());
+    CHECK(not_list.state->spectrum.overlay.empty());
+}
+
 TEST_CASE("the set thread runs other jobs in order; the recovery files", "[sets][file][recovery]")
 {
     // Issue #142: autosave and its deletion run on the set thread, in order

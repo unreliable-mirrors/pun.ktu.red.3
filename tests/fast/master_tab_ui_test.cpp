@@ -8,7 +8,9 @@
 // list and ALL TO MAIN; PANIC; HEIGHT and at 400 True Peak and the click
 // under the cue list (1280); at 64 a tap on a head unfolds, CUE MIX
 // horizontal; MIDI learn picks a part and a learned CC sets a
-// knob; nothing takes the keyboard focus.
+// knob; nothing takes the keyboard focus. Issue #226: VIEW: SPECTRUM (the
+// chips, a 5th refused, CLEAR, the readout, the scroll, learn, the taps
+// only while it shows).
 
 #include "MasterTab.h"
 
@@ -17,6 +19,7 @@
 
 #include <pun/engine/engine.hpp>
 #include <pun/ui/top_bar.hpp>
+#include <pun/ui/tracks_row.hpp>
 #include <pun/ui/view_model.hpp>
 
 #include <catch2/catch_approx.hpp>
@@ -231,6 +234,198 @@ TEST_CASE("master ui: heads, knobs, the picker, CUE, PANIC and learn drive the e
     CHECK(tab.knob(MasterCtl::level).getWidth() > tab.knob(MasterCtl::level).getHeight());
     CHECK(tab.knob(MasterCtl::cue_mix).isShowing());
     CHECK(tab.knob(MasterCtl::cue_mix).getWidth() > tab.knob(MasterCtl::cue_mix).getHeight());
+
+    CHECK_FALSE(tab.hasKeyboardFocus(true));
+    window.removeFromDesktop();
+}
+
+TEST_CASE("master ui: VIEW swaps the cue block for the spectrum; chips, CLEAR, the readout, the taps only while shown",
+          "[ui][master][spectrum][desktop]")
+{
+    // Issue #226 (ADR 0255).
+    using pun::engine::AnalysisPoint;
+    juce::ScopedJuceInitialiser_GUI juce_init;
+    pun::engine::Engine engine;
+    engine.prepare(48000.0, 512);
+    pun::ui::ViewModel model(engine, [&](const pun::engine::Command& c) { return engine.push_command(c); });
+    auto& taps = model.spectrum();
+
+    juce::Component window;
+    MasterTabComponent tab(model);
+    const auto area = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay()->userBounds.toNearestInt();
+    window.setBounds(area.getX(), area.getY(), 1096, 220);
+    tab.setBounds(0, 0, 1096, 220);
+    window.addAndMakeVisible(tab);
+    pun::ui::TrackList list(pun::ui::max_tracks, 10); // 10 tracks on the row
+    std::size_t offset = 0;
+    std::vector<std::string> notes;
+    tab.track_list = [&]() -> const pun::ui::TrackList& { return list; };
+    tab.row_offset = [&] { return offset; };
+    tab.on_note = [&](const juce::String& t) { notes.push_back(t.toStdString()); };
+    pun::test::show_on_desktop(window);
+    auto* peer = window.getPeer();
+    REQUIRE(peer != nullptr);
+
+    double now = 0.0;
+    const auto frame = [&] {
+        now += 20.0;
+        tab.tick(model.update(now), now);
+    };
+    juce::int64 time = juce::Time::currentTimeMillis();
+    const auto mouse = [&](juce::Point<int> at, juce::ModifierKeys mods) {
+        time += 20;
+        pun::test::send_mouse(*peer, juce::MouseInputSource::InputSourceType::mouse, at.toFloat(), mods,
+                              juce::MouseInputSource::defaultPressure, juce::MouseInputSource::defaultOrientation, time);
+    };
+    const auto click = [&](juce::Component& c, juce::Point<int> at) {
+        REQUIRE(c.isShowing());
+        CHECK_FALSE(c.getWantsKeyboardFocus());
+        const auto p = window.getLocalPoint(&c, at);
+        time += 1000;
+        mouse(p, juce::ModifierKeys(juce::ModifierKeys::leftButtonModifier));
+        mouse(p, juce::ModifierKeys());
+        frame();
+    };
+    const auto tap = [&](juce::Component& c) { click(c, c.getLocalBounds().getCentre()); };
+    frame();
+
+    // VIEW: CUE at first; nothing wanted.
+    auto& view = tab.part(MasterPart::Kind::view);
+    CHECK(view.isShowing());
+    CHECK(view.getWidth() >= 44);
+    CHECK(view.getHeight() >= 44);
+    CHECK_FALSE(tab.spectrum_view());
+    CHECK(tab.part(MasterPart::Kind::main_out).isShowing());
+    CHECK(taps.points_wanted() == 0);
+
+    // SPECTRUM: the cue block goes, the spectrum and its chips come; COMP,
+    // the fader and PANIC stay; MAIN's tap wanted.
+    tap(view);
+    REQUIRE(tab.spectrum_view());
+    CHECK(tab.spectrum_shown());
+    for (const auto k : {MasterPart::Kind::main_out, MasterPart::Kind::cue_out, MasterPart::Kind::cue_list,
+                         MasterPart::Kind::cue_clear}) {
+        CHECK_FALSE(tab.part(k).isVisible());
+    }
+    CHECK_FALSE(tab.knob(MasterCtl::cue_mix).isVisible());
+    CHECK_FALSE(tab.knob(MasterCtl::cue_level).isVisible());
+    CHECK(tab.knob(MasterCtl::level).isShowing());
+    CHECK(tab.knob(MasterCtl::comp_thresh).isShowing());
+    CHECK(tab.part(MasterPart::Kind::panic).isShowing());
+    CHECK(tab.spectrum().isShowing());
+    CHECK(tab.part(MasterPart::Kind::spec_clear).isShowing());
+    CHECK(taps.wants(AnalysisPoint::main) == 1);
+    for (int i = 0; i < 8; ++i) {
+        CHECK(tab.part(MasterPart::Kind::spec_chip, i).isShowing());
+        CHECK(tab.chip_position(i) == static_cast<std::size_t>(i));
+    }
+
+    // Chips: on and off; a 5th refused with a note.
+    for (const int i : {1, 0, 2, 3}) {
+        tap(tab.part(MasterPart::Kind::spec_chip, i));
+    }
+    CHECK(tab.overlay().tracks() == std::vector<std::size_t>{1, 0, 2, 3});
+    for (const std::size_t t : {std::size_t{0}, std::size_t{1}, std::size_t{2}, std::size_t{3}}) {
+        CHECK(taps.wants(AnalysisPoint::track_post, t) == 1);
+    }
+    CHECK(taps.points_wanted() == 5);
+    tap(tab.part(MasterPart::Kind::spec_chip, 4));
+    CHECK(tab.overlay().tracks().size() == 4);
+    REQUIRE(notes.size() == 1);
+    CHECK(notes.back() == std::string(pun::ui::overlay_full_note));
+    tap(tab.part(MasterPart::Kind::spec_chip, 0));
+    CHECK_FALSE(tab.overlay().contains(0));
+    CHECK(taps.wants(AnalysisPoint::track_post, 0) == 0);
+    tap(tab.part(MasterPart::Kind::spec_chip, 4));
+    CHECK(tab.overlay().contains(4));
+    // The curves: MAIN filled first, then each overlay in its colour.
+    REQUIRE(tab.spectrum().curves().size() == 5);
+    CHECK(tab.spectrum().curves()[0].filled);
+    CHECK(tab.spectrum().curves()[0].analyzer == taps.find(AnalysisPoint::main));
+    CHECK(tab.spectrum().curves()[1].label == "T02");
+
+    // The readout: where the plot was touched, kept there.
+    CHECK_FALSE(tab.spectrum().readout());
+    click(tab.spectrum(), {tab.spectrum().getWidth() / 2, tab.spectrum().getHeight() / 2});
+    REQUIRE(tab.spectrum().readout().has_value());
+    CHECK(*tab.spectrum().readout() == Catch::Approx(0.5).margin(0.01));
+    const auto text = tab.spectrum().readout_text().toStdString();
+    CHECK(text.find("HZ") != std::string::npos);
+    CHECK(text.find(" CT") != std::string::npos);
+    CHECK(text.find("T02 ") != std::string::npos);
+    CHECK(text.find("T05 ") != std::string::npos);
+    for (int k = 0; k < 5; ++k) {
+        frame();
+    }
+    CHECK(tab.spectrum().readout().has_value());
+
+    // The chips follow the TRACKS row's scroll (8 of the 10 at most).
+    offset = 5;
+    frame();
+    CHECK(tab.chip_position(0) == std::size_t{2});
+    CHECK(tab.chip_position(7) == std::size_t{9});
+    offset = 0;
+    frame();
+
+    // MIDI learn: VIEW, a chip by its row position, CLEAR.
+    pun::ui::LearnSession learn;
+    tab.set_learn(&learn);
+    learn.start();
+    frame();
+    tap(view);
+    CHECK(learn.target() == "master_view");
+    CHECK(tab.spectrum_view());
+    tap(tab.part(MasterPart::Kind::spec_chip, 6));
+    CHECK(learn.target() == "master_spectrum_t07");
+    tap(tab.part(MasterPart::Kind::spec_clear));
+    CHECK(learn.target() == "master_spectrum_clear");
+    learn.stop();
+    tab.set_learn(nullptr);
+    frame();
+    pun::engine::AppAction press;
+    press.pressed = true;
+    press.name = "master_spectrum_t08";
+    tab.perform(*pun::ui::parse_master_action(press.name), press);
+    CHECK_FALSE(tab.overlay().contains(7)); // 4 on already: refused
+    press.name = "master_spectrum_clear";
+    tab.perform(*pun::ui::parse_master_action(press.name), press);
+    CHECK(tab.overlay().empty());
+    CHECK(taps.points_wanted() == 1);
+    press.name = "master_spectrum_t08";
+    tab.perform(*pun::ui::parse_master_action(press.name), press);
+    CHECK(tab.overlay().contains(7));
+    // A track taken off the row leaves the overlay.
+    REQUIRE(list.remove(*list.position_of(7)));
+    frame();
+    CHECK(tab.overlay().empty());
+    tap(tab.part(MasterPart::Kind::spec_chip, 1));
+    CHECK(taps.points_wanted() == 2);
+
+    // Off screen: another tab, 64, the picker... nothing wanted.
+    tab.setVisible(false);
+    CHECK(taps.points_wanted() == 0);
+    CHECK_FALSE(tab.spectrum().readout()); // the view changed
+    tab.setVisible(true);
+    frame();
+    CHECK(taps.points_wanted() == 2);
+    tab.setBounds(0, 0, 1096, 64);
+    tab.set_height(pun::ui::BottomHeight::folded);
+    frame();
+    CHECK_FALSE(tab.spectrum().isVisible());
+    CHECK_FALSE(view.isVisible()); // no VIEW at 64
+    CHECK(taps.points_wanted() == 0);
+    tab.setBounds(0, 0, 1096, 220);
+    tab.set_height(pun::ui::BottomHeight::normal);
+    frame();
+    CHECK(taps.points_wanted() == 2);
+    // VIEW: CUE again: the cue block back, the taps let go.
+    tap(view);
+    CHECK_FALSE(tab.spectrum_view());
+    CHECK(tab.part(MasterPart::Kind::main_out).isShowing());
+    CHECK(tab.knob(MasterCtl::cue_mix).isShowing());
+    CHECK_FALSE(tab.spectrum().isVisible());
+    CHECK(taps.points_wanted() == 0);
+    CHECK(tab.overlay().tracks().size() == 1); // the overlay stays for next time
 
     CHECK_FALSE(tab.hasKeyboardFocus(true));
     window.removeFromDesktop();

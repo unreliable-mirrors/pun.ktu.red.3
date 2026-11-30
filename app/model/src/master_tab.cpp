@@ -2,8 +2,10 @@
 // Copyright (C) 2026 unreliable-mirrors
 
 #include <pun/ui/master_tab.hpp>
+#include <pun/ui/tracks_row.hpp>
 
 #include <algorithm>
+#include <cctype>
 #include <charconv>
 #include <cmath>
 #include <cstdio>
@@ -384,6 +386,16 @@ std::string cue_unavailable_reason(const OutputsView& outputs)
 // ---------------------------------------------------------------------------
 // Layout
 
+bool in_cue_block(MasterCtl ctl) noexcept
+{
+    return ctl == MasterCtl::cue_mix || ctl == MasterCtl::cue_level || ctl == MasterCtl::click_level;
+}
+
+bool in_cue_block(MasterSwitch sw) noexcept
+{
+    return sw == MasterSwitch::click_on || sw == MasterSwitch::click_route || sw == MasterSwitch::count_in;
+}
+
 MasterLayout layout_master(int width, BottomHeight height)
 {
     using namespace master;
@@ -554,6 +566,31 @@ MasterLayout layout_master(int width, BottomHeight height)
     l.cue_clear = Rect{lx, list_bottom - 44, lw, 44};
     l.cue_list = Rect{lx, y0, lw, l.cue_clear.y - 4 - y0};
     sec(MasterSection::cue) = Rect{ctl(MasterCtl::cue_mix).x, y0, lx + lw - ctl(MasterCtl::cue_mix).x, ih};
+
+    // Issue #226 (ADR 0255): VIEW: SPECTRUM in the cue block's place, from
+    // the outputs to PANIC: the chips row (the MAIN legend, 8 chips, CLEAR)
+    // over the plot. The legend goes where the chips would drop under 44 px
+    // with it (1280).
+    {
+        const int qx = sec(MasterSection::outputs).x;
+        l.spectrum = Rect{qx, y0, std::max(0, l.panic.x - gap - qx), ih};
+        const int n = static_cast<int>(spec_chips);
+        const int clear_w = wide ? spec_clear_wide : spec_clear_narrow;
+        l.spec_clear = Rect{l.spectrum.right() - clear_w, y0, clear_w, spec_chip_h};
+        int cx = qx;
+        const int room = l.spec_clear.x - spec_chip_gap - qx; // the chips (and the legend)
+        if ((room - spec_main_w - spec_chip_gap - (n - 1) * spec_chip_gap) / n >= tile_min) {
+            l.spec_main = Rect{qx, y0, spec_main_w, spec_chip_h};
+            cx = l.spec_main.right() + spec_chip_gap;
+        }
+        const int area = l.spec_clear.x - spec_chip_gap - cx;
+        const int cw = std::max(0, (area - (n - 1) * spec_chip_gap) / n);
+        for (int i = 0; i < n; ++i) {
+            l.spec_chips[static_cast<std::size_t>(i)] = Rect{cx + i * (cw + spec_chip_gap), y0, cw, spec_chip_h};
+        }
+        const int py0 = y0 + spec_chip_h + spec_row_gap;
+        l.spec_plot = Rect{qx, py0, l.spectrum.w, std::max(0, bottom - py0)};
+    }
     return l;
 }
 
@@ -597,6 +634,108 @@ void MasterUi::validate(const OutputsView& outputs) noexcept
 }
 
 // ---------------------------------------------------------------------------
+// The spectrum (issue #226)
+
+SpectrumOverlay::Toggle SpectrumOverlay::toggle(std::size_t track)
+{
+    if (const auto it = std::find(tracks_.begin(), tracks_.end(), track); it != tracks_.end()) {
+        tracks_.erase(it);
+        ++serial_;
+        return Toggle::removed;
+    }
+    if (full() || track >= max_tracks) {
+        return Toggle::full;
+    }
+    tracks_.push_back(track);
+    ++serial_;
+    return Toggle::added;
+}
+
+bool SpectrumOverlay::clear()
+{
+    if (tracks_.empty()) {
+        return false;
+    }
+    tracks_.clear();
+    ++serial_;
+    return true;
+}
+
+bool SpectrumOverlay::contains(std::size_t track) const noexcept
+{
+    return std::find(tracks_.begin(), tracks_.end(), track) != tracks_.end();
+}
+
+void SpectrumOverlay::set(const std::vector<std::uint32_t>& tracks)
+{
+    tracks_.clear();
+    for (const auto t : tracks) {
+        if (t < max_tracks && !contains(t) && !full()) {
+            tracks_.push_back(t);
+        }
+    }
+    ++serial_;
+}
+
+engine::SetSpectrum SpectrumOverlay::to_set() const
+{
+    engine::SetSpectrum s;
+    for (const auto t : tracks_) {
+        s.overlay.push_back(static_cast<std::uint32_t>(t));
+    }
+    return s;
+}
+
+void MasterSpectrumWants::sync(SpectrumTaps& taps, bool shown, const SpectrumOverlay& overlay)
+{
+    using engine::AnalysisPoint;
+    // Let go first (a track taken off frees its point for one put on).
+    for (auto it = posts_.begin(); it != posts_.end();) {
+        if (!shown || !overlay.contains(*it)) {
+            taps.unwant(AnalysisPoint::track_post, *it);
+            it = posts_.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    if (main_ && !shown) {
+        taps.unwant(AnalysisPoint::main);
+        main_ = false;
+    }
+    if (!shown) {
+        return;
+    }
+    if (!main_) {
+        main_ = taps.want(AnalysisPoint::main);
+    }
+    for (const auto t : overlay.tracks()) {
+        if (std::find(posts_.begin(), posts_.end(), t) == posts_.end() && taps.want(AnalysisPoint::track_post, t)) {
+            posts_.push_back(t);
+        }
+    }
+}
+
+std::string spectrum_chip_text(std::size_t position, const std::string& name, bool names)
+{
+    const auto number = track_number(position);
+    return names && !name.empty() ? number + " " + name : number;
+}
+
+std::string spectrum_caption(std::size_t overlays)
+{
+    std::string s = "MAIN \xc2\xb7 AFTER LIMIT";
+    if (overlays > 0) {
+        s += " \xc2\xb7 " + std::to_string(overlays) + " OF " + std::to_string(master_overlay_max);
+    }
+    return s;
+}
+
+std::string overlay_readout_text(const std::string& label, float db)
+{
+    return label + " " + spectrum_db_text(db);
+}
+
+// ---------------------------------------------------------------------------
 // MIDI learn
 
 std::string master_action_name(const MasterAction& a)
@@ -607,6 +746,13 @@ std::string master_action_name(const MasterAction& a)
     case MasterAction::Kind::sw: return s + std::string(switch_keys[static_cast<std::size_t>(a.sw)]);
     case MasterAction::Kind::clip: return s + "clip";
     case MasterAction::Kind::cue_clear: return s + "cue_clear";
+    case MasterAction::Kind::view: return s + "view";
+    case MasterAction::Kind::spectrum_track: {
+        char b[8];
+        std::snprintf(b, sizeof b, "%02d", std::clamp(a.track, 0, 99));
+        return s + "spectrum_t" + b;
+    }
+    case MasterAction::Kind::spectrum_clear: return s + "spectrum_clear";
     }
     return s;
 }
@@ -624,6 +770,29 @@ std::optional<MasterAction> parse_master_action(std::string_view name)
     }
     if (name == "cue_clear") {
         a.kind = MasterAction::Kind::cue_clear;
+        return a;
+    }
+    if (name == "view") {
+        a.kind = MasterAction::Kind::view;
+        return a;
+    }
+    if (name == "spectrum_clear") {
+        a.kind = MasterAction::Kind::spectrum_clear;
+        return a;
+    }
+    if (constexpr std::string_view t = "spectrum_t"; name.starts_with(t)) {
+        // t01..t16: two digits, a position on the TRACKS row.
+        const auto digits = name.substr(t.size());
+        if (digits.size() != 2 || !std::isdigit(static_cast<unsigned char>(digits[0])) ||
+            !std::isdigit(static_cast<unsigned char>(digits[1]))) {
+            return std::nullopt;
+        }
+        const int n = (digits[0] - '0') * 10 + (digits[1] - '0');
+        if (n < 1 || n > static_cast<int>(max_tracks)) {
+            return std::nullopt;
+        }
+        a.kind = MasterAction::Kind::spectrum_track;
+        a.track = n;
         return a;
     }
     for (std::size_t i = 0; i < ctl_keys.size(); ++i) {
@@ -681,6 +850,10 @@ std::optional<MasterDemo> parse_master_demo(std::string_view name)
         d.limit_off = true;
         d.level_db = -12.0f;
         d.meters = false;
+    } else if (name == "spectrum") { // issue #226: real sound, the meters the engine's
+        d.meters = false;
+        d.level_db = -std::numeric_limits<float>::infinity();
+        d.spectrum = true;
     } else if (name == "pick") {
         d.outputs = 8;
         d.cue_pair = 1;

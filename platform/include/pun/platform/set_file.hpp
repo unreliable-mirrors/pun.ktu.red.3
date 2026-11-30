@@ -33,10 +33,13 @@
 //       "slots": [ <modulator> | null, ... ],   M1 first, 16; null: empty
 //       "assignments": [ <assignment>, ... ] },  in the table's order
 //     "row": { "tracks": [                issue #140, the app's; absent: none
-//       { "track": 1, "name": "KICK" | "", "colour": 0 }, ... ] } }
+//       { "track": 1, "name": "KICK" | "", "colour": 0 }, ... ] },
 //       the TRACKS row left to right: the engine track (from 1), its name
 //       ("": the default) and colour (the palette's index). An entry
 //       without a track number in range is skipped.
+//     "spectrum": { "overlay": [ 2, 3 ] } }   issue #226, the app's; absent: none
+//       the tracks drawn over MAIN's spectrum on MASTER, engine tracks from
+//       1, in the order put on (at most 4); written only when there are any
 // with
 //   <modulator> = { "type": "lfo" | "env" | "note" | "random" | "step" | "macro",
 //     "on": true, then the type's settings by name (MacroSetting, LfoSetting, ...):

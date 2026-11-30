@@ -1842,6 +1842,44 @@ void row_from_json(const juce::var& o, engine::SetRow& r)
     }
 }
 
+// ---- MASTER's spectrum overlay (issue #226) ---------------------------------------
+
+juce::var spectrum_to_json(const engine::SetSpectrum& s)
+{
+    auto* o = object();
+    const juce::var keep(o);
+    juce::Array<juce::var> list;
+    for (const auto t : s.overlay) {
+        list.add(static_cast<juce::int64>(t) + 1);
+    }
+    o->setProperty("overlay", list);
+    return keep;
+}
+
+void spectrum_from_json(const juce::var& o, engine::SetSpectrum& s)
+{
+    if (!o.isObject()) {
+        return; // absent (a set before issue #226): no overlay
+    }
+    const auto* list = o["overlay"].getArray();
+    if (list == nullptr) {
+        return;
+    }
+    for (const auto& v : *list) {
+        // A track number out of range is skipped (repeats: clamp_set_state).
+        if (!is_number(v)) {
+            continue;
+        }
+        const std::uint32_t track = whole_in(v, 0, static_cast<std::int64_t>(engine::set_tracks_max) + 1, 0);
+        if (track >= 1 && track <= engine::set_tracks_max) {
+            s.overlay.push_back(track - 1);
+        }
+        if (s.overlay.size() >= engine::set_spectrum_overlay_max * 4) {
+            break;
+        }
+    }
+}
+
 std::string json_text(const engine::SetState& state, const std::vector<NamedSample>& names)
 {
     auto* root = new juce::DynamicObject();
@@ -1859,6 +1897,9 @@ std::string json_text(const engine::SetState& state, const std::vector<NamedSamp
     root->setProperty("modulators", modulators_to_json(state.modulators));
     if (state.row.present) {
         root->setProperty("row", row_to_json(state.row));
+    }
+    if (!state.spectrum.overlay.empty()) {
+        root->setProperty("spectrum", spectrum_to_json(state.spectrum));
     }
     std::string out;
     write_json(out, keep, 0);
@@ -1982,6 +2023,7 @@ SetReadResult parse_json(std::string_view json, std::vector<SampleRef>* refs, ju
         chain_from_json(section(root, "chain"), state.chain);
         modulators_from_json(section(root, "modulators"), state.modulators);
         row_from_json(root["row"], state.row);
+        spectrum_from_json(root["spectrum"], state.spectrum);
         if (samples != nullptr) {
             *samples = root["samples"];
         }

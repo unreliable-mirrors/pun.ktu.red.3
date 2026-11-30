@@ -186,6 +186,7 @@ bool is_passive(Kind k) noexcept
     case Kind::limit_history:
     case Kind::history:
     case Kind::click_title:
+    case Kind::spec_main:
     case Kind::pick_title: return true;
     default: break;
     }
@@ -259,6 +260,14 @@ MasterTabComponent::MasterTabComponent(ui::ViewModel& model) : model_(model)
     }
     pick_cancel_ = std::make_unique<MasterPart>(*this, Kind::pick_cancel);
     addChildComponent(*pick_cancel_);
+    // Issue #226: the spectrum and its chips (VIEW: SPECTRUM).
+    spectrum_ = std::make_unique<SpectrumView>();
+    addChildComponent(*spectrum_);
+    for (std::size_t i = 0; i < ui::master::spec_chips; ++i) {
+        auto p = std::make_unique<MasterPart>(*this, Kind::spec_chip, static_cast<int>(i));
+        addChildComponent(*p);
+        chips_.push_back(std::move(p));
+    }
 
     for (std::size_t c = 0; c < ui::master_ctl_count; ++c) {
         const auto ctl = static_cast<MasterCtl>(c);
@@ -341,7 +350,10 @@ MasterTabComponent::MasterTabComponent(ui::ViewModel& model) : model_(model)
     choice_shown_.fill(-1);
 }
 
-MasterTabComponent::~MasterTabComponent() = default;
+MasterTabComponent::~MasterTabComponent()
+{
+    wants_.sync(model_.spectrum(), false, overlay_); // issue #226: its taps go with it
+}
 
 MasterPart& MasterTabComponent::part(Kind kind, int index) noexcept
 {
@@ -353,6 +365,9 @@ MasterPart& MasterTabComponent::part(Kind kind, int index) noexcept
     }
     if (kind == Kind::pick_cancel) {
         return *pick_cancel_;
+    }
+    if (kind == Kind::spec_chip) {
+        return *chips_[static_cast<std::size_t>(std::clamp(index, 0, static_cast<int>(chips_.size()) - 1))];
     }
     return *fixed_parts_[static_cast<std::size_t>(kind)];
 }
@@ -385,6 +400,9 @@ std::vector<MasterPart*> MasterTabComponent::parts() const
         out.push_back(p.get());
     }
     out.push_back(pick_cancel_.get());
+    for (const auto& p : chips_) {
+        out.push_back(p.get());
+    }
     return out;
 }
 
@@ -422,14 +440,23 @@ void MasterTabComponent::show_demo(const ui::MasterDemo& demo)
     } else if (demo.mode == Mode::pick_main) {
         ui_.open_main();
     }
+    if (demo.spectrum) { // issue #226: tracks 1-4 on, the readout at 1.2 kHz
+        set_spectrum_view(true);
+        overlay_.set({0, 1, 2, 3});
+        spectrum_->set_readout(ui::spectrum_x(1200.0));
+    }
     after_change();
+    sync_spectrum();
 }
 
 void MasterTabComponent::visibilityChanged()
 {
     if (isVisible()) {
         after_change();
+    } else {
+        spectrum_->set_readout(std::nullopt); // the view changed (issue #226)
     }
+    sync_spectrum(); // the taps only while the spectrum is on screen
 }
 
 void MasterTabComponent::resized()
@@ -443,7 +470,7 @@ void MasterTabComponent::resized()
 // ---------------------------------------------------------------------------
 // Per frame
 
-void MasterTabComponent::tick(std::uint32_t, double now_ms)
+void MasterTabComponent::tick(std::uint32_t dirty, double now_ms)
 {
     now_ms_ = now_ms;
     // PANIC: a press sent PANIC; still held after 1 s, PANIC HOLD (0066, 0094).
@@ -451,9 +478,113 @@ void MasterTabComponent::tick(std::uint32_t, double now_ms)
         panic_held_fired_ = true;
         (void)model_.panic(true);
     }
+    // Issue #226: a track taken off the TRACKS row leaves the overlay.
+    if (track_list && !overlay_.empty()) {
+        const auto& list = track_list();
+        (void)overlay_.retain([&list](std::size_t t) { return list.position_of(t).has_value(); });
+    }
+    sync_spectrum();
     if (isVisible()) {
         after_change();
+        if ((dirty & ui::dirty_spectrum) != 0 && spectrum_->isVisible()) {
+            spectrum_->repaint(); // a curve or a peak line moved
+        }
     }
+}
+
+// ---------------------------------------------------------------------------
+// The spectrum (issue #226)
+
+bool MasterTabComponent::spectrum_shown() const
+{
+    return spectrum_view_ && isVisible() && height_ != ui::BottomHeight::folded && ui_.mode() == Mode::controls &&
+           getWidth() > 0;
+}
+
+void MasterTabComponent::set_spectrum_view(bool on)
+{
+    if (on != spectrum_view_) {
+        spectrum_view_ = on;
+        spectrum_->set_readout(std::nullopt); // the view changed: the readout goes
+        laid_key_.clear();
+        if (isVisible()) {
+            after_change();
+        }
+        sync_spectrum();
+    }
+}
+
+void MasterTabComponent::toggle_view()
+{
+    set_spectrum_view(!spectrum_view_);
+}
+
+std::size_t MasterTabComponent::row_count() const
+{
+    return track_list ? track_list().count() : 0;
+}
+
+std::size_t MasterTabComponent::chip_first() const
+{
+    // The chips follow the TRACKS row's scroll, 8 at a time (ADR 0255).
+    const auto count = row_count();
+    const auto n = ui::master::spec_chips;
+    const auto offset = row_offset ? row_offset() : 0;
+    return count > n ? std::min(offset, count - n) : 0;
+}
+
+std::optional<std::size_t> MasterTabComponent::chip_position(int chip) const
+{
+    const auto p = chip_first() + static_cast<std::size_t>(std::max(chip, 0));
+    if (chip < 0 || chip >= static_cast<int>(ui::master::spec_chips) || p >= row_count()) {
+        return std::nullopt;
+    }
+    return p;
+}
+
+void MasterTabComponent::toggle_position(std::size_t position)
+{
+    if (!track_list || position >= row_count()) {
+        return;
+    }
+    const auto track = track_list().engine_track(position);
+    if (overlay_.toggle(track) == ui::SpectrumOverlay::Toggle::full && on_note) {
+        on_note(juce::String(std::string(ui::overlay_full_note)));
+    }
+    sync_spectrum();
+}
+
+void MasterTabComponent::clear_overlay()
+{
+    (void)overlay_.clear();
+    sync_spectrum();
+}
+
+void MasterTabComponent::sync_spectrum()
+{
+    const bool shown = spectrum_shown();
+    wants_.sync(model_.spectrum(), shown, overlay_);
+    // The curves from the analyzers the wants hold (their addresses stay
+    // until the last unwant, which only this sync makes).
+    std::vector<SpectrumView::Curve> curves;
+    if (shown) {
+        const auto& taps = model_.spectrum();
+        SpectrumView::Curve main;
+        main.analyzer = taps.find(engine::AnalysisPoint::main);
+        main.colour = theme::master;
+        main.filled = true;
+        main.peak = true;
+        curves.push_back(main);
+        for (const auto t : overlay_.tracks()) {
+            SpectrumView::Curve c;
+            c.analyzer = taps.find(engine::AnalysisPoint::track_post, t);
+            c.colour = colour_of(t);
+            c.label = label_of(t);
+            curves.push_back(c);
+        }
+    }
+    spectrum_->set_curves(std::move(curves));
+    spectrum_->set_caption(str(ui::spectrum_caption(overlay_.tracks().size())), theme::master);
 }
 
 void MasterTabComponent::after_change()
@@ -464,7 +595,8 @@ void MasterTabComponent::after_change()
                                                        : (ui_.mode() == Mode::pick_main ? 1u : 0u);
     juce::String key;
     key << getWidth() << "x" << static_cast<int>(height_) << "|" << static_cast<int>(ui_.mode()) << "|"
-        << static_cast<int>(choices);
+        << static_cast<int>(choices) << "|" << (spectrum_view_ ? 1 : 0) << "|" << static_cast<int>(chip_first()) << "|"
+        << static_cast<int>(row_count());
     if (key != laid_key_) {
         laid_key_ = key;
         apply_layout();
@@ -487,6 +619,8 @@ void MasterTabComponent::apply_layout()
     const bool controls = ui_.mode() == Mode::controls;
     const auto& L = layout_;
     const auto put = [&](Kind k, const ui::Rect& r, bool visible) { place(part(k), r, controls && visible); };
+    // Issue #226: VIEW: SPECTRUM in the cue block's place (220 / 400).
+    const bool spec = spectrum_view_ && !folded;
     put(Kind::comp_head, L.comp_head, true);
     put(Kind::limit_head, L.limit_head, true);
     put(Kind::comp_gr, L.comp_gr, true);
@@ -498,25 +632,33 @@ void MasterTabComponent::apply_layout()
     put(Kind::history, L.history, true);
     put(Kind::meter, L.meter, true);
     put(Kind::clip, L.clip, !folded); // folded: the meter is the CLIP tap
-    put(Kind::main_out, L.main_out, true);
-    put(Kind::cue_out, L.cue_out, true);
-    put(Kind::cue_list, L.cue_list, true);
-    put(Kind::cue_clear, L.cue_clear, true);
-    put(Kind::click_title, L.click_title, true);
+    put(Kind::main_out, L.main_out, !spec);
+    put(Kind::cue_out, L.cue_out, !spec);
+    put(Kind::cue_list, L.cue_list, !spec);
+    put(Kind::cue_clear, L.cue_clear, !spec);
+    put(Kind::click_title, L.click_title, !spec);
     put(Kind::panic, L.panic, true);
+    put(Kind::view, L.view, !folded);
+    put(Kind::spec_main, L.spec_main, spec);
+    put(Kind::spec_clear, L.spec_clear, spec);
+    for (std::size_t i = 0; i < chips_.size(); ++i) {
+        place(*chips_[i], L.spec_chips[i], controls && spec && chip_position(static_cast<int>(i)).has_value());
+    }
+    place(*spectrum_, L.spec_plot, controls && spec);
     place(part(Kind::height), L.height_tile, true); // HEIGHT stays with the picker open
     for (std::size_t c = 0; c < ui::master_ctl_count; ++c) {
         const auto ctl = static_cast<MasterCtl>(c);
         auto& k = *knobs_[c];
-        place(k, L.ctl[c], controls && !folded);
+        place(k, L.ctl[c], controls && !folded && !(spec && ui::in_cue_block(ctl)));
         k.set_label(str(ui::master_ctl_label(ctl, L.ctl[c].w < 80)));
     }
     place(*level_folded_, L.ctl[static_cast<std::size_t>(MasterCtl::level)], controls && folded);
     place(*cue_mix_folded_, L.ctl[static_cast<std::size_t>(MasterCtl::cue_mix)], controls && folded);
     for (std::size_t s = 0; s < ui::master_switch_count; ++s) {
         if (choices_[s]) {
-            place(*choices_[s], L.sw[s], controls && !folded);
-            choices_[s]->set_label(str(ui::master_switch_label(static_cast<MasterSwitch>(s), L.sw[s].w < 80)));
+            const auto msw = static_cast<MasterSwitch>(s);
+            place(*choices_[s], L.sw[s], controls && !folded && !(spec && ui::in_cue_block(msw)));
+            choices_[s]->set_label(str(ui::master_switch_label(msw, L.sw[s].w < 80)));
         }
     }
 
@@ -630,6 +772,17 @@ juce::String MasterTabComponent::look_of(const MasterPart& part) const
         }
         break;
     case Kind::pick_cancel: break;
+    case Kind::view: k << (spectrum_view_ ? 1 : 0); break;
+    case Kind::spec_main: break;
+    case Kind::spec_clear: k << (overlay_.empty() ? 0 : 1); break;
+    case Kind::spec_chip:
+        if (const auto pos = chip_position(part.index()); pos && track_list) {
+            const auto& list = track_list();
+            const auto t = list.engine_track(*pos);
+            k << static_cast<int>(*pos) << "|" << str(list.name(*pos)) << "|" << static_cast<int>(colour_of(t).getARGB())
+              << "|" << (overlay_.contains(t) ? 1 : 0) << (overlay_.full() ? 1 : 0);
+        }
+        break;
     }
     return k;
 }
@@ -773,6 +926,13 @@ void MasterTabComponent::part_released(const MasterPart& part, ui::PressGesture:
         break;
     }
     case Kind::pick_cancel: ui_.back(); break;
+    case Kind::view: toggle_view(); break;
+    case Kind::spec_chip:
+        if (const auto pos = chip_position(part.index())) {
+            toggle_position(*pos);
+        }
+        break;
+    case Kind::spec_clear: clear_overlay(); break;
     default: break;
     }
     after_change();
@@ -802,6 +962,21 @@ void MasterTabComponent::perform(const ui::MasterAction& action, const engine::A
     case K::cue_clear:
         if (press) {
             model_.cue_all_to_main();
+        }
+        break;
+    case K::view: // issue #226
+        if (press) {
+            toggle_view();
+        }
+        break;
+    case K::spectrum_track:
+        if (press && action.track >= 1) {
+            toggle_position(static_cast<std::size_t>(action.track - 1));
+        }
+        break;
+    case K::spectrum_clear:
+        if (press) {
+            clear_overlay();
         }
         break;
     }
@@ -840,22 +1015,38 @@ void MasterTabComponent::build_hits()
         a.sw = sw;
         return ui::master_action_name(a);
     };
+    const bool spec = spectrum_view_ && height_ != ui::BottomHeight::folded; // issue #226
     add(on_square(layout_.comp_head), sw_name(MasterSwitch::comp_on));
     add(on_square(layout_.limit_head), sw_name(MasterSwitch::limit_on));
     for (std::size_t c = 0; c < ui::master_ctl_count; ++c) {
         ui::MasterAction a{K::ctl};
         a.ctl = static_cast<MasterCtl>(c);
-        add(layout_.ctl[c], ui::master_action_name(a));
+        if (!(spec && ui::in_cue_block(a.ctl))) {
+            add(layout_.ctl[c], ui::master_action_name(a));
+        }
     }
     for (std::size_t s = 0; s < ui::master_switch_count; ++s) {
-        if (choices_[s]) {
+        if (choices_[s] && !(spec && ui::in_cue_block(static_cast<MasterSwitch>(s)))) {
             add(layout_.sw[s], sw_name(static_cast<MasterSwitch>(s)));
         }
     }
     add(height_ == ui::BottomHeight::folded ? layout_.meter : layout_.clip, ui::master_action_name({K::clip}));
-    add(height_ == ui::BottomHeight::folded ? layout_.cue_list : layout_.cue_clear,
-        ui::master_action_name({K::cue_clear}));
+    if (!spec) {
+        add(height_ == ui::BottomHeight::folded ? layout_.cue_list : layout_.cue_clear,
+            ui::master_action_name({K::cue_clear}));
+    }
     add(layout_.panic, std::string(ui::bar_action::panic));
+    add(layout_.view, ui::master_action_name({K::view}));
+    if (spec) {
+        for (std::size_t i = 0; i < chips_.size(); ++i) {
+            if (const auto pos = chip_position(static_cast<int>(i))) {
+                ui::MasterAction a{K::spectrum_track};
+                a.track = static_cast<int>(*pos) + 1;
+                add(layout_.spec_chips[i], ui::master_action_name(a));
+            }
+        }
+        add(layout_.spec_clear, ui::master_action_name({K::spectrum_clear}));
+    }
 }
 
 juce::String MasterTabComponent::learn_tag(const std::string& action) const
@@ -1211,6 +1402,61 @@ void MasterTabComponent::paint_part(juce::Graphics& g, const MasterPart& part) c
         text_cache::draw(g, "HEIGHT", a.removeFromTop(13), juce::Justification::centred, false, grey);
         g.setFont(theme::font(14.0f));
         text_cache::draw(g, juce::String(static_cast<int>(height_)), a, juce::Justification::centred, false, grey);
+        break;
+    }
+    case Kind::view: { // issue #226: VIEW, lit on SPECTRUM
+        const bool on = spectrum_view_;
+        if (on) {
+            g.setColour(grey);
+            g.fillRect(r);
+        } else {
+            theme::draw_frame(g, r, grey);
+        }
+        const auto ink = on ? theme::background : grey;
+        auto a = r.reduced(3, 4);
+        g.setFont(theme::font(10.0f));
+        text_cache::draw(g, "VIEW", a.removeFromTop(17), juce::Justification::centred, false, ink);
+        g.setFont(theme::font(9.0f));
+        text_cache::draw_fitted(g, on ? "SPECTRUM" : "CUE", a, juce::Justification::centred, 1, 0.6f, ink);
+        break;
+    }
+    case Kind::spec_main: { // the legend: MAIN is the filled grey
+        g.setColour(grey);
+        g.fillRect(r);
+        g.setFont(theme::font(12.0f));
+        text_cache::draw(g, "MAIN", r, juce::Justification::centred, false, theme::background);
+        break;
+    }
+    case Kind::spec_clear: {
+        const auto ink = overlay_.empty() ? dimg : grey;
+        theme::draw_frame(g, r, ink);
+        g.setFont(theme::font(12.0f));
+        text_cache::draw(g, "CLEAR", r, juce::Justification::centred, false, ink);
+        break;
+    }
+    case Kind::spec_chip: {
+        const auto pos = chip_position(part.index());
+        if (!pos || !track_list) {
+            break;
+        }
+        const auto& list = track_list();
+        const auto t = list.engine_track(*pos);
+        const auto col = colour_of(t);
+        const bool on = overlay_.contains(t);
+        // A 5th is refused: the chips off the overlay dim while 4 are on.
+        const auto ink = !on && overlay_.full() ? theme::dim(col) : col;
+        if (on) {
+            g.setColour(col);
+            g.fillRect(r);
+        } else {
+            g.setColour(ink);
+            g.drawRect(r, 1);
+        }
+        const bool names = getWidth() >= ui::master::wide_min;
+        g.setFont(theme::font(12.0f));
+        text_cache::draw_fitted(g, str(ui::spectrum_chip_text(*pos, ui::cut_name(list.name(*pos), 10), names)),
+                                r.reduced(4, 0), juce::Justification::centred, 1, 0.6f,
+                                on ? theme::background : ink);
         break;
     }
     case Kind::pick_title: {

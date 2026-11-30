@@ -90,6 +90,7 @@ struct SetMenuEntry {
 struct SetMark {
     std::uint64_t engine = 0; // Engine::set_revision()
     std::uint32_t row = 0;    // TrackList::serial()
+    std::uint32_t overlay = 0; // SpectrumOverlay::serial() (issue #226)
     friend bool operator==(const SetMark&, const SetMark&) = default;
 };
 

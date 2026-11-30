@@ -580,6 +580,11 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
         const auto pos = list.position_of(t);
         return pos ? theme::track_colour(list.colour_at(*pos)) : theme::track_colour(t);
     };
+    // Issue #226: the spectrum's chips follow the TRACKS row and its scroll;
+    // a 5th track refused says so in the message slot.
+    master_tab_.track_list = [this]() -> const ui::TrackList& { return tracks_row_.track_list(); };
+    master_tab_.row_offset = [this] { return tracks_row_.row_scroll().offset(); };
+    master_tab_.on_note = [this](const juce::String& text) { post_message(text, ui::MessageKind::info); };
     // --demo-master: engine settings, MASTER latched; meters, GR, the outputs
     // and the click's count-in in the view state, a live cue pair in the
     // polled view.
@@ -609,6 +614,33 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
         model_.report_outputs(ui::demo_outputs(d));
         if (d.name == "lost") { // issue #104: as the app posts the adapter's cue problem
             post_message("CUE DEVICE LOST: HEADPHONES (REALTEK). CUED TRACKS ARE ON MAIN.", ui::MessageKind::failure);
+        }
+        if (d.spectrum) {
+            // Issue #226: real sound for the spectrum: tracks 1-4 oscillators
+            // holding a note each (the master fader is down: MAIN's tap is
+            // before it, so the speakers stay quiet).
+            ui::TrackList row(ui::max_tracks, 4);
+            struct Voice {
+                engine::OscWave wave;
+                int oct;
+                std::uint8_t note;
+                const char* name;
+            };
+            const std::array<Voice, 4> voices{{{engine::OscWave::saw, -1, 45, "BASS_SAW"},
+                                               {engine::OscWave::square, 0, 57, "SQUARE"},
+                                               {engine::OscWave::triangle, 1, 64, "TRI_LEAD"},
+                                               {engine::OscWave::noise, 0, 60, "NOISE"}}};
+            for (std::size_t t = 0; t < voices.size(); ++t) {
+                row.rename(t, voices[t].name);
+                (void)model_.make_osc(t);
+                if (auto zone = model_.track_zone(t)) {
+                    zone->osc.wave = voices[t].wave;
+                    zone->osc.oct = voices[t].oct;
+                    (void)model_.publish_zone(t, *zone);
+                }
+                (void)model_.play_note(t, voices[t].note, 0.8f, true);
+            }
+            tracks_row_.set_row(std::move(row));
         }
         (void)model_.update(now_ms());
         const double now = now_ms();
@@ -2271,6 +2303,7 @@ void FrameComponent::attach_sets(engine::Engine& engine, std::filesystem::path f
     SetSession::Hooks hooks;
     hooks.row = [this]() -> const ui::TrackList& { return tracks_row_.track_list(); };
     hooks.opened = [this](ui::TrackList row) { set_opened(std::move(row)); };
+    hooks.spectrum_overlay = [this]() -> ui::SpectrumOverlay& { return master_tab_.overlay(); }; // issue #226
     hooks.post_message = [this](const juce::String& text, ui::MessageKind kind) { post_message(text, kind); };
     hooks.return_focus = [this] { grabKeyboardFocus(); };
     // Autosave and recovery (issue #142): the offer in the message slot.
