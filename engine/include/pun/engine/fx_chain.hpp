@@ -73,6 +73,15 @@
 // Not measured: an effect fading out of the chain, an OFF slot once faded
 // out, the whole chain while it rests or is fully BYPASSed. take_meters()
 // hands the peaks out per slot at the end of each meter window.
+//
+// COMP's KEY (issue #256, ADR 0300): the engine hands process() the key
+// buffers of every track (FxKeys: each track's audio after its TRACK FX
+// chain, this block's or, in a KEY cycle, the previous block's; a silent
+// buffer for a track without sound). Before each call of a COMP whose KEY
+// is another track, the chain hands it that track's buffer at the call's
+// frame (Effect::set_key); during a move, both instances get it. A KEY on
+// the chain's own track is SELF. key_sources() tells the engine which
+// tracks this chain keys from, so it renders those first.
 
 #include <pun/engine/effect.hpp>
 #include <pun/engine/mutex.hpp>
@@ -180,6 +189,17 @@ struct FxChainStatus {
     bool bypass = false;
 };
 
+// The keys a chain's COMPs may read (issue #256, ADR 0300), for one call of
+// FxChain::process. Made by the engine; nothing here is owned.
+struct FxKeys {
+    const float* const* left = nullptr;  // per track (`tracks` of them): its key, from frame 0 of the block
+    const float* const* right = nullptr;
+    std::size_t tracks = 0;
+    const float* silence = nullptr;      // a silent buffer (a KEY past `tracks`)
+    std::size_t self = 0;                // the chain's own track: a KEY on it is SELF
+    std::uint32_t offset = 0;            // the call's first frame in the block (a modulated sub-block's)
+};
+
 class FxChain {
 public:
     // `seed` (issue #192): the chain's seed; each effect made for a slot is
@@ -245,8 +265,17 @@ public:
     // not modulate, and an effect fading out of the chain keep the base as
     // it is. The engine calls process() once per 32-frame sub-block for a
     // modulated track (nullptr: none).
+    // `keys` (issue #256): the key buffers for COMPs keyed from another track
+    // (nullptr: every KEY acts as SELF).
     bool process(float* left, float* right, std::uint32_t frames, bool has_input, FxScratch& scratch,
-                 const EffectTime& time = {}, const float* mod = nullptr) noexcept;
+                 const EffectTime& time = {}, const float* mod = nullptr, const FxKeys* keys = nullptr) noexcept;
+
+    // Audio thread, before process() (issue #256): the tracks this chain's
+    // COMPs key from, bit k for track k (KEY k + 1), its own included; over
+    // the effects it runs now (ON, or still fading), a move's old order too.
+    // A structure change it hasn't taken up yet counts from the block it
+    // does.
+    [[nodiscard]] std::uint32_t key_sources() const noexcept;
 
     // Audio thread, at the end of a meter window (issue #62): into `out`,
     // per slot of the current structure whose window had sound, its peak
@@ -313,6 +342,7 @@ private:
     std::uint64_t quiet_ = 0;                // frames of silent input since the last sound
     bool settle_next_ = false;               // after prepare()
     std::uint32_t restarts_seen_ = 0;        // restart_requests_ handled
+    const FxKeys* keys_ = nullptr;           // this process() call's keys (issue #256)
     std::array<bool, fx_slot_count> slot_posted_sound_{}; // the slot's last meter window had sound (issue #62)
     std::array<bool, fx_slot_count> slot_posted_gr_{};    // ... its last GR window reduced (issue #255)
 };

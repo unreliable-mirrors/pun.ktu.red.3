@@ -31,9 +31,9 @@
 // value.
 //
 // The key (the detector's input): the slot's own input (SELF), or a key
-// buffer handed in with set_key() before a process() call (issue #256: a
-// track's audio after its TRACK FX chain; until then the chain never hands
-// one in, so every KEY acts as SELF). The gain is always applied to the
+// buffer handed in with set_key() before a process() call (issue #256: the
+// chain hands in the KEY track's audio after its TRACK FX chain; see
+// fx_chain.hpp and engine_fx_keys.cpp). The gain is always applied to the
 // slot's input. KEY HPF filters whichever key is in use, into a buffer of
 // the effect's own (made in prepare()).
 //

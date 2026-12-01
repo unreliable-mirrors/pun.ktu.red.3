@@ -5,6 +5,7 @@
 // the change counter behind the unsaved dot. Control thread only; the audio
 // thread does no work for any of it.
 
+#include <pun/engine/comp_effect.hpp>
 #include <pun/engine/engine.hpp>
 #include <pun/engine/set_state.hpp>
 
@@ -1055,6 +1056,20 @@ bool Engine::reset_track(std::size_t t)
 
     // The channel strip, CUE, the source, the monitor and the take length.
     restore_channel(t, SetChannel{});
+    // COMP's KEY (issue #256, ADR 0300): the other tracks' COMPs keyed from
+    // it go back to SELF.
+    for (std::size_t o = 0; o < track_count_; ++o) {
+        if (o == t) {
+            continue;
+        }
+        const FxChainStatus fx = track_fx(o);
+        for (std::size_t s = 0; s < fx_slot_count; ++s) {
+            if (fx.slots[s].type == EffectType::comp &&
+                CompEffect::key_track(fx.slots[s].params) == static_cast<int>(t) + 1) {
+                ok = set_track_fx_param(o, s, CompEffect::key, static_cast<float>(CompEffect::key_self)) && ok;
+            }
+        }
+    }
     (void)set_track_cue(t, false);
     (void)set_track_source(t, TrackSource::none());
     (void)set_track_monitor(t, false);

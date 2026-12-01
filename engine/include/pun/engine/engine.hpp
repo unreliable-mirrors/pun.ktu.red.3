@@ -736,7 +736,8 @@ public:
     // step: the delete is not undone either); the assignments that target
     // it (per-track domains, not SEL) are removed, and the LFO / ENV / NOTE
     // / RANDOM modulators listening to it listen to the selected track
-    // (SEL) instead. All through the setters and publishes as from the
+    // (SEL) instead; every other track's COMP (TRACK FX) keyed from it goes
+    // back to KEY SELF (issue #256, ADR 0300). All through the setters and publishes as from the
     // controls; the audio thread only takes them up. False for a track out
     // of range, or if a command could not be sent (the rest is done).
     bool reset_track(std::size_t track);
@@ -2442,6 +2443,24 @@ private:
     // Track compressors (issue #47): one per track, made at construction.
     std::unique_ptr<TrackCompressor[]> comps_;
     FxScratch fx_scratch_;
+    // COMP's KEY from another track (issue #256, ADR 0300). The keyable
+    // tracks' (T1..T16) audio after their TRACK FX chains, planar as the
+    // buses, and a silent block: sized in prepare(), so turning a KEY on
+    // allocates nothing. Audio thread: per keyable track the buffer its key
+    // reads now (its own, or the silent block), the frames its buffer holds,
+    // and per track the tracks its COMPs key from; the order the chains run
+    // in (key tracks first); the tracks keyed from this block; the tracks
+    // whose buffer holds the last block's key (a KEY cycle reads it).
+    std::vector<float> key_buffers_;
+    std::vector<float> key_silence_;
+    std::vector<const float*> key_lefts_;
+    std::vector<const float*> key_rights_;
+    std::vector<std::uint32_t> key_filled_;
+    std::vector<std::uint32_t> fx_key_sources_;
+    std::vector<std::uint8_t> fx_order_;
+    std::uint32_t key_wanted_ = 0;
+    std::uint32_t key_written_ = 0;
+    FxKeys fx_keys_;
     double fx_fade_ms_ = 20.0;
     double meter_hz_ = 30.0;
     std::int64_t meter_interval_ = 0;        // frames per meter window (0: no meters)
@@ -2655,8 +2674,17 @@ private:
     // TRACK FX and MIDI FX targets (issue #115, ADR 0143; engine_mod.cpp).
     // A track whose TRACK FX sums move in this block runs its chain once per
     // sub-block with that sub-block's sums (false: not modulated, or every
-    // sum 0: the block goes as one; `alive` as FxChain::process).
+    // sum 0: the block goes as one; `alive` as FxChain::process). The
+    // COMPs' keys (fx_keys_, issue #256) at each sub-block's frame.
     bool fx_process_modulated(std::size_t t, std::uint32_t frames, const EffectTime& time, bool& alive) noexcept;
+    // Audio thread, before the TRACK FX (issue #256, ADR 0300): the tracks'
+    // KEY graph (FxChain::key_sources) into fx_order_, key tracks before the
+    // tracks they key (in a cycle, the lowest track on it first: it reads
+    // the others' last block), and each key's buffer for the block.
+    void plan_fx_order(std::uint32_t frames) noexcept;
+    // Audio thread, right after track t's TRACK FX: its bus into its key
+    // buffer (a silent bus: the silent block), if a COMP keys from it.
+    void write_key(std::size_t t, std::uint32_t frames) noexcept;
     // At each stretch's first frame, before its notes, and at the block's
     // end: each MIDI FX chain gets the sums of the last sub-block evaluated
     // (the stretch's own, or the one before; at a block's start, the last of

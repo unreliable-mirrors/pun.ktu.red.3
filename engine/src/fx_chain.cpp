@@ -3,6 +3,8 @@
 
 #include <pun/engine/fx_chain.hpp>
 
+#include <pun/engine/comp_effect.hpp>
+
 #include <algorithm>
 #include <limits>
 #include <mutex>
@@ -529,6 +531,19 @@ void FxChain::run_unit(FxUnit& u, bool newer, float* left, float* right, std::ui
     float* dl = scratch.get(unit_left);
     float* dr = scratch.get(unit_right);
     Effect& e = *u.instance[newer && u.spare_in_new ? 1 - u.live : u.live];
+    // COMP's KEY from another track (issue #256): that track's buffer at
+    // this call's frame, for this call (each instance its own call).
+    if (keys_ != nullptr && u.type == EffectType::comp) {
+        const int key = static_cast<const CompEffect&>(e).key_in_use();
+        if (key != CompEffect::key_self) {
+            const auto source = static_cast<std::size_t>(key - 1);
+            if (source >= keys_->tracks) {
+                e.set_key(keys_->silence, keys_->silence);
+            } else if (source != keys_->self) {
+                e.set_key(keys_->left[source] + keys_->offset, keys_->right[source] + keys_->offset);
+            }
+        }
+    }
     if (u.wet.settled() && u.wet.target == 1.0f) {
         e.process(left, right, frames); // fully wet: the effect's output as it is
         return;
@@ -673,8 +688,31 @@ bool FxChain::mod_base(std::size_t slot, std::size_t param, EffectType& type, fl
     return true;
 }
 
+std::uint32_t FxChain::key_sources() const noexcept
+{
+    std::uint32_t mask = 0;
+    const auto add = [&mask](const FxUnit& u) noexcept {
+        if (u.type != EffectType::comp || !(u.running || u.on.load(std::memory_order_relaxed))) {
+            return;
+        }
+        EffectParams p;
+        p.values[CompEffect::key] = u.params[CompEffect::key].load(std::memory_order_relaxed);
+        const int key = CompEffect::key_track(p); // not modulated: the base is what the effect gets
+        if (key != CompEffect::key_self && key <= 32) {
+            mask |= 1u << (key - 1);
+        }
+    };
+    for (std::size_t i = 0; i < run_count_; ++i) {
+        add(*run_[i]);
+    }
+    for (std::size_t i = 0; i < old_count_; ++i) {
+        add(*old_[i]);
+    }
+    return mask;
+}
+
 bool FxChain::process(float* left, float* right, std::uint32_t frames, bool has_input, FxScratch& scratch,
-                      const EffectTime& time, const float* mod) noexcept
+                      const EffectTime& time, const float* mod, const FxKeys* keys) noexcept
 {
     // Structure: a finished change hands its old snapshot to the collector
     // (retried if its queue is full); then a newer snapshot may start one.
@@ -784,6 +822,7 @@ bool FxChain::process(float* left, float* right, std::uint32_t frames, bool has_
     }
     quiet_ = has_input ? 0 : std::min(quiet_ + frames, asleep);
 
+    keys_ = keys; // for run_unit, this call only (issue #256)
     if (bypass_ramp_.settled() && bypass_ramp_.target == 0.0f) {
         run_chain(left, right, frames, scratch, true);
     } else {
@@ -801,6 +840,7 @@ bool FxChain::process(float* left, float* right, std::uint32_t frames, bool has_
             blend(right, ir, bypass_ramp_, frames);
         }
     }
+    keys_ = nullptr;
     end_block(frames);
     if (held_ != nullptr && !changing() && exchange_.retire(held_)) {
         held_ = nullptr;

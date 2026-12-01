@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 unreliable-mirrors
 
+#include <pun/engine/comp_effect.hpp>
 #include <pun/engine/engine.hpp>
 #include <pun/engine/input_mapping.hpp> // issue #111: midi_pressure_parameter, midi_pitch_parameter
 
@@ -226,6 +227,24 @@ void Engine::prepare(double sample_rate, std::uint32_t max_block_size)
     // TRACK FX (issue #42): every effect prepared for the rate; the chains
     // start the next block settled.
     fx_scratch_.prepare(max_block_size);
+    // COMP's KEY (issue #256, ADR 0300): a key buffer per keyable track and
+    // a silent block, made here so turning a KEY on allocates nothing.
+    {
+        const std::size_t keyable = std::min<std::size_t>(track_count_, CompEffect::max_key_track);
+        key_buffers_.assign(keyable * 2 * static_cast<std::size_t>(max_block_size), 0.0f);
+        key_silence_.assign(max_block_size, 0.0f);
+        key_lefts_.assign(keyable, key_silence_.data());
+        key_rights_.assign(keyable, key_silence_.data());
+        key_filled_.assign(keyable, 0);
+        fx_key_sources_.assign(track_count_, 0);
+        fx_order_.resize(track_count_);
+        for (std::size_t t = 0; t < track_count_; ++t) {
+            fx_order_[t] = static_cast<std::uint8_t>(t);
+        }
+        key_wanted_ = 0;
+        key_written_ = 0;
+        fx_keys_ = FxKeys{key_lefts_.data(), key_rights_.data(), keyable, key_silence_.data(), 0, 0};
+    }
     const auto fx_fade = static_cast<std::uint32_t>(std::llround(fx_fade_ms_ * sample_rate / 1000.0));
     for (const auto& fx : fx_) {
         fx->prepare(sample_rate, max_block_size, fx_fade);
@@ -1738,14 +1757,24 @@ void Engine::render_block(const float* const* inputs, std::uint32_t in_channels,
     const EffectTime fx_time{block_beat,
                              frames > 0 ? (clock_->grid().beat_position - block_beat) / frames : 0.0,
                              clock_->state().playing};
-    for (std::size_t t = 0; t < track_count_; ++t) {
+    // COMP's KEY (issue #256, ADR 0300): key tracks run first, and leave
+    // their bus after the chain in their key buffer (engine_fx_keys.cpp).
+    plan_fx_order(frames);
+    for (std::size_t i = 0; i < track_count_; ++i) {
+        const std::size_t t = fx_order_[i];
+        fx_keys_.self = t;
+        fx_keys_.offset = 0;
         // Issue #115: a track whose TRACK FX are modulated runs them sub-block by sub-block.
         bool alive = false;
         if (!(mod_.any_target() && fx_process_modulated(t, frames, fx_time, alive))) {
-            alive = fx_[t]->process(bus(t, 0), bus(t, 1), frames, bus_used_[t] != 0, fx_scratch_, fx_time);
+            alive = fx_[t]->process(bus(t, 0), bus(t, 1), frames, bus_used_[t] != 0, fx_scratch_, fx_time, nullptr,
+                                    &fx_keys_);
         }
         if (alive) {
             bus_used_[t] = 1;
+        }
+        if (t < 32 && (key_wanted_ & (1u << t)) != 0) {
+            write_key(t, frames);
         }
         // The track compressor (issue #47), after the chain, in place.
         // OFF: not run (bit-exact).

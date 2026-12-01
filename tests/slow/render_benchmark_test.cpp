@@ -48,9 +48,10 @@
 // REVERB rows (issue #218; "t16-reverb"): t16-c with a REVERB TRACK FX at its
 // defaults (Size 0.5, Decay 2 s, Mix 25%) on every track: 16 of them. Gated.
 // COMP rows (issue #255, ADR 0300; "t16-compfx"): t16-c with a COMP TRACK FX on
-// every track, KEY SELF (ADR 0300's family keys them from track 1: issue #256),
-// reducing all the time as t16-comp (threshold -40 dB, ratio 4, knee 6 dB,
-// attack 1 ms) with its KEY HPF at 100 Hz (the detector's filter running). Gated.
+// every track, KEY T1 (issue #256: track 1 renders first and copies its key;
+// on track 1 itself that is SELF), reducing all the time as t16-comp (threshold
+// -40 dB, ratio 4, knee 6 dB, attack 1 ms) with its KEY HPF at 100 Hz (the
+// detector's filter running). Gated.
 // Track compressor rows (issue #47; "t16-comp"): t16-c with every track's
 // compressor ON, threshold -40 dB, ratio 4, knee 6 dB, attack 1 ms (always
 // reducing: the gain computer, the smoother and a gain per frame on all 16
@@ -249,7 +250,7 @@ struct Row {
     bool fx_delay = false;    // issue #217: a DELAY (TRACK FX, defaults) in the first slot of every track ("t16-delay")
     bool eq = false;          // issue #227: an EQ (every band active) in the first slot of every track ("t16-eq")
     bool rvb = false;         // issue #218: a REVERB (defaults) in the first slot of every track ("t16-reverb")
-    bool compfx = false;      // issue #255: a COMP (TRACK FX, SELF, reducing, KEY HPF on) in the first slot of every track ("t16-compfx")
+    bool compfx = false;      // issues #255, #256: a COMP (TRACK FX, KEY T1, reducing, KEY HPF on) in the first slot of every track ("t16-compfx")
     bool comp = false;        // issue #47: every track's compressor ON, always reducing
     bool x8 = false;          // issue #221: all 8 slots of every track full: 2 DELAY, 2 REVERB and 4 others ("t16-x8")
     bool master = false;      // issue #51: the master COMP (reducing, AUTO makeup) driving the LIMIT (TP); else both OFF
@@ -890,7 +891,7 @@ Result run_row(const Row& row, const Plan& plan, const Samples& samples, Engine&
             REQUIRE(engine.set_track_fx(t, 0, pun::engine::EffectType::reverb));
         }
     }
-    // COMP rows (issue #255): a COMP TRACK FX per track, KEY SELF, reducing
+    // COMP rows (issue #255): a COMP TRACK FX per track, KEY T1 (issue #256), reducing
     // all the time (as t16-comp's settings), its KEY HPF at 100 Hz.
     if (row.compfx) {
         using pun::engine::CompEffect;
@@ -901,6 +902,7 @@ Result run_row(const Row& row, const Plan& plan, const Samples& samples, Engine&
             REQUIRE(engine.set_track_fx_param(t, 0, CompEffect::knee, 6.0f));
             REQUIRE(engine.set_track_fx_param(t, 0, CompEffect::attack, 1.0f));
             REQUIRE(engine.set_track_fx_param(t, 0, CompEffect::key_hpf, 100.0f));
+            REQUIRE(engine.set_track_fx_param(t, 0, CompEffect::key, 1.0f)); // T1 (SELF on track 1)
         }
     }
     // Track compressor rows (issue #47): ON on every track (settled from the
@@ -1585,8 +1587,8 @@ TEST_CASE("render benchmark: CPU per voice and worst-case block time", "[benchma
                 "+4 dB, bell -6 dB Q 1.5, high shelf +3 dB) (issue #227)\n");
     std::printf("keys:     t16-reverb = t16-c with a REVERB TRACK FX at its defaults on every track (16-line FDN, "
                 "Size 0.5, Decay 2 s, Pre 10 ms, Mix 25%%) (issue #218)\n");
-    std::printf("keys:     t16-compfx = t16-c with a COMP TRACK FX on every track (KEY SELF, threshold -40 dB, ratio 4, "
-                "knee 6 dB, attack 1 ms: always reducing; KEY HPF 100 Hz) (issue #255)\n");
+    std::printf("keys:     t16-compfx = t16-c with a COMP TRACK FX on every track (KEY T1, threshold -40 dB, ratio 4, "
+                "knee 6 dB, attack 1 ms: always reducing; KEY HPF 100 Hz) (issues #255, #256)\n");
     std::printf("keys:     t16-comp = t16-c with every track's compressor ON (threshold -40 dB, ratio 4, knee 6 dB, "
                 "attack 1 ms: always reducing) (issue #47)\n");
     std::printf("keys:     t16-x8 = t16-c with all 8 TRACK FX slots of every track full: FILTER, DISTORTION, DELAY, "
