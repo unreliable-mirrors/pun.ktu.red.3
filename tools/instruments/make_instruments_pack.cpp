@@ -107,6 +107,15 @@
 //                      group per key and layer): a synthesized one by its
 //                      seed, a file by the lo-fi chain's seed (so it needs one)
 //                    "lofi": { ... } the set's own lo-fi chain (else the recipe's)
+//                    "repitch": "varispeed" | "cache", the set's own (else the
+//                      recipe's; see below)
+//     "repitch": "varispeed" | "cache" (issue #263, ADR 0307): how a key
+//       between roots plays its zone's sample. "varispeed": the zones are
+//       VARISPEED, the sample played at the pitch ratio like tape (its loop
+//       whole at every key, no pitch-cache copies; its attack and release
+//       faster above the root); "cache": the pitch cache's re-pitched copies,
+//       the sample's length kept. Default: varispeed for a pitched
+//       synthesized set (fm, pluck) in a "sustain" recipe, cache otherwise
 //     "lofi": { "rate_hz", "filter_hz", "filter_order", "hold", "bits",
 //       "drive_db", "wow_cents", "wow_hz", "flutter_cents", "flutter_hz",
 //       "lowpass_hz", "noise_db", "noise_color", "seed" }  the lo-fi chain
@@ -160,19 +169,23 @@
 //       layer gains alone then set the layers' relation); each sample moved
 //       by up to even_keys_db toward its layer's median (levels in LUFS:
 //       BS.1770 momentary loudness, the loudest 400 ms); then the sets' gains;
-//     "check": { "hold_seconds": 1.5, "max_spread_db": 6, "max_click_db": 12,
+//     "check": { "hold_seconds": 1.5, "max_spread_db": 6, "max_click_db": 6,
 //                "max_ripple_db": 3, "max_cents": 50, "max_no_pitch": 0.1,
 //                "max_click_far_db": 6, "max_ripple_far_db": 9 }:
 //       what fails a check, each mapped key of each layer rendered dry at
 //       48 kHz at the top of the layer's velocities (a looped one held over
-//       several passes of its seam). The stretched keys (full_keyboard, past
-//       the recorded range) must sound and not clip, and their loops are
-//       checked; more than an octave from the zone's root, the _far limits
-//       apply to a held note's click score and ripple over the key's own
-//       first pass (the loop's content once, before any seam: a copy shifted
-//       that far has ticks and level swings of its own). Their pitch and
-//       level are reported, not failed (far keys sound slowed and dull, or
-//       thin);
+//       several passes of its seam; a VARISPEED key at its rate, as the
+//       engine plays it). A held note's click score counts over the same
+//       note's own in its steady part before the first X-Fade, where no
+//       seam is (issue #263, ADR 0307: a saturated tone's knees score high
+//       in both; the excess is what the seam adds); the absolute score is
+//       reported. The stretched keys (full_keyboard, past the recorded
+//       range) must sound and not clip, and their loops are checked; more
+//       than an octave from the zone's root, the _far limits apply, and the
+//       ripple counts over the key's own first pass (the loop's content
+//       once, before any seam: a copy shifted that far has level swings of
+//       its own). Their pitch and level are reported, not failed (far keys
+//       sound slowed and dull, or thin);
 //     "track": <track>, "channel": <channel>, "modulators": {...}
 //       the sound's settings in the set's format (set_file.hpp), as a
 //       factory sound's: the AMP envelope, filter, TRACK FX; "a" is the
@@ -340,6 +353,7 @@ struct SampleSet {
     double bed_blend_s = 1.0;     // a bed's end blended into its start (make_loopable)
     int round_robins = 1;         // variations of each sample, in a round-robin group
     std::optional<in::LofiChain> lofi; // the set's own chain (else the recipe's)
+    std::optional<bool> varispeed;     // "repitch": "varispeed" / "cache" (else the recipe's; issue #263)
 
     [[nodiscard]] bool fixed() const noexcept { return key >= 0; }
     [[nodiscard]] bool pitched_synth() const noexcept { return synth == "fm" || synth == "pluck"; }
@@ -397,7 +411,7 @@ struct Recipe {
     double pan_hi = 0.0;
     double hold_s = 1.5;
     double max_spread_db = 6.0;
-    double max_click_db = 12.0;
+    double max_click_db = 6.0; // a held note's click score over its own without a seam (ADR 0307)
     double max_cents = 50.0;
     double max_ripple_db = 3.0; // a held note's level ripple over its source's own
     // More than an octave from the zone's root (ADR 0292, 0293): a held note's
@@ -415,6 +429,16 @@ struct Recipe {
     bool spread = true;         // false: a root plays its own key alone (a drum kit), unless its set gives "zone_keys"
     bool even_layers = false;   // each key's layers set to its loudest one's level (the layer gains then)
     std::optional<DemoBeat> demo_beat;
+    std::optional<bool> varispeed; // "repitch" for every set (a set's own wins; issue #263)
+
+    // A set's zones play VARISPEED (ADR 0307): its own "repitch", else the
+    // recipe's, else on for a pitched synthesized set (fm, pluck) in a
+    // sustained recipe (a steady tone, whose loop the pitch cache's copies
+    // would break between its roots), off otherwise.
+    [[nodiscard]] bool varispeed_of(const SampleSet& s) const noexcept
+    {
+        return s.varispeed.value_or(varispeed.value_or(sustain && s.pitched_synth()));
+    }
 
     // The fine tune that corrects a measured pitch (cents above the root).
     [[nodiscard]] double correction(double measured) const noexcept
@@ -556,6 +580,21 @@ in::BedSettings read_bed(const juce::var& o, const std::string& where)
     return s;
 }
 
+// "repitch" (issue #263, ADR 0307): "varispeed" (true) or "cache" (false);
+// absent: none (the default applies).
+std::optional<bool> read_repitch(const juce::var& o, const std::string& where)
+{
+    const juce::var& v = o["repitch"];
+    if (v.isVoid() || v.isUndefined()) {
+        return std::nullopt;
+    }
+    const std::string s = v.toString().toStdString();
+    if (s != "varispeed" && s != "cache") {
+        throw BuildError(where + ": \"repitch\" is \"varispeed\" or \"cache\"");
+    }
+    return s == "varispeed";
+}
+
 std::optional<in::LofiChain> read_lofi(const juce::var& o)
 {
     if (!o.isObject()) {
@@ -590,6 +629,7 @@ Recipe read_recipe(const fs::path& path)
     r.credit = text(j, "credit");
     r.family = text(j, "family");
     r.lofi = read_lofi(j["lofi"]);
+    r.varispeed = read_repitch(j, path.string());
     if (r.name.empty() || r.file.empty() || r.group.empty()) {
         throw BuildError(path.string() + ": name, file and group are needed");
     }
@@ -639,6 +679,7 @@ Recipe read_recipe(const fs::path& path)
             }
             set.synth = text(s, "synth");
             set.lofi = read_lofi(s["lofi"]);
+            set.varispeed = read_repitch(s, path.string());
             set.round_robins = static_cast<int>(num(s, "round_robins", 1.0));
             if (set.round_robins < 1 || set.round_robins > 16) {
                 throw BuildError(path.string() + ": a set's round_robins is 1 to 16");
@@ -1104,6 +1145,7 @@ struct Zone {
     std::optional<std::size_t> shared; // the zone whose sample (the same file) this one plays
     std::optional<double> band_trim_db; // a band of an edge zone's stretched keys, trimmed by this (ADR 0293)
     bool one_pitch_copy = false; // a one_pitch set's other key (issue #260): its zone's sample, at this key as root
+    bool varispeed = false;  // its keys play the sample at the pitch ratio, no cached copies (issue #263, ADR 0307)
     bool tail_cut = false;
     bool capped = false;
     juce::MemoryBlock ogg;
@@ -1372,6 +1414,7 @@ Built build(const Recipe& r, const fs::path& sources, const fs::path& out_dir, s
                 z.set = f.set;
                 z.root = set.fixed() ? roots[i] - set.shift : roots[i];
                 z.layer = l;
+                z.varispeed = r.varispeed_of(set);
                 if (set.zone_lo >= 0) {
                     z.key_lo = set.zone_lo;
                     z.key_hi = set.zone_hi;
@@ -1464,7 +1507,9 @@ Built build(const Recipe& r, const fs::path& sources, const fs::path& out_dir, s
                     z.measured_cents = cents;
                     z.cents = r.correction(cents);
                     search.period = a.rate / (in::note_hz(z.root) * std::exp2(cents / 1200.0));
-                    for (int key = fit_lo; key <= fit_hi; ++key) {
+                    // A VARISPEED zone's loop scales with the rate: whole
+                    // periods at the root are whole at every key (ADR 0307).
+                    for (int key = fit_lo; key <= fit_hi && !z.varispeed; ++key) {
                         if (key != z.root) {
                             search.ratios.push_back(std::exp2((key - z.root) / 12.0));
                         }
@@ -1704,6 +1749,9 @@ Built build(const Recipe& r, const fs::path& sources, const fs::path& out_dir, s
         double most_trim = 0.0;
         for (std::size_t k = 0; k < b.zones.size(); ++k) {
             Zone& z = b.zones[k];
+            if (z.varispeed) {
+                continue; // no copies: its stretched keys play the sample itself at the rate (ADR 0307)
+            }
             for (const bool below : {true, false}) {
                 const int from = below ? z.key_lo : std::max(z.key_lo, b.recorded_hi + 1);
                 const int to = below ? std::min(z.key_hi, b.recorded_lo - 1) : z.key_hi;
@@ -1791,6 +1839,7 @@ Built build(const Recipe& r, const fs::path& sources, const fs::path& out_dir, s
         k.gain_db = z.zone_db;
         k.pan = z.pan;
         k.group = z.group;
+        k.varispeed = z.varispeed;
         if (r.sustain) {
             k.loop.on = true;
             k.loop.start = z.loop.start;
@@ -1862,6 +1911,15 @@ Built build(const Recipe& r, const fs::path& sources, const fs::path& out_dir, s
     say("  %zu zones (%zu of them trimmed bands of stretched keys, %zu one-pitch keys), %.0f s of audio (longest %.1f s); the sources' stereo side against their mid "
         "%+.1f dB (median; %+.1f at the widest)\n",
         b.zones.size(), bands, copies, seconds, longest, sides[sides.size() / 2], sides.back());
+    {
+        const auto vs = static_cast<std::size_t>(
+            std::count_if(b.zones.begin(), b.zones.end(), [](const Zone& z) { return z.varispeed; }));
+        say("  repitch: %s\n", vs == 0                ? "the pitch cache's copies (every zone)"
+                               : vs == b.zones.size() ? "VARISPEED (every zone: the sample at the pitch ratio, no copies)"
+                                                      : (std::to_string(vs) + " of " + std::to_string(b.zones.size()) +
+                                                         " zones VARISPEED, the others the pitch cache's copies")
+                                                            .c_str());
+    }
     if (r.mono) {
         std::vector<double> plain;
         std::vector<double> aligned;
@@ -2048,6 +2106,7 @@ void check(const Recipe& r, const Built& b, const fs::path& out_dir, bool demo)
     const double release =
         std::clamp(static_cast<double>(b.state.tracks[0].amp.release_seconds), 0.05, std::max(0.05, longest));
     const double tail = release + 0.25;
+    const double amp_attack = std::max(0.0, static_cast<double>(b.state.tracks[0].amp.attack_seconds));
     const int lo = std::min_element(zones.begin(), zones.end(), [](const auto& x, const auto& y) {
                        return x.key_lo < y.key_lo;
                    })->key_lo;
@@ -2068,9 +2127,12 @@ void check(const Recipe& r, const Built& b, const fs::path& out_dir, bool demo)
         double click_db = 0.0;
         double ripple_db = 0.0;
         double source_ripple_db = 0.0; // the zone's source's own, over its steady part
-        // A looped note's own first pass (from the loop's start to its first
-        // X-Fade): what the key's copy scores without a seam (ADR 0293).
+        // A looped note's own click score in a window with no seam (its
+        // steady part up to the first X-Fade, as played at this key): what
+        // the held note's is measured against (ADR 0293, 0307).
         double own_click_db = 0.0;
+        // Its own ripple over its first pass (the loop's start to its first
+        // X-Fade): the far keys' ripple is measured against it (ADR 0293).
         double own_ripple_db = 0.0;
     };
     std::vector<std::vector<Row>> rows(r.layers.size(), std::vector<Row>(static_cast<std::size_t>(hi - lo + 1)));
@@ -2094,25 +2156,32 @@ void check(const Recipe& r, const Built& b, const fs::path& out_dir, bool demo)
             }
             ++notes;
             rows[l][static_cast<std::size_t>(key - lo)].mapped = true;
-            // The zone that plays it, for a looped sound's hold. Every key
-            // plays a copy of the sample's own length and timing (the pitch
-            // cache keeps the duration), so the loop lies at the same seconds
-            // at every key.
+            // The zone that plays it, for a looped sound's hold. A key of a
+            // cached zone plays a copy of the sample's own length and timing
+            // (the pitch cache keeps the duration), so the loop lies at the
+            // same seconds at every key; a VARISPEED zone's key plays the
+            // sample at the pitch ratio (ADR 0307, 0308), its loop and X-Fade
+            // (sample frames) at the sample's seconds over that ratio.
             double hold = r.hold_s;
             double loop_from = 0.0;
             double first_seam = 0.0; // the first X-Fade's start
+            double steady_from = 0.0; // the sample's steady part's start
+            double speed = 1.0;       // the sample's seconds per second played
             double source_ripple = 0.0;
             Row& row = rows[l][static_cast<std::size_t>(key - lo)];
             for (std::size_t k = 0; k < zones.size(); ++k) {
                 const auto& z = zones[k];
                 if (key >= z.key_lo && key <= z.key_hi && vel >= z.vel_lo && vel <= z.vel_hi) {
                     row.shift = key - static_cast<int>(z.root_key);
+                    speed = z.varispeed ? std::exp2((row.shift + z.fine_tune_cents / 100.0) / 12.0) : 1.0;
                     if (z.loop.on) {
-                        const double loop_len = static_cast<double>(z.loop.end - z.loop.start) / sr;
-                        hold = std::max(hold, static_cast<double>(z.loop.end) / sr + 2.2 * loop_len + 0.3);
+                        const double loop_len = static_cast<double>(z.loop.end - z.loop.start) / sr / speed;
+                        const double xfade = z.loop.crossfade_ms * 0.001 / speed;
+                        hold = std::max(hold, static_cast<double>(z.loop.end) / sr / speed + 2.2 * loop_len + 0.3);
                         // From the steady part (the X-Fade before the loop's start lies in it).
-                        loop_from = static_cast<double>(z.loop.start) / sr - z.loop.crossfade_ms * 0.001;
-                        first_seam = static_cast<double>(z.loop.end) / sr - z.loop.crossfade_ms * 0.001;
+                        loop_from = static_cast<double>(z.loop.start) / sr / speed - xfade;
+                        first_seam = static_cast<double>(z.loop.end) / sr / speed - xfade;
+                        steady_from = static_cast<double>(b.zones[k].steady.start) / sr / speed;
                         source_ripple = b.zones[k].source_ripple_db;
                     }
                 }
@@ -2131,13 +2200,21 @@ void check(const Recipe& r, const Built& b, const fs::path& out_dir, bool demo)
                 row.cents = measure_cents(r, std::span<const float>(mono.data() + at, n), rate, key);
             }
             if (r.sustain) {
-                const auto from = static_cast<std::int64_t>(std::max(0.4, loop_from) * rate);
+                // Past the note's start: 0.4 s, the sample's own attack
+                // scaled with a VARISPEED key's rate (not under the AMP's).
+                const double settle = std::max(0.4 / speed, std::min(0.4, amp_attack + 0.05));
+                const auto from = static_cast<std::int64_t>(std::max(settle, loop_from) * rate);
                 const auto to = static_cast<std::int64_t>((hold - 0.05) * rate);
-                row.click_db = in::click_score_db(mono, rate, from, to);
+                const auto seam = std::min(to, static_cast<std::int64_t>(first_seam * rate));
+                // The click score over several passes against the same
+                // note's own in its steady part before the first X-Fade (no
+                // seam in it): what the seam adds (ADR 0307).
+                const auto own_from = std::min(seam, static_cast<std::int64_t>(std::max(settle, steady_from) * rate));
+                const in::ClickExcess c = in::click_excess(mono, rate, {from, to}, {own_from, seam});
+                row.click_db = c.held_db;
+                row.own_click_db = c.own_db;
                 row.ripple_db = in::ripple_db(mono, rate, from, to);
                 row.source_ripple_db = source_ripple;
-                const auto seam = std::min(to, static_cast<std::int64_t>(first_seam * rate));
-                row.own_click_db = in::click_score_db(mono, rate, from, seam);
                 row.own_ripple_db = in::ripple_db(mono, rate, from, seam);
                 if (debug_key == key) {
                     std::printf("key %d layer %s: from %.2f s to %.2f s, 50 ms RMS (dB):", key, r.layers[l].name.c_str(),
@@ -2177,14 +2254,18 @@ void check(const Recipe& r, const Built& b, const fs::path& out_dir, bool demo)
                 std::snprintf(stretched_note, sizeof stretched_note, " stretched %+d st", row.shift);
                 if (r.sustain) {
                     std::snprintf(stretched_note, sizeof stretched_note,
-                                  " stretched %+d st (first pass: click %.1f dB ripple %.1f dB)", row.shift,
-                                  row.own_click_db, row.own_ripple_db);
+                                  " stretched %+d st (first pass: ripple %.1f dB)", row.shift, row.own_ripple_db);
                 }
             }
-            detail("    key %3d layer %-6s vel %3d: %6.1f LUFS peak %6.1f dBFS pitch %s click %5.1f dB ripple %5.1f dB (source %4.1f)%s\n", key,
+            char click_note[64] = "";
+            if (r.sustain) {
+                std::snprintf(click_note, sizeof click_note, " (own %4.1f, %+5.1f)", row.own_click_db,
+                              row.click_db - row.own_click_db);
+            }
+            detail("    key %3d layer %-6s vel %3d: %6.1f LUFS peak %6.1f dBFS pitch %s click %5.1f dB%s ripple %5.1f dB (source %4.1f)%s\n", key,
                    r.layers[l].name.c_str(), vel, row.lufs, row.peak_db,
                    row.cents ? (std::to_string(static_cast<int>(std::lround(*row.cents))) + " c").c_str() : "-",
-                   row.click_db, row.ripple_db, row.source_ripple_db, stretched_note);
+                   row.click_db, click_note, row.ripple_db, row.source_ripple_db, stretched_note);
             // Silent: under -50 LUFS. A stretched key far down can sit there
             // with its partials under 30 Hz, where the loudness weighting
             // counts almost nothing: it is counted as quiet if its peak shows
@@ -2375,29 +2456,32 @@ void check(const Recipe& r, const Built& b, const fs::path& out_dir, bool demo)
     }
     if (r.sustain) {
         // Three groups of keys: the recorded ones, the stretched ones within
-        // an octave of their zone's root (the same limits), and those further
-        // (ADR 0292, 0293). Far from its root a copy has a texture of its own
-        // (down 4 octaves: a fundamental under 10 Hz, the shifter's frames
-        // heard as ticks, 50 ms levels following the waveform): its click
-        // score and ripple are counted over its own first pass (the loop's
-        // whole content once, before any seam), and the held note's excess
-        // over that is what a seam adds.
+        // an octave of their zone's root, and those further (ADR 0292, 0293),
+        // each with its limits. Every held note's click score is counted over
+        // the same note's own in a window with no seam (its steady part up to
+        // the first X-Fade, ADR 0307): a saturated tone's knees or a copy's
+        // own texture far from its root score high there too, and the excess
+        // is what the seam adds. The far keys' ripple is counted over their
+        // own first pass (the loop's whole content once, before any seam: a
+        // copy shifted far has level swings of its own); the others' over
+        // their source's own.
         struct Loops {
             const char* name;
-            bool against_own;
+            bool ripple_own;
             double max_click;
             double max_ripple;
-            double click = 0.0;   // the worst: click score (or its excess over the first pass)
+            double click = 0.0;   // the worst click score's excess over the note's own
             double ripple = 0.0;  // ripple over the source's own (or over the first pass)
             int click_key = -1;
             int ripple_key = -1;
             double click_abs = 0.0; // the worst held click score, as measured
+            double own_abs = 0.0;   // the worst seam-free click score
             double ripple_abs = 0.0;
             std::vector<double> clicks;
         };
         Loops groups[3] = {{"recorded keys", false, r.max_click_db, r.max_ripple_db},
                            {"stretched keys within an octave of the root", false, r.max_click_db, r.max_ripple_db},
-                           {"stretched keys past an octave, against each key's own first pass", true,
+                           {"stretched keys past an octave (ripple against each key's own first pass)", true,
                             r.max_click_far_db, r.max_ripple_far_db}};
         for (std::size_t l = 0; l < r.layers.size(); ++l) {
             for (int key = lo; key <= hi; ++key) {
@@ -2406,10 +2490,11 @@ void check(const Recipe& r, const Built& b, const fs::path& out_dir, bool demo)
                     continue;
                 }
                 Loops& g = groups[recorded(key) ? 0 : std::abs(row.shift) <= 12 ? 1 : 2];
-                const double click = g.against_own ? row.click_db - row.own_click_db : row.click_db;
-                const double ripple = row.ripple_db - (g.against_own ? row.own_ripple_db : row.source_ripple_db);
+                const double click = row.click_db - row.own_click_db;
+                const double ripple = row.ripple_db - (g.ripple_own ? row.own_ripple_db : row.source_ripple_db);
                 g.clicks.push_back(click);
                 g.click_abs = std::max(g.click_abs, row.click_db);
+                g.own_abs = std::max(g.own_abs, row.own_click_db);
                 g.ripple_abs = std::max(g.ripple_abs, row.ripple_db);
                 if (g.click_key < 0 || click > g.click) {
                     g.click = click;
@@ -2426,22 +2511,23 @@ void check(const Recipe& r, const Built& b, const fs::path& out_dir, bool demo)
                 continue;
             }
             std::sort(g.clicks.begin(), g.clicks.end());
-            say("  loops held (several passes over each seam), %s (%zu notes; limits %.0f / %.0f dB): click score%s "
-                "median %+.1f dB, worst %+.1f dB (key %d); level ripple (50 ms) at most %+.1f dB over %s (key %d)",
-                g.name, g.clicks.size(), g.max_click, g.max_ripple, g.against_own ? " over the first pass's" : "",
-                g.clicks[g.clicks.size() / 2], g.click, g.click_key, g.ripple,
-                g.against_own ? "the first pass's" : "its source's own", g.ripple_key);
-            if (g.against_own) {
-                say("; as measured: click score at most %.1f dB, ripple at most %.1f dB", g.click_abs, g.ripple_abs);
+            say("  loops held (several passes over each seam), %s (%zu notes; limits %.0f / %.0f dB): click score "
+                "over the note's own without a seam median %+.1f dB, worst %+.1f dB (key %d); level ripple (50 ms) at "
+                "most %+.1f dB over %s (key %d); as measured: click score at most %.1f dB (without a seam %.1f dB)",
+                g.name, g.clicks.size(), g.max_click, g.max_ripple, g.clicks[g.clicks.size() / 2], g.click,
+                g.click_key, g.ripple, g.ripple_own ? "the first pass's" : "its source's own", g.ripple_key,
+                g.click_abs, g.own_abs);
+            if (g.ripple_own) {
+                say(", ripple at most %.1f dB", g.ripple_abs);
             }
             say("\n");
             if (g.ripple > g.max_ripple) {
                 fail("%s: key %d's held note ripples %.1f dB more than %s", r.name.c_str(), g.ripple_key, g.ripple,
-                     g.against_own ? "its first pass" : "its source");
+                     g.ripple_own ? "its first pass" : "its source");
             }
             if (g.click > g.max_click) {
-                fail("%s: key %d's held note has a click score of %.1f dB%s", r.name.c_str(), g.click_key, g.click,
-                     g.against_own ? " over its first pass's" : "");
+                fail("%s: key %d's held note has a click score of %.1f dB over its own without a seam", r.name.c_str(),
+                     g.click_key, g.click);
             }
         }
     }
@@ -2450,11 +2536,17 @@ void check(const Recipe& r, const Built& b, const fs::path& out_dir, bool demo)
     }
     // The pitch cache: every covered key's copy (each the size of its zone's
     // sample) inside the engine's keymap budget (ADR 0228), so every key plays
-    // a copy (none live, none silent) when this sound is the only keymap.
+    // a copy (none live, none silent) when this sound is the only keymap. A
+    // VARISPEED zone has none: its keys play its sample (ADR 0307, 0308).
     {
         std::size_t planned = 0;
         std::size_t copies = 0;
+        std::size_t varispeed = 0;
         for (const auto& z : zones) {
+            if (z.varispeed) {
+                ++varispeed;
+                continue;
+            }
             const std::size_t bytes =
                 static_cast<std::size_t>(z.sample->frames()) * z.sample->channel_count() * sizeof(float);
             for (int key = z.key_lo; key <= z.key_hi; ++key) {
@@ -2466,9 +2558,11 @@ void check(const Recipe& r, const Built& b, const fs::path& out_dir, bool demo)
         }
         const e::PitchCache::Stats stats = dry.engine->pitch_cache(0, e::SoundSlot::a).stats();
         const std::size_t budget = e::EngineConfig{}.keymap_cache_bytes;
-        say("  pitch cache: %zu copies, %.1f MB (%zu cached, %.1f MB), of the keymap budget's %.0f MB (%.0f %%)\n",
+        say("  pitch cache: %zu copies, %.1f MB (%zu cached, %.1f MB), of the keymap budget's %.0f MB (%.0f %%); "
+            "%zu VARISPEED zones, no copies\n",
             copies, static_cast<double>(planned) / 1e6, stats.cached_keys, static_cast<double>(stats.cached_bytes) / 1e6,
-            static_cast<double>(budget) / 1e6, 100.0 * static_cast<double>(planned) / static_cast<double>(budget));
+            static_cast<double>(budget) / 1e6, 100.0 * static_cast<double>(planned) / static_cast<double>(budget),
+            varispeed);
         cache_bytes_total += planned;
         if (planned > budget || stats.cached_keys < copies) {
             fail("%s: the pitch cache's copies (%.1f MB) don't fit the keymap budget (%.0f MB)", r.name.c_str(),

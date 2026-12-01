@@ -1,0 +1,34 @@
+{
+  "name": "FM BASS",
+  "file": "fm-bass.punk3sound",
+  "group": "bass_guitar",
+  "credit": "A held FM bass (a sine and a unison modulator), a root every 6 keys, looped and played VARISPEED (the sample at the pitch ratio, like tape: its loop whole at every key, no pitch-cache copies), saturated hard into 12 bits. Synthesized, CC0-1.0.",
+  "samples": [
+    {"synth": "fm", "layer": "*", "fm": {
+      "seconds": 1.8, "hold_seconds": 1.8,
+      "operators": [
+        {"ratio": 1, "level": 1.0, "feedback": 0.04,
+         "env": {"attack_ms": 3, "decay_ms": 200, "sustain": 1.0, "release_ms": 120}},
+        {"ratio": 1, "level": 0.5, "key_scale": 0.6, "to": 0,
+         "env": {"attack_ms": 1, "decay_ms": 90, "sustain": 0.45, "release_ms": 120}}
+      ]}}
+  ],
+  "layers": [
+    {"name": "1", "vels": [1, 127], "gain_db": 0}
+  ],
+  "keys": [36, 60],
+  "spacing": 6,
+  "full_keyboard": false,
+  "sustain": true,
+  "lofi": {"bits": 12, "drive_db": 9, "lowpass_hz": 3000, "noise_db": -66, "noise_color": 0.3, "seed": 263},
+  "trim": {"head_db": -40, "pre_ms": 2},
+  "loop": {"min_seconds": 0.5, "max_seconds": 0.8, "crossfade_ms": 100, "end_seconds": 1.6, "steady_db": 30},
+  "level": {"peak_db": -1.5, "target_lufs": -18},
+  "check": {"max_spread_db": 6, "max_cents": 30},
+  "track": {
+    "amp": {"attack_seconds": 0.003, "decay_seconds": 1.0, "sustain_level": 1.0, "release_seconds": 0.15},
+    "filter": {"type": "off", "cutoff_hz": 20000, "resonance": 0, "env_octaves": 0},
+    "tape": {"on": false}
+  },
+  "channel": {"fx": {"slots": []}, "midi_fx": {"slots": []}}
+}

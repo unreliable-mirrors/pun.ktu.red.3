@@ -225,12 +225,23 @@ set_tests_properties("fast.offline render tool writes a WAV file" PROPERTIES LAB
 # kit with round robins, a noise bed, each through the lo-fi chain), from its
 # folder, and checks each sound by rendering it: exit 0 when all pass. Issue
 # #260: the bed is one_pitch across keys 48-72 (a zone per key, one sample).
+# Issue #263 (ADR 0307): FM BASS, a looped FM sound saturated hard, plays
+# VARISPEED by default (no pitch-cache copies) and passes the click check
+# against its own seam-free score; the report says so (a second test, after
+# the build).
 if(TARGET make_instruments_pack)
     add_test(NAME "fast.pack builder builds the synth demo pack from its folder"
         COMMAND make_instruments_pack
                 --recipes "${PROJECT_SOURCE_DIR}/tools/instruments/examples/synth-demo"
                 --out "${CMAKE_CURRENT_BINARY_DIR}/synth_demo_pack")
-    set_tests_properties("fast.pack builder builds the synth demo pack from its folder" PROPERTIES LABELS fast)
+    set_tests_properties("fast.pack builder builds the synth demo pack from its folder" PROPERTIES LABELS fast
+        FIXTURES_SETUP synth_demo_pack)
+    add_test(NAME "fast.pack builder plays the synth demo looped FM BASS VARISPEED"
+        COMMAND "${CMAKE_COMMAND}"
+                "-DREPORT=${CMAKE_CURRENT_BINARY_DIR}/synth_demo_pack/build-report.txt"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/tools/check_synth_demo_report.cmake")
+    set_tests_properties("fast.pack builder plays the synth demo looped FM BASS VARISPEED" PROPERTIES LABELS fast
+        FIXTURES_REQUIRED synth_demo_pack)
 endif()
 
 # Platform tests (issues #5, #6): the audio device adapter against a fake JUCE

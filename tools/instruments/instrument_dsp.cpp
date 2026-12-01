@@ -626,6 +626,14 @@ double click_score_db(std::span<const float> x, double rate, std::int64_t from, 
     return 10.0 * std::log10(top / median);
 }
 
+ClickExcess click_excess(std::span<const float> x, double rate, Region held, Region own, double window_ms)
+{
+    ClickExcess c;
+    c.held_db = click_score_db(x, rate, held.start, held.end, window_ms);
+    c.own_db = click_score_db(x, rate, own.start, own.end, window_ms);
+    return c;
+}
+
 double ripple_db(std::span<const float> x, double rate, std::int64_t from, std::int64_t to, double window_ms)
 {
     const auto n = static_cast<std::int64_t>(x.size());

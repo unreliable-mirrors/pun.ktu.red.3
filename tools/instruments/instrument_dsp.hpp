@@ -181,6 +181,21 @@ struct LoopFound {
 [[nodiscard]] double click_score_db(std::span<const float> x, double rate, std::int64_t from, std::int64_t to,
                                     double window_ms = 2.0);
 
+// What a loop's seam adds to a held note's clicks (issue #263, ADR 0307):
+// the click score over `held` (several passes over the seam) against the
+// same audio's own over `own`, a window with no seam in it (the steady part
+// before the loop's first X-Fade). A tone with sharp knees of its own (a
+// saturated near-sine) scores high in both; only a seam's click scores
+// higher in the held window. With fewer than 3 windows in `own`, its score
+// is 0 (the excess is then the held score itself).
+struct ClickExcess {
+    double held_db = 0.0; // the held note's click score, as measured
+    double own_db = 0.0;  // the seam-free window's
+    [[nodiscard]] double excess_db() const noexcept { return held_db - own_db; }
+};
+[[nodiscard]] ClickExcess click_excess(std::span<const float> x, double rate, Region held, Region own,
+                                       double window_ms = 2.0);
+
 // The level's ripple: the RMS in windows of `window_ms`, loudest against
 // quietest, dB, over [from, to).
 [[nodiscard]] double ripple_db(std::span<const float> x, double rate, std::int64_t from, std::int64_t to,

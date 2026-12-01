@@ -185,6 +185,46 @@ TEST_CASE("instrument dsp: the loop finder's seam matches, where a loop of any l
     CHECK(in::ripple_db(good, rate, frames(0.4), static_cast<std::int64_t>(good.size())) < 0.5);
 }
 
+TEST_CASE("instrument dsp: the click check counts what a seam adds, not a saturated tone's own knees",
+          "[instruments][tools]")
+{
+    // Issue #263 (ADR 0307): a sine through tanh at a high drive (a sub bass
+    // into tape) has sharp knees in every cycle, so its click score is high
+    // with no seam at all; the check scores a held note against the same
+    // audio's own in a seam-free window. 110.25 Hz: a period of 400 frames.
+    const double hz = rate / 400.0;
+    const double drive = std::pow(10.0, 24.0 / 20.0); // +24 dB into the curve
+    const auto n = static_cast<std::size_t>(frames(2.5));
+    std::vector<float> x(n);
+    for (std::size_t i = 0; i < n; ++i) {
+        const double t = static_cast<double>(i) / rate;
+        const double fade = std::min(1.0, t / 0.05);
+        x[i] = static_cast<float>(0.7 * fade * std::tanh(drive * std::sin(2.0 * std::numbers::pi * hz * t)));
+    }
+    // A loop of 100 whole periods ending near 2 s, a 30 ms X-Fade, three passes.
+    const std::int64_t end = 220 * 400;
+    const std::int64_t start = end - 100 * 400;
+    const std::int64_t xfade = frames(0.03);
+    const auto played = play_loop(x, start, end, xfade, 3);
+    const auto size = static_cast<std::int64_t>(played.size());
+    const in::Region held{frames(0.4), size};
+    const in::Region own{frames(0.4), end - xfade}; // the steady part before the first X-Fade
+    const in::ClickExcess good = in::click_excess(played, rate, held, own);
+    // The same loop a quarter period off, with a hard seam: a real click.
+    const auto clicked = play_loop(x, start + 100, end, 0, 3);
+    const in::ClickExcess bad =
+        in::click_excess(clicked, rate, {frames(0.4), static_cast<std::int64_t>(clicked.size())}, {frames(0.4), end});
+    INFO("saturated, whole loop: held " << good.held_db << " dB, own " << good.own_db << " dB; a quarter period off, "
+                                        "hard seam: held " << bad.held_db << " dB, own " << bad.own_db << " dB");
+    CHECK(good.held_db > 12.0);      // the old absolute limit would fail it
+    CHECK(good.excess_db() < 1.0);   // the seam adds nothing
+    CHECK(good.excess_db() > -1.0);
+    CHECK(bad.excess_db() > 6.0);    // the new limit catches the seam
+    CHECK(bad.own_db == Approx(good.own_db).margin(0.01)); // the same audio before the seam
+    // Too short a seam-free window (under 3 windows): no baseline.
+    CHECK(in::click_excess(played, rate, held, {frames(0.4), frames(0.4) + 100}).own_db == 0.0);
+}
+
 TEST_CASE("instrument dsp: loudness, peak and the stereo side", "[instruments][tools]")
 {
     // A 1 kHz sine at -20 dBFS in both channels reads about -20 LUFS (BS.1770:

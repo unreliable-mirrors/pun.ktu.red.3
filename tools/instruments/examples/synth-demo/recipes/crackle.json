@@ -17,7 +17,7 @@
   "loop": {"crossfade_ms": 50},
   "lofi": {"lowpass_hz": 11000, "noise_db": -48, "noise_color": 0.3, "seed": 5},
   "level": {"peak_db": -3, "target_lufs": -24},
-  "check": {"hold_seconds": 2, "max_click_db": 24, "max_ripple_db": 6},
+  "check": {"hold_seconds": 2, "max_ripple_db": 6},
   "track": {
     "amp": {"attack_seconds": 0.3, "decay_seconds": 1.0, "sustain_level": 1.0, "release_seconds": 1.0},
     "filter": {"type": "off", "cutoff_hz": 20000, "resonance": 0, "env_octaves": 0},

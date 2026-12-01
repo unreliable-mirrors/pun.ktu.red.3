@@ -23,7 +23,7 @@
   "trim": {"head_db": -40, "pre_ms": 3},
   "loop": {"min_seconds": 1.0, "max_seconds": 2.5, "crossfade_ms": 150, "end_seconds": 3.5},
   "level": {"peak_db": -1.5, "target_lufs": -16, "even_keys_db": 18},
-  "check": {"max_spread_db": 6, "max_click_db": 12, "max_cents": 30},
+  "check": {"max_spread_db": 6, "max_click_db": 6, "max_cents": 30},
   "track": {
     "amp": {"attack_seconds": 0.005, "decay_seconds": 1.0, "sustain_level": 1.0, "release_seconds": 0.25},
     "filter": {"type": "off", "cutoff_hz": 20000, "resonance": 0, "env_octaves": 0},
