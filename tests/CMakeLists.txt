@@ -222,7 +222,8 @@ set_tests_properties("fast.offline render tool writes a WAV file" PROPERTIES LAB
 # Issue #254: the pack builder builds its example pack, every sound
 # synthesized (tools/instruments/examples/synth-demo: FM, a plucked string, a
 # kit with round robins, a noise bed, each through the lo-fi chain), from its
-# folder, and checks each sound by rendering it: exit 0 when all pass.
+# folder, and checks each sound by rendering it: exit 0 when all pass. Issue
+# #260: the bed is one_pitch across keys 48-72 (a zone per key, one sample).
 if(TARGET make_instruments_pack)
     add_test(NAME "fast.pack builder builds the synth demo pack from its folder"
         COMMAND make_instruments_pack

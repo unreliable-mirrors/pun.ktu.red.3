@@ -370,3 +370,48 @@ TEST_CASE("instrument dsp: a synthesized kick falls in pitch and dies away, the 
     };
     CHECK(highs(b) > 2.0 * highs(a));
 }
+
+// Issue #260: a one-pitch zone becomes a zone per key, each at its own root,
+// sharing the zone's sample; round robins get a group per key.
+TEST_CASE("pack builder one-pitch zones: a zone per key at its own root, sharing the sample", "[instruments]")
+{
+    std::vector<in::LaidZone> zones;
+    zones.push_back({0, 2, 1, 0, true, 0});  // a bed across keys 0-2, root 1
+    zones.push_back({60, 60, 60, 0, false, 0}); // a plain zone, kept
+    zones.push_back({5, 6, 5, 7, true, 0});  // a round-robin group of two variations, keys 5-6
+    zones.push_back({5, 6, 5, 7, true, 0});
+    std::uint32_t next_group = 8;
+    const auto laid = in::lay_out_one_pitch(zones, next_group);
+    REQUIRE(laid.size() == 8);
+    // In place: each narrowed to its root, its own sample.
+    for (std::size_t k = 0; k < 4; ++k) {
+        CHECK(laid[k].key_lo == laid[k].root);
+        CHECK(laid[k].key_hi == laid[k].root);
+        CHECK(laid[k].of == k);
+    }
+    CHECK(laid[0].root == 1);
+    CHECK(laid[1].root == 60);
+    CHECK(laid[2].group == 7);
+    CHECK(laid[3].group == 7);
+    // The other keys, appended: each at its own root, playing its zone's sample.
+    CHECK((laid[4].root == 0 && laid[4].key_lo == 0 && laid[4].key_hi == 0 && laid[4].of == 0 && laid[4].group == 0));
+    CHECK((laid[5].root == 2 && laid[5].key_lo == 2 && laid[5].key_hi == 2 && laid[5].of == 0 && laid[5].group == 0));
+    // Key 6: both variations, in one new group of their own.
+    CHECK((laid[6].root == 6 && laid[6].key_lo == 6 && laid[6].of == 2 && laid[6].group == 8));
+    CHECK((laid[7].root == 6 && laid[7].key_hi == 6 && laid[7].of == 3 && laid[7].group == 8));
+    CHECK(next_group == 9);
+    // Keys 0-2: each played by exactly one zone, at its root.
+    for (int key : {0, 1, 2}) {
+        int n = 0;
+        for (const auto& z : laid) {
+            n += z.key_lo <= key && key <= z.key_hi ? 1 : 0;
+            if (z.key_lo <= key && key <= z.key_hi) {
+                CHECK(z.root == key);
+            }
+        }
+        CHECK(n == 1);
+    }
+    // A root outside the zone's keys is refused.
+    std::uint32_t g = 1;
+    CHECK_THROWS((void)in::lay_out_one_pitch({{0, 2, 5, 0, true, 0}}, g));
+}

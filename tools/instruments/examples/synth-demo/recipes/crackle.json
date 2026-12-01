@@ -2,9 +2,9 @@
   "name": "VINYL CRACKLE",
   "file": "vinyl-crackle.punk3sound",
   "group": "textures",
-  "credit": "A vinyl crackle bed, 6 seconds, looped as made (seamless), with a little hiss. Synthesized, CC0-1.0.",
+  "credit": "A vinyl crackle bed, 6 seconds, looped as made (seamless), with a little hiss; every key from C3 to C5 plays it at its own speed (one_pitch). Synthesized, CC0-1.0.",
   "samples": [
-    {"synth": "bed", "key": 60, "layer": "1",
+    {"synth": "bed", "key": 60, "zone_keys": [48, 72], "one_pitch": true, "layer": "1",
      "bed": {"kind": "crackle", "seconds": 6, "blend_seconds": 1, "density": 1.2, "color": 0.45, "seed": 60}}
   ],
   "layers": [
@@ -12,7 +12,7 @@
   ],
   "spread": false,
   "pitched": false,
-  "keys": [60, 60],
+  "keys": [48, 72],
   "sustain": true,
   "loop": {"crossfade_ms": 50},
   "lofi": {"lowpass_hz": 11000, "noise_db": -48, "noise_color": 0.3, "seed": 5},

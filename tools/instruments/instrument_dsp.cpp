@@ -8,8 +8,10 @@
 #include <cmath>
 #include <complex>
 #include <limits>
+#include <map>
 #include <numbers>
 #include <stdexcept>
+#include <utility>
 
 namespace pun::instruments {
 
@@ -855,6 +857,44 @@ int note_from_name(std::string_view name) noexcept
     }
     const int note = ((negative ? -octave : octave) + 1) * 12 + pc;
     return note >= 0 && note <= 127 ? note : -1;
+}
+
+// ---- one-pitch zones -------------------------------------------------------------
+
+std::vector<LaidZone> lay_out_one_pitch(std::vector<LaidZone> zones, std::uint32_t& next_group)
+{
+    const std::size_t count = zones.size();
+    std::vector<LaidZone> extra;
+    std::map<std::pair<std::uint32_t, int>, std::uint32_t> groups; // (group, key) -> the key's own group
+    for (std::size_t k = 0; k < count; ++k) {
+        LaidZone& z = zones[k];
+        z.of = k;
+        if (!z.one_pitch) {
+            continue;
+        }
+        if (z.key_lo > z.key_hi || z.root < z.key_lo || z.root > z.key_hi) {
+            throw std::invalid_argument("lay_out_one_pitch: the root must be within the zone's keys");
+        }
+        for (int key = z.key_lo; key <= z.key_hi; ++key) {
+            if (key == z.root) {
+                continue;
+            }
+            LaidZone c = z;
+            c.key_lo = c.key_hi = c.root = key;
+            c.of = k;
+            if (z.group != 0) {
+                const auto [it, added] = groups.try_emplace({z.group, key}, next_group);
+                if (added) {
+                    ++next_group;
+                }
+                c.group = it->second;
+            }
+            extra.push_back(c);
+        }
+        z.key_lo = z.key_hi = z.root;
+    }
+    zones.insert(zones.end(), extra.begin(), extra.end());
+    return zones;
 }
 
 } // namespace pun::instruments

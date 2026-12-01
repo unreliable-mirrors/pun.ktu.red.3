@@ -24,6 +24,8 @@
 // - Synthesis voices and the lo-fi chain (issue #254, ADR 0297;
 //   instrument_synth.cpp): FM, a plucked string, drum voices, noise beds
 //   (made loopable), and an old sampler / tape chain, all seeded.
+// - One-pitch zones (issue #260): a zone of keys laid out as one zone per
+//   key, each at its own root, sharing the sample.
 
 #include <cstddef>
 #include <cstdint>
@@ -430,5 +432,24 @@ void apply_lofi(Audio& a, const LofiChain& c);
 // in either case, a flat a lower-case b):
 // its MIDI number, or -1.
 [[nodiscard]] int note_from_name(std::string_view name) noexcept;
+
+// One-pitch zones (issue #260): a zone of keys key_lo..key_hi, root inside
+// them, made into one zone per key, each with its root at that key, so every
+// key plays the sample at its own speed (a bed: no re-pitching, no pitch-cache
+// copies). The zones stay in place, each narrowed to its root, then every
+// one-pitch zone's other keys are appended (zone by zone, low key to high),
+// `of` the index of the zone whose sample a copy plays. Round robins: the
+// zones of a group stay in it at their root; each other key gets a group of
+// its own (from next_group, which moves on), shared by that group's copies at
+// that key. A zone not marked one_pitch is kept as it is (`of` its index).
+struct LaidZone {
+    int key_lo = 0;
+    int key_hi = 127;
+    int root = 60;
+    std::uint32_t group = 0; // 0: none
+    bool one_pitch = false;
+    std::size_t of = 0;      // out: the zone whose sample this one plays
+};
+[[nodiscard]] std::vector<LaidZone> lay_out_one_pitch(std::vector<LaidZone> zones, std::uint32_t& next_group);
 
 } // namespace pun::instruments

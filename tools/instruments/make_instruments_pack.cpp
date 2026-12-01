@@ -61,6 +61,13 @@
 //                                          piece of a drum kit, one drum
 //                    "zone_keys": [33, 39], with "key": the zone's keys (else as
 //                                          "spread" says)
+//                    "one_pitch": true,    with "key" and "zone_keys" (the key
+//                                          within them, no "shift"): every key of
+//                                          the zone plays the sample at its own
+//                                          speed, a zone per key at its own root,
+//                                          all sharing the one sample (issue #260:
+//                                          a bed; no re-pitching, no pitch-cache
+//                                          copies); not with "full_keyboard"
 //                    "shift": -2,          with "key": the zone plays the sample
 //                                          this many semitones up (a tom tuned)
 //                    "gain_db": 0,         after the evening (a kit's balance)
@@ -321,6 +328,7 @@ struct SampleSet {
     int zone_lo = -1;             // with "key": the zone's keys (default the key alone)
     int zone_hi = -1;
     int shift = 0;                // with "key": the zone plays the sample this many semitones up
+    bool one_pitch = false;       // with "key" and "zone_keys": a zone per key at its own root, sharing the sample (#260)
     double gain_db = 0.0;         // on top of the layer's
     std::optional<double> pan;    // the zones' pan (else the recipe's by key)
     std::string synth;            // "kick", "fm", "pluck", "drum", "bed": synthesized (ours), no folder or pattern
@@ -619,6 +627,12 @@ Recipe read_recipe(const fs::path& path)
                 }
             }
             set.shift = static_cast<int>(num(s, "shift", 0.0));
+            set.one_pitch = flag(s, "one_pitch", false);
+            if (set.one_pitch &&
+                (set.zone_lo < 0 || set.shift != 0 || set.key < set.zone_lo || set.key > set.zone_hi)) {
+                throw BuildError(path.string() + ": a one_pitch set needs its key and zone_keys (the key within them), "
+                                 "no shift");
+            }
             set.gain_db = num(s, "gain_db", 0.0);
             if (s["pan"].isDouble() || s["pan"].isInt()) {
                 set.pan = std::clamp(static_cast<double>(s["pan"]), -1.0, 1.0);
@@ -708,6 +722,10 @@ Recipe read_recipe(const fs::path& path)
     r.fill_layers = flag(j, "fill_layers", false);
     r.spread = flag(j, "spread", true);
     r.full_keyboard = flag(j, "full_keyboard", r.pitched && r.spread);
+    if (r.full_keyboard &&
+        std::any_of(r.sets.begin(), r.sets.end(), [](const SampleSet& s) { return s.one_pitch; })) {
+        throw BuildError(path.string() + ": a one_pitch set and full_keyboard don't go together");
+    }
     if (const juce::var& d = j["demo"]; d.isObject()) {
         DemoBeat beat;
         beat.bpm = num(d, "bpm", beat.bpm);
@@ -1085,6 +1103,7 @@ struct Zone {
     double pan = 0.0;        // the zone's (the recipe's pan by key)
     std::optional<std::size_t> shared; // the zone whose sample (the same file) this one plays
     std::optional<double> band_trim_db; // a band of an edge zone's stretched keys, trimmed by this (ADR 0293)
+    bool one_pitch_copy = false; // a one_pitch set's other key (issue #260): its zone's sample, at this key as root
     bool tail_cut = false;
     bool capped = false;
     juce::MemoryBlock ogg;
@@ -1616,6 +1635,33 @@ Built build(const Recipe& r, const fs::path& sources, const fs::path& out_dir, s
         b.decoded_bytes += decoded.float_bytes();
         z.audio = {}; // let go
     }
+    // One-pitch sets (issue #260): each zone a zone per key, every key at its
+    // own root, sharing the zone's sample (its gain, pan and loop).
+    if (std::any_of(r.sets.begin(), r.sets.end(), [](const SampleSet& s) { return s.one_pitch; })) {
+        std::vector<in::LaidZone> laid;
+        for (const Zone& z : b.zones) {
+            laid.push_back({z.key_lo, z.key_hi, z.root, z.group, r.sets[z.set].one_pitch, 0});
+        }
+        laid = in::lay_out_one_pitch(std::move(laid), next_group);
+        const std::size_t count = b.zones.size();
+        for (std::size_t k = 0; k < laid.size(); ++k) {
+            if (k >= count) {
+                const Zone& from = b.zones[laid[k].of];
+                Zone c = from;
+                c.ogg = {};
+                c.shared = from.shared ? *from.shared : laid[k].of;
+                c.one_pitch_copy = true;
+                b.zones.push_back(std::move(c));
+            }
+            Zone& z = b.zones[k];
+            z.key_lo = laid[k].key_lo;
+            z.key_hi = laid[k].key_hi;
+            z.root = laid[k].root;
+            z.group = laid[k].group;
+        }
+        say("  one pitch: %zu zones, a key each at its own root (%zu of them sharing another key's sample)\n",
+            b.zones.size(), b.zones.size() - count);
+    }
     // Round robins (issue #254): how far apart each group's variations are.
     {
         std::map<std::uint32_t, std::pair<double, double>> levels; // group -> its quietest, loudest LUFS
@@ -1796,9 +1842,14 @@ Built build(const Recipe& r, const fs::path& sources, const fs::path& out_dir, s
     std::size_t tails = 0;
     std::size_t capped = 0;
     std::size_t bands = 0;
+    std::size_t copies = 0;
     for (const auto& z : b.zones) {
         if (z.band_trim_db) {
             ++bands; // its edge zone's sample, counted there
+            continue;
+        }
+        if (z.one_pitch_copy) {
+            ++copies; // its zone's sample, counted there
             continue;
         }
         seconds += z.shared ? 0.0 : z.seconds;
@@ -1808,9 +1859,9 @@ Built build(const Recipe& r, const fs::path& sources, const fs::path& out_dir, s
         capped += z.capped ? 1 : 0;
     }
     std::sort(sides.begin(), sides.end());
-    say("  %zu zones (%zu of them trimmed bands of stretched keys), %.0f s of audio (longest %.1f s); the sources' stereo side against their mid "
+    say("  %zu zones (%zu of them trimmed bands of stretched keys, %zu one-pitch keys), %.0f s of audio (longest %.1f s); the sources' stereo side against their mid "
         "%+.1f dB (median; %+.1f at the widest)\n",
-        b.zones.size(), bands, seconds, longest, sides[sides.size() / 2], sides.back());
+        b.zones.size(), bands, copies, seconds, longest, sides[sides.size() / 2], sides.back());
     if (r.mono) {
         std::vector<double> plain;
         std::vector<double> aligned;
@@ -1842,7 +1893,7 @@ Built build(const Recipe& r, const fs::path& sources, const fs::path& out_dir, s
         std::size_t measured = 0;
         std::size_t corrected = 0;
         for (const auto& z : b.zones) {
-            if (z.band_trim_db) {
+            if (z.band_trim_db || z.one_pitch_copy) {
                 continue;
             }
             if (z.measured_cents) {
@@ -1854,7 +1905,7 @@ Built build(const Recipe& r, const fs::path& sources, const fs::path& out_dir, s
             corrected += z.cents != 0.0 ? 1 : 0;
         }
         say("  the samples' pitch: %+.0f..%+.0f cents (%zu of %zu measured); fine tune %s: %zu zones, at most %.0f cents\n",
-            lo_c, hi_c, measured, b.zones.size() - bands,
+            lo_c, hi_c, measured, b.zones.size() - bands - copies,
             r.tune ? "to the pitch" : r.tune_limit_cents > 0.0 ? ("past +-" + std::to_string(static_cast<int>(r.tune_limit_cents)) + " cents").c_str() : "none",
             corrected, most);
     }
