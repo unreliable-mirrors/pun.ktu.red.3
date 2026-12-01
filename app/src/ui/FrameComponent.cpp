@@ -531,10 +531,19 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
     track_fx_.on_height = clip_bar_.on_height;
     track_fx_.on_unfold = clip_bar_.on_unfold;
     track_fx_.on_open_master = top_bar_.on_open_master;
+    track_fx_.track_list = [this]() -> const ui::TrackList& { return tracks_row_.track_list(); }; // issue #257: COMP's KEY
     // --demo-track-fx: effects and channel settings on the selected track
     // (engine state), TRACK FX latched; meters and GR in the view state.
     if (options_.demo_track_fx) {
         const auto& d = *options_.demo_track_fx;
+        if (!d.row.empty()) {
+            // Issue #257: the TRACKS row the demo names (a COMP's KEY), engine track 0 selected.
+            ui::TrackList list(ui::max_tracks, d.row.size());
+            for (std::size_t t = 0; t < d.row.size(); ++t) {
+                list.rename(t, d.row[t]);
+            }
+            tracks_row_.set_row(std::move(list));
+        }
         const auto sel = model_.state().selected;
         if (d.demo_audio) {
             model_.use_demo_spectrum(); // issue #225: a made-up mix in the spectrum's taps

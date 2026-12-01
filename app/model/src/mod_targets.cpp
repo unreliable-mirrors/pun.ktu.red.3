@@ -3,6 +3,7 @@
 
 #include <pun/ui/mod_targets.hpp>
 
+#include <pun/engine/comp_effect.hpp>
 #include <pun/engine/delay_effect.hpp>
 #include <pun/engine/effect.hpp>
 #include <pun/engine/master_limiter.hpp>
@@ -93,6 +94,9 @@ constexpr std::array<std::string_view, 8> slot_delay_names{"RATE MODE", "RATE", 
 // REVERB in a slot: ReverbEffect's indices are the return's (reverb_names below).
 constexpr std::array<std::string_view, 8> eq_names{"LOW CUT",  "LOW GAIN", "LOW FREQ",  "MID GAIN",
                                                    "MID FREQ", "MID Q",    "HIGH GAIN", "HIGH FREQ"}; // issue #228
+// COMP in a slot (issue #257, CompEffect's indices: CompParam's, then KEY and KEY HPF).
+constexpr std::array<std::string_view, 8> slot_comp_names{"THRESH", "RATIO",  "ATTACK", "RELEASE",
+                                                          "MAKEUP", "KNEE",   "KEY",    "KEY HPF"};
 // MIDI FX by type (midi_fx.hpp).
 constexpr std::array<std::string_view, 7> arp_names{"MODE", "DIVISION", "FEEL", "OCTAVES", "GATE", "SWING", "LATCH"};
 constexpr std::array<std::string_view, 8> chord_names{"SHAPE",      "INVERSION", "VOICING",  "STRUM",
@@ -123,6 +127,7 @@ std::string track_fx_param_name(engine::EffectType type, std::size_t param)
     case EffectType::delay: n = pick(slot_delay_names, param); break; // issue #220
     case EffectType::reverb: n = pick(reverb_names, param); break;
     case EffectType::eq: n = pick(eq_names, param); break; // issue #228
+    case EffectType::comp: n = pick(slot_comp_names, param); break; // issue #257
     case EffectType::none: break;
     }
     return n.empty() ? param_number(param) : std::string(n);
@@ -177,9 +182,10 @@ std::string modulator_setting_name(ModType type, std::size_t setting)
 // lofi_lp / lofi_hp: LO-FI's band knobs, 0..1 read in Hz ("OPEN" at 0; issue #193).
 // delay_hp / delay_lp: a slot DELAY's HP and LP in Hz, "OFF" at 20 Hz / 20 kHz (issue #220).
 // eq_cut: EQ's low cut in Hz, "OFF" at its bottom; q: "Q 0.70" (issue #228).
+// comp_hpf: a slot COMP's KEY HPF in Hz, "OFF" at its bottom (issue #257).
 enum class Fmt : std::uint8_t {
     plain, db, hz, ms, seconds, pct, pan, oct, st, deg, ratio, bits, times, tilt, tone, lofi_lp, lofi_hp, delay_hp, delay_lp,
-    eq_cut, q
+    eq_cut, q, comp_hpf
 };
 
 Fmt fmt_of(const ModAddress& a, std::uint8_t kind) noexcept
@@ -249,6 +255,17 @@ Fmt fmt_of(const ModAddress& a, std::uint8_t kind) noexcept
             case E::high_gain: return Fmt::db;
             case E::mid_q: return Fmt::q;
             default: return Fmt::hz;
+            }
+        }
+        case EffectType::comp: { // issue #257: the channel COMP's units; KEY HPF in Hz, OFF at its bottom
+            using C = engine::CompEffect;
+            switch (a.param) {
+            case C::ratio: return Fmt::ratio;
+            case C::attack:
+            case C::release: return Fmt::ms;
+            case C::key_hpf: return Fmt::comp_hpf;
+            case C::key: return Fmt::plain;
+            default: return Fmt::db;
             }
         }
         default: return Fmt::plain;
@@ -331,6 +348,7 @@ std::string format(Fmt f, float v)
     case Fmt::delay_hp: return v <= engine::DelayEffect::min_hz * 1.001f ? std::string("OFF") : format(Fmt::hz, v);
     case Fmt::delay_lp: return v >= engine::DelayEffect::max_hz * 0.999f ? std::string("OFF") : format(Fmt::hz, v);
     case Fmt::eq_cut: return engine::EqEffect::cut_on(v) ? format(Fmt::hz, v) : std::string("OFF");
+    case Fmt::comp_hpf: return engine::CompEffect::hpf_on(v) ? format(Fmt::hz, v) : std::string("OFF");
     case Fmt::q: std::snprintf(b, sizeof b, "Q %.2f", d); break;
     case Fmt::seconds: return format(Fmt::ms, v * 1000.0f);
     case Fmt::ms:
@@ -498,7 +516,8 @@ std::string signed_delta(Fmt f, float d)
     case Fmt::tone:
     case Fmt::lofi_lp:
     case Fmt::lofi_hp:
-    case Fmt::eq_cut: return sign + format(Fmt::hz, m); // worked out in Hz by the caller
+    case Fmt::eq_cut:
+    case Fmt::comp_hpf: return sign + format(Fmt::hz, m); // worked out in Hz by the caller
     case Fmt::seconds: return sign + format(Fmt::ms, m * 1000.0f);
     case Fmt::ms: return sign + format(Fmt::ms, m);
     case Fmt::pct: std::snprintf(b, sizeof b, "%+d%%", static_cast<int>(std::lround(dd * 100.0))); break;
@@ -555,6 +574,9 @@ std::string mod_offset_unit_text(const ModAddress& address, std::uint8_t kind, s
         }
         v0 = lofi_hz(f, v0);
         v1 = lofi_hz(f, v1);
+    }
+    if (f == Fmt::comp_hpf && !engine::CompEffect::hpf_on(v1)) {
+        return "OFF"; // KEY HPF back at its bottom (issue #257)
     }
     if (f == Fmt::eq_cut && !engine::EqEffect::cut_on(v1)) {
         return "OFF"; // the low cut back at its bottom: the value it reaches (issue #228)

@@ -220,6 +220,7 @@ std::string factory_sound_tags(const FactorySound& sound)
                                    : slot.type == E::delay      ? "DELAY"
                                    : slot.type == E::reverb     ? "REVERB"
                                    : slot.type == E::eq         ? "EQ"
+                                   : slot.type == E::comp       ? "COMP" // issue #257
                                                                 : "";
         if (!w.empty() && std::find(fx_words.begin(), fx_words.end(), w) == fx_words.end()) {
             fx_words.push_back(w);

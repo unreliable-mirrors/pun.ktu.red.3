@@ -7,6 +7,7 @@
 // (latch, tap, drag the range's span, pickup, remove at 0, end, a full bank,
 // SEL) against an engine; the range's scale by shape (ADR 0188).
 
+#include <pun/engine/comp_effect.hpp>
 #include <pun/engine/delay_effect.hpp>
 #include <pun/engine/effect.hpp>
 #include <pun/engine/engine.hpp>
@@ -292,6 +293,24 @@ TEST_CASE("assign mode: EQ's eight tiles and Mix are targets", "[ui][assign]")
     CHECK(r.target("trackfx_fx4_highfreq") == e::track_fx_address(0, 3, Q::high_freq));
     CHECK(r.target("trackfx_fx4_mix") == e::track_fx_address(0, 3, e::track_fx_mix_param));
     CHECK_FALSE(r.target("trackfx_fx4_lowpass")); // LO-FI's
+}
+
+TEST_CASE("assign mode: COMP's tiles, KEY HPF and Mix are targets; its KEY is not", "[ui][assign]")
+{
+    // Issue #257 (ADR 0300): KEY is a choice, not modulatable.
+    Rig r;
+    REQUIRE(r.model->set_track_fx(0, 1, e::EffectType::comp));
+    r.frame();
+    using C = e::CompEffect;
+    CHECK(r.target("trackfx_fx2_thresh") == e::track_fx_address(0, 1, C::thresh));
+    CHECK(r.target("trackfx_fx2_ratio") == e::track_fx_address(0, 1, C::ratio));
+    CHECK(r.target("trackfx_fx2_attack") == e::track_fx_address(0, 1, C::attack));
+    CHECK(r.target("trackfx_fx2_release") == e::track_fx_address(0, 1, C::release));
+    CHECK(r.target("trackfx_fx2_makeup") == e::track_fx_address(0, 1, C::makeup));
+    CHECK(r.target("trackfx_fx2_knee") == e::track_fx_address(0, 1, C::knee));
+    CHECK(r.target("trackfx_fx2_keyhpf") == e::track_fx_address(0, 1, C::key_hpf));
+    CHECK(r.target("trackfx_fx2_mix") == e::track_fx_address(0, 1, e::track_fx_mix_param));
+    CHECK_FALSE(r.target("trackfx_fx2_key"));
 }
 
 TEST_CASE("assign mode: MIDI FX knobs map to their parameter; choices and taps have none", "[ui][assign]")

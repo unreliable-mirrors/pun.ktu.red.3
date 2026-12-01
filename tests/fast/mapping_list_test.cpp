@@ -84,7 +84,7 @@ std::vector<std::string> every_app_action()
             a.knob = static_cast<u::EndCtl>(c);
             add(u::track_fx_action_name(a));
         }
-        for (int t = 0; t <= static_cast<int>(e::EffectType::eq); ++t) { // LO-FI: #193; AUTOPAN: #215; DELAY, REVERB: #220; EQ: #228
+        for (int t = 0; t <= static_cast<int>(e::EffectType::comp); ++t) { // LO-FI: #193; AUTOPAN: #215; DELAY, REVERB: #220; EQ: #228; COMP: #257
             for (const auto& spec : u::track_fx_controls(static_cast<e::EffectType>(t))) {
                 u::TrackFxAction a;
                 a.kind = K::fx_control;

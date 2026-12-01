@@ -408,6 +408,56 @@ void TfxPart::pointer_up(const juce::MouseEvent& e, ui::PressGesture::Release re
 }
 
 // ---------------------------------------------------------------------------
+// KeyTile (issue #257)
+
+KeyTile::KeyTile()
+{
+    set_label("Key");
+}
+
+void KeyTile::set_key(const juce::String& text, const juce::String& name, juce::Colour colour, bool self)
+{
+    if (text != text_ || name != name_ || colour != key_colour_ || self != self_) {
+        text_ = text;
+        name_ = name;
+        key_colour_ = colour;
+        self_ = self;
+        repaint();
+    }
+}
+
+void KeyTile::pointer_up(const juce::MouseEvent&, ui::PressGesture::Release release)
+{
+    if (release == ui::PressGesture::Release::tap && on_tap) {
+        on_tap();
+    }
+}
+
+void KeyTile::paint(juce::Graphics& g)
+{
+    g.fillAll(theme::background);
+    auto tile = draw_label(g, getLocalBounds());
+    // SELF in the slot's colour; a key track in its own, as the TRACKS row
+    // draws it (dim with the slot).
+    const juce::Colour c = self_ ? ink() : (dim() || unavailable() ? theme::dim(key_colour_) : key_colour_);
+    auto a = tile.reduced(3, 2);
+    if (!self_) {
+        g.setColour(c);
+        g.fillRect(a.removeFromBottom(5)); // the key track's colour at the foot
+        a.removeFromBottom(1);
+    }
+    const bool named = name_.isNotEmpty() && a.getHeight() >= 34;
+    auto top = named ? a.removeFromTop(a.getHeight() - 13) : a;
+    g.setFont(theme::font(15.0f));
+    text_cache::draw_fitted(g, text_, top, juce::Justification::centred, 1, 0.6f, c);
+    if (named) {
+        g.setFont(theme::font(10.0f));
+        text_cache::draw_fitted(g, name_, a, juce::Justification::centred, 1, 0.6f, c);
+    }
+    draw_border(g, tile, false);
+}
+
+// ---------------------------------------------------------------------------
 // The tab
 
 TrackFxComponent::TrackFxComponent(ui::ViewModel& model) : model_(model), colour_(theme::green)
@@ -475,6 +525,12 @@ TrackFxComponent::TrackFxComponent(ui::ViewModel& model) : model_(model), colour
     paste_add_ = make(Kind::paste_add);
     pick_copy_ = make(Kind::pick_copy);
     pick_paste_ = make(Kind::pick_paste);
+    // Issue #257: a COMP's KEY list.
+    key_title_ = make(Kind::key_title);
+    key_title_->setInterceptsMouseClicks(false, false);
+    for (std::size_t k = 0; k < key_options_.size(); ++k) {
+        key_options_[k] = make(Kind::key_option, static_cast<int>(k));
+    }
 
     // The channel end's knobs.
     for (std::size_t c = 0; c < ui::end_ctl_count; ++c) {
@@ -579,6 +635,8 @@ TfxPart& TrackFxComponent::part(Kind kind, int index) noexcept
     case Kind::paste_add: return *paste_add_;
     case Kind::pick_copy: return *pick_copy_;
     case Kind::pick_paste: return *pick_paste_;
+    case Kind::key_title: return *key_title_; // issue #257
+    case Kind::key_option: return *key_options_[static_cast<std::size_t>(std::clamp(index, 0, static_cast<int>(key_options_.size()) - 1))];
     case Kind::master: break;
     }
     return *master_;
@@ -670,7 +728,9 @@ void TrackFxComponent::show_demo(const ui::TrackFxDemo& demo)
         clipboard_ = ui::TrackFxClip{s, {}};
         demo_paste_ = demo.paste_at;
     }
-    if (demo.mode == Mode::add) {
+    if (demo.mode == Mode::key) {
+        ui_.open_key(demo.strip); // issue #257: a COMP's KEY list
+    } else if (demo.mode == Mode::add) {
         ui_.tap_add(demo.strip);
     } else if (demo.mode == Mode::edit || demo.mode == Mode::replace) {
         ui_.long_press(demo.strip);
@@ -1010,7 +1070,16 @@ void TrackFxComponent::rebuild_slot(std::size_t slot)
     for (std::size_t i = 0; i < specs.size(); ++i) {
         const auto& s = specs[i];
         std::unique_ptr<Control> c;
-        if (s.kind == TfxCtlKind::choice) {
+        if (is_key_ctl(sc.type, i)) {
+            // Issue #257: COMP's KEY, a tap opens its list (SELF and the tracks).
+            auto tile = std::make_unique<KeyTile>();
+            tile->on_tap = [this, slot] {
+                ui_.touched(slot);
+                ui_.open_key(slot);
+                after_change();
+            };
+            c = std::move(tile);
+        } else if (s.kind == TfxCtlKind::choice) {
             juce::StringArray choices;
             for (const auto& ch : ui::track_fx_ctl_choices(sc.type, i)) {
                 choices.add(str(ch));
@@ -1057,10 +1126,14 @@ void TrackFxComponent::apply_layout()
     strip_layout_ = ui::layout_track_fx_strip(layout_);
     const bool folded = height_ == ui::BottomHeight::folded;
     const bool grown = height_ == ui::BottomHeight::grown;
+    if (folded && ui_.mode() == Mode::key) {
+        ui_.back(); // issue #257: no KEY list folded (its tile is not shown)
+    }
     const auto mode = ui_.mode();
     const bool slots = mode == Mode::slots;
     const bool add = mode == Mode::add || mode == Mode::replace;
     const bool edit = mode == Mode::edit;
+    const bool key = mode == Mode::key; // issue #257: a COMP's KEY list
     // Issue #225: SPECTRUM in the slots' and the peek's place; the end stays.
     const bool spec = slots && !folded && ui_.view() == ui::TrackFxUi::View::spectrum;
     const bool slot_view = slots && !spec;
@@ -1110,7 +1183,7 @@ void TrackFxComponent::apply_layout()
         place(*pictures_[i], sc.layout.picture, slot_view && grown && filled && shown);
         // The peek: the hidden page's heads (issue #219).
         place(*peeks_[i], layout_.peek_heads[i], slot_view && !folded);
-        place(*strip_heads_[i], strip_layout_.heads[i], !slots && !folded);
+        place(*strip_heads_[i], strip_layout_.heads[i], !slots && !key && !folded);
     }
     place(*peek_title_, layout_.peek_title, slot_view && !folded);
     // Issue #231 (ADR 0271): COPY and PASTE over the picked slot's dimmed tiles.
@@ -1134,9 +1207,15 @@ void TrackFxComponent::apply_layout()
     for (std::size_t k = 0; k < picks_.size(); ++k) {
         place(*picks_[k], add_layout_.types[k], add);
     }
-    place(*cancel_, add_layout_.cancel, add);
-    place(*strip_text_[0], strip_layout_.hint, !slots && !folded);
-    place(*strip_text_[1], strip_layout_.note, !slots && !folded);
+    // Issue #257: the KEY list in the add strip's room, the hint under it.
+    key_layout_ = ui::layout_track_fx_key(strip_layout_);
+    place(*key_title_, key_layout_.title, key);
+    for (std::size_t k = 0; k < key_options_.size(); ++k) {
+        place(*key_options_[k], key_layout_.options[k], key);
+    }
+    place(*cancel_, key ? key_layout_.cancel : add_layout_.cancel, add || key);
+    place(*strip_text_[0], key ? key_layout_.hint : strip_layout_.hint, !slots && !folded);
+    place(*strip_text_[1], strip_layout_.note, !slots && !key && !folded);
     if (edit) {
         const auto slot = ui_.strip_slot();
         strip_.set_target(slot_label(slot, v.chain.slots[slot].type), colour_);
@@ -1199,6 +1278,9 @@ juce::String TrackFxComponent::look_of(const TfxPart& part) const
         k << static_cast<int>(part.kind()) << (l.empty ? "empty" : "fx") << "|" << str(l.name) << "|" << str(l.summary) << "|"
           << (l.on ? 1 : 0) << (l.bypassed ? 1 : 0) << "|" << l.meter.lit << (l.meter.over ? "!" : "") << "|"
           << static_cast<int>(ui::track_fx_count(v.chain)) << static_cast<int>(height_);
+        if (l.gr) {
+            k << "|gr" << l.gr_tenths; // issue #257: COMP's GR, live
+        }
         if (part.kind() == Kind::peek) {
             k << "|" << flash_[i];
         } else if (part.kind() == Kind::slot) {
@@ -1234,6 +1316,14 @@ juce::String TrackFxComponent::look_of(const TfxPart& part) const
     case Kind::paste_add: // issue #231
     case Kind::pick_copy:
     case Kind::pick_paste: k << static_cast<int>(clip_type()); break;
+    case Kind::key_title: // issue #257: the slot, its KEY, the row's names and colours
+    case Kind::key_option: {
+        const auto slot = ui_.strip_slot();
+        k << static_cast<int>(slot) << "|" << ui::comp_key(v.chain.slots[slot % ui::track_fx_slots]) << "|"
+          << static_cast<int>(row().serial()) << "," << static_cast<int>(row().count()) << "|" << static_cast<int>(t)
+          << "|" << part.index();
+        break;
+    }
     case Kind::pick:
     case Kind::cancel: break;
     case Kind::add_title: k << static_cast<int>(ui_.mode()) << static_cast<int>(ui_.strip_slot())
@@ -1281,8 +1371,19 @@ void TrackFxComponent::refresh(bool force)
     const auto& v = view();
     const auto t = track();
     const auto& tv = model_.state().tracks[t % ui::max_tracks];
+    const auto& tracks = row();
     for (std::size_t i = 0; i < ui::track_fx_slots; ++i) {
-        looks_[i] = ui::track_fx_slot_look(i, v.chain.slots[i], v.chain.bypass, tv.fx_peak[i], v.sample_rate);
+        // Issue #257: COMP's GR and its KEY by the row's number.
+        looks_[i] = ui::track_fx_slot_look(i, v.chain.slots[i], v.chain.bypass, tv.fx_peak[i], v.sample_rate,
+                                           tv.fx_gr_db[i], &tracks, t);
+    }
+    for (auto& p : key_options_) {
+        if (p->isVisible()) {
+            p->set_look(look_of(*p));
+        }
+    }
+    if (key_title_->isVisible()) {
+        key_title_->set_look(look_of(*key_title_));
     }
     for (auto* p : {chain_.get(), info_.get(), height_tile_.get(), add_title_.get(), comp_on_.get(), comp_head_.get(),
                     comp_gr_.get(), comp_curve_.get(), meter_.get(), clip_.get(), history_.get(), mute_.get(), solo_.get(), cue_.get(),
@@ -1334,6 +1435,19 @@ void TrackFxComponent::refresh(bool force)
         for (std::size_t k = 0; k < sc.controls.size() && k < specs.size(); ++k) {
             auto* c = sc.controls[k].get();
             c->set_dim(dim);
+            if (is_key_ctl(sc.type, k)) {
+                // Issue #257: the KEY by the row's number, the key track's name and colour.
+                int key = ui::comp_key(st);
+                if (key == static_cast<int>(t) + 1) {
+                    key = 0; // its own track: SELF (ADR 0300)
+                }
+                const auto pos = key > 0 ? tracks.position_of(static_cast<std::size_t>(key - 1)) : std::nullopt;
+                const auto colour = key > 0 ? theme::track_colour(tracks.colour(static_cast<std::size_t>(key - 1))) : colour_;
+                static_cast<KeyTile*>(c)->set_key(str(ui::comp_key_label(key, &tracks)),
+                                                   pos ? str(tracks.name(*pos)) : juce::String(), colour, key <= 0);
+                sc.shown[k] = ui::track_fx_ctl_state(st, k);
+                continue;
+            }
             const auto s = ui::track_fx_ctl_state(st, k);
             if (!force && s == sc.shown[k]) {
                 continue;
@@ -1531,6 +1645,19 @@ void TrackFxComponent::part_released(const TfxPart& part, ui::PressGesture::Rele
         break;
     }
     case Kind::cancel: ui_.back(); break;
+    case Kind::key_option: {
+        // Issue #257: SELF or a track on the row sets the KEY and the list
+        // closes; the dotted ones (this track, not in use) do nothing.
+        const auto slot = ui_.strip_slot();
+        const auto options = ui::comp_key_options(row(), t);
+        const auto k = static_cast<std::size_t>(part.index());
+        if (ui_.mode() == Mode::key && k < options.size() && options[k].state == ui::CompKeyOption::State::pick) {
+            write(t, slot, ui::track_fx_set_choice(v.chain.slots[slot], *ui::track_fx_control_index(EffectType::comp, "key"),
+                                                    options[k].key));
+            ui_.back();
+        }
+        break;
+    }
     case Kind::comp_on: (void)model_.set_track_comp_on(t, !v.comp.on); break;
     case Kind::meter:
     case Kind::clip: model_.clear_track_clip(t); break;
@@ -1684,6 +1811,15 @@ void TrackFxComponent::perform(const ui::TrackFxAction& action, const engine::Ap
                       ui::track_fx_set_value(s, *ctl, ui::from_normal(ui::track_fx_ctl_value_spec(s, *ctl), app.value)));
                 wrote = true;
             }
+        } else if (press && is_key_ctl(s.type, *ctl)) {
+            // Issue #257: COMP's KEY steps through SELF and the row's other tracks.
+            const auto keys = key_choices_of(t);
+            const int at = ui::comp_key(s);
+            const auto it = std::find(keys.begin(), keys.end(), at);
+            const int i = it == keys.end() ? 0 : static_cast<int>(it - keys.begin());
+            const int next = ui::next_choice(i, static_cast<int>(keys.size()));
+            write(t, action.slot, ui::track_fx_set_choice(s, *ctl, keys[static_cast<std::size_t>(next)]));
+            wrote = true;
         } else if (press) {
             const int next = ui::next_choice(ui::track_fx_ctl_state(s, *ctl).index,
                                              static_cast<int>(ui::track_fx_ctl_choices(s.type, *ctl).size()));
@@ -1812,6 +1948,13 @@ std::optional<int> TrackFxComponent::choice_index(const ui::TrackFxAction& actio
     if (!ctl || ui::track_fx_controls(s.type)[*ctl].kind != TfxCtlKind::choice) {
         return std::nullopt;
     }
+    if (is_key_ctl(s.type, *ctl)) {
+        // Issue #257: the KEY's place among SELF and the row's other tracks
+        // (its own track, or one off the row: SELF's).
+        const auto keys = key_choices_of(t);
+        const auto it = std::find(keys.begin(), keys.end(), ui::comp_key(s));
+        return it == keys.end() ? 0 : static_cast<int>(it - keys.begin());
+    }
     return ui::track_fx_ctl_state(s, *ctl).index;
 }
 
@@ -1838,11 +1981,18 @@ void TrackFxComponent::set_choice(const ui::TrackFxAction& action, int option)
         if (!ctl || ui::track_fx_controls(s.type)[*ctl].kind != TfxCtlKind::choice) {
             return;
         }
-        const int n = static_cast<int>(ui::track_fx_ctl_choices(s.type, *ctl).size());
-        if (n <= 0) {
-            return;
+        if (is_key_ctl(s.type, *ctl)) {
+            // Issue #257: option N of SELF and the row's other tracks.
+            const auto keys = key_choices_of(t);
+            const auto k = static_cast<std::size_t>(std::clamp(option, 0, static_cast<int>(keys.size()) - 1));
+            write(t, action.slot, ui::track_fx_set_choice(s, *ctl, keys[k]));
+        } else {
+            const int n = static_cast<int>(ui::track_fx_ctl_choices(s.type, *ctl).size());
+            if (n <= 0) {
+                return;
+            }
+            write(t, action.slot, ui::track_fx_set_choice(s, *ctl, std::clamp(option, 0, n - 1)));
         }
-        write(t, action.slot, ui::track_fx_set_choice(s, *ctl, std::clamp(option, 0, n - 1)));
         // On the hidden page the page stays; the peek head shows the new value
         // for a moment (issue #219, as perform()).
         if (t == selected && ui::track_fx_page_of(action.slot) != ui_.page()) {
@@ -1896,7 +2046,11 @@ std::vector<ui::KnobPanel> TrackFxComponent::knob_panels() const
             ui::TrackFxAction a{ui::TrackFxAction::Kind::fx_control};
             a.slot = i;
             a.key = std::string(specs[cache.ctls[k]].key);
-            p.add(ui::track_fx_action_name(a), cache.kinds[k]);
+            // Issue #257: COMP's KEY has as many options as the row has other tracks, and SELF.
+            p.add(ui::track_fx_action_name(a),
+                  is_key_ctl(type, cache.ctls[k])
+                      ? ui::KnobControlKind::choice(static_cast<int>(key_choices_of(v.track).size()))
+                      : cache.kinds[k]);
         }
         const auto& r = layout_.slots[i];
         if (slot_view && !r.empty()) {
@@ -2059,6 +2213,7 @@ void TrackFxComponent::apply_learn_mode()
         p->setInterceptsMouseClicks(false, false);
     }
     move_note_->setInterceptsMouseClicks(false, false); // issue #230
+    key_title_->setInterceptsMouseClicks(false, false);  // issue #257
     // Issue #230: the picked slot's tiles take no touches.
     if (const auto p = shown_pick()) {
         for (auto& c : slot_controls_[*p].controls) {
@@ -2370,10 +2525,86 @@ void TrackFxComponent::paint_part(juce::Graphics& g, const TfxPart& part) const
         break;
     }
     case Kind::pick: {
-        theme::draw_frame(g, r, colour_);
+        // Issue #257: a dynamics effect (COMP) in the dynamics colour, the GR bars' grey.
+        const auto type = ui::track_fx_addable[static_cast<std::size_t>(part.index())];
+        const auto ink = ui::track_fx_dynamics(type) ? theme::master : colour_;
+        theme::draw_frame(g, r, ink);
         g.setFont(theme::font(16.0f));
-        text_cache::draw_fitted(g, str(ui::track_fx_name(ui::track_fx_addable[static_cast<std::size_t>(part.index())])),
-                                r.reduced(4, 0), juce::Justification::centred, 1, 0.6f, colour_);
+        text_cache::draw_fitted(g, str(ui::track_fx_name(type)), r.reduced(4, 0), juce::Justification::centred, 1, 0.6f,
+                                ink);
+        break;
+    }
+    case Kind::key_title: {
+        // Issue #257: "KEY FOR" over "01 COMP", as + ADD's title.
+        theme::draw_frame(g, r, colour_);
+        auto a = r.reduced(10, 6);
+        g.setFont(theme::font(12.0f));
+        text_cache::draw(g, "KEY FOR", a.removeFromTop(16), juce::Justification::topLeft, false, colour_);
+        g.setFont(theme::font(16.0f));
+        const auto slot = ui_.strip_slot();
+        text_cache::draw_fitted(g, slot_label(slot, v.chain.slots[slot % ui::track_fx_slots].type),
+                                a.removeFromTop(40), juce::Justification::centredLeft, 2, 0.7f, colour_);
+        g.setFont(theme::font(11.0f));
+        text_cache::draw_fitted(g, "THE SOUND THAT PUSHES IT DOWN", a, juce::Justification::topLeft, 3, 0.7f,
+                                theme::dim(colour_));
+        break;
+    }
+    case Kind::key_option: {
+        // Issue #257: SELF and the row's tracks ("T03" over the name, in the
+        // track's colour, a bar of it at the foot); the KEY in use filled;
+        // this track and the tracks not in use dotted and dim.
+        const auto slot = ui_.strip_slot() % ui::track_fx_slots;
+        const auto options = ui::comp_key_options(row(), t);
+        const auto k = static_cast<std::size_t>(part.index());
+        if (k >= options.size()) {
+            break;
+        }
+        const auto& o = options[k];
+        int key = ui::comp_key(v.chain.slots[slot]);
+        if (key == static_cast<int>(t) + 1) {
+            key = 0; // its own track is SELF
+        }
+        const bool self = o.key == 0;
+        const auto track_ink = self ? colour_ : theme::track_colour(o.colour);
+        if (o.state != ui::CompKeyOption::State::pick) {
+            const auto ink = theme::dim(track_ink);
+            g.setColour(ink);
+            theme::dashed_frame(g, r.toFloat().reduced(0.5f), 2.0f, 3.0f);
+            auto a = r.reduced(4, 6);
+            if (o.state == ui::CompKeyOption::State::own) {
+                g.setFont(theme::font(16.0f));
+                text_cache::draw_fitted(g, str(o.label), a.removeFromTop(a.getHeight() / 2), juce::Justification::centred,
+                                        1, 0.6f, ink);
+                g.setFont(theme::font(10.0f));
+                text_cache::draw_fitted(g, "THIS TRACK", a, juce::Justification::centredTop, 2, 0.6f, ink);
+            } else {
+                g.setFont(theme::font(11.0f));
+                text_cache::draw_fitted(g, "NOT IN USE", a, juce::Justification::centred, 2, 0.6f, ink);
+            }
+            break;
+        }
+        const bool lit = o.key == key;
+        const auto text_ink = lit ? theme::background : track_ink;
+        if (lit) {
+            g.setColour(track_ink);
+            g.fillRect(r);
+        } else {
+            theme::draw_frame(g, r, track_ink);
+            if (!self) {
+                g.setColour(track_ink);
+                g.fillRect(r.reduced(3).removeFromBottom(5));
+            }
+        }
+        auto a = r.reduced(4, 6);
+        if (!self && !lit) {
+            a.removeFromBottom(6);
+        }
+        g.setFont(theme::font(18.0f));
+        text_cache::draw_fitted(g, str(o.label), a.removeFromTop(a.getHeight() / 2 + 4), juce::Justification::centredBottom,
+                                1, 0.6f, text_ink);
+        g.setFont(theme::font(10.0f));
+        text_cache::draw_fitted(g, self ? juce::String("ITS OWN INPUT") : str(o.name), a,
+                                juce::Justification::centredTop, 2, 0.6f, text_ink);
         break;
     }
     case Kind::cancel: {
@@ -2596,10 +2827,19 @@ void TrackFxComponent::paint_head(juce::Graphics& g, juce::Rectangle<int> r, std
         text_cache::draw_fitted(g, str(l.name), body.removeFromTop(r.getHeight() >= 80 ? 21 : 17),
                                 juce::Justification::centredLeft, 1, 0.6f, ink);
         g.setFont(theme::font(11.0f));
+        auto line = body.removeFromTop(14);
+        if (l.gr && flash.isEmpty()) {
+            // Issue #257: COMP's GR, live, first on the settings line in the
+            // dynamics grey ("GR -4.5"), the settings after it.
+            const auto gr = str(ui::comp_gr_text(static_cast<float>(l.gr_tenths) / 10.0f));
+            const int w = std::min(line.getWidth(), juce::roundToInt(text_cache::width(theme::font(11.0f), gr)) + 1);
+            text_cache::draw_fitted(g, gr, line.removeFromLeft(w), juce::Justification::centredLeft, 1, 0.6f,
+                                    live ? theme::master : theme::dim(theme::master));
+            line.removeFromLeft(8);
+        }
         // A learned control's value for a moment (issue #219), else the settings.
         text_cache::draw_fitted(g, flash.isNotEmpty() ? flash : juce::String(juce::CharPointer_UTF8(l.summary.c_str())),
-                                body.removeFromTop(14), juce::Justification::centredLeft, 1, 0.6f,
-                                flash.isNotEmpty() ? theme::lavender : ink);
+                                line, juce::Justification::centredLeft, 1, 0.6f, flash.isNotEmpty() ? theme::lavender : ink);
         meter(body.removeFromBottom(7), ink, theme::dim(colour_).withMultipliedAlpha(0.6f));
     } else {
         // Under 110 px the whole head is the ON toggle: filled while on.
@@ -2617,6 +2857,13 @@ void TrackFxComponent::paint_head(juce::Graphics& g, juce::Rectangle<int> r, std
         g.setFont(theme::font(14.0f));
         text_cache::draw_fitted(g, flash.isNotEmpty() ? flash : number + " " + str(ui::track_fx_code(view().chain.slots[slot].type)),
                                 a.removeFromTop(16), juce::Justification::centredLeft, 1, 0.6f, text_ink);
+        if (l.gr && a.getHeight() >= 18) {
+            // Issue #257: COMP's GR on its own line ("GR -4.5"), under the code.
+            g.setFont(theme::font(11.0f));
+            text_cache::draw_fitted(g, str(ui::comp_gr_text(static_cast<float>(l.gr_tenths) / 10.0f)),
+                                    a.withTrimmedBottom(8), juce::Justification::centredLeft, 1, 0.6f,
+                                    l.on ? theme::background : theme::dim(theme::master));
+        }
         meter(a.removeFromBottom(7), text_ink, l.on ? theme::background.withAlpha(0.5f) : theme::dim(colour_).withMultipliedAlpha(0.6f));
     }
     if (flash.isNotEmpty()) {
@@ -2936,6 +3183,13 @@ void TrackFxComponent::learned_pick(std::size_t slot)
 
 bool TrackFxComponent::escape()
 {
+    if (ui_.mode() == Mode::key) {
+        ui_.back(); // issue #257: Esc closes a COMP's KEY list, as CANCEL
+        if (isVisible()) {
+            after_change();
+        }
+        return true;
+    }
     if (!ui_.picked()) {
         return false;
     }
@@ -2955,6 +3209,37 @@ void TrackFxComponent::set_assigning(bool on)
         }
     }
     assigning_ = on;
+}
+
+// ---------------------------------------------------------------------------
+// COMP's KEY (issue #257)
+
+const ui::TrackList& TrackFxComponent::row() const
+{
+    if (track_list) {
+        return track_list();
+    }
+    // No TRACKS row (tests): the engine's first tracks, in order.
+    const auto n = std::max<std::size_t>(1, std::min(model_.state().track_count, ui::max_tracks));
+    if (!own_row_ || own_row_->count() != n) {
+        own_row_.emplace(ui::max_tracks, n);
+    }
+    return *own_row_;
+}
+
+std::vector<int> TrackFxComponent::key_choices_of(std::size_t track) const
+{
+    return ui::comp_key_choices(row(), track);
+}
+
+std::vector<int> TrackFxComponent::key_choices() const
+{
+    return key_choices_of(track());
+}
+
+bool TrackFxComponent::is_key_ctl(EffectType type, std::size_t ctl) noexcept
+{
+    return type == EffectType::comp && ctl == ui::track_fx_control_index(EffectType::comp, "key");
 }
 
 } // namespace pun::app

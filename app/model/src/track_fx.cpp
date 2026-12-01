@@ -3,7 +3,9 @@
 
 #include <pun/ui/track_fx.hpp>
 
+#include <pun/engine/comp_effect.hpp>
 #include <pun/engine/delay_effect.hpp>
+#include <pun/ui/tracks_row.hpp>
 
 #include <algorithm>
 #include <cctype>
@@ -20,6 +22,7 @@ namespace {
 
 using engine::AutopanEffect;
 using engine::BitcrusherEffect;
+using engine::CompEffect;
 using engine::CompParam;
 using engine::DelayEffect;
 using engine::DistortionEffect;
@@ -311,6 +314,93 @@ std::string eq_head_gain(char band, float db)
     return std::string(1, band) + (d > 0 ? "+" : "") + std::to_string(d);
 }
 
+// COMP (issue #257, ADR 0300 / 0301): one 3 x 2 at every width, THRESH
+// RATIO KEY / ATTACK RELEASE MIX (what is played live; the channel COMP's
+// first row), Makeup, Knee and KEY HPF at 400. KEY is a choice (its list,
+// SELF and the tracks); the others are tiles. The keys are unique across the
+// types ("mix" is every type's).
+constexpr std::array<TfxCtlSpec, 9> comp_ctls{{
+    {"thresh", "Thresh", K::tile, false, "Thr"},
+    {"ratio", "Ratio", K::tile, false},
+    {"key", "Key", K::choice, false},
+    {"attack", "Attack", K::tile, false, "Atk"},
+    {"release", "Release", K::tile, false, "Rel"},
+    {"mix", "Mix", K::tile, false},
+    {"makeup", "Makeup", K::tile, true, "Make"},
+    {"knee", "Knee", K::tile, true},
+    {"keyhpf", "Key HPF", K::tile, true, "HPF"},
+}};
+constexpr std::array<std::pair<std::string_view, std::size_t>, 8> comp_keys{{
+    {"thresh", CompEffect::thresh},
+    {"ratio", CompEffect::ratio},
+    {"attack", CompEffect::attack},
+    {"release", CompEffect::release},
+    {"makeup", CompEffect::makeup},
+    {"knee", CompEffect::knee},
+    {"key", CompEffect::key},
+    {"keyhpf", CompEffect::key_hpf},
+}};
+// KEY HPF's knob below this is OFF (its bottom, 20 Hz), as EQ's low cut.
+constexpr float comp_hpf_snap_hz = 21.0f;
+
+bool is_comp(const FxSlotStatus& s) noexcept
+{
+    return s.type == EffectType::comp;
+}
+
+// A COMP control's parameter (all but Mix), or none.
+std::optional<std::size_t> comp_param(const FxSlotStatus& slot, std::size_t ctl) noexcept
+{
+    if (!is_comp(slot) || ctl >= comp_ctls.size()) {
+        return std::nullopt;
+    }
+    for (const auto& [key, p] : comp_keys) {
+        if (key == comp_ctls[ctl].key) {
+            return p;
+        }
+    }
+    return std::nullopt;
+}
+
+// The channel COMP's knob of a COMP slot parameter 0..5 (CompParam's order).
+EndCtl comp_end_ctl(std::size_t p) noexcept
+{
+    switch (p) {
+    case CompEffect::ratio: return EndCtl::comp_ratio;
+    case CompEffect::attack: return EndCtl::comp_attack;
+    case CompEffect::release: return EndCtl::comp_release;
+    case CompEffect::makeup: return EndCtl::comp_makeup;
+    case CompEffect::knee: return EndCtl::comp_knee;
+    default: break;
+    }
+    return EndCtl::comp_thresh;
+}
+static_assert(CompEffect::thresh == static_cast<std::size_t>(CompParam::threshold) &&
+              CompEffect::ratio == static_cast<std::size_t>(CompParam::ratio) &&
+              CompEffect::attack == static_cast<std::size_t>(CompParam::attack) &&
+              CompEffect::release == static_cast<std::size_t>(CompParam::release) &&
+              CompEffect::makeup == static_cast<std::size_t>(CompParam::makeup) &&
+              CompEffect::knee == static_cast<std::size_t>(CompParam::knee));
+
+ValueSpec comp_spec(std::size_t p)
+{
+    if (p == CompEffect::key_hpf) {
+        return ValueSpec{CompEffect::hpf_off_hz, CompEffect::max_hpf_hz, CompEffect::hpf_off_hz, 0, Curve::exponential, "HZ"};
+    }
+    auto spec = end_ctl_value_spec(comp_end_ctl(p)); // the channel COMP's ranges and curves
+    if (p == CompEffect::release) {
+        spec.def = CompEffect::default_release_ms; // 120 ms (ADR 0300)
+    }
+    return spec;
+}
+
+// A COMP slot's parameter 0..5 clamped into its range, or its default (NaN).
+float comp_value(const FxSlotStatus& s, std::size_t p)
+{
+    const auto spec = comp_spec(p);
+    return std::clamp(param_or(s, p, spec.def), spec.min, spec.max);
+}
+
 // In parameter order: LO-FI's control k (before Mix) is its parameter k.
 static_assert(engine::LofiEffect::age == 0 && engine::LofiEffect::drive == 3 && engine::LofiEffect::high_pass == 7);
 
@@ -502,6 +592,7 @@ std::string track_fx_name(EffectType type)
     case EffectType::delay: return "DELAY";   // issue #220
     case EffectType::reverb: return "REVERB"; // issue #220
     case EffectType::eq: return "EQ"; // issue #228
+    case EffectType::comp: return "COMP"; // issue #257
     case EffectType::pass_through: return "TEST";
     case EffectType::none: break;
     }
@@ -520,6 +611,7 @@ std::string track_fx_code(EffectType type)
     case EffectType::delay: return "DLY";
     case EffectType::reverb: return "RVB";
     case EffectType::eq: return "EQ";
+    case EffectType::comp: return "CMP";
     case EffectType::pass_through: return "TST";
     case EffectType::none: break;
     }
@@ -536,6 +628,92 @@ std::size_t track_fx_count(const engine::FxChainStatus& chain) noexcept
     return static_cast<std::size_t>(std::count_if(chain.slots.begin(), chain.slots.end(), [](const FxSlotStatus& s) {
         return s.type != EffectType::none;
     }));
+}
+
+bool track_fx_dynamics(EffectType type) noexcept
+{
+    return type == EffectType::comp;
+}
+
+// ---------------------------------------------------------------------------
+// COMP's KEY (issue #257)
+
+std::vector<CompKeyOption> comp_key_options(const TrackList& row, std::size_t own_track)
+{
+    std::vector<CompKeyOption> out;
+    out.reserve(1 + max_tracks);
+    CompKeyOption self;
+    self.label = "SELF";
+    out.push_back(self);
+    std::array<bool, max_tracks> listed{};
+    for (std::size_t pos = 0; pos < row.count(); ++pos) {
+        const auto t = row.engine_track(pos);
+        if (t >= max_tracks || listed[t]) {
+            continue;
+        }
+        listed[t] = true;
+        CompKeyOption o;
+        o.key = static_cast<int>(t) + 1;
+        o.label = "T" + track_number(pos);
+        o.name = row.name(pos);
+        o.colour = row.colour(t);
+        o.state = t == own_track ? CompKeyOption::State::own : CompKeyOption::State::pick;
+        out.push_back(std::move(o));
+    }
+    for (std::size_t t = 0; t < max_tracks; ++t) {
+        if (!listed[t]) {
+            CompKeyOption o;
+            o.key = static_cast<int>(t) + 1;
+            o.colour = row.colour(t);
+            o.state = CompKeyOption::State::unused;
+            out.push_back(std::move(o));
+        }
+    }
+    return out;
+}
+
+std::vector<int> comp_key_choices(const TrackList& row, std::size_t own_track)
+{
+    std::vector<int> out;
+    for (const auto& o : comp_key_options(row, own_track)) {
+        if (o.state == CompKeyOption::State::pick) {
+            out.push_back(o.key);
+        }
+    }
+    return out;
+}
+
+int comp_key(const FxSlotStatus& slot) noexcept
+{
+    if (!is_comp(slot)) {
+        return CompEffect::key_self;
+    }
+    return iparam(slot, CompEffect::key, CompEffect::key_self, CompEffect::max_key_track);
+}
+
+std::string comp_key_label(int key, const TrackList* row)
+{
+    if (key <= CompEffect::key_self || key > CompEffect::max_key_track) {
+        return "SELF";
+    }
+    const auto t = static_cast<std::size_t>(key - 1);
+    if (row != nullptr) {
+        if (const auto pos = row->position_of(t)) {
+            return "T" + track_number(*pos);
+        }
+    }
+    return "T" + track_number(t);
+}
+
+std::string comp_hpf_text(float hz)
+{
+    return !(hz >= comp_hpf_snap_hz) ? std::string("OFF") : lofi_hz_text(std::min(hz, CompEffect::max_hpf_hz));
+}
+
+std::string comp_gr_text(float gr_db)
+{
+    const float gr = std::clamp(gr_db == gr_db ? gr_db : 0.0f, 0.0f, 99.9f);
+    return gr >= 0.05f ? "GR -" + fixed(gr, 1) : std::string("GR 0.0");
 }
 
 // ---------------------------------------------------------------------------
@@ -585,6 +763,7 @@ std::span<const TfxCtlSpec> track_fx_controls(EffectType type) noexcept
     case EffectType::delay: return delay_ctls;     // issue #220
     case EffectType::reverb: return reverb_ctls;
     case EffectType::eq: return eq_ctls;           // issue #228
+    case EffectType::comp: return comp_ctls;       // issue #257
     default: break;
     }
     return {};
@@ -593,7 +772,8 @@ std::span<const TfxCtlSpec> track_fx_controls(EffectType type) noexcept
 int track_fx_grid_columns(EffectType type) noexcept
 {
     // EQ (issue #228, ADR 0255): LOW, MID, HIGH over their frequencies.
-    return type == EffectType::delay || type == EffectType::reverb || type == EffectType::eq ? 3 : 0;
+    // COMP (issue #257): THRESH RATIO KEY over ATTACK RELEASE MIX.
+    return type == EffectType::delay || type == EffectType::reverb || type == EffectType::eq || type == EffectType::comp ? 3 : 0;
 }
 
 std::size_t track_fx_main_count(EffectType type) noexcept
@@ -622,7 +802,14 @@ std::vector<std::string> track_fx_ctl_choices(EffectType type, std::size_t ctl)
             out.emplace_back(n);
         }
     };
-    if (key == "shape" && type == EffectType::autopan) {
+    if (key == "key") {
+        // Issue #257: COMP's KEY by its value, SELF and T01..T16 by the engine
+        // track (the tab lists the TRACKS row's: comp_key_options).
+        out.emplace_back("SELF");
+        for (std::size_t t = 0; t < max_tracks; ++t) {
+            out.push_back("T" + track_number(t));
+        }
+    } else if (key == "shape" && type == EffectType::autopan) {
         add(pan_shape_names); // issue #215: TREMOLO's five and RANDOM
     } else if (key == "shape") {
         add(shape_names);
@@ -737,6 +924,9 @@ ValueSpec track_fx_ctl_value_spec(const FxSlotStatus& slot, std::size_t ctl)
     if (const auto p = eq_param(slot, ctl)) {
         return eq_spec(*p); // issue #228: in their units, Hz, dB, Q
     }
+    if (const auto p = comp_param(slot, ctl); p && *p != CompEffect::key) {
+        return comp_spec(*p); // issue #257: the channel COMP's; KEY HPF in Hz, OFF at its bottom
+    }
     if (key == "rate") {
         const bool pan = is_autopan(slot);
         if (tremolo_free(slot)) {
@@ -811,6 +1001,16 @@ std::optional<std::string> track_fx_value_text(const FxSlotStatus& slot, std::si
             return std::to_string(static_cast<int>(std::lround(std::clamp(value, 0.0f, reverb_max_pre)))) + "MS";
         }
         return std::nullopt;
+    }
+    if (const auto p = comp_param(slot, ctl)) { // issue #257: "-18.0 DB", "4.0:1", "10MS", "+4.0 DB", "OFF"
+        switch (*p) {
+        case CompEffect::key_hpf: return comp_hpf_text(value);
+        case CompEffect::thresh:
+        case CompEffect::knee: return format_value(comp_spec(*p), value) + " DB";
+        case CompEffect::makeup: return signed_fixed(std::clamp(value, 0.0f, 24.0f), 1) + " DB";
+        case CompEffect::ratio: return fixed(std::clamp(value, 1.0f, 20.0f), 1) + ":1";
+        default: return end_ctl_value_text(comp_end_ctl(*p), value);
+        }
     }
     if (key == "lowpass" || key == "highpass") {
         return lofi_band_text(key == "lowpass", value / 100.0f);
@@ -911,6 +1111,14 @@ TfxCtlState track_fx_ctl_state(const FxSlotStatus& slot, std::size_t ctl)
         s.value = std::clamp(param(slot, *p), spec.min, spec.max);
         return s;
     }
+    if (const auto p = comp_param(slot, ctl)) { // issue #257: in their units; KEY by its value
+        if (*p == CompEffect::key) {
+            s.index = comp_key(slot);
+        } else {
+            s.value = comp_value(slot, *p);
+        }
+        return s;
+    }
     if (const auto p = lofi_param(slot, ctl)) {
         s.value = std::clamp(param(slot, *p), 0.0f, 1.0f) * 100.0f;
     } else if (key == "rate") {
@@ -981,6 +1189,12 @@ TfxWrites track_fx_set_choice(const FxSlotStatus& slot, std::size_t ctl, int ind
         }
         if (key == "tail") {
             return {{ReverbEffect::tail_on_stop, on}};
+        }
+        return {};
+    }
+    if (is_comp(slot)) { // issue #257: the KEY's value, SELF 0 or the engine track + 1
+        if (key == "key") {
+            return {{CompEffect::key, static_cast<float>(std::clamp(index, CompEffect::key_self, CompEffect::max_key_track))}};
         }
         return {};
     }
@@ -1061,6 +1275,9 @@ TfxWrites track_fx_set_value(const FxSlotStatus& slot, std::size_t ctl, float va
     if (const auto p = eq_param(slot, ctl)) { // issue #228: in their units; the low cut's bottom is OFF
         return {{*p, *p == EqEffect::low_cut && v < eq_cut_snap_hz ? EqEffect::cut_off_hz : v}};
     }
+    if (const auto p = comp_param(slot, ctl); p && *p != CompEffect::key) { // issue #257; KEY HPF's bottom is OFF
+        return {{*p, *p == CompEffect::key_hpf && v < comp_hpf_snap_hz ? CompEffect::hpf_off_hz : v}};
+    }
     if (key == "rate") {
         if (tremolo_free(slot)) {
             return {{TremoloEffect::free_hz, v}};
@@ -1102,7 +1319,7 @@ TfxWrites track_fx_set_value(const FxSlotStatus& slot, std::size_t ctl, float va
     return {};
 }
 
-std::string track_fx_summary(const FxSlotStatus& s, double sample_rate)
+std::string track_fx_summary(const FxSlotStatus& s, double sample_rate, const TrackList* row, std::size_t own_track)
 {
     std::string text;
     switch (s.type) {
@@ -1154,6 +1371,16 @@ std::string track_fx_summary(const FxSlotStatus& s, double sample_rate)
                " " + eq_head_gain('H', param(s, EqEffect::high_gain));
         break;
     }
+    case EffectType::comp: { // issue #257: "4.0:1 · -18.0 DB · KEY T03", no KEY while SELF
+        int key = comp_key(s);
+        if (own_track < max_tracks && key == static_cast<int>(own_track) + 1) {
+            key = CompEffect::key_self; // its own track: SELF (ADR 0300)
+        }
+        text = fixed(comp_value(s, CompEffect::ratio), 1) + ":1" + std::string(dot) +
+               fixed(comp_value(s, CompEffect::thresh), 1) + " DB" +
+               (key != CompEffect::key_self ? std::string(dot) + "KEY " + comp_key_label(key, row) : std::string());
+        break;
+    }
     case EffectType::pass_through: text = "PASS THROUGH"; break;
     case EffectType::none: break;
     default: break;
@@ -1203,7 +1430,8 @@ std::string lofi_latency_text(double sample_rate)
 }
 
 TrackFxSlotLook track_fx_slot_look(std::size_t slot, const FxSlotStatus& status, bool bypass,
-                                   const std::array<float, 2>& peak, double sample_rate)
+                                   const std::array<float, 2>& peak, double sample_rate, float gr_db,
+                                   const TrackList* row, std::size_t own_track)
 {
     TrackFxSlotLook l;
     if (status.type == EffectType::none) {
@@ -1211,10 +1439,14 @@ TrackFxSlotLook track_fx_slot_look(std::size_t slot, const FxSlotStatus& status,
     }
     l.empty = false;
     l.name = (slot < 9 ? "0" : "") + std::to_string(slot + 1) + " " + track_fx_name(status.type);
-    l.summary = track_fx_summary(status, sample_rate);
+    l.summary = track_fx_summary(status, sample_rate, row, own_track);
     l.on = status.on;
     l.bypassed = bypass;
     l.meter = segment_meter(std::max(peak[0], peak[1]));
+    if (is_comp(status)) { // issue #257: the GR on the head, live (0 while OFF)
+        l.gr = true;
+        l.gr_tenths = status.on ? static_cast<int>(std::lround(std::clamp(gr_db == gr_db ? gr_db : 0.0f, 0.0f, 99.9f) * 10.0f)) : 0;
+    }
     return l;
 }
 
@@ -1430,6 +1662,26 @@ FxPicture track_fx_picture(const FxSlotStatus& s, std::size_t points, double tem
             p.dots.push_back({log_axis_x(hz), y_of(db_at(hz))});
         }
         p.caption = "RESPONSE ±" "18 DB";
+        break;
+    }
+    case EffectType::comp: {
+        // Issue #257: the channel COMP's curve (comp_picture's -60..+12 dB
+        // out over -60..0 in) with the slot's Makeup, and its Mix: the dry
+        // input blended in below 100% (parallel compression).
+        const float t = comp_value(s, CompEffect::thresh);
+        const float r = comp_value(s, CompEffect::ratio);
+        const float knee = comp_value(s, CompEffect::knee);
+        const float makeup = comp_value(s, CompEffect::makeup);
+        const float mix = std::clamp(s.mix, 0.0f, 1.0f);
+        for (std::size_t i = 0; i < points; ++i) {
+            const float in = -60.0f + 60.0f * static_cast<float>(i) / static_cast<float>(points - 1);
+            const float wet = std::pow(10.0f, (makeup - engine::comp_gain_reduction_db(in, t, r, knee)) / 20.0f);
+            const float out = in + 20.0f * std::log10(std::max(mix * wet + (1.0f - mix), 1.0e-6f));
+            p.a[i] = std::clamp((out + 60.0f) / 72.0f, 0.0f, 1.0f);
+            p.b[i] = (in + 60.0f) / 72.0f;
+        }
+        p.caption = "IN > OUT" + std::string(dot) + "KNEE " + fixed(knee, 1) + " DB" +
+                    (mix < 0.995f ? std::string(dot) + "MIX " + percent(mix) : std::string());
         break;
     }
     default: p.a.clear(); p.b.clear(); break;
@@ -1883,6 +2135,36 @@ TrackFxStripLayout layout_track_fx_strip(const TrackFxLayout& tab)
     return s;
 }
 
+TrackFxKeyLayout layout_track_fx_key(const TrackFxStripLayout& strip)
+{
+    // Issue #257: the add strip's room (the buttons, the hint and the heads),
+    // its title and CANCEL as + ADD's; the 17 options in two rows between.
+    TrackFxKeyLayout l;
+    const auto& bar = strip.bar;
+    if (strip.heads[0].empty()) {
+        return l; // folded: none
+    }
+    const int bottom = strip.heads[0].bottom();
+    const Rect area{bar.x, bar.y, bar.w, bottom - bar.y};
+    const int title_w = std::min(150, area.w / 4);
+    const int cancel_w = std::min(96, area.w / 6);
+    l.title = Rect{area.x, area.y, title_w, area.h};
+    l.cancel = Rect{area.right() - cancel_w, area.y, cancel_w, area.h};
+    const int x = l.title.right() + track_fx::slot_gap;
+    const int span = l.cancel.x - track_fx::slot_gap - x;
+    constexpr int cols = 9; // SELF and 8 tracks; the other 8 under them
+    constexpr int g = track_fx::slot_gap;
+    const int w = (span - (cols - 1) * g) / cols;
+    const int h = (area.h - g) / 2;
+    for (std::size_t k = 0; k < l.options.size(); ++k) {
+        const int c = static_cast<int>(k) % cols;
+        const int r = static_cast<int>(k) / cols;
+        l.options[k] = Rect{x + c * (w + g), area.y + r * (h + g), w, h};
+    }
+    l.hint = strip.note;
+    return l;
+}
+
 TrackFxSpectrumLayout layout_track_fx_spectrum(const TrackFxLayout& tab)
 {
     using namespace track_fx;
@@ -1954,6 +2236,15 @@ void TrackFxUi::replace() noexcept
 {
     if (mode_ == Mode::edit) {
         mode_ = Mode::replace;
+    }
+}
+
+void TrackFxUi::open_key(std::size_t slot) noexcept
+{
+    if (slot < track_fx_slots) { // issue #257: validate() closes it unless a COMP is there
+        mode_ = Mode::key;
+        strip_ = slot;
+        picked_.reset();
     }
 }
 
@@ -2048,7 +2339,8 @@ void TrackFxUi::validate(const engine::FxChainStatus& chain) noexcept
         return;
     }
     const bool filled = chain.slots[strip_].type != EffectType::none;
-    if ((mode_ == Mode::add && filled) || (mode_ != Mode::add && !filled)) {
+    if ((mode_ == Mode::add && filled) || (mode_ != Mode::add && !filled) ||
+        (mode_ == Mode::key && chain.slots[strip_].type != EffectType::comp)) { // issue #257: the KEY list is a COMP's
         mode_ = Mode::slots;
     }
 }
@@ -2415,6 +2707,9 @@ std::string track_fx_strip_hint(TrackFxUi::Mode mode, const engine::FxChainStatu
                std::to_string(track_fx_slots) + " FREE";
     }
     case Mode::replace: return "THE NEW EFFECT TAKES SLOT " + slot_number(slot);
+    case Mode::key: // issue #257
+        return "THE TRACK WHOSE SOUND DRIVES THE COMP IN SLOT " + slot_number(slot) + std::string(dot) +
+               "DOTTED: NOT IN USE, OR THIS TRACK (SELF)";
     case Mode::edit:
         if (filled(chain, slot)) {
             return "OR TAP A SLOT BELOW: " + track_fx_name(chain.slots[slot].type) + " MOVES THERE (SWAP)";
@@ -2712,6 +3007,23 @@ std::optional<TrackFxDemo> parse_track_fx_demo(std::string_view name)
                     {1, {E::low_freq, 60.0f}},   {1, {E::mid_gain, -12.0f}},  {1, {E::mid_freq, 3200.0f}},
                     {1, {E::mid_q, 6.0f}},       {1, {E::high_gain, -4.5f}},  {1, {mix_index, 0.7f}}};
         d.demo_audio = true; // issue #225: the track's POST faint behind the curve at 400
+    } else if (name == "compfx" || name == "compkey") {
+        // Issue #257: a COMP keyed from engine track 5 (KICK_4 on the row of 5
+        // tracks) ducking hard; a parallel COMP on SELF with KEY HPF;
+        // an EQ after them. compkey: slot 1's KEY list open.
+        using C = CompEffect;
+        d.fx = {{0, T::comp}, {1, T::comp}, {2, T::eq}};
+        d.params = {{0, {C::thresh, -30.0f}}, {0, {C::ratio, 6.0f}},     {0, {C::attack, 2.0f}},
+                    {0, {C::release, 180.0f}}, {0, {C::key, 5.0f}},      {1, {C::thresh, -24.0f}},
+                    {1, {C::ratio, 8.0f}},     {1, {C::makeup, 6.0f}},   {1, {C::knee, 9.0f}},
+                    {1, {C::key_hpf, 120.0f}}, {1, {mix_index, 0.5f}},   {2, {EqEffect::low_gain, -3.0f}},
+                    {2, {EqEffect::high_gain, 2.0f}}};
+        d.fx_gr = {{0, 6.5f}, {1, 3.0f}};
+        d.row = {"LEAD_VOX", "BASS_LOOP", "PAD_IN", "SUB_808", "KICK_4"};
+        if (name == "compkey") {
+            d.mode = Mode::key;
+            d.strip = 0;
+        }
     } else if (name == "comp") {
         d.fx = {{0, T::distortion}};
         d.comp = true;
@@ -2835,6 +3147,11 @@ void demo_track_fx_state(ViewState& state, const TrackFxDemo& demo, std::size_t 
         t.bar_peaks = {0.42f, 0.55f, 0.5f, 0.61f, demo.clip ? 1.08f : 0.7f, 0.58f, 0.63f, t.out_peak[0]};
     }
     t.comp_gr_db = demo.comp_gr_db;
+    for (const auto& [slot, gr] : demo.fx_gr) { // issue #257
+        if (slot < t.fx_gr_db.size()) {
+            t.fx_gr_db[slot] = gr;
+        }
+    }
     if (demo.clip) {
         t.clip_latched = true;
     }

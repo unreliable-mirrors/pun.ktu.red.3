@@ -134,6 +134,7 @@ constexpr Word parts[] = {
     {"highpass", "HIGH-PASS"},
     {"lowcut", "LOW CUT"}, {"lowgain", "LOW GAIN"}, {"lowfreq", "LOW FREQ"}, {"midgain", "MID GAIN"}, // issue #228: EQ
     {"midfreq", "MID FREQ"}, {"midq", "MID Q"}, {"highgain", "HIGH GAIN"}, {"highfreq", "HIGH FREQ"},
+    {"keyhpf", "KEY HPF"}, // issue #257: COMP
     {"rr", "ROUND ROBIN"}, // issue #201: the keymap editor
     {"lo", "LO"}, {"hi", "HI"}, {"key", "KEY"}, {"axis", "AXIS"}, {"zone", "ZONE"}, {"audition", "AUDITION"},
     {"range", "RANGE"}, {"replace", "REPLACE"}, {"done", "DONE"}, {"view", "VIEW"},

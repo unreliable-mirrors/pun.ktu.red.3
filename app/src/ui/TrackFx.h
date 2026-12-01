@@ -19,9 +19,9 @@
 //   its value there for a moment). Folded: the 8 heads in one row (from 110
 //   px the ON square and a name that unfolds onto that slot's page; narrower
 //   the whole head is the ON toggle).
-// - The add strip (TREMOLO, DISTORTION, BITCRUSHER, FILTER, LO-FI, AUTOPAN, DELAY, REVERB, EQ,
+// - The add strip (TREMOLO, DISTORTION, BITCRUSHER, FILTER, LO-FI, AUTOPAN, DELAY, REVERB, EQ, COMP,
 //   CANCEL; DELAY's taps and REVERB's decay are their 400 pictures, issue #220; EQ's
-//   response curve, issue #228) and the
+//   response curve, issue #228; COMP in the dynamics grey and its transfer curve, issue #257) and the
 //   edit strip (EditStrip, 0102: MOVE, DUPLICATE, REPLACE, the two-step
 //   delete, DONE), each with all 8 heads under it: + ADD into any empty
 //   one, or (editing) a tap on another head swaps the two.
@@ -62,6 +62,10 @@
 //   pinned to its slot, kept until quit); the logic is pun/ui/fx_clipboard.hpp.
 //   A paste's note and UNDO use the moves' box (the button reads UNDO; the
 //   learned trackfx_move_undo takes back either).
+// - COMP (issue #257; ADR 0300, 0306): its KEY tile opens the KEY list in
+//   the add strip's room (SELF, the TRACKS row's tracks with their names and
+//   colours, this track and those not in use dotted; CANCEL, Esc or folding
+//   close it); its GR first on the head's settings line, live.
 // No part takes keyboard focus (Control, 0102). The logic is in
 // pun/ui/track_fx.hpp, unit tested.
 
@@ -73,6 +77,7 @@
 #include <pun/ui/panel_knobs.hpp>
 #include <pun/ui/top_bar.hpp>
 #include <pun/ui/track_fx.hpp>
+#include <pun/ui/tracks_row.hpp>
 #include <pun/ui/view_model.hpp>
 
 #include <juce_gui_basics/juce_gui_basics.h>
@@ -100,6 +105,7 @@ public:
         view, spec_head, spec_taps, // issue #225 (ADR 0255): VIEW, the heads above the spectrum, PRE / POST
         move_note, move_undo,       // issue #230 (ADR 0266): the note after a move and UNDO (a paste's too, #231)
         paste_add, pick_copy, pick_paste, // issue #231 (ADR 0268): + ADD's PASTE, the picked slot's COPY / PASTE
+        key_title, key_option,            // issue #257: a COMP's KEY list, its title and options (SELF, the tracks)
     };
     TfxPart(TrackFxComponent& owner, Kind kind, int index = 0);
 
@@ -119,6 +125,30 @@ private:
     juce::String image_look_;
 };
 
+// A COMP's KEY tile (issue #257, ADR 0300): a choice tile whose tap opens
+// the KEY list. It shows the KEY ("SELF", "T03") in the key track's colour,
+// the track's name under it and a bar of its colour at the foot.
+class KeyTile final : public Control {
+public:
+    KeyTile();
+
+    // No callback; repaints only on a change.
+    void set_key(const juce::String& text, const juce::String& name, juce::Colour colour, bool self);
+    [[nodiscard]] const juce::String& text() const noexcept { return text_; }
+    [[nodiscard]] const juce::String& name() const noexcept { return name_; }
+    [[nodiscard]] juce::Colour key_colour() const noexcept { return key_colour_; }
+    void paint(juce::Graphics& g) override;
+
+    std::function<void()> on_tap;
+
+private:
+    void pointer_up(const juce::MouseEvent& e, ui::PressGesture::Release release) override;
+    juce::String text_ = "SELF";
+    juce::String name_;
+    juce::Colour key_colour_;
+    bool self_ = true;
+};
+
 class TrackFxComponent final : public juce::Component {
 public:
     explicit TrackFxComponent(ui::ViewModel& model);
@@ -130,6 +160,9 @@ public:
     std::function<void()> on_unfold;
     // F4 MASTER (400).
     std::function<void()> on_open_master;
+    // Issue #257: the TRACKS row (its order, names and colours), for a
+    // COMP's KEY. Unset: the engine's first tracks as a row.
+    std::function<const ui::TrackList&()> track_list;
 
     void set_learn(ui::LearnSession* learn) noexcept { learn_ = learn; }
     void set_mapping(const engine::Mapping* mapping);
@@ -186,6 +219,11 @@ public:
     [[nodiscard]] const std::optional<ui::TrackFxPaste>& last_paste() const noexcept { return last_paste_; }
     // The note box's text as shown (empty: none), for tests.
     [[nodiscard]] juce::String toast() const { return move_note_->isVisible() ? toast_text() : juce::String(); }
+    // Issue #257: a COMP's KEY list as laid out (tests).
+    [[nodiscard]] const ui::TrackFxKeyLayout& key_layout() const noexcept { return key_layout_; }
+    // The KEYs a tap or a turn steps through for the selected track (SELF,
+    // then the row's other tracks).
+    [[nodiscard]] std::vector<int> key_choices() const;
 
     void paint(juce::Graphics& g) override;
     void paintOverChildren(juce::Graphics& g) override;
@@ -287,6 +325,11 @@ private:
     void release_spectrum();
     [[nodiscard]] bool spectrum_shown() const noexcept;
     [[nodiscard]] bool eq_picture_shown() const noexcept;
+    // Issue #257: the row the KEY names, the KEY options for `track`, and
+    // whether a slot's control is a COMP's KEY.
+    [[nodiscard]] const ui::TrackList& row() const;
+    [[nodiscard]] std::vector<int> key_choices_of(std::size_t track) const;
+    [[nodiscard]] static bool is_key_ctl(engine::EffectType type, std::size_t ctl) noexcept;
 
     ui::ViewModel& model_;
     ui::TrackFxUi ui_;
@@ -359,6 +402,13 @@ private:
     std::optional<ui::TrackFxClip> clipboard_;
     std::optional<ui::TrackFxPaste> last_paste_;
     std::optional<std::size_t> demo_paste_;
+
+    // Issue #257: a COMP's KEY list (title, 17 options; CANCEL is + ADD's),
+    // its layout, and the row when no track_list is given.
+    std::unique_ptr<TfxPart> key_title_;
+    std::array<std::unique_ptr<TfxPart>, 1 + ui::max_tracks> key_options_;
+    ui::TrackFxKeyLayout key_layout_;
+    mutable std::optional<ui::TrackList> own_row_;
 
     // Issue #236: each slot's knob controls, for the width, height and type
     // they were worked out for.

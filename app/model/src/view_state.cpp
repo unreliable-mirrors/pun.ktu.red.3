@@ -76,6 +76,13 @@ std::uint32_t fold_meter(ViewState& state, const engine::MeterEvent& m) noexcept
         t->comp_gr_db = m.left;
         return dirty_meters;
     }
+    if (m.is_fx_gr()) { // issue #257: a COMP slot's GR, for its head
+        if (m.fx_gr_slot() < t->fx_gr_db.size()) {
+            t->fx_gr_db[m.fx_gr_slot()] = m.left;
+            return dirty_meters;
+        }
+        return dirty_none;
+    }
     if (m.slot == engine::MeterEvent::channel_output) {
         hold_peak(t->out_peak, m.left, m.right);
         // Issue #86: the bar's peak (the last 8 bars) and the CLIP latch.
