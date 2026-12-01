@@ -36,6 +36,7 @@ constexpr std::array<KeymapCtlSpec, keymap_ctl_count> specs{{
     {KeymapCtl::loop, CtlKind::on, "Loop", "loop"},
     {KeymapCtl::xfade, CtlKind::tile, "X-Fade", "xfade"},
     {KeymapCtl::sample, CtlKind::tap, "Sample \xc2\xb7 Tap: Replace", "replace"},
+    {KeymapCtl::varispeed, CtlKind::on, "Varispeed", "varispeed"},
     {KeymapCtl::prev, CtlKind::tap, "Zone", "zone_prev"},
     {KeymapCtl::next, CtlKind::tap, "Zone", "zone_next"},
     {KeymapCtl::follow, CtlKind::on, "Follow Play", "follow"},
@@ -221,8 +222,8 @@ KeymapEditLayout layout_keymap_edit(int w, int h, int page)
                 put(KeymapCtl::merge, 1);
                 put(KeymapCtl::del, 2);
             } else {
-                for (const auto c : {KeymapCtl::set_root, KeymapCtl::play_range, KeymapCtl::round_robin,
-                                     KeymapCtl::loop, KeymapCtl::xfade}) {
+                for (const auto c : {KeymapCtl::set_root, KeymapCtl::varispeed, KeymapCtl::play_range,
+                                     KeymapCtl::round_robin, KeymapCtl::loop, KeymapCtl::xfade}) {
                     put(c, 1);
                 }
                 put(KeymapCtl::sample, 2);
@@ -232,8 +233,8 @@ KeymapEditLayout layout_keymap_edit(int w, int h, int page)
     }
 
     // Wide: the wave beside the fields' grid, the actions, the shared row.
-    // The fields keep at least 100 px a column.
-    const int wave_w = std::clamp(cw - k::column_gap - k::field_columns * 100, 0, k::wave_w_wide);
+    // The fields keep at least min_field_w a column.
+    const int wave_w = std::clamp(cw - k::column_gap - k::field_columns * k::min_field_w, 0, k::wave_w_wide);
     const int box_h = std::max(wave_box, fields_h);
     l.wave = Rect{x0, y, wave_w, box_h - k::tabs_h - k::readout_h};
     l.tabs = Rect{x0, l.wave.bottom(), wave_w, k::tabs_h};
@@ -242,20 +243,25 @@ KeymapEditLayout layout_keymap_edit(int w, int h, int page)
         const int gx = x0 + wave_w + k::column_gap;
         const int gw = std::max(0, right - gx);
         const int col = (gw - (k::field_columns - 1) * k::gap) / k::field_columns;
-        const std::array<std::array<KeymapCtl, 5>, 3> grid{{
-            {KeymapCtl::key_lo, KeymapCtl::key_hi, KeymapCtl::root, KeymapCtl::fine, KeymapCtl::set_root},
-            {KeymapCtl::vel_lo, KeymapCtl::vel_hi, KeymapCtl::gain, KeymapCtl::pan, KeymapCtl::play_range},
-            {KeymapCtl::round_robin, KeymapCtl::loop, KeymapCtl::xfade, KeymapCtl::sample, KeymapCtl::count},
+        // Each row's controls and the columns they span (6 a row). VARISPEED
+        // (issue #262) sits with the pitch fields, Root and Fine.
+        struct Cell {
+            KeymapCtl ctl;
+            int span;
+        };
+        const std::array<std::vector<Cell>, 3> grid{{
+            {{KeymapCtl::key_lo, 1}, {KeymapCtl::key_hi, 1}, {KeymapCtl::root, 1}, {KeymapCtl::fine, 1},
+             {KeymapCtl::set_root, 1}, {KeymapCtl::varispeed, 1}},
+            {{KeymapCtl::vel_lo, 1}, {KeymapCtl::vel_hi, 1}, {KeymapCtl::gain, 1}, {KeymapCtl::pan, 1},
+             {KeymapCtl::play_range, 2}},
+            {{KeymapCtl::round_robin, 1}, {KeymapCtl::loop, 1}, {KeymapCtl::xfade, 1}, {KeymapCtl::sample, 3}},
         }};
-        for (int r = 0; r < 3; ++r) {
-            for (int c = 0; c < k::field_columns; ++c) {
-                const auto ctl = grid[static_cast<std::size_t>(r)][static_cast<std::size_t>(c)];
-                if (ctl == KeymapCtl::count) {
-                    continue;
-                }
-                const int n = ctl == KeymapCtl::sample ? 2 : 1;
-                set(ctl, Rect{gx + c * (col + k::gap), y + r * (k::row_h + k::gap), n * col + (n - 1) * k::gap,
-                              k::row_h});
+        for (std::size_t r = 0; r < grid.size(); ++r) {
+            int c = 0;
+            for (const auto& cell : grid[r]) {
+                set(cell.ctl, Rect{gx + c * (col + k::gap), y + static_cast<int>(r) * (k::row_h + k::gap),
+                                   cell.span * col + (cell.span - 1) * k::gap, k::row_h});
+                c += cell.span;
             }
         }
     }
@@ -411,6 +417,7 @@ std::vector<MapTile> map_tiles(std::span<const KeymapZone> zones)
                     auto& t = tiles[static_cast<std::size_t>(tile_of[j])];
                     t.zones.push_back(static_cast<std::uint16_t>(i));
                     t.missing = t.missing || zone_missing(z);
+                    t.varispeed = t.varispeed || z.varispeed;
                     tile_of[i] = tile_of[j];
                     break;
                 }
@@ -427,6 +434,7 @@ std::vector<MapTile> map_tiles(std::span<const KeymapZone> zones)
         t.vel_hi = z.vel_hi;
         t.root = z.root_key;
         t.missing = zone_missing(z);
+        t.varispeed = z.varispeed;
         tile_of[i] = static_cast<int>(tiles.size());
         tiles.push_back(std::move(t));
     }
@@ -1011,6 +1019,37 @@ std::vector<KeymapZone> group_keymap_value(std::span<const KeymapZone> base, std
     return out;
 }
 
+SwitchState varispeed_state(std::span<const KeymapZone> zones, std::span<const std::uint16_t> picked) noexcept
+{
+    bool any_on = false;
+    bool any_off = false;
+    for (const auto p : picked) {
+        if (p < zones.size()) {
+            (zones[p].varispeed ? any_on : any_off) = true;
+        }
+    }
+    return any_on && any_off ? SwitchState::mixed : any_on ? SwitchState::on : SwitchState::off;
+}
+
+std::vector<KeymapZone> set_keymap_varispeed(std::span<const KeymapZone> zones, std::span<const std::uint16_t> picked,
+                                             bool on)
+{
+    auto out = copy_of(zones);
+    for (const auto p : picked) {
+        if (p < out.size()) {
+            out[p].varispeed = on;
+        }
+    }
+    return out;
+}
+
+std::string varispeed_text(bool on, std::size_t zones)
+{
+    const std::string n = std::to_string(zones) + (zones == 1 ? " ZONE" : " ZONES");
+    return on ? "VARISPEED ON \xc2\xb7 " + n + " PLAY" + (zones == 1 ? "S" : "") + " LIKE TAPE, NO CACHED KEYS"
+              : "VARISPEED OFF \xc2\xb7 " + n + " \xc2\xb7 KEYS BETWEEN ROOTS FROM THE CACHE";
+}
+
 std::string keymap_full_text()
 {
     return "THE KEYMAP IS FULL: " + std::to_string(engine::Keymap::max_zones) + " ZONES";
@@ -1530,6 +1569,10 @@ ZoneReadout zone_readout(std::span<const KeymapZone> zones, std::span<const MapT
     r.text += "ROOT " + note_name(z.root_key) + " " + fine_text(z.fine_tune_cents);
     r.text += dot;
     r.text += z.loop.on ? "LOOP ON" : "LOOP OFF";
+    if (z.varispeed) {
+        r.text += dot;
+        r.text += varispeed_readout;
+    }
     if (const auto t = tile_of_zone(tiles, k)) {
         for (const auto& o : overlaps) {
             if (o.a == *t || o.b == *t) {

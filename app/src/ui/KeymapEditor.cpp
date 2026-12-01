@@ -110,7 +110,26 @@ bool is_black(int key) noexcept
     return pc == 1 || pc == 3 || pc == 6 || pc == 8 || pc == 10;
 }
 
-const juce::String left_arrow = juce::String(juce::CharPointer_UTF8("\xe2\x97\x80"));  // ◀
+// A VARISPEED tile's small V (issue #262): at its top right beside the root's
+// name, or alone on a tile too narrow for the name. `cached`: through the
+// text cache (drawn over the map), else plain (into the map's image).
+void varispeed_mark(juce::Graphics& g, juce::Rectangle<float> box, juce::Colour ink, bool cached)
+{
+    if (box.getHeight() < 18.0f || box.getWidth() < 10.0f || (box.getWidth() >= 24.0f && box.getWidth() < 36.0f)) {
+        return; // too small, or no room beside the root's name
+    }
+    const juce::Rectangle<float> r(box.getX() + 2.0f, box.getY() + 2.0f, box.getWidth() - 5.0f, 14.0f);
+    const auto just = box.getWidth() >= 36.0f ? juce::Justification::centredRight : juce::Justification::centredLeft;
+    g.setFont(theme::font(11.0f));
+    if (cached) {
+        text_cache::draw(g, "V", r, just, false, ink);
+    } else {
+        g.setColour(ink);
+        g.drawText("V", r, just, false);
+    }
+}
+
+const juce::String left_arrow =juce::String(juce::CharPointer_UTF8("\xe2\x97\x80"));  // ◀
 const juce::String right_arrow = juce::String(juce::CharPointer_UTF8("\xe2\x96\xb6")); // ▶
 
 } // namespace
@@ -1073,6 +1092,14 @@ void KeymapEditorComponent::on_changed(KeymapCtl ctl, bool on)
     } else if (ctl == KeymapCtl::loop && !zones_.empty()) {
         end_gesture();
         apply_zones(ui::set_keymap_loop(zones_, selected_, on));
+    } else if (ctl == KeymapCtl::varispeed && !zones_.empty()) {
+        // Every picked zone (PICK ZONE / LAYER / STACK); one UNDO step.
+        end_gesture();
+        del_armed_ = false;
+        const auto p = picked();
+        apply_zones(ui::set_keymap_varispeed(zones_, p, on));
+        message(ui::varispeed_text(on, p.size()));
+        sync_controls(true);
     }
 }
 
@@ -1088,10 +1115,10 @@ void KeymapEditorComponent::choice_changed(KeymapCtl ctl, int index)
             const auto& z = zones_[selected_];
             const auto n = picked().size();
             if (pick_ == ui::KeymapPick::layer) {
-                message("PICK LAYER: GAIN, PAN, FINE AND X-FADE EDIT " + std::to_string(n) + " ZONES IN VEL " +
+                message("PICK LAYER: GAIN, PAN, FINE, X-FADE AND VARISPEED EDIT " + std::to_string(n) + " ZONES IN VEL " +
                         ui::vel_band_text(ui::VelBand{z.vel_lo, z.vel_hi}));
             } else if (pick_ == ui::KeymapPick::stack) {
-                message(n > 1 ? "PICK STACK: GAIN, PAN, FINE AND X-FADE EDIT THE " + std::to_string(n) +
+                message(n > 1 ? "PICK STACK: GAIN, PAN, FINE, X-FADE AND VARISPEED EDIT THE " + std::to_string(n) +
                                     " ZONES OF ITS ROUND ROBIN"
                               : "PICK STACK: NOT IN A ROUND ROBIN \xc2\xb7 DROP A SAMPLE ON IT AND PICK ADD AS RR");
             }
@@ -1234,6 +1261,8 @@ void KeymapEditorComponent::sync_controls(bool force)
                 look << (z.loop.on ? "on" : "off");
             } else if (c == KeymapCtl::follow) {
                 look << (follow_ ? "on" : "off");
+            } else if (c == KeymapCtl::varispeed) {
+                look << "v" << static_cast<int>(ui::varispeed_state(zones_, picked()));
             } else if (c == KeymapCtl::vel_axis) {
                 look << static_cast<int>(axis_) << (layout_.compact ? "c" : "");
             } else if (c == KeymapCtl::sound) {
@@ -1260,7 +1289,13 @@ void KeymapEditorComponent::sync_controls(bool force)
                           : c == KeymapCtl::del && del_armed_             ? theme::lavender
                                                                            : theme::green);
         } else if (auto* o = dynamic_cast<OnSquare*>(control)) {
-            o->set_on(c == KeymapCtl::loop ? z.loop.on : follow_);
+            if (c == KeymapCtl::varispeed) {
+                const auto s = ui::varispeed_state(zones_, picked());
+                o->set_on(s == ui::SwitchState::on);
+                o->set_mixed(s == ui::SwitchState::mixed);
+            } else {
+                o->set_on(c == KeymapCtl::loop ? z.loop.on : follow_);
+            }
         } else if (auto* ch = dynamic_cast<ChoiceTile*>(control)) {
             if (c == KeymapCtl::vel_axis) {
                 ch->set_index(axis_ == ui::VelAxis::bands ? 1 : 0);
@@ -1312,7 +1347,10 @@ void KeymapEditorComponent::perform(const engine::AppAction& action)
     if (!action.pressed) {
         return;
     }
-    if (kind == CtlKind::on) {
+    if (kind == CtlKind::on && c == KeymapCtl::varispeed) {
+        // A learned press: as a tap (mixed or off: all on; on: all off).
+        on_changed(c, ui::varispeed_after_tap(ui::varispeed_state(zones_, picked())));
+    } else if (kind == CtlKind::on) {
         on_changed(c, c == KeymapCtl::follow ? !follow_ : !(zones_.empty() || zones_[selected_].loop.on));
     } else if (kind == CtlKind::choice) {
         if (c == KeymapCtl::vel_axis) {
@@ -1707,6 +1745,9 @@ void KeymapEditorComponent::build_map_image(int columns, int rows, float scale)
                                juce::Justification::centredLeft, false);
                 }
             }
+            if (tile.varispeed) {
+                varispeed_mark(g, box, ink, false);
+            }
             if (view_.holds(tile.root) && tile.root >= tile.key_lo && tile.root <= tile.key_hi && box.getHeight() >= 12.0f) {
                 const float kx = static_cast<float>(ui::key_x(map, view_, tile.root));
                 const float kw = static_cast<float>(ui::key_x(map, view_, tile.root + 1)) - kx;
@@ -1994,6 +2035,9 @@ void KeymapEditorComponent::paint_tile(juce::Graphics& g, std::size_t t, bool se
                              juce::Rectangle<float>(box.getX() + 4.0f, box.getY() + 16.0f, box.getWidth() - 6.0f, 11.0f),
                              juce::Justification::centredLeft, false, ink);
         }
+    }
+    if (tile.varispeed) {
+        varispeed_mark(g, box, ink, true);
     }
     if (view_.holds(tile.root) && tile.root >= tile.key_lo && tile.root <= tile.key_hi && box.getHeight() >= 12.0f) {
         const auto& map = layout_.map;

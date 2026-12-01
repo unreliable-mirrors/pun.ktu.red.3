@@ -26,7 +26,9 @@
 // - The selected zone: its wave (S..E, the loop, its X-Fade, the playhead),
 //   its tabs (shown; dragging them is #202), the readout; the fields (Key Lo
 //   / Hi, Root, Fine, SET ROOT, Vel Lo / Hi, Gain, Pan, PLAY RANGE, Round
-//   Robin, Loop, X-Fade, Sample: a tap replaces it through a chooser); ◀ PREV
+//   Robin, Loop, X-Fade, Sample: a tap replaces it through a chooser;
+//   VARISPEED, issue #262: the picked zones, dotted when mixed, a small V on
+//   their tiles and "NO CACHED KEYS" in the readout); ◀ PREV
 //   / NEXT ▶, FOLLOW PLAY, AUDITION, AUD VEL. A field edit republishes the
 //   keymap (Keymap::make), only that zone changed, once per frame.
 // - The shared row: SHAPE's controls (ShapeControls, in its keymap view: the

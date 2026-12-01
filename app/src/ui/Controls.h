@@ -220,13 +220,16 @@ private:
 };
 
 // Filled when on, hollow when off; a tap toggles. The square is drawn
-// 28 px inside a 44 px target.
+// 28 px inside a 44 px target. Mixed (a switch over several things, some
+// on, some off; issue #262): dotted at full colour, and a tap turns it on.
 class OnSquare final : public Control {
 public:
     explicit OnSquare(bool on = true);
 
     void set_on(bool on); // no callback
     [[nodiscard]] bool on() const noexcept { return on_; }
+    void set_mixed(bool mixed); // no callback
+    [[nodiscard]] bool mixed() const noexcept { return mixed_; }
     void paint(juce::Graphics& g) override;
 
     std::function<void(bool on)> on_change;
@@ -234,6 +237,7 @@ public:
 private:
     void pointer_up(const juce::MouseEvent& e, ui::PressGesture::Release release) override;
     bool on_;
+    bool mixed_ = false;
 };
 
 // A framed word (+ ADD, DONE, MOVE ◀). Inverted while pressed or selected.

@@ -71,7 +71,8 @@ inline constexpr int wide_last_key = 108;
 inline constexpr int view_step = 12;        // ◀ ▶: an octave
 inline constexpr int wave_w_wide = 830;     // the wave's column at 1920 (the fields beside it)
 inline constexpr int column_gap = 16;
-inline constexpr int field_columns = 5;     // the fields' grid at 1920
+inline constexpr int field_columns = 6;     // the fields' grid at 1920 (issue #262: 5 before VARISPEED)
+inline constexpr int min_field_w = 90;      // a field column at least
 inline constexpr int tabs_h = 28;           // S / E / L under the wave (dragged: #202)
 inline constexpr int readout_h = 18;
 inline constexpr int compact_wave_h = 70;
@@ -99,6 +100,8 @@ enum class KeymapCtl : std::uint8_t {
     loop,        // on square: the zone's loop
     xfade,       // tile: the loop's X-Fade, ms
     sample,      // tap (two columns): the sample's length; a tap replaces it (a chooser)
+    varispeed,   // on square VARISPEED (issue #262, ADR 0307): the picked zones play at
+                 // the pitch ratio, like tape, with no cached keys; mixed: dotted, a tap sets all
     // The actions.
     prev,        // tap ◀ PREV
     next,        // tap NEXT ▶
@@ -230,6 +233,7 @@ struct MapTile {
     int vel_hi = 127;
     int root = 60; // the first member's
     bool missing = false; // any member's sample missing
+    bool varispeed = false; // any member VARISPEED (issue #262): a small V mark
     [[nodiscard]] bool stack() const noexcept { return zones.size() > 1; }
     [[nodiscard]] bool holds(std::size_t zone) const noexcept;
     friend bool operator==(const MapTile&, const MapTile&) = default;
@@ -371,6 +375,22 @@ inline constexpr std::string_view zone_only_text = "ZONE ONLY";
                                                                  std::span<const std::uint16_t> picked,
                                                                  std::size_t selected, KeymapCtl ctl, float value);
 
+// VARISPEED (issue #262, ADR 0307, 0308): the picked zones' flag (PICK ZONE /
+// LAYER / STACK). Mixed: the square dotted; a tap sets every picked zone, on
+// when it was off or mixed, off when on. A VARISPEED zone plays its sample
+// at the pitch ratio: the pitch cache keeps no copies of its keys.
+enum class SwitchState : std::uint8_t { off, on, mixed };
+[[nodiscard]] SwitchState varispeed_state(std::span<const engine::KeymapZone> zones,
+                                          std::span<const std::uint16_t> picked) noexcept;
+[[nodiscard]] constexpr bool varispeed_after_tap(SwitchState now) noexcept { return now != SwitchState::on; }
+[[nodiscard]] std::vector<engine::KeymapZone> set_keymap_varispeed(std::span<const engine::KeymapZone> zones,
+                                                                   std::span<const std::uint16_t> picked, bool on);
+// "VARISPEED ON · 3 ZONES PLAY LIKE TAPE, NO CACHED KEYS", "VARISPEED OFF · 1
+// ZONE · KEYS BETWEEN ROOTS FROM THE CACHE".
+[[nodiscard]] std::string varispeed_text(bool on, std::size_t zones);
+// The readout's part for a VARISPEED zone (it has no cached keys).
+inline constexpr std::string_view varispeed_readout = "VARISPEED: NO CACHED KEYS";
+
 // The result of an editing action: the new zones and the zone selected after
 // it, or (ok false) the zones unchanged and why, both with the message line.
 struct KeymapEdit {
@@ -492,7 +512,8 @@ private:
 // that part left out; no overlaps: "NO OVERLAPS".
 [[nodiscard]] std::string keymap_info(std::size_t overlaps, std::size_t missing, bool compact);
 // The line under the wave: "ZONE 012/120 · C3-D3 · VEL 001-032 · ROOT C#3
-// +00 CT · LOOP OFF", then " · OVERLAPS D3" when another tile shares its
+// +00 CT · LOOP OFF", " · VARISPEED: NO CACHED KEYS" on a VARISPEED zone,
+// then " · OVERLAPS D3" when another tile shares its
 // keys and velocities, " · SAMPLE MISSING: REPLACE..." (red: missing()).
 struct ZoneReadout {
     std::string text;

@@ -704,12 +704,21 @@ void OnSquare::set_on(bool on)
     }
 }
 
+void OnSquare::set_mixed(bool mixed)
+{
+    if (mixed != mixed_) {
+        mixed_ = mixed;
+        repaint();
+    }
+}
+
 void OnSquare::pointer_up(const juce::MouseEvent&, ui::PressGesture::Release release)
 {
     if (release != ui::PressGesture::Release::tap) {
         return;
     }
-    on_ = !on_;
+    on_ = mixed_ || !on_; // mixed: a tap sets all on
+    mixed_ = false;
     repaint();
     if (on_change) {
         on_change(on_);
@@ -722,9 +731,11 @@ void OnSquare::paint(juce::Graphics& g)
     const int side = std::max(12, std::min(getWidth(), getHeight()) - 16);
     const auto square = getLocalBounds().withSizeKeepingCentre(side, side);
     // Off: hollow, and the owner draws at 40% (0059).
-    const juce::Colour c = on_ && !dim() && !unavailable() ? colour() : theme::dim(colour());
+    const juce::Colour c = (on_ || mixed_) && !dim() && !unavailable() ? colour() : theme::dim(colour());
     g.setColour(c);
-    if (unavailable()) {
+    if (mixed_ && !unavailable()) {
+        pattern_rect(g, square.toFloat().reduced(1.0f), 3.0f, 3.0f, 2.0f); // mixed: dotted, full colour
+    } else if (unavailable()) {
         pattern_rect(g, square.toFloat().reduced(0.5f), 1.5f, 2.5f);
     } else if (on_) {
         g.fillRect(square);
