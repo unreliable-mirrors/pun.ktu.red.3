@@ -249,6 +249,9 @@ public:
     [[nodiscard]] const juce::String& detail() const noexcept { return detail_; }
     void set_selected(bool selected);
     void set_dashed(bool dashed); // + ADD
+    // The text's size (15 px; issue #259: 12 for the modulator type squares
+    // at 44 px).
+    void set_text_height(float height);
     void paint(juce::Graphics& g) override;
 
     std::function<void()> on_tap;
@@ -258,6 +261,7 @@ private:
     void pointer_up(const juce::MouseEvent& e, ui::PressGesture::Release release) override;
     juce::String text_;
     juce::String detail_;
+    float text_height_ = 15.0f;
     bool selected_ = false;
     bool dashed_ = false;
     bool down_ = false;

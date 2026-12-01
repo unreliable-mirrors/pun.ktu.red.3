@@ -9,6 +9,7 @@
 #include <pun/engine/midi_fx.hpp>
 #include <pun/engine/track_compressor.hpp>
 #include <pun/ui/note_name.hpp>
+#include <pun/ui/scenes_view.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -100,6 +101,7 @@ std::string_view mod_type_name(ModType type) noexcept
     case ModType::random: return "RANDOM";
     case ModType::step: return "STEP";
     case ModType::macro: return "MACRO";
+    case ModType::scene: return "SCENE";
     }
     return "";
 }
@@ -195,8 +197,28 @@ std::string modulator_summary(const ModulatorSettings& s)
         return join({std::to_string(static_cast<int>(std::lround(get(s, MacroSetting::value) * 100.0f))) + "%",
                      ms_text(get(s, MacroSetting::smoothing_ms))});
     }
+    case ModType::scene: {
+        using engine::SceneModSetting;
+        return join({"DEFAULT " + std::to_string(static_cast<int>(std::lround(get(s, SceneModSetting::default_value) * 100.0f))) + "%",
+                     ms_text(get(s, SceneModSetting::smooth_ms))});
+    }
     }
     return {};
+}
+
+std::string mod_tile_line(const ViewModel& model, std::size_t modulator)
+{
+    if (modulator >= engine::modulator_count) {
+        return {};
+    }
+    const auto& v = model.modulators();
+    const auto& s = v.settings[modulator];
+    if (s.type != ModType::scene) {
+        return modulator_summary(s);
+    }
+    const auto pos = current_scene_position(model);
+    const std::string now = pos ? scene_bar_name(model, *pos) : std::string("NO SCENE");
+    return join({now, std::to_string(static_cast<int>(std::lround(std::clamp(v.output[modulator], 0.0f, 1.0f) * 100.0f))) + "%"});
 }
 
 std::string mod_targets_text(std::size_t targets)
@@ -360,11 +382,16 @@ ModEditorLayout layout_mod_editor(const Rect& E, BottomHeight height, int column
 ModEditorLayout layout_mod_editor(const Rect& E, BottomHeight height, ModType type)
 {
     using namespace mods;
-    if (type != ModType::step) {
+    if (type != ModType::step && type != ModType::scene) {
         return layout_mod_editor(E, height, mod_type_columns(type));
     }
     // The header as for every type; the body: [scope] controls grid [targets].
-    ModEditorLayout L = layout_mod_editor(E, height, step_cols);
+    // SCENE (issue #259): one wider column, a wider grid.
+    const bool scene = type == ModType::scene;
+    const int cols = scene ? scene_cols : step_cols;
+    const int grid_min = scene ? scene_grid_min_w : step_grid_min_w;
+    const int grid_max = scene ? scene_grid_max_w : step_grid_max_w;
+    ModEditorLayout L = layout_mod_editor(E, height, cols);
     if (E.empty() || height == BottomHeight::folded) {
         return L;
     }
@@ -375,17 +402,17 @@ ModEditorLayout layout_mod_editor(const Rect& E, BottomHeight height, ModType ty
     }
     const int ch = std::min(controls_h, bh);
     const bool grown = height == BottomHeight::grown;
-    int cw = ctl_w;
-    int block_w = step_cols * cw + (step_cols - 1) * ctl_gap;
+    int cw = scene ? scene_ctl_w : ctl_w;
+    int block_w = cols * cw + (cols - 1) * ctl_gap;
     const int rest = E.w - block_w - ed_gap; // the grid, and the scope and the list where they fit
     L.targets = {};
     L.scope = {};
     int x = E.x;
     int grid_w = 0;
     bool beside = false; // the list beside the grid
-    if (rest >= scope_min_w + ed_gap + step_grid_min_w + ed_gap + targets_min_w) {
+    if (rest >= scope_min_w + ed_gap + grid_min + ed_gap + targets_min_w) {
         // Wide (1920): the grid at most 16 x 32 px, the scope and the list share the rest.
-        grid_w = std::clamp(rest - 2 * ed_gap - 2 * targets_min_w, step_grid_min_w, step_grid_max_w);
+        grid_w = std::clamp(rest - 2 * ed_gap - 2 * targets_min_w, grid_min, grid_max);
         const int left = rest - grid_w - 2 * ed_gap;
         // The list keeps 280 px (issue #124: its rows' slider beside BI, SEL
         // and the bin); the scope takes the rest (120 px at 1920).
@@ -395,11 +422,11 @@ ModEditorLayout layout_mod_editor(const Rect& E, BottomHeight height, ModType ty
         beside = true;
     } else {
         // Narrow (1280): no scope; the columns narrow so the grid keeps 20 px steps.
-        if (rest < step_grid_min_w) {
-            cw = std::max(step_ctl_min_w, (E.w - ed_gap - step_grid_min_w - (step_cols - 1) * ctl_gap) / step_cols);
-            block_w = step_cols * cw + (step_cols - 1) * ctl_gap;
+        if (rest < grid_min) {
+            cw = std::max(scene ? ctl_w : step_ctl_min_w, (E.w - ed_gap - grid_min - (cols - 1) * ctl_gap) / cols);
+            block_w = cols * cw + (cols - 1) * ctl_gap;
         }
-        grid_w = std::min(E.w - block_w - ed_gap, step_grid_max_w);
+        grid_w = std::min(E.w - block_w - ed_gap, grid_max);
     }
     L.controls = {x, by, block_w, ch};
     const int knob_y = L.controls.y + choice_h + ctl_gap;
@@ -407,7 +434,7 @@ ModEditorLayout layout_mod_editor(const Rect& E, BottomHeight height, ModType ty
         L.choice[static_cast<std::size_t>(i)] = {};
         L.knob[static_cast<std::size_t>(i)] = {};
     }
-    for (int i = 0; i < step_cols; ++i) {
+    for (int i = 0; i < cols; ++i) {
         const int cx = L.controls.x + i * (cw + ctl_gap);
         L.choice[static_cast<std::size_t>(i)] = {cx, L.controls.y, cw, choice_h};
         L.knob[static_cast<std::size_t>(i)] = {cx, knob_y, cw, L.controls.bottom() - knob_y};
@@ -483,6 +510,60 @@ bool step_on_beat(std::size_t step, std::size_t count) noexcept
     return step % every == 0;
 }
 
+SceneGridLayout layout_scene_grid(const Rect& grid, std::size_t scenes)
+{
+    using namespace mods;
+    SceneGridLayout G;
+    G.label = {grid.x, grid.y, grid.w, std::min(step_label_h, grid.h)};
+    const int bars_h = grid.h - G.label.h - scene_names_h;
+    if (grid.w < scene_bar_min_w || bars_h <= 0) {
+        return G;
+    }
+    G.bars = {grid.x, G.label.bottom(), grid.w, bars_h};
+    G.names = {grid.x, G.bars.bottom(), grid.w, scene_names_h};
+    const int span = grid.w + scene_gap;
+    G.fit = std::min(static_cast<std::size_t>(span / (scene_bar_min_w + scene_gap)), scene_bars_max);
+    G.count = std::min(scenes + 1, G.fit);
+    const int w = std::min(scene_bar_max_w, span / static_cast<int>(G.fit) - scene_gap);
+    for (std::size_t i = 0; i < G.count; ++i) {
+        const int x = grid.x + static_cast<int>(i) * (w + scene_gap);
+        G.bar[i] = {x, G.bars.y, w, G.bars.h};
+        G.name[i] = {x, G.names.y, w, G.names.h};
+    }
+    return G;
+}
+
+std::size_t scene_page_size(const SceneGridLayout& G) noexcept
+{
+    return G.fit > 1 ? G.fit - 1 : G.fit;
+}
+
+int scene_bar_at(const SceneGridLayout& G, int x, bool clamp) noexcept
+{
+    if (G.count == 0) {
+        return -1;
+    }
+    const int n = static_cast<int>(G.count);
+    if (x < G.bar[0].x) {
+        return clamp ? 0 : -1;
+    }
+    const int pitch = G.bar[0].w + mods::scene_gap;
+    const int i = (x - G.bar[0].x) / pitch;
+    if (i >= n) {
+        return clamp ? n - 1 : -1;
+    }
+    return i;
+}
+
+float scene_value_at(const SceneGridLayout& G, int y) noexcept
+{
+    if (G.bars.h <= 1) {
+        return 0.0f;
+    }
+    const float v = static_cast<float>(G.bars.bottom() - 1 - y) / static_cast<float>(G.bars.h - 1);
+    return std::round(std::clamp(v, 0.0f, 1.0f) * 100.0f) / 100.0f;
+}
+
 ModTileZones mod_tile_zones(int w, int h, bool mini) noexcept
 {
     using namespace mods;
@@ -531,6 +612,43 @@ void ModulatorsUi::scroll_targets(int rows, std::size_t count, std::size_t fit) 
     const auto last = static_cast<long long>(count > fit ? count - fit : 0);
     const auto first = std::clamp(static_cast<long long>(target_first_) + rows, 0LL, last);
     target_first_ = static_cast<std::size_t>(first);
+}
+
+void ModulatorsUi::clamp_scenes(std::size_t count) noexcept
+{
+    const std::size_t per = std::max<std::size_t>(1, scene_per_page_);
+    const std::size_t last = count > 0 ? (count - 1) / per * per : 0; // the last page's first
+    scene_first_ = std::min(scene_first_ / per * per, last);
+}
+
+bool ModulatorsUi::page_scenes(int direction, std::size_t count) noexcept
+{
+    const std::size_t per = std::max<std::size_t>(1, scene_per_page_);
+    clamp_scenes(count);
+    const std::size_t before = scene_first_;
+    if (direction < 0) {
+        scene_first_ = scene_first_ >= per ? scene_first_ - per : 0;
+    } else if (direction > 0 && scene_first_ + per < count) {
+        scene_first_ += per;
+    }
+    return scene_first_ != before;
+}
+
+void ModulatorsUi::follow_scene(engine::SceneId current, std::optional<std::size_t> position, std::size_t count) noexcept
+{
+    if (current != scene_followed_) {
+        scene_followed_ = current;
+        const std::size_t per = std::max<std::size_t>(1, scene_per_page_);
+        if (position && (*position < scene_first_ || *position >= scene_first_ + per)) {
+            scene_first_ = *position / per * per;
+        }
+    }
+    clamp_scenes(count);
+}
+
+std::size_t ModulatorsUi::scenes_shown(std::size_t count) const noexcept
+{
+    return scene_first_ < count ? std::min(count - scene_first_, scene_per_page_) : 0;
 }
 
 void ModulatorsUi::page_targets(std::size_t count, std::size_t fit) noexcept
@@ -591,6 +709,8 @@ constexpr std::array<ModCtl, 3> step_choices{ModCtl::step_count, ModCtl::step_le
 constexpr std::array<ModCtl, 1> step_knobs{ModCtl::step_glide};
 constexpr std::array<ModCtl, 2> step_top{ModCtl::step_count, ModCtl::step_length};
 constexpr std::array<ModCtl, 2> step_bottom{ModCtl::step_glide, ModCtl::step_retrigger};
+constexpr std::array<ModCtl, 2> scene_knobs{ModCtl::scene_default, ModCtl::scene_smooth};
+constexpr std::array<ModCtl, 1> scene_bottom{ModCtl::scene_smooth}; // Default: the grid's DEFAULT bar
 
 constexpr std::array<std::string_view, 5> shape_choices{"SINE", "TRI", "SAW", "SQUARE", "S&H"};
 constexpr std::array<std::string_view, 2> rate_mode_choices{"SYNC", "FREE"};
@@ -671,6 +791,9 @@ const engine::ModParamSpec& log_spec(ModCtl ctl) noexcept
     case ModCtl::env_release: p = engine::modulator_setting_mod_spec(ModType::env, at(EnvSetting::release_ms)); break;
     case ModCtl::note_glide: p = engine::modulator_setting_mod_spec(ModType::note, at(NoteSetting::glide_ms)); break;
     case ModCtl::step_glide: p = engine::modulator_setting_mod_spec(ModType::step, at(StepSetting::glide_ms)); break;
+    case ModCtl::scene_smooth:
+        p = engine::modulator_setting_mod_spec(ModType::scene, at(engine::SceneModSetting::smooth_ms));
+        break;
     default: break;
     }
     return p != nullptr ? *p : none;
@@ -707,7 +830,10 @@ ModType mod_ctl_type(ModCtl ctl) noexcept
     if (ctl <= ModCtl::note_track) {
         return ModType::note;
     }
-    return ctl < ModCtl::count ? ModType::step : ModType::none;
+    if (ctl <= ModCtl::step_retrigger) {
+        return ModType::step;
+    }
+    return ctl < ModCtl::count ? ModType::scene : ModType::none;
 }
 
 bool mod_ctl_is_choice(ModCtl ctl) noexcept
@@ -766,6 +892,8 @@ std::string_view mod_ctl_key(ModCtl ctl) noexcept
     case ModCtl::step_length: return "step_length";
     case ModCtl::step_glide: return "step_glide";
     case ModCtl::step_retrigger: return "step_retrigger";
+    case ModCtl::scene_default: return "scene_default";
+    case ModCtl::scene_smooth: return "scene_smooth";
     case ModCtl::count: break;
     }
     return "";
@@ -786,7 +914,9 @@ std::string_view mod_ctl_label(ModCtl ctl) noexcept
     case ModCtl::random_division: return "Every";
     case ModCtl::random_seed: return "Seed";
     case ModCtl::random_smoothing:
-    case ModCtl::macro_smoothing: return "Smooth";
+    case ModCtl::macro_smoothing:
+    case ModCtl::scene_smooth: return "Smooth";
+    case ModCtl::scene_default: return "Default";
     case ModCtl::macro_value: return "Value";
     case ModCtl::env_mode: return "Mode";
     case ModCtl::env_trigger: return "Trigger";
@@ -833,6 +963,7 @@ std::span<const ModCtl> mod_type_knobs(ModType type) noexcept
     case ModType::env: return env_knobs;
     case ModType::note: return note_knobs;
     case ModType::step: return step_knobs;
+    case ModType::scene: return scene_knobs;
     default: return {};
     }
 }
@@ -850,12 +981,20 @@ ModCtlRows mod_type_rows(ModType type) noexcept
     if (type == ModType::step) {
         return {step_top, step_bottom};
     }
+    if (type == ModType::scene) {
+        return {{}, scene_bottom};
+    }
     return {mod_type_choices(type), mod_type_knobs(type)};
 }
 
 int mod_type_columns(ModType type) noexcept
 {
-    return type == ModType::env ? mods::ctl_cols_max : type == ModType::step ? mods::step_cols : mods::ctl_cols;
+    switch (type) {
+    case ModType::env: return mods::ctl_cols_max;
+    case ModType::step: return mods::step_cols;
+    case ModType::scene: return mods::scene_cols;
+    default: return mods::ctl_cols;
+    }
 }
 
 std::size_t mod_ctl_setting(ModCtl ctl, const ModulatorSettings& s) noexcept
@@ -894,6 +1033,8 @@ std::size_t mod_ctl_setting(ModCtl ctl, const ModulatorSettings& s) noexcept
     case ModCtl::step_length: return at(StepSetting::length);
     case ModCtl::step_glide: return at(StepSetting::glide_ms);
     case ModCtl::step_retrigger: return at(StepSetting::retrigger);
+    case ModCtl::scene_default: return at(engine::SceneModSetting::default_value);
+    case ModCtl::scene_smooth: return at(engine::SceneModSetting::smooth_ms);
     case ModCtl::count: break;
     }
     return 0;
@@ -974,8 +1115,10 @@ ValueSpec mod_ctl_spec(ModCtl ctl, const ModulatorSettings& s)
     case ModCtl::env_decay:
     case ModCtl::env_release:
     case ModCtl::note_glide:
-    case ModCtl::step_glide: return ValueSpec{0.0f, 1.0f, d, 2, Curve::linear, ""};
+    case ModCtl::step_glide:
+    case ModCtl::scene_smooth: return ValueSpec{0.0f, 1.0f, d, 2, Curve::linear, ""};
     case ModCtl::macro_value:
+    case ModCtl::scene_default:
     case ModCtl::env_sustain:
     case ModCtl::env_velocity: return ValueSpec{0.0f, 100.0f, d, 0, Curve::linear, "%"};
     case ModCtl::note_low:
@@ -1000,8 +1143,10 @@ float mod_ctl_value(ModCtl ctl, const ModulatorSettings& s) noexcept
     case ModCtl::env_decay:
     case ModCtl::env_release:
     case ModCtl::note_glide:
-    case ModCtl::step_glide: return to_unit(log_spec(ctl), v);
+    case ModCtl::step_glide:
+    case ModCtl::scene_smooth: return to_unit(log_spec(ctl), v);
     case ModCtl::macro_value:
+    case ModCtl::scene_default:
     case ModCtl::env_sustain:
     case ModCtl::env_velocity: return v * 100.0f;
     default: return v;
@@ -1027,8 +1172,10 @@ float mod_ctl_setting_value(ModCtl ctl, const ModulatorSettings& s, float value)
     case ModCtl::env_decay:
     case ModCtl::env_release:
     case ModCtl::note_glide:
-    case ModCtl::step_glide: return from_unit(log_spec(ctl), value);
+    case ModCtl::step_glide:
+    case ModCtl::scene_smooth: return from_unit(log_spec(ctl), value);
     case ModCtl::macro_value:
+    case ModCtl::scene_default:
     case ModCtl::env_sustain:
     case ModCtl::env_velocity: return std::clamp(value / 100.0f, 0.0f, 1.0f);
     case ModCtl::lfo_phase: return std::clamp(value, 0.0f, 360.0f);
@@ -1063,8 +1210,10 @@ std::string mod_ctl_text(ModCtl ctl, const ModulatorSettings& s, float value)
     case ModCtl::env_decay:
     case ModCtl::env_release:
     case ModCtl::note_glide:
-    case ModCtl::step_glide: return ms_text(v);
+    case ModCtl::step_glide:
+    case ModCtl::scene_smooth: return ms_text(v);
     case ModCtl::macro_value:
+    case ModCtl::scene_default:
     case ModCtl::env_sustain:
     case ModCtl::env_velocity: return std::to_string(static_cast<int>(std::lround(v * 100.0f))) + "%";
     case ModCtl::note_low:
@@ -1208,6 +1357,162 @@ bool StepPainter::drag(ViewModel& model, std::size_t modulator, const StepGridLa
 }
 
 // ---------------------------------------------------------------------------
+// SCENE (issue #259, ADR 0303)
+
+std::optional<float> mod_scene_value(const ViewModel& model, std::size_t modulator, engine::SceneId scene)
+{
+    if (modulator >= engine::modulator_count || model.modulators().settings[modulator].type != ModType::scene) {
+        return std::nullopt;
+    }
+    for (const auto& v : model.modulators().scene_values[modulator]) {
+        if (v.scene == scene) {
+            return v.value;
+        }
+    }
+    return std::nullopt;
+}
+
+bool set_mod_scene(ViewModel& model, std::size_t modulator, engine::SceneId scene, float value)
+{
+    if (modulator >= engine::modulator_count || model.modulators().settings[modulator].type != ModType::scene ||
+        value != value) {
+        return false;
+    }
+    const float v = std::clamp(value, 0.0f, 1.0f);
+    if (mod_scene_value(model, modulator, scene) == v) {
+        return true; // already there: no command
+    }
+    return model.set_modulator_scene_value(modulator, scene, v);
+}
+
+bool unset_mod_scene(ViewModel& model, std::size_t modulator, engine::SceneId scene)
+{
+    if (!mod_scene_value(model, modulator, scene)) {
+        return false;
+    }
+    return model.unset_modulator_scene_value(modulator, scene);
+}
+
+std::optional<engine::SceneId> scene_at(const ViewModel& model, std::size_t position)
+{
+    const auto& scenes = model.scenes().scenes;
+    if (position >= scenes.size()) {
+        return std::nullopt;
+    }
+    return scenes[position].id;
+}
+
+std::optional<std::size_t> current_scene_position(const ViewModel& model)
+{
+    const auto now = model.modulators().scene;
+    if (now == engine::no_scene) {
+        return std::nullopt;
+    }
+    const auto& v = model.scenes();
+    const auto i = v.index_of(now);
+    if (i >= v.scenes.size()) {
+        return std::nullopt;
+    }
+    return i;
+}
+
+float mod_scene_default(const ViewModel& model, std::size_t modulator) noexcept
+{
+    if (modulator >= engine::modulator_count) {
+        return 0.0f;
+    }
+    const auto& s = model.modulators().settings[modulator];
+    return s.type == ModType::scene ? get(s, engine::SceneModSetting::default_value) : 0.0f;
+}
+
+std::string scene_bar_name(const ViewModel& model, std::size_t position)
+{
+    const auto& scenes = model.scenes().scenes;
+    if (position >= scenes.size()) {
+        return {};
+    }
+    const auto& name = scenes[position].contents.name;
+    return scene_number(position) + (name.empty() ? std::string() : " " + name);
+}
+
+bool ScenePainter::set_bar(ViewModel& model, std::size_t modulator, std::size_t bar, float value) const
+{
+    if (bar == 0) {
+        return set_mod_ctl(model, modulator, ModCtl::scene_default, value * 100.0f);
+    }
+    const auto id = scene_at(model, first_ + bar - 1);
+    return id && set_mod_scene(model, modulator, *id, value);
+}
+
+bool ScenePainter::press(ViewModel& model, std::size_t modulator, const SceneGridLayout& grid, std::size_t first, int x,
+                         int y)
+{
+    down_ = false;
+    const int bar = scene_bar_at(grid, x);
+    if (bar < 0 || modulator >= engine::modulator_count ||
+        model.modulators().settings[modulator].type != ModType::scene) {
+        return false;
+    }
+    first_ = first;
+    const float v = scene_value_at(grid, y);
+    if (!set_bar(model, modulator, static_cast<std::size_t>(bar), v)) {
+        return false;
+    }
+    down_ = true;
+    last_bar_ = bar;
+    last_value_ = v;
+    return true;
+}
+
+bool ScenePainter::drag(ViewModel& model, std::size_t modulator, const SceneGridLayout& grid, std::size_t first, int x,
+                        int y)
+{
+    if (!down_ || first != first_) {
+        return false; // the page turned under the press
+    }
+    const int bar = scene_bar_at(grid, x, true);
+    if (bar < 0) {
+        return false;
+    }
+    const float v = scene_value_at(grid, y);
+    bool ok = true;
+    if (bar == last_bar_ || last_bar_ < 0) {
+        ok = set_bar(model, modulator, static_cast<std::size_t>(bar), v);
+    } else {
+        // Each bar from the one after the last to this one, on the line
+        // between the two values (a swipe faster than a bar a move).
+        const int dir = bar > last_bar_ ? 1 : -1;
+        const int n = std::abs(bar - last_bar_);
+        for (int k = 1; k <= n; ++k) {
+            const float t = static_cast<float>(k) / static_cast<float>(n);
+            const float vk = std::round((last_value_ + (v - last_value_) * t) * 100.0f) / 100.0f;
+            ok = set_bar(model, modulator, static_cast<std::size_t>(last_bar_ + dir * k), vk) && ok;
+        }
+    }
+    last_bar_ = bar;
+    last_value_ = v;
+    return ok;
+}
+
+bool ScenePainter::unset(ViewModel& model, std::size_t modulator, const SceneGridLayout& grid, std::size_t first, int x)
+{
+    const int bar = scene_bar_at(grid, x);
+    if (bar <= 0) {
+        return false; // nothing, or DEFAULT (it has no unset)
+    }
+    const auto id = scene_at(model, first + static_cast<std::size_t>(bar) - 1);
+    return id && unset_mod_scene(model, modulator, *id);
+}
+
+std::optional<std::size_t> ScenePainter::touched_position() const noexcept
+{
+    if (last_bar_ <= 0) {
+        return std::nullopt;
+    }
+    return first_ + static_cast<std::size_t>(last_bar_) - 1;
+}
+
+// ---------------------------------------------------------------------------
 // MIDI learn
 
 std::string mod_action_name(const ModAction& a)
@@ -1217,6 +1522,9 @@ std::string mod_action_name(const ModAction& a)
     }
     if (a.kind == ModAction::Kind::targets) {
         return std::string(prefix) + "targets";
+    }
+    if (a.kind == ModAction::Kind::scene_page) {
+        return std::string(prefix) + (a.step == 0 ? "scene_prev" : "scene_next"); // issue #259
     }
     char b[32];
     if (a.kind == ModAction::Kind::target) {
@@ -1240,6 +1548,11 @@ std::string mod_action_name(const ModAction& a)
         std::snprintf(v, sizeof v, "step_v%02u", static_cast<unsigned>(a.step + 1));
         return std::string(prefix) + b + v;
     }
+    if (a.kind == ModAction::Kind::scene) {
+        char v[24];
+        std::snprintf(v, sizeof v, "scene_v%02u", static_cast<unsigned>(a.step + 1)); // issue #259
+        return std::string(prefix) + b + v;
+    }
     return std::string(prefix) + b + std::string(kinds[static_cast<std::size_t>(a.kind)]);
 }
 
@@ -1254,6 +1567,9 @@ std::optional<ModAction> parse_mod_action(std::string_view name)
     }
     if (name == "targets") {
         return ModAction{ModAction::Kind::targets, 0};
+    }
+    if (name == "scene_prev" || name == "scene_next") { // issue #259
+        return ModAction{ModAction::Kind::scene_page, 0, ModCtl::count, name == "scene_prev" ? 0u : 1u};
     }
     // sel_target_NN_from / _to (issue #124, ADR 0188): the selected
     // modulator's row NN; the old _depth is TO.
@@ -1306,6 +1622,21 @@ std::optional<ModAction> parse_mod_action(std::string_view name)
         }
         a.kind = ModAction::Kind::step;
         a.step = static_cast<std::size_t>(v - 1);
+    } else if (constexpr std::string_view sv = "scene_v"; kind.starts_with(sv) && kind.size() >= sv.size() + 2 &&
+                                                         kind.size() <= sv.size() + 3) {
+        // scene_v01 .. scene_v99, scene_v100 .. (issue #259): by position.
+        int v = 0;
+        for (const char c : kind.substr(sv.size())) {
+            if (c < '0' || c > '9') {
+                return std::nullopt;
+            }
+            v = v * 10 + (c - '0');
+        }
+        if (v < 1) {
+            return std::nullopt;
+        }
+        a.kind = ModAction::Kind::scene;
+        a.step = static_cast<std::size_t>(v - 1);
     } else {
         for (std::size_t c = 0; c < mod_ctl_count; ++c) {
             if (kind == mod_ctl_key(static_cast<ModCtl>(c))) {
@@ -1339,7 +1670,7 @@ bool is_mod_value_action(std::string_view name)
 {
     const auto a = parse_mod_action(name);
     return a && ((a->kind == ModAction::Kind::ctl && !mod_ctl_is_choice(a->ctl)) || a->kind == ModAction::Kind::step ||
-                 a->kind == ModAction::Kind::target);
+                 a->kind == ModAction::Kind::target || a->kind == ModAction::Kind::scene);
 }
 
 std::string mod_panel_id(std::size_t modulator)
@@ -1349,7 +1680,8 @@ std::string mod_panel_id(std::size_t modulator)
     return b;
 }
 
-KnobPanel mod_knob_panel(std::size_t modulator, const engine::ModulatorSettings& s)
+KnobPanel mod_knob_panel(std::size_t modulator, const engine::ModulatorSettings& s, std::size_t scene_first,
+                         std::size_t scenes_shown)
 {
     // Issue #238 (ADR 0275): reading order; issue #242 (ADR 0279): the
     // choices with the knobs, the type squares first (the header).
@@ -1367,6 +1699,14 @@ KnobPanel mod_knob_panel(std::size_t modulator, const engine::ModulatorSettings&
                                        : KnobControlKind{});
         }
     };
+    if (s.type == ModType::scene) {
+        // Issue #259 (ADR 0303): Default, Smooth, then the bars in view.
+        row(scene_knobs);
+        for (std::size_t i = 0; i < scenes_shown; ++i) {
+            p.add(mod_action_name({ModAction::Kind::scene, modulator, ModCtl::count, scene_first + i}));
+        }
+        return p;
+    }
     const auto rows = mod_type_rows(s.type);
     row(rows.top);
     if (s.type == ModType::macro) {
@@ -1401,6 +1741,10 @@ bool perform_mod_action(ViewModel& model, ModulatorsUi& ui, const ModAction& act
     case ModAction::Kind::target: return false; // a value action (perform_mod_target_value)
     case ModAction::Kind::pickup: return false; // the app's (the mapping), ModulatorsComponent::perform
     case ModAction::Kind::type: return false;   // the panel knobs' only (issue #242)
+    case ModAction::Kind::scene: return false;  // a value action (issue #259)
+    case ModAction::Kind::scene_page:
+        (void)ui.page_scenes(action.step == 0 ? -1 : 1, model.scenes().scenes.size());
+        return false;
     }
     return false;
 }
@@ -1409,6 +1753,10 @@ bool perform_mod_value(ViewModel& model, const ModAction& action, float normal)
 {
     if (action.kind == ModAction::Kind::step) {
         return set_mod_step(model, action.modulator, action.step, std::round(std::clamp(normal, 0.0f, 1.0f) * 100.0f) / 100.0f);
+    }
+    if (action.kind == ModAction::Kind::scene) {
+        const auto id = scene_at(model, action.step);
+        return id && set_mod_scene(model, action.modulator, *id, std::round(std::clamp(normal, 0.0f, 1.0f) * 100.0f) / 100.0f);
     }
     if (action.kind != ModAction::Kind::ctl || action.ctl >= ModCtl::count || mod_ctl_is_choice(action.ctl) ||
         action.modulator >= engine::modulator_count) {
@@ -1425,6 +1773,15 @@ std::optional<float> mod_knob_normal(const ViewModel& model, const ModAction& ac
 {
     if (action.kind == ModAction::Kind::step) {
         return mod_step_value(model, action.modulator, action.step);
+    }
+    if (action.kind == ModAction::Kind::scene) {
+        // Issue #259: its value, or DEFAULT's while unset (what it sends).
+        const auto id = scene_at(model, action.step);
+        if (!id || action.modulator >= engine::modulator_count ||
+            model.modulators().settings[action.modulator].type != ModType::scene) {
+            return std::nullopt;
+        }
+        return mod_scene_value(model, action.modulator, *id).value_or(mod_scene_default(model, action.modulator));
     }
     if (action.kind != ModAction::Kind::ctl || action.ctl >= ModCtl::count || mod_ctl_is_choice(action.ctl) ||
         action.modulator >= engine::modulator_count) {
@@ -1561,9 +1918,10 @@ std::optional<ModulatorsDemo> parse_modulators_demo(std::string_view name)
     ModulatorsDemo d;
     d.name = std::string(name);
     // The editor (issue #121): the bank with a type selected.
+    const bool scene = name == "scene" || name == "scene-page2" || name == "scene-none"; // issue #259
     const bool editor = name == "lfo" || name == "random" || name == "macro" || name == "env" || name == "note" ||
                         name == "step" || name == "targets" || name == "targets-step" || name == "targets-end" ||
-                        name.starts_with("assign") || name.starts_with("brackets");
+                        name.starts_with("assign") || name.starts_with("brackets") || scene;
     const bool bank = editor || name == "bank" || name == "page2" || name == "full" || name == "off";
     if (!bank && name != "empty") {
         return std::nullopt;
@@ -1757,6 +2115,21 @@ std::optional<ModulatorsDemo> parse_modulators_demo(std::string_view name)
         d.selected = 5; // M6: NOTE, PITCH C1-C5, SEL, FALL (issue #122)
     } else if (name == "step") {
         d.selected = 8; // M9: STEP, 16 steps of 1/16, a pattern (issue #123)
+    } else if (scene) {
+        // Issue #259: M13 a SCENE (DEFAULT 30%, SMOOTH 250 ms) over 10
+        // scenes, six of them set; 03 CHORUS (or 09 BRIDGE, or none) current.
+        d.selected = 12;
+        auto s = engine::default_modulator_settings(ModType::scene);
+        put(s, engine::SceneModSetting::default_value, 0.3f);
+        put(s, engine::SceneModSetting::smooth_ms, 250.0f);
+        d.bank[12] = s;
+        d.scenes = {"INTRO", "VERSE", "CHORUS", "BREAK", "DROP", "VERSE 2", "CHORUS 2", "OUTRO", "BRIDGE", "END"};
+        d.scene_values = {{0, 0.1f}, {1, 0.45f}, {2, 0.9f}, {4, 1.0f}, {6, 0.75f}, {8, 0.6f}};
+        if (name == "scene") {
+            d.scene_now = 2;
+        } else if (name == "scene-page2") {
+            d.scene_now = 8;
+        }
     }
     d.page = d.selected / mods::page_size;
     d.outputs = bank;
@@ -1776,6 +2149,37 @@ void demo_modulators_setup(ViewModel& model, const ModulatorsDemo& demo)
     }
     for (const auto& a : demo.assignments) {
         (void)model.assign_modulation(a);
+    }
+    // Issue #259: the scenes, and the selected SCENE's values by position.
+    std::vector<engine::SceneId> ids;
+    for (const auto& n : demo.scenes) {
+        engine::SceneContents c;
+        c.name = n;
+        ids.push_back(model.create_scene(std::move(c)));
+    }
+    for (const auto& [pos, value] : demo.scene_values) {
+        if (pos < ids.size() && ids[pos] != engine::no_scene) {
+            (void)model.set_modulator_scene_value(demo.selected, ids[pos], value);
+        }
+    }
+}
+
+void demo_scene_overlay(ViewModel::ModulatorsView& view, const ViewModel::ScenesView& scenes, const ModulatorsDemo& demo)
+{
+    view.scene = demo.scene_now && *demo.scene_now < scenes.scenes.size() ? scenes.scenes[*demo.scene_now].id
+                                                                         : engine::no_scene;
+    for (std::size_t m = 0; m < engine::modulator_count; ++m) {
+        const auto& s = view.settings[m];
+        if (s.type != ModType::scene) {
+            continue;
+        }
+        float out = get(s, engine::SceneModSetting::default_value);
+        for (const auto& v : view.scene_values[m]) {
+            if (v.scene == view.scene) {
+                out = v.value;
+            }
+        }
+        view.output[m] = out;
     }
 }
 
@@ -1827,6 +2231,7 @@ float demo_modulator_output(const ModulatorSettings& s, std::size_t modulator, d
         return s.values[step_value_setting(static_cast<std::size_t>(std::max(0, k)))];
     }
     case ModType::macro: return get(s, MacroSetting::value);
+    case ModType::scene: return get(s, SceneModSetting::default_value); // demo_scene_overlay: the current scene's
     }
     return 0.0f;
 }

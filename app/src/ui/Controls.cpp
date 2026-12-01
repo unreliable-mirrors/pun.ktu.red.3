@@ -812,8 +812,16 @@ void TapButton::paint(juce::Graphics& g)
         text_cache::draw_fitted(g, detail_, a, juce::Justification::centred, 1, 0.6f, ink);
         return;
     }
-    g.setFont(theme::font(15.0f));
+    g.setFont(theme::font(text_height_));
     text_cache::draw_fitted(g, text_, r.reduced(6, 2), juce::Justification::centred, 1, 0.7f, ink);
+}
+
+void TapButton::set_text_height(float height)
+{
+    if (height != text_height_) {
+        text_height_ = height;
+        repaint();
+    }
 }
 
 // ---------------------------------------------------------------------------

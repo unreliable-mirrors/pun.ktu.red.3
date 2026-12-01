@@ -8,6 +8,7 @@
 #include "Theme.h"
 
 #include <pun/ui/macro_knobs.hpp>
+#include <pun/ui/scenes_view.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -335,6 +336,192 @@ void StepGrid::pointer_up(const juce::MouseEvent& e, ui::PressGesture::Release r
     }
     if (on_release) {
         on_release();
+    }
+}
+
+// ---------------------------------------------------------------------------
+// SceneGrid (issue #259)
+
+SceneGrid::SceneGrid()
+{
+    setOpaque(true);
+    set_colour(theme::lavender);
+}
+
+void SceneGrid::resized()
+{
+    grid_ = ui::layout_scene_grid({0, 0, getWidth(), getHeight()}, scenes_.size());
+    repaint();
+}
+
+void SceneGrid::show(float default_value, std::vector<Bar> scenes, int lit, bool on, int touched, const juce::String& note)
+{
+    if (default_value == default_ && scenes == scenes_ && lit == lit_ && on == on_ && touched == touched_ && note == note_) {
+        return;
+    }
+    const bool relay = scenes.size() != scenes_.size();
+    default_ = default_value;
+    scenes_ = std::move(scenes);
+    lit_ = lit;
+    on_ = on;
+    touched_ = touched;
+    note_ = note;
+    if (relay) {
+        grid_ = ui::layout_scene_grid({0, 0, getWidth(), getHeight()}, scenes_.size());
+    }
+    repaint();
+}
+
+void SceneGrid::paint(juce::Graphics& g)
+{
+    g.fillAll(theme::background);
+    const auto ink = on_ ? theme::lavender : theme::dim(theme::lavender);
+    const auto faint = ink.withMultipliedAlpha(0.18f);
+    const auto green = on_ ? theme::green : theme::dim(theme::green);
+    const int def_fill = grid_.count > 0 ? ui::output_bar_fill(default_, grid_.bar[0].h) : 0;
+    // The shapes first: each bar's empty part and its fill (an unset scene
+    // dotted at DEFAULT's height), the lit bar's outline and name strip.
+    for (std::size_t i = 0; i < grid_.count; ++i) {
+        const auto c = to_juce(grid_.bar[i]);
+        const std::optional<float> v = i == 0 ? std::optional<float>(default_) : scenes_[i - 1].value;
+        if (v) {
+            const int fill = ui::output_bar_fill(*v, c.getHeight());
+            g.setColour(faint);
+            g.fillRect(c.withBottom(c.getBottom() - fill));
+            g.setColour(ink);
+            g.fillRect(c.withTop(c.getBottom() - fill));
+        } else {
+            g.setColour(faint);
+            g.fillRect(c.withBottom(c.getBottom() - def_fill));
+            g.setColour(ink);
+            const auto box = c.withTop(c.getBottom() - std::max(def_fill, 2)).toFloat();
+            theme::dashed_frame(g, box.reduced(1.0f, 0.0f), 3.0f, 3.0f, 2.0f);
+        }
+        if (static_cast<int>(i) == lit_) {
+            g.setColour(theme::green);
+            g.drawRect(c, 3);
+            g.fillRect(to_juce(grid_.name[i]));
+        } else if (static_cast<int>(i) == touched_) {
+            g.setColour(ink);
+            g.drawRect(to_juce(grid_.name[i]), 1);
+        }
+    }
+    // The names: the scene's number over its name, in the scenes' green;
+    // DEFAULT's in lavender; the lit one inverted.
+    for (std::size_t i = 0; i < grid_.count; ++i) {
+        auto r = to_juce(grid_.name[i]).reduced(2, 2);
+        const bool lit = static_cast<int>(i) == lit_;
+        if (i == 0) {
+            g.setFont(theme::font(10.0f));
+            text_cache::draw_fitted(g, "DEFAULT", r, juce::Justification::centred, 1, 0.6f, lit ? theme::background : ink);
+            continue;
+        }
+        const auto& b = scenes_[i - 1];
+        const auto c = lit ? theme::background : green;
+        g.setFont(theme::font(12.0f));
+        text_cache::draw(g, b.number, r.removeFromTop(13), juce::Justification::centred, false, c);
+        g.setFont(theme::font(10.0f));
+        text_cache::draw_fitted(g, b.name, r, juce::Justification::centred, 1, 0.5f, c);
+    }
+    if (scenes_.empty() && grid_.count > 0) {
+        const auto rest = to_juce(grid_.bars).withTrimmedLeft(grid_.bar[0].right() + 12 - grid_.bars.x);
+        g.setFont(theme::font(11.0f));
+        text_cache::draw_fitted(g, "NO SCENES YET", rest, juce::Justification::centredLeft, 1, 0.6f, faint.withAlpha(0.7f));
+    }
+    // The label line: "Scenes", the touched bar or the current scene.
+    const auto r = to_juce(grid_.label);
+    g.setFont(theme::font(11.0f));
+    text_cache::draw(g, "Scenes", r.withTrimmedLeft(2), juce::Justification::centredLeft, false, ink);
+    if (note_.isNotEmpty()) {
+        text_cache::draw_fitted(g, note_, r.withTrimmedLeft(64).withTrimmedRight(2), juce::Justification::centredRight, 1,
+                                0.6f, ink);
+    }
+}
+
+void SceneGrid::pointer_down(const juce::MouseEvent& e)
+{
+    if (on_press) {
+        on_press(e.getPosition().x, e.getPosition().y);
+    }
+}
+
+void SceneGrid::pointer_drag(const juce::MouseEvent& e)
+{
+    if (on_drag) {
+        on_drag(e.getPosition().x, e.getPosition().y);
+    }
+}
+
+void SceneGrid::pointer_up(const juce::MouseEvent& e, ui::PressGesture::Release release)
+{
+    if (release == ui::PressGesture::Release::drag && on_drag) {
+        on_drag(e.getPosition().x, e.getPosition().y);
+    }
+    if (on_release) {
+        on_release();
+    }
+}
+
+void SceneGrid::double_tap(const juce::MouseEvent& e)
+{
+    if (on_double) {
+        on_double(e.getPosition().x, e.getPosition().y);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// ScenePager (issue #259)
+
+ScenePager::ScenePager()
+{
+    setOpaque(true);
+    set_colour(theme::lavender);
+    set_label("Page");
+}
+
+void ScenePager::show(std::size_t page, std::size_t pages)
+{
+    if (page != page_ || pages != pages_) {
+        page_ = page;
+        pages_ = pages;
+        repaint();
+    }
+}
+
+juce::Rectangle<int> ScenePager::half(int direction) const
+{
+    const auto tile = getLocalBounds().withTrimmedTop(label_height);
+    const int w = (tile.getWidth() - 6) / 2;
+    return direction < 0 ? tile.withWidth(w) : tile.withTrimmedLeft(tile.getWidth() - w);
+}
+
+void ScenePager::paint(juce::Graphics& g)
+{
+    g.fillAll(theme::background);
+    (void)draw_label(g, getLocalBounds());
+    const auto c = ink();
+    for (const int d : {-1, 1}) {
+        const bool can = d < 0 ? page_ > 0 : page_ + 1 < pages_;
+        const auto col = can ? c : theme::dim(c);
+        const auto r = half(d);
+        theme::draw_frame(g, r, col);
+        const auto m = r.toFloat().getCentre();
+        juce::Path p; // ◂ / ▸
+        p.addTriangle(m.x - 6.0f * static_cast<float>(d), m.y - 8.0f, m.x - 6.0f * static_cast<float>(d), m.y + 8.0f,
+                      m.x + 7.0f * static_cast<float>(d), m.y);
+        g.setColour(col);
+        g.fillPath(p);
+    }
+    g.setFont(theme::font(11.0f));
+    text_cache::draw(g, juce::String(static_cast<int>(page_ + 1)) + "/" + juce::String(static_cast<int>(pages_)),
+                     getLocalBounds().withHeight(label_height).withTrimmedRight(2), juce::Justification::centredRight,
+                     false, c);
+}
+
+void ScenePager::pointer_up(const juce::MouseEvent& e, ui::PressGesture::Release release)
+{
+    if (release == ui::PressGesture::Release::tap && on_turn) {
+        on_turn(e.getPosition().x < getWidth() / 2 ? -1 : 1);
     }
 }
 
@@ -808,6 +995,34 @@ ModulatorsComponent::ModulatorsComponent(ui::ViewModel& model) : model_(model)
     };
     grid_->on_release = [this] { painter_.release(); };
     editor_.addChildComponent(*grid_);
+    // SCENE's grid (issue #259): a press sets a bar, a drag paints, a
+    // double-click unsets a scene's bar; PAGE turns the scenes in view.
+    scene_grid_ = std::make_unique<SceneGrid>();
+    scene_grid_->on_press = [this](int x, int y) {
+        (void)scene_painter_.press(model_, ui_.selected(), scene_grid_->grid(), ui_.scene_first(), x, y);
+        scene_touched(-1); // a press always makes its bar the target
+        after_change();
+    };
+    scene_grid_->on_drag = [this](int x, int y) {
+        const int before = scene_painter_.touched();
+        (void)scene_painter_.drag(model_, ui_.selected(), scene_grid_->grid(), ui_.scene_first(), x, y);
+        scene_touched(before);
+        after_change();
+    };
+    scene_grid_->on_release = [this] { scene_painter_.release(); };
+    scene_grid_->on_double = [this](int x, int) {
+        (void)ui::ScenePainter::unset(model_, ui_.selected(), scene_grid_->grid(), ui_.scene_first(), x);
+        after_change();
+    };
+    editor_.addChildComponent(*scene_grid_);
+    pager_ = std::make_unique<ScenePager>();
+    pager_->on_turn = [this](int direction) {
+        if (ui_.page_scenes(direction, scene_count())) {
+            scene_painter_.reset(); // its bars were the other page's
+        }
+        after_change();
+    };
+    editor_.addChildComponent(*pager_);
     // The target list (issue #124): the range (ADR 0188), SEL, the two-step
     // bin; scroll and page.
     list_ = std::make_unique<TargetList>();
@@ -924,6 +1139,109 @@ void ModulatorsComponent::step_touched(int before)
     }
 }
 
+void ModulatorsComponent::scene_touched(int before)
+{
+    const int now = scene_painter_.touched();
+    if (now < 0 || now == before || !on_knob_touch) {
+        return;
+    }
+    const auto m = ui_.selected();
+    if (const auto pos = scene_painter_.touched_position()) {
+        on_knob_touch(ui::mod_action_name({ui::ModAction::Kind::scene, m, ui::ModCtl::count, *pos}));
+    } else {
+        on_knob_touch(ui::mod_action_name({ui::ModAction::Kind::ctl, m, ui::ModCtl::scene_default})); // DEFAULT's bar
+    }
+}
+
+void ModulatorsComponent::follow_scenes()
+{
+    if (!editor_shown() || selected_settings().type != ModType::scene) {
+        return;
+    }
+    // The page size from the grid's width (as place_editor lays it), and
+    // the page following the current scene.
+    const auto E = ui::layout_mod_editor(layout_.editor, height_, ModType::scene);
+    const auto G = ui::layout_scene_grid({0, 0, E.grid.w, E.grid.h}, 0);
+    ui_.set_scene_per_page(std::max<std::size_t>(1, ui::scene_page_size(G)));
+    const auto first = ui_.scene_first();
+    ui_.follow_scene(view().scene, ui::current_scene_position(model_), scene_count());
+    if (ui_.scene_first() != first) {
+        scene_painter_.reset(); // its bars were the other page's
+    }
+}
+
+void ModulatorsComponent::show_scene_grid()
+{
+    const auto m = ui_.selected();
+    const auto& s = selected_settings();
+    const auto& scenes = model_.scenes().scenes;
+    const auto count = scenes.size();
+    const auto first = ui_.scene_first();
+    const auto n = ui_.scenes_shown(count);
+    std::vector<SceneGrid::Bar> bars;
+    bars.reserve(n);
+    for (std::size_t i = 0; i < n; ++i) {
+        const auto& sc = scenes[first + i];
+        bars.push_back({str(ui::scene_number(first + i)), str(sc.contents.name), ui::mod_scene_value(model_, m, sc.id)});
+    }
+    // Lit: the current scene's bar (DEFAULT's with none); -1 off the page.
+    const auto now = ui::current_scene_position(model_);
+    int lit = 0;
+    if (now) {
+        lit = *now >= first && *now < first + n ? static_cast<int>(*now - first + 1) : -1;
+    }
+    // The touched bar (its page's), else the current scene and the value now.
+    const float def = ui::mod_scene_default(model_, m);
+    const auto pct = [](float v) { return juce::String(juce::roundToInt(v * 100.0f)) + "%"; };
+    int touched = -1;
+    juce::String note;
+    if (scene_painter_.touched() == 0) {
+        touched = 0;
+        note = "DEFAULT" + dot_j() + pct(def);
+    } else if (const auto pos = scene_painter_.touched_position(); pos && *pos >= first && *pos < first + n) {
+        touched = static_cast<int>(*pos - first + 1);
+        const auto v = ui::mod_scene_value(model_, m, scenes[*pos].id);
+        note = str(ui::scene_bar_name(model_, *pos)) + dot_j() + (v ? pct(*v) : "UNSET " + pct(def));
+    } else {
+        note = (now ? "NOW " + str(ui::scene_bar_name(model_, *now)) : juce::String("NO SCENE")) + dot_j() +
+               pct(view().output[m]);
+    }
+    scene_grid_->show(def, std::move(bars), lit, s.on, touched, note);
+    const auto per = std::max<std::size_t>(1, ui_.scene_per_page());
+    const auto pages = std::max<std::size_t>(1, (count + per - 1) / per);
+    pager_->show(std::min(first / per, pages - 1), pages);
+    pager_->set_dim(!s.on || pages <= 1);
+}
+
+std::optional<juce::Rectangle<int>> ModulatorsComponent::scene_bar_rect(std::size_t bar, bool with_label) const
+{
+    if (!scene_grid_->isVisible() || !editor_.isVisible()) {
+        return std::nullopt;
+    }
+    const auto& g = scene_grid_->grid();
+    if (bar >= g.count) {
+        return std::nullopt;
+    }
+    const auto& r = g.bar[bar];
+    const int top = with_label ? g.label.y : r.y;
+    return getLocalArea(scene_grid_.get(), juce::Rectangle<int>(r.x, top, r.w, g.name[bar].bottom() - top));
+}
+
+std::optional<std::size_t> ModulatorsComponent::scene_bar_of(const ui::ModAction& a) const
+{
+    if (a.modulator != ui_.selected() || selected_settings().type != ModType::scene) {
+        return std::nullopt;
+    }
+    if (a.kind == ui::ModAction::Kind::ctl && a.ctl == ui::ModCtl::scene_default) {
+        return 0;
+    }
+    const auto first = ui_.scene_first();
+    if (a.kind == ui::ModAction::Kind::scene && a.step >= first && a.step < first + ui_.scenes_shown(scene_count())) {
+        return a.step - first + 1;
+    }
+    return std::nullopt;
+}
+
 ModulatorsComponent::~ModulatorsComponent() = default;
 
 ModPart& ModulatorsComponent::part(Kind kind) noexcept
@@ -1000,6 +1318,12 @@ void ModulatorsComponent::after_change()
     if (selected_settings().type == ModType::step) {
         ed << "|" << static_cast<int>(ui::step_count_of(selected_settings())); // the learn hits per step
     }
+    if (selected_settings().type == ModType::scene) {
+        // Issue #259: the page in view (the learn hits per bar).
+        follow_scenes();
+        ed << "|s" << static_cast<int>(scene_count()) << "," << static_cast<int>(ui_.scene_first()) << ","
+           << static_cast<int>(ui_.scene_per_page());
+    }
     // The target list (issue #124): the toggle, and the rows shown (their
     // learn hits).
     refresh_targets();
@@ -1046,7 +1370,8 @@ void ModulatorsComponent::place_editor()
     const bool typed = s.type != ModType::none;
     // The type's columns (ENV: 5, issue #122; STEP: 2 and its grid, #123).
     const bool step = s.type == ModType::step;
-    if (shown && (layout_.ed.columns != ui::mod_type_columns(s.type) || layout_.ed.grid.empty() == step)) {
+    const bool scene = s.type == ModType::scene; // issue #259: 1 column and its grid
+    if (shown && (layout_.ed.columns != ui::mod_type_columns(s.type) || layout_.ed.grid.empty() == (step || scene))) {
         layout_.ed = ui::layout_mod_editor(layout_.editor, height_, s.type);
     }
     const auto& E = layout_.ed;
@@ -1066,13 +1391,18 @@ void ModulatorsComponent::place_editor()
     place_ed(part(Kind::ed_note), E.controls, body && !ui::mod_type_has_controls(s.type));
     place_ed(*list_, targets_rect(), shown);
     place_ed(*grid_, E.grid, body && step);
+    place_ed(*scene_grid_, E.grid, body && scene);
+    place_ed(*pager_, E.choice[0], body && scene);
     for (std::size_t i = 0; i < types_.size(); ++i) {
         place_ed(*types_[i], E.types[i], shown);
+        // Seven squares at 1280 are 44 px: the names a size smaller there.
+        types_[i]->set_text_height(E.types[i].w < 52 ? 12.0f : 15.0f);
     }
     place_ed(*clear_, E.clear, shown && typed);
     if (m != shown_selected_) {
         clear_->reset(); // an armed CLEAR doesn't follow to another modulator
         painter_.reset(); // nor the touched step
+        scene_painter_.reset(); // nor the touched bar
         bin_.cancel();    // nor an armed target bin (issue #124)
         shown_selected_ = m;
     }
@@ -1126,6 +1456,9 @@ void ModulatorsComponent::refresh_editor(bool force)
             values[i] = s.values[engine::step_value_setting(i)];
         }
         grid_->show(values, ui::step_count_of(s), view().step[ui_.selected()], s.on, painter_.touched());
+    }
+    if (s.type == ModType::scene && scene_grid_->isVisible()) {
+        show_scene_grid(); // issue #259 (each frame; it repaints only on a change)
     }
     if (knob_mode_->isVisible()) {
         refresh_knob_mode(); // issue #128 (cheap: repaints only on a change)
@@ -1202,7 +1535,7 @@ juce::String ModulatorsComponent::look_of(const ModPart& part) const
         if (s.type == ModType::none) {
             break;
         }
-        k << (s.on ? 1 : 0) << static_cast<int>(v.targets[m]) << "|" << str(ui::modulator_summary(s)) << "|";
+        k << (s.on ? 1 : 0) << static_cast<int>(v.targets[m]) << "|" << str(ui::mod_tile_line(model_, m)) << "|";
         if (layout_.mini) {
             k << ui::output_bar_fill(v.output[m], part.getWidth() - 8);
         } else {
@@ -1403,6 +1736,28 @@ void ModulatorsComponent::build_hits()
             add({r.x + o.x, r.y + o.y, r.w, r.h}, ui::mod_action_name({K::step, ui_.selected(), ui::ModCtl::count, i}));
         }
     }
+    // SCENE's bars (issue #259): DEFAULT's is its Default knob, each scene's
+    // a value action by position; PAGE's halves, presses.
+    if (scene_grid_->isVisible()) {
+        const auto g = ui::layout_scene_grid({0, 0, scene_grid_->getWidth(), scene_grid_->getHeight()},
+                                             ui_.scenes_shown(scene_count()));
+        const auto o = scene_grid_->getPosition() + editor_.getPosition();
+        for (std::size_t i = 0; i < g.count; ++i) {
+            const auto& r = g.bar[i];
+            const auto name = i == 0 ? ui::mod_action_name({K::ctl, ui_.selected(), ui::ModCtl::scene_default})
+                                     : ui::mod_action_name({K::scene, ui_.selected(), ui::ModCtl::count,
+                                                            ui_.scene_first() + i - 1});
+            add({r.x + o.x, r.y + o.y, r.w, g.name[i].bottom() - r.y}, name);
+        }
+    }
+    if (pager_->isVisible()) {
+        const auto o = pager_->getPosition() + editor_.getPosition();
+        for (const int d : {-1, 1}) {
+            const auto r = pager_->half(d) + o;
+            add({r.getX(), r.getY(), r.getWidth(), r.getHeight()},
+                ui::mod_action_name({K::scene_page, 0, ui::ModCtl::count, d < 0 ? 0u : 1u}));
+        }
+    }
     // The TARGETS toggle (1280 x 220) and the rows' FROM / TO (ADR 0188), by
     // row of the selected modulator.
     if (editor_shown() && !layout_.ed.targets_swap.empty()) {
@@ -1442,6 +1797,11 @@ std::optional<juce::Rectangle<int>> ModulatorsComponent::knob_rect(const std::st
         const auto r = ui::mod_range_handle_rect(R.track, R.slider, a->handle == ui::ModHandle::from ? as.from : as.to);
         return getLocalArea(list_.get(), juce::Rectangle<int>(r.x, r.y, r.w, r.h));
     }
+    if (a) {
+        if (const auto bar = scene_bar_of(*a)) {
+            return scene_bar_rect(*bar, false); // issue #259: SCENE's bar in view
+        }
+    }
     if (!a || a->kind != ui::ModAction::Kind::step || a->modulator != ui_.selected() || !grid_->isVisible() ||
         !editor_.isVisible()) {
         return std::nullopt;
@@ -1459,7 +1819,8 @@ std::vector<ui::KnobPanel> ModulatorsComponent::knob_panels() const
     // Issue #238 (ADR 0275): the open modulator's settings; issue #242 (ADR
     // 0279): its type and its choices with them.
     const auto m = ui_.selected();
-    auto p = ui::mod_knob_panel(m, selected_settings());
+    // SCENE (issue #259): the bars of the page in view.
+    auto p = ui::mod_knob_panel(m, selected_settings(), ui_.scene_first(), ui_.scenes_shown(scene_count()));
     if (p.controls.empty()) {
         return {};
     }
@@ -1481,7 +1842,13 @@ std::vector<ui::KnobPanel> ModulatorsComponent::knob_panels() const
             ui::Rect r;
             if (const auto a = ui::parse_mod_action(name)) {
                 using K = ui::ModAction::Kind;
-                if (a->kind == K::ctl && a->ctl < ui::ModCtl::count) {
+                if (const auto bar = scene_bar_of(*a)) {
+                    // SCENE's DEFAULT and scene bars (issue #259): from the
+                    // label line down, as STEP's steps.
+                    if (const auto b = scene_bar_rect(*bar, true)) {
+                        r = {b->getX(), b->getY(), b->getWidth(), b->getHeight()};
+                    }
+                } else if (a->kind == K::ctl && a->ctl < ui::ModCtl::count) {
                     const auto c = static_cast<std::size_t>(a->ctl);
                     // A tile knob, or a choice tile (its tag in the label row).
                     r = shown(knobs_[c] != nullptr ? static_cast<const juce::Component*>(knobs_[c].get())
@@ -1607,6 +1974,11 @@ std::optional<juce::Rectangle<int>> ModulatorsComponent::asn_rect(std::size_t mo
 std::vector<std::pair<std::string, juce::Rectangle<int>>> ModulatorsComponent::assign_extra() const
 {
     std::vector<std::pair<std::string, juce::Rectangle<int>>> out;
+    if (const auto r = scene_bar_rect(0, false)) {
+        // SCENE's DEFAULT (issue #259): a setting, so a target; the scenes'
+        // own values aren't settings.
+        out.emplace_back(ui::mod_action_name({ui::ModAction::Kind::ctl, ui_.selected(), ui::ModCtl::scene_default}), *r);
+    }
     if (!grid_->isVisible() || !editor_.isVisible()) {
         return out;
     }
@@ -1808,9 +2180,9 @@ void ModulatorsComponent::paint_tile(juce::Graphics& g, const ModPart& part) con
     text_cache::draw(g, "ASN", asn.withHeight(13).translated(0, 2), juce::Justification::centred, false, ink);
     g.setFont(theme::font(15.0f));
     text_cache::draw(g, targets, asn.withTrimmedTop(14), juce::Justification::centred, false, ink);
-    // The key settings.
+    // The key settings (SCENE, issue #259: the current scene and the value now).
     g.setFont(theme::font(11.0f));
-    text_cache::draw_fitted(g, str(ui::modulator_summary(s)), juce::Rectangle<int>(6, zone + 2, r.getWidth() - 12, 14),
+    text_cache::draw_fitted(g, str(ui::mod_tile_line(model_, m)), juce::Rectangle<int>(6, zone + 2, r.getWidth() - 12, 14),
                             juce::Justification::centredLeft, 1, 0.6f, ink);
 }
 
@@ -1926,7 +2298,7 @@ void ModulatorsComponent::paint_part(juce::Graphics& g, const ModPart& part) con
         g.setFont(theme::font(11.0f));
         text_cache::draw_fitted(g,
                                 typed ? str(ui::modulator_summary(s))
-                                      : "TAP LFO, ENV, NOTE, RANDOM, STEP OR MACRO TO ADD " + str(ui::mod_slot_name(m)),
+                                      : "TAP LFO, ENV, NOTE, RANDOM, STEP, MACRO OR SCENE TO ADD " + str(ui::mod_slot_name(m)),
                                 a, juce::Justification::centred, 1, 0.6f, dimv);
         break;
     }

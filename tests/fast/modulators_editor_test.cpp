@@ -153,9 +153,29 @@ TEST_CASE("modulator editor: each type's controls", "[ui][modulators]")
         CHECK_FALSE(pun::ui::mod_ctl_label(c).empty());
         CHECK(keys.insert(std::string(pun::ui::mod_ctl_key(c))).second);
     }
-    CHECK(pun::ui::mod_editor_types.size() == 6);
+    CHECK(pun::ui::mod_editor_types.size() == 7);
     CHECK(pun::ui::mod_editor_types[0] == ModType::lfo);
     CHECK(pun::ui::mod_editor_types[5] == ModType::macro);
+    CHECK(pun::ui::mod_editor_types[6] == ModType::scene); // issue #259: the seventh
+    // SCENE (issue #259, ADR 0303): Default and Smooth, both knobs; one
+    // column: nothing on top (PAGE's place), Smooth below; Default is the
+    // grid's DEFAULT bar.
+    {
+        CHECK(mod_type_choices(ModType::scene).empty());
+        CHECK(std::vector<ModCtl>(mod_type_knobs(ModType::scene).begin(), mod_type_knobs(ModType::scene).end()) ==
+              std::vector<ModCtl>{ModCtl::scene_default, ModCtl::scene_smooth});
+        const auto rows = pun::ui::mod_type_rows(ModType::scene);
+        CHECK(rows.top.empty());
+        CHECK(std::vector<ModCtl>(rows.bottom.begin(), rows.bottom.end()) == std::vector<ModCtl>{ModCtl::scene_smooth});
+        CHECK(pun::ui::mod_type_columns(ModType::scene) == 1);
+        CHECK(pun::ui::mod_type_has_controls(ModType::scene));
+        CHECK(pun::ui::mod_ctl_type(ModCtl::scene_default) == ModType::scene);
+        CHECK(pun::ui::mod_ctl_type(ModCtl::scene_smooth) == ModType::scene);
+        CHECK(pun::ui::mod_ctl_type(ModCtl::step_retrigger) == ModType::step);
+        CHECK(pun::ui::mod_ctl_label(ModCtl::scene_default) == "Default");
+        CHECK(pun::ui::mod_ctl_label(ModCtl::scene_smooth) == "Smooth");
+        CHECK(pun::ui::mod_type_name(ModType::scene) == "SCENE");
+    }
 }
 
 TEST_CASE("modulator editor: values to settings and back, readouts, dimming", "[ui][modulators]")

@@ -114,7 +114,7 @@ std::vector<std::string> every_app_action()
     // MODULATORS.
     {
         using K = u::ModAction::Kind;
-        for (int k = 0; k <= static_cast<int>(K::pickup); ++k) {
+        for (int k = 0; k <= static_cast<int>(K::scene_page); ++k) { // issue #259: SCENE's bars and PAGE too
             u::ModAction a;
             a.kind = static_cast<K>(k);
             a.modulator = 2;
@@ -233,6 +233,9 @@ TEST_CASE("mapping list: controls and actions as words", "[ui][mapping_list]")
     CHECK(u::app_action_words("trackfx_t03_fx2_on").text == "TRACK FX TRACK 3 SLOT 2 ON");
     CHECK(u::app_action_words("mod_macro_k1").text == "MACRO KNOB K1");
     CHECK(u::app_action_words("mod_m03_lfo_rate").text == "MOD M3 LFO RATE");
+    CHECK(u::app_action_words("mod_m13_scene_v04").text == "MOD M13 SCENE VALUE 4"); // issue #259
+    CHECK(u::app_action_words("mod_m13_scene_default").text == "MOD M13 SCENE DEFAULT");
+    CHECK(u::app_action_words("mod_scene_next").text == "MOD SCENE NEXT");
     CHECK(u::app_action_words("play_stop").text == "PLAY / STOP");
     CHECK(u::app_action_words("master_delay_fdbk").text == "MASTER DELAY FEEDBACK");
     CHECK(u::app_action_words("scene_launch_3").text == "SCENE LAUNCH 3");

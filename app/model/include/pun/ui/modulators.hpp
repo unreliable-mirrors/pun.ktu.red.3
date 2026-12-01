@@ -76,7 +76,7 @@ constexpr void set_mod_range(engine::ModAssignment& a, const engine::ModRange& r
 // ---------------------------------------------------------------------------
 // What a tile says
 
-// "LFO", "ENV", "NOTE", "RANDOM", "STEP", "MACRO"; "" for none.
+// "LFO", "ENV", "NOTE", "RANDOM", "STEP", "MACRO", "SCENE"; "" for none.
 [[nodiscard]] std::string_view mod_type_name(engine::ModType type) noexcept;
 // "M1" .. "M16".
 [[nodiscard]] std::string mod_slot_name(std::size_t modulator);
@@ -91,8 +91,13 @@ constexpr void set_mod_range(engine::ModAssignment& a, const engine::ModRange& r
 //   RANDOM  "1/16 · SEED 42", "NOTE T03 · SEED 7"
 //   STEP    "16 STEPS · 1/16", "8 STEPS · 1/8 · SCENE"
 //   MACRO   "62% · 20 MS"
+//   SCENE   "DEFAULT 40% · 300 MS" (issue #259)
 //   none    ""
 [[nodiscard]] std::string modulator_summary(const engine::ModulatorSettings& s);
+// A tile's settings line (issue #259): SCENE's says the current scene and
+// the value now ("03 CHORUS · 62%", "NO SCENE · 40%": the readout's scene
+// and output); the other types' modulator_summary.
+[[nodiscard]] std::string mod_tile_line(const ViewModel& model, std::size_t modulator);
 // ASN's count: "3"; "-" for none.
 [[nodiscard]] std::string mod_targets_text(std::size_t targets);
 // The column's line: "9 OF 16", and "23 TGT" (assignments in the bank).
@@ -162,13 +167,25 @@ inline constexpr int step_min_w = 20;     // a step at 16 steps (1280 x 220)
 inline constexpr int step_max_w = 32;     // the grid grows to 16 of these at most (1920)
 inline constexpr int step_grid_min_w = 16 * step_min_w + 15 * step_gap; // 350
 inline constexpr int step_grid_max_w = 16 * step_max_w + 15 * step_gap; // 542
+// SCENE's grid (issue #259, ADR 0303): right of one control column, PAGE
+// on top (two 45 px halves, ◂ ▸) and Smooth below; DEFAULT's bar first,
+// then a bar per scene, the scene's number and name under it.
+inline constexpr int scene_cols = 1;
+inline constexpr int scene_ctl_w = 96;      // PAGE's two halves stay 44 px targets
+inline constexpr int scene_names_h = 30;    // under the bars: the number and the name
+inline constexpr int scene_gap = 4;
+inline constexpr int scene_bar_min_w = 44;  // a bar stays a target, its label readable
+inline constexpr int scene_bar_max_w = 72;  // a bar at most (the bars from the left)
+inline constexpr std::size_t scene_bars_max = 16; // DEFAULT and 15 scenes on a page at most
+inline constexpr int scene_grid_min_w = 300;
+inline constexpr int scene_grid_max_w = 640;
 } // namespace mods
 
 // The selected modulator's editor (issue #121; 0064: inline, the 0060
 // family) in the editor's place, block coordinates:
-// - the header: the number, the six type squares (LFO ENV NOTE RANDOM STEP
-//   MACRO; the current one filled), the key settings when they fit, and the
-//   two-step CLEAR at the right end;
+// - the header: the number, the seven type squares (LFO ENV NOTE RANDOM STEP
+//   MACRO SCENE; the current one filled), the key settings when they fit,
+//   and the two-step CLEAR at the right end;
 // - below it, left: the live scope (the output's trace); right of it the
 //   controls: the type's choices on top (choice tiles), its knobs below
 //   (tile knobs), 4 columns;
@@ -177,7 +194,7 @@ inline constexpr int step_grid_max_w = 16 * step_max_w + 15 * step_gap; // 542
 struct ModEditorLayout {
     Rect area;
     Rect name;
-    std::array<Rect, 6> types{}; // by mod_editor_types
+    std::array<Rect, 7> types{}; // by mod_editor_types
     Rect summary;                // empty when it doesn't fit
     Rect clear;
     Rect scope;
@@ -186,7 +203,7 @@ struct ModEditorLayout {
     std::array<Rect, mods::ctl_cols_max> choice{}; // the top row, left to right (empty past `columns`)
     std::array<Rect, mods::ctl_cols_max> knob{};   // the row below
     Rect targets;                // the target list (issue #124); empty at 1280 x 220
-    Rect grid;                   // STEP's tap grid (issue #123); empty for the other types
+    Rect grid;                   // STEP's tap grid (issue #123), SCENE's grid (#259); empty for the other types
     // 1280 x 220 (issue #124): no place for the list; the number is a TARGETS
     // toggle that shows the list here (the body: the scope, controls and
     // grid's place) instead of them. Empty where `targets` isn't.
@@ -203,6 +220,9 @@ struct ModEditorLayout {
 // - 1280: no scope (the grid shows the values and the playing step), the
 //   columns at 64 px, the grid 350 px (16 steps of 20 px); at 400 the list's
 //   place below, as for the other types.
+// SCENE (issue #259) as STEP, with one 96 px column (PAGE over Smooth) and
+// its grid of 300 .. 640 px (1280: 388, 1920: 612 beside a 120 px scope and
+// the 280 px list).
 [[nodiscard]] ModEditorLayout layout_mod_editor(const Rect& editor, BottomHeight height, engine::ModType type);
 
 // STEP's tap grid inside ModEditorLayout::grid (issue #123; 0064, 0141), its
@@ -229,6 +249,32 @@ struct StepGridLayout {
 [[nodiscard]] int step_bar_fill(float value, int h) noexcept;
 // A beat mark under the step: every 4th step at 16, every 2nd at 8, each at 4.
 [[nodiscard]] bool step_on_beat(std::size_t step, std::size_t count) noexcept;
+
+// SCENE's grid inside ModEditorLayout::grid (issue #259, ADR 0303), its own
+// coordinates being the grid's: the label line on top, the bars, the names'
+// strip under them. Bar 0 is DEFAULT, bars 1.. the scenes of the page in
+// view. `fit` bars fit the width (scene_bar_min_w each, at most
+// scene_bars_max); each is as wide as the width over `fit`, at most
+// scene_bar_max_w, from the left.
+struct SceneGridLayout {
+    Rect label;  // "Scenes", the touched bar's or the current scene
+    Rect bars;   // where the bars are (their full height)
+    Rect names;  // the strip under them
+    std::size_t fit = 0;   // bars that fit: DEFAULT and fit - 1 scenes a page
+    std::size_t count = 0; // bars shown: DEFAULT and the page's scenes
+    std::array<Rect, mods::scene_bars_max> bar{};  // each bar's column; empty past count
+    std::array<Rect, mods::scene_bars_max> name{}; // its label under it
+};
+// `scenes`: the scenes on the page (count = 1 + scenes, at most fit).
+[[nodiscard]] SceneGridLayout layout_scene_grid(const Rect& grid, std::size_t scenes);
+// Scenes a page: fit - 1 (at least 1 when anything fits).
+[[nodiscard]] std::size_t scene_page_size(const SceneGridLayout& grid) noexcept;
+// The bar under x: the column holding it (a gap: the bar left of it), or -1
+// past the last bar or without bars. `clamp` (a drag): the first / last bar
+// for x past the ends.
+[[nodiscard]] int scene_bar_at(const SceneGridLayout& grid, int x, bool clamp = false) noexcept;
+// The value at y: 1 at the bars' top row, 0 at the bottom, whole percent.
+[[nodiscard]] float scene_value_at(const SceneGridLayout& grid, int y) noexcept;
 
 struct ModulatorsLayout {
     BottomHeight height = BottomHeight::normal;
@@ -282,11 +328,36 @@ public:
     // Keeps the first row in range when the list shrinks or the place changes.
     void clamp_targets(std::size_t count, std::size_t fit) noexcept;
 
+    // SCENE's grid (issue #259, ADR 0303): the first scene (by position) on
+    // the page in view, `per_page` scenes a page (scene_page_size; the
+    // editor sets it as laid out). PAGE ◂ ▸ turn it (false at an end).
+    [[nodiscard]] std::size_t scene_first() const noexcept { return scene_first_; }
+    [[nodiscard]] std::size_t scene_per_page() const noexcept { return scene_per_page_; }
+    // A new page size follows the current scene again (it may be off the page now).
+    void set_scene_per_page(std::size_t per_page) noexcept
+    {
+        if (per_page != scene_per_page_) {
+            scene_per_page_ = per_page;
+            scene_followed_ = ~engine::SceneId{0};
+        }
+    }
+    bool page_scenes(int direction, std::size_t count) noexcept;
+    // The page follows the current scene (by position; none: no current
+    // scene, or one the store hasn't): when it changes, the page turns to
+    // show it. Then the first is kept in range when scenes go.
+    void follow_scene(engine::SceneId current, std::optional<std::size_t> position, std::size_t count) noexcept;
+    // The page's scenes: from scene_first(), at most per_page of `count`.
+    [[nodiscard]] std::size_t scenes_shown(std::size_t count) const noexcept;
+
 private:
     std::size_t selected_ = 0;
     std::size_t page_ = 0;
     bool targets_open_ = false;
     std::size_t target_first_ = 0;
+    std::size_t scene_first_ = 0;
+    std::size_t scene_per_page_ = 1;
+    engine::SceneId scene_followed_ = engine::no_scene;
+    void clamp_scenes(std::size_t count) noexcept;
 };
 
 // A tap on a tile's zone, through the view model: ON toggles it; an empty
@@ -300,10 +371,10 @@ bool tap_modulator(ViewModel& model, ModulatorsUi& ui, std::size_t modulator, Mo
 // grid (issue #123; 0141). Each control is one setting of the modulator's
 // type, written with set_modulator_setting.
 
-// The type squares, left to right.
-inline constexpr std::array<engine::ModType, 6> mod_editor_types{
-    engine::ModType::lfo,    engine::ModType::env,  engine::ModType::note,
-    engine::ModType::random, engine::ModType::step, engine::ModType::macro};
+// The type squares, left to right (SCENE the seventh, issue #259).
+inline constexpr std::array<engine::ModType, 7> mod_editor_types{
+    engine::ModType::lfo,  engine::ModType::env,   engine::ModType::note, engine::ModType::random,
+    engine::ModType::step, engine::ModType::macro, engine::ModType::scene};
 
 enum class ModCtl : std::uint8_t {
     lfo_shape,       // choice: SINE TRI SAW SQUARE S&H
@@ -342,6 +413,9 @@ enum class ModCtl : std::uint8_t {
     step_length,     // choice: 1/16 1/8 1/4 1/2 1 BAR
     step_glide,      // knob: 0 .. 5000 MS (log from 1 ms)
     step_retrigger,  // choice: FREE SCENE
+    // SCENE (issue #259; 0303); its scenes' values are the grid's bars.
+    scene_default,   // knob: 0 .. 100% (the grid's DEFAULT bar; no tile of its own)
+    scene_smooth,    // knob: 0 .. 5000 MS (log from 1 ms)
     count
 };
 inline constexpr std::size_t mod_ctl_count = static_cast<std::size_t>(ModCtl::count);
@@ -361,13 +435,16 @@ inline constexpr std::size_t mod_ctl_count = static_cast<std::size_t>(ModCtl::co
 // knobs). The choices on top and the knobs below, except ENV: Mode, Trigger,
 // Every and Track on top (Track a knob, beside the trigger it belongs to),
 // Attack, Decay, Sustain, Release and Velocity below (issue #122); STEP:
-// Count and Length on top, Glide and Retrig (a choice) below (issue #123).
+// Count and Length on top, Glide and Retrig (a choice) below (issue #123);
+// SCENE: nothing on top (PAGE's place), Smooth below; its Default is the
+// grid's DEFAULT bar (issue #259).
 struct ModCtlRows {
     std::span<const ModCtl> top;
     std::span<const ModCtl> bottom;
 };
 [[nodiscard]] ModCtlRows mod_type_rows(engine::ModType type) noexcept;
-// The controls' columns: 4; 5 for ENV; 2 for STEP (its grid beside them).
+// The controls' columns: 4; 5 for ENV; 2 for STEP, 1 for SCENE (their grids
+// beside them).
 [[nodiscard]] int mod_type_columns(engine::ModType type) noexcept;
 // The setting a control writes (LFO Rate: division when synced, free_hz in
 // FREE).
@@ -434,6 +511,54 @@ private:
     float last_value_ = 0.0f;
 };
 
+// SCENE's per-scene values (issue #259, ADR 0303), through the view model:
+// the value of scene `scene` in modulator `modulator` (0..1), none when it
+// is unset (it sends DEFAULT then) or the modulator isn't a SCENE.
+[[nodiscard]] std::optional<float> mod_scene_value(const ViewModel& model, std::size_t modulator, engine::SceneId scene);
+// Sets it (true without a write when it has the value already); unsets it
+// (true when it was set). False when the modulator isn't a SCENE, the scene
+// isn't the engine's, or the engine refused.
+bool set_mod_scene(ViewModel& model, std::size_t modulator, engine::SceneId scene, float value);
+bool unset_mod_scene(ViewModel& model, std::size_t modulator, engine::SceneId scene);
+// The scene at `position` in the scenes' order; none past the end.
+[[nodiscard]] std::optional<engine::SceneId> scene_at(const ViewModel& model, std::size_t position);
+// The current scene's position in the order (the readout's scene); none: no
+// current scene.
+[[nodiscard]] std::optional<std::size_t> current_scene_position(const ViewModel& model);
+// DEFAULT's value (0..1; the height of the DEFAULT bar and of every unset
+// one); 0 for a modulator that isn't a SCENE.
+[[nodiscard]] float mod_scene_default(const ViewModel& model, std::size_t modulator) noexcept;
+// "03 CHORUS" (the scene's number in the order and its name), "DEFAULT".
+[[nodiscard]] std::string scene_bar_name(const ViewModel& model, std::size_t position);
+
+// A press and drag on SCENE's grid, as StepPainter on STEP's: the press
+// sets the bar under the pointer (DEFAULT's setting, or the scene's value)
+// to the pointer's height; a drag sets each bar it enters, and the ones it
+// skipped on the line between. Bars count from DEFAULT (0); bar k > 0 is
+// the scene at position first + k - 1. The touched bar is the last one set.
+class ScenePainter {
+public:
+    // False when the modulator isn't a SCENE or the press isn't on a bar.
+    bool press(ViewModel& model, std::size_t modulator, const SceneGridLayout& grid, std::size_t first, int x, int y);
+    bool drag(ViewModel& model, std::size_t modulator, const SceneGridLayout& grid, std::size_t first, int x, int y);
+    // A double-click: the scene bar under x back to unset (DEFAULT has no
+    // unset). True when it was set.
+    static bool unset(ViewModel& model, std::size_t modulator, const SceneGridLayout& grid, std::size_t first, int x);
+    void release() noexcept { down_ = false; }
+    [[nodiscard]] bool down() const noexcept { return down_; }
+    [[nodiscard]] int touched() const noexcept { return last_bar_; } // -1 before a press
+    // The touched bar's scene position (none: DEFAULT, or nothing touched).
+    [[nodiscard]] std::optional<std::size_t> touched_position() const noexcept;
+    void reset() noexcept { *this = ScenePainter{}; }
+
+private:
+    bool set_bar(ViewModel& model, std::size_t modulator, std::size_t bar, float value) const;
+    bool down_ = false;
+    int last_bar_ = -1;
+    std::size_t first_ = 0;
+    float last_value_ = 0.0f;
+};
+
 // ---------------------------------------------------------------------------
 // MIDI learn
 
@@ -449,11 +574,14 @@ struct ModAction {
     // type (issue #242, ADR 0279): the editor's type squares as one choice
     // (by mod_editor_types), for the panel knobs; a learned press does
     // nothing.
-    enum class Kind : std::uint8_t { on, select, asn, page, ctl, step, target, targets, pickup, type };
+    // scene (issue #259, ADR 0303): SCENE's bar of the scene at position
+    // `step` in the scenes' order (a value action); scene_page: PAGE ◂
+    // (`step` 0) or ▸ (1) on SCENE's grid (presses, not by modulator).
+    enum class Kind : std::uint8_t { on, select, asn, page, ctl, step, target, targets, pickup, type, scene, scene_page };
     Kind kind = Kind::select;
-    std::size_t modulator = 0; // 0..15 (not for page, target, targets)
+    std::size_t modulator = 0; // 0..15 (not for page, target, targets, scene_page)
     ModCtl ctl = ModCtl::count; // ctl only
-    std::size_t step = 0;       // step only: STEP's step value 0..15 (issue #123)
+    std::size_t step = 0;       // step: STEP's step value 0..15 (issue #123); scene: the scene's position; scene_page: 0 ◂, 1 ▸
     std::size_t row = 0;        // target only: the row in bank order, 0..255
     ModHandle handle = ModHandle::to; // target only
     friend bool operator==(const ModAction&, const ModAction&) = default;
@@ -469,6 +597,10 @@ struct ModAction {
 // parses as _to), and "mod_targets" (a press: the TARGETS toggle). Issue
 // #128: MACRO's Knob choice "mod_m03_macro_pickup" (a press toggles PICKUP /
 // JUMP). Issue #242: the type squares "mod_m03_type" (panel knobs only).
+// Issue #259: SCENE's Default and Smooth "mod_m13_scene_default",
+// "mod_m13_scene_smooth" (value actions), its bars by the scene's position
+// "mod_m13_scene_v01" .. (value actions; "_v100" past 99), and PAGE ◂ ▸
+// "mod_scene_prev", "mod_scene_next" (presses).
 [[nodiscard]] std::string mod_action_name(const ModAction& action);
 [[nodiscard]] std::optional<ModAction> parse_mod_action(std::string_view name);
 // A mapping saved before ADR 0188 binds "mod_sel_target_NN_depth": renamed
@@ -503,11 +635,14 @@ bool perform_mod_value(ViewModel& model, const ModAction& action, float normal);
 // Every, Track, Attack, Decay, Sustain, Release, Velocity; NOTE: Type,
 // Source, Release, Low, High, Glide, Track; RANDOM: Type, Trigger, Division,
 // Seed, Smooth, Track; MACRO: Type, Knob (PICKUP / JUMP, issue #128), Value,
-// Smooth; STEP: Type, Count, Length, the steps, Glide, Retrig. CLEAR, the
-// TARGETS toggle and the target list stay off. Its id is mod_panel_id; no
-// areas or rects (the component adds them). No controls for an empty slot
-// (no panel).
-[[nodiscard]] KnobPanel mod_knob_panel(std::size_t modulator, const engine::ModulatorSettings& s);
+// Smooth; STEP: Type, Count, Length, the steps, Glide, Retrig; SCENE (issue
+// #259, ADR 0303): Type, Default, Smooth, then the bars of the scenes in
+// view (`scenes_shown` from position `scene_first`; PAGE stays off). CLEAR,
+// the TARGETS toggle and the target list stay off. Its id is mod_panel_id;
+// no areas or rects (the component adds them). No controls for an empty
+// slot (no panel).
+[[nodiscard]] KnobPanel mod_knob_panel(std::size_t modulator, const engine::ModulatorSettings& s,
+                                       std::size_t scene_first = 0, std::size_t scenes_shown = 0);
 
 // ---------------------------------------------------------------------------
 // Debug (--demo-modulators=<state>): a bank in the engine, outputs drawn
@@ -526,6 +661,12 @@ struct ModulatorsDemo {
     // MODULATORS). Issue #126: the bracket demos' tab too.
     std::optional<std::size_t> assign;
     std::optional<Tab> assign_tab;
+    // Issue #259: scenes made in the engine (by name), SCENE values by
+    // position for the selected modulator, and the current scene the
+    // overlay shows (by position; none: no current scene).
+    std::vector<std::string> scenes;
+    std::vector<std::pair<std::size_t, float>> scene_values;
+    std::optional<std::size_t> scene_now;
 };
 // bank (two of each type, some off, target counts), empty, page2 (bank, M11
 // selected on page 2), full (all 16 typed), off (bank, all switched off);
@@ -542,10 +683,18 @@ struct ModulatorsDemo {
 // brackets on the targets (issue #126): brackets (TRACK FX, with
 // --demo-track-fx=n4: two on Drive, MAX on Cutoff, a dashed one, four on a
 // Mix, MIN on Level), brackets-shape (SHAPE, with --demo-shape),
-// brackets-master (MASTER), brackets-busy (all 16 on 17 TRACK FX targets).
+// brackets-master (MASTER), brackets-busy (all 16 on 17 TRACK FX targets);
+// SCENE (issue #259): scene (M13 a SCENE, 10 scenes, 03 CHORUS current),
+// scene-page2 (as scene, 09 BRIDGE current: the page follows it at 1280),
+// scene-none (as scene, no current scene: DEFAULT lit).
 [[nodiscard]] std::optional<ModulatorsDemo> parse_modulators_demo(std::string_view name);
-// The demo's bank and assignments into the engine (through the view model).
+// The demo's bank and assignments into the engine (through the view model),
+// its scenes and SCENE values.
 void demo_modulators_setup(ViewModel& model, const ModulatorsDemo& demo);
+// The overlay's current scene (issue #259): the demo's scene_now as the
+// readout's scene, and each SCENE modulator's output from it.
+void demo_scene_overlay(ViewModel::ModulatorsView& view, const ViewModel::ScenesView& scenes,
+                        const ModulatorsDemo& demo);
 // An output for a typed modulator at `now_ms` at `bpm`, worked out from its
 // settings (the engine's shapes; ENV, NOTE: a stand-in pattern).
 [[nodiscard]] float demo_modulator_output(const engine::ModulatorSettings& s, std::size_t modulator, double now_ms,

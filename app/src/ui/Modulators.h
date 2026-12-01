@@ -13,13 +13,16 @@
 //   selected tile is the only filled one; an off modulator draws at 40%; an
 //   empty slot is a dashed "+ M3" whose tap adds an LFO.
 // - Left: the bank's count, PAGE (220), HEIGHT. Right: the selected
-//   modulator's editor (issue #121, ADR 0158): the number, six type squares
+//   modulator's editor (issue #121, ADR 0158): the number, seven type squares
 //   (a tap sets that type's defaults), the key settings, the two-step CLEAR;
 //   the live scope; the type's choices (choice tiles) over its knobs (tile
 //   knobs; ENV and NOTE too, issue #122: ENV in 5 columns, its Track a knob
 //   in the top row); the target list (TargetList, issue #124; at 1280 x 220
 //   behind the TARGETS toggle, the number). STEP (issue #123): Count and
 //   Length over Glide and Retrig, and the tap grid (StepGrid) beside them.
+//   SCENE (issue #259, ADR 0303): PAGE over Smooth, and its grid (SceneGrid:
+//   DEFAULT, then a bar per scene) beside them; its tile says the current
+//   scene and the value now.
 // - A mini tile's tap selects and unfolds the row to 220; its ASN strip
 //   selects and latches assign mode (issue #125: on_asn; the frame's
 //   AssignOverlay), as ASN on a full tile does.
@@ -117,6 +120,82 @@ private:
     int playing_ = -1;
     bool on_ = true;
     int touched_ = -1;
+};
+
+// SCENE's grid (issue #259, ADR 0303): DEFAULT's bar first, then a bar per
+// scene of the page in view, each a column whose fill height is its value;
+// an unset scene's bar dotted at DEFAULT's height; the scene's number and
+// name under its bar, in the scenes' green (scenes have no colour of their
+// own yet, 0172); the current scene's bar lit (a green outline, its name
+// inverted; DEFAULT's while no scene is current). A press sets the bar
+// under the pointer to its height, a drag paints the bars it passes, a
+// double-click sets a scene's bar back to unset. Repaints when what it
+// shows changed.
+class SceneGrid final : public Control {
+public:
+    struct Bar {
+        juce::String number; // "03"; "" for DEFAULT
+        juce::String name;   // "CHORUS"; "DEFAULT"
+        std::optional<float> value; // none: unset (drawn at DEFAULT's height)
+        friend bool operator==(const Bar&, const Bar&) = default;
+    };
+    SceneGrid();
+
+    // What it shows: DEFAULT's value, the page's scenes, the lit bar (0:
+    // DEFAULT; -1: none on this page), on, the touched bar (-1: none), the
+    // label line's right part.
+    void show(float default_value, std::vector<Bar> scenes, int lit, bool on, int touched, const juce::String& note);
+    [[nodiscard]] const ui::SceneGridLayout& grid() const noexcept { return grid_; }
+    [[nodiscard]] int lit() const noexcept { return lit_; }
+    [[nodiscard]] std::size_t scenes_shown() const noexcept { return scenes_.size(); }
+    [[nodiscard]] const Bar& shown(std::size_t i) const noexcept { return scenes_[i]; }
+    [[nodiscard]] float default_value() const noexcept { return default_; }
+    // How many bars fit the width (DEFAULT and the scenes a page).
+    [[nodiscard]] std::size_t fit() const noexcept { return grid_.fit; }
+
+    void paint(juce::Graphics& g) override;
+    void resized() override;
+
+    // Local coordinates.
+    std::function<void(int x, int y)> on_press;
+    std::function<void(int x, int y)> on_drag;
+    std::function<void()> on_release;
+    std::function<void(int x, int y)> on_double;
+
+private:
+    void pointer_down(const juce::MouseEvent& e) override;
+    void pointer_drag(const juce::MouseEvent& e) override;
+    void pointer_up(const juce::MouseEvent& e, ui::PressGesture::Release release) override;
+    void double_tap(const juce::MouseEvent& e) override;
+
+    ui::SceneGridLayout grid_;
+    float default_ = 0.0f;
+    std::vector<Bar> scenes_;
+    int lit_ = -1;
+    bool on_ = true;
+    int touched_ = -1;
+    juce::String note_;
+};
+
+// SCENE's PAGE (issue #259): the label line "Page 1/2", then ◂ and ▸, two
+// halves of a 44 px tile; a tap on a half turns the page that way. A half
+// that can't turn is dimmed; with one page the whole is.
+class ScenePager final : public Control {
+public:
+    ScenePager();
+    void show(std::size_t page, std::size_t pages); // 0-based page
+    [[nodiscard]] std::size_t page() const noexcept { return page_; }
+    [[nodiscard]] std::size_t pages() const noexcept { return pages_; }
+    // The halves (local coordinates).
+    [[nodiscard]] juce::Rectangle<int> half(int direction) const;
+    void paint(juce::Graphics& g) override;
+
+    std::function<void(int direction)> on_turn; // -1 ◂, +1 ▸
+
+private:
+    void pointer_up(const juce::MouseEvent& e, ui::PressGesture::Release release) override;
+    std::size_t page_ = 0;
+    std::size_t pages_ = 1;
 };
 
 // The selected modulator's target list (issue #124, ADR 0161): one row per
@@ -253,6 +332,8 @@ public:
     [[nodiscard]] std::optional<juce::Rectangle<int>> asn_rect(std::size_t modulator) const;
     [[nodiscard]] std::vector<std::pair<std::string, juce::Rectangle<int>>> assign_extra() const;
     [[nodiscard]] StepGrid& step_grid() noexcept { return *grid_; }
+    [[nodiscard]] SceneGrid& scene_grid() noexcept { return *scene_grid_; }   // issue #259
+    [[nodiscard]] ScenePager& scene_pager() noexcept { return *pager_; }
     [[nodiscard]] TargetList& target_list() noexcept { return *list_; }
     // The track colours for the list's stripes (the TRACKS row's); unset:
     // the palette by engine track.
@@ -346,6 +427,20 @@ private:
     std::unique_ptr<StepGrid> grid_;      // STEP's tap grid (issue #123)
     ui::StepPainter painter_;
     void step_touched(int before);
+    // SCENE's grid and PAGE (issue #259).
+    std::unique_ptr<SceneGrid> scene_grid_;
+    std::unique_ptr<ScenePager> pager_;
+    ui::ScenePainter scene_painter_;
+    void scene_touched(int before);
+    void follow_scenes();     // the page size from the grid, the page following the current scene
+    void show_scene_grid();   // into the grid and PAGE (each frame)
+    [[nodiscard]] std::size_t scene_count() const noexcept { return model_.scenes().scenes.size(); }
+    // A shown bar's column (tab coordinates; from the label line down with
+    // `with_label`); none when it isn't shown.
+    [[nodiscard]] std::optional<juce::Rectangle<int>> scene_bar_rect(std::size_t bar, bool with_label) const;
+    // The bar (0 DEFAULT, 1.. the page's scenes) of a SCENE action: Default,
+    // or a scene's bar in view; none otherwise.
+    [[nodiscard]] std::optional<std::size_t> scene_bar_of(const ui::ModAction& action) const;
     // The target list (issue #124).
     std::unique_ptr<TargetList> list_;
     ui::ModTargetBin bin_;

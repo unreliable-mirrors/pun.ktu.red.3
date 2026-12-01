@@ -681,6 +681,7 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
                     v.step[m] = ui::demo_modulator_step(v.settings[m], now, 120.0); // issue #123
                     v.sounding[m] = v.settings[m].type != engine::ModType::none && v.settings[m].on;
                 }
+                ui::demo_scene_overlay(v, model_.scenes(), *options_.demo_modulators); // issue #259
                 ui::demo_mod_readouts(
                     v, [this](const engine::ModAddress& a) { return model_.mod_target_kind(a); },
                     model_.mod_selected_track(),

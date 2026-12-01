@@ -1242,8 +1242,18 @@ std::uint32_t ViewModel::poll_bank()
         same = a.modulator == b.modulator && a.target == b.target && a.from == b.from && a.to == b.to &&
                a.follow_selected == b.follow_selected;
     }
+    // SCENE's per-scene values (issue #259).
+    for (std::size_t m = 0; same && m < engine::modulator_count; ++m) {
+        const auto values = engine_.modulator_scene_values(m);
+        same = std::equal(values.begin(), values.end(), modulators_.scene_values[m].begin(),
+                          modulators_.scene_values[m].end());
+    }
     if (same) {
         return dirty_none;
+    }
+    for (std::size_t m = 0; m < engine::modulator_count; ++m) {
+        const auto values = engine_.modulator_scene_values(m);
+        modulators_.scene_values[m].assign(values.begin(), values.end());
     }
     modulators_.list.assign(list.begin(), list.end());
     modulators_.settings = settings;
@@ -1260,6 +1270,7 @@ std::uint32_t ViewModel::poll_modulators(double now_ms)
     const auto& r = engine_.mod_readout();
     auto& v = modulators_;
     v.readout_serial = r.serial;
+    v.scene = r.serial > 0 ? r.scene : engine::no_scene; // issue #259: SCENE's current scene
     for (std::size_t m = 0; m < engine::modulator_count; ++m) {
         const bool typed = v.settings[m].type != engine::ModType::none;
         const auto& o = r.modulators[m];
@@ -1341,6 +1352,24 @@ bool ViewModel::remove_modulation(std::size_t modulator, const engine::ModAddres
 bool ViewModel::clear_modulator(std::size_t modulator)
 {
     if (modulator >= engine::modulator_count || engine_.clear_modulator(modulator) != engine::ModResult::ok) {
+        return false;
+    }
+    pending_dirty_ |= poll_bank();
+    return true;
+}
+
+bool ViewModel::set_modulator_scene_value(std::size_t modulator, engine::SceneId scene, float value)
+{
+    if (engine_.set_modulator_scene_value(modulator, scene, value) != engine::ModResult::ok) {
+        return false;
+    }
+    pending_dirty_ |= poll_bank();
+    return true;
+}
+
+bool ViewModel::unset_modulator_scene_value(std::size_t modulator, engine::SceneId scene)
+{
+    if (engine_.unset_modulator_scene_value(modulator, scene) != engine::ModResult::ok) {
         return false;
     }
     pending_dirty_ |= poll_bank();

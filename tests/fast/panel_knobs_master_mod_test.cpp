@@ -240,13 +240,14 @@ TEST_CASE("panel knobs modulators: the editor's panel id and each type's control
           std::vector<std::string>{"mod_m11_type", "mod_m11_macro_pickup", "mod_m11_macro_value",
                                    "mod_m11_macro_smoothing"});
 
-    // The kinds: the type a choice of 6; each choice of its options; knobs continuous.
+    // The kinds: the type a choice of 7 (SCENE the seventh, issue #259); each
+    // choice of its options; knobs continuous.
     {
         const auto p = u::mod_knob_panel(2, u::mod_type_settings(e::ModType::lfo, true));
         CHECK(p.id == "mod_m03");
         CHECK_FALSE(p.follows_track);
         CHECK(p.areas.empty());
-        CHECK(kinds_of(p) == std::vector<KnobControlKind>{KnobControlKind::choice(6), KnobControlKind::choice(5),
+        CHECK(kinds_of(p) == std::vector<KnobControlKind>{KnobControlKind::choice(7), KnobControlKind::choice(5),
                                                           KnobControlKind::choice(2), KnobControlKind::choice(3),
                                                           KnobControlKind::choice(3), KnobControlKind{},
                                                           KnobControlKind{}, KnobControlKind{}});

@@ -368,6 +368,12 @@ public:
         // before the first readout).
         std::vector<engine::ModAssignment> list;
         std::vector<engine::ModAssignmentReadout> readouts;
+        // Issue #259 (SCENE, ADR 0303): each SCENE modulator's set values
+        // (the control thread's copy, by scene id; a change is
+        // dirty_modulators), and the current scene SCENE modulators follow
+        // (the latest readout's; no_scene: none, or before the first).
+        std::array<std::vector<engine::ModSceneValue>, engine::modulator_count> scene_values{};
+        engine::SceneId scene = engine::no_scene;
     };
     [[nodiscard]] const ModulatorsView& modulators() const noexcept { return modulators_; }
     bool set_modulator(std::size_t modulator, const engine::ModulatorSettings& settings);
@@ -376,6 +382,10 @@ public:
     // clamps and rounds it to the type's range).
     bool set_modulator_setting(std::size_t modulator, std::size_t setting, float value);
     bool clear_modulator(std::size_t modulator);
+    // Issue #259: a SCENE modulator's value for a scene, set or back to
+    // unset (Engine::set_modulator_scene_value, unset_modulator_scene_value).
+    bool set_modulator_scene_value(std::size_t modulator, engine::SceneId scene, float value);
+    bool unset_modulator_scene_value(std::size_t modulator, engine::SceneId scene);
     // Adds an assignment (or changes its depth and polarity): the demo's
     // target counts; assign mode itself is #125.
     bool assign_modulation(const engine::ModAssignment& assignment);

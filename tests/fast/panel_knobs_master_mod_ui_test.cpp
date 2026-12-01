@@ -422,7 +422,7 @@ TEST_CASE("panel knobs ui: the modulator editor's LFO, then ENV, on knobs 1..N; 
         const auto tags = panels.shown_tags();
         REQUIRE(tags.size() == 8);
         // The type's tag on the last square's top right corner.
-        auto& last = tab.type_button(5);
+        auto& last = tab.type_button(6); // SCENE, the seventh (issue #259)
         const auto sq = window.getLocalArea(&last, last.getLocalBounds());
         CHECK(tags[0]->text() == "K1");
         CHECK(tags[0]->getRight() == sq.getRight());
