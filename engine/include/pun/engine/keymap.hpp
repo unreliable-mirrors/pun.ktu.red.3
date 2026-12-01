@@ -20,13 +20,16 @@
 // sound and group (deterministic, not random), reset on transport start so
 // an export repeats. Each zone pitches from its own root through the pitch
 // cache (per zone: only the keys it covers; PitchCache::set_keymap) or a
-// live shifter, as a sample sound does. A note sounds at most
+// live shifter, as a sample sound does; a VARISPEED zone (issue #261, ADR
+// 0307) instead reads its sample at the pitch ratio, with no copies and no
+// shifter, and GLIDE slides its rate. A note sounds at most
 // max_note_zones zones per sound (the lowest-numbered ones).
 //
 // Not in a keymap: SPEED is 1 (no BARS / KEEP PITCH stretch, no SECONDS),
 // SLICES and warp don't apply, and the tape is ignored (a zone with a keymap
 // sound plays with the tape off, RESTART, no RESUME paths). GLIDE on a
-// keymap sound plays each note fresh.
+// keymap sound plays each note fresh, unless every layer the note plays is
+// a VARISPEED zone (or an oscillator): those slide.
 //
 // Keymap::make() builds the immutable keymap on the control side (it
 // allocates): it clamps every zone, drops zones without a sample and those
@@ -66,6 +69,12 @@ struct KeymapZone {
     double gain_db = 0.0;
     double pan = 0.0;                     // -1 (left) .. +1 (right)
     std::uint32_t group = 0;              // round robin; 0: none
+    // VARISPEED (issue #261, ADR 0307): the zone plays its sample at
+    // 2^((key - root + fine) / 12) times its rate, like tape, through the
+    // voice's resampler, instead of a pitch-cache copy or a live shifter.
+    // The loop scales with it (a loop of whole periods at the root is whole
+    // at every key); a note's length changes with its pitch.
+    bool varispeed = false;
 
     // The sample compares by pointer (set_state.hpp compares the audio).
     friend bool operator==(const KeymapZone&, const KeymapZone&) = default;
@@ -112,6 +121,8 @@ public:
     [[nodiscard]] KeymapGains gains(std::size_t k) const noexcept { return play_[k].gains; }
     [[nodiscard]] std::uint16_t group_index(std::size_t k) const noexcept { return play_[k].group; }
     [[nodiscard]] std::size_t group_count() const noexcept { return group_count_; }
+    // Issue #261: zone k is VARISPEED (no pitch-cache copies).
+    [[nodiscard]] bool varispeed(std::size_t k) const noexcept { return zones_[k].varispeed; }
 
     // Audio thread: the zones (ascending) whose ranges hold `key` at MIDI
     // velocity `velocity` (1-127; 0 reads as 1).

@@ -22,7 +22,7 @@
 
   Row families: root, cache, live, c+4, c+8, c+12, c+16, c+24, ab-r, ab-c,
   flt-r, flt-c, t16-r, t16-c, t16-fx, mod16, t16-dist, t16-dist50, t16-lofi, t16-pan, t16-delay, t16-reverb, t16-eq, t16-compfx, t16-comp, t16-x8, master, osc, fm,
-  glide, stretch, keymap, spectrum, blocks, rates, churn, clips, swaps.
+  glide, stretch, keymap, keymap-vs, spectrum, blocks, rates, churn, clips, swaps.
 #>
 param(
     [string[]]$Rows = @()

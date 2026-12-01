@@ -106,8 +106,9 @@ void PitchCache::plan_keymap_locked(const std::array<bool, 128>& notes)
         }
         for (const std::uint16_t k : keymap_->on_key(static_cast<std::uint8_t>(n))) {
             const ZoneWork& w = zone_work_[k];
-            if (w.planned[static_cast<std::size_t>(n)] || (n == w.set.root_key && w.set.fine_tune_cents == 0.0)) {
-                continue; // planned, or the root plays the sound as is
+            if (w.planned[static_cast<std::size_t>(n)] || (n == w.set.root_key && w.set.fine_tune_cents == 0.0) ||
+                keymap_->varispeed(k)) {
+                continue; // planned, the root plays the sound as is, or VARISPEED: no copies (issue #261)
             }
             candidates.push_back({std::abs(n - static_cast<int>(w.set.root_key)), k, static_cast<std::uint8_t>(n)});
         }

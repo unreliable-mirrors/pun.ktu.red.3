@@ -394,3 +394,35 @@ TEST_CASE("keymap set: a keymap saved and opened renders as the original does", 
     CHECK(peak > 0.05f);
     CHECK(std::memcmp(a.data(), b.data(), a.size() * sizeof(float)) == 0);
 }
+
+TEST_CASE("keymap set: a VARISPEED zone round-trips through a .punk3 file; a zone without the field reads as off",
+          "[sets][file][keymap][varispeed]")
+{
+    // Issue #261 (ADR 0307): "varispeed": true on a zone; absent = off, so
+    // files from before it read as they did.
+    TempDir t;
+    const fs::path path = t.dir / "varispeed.punk3";
+    SetState s;
+    s.tracks.resize(1);
+    s.tracks[0].a.keymap = rich_keymap(made_sample(48000.0, 3000, false, 16));
+    REQUIRE(s.tracks[0].a.keymap.size() >= 2);
+    s.tracks[0].a.keymap[0].varispeed = true;
+    clamp_set_state(s);
+
+    REQUIRE(SetFile::write(path, s).ok);
+    const auto read = SetFile::read(path);
+    REQUIRE(read.state.has_value());
+    CHECK(*read.state == s);
+    CHECK(read.state->tracks[0].a.keymap[0].varispeed);
+    CHECK_FALSE(read.state->tracks[0].a.keymap[1].varispeed);
+
+    juce::ZipFile zip(to_juce(path));
+    const auto* entry = zip.getEntry("set.json");
+    REQUIRE(entry != nullptr);
+    std::unique_ptr<juce::InputStream> in(zip.createStreamForEntry(*entry));
+    const juce::var json = juce::JSON::parse(in->readEntireStreamAsString());
+    const juce::var& zones = json["tracks"][0]["a"]["keymap"];
+    REQUIRE(zones.isArray());
+    CHECK(static_cast<bool>(zones[0]["varispeed"]));
+    CHECK_FALSE(zones[1].hasProperty("varispeed")); // off: not written, as before
+}

@@ -189,7 +189,10 @@ public:
     // Control thread (issue #196): the sound is the keymap `km` (nullptr:
     // none, as set_sound(nullptr)). Each zone gets its own set (PitchSet::
     // zones) and only keys its key range covers are rendered (not the root
-    // without a fine tune; no range_semitones limit).
+    // without a fine tune; no range_semitones limit). A VARISPEED zone
+    // (issue #261, ADR 0307) has no copies at all: its keys never join the
+    // plan and it takes nothing of the budget (it reads its sample at the
+    // pitch ratio).
     //
     // The plan (issue #251, ADR 0294): only keys that have been played
     // (note_played) or requested (request_keys), never every covered key

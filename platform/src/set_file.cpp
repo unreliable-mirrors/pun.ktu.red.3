@@ -452,6 +452,9 @@ juce::var sound_to_json(const engine::SetSound& s, const std::vector<NamedSample
             zone->setProperty("gain_db", z.gain_db);
             zone->setProperty("pan", z.pan);
             zone->setProperty("group", static_cast<juce::int64>(z.group));
+            if (z.varispeed) { // issue #261 (ADR 0307): absent = off, so older files read the same
+                zone->setProperty("varispeed", true);
+            }
             zones.add(juce::var(zone));
         }
         o->setProperty("keymap", zones);
@@ -555,6 +558,7 @@ void sound_from_json(const juce::var& o, engine::SetSound& s)
                 z.pan = number_or(zv, "pan", z.pan);
                 z.group = static_cast<std::uint32_t>(
                     std::clamp<std::int64_t>(int_or(zv, "group", 0), 0, engine::KeymapZone::max_group));
+                z.varispeed = bool_or(zv, "varispeed", false); // issue #261
             }
             s.keymap.push_back(z);
         }

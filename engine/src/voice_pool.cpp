@@ -551,12 +551,26 @@ std::size_t VoicePool::pick_keymap(std::size_t zi, std::uint8_t layer, const Key
         if (n == Keymap::max_note_zones) {
             continue;
         }
-        SoundView view;
-        view.sample = km.playable(k);
-        view.root_key = zones[k].root_key;
-        view.fine_tune_cents = zones[k].fine_tune_cents;
-        Pick p = pick(view, owner, pitches != nullptr ? pitches->zone(&km, k) : nullptr, note, may_play_uncached,
-                      shifters);
+        Pick p;
+        if (zones[k].varispeed) {
+            // Issue #261 (ADR 0307): the zone's sample at the pitch ratio, like
+            // tape: no copy, no shifter.
+            p.source = KeySource::root;
+            p.sample = km.playable(k);
+            p.owner = owner;
+            p.note = note;
+            p.shift = static_cast<double>(note) - static_cast<double>(zones[k].root_key) +
+                      zones[k].fine_tune_cents / 100.0;
+            p.varispeed = true;
+            p.rate_scale = std::exp2(p.shift / 12.0);
+        } else {
+            SoundView view;
+            view.sample = km.playable(k);
+            view.root_key = zones[k].root_key;
+            view.fine_tune_cents = zones[k].fine_tune_cents;
+            p = pick(view, owner, pitches != nullptr ? pitches->zone(&km, k) : nullptr, note, may_play_uncached,
+                     shifters);
+        }
         if (p.source == KeySource::cached || p.source == KeySource::stale) {
             p.owner = pitches; // the sound's set holds the zone's copies
         }
@@ -748,7 +762,10 @@ bool VoicePool::start_layer(Voice& v, const Pick& p, const SamplerZone& zone, st
     // Every source but live reads its sample (the zone's, or a copy at the
     // same rate) at the sample's own rate: issue #4's voice at 2^0.
     // Reverse (issue #16): the same rate, negative, from the last frame.
-    const double rate = sample->sample_rate() / sample_rate_;
+    // VARISPEED (issue #261): times the pitch ratio.
+    const double rate = sample->sample_rate() / sample_rate_ * p.rate_scale;
+    v.varispeed = p.varispeed;
+    v.base_rate = rate;
     v.rate = reverse ? -rate : rate;
     v.feed_rate = v.rate;
     v.inv_abs_rate = 1.0 / std::fabs(v.rate);
@@ -781,7 +798,8 @@ bool VoicePool::start_layer(Voice& v, const Pick& p, const SamplerZone& zone, st
     v.linear.reset();
     // FM (issue #170): one period of the note / 2 pi, in frames of what the
     // voice reads (the sample or copy; a live voice: its shifter's output).
-    v.fm_scale = (p.source == KeySource::live ? sample_rate_ : sample->sample_rate()) /
+    // VARISPEED (issue #261): a period of the sample's own pitch (the note / the ratio).
+    v.fm_scale = (p.source == KeySource::live ? sample_rate_ : sample->sample_rate()) * p.rate_scale /
                  (osc_frequency(static_cast<double>(p.note)) * 2.0 * std::numbers::pi);
     v.fm_last = 0.0f;
     // RESUME: the voice records the key's path from its tape time; a start
@@ -987,9 +1005,10 @@ bool VoicePool::legato(std::size_t zi, const SamplerZone& zone, const void* owne
     if ((!zone.osc.on() && zone.slices.slicing()) || (!zone.b.osc.on() && zone.b.slices.slicing())) {
         return false;
     }
-    // Issue #196: a keymap's note may be several zones, each its own slot: a fresh note.
+    // Issue #196: a keymap's note may be several zones, each its own slot: a
+    // fresh note, unless they are all VARISPEED (issue #261).
     if (has_keymap(zone)) {
-        return false;
+        return legato_keymap(zi, zone, from, note, glide_frames);
     }
     // The newest held voice of `from` in the zone.
     std::size_t slot = voices_;
@@ -1089,6 +1108,106 @@ bool VoicePool::legato(std::size_t zi, const SamplerZone& zone, const void* owne
         (void)try_to_live(v, now);
     }
     return true;
+}
+
+bool VoicePool::legato_keymap(std::size_t zi, const SamplerZone& zone, std::uint8_t from, std::uint8_t note,
+                              std::uint32_t glide_frames) noexcept
+{
+    // Issue #261 (ADR 0307): a note on a keymap sound is a slot per layer
+    // index; every slot holding `from` slides, if each of its sounding
+    // layers can: a VARISPEED zone's (its rate) or an oscillator's. Anything
+    // else (a cached, live or root copy of a zone that isn't VARISPEED, a
+    // sample sound next to the keymap) plays a fresh note, as before.
+    const Zone& zm = zones_[zi];
+    const int offset = zm.mod_b_offset ? zm.mod[zm.mod_count - 1].b_offset
+                                       : std::clamp(zone.b_offset_semitones, -SamplerZone::max_b_offset,
+                                                    SamplerZone::max_b_offset);
+    const SoundView views[2] = {view_of(zone, SoundSlot::a), view_of(zone, SoundSlot::b)};
+    const int notes[2] = {static_cast<int>(note), static_cast<int>(note) + offset};
+    const auto holds = [&](std::size_t i) {
+        for (const Voice* layers : {slots_array_.get(), b_array_.get()}) {
+            const Voice& v = layers[i];
+            if (!v.envelope.idle() && v.note == from && v.zone == zi && v.envelope.held()) {
+                return true;
+            }
+        }
+        return false;
+    };
+    // The zone of the keymap a VARISPEED layer plays, or nullptr.
+    const auto zone_of = [&](const Voice& v, std::size_t l) -> const KeymapZone* {
+        const Keymap* km = views[l].keymap;
+        if (!v.varispeed || v.source != KeySource::root || km == nullptr || v.keymap_zone < 0) {
+            return nullptr;
+        }
+        const auto k = static_cast<std::size_t>(v.keymap_zone);
+        if (k >= km->size() || !km->varispeed(k) || v.loop_sound != km->playable(k)) {
+            return nullptr; // the keymap changed since the note started
+        }
+        return &km->zones()[k];
+    };
+    std::size_t found = 0;
+    for (std::size_t i = 0; i < voices_; ++i) {
+        if (slot_idle(i) || !holds(i)) {
+            continue;
+        }
+        ++found;
+        for (std::size_t l = 0; l < 2; ++l) {
+            const Voice& v = l == 0 ? slots_array_[i] : b_array_[i];
+            if (v.envelope.idle()) {
+                continue;
+            }
+            if (notes[l] < 0 || notes[l] > 127) {
+                return false; // B's pitch off the keyboard
+            }
+            if (v.source != KeySource::osc && zone_of(v, l) == nullptr) {
+                return false;
+            }
+        }
+    }
+    if (found == 0) {
+        return false;
+    }
+    for (std::size_t i = 0; i < voices_; ++i) {
+        if (slot_idle(i) || !holds(i)) {
+            continue;
+        }
+        for (std::size_t l = 0; l < 2; ++l) {
+            Voice& v = l == 0 ? slots_array_[i] : b_array_[i];
+            v.note = note; // the key now (note_off, FM)
+            if (v.envelope.idle()) {
+                continue;
+            }
+            const double target = static_cast<double>(notes[l]);
+            const double heard = glide_offset(v, v.frames_played); // a slide in progress: from where it is
+            v.path = nullptr;
+            if (v.source == KeySource::osc) {
+                const double at = v.osc_note + heard;
+                v.osc_note = target;
+                v.shift = target - 60.0; // as pick() gives an oscillator
+                start_glide(v, at - target, glide_frames);
+                continue;
+            }
+            const KeymapZone& kz = *zone_of(v, l);
+            const double shift = target - static_cast<double>(kz.root_key) + kz.fine_tune_cents / 100.0;
+            const double at = v.shift + heard;
+            v.shift = shift;
+            v.base_rate = v.sample->sample_rate() / sample_rate_ * std::exp2(shift / 12.0);
+            start_glide(v, at - shift, glide_frames);
+            set_varispeed_rate(v, glide_offset(v, v.frames_played)); // from the pitch heard now
+        }
+    }
+    return true;
+}
+
+void VoicePool::set_varispeed_rate(Voice& v, double semitones) noexcept
+{
+    const double r = semitones == 0.0 ? v.base_rate : v.base_rate * std::exp2(semitones / 12.0);
+    v.rate = v.rate < 0.0 ? -r : r;
+    v.feed_rate = v.rate;
+    v.inv_abs_rate = 1.0 / r;
+    if (v.turn_left > 0) { // a turn's old read slides too
+        v.turn_rate = v.turn_rate < 0.0 ? -r : r;
+    }
 }
 
 bool VoicePool::try_to_live(Voice& v, std::int64_t now) noexcept
@@ -1618,6 +1737,7 @@ VoiceInfo VoicePool::layer_info(const Voice& v) const noexcept
     info.keymap_zone = v.keymap_zone; // issue #196
     info.out_left = v.out_l;
     info.out_right = v.out_r;
+    info.varispeed = v.source != KeySource::osc && v.varispeed; // issue #261
     return info;
 }
 
@@ -2454,6 +2574,49 @@ std::uint32_t VoicePool::render_voice(Voice& v, float* left, float* right, std::
     if (v.source == KeySource::osc) {
         return render_osc(v, left, right, frames);
     }
+    if (v.varispeed && v.glide_len > 0) {
+        return render_varispeed_glide(v, left, right, frames); // issue #261
+    }
+    return render_sample(v, left, right, frames);
+}
+
+std::uint32_t VoicePool::render_varispeed_glide(Voice& v, float* left, float* right, std::uint32_t frames) noexcept
+{
+    std::uint32_t done = 0;
+    while (done < frames && v.glide_len > 0) {
+        const std::int64_t into = v.frames_played - v.glide_at;
+        if (into >= static_cast<std::int64_t>(v.glide_len)) {
+            v.glide_len = 0; // on its note now
+            break;
+        }
+        // To the next step (or the slide's end), at the slide's rate at the
+        // step's first frame.
+        const std::int64_t step = varispeed_glide_step - into % varispeed_glide_step;
+        const std::int64_t left_frames = static_cast<std::int64_t>(v.glide_len) - into;
+        const auto n = static_cast<std::uint32_t>(
+            std::min<std::int64_t>({step, left_frames, static_cast<std::int64_t>(frames - done)}));
+        set_varispeed_rate(v, glide_offset(v, v.frames_played - (into % varispeed_glide_step))); // the step's first frame
+        const std::uint32_t e = render_sample(v, left + done, right + done, n);
+        if (e != still_sounding) {
+            return done + e;
+        }
+        done += n;
+    }
+    if (v.glide_len > 0 && v.frames_played - v.glide_at >= static_cast<std::int64_t>(v.glide_len)) {
+        v.glide_len = 0;
+    }
+    if (v.glide_len == 0) {
+        set_varispeed_rate(v, 0.0);
+    }
+    if (done == frames) {
+        return still_sounding;
+    }
+    const std::uint32_t e = render_sample(v, left + done, right + done, frames - done);
+    return e == still_sounding ? still_sounding : done + e;
+}
+
+std::uint32_t VoicePool::render_sample(Voice& v, float* left, float* right, std::uint32_t frames) noexcept
+{
     const bool live = v.source == KeySource::live; // a live voice takes a moved loop at its next chunk
     const bool stereo = v.sample->channel_count() == 2;
     switch (v.resampler) {

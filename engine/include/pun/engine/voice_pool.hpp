@@ -222,7 +222,20 @@
 // key's note_off. note_on returns A's aggregate: not_cached if any of A's
 // zones wasn't sounded for want of a copy, else live if any plays live,
 // else the first layer's source (last_b_source(): B's). The tape is off and
-// RESUME records no path in such a zone; legato() refuses (a fresh note).
+// RESUME records no path in such a zone; legato() refuses (a fresh note),
+// unless every held layer of the note is VARISPEED or an oscillator.
+//
+// VARISPEED keymap zones (issue #261, ADR 0307): such a zone's layer is a
+// root voice (KeySource::root) whatever the key: its zone's sample read
+// through the zone's resampler (sinc or linear) at
+//   rate = sample's rate / engine rate x 2^(shift / 12),
+//   shift = key - root + fine tune / 100,
+// with no pitch-cache copy and no live shifter (never not_cached). Its loop
+// and X-Fade are in the sample's frames, so they scale with the rate; FM
+// moves the read by periods of the sample's own pitch. GLIDE (legato) slides
+// the rate, linear in semitones, set every varispeed_glide_step frames from
+// the slide's start; the voice stays on its zone and sample (as tape would)
+// even past the zone's key range.
 //
 // Voice stealing, when note_on finds no free voice:
 //   1. if any voice is released (in its release ramp), the quietest of them
@@ -358,6 +371,9 @@ struct VoiceInfo {
     int keymap_zone = -1;
     float out_left = 1.0f;
     float out_right = 1.0f;
+    // VARISPEED (issue #261): the layer reads its keymap zone's sample at the
+    // pitch ratio (rate above includes it).
+    bool varispeed = false;
 };
 
 class VoicePool {
@@ -370,6 +386,9 @@ public:
 
     // Frames a live shifter is run for at a time (see the top of this file).
     static constexpr std::uint32_t shifter_chunk = 32;
+    // VARISPEED keymap zones (issue #261): a slide (GLIDE) sets the read's
+    // rate this often, in frames from the slide's start.
+    static constexpr std::uint32_t varispeed_glide_step = 16;
 
     // Allocates every slot. `voices` >= 1 playable voices plus `fade_slots`
     // slots where stolen voices fade out (0 allowed: stolen voices are cut),
@@ -451,7 +470,10 @@ public:
     // a layer can't slide (a stale copy, a sound changed since the note
     // started, B's pitch off the keyboard) or too few live shifters are
     // free. The key's RESUME path stops at the glide; the tape keeps the
-    // first key's.
+    // first key's. A zone with a keymap sound (issue #261): every held slot
+    // of `from` slides, each VARISPEED layer by its rate (on its own zone and
+    // sample, from that zone's root), set every varispeed_glide_step frames;
+    // false if any of their layers is neither VARISPEED nor an oscillator.
     bool legato(std::size_t z, const SamplerZone& zone, const void* owner, std::uint8_t from, std::uint8_t note,
                 std::uint32_t glide_frames, std::int64_t now) noexcept;
 
@@ -817,6 +839,12 @@ private:
         float out_l = 1.0f;
         float out_r = 1.0f;
         std::int16_t keymap_zone = -1;
+        // VARISPEED (issue #261, ADR 0307): a keymap zone read at the pitch
+        // ratio; base_rate is |rate| at its note (the glide's 0), and a
+        // glide sets |rate| = base_rate x 2^(glide offset / 12) every
+        // varispeed_glide_step frames.
+        bool varispeed = false;
+        double base_rate = 0.0;
     };
     // The layer's slide at its frames_played `played`, in semitones.
     [[nodiscard]] static double glide_offset(const Voice& v, std::int64_t played) noexcept
@@ -960,6 +988,20 @@ private:
     template <Resampler R, bool Stereo>
     void feed_any(Voice& v, R& resampler, std::uint32_t frames, std::int64_t played) noexcept;
     std::uint32_t render_voice(Voice& v, float* left, float* right, std::uint32_t frames) noexcept;
+    // A sample layer (any source but osc) through its resampler.
+    std::uint32_t render_sample(Voice& v, float* left, float* right, std::uint32_t frames) noexcept;
+    // VARISPEED (issue #261): a sliding layer in pieces of
+    // varispeed_glide_step frames (counted from the slide's start, so the
+    // output doesn't depend on how a render is split), each at the rate of
+    // the slide at its first frame; then as before.
+    std::uint32_t render_varispeed_glide(Voice& v, float* left, float* right, std::uint32_t frames) noexcept;
+    // |rate| = base_rate x 2^(semitones / 12), the voice's direction kept
+    // (and a turn's old read's).
+    static void set_varispeed_rate(Voice& v, double semitones) noexcept;
+    // GLIDE on a zone with a keymap sound (issue #261): every held layer of
+    // `from` slides if each is VARISPEED or an oscillator; else false.
+    bool legato_keymap(std::size_t zi, const SamplerZone& zone, std::uint8_t from, std::uint8_t note,
+                       std::uint32_t glide_frames) noexcept;
     // An oscillator layer (issue #168): the frame it ended at (its envelope), or still_sounding.
     std::uint32_t render_osc(Voice& v, float* left, float* right, std::uint32_t frames) noexcept;
     // `Glide` (ADR 0205): the pitch frame by frame, along the layer's slide.
@@ -1109,6 +1151,9 @@ private:
         float out_l = 1.0f;
         float out_r = 1.0f;
         std::int16_t keymap_zone = -1;
+        // VARISPEED (issue #261): the sample read at rate_scale x its rate.
+        bool varispeed = false;
+        double rate_scale = 1.0;
     };
     [[nodiscard]] Pick pick(const SoundView& sound, const void* owner, const PitchSet* pitches, std::uint8_t note,
                             bool may_play_uncached, std::size_t free_shifters) const noexcept;

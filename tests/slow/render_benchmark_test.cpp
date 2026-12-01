@@ -81,6 +81,10 @@
 // KEYMAP rows (issue #196, ADR 0223; "keymap"): cache with the sound a keymap of 3
 // velocity layers x 8 key ranges (24 zones over keys 28-59), each voice's velocity picking a
 // layer, every zone's keys cached first: 64 cached voices across the zones. Gated.
+// KEYMAP VARISPEED rows (issue #261, ADR 0307; "keymap-vs"): keymap with every
+// zone VARISPEED: no copies, each voice reads its zone's sample at the pitch
+// ratio (-1 to +2 semitones, so above the root the sinc reads widen). Gated;
+// its mean reported against keymap's.
 // SPECTRUM rows (issue #223, ADR 0249; "spectrum"): cache with 8 analysis
 // taps on, MAIN and the POST of tracks 1-7 (the voices on track 1, the
 // other six read as silence), each read every 12 blocks (about 30 Hz)
@@ -111,7 +115,7 @@
 // Quick mode (issue #67): the environment variable PUN_BENCH_ROWS, a comma
 // list of row families (Row::family(): root, cache, live, c+4 ... c+24,
 // ab-r, ab-c, flt-r, flt-c, t16-r, t16-c, t16-fx, mod16, t16-dist, t16-dist50, t16-lofi, t16-pan, t16-delay, t16-reverb, t16-eq,
-// t16-compfx, t16-comp, t16-x8, master, osc, fm, glide, stretch, keymap, spectrum, blocks, rates, churn, clips, swaps; "smoke" for none), runs only those
+// t16-compfx, t16-comp, t16-x8, master, osc, fm, glide, stretch, keymap, keymap-vs, spectrum, blocks, rates, churn, clips, swaps; "smoke" for none), runs only those
 // rows, every layout and resampler, plus a fixed smoke set (in_smoke_set),
 // with the same plan and gate. Unset: every row. An unknown name fails.
 //
@@ -260,6 +264,7 @@ struct Row {
     bool glide = false;       // issue #179: c+8 with the live voices GLIDE's, on tracks 1-8 ("glide")
     bool stretch = false;     // issue #188: cache on a BARS sound with KEEP PITCH, its stretched copy playing ("stretch")
     bool keymap = false;      // issue #196: 64 voices over the zones of a 3-layer keymap, cached ("keymap")
+    bool varispeed = false;   // issue #261: with keymap, every zone VARISPEED, nothing cached ("keymap-vs")
     bool spectrum = false;    // issue #223: cache with 8 analysis taps, MAIN + 7 tracks' POST ("spectrum")
     std::uint32_t block = 128;
     double rate = 48000.0;
@@ -274,7 +279,7 @@ struct Row {
     [[nodiscard]] std::string keys_label() const
     {
         if (keymap) {
-            return "keymap";
+            return varispeed ? "keymap-vs" : "keymap";
         }
         if (spectrum) {
             return "spectrum";
@@ -533,6 +538,7 @@ std::unique_ptr<ProjectSnapshot> snapshot_for(const Row& row, const Samples& sam
                 z.root_key = static_cast<std::uint8_t>(z.key_lo + 1);
                 z.vel_lo = static_cast<std::uint8_t>(layer == 0 ? 1 : layer == 1 ? 43 : 85);
                 z.vel_hi = static_cast<std::uint8_t>(layer == 0 ? 42 : layer == 1 ? 84 : 127);
+                z.varispeed = row.varispeed; // issue #261
                 zones.push_back(z);
             }
         }
@@ -578,8 +584,9 @@ struct Engines {
     std::unique_ptr<Engine> glide[2];
     // KEEP PITCH (issue #188): the stretched copy rendered first, then cached.
     std::unique_ptr<Engine> stretch[2];
-    // Keymaps (issue #196): every zone's keys cached first.
-    std::unique_ptr<Engine> keymap[2];
+    // Keymaps (issue #196): every zone's keys cached first; [1]: every zone
+    // VARISPEED (issue #261), nothing to cache.
+    std::unique_ptr<Engine> keymap[2][2];
     double fill_seconds[2] = {0.0, 0.0}; // of `cached`
 
     Engine& get(const Row& row, const Samples& samples)
@@ -611,7 +618,7 @@ struct Engines {
             return *slot;
         }
         if (row.keymap) {
-            auto& slot = keymap[s];
+            auto& slot = keymap[row.varispeed ? 1 : 0][s];
             if (!slot) {
                 EngineConfig config = pun::test::manual_pitch_cache({}, 0);
                 config.command_capacity = 4096;
@@ -624,7 +631,10 @@ struct Engines {
                     keys.push_back(static_cast<std::uint8_t>(k));
                 }
                 slot->request_pitch_keys(0, keys);
-                (void)slot->pitch_cache(0, pun::engine::SoundSlot::a).render_all();
+                const std::size_t copies = slot->pitch_cache(0, pun::engine::SoundSlot::a).render_all();
+                if (row.varispeed) {
+                    REQUIRE(copies == 0); // issue #261: VARISPEED zones have none
+                }
             }
             return *slot;
         }
@@ -1303,6 +1313,10 @@ std::vector<Row> benchmark_rows()
             // KEYMAP (issue #196): 64 cached voices over the zones of a 3-layer keymap. Gated.
             add(Kind::sustained, Keys::cached, 64, 128, 48000.0);
             rows.back().keymap = true;
+            // KEYMAP VARISPEED (issue #261): the same keymap, every zone VARISPEED. Gated.
+            add(Kind::sustained, Keys::cached, 64, 128, 48000.0);
+            rows.back().keymap = true;
+            rows.back().varispeed = true;
             // SPECTRUM (issue #223): cache with 8 analysis taps on. Gated.
             add(Kind::sustained, Keys::cached, 64, 128, 48000.0);
             rows.back().spectrum = true;
@@ -1732,6 +1746,28 @@ TEST_CASE("render benchmark: CPU per voice and worst-case block time", "[benchma
         std::printf("  %-6s %-6s spectrum mean %.1f us, cache %.1f us: %+.1f%% (%+.1f us = %+.2f%% of the block): %s\n",
                     r.row.stereo ? "stereo" : "mono", r.row.resampler.name, r.mean_us, base->mean_us, over,
                     r.mean_us - base->mean_us, r.pct(r.mean_us - base->mean_us), over <= 2.0 ? "within" : "over");
+    }
+    // Issue #261 (ADR 0307): VARISPEED zones (a resampler read at the pitch
+    // ratio) against the same keymap played from cached copies; reported.
+    std::printf("\nkeymap-vs (ADR 0307: VARISPEED zones' mean against keymap's cached copies, same layout and "
+                "resampler; reported):\n");
+    for (const Result& r : results) {
+        if (!r.row.keymap || !r.row.varispeed || !r.row.gate_setting()) {
+            continue;
+        }
+        const auto base = std::find_if(results.begin(), results.end(), [&](const Result& b) {
+            return b.row.family() == "keymap" && b.row.stereo == r.row.stereo &&
+                   b.row.resampler.kind == r.row.resampler.kind && b.row.gate_setting();
+        });
+        if (base == results.end()) {
+            std::printf("  %-6s %-6s keymap-vs mean %.1f us: no keymap row ran (run keymap,keymap-vs)\n",
+                        r.row.stereo ? "stereo" : "mono", r.row.resampler.name, r.mean_us);
+            continue;
+        }
+        const double over = 100.0 * (r.mean_us / base->mean_us - 1.0);
+        std::printf("  %-6s %-6s keymap-vs mean %.1f us, keymap %.1f us: %+.1f%% (%+.1f us = %+.2f%% of the block)\n",
+                    r.row.stereo ? "stereo" : "mono", r.row.resampler.name, r.mean_us, base->mean_us, over,
+                    r.mean_us - base->mean_us, r.pct(r.mean_us - base->mean_us));
     }
     std::printf("  %s%s\n", pun::test::is_release_build() ? (gate_ok ? "PASS" : "FAIL")
                                                          : (gate_ok ? "pass (debug: not gated)"
