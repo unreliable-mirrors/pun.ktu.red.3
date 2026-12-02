@@ -74,11 +74,11 @@ cp "$root/packaging/linux/$name.desktop" "$appdir/usr/share/applications/$name.d
 # The icon: the logo as on the site's hero, in three lines, on the site's
 # void: PUN.K in pink, TU. and RED in paper, /3 in green (256 x 256).
 font="$root/assets/fonts/OCRA.otf"
-convert -size 256x256 xc:'#0b0614' -font "$font" -kerning -3 -pointsize 84 \
-    -fill '#ff2fb4' -annotate +8+80 'PUN.K' \
-    -fill '#e9e4d6' -annotate +8+156 'TU.' \
-    -fill '#e9e4d6' -annotate +8+232 'RED' \
-    -fill '#00ff66' -pointsize 46 -annotate +156+198 '/3' \
+convert -size 256x256 xc:'#0b0614' -font "$font" -kerning -3 -pointsize 72 \
+    -fill '#ff2fb4' -annotate +10+83 'PUN.K' \
+    -fill '#e9e4d6' -annotate +10+153 'TU.' \
+    -fill '#e9e4d6' -annotate +10+223 'RED' \
+    -fill '#00ff66' -pointsize 40 -annotate +154+201 '/3' \
     -strip "PNG32:$appdir/$name.png"
 cp "$appdir/$name.png" "$icons/$name.png"
 ln -s "$name.png" "$appdir/.DirIcon"
