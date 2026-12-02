@@ -1,0 +1,206 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 unreliable-mirrors
+
+# Builds in the cloud (ADR 0311, issue #266): on every push to main and on
+# pull requests, each platform builds its release and debug presets and runs
+# the fast suite (release) and the audio-thread guard tests (debug).
+#
+# - No benchmarks: `-L slow` never runs here; the runners' timing is noise.
+# - No ASIO SDK (it is never committed or uploaded): Windows builds WASAPI
+#   only, with PUN_ENABLE_ASIO=OFF to say so.
+# - No secrets: the workflow needs none.
+# - The FetchContent downloads (JUCE, Catch2, Signalsmith) are cached per
+#   preset, keyed on the CMake files; the compiled objects are not.
+
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+# A newer push to the same pull request cancels its older run; runs on main
+# all finish.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  windows:
+    name: Windows (MSVC)
+    runs-on: windows-latest
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Restore FetchContent downloads
+        id: deps
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            build/release/_deps/*-src
+            build/release/_deps/*-subbuild
+            build/debug/_deps/*-src
+            build/debug/_deps/*-subbuild
+          key: fetchcontent-windows-${{ hashFiles('CMakeLists.txt', 'CMakePresets.json', 'cmake/**') }}
+
+      # Each step is a new shell: scripts/dev-env.ps1 loads the MSVC x64
+      # environment (vcvars64, the bundled CMake and Ninja) into each one.
+      - name: Configure
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          . .\scripts\dev-env.ps1
+          cmake --version
+          cmake --preset release -DPUN_ENABLE_ASIO=OFF
+          cmake --preset debug -DPUN_ENABLE_ASIO=OFF
+
+      - name: Save FetchContent downloads
+        if: steps.deps.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            build/release/_deps/*-src
+            build/release/_deps/*-subbuild
+            build/debug/_deps/*-src
+            build/debug/_deps/*-subbuild
+          key: ${{ steps.deps.outputs.cache-primary-key }}
+
+      - name: Build release
+        run: |
+          . .\scripts\dev-env.ps1
+          cmake --build --preset release
+
+      - name: Build debug
+        run: |
+          . .\scripts\dev-env.ps1
+          cmake --build --preset debug
+
+      # One test per core: the presets' 12 jobs suit a 16-thread desktop,
+      # not a 4-core runner.
+      - name: Fast suite (release)
+        run: |
+          . .\scripts\dev-env.ps1
+          ctest --preset release -L fast --parallel $env:NUMBER_OF_PROCESSORS
+
+      - name: Guard tests (debug)
+        run: |
+          . .\scripts\dev-env.ps1
+          ctest --preset debug -L rt-guard --parallel $env:NUMBER_OF_PROCESSORS
+
+  ubuntu:
+    name: Ubuntu 24.04 (GCC)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+
+      # The README's packages (Building, Linux), JACK and Xvfb included.
+      - name: Install packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential ninja-build pkg-config \
+            libasound2-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxext-dev \
+            libfreetype-dev libfontconfig1-dev libgl-dev libcurl4-openssl-dev \
+            libjack-jackd2-dev xvfb
+
+      - name: Restore FetchContent downloads
+        id: deps
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            build/linux-release/_deps/*-src
+            build/linux-release/_deps/*-subbuild
+            build/linux-debug/_deps/*-src
+            build/linux-debug/_deps/*-subbuild
+          key: fetchcontent-ubuntu-${{ hashFiles('CMakeLists.txt', 'CMakePresets.json', 'cmake/**') }}
+
+      - name: Configure
+        run: |
+          cmake --version
+          g++ --version
+          cmake --preset linux-release
+          cmake --preset linux-debug
+
+      - name: Save FetchContent downloads
+        if: steps.deps.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            build/linux-release/_deps/*-src
+            build/linux-release/_deps/*-subbuild
+            build/linux-debug/_deps/*-src
+            build/linux-debug/_deps/*-subbuild
+          key: ${{ steps.deps.outputs.cache-primary-key }}
+
+      - name: Build release
+        run: cmake --build --preset linux-release
+
+      - name: Build debug
+        run: cmake --build --preset linux-debug
+
+      # The window tests need a display: Xvfb (ADR 0313).
+      - name: Fast suite (release)
+        run: xvfb-run -a ctest --preset linux-release -L fast --parallel "$(nproc)"
+
+      - name: Guard tests (debug)
+        run: ctest --preset linux-debug -L rt-guard --parallel "$(nproc)"
+
+  macos:
+    name: macOS (Apple Clang)
+    # Off until #268 adds the macOS presets (macos-release / macos-debug, the
+    # universal build) and macOS's render hashes; #268 removes this line.
+    if: false
+    runs-on: macos-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install packages
+        run: brew install ninja
+
+      - name: Restore FetchContent downloads
+        id: deps
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            build/macos-release/_deps/*-src
+            build/macos-release/_deps/*-subbuild
+            build/macos-debug/_deps/*-src
+            build/macos-debug/_deps/*-subbuild
+          key: fetchcontent-macos-${{ hashFiles('CMakeLists.txt', 'CMakePresets.json', 'cmake/**') }}
+
+      - name: Configure
+        run: |
+          cmake --version
+          cmake --preset macos-release
+          cmake --preset macos-debug
+
+      - name: Save FetchContent downloads
+        if: steps.deps.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            build/macos-release/_deps/*-src
+            build/macos-release/_deps/*-subbuild
+            build/macos-debug/_deps/*-src
+            build/macos-debug/_deps/*-subbuild
+          key: ${{ steps.deps.outputs.cache-primary-key }}
+
+      - name: Build release
+        run: cmake --build --preset macos-release
+
+      - name: Build debug
+        run: cmake --build --preset macos-debug
+
+      - name: Fast suite (release)
+        run: ctest --preset macos-release -L fast --parallel "$(sysctl -n hw.ncpu)"
+
+      - name: Guard tests (debug)
+        run: ctest --preset macos-debug -L rt-guard --parallel "$(sysctl -n hw.ncpu)"
