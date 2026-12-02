@@ -466,7 +466,7 @@ public:
         // The device opens after the window is shown (issue #8, ADR 0023):
         // one attempt per message-loop turn, each timed and logged.
         const std::unique_ptr<juce::XmlElement> saved = only_driver.isEmpty() ? settings_->load() : nullptr;
-        adapter_->on_attempt = [this](const platform::OpenAttempt& a) {
+        adapter_->on_attempt = [](const platform::OpenAttempt& a) {
             log(juce::String("open attempt: ") + (a.saved ? "saved " : "") + "\"" + a.type + "\" \""
                 + (a.output.isNotEmpty() ? a.output : a.input) + "\": " + (a.opened ? "opened" : "failed") + " in "
                 + juce::String(a.ms, 1) + " ms"

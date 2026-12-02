@@ -974,7 +974,7 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
     panel_knobs_->read_choice = [this](const std::string& action) { return choice_index(action); };
     panel_knobs_->set_choice = [this](const std::string& action, int option) { set_choice(action, option); };
     panel_knobs_->paused = [this] { return top_bar_.learn().on(); };
-    panel_knobs_->clock = [this] { return now_ms(); };
+    panel_knobs_->clock = [] { return now_ms(); };
     panel_knobs_->knob_number = [this](const engine::AppAction& knob) { return knob_number(knob); };
     panel_knobs_->knob_count = [this] { return knob_count(); };
     panel_knobs_->add_source(track_fx_, [this] { return track_fx_.knob_panels(); });

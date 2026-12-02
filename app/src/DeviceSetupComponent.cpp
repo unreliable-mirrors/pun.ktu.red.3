@@ -480,9 +480,9 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
                 trem_rate_.addItem(T::division_name(d, f), 1 + d * T::feel_count + f);
             }
         }
-        const int free_id = 1 + T::division_count * T::feel_count;
+        constexpr int free_id = 1 + T::division_count * T::feel_count;
         trem_rate_.addItem("FREE", free_id);
-        trem_rate_.onChange = [this, free_id] {
+        trem_rate_.onChange = [this] {
             const int id = trem_rate_.getSelectedId();
             if (id <= 0) {
                 return;
