@@ -42,13 +42,46 @@
         "PUN_BUILD_APP": "OFF",
         "PUN_ENABLE_ASAN": "ON"
       }
+    },
+    {
+      "name": "linux-gcc",
+      "hidden": true,
+      "description": "GCC + Ninja on a Linux host (ADR 0311). Check the tools with scripts/dev-env.sh.",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_C_COMPILER": "gcc",
+        "CMAKE_CXX_COMPILER": "g++"
+      },
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Linux" }
+    },
+    {
+      "name": "linux-debug",
+      "displayName": "Debug (GCC, Ninja, Linux)",
+      "inherits": "linux-gcc",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug" }
+    },
+    {
+      "name": "linux-release",
+      "displayName": "Release (GCC, Ninja, Linux)",
+      "inherits": "linux-gcc",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
+    },
+    {
+      "name": "linux-dist",
+      "displayName": "Shipping build: Release with link-time optimisation (GCC, Ninja, Linux)",
+      "inherits": "linux-gcc",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release", "PUN_LTO": "ON" }
     }
   ],
   "buildPresets": [
     { "name": "debug", "configurePreset": "debug" },
     { "name": "release", "configurePreset": "release" },
     { "name": "dist", "configurePreset": "dist" },
-    { "name": "debug-asan", "configurePreset": "debug-asan" }
+    { "name": "debug-asan", "configurePreset": "debug-asan" },
+    { "name": "linux-debug", "configurePreset": "linux-debug" },
+    { "name": "linux-release", "configurePreset": "linux-release" },
+    { "name": "linux-dist", "configurePreset": "linux-dist" }
   ],
   "testPresets": [
     {
@@ -60,6 +93,9 @@
     { "name": "debug", "inherits": "test-defaults", "configurePreset": "debug" },
     { "name": "release", "inherits": "test-defaults", "configurePreset": "release" },
     { "name": "dist", "inherits": "test-defaults", "configurePreset": "dist" },
-    { "name": "debug-asan", "inherits": "test-defaults", "configurePreset": "debug-asan" }
+    { "name": "debug-asan", "inherits": "test-defaults", "configurePreset": "debug-asan" },
+    { "name": "linux-debug", "inherits": "test-defaults", "configurePreset": "linux-debug" },
+    { "name": "linux-release", "inherits": "test-defaults", "configurePreset": "linux-release" },
+    { "name": "linux-dist", "inherits": "test-defaults", "configurePreset": "linux-dist" }
   ]
 }

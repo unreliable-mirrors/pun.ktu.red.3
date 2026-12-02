@@ -3,3 +3,5 @@
 # Fonts are binary: no line-ending conversion, no text diffs
 *.otf binary
 *.ttf binary
+# Shell scripts run on Linux and macOS: LF endings even in a Windows checkout
+*.sh text eol=lf

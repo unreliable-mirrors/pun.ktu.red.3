@@ -21,6 +21,34 @@ To hear the engine without a device, render it offline to a WAV file: `.\build\r
 
 The `debug-asan` preset builds the engine and tests only (no JUCE) with AddressSanitizer. Configuring fails if the `engine` target links JUCE or anything from `platform/`/`app/`, or sees their include paths.
 
+## Building (Linux, GCC)
+
+The Linux build (ADR 0311) uses GCC, CMake 3.25+ and Ninja, and the system libraries JUCE builds against. On Ubuntu 24.04 (also under WSL2) or Debian:
+
+```sh
+sudo apt install build-essential cmake ninja-build pkg-config \
+    libasound2-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxext-dev \
+    libfreetype-dev libfontconfig1-dev libgl-dev libcurl4-openssl-dev
+sudo apt install libjack-jackd2-dev   # optional: JACK
+sudo apt install xvfb                 # optional: runs the window tests without a display
+```
+
+Then, from the repo root:
+
+```sh
+. ./scripts/dev-env.sh                    # checks the tools and packages (nothing to load on Linux)
+cmake --preset linux-debug                # configure (also: linux-release, linux-dist)
+cmake --build --preset linux-debug
+cmake --preset linux-release
+cmake --build --preset linux-release
+ctest --preset linux-release -L fast      # fast suite
+ctest --preset linux-debug -L rt-guard    # audio-thread guard tests (debug build)
+./scripts/bench.sh t16-dist,c+8           # render benchmark, quick mode (no families: the full run)
+./build/linux-debug/app/app_artefacts/Debug/pun.ktu.red.3
+```
+
+The Linux build is new: until the code is fixed for GCC (issue #265) it stops on compile errors, and configuring with `-DPUN_WARNINGS_AS_ERRORS=OFF` keeps GCC's warnings from stopping it too. The presets build into `build/linux-debug`, `build/linux-release` and `build/linux-dist` (the shipping build, with link-time optimisation). `scripts/make-instruments-pack.sh` takes the same arguments as the PowerShell version. Under WSL2, keep the checkout in the Linux file system (e.g. `~/src`), not under `/mnt/c`: builds there are much slower.
+
 ## Audio devices and ASIO
 
 The app opens on the screen frame (ADR 0048, drawn through OpenGL; its blocks are placeholders for now). Start it with `--utility` to also open the device setup and diagnostics window (driver type, devices, rate, buffer size, input and output channels, reported latency, engine CPU load, an input meter, MIDI inputs and what the keyboard plays). Without saved settings it tries ASIO, then WASAPI exclusive, then WASAPI shared; what you pick is saved in `%APPDATA%\pun.ktu.red.3\audio-device.xml`, with a log next to it (`pun.ktu.red.3.log`). Diagnostic options: `--settings=<file>`, `--driver=<type>` (e.g. `"--driver=Windows Audio"`), `--mapping=<file>`, `--write-default-mapping=<file>`, `--play-test-note`, `--quit-after=<seconds>`, and for the frame `--size=<w>x<h>`, `--view=scenes`, `--bottom=64|220|400`, `--no-visuals`, `--no-opengl`, `--snapshot=<png>`, `--measure-frames=<seconds>` (ADR 0101).
