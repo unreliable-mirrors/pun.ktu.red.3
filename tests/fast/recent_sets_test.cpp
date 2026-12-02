@@ -19,6 +19,14 @@
 namespace fs = std::filesystem;
 namespace u = pun::ui;
 
+// The cases written with Windows paths (drive letters, backslashes, any case)
+// run on Windows; elsewhere the POSIX case at the end stands in (issue #265).
+#if defined(_WIN32)
+#define WINDOWS_PATHS_ONLY() (void)0
+#else
+#define WINDOWS_PATHS_ONLY() SKIP("Windows paths: drive letters, backslashes, any case")
+#endif
+
 namespace {
 
 fs::path p(const char* s) { return fs::path(s); }
@@ -27,6 +35,7 @@ fs::path p(const char* s) { return fs::path(s); }
 
 TEST_CASE("recent sets: push puts the set on top, newest first, without duplicates, at most 8", "[sets]")
 {
+    WINDOWS_PATHS_ONLY();
     u::RecentSets r;
     CHECK(r.empty());
     CHECK_FALSE(r.push({})); // an empty path is ignored
@@ -47,7 +56,11 @@ TEST_CASE("recent sets: push puts the set on top, newest first, without duplicat
 
     // The cap: the oldest goes.
     for (int i = 0; i < 10; ++i) {
-        (void)r.push(fs::path("C:/sets/n" + std::to_string(i) + ".punset"));
+        // appended, not +: GCC 13 at -O3 warns falsely (-Warray-bounds) on its moves
+        std::string name = "C:/sets/n";
+        name += std::to_string(i);
+        name += ".punset";
+        (void)r.push(fs::path(name));
     }
     REQUIRE(r.size() == u::recent_sets_max);
     CHECK(r.paths()[0] == p("C:\\sets\\n9.punset"));
@@ -60,6 +73,7 @@ TEST_CASE("recent sets: push puts the set on top, newest first, without duplicat
 
 TEST_CASE("recent sets: the same set ignores case, separators and dots", "[sets]")
 {
+    WINDOWS_PATHS_ONLY();
     CHECK(u::same_set_path(p("C:/Sets/Gig.punset"), p("c:\\sets\\GIG.PUNSET")));
     CHECK(u::same_set_path(p("C:/sets/x/../gig.punset"), p("C:/sets/gig.punset")));
     CHECK_FALSE(u::same_set_path(p("C:/sets/gig.punset"), p("C:/old/gig.punset")));
@@ -69,6 +83,7 @@ TEST_CASE("recent sets: the same set ignores case, separators and dots", "[sets]
 TEST_CASE("recent sets: the submenu shows names, the folder when names clash, missing files and CLEAR LIST",
           "[sets]")
 {
+    WINDOWS_PATHS_ONLY();
     u::RecentSets r;
     auto menu = u::recent_set_menu(r, nullptr);
     CHECK(menu.items.empty());
@@ -101,6 +116,7 @@ TEST_CASE("recent sets: the submenu shows names, the folder when names clash, mi
 
 TEST_CASE("recent sets: the settings form round-trips; a corrupt one is an empty list", "[sets]")
 {
+    WINDOWS_PATHS_ONLY();
     u::RecentSets r;
     (void)r.push(p("C:/sets/a.punset"));
     (void)r.push(fs::path(u8"C:/Users/Zoë/sets/Fête.punset"));
@@ -133,4 +149,54 @@ TEST_CASE("recent sets: the settings form round-trips; a corrupt one is an empty
     const auto partly = u::parse_recent_sets(std::string(u::recent_sets_header) + "\n\xff\xfe\nC:\\sets\\a.punset\n");
     REQUIRE(partly.size() == 1);
     CHECK(partly.paths()[0] == p("C:\\sets\\a.punset"));
+}
+
+TEST_CASE("recent sets: POSIX paths are normalised, newest first, at most 8, labelled and round-trip", "[sets]")
+{
+#if defined(_WIN32)
+    SKIP("POSIX paths (the cases above are Windows')");
+#else
+    u::RecentSets r;
+    CHECK(r.push(p("/home/me/sets/a.punset")));
+    CHECK(r.push(p("/home/me/sets/b.punset")));
+    // Again, spelt differently: moved to the top, not added.
+    CHECK(r.push(p("/home/me/sets/./x/../a.punset")));
+    REQUIRE(r.size() == 2);
+    CHECK(r.paths()[0] == p("/home/me/sets/a.punset"));
+    CHECK(r.paths()[1] == p("/home/me/sets/b.punset"));
+    CHECK(u::same_set_path(p("/sets/x/../gig.punset"), p("/sets/gig.punset")));
+    CHECK(u::same_set_path(p("/sets/old/"), p("/sets/old")));
+#if defined(__APPLE__)
+    CHECK(u::same_set_path(p("/sets/Gig.punset"), p("/sets/gig.punset"))); // the Mac's file system ignores case
+#else
+    CHECK_FALSE(u::same_set_path(p("/sets/Gig.punset"), p("/sets/gig.punset"))); // Linux's doesn't
+#endif
+
+    // Names clash: the folder, or the whole path when the folders do too.
+    (void)r.push(p("/old/sets/Gig.punset"));
+    (void)r.push(p("/new/Gig.punset"));
+    (void)r.push(p("/backup/sets/Gig.punset"));
+    const auto menu = u::recent_set_menu(r, nullptr);
+    REQUIRE(menu.items.size() == 5);
+    CHECK(menu.items[0].label == "GIG  (/backup/sets)");
+    CHECK(menu.items[1].label == "GIG  (NEW)");
+    CHECK(menu.items[2].label == "GIG  (/old/sets)");
+
+    // The settings form round-trips, a name outside ASCII included.
+    (void)r.push(fs::path(u8"/home/Zoë/sets/Fête.punset"));
+    const auto back = u::parse_recent_sets(u::recent_sets_text(r));
+    CHECK(back.paths() == r.paths());
+    CHECK(back.paths()[0] == fs::path(u8"/home/Zoë/sets/Fête.punset"));
+
+    // The cap: the oldest goes.
+    for (int i = 0; i < 10; ++i) {
+        std::string name = "/sets/n"; // appended, not +: see the first case
+        name += std::to_string(i);
+        name += ".punset";
+        (void)r.push(fs::path(name));
+    }
+    REQUIRE(r.size() == u::recent_sets_max);
+    CHECK(r.paths()[0] == p("/sets/n9.punset"));
+    CHECK(r.paths()[7] == p("/sets/n2.punset"));
+#endif
 }

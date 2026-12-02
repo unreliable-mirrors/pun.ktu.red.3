@@ -8,6 +8,7 @@
 // default) is the tape as built in ADR 0047.
 
 #include "support/offline_render.hpp"
+#include "support/platform_hash.hpp"
 #include "support/realtime_stress.hpp"
 #include "support/test_samples.hpp"
 
@@ -141,7 +142,7 @@ TEST_CASE("RESTART renders bit-identically to the tape as built before tape mode
     // The hash the code before tape modes (f25363e) renders, in debug and
     // release alike.
     std::printf("RESTART hash: %016llx\n", static_cast<unsigned long long>(h));
-    CHECK(h == 0x8872966218a8077dull);
+    CHECK(h == pun::test::platform_hash(0x8872966218a8077dull, 0x75b30390e1ec39a5ull));
     CHECK(TapeLength{}.mode == TapeMode::restart);
 }
 

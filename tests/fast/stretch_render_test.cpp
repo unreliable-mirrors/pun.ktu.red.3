@@ -11,6 +11,7 @@
 // deterministic; and the audio thread never allocates or locks through it.
 
 #include "support/offline_render.hpp"
+#include "support/platform_hash.hpp"
 #include "support/realtime_stress.hpp"
 #include "support/signal_analysis.hpp"
 #include "support/test_samples.hpp"
@@ -218,7 +219,7 @@ std::int64_t first_above(const Sample& s, std::int64_t from, float threshold)
 TEST_CASE("stretch: an old set (KEEP PITCH off) renders bit for bit as before", "[stretch][sets]")
 {
     // Taken on origin/main before issue #188, in release and debug alike.
-    constexpr std::uint64_t reference = 12463585908307740721ull;
+    constexpr std::uint64_t reference = pun::test::platform_hash(12463585908307740721ull, 17615474418286769273ull);
     const HashSink old = export_hash(bars_set(false));
     CHECK(old.frames == 201600);
     CHECK(old.hash == reference);
@@ -232,7 +233,7 @@ TEST_CASE("warp: a set without warp markers renders bit for bit as before", "[st
 {
     // Issue #190: KEEP PITCH on, no markers; taken on origin/main (fa59ba2)
     // before warp existed.
-    constexpr std::uint64_t reference = 6468234987368691509ull;
+    constexpr std::uint64_t reference = pun::test::platform_hash(6468234987368691509ull, 4564819085227792445ull);
     const HashSink kept = export_hash(bars_set(true));
     CHECK(kept.frames == 201600);
     CHECK(kept.hash == reference);

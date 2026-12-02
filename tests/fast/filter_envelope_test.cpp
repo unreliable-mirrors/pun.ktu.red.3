@@ -8,6 +8,7 @@
 // takes the amp ADSR (VEL 0) and renders exactly as it did.
 
 #include "support/offline_render.hpp"
+#include "support/platform_hash.hpp"
 #include "support/realtime_stress.hpp"
 #include "support/test_samples.hpp"
 
@@ -340,8 +341,8 @@ TEST_CASE("filter envelope: a set from before it (the amp ADSR copied in, VEL 0)
 {
     // The hashes of the same scenes rendered at 5f67186, before ADR 0174,
     // when Env followed the amp envelope.
-    CHECK(fnv1a(old_set_scene(FilterType::low_pass, 3.5)) == 0x822ff25eca6a5923ull);
-    CHECK(fnv1a(old_set_scene(FilterType::band_pass, -2.0)) == 0x1106a4a183030f9bull);
+    CHECK(fnv1a(old_set_scene(FilterType::low_pass, 3.5)) == pun::test::platform_hash(0x822ff25eca6a5923ull, 0x5974e4c6be4d5093ull));
+    CHECK(fnv1a(old_set_scene(FilterType::band_pass, -2.0)) == pun::test::platform_hash(0x1106a4a183030f9bull, 0xee31c537f182ea93ull));
 }
 
 TEST_CASE("filter envelope changes every block run under the audio-thread guard",

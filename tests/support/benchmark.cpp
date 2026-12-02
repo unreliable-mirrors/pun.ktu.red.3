@@ -150,6 +150,10 @@ std::string build_description()
 #endif
 #if defined(_MSC_VER)
     build += ", MSVC " + std::to_string(_MSC_FULL_VER);
+#elif defined(__clang__)
+    build += ", Clang " __clang_version__;
+#elif defined(__GNUC__)
+    build += ", GCC " __VERSION__;
 #endif
     return build;
 }

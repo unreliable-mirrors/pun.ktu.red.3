@@ -49,9 +49,14 @@ TEST_CASE("capture flags: no folder asks for nothing, a folder needs a frame cou
     CHECK(plain.spec->count == 180);
     CHECK(plain.spec->fps == 30.0);
 
-    const auto ntsc = parse_capture("C:\\shots", "3", "29.97", cwd);
+#if defined(_WIN32)
+    const char* const absolute = "C:\\shots";
+#else
+    const char* const absolute = "/tmp/shots";
+#endif
+    const auto ntsc = parse_capture(absolute, "3", "29.97", cwd);
     REQUIRE(ntsc.spec.has_value());
-    CHECK(ntsc.spec->folder == juce::File("C:\\shots"));
+    CHECK(ntsc.spec->folder == juce::File(absolute));
     CHECK(ntsc.spec->fps == Catch::Approx(29.97));
     CHECK(parse_capture("frames", "3", "60", cwd).spec->fps == 60.0);
 

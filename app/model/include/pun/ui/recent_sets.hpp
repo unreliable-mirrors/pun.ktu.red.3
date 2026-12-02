@@ -32,7 +32,7 @@ inline constexpr std::size_t recent_sets_max = 8;
 inline constexpr std::string_view recent_sets_header = "pun.ktu.red.3 recent sets 1";
 
 // The same set: equal once normalised (lexically, with the preferred
-// separator), ignoring case.
+// separator), ignoring case on Windows and macOS (not on Linux).
 [[nodiscard]] bool same_set_path(const std::filesystem::path& a, const std::filesystem::path& b);
 
 class RecentSets {

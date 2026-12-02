@@ -418,6 +418,14 @@ if(TARGET ui_model AND TARGET ui_controls)
         support/pump_messages.cpp
         support/ui_clock.cpp)
     target_link_libraries(tests_app_fast PRIVATE ui_model ui_controls platform engine_alloc_hook Catch2::Catch2WithMain)
+    # Issue #265: on Linux a failed X request (a window manager's atom that a
+    # bare Xvfb lacks) is ignored, as the app's JUCE handler does, instead of
+    # ending the test (support/x11_errors.cpp).
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        find_package(X11 REQUIRED)
+        target_sources(tests_app_fast PRIVATE support/x11_errors.cpp)
+        target_link_libraries(tests_app_fast PRIVATE X11::X11)
+    endif()
     target_include_directories(tests_app_fast PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
     # Issue #89: the shipped default GIFs.
     target_compile_definitions(tests_app_fast PRIVATE PUN_ASSETS_DIR="${PROJECT_SOURCE_DIR}/assets")

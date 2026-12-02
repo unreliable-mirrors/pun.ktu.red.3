@@ -21,9 +21,12 @@ std::wstring folded(const std::filesystem::path& p)
     while (s.size() > 1 && (s.back() == L'\\' || s.back() == L'/')) {
         s.pop_back();
     }
+#if defined(_WIN32) || defined(__APPLE__)
+    // Their file systems ignore case (by default on a Mac); Linux's don't.
     for (wchar_t& c : s) {
         c = static_cast<wchar_t>(std::towlower(static_cast<std::wint_t>(c)));
     }
+#endif
     return s;
 }
 

@@ -91,6 +91,11 @@ TEST_CASE("desktop window: a test window over another window, or moved from unde
 // until it has gone instead of going nowhere.
 TEST_CASE("desktop window: a tap on a point another window covers for a while waits for it to go", "[ui][desktop]")
 {
+#if !defined(_WIN32)
+    // JUCE's X11 peer doesn't see a window over it (contains() asks only for
+    // child windows), and the tests' X display has no other windows.
+    SKIP("Windows only: a peer covered by another top-level window");
+#endif
     juce::ScopedJuceInitialiser_GUI juce_init;
     Target window;
     window.setOpaque(true);

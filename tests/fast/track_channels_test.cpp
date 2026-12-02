@@ -7,6 +7,7 @@
 // events at a UI rate. At 0 dB, centred and not muted the mix is
 // bit-identical to the mix before the buses.
 
+#include "support/platform_hash.hpp"
 #include "support/realtime_stress.hpp"
 #include "support/test_samples.hpp"
 
@@ -226,7 +227,7 @@ TEST_CASE("track channels: at 0 dB, centred, not muted the mix is bit-identical 
     // The hash of the same scene rendered at e1e7b1a, before the track
     // buses (voices straight into one mix, monitoring added to it).
     const Stereo plain = golden_scene([](Engine&) {});
-    CHECK(fnv1a(plain) == 0x50150fd2596336ccull);
+    CHECK(fnv1a(plain) == pun::test::platform_hash(0x50150fd2596336ccull, 0x546358a53f83fa95ull));
 
     // A channel moved and put back (and given time to settle) is exact again.
     const Stereo moved = golden_scene([](Engine& engine) {
