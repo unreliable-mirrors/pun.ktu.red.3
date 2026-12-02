@@ -122,14 +122,14 @@ struct ClipEdit {
 enum class ClipEditStatus : std::uint8_t {
     done,      // a new version published
     unchanged, // the edit changes nothing: no version, no undo step
-    no_clip,   // no such clip
+    no_such_clip, // no such clip
     recording, // a ● REC pass is armed or recording into the clip: refused
     nothing,   // undo / redo: no step to take
     busy,      // a shared clip's copy could not be pointed at (command queue full): nothing changed
 };
 
 struct ClipEditResult {
-    ClipEditStatus status = ClipEditStatus::no_clip;
+    ClipEditStatus status = ClipEditStatus::no_such_clip;
     std::uint64_t version = 0; // `clip`'s version now (0: no clip)
     // Shared clips (issue #39). The clip the gesture landed in: the clip
     // asked for, or the copy an edit made (the CLIP BAR shows it from

@@ -447,7 +447,7 @@ TEST_CASE("modulator editor ui: the parts' callbacks, the layout and learn picks
     learn.start();
     frame();
     const auto c = ed.knob[0];
-    tab.mouseDown(juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), juce::Point<float>(c.x + 20.0f, c.y + 40.0f),
+    tab.mouseDown(juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(), juce::Point<float>(static_cast<float>(c.x) + 20.0f, static_cast<float>(c.y) + 40.0f),
                                    {}, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f, &tab, &tab, juce::Time(), {}, juce::Time(), 1, false));
     CHECK(learn.target() == "mod_m02_lfo_rate");
     learn.stop();
@@ -473,8 +473,8 @@ TEST_CASE("modulator editor ui: the parts' callbacks, the layout and learn picks
     CHECK(tab.knob(ModCtl::macro_value)->isVisible());
     CHECK_FALSE(tab.part(pun::app::ModPart::Kind::ed_note).isVisible());
     // A knob's readout: the text its format gives for its value.
-    const auto readout = [&](ModCtl c) {
-        return pun::ui::mod_ctl_text(c, model.modulators().settings[1], tab.knob(c)->value());
+    const auto readout = [&](ModCtl ctl) {
+        return pun::ui::mod_ctl_text(ctl, model.modulators().settings[1], tab.knob(ctl)->value());
     };
     // ENV (issue #122): 5 columns; Mode, Trigger, Every and Track (a knob) on
     // top, A D S R and Velocity below, in the layout's places.
@@ -522,7 +522,7 @@ TEST_CASE("modulator editor ui: the parts' callbacks, the layout and learn picks
     {
         const auto t = tab.tab_layout().ed.choice[3];
         tab.mouseDown(juce::MouseEvent(juce::Desktop::getInstance().getMainMouseSource(),
-                                       juce::Point<float>(t.x + 20.0f, t.y + 30.0f), {}, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
+                                       juce::Point<float>(static_cast<float>(t.x) + 20.0f, static_cast<float>(t.y) + 30.0f), {}, 0.0f, 0.0f, 0.0f, 0.0f, 0.0f,
                                        &tab, &tab, juce::Time(), {}, juce::Time(), 1, false));
     }
     CHECK(learn.target() == "mod_m02_env_track");

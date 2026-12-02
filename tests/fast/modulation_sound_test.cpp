@@ -272,6 +272,7 @@ TEST_CASE("modulation sound: a constant macro renders exactly as the zone set to
         break;
     case SoundParam::filter_vel: z.filter.env_velocity = moved(p, z.filter.env_velocity, depth); break;
     case SoundParam::b_offset: break;
+    default: FAIL("not a param this case generates");
     }
     Run plain;
     plain.second = true;

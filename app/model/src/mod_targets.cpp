@@ -516,6 +516,8 @@ std::string signed_delta(Fmt f, float d)
     case Fmt::tone:
     case Fmt::lofi_lp:
     case Fmt::lofi_hp:
+    case Fmt::delay_hp:
+    case Fmt::delay_lp:
     case Fmt::eq_cut:
     case Fmt::comp_hpf: return sign + format(Fmt::hz, m); // worked out in Hz by the caller
     case Fmt::seconds: return sign + format(Fmt::ms, m * 1000.0f);

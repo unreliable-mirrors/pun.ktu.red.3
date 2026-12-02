@@ -1655,7 +1655,7 @@ FxPicture track_fx_picture(const FxSlotStatus& s, std::size_t points, double tem
         }
         p.log_axis = true;
         p.grid_x = {log_axis_x(100.0), log_axis_x(1000.0), log_axis_x(10000.0)};
-        for (const auto [f, lo, hi] : {std::array<float, 3>{param(s, EqEffect::low_freq), EqEffect::min_low_hz, EqEffect::max_low_hz},
+        for (const auto& [f, lo, hi] : {std::array<float, 3>{param(s, EqEffect::low_freq), EqEffect::min_low_hz, EqEffect::max_low_hz},
                                        std::array<float, 3>{param(s, EqEffect::mid_freq), EqEffect::min_mid_hz, EqEffect::max_mid_hz},
                                        std::array<float, 3>{param(s, EqEffect::high_freq), EqEffect::min_high_hz, EqEffect::max_high_hz}}) {
             const double hz = std::clamp(static_cast<double>(f), static_cast<double>(lo), static_cast<double>(hi));

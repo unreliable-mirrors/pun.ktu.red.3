@@ -427,7 +427,7 @@ TEST_CASE("filter changes every block run under the audio-thread guard", "[filte
         for (int i = 0; i < 2000; ++i) {
             if (i % 3 == 0) {
                 auto s = pun::test::sampler_snapshot(sample, 69);
-                s->zone.filter = filter(types[(i / 30) % 4], 20.0 * std::exp2((i % 100) * 0.1), 0.01f * (i % 101),
+                s->zone.filter = filter(types[(i / 30) % 4], 20.0 * std::exp2((i % 100) * 0.1), 0.01f * static_cast<float>(i % 101),
                                         (i % 21) - 10.0);
                 engine.publish(std::move(s));
             }

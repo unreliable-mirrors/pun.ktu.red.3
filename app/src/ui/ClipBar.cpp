@@ -179,11 +179,6 @@ juce::String names(const std::vector<std::uint32_t>& tracks, const std::function
     return s;
 }
 
-std::uint32_t beats_now(const ui::ViewState& s)
-{
-    return s.transport.bar * std::max<std::uint32_t>(1, s.transport.beats_per_bar) + s.transport.beat;
-}
-
 } // namespace
 
 // ---------------------------------------------------------------------------
@@ -907,6 +902,8 @@ juce::String ClipBarComponent::element_look(Kind kind, int index, int row_index_
         }
         return l;
     }
+    case Kind::grid:
+    case Kind::lane: break; // parts of their own, not elements
     }
     return {};
 }
@@ -1246,7 +1243,7 @@ void ClipBarComponent::paint_element(juce::Graphics& g, Kind kind, int index, in
         const float big = folded || r.getWidth() < 100 ? 15.0f : (r.getHeight() > 120 ? 24.0f : 20.0f);
         auto line = a.removeFromTop(static_cast<int>(big) + 6);
         g.setColour(tc);
-        g.fillEllipse(juce::Rectangle<float>(static_cast<float>(line.getX()), line.getCentreY() - big * 0.3f, big * 0.6f, big * 0.6f));
+        g.fillEllipse(juce::Rectangle<float>(static_cast<float>(line.getX()), static_cast<float>(line.getCentreY()) - big * 0.3f, big * 0.6f, big * 0.6f));
         g.setFont(theme::font(big));
         text_cache::draw(g, "REC", line.withTrimmedLeft(static_cast<int>(big * 0.8f)), juce::Justification::centredLeft, false, tc);
         if (!folded) {
@@ -1331,6 +1328,8 @@ void ClipBarComponent::paint_element(juce::Graphics& g, Kind kind, int index, in
         }
         break;
     }
+    case Kind::grid:
+    case Kind::lane: break; // parts of their own, not elements
     }
 }
 
@@ -1914,7 +1913,7 @@ void ClipBarComponent::report(const engine::ClipEditResult& r, const std::string
     case engine::ClipEditStatus::recording: message("REC PASS INTO THIS CLIP: EDITS WAIT", true); return;
     case engine::ClipEditStatus::busy: message("BUSY: TRY AGAIN", true); return;
     case engine::ClipEditStatus::nothing: message(label == "UNDO" ? "NOTHING TO UNDO" : "NOTHING TO REDO"); return;
-    case engine::ClipEditStatus::no_clip:
+    case engine::ClipEditStatus::no_such_clip:
     case engine::ClipEditStatus::unchanged: return;
     }
     if (r.copied) {

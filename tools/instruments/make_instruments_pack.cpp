@@ -1525,7 +1525,7 @@ Built build(const Recipe& r, const fs::path& sources, const fs::path& out_dir, s
                     }
                     if (!z.loop.ok) {
                         throw BuildError(r.name + ": no loop in " + z.source.filename().string() + " (steady " +
-                                         std::to_string(steady.start / a.rate) + "-" + std::to_string(steady.end / a.rate) +
+                                         std::to_string(static_cast<double>(steady.start) / a.rate) + "-" + std::to_string(static_cast<double>(steady.end) / a.rate) +
                                          " s)");
                     }
                     z.source_click_db = in::click_score_db(mono.channels[0], a.rate, steady.start, steady.end);
@@ -2909,9 +2909,9 @@ int info(int count, char** files)
                     in::db_of_gain(in::peak(a)), in::loudest_momentary_lufs(a), in::side_to_mid_db(a),
                     static_cast<double>(t60.start) / sr, static_cast<double>(t20.end - t20.start) / sr,
                     static_cast<double>(t40.end - t40.start) / sr, static_cast<double>(t60.end - t60.start) / sr);
-        for (const auto [from_s, len_s] : {std::pair{0.03, 0.5}, std::pair{0.3, 1.0}}) {
+        for (const auto& [from_s, len_s] : {std::pair{0.03, 0.5}, std::pair{0.3, 1.0}}) {
             const auto from = std::min<std::size_t>(m.channels[0].size(),
-                                                    static_cast<std::size_t>(t60.start + from_s * sr));
+                                                    static_cast<std::size_t>(static_cast<double>(t60.start) + from_s * sr));
             const auto n = std::min<std::size_t>(m.channels[0].size() - from, static_cast<std::size_t>(len_s * sr));
             const auto partials = in::strongest_partials(std::span<const float>(m.channels[0].data() + from, n), sr, 8);
             std::printf("  partials %.2f-%.2f s:", from_s, from_s + len_s);

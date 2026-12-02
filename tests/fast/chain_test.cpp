@@ -145,8 +145,8 @@ TEST_CASE("chain: every edit, each one undo step; undo and redo", "[chain]")
     CHECK(e.chain().steps[2].repeat == 2);
     CHECK(e.chain().steps[3].repeat == 3);
     CHECK(e.chain_history().undo_count() == 4);
-    CHECK(e.append_chain_step(999).status == ChainEditStatus::no_scene);
-    CHECK(e.append_chain_step(no_scene).status == ChainEditStatus::no_scene);
+    CHECK(e.append_chain_step(999).status == ChainEditStatus::no_such_scene);
+    CHECK(e.append_chain_step(no_scene).status == ChainEditStatus::no_such_scene);
     CHECK(e.chain_history().undo_count() == 4);
 
     // move
@@ -165,7 +165,7 @@ TEST_CASE("chain: every edit, each one undo step; undo and redo", "[chain]")
     REQUIRE(e.set_chain_step_scene(1, s.c));
     CHECK(scenes_of(e) == std::vector<SceneId>{s.b, s.c, s.a, s.c});
     CHECK(e.set_chain_step_scene(1, s.c).status == ChainEditStatus::unchanged);
-    CHECK(e.set_chain_step_scene(1, 999).status == ChainEditStatus::no_scene);
+    CHECK(e.set_chain_step_scene(1, 999).status == ChainEditStatus::no_such_scene);
     CHECK(e.set_chain_step_scene(4, s.a).status == ChainEditStatus::no_step);
 
     // set length, back to the default

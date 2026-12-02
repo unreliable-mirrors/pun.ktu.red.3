@@ -521,6 +521,9 @@ std::optional<ChainAction> parse_chain_action(std::string_view name) noexcept
 std::vector<ChainLearnHit> chain_learn_hits(const ChainLayout& layout, bool editing)
 {
     std::vector<ChainLearnHit> hits;
+    // Room for all 8 at once; without it GCC 13 at -O3 warns falsely
+    // (-Wstringop-overflow) in the growth push_back inlines.
+    hits.reserve(8);
     const auto add = [&](const Rect& r, ChainAction a) {
         if (!r.empty()) {
             hits.push_back({r, a});

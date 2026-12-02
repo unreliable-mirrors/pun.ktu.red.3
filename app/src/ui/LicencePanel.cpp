@@ -141,7 +141,7 @@ void LicencePanel::rewrap()
     // OCR A is monospaced: the width in characters, from ten of them.
     const float advance = text_cache::width(theme::font(text_size), "0000000000") / 10.0f;
     const int text_w = list_bounds().getWidth() - 12 - 2 * 12; // the scroll bar, a margin each side
-    const auto columns = static_cast<std::size_t>(std::max(8, static_cast<int>(text_w / std::max(1.0f, advance))));
+    const auto columns = static_cast<std::size_t>(std::max(8, static_cast<int>(static_cast<float>(text_w) / std::max(1.0f, advance))));
     if (columns == columns_ && wrapped_tab_ == tab_ && !lines_.empty()) {
         return;
     }

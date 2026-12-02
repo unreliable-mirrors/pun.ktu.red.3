@@ -215,7 +215,7 @@ private:
 enum class ChainEditStatus : std::uint8_t {
     done,      // a new version published, one undo step
     unchanged, // the edit changes nothing: no version, no undo step
-    no_scene,  // the step would name a scene that doesn't exist: refused
+    no_such_scene, // the step would name a scene that doesn't exist: refused
     no_step,   // no step at that index
     full,      // the chain holds 256 steps already
     nothing,   // undo / redo: no step to take

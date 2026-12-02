@@ -273,9 +273,9 @@ TEST_CASE("note: the glide at the frame, retargeted mid-way, at any block size",
             INFO("frame " << f);
             double expected = 0.0;
             if (f >= second) {
-                expected = at_second + (0.5 - at_second) * std::min(1.0, (f - second) / 4800.0);
+                expected = at_second + (0.5 - at_second) * std::min(1.0, static_cast<double>(f - second) / 4800.0);
             } else if (f >= first) {
-                expected = std::min(1.0, (f - first) / 4800.0);
+                expected = std::min(1.0, static_cast<double>(f - first) / 4800.0);
             }
             REQUIRE(v == Approx(expected).margin(1e-6));
         }
@@ -297,9 +297,9 @@ TEST_CASE("note: HOLD keeps the value after the last note-off, FALL glides to 0"
         for (std::size_t i = 0; i < held.size(); ++i) {
             const std::int64_t f = held[i].first;
             INFO("frame " << f);
-            const double rise = f < 100 ? 0.0 : top * std::min(1.0, (f - 100) / 480.0);
+            const double rise = f < 100 ? 0.0 : top * std::min(1.0, static_cast<double>(f - 100) / 480.0);
             REQUIRE(held[i].second == Approx(rise).margin(1e-6));
-            const double down = f < 5000 ? rise : top * (1.0 - std::min(1.0, (f - 5000) / 480.0));
+            const double down = f < 5000 ? rise : top * (1.0 - std::min(1.0, static_cast<double>(f - 5000) / 480.0));
             REQUIRE(fallen[i].second == Approx(down).margin(1e-6));
         }
         CHECK(held.back().second == Approx(top));
@@ -408,7 +408,7 @@ TEST_CASE("note: through the engine, a track's velocity, pressure and bend move 
         if (b == 100) {
             continue; // the block's first frame is before the note
         }
-        const double expected = b < 100 ? 0.0 : 0.5 * std::min(1.0, (start - on_at) / 480.0);
+        const double expected = b < 100 ? 0.0 : 0.5 * std::min(1.0, static_cast<double>(start - on_at) / 480.0);
         REQUIRE(engine.modulator_output(0) == Approx(expected).margin(1e-6));
         if (b == 90) {
             before = peak;
@@ -472,8 +472,8 @@ TEST_CASE("note: running, fed and changed does not allocate or lock", "[modulati
             const auto pitch = static_cast<std::uint8_t>(60 + round % 5);
             const auto at = static_cast<std::uint32_t>(round * 7 % 300);
             REQUIRE(engine.push_command(Command::make_note_on(pitch, 0.7f, at, 0)));
-            REQUIRE(engine.push_command(Command::make_set_parameter(midi_pressure_parameter, (round % 10) / 10.0f, at + 10)));
-            REQUIRE(engine.push_command(Command::make_set_parameter(midi_pitch_parameter, (round % 5) / 5.0f - 0.5f, at + 20)));
+            REQUIRE(engine.push_command(Command::make_set_parameter(midi_pressure_parameter, static_cast<float>(round % 10) / 10.0f, at + 10)));
+            REQUIRE(engine.push_command(Command::make_set_parameter(midi_pitch_parameter, static_cast<float>(round % 5) / 5.0f - 0.5f, at + 20)));
             REQUIRE(engine.push_command(Command::make_note_off(pitch, at + 50, 0)));
             engine.render(nullptr, 0, outputs, 2, round % 3 == 0 ? 512u : 77u);
             Event e{};

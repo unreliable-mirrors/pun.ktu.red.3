@@ -37,6 +37,7 @@ std::optional<std::size_t> note_track_setting(engine::ModType type) noexcept
     case T::random: return static_cast<std::size_t>(engine::RandomSetting::note_track);
     case T::step:
     case T::macro:
+    case T::scene:
     case T::none: break;
     }
     return std::nullopt;
@@ -95,6 +96,7 @@ std::string_view mod_word(engine::ModType t) noexcept
     case T::random: return "RANDOM";
     case T::step: return "STEP";
     case T::macro: return "MACRO";
+    case T::scene: return "SCENE";
     case T::none: break;
     }
     return "MODULATOR";

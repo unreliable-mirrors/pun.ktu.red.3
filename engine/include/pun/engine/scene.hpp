@@ -80,13 +80,13 @@ struct SceneLaunchState {
 enum class SceneEditStatus : std::uint8_t {
     done,      // a new version published
     unchanged, // the edit changes nothing: no version, no undo step
-    no_scene,  // no such scene
-    no_clip,   // a slot names a clip that doesn't exist, or no such track: refused
+    no_such_scene, // no such scene
+    no_such_clip, // a slot names a clip that doesn't exist, or no such track: refused
     nothing,   // undo / redo: no step to take
 };
 
 struct SceneEditResult {
-    SceneEditStatus status = SceneEditStatus::no_scene;
+    SceneEditStatus status = SceneEditStatus::no_such_scene;
     std::uint64_t version = 0; // the scene's version now (0: no scene)
 
     [[nodiscard]] explicit operator bool() const noexcept { return status == SceneEditStatus::done; }

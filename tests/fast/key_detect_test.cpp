@@ -260,7 +260,7 @@ TEST_CASE("key: an unknown root keeps the original pitch on C3 at any speed (ADR
         engine.request_pitch_keys(std::vector<std::uint8_t>{60, 62});
         REQUIRE(engine.pitch_cache().render_next());
         REQUIRE(engine.pitch_cache().render_next());
-        for (const auto [key, expected] : {std::pair{60, 57.0}, std::pair{62, 59.0}}) {
+        for (const auto& [key, expected] : {std::pair{60, 57.0}, std::pair{62, 59.0}}) {
             INFO("key " << key);
             pun::test::OfflineRenderOptions options;
             options.channels = 1;

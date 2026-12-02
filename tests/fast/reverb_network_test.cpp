@@ -256,7 +256,7 @@ TEST_CASE("reverb: Pre delays the first reflection exactly", "[reverb]")
         Stereo s = silence(48000);
         s.left[0] = 1.0f;
         run(r, s);
-        const auto expected = static_cast<std::size_t>(std::lround(pre * 48.0) + r.line_length(0));
+        const auto expected = static_cast<std::size_t>(static_cast<double>(std::lround(pre * 48.0)) + r.line_length(0));
         CHECK(onset(s.left) == expected);
         CHECK(std::abs(s.left[expected]) == Catch::Approx(0.125f)); // 1/sqrt(8) in, 1/sqrt(8) out
         CHECK(onset(s.right) > expected); // the left input reaches the right side through the matrix

@@ -31,24 +31,6 @@ void sort_by_source(WarpList& m)
     std::stable_sort(m.begin(), m.end(), [](const WarpMarker& a, const WarpMarker& b) { return a.source < b.source; });
 }
 
-// The map's points: (S, 0), the pins, (E, beats).
-struct MapPoint {
-    double frame = 0.0;
-    double beat = 0.0;
-};
-
-std::vector<MapPoint> map_points(const ShapeSound& s, std::span<const WarpMarker> pins, double beats)
-{
-    std::vector<MapPoint> p;
-    p.reserve(pins.size() + 2);
-    p.push_back({static_cast<double>(s.start), 0.0});
-    for (const auto& m : pins) {
-        p.push_back({static_cast<double>(m.source), m.beat});
-    }
-    p.push_back({static_cast<double>(s.end), beats});
-    return p;
-}
-
 // Linear through two points, by x (a flat piece: its first y).
 double lerp(double x0, double y0, double x1, double y1, double x) noexcept
 {

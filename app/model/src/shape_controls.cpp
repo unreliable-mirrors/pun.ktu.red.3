@@ -1069,7 +1069,7 @@ ShapeCtlStates shape_ctl_states(const engine::SamplerZone& zone, const ShapeKeys
         const auto lines = osc_readouts(osc);
         set(ShapeCtl::osc_readout).text = lines[0] + "\n" + lines[1] + "\n" + lines[2];
     }
-    for (const auto [slot, oct, cents] : {std::tuple{SoundSlot::a, ShapeCtl::a_oct, ShapeCtl::a_cents},
+    for (const auto& [slot, oct, cents] : {std::tuple{SoundSlot::a, ShapeCtl::a_oct, ShapeCtl::a_cents},
                                           std::tuple{SoundSlot::b, ShapeCtl::b_oct, ShapeCtl::b_cents}}) {
         const auto& o = osc_of(zone, slot);
         set(oct).value = static_cast<float>(o.oct);

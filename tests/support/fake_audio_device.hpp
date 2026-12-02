@@ -38,8 +38,8 @@ struct FakeDeviceOptions {
 
 class FakeAudioDevice final : public juce::AudioIODevice {
 public:
-    FakeAudioDevice(const juce::String& name, const juce::String& type, FakeDeviceOptions options)
-        : juce::AudioIODevice(name, type), options_(options)
+    FakeAudioDevice(const juce::String& device_name, const juce::String& type, FakeDeviceOptions options)
+        : juce::AudioIODevice(device_name, type), options_(options)
     {
     }
     ~FakeAudioDevice() override { close(); }

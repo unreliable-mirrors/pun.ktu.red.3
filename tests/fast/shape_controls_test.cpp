@@ -44,7 +44,7 @@ std::shared_ptr<const Sample> sine(std::int64_t frames, double hz)
 {
     std::vector<float> v(static_cast<std::size_t>(frames));
     for (std::int64_t i = 0; i < frames; ++i) {
-        v[static_cast<std::size_t>(i)] = static_cast<float>(0.5 * std::sin(2.0 * 3.14159265358979 * hz * i / rate));
+        v[static_cast<std::size_t>(i)] = static_cast<float>(0.5 * std::sin(2.0 * 3.14159265358979 * hz * static_cast<double>(i) / rate));
     }
     return Sample::make_mono(rate, v);
 }
@@ -131,7 +131,7 @@ TEST_CASE("shape controls: 44 px targets at 1280 and 1920, A alone and A/B; page
           "[ui][shape]")
 {
     for (const bool b : {false, true}) {
-        for (const auto [w, h] : {std::pair{960, 372}, std::pair{1440, 652}}) {
+        for (const auto& [w, h] : {std::pair{960, 372}, std::pair{1440, 652}}) {
             const auto shape = pun::ui::layout_shape(w, h, b);
             INFO("width " << w << " B " << b);
             check_pages(shape.controls);
@@ -624,7 +624,7 @@ TEST_CASE("shape controls: REC A, KEEP A 1 / 2 / 4 and LOAD A (issue #102): tile
     // tape; issue #171's FM row, with the first row's tiles narrower, brings
     // it back to page 1, the envelope's row); 1920 shows all on one page in
     // three rows (A's first in the second, A/B in the third).
-    for (const auto [w, h, b] : {std::tuple{960, 372, false}, std::tuple{1440, 652, true}}) {
+    for (const auto& [w, h, b] : {std::tuple{960, 372, false}, std::tuple{1440, 652, true}}) {
         const auto area = pun::ui::layout_shape(w, h, b).controls;
         const auto l0 = pun::ui::layout_shape_controls(area, 0);
         int page = -1;
@@ -679,7 +679,7 @@ TEST_CASE("shape controls: the AMP | FILTER switch (issue #152): views, places, 
 
     // Each view shows its own envelope tiles in the same places; VEL only in
     // FILTER, beside Release; every other control stays where it was.
-    for (const auto [w, h, b] : {std::tuple{960, 372, false}, std::tuple{1440, 652, true}}) {
+    for (const auto& [w, h, b] : {std::tuple{960, 372, false}, std::tuple{1440, 652, true}}) {
         const auto area = pun::ui::layout_shape(w, h, b).controls;
         const auto amp = pun::ui::layout_shape_controls(area, 0, EnvView::amp);
         const auto flt = pun::ui::layout_shape_controls(area, 0, EnvView::filter);
@@ -687,7 +687,7 @@ TEST_CASE("shape controls: the AMP | FILTER switch (issue #152): views, places, 
         INFO("width " << w);
         REQUIRE(amp.shown[i(ShapeCtl::attack)]);
         CHECK(amp.pages == flt.pages);
-        for (const auto [f, a] : {std::pair{ShapeCtl::filter_attack, ShapeCtl::attack},
+        for (const auto& [f, a] : {std::pair{ShapeCtl::filter_attack, ShapeCtl::attack},
                                   std::pair{ShapeCtl::filter_decay, ShapeCtl::decay},
                                   std::pair{ShapeCtl::filter_sustain, ShapeCtl::sustain},
                                   std::pair{ShapeCtl::filter_release, ShapeCtl::release}}) {
@@ -713,7 +713,7 @@ TEST_CASE("shape controls: the AMP | FILTER switch (issue #152): views, places, 
     }
 
     // The filter's tiles have the amp's ranges; their defaults are 0174's.
-    for (const auto [f, a] : {std::pair{ShapeCtl::filter_attack, ShapeCtl::attack},
+    for (const auto& [f, a] : {std::pair{ShapeCtl::filter_attack, ShapeCtl::attack},
                               std::pair{ShapeCtl::filter_decay, ShapeCtl::decay},
                               std::pair{ShapeCtl::filter_release, ShapeCtl::release}}) {
         const auto fs = pun::ui::shape_ctl_value_spec(f);

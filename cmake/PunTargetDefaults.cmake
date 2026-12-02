@@ -21,7 +21,15 @@ function(pun_target_defaults target)
             target_compile_options(${target} PRIVATE /WX)
         endif()
     else()
-        target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic -Wconversion -Wshadow)
+        # -Wno-missing-field-initializers (issue #265, ADR 0313): the code
+        # leaves an aggregate's trailing members to their default member
+        # initializers on purpose (TrackFxAction{kind, slot}, the views, the
+        # test fixtures: hundreds of initializers). The warning can't tell
+        # that from a forgotten member, and spelling the defaults out at each
+        # one would copy the struct's defaults there, so a changed default
+        # would no longer reach them. MSVC has no such warning.
+        target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic -Wconversion -Wshadow
+            -Wno-missing-field-initializers)
         if(PUN_WARNINGS_AS_ERRORS)
             target_compile_options(${target} PRIVATE -Werror)
         endif()

@@ -115,7 +115,7 @@ bool Engine::delete_scene(SceneId scene)
         }
     }
     if (!d.chain_steps.empty()) {
-        std::erase_if(chain.steps, [scene](const ChainStep& s) { return s.scene == scene; });
+        std::erase_if(chain.steps, [scene](const ChainStep& step) { return step.scene == scene; });
         (void)chain_store_.set(std::move(chain));
     }
     // Its SCENE modulator values go too (issue #258, ADR 0303), kept for undo.
@@ -190,7 +190,7 @@ SceneEditResult Engine::edit_scene(SceneId scene, SceneContents contents, bool c
     contents = normalize(std::move(contents), track_count_);
     for (const ClipId c : contents.slots) {
         if (c != no_clip && clip_store_.get(c) == nullptr) {
-            return scene_result(SceneEditStatus::no_clip, before);
+            return scene_result(SceneEditStatus::no_such_clip, before);
         }
     }
     if (contents.name.empty()) {
@@ -219,7 +219,7 @@ SceneEditResult Engine::set_scene_slot(SceneId scene, std::size_t track, ClipId 
         return {};
     }
     if (track >= s->slot_count()) {
-        return scene_result(SceneEditStatus::no_clip, s);
+        return scene_result(SceneEditStatus::no_such_clip, s);
     }
     SceneContents contents = s->contents();
     contents.slots[track] = clip;

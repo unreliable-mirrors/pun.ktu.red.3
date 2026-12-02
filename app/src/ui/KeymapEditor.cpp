@@ -669,7 +669,7 @@ void KeymapEditorComponent::tick(std::uint32_t dirty, double now_ms)
         for (std::size_t i = 0; i < state.playheads.count && i < state.playheads.shown.size(); ++i) {
             const auto& h = state.playheads.shown[i];
             if (h.track == track_ && h.b == (slot_ == engine::SoundSlot::b) && h.keymap_zone == static_cast<int>(selected_)) {
-                frame = ui::zone_wave(zones_[selected_]).start + h.position;
+                frame = static_cast<double>(ui::zone_wave(zones_[selected_]).start) + h.position;
                 break;
             }
         }

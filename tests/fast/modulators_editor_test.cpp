@@ -316,7 +316,7 @@ TEST_CASE("modulator editor: ENV and NOTE values, readouts, note names and dimmi
     CHECK(mod_ctl_text(ModCtl::env_track, env, mod_ctl_value(ModCtl::env_track, env)) == "T01");
     CHECK(mod_ctl_setting_value(ModCtl::env_track, env, 16.0f) == 255.0f); // SEL (0146)
     // Times: 0..1 of the engine's log scale (1 ms .. 30 s), the bottom 0 ms.
-    for (const auto [ctl, ms, text] : std::vector<std::tuple<ModCtl, float, std::string>>{
+    for (const auto& [ctl, ms, text] : std::vector<std::tuple<ModCtl, float, std::string>>{
              {ModCtl::env_attack, 10.0f, "10 MS"}, {ModCtl::env_decay, 300.0f, "300 MS"}, {ModCtl::env_release, 300.0f, "300 MS"}}) {
         INFO(text);
         const float u = mod_ctl_value(ctl, env);

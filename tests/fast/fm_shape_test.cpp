@@ -94,14 +94,14 @@ TEST_CASE("fm shape: AMP | FILTER | FM, the FM envelope's tiles and VEL in the s
         CHECK(pun::ui::shape_ctl_in_view(r, EnvView::fm));
     }
 
-    for (const auto [w, h, b] : {std::tuple{960, 372, false}, std::tuple{1440, 652, true}}) {
+    for (const auto& [w, h, b] : {std::tuple{960, 372, false}, std::tuple{1440, 652, true}}) {
         const auto area = pun::ui::layout_shape(w, h, b).controls;
         INFO("width " << w);
         const auto amp = pun::ui::layout_shape_controls(area, 0, EnvView::amp);
         const auto flt = pun::ui::layout_shape_controls(area, 0, EnvView::filter);
         const auto fm = pun::ui::layout_shape_controls(area, 0, EnvView::fm);
         CHECK(fm.pages == amp.pages);
-        for (const auto [f, a] : {std::pair{ShapeCtl::fm_attack, ShapeCtl::attack},
+        for (const auto& [f, a] : {std::pair{ShapeCtl::fm_attack, ShapeCtl::attack},
                                   std::pair{ShapeCtl::fm_decay, ShapeCtl::decay},
                                   std::pair{ShapeCtl::fm_sustain, ShapeCtl::sustain},
                                   std::pair{ShapeCtl::fm_release, ShapeCtl::release}}) {
@@ -250,7 +250,7 @@ TEST_CASE("fm shape: RATIO in steps of 0.5 (SHIFT continuous) reading x3.5; FINE
 
     // The FM envelope's tiles: the amp's ranges, 0192's defaults; they edit
     // the FM envelope only.
-    for (const auto [f, a] : {std::pair{ShapeCtl::fm_attack, ShapeCtl::attack},
+    for (const auto& [f, a] : {std::pair{ShapeCtl::fm_attack, ShapeCtl::attack},
                               std::pair{ShapeCtl::fm_decay, ShapeCtl::decay},
                               std::pair{ShapeCtl::fm_release, ShapeCtl::release}}) {
         const auto fs = pun::ui::shape_ctl_value_spec(f);

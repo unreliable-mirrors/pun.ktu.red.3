@@ -283,7 +283,7 @@ TEST_CASE("mod brackets: TRACK FX tiles and channel knobs map the readout's base
     };
     std::vector<Case> cases;
     for (std::size_t s = 0; s < types.size(); ++s) {
-        const auto& slot = engine.track_fx(0).slots[s];
+        const auto slot = engine.track_fx(0).slots[s]; // track_fx returns a copy
         const auto ctls = u::track_fx_controls(types[s]);
         for (std::size_t c = 0; c < ctls.size(); ++c) {
             if (ctls[c].kind != u::TfxCtlKind::tile) {

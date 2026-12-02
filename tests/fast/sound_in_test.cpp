@@ -306,7 +306,7 @@ TEST_CASE("sound in: the state line by source, the take lengths, the root and le
 TEST_CASE("sound in: the block fits a 960 px column at 1280 and spreads at 1920; 44 px targets", "[ui][sound-in]")
 {
     // 1280 x 800 and 1920 x 1080 with the bottom row at 220 (the frame's SOUND block).
-    for (const auto [w, h] : {std::pair{960, 372}, std::pair{1440, 652}, std::pair{1024, 292}}) {
+    for (const auto& [w, h] : {std::pair{960, 372}, std::pair{1440, 652}, std::pair{1024, 292}}) {
         const auto l = pun::ui::layout_sound_in(w, h);
         std::vector<Rect> parts{l.source, l.monitor, l.level, l.load, l.rec, l.reason, l.status};
         for (const auto& k : l.keep) {

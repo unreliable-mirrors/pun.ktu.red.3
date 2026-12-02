@@ -273,10 +273,10 @@ TEST_CASE("scene: create, edit, duplicate, delete, reorder, with undo per scene"
     CHECK(engine.scene_history().undo_count(b) == 1);
 
     // Refused or unchanged: no step.
-    CHECK(engine.set_scene_slot(a, 0, 999).status == SceneEditStatus::no_clip);
-    CHECK(engine.set_scene_slot(a, tracks, x).status == SceneEditStatus::no_clip);
+    CHECK(engine.set_scene_slot(a, 0, 999).status == SceneEditStatus::no_such_clip);
+    CHECK(engine.set_scene_slot(a, tracks, x).status == SceneEditStatus::no_such_clip);
     CHECK(engine.edit_scene(a, c).status == SceneEditStatus::unchanged);
-    CHECK(engine.edit_scene(99, c).status == SceneEditStatus::no_scene);
+    CHECK(engine.edit_scene(99, c).status == SceneEditStatus::no_such_scene);
     CHECK(engine.scene_history().undo_count(a) == 3);
 
     // A drag folds into one step.

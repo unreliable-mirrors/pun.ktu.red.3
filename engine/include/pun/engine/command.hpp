@@ -372,7 +372,7 @@ struct Command {
                                                             std::uint32_t sample_offset = 0) noexcept
     {
         Command c{CommandType::launch_cell, sample_offset, {}};
-        c.payload.launch_cell = LaunchCellCommand{clip, scene <= 0xFFFFFFu ? scene : 0u, track & 0x1Fu,
+        c.payload.launch_cell = LaunchCellCommand{clip, (scene <= 0xFFFFFFu ? scene : 0u) & 0xFFFFFFu, track & 0x1Fu,
                                                   static_cast<std::uint32_t>(quantize) & 0x7u};
         return c;
     }

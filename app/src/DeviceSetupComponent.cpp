@@ -109,7 +109,6 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
       adapter_(adapter),
       inputs_(inputs),
       library_(library),
-      recent_(recent),
       selector_(adapter.manager(),
                 0, 256,  // inputs: none to all
                 1, 256,  // outputs
@@ -117,7 +116,8 @@ DeviceSetupComponent::DeviceSetupComponent(engine::Engine& engine, platform::Aud
                 false,   // MIDI output
                 true,    // channels as stereo pairs (mono when the device has an odd one)
                 false),  // advanced options always shown
-      recent_clips_(engine, clips, [this] { return shown_clip(); }, [this] { return instrument_; })
+      recent_clips_(engine, clips, [this] { return shown_clip(); }, [this] { return instrument_; }),
+      recent_(recent)
 {
     addAndMakeVisible(selector_);
 
@@ -1632,6 +1632,10 @@ void DeviceSetupComponent::handle_event(const engine::Event& e)
     case engine::EventType::key:      // the readout polls key_status()
     case engine::EventType::root_set: // ditto
     case engine::EventType::beat:     // the readout polls grid_beat_position()
+    case engine::EventType::take_rec:       // not shown in the utility window
+    case engine::EventType::scene_launch:
+    case engine::EventType::scene_position:
+    case engine::EventType::chain_position:
         break;
     case engine::EventType::voice_position: {
         // Tape left (issue #23): collect a round, show it when complete.

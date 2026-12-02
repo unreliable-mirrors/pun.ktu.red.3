@@ -141,7 +141,7 @@ void StepGridComponent::report(const engine::ClipEditResult& r, const juce::Stri
     switch (r.status) {
     case engine::ClipEditStatus::done: last_ = what + " -> v" + juce::String(static_cast<juce::int64>(r.version)); break;
     case engine::ClipEditStatus::unchanged: last_ = what + ": no change"; break;
-    case engine::ClipEditStatus::no_clip: last_ = "no clip"; break;
+    case engine::ClipEditStatus::no_such_clip: last_ = "no clip"; break;
     case engine::ClipEditStatus::recording: last_ = "REC into this clip: locked"; break;
     case engine::ClipEditStatus::nothing: last_ = "nothing to " + what; break;
     case engine::ClipEditStatus::busy: last_ = "busy: try again"; break;

@@ -194,7 +194,7 @@ TEST_CASE("osc sound: SHAPE hides the sample's controls and shows the oscillator
     const std::vector<ShapeCtl> hidden{ShapeCtl::time_mode, ShapeCtl::time_value, ShapeCtl::time_readout,
                                        ShapeCtl::root_down, ShapeCtl::root_up,    ShapeCtl::root_fine,
                                        ShapeCtl::set_root,  ShapeCtl::loop_on,    ShapeCtl::crossfade};
-    for (const auto [w, h, b] : {std::tuple{960, 372, false}, std::tuple{960, 372, true}, std::tuple{1440, 652, true}}) {
+    for (const auto& [w, h, b] : {std::tuple{960, 372, false}, std::tuple{960, 372, true}, std::tuple{1440, 652, true}}) {
         const auto area = pun::ui::layout_shape(w, h, b).controls;
         INFO("width " << w << " B " << b);
         const auto sample = pun::ui::layout_shape_controls(area, 0, EnvView::amp, {});
@@ -203,7 +203,7 @@ TEST_CASE("osc sound: SHAPE hides the sample's controls and shows the oscillator
         // The same pages: the layout doesn't jump.
         CHECK(osc.pages == sample.pages);
         CHECK(osc.rows == sample.rows);
-        for (const auto [o, s] : places) {
+        for (const auto& [o, s] : places) {
             CHECK(pun::ui::shape_ctl_place_of(o) == s);
             CHECK(osc.rects[i(o)] == sample.rects[i(s)]);
             CHECK(osc.shown[i(o)] == sample.shown[i(s)]);
@@ -297,7 +297,7 @@ TEST_CASE("osc sound: readouts, the header, the line under the wave and the TRAC
 TEST_CASE("osc sound: OCT and cents learnable as values, free-knob and assign targets of their own sound",
           "[ui][osc]")
 {
-    for (const auto [ctl, name] : {std::pair{ShapeCtl::a_oct, "shape_a_oct"}, std::pair{ShapeCtl::a_cents, "shape_a_cents"},
+    for (const auto& [ctl, name] : {std::pair{ShapeCtl::a_oct, "shape_a_oct"}, std::pair{ShapeCtl::a_cents, "shape_a_cents"},
                                    std::pair{ShapeCtl::b_oct, "shape_b_oct"},
                                    std::pair{ShapeCtl::b_cents, "shape_b_cents"}}) {
         INFO(name);

@@ -866,10 +866,10 @@ double GlideMidiEffect::sync_beats(int sync_index, std::uint32_t beats_per_bar) 
     return s == sync_count - 1 ? static_cast<double>(std::max<std::uint32_t>(beats_per_bar, 1)) : beats[s - 1];
 }
 
-std::uint32_t GlideMidiEffect::glide_frames(const MidiFxTime& time) const noexcept
+std::uint32_t GlideMidiEffect::glide_frames(const MidiFxTime& at) const noexcept
 {
-    const double frames = sync_ > 0 ? sync_beats(sync_, time.beats_per_bar) * time.beat_frames
-                                    : static_cast<double>(time_ms_) * time.sample_rate / 1000.0;
+    const double frames = sync_ > 0 ? sync_beats(sync_, at.beats_per_bar) * at.beat_frames
+                                    : static_cast<double>(time_ms_) * at.sample_rate / 1000.0;
     return static_cast<std::uint32_t>(std::clamp(std::llround(frames), 0LL, static_cast<long long>(UINT32_MAX)));
 }
 
@@ -903,7 +903,7 @@ void GlideMidiEffect::remove_key(std::uint8_t pitch) noexcept
     stack_count_ = w;
 }
 
-void GlideMidiEffect::sound(std::uint8_t pitch, float velocity, const MidiFxTime& time, MidiNoteOut& out) noexcept
+void GlideMidiEffect::sound(std::uint8_t pitch, float velocity, const MidiFxTime& at, MidiNoteOut& out) noexcept
 {
     latched_ = false;
     if (sounding_ == pitch) {
@@ -912,7 +912,7 @@ void GlideMidiEffect::sound(std::uint8_t pitch, float velocity, const MidiFxTime
     if (sounding_ >= 0) { // legato: from the note sounding, which ends right after
         MidiNote n{pitch, velocity, true};
         n.glide_from = static_cast<std::int16_t>(sounding_);
-        n.glide_frames = glide_frames(time);
+        n.glide_frames = glide_frames(at);
         out.push(n);
         out.push(MidiNote{static_cast<std::uint8_t>(sounding_), 0.0f, false});
     } else {
@@ -930,7 +930,7 @@ void GlideMidiEffect::end(MidiNoteOut& out) noexcept
     latched_ = false;
 }
 
-void GlideMidiEffect::note(const MidiNote& in, const MidiFxTime& time, MidiNoteOut& out) noexcept
+void GlideMidiEffect::note(const MidiNote& in, const MidiFxTime& at, MidiNoteOut& out) noexcept
 {
     const std::uint8_t p = in.pitch & 127u;
     if (in.on) {
@@ -942,7 +942,7 @@ void GlideMidiEffect::note(const MidiNote& in, const MidiFxTime& time, MidiNoteO
         }
         stack_[stack_count_++] = p;
         velocity_[p] = in.velocity;
-        sound(p, in.velocity, time, out);
+        sound(p, in.velocity, at, out);
         return;
     }
     if (down_[p] == 0 || --down_[p] > 0) {
@@ -954,7 +954,7 @@ void GlideMidiEffect::note(const MidiNote& in, const MidiFxTime& time, MidiNoteO
     }
     if (stack_count_ > 0) { // back to the newest key still held, gliding
         const std::uint8_t q = stack_[stack_count_ - 1];
-        sound(q, velocity_[q], time, out);
+        sound(q, velocity_[q], at, out);
     } else if (hold_) {
         latched_ = true; // HOLD: it sounds on until the next note
     } else {

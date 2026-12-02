@@ -727,7 +727,8 @@ TEST_CASE("set session: OPEN RECENT lists the sets opened and saved, kept in the
     {
         std::ifstream in(recent_file, std::ios::binary);
         const std::string text((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-        CHECK(text == std::string(u::recent_sets_header) + "\n");
+        // append, not +: GCC 13 at -O3 warns falsely (-Warray-bounds) on its moves
+        CHECK(text == std::string(u::recent_sets_header).append("\n"));
     }
 
     // A corrupt settings file: an empty list.

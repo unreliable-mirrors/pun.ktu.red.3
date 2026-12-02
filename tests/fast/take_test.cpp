@@ -309,7 +309,7 @@ TEST_CASE("take: lengths that don't fit are refused with the reason; fallback an
     engine.prepare(rate, block);
     REQUIRE(engine.set_track_source(0, TrackSource::stereo(0)));
     CHECK(engine.take_length(0) == 4); // the default
-    Feeder feed{engine, [](std::uint32_t c, std::int64_t f) { return c == 1 ? static_cast<float>(f) : 0.5f; }};
+    Feeder feed{engine, [](std::uint32_t ch, std::int64_t f) { return ch == 1 ? static_cast<float>(f) : 0.5f; }};
 
     set_tempo_now(engine, 60.0);
     feed.run_to(2 * block); // tempo_bpm() shows it from the next block

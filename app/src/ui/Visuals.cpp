@@ -435,7 +435,7 @@ void VisualsRenderer::upload_some()
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
         const auto& px = f.frames[uploading_.size()];
-        glTexImage2D(GL_TEXTURE_2D, 0, red_format_ ? GL_R8 : GL_LUMINANCE, f.width, f.height, 0,
+        glTexImage2D(GL_TEXTURE_2D, 0, red_format_ ? static_cast<GLint>(GL_R8) : static_cast<GLint>(GL_LUMINANCE), f.width, f.height, 0,
                      red_format_ ? GL_RED : GL_LUMINANCE, GL_UNSIGNED_BYTE, px.data());
         uploading_.push_back(t);
     }

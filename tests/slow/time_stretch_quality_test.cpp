@@ -43,25 +43,21 @@ struct Method {
 
 std::vector<Method> methods()
 {
-    std::vector<Method> list;
     StretchSettings pv;
-    list.push_back({"pv", pv});
     StretchSettings pv_plain = pv;
     pv_plain.keep_transients = false;
-    list.push_back({"pv-notr", pv_plain});
     StretchSettings pv_ov4 = pv;
     pv_ov4.overlap = 4;
-    list.push_back({"pv-ov4", pv_ov4});
     StretchSettings pv_short = pv;
     pv_short.window_frames_48k = 2048;
-    list.push_back({"pv-2048", pv_short});
     StretchSettings ws;
     ws.method = StretchMethod::wsola;
-    list.push_back({"wsola", ws});
     StretchSettings ws_plain = ws;
     ws_plain.keep_transients = false;
-    list.push_back({"wsola-notr", ws_plain});
-    return list;
+    // One list rather than push_back: GCC 13 at -O3 warns falsely
+    // (-Wstringop-overflow) in the vector growth that push_back inlines.
+    return {{"pv", pv}, {"pv-notr", pv_plain}, {"pv-ov4", pv_ov4},
+            {"pv-2048", pv_short}, {"wsola", ws}, {"wsola-notr", ws_plain}};
 }
 
 const double ratios[] = {0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0};

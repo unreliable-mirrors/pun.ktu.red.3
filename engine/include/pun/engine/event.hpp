@@ -494,7 +494,7 @@ struct Event {
     } payload;
 
     [[nodiscard]] static constexpr Event make_input_level(std::uint32_t channel, float peak,
-                                                          std::int64_t sample_time = 0, std::uint8_t sound = 0) noexcept
+                                                          std::int64_t sample_time = 0, std::uint8_t /*sound*/ = 0) noexcept
     {
         Event e{EventType::input_level, sample_time, {}};
         e.payload.input_level = InputLevelEvent{channel, peak};
@@ -525,7 +525,7 @@ struct Event {
     }
 
     [[nodiscard]] static constexpr Event make_track_level(std::uint32_t track, float left, float right,
-                                                          std::int64_t sample_time = 0, std::uint8_t sound = 0) noexcept
+                                                          std::int64_t sample_time = 0, std::uint8_t /*sound*/ = 0) noexcept
     {
         Event e{EventType::track_level, sample_time, {}};
         e.payload.track_level = TrackLevelEvent{track, left, right};
@@ -533,7 +533,7 @@ struct Event {
     }
 
     [[nodiscard]] static constexpr Event make_voice_count(std::uint32_t active_voices,
-                                                          std::int64_t sample_time = 0, std::uint8_t sound = 0) noexcept
+                                                          std::int64_t sample_time = 0, std::uint8_t /*sound*/ = 0) noexcept
     {
         Event e{EventType::voice_count, sample_time, {}};
         e.payload.voice_count = VoiceCountEvent{active_voices};
@@ -548,7 +548,7 @@ struct Event {
     }
 
     [[nodiscard]] static constexpr Event make_playhead(std::int64_t sample_position, double beat_position,
-                                                       std::int64_t sample_time = 0, std::uint8_t sound = 0) noexcept
+                                                       std::int64_t sample_time = 0, std::uint8_t /*sound*/ = 0) noexcept
     {
         Event e{EventType::playhead, sample_time, {}};
         e.payload.playhead = PlayheadEvent{sample_position, beat_position};
@@ -589,7 +589,7 @@ struct Event {
     }
 
     [[nodiscard]] static constexpr Event make_voice_position(const VoicePositionEvent& position,
-                                                             std::int64_t sample_time = 0, std::uint8_t sound = 0) noexcept
+                                                             std::int64_t sample_time = 0, std::uint8_t /*sound*/ = 0) noexcept
     {
         Event e{EventType::voice_position, sample_time, {}};
         e.payload.voice_position = position;

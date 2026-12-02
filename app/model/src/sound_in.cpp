@@ -94,7 +94,9 @@ bool SoundIn::update(const ViewState& state, double now_ms)
             enter(t, SoundInPhase::nothing_to_keep, now_ms);
             if (v.has_sound) {
                 // SHAPE shows, not SOUND IN: the message slot says it (ADR 0127).
-                messages_.push_back(shape_nothing_to_keep_text(v));
+                // Assigned into place: a push_back of the temporary makes GCC 13 at -O3
+                // warn falsely (-Warray-bounds) in the inlined string move.
+                messages_.emplace_back() = shape_nothing_to_keep_text(v);
             }
         }
         if (v.take_lost && taking == SoundInPhase::listening && t.phase != SoundInPhase::take_lost &&
@@ -506,7 +508,7 @@ std::string when_text(std::int64_t kept, std::int64_t now)
 #else
     gmtime_r(&t, &tm);
 #endif
-    char buf[16];
+    char buf[40]; // room for any int fields (GCC checks the worst case)
     std::snprintf(buf, sizeof buf, "%04d-%02d-%02d", tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday);
     return buf;
 }

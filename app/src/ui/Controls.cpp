@@ -410,13 +410,13 @@ void ValueControl::draw_brackets(juce::Graphics& g, juce::Rectangle<int> r, bool
     for (const bool edge : {true, false}) {
         g.setColour(edge ? theme::background : theme::lavender);
         const auto draw = [&](const ui::ModLineF& l, bool dashed) {
-            const auto r = line_rect(l, 2);
+            const auto lr = line_rect(l, 2);
             if (edge) {
-                g.fillRect(r.expanded(1));
+                g.fillRect(lr.expanded(1));
             } else if (dashed) {
-                dashes(g, r, 3, 3);
+                dashes(g, lr, 3, 3);
             } else {
-                g.fillRect(r);
+                g.fillRect(lr);
             }
         };
         for (std::size_t i = 0; i < geo.count; ++i) {

@@ -338,7 +338,7 @@ TEST_CASE("instrument dsp: the pitch of a struck sound by its partial, where aut
         for (std::size_t i = 0; i < n; ++i) {
             const double t = static_cast<double>(i) / rate;
             double v = 0.0;
-            for (const auto [ratio, level] :
+            for (const auto& [ratio, level] :
                  {std::pair{1.0, 0.5}, std::pair{1.5, 0.45}, std::pair{1.98, 0.3}, std::pair{2.44, 0.25}}) {
                 v += level * std::exp(-t * 3.0) * std::sin(2.0 * std::numbers::pi * hz * ratio * t);
             }

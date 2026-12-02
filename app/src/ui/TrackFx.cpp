@@ -263,7 +263,7 @@ void vertical_meter(juce::Graphics& g, juce::Rectangle<int> r, float peak, juce:
     const bool over = peak > 1.0f;
     const float h = static_cast<float>(r.getHeight()) / static_cast<float>(segs);
     for (int i = 0; i < segs; ++i) {
-        const auto seg = juce::Rectangle<float>(static_cast<float>(r.getX()), r.getBottom() - (static_cast<float>(i) + 1.0f) * h,
+        const auto seg = juce::Rectangle<float>(static_cast<float>(r.getX()), static_cast<float>(r.getBottom()) - (static_cast<float>(i) + 1.0f) * h,
                                                 static_cast<float>(r.getWidth()), h - 2.0f);
         const bool red = i >= normal;
         const bool on = red ? over : i < lit;

@@ -36,7 +36,7 @@ std::shared_ptr<const Sample> sine(std::int64_t n, double hz, double amp = 0.5)
 {
     std::vector<float> v(static_cast<std::size_t>(n));
     for (std::int64_t i = 0; i < n; ++i) {
-        v[static_cast<std::size_t>(i)] = static_cast<float>(amp * std::sin(2.0 * 3.14159265358979 * hz * i / rate));
+        v[static_cast<std::size_t>(i)] = static_cast<float>(amp * std::sin(2.0 * 3.14159265358979 * hz * static_cast<double>(i) / rate));
     }
     return Sample::make_mono(rate, v);
 }

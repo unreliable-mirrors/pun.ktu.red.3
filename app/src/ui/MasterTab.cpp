@@ -115,7 +115,7 @@ void vertical_meter(juce::Graphics& g, juce::Rectangle<int> r, float peak, juce:
     const bool over = peak > 1.0f;
     const float h = static_cast<float>(r.getHeight()) / static_cast<float>(segs);
     for (int i = 0; i < segs; ++i) {
-        const auto seg = juce::Rectangle<float>(static_cast<float>(r.getX()), r.getBottom() - (static_cast<float>(i) + 1.0f) * h,
+        const auto seg = juce::Rectangle<float>(static_cast<float>(r.getX()), static_cast<float>(r.getBottom()) - (static_cast<float>(i) + 1.0f) * h,
                                                 static_cast<float>(r.getWidth()), h - 2.0f);
         const bool red = i >= normal;
         const bool on = red ? over : i < lit;
@@ -692,10 +692,6 @@ juce::String MasterTabComponent::look_of(const MasterPart& part) const
     const auto& m = s.master;
     juce::String k;
     k << part.getWidth() << "x" << part.getHeight() << "|" << static_cast<int>(height_) << "|";
-    const auto seg = [](const std::array<float, 2>& p) {
-        const auto sm = ui::segment_meter(max_peak(p));
-        return juce::String(sm.lit) + (sm.over ? "!" : "");
-    };
     switch (part.kind()) {
     case Kind::comp_head:
         k << str(ui::comp_summary(v.comp)) << (v.comp.on ? 1 : 0) << juce::roundToInt(m.comp_gr_db * 10.0f);

@@ -110,7 +110,7 @@ TEST_CASE("frame layout: below a 1280 px window the visuals switch off and the c
 
 TEST_CASE("frame layout: the bottom row's three heights take from the centre row")
 {
-    for (const auto [bottom, px] : {std::pair{BottomHeight::folded, 64}, std::pair{BottomHeight::normal, 220},
+    for (const auto& [bottom, px] : {std::pair{BottomHeight::folded, 64}, std::pair{BottomHeight::normal, 220},
                                     std::pair{BottomHeight::grown, 400}}) {
         const auto f = at(1920, 1080, true, View::instrument, bottom);
         REQUIRE(f.bottom_row == Rect{0, 1080 - px, 1920, px});
@@ -208,7 +208,7 @@ Shown shown(int width, int height, View view, bool detail, BottomHeight chosen, 
 
 TEST_CASE("frame layout: short windows keep SHAPE's controls in every combination (1280 x 800, 1366 x 768)")
 {
-    for (const auto [w, h] : {std::pair{1280, 800}, std::pair{1366, 768}}) {
+    for (const auto& [w, h] : {std::pair{1280, 800}, std::pair{1366, 768}}) {
         for (const bool detail : {false, true}) {
             for (const auto chosen : {BottomHeight::folded, BottomHeight::normal, BottomHeight::grown}) {
                 for (const bool rec : {false, true}) {

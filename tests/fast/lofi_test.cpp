@@ -574,7 +574,7 @@ TEST_CASE("lofi: seeded, so renders repeat exactly; seeds differ by track and sl
         std::vector<float> out;
         std::vector<float> l;
         std::vector<float> r;
-        for (int b = 0; b < 200; ++b) {
+        for (int round = 0; round < 200; ++round) {
             render(*engine, l, r);
             out.insert(out.end(), l.begin(), l.end());
             out.insert(out.end(), r.begin(), r.end());

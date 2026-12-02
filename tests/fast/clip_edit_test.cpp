@@ -276,8 +276,8 @@ TEST_CASE("clip edit: every edit is a new version; undo and redo restore exact c
 
     // The other clip is untouched; a missing clip is refused.
     CHECK(engine.clip_store().get(other)->version() == 1);
-    CHECK(engine.edit_clip(999, ClipEdit::clear()).status == ClipEditStatus::no_clip);
-    CHECK(engine.undo_clip(999).status == ClipEditStatus::no_clip);
+    CHECK(engine.edit_clip(999, ClipEdit::clear()).status == ClipEditStatus::no_such_clip);
+    CHECK(engine.undo_clip(999).status == ClipEditStatus::no_such_clip);
 }
 
 TEST_CASE("clip edit: undo keeps the last 50 gestures, dropping the oldest", "[clip-edit][engine]")

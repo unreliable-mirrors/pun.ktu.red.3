@@ -204,8 +204,8 @@ struct Score {
     double mean_ms = 0.0;    // the mean signed (marker - truth): negative = before the attack
     double latest_ms = -1e9; // the latest marker relative to its truth
 
-    [[nodiscard]] double recall() const { return truths ? static_cast<double>(matched) / truths : 1.0; }
-    [[nodiscard]] double precision() const { return found ? static_cast<double>(correct) / found : 1.0; }
+    [[nodiscard]] double recall() const { return truths ? static_cast<double>(matched) / static_cast<double>(truths) : 1.0; }
+    [[nodiscard]] double precision() const { return found ? static_cast<double>(correct) / static_cast<double>(found) : 1.0; }
 };
 
 // Truths within 10 ms of each other count as one hit (the first); a truth
@@ -304,10 +304,10 @@ Signal pad(double seconds)
         for (std::size_t v = 0; v < 4; ++v) {
             for (int d = -1; d <= 1; ++d) {
                 const double base = notes[v] * (1.0 + 0.003 * d + 0.001 * static_cast<double>(c));
-                double phase = 0.3 * v + 0.7 * d;
+                double phase = 0.3 * static_cast<double>(v) + 0.7 * d;
                 for (std::size_t i = 0; i < out.size(); ++i) {
                     const double t = static_cast<double>(i) / s.rate;
-                    const double hz = base * (1.0 + 0.004 * std::sin(2.0 * pi * 5.0 * t + v));
+                    const double hz = base * (1.0 + 0.004 * std::sin(2.0 * pi * 5.0 * t + static_cast<double>(v)));
                     phase += hz / s.rate;
                     phase -= std::floor(phase);
                     // a gentle saw: the first 8 harmonics

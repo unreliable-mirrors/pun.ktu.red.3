@@ -552,11 +552,11 @@ void clamp_set_state(SetState& state)
     // MASTER's spectrum overlay (issue #226).
     std::vector<std::uint32_t>& overlay = state.spectrum.overlay;
     std::vector<bool> on(set_tracks_max, false);
-    std::erase_if(overlay, [&on](std::uint32_t t) {
-        if (t >= set_tracks_max || on[t]) {
+    std::erase_if(overlay, [&on](std::uint32_t track) {
+        if (track >= set_tracks_max || on[track]) {
             return true;
         }
-        on[t] = true;
+        on[track] = true;
         return false;
     });
     if (overlay.size() > set_spectrum_overlay_max) {
@@ -1022,6 +1022,7 @@ std::optional<std::size_t> note_track_setting(ModType type) noexcept
     case ModType::random: return static_cast<std::size_t>(RandomSetting::note_track);
     case ModType::step:
     case ModType::macro:
+    case ModType::scene:
     case ModType::none: break;
     }
     return std::nullopt;

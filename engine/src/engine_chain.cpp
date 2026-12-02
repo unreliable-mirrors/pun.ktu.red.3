@@ -55,7 +55,7 @@ ChainEditResult Engine::append_chain_step(SceneId scene, std::uint32_t length, s
 ChainEditResult Engine::insert_chain_step(std::size_t at, SceneId scene, std::uint32_t length, std::uint32_t repeat)
 {
     if (scene_store_.get(scene) == nullptr) {
-        return chain_result(ChainEditStatus::no_scene, no_index, chain_store_.version());
+        return chain_result(ChainEditStatus::no_such_scene, no_index, chain_store_.version());
     }
     ChainContents c = chain_store_.contents();
     if (c.steps.size() >= chain_steps_max) {
@@ -90,7 +90,7 @@ ChainEditResult Engine::set_chain_step_scene(std::size_t index, SceneId scene)
         return chain_result(ChainEditStatus::no_step, no_index, chain_store_.version());
     }
     if (scene_store_.get(scene) == nullptr) {
-        return chain_result(ChainEditStatus::no_scene, index, chain_store_.version());
+        return chain_result(ChainEditStatus::no_such_scene, index, chain_store_.version());
     }
     c.steps[index].scene = scene;
     return edit_chain(std::move(c), index);

@@ -106,7 +106,7 @@ TEST_CASE("slices shape: PLAY after Sound, SLICES' controls in the places of the
         CHECK_FALSE(pun::ui::shape_ctl_in_view(c, EnvView::amp, ShapeSoundView{true}));
     }
     // SENS, PARTS or GRID by MODE.
-    for (const auto [mode, shown] : {std::pair{SliceMode::transients, ShapeCtl::slice_sens},
+    for (const auto& [mode, shown] : {std::pair{SliceMode::transients, ShapeCtl::slice_sens},
                                      std::pair{SliceMode::equal, ShapeCtl::slice_parts},
                                      std::pair{SliceMode::grid, ShapeCtl::slice_grid}}) {
         for (const auto c : {ShapeCtl::slice_sens, ShapeCtl::slice_parts, ShapeCtl::slice_grid}) {
@@ -114,7 +114,7 @@ TEST_CASE("slices shape: PLAY after Sound, SLICES' controls in the places of the
         }
     }
 
-    for (const auto [w, h, b] : {std::tuple{960, 372, false}, std::tuple{960, 372, true}, std::tuple{1440, 652, true}}) {
+    for (const auto& [w, h, b] : {std::tuple{960, 372, false}, std::tuple{960, 372, true}, std::tuple{1440, 652, true}}) {
         INFO("width " << w << (b ? " with B" : ""));
         const auto area = pun::ui::layout_shape(w, h, b).controls;
         const auto keys = pun::ui::layout_shape_controls(area, 0);
