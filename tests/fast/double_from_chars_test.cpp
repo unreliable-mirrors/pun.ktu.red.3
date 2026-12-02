@@ -77,9 +77,9 @@ TEST_CASE("double_from_chars reads numbers as std::from_chars does", "[text]")
         CHECK(r.value == -12345.0);
     }
 
-    // Out of range: the value untouched.
+    // Out of range (the value isn't checked: MSVC's from_chars leaves it
+    // infinite, the standard says untouched).
     const Read big = read("1e999");
     CHECK(big.ec == std::errc::result_out_of_range);
     CHECK(big.used == 5);
-    CHECK(big.value == -12345.0);
 }
