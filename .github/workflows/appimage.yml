@@ -1,0 +1,178 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 unreliable-mirrors
+
+# The Linux download (ADR 0311, 0317; site issue #9):
+# pun.ktu.red.3-<version>-x86_64.AppImage, built from the linux-dist preset on
+# Ubuntu 22.04 and uploaded as this run's artifact. The site's release script
+# (`bun run release <version>`) starts this workflow on the commit it
+# releases, or takes a finished run's AppImage, and uploads it beside the
+# Windows zip on --publish.
+#
+# - Ubuntu 22.04, not 24.04: an AppImage runs only where the glibc is at
+#   least as new as the build machine's. 22.04's is 2.35 (Ubuntu 22.04,
+#   Debian 12, Fedora 36 and newer); the build checks the binary asks for
+#   nothing newer.
+# - appimagetool and the AppImage runtime are downloaded here, at pinned
+#   releases, and checked against their SHA-256 before they run. Nothing
+#   downloads "continuous".
+# - The smoke check starts the AppImage under Xvfb and has it draw its frame
+#   into a PNG; no audio device (--driver=none).
+# - No secrets: the workflow needs none.
+
+name: AppImage
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "The version, e.g. 3.0.2: must be engine/src/version.cpp's (empty: that one)"
+        required: false
+        default: ''
+  push:
+    tags: ['v*']
+  # A pull request that changes how the AppImage is made makes one.
+  pull_request:
+    paths:
+      - .github/workflows/appimage.yml
+      - scripts/make-appimage.sh
+      - packaging/linux/**
+
+permissions:
+  contents: read
+
+jobs:
+  appimage:
+    name: AppImage (Ubuntu 22.04, GCC)
+    runs-on: ubuntu-22.04
+    timeout-minutes: 90
+    env:
+      APPIMAGETOOL_URL: https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage
+      APPIMAGETOOL_SHA256: ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
+      RUNTIME_URL: https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64
+      RUNTIME_SHA256: 2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d
+      # The newest glibc symbol version the app may ask for: Ubuntu 22.04's.
+      GLIBC_MAX: '2.35'
+    steps:
+      - uses: actions/checkout@v7
+
+      # A tag v3.0.2 builds 3.0.2; a manual run builds the version it is
+      # given; a pull request, the source's. It must be the source's, or the
+      # file would be misnamed.
+      - name: Version
+        id: version
+        env:
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          source=$(sed -n 's/^ *return "\([^"]*\)";.*/\1/p' engine/src/version.cpp | head -n 1)
+          if [ "$GITHUB_REF_TYPE" = tag ]; then want=${GITHUB_REF_NAME#v}; else want=${INPUT_VERSION:-$source}; fi
+          if [ "$want" != "$source" ]; then
+            echo "::error::asked for $want, but engine/src/version.cpp says $source"
+            exit 1
+          fi
+          echo "version=$want" >> "$GITHUB_OUTPUT"
+          echo "file=pun.ktu.red.3-$want-x86_64.AppImage" >> "$GITHUB_OUTPUT"
+          echo "pun.ktu.red.3 $want at $GITHUB_SHA"
+
+      # The README's packages (Building, Linux), JACK and Xvfb; ImageMagick
+      # draws the icon.
+      - name: Install packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential ninja-build pkg-config \
+            libasound2-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxext-dev \
+            libfreetype-dev libfontconfig1-dev libgl-dev libcurl4-openssl-dev \
+            libjack-jackd2-dev xvfb imagemagick
+
+      - name: Download appimagetool and the runtime (pinned, checked)
+        run: |
+          mkdir -p "$RUNNER_TEMP/appimage-tools"
+          cd "$RUNNER_TEMP/appimage-tools"
+          curl -fsSL --retry 3 -o appimagetool-x86_64.AppImage "$APPIMAGETOOL_URL"
+          curl -fsSL --retry 3 -o runtime-x86_64 "$RUNTIME_URL"
+          printf '%s  %s\n' "$APPIMAGETOOL_SHA256" appimagetool-x86_64.AppImage "$RUNTIME_SHA256" runtime-x86_64 | sha256sum -c -
+          chmod 755 appimagetool-x86_64.AppImage
+
+      - name: Restore FetchContent downloads
+        id: deps
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            build/linux-dist/_deps/*-src
+            build/linux-dist/_deps/*-subbuild
+          key: fetchcontent-ubuntu2204-dist-${{ hashFiles('CMakeLists.txt', 'CMakePresets.json', 'cmake/**') }}
+
+      - name: Configure
+        run: |
+          cmake --version
+          g++ --version
+          ldd --version | head -n 1
+          cmake --preset linux-dist
+
+      - name: Save FetchContent downloads
+        if: steps.deps.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            build/linux-dist/_deps/*-src
+            build/linux-dist/_deps/*-subbuild
+          key: ${{ steps.deps.outputs.cache-primary-key }}
+
+      - name: Build the app (linux-dist)
+        run: cmake --build --preset linux-dist --target app -- -k 0
+
+      # The glibc and libstdc++ symbol versions the app asks for, and the
+      # libraries it links: a newer glibc than 22.04's would shut out the
+      # users this build is for.
+      - name: What the app needs
+        run: |
+          bin=build/linux-dist/app/app_artefacts/Release/pun.ktu.red.3
+          glibc=$(objdump -T "$bin" | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -uV | tail -n 1)
+          glibcxx=$(objdump -T "$bin" | grep -o 'GLIBCXX_[0-9.]*' | sed 's/GLIBCXX_//' | sort -uV | tail -n 1)
+          echo "newest glibc symbol: $glibc; newest libstdc++ symbol: GLIBCXX_$glibcxx"
+          echo "linked libraries:"
+          readelf -d "$bin" | sed -n 's/.*(NEEDED).*\[\(.*\)\]/  \1/p'
+          if [ "$(printf '%s\n' "$glibc" "$GLIBC_MAX" | sort -V | tail -n 1)" != "$GLIBC_MAX" ]; then
+            echo "::error::the app asks for glibc $glibc, newer than $GLIBC_MAX"
+            exit 1
+          fi
+          echo "### The app asks for glibc $glibc (at most $GLIBC_MAX), libstdc++ GLIBCXX_$glibcxx" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Make the AppImage
+        run: |
+          sh scripts/make-appimage.sh "${{ steps.version.outputs.version }}" \
+            "$RUNNER_TEMP/appimage-tools/appimagetool-x86_64.AppImage" \
+            "$RUNNER_TEMP/appimage-tools/runtime-x86_64" build/appimage
+          ls -l build/appimage
+          sha256sum "build/appimage/${{ steps.version.outputs.file }}" | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # It starts and draws: the frame into a PNG 1.5 s after start, then it
+      # quits. No audio device; the settings and the log in smoke/.
+      - name: Smoke check (Xvfb)
+        run: |
+          mkdir -p smoke
+          cp build/appimage/AppDir/pun.ktu.red.3.png smoke/icon.png
+          xvfb-run -a -s "-screen 0 1920x1080x24" \
+            "build/appimage/${{ steps.version.outputs.file }}" --appimage-extract-and-run \
+            --snapshot="$PWD/smoke/frame.png" --quit-after=5 --driver=none \
+            --settings="$PWD/smoke/audio-device.xml"
+          echo "--- the app's log"
+          cat smoke/pun.ktu.red.3.log
+          ls -l smoke
+          file smoke/frame.png | grep -q 'PNG image data, 1920 x 1080' || { echo "::error::no 1920x1080 frame.png"; exit 1; }
+
+      - name: Upload the AppImage
+        uses: actions/upload-artifact@v7
+        with:
+          name: ${{ steps.version.outputs.file }}
+          path: build/appimage/${{ steps.version.outputs.file }}
+          if-no-files-found: error
+          compression-level: 0
+
+      - name: Upload the smoke check's frame, icon and log
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: appimage-smoke
+          path: smoke/
+          if-no-files-found: ignore

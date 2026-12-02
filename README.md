@@ -49,6 +49,8 @@ ctest --preset linux-debug -L rt-guard    # audio-thread guard tests (debug buil
 
 Our targets build with GCC's warnings as errors (`-Wmissing-field-initializers` is off, ADR 0313). JACK is built in when its headers are installed (the configure says which); otherwise ALSA only. The presets build into `build/linux-debug`, `build/linux-release` and `build/linux-dist` (the shipping build, with link-time optimisation). `scripts/make-instruments-pack.sh` takes the same arguments as the PowerShell version. Under WSL2, keep the checkout in the Linux file system (e.g. `~/src`), not under `/mnt/c`: builds there are much slower.
 
+The Linux download, `pun.ktu.red.3-<version>-x86_64.AppImage`, is built by the `AppImage` workflow (`.github/workflows/appimage.yml`, ADR 0317) on Ubuntu 22.04, so it runs on any 64-bit Linux with glibc 2.35 or newer; the site's release script starts it and fetches the result. `scripts/make-appimage.sh` is its packaging step: the AppDir (the app, its desktop entry, the icon, the notices) and appimagetool.
+
 ## Building (macOS, Apple Clang)
 
 The macOS build (ADR 0311, 0316) uses Apple Clang (Xcode or its Command Line Tools), CMake 3.25+ and Ninja (`brew install cmake ninja`), and runs on macOS 13.3 and later (the set files' numbers need its `std::to_chars`). It is built and tested in the cloud (GitHub Actions, Apple silicon); no macOS release goes out before it has been played on a real Mac. From the repo root:

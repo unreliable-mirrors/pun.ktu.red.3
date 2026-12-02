@@ -5,3 +5,5 @@
 *.ttf binary
 # Shell scripts run on Linux and macOS: LF endings even in a Windows checkout
 *.sh text eol=lf
+# The Linux desktop entry: LF endings even in a Windows checkout
+*.desktop text eol=lf

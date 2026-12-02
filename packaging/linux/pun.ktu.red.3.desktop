@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 unreliable-mirrors
+
+# The AppImage's desktop entry (ADR 0317, scripts/make-appimage.sh).
+[Desktop Entry]
+Type=Application
+Name=pun.ktu.red/3
+GenericName=Live sampler
+Comment=A live sampler and instrument, played live
+Exec=pun.ktu.red.3
+Icon=pun.ktu.red.3
+Terminal=false
+Categories=AudioVideo;Audio;Music;
