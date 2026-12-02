@@ -7,6 +7,7 @@
 // audio (32-bit float WAVs, each sample once), the mixer and FX round-trip
 // exactly; an effect of an unknown type is skipped. Platform test.
 
+#include "support/platform_hash.hpp"
 #include "support/set_modulators.hpp"
 #include "support/temp_path.hpp"
 #include "support/test_samples.hpp"
@@ -1950,7 +1951,7 @@ TEST_CASE("a set with depths and polarities (before ADR 0188) converts and plays
     }
     // The same render, hashed at d22a009, before ADR 0188 (depth and
     // polarity summed as depth x (2v - 1) / depth x v).
-    CHECK(fnv1a(out) == 0x30a62426d51a9545ull);
+    CHECK(fnv1a(out) == pun::test::platform_hash(0x30a62426d51a9545ull, 0x30a62426d51a9545ull, 0x0b4e909164764286ull));
 }
 
 TEST_CASE("FROM / TO round-trip through set.json: lopsided, inverted, a TO below 0; 0 / 0 dropped", "[sets][file]")

@@ -21,6 +21,7 @@
 #include <pun/engine/engine.hpp>
 #include <pun/platform/computer_keyboard_source.hpp>
 #include <pun/platform/input_manager.hpp>
+#include <pun/ui/shortcut.hpp>
 #include <pun/ui/view_model.hpp>
 
 #include <catch2/catch_test_macros.hpp>
@@ -61,6 +62,8 @@ struct Host final : juce::Component {
 TEST_CASE("tracks row: taps select the engine's track, + ADD, MUTE MODE, the edit strip, keys and learn; no focus",
           "[ui][tracks][focus]")
 {
+    // Ctrl, as on Windows and Linux, on any machine (shortcut_ui_test has the Mac's Cmd).
+    const pun::ui::ScopedKeyPlatform keys(pun::ui::KeyPlatform::other);
     juce::ScopedJuceInitialiser_GUI juce_init;
     pun::engine::Engine engine;
     engine.prepare(48000.0, 512);
@@ -425,6 +428,8 @@ TEST_CASE("tracks row: DUPLICATE from the strip, Ctrl+D and a learned control; n
           "[ui][tracks][duplicate]")
 {
     // Issue #233 (ADR 0268, 0269). A headless window, as the first case.
+    // Ctrl, as on Windows and Linux, on any machine (shortcut_ui_test has the Mac's Cmd).
+    const pun::ui::ScopedKeyPlatform keys(pun::ui::KeyPlatform::other);
     juce::ScopedJuceInitialiser_GUI juce_init;
     pun::engine::Engine engine;
     engine.prepare(48000.0, 512);

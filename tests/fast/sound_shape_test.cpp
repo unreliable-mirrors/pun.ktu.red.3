@@ -243,8 +243,13 @@ TEST_CASE("shape: changing it while a note sounds keeps the note; new notes use 
     options.script = {{0, Command::make_note_on(60, 1.0f)}};
     const auto out_a = render_seconds(engine, 0.25, options);
     // While it sounds: move S/E and the speed, many times, rendering some.
+    // The last setting is kept as published: 0.75 + 0.01 * i computed here
+    // may round otherwise than the constant 0.75 + 0.01 * 19 (Clang fuses
+    // the multiply and add on arm64, issue #268).
+    SoundShape last_setting;
     for (int i = 0; i < 20; ++i) {
-        engine.publish(shaped(take, speed(0.75 + 0.01 * i, 100 * i, 90000 - 100 * i)));
+        last_setting = speed(0.75 + 0.01 * i, 100 * i, 90000 - 100 * i);
+        engine.publish(shaped(take, last_setting));
         if (i % 5 == 0) {
             REQUIRE(engine.render_shape_next());
         }
@@ -257,7 +262,7 @@ TEST_CASE("shape: changing it while a note sounds keeps the note; new notes use 
     CHECK(out_b.channels[0] == ref_b.channels[0]); // the sounding note is untouched
 
     // A new note plays the last render.
-    const ShapeReadout last = read_shape(*take, speed(0.75 + 0.01 * 19, 1900, 90000 - 1900));
+    const ShapeReadout last = read_shape(*take, last_setting);
     CHECK(engine.shape_status().playing.same_render(last));
     const std::int64_t t = engine.sample_time();
     options.script = {{t, Command::make_note_off(60)}, {t + 64, Command::make_note_on(60, 1.0f)}};

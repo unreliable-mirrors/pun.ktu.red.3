@@ -23,6 +23,7 @@
 #include <pun/platform/set_file.hpp>
 #include <pun/ui/recent_sets.hpp>
 #include <pun/ui/set_session.hpp>
+#include <pun/ui/shortcut.hpp>
 #include <pun/ui/tracks_row.hpp>
 #include <pun/ui/view_model.hpp>
 
@@ -624,6 +625,8 @@ TEST_CASE("stage box: any box's keys: the highlight from the default button, wra
 
 TEST_CASE("set session: the top bar's keys and the name under the logo", "[ui][sets]")
 {
+    // Ctrl, as on Windows and Linux, on any machine (shortcut_ui_test has the Mac's Cmd).
+    const pun::ui::ScopedKeyPlatform keys(pun::ui::KeyPlatform::other);
     juce::ScopedJuceInitialiser_GUI juce_init;
     e::Engine engine;
     engine.prepare(48000.0, 512);

@@ -257,12 +257,48 @@ bool desktop_window_uncovered(juce::Component& window)
     return window.getPeer() != nullptr;
 }
 
+#if JUCE_MAC
+namespace {
+
+// macOS (issue #268): a test executable is no app bundle, so AppKit starts
+// it as a background process whose windows never reach the screen: the
+// peer's contains() (the window server's window at a point) then says no,
+// and JUCE drops the tests' mouse events. Made a regular app in front, once
+// per process, as an app bundle is.
+void make_foreground_app()
+{
+    static const bool done = [] {
+        juce::Process::setDockIconVisible(true);
+        juce::Process::makeForegroundProcess();
+        return true;
+    }();
+    (void)done;
+}
+
+} // namespace
+#endif
+
 void show_on_desktop(juce::Component& window)
 {
+#if JUCE_MAC
+    make_foreground_app();
+#endif
     window.setAlwaysOnTop(true);
     window.addToDesktop(0);
     window.setVisible(true);
     window.toFront(false);
+#if JUCE_MAC
+    // The window server shows it a moment later: until then the window's
+    // points aren't its own.
+    auto* peer = window.getPeer();
+    const auto centre = window.getLocalBounds().getCentre();
+    if (peer != nullptr &&
+        !pump_messages_until([&] { return peer->contains(centre, true); }, std::chrono::seconds(5))) {
+        const auto area = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay()->userBounds.toNearestInt();
+        std::fprintf(stderr, "desktop window: (%d, %d) not the window's after 5 s; screen work area %d x %d at (%d, %d)\n",
+                     centre.x, centre.y, area.getWidth(), area.getHeight(), area.getX(), area.getY());
+    }
+#endif
 }
 
 namespace {

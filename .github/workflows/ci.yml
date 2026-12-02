@@ -253,8 +253,14 @@ jobs:
           plutil -extract NSMicrophoneUsageDescription raw "$plist"
           test "$(plutil -extract CFBundleIdentifier raw "$plist")" = "red.ktu.pun3"
 
+      # The [desktop] window tests open real windows on the runner's screen.
+      - name: Screen
+        run: system_profiler SPDisplaysDataType | grep -E "Resolution|Display Type|Main Display" || true
+
       - name: Fast suite (release)
         run: ctest --preset macos-release -L fast --parallel "$(sysctl -n hw.ncpu)"
 
+      # Also when the fast suite failed: both results from one run.
       - name: Guard tests (debug)
+        if: ${{ !cancelled() }}
         run: ctest --preset macos-debug -L rt-guard --parallel "$(sysctl -n hw.ncpu)"

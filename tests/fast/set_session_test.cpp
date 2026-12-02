@@ -9,6 +9,7 @@
 
 #include <pun/engine/set_state.hpp>
 #include <pun/ui/set_session.hpp>
+#include <pun/ui/shortcut.hpp>
 #include <pun/ui/tracks_row.hpp>
 
 #include <catch2/catch_test_macros.hpp>
@@ -79,6 +80,8 @@ TEST_CASE("sets: Ctrl+N, Ctrl+O, Ctrl+S and Ctrl+Shift+S", "[sets]")
 
 TEST_CASE("sets: the menu's entries, their shortcuts, and when they are greyed", "[sets]")
 {
+    // Ctrl, as on Windows and Linux, on any machine (shortcut_ui_test has the Mac's Cmd).
+    const pun::ui::ScopedKeyPlatform keys(pun::ui::KeyPlatform::other);
     const auto idle = u::set_menu_entries({});
     REQUIRE(idle.size() == 4);
     CHECK(idle[0].command == u::SetCommand::new_set);

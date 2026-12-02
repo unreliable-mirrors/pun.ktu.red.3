@@ -113,7 +113,9 @@ TEST_CASE("shortcut: the set menu's shortcuts on both platforms", "[shortcut][se
               pun::ui::SetCommand::save_as);
         CHECK_FALSE(pun::ui::set_shortcut('S', pun::ui::shortcut_down(ctrl_held), false, false));
     }
-    CHECK(pun::ui::set_menu_entries(idle)[1].shortcut == "CTRL+O");
+    // Back to the native platform's.
+    CHECK(pun::ui::set_menu_entries(idle)[1].shortcut ==
+          (pun::ui::native_key_platform == KeyPlatform::mac ? "CMD+O" : "CTRL+O"));
 }
 
 TEST_CASE("shortcut: the JUCE keys, Cmd being JUCE's command bit", "[shortcut][ui]")

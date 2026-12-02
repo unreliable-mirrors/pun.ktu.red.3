@@ -219,7 +219,7 @@ std::int64_t first_above(const Sample& s, std::int64_t from, float threshold)
 TEST_CASE("stretch: an old set (KEEP PITCH off) renders bit for bit as before", "[stretch][sets]")
 {
     // Taken on origin/main before issue #188, in release and debug alike.
-    constexpr std::uint64_t reference = pun::test::platform_hash(12463585908307740721ull, 17615474418286769273ull, 17615474418286769273ull);
+    constexpr std::uint64_t reference = pun::test::platform_hash(12463585908307740721ull, 17615474418286769273ull, 17887875258082426397ull);
     const HashSink old = export_hash(bars_set(false));
     CHECK(old.frames == 201600);
     CHECK(old.hash == reference);
@@ -233,7 +233,7 @@ TEST_CASE("warp: a set without warp markers renders bit for bit as before", "[st
 {
     // Issue #190: KEEP PITCH on, no markers; taken on origin/main (fa59ba2)
     // before warp existed.
-    constexpr std::uint64_t reference = pun::test::platform_hash(6468234987368691509ull, 4564819085227792445ull, 4564819085227792445ull);
+    constexpr std::uint64_t reference = pun::test::platform_hash(6468234987368691509ull, 4564819085227792445ull, 13751899931611011761ull);
     const HashSink kept = export_hash(bars_set(true));
     CHECK(kept.frames == 201600);
     CHECK(kept.hash == reference);
