@@ -1470,7 +1470,8 @@ void DeviceSetupComponent::resized()
         open_file_.setBounds(column.removeFromBottom(30).reduced(0, 2));
         recent_list_.setBounds(column);
     }
-    status_.setBounds(area.removeFromBottom(130));
+    // Issue #267: on Linux, room for the real-time priority fix (3 lines).
+    status_.setBounds(area.removeFromBottom(platform::this_os() == platform::Os::gnu_linux ? 184 : 130));
     selector_.setBounds(area);
 }
 
@@ -1801,7 +1802,11 @@ void DeviceSetupComponent::update_status()
         text << "Reported latency: input " << s.input_latency << " samples (" << ms(s.to_ms(s.input_latency))
              << "), output " << s.output_latency << " samples (" << ms(s.to_ms(s.output_latency)) << ")\n";
         text << "Channels: " << s.input_channels << " in, " << s.output_channels << " out    Xruns: "
-             << (s.xruns >= 0 ? juce::String(s.xruns) : juce::String("n/a")) << "\n";
+             << (s.xruns >= 0 ? juce::String(s.xruns) : juce::String("n/a"));
+        if (s.rt_priority.known) { // issue #267: Linux only
+            text << "    Real-time: " << s.rt_priority.summary;
+        }
+        text << "\n";
     } else if (s.opening) {
         // The device opens after the window is shown (issue #8). A driver
         // whose hardware is absent can hold the window for its own attempt.
@@ -1822,6 +1827,9 @@ void DeviceSetupComponent::update_status()
     }
     if (s.problem.isNotEmpty()) {
         text << "Problem: " << s.problem << "\n";
+    }
+    if (s.open && s.rt_priority.problem) { // issue #267: what it means and the usual fix
+        text << s.rt_priority.fix << "\n";
     }
     status_.setText(text, juce::dontSendNotification);
     update_play_text();

@@ -1085,6 +1085,16 @@ private:
             log(now);
             last_logged_status_ = now;
         }
+        // Issue #267 (Linux): the audio thread's real-time priority, said once
+        // in the log; without it, once a session on the bar (info: it plays).
+        if (const auto line = rt_notice_watch_.log_line(status.rt_priority); line.isNotEmpty()) {
+            log(line);
+        }
+        if (main_window_ != nullptr) {
+            if (const auto bar = rt_notice_watch_.bar_message(status.rt_priority); bar.isNotEmpty()) {
+                main_window_->content().post_message(bar, ui::MessageKind::info);
+            }
+        }
         if (utility_window_ != nullptr) {
             utility_window_->content().refresh_status();
             // While opening, the next attempt may block the message thread for
@@ -1220,6 +1230,7 @@ private:
     platform::InputSource* keyboard_ = nullptr;      // owned by inputs_
     juce::String last_logged_status_;
     juce::String last_problem_;
+    platform::RtNoticeWatch rt_notice_watch_; // issue #267
     juce::File window_state_file_;   // window.xml next to the device settings (issue #99)
     bool save_window_state_ = false; // not for a test run (--size, --snapshot, --fullscreen)
 };

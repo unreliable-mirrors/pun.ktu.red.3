@@ -200,6 +200,7 @@ AudioDeviceAdapter::AudioDeviceAdapter(engine::Engine& engine, Options options)
       manager_(options_.device_types, *session_),
       cue_output_(engine.audio_thread_guard())
 {
+    rt_check_on_ = options_.rt_probe.os == Os::gnu_linux; // issue #267
     manager_.addChangeListener(this);
     manager_.addAudioCallback(this);
 }
@@ -971,6 +972,7 @@ DeviceStatus AudioDeviceAdapter::status() const
     }
     const auto setup = manager_.getAudioDeviceSetup();
     s.open = true;
+    s.rt_priority = rt_notice_; // issue #267
     s.type_name = device->getTypeName();
     s.output_device = setup.outputDeviceName;
     s.input_device = setup.inputDeviceName;
@@ -1010,6 +1012,14 @@ void AudioDeviceAdapter::poll(double now_ms)
     }
     if (stalled != stalled_) {
         stalled_ = stalled;
+        changed = true;
+    }
+    // Issue #267: a start's priority check, once.
+    if (const auto rt = rt_result_.load(std::memory_order_acquire); rt != rt_seen_) {
+        rt_seen_ = rt;
+        const auto& limit = options_.rt_probe.limit;
+        rt_notice_ = rt_notice(options_.rt_probe.os, unpack_rt_check(rt), limit ? limit() : std::optional<int>{},
+                               device != nullptr ? device->getTypeName() : juce::String());
         changed = true;
     }
     // Issue #103: a cue device driver error closes it (cued tracks to MAIN);
@@ -1096,6 +1106,10 @@ void AudioDeviceAdapter::audioDeviceAboutToStart(juce::AudioIODevice* device)
     cue_left_.assign(std::max<std::size_t>(max_block_, 1), 0.0f);
     cue_right_.assign(std::max<std::size_t>(max_block_, 1), 0.0f);
     map_cue(device); // issue #52: the active outputs may have changed
+    if (rt_check_on_) { // issue #267: what the first callback asks for if it must
+        const auto& limit = options_.rt_probe.limit;
+        rt_ask_priority_ = realtime_request_priority(limit ? limit() : std::optional<int>{});
+    }
     prepares_.fetch_add(1, std::memory_order_relaxed);
 }
 
@@ -1117,6 +1131,13 @@ void AudioDeviceAdapter::audioDeviceIOCallbackWithContext(const float* const* in
                                                           const juce::AudioIODeviceCallbackContext&)
 {
     engine::AudioThreadScope scope(engine_.audio_thread_guard());
+    if (rt_check_on_) { // issue #267: once per start, on this (new) thread
+        const auto start = static_cast<std::uint32_t>(prepares_.load(std::memory_order_relaxed));
+        if (start != rt_checked_start_) {
+            rt_checked_start_ = start;
+            check_rt_priority(start);
+        }
+    }
     if (num_samples <= 0) {
         return;
     }
@@ -1147,6 +1168,26 @@ void AudioDeviceAdapter::audioDeviceIOCallbackWithContext(const float* const* in
         engine_.post_cpu_load(static_cast<float>(used / budget), sample_time);
     }
     callbacks_.fetch_add(1, std::memory_order_relaxed);
+}
+
+// Issue #267: system calls through the probe (no allocation, no lock). The
+// kernel's answer to the request is checked by reading again.
+void AudioDeviceAdapter::check_rt_priority(std::uint32_t start) noexcept
+{
+    const auto& probe = options_.rt_probe;
+    RtCheck check;
+    if (probe.read) {
+        check.schedule = probe.read();
+    }
+    if (check.schedule.known && !check.schedule.realtime() && rt_ask_priority_ > 0 && probe.request) {
+        check.asked = true;
+        check.asked_priority = rt_ask_priority_;
+        check.granted = probe.request(rt_ask_priority_);
+        if (check.granted && probe.read) {
+            check.schedule = probe.read();
+        }
+    }
+    rt_result_.store(pack_rt_check(start, check), std::memory_order_release);
 }
 
 void AudioDeviceAdapter::render_chunked(const float* const* inputs, std::uint32_t num_inputs, float* const* outputs,

@@ -51,6 +51,11 @@
 //   A main device restart (rate, buffer, device) reopens the cue device; a
 //   lost one reopens when it comes back. Saved as "cueDeviceType" /
 //   "cueDeviceName" in state(), restored by open() when the device is there.
+// - Real-time priority (issue #267, ADR 0311, 0315): on Linux the first
+//   callback after each start reads the audio thread's scheduling and, when
+//   it is not real-time, asks for SCHED_FIFO once (rt_priority.hpp); poll()
+//   picks the result up and status().rt_priority says what it means.
+//   Nothing is read or asked on Windows and macOS.
 //
 // Threads: everything here is message-thread only, except callbacks(),
 // prepares() and the JUCE callback overrides. Events are drained from the
@@ -58,6 +63,7 @@
 
 #include <pun/engine/engine.hpp>
 #include <pun/platform/cue_ring.hpp>
+#include <pun/platform/rt_priority.hpp>
 
 #include <juce_audio_devices/juce_audio_devices.h>
 
@@ -142,6 +148,9 @@ struct DeviceStatus {
     juce::String cue_problem;
     std::uint64_t cue_drops = 0;
     std::uint64_t cue_underruns = 0;
+    // Issue #267: the audio thread's real-time priority (Linux; empty elsewhere
+    // and until the first callback after a start was checked).
+    RtNotice rt_priority;
 
     // ADR 0128: CUE is possible with a pair on this device or another device
     // (cue_available alone is the pair: 4 or more outputs).
@@ -180,6 +189,9 @@ public:
         // open_async(): the pause before each attempt, during which the
         // message loop runs (paints the window, shows what is being tried).
         int step_delay_ms = 50;
+        // Issue #267: the audio thread's real-time priority, checked when the
+        // probe's os is Linux.
+        RtPriorityProbe rt_probe;
     };
 
     // The engine must outlive the adapter.
@@ -316,6 +328,9 @@ private:
     void changeListenerCallback(juce::ChangeBroadcaster* source) override;
 
     static constexpr std::uint32_t max_render_channels = 64;
+    // Issue #267 (audio thread): reads the scheduling, asks for SCHED_FIFO
+    // when it is not real-time, stores the result for poll().
+    void check_rt_priority(std::uint32_t start) noexcept;
     void render_chunked(const float* const* inputs, std::uint32_t num_inputs, float* const* outputs,
                         std::uint32_t num_outputs, std::uint32_t frames, CueRing* cue) noexcept;
 
@@ -408,6 +423,17 @@ private:
 
     std::atomic<std::uint64_t> callbacks_{0};
     std::atomic<std::uint64_t> prepares_{0};
+
+    // Issue #267: the real-time priority check. rt_check_on_ is fixed at
+    // construction (Linux); rt_ask_priority_ is set in audioDeviceAboutToStart
+    // (serialised with the callback); rt_checked_start_ is the callback's;
+    // rt_result_ (pack_rt_check) goes to poll().
+    bool rt_check_on_ = false;
+    int rt_ask_priority_ = 0;
+    std::uint32_t rt_checked_start_ = 0;
+    std::atomic<std::uint64_t> rt_result_{0};
+    std::uint64_t rt_seen_ = 0; // message thread
+    RtNotice rt_notice_;        // message thread
 
     // Driver errors arrive on the device thread; poll() reports them.
     juce::CriticalSection error_lock_;
