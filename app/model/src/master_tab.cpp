@@ -21,7 +21,6 @@ using MView = ViewModel::MasterTabView;
 
 constexpr std::string_view dot = " \xc2\xb7 "; // " · "
 constexpr std::string_view prefix = "master_";
-constexpr float minus_inf = -std::numeric_limits<float>::infinity();
 
 std::string fixed(double v, int decimals)
 {

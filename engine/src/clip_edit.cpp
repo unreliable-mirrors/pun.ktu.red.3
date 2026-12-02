@@ -85,7 +85,7 @@ ClipContents shift_steps(ClipContents contents, std::int32_t steps)
     return normalize(std::move(contents));
 }
 
-ClipContents transpose(ClipContents contents, std::int32_t semitones)
+ClipContents transposed(ClipContents contents, std::int32_t semitones)
 {
     const auto move = [semitones](std::uint8_t pitch) {
         return static_cast<std::uint8_t>(std::clamp<std::int32_t>(static_cast<std::int32_t>(pitch) + semitones, 0, 127));
@@ -129,7 +129,7 @@ ClipContents apply_edit(ClipContents contents, const ClipEdit& edit)
     case ClipEditKind::clear_row: return clear_row(std::move(contents), edit.pitch);
     case ClipEditKind::double_length: return double_length(std::move(contents));
     case ClipEditKind::shift: return shift_steps(std::move(contents), edit.amount);
-    case ClipEditKind::transpose: return transpose(std::move(contents), edit.amount);
+    case ClipEditKind::transpose: return transposed(std::move(contents), edit.amount);
     case ClipEditKind::clear_all: return clear_all(std::move(contents));
     }
     return normalize(std::move(contents));

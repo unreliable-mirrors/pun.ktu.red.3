@@ -5,6 +5,8 @@
 
 #include <pun/platform/sound_file.hpp>
 
+#include <pun/engine/double_from_chars.hpp>
+
 #include <juce_audio_formats/juce_audio_formats.h>
 
 #include <algorithm>
@@ -491,7 +493,7 @@ std::optional<long long> as_int(std::string_view s)
     if (ec != std::errc{} || p != s.data() + s.size() || s.empty()) {
         // SFZ files often write integers as 60.0.
         double d = 0.0;
-        const auto [q, ec2] = std::from_chars(s.data(), s.data() + s.size(), d);
+        const auto [q, ec2] = pun::engine::double_from_chars(s.data(), s.data() + s.size(), d);
         if (ec2 != std::errc{} || q != s.data() + s.size() || s.empty() || !std::isfinite(d) ||
             std::abs(d) > 9.0e15) {
             return std::nullopt;
@@ -508,7 +510,7 @@ std::optional<double> as_double(std::string_view s)
         s.remove_prefix(1);
     }
     double v = 0.0;
-    const auto [p, ec] = std::from_chars(s.data(), s.data() + s.size(), v);
+    const auto [p, ec] = pun::engine::double_from_chars(s.data(), s.data() + s.size(), v);
     if (ec != std::errc{} || p != s.data() + s.size() || s.empty() || !std::isfinite(v)) {
         return std::nullopt;
     }
@@ -836,7 +838,7 @@ int sfz_note(std::string_view value) noexcept
         const auto [p, ec] = std::from_chars(digits.data(), digits.data() + digits.size(), n);
         if (ec != std::errc{} || p != digits.data() + digits.size()) {
             double d = 0.0; // 60.0
-            const auto [q, ec2] = std::from_chars(digits.data(), digits.data() + digits.size(), d);
+            const auto [q, ec2] = pun::engine::double_from_chars(digits.data(), digits.data() + digits.size(), d);
             if (ec2 != std::errc{} || q != digits.data() + digits.size() || d != std::floor(d)) {
                 return -1;
             }

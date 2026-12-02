@@ -38,12 +38,14 @@ public:
     [[nodiscard]] const std::string& description() const noexcept { return description_; }
 
 private:
+#ifdef _WIN32 // elsewhere the scope changes nothing (issue #268: unused there)
     std::uintptr_t old_affinity_ = 0;
     int old_thread_priority_ = 0;
     unsigned long old_priority_class_ = 0;
     bool pinned_ = false;
     bool thread_priority_set_ = false;
     bool priority_class_set_ = false;
+#endif
     std::string description_;
 };
 

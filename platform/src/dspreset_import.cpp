@@ -5,6 +5,8 @@
 
 #include <pun/platform/sound_file.hpp>
 
+#include <pun/engine/double_from_chars.hpp>
+
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_core/juce_core.h>
 
@@ -13,11 +15,9 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
-#include <locale>
 #include <map>
 #include <memory>
 #include <optional>
-#include <sstream>
 #include <string>
 #include <system_error>
 #include <utility>
@@ -64,27 +64,11 @@ std::optional<double> parse_number(const std::string& text)
         return std::nullopt;
     }
     double v = 0.0;
-#if defined(_LIBCPP_VERSION)
-    // libc++ (macOS, issue #268): no floating-point from_chars on the macOS
-    // versions we run on. A stream in the classic locale reads the same
-    // numbers; a sign or space it would take first is refused as from_chars
-    // refuses it.
-    if (t.front() == '+' || t.front() == ' ') {
-        return std::nullopt;
-    }
-    std::istringstream in(t);
-    in.imbue(std::locale::classic());
-    in >> std::noskipws >> v;
-    if (in.fail() || in.peek() != std::char_traits<char>::eof() || !std::isfinite(v)) {
-        return std::nullopt;
-    }
-#else
     const char* end = t.data() + t.size();
-    const auto [p, ec] = std::from_chars(t.data(), end, v);
+    const auto [p, ec] = pun::engine::double_from_chars(t.data(), end, v);
     if (ec != std::errc{} || p != end || !std::isfinite(v)) {
         return std::nullopt;
     }
-#endif
     return v;
 }
 

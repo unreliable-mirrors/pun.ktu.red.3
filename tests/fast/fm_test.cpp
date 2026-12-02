@@ -210,10 +210,31 @@ std::span<const float> window(const AudioBuffer& b, std::size_t from, std::size_
     return std::span<const float>(b.channels[0]).subspan(from, n);
 }
 
+// J_n(x) for n >= 0. libc++ (macOS, issue #268) has no std::cyl_bessel_j:
+// there, Bessel's integral (1/pi) * integral over [0, pi] of
+// cos(n t - x sin t) dt, by the trapezoid rule, which converges
+// geometrically for this periodic integrand (2048 steps: to rounding for
+// the small n and x here).
+double bessel_j(int n, double x)
+{
+#if defined(_LIBCPP_VERSION)
+    constexpr int steps = 2048;
+    const double pi = std::numbers::pi;
+    double sum = 0.5 * (1.0 + std::cos(static_cast<double>(n) * pi)); // t = 0 and t = pi
+    for (int k = 1; k < steps; ++k) {
+        const double t = pi * static_cast<double>(k) / static_cast<double>(steps);
+        sum += std::cos(static_cast<double>(n) * t - x * std::sin(t));
+    }
+    return sum / static_cast<double>(steps);
+#else
+    return std::cyl_bessel_j(static_cast<double>(n), x);
+#endif
+}
+
 // J_n(x) for any integer n.
 double bessel(int n, double x)
 {
-    const double j = std::cyl_bessel_j(static_cast<double>(n < 0 ? -n : n), x);
+    const double j = bessel_j(n < 0 ? -n : n, x);
     return n < 0 && (n % 2) != 0 ? -j : j;
 }
 

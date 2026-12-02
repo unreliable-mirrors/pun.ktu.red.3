@@ -150,6 +150,7 @@ pun_add_test_suite(tests_fast fast
     fast/engine_input_test.cpp
     fast/engine_isolation_test.cpp
     fast/input_mapping_test.cpp
+    fast/double_from_chars_test.cpp
     fast/key_detect_test.cpp
     fast/licence_headers_test.cpp
     fast/loop_test.cpp

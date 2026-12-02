@@ -76,13 +76,13 @@
     {
       "name": "macos-clang",
       "hidden": true,
-      "description": "Apple Clang + Ninja on a macOS host (ADR 0311): Xcode or its Command Line Tools, and Ninja (brew install ninja). Runs on macOS 11 and later.",
+      "description": "Apple Clang + Ninja on a macOS host (ADR 0311): Xcode or its Command Line Tools, and Ninja (brew install ninja). Runs on macOS 13.3 and later (std::to_chars for doubles, which the set files use).",
       "generator": "Ninja",
       "binaryDir": "${sourceDir}/build/${presetName}",
       "cacheVariables": {
         "CMAKE_C_COMPILER": "clang",
         "CMAKE_CXX_COMPILER": "clang++",
-        "CMAKE_OSX_DEPLOYMENT_TARGET": "11.0"
+        "CMAKE_OSX_DEPLOYMENT_TARGET": "13.3"
       },
       "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Darwin" }
     },

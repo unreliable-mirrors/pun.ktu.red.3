@@ -51,7 +51,7 @@ Our targets build with GCC's warnings as errors (`-Wmissing-field-initializers` 
 
 ## Building (macOS, Apple Clang)
 
-The macOS build (ADR 0311, 0316) uses Apple Clang (Xcode or its Command Line Tools), CMake 3.25+ and Ninja (`brew install cmake ninja`), and runs on macOS 11 and later. It is built and tested in the cloud (GitHub Actions, Apple silicon); no macOS release goes out before it has been played on a real Mac. From the repo root:
+The macOS build (ADR 0311, 0316) uses Apple Clang (Xcode or its Command Line Tools), CMake 3.25+ and Ninja (`brew install cmake ninja`), and runs on macOS 13.3 and later (the set files' numbers need its `std::to_chars`). It is built and tested in the cloud (GitHub Actions, Apple silicon); no macOS release goes out before it has been played on a real Mac. From the repo root:
 
 ```sh
 . ./scripts/dev-env.sh                    # checks the tools

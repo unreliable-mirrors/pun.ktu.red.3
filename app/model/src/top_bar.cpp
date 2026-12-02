@@ -3,14 +3,13 @@
 
 #include <pun/ui/top_bar.hpp>
 
+#include <pun/engine/double_from_chars.hpp>
+
 #include <algorithm>
 #include <cctype>
 #include <charconv>
 #include <cmath>
 #include <cstdio>
-#include <locale>
-#include <sstream>
-#include <string>
 
 namespace pun::ui {
 
@@ -96,22 +95,10 @@ std::optional<double> TempoTyping::commit()
         digits.insert(digits.begin(), '0'); // ".5"
     }
     double value = 0.0;
-#if defined(_LIBCPP_VERSION)
-    // libc++ (macOS, issue #268): no floating-point from_chars on the macOS
-    // versions we run on. A stream in the classic locale reads the same
-    // digits and dot.
-    std::istringstream in(digits);
-    in.imbue(std::locale::classic());
-    in >> std::noskipws >> value;
-    if (in.fail() || in.peek() != std::char_traits<char>::eof()) {
-        return std::nullopt;
-    }
-#else
-    const auto [end, error] = std::from_chars(digits.data(), digits.data() + digits.size(), value);
+    const auto [end, error] = engine::double_from_chars(digits.data(), digits.data() + digits.size(), value);
     if (error != std::errc{} || end != digits.data() + digits.size()) {
         return std::nullopt;
     }
-#endif
     return clamp_tempo(value);
 }
 

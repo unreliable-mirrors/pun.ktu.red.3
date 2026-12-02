@@ -43,7 +43,7 @@ namespace pun::engine {
 [[nodiscard]] ClipContents clear_row(ClipContents contents, std::uint8_t pitch);
 [[nodiscard]] ClipContents double_length(ClipContents contents);
 [[nodiscard]] ClipContents shift_steps(ClipContents contents, std::int32_t steps);
-[[nodiscard]] ClipContents transpose(ClipContents contents, std::int32_t semitones);
+[[nodiscard]] ClipContents transposed(ClipContents contents, std::int32_t semitones);
 [[nodiscard]] ClipContents clear_all(ClipContents contents);
 
 enum class ClipEditKind : std::uint8_t {

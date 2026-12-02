@@ -193,18 +193,18 @@ TEST_CASE("clip edit: TRANS moves every note and row, clamped to 0..127", "[clip
 {
     ClipContents c = one_bar({note(60, 0, step), note(120, step, step), note(125, 2 * step, step)});
     c.rows = {72};
-    const ClipContents up = pun::engine::transpose(c, 5);
+    const ClipContents up = pun::engine::transposed(c, 5);
     CHECK(notes_of(up) == std::vector<ClipNote>{note(65, 0, step), note(125, step, step), note(127, 2 * step, step)});
     CHECK(up.rows == std::vector<std::uint8_t>{77});
-    CHECK(pun::engine::transpose(up, -5).notes == std::vector<ClipNote>{note(60, 0, step), note(120, step, step),
+    CHECK(pun::engine::transposed(up, -5).notes == std::vector<ClipNote>{note(60, 0, step), note(120, step, step),
                                                                         note(122, 2 * step, step)});
 
     // Clamped onto one pitch on one tick: the one nearest the edge wins.
     const ClipContents same_tick = one_bar({note(126, 0, step, 10), note(120, 0, step, 20), note(127, 0, step, 30)});
-    const ClipContents top = pun::engine::transpose(same_tick, 12);
+    const ClipContents top = pun::engine::transposed(same_tick, 12);
     REQUIRE(top.notes.size() == 1);
     CHECK(top.notes[0] == note(127, 0, step, 30));
-    const ClipContents low = pun::engine::transpose(one_bar({note(3, 0, step, 10), note(5, 0, step, 20)}), -10);
+    const ClipContents low = pun::engine::transposed(one_bar({note(3, 0, step, 10), note(5, 0, step, 20)}), -10);
     REQUIRE(low.notes.size() == 1);
     CHECK(low.notes[0] == note(0, 0, step, 10));
 }

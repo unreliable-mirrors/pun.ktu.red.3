@@ -340,7 +340,6 @@ private:
     std::array<float, max_pattern> seq_vel_{};
     std::size_t seq_len_ = 0;
     std::size_t up_len_ = 0; // U's length (RANDOM picks from it)
-    bool dirty_ = false;
 
     // Stepping.
     bool running_ = false;

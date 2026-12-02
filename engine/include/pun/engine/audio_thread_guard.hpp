@@ -127,7 +127,9 @@ public:
     constexpr void report(Violation) const noexcept {}
 };
 
-class AudioThreadScope {
+// [[maybe_unused]]: a scope is held for its lifetime, never read; empty here,
+// Clang would call each one an unused variable (issue #268).
+class [[maybe_unused]] AudioThreadScope {
 public:
     constexpr explicit AudioThreadScope(const AudioThreadGuard&) noexcept {}
     AudioThreadScope(const AudioThreadScope&) = delete;
