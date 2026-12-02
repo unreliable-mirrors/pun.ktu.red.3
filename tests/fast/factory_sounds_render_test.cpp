@@ -63,6 +63,7 @@ constexpr double c3_hz = 261.6255653005986; // note 60
 // An environment variable's value (empty: unset).
 std::string env(const char* name)
 {
+#ifdef _MSC_VER
     char* value = nullptr;
     std::size_t size = 0;
     if (_dupenv_s(&value, &size, name) != 0 || value == nullptr) {
@@ -71,6 +72,10 @@ std::string env(const char* name)
     std::string out(value);
     std::free(value);
     return out;
+#else
+    const char* value = std::getenv(name);
+    return value != nullptr ? std::string(value) : std::string();
+#endif
 }
 
 const std::vector<u::FactorySound>& library()

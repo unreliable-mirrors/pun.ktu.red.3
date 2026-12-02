@@ -21,7 +21,8 @@
 // then another's always-on-top window, then the cursor), still on top, and
 // send_mouse waits while a point is covered. The cursor isn't moved. The
 // tests send window-local points, so a move doesn't change what they press.
-// The user's windows are never moved, minimised or closed. Windows only.
+// The user's windows are never moved, minimised or closed. On Windows; on
+// Linux (Xvfb, WSLg) the window is just shown in front.
 //
 // Issue #173: the user's real keyboard and mouse input never reaches the
 // test's windows. Thread hooks (WH_KEYBOARD, WH_MOUSE) on the calling thread,

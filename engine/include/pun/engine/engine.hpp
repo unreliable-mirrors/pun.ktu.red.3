@@ -530,6 +530,37 @@ struct StemTap {
     void* context = nullptr;
 };
 
+namespace detail {
+// Engine's queue elements, at namespace scope: a nested struct with default
+// member initializers isn't default-constructible for GCC until the
+// enclosing class is complete, and SpscQueue<T> checks that at the member
+// declaration (GCC bug 96645).
+
+// STOP (issue #14). A take's range, marked by the audio thread for the copier.
+struct TakeMark {
+    std::uint32_t track = 0;
+    std::uint32_t bars = 0;
+    const ListenBuffer* buffer = nullptr; // the buffer it was marked on (compared, never dereferenced)
+    std::int64_t start = 0;               // engine sample time, before the latency shift
+    std::int64_t end = 0;
+    double tempo_bpm = 120.0;
+    std::uint32_t beats_per_bar = 4;
+    bool at_press = false;
+    std::uint8_t into = 0; // 0: A, 1: B (STOP INTO B, issue #17)
+};
+
+// AUDITION (issue #105; engine_audition.cpp). The requests behind the
+// audition commands (control thread -> audio thread, paired by serial).
+enum class AuditionOp : std::uint8_t { start, move, stop };
+struct AuditionRequest {
+    std::uint32_t serial = 0;
+    AuditionOp op = AuditionOp::stop;
+    SoundSlot sound = SoundSlot::a;
+    std::uint32_t track = 0;
+    AuditionRegion region;
+};
+} // namespace detail
+
 class Engine {
 public:
     explicit Engine(const EngineConfig& config = {});
@@ -2016,17 +2047,7 @@ private:
                         std::int64_t now) noexcept;
 
     // STOP (issue #14). A take's range, marked by the audio thread for the copier.
-    struct TakeMark {
-        std::uint32_t track = 0;
-        std::uint32_t bars = 0;
-        const ListenBuffer* buffer = nullptr; // the buffer it was marked on (compared, never dereferenced)
-        std::int64_t start = 0;               // engine sample time, before the latency shift
-        std::int64_t end = 0;
-        double tempo_bpm = 120.0;
-        std::uint32_t beats_per_bar = 4;
-        bool at_press = false;
-        std::uint8_t into = 0; // 0: A, 1: B (STOP INTO B, issue #17)
-    };
+    using TakeMark = detail::TakeMark;
     struct TakeArm {
         bool armed = false;
         std::uint32_t beats_left = 0;
@@ -2565,14 +2586,8 @@ private:
 
     // AUDITION (issue #105; engine_audition.cpp). The requests behind the
     // audition commands (control thread -> audio thread, paired by serial).
-    enum class AuditionOp : std::uint8_t { start, move, stop };
-    struct AuditionRequest {
-        std::uint32_t serial = 0;
-        AuditionOp op = AuditionOp::stop;
-        SoundSlot sound = SoundSlot::a;
-        std::uint32_t track = 0;
-        AuditionRegion region;
-    };
+    using AuditionOp = detail::AuditionOp;
+    using AuditionRequest = detail::AuditionRequest;
     static constexpr std::size_t audition_queue_capacity = 64;
     SpscQueue<AuditionRequest> audition_requests_{audition_queue_capacity};
     std::uint32_t audition_serial_ = 0; // control thread

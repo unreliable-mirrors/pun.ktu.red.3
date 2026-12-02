@@ -5,6 +5,7 @@
 
 #include <pun/platform/settings_file.hpp>
 
+#if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -12,6 +13,7 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#endif
 
 namespace pun::app::window_placement {
 
@@ -76,9 +78,16 @@ namespace {
 
 bool real_modifiers = true; // message thread only
 
-bool real_key_down(int virtual_key) noexcept
+enum class RealKey { alt, ctrl };
+
+bool real_key_down(RealKey key) noexcept
 {
-    return real_modifiers && (GetKeyState(virtual_key) & 0x8000) != 0;
+#if defined(_WIN32)
+    return real_modifiers && (GetKeyState(key == RealKey::alt ? VK_MENU : VK_CONTROL) & 0x8000) != 0;
+#else
+    (void)key; // elsewhere JUCE's modifiers alone
+    return false;
+#endif
 }
 
 } // namespace
@@ -94,9 +103,9 @@ bool is_fullscreen_key(const juce::KeyPress& key) noexcept
     // JUCE reads the modifiers when it handles the key (GetAsyncKeyState):
     // on a busy message thread a quick Alt+Enter arrives after Alt went up
     // and reads as Enter. GetKeyState is the state as of this key's message.
-    const bool alt = mods.isAltDown() || real_key_down(VK_MENU);
+    const bool alt = mods.isAltDown() || real_key_down(RealKey::alt);
     // AltGr is Ctrl+Alt to Windows (JUCE reports it as Alt alone).
-    const bool ctrl = mods.isCtrlDown() || real_key_down(VK_CONTROL);
+    const bool ctrl = mods.isCtrlDown() || real_key_down(RealKey::ctrl);
     return ui::window::toggles_fullscreen(key.getKeyCode() == juce::KeyPress::returnKey, alt, ctrl);
 }
 

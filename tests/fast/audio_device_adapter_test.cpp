@@ -540,7 +540,8 @@ TEST_CASE("the device callback runs under the engine's audio-thread guard withou
     CHECK(log.total() == 0);
 }
 
-TEST_CASE("the default driver types are ASIO (when built with it), WASAPI exclusive, WASAPI shared",
+TEST_CASE("the default driver types are ASIO (when built with it), WASAPI exclusive, WASAPI shared; on Linux "
+          "ALSA, then JACK (when built with it)",
           "[platform][device]")
 {
     juce::ScopedJuceInitialiser_GUI juce_init;
@@ -551,11 +552,18 @@ TEST_CASE("the default driver types are ASIO (when built with it), WASAPI exclus
         names.add(t->getTypeName());
     }
     juce::StringArray expected;
+#if JUCE_WINDOWS
     if (pun::platform::asio_enabled()) {
         expected.add(pun::platform::asio_type_name);
     }
     expected.add(pun::platform::wasapi_exclusive_type_name);
     expected.add(pun::platform::wasapi_shared_type_name);
+#elif JUCE_LINUX
+    expected.add(pun::platform::alsa_type_name);
+#if JUCE_JACK
+    expected.add(pun::platform::jack_type_name);
+#endif
+#endif
     CHECK(names == expected);
 }
 

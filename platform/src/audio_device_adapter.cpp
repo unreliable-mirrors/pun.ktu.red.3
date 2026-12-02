@@ -27,11 +27,18 @@ void create_default_device_types(juce::OwnedArray<juce::AudioIODeviceType>& type
             types.add(type);
         }
     };
+#if JUCE_WINDOWS
 #if JUCE_ASIO
     add(juce::AudioIODeviceType::createAudioIODeviceType_ASIO());
 #endif
     add(juce::AudioIODeviceType::createAudioIODeviceType_WASAPI(juce::WASAPIDeviceMode::exclusive));
     add(juce::AudioIODeviceType::createAudioIODeviceType_WASAPI(juce::WASAPIDeviceMode::shared));
+#elif JUCE_LINUX
+    add(juce::AudioIODeviceType::createAudioIODeviceType_ALSA());
+    add(juce::AudioIODeviceType::createAudioIODeviceType_JACK()); // nullptr when built without JACK
+#elif JUCE_MAC
+    add(juce::AudioIODeviceType::createAudioIODeviceType_CoreAudio());
+#endif
 }
 
 void create_cue_fallback_device_types(juce::OwnedArray<juce::AudioIODeviceType>& types)

@@ -163,6 +163,7 @@
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
+#if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -170,8 +171,10 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#endif
 
 #include <algorithm>
+#include <chrono>
 #include <memory>
 #include <optional>
 
@@ -183,9 +186,15 @@ void log(const juce::String& line)
     juce::Logger::writeToLog(juce::Time::getCurrentTime().toString(false, true, true, true) + "  " + line);
 }
 
+#if !defined(_WIN32)
+// Elsewhere: since static initialisation, a few ms after the process starts.
+const auto process_start = std::chrono::steady_clock::now();
+#endif
+
 // Milliseconds since this process was created (for the startup timings).
 double ms_since_process_start()
 {
+#if defined(_WIN32)
     FILETIME created{}, exited{}, kernel{}, user{}, now{};
     if (GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user) == 0) {
         return -1.0;
@@ -195,6 +204,9 @@ double ms_since_process_start()
         return (static_cast<unsigned long long>(t.dwHighDateTime) << 32) | t.dwLowDateTime;
     };
     return static_cast<double>(ticks(now) - ticks(created)) / 10000.0; // 100 ns units
+#else
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - process_start).count();
+#endif
 }
 
 juce::String since_start()
@@ -884,7 +896,13 @@ public:
         }
         log(saved != nullptr
                 ? "opening saved device settings from " + settings_->file().getFullPathName()
+#if JUCE_WINDOWS
                 : juce::String("no saved device settings: trying ASIO, WASAPI exclusive, WASAPI shared"));
+#elif JUCE_LINUX
+                : juce::String("no saved device settings: trying ALSA, then JACK"));
+#else
+                : juce::String("no saved device settings: trying CoreAudio"));
+#endif
         for (auto* type : adapter_->manager().getAvailableDeviceTypes()) {
             log("driver type \"" + type->getTypeName() + "\": " + type->getDeviceNames(false).joinIntoString(", "));
         }

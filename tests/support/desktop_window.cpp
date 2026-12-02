@@ -5,6 +5,7 @@
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
+#if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -14,6 +15,7 @@
 #include <windows.h>
 
 #include <dwmapi.h>
+#endif
 
 #include "support/pump_messages.hpp"
 
@@ -21,9 +23,13 @@
 #include <cstdio>
 #include <vector>
 
+#if defined(_WIN32)
 #pragma comment(lib, "dwmapi.lib")
+#endif
 
 namespace pun::test {
+
+#if defined(_WIN32)
 
 namespace {
 
@@ -239,6 +245,32 @@ void wait_until_ours(juce::ComponentPeer& peer, juce::Point<float> at)
 }
 
 } // namespace
+
+#else
+
+// Elsewhere (X11: Xvfb, or WSLg) the tests' display has no other windows to
+// cover the test's or take its input, and the user's input doesn't reach
+// it: the window is shown in front and points are sent at once.
+bool desktop_window_uncovered(juce::Component& window)
+{
+    return window.getPeer() != nullptr;
+}
+
+void show_on_desktop(juce::Component& window)
+{
+    window.setAlwaysOnTop(true);
+    window.addToDesktop(0);
+    window.setVisible(true);
+    window.toFront(false);
+}
+
+namespace {
+
+void wait_until_ours(juce::ComponentPeer&, juce::Point<float>) {}
+
+} // namespace
+
+#endif
 
 void send_mouse(juce::ComponentPeer& peer, juce::MouseInputSource::InputSourceType type, juce::Point<float> at,
                 juce::ModifierKeys mods, float pressure, float orientation, juce::int64 time)

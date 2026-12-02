@@ -70,6 +70,19 @@ else()
     target_compile_definitions(juce_modules PUBLIC JUCE_ASIO=0)
 endif()
 
+# Linux (ADR 0311): ALSA, then JACK. JUCE loads libjack at run time (dlopen),
+# so JACK needs only its headers to build (libjack-jackd2-dev); without them
+# the build is ALSA only.
+if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+    find_path(PUN_JACK_INCLUDE_DIR jack/jack.h)
+    if(PUN_JACK_INCLUDE_DIR)
+        message(STATUS "JACK: enabled (headers at ${PUN_JACK_INCLUDE_DIR}).")
+        target_compile_definitions(juce_modules PUBLIC JUCE_JACK=1)
+    else()
+        message(STATUS "JACK: disabled (no jack/jack.h). ALSA only.")
+    endif()
+endif()
+
 # Re-export what consumers need to include JUCE headers. SYSTEM: our /W4 does
 # not apply inside JUCE headers.
 target_include_directories(juce_modules SYSTEM

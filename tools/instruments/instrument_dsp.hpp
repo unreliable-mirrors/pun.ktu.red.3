@@ -149,7 +149,7 @@ struct LoopSearch {
     int end_candidates = 12;     // ends tried, spread over the last part of the range
     // The engine plays a zone's other keys from pitch-shifted copies that keep
     // the sample's length (pitch_cache.hpp), so a loop of k periods holds
-    // k x ratio periods at a key atio higher. With the sound's period
+    // k x ratio periods at a key `ratio` higher. With the sound's period
     // (frames) and those ratios, loops whose period counts at every ratio are
     // near whole numbers win (a seam half a period out cancels in its X-Fade).
     double period = 0.0;         // 0: no such preference

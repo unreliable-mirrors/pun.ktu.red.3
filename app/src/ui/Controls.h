@@ -147,7 +147,7 @@ protected:
     void pointer_up(const juce::MouseEvent& e, ui::PressGesture::Release release) override;
     void double_tap(const juce::MouseEvent& e) override;
 
-    // The learn tag on the label line, its right edge at ight.
+    // The learn tag on the label line, its right edge at `right`.
     void draw_learn_tag(juce::Graphics& g, int right) const;
     // Vertical brackets along the right edge of `r` (tile, vertical slider)
     // or horizontal ones along its bottom edge (horizontal slider).

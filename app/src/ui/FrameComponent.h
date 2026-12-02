@@ -433,7 +433,7 @@ private:
     struct Measure;
     std::unique_ptr<Measure> measure_;
     std::atomic<std::uint64_t> frames_{0};
-    std::atomic<void*> gl_thread_{nullptr}; // a HANDLE to the GL thread
+    std::atomic<void*> gl_thread_{nullptr}; // the GL thread (a HANDLE on Windows, else its pthread_t)
     std::atomic<std::uint64_t> paints_{0};
     std::atomic<double> paint_ms_total_{0.0};
     std::atomic<double> paint_ms_max_{0.0};

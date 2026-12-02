@@ -6,7 +6,7 @@
 // Dispatches the message thread's pending OS messages (JUCE's AsyncUpdater
 // and callAsync go through them) until `done` returns true or `timeout`
 // passes. JUCE builds without modal loops, so tests that need a real
-// message dispatch use this. Call on the JUCE message thread. Windows only.
+// message dispatch use this. Call on the JUCE message thread.
 
 #include <chrono>
 #include <functional>

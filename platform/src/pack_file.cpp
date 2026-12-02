@@ -125,7 +125,7 @@ PackReadResult read_open(juce::ZipFile& zip)
         return failed(pack_reason::broken_pack_json);
     }
     juce::MemoryBlock bytes;
-    if (stream->readIntoMemoryBlock(bytes, static_cast<juce::ssize_t>(pack_json_bytes_max + 1)) >
+    if (stream->readIntoMemoryBlock(bytes, static_cast<juce::pointer_sized_int>(pack_json_bytes_max + 1)) >
         pack_json_bytes_max) {
         return failed(pack_reason::broken_pack_json, "TOO BIG");
     }
@@ -161,7 +161,7 @@ PackSoundRead read_sound_open(juce::ZipFile& zip, const PackSound& sound)
         if (entry->uncompressedSize < 0 || entry->uncompressedSize > deflated_sound_bytes_max) {
             return failed_sound(pack_reason::bad_sound, sound.name, std::string(set_reason::not_a_zip));
         }
-        stream->readIntoMemoryBlock(bytes, static_cast<juce::ssize_t>(entry->uncompressedSize));
+        stream->readIntoMemoryBlock(bytes, static_cast<juce::pointer_sized_int>(entry->uncompressedSize));
         stream = std::make_unique<juce::MemoryInputStream>(bytes, false);
     }
     SetReadResult r = detail::read_sound_from(std::move(stream));

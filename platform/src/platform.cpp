@@ -14,7 +14,15 @@ juce::String describe()
     return "engine " + juce::String(engine_version.data(), engine_version.size())
          + ", JUCE " + juce::String(JUCE_MAJOR_VERSION) + "." + juce::String(JUCE_MINOR_VERSION)
          + "." + juce::String(JUCE_BUILDNUMBER)
+#if JUCE_WINDOWS
          + (asio_enabled() ? ", ASIO + WASAPI" : ", WASAPI only (built without the ASIO SDK)");
+#elif JUCE_LINUX && JUCE_JACK
+         + ", ALSA + JACK";
+#elif JUCE_LINUX
+         + ", ALSA only (built without JACK)";
+#else
+         + ", CoreAudio";
+#endif
 }
 
 } // namespace pun::platform

@@ -694,7 +694,7 @@ void track_from_json(const juce::var& o, std::size_t index, engine::SetTrack& t,
         }
         if (const auto* zones = refs != nullptr && sound.isObject() ? sound["keymap"].getArray() : nullptr) {
             for (int z = 0; z < zones->size() && static_cast<std::size_t>(z) < engine::Keymap::max_zones; ++z) {
-                if (const juce::var& audio = (*zones)[z]["audio"]; audio.isString()) { // issue #196
+                if (const juce::var audio = (*zones)[z]["audio"]; audio.isString()) { // issue #196
                     refs->push_back({index, b, audio.toString(), z});
                 }
             }
@@ -2812,7 +2812,7 @@ SetReadResult read_zip_entries(juce::ZipFile& zip, const char* entry_name, std::
         // can't inflate into gigabytes before the JSON is even looked at.
         constexpr std::size_t json_bytes_max = std::size_t{256} << 20;
         juce::MemoryBlock bytes;
-        if (stream->readIntoMemoryBlock(bytes, static_cast<juce::ssize_t>(json_bytes_max + 1)) > json_bytes_max) {
+        if (stream->readIntoMemoryBlock(bytes, static_cast<juce::pointer_sized_int>(json_bytes_max + 1)) > json_bytes_max) {
             return failed_read(set_reason::broken_json);
         }
         std::vector<SampleRef> refs;

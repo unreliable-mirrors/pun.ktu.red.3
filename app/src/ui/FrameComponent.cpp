@@ -13,6 +13,7 @@
 
 #include <pun/platform/mapping_file.hpp>
 
+#if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
@@ -21,8 +22,13 @@
 #endif
 #include <windows.h>
 #include <intrin.h>
+#else
+#include <pthread.h>
+#include <time.h>
+#endif
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 
 namespace pun::app {
@@ -251,6 +257,33 @@ namespace {
 // a step at 120 BPM is 18 ticks at 144 Hz, room for 36.
 constexpr int warm_per_tick = 2;
 
+// Frame timing: a thread's CPU time, and the clock that scales it to ms.
+// Windows: cycles (QueryThreadCycleTime) against the TSC, the thread kept
+// as a duplicated HANDLE. Elsewhere: nanoseconds of the thread's CPU clock
+// against the steady clock, the thread kept as its pthread_t.
+#if defined(_WIN32)
+void* this_thread() noexcept
+{
+    return GetCurrentThread(); // a pseudo-handle, valid on this thread
+}
+
+void* keep_this_thread() noexcept
+{
+    HANDLE handle = nullptr;
+    if (DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &handle,
+                        THREAD_QUERY_INFORMATION | THREAD_QUERY_LIMITED_INFORMATION, FALSE, 0) == 0) {
+        return nullptr;
+    }
+    return handle;
+}
+
+void release_thread(void* thread) noexcept
+{
+    if (thread != nullptr) {
+        CloseHandle(static_cast<HANDLE>(thread));
+    }
+}
+
 std::uint64_t thread_cycles(void* thread)
 {
     ULONG64 cycles = 0;
@@ -259,6 +292,42 @@ std::uint64_t thread_cycles(void* thread)
     }
     return cycles;
 }
+
+std::uint64_t cycle_clock() noexcept
+{
+    return __rdtsc();
+}
+#else
+void* this_thread() noexcept
+{
+    return reinterpret_cast<void*>(pthread_self());
+}
+
+void* keep_this_thread() noexcept
+{
+    return this_thread();
+}
+
+void release_thread(void*) noexcept {}
+
+std::uint64_t thread_cycles(void* thread)
+{
+    clockid_t clock{};
+    timespec t{};
+    if (thread == nullptr || pthread_getcpuclockid(reinterpret_cast<pthread_t>(thread), &clock) != 0 ||
+        clock_gettime(clock, &t) != 0) {
+        return 0;
+    }
+    return static_cast<std::uint64_t>(t.tv_sec) * 1'000'000'000u + static_cast<std::uint64_t>(t.tv_nsec);
+}
+
+std::uint64_t cycle_clock() noexcept
+{
+    return static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch())
+            .count());
+}
+#endif
 
 } // namespace
 
@@ -1005,19 +1074,13 @@ FrameComponent::~FrameComponent()
     if (options_.opengl) {
         gl_.detach();
     }
-    if (void* thread = gl_thread_.exchange(nullptr)) {
-        CloseHandle(static_cast<HANDLE>(thread));
-    }
+    release_thread(gl_thread_.exchange(nullptr));
 }
 
 void FrameComponent::newOpenGLContextCreated()
 {
-    HANDLE handle = nullptr;
-    if (DuplicateHandle(GetCurrentProcess(), GetCurrentThread(), GetCurrentProcess(), &handle,
-                        THREAD_QUERY_INFORMATION | THREAD_QUERY_LIMITED_INFORMATION, FALSE, 0)) {
-        if (void* old = gl_thread_.exchange(handle)) {
-            CloseHandle(static_cast<HANDLE>(old));
-        }
+    if (void* thread = keep_this_thread()) {
+        release_thread(gl_thread_.exchange(thread));
     }
     visuals_->renderer().context_created(gl_); // the shader (issue #89)
 }
@@ -1037,7 +1100,7 @@ void FrameComponent::renderOpenGL()
         paint_made0_ = cached.made;
         paint_layers0_ = layer_cache::stats();
         paint_make_ms0_ = cached.make_ms;
-        paint_cycles0_ = thread_cycles(GetCurrentThread());
+        paint_cycles0_ = thread_cycles(this_thread());
     }
     // The visuals first (issue #89): the components are drawn over them, and
     // the areas they leave transparent show the GL picture.
@@ -1201,7 +1264,7 @@ void FrameComponent::paint(juce::Graphics& g)
             paint_made0_ = cached.made;
             paint_layers0_ = layer_cache::stats();
             paint_make_ms0_ = cached.make_ms;
-            paint_cycles0_ = thread_cycles(GetCurrentThread());
+            paint_cycles0_ = thread_cycles(this_thread());
         }
     }
     if (gl_visuals_ && visuals_->on()) {
@@ -1237,7 +1300,7 @@ void FrameComponent::paintOverChildren(juce::Graphics&)
     if (measuring_.load(std::memory_order_relaxed)) { // issue #150: the slowest paints and their text-cache misses
         const auto cached = text_cache::stats();
         const SlowPaint p{ms, cached.made - paint_made0_, cached.make_ms - paint_make_ms0_,
-                          thread_cycles(GetCurrentThread()) - paint_cycles0_,
+                          thread_cycles(this_thread()) - paint_cycles0_,
                           options_.opengl ? paint_visuals_end_ms_ - paint_start_ms_ : 0.0,
                           layer_cache::stats().made - paint_layers0_.made, layer_cache::stats().drawn - paint_layers0_.drawn,
                           layer_cache::stats().direct - paint_layers0_.direct};
@@ -1625,7 +1688,7 @@ void FrameComponent::tick()
     const double wall_ms = end - m.start_ms;
     const auto frames = frames_.load(std::memory_order_relaxed) - m.frames0;
     const auto cycles = thread_cycles(gl_thread_.load()) - m.cycles0;
-    const double cycles_per_ms = static_cast<double>(__rdtsc() - m.tsc0) / wall_ms;
+    const double cycles_per_ms = static_cast<double>(cycle_clock() - m.tsc0) / wall_ms;
     const double gl_ms = static_cast<double>(cycles) / cycles_per_ms;
     const auto paints = paints_.load(std::memory_order_relaxed) - m.paints0;
     const double paint_total = paint_ms_total_.load(std::memory_order_relaxed) - m.paint_total0;
@@ -1685,7 +1748,7 @@ void FrameComponent::tick()
         m.start_ms = real_ms();
         m.frames0 = frames_.load(std::memory_order_relaxed);
         m.cycles0 = thread_cycles(gl_thread_.load());
-        m.tsc0 = __rdtsc();
+        m.tsc0 = cycle_clock();
         m.paints0 = paints_.load(std::memory_order_relaxed);
         m.paint_total0 = paint_ms_total_.load(std::memory_order_relaxed);
         paint_ms_max_.store(0.0, std::memory_order_relaxed);
@@ -1708,7 +1771,7 @@ void FrameComponent::measure_frames(double seconds, std::function<void(const juc
     m.start_ms = real_ms();
     m.frames0 = frames_.load(std::memory_order_relaxed);
     m.cycles0 = thread_cycles(gl_thread_.load());
-    m.tsc0 = __rdtsc();
+    m.tsc0 = cycle_clock();
     m.paints0 = paints_.load(std::memory_order_relaxed);
     m.paint_total0 = paint_ms_total_.load(std::memory_order_relaxed);
     paint_ms_max_.store(0.0, std::memory_order_relaxed);
@@ -1744,11 +1807,11 @@ bool FrameComponent::save_snapshot(const juce::File& file)
             if (safe == nullptr) {
                 return;
             }
-            if (auto image = safe->visuals_->renderer().take_capture()) {
+            if (auto captured = safe->visuals_->renderer().take_capture()) {
                 (void)gl_file.deleteFile();
                 juce::FileOutputStream out(gl_file);
                 juce::PNGImageFormat png;
-                (void)png.writeImageToStream(*image, out);
+                (void)png.writeImageToStream(*captured, out);
             }
         });
     }
@@ -2847,7 +2910,7 @@ void FrameComponent::filesDropped(const juce::StringArray& files, int x, int y)
     // (off the message thread; the message slot says how it goes). SOUNDS...
     // open shows INSTRUMENTS.
     if (!files.isEmpty()) {
-        const std::filesystem::path first(juce::File(files[0]).getFullPathName().toWideCharPointer());
+        const std::filesystem::path first(juce::File{files[0]}.getFullPathName().toWideCharPointer());
         if (ui::is_pack_file(first)) {
             (void)sound_picker_.install_pack(first);
             return;
@@ -2864,7 +2927,7 @@ void FrameComponent::filesDropped(const juce::StringArray& files, int x, int y)
     // Issue #199 (ADR 0223): an SFZ or Decent Sampler instrument imports
     // onto the track as SOUNDS...' IMPORT... does (the picker opens on it, so
     // UNDO and DONE are there).
-    const std::filesystem::path path(juce::File(files[0]).getFullPathName().toWideCharPointer());
+    const std::filesystem::path path(juce::File{files[0]}.getFullPathName().toWideCharPointer());
     if (ui::is_import_file(path)) {
         if (sound_picker_.is_open() && sound_picker_.picker().track() != *target) {
             sound_picker_.done();

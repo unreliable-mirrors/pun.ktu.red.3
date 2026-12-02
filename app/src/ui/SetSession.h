@@ -119,6 +119,16 @@ private:
     std::function<void(int)> chosen_;
 };
 
+// Autosave and recovery (#142). `folder`: <base>\recovery (empty: off,
+// e.g. --quit-after runs); `interval_ms`: between autosaves.
+// SetSession::Recovery. At namespace scope: GCC can't use a nested struct's
+// default member initializers in the enclosing class's `= {}` default
+// argument (GCC bug 96645).
+struct SetSessionRecovery {
+    std::filesystem::path folder;
+    double interval_ms = ui::autosave_interval_ms;
+};
+
 class SetSession {
 public:
     struct Hooks {
@@ -141,12 +151,7 @@ public:
         std::function<void()> hide_offer;
     };
 
-    // Autosave and recovery (#142). `folder`: <base>\recovery (empty: off,
-    // e.g. --quit-after runs); `interval_ms`: between autosaves.
-    struct Recovery {
-        std::filesystem::path folder;
-        double interval_ms = ui::autosave_interval_ms;
-    };
+    using Recovery = SetSessionRecovery;
 
     // `host`: the frame; the box is its child. `folder`: where the choosers
     // start (made on first use). `recent_file`: OPEN RECENT's list, read

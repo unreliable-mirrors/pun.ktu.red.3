@@ -19,10 +19,14 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#if defined(_WIN32)
 #define NOMINMAX
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <psapi.h>
+#else
+#include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -80,11 +84,24 @@ SetState big_set(std::size_t count, std::size_t frames)
     return s;
 }
 
+// The process's private memory: its commit charge on Windows; elsewhere its
+// resident pages less the file-backed ones (/proc/self/statm).
 std::size_t private_bytes()
 {
+#if defined(_WIN32)
     PROCESS_MEMORY_COUNTERS_EX pmc{};
     GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&pmc), sizeof(pmc));
     return pmc.PrivateUsage;
+#else
+    std::ifstream statm("/proc/self/statm");
+    std::size_t size = 0;
+    std::size_t resident = 0;
+    std::size_t shared = 0;
+    if (!(statm >> size >> resident >> shared) || shared > resident) {
+        return 0;
+    }
+    return (resident - shared) * static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
+#endif
 }
 
 // The most private memory the process held above `baseline` while `job`

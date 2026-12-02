@@ -74,6 +74,8 @@ inline constexpr const char* asio_type_name = "ASIO";
 inline constexpr const char* wasapi_exclusive_type_name = "Windows Audio (Exclusive Mode)";
 inline constexpr const char* wasapi_shared_type_name = "Windows Audio";
 inline constexpr const char* directsound_type_name = "DirectSound";
+inline constexpr const char* alsa_type_name = "ALSA";
+inline constexpr const char* jack_type_name = "JACK";
 
 // True when this build has ASIO (configured with the ASIO SDK, see README).
 [[nodiscard]] bool asio_enabled() noexcept;
@@ -81,7 +83,8 @@ inline constexpr const char* directsound_type_name = "DirectSound";
 // Fills `types` with the driver types to offer, in preference order.
 using DeviceTypeFactory = std::function<void(juce::OwnedArray<juce::AudioIODeviceType>& types)>;
 
-// ASIO (if enabled), WASAPI exclusive, WASAPI shared.
+// Windows: ASIO (if enabled), WASAPI exclusive, WASAPI shared. Linux: ALSA,
+// then JACK (if built with it). macOS: CoreAudio.
 void create_default_device_types(juce::OwnedArray<juce::AudioIODeviceType>& types);
 
 // Issue #103: driver types only for a cue device, looked up when the main

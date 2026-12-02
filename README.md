@@ -41,13 +41,13 @@ cmake --preset linux-debug                # configure (also: linux-release, linu
 cmake --build --preset linux-debug
 cmake --preset linux-release
 cmake --build --preset linux-release
-ctest --preset linux-release -L fast      # fast suite
+xvfb-run -a ctest --preset linux-release -L fast   # fast suite; its window tests need a display (Xvfb or a desktop)
 ctest --preset linux-debug -L rt-guard    # audio-thread guard tests (debug build)
 ./scripts/bench.sh t16-dist,c+8           # render benchmark, quick mode (no families: the full run)
 ./build/linux-debug/app/app_artefacts/Debug/pun.ktu.red.3
 ```
 
-The Linux build is new: until the code is fixed for GCC (issue #265) it stops on compile errors, and configuring with `-DPUN_WARNINGS_AS_ERRORS=OFF` keeps GCC's warnings from stopping it too. The presets build into `build/linux-debug`, `build/linux-release` and `build/linux-dist` (the shipping build, with link-time optimisation). `scripts/make-instruments-pack.sh` takes the same arguments as the PowerShell version. Under WSL2, keep the checkout in the Linux file system (e.g. `~/src`), not under `/mnt/c`: builds there are much slower.
+Our targets build with GCC's warnings as errors (`-Wmissing-field-initializers` is off, ADR 0313). JACK is built in when its headers are installed (the configure says which); otherwise ALSA only. The presets build into `build/linux-debug`, `build/linux-release` and `build/linux-dist` (the shipping build, with link-time optimisation). `scripts/make-instruments-pack.sh` takes the same arguments as the PowerShell version. Under WSL2, keep the checkout in the Linux file system (e.g. `~/src`), not under `/mnt/c`: builds there are much slower.
 
 ## Audio devices and ASIO
 

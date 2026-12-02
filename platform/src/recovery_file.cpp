@@ -47,7 +47,7 @@ std::optional<RecoveryInfo> RecoveryFiles::parse_info(const std::string& json)
         info.set_path = std::filesystem::path(p.toWideCharPointer());
     }
     info.name = name.toString().toStdString();
-    info.written_ms = static_cast<std::int64_t>(written);
+    info.written_ms = static_cast<std::int64_t>(static_cast<juce::int64>(written)); // int64_t is long on Linux: no var operator
     return info;
 }
 
