@@ -568,9 +568,9 @@ TEST_CASE("fm: on a sample the read moves by index x one period / 2 pi; the pitc
 TEST_CASE("fm: AMOUNT 0 renders as before FM", "[fm][sets]")
 {
     // Hashes of the same scenes rendered at origin/main e2178c1, before FM.
-    CHECK(fnv1a(before_scene(0)) == pun::test::platform_hash(0xbf86011a19cbb07full, 0x185273bbc6ceaf6full));
+    CHECK(fnv1a(before_scene(0)) == pun::test::platform_hash(0xbf86011a19cbb07full, 0x185273bbc6ceaf6full, 0x185273bbc6ceaf6full));
     CHECK(fnv1a(before_scene(1)) == 0x4d0a2bb780afbfbbull);
-    CHECK(fnv1a(before_scene(2)) == pun::test::platform_hash(0x58ccc31a2db9a8f0ull, 0x5504bf373c0e478aull));
+    CHECK(fnv1a(before_scene(2)) == pun::test::platform_hash(0x58ccc31a2db9a8f0ull, 0x5504bf373c0e478aull, 0x5504bf373c0e478aull));
 }
 
 TEST_CASE("fm: a render is the same however it is split, and the same again", "[fm]")

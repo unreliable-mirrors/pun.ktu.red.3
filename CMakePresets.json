@@ -72,6 +72,41 @@
       "displayName": "Shipping build: Release with link-time optimisation (GCC, Ninja, Linux)",
       "inherits": "linux-gcc",
       "cacheVariables": { "CMAKE_BUILD_TYPE": "Release", "PUN_LTO": "ON" }
+    },
+    {
+      "name": "macos-clang",
+      "hidden": true,
+      "description": "Apple Clang + Ninja on a macOS host (ADR 0311): Xcode or its Command Line Tools, and Ninja (brew install ninja). Runs on macOS 11 and later.",
+      "generator": "Ninja",
+      "binaryDir": "${sourceDir}/build/${presetName}",
+      "cacheVariables": {
+        "CMAKE_C_COMPILER": "clang",
+        "CMAKE_CXX_COMPILER": "clang++",
+        "CMAKE_OSX_DEPLOYMENT_TARGET": "11.0"
+      },
+      "condition": { "type": "equals", "lhs": "${hostSystemName}", "rhs": "Darwin" }
+    },
+    {
+      "name": "macos-debug",
+      "displayName": "Debug (Apple Clang, Ninja, macOS; this Mac's architecture only)",
+      "inherits": "macos-clang",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Debug" }
+    },
+    {
+      "name": "macos-release",
+      "displayName": "Release (Apple Clang, Ninja, macOS; this Mac's architecture only)",
+      "inherits": "macos-clang",
+      "cacheVariables": { "CMAKE_BUILD_TYPE": "Release" }
+    },
+    {
+      "name": "macos-dist",
+      "displayName": "Shipping build: Release with link-time optimisation, universal arm64 + x86_64 (Apple Clang, Ninja, macOS)",
+      "inherits": "macos-clang",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Release",
+        "PUN_LTO": "ON",
+        "CMAKE_OSX_ARCHITECTURES": "arm64;x86_64"
+      }
     }
   ],
   "buildPresets": [
@@ -81,7 +116,10 @@
     { "name": "debug-asan", "configurePreset": "debug-asan" },
     { "name": "linux-debug", "configurePreset": "linux-debug" },
     { "name": "linux-release", "configurePreset": "linux-release" },
-    { "name": "linux-dist", "configurePreset": "linux-dist" }
+    { "name": "linux-dist", "configurePreset": "linux-dist" },
+    { "name": "macos-debug", "configurePreset": "macos-debug" },
+    { "name": "macos-release", "configurePreset": "macos-release" },
+    { "name": "macos-dist", "configurePreset": "macos-dist" }
   ],
   "testPresets": [
     {
@@ -96,6 +134,9 @@
     { "name": "debug-asan", "inherits": "test-defaults", "configurePreset": "debug-asan" },
     { "name": "linux-debug", "inherits": "test-defaults", "configurePreset": "linux-debug" },
     { "name": "linux-release", "inherits": "test-defaults", "configurePreset": "linux-release" },
-    { "name": "linux-dist", "inherits": "test-defaults", "configurePreset": "linux-dist" }
+    { "name": "linux-dist", "inherits": "test-defaults", "configurePreset": "linux-dist" },
+    { "name": "macos-debug", "inherits": "test-defaults", "configurePreset": "macos-debug" },
+    { "name": "macos-release", "inherits": "test-defaults", "configurePreset": "macos-release" },
+    { "name": "macos-dist", "inherits": "test-defaults", "configurePreset": "macos-dist" }
   ]
 }

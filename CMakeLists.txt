@@ -32,6 +32,7 @@ option(PUN_PCH "Precompiled headers, one per target and layer (ADR 0085). OFF ch
 list(APPEND CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake")
 include(PunTargetDefaults)
 include(PunSanitizers)
+include(PunLibcxx)
 include(PunDependencies)
 include(PunEngineIsolation)
 include(PunPrecompiledHeaders)

@@ -133,7 +133,13 @@ juce_add_gui_app(app
     PRODUCT_NAME "pun.ktu.red.3"
     COMPANY_NAME "unreliable-mirrors"
     BUNDLE_ID "red.ktu.pun3"
-    VERSION "${PROJECT_VERSION}")
+    VERSION "${PROJECT_VERSION}"
+    # macOS (issue #268, ADR 0311): the app bundle's Info.plist asks for the
+    # microphone (NSMicrophoneUsageDescription), or CoreAudio's inputs stay
+    # silent. Not signed (ad hoc at most) until there's an Apple Developer
+    # account (before-a-paid-release.md).
+    MICROPHONE_PERMISSION_ENABLED TRUE
+    MICROPHONE_PERMISSION_TEXT "pun.ktu.red.3 records and plays live input.")
 
 target_sources(app PRIVATE
     src/Main.cpp

@@ -142,7 +142,7 @@ TEST_CASE("RESTART renders bit-identically to the tape as built before tape mode
     // The hash the code before tape modes (f25363e) renders, in debug and
     // release alike.
     std::printf("RESTART hash: %016llx\n", static_cast<unsigned long long>(h));
-    CHECK(h == pun::test::platform_hash(0x8872966218a8077dull, 0x75b30390e1ec39a5ull));
+    CHECK(h == pun::test::platform_hash(0x8872966218a8077dull, 0x75b30390e1ec39a5ull, 0x75b30390e1ec39a5ull));
     CHECK(TapeLength{}.mode == TapeMode::restart);
 }
 

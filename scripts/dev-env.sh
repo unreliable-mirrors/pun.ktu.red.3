@@ -13,6 +13,8 @@
 #   ctest --preset linux-release -L fast
 #   ctest --preset linux-debug -L rt-guard
 #
+# On a Mac the presets are macos-debug, macos-release and macos-dist.
+#
 # On Linux it also checks, through pkg-config, the system packages JUCE
 # builds against (README: "Building (Linux, GCC)"). Safe to run twice; it
 # changes nothing in the calling shell but the exit status.

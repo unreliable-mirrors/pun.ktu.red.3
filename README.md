@@ -49,6 +49,23 @@ ctest --preset linux-debug -L rt-guard    # audio-thread guard tests (debug buil
 
 Our targets build with GCC's warnings as errors (`-Wmissing-field-initializers` is off, ADR 0313). JACK is built in when its headers are installed (the configure says which); otherwise ALSA only. The presets build into `build/linux-debug`, `build/linux-release` and `build/linux-dist` (the shipping build, with link-time optimisation). `scripts/make-instruments-pack.sh` takes the same arguments as the PowerShell version. Under WSL2, keep the checkout in the Linux file system (e.g. `~/src`), not under `/mnt/c`: builds there are much slower.
 
+## Building (macOS, Apple Clang)
+
+The macOS build (ADR 0311, 0316) uses Apple Clang (Xcode or its Command Line Tools), CMake 3.25+ and Ninja (`brew install cmake ninja`), and runs on macOS 11 and later. It is built and tested in the cloud (GitHub Actions, Apple silicon); no macOS release goes out before it has been played on a real Mac. From the repo root:
+
+```sh
+. ./scripts/dev-env.sh                    # checks the tools
+cmake --preset macos-debug                # configure (also: macos-release, macos-dist)
+cmake --build --preset macos-debug
+cmake --preset macos-release
+cmake --build --preset macos-release
+ctest --preset macos-release -L fast      # fast suite (its window tests open real windows)
+ctest --preset macos-debug -L rt-guard    # audio-thread guard tests (debug build)
+open build/macos-debug/app/app_artefacts/Debug/pun.ktu.red.3.app
+```
+
+`macos-debug` and `macos-release` build for the Mac's own architecture; `macos-dist`, the shipping build (link-time optimisation), is a universal binary (arm64 + x86_64). The app is a bundle whose Info.plist asks for the microphone; it isn't signed or notarized (that needs an Apple Developer account), so a downloaded copy has to be opened with right-click, Open. Audio goes through CoreAudio.
+
 ## Audio devices and ASIO
 
 The app opens on the screen frame (ADR 0048, drawn through OpenGL; its blocks are placeholders for now). Start it with `--utility` to also open the device setup and diagnostics window (driver type, devices, rate, buffer size, input and output channels, reported latency, engine CPU load, an input meter, MIDI inputs and what the keyboard plays). Without saved settings it tries ASIO, then WASAPI exclusive, then WASAPI shared; what you pick is saved in `%APPDATA%\pun.ktu.red.3\audio-device.xml`, with a log next to it (`pun.ktu.red.3.log`). Diagnostic options: `--settings=<file>`, `--driver=<type>` (e.g. `"--driver=Windows Audio"`), `--mapping=<file>`, `--write-default-mapping=<file>`, `--play-test-note`, `--quit-after=<seconds>`, and for the frame `--size=<w>x<h>`, `--view=scenes`, `--bottom=64|220|400`, `--no-visuals`, `--no-opengl`, `--snapshot=<png>`, `--measure-frames=<seconds>` (ADR 0101).

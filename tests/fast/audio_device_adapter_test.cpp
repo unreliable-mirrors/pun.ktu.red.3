@@ -563,6 +563,8 @@ TEST_CASE("the default driver types are ASIO (when built with it), WASAPI exclus
 #if JUCE_JACK
     expected.add(pun::platform::jack_type_name);
 #endif
+#elif JUCE_MAC
+    expected.add(pun::platform::coreaudio_type_name);
 #endif
     CHECK(names == expected);
 }

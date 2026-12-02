@@ -24,6 +24,8 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <psapi.h>
+#elif defined(__APPLE__)
+#include <mach/mach.h>
 #else
 #include <unistd.h>
 #endif
@@ -84,14 +86,24 @@ SetState big_set(std::size_t count, std::size_t frames)
     return s;
 }
 
-// The process's private memory: its commit charge on Windows; elsewhere its
-// resident pages less the file-backed ones (/proc/self/statm).
+// The process's private memory: its commit charge on Windows; its physical
+// footprint on macOS; on Linux its resident pages less the file-backed ones
+// (/proc/self/statm).
 std::size_t private_bytes()
 {
 #if defined(_WIN32)
     PROCESS_MEMORY_COUNTERS_EX pmc{};
     GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS*>(&pmc), sizeof(pmc));
     return pmc.PrivateUsage;
+#elif defined(__APPLE__)
+    // macOS (issue #268): the task's physical footprint, what Activity
+    // Monitor calls its memory (private, dirty and compressed pages).
+    task_vm_info_data_t info{};
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_VM_INFO, reinterpret_cast<task_info_t>(&info), &count) != KERN_SUCCESS) {
+        return 0;
+    }
+    return static_cast<std::size_t>(info.phys_footprint);
 #else
     std::ifstream statm("/proc/self/statm");
     std::size_t size = 0;

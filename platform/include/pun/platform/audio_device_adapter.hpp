@@ -82,6 +82,7 @@ inline constexpr const char* wasapi_shared_type_name = "Windows Audio";
 inline constexpr const char* directsound_type_name = "DirectSound";
 inline constexpr const char* alsa_type_name = "ALSA";
 inline constexpr const char* jack_type_name = "JACK";
+inline constexpr const char* coreaudio_type_name = "CoreAudio";
 
 // True when this build has ASIO (configured with the ASIO SDK, see README).
 [[nodiscard]] bool asio_enabled() noexcept;

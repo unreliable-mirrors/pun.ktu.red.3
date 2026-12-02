@@ -30,6 +30,16 @@ function(pun_target_defaults target)
         # would no longer reach them. MSVC has no such warning.
         target_compile_options(${target} PRIVATE -Wall -Wextra -Wpedantic -Wconversion -Wshadow
             -Wno-missing-field-initializers)
+        # -Wno-sign-conversion for Clang (issue #268, ADR 0316): Clang's
+        # -Wconversion includes -Wsign-conversion, GCC's doesn't for C++
+        # (GCC keeps it a flag of its own). The code is held to the same
+        # -Wconversion on both: conversions that change a value (narrowing,
+        # float to int, 64 to 32 bits) warn on both; an int index into a
+        # vector or a size into a signed count, which GCC and MSVC /W4 pass,
+        # doesn't warn on either.
+        if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+            target_compile_options(${target} PRIVATE -Wno-sign-conversion)
+        endif()
         if(PUN_WARNINGS_AS_ERRORS)
             target_compile_options(${target} PRIVATE -Werror)
         endif()

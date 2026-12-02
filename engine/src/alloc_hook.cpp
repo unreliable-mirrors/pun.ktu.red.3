@@ -64,7 +64,13 @@ void* allocate_aligned(std::size_t size, std::align_val_t alignment)
 #ifdef _MSC_VER
         void* p = _aligned_malloc(size, align);
 #else
-        void* p = std::aligned_alloc(align, (size + align - 1) / align * align);
+        // posix_memalign (glibc and macOS alike, issue #268): no rule that the
+        // size be a multiple of the alignment, nor a deployment target for
+        // aligned_alloc (macOS 10.15); the alignment at least a pointer's.
+        void* p = nullptr;
+        if (posix_memalign(&p, align < sizeof(void*) ? sizeof(void*) : align, size) != 0) {
+            p = nullptr;
+        }
 #endif
         if (p != nullptr) {
             return p;

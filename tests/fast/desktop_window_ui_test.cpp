@@ -93,7 +93,9 @@ TEST_CASE("desktop window: a tap on a point another window covers for a while wa
 {
 #if !defined(_WIN32)
     // JUCE's X11 peer doesn't see a window over it (contains() asks only for
-    // child windows), and the tests' X display has no other windows.
+    // child windows), and the tests' X display has no other windows. On
+    // macOS the tests don't wait for a covered point (support/
+    // desktop_window.cpp's waiting is Windows only).
     SKIP("Windows only: a peer covered by another top-level window");
 #endif
     juce::ScopedJuceInitialiser_GUI juce_init;

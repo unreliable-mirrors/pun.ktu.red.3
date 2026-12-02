@@ -197,11 +197,11 @@ jobs:
         run: ctest --preset linux-debug -L rt-guard --parallel "$(nproc)"
 
   macos:
-    name: macOS (Apple Clang)
-    # Off until #268 adds the macOS presets (macos-release / macos-debug, the
-    # universal build) and macOS's render hashes; #268 removes this line.
-    if: false
-    runs-on: macos-latest
+    name: macOS 15 (Apple Clang)
+    # Apple silicon (arm64). macos-release and macos-debug build this Mac's
+    # architecture only; the universal arm64 + x86_64 build is macos-dist's,
+    # the shipping preset (issue #268, ADR 0316).
+    runs-on: macos-15
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v7
@@ -223,6 +223,7 @@ jobs:
       - name: Configure
         run: |
           cmake --version
+          clang++ --version
           cmake --preset macos-release
           cmake --preset macos-debug
 
@@ -237,11 +238,20 @@ jobs:
             build/macos-debug/_deps/*-subbuild
           key: ${{ steps.deps.outputs.cache-primary-key }}
 
+      # -k 0: every error of a build in one run, not the first file's.
       - name: Build release
-        run: cmake --build --preset macos-release
+        run: cmake --build --preset macos-release -- -k 0
 
       - name: Build debug
-        run: cmake --build --preset macos-debug
+        run: cmake --build --preset macos-debug -- -k 0
+
+      # The app bundle asks for the microphone (ADR 0311).
+      - name: App bundle's Info.plist
+        run: |
+          plist="build/macos-release/app/app_artefacts/Release/pun.ktu.red.3.app/Contents/Info.plist"
+          plutil -p "$plist"
+          plutil -extract NSMicrophoneUsageDescription raw "$plist"
+          test "$(plutil -extract CFBundleIdentifier raw "$plist")" = "red.ktu.pun3"
 
       - name: Fast suite (release)
         run: ctest --preset macos-release -L fast --parallel "$(sysctl -n hw.ncpu)"

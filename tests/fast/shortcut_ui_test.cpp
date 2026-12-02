@@ -67,7 +67,9 @@ TEST_CASE("shortcut: Cmd on a Mac, Ctrl elsewhere; the labels as the platform wr
     // The platform: the native one, unless a test sets another; nested
     // settings restore the one before.
     CHECK(pun::ui::key_platform() == pun::ui::native_key_platform);
-#if defined(_WIN32) || defined(__linux__)
+#if defined(__APPLE__)
+    CHECK(pun::ui::native_key_platform == KeyPlatform::mac);
+#else
     CHECK(pun::ui::native_key_platform == KeyPlatform::other);
 #endif
     {

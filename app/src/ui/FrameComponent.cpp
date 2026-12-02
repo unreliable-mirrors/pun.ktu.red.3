@@ -22,6 +22,9 @@
 #endif
 #include <windows.h>
 #include <intrin.h>
+#elif defined(__APPLE__)
+#include <mach/mach.h>
+#include <pthread.h>
 #else
 #include <pthread.h>
 #include <time.h>
@@ -260,7 +263,8 @@ constexpr int warm_per_tick = 2;
 // Frame timing: a thread's CPU time, and the clock that scales it to ms.
 // Windows: cycles (QueryThreadCycleTime) against the TSC, the thread kept
 // as a duplicated HANDLE. Elsewhere: nanoseconds of the thread's CPU clock
-// against the steady clock, the thread kept as its pthread_t.
+// (Linux: pthread_getcpuclockid; macOS: the Mach thread's times) against the
+// steady clock, the thread kept as its pthread_t.
 #if defined(_WIN32)
 void* this_thread() noexcept
 {
@@ -310,6 +314,26 @@ void* keep_this_thread() noexcept
 
 void release_thread(void*) noexcept {}
 
+#if defined(__APPLE__)
+// macOS has no pthread_getcpuclockid: the thread's user + system time from
+// its Mach port (microseconds), as nanoseconds.
+std::uint64_t thread_cycles(void* thread)
+{
+    if (thread == nullptr) {
+        return 0;
+    }
+    const mach_port_t port = pthread_mach_thread_np(reinterpret_cast<pthread_t>(thread));
+    thread_basic_info_data_t info{};
+    mach_msg_type_number_t count = THREAD_BASIC_INFO_COUNT;
+    if (thread_info(port, THREAD_BASIC_INFO, reinterpret_cast<thread_info_t>(&info), &count) != KERN_SUCCESS) {
+        return 0;
+    }
+    const auto us = [](const time_value_t& t) {
+        return static_cast<std::uint64_t>(t.seconds) * 1'000'000u + static_cast<std::uint64_t>(t.microseconds);
+    };
+    return (us(info.user_time) + us(info.system_time)) * 1000u;
+}
+#else
 std::uint64_t thread_cycles(void* thread)
 {
     clockid_t clock{};
@@ -320,6 +344,7 @@ std::uint64_t thread_cycles(void* thread)
     }
     return static_cast<std::uint64_t>(t.tv_sec) * 1'000'000'000u + static_cast<std::uint64_t>(t.tv_nsec);
 }
+#endif
 
 std::uint64_t cycle_clock() noexcept
 {

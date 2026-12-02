@@ -1,4 +1,4 @@
-﻿// SPDX-License-Identifier: AGPL-3.0-only
+// SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 unreliable-mirrors
 
 // Track channels (issue #41, ADR 0060, 0066): every track renders its voices
@@ -227,7 +227,7 @@ TEST_CASE("track channels: at 0 dB, centred, not muted the mix is bit-identical 
     // The hash of the same scene rendered at e1e7b1a, before the track
     // buses (voices straight into one mix, monitoring added to it).
     const Stereo plain = golden_scene([](Engine&) {});
-    CHECK(fnv1a(plain) == pun::test::platform_hash(0x50150fd2596336ccull, 0x546358a53f83fa95ull));
+    CHECK(fnv1a(plain) == pun::test::platform_hash(0x50150fd2596336ccull, 0x546358a53f83fa95ull, 0x546358a53f83fa95ull));
 
     // A channel moved and put back (and given time to settle) is exact again.
     const Stereo moved = golden_scene([](Engine& engine) {

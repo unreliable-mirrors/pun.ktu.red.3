@@ -248,9 +248,10 @@ void wait_until_ours(juce::ComponentPeer& peer, juce::Point<float> at)
 
 #else
 
-// Elsewhere (X11: Xvfb, or WSLg) the tests' display has no other windows to
-// cover the test's or take its input, and the user's input doesn't reach
-// it: the window is shown in front and points are sent at once.
+// Elsewhere (X11: Xvfb, or WSLg; macOS: the CI runner's empty desktop) the
+// tests' display has no other windows to cover the test's or take its input,
+// and the user's input doesn't reach it: the window is shown in front and
+// points are sent at once.
 bool desktop_window_uncovered(juce::Component& window)
 {
     return window.getPeer() != nullptr;

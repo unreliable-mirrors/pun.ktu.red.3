@@ -11,6 +11,11 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#elif defined(__APPLE__)
+// macOS (issue #268): JUCE's message queue and timers are run loop sources
+// of the main thread's CFRunLoop; one pass of the run loop runs what is
+// pending. (The tests send their input through the peer, not as NSEvents.)
+#include <CoreFoundation/CoreFoundation.h>
 #else
 // JUCE's own step of its dispatch loop (juce_Messaging_linux.cpp, external
 // linkage but not in a public header): runs the run loop's pending events
@@ -33,6 +38,9 @@ bool pump_messages_until(const std::function<bool()>& done, std::chrono::steady_
         while (PeekMessageW(&msg, nullptr, 0, 0, PM_REMOVE) != 0) {
             TranslateMessage(&msg);
             DispatchMessageW(&msg);
+        }
+#elif defined(__APPLE__)
+        while (CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.0, true) == kCFRunLoopRunHandledSource) {
         }
 #else
         while (juce::detail::dispatchNextMessageOnSystemQueue(true)) {
