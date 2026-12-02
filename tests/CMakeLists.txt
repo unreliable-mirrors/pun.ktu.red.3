@@ -374,6 +374,7 @@ if(TARGET ui_model AND TARGET ui_controls)
         fast/shape_ui_test.cpp
         fast/shape_zoom_test.cpp
         fast/shape_zoom_ui_test.cpp
+        fast/shortcut_ui_test.cpp
         fast/slices_shape_test.cpp
         fast/slices_shape_ui_test.cpp
         fast/slice_to_clip_test.cpp

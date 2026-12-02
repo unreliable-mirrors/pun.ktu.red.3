@@ -3,6 +3,7 @@
 
 #include "SaveSound.h"
 
+#include "Shortcut.h"
 #include "TextCache.h"
 #include "Theme.h"
 #include "WindowPlacement.h"
@@ -397,7 +398,7 @@ bool SaveSoundPanel::keyPressed(const juce::KeyPress& key)
         t.backspace();
     } else {
         const auto c = key.getTextCharacter();
-        if (c > 0 && c < 128 && !key.getModifiers().isCtrlDown() && !key.getModifiers().isAltDown()) {
+        if (c > 0 && c < 128 && !command_key_down(key.getModifiers()) && !key.getModifiers().isAltDown()) {
             (void)t.key(static_cast<char>(c));
         }
     }

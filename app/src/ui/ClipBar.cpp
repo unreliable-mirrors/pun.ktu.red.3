@@ -3,6 +3,7 @@
 
 #include "ClipBar.h"
 
+#include "Shortcut.h"
 #include "TextCache.h"
 #include "Theme.h"
 
@@ -827,8 +828,8 @@ juce::String ClipBarComponent::element_look(Kind kind, int index, int row_index_
             f = {"Input Q", ui_.input_quantize() ? (none ? juce::String("STEP") : str(ui::step_name(c->step))) : juce::String("OFF"),
                  false, false};
             break;
-        case Kind::undo: f = {"Ctrl+Z", "UNDO", false, v.undo == 0 || v.locked}; break;
-        case Kind::redo: f = {"Ctrl+Y", "REDO", false, v.redo == 0 || v.locked}; break;
+        case Kind::undo: f = {shortcut_title_label("Z"), "UNDO", false, v.undo == 0 || v.locked}; break;
+        case Kind::redo: f = {shortcut_title_label("Y"), "REDO", false, v.redo == 0 || v.locked}; break;
         case Kind::lane_toggle: f = {"Velocity Lane", ui_.lane() ? "ON" : "OFF", ui_.lane(), false}; break;
         case Kind::height: f = {"Height", juce::String(static_cast<int>(height_)), false, false, false, 0}; break;
         default:
@@ -1010,8 +1011,8 @@ void ClipBarComponent::paint_element(juce::Graphics& g, Kind kind, int index, in
             f = {"Input Q", ui_.input_quantize() ? (none ? juce::String("STEP") : str(ui::step_name(c->step))) : juce::String("OFF"),
                  false, false};
             break;
-        case Kind::undo: f = {"Ctrl+Z", "UNDO", false, v.undo == 0 || v.locked}; break;
-        case Kind::redo: f = {"Ctrl+Y", "REDO", false, v.redo == 0 || v.locked}; break;
+        case Kind::undo: f = {shortcut_title_label("Z"), "UNDO", false, v.undo == 0 || v.locked}; break;
+        case Kind::redo: f = {shortcut_title_label("Y"), "REDO", false, v.redo == 0 || v.locked}; break;
         case Kind::lane_toggle: f = {"Velocity Lane", ui_.lane() ? "ON" : "OFF", ui_.lane(), false}; break;
         case Kind::height: f = {"Height", juce::String(static_cast<int>(height_)), false, false, false, 0}; break;
         default:
@@ -1706,7 +1707,7 @@ void ClipBarComponent::perform(ClipBarAction action, bool pressed)
 bool ClipBarComponent::key_pressed(const juce::KeyPress& key)
 {
     const auto mods = key.getModifiers();
-    if (!mods.isCtrlDown() || mods.isAltDown()) {
+    if (!shortcut_down(mods) || mods.isAltDown()) { // Cmd on a Mac (issue #269)
         return false;
     }
     const int code = juce::CharacterFunctions::toUpperCase(static_cast<juce::juce_wchar>(key.getKeyCode()));

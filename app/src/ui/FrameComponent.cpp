@@ -5,6 +5,7 @@
 
 #include "FactorySounds.h"
 #include "LayerCache.h"
+#include "Shortcut.h"
 #include "TextCache.h"
 #include "UiClock.h"
 #include "Theme.h"
@@ -1269,8 +1270,7 @@ bool FrameComponent::keyPressed(const juce::KeyPress& key)
         return true;
     }
     // SETS (issue #140): Ctrl+N / O / S / Shift+S, wherever the frame has the keys.
-    if (ui::set_shortcut(key.getKeyCode(), mods.isCtrlDown() || mods.isCommandDown(), mods.isShiftDown(),
-                         mods.isAltDown())) {
+    if (ui::set_shortcut(key.getKeyCode(), shortcut_down(mods), mods.isShiftDown(), mods.isAltDown())) {
         return top_bar_.key_pressed(key);
     }
     // Esc ends assign mode first (issue #125).
@@ -1296,8 +1296,7 @@ bool FrameComponent::keyPressed(const juce::KeyPress& key)
     }
     // TRACK FX (issue #231, ADR 0268): Ctrl+C / Ctrl+V copy and paste the
     // picked slot, while one is picked.
-    if ((mods.isCtrlDown() || mods.isCommandDown()) && !mods.isShiftDown() && !mods.isAltDown() &&
-        track_fx_.isShowing()) {
+    if (shortcut_down(mods) && !mods.isShiftDown() && !mods.isAltDown() && track_fx_.isShowing()) {
         const int code = key.getKeyCode();
         if ((code == 'C' || code == 'c' || code == 'V' || code == 'v') &&
             track_fx_.key_copy_paste(code == 'V' || code == 'v')) {
@@ -1312,8 +1311,8 @@ bool FrameComponent::keyPressed(const juce::KeyPress& key)
     // PageDown and the strip's Esc / Enter, before the TRACKS row's.
     // Ctrl+Z / Ctrl+Y on the SONG CHAIN when it was touched last (issue #147:
     // ui::ScenesUndoFocus); once per press.
-    if (options_.view == ui::View::scenes && !options_.fullscreen && (mods.isCtrlDown() || mods.isCommandDown()) &&
-        !mods.isShiftDown() && !mods.isAltDown() && undo_focus_.target() == ui::UndoSide::chain) {
+    if (options_.view == ui::View::scenes && !options_.fullscreen && shortcut_down(mods) && !mods.isShiftDown() &&
+        !mods.isAltDown() && undo_focus_.target() == ui::UndoSide::chain) {
         const int code = key.getKeyCode();
         if (code == 'Z' || code == 'z' || code == 'Y' || code == 'y') {
             if (chain_undo_key_ != code) {
@@ -1340,8 +1339,8 @@ bool FrameComponent::keyPressed(const juce::KeyPress& key)
             return true;
         }
     }
-    if (mods.isCtrlDown() || mods.isAltDown() || mods.isCommandDown()) {
-        return top_bar_.key_pressed(key); // Ctrl+L learn, Ctrl+S
+    if (command_key_down(mods) || mods.isAltDown()) {
+        return top_bar_.key_pressed(key); // Ctrl+L learn, Ctrl+S (Cmd on a Mac)
     }
     for (std::size_t i = 0; i < tab_keys.size(); ++i) {
         if (key.getKeyCode() == tab_keys[i]) {

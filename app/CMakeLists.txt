@@ -117,6 +117,7 @@ add_library(ui_controls STATIC
     src/ui/Shape.h
     src/ui/ShapeControls.cpp
     src/ui/ShapeControls.h
+    src/ui/Shortcut.h
     src/ui/TextCache.cpp
     src/ui/TextCache.h
     src/ui/Visuals.cpp

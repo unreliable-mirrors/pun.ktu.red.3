@@ -39,6 +39,7 @@ add_library(ui_model STATIC
     src/set_session.cpp
     src/shape.cpp
     src/shape_controls.cpp
+    src/shortcut.cpp
     src/slice_edit.cpp
     src/song_chain.cpp
     src/spectrum.cpp

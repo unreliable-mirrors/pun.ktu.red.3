@@ -92,9 +92,9 @@ std::filesystem::path default_set_folder(const std::filesystem::path& documents)
 // ---------------------------------------------------------------------------
 // The set menu and its keys
 
-std::optional<SetCommand> set_shortcut(int key, bool ctrl, bool shift, bool alt) noexcept
+std::optional<SetCommand> set_shortcut(int key, bool shortcut, bool shift, bool alt) noexcept
 {
-    if (!ctrl || alt) {
+    if (!shortcut || alt) {
         return std::nullopt;
     }
     switch (key) {
@@ -108,15 +108,21 @@ std::optional<SetCommand> set_shortcut(int key, bool ctrl, bool shift, bool alt)
     }
 }
 
-std::array<SetMenuEntry, 4> set_menu_entries(const SetMenuState& state) noexcept
+std::array<SetMenuEntry, 4> set_menu_entries(const SetMenuState& state, KeyPlatform platform) noexcept
 {
     const bool enabled = !state.opening && !state.asking;
+    const bool mac = platform == KeyPlatform::mac; // issue #269: "CMD+N" on a Mac
     return {{
-        {SetCommand::new_set, "NEW", "CTRL+N", enabled},
-        {SetCommand::open, "OPEN...", "CTRL+O", enabled},
-        {SetCommand::save, "SAVE", "CTRL+S", enabled},
-        {SetCommand::save_as, "SAVE AS...", "CTRL+SHIFT+S", enabled},
+        {SetCommand::new_set, "NEW", mac ? "CMD+N" : "CTRL+N", enabled},
+        {SetCommand::open, "OPEN...", mac ? "CMD+O" : "CTRL+O", enabled},
+        {SetCommand::save, "SAVE", mac ? "CMD+S" : "CTRL+S", enabled},
+        {SetCommand::save_as, "SAVE AS...", mac ? "CMD+SHIFT+S" : "CTRL+SHIFT+S", enabled},
     }};
+}
+
+std::array<SetMenuEntry, 4> set_menu_entries(const SetMenuState& state) noexcept
+{
+    return set_menu_entries(state, key_platform());
 }
 
 // ---------------------------------------------------------------------------

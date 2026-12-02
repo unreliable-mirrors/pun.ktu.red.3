@@ -4,6 +4,7 @@
 #include "SoundPicker.h"
 
 #include "SaveSound.h"
+#include "Shortcut.h"
 #include "TextCache.h"
 #include "Theme.h"
 #include "WindowPlacement.h"
@@ -612,7 +613,7 @@ bool SoundPickerPanel::keyPressed(const juce::KeyPress& key)
         rename_.backspace();
     } else {
         const auto ch = key.getTextCharacter();
-        if (ch > 0 && ch < 128 && !key.getModifiers().isCtrlDown() && !key.getModifiers().isAltDown()) {
+        if (ch > 0 && ch < 128 && !command_key_down(key.getModifiers()) && !key.getModifiers().isAltDown()) {
             (void)rename_.key(static_cast<char>(ch));
         }
     }

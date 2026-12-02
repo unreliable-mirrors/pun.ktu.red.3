@@ -26,6 +26,7 @@
 // Message thread only.
 
 #include <pun/engine/set_state.hpp>
+#include <pun/ui/shortcut.hpp>
 #include <pun/ui/tracks_row.hpp>
 
 #include <array>
@@ -63,9 +64,10 @@ inline constexpr std::string_view open_set_filter = "*.punk3;*.punset";
 
 enum class SetCommand : std::uint8_t { new_set, open, save, save_as };
 
-// Ctrl+N, Ctrl+O, Ctrl+S, Ctrl+Shift+S (`key`: the letter, either case).
+// Ctrl+N, Ctrl+O, Ctrl+S, Ctrl+Shift+S (`key`: the letter, either case;
+// `shortcut`: the platform's shortcut key held, Cmd on a Mac, ui::shortcut_down).
 // Alt, or Shift with N / O, is none of them.
-[[nodiscard]] std::optional<SetCommand> set_shortcut(int key, bool ctrl, bool shift, bool alt) noexcept;
+[[nodiscard]] std::optional<SetCommand> set_shortcut(int key, bool shortcut, bool shift, bool alt) noexcept;
 
 struct SetMenuState {
     bool opening = false; // a set is being read, or the current one replaced
@@ -81,7 +83,10 @@ struct SetMenuEntry {
 
 // NEW, OPEN..., SAVE, SAVE AS..., in the menu's order (above SETTINGS).
 // All greyed while a set opens or the box asks; otherwise all enabled (a
-// SAVE while one writes waits its turn).
+// SAVE while one writes waits its turn). The shortcuts as the platform writes
+// them: "CTRL+N", or "CMD+N" on a Mac (issue #269); the second form follows
+// ui::key_platform().
+[[nodiscard]] std::array<SetMenuEntry, 4> set_menu_entries(const SetMenuState& state, KeyPlatform platform) noexcept;
 [[nodiscard]] std::array<SetMenuEntry, 4> set_menu_entries(const SetMenuState& state) noexcept;
 
 // ---------------------------------------------------------------------------

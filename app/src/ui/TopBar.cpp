@@ -3,6 +3,7 @@
 
 #include "TopBar.h"
 
+#include "Shortcut.h"
 #include "TextCache.h"
 #include "UiClock.h"
 #include "Theme.h"
@@ -796,7 +797,7 @@ bool TopBarComponent::key_pressed(const juce::KeyPress& key)
     const auto mods = key.getModifiers();
     const int code = key.getKeyCode();
     const bool repeat = std::find(held_keys_.begin(), held_keys_.end(), code) != held_keys_.end();
-    if (mods.isCtrlDown() || mods.isCommandDown()) {
+    if (shortcut_down(mods)) { // Cmd on a Mac (issue #269)
         if (code == 'L' || code == 'l') {
             if (!repeat) {
                 held_keys_.push_back(code);
@@ -819,7 +820,7 @@ bool TopBarComponent::key_pressed(const juce::KeyPress& key)
         }
         return false;
     }
-    if (mods.isAltDown()) {
+    if (mods.isAltDown() || command_key_down(mods)) { // Ctrl on a Mac: no shortcut, no plain key
         return false;
     }
     std::string_view action;
@@ -956,7 +957,7 @@ void TopBarComponent::show_set_menu()
     }
     menu.addSeparator();
     menu.addItem(1, "SETTINGS: AUDIO, MIDI, CUE");
-    menu.addItem(2, "MIDI LEARN   CTRL+L", true, learn_.on());
+    menu.addItem(2, "MIDI LEARN   " + shortcut_label("L"), true, learn_.on());
     menu.addItem(4, "MAPPINGS...", static_cast<bool>(on_open_mappings)); // ADR 0206
     menu.addItem(3, "UTILITY WINDOW");
     menu.addItem(5, "LICENCE...", static_cast<bool>(on_open_licence)); // issue #210: AGPLv3, notices

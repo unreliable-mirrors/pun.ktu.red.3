@@ -3,6 +3,7 @@
 
 #include "Chain.h"
 
+#include "Shortcut.h"
 #include "TextCache.h"
 #include "Theme.h"
 
@@ -429,7 +430,7 @@ ChainComponent::ChainComponent(ui::ViewModel& model) : model_(model)
         const auto number = ui::chain_step_number(*sel);
         if (model_.delete_chain_step(*sel)) {
             touched_chain();
-            message("DELETED STEP " + str(number) + utf8(" \xc2\xb7 CTRL+Z UNDOES"));
+            message("DELETED STEP " + str(number) + utf8(" \xc2\xb7 ") + shortcut_label("Z") + " UNDOES");
         }
         refresh(true);
     };

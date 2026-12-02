@@ -3,6 +3,7 @@
 
 #include "Scenes.h"
 
+#include "Shortcut.h"
 #include "TextCache.h"
 #include "Theme.h"
 #include "WindowPlacement.h"
@@ -222,12 +223,13 @@ ScenesComponent::ScenesComponent(ui::ViewModel& model)
             if (model_.delete_scene(id)) {
                 message("DELETED " + str(title) +
                         (uses > 0 ? juce::String::fromUTF8(" \xc2\xb7 ") + str(ui::in_chain_text(uses)) : juce::String()) +
-                        juce::String::fromUTF8(" \xc2\xb7 CTRL+SHIFT+Z BRINGS IT BACK"));
+                        juce::String::fromUTF8(" \xc2\xb7 ") + shortcut_label("SHIFT+Z") + " BRINGS IT BACK");
             }
         } else if (strip_ == StripKind::cell) {
             if (model_.set_scene_slot(strip_scene_, strip_track_, engine::no_clip)) {
                 edited(strip_scene_);
-                message("CLEARED " + str(ui::scene_title(view(), strip_scene_)) + juce::String::fromUTF8(" \xc2\xb7 CTRL+Z UNDOES"));
+                message("CLEARED " + str(ui::scene_title(view(), strip_scene_)) + juce::String::fromUTF8(" \xc2\xb7 ") +
+                        shortcut_label("Z") + " UNDOES");
             }
             refresh_looks();
         }
@@ -1018,7 +1020,7 @@ void ScenesComponent::put_into(std::size_t scene_index, std::size_t engine_track
     if (model_.set_scene_slot(id, engine_track, clip)) {
         edited(id);
         message("PUT " + (c != nullptr ? str(c->name) : juce::String("CLIP")) + " INTO " + str(ui::scene_title(view(), id)) +
-                juce::String::fromUTF8(" \xc2\xb7 CTRL+Z UNDOES"));
+                juce::String::fromUTF8(" \xc2\xb7 ") + shortcut_label("Z") + " UNDOES");
     }
     refresh_looks();
 }
@@ -1114,7 +1116,7 @@ bool ScenesComponent::key_pressed(const juce::KeyPress& key)
     if (mods.isAltDown()) {
         return false;
     }
-    if (mods.isCtrlDown() || mods.isCommandDown()) {
+    if (shortcut_down(mods)) { // Cmd on a Mac (issue #269)
         if (code == '.' || code == '>') {
             return once([&] { perform({ui::SceneActionKind::stop_all}, true); });
         }
@@ -1147,6 +1149,9 @@ bool ScenesComponent::key_pressed(const juce::KeyPress& key)
         if ((code == juce::KeyPress::deleteKey || code == juce::KeyPress::backspaceKey) && strip_ != StripKind::none) {
             return once([&] { delete_.arm(); });
         }
+        return false;
+    }
+    if (command_key_down(mods)) { // Ctrl on a Mac: no shortcut, no plain key
         return false;
     }
     if (code == juce::KeyPress::escapeKey) {
@@ -1508,7 +1513,9 @@ void ScenesComponent::paint_part(juce::Graphics& g, const ScenePart& part) const
         theme::dashed_frame(g, r.toFloat().reduced(0.5f), 5.0f, 3.0f);
         auto in = r.reduced(8, 8);
         text(g, "+ SCENE", in.removeFromTop(22), G, 16.0f);
-        text(g, juce::String::fromUTF8(v.scenes.empty() ? "EMPTY \xc2\xb7 THE FIRST" : "EMPTY \xc2\xb7 CTRL+I"), in.removeFromTop(16),
+        text(g, v.scenes.empty() ? juce::String::fromUTF8("EMPTY \xc2\xb7 THE FIRST")
+                                 : juce::String::fromUTF8("EMPTY \xc2\xb7 ") + shortcut_label("I"),
+             in.removeFromTop(16),
              theme::lavender, 10.0f);
         return;
     }

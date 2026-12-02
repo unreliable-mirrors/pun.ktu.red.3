@@ -3,6 +3,7 @@
 
 #include "TracksRow.h"
 
+#include "Shortcut.h"
 #include "TextCache.h"
 #include "UiClock.h"
 #include "Theme.h"
@@ -985,7 +986,7 @@ bool TracksRowComponent::key_pressed(const juce::KeyPress& key)
         return true;
     };
     using K = ui::RowActionKind;
-    if (mods.isCtrlDown() || mods.isCommandDown()) {
+    if (shortcut_down(mods)) { // Cmd on a Mac (issue #269)
         if (mods.isAltDown()) {
             return false;
         }
@@ -1031,7 +1032,7 @@ bool TracksRowComponent::key_pressed(const juce::KeyPress& key)
         }
         return false;
     }
-    if (mods.isAltDown()) {
+    if (mods.isAltDown() || command_key_down(mods)) { // Ctrl on a Mac: no shortcut, no plain key
         return false;
     }
     if (code == juce::KeyPress::escapeKey) {
@@ -1172,7 +1173,7 @@ void TracksRowComponent::paint(juce::Graphics& g)
     const auto label = [&](const ui::Rect& r, const juce::String& s) {
         text(g, s, {r.x, l.label_y, std::max(r.w, 80), 16}, c, 12.0f);
     };
-    label(l.name, typing_.active() ? "NAME  ENTER / ESC" : "NAME  CTRL+R");
+    label(l.name, typing_.active() ? juce::String("NAME  ENTER / ESC") : "NAME  " + shortcut_label("R"));
     label(l.colour, "COLOUR");
     label(l.source, "SOURCE");
     label(l.monitor, "MONITOR");
@@ -1427,7 +1428,7 @@ void TracksRowComponent::paint_add(juce::Graphics& g, juce::Rectangle<int> r, bo
         g.setColour(theme::green);
         pattern_rect(g, r.toFloat().reduced(0.5f), 5.0f, 3.0f, 1.0f);
         text(g, "+ ADD", in.removeFromTop(34), theme::green, 20.0f, juce::Justification::centred);
-        text(g, "CTRL+T", in, theme::lavender, 12.0f, juce::Justification::centred);
+        text(g, shortcut_label("T"), in, theme::lavender, 12.0f, juce::Justification::centred);
     }
     if (learning()) {
         paint_learn(g, r, "track_add");
@@ -1606,7 +1607,7 @@ void TracksRowComponent::paint_strip_part(juce::Graphics& g, juce::Rectangle<int
         }
         auto in = r.reduced(4, 3);
         text(g, "DUP", in.removeFromTop(22), ink, 16.0f, juce::Justification::centred);
-        text(g, full ? juce::String(static_cast<int>(tracks_.capacity())) + " IN USE" : juce::String("CTRL+D"), in, full ? ink : theme::lavender, 10.0f, juce::Justification::centred);
+        text(g, full ? juce::String(static_cast<int>(tracks_.capacity())) + " IN USE" : shortcut_label("D"), in, full ? ink : theme::lavender, 10.0f, juce::Justification::centred);
         if (learning()) {
             paint_learn(g, r, ui::row_action_name({ui::RowActionKind::duplicate, 0}));
         }
