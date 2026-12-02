@@ -112,9 +112,11 @@ TEST_CASE("import sound ui: an SFZ through IMPORT..., the report, SHAPE's KEYMAP
         name = n;
     };
     juce::String message;
+    juce::StringArray messages; // every one, in order
     u::MessageKind kind = u::MessageKind::info;
     picker.post_message = [&](const juce::String& text, u::MessageKind k) {
         message = text;
+        messages.add(text);
         kind = k;
     };
     window.setOpaque(true);
@@ -159,9 +161,13 @@ TEST_CASE("import sound ui: an SFZ through IMPORT..., the report, SHAPE's KEYMAP
     CHECK(import_button.getHeight() >= 44);
 
     // IMPORT...: the chooser, then the parse off the message thread.
+    // The tap's frame may already see the parse done (a fast machine), so
+    // IMPORTING is checked as posted first, not as the message still showing.
+    messages.clear();
     tap_at(import_button.getCentre());
     CHECK(chooser_opened == 1);
-    CHECK(message == "IMPORTING KEYS.SFZ...");
+    REQUIRE_FALSE(messages.isEmpty());
+    CHECK(messages[0] == "IMPORTING KEYS.SFZ...");
     picker.finish_import();
     frame();
     CHECK_FALSE(picker.importing());

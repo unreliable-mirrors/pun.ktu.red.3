@@ -44,9 +44,30 @@ struct Shaped {
     float descent = 0.0f;
 };
 
+// The lines hold fonts, so the cache goes at JUCE's shutdown, not with the
+// program's statics: on macOS a typeface's last release unregisters it from
+// JUCE's own function-local static, which may already be gone by then (a
+// std::mutex lock on a destroyed mutex at exit, issue #268).
+struct ShapedCache final : juce::DeletedAtShutdown {
+    ~ShapedCache() override;
+    std::map<std::pair<juce::String, float>, Shaped> map;
+};
+
+ShapedCache*& shaped_instance()
+{
+    static ShapedCache* c = nullptr;
+    return c;
+}
+
+ShapedCache::~ShapedCache() { shaped_instance() = nullptr; }
+
 const Shaped& shaped(const juce::String& s, float size)
 {
-    static std::map<std::pair<juce::String, float>, Shaped> cache;
+    auto*& instance = shaped_instance();
+    if (instance == nullptr) {
+        instance = new ShapedCache();
+    }
+    auto& cache = instance->map;
     const auto key = std::make_pair(s, size);
     if (const auto it = cache.find(key); it != cache.end()) {
         return it->second;

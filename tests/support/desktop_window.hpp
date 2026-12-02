@@ -40,6 +40,9 @@ namespace pun::test {
 bool desktop_window_uncovered(juce::Component& window);
 
 // addToDesktop and setVisible for a [desktop] test's window, kept in front.
+// Issue #268: a window larger than every display's work area SKIPs its test
+// ("window W x H doesn't fit the screen's work area W x H"), on every
+// platform; one that fits but lies partly off its work area is moved onto it.
 void show_on_desktop(juce::Component& window);
 
 // peer.handleMouseEvent / handleMouseWheel, once the point is the window's

@@ -189,9 +189,11 @@ jobs:
       - name: Build debug
         run: cmake --build --preset linux-debug
 
-      # The window tests need a display: Xvfb (ADR 0313).
+      # The window tests need a display: Xvfb (ADR 0313), at 1920x1080 as on
+      # Windows: a [desktop] test whose window doesn't fit the screen is
+      # skipped, and the widest is 1736 px (Xvfb's default is 1280x1024).
       - name: Fast suite (release)
-        run: xvfb-run -a ctest --preset linux-release -L fast --parallel "$(nproc)"
+        run: xvfb-run -a -s "-screen 0 1920x1080x24" ctest --preset linux-release -L fast --parallel "$(nproc)"
 
       - name: Guard tests (debug)
         run: ctest --preset linux-debug -L rt-guard --parallel "$(nproc)"

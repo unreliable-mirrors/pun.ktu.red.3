@@ -17,6 +17,7 @@
 #include "support/pump_messages.hpp"
 
 #include <pun/engine/engine.hpp>
+#include <pun/ui/shortcut.hpp>
 #include <pun/ui/top_bar.hpp>
 #include <pun/ui/tracks_row.hpp>
 #include <pun/ui/view_model.hpp>
@@ -35,6 +36,8 @@ using pun::engine::SceneContents;
 TEST_CASE("scenes ui: launches, stops, PUT, scrolling, the strips, keys and learn through a real window; no focus",
           "[ui][scenes][desktop]")
 {
+    // Ctrl, as on Windows and Linux, on any machine (shortcut_ui_test has the Mac's Cmd).
+    const pun::ui::ScopedKeyPlatform keys(pun::ui::KeyPlatform::other);
     juce::ScopedJuceInitialiser_GUI juce_init;
     pun::engine::Engine engine;
     engine.prepare(48000.0, 512);
@@ -324,6 +327,8 @@ TEST_CASE("scenes ui: launches, stops, PUT, scrolling, the strips, keys and lear
 TEST_CASE("scenes ui: the SONG CHAIN's status lines and the CHAIN NEXT pin through a real window; no focus",
           "[ui][scenes][chain][desktop]")
 {
+    // Ctrl, as on Windows and Linux, on any machine (shortcut_ui_test has the Mac's Cmd).
+    const pun::ui::ScopedKeyPlatform keys(pun::ui::KeyPlatform::other);
     // Issue #148: STEP n on the playing row, the CHAIN NEXT scene scrolled
     // off pins a tab (a tap scrolls to it), its line steady across the beat.
     juce::ScopedJuceInitialiser_GUI juce_init;

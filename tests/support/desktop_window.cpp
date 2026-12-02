@@ -17,10 +17,19 @@
 #include <dwmapi.h>
 #endif
 
+#if JUCE_MAC
+#include <CoreGraphics/CoreGraphics.h>
+#include <unistd.h>
+#endif
+
 #include "support/pump_messages.hpp"
+
+#include <catch2/catch_test_macros.hpp>
 
 #include <chrono>
 #include <cstdio>
+#include <optional>
+#include <string>
 #include <vector>
 
 #if defined(_WIN32)
@@ -28,6 +37,35 @@
 #endif
 
 namespace pun::test {
+
+namespace {
+
+// Issue #268: a window larger than every display's work area can't be put
+// where all its points are its own (past the screen's edge, or under the
+// menu bar or the taskbar, the events go nowhere), so its test is skipped
+// with the reason, on every platform. CI's screens are big enough for every
+// test window (Windows and Linux 1920 x 1080); the macOS runner's 1024 x 768
+// is not, and can't be changed without a third-party tool.
+void skip_unless_it_fits(juce::Component& window)
+{
+    juce::Rectangle<int> largest;
+    for (const auto& display : juce::Desktop::getInstance().getDisplays().displays) {
+        const auto area = display.userBounds.toNearestInt();
+        if (window.getWidth() <= area.getWidth() && window.getHeight() <= area.getHeight()) {
+            return;
+        }
+        if (area.getWidth() * area.getHeight() > largest.getWidth() * largest.getHeight()) {
+            largest = area;
+        }
+    }
+    const std::string reason = "window " + std::to_string(window.getWidth()) + " x " +
+                               std::to_string(window.getHeight()) + " doesn't fit the screen's work area " +
+                               std::to_string(largest.getWidth()) + " x " + std::to_string(largest.getHeight());
+    std::fprintf(stderr, "desktop window: %s; skipped\n", reason.c_str());
+    SKIP(reason);
+}
+
+} // namespace
 
 #if defined(_WIN32)
 
@@ -161,6 +199,7 @@ bool desktop_window_uncovered(juce::Component& window)
 
 void show_on_desktop(juce::Component& window)
 {
+    skip_unless_it_fits(window);
     shield_from_real_input();
     window.setAlwaysOnTop(true);
     window.addToDesktop(0);
@@ -248,10 +287,11 @@ void wait_until_ours(juce::ComponentPeer& peer, juce::Point<float> at)
 
 #else
 
-// Elsewhere (X11: Xvfb, or WSLg; macOS: the CI runner's empty desktop) the
-// tests' display has no other windows to cover the test's or take its input,
-// and the user's input doesn't reach it: the window is shown in front and
-// points are sent at once.
+// Elsewhere (X11: Xvfb, or WSLg; macOS: the CI runner's desktop) the window
+// is shown in front, on a work area, and points are sent at once. On macOS
+// it waits until the window server has its points as its own and, if
+// another window covers part of it, moves to a free place (a note on stderr
+// names the covering window).
 bool desktop_window_uncovered(juce::Component& window)
 {
     return window.getPeer() != nullptr;
@@ -275,14 +315,94 @@ void make_foreground_app()
     (void)done;
 }
 
+// Points spread over the window (5 x 3, 2 px in from the edges): the window
+// is in place when the window server has each of them as the window's.
+std::vector<juce::Point<int>> probes(const juce::Component& window)
+{
+    std::vector<juce::Point<int>> out;
+    const auto r = window.getLocalBounds().reduced(2);
+    for (int j = 0; j < 3; ++j) {
+        for (int i = 0; i < 5; ++i) {
+            out.push_back({r.getX() + r.getWidth() * i / 4, r.getY() + r.getHeight() * j / 2});
+        }
+    }
+    return out;
+}
+
+// The first probe that isn't the window's, or none.
+std::optional<juce::Point<int>> first_not_ours(juce::ComponentPeer& peer, const std::vector<juce::Point<int>>& points)
+{
+    for (const auto& p : points) {
+        if (!peer.contains(p, true)) {
+            return p;
+        }
+    }
+    return std::nullopt;
+}
+
+// The on-screen windows at a point (desktop coordinates), front to back,
+// for the note: whose, its layer and its bounds.
+std::string windows_at(juce::Point<int> at)
+{
+    const CFArrayRef list = CGWindowListCopyWindowInfo(kCGWindowListOptionOnScreenOnly, kCGNullWindowID);
+    if (list == nullptr) {
+        return "no window list";
+    }
+    std::string out;
+    const CFIndex count = CFArrayGetCount(list);
+    for (CFIndex i = 0; i < count; ++i) {
+        const auto info = static_cast<CFDictionaryRef>(CFArrayGetValueAtIndex(list, i));
+        const auto bounds = static_cast<CFDictionaryRef>(CFDictionaryGetValue(info, kCGWindowBounds));
+        CGRect r{};
+        if (bounds == nullptr || !CGRectMakeWithDictionaryRepresentation(bounds, &r) ||
+            !CGRectContainsPoint(r, CGPointMake(static_cast<CGFloat>(at.x), static_cast<CGFloat>(at.y)))) {
+            continue;
+        }
+        int layer = 0;
+        int pid = 0;
+        if (const auto v = static_cast<CFNumberRef>(CFDictionaryGetValue(info, kCGWindowLayer))) {
+            (void)CFNumberGetValue(v, kCFNumberIntType, &layer);
+        }
+        if (const auto v = static_cast<CFNumberRef>(CFDictionaryGetValue(info, kCGWindowOwnerPID))) {
+            (void)CFNumberGetValue(v, kCFNumberIntType, &pid);
+        }
+        char owner[128] = "?";
+        if (const auto v = static_cast<CFStringRef>(CFDictionaryGetValue(info, kCGWindowOwnerName))) {
+            (void)CFStringGetCString(v, owner, sizeof(owner), kCFStringEncodingUTF8);
+        }
+        char line[256];
+        std::snprintf(line, sizeof(line), "%s%s (pid %d%s, layer %d, %d,%d %d x %d)", out.empty() ? "" : "; ", owner,
+                      pid, pid == static_cast<int>(getpid()) ? ", this test" : "", layer,
+                      static_cast<int>(r.origin.x), static_cast<int>(r.origin.y), static_cast<int>(r.size.width),
+                      static_cast<int>(r.size.height));
+        out += line;
+    }
+    CFRelease(list);
+    return out.empty() ? "none" : out;
+}
+
 } // namespace
 #endif
 
 void show_on_desktop(juce::Component& window)
 {
+    skip_unless_it_fits(window);
 #if JUCE_MAC
     make_foreground_app();
 #endif
+    // On a work area it fits (macOS: not under the menu bar, whose points
+    // aren't the window's). The tests send window-local points, so a move
+    // doesn't change what they press.
+    for (const auto& display : juce::Desktop::getInstance().getDisplays().displays) {
+        const auto area = display.userBounds.toNearestInt();
+        if (area.contains(window.getBounds())) {
+            break;
+        }
+        if (window.getWidth() <= area.getWidth() && window.getHeight() <= area.getHeight()) {
+            window.setBounds(window.getBounds().constrainedWithin(area));
+            break;
+        }
+    }
     window.setAlwaysOnTop(true);
     window.addToDesktop(0);
     window.setVisible(true);
@@ -291,13 +411,38 @@ void show_on_desktop(juce::Component& window)
     // The window server shows it a moment later: until then the window's
     // points aren't its own.
     auto* peer = window.getPeer();
-    const auto centre = window.getLocalBounds().getCentre();
-    if (peer != nullptr &&
-        !pump_messages_until([&] { return peer->contains(centre, true); }, std::chrono::seconds(5))) {
-        const auto area = juce::Desktop::getInstance().getDisplays().getPrimaryDisplay()->userBounds.toNearestInt();
-        std::fprintf(stderr, "desktop window: (%d, %d) not the window's after 5 s; screen work area %d x %d at (%d, %d)\n",
-                     centre.x, centre.y, area.getWidth(), area.getHeight(), area.getX(), area.getY());
+    if (peer == nullptr) {
+        return;
     }
+    const auto points = probes(window);
+    if (pump_messages_until([&] { return !first_not_ours(*peer, points).has_value(); }, std::chrono::seconds(5))) {
+        return;
+    }
+    // Another window is over part of it (as on Windows, issue #155): the
+    // first place on a work area where every probe is the window's.
+    const auto start = window.getPosition();
+    const auto covered = *first_not_ours(*peer, points);
+    std::fprintf(stderr, "desktop window: (%d, %d) not the window's after 5 s; there: %s\n", covered.x, covered.y,
+                 windows_at(peer->localToGlobal(covered)).c_str());
+    for (const auto& display : juce::Desktop::getInstance().getDisplays().displays) {
+        const auto area = display.userBounds.toNearestInt();
+        const auto right = juce::jmax(area.getX(), area.getRight() - window.getWidth());
+        const auto bottom = juce::jmax(area.getY(), area.getBottom() - window.getHeight());
+        for (const int y : {area.getY(), (area.getY() + bottom) / 2, bottom}) {
+            for (const int x : {area.getX(), (area.getX() + right) / 2, right}) {
+                window.setTopLeftPosition(x, y);
+                window.toFront(false);
+                if (pump_messages_until([&] { return !first_not_ours(*peer, points).has_value(); },
+                                        std::chrono::milliseconds(500))) {
+                    std::fprintf(stderr, "desktop window: moved from (%d, %d) to (%d, %d)\n", start.x, start.y, x, y);
+                    return;
+                }
+            }
+        }
+    }
+    window.setTopLeftPosition(start);
+    window.toFront(false);
+    std::fprintf(stderr, "desktop window: no free place on the work area; left at (%d, %d)\n", start.x, start.y);
 #endif
 }
 
