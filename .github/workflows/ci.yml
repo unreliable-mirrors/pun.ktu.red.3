@@ -385,7 +385,10 @@ jobs:
     # (scripts/android-engine-tests.sh): the fast suite in release, the
     # guard tests in debug, as on the desktop. The tests build while the
     # emulator boots.
-    needs: [android]
+    # TEMPORARY (iteration, #275): needs: [android]; the APK from run 47065812269
+    permissions:
+      contents: read
+      actions: read
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
@@ -406,16 +409,19 @@ jobs:
           sudo udevadm trigger --name-match=kvm
           ls -l /dev/kvm
 
-      # ImageMagick's identify counts the screenshot's colours (has it
-      # drawn?).
+      # libpulse: the emulator links it. ImageMagick's identify counts the
+      # screenshot's colours (has it drawn?).
       - name: Install packages
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends imagemagick
+          sudo apt-get install -y --no-install-recommends imagemagick libpulse0
 
       - name: SDK
         run: |
           echo "SDK=$ANDROID_HOME" >> "$GITHUB_ENV"
+          # The AVD where the cache keeps it (avdmanager otherwise picks its own).
+          mkdir -p "$HOME/.android/avd"
+          echo "ANDROID_AVD_HOME=$HOME/.android/avd" >> "$GITHUB_ENV"
           echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
           echo "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
           test -d "$ANDROID_HOME/ndk/$NDK_VERSION"
@@ -436,10 +442,10 @@ jobs:
 
       - name: Emulator and AVD
         run: |
-          sdkmanager=$(ls "$SDK"/cmdline-tools/*/bin/sdkmanager | head -n 1)
-          avdmanager=$(dirname "$sdkmanager")/avdmanager
+          sdkmanager="$SDK/cmdline-tools/latest/bin/sdkmanager"
+          avdmanager="$SDK/cmdline-tools/latest/bin/avdmanager"
           yes | "$sdkmanager" --licenses >/dev/null || true
-          "$sdkmanager" --install emulator platform-tools "$SYSTEM_IMAGE" | grep -v '^\[' || true
+          "$sdkmanager" --install emulator platform-tools "$SYSTEM_IMAGE" | tr '\r' '\n' | grep -vE '^ *\[' || true
           emulator -version | head -n 1
           if [ ! -f "$HOME/.android/avd/$AVD_NAME.ini" ]; then
             echo no | "$avdmanager" create avd -n "$AVD_NAME" -k "$SYSTEM_IMAGE" -d pixel_tablet
@@ -450,6 +456,7 @@ jobs:
               echo "disk.dataPartition.size=6G"
             } >> "$HOME/.android/avd/$AVD_NAME.avd/config.ini"
           fi
+          "$avdmanager" list avd
           cat "$HOME/.android/avd/$AVD_NAME.avd/config.ini"
 
       - name: Save the emulator image and AVD
@@ -524,6 +531,9 @@ jobs:
         with:
           name: pun.ktu.red.3-android-debug
           path: build/android-apk
+          # TEMPORARY (iteration, #275)
+          run-id: 47065812269
+          github-token: ${{ github.token }}
 
       - name: Smoke test (the x86_64 debug APK)
         run: |
