@@ -6,9 +6,14 @@
 // Gradle 8.13 through the wrapper (gradlew), the Android Gradle Plugin 8.13:
 // the pair JUCE 8.0.15's Android exporter uses.
 
+// Maven Central through Google's mirror of it first: Maven Central answers
+// the CI runners' shared addresses with HTTP 429 at times (issue #275, ADR
+// 0319); Maven Central itself after it. (pluginManagement comes first in
+// this file, so the URL is written out in both blocks.)
 pluginManagement {
     repositories {
         google()
+        maven { url = uri('https://maven-central.storage-download.googleapis.com/maven2/') }
         mavenCentral()
         gradlePluginPortal()
     }
@@ -18,6 +23,7 @@ dependencyResolutionManagement {
     repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
     repositories {
         google()
+        maven { url = uri('https://maven-central.storage-download.googleapis.com/maven2/') }
         mavenCentral()
     }
 }
