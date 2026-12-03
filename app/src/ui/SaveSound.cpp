@@ -8,6 +8,8 @@
 #include "Theme.h"
 #include "WindowPlacement.h"
 
+#include <pun/platform/app_folders.hpp>
+
 #include <algorithm>
 #include <system_error>
 
@@ -82,10 +84,7 @@ platform::SetWriteResult write_saved_sound(const ui::ViewModel& model, std::size
 
 fs::path default_sounds_folder()
 {
-    const auto dir = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)
-                         .getChildFile("pun.ktu.red.3")
-                         .getChildFile("sounds");
-    return fs::path(dir.getFullPathName().toWideCharPointer());
+    return platform::app_folder(platform::AppFolder::sounds); // issue #274
 }
 
 // ---------------------------------------------------------------------------

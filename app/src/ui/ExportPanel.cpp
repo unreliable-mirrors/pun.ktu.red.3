@@ -3,6 +3,7 @@
 
 #include "ExportPanel.h"
 
+#include "FilePicker.h"
 #include "TextCache.h"
 #include "Theme.h"
 
@@ -329,8 +330,30 @@ void ExportPanel::tapped(const std::string& name)
     }
 }
 
-void ExportPanel::choose_folder()
+void ExportPanel::choose_folder(bool then_render)
 {
+    if (file_picker::picks_documents() && !hooks_.choose_folder) {
+        // Issue #274 (Android): a folder through the picker, which every
+        // export of this run is copied out to.
+        file_picker::choose_folder(chooser_, "Export to this folder", {},
+                                   [weak = std::weak_ptr<ExportPanel*>(self_), then_render](
+                                       const file_picker::FolderTarget& t) {
+                                       const auto self = weak.lock();
+                                       if (self == nullptr || *self == nullptr) {
+                                           return;
+                                       }
+                                       ExportPanel& p = **self;
+                                       if (t.document != nullptr) {
+                                           p.out_folder_ = t.document;
+                                           p.out_name_ = t.name;
+                                       }
+                                       p.refresh(true);
+                                       if (then_render && p.out_folder_ != nullptr) {
+                                           (void)p.render();
+                                       }
+                                   });
+        return;
+    }
     const auto done = [weak = std::weak_ptr<ExportPanel*>(self_)](const std::filesystem::path& p) {
         const auto self = weak.lock();
         if (self == nullptr || *self == nullptr) {
@@ -368,6 +391,10 @@ bool ExportPanel::render()
         message(ui::export_failed_text(options_.render_reason).c_str(), ui::MessageKind::failure);
         return false;
     }
+    if (file_picker::picks_documents() && out_folder_ == nullptr && !hooks_.choose_folder) {
+        choose_folder(true); // issue #274: where the export goes, first
+        return false;
+    }
     // The set as a save captures it, now: later edits aren't in it.
     ExportJobSpec spec;
     spec.set = hooks_.capture ? hooks_.capture() : engine::SetState{};
@@ -403,7 +430,16 @@ void ExportPanel::finish_job()
     case ExportOutcome::Status::done: {
         folder_override_.clear(); // CHANGE was for this export
         const auto name = path_utf8(o.mix.stem());
-        const auto t = str(ui::export_done_text(name, o.seconds));
+        auto t = str(ui::export_done_text(name, o.seconds));
+        if (out_folder_ != nullptr) {
+            // Issue #274 (Android): out to the picked folder.
+            const auto copied = platform::copy_files_out(o.files, o.mix.parent_path(), *out_folder_);
+            if (!copied) {
+                message(t + ", NOT COPIED OUT: " + str(copied.reason), ui::MessageKind::failure);
+                break;
+            }
+            t << " TO " << out_name_.toUpperCase();
+        }
         if (hooks_.post_done) {
             hooks_.post_done(t, o.mix);
         } else {
@@ -513,6 +549,10 @@ void ExportPanel::refresh(bool force)
         // ~ 9 px a character at 16 px.
         folder_text_ = str(ui::shorten_folder(path_utf8(folder()), static_cast<std::size_t>(
                                                                        std::max(8, (layout_.folder.w - 12) / 9))));
+        if (file_picker::picks_documents() && !hooks_.choose_folder) {
+            // Issue #274 (Android): the picked folder, or asked at RENDER.
+            folder_text_ = out_name_.isNotEmpty() ? out_name_.toUpperCase() : juce::String("PICKED AT RENDER");
+        }
     }
 
     // RENDER.

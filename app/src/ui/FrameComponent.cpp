@@ -4,6 +4,7 @@
 #include "FrameComponent.h"
 
 #include "FactorySounds.h"
+#include "FilePicker.h"
 #include "LayerCache.h"
 #include "Shortcut.h"
 #include "TextCache.h"
@@ -11,6 +12,7 @@
 #include "Theme.h"
 #include "WindowPlacement.h"
 
+#include <pun/platform/app_folders.hpp>
 #include <pun/platform/mapping_file.hpp>
 
 #if defined(_WIN32)
@@ -598,6 +600,10 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
         h.track_count = [this] { return tracks_row_.track_list().count(); };
         h.post_message = [this](const juce::String& text, ui::MessageKind kind) { post_message(text, kind); };
         h.post_done = [this](const juce::String& text, const std::filesystem::path& file) {
+            if (file_picker::picks_documents()) { // issue #274: Android shows no folder
+                top_bar_.post_message(text, ui::MessageKind::info);
+                return;
+            }
             top_bar_.post_message(text, ui::MessageKind::info, "OPEN FOLDER", [file] {
                 juce::File(juce::String(file.wstring().c_str())).revealToUser();
             });
@@ -2082,18 +2088,21 @@ void FrameComponent::toggle_fullscreen()
 void FrameComponent::open_gif_file()
 {
     // LOAD GIF... (issue #89): asynchronous, the message thread never waits.
-    gif_chooser_ = std::make_unique<juce::FileChooser>(
-        "Load a GIF for the visuals", juce::File::getSpecialLocation(juce::File::userPicturesDirectory), "*.gif");
-    gif_chooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-                              [safe = juce::Component::SafePointer<FrameComponent>(this)](const juce::FileChooser& c) {
-                                  if (safe == nullptr) {
-                                      return;
-                                  }
-                                  if (const juce::File file = c.getResult(); file != juce::File()) {
-                                      safe->visuals_->load_file(file);
-                                  }
-                                  safe->grabKeyboardFocus();
-                              });
+    // Issue #274: through file_picker (Android: a copy in the app's imports).
+    file_picker::open_file(
+        gif_chooser_, "Load a GIF for the visuals", juce::File::getSpecialLocation(juce::File::userPicturesDirectory),
+        "*.gif", platform::app_folder(platform::AppFolder::imports),
+        [safe = juce::Component::SafePointer<FrameComponent>(this)](const juce::File& file, const juce::String& error) {
+            if (safe == nullptr) {
+                return;
+            }
+            if (error.isNotEmpty()) {
+                safe->post_message("CAN'T LOAD THE GIF: " + error, ui::MessageKind::failure);
+            } else if (file != juce::File()) {
+                safe->visuals_->load_file(file);
+            }
+            safe->grabKeyboardFocus();
+        });
 }
 
 void FrameComponent::post_message(const juce::String& text, ui::MessageKind kind)
@@ -2863,21 +2872,22 @@ void FrameComponent::open_file(std::size_t track, engine::SoundSlot into, bool k
         return;
     }
     // Asynchronous: the message thread never waits on the dialog.
-    chooser_ = std::make_unique<juce::FileChooser>("Open a sound file",
-                                                   juce::File::getSpecialLocation(juce::File::userMusicDirectory),
-                                                   "*.wav;*.wave;*.bwf;*.aif;*.aiff;*.aifc;*.flac");
-    chooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-                          [safe = juce::Component::SafePointer<FrameComponent>(this), track, into,
-                           keep_zone](const juce::FileChooser& c) {
-                              if (safe == nullptr) {
-                                  return;
-                              }
-                              const juce::File file = c.getResult();
-                              if (file != juce::File()) {
-                                  safe->load_file(file, track, into, keep_zone);
-                              }
-                              safe->grabKeyboardFocus(); // the instrument keys again
-                          });
+    // Issue #274: through file_picker (Android: a copy in the app's imports).
+    file_picker::open_file(chooser_, "Open a sound file", juce::File::getSpecialLocation(juce::File::userMusicDirectory),
+                           "*.wav;*.wave;*.bwf;*.aif;*.aiff;*.aifc;*.flac",
+                           platform::app_folder(platform::AppFolder::imports),
+                           [safe = juce::Component::SafePointer<FrameComponent>(this), track, into,
+                            keep_zone](const juce::File& file, const juce::String& error) {
+                               if (safe == nullptr) {
+                                   return;
+                               }
+                               if (error.isNotEmpty()) {
+                                   safe->post_message("CAN'T OPEN: " + error, ui::MessageKind::failure);
+                               } else if (file != juce::File()) {
+                                   safe->load_file(file, track, into, keep_zone);
+                               }
+                               safe->grabKeyboardFocus(); // the instrument keys again
+                           });
 }
 
 std::optional<std::size_t> FrameComponent::drop_target(int x, int y) const

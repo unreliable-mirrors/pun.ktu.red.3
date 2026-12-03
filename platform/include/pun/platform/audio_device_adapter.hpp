@@ -83,6 +83,7 @@ inline constexpr const char* directsound_type_name = "DirectSound";
 inline constexpr const char* alsa_type_name = "ALSA";
 inline constexpr const char* jack_type_name = "JACK";
 inline constexpr const char* coreaudio_type_name = "CoreAudio";
+inline constexpr const char* oboe_type_name = "Android Oboe";
 
 // True when this build has ASIO (configured with the ASIO SDK, see README).
 [[nodiscard]] bool asio_enabled() noexcept;
@@ -91,7 +92,7 @@ inline constexpr const char* coreaudio_type_name = "CoreAudio";
 using DeviceTypeFactory = std::function<void(juce::OwnedArray<juce::AudioIODeviceType>& types)>;
 
 // Windows: ASIO (if enabled), WASAPI exclusive, WASAPI shared. Linux: ALSA,
-// then JACK (if built with it). macOS: CoreAudio.
+// then JACK (if built with it). macOS: CoreAudio. Android: Oboe.
 void create_default_device_types(juce::OwnedArray<juce::AudioIODeviceType>& types);
 
 // Issue #103: driver types only for a cue device, looked up when the main
@@ -183,6 +184,9 @@ public:
     struct Options {
         int input_channels = 2;  // opened by default; the player can change them
         int output_channels = 2;
+        // Issue #274: false opens devices without their inputs (Android
+        // before RECORD_AUDIO is granted); see set_inputs_allowed.
+        bool inputs_allowed = true;
         DeviceTypeFactory device_types = create_default_device_types;
         // Issue #103: types for a cue device that device_types lacks.
         DeviceTypeFactory cue_device_types = create_cue_fallback_device_types;
@@ -220,6 +224,13 @@ public:
     [[nodiscard]] bool opening() const noexcept { return opening_; }
 
     void close();
+
+    // Issue #274 (Android's RECORD_AUDIO): whether devices open their inputs.
+    // Without, a saved setup opens without its inputs (and is still saved
+    // with them) and the default device without any. A change reopens an
+    // open device the way open_async() does.
+    void set_inputs_allowed(bool allowed);
+    [[nodiscard]] bool inputs_allowed() const noexcept { return inputs_allowed_; }
 
     // For the device selector and tests.
     [[nodiscard]] juce::AudioDeviceManager& manager() noexcept { return manager_; }
@@ -408,6 +419,11 @@ private:
     // then, and the saved setup that stays the player's choice while the
     // manager's XML is unchanged from it.
     std::unique_ptr<juce::XmlElement> xml_after_saved_failed_;
+    // Issue #274: JUCE's settings XML after the saved setup opened without
+    // its inputs (no permission); null when it opened as saved.
+    std::unique_ptr<juce::XmlElement> xml_after_stripped_;
+    bool inputs_allowed_ = true;
+    [[nodiscard]] int input_channels() const noexcept { return inputs_allowed_ ? options_.input_channels : 0; }
     bool opening_ = false;
     bool pending_ = false; // the next timer tick makes the attempt announced in trying_
     Candidate pending_candidate_;

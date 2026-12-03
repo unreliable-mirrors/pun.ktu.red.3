@@ -3,6 +3,8 @@
 
 #include <pun/platform/clip_library.hpp>
 
+#include <pun/platform/app_folders.hpp>
+
 #include "take_files.hpp"
 
 #include <pun/engine/engine.hpp>
@@ -520,10 +522,7 @@ ClipLibrary::~ClipLibrary()
 
 fs::path ClipLibrary::default_location()
 {
-    const juce::File folder = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
-                                  .getChildFile("pun.ktu.red.3")
-                                  .getChildFile("recent-clips");
-    return fs::path(folder.getFullPathName().toWideCharPointer());
+    return app_folder(AppFolder::recent_clips);
 }
 
 void ClipLibrary::queue(Job job)

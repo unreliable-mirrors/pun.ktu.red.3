@@ -336,6 +336,15 @@ double take_rec_elapsed(const ViewState& state, std::size_t track) noexcept
     return std::clamp(s, 0.0, state.take_length.limit_seconds);
 }
 
+void note_input_refused(SoundInText& text, const engine::TrackSource& source, bool refused)
+{
+    if (!refused || source.kind != engine::SourceKind::input) {
+        return;
+    }
+    text.status = std::string(input_refused_status);
+    text.error = std::string(input_refused_text);
+}
+
 std::string rec_elapsed_text(double seconds)
 {
     const double tenths = std::floor(std::max(0.0, seconds) * 10.0 + 1e-6) / 10.0;

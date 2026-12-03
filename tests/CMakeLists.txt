@@ -253,6 +253,9 @@ endif()
 if(TARGET platform)
     add_executable(tests_platform_fast
         fast/audio_device_adapter_test.cpp
+        fast/app_folders_test.cpp
+        fast/document_copy_test.cpp
+        fast/input_permission_test.cpp
         fast/audio_device_opening_test.cpp
         fast/cue_device_test.cpp
         fast/rt_priority_test.cpp
@@ -312,6 +315,7 @@ if(TARGET ui_model AND TARGET ui_controls)
         fast/free_knob_test.cpp
         fast/free_knob_ui_test.cpp
         fast/gif_decoder_test.cpp
+        fast/gl_shaders_test.cpp
         fast/import_sound_test.cpp
         fast/import_sound_ui_test.cpp
         fast/instruments_tab_test.cpp

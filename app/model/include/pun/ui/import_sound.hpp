@@ -49,6 +49,16 @@ enum class ImportKind : std::uint8_t { none, sfz, dspreset };
 [[nodiscard]] ImportKind import_kind(const std::filesystem::path& path);
 [[nodiscard]] inline bool is_import_file(const std::filesystem::path& path) { return import_kind(path) != ImportKind::none; }
 
+// Issue #274 (Android): IMPORT... picks the instrument's folder, since
+// Android's picker gives a picked file but not the samples beside it. The
+// files copied in: instruments (.sfz, .dspreset), SFZ includes (.sfzh) and
+// audio.
+[[nodiscard]] bool is_import_folder_file(std::string_view name);
+// The instrument to import among a copied folder's files (paths under
+// `folder`): the least deep, then the first by name; nullopt when none.
+[[nodiscard]] std::optional<std::filesystem::path> import_file_in(const std::filesystem::path& folder,
+                                                                  std::vector<std::filesystem::path> files);
+
 // Past this much audio an import asks first (ADR 0223; the platform's
 // import_audio_budget_bytes, checked equal in the app).
 inline constexpr std::uint64_t import_budget_bytes = std::uint64_t{1} << 30;

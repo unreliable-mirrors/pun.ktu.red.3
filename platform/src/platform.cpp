@@ -20,6 +20,8 @@ juce::String describe()
          + ", ALSA + JACK";
 #elif JUCE_LINUX
          + ", ALSA only (built without JACK)";
+#elif JUCE_ANDROID
+         + ", Oboe"; // issue #274: AAudio, or OpenSL ES where Oboe finds AAudio unreliable
 #else
          + ", CoreAudio";
 #endif

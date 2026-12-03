@@ -3,6 +3,8 @@
 
 #include <pun/platform/mapping_file.hpp>
 
+#include <pun/platform/app_folders.hpp>
+
 #include <algorithm>
 #include <cmath>
 
@@ -300,9 +302,7 @@ bool save_mapping_file(const engine::Mapping& mapping, const juce::File& file)
 
 juce::File default_mapping_location()
 {
-    return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
-        .getChildFile("pun.ktu.red.3")
-        .getChildFile("input-mapping.json");
+    return juce::File(juce::String(app_folder(AppFolder::settings).wstring().c_str())).getChildFile("input-mapping.json");
 }
 
 } // namespace pun::platform

@@ -158,7 +158,7 @@ inline constexpr std::uint64_t wav_header_bytes = 104;
 // `<documents>\pun.ktu.red.3\exports` for an untitled set (empty path).
 [[nodiscard]] std::filesystem::path default_export_folder(const std::filesystem::path& set_path,
                                                           const std::filesystem::path& documents);
-// The same with the user's Documents folder.
+// The same; an untitled set's go to app_folders.hpp's exports folder (issue #274).
 [[nodiscard]] std::filesystem::path default_export_folder(const std::filesystem::path& set_path);
 
 class ExportWriter {

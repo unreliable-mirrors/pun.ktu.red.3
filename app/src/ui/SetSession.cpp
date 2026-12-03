@@ -3,6 +3,7 @@
 
 #include "SetSession.h"
 
+#include "FilePicker.h"
 #include "Theme.h"
 
 #include <algorithm>
@@ -505,13 +506,28 @@ void SetSession::choose(bool save, const juce::File& initial, std::function<void
         hooks_.choose(save, initial, std::move(finish));
         return;
     }
-    // Asynchronous: the message thread never waits on the dialog.
-    chooser_ = std::make_unique<juce::FileChooser>(save ? "Save the set" : "Open a set", initial,
-                                                   save ? "*" + str(ui::set_extension) : str(ui::open_set_filter));
-    const int flags = save ? juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles |
-                                 juce::FileBrowserComponent::warnAboutOverwriting
-                           : juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles;
-    chooser_->launchAsync(flags, [finish](const juce::FileChooser& c) { finish(c.getResult()); });
+    // Asynchronous: the message thread never waits on the dialog. Issue #274:
+    // through file_picker. Android: OPEN copies the picked set into the sets
+    // folder and opens the copy; SAVE AS writes the set there under the new
+    // document's name, then save_done copies it out to the document.
+    if (save) {
+        file_picker::save_file(chooser_, "Save the set", initial, "*" + str(ui::set_extension), folder_,
+                               [self = self_, finish](const file_picker::SaveTarget& t) {
+                                   if (*self != nullptr && t.document != nullptr) {
+                                       (*self)->copy_out_ =
+                                           CopyOut{ui::with_set_extension(path_of(t.local)), t.document};
+                                   }
+                                   finish(t.local);
+                               });
+        return;
+    }
+    file_picker::open_file(chooser_, "Open a set", initial, str(ui::open_set_filter), folder_,
+                           [self = self_, finish](const juce::File& f, const juce::String& error) {
+                               if (*self != nullptr && error.isNotEmpty()) {
+                                   (*self)->message("CAN'T OPEN: " + error, ui::MessageKind::failure);
+                               }
+                               finish(f);
+                           });
 }
 
 void SetSession::command(ui::SetCommand c)
@@ -682,7 +698,15 @@ void SetSession::save_done(const platform::SetIo::Done& done)
             recovery_event(ui::RecoveryEvent::saved);
         }
         remember(w.request.path); // OPEN RECENT (#141): SAVE AS included
-        message("SAVED " + str(ui::set_display_name(w.request.path)));
+        juce::String out;
+        if (copy_out_ && copy_out_->path == w.request.path) {
+            // Issue #274 (Android): out to SAVE AS's document too.
+            const auto copied = platform::copy_out(w.request.path, *copy_out_->document);
+            out = copied ? juce::String(" AND COPIED OUT")
+                         : ", NOT COPIED OUT: " + str(copied.reason);
+        }
+        message("SAVED " + str(ui::set_display_name(w.request.path)) + out,
+                out.startsWith(",") ? ui::MessageKind::failure : ui::MessageKind::info);
     } else {
         message("NOT SAVED: " + str(done.written.reason), ui::MessageKind::failure);
     }

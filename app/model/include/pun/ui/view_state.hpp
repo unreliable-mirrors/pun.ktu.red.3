@@ -324,6 +324,9 @@ struct ViewState {
     // Issue #80: the device's active input channels, reported by the app
     // (-1: unknown, no device). An input source beyond them is lost.
     int input_channels = -1;
+    // Issue #274: the input permission (Android's RECORD_AUDIO) was refused:
+    // the device has no inputs, and SOUND IN says why.
+    bool input_refused = false;
     TakeLengthView take_length;       // issue #81: the selected track's, polled
     PlayheadsView playheads;          // issue #82
     NoteLogView notes;                // issue #89

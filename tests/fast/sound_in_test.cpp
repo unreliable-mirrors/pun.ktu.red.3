@@ -857,3 +857,31 @@ TEST_CASE("sound in: a take over a sound from SHAPE stays in SHAPE; NOTHING TO K
     (void)si.update(s, 40.0);
     CHECK(si.track(1).phase == SoundInPhase::analyzing);
 }
+
+TEST_CASE("SOUND IN on an input without the input permission says why", "[sound-in][android]")
+{
+    // Issue #274: Android's RECORD_AUDIO refused: the input is silent.
+    pun::ui::SoundInText text;
+    text.status = "LISTENING ON IN 1-2";
+    pun::ui::note_input_refused(text, pun::engine::TrackSource::stereo(0), true);
+    CHECK(text.status == pun::ui::input_refused_status);
+    CHECK(text.error == pun::ui::input_refused_text);
+
+    pun::ui::SoundInText untouched;
+    untouched.status = "LOADED";
+    pun::ui::note_input_refused(untouched, pun::engine::TrackSource::none(), true); // not on an input
+    pun::ui::note_input_refused(untouched, pun::engine::TrackSource::mono(0), false); // allowed
+    CHECK(untouched.status == "LOADED");
+    CHECK(untouched.error.empty());
+}
+
+TEST_CASE("the view model reports the input permission refused", "[sound-in][android]")
+{
+    pun::engine::Engine engine;
+    pun::ui::ViewModel model(engine, [&](const pun::engine::Command& c) { return engine.push_command(c); });
+    CHECK_FALSE(model.state().input_refused);
+    model.report_input_refused(true);
+    CHECK(model.state().input_refused);
+    model.report_input_refused(false);
+    CHECK_FALSE(model.state().input_refused);
+}

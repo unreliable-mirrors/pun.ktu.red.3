@@ -145,6 +145,8 @@ public:
     engine::Engine::DuplicateTrackResult duplicate_track(std::size_t src, std::size_t dst);
     // The device's active input channels (-1: no device), polled by the app.
     void report_input_channels(int channels);
+    // Issue #274: whether the input permission was refused (the app's).
+    void report_input_refused(bool refused);
     // Issue #81 (SOUND IN), by engine track. STOP: a stop_take command
     // through the sink (arms; armed, keeps at once). The take length: an
     // engine setting (refused with its reason when it does not fit), shown

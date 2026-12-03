@@ -8,6 +8,10 @@ add_subdirectory(juce)
 
 add_library(platform STATIC
     src/platform.cpp
+    src/app_folders.cpp
+    src/document_copy.cpp
+    src/input_permission.cpp
+    src/process_clock.cpp
     src/rt_priority.cpp
     src/audio_device_adapter.cpp
     src/settings_file.cpp

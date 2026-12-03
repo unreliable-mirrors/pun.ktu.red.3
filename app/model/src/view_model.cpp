@@ -332,6 +332,14 @@ void ViewModel::report_input_channels(int channels)
     }
 }
 
+void ViewModel::report_input_refused(bool refused)
+{
+    if (refused != state_.input_refused) {
+        state_.input_refused = refused;
+        pending_dirty_ |= dirty_tracks;
+    }
+}
+
 bool ViewModel::play()
 {
     return send_(engine::Command::make_transport(engine::TransportAction::start));

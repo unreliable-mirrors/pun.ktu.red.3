@@ -3,12 +3,14 @@
 
 #include "SoundPicker.h"
 
+#include "FilePicker.h"
 #include "SaveSound.h"
 #include "Shortcut.h"
 #include "TextCache.h"
 #include "Theme.h"
 #include "WindowPlacement.h"
 
+#include <pun/platform/app_folders.hpp>
 #include <pun/platform/dspreset_import.hpp>
 #include <pun/platform/import_result.hpp>
 #include <pun/platform/sfz_import.hpp>
@@ -653,16 +655,57 @@ void SoundPickerPanel::press_import()
         return;
     }
     // Asynchronous: the message thread never waits on the dialog.
-    chooser_ = std::make_unique<juce::FileChooser>("Import an instrument (SFZ or Decent Sampler)",
-                                                   juce::File::getSpecialLocation(juce::File::userMusicDirectory),
-                                                   str(ui::import_file_patterns));
-    chooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-                          [chosen](const juce::FileChooser& c) {
-                              const juce::File file = c.getResult();
-                              chosen(file == juce::File() ? std::filesystem::path()
-                                                          : std::filesystem::path(
-                                                                file.getFullPathName().toWideCharPointer()));
-                          });
+    const auto failed = [safe = juce::Component::SafePointer<SoundPickerPanel>(this)](const juce::String& why) {
+        if (safe != nullptr) {
+            const auto t = str(ui::cant_import_text(why.toStdString()));
+            safe->set_line(t, true);
+            if (safe->post_message) {
+                safe->post_message(t, ui::MessageKind::failure);
+            }
+            if (safe->return_focus) {
+                safe->return_focus();
+            }
+        }
+    };
+    const auto imports = platform::app_folder(platform::AppFolder::imports);
+    if (file_picker::picks_documents()) {
+        // Issue #274 (Android): the picker gives a file but not the samples
+        // beside it, so IMPORT... picks the instrument's folder, copied in.
+        file_picker::open_folder(
+            chooser_, "Import an instrument: its folder (SFZ or Decent Sampler)", imports,
+            [](std::string_view name) { return ui::is_import_folder_file(name); },
+            [chosen, failed](const juce::File& folder, const juce::String& error) {
+                if (error.isNotEmpty()) {
+                    failed(error);
+                    return;
+                }
+                if (folder == juce::File()) {
+                    chosen({});
+                    return;
+                }
+                std::vector<std::filesystem::path> files;
+                for (const auto& f : folder.findChildFiles(juce::File::findFiles, true, "*",
+                                                           juce::File::FollowSymlinks::no)) {
+                    files.push_back(to_path(f));
+                }
+                if (const auto file = ui::import_file_in(to_path(folder), std::move(files))) {
+                    chosen(*file);
+                } else {
+                    failed("NO SFZ OR DECENT SAMPLER FILE IN " + folder.getFileName().toUpperCase());
+                }
+            });
+        return;
+    }
+    file_picker::open_file(chooser_, "Import an instrument (SFZ or Decent Sampler)",
+                           juce::File::getSpecialLocation(juce::File::userMusicDirectory),
+                           str(ui::import_file_patterns), imports,
+                           [chosen, failed](const juce::File& file, const juce::String& error) {
+                               if (error.isNotEmpty()) {
+                                   failed(error);
+                               } else {
+                                   chosen(file == juce::File() ? std::filesystem::path() : to_path(file));
+                               }
+                           });
 }
 
 bool SoundPickerPanel::import_file(std::filesystem::path path)
@@ -1251,9 +1294,22 @@ void SoundPickerPanel::press_install()
     if (!start.isDirectory()) {
         start = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory);
     }
-    pack_chooser_ = std::make_unique<juce::FileChooser>("Install an instruments pack", start, str(ui::pack_file_patterns));
-    pack_chooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-                               [chosen](const juce::FileChooser& c) { chosen(to_path(c.getResult())); });
+    // Issue #274: through file_picker (Android: a copy in the app's imports,
+    // which the install copies into the packs folder).
+    file_picker::open_file(pack_chooser_, "Install an instruments pack", start, str(ui::pack_file_patterns),
+                           platform::app_folder(platform::AppFolder::imports),
+                           [safe = juce::Component::SafePointer<SoundPickerPanel>(this),
+                            chosen](const juce::File& file, const juce::String& error) {
+                               if (error.isNotEmpty()) {
+                                   if (safe != nullptr && safe->post_message) {
+                                       safe->post_message(str(ui::pack_not_installed_text(error.toStdString(), {})),
+                                                          ui::MessageKind::failure);
+                                   }
+                                   chosen({});
+                                   return;
+                               }
+                               chosen(file == juce::File() ? std::filesystem::path() : to_path(file));
+                           });
 }
 
 bool SoundPickerPanel::install_pack(std::filesystem::path path)

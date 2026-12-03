@@ -3,6 +3,8 @@
 
 #include <pun/platform/export_writer.hpp>
 
+#include <pun/platform/app_folders.hpp>
+
 #include <pun/platform/export_resampler.hpp>
 
 #include <juce_audio_formats/juce_audio_formats.h>
@@ -340,8 +342,8 @@ fs::path default_export_folder(const fs::path& set_path, const fs::path& documen
 
 fs::path default_export_folder(const fs::path& set_path)
 {
-    const juce::File docs = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory);
-    return default_export_folder(set_path, fs::path(docs.getFullPathName().toWideCharPointer()));
+    // Issue #274: an untitled set's exports go to app_folders.hpp's exports folder.
+    return set_path.empty() ? app_folder(AppFolder::exports) : default_export_folder(set_path, fs::path{});
 }
 
 // ---- the writer -------------------------------------------------------------------

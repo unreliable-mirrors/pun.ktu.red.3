@@ -3,6 +3,8 @@
 
 #include <pun/platform/pack_file.hpp>
 
+#include <pun/platform/app_folders.hpp>
+
 #include "sound_zip.hpp"
 
 #include <juce_core/juce_core.h>
@@ -613,10 +615,7 @@ PackInstallResult install_pack(const fs::path& pack, const fs::path& folder, con
 
 fs::path default_packs_folder()
 {
-    const auto dir = juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)
-                         .getChildFile("pun.ktu.red.3")
-                         .getChildFile("packs");
-    return fs::path(dir.getFullPathName().toWideCharPointer());
+    return app_folder(AppFolder::packs);
 }
 
 } // namespace pun::platform

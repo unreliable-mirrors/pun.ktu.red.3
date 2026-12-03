@@ -147,13 +147,16 @@
 #include "ui/WindowPlacement.h"
 
 #include <pun/engine/engine.hpp>
+#include <pun/platform/app_folders.hpp>
 #include <pun/platform/audio_device_adapter.hpp>
 #include <pun/platform/clip_library.hpp>
 #include <pun/platform/computer_keyboard_source.hpp>
 #include <pun/platform/input_manager.hpp>
+#include <pun/platform/input_permission.hpp>
 #include <pun/platform/mapping_file.hpp>
 #include <pun/platform/midi_input_source.hpp>
 #include <pun/platform/platform.hpp>
+#include <pun/platform/process_clock.hpp>
 #include <pun/platform/recovery_file.hpp>
 #include <pun/platform/settings_file.hpp>
 #include <pun/platform/recent_sounds.hpp>
@@ -186,32 +189,18 @@ void log(const juce::String& line)
     juce::Logger::writeToLog(juce::Time::getCurrentTime().toString(false, true, true, true) + "  " + line);
 }
 
-#if !defined(_WIN32)
-// Elsewhere: since static initialisation, a few ms after the process starts.
-const auto process_start = std::chrono::steady_clock::now();
-#endif
-
-// Milliseconds since this process was created (for the startup timings).
-double ms_since_process_start()
-{
-#if defined(_WIN32)
-    FILETIME created{}, exited{}, kernel{}, user{}, now{};
-    if (GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user) == 0) {
-        return -1.0;
-    }
-    GetSystemTimePreciseAsFileTime(&now);
-    const auto ticks = [](const FILETIME& t) {
-        return (static_cast<unsigned long long>(t.dwHighDateTime) << 32) | t.dwLowDateTime;
-    };
-    return static_cast<double>(ticks(now) - ticks(created)) / 10000.0; // 100 ns units
+// Issue #274: Android numbers a MIDI device anew each time it is plugged in,
+// so its inputs open when they appear (MidiInputSource).
+#if JUCE_ANDROID
+constexpr bool open_every_midi_input = true;
 #else
-    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - process_start).count();
+constexpr bool open_every_midi_input = false;
 #endif
-}
 
 juce::String since_start()
 {
-    return juce::String(ms_since_process_start(), 0) + " ms after process start";
+    // Issue #274: the platform's clock (/proc on Linux and Android).
+    return juce::String(platform::ms_since_process_start(), 0) + " ms after process start";
 }
 
 juce::String describe(const platform::DeviceStatus& s)
@@ -460,7 +449,23 @@ public:
                 }
             };
         }
+        // Issue #274: on Android the inputs open once RECORD_AUDIO is granted,
+        // asked the first time SOUND IN needs the input (watch_input_permission).
+        input_permission_ = std::make_unique<platform::InputPermission>(platform::InputPermission::juce_system());
+        options.inputs_allowed = input_permission_->granted();
+        if (!options.inputs_allowed) {
+            log("input permission: not granted yet; the device opens without inputs");
+        }
         adapter_ = std::make_unique<platform::AudioDeviceAdapter>(*engine_, options);
+        input_permission_->on_answer = [this](bool granted) {
+            log(granted ? "input permission: granted; opening the inputs" : "input permission: refused; no inputs");
+            if (granted) {
+                adapter_->set_inputs_allowed(true);
+            }
+            if (view_model_ != nullptr) {
+                view_model_->report_input_refused(!granted);
+            }
+        };
         adapter_->on_change = [this] { device_changed(); };
 
         // The device opens after the window is shown (issue #8, ADR 0023):
@@ -670,6 +675,7 @@ public:
                     const auto status = adapter_->status();
                     view_model_->report_input_channels(status.open ? status.input_channels : -1);
                 }
+                watch_input_permission();
             }
         };
         frame.on_open_settings = [this] { open_settings(); };
@@ -725,8 +731,9 @@ public:
             return std::make_unique<platform::ComputerKeyboardSource>(gallery_window_.get());
         });
         inputs_->register_factory("midi", [this] {
+            // Issue #274: on Android every MIDI input is opened when it appears.
             return std::make_unique<platform::MidiInputSource>(
-                std::make_unique<platform::DeviceManagerMidi>(adapter_->manager()));
+                std::make_unique<platform::DeviceManagerMidi>(adapter_->manager()), open_every_midi_input);
         });
         keyboard_ = inputs_->add_source("keyboard");
         if (utility_window_ != nullptr) {
@@ -755,9 +762,7 @@ public:
         const juce::String sets_arg = args.getValueForOption("--sets-folder");
         const juce::File sets_folder =
             sets_arg.isNotEmpty() ? juce::File::getCurrentWorkingDirectory().getChildFile(sets_arg)
-                                  : juce::File::getSpecialLocation(juce::File::userDocumentsDirectory)
-                                        .getChildFile("pun.ktu.red.3")
-                                        .getChildFile("sets");
+                                  : juce::File(juce::String(platform::app_folder(platform::AppFolder::sets).wstring().c_str()));
         // OPEN RECENT (issue #141): recent-sets.txt next to the device settings.
         const juce::File recent_sets = settings_->file().getSiblingFile("recent-sets.txt");
         // Autosave and recovery (issue #142): <base>\recovery next to the
@@ -900,6 +905,8 @@ public:
                 : juce::String("no saved device settings: trying ASIO, WASAPI exclusive, WASAPI shared"));
 #elif JUCE_LINUX
                 : juce::String("no saved device settings: trying ALSA, then JACK"));
+#elif JUCE_ANDROID
+                : juce::String("no saved device settings: trying Oboe"));
 #else
                 : juce::String("no saved device settings: trying CoreAudio"));
 #endif
@@ -1024,6 +1031,25 @@ private:
     }
 
     // SETTINGS from the set menu (issue #79): the device, MIDI inputs, cue pair.
+    // Issue #274: the first time a track takes its sound from an input (SOUND
+    // IN needs the input), the input permission is asked for (Android; granted
+    // elsewhere). The UI tick, four times a second.
+    void watch_input_permission()
+    {
+        if (input_permission_ == nullptr || view_model_ == nullptr
+            || input_permission_->state() != platform::InputPermission::State::not_asked) {
+            return;
+        }
+        const auto& tracks = view_model_->state().tracks;
+        const bool wants_input = std::any_of(tracks.begin(), tracks.end(), [](const ui::TrackView& t) {
+            return t.source.kind == engine::SourceKind::input;
+        });
+        if (wants_input) {
+            log("input permission: SOUND IN needs the input; asking");
+            (void)input_permission_->need();
+        }
+    }
+
     void open_settings()
     {
         if (settings_window_ == nullptr) {
@@ -1217,6 +1243,7 @@ private:
     std::unique_ptr<platform::TakeLibrary> library_; // outlives the engine (its take sink)
     std::unique_ptr<engine::Engine> engine_;
     std::unique_ptr<platform::AudioDeviceAdapter> adapter_;
+    std::unique_ptr<platform::InputPermission> input_permission_; // issue #274: RECORD_AUDIO on Android
     std::unique_ptr<ui::ViewModel> view_model_;       // the engine event queue's single consumer (issue #76)
     std::unique_ptr<FrameWindow> main_window_;
     std::unique_ptr<UtilityWindow> utility_window_;   // --utility only
