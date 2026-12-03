@@ -240,3 +240,70 @@ TEST_CASE("MIDI hot-plug: new devices, unplug releases held notes, replug reopen
         CHECK(rig.manager.mapper().held_count() == 1);
     }
 }
+
+TEST_CASE("MIDI replug under a new identifier (Android) reopens the input by its name", "[input][midi]")
+{
+    // Issue #274: Android numbers a device anew each time it is plugged in.
+    juce::ScopedJuceInitialiser_GUI juce_init;
+    auto state = std::make_shared<FakeMidiState>();
+    state->available.add(juce::MidiDeviceInfo("Keys", "128"));
+    state->enabled.insert("128");
+    CaptureSink sink;
+    MidiInputSource source(std::make_unique<pun::test::FakeMidiDevices>(state));
+    source.start(sink);
+    REQUIRE(sink.connected.size() == 1);
+
+    state->unplug("128");
+    CHECK(source.waiting_for_return().count("128") == 1);
+    CHECK(sink.disconnected.size() == 1);
+
+    // Another device of another name doesn't take its place.
+    state->plug("256", "Pads", false);
+    CHECK(state->enabled.count("256") == 0);
+    CHECK(source.waiting_for_return().count("128") == 1);
+
+    // The keys come back as 384: opened, connected under the new identifier.
+    state->plug("384", "Keys", false);
+    CHECK(state->enabled.count("384") == 1);
+    CHECK(source.waiting_for_return().empty());
+    REQUIRE(sink.connected.size() == 2);
+    CHECK(sink.connected[1].first == MidiInputSource::device_key("384"));
+    CHECK(sink.connected[1].second == "Keys");
+    source.stop();
+}
+
+TEST_CASE("MIDI with every input opened (Android) opens each input once, when first seen", "[input][midi]")
+{
+    juce::ScopedJuceInitialiser_GUI juce_init;
+    auto state = std::make_shared<FakeMidiState>();
+    state->available.add(juce::MidiDeviceInfo("Keys", "128")); // there at start, not enabled
+    CaptureSink sink;
+    MidiInputSource source(std::make_unique<pun::test::FakeMidiDevices>(state), true);
+    source.start(sink);
+    CHECK(state->enabled.count("128") == 1);
+    REQUIRE(sink.connected.size() == 1);
+
+    state->plug("256", "Pads", false); // plugged in while running
+    CHECK(state->enabled.count("256") == 1);
+    CHECK(sink.connected.size() == 2);
+
+    // Closed by the player in the device window: stays closed.
+    state->set_enabled_by_player("256", false);
+    CHECK(state->enabled.count("256") == 0);
+    state->notify();
+    CHECK(state->enabled.count("256") == 0);
+    source.stop();
+}
+
+TEST_CASE("MIDI without opening every input leaves a new input closed", "[input][midi]")
+{
+    juce::ScopedJuceInitialiser_GUI juce_init;
+    auto state = std::make_shared<FakeMidiState>();
+    state->available.add(juce::MidiDeviceInfo("Keys", "keys-id"));
+    CaptureSink sink;
+    MidiInputSource source(std::make_unique<pun::test::FakeMidiDevices>(state));
+    source.start(sink);
+    CHECK(state->enabled.empty());
+    CHECK(sink.connected.empty());
+    source.stop();
+}

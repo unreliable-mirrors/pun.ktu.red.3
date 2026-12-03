@@ -76,7 +76,10 @@ engine::ControlEvent event_of(engine::ControlEventType type, const char* text, f
 
 } // namespace
 
-MidiInputSource::MidiInputSource(std::unique_ptr<MidiDevices> devices) : devices_(std::move(devices)) {}
+MidiInputSource::MidiInputSource(std::unique_ptr<MidiDevices> devices, bool open_every_input)
+    : devices_(std::move(devices)), open_every_input_(open_every_input)
+{
+}
 
 MidiInputSource::~MidiInputSource()
 {
@@ -191,12 +194,36 @@ void MidiInputSource::reconcile()
                            [&](const juce::MidiDeviceInfo& d) { return d.identifier == identifier; });
     };
 
-    // Inputs that were open when unplugged: open them again now they're back.
-    for (auto it = returning_.begin(); it != returning_.end();) {
-        if (present(*it)) {
-            if (!devices_->is_enabled(*it)) {
-                devices_->set_enabled(*it, true);
+    // Issue #274 (Android): an input seen for the first time is opened.
+    if (open_every_input_) {
+        for (const auto& info : available) {
+            if (seen_.insert(info.identifier).second && !devices_->is_enabled(info.identifier)) {
+                devices_->set_enabled(info.identifier, true);
             }
+        }
+    }
+
+    // Inputs that were open when unplugged: open them again now they're back,
+    // under the same identifier or (Android numbers a replugged device anew)
+    // as a closed device of the same name that isn't open.
+    for (auto it = returning_.begin(); it != returning_.end();) {
+        juce::String back;
+        if (present(*it)) {
+            back = *it;
+        } else if (const auto name = returning_names_.find(*it); name != returning_names_.end()) {
+            for (const auto& info : available) {
+                if (info.name == name->second && active_.find(info.identifier) == active_.end()
+                    && returning_.count(info.identifier) == 0) {
+                    back = info.identifier;
+                    break;
+                }
+            }
+        }
+        if (back.isNotEmpty()) {
+            if (!devices_->is_enabled(back)) {
+                devices_->set_enabled(back, true);
+            }
+            returning_names_.erase(*it);
             it = returning_.erase(it);
         } else {
             ++it;
@@ -216,6 +243,7 @@ void MidiInputSource::reconcile()
         if (!here && enabled) {
             devices_->set_enabled(identifier, false); // after this, no more messages from it
             returning_.insert(identifier);
+            returning_names_[identifier] = it->second.name;
         }
         sink->device_disconnected(it->second.key);
         it = active_.erase(it);
@@ -226,6 +254,7 @@ void MidiInputSource::reconcile()
             const Active active{info.name, device_key(info.identifier)};
             active_.emplace(info.identifier, active);
             returning_.erase(info.identifier);
+            returning_names_.erase(info.identifier);
             sink->device_connected(active.key, info.name);
         }
     }

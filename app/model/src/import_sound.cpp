@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
+#include <iterator>
 #include <utility>
 
 namespace pun::ui {
@@ -36,6 +37,38 @@ ImportKind import_kind(const std::filesystem::path& path)
         return ImportKind::dspreset;
     }
     return ImportKind::none;
+}
+
+bool is_import_folder_file(std::string_view name)
+{
+    const std::string ext = upper(std::filesystem::path(std::string(name)).extension().string());
+    for (const char* e : {".SFZ", ".SFZH", ".DSPRESET", ".WAV", ".WAVE", ".BWF", ".AIF", ".AIFF", ".AIFC", ".FLAC",
+                          ".OGG", ".OGA", ".MP3"}) {
+        if (ext == e) {
+            return true;
+        }
+    }
+    return false;
+}
+
+std::optional<std::filesystem::path> import_file_in(const std::filesystem::path& folder,
+                                                    std::vector<std::filesystem::path> files)
+{
+    const auto depth = [&folder](const std::filesystem::path& p) {
+        const auto rel = p.lexically_relative(folder);
+        return static_cast<std::size_t>(std::distance(rel.begin(), rel.end()));
+    };
+    files.erase(std::remove_if(files.begin(), files.end(), [](const auto& p) { return !is_import_file(p); }),
+                files.end());
+    if (files.empty()) {
+        return std::nullopt;
+    }
+    std::sort(files.begin(), files.end(), [&](const auto& a, const auto& b) {
+        const auto da = depth(a);
+        const auto db = depth(b);
+        return da != db ? da < db : a < b;
+    });
+    return files.front();
 }
 
 std::string import_track_name(std::string_view name)

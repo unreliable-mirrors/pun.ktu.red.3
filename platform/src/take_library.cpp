@@ -3,6 +3,8 @@
 
 #include <pun/platform/take_library.hpp>
 
+#include <pun/platform/app_folders.hpp>
+
 #include "take_files.hpp"
 
 #include <juce_core/juce_core.h>
@@ -319,10 +321,7 @@ TakeLibrary::~TakeLibrary()
 
 fs::path TakeLibrary::default_location()
 {
-    const juce::File folder = juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
-                                  .getChildFile("pun.ktu.red.3")
-                                  .getChildFile("recent-sounds");
-    return fs::path(folder.getFullPathName().toWideCharPointer());
+    return app_folder(AppFolder::recent_sounds);
 }
 
 void TakeLibrary::take_kept(const engine::KeptTake& take)

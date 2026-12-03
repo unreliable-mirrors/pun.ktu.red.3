@@ -20,7 +20,8 @@
 // AudioDeviceManager, which saves them with the device settings). Devices
 // may come and go while running: a new one shows up in the window at once;
 // an enabled one that is unplugged releases its held notes, is closed, and
-// is opened again when it comes back. Disabling a device in the window also
+// is opened again when it comes back (by its identifier, or, as Android
+// gives a replugged device a new one, by its name: issue #274). Disabling a device in the window also
 // releases its notes. Each device is a separate `device` key in the events.
 //
 // Threads: MIDI messages arrive on a JUCE MIDI thread (one at a time: the
@@ -81,7 +82,11 @@ private:
 
 class MidiInputSource final : public InputSource, private juce::MidiInputCallback {
 public:
-    explicit MidiInputSource(std::unique_ptr<MidiDevices> devices);
+    // `open_every_input` (Android, issue #274): an input seen for the first
+    // time (at start, or plugged in) is opened at once. Android numbers a
+    // device anew each time it is plugged in, so neither the saved enabled
+    // inputs nor a choice in the device window outlive a replug there.
+    explicit MidiInputSource(std::unique_ptr<MidiDevices> devices, bool open_every_input = false);
     ~MidiInputSource() override;
 
     [[nodiscard]] juce::String name() const override { return "MIDI"; }
@@ -117,6 +122,9 @@ private:
     std::atomic<InputSink*> sink_{nullptr};
     std::map<juce::String, Active> active_; // enabled and connected
     std::set<juce::String> returning_;
+    std::map<juce::String, juce::String> returning_names_; // identifier -> name (issue #274)
+    std::set<juce::String> seen_;                          // open_every_input: inputs seen so far
+    bool open_every_input_ = false;
     bool reconciling_ = false;
 };
 

@@ -3,9 +3,12 @@
 
 #include "DeviceSetupComponent.h"
 
+#include "ui/FilePicker.h"
+
 #include <pun/engine/input_mapping.hpp>
 #include <pun/engine/sound_shape.hpp>
 #include <pun/ui/note_name.hpp>
+#include <pun/platform/app_folders.hpp>
 #include <pun/platform/test_tone.hpp>
 
 #include <algorithm>
@@ -2888,19 +2891,16 @@ void DeviceSetupComponent::open_file()
         return;
     }
     // Asynchronous: the message thread is never blocked by the dialog.
-    chooser_ = std::make_unique<juce::FileChooser>("Open a sound file",
-                                                   juce::File::getSpecialLocation(juce::File::userMusicDirectory),
-                                                   "*.wav;*.wave;*.bwf;*.aif;*.aiff;*.aifc;*.flac");
-    chooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-                          [safe = juce::Component::SafePointer<DeviceSetupComponent>(this)](const juce::FileChooser& c) {
-                              if (safe == nullptr) {
-                                  return;
-                              }
-                              const juce::File file = c.getResult();
-                              if (file != juce::File()) {
-                                  safe->load_file(file);
-                              }
-                          });
+    // Issue #274: through file_picker (Android: a copy in the app's imports).
+    file_picker::open_file(chooser_, "Open a sound file", juce::File::getSpecialLocation(juce::File::userMusicDirectory),
+                           "*.wav;*.wave;*.bwf;*.aif;*.aiff;*.aifc;*.flac",
+                           platform::app_folder(platform::AppFolder::imports),
+                           [safe = juce::Component::SafePointer<DeviceSetupComponent>(this)](const juce::File& file,
+                                                                                              const juce::String&) {
+                               if (safe != nullptr && file != juce::File()) {
+                                   safe->load_file(file);
+                               }
+                           });
 }
 
 bool DeviceSetupComponent::isInterestedInFileDrag(const juce::StringArray& files)

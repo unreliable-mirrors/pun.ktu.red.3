@@ -39,7 +39,10 @@ void create_default_device_types(juce::OwnedArray<juce::AudioIODeviceType>& type
 #elif JUCE_MAC
     add(juce::AudioIODeviceType::createAudioIODeviceType_CoreAudio());
 #elif JUCE_ANDROID
-    // #274 settles the Android device order (ADR 0318); Oboe for now.
+    // Issue #274 (ADR 0320): Oboe alone. It opens AAudio (Android 8.1 and
+    // later, so every device we run on) and falls back to OpenSL ES by itself
+    // where AAudio is known to misbehave; JUCE's OpenSL ES and Java
+    // AudioTrack types would add nothing but higher latency.
     add(juce::AudioIODeviceType::createAudioIODeviceType_Oboe());
 #endif
 }
@@ -204,6 +207,7 @@ AudioDeviceAdapter::AudioDeviceAdapter(engine::Engine& engine, Options options)
       cue_output_(engine.audio_thread_guard())
 {
     rt_check_on_ = options_.rt_probe.os == Os::gnu_linux; // issue #267
+    inputs_allowed_ = options_.inputs_allowed; // issue #274
     manager_.addChangeListener(this);
     manager_.addAudioCallback(this);
 }
@@ -232,6 +236,7 @@ void AudioDeviceAdapter::plan(const juce::XmlElement* saved_state)
     problem_.clear();
     saved_ = saved_state != nullptr ? std::make_unique<juce::XmlElement>(*saved_state) : nullptr;
     xml_after_saved_failed_.reset();
+    xml_after_stripped_.reset();
     if (saved_ != nullptr) { // issue #52: the saved cue pair (its channels are in JUCE's part)
         cue_pair_.store(std::max(saved_->getIntAttribute("cuePair", 0), 0), std::memory_order_relaxed);
     }
@@ -241,7 +246,7 @@ void AudioDeviceAdapter::plan(const juce::XmlElement* saved_state)
     close_cue_device();
     manager_.closeAudioDevice();
     ++session_->refuse_all;
-    (void)manager_.initialise(options_.input_channels, options_.output_channels, nullptr, false);
+    (void)manager_.initialise(input_channels(), options_.output_channels, nullptr, false);
     --session_->refuse_all;
     if (saved_ != nullptr) { // issue #103: the saved cue device, opened once a main device is
         cue_type_ = saved_->getStringAttribute("cueDeviceType");
@@ -302,7 +307,7 @@ AudioDeviceAdapter::Identity AudioDeviceAdapter::target_of(const Candidate& cand
         if (type->getTypeName() != candidate.type) {
             continue;
         }
-        const bool inputs = options_.input_channels > 0;
+        const bool inputs = input_channels() > 0;
         if (candidate.kind == Candidate::Kind::type_default) {
             return {candidate.type, default_name(*type, false), inputs ? default_name(*type, true) : juce::String()};
         }
@@ -367,7 +372,22 @@ bool AudioDeviceAdapter::attempt(const Candidate& candidate, const Identity& tar
     switch (candidate.kind) {
     case Candidate::Kind::saved:
         // No fallback inside JUCE: the plan has it, one attempt per step.
-        error = manager_.initialise(options_.input_channels, options_.output_channels, saved_.get(), false);
+        // Issue #274: without the input permission, the saved setup without
+        // its inputs (state() still gives the saved one).
+        if (!inputs_allowed_) {
+            juce::XmlElement stripped(*saved_);
+            stripped.removeAttribute("audioInputDeviceName");
+            stripped.removeAttribute("audioDeviceInChans");
+            if (stripped.getStringAttribute("audioDeviceName").isNotEmpty()) {
+                stripped.setAttribute("audioDeviceInChans", "0"); // a whole device: no inputs
+            }
+            error = manager_.initialise(input_channels(), options_.output_channels, &stripped, false);
+            if (manager_.getCurrentAudioDevice() != nullptr) {
+                xml_after_stripped_ = manager_.createStateXml();
+            }
+        } else {
+            error = manager_.initialise(input_channels(), options_.output_channels, saved_.get(), false);
+        }
         break;
     case Candidate::Kind::type_default:
         select_type(candidate.type);
@@ -375,7 +395,7 @@ bool AudioDeviceAdapter::attempt(const Candidate& candidate, const Identity& tar
             open_named(); // only the default device, not every driver of the type
         } else {
             // JUCE's own default (input and output with a common rate).
-            error = manager_.initialise(options_.input_channels, options_.output_channels, nullptr, false);
+            error = manager_.initialise(input_channels(), options_.output_channels, nullptr, false);
         }
         break;
     case Candidate::Kind::device:
@@ -506,6 +526,12 @@ std::unique_ptr<juce::XmlElement> AudioDeviceAdapter::state() const
     // Until the player changes something, the saved setup stays their choice.
     if (saved_ != nullptr && xml_after_saved_failed_ != nullptr
         && (xml == nullptr || xml->isEquivalentTo(xml_after_saved_failed_.get(), false))) {
+        xml = std::make_unique<juce::XmlElement>(*saved_);
+    }
+    // Issue #274: the saved setup opened without its inputs (no permission):
+    // JUCE's XML unchanged since, it is still the saved one, inputs and all.
+    if (saved_ != nullptr && xml_after_stripped_ != nullptr && xml != nullptr
+        && xml->isEquivalentTo(xml_after_stripped_.get(), false)) {
         xml = std::make_unique<juce::XmlElement>(*saved_);
     }
     auto* device = manager_.getCurrentAudioDevice();
@@ -862,6 +888,20 @@ void AudioDeviceAdapter::CueOutput::audioDeviceIOCallbackWithContext(const float
         reader.read(left, right, frames);
     }
     callbacks.fetch_add(1, std::memory_order_relaxed);
+}
+
+void AudioDeviceAdapter::set_inputs_allowed(bool allowed)
+{
+    if (allowed == inputs_allowed_) {
+        return;
+    }
+    inputs_allowed_ = allowed;
+    // Open again, the same way (the saved setup, else the defaults), now
+    // with or without the inputs.
+    if (opening_ || manager_.getCurrentAudioDevice() != nullptr) {
+        const auto state_now = state();
+        open_async(state_now.get());
+    }
 }
 
 juce::String AudioDeviceAdapter::set_cue_pair(int pair)

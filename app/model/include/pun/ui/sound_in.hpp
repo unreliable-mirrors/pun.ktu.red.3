@@ -217,6 +217,12 @@ struct SoundInText {
 [[nodiscard]] SoundInText sound_in_text(const SoundInTrack& sound_in, const TrackView& track,
                                         const TakeLengthView& lengths, int input_channels,
                                         std::uint32_t beats_per_bar = 4, double rec_elapsed_s = 0.0);
+// Issue #274 (Android): without the input permission the device has no
+// inputs. A track on an input then says so: the status NO INPUT and the red
+// line why (nothing else changes: the input is silent).
+inline constexpr std::string_view input_refused_status = "NO INPUT: THE MICROPHONE ISN'T ALLOWED";
+inline constexpr std::string_view input_refused_text = "ALLOW THE MICROPHONE IN ANDROID'S SETTINGS, APPS, PUN.KTU.RED/3";
+void note_input_refused(SoundInText& text, const engine::TrackSource& source, bool refused);
 // A REC take's elapsed seconds on `track` (0 when none runs): from its start
 // to the engine's latest sample time, at most the take limit.
 [[nodiscard]] double take_rec_elapsed(const ViewState& state, std::size_t track) noexcept;

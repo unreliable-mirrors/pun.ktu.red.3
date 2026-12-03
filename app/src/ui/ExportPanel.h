@@ -30,6 +30,7 @@
 #include "ExportJob.h"
 
 #include <pun/engine/input_mapping.hpp>
+#include <pun/platform/document_copy.hpp>
 #include <pun/ui/export_panel.hpp>
 #include <pun/ui/top_bar.hpp>
 #include <pun/ui/view_model.hpp>
@@ -139,7 +140,8 @@ private:
     void refresh(bool force);
     void finish_job();
     void choices_changed();
-    void choose_folder();
+    // `then_render`: RENDER asked for the folder first (Android, issue #274).
+    void choose_folder(bool then_render = false);
     void message(const juce::String& text, ui::MessageKind kind);
     [[nodiscard]] bool learning() const noexcept { return learn_ != nullptr && learn_->on(); }
     [[nodiscard]] engine::SceneId scene() const;
@@ -153,6 +155,10 @@ private:
     std::filesystem::path settings_file_;
     std::filesystem::path base_folder_;
     std::filesystem::path folder_override_; // CHANGE: the next export only
+    // Issue #274 (Android): the picked folder each export is copied out to
+    // (the files are written in the app's storage first), for this run.
+    std::shared_ptr<platform::Document> out_folder_;
+    juce::String out_name_;
     engine::SceneId bars_scene_ = engine::no_scene;
     std::uint32_t bars_override_ = 0; // 0: the scene's length
     std::vector<std::pair<std::string, std::unique_ptr<TapButton>>> buttons_;

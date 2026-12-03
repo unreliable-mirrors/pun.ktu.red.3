@@ -404,6 +404,7 @@ void SoundInComponent::refresh()
     const auto& t = track_view();
     text_ = ui::sound_in_text(sound_in_.track(track()), t, s.take_length, s.input_channels, s.transport.beats_per_bar,
                               ui::take_rec_elapsed(s, track()));
+    ui::note_input_refused(text_, t.source, s.input_refused); // issue #274
     if (showing_sound_in_) {
         for (auto* tile :
              {source_.get(), monitor_.get(), load_.get(), osc_.get(), sounds_.get(), rec_.get(), keeps_[0].get(), keeps_[1].get(),
@@ -611,8 +612,12 @@ void SoundInComponent::paint_lines(juce::Graphics& g) const
     // What is left: how else a sound gets in.
     const auto hint = to_juce(layout_.hint);
     if (hint.getHeight() >= 20) {
+#if JUCE_ANDROID // issue #274: no drag and drop on Android
+        text(g, "RECENT SOUNDS ARE BELOW", hint.withHeight(22), theme::dim(theme::lavender), 13.0f);
+#else
         text(g, "DROP A FILE ANYWHERE TO LOAD IT HERE  -  RECENT SOUNDS ARE BELOW (F1)", hint.withHeight(22),
              theme::dim(theme::lavender), 13.0f);
+#endif
     }
 }
 

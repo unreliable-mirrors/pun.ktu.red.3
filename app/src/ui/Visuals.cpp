@@ -8,6 +8,7 @@
 #include "Theme.h"
 
 #include <pun/platform/settings_file.hpp>
+#include <pun/ui/gl_shaders.hpp>
 #include <pun/ui/note_name.hpp>
 
 #include <algorithm>
@@ -22,12 +23,18 @@ namespace vis = ui::visuals;
 
 namespace {
 
-#if JUCE_ANDROID
-// #274: OpenGL ES 3 has no timer queries in its core API (only the
-// EXT_disjoint_timer_query extension's *_EXT names). Stand-ins so the desktop
-// code compiles; the null function turns timer_queries_ off, so neither runs.
-constexpr GLenum GL_TIME_ELAPSED = 0x88BF;
-void (*const glGetQueryObjectui64v)(GLuint, GLenum, GLuint64*) = nullptr;
+#if JUCE_OPENGL_ES
+// Issue #274 (ADR 0320): OpenGL ES 3 has no timer queries in its core API;
+// the GL_EXT_disjoint_timer_query extension has them (most Android GPUs).
+// Its GL_TIME_ELAPSED_EXT goes through the core glBeginQuery / glEndQuery,
+// and the 64-bit result through its glGetQueryObjectui64vEXT, looked up in
+// context_created (null without the extension: no GPU time). A result is
+// thrown away when the GPU was "disjoint" meanwhile (a frequency change, a
+// power state: the extension's GL_GPU_DISJOINT_EXT).
+constexpr GLenum GL_TIME_ELAPSED = 0x88BF;   // GL_TIME_ELAPSED_EXT
+constexpr GLenum gl_gpu_disjoint = 0x8FBB;   // GL_GPU_DISJOINT_EXT
+using GetQueryObjectui64v = void (*)(GLuint, GLenum, GLuint64*);
+GetQueryObjectui64v glGetQueryObjectui64v = nullptr;
 #endif
 
 juce::String str(std::string_view s)
@@ -362,15 +369,37 @@ void VisualsRenderer::context_created(juce::OpenGLContext& context)
     using namespace juce::gl;
     const auto* version = reinterpret_cast<const char*>(glGetString(GL_VERSION));
     const juce::String v = version != nullptr ? juce::String(version) : juce::String("?");
-    const int major = v.upToFirstOccurrenceOf(".", false, false).getIntValue();
-    const int minor = v.fromFirstOccurrenceOf(".", false, false).getIntValue();
+    // Issue #274: "OpenGL ES 3.2 ..." on Android (parse_gl_version reads both).
+    const auto gl = ui::gl::parse_gl_version(v.toStdString());
+    const int major = gl.major;
+    const int minor = gl.minor;
     red_format_ = major >= 3;
+    bool vertex_arrays = false;
+#if JUCE_OPENGL_ES
+    glGetQueryObjectui64v = nullptr;
+    if (major >= 3 && juce::OpenGLHelpers::isExtensionSupported("GL_EXT_disjoint_timer_query")) {
+        glGetQueryObjectui64v = reinterpret_cast<GetQueryObjectui64v>(
+            juce::OpenGLHelpers::getExtensionFunction("glGetQueryObjectui64vEXT"));
+    }
+    timer_queries_ = glGetQueryObjectui64v != nullptr;
+    vertex_arrays = major >= 3; // an EGL context may come back ES 2.0
+    // JUCE translates its GLSL 1.10 style only from a 3.2 context, and adds no
+    // float precision: the ES forms are ours (gl_shaders.hpp).
+    const auto vertex = ui::gl::gles_shader(vertex_shader, ui::gl::ShaderStage::vertex, major);
+    const auto fragment = ui::gl::gles_shader(fragment_shader, ui::gl::ShaderStage::fragment, major);
+    program_ = std::make_unique<juce::OpenGLShaderProgram>(context);
+    const bool ok = program_->addVertexShader(juce::String(vertex)) &&
+                    program_->addFragmentShader(juce::String(fragment)) && program_->link();
+#else
     timer_queries_ = (major > 3 || (major == 3 && minor >= 3)) && glGenQueries != nullptr &&
                      glGetQueryObjectui64v != nullptr;
+    vertex_arrays = glGenVertexArrays != nullptr;
     program_ = std::make_unique<juce::OpenGLShaderProgram>(context);
     const bool ok = program_->addVertexShader(juce::OpenGLHelpers::translateVertexShaderToV3(vertex_shader)) &&
                     program_->addFragmentShader(juce::OpenGLHelpers::translateFragmentShaderToV3(fragment_shader)) &&
                     program_->link();
+#endif
+    juce::ignoreUnused(minor);
     info_ = "GL " + v + (red_format_ ? ", R8 textures" : ", luminance textures") +
             (timer_queries_ ? ", timer queries" : ", no timer queries");
     if (!ok) {
@@ -380,7 +409,7 @@ void VisualsRenderer::context_created(juce::OpenGLContext& context)
         return;
     }
     const float quad[] = {-1.0f, -1.0f, 1.0f, -1.0f, -1.0f, 1.0f, 1.0f, 1.0f};
-    if (glGenVertexArrays != nullptr) {
+    if (vertex_arrays) {
         glGenVertexArrays(1, &vao_);
     }
     glGenBuffers(1, &vbo_);
@@ -587,8 +616,16 @@ void VisualsRenderer::render(juce::OpenGLContext&, int frame_width, int frame_he
             if (available != 0) {
                 GLuint64 ns = 0;
                 glGetQueryObjectui64v(queries_[i], GL_QUERY_RESULT, &ns);
-                gpu_ms_ = static_cast<double>(ns) / 1.0e6;
-                gpu_samples_.fetch_add(1);
+                bool valid = true;
+#if JUCE_OPENGL_ES
+                GLint disjoint = 0; // issue #274: the GPU's clock jumped meanwhile
+                glGetIntegerv(gl_gpu_disjoint, &disjoint);
+                valid = disjoint == 0;
+#endif
+                if (valid) {
+                    gpu_ms_ = static_cast<double>(ns) / 1.0e6;
+                    gpu_samples_.fetch_add(1);
+                }
                 query_used_[i] = false;
             }
         }

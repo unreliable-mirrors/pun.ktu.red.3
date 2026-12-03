@@ -3,13 +3,14 @@
 
 #include <pun/platform/settings_file.hpp>
 
+#include <pun/platform/app_folders.hpp>
+
 namespace pun::platform {
 
 juce::File SettingsFile::default_location()
 {
-    return juce::File::getSpecialLocation(juce::File::userApplicationDataDirectory)
-        .getChildFile("pun.ktu.red.3")
-        .getChildFile("audio-device.xml");
+    // Issue #274: the settings folder of app_folders.hpp.
+    return juce::File(juce::String(app_folder(AppFolder::settings).wstring().c_str())).getChildFile("audio-device.xml");
 }
 
 std::unique_ptr<juce::XmlElement> SettingsFile::load() const

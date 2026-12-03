@@ -3,10 +3,12 @@
 
 #include "KeymapEditor.h"
 
+#include "FilePicker.h"
 #include "TextCache.h"
 #include "Theme.h"
 
 #include <pun/engine/trim_snap.hpp>
+#include <pun/platform/app_folders.hpp>
 #include <pun/ui/note_name.hpp>
 
 #include <algorithm>
@@ -870,15 +872,20 @@ void KeymapEditorComponent::choose_file(std::function<void(std::filesystem::path
         choose_sample(start);
         return;
     }
-    chooser_ = std::make_unique<juce::FileChooser>("A SAMPLE FOR THE ZONE", juce::File(),
-                                                   "*.wav;*.wave;*.aif;*.aiff;*.aifc;*.flac;*.ogg;*.oga");
-    chooser_->launchAsync(juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-                          [start](const juce::FileChooser& fc) {
-                              const auto f = fc.getResult();
-                              if (f != juce::File()) {
-                                  start(std::filesystem::path(f.getFullPathName().toWideCharPointer()));
-                              }
-                          });
+    // Issue #274: through file_picker (Android: a copy in the app's imports).
+    file_picker::open_file(chooser_, "A SAMPLE FOR THE ZONE", juce::File(), "*.wav;*.wave;*.aif;*.aiff;*.aifc;*.flac;*.ogg;*.oga",
+                           platform::app_folder(platform::AppFolder::imports),
+                           [safe = juce::Component::SafePointer<KeymapEditorComponent>(this),
+                            start](const juce::File& f, const juce::String& error) {
+                               if (safe == nullptr) {
+                                   return;
+                               }
+                               if (error.isNotEmpty()) {
+                                   safe->message("CAN'T OPEN: " + error.toStdString(), ui::MessageKind::failure);
+                               } else if (f != juce::File()) {
+                                   start(std::filesystem::path(f.getFullPathName().toWideCharPointer()));
+                               }
+                           });
 }
 
 void KeymapEditorComponent::start_load(LoadKind kind, std::size_t zone, int key, const std::filesystem::path& path)
@@ -1184,7 +1191,11 @@ void KeymapEditorComponent::tapped(KeymapCtl ctl)
     case KeymapCtl::add:
         add_armed_ = !add_armed_;
         if (add_armed_) {
+#if JUCE_ANDROID // issue #274: no drag and drop on Android
+            message("ADD ZONE: TAP A KEY ON THE MAP, THEN PICK ITS FILE");
+#else
             message("ADD ZONE: TAP A KEY ON THE MAP, THEN PICK ITS FILE \xc2\xb7 OR DROP A FILE ON THE MAP");
+#endif
         }
         break;
     case KeymapCtl::split_key: split(true); break;

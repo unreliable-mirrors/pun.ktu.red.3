@@ -565,6 +565,8 @@ TEST_CASE("the default driver types are ASIO (when built with it), WASAPI exclus
 #endif
 #elif JUCE_MAC
     expected.add(pun::platform::coreaudio_type_name);
+#elif JUCE_ANDROID
+    expected.add(pun::platform::oboe_type_name);
 #endif
     CHECK(names == expected);
 }

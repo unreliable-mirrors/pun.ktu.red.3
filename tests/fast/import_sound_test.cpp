@@ -21,6 +21,7 @@
 #include <catch2/catch_test_macros.hpp>
 
 #include <cmath>
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <vector>
@@ -361,4 +362,28 @@ TEST_CASE("import sound: SHAPE's keymap view, the TRACKS cell and the root line"
     const auto parsed = u::parse_sound_action("sound_sounds_import");
     REQUIRE(parsed.has_value());
     CHECK(parsed->kind == u::SoundActionKind::sounds_import);
+}
+
+TEST_CASE("IMPORT... on Android: a folder's instrument and the files copied with it", "[import][android]")
+{
+    // Issue #274: the instrument's folder is copied in (presets, includes,
+    // audio), then its least deep preset is imported.
+    CHECK(u::is_import_folder_file("Grand.sfz"));
+    CHECK(u::is_import_folder_file("defs.SFZH"));
+    CHECK(u::is_import_folder_file("Kit.dspreset"));
+    CHECK(u::is_import_folder_file("C4 soft.wav"));
+    CHECK(u::is_import_folder_file("loop.FLAC"));
+    CHECK(u::is_import_folder_file("pad.ogg"));
+    CHECK_FALSE(u::is_import_folder_file("cover.png"));
+    CHECK_FALSE(u::is_import_folder_file("manual.pdf"));
+    CHECK_FALSE(u::is_import_folder_file("noext"));
+
+    namespace fs = std::filesystem;
+    const fs::path root("/files/imports/Grand Piano");
+    CHECK(u::import_file_in(root, {root / "samples" / "C4.wav", root / "extra" / "Bright.sfz", root / "Grand.sfz",
+                                   root / "Alt.sfz"}) == root / "Alt.sfz");
+    CHECK(u::import_file_in(root, {root / "samples" / "C4.wav", root / "presets" / "Kit.dspreset"}) ==
+          root / "presets" / "Kit.dspreset");
+    CHECK_FALSE(u::import_file_in(root, {root / "C4.wav", root / "cover.png"}).has_value());
+    CHECK_FALSE(u::import_file_in(root, {}).has_value());
 }

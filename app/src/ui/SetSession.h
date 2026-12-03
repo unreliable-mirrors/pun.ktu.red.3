@@ -39,6 +39,7 @@
 // (<time>) with RECOVER / DISCARD, or CAN'T RECOVER: <reason> with DISCARD
 // only. ui::AutosaveTimer and ui::RecoveryRules hold the rules.
 
+#include <pun/platform/document_copy.hpp>
 #include <pun/platform/recovery_file.hpp>
 #include <pun/platform/set_io.hpp>
 #include <pun/ui/master_tab.hpp>
@@ -283,6 +284,13 @@ private:
     std::unique_ptr<StagePrompt> prompt_;
     std::unique_ptr<juce::FileChooser> chooser_;
     std::shared_ptr<SetSession*> self_; // the choosers' way back: null once destroyed
+    // Issue #274 (Android): SAVE AS's document, which each save of `path`
+    // (written in the sets folder) is copied out to, in this run.
+    struct CopyOut {
+        std::filesystem::path path;
+        std::shared_ptr<platform::Document> document;
+    };
+    std::optional<CopyOut> copy_out_;
 
     std::filesystem::path path_; // empty: UNTITLED
     ui::SetDirty dirty_;
