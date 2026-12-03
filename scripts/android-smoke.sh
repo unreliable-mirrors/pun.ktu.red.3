@@ -22,7 +22,6 @@ set -eu
 apk=${1:?usage: android-smoke.sh <apk> [<out-dir>]}
 out=${2:-build/android-smoke}
 package=red.ktu.pun3
-activity=com.rmsl.juce.JuceActivity
 # How long the app keeps running after its first frame before the second
 # look: its audio and housekeeping threads, the frame's timers.
 run_seconds=${PUN_SMOKE_RUN_SECONDS:-20}
@@ -46,6 +45,10 @@ screenshot() {
     adb exec-out screencap -p > "$1"
 }
 
+has_focus() {
+    adb shell dumpsys window | tr -d '\r' | grep -q "mCurrentFocus=.*$package"
+}
+
 echo "== Device"
 adb shell getprop ro.build.version.release | tr -d '\r' | sed 's/^/Android /'
 adb shell getprop ro.product.cpu.abi | tr -d '\r' | sed 's/^/ABI /'
@@ -58,7 +61,11 @@ adb install -r -g "$apk"
 
 echo "== Launch"
 adb logcat -c
-adb shell am start -W -n "$package/$activity" | tr -d '\r'
+# The launcher activity, as the home screen starts it.
+component=$(adb shell cmd package resolve-activity --brief -a android.intent.action.MAIN \
+    -c android.intent.category.LAUNCHER "$package" | tr -d '\r' | tail -n 1)
+echo "launcher activity: $component"
+adb shell am start -W -n "$component" | tr -d '\r'
 
 # Drawn: ActivityTaskManager logs "Displayed <package>/<activity>" once the
 # first frame is on screen; then the frame must have more than a flat
@@ -83,12 +90,17 @@ fi
 drawn=0
 i=0
 while [ $i -lt 30 ]; do
-    screenshot "$out/screenshot.png"
-    n=$(colours "$out/screenshot.png")
-    echo "screenshot after $((i * 2)) s: $n colours"
-    if [ "$n" -ge 256 ]; then
-        drawn=1
-        break
+    # The app's window in front (the home screen has colours too).
+    if has_focus; then
+        screenshot "$out/screenshot.png"
+        n=$(colours "$out/screenshot.png")
+        echo "screenshot after $((i * 2)) s: $n colours"
+        if [ "$n" -ge 256 ]; then
+            drawn=1
+            break
+        fi
+    else
+        echo "after $((i * 2)) s: the app's window isn't in front"
     fi
     sleep 2
     i=$((i + 1))
@@ -97,7 +109,7 @@ done
 sleep 3
 screenshot "$out/screenshot.png"
 echo "screenshot: $(colours "$out/screenshot.png") colours, $(identify -format '%wx%h' "$out/screenshot.png" 2>/dev/null)"
-[ $drawn -eq 1 ] || fail "the screen stayed blank (fewer than 256 colours after 60 s)"
+[ $drawn -eq 1 ] || fail "the app didn't draw its frame in 60 s (not in front, or fewer than 256 colours)"
 
 echo "== Running for $run_seconds s"
 sleep "$run_seconds"

@@ -385,10 +385,7 @@ jobs:
     # (scripts/android-engine-tests.sh): the fast suite in release, the
     # guard tests in debug, as on the desktop. The tests build while the
     # emulator boots.
-    # TEMPORARY (iteration, #275): needs: [android]; the APK from run 47065812269
-    permissions:
-      contents: read
-      actions: read
+    needs: [android]
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
@@ -531,9 +528,6 @@ jobs:
         with:
           name: pun.ktu.red.3-android-debug
           path: build/android-apk
-          # TEMPORARY (iteration, #275)
-          run-id: 47065812269
-          github-token: ${{ github.token }}
 
       - name: Smoke test (the x86_64 debug APK)
         run: |

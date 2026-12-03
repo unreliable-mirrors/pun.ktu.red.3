@@ -179,14 +179,15 @@ android {
     sourceSets {
         main {
             // JUCE's Java glue, as its Android exporter picks it for an app
-            // with the default activity: the init class that loads the
-            // library, the Application, and the Activity (with its Receiver
-            // and content provider). The rest of JUCE's Java is compiled into
-            // the library itself (as DEX bytes, loaded at run time).
+            // without push notifications or content sharing: the init class
+            // that loads the library and the Application. The activity is
+            // Android's own (the manifest; JUCE's JuceActivity in
+            // javaopt/app needs push notifications on, issue #275). The rest
+            // of JUCE's Java is compiled into the library itself (as DEX
+            // bytes, loaded at run time).
             java.srcDirs += [
                 new File(juceModules, 'juce_core/native/javacore/init'),
                 new File(juceModules, 'juce_core/native/javacore/app'),
-                new File(juceModules, 'juce_gui_basics/native/javaopt/app'),
             ]
             res.srcDirs += [iconRes]
             assets.srcDirs += [noticesAssets]
