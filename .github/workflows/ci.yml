@@ -331,7 +331,7 @@ jobs:
       - name: Native build check (arm64-v8a, debug, every error)
         run: |
           set -e
-          cd android && ./gradlew --quiet help >/dev/null && cd ..
+          (cd android && ./gradlew --quiet help >/dev/null)
           juce=$(ls -d android/build/deps/juce-*/ | head -n 1)
           cm="$ANDROID_HOME/cmake/$SDK_CMAKE/bin"
           "$cm/cmake" -S . -B build/android-check -G Ninja -DCMAKE_MAKE_PROGRAM="$cm/ninja" \
