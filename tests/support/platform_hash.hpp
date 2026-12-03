@@ -37,7 +37,9 @@ namespace pun::test {
 #endif
 }
 
-[[nodiscard]] constexpr std::uint64_t platform_hash(std::uint64_t windows, std::uint64_t glibc, std::uint64_t macos,
+[[nodiscard]] constexpr std::uint64_t platform_hash([[maybe_unused]] std::uint64_t windows,
+                                                    [[maybe_unused]] std::uint64_t glibc,
+                                                    [[maybe_unused]] std::uint64_t macos,
                                                     [[maybe_unused]] std::uint64_t android) noexcept
 {
 #if defined(__ANDROID__)
