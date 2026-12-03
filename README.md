@@ -79,6 +79,8 @@ cd android && ./gradlew assembleDebug     # or assembleRelease; APKs in app/buil
 
 Android 9 (API 28) or later, large screens in landscape. The release APK is signed with the debug key for now.
 
+CI also runs it (issue #275): the `android-emulator` job installs the x86_64 debug APK on a tablet emulator (API 34, 2560x1600, KVM), starts it, takes a screenshot once it has drawn and checks that it keeps running without a crash (`scripts/android-smoke.sh`; the screenshots and the log are the run's artifact). The `android-tests` job builds `tests_fast` for x86_64 with the NDK (the engine has no OS code, so it is a plain executable) and runs it on the emulator through adb: the fast suite in release, the guard tests in debug (`scripts/android-engine-tests.sh`). With a device or emulator on `adb`, the scripts run the same way elsewhere.
+
 ## Audio devices and ASIO
 
 The app opens on the screen frame (ADR 0048, drawn through OpenGL; its blocks are placeholders for now). Start it with `--utility` to also open the device setup and diagnostics window (driver type, devices, rate, buffer size, input and output channels, reported latency, engine CPU load, an input meter, MIDI inputs and what the keyboard plays). Without saved settings it tries ASIO, then WASAPI exclusive, then WASAPI shared; what you pick is saved in `%APPDATA%\pun.ktu.red.3\audio-device.xml`, with a log next to it (`pun.ktu.red.3.log`). Diagnostic options: `--settings=<file>`, `--driver=<type>` (e.g. `"--driver=Windows Audio"`), `--mapping=<file>`, `--write-default-mapping=<file>`, `--play-test-note`, `--quit-after=<seconds>`, and for the frame `--size=<w>x<h>`, `--view=scenes`, `--bottom=64|220|400`, `--no-visuals`, `--no-opengl`, `--snapshot=<png>`, `--measure-frames=<seconds>` (ADR 0101).

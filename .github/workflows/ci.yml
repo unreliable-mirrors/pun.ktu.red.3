@@ -6,8 +6,8 @@
 # the fast suite (release) and the audio-thread guard tests (debug).
 #
 # - Android (ADR 0318, issue #273): after those, the APKs through android/
-#   (Gradle); then the x86_64 debug APK and the engine tests on a tablet
-#   emulator (issue #275).
+#   (Gradle), and beside them the engine tests on an x86_64 tablet emulator;
+#   then the x86_64 debug APK started on one (issue #275).
 # - No benchmarks: `-L slow` never runs here; the runners' timing is noise.
 # - No ASIO SDK (it is never committed or uploaded): Windows builds WASAPI
 #   only, with PUN_ENABLE_ASIO=OFF to say so.
@@ -275,11 +275,11 @@ jobs:
     # ADR 0318, issue #273: the app as an APK for tablets, arm64-v8a and
     # x86_64, debug and release, through android/ (Gradle 8.13, the Android
     # Gradle Plugin 8.13.2, NDK 29.0.14206865, CMake 3.31.5 from the runner's
-    # SDK). The android-emulator job runs the x86_64 debug APK (#275); the
+    # SDK). The android-emulator job starts the x86_64 debug APK (#275); the
     # debug APKs are the run's artifact, to install on a tablet. After the
     # desktop jobs (ADR 0318): about 14 minutes on its own, 10 of them the
     # four native builds.
-    # TEMPORARY (iteration, #275): needs: [windows, ubuntu, macos]
+    needs: [windows, ubuntu, macos]
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     env:
@@ -377,106 +377,25 @@ jobs:
           path: android/app/build/outputs/apk/debug/*.apk
           if-no-files-found: error
 
-  android-emulator:
-    name: Android emulator (smoke test, engine tests)
-    # Issue #275: the x86_64 debug APK from the android job on a tablet
-    # emulator (API 34, landscape, KVM): installed, started, its frame
-    # screenshotted, checked for a crash (scripts/android-smoke.sh). And the
-    # engine's fast tests built with the NDK as a plain executable
-    # (tests_fast: engine only, no JUCE) and run on the emulator through adb
-    # (scripts/android-engine-tests.sh): the fast suite in release, the
-    # guard tests in debug, as on the desktop. The tests build while the
-    # emulator boots.
-    needs: [android]
+  android-tests:
+    name: Android engine tests (emulator)
+    # Issue #275: the engine's fast tests on Android. tests_fast (the engine,
+    # the instruments DSP and Catch2; no JUCE, no app) built for x86_64 with
+    # the NDK as a plain executable, pushed to an x86_64 tablet emulator with
+    # adb and run there (scripts/android-engine-tests.sh): the fast suite in
+    # release, the guard tests in debug, as on the desktop. The emulator boots
+    # while the tests build. Beside the android job, after the desktop jobs:
+    # about 12 minutes, 6 of them the two builds.
+    needs: [windows, ubuntu, macos]
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     env:
       NDK_VERSION: 29.0.14206865
       SDK_CMAKE: 3.31.5
-      API_LEVEL: 34
-      SYSTEM_IMAGE: system-images;android-34;google_apis;x86_64
-      AVD_NAME: pun-tablet
     steps:
       - uses: actions/checkout@v7
 
-      # The standard rule that lets the runner's user open /dev/kvm: the
-      # emulator runs x86_64 at native speed.
-      - name: KVM
-        run: |
-          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
-          sudo udevadm control --reload-rules
-          sudo udevadm trigger --name-match=kvm
-          ls -l /dev/kvm
-
-      # libpulse: the emulator links it. ImageMagick's identify counts the
-      # screenshot's colours (has it drawn?).
-      - name: Install packages
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends imagemagick libpulse0
-
-      - name: SDK
-        run: |
-          echo "SDK=$ANDROID_HOME" >> "$GITHUB_ENV"
-          # The AVD where the cache keeps it (avdmanager otherwise picks its own).
-          mkdir -p "$HOME/.android/avd"
-          echo "ANDROID_AVD_HOME=$HOME/.android/avd" >> "$GITHUB_ENV"
-          echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
-          echo "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
-          test -d "$ANDROID_HOME/ndk/$NDK_VERSION"
-          test -d "$ANDROID_HOME/cmake/$SDK_CMAKE"
-
-      # The system image and the AVD (a Pixel Tablet, 2560x1600, landscape),
-      # cached: no download on a hit. No snapshot: the cold boot runs while
-      # the tests build.
-      - name: Restore the emulator image and AVD
-        id: avd
-        uses: actions/cache/restore@v6
-        with:
-          path: |
-            ${{ env.SDK }}/system-images/android-${{ env.API_LEVEL }}/google_apis/x86_64
-            ~/.android/avd/${{ env.AVD_NAME }}.avd
-            ~/.android/avd/${{ env.AVD_NAME }}.ini
-          key: avd-${{ env.API_LEVEL }}-google_apis-x86_64-pixel_tablet-v1
-
-      - name: Emulator and AVD
-        run: |
-          sdkmanager="$SDK/cmdline-tools/latest/bin/sdkmanager"
-          avdmanager="$SDK/cmdline-tools/latest/bin/avdmanager"
-          yes | "$sdkmanager" --licenses >/dev/null || true
-          "$sdkmanager" --install emulator platform-tools "$SYSTEM_IMAGE" | tr '\r' '\n' | grep -vE '^ *\[' || true
-          emulator -version | head -n 1
-          if [ ! -f "$HOME/.android/avd/$AVD_NAME.ini" ]; then
-            echo no | "$avdmanager" create avd -n "$AVD_NAME" -k "$SYSTEM_IMAGE" -d pixel_tablet
-            {
-              echo "hw.initialOrientation=landscape"
-              echo "hw.keyboard=yes"
-              echo "hw.ramSize=4096"
-              echo "disk.dataPartition.size=6G"
-            } >> "$HOME/.android/avd/$AVD_NAME.avd/config.ini"
-          fi
-          "$avdmanager" list avd
-          cat "$HOME/.android/avd/$AVD_NAME.avd/config.ini"
-
-      - name: Save the emulator image and AVD
-        if: steps.avd.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v6
-        with:
-          path: |
-            ${{ env.SDK }}/system-images/android-${{ env.API_LEVEL }}/google_apis/x86_64
-            ~/.android/avd/${{ env.AVD_NAME }}.avd
-            ~/.android/avd/${{ env.AVD_NAME }}.ini
-          key: ${{ steps.avd.outputs.cache-primary-key }}
-
-      # In the background: the boot (a minute or two) overlaps the tests'
-      # build. SwiftShader draws the guest's OpenGL ES 3 on the CPU.
-      - name: Start the emulator
-        run: |
-          mkdir -p build/android-emulator
-          nohup emulator -avd "$AVD_NAME" -no-window -gpu swiftshader_indirect -no-snapshot \
-            -no-boot-anim -camera-back none -camera-front none -cores 2 -memory 4096 \
-            > build/android-emulator/emulator.log 2>&1 &
-          echo "emulator pid $!"
+      - uses: ./.github/actions/start-android-emulator
 
       - name: Restore FetchContent downloads
         id: deps
@@ -487,9 +406,7 @@ jobs:
             build/android-tests-*/_deps/*-subbuild
           key: fetchcontent-android-tests-${{ hashFiles('CMakeLists.txt', 'cmake/**') }}
 
-      # tests_fast for x86_64 with the NDK's toolchain: the engine, the
-      # instruments DSP and Catch2; PUN_BUILD_APP=OFF, so no JUCE. Static
-      # libc++: one file to push.
+      # Static libc++: one file to push. PUN_BUILD_APP=OFF: no JUCE.
       - name: Build the engine tests (x86_64, release and debug)
         run: |
           cm="$SDK/cmake/$SDK_CMAKE/bin"
@@ -514,16 +431,50 @@ jobs:
           key: ${{ steps.deps.outputs.cache-primary-key }}
 
       - name: Wait for the emulator
-        timeout-minutes: 10
+        run: sh scripts/android-wait-for-boot.sh 600
+
+      # As on the desktop, minus [licence] (it reads the repo's source tree,
+      # which isn't on the device; every desktop job runs it).
+      - name: Engine tests (release, fast suite)
+        run: sh scripts/android-engine-tests.sh build/android-tests-release/tests/tests_fast release '~[slow]~[licence]' build/android-tests
+
+      # Also when the fast suite failed: both results from one run.
+      - name: Engine tests (debug, guard tests)
+        if: ${{ !cancelled() }}
+        run: sh scripts/android-engine-tests.sh build/android-tests-debug/tests/tests_fast debug '[rt-guard]~[slow]' build/android-tests
+
+      - name: Stop the emulator
+        if: always()
         run: |
-          adb wait-for-device
-          until [ "$(adb shell getprop sys.boot_completed | tr -d '\r')" = 1 ]; do sleep 2; done
-          adb shell settings put global window_animation_scale 0
-          adb shell settings put global transition_animation_scale 0
-          adb shell settings put global animator_duration_scale 0
-          adb shell wm dismiss-keyguard || true
-          adb shell input keyevent 82 || true
-          echo "booted"
+          mkdir -p build/android-emulator
+          adb logcat -d -v threadtime > build/android-emulator/logcat-all.txt 2>/dev/null || true
+          adb emu kill || true
+
+      - name: Upload the test reports and logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: pun.ktu.red.3-android-tests
+          path: |
+            build/android-tests/
+            build/android-emulator/
+          if-no-files-found: warn
+
+  android-emulator:
+    name: Android smoke test (emulator)
+    # Issue #275: the x86_64 debug APK from the android job on an x86_64
+    # tablet emulator (API 34, landscape, KVM): installed, started from the
+    # launcher activity, its frame screenshotted once drawn, run for 20 s,
+    # checked for the focus and a crash (scripts/android-smoke.sh). The
+    # screenshots and the log are the run's artifact
+    # pun.ktu.red.3-android-smoke. About 4 minutes after the android job.
+    needs: [android]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: ./.github/actions/start-android-emulator
 
       - name: Download the debug APKs
         uses: actions/download-artifact@v7
@@ -531,34 +482,27 @@ jobs:
           name: pun.ktu.red.3-android-debug
           path: build/android-apk
 
+      - name: Wait for the emulator
+        run: sh scripts/android-wait-for-boot.sh 600
+
       - name: Smoke test (the x86_64 debug APK)
         run: |
           ls -l build/android-apk
           sh scripts/android-smoke.sh "$(ls build/android-apk/*x86_64*.apk | head -n 1)" build/android-smoke
 
-      # As on the desktop, minus [licence] (it reads the repo's source tree,
-      # which isn't on the device; every desktop job runs it).
-      - name: Engine tests (release, fast suite)
-        if: ${{ !cancelled() }}
-        run: sh scripts/android-engine-tests.sh build/android-tests-release/tests/tests_fast release '~[slow]~[licence]'
-
-      - name: Engine tests (debug, guard tests)
-        if: ${{ !cancelled() }}
-        run: sh scripts/android-engine-tests.sh build/android-tests-debug/tests/tests_fast debug '[rt-guard]~[slow]'
-
       - name: Stop the emulator
         if: always()
         run: |
+          mkdir -p build/android-emulator
           adb logcat -d -v threadtime > build/android-emulator/logcat-all.txt 2>/dev/null || true
           adb emu kill || true
 
-      - name: Upload the screenshot, logs and test reports
+      - name: Upload the screenshots and logs
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: pun.ktu.red.3-android-emulator
+          name: pun.ktu.red.3-android-smoke
           path: |
             build/android-smoke/
-            build/android-tests/
             build/android-emulator/
           if-no-files-found: warn
