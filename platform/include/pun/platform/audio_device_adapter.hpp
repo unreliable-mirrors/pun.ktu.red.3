@@ -55,7 +55,8 @@
 //   callback after each start reads the audio thread's scheduling and, when
 //   it is not real-time, asks for SCHED_FIFO once (rt_priority.hpp); poll()
 //   picks the result up and status().rt_priority says what it means.
-//   Nothing is read or asked on Windows and macOS.
+//   Nothing is read or asked on Windows and macOS; on Android (issue #279)
+//   the thread is read, never asked for.
 //
 // Threads: everything here is message-thread only, except callbacks(),
 // prepares() and the JUCE callback overrides. Events are drained from the
@@ -442,7 +443,7 @@ private:
     std::atomic<std::uint64_t> prepares_{0};
 
     // Issue #267: the real-time priority check. rt_check_on_ is fixed at
-    // construction (Linux); rt_ask_priority_ is set in audioDeviceAboutToStart
+    // construction (Linux, Android); rt_ask_priority_ (Linux only) is set in audioDeviceAboutToStart
     // (serialised with the callback); rt_checked_start_ is the callback's;
     // rt_result_ (pack_rt_check) goes to poll().
     bool rt_check_on_ = false;

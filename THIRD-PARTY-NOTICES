@@ -35,7 +35,9 @@ Copyright (c) Raw Material Software Limited.
 
 pun.ktu.red/3 uses the JUCE framework modules under the GNU Affero General
 Public License, version 3 (AGPLv3), not under the commercial JUCE licence.
-The full AGPLv3 text is in LICENSE.
+The full AGPLv3 text is in LICENSE. It builds JUCE with a small change
+applied at build time (the patch in cmake/patches/juce/ in the source
+repository: OpenGL ES 3.0 textures).
 
 JUCE's own licence notice (LICENSE.md in the JUCE source), verbatim:
 

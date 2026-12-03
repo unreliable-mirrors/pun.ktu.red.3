@@ -5,17 +5,19 @@
 # The Android smoke test (issue #275): installs an APK on the device adb
 # sees (CI: an x86_64 tablet emulator), starts the app, waits until it has
 # drawn, takes a screenshot, and checks that the app is still running, has
-# the focus, and that the log has no crash from it.
+# the focus, and that the log has no crash from it; that the frame has text
+# and is full screen, and the log no JUCE OpenGL assertion (issue #279).
 #
 #   sh scripts/android-smoke.sh <apk> [<out-dir>]
 #
 # <out-dir>  default build/android-smoke: screenshot.png (the frame after it
 #            drew), screenshot-later.png (once more after the app has run a
-#            while), logcat.txt (the whole log from the launch on) and
-#            crash.txt (the lines that failed the check, if any).
+#            while), logcat.txt (the whole log from the launch on),
+#            crash.txt (the lines that failed the check, if any) and
+#            gl-assertions.txt (JUCE's OpenGL assertions, counted, if any).
 #
 # Exit 0 when the app started cleanly. Needs adb on PATH and, for the
-# "has drawn" check, ImageMagick's identify on the host.
+# screenshots' checks, ImageMagick's identify and convert on the host.
 
 set -eu
 
@@ -43,6 +45,33 @@ colours() {
 
 screenshot() {
     adb exec-out screencap -p > "$1"
+}
+
+# The PNG's width and height ("0 0" when it can't be read).
+png_size() {
+    identify -format "%w %h" "$1" 2>/dev/null || echo "0 0"
+}
+
+# Issue #279. The distinct colours in the top <percent>% of a PNG, full
+# width: the frame's top bar when it is full screen. Its tiles' labels are
+# antialiased text (hundreds of colours); without text the band holds the
+# tiles' borders and a meter (about a dozen, issue #275's screenshots).
+band_colours() {
+    size=$(png_size "$1")
+    w=${size% *}
+    h=${size#* }
+    convert "$1" -crop "${w}x$((h * $2 / 100))+0+0" +repage -format '%k' info: 2>/dev/null || echo 0
+}
+
+# The mean brightness (0-1) of the bottom <percent>% of a PNG: the frame's
+# dark bottom strip when it is full screen, Android's light taskbar when not.
+bottom_brightness() {
+    size=$(png_size "$1")
+    w=${size% *}
+    h=${size#* }
+    band=$((h * $2 / 100))
+    convert "$1" -crop "${w}x${band}+0+$((h - band))" +repage -colorspace Gray -format '%[fx:mean]' info: \
+        2>/dev/null || echo 1
 }
 
 has_focus() {
@@ -111,6 +140,19 @@ screenshot "$out/screenshot.png"
 echo "screenshot: $(colours "$out/screenshot.png") colours, $(identify -format '%wx%h' "$out/screenshot.png" 2>/dev/null)"
 [ $drawn -eq 1 ] || fail "the app didn't draw its frame in 60 s (not in front, or fewer than 256 colours)"
 
+# Issue #279: text is drawn (OpenGL ES 3.0 drew none before JUCE's texture
+# patch, cmake/patches/juce/), and the frame is immersive (no status bar,
+# no taskbar).
+text=$(band_colours "$out/screenshot.png" 5)
+echo "top bar band (top 5%): $text colours"
+[ "$text" -ge 64 ] || fail "no text in the top bar (the top 5% has $text colours, fewer than 64)"
+bottom=$(bottom_brightness "$out/screenshot.png" 3)
+echo "bottom band (bottom 3%): mean brightness $bottom"
+awk -v b="$bottom" 'BEGIN { exit !(b < 0.5) }' || fail "not full screen: the bottom 3% is light ($bottom), Android's taskbar"
+echo "system bars:"
+adb shell dumpsys window | tr -d '\r' | grep -E "InsetsSource.*(statusBars|navigationBars)|mStatusBar|isStatusBarVisible|mTopIsFullscreen" \
+    | sed 's/^ */  /' | head -n 12 || true
+
 echo "== Running for $run_seconds s"
 sleep "$run_seconds"
 screenshot "$out/screenshot-later.png"
@@ -141,6 +183,16 @@ else
     rm -f "$out/crash.txt"
 fi
 
+# Issue #279: JUCE's OpenGL assertions (debug builds log them): a texture
+# that couldn't be made or filled draws nothing.
+grep -E "JUCE Assertion failure in juce_OpenGL" "$out/logcat.txt" | sort | uniq -c > "$out/gl-assertions.txt" || true
+if [ -s "$out/gl-assertions.txt" ]; then
+    fail "JUCE's OpenGL assertions in the log:"
+    cat "$out/gl-assertions.txt"
+else
+    rm -f "$out/gl-assertions.txt"
+fi
+
 # Any other process's crash, for information only (the system image's own
 # services sometimes log one while booting).
 other=$(grep -cE "FATAL EXCEPTION|Fatal signal" "$out/logcat.txt" || true)
@@ -159,4 +211,4 @@ if [ $failed -ne 0 ]; then
     echo "The smoke test failed."
     exit 1
 fi
-echo "The smoke test passed: the app started, drew its frame and ran for $run_seconds s without a crash."
+echo "The smoke test passed: the app started, drew its frame with text, full screen, and ran for $run_seconds s without a crash."

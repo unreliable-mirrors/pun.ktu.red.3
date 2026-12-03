@@ -206,7 +206,8 @@ AudioDeviceAdapter::AudioDeviceAdapter(engine::Engine& engine, Options options)
       manager_(options_.device_types, *session_),
       cue_output_(engine.audio_thread_guard())
 {
-    rt_check_on_ = options_.rt_probe.os == Os::gnu_linux; // issue #267
+    // Issue #267; Android reads the thread too, never asks (issue #279).
+    rt_check_on_ = options_.rt_probe.os == Os::gnu_linux || options_.rt_probe.os == Os::android;
     inputs_allowed_ = options_.inputs_allowed; // issue #274
     manager_.addChangeListener(this);
     manager_.addAudioCallback(this);
@@ -1061,7 +1062,9 @@ void AudioDeviceAdapter::poll(double now_ms)
     if (const auto rt = rt_result_.load(std::memory_order_acquire); rt != rt_seen_) {
         rt_seen_ = rt;
         const auto& limit = options_.rt_probe.limit;
-        rt_notice_ = rt_notice(options_.rt_probe.os, unpack_rt_check(rt), limit ? limit() : std::optional<int>{},
+        const bool limits = options_.rt_probe.os == Os::gnu_linux; // Android: no limits to name (issue #279)
+        rt_notice_ = rt_notice(options_.rt_probe.os, unpack_rt_check(rt),
+                               limits && limit ? limit() : std::optional<int>{},
                                device != nullptr ? device->getTypeName() : juce::String());
         changed = true;
     }
@@ -1149,7 +1152,7 @@ void AudioDeviceAdapter::audioDeviceAboutToStart(juce::AudioIODevice* device)
     cue_left_.assign(std::max<std::size_t>(max_block_, 1), 0.0f);
     cue_right_.assign(std::max<std::size_t>(max_block_, 1), 0.0f);
     map_cue(device); // issue #52: the active outputs may have changed
-    if (rt_check_on_) { // issue #267: what the first callback asks for if it must
+    if (rt_check_on_ && options_.rt_probe.os == Os::gnu_linux) { // issue #267: what the first callback asks for
         const auto& limit = options_.rt_probe.limit;
         rt_ask_priority_ = realtime_request_priority(limit ? limit() : std::optional<int>{});
     }

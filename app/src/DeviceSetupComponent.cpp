@@ -1473,8 +1473,10 @@ void DeviceSetupComponent::resized()
         open_file_.setBounds(column.removeFromBottom(30).reduced(0, 2));
         recent_list_.setBounds(column);
     }
-    // Issue #267: on Linux, room for the real-time priority fix (3 lines).
-    status_.setBounds(area.removeFromBottom(platform::this_os() == platform::Os::gnu_linux ? 184 : 130));
+    // Issue #267: on Linux (and Android, issue #279), room for the real-time
+    // priority paragraph (3 lines).
+    status_.setBounds(area.removeFromBottom(
+        platform::this_os() == platform::Os::gnu_linux || platform::this_os() == platform::Os::android ? 184 : 130));
     selector_.setBounds(area);
 }
 
@@ -1806,7 +1808,7 @@ void DeviceSetupComponent::update_status()
              << "), output " << s.output_latency << " samples (" << ms(s.to_ms(s.output_latency)) << ")\n";
         text << "Channels: " << s.input_channels << " in, " << s.output_channels << " out    Xruns: "
              << (s.xruns >= 0 ? juce::String(s.xruns) : juce::String("n/a"));
-        if (s.rt_priority.known) { // issue #267: Linux only
+        if (s.rt_priority.known) { // issue #267: Linux and Android only
             text << "    Real-time: " << s.rt_priority.summary;
         }
         text << "\n";

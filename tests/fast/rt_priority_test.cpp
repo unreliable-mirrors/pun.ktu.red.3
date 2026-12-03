@@ -250,6 +250,81 @@ TEST_CASE("RT priority: on Linux the first callback after a start reads the thre
     CHECK(s.rt_priority.log == "audio thread: real-time priority, SCHED_FIFO 50 (asked for; RLIMIT_RTPRIO 95)");
 }
 
+TEST_CASE("RT priority: on Android the thread is said as Android gave it, with no Linux fix and no bar message",
+          "[platform][rt-priority]")
+{
+    const auto yes = pun::platform::rt_notice(Os::android, {{true, sched::fifo, 2}, false, false, 0}, std::nullopt,
+                                              "Android Oboe");
+    CHECK(yes.known);
+    CHECK_FALSE(yes.problem);
+    CHECK(yes.summary == "yes (SCHED_FIFO 2)");
+    CHECK(yes.log == "audio thread: real-time priority, SCHED_FIFO 2 (Android's, for the stream)");
+    CHECK(yes.fix.isEmpty());
+    CHECK(yes.bar.isEmpty());
+
+    const auto no = pun::platform::rt_notice(Os::android, {{true, sched::other, 0}, false, false, 0}, std::nullopt,
+                                             "Android Oboe");
+    CHECK(no.known);
+    CHECK(no.problem);
+    CHECK(no.summary == "NO (SCHED_OTHER)");
+    CHECK(no.fix
+          == "The audio thread runs without real-time priority (Android gives it to low-latency audio streams, and "
+             "this stream didn't get it), so other apps can delay it: clicks under load. A larger buffer leaves more "
+             "room.");
+    CHECK(no.log == "audio thread: NO real-time priority, SCHED_OTHER. " + no.fix);
+    CHECK(no.bar.isEmpty());
+    for (const auto& text : {no.fix, no.log}) {
+        CHECK_FALSE(text.contains("usermod"));
+        CHECK_FALSE(text.contains("limits.d"));
+        CHECK_FALSE(text.contains("JACK"));
+        CHECK_FALSE(text.contains("RLIMIT"));
+    }
+
+    pun::platform::RtNoticeWatch watch;
+    CHECK(watch.log_line(no) == no.log);
+    CHECK(watch.bar_message(no).isEmpty()); // nothing for the player to fix
+
+    CHECK(pun::platform::rt_notice(Os::android, RtCheck{}, std::nullopt, "Android Oboe") == RtNotice{});
+}
+
+TEST_CASE("RT priority: on Android the first callback after a start reads the thread and never asks",
+          "[platform][rt-priority][device]")
+{
+    juce::ScopedJuceInitialiser_GUI juce_init;
+    Engine engine;
+    FakeScheduler kernel;
+    kernel.grant = true; // would be granted: still not asked
+    AudioDeviceAdapter adapter(engine, alsa_options(kernel.probe(Os::android), "Android Oboe"));
+    REQUIRE(adapter.open() == "");
+    (void)fake_device(adapter).process(128);
+    (void)fake_device(adapter).process(128);
+    adapter.poll(0.0);
+    CHECK(kernel.reads == 1);
+    CHECK(kernel.requests == 0);
+    CHECK(kernel.limit_reads == 0);
+    auto s = adapter.status();
+    CHECK(s.rt_priority.problem);
+    CHECK(s.rt_priority.summary == "NO (SCHED_OTHER)");
+    CHECK(s.rt_priority.bar.isEmpty());
+
+    kernel.schedule = {true, sched::fifo, 2}; // a restart on a low-latency stream
+    REQUIRE(adapter.manager().setAudioDeviceSetup(
+                [&] {
+                    auto setup = adapter.manager().getAudioDeviceSetup();
+                    setup.bufferSize = 256;
+                    return setup;
+                }(),
+                true)
+            == "");
+    (void)fake_device(adapter).process(256);
+    adapter.poll(10.0);
+    CHECK(kernel.reads == 2);
+    CHECK(kernel.requests == 0);
+    s = adapter.status();
+    CHECK_FALSE(s.rt_priority.problem);
+    CHECK(s.rt_priority.summary == "yes (SCHED_FIFO 2)");
+}
+
 TEST_CASE("RT priority: a thread that is real-time already is not asked again", "[platform][rt-priority][device]")
 {
     juce::ScopedJuceInitialiser_GUI juce_init;
@@ -303,7 +378,7 @@ TEST_CASE("RT priority: on Windows and macOS nothing is read, asked or said", "[
 TEST_CASE("RT priority: the real probe reads the thread on Linux only", "[platform][rt-priority]")
 {
     const auto s = pun::platform::read_thread_schedule();
-    if constexpr (pun::platform::this_os() == Os::gnu_linux) {
+    if constexpr (pun::platform::this_os() == Os::gnu_linux || pun::platform::this_os() == Os::android) {
         CHECK(s.known);
         CHECK(pun::platform::rtprio_limit().has_value());
     } else {

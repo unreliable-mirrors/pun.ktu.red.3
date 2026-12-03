@@ -9,13 +9,46 @@
 
 include(FetchContent)
 
+# A list of patches (sorted by name), their combined hash (a changed patch
+# re-runs the patch step) and the list as one argument ("|" between items).
+function(pun_patch_list dir out_list out_hash)
+    file(GLOB patches "${dir}/*.patch")
+    list(SORT patches)
+    set(hash "")
+    foreach(patch IN LISTS patches)
+        file(SHA256 "${patch}" one)
+        string(APPEND hash "${one}")
+    endforeach()
+    string(SHA256 hash "${hash}")
+    string(REPLACE ";" "|" list "${patches}")
+    set(${out_list} "${list}" PARENT_SCOPE)
+    set(${out_hash} "${hash}" PARENT_SCOPE)
+endfunction()
+
+# JUCE 8.0.15 with cmake/patches/juce/ applied in order (issue #279: textures
+# on OpenGL ES 3.0). The Android build passes its own download as
+# FETCHCONTENT_SOURCE_DIR_JUCE, which skips this patch step: Gradle applies
+# the same patches when it unpacks JUCE (android/app/build.gradle), and the
+# check below fails the configure if they are missing.
 if(PUN_BUILD_APP)
+    pun_patch_list("${CMAKE_CURRENT_LIST_DIR}/patches/juce" pun_juce_patch_list pun_juce_patch_hash)
     FetchContent_Declare(juce
         URL https://github.com/juce-framework/JUCE/archive/refs/tags/8.0.15.tar.gz
         URL_HASH SHA256=0eafd736286c6e7bb6958d79fce18d42cb654b8e231890d327b7cece379bd156
         DOWNLOAD_EXTRACT_TIMESTAMP TRUE
+        PATCH_COMMAND "${CMAKE_COMMAND}"
+            "-DPATCH_FILES=${pun_juce_patch_list}"
+            "-DPATCHED_FILES=modules/juce_opengl/opengl/juce_OpenGLFrameBuffer.cpp|modules/juce_opengl/opengl/juce_OpenGLTexture.cpp"
+            -DPATCH_HASH=${pun_juce_patch_hash}
+            -P "${CMAKE_CURRENT_LIST_DIR}/PunApplyPatches.cmake"
         SYSTEM)
     FetchContent_MakeAvailable(juce)
+    file(READ "${juce_SOURCE_DIR}/modules/juce_opengl/opengl/juce_OpenGLTexture.cpp" pun_juce_texture)
+    string(FIND "${pun_juce_texture}" "const auto allocated = tryAllocTexture" pun_juce_patched)
+    if(pun_juce_patched EQUAL -1)
+        message(FATAL_ERROR "JUCE in ${juce_SOURCE_DIR} is missing cmake/patches/juce/ (issue #279). "
+                            "A FETCHCONTENT_SOURCE_DIR_JUCE must have them applied (git apply, in order).")
+    endif()
 endif()
 
 if(PUN_BUILD_TESTS)
@@ -45,15 +78,7 @@ FetchContent_Declare(signalsmith-linear
     URL_HASH SHA256=2cb10d84b96c626255ab46c4aa4c80f64ae532be487063cff6a08903c1445a56
     DOWNLOAD_EXTRACT_TIMESTAMP TRUE
     SYSTEM)
-file(GLOB pun_stretch_patches "${CMAKE_CURRENT_LIST_DIR}/patches/signalsmith-stretch/*.patch")
-list(SORT pun_stretch_patches)
-set(pun_stretch_patch_hash "")
-foreach(patch IN LISTS pun_stretch_patches)
-    file(SHA256 "${patch}" hash)
-    string(APPEND pun_stretch_patch_hash "${hash}")
-endforeach()
-string(SHA256 pun_stretch_patch_hash "${pun_stretch_patch_hash}")
-string(REPLACE ";" "|" pun_stretch_patch_list "${pun_stretch_patches}")
+pun_patch_list("${CMAKE_CURRENT_LIST_DIR}/patches/signalsmith-stretch" pun_stretch_patch_list pun_stretch_patch_hash)
 FetchContent_Declare(signalsmith-stretch
     URL https://github.com/Signalsmith-Audio/signalsmith-stretch/archive/refs/tags/1.4.0.tar.gz
     URL_HASH SHA256=077235709ecf2a358545e3ca7bdf32859f70f5c9afb4493e078bd753c9aff284

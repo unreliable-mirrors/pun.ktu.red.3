@@ -53,8 +53,21 @@ def sha256Of = { File file ->
     digest.digest().encodeHex().toString()
 }
 
+// Our JUCE patches (cmake/patches/juce/, issue #279), applied in order to the
+// unpacked copy as the desktop's CMake applies them to its own (CMake skips
+// its patch step for a FETCHCONTENT_SOURCE_DIR, and fails the configure when
+// they are missing). A changed patch unpacks JUCE again.
+def jucePatches = (new File(repoRoot, 'cmake/patches/juce').listFiles()
+    .findAll { it.name.endsWith('.patch') }).sort { it.name }
+def jucePatchHash = {
+    def digest = MessageDigest.getInstance('SHA-256')
+    jucePatches.each { digest.update(it.bytes) }
+    digest.digest().encodeHex().toString()
+}()
+def juceStamp = "${juceSha256} ${jucePatchHash}"
+
 def complete = new File(juceDir, '.pun-unpacked')
-if (!complete.isFile() || complete.text.trim() != juceSha256) {
+if (!complete.isFile() || complete.text.trim() != juceStamp) {
     depsDir.mkdirs()
     if (!juceTarball.isFile() || sha256Of(juceTarball) != juceSha256) {
         logger.lifecycle("Downloading JUCE: ${juceUrl}")
@@ -78,7 +91,18 @@ if (!complete.isFile() || complete.text.trim() != juceSha256) {
         eachFile { it.relativePath = new RelativePath(true, it.relativePath.segments.drop(1)) }
         includeEmptyDirs = false
     }
-    complete.text = juceSha256
+    jucePatches.each { patch ->
+        // As cmake/PunApplyPatches.cmake: git apply, line endings kept.
+        def process = new ProcessBuilder('git', '-c', 'core.autocrlf=false', 'apply', '--whitespace=nowarn',
+                                          patch.absolutePath)
+            .directory(juceDir).redirectErrorStream(true).start()
+        def output = process.inputStream.text
+        if (process.waitFor() != 0) {
+            throw new GradleException("JUCE patch ${patch.name} did not apply:\n${output}")
+        }
+        logger.lifecycle("Applied ${patch.name}")
+    }
+    complete.text = juceStamp
 }
 
 def juceModules = new File(juceDir, 'modules')

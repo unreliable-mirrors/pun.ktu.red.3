@@ -142,11 +142,27 @@ const char* const limits_fix = "sudo usermod -aG audio $USER, and /etc/security/
 RtNotice rt_notice(Os os, const RtCheck& check, std::optional<int> limit, const juce::String& device_type)
 {
     RtNotice n;
-    if (os != Os::gnu_linux || !check.schedule.known) {
+    if ((os != Os::gnu_linux && os != Os::android) || !check.schedule.known) {
         return n;
     }
     n.known = true;
     const auto& s = check.schedule;
+    if (os == Os::android) {
+        // Issue #279: AAudio's thread, whatever Android gave it; nothing was
+        // asked, and there is no fix to name, so no bar message.
+        if (s.realtime()) {
+            n.summary = "yes (" + schedule_text(s) + ")";
+            n.log = "audio thread: real-time priority, " + schedule_text(s) + " (Android's, for the stream)";
+            return n;
+        }
+        n.problem = true;
+        n.summary = "NO (" + schedule_text(s) + ")";
+        n.fix = "The audio thread runs without real-time priority (Android gives it to low-latency audio streams, and "
+                "this stream didn't get it), so other apps can delay it: clicks under load. A larger buffer leaves "
+                "more room.";
+        n.log = "audio thread: NO real-time priority, " + schedule_text(s) + ". " + n.fix;
+        return n;
+    }
     if (s.realtime()) {
         n.summary = "yes (" + schedule_text(s) + ")";
         n.log = "audio thread: real-time priority, " + schedule_text(s) + " ("
@@ -187,7 +203,7 @@ juce::String RtNoticeWatch::log_line(const RtNotice& notice)
 
 juce::String RtNoticeWatch::bar_message(const RtNotice& notice)
 {
-    if (!notice.problem || bar_posted_) {
+    if (!notice.problem || notice.bar.isEmpty() || bar_posted_) {
         return {};
     }
     bar_posted_ = true;

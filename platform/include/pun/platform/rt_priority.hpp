@@ -18,6 +18,11 @@
 //   says what it means (rt_notice): on Linux only, once, in the utility
 //   window's device info, the log and the top bar, naming the usual fix.
 // - Windows and macOS: nothing is read or asked, nothing is said.
+// - Android (issue #279): Oboe's callback thread is AAudio's, which Android
+//   makes SCHED_FIFO for a low-latency stream; an app can't raise it
+//   (no CAP_SYS_NICE) and the player has no limits to change. So the thread
+//   is read, never asked for, and only the log and the utility window say
+//   what it got: an Android line, no Linux fix, no top-bar message.
 //
 // Everything that touches the OS is injectable (RtPriorityProbe), so the
 // path is tested on any host without an audio device.
@@ -30,7 +35,7 @@
 
 namespace pun::platform {
 
-enum class Os : std::uint8_t { windows, macos, gnu_linux };
+enum class Os : std::uint8_t { windows, macos, gnu_linux, android };
 
 [[nodiscard]] constexpr Os this_os() noexcept
 {
@@ -38,6 +43,8 @@ enum class Os : std::uint8_t { windows, macos, gnu_linux };
     return Os::windows;
 #elif defined(__APPLE__)
     return Os::macos;
+#elif defined(__ANDROID__)
+    return Os::android;
 #else
     return Os::gnu_linux;
 #endif
@@ -69,7 +76,7 @@ struct ThreadSchedule {
     bool operator==(const ThreadSchedule&) const = default;
 };
 
-// The calling thread's scheduling. Linux: sched_getscheduler and
+// The calling thread's scheduling. Linux and Android: sched_getscheduler and
 // sched_getparam (system calls; no allocation, no lock), safe on the audio
 // thread. Elsewhere: {} at once.
 [[nodiscard]] ThreadSchedule read_thread_schedule() noexcept;
@@ -116,12 +123,12 @@ struct RtCheck {
 
 // What the app says about a check (empty strings: nothing to say).
 struct RtNotice {
-    bool known = false;  // Linux, and the thread was read
+    bool known = false;  // Linux or Android, and the thread was read
     bool problem = false; // ... and it is not real-time
     juce::String summary; // the device info's "Real-time:" value: "yes (SCHED_FIFO 50)", "NO (SCHED_OTHER)"
     juce::String fix;     // problem: what it means and the usual fix, one paragraph
     juce::String log;     // one log line, either way
-    juce::String bar;     // problem: the top bar's message
+    juce::String bar;     // problem on Linux: the top bar's message (none on Android)
     bool operator==(const RtNotice&) const = default;
 };
 

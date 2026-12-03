@@ -192,10 +192,11 @@ void log(const juce::String& line)
 // Issue #274: Android numbers a MIDI device anew each time it is plugged in,
 // so its inputs open when they appear (MidiInputSource).
 #if JUCE_ANDROID
-constexpr bool open_every_midi_input = true;
+constexpr bool on_android = true;
 #else
-constexpr bool open_every_midi_input = false;
+constexpr bool on_android = false;
 #endif
+constexpr bool open_every_midi_input = on_android;
 
 juce::String since_start()
 {
@@ -253,11 +254,18 @@ public:
                                              height);
         }
         setVisible(true);
+#if JUCE_ANDROID
+        // Issue #279: always immersive (JUCE's kiosk mode on Android hides
+        // the status bar and the navigation bar or taskbar; a swipe from
+        // the edge shows them for a moment).
+        fullscreen_.set(true);
+#else
         if (placement.fullscreen || (saved && saved->fullscreen)) {
             fullscreen_.set(true, saved && saved->maximised);
         } else if (saved && saved->maximised) {
             setFullScreen(true); // JUCE's name for maximised
         }
+#endif
         content_->on_toggle_fullscreen_window = [this] { toggle_fullscreen(); };
         content_->grabKeyboardFocus();
     }
@@ -276,6 +284,9 @@ public:
 
     void toggle_fullscreen()
     {
+        if constexpr (on_android) {
+            return; // issue #279: the frame stays immersive
+        }
         fullscreen_.toggle();
         log(juce::String("full-screen window ") + (fullscreen_.on() ? "on" : "off") + " (" + juce::String(getWidth())
             + "x" + juce::String(getHeight()) + ")");
@@ -1113,6 +1124,7 @@ private:
         }
         // Issue #267 (Linux): the audio thread's real-time priority, said once
         // in the log; without it, once a session on the bar (info: it plays).
+        // Android (issue #279): the log only, no fix to point to.
         if (const auto line = rt_notice_watch_.log_line(status.rt_priority); line.isNotEmpty()) {
             log(line);
         }

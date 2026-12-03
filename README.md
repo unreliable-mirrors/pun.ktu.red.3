@@ -77,9 +77,9 @@ sh scripts/make-android-icon.sh           # the launcher icon (ImageMagick); opt
 cd android && ./gradlew assembleDebug     # or assembleRelease; APKs in app/build/outputs/apk/
 ```
 
-Android 9 (API 28) or later, large screens in landscape. The release APK is signed with the debug key for now.
+Android 9 (API 28) or later, large screens in landscape, OpenGL ES 3.0 or later; the frame runs immersive (full screen, the system bars a swipe away). The release APK is signed with the debug key for now. JUCE is built with our patch in `cmake/patches/juce/` (issue #279: textures on OpenGL ES 3.0), applied by CMake on the desktop and by Gradle to its own JUCE download.
 
-CI also runs it (issue #275): the `android-emulator` job installs the x86_64 debug APK on a tablet emulator (API 34, 2560x1600, KVM), starts it, takes a screenshot once it has drawn and checks that it keeps running without a crash (`scripts/android-smoke.sh`; the screenshots and the log are the run's artifact). The `android-tests` job builds `tests_fast` for x86_64 with the NDK (the engine has no OS code, so it is a plain executable) and runs it on the emulator through adb: the fast suite in release, the guard tests in debug (`scripts/android-engine-tests.sh`). With a device or emulator on `adb`, the scripts run the same way elsewhere.
+CI also runs it (issue #275): the `android-emulator` job installs the x86_64 debug APK on a tablet emulator (API 34, 2560x1600, KVM), starts it, takes a screenshot once it has drawn, checks that the top bar has text and the frame is full screen (issue #279), and that it keeps running without a crash or a JUCE OpenGL assertion (`scripts/android-smoke.sh`; the screenshots and the log are the run's artifact). The `android-tests` job builds `tests_fast` for x86_64 with the NDK (the engine has no OS code, so it is a plain executable) and runs it on the emulator through adb: the fast suite in release, the guard tests in debug (`scripts/android-engine-tests.sh`). With a device or emulator on `adb`, the scripts run the same way elsewhere.
 
 ## Audio devices and ASIO
 

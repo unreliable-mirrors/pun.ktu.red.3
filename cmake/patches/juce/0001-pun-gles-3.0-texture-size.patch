@@ -1,0 +1,63 @@
+JUCE 8.0.15: OpenGLTexture::create on OpenGL ES takes the size glTexImage2D allocated
+instead of reading it back with glGetTexLevelParameteriv, which ES has only from 3.1: on
+an ES 3.0 context every texture failed JUCE's size check, so no text or image was drawn.
+tryAllocTexture returns the size it allocated. Desktop OpenGL keeps the read-back.
+Ours (pun.ktu.red.3 issue #279), not from upstream.
+Applied by cmake/PunApplyPatches.cmake (issue #9, ADR 0027), and by the Android Gradle build
+to its own JUCE download (android/app/build.gradle).
+
+--- a/modules/juce_opengl/opengl/juce_OpenGLFrameBuffer.cpp
++++ b/modules/juce_opengl/opengl/juce_OpenGLFrameBuffer.cpp
+@@ -35,7 +35,8 @@
+ namespace juce
+ {
+ 
+-static bool tryAllocTexture (int w, int h, GLenum type)
++// The size allocated (w x h, else the next powers of two), or nullopt.
++static std::optional<std::tuple<int, int>> tryAllocTexture (int w, int h, GLenum type)
+ {
+     JUCE_CHECK_OPENGL_ERROR
+ 
+@@ -55,10 +56,10 @@ static bool tryAllocTexture (int w, int h, GLenum type)
+         const GLenum error = glGetError();
+ 
+         if (error == GL_NO_ERROR)
+-            return true;
++            return std::tuple (testWidth, testHeight);
+     }
+ 
+-    return false;
++    return std::nullopt;
+ }
+ 
+ /*
+--- a/modules/juce_opengl/opengl/juce_OpenGLTexture.cpp
++++ b/modules/juce_opengl/opengl/juce_OpenGLTexture.cpp
+@@ -80,17 +80,26 @@ void OpenGLTexture::create (const int w, const int h, const void* pixels, GLenum
+     glPixelStorei (GL_UNPACK_ALIGNMENT, 1);
+     JUCE_CHECK_OPENGL_ERROR
+ 
+-    if (! tryAllocTexture (w, h, type))
++    const auto allocated = tryAllocTexture (w, h, type);
++
++    if (! allocated)
+     {
+         // Completely failed to create a workable texture
+         jassertfalse;
+         return;
+     }
+ 
++   #if JUCE_OPENGL_ES
++    // OpenGL ES has glGetTexLevelParameteriv only from 3.1: on 3.0 it reads
++    // nothing back, and every texture failed the check below (no text, no
++    // images). glTexImage2D succeeded at this size, so the texture has it.
++    std::tie (width, height) = *allocated;
++   #else
+     GLint detectedWidth{}, detectedHeight{};
+     glGetTexLevelParameteriv (GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &detectedWidth);
+     glGetTexLevelParameteriv (GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &detectedHeight);
+     std::tie (width, height) = std::tie (detectedWidth, detectedHeight);
++   #endif
+ 
+     if (width < w || height < h)
+     {
