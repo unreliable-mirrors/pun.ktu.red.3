@@ -68,6 +68,17 @@ open build/macos-debug/app/app_artefacts/Debug/pun.ktu.red.3.app
 
 `macos-debug` and `macos-release` build for the Mac's own architecture; `macos-dist`, the shipping build (link-time optimisation), is a universal binary (arm64 + x86_64). The app is a bundle whose Info.plist asks for the microphone; it isn't signed or notarized (that needs an Apple Developer account), so a downloaded copy has to be opened with right-click, Open. Audio goes through CoreAudio.
 
+## Building (Android, tablets)
+
+The Android build (ADR 0318) is a Gradle project in `android/`: its app module runs the top-level CMake with `PUN_ANDROID=ON` for arm64-v8a and x86_64, which builds the app as `libjuce_jni.so` (no tests or tools); JUCE's Java glue is compiled in beside it. It needs the Android SDK with NDK 29.0.14206865 and CMake 3.31.5, and a JDK 17. It is built in the cloud: the `android` job of the CI workflow builds the debug and release APKs (one per ABI and a universal one) and keeps the debug APKs as the run's artifact. To build it elsewhere:
+
+```sh
+sh scripts/make-android-icon.sh           # the launcher icon (ImageMagick); optional
+cd android && ./gradlew assembleDebug     # or assembleRelease; APKs in app/build/outputs/apk/
+```
+
+Android 9 (API 28) or later, large screens in landscape. The release APK is signed with the debug key for now.
+
 ## Audio devices and ASIO
 
 The app opens on the screen frame (ADR 0048, drawn through OpenGL; its blocks are placeholders for now). Start it with `--utility` to also open the device setup and diagnostics window (driver type, devices, rate, buffer size, input and output channels, reported latency, engine CPU load, an input meter, MIDI inputs and what the keyboard plays). Without saved settings it tries ASIO, then WASAPI exclusive, then WASAPI shared; what you pick is saved in `%APPDATA%\pun.ktu.red.3\audio-device.xml`, with a log next to it (`pun.ktu.red.3.log`). Diagnostic options: `--settings=<file>`, `--driver=<type>` (e.g. `"--driver=Windows Audio"`), `--mapping=<file>`, `--write-default-mapping=<file>`, `--play-test-note`, `--quit-after=<seconds>`, and for the frame `--size=<w>x<h>`, `--view=scenes`, `--bottom=64|220|400`, `--no-visuals`, `--no-opengl`, `--snapshot=<png>`, `--measure-frames=<seconds>` (ADR 0101).
