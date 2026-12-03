@@ -1,0 +1,112 @@
+# SPDX-License-Identifier: AGPL-3.0-only
+# Copyright (C) 2026 unreliable-mirrors
+
+# Starts an x86_64 Android tablet emulator in the background (issue #275):
+# KVM opened to the runner's user, the system image and the AVD from the
+# cache (or downloaded and saved), then the emulator, which boots while the
+# job does other work. The job waits for it with
+# scripts/android-wait-for-boot.sh. Also puts adb and the emulator on PATH,
+# sets SDK (the runner's Android SDK) and installs ImageMagick (the smoke
+# test counts the screenshot's colours).
+#
+# The AVD: a Pixel Tablet (2560 x 1600, 320 dpi, landscape), Google APIs,
+# API 34, 4 GB of RAM. No snapshot: a cold boot, a minute or two, while the
+# job builds or sets up. SwiftShader draws the guest's OpenGL ES 3.0 on the
+# CPU (the manifest's floor: GLES 3.0).
+
+name: Start an Android emulator
+description: An x86_64 tablet emulator (API 34), booting in the background.
+
+inputs:
+  api-level:
+    description: The system image's API level.
+    default: '34'
+  avd-name:
+    description: The AVD's name.
+    default: pun-tablet
+
+runs:
+  using: composite
+  steps:
+    # The standard rule that lets the runner's user open /dev/kvm: x86_64
+    # runs at native speed.
+    - name: KVM
+      shell: bash
+      run: |
+        echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+        sudo udevadm control --reload-rules
+        sudo udevadm trigger --name-match=kvm
+        ls -l /dev/kvm
+
+    # libpulse: the emulator links it. ImageMagick: the smoke test.
+    - name: Packages
+      shell: bash
+      run: |
+        sudo apt-get update
+        sudo apt-get install -y --no-install-recommends libpulse0 imagemagick
+
+    - name: SDK
+      shell: bash
+      run: |
+        echo "SDK=$ANDROID_HOME" >> "$GITHUB_ENV"
+        # The AVD where the cache keeps it (avdmanager otherwise picks its
+        # own folder).
+        mkdir -p "$HOME/.android/avd"
+        echo "ANDROID_AVD_HOME=$HOME/.android/avd" >> "$GITHUB_ENV"
+        echo "$ANDROID_HOME/platform-tools" >> "$GITHUB_PATH"
+        echo "$ANDROID_HOME/emulator" >> "$GITHUB_PATH"
+
+    - name: Restore the system image and AVD
+      id: avd
+      uses: actions/cache/restore@v6
+      with:
+        path: |
+          ${{ env.SDK }}/system-images/android-${{ inputs.api-level }}/google_apis/x86_64
+          ~/.android/avd/${{ inputs.avd-name }}.avd
+          ~/.android/avd/${{ inputs.avd-name }}.ini
+        key: avd-${{ inputs.api-level }}-google_apis-x86_64-pixel_tablet-v1
+
+    - name: Emulator and AVD
+      shell: bash
+      env:
+        SYSTEM_IMAGE: system-images;android-${{ inputs.api-level }};google_apis;x86_64
+        AVD_NAME: ${{ inputs.avd-name }}
+      run: |
+        sdkmanager="$SDK/cmdline-tools/latest/bin/sdkmanager"
+        avdmanager="$SDK/cmdline-tools/latest/bin/avdmanager"
+        yes | "$sdkmanager" --licenses >/dev/null || true
+        "$sdkmanager" --install emulator platform-tools "$SYSTEM_IMAGE" | tr '\r' '\n' | grep -vE '^ *\[' || true
+        "$SDK/emulator/emulator" -version | head -n 1
+        if [ ! -f "$HOME/.android/avd/$AVD_NAME.ini" ]; then
+          echo no | "$avdmanager" create avd -n "$AVD_NAME" -k "$SYSTEM_IMAGE" -d pixel_tablet
+          {
+            echo "hw.initialOrientation=landscape"
+            echo "hw.keyboard=yes"
+            echo "hw.ramSize=4096"
+            echo "disk.dataPartition.size=6G"
+          } >> "$HOME/.android/avd/$AVD_NAME.avd/config.ini"
+        fi
+        cat "$HOME/.android/avd/$AVD_NAME.avd/config.ini"
+
+    # Two jobs start the emulator at once; the second save of a new key
+    # only warns.
+    - name: Save the system image and AVD
+      if: steps.avd.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v6
+      with:
+        path: |
+          ${{ env.SDK }}/system-images/android-${{ inputs.api-level }}/google_apis/x86_64
+          ~/.android/avd/${{ inputs.avd-name }}.avd
+          ~/.android/avd/${{ inputs.avd-name }}.ini
+        key: ${{ steps.avd.outputs.cache-primary-key }}
+
+    - name: Start the emulator
+      shell: bash
+      env:
+        AVD_NAME: ${{ inputs.avd-name }}
+      run: |
+        mkdir -p build/android-emulator
+        nohup "$SDK/emulator/emulator" -avd "$AVD_NAME" -no-window -gpu swiftshader_indirect -no-snapshot \
+          -no-boot-anim -camera-back none -camera-front none -cores 2 -memory 4096 \
+          > build/android-emulator/emulator.log 2>&1 &
+        echo "emulator pid $!"
