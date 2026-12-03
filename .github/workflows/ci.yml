@@ -6,7 +6,8 @@
 # the fast suite (release) and the audio-thread guard tests (debug).
 #
 # - Android (ADR 0318, issue #273): after those, the APKs through android/
-#   (Gradle); built, not run yet (#275).
+#   (Gradle); then the x86_64 debug APK and the engine tests on a tablet
+#   emulator (issue #275).
 # - No benchmarks: `-L slow` never runs here; the runners' timing is noise.
 # - No ASIO SDK (it is never committed or uploaded): Windows builds WASAPI
 #   only, with PUN_ENABLE_ASIO=OFF to say so.
@@ -274,9 +275,10 @@ jobs:
     # ADR 0318, issue #273: the app as an APK for tablets, arm64-v8a and
     # x86_64, debug and release, through android/ (Gradle 8.13, the Android
     # Gradle Plugin 8.13.2, NDK 29.0.14206865, CMake 3.31.5 from the runner's
-    # SDK). Nothing runs it yet (#275: an emulator); the debug APKs are the
-    # run's artifact, to install on a tablet. After the desktop jobs (ADR
-    # 0318): about 14 minutes on its own, 10 of them the four native builds.
+    # SDK). The android-emulator job runs the x86_64 debug APK (#275); the
+    # debug APKs are the run's artifact, to install on a tablet. After the
+    # desktop jobs (ADR 0318): about 14 minutes on its own, 10 of them the
+    # four native builds.
     # TEMPORARY (iteration, #275): needs: [windows, ubuntu, macos]
     runs-on: ubuntu-24.04
     timeout-minutes: 120
