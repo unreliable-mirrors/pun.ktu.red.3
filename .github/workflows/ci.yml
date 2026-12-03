@@ -333,6 +333,19 @@ jobs:
       - name: Icon
         run: sh scripts/make-android-icon.sh
 
+      # Maven Central answers the runners' shared addresses with HTTP 429 at
+      # times (ADR 0319): the plugin's dependencies resolved first, up to
+      # three tries a minute apart, so a rate limit doesn't fail the build.
+      - name: Gradle's dependencies
+        working-directory: android
+        run: |
+          for try in 1 2 3; do
+            if ./gradlew --quiet help; then exit 0; fi
+            echo "Gradle's configure failed (try $try); again in 60 s"
+            sleep 60
+          done
+          exit 1
+
       - name: Build (debug and release, arm64-v8a and x86_64)
         working-directory: android
         run: ./gradlew assembleDebug assembleRelease --stacktrace
