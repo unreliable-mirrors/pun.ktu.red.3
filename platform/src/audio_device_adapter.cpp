@@ -38,6 +38,9 @@ void create_default_device_types(juce::OwnedArray<juce::AudioIODeviceType>& type
     add(juce::AudioIODeviceType::createAudioIODeviceType_JACK()); // nullptr when built without JACK
 #elif JUCE_MAC
     add(juce::AudioIODeviceType::createAudioIODeviceType_CoreAudio());
+#elif JUCE_ANDROID
+    // #274 settles the Android device order (ADR 0318); Oboe for now.
+    add(juce::AudioIODeviceType::createAudioIODeviceType_Oboe());
 #endif
 }
 

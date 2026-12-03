@@ -444,7 +444,8 @@ void VisualsRenderer::upload_some()
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
         const auto& px = f.frames[uploading_.size()];
         glTexImage2D(GL_TEXTURE_2D, 0, red_format_ ? static_cast<GLint>(GL_R8) : static_cast<GLint>(GL_LUMINANCE), f.width, f.height, 0,
-                     red_format_ ? GL_RED : GL_LUMINANCE, GL_UNSIGNED_BYTE, px.data());
+                     red_format_ ? static_cast<GLenum>(GL_RED) : static_cast<GLenum>(GL_LUMINANCE), GL_UNSIGNED_BYTE,
+                     px.data());
         uploading_.push_back(t);
     }
     glPixelStorei(GL_UNPACK_ALIGNMENT, 4);
@@ -581,8 +582,8 @@ void VisualsRenderer::render(juce::OpenGLContext&, int frame_width, int frame_he
             if (!query_used_[i]) {
                 continue;
             }
-            GLint available = 0;
-            glGetQueryObjectiv(queries_[i], GL_QUERY_RESULT_AVAILABLE, &available);
+            GLuint available = 0; // the uiv form: OpenGL ES 3 has no glGetQueryObjectiv
+            glGetQueryObjectuiv(queries_[i], GL_QUERY_RESULT_AVAILABLE, &available);
             if (available != 0) {
                 GLuint64 ns = 0;
                 glGetQueryObjectui64v(queries_[i], GL_QUERY_RESULT, &ns);

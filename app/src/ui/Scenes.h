@@ -245,8 +245,6 @@ private:
     std::size_t last_offset_ = ~std::size_t{0};
     std::uint32_t last_list_serial_ = ~0u;
     float wheel_ = 0.0f;
-    float drag_dx_ = 0.0f;
-    float drag_dy_ = 0.0f;
     bool dragged_ = false;
     std::size_t drag_rows_from_ = 0;
     int drag_cells_done_ = 0;
