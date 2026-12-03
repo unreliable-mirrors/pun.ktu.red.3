@@ -87,6 +87,10 @@ adb shell wm density | tr -d '\r'
 echo "== Install $apk"
 adb uninstall "$package" >/dev/null 2>&1 || true
 adb install -r -g "$apk"
+# Android shows a one-time "Viewing full screen" notice the first time an app
+# goes immersive, and it takes the focus. A player sees it once and taps
+# "Got it"; the test marks it as seen so it doesn't stand in front of the app.
+adb shell settings put secure immersive_mode_confirmations confirmed
 
 echo "== Launch"
 adb logcat -c
