@@ -1,0 +1,26 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
+// The Android build (issue #273, ADR 0318): a Gradle project of our own whose
+// app module builds the app through our top-level CMake (PUN_ANDROID=ON).
+// Gradle 8.13 through the wrapper (gradlew), the Android Gradle Plugin 8.13:
+// the pair JUCE 8.0.15's Android exporter uses.
+
+pluginManagement {
+    repositories {
+        google()
+        mavenCentral()
+        gradlePluginPortal()
+    }
+}
+
+dependencyResolutionManagement {
+    repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
+    repositories {
+        google()
+        mavenCentral()
+    }
+}
+
+rootProject.name = 'pun.ktu.red.3'
+include ':app'

@@ -28,6 +28,22 @@ option(PUN_WARNINGS_AS_ERRORS "Treat warnings in our own targets as errors." ON)
 option(PUN_ENABLE_ASAN "Build everything with AddressSanitizer (MSVC /fsanitize=address). Use with PUN_BUILD_APP=OFF." OFF)
 option(PUN_LTO "Link-time optimisation (MSVC /GL + /LTCG, GCC/Clang -flto) for the JUCE modules and what links them. ON only in the dist preset: it makes every app link ~50 s (ADR 0083)." OFF)
 option(PUN_PCH "Precompiled headers, one per target and layer (ADR 0085). OFF checks that every file includes what it uses." ON)
+option(PUN_ANDROID "Android (ADR 0318): build app as the shared library JUCE's Java glue loads (libjuce_jni.so), no tests or tools. Set by android/app/build.gradle; needs the NDK's toolchain." OFF)
+
+# Android (issue #273, ADR 0318): android/ is a Gradle project whose
+# externalNativeBuild runs this CMake once per ABI and build type, with the
+# NDK's toolchain. Only the app is built: the tests run on the desktop (and
+# on an emulator later, #275), and the tools are desktop programs.
+if(PUN_ANDROID)
+    if(NOT ANDROID)
+        message(FATAL_ERROR "PUN_ANDROID=ON needs the Android NDK's toolchain: build it through android/ (Gradle).")
+    endif()
+    set(PUN_BUILD_APP ON CACHE BOOL "" FORCE)
+    set(PUN_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+    # char is unsigned on ARM Linux ABIs, signed on every desktop target; JUCE's
+    # own Android exporter builds with -fsigned-char for the same reason.
+    add_compile_options(-fsigned-char)
+endif()
 
 list(APPEND CMAKE_MODULE_PATH "${PROJECT_SOURCE_DIR}/cmake")
 include(PunTargetDefaults)
@@ -45,7 +61,9 @@ if(PUN_BUILD_APP)
 endif()
 
 # Build-time tools (issue #247: the instruments pack builder).
-add_subdirectory(tools)
+if(NOT PUN_ANDROID)
+    add_subdirectory(tools)
+endif()
 
 if(PUN_BUILD_TESTS)
     enable_testing()

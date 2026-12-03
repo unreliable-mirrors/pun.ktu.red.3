@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- The visible name (ADR 0239). -->
+    <string name="app_name">pun.ktu.red/3</string>
+</resources>

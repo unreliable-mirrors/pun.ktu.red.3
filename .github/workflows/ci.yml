@@ -266,3 +266,108 @@ jobs:
       - name: Guard tests (debug)
         if: ${{ !cancelled() }}
         run: ctest --preset macos-debug -L rt-guard --parallel "$(sysctl -n hw.ncpu)"
+
+  android:
+    name: Android (NDK, Gradle)
+    # ADR 0318, issue #273: the app as an APK for tablets, arm64-v8a and
+    # x86_64, debug and release, through android/ (Gradle 8.13, the Android
+    # Gradle Plugin 8.13.2, NDK 29.0.14206865, CMake 3.31.5 from the runner's
+    # SDK). Nothing runs it yet (#275: an emulator); the debug APKs are the
+    # run's artifact, to install on a tablet.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    env:
+      NDK_VERSION: 29.0.14206865
+      SDK_CMAKE: 3.31.5
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      # The Gradle wrapper (android/gradlew) checked against Gradle's
+      # published checksums, and Gradle's caches (dependencies, the wrapper's
+      # Gradle). 'basic': the open-source GitHub Actions cache, not the
+      # action's default commercial cache service.
+      - uses: gradle/actions/setup-gradle@8da46b539cd8fe6ab27ca75128919a18d757604c # v6.4.1
+        with:
+          cache-provider: basic
+
+      # juceaide (JUCE's build helper) is built for this machine during the
+      # configure, so it needs JUCE's Linux headers; ImageMagick draws the
+      # icon.
+      - name: Install packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxext-dev \
+            libfreetype-dev libfontconfig1-dev imagemagick
+
+      - name: SDK
+        run: |
+          echo "ANDROID_HOME=$ANDROID_HOME"
+          ls "$ANDROID_HOME/ndk" "$ANDROID_HOME/cmake" "$ANDROID_HOME/platforms" "$ANDROID_HOME/build-tools"
+          test -d "$ANDROID_HOME/ndk/$NDK_VERSION"
+          test -d "$ANDROID_HOME/cmake/$SDK_CMAKE"
+          "$ANDROID_HOME/ndk/$NDK_VERSION/toolchains/llvm/prebuilt/linux-x86_64/bin/clang" --version
+          java -version
+
+      # JUCE's tarball (android/app/build.gradle downloads it and checks its
+      # SHA-256) and the other FetchContent downloads, per ABI and build type.
+      - name: Restore FetchContent downloads
+        id: deps
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            android/build/deps/*.tar.gz
+            android/app/.cxx/*/*/*/_deps/*-src
+            android/app/.cxx/*/*/*/_deps/*-subbuild
+          key: fetchcontent-android-${{ hashFiles('CMakeLists.txt', 'cmake/**', 'android/**/*.gradle') }}
+
+      # TEMPORARY (iteration): one ABI's native build straight through CMake,
+      # -k 0, so every compile error shows in one run.
+      - name: Native build check (arm64-v8a, debug, every error)
+        run: |
+          set -e
+          cd android && ./gradlew --quiet help >/dev/null && cd ..
+          juce=$(ls -d android/build/deps/juce-*/ | head -n 1)
+          cm="$ANDROID_HOME/cmake/$SDK_CMAKE/bin"
+          "$cm/cmake" -S . -B build/android-check -G Ninja -DCMAKE_MAKE_PROGRAM="$cm/ninja" \
+            -DCMAKE_TOOLCHAIN_FILE="$ANDROID_HOME/ndk/$NDK_VERSION/build/cmake/android.toolchain.cmake" \
+            -DANDROID_ABI=arm64-v8a -DANDROID_PLATFORM=28 -DANDROID_WEAK_API_DEFS=ON \
+            -DCMAKE_BUILD_TYPE=Debug -DPUN_ANDROID=ON -DFETCHCONTENT_SOURCE_DIR_JUCE="$PWD/$juce"
+          "$cm/cmake" --build build/android-check --target app -- -k 0
+
+      - name: Icon
+        run: sh scripts/make-android-icon.sh
+
+      - name: Build (debug and release, arm64-v8a and x86_64)
+        working-directory: android
+        run: ./gradlew assembleDebug assembleRelease --stacktrace
+
+      - name: Save FetchContent downloads
+        if: steps.deps.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v6
+        with:
+          path: |
+            android/build/deps/*.tar.gz
+            android/app/.cxx/*/*/*/_deps/*-src
+            android/app/.cxx/*/*/*/_deps/*-subbuild
+          key: ${{ steps.deps.outputs.cache-primary-key }}
+
+      # The APKs, their sizes, and the native library in each.
+      - name: APKs
+        run: |
+          for apk in android/app/build/outputs/apk/*/*.apk; do
+            echo "$apk: $(stat -c %s "$apk") bytes"
+            unzip -l "$apk" | grep -E 'lib/|assets/' || true
+          done
+
+      - name: Upload the debug APKs
+        uses: actions/upload-artifact@v7
+        with:
+          name: pun.ktu.red.3-android-debug
+          path: android/app/build/outputs/apk/debug/*.apk
+          if-no-files-found: error

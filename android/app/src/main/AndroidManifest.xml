@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: AGPL-3.0-only -->
+<!-- Copyright (C) 2026 unreliable-mirrors -->
+
+<!-- The app on Android (ADR 0318, issue #273). The package, version and SDK
+     levels come from app/build.gradle. -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <!-- Tablets only: large and extra-large screens, a smallest width of
+         600 dp (the desktop layout at 1280 fits). Phones aren't offered it. -->
+    <supports-screens
+        android:smallScreens="false"
+        android:normalScreens="false"
+        android:largeScreens="true"
+        android:xlargeScreens="true"
+        android:requiresSmallestWidthDp="600"
+        android:anyDensity="true" />
+
+    <!-- SOUND IN: asked for at run time, the first time it is needed (#274). -->
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+
+    <!-- USB MIDI controllers and keyboards through Android's MIDI API. Not
+         required: the app plays from the touch screen too. -->
+    <uses-feature android:name="android.software.midi" android:required="false" />
+    <!-- RECORD_AUDIO would otherwise imply a required microphone. -->
+    <uses-feature android:name="android.hardware.microphone" android:required="false" />
+    <!-- The frame draws through OpenGL ES 3 (JUCE's GLES 3 context). -->
+    <uses-feature android:glEsVersion="0x00030000" android:required="true" />
+
+    <!-- JUCE's Java glue: JuceApp loads libjuce_jni.so and starts JUCE,
+         JuceActivity hosts the app's window. As JUCE's Android exporter has
+         them: no 2D acceleration for the app (it slows the OpenGL view), on
+         for the activity. -->
+    <application
+        android:name="com.rmsl.juce.JuceApp"
+        android:label="@string/app_name"
+        android:icon="${appIcon}"
+        android:allowBackup="false"
+        android:hardwareAccelerated="false">
+
+        <receiver android:name="com.rmsl.juce.Receiver" android:exported="false" />
+
+        <!-- Landscape either way up; full screen, no action bar: the app
+             draws its own frame. -->
+        <activity
+            android:name="com.rmsl.juce.JuceActivity"
+            android:configChanges="keyboard|keyboardHidden|orientation|screenSize|navigation|smallestScreenSize|screenLayout|uiMode"
+            android:screenOrientation="sensorLandscape"
+            android:theme="@android:style/Theme.DeviceDefault.NoActionBar.Fullscreen"
+            android:launchMode="singleTask"
+            android:hardwareAccelerated="true"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+        </activity>
+    </application>
+</manifest>

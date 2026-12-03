@@ -47,3 +47,8 @@ desktop.ini
 
 # Local third-party SDKs that must not be committed (e.g. the Steinberg ASIO SDK)
 /external/
+
+# Android (android/, Gradle; build/ above covers its build folders)
+.gradle/
+.cxx/
+local.properties

@@ -154,6 +154,13 @@ target_sources(app PRIVATE
     src/ui/SettingsWindow.cpp
     src/ui/SettingsWindow.h)
 
+# Android (issue #273, ADR 0318): juce_add_gui_app makes app a shared library
+# there, and JUCE's Java glue (com.rmsl.juce.Java) loads it by the name the
+# Projucer's exporter gives it: System.loadLibrary("juce_jni").
+if(PUN_ANDROID)
+    set_target_properties(app PROPERTIES OUTPUT_NAME juce_jni)
+endif()
+
 target_compile_definitions(app PRIVATE
     JUCE_APPLICATION_NAME_STRING="$<TARGET_PROPERTY:app,JUCE_PRODUCT_NAME>"
     JUCE_APPLICATION_VERSION_STRING="$<TARGET_PROPERTY:app,JUCE_VERSION>")

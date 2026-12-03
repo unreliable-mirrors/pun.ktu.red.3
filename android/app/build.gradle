@@ -1,0 +1,199 @@
+// SPDX-License-Identifier: AGPL-3.0-only
+// Copyright (C) 2026 unreliable-mirrors
+
+// The app module (issue #273, ADR 0318). JUCE's CMake API doesn't make
+// Android apps, so this module does: its externalNativeBuild runs our
+// top-level CMake with PUN_ANDROID=ON for each ABI, which builds the app as
+// libjuce_jni.so; JUCE's Java glue (the Application, the Activity and the
+// class that loads the library) is compiled in beside it.
+//
+//   cd android && ./gradlew assembleDebug assembleRelease
+//
+// Needs the Android SDK with NDK 29.0.14206865 and CMake 3.31.5 (Gradle asks
+// the SDK manager for what's missing), a JDK 17, and ImageMagick for the icon
+// (sh scripts/make-android-icon.sh; without it, Android's default icon).
+// CI: .github/workflows/android.yml.
+
+import java.security.MessageDigest
+
+plugins {
+    id 'com.android.application'
+}
+
+def repoRoot = rootProject.projectDir.parentFile
+
+// The version: the CMake project's (CMakeLists.txt), so the APK says what the
+// desktop builds say. versionCode 3.0.1 -> 30001.
+def versionMatch = (new File(repoRoot, 'CMakeLists.txt').text =~ /project\(pun_ktu_red_3\s+VERSION\s+(\d+)\.(\d+)\.(\d+)/)
+if (!versionMatch.find()) {
+    throw new GradleException('CMakeLists.txt: no project(pun_ktu_red_3 VERSION x.y.z)')
+}
+def (versionMajor, versionMinor, versionPatch) = (1..3).collect { versionMatch.group(it) as int }
+
+// JUCE, before anything builds: its Java sources are part of the APK, and
+// Gradle needs them before the CMake configure would fetch JUCE. The URL and
+// the SHA-256 are read from cmake/PunDependencies.cmake (one place to bump
+// them); the download is checked against the hash, unpacked once into
+// android/build/deps, and handed to CMake (FETCHCONTENT_SOURCE_DIR_JUCE), so
+// every ABI and build type uses this one copy.
+def juceMatch = (new File(repoRoot, 'cmake/PunDependencies.cmake').text =~
+    /FetchContent_Declare\(juce\s+URL\s+(\S+)\s+URL_HASH\s+SHA256=([0-9a-fA-F]{64})/)
+if (!juceMatch.find()) {
+    throw new GradleException('cmake/PunDependencies.cmake: no FetchContent_Declare(juce URL ... URL_HASH SHA256=...)')
+}
+def juceUrl = juceMatch.group(1)
+def juceSha256 = juceMatch.group(2).toLowerCase()
+def depsDir = new File(rootProject.projectDir, 'build/deps')
+def juceTarball = new File(depsDir, "juce-${juceSha256.take(16)}.tar.gz")
+def juceDir = new File(depsDir, "juce-${juceSha256.take(16)}")
+
+def sha256Of = { File file ->
+    def digest = MessageDigest.getInstance('SHA-256')
+    file.eachByte(1 << 16) { byte[] buffer, int count -> digest.update(buffer, 0, count) }
+    digest.digest().encodeHex().toString()
+}
+
+def complete = new File(juceDir, '.pun-unpacked')
+if (!complete.isFile() || complete.text.trim() != juceSha256) {
+    depsDir.mkdirs()
+    if (!juceTarball.isFile() || sha256Of(juceTarball) != juceSha256) {
+        logger.lifecycle("Downloading JUCE: ${juceUrl}")
+        def part = new File(depsDir, juceTarball.name + '.part')
+        new URI(juceUrl).toURL().withInputStream { input -> part.withOutputStream { it << input } }
+        def got = sha256Of(part)
+        if (got != juceSha256) {
+            part.delete()
+            throw new GradleException("JUCE download ${juceUrl}: SHA-256 ${got}, expected ${juceSha256}")
+        }
+        juceTarball.delete()
+        if (!part.renameTo(juceTarball)) {
+            throw new GradleException("could not move ${part} to ${juceTarball}")
+        }
+    }
+    project.delete(juceDir)
+    project.copy {
+        from project.tarTree(project.resources.gzip(juceTarball))
+        into juceDir
+        // The tarball's top folder (JUCE-<version>/) is dropped.
+        eachFile { it.relativePath = new RelativePath(true, it.relativePath.segments.drop(1)) }
+        includeEmptyDirs = false
+    }
+    complete.text = juceSha256
+}
+
+def juceModules = new File(juceDir, 'modules')
+
+// The icon, drawn by scripts/make-android-icon.sh (ImageMagick) into this
+// folder; Android's default icon when it hasn't run.
+def iconRes = file('build/generated/pun-icon/res')
+def haveIcon = new File(iconRes, 'mipmap-mdpi/ic_launcher.png').isFile()
+if (!haveIcon) {
+    logger.warn('No launcher icon (run sh scripts/make-android-icon.sh): using Android\'s default icon.')
+}
+
+// The notices, under assets/notices/ in the APK: the app's own (as in the
+// Windows zip and the AppImage) and Oboe's licence (Apache-2.0), which only
+// the Android build compiles in. THIRD-PARTY-NOTICES lists Oboe too, and the
+// app's LICENCE panel shows it.
+def noticesAssets = file('build/generated/pun-notices/assets')
+def copyNotices = tasks.register('copyNotices', Sync) {
+    from(repoRoot) {
+        include 'LICENSE', 'THIRD-PARTY-NOTICES', 'CONTENT-LICENSE'
+    }
+    from(new File(juceModules, 'juce_audio_devices/native/oboe/LICENSE')) {
+        rename { 'OBOE-LICENSE' }
+    }
+    into new File(noticesAssets, 'notices')
+}
+
+android {
+    namespace = 'red.ktu.pun3'
+    compileSdk = 35
+    // Pinned: one of the NDKs on GitHub's ubuntu-24.04 runners. Its libc++
+    // (LLVM 21) has std::jthread without -fexperimental-library.
+    ndkVersion = '29.0.14206865'
+
+    defaultConfig {
+        applicationId = 'red.ktu.pun3'
+        // Android 9: AAudio through Oboe, USB MIDI (ADR 0318).
+        minSdk = 28
+        // 35, not 36: an app targeting 36 can't keep landscape on a large
+        // screen (Android 16 ignores the orientation there).
+        targetSdk = 35
+        versionCode = versionMajor * 10000 + versionMinor * 100 + versionPatch
+        versionName = "${versionMajor}.${versionMinor}.${versionPatch}"
+        manifestPlaceholders = [appIcon: haveIcon ? '@mipmap/ic_launcher' : '@android:drawable/sym_def_app_icon']
+
+        externalNativeBuild {
+            cmake {
+                arguments '-DPUN_ANDROID=ON',
+                    "-DFETCHCONTENT_SOURCE_DIR_JUCE=${juceDir.absolutePath}",
+                    // The NDK's API levels above minSdk as weak symbols (JUCE
+                    // checks them at run time), as JUCE's exporter builds.
+                    '-DANDROID_WEAK_API_DEFS=ON'
+                targets 'app'
+            }
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path = file('../../CMakeLists.txt')
+            // The project needs CMake 3.25+: the SDK's 3.31.5, which GitHub's
+            // runners have.
+            version = '3.31.5'
+        }
+    }
+
+    // One APK per ABI (the tablet's arm64-v8a; x86_64 for emulators and
+    // Chromebooks) and a universal one with both.
+    splits {
+        abi {
+            enable = true
+            reset()
+            include 'arm64-v8a', 'x86_64'
+            universalApk = true
+        }
+    }
+
+    buildTypes {
+        debug {
+            debuggable = true
+            jniDebuggable = true
+        }
+        release {
+            // JUCE calls its Java classes from C++ by name: no shrinking.
+            minifyEnabled = false
+            // For now signed with the debug key, so it installs; the release
+            // key is the user's and never in the repo (ADR 0318,
+            // before-a-paid-release.md).
+            signingConfig = signingConfigs.debug
+        }
+    }
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
+    }
+
+    sourceSets {
+        main {
+            // JUCE's Java glue, as its Android exporter picks it for an app
+            // with the default activity: the init class that loads the
+            // library, the Application, and the Activity (with its Receiver
+            // and content provider). The rest of JUCE's Java is compiled into
+            // the library itself (as DEX bytes, loaded at run time).
+            java.srcDirs += [
+                new File(juceModules, 'juce_core/native/javacore/init'),
+                new File(juceModules, 'juce_core/native/javacore/app'),
+                new File(juceModules, 'juce_gui_basics/native/javaopt/app'),
+            ]
+            res.srcDirs += [iconRes]
+            assets.srcDirs += [noticesAssets]
+        }
+    }
+}
+
+tasks.named('preBuild') {
+    dependsOn copyNotices
+}

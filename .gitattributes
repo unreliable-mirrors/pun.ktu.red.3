@@ -7,3 +7,9 @@
 *.sh text eol=lf
 # The Linux desktop entry: LF endings even in a Windows checkout
 *.desktop text eol=lf
+# The Gradle wrapper (android/): its script runs on Linux and macOS, its
+# batch file on Windows, its jar byte for byte (checked against Gradle's
+# published checksum)
+gradlew text eol=lf
+*.bat text eol=crlf
+*.jar binary

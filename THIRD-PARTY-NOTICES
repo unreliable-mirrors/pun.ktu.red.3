@@ -23,6 +23,7 @@ by CONTENT-LICENSE, not by this file or by the AGPLv3.
                                              libpng, zlib
   8. OCR A font ............................ public domain / Richard B. Wales's
                                              terms
+  9. Oboe 1.9.0 (inside JUCE; Android) ..... Apache 2.0
 
 Catch2 is used only by the tests. It is not part of the app and isn't shipped.
 
@@ -639,7 +640,19 @@ the same package:
 %%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%%
 
 ===============================================================================
-Appendix: Apache License, Version 2.0 (for SheenBidi, section 7.3)
+9. Oboe (Android only)
+
+Version 1.9.0, https://github.com/google/oboe (JUCE's copy, in
+modules/juce_audio_devices/native/oboe/). Only the Android build compiles it
+in: it is JUCE's audio device there (AAudio, OpenSL ES as the fallback).
+
+Copyright (C) 2015-2016 The Android Open Source Project.
+Licensed under the Apache License, Version 2.0; the full text (Oboe's LICENSE
+file) is in the appendix at the end of this file. Oboe has no NOTICE file.
+
+===============================================================================
+Appendix: Apache License, Version 2.0 (for SheenBidi, section 7.3, and Oboe,
+section 9)
 
 
                                  Apache License

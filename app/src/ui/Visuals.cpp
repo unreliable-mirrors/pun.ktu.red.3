@@ -22,6 +22,14 @@ namespace vis = ui::visuals;
 
 namespace {
 
+#if JUCE_ANDROID
+// #274: OpenGL ES 3 has no timer queries in its core API (only the
+// EXT_disjoint_timer_query extension's *_EXT names). Stand-ins so the desktop
+// code compiles; the null function turns timer_queries_ off, so neither runs.
+constexpr GLenum GL_TIME_ELAPSED = 0x88BF;
+void (*const glGetQueryObjectui64v)(GLuint, GLenum, GLuint64*) = nullptr;
+#endif
+
 juce::String str(std::string_view s)
 {
     return juce::String::fromUTF8(s.data(), static_cast<int>(s.size()));
