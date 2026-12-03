@@ -233,7 +233,9 @@ TEST_CASE("warp: a set without warp markers renders bit for bit as before", "[st
 {
     // Issue #190: KEEP PITCH on, no markers; taken on origin/main (fa59ba2)
     // before warp existed.
-    constexpr std::uint64_t reference = pun::test::platform_hash(6468234987368691509ull, 4564819085227792445ull, 13751899931611011761ull);
+    // Android (issue #275): Bionic renders its own hash here.
+    constexpr std::uint64_t reference =
+        pun::test::platform_hash(6468234987368691509ull, 4564819085227792445ull, 13751899931611011761ull, 1901710598747492117ull);
     const HashSink kept = export_hash(bars_set(true));
     CHECK(kept.frames == 201600);
     CHECK(kept.hash == reference);
