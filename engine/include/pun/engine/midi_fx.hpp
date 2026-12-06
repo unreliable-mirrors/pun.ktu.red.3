@@ -64,7 +64,9 @@
 namespace pun::engine {
 
 inline constexpr std::size_t midi_fx_slot_count = 4;
-inline constexpr std::size_t midi_fx_param_count = 9; // the chorder uses 9 (issue #56)
+// The chorder uses 11 (issue #56; #289: its played order, 9 and 10, hidden).
+// Only the first midi_fx_mod_params (9) are modulation targets.
+inline constexpr std::size_t midi_fx_param_count = 11;
 // Notes one effect may emit in one call (note() or advance()); more are dropped.
 inline constexpr std::size_t midi_fx_out_capacity = 128;
 inline constexpr std::int64_t midi_fx_never = std::numeric_limits<std::int64_t>::max();
@@ -164,7 +166,7 @@ public:
 
     // Parameters the effect writes back into its own slot (issue #56: the
     // chorder's captured CUSTOM chord); the chain stores them after the call.
-    static constexpr std::size_t param_write_capacity = 4;
+    static constexpr std::size_t param_write_capacity = 8;
     struct ParamWrite {
         std::size_t index = 0;
         float value = 0.0f;
@@ -366,7 +368,8 @@ private:
 //   strum      ms between successive notes (0 .. 250; 0: together);
 //   strum_sync 0: the strum in ms; 1..4: a 1/64, 1/32, 1/16 or 1/8 note
 //              between successive notes (a quarter note is a grid beat);
-//   strum_dir  0 UP (lowest first), 1 DOWN (highest first);
+//   strum_dir  0 UP (lowest first), 1 DOWN (highest first), 2 PLAYED (the
+//              captured order, issue #289, ADR 0329 / 0331; see below);
 //   vel_tilt   -1 .. 1: velocity x (1 + tilt x (x - 0.5)), x = 0 for the
 //              lowest note .. 1 for the highest (positive: the top louder);
 //   custom     the CUSTOM chord: bit i - 1 set = interval i (1 .. 24) above
@@ -374,8 +377,20 @@ private:
 //   capture    1 arms the CUSTOM capture: the next chord played (from the
 //              first key down until all keys are up) passes through as
 //              played and becomes `custom`, its intervals from its lowest
-//              note (above 24 left out); then shape is CUSTOM and capture 0
-//              (written back to the slot).
+//              note (above 24 left out); then shape is CUSTOM, order and
+//              order_mask the order it was played in, strum_dir PLAYED and
+//              capture 0 (written back to the slot);
+//   order      hidden, set by a capture: the Lehmer code (0 .. 8! - 1) of
+//              the played order of the captured chord's 8 lowest intervals
+//              (0: ascending); see encode_order();
+//   order_mask hidden, set by a capture: the CUSTOM mask the order was
+//              taken from (0: no capture, PLAYED plays as UP).
+// PLAYED (CUSTOM only; other shapes, or no order_mask, play it as UP): the
+// captured intervals still in `custom` sound in the order they were played
+// (the 8 lowest in their captured order, any above them after, ascending),
+// each keeping its turn through inversion and voicing; intervals added by
+// hand since sound after them, lowest first. Notes landing on one pitch
+// sound once, at the first of their turns. VEL TILT still goes by pitch.
 // Notes outside 0..127 are left out. A key's chord is fixed while it is held
 // (a change of settings applies to the next key). Output notes are counted
 // per pitch: a pitch two chords share goes on once and off when the last of
@@ -385,12 +400,16 @@ class ChorderMidiEffect final : public MidiEffect {
 public:
     enum Param : std::size_t {
         shape = 0, inversion = 1, voicing = 2, strum = 3, strum_sync = 4, strum_dir = 5, vel_tilt = 6, custom = 7,
-        capture = 8
+        capture = 8, order = 9, order_mask = 10
     };
     enum Shape : int { shape_maj = 0, shape_min = 1, shape_7th = 2, shape_sus4 = 3, shape_power = 4, shape_custom = 5 };
     enum Voicing : int { voicing_close = 0, voicing_open = 1, voicing_drop2 = 2 };
+    enum Direction : int { dir_up = 0, dir_down = 1, dir_played = 2 };
     static constexpr int shape_count = 6;
     static constexpr int voicing_count = 3;
+    static constexpr int direction_count = 3;
+    static constexpr std::size_t order_notes = 8;      // the notes the order keeps
+    static constexpr std::uint32_t order_count = 40320; // 8!: order is 0 .. order_count - 1
     static constexpr int sync_count = 5; // ms, 1/64, 1/32, 1/16, 1/8
     static constexpr float max_strum_ms = 250.0f;
     static constexpr int max_interval = 24;
@@ -408,10 +427,30 @@ public:
     [[nodiscard]] static const char* sync_name(int sync_index) noexcept;
     // Grid beats between strummed notes for strum_sync 1..4 (0 for ms).
     [[nodiscard]] static double sync_beats(int sync_index) noexcept;
+    // "UP", "DOWN", "PLAYED".
+    [[nodiscard]] static const char* direction_name(int direction_index) noexcept;
     // The chord's intervals from the played key, ascending, after inversion
     // and voicing (may be negative, for DROP-2); returns the count.
     [[nodiscard]] static std::size_t intervals(int shape_index, std::uint32_t custom_mask, int inversion_index,
                                                int voicing_index, std::array<int, max_notes>& out) noexcept;
+    // The same intervals with each one's turn in the PLAYED strum (lower
+    // sounds first; equal turns go by pitch): the order of `order_mask` /
+    // `order_code` for CUSTOM, the pitch's rank otherwise.
+    [[nodiscard]] static std::size_t voiced(int shape_index, std::uint32_t custom_mask, int inversion_index,
+                                            int voicing_index, std::uint32_t order_mask_bits, std::uint32_t order_code,
+                                            std::array<int, max_notes>& out,
+                                            std::array<std::uint8_t, max_notes>& turn) noexcept;
+    // The chord's intervals in the order the strum plays them, for
+    // `direction_index` (0 UP, 1 DOWN, 2 PLAYED).
+    [[nodiscard]] static std::size_t strum_sequence(int shape_index, std::uint32_t custom_mask, int inversion_index,
+                                                    int voicing_index, int direction_index,
+                                                    std::uint32_t order_mask_bits, std::uint32_t order_code,
+                                                    std::array<int, max_notes>& out) noexcept;
+    // The order code of a chord played as `played` (its distinct intervals
+    // from its lowest note, 0 .. 24, in the order played; `count` of them):
+    // the Lehmer code of the order of its 8 lowest intervals among
+    // themselves (0: ascending).
+    [[nodiscard]] static std::uint32_t encode_order(const int* played, std::size_t count) noexcept;
     // The CUSTOM mask for a chord of `pitches` (lowest = root).
     [[nodiscard]] static std::uint32_t mask_of(const std::array<bool, 128>& pitches) noexcept;
 
@@ -452,9 +491,11 @@ private:
     int voicing_ = voicing_close;
     float strum_ms_ = 0.0f;
     int sync_ = 0;
-    bool down_ = false; // strum DOWN
+    int direction_ = dir_up;
     float tilt_ = 0.0f;
     std::uint32_t custom_ = major_mask;
+    std::uint32_t order_code_ = 0;
+    std::uint32_t order_mask_ = 0;
     bool armed_ = false;
 
     std::array<Held, 128> held_{};
@@ -466,6 +507,7 @@ private:
     std::int64_t next_due_ = midi_fx_never;
     bool capturing_ = false;
     std::array<bool, 128> captured_{};
+    std::array<std::int64_t, 128> captured_at_{}; // per key: its first key down in the capture
 };
 
 // The semitone offset (issue #57, ADR 0059). Each note out moved by:
@@ -621,8 +663,10 @@ private:
 // not modulatable (a choice, a switch, the CUSTOM chord, unused).
 [[nodiscard]] const ModParamSpec* midi_fx_mod_spec(MidiFxType type, std::size_t index) noexcept;
 // Modulation sums of one chain (MidiFxChain::modulate).
-inline constexpr std::size_t midi_fx_mod_size = midi_fx_slot_count * midi_fx_param_count;
-static_assert(midi_fx_slot_count == midi_fx_mod_slots && midi_fx_param_count == midi_fx_mod_params);
+// The parameters past midi_fx_mod_params (the chorder's hidden order) are
+// not targets.
+inline constexpr std::size_t midi_fx_mod_size = midi_fx_slot_count * midi_fx_mod_params;
+static_assert(midi_fx_slot_count == midi_fx_mod_slots && midi_fx_mod_params <= midi_fx_param_count);
 
 // One effect in a slot.
 struct MidiFxUnit {
@@ -717,7 +761,7 @@ public:
     // release_hold(), its note offs through the rest of the chain.
     void release_holds(const MidiFxTime& time, MidiNoteSink& sink) noexcept;
     // Modulation (issue #115, ADR 0143): `sums` (midi_fx_mod_size of them,
-    // sums[slot * midi_fx_param_count + p], in 0..1) are added to each slot's
+    // sums[slot * midi_fx_mod_params + p], in 0..1) are added to each slot's
     // base parameters in its type's 0..1 (midi_fx_mod_spec), clamped and
     // mapped back. The running effects get them at once (set_params), and
     // sync() keeps them when it reads the parameters again. A sum of exactly

@@ -24,6 +24,7 @@
 #include <cmath>
 #include <optional>
 #include <set>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -247,6 +248,14 @@ TEST_CASE("midi fx row: each effect's controls show and write its parameters", "
     CHECK(w[0].second == Approx(-0.5f));
     CHECK(pun::ui::midi_fx_ctl_value_spec(MidiFxType::chord, ctl(MidiFxType::chord, "tilt")).centred);
     CHECK(pun::ui::midi_fx_ctl_choices(MidiFxType::chord, ctl(MidiFxType::chord, "shape")).back() == "CUSTOM");
+    // Direction (issue #289): UP, DOWN, PLAYED; the hidden order is no control.
+    const auto direction = ctl(MidiFxType::chord, "direction");
+    CHECK(pun::ui::midi_fx_ctl_choices(MidiFxType::chord, direction) == std::vector<std::string>{"UP", "DOWN", "PLAYED"});
+    CHECK(pun::ui::midi_fx_set_choice(MidiFxType::chord, direction, 2) ==
+          pun::ui::MidiFxWrites{{ChorderMidiEffect::strum_dir, 2.0f}});
+    p.values[ChorderMidiEffect::strum_dir] = 2.0f;
+    CHECK(pun::ui::midi_fx_ctl_state(MidiFxType::chord, direction, p).index == 2);
+    CHECK(pun::ui::midi_fx_controls(MidiFxType::chord).size() == 8);
 
     // OFFSET: the nudge, by an octave in OCTAVES.
     p = pun::engine::default_midi_fx_params(MidiFxType::offset);

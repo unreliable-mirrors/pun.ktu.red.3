@@ -1114,6 +1114,41 @@ TEST_CASE("a GLIDE MIDI effect round-trips through set.json as type glide", "[se
     CHECK(*read.state == s);
 }
 
+TEST_CASE("a CHORD's played order round-trips through set.json; an old set has none", "[sets][file][chorder]")
+{
+    using pun::engine::ChorderMidiEffect;
+    using C = ChorderMidiEffect;
+    SetState s = rich_mixer();
+    auto& slot = s.channels[2].midi_fx.slots[1];
+    slot.type = MidiFxType::chord;
+    slot.on = true;
+    slot.params = pun::engine::default_midi_fx_params(MidiFxType::chord).values;
+    slot.params[C::shape] = static_cast<float>(C::shape_custom);
+    slot.params[C::custom] = static_cast<float>((1u << 24) - 1u); // every interval: the widest mask
+    slot.params[C::order_mask] = static_cast<float>((1u << 24) - 1u);
+    slot.params[C::order] = static_cast<float>(C::order_count - 1); // the largest code
+    slot.params[C::strum_dir] = static_cast<float>(C::dir_played);
+    const std::string text = SetFile::to_json(s);
+    const auto read = SetFile::from_json(text);
+    REQUIRE(read.state.has_value());
+    CHECK(read.state->channels[2].midi_fx == s.channels[2].midi_fx);
+    CHECK(read.state->channels[2].midi_fx.slots[1].params[C::order] == 40319.0f);
+    CHECK(read.state->channels[2].midi_fx.slots[1].params[C::order_mask] == 16777215.0f);
+    CHECK(*read.state == s);
+
+    // A set saved before (9 parameters): no order, PLAYED plays as UP.
+    juce::var json = juce::JSON::parse(juce::String(text));
+    juce::var params = json["channels"][2]["midi_fx"]["slots"][1]["params"];
+    REQUIRE(params.size() == static_cast<int>(pun::engine::midi_fx_param_count));
+    params.getArray()->removeRange(9, 2);
+    const auto old = SetFile::from_json(juce::JSON::toString(json).toStdString());
+    REQUIRE(old.state.has_value());
+    const auto& p = old.state->channels[2].midi_fx.slots[1].params;
+    CHECK(p[C::strum_dir] == static_cast<float>(C::dir_played));
+    CHECK(p[C::order] == 0.0f);
+    CHECK(p[C::order_mask] == 0.0f);
+}
+
 TEST_CASE("a LO-FI effect round-trips through set.json as type lofi", "[sets][file][lofi]")
 {
     using pun::engine::LofiEffect;

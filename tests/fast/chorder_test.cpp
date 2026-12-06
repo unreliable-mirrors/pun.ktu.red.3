@@ -498,3 +498,331 @@ TEST_CASE("chorder: 16 tracks x 4 strumming chorders changing while notes play d
         SUCCEED("guard compiled out in release builds");
     }
 }
+
+// ---- the played order (issue #289, ADR 0329, as built in ADR 0331) ----
+
+namespace {
+
+// Arms the capture and plays `keys` one frame apart, then lets them all go.
+void capture(Rig& rig, std::initializer_list<std::uint8_t> keys)
+{
+    rig.set(C::capture, 1.0f);
+    for (const std::uint8_t k : keys) {
+        rig.key(k, true);
+        ++rig.now;
+    }
+    for (const std::uint8_t k : keys) {
+        rig.key(k, false);
+    }
+}
+
+V sequence(std::uint32_t mask, std::uint32_t order_mask, std::uint32_t order, int inversion = 0,
+           int voicing = C::voicing_close, int direction = C::dir_played, int shape = C::shape_custom)
+{
+    std::array<int, C::max_notes> out{};
+    const std::size_t n = C::strum_sequence(shape, mask, inversion, voicing, direction, order_mask, order, out);
+    return {out.begin(), out.begin() + static_cast<std::ptrdiff_t>(n)};
+}
+
+constexpr std::uint32_t bit(int interval) { return 1u << (interval - 1); }
+constexpr std::uint32_t maj = bit(4) | bit(7);
+
+} // namespace
+
+TEST_CASE("chorder: the order code is a Lehmer code of the 8 lowest notes' order", "[midi-fx][chorder]")
+{
+    const int up[] = {0, 4, 7};
+    const int played[] = {4, 0, 7};
+    const int down8[] = {12, 11, 9, 7, 5, 4, 2, 0};
+    CHECK(C::encode_order(up, 3) == 0);
+    CHECK(C::encode_order(played, 3) == 2); // ranks 1 0 2: digit 1 in the 2! place
+    CHECK(C::encode_order(down8, 8) == C::order_count - 1);
+    CHECK(C::direction_name(0) == std::string("UP"));
+    CHECK(C::direction_name(1) == std::string("DOWN"));
+    CHECK(C::direction_name(2) == std::string("PLAYED"));
+    CHECK(C::defaults().values[C::order] == 0.0f);
+    CHECK(C::defaults().values[C::order_mask] == 0.0f);
+    // The code decodes back to the order.
+    CHECK(sequence(maj, maj, 2) == V{4, 0, 7});
+    CHECK(sequence(bit(2) | bit(4) | bit(5) | bit(7) | bit(9) | bit(11) | bit(12), bit(2) | bit(4) | bit(5) | bit(7) |
+                                                                                    bit(9) | bit(11) | bit(12),
+                   C::order_count - 1) == V{12, 11, 9, 7, 5, 4, 2, 0});
+}
+
+TEST_CASE("chorder: a capture played 64 60 67 strums 64 60 67, in ms and synced", "[midi-fx][chorder]")
+{
+    Rig rig;
+    capture(rig, {64, 60, 67});
+    CHECK(rig.sink.ons() == V{64, 60, 67}); // passed through as played
+    CHECK(rig.sink.balanced());
+    // Written back: the chord, CUSTOM, the order, PLAYED, capture off.
+    CHECK(rig.param(C::custom) == static_cast<float>(maj));
+    CHECK(rig.param(C::shape) == static_cast<float>(C::shape_custom));
+    CHECK(rig.param(C::order) == 2.0f);
+    CHECK(rig.param(C::order_mask) == static_cast<float>(maj));
+    CHECK(rig.param(C::strum_dir) == static_cast<float>(C::dir_played));
+    CHECK(rig.param(C::capture) == 0.0f);
+
+    SECTION("10 ms")
+    {
+        rig.set(C::strum, 10.0f);
+        rig.set(C::vel_tilt, 1.0f);
+        rig.sink.log.clear();
+        rig.now = 1000;
+        rig.key(60, true, 0.8f);
+        rig.run(5000);
+        CHECK(rig.sink.ons() == V{64, 60, 67});
+        REQUIRE(rig.sink.log.size() == 3);
+        CHECK(rig.sink.log[0].at == 1000);
+        CHECK(rig.sink.log[1].at == 1480);
+        CHECK(rig.sink.log[2].at == 1960);
+        // VEL TILT still by pitch: 60 softest, 67 loudest, whatever their turn.
+        CHECK_THAT(rig.sink.log[0].note.velocity, WithinAbs(0.8, 1e-6));
+        CHECK_THAT(rig.sink.log[1].note.velocity, WithinAbs(0.4, 1e-6));
+        CHECK_THAT(rig.sink.log[2].note.velocity, WithinAbs(1.0, 1e-6));
+        rig.key(60, false);
+        CHECK(rig.sink.balanced());
+    }
+    SECTION("synced 1/16, on another key")
+    {
+        rig.set(C::strum_sync, 3.0f);
+        rig.sink.log.clear();
+        rig.now = 500;
+        rig.key(62, true);
+        rig.run(500 + 4 * beat);
+        CHECK(rig.sink.ons() == V{66, 62, 69});
+        REQUIRE(rig.sink.log.size() == 3);
+        for (std::size_t i = 0; i < 3; ++i) {
+            CHECK(rig.sink.log[i].at == 500 + 6000 * static_cast<std::int64_t>(i));
+        }
+        rig.key(62, false);
+        CHECK(rig.sink.balanced());
+    }
+    SECTION("UP and DOWN still pick by pitch")
+    {
+        rig.set(C::strum, 10.0f);
+        rig.set(C::strum_dir, 0.0f);
+        rig.sink.log.clear();
+        rig.key(60, true);
+        rig.run(rig.now + 5000);
+        CHECK(rig.sink.ons() == V{60, 64, 67});
+        rig.key(60, false);
+        rig.set(C::strum_dir, 1.0f);
+        rig.sink.log.clear();
+        rig.key(60, true);
+        rig.run(rig.now + 5000);
+        CHECK(rig.sink.ons() == V{67, 64, 60});
+        rig.key(60, false);
+        CHECK(rig.sink.balanced());
+    }
+}
+
+TEST_CASE("chorder: PLAYED keeps each note's turn through inversion and voicing", "[midi-fx][chorder]")
+{
+    // Played 4, 0, 7: an inverted or dropped note moves but keeps its turn.
+    CHECK(sequence(maj, maj, 2, 1) == V{4, 12, 7});
+    CHECK(sequence(maj, maj, 2, 2) == V{16, 12, 7});
+    CHECK(sequence(maj, maj, 2, 0, C::voicing_open) == V{16, 0, 7});
+    CHECK(sequence(maj, maj, 2, 0, C::voicing_drop2) == V{-8, 0, 7});
+    // Two notes on one pitch play once, at the first of their turns: played
+    // 12, 7, 0; inverted, 0 lands on 12 (turns 0 and 2): 12 first.
+    const int played[] = {12, 7, 0};
+    const std::uint32_t code = C::encode_order(played, 3);
+    const std::uint32_t m = bit(7) | bit(12);
+    CHECK(sequence(m, m, code) == V{12, 7, 0});
+    CHECK(sequence(m, m, code, 1) == V{12, 7});
+    CHECK(sequence(m, m, code, 1, C::voicing_close, C::dir_up) == V{7, 12});
+
+    Rig rig;
+    capture(rig, {64, 60, 67});
+    rig.set(C::inversion, 1.0f);
+    rig.set(C::strum, 10.0f);
+    rig.sink.log.clear();
+    rig.key(60, true);
+    rig.run(rig.now + 5000);
+    CHECK(rig.sink.ons() == V{64, 72, 67});
+    rig.key(60, false);
+    CHECK(rig.sink.balanced());
+}
+
+TEST_CASE("chorder: a captured chord of more than 8 notes", "[midi-fx][chorder]")
+{
+    // 10 notes played from the top down: the 8 lowest keep their order, the
+    // 2 above them follow, ascending.
+    Rig rig;
+    capture(rig, {76, 74, 72, 71, 69, 67, 65, 64, 62, 60});
+    CHECK(rig.param(C::order) == static_cast<float>(C::order_count - 1));
+    rig.set(C::strum, 5.0f);
+    rig.sink.log.clear();
+    rig.key(60, true);
+    rig.run(rig.now + 48000);
+    CHECK(rig.sink.ons() == V{72, 71, 69, 67, 65, 64, 62, 60, 74, 76});
+    rig.key(60, false);
+    // The top played first: it is not among the 8 lowest, so it goes after.
+    capture(rig, {76, 60, 62, 64, 65, 67, 69, 71, 72, 74});
+    CHECK(rig.param(C::order) == 0.0f);
+    rig.sink.log.clear();
+    rig.key(60, true);
+    rig.run(rig.now + 48000);
+    CHECK(rig.sink.ons() == V{60, 62, 64, 65, 67, 69, 71, 72, 74, 76});
+    rig.key(60, false);
+    CHECK(rig.sink.balanced());
+}
+
+TEST_CASE("chorder: a capture of simultaneous notes takes them lowest first", "[midi-fx][chorder]")
+{
+    Rig rig;
+    rig.set(C::strum, 10.0f);
+    SECTION("all on one frame")
+    {
+        rig.set(C::capture, 1.0f);
+        rig.key(67, true);
+        rig.key(60, true);
+        rig.key(64, true);
+        rig.key(67, false);
+        rig.key(60, false);
+        rig.key(64, false);
+        CHECK(rig.param(C::order) == 0.0f);
+        rig.sink.log.clear();
+        rig.key(60, true);
+        rig.run(rig.now + 5000);
+        CHECK(rig.sink.ons() == V{60, 64, 67});
+    }
+    SECTION("the second frame's two keys, lowest first")
+    {
+        rig.set(C::capture, 1.0f);
+        rig.key(67, true);
+        rig.now += 10;
+        rig.key(64, true);
+        rig.key(60, true);
+        rig.key(67, false);
+        rig.key(60, false);
+        rig.key(64, false);
+        rig.sink.log.clear();
+        rig.key(60, true);
+        rig.run(rig.now + 5000);
+        CHECK(rig.sink.ons() == V{67, 60, 64});
+    }
+    SECTION("a key played again keeps its first place")
+    {
+        rig.set(C::capture, 1.0f);
+        rig.key(64, true);
+        rig.now += 10;
+        rig.key(60, true);
+        rig.now += 10;
+        rig.key(64, false);
+        rig.key(67, true);
+        rig.now += 10;
+        rig.key(64, true);
+        rig.key(60, false);
+        rig.key(64, false);
+        rig.key(67, false);
+        rig.sink.log.clear();
+        rig.key(60, true);
+        rig.run(rig.now + 5000);
+        CHECK(rig.sink.ons() == V{64, 60, 67});
+    }
+    rig.key(60, false);
+    CHECK(rig.sink.balanced());
+}
+
+TEST_CASE("chorder: an interval added by hand after a capture plays after the captured ones", "[midi-fx][chorder]")
+{
+    Rig rig;
+    capture(rig, {64, 60, 67});
+    rig.set(C::strum, 10.0f);
+    const auto strum = [&rig] {
+        rig.sink.log.clear();
+        rig.key(60, true);
+        rig.run(rig.now + 5000);
+        rig.key(60, false);
+        return rig.sink.ons();
+    };
+    rig.set(C::custom, static_cast<float>(maj | bit(2) | bit(11)));
+    CHECK(strum() == V{64, 60, 67, 62, 71}); // the added ones last, ascending
+    rig.set(C::custom, static_cast<float>(bit(7) | bit(2))); // 4 removed: the rest keep their order
+    CHECK(strum() == V{60, 67, 62});
+    CHECK(sequence(bit(7) | bit(2), maj, 2) == V{0, 7, 2});
+    CHECK(rig.sink.balanced());
+}
+
+TEST_CASE("chorder: with no order (an old set) or another shape, PLAYED plays as UP", "[midi-fx][chorder]")
+{
+    const std::uint32_t m = bit(4) | bit(7) | bit(10) | bit(14);
+    for (int inv = 0; inv < 4; ++inv) {
+        for (int voicing = 0; voicing < C::voicing_count; ++voicing) {
+            CHECK(sequence(m, 0, 0, inv, voicing) == sequence(m, 0, 0, inv, voicing, C::dir_up));
+            CHECK(sequence(m, 0, 77, inv, voicing) == sequence(m, 0, 0, inv, voicing, C::dir_up));
+            for (int shape = 0; shape < C::shape_custom; ++shape) {
+                CHECK(sequence(m, maj, 2, inv, voicing, C::dir_played, shape) ==
+                      sequence(m, maj, 2, inv, voicing, C::dir_up, shape));
+            }
+        }
+    }
+    // A set saved before #289: CUSTOM, no order; PLAYED picked by hand.
+    Rig rig({{C::shape, static_cast<float>(C::shape_custom)}, {C::custom, static_cast<float>(m)},
+             {C::strum_dir, 2.0f}, {C::strum, 10.0f}, {C::inversion, 1.0f}});
+    rig.key(60, true);
+    rig.run(5000);
+    CHECK(rig.sink.ons() == V{64, 67, 70, 72, 74});
+    rig.key(60, false);
+    CHECK(rig.sink.balanced());
+}
+
+TEST_CASE("chorder: capturing and strumming PLAYED don't allocate or lock",
+          "[midi-fx][chorder][engine][realtime][rt-guard]")
+{
+    if constexpr (pun::engine::audio_thread_guard_enabled) {
+        pun::test::ViolationLog log;
+        EngineConfig config = manual_config();
+        config.violation_handler = &pun::test::ViolationLog::record;
+        config.violation_context = &log;
+        Engine engine(config);
+        engine.prepare(rate, 128);
+        for (std::size_t t = 0; t < engine.track_count(); ++t) {
+            engine.publish(t, pun::test::sampler_snapshot(pun::test::dc_sample(0.01f, 480000), 60,
+                                                          pun::test::instant_envelope()));
+            REQUIRE(engine.set_track_midi_fx(t, 0, MidiFxType::chord));
+            REQUIRE(engine.set_track_midi_fx_param(t, 0, C::strum, 3.0f));
+        }
+        const auto render = [&engine](int blocks) {
+            std::vector<float> left(128);
+            std::vector<float> right(128);
+            for (int b = 0; b < blocks; ++b) {
+                float* outputs[] = {left.data(), right.data()};
+                engine.render(outputs, 2, 128);
+                Event e{};
+                while (engine.pop_event(e)) {
+                }
+            }
+        };
+        for (int round = 0; round < 20; ++round) {
+            for (std::size_t t = 0; t < engine.track_count(); ++t) {
+                REQUIRE(engine.set_track_midi_fx_param(t, 0, C::capture, 1.0f));
+            }
+            render(1);
+            for (std::size_t t = 0; t < engine.track_count(); ++t) {
+                const auto t8 = static_cast<std::uint8_t>(t);
+                for (int i = 0; i < 10; ++i) { // 10 keys, in an order of their own per round and track
+                    const auto pitch = static_cast<std::uint8_t>(50 + (i * 7 + round + static_cast<int>(t)) % 20);
+                    const auto at = static_cast<std::uint32_t>(i * 11);
+                    REQUIRE(engine.push_command(Command::make_note_on(pitch, 0.8f, at, t8)));
+                    REQUIRE(engine.push_command(Command::make_note_off(pitch, 200 + at, t8)));
+                }
+            }
+            render(4);
+            for (std::size_t t = 0; t < engine.track_count(); ++t) {
+                const auto t8 = static_cast<std::uint8_t>(t);
+                REQUIRE(engine.set_track_midi_fx_param(t, 0, C::inversion, static_cast<float>(round % 3)));
+                REQUIRE(engine.push_command(Command::make_note_on(60, 0.8f, 5, t8)));
+                REQUIRE(engine.push_command(Command::make_note_off(60, 400, t8)));
+            }
+            render(8);
+        }
+        CHECK(log.total() == 0);
+        CHECK(engine.dropped_events() == 0);
+        CHECK(engine.track_midi_fx(0).slots[0].params.values[C::strum_dir] == static_cast<float>(C::dir_played));
+    } else {
+        SUCCEED("guard compiled out in release builds");
+    }
+}

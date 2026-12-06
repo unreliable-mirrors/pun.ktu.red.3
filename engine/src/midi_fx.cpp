@@ -502,6 +502,76 @@ void ArpMidiEffect::update_next(const MidiFxTime& time) noexcept
 namespace {
 
 constexpr float max_custom_mask = static_cast<float>((1u << ChorderMidiEffect::max_interval) - 1u);
+constexpr std::uint8_t added_turn = 255; // an interval added by hand after the capture: after the captured ones
+
+constexpr std::uint32_t factorial(std::size_t n) noexcept
+{
+    std::uint32_t f = 1;
+    for (std::size_t i = 2; i <= n; ++i) {
+        f *= static_cast<std::uint32_t>(i);
+    }
+    return f;
+}
+
+// Each base interval's turn in the PLAYED strum (issue #289): the intervals
+// of `mask` (with the root) in their captured order, the rest after.
+void played_turns(std::uint32_t mask, std::uint32_t code,
+                  std::array<std::uint8_t, ChorderMidiEffect::max_interval + 1>& turn) noexcept
+{
+    turn.fill(added_turn);
+    std::array<int, ChorderMidiEffect::max_notes> asc{};
+    std::size_t n = 0;
+    asc[n++] = 0;
+    for (int i = 1; i <= ChorderMidiEffect::max_interval; ++i) {
+        if ((mask & (1u << (i - 1))) != 0) {
+            asc[n++] = i;
+        }
+    }
+    const std::size_t m = std::min(n, ChorderMidiEffect::order_notes);
+    code = std::min(code, factorial(m) - 1);
+    std::array<bool, ChorderMidiEffect::order_notes> used{};
+    std::uint8_t t = 0;
+    for (std::size_t i = 0; i < m; ++i) { // the Lehmer code's digits, the highest place first
+        const std::uint32_t place = factorial(m - 1 - i);
+        std::uint32_t d = code / place;
+        code %= place;
+        for (std::size_t k = 0; k < m; ++k) {
+            if (used[k]) {
+                continue;
+            }
+            if (d == 0) {
+                used[k] = true;
+                turn[static_cast<std::size_t>(asc[k])] = t++;
+                break;
+            }
+            --d;
+        }
+    }
+    for (std::size_t k = m; k < n; ++k) { // above the 8 lowest: ascending
+        turn[static_cast<std::size_t>(asc[k])] = t++;
+    }
+}
+
+// The strum's order over a chord's notes (ascending by pitch, `m` of them):
+// UP, DOWN, or by turn (equal turns lowest first).
+void strum_order(int direction, const std::uint8_t* turn, std::size_t m,
+                 std::array<std::uint8_t, ChorderMidiEffect::max_notes>& idx) noexcept
+{
+    for (std::size_t j = 0; j < m; ++j) {
+        idx[j] = static_cast<std::uint8_t>(direction == ChorderMidiEffect::dir_down ? m - 1 - j : j);
+    }
+    if (direction == ChorderMidiEffect::dir_played) {
+        for (std::size_t j = 1; j < m; ++j) { // insertion sort, stable: no allocation
+            const std::uint8_t x = idx[j];
+            std::size_t k = j;
+            while (k > 0 && turn[idx[k - 1]] > turn[x]) {
+                idx[k] = idx[k - 1];
+                --k;
+            }
+            idx[k] = x;
+        }
+    }
+}
 
 } // namespace
 
@@ -517,7 +587,15 @@ MidiFxParams ChorderMidiEffect::defaults() noexcept
     p.values[vel_tilt] = 0.0f;
     p.values[custom] = static_cast<float>(major_mask);
     p.values[capture] = 0.0f;
+    p.values[order] = 0.0f;
+    p.values[order_mask] = 0.0f;
     return p;
+}
+
+const char* ChorderMidiEffect::direction_name(int direction_index) noexcept
+{
+    static constexpr const char* names[direction_count] = {"UP", "DOWN", "PLAYED"};
+    return names[std::clamp(direction_index, 0, direction_count - 1)];
 }
 
 const char* ChorderMidiEffect::shape_name(int shape_index) noexcept
@@ -547,44 +625,124 @@ double ChorderMidiEffect::sync_beats(int sync_index) noexcept
 std::size_t ChorderMidiEffect::intervals(int shape_index, std::uint32_t custom_mask, int inversion_index,
                                          int voicing_index, std::array<int, max_notes>& out) noexcept
 {
+    std::array<std::uint8_t, max_notes> turn{};
+    return voiced(shape_index, custom_mask, inversion_index, voicing_index, 0, 0, out, turn);
+}
+
+std::size_t ChorderMidiEffect::voiced(int shape_index, std::uint32_t custom_mask, int inversion_index,
+                                      int voicing_index, std::uint32_t order_mask_bits, std::uint32_t order_code,
+                                      std::array<int, max_notes>& out, std::array<std::uint8_t, max_notes>& turn) noexcept
+{
+    struct Note {
+        int iv = 0;
+        std::uint8_t turn = 0;
+    };
+    const int s = std::clamp(shape_index, 0, shape_count - 1);
+    const bool played = s == shape_custom && order_mask_bits != 0; // issue #289
+    std::array<std::uint8_t, max_interval + 1> by_interval{};
+    if (played) {
+        played_turns(order_mask_bits, order_code, by_interval);
+    }
+    std::array<Note, max_notes> v{};
     std::size_t n = 0;
-    const auto add = [&](std::initializer_list<int> v) {
-        for (const int i : v) {
-            out[n++] = i;
+    const auto add = [&](std::initializer_list<int> list) {
+        for (const int i : list) {
+            v[n++] = Note{i, 0};
         }
     };
-    switch (std::clamp(shape_index, 0, shape_count - 1)) {
+    switch (s) {
     case shape_maj: add({0, 4, 7}); break;
     case shape_min: add({0, 3, 7}); break;
     case shape_7th: add({0, 4, 7, 10}); break;
     case shape_sus4: add({0, 5, 7}); break;
     case shape_power: add({0, 7}); break;
     default: // CUSTOM
-        out[n++] = 0;
+        v[n++] = Note{0, by_interval[0]};
         for (int i = 1; i <= max_interval; ++i) {
             if ((custom_mask & (1u << (i - 1))) != 0) {
-                out[n++] = i;
+                v[n++] = Note{i, by_interval[static_cast<std::size_t>(i)]};
             }
         }
         break;
     }
-    const auto first = out.begin();
-    const auto last = out.begin() + static_cast<std::ptrdiff_t>(n);
+    const auto first = v.begin();
+    const auto last = v.begin() + static_cast<std::ptrdiff_t>(n);
+    // By pitch, and on one pitch the first turn first (kept by the unique).
+    const auto less = [](const Note& a, const Note& b) { return a.iv < b.iv || (a.iv == b.iv && a.turn < b.turn); };
     // Inversion k: the lowest k notes up an octave.
     const int k = std::clamp(inversion_index, 0, static_cast<int>(n) - 1);
     for (int i = 0; i < k; ++i) {
-        out[static_cast<std::size_t>(i)] += 12;
+        v[static_cast<std::size_t>(i)].iv += 12;
     }
-    std::sort(first, last);
+    std::sort(first, last, less);
     if (n >= 3) {
         if (voicing_index == voicing_open) {
-            out[1] += 12; // the second-lowest up an octave
+            v[1].iv += 12; // the second-lowest up an octave
         } else if (voicing_index == voicing_drop2) {
-            out[n - 2] -= 12; // the second-highest down an octave
+            v[n - 2].iv -= 12; // the second-highest down an octave
         }
-        std::sort(first, last);
+        std::sort(first, last, less);
     }
-    return static_cast<std::size_t>(std::unique(first, last) - first);
+    const auto end = std::unique(first, last, [](const Note& a, const Note& b) { return a.iv == b.iv; });
+    const auto m = static_cast<std::size_t>(end - first);
+    for (std::size_t i = 0; i < m; ++i) {
+        out[i] = v[i].iv;
+        turn[i] = played ? v[i].turn : static_cast<std::uint8_t>(i);
+    }
+    return m;
+}
+
+std::size_t ChorderMidiEffect::strum_sequence(int shape_index, std::uint32_t custom_mask, int inversion_index,
+                                              int voicing_index, int direction_index, std::uint32_t order_mask_bits,
+                                              std::uint32_t order_code, std::array<int, max_notes>& out) noexcept
+{
+    std::array<int, max_notes> iv{};
+    std::array<std::uint8_t, max_notes> turn{};
+    const std::size_t n =
+        voiced(shape_index, custom_mask, inversion_index, voicing_index, order_mask_bits, order_code, iv, turn);
+    std::array<std::uint8_t, max_notes> idx{};
+    strum_order(std::clamp(direction_index, 0, direction_count - 1), turn.data(), n, idx);
+    for (std::size_t j = 0; j < n; ++j) {
+        out[j] = iv[idx[j]];
+    }
+    return n;
+}
+
+std::uint32_t ChorderMidiEffect::encode_order(const int* played, std::size_t count) noexcept
+{
+    count = std::min(count, max_notes);
+    std::array<int, max_notes> asc{};
+    for (std::size_t i = 0; i < count; ++i) { // insertion sort: no allocation
+        std::size_t k = i;
+        while (k > 0 && asc[k - 1] > played[i]) {
+            asc[k] = asc[k - 1];
+            --k;
+        }
+        asc[k] = played[i];
+    }
+    const std::size_t m = std::min(count, order_notes);
+    if (m == 0) {
+        return 0;
+    }
+    const int top = asc[m - 1];
+    std::array<std::size_t, order_notes> rank{}; // the 8 lowest in the order played, by their rank
+    std::size_t r = 0;
+    for (std::size_t i = 0; i < count && r < m; ++i) {
+        if (played[i] <= top) {
+            rank[r++] = static_cast<std::size_t>(std::find(asc.begin(), asc.begin() + static_cast<std::ptrdiff_t>(m),
+                                                           played[i]) -
+                                                 asc.begin());
+        }
+    }
+    std::uint32_t code = 0;
+    for (std::size_t i = 0; i < m; ++i) {
+        std::uint32_t d = 0;
+        for (std::size_t j = i + 1; j < m; ++j) {
+            d += rank[j] < rank[i] ? 1u : 0u;
+        }
+        code += d * factorial(m - 1 - i);
+    }
+    return code;
 }
 
 std::uint32_t ChorderMidiEffect::mask_of(const std::array<bool, 128>& pitches) noexcept
@@ -622,10 +780,13 @@ void ChorderMidiEffect::set_params(const MidiFxParams& params) noexcept
     voicing_ = static_cast<int>(std::lround(clamped(params, voicing, 0.0f, voicing_count - 1.0f, 0.0f)));
     strum_ms_ = clamped(params, strum, 0.0f, max_strum_ms, 0.0f);
     sync_ = static_cast<int>(std::lround(clamped(params, strum_sync, 0.0f, sync_count - 1.0f, 0.0f)));
-    down_ = clamped(params, strum_dir, 0.0f, 1.0f, 0.0f) >= 0.5f;
+    direction_ = static_cast<int>(std::lround(clamped(params, strum_dir, 0.0f, direction_count - 1.0f, 0.0f)));
     tilt_ = clamped(params, vel_tilt, -1.0f, 1.0f, 0.0f);
     custom_ = static_cast<std::uint32_t>(
         std::lround(clamped(params, custom, 0.0f, max_custom_mask, static_cast<float>(major_mask))));
+    order_code_ = static_cast<std::uint32_t>(
+        std::lround(clamped(params, order, 0.0f, static_cast<float>(order_count - 1), 0.0f)));
+    order_mask_ = static_cast<std::uint32_t>(std::lround(clamped(params, order_mask, 0.0f, max_custom_mask, 0.0f)));
     armed_ = clamped(params, capture, 0.0f, 1.0f, 0.0f) >= 0.5f;
     if (!armed_ && capturing_) { // disarmed mid-capture: nothing taken
         capturing_ = false;
@@ -668,13 +829,45 @@ void ChorderMidiEffect::release(std::uint8_t key, MidiNoteOut& out) noexcept
 
 void ChorderMidiEffect::finish_capture(MidiNoteOut& out) noexcept
 {
+    // The order played (issue #289): each key at its first key down, the
+    // keys of one frame lowest first, intervals above 24 left out.
+    std::array<int, max_notes> seq{};
+    std::array<std::int64_t, max_notes> at{};
+    std::size_t n = 0;
+    int root = -1;
+    for (int p = 0; p < 128; ++p) {
+        if (!captured_[static_cast<std::size_t>(p)]) {
+            continue;
+        }
+        if (root < 0) {
+            root = p;
+        }
+        if (p - root > max_interval) {
+            break;
+        }
+        const std::int64_t t = captured_at_[static_cast<std::size_t>(p)];
+        std::size_t k = n++;
+        while (k > 0 && at[k - 1] > t) { // after the earlier and same-frame (lower) keys
+            seq[k] = seq[k - 1];
+            at[k] = at[k - 1];
+            --k;
+        }
+        seq[k] = p - root;
+        at[k] = t;
+    }
     custom_ = mask_of(captured_);
     shape_ = shape_custom;
+    order_code_ = encode_order(seq.data(), n);
+    order_mask_ = custom_;
+    direction_ = dir_played;
     armed_ = false;
     capturing_ = false;
     captured_.fill(false);
     out.push_param(custom, static_cast<float>(custom_));
     out.push_param(shape, static_cast<float>(shape_custom));
+    out.push_param(order, static_cast<float>(order_code_));
+    out.push_param(order_mask, static_cast<float>(order_mask_));
+    out.push_param(strum_dir, static_cast<float>(dir_played));
     out.push_param(capture, 0.0f);
 }
 
@@ -703,27 +896,35 @@ void ChorderMidiEffect::note(const MidiNote& in, const MidiFxTime& time, MidiNot
     ++keys_down_;
     if (armed_) { // capturing: the chord as played
         capturing_ = true;
-        captured_[key] = true;
+        if (!captured_[key]) { // a key played again keeps its first place
+            captured_[key] = true;
+            captured_at_[key] = time.now;
+        }
         h.pitch[0] = key;
         h.notes = 1;
         send(key, 0, in.velocity, out);
         return;
     }
     std::array<int, max_notes> iv{};
-    const std::size_t n = intervals(shape_, custom_, inversion_, voicing_, iv);
+    std::array<std::uint8_t, max_notes> turn{};
+    const std::size_t n = voiced(shape_, custom_, inversion_, voicing_, order_mask_, order_code_, iv, turn);
+    std::array<std::uint8_t, max_notes> kept_turn{};
     std::size_t m = 0;
     for (std::size_t i = 0; i < n; ++i) {
         const int p = static_cast<int>(key) + iv[i];
         if (p >= 0 && p <= 127) {
             h.pitch[m] = static_cast<std::uint8_t>(p);
             h.sent[m] = false;
+            kept_turn[m] = turn[i];
             ++m;
         }
     }
     h.notes = static_cast<std::uint8_t>(m);
+    std::array<std::uint8_t, max_notes> seq{};
+    strum_order(direction_, kept_turn.data(), m, seq);
     const double beats = sync_beats(sync_);
     for (std::size_t j = 0; j < m; ++j) { // j: place in the strum
-        const std::size_t idx = down_ ? m - 1 - j : j;
+        const std::size_t idx = seq[j];
         const float x = m > 1 ? static_cast<float>(idx) / static_cast<float>(m - 1) : 0.5f;
         const float velocity = std::clamp(in.velocity * (1.0f + tilt_ * (x - 0.5f)), 1.0f / 127.0f, 1.0f);
         const double jd = static_cast<double>(j);
@@ -1376,10 +1577,10 @@ bool MidiFxChain::mod_base(std::size_t slot, std::size_t param, MidiFxType& type
 MidiFxParams MidiFxChain::params_for(const MidiFxUnit& u, std::size_t slot) const noexcept
 {
     MidiFxParams p;
-    const float* sums = mod_on_ ? mod_sums_.data() + slot * midi_fx_param_count : nullptr;
+    const float* sums = mod_on_ ? mod_sums_.data() + slot * midi_fx_mod_params : nullptr;
     for (std::size_t k = 0; k < midi_fx_param_count; ++k) {
         p.values[k] = u.params[k].load(std::memory_order_relaxed);
-        if (sums != nullptr && sums[k] != 0.0f) {
+        if (sums != nullptr && k < midi_fx_mod_params && sums[k] != 0.0f) {
             if (const ModParamSpec* spec = midi_fx_mod_spec(u.type, k)) {
                 p.values[k] = mod_from_unit(*spec, std::clamp(mod_to_unit(*spec, p.values[k]) + sums[k], 0.0f, 1.0f));
             }

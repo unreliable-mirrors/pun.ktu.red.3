@@ -815,7 +815,11 @@ std::vector<std::string> midi_fx_ctl_choices(MidiFxType type, std::size_t ctl)
                 out.emplace_back(ChorderMidiEffect::sync_name(i));
             }
             break;
-        case c_direction: out = {"UP", "DOWN"}; break;
+        case c_direction:
+            for (int i = 0; i < ChorderMidiEffect::direction_count; ++i) {
+                out.emplace_back(ChorderMidiEffect::direction_name(i));
+            }
+            break;
         default: break;
         }
         break;
@@ -909,7 +913,9 @@ MidiFxCtlState midi_fx_ctl_state(MidiFxType type, std::size_t ctl, const MidiFxP
             s.dim = sync != 0; // synced: the ms are not used
             break;
         case c_sync: s.index = sync; break;
-        case c_direction: s.index = iparam(p, ChorderMidiEffect::strum_dir, 0, 1); break;
+        case c_direction:
+            s.index = iparam(p, ChorderMidiEffect::strum_dir, 0, ChorderMidiEffect::direction_count - 1);
+            break;
         case c_tilt: s.value = 100.0f * p.values[ChorderMidiEffect::vel_tilt]; break;
         default: break;
         }

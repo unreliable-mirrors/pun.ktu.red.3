@@ -2000,7 +2000,7 @@ void DeviceSetupComponent::update_chord_controls()
     chord_voicing_.setSelectedId(1 + index(C::voicing, 0, C::voicing_count - 1), juce::dontSendNotification);
     chord_strum_.setValue(static_cast<double>(v[C::strum]), juce::dontSendNotification);
     chord_sync_.setSelectedId(1 + index(C::strum_sync, 0, C::sync_count - 1), juce::dontSendNotification);
-    chord_down_.setToggleState(v[C::strum_dir] >= 0.5f, juce::dontSendNotification);
+    chord_down_.setToggleState(index(C::strum_dir, 0, C::direction_count - 1) == C::dir_down, juce::dontSendNotification);
     chord_tilt_.setValue(static_cast<double>(v[C::vel_tilt]) * 100.0, juce::dontSendNotification);
     chord_capture_.setToggleState(v[C::capture] >= 0.5f, juce::dontSendNotification); // armed until taken
 }
