@@ -24,6 +24,7 @@
 #include <set>
 #include <string>
 #include <tuple>
+#include <utility>
 #include <vector>
 
 using Catch::Approx;
@@ -111,7 +112,7 @@ TEST_CASE("modulator editor: each type's controls", "[ui][modulators]")
               std::vector<ModCtl>{ModCtl::step_glide, ModCtl::step_retrigger});
         CHECK(pun::ui::mod_type_columns(ModType::step) == 2);
         CHECK(pun::ui::mod_ctl_label(ModCtl::step_retrigger) == "Retrig");
-        CHECK(pun::ui::mod_ctl_choices(ModCtl::step_count).size() == 3);
+        CHECK(pun::ui::mod_ctl_choices(ModCtl::step_count).size() == 6); // 3 4 6 8 12 16 (ADR 0324)
         CHECK(pun::ui::mod_ctl_choices(ModCtl::step_length).size() == 5);
     }
     CHECK(mod_type_choices(ModType::none).empty());
@@ -785,8 +786,8 @@ TEST_CASE("modulator editor: STEP's controls, its tap grid, painting and the pla
     // The controls' values and readouts.
     auto s = defaults(ModType::step);
     CHECK(step_count_of(s) == 16);
-    CHECK(mod_ctl_index(ModCtl::step_count, s) == 2);
-    CHECK(mod_ctl_text(ModCtl::step_count, s, 2.0f) == "16");
+    CHECK(mod_ctl_index(ModCtl::step_count, s) == 5); // 16: the last of 3 4 6 8 12 16
+    CHECK(mod_ctl_text(ModCtl::step_count, s, 5.0f) == "16");
     CHECK(mod_ctl_text(ModCtl::step_length, s, 4.0f) == "1 BAR");
     CHECK(mod_ctl_text(ModCtl::step_retrigger, s, 1.0f) == "SCENE");
     CHECK(mod_ctl_value(ModCtl::step_glide, s) == 0.0f);
@@ -913,7 +914,7 @@ TEST_CASE("modulator editor: STEP's controls, its tap grid, painting and the pla
     CHECK(value(0, 1) == 1.0f);
 
     // The controls write their settings.
-    CHECK(set_mod_choice(model, 0, ModCtl::step_count, 0));
+    CHECK(set_mod_choice(model, 0, ModCtl::step_count, 1)); // 4: the second of 3 4 6 8 12 16
     CHECK(engine.modulation().modulator(0).values[at(StepSetting::count)] == 0.0f);
     CHECK(step_count_of(model.modulators().settings[0]) == 4);
     CHECK(set_mod_choice(model, 0, ModCtl::step_length, 3));
@@ -932,13 +933,13 @@ TEST_CASE("modulator editor: STEP's controls, its tap grid, painting and the pla
     CHECK(value(0, 15) == 1.0f);
     painter.release();
     // Back to 16: the values past 4 are still there.
-    CHECK(set_mod_choice(model, 0, ModCtl::step_count, 2));
+    CHECK(set_mod_choice(model, 0, ModCtl::step_count, 5));
     CHECK(value(0, 7) == 0.0f);
     CHECK(value(0, 5) == 1.0f);
 
     // The playing step from the readout: 4 steps a beat each (the grid runs
     // from its origin, 0141), as the engine's modulator_step.
-    CHECK(set_mod_choice(model, 0, ModCtl::step_count, 0));
+    CHECK(set_mod_choice(model, 0, ModCtl::step_count, 1));
     CHECK(set_mod_choice(model, 0, ModCtl::step_length, 2));
     std::vector<float> l(256), r(256);
     float* outputs[] = {l.data(), r.data()};
@@ -973,4 +974,66 @@ TEST_CASE("modulator editor: STEP's controls, its tap grid, painting and the pla
     CHECK(demo_modulator_step(d->bank[8], 130.0, 120.0) == 1);
     CHECK(demo_modulator_step(d->bank[8], 125.0 * 17 + 1.0, 120.0) == 1);
     CHECK(demo_modulator_step(d->bank[1], 130.0, 120.0) == -1);
+}
+
+TEST_CASE("modulator editor: STEP's COUNT offers 3 4 6 8 12 16 in that order; the stored values of 4 8 16 stay",
+          "[ui][modulators]")
+{
+    // Issue #284 (ADR 0324): 3, 6 and 12 are stored after 4, 8 and 16 (so
+    // old sets keep their count), but offered in ascending order, and a
+    // press (a mapped button, a tap) steps through them in that order.
+    using namespace pun::ui;
+    using pun::engine::StepCount;
+    using pun::engine::StepSetting;
+    const auto names = mod_ctl_choices(ModCtl::step_count);
+    CHECK(std::vector<std::string>(names.begin(), names.end()) ==
+          std::vector<std::string>{"3", "4", "6", "8", "12", "16"});
+    const std::vector<std::size_t> counts{3, 4, 6, 8, 12, 16};
+    const std::vector<StepCount> stored{StepCount::three, StepCount::four,   StepCount::six,
+                                        StepCount::eight, StepCount::twelve, StepCount::sixteen};
+    CHECK(static_cast<int>(StepCount::four) == 0); // the old sets' values
+    CHECK(static_cast<int>(StepCount::eight) == 1);
+    CHECK(static_cast<int>(StepCount::sixteen) == 2);
+    auto s = defaults(ModType::step);
+    for (std::size_t i = 0; i < counts.size(); ++i) {
+        CAPTURE(i);
+        s.values[at(StepSetting::count)] = static_cast<float>(stored[i]);
+        CHECK(step_count_of(s) == counts[i]);
+        CHECK(mod_ctl_index(ModCtl::step_count, s) == static_cast<int>(i));
+        CHECK(mod_ctl_value(ModCtl::step_count, s) == static_cast<float>(i));
+        CHECK(mod_ctl_setting_value(ModCtl::step_count, s, static_cast<float>(i)) == static_cast<float>(stored[i]));
+        CHECK(mod_ctl_text(ModCtl::step_count, s, static_cast<float>(i)) == std::to_string(counts[i]));
+        CHECK(modulator_summary(s).rfind(std::to_string(counts[i]) + " STEPS", 0) == 0);
+    }
+    // Beat marks: a beat of the count's usual length (1/16, 1/8, 1/4).
+    for (const auto& [count, every] : std::vector<std::pair<std::size_t, std::size_t>>{
+             {16, 4}, {12, 4}, {8, 2}, {6, 2}, {4, 1}, {3, 1}}) {
+        for (std::size_t k = 0; k < count; ++k) {
+            CAPTURE(count, k);
+            CHECK(step_on_beat(k, count) == (k % every == 0));
+        }
+    }
+
+    // Through an engine: each choice writes its stored value; a press steps
+    // 16 -> 3 -> 4 -> 6 -> 8 -> 12 -> 16.
+    pun::engine::Engine engine;
+    engine.prepare(48000.0, 256);
+    ViewModel model(engine, [&](const pun::engine::Command& c) { return engine.push_command(c); });
+    (void)model.update(0.0);
+    REQUIRE(set_mod_type(model, 0, ModType::step));
+    const auto count_value = [&] { return engine.modulation().modulator(0).values[at(StepSetting::count)]; };
+    for (std::size_t i = 0; i < counts.size(); ++i) {
+        CAPTURE(i);
+        CHECK(set_mod_choice(model, 0, ModCtl::step_count, static_cast<int>(i)));
+        CHECK(count_value() == static_cast<float>(stored[i]));
+        CHECK(step_count_of(model.modulators().settings[0]) == counts[i]);
+    }
+    CHECK_FALSE(set_mod_choice(model, 0, ModCtl::step_count, 6));
+    ModulatorsUi ui;
+    std::vector<std::size_t> pressed;
+    for (int k = 0; k < 6; ++k) {
+        CHECK(perform_mod_action(model, ui, {ModAction::Kind::ctl, 0, ModCtl::step_count}));
+        pressed.push_back(step_count_of(model.modulators().settings[0]));
+    }
+    CHECK(pressed == counts); // from 16: wraps to 3, then up
 }

@@ -363,7 +363,8 @@ TEST_CASE("modulator editor ui: STEP's tap grid tapped and dragged through a rea
     CHECK(engine.modulator_step(8) >= 0);
     CHECK(grid.playing() == engine.modulator_step(8));
 
-    // Count tapped: 16 -> 4 (wraps); the grid shows 4 wide steps.
+    // Count tapped: 16 -> 3 (wraps to the first of 3 4 6 8 12 16, stored 3);
+    // the grid shows 3 wide steps.
     {
         auto& count = *tab.choice(ModCtl::step_count);
         const auto p = window.getLocalPoint(&count, count.getLocalBounds().getCentre());
@@ -372,8 +373,8 @@ TEST_CASE("modulator editor ui: STEP's tap grid tapped and dragged through a rea
         mouse(p, juce::ModifierKeys());
         frame();
     }
-    CHECK(engine.modulation().modulator(8).values[0] == 0.0f);
-    CHECK(grid.count() == 4);
+    CHECK(engine.modulation().modulator(8).values[0] == static_cast<float>(pun::engine::StepCount::three));
+    CHECK(grid.count() == 3);
     CHECK(grid.grid().step[0].w > 80);
 
     CHECK_FALSE(tab.hasKeyboardFocus(true));
@@ -612,7 +613,7 @@ TEST_CASE("modulator editor ui: the parts' callbacks, the layout and learn picks
     // The playing step: from the view (the readout; here not rendered: -1).
     CHECK(grid.playing() == model.modulators().step[1]);
     // The controls: Count to 4 (the grid follows), Glide, Retrig.
-    tab.choice(ModCtl::step_count)->on_change(0);
+    tab.choice(ModCtl::step_count)->on_change(1);
     frame();
     CHECK(grid.count() == 4);
     CHECK(grid.grid().step[0].w > 100);
@@ -637,7 +638,7 @@ TEST_CASE("modulator editor ui: the parts' callbacks, the layout and learn picks
     learn.stop();
     frame();
     // 1280: the grid still has 20 px steps at 16.
-    tab.choice(ModCtl::step_count)->on_change(2);
+    tab.choice(ModCtl::step_count)->on_change(5);
     tab.setBounds(0, 0, 1096, 220);
     frame();
     CHECK(grid.count() == 16);

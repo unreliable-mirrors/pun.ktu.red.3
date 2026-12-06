@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-only
 // Copyright (C) 2026 unreliable-mirrors
 
-// The STEP modulator (issue #113, ADR 0064, 0141): 4, 8 or 16 step values
+// The STEP modulator (issue #113, ADR 0064, 0141): 3, 4, 6, 8, 12 or 16 step
+// values (3, 6 and 12: issue #284, ADR 0324)
 // played one after the other, each a 1/16, 1/8, 1/4, 1/2 or a bar of the
 // grid, with an optional linear fixed-time glide between them. The playing
 // step is floor((beat - anchor) / length) mod count, the anchor being the
@@ -14,10 +15,12 @@
 #include "support/realtime_stress.hpp"
 #include "support/test_samples.hpp"
 
+#include <pun/engine/clip.hpp>
 #include <pun/engine/clock.hpp>
 #include <pun/engine/engine.hpp>
 #include <pun/engine/mod_matrix.hpp>
 #include <pun/engine/mod_params.hpp>
+#include <pun/engine/scene.hpp>
 
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
@@ -27,6 +30,7 @@
 #include <cmath>
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <set>
 #include <vector>
 
@@ -226,13 +230,32 @@ TEST_CASE("step: settings default and clamp; the lengths and the setting slots",
     CHECK(step_count_of(StepCount::four) == 4);
     CHECK(step_count_of(StepCount::eight) == 8);
     CHECK(step_count_of(StepCount::sixteen) == 16);
+    // Issue #284 (ADR 0324): 3, 6 and 12 stored after 16, offered ascending.
+    CHECK(step_count_of(StepCount::three) == 3);
+    CHECK(step_count_of(StepCount::six) == 6);
+    CHECK(step_count_of(StepCount::twelve) == 12);
+    CHECK(static_cast<int>(StepCount::four) == 0); // the old sets' values
+    CHECK(static_cast<int>(StepCount::eight) == 1);
+    CHECK(static_cast<int>(StepCount::sixteen) == 2);
+    CHECK(static_cast<int>(StepCount::three) == 3);
+    CHECK(static_cast<int>(StepCount::six) == 4);
+    CHECK(static_cast<int>(StepCount::twelve) == 5);
+    STATIC_REQUIRE(step_count_choices == 6);
+    const std::array<std::size_t, 6> ascending{3, 4, 6, 8, 12, 16};
+    for (std::size_t i = 0; i < step_count_choices; ++i) {
+        CHECK(step_count_rank(step_counts_ascending[i]) == i);
+        CHECK(step_count_of(step_counts_ascending[i]) == ascending[i]);
+        CHECK(step_count_of_stored(static_cast<std::size_t>(step_counts_ascending[i])) == ascending[i]);
+    }
+    CHECK(step_count_of_stored(9) == 12); // past the last: the last stored value's
 
     const auto clamp = [](std::size_t s, float x) {
         REQUIRE(clamp_modulator_setting(ModType::step, s, x));
         return x;
     };
     const auto at = [](StepSetting s) { return static_cast<std::size_t>(s); };
-    CHECK(clamp(at(StepSetting::count), 7.0f) == 2.0f);
+    CHECK(clamp(at(StepSetting::count), 7.0f) == 5.0f); // 12, the last stored (ADR 0324)
+    CHECK(clamp(at(StepSetting::count), 2.6f) == 3.0f);  // 3 steps
     CHECK(clamp(at(StepSetting::count), 0.6f) == 1.0f);
     CHECK(clamp(at(StepSetting::length), 9.0f) == 4.0f);
     CHECK(clamp(at(StepSetting::length), -1.0f) == 0.0f);
@@ -268,7 +291,7 @@ TEST_CASE("step: hard steps change exactly at the boundaries, every count and le
 {
     const double tempos[] = {120.0, 97.3, 174.0, 60.0, 133.7};
     const auto bpm_at = [&](std::int64_t f) { return tempos[(f / 20000) % 5]; };
-    for (const StepCount count : {StepCount::four, StepCount::eight, StepCount::sixteen}) {
+    for (const StepCount count : step_counts_ascending) {
         const std::size_t n = step_count_of(count);
         for (std::size_t length = 0; length < step_length_count; ++length) {
             for (const auto& sizes : block_sizes) {
@@ -458,7 +481,7 @@ TEST_CASE("step: running, tapped and retriggered does not allocate or lock",
         engine.publish(0, pun::test::sampler_snapshot(pun::test::dc_sample(0.25f, 48000), 60,
                                                       pun::test::instant_envelope()));
         for (std::uint8_t m = 0; m < 8; ++m) {
-            const ModulatorSettings s = step_mod(static_cast<StepCount>(m % 3), m % 5, 10.0f * m,
+            const ModulatorSettings s = step_mod(static_cast<StepCount>(m % step_count_choices), m % 5, 10.0f * m,
                                                  m % 2 == 0 ? StepRetrigger::free : StepRetrigger::scene);
             REQUIRE(engine.set_modulator(m, s) == ModResult::ok);
             ModAssignment a;
@@ -489,5 +512,142 @@ TEST_CASE("step: running, tapped and retriggered does not allocate or lock",
             (void)engine.modulator_step(m);
         }
         CHECK(log.total() == 0);
+    }
+}
+
+namespace {
+
+// Issue #284 (ADR 0324): 12 x 1/16, 6 x 1/8 and 3 x 1/4 are one 3/4 bar.
+struct BarCount {
+    StepCount count;
+    std::size_t length;
+};
+constexpr std::array<BarCount, 3> bar_counts{{{StepCount::twelve, 0}, {StepCount::six, 1}, {StepCount::three, 2}}};
+
+// An engine at 48 kHz, 32-frame blocks (one sub-block each), M1 a STEP of
+// `bc` (step i's value value_of(i)) on track 0's Level.
+std::unique_ptr<Engine> step_engine(const BarCount& bc, StepRetrigger retrigger)
+{
+    auto engine = std::make_unique<Engine>(manual_config());
+    engine->prepare(rate, 32);
+    REQUIRE(engine->set_modulator(0, step_mod(bc.count, bc.length, 0.0f, retrigger)) == ModResult::ok);
+    ModAssignment a;
+    a.modulator = 0;
+    a.target = channel_address(0, ChannelParam::level);
+    a.from = 0.0f;
+    a.to = 0.5f;
+    REQUIRE(engine->assign_modulation(a) == ModResult::ok);
+    return engine;
+}
+
+// Renders one 32-frame block; true if a scene started in it.
+bool block32(Engine& engine)
+{
+    float l[32];
+    float r[32];
+    float* outputs[] = {l, r};
+    engine.render(nullptr, 0, outputs, 2, 32);
+    bool started = false;
+    Event e{};
+    while (engine.pop_event(e)) {
+        started = started || (e.type == EventType::scene_launch &&
+                               e.payload.scene_launch.kind == pun::engine::SceneLaunchKind::started);
+    }
+    return started;
+}
+
+// Checks one block: the playing step is the step of the block's first
+// frame counted from the bar line `bar_line` (beats), in bars of 3 beats;
+// right after each bar line it is step 1. Blocks within a hair of a step
+// boundary are skipped (the frame's beat is a double). Counts the bar lines.
+void check_in_bar(const Engine& engine, const BarCount& bc, double bar_line, std::size_t& bars)
+{
+    const double beat = engine.grid_beat_position() - bar_line; // the block's first frame
+    const double len = step_length_beats(bc.length, 3);
+    const auto n = static_cast<std::int64_t>(step_count_of(bc.count));
+    REQUIRE(static_cast<double>(n) * len == 3.0); // one 3/4 bar
+    const double in_bar = beat - 3.0 * std::floor(beat / 3.0 + 1e-9);
+    const double in_step = in_bar - len * std::floor(in_bar / len + 1e-9);
+    if (in_step < 1e-6 || len - in_step < 1e-6) {
+        return;
+    }
+    const auto expected = static_cast<int>(std::floor(in_bar / len + 1e-9));
+    INFO("beat " << beat << " from the bar line, " << in_bar << " into the bar");
+    REQUIRE(engine.modulator_step(0) == expected);
+    REQUIRE(engine.modulator_output(0) == value_of(static_cast<std::size_t>(expected)));
+    if (in_bar < len && in_bar < 2.0 / 750.0) { // the first block after a bar line
+        ++bars;
+    }
+}
+
+ClipContents one_bar_clip(std::uint8_t pitch)
+{
+    ClipContents c;
+    c.beats = 4;
+    ClipNote note;
+    note.pitch = pitch;
+    note.start = 0;
+    note.length = 240;
+    note.velocity = 127;
+    c.notes = {note};
+    return c;
+}
+
+} // namespace
+
+TEST_CASE("step: 12 x 1/16, 6 x 1/8 and 3 x 1/4 loop on each 3/4 bar line, FREE from the start, SCENE from a launch",
+          "[modulation][step][meter][engine]")
+{
+    for (const BarCount& bc : bar_counts) {
+        CAPTURE(step_count_of(bc.count), bc.length);
+        // FREE, in 3/4 from the first bar line: step 1 on every bar line.
+        {
+            auto engine = step_engine(bc, StepRetrigger::free);
+            REQUIRE(engine->push_command(Command::make_set_beats_per_bar(3)));
+            REQUIRE(engine->push_command(Command::make_transport(TransportAction::start)));
+            std::size_t bars = 0;
+            for (int b = 0; b < 18000; ++b) { // 576000 frames: 24 beats, 8 bars of 3/4
+                (void)block32(*engine);
+                REQUIRE(engine->beats_per_bar() == 3);
+                REQUIRE(engine->meter_beat() == 0);
+                check_in_bar(*engine, bc, 0.0, bars);
+            }
+            CHECK(bars >= 7);
+        }
+        // SCENE, after a change to 3/4 mid-play (from beat 4, so bar lines
+        // at 4, 7, 10 ...): a scene launched on the 3/4 bar at beat 7 starts
+        // step 1 there, and the pattern meets every bar line after it.
+        {
+            auto engine = step_engine(bc, StepRetrigger::scene);
+            engine->publish(0, pun::test::sampler_snapshot(pun::test::dc_sample(0.25f, 480000), 60,
+                                                           pun::test::instant_envelope()));
+            const ClipId clip = engine->clip_store().create(one_bar_clip(60));
+            SceneContents contents;
+            contents.slots = {clip};
+            const SceneId scene = engine->create_scene(contents);
+            const auto gen = engine->scene_store().generation();
+            REQUIRE(engine->push_command(Command::make_transport(TransportAction::start)));
+            std::size_t bars = 0;
+            std::int64_t frame = 0;
+            std::int64_t started_at = -1;
+            for (int b = 0; b < 24000; ++b, frame += 32) { // 32 beats
+                if (frame == 9984) {
+                    REQUIRE(engine->push_command(Command::make_set_beats_per_bar(3))); // lands on beat 4
+                }
+                if (frame == 150016) {
+                    REQUIRE(engine->push_command(Command::make_launch_scene(scene, gen, LaunchQuantize::bar)));
+                }
+                if (block32(*engine) && started_at < 0) {
+                    started_at = frame;
+                }
+                if (started_at >= 0) {
+                    check_in_bar(*engine, bc, 7.0, bars);
+                }
+            }
+            CHECK(engine->beats_per_bar() == 3);
+            CHECK(engine->meter_beat() == 4);
+            CHECK(started_at == 7 * 24000); // the 3/4 bar line at beat 7
+            CHECK(bars >= 7);
+        }
     }
 }

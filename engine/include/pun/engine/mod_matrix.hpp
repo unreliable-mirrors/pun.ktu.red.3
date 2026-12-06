@@ -244,7 +244,7 @@ inline constexpr float random_smoothing_max_ms = 5000.0f;
 [[nodiscard]] float random_value(std::uint32_t seed, std::size_t modulator, std::int64_t k) noexcept;
 
 // STEP's settings (issue #113, ADR 0064, 0141). Choices are whole numbers.
-// - count: StepCount 4, 8 or 16 steps (stored as 0, 1, 2).
+// - count: StepCount 3, 4, 6, 8, 12 or 16 steps (stored as 3, 0, 4, 1, 5, 2).
 // - length: each step's length on the bar grid, 0..4: 1/16, 1/8, 1/4, 1/2,
 //   1 bar (RANDOM's divisions).
 // - glide_ms: 0..5000 ms, a linear glide to each step's value that takes
@@ -257,23 +257,56 @@ inline constexpr float random_smoothing_max_ms = 5000.0f;
 // being the grid's origin (FREE) or the beat of the last scene launch
 // (SCENE): FREE repeats from any start, at any block size.
 enum class StepSetting : std::uint8_t { count, length, glide_ms, retrigger, value_0 };
-enum class StepCount : std::uint8_t { four, eight, sixteen };
+// The stored values of 4, 8 and 16 stay 0, 1, 2 (old sets keep their count);
+// 3, 6 and 12 are new values after them (issue #284, ADR 0324). The order
+// the editor, MIDI mapping and the panel knobs step through is ascending:
+// step_counts_ascending.
+enum class StepCount : std::uint8_t { four, eight, sixteen, three, six, twelve };
 enum class StepRetrigger : std::uint8_t { free, scene };
 inline constexpr std::size_t step_max_count = 16;
+inline constexpr std::size_t step_count_choices = 6; // StepCount's values
 inline constexpr std::size_t step_length_count = 5;
 inline constexpr std::size_t step_default_count = 2;  // 16 steps
 inline constexpr std::size_t step_default_length = 0; // 1/16
 inline constexpr float step_glide_max_ms = 5000.0f;
+// The counts in the order they are offered: 3, 4, 6, 8, 12, 16.
+inline constexpr std::array<StepCount, step_count_choices> step_counts_ascending{
+    StepCount::three, StepCount::four, StepCount::six, StepCount::eight, StepCount::twelve, StepCount::sixteen};
 // The setting that holds step `i` (0..15).
 [[nodiscard]] constexpr std::size_t step_value_setting(std::size_t i) noexcept
 {
     return static_cast<std::size_t>(StepSetting::value_0) + i;
 }
-// 4, 8 or 16.
+// 3, 4, 6, 8, 12 or 16.
 [[nodiscard]] constexpr std::size_t step_count_of(StepCount count) noexcept
 {
-    return count == StepCount::four ? 4u : count == StepCount::eight ? 8u : 16u;
+    switch (count) {
+    case StepCount::three: return 3u;
+    case StepCount::four: return 4u;
+    case StepCount::six: return 6u;
+    case StepCount::eight: return 8u;
+    case StepCount::twelve: return 12u;
+    case StepCount::sixteen: break;
+    }
+    return 16u;
 }
+// The count a stored value (a whole number, StepCount) stands for; a value
+// past the last is the last's (12).
+[[nodiscard]] constexpr std::size_t step_count_of_stored(std::size_t stored) noexcept
+{
+    return step_count_of(static_cast<StepCount>(stored < step_count_choices ? stored : step_count_choices - 1));
+}
+// A count's place in step_counts_ascending (0..5).
+[[nodiscard]] constexpr std::size_t step_count_rank(StepCount count) noexcept
+{
+    for (std::size_t i = 0; i < step_counts_ascending.size(); ++i) {
+        if (step_counts_ascending[i] == count) {
+            return i;
+        }
+    }
+    return step_counts_ascending.size() - 1;
+}
+static_assert(step_count_of(step_counts_ascending[0]) == 3 && step_count_of(step_counts_ascending[5]) == 16);
 // A step's length in beats: 1/4, 1/2, 1, 2, or a bar of `beats_per_bar`.
 [[nodiscard]] double step_length_beats(std::size_t length, std::uint32_t beats_per_bar) noexcept;
 static_assert(step_value_setting(step_max_count - 1) < mod_setting_count);

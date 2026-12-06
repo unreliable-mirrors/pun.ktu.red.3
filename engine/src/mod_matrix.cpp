@@ -262,7 +262,7 @@ bool clamp_modulator_setting(ModType type, std::size_t setting, float& value) no
     }
     if (type == ModType::step) {
         switch (setting) {
-        case at(StepSetting::count): value = choice(value, 3.0f); break;
+        case at(StepSetting::count): value = choice(value, static_cast<float>(step_count_choices)); break;
         case at(StepSetting::length): value = choice(value, static_cast<float>(step_length_count)); break;
         case at(StepSetting::glide_ms): value = std::clamp(value, 0.0f, step_glide_max_ms); break;
         case at(StepSetting::retrigger): value = choice(value, 2.0f); break;
@@ -1018,7 +1018,7 @@ double ModMatrix::step_value(std::size_t m, std::int64_t period) const noexcept
 {
     const auto& v = values(m);
     const auto count = static_cast<std::int64_t>(
-        step_count_of(static_cast<StepCount>(std::min<std::size_t>(index_of(v[at(StepSetting::count)]), 2))));
+        step_count_of_stored(index_of(v[at(StepSetting::count)])));
     const std::int64_t i = ((period % count) + count) % count;
     return v[step_value_setting(static_cast<std::size_t>(i))];
 }
@@ -1048,7 +1048,7 @@ void ModMatrix::step_grid(std::size_t m, std::uint32_t start) noexcept
     st.stp_synced = true;
     st.stp_dirty = false;
     const auto count = static_cast<std::int64_t>(
-        step_count_of(static_cast<StepCount>(std::min<std::size_t>(index_of(v[at(StepSetting::count)]), 2))));
+        step_count_of_stored(index_of(v[at(StepSetting::count)])));
     st.stp_index = static_cast<int>(((p % count) + count) % count);
     if (synced && p == was && !dirty) {
         return;

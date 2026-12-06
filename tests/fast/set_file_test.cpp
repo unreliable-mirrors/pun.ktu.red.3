@@ -34,6 +34,7 @@
 #include <limits>
 #include <memory>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace fs = std::filesystem;
@@ -2227,4 +2228,49 @@ TEST_CASE("a SCENE modulator and its per-scene values round-trip through set.jso
     CHECK(o.modulators.scene_values[0].empty());
     CHECK(o.modulators.scene_values[1] == std::vector<ModSceneValue>{{3, 0.25f}, {7, 1.0f}});
     CHECK(o.modulators.scene_values[2].empty());
+}
+
+TEST_CASE("STEP's counts 3, 6 and 12 round-trip through set.json; an old set's 4, 8 and 16 read as saved",
+          "[sets][file][step]")
+{
+    // Issue #284 (ADR 0324): "count" is the stored StepCount. 4, 8 and 16
+    // keep 0, 1 and 2 (the sets saved before), 3, 6 and 12 are 3, 4, 5.
+    using pun::engine::ModType;
+    using pun::engine::StepCount;
+    using pun::engine::StepSetting;
+    const std::vector<std::pair<StepCount, std::size_t>> counts{
+        {StepCount::four, 4}, {StepCount::eight, 8}, {StepCount::sixteen, 16},
+        {StepCount::three, 3}, {StepCount::six, 6}, {StepCount::twelve, 12}};
+    const auto count_at = static_cast<std::size_t>(StepSetting::count);
+    SetState s;
+    for (std::size_t m = 0; m < counts.size(); ++m) {
+        auto& slot = s.modulators.slots[m];
+        slot = pun::engine::default_modulator_settings(ModType::step);
+        slot.values[count_at] = static_cast<float>(counts[m].first);
+        slot.values[pun::engine::step_value_setting(m)] = 0.5f;
+    }
+    const std::string text = SetFile::to_json(s);
+    const juce::var json = juce::JSON::parse(juce::String(text));
+    for (std::size_t m = 0; m < counts.size(); ++m) {
+        CAPTURE(m);
+        CHECK(static_cast<int>(json["modulators"]["slots"][static_cast<int>(m)]["count"]) ==
+              static_cast<int>(counts[m].first));
+    }
+    CHECK(static_cast<int>(json["modulators"]["slots"][0]["count"]) == 0); // 4, as before
+    CHECK(static_cast<int>(json["modulators"]["slots"][1]["count"]) == 1); // 8
+    CHECK(static_cast<int>(json["modulators"]["slots"][2]["count"]) == 2); // 16
+    const auto read = SetFile::from_json(text);
+    REQUIRE(read.state.has_value());
+    CHECK(read.state->modulators == s.modulators);
+
+    // Opened in an engine, each plays its count.
+    pun::engine::Engine engine(manual_config());
+    engine.prepare(48000.0, 64);
+    REQUIRE(engine.restore_set(*read.state));
+    CHECK(engine.capture_set().modulators == s.modulators);
+    for (std::size_t m = 0; m < counts.size(); ++m) {
+        CAPTURE(m);
+        const float v = engine.modulation().modulator(m).values[count_at];
+        CHECK(pun::engine::step_count_of_stored(static_cast<std::size_t>(v)) == counts[m].second);
+    }
 }

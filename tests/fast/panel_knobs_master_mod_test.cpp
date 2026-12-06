@@ -270,7 +270,7 @@ TEST_CASE("panel knobs modulators: the editor's panel id and each type's control
         CHECK(names[n + 2] == (n == 16 ? "mod_m09_step_v16" : (n == 8 ? "mod_m09_step_v08" : "mod_m09_step_v04")));
         CHECK(names[n + 3] == "mod_m09_step_glide");
         CHECK(names[n + 4] == "mod_m09_step_retrigger");
-        CHECK(p.kind_of(1) == KnobControlKind::choice(3));
+        CHECK(p.kind_of(1) == KnobControlKind::choice(6)); // 3 4 6 8 12 16
         CHECK(p.kind_of(2) == KnobControlKind::choice(5));
         CHECK_FALSE(p.kind_of(3).stepped());
         CHECK(p.kind_of(n + 4) == KnobControlKind::choice(2));

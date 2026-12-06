@@ -247,7 +247,8 @@ struct StepGridLayout {
 [[nodiscard]] float step_value_at(const StepGridLayout& grid, int y) noexcept;
 // A bar's filled height in a column of `h` px.
 [[nodiscard]] int step_bar_fill(float value, int h) noexcept;
-// A beat mark under the step: every 4th step at 16, every 2nd at 8, each at 4.
+// A beat mark under the step: every 4th step at 16 and 12, every 2nd at 8 and
+// 6, each at 4 and 3 (a count's usual length: 1/16, 1/8, 1/4; ADR 0324).
 [[nodiscard]] bool step_on_beat(std::size_t step, std::size_t count) noexcept;
 
 // SCENE's grid inside ModEditorLayout::grid (issue #259, ADR 0303), its own
@@ -409,7 +410,7 @@ enum class ModCtl : std::uint8_t {
     note_release,    // choice: HOLD FALL (not for AFTERTOUCH)
     note_track,      // knob: T01 .. T16, SEL
     // STEP (issue #123; 0141); its step values are the tap grid's.
-    step_count,      // choice: 4 8 16
+    step_count,      // choice: 3 4 6 8 12 16 (ADR 0324)
     step_length,     // choice: 1/16 1/8 1/4 1/2 1 BAR
     step_glide,      // knob: 0 .. 5000 MS (log from 1 ms)
     step_retrigger,  // choice: FREE SCENE

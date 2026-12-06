@@ -187,7 +187,7 @@ std::string modulator_summary(const ModulatorSettings& s)
     }
     case ModType::step: {
         using engine::StepSetting;
-        const auto count = engine::step_count_of(static_cast<engine::StepCount>(std::clamp(choice(s, StepSetting::count), 0, 2)));
+        const auto count = engine::step_count_of_stored(static_cast<std::size_t>(std::max(0, choice(s, StepSetting::count))));
         const bool scene = choice(s, StepSetting::retrigger) == static_cast<int>(engine::StepRetrigger::scene);
         return join({std::to_string(count) + " STEPS", std::string(pick(grid_names, choice(s, StepSetting::length))),
                      scene ? "SCENE" : ""});
@@ -453,7 +453,7 @@ ModEditorLayout layout_mod_editor(const Rect& E, BottomHeight height, ModType ty
 std::size_t step_count_of(const ModulatorSettings& s) noexcept
 {
     using engine::StepSetting;
-    return engine::step_count_of(static_cast<engine::StepCount>(std::clamp(choice(s, StepSetting::count), 0, 2)));
+    return engine::step_count_of_stored(static_cast<std::size_t>(std::max(0, choice(s, StepSetting::count))));
 }
 
 StepGridLayout layout_step_grid(const Rect& grid, std::size_t count)
@@ -506,7 +506,7 @@ int step_bar_fill(float value, int h) noexcept
 
 bool step_on_beat(std::size_t step, std::size_t count) noexcept
 {
-    const std::size_t every = count >= 16 ? 4 : count >= 8 ? 2 : 1;
+    const std::size_t every = count >= 12 ? 4 : count >= 6 ? 2 : 1;
     return step % every == 0;
 }
 
@@ -721,7 +721,22 @@ constexpr std::array<std::string_view, 2> env_mode_choices{"ADSR", "AD"};
 constexpr std::array<std::string_view, 3> env_every_choices{"1/4", "1/2", "1 BAR"};
 constexpr std::array<std::string_view, 4> note_source_choices{"VELOCITY", "PITCH", "NOTE NUMBER", "AFTERTOUCH"};
 constexpr std::array<std::string_view, 2> note_release_choices{"HOLD", "FALL"};
-constexpr std::array<std::string_view, 3> step_count_choices{"4", "8", "16"};
+// The counts in the order offered (engine::step_counts_ascending, ADR 0324).
+constexpr std::array<std::string_view, engine::step_count_choices> step_count_names{"3", "4", "6", "8", "12", "16"};
+
+// COUNT's place in the order offered, and the stored value at a place
+// (ADR 0324: the stored values of 4, 8, 16 come first, 3, 6, 12 after).
+int step_count_index(const ModulatorSettings& s) noexcept
+{
+    const auto stored = std::clamp(choice(s, StepSetting::count), 0, static_cast<int>(engine::step_count_choices) - 1);
+    return static_cast<int>(engine::step_count_rank(static_cast<engine::StepCount>(stored)));
+}
+
+float step_count_stored(int index) noexcept
+{
+    const auto i = std::clamp(index, 0, static_cast<int>(engine::step_count_choices) - 1);
+    return static_cast<float>(engine::step_counts_ascending[static_cast<std::size_t>(i)]);
+}
 constexpr std::array<std::string_view, 2> step_retrigger_choices{"FREE", "SCENE"};
 
 bool env_grid(const ModulatorSettings& s) noexcept
@@ -1071,7 +1086,7 @@ std::span<const std::string_view> mod_ctl_choices(ModCtl ctl) noexcept
     case ModCtl::env_every: return env_every_choices;
     case ModCtl::note_source: return note_source_choices;
     case ModCtl::note_release: return note_release_choices;
-    case ModCtl::step_count: return step_count_choices;
+    case ModCtl::step_count: return step_count_names;
     case ModCtl::step_length: return grid_names;
     case ModCtl::step_retrigger: return step_retrigger_choices;
     default: return {};
@@ -1083,6 +1098,9 @@ int mod_ctl_index(ModCtl ctl, const ModulatorSettings& s) noexcept
     const auto n = static_cast<int>(mod_ctl_choices(ctl).size());
     if (n == 0) {
         return 0;
+    }
+    if (ctl == ModCtl::step_count) {
+        return step_count_index(s);
     }
     return std::clamp(static_cast<int>(std::lround(s.values[mod_ctl_setting(ctl, s)])), 0, n - 1);
 }
@@ -1149,6 +1167,7 @@ float mod_ctl_value(ModCtl ctl, const ModulatorSettings& s) noexcept
     case ModCtl::scene_default:
     case ModCtl::env_sustain:
     case ModCtl::env_velocity: return v * 100.0f;
+    case ModCtl::step_count: return static_cast<float>(step_count_index(s)); // its place in the order offered
     default: return v;
     }
 }
@@ -1181,6 +1200,7 @@ float mod_ctl_setting_value(ModCtl ctl, const ModulatorSettings& s, float value)
     case ModCtl::lfo_phase: return std::clamp(value, 0.0f, 360.0f);
     case ModCtl::note_low:
     case ModCtl::note_high: return std::clamp(std::round(value), 0.0f, engine::note_window_max); // whole notes
+    case ModCtl::step_count: return step_count_stored(static_cast<int>(std::lround(value)));
     default: return value; // a choice's index
     }
 }
@@ -1221,6 +1241,7 @@ std::string mod_ctl_text(ModCtl ctl, const ModulatorSettings& s, float value)
         const int n = static_cast<int>(std::lround(v));
         return note_pitched(s) ? note_name(n) : std::to_string(n); // C3 = 60
     }
+    case ModCtl::step_count: return std::string(pick(step_count_names, static_cast<int>(std::lround(value))));
     default: break;
     }
     const auto names = mod_ctl_choices(ctl);
@@ -1249,7 +1270,8 @@ bool set_mod_choice(ViewModel& model, std::size_t modulator, ModCtl ctl, int ind
     if (s.type != mod_ctl_type(ctl) || index < 0 || index >= n) {
         return false;
     }
-    return model.set_modulator_setting(modulator, mod_ctl_setting(ctl, s), static_cast<float>(index));
+    return model.set_modulator_setting(modulator, mod_ctl_setting(ctl, s),
+                                      ctl == ModCtl::step_count ? step_count_stored(index) : static_cast<float>(index));
 }
 
 bool press_mod_choice(ViewModel& model, std::size_t modulator, ModCtl ctl)
