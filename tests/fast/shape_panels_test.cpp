@@ -68,7 +68,7 @@ TEST_CASE("shape panels: each group's controls, choices and switches in reading 
     // Issue #241 (ADR 0279): the choices and the ON squares join the tiles.
     const ShapeSoundView sample{};
     CHECK(names(ShapeGroup::pitch, EnvView::amp, sample) ==
-          Names{"shape_sound", "shape_play", "shape_time_mode", "shape_time", "shape_root_fine"});
+          Names{"shape_sound", "shape_play", "shape_time_mode", "shape_time", "shape_vari", "shape_root_fine"});
     CHECK(names(ShapeGroup::loop, EnvView::amp, sample) == Names{"shape_direction", "shape_loop", "shape_crossfade"});
     CHECK(names(ShapeGroup::env, EnvView::amp, sample) ==
           Names{"shape_envelope", "shape_attack", "shape_decay", "shape_sustain", "shape_release"});
@@ -124,17 +124,17 @@ TEST_CASE("shape panels: an oscillator, a keymap, SLICES and WARP keep the group
     ShapeSoundView osc{};
     osc.osc = true;
     CHECK(names(ShapeGroup::pitch, EnvView::amp, osc) ==
-          Names{"shape_sound", "shape_osc_wave", "shape_a_oct", "shape_a_cents"});
+          Names{"shape_sound", "shape_osc_wave", "shape_a_oct", "shape_vari", "shape_a_cents"});
     CHECK(names(ShapeGroup::loop, EnvView::amp, osc) == Names{"shape_direction", "shape_osc_free"});
     CHECK(names(ShapeGroup::fm, EnvView::amp, osc).size() == 4);
     osc.target = SoundSlot::b;
     CHECK(names(ShapeGroup::pitch, EnvView::amp, osc) ==
-          Names{"shape_sound", "shape_osc_wave", "shape_b_oct", "shape_b_cents"});
+          Names{"shape_sound", "shape_osc_wave", "shape_b_oct", "shape_vari", "shape_b_cents"});
 
-    // A keymap: TIME, ROOT and the loop hidden; Sound and the direction stay.
+    // A keymap: TIME, ROOT and the loop hidden; Sound, Vari (issue #297) and the direction stay.
     ShapeSoundView keymap{};
     keymap.keymap = true;
-    CHECK(names(ShapeGroup::pitch, EnvView::amp, keymap) == Names{"shape_sound"});
+    CHECK(names(ShapeGroup::pitch, EnvView::amp, keymap) == Names{"shape_sound", "shape_vari"});
     CHECK(names(ShapeGroup::loop, EnvView::amp, keymap) == Names{"shape_direction"});
     CHECK(names(ShapeGroup::env, EnvView::filter, keymap).size() == 6);
     CHECK(names(ShapeGroup::filter, EnvView::amp, keymap).size() == 4);
@@ -148,11 +148,11 @@ TEST_CASE("shape panels: an oscillator, a keymap, SLICES and WARP keep the group
     ShapeSoundView slices{};
     slices.slices = true;
     CHECK(names(ShapeGroup::pitch, EnvView::amp, slices) ==
-          Names{"shape_sound", "shape_play", "shape_time_mode", "shape_time", "shape_slice_mode", "shape_slice_sens"});
+          Names{"shape_sound", "shape_play", "shape_time_mode", "shape_time", "shape_vari", "shape_slice_mode", "shape_slice_sens"});
     CHECK(names(ShapeGroup::loop, EnvView::amp, slices) == Names{"shape_direction", "shape_choke", "shape_one_shot"});
     slices.slice_mode = pun::engine::SliceMode::equal;
     CHECK(names(ShapeGroup::pitch, EnvView::amp, slices) ==
-          Names{"shape_sound", "shape_play", "shape_time_mode", "shape_time", "shape_slice_mode", "shape_slice_parts"});
+          Names{"shape_sound", "shape_play", "shape_time_mode", "shape_time", "shape_vari", "shape_slice_mode", "shape_slice_parts"});
     slices.slice_mode = pun::engine::SliceMode::grid;
     CHECK(names(ShapeGroup::pitch, EnvView::amp, slices).back() == "shape_slice_grid");
 
@@ -258,10 +258,10 @@ TEST_CASE("shape panels: an area per row round each group, none overlapping; tag
     panels = pun::ui::shape_knob_panels(l, visible, EnvView::amp, {});
     pitch = pun::ui::panel_by_id(panels, "shape_pitch");
     REQUIRE(pitch != nullptr);
-    CHECK(pitch->controls == Names{"shape_sound", "shape_play", "shape_time_mode", "shape_time", "shape_root_fine"});
-    CHECK(pitch->control_rects[4].empty());
+    CHECK(pitch->controls == Names{"shape_sound", "shape_play", "shape_time_mode", "shape_time", "shape_vari", "shape_root_fine"});
+    CHECK(pitch->control_rects[5].empty());
     CHECK_FALSE(pitch->control_rects[0].empty());
-    CHECK(pun::ui::knob_tag_rect(pitch->control_rects[4], 5).empty());
+    CHECK(pun::ui::knob_tag_rect(pitch->control_rects[5], 6).empty());
 }
 
 TEST_CASE("shape panels: a choice that changes its group's controls keeps its knob; the kinds follow the list",
@@ -269,7 +269,7 @@ TEST_CASE("shape panels: a choice that changes its group's controls keeps its kn
 {
     // Issue #241 (ADR 0279): the envelope switch is K1 in every view; the
     // tiles after it are the view's (FILTER and FM add VEL, K6). SLICES' MODE
-    // keeps K5 while SENS (continuous) and PARTS (a choice of 4) take K6.
+    // keeps K6 while SENS (continuous) and PARTS (a choice of 4) take K7.
     const auto shape = pun::ui::layout_shape(1440, 520, false);
     std::vector<KnobPanel> env_panels;
     for (const auto env : {EnvView::amp, EnvView::filter, EnvView::fm}) {
@@ -302,16 +302,16 @@ TEST_CASE("shape panels: a choice that changes its group's controls keeps its kn
     const auto* b = pun::ui::panel_by_id(parts, "shape_pitch");
     REQUIRE(a != nullptr);
     REQUIRE(b != nullptr);
-    REQUIRE(a->controls.size() == 6);
-    REQUIRE(b->controls.size() == 6);
-    CHECK(a->controls[4] == "shape_slice_mode");
-    CHECK(b->controls[4] == "shape_slice_mode");
-    CHECK(a->kind_of(4) == b->kind_of(4));
-    CHECK(a->kind_of(5) == pun::ui::KnobControlKind{});
-    CHECK(b->kind_of(5) == pun::ui::KnobControlKind::choice(4));
+    REQUIRE(a->controls.size() == 7);
+    REQUIRE(b->controls.size() == 7);
+    CHECK(a->controls[5] == "shape_slice_mode");
+    CHECK(b->controls[5] == "shape_slice_mode");
+    CHECK(a->kind_of(5) == b->kind_of(5));
+    CHECK(a->kind_of(6) == pun::ui::KnobControlKind{});
+    CHECK(b->kind_of(6) == pun::ui::KnobControlKind::choice(4));
     // MODE's place spans ROOT's - and +, SENS / PARTS in Fine's: reading order.
+    CHECK(a->control_rects[5].x < a->control_rects[6].x);
     CHECK(a->control_rects[4].x < a->control_rects[5].x);
-    CHECK(a->control_rects[3].x < a->control_rects[4].x);
     // CHOKE and ONE-SHOT are switches in the loop's places.
     const auto* loop = pun::ui::panel_by_id(parts, "shape_loop");
     REQUIRE(loop != nullptr);

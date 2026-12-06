@@ -56,7 +56,8 @@
 //                        with KEEP PITCH, always STRETCHING, issue #189; warp: 32
 //                        warp markers, the WARP view on, issue #191; keymap: a
 //                        120-zone keymap, issue #199; channels: a silent left
-//                        side, CHANNELS R, issue #295; "-zoom", "-whole",
+//                        side, CHANNELS R, issue #295; "-vari" after a state
+//                        sets VARI to x1.50, issue #297; "-zoom", "-whole",
 //                        "-zooming" set the wave's view, then "-p<n>" shows the
 //                        controls' page n, e.g. ab-zoom-p2), playheads in the view state
 //   --demo-midi-fx=<s>   debug: a MIDI FX chain on the selected track (engine state) in a state of the row

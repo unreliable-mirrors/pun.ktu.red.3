@@ -374,7 +374,7 @@ TEST_CASE("slice to clip: TO CLIP in the count's place, its state and learn name
         CHECK(sl.shown[static_cast<std::size_t>(ShapeCtl::slice_to_clip)]);
         CHECK_FALSE(keys.shown[static_cast<std::size_t>(ShapeCtl::slice_to_clip)]);
         CHECK(to_clip.x == readout.x);
-        CHECK(to_clip.w == 84);
+        CHECK(to_clip.w == 76); // issue #297: 84 before VARI
         CHECK(sl.pages == keys.pages);
     }
     CHECK(pun::ui::shape_ctl_spec(ShapeCtl::slice_to_clip).kind == pun::ui::CtlKind::tap);

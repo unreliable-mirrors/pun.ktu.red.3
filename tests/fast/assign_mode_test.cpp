@@ -152,6 +152,7 @@ TEST_CASE("assign mode: SHAPE knobs map to the selected track's sound, pinned; t
     CHECK(r.target(shape(S::balance)) == e::sound_address(0, P::balance));
     CHECK(r.target(shape(S::b_offset)) == e::sound_address(0, P::b_offset)); // slot B
     CHECK(r.target(shape(S::b_offset))->slot == e::sound_slot_b);
+    CHECK(r.target(shape(S::vari)) == e::sound_address(0, P::vari)); // issue #297
     // Issue #152: the filter envelope's tiles and VEL; its handles in the
     // FILTER view are those tiles.
     CHECK(r.target(shape(S::filter_attack)) == e::sound_address(0, P::filter_attack));

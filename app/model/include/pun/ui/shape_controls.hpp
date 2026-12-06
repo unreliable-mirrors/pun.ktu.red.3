@@ -59,6 +59,10 @@ enum class ShapeCtl : std::uint8_t {
     play,
     time_mode,    // choice SPEED / BARS / S
     time_value,   // tile: the speed, the bars or the seconds
+    // Issue #297 (ADR 0340, 0342): VARI, the track's live speed (the
+    // engine's, not the zone's; the same for A and B). Shown for every kind
+    // of sound: a sample (KEYS and SLICES), a keymap, an oscillator.
+    vari,         // tile: x0.25..x4, "1.00X", x1 in the centre
     time_readout, // display: speed, duration (S and BARS), pitch change
     root_down,    // tap -
     root_up,      // tap +
@@ -231,6 +235,13 @@ inline constexpr double shape_max_bars = 64.0;
 // FM RATIO's step (0.5): a drag, a CC or a free knob lands on it; SHIFT
 // (ShapeCtlContext::fine, a fine drag) sets it continuously.
 inline constexpr double fm_ratio_step = 0.5;
+// Issue #297: a VARI from a drag or a knob, clamped; x1 exactly within a
+// hundredth of a cent or so (a reset through the curve: at x1 the engine
+// plays bit for bit as without VARI). NaN: x1.
+[[nodiscard]] float shape_vari(float value) noexcept;
+// VARI from a learned CC or a panel knob (0-1). 7 bits have no middle step:
+// both 63 and 64 are the centre, so a learned knob can reach x1.
+[[nodiscard]] float shape_vari_of_cc(float normal) noexcept;
 // TIME's label: "Speed", "Bars", "Seconds".
 [[nodiscard]] std::string_view time_label(engine::TimeMode mode) noexcept;
 
@@ -240,6 +251,7 @@ struct ShapeCtlContext {
     double tempo_bpm = 120.0;                        // the song's, now: a duration in BARS is set at it
     std::uint32_t beats_per_bar = 4;
     bool fine = false;                               // SHIFT: BARS in halves; FM RATIO continuous
+    float vari = 1.0f;                               // issue #297: the track's VARI, as set
     // Issue #98: the track's takes, for REC / KEEP into A and B. A REC take
     // running (into either sound: both REC tiles stop it), the sound it goes
     // into and its seconds; the KEEP armed (its bars, 0: none) and the sound
@@ -514,8 +526,8 @@ struct TempoStripLayout {
 // Panel knobs (issue #237, ADR 0275, 0276): SHAPE's groups
 
 // A group: the sections SHAPE shows as one cluster. PITCH is TIME and ROOT
-// (Sound, Play, Time, Speed / Bars / Seconds and Fine; an oscillator's Wave,
-// Oct and Cents; SLICES' Slice Mode and Sens / Parts / Grid in ROOT's
+// (Sound, Play, Time, Speed / Bars / Seconds, Vari and Fine; an oscillator's
+// Wave, Oct, Vari and Cents; a keymap's Sound and Vari; SLICES' Slice Mode and Sens / Parts / Grid in ROOT's
 // places), LOOP the play row (Direction, Loop, X-Fade; an oscillator's
 // FREE; SLICES' CHOKE, ONE-SHOT), ENV the envelope switch (AMP / FILTER /
 // FM) and the envelope it shows (A, D, S, R; FILTER and FM add VEL), WARP

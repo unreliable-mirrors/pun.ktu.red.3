@@ -46,7 +46,9 @@ struct ValueSpec {
     int decimals = 2; // fixed (0019: readouts never jump in width)
     Curve curve = Curve::linear;
     std::string unit;     // printed after the number, e.g. "%", "DB"
-    bool centred = false; // the fill grows from 0 in the middle (Pan, Offset), not from min
+    // The fill grows from 0 in the middle (Pan, Offset), not from min; on an
+    // exponential range from the default (VARI's x1, issue #297).
+    bool centred = false;
 };
 
 // The value as 0..1 along the control (clamped), and back.
@@ -54,8 +56,11 @@ struct ValueSpec {
 [[nodiscard]] float from_normal(const ValueSpec& spec, float normal) noexcept;
 // True for a centred spec whose range spans 0 (Pan, Offset): the fill grows
 // from 0. A dB fader (-60..+6) is not centred: it fills from the bottom.
+// Issue #297: and for a centred exponential spec with its default inside
+// the range (VARI: x1 in the middle).
 [[nodiscard]] bool is_bipolar(const ValueSpec& spec) noexcept;
-// Where a bipolar fill starts (the normal of 0), else 0.
+// Where a bipolar fill starts (the normal of 0; exponential: of the
+// default), else 0.
 [[nodiscard]] float fill_origin(const ValueSpec& spec) noexcept;
 
 // Fixed decimals, padded on the left to the width of the widest value in

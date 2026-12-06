@@ -881,6 +881,9 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
     if (options_.demo_shape) {
         demo_zone = std::make_shared<const engine::SamplerZone>(ui::demo_shape_zone(*options_.demo_shape, 48000.0));
         (void)model_.publish_zone(model_.state().selected, *demo_zone);
+        if (options_.demo_shape->vari) {
+            (void)model_.set_track_vari(model_.state().selected, 1.5f); // "-vari" (issue #297)
+        }
         sound_in_.shape().set_demo_drag(options_.demo_shape->drag);
         sound_in_.shape().controls().set_page(options_.demo_shape->page); // "-p<n>" (issue #83)
         if (options_.demo_shape->filter_env) {

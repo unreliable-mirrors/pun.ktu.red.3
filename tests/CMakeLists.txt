@@ -419,6 +419,8 @@ if(TARGET ui_model AND TARGET ui_controls)
         fast/tracks_row_test.cpp
         fast/tracks_row_ui_test.cpp
         fast/trim_audition_test.cpp
+        fast/vari_shape_test.cpp
+        fast/vari_shape_ui_test.cpp
         fast/view_model_test.cpp
         fast/visuals_test.cpp
         fast/visuals_ui_test.cpp

@@ -550,6 +550,8 @@ struct ShapeDemo {
     // Issue #295 ("channels"): A a stereo take with its left side silent,
     // CHANNELS R (the wave drawn from R, "R ON BOTH"); playheads.
     bool channels = false;
+    // Issue #297 ("-vari" after any state): the track's VARI at x1.50.
+    bool vari = false;
 };
 // a, ab, loop, pingpong, reverse, playheads, drag; issue #83: tape (loop,
 // tape on with tape left, the filter on), struck (P-P without the loop);

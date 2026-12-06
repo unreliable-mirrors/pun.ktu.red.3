@@ -1191,8 +1191,13 @@ std::optional<ShapeDemo> parse_shape_demo(std::string_view name)
             break;
         }
     }
+    const bool vari = name.ends_with("-vari"); // issue #297
+    if (vari) {
+        name = name.substr(0, name.size() - 5);
+    }
     auto d = parse_shape_demo_state(name);
     if (d) {
+        d->vari = vari;
         d->page = page;
         d->view = view;
     }

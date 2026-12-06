@@ -4,6 +4,7 @@
 #include <pun/ui/shape_controls.hpp>
 
 #include <pun/engine/loop.hpp>
+#include <pun/engine/mod_params.hpp>
 #include <pun/engine/sound_shape.hpp>
 #include <pun/ui/import_sound.hpp>
 #include <pun/ui/note_name.hpp>
@@ -28,18 +29,23 @@ constexpr std::array<ShapeCtlSpec, shape_ctl_count> specs{{
     // Fine (64 -> 58), SET ROOT (96 -> 80), Loop (48 -> 44) and X-Fade
     // (72 -> 64), so 1280's first row stays 878 px of 878 and 1280 keeps two
     // pages.
+    // Issue #297 (ADR 0342): VARI (54 px) after the time's value. Its 60 px
+    // (with the gap) come from Time (64 -> 54), its value (68 -> 62), the
+    // readouts (154 -> 134), Fine (58 -> 54), SET ROOT (80 -> 70) and X-Fade
+    // (64 -> 54): 1280's first row stays 878 px of 878.
     {ShapeCtl::sound, CtlKind::choice, CtlSection::time, 44, "Sound", "sound"},
     {ShapeCtl::play, CtlKind::choice, CtlSection::time, 52, "Play", "play"},
-    {ShapeCtl::time_mode, CtlKind::choice, CtlSection::time, 64, "Time", "time_mode"},
-    {ShapeCtl::time_value, CtlKind::tile, CtlSection::time, 68, "Speed", "time"},
-    {ShapeCtl::time_readout, CtlKind::display, CtlSection::time, 154, "", "time_readout"},
+    {ShapeCtl::time_mode, CtlKind::choice, CtlSection::time, 54, "Time", "time_mode"},
+    {ShapeCtl::time_value, CtlKind::tile, CtlSection::time, 62, "Speed", "time"},
+    {ShapeCtl::vari, CtlKind::tile, CtlSection::time, 54, "Vari", "vari"},
+    {ShapeCtl::time_readout, CtlKind::display, CtlSection::time, 134, "", "time_readout"},
     {ShapeCtl::root_down, CtlKind::tap, CtlSection::root, 44, "Root", "root_down"},
     {ShapeCtl::root_up, CtlKind::tap, CtlSection::root, 44, "", "root_up"},
-    {ShapeCtl::root_fine, CtlKind::tile, CtlSection::root, 58, "Fine", "root_fine"},
-    {ShapeCtl::set_root, CtlKind::tap, CtlSection::root, 80, "", "set_root"},
+    {ShapeCtl::root_fine, CtlKind::tile, CtlSection::root, 54, "Fine", "root_fine"},
+    {ShapeCtl::set_root, CtlKind::tap, CtlSection::root, 70, "", "set_root"},
     {ShapeCtl::direction, CtlKind::choice, CtlSection::play, 72, "Direction", "direction"},
     {ShapeCtl::loop_on, CtlKind::on, CtlSection::play, 44, "Loop", "loop"},
-    {ShapeCtl::crossfade, CtlKind::tile, CtlSection::play, 64, "X-Fade", "crossfade"},
+    {ShapeCtl::crossfade, CtlKind::tile, CtlSection::play, 54, "X-Fade", "crossfade"},
     // Issue #194: the envelope 72 -> 66, A, D, R 60 -> 56, S 64 -> 58, VEL
     // 56 -> 52 (with REC A, LOAD A, OSC A and SOUNDS below: SAVE SOUND's 50 px).
     {ShapeCtl::envelope, CtlKind::choice, CtlSection::env, 66, "Envelope", "envelope"},
@@ -85,12 +91,12 @@ constexpr std::array<ShapeCtlSpec, shape_ctl_count> specs{{
     {ShapeCtl::osc_into_b, CtlKind::tap, CtlSection::ab, 52, "", "osc_into_b"},
     // In the places of time_mode, time_value (x2), time_readout, root_fine
     // (x2) and loop_on (their widths).
-    {ShapeCtl::osc_wave, CtlKind::choice, CtlSection::time, 64, "Wave", "osc_wave"},
-    {ShapeCtl::a_oct, CtlKind::tile, CtlSection::time, 68, "Oct", "a_oct"},
-    {ShapeCtl::b_oct, CtlKind::tile, CtlSection::time, 68, "Oct", "b_oct"},
-    {ShapeCtl::osc_readout, CtlKind::display, CtlSection::time, 154, "", "osc_readout"},
-    {ShapeCtl::a_cents, CtlKind::tile, CtlSection::root, 58, "Cents", "a_cents"},
-    {ShapeCtl::b_cents, CtlKind::tile, CtlSection::root, 58, "Cents", "b_cents"},
+    {ShapeCtl::osc_wave, CtlKind::choice, CtlSection::time, 54, "Wave", "osc_wave"},
+    {ShapeCtl::a_oct, CtlKind::tile, CtlSection::time, 62, "Oct", "a_oct"},
+    {ShapeCtl::b_oct, CtlKind::tile, CtlSection::time, 62, "Oct", "b_oct"},
+    {ShapeCtl::osc_readout, CtlKind::display, CtlSection::time, 134, "", "osc_readout"},
+    {ShapeCtl::a_cents, CtlKind::tile, CtlSection::root, 54, "Cents", "a_cents"},
+    {ShapeCtl::b_cents, CtlKind::tile, CtlSection::root, 54, "Cents", "b_cents"},
     {ShapeCtl::osc_free, CtlKind::on, CtlSection::play, 44, "Free", "osc_free"},
     // Issue #171 (ADR 0192): the FM envelope in the amp's places (VEL in the
     // filter VEL's); the FM row, 298 px, beside A/B at 1280.
@@ -112,20 +118,20 @@ constexpr std::array<ShapeCtlSpec, shape_ctl_count> specs{{
     // "Factory" no longer fits, and the picker gets your own sounds, #195).
     {ShapeCtl::sounds, CtlKind::tap, CtlSection::new_a, 52, "Load", "sounds"},
     // Issue #185 (ADR 0209): SLICES' controls in the places SLICES frees
-    // (their widths those places'): the readouts' (the count, 84, and UNDO,
-    // 64), ROOT's (MODE over - and +, SENS / PARTS / GRID in Fine's, SLICE
+    // (their widths those places'): the readouts' (TO CLIP, 76, and UNDO,
+    // 52), ROOT's (MODE over - and +, SENS / PARTS / GRID in Fine's, SLICE
     // in SET ROOT's) and the loop's (CHOKE in its square's, ONE-SHOT in
     // X-Fade's).
-    // Issue #186: SLICE TO CLIP in the count's place (84).
-    {ShapeCtl::slice_to_clip, CtlKind::tap, CtlSection::time, 84, "Slices", "slice_to_clip"},
-    {ShapeCtl::slice_undo, CtlKind::tap, CtlSection::time, 64, "", "slice_undo"},
+    // Issue #186: SLICE TO CLIP in the count's place.
+    {ShapeCtl::slice_to_clip, CtlKind::tap, CtlSection::time, 76, "Slices", "slice_to_clip"},
+    {ShapeCtl::slice_undo, CtlKind::tap, CtlSection::time, 52, "", "slice_undo"},
     {ShapeCtl::slice_mode, CtlKind::choice, CtlSection::root, 94, "Slice Mode", "slice_mode"},
-    {ShapeCtl::slice_sens, CtlKind::tile, CtlSection::root, 58, "Sens", "slice_sens"},
-    {ShapeCtl::slice_parts, CtlKind::choice, CtlSection::root, 58, "Parts", "slice_parts"},
-    {ShapeCtl::slice_grid, CtlKind::choice, CtlSection::root, 58, "Grid", "slice_grid"},
-    {ShapeCtl::slice_run, CtlKind::tap, CtlSection::root, 80, "", "slice"},
+    {ShapeCtl::slice_sens, CtlKind::tile, CtlSection::root, 54, "Sens", "slice_sens"},
+    {ShapeCtl::slice_parts, CtlKind::choice, CtlSection::root, 54, "Parts", "slice_parts"},
+    {ShapeCtl::slice_grid, CtlKind::choice, CtlSection::root, 54, "Grid", "slice_grid"},
+    {ShapeCtl::slice_run, CtlKind::tap, CtlSection::root, 70, "", "slice"},
     {ShapeCtl::slice_choke, CtlKind::on, CtlSection::play, 44, "Choke", "choke"},
-    {ShapeCtl::slice_one_shot, CtlKind::on, CtlSection::play, 64, "One-Shot", "one_shot"},
+    {ShapeCtl::slice_one_shot, CtlKind::on, CtlSection::play, 54, "1-Shot", "one_shot"},
     // Issue #189 (ADR 0209): KEEP PITCH in TEMPO's place (46 px), in BARS:
     // "Pitch" over "KEEP", so 1280 keeps its two pages.
     {ShapeCtl::keep_pitch, CtlKind::tap, CtlSection::tempo, 46, "Pitch", "keep_pitch"},
@@ -620,6 +626,9 @@ ValueSpec shape_ctl_value_spec(ShapeCtl ctl, engine::TimeMode mode)
         case engine::TimeMode::seconds: return {0.05f, 120.0f, 1.0f, 2, Curve::exponential, "S"};
         }
         break;
+    // Issue #297 (ADR 0340): the x as SPEED writes it, from the middle.
+    case ShapeCtl::vari:
+        return {engine::sound_vari_spec.min, engine::sound_vari_spec.max, 1.0f, 2, Curve::exponential, "X", true};
     case ShapeCtl::root_fine: return {-50.0f, 50.0f, 0.0f, 0, Curve::linear, " CT", true};
     case ShapeCtl::crossfade:
         return {1.0f, static_cast<float>(engine::ZoneLoop::max_crossfade_ms),
@@ -651,6 +660,23 @@ ValueSpec shape_ctl_value_spec(ShapeCtl ctl, engine::TimeMode mode)
     default: break;
     }
     return {};
+}
+
+float shape_vari(float value) noexcept
+{
+    if (!(value == value) || std::abs(value - 1.0f) < 1e-5f) {
+        return 1.0f;
+    }
+    return std::clamp(value, engine::sound_vari_spec.min, engine::sound_vari_spec.max);
+}
+
+float shape_vari_of_cc(float normal) noexcept
+{
+    const float steps = normal * 127.0f;
+    if (std::abs(steps - 63.0f) < 1e-3f || std::abs(steps - 64.0f) < 1e-3f) {
+        return 1.0f;
+    }
+    return shape_vari(from_normal(shape_ctl_value_spec(ShapeCtl::vari), normal));
 }
 
 double shape_bars_stop(double bars, bool fine) noexcept
@@ -930,6 +956,7 @@ ShapeCtlStates shape_ctl_states(const engine::SamplerZone& zone, const ShapeKeys
     set(ShapeCtl::time_mode).reason = no_source;
     set(ShapeCtl::time_value).value = time_value_of(snd.shape);
     set(ShapeCtl::time_value).reason = no_source;
+    set(ShapeCtl::vari).value = context.vari; // issue #297: the track's, whatever its sound
     {
         const auto lines = time_readouts(sound, context.stretching, context.stretch_progress);
         auto& t = set(ShapeCtl::time_readout).text;

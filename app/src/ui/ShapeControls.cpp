@@ -327,6 +327,7 @@ ui::ShapeCtlContext ShapeControls::context() const
     c.beats_per_bar = model_.state().transport.beats_per_bar;
     c.fine = juce::ModifierKeys::currentModifiers.isShiftDown();
     c.env = env_view_;
+    c.vari = model_.track_vari(track_); // issue #297
     // Issue #98, #102: the track's REC / KEEP, for REC / KEEP into A and B.
     const auto& s = model_.state();
     if (track_ < ui::max_tracks) {
@@ -686,6 +687,14 @@ void ShapeControls::value_changed(ShapeCtl ctl, float value)
         pending_cents_ = static_cast<double>(value);
         return;
     }
+    if (ctl == ShapeCtl::vari) {
+        // Issue #297: the track's, straight to the engine (the zone stays:
+        // nothing is rendered, the notes playing bend).
+        (void)model_.set_track_vari(track_, ui::shape_vari(value));
+        states_ = ui::shape_ctl_states(zone_, model_.shape().keys, context());
+        apply(false);
+        return;
+    }
     if (ctl == ShapeCtl::slice_sens) {
         // Issue #185: the view's, for the next SLICE.
         auto s = slice_settings_;
@@ -863,7 +872,8 @@ void ShapeControls::perform(const ui::ShapeAction& action, const engine::AppActi
             return; // a knob follows a CC; a press does nothing
         }
         auto* knob = static_cast<ValueControl*>(control);
-        const float v = ui::from_normal(knob->spec(), app.value);
+        const float v = c == ShapeCtl::vari ? ui::shape_vari_of_cc(app.value) // issue #297: 63 and 64 are x1
+                                            : ui::from_normal(knob->spec(), app.value);
         knob->set_value(v);
         value_changed(c, v);
         return;
@@ -1046,8 +1056,8 @@ void ShapeControls::paint(juce::Graphics& g)
         const int line_h = r.getHeight() / 3;
         g.setFont(theme::font(14.0f));
         for (int k = 0; k < std::min(3, lines.size()); ++k) {
-            text_cache::draw(g, lines[k], r.withY(r.getY() + k * line_h).withHeight(line_h),
-                             juce::Justification::centredLeft, true,
+            text_cache::draw_fitted(g, lines[k], r.withY(r.getY() + k * line_h).withHeight(line_h),
+                             juce::Justification::centredLeft, 1, 0.7f, // issue #297: long lines narrower, not cut
                              s.reason.empty() && k < 3 ? theme::lavender : theme::dim(theme::lavender));
         }
     }

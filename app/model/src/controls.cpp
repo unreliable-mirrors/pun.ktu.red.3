@@ -60,12 +60,15 @@ float from_normal(const ValueSpec& spec, float normal) noexcept
 
 bool is_bipolar(const ValueSpec& spec) noexcept
 {
-    return spec.centred && spec.min < 0.0f && spec.max > 0.0f && !exponential(spec);
+    if (exponential(spec)) {
+        return spec.centred && spec.def > spec.min && spec.def < spec.max; // issue #297
+    }
+    return spec.centred && spec.min < 0.0f && spec.max > 0.0f;
 }
 
 float fill_origin(const ValueSpec& spec) noexcept
 {
-    return is_bipolar(spec) ? to_normal(spec, 0.0f) : 0.0f;
+    return is_bipolar(spec) ? to_normal(spec, exponential(spec) ? spec.def : 0.0f) : 0.0f;
 }
 
 std::string format_value(const ValueSpec& spec, float value)

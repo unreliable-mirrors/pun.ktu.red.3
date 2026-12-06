@@ -184,9 +184,10 @@ std::string modulator_setting_name(ModType type, std::size_t setting)
 // delay_hp / delay_lp: a slot DELAY's HP and LP in Hz, "OFF" at 20 Hz / 20 kHz (issue #220).
 // eq_cut: EQ's low cut in Hz, "OFF" at its bottom; q: "Q 0.70" (issue #228).
 // comp_hpf: a slot COMP's KEY HPF in Hz, "OFF" at its bottom (issue #257).
+// vari: "1.00X", as its SHAPE tile (issue #297).
 enum class Fmt : std::uint8_t {
     plain, db, hz, ms, seconds, pct, pan, oct, st, deg, ratio, bits, times, tilt, tone, lofi_lp, lofi_hp, delay_hp, delay_lp,
-    eq_cut, q, comp_hpf
+    eq_cut, q, comp_hpf, vari
 };
 
 Fmt fmt_of(const ModAddress& a, std::uint8_t kind) noexcept
@@ -211,6 +212,7 @@ Fmt fmt_of(const ModAddress& a, std::uint8_t kind) noexcept
         case engine::SoundParam::fm_amount: return Fmt::plain;
         case engine::SoundParam::fm_feedback: return Fmt::pct; // as its tile, 0-100%
         case engine::SoundParam::b_offset: return Fmt::st;
+        case engine::SoundParam::vari: return Fmt::vari;
         case engine::SoundParam::a_oct:
         case engine::SoundParam::b_oct: return Fmt::oct;
         case engine::SoundParam::a_cents:
@@ -376,6 +378,7 @@ std::string format(Fmt f, float v)
     case Fmt::ratio: std::snprintf(b, sizeof b, "%.1f:1", d); break;
     case Fmt::bits: std::snprintf(b, sizeof b, "%d BIT", static_cast<int>(std::lround(d))); break;
     case Fmt::times: std::snprintf(b, sizeof b, "%.1fX", d); break;
+    case Fmt::vari: std::snprintf(b, sizeof b, "%.2fX", d); break;
     case Fmt::tilt: std::snprintf(b, sizeof b, "%+.2f", d); break;
     case Fmt::plain: std::snprintf(b, sizeof b, std::abs(v) >= 10.0f ? "%.0f" : "%.2f", d); break;
     }
@@ -535,6 +538,7 @@ std::string signed_delta(Fmt f, float d)
     case Fmt::ratio: std::snprintf(b, sizeof b, "%+.1f:1", dd); break;
     case Fmt::bits: std::snprintf(b, sizeof b, "%+d BIT", static_cast<int>(std::lround(dd))); break;
     case Fmt::times: std::snprintf(b, sizeof b, "%+.1fX", dd); break;
+    case Fmt::vari: std::snprintf(b, sizeof b, "%+.2fX", dd); break;
     case Fmt::tilt: std::snprintf(b, sizeof b, "%+.2f", dd); break;
     case Fmt::plain: std::snprintf(b, sizeof b, m >= 10.0f ? "%+.0f" : "%+.2f", dd); break;
     case Fmt::q: std::snprintf(b, sizeof b, "%+.2f Q", dd); break;

@@ -186,7 +186,7 @@ constexpr Word parts[] = {
     {"stop", "STOP"}, {"strip", "STRIP"}, {"sustain", "SUSTAIN"}, {"sync", "SYNC"}, {"tail", "TAIL"},
     {"target", "TARGET"}, {"targets", "TARGETS"}, {"tempo", "TEMPO"}, {"time", "TIME"}, {"to", "TO"},
     {"track", "TRACK"}, {"trigger", "TRIGGER"}, {"two", "TWO"}, {"undo", "UNDO"}, {"up", "UP"},
-    {"value", "VALUE"}, {"varispeed", "VARISPEED"}, {"velocity", "VELOCITY"}, {"warp", "WARP"}, {"width", "WIDTH"}, {"zoom", "ZOOM"},
+    {"value", "VALUE"}, {"vari", "VARI"}, {"varispeed", "VARISPEED"}, {"velocity", "VELOCITY"}, {"warp", "WARP"}, {"width", "WIDTH"}, {"zoom", "ZOOM"},
 };
 
 std::optional<std::string_view> part_words(std::string_view part)

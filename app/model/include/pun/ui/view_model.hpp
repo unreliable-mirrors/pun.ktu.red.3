@@ -309,6 +309,11 @@ public:
     bool set_track_comp_param(std::size_t track, engine::CompParam param, float value);
     bool set_track_level(std::size_t track, float db);
     bool set_track_pan(std::size_t track, float pan);
+    // Issue #297 (ADR 0340): VARI, the track's live speed: as set (an atomic
+    // of the engine's, so a set opened, DUPLICATE or a reset shows at once),
+    // and setting it (x0.25..x4, clamped; heard by the notes playing too).
+    [[nodiscard]] float track_vari(std::size_t track) const noexcept { return engine_.track_vari(track); }
+    bool set_track_vari(std::size_t track, float vari);
     bool set_track_cue(std::size_t track, bool on);
     // The CLIP block (0060): lit until tapped.
     void clear_track_clip(std::size_t track);

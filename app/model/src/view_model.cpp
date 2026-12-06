@@ -1178,6 +1178,11 @@ bool ViewModel::set_track_pan(std::size_t track, float pan)
     return true;
 }
 
+bool ViewModel::set_track_vari(std::size_t track, float vari)
+{
+    return track < max_tracks && engine_.set_track_vari(track, vari);
+}
+
 bool ViewModel::set_track_cue(std::size_t track, bool on)
 {
     if (track >= max_tracks || !engine_.set_track_cue(track, on)) {

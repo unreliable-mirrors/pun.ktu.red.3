@@ -7,7 +7,7 @@
 // envelope's A, D, S, R; FM's Ratio, Fine, Amount, Feedback; the filter's),
 // relatively; a tap on the wave puts its S and E on the knobs; the focus
 // follows the selected track, its controls following the sound's kind (an
-// oscillator's pitch is Sound, Wave, Oct and Cents; a keymap's Sound alone),
+// oscillator's pitch is Sound, Wave, Oct, Vari and Cents; a keymap's Sound alone),
 // and is cleared on a track with no sound.
 // Issue #241 (ADR 0279): the groups' choices and switches join, stepping one
 // option per 8 CC units: the envelope switch on K1 turned AMP to FM (the
@@ -397,7 +397,7 @@ TEST_CASE("shape panels ui: a tapped SHAPE group's controls on knobs 1..N; FM, t
     }
 
     // The gap between TIME and ROOT is the pitch group's: Sound, Play, Time,
-    // Speed, Fine.
+    // Speed, Vari, Fine.
     {
         const auto readout = bounds(ShapeCtl::time_readout);
         const auto down = bounds(ShapeCtl::root_down);
@@ -409,7 +409,8 @@ TEST_CASE("shape panels ui: a tapped SHAPE group's controls on knobs 1..N; FM, t
     CHECK(panels.tag_of("shape_play") == 2);
     CHECK(panels.tag_of("shape_time_mode") == 3);
     CHECK(panels.tag_of("shape_time") == 4);
-    CHECK(panels.tag_of("shape_root_fine") == 5);
+    CHECK(panels.tag_of("shape_vari") == 5);
+    CHECK(panels.tag_of("shape_root_fine") == 6);
     // No B: Sound is dotted, its knob does nothing.
     turn(1, 8);
     CHECK(controls.target() == SoundSlot::a);
@@ -453,8 +454,9 @@ TEST_CASE("shape panels ui: a tapped SHAPE group's controls on knobs 1..N; FM, t
     CHECK(panels.tag_of("shape_sound") == 1);
     CHECK(panels.tag_of("shape_osc_wave") == 2);
     CHECK(panels.tag_of("shape_a_oct") == 3);
-    CHECK(panels.tag_of("shape_a_cents") == 4);
-    turn(4, 20);
+    CHECK(panels.tag_of("shape_vari") == 4);
+    CHECK(panels.tag_of("shape_a_cents") == 5);
+    turn(5, 20);
     CHECK(zone(1).osc.cents > 0.0);
     const auto wave = zone(1).osc.wave;
     turn(2, 8);
@@ -468,7 +470,7 @@ TEST_CASE("shape panels ui: a tapped SHAPE group's controls on knobs 1..N; FM, t
         CHECK(loop->controls == std::vector<std::string>{"shape_direction", "shape_osc_free"});
     }
 
-    // Track 3 (a keymap): its pitch group is Sound alone (TIME and ROOT
+    // Track 3 (a keymap): its pitch group is Sound and Vari (TIME and ROOT
     // hidden), so the focus stays on it.
     REQUIRE(model.select_track(2));
     frame();
@@ -478,7 +480,7 @@ TEST_CASE("shape panels ui: a tapped SHAPE group's controls on knobs 1..N; FM, t
         const auto all = panels.panels();
         const auto* pitch = pun::ui::panel_by_id(all, "shape_pitch");
         REQUIRE(pitch != nullptr);
-        CHECK(pitch->controls == std::vector<std::string>{"shape_sound"});
+        CHECK(pitch->controls == std::vector<std::string>{"shape_sound", "shape_vari"});
     }
     // Its envelope, filter and FM are groups.
     tap(ShapeCtl::cutoff);
