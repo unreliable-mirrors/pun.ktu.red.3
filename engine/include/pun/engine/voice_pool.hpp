@@ -359,6 +359,11 @@ struct VoiceInfo {
     // (0: on it), and frames of its slide left (0: none).
     double glide_semitones = 0.0;
     std::int64_t glide_left = 0;
+    // A landing slide (issue #293, ADR 0334): the live layer will leave its
+    // shifter for the plain playback of its note once the slide lands
+    // (will_land), or is crossfading between the two now (landing).
+    bool will_land = false;
+    bool landing = false;
     // Slices (issue #183): the layer plays a slice, frames [slice_from,
     // slice_to) of its sample; ONE-SHOT.
     bool slice = false;
@@ -465,7 +470,7 @@ public:
     // free live shifter, aligned with what it plays (no gap, the same
     // timing: it ends where the sample does; what it played crossfades into
     // the shifter over the shifter's first spectra, ADR 0243) and stays on
-    // it. False
+    // it while it slides. False
     // (nothing changed: play `note` fresh) when no held voice plays `from`,
     // a layer can't slide (a stale copy, a sound changed since the note
     // started, B's pitch off the keyboard) or too few live shifters are
@@ -474,8 +479,33 @@ public:
     // of `from` slides, each VARISPEED layer by its rate (on its own zone and
     // sample, from that zone's root), set every varispeed_glide_step frames;
     // false if any of their layers is neither VARISPEED nor an oscillator.
+    //
+    // Landing (issue #293, ADR 0334): `pitches` / `pitches_b` are A's and
+    // B's pitch-cache sets. A layer on a shifter whose slide lands (its
+    // shift is at its note's and no new slide started) leaves the shifter
+    // for what a key press of its note plays: the root, or the current
+    // copy in `pitches` (picked at the legato). The shifter's last shift
+    // is heard turn_lead() frames after the chunk that set it; from there
+    // the layer crossfades over land_frames() (~10 ms, equal power) from
+    // the shifter's output to that plain read at the position heard, then
+    // frees its shifter and plays on plain (envelopes, filter, FM and
+    // velocity unchanged). A legato during the crossfade turns it back to
+    // the shifter. Not while a P-P turn is waiting to be heard (it lands
+    // after it). With no copy (or a stale one) the layer stays on its
+    // shifter: legato_uncached() names the key to render.
+    bool legato(std::size_t z, const SamplerZone& zone, const void* owner, const PitchSet* pitches,
+                const PitchSet* pitches_b, std::uint8_t from, std::uint8_t note, std::uint32_t glide_frames,
+                std::int64_t now) noexcept;
     bool legato(std::size_t z, const SamplerZone& zone, const void* owner, std::uint8_t from, std::uint8_t note,
-                std::uint32_t glide_frames, std::int64_t now) noexcept;
+                std::uint32_t glide_frames, std::int64_t now) noexcept
+    {
+        return legato(z, zone, owner, nullptr, nullptr, from, note, glide_frames, now);
+    }
+    // After legato(): the note layer `layer` (0: A, 1: B) lands on with no
+    // current copy in its cache (it stays on its shifter), or -1.
+    [[nodiscard]] int legato_uncached(std::size_t layer) const noexcept { return legato_uncached_[layer & 1]; }
+    // Frames of a landing's crossfade (~10 ms; ADR 0334).
+    [[nodiscard]] std::uint32_t land_frames() const noexcept { return land_frames_; }
 
     // Audio thread (PANIC, issue #53): note_off for every held voice of
     // every zone, in one pass: each goes into its release; every key's tape
@@ -845,7 +875,26 @@ private:
         // varispeed_glide_step frames.
         bool varispeed = false;
         double base_rate = 0.0;
+        // A landing slide (issue #293, ADR 0334): what the live layer plays
+        // once its slide lands (land_*; land_source none: nothing ready), and
+        // the read the crossfade is with (xf_*, taken from land_* as it
+        // starts), xf frames into it (0 .. land_frames_). The crossfade
+        // starts no earlier than land_min + shifter_lead_ (the chunks made
+        // ahead at the legato keep their old shift).
+        enum class Landing : std::uint8_t { none, waiting, fading_in, fading_out };
+        Landing landing = Landing::none;
+        KeySource land_source = KeySource::none;
+        const Sample* land_sample = nullptr;
+        const void* land_owner = nullptr;
+        double land_fm_scale = 0.0;
+        std::int64_t land_min = 0;
+        KeySource xf_source = KeySource::none;
+        const Sample* xf_sample = nullptr;
+        const void* xf_owner = nullptr;
+        double xf_fm_scale = 0.0;
+        std::uint32_t xf = 0;
     };
+    using Landing = Voice::Landing;
     // The layer's slide at its frames_played `played`, in semitones.
     [[nodiscard]] static double glide_offset(const Voice& v, std::int64_t played) noexcept
     {
@@ -869,6 +918,23 @@ private:
     // GLIDE: moves a pending voice onto its shifter at engine time `now` if
     // the window's allowance has room; true if it moved.
     bool try_to_live(Voice& v, std::int64_t now) noexcept;
+    // Landing (issue #293, ADR 0334). legato(): where layer v (at `shift`
+    // for `note`, of sound s) lands, and its landing's state.
+    void aim_landing(Voice& v, const SoundView& s, const void* owner, const PitchSet* pitches, std::uint8_t note,
+                     double shift) noexcept;
+    // The voice's frames_played from which a waiting landing may crossfade.
+    [[nodiscard]] std::int64_t land_from(const Voice& v) const noexcept;
+    // A live voice with a landing: on its shifter up to the crossfade, the
+    // crossfade, then plain (or back on the shifter for good).
+    std::uint32_t render_landing(Voice& v, float* left, float* right, std::uint32_t frames) noexcept;
+    // A live voice through its shifter; `xf`: in its landing's crossfade
+    // (frames <= what is left of it).
+    std::uint32_t render_live(Voice& v, float* left, float* right, std::uint32_t frames, bool xf) noexcept;
+    // The crossfade done: v plays its plain read, its shifter freed.
+    void land(Voice& v) noexcept;
+    std::uint32_t land_frames_ = 480;
+    double inv_land_ = 1.0 / 480.0;
+    int legato_uncached_[2] = {-1, -1};
     // Every voice's render for `frames` frames from engine time `start`, into
     // the buffers from `offset` on (render() in pieces while voices wait).
     void render_part(float* const* lefts, float* const* rights, std::uint32_t offset, std::uint32_t frames,
@@ -969,13 +1035,14 @@ private:
     // `Turning`: the frames are within a turn's crossfade (frames <= turn_left).
     template <Resampler R, bool Stereo, bool Turning, bool Looped, bool Fm>
     Rendered render_plain(Voice& v, R& resampler, float* left, float* right, std::uint32_t frames) noexcept;
-    template <Resampler R, bool Stereo, bool Fm>
+    // `Xf` (issue #293): within a landing's crossfade, with the plain read.
+    template <Resampler R, bool Stereo, bool Fm, bool Xf>
     std::uint32_t render_shifted(Voice& v, R& resampler, float* left, float* right, std::uint32_t frames) noexcept;
     // Makes the live voice's next shifter_chunk frames of output (at its
     // `made`), its input fed, turned and looped as of then.
     template <Resampler R, bool Stereo>
     void make_shifted(Voice& v, R& resampler, double& position, double& rate) noexcept;
-    template <Resampler R, bool Stereo>
+    template <Resampler R, bool Stereo, bool Xf>
     std::uint32_t render_shifted_any(Voice& v, R& resampler, float* left, float* right, std::uint32_t frames) noexcept;
     template <Resampler R, bool Stereo>
     std::uint32_t render_plain_any(Voice& v, R& resampler, float* left, float* right, std::uint32_t frames) noexcept;

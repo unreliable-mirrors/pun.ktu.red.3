@@ -71,9 +71,11 @@
 // and the moved reads. Gated.
 // GLIDE rows (issue #179, ADR 0205; "glide"): c+8 with the 8 live voices
 // GLIDE's: tracks 1-8 each hold one note on the root (plain), and every
-// 1/8 s all 8 play legato to another key at the same frame; the first moves
-// all 8 voices onto live shifters (two per 128 frames), the rest
-// slide them (a new shift per chunk). Gated, as c+8.
+// 1/8 s all 8 play legato to another key at the same frame (TIME 50 ms):
+// each legato moves all 8 voices onto live shifters (two per 128 frames),
+// they slide (a new shift per chunk), and each slide lands on its key's
+// copy (issue #293, ADR 0334: a 10 ms crossfade, the shifter freed) before
+// the next. Gated, as c+8.
 // KEEP PITCH rows (issue #188, ADR 0209; "stretch"): cache on a BARS sound
 // with KEEP PITCH (the 6 s sample set to 4 bars at 120 BPM: 8 s, its pitch
 // kept), the stretched copy rendered first and cached like any sound, so
@@ -424,6 +426,7 @@ struct Samples {
 
 constexpr std::uint8_t root_key = 60;
 constexpr std::uint8_t first_shifted = 28; // sustained: notes 28-59, shifted -32 to -1
+constexpr std::int64_t glide_every = 6000; // GLIDE rows: a legato every 1/8 s at 48 kHz (issue #179)
 constexpr std::uint8_t first_live = 97;    // c+N rows: notes 97 up, never cached
 constexpr std::uint8_t churn_low = 36;
 constexpr std::uint8_t churn_high = 96;
@@ -448,7 +451,7 @@ Script sustained_script(const Row& row)
         // GLIDE rows (issue #179): track 1 + j holds the root, then every 1/8 s
         // goes legato to another key (the old one let go a frame later: an
         // older key, so nothing ends), for 6 s.
-        constexpr std::int64_t every = 6000;
+        constexpr std::int64_t every = glide_every;
         const auto at = [&](std::int64_t k) { return static_cast<std::uint8_t>(k == 0 ? root_key : root_key + (k % 2 == 1 ? 7 : 3)); };
         for (std::uint32_t j = 0; j < row.live; ++j) {
             const auto track = static_cast<std::uint8_t>(1 + j);
@@ -742,12 +745,18 @@ Result run_row(const Row& row, const Plan& plan, const Samples& samples, Engine&
     for (std::uint32_t t = 1; t < row.tracks; ++t) {
         engine.publish(t, snapshot_for(row, samples, flagged)); // the same settings: each keeps its cache
     }
-    // GLIDE rows (issue #179): tracks 1-8 the same sound, each through a GLIDE of 100 ms.
+    // GLIDE rows (issue #179): tracks 1-8 the same sound, each through a GLIDE
+    // of 50 ms, with copies of the two keys it glides between, so every slide
+    // lands (issue #293, ADR 0334): ~27 ms after it ends it crossfades onto
+    // the copy and frees its shifter, and the next legato moves it back on.
     if (row.glide) {
+        const std::uint8_t keys[] = {static_cast<std::uint8_t>(root_key + 3), static_cast<std::uint8_t>(root_key + 7)};
         for (std::uint32_t t = 1; t <= row.live; ++t) {
             engine.publish(t, snapshot_for(row, samples, flagged));
             REQUIRE(engine.set_track_midi_fx(t, 0, pun::engine::MidiFxType::glide));
-            REQUIRE(engine.set_track_midi_fx_param(t, 0, pun::engine::GlideMidiEffect::time, 100.0f));
+            REQUIRE(engine.set_track_midi_fx_param(t, 0, pun::engine::GlideMidiEffect::time, 50.0f));
+            engine.request_pitch_keys(t, keys);
+            (void)engine.pitch_cache(t, pun::engine::SoundSlot::a).render_all();
         }
     }
     const bool clips = row.kind == Kind::clips;
@@ -1049,6 +1058,8 @@ Result run_row(const Row& row, const Plan& plan, const Samples& samples, Engine&
         double sum = 0.0;
         double worst = 0.0;
         std::size_t worst_index = 0;
+        std::size_t glide_landings = 0; // issue #293
+        bool glide_on_shifters = false;
         for (std::size_t b = 0; b < blocks; ++b) {
             const auto block_start = static_cast<std::int64_t>(b * row.block);
             while (next < script.size() && script[next].time < block_start + row.block) {
@@ -1084,9 +1095,24 @@ Result run_row(const Row& row, const Plan& plan, const Samples& samples, Engine&
                 worst_index = b;
             }
             voice_sum += engine.voices().active_voices();
+            if (row.glide) { // issue #293: all 8 on shifters, then all landed (none in use)
+                const std::size_t in_use = engine.voices().live_shifters_in_use();
+                if (in_use == row.live) {
+                    glide_on_shifters = true;
+                } else if (in_use == 0 && glide_on_shifters) {
+                    ++glide_landings;
+                    glide_on_shifters = false;
+                }
+            }
         }
         if (!measured) {
             continue;
+        }
+        if (row.glide) { // every legato but the run's last (it may be landing at the end) lands
+            const auto legatos = static_cast<std::size_t>((frames - 1) / glide_every);
+            if (glide_landings + 1 < legatos) {
+                r.voices_as_expected = false;
+            }
         }
         run_max.push_back(worst);
         run_worst_block.push_back(worst_index);
@@ -1094,7 +1120,8 @@ Result run_row(const Row& row, const Plan& plan, const Samples& samples, Engine&
         steals += engine.voices().steals();
         if (sustained) {
             if (engine.voices().active_voices() != row.voices + row.live ||
-                engine.voices().live_shifters_in_use() != (row.keys == Keys::live ? row.voices : row.live) ||
+                (!row.glide && // GLIDE: its shifters are freed as each slide lands (checked above)
+                 engine.voices().live_shifters_in_use() != (row.keys == Keys::live ? row.voices : row.live)) ||
                 engine.keys_not_cached() != 0) {
                 r.voices_as_expected = false;
             }

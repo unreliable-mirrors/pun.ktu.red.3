@@ -113,6 +113,7 @@ pun_add_test_suite(tests_fast fast
     fast/midi_fx_chord_arp_test.cpp
     fast/midi_fx_test.cpp
     fast/glide_test.cpp
+    fast/glide_land_test.cpp
     fast/offset_test.cpp
     fast/tremolo_test.cpp
     fast/distortion_test.cpp

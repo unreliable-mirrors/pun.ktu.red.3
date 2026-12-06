@@ -527,7 +527,7 @@ TEST_CASE("glide: the FM operator follows the slide", "[midi-fx][glide][fm]")
     }
 }
 
-TEST_CASE("glide: a sample slides through a live shifter, keeps its timing and stays on it",
+TEST_CASE("glide: a sample slides through a live shifter, keeps its timing and stays on it with no copy",
           "[midi-fx][glide][engine]")
 {
     // A 440 Hz sine of 1 s at its root (69): the root plays as it is; at
@@ -637,9 +637,12 @@ TEST_CASE("glide: a root or cached voice moves onto the shifter with no click an
             CHECK(first_voice(engine.voices()).source == (from == 69 ? KeySource::root : KeySource::cached));
             const std::size_t move = out.size();
             REQUIRE(engine.push_command(Command::make_note_on(static_cast<std::uint8_t>(from + 3), 1.0f, 0, 0)));
-            const std::vector<float> more = render(engine, 8192);
+            std::vector<float> more = render(engine, 256);
             out.insert(out.end(), more.begin(), more.end());
             CHECK(first_voice(engine.voices()).source == KeySource::live);
+            // Issue #293: a slide that lands on a cached key leaves the shifter later.
+            more = render(engine, 8192 - 256);
+            out.insert(out.end(), more.begin(), more.end());
             // No click: no step between frames over the move larger than the sound's own.
             const auto max_step = [&](std::size_t from_frame, std::size_t n) {
                 float m = 0.0f;

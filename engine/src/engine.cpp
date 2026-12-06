@@ -2442,11 +2442,18 @@ void Engine::legato_on(std::uint32_t track, std::uint8_t from, std::uint8_t note
         return;
     }
     const SamplerZone& zone = in.snapshot->zone;
-    if (!pool_.legato(track, zone, in.snapshot, from, note, glide_frames, now)) {
+    if (!pool_.legato(track, zone, in.snapshot, in.pitches[0], in.pitches[1], from, note, glide_frames, now)) {
         note_on(track, note, velocity, now); // nothing to glide from: a fresh note
         return;
     }
-    in.caches[0]->note_played(note); // the key slides live: its copy next, for a fresh note on it
+    // Issue #293 (ADR 0334): a layer that lands with no current copy of its
+    // key stays on its shifter: the copy next, so the next landing (or a
+    // fresh note) on it plays clean.
+    for (std::size_t l = 0; l < 2; ++l) {
+        if (const int key = pool_.legato_uncached(l); key >= 0) {
+            in.caches[l]->note_played(static_cast<std::uint8_t>(key));
+        }
+    }
 }
 
 void Engine::TrackNoteSink::midi_fx_out(const MidiNote& note, std::int64_t now) noexcept

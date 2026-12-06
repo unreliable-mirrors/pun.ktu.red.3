@@ -137,6 +137,8 @@ void VoicePool::prepare(double sample_rate)
     }
     turn_frames_ = std::max<std::uint32_t>(1, static_cast<std::uint32_t>(std::lround(sample_rate * 0.005)));
     inv_turn_ = 1.0 / static_cast<double>(turn_frames_);
+    land_frames_ = std::max<std::uint32_t>(1, static_cast<std::uint32_t>(std::lround(sample_rate * 0.010))); // ADR 0334
+    inv_land_ = 1.0 / static_cast<double>(land_frames_);
     // The balance glide (issue #17): a one-pole with a 5 ms time constant.
     mix_coeff_ = static_cast<float>(1.0 - std::exp(-1.0 / (0.005 * sample_rate)));
     fm_coeff_ = 1.0 - std::exp(-1.0 / (0.005 * sample_rate)); // issue #170: the same glide
@@ -186,6 +188,12 @@ void VoicePool::free_slot(Voice& v) noexcept
     v.glide_len = 0;
     v.slice = false; // issue #183
     v.one_shot = false;
+    v.landing = Landing::none; // issue #293
+    v.land_source = KeySource::none;
+    v.land_sample = nullptr;
+    v.land_owner = nullptr;
+    v.xf_sample = nullptr;
+    v.xf_owner = nullptr;
     if (v.live_pending) { // GLIDE: it won't move now
         v.live_pending = false;
         --live_pending_;
@@ -995,9 +1003,11 @@ void VoicePool::note_off(std::size_t zi, std::uint8_t note, std::int64_t now) no
     }
 }
 
-bool VoicePool::legato(std::size_t zi, const SamplerZone& zone, const void* owner, std::uint8_t from,
-                       std::uint8_t note, std::uint32_t glide_frames, std::int64_t now) noexcept
+bool VoicePool::legato(std::size_t zi, const SamplerZone& zone, const void* owner, const PitchSet* pitches,
+                       const PitchSet* pitches_b, std::uint8_t from, std::uint8_t note, std::uint32_t glide_frames,
+                       std::int64_t now) noexcept
 {
+    legato_uncached_[0] = legato_uncached_[1] = -1;
     if (note > 127 || from > 127 || zi >= zone_count_) {
         return false;
     }
@@ -1090,6 +1100,8 @@ bool VoicePool::legato(std::size_t zi, const SamplerZone& zone, const void* owne
         const double fm_scale = sample_rate_ / (osc_frequency(target) * 2.0 * std::numbers::pi); // shifter output frames
         v.shift = shift;
         start_glide(v, at - shift, glide_frames);
+        // Issue #293 (ADR 0334): where it lands, once the slide is done.
+        aim_landing(v, s, owner, l == 0 ? pitches : pitches_b, static_cast<std::uint8_t>(notes[l]), shift);
         if (v.source == KeySource::live) {
             v.fm_scale = fm_scale;
             continue;
@@ -1294,6 +1306,178 @@ void VoicePool::to_live(Voice& v, const Sample* sample, const void* owner, doubl
     state.applied = semitones;
     state.made = at;
     state.first = at;
+}
+
+void VoicePool::aim_landing(Voice& v, const SoundView& s, const void* owner, const PitchSet* pitches,
+                            std::uint8_t note, double shift) noexcept
+{
+    // What a key press of `note` plays (pick()): the root at no shift, else
+    // the current copy. A live key or a stale copy isn't clean: the layer
+    // stays on its shifter, and the key is reported for its copy.
+    KeySource source = KeySource::none;
+    const Sample* sample = nullptr;
+    const void* by = nullptr;
+    if (shift == 0.0) {
+        source = KeySource::root;
+        sample = s.sample;
+        by = owner;
+    } else if (pitches != nullptr && pitches->matches(s)) {
+        const Sample* copy = pitches->current(note);
+        if (copy != nullptr && copy->frames() == s.sample->frames() &&
+            copy->channel_count() == s.sample->channel_count()) {
+            source = KeySource::cached;
+            sample = copy;
+            by = pitches;
+        }
+    }
+    if (source == KeySource::none) {
+        legato_uncached_[v.layer] = note;
+    }
+    v.land_source = source;
+    v.land_sample = sample;
+    v.land_owner = by;
+    // FM: one period of the note / 2 pi in frames of the sample (start_layer).
+    v.land_fm_scale = sample != nullptr ? sample->sample_rate() / (osc_frequency(static_cast<double>(note)) * 2.0 *
+                                                                   std::numbers::pi)
+                                        : 0.0;
+    // The chunks a live voice made ahead (FM's lookahead) keep their shift.
+    v.land_min = v.source == KeySource::live && v.shifter != nullptr ? v.shifter->made : 0;
+    switch (v.landing) {
+    case Landing::fading_in:
+        v.landing = Landing::fading_out; // a new slide: back to the shifter
+        break;
+    case Landing::fading_out:
+        break; // then waits for this one
+    case Landing::none:
+    case Landing::waiting:
+        v.landing = source != KeySource::none ? Landing::waiting : Landing::none;
+        break;
+    }
+}
+
+std::int64_t VoicePool::land_from(const Voice& v) const noexcept
+{
+    // The slide's last shift is set at the first chunk (counted from the
+    // shifter's first frame) at or past its end, or later if chunks were
+    // made ahead; it is heard fully shifter_lead_ frames on, when the input
+    // fed with it comes out.
+    const ShifterState& s = *v.shifter;
+    const std::int64_t end = std::max(v.glide_at + static_cast<std::int64_t>(v.glide_len), v.land_min);
+    const std::int64_t chunk = static_cast<std::int64_t>(shifter_chunk);
+    const std::int64_t past = std::max<std::int64_t>(0, end - s.first);
+    return s.first + (past + chunk - 1) / chunk * chunk + static_cast<std::int64_t>(shifter_lead_);
+}
+
+void VoicePool::land(Voice& v) noexcept
+{
+    v.source = v.xf_source;
+    v.sample = v.xf_sample;
+    v.owner = v.xf_owner;
+    v.fm_scale = v.xf_fm_scale;
+    // The read heard goes on plain: the feed's turn and pending moves are
+    // the shifter's, dropped with it.
+    v.feed_position = v.position;
+    v.feed_rate = v.rate;
+    v.turn_left = 0;
+    v.turn_looped = false;
+    v.landing = Landing::none;
+    v.xf = 0;
+    v.xf_source = KeySource::none;
+    v.xf_sample = nullptr;
+    v.xf_owner = nullptr;
+    free_shifters_[free_count_++] = v.shifter;
+    v.shifter = nullptr;
+}
+
+std::uint32_t VoicePool::render_landing(Voice& v, float* left, float* right, std::uint32_t frames) noexcept
+{
+    std::uint32_t done = 0;
+    while (done < frames) {
+        const std::uint32_t rest = frames - done;
+        if (v.landing == Landing::none) {
+            const std::uint32_t e = render_live(v, left + done, right + done, rest, false);
+            return e == still_sounding ? e : done + e;
+        }
+        if (v.landing == Landing::waiting) {
+            const std::int64_t wait = land_from(v) - v.frames_played;
+            const ShifterState& s = *v.shifter;
+            std::uint32_t n = 0;
+            if (wait > 0) {
+                n = static_cast<std::uint32_t>(std::min<std::int64_t>(wait, rest));
+            } else if (v.loop_sound != zones_[v.zone].loop_sounds[v.layer]) {
+                v.landing = Landing::none; // the sound changed: on the shifter for good
+                v.land_source = KeySource::none;
+                v.land_sample = nullptr;
+                v.land_owner = nullptr;
+                continue;
+            } else if (s.turn_count != s.moves) {
+                n = std::min(rest, shifter_chunk); // a P-P turn not heard yet: after it
+            }
+            if (n > 0) {
+                const std::uint32_t e = render_live(v, left + done, right + done, n, false);
+                if (e != still_sounding) {
+                    return done + e;
+                }
+                done += n;
+                continue;
+            }
+            v.xf_source = v.land_source;
+            v.xf_sample = v.land_sample;
+            v.xf_owner = v.land_owner;
+            v.xf_fm_scale = v.land_fm_scale;
+            v.land_source = KeySource::none;
+            v.land_sample = nullptr;
+            v.land_owner = nullptr;
+            v.xf = 0;
+            v.landing = Landing::fading_in;
+        }
+        const bool in = v.landing == Landing::fading_in;
+        const std::uint32_t n = std::min(rest, in ? land_frames_ - v.xf : v.xf);
+        if (n > 0) {
+            const std::uint32_t e = render_live(v, left + done, right + done, n, true);
+            if (e != still_sounding) {
+                return done + e;
+            }
+            done += n;
+        }
+        if (in && v.xf == land_frames_) {
+            land(v);
+            if (done == frames) {
+                return still_sounding;
+            }
+            const std::uint32_t e = render_sample(v, left + done, right + done, frames - done);
+            return e == still_sounding ? e : done + e;
+        }
+        if (!in && v.xf == 0) { // back on the shifter: the new slide's landing, if any, waits
+            v.xf_source = KeySource::none;
+            v.xf_sample = nullptr;
+            v.xf_owner = nullptr;
+            v.landing = v.land_source != KeySource::none ? Landing::waiting : Landing::none;
+        }
+    }
+    return still_sounding;
+}
+
+std::uint32_t VoicePool::render_live(Voice& v, float* left, float* right, std::uint32_t frames, bool xf) noexcept
+{
+    const bool stereo = v.sample->channel_count() == 2;
+    switch (v.resampler) {
+    case ResamplerKind::linear:
+        if (xf) {
+            return stereo ? render_shifted_any<LinearResampler, true, true>(v, v.linear, left, right, frames)
+                          : render_shifted_any<LinearResampler, false, true>(v, v.linear, left, right, frames);
+        }
+        return stereo ? render_shifted_any<LinearResampler, true, false>(v, v.linear, left, right, frames)
+                      : render_shifted_any<LinearResampler, false, false>(v, v.linear, left, right, frames);
+    case ResamplerKind::sinc:
+        if (xf) {
+            return stereo ? render_shifted_any<SincResampler, true, true>(v, sinc_, left, right, frames)
+                          : render_shifted_any<SincResampler, false, true>(v, sinc_, left, right, frames);
+        }
+        return stereo ? render_shifted_any<SincResampler, true, false>(v, sinc_, left, right, frames)
+                      : render_shifted_any<SincResampler, false, false>(v, sinc_, left, right, frames);
+    }
+    return 0;
 }
 
 void VoicePool::release_all(std::int64_t now, std::uint32_t max_release_frames) noexcept
@@ -1695,9 +1879,13 @@ std::size_t VoicePool::free_fade_slot() noexcept
 
 bool VoicePool::uses(const void* owner) const noexcept
 {
+    // Issue #293: a landing's copy (to come, or crossfading) is held too.
+    const auto holds = [owner](const Voice& v) {
+        return !v.envelope.idle() &&
+               (v.owner == owner || (owner != nullptr && (v.land_owner == owner || v.xf_owner == owner)));
+    };
     for (std::size_t i = 0; i < slots_; ++i) {
-        if ((slots_array_[i].owner == owner && !slots_array_[i].envelope.idle()) ||
-            (b_array_[i].owner == owner && !b_array_[i].envelope.idle())) {
+        if (holds(slots_array_[i]) || holds(b_array_[i])) {
             return true;
         }
     }
@@ -1728,6 +1916,8 @@ VoiceInfo VoicePool::layer_info(const Voice& v) const noexcept
     info.glide_semitones = glide_offset(v, v.frames_played); // ADR 0205
     info.glide_left =
         v.glide_len == 0 ? 0 : std::max<std::int64_t>(0, v.glide_at + static_cast<std::int64_t>(v.glide_len) - v.frames_played);
+    info.will_land = v.landing == Landing::waiting; // issue #293
+    info.landing = v.landing == Landing::fading_in || v.landing == Landing::fading_out;
     if (v.slice && v.source != KeySource::osc) { // issue #183
         info.slice = true;
         info.one_shot = v.one_shot;
@@ -2328,11 +2518,21 @@ void VoicePool::make_shifted(Voice& v, R& resampler, double& position, double& r
     state.made = at + shifter_chunk;
 }
 
-template <Resampler R, bool Stereo, bool Fm>
+template <Resampler R, bool Stereo, bool Fm, bool Xf>
 std::uint32_t VoicePool::render_shifted(Voice& v, R& resampler, float* left, float* right,
                                         std::uint32_t frames) noexcept
 {
     ShifterState& state = *v.shifter;
+    // Issue #293 (ADR 0334): in a landing's crossfade, the plain read (the
+    // copy or root a key press would play) at the position heard, equal
+    // power against the shifter's output; xf counts it in or out.
+    [[maybe_unused]] const float* x0 = nullptr;
+    [[maybe_unused]] const float* x1 = nullptr;
+    [[maybe_unused]] const bool xf_in = v.landing == Landing::fading_in;
+    if constexpr (Xf) {
+        x0 = v.xf_sample->channel(0);
+        x1 = v.xf_sample->channel(Stereo ? 1 : 0);
+    }
     const double end = static_cast<double>(v.sample->frames());
     const double declick = static_cast<double>(declick_frames_);
     double rate = v.rate;
@@ -2409,6 +2609,33 @@ std::uint32_t VoicePool::render_shifted(Voice& v, R& resampler, float* left, flo
                 }
             }
         }
+        if constexpr (Xf) {
+            v.xf = xf_in ? v.xf + 1 : v.xf - 1;
+            const double a = 0.5 * std::numbers::pi * static_cast<double>(v.xf) * inv_land_;
+            const auto plain_gain = static_cast<float>(std::sin(a));
+            const auto shifted_gain = static_cast<float>(std::cos(a));
+            float pl = 0.0f;
+            [[maybe_unused]] float pr = 0.0f;
+            if (inside(position, end)) {
+                const LoopPoints& loop = v.loop;
+                const bool fold = loop.on && !ping_pong(v);
+                double rp = position;
+                if constexpr (Fm) {
+                    rp = fm_read_at(position, static_cast<double>(fm[i]) * v.xf_fm_scale, end,
+                                    fold ? &loop : nullptr);
+                }
+                const Seam seam = fold ? seam_of(loop) : Seam{};
+                const float w = seam.weight(rp);
+                pl = read_seam(resampler, x0, rp, rate, seam, w);
+                if constexpr (Stereo) {
+                    pr = read_seam(resampler, x1, rp, rate, seam, w);
+                }
+            }
+            l = l * shifted_gain + pl * plain_gain;
+            if constexpr (Stereo) {
+                r = r * shifted_gain + pr * plain_gain;
+            }
+        }
         if constexpr (Stereo) {
             left[i] += l * gain * v.out_l; // issue #196: a keymap zone's gain and pan
             right[i] += r * gain * v.out_r;
@@ -2438,12 +2665,12 @@ std::uint32_t VoicePool::render_plain_any(Voice& v, R& resampler, float* left, f
                               : render_plain_voice<R, Stereo, false>(v, resampler, left, right, frames);
 }
 
-template <Resampler R, bool Stereo>
+template <Resampler R, bool Stereo, bool Xf>
 std::uint32_t VoicePool::render_shifted_any(Voice& v, R& resampler, float* left, float* right,
                                             std::uint32_t frames) noexcept
 {
-    return fm_mod_ != nullptr ? render_shifted<R, Stereo, true>(v, resampler, left, right, frames)
-                              : render_shifted<R, Stereo, false>(v, resampler, left, right, frames);
+    return fm_mod_ != nullptr ? render_shifted<R, Stereo, true, Xf>(v, resampler, left, right, frames)
+                              : render_shifted<R, Stereo, false, Xf>(v, resampler, left, right, frames);
 }
 
 template <Resampler R, bool Stereo, bool Fm>
@@ -2617,21 +2844,16 @@ std::uint32_t VoicePool::render_varispeed_glide(Voice& v, float* left, float* ri
 
 std::uint32_t VoicePool::render_sample(Voice& v, float* left, float* right, std::uint32_t frames) noexcept
 {
-    const bool live = v.source == KeySource::live; // a live voice takes a moved loop at its next chunk
+    if (v.source == KeySource::live) { // a live voice takes a moved loop at its next chunk
+        return v.landing == Landing::none ? render_live(v, left, right, frames, false)
+                                          : render_landing(v, left, right, frames); // issue #293
+    }
     const bool stereo = v.sample->channel_count() == 2;
     switch (v.resampler) {
     case ResamplerKind::linear:
-        if (live) {
-            return stereo ? render_shifted_any<LinearResampler, true>(v, v.linear, left, right, frames)
-                          : render_shifted_any<LinearResampler, false>(v, v.linear, left, right, frames);
-        }
         return stereo ? render_plain_any<LinearResampler, true>(v, v.linear, left, right, frames)
                       : render_plain_any<LinearResampler, false>(v, v.linear, left, right, frames);
     case ResamplerKind::sinc:
-        if (live) {
-            return stereo ? render_shifted_any<SincResampler, true>(v, sinc_, left, right, frames)
-                          : render_shifted_any<SincResampler, false>(v, sinc_, left, right, frames);
-        }
         return stereo ? render_plain_any<SincResampler, true>(v, sinc_, left, right, frames)
                       : render_plain_any<SincResampler, false>(v, sinc_, left, right, frames);
     }
