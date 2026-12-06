@@ -124,6 +124,11 @@ public:
     [[nodiscard]] ui::WavePeaks& peaks() noexcept { return peaks_; }
     // The wave image of a strip is drawn (its peaks have arrived).
     [[nodiscard]] bool wave_ready(std::size_t strip) const noexcept;
+    // Issue #295: the channels the wave's image is drawn from.
+    [[nodiscard]] engine::SoundChannels wave_channels(std::size_t strip) const noexcept
+    {
+        return strip < waves_.size() ? waves_[strip].channels : engine::SoundChannels::stereo;
+    }
 
     void paint(juce::Graphics& g) override;
     void paintOverChildren(juce::Graphics& g) override; // EDIT KEYMAP's learn tag
@@ -177,6 +182,7 @@ private:
     struct Wave {
         std::shared_ptr<const ui::PeakColumns> peaks;
         const engine::Sample* sound = nullptr;
+        engine::SoundChannels channels = engine::SoundChannels::stereo; // issue #295: what the image shows of it
         int columns = 0;
         ui::WaveView view; // what the image shows
         juce::Image image;
@@ -186,6 +192,13 @@ private:
         int last_key = 0;
     };
     std::array<Wave, 2> waves_{};
+    // Issue #295: a wave's image still of other channels than its sound's
+    // CHANNELS (its new pyramid on its way).
+    [[nodiscard]] bool stale_channels(std::size_t i) const noexcept
+    {
+        return i < layout_.strip_count && sounds_[i].has_wave() && waves_[i].image.isValid() &&
+               waves_[i].channels != sounds_[i].channels;
+    }
     double last_wave_ms_ = 0.0;
 
     // Zoom (issue #97).

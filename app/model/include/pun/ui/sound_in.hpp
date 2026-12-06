@@ -28,6 +28,7 @@
 #include <pun/engine/input_mapping.hpp>
 #include <pun/engine/track.hpp>
 #include <pun/ui/frame_layout.hpp>
+#include <pun/ui/top_bar.hpp>
 #include <pun/ui/view_state.hpp>
 
 #include <array>
@@ -138,8 +139,15 @@ public:
     [[nodiscard]] bool shows_sound_in(const ViewState& state, std::size_t track) const noexcept;
 
     // Issue #102: messages for the top bar's slot since the last call (a
-    // take that kept nothing on a track with a sound, where SHAPE shows).
-    [[nodiscard]] std::vector<std::string> take_messages() { return std::exchange(messages_, {}); }
+    // take that kept nothing on a track with a sound, where SHAPE shows: a
+    // failure). Issue #295 (ADR 0337): a kept take with a silent side, set
+    // to the other ("ONE SIDE SILENT: PLAYING L ON BOTH"): info.
+    struct Message {
+        std::string text;
+        MessageKind kind = MessageKind::failure;
+        friend bool operator==(const Message&, const Message&) = default;
+    };
+    [[nodiscard]] std::vector<Message> take_messages() { return std::exchange(messages_, {}); }
 
     // Debug (--demo-sound-in): puts a track in a phase and holds it there
     // (the timed steps, ANALYZING... to LOADED to SHAPE, wait).)
@@ -151,7 +159,7 @@ private:
     std::array<SoundInTrack, max_tracks> tracks_{};
     std::array<std::uint32_t, max_tracks> kept_seen_{};
     std::array<std::uint32_t, max_tracks> nothing_seen_{};
-    std::vector<std::string> messages_;
+    std::vector<Message> messages_;
     bool primed_ = false;
 };
 
@@ -159,6 +167,10 @@ private:
 // message slot: "NOTHING TO KEEP: NO SOURCE" (the track listens to nothing)
 // or "NOTHING TO KEEP: SILENCE".
 [[nodiscard]] std::string shape_nothing_to_keep_text(const TrackView& track);
+// Issue #295 (ADR 0337): a kept take's CHANNELS (the take event's: 1 L,
+// 2 R) for the message slot: "ONE SIDE SILENT: PLAYING L ON BOTH" (or R);
+// empty for STEREO (0) and anything else.
+[[nodiscard]] std::string one_side_silent_text(std::uint8_t channels);
 
 // ---------------------------------------------------------------------------
 // Text

@@ -173,6 +173,11 @@ enum class ShapeCtl : std::uint8_t {
     // Issue #194 (ADR 0223): SAVE SOUND, after SOUNDS...: names the track's
     // sound and saves it as a .punk3sound ("Save" over "SOUND", 44 px).
     save_sound,
+    // Issue #295 (ADR 0337, 0338): CHANNELS, a choice STEREO / L / R / MONO
+    // of the sound the controls edit (its shape's), a section of its own
+    // before WARP; shown only for a stereo sample (an oscillator, a keymap
+    // and a mono sample have none).
+    channels,
     count
 };
 inline constexpr std::size_t shape_ctl_count = static_cast<std::size_t>(ShapeCtl::count);
@@ -189,7 +194,10 @@ enum class CtlKind : std::uint8_t { choice, tile, slider, on, tap, display };
 // at 1280 it starts the second, under TIME (878 px of 878).
 // Issue #191: warp, WARP alone (44 px), before the tape: at 1280 it starts
 // the third row (878 px of 878), at 1920 it follows the new A.
-enum class CtlSection : std::uint8_t { time, root, play, tempo, env, new_a, warp, tape, filter, fm, ab, count };
+// Issue #295: channels, CHANNELS alone (64 px), before WARP: at 1280 it
+// starts the third row (the tape's controls narrower: 878 px of 878), at
+// 1920 it follows the new A (the second row 1318 px of 1420).
+enum class CtlSection : std::uint8_t { time, root, play, tempo, env, new_a, channels, warp, tape, filter, fm, ab, count };
 
 struct ShapeCtlSpec {
     ShapeCtl id = ShapeCtl::sound;
@@ -284,6 +292,8 @@ struct ShapeSoundView {
     // SLICES, TEMPO, KEEP PITCH, WARP) is hidden; the envelopes, the filter,
     // FM, the direction, A/B and the tape stay.
     bool keymap = false;
+    // Issue #295 (ADR 0337): a stereo sample (CHANNELS shown).
+    bool stereo = false;
     friend bool operator==(const ShapeSoundView&, const ShapeSoundView&) = default;
 };
 // The view of `zone` with the controls on `target` (B only when it has one).
@@ -315,6 +325,11 @@ inline constexpr std::array<engine::OscWave, 5> osc_waves{engine::OscWave::sine,
                                                           engine::OscWave::noise};
 // "SINE", "TRI", "SAW", "SQR", "NOISE"; "" for none.
 [[nodiscard]] std::string_view osc_wave_name(engine::OscWave wave) noexcept;
+// Issue #295 (ADR 0337): CHANNELS' choices, in their order (a tap, or a
+// press of its learned control, steps to the next): STEREO, L, R, MONO.
+inline constexpr std::array<engine::SoundChannels, 4> sound_channel_choices{
+    engine::SoundChannels::stereo, engine::SoundChannels::left, engine::SoundChannels::right,
+    engine::SoundChannels::mono};
 // The picker's index of a wave (0 for none).
 [[nodiscard]] int osc_wave_index(engine::OscWave wave) noexcept;
 // The oscillator readout's lines: "SAW  PHASE 0" (or "FREE"), "C3 = 523.25 HZ",
@@ -506,7 +521,8 @@ struct TempoStripLayout {
 // FM) and the envelope it shows (A, D, S, R; FILTER and FM add VEL), WARP
 // its strip's Sens, TAPE (Tape, Length, Rewind, Mode), FILTER (its type,
 // Cutoff, Reso, Env), FM (Ratio, Fine, Amount, Feedback), A/B (Balance,
-// B Offset). TEMPO and the new A have only buttons (no group).
+// B Offset). TEMPO and the new A have only buttons (no group). Issue #295:
+// CHANNELS joins LOOP (how the sound plays), after X-Fade.
 enum class ShapeGroup : std::uint8_t { pitch, loop, env, warp, tape, filter, fm, ab, count };
 inline constexpr std::size_t shape_group_count = static_cast<std::size_t>(ShapeGroup::count);
 [[nodiscard]] std::optional<ShapeGroup> shape_section_group(CtlSection section) noexcept;

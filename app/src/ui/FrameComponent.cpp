@@ -518,7 +518,9 @@ FrameComponent::FrameComponent(ui::ViewModel& model, Options options)
     sound_picker_.return_focus = [this] { grabKeyboardFocus(); }; // RENAME typed
     save_sound_.post_message = [this](const juce::String& text, ui::MessageKind kind) { post_message(text, kind); };
     save_sound_.return_focus = [this] { grabKeyboardFocus(); };
-    sound_in_.on_message = [this](const std::string& text) { post_message(juce::String(text), ui::MessageKind::failure); };
+    sound_in_.on_message = [this](const std::string& text, ui::MessageKind kind) {
+        post_message(juce::String(text), kind);
+    };
     // The MIDI FX row (issue #84): MIDI learn is the bar's session; an effect's
     // detail takes its 160 px from SOUND, so the frame lays out again.
     midi_fx_row_.set_learn(&top_bar_.learn());

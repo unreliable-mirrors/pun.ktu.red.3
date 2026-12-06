@@ -53,11 +53,14 @@ constexpr std::array<ShapeCtlSpec, shape_ctl_count> specs{{
     {ShapeCtl::filter_sustain, CtlKind::tile, CtlSection::env, 58, "Sustain", "filter_sustain"},
     {ShapeCtl::filter_release, CtlKind::tile, CtlSection::env, 56, "Release", "filter_release"},
     {ShapeCtl::filter_vel, CtlKind::tile, CtlSection::env, 52, "Vel", "filter_vel"},
+    // Issue #295: CHANNELS' 82 px (with its section gap) come from the tape's
+    // Length (140 -> 116), Rewind (72 -> 64), Mode (96 -> 80) and Tape Left
+    // (120 -> 86), so 1280's third row stays 878 px of 878.
     {ShapeCtl::tape_on, CtlKind::on, CtlSection::tape, 48, "Tape", "tape"},
-    {ShapeCtl::tape_length, CtlKind::slider, CtlSection::tape, 140, "Length", "tape_length"},
-    {ShapeCtl::tape_rewind, CtlKind::tile, CtlSection::tape, 72, "Rewind", "tape_rewind"},
-    {ShapeCtl::tape_mode, CtlKind::choice, CtlSection::tape, 96, "Mode", "tape_mode"},
-    {ShapeCtl::tape_left, CtlKind::display, CtlSection::tape, 120, "Tape Left", "tape_left"},
+    {ShapeCtl::tape_length, CtlKind::slider, CtlSection::tape, 116, "Length", "tape_length"},
+    {ShapeCtl::tape_rewind, CtlKind::tile, CtlSection::tape, 64, "Rewind", "tape_rewind"},
+    {ShapeCtl::tape_mode, CtlKind::choice, CtlSection::tape, 80, "Mode", "tape_mode"},
+    {ShapeCtl::tape_left, CtlKind::display, CtlSection::tape, 86, "Tape Left", "tape_left"},
     {ShapeCtl::filter_type, CtlKind::choice, CtlSection::filter, 64, "Filter", "filter"},
     {ShapeCtl::cutoff, CtlKind::tile, CtlSection::filter, 80, "Cutoff", "cutoff"},
     {ShapeCtl::reso, CtlKind::tile, CtlSection::filter, 64, "Reso", "reso"},
@@ -138,6 +141,8 @@ constexpr std::array<ShapeCtlSpec, shape_ctl_count> specs{{
     // Issue #194 (ADR 0223): SAVE SOUND ("Save" over "SOUND"), 44 px, after
     // SOUNDS... (it ends the new A's row; 1280's second row stays 878 of 878).
     {ShapeCtl::save_sound, CtlKind::tap, CtlSection::new_a, 44, "Save", "save_sound"},
+    // Issue #295 (ADR 0337): CHANNELS, 64 px ("STEREO" as TIME's "SPEED").
+    {ShapeCtl::channels, CtlKind::choice, CtlSection::channels, 64, "Channels", "channels"},
 }};
 
 constexpr std::size_t idx(ShapeCtl c) noexcept
@@ -169,6 +174,16 @@ const engine::OscSettings& osc_of(const engine::SamplerZone& zone, SoundSlot slo
 engine::OscSettings& osc_of(engine::SamplerZone& zone, SoundSlot slot) noexcept
 {
     return slot == SoundSlot::b ? zone.b.osc : zone.osc;
+}
+
+// Issue #295: the sound's sample (its source, else the playable sample) is
+// stereo: CHANNELS chooses what its voices read.
+bool stereo_sample(const engine::SamplerZone& zone, SoundSlot slot) noexcept
+{
+    const auto& source = slot == SoundSlot::b ? zone.b.source : zone.source;
+    const auto& sample = slot == SoundSlot::b ? zone.b.sample : zone.sample;
+    const engine::Sample* s = source != nullptr ? source.get() : sample.get();
+    return s != nullptr && s->channel_count() == 2;
 }
 
 // The filter envelope's tiles, in the amp's places (issue #152).
@@ -311,7 +326,7 @@ ShapeSoundView shape_sound_view(const engine::SamplerZone& zone, SoundSlot targe
     const bool sample = !osc && !keymap;
     const bool warp = sample && sound_warpable(zone, t); // issue #191
     return {osc,  t,    sample && slices.slicing(), slice_mode, sample && shape.mode == engine::TimeMode::bars,
-            warp, warp && warp_edit, keymap};
+            warp, warp && warp_edit, keymap, sample && stereo_sample(zone, t)};
 }
 
 bool shape_ctl_in_view(ShapeCtl ctl, EnvView env, ShapeSoundView sound) noexcept
@@ -391,6 +406,9 @@ bool shape_ctl_in_view(ShapeCtl ctl, EnvView env, ShapeSoundView sound) noexcept
     case ShapeCtl::warp_auto:
     case ShapeCtl::warp_clear:
     case ShapeCtl::warp_undo: return !sound.osc && sound.warp_edit;
+    // Issue #295 (ADR 0337, 0338): only for a stereo sample; a keymap's
+    // zones have none.
+    case ShapeCtl::channels: return !sound.osc && !sound.keymap && sound.stereo;
     default: break;
     }
     switch (ctl) {
@@ -497,6 +515,14 @@ std::vector<std::string> shape_ctl_choices(ShapeCtl ctl)
     case ShapeCtl::envelope: return {"AMP", "FILTER", "FM"}; // issue #171: FM
     // Issue #185 (ADR 0209, 0212).
     case ShapeCtl::play: return {"KEYS", "SLICES"};
+    // Issue #295 (ADR 0337): in SoundChannels' order.
+    case ShapeCtl::channels: {
+        std::vector<std::string> out;
+        for (const auto c : sound_channel_choices) {
+            out.emplace_back(engine::sound_channels_name(c));
+        }
+        return out;
+    }
     case ShapeCtl::slice_mode: return {"TRANSIENTS", "EQUAL", "GRID"};
     case ShapeCtl::slice_parts: {
         std::vector<std::string> out;
@@ -1186,6 +1212,25 @@ ShapeCtlStates shape_ctl_states(const engine::SamplerZone& zone, const ShapeKeys
             set(ShapeCtl::warp_undo).reason = "NO EDIT";
         }
     }
+
+    // CHANNELS (issue #295, ADR 0337, 0338): the shape's, of the sound the
+    // controls edit. Shown only for a stereo sample; elsewhere unavailable
+    // too, so a learned control does nothing there.
+    {
+        auto& ch = set(ShapeCtl::channels);
+        ch.index = static_cast<int>(snd.shape.channels);
+        if (!has_a(zone)) {
+            ch.reason = "NO SOUND";
+        } else if (snd.osc.on()) {
+            ch.reason = "OSC";
+        } else if (snd.keymap != nullptr) {
+            ch.reason = "KEYMAP";
+        } else if (!sound.has_wave()) {
+            ch.reason = "NO SOUND";
+        } else if (!stereo_sample(zone, target)) {
+            ch.reason = "MONO SAMPLE";
+        }
+    }
     return st;
 }
 
@@ -1358,6 +1403,17 @@ engine::SamplerZone set_shape_choice(const engine::SamplerZone& zone, ShapeCtl c
     // markers: one slice, S..E). MODE, PARTS and GRID are the view's.
     case ShapeCtl::play:
         return with_play(zone, target_of(zone, context), index == 1 ? engine::PlayMode::slices : engine::PlayMode::keys);
+    // Issue #295 (ADR 0337, 0338): CHANNELS of the sound the controls edit,
+    // a stereo sample's only (a note takes it at its note on).
+    case ShapeCtl::channels: {
+        const SoundSlot t = target_of(zone, context);
+        if (osc_of(z, t).on() || engine::keymap_of(z, t) != nullptr || !stereo_sample(z, t)) {
+            return z;
+        }
+        auto& shape = t == SoundSlot::b ? z.b.shape : z.shape;
+        shape.channels = sound_channel_choices[static_cast<std::size_t>(index)];
+        return z;
+    }
     default: return z;
     }
 }
@@ -1629,7 +1685,8 @@ std::optional<ShapeGroup> shape_section_group(CtlSection section) noexcept
     switch (section) {
     case CtlSection::time:
     case CtlSection::root: return ShapeGroup::pitch;
-    case CtlSection::play: return ShapeGroup::loop;
+    case CtlSection::play:
+    case CtlSection::channels: return ShapeGroup::loop; // issue #295: how the sound plays
     case CtlSection::env: return ShapeGroup::env;
     case CtlSection::warp: return ShapeGroup::warp;
     case CtlSection::tape: return ShapeGroup::tape;
@@ -1682,7 +1739,8 @@ std::vector<ShapeCtl> shape_group_controls(ShapeGroup group, EnvView env, ShapeS
     // view).
     std::vector<ShapeCtl> out;
     for (const auto section : {CtlSection::time, CtlSection::root, CtlSection::play, CtlSection::tempo,
-                               CtlSection::env, CtlSection::new_a, CtlSection::warp, CtlSection::tape,
+                               CtlSection::env, CtlSection::new_a, CtlSection::channels, CtlSection::warp,
+                               CtlSection::tape,
                                CtlSection::filter, CtlSection::fm, CtlSection::ab}) {
         if (shape_section_group(section) != group) {
             continue;

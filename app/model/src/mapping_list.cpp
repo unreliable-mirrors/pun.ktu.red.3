@@ -146,7 +146,8 @@ constexpr Word parts[] = {
     // Plain words.
     {"slice", "SLICE"}, {"parts", "PARTS"}, {"grid", "GRID"}, {"choke", "CHOKE"}, {"info", "INFO"},
     {"age", "AGE"}, {"wow", "WOW"}, {"flutter", "FLUTTER"}, {"hiss", "HISS"}, {"crackle", "CRACKLE"},
-    {"balance", "BALANCE"}, {"capture", "CAPTURE"}, {"cents", "CENTS"}, {"crossfade", "CROSSFADE"},
+    {"balance", "BALANCE"}, {"capture", "CAPTURE"}, {"cents", "CENTS"}, {"channels", "CHANNELS"}, // issue #295
+    {"crossfade", "CROSSFADE"},
     {"direction", "DIRECTION"}, {"dither", "DITHER"}, {"envelope", "ENVELOPE"}, {"feedback", "FEEDBACK"},
     {"filter", "FILTER"}, {"fine", "FINE"}, {"free", "FREE"}, {"into", "INTO"}, {"inversion", "INVERSION"},
     {"latch", "LATCH"}, {"nudge", "NUDGE"}, {"octaves", "OCTAVES"}, {"offset", "OFFSET"}, {"out", "OUT"},

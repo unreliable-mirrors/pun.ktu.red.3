@@ -1355,7 +1355,11 @@ void TopBarComponent::paint_message(juce::Graphics& g, juce::Rectangle<int> r) c
     g.setColour(failure ? theme::alarm : theme::lavender);
     g.fillRect(square.withSizeKeepingCentre(10, 10));
     in.removeFromLeft(6);
-    text(g, str(message_.text()), in, failure ? theme::alarm : theme::lavender, 15.0f);
+    // Two lines when one doesn't hold it (issue #295: 1920's slot is narrower
+    // than ONE SIDE SILENT: PLAYING L ON BOTH).
+    g.setFont(theme::font(15.0f));
+    text_cache::draw_fitted(g, str(message_.text()), in, juce::Justification::centredLeft, 2, 0.75f,
+                            failure ? theme::alarm : theme::lavender);
 }
 
 void TopBarComponent::paint_keys(juce::Graphics& g, juce::Rectangle<int> r) const

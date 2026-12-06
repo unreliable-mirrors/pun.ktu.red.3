@@ -842,7 +842,8 @@ TEST_CASE("sound in: a take over a sound from SHAPE stays in SHAPE; NOTHING TO K
     CHECK_FALSE(si.shows_sound_in(s, 0));
     auto m = si.take_messages();
     REQUIRE(m.size() == 1);
-    CHECK(m[0] == "NOTHING TO KEEP: NO SOURCE");
+    CHECK(m[0].text == "NOTHING TO KEEP: NO SOURCE");
+    CHECK(m[0].kind == pun::ui::MessageKind::failure);
     CHECK(si.take_messages().empty());
     // With a source: silence.
     s.tracks[0].source = TrackSource::stereo(0);
@@ -850,12 +851,53 @@ TEST_CASE("sound in: a take over a sound from SHAPE stays in SHAPE; NOTHING TO K
     (void)si.update(s, 30.0);
     m = si.take_messages();
     REQUIRE(m.size() == 1);
-    CHECK(m[0] == "NOTHING TO KEEP: SILENCE");
+    CHECK(m[0].text == "NOTHING TO KEEP: SILENCE");
     // An empty track (SOUND IN shows): its first take still goes ANALYZING....
     (void)fold_event(s, Event::make_take(1, TakeResult::kept, 1, 96000, 0));
     CHECK_FALSE(s.tracks[1].last_take_over_sound);
     (void)si.update(s, 40.0);
     CHECK(si.track(1).phase == SoundInPhase::analyzing);
+}
+
+TEST_CASE("sound in: a kept take with a silent side says which side plays on both, once (#295)", "[ui][sound-in]")
+{
+    // ADR 0337: the take event's channels (0 STEREO, 1 L, 2 R).
+    CHECK(pun::ui::one_side_silent_text(0).empty());
+    CHECK(pun::ui::one_side_silent_text(1) == "ONE SIDE SILENT: PLAYING L ON BOTH");
+    CHECK(pun::ui::one_side_silent_text(2) == "ONE SIDE SILENT: PLAYING R ON BOTH");
+    CHECK(pun::ui::one_side_silent_text(3).empty());
+
+    ViewState s;
+    SoundIn si;
+    (void)si.update(s, 0.0);
+    s.tracks[0].has_sound = true; // SHAPE shows
+    // A KEEP over the sound whose right side was silent: L on both, info.
+    (void)fold_event(s, Event::make_take(0, TakeResult::kept, 1, 96000, 0, 0, 0, 1));
+    CHECK(s.tracks[0].last_take_channels == 1);
+    (void)si.update(s, 10.0);
+    auto m = si.take_messages();
+    REQUIRE(m.size() == 1);
+    CHECK(m[0].text == "ONE SIDE SILENT: PLAYING L ON BOTH");
+    CHECK(m[0].kind == pun::ui::MessageKind::info);
+    (void)si.update(s, 20.0);
+    CHECK(si.take_messages().empty()); // once
+    // A take with both sides: nothing to say.
+    (void)fold_event(s, Event::make_take(0, TakeResult::kept, 1, 96000, 0, 0, 0, 0));
+    (void)si.update(s, 30.0);
+    CHECK(si.take_messages().empty());
+    // REC into B with a silent left side: R. Nothing kept says nothing.
+    (void)fold_event(s, Event::make_take(0, TakeResult::kept, 0, 96000, 0, 0, 1, 2));
+    (void)si.update(s, 40.0);
+    m = si.take_messages();
+    REQUIRE(m.size() == 1);
+    CHECK(m[0].text == "ONE SIDE SILENT: PLAYING R ON BOTH");
+    // The first take of an empty track (SOUND IN shows, ANALYZING...) says it too.
+    (void)fold_event(s, Event::make_take(1, TakeResult::kept, 1, 96000, 0, 0, 0, 2));
+    (void)si.update(s, 50.0);
+    CHECK(si.track(1).phase == SoundInPhase::analyzing);
+    m = si.take_messages();
+    REQUIRE(m.size() == 1);
+    CHECK(m[0].text == "ONE SIDE SILENT: PLAYING R ON BOTH");
 }
 
 TEST_CASE("SOUND IN on an input without the input permission says why", "[sound-in][android]")

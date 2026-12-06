@@ -85,8 +85,9 @@ public:
     std::function<void()> on_load;
     // SOUNDS... (issue #182, here and in SHAPE): the frame opens the picker.
     std::function<void()> on_sounds;
-    // A take from SHAPE that kept nothing (issue #102): the message slot.
-    std::function<void(const std::string& text)> on_message;
+    // A take from SHAPE that kept nothing (issue #102, a failure), a take
+    // with a silent side (issue #295, info): the message slot.
+    std::function<void(const std::string& text, ui::MessageKind kind)> on_message;
 
     void set_learn(ui::LearnSession* learn) noexcept
     {

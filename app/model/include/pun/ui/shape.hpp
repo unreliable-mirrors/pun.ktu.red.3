@@ -74,8 +74,17 @@ struct WaveOverview {
 // (a 30 s sound at 48 kHz: 16 frames; a short sound: 1, its samples).
 [[nodiscard]] std::int64_t overview_base(std::int64_t frames) noexcept;
 
-// Off the message thread (allocates, reads every sample once).
-[[nodiscard]] WaveOverview build_overview(const engine::Sample& sound);
+// Issue #295 (ADR 0337): what the wave draws of a sound: the channel or
+// channels its voices read. STEREO folds both (one outline, as before); L
+// or R that side alone; MONO their mean, (L + R) / 2. A mono sample has
+// one channel: STEREO whatever its CHANNELS says.
+[[nodiscard]] engine::SoundChannels wave_channels(const engine::Sample& sound,
+                                                  engine::SoundChannels channels) noexcept;
+
+// Off the message thread (allocates, reads every sample once). Issue #295:
+// of `channels` (wave_channels').
+[[nodiscard]] WaveOverview build_overview(const engine::Sample& sound,
+                                          engine::SoundChannels channels = engine::SoundChannels::stereo);
 
 // The peaks of `columns` equal columns over source frames [from, to), each
 // from the coarsest level whose Peaks are no wider than its column (level 0
@@ -86,6 +95,7 @@ struct WaveOverview {
 // The peaks of one sound at one width, ready to draw.
 struct PeakColumns {
     const engine::Sample* sound = nullptr;
+    engine::SoundChannels channels = engine::SoundChannels::stereo; // issue #295
     int columns = 0;
     std::vector<Peak> peaks; // over the whole sound
 };
@@ -94,6 +104,8 @@ struct PeakColumns {
 // message thread returns the peaks once they are ready and asks for them
 // (once) otherwise; a newer request goes first. Keeps the last few sounds'
 // overviews, so a resize only computes columns.
+// Issue #295: per sound and channels (wave_channels'): L, R and MONO each
+// a pyramid of their own.
 class WavePeaks {
 public:
     WavePeaks();
@@ -101,12 +113,15 @@ public:
     WavePeaks(const WavePeaks&) = delete;
     WavePeaks& operator=(const WavePeaks&) = delete;
 
-    [[nodiscard]] std::shared_ptr<const PeakColumns> get(const std::shared_ptr<const engine::Sample>& sound,
-                                                         int columns);
+    [[nodiscard]] std::shared_ptr<const PeakColumns>
+    get(const std::shared_ptr<const engine::Sample>& sound, int columns,
+        engine::SoundChannels channels = engine::SoundChannels::stereo);
     // The sound's pyramid once it is built (asks for it, once, otherwise).
     // Issue #97: a zoomed view takes its column peaks from it on the message
     // thread (column_peaks: the level that fits, about two Peaks a column).
-    [[nodiscard]] std::shared_ptr<const WaveOverview> overview(const std::shared_ptr<const engine::Sample>& sound);
+    [[nodiscard]] std::shared_ptr<const WaveOverview>
+    overview(const std::shared_ptr<const engine::Sample>& sound,
+             engine::SoundChannels channels = engine::SoundChannels::stereo);
     // Tests: waits until nothing waits or runs; true if idle.
     bool wait_idle(std::chrono::milliseconds timeout);
 
@@ -125,10 +140,16 @@ private:
     struct Job {
         std::shared_ptr<const engine::Sample> sound;
         int columns = 0;
+        engine::SoundChannels channels = engine::SoundChannels::stereo;
+    };
+    struct Kept {
+        std::shared_ptr<const engine::Sample> sound;
+        engine::SoundChannels channels = engine::SoundChannels::stereo;
+        std::shared_ptr<const WaveOverview> overview;
     };
     void run();
-    void keep_overview(const std::shared_ptr<const engine::Sample>& sound,
-                       const std::shared_ptr<const WaveOverview>& overview, double ms); // under the lock
+    void keep_overview(const Job& job, const std::shared_ptr<const WaveOverview>& overview,
+                       double ms); // under the lock
 
     mutable std::mutex mutex_;
     std::condition_variable wake_;
@@ -136,7 +157,7 @@ private:
     std::deque<Job> jobs_;
     bool busy_ = false;
     bool quit_ = false;
-    std::vector<std::pair<std::shared_ptr<const engine::Sample>, std::shared_ptr<const WaveOverview>>> overviews_;
+    std::vector<Kept> overviews_;
     std::vector<std::shared_ptr<const PeakColumns>> done_;
     Stats stats_;
     std::thread thread_;
@@ -301,6 +322,10 @@ struct ShapeSound {
     std::vector<engine::WarpMarker> warp;
     bool warpable = false;
     bool warp_edit = false;
+    // Issue #295 (ADR 0337): what the wave draws (wave_channels of the
+    // shape's CHANNELS): STEREO for a mono sample and a stereo one played
+    // as is; L, R or MONO otherwise.
+    engine::SoundChannels channels = engine::SoundChannels::stereo;
     // A sample drawn from its frames (the wave, the tabs, the view).
     [[nodiscard]] bool has_wave() const noexcept { return present && wave != nullptr; }
 };
@@ -320,6 +345,9 @@ struct OscCycle {
 // 1/16 in BARS or SPEED (takes and loaded files start in SPEED, 0148/0149).
 [[nodiscard]] engine::TrimSnap sound_snap(const engine::SoundShape& shape) noexcept;
 [[nodiscard]] ShapeSound shape_sound(const engine::SamplerZone& zone, engine::SoundSlot slot);
+// Issue #295: what the line under a wave drawn as one signal adds: "L ON BOTH", "R ON
+// BOTH", "MONO L+R"; empty for STEREO (nothing to say).
+[[nodiscard]] std::string_view wave_channels_tag(engine::SoundChannels channels) noexcept;
 
 // Source frame <-> x over the whole sound drawn across `wave`; with a
 // view, over the visible range (issue #97).
@@ -519,6 +547,9 @@ struct ShapeDemo {
     // Issue #199 ("keymap"): A a 120-zone keymap (30 ranges of 3 keys from
     // A-1, 4 velocity layers), the filter on, playheads (for timing the frame).
     bool keymap = false;
+    // Issue #295 ("channels"): A a stereo take with its left side silent,
+    // CHANNELS R (the wave drawn from R, "R ON BOTH"); playheads.
+    bool channels = false;
 };
 // a, ab, loop, pingpong, reverse, playheads, drag; issue #83: tape (loop,
 // tape on with tape left, the filter on), struck (P-P without the loop);
@@ -527,7 +558,8 @@ struct ShapeDemo {
 // issue #152: fenv (the FILTER envelope chosen, the amp's ghosted); issue
 // #171: fm (FM on, the FM envelope chosen); issue #189: stretch (BARS with
 // KEEP PITCH, always stretching); issue #191: warp (32 warp markers, the WARP
-// view on). A suffix "-p<n>" shows the controls' page n (from 1): "ab-p3".
+// view on); issue #295: channels (a silent left side, CHANNELS R). A suffix
+// "-p<n>" shows the controls' page n (from 1): "ab-p3".
 // Issue #97: a view suffix before it: "-zoom", "-whole", "-zooming" ("-fit" is
 // the default): "ab-zoom", "drag-zoom-p2".
 [[nodiscard]] std::optional<ShapeDemo> parse_shape_demo(std::string_view name);

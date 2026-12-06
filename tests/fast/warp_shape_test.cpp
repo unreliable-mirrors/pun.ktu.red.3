@@ -150,7 +150,7 @@ TEST_CASE("warp shape: WARP shown for a sample, available only in BARS with KEEP
     }
     CHECK(pun::ui::shape_ctl_spec(ShapeCtl::warp).width == 44);
 
-    // 1280: two pages still; WARP starts the second page's first row (the
+    // 1280: two pages still; WARP is in the second page's first row (the
     // tape's), whose controls end inside the row (878 px of 878).
     {
         const auto area = pun::ui::layout_shape(960, 372, false).controls;
@@ -159,7 +159,9 @@ TEST_CASE("warp shape: WARP shown for a sample, available only in BARS with KEEP
         REQUIRE(k.pages == 2);
         REQUIRE(k.shown[idx(ShapeCtl::warp)]);
         const auto w = k.rects[idx(ShapeCtl::warp)];
-        CHECK(w.x == area.x);
+        // Issue #295: CHANNELS starts the row, WARP after it.
+        CHECK(k.rects[idx(ShapeCtl::channels)].x == area.x);
+        CHECK(w.x == k.rects[idx(ShapeCtl::channels)].right() + pun::ui::shape_ctl::section_gap);
         CHECK(k.rects[idx(ShapeCtl::tape_on)].y == w.y);
         CHECK(k.rects[idx(ShapeCtl::tape_on)].x == w.right() + pun::ui::shape_ctl::section_gap);
         CHECK(k.rects[idx(ShapeCtl::filter_env)].y == w.y);

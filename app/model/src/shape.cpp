@@ -52,7 +52,12 @@ std::int64_t overview_base(std::int64_t frames) noexcept
     return base;
 }
 
-WaveOverview build_overview(const engine::Sample& sound)
+engine::SoundChannels wave_channels(const engine::Sample& sound, engine::SoundChannels channels) noexcept
+{
+    return sound.channel_count() < 2 ? engine::SoundChannels::stereo : channels;
+}
+
+WaveOverview build_overview(const engine::Sample& sound, engine::SoundChannels which)
 {
     WaveOverview o;
     o.frames = sound.frames();
@@ -63,7 +68,12 @@ WaveOverview build_overview(const engine::Sample& sound)
     }
     const std::int64_t buckets = (o.frames + o.base - 1) / o.base;
     std::vector<Peak> level(static_cast<std::size_t>(buckets));
-    const std::uint32_t channels = sound.channel_count();
+    which = wave_channels(sound, which);
+    // Issue #295: the channels the voices read. STEREO folds every channel;
+    // L or R reads that one; MONO the mean of the two.
+    const float* first_channel = sound.channel(which == engine::SoundChannels::right ? 1 : 0);
+    const float* sum = which == engine::SoundChannels::mono ? sound.channel(1) : nullptr;
+    const std::uint32_t channels = which == engine::SoundChannels::stereo ? sound.channel_count() : 1;
     for (std::int64_t i = 0; i < buckets; ++i) {
         const std::int64_t from = i * o.base;
         const std::int64_t to = std::min(o.frames, from + o.base);
@@ -71,9 +81,9 @@ WaveOverview build_overview(const engine::Sample& sound)
         float hi = 0.0f;
         bool first = true;
         for (std::uint32_t c = 0; c < channels; ++c) {
-            const float* d = sound.channel(c);
+            const float* d = channels > 1 ? sound.channel(c) : first_channel;
             for (std::int64_t f = from; f < to; ++f) {
-                const float v = d[f];
+                const float v = sum != nullptr ? (d[f] + sum[f]) * 0.5f : d[f];
                 if (first) {
                     lo = hi = v;
                     first = false;
@@ -147,50 +157,53 @@ WavePeaks::~WavePeaks()
     thread_.join();
 }
 
-std::shared_ptr<const PeakColumns> WavePeaks::get(const std::shared_ptr<const engine::Sample>& sound, int columns)
+std::shared_ptr<const PeakColumns> WavePeaks::get(const std::shared_ptr<const engine::Sample>& sound, int columns,
+                                                  engine::SoundChannels channels)
 {
     if (sound == nullptr || columns <= 0) {
         return nullptr;
     }
+    channels = wave_channels(*sound, channels);
     std::lock_guard lock(mutex_);
     for (const auto& d : done_) {
-        if (d->sound == sound.get() && d->columns == columns) {
+        if (d->sound == sound.get() && d->channels == channels && d->columns == columns) {
             return d;
         }
     }
-    const auto same = [&](const Job& j) { return j.sound == sound && j.columns == columns; };
+    const auto same = [&](const Job& j) { return j.sound == sound && j.channels == channels && j.columns == columns; };
     if (std::find_if(jobs_.begin(), jobs_.end(), same) == jobs_.end()) {
-        jobs_.push_front({sound, columns}); // the newest request first
+        jobs_.push_front({sound, columns, channels}); // the newest request first
         wake_.notify_one();
     }
     return nullptr;
 }
 
-std::shared_ptr<const WaveOverview> WavePeaks::overview(const std::shared_ptr<const engine::Sample>& sound)
+std::shared_ptr<const WaveOverview> WavePeaks::overview(const std::shared_ptr<const engine::Sample>& sound,
+                                                        engine::SoundChannels channels)
 {
     if (sound == nullptr) {
         return nullptr;
     }
+    channels = wave_channels(*sound, channels);
     std::lock_guard lock(mutex_);
-    for (const auto& [s, o] : overviews_) {
-        if (s == sound) {
-            return o;
+    for (const auto& k : overviews_) {
+        if (k.sound == sound && k.channels == channels) {
+            return k.overview;
         }
     }
-    const auto same = [&](const Job& j) { return j.sound == sound; };
+    const auto same = [&](const Job& j) { return j.sound == sound && j.channels == channels; };
     if (std::find_if(jobs_.begin(), jobs_.end(), same) == jobs_.end()) {
-        jobs_.push_front({sound, 0}); // the pyramid alone
+        jobs_.push_front({sound, 0, channels}); // the pyramid alone
         wake_.notify_one();
     }
     return nullptr;
 }
 
-void WavePeaks::keep_overview(const std::shared_ptr<const engine::Sample>& sound,
-                              const std::shared_ptr<const WaveOverview>& overview, double ms)
+void WavePeaks::keep_overview(const Job& job, const std::shared_ptr<const WaveOverview>& overview, double ms)
 {
     ++stats_.overviews;
     stats_.last_overview_ms = ms;
-    overviews_.insert(overviews_.begin(), {sound, overview});
+    overviews_.insert(overviews_.begin(), Kept{job.sound, job.channels, overview});
     if (overviews_.size() > kept_overviews) {
         overviews_.pop_back(); // the sound may go once nothing else holds it
     }
@@ -220,23 +233,23 @@ void WavePeaks::run()
         jobs_.pop_front();
         busy_ = true;
         std::shared_ptr<const WaveOverview> overview;
-        for (const auto& [s, o] : overviews_) {
-            if (s == job.sound) {
-                overview = o;
+        for (const auto& k : overviews_) {
+            if (k.sound == job.sound && k.channels == job.channels) {
+                overview = k.overview;
             }
         }
         lock.unlock();
         double overview_ms = -1.0;
         if (overview == nullptr) {
             const double t0 = now_ms_steady();
-            overview = std::make_shared<const WaveOverview>(build_overview(*job.sound));
+            overview = std::make_shared<const WaveOverview>(build_overview(*job.sound, job.channels));
             overview_ms = now_ms_steady() - t0;
         }
         const double t1 = now_ms_steady();
         if (job.columns <= 0) { // the pyramid alone (issue #97)
             lock.lock();
             if (overview_ms >= 0.0) {
-                keep_overview(job.sound, overview, overview_ms);
+                keep_overview(job, overview, overview_ms);
             }
             busy_ = false;
             if (jobs_.empty()) {
@@ -246,12 +259,13 @@ void WavePeaks::run()
         }
         auto columns = std::make_shared<PeakColumns>();
         columns->sound = job.sound.get();
+        columns->channels = job.channels;
         columns->columns = job.columns;
         columns->peaks = column_peaks(*overview, 0.0, static_cast<double>(overview->frames), job.columns);
         const double columns_ms = now_ms_steady() - t1;
         lock.lock();
         if (overview_ms >= 0.0) {
-            keep_overview(job.sound, overview, overview_ms);
+            keep_overview(job, overview, overview_ms);
         }
         ++stats_.columns;
         stats_.last_columns_ms = columns_ms;
@@ -259,7 +273,7 @@ void WavePeaks::run()
         // longer kept, so a new sound at a freed address never matches.
         std::erase_if(done_, [this](const std::shared_ptr<const PeakColumns>& d) {
             return std::none_of(overviews_.begin(), overviews_.end(),
-                                [&](const auto& o) { return o.first.get() == d->sound; });
+                                [&](const Kept& k) { return k.sound.get() == d->sound; });
         });
         done_.insert(done_.begin(), std::move(columns));
         if (done_.size() > kept_columns) {
@@ -383,7 +397,19 @@ ShapeSound shape_sound(const engine::SamplerZone& zone, engine::SoundSlot slot)
         out.warp.assign(w.begin(), w.end());
     }
     out.warpable = out.shapeable && s.shape.mode == engine::TimeMode::bars && s.shape.keep_pitch;
+    out.channels = wave_channels(*out.wave, s.shape.channels); // issue #295
     return out;
+}
+
+std::string_view wave_channels_tag(engine::SoundChannels channels) noexcept
+{
+    switch (channels) {
+    case engine::SoundChannels::left: return "L ON BOTH";
+    case engine::SoundChannels::right: return "R ON BOTH";
+    case engine::SoundChannels::mono: return "MONO L+R";
+    case engine::SoundChannels::stereo: break;
+    }
+    return {};
 }
 
 OscCycle osc_cycle(engine::OscWave wave, int points)
@@ -1127,6 +1153,11 @@ std::string shape_readout(const engine::SamplerZone& zone, const std::array<Shap
     } else if (zone.direction == engine::PlayDirection::ping_pong) {
         out += "  P-P: ALTERNATING";
     }
+    // Issue #295: what the wave shows of a stereo sound played as one signal
+    // (with B, each sound's own line says it).
+    if (const auto tag = wave_channels_tag(a.channels); !tag.empty() && !sounds[1].present) {
+        out += "  " + std::string(tag);
+    }
     return out;
 }
 
@@ -1286,6 +1317,12 @@ std::optional<ShapeDemo> parse_shape_demo_state(std::string_view name)
         d.playheads = true;
         return d;
     }
+    // Issue #295: a silent left side, CHANNELS R.
+    if (name == "channels") {
+        d.channels = true;
+        d.playheads = true;
+        return d;
+    }
     return std::nullopt;
 }
 
@@ -1319,11 +1356,14 @@ engine::SamplerZone demo_shape_zone(const ShapeDemo& demo, double rate)
             v += 0.35 * std::exp(-th * 40.0) * noise();
         }
         v += 0.08 * std::sin(2.0 * pi * 220.0 * t);
-        l[static_cast<std::size_t>(f)] = static_cast<float>(v);
+        l[static_cast<std::size_t>(f)] = demo.channels ? 0.0f : static_cast<float>(v); // issue #295: L silent
         r[static_cast<std::size_t>(f)] = static_cast<float>(v * 0.9 + 0.03 * std::sin(2.0 * pi * 330.0 * t));
     }
     z.source = engine::Sample::make_stereo(rate, l, r);
     z.sample = z.source;
+    if (demo.channels) {
+        z.shape.channels = engine::SoundChannels::right;
+    }
     z.shape.mode = engine::TimeMode::bars;
     z.shape.tempo_bpm = 120.0;
     z.shape.beats_per_bar = 4;

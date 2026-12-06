@@ -69,6 +69,15 @@ bool SoundIn::update(const ViewState& state, double now_ms)
         }
 
         // Take results (the take event disarms too).
+        // Issue #295 (ADR 0337): a kept take with a silent side plays the
+        // other on both: the message slot says so, either way it shows.
+        if (v.takes_kept != kept_seen_[i]) {
+            if (auto text = one_side_silent_text(v.last_take_channels); !text.empty()) {
+                auto& m = messages_.emplace_back();
+                m.text = std::move(text);
+                m.kind = MessageKind::info;
+            }
+        }
         if (v.takes_kept != kept_seen_[i] && v.last_take_over_sound && !holds_sound_in(t.phase)) {
             // A new A or B over a sound while SHAPE shows (its REC / KEEP,
             // issue #102, ADR 0127): SHAPE stays, no ANALYZING... screen change.
@@ -96,7 +105,7 @@ bool SoundIn::update(const ViewState& state, double now_ms)
                 // SHAPE shows, not SOUND IN: the message slot says it (ADR 0127).
                 // Assigned into place: a push_back of the temporary makes GCC 13 at -O3
                 // warn falsely (-Warray-bounds) in the inlined string move.
-                messages_.emplace_back() = shape_nothing_to_keep_text(v);
+                messages_.emplace_back().text = shape_nothing_to_keep_text(v);
             }
         }
         if (v.take_lost && taking == SoundInPhase::listening && t.phase != SoundInPhase::take_lost &&
@@ -218,6 +227,15 @@ void SoundIn::force(std::size_t track, SoundInPhase phase, LoadInfo info, std::s
 std::string shape_nothing_to_keep_text(const TrackView& track)
 {
     return track.source.live() ? "NOTHING TO KEEP: SILENCE" : "NOTHING TO KEEP: NO SOURCE";
+}
+
+std::string one_side_silent_text(std::uint8_t channels)
+{
+    switch (static_cast<engine::SoundChannels>(channels)) {
+    case engine::SoundChannels::left: return "ONE SIDE SILENT: PLAYING L ON BOTH";
+    case engine::SoundChannels::right: return "ONE SIDE SILENT: PLAYING R ON BOTH";
+    default: return {};
+    }
 }
 
 // ---------------------------------------------------------------------------

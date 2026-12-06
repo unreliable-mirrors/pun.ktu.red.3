@@ -375,14 +375,15 @@ void ShapeComponent::update_waves()
             continue;
         }
         const auto view = ui::view_of(s);
-        if (w.sound == s.wave.get() && w.columns == columns && w.image.isValid() && w.image.getHeight() == rows &&
-            w.view == view) {
+        if (w.sound == s.wave.get() && w.channels == s.channels && w.columns == columns && w.image.isValid() &&
+            w.image.getHeight() == rows && w.view == view) {
             continue;
         }
         // The pyramid (built once per sound on WavePeaks' thread); the
         // visible range's column peaks come from its level that fits, here:
-        // about two Peaks a column, never the samples (issue #97).
-        const auto overview = peaks_.overview(s.wave);
+        // about two Peaks a column, never the samples (issue #97). Issue
+        // #295: of the channels the voices read (CHANNELS L, R or MONO).
+        const auto overview = peaks_.overview(s.wave, s.channels);
         if (overview == nullptr) {
             if (w.sound != s.wave.get()) {
                 w = {}; // another sound: nothing until its pyramid comes (a resize keeps the old image)
@@ -427,6 +428,7 @@ void ShapeComponent::update_waves()
         last_wave_ms_ = juce::Time::getMillisecondCounterHiRes() - t0;
         w.peaks = nullptr;
         w.sound = s.wave.get();
+        w.channels = s.channels;
         w.columns = columns;
         w.view = view;
         w.image = image;
@@ -450,8 +452,9 @@ void ShapeComponent::tick(std::uint32_t dirty, double now_ms)
         track_ = shape.track;
         set_zone(shape.zone, shape.has_zone);
         repaint();
-    } else if (!waves_[0].image.isValid() || (sounds_[1].present && !waves_[1].image.isValid())) {
-        update_waves(); // the peaks may have come
+    } else if (!waves_[0].image.isValid() || (sounds_[1].present && !waves_[1].image.isValid()) ||
+               stale_channels(0) || stale_channels(1)) {
+        update_waves(); // the peaks may have come (issue #295: of the channels now played)
     }
     const double dt_s = last_tick_ms_ >= 0.0 ? std::clamp((now_ms - last_tick_ms_) / 1000.0, 0.0, 0.1) : 0.0;
     last_tick_ms_ = now_ms;
@@ -1430,7 +1433,10 @@ void ShapeComponent::paint_strip(juce::Graphics& g, std::size_t i) const
         juce::String name = i == 0 ? "A" : "B";
         name << "  S " << str(ui::time_text(static_cast<double>(s.start) / s.rate)) << "  E "
              << str(ui::time_text(static_cast<double>(s.end) / s.rate));
-        text(g, name, to_juce(strip.bottom_tabs).withTrimmedLeft(4).withWidth(320), theme::lavender, 14.0f);
+        if (const auto tag = ui::wave_channels_tag(s.channels); !tag.empty()) {
+            name << "  " << str(std::string(tag)); // issue #295: which channels the wave shows
+        }
+        text(g, name, to_juce(strip.bottom_tabs).withTrimmedLeft(4).withWidth(420), theme::lavender, 14.0f);
     }
     paint_slices(g, i); // issue #185: the markers and their keys, the slices playing lit
     paint_warp(g, i);   // issue #191: the warp markers and their beats, in the WARP view

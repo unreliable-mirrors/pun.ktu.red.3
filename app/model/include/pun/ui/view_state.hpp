@@ -109,6 +109,9 @@ struct TrackView {
     // Issue #102 (ADR 0127): the last kept take came over a sound the track
     // already had (REC / KEEP A or B from SHAPE): SHAPE stays, no ANALYZING...
     bool last_take_over_sound = false;
+    // Issue #295 (ADR 0337): the CHANNELS the last kept take was set to
+    // (the take event's: 0 STEREO; 1 L, 2 R when one side was silent).
+    std::uint8_t last_take_channels = 0;
     // The key of sound A (0025).
     std::uint8_t root_note = 60;
     engine::RootOrigin root_origin = engine::RootOrigin::given;
