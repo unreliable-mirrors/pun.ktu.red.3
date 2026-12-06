@@ -713,7 +713,7 @@ void ClipBarComponent::refresh(double now_ms)
 
 namespace {
 
-Face header_face(ClipHeaderTile t, const engine::ClipContents* c, const ui::ClipBarUi& ui, bool locked,
+Face header_face(ClipHeaderTile t, const engine::ClipContents* c, const ui::ClipBarUi& ui, bool locked, std::uint32_t meter,
                  std::size_t rows, std::size_t visible, ui::BottomHeight height)
 {
     const bool none = c == nullptr;
@@ -726,13 +726,13 @@ Face header_face(ClipHeaderTile t, const engine::ClipContents* c, const ui::Clip
     case ClipHeaderTile::page_prev: f = {"Bar", {}, false, none || (c != nullptr && ui::view_count(*c) < 2), false, 2}; break;
     case ClipHeaderTile::page:
         // The bars in view (ADR 0190).
-        f = {ui.follow() ? "Follow" : "View", none ? juce::String("-") : str(ui::view_bars(*c, ui.view())),
+        f = {ui.follow() ? "Follow" : "View", none ? juce::String("-") : str(ui::view_bars(*c, ui.view(), meter)),
              ui.follow() && !none, none};
         break;
     case ClipHeaderTile::page_next: f = {{}, {}, false, none || (c != nullptr && ui::view_count(*c) < 2), false, 3}; break;
     case ClipHeaderTile::step: f = {"Step", none ? "-" : str(ui::step_name(c->step)), false, !edits}; break;
     case ClipHeaderTile::length:
-        f = {"Length", none ? "-" : juce::String(static_cast<int>(ui::clip_bars(*c))) + (ui::clip_bars(*c) == 1 ? " BAR" : " BARS"), false, !edits};
+        f = {"Length", none ? "-" : str(ui::length_text(c->beats, meter)), false, !edits}; // "1 1/3 BARS" in 3/4 (ADR 0323)
         break;
     case ClipHeaderTile::double_len:
         f = {"Double", utf8("\xc3\x97" "2"), false, !edits || (c != nullptr && c->beats * 2 > engine::ClipContents::max_beats)};
@@ -785,7 +785,7 @@ juce::String ClipBarComponent::element_look(Kind kind, int index, int row_index_
         const auto& t = s.tracks[std::min(s.selected, ui::max_tracks - 1)];
         const bool pending = t.launch_pending && (t.pending_clip == v.clip || t.stop_pending);
         return colour + "|" + juce::String(static_cast<int>(v.clip)) + "|" + (c != nullptr ? str(v.shown->name()) : "") + "|" +
-               (c != nullptr ? str(ui::clip_info(*c)) : "") + "|" + juce::String(static_cast<int>(pending && blink)) +
+               (c != nullptr ? str(ui::clip_info(*c, meter())) : "") + "|" + juce::String(static_cast<int>(pending && blink)) +
                juce::String(static_cast<int>(playhead().has_value())) + "|" + juce::String(static_cast<int>(height_));
     }
     case Kind::info:
@@ -828,14 +828,14 @@ juce::String ClipBarComponent::element_look(Kind kind, int index, int row_index_
         case Kind::lane_toggle: f = {"Velocity Lane", ui_.lane() ? "ON" : "OFF", ui_.lane(), false}; break;
         case Kind::height: f = {"Height", juce::String(static_cast<int>(height_)), false, false, false, 0}; break;
         default:
-            f = header_face(static_cast<ClipHeaderTile>(index), c, ui_, v.locked, rows_.size(), layout_.rows, height_);
+            f = header_face(static_cast<ClipHeaderTile>(index), c, ui_, v.locked, meter(), rows_.size(), layout_.rows, height_);
             break;
         }
         return look_of_face(f, colour_);
     }
     case Kind::ruler: {
         juce::String l = colour + "|" + juce::String(static_cast<int>(view_first())) + "|" +
-                         juce::String(static_cast<int>(layout_.cells)) + "|";
+                         juce::String(static_cast<int>(layout_.cells)) + "|" + juce::String(static_cast<int>(meter())) + "|";
         if (c != nullptr) {
             l << static_cast<int>(c->step) << "|" << static_cast<int>(engine::step_count(*c));
         }
@@ -896,7 +896,8 @@ juce::String ClipBarComponent::element_look(Kind kind, int index, int row_index_
     case Kind::undo_line: return str(ui_.undo_line(v.clip, v.undo));
     case Kind::overview: {
         juce::String l = colour + "|" + juce::String(static_cast<int>(v.clip)) + "|" +
-                         juce::String(v.shown ? static_cast<juce::int64>(v.shown->version()) : 0) + "|";
+                         juce::String(v.shown ? static_cast<juce::int64>(v.shown->version()) : 0) + "|" +
+                         juce::String(static_cast<int>(meter())) + "|";
         if (const auto ph = playhead()) {
             l << static_cast<int>(*ph);
         }
@@ -946,7 +947,7 @@ void ClipBarComponent::paint_element(juce::Graphics& g, Kind kind, int index, in
         text_cache::draw(g, c != nullptr ? str(v.shown->name()) : juce::String("NO CLIP"), a.removeFromTop(folded ? 20 : 24),
                          juce::Justification::centredLeft, true, c != nullptr ? theme::green : theme::dim(theme::green));
         g.setFont(theme::font(11.0f));
-        text_cache::draw_fitted(g, c != nullptr ? str(ui::clip_info(*c)) : juce::String("NEW, + ADD LAST OR REC"), a,
+        text_cache::draw_fitted(g, c != nullptr ? str(ui::clip_info(*c, meter())) : juce::String("NEW, + ADD LAST OR REC"), a,
                                 juce::Justification::topLeft, 1, 0.7f, theme::lavender);
         break;
     }
@@ -1013,7 +1014,7 @@ void ClipBarComponent::paint_element(juce::Graphics& g, Kind kind, int index, in
         case Kind::lane_toggle: f = {"Velocity Lane", ui_.lane() ? "ON" : "OFF", ui_.lane(), false}; break;
         case Kind::height: f = {"Height", juce::String(static_cast<int>(height_)), false, false, false, 0}; break;
         default:
-            f = header_face(static_cast<ClipHeaderTile>(index), c, ui_, v.locked, rows_.size(), layout_.rows, height_);
+            f = header_face(static_cast<ClipHeaderTile>(index), c, ui_, v.locked, meter(), rows_.size(), layout_.rows, height_);
             break;
         }
         draw_face(g, r, f, theme::green);
@@ -1027,7 +1028,7 @@ void ClipBarComponent::paint_element(juce::Graphics& g, Kind kind, int index, in
                         std::max<std::uint32_t>(1, engine::step_count(*c)));
             for (const std::uint32_t next : {(at + 1) % views, (at + views - 1) % views, after}) {
                 if (next != at) {
-                    prepare_face_value(g, r, f, theme::green, str(ui::view_bars(*c, next)));
+                    prepare_face_value(g, r, f, theme::green, str(ui::view_bars(*c, next, meter())));
                 }
             }
         }
@@ -1053,9 +1054,9 @@ void ClipBarComponent::paint_element(juce::Graphics& g, Kind kind, int index, in
                 g.setColour(theme::green);
                 g.fillRect(cell);
             }
-            const juce::String text = on_beat ? str(ui::step_position(c->step, step)).upToLastOccurrenceOf(".", false, false)
+            const juce::String text = on_beat ? str(ui::step_position(c->step, step, meter())).upToLastOccurrenceOf(".", false, false)
                                               : utf8("\xc2\xb7");
-            const juce::String shown = (t >= engine::ticks_per_beat) ? str(ui::step_position(c->step, step)) : text;
+            const juce::String shown = (t >= engine::ticks_per_beat) ? str(ui::step_position(c->step, step, meter())) : text;
             text_cache::draw(g, shown, cell.reduced(3, 0), juce::Justification::centredLeft, false,
                              here ? theme::background : (on_beat ? theme::green : theme::lavender));
         }
@@ -1303,10 +1304,13 @@ void ClipBarComponent::paint_element(juce::Graphics& g, Kind kind, int index, in
         const auto inner = r.reduced(3).toFloat();
         const float n = static_cast<float>(overview_.size());
         const float w = inner.getWidth() / n;
-        const std::size_t per_bar = c != nullptr ? std::max<std::uint32_t>(1, engine::ticks_per_bar / engine::ticks_per_step(c->step)) : 16;
+        // The bar lines every 3 or 4 beats: the set's meter (ADR 0323).
+        const auto bar_end = [&](std::size_t i) {
+            return c != nullptr ? ui::step_ends_bar(c->step, static_cast<std::uint32_t>(i), meter()) : i % 16 == 15;
+        };
         for (std::size_t i = 0; i < overview_.size(); ++i) {
             const float x = inner.getX() + w * static_cast<float>(i);
-            const float bw = std::max(1.0f, w - (i % per_bar == per_bar - 1 ? 3.0f : 1.0f));
+            const float bw = std::max(1.0f, w - (bar_end(i) ? 3.0f : 1.0f));
             const std::uint8_t vel = overview_[i];
             if (vel > 0) {
                 const float h = vel == 1 ? 3.0f : inner.getHeight() * static_cast<float>(vel) / 127.0f;
@@ -1844,8 +1848,8 @@ void ClipBarComponent::act(ClipBarAction a)
     case A::length:
         if (c != nullptr) {
             auto next = *c;
-            next.beats = ui::next_length(ui::clip_bars(*c)) * engine::clip_beats_per_bar; // 4/4 until issue #283
-            edit_contents(std::move(next), "LENGTH " + std::to_string(ui::clip_bars(next)));
+            next.beats = ui::next_length(c->beats, meter()); // whole bars of the set's meter (ADR 0323)
+            edit_contents(std::move(next), "LENGTH " + std::to_string(ui::clip_bars(next, meter())));
         }
         break;
     case A::double_len: edit(engine::ClipEdit::times_two()); break;
@@ -1895,7 +1899,7 @@ bool ClipBarComponent::edit(const engine::ClipEdit& e, bool continues)
     if (c == nullptr) {
         return false;
     }
-    const auto label = ui::edit_label(e, c->step);
+    const auto label = ui::edit_label(e, c->step, meter());
     const auto r = model_.edit_clip(e, continues);
     report(r, label, continues);
     return static_cast<bool>(r);
@@ -1999,7 +2003,7 @@ void ClipBarComponent::poll_library()
     std::vector<ui::RecentClipRow> rows;
     rows.reserve(library_entries_.size());
     for (const auto& e : library_entries_) {
-        rows.push_back({e.name, engine::bars_holding(e.beats, engine::clip_beats_per_bar), e.notes, e.kept_at_unix_ms});
+        rows.push_back({e.name, engine::bars_holding(e.beats, meter()), e.notes, e.kept_at_unix_ms});
     }
     recent_.set_rows(std::move(rows));
 }
@@ -2080,7 +2084,7 @@ void ClipBarComponent::show_demo(const ui::ClipBarDemo& demo)
         const auto e = engine::ClipEdit::toggle(70, 5);
         edit(e);
         const auto sel = model_.state().selected;
-        ui_.copied(view().clip, ui::edit_label(e, engine::StepLength::sixteenth), "CLIP_012",
+        ui_.copied(view().clip, ui::edit_label(e, engine::StepLength::sixteenth, meter()), "CLIP_012",
                    {track_label ? track_label(sel + 1).toStdString() : std::string("T02")});
     }
     if (demo.recent) {

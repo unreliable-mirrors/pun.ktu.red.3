@@ -97,6 +97,9 @@ public:
     bool stop();
     bool toggle_play();
     bool set_tempo(double bpm);
+    // The set's meter (ADR 0323), 3 or 4 beats a bar, from the grid's next
+    // bar line; state().transport.set_beats_per_bar shows it at once.
+    bool set_beats_per_bar(std::uint32_t beats_per_bar);
     bool select_track(std::size_t track);
     bool panic(bool hold = false);
     void clear_master_clip();
@@ -497,8 +500,15 @@ public:
         engine::ClipId id = engine::no_clip;
         std::uint64_t version = 0;
         std::string name;
+        // ADR 0323: its length in beats, and in bars of the set's meter (a
+        // part bar rounded up), read in `beats_per_bar`.
+        std::uint32_t beats = 4;
+        std::uint32_t beats_per_bar = 4;
         std::uint32_t bars = 1;
-        std::array<bool, 16> first_bar{}; // the first bar as 16 steps: a note starts in it
+        // The first bar of the meter as 1/16 steps: a note starts in it; 16 in
+        // 4/4, the first 12 in 3/4 (first_bar_steps).
+        std::array<bool, 16> first_bar{};
+        std::uint32_t first_bar_steps = 16;
         std::size_t uses = 0;             // slots and tracks (ClipUsage::uses)
         bool linked = false;
         engine::LaunchQuantize quantize = engine::LaunchQuantize::project;

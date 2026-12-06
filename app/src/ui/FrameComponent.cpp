@@ -1569,9 +1569,7 @@ void FrameComponent::tick()
         const auto& t = s.tracks[sel % ui::max_tracks];
         const auto before = bottom_.shown();
         bottom_.update(situation_.has_sound && (t.rec_armed || t.recording),
-                       static_cast<std::uint64_t>(s.transport.bar) * std::max<std::uint32_t>(1, s.transport.beats_per_bar) +
-                           s.transport.beat,
-                       s.transport.beats_per_bar);
+                       ui::grid_beat_key(s.transport), ui::grid_beat_key_bar); // a bar in either meter (ADR 0323)
         if (bottom_.shown() != before) {
             apply_layout();
         }

@@ -333,7 +333,7 @@ struct PartSpec {
 constexpr int grow = -1;
 
 // Left to right (0070), by how often you reach for things.
-constexpr std::array<PartSpec, 21> part_specs{{
+constexpr std::array<PartSpec, 22> part_specs{{
     {BarPart::logo, {64, 96, 124, 124}, 0},
     {BarPart::view_a, {64, 56, 124, 124}, 1},
     {BarPart::view_b, {0, 56, 92, 92}, 1},
@@ -344,8 +344,9 @@ constexpr std::array<PartSpec, 21> part_specs{{
     {BarPart::tempo, {84, 88, 104, 104}, 3},
     {BarPart::tempo_up, {44, 44, 44, 44}, 3},
     {BarPart::tap, {48, 48, 56, 56}, 3},
+    {BarPart::meter, {48, 48, 56, 56}, 3}, // ADR 0323: beside the tempo
     {BarPart::click, {56, 56, 72, 72}, 4},
-    {BarPart::sync, {0, 0, 72, 72}, 5},
+    {BarPart::sync, {0, 0, 0, 72}, 5}, // folded into the tempo below 2560: the meter tile took its room (ADR 0323)
     {BarPart::message, {grow, grow, grow, grow}, 6},
     {BarPart::time, {0, 0, 0, 176}, 7},
     {BarPart::scene, {0, 0, 0, 176}, 8},
@@ -390,6 +391,7 @@ bool is_pressable(BarPart part) noexcept
     case BarPart::tempo:
     case BarPart::tempo_up:
     case BarPart::tap:
+    case BarPart::meter:
     case BarPart::click:
     case BarPart::message:
     case BarPart::master:
@@ -485,10 +487,11 @@ SongPosition song_position(const TransportView& transport) noexcept
     }
     // The playhead's beat position: 0 before the first PLAY, held while
     // stopped. The epsilon keeps a beat line that lands a hair short.
-    const double beats = std::floor(std::max(0.0, transport.song_beats) + 1e-9);
-    const std::uint32_t bpb = std::max<std::uint32_t>(1, transport.beats_per_bar);
+    // ADR 0323: bars count from the song's meter anchor, in its meter.
+    const double beats = std::floor(std::max(0.0, transport.song_beats - transport.song_meter_beat) + 1e-9);
+    const std::uint32_t bpb = std::max<std::uint32_t>(1, transport.song_beats_per_bar);
     const auto whole = static_cast<std::uint64_t>(beats);
-    return {static_cast<std::uint32_t>(whole / bpb), static_cast<std::uint32_t>(whole % bpb)};
+    return {transport.song_meter_bar + static_cast<std::uint32_t>(whole / bpb), static_cast<std::uint32_t>(whole % bpb)};
 }
 
 std::optional<SongPosition> song_position_next(const TransportView& transport) noexcept
@@ -497,11 +500,23 @@ std::optional<SongPosition> song_position_next(const TransportView& transport) n
         return std::nullopt;
     }
     auto p = song_position(transport);
-    if (++p.beat >= std::max<std::uint32_t>(1, transport.beats_per_bar)) {
+    if (++p.beat >= std::max<std::uint32_t>(1, transport.song_beats_per_bar)) {
         p.beat = 0;
         ++p.bar;
     }
     return p;
+}
+
+std::string meter_text(std::uint32_t beats_per_bar)
+{
+    return std::to_string(beats_per_bar == 0 ? 4u : beats_per_bar) + "/4";
+}
+
+std::string meter_tile_text(const TransportView& transport)
+{
+    // "→3/4" while the new meter waits for the bar line (ADR 0323).
+    return transport.meter_pending() ? "\xe2\x86\x92" + meter_text(transport.set_beats_per_bar)
+                                     : meter_text(transport.beats_per_bar);
 }
 
 } // namespace pun::ui

@@ -82,7 +82,9 @@ inline constexpr std::uint32_t max_undo_labels = 50; // the engine's history dep
 [[nodiscard]] std::uint32_t view_first_step(engine::StepLength step, std::uint32_t view) noexcept;
 // The page readout: the bars in view, the first step's bar.beat to the last
 // one's within the clip: "BARS 1.3–2.4", or "BAR 1.1" for one beat.
-[[nodiscard]] std::string view_bars(const engine::ClipContents& contents, std::uint32_t view);
+// Bars of the set's meter (ADR 0323).
+[[nodiscard]] std::string view_bars(const engine::ClipContents& contents, std::uint32_t view,
+                                    std::uint32_t beats_per_bar = engine::clip_beats_per_bar);
 
 // ---------------------------------------------------------------------------
 // Layout, in the bottom row's content rectangle (x and y from its corner).
@@ -303,21 +305,34 @@ inline constexpr std::array<engine::LaunchQuantize, 4> quantize_cycle{
     engine::LaunchQuantize::project, engine::LaunchQuantize::bar, engine::LaunchQuantize::beat,
     engine::LaunchQuantize::immediate};
 [[nodiscard]] engine::StepLength next_step(engine::StepLength step) noexcept;
-[[nodiscard]] std::uint32_t next_length(std::uint32_t bars) noexcept;
+// LENGTH (ADR 0323): the next length of the cycle, in whole bars of the
+// set's meter, longer than `beats` (a part bar: the next whole one), after
+// the longest the first; in beats.
+[[nodiscard]] std::uint32_t next_length(std::uint32_t beats, std::uint32_t beats_per_bar) noexcept;
 [[nodiscard]] engine::LaunchQuantize next_quantize(engine::LaunchQuantize q) noexcept;
-// A clip's length in 4/4 bars, a part bar rounded up (ADR 0323 stores beats;
-// issue #283 shows bars of the set's meter).
-[[nodiscard]] constexpr std::uint32_t clip_bars(const engine::ClipContents& contents) noexcept
+// A clip's length in bars of the set's meter, a part bar rounded up (ADR 0323).
+[[nodiscard]] constexpr std::uint32_t clip_bars(const engine::ClipContents& contents,
+                                                std::uint32_t beats_per_bar = engine::clip_beats_per_bar) noexcept
 {
-    return engine::bars_holding(contents.beats, engine::clip_beats_per_bar);
+    return engine::bars_holding(contents.beats, beats_per_bar);
 }
+// A length in beats read in bars of the meter (ADR 0323): whole bars "2 BARS",
+// "1 BAR"; otherwise a fraction, "1 1/3 BARS", "3/4 BAR" (the UI font, OCR A,
+// has no fraction glyphs: ⅓ and ¾ are written out).
+[[nodiscard]] std::string length_text(std::uint32_t beats, std::uint32_t beats_per_bar);
+// The step that ends a bar of the meter (its next step starts one): the
+// grid's bar lines (ADR 0323), every 3 or 4 beats.
+[[nodiscard]] bool step_ends_bar(engine::StepLength step, std::uint32_t clip_step, std::uint32_t beats_per_bar) noexcept;
 
-// "4 BARS · 1/16 · 24 NOTES".
-[[nodiscard]] std::string clip_info(const engine::ClipContents& contents);
-// "BAR 1.3" for a step of the clip (bar.beat, 1-based).
-[[nodiscard]] std::string step_position(engine::StepLength step, std::uint32_t clip_step);
+// "4 BARS · 1/16 · 24 NOTES", in bars of the set's meter.
+[[nodiscard]] std::string clip_info(const engine::ClipContents& contents,
+                                    std::uint32_t beats_per_bar = engine::clip_beats_per_bar);
+// "BAR 1.3" for a step of the clip (bar.beat, 1-based, bars of the meter).
+[[nodiscard]] std::string step_position(engine::StepLength step, std::uint32_t clip_step,
+                                        std::uint32_t beats_per_bar = engine::clip_beats_per_bar);
 // What a gesture is called on the undo line: "TAP G3 1.3", "×2", "SHIFT ▶".
-[[nodiscard]] std::string edit_label(const engine::ClipEdit& edit, engine::StepLength step);
+[[nodiscard]] std::string edit_label(const engine::ClipEdit& edit, engine::StepLength step,
+                                     std::uint32_t beats_per_bar = engine::clip_beats_per_bar);
 // The REC tile's state line: "STARTS AT BAR LINE", "ARMED · 3 TO GO",
 // "REC · ODUB", "STOPPING · 2 TO GO".
 [[nodiscard]] std::string rec_state_text(bool armed, bool recording, bool stopping, std::uint32_t beats_left,

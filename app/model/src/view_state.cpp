@@ -108,6 +108,21 @@ std::uint32_t fold_meter(ViewState& state, const engine::MeterEvent& m) noexcept
     return dirty_none;
 }
 
+// ADR 0323: a new meter landed on a bar line while the song plays. The
+// song's anchor moves to that bar line: the one of the old meter nearest the
+// song position (the block's playhead, at most a block before it).
+void song_meter_lands(TransportView& t, std::uint32_t beats_per_bar) noexcept
+{
+    if (!t.playing || beats_per_bar == 0 || beats_per_bar == t.song_beats_per_bar) {
+        return;
+    }
+    const auto old = static_cast<double>(std::max<std::uint32_t>(1, t.song_beats_per_bar));
+    const double bars = std::max(0.0, std::round((t.song_beats - t.song_meter_beat) / old));
+    t.song_meter_beat += bars * old;
+    t.song_meter_bar += static_cast<std::uint32_t>(bars);
+    t.song_beats_per_bar = beats_per_bar;
+}
+
 } // namespace
 
 std::uint32_t fold_event(ViewState& state, const engine::Event& e) noexcept
@@ -162,16 +177,24 @@ std::uint32_t fold_event(ViewState& state, const engine::Event& e) noexcept
         if (t.playing && !state.transport.playing) {
             // PLAY starts the song at its bar line (0061); the block's
             // playhead event came before the start, holding the old position.
+            // Its meter counts from there (ADR 0323).
             state.transport.song_beats = 0.0;
+            state.transport.song_meter_beat = 0.0;
+            state.transport.song_meter_bar = 0;
+            state.transport.song_beats_per_bar = std::max<std::uint32_t>(1, t.beats_per_bar);
         }
         state.transport.playing = t.playing;
         state.transport.armed = t.armed;
         state.transport.tempo_bpm = t.tempo_bpm;
         state.transport.beats_per_bar = t.beats_per_bar;
+        song_meter_lands(state.transport, t.beats_per_bar);
         return dirty_transport;
     }
     case engine::EventType::beat: {
         const auto& b = e.payload.beat;
+        if (b.beat == 0) {
+            song_meter_lands(state.transport, b.beats_per_bar); // its bar line's event comes first
+        }
         state.transport.bar = b.bar;
         state.transport.beat = b.beat;
         state.transport.beats_per_bar = b.beats_per_bar;

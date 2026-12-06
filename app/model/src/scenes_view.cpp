@@ -289,9 +289,11 @@ SceneCellLook scene_cell_look(const ViewModel::ScenesView& view, std::size_t sce
     }
     l.kind = SceneCellKind::clip;
     l.name = cut_name(clip->name, scenes::name_max_shown);
-    l.meta = bars_text(clip->bars);
+    const std::string length = length_text(clip->beats, clip->beats_per_bar); // "1 1/3 BARS" in 3/4 (ADR 0323)
+    l.meta = length;
     l.show_steps = true;
     l.steps = clip->first_bar;
+    l.step_count = clip->first_bar_steps;
     if (clip->linked) {
         l.tag = "LNK";
         l.tag_filled = true;
@@ -313,15 +315,17 @@ SceneCellLook scene_cell_look(const ViewModel::ScenesView& view, std::size_t sce
         l.glyph = SceneGlyph::play;
         const auto steps_total = static_cast<std::uint32_t>(tv.steps);
         if (steps_total > 0 && tv.clip == slot) {
-            const auto per_bar = std::max<std::uint32_t>(1, steps_total / std::max<std::uint32_t>(1, clip->bars));
+            // The bar of the meter the step is in (ADR 0323): its beat over the bar's.
             const auto step = static_cast<std::uint32_t>(tv.step) % steps_total;
-            l.meta = std::to_string(step / per_bar + 1) + "/" + std::to_string(clip->bars) + dot + bars_text(clip->bars);
             const auto bars = std::max<std::uint32_t>(1, clip->bars);
-            l.meta_next =
-                std::to_string((step / per_bar + 1) % bars + 1) + "/" + std::to_string(clip->bars) + dot + bars_text(clip->bars);
+            const auto bar = static_cast<std::uint32_t>(
+                static_cast<std::uint64_t>(step) * clip->beats /
+                (static_cast<std::uint64_t>(steps_total) * std::max<std::uint32_t>(1, clip->beats_per_bar)));
+            l.meta = std::to_string(std::min(bar, bars - 1) + 1) + "/" + std::to_string(bars) + dot + length;
+            l.meta_next = std::to_string((std::min(bar, bars - 1) + 1) % bars + 1) + "/" + std::to_string(bars) + dot + length;
             l.playhead = static_cast<float>(step + 1) / static_cast<float>(steps_total);
         } else {
-            l.meta = std::string("1/") + std::to_string(clip->bars) + dot + bars_text(clip->bars);
+            l.meta = std::string("1/") + std::to_string(clip->bars) + dot + length;
             l.playhead = 0.0f;
         }
         if (tv.recording || tv.rec_armed) {
@@ -418,20 +422,22 @@ std::string pin_text(const ViewModel::ScenesView& view, const ScenePin& pin)
 // ---------------------------------------------------------------------------
 // Scene edits
 
-engine::SceneContents with_length(engine::SceneContents contents, std::uint32_t length_now, int delta)
+engine::SceneContents with_length(engine::SceneContents contents, std::uint32_t length_now, int delta,
+                                  std::uint32_t beats_per_bar)
 {
-    // In 4/4 bars until issue #283 (ADR 0323: the scene stores beats).
-    constexpr std::uint32_t bar = engine::clip_beats_per_bar;
-    constexpr long long most = engine::SceneContents::max_beats / bar;
+    // Whole bars of the set's meter (ADR 0323: the scene stores beats; a part
+    // bar counts as a whole one, as the scene plays it).
+    const std::uint32_t bar = beats_per_bar == 0 ? engine::clip_beats_per_bar : beats_per_bar;
+    const long long most = engine::SceneContents::max_beats / bar;
     const auto from = static_cast<long long>(contents.is_auto() ? std::max<std::uint32_t>(1, length_now)
                                                                 : engine::bars_holding(contents.beats, bar));
     contents.beats = bar * static_cast<std::uint32_t>(std::clamp<long long>(from + delta, 1, most));
     return contents;
 }
 
-engine::SceneContents with_auto(engine::SceneContents contents, std::uint32_t length_now)
+engine::SceneContents with_auto(engine::SceneContents contents, std::uint32_t length_now, std::uint32_t beats_per_bar)
 {
-    constexpr std::uint32_t bar = engine::clip_beats_per_bar;
+    const std::uint32_t bar = beats_per_bar == 0 ? engine::clip_beats_per_bar : beats_per_bar;
     contents.beats = contents.is_auto()
                          ? bar * std::clamp<std::uint32_t>(length_now, 1, engine::SceneContents::max_beats / bar)
                          : engine::SceneContents::auto_beats;
@@ -511,7 +517,7 @@ std::string cell_info(const ViewModel::ScenesView& view, engine::SceneId scene, 
     if (c == nullptr) {
         return text + dot + "EMPTY";
     }
-    text += dot + c->name + dot + bars_text(c->bars);
+    text += dot + c->name + dot + length_text(c->beats, c->beats_per_bar);
     text += c->linked ? std::string(dot) + "LINKED" : dot + std::string("USED BY ") + std::to_string(c->uses);
     return text;
 }

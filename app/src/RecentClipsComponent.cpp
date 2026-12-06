@@ -106,7 +106,7 @@ void RecentClipsComponent::paintListBoxItem(int row, juce::Graphics& g, int widt
     g.fillAll(selected ? juce::Colours::darkslategrey : juce::Colours::black);
     g.setFont(mono_font(14.0f));
     juce::String text;
-    const auto bars = engine::bars_holding(r.beats, engine::clip_beats_per_bar); // 4/4 until issue #283
+    const auto bars = engine::bars_holding(r.beats, engine_.set_meter()); // bars of the set's meter (ADR 0323)
     text << juce::String(static_cast<int>(bars)).paddedLeft(' ', 2) << (bars == 1 ? " BAR  " : " BARS ")
          << juce::String(static_cast<int>(r.notes)).paddedLeft(' ', 4) << " NOTES  "
          << juce::Time(static_cast<juce::int64>(r.kept_at_unix_ms)).formatted("%Y-%m-%d %H:%M:%S") << "  "

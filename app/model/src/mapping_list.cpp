@@ -63,7 +63,7 @@ struct Word {
 };
 
 // Whole names that read better as a phrase (the bar's actions, 0070).
-constexpr std::array<Word, 11> whole_names{{
+constexpr std::array<Word, 12> whole_names{{
     {"play", "PLAY"},
     {"stop", "STOP"},
     {"play_stop", "PLAY / STOP"},
@@ -71,6 +71,7 @@ constexpr std::array<Word, 11> whole_names{{
     {"tempo_down", "TEMPO -"},
     {"tempo_up", "TEMPO +"},
     {"tap", "TAP TEMPO"},
+    {"meter", "METER 4/4 / 3/4"}, // ADR 0323
     {"click", "CLICK"},
     {"vis", "VIS FULL SCREEN"},
     {"panic", "PANIC"},

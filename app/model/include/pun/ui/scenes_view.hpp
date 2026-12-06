@@ -194,6 +194,7 @@ struct SceneCellLook {
     bool tag_filled = false;  // LNK
     bool show_steps = false;
     std::array<bool, scenes::steps> steps{};
+    std::uint32_t step_count = scenes::steps; // the first bar of the meter: 16 in 4/4, 12 in 3/4 (ADR 0323)
     float playhead = -1.0f;   // 0..1 across the bottom while it plays
     friend bool operator==(const SceneCellLook&, const SceneCellLook&) = default;
 };
@@ -244,10 +245,13 @@ struct ScenePins {
 // ---------------------------------------------------------------------------
 // Scene edits (new contents from the strip's taps)
 
-// Length - / +: whole bars 1..256 (from AUTO: from its length now).
-[[nodiscard]] engine::SceneContents with_length(engine::SceneContents contents, std::uint32_t length_now, int delta);
+// Length - / +: whole bars of the set's meter (ADR 0323; from AUTO: from its
+// length now, in bars), as many as fit in SceneContents::max_beats.
+[[nodiscard]] engine::SceneContents with_length(engine::SceneContents contents, std::uint32_t length_now, int delta,
+                                              std::uint32_t beats_per_bar = engine::clip_beats_per_bar);
 // AUTO on (bars 0) or off (its length now).
-[[nodiscard]] engine::SceneContents with_auto(engine::SceneContents contents, std::uint32_t length_now);
+[[nodiscard]] engine::SceneContents with_auto(engine::SceneContents contents, std::uint32_t length_now,
+                                            std::uint32_t beats_per_bar = engine::clip_beats_per_bar);
 [[nodiscard]] engine::SceneContents with_next_quantize(engine::SceneContents contents);
 
 // ---------------------------------------------------------------------------

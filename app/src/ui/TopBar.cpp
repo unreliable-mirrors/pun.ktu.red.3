@@ -62,6 +62,7 @@ std::string_view action_of(BarPart part) noexcept
     case BarPart::tempo_down: return ui::bar_action::tempo_down;
     case BarPart::tempo_up: return ui::bar_action::tempo_up;
     case BarPart::tap: return ui::bar_action::tap;
+    case BarPart::meter: return ui::bar_action::meter;
     case BarPart::click: return ui::bar_action::click;
     case BarPart::vis: return ui::bar_action::vis;
     case BarPart::panic: return ui::bar_action::panic;
@@ -584,6 +585,7 @@ juce::String TopBarComponent::look_of(BarPart part, double now_ms) const
           << b(typing_.fresh()) << b(fullscreen_);
         break;
     case BarPart::click: k << b(s.click.on) << static_cast<int>(s.click.count_in_left); break;
+    case BarPart::meter: k << static_cast<int>(tr.beats_per_bar) << "/" << static_cast<int>(tr.set_beats_per_bar); break;
     case BarPart::message:
         k << static_cast<int>(message_.serial()) << b(learn_.on()) << str(learn_.target()) << "|"
           << static_cast<int>(note_serial_) << b(learn_note_shown()) << b(offer_shown_)
@@ -778,6 +780,10 @@ void TopBarComponent::perform(std::string_view action, bool pressed, double now_
         if (const auto bpm = tap_.tap(now_ms)) {
             (void)model_.set_tempo(*bpm);
         }
+    } else if (action == a::meter) {
+        // ADR 0323: the other meter, from the grid's next bar line (a second
+        // tap before it goes back).
+        (void)model_.set_beats_per_bar(ui::switched_meter(model_.state().transport.set_beats_per_bar));
     } else if (action == a::click) {
         model_.toggle_click();
     } else if (action == a::vis) {
@@ -1037,6 +1043,7 @@ void TopBarComponent::paint_part(juce::Graphics& g, const BarTile& t)
     case BarPart::tempo: paint_tempo(g, r); break;
     case BarPart::tempo_up: paint_word(g, r, "+", false, down, theme::green); break;
     case BarPart::tap: paint_word(g, r, "TAP", false, down, theme::green); break;
+    case BarPart::meter: paint_meter(g, r); break;
     case BarPart::click: {
         paint_word(g, r, narrow ? "CLK" : "CLICK", s.click.on, down, theme::green);
         if (s.click.count_in_left > 0) {
@@ -1240,11 +1247,28 @@ void TopBarComponent::paint_tempo(juce::Graphics& g, juce::Rectangle<int> r) con
         theme::draw_frame(g, r, theme::green);
     }
     juce::String label = pending ? "ON NEXT BEAT" : "BPM";
-    if (!pending && layout_.width_class <= BarWidth::medium && !fullscreen_) {
-        label << "  INT"; // SYNC folds into the tempo label (0070 at 1366)
+    if (!pending && layout_.width_class < BarWidth::wide && !fullscreen_) {
+        label << "  INT"; // SYNC folds into the tempo label (0070 at 1366; below 2560 with the meter tile, ADR 0323)
     }
     text(g, label, in.removeFromTop(13), pending ? theme::lavender : theme::dim(theme::green), 10.0f);
     text(g, juce::String(tr.tempo_bpm, 2).paddedLeft(' ', 6), in, theme::green, 20.0f);
+}
+
+void TopBarComponent::paint_meter(juce::Graphics& g, juce::Rectangle<int> r) const
+{
+    // The set's meter (ADR 0323), as the tempo: framed; a new one dashed and
+    // NEXT BAR until the grid's bar line takes it.
+    const auto& tr = model_.state().transport;
+    auto in = r.reduced(5, 3);
+    const bool pending = tr.meter_pending();
+    g.setColour(theme::green);
+    if (pending) {
+        dashed_rect(g, r.toFloat().reduced(0.5f), 4.0f, 3.0f);
+    } else {
+        theme::draw_frame(g, r, theme::green);
+    }
+    text(g, pending ? "NEXT BAR" : "METER", in.removeFromTop(13), pending ? theme::lavender : theme::dim(theme::green), 10.0f);
+    text(g, str(ui::meter_tile_text(tr)), in, theme::green, 20.0f);
 }
 
 void TopBarComponent::paint_message(juce::Graphics& g, juce::Rectangle<int> r) const

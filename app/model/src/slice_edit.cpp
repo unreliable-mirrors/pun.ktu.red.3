@@ -337,7 +337,8 @@ bool SliceDetector::wait(std::chrono::milliseconds timeout) const
 // ---------------------------------------------------------------------------
 // SLICE TO CLIP
 
-std::optional<engine::ClipContents> slice_clip(const engine::SamplerZone& zone, SoundSlot slot, double song_tempo_bpm)
+std::optional<engine::ClipContents> slice_clip(const engine::SamplerZone& zone, SoundSlot slot, double song_tempo_bpm,
+                                                std::uint32_t beats_per_bar)
 {
     if (!sound_slicing(zone, slot)) {
         return std::nullopt;
@@ -367,10 +368,10 @@ std::optional<engine::ClipContents> slice_clip(const engine::SamplerZone& zone, 
     const engine::ClipTick end = std::max(at(s.end), q);
     engine::ClipContents c;
     c.step = engine::StepLength::sixteenth;
-    // Whole 4/4 bars (issue #283 makes them bars of the set's meter, ADR 0323).
-    c.beats = engine::clip_beats_per_bar *
-              std::clamp<std::uint32_t>((end + engine::ticks_per_bar - 1) / engine::ticks_per_bar, 1,
-                                        engine::ClipContents::max_beats / engine::clip_beats_per_bar);
+    // Whole bars of the set's meter (ADR 0323), a part bar rounded up.
+    const std::uint32_t bar_beats = beats_per_bar == 0 ? engine::clip_beats_per_bar : beats_per_bar;
+    const std::uint32_t beats = (end + engine::ticks_per_beat - 1) / engine::ticks_per_beat;
+    c.beats = engine::clip_beats_for_bars(engine::bars_holding(beats, bar_beats), bar_beats);
     const std::size_t n = std::min(s.markers.size(), std::size_t{128} - engine::slice_base_key);
     std::vector<engine::ClipTick> starts(n);
     for (std::size_t k = 0; k < n; ++k) {
@@ -393,10 +394,10 @@ std::optional<engine::ClipContents> slice_clip(const engine::SamplerZone& zone, 
     return engine::normalize(std::move(c));
 }
 
-std::string slice_to_clip_text(const engine::ClipContents& contents)
+std::string slice_to_clip_text(const engine::ClipContents& contents, std::uint32_t beats_per_bar)
 {
     const std::size_t n = contents.notes.size();
-    const std::uint32_t b = engine::bars_holding(contents.beats, engine::clip_beats_per_bar);
+    const std::uint32_t b = engine::bars_holding(contents.beats, beats_per_bar);
     return "SLICE TO CLIP: " + std::to_string(n) + (n == 1 ? " NOTE" : " NOTES") + " \xc2\xb7 " + std::to_string(b) +
            (b == 1 ? " BAR" : " BARS");
 }

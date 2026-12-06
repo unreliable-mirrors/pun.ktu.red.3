@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdlib>
+#include <numeric>
 
 namespace pun::ui {
 
@@ -24,6 +25,12 @@ constexpr std::string_view mid_dot = "\xc2\xb7"; // middle dot
 std::string plural(std::uint32_t n, std::string_view one, std::string_view many)
 {
     return std::to_string(n) + " " + std::string(n == 1 ? one : many);
+}
+
+// A bar of the meter in ticks (ADR 0323; 0 reads as 4/4).
+constexpr engine::ClipTick bar_ticks(std::uint32_t beats_per_bar) noexcept
+{
+    return (beats_per_bar == 0 ? engine::clip_beats_per_bar : beats_per_bar) * engine::ticks_per_beat;
 }
 
 // The compact grid (1280, 1366): narrower labels and gaps so 16 cells keep
@@ -94,17 +101,17 @@ std::uint32_t view_first_step(StepLength step, std::uint32_t view) noexcept
     return view * half_page(step);
 }
 
-std::string view_bars(const ClipContents& contents, std::uint32_t view)
+std::string view_bars(const ClipContents& contents, std::uint32_t view, std::uint32_t beats_per_bar)
 {
     const engine::ClipTick t = engine::ticks_per_step(contents.step);
+    const engine::ClipTick bar = bar_ticks(beats_per_bar);
     const std::uint32_t steps = engine::step_count(contents);
     const std::uint32_t first = view_first_step(contents.step, view);
     const std::uint32_t end = std::min<std::uint32_t>(first + static_cast<std::uint32_t>(cells_per_page(contents.step)),
                                                       std::max<std::uint32_t>(steps, first + 1));
     const auto at = [&](std::uint32_t s) {
         const engine::ClipTick ticks = s * t;
-        return std::to_string(ticks / engine::ticks_per_bar + 1) + "." +
-               std::to_string((ticks % engine::ticks_per_bar) / engine::ticks_per_beat + 1);
+        return std::to_string(ticks / bar + 1) + "." + std::to_string((ticks % bar) / engine::ticks_per_beat + 1);
     };
     const std::string a = at(first);
     const std::string b = at(end - 1);
@@ -554,14 +561,41 @@ engine::StepLength next_step(engine::StepLength step) noexcept
     return step_cycle[0];
 }
 
-std::uint32_t next_length(std::uint32_t bars) noexcept
+std::uint32_t next_length(std::uint32_t beats, std::uint32_t beats_per_bar) noexcept
 {
     for (const std::uint32_t b : length_cycle) {
-        if (b > bars) {
-            return b;
+        const std::uint32_t next = engine::clip_beats_for_bars(b, beats_per_bar);
+        if (next > beats) {
+            return next;
         }
     }
-    return length_cycle[0];
+    return engine::clip_beats_for_bars(length_cycle[0], beats_per_bar);
+}
+
+std::string length_text(std::uint32_t beats, std::uint32_t beats_per_bar)
+{
+    const std::uint32_t per_bar = beats_per_bar == 0 ? engine::clip_beats_per_bar : beats_per_bar;
+    const std::uint32_t whole = beats / per_bar;
+    const std::uint32_t part = beats % per_bar;
+    const bool one = beats <= per_bar; // "1 BAR", "3/4 BAR"
+    std::string s;
+    if (part == 0) {
+        s = std::to_string(whole);
+    } else {
+        const std::uint32_t d = std::gcd(part, per_bar);
+        s = (whole > 0 ? std::to_string(whole) + " " : std::string()) + std::to_string(part / d) + "/" +
+            std::to_string(per_bar / d);
+    }
+    return s + (one ? " BAR" : " BARS");
+}
+
+bool step_ends_bar(StepLength step, std::uint32_t clip_step, std::uint32_t beats_per_bar) noexcept
+{
+    const engine::ClipTick t = engine::ticks_per_step(step);
+    const engine::ClipTick bar = bar_ticks(beats_per_bar);
+    // A bar line at the step's end or inside it (a 1/2 or BAR step in 3/4).
+    const engine::ClipTick from = static_cast<engine::ClipTick>(clip_step) * t;
+    return (from + t) / bar != from / bar;
 }
 
 engine::LaunchQuantize next_quantize(engine::LaunchQuantize q) noexcept
@@ -574,30 +608,29 @@ engine::LaunchQuantize next_quantize(engine::LaunchQuantize q) noexcept
     return quantize_cycle[0];
 }
 
-std::string clip_info(const ClipContents& contents)
+std::string clip_info(const ClipContents& contents, std::uint32_t beats_per_bar)
 {
     const std::string dot = " " + std::string(mid_dot) + " ";
-    // In 4/4 bars until issue #283 shows bars of the set's meter (ADR 0323).
-    return plural(engine::bars_holding(contents.beats, engine::clip_beats_per_bar), "BAR", "BARS") + dot + std::string(step_name(contents.step)) + dot +
+    return length_text(contents.beats, beats_per_bar) + dot + std::string(step_name(contents.step)) + dot +
            plural(static_cast<std::uint32_t>(contents.notes.size()), "NOTE", "NOTES");
 }
 
-std::string step_position(StepLength step, std::uint32_t clip_step)
+std::string step_position(StepLength step, std::uint32_t clip_step, std::uint32_t beats_per_bar)
 {
     const engine::ClipTick t = engine::ticks_per_step(step);
     const engine::ClipTick ticks = clip_step * t;
-    std::string s = std::to_string(ticks / engine::ticks_per_bar + 1) + "." +
-                    std::to_string((ticks % engine::ticks_per_bar) / engine::ticks_per_beat + 1);
+    const engine::ClipTick bar = bar_ticks(beats_per_bar);
+    std::string s = std::to_string(ticks / bar + 1) + "." + std::to_string((ticks % bar) / engine::ticks_per_beat + 1);
     if (t < engine::ticks_per_beat) {
         s += "." + std::to_string((ticks % engine::ticks_per_beat) / t + 1);
     }
     return s;
 }
 
-std::string edit_label(const engine::ClipEdit& e, StepLength step)
+std::string edit_label(const engine::ClipEdit& e, StepLength step, std::uint32_t beats_per_bar)
 {
     using K = engine::ClipEditKind;
-    const std::string at = note_name(e.pitch) + " " + step_position(step, e.step);
+    const std::string at = note_name(e.pitch) + " " + step_position(step, e.step, beats_per_bar);
     switch (e.kind) {
     case K::toggle_step: return "TAP " + at;
     case K::set_length: return "LENGTH " + at;

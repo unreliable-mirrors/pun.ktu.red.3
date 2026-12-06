@@ -167,6 +167,8 @@ public:
 private:
     [[nodiscard]] const ui::ViewModel::ClipBarView& view() const noexcept { return model_.clip_bar(); }
     [[nodiscard]] const engine::ClipContents* contents() const noexcept;
+    // The set's meter (ADR 0323): lengths, bar.beat and the bar lines read in it.
+    [[nodiscard]] std::uint32_t meter() const noexcept { return model_.state().transport.set_beats_per_bar; }
     [[nodiscard]] const std::vector<engine::ClipNote>& heard() const noexcept;
     void apply_layout();
     void refresh(double now_ms);

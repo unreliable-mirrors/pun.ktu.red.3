@@ -111,6 +111,11 @@ std::uint32_t ViewModel::update(double now_ms)
         state_.master.clip = master_clip;
         dirty |= dirty_master;
     }
+    // The meter asked for (ADR 0323): set_beats_per_bar, or a set opened.
+    if (const std::uint32_t meter = engine_.set_meter(); meter != state_.transport.set_beats_per_bar) {
+        state_.transport.set_beats_per_bar = meter;
+        dirty |= dirty_transport | dirty_clip_bar;
+    }
     // CLICK (issue #78).
     {
         ClickView c;
@@ -364,6 +369,18 @@ bool ViewModel::set_tempo(double bpm)
     // Shown at once (0070), before the engine's transport event confirms it.
     state_.transport.tempo_bpm = clamped;
     pending_dirty_ |= dirty_transport;
+    return true;
+}
+
+bool ViewModel::set_beats_per_bar(std::uint32_t beats_per_bar)
+{
+    // ADR 0323: 3/4 or 4/4, from the grid's next bar line; shown at once as
+    // the meter asked for (pending until the bar line).
+    if (!engine::valid_beats_per_bar(beats_per_bar) || !send_(engine::Command::make_set_beats_per_bar(beats_per_bar))) {
+        return false;
+    }
+    state_.transport.set_beats_per_bar = beats_per_bar;
+    pending_dirty_ |= dirty_transport | dirty_clip_bar;
     return true;
 }
 

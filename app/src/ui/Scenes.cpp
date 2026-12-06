@@ -513,6 +513,7 @@ void ScenesComponent::refresh_looks()
                 k << static_cast<int>(l.kind) << (l.filled ? "F" : "") << (l.dashed ? "D" : "") << (l.pending_fill ? "P" : "")
                   << "|" << str(l.name) << "|" << str(l.meta) << "|" << static_cast<int>(l.glyph) << "|" << str(l.next) << "|"
                   << str(l.tag) << (l.tag_filled ? "T" : "") << "|" << juce::String(l.playhead, 3) << "|";
+                k << static_cast<int>(l.step_count) << ":";
                 for (const bool on : l.steps) {
                     k << (on ? '1' : '0');
                 }
@@ -753,7 +754,7 @@ void ScenesComponent::refresh_strip()
         set("len-", "-");
         set("len+", "+");
         set("len", c.is_auto() ? juce::String("LEN ") + juce::String(static_cast<int>(scene->length_bars))
-                               : juce::String("LEN ") + juce::String(static_cast<int>(engine::bars_holding(c.beats, engine::clip_beats_per_bar))));
+                               : juce::String("LEN ") + juce::String(static_cast<int>(engine::bars_holding(c.beats, model_.state().transport.set_beats_per_bar))));
         set("auto", "AUTO");
         if (auto* b = strip_button("auto")) {
             b->set_selected(c.is_auto());
@@ -841,11 +842,11 @@ void ScenesComponent::strip_action(const std::string& name)
         if (name == "name") {
             begin_typing();
         } else if (name == "len-") {
-            edit(id, ui::with_length(c, scene->length_bars, -1));
+            edit(id, ui::with_length(c, scene->length_bars, -1, model_.state().transport.set_beats_per_bar));
         } else if (name == "len+") {
-            edit(id, ui::with_length(c, scene->length_bars, +1));
+            edit(id, ui::with_length(c, scene->length_bars, +1, model_.state().transport.set_beats_per_bar));
         } else if (name == "auto") {
-            edit(id, ui::with_auto(c, scene->length_bars));
+            edit(id, ui::with_auto(c, scene->length_bars, model_.state().transport.set_beats_per_bar));
         } else if (name == "q") {
             edit(id, ui::with_next_quantize(c));
         } else if (name == "dup") {
@@ -1654,11 +1655,11 @@ void ScenesComponent::paint_cell(juce::Graphics& g, juce::Rectangle<int> r, cons
         text(g, str(l.meta), line2, ink, 10.0f);
         prepare(g, str(l.meta_next), line2, ink, 10.0f);
     }
-    // The first bar as 16 steps, 6 x 12 px.
+    // The first bar as 1/16 steps (16, or 12 in 3/4), 6 x 12 px.
     if (l.show_steps) {
         const int y = r.getBottom() - 10 - 12;
         const auto off = ink.withAlpha(theme::dim_alpha);
-        for (int k = 0; k < ui::scenes::steps; ++k) {
+        for (int k = 0; k < std::min(static_cast<int>(l.step_count), ui::scenes::steps); ++k) { // 12 in 3/4 (ADR 0323)
             const int x = r.getX() + 8 + k * 8;
             if (l.steps[static_cast<std::size_t>(k)]) {
                 g.setColour(ink);

@@ -117,6 +117,26 @@ TEST_CASE("slice to clip: EQUAL slices at SPEED 1, on their keys at the song's t
     CHECK(fast->beats == 28);
 }
 
+TEST_CASE("slice to clip in 3/4: rounded up to whole bars of 3 beats (ADR 0323)", "[ui][slices][clip]")
+{
+    // The same 14 beats: 4 2/3 bars of 3/4, rounded up to 5 (15 beats).
+    const auto z = sliced(tone_zone(), equal(8), 120.0);
+    const auto c = pun::ui::slice_clip(z, SoundSlot::a, 120.0, 3);
+    REQUIRE(c);
+    std::vector<ClipTick> starts;
+    for (ClipTick k = 0; k < 8; ++k) {
+        starts.push_back(k * 1680);
+    }
+    check_notes(*c, starts, 14 * 960); // the notes don't move
+    CHECK(c->beats == 15);
+    CHECK(pun::ui::slice_to_clip_text(*c, 3) == "SLICE TO CLIP: 8 NOTES \xc2\xb7 5 BARS");
+    // 28 beats at 240: 9 1/3 bars -> 10 (30 beats); in 4/4 still 7 bars.
+    const auto fast = pun::ui::slice_clip(z, SoundSlot::a, 240.0, 3);
+    REQUIRE(fast);
+    CHECK(fast->beats == 30);
+    CHECK(pun::ui::slice_clip(z, SoundSlot::a, 240.0, 4)->beats == 28);
+}
+
 TEST_CASE("slice to clip: each start rounded to the nearest 1/16; slices on one 1/16 last to the next later one",
           "[ui][slices][clip]")
 {

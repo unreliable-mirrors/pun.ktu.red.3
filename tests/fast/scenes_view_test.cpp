@@ -166,6 +166,15 @@ TEST_CASE("scenes: texts, scene edits and the actions' names", "[ui][scenes]")
     CHECK(with_auto(with_auto(e, 3), 3).beats == 12);
     e.beats = 1024;
     CHECK(with_length(e, 256, 1).beats == 1024);
+    // In 3/4 (ADR 0323): whole bars of 3 beats; a part bar counts as whole.
+    auto w = with_length(c, 4, +1, 3); // AUTO at 4 bars -> 5
+    CHECK(w.beats == 15);
+    w.beats = 16; // 5 1/3 bars of 3/4 (kept from 4/4) plays 6
+    CHECK(with_length(w, 6, +1, 3).beats == 21);
+    CHECK(with_length(w, 6, -1, 3).beats == 15);
+    CHECK(with_auto(with_auto(w, 2, 3), 2, 3).beats == 6);
+    w.beats = 3;
+    CHECK(with_length(w, 1, 1000, 3).beats == 1023); // as many whole bars as fit
     // Quantize cycles.
     SceneContents t;
     CHECK(with_next_quantize(t).quantize != t.quantize);
@@ -219,6 +228,7 @@ TEST_CASE("scenes: every cell state reads by shape, the launch column, the STOP 
         c.id = id;
         c.name = name;
         c.bars = bars;
+        c.beats = bars * 4;
         c.uses = uses;
         c.linked = linked;
         c.first_bar[0] = true;
@@ -549,6 +559,66 @@ TEST_CASE("scenes: the view model polls scenes and clips, launches scenes and ce
     REQUIRE(v.clip(drop_kick) != nullptr);
     CHECK(v.clip(drop_kick)->quantize == LaunchQuantize::beat);
     CHECK(v.find(verse)->contents.slots[0] == kick);
+}
+
+TEST_CASE("scenes in 3/4: clip lengths, the thumbnail's first bar and the scene's bars (ADR 0323)", "[ui][scenes]")
+{
+    pun::engine::Engine engine;
+    engine.prepare(48000.0, 512);
+    ViewModel model(engine, [&](const Command& c) { return engine.push_command(c); });
+    double now = 0.0;
+    std::vector<float> buffer(512);
+    const auto run = [&](std::int64_t frames) {
+        float* out = buffer.data();
+        while (frames > 0) {
+            const auto n = static_cast<std::uint32_t>(std::min<std::int64_t>(512, frames));
+            engine.render(&out, 1, n);
+            frames -= n;
+            now += n / 48.0;
+            (void)model.update(now);
+        }
+    };
+    (void)model.update(now);
+    REQUIRE(model.set_beats_per_bar(3));
+    run(96000); // past the grid's bar line: 3/4
+    REQUIRE(model.state().transport.beats_per_bar == 3);
+
+    // A 4/4 bar kept: 1 1/3 bars of 3/4; its thumbnail is the first 3 beats.
+    const auto kick = model.create_clip(clip("KICK", 1, {0, 4, 8, 12}));
+    const auto six = model.create_clip([] {
+        auto c = clip("SIX", 1, {0});
+        c.beats = 6; // 2 bars of 3/4
+        return c;
+    }());
+    const auto verse = model.create_scene(scene("VERSE", {kick, six}, 0)); // AUTO
+    REQUIRE(verse != no_scene);
+    run(512 * 20); // the clips poll four times a second
+    const auto& v = model.scenes();
+    REQUIRE(v.clip(kick) != nullptr);
+    CHECK(v.clip(kick)->beats == 4);
+    CHECK(v.clip(kick)->beats_per_bar == 3);
+    CHECK(v.clip(kick)->bars == 2);
+    CHECK(v.clip(kick)->first_bar_steps == 12);
+    CHECK(v.clip(kick)->first_bar[8]);
+    CHECK_FALSE(v.clip(kick)->first_bar[12]); // beat 4: the second bar of 3/4
+    CHECK(v.clip(six)->bars == 2);
+    CHECK(v.scenes[0].length_bars == 2); // AUTO: the longest clip, 6 beats
+    pun::ui::SceneCellContext ctx;
+    const auto k = pun::ui::scene_cell_look(v, 0, 0, model.state(), ctx);
+    CHECK(k.meta == "1 1/3 BARS");
+    CHECK(k.step_count == 12);
+    CHECK(pun::ui::scene_cell_look(v, 0, 1, model.state(), ctx).meta == "2 BARS");
+    CHECK(pun::ui::cell_info(v, verse, 0, "T1").find("KICK \xc2\xb7 1 1/3 BARS") != std::string::npos);
+
+    // Back to 4/4: the same clips read in 4/4 bars, the thumbnail 16 steps.
+    REQUIRE(model.set_beats_per_bar(4));
+    run(96000);
+    run(512 * 20);
+    CHECK(v.clip(kick)->bars == 1);
+    CHECK(v.clip(kick)->first_bar_steps == 16);
+    CHECK(v.clip(kick)->first_bar[12]);
+    CHECK(pun::ui::scene_cell_look(v, 0, 1, model.state(), ctx).meta == "1 1/2 BARS");
+    CHECK(v.scenes[0].length_bars == 2);
 }
 
 TEST_CASE("scenes: the demo states make scenes and clips and set the launches", "[ui][scenes]")

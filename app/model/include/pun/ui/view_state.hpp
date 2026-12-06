@@ -142,6 +142,17 @@ struct TransportView {
     std::uint32_t beat = 0;
     double song_beats = 0.0;          // transport position in beats (playhead events)
     float grid_tempo_bpm = 120.0f;    // the grid's tempo from its last beat (beat events)
+    // The meter (ADR 0323): the set's, as asked for (Engine::set_meter; shown
+    // at once, what lengths in bars read in), while `beats_per_bar` is the
+    // bar in progress's. They differ until the grid's next bar line.
+    std::uint32_t set_beats_per_bar = 4;
+    // The song position's meter anchor (ADR 0323), in song (transport) beats
+    // and bars: where the song's meter started (0 at PLAY), and its meter.
+    // A new meter landing while it plays moves it to that bar line; STOP
+    // holds it with the position.
+    double song_meter_beat = 0.0;
+    std::uint32_t song_meter_bar = 0;
+    std::uint32_t song_beats_per_bar = 4;
 
     // 0061, 0070: a new tempo shows at once and goes solid on the grid's next
     // beat ("ON NEXT BEAT" until then).
@@ -150,7 +161,18 @@ struct TransportView {
         const double d = tempo_bpm - static_cast<double>(grid_tempo_bpm);
         return d > 0.005 || d < -0.005;
     }
+    // ADR 0323: a new meter waits for the grid's next bar line ("→3/4").
+    [[nodiscard]] bool meter_pending() const noexcept { return set_beats_per_bar != beats_per_bar; }
 };
+
+// A grid beat's key, bar × 4 + beat (ADR 0323): it moves on at every beat
+// and never repeats or goes back across a meter change (a bar of 3/4 skips a
+// key). A bar is grid_beat_key_bar keys in either meter.
+inline constexpr std::uint32_t grid_beat_key_bar = 4;
+[[nodiscard]] constexpr std::uint64_t grid_beat_key(const TransportView& t) noexcept
+{
+    return static_cast<std::uint64_t>(t.bar) * grid_beat_key_bar + t.beat;
+}
 
 struct MasterView {
     std::array<float, 2> peak{};      // MAIN after the fader, decaying

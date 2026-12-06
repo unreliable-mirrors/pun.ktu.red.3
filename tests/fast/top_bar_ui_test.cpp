@@ -134,6 +134,15 @@ TEST_CASE("top bar: parts act on the press, never take focus; a typed tempo hand
     CHECK(model.state().transport.tempo_bpm == 121.0);
     click(BarPart::panic);
     CHECK(count(sent, CommandType::panic) == 1);
+    // The meter tile (ADR 0323): a tap asks for 3/4, another for 4/4 again.
+    click(BarPart::meter);
+    CHECK(count(sent, CommandType::set_beats_per_bar) == 1);
+    CHECK(sent.back().payload.set_beats_per_bar.beats_per_bar == 3);
+    CHECK(model.state().transport.set_beats_per_bar == 3);
+    CHECK(model.state().transport.meter_pending()); // until the grid's bar line
+    click(BarPart::meter);
+    CHECK(sent.back().payload.set_beats_per_bar.beats_per_bar == 4);
+    CHECK_FALSE(model.state().transport.meter_pending());
     CHECK(juce::Component::getCurrentlyFocusedComponent() == before);
 
     // SPACE plays (through the host's key handling); repeats are ignored.

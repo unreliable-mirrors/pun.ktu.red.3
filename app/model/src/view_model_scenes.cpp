@@ -107,13 +107,19 @@ void ViewModel::refresh_scene_clips()
         c.id = id;
         c.version = clip->version();
         c.name = clip->name();
-        c.bars = engine::bars_holding(clip->beats(), engine::clip_beats_per_bar); // 4/4 until issue #283
+        // In bars of the set's meter (ADR 0323); the thumbnail is its first bar.
+        const std::uint32_t meter = engine_.set_meter();
+        c.beats = clip->beats();
+        c.beats_per_bar = meter;
+        c.bars = engine::bars_holding(c.beats, meter);
         c.uses = n;
         c.linked = engine_.clip_linked(id);
         c.quantize = clip->quantize();
+        constexpr engine::ClipTick sixteenth = engine::ticks_per_beat / 4;
+        c.first_bar_steps = std::min<std::uint32_t>(meter * 4, static_cast<std::uint32_t>(c.first_bar.size()));
         for (const auto& note : clip->notes()) {
-            if (note.start < engine::ticks_per_bar) {
-                c.first_bar[static_cast<std::size_t>(note.start * 16 / engine::ticks_per_bar)] = true;
+            if (const engine::ClipTick step = note.start / sixteenth; step < c.first_bar_steps) {
+                c.first_bar[static_cast<std::size_t>(step)] = true;
             }
         }
         clips.push_back(std::move(c));

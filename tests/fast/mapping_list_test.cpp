@@ -46,7 +46,7 @@ std::vector<std::string> every_app_action()
     const auto add = [&](std::string n) { names.push_back(std::move(n)); };
     // The bar (0070).
     for (const auto n : {u::bar_action::play, u::bar_action::stop, u::bar_action::play_stop, u::bar_action::view,
-                         u::bar_action::tempo_down, u::bar_action::tempo_up, u::bar_action::tap, u::bar_action::click,
+                         u::bar_action::tempo_down, u::bar_action::tempo_up, u::bar_action::tap, u::bar_action::meter, u::bar_action::click,
                          u::bar_action::vis, u::bar_action::panic, u::licence_action}) {
         add(std::string(n));
     }

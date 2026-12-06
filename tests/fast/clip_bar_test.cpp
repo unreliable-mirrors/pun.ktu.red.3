@@ -332,8 +332,8 @@ TEST_CASE("clip bar: text, pages, CLEAR ALL, the undo line and a copy's line", "
     CHECK(pun::ui::rec_state_text(false, true, false, 0, pun::engine::RecordMode::replace) == "REC \xc2\xb7 REPL");
     CHECK(pun::ui::rec_state_text(false, false, false, 0, pun::engine::RecordMode::overdub) == "STARTS AT BAR LINE");
     CHECK(pun::ui::next_step(StepLength::thirty_second_triplet) == StepLength::sixteenth);
-    CHECK(pun::ui::next_length(4) == 8);
-    CHECK(pun::ui::next_length(16) == 1);
+    CHECK(pun::ui::next_length(16, 4) == 32); // 4 bars -> 8 (in beats)
+    CHECK(pun::ui::next_length(64, 4) == 4);  // 16 bars -> 1
     CHECK(pun::ui::next_quantize(pun::engine::LaunchQuantize::immediate) == pun::engine::LaunchQuantize::project);
     CHECK(pun::ui::kept_when(0, 12 * 60 * 1000) == "12 MIN AGO");
     CHECK(pun::ui::kept_when(0, 26 * 3600 * 1000) == "YESTERDAY");
@@ -812,6 +812,68 @@ TEST_CASE("clip bar: the arrows move the view by half a page at every STEP lengt
     CHECK(pun::ui::view_bars(r, 0) == "BAR 1.1");
     r.beats = 16;
     CHECK(pun::ui::view_bars(r, 0) == "BARS 1.1\xe2\x80\x93" "4.1"); // within the clip
+}
+
+TEST_CASE("clip bar in 3/4: lengths, fractions, LENGTH, bar.beat and the bar lines (ADR 0323)", "[ui][clip_bar]")
+{
+    using pun::ui::length_text;
+    // Whole bars, and fractions written out (OCR A has no ⅓ or ¾).
+    CHECK(length_text(6, 3) == "2 BARS");
+    CHECK(length_text(3, 3) == "1 BAR");
+    CHECK(length_text(4, 3) == "1 1/3 BARS");
+    CHECK(length_text(5, 3) == "1 2/3 BARS");
+    CHECK(length_text(2, 3) == "2/3 BAR");
+    CHECK(length_text(16, 3) == "5 1/3 BARS");
+    // 4/4 unchanged; a 3/4 clip in 4/4 is ¾ of a bar.
+    CHECK(length_text(8, 4) == "2 BARS");
+    CHECK(length_text(4, 4) == "1 BAR");
+    CHECK(length_text(3, 4) == "3/4 BAR");
+    CHECK(length_text(6, 4) == "1 1/2 BARS");
+    CHECK(length_text(9, 4) == "2 1/4 BARS");
+
+    ClipContents c;
+    c.beats = 4; // a 4/4 bar kept in 3/4
+    c.notes = {note(60, 0, 1)};
+    CHECK(pun::ui::clip_info(c, 3) == "1 1/3 BARS \xc2\xb7 1/16 \xc2\xb7 1 NOTE");
+    CHECK(pun::ui::clip_info(c, 4) == "1 BAR \xc2\xb7 1/16 \xc2\xb7 1 NOTE");
+    CHECK(pun::ui::clip_bars(c, 3) == 2); // a part bar rounded up
+    CHECK(pun::ui::clip_bars(c, 4) == 1);
+
+    // LENGTH: 1, 2, 4, 8, 16 bars of the meter, in beats; a part bar goes to
+    // the next whole length.
+    CHECK(pun::ui::next_length(3, 3) == 6);
+    CHECK(pun::ui::next_length(4, 3) == 6);   // 1 1/3 -> 2 bars
+    CHECK(pun::ui::next_length(6, 3) == 12);
+    CHECK(pun::ui::next_length(48, 3) == 3);  // 16 bars -> 1
+    CHECK(pun::ui::next_length(50, 3) == 3);
+    CHECK(pun::ui::next_length(4, 4) == 8);   // 4/4 as before
+    CHECK(pun::ui::next_length(3, 4) == 4);   // a 3/4 bar in 4/4 -> 1 bar
+
+    // bar.beat in bars of 3 beats.
+    CHECK(pun::ui::step_position(StepLength::sixteenth, 12, 3) == "2.1.1");
+    CHECK(pun::ui::step_position(StepLength::sixteenth, 22, 3) == "2.3.3");
+    CHECK(pun::ui::step_position(StepLength::quarter, 5, 3) == "2.3");
+    CHECK(pun::ui::step_position(StepLength::quarter, 5, 4) == "2.2");
+    CHECK(pun::ui::step_position(StepLength::half, 3, 3) == "3.1"); // beat 7
+    CHECK(pun::ui::edit_label(ClipEdit::toggle(67, 13), StepLength::sixteenth, 3) == "TAP G3 2.1.2");
+    ClipContents r;
+    r.beats = 12; // 4 bars of 3/4, 48 steps: views of 8 apart
+    CHECK(pun::ui::view_bars(r, 0, 3) == "BARS 1.1\xe2\x80\x93" "2.1");
+    CHECK(pun::ui::view_bars(r, 1, 3) == "BARS 1.3\xe2\x80\x93" "2.3");
+    CHECK(pun::ui::view_bars(r, 0, 4) == "BARS 1.1\xe2\x80\x93" "1.4");
+
+    // The bar lines: every 12 sixteenths in 3/4, every 16 in 4/4.
+    CHECK(pun::ui::step_ends_bar(StepLength::sixteenth, 11, 3));
+    CHECK(pun::ui::step_ends_bar(StepLength::sixteenth, 23, 3));
+    CHECK_FALSE(pun::ui::step_ends_bar(StepLength::sixteenth, 15, 3));
+    CHECK(pun::ui::step_ends_bar(StepLength::sixteenth, 15, 4));
+    CHECK_FALSE(pun::ui::step_ends_bar(StepLength::sixteenth, 11, 4));
+    CHECK(pun::ui::step_ends_bar(StepLength::quarter, 2, 3));
+    CHECK(pun::ui::step_ends_bar(StepLength::eighth_triplet, 8, 3)); // 9 a bar of 3/4
+    // A 1/2 step across a 3/4 bar line (beats 2-4) is the one it falls in.
+    CHECK_FALSE(pun::ui::step_ends_bar(StepLength::half, 0, 3));
+    CHECK(pun::ui::step_ends_bar(StepLength::half, 1, 3));
+    CHECK(pun::ui::step_ends_bar(StepLength::half, 2, 3)); // beats 4-6 end bar 2
 }
 
 TEST_CASE("clip bar: FOLLOW keeps the view while the playhead is in it (ADR 0190)", "[ui][clip_bar]")

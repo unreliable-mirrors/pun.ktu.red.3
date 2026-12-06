@@ -111,6 +111,19 @@ struct SongPosition {
 [[nodiscard]] std::optional<SongPosition> song_position_next(const TransportView& transport) noexcept;
 
 // ---------------------------------------------------------------------------
+// The meter tile (ADR 0323): the set's meter beside the tempo, "4/4" or
+// "3/4"; a tap switches it from the grid's next bar line. Until the bar line
+// the new one shows pending, "→3/4" (UTF-8).
+
+[[nodiscard]] std::string meter_text(std::uint32_t beats_per_bar);
+[[nodiscard]] std::string meter_tile_text(const TransportView& transport);
+// What a tap asks for: the other meter than the one asked for last.
+[[nodiscard]] constexpr std::uint32_t switched_meter(std::uint32_t asked) noexcept
+{
+    return asked == 3 ? 4u : 3u;
+}
+
+// ---------------------------------------------------------------------------
 // KEYS readout (0071)
 
 struct KeyChip {
@@ -170,6 +183,7 @@ inline constexpr std::string_view view = "view";           // TAB
 inline constexpr std::string_view tempo_down = "tempo_down";
 inline constexpr std::string_view tempo_up = "tempo_up";
 inline constexpr std::string_view tap = "tap";             // \ (backslash)
+inline constexpr std::string_view meter = "meter";         // 4/4 <-> 3/4 from the next bar line (ADR 0323)
 inline constexpr std::string_view click = "click";
 inline constexpr std::string_view vis = "vis";             // F11
 inline constexpr std::string_view panic = "panic";         // press: PANIC; held 1 s: PANIC HOLD
@@ -253,8 +267,9 @@ enum class BarPart : std::uint8_t {
     tempo,      // the value; tap to type
     tempo_up,
     tap,
+    meter,      // the set's meter, 4/4 or 3/4; a tap switches it (ADR 0323)
     click,
-    sync,       // INT, dotted (0012's sync comes later); folded into the tempo below 1920
+    sync,       // INT, dotted (0012's sync comes later); folded into the tempo below 2560 (ADR 0323)
     message,
     time,       // 2560: elapsed and wall clock
     scene,      // 2560: the current and next scene

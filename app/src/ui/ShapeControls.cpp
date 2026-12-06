@@ -506,11 +506,12 @@ engine::ClipId ShapeControls::slice_to_clip()
     if (!has_zone_ || slice_detector_.busy() || track_ != model_.state().selected) {
         return engine::no_clip;
     }
-    auto contents = ui::slice_clip(zone_, sound_view_.target, model_.state().transport.tempo_bpm);
+    const std::uint32_t meter = model_.state().transport.set_beats_per_bar; // whole bars of the set's meter (ADR 0323)
+    auto contents = ui::slice_clip(zone_, sound_view_.target, model_.state().transport.tempo_bpm, meter);
     if (!contents) {
         return engine::no_clip;
     }
-    const auto text = ui::slice_to_clip_text(*contents);
+    const auto text = ui::slice_to_clip_text(*contents, meter);
     const engine::ClipId id = model_.add_clip_as_edit(std::move(*contents));
     if (post_message) {
         if (id != engine::no_clip) {

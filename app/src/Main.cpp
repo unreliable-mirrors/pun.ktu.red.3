@@ -131,6 +131,7 @@
 //   --autosave-seconds=<s>  autosave every s seconds while unsaved (default 120; issue #142). Autosave
 //                        and recovery (<settings folder>/recovery) are off with --quit-after
 //   --demo-change        debug: a change (tempo 128) after 0.8 s, no box: the dot shows (autosave)
+//   --meter=3|4          debug: the set's meter at start, 3/4 or 4/4 (ADR 0323)
 //   --take-library=<dir> where kept takes are written and RECENT SOUNDS lists them
 //                        (default %APPDATA%/pun.ktu.red.3/recent-sounds)
 //   --clip-library=<dir> where KEEP writes clips and RECENT CLIPS lists them
@@ -514,6 +515,9 @@ public:
             *engine_, [engine = engine_.get()](const engine::Command& c) { return engine->push_command(c); });
         if (args.containsOption("--demo-spectrum")) {
             view_model_->use_demo_spectrum(); // issue #225: the spectrum's taps read a made-up mix
+        }
+        if (const int meter = args.getValueForOption("--meter").getIntValue(); meter == 3 || meter == 4) {
+            (void)view_model_->set_beats_per_bar(static_cast<std::uint32_t>(meter)); // debug: the set's meter (ADR 0323)
         }
 
         // The screen frame (issue #76).

@@ -180,12 +180,14 @@ private:
 // to the nearest 1/16. Note i on key slice_base_key + i, velocity 100, to the
 // next later start (or the region's end, E, rounded the same way; a slice
 // ending where it starts gets one 1/16). The clip is the region rounded up
-// to whole bars (1..64), STEP 1/16; normalized. None for a sound not in
+// to whole bars of the set's meter (ADR 0323; at most 256 beats), STEP 1/16; normalized. None for a sound not in
 // SLICES (or an oscillator), no wave or a bad tempo.
 [[nodiscard]] std::optional<engine::ClipContents> slice_clip(const engine::SamplerZone& zone, engine::SoundSlot slot,
-                                                             double song_tempo_bpm);
+                                                             double song_tempo_bpm,
+                                                             std::uint32_t beats_per_bar = engine::clip_beats_per_bar);
 // "SLICE TO CLIP: 8 NOTES · 2 BARS" (UTF-8; "1 NOTE", "1 BAR").
-[[nodiscard]] std::string slice_to_clip_text(const engine::ClipContents& contents);
+[[nodiscard]] std::string slice_to_clip_text(const engine::ClipContents& contents,
+                                             std::uint32_t beats_per_bar = engine::clip_beats_per_bar);
 
 // ---------------------------------------------------------------------------
 // UNDO

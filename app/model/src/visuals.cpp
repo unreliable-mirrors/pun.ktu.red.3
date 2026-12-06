@@ -625,7 +625,7 @@ void Feed::update(const FeedInput& in)
     }
 
     // Beats light the sparks, falling in 1/16 steps.
-    const std::uint64_t beat_key = static_cast<std::uint64_t>(t.bar) * std::max<std::uint32_t>(1, t.beats_per_bar) + t.beat;
+    const std::uint64_t beat_key = grid_beat_key(t); // never repeats across a meter change (ADR 0323)
     if (t.playing && beat_key != beat_key_) {
         if (beat_key_ != ~0ull) {
             spark_ms_ = now;

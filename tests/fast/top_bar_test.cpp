@@ -329,7 +329,7 @@ TEST_CASE("top bar: the layout at 1280, 1366, 1920 and 2560 keeps every part at 
     CHECK(full.width_class == BarWidth::full);
     CHECK(full[BarPart::logo].x == 4);
     CHECK(full[BarPart::panic].right() == 1916); // PANIC in the top-right corner
-    CHECK_FALSE(full[BarPart::sync].empty());
+    CHECK(full[BarPart::sync].empty()); // folded into the tempo below 2560 (the meter tile, ADR 0323)
     CHECK_FALSE(full[BarPart::view_b].empty());
     CHECK(full[BarPart::time].empty());
     CHECK(full[BarPart::message].w >= 150);
@@ -346,7 +346,9 @@ TEST_CASE("top bar: the layout at 1280, 1366, 1920 and 2560 keeps every part at 
     CHECK(medium[BarPart::master].w < full[BarPart::master].w); // shorter, never dropped
     CHECK(medium[BarPart::master].w > 0);
     CHECK(medium[BarPart::panic].right() == 1362);
-    CHECK(medium[BarPart::message].w >= 100);
+    // The meter tile (ADR 0323) takes 50 px of it; below 1920 a message
+    // covers KEYS anyway, so the slot is empty space until one shows.
+    CHECK(medium[BarPart::message].w >= 76);
     // Below 1920 a message covers KEYS until it clears.
     const auto covered = layout_top_bar({1366, false, false, true});
     CHECK(covered[BarPart::keys].empty());
@@ -364,6 +366,7 @@ TEST_CASE("top bar: the layout at 1280, 1366, 1920 and 2560 keeps every part at 
     CHECK_FALSE(wide[BarPart::time].empty());
     CHECK_FALSE(wide[BarPart::scene].empty());
     CHECK_FALSE(wide[BarPart::cpu_history].empty());
+    CHECK_FALSE(wide[BarPart::sync].empty());
 
     // Full-screen visuals: only the top-right strip; the alert joins it.
     const auto strip = layout_top_bar({1920, true, false, false});
@@ -443,14 +446,14 @@ TEST_CASE("top bar: the position number is the song's: 001.1 before PLAY and arm
     CHECK(song_position(t) == SongPosition{1, 1}); // 002.2
     t.song_beats = 15.99;
     CHECK(song_position(t) == SongPosition{3, 3}); // 004.4
-    t.beats_per_bar = 3;
+    t.song_beats_per_bar = 3; // the song's meter (ADR 0323), from its anchor at 0
     CHECK(song_position(t) == SongPosition{5, 0}); // 006.1 in 3/4
-    t.beats_per_bar = 4;
+    t.song_beats_per_bar = 4;
     t.playing = false; // STOP holds where it stopped
     t.song_beats = 22.0;
     t.bar = 40;
     CHECK(song_position(t) == SongPosition{5, 2}); // 006.3
-    t.beats_per_bar = 0; // never divides by zero
+    t.song_beats_per_bar = 0; // never divides by zero
     CHECK(song_position(t) == SongPosition{22, 0});
 }
 
@@ -466,7 +469,7 @@ TEST_CASE("top bar: while it plays, the next beat's position is known (made ahea
     CHECK(song_position_next(t) == SongPosition{1, 2}); // 002.3
     t.song_beats = 7.2; // 002.4: the bar line is next
     CHECK(song_position_next(t) == SongPosition{2, 0}); // 003.1
-    t.beats_per_bar = 3;
+    t.song_beats_per_bar = 3;
     t.song_beats = 8.0; // 003.3 in 3/4
     CHECK(song_position_next(t) == SongPosition{3, 0});
     t.armed = true; // 001.1 with the countdown: nothing counts
@@ -521,6 +524,102 @@ TEST_CASE("view model: the song position counts from PLAY and holds on STOP whil
         render_seconds(0.02);
     }
     CHECK(pun::ui::song_position(tr) == pun::ui::SongPosition{0, 0}); // the first beat after the start
+}
+
+TEST_CASE("top bar: the meter tile reads 4/4 or 3/4, the new one pending until the bar line (ADR 0323)")
+{
+    using pun::ui::meter_tile_text;
+    pun::ui::TransportView t;
+    CHECK(pun::ui::meter_text(4) == "4/4");
+    CHECK(pun::ui::meter_text(3) == "3/4");
+    CHECK(meter_tile_text(t) == "4/4");
+    CHECK_FALSE(t.meter_pending());
+    t.set_beats_per_bar = 3; // tapped: waits for the grid's bar line
+    CHECK(t.meter_pending());
+    CHECK(meter_tile_text(t) == "\xe2\x86\x92" "3/4");
+    t.beats_per_bar = 3; // landed
+    CHECK_FALSE(t.meter_pending());
+    CHECK(meter_tile_text(t) == "3/4");
+    CHECK(pun::ui::switched_meter(4) == 3);
+    CHECK(pun::ui::switched_meter(3) == 4);
+
+    // A tile beside the tempo, after TAP, at every width; pressable.
+    for (const int width : {1280, 1366, 1920, 2560}) {
+        const auto bar = pun::ui::layout_top_bar({width, false, false, false});
+        INFO(width);
+        CHECK(bar[BarPart::meter].w >= 44);
+        CHECK(bar[BarPart::meter].x > bar[BarPart::tap].right());
+        CHECK(bar[BarPart::meter].right() < bar[BarPart::click].x);
+    }
+    CHECK(pun::ui::is_pressable(BarPart::meter));
+    CHECK(pun::ui::layout_top_bar({1920, true, false, false})[BarPart::meter].empty()); // not in the full-screen strip
+}
+
+TEST_CASE("view model: the meter switches at the bar line and the song position counts from it (ADR 0323)")
+{
+    pun::engine::Engine engine;
+    engine.prepare(48000.0, 512);
+    pun::ui::ViewModel model(engine, [&](const pun::engine::Command& c) { return engine.push_command(c); });
+    std::array<float, 512> left{};
+    std::array<float, 512> right{};
+    float* outputs[] = {left.data(), right.data()};
+    double now = 0.0;
+    const auto& tr = model.state().transport;
+    const auto render_until = [&](auto done) {
+        for (int block = 0; block < 100000 && !done(); ++block) {
+            engine.render(outputs, 2, 512);
+            now += 16.0;
+            (void)model.update(now);
+        }
+    };
+    (void)model.update(now);
+    CHECK(tr.set_beats_per_bar == 4);
+    REQUIRE(model.play());
+    render_until([&] { return tr.playing; });
+    render_until([&] { return tr.song_beats >= 5.2; }); // 002.2
+    CHECK(pun::ui::song_position(tr) == pun::ui::SongPosition{1, 1});
+
+    // A tap: 3/4 shows at once, pending until the bar line.
+    REQUIRE(model.set_beats_per_bar(3));
+    CHECK(tr.set_beats_per_bar == 3);
+    CHECK(tr.meter_pending());
+    CHECK(pun::ui::meter_tile_text(tr) == "\xe2\x86\x92" "3/4");
+    (void)model.update(now);
+    CHECK(tr.set_beats_per_bar == 3); // the engine has it as asked
+    render_until([&] { return tr.song_beats >= 7.2; });
+    CHECK(tr.meter_pending());
+    CHECK(pun::ui::song_position(tr) == pun::ui::SongPosition{1, 3}); // 002.4: bar 2 ends in 4/4
+    CHECK(pun::ui::song_position_next(tr) == pun::ui::SongPosition{2, 0});
+
+    // The bar line at song beat 8: 3/4 from there, 003.1.
+    render_until([&] { return tr.beats_per_bar == 3; });
+    CHECK_FALSE(tr.meter_pending());
+    CHECK(pun::ui::meter_tile_text(tr) == "3/4");
+    CHECK(tr.song_meter_beat == 8.0);
+    CHECK(tr.song_meter_bar == 2);
+    render_until([&] { return tr.song_beats >= 8.2; });
+    CHECK(pun::ui::song_position(tr) == pun::ui::SongPosition{2, 0}); // 003.1
+    render_until([&] { return tr.song_beats >= 10.2; });
+    CHECK(pun::ui::song_position(tr) == pun::ui::SongPosition{2, 2}); // 003.3
+    CHECK(pun::ui::song_position_next(tr) == pun::ui::SongPosition{3, 0}); // 004.1 next: 3 beats a bar
+    render_until([&] { return tr.song_beats >= 14.2; });
+    CHECK(pun::ui::song_position(tr) == pun::ui::SongPosition{4, 0}); // 005.1
+    // The grid's beat event says 3 beats a bar, its bar counted on from the anchor.
+    CHECK(tr.beats_per_bar == 3);
+
+    // STOP holds the position; a meter landing while stopped leaves it.
+    REQUIRE(model.stop());
+    render_until([&] { return !tr.playing; });
+    const auto held = pun::ui::song_position(tr);
+    REQUIRE(model.set_beats_per_bar(4));
+    render_until([&] { return tr.beats_per_bar == 4; });
+    CHECK(pun::ui::song_position(tr) == held);
+    // PLAY again: 001.1 in 4/4.
+    REQUIRE(model.play());
+    render_until([&] { return tr.playing; });
+    CHECK(tr.song_beats_per_bar == 4);
+    render_until([&] { return tr.song_beats >= 4.2; });
+    CHECK(pun::ui::song_position(tr) == pun::ui::SongPosition{1, 0});
 }
 
 TEST_CASE("view model: callbacks over budget and driver xruns raise the CPU alarm until it is cleared")

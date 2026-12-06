@@ -39,7 +39,7 @@ const juce::Typeface::Ptr& bundled_type()
 // cache (issue #150: 0.1-1.4 ms a string, the bar-line spikes).
 constexpr const char* fallback_probe = "\xc2\xb7\xc3\x97\xe2\x96\xb6\xe2\x96\xa0\xe2\x97\x8f\xe2\x97\x80\xe2\x96\xbc"
                                        "\xe2\x96\xb2\xe2\x97\x86\xe2\x96\xa1\xe2\x9c\x93\xe2\x96\xb8\xe2\x96\xb7\xe2\x88\x92"
-                                       "\xe2\x88\x85\xe2\x80\x94\xe2\x80\xa6";
+                                       "\xe2\x88\x85\xe2\x80\x94\xe2\x80\xa6\xe2\x86\x92"; // → the meter tile's (ADR 0323)
 
 // The families DirectWrite falls back to for those characters, found once,
 // in the order first needed. Named as the font's preferred fallbacks, JUCE
